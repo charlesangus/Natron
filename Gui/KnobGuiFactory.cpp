@@ -33,7 +33,9 @@
 #include "Engine/Knob.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobChannelSet.h"
+#include "Engine/KnobColorWarpPins.h"
 #include "Engine/KnobFile.h"
+#include "Engine/KnobLayerCustomData.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobShuffleMap.h"
 #include "Engine/KnobTypes.h"
@@ -46,9 +48,12 @@
 #include "Gui/KnobGuiChannelSet.h"
 #include "Gui/KnobGuiChoice.h"
 #include "Gui/KnobGuiColor.h"
+#include "Gui/KnobGuiColorWarpPins.h"
 #include "Gui/KnobGuiColorWheelGrid.h"
+#include "Gui/KnobGuiExportPreview.h"
 #include "Gui/KnobGuiFile.h"
 #include "Gui/KnobGuiGroup.h"
+#include "Gui/KnobGuiLayerCustomData.h"
 #include "Gui/KnobGuiLayerSelect.h"
 #include "Gui/KnobGuiParametric.h"
 #include "Gui/KnobGuiSeparator.h"
@@ -115,10 +120,14 @@ KnobGuiFactory::loadBultinKnobs()
     _loadedKnobs.insert( knobGuiFactoryEntry<KnobParametric, KnobGuiParametric>() );
     _loadedKnobs.insert( knobGuiFactoryEntry<KnobPath, KnobGuiPath>() );
     _loadedKnobs.insert( knobGuiFactoryEntry<KnobLayers, KnobGuiLayers>() );
+    _loadedKnobs.insert(knobGuiFactoryEntry<KnobRenderVars, KnobGuiRenderVars>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobChannelSet, KnobGuiChannelSet>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobLayerSelect, KnobGuiLayerSelect>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobChannelSelect, KnobGuiChannelSelect>());
     _loadedKnobs.insert(knobGuiFactoryEntry<KnobShuffleMap, KnobGuiShuffleMap>());
+    _loadedKnobs.insert(knobGuiFactoryEntry<KnobLayerCustomData, KnobGuiLayerCustomData>());
+    _loadedKnobs.insert(knobGuiFactoryEntry<KnobExportPreview, KnobGuiExportPreview>());
+    _loadedKnobs.insert(knobGuiFactoryEntry<KnobColorWarpPins, KnobGuiColorWarpPins>());
 }
 
 KnobGui *
@@ -132,7 +141,7 @@ KnobGuiFactory::createGuiForKnob(KnobIPtr knob,
     if (isDouble && isDouble->isRangeWidget()) {
         return KnobGuiTrapezoid::BuildKnobGui(knob, container);
     }
-    // LoopEnd's driven-knob table stands on a placeholder string knob.
+    // A loop block end's driven-knob table stands on a placeholder string knob.
     if (LoopDriverTable::isTableKnob(knob)) {
         return LoopDriverTable::BuildKnobGui(knob, container);
     }

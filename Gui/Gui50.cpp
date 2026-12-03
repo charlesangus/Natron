@@ -108,6 +108,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/ViewerTab.h"
 
 #include <SequenceParsing.h>
+#include <ofxImageEffect.h>
 
 #if defined(Q_OS_WIN)
 #include <winuser.h>
@@ -152,16 +153,6 @@ Gui::showErrorLog()
 }
 
 void
-Gui::createNodeViewerInterface(const NodeGuiPtr& n)
-{
-    QMutexLocker l(&_imp->_viewerTabsMutex);
-
-    for (std::list<ViewerTab*>::iterator it = _imp->_viewerTabs.begin(); it != _imp->_viewerTabs.end(); ++it) {
-        (*it)->createNodeViewerInterface(n);
-    }
-}
-
-void
 Gui::removeNodeViewerInterface(const NodeGuiPtr& n,
                                bool permanently)
 {
@@ -178,6 +169,8 @@ Gui::setNodeViewerInterface(const NodeGuiPtr& n)
     QMutexLocker l(&_imp->_viewerTabsMutex);
 
     for (std::list<ViewerTab*>::iterator it = _imp->_viewerTabs.begin(); it != _imp->_viewerTabs.end(); ++it) {
+        // Built here rather than with the node: a heavy toolbar costs a node whose panel never opens nothing.
+        (*it)->createNodeViewerInterface(n);
         (*it)->setPluginViewerInterface(n);
     }
 }

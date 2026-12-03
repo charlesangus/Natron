@@ -653,6 +653,20 @@ public:
         return _isToolButtonAction;
     }
 
+    /**
+     * @brief The Python script a user button runs when pressed, before the node's onParamChanged
+     * callback. Empty for none.
+     **/
+    void setScript(const std::string& script);
+
+    std::string getScript() const;
+
+    /**
+     * @brief Runs the script with thisNode, thisParam, thisGroup and app declared. A Python error
+     * goes to the Script Editor and the log. Returns false on error.
+     **/
+    bool runScript();
+
 private:
 
 
@@ -669,6 +683,8 @@ private:
     bool _triggeringCallbacksOnly;
     bool _checkable;
     bool _isToolButtonAction;
+    mutable QMutex _scriptMutex;
+    std::string _script;
 };
 
 /******************************KnobChoice**************************************/
@@ -767,6 +783,9 @@ public:
     int findEntry(const std::string& choice, ChoiceOption* matchedEntry) const;
 
     int getNumEntries() const;
+
+    // Whether entry index is a disabled option, which the GUI shows but never lets the user pick.
+    bool isEntryDisabled(int index) const;
 
     /// Can this type be animated?
     /// ChoiceParam animation may not be quite perfect yet,
@@ -868,6 +887,8 @@ private:
     virtual bool cloneExtraDataAndCheckIfChanged(KnobI* other, int dimension = -1, int otherDimension = -1) OVERRIDE FINAL;
     virtual void cloneExtraData(KnobI* other, double offset, const RangeD* range, int dimension = -1, int otherDimension = -1) OVERRIDE FINAL;
     virtual void appendExtraContentHash(ContentHasher& h, int dimension) const OVERRIDE FINAL;
+    // A disabled entry names nothing to choose.
+    virtual bool refusesValue(const int& v, int dimension) const OVERRIDE FINAL;
 
 private:
 
@@ -1104,9 +1125,9 @@ public:
 
     static const std::string & typeNameStatic();
 
-    void setAsMultiLine()
+    void setAsMultiLine(bool multiLine = true)
     {
-        _multiLine = true;
+        _multiLine = multiLine;
     }
 
     /**
@@ -1148,7 +1169,7 @@ public:
         return _customHtmlText;
     }
 
-    void setAsLabel();
+    void setAsLabel(bool isLabel = true);
 
     bool isLabel() const
     {
@@ -1261,7 +1282,7 @@ public:
 
     std::vector<KnobIPtr> getChildren() const;
 
-    void setAsTab();
+    void setAsTab(bool isTab = true);
 
     bool isTab() const;
 
@@ -1758,6 +1779,79 @@ public:
 private:
 
     virtual const std::string & typeName() const OVERRIDE FINAL
+    {
+        return typeNameStatic();
+    }
+
+    static const std::string _typeNameStr;
+};
+
+/**
+ * @brief Rows of RenderVars to author: a source name, its source type (raw, primvar or lpe; empty
+ * is raw), an optional data type and an optional layer name. Every cell is edited in place.
+ **/
+class KnobRenderVars
+    : public KnobTable {
+    Q_DECLARE_TR_FUNCTIONS(KnobRenderVars)
+
+public:
+    enum ColumnEnum {
+        eColumnName = 0,
+        eColumnSourceType,
+        eColumnDataType,
+        eColumnLayer,
+        eColumnCount
+    };
+
+    static KnobHelper* BuildKnob(KnobHolder* holder,
+                                 const std::string& label,
+                                 int dimension,
+                                 bool declaredByPlugin = true)
+    {
+        return new KnobRenderVars(holder, label, dimension, declaredByPlugin);
+    }
+
+    KnobRenderVars(KnobHolder* holder,
+                   const std::string& description,
+                   int dimension,
+                   bool declaredByPlugin)
+        : KnobTable(holder, description, dimension, declaredByPlugin)
+    {
+    }
+
+    virtual ~KnobRenderVars()
+    {
+    }
+
+    virtual int getColumnsCount() const OVERRIDE FINAL
+    {
+        return eColumnCount;
+    }
+
+    virtual std::string getColumnLabel(int col) const OVERRIDE FINAL;
+    virtual std::string getColumnTag(int col) const OVERRIDE FINAL;
+
+    virtual bool isCellEnabled(int /*row*/,
+                               int /*col*/,
+                               const QStringList& /*values*/) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual bool isColumnEditable(int /*col*/) OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual bool useEditButton() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
+    static const std::string& typeNameStatic() WARN_UNUSED_RETURN;
+
+private:
+    virtual const std::string& typeName() const OVERRIDE FINAL
     {
         return typeNameStatic();
     }

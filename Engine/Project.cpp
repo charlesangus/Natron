@@ -99,6 +99,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
@@ -1329,6 +1330,7 @@ Project::reportLoadWarnings()
 void
 Project::autoSave()
 {
+    NodeCreationStageLog::Scope creationStage("autosaveWrite");
     ///don't autosave in background mode...
     if ( getApp()->isBackground() ) {
         return;
@@ -3562,6 +3564,7 @@ Project::reset(bool aboutToQuit, bool blocking)
         QMutexLocker k(&_imp->projectClosingMutex);
         _imp->projectClosing = true;
     }
+    getApp()->aboutToDestroyProjectNodes();
 
     if (!blocking) {
         ResetWatcherArgsPtr args = std::make_shared<ResetWatcherArgs>();
@@ -3589,6 +3592,7 @@ Project::closeProject_blocking(bool aboutToQuit)
         QMutexLocker k(&_imp->projectClosingMutex);
         _imp->projectClosing = true;
     }
+    getApp()->aboutToDestroyProjectNodes();
     NodesList nodesToWatch;
     getNodes_recursive(nodesToWatch, false);
     for (NodesList::iterator it = nodesToWatch.begin(); it != nodesToWatch.end(); ++it) {
@@ -3916,7 +3920,6 @@ Project::computeContentDigestWithoutFileStamps(const std::shared_ptr<const std::
     if (layers) {
         for (std::vector<LayerRegistryEntry>::const_iterator it = layers->begin(); it != layers->end(); ++it) {
             h.appendString(it->desc.getLayerID());
-            h.appendString(it->desc.getLayerLabel());
             const std::vector<std::string>& channels = it->desc.getChannels();
             h.appendU64(channels.size());
             for (std::size_t c = 0; c < channels.size(); ++c) {
@@ -4829,6 +4832,13 @@ std::string
 Project::getProjectMaterialsScope() const
 {
     return validateMaterialsScope(_imp->materialsScope->getValue());
+}
+
+std::string
+Project::getProjectMaterialsScope(double time,
+                                  ViewIdx view) const
+{
+    return validateMaterialsScope(_imp->materialsScope->getValueAtTime(time, 0, view));
 }
 
 KnobPathPtr

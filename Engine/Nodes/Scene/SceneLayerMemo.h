@@ -33,6 +33,7 @@
 #include <string>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_ENTER
@@ -43,7 +44,8 @@ struct SceneLayerEdit;
  * @brief The one layer a scene node owns, memoized. produce() re-uses the last layer while the key
  * and the upstream stack are unchanged, so an edit at the end of a chain re-authors one layer,
  * not one per node. Otherwise it authors a new layer: a layer already handed out is never
- * edited again, since consumers' stages may still hold it.
+ * edited again, since consumers' stages may still hold it. A new layer whose content is the
+ * previous one's is dropped for the previous one, so stages composing it see no swapped sublayer.
  *
  * Authoring is serialized per memo, so per node. Free of pxr types so NativeEffectBase can hold
  * one; implemented in SceneOps.cpp.
@@ -114,6 +116,11 @@ public:
      * The author reads the node's knobs as they are while it runs, so an edit landing meanwhile
      * may be in the layer while key predates it. When keyStillValid is set and says key no longer
      * holds after authoring, the layer is returned but not memoized, and the previous one stays.
+     *
+     * A layer is memoized per evaluation context (SceneEvaluationContext::current()), a few
+     * contexts at once, the least recently used one forgotten first, so that a viewer's and a
+     * render's evaluations do not evict each other. A context finding the layer another one has
+     * for the same key and upstream takes it rather than authoring it again.
      **/
     bool produce(const Key& key,
                  const ScenePayload& upstream,
@@ -124,13 +131,19 @@ public:
                  const KeyCheckFunc& keyStillValid = KeyCheckFunc());
 
     /**
-     * @brief Forgets the memoized layer, so the next produce() authors a new one. For a change the
-     * key does not see.
+     * @brief Forgets every context's memoized layer, so the next produce() authors a new one. For
+     * a change the key does not see.
      **/
     void invalidate();
 
     // The node produce() records as the author of its layer, for SceneOps::authoringNodeOf().
     void setOwner(const NodePtr& owner);
+
+    /**
+     * @brief Whether the layers produce() authors form one lineage (SceneLayerEntry::lineage), for
+     * a node edited often and a little at a time, such as an interactive transform.
+     **/
+    void setLineage(bool lineage);
 
     // How many layers produce() has authored.
     U64 getAuthorCount() const;
@@ -150,6 +163,12 @@ private:
  * layer per input. An unchanged input keeps its graft layer, so a stage synced to the result
  * recomposes only the roots of the input that changed. SceneOps::reparentRoots fills and reads it.
  *
+ * What it read and grafted is kept per evaluation context (SceneEvaluationContext::current()),
+ * a few contexts at once as SceneLayerMemo keeps them, so a viewer's and a render's evaluations
+ * do not evict each other. An input's roots and links are read on the context's load set; a
+ * context finding another's reads on the same load set, or its graft layer for the same links,
+ * takes them rather than reading or authoring again.
+ *
  * Free of pxr types so NativeEffectBase can hold one; implemented in SceneOps.cpp. MT-safe:
  * reparenting is serialized per memo.
  **/
@@ -164,6 +183,34 @@ public:
 
     // How many graft layers reparentRoots() has authored with this memo.
     U64 getGraftLayerAuthorCount() const;
+
+    // How many times reparentRoots() has composed an input to read its roots and links.
+    U64 getInputReadCount() const;
+
+    /**
+     * @brief What a material graft found on its input's composed stage: where the first material
+     * landed and the projection fields read on it. The same stack composed on the same load set,
+     * grafted to the same paths (graftsKey), finds the same, so it is remembered per stack.
+     **/
+    struct FoundMaterial {
+        std::string materialPath;
+        std::string framePrimvar;
+        std::string referencePrimvar;
+        bool held = false;
+        double holdFrame = 0.;
+    };
+
+    bool findMaterial(const ScenePayload& material,
+                      const SceneLoadSetPtr& loadSet,
+                      U64 graftsKey,
+                      FoundMaterial* found) const;
+    void rememberMaterial(const ScenePayload& material,
+                          const SceneLoadSetPtr& loadSet,
+                          U64 graftsKey,
+                          const FoundMaterial& found);
+
+    // How many times a graft has searched its input's stage for the material.
+    U64 getMaterialSearchCount() const;
 
     // SceneOps' view of the memoized layers; defined in SceneOps.cpp.
     struct State;

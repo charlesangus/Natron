@@ -32,9 +32,11 @@
 #include <list>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 
 #include "Serialization/SerializationFwd.h"
 
@@ -51,6 +53,11 @@
 #define kUSDRenderSettingsParamTransparentBackground "transparentBackground"
 #define kUSDRenderSettingsParamMakeActive "makeActive"
 #define kUSDRenderSettingsParamDefaultRenderer "defaultRenderer"
+#define kUSDRenderSettingsParamCustomAovs "customAovs"
+// The AOV checklist authors its RenderProduct under the first and its RenderVars in a scope under
+// the second, both named after the settings prim.
+#define kUSDRenderSettingsProductsPath "/Render/Products"
+#define kUSDRenderSettingsVarsPath "/Render/Products/Vars"
 
 // The prim path the node authors unless told otherwise.
 #define kUSDRenderSettingsDefaultPrimPath "/Render/rendersettings"
@@ -66,6 +73,8 @@ struct SceneLayerEdit;
  * page per installed renderer that renderer's settings, as attributes in its namespace. Make
  * Active makes it the stage's renderSettingsPrimPath, the prim a USDRender uses unless told
  * otherwise. Every attribute of the schema is uniform, so each is authored as a default value.
+ * The AOVs page lists each renderer's AOVs and a table of custom ones; the picks are authored as
+ * RenderVars of a RenderProduct under the prim.
  **/
 class USDRenderSettings
     : public NativeEffectBase {
@@ -81,8 +90,9 @@ public:
                        "how the camera's aperture is conformed to the resolution, the data window, motion blur and "
                        "depth of field switches, whether the background is transparent, the renderer that renders it by default, and each installed "
                        "renderer's own settings on a page of its own. Make Active makes it the scene's render settings, "
-                       "which USDRender renders with unless it is told otherwise.",
-        .grouping = PLUGIN_GROUP_3D_USD,
+                       "which USDRender renders with unless it is told otherwise. The AOVs page picks the AOVs each renderer "
+                       "renders, authored as RenderVars of a RenderProduct.",
+        .grouping = PLUGIN_GROUP_USD_RENDER,
         .majorVersion = 1,
         .minorVersion = 0,
         .isWriter = false,
@@ -99,11 +109,22 @@ public:
     virtual ~USDRenderSettings();
 
     /**
-     * @brief Fills the camera menu with every camera of the input scene at the current frame,
-     * keeping the chosen one even when the scene no longer has it. Main thread only; the node
-     * calls it itself, queued, whenever its input or anything upstream changes.
+     * @brief Starts listing every camera of the input scene at the current frame for the camera
+     * menu, which keeps the chosen one even when the scene no longer has it.
+     * The menu keeps its entries until applyCameraMenu() fills it with the job's result, which
+     * the job queues to the main thread when it ends; a later refresh supersedes it. The search
+     * runs on a worker, on the load set of the viewer showing the node (nothing loaded when none
+     * does), and the menu ends with a row counting the unloaded branches not searched, when
+     * there are some. Returns at once. Main thread only; the node calls it itself, queued,
+     * whenever an input or anything upstream changes.
      **/
-    void refreshCameraMenu();
+    std::shared_ptr<SceneMenuJob> refreshCameraMenu();
+
+    /**
+     * @brief Fills the camera menu from job, unless a later refresh superseded it or it is not
+     * done. Returns whether it did. Main thread.
+     **/
+    bool applyCameraMenu(const std::shared_ptr<SceneMenuJob>& job);
 
     // Adds to serialization, as Node::toSerialization() ends, the saved knobs this node has no knob for.
     void appendUnmatchedKnobs(Serialization::NodeSerialization* serialization) const;
@@ -116,6 +137,7 @@ public:
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
@@ -154,7 +176,15 @@ private:
     KnobBoolWPtr _transparentBackground;
     KnobBoolWPtr _makeActive;
     KnobChoiceWPtr _defaultRenderer;
+    // A checklist tick and the RenderVar sourceName it authors.
+    struct AovTick {
+        KnobBoolWPtr knob;
+        std::string sourceName;
+    };
+    std::vector<AovTick> _aovTicks;
+    KnobRenderVarsWPtr _customAovs;
     std::atomic<bool> _cameraMenuRefreshPending;
+    SceneMenuRefresh _cameraMenuRefresh;
     std::unique_ptr<RenderSettingsKnobs> _settings;
 };
 

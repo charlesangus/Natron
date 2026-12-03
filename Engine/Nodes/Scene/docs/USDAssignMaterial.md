@@ -8,9 +8,9 @@ descendants take the material too. The node does not touch colour.
 
 The material comes from one of two places:
 
-- Material input: connect a USDMaterial (or any scene holding a material). Its
+- Material input: connect a USDPreviewSurface (or any scene holding a material). Its
   root prims are grafted under the project's Materials Scope (Project Settings,
-  default `/materials`), so a USDMaterial at `/Material1` lands at
+  default `/materials`), so a USDPreviewSurface at `/Material1` lands at
   `/materials/Material1`, and the first material in them, depth first, is bound.
   A root already named like the scope, such as a USDScopePrim at `/materials`,
   is passed through rather than nested. Several assigns sharing one material
@@ -68,5 +68,9 @@ warning. A pattern entry that is not an absolute path, or a Material Path that
 is not an absolute prim path, sets a node error and the scene action fails.
 Relationship targets or connections of the material that lie under no root of
 the Material input are dropped and named in a node warning, as in USDXformPrim.
+A USDVolumeMaterial bound to Volume prims sets a node warning naming each volume
+that does not bind, as a `field:` relationship, a grid the material reads: its
+Density Grid, and its Emission Grid unless Emission Strength is 0 and not animated.
+Volumes inside native instances are not checked.
 
 Tolerance: none recorded.

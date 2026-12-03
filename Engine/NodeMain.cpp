@@ -29,6 +29,7 @@
 
 #include <QCoreApplication>
 #include <QThread>
+#include <QTimer>
 
 #include <ofxImageEffect.h>
 #include <ofxNatron.h>
@@ -113,7 +114,10 @@ Node::load(const CreateNodeArgs& args)
         /*
            We are creating a built-in plug-in
          */
-        _imp->effect.reset( func.second(thisShared) );
+        {
+            NodeCreationStageLog::Scope stage("pluginInstance");
+            _imp->effect.reset(func.second(thisShared));
+        }
         assert(_imp->effect);
         _imp->hostedEffect.store(_imp->effect.get(), std::memory_order_release);
 
@@ -136,6 +140,7 @@ Node::load(const CreateNodeArgs& args)
         setValuesFromSerialization(args);
     } else {
         // ofx plugin
+        NodeCreationStageLog::Scope stage("pluginInstanceOfx");
         _imp->effect = appPTR->createOFXEffect(thisShared, args);
         assert(_imp->effect);
         _imp->hostedEffect.store(_imp->effect.get(), std::memory_order_release);
@@ -183,7 +188,10 @@ Node::load(const CreateNodeArgs& args)
      }*/
     restoreSublabel();
 
-    declarePythonFields();
+    {
+        NodeCreationStageLog::Scope stage("declarePythonFields");
+        declarePythonFields();
+    }
     if (getCurveContext()) {
         declareRotoPythonField();
     }
@@ -212,9 +220,13 @@ Node::load(const CreateNodeArgs& args)
     // created before the effect reports on its loaded state.
     _imp->nodeCreated = true;
 
-    _imp->effect->onEffectCreated(canOpenFileDialog, args);
+    {
+        NodeCreationStageLog::Scope stage("onEffectCreated");
+        _imp->effect->onEffectCreated(canOpenFileDialog, args);
+    }
 
     if ( !getApp()->isCreatingNodeTree() ) {
+        NodeCreationStageLog::Scope stage("inputRelatedData");
         refreshAllInputRelatedData(!serialization);
     }
 
@@ -233,6 +245,7 @@ Node::load(const CreateNodeArgs& args)
     // Expressions written before this node existed may name it. A loading project rechecks
     // them all once it is loaded.
     if (!getApp()->getProject()->isLoadingProject()) {
+        NodeCreationStageLog::Scope stage("recheckExpressions");
         std::set<std::string> names;
         names.insert(getScriptName_mt_safe());
         getApp()->recheckInvalidExpressionsReferencing(names);
@@ -312,6 +325,8 @@ Node::restoreUserKnobs(const Serialization::NodeSerialization& serialization)
             page = std::dynamic_pointer_cast<KnobPage>(found);
         }
         if (page) {
+            page->setHintToolTip(it->tooltip);
+            page->setSecret(it->secret);
             _imp->restoreUserKnobsRecursive(it->children, KnobGroupPtr(), page);
         }
     }
@@ -535,6 +550,8 @@ Node::Implementation::restoreUserKnobsRecursive(const std::list<Serialization::G
             }
             grp->setAsUserKnob(true);
             grp->setName(groupSerialization.name);
+            grp->setHintToolTip(groupSerialization.tooltip);
+            grp->setSecret(groupSerialization.secret);
             if (groupSerialization.isSetAsTab) {
                 grp->setAsTab();
             }
@@ -686,6 +703,23 @@ Node::restoreKnobsLinks(const NodesList & allNodes,
     }
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// Hashing threads hold a copy of the effect for the length of a call. Whichever reference goes
+// last destroys the effect and its knobs, which must happen on the main thread, so the main thread
+// keeps its own until it is the only one. Without an event loop to come back on, it goes at once.
+void
+releaseEffectOnMainThread(EffectInstancePtr effect)
+{
+    if (!effect || (effect.use_count() == 1) || !qApp || (QThread::currentThread() != qApp->thread()) || (QThread::currentThread()->loopLevel() == 0)) {
+        return;
+    }
+    QTimer::singleShot(1, qApp, [effect = std::move(effect)]() mutable {
+        releaseEffectOnMainThread(std::move(effect));
+    });
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 void
 Node::doDestroyNodeInternalEnd(bool autoReconnect)
@@ -754,10 +788,11 @@ Node::doDestroyNodeInternalEnd(bool autoReconnect)
     EffectInstancePtr effect;
     {
         QMutexLocker k(&_imp->effectTeardownMutex);
+        QMutexLocker pointerLocker(&_imp->effectPointerMutex);
         _imp->hostedEffect.store(nullptr, std::memory_order_release);
         effect.swap(_imp->effect);
     }
-    effect.reset();
+    releaseEffectOnMainThread(std::move(effect));
     for (NodesList::const_iterator it = linkedNodes.begin(); it != linkedNodes.end(); ++it) {
         Q_EMIT(*it)->linksChanged();
     }
@@ -853,7 +888,7 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
         if (!allProcessingQuit) {
             quitAnyProcessing_blocking(false);
         }
-        doDestroyNodeInternalEnd(false);
+        doDestroyNodeInternalEnd(autoReconnect);
     } else if (!_imp->renderWatcher) {
         NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );
         NodesList nodesToWatch;

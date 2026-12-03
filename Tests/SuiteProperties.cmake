@@ -12,6 +12,9 @@ set(_natron_serial_suites
     StagedImageEffectTiming
     BezierEditScalingTiming
     AiAbortTiming
+    # About 147 s alone, but every render clears the whole cache, which walks a 70-node Merge chain,
+    # so beside other suites under `ctest -j` it passes the default timeout.
+    RotoPaintDirectCompositeTest
 )
 
 # Each suite below keeps every core busy for minutes: whole-frame darktable-parity denoises of
@@ -21,6 +24,7 @@ set(_natron_core_hogging_suites
     NativeDenoiseProfiledReferenceTest
     NativeDenoiseProfiledGpuTest
     NativeLoopFoldGpuTest
+    NativeVectorGeneratorGpuTest
 )
 
 # Suites whose cases add up to more than the default 300 s, at three times the slower of the
@@ -38,6 +42,8 @@ set(_natron_long_suite_timeouts
     NativeDenoiseProfiledGpuTest 900
     # Debug: about 440 s, almost all of it the 204,800 renders of the long feedback chain.
     NativeLoopFeedbackTest 1500
+    # Whole optical-flow solves on llvmpipe, several in each case.
+    NativeVectorGeneratorGpuTest 1800
     # Debug: about 180 s alone and up to 315 s beside other suites, as each of its uncached variants
     # decodes and develops a whole raw.
     NativeRawColorCalibrationReferenceTest 900
@@ -48,6 +54,8 @@ set(_natron_long_suite_timeouts
     StagedResampleTest 900
     # Debug: about 234 s on a quiet runner, 28 to 38 s per case under load.
     GraphScalingConnectTest 900
+    # About 147 s alone; see the serial list above.
+    RotoPaintDirectCompositeTest 600
 )
 
 set(_natron_long_suites "")
@@ -69,10 +77,24 @@ endforeach()
 
 set_tests_properties(${_natron_serial_suites} ${_natron_core_hogging_suites} PROPERTIES RUN_SERIAL TRUE)
 
+# Every registration sets NATRON_TEST_CTEST_TIMEOUT_S from its TIMEOUT through
+# ENVIRONMENT_MODIFICATION (cmake/NatronGtestSuites.cmake), which the test process reads to dump
+# its stacks shortly before ctest's kill. A suite's TIMEOUT or ENVIRONMENT_MODIFICATION is changed
+# here only, so the two cannot drift apart: ctest applies the entries in order, and the set:
+# entry made here comes after the registration's.
+if(CMAKE_VERSION VERSION_LESS 3.22)
+    message(FATAL_ERROR "SuiteProperties.cmake: the suites need ctest from CMake 3.22 or newer "
+                        "for ENVIRONMENT_MODIFICATION.")
+endif()
+function(_natron_set_timeout_and_env suite timeout)
+    set(_entries "NATRON_TEST_CTEST_TIMEOUT_S=set:${timeout}" ${ARGN})
+    set_tests_properties(${suite} PROPERTIES TIMEOUT ${timeout} ENVIRONMENT_MODIFICATION "${_entries}")
+endfunction()
+
 set(_natron_i 0)
 foreach(_suite IN LISTS _natron_long_suites)
     list(GET _natron_long_timeouts ${_natron_i} _timeout)
-    set_tests_properties(${_suite} PROPERTIES TIMEOUT ${_timeout})
+    _natron_set_timeout_and_env(${_suite} ${_timeout})
     math(EXPR _natron_i "${_natron_i} + 1")
 endforeach()
 
@@ -93,20 +115,61 @@ if(NOT "TextRenderer" IN_LIST NATRON_GTEST_SUITE_TESTS)
 endif()
 set_tests_properties(TextRenderer PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 
-# MoonRayDelegate skips when the MoonRay plug-in is missing, which would hide a bundling or plug-in
+# The HydraRenderCameraTest suite compares Storm renders, which skip without a GL context.
+if(NOT "HydraRenderCameraTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'HydraRenderCameraTest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(HydraRenderCameraTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+
+# The Storm volume suite renders through a GL context and would otherwise pass by skipping.
+if(NOT "VolumeRenderStorm" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'VolumeRenderStorm' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(VolumeRenderStorm PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+
+# The Storm volume material suite renders through a GL context and would otherwise pass by skipping.
+if(NOT "USDVolumeMaterialStorm" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'USDVolumeMaterialStorm' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(USDVolumeMaterialStorm PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+
+# The Storm comparison needs a context from the Hydra render thread; skipping would hide it.
+if(NOT "USDRenderStormPreviewRefractionTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'USDRenderStormPreviewRefractionTest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(USDRenderStormPreviewRefractionTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+
+# One MSAA sample puts Storm's depth at the pixel's centre for this suite's comparison with a ray. The
+# setting is read once per process and would change the bits of every other Storm render in it.
+if(NOT "USDRenderSingleSampleTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'USDRenderSingleSampleTest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(USDRenderSingleSampleTest PROPERTIES ENVIRONMENT "HDX_MSAA_SAMPLE_COUNT=1")
+
+# These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)
-    if(NOT "MoonRayDelegate" IN_LIST NATRON_GTEST_SUITE_TESTS)
-        message(FATAL_ERROR "SuiteProperties.cmake: 'MoonRayDelegate' is not a registered test; "
-                            "update the suite name or it would silently lose its properties.")
-    endif()
-    set_tests_properties(MoonRayDelegate PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1")
+    foreach(_suite MoonRayDelegate MoonRayCamera VolumeRenderMoonRay USDVolumeMaterialMoonRay
+            USDRenderMoonRayPreviewRefractionTest)
+        if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
+            message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
+                                "update the suite name or it would silently lose its properties.")
+        endif()
+        set_tests_properties(${_suite} PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_MOONRAY=1")
+    endforeach()
 endif()
 
 # These suites skip when the Cycles plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry Cycles.
 if(NATRON_CYCLES_BUNDLED)
-    foreach(_suite CyclesDelegate USDRenderCyclesMaterialTest)
+    foreach(_suite CyclesDelegate USDRenderCyclesMaterialTest USDRenderCyclesInstancerTest USDRenderCyclesTest
+            USDRenderCyclesSubdivisionTest USDRenderCyclesLiveTextureTest USDRenderCyclesProjectionTest
+            USDRenderCyclesMotion VolumeRenderCycles USDVolumeMaterialCycles USDRenderCyclesPreviewRefractionTest)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")
@@ -123,14 +186,10 @@ if(NOT "AiOrtTelemetry" IN_LIST NATRON_GTEST_SUITE_TESTS)
     message(FATAL_ERROR "SuiteProperties.cmake: 'AiOrtTelemetry' is not a registered test; "
                         "update the suite name or it would silently lose its properties.")
 endif()
-if(CMAKE_VERSION VERSION_LESS 3.22)
-    message(FATAL_ERROR "SuiteProperties.cmake: AiOrtTelemetry needs ctest from CMake 3.22 or newer "
-                        "for ENVIRONMENT_MODIFICATION.")
-endif()
 set(_natron_ort_env_unset "")
 foreach(_var CI TF_BUILD GITHUB_ACTIONS GITLAB_CI CIRCLECI TRAVIS JENKINS_URL CODEBUILD_BUILD_ID
         BUILDKITE TEAMCITY_VERSION APPVEYOR BITBUCKET_BUILD_NUMBER SYSTEM_TEAMFOUNDATIONCOLLECTIONURI
         ORT_RUNNING_UNIT_TESTS)
     list(APPEND _natron_ort_env_unset "${_var}=unset:")
 endforeach()
-set_tests_properties(AiOrtTelemetry PROPERTIES ENVIRONMENT_MODIFICATION "${_natron_ort_env_unset}")
+_natron_set_timeout_and_env(AiOrtTelemetry ${NATRON_TEST_DEFAULT_TIMEOUT_S} ${_natron_ort_env_unset})

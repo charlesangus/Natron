@@ -345,6 +345,26 @@ TEST_F(NativeReadLayersTest, EveryLayerOfASinglePartFileIsProducedBitForBit)
     expectPlaneMatchesOiio(node, path, ImageLayerDesc::getRGBAComponents(), colour);
 }
 
+TEST_F(NativeReadLayersTest, DataLayersAreReadAsStoredWhateverTheInputColourspace)
+{
+    const std::string path = std::string(NATRON_TESTS_FIXTURES_DIR "/flat-three-layers.exr");
+    NodePtr node = createRead(path);
+    ASSERT_TRUE(bool(node));
+    setFileColorspace(node, "sRGB Encoded Rec.709 (sRGB)");
+
+    const std::list<ImageLayerDesc> produced = producedLayers(node);
+    const char* const ids[] = { "diffuse", "specular" };
+    for (const char* id : ids) {
+        const ImageLayerDesc* layer = findProduced(produced, id);
+        ASSERT_TRUE(layer != NULL) << id;
+        std::vector<FileChannel> sources;
+        for (const char* channel : { "R", "G", "B" }) {
+            sources.push_back(FileChannel { 0, std::string(id) + "." + channel });
+        }
+        expectPlaneMatchesOiio(node, path, *layer, sources);
+    }
+}
+
 TEST_F(NativeReadLayersTest, AFileWithoutColourProducesItsLayersAndABlackColourPlane)
 {
     const std::string path = std::string(NATRON_TESTS_FIXTURES_DIR "/flat-no-color-layers.exr");
@@ -414,13 +434,13 @@ TEST_F(NativeReadLayersTest, PartNamesNameTheLayersOfAMultiPartFile)
     expectPlaneMatchesOiio(node, path, ImageLayerDesc::getRGBAComponents(), { FileChannel { 0, "R" }, FileChannel { 0, "G" }, FileChannel { 0, "B" }, FileChannel { 0, "A" } });
 }
 
-// Natron's Write names the colour part "Color", a name the registry refuses for a layer.
+// Natron's Write names the colour part "rgba", the colour plane's own name.
 TEST_F(NativeReadLayersTest, APartNamedAfterTheColourPlaneIsNotAlsoALayer)
 {
     QTemporaryDir dir(temporaryTemplate());
     ASSERT_TRUE(dir.isValid());
     std::vector<Part> parts;
-    parts.push_back(Part { "Color", { "R", "G", "B", "A" } });
+    parts.push_back(Part { kNatronColorLayerID, { "R", "G", "B", "A" } });
     parts.push_back(Part { "key", { "R", "G", "B" } });
     const std::string path = writeMultiPart(dir, parts);
     ASSERT_FALSE(path.empty());

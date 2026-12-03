@@ -37,6 +37,7 @@
 
 #include <QSize>
 #include <QVariantList>
+#include <QVariantMap>
 
 #include <QOpenGLWidget>
 
@@ -50,6 +51,8 @@
 
 
 NATRON_NAMESPACE_ENTER
+
+enum StaleCueStyleEnum : int;
 
 /**
  *@class ViewerGL
@@ -65,6 +68,11 @@ GCC_DIAG_SUGGEST_OVERRIDE_ON
 // GUI test scripts map canonical coordinates to widget pixels with this: widget origin of the
 // canonical origin, then widget pixels per canonical unit in x and y (negative y: y points up).
 Q_PROPERTY(QVariantList natronCanonicalToWidget READ canonicalToWidget)
+// GUI test scripts read whether the stale cue is drawn, and whether the image it marks is out of
+// date, from these rather than from pixels.
+Q_PROPERTY(bool natronStaleCueVisible READ isStaleCueVisible)
+Q_PROPERTY(bool natronViewerStale READ isViewerImageStale)
+Q_PROPERTY(int natronViewerStaleTransitions READ staleTransitionCount)
 
 public:
     QVariantList canonicalToWidget() const;
@@ -125,6 +133,8 @@ public:
      *@returns Returns the current zoom factor that is applied to the display.
      **/
     double getZoomFactor() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    void stepZoomPresets(int steps, const QPointF& pivot);
 
     /**
      * @brief Returns the rectangle of the image displayed by the viewer
@@ -193,8 +203,7 @@ public:
     virtual void setLastRenderedDeepImage(int textureIndex, unsigned int mipmapLevel, const DeepImagePtr& deepImage) OVERRIDE FINAL;
 #ifdef NATRON_HAVE_GPU
     virtual ViewerHandoffRung handoffRung() const OVERRIDE FINAL;
-    virtual ViewerHandoffResult prepareHandoff(const ProjectColorManagement::DisplayProcessorPtr& processor,
-                                               ViewerHandoffFormat format) OVERRIDE FINAL;
+    virtual ViewerHandoffPrepareFn handoffPreparer() OVERRIDE FINAL;
     virtual ViewerHandoffResult transferDeviceImageToGPU(const GpuDeviceImagePtr& root,
                                                          const TextureRect& roiRounded,
                                                          const RectI& roi,
@@ -277,6 +286,13 @@ public Q_SLOTS:
 
     void toggleOverlays();
 
+    // Repaints only when the style or the visibility changed.
+    void setStaleCue(StaleCueStyleEnum style, bool visible);
+    bool isStaleCueVisible() const;
+    bool isViewerImageStale() const;
+    void noteStaleTransition();
+    int staleTransitionCount() const;
+
     void toggleWipe();
 
     void centerWipe();
@@ -309,6 +325,18 @@ public:
                             double b,
                             int flags = 0) OVERRIDE FINAL; //!< see http://doc.qt.io/qt-4.8/qpainter.html#drawText-10
 
+    virtual bool renderViewportText(double x,
+                                    double y,
+                                    const std::string& string,
+                                    double r,
+                                    double g,
+                                    double b,
+                                    int flags = 0) OVERRIDE FINAL;
+
+    virtual void drawInViewportSpace(const std::function<void()>& draw) OVERRIDE FINAL;
+
+    virtual void getCursorPositionInOverlay(double& x,
+                                            double& y) const OVERRIDE FINAL;
 
     void renderText(double x,
                     double y,
@@ -320,6 +348,38 @@ public:
     void getProjection(double *zoomLeft, double *zoomBottom, double *zoomFactor, double *zoomAspectRatio) const;
 
     void setProjection(double zoomLeft, double zoomBottom, double zoomFactor, double zoomAspectRatio);
+
+    /**
+     * @brief Frames the colour space inset's cloud and pins when the pointer is over it; returns
+     * whether it was.
+     **/
+    bool frameColorSpaceViewUnderPointer();
+
+    /**
+     * @brief Whether keys belong to the colour space inset: the pointer is over it or a drag that
+     * started in it is running.
+     **/
+    bool isColorSpaceInsetUnderPointer() const;
+
+    /**
+     * @brief A read-only summary of the colour space inset for scripts (see ColorSpaceView::state()),
+     * empty while no inset is drawn.
+     **/
+    Q_INVOKABLE QVariantMap colorSpaceViewState() const;
+
+    /**
+     * @brief Where working-space colour (r, g, b) sits in the colour space view (see
+     * ColorSpaceView::probe()), empty while no inset is drawn.
+     **/
+    Q_INVOKABLE QVariantMap colorSpaceViewProbe(double r,
+                                                double g,
+                                                double b) const;
+
+    /**
+     * @brief The 2D pan and zoom as getProjection() gives them: left, bottom, factor and aspect
+     * ratio, for scripts.
+     **/
+    Q_INVOKABLE QVariantList viewProjection() const;
 
     // Shows or hides the RoI the viewer node's knobs enable; rendering follows the knobs.
     void setUserRoIEnabled(bool b);
@@ -504,6 +564,8 @@ public:
 
     QPointF toZoomCoordinates(const QPointF& position) const;
 
+    QPointF toZoomCoordinatesAtPixelCentre(const QPointF& position) const;
+
     QPointF toWidgetCoordinates(const QPointF& position) const;
 
     void getTopLeftAndBottomRightInZoomCoords(QPointF* topLeft, QPointF* bottomRight) const;
@@ -553,6 +615,17 @@ private:
     virtual void leaveEvent(QEvent* e) OVERRIDE FINAL;
     virtual void tabletEvent(QTabletEvent* e) OVERRIDE FINAL;
     virtual bool event(QEvent* e) OVERRIDE FINAL;
+
+    /**
+     * @brief Points the colour space inset at the first ColorWarp, in overlay order, whose Show 3D
+     * View is on, and places it in that node's corner; hides it when there is none.
+     **/
+    void refreshColorSpaceInset();
+
+    /**
+     * @brief Whether the pointer at widgetPos, in logical pixels, is over the colour space inset.
+     **/
+    bool isOverColorSpaceInset(const QPointF& widgetPos) const;
 
     /**
      *@brief initializes OpenGL context related stuff. This is called once after widget creation.
@@ -748,6 +821,8 @@ private:
     static double currentTimeForEvent(QInputEvent* e);
 
 private:
+    void onZoomStepped(double oldZoomFactor, double zoomFactor);
+
     struct Implementation;
     std::unique_ptr<Implementation> _imp; // PIMPL: hide implementation details
 };

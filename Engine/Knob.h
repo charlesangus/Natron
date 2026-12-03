@@ -454,9 +454,50 @@ public:
     {
         bool isExpr;
         bool isListening;
-        int targetDim;
+        // The (dimension, view) pairs of the listened-to knob that are read, -1 for any dimension
+        // or view. An expression may read several dimensions of one knob. Always non-empty while
+        // isListening. Refresh matches on dimension only (listensTo compares .first): the view is
+        // recorded but unused until change notifications carry a view.
+        std::vector<std::pair<int, int>> targets;
         ListenerDim()
-            : isExpr(false), isListening(false), targetDim(-1) {}
+            : isExpr(false)
+            , isListening(false)
+            , targets()
+        {
+        }
+
+        void addTarget(int dimension,
+                       int view)
+        {
+            const std::pair<int, int> target(dimension, view);
+            for (std::size_t i = 0; i < targets.size(); ++i) {
+                if (targets[i] == target) {
+                    return;
+                }
+            }
+            targets.push_back(target);
+        }
+
+        // Whether a change of the listened-to dimensions in changed reaches this listener.
+        bool listensTo(const std::set<int>& changed) const
+        {
+            if (changed.count(-1)) {
+                return true;
+            }
+            for (std::size_t i = 0; i < targets.size(); ++i) {
+                if ((targets[i].first == -1) || changed.count(targets[i].first)) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        void stopListening()
+        {
+            isListening = false;
+            targets.clear();
+        }
     };
 
     typedef std::map<KnobIWPtr, std::vector<ListenerDim>, std::owner_less<KnobIWPtr>> ListenerDimsMap;
@@ -1300,11 +1341,14 @@ public:
      * @param isExpression Is this listener listening through expressions or via a slave/master link
      * @param listenerDimension The dimension of the listener that is listening to this knob
      * @param listenedDimension The dimension of this knob that is listened to by the listener
+     * @param listenedToView The view of listenedToDimension read, -1 for any view
      **/
     virtual void addListener(const bool isExpression,
                              const int listenerDimension,
                              const int listenedToDimension,
-                             const KnobIPtr& listener) = 0;
+                             const KnobIPtr& listener,
+                             const int listenedToView = -1)
+        = 0;
     /**
      * @brief Adds to nodes the nodes whose parameters this knob's expressions and links read,
      * directly or through theirs, the nodes whose metadata they read, and the tracker nodes whose
@@ -1748,12 +1792,17 @@ private:
  **/
 class ExpressionReadRecorder {
 public:
-    typedef std::vector<std::pair<KnobIWPtr, int>> Reads;
+    struct Read {
+        KnobIWPtr knob;
+        int dimension;
+        int view;
+    };
+    typedef std::vector<Read> Reads;
 
-    explicit ExpressionReadRecorder(const KnobI* evaluating);
+    ExpressionReadRecorder(const KnobI* evaluating, int evaluatingDimension, ViewIdx evaluatingView);
     ~ExpressionReadRecorder();
 
-    static void record(KnobI* knob, int dimension);
+    static void record(KnobI* knob, int dimension, ViewSpec view);
 
     const Reads& getReads() const
     {
@@ -1766,6 +1815,8 @@ private:
 
     ExpressionReadRecorder* _outer;
     const KnobI* _evaluating;
+    int _evaluatingDimension;
+    int _evaluatingView;
     Reads _reads;
 };
 
@@ -1805,14 +1856,25 @@ public:
 private:
     virtual void deleteKnob() OVERRIDE FINAL;
 
+    // With visited shared across the knobs of a holder, each knob they reach is walked once. held
+    // keeps the knobs in visited alive, so that no address in it is reused by another knob.
+    void getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
+                                               std::set<NodePtr>* metadataSources,
+                                               std::set<const KnobHelper*>* visited,
+                                               std::vector<KnobIPtr>* held) const;
+
 public:
 
     struct KnobTLSData
     {
+        // Scopes that keep every expression of the knob from running, such as a validation.
         int expressionRecursionLevel;
+        // The (dimension, view) pairs whose expression this thread is evaluating.
+        std::vector<std::pair<int, int>> evaluating;
 
         KnobTLSData()
             : expressionRecursionLevel(0)
+            , evaluating()
         {
         }
     };
@@ -2500,7 +2562,7 @@ public:
      * @brief Adds a new listener to this knob. This is just a pure notification about the fact that the given knob
      * is listening to the values/keyframes of "this". It could be call addSlave but it will also be use for expressions.
      **/
-    virtual void addListener(bool isFromExpr, int fromExprDimension, int thisDimension, const KnobIPtr& knob) OVERRIDE FINAL;
+    virtual void addListener(bool isFromExpr, int fromExprDimension, int thisDimension, const KnobIPtr& knob, int thisView = -1) OVERRIDE FINAL;
     virtual void removeListener(KnobI* listener, int listenerDimension) OVERRIDE FINAL;
     virtual void getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
                                                        std::set<NodePtr>* metadataSources = NULL) const OVERRIDE FINAL;
@@ -2511,7 +2573,15 @@ public:
 
     void decrementExpressionRecursionLevel() const;
 
-    int getExpressionRecursionLevel() const;
+    /**
+     * @brief Whether the expression of dimension at view may not run on this thread now: it is
+     * already being evaluated there, or a scope keeps all of the knob's expressions from running.
+     **/
+    bool isExpressionEvaluating(int dimension, ViewIdx view) const;
+
+    void beginExpressionEvaluation(int dimension, ViewIdx view) const;
+
+    void endExpressionEvaluation(int dimension, ViewIdx view) const;
 
     class ExprRecursionLevel_RAII
     {
@@ -2528,6 +2598,28 @@ public:
         ~ExprRecursionLevel_RAII()
         {
             _k->decrementExpressionRecursionLevel();
+        }
+    };
+
+    class ExprEvaluation_RAII {
+        const KnobHelper* _k;
+        int _dimension;
+        ViewIdx _view;
+
+    public:
+        ExprEvaluation_RAII(const KnobHelper* k,
+                            int dimension,
+                            ViewIdx view)
+            : _k(k)
+            , _dimension(dimension)
+            , _view(view)
+        {
+            k->beginExpressionEvaluation(dimension, view);
+        }
+
+        ~ExprEvaluation_RAII()
+        {
+            _k->endExpressionEvaluation(_dimension, _view);
         }
     };
 
@@ -2747,19 +2839,17 @@ private:
                                  bool copyState) OVERRIDE FINAL;
 
 public:
-
-
     /**
      * @brief Set the value of the knob at the given time and for the given dimension with the given reason.
-     * @param newKey[out] The keyframe that was added if the return value is true.
+     * @param newKey[out] If not NULL, receives the keyframe that was added.
      * @returns True if a keyframe was successfully added, false otherwise.
      **/
     ValueChangedReturnCodeEnum setValueAtTime(double time,
-                                              const T & v,
+                                              const T& v,
                                               ViewSpec view,
                                               int dimension,
                                               Natron::ValueChangedReasonEnum reason,
-                                              KeyFrame* newKey,
+                                              KeyFrame* newKey = NULL,
                                               bool hasChanged = false); //!< set to true if any previous dimension of the same knob have changed
 
     virtual bool setKeyFrame(const KeyFrame& key, ViewSpec view, int dimension, Natron::ValueChangedReasonEnum reason) OVERRIDE FINAL;
@@ -3015,6 +3105,13 @@ protected:
 
     virtual void resetExtraToDefaultValue(int /*dimension*/) {}
 
+    // Whether setValue() must leave dimension alone rather than take v.
+    virtual bool refusesValue(const T& /*v*/,
+                              int /*dimension*/) const
+    {
+        return false;
+    }
+
     virtual void appendValueContentHash(ContentHasher& h, int dimension, bool withStaticValue) const OVERRIDE FINAL;
 
 private:
@@ -3087,6 +3184,12 @@ private:
     bool getValueFromDriver(double time, ViewIdx view, int dimension, bool clamp, T* ret) const;
 
     bool getValueFromExpression_pod(double time, ViewIdx view, int dimension, bool clamp, double* ret);
+
+    // Whether a setValue() held back while the holder renders would set a keyframe once applied.
+    bool isQueuedWriteKeying(ViewSpec view, int dimension, const KeyFrame* newKey) const;
+
+    // Whether dimension holds v and every write queued for it is a v without a keyframe.
+    bool isQueuedWriteUnchanged(const T& v, int dimension) const;
 
     //////////////////////////////////////////////////////////////////////
     /////////////////////////////////// End implementation of KnobI
@@ -3462,9 +3565,10 @@ public:
     bool isDequeueingValuesSet() const;
 
     /**
-     * @brief Returns true if a parameter can take another value at another time: it has
-     * keyframes or an expression, or it is slaved to a parameter that does. Computed from the
-     * live parameters on every call, so the answer never depends on the edit history.
+     * @brief Returns true if a parameter can take another value at another time: it has keys
+     * that differ in value or tangent, or an expression, or it is slaved to a parameter that
+     * does. A single key, or keys that all hold one value flat, hold it at every frame. Computed
+     * from the live parameters on every call, so the answer never depends on the edit history.
      **/
     bool getHasAnimation() const;
 
@@ -3902,6 +4006,26 @@ KnobIPtr createUserKnobFromSerialization(KnobHolder* holder,
                                          const KnobIPtr& existingKnob = KnobIPtr());
 
 /**
+ * @brief Sets serialization's extraData, useHostOverlayHandle and userProperties to the
+ * type-specific properties knob has, in the form a saved user knob has them.
+ * KnobI::toSerialization() writes them for a user knob only; this gives them for any knob, such
+ * as a plug-in knob copied as a user knob.
+ **/
+void userKnobExtraToSerialization(KnobI& knob, Serialization::KnobSerialization* serialization);
+
+/**
+ * @brief The name a knob gets for the given dimension when it is created: x, y, z and w, or r, g, b
+ * and a for a Color knob, and an empty name past the fourth dimension.
+ **/
+std::string defaultKnobDimensionName(bool isColor, int dimension);
+
+/**
+ * @brief The user page or group knob, with the user knobs and groups below it, in the form a node
+ * saves its user pages.
+ **/
+void userKnobLayoutToSerialization(const KnobIPtr& knob, Serialization::GroupKnobSerialization* layout);
+
+/**
  * @brief Creates a knob of the serialized type that belongs to no holder, named as saved and
  * holding the saved values, defaults, animation, secretness and enabled state (not expressions
  * nor links). Cloning from it applies the saved state to a live knob without the evaluation and
@@ -3916,6 +4040,17 @@ KnobIPtr createDetachedKnobFromSerialization(const Serialization::KnobSerializat
  * otherwise. Needed before createDetachedKnobFromSerialization() for such a knob.
  **/
 Serialization::KnobSerialization completeKnobSerializationForKnob(const KnobI& liveKnob, const Serialization::KnobSerialization& serialization);
+
+/**
+ * @brief expression with each reference to the knob oldKnobName of a holder renamed to
+ * newKnobName: owner.oldKnobName and owner.getParam("oldKnobName") in code, owner being one of
+ * ownerNames (such as the node's script name, or thisNode for an expression of the same node).
+ * String literals and comments are left as they are.
+ **/
+std::string renameKnobInExpressionCode(const std::string& expression,
+                                       const std::string& oldKnobName,
+                                       const std::string& newKnobName,
+                                       const std::set<std::string>& ownerNames);
 
 /**
  * @brief Drops knob's alias master, its one-way links and the two-way links it can leave. The

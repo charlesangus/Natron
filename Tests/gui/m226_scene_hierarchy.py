@@ -56,6 +56,7 @@ try:
     reads = [make("USDRead", 0, 0), make("USDRead", 300, 0)]
     for r in reads:
         r.getParam("filename").setValue(scene_path)
+        r.getParam("initialDraw").setValue(3)
     xforms = [make("USDXformPrim", 0, 100), make("USDXformPrim", 300, 100)]
     merge = make("USDMerge", 150, 200)
     for i in range(2):
@@ -82,7 +83,7 @@ try:
 
     # Probe writers kept for the whole run: the child wrappers die with their parent wrapper.
     probe = make("USDWrite", 450, 200)
-    probe.getParam("exportMode").setValue(1)  # flattened
+    probe.getParam("exportMode").setValue(2)  # flattened
     layered = make("USDWrite", 450, 300)
     layered.getParam("exportMode").setValue(0)  # layered
     project_up_axis = app.getProjectParam("upAxis")
@@ -129,7 +130,7 @@ try:
         """Flattens source to a fresh .usda and opens it with pxr."""
         counter[0] += 1
         path = os.path.join(work_dir, "probe%d.usda" % counter[0])
-        if not write_stage(source, probe, path, 1):
+        if not write_stage(source, probe, path, 2):
             return None
         return Usd.Stage.Open(path)
 

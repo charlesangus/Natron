@@ -55,13 +55,13 @@ CLANG_DIAG_OFF(deprecated)
 #include <QThreadPool>
 #include <QTimer>
 #include <QWaitCondition>
-#include <QtConcurrentMap> // QtCore on Qt4, QtConcurrent on Qt5
 #include <QtGlobal>
 CLANG_DIAG_ON(deprecated)
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/Cache.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/FrameRenderContext.h"
 #include "Engine/GenericSchedulerThread.h"
 #include "Engine/GpuContext.h"
@@ -78,9 +78,12 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/MemoryFile.h"
 #include "Engine/MemoryInfo.h" // printAsRAM
 #include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/IO/OcioSpaceKnobs.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/OutputSchedulerThread.h"
@@ -94,12 +97,15 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/RotoPaint.h"
 #include "Engine/RotoStrokeItem.h"
 #include "Engine/Settings.h"
+#include "Engine/TLSHolder.h"
+#include "Engine/ThreadPool.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Timer.h"
 #include "Engine/UpdateViewerParams.h"
 #include "Engine/Utils.h"
 #include "Engine/ViewIdx.h"
 #include "Global/FloatingPointExceptions.h"
+#include "Serialization/NodeSerialization.h"
 
 #ifndef M_LN2
 #define M_LN2       0.693147180559945309417232121458176568  /* loge(2)        */
@@ -386,6 +392,7 @@ ViewerInstance::~ViewerInstance()
         QMutexLocker l(&liveViewersMutex);
         liveViewers.erase(this);
     }
+    EffectInstance::retireSceneContextId(_imp->sceneContextId);
 
     // A plan reads this viewer until its thread has stopped.
     _imp->gpuPlacementPlanner->quitThread(false);
@@ -402,8 +409,10 @@ ViewerInstance::~ViewerInstance()
 #ifdef NATRON_HAVE_GPU
     _imp->cacheFillGate->close();
 #endif
-    if (_imp->uiContext) {
-        _imp->uiContext->removeGUI();
+    OpenGLViewerI* const uiContext = _imp->uiContext.load();
+    _imp->writeUiContext(NULL);
+    if (uiContext) {
+        uiContext->removeGUI();
     }
 }
 
@@ -452,7 +461,7 @@ ViewerInstance::getUiContext() const
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
-    return _imp->uiContext;
+    return _imp->uiContext.load();
 }
 
 std::string
@@ -461,6 +470,145 @@ ViewerInstance::getRawDisplayLabel(int textureIndex) const
     std::lock_guard<std::mutex> lock(_rawDisplayLabelMutex);
 
     return ((textureIndex == 0) || (textureIndex == 1)) ? _rawDisplayLabel[textureIndex] : std::string();
+}
+
+std::vector<ChoiceOption>
+ViewerInstance::getBudgetBoxesChoices()
+{
+    std::vector<ChoiceOption> entries;
+
+    entries.push_back(ChoiceOption("boxWire", tr("Box Wire").toStdString(), tr("The outline of its bounding box.").toStdString()));
+    entries.push_back(ChoiceOption("boxShaded", tr("Box Shaded").toStdString(), tr("Its bounding box, shaded.").toStdString()));
+    entries.push_back(ChoiceOption("marker", tr("Marker").toStdString(), tr("A cross at the centre of its bounding box.").toStdString()));
+    entries.push_back(ChoiceOption("off", tr("Off").toStdString(), tr("Nothing.").toStdString()));
+
+    return entries;
+}
+
+std::string
+ViewerInstance::getPolygonBudgetHint(const std::string& name)
+{
+    QString hint;
+
+    if (name == kViewerParamPolygonBudget) {
+        hint = tr("Keeps what the 3D view draws with Storm under Polygon Limit: once the camera rests, the farthest "
+                  "prims and instances draw as budget boxes until the rest fits. Off draws everything.");
+    } else if (name == kViewerParamPolygonLimit) {
+        hint = tr("The faces the 3D view draws at most: mesh faces, curve segments and points, counted after "
+                  "Cull Distance and Fraction Distance.");
+    } else if (name == kViewerParamLoadBudget) {
+        hint = tr("Stops Load and Load All once the loaded payloads reach Load Limit faces; what is loaded stays "
+                  "loaded. Loading the same prims again goes past the limit. Off loads everything asked for. "
+                  "Loading stops anyway while the system runs low on memory.");
+    } else if (name == kViewerParamLoadLimit) {
+        hint = tr("The faces the loaded payloads reach at most while Load Budget is on: mesh faces, curve segments "
+                  "and points of everything loaded, drawn or not.");
+    } else if (name == kViewerParamCountWholeScene) {
+        hint = tr("Counts every prim against Polygon Limit, nearest first wherever the camera looks. Off spends "
+                  "the limit on the prims in the camera's view first; those out of view draw as budget boxes, "
+                  "unless faces are left over, until the camera rests on them.");
+    } else if (name == kViewerParamCullDistance) {
+        hint = tr("Prims and instances farther from the camera than this, in scene units, draw nothing, not even a "
+                  "budget box. 0 culls nothing.");
+    } else if (name == kViewerParamFractionDistance) {
+        hint = tr("Beyond this distance from the camera, in scene units, only Fraction Percent of each instancer's "
+                  "instances and of each mesh's faces draws; the same ones from any camera. 0 turns it off.");
+    } else if (name == kViewerParamFractionPercent) {
+        hint = tr("The share of instances and mesh faces kept beyond Fraction Distance.");
+    } else if (name == kViewerParamBudgetBoxes) {
+        hint = tr("What a prim or instance the budget demotes draws as, in the budget's tint: its bounding box as "
+                  "lines or shaded, a marker at its centre, or nothing. A prim with no bounds draws as a marker.");
+    }
+
+    return hint.toStdString();
+}
+
+void
+ViewerInstance::onEffectCreated(bool /*mayCreateFileDialog*/,
+                                const CreateNodeArgs& args)
+{
+    if (args.getProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization)) {
+        return;
+    }
+    const SettingsPtr settings = appPTR->getCurrentSettings();
+    if (!settings) {
+        return;
+    }
+    const ViewerInstancePrivate::Knobs& k = _imp->knobs;
+    if (KnobBoolPtr knob = k.polygonBudget.lock()) {
+        knob->setValue(settings->getViewer3DPolygonBudget());
+    }
+    if (KnobDoublePtr knob = k.polygonLimit.lock()) {
+        knob->setValue(settings->getViewer3DPolygonLimit());
+    }
+    if (KnobBoolPtr knob = k.loadBudget.lock()) {
+        knob->setValue(settings->getViewer3DLoadBudget());
+    }
+    if (KnobDoublePtr knob = k.loadLimit.lock()) {
+        knob->setValue(settings->getViewer3DLoadLimit());
+    }
+    if (KnobBoolPtr knob = k.countWholeScene.lock()) {
+        knob->setValue(settings->getViewer3DCountWholeScene());
+    }
+    if (KnobDoublePtr knob = k.cullDistance.lock()) {
+        knob->setValue(settings->getViewer3DCullDistance());
+    }
+    if (KnobDoublePtr knob = k.fractionDistance.lock()) {
+        knob->setValue(settings->getViewer3DFractionDistance());
+    }
+    if (KnobDoublePtr knob = k.fractionPercent.lock()) {
+        knob->setValue(settings->getViewer3DFractionPercent());
+    }
+    if (KnobChoicePtr knob = k.budgetBoxes.lock()) {
+        knob->setValue(settings->getViewer3DBudgetBoxes());
+    }
+}
+
+void
+ViewerInstance::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization)
+{
+    std::lock_guard<std::mutex> lock(_sceneViewMutex);
+
+    if (serialization && !serialization->sceneView.isEmpty()) {
+        _loadedSceneView.reset(new Serialization::SceneViewSerialization(serialization->sceneView));
+    } else {
+        _loadedSceneView.reset();
+    }
+}
+
+Serialization::SceneViewSerialization
+ViewerInstance::getLoadedSceneView() const
+{
+    Serialization::SceneViewSerialization view;
+
+    // A tab that went, or another one, saves the view as it last was: that is the view to restore.
+    sceneViewToSerialization(&view);
+
+    return view;
+}
+
+void
+ViewerInstance::setSceneViewSaver(const SceneViewSaver& saver)
+{
+    std::lock_guard<std::mutex> lock(_sceneViewMutex);
+
+    _sceneViewSaver = saver;
+    _loadedSceneView.reset();
+}
+
+void
+ViewerInstance::sceneViewToSerialization(Serialization::SceneViewSerialization* serialization) const
+{
+    // Held while the saver runs, so that the view it reads cannot be destroyed under it.
+    std::lock_guard<std::mutex> lock(_sceneViewMutex);
+
+    if (_sceneViewSaver) {
+        _sceneViewSaver(serialization);
+    } else if (_loadedSceneView) {
+        *serialization = *_loadedSceneView;
+    } else {
+        *serialization = Serialization::SceneViewSerialization();
+    }
 }
 
 void
@@ -481,9 +629,7 @@ ViewerInstance::clearLastRenderedImage()
 {
     EffectInstance::clearLastRenderedImage();
 
-    if (_imp->uiContext) {
-        _imp->uiContext->clearLastRenderedImage();
-    }
+    _imp->withUiContext([](OpenGLViewerI* uiContext) { uiContext->clearLastRenderedImage(); });
     {
         QMutexLocker k(&_imp->lastRenderParamsMutex);
         _imp->lastRenderParams[0].reset();
@@ -497,8 +643,15 @@ ViewerInstance::setUiContext(OpenGLViewerI* viewer)
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
-    std::lock_guard<std::mutex> k(_imp->gpuPlacementUiContextMutex);
-    _imp->uiContext = viewer;
+    _imp->writeUiContext(viewer);
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::writeUiContext(OpenGLViewerI* viewer)
+{
+    PythonUnlockedWhileWaiting unlocked;
+    std::lock_guard<std::mutex> k(uiContextMutex);
+    uiContext.store(viewer);
 }
 
 void
@@ -506,12 +659,14 @@ ViewerInstance::invalidateUiContext()
 {
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
-    {
-        std::lock_guard<std::mutex> k(_imp->gpuPlacementUiContextMutex);
-        _imp->uiContext = NULL;
-    }
+    _imp->writeUiContext(NULL);
 
-    // A running plan finds the UI context gone at its next read of it, and has no more use for the rest of its work.
+    // A render or plan in progress finds the context gone at its next read of it and drops its frame; aborting it
+    // spares the work it would do until then. Neither waits for a render thread.
+    _imp->abortOngoingRenders(false);
+    if (const RenderEnginePtr engine = getRenderEngine()) {
+        engine->abortRenderingNoRestart(false);
+    }
     _imp->gpuPlacementPlanner->abortRunningPlan();
 #ifdef NATRON_HAVE_GPU
     _imp->stagedFrames[0].reset();
@@ -533,7 +688,8 @@ createViewerKnob(KnobHolder* holder,
                  const QString& label,
                  const char* name,
                  const QString& hint,
-                 int dimension = 1)
+                 int dimension = 1,
+                 const KnobGroupPtr& group = KnobGroupPtr())
 {
     std::shared_ptr<K> knob = AppManager::createKnob<K>(holder, label, dimension);
 
@@ -544,7 +700,11 @@ createViewerKnob(KnobHolder* holder,
     // The viewer's own hash is the tree version of every FrameKey it caches, so a hashed viewer
     // knob would drop the cached viewer textures on each edit. Upstream hashes never include it.
     knob->setHashExempt(true);
-    page->addKnob(knob);
+    if (group) {
+        group->addKnob(knob);
+    } else {
+        page->addKnob(knob);
+    }
 
     return knob;
 }
@@ -706,7 +866,7 @@ effectsRequestingOverlayImagesUpstream(const NodePtr& viewerNode,
             continue;
         }
         const EffectInstancePtr effect = node->getEffectInstance();
-        if (effect && effect->isOverlayImageRequested() && !node->isNodeDisabled() && !effect->producesDeepData() && !effect->producesSceneData()) {
+        if (effect && effect->isOverlayImageRequested() && !node->isNodeDisabled() && !effect->producesDeepData() && !effect->producesSceneData() && !effect->producesGeometryData()) {
             effects.push_back(effect);
         }
         const int nInputs = node->getNInputs();
@@ -952,16 +1112,122 @@ ViewerInstance::initializeKnobs()
 
     KnobIntPtr maxSamples = createViewerKnob<KnobInt>(this, page, tr("Max Samples"), kViewerParamMaxSamples,
                                                       tr("The samples per pixel a progressive renderer refines the 3D view to; "
-                                                         "0 uses the renderer's default. A change restarts the render."));
+                                                         "0 uses the renderer's default. MoonRay renders a square number "
+                                                         "of samples, the next one up when this is not one. A change restarts the render."));
     maxSamples->setMinimum(0);
     maxSamples->setDisplayMinimum(0);
     maxSamples->setDisplayMaximum(4096);
     k.maxSamples = maxSamples;
 
+    KnobBoolPtr renderEverything = createViewerKnob<KnobBool>(this, page, tr("Render Everything"), kViewerParamRenderEverything,
+                                                              tr("Renders the whole scene, ignoring the draw states, and loads every payload. "
+                                                                 "Turning it off brings the draw states back and unloads nothing."));
+    k.renderEverything = renderEverything;
+
     KnobBoolPtr refinementPaused = createViewerKnob<KnobBool>(this, page, tr("Refinement Paused"), kViewerParamRefinementPaused,
                                                               tr("Holds a progressive renderer's refinement of the 3D view at its "
                                                                  "current samples; off continues from them. Edits wait until it is off."));
     k.refinementPaused = refinementPaused;
+
+    KnobBoolPtr applyCameraExposure = createViewerKnob<KnobBool>(this, page, tr("Apply Camera Exposure"), kViewerParamApplyCameraExposure,
+                                                                 tr("While the 3D view looks through a scene camera, multiplies what is rendered by "
+                                                                    "the camera's exposure, pow(2, exposure) with its exposure time, ISO, f-stop "
+                                                                    "and responsivity terms, together with Gain. It changes only what the viewer "
+                                                                    "shows, not what is rendered or written."));
+    applyCameraExposure->setDefaultValue(true);
+    k.applyCameraExposure = applyCameraExposure;
+
+    KnobGroupPtr budgetGroup = AppManager::createKnob<KnobGroup>(this, tr("Polygon Budget"));
+    budgetGroup->setName(kViewerParamPolygonBudgetGroup);
+    page->addKnob(budgetGroup);
+
+    const auto hint = [](const char* name) { return QString::fromStdString(getPolygonBudgetHint(name)); };
+    KnobBoolPtr polygonBudget = createViewerKnob<KnobBool>(this, page, tr("Polygon Budget"), kViewerParamPolygonBudget,
+                                                           hint(kViewerParamPolygonBudget), 1, budgetGroup);
+    polygonBudget->setDefaultValue(true);
+    k.polygonBudget = polygonBudget;
+
+    KnobDoublePtr polygonLimit = createViewerKnob<KnobDouble>(this, page, tr("Polygon Limit"), kViewerParamPolygonLimit,
+                                                              hint(kViewerParamPolygonLimit), 1, budgetGroup);
+    polygonLimit->setMinimum(0);
+    polygonLimit->setDecimals(0);
+    polygonLimit->setIncrement(1.);
+    polygonLimit->setDisplayMinimum(0);
+    polygonLimit->setDisplayMaximum(100000000);
+    polygonLimit->setDefaultValue(20000000);
+    k.polygonLimit = polygonLimit;
+
+    KnobBoolPtr loadBudget = createViewerKnob<KnobBool>(this, page, tr("Load Budget"), kViewerParamLoadBudget,
+                                                        hint(kViewerParamLoadBudget), 1, budgetGroup);
+    k.loadBudget = loadBudget;
+
+    KnobDoublePtr loadLimit = createViewerKnob<KnobDouble>(this, page, tr("Load Limit"), kViewerParamLoadLimit,
+                                                           hint(kViewerParamLoadLimit), 1, budgetGroup);
+    loadLimit->setMinimum(0);
+    loadLimit->setDecimals(0);
+    loadLimit->setIncrement(1.);
+    loadLimit->setDisplayMinimum(0);
+    loadLimit->setDisplayMaximum(1000000000);
+    loadLimit->setDefaultValue(200000000);
+    k.loadLimit = loadLimit;
+
+    KnobBoolPtr countWholeScene = createViewerKnob<KnobBool>(this, page, tr("Count Whole Scene"), kViewerParamCountWholeScene,
+                                                             hint(kViewerParamCountWholeScene), 1, budgetGroup);
+    k.countWholeScene = countWholeScene;
+
+    KnobDoublePtr cullDistance = createViewerKnob<KnobDouble>(this, page, tr("Cull Distance"), kViewerParamCullDistance,
+                                                              hint(kViewerParamCullDistance), 1, budgetGroup);
+    cullDistance->setMinimum(0.);
+    cullDistance->setDisplayMinimum(0.);
+    cullDistance->setDisplayMaximum(10000.);
+    k.cullDistance = cullDistance;
+
+    KnobDoublePtr fractionDistance = createViewerKnob<KnobDouble>(this, page, tr("Fraction Distance"), kViewerParamFractionDistance,
+                                                                  hint(kViewerParamFractionDistance), 1, budgetGroup);
+    fractionDistance->setMinimum(0.);
+    fractionDistance->setDisplayMinimum(0.);
+    fractionDistance->setDisplayMaximum(10000.);
+    k.fractionDistance = fractionDistance;
+
+    KnobDoublePtr fractionPercent = createViewerKnob<KnobDouble>(this, page, tr("Fraction Percent"), kViewerParamFractionPercent,
+                                                                 hint(kViewerParamFractionPercent), 1, budgetGroup);
+    fractionPercent->setMinimum(0.);
+    fractionPercent->setMaximum(100.);
+    fractionPercent->setDisplayMinimum(0.);
+    fractionPercent->setDisplayMaximum(100.);
+    fractionPercent->setDefaultValue(25.);
+    k.fractionPercent = fractionPercent;
+
+    KnobChoicePtr budgetBoxes = createViewerKnob<KnobChoice>(this, page, tr("Budget Boxes"), kViewerParamBudgetBoxes,
+                                                             hint(kViewerParamBudgetBoxes), 1, budgetGroup);
+    budgetBoxes->populateChoices(getBudgetBoxesChoices());
+    budgetBoxes->setDefaultValue((int)eBudgetBoxesBoxWire);
+    k.budgetBoxes = budgetBoxes;
+
+    KnobBoolPtr mapSiblingOverlays = createViewerKnob<KnobBool>(this, page, tr("Map Sibling Overlays"), kViewerParamMapSiblingOverlays,
+                                                                tr("Draws the overlay of a node on another branch of a shared input "
+                                                                   "through that input, so it lines up with the viewed image. Off draws "
+                                                                   "it in its own space."));
+    mapSiblingOverlays->setDefaultValue(true);
+    createViewerKnob<KnobBool>(this, page, tr("Point Markers"), kViewerParamPointMarkers,
+                               tr("Marks every point of the geometry viewed in the 3D view."));
+    createViewerKnob<KnobBool>(this, page, tr("Point Numbers"), kViewerParamPointNumbers,
+                               tr("Writes the number of each point of the geometry viewed beside it, in the 3D view. "
+                                  "Only points in view are numbered, up to a limit per frame."));
+    createViewerKnob<KnobBool>(this, page, tr("Primitive Numbers"), kViewerParamPrimitiveNumbers,
+                               tr("Writes the number of each primitive of the geometry viewed at its centre, in the 3D view. "
+                                  "Only primitives in view are numbered, up to a limit per frame."));
+    createViewerKnob<KnobBool>(this, page, tr("Normals"), kViewerParamNormals,
+                               tr("Draws the N point attribute of the geometry viewed as a line from each point, in the 3D view."));
+    KnobDoublePtr normalScale = createViewerKnob<KnobDouble>(this, page, tr("Normal Scale"), kViewerParamNormalScale,
+                                                             tr("The length, in scene units, a normal of length 1 is drawn at."));
+    normalScale->setDefaultValue(0.1);
+    normalScale->setMinimum(0.);
+    normalScale->setDisplayMinimum(0.);
+    normalScale->setDisplayMaximum(10.);
+    createViewerKnob<KnobString>(this, page, tr("Highlight Group"), kViewerParamHighlightGroup,
+                                 tr("The point group, else the primitive group, of the geometry viewed to highlight in the 3D view. "
+                                    "Empty highlights nothing."));
 
     if (NodePtr node = getNode()) {
         node->declareLayerKnob(layer, 0, LayerKnobSpec::eRoleInputBound);
@@ -1080,6 +1346,7 @@ ViewerInstance::getColourToSave(bool* hasColour,
 
     return true;
 }
+
 bool
 ViewerInstance::knobChanged(KnobI* k,
                             ValueChangedReasonEnum reason,
@@ -1175,7 +1442,7 @@ ViewerInstance::requestRenderFromKnob()
         return;
     }
     ++_imp->knobRenderRequests;
-    if (_imp->uiContext && !getApp()->getProject()->isLoadingProject()) {
+    if (_imp->uiContext.load() && !getApp()->getProject()->isLoadingProject()) {
         renderCurrentFrame(true);
     }
 }
@@ -1183,17 +1450,19 @@ ViewerInstance::requestRenderFromKnob()
 void
 ViewerInstance::redrawOrRenderForColorChange()
 {
-    if (!_imp->uiContext) {
+    ImageBitDepthEnum bitDepth = eImageBitDepthNone;
+    if (!_imp->withUiContext([&bitDepth](OpenGLViewerI* uiContext) { bitDepth = uiContext->getBitDepth(); })) {
         return;
     }
     // A scene has no 8-bit texture to bake into: Storm's view grades its pixels as it draws them,
     // and a render would only re-evaluate the scene and resync it. A progressive delegate's frames
     // come sRGB-encoded without the display transform, which a render would not change either.
-    const bool bakesDisplay = (_imp->uiContext->getBitDepth() == eImageBitDepthByte) && (getActiveInputDataKind() != eDataKindScene);
+    const DataKindEnum activeKind = getActiveInputDataKind();
+    const bool bakesDisplay = (bitDepth == eImageBitDepthByte) && (activeKind != eDataKindScene) && (activeKind != eDataKindGeometry);
     if (bakesDisplay && !getApp()->getProject()->isLoadingProject()) {
         renderCurrentFrame(true);
     } else {
-        _imp->uiContext->redraw();
+        _imp->redrawViewer();
     }
 }
 
@@ -1387,8 +1656,8 @@ ViewerInstance::executeDisconnectTextureRequestOnMainThread(int index,bool clear
 #ifdef NATRON_HAVE_GPU
     _imp->discardStagedFrame(index);
 #endif
-    if (_imp->uiContext) {
-        _imp->uiContext->disconnectInputTexture(index, clearRoD);
+    if (OpenGLViewerI* const uiContext = _imp->uiContext.load()) {
+        uiContext->disconnectInputTexture(index, clearRoD);
     }
 }
 
@@ -1417,17 +1686,24 @@ isRotoPaintNodeInputRecursive(Node* node,
     return false;
 }
 
+// strokeArgs receives the frame args to push on each node set as drawing the stroke; null when invalidating.
 static void
 updateLastStrokeDataRecursively(Node* node,
                                 const NodePtr& rotoPaintNode,
                                 const RectD& lastStrokeBbox,
-                                bool invalidate)
+                                bool invalidate,
+                                FrameArgsToken::Pushes* strokeArgs)
 {
     if ( isRotoPaintNodeInputRecursive(node, rotoPaintNode) ) {
         if (invalidate) {
             node->invalidateLastPaintStrokeDataNoRotopaint();
         } else {
             node->setLastPaintStrokeDataNoRotopaint();
+            const EffectInstancePtr effect = node->getEffectInstance();
+            const ParallelRenderArgsPtr args = effect ? effect->copyFrameArgsDuringPaintStroke(true) : ParallelRenderArgsPtr();
+            if (args && strokeArgs) {
+                strokeArgs->push_back(std::make_pair(effect.get(), args));
+            }
         }
 
         if ( node == rotoPaintNode.get() ) {
@@ -1437,7 +1713,7 @@ updateLastStrokeDataRecursively(Node* node,
         for (int i = 0; i < maxInputs; ++i) {
             NodePtr input = node->getInput(i);
             if (input) {
-                updateLastStrokeDataRecursively(input.get(), rotoPaintNode, lastStrokeBbox, invalidate);
+                updateLastStrokeDataRecursively(input.get(), rotoPaintNode, lastStrokeBbox, invalidate, strokeArgs);
             }
         }
     }
@@ -1448,10 +1724,8 @@ class ViewerParallelRenderArgsSetter
 {
     NodePtr rotoNode;
     NodePtr viewerNode;
-    NodePtr viewerInputNode;
 
 public:
-
     ViewerParallelRenderArgsSetter(double time,
                                    ViewIdx view,
                                    bool isRenderUserInteraction,
@@ -1468,25 +1742,21 @@ public:
         : ParallelRenderArgsSetter(time, view, isRenderUserInteraction, isSequential, abortInfo, treeRoot, textureIndex, timeline, rotoPaintNode, isAnalysis, draftMode, stats)
         , rotoNode(rotoPaintNode)
         , viewerNode(treeRoot)
-        , viewerInputNode()
     {
         ///There can be a case where the viewer input tree does not belong to the project, for example
         ///for the File Dialog preview.
-        if ( viewerInput && !viewerInput->getGroup() ) {
-            viewerInputNode = viewerInput;
+        if (viewerInput && !viewerInput->getGroup()) {
             U64 nodeHash = viewerInput->getHashValue();
 
-            viewerInput->getEffectInstance()->setParallelRenderArgsTLS(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, 1, NodeFrameRequestPtr(), _openGLContext.lock(), textureIndex, timeline, isAnalysis, false, NodesList(), viewerInput->getCurrentRenderThreadSafety(), viewerInput->getCurrentOpenGLRenderSupport(), draftMode, stats);
+            const EffectInstancePtr effect = viewerInput->getEffectInstance();
+            pushArgs(effect.get(), effect->createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, 1, NodeFrameRequestPtr(), _openGLContext.lock(), textureIndex, timeline, isAnalysis, false, NodesList(), viewerInput->getCurrentRenderThreadSafety(), viewerInput->getCurrentOpenGLRenderSupport(), draftMode, stats));
         }
     }
 
     virtual ~ViewerParallelRenderArgsSetter()
     {
         if (rotoNode) {
-            updateLastStrokeDataRecursively(viewerNode.get(), rotoNode, RectD(), true);
-        }
-        if (viewerInputNode) {
-            viewerInputNode->getEffectInstance()->invalidateParallelRenderArgsTLS();
+            updateLastStrokeDataRecursively(viewerNode.get(), rotoNode, RectD(), true, NULL);
         }
     }
 };
@@ -1553,19 +1823,26 @@ viewerTakesCpuFramesOnly(OpenGLViewerI* uiContext)
 #ifdef NATRON_HAVE_GPU
 // The GPU viewer process does not read a matte from a second plane, and a
 // root rendered for only part of the texture would drop the tiles found in the cache.
-bool
-viewerFrameCanTakeDeviceRoot(const ViewerArgs& inArgs,
-                             const std::list<ImageLayerDesc>& components,
-                             bool cpuFramesOnly)
+// Empty when the viewer can take the frame's root on the device, else why it cannot.
+std::string
+whyViewerFrameTakesNoDeviceRoot(const ViewerArgs& inArgs,
+                                const std::list<ImageLayerDesc>& components,
+                                bool cpuFramesOnly)
 {
     if (cpuFramesOnly) {
-        return false;
+        return "the viewer takes CPU frames only";
     }
     if ((inArgs.channels == eDisplayChannelsMatte) && (components.size() > 1)) {
-        return false;
+        return "the matte is read from a second plane";
+    }
+    if (inArgs.isDoingPartialUpdates) {
+        return "the frame is a partial update";
+    }
+    if (inArgs.params->nbCachedTile != 0) {
+        return "part of the frame was found in the cache";
     }
 
-    return !inArgs.isDoingPartialUpdates && (inArgs.params->nbCachedTile == 0);
+    return std::string();
 }
 
 /**
@@ -1667,6 +1944,49 @@ private:
     std::list<std::weak_ptr<Entry>> _waiting;
 };
 
+// Logs each reason the first time a viewer frame renders its root off the device for it.
+void
+noteRootOffDevice(const std::string& reason)
+{
+    static std::mutex mutex;
+    static std::set<std::string> logged;
+    {
+        std::lock_guard<std::mutex> k(mutex);
+        if (!logged.insert(reason).second) {
+            return;
+        }
+    }
+    qInfo().noquote() << QString::fromLatin1("Viewer frame root not on the device: %1").arg(QString::fromStdString(reason));
+}
+
+const char*
+placementReasonText(FrameGraph::PlacementReason reason)
+{
+    switch (reason) {
+    case FrameGraph::PlacementReason::None:
+        // Also what a task keeps when placement did not run, GPU placement being unavailable.
+        return "not placed";
+    case FrameGraph::PlacementReason::InvalidGraph:
+        return "graph has a cycle";
+    case FrameGraph::PlacementReason::NoGpuPath:
+        return "no GPU path";
+    case FrameGraph::PlacementReason::DownscaleUnsupported:
+        return "no downscale";
+    case FrameGraph::PlacementReason::Cached:
+        return "cached";
+    case FrameGraph::PlacementReason::Identity:
+        return "identity";
+    case FrameGraph::PlacementReason::RawRunAllOrNothing:
+        return "raw run on the CPU";
+    case FrameGraph::PlacementReason::WouldFormCycle:
+        return "would form a cycle";
+    case FrameGraph::PlacementReason::CostModel:
+        return "cost model";
+    }
+
+    return "unknown";
+}
+
 // Counts a frame the hand-off refused, logging each reason the first time it is given in the session.
 void
 noteHandoffRefusal(const RenderStatsPtr& stats,
@@ -1716,7 +2036,11 @@ buildViewerFrameGraph(const FrameRenderContextPtr& context,
                       bool cpuFramesOnly)
 {
 #ifdef NATRON_HAVE_GPU
-    context->setWantsRootOnDevice(viewerFrameCanTakeDeviceRoot(inArgs, components, cpuFramesOnly));
+    const std::string noDeviceRoot = whyViewerFrameTakesNoDeviceRoot(inArgs, components, cpuFramesOnly);
+    context->setWantsRootOnDevice(noDeviceRoot.empty());
+    if (!noDeviceRoot.empty() && !cpuFramesOnly) {
+        noteRootOffDevice(noDeviceRoot);
+    }
 #else
     Q_UNUSED(cpuFramesOnly);
 #endif
@@ -1819,8 +2143,8 @@ computeViewerFrameEligibility(const ParallelRenderArgsSetter* setter,
     return eligibility;
 }
 
-// Submits the viewer input's render of one frame to the RenderScheduler, or returns null and counts why it falls
-// back to renderRoI.
+// Submits the viewer input's render of one frame to the RenderScheduler, or returns null and, if countFallback,
+// counts why it falls back to renderRoI.
 FrameFuturePtr
 submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
                                    const std::shared_ptr<FrameRequestMap>& request,
@@ -1831,8 +2155,9 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
                                    const std::list<ImageLayerDesc>& components,
                                    ImageBitDepthEnum bitdepth,
                                    const RenderStatsPtr& stats,
-                                   OpenGLViewerI* uiContext,
+                                   bool cpuFramesOnly,
                                    GpuPlacementSnapshotBuilder* placementBuilder,
+                                   bool countFallback,
                                    FrameRenderContextPtr* contextOut)
 {
     const ViewerInstance::SchedulerEligibility eligibility = computeViewerFrameEligibility(setter, request, inArgs, hasRotoPaintNode);
@@ -1840,7 +2165,7 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
     if (ViewerInstance::isFrameEligibleForScheduler(eligibility, &reason)) {
         FrameRenderContextPtr context = FrameRenderContext::createFromSetter(*setter, inArgs.params->abortInfo, stats, inArgs.params->time, view);
         context->setRequest(request);
-        FrameGraph graph = buildViewerFrameGraph(context, inArgs, view, roi, components, bitdepth, viewerTakesCpuFramesOnly(uiContext));
+        FrameGraph graph = buildViewerFrameGraph(context, inArgs, view, roi, components, bitdepth, cpuFramesOnly);
         if (graph.tasks.empty()) {
             reason = "request does not reach the viewer input";
         } else {
@@ -1852,6 +2177,16 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
             } else {
                 placeRenderGraph(graph, context);
             }
+#ifdef NATRON_HAVE_GPU
+            const FrameGraph::Task& root = graph.tasks.front();
+            if (context->wantsRootOnDevice() && (root.device != FrameGraph::Device::Gpu) && root.key.node) {
+                std::string why = root.key.node->getPluginID() + " renders on the CPU (" + placementReasonText(root.placementReason);
+                if (!root.placementDetail.empty()) {
+                    why += ": " + root.placementDetail;
+                }
+                noteRootOffDevice(why + ")");
+            }
+#endif
             if (contextOut) {
                 *contextOut = context;
             }
@@ -1859,14 +2194,34 @@ submitViewerFrameToRenderScheduler(const ParallelRenderArgsSetter* setter,
             return appPTR->getRenderScheduler()->submit(context, std::move(graph), RenderScheduler::Priority::Interactive);
         }
     }
-    if (reason && stats) {
+    if (reason && stats && countFallback) {
         stats->incLegacyFallbacks(std::string("viewer: ") + reason);
     }
+#ifdef NATRON_HAVE_GPU
+    if (reason && countFallback && !cpuFramesOnly) {
+        noteRootOffDevice(std::string("not scheduled, rendered by renderRoI: ") + reason);
+    }
+#endif
 
     return FrameFuturePtr();
 }
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
+
+bool
+ViewerInstance::ViewerInstancePrivate::readCompositingOperator(ViewerCompositingOperatorEnum* op) const
+{
+    return withUiContext([op](OpenGLViewerI* viewer) { *op = viewer->getCompositingOperator(); });
+}
+
+bool
+ViewerInstance::ViewerInstancePrivate::takesCpuFramesOnly() const
+{
+    bool cpuFramesOnly = true;
+    withUiContext([&cpuFramesOnly](OpenGLViewerI* viewer) { cpuFramesOnly = viewerTakesCpuFramesOnly(viewer); });
+
+    return cpuFramesOnly;
+}
 
 void
 ViewerInstance::setSchedulerResultHookForTests(const SchedulerResultHook& hook)
@@ -2605,22 +2960,16 @@ struct ViewerInstance::GpuPlacementUiState {
 bool
 ViewerInstance::readGpuPlacementUiState(GpuPlacementUiState* state) const
 {
-    // What the UI context would answer, read here because a knob's value can need the GIL, which the main thread may
-    // hold while it waits on the mutex below.
+    // What the UI context would answer, read from the knob outside the UI context's lock.
     const KnobBoolPtr userRoI = getKnobByNameAndType<KnobBool>(kViewerParamEnableUserRoI);
     state->userRoIEnabled = userRoI && userRoI->getValue();
 
-    std::lock_guard<std::mutex> k(_imp->gpuPlacementUiContextMutex);
-    OpenGLViewerI* uiContext = _imp->uiContext;
-    if (!uiContext) {
-        return false;
-    }
-    state->view = uiContext->getCurrentView();
-    state->inputCount = (uiContext->getCompositingOperator() == eViewerCompositingOperatorNone) ? 1 : 2;
-    state->zoomFactor = uiContext->getZoomFactor();
-    state->cpuFramesOnly = viewerTakesCpuFramesOnly(uiContext);
-
-    return true;
+    return _imp->withUiContext([state](OpenGLViewerI* uiContext) {
+        state->view = uiContext->getCurrentView();
+        state->inputCount = (uiContext->getCompositingOperator() == eViewerCompositingOperatorNone) ? 1 : 2;
+        state->zoomFactor = uiContext->getZoomFactor();
+        state->cpuFramesOnly = viewerTakesCpuFramesOnly(uiContext);
+    });
 }
 
 bool
@@ -2631,22 +2980,17 @@ ViewerInstance::getGpuPlacementRoI(int textureIndex,
                                    bool exact,
                                    RectI* roi) const
 {
-    std::lock_guard<std::mutex> k(_imp->gpuPlacementUiContextMutex);
-    OpenGLViewerI* uiContext = _imp->uiContext;
-    if (!uiContext) {
-        return false;
-    }
-    if (exact) {
-        *roi = uiContext->getExactImageRectangleDisplayed(textureIndex, rod, par, mipmapLevel);
-    } else {
-        // Regions can depend on the RoI, so this asks for the tile-rounded one a real render would.
-        std::vector<RectI> tiles, tilesRounded;
-        int tileSize;
-        RectI roiNotRounded;
-        *roi = uiContext->getImageRectangleDisplayedRoundedToTileSize(textureIndex, rod, par, mipmapLevel, &tiles, &tilesRounded, &tileSize, &roiNotRounded);
-    }
-
-    return true;
+    return _imp->withUiContext([&](OpenGLViewerI* uiContext) {
+        if (exact) {
+            *roi = uiContext->getExactImageRectangleDisplayed(textureIndex, rod, par, mipmapLevel);
+        } else {
+            // Regions can depend on the RoI, so this asks for the tile-rounded one a real render would.
+            std::vector<RectI> tiles, tilesRounded;
+            int tileSize;
+            RectI roiNotRounded;
+            *roi = uiContext->getImageRectangleDisplayedRoundedToTileSize(textureIndex, rod, par, mipmapLevel, &tiles, &tilesRounded, &tileSize, &roiNotRounded);
+        }
+    });
 }
 
 void
@@ -2791,7 +3135,7 @@ ViewerInstance::runGpuPlacementDryRun(const AbortableRenderInfoPtr& abortInfo)
     }
     const ViewerInstancePrivate::GpuPlacementStamp stamp = _imp->currentGpuPlacementStamp();
     GpuPlacementSnapshotBuilder builder;
-    if ((appPTR->getRenderSchedulerMode() != eRenderSchedulerModeTaskGraph) || !isGpuPlacementAvailable()) {
+    if (!isGpuPlacementAvailable()) {
         builder.addUnplacedGraph();
     } else {
         const SequenceTime time = (SequenceTime)getTimeline()->currentFrame();
@@ -2835,9 +3179,13 @@ ViewerInstance::getViewerArgsAndRenderViewer(SequenceTime time,
         placementBuilder.emplace();
         placementStamp = _imp->currentGpuPlacementStamp();
     }
+    ViewerCompositingOperatorEnum compositing = eViewerCompositingOperatorNone;
+    if (!_imp->readCompositingOperator(&compositing)) {
+        return eViewerRenderRetCodeFail;
+    }
     for (int i = 0; i < 2; ++i) {
         args[i] = std::make_shared<ViewerArgs>();
-        if ( (i == 1) && (_imp->uiContext->getCompositingOperator() == eViewerCompositingOperatorNone) ) {
+        if ((i == 1) && (compositing == eViewerCompositingOperatorNone)) {
             break;
         }
 
@@ -2877,6 +3225,7 @@ ViewerInstance::getViewerArgsAndRenderViewer(SequenceTime time,
                                            false,
                                            stats);
         noteActiveViewerBranch(tls, thisNode);
+        FrameArgsToken strokeArgs;
         NodesList rotoPaintNodes;
         if (rotoPaintNode) {
             if (activeStroke) {
@@ -2928,7 +3277,9 @@ ViewerInstance::getViewerArgsAndRenderViewer(SequenceTime time,
                     for (NodesList::iterator it = rotoPaintNodes.begin(); it != rotoPaintNodes.end(); ++it) {
                         (*it)->prepareForNextPaintStrokeRender();
                     }
-                    updateLastStrokeDataRecursively(thisNode.get(), rotoPaintNode, lastStrokeBbox, false);
+                    FrameArgsToken::Pushes strokePushes;
+                    updateLastStrokeDataRecursively(thisNode.get(), rotoPaintNode, lastStrokeBbox, false, &strokePushes);
+                    strokeArgs = FrameArgsToken(strokePushes);
                 } else {
                     ///The drawing is already up to date: all changes have been taken into account for this event
                     args[i].reset();
@@ -3036,7 +3387,8 @@ ViewerInstance::renderViewer(ViewIdx view,
                              const ViewerCurrentFrameRequestSchedulerStartArgsPtr& request,
                              const RenderStatsPtr& stats)
 {
-    if (!_imp->uiContext) {
+    ViewerCompositingOperatorEnum compositing = eViewerCompositingOperatorNone;
+    if (!_imp->readCompositingOperator(&compositing)) {
         return eViewerRenderRetCodeFail;
     }
 
@@ -3064,7 +3416,7 @@ ViewerInstance::renderViewer(ViewIdx view,
     } interactive;
     for (int i = 0; i < 2; ++i) {
         if (args[i] && args[i]->params) {
-            if ( (i == 1) && (_imp->uiContext->getCompositingOperator() == eViewerCompositingOperatorNone) ) {
+            if ((i == 1) && (compositing == eViewerCompositingOperatorNone)) {
                 args[i]->params->tiles.clear();
                 break;
             }
@@ -3292,7 +3644,7 @@ ViewerInstance::getRenderViewerArgsAndCheckCache_public(SequenceTime time,
     return stat;
 }
 
-void
+bool
 ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
                                                const ViewIdx view,
                                                const int textureIndex,
@@ -3300,9 +3652,18 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
                                                const bool isSequential,
                                                ViewerArgs* outArgs)
 {
-    assert(_imp->uiContext);
+    double zoomFactor = 1.;
+    bool userRoIEnabled = false;
+    ImageBitDepthEnum bitDepth = eImageBitDepthNone;
+    if (!_imp->withUiContext([&](OpenGLViewerI* uiContext) {
+            zoomFactor = uiContext->getZoomFactor();
+            userRoIEnabled = uiContext->isUserRegionOfInterestEnabled();
+            bitDepth = uiContext->getBitDepth();
+        })) {
+        return false;
+    }
 
-    computeMipmapLevels(_imp->uiContext->getZoomFactor(), outArgs);
+    computeMipmapLevels(zoomFactor, outArgs);
 
     // The hash of the node to render, we store it and make sure we never call getHash() again for the render of this frame.
     // It is the hash the metadata read here belong to, so the PAR placing the tiles looked up
@@ -3322,7 +3683,7 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
     }
 
     // Did the user enabled the user roi from the viewer UI?
-    outArgs->userRoIEnabled = _imp->uiContext->isUserRegionOfInterestEnabled();
+    outArgs->userRoIEnabled = userRoIEnabled;
 
     outArgs->params = std::make_shared<UpdateViewerParams>();
 
@@ -3340,7 +3701,7 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
     outArgs->params->setUniqueID(textureIndex);
 
     // The user requested bitdepth of the textures
-    outArgs->params->depth = _imp->uiContext->getBitDepth();
+    outArgs->params->depth = bitDepth;
 
     // The frame number
     outArgs->params->time = time;
@@ -3367,6 +3728,8 @@ ViewerInstance::setupMinimalUpdateViewerParams(const SequenceTime time,
 
     // Flag that we are going to render
     outArgs->isRenderingFlag = std::make_shared<RenderingFlagSetter>( getNode() );
+
+    return true;
 } // ViewerInstance::setupMinimalUpdateViewerParams
 
 void
@@ -3521,7 +3884,11 @@ ViewerInstance::getViewerRoIAndTexture(const RectD& rod,
     outArgs->params->tiles.clear();
     outArgs->params->nbCachedTile = 0;
     if (!useCache || outArgs->forceRender) {
-        outArgs->params->roi = _imp->uiContext->getExactImageRectangleDisplayed(outArgs->params->textureIndex, rod, outArgs->params->pixelAspectRatio, mipmapLevel);
+        if (!_imp->withUiContext([&](OpenGLViewerI* uiContext) {
+                outArgs->params->roi = uiContext->getExactImageRectangleDisplayed(outArgs->params->textureIndex, rod, outArgs->params->pixelAspectRatio, mipmapLevel);
+            })) {
+            return eViewerRenderRetCodeFail;
+        }
         outArgs->params->roiNotRoundedToTileSize = outArgs->params->roi;
 
         UpdateViewerParams::CachedTile tile;
@@ -3563,7 +3930,11 @@ ViewerInstance::getViewerRoIAndTexture(const RectD& rod,
 
     } else {
         std::vector<RectI> tiles, tilesRounded;
-        outArgs->params->roi = _imp->uiContext->getImageRectangleDisplayedRoundedToTileSize(outArgs->params->textureIndex, rod, outArgs->params->pixelAspectRatio, mipmapLevel, &tiles, &tilesRounded, &outArgs->params->tileSize, &outArgs->params->roiNotRoundedToTileSize);
+        if (!_imp->withUiContext([&](OpenGLViewerI* uiContext) {
+                outArgs->params->roi = uiContext->getImageRectangleDisplayedRoundedToTileSize(outArgs->params->textureIndex, rod, outArgs->params->pixelAspectRatio, mipmapLevel, &tiles, &tilesRounded, &outArgs->params->tileSize, &outArgs->params->roiNotRoundedToTileSize);
+            })) {
+            return eViewerRenderRetCodeFail;
+        }
 
         assert(tiles.size() == tilesRounded.size());
 
@@ -3817,7 +4188,11 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     if (textureIndex == 0) {
         outArgs->activeInputIndex =  activeA;
     } else {
-        if (_imp->uiContext->getCompositingOperator() == eViewerCompositingOperatorNone) {
+        ViewerCompositingOperatorEnum compositing = eViewerCompositingOperatorNone;
+        if (!_imp->readCompositingOperator(&compositing)) {
+            return eViewerRenderRetCodeFail;
+        }
+        if (compositing == eViewerCompositingOperatorNone) {
             outArgs->activeInputIndex = -1;
         } else {
             outArgs->activeInputIndex =  activeB;
@@ -3850,7 +4225,8 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     }
     // The scene action resolves disabled nodes itself, so a scene is evaluated from the input
     // as connected rather than from the nearest non-disabled node.
-    outArgs->sceneUpstream = upstreamInput && upstreamInput->producesSceneData();
+    outArgs->geometryUpstream = upstreamInput && upstreamInput->producesGeometryData();
+    outArgs->sceneUpstream = upstreamInput && (outArgs->geometryUpstream || upstreamInput->producesSceneData());
     if (outArgs->sceneUpstream) {
         outArgs->activeInputToRender = upstreamInput;
     }
@@ -3861,7 +4237,9 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     }
 
     // Fetch the render parameters from the Viewer UI
-    setupMinimalUpdateViewerParams(time, view, textureIndex, abortInfo, isSequential, outArgs);
+    if (!setupMinimalUpdateViewerParams(time, view, textureIndex, abortInfo, isSequential, outArgs)) {
+        return eViewerRenderRetCodeFail;
+    }
 
     // Playback gets no overlay images: they serve a node being edited, and a pass per played frame
     // would render every such node twice.
@@ -3874,7 +4252,11 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
         request.view = view;
         request.draftMode = outArgs->draftModeEnabled;
         request.mipmapLevel = outArgs->draftModeEnabled ? outArgs->mipmapLevelWithDraft : outArgs->mipmapLevelWithoutDraft;
-        request.visibleCanonical = _imp->uiContext->getImageRectangleDisplayed(RectI(-maxCoord, -maxCoord, maxCoord, maxCoord), 1., 0);
+        if (!_imp->withUiContext([&request, maxCoord](OpenGLViewerI* uiContext) {
+                request.visibleCanonical = uiContext->getImageRectangleDisplayed(RectI(-maxCoord, -maxCoord, maxCoord, maxCoord), 1., 0);
+            })) {
+            return eViewerRenderRetCodeFail;
+        }
         for (const EffectInstancePtr& effect : effectsRequestingOverlayImagesUpstream(getNode(), outArgs->activeInputIndex)) {
             if (effect->overlayImagesStale(request)) {
                 outArgs->staleOverlayImageEffects.push_back(effect);
@@ -3901,29 +4283,49 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
     const int textureIndex = inArgs.params->textureIndex;
     ScenePayload scene;
     std::string error;
-    EffectInstance::RenderRoIRetCode code;
-    EffectInstance::takeLastPullFresh();
-    try {
-        code = inArgs.activeInputToRender->evaluateScene(EffectInstance::EvaluateSceneArgs(inArgs.params->time, inArgs.params->view), &scene, &error);
-    } catch (const std::exception& e) {
-        code = EffectInstance::eRenderRoIRetCodeFailed;
-        error = e.what();
-    } catch (...) {
-        code = EffectInstance::eRenderRoIRetCodeFailed;
-    }
-    if (EffectInstance::takeLastPullFresh() && (code == EffectInstance::eRenderRoIRetCodeOk)) {
-        getNode()->noteInputExecution(inArgs.activeInputIndex);
-    }
+    bool ok = false;
+    const SceneEvaluationContext context(_imp->sceneContextId, getSceneLoadSet(), std::make_shared<SceneLoadReach>());
+    std::unique_lock<std::mutex> publish(_imp->scenePublishMutex, std::defer_lock);
+    bool superseded = false;
+    if (inArgs.geometryUpstream) {
+        bool aborted = false;
+        ok = evaluateGeometryInput(inArgs, &scene, &error, &aborted, publish, &superseded);
+        if (aborted) {
+            renderEndedWithoutImage(textureIndex, inArgs.params->abortInfo->getRenderAge());
 
-    if (code == EffectInstance::eRenderRoIRetCodeAborted) {
-        renderEndedWithoutImage(textureIndex, inArgs.params->abortInfo->getRenderAge());
+            return eViewerRenderRetCodeRedraw;
+        }
+    } else {
+        EffectInstance::RenderRoIRetCode code;
+        EffectInstance::takeLastPullFresh();
+        try {
+            code = inArgs.activeInputToRender->evaluateScene(EffectInstance::EvaluateSceneArgs(inArgs.params->time, inArgs.params->view, context), &scene, &error);
+        } catch (const std::exception& e) {
+            code = EffectInstance::eRenderRoIRetCodeFailed;
+            error = e.what();
+        } catch (...) {
+            code = EffectInstance::eRenderRoIRetCodeFailed;
+        }
+        if (EffectInstance::takeLastPullFresh() && (code == EffectInstance::eRenderRoIRetCodeOk)) {
+            getNode()->noteInputExecution(inArgs.activeInputIndex);
+        }
 
-        return eViewerRenderRetCodeRedraw;
+        if (code == EffectInstance::eRenderRoIRetCodeAborted) {
+            renderEndedWithoutImage(textureIndex, inArgs.params->abortInfo->getRenderAge());
+
+            return eViewerRenderRetCodeRedraw;
+        }
+        ok = (code == EffectInstance::eRenderRoIRetCodeOk);
     }
-
-    const bool ok = (code == EffectInstance::eRenderRoIRetCodeOk);
     if (!ok && error.empty()) {
         error = inArgs.activeInputToRender->getScriptName_mt_safe() + ": scene evaluation failed";
+    }
+    if (!superseded && !publish.owns_lock()) {
+        superseded = !claimScenePublish(inArgs, publish);
+    }
+    if (superseded) {
+        // A newer evaluation is already shown: publishing this one would bring an older edit back.
+        return eViewerRenderRetCodeRedraw;
     }
     if ((textureIndex == 0) || (textureIndex == 1)) {
         {
@@ -3931,7 +4333,10 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
             _imp->lastScene[textureIndex] = ok ? scene : ScenePayload();
             _imp->lastSceneError[textureIndex] = ok ? std::string() : error;
             _imp->lastSceneOk[textureIndex] = ok;
+            _imp->lastSceneLoadSet[textureIndex] = context.loadSet;
+            _imp->lastSceneReach[textureIndex] = context.reach;
         }
+        publish.unlock();
         Q_EMIT sceneEvaluated(textureIndex);
     }
 
@@ -3939,6 +4344,101 @@ ViewerInstance::evaluateSceneInput(ViewerArgs& inArgs)
     // itself, and Fail would stop playback and clear the whole viewer for what the 3D view shows.
     return eViewerRenderRetCodeBlack;
 } // ViewerInstance::evaluateSceneInput
+
+bool
+ViewerInstance::evaluateGeometryInput(ViewerArgs& inArgs,
+                                      ScenePayload* scene,
+                                      std::string* error,
+                                      bool* aborted,
+                                      std::unique_lock<std::mutex>& publish,
+                                      bool* superseded)
+{
+    const int textureIndex = inArgs.params->textureIndex;
+    // Read before evaluating, so an edit made during the evaluation leaves the detail outdated.
+    const NodePtr sourceNode = inArgs.activeInputToRender->getNode();
+    const U64 sourceHash = sourceNode ? sourceNode->getHashValue() : 0;
+    GeoDetailConstPtr detail;
+    EffectInstance::RenderRoIRetCode code;
+    try {
+        code = inArgs.activeInputToRender->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(inArgs.params->time, inArgs.params->view), &detail, error);
+    } catch (const std::exception& e) {
+        code = EffectInstance::eRenderRoIRetCodeFailed;
+        *error = e.what();
+    } catch (...) {
+        code = EffectInstance::eRenderRoIRetCodeFailed;
+    }
+    *aborted = (code == EffectInstance::eRenderRoIRetCodeAborted);
+    if ((code != EffectInstance::eRenderRoIRetCodeOk) || ((textureIndex != 0) && (textureIndex != 1))) {
+        return false;
+    }
+
+    std::shared_ptr<GeoViewerLayer> layer;
+    {
+        std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
+        if (!_imp->geometryLayers[textureIndex]) {
+            _imp->geometryLayers[textureIndex] = std::make_shared<GeoViewerLayer>("viewer-" + getScriptName_mt_safe() + "-" + std::to_string(textureIndex));
+        }
+        layer = _imp->geometryLayers[textureIndex];
+    }
+    if (!claimScenePublish(inArgs, publish)) {
+        *superseded = true;
+
+        return false;
+    }
+
+    return layer->serveFrame(detail, inArgs.params->time, inArgs.params->isSequential, scene, error, sourceNode, sourceHash);
+} // ViewerInstance::evaluateGeometryInput
+
+bool
+ViewerInstance::claimScenePublish(const ViewerArgs& inArgs,
+                                  std::unique_lock<std::mutex>& publish)
+{
+    publish.lock();
+    // Playback shows every frame in order; only interactive renders can finish out of order.
+    if (inArgs.params->isSequential) {
+        return true;
+    }
+
+    return _imp->checkAndUpdateDisplayAge(inArgs.params->textureIndex, inArgs.params->abortInfo->getRenderAge());
+}
+
+struct ViewerInstance::PendingViewerRender {
+    // The frame args are thread-local, so a driven render drops them on the preparing thread right after
+    // preparation. Declared first so that, otherwise, they outlive everything rendered under them.
+    ViewerParallelRenderArgsSetterPtr frameArgs;
+
+    // Set by the caller when the scheduler thread prepares the render and another thread completes it: nothing may
+    // then pull synchronously or bind the render to the preparing thread.
+    bool driven = false;
+    // Why a driven render must run synchronously instead.
+    const char* fallbackReason = nullptr;
+    bool needsCompletion = false;
+
+    ViewIdx view;
+    bool singleThreaded = false;
+    bool isSequentialRender = false;
+    U64 viewerHash = 0;
+    NodePtr rotoPaintNode;
+    ViewerCurrentFrameRequestSchedulerStartArgsPtr request;
+    RenderStatsPtr stats;
+    GpuPlacementSnapshotBuilder* placementBuilder = nullptr;
+    ViewerArgs* inArgs = nullptr;
+
+    std::shared_ptr<FrameRequestMap> requestPassData;
+    std::unique_ptr<EffectInstance::NotifyRenderingStarted_RAII> renderingNotifier;
+
+    bool useTextureCache = false;
+    double par = 1.;
+    ImageBitDepthEnum imageDepth = eImageBitDepthFloat;
+    std::list<ImageLayerDesc> requestedComponents;
+    int alphaChannelIndex = -1;
+    std::vector<RectI> splitRoi;
+
+    // The first rect is submitted when preparing; a null future then means it renders through renderRoI.
+    bool firstRectSubmitted = false;
+    FrameFuturePtr future;
+    FrameRenderContextPtr frameContext;
+};
 
 ViewerInstance::ViewerRenderRetCode
 ViewerInstance::renderViewer_internal(ViewIdx view,
@@ -3953,7 +4453,35 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
                                       GpuPlacementSnapshotBuilder* placementBuilder,
                                       ViewerArgs& inArgs)
 {
+    const SceneWorker::InteractiveRender interactive;
+    PendingViewerRender pending;
+    const ViewerRenderRetCode prepared = prepareViewerRender(view, singleThreaded, isSequentialRender, viewerHash, rotoPaintNode, useTLS, request, stats, placementBuilder, inArgs, &pending);
+
+    if (!pending.needsCompletion) {
+        return prepared;
+    }
+
+    return completeViewerRender(pending);
+}
+
+ViewerInstance::ViewerRenderRetCode
+ViewerInstance::prepareViewerRender(ViewIdx view,
+                                    bool singleThreaded,
+                                    bool isSequentialRender,
+                                    U64 viewerHash,
+                                    const NodePtr& rotoPaintNode,
+                                    bool useTLS,
+                                    const ViewerCurrentFrameRequestSchedulerStartArgsPtr& request,
+                                    const RenderStatsPtr& stats,
+                                    GpuPlacementSnapshotBuilder* placementBuilder,
+                                    ViewerArgs& inArgs,
+                                    PendingViewerRender* pending)
+{
+    const utilityProfile::Span timed("viewer_prepare");
     assert(inArgs.activeInputToRender);
+
+    pending->needsCompletion = false;
+    pending->fallbackReason = nullptr;
 
     // The request was queued behind a render and its node may have been destroyed since.
     const NodePtr activeInputNode = inArgs.activeInputToRender->getNode();
@@ -3961,15 +4489,39 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
         return eViewerRenderRetCodeRedraw;
     }
 
+    if (pending->driven) {
+        if (inArgs.sceneUpstream) {
+            pending->fallbackReason = "scene input";
+        } else if (inArgs.deepUpstream) {
+            pending->fallbackReason = "deep input";
+        } else if (inArgs.isDoingPartialUpdates) {
+            pending->fallbackReason = "partial updates";
+        } else if (rotoPaintNode) {
+            pending->fallbackReason = "paint stroke";
+        } else if (!inArgs.staleOverlayImageEffects.empty()) {
+            pending->fallbackReason = "stale overlay images";
+        }
+        if (pending->fallbackReason) {
+            return eViewerRenderRetCodeRender;
+        }
+    }
+
     if (inArgs.sceneUpstream) {
+        // The scene action runs under no frame args of this render, so the thread is the only
+        // place aborted() can find it: without this no edit or newer request stops the cook.
+        if (AbortableThread* isAbortable = dynamic_cast<AbortableThread*>(QThread::currentThread())) {
+            isAbortable->setAbortInfo(!isSequentialRender, inArgs.params->abortInfo, getNode()->getEffectInstance());
+        }
+
         return evaluateSceneInput(inArgs);
     }
 
     // We are in the render thread, we may not have computed the RoD and lookup the cache yet
 
-    ViewerParallelRenderArgsSetterPtr frameArgs;
+    ViewerParallelRenderArgsSetterPtr& frameArgs = pending->frameArgs;
 
     if (useTLS) {
+        const utilityProfile::Span argsTimed("viewer_frame_args");
         frameArgs = std::make_shared<ViewerParallelRenderArgsSetter>(inArgs.params->time,
                                                                      inArgs.params->view,
                                                                      !isSequentialRender,
@@ -3991,7 +4543,11 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
         // Since we will most likely need to compute the RoD now, we MUST setup the thread local
         // storage otherwise functions like EffectInstance::aborted() would not work.
 
-        ViewerRenderRetCode retcode = getRoDAndLookupCache(false, viewerHash, rotoPaintNode, stats, &inArgs);
+        ViewerRenderRetCode retcode;
+        {
+            const utilityProfile::Span lookup("rod_lookup");
+            retcode = getRoDAndLookupCache(false, viewerHash, rotoPaintNode, stats, &inArgs);
+        }
         if (retcode != eViewerRenderRetCodeRender) {
             return retcode;
         }
@@ -4002,7 +4558,8 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
             return eViewerRenderRetCodeRender;
         }
     }
-    AbortableThread* isAbortable = dynamic_cast<AbortableThread*>( QThread::currentThread() );
+    // A driven render is prepared on the scheduler thread, which is abortable too but prepares every frame.
+    AbortableThread* isAbortable = pending->driven ? nullptr : dynamic_cast<AbortableThread*>(QThread::currentThread());
     if (isAbortable) {
         isAbortable->setAbortInfo( !isSequentialRender, inArgs.params->abortInfo, getNode()->getEffectInstance() );
     }
@@ -4058,21 +4615,25 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
     }
 
     ///Notify the gui we're rendering.
-    EffectInstance::NotifyRenderingStarted_RAII renderingNotifier( getNode().get() );
+    pending->renderingNotifier.reset(new EffectInstance::NotifyRenderingStarted_RAII(getNode().get()));
 
-    std::shared_ptr<FrameRequestMap> requestPassData;
+    std::shared_ptr<FrameRequestMap>& requestPassData = pending->requestPassData;
     if (useTLS) {
         const RectD canonicalRoi = roi.toCanonical(inArgs.params->mipmapLevel, inArgs.params->pixelAspectRatio, inArgs.params->rod);
 
         requestPassData = std::make_shared<FrameRequestMap>();
-        StatusEnum stat = EffectInstance::computeRequestPass(inArgs.params->time, view, inArgs.params->mipmapLevel, canonicalRoi, getNode(), *requestPassData);
+        StatusEnum stat;
+        {
+            const utilityProfile::Span pass("request_pass");
+            stat = EffectInstance::computeRequestPass(inArgs.params->time, view, inArgs.params->mipmapLevel, canonicalRoi, getNode(), *requestPassData);
+        }
         if (stat == eStatusFailed) {
             return eViewerRenderRetCodeFail;
         }
 
+        const utilityProfile::Span updateTimed("viewer_update_requests");
         frameArgs->updateNodesRequest(*requestPassData);
     }
-    const bool taskGraphMode = appPTR->getRenderSchedulerMode() == eRenderSchedulerModeTaskGraph;
 
     // Under frame args this is the snapshot the frame's request pass and hashes were taken with.
     const NodeMetadataConstPtr renderMetadata = inArgs.activeInputToRender->getRenderMetadata(inArgs.params->time, view);
@@ -4140,7 +4701,66 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
         stats->setGlobalRenderInfosForNode(getNode(), inArgs.params->rod, channelsRendered, true, true, inArgs.params->mipmapLevel);
     }
 
-//#pragma message WARN("Implement Viewer so it accepts OpenGL Textures in input")
+    pending->view = view;
+    pending->singleThreaded = singleThreaded;
+    pending->isSequentialRender = isSequentialRender;
+    pending->viewerHash = viewerHash;
+    pending->rotoPaintNode = rotoPaintNode;
+    pending->request = request;
+    pending->stats = stats;
+    pending->placementBuilder = placementBuilder;
+    pending->inArgs = &inArgs;
+    pending->useTextureCache = useTextureCache;
+    pending->par = par;
+    pending->imageDepth = imageDepth;
+    pending->requestedComponents = requestedComponents;
+    pending->alphaChannelIndex = alphaChannelIndex;
+    pending->splitRoi = splitRoi;
+
+    if (!inArgs.deepUpstream) {
+        const utilityProfile::Span submitTimed("viewer_submit");
+        pending->firstRectSubmitted = true;
+        pending->future = submitViewerFrameToRenderScheduler(frameArgs.get(), requestPassData, inArgs, bool(rotoPaintNode), view, splitRoi[0], requestedComponents, imageDepth, stats, _imp->takesCpuFramesOnly(), placementBuilder, !pending->driven, &pending->frameContext);
+        if (!pending->future && pending->driven) {
+            pending->fallbackReason = "ineligible";
+
+            return eViewerRenderRetCodeRender;
+        }
+    }
+    pending->needsCompletion = true;
+
+    return eViewerRenderRetCodeRender;
+} // prepareViewerRender
+
+ViewerInstance::ViewerRenderRetCode
+ViewerInstance::completeViewerRender(PendingViewerRender& pending)
+{
+    const utilityProfile::Span timed("viewer_complete");
+    ViewerArgs& inArgs = *pending.inArgs;
+    const ViewIdx view = pending.view;
+    const bool singleThreaded = pending.singleThreaded;
+    const U64 viewerHash = pending.viewerHash;
+    const NodePtr& rotoPaintNode = pending.rotoPaintNode;
+    const ViewerCurrentFrameRequestSchedulerStartArgsPtr& request = pending.request;
+    const RenderStatsPtr& stats = pending.stats;
+    GpuPlacementSnapshotBuilder* placementBuilder = pending.placementBuilder;
+    const ViewerParallelRenderArgsSetterPtr& frameArgs = pending.frameArgs;
+    const std::shared_ptr<FrameRequestMap>& requestPassData = pending.requestPassData;
+    const bool useTextureCache = pending.useTextureCache;
+    const double par = pending.par;
+    const ImageBitDepthEnum imageDepth = pending.imageDepth;
+    const std::list<ImageLayerDesc>& requestedComponents = pending.requestedComponents;
+    const int alphaChannelIndex = pending.alphaChannelIndex;
+    const std::vector<RectI>& splitRoi = pending.splitRoi;
+
+    // Without the frame args of the thread that prepared it, the render resolves them, and whether it was aborted,
+    // through its frame context.
+    std::optional<AppTLS::FrameContextScope> contextScope;
+    if (!frameArgs && pending.frameContext) {
+        contextScope.emplace(pending.frameContext.get(), 0, RenderScheduler::runnablePriority(RenderScheduler::Priority::Interactive));
+    }
+
+    // #pragma message WARN("Implement Viewer so it accepts OpenGL Textures in input")
     BufferableObjectPtrList partialUpdateObjects;
     for (std::size_t rectIndex = 0; rectIndex < splitRoi.size(); ++rectIndex) {
         //AlphaImage will only be set when displaying the Matte overlay
@@ -4160,7 +4780,7 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
             std::map<ImageLayerDesc, ImagePtr> layers;
             EffectInstance::RenderRoIRetCode retCode;
             if (inArgs.deepUpstream) {
-                if (taskGraphMode && stats) {
+                if (stats) {
                     stats->incLegacyFallbacks("viewer: deep input");
                 }
                 // Only isDoingPartialUpdates (RotoPaint) ever splits the RoI, and deep has no
@@ -4201,11 +4821,20 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
             } else {
                 FrameFuturePtr future;
                 FrameRenderContextPtr frameContext;
-                if (taskGraphMode) {
-                    future = submitViewerFrameToRenderScheduler(frameArgs.get(), requestPassData, inArgs, bool(rotoPaintNode), view, splitRoi[rectIndex], requestedComponents, imageDepth, stats, _imp->uiContext, placementBuilder, &frameContext);
+                if ((rectIndex == 0) && pending.firstRectSubmitted) {
+                    future = pending.future;
+                    frameContext = pending.frameContext;
+                } else {
+                    future = submitViewerFrameToRenderScheduler(frameArgs.get(), requestPassData, inArgs, bool(rotoPaintNode), view, splitRoi[rectIndex], requestedComponents, imageDepth, stats, _imp->takesCpuFramesOnly(), placementBuilder, true, &frameContext);
                 }
                 if (future) {
-                    retCode = future->wait();
+                    // A playback frame is completed on a pool thread, where wait() is forbidden, once its futures
+                    // finished; the fallback worker completes one whose other input it renders itself, and waits.
+                    {
+                        const utilityProfile::Span waitTimed("viewer_frame_wait");
+                        retCode = future->isFinished() ? future->result() : future->wait();
+                    }
+                    const utilityProfile::Span collectTimed("viewer_frame_collect");
                     if (placementBuilder) {
                         const std::unordered_set<const Node*> renderedNodes = frameContext ? frameContext->renderedNodes() : std::unordered_set<const Node*>();
                         placementBuilder->finishGraph(retCode, future->getRegionFallbacks(), frameContext ? &renderedNodes : nullptr);
@@ -4226,12 +4855,22 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
                             if ((found != devicePlanes.end()) && found->second) {
                                 const ViewerHandoffFormat format = (inArgs.params->depth == eImageBitDepthFloat) ? ViewerHandoffFormat::Rgba32F : ViewerHandoffFormat::Bgra8;
                                 // Compiled here so that the main thread drawing the root never has to.
-                                const ViewerHandoffResult prepared = _imp->uiContext->prepareHandoff(inArgs.params->displayProcessor, format);
+                                const utilityProfile::Span handoffTimed("viewer_handoff_prepare");
+                                // Taken under the lock and run after it: a first-use compile can take long enough
+                                // that a viewer closing meanwhile would stall the main thread on it.
+                                ViewerHandoffPrepareFn prepare;
+                                const bool hasUi = _imp->withUiContext([&prepare](OpenGLViewerI* uiContext) {
+                                    prepare = uiContext->handoffPreparer();
+                                });
+                                ViewerHandoffResult prepared;
+                                if (prepare) {
+                                    prepared = prepare(inArgs.params->displayProcessor, format);
+                                }
                                 if (prepared) {
                                     deviceColor = found->second;
                                     hasDeviceColor = true;
                                     layers.clear();
-                                } else {
+                                } else if (hasUi) {
                                     noteHandoffRefusal(stats, prepared.reason);
                                     if (layers.empty()) {
                                         ImagePtr downloaded = found->second->downloadToRam();
@@ -4295,6 +4934,7 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
                 assert(colorImage);
                 inArgs.params->colorImage = colorImage;
             }
+            inArgs.params->refining = inArgs.params->abortInfo && inArgs.params->abortInfo->isRefining();
             if (!colorImage && !hasDeviceColor) {
                 if (retCode == EffectInstance::eRenderRoIRetCodeFailed) {
                     return eViewerRenderRetCodeFail;
@@ -4365,7 +5005,7 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
             updateParams->deviceStats = stats;
             updateParams->deviceCacheTiles.clear();
             // The tiles would be keyed by a viewer hash the upstream render may not have seen.
-            if (useTextureCache && inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash)) {
+            if (useTextureCache && !updateParams->refining && inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash)) {
                 const std::string inputToRenderName = inArgs.activeInputToRender->getNode()->getScriptName_mt_safe();
                 for (std::list<UpdateViewerParams::CachedTile>::const_iterator it = updateParams->tiles.begin(); it != updateParams->tiles.end(); ++it) {
                     UpdateViewerParams::DeviceCacheTile cacheTile;
@@ -4670,10 +5310,14 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
                                   args, this, *it);
                 }
             } else {
-                QtConcurrent::map( unCachedTiles,
-                                   [&](const UpdateViewerParams::CachedTile &tile) {
-                                    renderFunctor(viewerRenderRoI, args, this, tile);
-                                   } ).waitForFinished();
+                std::vector<const UpdateViewerParams::CachedTile*> tiles;
+                tiles.reserve(unCachedTiles.size());
+                for (std::list<UpdateViewerParams::CachedTile>::const_iterator it = unCachedTiles.begin(); it != unCachedTiles.end(); ++it) {
+                    tiles.push_back(&*it);
+                }
+                parallelForOnGlobalPool((int)tiles.size(), QThreadPool::globalInstance()->maxThreadCount(), [&](int index) {
+                    renderFunctor(viewerRenderRoI, args, this, *tiles[index]);
+                });
             }
 
             if (inArgs.isDoingPartialUpdates) {
@@ -4682,9 +5326,9 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
         } // if (singleThreaded)
 
         // The tiles created above were cached under viewerHash before the render: an edit or a
-        // mark that came meanwhile means they may show another state, so they leave the cache,
-        // still displayed by this update.
-        if (useTextureCache && !(inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash))) {
+        // mark that came meanwhile means they may show another state, and a refining frame is not
+        // yet the state, so they leave the cache, still displayed by this update.
+        if (useTextureCache && (inArgs.params->refining || !(inArgs.cleanHash && inArgs.cleanHash->allowsStoreUnder(viewerHash)))) {
             for (std::list<UpdateViewerParams::CachedTile>::const_iterator it = unCachedTiles.begin(); it != unCachedTiles.end(); ++it) {
                 if (it->cachedData) {
                     appPTR->removeFromViewerCache(it->cachedData);
@@ -4693,7 +5337,7 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
         }
 
         if ( colorImage && stats && stats->isInDepthProfilingEnabled() ) {
-            stats->addRenderInfosForNode( getNode(), NodePtr(), colorImage->getComponents().getChannelsLabel(), viewerRenderRoI, viewerRenderTimeRecorder->getTimeSinceCreation() );
+            stats->addRenderInfosForNode(getNode(), NodePtr(), colorImage->getComponents().getUserFacingLabel(), viewerRenderRoI, viewerRenderTimeRecorder->getTimeSinceCreation());
         }
     } // for (std::vector<RectI>::iterator rect = splitRoi.begin(); rect != splitRoi.end(), ++rect) {
 
@@ -4709,13 +5353,219 @@ ViewerInstance::renderViewer_internal(ViewIdx view,
     }
 
     return eViewerRenderRetCodeRender;
-} // renderViewer_internal
+} // completeViewerRender
+
+ViewerInstance::PlaybackFrameStageEnum
+ViewerInstance::preparePlaybackFrame(PlaybackFrame* frame)
+{
+    const SequenceTime time = frame->time;
+    const ViewIdx view = frame->view;
+    const RenderStatsPtr& stats = frame->stats;
+    ViewerArgsPtr* args = frame->args;
+
+    frame->viewerHash = getHash();
+
+    ViewerRenderRetCode status[2] = {
+        eViewerRenderRetCodeFail, eViewerRenderRetCodeFail
+    };
+    bool clearTexture[2] = { false, false };
+    for (int i = 0; i < 2; ++i) {
+        args[i] = std::make_shared<ViewerArgs>();
+        status[i] = getRenderViewerArgsAndCheckCache_public(time, true, view, i, frame->viewerHash, true, NodePtr(), stats, args[i].get());
+        clearTexture[i] = (status[i] == eViewerRenderRetCodeFail) || (status[i] == eViewerRenderRetCodeBlack);
+        if (status[i] == eViewerRenderRetCodeFail) {
+            args[i]->params.reset();
+            args[i].reset();
+        } else if (status[i] == eViewerRenderRetCodeBlack) {
+            if (args[i]->params) {
+                args[i]->params->tiles.clear();
+                frame->toAppend.push_back(args[i]->params);
+                args[i]->params.reset();
+            }
+            args[i].reset();
+        }
+    }
+
+    if ((status[0] == eViewerRenderRetCodeFail) && (status[1] == eViewerRenderRetCodeFail)) {
+        disconnectViewer();
+
+        return ePlaybackFrameStageDone;
+    }
+
+    for (int i = 0; i < 2; ++i) {
+        if (clearTexture[i]) {
+            disconnectTexture(i, status[i] == eViewerRenderRetCodeFail);
+        }
+    }
+
+    if (((status[0] == eViewerRenderRetCodeRedraw) && !args[0]->params->isViewerPaused) && ((status[1] == eViewerRenderRetCodeRedraw) && !args[1]->params->isViewerPaused)) {
+        return ePlaybackFrameStageDone;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (args[i] && args[i]->params) {
+            if (((args[i]->params->nbCachedTile > 0) && (args[i]->params->nbCachedTile == (int)args[i]->params->tiles.size())) || args[i]->params->isViewerPaused) {
+                frame->toAppend.push_back(args[i]->params);
+                args[i].reset();
+            }
+        }
+    }
+
+    if (!(args[0] && (status[0] != eViewerRenderRetCodeFail)) && !(args[1] && (status[1] != eViewerRenderRetCodeFail))) {
+        return ePlaybackFrameStageDone;
+    }
+
+    for (int i = 0; i < 2; ++i) {
+        if (args[i] && args[i]->params && args[i]->params->abortInfo) {
+            frame->renderAges[i] = args[i]->params->abortInfo->getRenderAge();
+            frame->hadRender[i] = true;
+        }
+    }
+
+    ViewerCompositingOperatorEnum compositing = eViewerCompositingOperatorNone;
+    if (!_imp->readCompositingOperator(&compositing)) {
+        frame->failed = true;
+        finishPlaybackFrame(*frame);
+
+        return ePlaybackFrameStageDone;
+    }
+
+    bool deferred = false;
+    try {
+        for (int i = 0; i < 2; ++i) {
+            if (!args[i] || !args[i]->params) {
+                continue;
+            }
+            if ((i == 1) && (compositing == eViewerCompositingOperatorNone)) {
+                args[i]->params->tiles.clear();
+                break;
+            }
+            frame->inputRenders[i] = true;
+            frame->abortInfos.push_back(args[i]->params->abortInfo);
+
+            std::shared_ptr<PendingViewerRender> pending = std::make_shared<PendingViewerRender>();
+            pending->driven = true;
+            ScopedThreadAbortInfo abortScope(false, args[i]->params->abortInfo, getNode()->getEffectInstance());
+            frame->ret[i] = prepareViewerRender(view, false, true, frame->viewerHash, NodePtr(), true, ViewerCurrentFrameRequestSchedulerStartArgsPtr(),
+                                                i == 0 ? stats : RenderStatsPtr(), nullptr, *args[i], pending.get());
+            // Before the other input installs its own.
+            pending->frameArgs.reset();
+            if (pending->fallbackReason) {
+                frame->deferred[i] = true;
+                deferred = true;
+            } else if (pending->needsCompletion) {
+                frame->futures.push_back(pending->future);
+                frame->futureAbortInfos.push_back(args[i]->params->abortInfo);
+                frame->pending[i] = pending;
+            }
+        }
+    } catch (...) {
+        for (int i = 0; i < 2; ++i) {
+            frame->pending[i].reset();
+            frame->inputRenders[i] = false;
+        }
+        frame->failed = true;
+        finishPlaybackFrame(*frame);
+
+        return ePlaybackFrameStageDone;
+    }
+
+    if (deferred) {
+        return ePlaybackFrameStageFallback;
+    }
+    if (!frame->futures.empty()) {
+        return ePlaybackFrameStageAwaitFutures;
+    }
+    finishPlaybackFrame(*frame);
+
+    return ePlaybackFrameStageDone;
+} // ViewerInstance::preparePlaybackFrame
+
+void
+ViewerInstance::finishPlaybackInput(PlaybackFrame& frame,
+                                    int i)
+{
+    ViewerArgsPtr& args = frame.args[i];
+    ViewerRenderRetCode ret = frame.ret[i];
+    // The fallback worker and the pool threads finish one frame after another.
+    ScopedThreadAbortInfo abortScope(false, args->params ? args->params->abortInfo : AbortableRenderInfoPtr(), getNode()->getEffectInstance());
+
+    if (frame.deferred[i]) {
+        for (const EffectInstancePtr& effect : args->staleOverlayImageEffects) {
+            // The A and B inputs can share a node: the first of them may have refreshed it.
+            if (effect->overlayImagesStale(args->overlayImageRequest)) {
+                effect->renderOverlayImages(args->overlayImageRequest, args->params->abortInfo);
+            }
+        }
+        ret = renderViewer_internal(frame.view, false, true, frame.viewerHash, true, NodePtr(), true, ViewerCurrentFrameRequestSchedulerStartArgsPtr(),
+                                    i == 0 ? frame.stats : RenderStatsPtr(), nullptr, *args);
+    } else if (frame.pending[i]) {
+        ret = completeViewerRender(*frame.pending[i]);
+        frame.pending[i].reset();
+    }
+    frame.ret[i] = ret;
+
+    args->isRenderingFlag.reset();
+    if (ret != eViewerRenderRetCodeRender) {
+        if (args->params) {
+            for (std::list<UpdateViewerParams::CachedTile>::iterator it = args->params->tiles.begin(); it != args->params->tiles.end(); ++it) {
+                it->cachedData.reset();
+            }
+            args->params->tiles.clear();
+        }
+    }
+    if ((ret == eViewerRenderRetCodeBlack) && args->params) {
+        disconnectTexture(args->params->textureIndex, false);
+    }
+    if (ret == eViewerRenderRetCodeFail) {
+        args.reset();
+    }
+}
+
+void
+ViewerInstance::finishPlaybackFrame(PlaybackFrame& frame)
+{
+    if (!frame.failed) {
+        try {
+            for (int i = 0; i < 2; ++i) {
+                if (frame.inputRenders[i]) {
+                    finishPlaybackInput(frame, i);
+                    if (frame.ret[i] == eViewerRenderRetCodeFail) {
+                        frame.failed = true;
+                    }
+                }
+            }
+        } catch (...) {
+            frame.failed = true;
+        }
+    }
+    for (int i = 0; i < 2; ++i) {
+        frame.pending[i].reset();
+    }
+
+    if (frame.failed) {
+        for (int i = 0; i < 2; ++i) {
+            if (frame.hadRender[i]) {
+                renderFailed(i, frame.renderAges[i]);
+            }
+        }
+
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (frame.args[i] && frame.args[i]->params) {
+            frame.toAppend.push_back(frame.args[i]->params);
+            frame.args[i].reset();
+        }
+    }
+} // ViewerInstance::finishPlaybackFrame
 
 void
 ViewerInstance::aboutToUpdateTextures()
 {
     assert( qApp && qApp->thread() == QThread::currentThread() );
-    _imp->uiContext->clearPartialUpdateTextures();
+    if (OpenGLViewerI* const uiContext = _imp->uiContext.load()) {
+        uiContext->clearPartialUpdateTextures();
+    }
 }
 
 bool
@@ -4723,7 +5573,9 @@ ViewerInstance::isViewerUIVisible() const
 {
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
-    return _imp->uiContext ? _imp->uiContext->isViewerUIVisible() : false;
+    OpenGLViewerI* const uiContext = _imp->uiContext.load();
+
+    return uiContext ? uiContext->isViewerUIVisible() : false;
 }
 
 void
@@ -5113,23 +5965,28 @@ void
 ViewerInstance::markAllOnGoingRendersAsAborted(bool keepOldestRender)
 {
     //Do not abort the oldest render while scrubbing timeline or sliders so that the user gets some feedback
-    bool keepOldest = getApp()->isDraftRenderEnabled() || isDoingPartialUpdates() || keepOldestRender;
+    _imp->abortOngoingRenders(getApp()->isDraftRenderEnabled() || isDoingPartialUpdates() || keepOldestRender);
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::abortOngoingRenders(bool keepOldest)
+{
     std::vector<AbortableRenderInfoPtr> abortedRenders;
     {
-        QMutexLocker k(&_imp->renderAgeMutex);
+        QMutexLocker k(&renderAgeMutex);
 
         for (int i = 0; i < 2; ++i) {
-            if (_imp->currentRenderAges[i].empty()) {
+            if (currentRenderAges[i].empty()) {
                 continue;
             }
 
             // Do not abort the oldest render, let it finish
-            OnGoingRenders::iterator it = _imp->currentRenderAges[i].begin();
+            OnGoingRenders::iterator it = currentRenderAges[i].begin();
             if (keepOldest) {
                 ++it;
             }
 
-            for (; it != _imp->currentRenderAges[i].end(); ++it) {
+            for (; it != currentRenderAges[i].end(); ++it) {
                 (*it)->setAborted();
                 abortedRenders.push_back(*it);
             }
@@ -5531,13 +6388,14 @@ ViewerInstance::ViewerInstancePrivate::pollCacheReadbacks()
     if (pendingCacheFills.empty()) {
         return;
     }
-    if (!uiContext) {
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
         pendingCacheFills.clear();
 
         return;
     }
     const std::shared_ptr<CacheFillGate> gate = cacheFillGate;
-    uiContext->consumeCompletedHandoffReadbacks([this, &gate](std::uint64_t token) -> ViewerHandoffReadbackFn {
+    viewer->consumeCompletedHandoffReadbacks([this, &gate](std::uint64_t token) -> ViewerHandoffReadbackFn {
         for (std::list<PendingCacheFill>::iterator it = pendingCacheFills.begin(); it != pendingCacheFills.end(); ++it) {
             if (it->token != token) {
                 continue;
@@ -5570,12 +6428,13 @@ ViewerInstance::ViewerInstancePrivate::scheduleCachePoll()
     cachePollScheduled = true;
     QTimer::singleShot(kCacheReadbackPollMs, this, [this]() {
         cachePollScheduled = false;
-        if (!uiContext) {
+        OpenGLViewerI* const viewer = uiContext.load();
+        if (!viewer) {
             pendingCacheFills.clear();
 
             return;
         }
-        uiContext->makeOpenGLcontextCurrent();
+        viewer->makeOpenGLcontextCurrent();
         pollCacheReadbacks();
         scheduleCachePoll();
     });
@@ -5633,10 +6492,14 @@ ViewerInstance::ViewerInstancePrivate::presentDeviceFrame(const UpdateViewerPara
                                                           TexturePtr* texture,
                                                           ImagePtr* deviceDownload)
 {
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return;
+    }
     const TextureRect texRect = deviceTextureRect(*params);
     const bool wantsCacheFill = assignReadbackToken(*params) != 0;
-    const ViewerHandoffResult presented = uiContext->transferDeviceImageToGPU(params->deviceColor, texRect, params->roiNotRoundedToTileSize,
-                                                                              params->textureIndex, params->deviceProcess, texture);
+    const ViewerHandoffResult presented = viewer->transferDeviceImageToGPU(params->deviceColor, texRect, params->roiNotRoundedToTileSize,
+                                                                           params->textureIndex, params->deviceProcess, texture);
     // present() pins the root for as long as the device reads it, and a pinned root cannot be downloaded, neither by
     // the CPU fallback below nor by the picker reading the frame on screen.
     params->deviceRootHold.reset();
@@ -5645,18 +6508,22 @@ ViewerInstance::ViewerInstancePrivate::presentDeviceFrame(const UpdateViewerPara
     }
     if (!presented) {
         noteHandoffRefusal(params->deviceStats, presented.reason);
-        *deviceDownload = drawDeviceRootOnCpu(uiContext, *params, texRect, texture);
+        *deviceDownload = drawDeviceRootOnCpu(viewer, *params, texRect, texture);
     }
 }
 
 bool
 ViewerInstance::ViewerInstancePrivate::stageDeviceFrame(const UpdateViewerParamsPtr& params)
 {
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return false;
+    }
     StagedDeviceFrame staged;
     staged.params = params;
     staged.texRect = deviceTextureRect(*params);
     const bool wantsCacheFill = assignReadbackToken(*params) != 0;
-    if (!uiContext->stageDeviceImage(params->deviceColor, staged.texRect, params->textureIndex, params->deviceProcess, &staged.id)) {
+    if (!viewer->stageDeviceImage(params->deviceColor, staged.texRect, params->textureIndex, params->deviceProcess, &staged.id)) {
         return false;
     }
     params->deviceRootHold.reset();
@@ -5671,14 +6538,18 @@ ViewerInstance::ViewerInstancePrivate::stageDeviceFrame(const UpdateViewerParams
 void
 ViewerInstance::ViewerInstancePrivate::showStagedFrame(const StagedDeviceFrame& staged)
 {
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return;
+    }
     const UpdateViewerParamsPtr& params = staged.params;
     TexturePtr texture;
     ImagePtr deviceDownload;
-    const ViewerHandoffResult presented = uiContext->transferStagedDeviceImageToGPU(staged.id, params->deviceColor, staged.texRect,
-                                                                                    params->roiNotRoundedToTileSize, params->textureIndex, &texture);
+    const ViewerHandoffResult presented = viewer->transferStagedDeviceImageToGPU(staged.id, params->deviceColor, staged.texRect,
+                                                                                 params->roiNotRoundedToTileSize, params->textureIndex, &texture);
     if (!presented) {
         noteHandoffRefusal(params->deviceStats, presented.reason);
-        deviceDownload = drawDeviceRootOnCpu(uiContext, *params, staged.texRect, &texture);
+        deviceDownload = drawDeviceRootOnCpu(viewer, *params, staged.texRect, &texture);
     }
     showFrame(params, texture, deviceDownload, true);
 }
@@ -5688,8 +6559,9 @@ ViewerInstance::ViewerInstancePrivate::discardStagedFrame(int textureIndex)
 {
     std::optional<StagedDeviceFrame> staged;
     staged.swap(stagedFrames[textureIndex]);
-    if (staged && uiContext) {
-        uiContext->discardStagedDeviceImage(textureIndex, staged->id);
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (staged && viewer) {
+        viewer->discardStagedDeviceImage(textureIndex, staged->id);
     }
 }
 
@@ -5702,16 +6574,17 @@ ViewerInstance::ViewerInstancePrivate::scheduleStagedFlush()
     stagedFlushScheduled = true;
     QTimer::singleShot(kStagedFramePollMs, Qt::PreciseTimer, this, [this]() {
         stagedFlushScheduled = false;
-        if (!uiContext) {
+        OpenGLViewerI* const viewer = uiContext.load();
+        if (!viewer) {
             stagedFrames[0].reset();
             stagedFrames[1].reset();
 
             return;
         }
-        uiContext->makeOpenGLcontextCurrent();
+        viewer->makeOpenGLcontextCurrent();
         bool shown = false;
         for (int i = 0; i < 2; ++i) {
-            if (!stagedFrames[i] || uiContext->isStagedDeviceImageComputing(i, stagedFrames[i]->id)) {
+            if (!stagedFrames[i] || viewer->isStagedDeviceImageComputing(i, stagedFrames[i]->id)) {
                 continue;
             }
             std::optional<StagedDeviceFrame> staged;
@@ -5720,7 +6593,7 @@ ViewerInstance::ViewerInstancePrivate::scheduleStagedFlush()
             shown = true;
         }
         if (shown) {
-            uiContext->redraw();
+            viewer->redraw();
         }
         scheduleStagedFlush();
     });
@@ -5733,7 +6606,13 @@ ViewerInstance::ViewerInstancePrivate::updateViewer(UpdateViewerParamsPtr params
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
 
-    uiContext->makeOpenGLcontextCurrent();
+    const utilityProfile::Span timed("viewer_update");
+    // A frame published after the context was cleared is for a viewer that is gone.
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return;
+    }
+    viewer->makeOpenGLcontextCurrent();
 #ifdef NATRON_HAVE_GPU
     pollCacheReadbacks();
 #endif
@@ -5759,7 +6638,7 @@ ViewerInstance::ViewerInstancePrivate::updateViewer(UpdateViewerParamsPtr params
     previous.swap(stagedFrames[params->textureIndex]);
     // In playback the readback rung shows the frame before this one while the device computes this one, rather than
     // blocking the main thread on it; a frame of a single render is shown at once, as nothing follows it to wait for.
-    if (params->deviceColor && params->isSequential && (uiContext->handoffRung() == ViewerHandoffRung::Readback) && stageDeviceFrame(params)) {
+    if (params->deviceColor && params->isSequential && (viewer->handoffRung() == ViewerHandoffRung::Readback) && stageDeviceFrame(params)) {
         if (previous) {
             showStagedFrame(*previous);
         }
@@ -5773,12 +6652,13 @@ ViewerInstance::ViewerInstancePrivate::updateViewer(UpdateViewerParamsPtr params
         if (params->isSequential || params->isPartialRect) {
             showStagedFrame(*previous);
         } else {
-            uiContext->discardStagedDeviceImage(params->textureIndex, previous->id);
+            viewer->discardStagedDeviceImage(params->textureIndex, previous->id);
         }
     }
     if (params->deviceColor) {
         assert(!params->isPartialRect);
         deviceFrame = true;
+        const utilityProfile::Span presentTimed("viewer_present_device_frame");
         presentDeviceFrame(params, &texture, &deviceDownload);
     }
 #endif
@@ -5791,6 +6671,10 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
                                                  const ImagePtr& deviceDownload,
                                                  bool deviceFrame)
 {
+    OpenGLViewerI* const viewer = uiContext.load();
+    if (!viewer) {
+        return;
+    }
     bool isFirstTile = true;
     for (std::list<UpdateViewerParams::CachedTile>::iterator it = params->tiles.begin(); it != params->tiles.end(); ++it) {
         if (!it->ramBuffer) {
@@ -5806,7 +6690,7 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
         texRect.set(it->rectRounded);
 
         assert(params->roi.contains(texRect));
-        uiContext->transferBufferFromRAMtoGPU(it->ramBuffer, it->bytesCount, params->roi, params->roiNotRoundedToTileSize, texRect, params->textureIndex, params->isPartialRect, isFirstTile, &texture);
+        viewer->transferBufferFromRAMtoGPU(it->ramBuffer, it->bytesCount, params->roi, params->roiNotRoundedToTileSize, texRect, params->textureIndex, params->isPartialRect, isFirstTile, &texture);
         isFirstTile = false;
     }
     if (RotoLatencyProbe* probe = RotoLatencyProbe::instance()) {
@@ -5844,16 +6728,46 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
     }
 
     if (!params->isPartialRect) {
-        uiContext->setDisplayedEdgeMode(params->textureIndex, params->edgeMode);
+        viewer->setDisplayedEdgeMode(params->textureIndex, params->edgeMode);
     }
-    uiContext->endTransferBufferFromRAMToGPU(params->textureIndex, texture, originalImage, params->time, params->rod, params->pixelAspectRatio, depth, params->mipmapLevel, params->gain, params->gamma, params->offset, params->recenterViewport, params->viewportCenter, params->isPartialRect);
+    viewer->endTransferBufferFromRAMToGPU(params->textureIndex, texture, originalImage, params->time, params->rod, params->pixelAspectRatio, depth, params->mipmapLevel, params->gain, params->gamma, params->offset, params->recenterViewport, params->viewportCenter, params->isPartialRect);
     if (!params->isPartialRect && (originalImage || deviceFrame)) {
-        uiContext->setLastRenderedDeepImage(params->textureIndex, params->mipmapLevel, deepImage);
+        viewer->setLastRenderedDeepImage(params->textureIndex, params->mipmapLevel, deepImage);
     }
 
     if (!isDrawing) {
-        uiContext->updateColorPicker(params->textureIndex);
+        viewer->updateColorPicker(params->textureIndex);
     }
+    if (utilityProfile::enabled() && !params->isPartialRect) {
+#ifdef NATRON_HAVE_GPU
+        const std::string rung = toString(viewer->handoffRung());
+#else
+        const std::string rung = "Cpu";
+#endif
+        utilityProfile::writeViewerFrame(instance->getScriptName_mt_safe(), params->time, deviceFrame, deviceFrame && deviceDownload, rung, params->refining);
+    }
+    requestRefinement(params);
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParamsPtr& params)
+{
+    if (!params->refining || params->isPartialRect || params->isSequential || !params->abortInfo || params->abortInfo->isSuperseded()) {
+        return;
+    }
+    if (!refinement.note(params->textureIndex, params->abortInfo)) {
+        return;
+    }
+    // Forcing the render would bypass the scheduler the device frame comes through: the pass shown is in no cache,
+    // so a plain request renders it again.
+    QTimer::singleShot(0, this, [this]() {
+        const bool wanted = refinement.take();
+        ViewerInstance* viewer = const_cast<ViewerInstance*>(instance);
+        if (!wanted || viewer->isDoingSequentialRender()) {
+            return;
+        }
+        viewer->renderCurrentFrame(true);
+    });
 }
 
 bool
@@ -6067,7 +6981,7 @@ void
 ViewerInstance::disconnectViewer()
 {
     // always running in the render thread
-    if (_imp->uiContext) {
+    if (_imp->uiContext.load()) {
         Q_EMIT viewerDisconnected();
     }
 }
@@ -6076,7 +6990,7 @@ void
 ViewerInstance::disconnectViewerAfterFailedRender(const U64 renderAges[2],
                                                   const bool failed[2])
 {
-    if (!_imp->uiContext) {
+    if (!_imp->uiContext.load()) {
         return;
     }
     const U64 ages[2] = { renderAges[0], renderAges[1] };
@@ -6097,7 +7011,7 @@ ViewerInstance::disconnectTextureAfterRender(int index,
                                              bool clearRod,
                                              U64 renderAge)
 {
-    if (!_imp->uiContext) {
+    if (!_imp->uiContext.load()) {
         return;
     }
     auto disconnectUnlessNewerShown = [this, index, clearRod, renderAge]() {
@@ -6111,7 +7025,7 @@ ViewerInstance::disconnectTextureAfterRender(int index,
 void
 ViewerInstance::disconnectTexture(int index,bool clearRod)
 {
-    if (_imp->uiContext) {
+    if (_imp->uiContext.load()) {
         Q_EMIT disconnectTextureRequest(index, clearRod);
     }
 }
@@ -6121,10 +7035,9 @@ ViewerInstance::redrawViewer()
 {
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
-    if (!_imp->uiContext) {
-        return;
+    if (OpenGLViewerI* const uiContext = _imp->uiContext.load()) {
+        uiContext->redraw();
     }
-    _imp->uiContext->redraw();
 }
 
 void
@@ -6132,8 +7045,9 @@ ViewerInstance::redrawViewerNow()
 {
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
-    assert(_imp->uiContext);
-    _imp->uiContext->redrawNow();
+    if (OpenGLViewerI* const uiContext = _imp->uiContext.load()) {
+        uiContext->redrawNow();
+    }
 }
 
 static std::string
@@ -6403,7 +7317,10 @@ ViewerInstance::addAcceptedComponents(int /*inputNb*/,
 ViewIdx
 ViewerInstance::getViewerCurrentView() const
 {
-    return _imp->uiContext ? _imp->uiContext->getCurrentView() : ViewIdx(0);
+    ViewIdx view(0);
+    _imp->withUiContext([&view](OpenGLViewerI* uiContext) { view = uiContext->getCurrentView(); });
+
+    return view;
 }
 
 void
@@ -6479,13 +7396,22 @@ ViewerInstance::getActiveInputDataKind() const
 bool
 ViewerInstance::isWipeDisabledByDataKind() const
 {
-    return (getInputDataKindForTexture(0) == eDataKindScene) || (getInputDataKindForTexture(1) == eDataKindScene);
+    for (int i = 0; i < 2; ++i) {
+        const DataKindEnum kind = getInputDataKindForTexture(i);
+        if ((kind == eDataKindScene) || (kind == eDataKindGeometry)) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 bool
 ViewerInstance::getLastEvaluatedScene(int textureIndex,
                                       ScenePayload* scene,
-                                      std::string* error) const
+                                      std::string* error,
+                                      SceneLoadSetPtr* loadSet,
+                                      SceneLoadReachPtr* reach) const
 {
     if ((textureIndex != 0) && (textureIndex != 1)) {
         return false;
@@ -6497,8 +7423,130 @@ ViewerInstance::getLastEvaluatedScene(int textureIndex,
     if (error) {
         *error = _imp->lastSceneError[textureIndex];
     }
+    if (loadSet) {
+        *loadSet = _imp->lastSceneLoadSet[textureIndex];
+    }
+    if (reach) {
+        *reach = _imp->lastSceneReach[textureIndex];
+    }
 
     return _imp->lastSceneOk[textureIndex];
+}
+
+bool
+ViewerInstance::showGeometryFrame(int textureIndex,
+                                  int frame)
+{
+    if ((textureIndex != 0) && (textureIndex != 1)) {
+        return false;
+    }
+    std::shared_ptr<GeoViewerLayer> layer;
+    {
+        std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
+        layer = _imp->geometryLayers[textureIndex];
+    }
+
+    return layer && layer->showFrame(frame);
+}
+
+bool
+ViewerInstance::getShownGeometry(int textureIndex,
+                                 GeoDetailConstPtr* detail,
+                                 int* frame,
+                                 NodePtr* sourceNode,
+                                 U64* sourceHash) const
+{
+    if ((textureIndex != 0) && (textureIndex != 1)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
+    const std::shared_ptr<GeoViewerLayer>& layer = _imp->geometryLayers[textureIndex];
+    int served = 0;
+    if (!layer || !GeoViewerLayer::getServedFrame(layer->getIdentifier(), &served)) {
+        return false;
+    }
+    NodeWPtr source;
+    const GeoDetailConstPtr shown = layer->getDetail(&source, sourceHash);
+    if (detail) {
+        *detail = shown;
+    }
+    if (sourceNode) {
+        *sourceNode = source.lock();
+    }
+    if (frame) {
+        *frame = served;
+    }
+
+    return true;
+}
+
+void
+ViewerInstance::setSceneLoadSet(const SceneLoadSetPtr& loadSet)
+{
+    bool changed;
+    {
+        std::lock_guard<std::mutex> k(_imp->sceneLoadSetMutex);
+        changed = _imp->sceneLoadSet ? (!loadSet || (*_imp->sceneLoadSet != *loadSet)) : bool(loadSet);
+        _imp->sceneLoadSet = loadSet;
+    }
+    if (changed) {
+        SceneMenuRefresh::scheduleFollowLoadChanges();
+    }
+}
+
+SceneLoadSetPtr
+ViewerInstance::getSceneLoadSet() const
+{
+    std::lock_guard<std::mutex> k(_imp->sceneLoadSetMutex);
+
+    return _imp->sceneLoadSet;
+}
+
+SceneEvaluationContext
+ViewerInstance::getSceneEvaluationContext() const
+{
+    return SceneEvaluationContext(_imp->sceneContextId, getSceneLoadSet());
+}
+
+bool
+ViewerInstance::evaluateSceneForLoadSet(const SceneLoadSetPtr& loadSet,
+                                        ScenePayload* scene,
+                                        SceneLoadReachPtr* reach,
+                                        std::string* error)
+{
+    assert(scene);
+    *scene = ScenePayload();
+    int activeA, activeB;
+    getActiveInputs(activeA, activeB);
+    const EffectInstancePtr input = getInput(activeA);
+    if (!input || !input->producesSceneData()) {
+        return false;
+    }
+    const SceneEvaluationContext context(_imp->sceneContextId, loadSet, std::make_shared<SceneLoadReach>());
+    std::string evaluationError;
+    EffectInstance::RenderRoIRetCode code;
+    try {
+        // The view only decides identities, and the viewer's widget is not read off the main thread.
+        code = input->evaluateScene(EffectInstance::EvaluateSceneArgs(getCurrentTime(), ViewIdx(0), context), scene, &evaluationError);
+    } catch (const std::exception& e) {
+        code = EffectInstance::eRenderRoIRetCodeFailed;
+        evaluationError = e.what();
+    } catch (...) {
+        code = EffectInstance::eRenderRoIRetCodeFailed;
+    }
+    if (code != EffectInstance::eRenderRoIRetCodeOk) {
+        *scene = ScenePayload();
+        if (error) {
+            *error = evaluationError;
+        }
+
+        return false;
+    }
+    if (reach) {
+        *reach = context.reach;
+    }
+
+    return true;
 }
 
 void
@@ -6514,23 +7562,34 @@ ViewerInstance::refreshActiveInputDataKind()
     }
 
     const DataKindEnum kinds[2] = { getInputDataKindForTexture(0), getInputDataKindForTexture(1) };
-    const bool wipeDisabled = (kinds[0] == eDataKindScene) || (kinds[1] == eDataKindScene);
+    int a = -1, b = -1;
+    getActiveInputs(a, b);
+    const EffectInstancePtr inputA = (a >= 0) ? getInput(a) : EffectInstancePtr();
+    const bool hasInputA = inputA && inputA->getNode();
+    const bool shows3D[2] = { (kinds[0] == eDataKindScene) || (kinds[0] == eDataKindGeometry), (kinds[1] == eDataKindScene) || (kinds[1] == eDataKindGeometry) };
+    const bool wipeDisabled = shows3D[0] || shows3D[1];
     {
         std::lock_guard<std::mutex> k(_imp->lastSceneMutex);
         for (int i = 0; i < 2; ++i) {
-            if (kinds[i] != eDataKindScene) {
+            if (kinds[i] != eDataKindGeometry) {
+                _imp->geometryLayers[i].reset();
+            }
+            if (!shows3D[i]) {
                 _imp->lastScene[i] = ScenePayload();
                 _imp->lastSceneError[i].clear();
                 _imp->lastSceneOk[i] = false;
+                _imp->lastSceneLoadSet[i].reset();
+                _imp->lastSceneReach[i].reset();
             }
         }
     }
 
-    if ((kinds[0] == _imp->notifiedInputDataKind) && (wipeDisabled == _imp->notifiedWipeDisabled)) {
+    if ((kinds[0] == _imp->notifiedInputDataKind) && (wipeDisabled == _imp->notifiedWipeDisabled) && (hasInputA == _imp->notifiedHasInputA)) {
         return;
     }
     _imp->notifiedInputDataKind = kinds[0];
     _imp->notifiedWipeDisabled = wipeDisabled;
+    _imp->notifiedHasInputA = hasInputA;
     Q_EMIT activeInputDataKindChanged();
 }
 
@@ -6605,22 +7664,30 @@ ViewerInstance::setInputB(int inputNb)
 int
 ViewerInstance::getLastRenderedTime() const
 {
-    return _imp->uiContext ? _imp->uiContext->getCurrentlyDisplayedTime() : getApp()->getTimeLine()->currentFrame();
+    int time = 0;
+    if (_imp->withUiContext([&time](OpenGLViewerI* uiContext) { time = uiContext->getCurrentlyDisplayedTime(); })) {
+        return time;
+    }
+
+    return getApp()->getTimeLine()->currentFrame();
 }
 
 TimeLinePtr
 ViewerInstance::getTimeline() const
 {
-    return _imp->uiContext ? _imp->uiContext->getTimeline() : getApp()->getTimeLine();
+    TimeLinePtr timeline;
+    if (_imp->withUiContext([&timeline](OpenGLViewerI* uiContext) { timeline = uiContext->getTimeline(); })) {
+        return timeline;
+    }
+
+    return getApp()->getTimeLine();
 }
 
 void
 ViewerInstance::getTimelineBounds(int* first,
                                   int* last) const
 {
-    if (_imp->uiContext) {
-        _imp->uiContext->getViewerFrameRange(first, last);
-    } else {
+    if (!_imp->withUiContext([first, last](OpenGLViewerI* uiContext) { uiContext->getViewerFrameRange(first, last); })) {
         *first = 0;
         *last = 0;
     }
@@ -6639,7 +7706,10 @@ ViewerInstance::getMipmapLevelWithoutDraft() const
 unsigned int
 ViewerInstance::getMipmapLevelFromZoomFactor() const
 {
-    return mipmapLevelForZoom(_imp->uiContext->getZoomFactor(), appPTR->getCurrentSettings()->isViewerMipRoundingNearest());
+    double zoomFactor = 1.;
+    _imp->withUiContext([&zoomFactor](OpenGLViewerI* uiContext) { zoomFactor = uiContext->getZoomFactor(); });
+
+    return mipmapLevelForZoom(zoomFactor, appPTR->getCurrentSettings()->isViewerMipRoundingNearest());
 }
 
 double

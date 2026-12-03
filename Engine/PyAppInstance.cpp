@@ -38,6 +38,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Loop/LoopPair.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Project.h"
 #include "Engine/PyParameter.h"
@@ -93,8 +94,10 @@ App::getCollectionFromGroup(Group* group) const
         if (isApp) {
             collection = std::dynamic_pointer_cast<NodeCollection>( isApp->getInternalApp()->getProject() );
         } else if (isEffect) {
-            NodePtr node = isEffect->getInternalNode();
-            assert(node);
+            NodePtr node = isEffect->getLiveNode();
+            if (!node) {
+                return NodeCollectionPtr();
+            }
             NodeGroupPtr isGrp = std::dynamic_pointer_cast<NodeGroup>( node->getEffectInstance()->shared_from_this() );
             if (!isGrp) {
                 qDebug() << "The group passed to createNode() is not a group, defaulting to the project root.";
@@ -203,7 +206,9 @@ App::createNodeInCollection(const QString& pluginID,
                             const NodeCreationPropertyMap& props,
                             bool interactive) const
 {
-    assert(collection);
+    if (!collection) {
+        return NULL;
+    }
     CreateNodeArgs args;
     makeCreateNodeArgs(getInternalApp(), pluginID, majorVersion, collection, props, interactive, &args);
 
@@ -217,14 +222,40 @@ App::createNodeInCollection(const QString& pluginID,
     }
 }
 
+std::list<Effect*>
+App::createLoopPair(const QString& kind,
+                    Group* group) const
+{
+    std::list<Effect*> created;
+    const LoopPairKind* pair = findLoopPairKind(kind.toStdString());
+    if (!pair) {
+        return created;
+    }
+    const AppInstancePtr app = getInternalApp();
+    const NodeCollectionPtr collection = getCollectionFromGroup(group);
+    if (!collection) {
+        return created;
+    }
+    LoopPairNodes nodes = NATRON_NAMESPACE::createLoopPair(app, *pair, [&app, &collection](CreateNodeArgs& args) {
+        makeCreateNodeArgs(app, QString(), -1, collection, NodeCreationPropertyMap(), false, &args);
+    });
+    if (nodes.begin && nodes.end) {
+        created.push_back(new Effect(nodes.begin));
+        created.push_back(new Effect(nodes.end));
+    }
+
+    return created;
+}
+
 Effect*
 App::createReader(const QString& filename,
                   Group* group,
                   const NodeCreationPropertyMap& props) const
 {
     NodeCollectionPtr collection = getCollectionFromGroup(group);
-
-    assert(collection);
+    if (!collection) {
+        return NULL;
+    }
 
     CreateNodeArgs args;
     makeCreateNodeArgs(getInternalApp(), QString::fromUtf8(PLUGINID_NATRON_READ), -1, collection, props, false, &args);
@@ -245,8 +276,9 @@ App::createWriter(const QString& filename,
                   const NodeCreationPropertyMap& props) const
 {
     NodeCollectionPtr collection = getCollectionFromGroup(group);
-
-    assert(collection);
+    if (!collection) {
+        return NULL;
+    }
     CreateNodeArgs args;
     makeCreateNodeArgs(getInternalApp(), QString::fromUtf8(PLUGINID_NATRON_WRITE), -1, collection, props, false, &args);
     NodePtr node = getInternalApp()->createWriter(filename.toStdString(), args);
@@ -624,7 +656,7 @@ App::addProjectLayer(const QString& id,
         chans.push_back(it->toStdString());
     }
 
-    ImageLayerDesc desc(idStr, idStr, "", chans);
+    ImageLayerDesc desc(idStr, chans);
     std::string error;
     LayerRegistry::AddResultEnum res = getInternalApp()->getProject()->addLayer(desc, LayerRegistryEntry::eOriginUser, &error);
 

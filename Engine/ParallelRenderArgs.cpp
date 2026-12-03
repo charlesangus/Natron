@@ -50,6 +50,7 @@
 #include "Engine/Image.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OSGLContext.h"
 #include "Engine/RenderContext.h"
 #include "Engine/RotoContext.h"
@@ -363,7 +364,7 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
     PreRenderFrames framesToRender;
     collectPreRenderFrames(node, framesNeeded, reroutesMap, time, view, false /*includeRotoPaintTree*/, &framesToRender);
 
-    const ParallelRenderArgsPtr effectArgs = effect->getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr effectArgs = effect->getFrameArgs();
     const RenderContextPtr effectContext = effectArgs ? effectArgs->context : RenderContextPtr();
 
     for (PreRenderFrames::const_iterator it = framesToRender.begin(); it != framesToRender.end(); ++it) {
@@ -400,7 +401,7 @@ EffectInstance::treeRecurseFunctor(const NodePtr& node,
         ///What region are we interested in for this input effect ? (This is in Canonical coords)
         RectD roi;
         bool roiIsInRequestPass = false;
-        ParallelRenderArgsPtr frameArgs = inputContext.args() ? inputContext.args() : inputEffect->getParallelRenderArgsTLS();
+        ParallelRenderArgsPtr frameArgs = inputContext.args() ? inputContext.args() : inputEffect->getFrameArgs();
         if (frameArgs && frameArgs->request) {
             roiIsInRequestPass = true;
         }
@@ -696,6 +697,7 @@ warmRoDItem(const RequestPassItem& item,
             std::vector<RequestPassItem>* stack)
 {
     const EffectInstancePtr effect = item.node->getEffectInstance();
+    const utilityProfile::Span timed("request_pass_warm_rod", [&item]() { return item.node->getScriptName_mt_safe(); });
     // The effect answers under the context of the consumer that needs its RoD.
     ActionContextScope acting(item.contextKey != 0, item.context);
     const U64 hash = effect->getRenderHash();
@@ -762,7 +764,7 @@ passContextArgs(const EffectInstancePtr& effect,
     if (found != passArgs->end()) {
         return found->second;
     }
-    const ParallelRenderArgsPtr base = effect->getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr base = effect->getFrameArgs();
     if (!base) {
         return ParallelRenderArgsPtr();
     }
@@ -934,6 +936,8 @@ visitRequestPassItem(bool useTransforms,
     const RectD& canonicalRenderWindow = item.roi;
     NodeFrameRequestPtr nodeRequest;
     EffectInstancePtr effect = node->getEffectInstance();
+    const auto nodeName = [&node]() { return node->getScriptName_mt_safe(); };
+    const utilityProfile::Span timedVisit("request_pass_visit", nodeName);
 
     assert(effect);
 
@@ -994,7 +998,11 @@ visitRequestPassItem(bool useTransforms,
 
     FrameViewRequest* fvRequest = 0;
     NodeFrameViewRequestData::iterator foundFrameView = nodeRequest->frames.find(frameView);
-    double par = effect->getRenderMetadata(time, view)->getPixelAspectRatio(-1);
+    double par;
+    {
+        const utilityProfile::Span timed("request_pass_metadata", nodeName);
+        par = effect->getRenderMetadata(time, view)->getPixelAspectRatio(-1);
+    }
     EffectInstance::ViewInvarianceLevel viewInvariance = effect->isViewInvariant();
 
     if ( foundFrameView != nodeRequest->frames.end() ) {
@@ -1022,6 +1030,7 @@ visitRequestPassItem(bool useTransforms,
         if (item.contextKey != 0) {
             // The snapshot the frame args of this entry carry, as the node's own args carry the
             // empty context's.
+            const utilityProfile::Span timed("request_pass_metadata", nodeName);
             U64 metadataHash = 0;
             NodeMetadataConstPtr metadata = effect->getMetadata(time, view, &metadataHash);
             if (metadataHash == nodeRequest->nodeHash) {
@@ -1043,6 +1052,7 @@ visitRequestPassItem(bool useTransforms,
             fvRequest->globalData.inputIdentityTime = time;
         } else {
             try {
+                const utilityProfile::Span timed("request_pass_identity", nodeName);
                 fvRequest->globalData.isIdentity = effect->isIdentity_public(true, nodeRequest->nodeHash, time, nodeRequest->mappedScale, identityRegionPixel, view, &fvRequest->globalData.inputIdentityTime, &fvRequest->globalData.identityView, &fvRequest->globalData.identityInputNb);
             } catch (...) {
                 return eStatusFailed;
@@ -1057,7 +1067,11 @@ visitRequestPassItem(bool useTransforms,
         ViewIdx rodView = view; //fvRequest->globalData.isIdentity ? fvRequest->globalData.identityView : view;
 
         ///Get the RoD
-        StatusEnum stat = effect->getRegionOfDefinition_public(nodeRequest->nodeHash, rodTime, nodeRequest->mappedScale, rodView, &fvRequest->globalData.rod, &fvRequest->globalData.isProjectFormat);
+        StatusEnum stat;
+        {
+            const utilityProfile::Span timed("request_pass_rod", nodeName);
+            stat = effect->getRegionOfDefinition_public(nodeRequest->nodeHash, rodTime, nodeRequest->mappedScale, rodView, &fvRequest->globalData.rod, &fvRequest->globalData.isProjectFormat);
+        }
         //If failed it should have failed earlier
         if ( (stat == eStatusFailed) && !fvRequest->globalData.rod.isNull() ) {
             return stat;
@@ -1072,6 +1086,7 @@ visitRequestPassItem(bool useTransforms,
         }
 
         ///Get the frame/views needed for this frame/view
+        const utilityProfile::Span timedFrames("request_pass_frames_needed", nodeName);
         fvRequest->globalData.frameViewsNeeded = effect->getFramesNeeded_public(nodeRequest->nodeHash, time, view, mappedLevel);
     } // if (foundFrameView != nodeRequest->frames.end()) {
 
@@ -1158,8 +1173,11 @@ visitRequestPassItem(bool useTransforms,
         roiTransforms = fvRequest->globalData.transforms;
         fvRequest->globalData.reroutesMap.reset(new std::map<int, EffectInstancePtr>());
     }
-    effect->getRegionsOfInterest_public(time, nodeRequest->mappedScale, fvRequest->globalData.rod, canonicalRenderWindow, view, &fvPerRequestData.inputsRoi,
-                                        roiTransforms, par, roiTransforms ? fvRequest->globalData.reroutesMap.get() : nullptr);
+    {
+        const utilityProfile::Span timed("request_pass_roi", nodeName);
+        effect->getRegionsOfInterest_public(time, nodeRequest->mappedScale, fvRequest->globalData.rod, canonicalRenderWindow, view, &fvPerRequestData.inputsRoi,
+                                            roiTransforms, par, roiTransforms ? fvRequest->globalData.reroutesMap.get() : nullptr);
+    }
 
     EffectInstance::ComponentsNeededMap neededComps;
     {
@@ -1169,6 +1187,7 @@ visitRequestPassItem(bool useTransforms,
         std::bitset<4> processChannels;
         EffectInstance::ProcessChannelsPerPlaneMap processChannelsPerPlane;
         int passThroughInput;
+        const utilityProfile::Span timed("request_pass_components", nodeName);
         effect->getComponentsNeededAndProduced_public(nodeRequest->nodeHash, time, view, &neededComps, &passThroughLayers, &passThroughTime, &passThroughView, &processChannels, &processChannelsPerPlane, &passThroughInput);
     }
 
@@ -1529,7 +1548,7 @@ reportContextCount(const NodePtr& treeRoot,
 
     U64 renderSequence = 0;
     const EffectInstancePtr rootEffect = treeRoot ? treeRoot->getEffectInstance() : EffectInstancePtr();
-    const ParallelRenderArgsPtr rootArgs = rootEffect ? rootEffect->getParallelRenderArgsTLS() : ParallelRenderArgsPtr();
+    const ParallelRenderArgsPtr rootArgs = rootEffect ? rootEffect->getFrameArgs() : ParallelRenderArgsPtr();
     const AbortableRenderInfoPtr abortInfo = rootArgs ? rootArgs->abortInfo.lock() : AbortableRenderInfoPtr();
     if (abortInfo) {
         renderSequence = abortInfo->getRenderSequence();
@@ -1574,7 +1593,10 @@ EffectInstance::computeRequestPass(double time,
     if (stat == eStatusFailed) {
         return stat;
     }
-    reportContextCount(treeRoot, request);
+    {
+        const utilityProfile::Span timed("request_pass_context_count");
+        reportContextCount(treeRoot, request);
+    }
 
     //For all frame/view pair and for each node, compute the final roi as being the bounding box of all successive requests
     /*for (FrameRequestMap::iterator it = request.begin(); it != request.end(); ++it) {
@@ -1845,28 +1867,33 @@ InputContextScope::current(const EffectInstance* consumer,
     return false;
 }
 
+ParallelRenderArgsPtr
+copyFrameArgs(const ParallelRenderArgsPtr& args)
+{
+    ParallelRenderArgsPtr copy = std::make_shared<ParallelRenderArgs>(*args);
+    std::lock_guard<std::mutex> l(args->retainedMetadata.mutex);
+
+    copy->retainedMetadata.answers = args->retainedMetadata.answers;
+
+    return copy;
+}
+
 ContextFrameArgsScope::ContextFrameArgsScope(const EffectInstancePtr& effect,
                                              const ParallelRenderArgsPtr& args)
 {
     install(effect, args);
 }
 
-ContextFrameArgsScope::~ContextFrameArgsScope()
-{
-    if (_effect) {
-        _effect->popParallelRenderArgsTLS();
-    }
-}
+ContextFrameArgsScope::~ContextFrameArgsScope() = default;
 
 void
 ContextFrameArgsScope::install(const EffectInstancePtr& effect,
                                const ParallelRenderArgsPtr& args)
 {
-    if (_effect || !effect || !args) {
+    if (_token.isInstalled() || !effect || !args) {
         return;
     }
-    effect->setParallelRenderArgsTLS(args);
-    _effect = effect;
+    _token = FrameArgsToken(effect.get(), args);
     _actions.open(args->context);
 }
 
@@ -1882,7 +1909,7 @@ InputContextArgs::InputContextArgs(const EffectInstance* consumer,
     }
     RenderContextPtr context;
     const bool scoped = InputContextScope::current(consumer, &context);
-    const ParallelRenderArgsPtr consumerArgs = consumer->getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr consumerArgs = consumer->getFrameArgs();
     if (!scoped) {
         const RenderContextPtr consumerContext = consumerArgs ? consumerArgs->context : RenderContextPtr();
         // An input the consumer requests under one context of its own is pulled under it, as the
@@ -1903,6 +1930,7 @@ InputContextArgs::InputContextArgs(const EffectInstance* consumer,
     if (_contextKey == 0) {
         return;
     }
+    _context = restricted;
     const std::shared_ptr<const ContextFrameArgsMap> planned = consumerArgs ? consumerArgs->contextArgs.lock() : std::shared_ptr<const ContextFrameArgsMap>();
     if (planned) {
         ContextFrameArgsMap::const_iterator found = planned->find(NodeCtxKey(inputNode, _contextKey));
@@ -1914,7 +1942,7 @@ InputContextArgs::InputContextArgs(const EffectInstance* consumer,
     }
     // The request pass did not plan this pull: it renders under a copy of the input's own args with
     // no request.
-    const ParallelRenderArgsPtr base = input->getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr base = input->getFrameArgs();
     if (!base) {
         // Outside a frame render there are no args to give a context to.
         _contextKey = 0;
@@ -2148,12 +2176,12 @@ ParallelRenderArgsSetter::ParallelRenderArgsSetter(double time,
 {
     assert(treeRoot);
 
-    // Ensure this thread gets an OpenGL context for the render of the frame
     OSGLContextPtr glContext;
-    try {
-        glContext = appPTR->getGPUContextPool()->attachGLContextToRender();
-    } catch (const std::exception& /*e*/) {
-
+    if (setUpstreamArgs) {
+        try {
+            glContext = appPTR->getGPUContextPool()->attachGLContextToRender();
+        } catch (const std::exception& /*e*/) {
+        }
     }
 
     _openGLContext = glContext;
@@ -2161,9 +2189,12 @@ ParallelRenderArgsSetter::ParallelRenderArgsSetter(double time,
     ArgsInstallSequence installSequence;
     buildArgsMap(time, view, isRenderUserInteraction, isSequential, abortInfo, treeRoot, textureIndex, timeline,
                  activeRotoPaintNode, isAnalysis, draftMode, stats, setUpstreamArgs, glContext, &_installedArgs, &installSequence, &nodes);
+    FrameArgsToken::Pushes pushes;
+    pushes.reserve(installSequence.size());
     for (ArgsInstallSequence::const_iterator it = installSequence.begin(); it != installSequence.end(); ++it) {
-        it->first->getEffectInstance()->setParallelRenderArgsTLS(it->second);
+        pushes.push_back(std::make_pair(it->first->getEffectInstance().get(), it->second));
     }
+    _tokens.push_back(FrameArgsToken(pushes));
 }
 
 void
@@ -2299,25 +2330,39 @@ ParallelRenderArgsSetter::buildArgsMap(double time,
 void
 ParallelRenderArgsSetter::updateNodesRequest(const FrameRequestMap& request)
 {
-    for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        {
-            FrameRequestMap::const_iterator foundRequest = request.find(*it);
-            if ( foundRequest != request.end() ) {
-                (*it)->getEffectInstance()->setNodeRequestThreadLocal(foundRequest->second);
-            }
+    std::set<NodePtr> updated;
+    FrameArgsToken::Pushes pushes;
+    const auto update = [&](const NodePtr& node) {
+        FrameRequestMap::const_iterator foundRequest = request.find(node);
+        if ((foundRequest == request.end()) || !updated.insert(node).second) {
+            return;
         }
+        const EffectInstancePtr effect = node->getEffectInstance();
+        const ParallelRenderArgsPtr current = effect ? effect->getFrameArgs() : ParallelRenderArgsPtr();
+        if (!current) {
+            return;
+        }
+        ParallelRenderArgsPtr copy = copyFrameArgs(current);
+        copy->request = foundRequest->second;
+        // The map holds the args the constructor installed: args pushed over them since, like the viewer input's,
+        // take the request without entering it.
+        std::map<NodePtr, ParallelRenderArgsPtr>::iterator installed = _installedArgs.find(node);
+        if ((installed != _installedArgs.end()) && (installed->second == current)) {
+            installed->second = copy;
+        }
+        pushes.push_back(std::make_pair(effect.get(), copy));
+    };
+
+    for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
+        update(*it);
 
         NodesList rotoPaintNodes;
         RotoContextPtr roto = (*it)->getRotoContext();
         if (roto) {
             roto->getRotoPaintTreeNodes(&rotoPaintNodes);
         }
-
         for (NodesList::iterator it2 = rotoPaintNodes.begin(); it2 != rotoPaintNodes.end(); ++it2) {
-            FrameRequestMap::const_iterator foundRequest = request.find(*it2);
-            if ( foundRequest != request.end() ) {
-                (*it2)->getEffectInstance()->setNodeRequestThreadLocal(foundRequest->second);
-            }
+            update(*it2);
         }
 
         if ( (*it)->isMultiInstance() ) {
@@ -2326,18 +2371,18 @@ ParallelRenderArgsSetter::updateNodesRequest(const FrameRequestMap& request)
             NodesList children;
             (*it)->getChildrenMultiInstance(&children);
             for (NodesList::iterator it2 = children.begin(); it2 != children.end(); ++it2) {
-                FrameRequestMap::const_iterator foundRequest = request.find(*it2);
-                if ( foundRequest != request.end() ) {
-                    (*it2)->getEffectInstance()->setNodeRequestThreadLocal(foundRequest->second);
-                }
+                update(*it2);
             }
         }
+    }
+    if (!pushes.empty()) {
+        _tokens.push_back(FrameArgsToken(pushes));
     }
 
     request.installContextArgs([](const NodePtr& node) {
         const EffectInstancePtr effect = node->getEffectInstance();
 
-        return effect ? effect->getParallelRenderArgsTLS() : ParallelRenderArgsPtr();
+        return effect ? effect->getFrameArgs() : ParallelRenderArgsPtr();
     });
 }
 
@@ -2354,41 +2399,27 @@ ParallelRenderArgsSetter::ParallelRenderArgsSetter(const std::shared_ptr<std::ma
     }
 
     if (args) {
+        FrameArgsToken::Pushes pushes;
+        pushes.reserve(argsMap->size());
         for (std::map<NodePtr, ParallelRenderArgsPtr>::iterator it = argsMap->begin(); it != argsMap->end(); ++it) {
             it->second->openGLContext = glContext;
-            it->first->getEffectInstance()->setParallelRenderArgsTLS(it->second);
+            pushes.push_back(std::make_pair(it->first->getEffectInstance().get(), it->second));
         }
+        _tokens.push_back(FrameArgsToken(pushes));
     }
+}
+
+void
+ParallelRenderArgsSetter::pushArgs(const EffectInstance* effect,
+                                   const ParallelRenderArgsPtr& args)
+{
+    _tokens.push_back(FrameArgsToken(effect, args));
 }
 
 ParallelRenderArgsSetter::~ParallelRenderArgsSetter()
 {
-    for (NodesList::iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        if ( !(*it) || !(*it)->getEffectInstance() ) {
-            continue;
-        }
-        (*it)->getEffectInstance()->invalidateParallelRenderArgsTLS();
-
-        if ( (*it)->isMultiInstance() ) {
-            ///If the node has children, set the thread-local storage on them too, even if they do not render, it can be useful for expressions
-            ///on parameters.
-            NodesList children;
-            (*it)->getChildrenMultiInstance(&children);
-            for (NodesList::iterator it2 = children.begin(); it2 != children.end(); ++it2) {
-                (*it2)->getEffectInstance()->invalidateParallelRenderArgsTLS();
-            }
-        }
-
-        /* NodeGroup* isGrp = (*it)->isEffectGroup();
-           if (isGrp) {
-             isGrp->invalidateParallelRenderArgs();
-           }*/
-    }
-
-    if (argsMap) {
-        for (std::map<NodePtr, ParallelRenderArgsPtr>::iterator it = argsMap->begin(); it != argsMap->end(); ++it) {
-            it->first->getEffectInstance()->invalidateParallelRenderArgsTLS();
-        }
+    while (!_tokens.empty()) {
+        _tokens.pop_back();
     }
 
     OSGLContextPtr glContext = _openGLContext.lock();

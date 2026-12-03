@@ -278,6 +278,26 @@ colorGlobalModeFeedbackState(Settings::ColorTrackballFeedbackEnum feedback,
     return state;
 }
 
+void
+colorGlobalModeSyncPointerHud(ColorTrackballPointerHud& hud,
+                              const ColorGlobalModeFeedbackState& state,
+                              const ColorTrackballRevealLabels& labels,
+                              const ColorTrackballHudState& hudState,
+                              const QPoint& globalPointer)
+{
+    if (!state.hudBlockFollowsPointer) {
+        hud.hide();
+
+        return;
+    }
+    hud.setContent(labels, hudState);
+    hud.followCursorTo(globalPointer);
+    if (!hud.isVisible()) {
+        hud.show();
+        hud.raise();
+    }
+}
+
 ColorGlobalModeFeedbackSwitch::ColorGlobalModeFeedbackSwitch()
     : _feedback(Settings::eColorTrackballFeedbackCrosshairReveal)
     , _pending(false)
@@ -471,16 +491,15 @@ isOnAnyScreen(const QPoint& p)
 } // namespace
 
 // Created with no parent, as a window of its own that follows the cursor; deleted with the controller.
-ColorTrackballHudBlock*
-ColorTrackballGlobalMode::ensureHudBlock()
+ColorTrackballPointerHud*
+ColorTrackballGlobalMode::ensurePointerHud()
 {
-    if (!_hudBlock) {
-        _hudBlock = new ColorTrackballHudBlock(nullptr, colorTrackballFollowCursorWindowFlags());
-        _hudBlock->setObjectName(QString::fromUtf8("ColorTrackballHudWindow"));
-        _hudBlock->hide();
+    if (!_pointerHud) {
+        _pointerHud = new ColorTrackballPointerHud();
+        _pointerHud->hide();
     }
 
-    return _hudBlock.data();
+    return _pointerHud.data();
 }
 
 void
@@ -535,8 +554,8 @@ ColorTrackballGlobalMode::updateHud()
 
     const ColorTrackballHudState state = hudState();
 
-    if (_hudBlock) {
-        _hudBlock->setState(state);
+    if (_pointerHud) {
+        _pointerHud->setState(state);
     }
     if (_reveal) {
         _reveal->setHudState(state);
@@ -632,7 +651,7 @@ ColorTrackballGlobalMode::ColorTrackballGlobalMode(Gui* gui)
     , _cursors()
     , _pointerPos()
     , _strokeStartPos()
-    , _hudBlock()
+    , _pointerHud()
     , _reveal()
     , _revealFollowing(false)
     , _highlightFrames()
@@ -648,7 +667,6 @@ ColorTrackballGlobalMode::ColorTrackballGlobalMode(Gui* gui)
         }
     });
     QObject::connect(this, &ColorTrackballGlobalMode::stateChanged, this, [this]() {
-        updateHud();
         syncReveal();
     });
     SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
@@ -679,7 +697,7 @@ ColorTrackballGlobalMode::~ColorTrackballGlobalMode()
         QObject::disconnect(_targetConnections[i]);
     }
     hideChrome();
-    delete _hudBlock.data();
+    delete _pointerHud.data();
     delete _reveal.data();
 }
 
@@ -912,7 +930,7 @@ ColorTrackballGlobalMode::setTarget(const std::shared_ptr<GlobalModeTarget>& tar
 bool
 ColorTrackballGlobalMode::engage(const KnobGuiColorPtr& target)
 {
-    if (!target || !target->getAdjustPanel()) {
+    if (!target || !target->hasAdjustPanel()) {
         return false;
     }
     if (_engaged && (getTarget() == target.get())) {
@@ -980,8 +998,8 @@ ColorTrackballGlobalMode::tearDown()
 
     // The touched knob is left open and unfolded, exactly as the user left it; only the hints
     // go away.
-    if (_hudBlock) {
-        _hudBlock->hide();
+    if (_pointerHud) {
+        _pointerHud->hide();
     }
     if (!_rightClickTail.isArmed()) {
         if (QCoreApplication* app = QCoreApplication::instance()) {
@@ -1029,6 +1047,19 @@ ColorTrackballGlobalMode::stepKnob(int direction)
         }
     }
 
+    if (GlobalModePartsProvider* parts = dynamic_cast<GlobalModePartsProvider*>(currentKnob)) {
+        const int part = target->getGlobalModePart() + direction;
+
+        if ((part >= 0) && (part < parts->getGlobalModePartCount())) {
+            if (std::shared_ptr<GlobalModeTarget> partTarget = parts->makeGlobalModePartTarget(part)) {
+                setTarget(partTarget);
+                Q_EMIT stateChanged();
+
+                return true;
+            }
+        }
+    }
+
     int next = stepColorKnobIndex(infos, current, direction);
 
     if (next < 0) {
@@ -1037,7 +1068,16 @@ ColorTrackballGlobalMode::stepKnob(int direction)
         return false;
     }
 
-    std::shared_ptr<GlobalModeTarget> nextTarget = makeGlobalModeTarget(knobs[next]);
+    std::shared_ptr<GlobalModeTarget> nextTarget;
+
+    if (GlobalModePartsProvider* parts = dynamic_cast<GlobalModePartsProvider*>(knobs[next])) {
+        if ((direction < 0) && (parts->getGlobalModePartCount() > 0)) {
+            nextTarget = parts->makeGlobalModePartTarget(parts->getGlobalModePartCount() - 1);
+        }
+    }
+    if (!nextTarget) {
+        nextTarget = makeGlobalModeTarget(knobs[next]);
+    }
 
     if (!nextTarget) {
         return false;
@@ -1117,6 +1157,7 @@ ColorTrackballGlobalMode::warpNearScreenEdge(const QPointF& globalPos)
     _warpTarget = centre;
     _warpSkips = 0;
     _lastPos = QPointF(centre);
+    followPointer(centre);
 
     return true;
 }
@@ -1238,7 +1279,7 @@ ColorTrackballGlobalMode::syncReveal()
     std::shared_ptr<GlobalModeTarget> target = pinTarget();
 
     _cursors.sync(state.crosshair, state.blankCursor);
-    syncHudBlock(state);
+    syncPointerHud(state, target);
     if (!state.graphicShown || !target) {
         if (_reveal) {
             _reveal->hide();
@@ -1268,25 +1309,32 @@ ColorTrackballGlobalMode::syncReveal()
     }
 }
 
-// The hint block's own window, by the pointer while engaged with no graphic up.
 void
-ColorTrackballGlobalMode::syncHudBlock(const ColorGlobalModeFeedbackState& state)
+ColorTrackballGlobalMode::syncPointerHud(const ColorGlobalModeFeedbackState& state,
+                                         const std::shared_ptr<GlobalModeTarget>& target)
 {
     if (!state.hudBlockFollowsPointer) {
-        if (_hudBlock) {
-            _hudBlock->hide();
+        if (_pointerHud) {
+            _pointerHud->hide();
         }
 
         return;
     }
 
-    ColorTrackballHudBlock* block = ensureHudBlock();
+    const ColorTrackballRevealLabels labels = target ? target->directionLabels() : ColorTrackballRevealLabels();
 
-    block->setState(hudState());
-    block->followCursorTo(QCursor::pos());
-    if (!block->isVisible()) {
-        block->show();
-        block->raise();
+    colorGlobalModeSyncPointerHud(*ensurePointerHud(), state, labels, hudState(), _pointerPos);
+}
+
+void
+ColorTrackballGlobalMode::followPointer(const QPoint& globalPos)
+{
+    _pointerPos = globalPos;
+    if (_pointerHud && _pointerHud->isVisible()) {
+        _pointerHud->followCursorTo(_pointerPos);
+    }
+    if (_reveal && _revealFollowing && _reveal->isVisible()) {
+        _reveal->centreOn(_pointerPos);
     }
 }
 
@@ -1356,12 +1404,10 @@ ColorTrackballGlobalMode::handleMouseMove(QObject* watched,
         }
         _warpPending = false;
     }
-    _pointerPos = pos;
-    if (_hudBlock && _hudBlock->isVisible()) {
-        _hudBlock->followCursorTo(_pointerPos);
-    }
-    if (_reveal && _revealFollowing && _reveal->isVisible()) {
-        _reveal->centreOn(_pointerPos);
+    // Mid-stroke, moves queued before an edge warp still carry pre-warp positions; the stroke
+    // drops them, and following them would pull the pointer windows back to the edge.
+    if (!(_warpPending && e->spontaneous() && ((pos - _warpTarget).manhattanLength() > 2))) {
+        followPointer(pos);
     }
     if (_heldButtons == Qt::NoButton) {
         // Buttons held since before the mode was engaged belong to a drag some widget started;
@@ -1394,17 +1440,11 @@ ColorTrackballGlobalMode::handleMouseRelease(QMouseEvent* e)
         // The pointer goes back to where the stroke began, so the next stroke starts on the
         // graphic it just used. Where the platform refuses (Wayland) it stays where it is.
         if (stroked && (QCursor::pos() != _strokeStartPos) && colorGlobalModeReturnPointer(_strokeStartPos)) {
-            _pointerPos = _strokeStartPos;
             _lastPos = QPointF(_strokeStartPos);
             _warpPending = true;
             _warpTarget = _strokeStartPos;
             _warpSkips = 0;
-            if (_reveal && _revealFollowing && _reveal->isVisible()) {
-                _reveal->centreOn(_pointerPos);
-            }
-            if (_hudBlock && _hudBlock->isVisible()) {
-                _hudBlock->followCursorTo(_pointerPos);
-            }
+            followPointer(_strokeStartPos);
         }
     }
 
@@ -1665,9 +1705,146 @@ ColorTrackballGlobalMode::eventFilter(QObject* watched,
     return QObject::eventFilter(watched, event);
 } // ColorTrackballGlobalMode::eventFilter
 
+namespace {
+
+class KnobGuiColorGlobalModeHook
+    : public ColorGlobalModeHook {
+public:
+    explicit KnobGuiColorGlobalModeHook(const KnobGuiColorPtr& knob)
+        : _knob(knob)
+        , _knobObject(knob.get())
+    {
+    }
+
+    KnobGuiColor* getColorKnobGui() const
+    {
+        KnobGuiColorPtr knob = _knob.lock();
+
+        return (knob && _knobObject) ? knob.get() : 0;
+    }
+
+    virtual KnobGui* getKnobGui() const OVERRIDE FINAL
+    {
+        return getColorKnobGui();
+    }
+
+    virtual QString getLabel() const OVERRIDE FINAL
+    {
+        KnobGuiColor* knob = getColorKnobGui();
+        KnobIPtr k = knob ? knob->getKnob() : KnobIPtr();
+
+        return k ? QString::fromUtf8(k->getLabel().c_str()) : QString();
+    }
+
+    virtual bool isColorEditable() const OVERRIDE FINAL
+    {
+        KnobGuiColor* knob = getColorKnobGui();
+
+        return knob && knob->isColorEditable();
+    }
+
+    virtual ColorKnobRoleEnum getColorRole() const OVERRIDE FINAL
+    {
+        KnobGuiColor* knob = getColorKnobGui();
+
+        return knob ? knob->getColorRole() : eColorKnobRoleGain;
+    }
+
+    virtual LumaBasis getEditBasis() const OVERRIDE FINAL
+    {
+        KnobGuiColor* knob = getColorKnobGui();
+
+        return knob ? knob->getEditBasis() : ColorKnobEditSession::basisFor(ProjectColorManagementPtr());
+    }
+
+    virtual DisplayConverter getDisplayConverter() const OVERRIDE FINAL
+    {
+        KnobGuiColor* knob = getColorKnobGui();
+
+        return knob ? knob->getDisplayConverter() : DisplayConverter();
+    }
+
+    virtual KnobColorValue getCurrentColorValue() const OVERRIDE FINAL
+    {
+        KnobGuiColor* knob = getColorKnobGui();
+
+        return knob ? knob->getCurrentColorValue() : neutralValue();
+    }
+
+    virtual void attach() OVERRIDE FINAL
+    {
+        KnobGuiColor* knob = getColorKnobGui();
+
+        if (!knob) {
+            return;
+        }
+        revealKnobInPanel(dynamic_cast<DockablePanel*>(knob->getContainer()), knob->getKnob());
+        knob->setGlobalModeHighlighted(true);
+        knob->setAdjustPanelExpanded(true);
+        knob->touchColorKnob();
+        // The whole column, not just the row: with the panel open and the HUD attached, the column
+        // has grown well past the row alone, and every part of it should land in view together.
+        scrollWidgetIntoView(knob->getGlobalModeColumnWidget());
+    }
+
+    virtual void detach() OVERRIDE FINAL
+    {
+        if (KnobGuiColor* knob = getColorKnobGui()) {
+            knob->setGlobalModeHighlighted(false);
+        }
+    }
+
+    virtual void touch() OVERRIDE FINAL
+    {
+        if (KnobGuiColor* knob = getColorKnobGui()) {
+            knob->touchColorKnob();
+        }
+    }
+
+    virtual void beginEdit(const QString& label) OVERRIDE FINAL
+    {
+        if (KnobGuiColor* knob = getColorKnobGui()) {
+            knob->getEditSession()->begin(label);
+        }
+    }
+
+    virtual void moveEdit(const KnobColorValue& value,
+                          const QString& label) OVERRIDE FINAL
+    {
+        if (KnobGuiColor* knob = getColorKnobGui()) {
+            knob->getEditSession()->move(value, label);
+        }
+    }
+
+    virtual void endEdit(const KnobColorValue& value,
+                         const QString& label) OVERRIDE FINAL
+    {
+        if (KnobGuiColor* knob = getColorKnobGui()) {
+            knob->getEditSession()->end(value, label);
+        }
+    }
+
+    virtual void abandonEdit() OVERRIDE FINAL
+    {
+        if (KnobGuiColor* knob = getColorKnobGui()) {
+            knob->getEditSession()->abandon();
+        }
+    }
+
+private:
+    std::weak_ptr<KnobGuiColor> _knob;
+    QPointer<KnobGuiColor> _knobObject;
+};
+
+} // namespace
+
 ColorGlobalModeTarget::ColorGlobalModeTarget(const KnobGuiColorPtr& knob)
-    : _knob(knob)
-    , _knobObject(knob.get())
+    : ColorGlobalModeTarget(std::shared_ptr<ColorGlobalModeHook>(new KnobGuiColorGlobalModeHook(knob)))
+{
+}
+
+ColorGlobalModeTarget::ColorGlobalModeTarget(const std::shared_ptr<ColorGlobalModeHook>& hook)
+    : _hook(hook)
     , _mode(eColorGlobalModeC)
     , _rates()
     , _rememberedHue(0.0)
@@ -1686,18 +1863,26 @@ ColorGlobalModeTarget::~ColorGlobalModeTarget()
 {
 }
 
+ColorGlobalModeHook*
+ColorGlobalModeTarget::getHook() const
+{
+    return (_hook && _hook->getKnobGui()) ? _hook.get() : 0;
+}
+
 KnobGuiColor*
 ColorGlobalModeTarget::getColorKnobGui() const
 {
-    KnobGuiColorPtr knob = _knob.lock();
+    KnobGuiColorGlobalModeHook* hook = dynamic_cast<KnobGuiColorGlobalModeHook*>(_hook.get());
 
-    return (knob && _knobObject) ? knob.get() : 0;
+    return hook ? hook->getColorKnobGui() : 0;
 }
 
 KnobGui*
 ColorGlobalModeTarget::getKnobGui() const
 {
-    return getColorKnobGui();
+    ColorGlobalModeHook* hook = getHook();
+
+    return hook ? hook->getKnobGui() : 0;
 }
 
 std::vector<KnobGui*>
@@ -1705,7 +1890,7 @@ ColorGlobalModeTarget::getKnobGuis() const
 {
     std::vector<KnobGui*> knobs;
 
-    if (KnobGuiColor* knob = getColorKnobGui()) {
+    if (KnobGui* knob = getKnobGui()) {
         knobs.push_back(knob);
     }
 
@@ -1715,7 +1900,7 @@ ColorGlobalModeTarget::getKnobGuis() const
 DockablePanel*
 ColorGlobalModeTarget::getPanel() const
 {
-    KnobGuiColor* knob = getColorKnobGui();
+    KnobGui* knob = getKnobGui();
 
     return knob ? dynamic_cast<DockablePanel*>(knob->getContainer()) : 0;
 }
@@ -1723,24 +1908,16 @@ ColorGlobalModeTarget::getPanel() const
 void
 ColorGlobalModeTarget::attach()
 {
-    KnobGuiColor* knob = getColorKnobGui();
-
-    if (!knob) {
-        return;
+    if (ColorGlobalModeHook* hook = getHook()) {
+        hook->attach();
     }
-    knob->setGlobalModeHighlighted(true);
-    knob->setAdjustPanelExpanded(true);
-    knob->touchColorKnob();
-    // The whole column, not just the row: with the panel open and the HUD attached, the column
-    // has grown well past the row alone, and every part of it should land in view together.
-    revealKnobInPanel(getPanel(), knob->getKnob(), knob->getGlobalModeColumnWidget());
 }
 
 void
 ColorGlobalModeTarget::detach()
 {
-    if (KnobGuiColor* knob = getColorKnobGui()) {
-        knob->setGlobalModeHighlighted(false);
+    if (ColorGlobalModeHook* hook = getHook()) {
+        hook->detach();
     }
 }
 
@@ -1757,9 +1934,15 @@ ColorGlobalModeTarget::getLiveValue() const
         return _strokeValue;
     }
 
-    KnobGuiColor* knob = getColorKnobGui();
+    ColorGlobalModeHook* hook = getHook();
 
-    return knob ? knob->getCurrentColorValue() : neutralValue();
+    return hook ? hook->getCurrentColorValue() : neutralValue();
+}
+
+ColorTrackballRevealLabels
+ColorGlobalModeTarget::directionLabels() const
+{
+    return colorTrackballRevealDirectionLabels(_strokeActive ? _strokeMode : _mode);
 }
 
 bool
@@ -1781,19 +1964,19 @@ ColorGlobalModeTarget::setMode(ColorGlobalModeEnum mode)
 bool
 ColorGlobalModeTarget::beginStroke()
 {
-    KnobGuiColor* knob = getColorKnobGui();
+    ColorGlobalModeHook* hook = getHook();
 
-    if (!knob || !knob->isColorEditable()) {
+    if (!hook || !hook->isColorEditable()) {
         return false;
     }
-    knob->touchColorKnob();
-    _strokeRole = knob->getColorRole();
-    _strokeBasis = knob->getEditBasis();
+    hook->touch();
+    _strokeRole = hook->getColorRole();
+    _strokeBasis = hook->getEditBasis();
     _strokeMode = _mode;
-    _strokeValue = knob->getCurrentColorValue();
+    _strokeValue = hook->getCurrentColorValue();
     _stroke.begin(_strokeValue, _rememberedHue);
     _strokeActive = true;
-    knob->getEditSession()->begin(strokeLabel());
+    hook->beginEdit(strokeLabel());
 
     return true;
 }
@@ -1803,9 +1986,9 @@ ColorGlobalModeTarget::moveStroke(double dx,
                                   double dy,
                                   double gearFactor)
 {
-    KnobGuiColor* knob = getColorKnobGui();
+    ColorGlobalModeHook* hook = getHook();
 
-    if (!_strokeActive || !knob) {
+    if (!_strokeActive || !hook) {
         return;
     }
     _stroke.addMove(dx, dy, gearFactor);
@@ -1815,7 +1998,7 @@ ColorGlobalModeTarget::moveStroke(double dx,
     if (r.valid) {
         _strokeValue = r.value;
     }
-    knob->getEditSession()->move(_strokeValue, strokeLabel());
+    hook->moveEdit(_strokeValue, strokeLabel());
 }
 
 void
@@ -1827,8 +2010,8 @@ ColorGlobalModeTarget::endStroke()
     _strokeActive = false;
     _rememberedHue = _stroke.rememberedHueAfter(_strokeMode, _strokeRole, _strokeBasis, _strokeValue, _rates);
 
-    if (KnobGuiColor* knob = getColorKnobGui()) {
-        knob->getEditSession()->end(_strokeValue, ColorTrackballGlobalMode::tr("Global %1").arg(colorGlobalModeKeyName(_strokeMode)));
+    if (ColorGlobalModeHook* hook = getHook()) {
+        hook->endEdit(_strokeValue, ColorTrackballGlobalMode::tr("Global %1").arg(colorGlobalModeKeyName(_strokeMode)));
     }
 }
 
@@ -1839,8 +2022,8 @@ ColorGlobalModeTarget::abandonStroke()
         return;
     }
     _strokeActive = false;
-    if (KnobGuiColor* knob = getColorKnobGui()) {
-        knob->getEditSession()->abandon();
+    if (ColorGlobalModeHook* hook = getHook()) {
+        hook->abandonEdit();
     }
 }
 
@@ -1861,10 +2044,9 @@ ColorGlobalModeTarget::handleKey(int key,
 void
 ColorGlobalModeTarget::fillHudState(ColorTrackballHudState* state) const
 {
-    KnobGuiColor* knob = getColorKnobGui();
-    KnobIPtr k = knob ? knob->getKnob() : KnobIPtr();
+    ColorGlobalModeHook* hook = getHook();
 
-    state->knobLabel = k ? QString::fromUtf8(k->getLabel().c_str()) : QString();
+    state->knobLabel = hook ? hook->getLabel() : QString();
     state->mode = _mode;
 }
 
@@ -1872,26 +2054,27 @@ void
 ColorGlobalModeTarget::syncReveal(ColorTrackballReveal* reveal,
                                   bool strokeActive)
 {
-    KnobGuiColor* knob = getColorKnobGui();
+    ColorGlobalModeHook* hook = getHook();
 
-    if (!knob || !reveal) {
+    if (!hook || !reveal) {
         return;
     }
 
-    const ColorKnobRoleEnum role = knob->getColorRole();
+    const ColorKnobRoleEnum role = hook->getColorRole();
 
     // Configured once per target and role: setKnob() makes the mode disc forget the hue it
     // remembered, which a re-read on every refresh would do mid-stroke.
     if ((_revealConfigured.data() != reveal) || (_revealRole != role) || reveal->isShowingValueKind()) {
-        reveal->setKnob(role, knob->getEditBasis(), knob->getDisplayConverter(), _rates.wheelRim);
+        reveal->setKnob(role, hook->getEditBasis(), hook->getDisplayConverter(), _rates.wheelRim);
         _revealConfigured = reveal;
         _revealRole = role;
     }
     reveal->setMode((strokeActive && _strokeActive) ? _strokeMode : _mode);
+    reveal->setPillTexts(directionLabels());
     if (strokeActive && _strokeActive) {
         reveal->setStroke(_stroke.getStart(), _strokeValue, _stroke.getTotalDx(), _stroke.getTotalDy(), _rates);
     } else {
-        const KnobColorValue value = knob->getCurrentColorValue();
+        const KnobColorValue value = hook->getCurrentColorValue();
 
         reveal->setStroke(value, value, 0.0, 0.0, _rates);
     }

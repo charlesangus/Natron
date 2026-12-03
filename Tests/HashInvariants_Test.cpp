@@ -28,7 +28,11 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -61,6 +65,7 @@
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
@@ -776,7 +781,7 @@ viewerTileKey(const NodePtr& holder,
     channels.push_back("G");
     channels.push_back("B");
     channels.push_back("A");
-    const ImageLayerDesc layer("Color", "Color", "RGBA", channels);
+    const ImageLayerDesc layer(kNatronColorLayerID, channels);
 
     return FrameKey(holder.get(),
                     time,
@@ -791,7 +796,7 @@ viewerTileKey(const NodePtr& holder,
                     mipmapLevel,
                     tile.inputName.empty() ? holder->getScriptName() : tile.inputName,
                     layer,
-                    "Color.A",
+                    "rgba.A",
                     bitDepth == (int)eImageBitDepthFloat,
                     tile.draft);
 }
@@ -830,7 +835,7 @@ TEST(FrameKeyDisplaySettings, MatchWhatALookupWouldServe)
     channels.push_back("G");
     channels.push_back("B");
     channels.push_back("A");
-    const ImageLayerDesc layer("Color", "Color", "RGBA", channels);
+    const ImageLayerDesc layer(kNatronColorLayerID, channels);
     const TextureRect tile(0, 0, 256, 256, 1, 1.);
     struct Display {
         double gain;
@@ -851,15 +856,15 @@ TEST(FrameKeyDisplaySettings, MatchWhatALookupWouldServe)
         for (std::size_t j = 0; j < n; ++j) {
             const Display& a = displays[i];
             const Display& b = displays[j];
-            const FrameKey cached(NULL, 3, 11, a.gain, a.gamma, a.displayTransform, 0, 4, ViewIdx(0), tile, 0, "Viewer1", layer, "Color.A", a.useShaders, false);
-            const FrameKey lookup(NULL, 3, 11, b.gain, b.gamma, b.displayTransform, 0, 4, ViewIdx(0), tile, 0, "Viewer1", layer, "Color.A", b.useShaders, false);
+            const FrameKey cached(NULL, 3, 11, a.gain, a.gamma, a.displayTransform, 0, 4, ViewIdx(0), tile, 0, "Viewer1", layer, "rgba.A", a.useShaders, false);
+            const FrameKey lookup(NULL, 3, 11, b.gain, b.gamma, b.displayTransform, 0, 4, ViewIdx(0), tile, 0, "Viewer1", layer, "rgba.A", b.useShaders, false);
             const bool served = (cached.getHash() == lookup.getHash()) && (cached == lookup);
-            const FrameKey otherFrame(NULL, 9, 12, a.gain, a.gamma, a.displayTransform, 0, 4, ViewIdx(0), TextureRect(256, 0, 512, 256, 2, 1.), 1, "Viewer1", layer, "Color.A", a.useShaders, false);
+            const FrameKey otherFrame(NULL, 9, 12, a.gain, a.gamma, a.displayTransform, 0, 4, ViewIdx(0), TextureRect(256, 0, 512, 256, 2, 1.), 1, "Viewer1", layer, "rgba.A", a.useShaders, false);
             EXPECT_EQ(served, otherFrame.hasTheDisplaySettingsOf(lookup)) << "cached display " << i << ", viewer display " << j;
         }
     }
-    const FrameKey shaded(NULL, 3, 11, 1., 1., 0, 0, 4, ViewIdx(0), tile, 0, "Viewer1", layer, "Color.A", true, false);
-    const FrameKey shadedGain(NULL, 3, 11, 2., 1., 0, 0, 4, ViewIdx(0), tile, 0, "Viewer1", layer, "Color.A", true, false);
+    const FrameKey shaded(NULL, 3, 11, 1., 1., 0, 0, 4, ViewIdx(0), tile, 0, "Viewer1", layer, "rgba.A", true, false);
+    const FrameKey shadedGain(NULL, 3, 11, 2., 1., 0, 0, 4, ViewIdx(0), tile, 0, "Viewer1", layer, "rgba.A", true, false);
     EXPECT_TRUE(shaded.hasTheDisplaySettingsOf(shadedGain));
 }
 
@@ -960,4 +965,157 @@ TEST_F(HashInvariantsTest, ViewerCachedFramesFollowTheLastLookup)
     held.clear();
     appPTR->removeAllCacheEntriesForHolder(holder.get(), true);
     project()->reset(false, true);
+}
+
+// ---------------------------------------------------------------------------------------------
+// A scene job that holds a node across its app's teardown.
+// ---------------------------------------------------------------------------------------------
+
+namespace {
+// Shared with a scene job, which may outlive a wait that timed out.
+struct HeldJob {
+    std::mutex lock;
+    std::condition_variable changed;
+    bool started = false;
+    bool released = false;
+    bool done = false;
+    bool dropped = false;
+
+    void set(bool HeldJob::* flag)
+    {
+        {
+            std::lock_guard<std::mutex> l(lock);
+            this->*flag = true;
+        }
+        changed.notify_all();
+    }
+
+    bool waitFor(bool HeldJob::* flag)
+    {
+        std::unique_lock<std::mutex> l(lock);
+
+        return changed.wait_for(l, std::chrono::seconds(60), [this, flag]() { return this->*flag; });
+    }
+};
+} // namespace
+
+TEST_F(HashInvariantsTest, QuittingAnAppWaitsForItsSceneJobsAlreadyRunning)
+{
+    const AppInstancePtr original = getApp();
+    CLArgs args;
+    AppInstancePtr app = appPTR->newBackgroundInstance(args, true);
+    ASSERT_TRUE(bool(app));
+    appPTR->setAsTopLevelInstance(original->getAppID());
+
+    const std::shared_ptr<HeldJob> job = std::make_shared<HeldJob>();
+    std::shared_ptr<std::atomic<bool>> finished = std::make_shared<std::atomic<bool>>(false);
+    SceneWorker worker;
+    const SceneWorker::Task run = [job, finished]() {
+        job->set(&HeldJob::started);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        *finished = true;
+    };
+    worker.post(app, run, SceneWorker::Task());
+    ASSERT_TRUE(job->waitFor(&HeldJob::started));
+
+    appPTR->quitNow(app);
+    EXPECT_TRUE(finished->load());
+    app.reset();
+    appPTR->setAsTopLevelInstance(original->getAppID());
+}
+
+TEST_F(HashInvariantsTest, RetiringAnAppDoesNotWaitForAnotherAppsSceneJobs)
+{
+    const AppInstancePtr original = getApp();
+    CLArgs args;
+    AppInstancePtr app = appPTR->newBackgroundInstance(args, true);
+    ASSERT_TRUE(bool(app));
+    appPTR->setAsTopLevelInstance(original->getAppID());
+
+    const std::shared_ptr<HeldJob> job = std::make_shared<HeldJob>();
+    SceneWorker worker;
+    const SceneWorker::Task run = [job]() {
+        job->set(&HeldJob::started);
+        job->waitFor(&HeldJob::released);
+        job->set(&HeldJob::done);
+    };
+    worker.post(original, run, SceneWorker::Task());
+    ASSERT_TRUE(job->waitFor(&HeldJob::started));
+
+    EXPECT_TRUE(SceneWorker::retireApp(app, 5000));
+    job->set(&HeldJob::released);
+    EXPECT_TRUE(job->waitFor(&HeldJob::done));
+    appPTR->quitNow(app);
+    app.reset();
+    appPTR->setAsTopLevelInstance(original->getAppID());
+}
+
+TEST_F(HashInvariantsTest, ASceneJobOfARetiredAppIsDroppedUnrun)
+{
+    const AppInstancePtr original = getApp();
+    CLArgs args;
+    AppInstancePtr app = appPTR->newBackgroundInstance(args, true);
+    ASSERT_TRUE(bool(app));
+    appPTR->setAsTopLevelInstance(original->getAppID());
+
+    EXPECT_TRUE(SceneWorker::retireApp(app, 5000));
+    const std::shared_ptr<HeldJob> job = std::make_shared<HeldJob>();
+    SceneWorker worker;
+    worker.post(app, [job]() { job->set(&HeldJob::started); }, [job]() { job->set(&HeldJob::dropped); });
+    EXPECT_TRUE(job->waitFor(&HeldJob::dropped));
+    {
+        std::lock_guard<std::mutex> l(job->lock);
+        EXPECT_FALSE(job->started);
+    }
+
+    const std::shared_ptr<HeldJob> appless = std::make_shared<HeldJob>();
+    worker.post(AppInstancePtr(), [appless]() { appless->set(&HeldJob::started); }, [appless]() { appless->set(&HeldJob::dropped); });
+    {
+        std::lock_guard<std::mutex> l(appless->lock);
+        EXPECT_TRUE(appless->dropped);
+        EXPECT_FALSE(appless->started);
+    }
+
+    appPTR->quitNow(app);
+    app.reset();
+    appPTR->setAsTopLevelInstance(original->getAppID());
+}
+
+TEST_F(HashInvariantsTest, ASceneJobRunningPastItsAppsRetirementKeepsTheApp)
+{
+    const AppInstancePtr original = getApp();
+    CLArgs args;
+    AppInstancePtr app = appPTR->newBackgroundInstance(args, true);
+    ASSERT_TRUE(bool(app));
+    appPTR->setAsTopLevelInstance(original->getAppID());
+    NodePtr blur = buildChain(app, 3.).blur;
+    ASSERT_TRUE(bool(blur));
+    const AppInstanceWPtr weakApp = app;
+    const NodeWPtr weakBlur = blur;
+
+    const std::shared_ptr<HeldJob> job = std::make_shared<HeldJob>();
+    SceneWorker worker;
+    // The node is reached weakly so that the test, not the worker, releases it.
+    const SceneWorker::Task run = [job, weakBlur]() {
+        job->set(&HeldJob::started);
+        job->waitFor(&HeldJob::released);
+        if (const NodePtr node = weakBlur.lock()) {
+            node->markHashDirty();
+            (void)node->getHashValue();
+        }
+        job->set(&HeldJob::done);
+    };
+    worker.post(app, run, SceneWorker::Task());
+    ASSERT_TRUE(job->waitFor(&HeldJob::started));
+
+    EXPECT_FALSE(SceneWorker::retireApp(app, 50));
+    job->set(&HeldJob::released);
+    ASSERT_TRUE(job->waitFor(&HeldJob::done));
+
+    // The app quits with its job already over, so the quit does not wait out its bound.
+    blur.reset();
+    appPTR->quitNow(app);
+    app.reset();
+    EXPECT_FALSE(weakApp.expired());
+    appPTR->setAsTopLevelInstance(original->getAppID());
 }

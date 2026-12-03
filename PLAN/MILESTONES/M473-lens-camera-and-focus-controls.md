@@ -71,7 +71,7 @@ Deps: M292 - Traced Lens Bokeh.
 
 ## Phase 473.4: Docs and GUI
 
-- [ ] M473.P4.T1 — Docs, goldens and GUI check
+- [x] M473.P4.T1 — Docs, goldens and GUI check
   - files: `Engine/Nodes/Filter/docs/ZDefocus.md`, `Engine/Nodes/Filter/docs/Defocus.md`, `Tests/gui/m473_camera_focus.py` (new)
   - approach: Document every new knob with its default and range, and the film format table with its sources. Never name other products. The GUI script under Xvfb picks Super 35 4-perf (the width knob is disabled), switches to Filmback Offset (Focal Plane disabled), sets Lens Coverage 0 and 2 on a Petzval render, and screenshots each.
   - verify: `ctest -R "NativeZDefocus|NativeDefocus"` passes; the GUI script passes, and its screenshots are collected for F13 - ZDefocus Rework's UAT.

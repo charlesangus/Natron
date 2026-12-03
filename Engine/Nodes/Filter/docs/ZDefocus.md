@@ -160,6 +160,8 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | Parameter | Label | Default | Meaning |
 |---|---|---|---|
 | `depth` | Depth | `depth.Z` | The Source's channel that holds the depth |
+| `depthGain` | Depth Gain | 1 | Multiplies the depth before the Depth Units apply; a negative gain swaps near and far |
+| `depthBias` | Depth Bias | 0 | Added to the depth after the gain |
 | `depthUnits` | Depth Units | Inverse Distance | Distance or Inverse Distance |
 | `mode` | Mode | Manual | Manual or Lens |
 | `focalPlane` | Focal Plane | 1 | The depth in focus, in the Depth Units |

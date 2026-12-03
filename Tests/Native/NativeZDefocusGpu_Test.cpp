@@ -326,6 +326,21 @@ TEST_F(NativeZDefocusGpuTest, DistanceUnitsMatchTheCpu)
     expectParity(zdefocus, "distance");
 }
 
+TEST_F(NativeZDefocusGpuTest, DepthGainAndBiasMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamDepthGain, { 0.5 }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamDepthBias, { 0.25 }));
+
+    expectParity(zdefocus, "inverse distance, gain 0.5, bias 0.25");
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamDepthGain, { 2. }));
+    expectParity(zdefocus, "distance, gain 2, bias 0.25");
+}
+
 TEST_F(NativeZDefocusGpuTest, LensBladesAndBoostMatchTheCpu)
 {
     NodePtr source = makeParitySource();

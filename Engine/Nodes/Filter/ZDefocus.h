@@ -53,6 +53,8 @@
 #define PLUGIN_MAJOR_NATRON_ZDEFOCUS 1
 
 #define kZDefocusParamDepth "depth"
+#define kZDefocusParamDepthGain "depthGain"
+#define kZDefocusParamDepthBias "depthBias"
 #define kZDefocusParamDepthUnits "depthUnits"
 #define kZDefocusParamDepthUnitsDistance "distance"
 #define kZDefocusParamDepthUnitsInverseDistance "inverseDistance"
@@ -123,6 +125,9 @@ enum class ZDefocusOutput {
 
 struct ZDefocusParams {
     DepthOfFieldParams dof;
+    /// The sampled depth becomes depth * depthGain + depthBias, before the depth units apply.
+    double depthGain = 1.;
+    double depthBias = 0.;
     int layers = 16;
     double aspectRatio = 1.;
     BokehShapeParams shape;
@@ -135,6 +140,16 @@ struct ZDefocusParams {
     bool gathers() const
     {
         return output == ZDefocusOutput::Result;
+    }
+
+    bool adjustsDepth() const
+    {
+        return (depthGain != 1.) || (depthBias != 0.);
+    }
+
+    float adjustedDepth(float raw) const
+    {
+        return adjustsDepth() ? (raw * (float)depthGain + (float)depthBias) : raw;
     }
 };
 
@@ -449,6 +464,8 @@ private:
     void refreshFocusMethod();
 
     KnobChannelSelectWPtr _depth;
+    KnobDoubleWPtr _depthGain;
+    KnobDoubleWPtr _depthBias;
     KnobChoiceWPtr _depthUnits;
     KnobChoiceWPtr _mode;
     KnobDoubleWPtr _focalPlane;

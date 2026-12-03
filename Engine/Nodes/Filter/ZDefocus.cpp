@@ -768,6 +768,7 @@ const uint32_t kGpuLens = 32;
 const uint32_t kGpuEdgeBlack = 64;
 const uint32_t kGpuSlicesOutput = 128;
 const uint32_t kGpuBlend = 256;
+const uint32_t kGpuDepthAdjust = 512;
 const std::size_t kGpuMetaCocScale = 12;
 const std::size_t kGpuMetaGroups = 13;
 const std::size_t kGpuMetaCellColumns = 14;
@@ -778,7 +779,9 @@ const std::size_t kGpuMetaSharp = 18;
 const std::size_t kGpuMetaClasses = 19;
 const std::size_t kGpuMetaNearGain = 20;
 const std::size_t kGpuMetaFarGain = 21;
-const std::size_t kGpuMetaCentres = 22;
+const std::size_t kGpuMetaDepthGain = 22;
+const std::size_t kGpuMetaDepthBias = 23;
+const std::size_t kGpuMetaCentres = 24;
 // The most bytes of metadata, kernel runs and cell tables, the GPU uploads for a render with lens
 // aberrations; more stays on the CPU, which holds a band of cells' kernels at a time.
 const uint64_t kGpuMaxLensBytes = (uint64_t)256 << 20;
@@ -883,6 +886,8 @@ struct ZDefocus::KernelCache {
 ZDefocus::ZDefocus(NodePtr node)
     : StagedImageEffect(node)
     , _depth()
+    , _depthGain()
+    , _depthBias()
     , _depthUnits()
     , _mode()
     , _focalPlane()
@@ -956,6 +961,24 @@ ZDefocus::initializeKnobs()
                                  "or None, reads 0, which is infinitely far."));
     page->addKnob(depthKnob);
     _depth = depthKnob;
+
+    KnobDoublePtr gainKnob = AppManager::createKnob<KnobDouble>(this, tr("Depth Gain"));
+    gainKnob->setName(kZDefocusParamDepthGain);
+    gainKnob->setHintToolTip(tr("Multiplies the depth before the Depth Units apply. A negative gain swaps near and far."));
+    gainKnob->setDisplayMinimum(-10.);
+    gainKnob->setDisplayMaximum(10.);
+    gainKnob->setDefaultValue(1.);
+    page->addKnob(gainKnob);
+    _depthGain = gainKnob;
+
+    KnobDoublePtr biasKnob = AppManager::createKnob<KnobDouble>(this, tr("Depth Bias"));
+    biasKnob->setName(kZDefocusParamDepthBias);
+    biasKnob->setHintToolTip(tr("Added to the depth, after the Depth Gain and before the Depth Units apply."));
+    biasKnob->setDisplayMinimum(-100.);
+    biasKnob->setDisplayMaximum(100.);
+    biasKnob->setDefaultValue(0.);
+    page->addKnob(biasKnob);
+    _depthBias = biasKnob;
 
     KnobChoicePtr unitsKnob = AppManager::createKnob<KnobChoice>(this, tr("Depth Units"));
     unitsKnob->setName(kZDefocusParamDepthUnits);
@@ -1340,6 +1363,12 @@ ZDefocus::getParams(double time,
     ZDefocusParams params;
     DepthOfFieldParams& dof = params.dof;
 
+    params.depthGain = reader.value(_depthGain);
+    params.depthBias = reader.value(_depthBias);
+    if (!std::isfinite(params.depthGain) || !std::isfinite(params.depthBias)) {
+        params.depthGain = 1.;
+        params.depthBias = 0.;
+    }
     dof.units = (reader.value(_depthUnits) == kUnitsInverseDistance) ? DepthUnits::InverseDistance : DepthUnits::Distance;
     dof.mode = (reader.value(_mode) == kModeLens) ? DepthOfFieldMode::Lens : DepthOfFieldMode::Manual;
     dof.focalPlane = clampedKnob(reader.value(_focalPlane), -DBL_MAX, DBL_MAX, 0.);
@@ -1899,6 +1928,8 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     meta[11] = (uint32_t)sliceList.size();
     meta[kGpuMetaNearGain] = floatBits(dof.nearGain());
     meta[kGpuMetaFarGain] = floatBits(dof.farGain());
+    meta[kGpuMetaDepthGain] = floatBits(params.depthGain);
+    meta[kGpuMetaDepthBias] = floatBits(params.depthBias);
     meta[kGpuMetaCocScale] = floatBits(params.lens.maxScale());
     meta[kGpuMetaGroups] = (uint32_t)groups << 8;
     for (int c = 0; c < std::min(nComps, 4); ++c) {
@@ -2080,6 +2111,9 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     base.flags = (params.highlight.isActive() && gathers) ? kGpuBoost : 0u;
     if (dof.units() == DepthUnits::InverseDistance) {
         base.flags |= kGpuInverseDistance;
+    }
+    if (params.adjustsDepth()) {
+        base.flags |= kGpuDepthAdjust;
     }
     if (lensActive) {
         base.flags |= kGpuLens;
@@ -2843,6 +2877,11 @@ ZDefocus::renderOp(const RenderActionArgs& args,
         for (int r = first; r < end; ++r) {
             if (depth) {
                 PassExec::readChannelRow(depth.get(), access.get(), depthBounds, depthComps, depthChannel, cocRect.x1, cocRect.y1 + r, cocWidth, full.edgeMode, row.data());
+                if (params.adjustsDepth()) {
+                    for (float& d : row) {
+                        d = params.adjustedDepth(d);
+                    }
+                }
             }
             const std::size_t base = (std::size_t)r * cocWidth;
             for (int x = 0; x < cocWidth; ++x) {
@@ -3058,6 +3097,7 @@ ZDefocus::sampleFocalPoint(double time)
         Image::ReadAccess access(image.get());
         PassExec::readChannelRow(image.get(), &access, bounds, (int)image->getComponentsCount(), channel, x, y, 1, 0.f, &value);
     }
+    value = getParams(time, view).adjustedDepth(value);
     if (std::isfinite(value)) {
         focalPlane->setValue((double)value);
     }

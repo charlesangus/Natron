@@ -871,6 +871,78 @@ TEST_F(NativeZDefocusTest, DebugDepthClassesAreTheModelsAtEveryStep)
     EXPECT_FLOAT_EQ((float)lens.uncappedCoc(aboveMin), pixelAt(actual, kWindow.width() - 4, 24, 0));
 }
 
+// Depth Gain and Depth Bias act on the depth the Source holds, before the Depth Units.
+TEST_F(NativeZDefocusTest, DepthGainAndBiasAdjustTheDepthBeforeTheUnits)
+{
+    const auto depthImage = [&](double background, double box) {
+        return makeBoxOver(makeConstant(kWindow, { background, 0.2, 0.6, 1. }), RectI(20, 14, 44, 34), { box, 1., 0.25, 1. });
+    };
+    const auto defocusOf = [&](const NodePtr& source) {
+        NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".R", 2., 9.);
+        EXPECT_TRUE(bool(zdefocus));
+        if (zdefocus) {
+            EXPECT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+        }
+
+        return zdefocus;
+    };
+    // Green, blue and alpha, which the depth in red does not touch.
+    const auto others = [](const RenderedPlane& plane) {
+        std::vector<float> values;
+        for (std::size_t i = 0; i + 3 < plane.pixels.size(); i += 4) {
+            values.push_back(plane.pixels[i + 1]);
+            values.push_back(plane.pixels[i + 2]);
+            values.push_back(plane.pixels[i + 3]);
+        }
+
+        return values;
+    };
+
+    NodePtr stepped = depthImage(8., 2.);
+    ASSERT_TRUE(bool(stepped));
+    NodePtr plain = defocusOf(stepped);
+    ASSERT_TRUE(bool(plain));
+    RenderedPlane untouched;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &untouched));
+
+    // Setting the knobs away and back leaves the render bit-identical.
+    ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthGain, { 2. }));
+    ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthBias, { 3. }));
+    RenderedPlane adjusted;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &adjusted));
+    EXPECT_GT(countDiffering(others(untouched), others(adjusted)), 0u);
+    ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthGain, { 1. }));
+    ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthBias, { 0. }));
+    RenderedPlane restored;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &restored));
+    EXPECT_EQ(0u, countDiffering(untouched.pixels, restored.pixels));
+
+    // A gain of 2 is exactly a doubled depth.
+    NodePtr halved = depthImage(4., 1.);
+    NodePtr doubledByGain = defocusOf(halved);
+    ASSERT_TRUE(bool(doubledByGain));
+    ASSERT_TRUE(setKnobValues(doubledByGain, kZDefocusParamDepthGain, { 2. }));
+    RenderedPlane byGain;
+    ASSERT_TRUE(renderRGBA(doubledByGain, kWindow, &byGain));
+    NodePtr doubled = defocusOf(depthImage(8., 2.));
+    ASSERT_TRUE(bool(doubled));
+    RenderedPlane byImage;
+    ASSERT_TRUE(renderRGBA(doubled, kWindow, &byImage));
+    EXPECT_EQ(0u, countDiffering(byImage.pixels, byGain.pixels));
+
+    // A gain of -1 and a bias of 10 swap a depth of 2 and a depth of 8.
+    NodePtr swapped = defocusOf(depthImage(2., 8.));
+    ASSERT_TRUE(bool(swapped));
+    RenderedPlane swappedByImage;
+    ASSERT_TRUE(renderRGBA(swapped, kWindow, &swappedByImage));
+    ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthGain, { -1. }));
+    ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthBias, { 10. }));
+    RenderedPlane flipped;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &flipped));
+    EXPECT_EQ(0u, countDiffering(swappedByImage.pixels, flipped.pixels));
+    EXPECT_GT(countDiffering(others(untouched), others(flipped)), 0u);
+}
+
 // Only the Result output reads the Mask and the Kernel, so only it requests their regions; an
 // input that is also the Source stays requested.
 TEST_F(NativeZDefocusTest, DebugOutputsRequestNeitherMaskNorKernel)

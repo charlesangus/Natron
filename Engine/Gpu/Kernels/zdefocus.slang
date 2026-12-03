@@ -81,6 +81,7 @@ static const uint kLens = 32;
 static const uint kEdgeBlackFlag = 64;
 static const uint kSlicesOutput = 128;
 static const uint kBlend = 256;
+static const uint kDepthAdjust = 512;
 static const uint kMetaDepthX1 = 0;
 static const uint kMetaDepthY1 = 1;
 static const uint kMetaDepthX2 = 2;
@@ -108,7 +109,9 @@ static const uint kMetaClasses = 19;
 // DepthOfField::nearGain() and farGain().
 static const uint kMetaNearGain = 20;
 static const uint kMetaFarGain = 21;
-static const uint kMetaCentres = 22;
+static const uint kMetaDepthGain = 22;
+static const uint kMetaDepthBias = 23;
+static const uint kMetaCentres = 24;
 // ZDefocusCocClass.
 static const uint kCocInfiniteFront = 0;
 static const uint kCocFinite = 1;
@@ -121,6 +124,13 @@ bool isFiniteValue(float v)
 float metaFloat(uint i)
 {
     return asfloat(metaBuf[i]);
+}
+
+uint adjustDepthBits(uint bits)
+{
+    if ((params.flags & kDepthAdjust) == 0u)
+        return bits;
+    return asuint(asfloat(bits) * metaFloat(kMetaDepthGain) + metaFloat(kMetaDepthBias));
 }
 
 uint groupCount()
@@ -149,7 +159,8 @@ uint rawDepthBits(int x, int y)
     int2 at;
     if (!edgePixel(int2(x, y), int4(x1, y1, int(metaBuf[kMetaDepthX2]), int(metaBuf[kMetaDepthY2])), edgeModeFromFlags(params.flags, kEdgeBlackFlag), at))
         return 0u;
-    return depthBuf[params.depthOffset + uint(at.y - y1) * params.depthStride + uint(at.x - x1) * params.depthComps + params.depthComponent];
+    const uint bits = depthBuf[params.depthOffset + uint(at.y - y1) * params.depthStride + uint(at.x - x1) * params.depthComps + params.depthComponent];
+    return adjustDepthBits(bits);
 }
 
 float rawDepth(int x, int y)

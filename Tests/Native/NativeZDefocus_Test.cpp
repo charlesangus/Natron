@@ -50,6 +50,7 @@
 #include "NativeGolden.h"
 #include "NativeParity.h"
 #include "RenderBothWays.h"
+#include "ofxNatron.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"

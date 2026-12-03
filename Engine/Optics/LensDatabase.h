@@ -26,7 +26,8 @@
  *
  * Archive layout, after gunzip: a "#OPTICSDATABASE <commit> <url>" first line, then per lens a
  * "#LENSID <vendor>/<file stem>" line, a "#SOURCE <path in OpticsDatabase>" line and the lens's
- * .zmx lines up to the next #LENSID.
+ * .zmx lines up to the next #LENSID. Patent lenses (tools/optics/patent-lenses) follow the
+ * OpticsDatabase ones with no #SOURCE line and "#META <key>: <value>" lines after the #LENSID line.
  */
 
 #include <map>
@@ -64,7 +65,24 @@ namespace Optics {
         bool aspheric = false;
         // Any cylindrical surface.
         bool anamorphic = false;
+
+        // A transcribed patent example; the fields below come from its #META lines.
+        bool patent = false;
+        // The product the patent design stands for.
+        std::string product;
+        std::string patentNumber;
+        std::string patentExample;
+        // "confirmed" or "likely".
+        std::string confidence;
+        std::string sourceUrl;
+        // One-line note on the lens's rendering character.
+        std::string character;
+        // Recommended aperture blade count; 0 when unknown.
+        int blades = 0;
     };
+
+    // The name the browser lists: the product with a "(patent)" tag for a patent lens, otherwise name.
+    std::string lensDisplayName(const LensInfo& lens);
 
     class LensDatabase {
     public:
@@ -120,7 +138,7 @@ namespace Optics {
         std::map<std::string, std::shared_ptr<const Prescription>> _cache;
     };
 
-    // True when every word of query is in the lens's id, name, title or source, case-insensitively; an
+    // True when every word of query is in the lens's id, name, title, source, product or patent number, case-insensitively; an
     // empty query matches every lens.
     bool lensMatches(const LensInfo& lens, const std::string& query);
 

@@ -39,6 +39,7 @@ namespace {
 
 const char* const kArchive = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/lenses.zmx.gz";
 const char* const kNikonFile = NATRON_TESTS_FIXTURES_DIR "/optics/nikon-1-nikkor-10mm-f2.8.zmx";
+const char* const kPatentArchive = NATRON_TESTS_FIXTURES_DIR "/optics/patent-archive.zmx.gz";
 const char* const kNikonId = "Nikon/Nikon 1 Nikkor 10mm f2.8";
 
 LensDatabase&
@@ -195,4 +196,61 @@ TEST(OpticsDatabase, SearchMatchesEveryWord)
     EXPECT_TRUE(lensMatches(*nikon, "nikkor 10MM"));
     EXPECT_TRUE(lensMatches(*nikon, "claff"));
     EXPECT_FALSE(lensMatches(*nikon, "nikkor canon"));
+}
+
+TEST(OpticsDatabase, PatentLensesCarryTheirMetadata)
+{
+    LensDatabase db(kPatentArchive);
+    std::string error;
+    ASSERT_TRUE(db.load(&error)) << error;
+    EXPECT_TRUE(db.loadFailures().empty()) << db.loadFailures().front();
+    ASSERT_EQ(size_t(11), db.lenses().size());
+
+    const LensInfo* alpha = db.find("Alpha/fixture-triplet-50mm");
+    ASSERT_NE(nullptr, alpha);
+    EXPECT_EQ(std::string("Alpha"), alpha->vendor);
+    EXPECT_EQ(std::string("fixture-triplet-50mm"), alpha->name);
+    EXPECT_TRUE(alpha->patent);
+    EXPECT_EQ(std::string("Fixture Triplet 50mm T4"), alpha->product);
+    EXPECT_EQ(std::string("US 0000001"), alpha->patentNumber);
+    EXPECT_EQ(std::string("Example 1"), alpha->patentExample);
+    EXPECT_EQ(std::string("confirmed"), alpha->confidence);
+    EXPECT_EQ(std::string("https://example.invalid/US0000001"), alpha->sourceUrl);
+    EXPECT_EQ(std::string("Soft wide-open, clean when stopped down."), alpha->character);
+    EXPECT_EQ(7, alpha->blades);
+    EXPECT_EQ(std::string("Fixture Triplet 50mm T4 (patent)"), lensDisplayName(*alpha));
+    EXPECT_NEAR(50., alpha->focalLength, 0.5);
+
+    const LensInfo* beta = db.find("Beta/fixture-triplet-b");
+    ASSERT_NE(nullptr, beta);
+    EXPECT_EQ(std::string("likely"), beta->confidence);
+    EXPECT_EQ(0, beta->blades);
+    EXPECT_TRUE(beta->character.empty());
+
+    Prescription lens;
+    ASSERT_TRUE(db.prescription("Alpha/fixture-triplet-50mm", &lens, &error)) << error;
+    EXPECT_EQ(std::string("Alpha/fixture-triplet-50mm"), lens.id);
+    EXPECT_FALSE(lens.surfaces.empty());
+}
+
+TEST(OpticsDatabase, PatentLensesSearchByProductAndPatentNumber)
+{
+    LensDatabase db(kPatentArchive);
+    const LensInfo* alpha = db.find("Alpha/fixture-triplet-50mm");
+    ASSERT_NE(nullptr, alpha);
+    EXPECT_TRUE(lensMatches(*alpha, "triplet 50mm"));
+    EXPECT_TRUE(lensMatches(*alpha, "0000001"));
+    EXPECT_FALSE(lensMatches(*alpha, "0000002"));
+}
+
+TEST(OpticsDatabase, OtherLensesAreNotPatentLenses)
+{
+    const LensInfo* nikon = database().find(kNikonId);
+    ASSERT_NE(nullptr, nikon);
+    EXPECT_FALSE(nikon->patent);
+    EXPECT_EQ(nikon->name, lensDisplayName(*nikon));
+    EXPECT_EQ(0, nikon->blades);
+    for (const LensInfo& lens : database().lenses()) {
+        EXPECT_FALSE(lens.patent) << lens.id;
+    }
 }

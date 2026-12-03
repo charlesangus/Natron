@@ -148,6 +148,7 @@ public:
     int elementsMax = std::numeric_limits<int>::max();
     int aspheric = eFlagAny;
     int anamorphic = eFlagAny;
+    int patent = eFlagAny;
 
     void refilter() { invalidateFilter(); }
 
@@ -165,7 +166,7 @@ protected:
             return false;
         }
 
-        return lens.focalLength >= focalMin && lens.focalLength <= focalMax && lens.fNumber >= fNumberMin && lens.fNumber <= fNumberMax && lens.elementCount >= elementsMin && lens.elementCount <= elementsMax && flagPasses(aspheric, lens.aspheric) && flagPasses(anamorphic, lens.anamorphic) && Optics::lensMatches(lens, query);
+        return lens.focalLength >= focalMin && lens.focalLength <= focalMax && lens.fNumber >= fNumberMin && lens.fNumber <= fNumberMax && lens.elementCount >= elementsMin && lens.elementCount <= elementsMax && flagPasses(aspheric, lens.aspheric) && flagPasses(anamorphic, lens.anamorphic) && flagPasses(patent, lens.patent) && Optics::lensMatches(lens, query);
     }
 };
 
@@ -416,6 +417,7 @@ struct LensBrowserPrivate {
     QSpinBox* elementsMax = 0;
     QComboBox* aspheric = 0;
     QComboBox* anamorphic = 0;
+    QComboBox* patent = 0;
     QTableView* table = 0;
     QLabel* details = 0;
     QTabWidget* tabs = 0;
@@ -616,7 +618,9 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
     _imp->aspheric = flag("asphericFilter");
     _imp->anamorphic = flag("anamorphicFilter");
     filterLayout->addRow(tr("Aspheric"), _imp->aspheric);
+    _imp->patent = flag("patentFilter");
     filterLayout->addRow(tr("Anamorphic"), _imp->anamorphic);
+    filterLayout->addRow(tr("Patent"), _imp->patent);
     centreLayout->addWidget(filters);
 
     _imp->model = new QStandardItemModel(0, eColumnCount, this);
@@ -625,7 +629,7 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
     for (size_t i = 0; i < lenses.size(); ++i) {
         const LensInfo& info = lenses[i];
         QList<QStandardItem*> row;
-        QStandardItem* name = new QStandardItem(QString::fromStdString(info.name));
+        QStandardItem* name = new QStandardItem(QString::fromStdString(Optics::lensDisplayName(info)));
         name->setData((int)i, kLensIndexRole);
         name->setData(QString::fromStdString(info.vendor), kVendorRole);
         name->setData(QString::fromStdString(info.id), Qt::UserRole);
@@ -737,7 +741,7 @@ LensBrowser::LensBrowser(const KnobStringPtr& lens,
     for (QSpinBox* box : { _imp->elementsMin, _imp->elementsMax }) {
         QObject::connect(box, SIGNAL(valueChanged(int)), this, SLOT(onFiltersChanged()));
     }
-    for (QComboBox* box : { _imp->aspheric, _imp->anamorphic }) {
+    for (QComboBox* box : { _imp->aspheric, _imp->anamorphic, _imp->patent }) {
         QObject::connect(box, SIGNAL(currentIndexChanged(int)), this, SLOT(onFiltersChanged()));
     }
     QObject::connect(_imp->table->selectionModel(), SIGNAL(selectionChanged(QItemSelection, QItemSelection)), this, SLOT(onSelectionChanged()));
@@ -813,6 +817,7 @@ LensBrowser::onFiltersChanged()
     f->elementsMax = _imp->elementsMax->value() >= _imp->elementsMax->maximum() ? std::numeric_limits<int>::max() : _imp->elementsMax->value();
     f->aspheric = _imp->aspheric->currentData().toInt();
     f->anamorphic = _imp->anamorphic->currentData().toInt();
+    f->patent = _imp->patent->currentData().toInt();
     f->refilter();
     onSelectionChanged();
 }
@@ -858,7 +863,7 @@ LensBrowser::onSelectionChanged()
     _imp->diagram->setLens(loaded ? &lens : 0, _imp->context);
 
     QString text;
-    text += QString::fromUtf8("<b>%1</b><br/>").arg(QString::fromStdString(info->name).toHtmlEscaped());
+    text += QString::fromUtf8("<b>%1</b><br/>").arg(QString::fromStdString(Optics::lensDisplayName(*info)).toHtmlEscaped());
     if (!info->title.empty() && info->title != info->name) {
         text += QString::fromStdString(info->title).toHtmlEscaped() + QString::fromUtf8("<br/>");
     }
@@ -885,6 +890,26 @@ LensBrowser::onSelectionChanged()
     }
     row(tr("Aspheric"), info->aspheric ? tr("Yes") : tr("No"));
     row(tr("Anamorphic"), info->anamorphic ? tr("Yes") : tr("No"));
+    if (info->patent) {
+        if (!info->patentNumber.empty()) {
+            row(tr("Patent"), QString::fromStdString(info->patentNumber));
+        }
+        if (!info->patentExample.empty()) {
+            row(tr("Patent Example"), QString::fromStdString(info->patentExample));
+        }
+        if (!info->confidence.empty()) {
+            row(tr("Confidence"), QString::fromStdString(info->confidence));
+        }
+        if (!info->character.empty()) {
+            row(tr("Character"), QString::fromStdString(info->character));
+        }
+        if (info->blades > 0) {
+            row(tr("Recommended Blades"), QString::number(info->blades));
+        }
+        if (!info->sourceUrl.empty()) {
+            row(tr("Patent Source"), QString::fromStdString(info->sourceUrl));
+        }
+    }
     if (!info->source.empty()) {
         row(tr("Source"), QString::fromStdString(info->source));
     }

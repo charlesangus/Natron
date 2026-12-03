@@ -135,6 +135,10 @@ PXR_NS::TfToken utilityAovSuffix(const PXR_NS::TfToken& name);
 // The descriptor of the AOV name binds, or an invalid one, of HdFormatInvalid, for a name the registry does not know.
 PXR_NS::HdAovDescriptor utilityAovDescriptor(const PXR_NS::TfToken& name);
 
+// The concrete names a checklist offers, in table order: every exact AOV and the first ranks of each Cryptomatte
+// family. The light groups and primvars are authored by name, so they are not listed.
+std::vector<std::string> utilityAovChecklistNames();
+
 UtilityAovMask utilityAovKindMask(UtilityAovKind kind);
 
 // The values a pixel of the AOV holds, and their bytes.

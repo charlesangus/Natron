@@ -191,6 +191,31 @@ utilityAovDescriptor(const TfToken& name)
     return utilityAovInfo(aov).descriptor;
 }
 
+std::vector<std::string>
+utilityAovChecklistNames()
+{
+    // The default depth of 6 holds two ranks per layer.
+    const int cryptoLayers = 3;
+    std::vector<std::string> names;
+
+    for (const UtilityAovInfo& info : utilityAovTable()) {
+        switch (info.pattern) {
+        case UtilityAovPattern::Exact:
+            names.push_back(info.name);
+            break;
+        case UtilityAovPattern::AnySuffix:
+            break;
+        case UtilityAovPattern::TwoDigits:
+            for (int i = 0; i < cryptoLayers; ++i) {
+                names.push_back(info.name + char('0' + i / 10) + char('0' + i % 10));
+            }
+            break;
+        }
+    }
+
+    return names;
+}
+
 UtilityAovMask
 utilityAovKindMask(UtilityAovKind kind)
 {

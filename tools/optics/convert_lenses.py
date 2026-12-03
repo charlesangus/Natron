@@ -2,7 +2,7 @@
 """Convert the OpticsDatabase photographic lenses into Gui/Resources/Optics/lenses.zmx.gz.
 
 usage: convert_lenses.py <OpticsDatabase checkout> <commit> --checker <check_lenses binary>
-                         [--output <lenses.zmx.gz>]
+                         [--output <lenses.zmx.gz>] [--patent-lenses <directory>]
 
 The checkout must be at <commit> of https://github.com/amegahed/OpticsDatabase (MIT). Every
 Optics/Photography/<Vendor>/**/*.zmx becomes one lens with the id "<Vendor>/<file stem>": the
@@ -17,6 +17,11 @@ or parses differently from its original file; those are left out with a warning 
 is checked again. Lenses are sorted by id and the gzip header carries no name or time, so a rerun
 on the same checkout is byte-identical.
 
+The .zmx files under tools/optics/patent-lenses/<vendor>/ (see its README.md) follow the
+OpticsDatabase lenses, sorted by id, as "#LENSID <vendor>/<file stem>" with their "#META <key>: <value>"
+header lines in a fixed key order and no #SOURCE line. An id already taken by an OpticsDatabase lens is
+an error.
+
 The checkout is only read as data: nothing in it is executed or imported.
 """
 import argparse
@@ -30,6 +35,10 @@ import tempfile
 SOURCE_URL = "https://github.com/amegahed/OpticsDatabase"
 PINNED_COMMIT = "1b007269eda014b9e4d23670d5d5d7dd2dfe6de5"
 PHOTOGRAPHY = os.path.join("Optics", "Photography")
+PATENT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "patent-lenses")
+META_KEYS = ("product", "patent", "example", "confidence", "source", "blades", "character")
+META_REQUIRED = ("product", "patent", "example", "confidence", "source")
+META_PREFIX = b"#META "
 
 # The keys ZemaxParser.cpp reads before the first surface, and inside one.
 TOP_KEYS = {b"UNIT", b"NAME", b"NOTE", b"FNUM"}
@@ -120,12 +129,72 @@ def collect(checkout):
     return lenses, duplicates
 
 
-def archive(lenses, commit):
+def parse_meta(path, text):
+    """The "#META key: value" lines of a patent lens as canonical archive lines, and the file's other lines."""
+    meta = {}
+    rest = []
+    for raw in text.split(b"\n"):
+        line = raw[:-1] if raw.endswith(b"\r") else raw
+        if not line.startswith(META_PREFIX):
+            rest.append(line)
+            continue
+        key, colon, value = line[len(META_PREFIX):].partition(b":")
+        key = key.strip().decode("utf-8")
+        value = value.strip()
+        if not colon or key not in META_KEYS:
+            raise SystemExit("convert_lenses.py: %s: bad #META line %r" % (path, line.decode("utf-8", "replace")))
+        if key in meta:
+            raise SystemExit("convert_lenses.py: %s: #META %s given twice" % (path, key))
+        meta[key] = value
+    for key in META_REQUIRED:
+        if not meta.get(key):
+            raise SystemExit("convert_lenses.py: %s: missing #META %s" % (path, key))
+    if meta["confidence"] not in (b"confirmed", b"likely"):
+        raise SystemExit("convert_lenses.py: %s: #META confidence is confirmed or likely" % path)
+    if "blades" in meta and not (meta["blades"].isdigit() and int(meta["blades"]) > 0):
+        raise SystemExit("convert_lenses.py: %s: #META blades is a positive integer" % path)
+    lines = [META_PREFIX + key.encode("utf-8") + b": " + meta[key] for key in META_KEYS if key in meta]
+
+    return lines, rest
+
+
+def collect_patents(directory, taken):
+    """Patent lenses as {id: (meta lines, zmx lines)} from <directory>/<vendor>/**/*.zmx."""
+    lenses = {}
+    if not os.path.isdir(directory):
+        return lenses
+    for vendor in sorted(os.listdir(directory)):
+        vendor_dir = os.path.join(directory, vendor)
+        if not os.path.isdir(vendor_dir) or os.path.islink(vendor_dir):
+            continue
+        for current, subdirs, files in os.walk(vendor_dir):
+            subdirs.sort()
+            for filename in sorted(files):
+                if not filename.lower().endswith(".zmx"):
+                    continue
+                path = os.path.join(current, filename)
+                if os.path.islink(path):
+                    continue
+                lens_id = "%s/%s" % (vendor, filename[:-len(".zmx")])
+                if lens_id in lenses or lens_id in taken:
+                    raise SystemExit("convert_lenses.py: patent lens %s: the id is already taken" % lens_id)
+                with open(path, "rb") as f:
+                    meta, rest = parse_meta(path, decode(f.read()))
+                lenses[lens_id] = (meta, strip(b"\n".join(rest)))
+    return lenses
+
+
+def archive(lenses, commit, patents=None):
     out = [("#OPTICSDATABASE %s %s" % (commit, SOURCE_URL)).encode("utf-8")]
     for lens_id in sorted(lenses):
         source, lines = lenses[lens_id]
         out.append(("#LENSID %s" % lens_id).encode("utf-8"))
         out.append(("#SOURCE %s" % source.replace(os.sep, "/")).encode("utf-8"))
+        out.extend(lines)
+    for lens_id in sorted(patents or {}):
+        meta, lines = patents[lens_id]
+        out.append(("#LENSID %s" % lens_id).encode("utf-8"))
+        out.extend(meta)
         out.extend(lines)
     raw = b"\n".join(out) + b"\n"
     buffer = io.BytesIO()
@@ -156,6 +225,7 @@ def main():
     parser.add_argument("checkout")
     parser.add_argument("commit")
     parser.add_argument("--checker", required=True)
+    parser.add_argument("--patent-lenses", default=PATENT_DIR)
     parser.add_argument("--output", default=os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "..", "..", "Gui", "Resources", "Optics", "lenses.zmx.gz"))
     args = parser.parse_args()
@@ -173,11 +243,19 @@ def main():
         sys.stderr.write("convert_lenses.py: warning: excluded %s: a second file with the same vendor and stem\n" % lens_id)
     found = len(lenses) + len(duplicates)
 
-    excluded = check(args.checker, archive(lenses, commit), args.checkout)
+    patents = collect_patents(args.patent_lenses, lenses)
+
+    excluded = check(args.checker, archive(lenses, commit, patents), args.checkout)
+    failed = sorted(lens_id for lens_id in excluded if lens_id in patents)
+    if failed:
+        for lens_id in failed:
+            sys.stderr.write("convert_lenses.py: patent lens %s fails: %s\n" % (lens_id, excluded[lens_id]))
+        return 1
     for lens_id in sorted(excluded):
         sys.stderr.write("convert_lenses.py: warning: excluded %s: %s\n" % (lens_id, excluded[lens_id]))
         lenses.pop(lens_id, None)
-    data = archive(lenses, commit)
+        patents.pop(lens_id, None)
+    data = archive(lenses, commit, patents)
     again = check(args.checker, data, args.checkout)
     if again:
         for lens_id in sorted(again):
@@ -187,8 +265,8 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(args.output)), exist_ok=True)
     with open(args.output, "wb") as f:
         f.write(data)
-    sys.stdout.write("%d of %d lenses written to %s (%d bytes)\n" % (
-        len(lenses), found, os.path.normpath(args.output), len(data)))
+    sys.stdout.write("%d of %d lenses and %d patent lenses written to %s (%d bytes)\n" % (
+        len(lenses), found, len(patents), os.path.normpath(args.output), len(data)))
     return 0
 
 

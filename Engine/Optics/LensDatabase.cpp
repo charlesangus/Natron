@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -114,6 +115,45 @@ namespace Optics {
             }
 
             return true;
+        }
+
+        std::string
+        trimmed(const std::string& text)
+        {
+            const size_t first = text.find_first_not_of(" \t\r");
+            if (first == std::string::npos) {
+                return std::string();
+            }
+
+            return text.substr(first, text.find_last_not_of(" \t\r") - first + 1);
+        }
+
+        void
+        applyMeta(const std::string& line,
+                  LensInfo* info)
+        {
+            const size_t colon = line.find(':');
+            if (colon == std::string::npos) {
+                return;
+            }
+            const std::string key = trimmed(line.substr(0, colon));
+            const std::string value = trimmed(line.substr(colon + 1));
+            info->patent = true;
+            if (key == "product") {
+                info->product = value;
+            } else if (key == "patent") {
+                info->patentNumber = value;
+            } else if (key == "example") {
+                info->patentExample = value;
+            } else if (key == "confidence") {
+                info->confidence = value;
+            } else if (key == "source") {
+                info->sourceUrl = value;
+            } else if (key == "character") {
+                info->character = value;
+            } else if (key == "blades") {
+                info->blades = std::max(0, std::atoi(value.c_str()));
+            }
         }
 
         std::mutex&
@@ -252,6 +292,8 @@ namespace Optics {
                 pending.back().info.name = slash == std::string::npos ? id : id.substr(slash + 1);
             } else if (pending.empty()) {
                 continue;
+            } else if (startsWith(line, "#META ")) {
+                applyMeta(line.substr(6), &pending.back().info);
             } else if (startsWith(line, "#SOURCE ")) {
                 pending.back().info.sourcePath = line.substr(8);
             } else {
@@ -389,11 +431,21 @@ namespace Optics {
         return true;
     }
 
+    std::string
+    lensDisplayName(const LensInfo& lens)
+    {
+        if (!lens.patent) {
+            return lens.name;
+        }
+
+        return (lens.product.empty() ? lens.name : lens.product) + " (patent)";
+    }
+
     bool
     lensMatches(const LensInfo& lens,
                 const std::string& query)
     {
-        const std::string haystack = lowered(lens.id + "\n" + lens.name + "\n" + lens.title + "\n" + lens.source);
+        const std::string haystack = lowered(lens.id + "\n" + lens.name + "\n" + lens.title + "\n" + lens.source + "\n" + lens.product + "\n" + lens.patentNumber);
         std::istringstream words(lowered(query));
         std::string word;
         while (words >> word) {

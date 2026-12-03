@@ -11679,6 +11679,8 @@ struct SceneViewport::Implementation {
     std::array<QPointer<SceneStaleCueOverlay>, 4> staleCueEdges;
     // The work the cue names: the latest seen, kept while the cue's hold keeps it up after the work ends.
     SceneViewport::StaleWorkEnum staleCueWork = SceneViewport::eStaleWorkNone;
+    // The HUD lines last drawn, top to bottom; empty while no HUD shows.
+    QStringList hudLines;
     SceneViewport::StaleWorkEnum staleWorkPublished = SceneViewport::eStaleWorkNone;
     // While out of date: no event marks the end of every kind of work, so the state is read again.
     QTimer* outOfDatePoll = nullptr;
@@ -15786,10 +15788,35 @@ SceneViewport::staleWorkText(StaleWorkEnum work) const
     return QString();
 }
 
+namespace {
+
+constexpr int kHudInsetX = 8;
+constexpr int kHudInsetY = 6;
+
+// The block the HUD text takes, in view coordinates; null with no lines.
+QRect
+sceneHudRect(const QFontMetrics& metrics, const QStringList& lines, int viewWidth)
+{
+    if (lines.isEmpty()) {
+        return QRect();
+    }
+    int widest = 0;
+    for (const QString& line : lines) {
+        widest = std::max(widest, metrics.horizontalAdvance(line));
+    }
+    return QRect(kHudInsetX, kHudInsetY, std::min(widest, std::max(0, viewWidth - 2 * kHudInsetX)), int(lines.size()) * metrics.height());
+}
+
+} // namespace
+
 void
 SceneViewport::placeStaleCue()
 {
     Implementation& imp = *_imp;
+    const QRect hudRect = sceneHudRect(fontMetrics(), imp.hudLines, width());
+    if (property("natronSceneHudRect").toRect() != hudRect) {
+        setProperty("natronSceneHudRect", hudRect);
+    }
     QWidget* parent = parentWidget();
     const StaleCueStyleEnum style = imp.staleCueStyle;
     const bool shown = parent && !isHidden() && isVisible() && (style != eStaleCueStyleOff);
@@ -15843,9 +15870,23 @@ SceneViewport::placeStaleCue()
         const int width = textWidth + SceneStaleCueOverlay::kShadowOffset + SceneStaleCueOverlay::kTextGap + 2 * radius + 2 * SceneStaleCueOverlay::kCornerPad;
         const int right = area.right() + 1 - inset + SceneStaleCueOverlay::kCornerPad;
         const int centreY = area.top() + inset + radius;
-        const QRect corner(right - width, centreY - height / 2, width, height);
-        place(imp.staleCueCorner, corner.intersected(area));
-        imp.staleCueCorner->setCue(style, imp.staleCueVisible, text);
+        const int pad = SceneStaleCueOverlay::kCornerPad;
+        QRect corner(right - width, centreY - height / 2, width, height);
+        bool fits = true;
+        if (!hudRect.isNull()) {
+            const QRect hud = hudRect.translated(area.topLeft());
+            if (corner.adjusted(pad, pad, -pad, -pad).intersects(hud)) {
+                corner.moveTop(hud.bottom() + 1 - pad);
+                // Below the HUD or nowhere: a cue clipped to a sliver, or over the text, says nothing.
+                fits = area.contains(corner.adjusted(pad, pad, -pad, -pad));
+            }
+        }
+        if (fits) {
+            place(imp.staleCueCorner, corner.intersected(area));
+            imp.staleCueCorner->setCue(style, imp.staleCueVisible, text);
+        } else {
+            imp.staleCueCorner->hide();
+        }
     }
     const bool outline = (style == eStaleCueStyleSubtleOutline);
     const int line = std::max(1, int(std::ceil(StaleCueLook::kOutlineWidth)));
@@ -16773,6 +16814,7 @@ SceneViewport::paintGL()
             publishGeoBounds();
         }
     }
+    QStringList hudLines;
     if (!_imp->error.isEmpty() || !rendererError.isEmpty()) {
         painter.setPen(QColor(230, 90, 80));
         painter.drawText(rect().adjusted(12, 12, -12, -12), Qt::AlignCenter | Qt::TextWordWrap, _imp->error.isEmpty() ? rendererError : _imp->error);
@@ -16824,16 +16866,16 @@ SceneViewport::paintGL()
             setProperty("natronSceneHud", hud);
         }
         painter.setPen(QColor(200, 200, 200));
-        painter.drawText(rect().adjusted(8, 6, -8, -6), Qt::AlignLeft | Qt::AlignTop, hud);
+        painter.drawText(rect().adjusted(kHudInsetX, kHudInsetY, -kHudInsetX, -kHudInsetY), Qt::AlignLeft | Qt::AlignTop, hud);
         const QString budgetHud = property("natronSceneBudget").toMap().value(QString::fromUtf8("hud")).toString();
         if (property("natronSceneBudgetHud").toString() != budgetHud) {
             setProperty("natronSceneBudgetHud", budgetHud);
         }
-        int hudLines = 1;
+        hudLines << hud;
         if (!budgetHud.isEmpty()) {
             painter.setPen(QColor(217, 115, 242));
-            painter.drawText(rect().adjusted(8, 6 + painter.fontMetrics().height(), -8, -6), Qt::AlignLeft | Qt::AlignTop, budgetHud);
-            ++hudLines;
+            painter.drawText(rect().adjusted(kHudInsetX, kHudInsetY + painter.fontMetrics().height(), -kHudInsetX, -kHudInsetY), Qt::AlignLeft | Qt::AlignTop, budgetHud);
+            hudLines << budgetHud;
         }
         QString heldHud;
         switch (_imp->renderer.getStageLoadHold()) {
@@ -16851,7 +16893,8 @@ SceneViewport::paintGL()
         }
         if (!heldHud.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));
-            painter.drawText(rect().adjusted(8, 6 + hudLines * painter.fontMetrics().height(), -8, -6), Qt::AlignLeft | Qt::AlignTop, heldHud);
+            painter.drawText(rect().adjusted(kHudInsetX, kHudInsetY + int(hudLines.size()) * painter.fontMetrics().height(), -kHudInsetX, -kHudInsetY), Qt::AlignLeft | Qt::AlignTop, heldHud);
+            hudLines << heldHud;
         }
         if (!_imp->lockMessage.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));
@@ -16873,6 +16916,10 @@ SceneViewport::paintGL()
         painter.drawRect(QRect(_imp->pressPos, _imp->lastPos).normalized());
     }
     painter.end();
+    if (hudLines != _imp->hudLines) {
+        _imp->hudLines = hudLines;
+        placeStaleCue();
+    }
     publishOutOfDate();
     if (converged) {
         // When the last finished frame was drawn, for benchmarks and scripts.

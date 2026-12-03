@@ -447,7 +447,7 @@ NodeGraphLowDetailLayer::paintContent(QPainter* painter,
 {
     painter->setRenderHint(QPainter::Antialiasing, false);
     if (_pass == ePassEdges) {
-        paintEdges(painter, exposed);
+        paintEdges(painter, exposed, viewHints, widget);
     } else {
         paintNodes(painter, exposed, viewHints, widget);
     }
@@ -634,9 +634,37 @@ NodeGraphLowDetailLayer::paintCached(QPainter* painter,
 } // NodeGraphLowDetailLayer::paintCached
 
 void
-NodeGraphLowDetailLayer::paintEdges(QPainter* painter,
-                                    const QRectF& exposed)
+NodeGraphLowDetailLayer::paintHalos(QPainter* painter,
+                                    const QRectF& exposed,
+                                    QPainter::RenderHints viewHints,
+                                    QWidget* widget)
 {
+    std::vector<NodeGraphPrivate::GridItem> found;
+    _graph->getGridItems(exposed, &found, false, NodeGraphPrivate::eGridKindNodes);
+
+    Bucket bucket;
+    for (std::vector<NodeGraphPrivate::GridItem>::const_iterator it = found.begin(); it != found.end(); ++it) {
+        const NodeGui* node = dynamic_cast<const NodeGui*>(it->item);
+        if (!node || !node->isVisible() || !isFaded(node)) {
+            continue;
+        }
+        QGraphicsItem* halo = node->getStateIndicator();
+        if (!halo || !halo->isVisible()) {
+            continue;
+        }
+        collectNodeChild(halo, transformToParent(halo), 1., _graph->isDoingPreviewRender, exposed, &bucket);
+    }
+    drawBucket(painter, bucket, viewHints, widget);
+}
+
+void
+NodeGraphLowDetailLayer::paintEdges(QPainter* painter,
+                                    const QRectF& exposed,
+                                    QPainter::RenderHints viewHints,
+                                    QWidget* widget)
+{
+    // The selection halos stack under the pipes, which in turn stack under the nodes.
+    paintHalos(painter, exposed, viewHints, widget);
     // As Edge::paint() does, so that the thumbnail looks the same at every level.
     if (_graph->isDoingPreviewRender) {
         return;

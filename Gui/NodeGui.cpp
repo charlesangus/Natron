@@ -134,6 +134,9 @@ CLANG_DIAG_ON(uninitialized)
 
 #define NATRON_STATE_INDICATOR_OFFSET 5
 
+// Between the nodes' pipes (z 15) and the backdrops below them.
+static const double kStateIndicatorZ = 14;
+
 // Strictly thinner than the state indicator band around the node, so the two never look alike.
 #define NATRON_USER_COLOR_BORDER_WIDTH 5
 
@@ -454,6 +457,7 @@ NodeGui::NodeGui(QGraphicsItem* parent)
 
 NodeGui::~NodeGui()
 {
+    delete _stateIndicator;
 }
 
 void
@@ -653,6 +657,40 @@ QVariant
 NodeGui::itemChange(GraphicsItemChange change,
                     const QVariant& value)
 {
+    if (_stateIndicator) {
+        switch (change) {
+        case QGraphicsItem::ItemPositionHasChanged:
+            _stateIndicator->setPos(pos());
+            break;
+        case QGraphicsItem::ItemScaleHasChanged:
+        case QGraphicsItem::ItemRotationHasChanged:
+        case QGraphicsItem::ItemTransformHasChanged:
+        case QGraphicsItem::ItemTransformOriginPointHasChanged:
+            syncStateIndicatorTransform();
+            break;
+        case QGraphicsItem::ItemOpacityHasChanged:
+            _stateIndicator->setOpacity(opacity());
+            break;
+        case QGraphicsItem::ItemVisibleHasChanged:
+            syncStateIndicatorVisibility();
+            break;
+        case QGraphicsItem::ItemParentHasChanged:
+            if (parentItem()) {
+                _stateIndicator->setParentItem(parentItem());
+                syncStateIndicatorTransform();
+                _stateIndicator->setOpacity(opacity());
+            } else {
+                // A parentless item left in a scene would stay in it as a top-level item.
+                _stateIndicator->setParentItem(NULL);
+                if (_stateIndicator->scene()) {
+                    _stateIndicator->scene()->removeItem(_stateIndicator);
+                }
+            }
+            break;
+        default:
+            break;
+        }
+    }
     if (change == QGraphicsItem::ItemPositionHasChanged) {
         NodePtr node = _internalNode.lock();
         if (node) {
@@ -668,6 +706,22 @@ NodeGui::itemChange(GraphicsItemChange change,
     }
 
     return QGraphicsItem::itemChange(change, value);
+}
+
+void
+NodeGui::syncStateIndicatorTransform()
+{
+    _stateIndicator->setTransformOriginPoint(transformOriginPoint());
+    _stateIndicator->setTransform(transform());
+    _stateIndicator->setRotation(rotation());
+    _stateIndicator->setScale(scale());
+    _stateIndicator->setPos(pos());
+}
+
+void
+NodeGui::syncStateIndicatorVisibility()
+{
+    _stateIndicator->setVisible(_stateIndicatorWanted && isVisible());
 }
 
 void
@@ -1153,9 +1207,12 @@ NodeGui::createGui()
         _messageCaption->setData(0, QString::fromUtf8("nodeMessageCaption"));
     }
 
-    _stateIndicator = new NodeGraphRectItem(this, cornerRadiusPx);
-    _stateIndicator->setZValue(depth - 1);
+    // Pipes sit at z 15 and the node at depth, so the halo goes between them.
+    _stateIndicator = new NodeGraphRectItem(parentItem(), cornerRadiusPx);
+    _stateIndicator->setZValue(kStateIndicatorZ);
+    _stateIndicator->setAcceptedMouseButtons(Qt::NoButton);
     _stateIndicator->hide();
+    syncStateIndicatorTransform();
 
     QRectF bbox = boundingRect();
     QGradientStops bitDepthGrad;
@@ -3149,7 +3206,7 @@ NodeGui::refreshStateIndicator()
         showIndicator = false;
     }
 
-    const bool wasShown = _stateIndicator->isVisible();
+    const bool wasShown = _stateIndicatorWanted;
     const bool selectionChanged = (isSelected != _stateIndicatorSelected);
     // Called each time a render starts or ends on the node, mostly with nothing to change, and a
     // change repaints the node and refiles it in the graph.
@@ -3170,10 +3227,13 @@ NodeGui::refreshStateIndicator()
         }
     }
     _stateIndicatorSelected = isSelected;
-    if (showIndicator != wasShown) {
-        _stateIndicator->setVisible(showIndicator);
-    } else {
-        update();
+    _stateIndicatorWanted = showIndicator;
+    syncStateIndicatorVisibility();
+    _stateIndicator->update();
+    update();
+    // A faded node's halo is drawn by the low-detail layers, which ignore the item's own update().
+    if (_graph) {
+        _graph->repaintLowDetailItem(this);
     }
     // The thumbnail shows the indicator and the selected look of the edges.
     invalidateGraphNavigator();

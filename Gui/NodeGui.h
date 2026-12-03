@@ -860,6 +860,17 @@ protected:
 
     virtual QVariant itemChange(GraphicsItemChange change, const QVariant& value) OVERRIDE;
 
+public:
+    // The halo drawn behind the pipes, or NULL when the node has none.
+    NodeGraphRectItem* getStateIndicator() const
+    {
+        return _stateIndicator;
+    }
+
+private:
+    void syncStateIndicatorTransform();
+    void syncStateIndicatorVisibility();
+
 private:
     /**
      * @brief Shows the category colour, then the user colour the node holds, if any.
@@ -966,7 +977,10 @@ private:
     QGraphicsRectItem* _messageBorder;
     QGraphicsSimpleTextItem* _messageCaption;
     QString _messageCaptionLine;
+    // A sibling of the node in the graph rather than a child, so that it can stack under the pipes
+    // while the node's own items stack above them. The node keeps it in step.
     NodeGraphRectItem* _stateIndicator;
+    bool _stateIndicatorWanted = false; //< whether the indicator is to be shown while the node is
     bool _stateIndicatorSelected; //< the selection refreshStateIndicator() last showed
     // Whether the node executed on each device since the refresh before the last one, as refreshRenderingIndicator()
     // took the counts.

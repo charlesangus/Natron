@@ -40,9 +40,11 @@
 
 #include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSet.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/LayerRegistry.h"
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Color/Clamp.h"
@@ -89,6 +91,7 @@
 #include "Engine/Nodes/Transform/Reformat.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
 #include "Engine/Nodes/Transform/Transform.h"
+#include "Engine/Project.h"
 
 NATRON_NAMESPACE_USING
 
@@ -795,19 +798,39 @@ TEST_F(NativeGoldenTest, EdgeDetect)
 
 TEST_F(NativeGoldenTest, EdgePush)
 {
-    const Apply wide = [](const GoldenGraph&) { return true; };
+    const Apply keep = [](const GoldenGraph&) { return true; };
     std::vector<GoldenVariant> v;
     v.push_back(variant("default"));
-    v.push_back(variant("wide", wide));
-    v.push_back(variant("oneslice"));
-    v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
-        return num(g, kEdgeFillParamSourcePremultiplied, { 1. }) && num(g, kEdgeFillParamPremultiplyOutput, { 1. }) && num(g, kEdgeFillParamThreshold, { 0.2 });
+    v.push_back(variant("matte", [](const GoldenGraph& g) {
+        return choice(g, kEdgeFillParamMatte, kEdgeFillMatteAlpha) && num(g, kEdgeFillParamThreshold, { 0.5 });
+    }));
+    v.push_back(variant("erodepos", [](const GoldenGraph& g) { return num(g, kEdgeFillParamErode, { 2. }); }));
+    v.push_back(variant("erodeneg", [](const GoldenGraph& g) { return num(g, kEdgeFillParamErode, { -2. }); }));
+    v.push_back(variant("softness", [](const GoldenGraph& g) { return num(g, kEdgeFillParamThreshold, { 0.5 }) && num(g, kEdgeFillParamSoftness, { 0.2 }); }));
+    v.push_back(variant("extentformat", [](const GoldenGraph& g) { return choice(g, kEdgeFillParamFillExtent, kEdgeFillExtentSourceRoDAndFormat); }));
+    v.push_back(variant("edgemask", [](const GoldenGraph& g) {
+        std::string error;
+        ProjectPtr project = g.node->getApp()->getProject();
+        KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(g.node->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+        if (!knob) {
+            return false;
+        }
+        const ImageLayerDesc desc("edge", std::vector<std::string>(1, "mask"));
+        const LayerRegistry::AddResult added = project->addLayer(desc, LayerRegistryEntry::eOriginUser, &error);
+        if (added != LayerRegistry::eAddResultAdded && added != LayerRegistry::eAddResultUnchanged) {
+            return false;
+        }
+        knob->setLayer("edge");
+
+        return true;
     }));
     v.push_back(variant("straight", [](const GoldenGraph& g) {
         return num(g, kEdgeFillParamSourcePremultiplied, { 0. }) && num(g, kEdgeFillParamThreshold, { 0.9 });
     }));
-    v.push_back(filterMaskMix(wide));
-    run(filterSpec("EdgePush", PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH), v);
+    v.push_back(filterMaskMix(keep));
+    GoldenNodeSpec spec = filterSpec("EdgePush", PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH);
+    spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    run(spec, v);
 }
 
 TEST_F(NativeGoldenTest, Sharpen)

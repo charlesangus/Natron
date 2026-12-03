@@ -719,7 +719,7 @@ TEST_F(NativeLensFlareTest, PythonEditsTheCoatingsButNotItsSurfaces)
                                                                  "        pass\n"
                                                                  "assert param.getTable() == rows, param.getTable()\n";
     std::string error, output;
-    ASSERT_TRUE(interpretPythonScript(script, &error, &output)) << error;
+    ASSERT_TRUE(Natron::Python::interpretPythonScript(script, &error, &output)) << error;
 
     rows = coatingRows(node);
     ASSERT_FALSE(rows.empty());

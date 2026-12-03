@@ -19,6 +19,7 @@
 
 #include "PhotoCatalog.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <initializer_list>
 #include <map>
@@ -30,6 +31,7 @@
 
 #include <sqlite3.h>
 
+#include "Engine/Photo/PhotoImport.h"
 #include "Engine/Photo/PhotoMetadata.h"
 
 NATRON_NAMESPACE_ENTER
@@ -798,6 +800,307 @@ PhotoCatalog::ImageWriter::insert(const ImageRecord& record, bool* inserted)
         }
     }
     return std::string();
+}
+
+namespace {
+
+std::string
+trimTrailingSlash(std::string path)
+{
+    while (path.size() > 1 && path.back() == '/') {
+        path.pop_back();
+    }
+    return path;
+}
+
+/// A folder is in scope of root when it is root or below it.
+const char* const kInScope = "f.path = ?1 OR substr(f.path, 1, ?2) = ?3";
+
+struct Scope {
+    explicit Scope(const std::string& root)
+        : path(trimTrailingSlash(root))
+        , prefix(path == "/" ? path : path + "/")
+    {
+    }
+    template <class S>
+    void bind(S& s) const
+    {
+        s.bindText(1, path);
+        s.bindInt(2, static_cast<std::int64_t>(prefix.size()));
+        s.bindText(3, prefix);
+    }
+    std::string path;
+    std::string prefix;
+};
+
+struct Transaction {
+    explicit Transaction(sqlite3* d)
+        : db(d)
+    {
+    }
+    std::string begin()
+    {
+        char* msg = nullptr;
+        if (sqlite3_exec(db, "BEGIN", nullptr, nullptr, &msg) != SQLITE_OK) {
+            std::string e = msg ? msg : "unknown error";
+            sqlite3_free(msg);
+            return "Cannot start photo catalog transaction: " + e;
+        }
+        open = true;
+        return std::string();
+    }
+    std::string commit()
+    {
+        if (sqlite3_exec(db, "COMMIT", nullptr, nullptr, nullptr) != SQLITE_OK) {
+            return "Cannot commit photo catalog transaction: " + std::string(sqlite3_errmsg(db));
+        }
+        open = false;
+        return std::string();
+    }
+    ~Transaction()
+    {
+        if (open) {
+            sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr);
+        }
+    }
+    sqlite3* db;
+    bool open = false;
+};
+
+struct ImageRow {
+    std::int64_t id = 0;
+    std::string folder;
+    std::string filename;
+    bool missing = false;
+    std::int64_t sidecarRead = 0;
+    bool sidecarNewer = false;
+};
+
+std::string
+joinPath(const std::string& folder, const std::string& filename)
+{
+    return (std::filesystem::path(folder) / filename).string();
+}
+
+} // namespace
+
+std::string
+PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* result)
+{
+    RescanResult local;
+    RescanResult& out = result ? *result : local;
+    out = RescanResult();
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+
+    std::map<std::int64_t, ImageRow> rows;
+    std::set<std::pair<std::string, std::string>> known;
+    std::set<std::pair<std::string, std::string>> onDisk;
+    {
+        Statement select(_db, (std::string("SELECT i.id, f.path, i.filename, i.missing, i.sidecar_mtime_read, i.sidecar_newer "
+                                           "FROM images i JOIN folders f ON f.id = i.folder_id WHERE ")
+                               + kInScope)
+                                  .c_str());
+        if (!select.ok()) {
+            return "Cannot scan the photo catalog: " + select.error();
+        }
+        for (const std::string& folder : folders) {
+            const Scope scope(folder);
+            select.reset();
+            scope.bind(select);
+            while (select.step()) {
+                ImageRow row;
+                row.id = select.columnInt(0);
+                row.folder = select.columnText(1);
+                row.filename = select.columnText(2);
+                row.missing = select.columnInt(3) != 0;
+                row.sidecarRead = select.columnInt(4);
+                row.sidecarNewer = select.columnInt(5) != 0;
+                known.insert(std::make_pair(row.folder, row.filename));
+                rows[row.id] = std::move(row);
+            }
+            if (!select.error().empty()) {
+                return "Cannot scan the photo catalog: " + select.error();
+            }
+
+            std::vector<std::pair<std::string, std::string>> files;
+            const std::string error = PhotoImport::listImageFiles(scope.path, true, &files);
+            if (!error.empty()) {
+                out.problems.push_back(error);
+            }
+            onDisk.insert(files.begin(), files.end());
+        }
+    }
+
+    {
+        Statement setMissing(_db, "UPDATE images SET missing = ?1 WHERE id = ?2");
+        Statement setNewer(_db, "UPDATE images SET sidecar_newer = 1 WHERE id = ?1");
+        if (!setMissing.ok() || !setNewer.ok()) {
+            return "Cannot scan the photo catalog: " + (setMissing.ok() ? setNewer.error() : setMissing.error());
+        }
+        Transaction tx(_db);
+        std::string error = tx.begin();
+        if (!error.empty()) {
+            return error;
+        }
+        for (const auto& entry : rows) {
+            const ImageRow& row = entry.second;
+            const std::string path = joinPath(row.folder, row.filename);
+            // The listing skips hidden entries and unsupported extensions, so only a failed stat proves the file is gone.
+            struct stat st;
+            const bool present = onDisk.count(std::make_pair(row.folder, row.filename)) || ::stat(path.c_str(), &st) == 0;
+            if (present == row.missing) {
+                setMissing.reset();
+                setMissing.bindInt(1, present ? 0 : 1);
+                setMissing.bindInt(2, row.id);
+                setMissing.step();
+                if (!setMissing.error().empty()) {
+                    return "Cannot update " + path + ": " + setMissing.error();
+                }
+                ++(present ? out.restored : out.markedMissing);
+            }
+            if (present && !row.sidecarNewer) {
+                const std::int64_t sidecar = modificationTime(PhotoMetadata::sidecarPath(path));
+                if (sidecar > row.sidecarRead) {
+                    setNewer.reset();
+                    setNewer.bindInt(1, row.id);
+                    setNewer.step();
+                    if (!setNewer.error().empty()) {
+                        return "Cannot update " + path + ": " + setNewer.error();
+                    }
+                    ++out.sidecarNewer;
+                }
+            }
+        }
+        error = tx.commit();
+        if (!error.empty()) {
+            return error;
+        }
+    }
+
+    PhotoImportOptions options;
+    options.recursive = false;
+    for (const auto& file : onDisk) {
+        if (!known.count(file)) {
+            options.sources.push_back(joinPath(file.first, file.second));
+        }
+    }
+    if (options.sources.empty()) {
+        return std::string();
+    }
+    PhotoImport import(*this, options);
+    const PhotoImportResult imported = import.run();
+    out.added = imported.added;
+    out.problems.insert(out.problems.end(), imported.problems.begin(), imported.problems.end());
+    return imported.error;
+}
+
+std::string
+PhotoCatalog::relocateFolder(const std::string& oldPath, const std::string& newPath)
+{
+    namespace fs = std::filesystem;
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    const Scope from(oldPath);
+    std::error_code ec;
+    const fs::path canonicalNew = fs::canonical(fs::path(newPath), ec);
+    if (ec || !fs::is_directory(canonicalNew, ec)) {
+        return "Not a folder: " + newPath;
+    }
+    const Scope to(canonicalNew.string());
+    if (to.path == from.path || to.path.compare(0, from.prefix.size(), from.prefix) == 0) {
+        return "The new location " + to.path + " is the old folder or inside it";
+    }
+
+    struct Moved {
+        std::int64_t id;
+        std::string oldFolder;
+        std::string newFolder;
+    };
+    std::vector<Moved> moved;
+    {
+        Statement select(_db, (std::string("SELECT f.id, f.path FROM folders f WHERE ") + kInScope).c_str());
+        if (!select.ok()) {
+            return "Cannot relocate: " + select.error();
+        }
+        from.bind(select);
+        while (select.step()) {
+            Moved m;
+            m.id = select.columnInt(0);
+            m.oldFolder = select.columnText(1);
+            m.newFolder = to.path + m.oldFolder.substr(from.path.size());
+            moved.push_back(std::move(m));
+        }
+        if (!select.error().empty()) {
+            return "Cannot relocate: " + select.error();
+        }
+    }
+    if (moved.empty()) {
+        return "No catalog folder " + from.path;
+    }
+
+    Statement names(_db, "SELECT filename FROM images WHERE folder_id = ? ORDER BY filename");
+    Statement taken(_db, "SELECT 1 FROM folders WHERE path = ?");
+    if (!names.ok() || !taken.ok()) {
+        return "Cannot relocate: " + (names.ok() ? taken.error() : names.error());
+    }
+    for (const Moved& m : moved) {
+        taken.reset();
+        taken.bindText(1, m.newFolder);
+        const bool exists = taken.step();
+        if (!taken.error().empty()) {
+            return "Cannot relocate: " + taken.error();
+        }
+        if (exists) {
+            return "The catalog already has a folder " + m.newFolder;
+        }
+
+        std::set<std::string> present;
+        std::error_code lec;
+        for (fs::directory_iterator it(fs::path(m.newFolder), lec), end; !lec && it != end; it.increment(lec)) {
+            present.insert(it->path().filename().string());
+        }
+        names.reset();
+        names.bindInt(1, m.id);
+        while (names.step()) {
+            const std::string name = names.columnText(0);
+            if (!present.count(name)) {
+                return "Cannot relocate: " + joinPath(m.newFolder, name) + " does not exist";
+            }
+        }
+        if (!names.error().empty()) {
+            return "Cannot relocate: " + names.error();
+        }
+    }
+
+    Statement update(_db, "UPDATE folders SET path = ?1 WHERE id = ?2");
+    Statement clear(_db, "UPDATE images SET missing = 0 WHERE folder_id = ?1 AND missing != 0");
+    if (!update.ok() || !clear.ok()) {
+        return "Cannot relocate: " + (update.ok() ? clear.error() : update.error());
+    }
+    Transaction tx(_db);
+    std::string error = tx.begin();
+    if (!error.empty()) {
+        return error;
+    }
+    for (const Moved& m : moved) {
+        update.reset();
+        update.bindText(1, m.newFolder);
+        update.bindInt(2, m.id);
+        update.step();
+        if (!update.error().empty()) {
+            return "Cannot relocate " + m.oldFolder + ": " + update.error();
+        }
+        clear.reset();
+        clear.bindInt(1, m.id);
+        clear.step();
+        if (!clear.error().empty()) {
+            return "Cannot relocate: " + clear.error();
+        }
+    }
+    return tx.commit();
 }
 
 NATRON_NAMESPACE_EXIT

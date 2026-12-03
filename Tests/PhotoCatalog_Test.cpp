@@ -517,6 +517,97 @@ TEST_F(PhotoImportTest, CancelFromAnotherThread)
     EXPECT_EQ(static_cast<std::int64_t>(result.added), countRows("images"));
 }
 
+TEST_F(PhotoImportTest, RescanFlagsMissingRestoresAndSidecarChanges)
+{
+    const std::string a = makeJpeg("src/a.jpg");
+    const std::string b = makeJpeg("src/sub/b.jpg");
+    PhotoImportOptions options;
+    options.sources = { (_dir / "src").string() };
+    ASSERT_EQ("", runImport(options).error);
+    const std::string src = std::filesystem::canonical(_dir / "src").string();
+
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    PhotoCatalog::RescanResult result;
+    EXPECT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(0u, result.added);
+    EXPECT_EQ(0u, result.markedMissing);
+    EXPECT_EQ(0u, result.sidecarNewer);
+
+    const std::string keep = (_dir / "keep.jpg").string();
+    std::filesystem::rename(b, keep);
+    makeJpeg("src/new.jpg");
+    EXPECT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(1u, result.markedMissing);
+    EXPECT_EQ(1u, result.added);
+    catalog.close();
+    EXPECT_EQ(std::vector<std::string>({ "b.jpg" }), column("SELECT filename FROM images WHERE missing = 1"));
+    EXPECT_EQ(3, countRows("images"));
+
+    std::filesystem::rename(keep, b);
+    ASSERT_EQ("", catalog.open(_path));
+    EXPECT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(1u, result.restored);
+    EXPECT_EQ(0u, result.added);
+    catalog.close();
+    EXPECT_EQ(0u, column("SELECT filename FROM images WHERE missing = 1").size());
+
+    PhotoUserFields fields;
+    fields.rating = 2;
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(a, fields));
+    const std::filesystem::path sidecar = PhotoMetadata::sidecarPath(a);
+    std::filesystem::last_write_time(sidecar, std::filesystem::file_time_type::clock::now() + std::chrono::seconds(5));
+    ASSERT_EQ("", catalog.open(_path));
+    EXPECT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(1u, result.sidecarNewer);
+    catalog.close();
+    EXPECT_EQ(std::vector<std::string>({ "a.jpg" }), column("SELECT filename FROM images WHERE sidecar_newer = 1"));
+}
+
+TEST_F(PhotoImportTest, RelocateFolderFollowsAMovedTreeIncludingSubfolders)
+{
+    makeJpeg("old/a.jpg");
+    makeJpeg("old/sub/b.jpg");
+    PhotoImportOptions options;
+    options.sources = { (_dir / "old").string() };
+    ASSERT_EQ("", runImport(options).error);
+    const std::string oldPath = std::filesystem::canonical(_dir / "old").string();
+
+    std::filesystem::rename(_dir / "old", _dir / "moved");
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    EXPECT_EQ("", catalog.rescan({ oldPath }));
+    catalog.close();
+    EXPECT_EQ(2u, column("SELECT filename FROM images WHERE missing = 1").size());
+
+    const std::string newPath = std::filesystem::canonical(_dir / "moved").string();
+    ASSERT_EQ("", catalog.open(_path));
+    EXPECT_EQ("", catalog.relocateFolder(oldPath, newPath));
+    catalog.close();
+    EXPECT_EQ(0u, column("SELECT filename FROM images WHERE missing = 1").size());
+    EXPECT_EQ(std::vector<std::string>({ newPath, newPath + "/sub" }), column("SELECT path FROM folders ORDER BY path"));
+}
+
+TEST_F(PhotoImportTest, RelocateRefusesAFolderMissingAFileAndChangesNothing)
+{
+    makeJpeg("old/a.jpg");
+    makeJpeg("old/z.jpg");
+    PhotoImportOptions options;
+    options.sources = { (_dir / "old").string() };
+    ASSERT_EQ("", runImport(options).error);
+    const std::string oldPath = std::filesystem::canonical(_dir / "old").string();
+    makeJpeg("other/a.jpg");
+    const std::string other = std::filesystem::canonical(_dir / "other").string();
+
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    const std::string error = catalog.relocateFolder(oldPath, other);
+    EXPECT_NE(std::string::npos, error.find(other + "/z.jpg"));
+    EXPECT_NE("", catalog.relocateFolder(oldPath, oldPath + "/sub"));
+    catalog.close();
+    EXPECT_EQ(std::vector<std::string>({ oldPath }), column("SELECT path FROM folders"));
+}
+
 TEST_F(PhotoCatalogPerf, Import10k)
 {
     const std::filesystem::path src = _dir / "src";

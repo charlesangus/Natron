@@ -259,6 +259,21 @@ PhotoImport::supportedExtensions()
 }
 
 std::string
+PhotoImport::listImageFiles(const std::string& folder, bool recursive, std::vector<std::pair<std::string, std::string>>* files)
+{
+    files->clear();
+    const std::vector<std::string> extensionList = supportedExtensions();
+    const std::set<std::string> extensions(extensionList.begin(), extensionList.end());
+    std::vector<std::string> problems;
+    Collector collector(extensions, problems);
+    collector.addSource(folder, recursive);
+    for (const Source& source : collector.take()) {
+        files->emplace_back(source.folder, source.filename);
+    }
+    return problems.empty() ? std::string() : problems.front();
+}
+
+std::string
 PhotoImport::checkDateTemplate(const std::string& dateTemplate)
 {
     for (size_t pos = 0; pos < dateTemplate.size(); ++pos) {

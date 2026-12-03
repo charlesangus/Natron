@@ -22,9 +22,11 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 struct sqlite3;
 struct sqlite3_stmt;
@@ -114,6 +116,30 @@ public:
         struct Private;
         std::unique_ptr<Private> _imp;
     };
+
+    struct RescanResult {
+        std::size_t added = 0; ///< new files, added as an import in place would
+        std::size_t markedMissing = 0;
+        std::size_t restored = 0; ///< missing images whose file is back
+        std::size_t sidecarNewer = 0; ///< images newly flagged sidecar_newer
+        std::vector<std::string> problems; ///< "path: message" for unlistable folders and unreadable files
+    };
+
+    /// Brings the catalog in line with the disk for each folder and every subfolder of it (catalog
+    /// folder paths, as stored). New supported files are added; images whose file is gone get
+    /// missing=1 (rows are never deleted) and lose it when the file returns; an image whose sidecar
+    /// is newer than sidecar_mtime_read, or has appeared since none was read, gets sidecar_newer=1.
+    /// Flag updates run in one transaction; new files are then added by an import in place, in
+    /// its own transactions. Nothing else may use the catalog meanwhile.
+    std::string rescan(const std::vector<std::string>& folders, RescanResult* result = nullptr);
+
+    /// Re-points oldPath and its subfolders in the catalog to newPath, for a folder moved or
+    /// renamed on disk, and clears missing on their images. Refused, changing nothing, unless
+    /// every image row of every affected folder (missing or not) has a file of the same name in
+    /// the matching folder under newPath: the error names the first absent file. Also refused when
+    /// newPath is oldPath or inside it, or a catalog folder outside the moved set already has a
+    /// target path. One transaction.
+    std::string relocateFolder(const std::string& oldPath, const std::string& newPath);
 
 private:
     /// A prepared statement that finalizes itself. The first failure is kept in error().

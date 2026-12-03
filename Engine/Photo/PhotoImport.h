@@ -29,6 +29,7 @@
 #include <functional>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 NATRON_NAMESPACE_ENTER
@@ -121,6 +122,11 @@ public:
     /// Lower-case extensions, no dot: every format the native Read decodes (its OIIO formats and
     /// the camera raws rawspeed decodes).
     static std::vector<std::string> supportedExtensions();
+
+    /// Every supported image in folder (and its subfolders when recursive, hidden entries skipped),
+    /// as canonical folder and file name pairs, sorted. Empty on success; otherwise why the folder
+    /// could not be listed.
+    static std::string listImageFiles(const std::string& folder, bool recursive, std::vector<std::pair<std::string, std::string>>* files);
 
     /// An empty string when the template only uses known fields and stays under the destination.
     static std::string checkDateTemplate(const std::string& dateTemplate);

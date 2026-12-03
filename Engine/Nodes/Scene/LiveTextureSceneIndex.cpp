@@ -291,17 +291,20 @@ filterNetwork(HdMaterialNetworkInterface* network,
             continue;
         }
         const VtValue file = network->GetNodeParameterValue(node, *parameter);
-        if (!file.IsHolding<SdfAssetPath>()) {
+        // A renderer's own image node can type its file as a string, which the renderer opens as
+        // it is, so a string gets the file's path in place of the URI.
+        const bool text = file.IsHolding<std::string>();
+        if (!text && !file.IsHolding<SdfAssetPath>()) {
             continue;
         }
         // Not the resolved path: that is empty whenever the store has let the texture go.
-        const std::string& uri = file.UncheckedGet<SdfAssetPath>().GetAssetPath();
+        const std::string uri = text ? file.UncheckedGet<std::string>() : file.UncheckedGet<SdfAssetPath>().GetAssetPath();
         if (uri.compare(0, prefix.size(), prefix) != 0) {
             continue;
         }
         const LiveTextureBufferConstPtr buffer = holds.get(network->GetMaterialPrimPath(), node, uri);
         if (buffer) {
-            network->SetNodeParameterValue(node, *parameter, VtValue(SdfAssetPath(uri, buffer->getFilePath())));
+            network->SetNodeParameterValue(node, *parameter, text ? VtValue(buffer->getFilePath()) : VtValue(SdfAssetPath(uri, buffer->getFilePath())));
             if (cycles && (type == usdTextureType())) {
                 // Any other space converts from the one it names into Cycles' scene linear, which is
                 // the working space only while that is the configuration's scene_linear role.

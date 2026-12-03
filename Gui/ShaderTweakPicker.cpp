@@ -65,7 +65,8 @@ enum ItemRoleEnum {
     eItemRoleType,
     eItemRoleNumbers,
     eItemRoleText,
-    eItemRoleConnected
+    eItemRoleConnected,
+    eItemRoleImageFile
 };
 
 enum ColumnEnum {
@@ -154,6 +155,7 @@ addInputs(QTreeWidgetItem* parent,
           const std::vector<PXR_NS::UsdShadeInput>& inputs,
           const QString& material,
           const QString& shader,
+          const std::string& shaderId,
           PXR_NS::UsdTimeCode time,
           int* count)
 {
@@ -178,6 +180,7 @@ addInputs(QTreeWidgetItem* parent,
         item->setData(eColumnName, eItemRoleNumbers, numbers);
         item->setData(eColumnName, eItemRoleText, text);
         item->setData(eColumnName, eItemRoleConnected, connected);
+        item->setData(eColumnName, eItemRoleImageFile, USDShaderTweak::acceptsImageSwap(shaderId, type.toStdString(), name.toStdString()));
         if (connected) {
             item->setToolTip(eColumnName, ShaderTweakPicker::tr("Connected to another shader's output, which overrides its value."));
         }
@@ -347,7 +350,7 @@ ShaderTweakPicker::fill()
             materialItem->setText(eColumnType, tr("Material"));
             materialItem->setFlags(materialItem->flags() & ~Qt::ItemIsSelectable);
             ++materials;
-            addInputs(materialItem, PXR_NS::UsdShadeMaterial(prim).GetInputs(), material, QString(), time, &inputs);
+            addInputs(materialItem, PXR_NS::UsdShadeMaterial(prim).GetInputs(), material, QString(), std::string(), time, &inputs);
 
             const PXR_NS::UsdPrimRange range(prim);
             for (PXR_NS::UsdPrimRange::const_iterator it = range.begin(); it != range.end(); ++it) {
@@ -369,7 +372,7 @@ ShaderTweakPicker::fill()
                 (void)PXR_NS::UsdShadeShader(*it).GetShaderId(&shaderId);
                 shaderItem->setText(eColumnType, shaderId.IsEmpty() ? tr("Shader") : QString::fromStdString(shaderId.GetString()));
                 shaderItem->setFlags(shaderItem->flags() & ~Qt::ItemIsSelectable);
-                addInputs(shaderItem, PXR_NS::UsdShadeShader(*it).GetInputs(), material, shader, time, &inputs);
+                addInputs(shaderItem, PXR_NS::UsdShadeShader(*it).GetInputs(), material, shader, shaderId.GetString(), time, &inputs);
             }
         }
     });
@@ -403,7 +406,7 @@ ShaderTweakPicker::updateButtons()
 {
     const QList<QTreeWidgetItem*> selected = _imp->tree->selectedItems();
     const bool picked = !selected.isEmpty() && selected.front()->data(eColumnName, eItemRoleInput).isValid();
-    const bool textureFile = picked && (selected.front()->data(eColumnName, eItemRoleType).toString() == QString::fromUtf8("asset"));
+    const bool textureFile = picked && selected.front()->data(eColumnName, eItemRoleImageFile).toBool();
 
     _imp->buttons->button(QDialogButtonBox::Ok)->setEnabled(picked);
     for (QPushButton* swap : _imp->swaps) {
@@ -415,7 +418,7 @@ void
 ShaderTweakPicker::onSwap(int image)
 {
     const QList<QTreeWidgetItem*> selected = _imp->tree->selectedItems();
-    if (selected.isEmpty() || (selected.front()->data(eColumnName, eItemRoleType).toString() != QString::fromUtf8("asset"))) {
+    if (selected.isEmpty() || !selected.front()->data(eColumnName, eItemRoleImageFile).toBool()) {
         return;
     }
     const QTreeWidgetItem* item = selected.front();

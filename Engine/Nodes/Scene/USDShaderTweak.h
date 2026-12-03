@@ -139,6 +139,15 @@ public:
                      const std::string& input,
                      int image);
 
+    /**
+     * @brief Whether a swap row can put an image on the input named input, without "inputs:", of
+     * type typeName (an Sdf value type name) on a shader whose info:id is shaderId: an asset input,
+     * or a string input the shader's manifest says is an image file. Any thread.
+     **/
+    static bool acceptsImageSwap(const std::string& shaderId,
+                                 const std::string& typeName,
+                                 const std::string& input);
+
     // Main thread only.
     void removeTweak(int id);
 

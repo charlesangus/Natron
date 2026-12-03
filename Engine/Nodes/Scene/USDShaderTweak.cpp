@@ -832,6 +832,23 @@ USDShaderTweak::addImageSwap(const std::string& shader,
     return id;
 }
 
+bool
+USDShaderTweak::acceptsImageSwap(const std::string& shaderId,
+                                 const std::string& typeName,
+                                 const std::string& input)
+{
+    const PXR_NS::TfType type = PXR_NS::SdfSchema::GetInstance().FindType(typeName).GetType();
+    if (type == PXR_NS::SdfValueTypeNames->Asset.GetType()) {
+        return true;
+    }
+    if ((type != PXR_NS::SdfValueTypeNames->String.GetType()) || shaderId.empty()) {
+        return false;
+    }
+    std::vector<ShaderAuthoring::ImageSetting> settings;
+
+    return ShaderAuthoring::findImageSettings(shaderId, input, &settings);
+}
+
 void
 USDShaderTweak::removeTweak(int id)
 {
@@ -1260,7 +1277,9 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
                 continue;
             }
             if (row.mode == eModeSwapImage) {
-                if (inputType.GetType() != PXR_NS::SdfValueTypeNames->Asset.GetType()) {
+                PXR_NS::TfToken shaderId;
+                (void)PXR_NS::UsdShadeShader(prim).GetShaderId(&shaderId);
+                if (!acceptsImageSwap(shaderId.GetString(), inputType.GetAsToken().GetString(), row.input)) {
                     warnings += tr("%1: %2.%3 is a %4 input, not a texture file, so no image can be swapped in.")
                                     .arg(rowName)
                                     .arg(shaderText)
@@ -1433,7 +1452,8 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
                 bool read = false;
                 for (const Op& op : target.ops) {
                     if (op.mode == eModeSwapImage) {
-                        current = PXR_NS::VtValue(PXR_NS::SdfAssetPath(recorded[op.image].getUri(frame)));
+                        const std::string uri = recorded[op.image].getUri(frame);
+                        current = (type == PXR_NS::SdfValueTypeNames->String.GetType()) ? PXR_NS::VtValue(uri) : PXR_NS::VtValue(PXR_NS::SdfAssetPath(uri));
                         read = true;
                         continue;
                     }

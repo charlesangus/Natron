@@ -522,3 +522,76 @@ TEST_F(USDShaderTweakImageCyclesTest, AHandAuthoredCyclesImageTextureRendersTheS
         }
     }
 }
+
+// The builder authors a Cycles image_texture's filename as the string its manifest types it as. A
+// swap onto it authors the Image input's URI as a string, with the manifest's settings, and records
+// the live texture; colorspace, a string the manifest does not mark as an image file, is refused.
+TEST_F(USDShaderTweakImageCyclesTest, ABuilderCyclesImageTextureTakesTheURIAsAString)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(CyclesShaderTestUtils::kPlaneFixture, CyclesShaderTestUtils::kPlane));
+    NodePtr texture = shader("cycles_image_texture");
+    NodePtr emission = shader("cycles_emission");
+    ASSERT_TRUE(texture && emission);
+    ASSERT_TRUE(setText(texture, "filename", std::string(kAlphaHalves)));
+    ASSERT_TRUE(setText(texture, "colorspace", std::string("sRGB")));
+    ASSERT_TRUE(connect(texture, "color", emission, "color"));
+    ASSERT_TRUE(connectTerminal(emission, "emission", "cycles_surface"));
+
+    NodePtr settings = _render->getInput(0);
+    NodePtr assign = settings ? settings->getInput(0) : NodePtr();
+    ASSERT_TRUE(assign != nullptr);
+    ScenePayload assigned;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, assign->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &assigned, &error)) << error;
+    const PXR_NS::UsdStageRefPtr assignedStage = SceneOps::compose(assigned);
+    ASSERT_TRUE(assignedStage != nullptr);
+    const PXR_NS::UsdPrim plane = assignedStage->GetPrimAtPath(PXR_NS::SdfPath(CyclesShaderTestUtils::kPlane));
+    ASSERT_TRUE(plane.IsValid());
+    const std::string material = PXR_NS::UsdShadeMaterialBindingAPI(plane).ComputeBoundMaterial().GetPath().GetString();
+    ASSERT_FALSE(material.empty());
+    const std::string shaderName = "cycles/" + texture->getScriptName();
+    const std::string shaderPath = material + "/" + shaderName;
+    const PXR_NS::UsdAttribute authored = assignedStage->GetPrimAtPath(PXR_NS::SdfPath(shaderPath)).GetAttribute(PXR_NS::TfToken("inputs:filename"));
+    ASSERT_TRUE(authored.IsValid());
+    ASSERT_EQ(PXR_NS::SdfValueTypeNames->String, authored.GetTypeName());
+    EXPECT_TRUE(USDShaderTweak::acceptsImageSwap("cycles_image_texture", "string", "filename"));
+    EXPECT_FALSE(USDShaderTweak::acceptsImageSwap("cycles_image_texture", "string", "colorspace"));
+
+    NodePtr tweak = createNode(QString::fromUtf8(PLUGINID_NATRON_USDSHADERTWEAK));
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    ASSERT_TRUE(tweak && constant);
+    ASSERT_TRUE(setColour(constant, 0.25, 0.5, 0.75));
+    getKnob<KnobString>(tweak, kUSDShaderTweakParamMaterialPattern)->setValue(material);
+    ASSERT_TRUE(tweak->connectInput(assign, kUSDShaderTweakInputScene));
+    ASSERT_TRUE(tweak->connectInput(constant, kUSDShaderTweakInputScene + 1));
+    std::shared_ptr<USDShaderTweak> effect = std::dynamic_pointer_cast<USDShaderTweak>(tweak->getEffectInstance());
+    ASSERT_TRUE(effect != nullptr);
+    (void)effect->addImageSwap(shaderName, "filename", 1);
+    (void)effect->addImageSwap(shaderName, "colorspace", 1);
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, tweak->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
+    const std::string warning = getWarning(tweak).toStdString();
+    EXPECT_NE(std::string::npos, warning.find("inputs:colorspace is a string input, not a texture file")) << warning;
+    EXPECT_EQ(std::string::npos, warning.find("inputs:filename")) << warning;
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(stage != nullptr);
+    const PXR_NS::UsdAttribute filename = stage->GetPrimAtPath(PXR_NS::SdfPath(shaderPath)).GetAttribute(PXR_NS::TfToken("inputs:filename"));
+    ASSERT_TRUE(filename.IsValid());
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->String, filename.GetTypeName());
+    PXR_NS::VtValue value;
+    ASSERT_TRUE(filename.Get(&value));
+    ASSERT_TRUE(value.IsHolding<std::string>());
+    const std::string uri = value.UncheckedGet<std::string>();
+    EXPECT_EQ(0u, uri.find(liveTexturePrefix(constant))) << uri;
+    EXPECT_EQ("raw", text(stage, shaderPath.c_str(), "colorspace"));
+    EXPECT_EQ("channel_packed", text(stage, shaderPath.c_str(), "alpha_type"));
+
+    const LiveTextureSourceList sources = SceneOps::getLiveTextures(payload);
+    ASSERT_EQ((std::size_t)1, sources.size());
+    EXPECT_EQ(constant->getFullyQualifiedName(), sources[0].nodeName);
+    EXPECT_EQ(uri, sources[0].getUri(1.));
+}

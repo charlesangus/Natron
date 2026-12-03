@@ -361,7 +361,7 @@ geoOpsAddStringKnob(KnobHolder* holder,
     knob->setHintToolTip(toolTip.toStdString());
     knob->setDefaultValue(defaultValue);
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
@@ -379,7 +379,7 @@ geoOpsAddBoolKnob(KnobHolder* holder,
     knob->setHintToolTip(toolTip.toStdString());
     knob->setDefaultValue(defaultValue);
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
@@ -403,7 +403,7 @@ geoOpsAddIntKnob(KnobHolder* holder,
     knob->setMaximum(maximum);
     knob->setDisplayMinimum(minimum);
     knob->setDisplayMaximum(displayMaximum);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
@@ -427,7 +427,7 @@ geoOpsAddDoubleKnob(KnobHolder* holder,
         knob->setDisplayMinimum(displayMinimum, d);
         knob->setDisplayMaximum(displayMaximum, d);
     }
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
@@ -447,7 +447,7 @@ geoOpsAddChoiceKnob(KnobHolder* holder,
     knob->populateChoices(options);
     knob->setDefaultValue(defaultValue);
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }

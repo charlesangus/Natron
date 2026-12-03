@@ -710,7 +710,7 @@ addIntTripleKnob(KnobHolder* holder,
         knob->setDisplayMaximum(displayMaximum, d);
     }
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }

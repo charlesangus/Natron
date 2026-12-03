@@ -168,7 +168,7 @@ makeChoiceKnob(GeoGroup* holder,
     knob->populateChoices(options);
     knob->setDefaultValue(defaultValue);
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
@@ -186,7 +186,7 @@ makeBoolKnob(GeoGroup* holder,
     knob->setHintToolTip(toolTip.toStdString());
     knob->setDefaultValue(defaultValue);
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
@@ -205,7 +205,7 @@ makeVectorKnob(GeoGroup* holder,
     for (int d = 0; d < 3; ++d) {
         knob->setDefaultValue(defaultValue, d);
     }
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }

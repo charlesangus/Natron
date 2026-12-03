@@ -60,8 +60,10 @@
 #include <QEvent>
 #include <QFocusEvent>
 #include <QFontMetrics>
+#include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QHash>
+#include <QImage>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
@@ -75,16 +77,19 @@
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSurface>
+#include <QTabletEvent>
 #include <QThread>
 #include <QTimer>
 #include <QUndoCommand>
 #include <QWheelEvent>
 #include <QWidgetAction>
+#include <QtConcurrentRun>
 #include <QtCore/QCoreApplication>
 #include <QtCore/QDebug>
 
 #include "Global/FloatingPointExceptions.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
@@ -105,11 +110,13 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneKindWalk.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneRaster.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
@@ -117,11 +124,17 @@
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
+#include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
+#include "Engine/Nodes/Scene/USDTexturePaintBaker.h"
+#include "Engine/Nodes/Scene/USDTexturePaintInteract.h"
+#include "Engine/Nodes/Scene/USDTexturePaintView.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Nodes/Scene/Utility/UtilityViewerInterop.h"
 #include "Engine/Project.h"
+#include "Engine/RotoCurveContext.h"
+#include "Engine/RotoPaintInteract.h"
 #include "Engine/Settings.h"
 #include "Engine/UndoGesture.h"
 #include "Engine/ViewerInstance.h"
@@ -182,11 +195,13 @@
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Gui/ActionShortcuts.h"
 #include "Gui/GLContextLoss.h"
+#include "Gui/GeoAttribPaintTool.h"
 #include "Gui/GeoDisplay.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/KnobGui.h"
 #include "Gui/KnobUndoCommand.h"
 #include "Gui/Menu.h"
+#include "Gui/PaintThroughHandles.h"
 #include "Gui/SceneDrawBoxes.h"
 #include "Gui/SceneDrawStateQueue.h"
 #include "Gui/SceneDrawTiming.h"
@@ -10815,6 +10830,265 @@ struct SceneViewport::Implementation {
     double framesPerSecond = 0.;
 
     std::function<NodePtr()> transformNodeProvider;
+    std::function<NodePtr()> paintNodeProvider;
+    // The node of the stroke under way, and whether a tablet pen, rather than the mouse, draws it.
+    NodeWPtr paintNode;
+    bool painting = false;
+    bool tabletPainting = false;
+
+    // Painting the GeoAttribPaint node named by its provider.
+    std::unique_ptr<GeoAttribPaintTool> attribPaint;
+
+    // What widget looks through, for the attribute paint tool.
+    GeoAttribPaintTool::ViewState attribPaintView(const QWidget* widget)
+    {
+        GeoAttribPaintTool::ViewState view;
+        const qreal dpr = widget->devicePixelRatio();
+        view.devicePixelRatio = dpr;
+        view.width = std::max(1, widget->width());
+        view.height = std::max(1, widget->height());
+        view.pixelWidth = std::max(1, int(widget->width() * dpr));
+        view.pixelHeight = std::max(1, int(widget->height() * dpr));
+        SceneViewportRenderer::CameraPose pose;
+        if (!renderer.getViewPose(view.pixelWidth, view.pixelHeight, &pose)) {
+            return view;
+        }
+        std::copy(pose.cameraToWorld, pose.cameraToWorld + 16, view.camera.cameraToWorld);
+        view.camera.viewHeight = pose.viewHeight;
+        view.camera.aspect = pose.aspect;
+        view.camera.orthographic = pose.orthographic;
+        view.camera.nearClip = pose.nearClip;
+        view.camera.farClip = pose.farClip;
+        view.valid = true;
+
+        return view;
+    }
+
+    // The geometry the view shows, which Paint on Displayed Node paints through.
+    GeoDetailConstPtr attribPaintDisplayed() const
+    {
+        const std::shared_ptr<const GeoUsdConvert> convert = geoDisplay ? geoDisplay->componentConvert() : std::shared_ptr<const GeoUsdConvert>();
+
+        return convert ? convert->detail() : GeoDetailConstPtr();
+    }
+
+    // A session's strokes over its view, as painted through camera.
+    struct PaintOverlay {
+        RotoLayerWPtr session;
+        QImage image;
+        SceneRaster::ExplicitCamera camera;
+    };
+    std::vector<PaintOverlay> paintOverlays;
+    // One session of a refresh: rendered on the worker when render is set, else, or when the
+    // render fails, the fallback it had.
+    struct PaintJobEntry {
+        RotoLayerWPtr session;
+        NodeWPtr viewNode;
+        bool render = false;
+        bool hasFallback = false;
+        PaintOverlay fallback;
+        SceneRaster::ExplicitCamera camera;
+        QImage image;
+    };
+    // What the preview of a paint-through input is rendered from: requests alike give the same image.
+    struct ThroughRequest {
+        int input = -1;
+        PaintThrough::ModeEnum mode = PaintThrough::eModeScreen;
+        SceneRaster::ExplicitCamera camera;
+        int width = 0;
+        int height = 0;
+        double time = 0.;
+        PaintThrough::Placement placement;
+        int fitMode = 0;
+        std::string cameraPath;
+        std::string primPattern;
+        U64 imageMarks = 0;
+        U64 sceneMarks = 0;
+    };
+    // A Screen-mode preview only depends on the view's aspect, a Camera-mode one on the whole camera.
+    static bool sameThroughCamera(const ThroughRequest& a,
+                                  const ThroughRequest& b)
+    {
+        if ((a.mode != b.mode) || (a.width != b.width) || (a.height != b.height) || (a.camera.aspect != b.camera.aspect)) {
+            return false;
+        }
+        if (a.mode == PaintThrough::eModeScreen) {
+            return true;
+        }
+
+        return std::equal(a.camera.cameraToWorld, a.camera.cameraToWorld + 16, b.camera.cameraToWorld) && (a.camera.viewHeight == b.camera.viewHeight)
+            && (a.camera.orthographic == b.camera.orthographic) && (a.camera.nearClip == b.camera.nearClip) && (a.camera.farClip == b.camera.farClip);
+    }
+    static bool sameThroughRequest(const ThroughRequest& a,
+                                   const ThroughRequest& b)
+    {
+        const bool samePlacement = (a.placement.translate[0] == b.placement.translate[0]) && (a.placement.translate[1] == b.placement.translate[1])
+            && (a.placement.rotateDegrees == b.placement.rotateDegrees) && (a.placement.scale[0] == b.placement.scale[0])
+            && (a.placement.scale[1] == b.placement.scale[1]);
+
+        return (a.input == b.input) && sameThroughCamera(a, b) && (a.time == b.time) && samePlacement && (a.fitMode == b.fitMode) && (a.cameraPath == b.cameraPath)
+            && (a.primPattern == b.primPattern) && (a.imageMarks == b.imageMarks) && (a.sceneMarks == b.sceneMarks);
+    }
+    static SceneRaster::ExplicitCamera explicitCamera(const SceneViewportRenderer::CameraPose& pose)
+    {
+        SceneRaster::ExplicitCamera camera;
+
+        std::copy(pose.cameraToWorld, pose.cameraToWorld + 16, camera.cameraToWorld);
+        camera.viewHeight = pose.viewHeight;
+        camera.aspect = pose.aspect;
+        camera.orthographic = pose.orthographic;
+        camera.nearClip = pose.nearClip;
+        camera.farClip = pose.farClip;
+
+        return camera;
+    }
+    // The request for the preview of effect's active paint-through input in a width x height view
+    // seen as pose; false when no input is active.
+    bool makeThroughRequest(TexturePaintBase* effect,
+                            const SceneViewportRenderer::CameraPose& pose,
+                            int width,
+                            int height,
+                            ThroughRequest* request) const
+    {
+        const int input = effect->getActivePaintThroughInput();
+        if ((input < 0) || (width <= 0) || (height <= 0)) {
+            return false;
+        }
+        const PaintThrough::Knobs knobs = effect->getPaintThroughKnobs(input);
+        request->input = input;
+        request->mode = knobs.getMode();
+        request->camera = explicitCamera(pose);
+        request->width = width;
+        request->height = height;
+        request->time = frame;
+        request->placement = knobs.getPlacement(frame);
+        request->fitMode = (int)knobs.getFitMode();
+        request->cameraPath = (request->mode == PaintThrough::eModeCamera) ? knobs.camera.getPath() : std::string();
+        request->primPattern = (request->mode == PaintThrough::eModeCamera) ? effect->getPrimPatternExpression() : std::string();
+        const NodePtr image = effect->getNode()->getInput(input);
+        request->imageMarks = image ? image->getHashMarkCount() : 0;
+        const NodePtr scene = (request->mode == PaintThrough::eModeCamera) ? effect->getNode()->getInput(0) : NodePtr();
+        request->sceneMarks = scene ? scene->getHashMarkCount() : 0;
+
+        return true;
+    }
+    struct ThroughPreview {
+        ThroughRequest request;
+        QImage image;
+        // The input's width over its height; 0 when it could not be read.
+        double inputAspect = 0.;
+    };
+    // The preview drawn, its request's input -1 when there is none.
+    ThroughPreview throughPreview;
+    // The handle dragged, the input and frame it places, and the placements at the press and now.
+    PaintThroughHandles::HandleEnum throughHandle = PaintThroughHandles::eHandleNone;
+    NodeWPtr throughNode;
+    int throughInput = -1;
+    double throughTime = 0.;
+    PaintThroughHandles::View throughView;
+    QPointF throughPressPos;
+    PaintThrough::Placement throughPressPlacement;
+    PaintThrough::Placement throughDragPlacement;
+    bool throughMoved = false;
+    // The Screen handle of effect's active input under pos in a width x height view, with what
+    // dragging it needs; eHandleNone when the input is not placed on screen or its preview has not
+    // told its aspect yet.
+    PaintThroughHandles::HandleEnum hitThroughHandle(TexturePaintBase* effect,
+                                                     const QPointF& pos,
+                                                     int width,
+                                                     int height,
+                                                     int* input,
+                                                     PaintThroughHandles::View* view,
+                                                     PaintThrough::Placement* placement) const
+    {
+        *input = effect->getActivePaintThroughInput();
+        if ((*input < 0) || (throughPreview.request.input != *input) || !(throughPreview.inputAspect > 0.)) {
+            return PaintThroughHandles::eHandleNone;
+        }
+        const PaintThrough::Knobs knobs = effect->getPaintThroughKnobs(*input);
+        if (knobs.getMode() != PaintThrough::eModeScreen) {
+            return PaintThroughHandles::eHandleNone;
+        }
+        view->inputAspect = throughPreview.inputAspect;
+        view->width = width;
+        view->height = height;
+        *placement = knobs.getPlacement(frame);
+
+        return PaintThroughHandles::hitTest(*placement, *view, pos.x(), pos.y());
+    }
+
+    // One refresh: the sessions, and the preview of a paint-through input when renderThrough.
+    struct PaintJob {
+        std::vector<PaintJobEntry> sessions;
+        bool renderThrough = false;
+        // The viewport whose own preview view the worker renders.
+        const void* throughOwner = nullptr;
+        bool throughRendered = false;
+        bool throughAborted = false;
+        ThroughPreview through;
+    };
+    // The worker's part of a refresh's preview: renders it and reads its input's aspect.
+    static void renderThroughPreview(const NodeWPtr& weakNode,
+                                     const AbortableRenderInfoPtr& abortInfo,
+                                     const AbortableRenderInfoPtr& throughAbort,
+                                     PaintJob* job);
+    // Replaces the overlays with a refresh's results.
+    void applyPaintJob(PaintJob* job)
+    {
+        if (job->renderThrough) {
+            if (job->throughRendered) {
+                throughPreview = std::move(job->through);
+            } else if (!job->throughAborted) {
+                // Kept under the request, so a preview that cannot render is not asked for again until something changes.
+                throughPreview = ThroughPreview();
+                throughPreview.request = job->through.request;
+            }
+        }
+        std::vector<PaintOverlay> overlays;
+        for (PaintJobEntry& entry : job->sessions) {
+            if (entry.render && !entry.image.isNull()) {
+                PaintOverlay overlay;
+                overlay.session = entry.session;
+                overlay.camera = entry.camera;
+                overlay.image = std::move(entry.image);
+                overlays.push_back(std::move(overlay));
+            } else if (entry.hasFallback) {
+                overlays.push_back(std::move(entry.fallback));
+            }
+        }
+        paintOverlays.swap(overlays);
+    }
+    // At most one refresh renders at a time; those asked for meanwhile coalesce into one that runs when it ends,
+    // from the state then. A running render is only aborted when the painted node changes or the viewport closes:
+    // aborting it for each newer request would starve a stroke whose render outlasts the refresh interval.
+    QFutureWatcher<PaintJob>* paintJobWatcher = nullptr;
+    bool paintJobRunning = false;
+    bool paintJobAgain = false;
+    AbortableRenderInfoPtr paintJobAbort;
+    // The preview the running refresh renders, aborted on its own when the view leaves its camera.
+    bool throughJobRunning = false;
+    ThroughRequest throughJobRequest;
+    AbortableRenderInfoPtr throughJobAbort;
+    void abortPaintJob()
+    {
+        if (paintJobAbort) {
+            paintJobAbort->setAborted();
+        }
+        if (throughJobAbort) {
+            throughJobAbort->setAborted();
+        }
+    }
+    // Bumped when the painted node changes, so a refresh of the previous one is dropped.
+    unsigned paintEpoch = 0;
+    unsigned paintJobEpoch = 0;
+    // The node whose baker paintGL() is connected to.
+    NodeWPtr paintHostNode;
+    std::vector<QMetaObject::Connection> paintConnections;
+    QTimer* paintRefreshTimer = nullptr;
+    QPointF cursorPos;
+    bool cursorInside = false;
+    double bakeFraction = 0.;
+    QString bakeLabel;
     // The drag of a transform handle under way: the handle, the node whose op it moves (null
     // for the widget on the selection), and the last change it made. The renderer draws the
     // change as a preview; the release writes it once.
@@ -10910,6 +11184,16 @@ struct SceneViewport::Implementation {
         }
 
         return dynamic_cast<USDEditTransform*>((*node)->getEffectInstance().get());
+    }
+
+    TexturePaintBase* getPaintNode(NodePtr* node) const
+    {
+        *node = paintNodeProvider ? paintNodeProvider() : NodePtr();
+        if (!*node) {
+            return nullptr;
+        }
+
+        return dynamic_cast<TexturePaintBase*>((*node)->getEffectInstance().get());
     }
 
     /**
@@ -11162,6 +11446,8 @@ struct SceneViewport::Implementation {
     // URI that does not change, so after the store was emptied it draws nothing until this sync.
     U64 paintHeldUntilSerial = 0;
     QString requestedError;
+    QStringList hudMessages;
+    QString renderCameraPath;
     ScenePayload requestedPayload;
     bool requestedLiveTextures = false;
     const std::shared_ptr<GeoDisplay> geoDisplay = std::make_shared<GeoDisplay>();
@@ -12111,6 +12397,26 @@ SceneViewport::SceneViewport(QWidget* parent)
             endCameraLock();
         }
     });
+    _imp->paintRefreshTimer = new QTimer(this);
+    _imp->paintRefreshTimer->setSingleShot(true);
+    _imp->paintRefreshTimer->setInterval(100);
+    QObject::connect(_imp->paintRefreshTimer, &QTimer::timeout, this, [this]() { refreshPaintOverlays(); });
+    _imp->paintJobWatcher = new QFutureWatcher<Implementation::PaintJob>(this);
+    QObject::connect(_imp->paintJobWatcher, &QFutureWatcher<Implementation::PaintJob>::finished, this, [this]() {
+        Implementation::PaintJob job = _imp->paintJobWatcher->result();
+        _imp->paintJobRunning = false;
+        _imp->paintJobAbort.reset();
+        _imp->throughJobRunning = false;
+        _imp->throughJobAbort.reset();
+        if (_imp->paintJobEpoch == _imp->paintEpoch) {
+            _imp->applyPaintJob(&job);
+            update();
+        }
+        if (_imp->paintJobAgain) {
+            _imp->paintJobAgain = false;
+            refreshPaintOverlays();
+        }
+    });
     _imp->previewTimer = new QTimer(this);
     _imp->previewTimer->setSingleShot(true);
     _imp->previewTimer->setInterval(30000);
@@ -12428,6 +12734,7 @@ SceneViewport::SceneViewport(QWidget* parent)
 SceneViewport::~SceneViewport()
 {
     Q_EMIT closing();
+    _imp->attribPaint.reset();
     delete _imp->staleCueCorner.data();
     for (const QPointer<SceneStaleCueOverlay>& edge : _imp->staleCueEdges) {
         delete edge.data();
@@ -12451,6 +12758,10 @@ SceneViewport::~SceneViewport()
     _imp->queueChanged.notify_all();
     _imp->loadWake.notify_all();
     _imp->closing = true;
+    // The overlay job holds nothing of the viewport, so it is only told to stop: it finishes on
+    // its pool thread after the viewport is gone, and its watcher, destroyed with the viewport,
+    // drops its result.
+    _imp->abortPaintJob();
     GLContextLoss::releaseNow(this);
     if (_imp->renderLoop) {
         _imp->presentPacer.clear();
@@ -14274,9 +14585,25 @@ SceneViewport::setError(const QString& message)
 }
 
 void
+SceneViewport::setHudMessages(const QStringList& messages)
+{
+    if (_imp->hudMessages != messages) {
+        _imp->hudMessages = messages;
+        update();
+    }
+}
+
+void
+SceneViewport::setRenderCameraPath(const QString& path)
+{
+    _imp->renderCameraPath = path;
+}
+
+void
 SceneViewport::clearScene()
 {
     _imp->error.clear();
+    _imp->hudMessages.clear();
     // A viewer showing images hides this, and a hidden view is not painted to let its refinement
     // engine go.
     _imp->renderer.releaseRefinement();
@@ -14334,6 +14661,13 @@ void
 SceneViewport::publishState()
 {
     setProperty("natronSceneError", _imp->error);
+    {
+        QVariantMap tileRenders;
+        for (const std::pair<const int, std::size_t>& count : LiveTextureStore::instance().getRenderCounts()) {
+            tileRenders.insert(QString::number(count.first), QVariant::fromValue<qulonglong>(count.second));
+        }
+        setProperty("natronLiveTextureRenders", tileRenders);
+    }
     setProperty("natronSceneShown", _imp->renderer.hasScene());
     setProperty("natronSceneSynced", isSceneSynced());
     setProperty("natronSceneComposing", isComposing());
@@ -14831,6 +15165,17 @@ SceneViewport::pickMustWait()
     return busy || onGpu || (_imp->usesRenderThread && stageFrame && (_imp->standInMode != Settings::eSceneStandInModeAlways));
 }
 
+namespace {
+// The viewer's display binding authors its preview materials under this root; they are no part of the scene.
+bool
+isUnderPreviewRoot(const std::string& path)
+{
+    const std::string root = kSceneDisplayBindingRootPath;
+
+    return (path.compare(0, root.size(), root) == 0) && ((path.size() == root.size()) || (path[root.size()] == '/'));
+}
+} // namespace
+
 QString
 SceneViewport::pickPrimAt(const QPoint& pos,
                           bool* busy)
@@ -14851,6 +15196,9 @@ SceneViewport::pickPrimAt(const QPoint& pos,
         const int w = int(width() * dpr);
         const int h = int(height() * dpr);
         runWithEngineContext([&]() { path = _imp->renderer.pick(x, y, w, h, busy); });
+    }
+    if (isUnderPreviewRoot(path)) {
+        return QString();
     }
 
     return QString::fromStdString(path);
@@ -14880,6 +15228,8 @@ SceneViewport::pickPrimsIn(const QRect& rect,
         const int h = int(height() * dpr);
         runWithEngineContext([&]() { paths = _imp->renderer.pickRect(left, top, right, bottom, w, h, busy); });
     }
+
+    paths.erase(std::remove_if(paths.begin(), paths.end(), [](const std::string& path) { return isUnderPreviewRoot(path); }), paths.end());
 
     return toStringList(paths);
 }
@@ -15438,6 +15788,30 @@ SceneViewport::setTransformNodeProvider(const std::function<NodePtr()>& provider
 {
     _imp->transformNodeProvider = provider;
     update();
+}
+
+void
+SceneViewport::setPaintNodeProvider(const std::function<NodePtr()>& provider)
+{
+    _imp->paintNodeProvider = provider;
+}
+
+void
+SceneViewport::setAttribPaintNodeProvider(const std::function<NodePtr()>& provider)
+{
+    if (!_imp->attribPaint) {
+        _imp->attribPaint = std::make_unique<GeoAttribPaintTool>(this);
+        _imp->attribPaint->setUndoHistory([this]() { return _imp->undoHistory.data(); });
+    }
+    _imp->attribPaint->setProvider(provider);
+}
+
+void
+SceneViewport::refreshAttribPaintTarget()
+{
+    if (_imp->attribPaint) {
+        _imp->attribPaint->followTarget();
+    }
 }
 
 void
@@ -16615,6 +16989,7 @@ SceneViewport::paintGL()
         }
     };
     refreshTransformHandles();
+    followPaintNode();
     {
         // The free camera this paint draws with, for scripts: pivot x, y, z, distance, azimuth,
         // elevation and vertical field of view.
@@ -16896,6 +17271,11 @@ SceneViewport::paintGL()
             painter.drawText(rect().adjusted(kHudInsetX, kHudInsetY + int(hudLines.size()) * painter.fontMetrics().height(), -kHudInsetX, -kHudInsetY), Qt::AlignLeft | Qt::AlignTop, heldHud);
             hudLines << heldHud;
         }
+        if (!_imp->hudMessages.isEmpty()) {
+            painter.setPen(QColor(200, 200, 200));
+            painter.drawText(rect().adjusted(kHudInsetX, kHudInsetY + int(hudLines.size()) * painter.fontMetrics().height(), -kHudInsetX, -kHudInsetY), Qt::AlignLeft | Qt::AlignTop, _imp->hudMessages.join(QLatin1Char('\n')));
+            hudLines << _imp->hudMessages;
+        }
         if (!_imp->lockMessage.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));
             painter.drawText(rect().adjusted(8, 6, -8, -6), Qt::AlignLeft | Qt::AlignBottom, _imp->lockMessage);
@@ -16905,6 +17285,11 @@ SceneViewport::paintGL()
             const int above = _imp->lockMessage.isEmpty() ? 6 : 24;
             painter.drawText(rect().adjusted(8, 6, -8, -above), Qt::AlignLeft | Qt::AlignBottom | Qt::TextWordWrap, cameraWarning);
         }
+    }
+    SceneViewportRenderer::CameraPose pose;
+    drawPaintOverlays(painter, _imp->renderer.getViewPose(w, h, &pose), pose);
+    if (_imp->attribPaint) {
+        _imp->attribPaint->drawOverlay(painter, _imp->attribPaintView(this), _imp->cursorPos, _imp->cursorInside, _imp->attribPaintDisplayed());
     }
     if (!_imp->armedPick.isEmpty()) {
         painter.setPen(QColor(240, 170, 80));
@@ -16930,14 +17315,660 @@ SceneViewport::paintGL()
     // eRenderStatusWaiting: the background render's listener asks for the next paint.
 } // paintGL
 
+namespace {
+bool
+isPaintBrushTool(RotoToolEnum tool)
+{
+    switch (tool) {
+    case eRotoToolSolidBrush:
+    case eRotoToolEraserBrush:
+    case eRotoToolClone:
+    case eRotoToolReveal:
+    case eRotoToolBlur:
+    case eRotoToolSharpen:
+    case eRotoToolSmear:
+    case eRotoToolDodge:
+    case eRotoToolBurn:
+
+        return true;
+    default:
+
+        return false;
+    }
+}
+
+bool
+sameViewCamera(const SceneRaster::ExplicitCamera& a,
+               const SceneViewportRenderer::CameraPose& b)
+{
+    const auto close = [](double x, double y) { return std::abs(x - y) <= 1e-5 * (1. + std::abs(x)); };
+    for (int i = 0; i < 16; ++i) {
+        if (!close(a.cameraToWorld[i], b.cameraToWorld[i])) {
+            return false;
+        }
+    }
+
+    return (a.orthographic == b.orthographic) && close(a.viewHeight, b.viewHeight) && close(a.aspect, b.aspect);
+}
+
+// The display encoding of a linear value, from a table: a buffer holds a million pixels or more.
+unsigned char
+encodeDisplay(float linear)
+{
+    static const std::vector<unsigned char> table = []() {
+        std::vector<unsigned char> t(4097);
+        for (std::size_t i = 0; i < t.size(); ++i) {
+            const double v = (double)i / 4096.;
+            const double e = (v <= 0.0031308) ? 12.92 * v : 1.055 * std::pow(v, 1. / 2.4) - 0.055;
+            t[i] = (unsigned char)std::lround(std::min(1., std::max(0., e)) * 255.);
+        }
+
+        return t;
+    }();
+    const float c = std::min(1.f, std::max(0.f, linear));
+
+    return table[(std::size_t)(c * 4096.f + 0.5f)];
+}
+
+// Drops held on the main thread, which the teardown of a node or roto item its last reference
+// ends expects.
+void
+releaseOnMainThread(std::shared_ptr<void> held)
+{
+    QCoreApplication* app = QCoreApplication::instance();
+
+    if (!held || !app || (QThread::currentThread() == app->thread())) {
+        return;
+    }
+    QMetaObject::invokeMethod(app, [held = std::move(held)]() mutable { held.reset(); }, Qt::QueuedConnection);
+}
+
+QImage
+overlayImage(const TexturePaintBase::SessionBuffer& buffer)
+{
+    QImage image(buffer.width, buffer.height, QImage::Format_ARGB32_Premultiplied);
+    const bool consistent = (buffer.width > 0) && (buffer.height > 0) && (buffer.rgba.size() == (std::size_t)buffer.width * buffer.height * 4) && (buffer.touched.size() == (std::size_t)buffer.width * buffer.height);
+    if (!consistent || image.isNull()) {
+        return QImage();
+    }
+    for (int y = 0; y < buffer.height; ++y) {
+        // Buffers are bottom-up.
+        const std::size_t row = (std::size_t)(buffer.height - 1 - y) * buffer.width;
+        QRgb* out = reinterpret_cast<QRgb*>(image.scanLine(y));
+        for (int x = 0; x < buffer.width; ++x) {
+            const std::size_t i = row + x;
+            if (!buffer.touched[i]) {
+                out[x] = 0;
+                continue;
+            }
+            const float* p = &buffer.rgba[i * 4];
+            // A plane without alpha reads 0 there.
+            const float a = (p[3] > 0.f) ? std::min(1.f, p[3]) : 1.f;
+            const int alpha = (int)std::lround(a * 255.f);
+            // The strokes are premultiplied, which qPremultiply() would do again after the display
+            // encoding: soft edges over a transparent view, as in Paint Only, would darken.
+            const float unpremultiply = (p[3] > 0.f) ? 1.f / a : 1.f;
+            out[x] = qPremultiply(qRgba(encodeDisplay(p[0] * unpremultiply), encodeDisplay(p[1] * unpremultiply), encodeDisplay(p[2] * unpremultiply), alpha));
+        }
+    }
+
+    return image;
+}
+
+QImage
+throughPreviewImage(const std::vector<float>& rgba,
+                    int width,
+                    int height)
+{
+    QImage image(width, height, QImage::Format_ARGB32_Premultiplied);
+    if ((width <= 0) || (height <= 0) || (rgba.size() != (std::size_t)width * height * 4) || image.isNull()) {
+        return QImage();
+    }
+    for (int y = 0; y < height; ++y) {
+        // The preview is bottom-up.
+        const float* p = rgba.data() + (std::size_t)(height - 1 - y) * width * 4;
+        QRgb* out = reinterpret_cast<QRgb*>(image.scanLine(y));
+        for (int x = 0; x < width; ++x, p += 4) {
+            const float a = std::min(1.f, std::max(0.f, p[3]));
+            if (a <= 0.f) {
+                out[x] = 0;
+                continue;
+            }
+            // Premultiplied, so encoded unpremultiplied: qPremultiply() would otherwise darken soft edges twice.
+            out[x] = qPremultiply(qRgba(encodeDisplay(p[0] / a), encodeDisplay(p[1] / a), encodeDisplay(p[2] / a), (int)std::lround(a * 255.f)));
+        }
+    }
+
+    return image;
+}
+
+} // anon namespace
+
+void
+SceneViewport::Implementation::renderThroughPreview(const NodeWPtr& weakNode,
+                                                    const AbortableRenderInfoPtr& abortInfo,
+                                                    const AbortableRenderInfoPtr& throughAbort,
+                                                    PaintJob* job)
+{
+    const ThroughRequest& request = job->through.request;
+    std::vector<float> rgba;
+    bool ok = false;
+    double aspect = 0.;
+    {
+        NodePtr paintNode = weakNode.lock();
+        EffectInstancePtr effect = paintNode ? paintNode->getEffectInstance() : EffectInstancePtr();
+        TexturePaintBase* texturePaint = dynamic_cast<TexturePaintBase*>(effect.get());
+        NodePtr input = paintNode ? paintNode->getInput(request.input) : NodePtr();
+        if (texturePaint && !abortInfo->isAborted() && !throughAbort->isAborted()) {
+            aspect = PaintThrough::inputAspect(input ? input->getEffectInstance() : EffectInstancePtr(), request.time, ViewIdx(0));
+            ok = texturePaint->renderPaintThroughPreview(job->throughOwner, request.input, request.camera, request.width, request.height, request.time, throughAbort, &rgba);
+        }
+        releaseOnMainThread(std::move(input));
+        releaseOnMainThread(std::move(effect));
+        releaseOnMainThread(std::move(paintNode));
+    }
+    job->throughAborted = abortInfo->isAborted() || throughAbort->isAborted();
+    if (ok && !job->throughAborted) {
+        job->through.image = throughPreviewImage(rgba, request.width, request.height);
+        job->through.inputAspect = aspect;
+        job->throughRendered = !job->through.image.isNull();
+    }
+}
+
+void
+SceneViewport::followPaintNode()
+{
+    NodePtr node;
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
+    if (node == _imp->paintHostNode.lock()) {
+        return;
+    }
+    for (const QMetaObject::Connection& connection : _imp->paintConnections) {
+        QObject::disconnect(connection);
+    }
+    _imp->paintConnections.clear();
+    _imp->paintOverlays.clear();
+    _imp->throughPreview = Implementation::ThroughPreview();
+    endPaintThroughDrag(false);
+    ++_imp->paintEpoch;
+    _imp->abortPaintJob();
+    _imp->paintHostNode = node;
+    _imp->bakeFraction = 0.;
+    _imp->bakeLabel.clear();
+    if (!effect) {
+        return;
+    }
+    USDTexturePaintBaker* baker = effect->getBaker();
+    if (!baker) {
+        return;
+    }
+    baker->getLastProgress(&_imp->bakeFraction, &_imp->bakeLabel);
+    if (RotoCurveContextPtr context = node->getCurveContext()) {
+        _imp->paintConnections.push_back(QObject::connect(context.get(), &RotoCurveContext::itemInserted, this, [this](int, int) { schedulePaintRefresh(); }));
+        _imp->paintConnections.push_back(QObject::connect(context.get(), &RotoCurveContext::itemRemoved, this, [this](const RotoItemPtr&, int) { schedulePaintRefresh(); }));
+    }
+    // The preview follows the knobs it is rendered from; drawing finds what changed and asks for a refresh.
+    std::vector<KnobIPtr> previewKnobs;
+    const std::pair<int, int> throughInputs = effect->paintThroughInputs();
+    for (int i = 0; i < throughInputs.second; ++i) {
+        const PaintThrough::Knobs knobs = effect->getPaintThroughKnobs(throughInputs.first + i);
+        previewKnobs.push_back(knobs.mode.lock());
+        previewKnobs.push_back(knobs.camera.path.lock());
+        previewKnobs.push_back(knobs.fitMode.lock());
+        previewKnobs.push_back(knobs.translate.lock());
+        previewKnobs.push_back(knobs.rotate.lock());
+        previewKnobs.push_back(knobs.scale.lock());
+    }
+    previewKnobs.push_back(node->getKnobByName("previewOpacity"));
+    for (const KnobIPtr& knob : effect->getSourceKnobs()) {
+        previewKnobs.push_back(knob);
+    }
+    if (const RotoPaintInteractPtr paint = effect->getPaintInteract()) {
+        previewKnobs.push_back(paint->sourceTypeChoice.lock());
+    }
+    for (const KnobIPtr& knob : previewKnobs) {
+        const std::shared_ptr<KnobSignalSlotHandler> handler = knob ? knob->getSignalSlotHandler() : std::shared_ptr<KnobSignalSlotHandler>();
+        if (handler) {
+            _imp->paintConnections.push_back(QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, this, [this]() { update(); }));
+        }
+    }
+    _imp->paintConnections.push_back(QObject::connect(baker, &USDTexturePaintBaker::progress, this, [this](double fraction, const QString& label) {
+        _imp->bakeFraction = fraction;
+        _imp->bakeLabel = label;
+        update();
+    }));
+    _imp->paintConnections.push_back(QObject::connect(baker, &USDTexturePaintBaker::bakeFinished, this, [this](bool, quint64) {
+        refreshPaintOverlays();
+        update();
+    }));
+    _imp->paintConnections.push_back(QObject::connect(baker, &USDTexturePaintBaker::idle, this, [this]() {
+        refreshPaintOverlays();
+        update();
+    }));
+    schedulePaintRefresh();
+}
+
+void
+SceneViewport::schedulePaintRefresh()
+{
+    if (!_imp->paintRefreshTimer->isActive()) {
+        _imp->paintRefreshTimer->start();
+    }
+}
+
+void
+SceneViewport::refreshPaintOverlays()
+{
+    _imp->paintRefreshTimer->stop();
+    NodePtr node;
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
+    if (!effect) {
+        ++_imp->paintEpoch;
+        _imp->abortPaintJob();
+        if (!_imp->paintOverlays.empty() || (_imp->throughPreview.request.input >= 0)) {
+            _imp->paintOverlays.clear();
+            _imp->throughPreview = Implementation::ThroughPreview();
+            update();
+        }
+
+        return;
+    }
+    if (_imp->paintJobRunning) {
+        _imp->paintJobAgain = true;
+
+        return;
+    }
+    const double time = _imp->frame;
+    const ViewIdx view(0);
+    const std::list<ImageLayerDesc> planes = effect->getOutputPlanes(time, view);
+    const RotoLayerPtr current = effect->getViewInteract()->getCurrentSession();
+    std::vector<RotoLayerPtr> wanted;
+    // A Direct session's strokes are in the texture once their pages are published: only what is not yet is overlaid.
+    const bool directShown = current && (TexturePaintBase::getSessionPaintModel(current) == TexturePaintBase::ePaintModelDirect) && effect->isDirectSessionPublished(current, time, view);
+    if (current && !TexturePaintBase::isSessionFrozen(current) && !directShown) {
+        wanted.push_back(current);
+    }
+    for (const RotoLayerPtr& session : effect->getSessions()) {
+        if ((session != current) && !TexturePaintBase::isSessionFrozen(session) && effect->isSessionBakePending(session)) {
+            wanted.push_back(session);
+        }
+    }
+
+    Implementation::PaintJob job;
+    bool anyRender = false;
+    for (const RotoLayerPtr& session : wanted) {
+        Implementation::PaintJobEntry entry;
+        entry.session = session;
+        for (const Implementation::PaintOverlay& overlay : _imp->paintOverlays) {
+            if (overlay.session.lock() == session) {
+                entry.fallback = overlay;
+                entry.hasFallback = true;
+            }
+        }
+        // A closed session no longer changes: the image it had when it closed stays until its bake lands.
+        if (entry.hasFallback && (session != current)) {
+            job.sessions.push_back(std::move(entry));
+            continue;
+        }
+        if (!planes.empty() && TexturePaintBase::getSessionCamera(session, &entry.camera)) {
+            entry.viewNode = effect->getSessionView(session);
+            entry.render = !entry.viewNode.expired();
+        }
+        anyRender |= entry.render;
+        job.sessions.push_back(std::move(entry));
+    }
+    {
+        const qreal dpr = devicePixelRatio();
+        SceneViewportRenderer::CameraPose pose;
+        if (_imp->renderer.getViewPose(std::max(1, int(width() * dpr)), std::max(1, int(height() * dpr)), &pose)) {
+            Implementation::ThroughRequest request;
+            if (_imp->makeThroughRequest(effect, pose, width(), height(), &request)) {
+                job.through.request = request;
+                job.throughOwner = _imp.get();
+                job.renderThrough = !Implementation::sameThroughRequest(request, _imp->throughPreview.request);
+                // Only the main thread may create the view or set its knobs and inputs; the render then changes none.
+                if (job.renderThrough && !effect->configurePaintThroughPreview(job.throughOwner, request.input, request.camera, request.time)) {
+                    job.renderThrough = false;
+                }
+            } else if (_imp->throughPreview.request.input >= 0) {
+                _imp->throughPreview = Implementation::ThroughPreview();
+                update();
+            }
+        }
+    }
+    anyRender |= job.renderThrough;
+    if (!anyRender) {
+        _imp->applyPaintJob(&job);
+        update();
+
+        return;
+    }
+
+    const ImageLayerDesc plane = planes.empty() ? ImageLayerDesc::getRGBAComponents() : planes.back();
+    _imp->paintJobRunning = true;
+    _imp->paintJobEpoch = _imp->paintEpoch;
+    const AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    _imp->paintJobAbort = abortInfo;
+    const AbortableRenderInfoPtr throughAbort = AbortableRenderInfo::create(true, 0);
+    _imp->throughJobRunning = job.renderThrough;
+    _imp->throughJobRequest = job.through.request;
+    _imp->throughJobAbort = job.renderThrough ? throughAbort : AbortableRenderInfoPtr();
+    const NodeWPtr weakNode = node;
+    _imp->paintJobWatcher->setFuture(QtConcurrent::run([weakNode, abortInfo, throughAbort, time, view, plane, job = std::move(job)]() mutable {
+        for (Implementation::PaintJobEntry& entry : job.sessions) {
+            if (!entry.render || abortInfo->isAborted()) {
+                continue;
+            }
+            TexturePaintBase::SessionBuffer buffer;
+            std::string error;
+            bool ok = false;
+            {
+                // Held for the render alone, so that a node deleted meanwhile goes as soon as it
+                // ends, and released on the main thread in case these are the last references.
+                NodePtr paintNode = weakNode.lock();
+                NodePtr viewNode = entry.viewNode.lock();
+                RotoLayerPtr session = entry.session.lock();
+                EffectInstancePtr effect = paintNode ? paintNode->getEffectInstance() : EffectInstancePtr();
+                TexturePaintBase* texturePaint = dynamic_cast<TexturePaintBase*>(effect.get());
+                ok = texturePaint && viewNode && session && texturePaint->renderSessionBufferFrom(viewNode, session, plane, time, view, &buffer, &error, abortInfo);
+                releaseOnMainThread(std::move(session));
+                releaseOnMainThread(std::move(effect));
+                releaseOnMainThread(std::move(viewNode));
+                releaseOnMainThread(std::move(paintNode));
+            }
+            if (ok) {
+                entry.image = overlayImage(buffer);
+            }
+        }
+        if (job.renderThrough) {
+            Implementation::renderThroughPreview(weakNode, abortInfo, throughAbort, &job);
+        }
+
+        return job;
+    }));
+}
+
+void
+SceneViewport::drawPaintOverlays(QPainter& painter,
+                                 bool poseKnown,
+                                 const SceneViewportRenderer::CameraPose& pose)
+{
+    drawPaintThroughPreview(painter, poseKnown, pose);
+    NodePtr node;
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
+    int quads = 0;
+    // The buffers were painted through a camera; once the view moved away they are not drawn, and the bake landing shows the paint.
+    if (effect && poseKnown) {
+        painter.save();
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        for (const Implementation::PaintOverlay& overlay : _imp->paintOverlays) {
+            if (sameViewCamera(overlay.camera, pose)) {
+                painter.drawImage(rect(), overlay.image);
+                ++quads;
+            }
+        }
+        painter.restore();
+    }
+    setProperty("natronScenePaintOverlayDrawn", quads > 0);
+    setProperty("natronScenePaintOverlayCount", quads);
+
+    QVariantList ring;
+    const RotoPaintInteractPtr paint = effect ? effect->getPaintInteract() : RotoPaintInteractPtr();
+    if (paint && _imp->cursorInside && isPaintBrushTool(paint->selectedTool)) {
+        const double radius = std::max(1., paint->sizeSpinbox.lock()->getValue() / 2. / devicePixelRatio());
+        painter.save();
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(QColor(0, 0, 0, 200), 3.));
+        painter.drawEllipse(_imp->cursorPos, radius, radius);
+        painter.setPen(QPen(QColor(255, 255, 255, 230), 1.));
+        painter.drawEllipse(_imp->cursorPos, radius, radius);
+        painter.restore();
+        ring = QVariantList { _imp->cursorPos.x(), _imp->cursorPos.y(), radius };
+    }
+    setProperty("natronScenePaintBrushRing", ring);
+
+    const bool baking = effect && effect->isShowingBakeProgress();
+    setProperty("natronScenePaintBakeFraction", baking ? _imp->bakeFraction : -1.);
+    if (baking) {
+        const int barHeight = 3;
+        const double fraction = std::min(1., std::max(0., _imp->bakeFraction));
+        const QRect bar(0, height() - barHeight, width(), barHeight);
+        painter.save();
+        painter.fillRect(bar, QColor(0, 0, 0, 160));
+        painter.fillRect(QRect(bar.left(), bar.top(), (int)std::lround(bar.width() * fraction), barHeight), QColor(120, 200, 255));
+        painter.setPen(QColor(220, 220, 220));
+        const QString label = _imp->bakeLabel.isEmpty() ? tr("Baking") : _imp->bakeLabel;
+        painter.drawText(rect().adjusted(8, 6, -8, -barHeight - 4), Qt::AlignLeft | Qt::AlignBottom, tr("%1 (%2%)").arg(label).arg((int)std::lround(fraction * 100.)));
+        painter.restore();
+    }
+}
+
+namespace {
+// The view-pixel transform taking where placement `from` puts the input to where `to` does, in a
+// width x height view: y down, over the paint space the view shows.
+QTransform
+throughPlacementTransform(const PaintThrough::Placement& from,
+                          const PaintThrough::Placement& to,
+                          double inputAspect,
+                          double width,
+                          double height)
+{
+    const double sessionAspect = width / height;
+    const RectD bounds = USDTexturePaintView::paintSpaceBounds(sessionAspect);
+    const QTransform toPixels(width / bounds.width(), 0., 0., -height / bounds.height(), 0., height);
+    const PaintThrough::Matrix3 a = PaintThrough::placementToPaintSpace(from, inputAspect, sessionAspect);
+    const PaintThrough::Matrix3 b = PaintThrough::placementToPaintSpace(to, inputAspect, sessionAspect);
+    // Matrix3 acts on column vectors; QTransform on row vectors, composed left to right.
+    const QTransform fromPlaced(a[0], a[3], a[1], a[4], a[2], a[5]);
+    const QTransform toPlaced(b[0], b[3], b[1], b[4], b[2], b[5]);
+    bool invertible = false;
+    const QTransform unplace = fromPlaced.inverted(&invertible);
+
+    if (!invertible) {
+        return QTransform();
+    }
+
+    return toPixels.inverted() * unplace * toPlaced * toPixels;
+}
+} // anon namespace
+
+void
+SceneViewport::drawPaintThroughPreview(QPainter& painter,
+                                       bool poseKnown,
+                                       const SceneViewportRenderer::CameraPose& pose)
+{
+    NodePtr node;
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
+    Implementation::ThroughRequest wanted;
+    const bool wants = effect && poseKnown && _imp->makeThroughRequest(effect, pose, width(), height(), &wanted);
+    bool drawn = false;
+    QVariantList handles;
+
+    if (!wants) {
+        if (_imp->throughJobRunning && _imp->throughJobAbort) {
+            _imp->throughJobAbort->setAborted();
+        }
+        if (_imp->throughPreview.request.input >= 0) {
+            _imp->throughPreview = Implementation::ThroughPreview();
+        }
+    } else {
+        if (_imp->throughJobRunning && _imp->throughJobAbort && !Implementation::sameThroughCamera(_imp->throughJobRequest, wanted)) {
+            _imp->throughJobAbort->setAborted();
+        }
+        const bool rendering = _imp->throughJobRunning && Implementation::sameThroughRequest(_imp->throughJobRequest, wanted);
+        if (!rendering && !Implementation::sameThroughRequest(_imp->throughPreview.request, wanted)) {
+            schedulePaintRefresh();
+        }
+        const Implementation::ThroughPreview& shown = _imp->throughPreview;
+        const bool dragging = (_imp->throughHandle != PaintThroughHandles::eHandleNone) && (_imp->throughInput == wanted.input);
+        const PaintThrough::Placement placement = dragging ? _imp->throughDragPlacement : wanted.placement;
+        const bool screen = (wanted.mode == PaintThrough::eModeScreen);
+        if (!shown.image.isNull() && (shown.request.input == wanted.input) && Implementation::sameThroughCamera(shown.request, wanted)) {
+            painter.save();
+            painter.setRenderHint(QPainter::SmoothPixmapTransform);
+            painter.setOpacity(std::min(1., std::max(0., effect->getPreviewOpacity())));
+            // A moved placement shows at once, by moving the image rendered at the previous one until the next render lands.
+            if (screen && (shown.inputAspect > 0.)) {
+                painter.setTransform(throughPlacementTransform(shown.request.placement, placement, shown.inputAspect, width(), height()), true);
+            }
+            painter.drawImage(rect(), shown.image);
+            painter.restore();
+            drawn = true;
+        }
+        if (screen && (shown.request.input == wanted.input) && (shown.inputAspect > 0.)) {
+            PaintThroughHandles::View view;
+            view.inputAspect = shown.inputAspect;
+            view.width = width();
+            view.height = height();
+            double leverX = 0., leverY = 0.;
+            const std::vector<PaintThroughHandles::HandlePosition> positions = PaintThroughHandles::computeHandles(placement, view, &leverX, &leverY);
+            QPointF corners[4];
+            QPointF rotate;
+            for (const PaintThroughHandles::HandlePosition& position : positions) {
+                const QPointF at(position.x, position.y);
+                if ((position.handle >= PaintThroughHandles::eHandleCornerBottomLeft) && (position.handle <= PaintThroughHandles::eHandleCornerTopLeft)) {
+                    corners[position.handle - PaintThroughHandles::eHandleCornerBottomLeft] = at;
+                } else if (position.handle == PaintThroughHandles::eHandleRotate) {
+                    rotate = at;
+                }
+                handles.push_back(QVariant(QVariantList { (int)position.handle, position.x, position.y }));
+            }
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setBrush(Qt::NoBrush);
+            for (int pass = 0; pass < 2; ++pass) {
+                painter.setPen(pass ? QPen(QColor(255, 200, 80), 1.) : QPen(QColor(0, 0, 0, 180), 3.));
+                painter.drawPolygon(corners, 4);
+                painter.drawLine(QPointF(leverX, leverY), rotate);
+            }
+            const double half = PaintThroughHandles::kHandleHalfSizePixels;
+            for (const PaintThroughHandles::HandlePosition& position : positions) {
+                const bool active = dragging && (position.handle == _imp->throughHandle);
+                painter.setPen(QPen(QColor(0, 0, 0, 200), 1.));
+                painter.setBrush(active ? QColor(255, 255, 255) : QColor(255, 200, 80));
+                const QRectF box(position.x - half, position.y - half, 2. * half, 2. * half);
+                if (position.handle == PaintThroughHandles::eHandleRotate) {
+                    painter.drawEllipse(box);
+                } else {
+                    painter.drawRect(box);
+                }
+            }
+            painter.restore();
+        }
+    }
+    setProperty("natronScenePaintThroughPreviewDrawn", drawn);
+    setProperty("natronScenePaintThroughHandles", handles);
+} // SceneViewport::drawPaintThroughPreview
+
+bool
+SceneViewport::beginPaintThroughDrag(const QPointF& pos)
+{
+    NodePtr node;
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
+    int input = -1;
+    PaintThroughHandles::View view;
+    PaintThrough::Placement placement;
+    const PaintThroughHandles::HandleEnum handle = effect ? _imp->hitThroughHandle(effect, pos, width(), height(), &input, &view, &placement) : PaintThroughHandles::eHandleNone;
+
+    if (handle == PaintThroughHandles::eHandleNone) {
+        return false;
+    }
+    _imp->throughHandle = handle;
+    _imp->throughNode = node;
+    _imp->throughInput = input;
+    _imp->throughTime = _imp->frame;
+    _imp->throughView = view;
+    _imp->throughPressPos = pos;
+    _imp->throughPressPlacement = placement;
+    _imp->throughDragPlacement = placement;
+    _imp->throughMoved = false;
+    update();
+
+    return true;
+}
+
+void
+SceneViewport::dragPaintThrough(const QPointF& pos)
+{
+    if (_imp->throughHandle == PaintThroughHandles::eHandleNone) {
+        return;
+    }
+    _imp->throughDragPlacement = PaintThroughHandles::dragTo(_imp->throughHandle, _imp->throughPressPlacement, _imp->throughView, _imp->throughPressPos.x(), _imp->throughPressPos.y(), pos.x(), pos.y());
+    _imp->throughMoved = true;
+    update();
+}
+
+void
+SceneViewport::endPaintThroughDrag(bool commit)
+{
+    if (_imp->throughHandle == PaintThroughHandles::eHandleNone) {
+        return;
+    }
+    _imp->throughHandle = PaintThroughHandles::eHandleNone;
+    const NodePtr node = _imp->throughNode.lock();
+    _imp->throughNode.reset();
+    TexturePaintBase* effect = node ? dynamic_cast<TexturePaintBase*>(node->getEffectInstance().get()) : nullptr;
+    if (commit && _imp->throughMoved && effect) {
+        effect->setPaintThroughPlacement(_imp->throughInput, _imp->throughDragPlacement, _imp->throughTime);
+    }
+    _imp->throughMoved = false;
+    update();
+}
+
+void
+SceneViewport::leaveEvent(QEvent* e)
+{
+    _imp->cursorInside = false;
+    if (_imp->paintHostNode.lock() || (_imp->attribPaint && _imp->attribPaint->target())) {
+        update();
+    }
+    QOpenGLWidget::leaveEvent(e);
+}
+
+namespace {
+// Pen events are stamped as the 2D viewer stamps them, so strokes painted in either view time alike.
+double
+paintTimestamp(const QInputEvent* e)
+{
+    return (double)e->timestamp() / 1000000.;
+}
+} // anon namespace
+
 void
 SceneViewport::mousePressEvent(QMouseEvent* e)
 {
+    // Another button pressed during a stroke or a paint-through handle drag starts nothing.
+    if (_imp->painting || (_imp->throughHandle != PaintThroughHandles::eHandleNone)) {
+        e->accept();
+
+        return;
+    }
     // A handle drag is still to be written, and this press would start over it.
     if (_imp->handleEndOwed) {
         e->accept();
 
         return;
+    }
+    if (_imp->attribPaint) {
+        _imp->attribPaint->followTarget();
+        if (_imp->attribPaint->isBusy()) {
+            e->accept();
+
+            return;
+        }
+        if (_imp->attribPaint->target()) {
+            const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(e->modifiers(), _imp->spaceHeld);
+            const bool navigationBinding = viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DTumble, modifiers, e->button())
+                || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, e->button()) || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, e->button());
+            if (!navigationBinding
+                && _imp->attribPaint->press(_imp->attribPaintView(this), e->position(), 1., paintTimestamp(e), _imp->frame, e->button(), e->modifiers(), false, _imp->attribPaintDisplayed())) {
+                clearGesture();
+                e->accept();
+
+                return;
+            }
+        }
     }
     // Clicks still waiting go first, whichever way this one turns out.
     serviceDeferredInput();
@@ -16964,6 +17995,18 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
         role = Implementation::eDragRoleDolly;
     } else if (viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DMarquee, modifiers, button)) {
         role = Implementation::eDragRoleMarquee;
+    }
+    // Painting takes a plain left press from selection and marquee, never from navigation.
+    const bool navigationRole = (role == Implementation::eDragRoleTumble) || (role == Implementation::eDragRolePan) || (role == Implementation::eDragRoleDolly);
+    if ((button == Qt::LeftButton) && (modifiers == Qt::NoModifier) && !navigationRole && beginPaintThroughDrag(e->position())) {
+        e->accept();
+
+        return;
+    }
+    if ((button == Qt::LeftButton) && (modifiers == Qt::NoModifier) && !navigationRole && beginPaint(e->position(), 1., paintTimestamp(e))) {
+        e->accept();
+
+        return;
     }
     bool clickSelects = true;
     SelectionModeEnum mode = eSelectionModeReplace;
@@ -17017,11 +18060,55 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
 void
 SceneViewport::mouseMoveEvent(QMouseEvent* e)
 {
+    _imp->cursorPos = e->position();
+    _imp->cursorInside = true;
+    if (_imp->paintHostNode.lock()) {
+        update();
+    }
+    if (_imp->attribPaint) {
+        if (_imp->attribPaint->isBusy()) {
+            // A release that went elsewhere still ends the stroke.
+            if (!_imp->attribPaint->isTabletGesture() && !(e->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
+                _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+            } else {
+                _imp->attribPaint->move(e->position(), 1., paintTimestamp(e), false);
+            }
+            e->accept();
+
+            return;
+        }
+        if (_imp->attribPaint->target()) {
+            update();
+        }
+    }
     const QPoint pos = e->position().toPoint();
 
     if (_imp->handle != SceneGizmo::kNoHandle) {
         if (!_imp->handleEndOwed) {
             dragHandle(pos);
+        }
+        e->accept();
+
+        return;
+    }
+    if (_imp->throughHandle != PaintThroughHandles::eHandleNone) {
+        // A release that went elsewhere still ends the drag where it was.
+        if (e->buttons() & Qt::LeftButton) {
+            dragPaintThrough(e->position());
+        } else {
+            endPaintThroughDrag(true);
+        }
+        e->accept();
+
+        return;
+    }
+    if (_imp->painting) {
+        if (!_imp->tabletPainting) {
+            if (e->buttons() & Qt::LeftButton) {
+                continuePaint(e->position(), 1., paintTimestamp(e));
+            } else {
+                endPaint();
+            }
         }
         e->accept();
 
@@ -17040,11 +18127,15 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
     if (!_imp->dragging && ((pos - _imp->pressPos).manhattanLength() < 4)) {
         return;
     }
+    const bool firstMove = !_imp->dragging;
     _imp->dragging = true;
     const QPoint delta = pos - _imp->lastPos;
     _imp->lastPos = pos;
 
     const bool navigates = (_imp->dragRole == Implementation::eDragRoleTumble) || (_imp->dragRole == Implementation::eDragRolePan) || (_imp->dragRole == Implementation::eDragRoleDolly);
+    if (navigates && firstMove) {
+        closePaintSession();
+    }
     if (navigates && navigatesLockedCamera()) {
         if (!_imp->cameraLock.active && !_imp->cameraLock.refused) {
             beginCameraLock();
@@ -17082,8 +18173,33 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
 void
 SceneViewport::mouseReleaseEvent(QMouseEvent* e)
 {
+    if (_imp->attribPaint && _imp->attribPaint->isBusy()) {
+        if (!_imp->attribPaint->isTabletGesture() && !(e->buttons() & (Qt::LeftButton | Qt::MiddleButton))) {
+            _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+        }
+        e->accept();
+
+        return;
+    }
     if (_imp->handle != SceneGizmo::kNoHandle) {
         endHandleDrag();
+        e->accept();
+
+        return;
+    }
+    if (_imp->throughHandle != PaintThroughHandles::eHandleNone) {
+        if (e->button() == Qt::LeftButton) {
+            dragPaintThrough(e->position());
+            endPaintThroughDrag(true);
+        }
+        e->accept();
+
+        return;
+    }
+    if (_imp->painting) {
+        if (!_imp->tabletPainting && (e->button() == Qt::LeftButton)) {
+            endPaint();
+        }
         e->accept();
 
         return;
@@ -17168,6 +18284,88 @@ SceneViewport::clearGesture()
     _imp->pressOwedPick = false;
     if (marquee) {
         update();
+    }
+}
+
+bool
+SceneViewport::beginPaint(const QPointF& pos,
+                          double pressure,
+                          double timestamp)
+{
+    NodePtr node;
+    TexturePaintBase* effect = _imp->getPaintNode(&node);
+    if (!effect) {
+        return false;
+    }
+    const qreal dpr = devicePixelRatio();
+    const int w = std::max(1, int(width() * dpr));
+    const int h = std::max(1, int(height() * dpr));
+    SceneViewportRenderer::CameraPose pose;
+    if (!_imp->renderer.getViewPose(w, h, &pose)) {
+        return false;
+    }
+    SceneRaster::ExplicitCamera camera;
+    std::copy(pose.cameraToWorld, pose.cameraToWorld + 16, camera.cameraToWorld);
+    camera.viewHeight = pose.viewHeight;
+    camera.aspect = pose.aspect;
+    camera.orthographic = pose.orthographic;
+    camera.nearClip = pose.nearClip;
+    camera.farClip = pose.farClip;
+    const double u = pos.x() / std::max(1, width());
+    const double v = 1. - pos.y() / std::max(1, height());
+    if (!effect->getViewInteract()->penDown(camera, w, h, u, v, pressure, timestamp, _imp->frame)) {
+        return false;
+    }
+    _imp->paintNode = node;
+    _imp->painting = true;
+    schedulePaintRefresh();
+
+    return true;
+}
+
+void
+SceneViewport::continuePaint(const QPointF& pos,
+                             double pressure,
+                             double timestamp)
+{
+    const NodePtr node = _imp->paintNode.lock();
+    TexturePaintBase* effect = node ? dynamic_cast<TexturePaintBase*>(node->getEffectInstance().get()) : nullptr;
+    if (!_imp->painting || !effect) {
+        return;
+    }
+    const double u = pos.x() / std::max(1, width());
+    const double v = 1. - pos.y() / std::max(1, height());
+    (void)effect->getViewInteract()->penMotion(u, v, pressure, timestamp);
+    schedulePaintRefresh();
+}
+
+void
+SceneViewport::endPaint()
+{
+    const NodePtr node = _imp->paintNode.lock();
+    TexturePaintBase* effect = node ? dynamic_cast<TexturePaintBase*>(node->getEffectInstance().get()) : nullptr;
+    const bool painting = _imp->painting;
+
+    _imp->painting = false;
+    _imp->tabletPainting = false;
+    _imp->paintNode.reset();
+    if (painting && effect) {
+        (void)effect->getViewInteract()->penUp();
+        refreshPaintOverlays();
+    }
+}
+
+void
+SceneViewport::closePaintSession()
+{
+    endPaint();
+    NodePtr node;
+    if (TexturePaintBase* effect = _imp->getPaintNode(&node)) {
+        const bool hadSession = (bool)effect->getViewInteract()->getCurrentSession();
+        (void)effect->getViewInteract()->closeSession(_imp->frame);
+        if (hadSession) {
+            refreshPaintOverlays();
+        }
     }
 }
 
@@ -17428,11 +18626,17 @@ SceneViewport::wheelEvent(QWheelEvent* e)
     const QPoint angle = e->angleDelta();
     const double steps = ((angle.y() != 0) ? angle.y() : angle.x()) / 120.;
 
+    if (_imp->attribPaint && _imp->attribPaint->wheel(steps, e->modifiers(), _imp->undoHistory.data(), _imp->frame)) {
+        e->accept();
+
+        return;
+    }
     if ((steps == 0.) || !viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDollyWheel, mouseBindingModifiers(e->modifiers(), _imp->spaceHeld), Qt::NoButton)) {
         e->ignore();
 
         return;
     }
+    closePaintSession();
     if (navigatesLockedCamera()) {
         // A run of wheel steps is one move, written once the wheel rests; a drag under way owns
         // the move and ends it itself.
@@ -17495,8 +18699,74 @@ SceneViewport::event(QEvent* e)
             || (_imp->geometryContext && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0) || (geoSelectionActionForKey(k->modifiers(), k->key()) >= 0)))
             || matchesKeyBinding(kShortcutIDActionViewer3DReselect, k->modifiers(), k->key())
             || (_imp->reselecting && isReselectKey(k->modifiers(), k->key()))
-            || ((k->key() == Qt::Key_Escape) && (_imp->handle != SceneGizmo::kNoHandle)) || ((k->key() == Qt::Key_Space) && viewer3DMouseBindingsUseSpace())) {
+            || ((k->key() == Qt::Key_Escape) && ((_imp->handle != SceneGizmo::kNoHandle) || (_imp->throughHandle != PaintThroughHandles::eHandleNone)))
+            || ((k->key() == Qt::Key_Space) && viewer3DMouseBindingsUseSpace())) {
             e->accept();
+
+            return true;
+        }
+        NodePtr paintNode;
+        if (matchesKeyBinding(kShortcutIDActionViewer3DBakePaint, k->modifiers(), k->key()) && _imp->getPaintNode(&paintNode)) {
+            e->accept();
+
+            return true;
+        }
+    }
+    // A pen's own events carry its pressure; ignored, they come back as mouse events without it.
+    if ((e->type() == QEvent::TabletPress) || (e->type() == QEvent::TabletMove) || (e->type() == QEvent::TabletRelease)) {
+        QTabletEvent* t = static_cast<QTabletEvent*>(e);
+        _imp->cursorPos = t->position();
+        _imp->cursorInside = true;
+        if (_imp->attribPaint && _imp->attribPaint->isBusy()) {
+            if (e->type() == QEvent::TabletMove) {
+                if (_imp->attribPaint->move(t->position(), t->pressure(), paintTimestamp(t), true)) {
+                    t->accept();
+
+                    return true;
+                }
+            } else if (e->type() == QEvent::TabletRelease) {
+                _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
+                t->accept();
+
+                return true;
+            }
+        }
+        if (e->type() == QEvent::TabletPress) {
+            const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(t->modifiers(), _imp->spaceHeld);
+            const bool navigationBinding = viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DTumble, modifiers, Qt::LeftButton) || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, Qt::LeftButton)
+                || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, Qt::LeftButton);
+            if (_imp->attribPaint && !_imp->painting && (t->button() == Qt::LeftButton) && !navigationBinding && (_imp->handle == SceneGizmo::kNoHandle)) {
+                _imp->attribPaint->followTarget();
+                if (_imp->attribPaint->target()
+                    && _imp->attribPaint->press(_imp->attribPaintView(this), t->position(), t->pressure(), paintTimestamp(t), _imp->frame, Qt::LeftButton, t->modifiers(), true, _imp->attribPaintDisplayed())) {
+                    clearGesture();
+                    t->accept();
+
+                    return true;
+                }
+            }
+            // A pen on a paint-through handle is left to come back as a mouse press, which drags it.
+            NodePtr paintNode;
+            TexturePaintBase* paintEffect = _imp->getPaintNode(&paintNode);
+            int throughInput = -1;
+            PaintThroughHandles::View throughView;
+            PaintThrough::Placement throughPlacement;
+            const bool onThroughHandle = paintEffect && (_imp->hitThroughHandle(paintEffect, t->position(), width(), height(), &throughInput, &throughView, &throughPlacement) != PaintThroughHandles::eHandleNone);
+            if (!_imp->painting && (t->button() == Qt::LeftButton) && (modifiers == Qt::NoModifier) && !navigationBinding && (_imp->handle == SceneGizmo::kNoHandle)
+                && (_imp->throughHandle == PaintThroughHandles::eHandleNone) && !onThroughHandle && beginPaint(t->position(), t->pressure(), paintTimestamp(t))) {
+                clearGesture();
+                _imp->tabletPainting = true;
+                t->accept();
+
+                return true;
+            }
+        } else if (_imp->tabletPainting) {
+            if (e->type() == QEvent::TabletMove) {
+                continuePaint(t->position(), t->pressure(), paintTimestamp(t));
+            } else {
+                endPaint();
+            }
+            t->accept();
 
             return true;
         }
@@ -17517,6 +18787,13 @@ SceneViewport::event(QEvent* e)
 void
 SceneViewport::keyPressEvent(QKeyEvent* e)
 {
+    NodePtr paintNode;
+    if (matchesKeyBinding(kShortcutIDActionViewer3DBakePaint, e->modifiers(), e->key()) && _imp->getPaintNode(&paintNode)) {
+        closePaintSession();
+        e->accept();
+
+        return;
+    }
     if (_imp->reselecting && isReselectKey(e->modifiers(), e->key())) {
         const bool commit = (e->key() != Qt::Key_Escape);
         if (commit && _imp->selectionActions.commitReselect) {
@@ -17540,6 +18817,12 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
     }
     if ((e->key() == Qt::Key_Space) && viewer3DMouseBindingsUseSpace()) {
         _imp->spaceHeld = true;
+        e->accept();
+
+        return;
+    }
+    if ((e->key() == Qt::Key_Escape) && (_imp->throughHandle != PaintThroughHandles::eHandleNone)) {
+        endPaintThroughDrag(false);
         e->accept();
 
         return;
@@ -17621,12 +18904,14 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
         return;
     }
     if (matchesKeyBinding(kShortcutIDActionViewer3DFrameSelection, e->modifiers(), e->key())) {
+        closePaintSession();
         frameSelection();
         e->accept();
 
         return;
     }
     if (matchesKeyBinding(kShortcutIDActionViewer3DFrameAll, e->modifiers(), e->key())) {
+        closePaintSession();
         frameScene();
         e->accept();
 
@@ -17634,6 +18919,7 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
     }
     const int mode = viewModeForKey(e->modifiers(), e->key());
     if (mode >= 0) {
+        closePaintSession();
         setViewMode((SceneViewportRenderer::ViewModeEnum)mode);
         e->accept();
 
@@ -17673,6 +18959,7 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
         return;
     }
     if (matchesKeyBinding(kShortcutIDActionViewer3DLockView, e->modifiers(), e->key())) {
+        closePaintSession();
         if (navigatesLockedCamera()) {
             setLockView(false);
         } else {
@@ -17706,6 +18993,10 @@ SceneViewport::focusOutEvent(QFocusEvent* e)
     // A release or key release that goes elsewhere never comes back.
     if (_imp->handle != SceneGizmo::kNoHandle) {
         endHandleDrag();
+    }
+    endPaint();
+    if (_imp->attribPaint) {
+        _imp->attribPaint->release(_imp->undoHistory.data(), _imp->frame);
     }
     clearGesture();
     _imp->spaceHeld = false;
@@ -17782,9 +19073,25 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
     QMenu* lookThrough = menu.addMenu(tr("Look Through"));
     QActionGroup* cameras = new QActionGroup(lookThrough);
     std::vector<std::string> paths = _imp->renderer.getStageCameraPaths();
+    std::string renderCamera;
+    if (!_imp->renderCameraPath.isEmpty()) {
+        const std::string candidate = _imp->renderCameraPath.toStdString();
+        if (std::find(paths.begin(), paths.end(), candidate) != paths.end()) {
+            renderCamera = candidate;
+            paths.erase(std::find(paths.begin(), paths.end(), candidate));
+        }
+    }
+    const bool hasRenderCamera = !renderCamera.empty();
     paths.insert(paths.begin(), std::string());
+    if (hasRenderCamera) {
+        paths.insert(paths.begin(), renderCamera);
+    }
     for (const std::string& path : paths) {
-        QAction* action = lookThrough->addAction(path.empty() ? tr("Free Camera") : QString::fromStdString(path));
+        QString label = path.empty() ? tr("Free Camera") : QString::fromStdString(path);
+        if (hasRenderCamera && (path == renderCamera)) {
+            label = tr("Render Camera (%1)").arg(label);
+        }
+        QAction* action = lookThrough->addAction(label);
         action->setCheckable(true);
         action->setChecked(_imp->renderer.getLookThroughCamera() == path);
         action->setActionGroup(cameras);
@@ -17797,11 +19104,14 @@ SceneViewport::showContextMenu(const QPoint& globalPos)
     if (paths.size() > 1) {
         lookThrough->addSeparator();
     }
-    for (std::size_t i = 1; i < paths.size(); ++i) {
-        const QString qpath = QString::fromStdString(paths[i]);
+    for (const std::string& path : paths) {
+        if (path.empty()) {
+            continue;
+        }
+        const QString qpath = QString::fromStdString(path);
         QAction* action = lookThrough->addAction(tr("Lock to %1").arg(qpath));
         action->setCheckable(true);
-        action->setChecked(navigatesLockedCamera() && (_imp->renderer.getLookThroughCamera() == paths[i]));
+        action->setChecked(navigatesLockedCamera() && (_imp->renderer.getLookThroughCamera() == path));
         QObject::connect(action, &QAction::triggered, this, [this, qpath]() {
             lockViewToCamera(qpath);
         });

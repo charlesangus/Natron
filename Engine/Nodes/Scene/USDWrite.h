@@ -55,6 +55,10 @@ class QTimer;
 #define kUSDWriteParamFirstFrame "firstFrame"
 #define kUSDWriteParamLastFrame "lastFrame"
 #define kUSDWriteParamExportLiveTextures "exportLiveTextures"
+#define kUSDWriteParamBakeToTexture "bakeToTexture"
+#define kUSDWriteParamBakeTexturePath "bakeTexturePath"
+#define kUSDWriteParamBakeGrouping "bakeGrouping"
+#define kUSDWriteParamBakeResolution "bakeResolution"
 #define kUSDWriteParamStripLayersAboveBreaks "stripLayersAboveBreaks"
 #define kUSDWriteParamSaveCollisions "saveCollisions"
 #define kUSDWriteParamPreview "preview"
@@ -81,16 +85,24 @@ struct ExportSettings;
  * made after the break. The stage metadata still comes from the whole composed scene.
  *
  * Live textures (natron:// URIs a USDPreviewSurface's image inputs author) are rendered, with Export
- * Live Textures, to OpenEXR files in <file's base name>_textures beside it, one per frame for an
- * image that changes over time, and the paths point at them; without it they are written as they
+ * Live Textures, to OpenEXR files in <file name>_textures beside it, one per frame for an image
+ * that changes over time and one per UDIM tile, and the paths point at them; without it they are written as they
  * are, with a warning that only the Natron session that wrote them can read them.
  *
- * Whenever its input, anything upstream or a control the export plan reads changes, the node plans
- * the export off the main thread, without writing, and shows why it would fail as its error before
- * anyone renders it.
+ * A USDProject3D projection is baked for renderers other than Storm: onto a mesh's UVs as the
+ * projected st it is given, or, with Bake To Texture, for a mesh with st of its own, into UDIM
+ * OpenEXR files at Bake Texture Path that the mesh reads through its own st. The default path,
+ * like live textures', is named after the whole file name, so scene.usda and scene.usdc keep
+ * their bakes apart.
+ *
+ * Whenever its input, anything upstream or a control the export plan or Bake To Texture reads
+ * changes, the node plans the export off the main thread, without writing, and shows why it would
+ * fail, a Bake To Texture setting that cannot be written included, as its error before anyone
+ * renders it.
  *
  * Its Preview page lists the prims the export writes, by file and by authoring node, computed off
- * the main thread from the same plan while the page shows.
+ * the main thread from the same plan while the page shows. Projection bakes are not in the plan,
+ * so the materials and bindings they add are not listed.
  **/
 class USDWrite
     : public NativeEffectBase {
@@ -109,6 +121,11 @@ public:
     enum PathModeEnum {
         ePathModeRelative = 0,
         ePathModeAbsolute
+    };
+
+    enum BakeGroupingEnum {
+        eBakeGroupingPerMesh = 0,
+        eBakeGroupingPerMaterial
     };
 
     enum FrameRangeEnum {
@@ -182,10 +199,12 @@ private:
     virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
 
     void refreshFrameRangeKnobs();
+    void refreshBakeKnobs();
 
     /**
      * @brief Fills *settings from the controls and the project for a write of [firstFrame,
-     * lastFrame], returning why File names nothing USDWrite can write, or an empty string.
+     * lastFrame], returning why File names nothing USDWrite can write or, with Bake To Texture on,
+     * why the bake's files cannot be named, or an empty string.
      **/
     QString getExportSettings(int firstFrame,
                               int lastFrame,
@@ -226,6 +245,10 @@ private:
     KnobChoiceWPtr _exportMode;
     KnobChoiceWPtr _pathMode;
     KnobBoolWPtr _exportLiveTextures;
+    KnobBoolWPtr _bakeToTexture;
+    KnobOutputFileWPtr _bakeTexturePath;
+    KnobChoiceWPtr _bakeGrouping;
+    KnobIntWPtr _bakeResolution;
     KnobBoolWPtr _stripLayersAboveBreaks;
     KnobChoiceWPtr _saveCollisions;
     KnobChoiceWPtr _frameRange;

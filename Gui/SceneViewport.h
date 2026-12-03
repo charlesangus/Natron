@@ -1423,6 +1423,13 @@ public:
     // Shows message instead of a scene.
     void setError(const QString& message);
 
+    // Informational lines under the HUD, such as what a display source's binding leaves untextured. Replaces the previous lines.
+    void setHudMessages(const QStringList& messages);
+
+    // The camera the viewer's image-scene display renders through, offered first in the Look
+    // Through menu while the stage has it. Never looked through unless picked. Empty for none.
+    void setRenderCameraPath(const QString& path);
+
     // The 2D viewer's stale cue, drawn over the view the same way, with a line naming the work in
     // progress beside the corner dot. Scripts read natronStaleCueVisible, natronSceneStaleWork (the
     // work's name, empty once current) and natronSceneStaleCueText (the line shown).
@@ -1619,6 +1626,30 @@ public:
      * at the release, as one undoable edit.
      **/
     void setTransformNodeProvider(const std::function<NodePtr()>& provider);
+
+    /**
+     * @brief Sets the function that names the texture paint node the view paints: one with its
+     * settings panel open, or null for none. While it names one, a left drag with no modifier
+     * paints that node through the view's camera, unless the mouse bindings give it to
+     * navigation; the other bindings keep their actions. Navigating, and the Bake Paint key,
+     * close the session being painted and queue its bake.
+     **/
+    void setPaintNodeProvider(const std::function<NodePtr()>& provider);
+
+    /**
+     * @brief Sets the function that names the GeoAttribPaint node the view paints: one with its
+     * settings panel open, or null for none. While it names one, the view shows its Attribute, and
+     * left or middle drags with no modifier, Shift or Ctrl paint the operation its knobs bind
+     * there, unless the mouse bindings give the drag to navigation. Ctrl+Shift with a left drag or
+     * the wheel resizes the brush.
+     **/
+    void setAttribPaintNodeProvider(const std::function<NodePtr()>& provider);
+
+    /**
+     * @brief Reads the GeoAttribPaint node to paint again: one that stops being it ends its open
+     * stroke and stops showing its Attribute. Called when a settings panel opens or closes.
+     **/
+    void refreshAttribPaintTarget();
 
     /**
      * @brief Where drags of the transform widget on the selection are written. Without one, or
@@ -1908,6 +1939,7 @@ protected:
     void initializeGL() override;
     void resizeGL(int w, int h) override;
     void paintGL() override;
+    void leaveEvent(QEvent* e) override;
     void paintEvent(QPaintEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
     void mousePressEvent(QMouseEvent* e) override;
@@ -1989,6 +2021,51 @@ private:
 
     // Forgets the mouse gesture under way.
     void clearGesture();
+
+    /**
+     * @brief Begins a stroke on the painted node at pos (widget coordinates) with pressure. False
+     * when no node is painted or its tool is not a brush.
+     **/
+    bool beginPaint(const QPointF& pos, double pressure, double timestamp);
+
+    void continuePaint(const QPointF& pos, double pressure, double timestamp);
+
+    void endPaint();
+
+    // Closes the painted node's session, queueing its bake: the camera moved, or Bake Paint.
+    void closePaintSession();
+
+    // Follows the painted node: connects to its baker's progress, drops the overlays of another node.
+    void followPaintNode();
+
+    // Asks for refreshPaintOverlays() at most every 100 ms.
+    void schedulePaintRefresh();
+
+    /**
+     * @brief Renders the strokes of the session being painted, and of the closed ones whose bake
+     * has not landed, into the images paintGL() draws over the view. A closed session's image is
+     * kept as it was painted and dropped when its bake lands. The rendering runs on a worker, one
+     * refresh at a time; the images are swapped in here when it ends.
+     **/
+    void refreshPaintOverlays();
+
+    // Draws the unbaked buffers, brush ring and bake progress; paintGL(), inside its painter.
+    void drawPaintOverlays(QPainter& painter, bool poseKnown, const SceneViewportRenderer::CameraPose& pose);
+
+    /**
+     * @brief Draws the preview of the painted node's active paint-through input and, in Screen
+     * mode, its handles. Asks for a refresh when the preview shown or rendering is not of the
+     * current state, and aborts a render whose camera the view has left.
+     **/
+    void drawPaintThroughPreview(QPainter& painter, bool poseKnown, const SceneViewportRenderer::CameraPose& pose);
+
+    // Begins dragging the paint-through handle under pos (widget coordinates); false when none is there.
+    bool beginPaintThroughDrag(const QPointF& pos);
+
+    void dragPaintThrough(const QPointF& pos);
+
+    // Ends the handle drag, writing the placement as one undo step when commit is set and it moved.
+    void endPaintThroughDrag(bool commit);
 
     // Whether navigation moves the camera looked through, not the free camera.
     bool navigatesLockedCamera() const;

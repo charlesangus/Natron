@@ -95,6 +95,11 @@ set(Tests_SOURCES
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
     GeoTransform_Test.cpp
+    GeoUVFlatten_Test.cpp
+    GeoUVFlattenSolver_Test.cpp
+    GeoUVIslands_Test.cpp
+    GeoUVLayout_Test.cpp
+    GeoUVPack_Test.cpp
     GeoUVProject_Test.cpp
     GeoWrangleParams_Test.cpp
     GeoWrangle_Test.cpp
@@ -169,6 +174,7 @@ set(Tests_SOURCES
     RotoPaintDirectComposite_Test.cpp
     RotoStrokeBands_Test.cpp
     RotoPaintExtraBgRoD_Test.cpp
+    RotoStrokeDabs_Test.cpp
     StrokeRenderCoalescer_Test.cpp
     Knob_Test.cpp
     LayerKnobsRender_Test.cpp
@@ -251,6 +257,7 @@ set(Tests_SOURCES
     RenderBothWaysSelf_Test.cpp
     RenderContext_Test.cpp
     RenderContextMetadata_Test.cpp
+    RenderContextUdim_Test.cpp
     RenderContextRequest_Test.cpp
     RenderContinuation_Test.cpp
     RenderIsolation_Test.cpp
@@ -272,6 +279,7 @@ set(Tests_SOURCES
     Tracker_Test.cpp
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
+    UdimTileVersion_Test.cpp
     UserKnobEdit_Test.cpp
     ViewerUiContextLoss_Test.cpp
     WeightedInterpolation_Test.cpp
@@ -440,6 +448,7 @@ set(GuiTests_SOURCES
     SceneDrawBoxes_Test.cpp
     SceneDrawFilter_Test.cpp
     SceneGizmo_Test.cpp
+    PaintThroughHandles_Test.cpp
     SceneGraphModel_Test.cpp
     SceneGuides_Test.cpp
     ScenePresentPacer_Test.cpp

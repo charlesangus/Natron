@@ -99,7 +99,7 @@ using MtlxSceneIndexPtr = PXR_NS::TfWeakPtr<MtlxSceneIndex>;
  * context is not native and does not stop translation. Every other context passes through as is.
  *
  * Each material is translated at most once for its prim path, this index's backend and the colour's
- * cacheKey(), until a notice dirties material/mtlx (or anything containing it, the whole prim
+ * cacheKey() (and, for a material with frame or time nodes, the frame), until a notice dirties material/mtlx (or anything containing it, the whole prim
  * included), adds the prim again or removes it or an ancestor. A dirty of material/mtlx is also
  * sent as a dirty of material/<context>.
  *
@@ -205,6 +205,16 @@ public:
      * called where scene notices may be sent, not during a sync.
      **/
     void setColour(std::shared_ptr<const MtlxColour> colour);
+
+    double frame() const;
+
+    /**
+     * @brief The frame the frame and time nodes translate to from now on. Only materials whose
+     * translation read the frame are translated again and dirtied on material/<context> when it
+     * changes; the rest keep their cached translation. Like setColour(), call it where scene notices
+     * may be sent, not during a sync.
+     **/
+    void setFrame(double frame);
 
     /**
      * @brief Where each translation's diagnostics go from now on; null for nowhere. MT-safe.

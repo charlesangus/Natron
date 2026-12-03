@@ -131,12 +131,15 @@ withoutDeletedEntries(const HdContainerDataSourceHandle& container)
 
 struct MtlxSceneIndexState {
     struct Entry {
-        explicit Entry(std::string key)
+        Entry(std::string key, double atFrame)
             : colourKey(std::move(key))
+            , frame(atFrame)
         {
         }
 
         const std::string colourKey;
+        const double frame;
+        std::atomic<bool> timeDependent { false };
         std::once_flag once;
         std::atomic<bool> ready { false };
         HdContainerDataSourceHandle network;
@@ -152,6 +155,7 @@ struct MtlxSceneIndexState {
 
     mutable std::mutex mutex;
     std::shared_ptr<const MtlxColour> colour;
+    double frame = 1.0;
     std::shared_ptr<MtlxDiagnosticsSink> sink;
     std::unordered_map<SdfPath, std::shared_ptr<Entry>, SdfPath::Hash> entries;
 
@@ -166,8 +170,9 @@ struct MtlxSceneIndexState {
             entryColour = colour;
             const std::string key = entryColour ? entryColour->cacheKey() : std::string();
             std::shared_ptr<Entry>& slot = entries[path];
-            if (!slot || (slot->colourKey != key)) {
-                slot = std::make_shared<Entry>(key);
+            // Only a translation that read the frame goes stale with it.
+            if (!slot || (slot->colourKey != key) || (slot->timeDependent.load(std::memory_order_acquire) && (slot->frame != frame))) {
+                slot = std::make_shared<Entry>(key, frame);
             }
             entry = slot;
         }
@@ -196,6 +201,7 @@ struct MtlxSceneIndexState {
                    const std::shared_ptr<const MtlxColour>& withColour)
     {
         const MtlxTranslator translator(*backend, library ? *library : MtlxLibrary::standard(), withColour);
+        const MtlxFrameScope frameScope(entry.frame);
         MtlxTranslation translation;
         try {
             HdDataSourceMaterialNetworkInterface network(path, mtlx, prim);
@@ -214,6 +220,7 @@ struct MtlxSceneIndexState {
         entry.report.untranslatable = std::move(translation.untranslatable);
         entry.report.approximations = std::move(translation.approximations);
         ++translations;
+        entry.timeDependent.store(frameScope.timeDependent(), std::memory_order_release);
         entry.ready.store(true, std::memory_order_release);
     }
 
@@ -575,6 +582,39 @@ MtlxSceneIndex::setColour(std::shared_ptr<const MtlxColour> colour)
             _state->forgetLocked(entry.first);
         }
         _state->entries.clear();
+    }
+    if (!dirtied.empty()) {
+        _SendPrimsDirtied(dirtied);
+    }
+}
+
+double
+MtlxSceneIndex::frame() const
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    return _state->frame;
+}
+
+void
+MtlxSceneIndex::setFrame(double frame)
+{
+    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    {
+        std::lock_guard<std::mutex> lock(_state->mutex);
+        if (_state->frame == frame) {
+            return;
+        }
+        _state->frame = frame;
+        for (auto it = _state->entries.begin(); it != _state->entries.end();) {
+            const MtlxSceneIndexState::Entry& entry = *it->second;
+            if (entry.timeDependent.load(std::memory_order_acquire) && (entry.frame != frame)) {
+                dirtied.emplace_back(it->first, HdDataSourceLocatorSet(_state->contextLocator));
+                _state->forgetLocked(it->first);
+                it = _state->entries.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
     if (!dirtied.empty()) {
         _SendPrimsDirtied(dirtied);

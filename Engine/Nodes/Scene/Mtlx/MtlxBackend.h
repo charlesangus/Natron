@@ -57,6 +57,32 @@ NATRON_NAMESPACE_ENTER
 std::string mtlxUniqueName(const std::string& hint, std::set<std::string>& used);
 
 /**
+ * @brief The frame the translation running on this thread was asked for, which an expand hook reads
+ * through current() for the frame and time nodes. Reading it marks the scope as time dependent, so
+ * the caller knows the result goes stale when the frame changes. Scopes nest; outside any, current()
+ * is 1 and marks nothing.
+ **/
+class MtlxFrameScope {
+public:
+    explicit MtlxFrameScope(double frame);
+    ~MtlxFrameScope();
+    MtlxFrameScope(const MtlxFrameScope&) = delete;
+    MtlxFrameScope& operator=(const MtlxFrameScope&) = delete;
+
+    bool timeDependent() const
+    {
+        return _timeDependent;
+    }
+
+    static double current();
+
+private:
+    MtlxFrameScope* _previous;
+    double _frame;
+    bool _timeDependent = false;
+};
+
+/**
  * @brief The node an expand hook replaces, and where it puts the native nodes that replace it.
  *
  * source() is the MaterialX node: its nodedef, its inputs by their MaterialX names with every

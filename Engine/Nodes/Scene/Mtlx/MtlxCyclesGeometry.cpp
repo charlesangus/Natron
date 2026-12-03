@@ -53,7 +53,6 @@ NATRON_NAMESPACE_ENTER
 using namespace MtlxCyclesOps;
 
 namespace {
-thread_local double activeFrame = 1.0;
 
 const char kLiveTexturePrefix[] = "natron://";
 
@@ -412,7 +411,7 @@ bool
 expandFrame(MtlxExpansion& e)
 {
     Math m(e);
-    return m.finish(constant(static_cast<float>(activeFrame)));
+    return m.finish(constant(static_cast<float>(MtlxFrameScope::current())));
 }
 
 bool
@@ -422,9 +421,9 @@ expandTime(MtlxExpansion& e)
     const Value fps = m.in("fps", Kind::Float);
     if (!fps.valid || !fps.connected) {
         const float rate = fps.valid && fps.constant[0] > 0.f ? fps.constant[0] : 24.f;
-        return m.finish(constant(static_cast<float>(activeFrame) / rate));
+        return m.finish(constant(static_cast<float>(MtlxFrameScope::current()) / rate));
     }
-    return m.finish(m.fmath("divide", "time", constant(static_cast<float>(activeFrame)), fps));
+    return m.finish(m.fmath("divide", "time", constant(static_cast<float>(MtlxFrameScope::current())), fps));
 }
 
 void
@@ -439,23 +438,6 @@ mapExpand(MtlxBackend& backend,
     backend.map(nodeDef, mapping);
 }
 } // anon namespace
-
-MtlxCyclesFrameScope::MtlxCyclesFrameScope(double frame)
-    : _previous(activeFrame)
-{
-    activeFrame = frame;
-}
-
-MtlxCyclesFrameScope::~MtlxCyclesFrameScope()
-{
-    activeFrame = _previous;
-}
-
-double
-MtlxCyclesFrameScope::current()
-{
-    return activeFrame;
-}
 
 void
 mapMtlxCyclesGeometry(MtlxBackend& backend)

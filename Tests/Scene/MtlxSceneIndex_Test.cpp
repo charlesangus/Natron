@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -159,7 +160,8 @@ surfacePath(const SdfPath& material)
 HdContainerDataSourceHandle
 mtlxNetwork(const SdfPath& material,
             const HdSampledDataSourceHandle& base,
-            bool missingUpstream = false)
+            bool missingUpstream = false,
+            const char* upstreamNodeDef = "ND_natron_missing_float")
 {
     std::vector<TfToken> names;
     std::vector<HdDataSourceBaseHandle> nodes;
@@ -173,7 +175,7 @@ mtlxNetwork(const SdfPath& material,
         nodes.push_back(HdMaterialNodeSchema::Builder()
                             .SetParameters(HdRetainedContainerDataSource::New())
                             .SetInputConnections(HdRetainedContainerDataSource::New())
-                            .SetNodeIdentifier(token("ND_natron_missing_float"))
+                            .SetNodeIdentifier(token(upstreamNodeDef))
                             .Build());
     }
     const HdDataSourceBaseHandle baseParameter = HdMaterialNodeParameterSchema::Builder().SetValue(base).Build();
@@ -943,6 +945,79 @@ TEST(MtlxSceneIndex, ColourChangeMissesTheCache)
     EXPECT_TRUE(recorder.dirtiedOn(kA, contextLocator()));
     (void)networkOf(index, kA);
     EXPECT_EQ(2u, index->translationCount());
+}
+
+std::shared_ptr<const MtlxBackend>
+frameBackend()
+{
+    std::shared_ptr<MtlxBackend> backend = std::make_shared<MtlxBackend>(kContext);
+    std::shared_ptr<const MtlxBackend> base = testBackend();
+    MtlxNodeMapping surface;
+    surface.target = "test_surface";
+    surface.direct = true;
+    backend->map("ND_standard_surface_surfaceshader", surface);
+    for (const char* geometry : { "ND_normal_vector3", "ND_tangent_vector3" }) {
+        MtlxNodeMapping node;
+        node.target = geometry;
+        backend->map(geometry, node);
+    }
+    MtlxNodeMapping frame;
+    frame.expand = [](MtlxExpansion& e) {
+        MtlxNode node;
+        node.nodeDef = "test_frame";
+        node.parameters["value"] = MtlxParameter { VtValue(static_cast<float>(MtlxFrameScope::current())), "float", std::string() };
+        const std::string name = e.addNode("", std::move(node));
+        e.setOutput("out", MtlxConnection { name, "out" });
+        return true;
+    };
+    backend->map("ND_frame_float", frame);
+    backend->setTerminal(MtlxTerminal::Surface, "surface");
+    backend->setFallback(base->fallback());
+    return backend;
+}
+
+// The value of the test_frame node a material's translation holds, NaN when it has none.
+float
+frameValueOf(const SdfPath& path,
+             const HdContainerDataSourceHandle& network)
+{
+    HdDataSourceMaterialNetworkInterface read(path, network, HdContainerDataSourceHandle());
+    for (const TfToken& node : read.GetNodeNames()) {
+        if (read.GetNodeType(node) == TfToken("test_frame")) {
+            const VtValue value = read.GetNodeParameterValue(node, TfToken("value"));
+            if (value.IsHolding<float>()) {
+                return value.UncheckedGet<float>();
+            }
+        }
+    }
+    return std::numeric_limits<float>::quiet_NaN();
+}
+
+TEST(MtlxSceneIndex, FrameChangeRetranslatesOnlyMaterialsThatReadTheFrame)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kA, materialPrim({ { TfToken("mtlx"), mtlxNetwork(kA, constant(0.25f), true, "ND_frame_float") } }));
+    addMaterial(scene, kB, mtlxMaterial(kB, constant(0.5f)));
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, frameBackend(), nullptr);
+    DirtyRecorder recorder;
+    index->AddObserver(HdSceneIndexObserverPtr(&recorder));
+
+    EXPECT_EQ(1.f, frameValueOf(kA, networkOf(index, kA)));
+    const HdContainerDataSourceHandle bBefore = networkOf(index, kB);
+    EXPECT_EQ(2u, index->translationCount());
+
+    index->setFrame(1.0);
+    EXPECT_TRUE(recorder.dirtied.empty());
+
+    index->setFrame(12.0);
+    EXPECT_TRUE(recorder.dirtiedOn(kA, contextLocator()));
+    EXPECT_FALSE(recorder.dirtiedOn(kB, contextLocator()));
+    EXPECT_EQ(12.f, frameValueOf(kA, networkOf(index, kA)));
+    EXPECT_TRUE(networkOf(index, kB) == bBefore);
+    EXPECT_EQ(3u, index->translationCount());
+
+    EXPECT_EQ(12.f, frameValueOf(kA, networkOf(index, kA)));
+    EXPECT_EQ(3u, index->translationCount());
 }
 
 TEST(MtlxSceneIndex, RegistryBuildsAnIndexPerRenderInstance)

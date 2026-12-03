@@ -56,6 +56,33 @@ mtlxUniqueName(const std::string& hint, std::set<std::string>& used)
     return name;
 }
 
+namespace {
+thread_local MtlxFrameScope* activeFrameScope = nullptr;
+}
+
+MtlxFrameScope::MtlxFrameScope(double frame)
+    : _previous(activeFrameScope)
+    , _frame(frame)
+{
+    activeFrameScope = this;
+}
+
+MtlxFrameScope::~MtlxFrameScope()
+{
+    activeFrameScope = _previous;
+}
+
+double
+MtlxFrameScope::current()
+{
+    if (!activeFrameScope) {
+        return 1.0;
+    }
+    activeFrameScope->_timeDependent = true;
+
+    return activeFrameScope->_frame;
+}
+
 MtlxExpansion::MtlxExpansion(std::string name, MtlxNode source, MtlxNetwork& network, std::set<std::string>& usedNames)
     : _name(std::move(name))
     , _source(std::move(source))

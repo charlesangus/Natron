@@ -39,23 +39,6 @@ NATRON_NAMESPACE_ENTER
  **/
 void mapMtlxCyclesGeometry(MtlxBackend& backend);
 
-/**
- * @brief The frame the frame and time nodes read while a translation runs on this thread: 1 outside
- * any scope. Scopes nest, and a translation is per thread.
- **/
-class MtlxCyclesFrameScope {
-public:
-    explicit MtlxCyclesFrameScope(double frame);
-    ~MtlxCyclesFrameScope();
-    MtlxCyclesFrameScope(const MtlxCyclesFrameScope&) = delete;
-    MtlxCyclesFrameScope& operator=(const MtlxCyclesFrameScope&) = delete;
-
-    static double current();
-
-private:
-    double _previous;
-};
-
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Nodes_Scene_Mtlx_MtlxCyclesGeometry_h

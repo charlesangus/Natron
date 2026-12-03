@@ -1175,6 +1175,57 @@ Cold expression time for one frame (cold us/eval times N, expression time only, 
 - The expression cost does not dominate. Frame time is 0.98 s (chain) against 0.45 s (fan, mixed) at N=1000 and 18 s against 3 s at N=5000, so graph depth, not evaluation, drives the `exprchain` growth.
 - Cold is 3 to 10 times warm, so the result cache removes most of the per-call cost but both are single-digit microseconds.
 
+## Expression evaluation after M263 - Expression Interpreter Overhead (2026-12-03)
+
+Machine: cloud VM, 30 vCPU AMD Ryzen Threadripper PRO 5995WX, 98 GB RAM, RTX 3090, `NatronRenderer -b` with `QT_QPA_PLATFORM=offscreen`. Core count is 30 on every row; the evaluations are timed from one Python thread.
+
+Before is the release AppImage of `feature/f12-expression-speed` at `42ed2fbd91` (main merged, before M263); after is M263 at `6de14f32df`. The two builds ran interleaved per point (sha256 of each AppImage in `appimages.sha256`). Run directory: `.local/vast/runs/cloud-gpu-20261203T083441Z/` (`out/results-expr-before.jsonl`, `out/results-expr-after.jsonl`, `out/host-cpus.txt`, `host.txt`).
+
+Command (per topo and size, 5 repetitions per point and build, 6 frames, `tiny`, no range):
+
+```
+BENCH_TOPO=<topo> BENCH_N=<n> BENCH_RES=tiny BENCH_FRAMES=6 BENCH_RANGE=0 BENCH_NAMED=1 NatronRenderer -b tools/bench/graph_bench.py
+```
+
+Cold and warm are microseconds per `getValueAtTime` on one expression knob, as in the 2026-11-19 section. Each cell is the median over the 5 repetitions; for cold the (min-max) over the repetitions is shown. Ratio is after cold median over before cold median. Frame is the median over repetitions of each repetition's median frame wall time. This supersedes the single-pass matrix of run `.local/vast/runs/cloud-gpu-20261203T081932Z/`, which had no repetitions.
+
+| topo | N | cold before (us/eval) | cold after (us/eval) | after/before | warm before (us/eval) | warm after (us/eval) | frame before (s) | frame after (s) |
+|---|---|---|---|---|---|---|---|---|
+| exprchain | 100 | 9.29 (8.16-9.50) | 9.19 (8.70-9.66) | 0.99 | 2.01 | 2.04 | 0.0464 | 0.0302 |
+| exprchain | 1000 | 6.33 (5.01-6.78) | 6.57 (6.26-6.81) | 1.04 | 1.34 | 1.39 | 0.7836 | 0.7941 |
+| exprchain | 5000 | 6.16 (6.09-6.27) | 6.17 (5.71-7.17) | 1.00 | 1.32 | 1.41 | 16.3004 | 15.4776 |
+| exprfan | 100 | 9.03 (7.96-9.45) | 7.74 (3.95-11.39) | 0.86 | 2.02 | 1.50 | 0.0286 | 0.0347 |
+| exprfan | 1000 | 6.50 (6.38-6.86) | 6.02 (4.96-6.56) | 0.93 | 1.35 | 1.26 | 0.3487 | 0.3527 |
+| exprfan | 5000 | 6.47 (5.66-6.99) | 6.09 (5.74-6.55) | 0.94 | 1.59 | 1.40 | 2.5164 | 2.4937 |
+| exprmixed | 100 | 8.37 (5.20-11.27) | 8.49 (7.58-8.77) | 1.01 | 2.02 | 1.99 | 0.0410 | 0.0415 |
+| exprmixed | 1000 | 6.30 (4.44-6.62) | 5.47 (4.56-6.19) | 0.87 | 1.42 | 1.19 | 0.3459 | 0.3494 |
+| exprmixed | 5000 | 5.77 (5.50-6.17) | 5.56 (5.38-6.79) | 0.96 | 1.57 | 1.34 | 2.3937 | 2.2721 |
+
+Cold cost per evaluation at N=5000 over N=100, medians:
+
+| topo | before | after |
+|---|---|---|
+| exprchain | 0.66 | 0.67 |
+| exprfan | 0.72 | 0.79 |
+| exprmixed | 0.69 | 0.65 |
+
+### GIL wait sampling (P3.T1)
+
+Run directory: `.local/vast/runs/cloud-gpu-20261203T081932Z/` (`out/gil-sampling.txt`), after build (M263), `exprmixed` N=1000, `tiny`, `BENCH_RANGE=274`, 30 cores, 60.9 s window.
+
+- Threads excluding the main thread: max 118, mean 117.2.
+- Method: `/proc` thread states sampled at about 17 Hz (1055 samples) and 96 `eu-stack` snapshots (11248 thread-samples).
+- `/proc`: 1.8% of thread-samples running, 98.2% sleeping, 0.0% other.
+- `eu-stack`: 27.1% running, 0.0% GIL wait, 72.9% other wait, of render-thread time. GIL-wait share of render-thread time and of active thread time: 0.0%.
+- Caveat: Python-symbol frames were resolved in only 12 of the 11248 thread-samples, so the stack-based GIL figure is weak evidence on its own. The `/proc` running share of 1.8% alone rules out meaningful contention: with that few threads running at once, there is almost nothing for a GIL to serialise.
+- The threshold for P3.T2 was 15% GIL-wait share. P3.T2 not implemented (below the 15% threshold).
+
+### Conclusion
+
+No topology or size regresses. `exprfan` and `exprmixed` cold medians per evaluation are 4-14% lower after M263 (ratio 0.86-0.96) except `exprmixed` N=100 (1.01), but most of these differences are within the run-to-run ranges of the repetitions. `exprchain` is unchanged (ratio 0.99-1.04). Frame-time differences are within noise at N=1000 and N=5000 (-5% to +1%); the N=100 frames take 30-50 ms and moved both ways (`exprchain` lower, `exprfan` higher) with no matching change in the per-evaluation cost.
+
+The per-evaluation cost was already flat in N before M263 (N=5000 over N=100 is 0.66-0.72 before): the per-sibling prelude cost had been removed earlier. M263's direct-return and code-only sibling changes therefore leave the cost at about 6 us cold and 1.3-2 us warm per evaluation, dominated by the CPython call itself.
+
 ## Roto render (2026-11-21, 48f1f34a7)
 
 M299 - Roto Render Performance baseline, `tools/bench/roto_render_bench.sh` with its default matrix (12 frames per scenario, 8-frame checkerboard plate, uncompressed EXR Write), on a Vast.ai VM: AMD EPYC 7C13, 30 vCPUs, 49 GB RAM, RTX 4090 (driver 580.95.05). Build: the release AppImage of 48f1f34a7 (sha256 f1bf90d1…2d1824d), run dir `.local/vast/runs/cloud-gpu-20261121T005440Z`. The records are `baselines/roto-render.jsonl`, the unprofiled pass; a second pass with `BENCH_ROTO_PROFILE=1` gave the stage profile below.

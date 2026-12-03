@@ -42,7 +42,10 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/USDShaderTweak.h"
+#include "Engine/ScenePayload.h"
+#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
 
@@ -75,12 +78,29 @@ setColour(const NodePtr& constant,
     return true;
 }
 
-// Puts tweak, on the material at materialPath, between the USDAssignMaterial and the
-// USDRenderSettings feeding render, image on its Image 1 input.
+// The path of the material bound to prim in the scene node outputs, empty when none is.
+std::string
+getBoundMaterial(const NodePtr& node,
+                 const char* prim)
+{
+    ScenePayload payload;
+    std::string error;
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    const PXR_NS::UsdPrim bound = stage ? stage->GetPrimAtPath(PXR_NS::SdfPath(prim)) : PXR_NS::UsdPrim();
+    if (!bound) {
+        return std::string();
+    }
+
+    return PXR_NS::UsdShadeMaterialBindingAPI(bound).ComputeBoundMaterial().GetPath().GetString();
+}
+
+// Puts tweak, on the material the USDAssignMaterial feeding render binds to prim, between the
+// USDAssignMaterial and the USDRenderSettings, image on its Image 1 input.
 NodePtr
 insertTweak(const NodePtr& render,
             const NodePtr& tweak,
-            const char* materialPath,
+            const char* prim,
             const NodePtr& image)
 {
     NodePtr settings = render ? render->getInput(0) : NodePtr();
@@ -94,7 +114,9 @@ insertTweak(const NodePtr& render,
     if (!pattern) {
         return NodePtr();
     }
-    pattern->setValue(std::string(materialPath));
+    const std::string material = getBoundMaterial(assign, prim);
+    EXPECT_FALSE(material.empty()) << "nothing is bound to " << prim;
+    pattern->setValue(material);
     EXPECT_EQ(0, settings->disconnectInput(0));
     EXPECT_TRUE(tweak->connectInput(assign, kUSDShaderTweakInputScene));
     EXPECT_TRUE(tweak->connectInput(image, kUSDShaderTweakInputScene + 1));
@@ -157,7 +179,7 @@ TEST_F(USDShaderTweakCyclesTest, AValueTweakAndAnImageSwapReachCycles)
 
     NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
     ASSERT_TRUE(setColour(constant, 0.25, 0.5, 0.75));
-    NodePtr tweak = insertTweak(_render, createNode(QString::fromUtf8(PLUGINID_NATRON_USDSHADERTWEAK)), CyclesShaderTestUtils::kMaterialPath, constant);
+    NodePtr tweak = insertTweak(_render, createNode(QString::fromUtf8(PLUGINID_NATRON_USDSHADERTWEAK)), CyclesShaderTestUtils::kPlane, constant);
     std::shared_ptr<USDShaderTweak> effect = effectOf(tweak);
     ASSERT_TRUE(effect != nullptr);
     (void)effect->addImageSwap("cycles/" + texture->getScriptName(), "filename", 1);
@@ -197,7 +219,7 @@ TEST_F(USDShaderTweakMoonRayTest, AValueTweakAndAnImageSwapReachMoonRay)
 
     NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
     ASSERT_TRUE(setColour(constant, 0.6, 0.6, 0.6));
-    NodePtr tweak = insertTweak(_render, createNode(QString::fromUtf8(PLUGINID_NATRON_USDSHADERTWEAK)), MoonRayShaderTestUtils::kMaterialPath, constant);
+    NodePtr tweak = insertTweak(_render, createNode(QString::fromUtf8(PLUGINID_NATRON_USDSHADERTWEAK)), MoonRayShaderTestUtils::kPlane, constant);
     std::shared_ptr<USDShaderTweak> effect = effectOf(tweak);
     ASSERT_TRUE(effect != nullptr);
     (void)effect->addImageSwap("moonray/" + image->getScriptName(), "texture", 1);

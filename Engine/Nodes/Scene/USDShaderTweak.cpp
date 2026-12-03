@@ -1357,7 +1357,10 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
 
     std::vector<bool> animated(targets.size(), false);
     bool anyAnimated = false;
+    // Add and multiply read the input's values, anywhere in the stack, so the whole stack keys the
+    // layer along with the Image inputs' images, which are not in it.
     ContentHasher facts;
+    facts.appendU64(upstream.getContentHash());
     facts.appendU64(targets.size());
     for (std::size_t i = 0; i < targets.size(); ++i) {
         const Target& target = targets[i];
@@ -1470,9 +1473,8 @@ USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
         return true;
     };
 
-    // Add and multiply read the input's values, anywhere in the stack.
     SceneLayerReads reads;
-    reads.upstream = SceneLayerMemo::Key::eUpstreamReadWholeStack;
+    reads.upstream = SceneLayerMemo::Key::eUpstreamReadFacts;
     reads.factsDigest = facts.finalize();
     reads.frameRange = anyAnimated;
     if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {

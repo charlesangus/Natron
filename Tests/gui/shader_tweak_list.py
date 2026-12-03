@@ -22,6 +22,7 @@ Tests/gui/run-gui-test.sh. Screenshots and results.txt go to $NATRON_GUI_TEST_OU
 build/gui-test-out/). Exit status 0 only if every check passed.
 """
 import os
+import re
 import sys
 import traceback
 
@@ -218,7 +219,8 @@ try:
         panel = panel_of(node)
         if panel is None:
             return []
-        return [w.text().rstrip(":") for w in panel.findChildren(QLabel) if w.isVisible()]
+        # A separator's label is rich text, its title in bold.
+        return [re.sub(r"<[^>]*>", "", w.text()).rstrip(":") for w in panel.findChildren(QLabel) if w.isVisible()]
 
     def open_panel(node):
         show_node_graph()

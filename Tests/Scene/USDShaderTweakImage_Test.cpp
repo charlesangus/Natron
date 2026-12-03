@@ -376,7 +376,6 @@ TEST_F(USDShaderTweakImageTest, StormShowsTheSwappedImage)
     ASSERT_TRUE(translate != nullptr);
     translate->setValue(10., ViewSpec::all(), 2);
     getKnob<KnobString>(light, kSceneParamPrimPath)->setValue(std::string("/Key"));
-    getKnob<KnobString>(tweak, kUSDShaderTweakParamMaterialPattern)->setValue(std::string("/Live"));
     std::shared_ptr<USDShaderTweak> effect = effectOf(tweak);
     ASSERT_TRUE(effect != nullptr);
     (void)effect->addImageSwap("diffuseColorTexture", "file", 1);
@@ -387,6 +386,18 @@ TEST_F(USDShaderTweakImageTest, StormShowsTheSwappedImage)
     connectNodes(camera, merge, 1, true);
     connectNodes(light, merge, 2, true);
     connectNodes(merge, tweak, kUSDShaderTweakInputScene, true);
+    // The card grafts its material input, so the material is found where the card binds it.
+    {
+        ScenePayload merged;
+        ASSERT_TRUE(evaluate(merge, &merged));
+        PXR_NS::UsdStageRefPtr stage = SceneOps::compose(merged);
+        ASSERT_TRUE(stage != nullptr);
+        const PXR_NS::UsdPrim cardPrim = stage->GetPrimAtPath(PXR_NS::SdfPath("/Card"));
+        ASSERT_TRUE(cardPrim.IsValid());
+        const PXR_NS::SdfPath bound = PXR_NS::UsdShadeMaterialBindingAPI(cardPrim).ComputeBoundMaterial().GetPath();
+        ASSERT_FALSE(bound.IsEmpty());
+        getKnob<KnobString>(tweak, kUSDShaderTweakParamMaterialPattern)->setValue(bound.GetString());
+    }
     connectNodes(green, tweak, kUSDShaderTweakInputScene + 1, true);
     connectNodes(tweak, settings, 0, true);
     connectNodes(settings, render, 0, true);

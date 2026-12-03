@@ -57,6 +57,7 @@
 #include <QFile>
 #include <QString>
 #include <QTemporaryDir>
+#include <ofxImageEffect.h>
 
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"

@@ -74,7 +74,7 @@ Port sources: `flare/engine/tasks/common/raytracing.py`, `common/disc.py`, `task
   - verify: gtest: an undistorted ghost's triangles have intensity ≈ 1; a collapsing triangle is floored by minArea; minSliver 1 removes slivers; a fully vignetted ghost produces no triangles.
   - size: M
 
-- [ ] M466.P2.T3 — CPU ghost rasteriser
+- [x] M466.P2.T3 — CPU ghost rasteriser
   - files: `Engine/Nodes/Generator/LensFlareRaster.{h,cpp}` (new), `Tests/Native/LensFlareGhosts_Test.cpp`
   - approach: Rasterise every ghost triangle additively into a float RGB buffer: edge functions with the top-left rule and pixel-centre sampling (the rules M472 - GPU Raster Pipelines' hardware raster uses), interpolating per-vertex intensity, reflectance and the stop-position UV. Fragment value as `flare.frag`: smoothstep(1, 0.95, rrel) × ghost image(UV) × intensity × reflectance / total wavelengths × the wavelength's working-space colour (M462 `Spectral`) × the light's illuminant and tint. Sub-wavelengths blend traced wavelength k and k+1. `supersampling` 2x rasterises at double size and box-downsamples. `wireframe` draws triangle edges; `isolateGhost` keeps one ghost. Multi-threaded by row bands.
   - verify: gtest: a unit-intensity triangle covering known pixels sums to its area within 1%; two triangles sharing an edge never double-cover it; 2x supersampling preserves total energy within 0.5%; isolate keeps exactly one ghost's energy.

@@ -3733,6 +3733,24 @@ AppManager::getNCPUsAvailableForEffect()
 }
 
 int
+AppManager::getStableNCPUsForEffect()
+{
+    int nThreadsToRender, nThreadsPerEffect;
+    getNThreadsSettings(&nThreadsToRender, &nThreadsPerEffect);
+
+    if (nThreadsToRender == -1) {
+        return 1;
+    }
+
+    const int poolMax = getMaxThreadCount();
+    if (nThreadsPerEffect == 0) {
+        nThreadsPerEffect = std::max(1, std::min(poolMax, getHardwareIdealThreadCount()));
+    }
+
+    return computeNCPUsAvailable(poolMax, 0, 0, nThreadsPerEffect);
+}
+
+int
 AppManager::computeNCPUsAvailable(int poolMax,
                                   int active,
                                   int running,

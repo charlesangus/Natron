@@ -49,6 +49,14 @@ const std::size_t kPacketSize = 16;
 // a shadow query skip the casters its light is not shadow-linked to.
 const RTCSceneFlags kSceneFlags = static_cast<RTCSceneFlags>(RTC_SCENE_FLAG_DYNAMIC | RTC_SCENE_FLAG_ROBUST | RTC_SCENE_FLAG_FILTER_FUNCTION_IN_ARGUMENTS);
 
+// Embree's progress callback, a build's only stop point, first fires once a subtree is down to about a
+// thousand primitives; on one large geometry every level above that splits the whole mesh. Splitting a mesh
+// into geometries of this many triangles keeps the time between stop checks to a chunk's top levels.
+const std::size_t kTrianglesPerChunk = std::size_t(1) << 16;
+const std::size_t kPointsPerCopy = std::size_t(1) << 18;
+// Embree reads a float3 vertex with a 16-byte load, so the last one needs a float past it.
+const std::size_t kVertexPadding = 16;
+
 // The context of a filtered occlusion query; Embree hands the filter the first member.
 struct OcclusionContext {
     RTCRayQueryContext context;
@@ -98,22 +106,6 @@ newRefittableScene(RTCDevice device)
     return scene;
 }
 
-bool
-trianglesAreInRange(const UtilityScene::Geometry& geometry)
-{
-    const int pointCount = static_cast<int>(geometry.points.size());
-
-    for (const GfVec3i& triangle : geometry.triangles) {
-        for (int corner = 0; corner < 3; ++corner) {
-            if (triangle[corner] < 0 || triangle[corner] >= pointCount) {
-                return false;
-            }
-        }
-    }
-
-    return true;
-}
-
 // Traversal slows down badly on denormals. The flags go back afterwards because the calling thread
 // belongs to the render pool and runs other nodes' work.
 class ScopedFlushDenormals {
@@ -140,6 +132,51 @@ bool
 wasStopped(const std::atomic<bool>* stop)
 {
     return stop && stop->load(std::memory_order_relaxed);
+}
+
+// Also false when stop ended the check, which the caller tells apart by stop.
+bool
+trianglesAreInRange(const UtilityScene::Geometry& geometry,
+                    const std::atomic<bool>* stop)
+{
+    const int pointCount = static_cast<int>(geometry.points.size());
+    const GfVec3i* triangles = geometry.triangles.cdata();
+    const std::size_t total = geometry.triangles.size();
+
+    for (std::size_t first = 0; first < total; first += kTrianglesPerChunk) {
+        if (wasStopped(stop)) {
+            return false;
+        }
+
+        const std::size_t last = std::min(first + kTrianglesPerChunk, total);
+
+        for (std::size_t t = first; t < last; ++t) {
+            for (int corner = 0; corner < 3; ++corner) {
+                if (triangles[t][corner] < 0 || triangles[t][corner] >= pointCount) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    return true;
+}
+
+// Returns false when stop ended it.
+bool
+copyPoints(GfVec3f* to,
+           const GfVec3f* from,
+           std::size_t count,
+           const std::atomic<bool>* stop)
+{
+    for (std::size_t first = 0; first < count; first += kPointsPerCopy) {
+        if (wasStopped(stop)) {
+            return false;
+        }
+        std::memcpy(to + first, from + first, std::min(kPointsPerCopy, count - first) * sizeof(GfVec3f));
+    }
+
+    return true;
 }
 
 bool
@@ -180,8 +217,10 @@ pointsAtStep(const UtilityScene::Geometry& source,
 
 class GeometryScene {
 public:
+    // A stop leaves it unfinished, to be thrown away.
     GeometryScene(RTCDevice device,
-                  const UtilityScene::Geometry& source)
+                  const UtilityScene::Geometry& source,
+                  const std::atomic<bool>* stop)
         : _triangles(source.triangles)
         , _pointCount(source.points.size())
         , _steps(timeStepsOf(source))
@@ -192,35 +231,57 @@ public:
         if (source.points.empty() || source.triangles.empty()) {
             return;
         }
-        if (!trianglesAreInRange(source)) {
-            TF_WARN("%s has triangles outside its %zu points and will not draw", source.path.GetText(), source.points.size());
+        if (!trianglesAreInRange(source, stop)) {
+            if (!wasStopped(stop)) {
+                TF_WARN("%s has triangles outside its %zu points and will not draw", source.path.GetText(), source.points.size());
+            }
 
             return;
         }
-        _geometry = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_TRIANGLE);
-        // Embree spreads the steps evenly over its time range of 0 to 1, as the snapshot's lie over the
-        // shutter, and interpolates the points linearly between them.
-        rtcSetGeometryTimeStepCount(_geometry, static_cast<unsigned int>(_steps));
-        _vertices.resize(_steps);
+        // One buffer per step, which every chunk reads its corners from.
+        _vertexBuffers.resize(_steps, nullptr);
+        _vertices.resize(_steps, nullptr);
         for (std::size_t step = 0; step < _steps; ++step) {
-            // Embree reads vertices in 16-byte loads, so they need the padding it allocates; a VtArray has none.
-            _vertices[step] = static_cast<GfVec3f*>(rtcSetNewGeometryBuffer(_geometry, RTC_BUFFER_TYPE_VERTEX, static_cast<unsigned int>(step), RTC_FORMAT_FLOAT3,
-                                                                            sizeof(GfVec3f), _pointCount));
-            std::memcpy(_vertices[step], pointsAtStep(source, step), _pointCount * sizeof(GfVec3f));
+            _vertexBuffers[step] = rtcNewBuffer(device, _pointCount * sizeof(GfVec3f) + kVertexPadding);
+            _vertices[step] = static_cast<GfVec3f*>(rtcGetBufferData(_vertexBuffers[step]));
+            if (!copyPoints(_vertices[step], pointsAtStep(source, step), _pointCount, stop)) {
+                return;
+            }
         }
-        rtcSetSharedGeometryBuffer(_geometry, RTC_BUFFER_TYPE_INDEX, 0, RTC_FORMAT_UINT3, _triangles.cdata(), 0,
-                                   sizeof(GfVec3i), _triangles.size());
-        // A refit keeps a still mesh's tree; a deforming one's motion tree is built anew each time.
-        rtcSetGeometryBuildQuality(_geometry, _steps > 1 ? RTC_BUILD_QUALITY_MEDIUM : RTC_BUILD_QUALITY_REFIT);
-        rtcCommitGeometry(_geometry);
         _scene = newRefittableScene(device);
-        rtcAttachGeometry(_scene, _geometry);
+
+        const std::size_t total = _triangles.size();
+
+        for (std::size_t first = 0; first < total; first += kTrianglesPerChunk) {
+            RTCGeometry chunk = rtcNewGeometry(device, RTC_GEOMETRY_TYPE_TRIANGLE);
+
+            // Embree spreads the steps evenly over its time range of 0 to 1, as the snapshot's lie over the
+            // shutter, and interpolates the points linearly between them.
+            rtcSetGeometryTimeStepCount(chunk, static_cast<unsigned int>(_steps));
+            for (std::size_t step = 0; step < _steps; ++step) {
+                rtcSetGeometryBuffer(chunk, RTC_BUFFER_TYPE_VERTEX, static_cast<unsigned int>(step), RTC_FORMAT_FLOAT3, _vertexBuffers[step], 0,
+                                     sizeof(GfVec3f), _pointCount);
+            }
+            rtcSetSharedGeometryBuffer(chunk, RTC_BUFFER_TYPE_INDEX, 0, RTC_FORMAT_UINT3, _triangles.cdata(), first * sizeof(GfVec3i),
+                                       sizeof(GfVec3i), std::min(kTrianglesPerChunk, total - first));
+            // A refit keeps a still mesh's tree; a deforming one's motion tree is built anew each time.
+            rtcSetGeometryBuildQuality(chunk, _steps > 1 ? RTC_BUILD_QUALITY_MEDIUM : RTC_BUILD_QUALITY_REFIT);
+            rtcCommitGeometry(chunk);
+            // The id is the chunk's index, which a hit's triangle index is found from.
+            rtcAttachGeometryByID(_scene, chunk, static_cast<unsigned int>(_chunks.size()));
+            _chunks.push_back(chunk);
+        }
     }
 
     ~GeometryScene()
     {
-        if (_geometry) {
-            rtcReleaseGeometry(_geometry);
+        for (RTCGeometry chunk : _chunks) {
+            rtcReleaseGeometry(chunk);
+        }
+        for (RTCBuffer buffer : _vertexBuffers) {
+            if (buffer) {
+                rtcReleaseBuffer(buffer);
+            }
         }
         if (_scene) {
             rtcReleaseScene(_scene);
@@ -260,17 +321,22 @@ public:
         _committed = false;
         for (std::size_t step = 0; step < _steps; ++step) {
             std::memcpy(_vertices[step], pointsAtStep(source, step), _pointCount * sizeof(GfVec3f));
-            rtcUpdateGeometryBuffer(_geometry, RTC_BUFFER_TYPE_VERTEX, static_cast<unsigned int>(step));
+            for (RTCGeometry chunk : _chunks) {
+                rtcUpdateGeometryBuffer(chunk, RTC_BUFFER_TYPE_VERTEX, static_cast<unsigned int>(step));
+            }
         }
-        rtcCommitGeometry(_geometry);
+        for (RTCGeometry chunk : _chunks) {
+            rtcCommitGeometry(chunk);
+        }
 
         return true;
     }
 
 private:
-    RTCGeometry _geometry = nullptr;
+    // kTrianglesPerChunk consecutive triangles each, the last fewer.
+    std::vector<RTCGeometry> _chunks;
     RTCScene _scene = nullptr;
-    // One buffer per time step.
+    std::vector<RTCBuffer> _vertexBuffers;
     std::vector<GfVec3f*> _vertices;
     // Embree reads the triangles from this array's storage, so it has to outlive the geometry.
     VtVec3iArray _triangles;
@@ -510,7 +576,13 @@ EmbreeTracer::update(const UtilityScene::Snapshot& snapshot,
         std::unique_ptr<GeometryScene>& scene = imp.geometries[entry.first];
 
         if (!scene || scene->needsRebuild(entry.second)) {
-            scene.reset(new GeometryScene(imp.device, entry.second));
+            scene.reset(new GeometryScene(imp.device, entry.second, stop));
+            if (wasStopped(stop)) {
+                // It may be half made; with no entry, the next update builds it anew.
+                imp.geometries.erase(entry.first);
+
+                return imp.abandonUpdate();
+            }
             if (scene->scene()) {
                 toCommit.push_back(scene.get());
                 ++imp.counters.geometryBuilds;
@@ -642,7 +714,7 @@ EmbreeTracer::intersect(const RayBatch& rays,
                 hits.v[ray] = packet.hit.v[i];
                 hits.geometry[ray] = imp.instanceGeometry[instance];
                 hits.instance[ray] = instance;
-                hits.primitive[ray] = packet.hit.primID[i];
+                hits.primitive[ray] = static_cast<std::uint32_t>(packet.hit.geomID[i] * kTrianglesPerChunk + packet.hit.primID[i]);
             }
         }
     }

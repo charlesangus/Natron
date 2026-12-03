@@ -482,13 +482,31 @@ if [[ -n "${ATTACH}" ]]; then
         exit 1
     fi
     ATTACH_WHAT="${BASH_REMATCH[2]%% · *}"
-    if [[ "${ATTACH_WHAT}" =~ ^GUI\ only\ \(from\ run\ ([0-9]+)\)$ ]]; then
+    # The free-form ctest regex and cmake args come last in the name; cut them so their text
+    # cannot match a flag.
+    ATTACH_FLAGS="${ATTACH_WHAT%%, ctest -R *}"
+    ATTACH_FLAGS="${ATTACH_FLAGS%%, cmake:*}"
+    if [[ "${ATTACH_FLAGS}" =~ ^GUI\ only\ \(from\ run\ ([0-9]+)\)$ ]]; then
         FROM_RUN="${BASH_REMATCH[1]}"
+        ATTACH_GUI=true
+    elif [[ "${ATTACH_FLAGS}" =~ ^build(,|$) ]]; then
+        [[ "${ATTACH_FLAGS}" == *", tests"* ]] && RUN_TESTS=true
+        [[ "${ATTACH_FLAGS}" == *", AppImage"* ]] && WANT_APPIMAGE=true
+        [[ "${ATTACH_FLAGS}" == *", goldens"* ]] && RECORD_GOLDENS=true
+        [[ "${ATTACH_FLAGS}" == *", GUI"* ]] && ATTACH_GUI=true
     else
-        [[ "${ATTACH_WHAT}" == *", tests"* ]] && RUN_TESTS=true
-        [[ "${ATTACH_WHAT}" == *", AppImage"* ]] && WANT_APPIMAGE=true
-        [[ "${ATTACH_WHAT}" == *", goldens"* ]] && RECORD_GOLDENS=true
-        [[ "${ATTACH_WHAT}" == *", GUI"* ]] && ATTACH_GUI=true
+        echo "build.sh: run ${ATTACH} ('${ATTACH_TITLE}') was not dispatched by build.sh" >&2
+        exit 1
+    fi
+    # Goldens are copied into Tests/fixtures, which must be the tree the run built.
+    LOCAL_SHA="$(git rev-parse HEAD)"
+    if [[ "${LOCAL_SHA}" != "${RUN_SHA}" ]]; then
+        if [[ "${RECORD_GOLDENS}" == "true" && "${NATRON_ATTACH_ANY_HEAD:-}" != "1" ]]; then
+            echo "build.sh: run ${ATTACH} recorded goldens at ${RUN_SHA:0:10} but HEAD is ${LOCAL_SHA:0:10}." >&2
+            echo "Check out ${RUN_SHA:0:10} first, or set NATRON_ATTACH_ANY_HEAD=1 to copy them into this tree anyway." >&2
+            exit 1
+        fi
+        echo "build.sh: warning: HEAD (${LOCAL_SHA:0:10}) is not the run's commit (${RUN_SHA:0:10})" >&2
     fi
     RUN_ID="${ATTACH}"
     echo "== build.sh: attaching to run ${RUN_ID} (${RUN_SHA:0:10}): ${ATTACH_WHAT} =="
@@ -688,8 +706,24 @@ done
 # what its name records: repeat logs, symbols, and which GUI scripts ran.
 RUN_STATUS=0
 if [[ -n "${ATTACH}" ]]; then
-    ATTACH_ARTIFACTS="$(gh api --paginate "repos/{owner}/{repo}/actions/runs/${RUN_ID}/artifacts" \
-        --jq '.artifacts[] | select(.expired | not) | .name' 2>/dev/null || true)"
+    ATTACH_ARTIFACTS=""
+    ATTACH_EXPIRED=""
+    ATTACH_LISTED=false
+    for _ in 1 2 3 4; do
+        if ATTACH_LIST="$(gh api --paginate "repos/{owner}/{repo}/actions/runs/${RUN_ID}/artifacts" \
+            --jq '.artifacts[] | [.name, (.expired | tostring)] | @tsv' 2>/dev/null)"; then
+            ATTACH_LISTED=true
+            break
+        fi
+        sleep "${FIND_INTERVAL_SECS}"
+    done
+    if [[ "${ATTACH_LISTED}" == "true" ]]; then
+        ATTACH_ARTIFACTS="$(awk -F'\t' '$2 == "false" {print $1}' <<<"${ATTACH_LIST}")"
+        ATTACH_EXPIRED="$(awk -F'\t' '$2 == "true" {print $1}' <<<"${ATTACH_LIST}")"
+    else
+        echo "build.sh: could not list the artifacts of run ${RUN_ID}" >&2
+        RUN_STATUS=1
+    fi
     if grep -qxF "ctest-repeat-${PRESET}-${HEAD_SHA}" <<<"${ATTACH_ARTIFACTS}"; then
         REPEAT_COLLECT=true
     fi
@@ -701,8 +735,12 @@ if [[ -n "${ATTACH}" ]]; then
             GUI_SCRIPTS="${GUI_SCRIPTS:+${GUI_SCRIPTS} }Tests/gui/${BASH_REMATCH[1]}.py"
         fi
     done <<<"${ATTACH_ARTIFACTS}"
-    if [[ "${ATTACH_GUI}" == "true" && -z "${GUI_SCRIPTS}" ]]; then
-        echo "build.sh: run ${RUN_ID} was dispatched with GUI scripts but uploaded no GUI output" >&2
+    if [[ "${ATTACH_LISTED}" == "true" && "${ATTACH_GUI}" == "true" && -z "${GUI_SCRIPTS}" ]]; then
+        if grep -q '^gui-' <<<"${ATTACH_EXPIRED}"; then
+            echo "build.sh: the GUI artifacts of run ${RUN_ID} have expired" >&2
+        else
+            echo "build.sh: run ${RUN_ID} was dispatched with GUI scripts but uploaded no GUI output" >&2
+        fi
         RUN_STATUS=1
     fi
 fi

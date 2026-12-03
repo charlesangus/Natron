@@ -65,6 +65,8 @@ librarySearchPath()
     }
 #ifdef NATRON_MTLX_SPIKE_USD_PREFIX
     path.append(mx::FilePath(NATRON_MTLX_SPIKE_USD_PREFIX));
+    // USD ships the MaterialX libraries under its plugin resources, not at the prefix root.
+    path.append(mx::FilePath(NATRON_MTLX_SPIKE_USD_PREFIX) / "lib" / "usd" / "usdMtlx" / "resources");
 #endif
     path.append(mx::getDefaultDataSearchPath());
 
@@ -79,6 +81,11 @@ library()
         l.doc = mx::createDocument();
         const mx::FileSearchPath search = librarySearchPath();
         l.searchPath = search.asString();
+        for (const mx::FilePath& root : search) {
+            if ((root / "libraries").exists()) {
+                l.searchPath += std::string("\n  root with libraries: ") + root.asString();
+            }
+        }
         mx::loadLibraries({ mx::FilePath("libraries") }, search, l.doc);
         // A nodedef can carry both a nodegraph and per-language implementations; the nodegraph is
         // what a translator into renderer-native nodes would inline.
@@ -201,14 +208,8 @@ TEST(MtlxInlineSpike, ExpandsCheckerboard)
     checkExample("ND_checkerboard_color3");
 }
 
-TEST(MtlxInlineSpike, ExpandsOpenPbrIfPresent)
+TEST(MtlxInlineSpike, ExpandsOpenPbr)
 {
-    const Library& lib = library();
-    if (lib.doc->getNodeDef("ND_open_pbr_surface_surfaceshader") == nullptr) {
-        std::cout << "ND_open_pbr_surface_surfaceshader is not in this MaterialX library\n";
-
-        return;
-    }
     checkExample("ND_open_pbr_surface_surfaceshader");
 }
 

@@ -216,6 +216,8 @@ jobs:
             build/assets/exiv2
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -420,6 +422,8 @@ jobs:
             build/assets/exiv2
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh
@@ -561,6 +565,8 @@ jobs:
             build/assets/exiv2
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
+          restore-keys: |
+            assets-linux-
 
       - name: Fetch test assets
         run: tools/ci/local/fetch-assets.sh

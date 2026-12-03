@@ -154,6 +154,7 @@ cube()
 {
     GeoShapeParams p;
     p.shape = eGeoShapeCube;
+    p.cubeSubdivisions = { 1, 1, 1 };
     GeoDetailBuilder builder;
     buildGeoShape(p, builder);
 

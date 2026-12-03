@@ -60,3 +60,4 @@ Member of F21 - Geometry Operators: branches off and merges into `feature/f21-ge
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.
 - 2026-11-30 — Bridge (implementer, M420.P2.T2): open and closed cubic Beziers are separate `BasisCurves` partitions, because `wrap` is per prim; non-cubic orders export as linear curves with an "Info:" bridge warning; `GeoViewerLayer` primitive picking accepts the two Bezier kinds. `GeoConvert` converts only polylines to Bezier (never polygons) and doesn't carry groups to new primitives.
+- 2026-12-03 (user, F21 UAT round 1) — The curve does not draw handles and creation is not intuitive; wants an on-screen creation tool in the viewer. Decision: extract the curve work from F21 and land it standalone after F21 and F40 (with the hull/handle display and the interactive tool). Extraction being scoped.

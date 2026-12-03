@@ -4835,6 +4835,38 @@ ProgressiveRender::View::operator==(const View& other) const
 }
 
 namespace {
+    // Pixels [first, first + count) of a mapped colour AOV as a Frame's rgba holds them.
+    void
+    colourHalvesOf(const MappedAov& color,
+                   std::size_t first,
+                   std::size_t count,
+                   GfHalf* to)
+    {
+        if (color.format() == HdFormatFloat16Vec4) {
+            std::memcpy(to, color.pixel(first), count * 4 * sizeof(GfHalf));
+
+            return;
+        }
+        if (color.format() == HdFormatFloat32Vec4) {
+            toSaturatedHalves(reinterpret_cast<const float*>(color.pixel(first)), to, count * 4);
+
+            return;
+        }
+        const HdFormat componentFormat = HdGetComponentFormat(color.format());
+        const std::size_t components = HdGetComponentCount(color.format());
+        const std::size_t componentSize = HdDataSizeOfFormat(componentFormat);
+        for (std::size_t i = 0; i < count; ++i) {
+            const unsigned char* at = color.pixel(first + i);
+            float c[4] = { 0.f, 0.f, 0.f, 1.f };
+            for (std::size_t k = 0; (k < components) && (k < 4); ++k) {
+                c[k] = componentToFloat(componentFormat, at + k * componentSize);
+            }
+            for (int k = 0; k < 4; ++k) {
+                to[i * 4 + k] = saturatedHalf(c[k]);
+            }
+        }
+    }
+
     // How often the worker reads a refining delegate's progress, and publishes its pixels if they
     // gained samples.
     const std::chrono::milliseconds kRefinePoll(50);
@@ -5355,26 +5387,8 @@ struct ProgressiveRender::Implementation {
             if (!color.valid()) {
                 return false;
             }
-            const HdFormat componentFormat = HdGetComponentFormat(color.format());
-            const std::size_t components = HdGetComponentCount(color.format());
-            const std::size_t componentSize = HdDataSizeOfFormat(componentFormat);
             out->rgba.resize(pixels * 4);
-            if (color.format() == HdFormatFloat16Vec4) {
-                std::memcpy(out->rgba.data(), color.pixel(0), pixels * 4 * sizeof(GfHalf));
-            } else if (color.format() == HdFormatFloat32Vec4) {
-                toSaturatedHalves(reinterpret_cast<const float*>(color.pixel(0)), out->rgba.data(), pixels * 4);
-            } else {
-                for (std::size_t i = 0; i < pixels; ++i) {
-                    const unsigned char* at = color.pixel(i);
-                    float c[4] = { 0.f, 0.f, 0.f, 1.f };
-                    for (std::size_t k = 0; (k < components) && (k < 4); ++k) {
-                        c[k] = componentToFloat(componentFormat, at + k * componentSize);
-                    }
-                    for (int k = 0; k < 4; ++k) {
-                        out->rgba[i * 4 + k] = saturatedHalf(c[k]);
-                    }
-                }
-            }
+            colourHalvesOf(color, 0, pixels, out->rgba.data());
         }
         {
             MappedAov depth(engine.get(), rendererName, width, height, depthAov, error);
@@ -5412,6 +5426,40 @@ struct ProgressiveRender::Implementation {
 
         return true;
     } // readFrame
+
+    // Whether the engine's colour AOV holds shown's colour exactly, read without converting the
+    // depth or allocating a frame: chunk by chunk, stopping at the first that differs. False when
+    // it cannot tell, so the caller reads the whole frame. Under engineMutex, as the mapped buffer
+    // is the engine's.
+    bool sameColour(const View& v,
+                    const Frame& shown)
+    {
+        const std::size_t pixels = (std::size_t)v.width * (std::size_t)v.height;
+        if ((shown.width != v.width) || (shown.height != v.height) || (shown.rgba.size() != pixels * 4)) {
+            return false;
+        }
+#ifdef NATRON_HAVE_GPU
+        if (shown.deviceColor) {
+            return false;
+        }
+#endif
+        std::string error;
+        MappedAov color(engine.get(), rendererName, v.width, v.height, HdAovTokens->color, &error);
+        if (!color.valid()) {
+            return false;
+        }
+        const std::size_t kChunkPixels = 2048;
+        GfHalf halves[kChunkPixels * 4];
+        for (std::size_t first = 0; first < pixels; first += kChunkPixels) {
+            const std::size_t count = std::min(kChunkPixels, pixels - first);
+            colourHalvesOf(color, first, count, halves);
+            if (std::memcmp(halves, shown.rgba.data() + first * 4, count * 4 * sizeof(GfHalf)) != 0) {
+                return false;
+            }
+        }
+
+        return true;
+    } // sameColour
 
     // Asks CyclesThreads for what threads gives when it changed since the worker last asked. Without
     // mutex: the count's change notifies this.
@@ -5657,21 +5705,6 @@ namespace {
             --counts.workers;
         }
         counts.ended.notify_all();
-    }
-
-    // Byte for byte, as a buffer hdMoonray did not resolve again holds the very bytes it held.
-    bool
-    samePixels(const ProgressiveRender::Frame& a,
-               const ProgressiveRender::Frame& b)
-    {
-        if ((a.width != b.width) || (a.height != b.height) || (a.rgba.size() != b.rgba.size()) || (a.depth.size() != b.depth.size())) {
-            return false;
-        }
-        if (!a.rgba.empty() && (std::memcmp(a.rgba.data(), b.rgba.data(), a.rgba.size() * sizeof(GfHalf)) != 0)) {
-            return false;
-        }
-
-        return a.depth.empty() || (std::memcmp(a.depth.data(), b.depth.data(), a.depth.size() * sizeof(float)) == 0);
     }
 } // anon namespace
 
@@ -6215,9 +6248,11 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         const bool samplesLanded = (utilitySamples > 0) && (utilitySamples != lastUtilitySamples);
         lastUtilitySamples = utilitySamples;
         const bool shows = changed || finished || (samples < 0) || !frame || (frame->restart != restartIndex);
-        bool publish = restartSeen && (samples != 0) && (wholeFrames ? (finished || samplesLanded) : (shows || arrived));
-        // A message of statistics alone leaves hdMoonray's buffers as they were.
-        const bool unlessUnchanged = publish && !wholeFrames && !shows;
+        const bool moonRayArrived = moonRay && arrived;
+        bool publish = restartSeen && (samples != 0) && (wholeFrames ? (finished || samplesLanded) : (shows || moonRayArrived));
+        // hdMoonray's session also sends messages of statistics alone, which leave its buffers as
+        // they were: what only such a message may have brought is published if its colour moved.
+        const std::shared_ptr<const Frame> unlessSameAs = (publish && !wholeFrames && !shows && moonRayArrived) ? frame : std::shared_ptr<const Frame>();
         if (publish && parkPoint(lock)) {
             // What the pass rendered may be of the layers before the write.
             done = false;
@@ -6225,10 +6260,14 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         if (publish) {
             lock.unlock();
-            read.reset(new Frame);
             {
                 std::lock_guard<std::mutex> l(engineMutex);
-                publish = engine && readFrame(v, read.get(), &error);
+                if (engine && unlessSameAs && sameColour(v, *unlessSameAs)) {
+                    publish = false;
+                } else {
+                    read.reset(new Frame);
+                    publish = engine && readFrame(v, read.get(), &error);
+                }
             }
             lock.lock();
             if (quit) {
@@ -6240,9 +6279,6 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             if (generation != passGeneration) {
                 continue;
-            }
-            if (publish && unlessUnchanged && samePixels(*frame, *read)) {
-                publish = false;
             }
         }
         if (publish) {

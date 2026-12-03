@@ -66,6 +66,7 @@
 #include "Engine/UndoCommand.h"
 #include "Engine/UndoRecorder.h"
 #include "Engine/ViewIdx.h"
+#include "Serialization/NodeSerialization.h"
 
 NATRON_NAMESPACE_USING
 
@@ -694,6 +695,84 @@ addLight(const NodePtr& node)
 }
 
 } // namespace
+
+TEST_F(NativeLensFlareTest, PythonEditsTheCoatingsButNotItsSurfaces)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    setSeed(node, 3);
+    std::list<std::vector<std::string>> rows = coatingRows(node);
+    ASSERT_FALSE(rows.empty());
+    const std::string surface = rows.front()[KnobCoatings::eColumnSurface];
+
+    const std::string param = "param = " + getApp()->getAppIDString() + ".getNode(\"" + node->getScriptName() + "\").getParam(\"" + kLensFlareParamCoatings + "\")\n";
+    const std::string script = "import NatronEngine\n" + param + "assert isinstance(param, NatronEngine.CoatingsParam), type(param)\n"
+                                                                 "rows = param.getTable()\n"
+                                                                 "rows[0][2] = '1.75'\n"
+                                                                 "param.setTable(rows)\n"
+                                                                 "for bad in (rows[1:], [[rows[0][0] + '0', rows[0][1], rows[0][2]]] + rows[1:], [[rows[0][0], 'x', rows[0][2]]] + rows[1:]):\n"
+                                                                 "    try:\n"
+                                                                 "        param.setTable(bad)\n"
+                                                                 "        raise AssertionError(bad)\n"
+                                                                 "    except ValueError:\n"
+                                                                 "        pass\n"
+                                                                 "assert param.getTable() == rows, param.getTable()\n";
+    std::string error, output;
+    ASSERT_TRUE(NATRON_PYTHON_NAMESPACE::interpretPythonScript(script, &error, &output)) << error;
+
+    rows = coatingRows(node);
+    ASSERT_FALSE(rows.empty());
+    EXPECT_EQ(surface, rows.front()[KnobCoatings::eColumnSurface]);
+    EXPECT_EQ(std::string("1.75"), rows.front()[KnobCoatings::eColumnIor]);
+}
+
+TEST_F(NativeLensFlareTest, AppliedSettingsAndListEditsRecreateTheLights)
+{
+    resetProject();
+    NodePtr source = makeNode();
+    NodePtr target = makeNode();
+    ASSERT_TRUE(source != nullptr);
+    ASSERT_TRUE(target != nullptr);
+
+    KnobButtonPtr add = findKnob<KnobButton>(source, kLensFlareParamAddLight);
+    ASSERT_TRUE(add != nullptr);
+    add->trigger();
+    add->trigger();
+    ASSERT_EQ(std::string("1 2 3"), lightList(source));
+    KnobDoublePtr intensity = findKnob<KnobDouble>(source, lightKnob(3, kLensFlareLightIntensitySuffix).c_str());
+    ASSERT_TRUE(intensity != nullptr);
+    intensity->setValue(4.);
+
+    Serialization::NodeSerialization settings;
+    source->toSerialization(&settings, false);
+    target->applyPresetSerialization(settings, Node::ePresetApplyModeSnapshot, NULL);
+    EXPECT_EQ(std::string("1 2 3"), lightList(target));
+    EXPECT_TRUE(hasLight(target, 2));
+    ASSERT_TRUE(hasLight(target, 3));
+    intensity = findKnob<KnobDouble>(target, lightKnob(3, kLensFlareLightIntensitySuffix).c_str());
+    ASSERT_TRUE(intensity != nullptr);
+    EXPECT_EQ(4., intensity->getValue());
+    intensity.reset();
+
+    KnobStringPtr list = findKnob<KnobString>(target, kLensFlareParamLights);
+    ASSERT_TRUE(list != nullptr);
+    list->setValue(std::string("5 3 1"));
+    notifyChanged(target, list);
+    EXPECT_EQ(std::string("1 3 5"), lightList(target));
+    EXPECT_TRUE(hasLight(target, 1));
+    EXPECT_FALSE(hasLight(target, 2));
+    EXPECT_TRUE(hasLight(target, 3));
+    EXPECT_TRUE(hasLight(target, 5));
+
+    Serialization::NodeSerialization defaults;
+    makeNode()->toSerialization(&defaults, false);
+    target->applyPresetSerialization(defaults, Node::ePresetApplyModeSnapshot, NULL);
+    EXPECT_EQ(std::string("1"), lightList(target));
+    EXPECT_TRUE(hasLight(target, 1));
+    EXPECT_FALSE(hasLight(target, 3));
+    EXPECT_FALSE(hasLight(target, 5));
+}
 
 TEST_F(NativeLensFlareTest, DefaultLensRenderIsDeterministicAndLit)
 {

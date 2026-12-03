@@ -37,6 +37,7 @@
 
 #include "Global/Macros.h"
 
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -60,6 +61,9 @@ struct Settings {
     Optics::ApertureParams aperture;
     // The aperture's image layer; not owned, must stay valid for the call.
     Optics::ApertureImage image;
+    // Identifies the image layer's content in cache keys, so that a cache hit needs no pixels;
+    // 0 keys on a hash of image's pixels instead.
+    uint64_t imageKey = 0;
     // The mask is resolution x resolution pixels.
     int resolution = 1024;
     // Metres.
@@ -107,18 +111,25 @@ bool renderGhostImage(const Settings& settings,
 // A hash of an image's size and pixels, for cache keys; 0 for an empty image.
 uint64_t hashImage(const Optics::ApertureImage& image);
 
+// Fills the image layer of a ghost image about to be rendered, into storage the loader owns;
+// false once the render is aborted.
+typedef std::function<bool(Optics::ApertureImage*)> ImageLoader;
+
 // The most recently used ghost images, up to a count, keyed by every setting and the image layer's
-// content. Safe to call from several threads; a miss is rendered outside the lock, so two threads
-// asking for the same new image may both render it.
+// imageKey (or content). Safe to call from several threads. An image being rendered is rendered
+// once: other callers asking for it wait, each still answering its own abort, and render it
+// themselves when the rendering caller was aborted.
 class Cache {
 public:
     explicit Cache(std::size_t capacity = 4);
 
     // The cached image, rendered on a miss; null once aborted returns true or the settings are
-    // invalid. Aborted renders are not cached.
+    // invalid. Aborted renders are not cached. On a miss, loadImage, when given, replaces
+    // settings.image before the render, so the layer is only fetched when it is needed.
     std::shared_ptr<const std::vector<float>> get(const Settings& settings,
                                                   int maxThreads,
-                                                  const std::function<bool()>& aborted);
+                                                  const std::function<bool()>& aborted,
+                                                  const ImageLoader& loadImage = ImageLoader());
 
     std::size_t size() const;
     uint64_t hits() const;
@@ -131,10 +142,14 @@ private:
         std::shared_ptr<const std::vector<float>> image;
     };
 
+    void finish(const std::vector<uint64_t>& key,
+                const std::shared_ptr<const std::vector<float>>& image);
+
     mutable std::mutex _mutex;
+    std::condition_variable _changed;
     std::size_t _capacity;
-    // Most recently used first.
     std::list<Entry> _entries;
+    std::vector<std::vector<uint64_t>> _rendering;
     uint64_t _hits = 0;
     uint64_t _misses = 0;
 };

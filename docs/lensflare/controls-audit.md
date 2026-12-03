@@ -48,7 +48,7 @@ Owners: M466 - LensFlare Ghost Tracing (this node), M467 - LensFlare GPU Ghosts,
 
 | realflare field | Our knob | Our default | realflare default | Owner or decision |
 |---|---|---|---|---|
-| `camera.sensor_size` | `sensorSize` (2D, mm) | (36, 24) | (36, 24) | M466 - LensFlare Ghost Tracing |
+| `camera.sensor_size` | `sensorSize` (2D, mm) | (36, 24) | (36, 24) | M466 - LensFlare Ghost Tracing; only the width is used, the height follows the format's aspect ratio |
 | `camera.fstop` | `fStop` | 2.8 | 22.0 | M466 - LensFlare Ghost Tracing; the scope sets 2.8 so the default render looks like realflare's default project |
 
 ## Flare tab: raytracing (`Project.flare.raytracing`)
@@ -83,7 +83,7 @@ Owners: M466 - LensFlare Ghost Tracing (this node), M467 - LensFlare GPU Ghosts,
 
 | realflare field | Our knob | Our default | realflare default | Owner or decision |
 |---|---|---|---|---|
-| `ghost.diffraction.distance` | `ghostDistance` | 2 | 0.05 | M466 - LensFlare Ghost Tracing; sizes are derived physically (user, 2026-11-16), so the unit differs and the default is tuned |
+| `ghost.diffraction.distance` | `ghostDistance` | 2 | 0.05 | M466 - LensFlare Ghost Tracing; sizes are derived physically (user, 2026-11-16), metres like realflare's, with the default tuned |
 | `ghost.diffraction.vignette` | `ghostVignette` | 0.1 | 0.1 | M466 - LensFlare Ghost Tracing |
 | `ghost.render.resolution` | `ghostResolution` (256 to 4096) | 1024 | 1024 | M466 - LensFlare Ghost Tracing |
 

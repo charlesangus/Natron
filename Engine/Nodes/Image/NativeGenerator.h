@@ -198,7 +198,8 @@ generatorDefaultExtent()
  * `bool knobChanged(KnobI*)` member sees the knob changes the generator does not handle. An op
  * with an `onKnobsAboutToBeLoaded(KnobHolder*, const Serialization::NodeSerialization&)` member
  * is given a saved node before its knob values are restored, to create the knobs it made at
- * run time. A generator has no Source input but may have optional Aux inputs.
+ * run time; an `onPresetAboutToBeApplied` member of the same signature is given a preset or pasted
+ * settings before they are applied to the existing node. A generator has no Source input but may have optional Aux inputs.
  **/
 template <typename OP, const NodeSpec& SPEC = OP::kNodeSpec>
 class GeneratorNode
@@ -287,6 +288,13 @@ protected:
             if (serialization) {
                 this->op().onKnobsAboutToBeLoaded(static_cast<KnobHolder*>(this), *serialization);
             }
+        }
+    }
+
+    virtual void onPresetAboutToBeApplied(const Serialization::NodeSerialization& serialization) OVERRIDE FINAL
+    {
+        if constexpr (requires(OP& o, KnobHolder* h, const Serialization::NodeSerialization& s) { o.onPresetAboutToBeApplied(h, s); }) {
+            this->op().onPresetAboutToBeApplied(static_cast<KnobHolder*>(this), serialization);
         }
     }
 

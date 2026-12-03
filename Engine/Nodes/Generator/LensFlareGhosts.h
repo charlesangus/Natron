@@ -33,6 +33,8 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <climits>
+#include <cstdint>
 #include <functional>
 #include <vector>
 
@@ -52,8 +54,8 @@ struct Vec2 {
 // vertexCount(d) vertices of any finer one, scaled.
 class DiscMesh {
 public:
-    static int vertexCount(int divisions) { return 1 + 3 * divisions * (divisions + 1); }
-    static int triangleCount(int divisions) { return 6 * divisions * divisions; }
+    static constexpr std::int64_t vertexCount(int divisions) { return 1 + 3 * (std::int64_t)divisions * (divisions + 1); }
+    static constexpr std::int64_t triangleCount(int divisions) { return 6 * (std::int64_t)divisions * divisions; }
 
     // Ring -1 is the centre vertex; point wraps around its ring.
     static int vertexIndex(int ring, int point);
@@ -83,6 +85,11 @@ Optics::Vec3 lightDirection(double x, double y, const FilmFormat& format, double
 Vec2 lightAzimuth(const Optics::Vec3& direction);
 
 constexpr int kPreprocessDivisions = 16;
+// The most divisions a grid may have: the rasteriser indexes a mesh's 3 * 6d^2 triangle corners
+// with int.
+constexpr int kMaxDivisions = 10922;
+static_assert(3 * DiscMesh::triangleCount(kMaxDivisions) <= INT_MAX);
+static_assert(3 * DiscMesh::triangleCount(kMaxDivisions + 1) > INT_MAX);
 // The middle of the traced 390 to 730 nm band.
 constexpr double kPreprocessWavelengthNm = 560.;
 // Ghosts whose mean triangle intensity is at most this are black.

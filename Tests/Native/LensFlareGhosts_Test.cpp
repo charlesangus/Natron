@@ -23,11 +23,16 @@
 // ***** END PYTHON BLOCK *****
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <climits>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <numbers>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -126,12 +131,20 @@ TEST(LensFlareGhosts, DiscMeshCountsMatchTheFormulas)
     }
 }
 
+TEST(LensFlareGhosts, DiscMeshCountsDoNotOverflowPastTheMaximumDivisions)
+{
+    const std::int64_t d = 20000;
+    EXPECT_EQ(DiscMesh::vertexCount((int)d), 1 + 3 * d * (d + 1));
+    EXPECT_EQ(DiscMesh::triangleCount((int)d), 6 * d * d);
+    EXPECT_LE(3 * DiscMesh::triangleCount(Natron::LensFlareGhosts::kMaxDivisions), (std::int64_t)INT_MAX);
+}
+
 TEST(LensFlareGhosts, DiscMeshOuterRingSpansTheRadius)
 {
     const std::vector<Vec2> vertices = DiscMesh::vertices(3., 4);
     EXPECT_EQ(vertices[0].x, 0.);
     EXPECT_EQ(vertices[0].y, 0.);
-    for (int i = DiscMesh::vertexCount(3); i < DiscMesh::vertexCount(4); ++i) {
+    for (int i = (int)DiscMesh::vertexCount(3); i < (int)DiscMesh::vertexCount(4); ++i) {
         EXPECT_NEAR(std::hypot(vertices[i].x, vertices[i].y), 3., 1e-12);
     }
     EXPECT_EQ(DiscMesh::vertexIndex(-1, 5), 0);
@@ -334,7 +347,7 @@ TEST(LensFlareGhosts, UndistortedTrianglesHaveIntensityAboutOne)
     const GhostGrid grid = testGrid(4);
     const GhostMesh mesh = buildGhostMesh(grid, { scaledTrace(grid, 1.) }, settingsWith(0.01, 0.5));
     EXPECT_EQ(mesh.ghostIndex, 7);
-    EXPECT_EQ(mesh.indices.size(), 3u * DiscMesh::triangleCount(4));
+    EXPECT_EQ((std::int64_t)mesh.indices.size(), 3 * DiscMesh::triangleCount(4));
     ASSERT_EQ(mesh.wavelengths.size(), 1u);
     ASSERT_EQ((int)mesh.wavelengths[0].intensity.size(), DiscMesh::vertexCount(4));
     for (float i : mesh.wavelengths[0].intensity) {
@@ -395,7 +408,7 @@ TEST(LensFlareGhosts, TriangleSurvivesWhileAnyWavelengthIsInsideTheHousing)
         r.rrel = 2.;
     }
     const GhostMesh mesh = buildGhostMesh(grid, { outside, inside }, TriangleSettings());
-    EXPECT_EQ(mesh.indices.size(), 3u * DiscMesh::triangleCount(3));
+    EXPECT_EQ((std::int64_t)mesh.indices.size(), 3 * DiscMesh::triangleCount(3));
     EXPECT_EQ(mesh.wavelengths.size(), 2u);
 }
 
@@ -409,7 +422,7 @@ TEST(LensFlareGhosts, InvalidRaysDropTheirTrianglesAndVertexIntensityAveragesThe
     const std::vector<std::array<int, 6>> neighbours = DiscMesh::neighbours(3);
     const int dropped = (int)std::count_if(neighbours[broken].begin(), neighbours[broken].end(), [](int f) { return f >= 0; });
     ASSERT_GT(dropped, 0);
-    EXPECT_EQ(mesh.indices.size(), 3u * (DiscMesh::triangleCount(3) - dropped));
+    EXPECT_EQ((std::int64_t)mesh.indices.size(), 3 * (DiscMesh::triangleCount(3) - dropped));
     for (size_t i = 0; i < mesh.indices.size(); ++i) {
         EXPECT_NE(mesh.indices[i], broken);
     }
@@ -630,6 +643,78 @@ TEST(LensFlareGhostImage, AbortedRendersAreNotCached)
     GhostImage::Cache cache(2);
     EXPECT_TRUE(cache.get(ghostImageSettings(64, 1.), 2, [] { return true; }) == nullptr);
     EXPECT_EQ(cache.size(), 0u);
+}
+
+TEST(LensFlareGhostImage, TheImageKeyLoadsTheLayerOnlyOnAMiss)
+{
+    GhostImage::Cache cache(4);
+    std::vector<float> pixels(16, 1.f);
+    GhostImage::Settings s = ghostImageSettings(64, 0.);
+    s.aperture.imageStrength = 1.;
+    s.imageKey = 7;
+    int loads = 0;
+    const GhostImage::ImageLoader load = [&](Natron::Optics::ApertureImage* image) {
+        ++loads;
+        image->pixels = pixels.data();
+        image->width = 4;
+        image->height = 4;
+
+        return true;
+    };
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>(), load) != nullptr);
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>(), load) != nullptr);
+    EXPECT_EQ(loads, 1);
+    EXPECT_EQ(cache.hits(), 1u);
+
+    s.imageKey = 9;
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>(), load) != nullptr);
+    EXPECT_EQ(loads, 2);
+    EXPECT_EQ(cache.misses(), 2u);
+}
+
+TEST(LensFlareGhostImage, ConcurrentCallersRenderAnImageOnce)
+{
+    GhostImage::Cache cache(4);
+    const GhostImage::Settings s = ghostImageSettings(256, 1.);
+    std::vector<std::shared_ptr<const std::vector<float>>> results(4);
+    std::vector<std::thread> threads;
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        threads.emplace_back([&, i]() { results[i] = cache.get(s, 1, std::function<bool()>()); });
+    }
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    EXPECT_EQ(cache.misses(), 1u);
+    for (const auto& r : results) {
+        ASSERT_TRUE(r != nullptr);
+        EXPECT_TRUE(r == results[0]);
+    }
+}
+
+TEST(LensFlareGhostImage, AWaitingCallerHonoursItsOwnAbort)
+{
+    GhostImage::Cache cache(4);
+    const GhostImage::Settings s = ghostImageSettings(64, 1.);
+    std::atomic<bool> loading(false);
+    std::atomic<bool> release(false);
+    const GhostImage::ImageLoader slowLoad = [&](Natron::Optics::ApertureImage*) {
+        loading = true;
+        while (!release) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        return true;
+    };
+    std::shared_ptr<const std::vector<float>> first;
+    std::thread renderer([&]() { first = cache.get(s, 1, std::function<bool()>(), slowLoad); });
+    while (!loading) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_TRUE(cache.get(s, 1, [] { return true; }) == nullptr);
+    release = true;
+    renderer.join();
+    ASSERT_TRUE(first != nullptr);
+    EXPECT_TRUE(cache.get(s, 1, std::function<bool()>()) == first);
 }
 
 TEST(LensFlareGhostImage, StopScaleIsTheFStop)

@@ -419,6 +419,8 @@ Node::applyPresetSerialization(const Serialization::NodeSerialization& serializa
         savedKnobs.insert(NATRON_PYTHON_NAMESPACE::makeNameScriptFriendly(it->name));
     }
 
+    _imp->effect->onPresetAboutToBeApplied(applied);
+
     const KnobsVec knobsBefore = getKnobs();
     std::set<KnobIPtr> userKnobsBefore;
     for (KnobsVec::const_iterator it = knobsBefore.begin(); it != knobsBefore.end(); ++it) {

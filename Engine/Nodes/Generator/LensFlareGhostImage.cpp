@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <numbers>
 
@@ -76,7 +77,7 @@ namespace {
         for (const double v : values) {
             appendBits(key, v);
         }
-        key.push_back(hashImage(s.image));
+        key.push_back(s.imageKey ? s.imageKey : hashImage(s.image));
 
         return key;
     }
@@ -236,42 +237,68 @@ Cache::Cache(std::size_t capacity)
 std::shared_ptr<const std::vector<float>>
 Cache::get(const Settings& settings,
            int maxThreads,
-           const std::function<bool()>& aborted)
+           const std::function<bool()>& aborted,
+           const ImageLoader& loadImage)
 {
-    std::vector<uint64_t> key = cacheKey(settings);
+    const std::vector<uint64_t> key = cacheKey(settings);
     {
-        std::lock_guard<std::mutex> lock(_mutex);
-        for (auto it = _entries.begin(); it != _entries.end(); ++it) {
-            if (it->key == key) {
-                _entries.splice(_entries.begin(), _entries, it);
-                ++_hits;
+        std::unique_lock<std::mutex> lock(_mutex);
+        for (;;) {
+            for (auto it = _entries.begin(); it != _entries.end(); ++it) {
+                if (it->key == key) {
+                    _entries.splice(_entries.begin(), _entries, it);
+                    ++_hits;
 
-                return _entries.front().image;
+                    return _entries.front().image;
+                }
             }
-        }
-        ++_misses;
-    }
-
-    std::vector<float> image;
-    if (!renderGhostImage(settings, maxThreads, aborted, &image)) {
-        return nullptr;
-    }
-    auto shared = std::make_shared<const std::vector<float>>(std::move(image));
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-        for (auto it = _entries.begin(); it != _entries.end(); ++it) {
-            if (it->key == key) {
-                _entries.erase(it);
+            if (std::find(_rendering.begin(), _rendering.end(), key) == _rendering.end()) {
+                _rendering.push_back(key);
+                ++_misses;
                 break;
             }
-        }
-        _entries.push_front(Entry { std::move(key), shared });
-        while (_entries.size() > _capacity) {
-            _entries.pop_back();
+            if (aborted && aborted()) {
+                return nullptr;
+            }
+            // A timed wait, so that an abort of this caller is seen while another renders.
+            _changed.wait_for(lock, std::chrono::milliseconds(10));
         }
     }
 
+    std::shared_ptr<const std::vector<float>> shared;
+    try {
+        Settings loaded = settings;
+        std::vector<float> image;
+        if ((!loadImage || loadImage(&loaded.image)) && renderGhostImage(loaded, maxThreads, aborted, &image)) {
+            shared = std::make_shared<const std::vector<float>>(std::move(image));
+        }
+    } catch (...) {
+        finish(key, nullptr);
+        throw;
+    }
+    finish(key, shared);
+
     return shared;
+}
+
+void
+Cache::finish(const std::vector<uint64_t>& key,
+              const std::shared_ptr<const std::vector<float>>& image)
+{
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        const auto rendering = std::find(_rendering.begin(), _rendering.end(), key);
+        if (rendering != _rendering.end()) {
+            _rendering.erase(rendering);
+        }
+        if (image) {
+            _entries.push_front(Entry { key, image });
+            while (_entries.size() > _capacity) {
+                _entries.pop_back();
+            }
+        }
+    }
+    _changed.notify_all();
 }
 
 std::size_t

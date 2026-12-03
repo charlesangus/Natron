@@ -120,7 +120,6 @@ inline constexpr InputSpec kLensFlareInputs[] = {
 struct LensFlareOp {
     struct Params {
         double sensorWidth;
-        double sensorHeight;
         double fStop;
         int wavelengths;
         int subWavelengths;
@@ -174,6 +173,13 @@ struct LensFlareOp {
      **/
     void onKnobsAboutToBeLoaded(KnobHolder* knobHolder,
                                 const Serialization::NodeSerialization& serialization);
+
+    /**
+     * @brief The same for a preset or pasted settings applied to the existing node; the panel and
+     * the Python attributes follow the new groups.
+     **/
+    void onPresetAboutToBeApplied(KnobHolder* knobHolder,
+                                  const Serialization::NodeSerialization& serialization);
 
     struct LightKnobs {
         int number = 0;
@@ -255,6 +261,11 @@ private:
                           const std::string& text);
     void writeLightList();
     void lightsChanged();
+    std::string savedLightList(const Serialization::NodeSerialization& serialization) const;
+    // Creates and deletes light groups so that exactly the lights wanted exist; true if any did.
+    bool syncLights(const std::vector<int>& wanted);
+    // Makes the groups follow the lights knob after it was set other than by Add or Remove Light.
+    void reconcileLights();
     bool isCoatingTrigger(KnobI* k) const;
     std::string coatingSourceText() const;
     void refillCoatings(bool asDefault = false);
@@ -323,11 +334,11 @@ private:
                    const std::function<bool()>& aborted,
                    float* rgb);
 
-    void setLensError(const std::string& message);
+    void setRenderError(const std::string& message);
 
     std::unique_ptr<LensFlareTraceCache> _traceCache;
-    std::mutex _lensErrorMutex;
-    std::string _lensError;
+    std::mutex _renderErrorMutex;
+    std::string _renderError;
 };
 
 NATRON_NAMESPACE_EXIT

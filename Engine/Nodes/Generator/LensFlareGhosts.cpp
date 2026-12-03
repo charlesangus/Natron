@@ -158,7 +158,7 @@ DiscMesh::vertices(double radius,
                    int divisions)
 {
     std::vector<Vec2> out;
-    out.reserve(vertexCount(divisions));
+    out.reserve((std::size_t)vertexCount(divisions));
     out.push_back(Vec2());
     for (int ring = 0; ring < divisions; ++ring) {
         const double scale = (double)(ring + 1) / divisions;
@@ -176,7 +176,7 @@ std::vector<std::array<int, 3>>
 DiscMesh::triangles(int divisions)
 {
     std::vector<std::array<int, 3>> out;
-    out.reserve(triangleCount(divisions));
+    out.reserve((std::size_t)triangleCount(divisions));
     for (int ring = 0; ring < divisions; ++ring) {
         const int inner = ring - 1;
         int innerPoint = 0;
@@ -198,7 +198,7 @@ DiscMesh::triangles(int divisions)
 std::vector<std::array<int, 6>>
 DiscMesh::neighbours(int divisions)
 {
-    std::vector<std::array<int, 6>> out(vertexCount(divisions));
+    std::vector<std::array<int, 6>> out((std::size_t)vertexCount(divisions));
     std::vector<int> filled(out.size(), 0);
     for (std::array<int, 6>& n : out) {
         n.fill(-1);
@@ -217,7 +217,7 @@ double
 DiscMesh::triangleArea(double radius,
                        int divisions)
 {
-    return std::numbers::pi * radius * radius / triangleCount(divisions);
+    return std::numbers::pi * radius * radius / (double)triangleCount(divisions);
 }
 
 Optics::Vec3
@@ -473,7 +473,7 @@ buildGhostMesh(const GhostGrid& grid,
     mesh.ghostIndex = grid.ghostIndex;
     mesh.divisions = grid.divisions;
     const int wavelengthCount = (int)rays.size();
-    const int vertexCount = DiscMesh::vertexCount(grid.divisions);
+    const std::size_t vertexCount = (std::size_t)DiscMesh::vertexCount(grid.divisions);
     const std::vector<std::array<int, 3>> triangles = DiscMesh::triangles(grid.divisions);
     const double originalArea = DiscMesh::triangleArea(grid.radius, grid.divisions);
 
@@ -516,7 +516,7 @@ buildGhostMesh(const GhostGrid& grid,
         out.reflectance.assign(vertexCount, 0.f);
         out.rrel.assign(vertexCount, 0.f);
         out.stop.resize(vertexCount);
-        for (int v = 0; v < vertexCount; ++v) {
+        for (std::size_t v = 0; v < vertexCount; ++v) {
             const Optics::TraceResult& r = rays[w][v];
             if (r.valid && std::isfinite(r.reflectance)) {
                 out.position[v] = Vec2 { r.ray.position.x, r.ray.position.y };

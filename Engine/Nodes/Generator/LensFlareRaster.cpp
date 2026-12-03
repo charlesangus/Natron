@@ -259,6 +259,10 @@ namespace {
         double ox = 0.;
         double sy = 0.;
         double oy = 0.;
+        // The window's origin in buffer pixels. Vertices are snapped before it is subtracted, so
+        // that a vertex snaps the same way in every window and tiles match the whole frame.
+        int64_t windowX = 0;
+        int64_t windowY = 0;
     };
 
     void
@@ -275,14 +279,16 @@ namespace {
             Vertex& v = (*vertices)[i];
             const double mx = keep * first.position[i].x + blend * second.position[i].x;
             const double my = keep * first.position[i].y + blend * second.position[i].y;
-            v.px = map.sx * mx + map.ox;
-            v.py = map.sy * my + map.oy;
+            const double frameX = map.sx * mx + map.ox;
+            const double frameY = map.sy * my + map.oy;
+            v.px = frameX - (double)map.windowX;
+            v.py = frameY - (double)map.windowY;
             if (!std::isfinite(v.px) || !std::isfinite(v.py) || std::fabs(v.px) >= kGuardPixels || std::fabs(v.py) >= kGuardPixels) {
                 continue;
             }
             v.ok = true;
-            v.x = std::llround(v.px * (double)kSubpixel);
-            v.y = std::llround(v.py * (double)kSubpixel);
+            v.x = std::llround(frameX * (double)kSubpixel) - map.windowX * kSubpixel;
+            v.y = std::llround(frameY * (double)kSubpixel) - map.windowY * kSubpixel;
             v.intensity = (float)(keep * first.intensity[i] + blend * second.intensity[i]);
             v.reflectance = (float)(keep * first.reflectance[i] + blend * second.reflectance[i]);
             v.rrel = (float)(keep * first.rrel[i] + blend * second.rrel[i]);
@@ -407,9 +413,11 @@ rasteriseGhosts(const std::vector<GhostMesh>& meshes,
     const double sensorHeightMm = settings.sensorWidthMm * formatHeight / formatWidth;
     FilmMap map;
     map.sx = scale * formatWidth / (settings.pixelAspectRatio * settings.sensorWidthMm);
-    map.ox = scale * (settings.format.x1 + formatWidth / 2.) / settings.pixelAspectRatio - (double)settings.window.x1 * factor;
+    map.ox = scale * (settings.format.x1 + formatWidth / 2.) / settings.pixelAspectRatio;
     map.sy = scale * formatHeight / sensorHeightMm;
-    map.oy = scale * (settings.format.y1 + formatHeight / 2.) - (double)settings.window.y1 * factor;
+    map.oy = scale * (settings.format.y1 + formatHeight / 2.);
+    map.windowX = (int64_t)settings.window.x1 * factor;
+    map.windowY = (int64_t)settings.window.y1 * factor;
 
     Shading shading;
     shading.image = &image;
@@ -420,8 +428,8 @@ rasteriseGhosts(const std::vector<GhostMesh>& meshes,
     const int bandCount = (target.height + kBandRows - 1) / kBandRows;
     std::atomic<bool> stopped(false);
     std::vector<Vertex> vertices;
-    std::vector<int> bandStart(bandCount + 1);
-    std::vector<int> bandFill(bandCount);
+    std::vector<std::size_t> bandStart(bandCount + 1);
+    std::vector<std::size_t> bandFill(bandCount);
     std::vector<int> binned;
     std::vector<int> busyBands;
     std::vector<std::array<int64_t, 2>> triangleRows;
@@ -439,7 +447,7 @@ rasteriseGhosts(const std::vector<GhostMesh>& meshes,
         if ((size_t)samples != colours.size()) {
             continue;
         }
-        const int triangleCount = (int)mesh.indices.size() / 3;
+        const int triangleCount = (int)(mesh.indices.size() / 3);
 
         for (int s = 0; s < samples; ++s) {
             if (aborted && aborted()) {
@@ -511,7 +519,7 @@ rasteriseGhosts(const std::vector<GhostMesh>& meshes,
                 const int band = busyBands[i];
                 const int rowBegin = band * kBandRows;
                 const int rowEnd = std::min(rowBegin + kBandRows, target.height);
-                for (int j = bandStart[band]; j < bandStart[band + 1]; ++j) {
+                for (std::size_t j = bandStart[band]; j < bandStart[band + 1]; ++j) {
                     const int t = binned[j];
                     const Vertex& a = vertices[mesh.indices[3 * t]];
                     const Vertex& b = vertices[mesh.indices[3 * t + 1]];

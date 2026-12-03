@@ -652,3 +652,43 @@ TEST_F(USDShaderTweakTest, RowsValuesAndAnimationSurviveSaveAndLoad)
     ASSERT_TRUE(stage != nullptr);
     EXPECT_NEAR(0.2f, getInput<float>(stage, "/Looks/A/Surface", "roughness"), 1e-6);
 }
+
+TEST_F(USDShaderTweakTest, RemovingARowDropsItsTweakFromTheLayer)
+{
+    NodePtr node = createTweak("/Looks/A");
+    ASSERT_TRUE(node != nullptr);
+    std::shared_ptr<USDShaderTweak> effect = effectOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    const int colour = effect->addTweak("Surface", "diffuseColor", "color3f", std::vector<double> { 0.8, 0.1, 0.1 });
+    const int scalar = effect->addTweak("Surface", "roughness", "float", std::vector<double> { 0.3 });
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &payload));
+    PXR_NS::SdfLayerRefPtr layer = getTopLayer(payload);
+    ASSERT_TRUE(layer != nullptr);
+    ASSERT_TRUE(bool(layer->GetAttributeAtPath(PXR_NS::SdfPath("/Looks/A/Surface.inputs:diffuseColor"))));
+    ASSERT_TRUE(bool(layer->GetAttributeAtPath(PXR_NS::SdfPath("/Looks/A/Surface.inputs:roughness"))));
+    const U64 before = node->getHashValue();
+
+    // The row's Remove button removes it on the next event loop pass.
+    KnobButtonPtr remove = getKnob<KnobButton>(node, USDShaderTweak::getRowKnobName(colour, kUSDShaderTweakRowRemove));
+    ASSERT_TRUE(remove != nullptr);
+    remove->trigger();
+    remove.reset();
+    QCoreApplication::processEvents();
+    ASSERT_EQ((std::vector<int> { scalar }), effect->getTweakIds());
+    EXPECT_TRUE(node->getKnobByName(USDShaderTweak::getRowKnobName(colour, kUSDShaderTweakRowValue)) == nullptr);
+    EXPECT_NE(before, node->getHashValue());
+
+    ScenePayload removed;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(node, &removed));
+    PXR_NS::SdfLayerRefPtr removedLayer = getTopLayer(removed);
+    ASSERT_TRUE(removedLayer != nullptr);
+    EXPECT_NE(layer, removedLayer);
+    EXPECT_FALSE(bool(removedLayer->GetAttributeAtPath(PXR_NS::SdfPath("/Looks/A/Surface.inputs:diffuseColor"))));
+    EXPECT_TRUE(bool(removedLayer->GetAttributeAtPath(PXR_NS::SdfPath("/Looks/A/Surface.inputs:roughness"))));
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(removed);
+    ASSERT_TRUE(stage != nullptr);
+    expectColor(PXR_NS::GfVec3f(0.2f, 0.4f, 0.6f), getInput<PXR_NS::GfVec3f>(stage, "/Looks/A/Surface", "diffuseColor"), "A diffuse");
+    EXPECT_NEAR(0.3f, getInput<float>(stage, "/Looks/A/Surface", "roughness"), 1e-6);
+}

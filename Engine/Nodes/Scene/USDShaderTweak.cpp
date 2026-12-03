@@ -898,6 +898,8 @@ USDShaderTweak::removeTweak(int id)
         }
     }
     applyTweakList(specs);
+    // Deleting knobs evaluates nothing: without this the viewers keep the removed row's tweak.
+    incrHashAndEvaluate(true, false);
 }
 
 std::vector<int>

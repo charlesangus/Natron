@@ -29,3 +29,9 @@ MoonRay render suites time out at 300 s now and then on the remote gates: USDRen
 - from: bosley-executor
 
 `VolumeRender_Test.cpp:699` fails now and then on the remote gates: "the 24 a second shutter does not blur" (darkened24 4.7e-05 against 0.05 × stillTrail; engine "fresh, converged"). Seen on m355-gate3 (run 47036126484, F2 base) and f22-r4c (run 47039177116), while m716-gate2 (47036585896, F2 base, same hour) passed it. Neither change touches volume velocity or Cycles motion blur. Find why the 24 fps shutter render sometimes has no motion blur (velocity field or shutter not applied on a fresh engine, a race with the stage rate edit, or a converged render taken before the edit lands), and make the test deterministic.
+
+### 2026-12-03T09:00:00Z — change-request — USDWrite leaves string-typed natron:// texture paths unexported
+- refs: M355, M343, F2
+- from: bosley-executor
+
+USDWrite rewrites `natron://` texture URIs to exported files through `UsdUtilsModifyAssetPaths`, which only sees `asset`-typed values. Native Cycles `image_texture` `filename` is a string input (the builder authors it that way, and M355's USDShaderTweak now swaps images into it), so a written stage keeps the `natron://` string, which nothing outside Natron can read. Make USDWrite also export and rewrite string inputs that the shader manifest marks as image files (same `ShaderAuthoring::findImageSettings` lookup M355 uses), and add a round-trip test. Check whether builder-authored Cycles image textures with live sources have the same gap today.

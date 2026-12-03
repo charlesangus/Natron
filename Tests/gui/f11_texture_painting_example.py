@@ -1,6 +1,6 @@
 """GUI variant of make_example.py: builds the example, paints a first session, bakes, saves and screenshots.
 
-    Tests/gui/run-gui-test.sh examples/texture-painting/make_example_gui.py
+    Tests/gui/run-gui-test.sh Tests/gui/f11_texture_painting_example.py
 
 After make_example.build(), the script opens Paint's panel, paints a red stroke across the sphere with the
 mouse (strokes cannot be created from Python), tumbles the view with Ctrl+left, which closes the session

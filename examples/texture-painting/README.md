@@ -12,9 +12,9 @@ what it is for, and four backdrops group the graph left to right.
 The output defaults to `texture-painting.ntpz` beside the script, or `$NATRON_EXAMPLE_OUT`. Bakes land in
 `textures/` beside the saved project (`[Project]/textures/...`).
 
-Strokes cannot be created from Python, so this project opens unpainted. `make_example_gui.py` is the
+Strokes cannot be created from Python, so this project opens unpainted. `Tests/gui/f11_texture_painting_example.py` is the
 variant that paints a first session through the Viewer with synthetic mouse events, bakes it and saves; the
-GUI gate runs it with `Tests/gui/run-gui-test.sh examples/texture-painting/make_example_gui.py` and
+GUI gate runs it with `Tests/gui/run-gui-test.sh Tests/gui/f11_texture_painting_example.py` and
 screenshots the graph and the 3D view (`example-graph-and-3d.png` in `$NATRON_GUI_TEST_OUT`).
 
 ## The graph

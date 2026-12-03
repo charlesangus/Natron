@@ -70,11 +70,6 @@ thinLensFocusDistanceMm(double focalLengthMm,
     if (!std::isfinite(focalLengthMm) || !std::isfinite(offsetMm) || (offsetMm == 0.)) {
         return kInfinity;
     }
-    if (offsetMm <= -focalLengthMm) {
-        // The sensor is at or inside the lens: no image forms and the blur vanishes.
-        return -std::numeric_limits<double>::min();
-    }
-
     return focalLengthMm * (focalLengthMm + offsetMm) / offsetMm;
 }
 

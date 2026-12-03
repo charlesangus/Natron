@@ -79,8 +79,8 @@ struct DepthOfFieldParams {
 
 /**
  * @brief The distance in millimetres a thin lens of focalLengthMm focuses at with its sensor
- * offsetMm beyond the focal plane: f (f + offset) / offset, +infinity at 0, negative for a
- * negative offset (a virtual focus past infinity).
+ * offsetMm beyond the focal plane: f (f + offset) / offset, +infinity at 0, negative for an
+ * offset between -f and 0 (a virtual focus past infinity), and between 0 and f below -f.
  **/
 double thinLensFocusDistanceMm(double focalLengthMm,
                                double offsetMm) WARN_UNUSED_RETURN;

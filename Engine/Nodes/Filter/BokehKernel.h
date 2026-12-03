@@ -413,8 +413,9 @@ struct BokehHighlight {
         added = (added > 0.f) ? added : 0.f;
         if (rolloff > 0.f && added > 0.f) {
             const float room = rolloff - v;
-            const float cap = room * room / (4.f * (rolloff - threshold));
-            added = added * cap / (added + cap);
+            const float cap = room * (0.25f * (room / (rolloff - threshold)));
+            // The harmonic combination a·c/(a+c), divided by the larger term so neither overflows.
+            added = (added <= cap) ? added / (1.f + added / cap) : cap / (1.f + cap / added);
         }
 
         return v + added;

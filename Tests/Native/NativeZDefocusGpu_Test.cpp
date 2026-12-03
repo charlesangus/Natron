@@ -600,6 +600,11 @@ TEST_F(NativeZDefocusGpuTest, EdgeModesMatchTheCpu)
         ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string(mode)));
         expectParity(zdefocus, std::string("edge mode ") + mode);
     }
+
+    // Depth read past its edge in Black mode is zero, which the bias still shifts.
+    ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string("black")));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamDepthBias, { 0.25 }));
+    expectParity(zdefocus, "edge mode black, depth bias 0.25");
 }
 
 // A traced lens's kernels per slice, cell by cell and blended across the cells' edges, at either

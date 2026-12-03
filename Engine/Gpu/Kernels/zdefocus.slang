@@ -159,7 +159,7 @@ uint rawDepthBits(int x, int y)
     const int y1 = int(metaBuf[kMetaDepthY1]);
     int2 at;
     if (!edgePixel(int2(x, y), int4(x1, y1, int(metaBuf[kMetaDepthX2]), int(metaBuf[kMetaDepthY2])), edgeModeFromFlags(params.flags, kEdgeBlackFlag), at))
-        return 0u;
+        return adjustDepthBits(0u);
     const uint bits = depthBuf[params.depthOffset + uint(at.y - y1) * params.depthStride + uint(at.x - x1) * ((params.flags >> 16) & 255u) + (params.flags >> 24)];
     return adjustDepthBits(bits);
 }
@@ -274,8 +274,8 @@ float boostShape(float v)
     if (params.rolloff > 0.0 && added > 0.0)
     {
         const float room = params.rolloff - v;
-        const float cap = room * room / (4.0 * (params.rolloff - params.threshold));
-        added = added * cap / (added + cap);
+        const float cap = room * (0.25 * (room / (params.rolloff - params.threshold)));
+        added = (added <= cap) ? added / (1.0 + added / cap) : cap / (1.0 + cap / added);
     }
     return v + added;
 }

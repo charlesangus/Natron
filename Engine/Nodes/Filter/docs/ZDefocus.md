@@ -112,9 +112,10 @@ Filmback Offset. Under Filmback Offset the focus is set by the sensor's travel i
 depth, and the Focal Plane and the Focal Point are disabled (the Focal Point's overlay is hidden): `filmbackOffset` (default 0, shown from -5 to 5) is how many millimetres the sensor sits
 beyond its position for focus at infinity. In plain words, for a lens of focal length `f` the image
 equation gives the focus distance as `f` times (`f` plus the offset) divided by the offset: an offset of 0
-focuses at infinity, a positive offset focuses closer the larger it is, and an offset at or below
-minus `f` leaves no image, so the blur vanishes. A negative offset above that racks past infinity,
-where nothing is in focus and every depth is blurred as if in front of the focus. A traced lens
+focuses at infinity, and a positive offset focuses closer the larger it is. A negative offset above
+minus `f` racks past infinity, where nothing is in focus and every depth is blurred as if in front of
+the focus. Below minus `f` the same equation puts the focus nearer than the focal length, where every
+depth takes the largest blur. A traced lens
 takes the same offset from its entrance pupil rather than from the thin lens's centre.
 
 **Size Scale.** `sizeScale` (default 1, 0 to 10, Lens mode) multiplies the circle of confusion

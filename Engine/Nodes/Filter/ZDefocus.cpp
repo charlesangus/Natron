@@ -67,6 +67,7 @@
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/Prescription.h"
 #include "Engine/PoolParallelFor.h"
+#include "Engine/PythonUndoCommands.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuBlur.h"
@@ -3079,10 +3080,10 @@ ZDefocus::knobChanged(KnobI* k,
         const int index = filmFormat->getValue();
         KnobDoublePtr width = _filmBackWidth.lock();
 
-        if (width && (index > 0) && (index < (int)formats.size())) {
-            beginChanges();
+        if (width && (index > 0) && (index < (int)formats.size()) && (width->getValue() != formats[(std::size_t)index].widthMm)) {
+            // Recorded into the choice's own undo step, so undoing the choice restores a custom width.
+            recordKnobEdit(width);
             width->setValue(formats[(std::size_t)index].widthMm);
-            endChanges();
         }
         refreshFilmFormat();
 

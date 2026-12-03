@@ -1234,6 +1234,29 @@ TEST_F(NativeDefocusTest, FilmFormatSetsTheFilmBackWidth)
     EXPECT_DOUBLE_EQ(30., width->getValue());
 }
 
+// Loading a project restores the knobs after creation refreshed them, so the load refreshes them again.
+TEST_F(NativeDefocusTest, LoadedSizeFromLensEnablesSizeScale)
+{
+    NodePtr source = makeParitySource();
+    NodePtr node = makeDefocus(source, NodePtr(), 10.);
+    ASSERT_TRUE(bool(node));
+    KnobIPtr size = node->getKnobByName(kDefocusParamSize);
+    KnobIPtr focusSide = node->getKnobByName(kDefocusParamFocusSide);
+    KnobIPtr sizeScale = node->getKnobByName(kDefocusParamSizeScale);
+    ASSERT_TRUE(size != nullptr);
+    ASSERT_TRUE(focusSide != nullptr);
+    ASSERT_TRUE(sizeScale != nullptr);
+    ASSERT_TRUE(setKnobValues(node, kDefocusParamSizeFromLens, { 1. }));
+    size->setAllDimensionsEnabled(true);
+    focusSide->setAllDimensionsEnabled(true);
+    sizeScale->setAllDimensionsEnabled(false);
+
+    node->getEffectInstance()->onKnobsLoaded();
+    EXPECT_FALSE(size->isEnabled(0));
+    EXPECT_FALSE(focusSide->isEnabled(0));
+    EXPECT_TRUE(sizeScale->isEnabled(0));
+}
+
 // The thin-lens offset that focuses 50 mm at 5 m sizes the blur as a Focus Distance of 5 m, and an
 // offset of 0 focuses at infinity.
 TEST_F(NativeDefocusTest, FilmbackOffsetMatchesTheFocusDistance)
@@ -1383,6 +1406,24 @@ TEST(BokehHighlightShape, UnboostInvertsTheShapedBoost)
     for (float v = 1.05f; v < 7.9f; v += 0.37f) {
         EXPECT_NEAR(v, h.unboost(h.boost(v)), 1e-3f) << v;
     }
+}
+
+TEST(BokehHighlightShape, RolloffStaysFiniteWhenTheShapedBoostOverflows)
+{
+    BokehHighlight h;
+    h.threshold = 1.f;
+    h.gamma = 10.f;
+    h.rolloff = 1e6f;
+    for (float v : { 2.f, 1e3f, 1e5f, 9.9e5f }) {
+        const float boosted = h.boost(v);
+        EXPECT_TRUE(std::isfinite(boosted)) << v;
+        EXPECT_GE(boosted, v) << v;
+        EXPECT_LT(boosted, h.rolloff) << v;
+    }
+    h.rolloff = 3e38f;
+    const float boosted = h.boost(1e30f);
+    EXPECT_TRUE(std::isfinite(boosted));
+    EXPECT_GE(boosted, 1e30f);
 }
 
 TEST(BokehHighlightShape, ShapedBoostIsMonotoneAndInvertible)

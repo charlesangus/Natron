@@ -1,17 +1,8 @@
-"""Checks ZDefocus's lens camera and focus controls in the running GUI and takes the screenshots for the gate.
+"""ZDefocus's film format, focus method, lens coverage and new knobs in the running GUI.
 
-ZDefocus is put in Lens mode with a traced Petzval lens (Classic Designs/petzval100) over a grid of
-point lights. Sections (all by default; CAMFOCUS_GUI_SECTIONS selects some, comma-separated):
-    film-format   Super 35 4-perf sets Film Back Width to the table's width and disables it; Custom enables it
-    focus-method  Filmback Offset disables Focal Plane and enables Filmback Offset; Focal Plane reverses it
-    coverage      Lens Coverage 0 and 2 render differently, one screenshot of each
-    panel         every new knob has a visible widget once the scrolling panel is scrolled to it, screenshotted
-
-The project format is a small FORMAT_SIZE and the lens is traced at Draft quality so traced CPU renders finish
-in seconds. A render counts as finished once the GL viewer's natronViewerStale property is false after a stale
-transition (natronViewerStaleTransitions grew), the stale cue is hidden and the grab holds still for STABLE_S.
-Only differences between renders are checked, never absolute brightness. Results and screenshots go
-where Tests/gui/run-gui-test.sh puts them; see guitest.py. Remote: build.sh --gui "Tests/gui/m473_camera_focus.py".
+CAMFOCUS_GUI_SECTIONS selects sections, comma-separated, from ALL_SECTIONS.
+A render counts as finished only after the GL viewer's natronViewerStale went true and back to false
+(natronViewerStaleTransitions grew): reading the viewer before that grabs the previous frame.
 """
 import os
 import sys

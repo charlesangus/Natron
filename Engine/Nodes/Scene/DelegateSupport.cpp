@@ -25,6 +25,7 @@
 
 #include "DelegateSupport.h"
 
+#include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 #include "Engine/Nodes/Scene/VolumeFields.h"
 
 #include <algorithm>
@@ -33,6 +34,8 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include <pxr/base/vt/array.h>
@@ -740,6 +743,70 @@ isVolumeWarningLine(const std::string& line)
     const size_t rendersOnly = line.find(kRendersOnly);
 
     return (rendersOnly != std::string::npos) && (line.find(kSkipsFields, rendersOnly) != std::string::npos);
+}
+
+namespace {
+    std::string
+    joinLines(const std::vector<std::string>& lines)
+    {
+        std::string text;
+        for (const std::string& line : lines) {
+            if (!text.empty()) {
+                text += '\n';
+            }
+            text += line;
+        }
+
+        return text;
+    }
+} // anon namespace
+
+std::string
+mtlxWarningText(const std::vector<MtlxMaterialReport>& reports,
+                const std::string& rendererName)
+{
+    std::map<std::pair<std::string, std::string>, std::vector<std::string>> byNode;
+    std::map<std::string, std::vector<std::string>> byReason;
+    for (const MtlxMaterialReport& report : reports) {
+        const std::string material = report.material.GetString();
+        for (const MtlxUntranslatable& missing : report.untranslatable) {
+            if (missing.nodeDef.empty()) {
+                appendName(&byReason[missing.detail], material);
+            } else {
+                appendName(&byNode[std::make_pair(missing.nodeDef, missing.detail)], material);
+            }
+        }
+    }
+    std::vector<std::string> lines;
+    for (const auto& node : byNode) {
+        const std::string detail = node.first.second.empty() ? std::string() : " (" + node.first.second + ")";
+        lines.push_back(rendererName + " cannot translate MaterialX node " + node.first.first + detail + " in materials: " + joinNames(node.second));
+    }
+    for (const auto& reason : byReason) {
+        const std::string detail = reason.first.empty() ? std::string() : " (" + reason.first + ")";
+        lines.push_back(rendererName + " cannot translate the MaterialX networks" + detail + " of materials: " + joinNames(reason.second));
+    }
+
+    return joinLines(lines);
+}
+
+std::string
+mtlxInfoText(const std::vector<MtlxMaterialReport>& reports,
+             const std::string& rendererName)
+{
+    std::map<std::pair<std::string, std::string>, std::vector<std::string>> byInput;
+    for (const MtlxMaterialReport& report : reports) {
+        const std::string material = report.material.GetString();
+        for (const MtlxApproximation& approximation : report.approximations) {
+            appendName(&byInput[std::make_pair(approximation.nodeDef, approximation.input)], material);
+        }
+    }
+    std::vector<std::string> lines;
+    for (const auto& input : byInput) {
+        lines.push_back(rendererName + " only approximates input " + input.first.second + " of MaterialX node " + input.first.first + " in materials: " + joinNames(input.second));
+    }
+
+    return joinLines(lines);
 }
 } // namespace DelegateSupport
 

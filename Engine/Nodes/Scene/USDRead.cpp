@@ -252,8 +252,8 @@ USDRead::initializeKnobs()
     KnobFilePtr filename = createKnob<KnobFile>(tr("File"));
 
     filename->setName(kUSDReadParamFile);
-    filename->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz) or Alembic file (.abc) to read."));
-    filename->setFileExtensions({ "usd", "usda", "usdc", "usdz", "abc" });
+    filename->setHintToolTip(tr("The USD file (.usd, .usda, .usdc, .usdz), MaterialX file (.mtlx) or Alembic file (.abc) to read."));
+    filename->setFileExtensions({ "usd", "usda", "usdc", "usdz", "mtlx", "abc" });
     page->addKnob(filename);
     _filename = filename;
 

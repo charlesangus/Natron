@@ -108,6 +108,9 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/MoonRaySettings.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxColour.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxDiagnostics.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
@@ -132,6 +135,7 @@
 #include "Engine/Nodes/Scene/StormTextureBudget.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/PoolParallelFor.h"
+#include "Engine/Project.h"
 #include "Engine/TLSHolder.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -957,7 +961,8 @@ typedef std::unique_ptr<UsdImagingGLEngine, EngineDeleter> EnginePtr;
  * engine made with subdivides subdivides the meshes that author subdivision. A StormIdEngine
  * (stormIds) is made for Storm on the GPU. Only an engine made with wantFilter gets a
  * SceneDrawFilter, whose renderInstanceId goes to *filterId if given; the viewer's draw states
- * mean nothing to the others.
+ * mean nothing to the others. The engine's MtlxSceneIndex instances convert MaterialX colours into
+ * mtlxColour, and their renderInstanceIds go to *mtlxIds if given.
  **/
 EnginePtr
 newEngine(const UsdImagingGLEngine::Parameters& parameters,
@@ -966,13 +971,16 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
           bool subdivides,
           bool stormIds,
           bool wantFilter,
-          std::string* filterId = nullptr)
+          std::string* filterId = nullptr,
+          const std::shared_ptr<const MtlxColour>& mtlxColour = std::shared_ptr<const MtlxColour>(),
+          std::vector<std::string>* mtlxIds = nullptr)
 {
     EnginePtr engine(nullptr, EngineDeleter { cycles, stormIds });
     std::unique_ptr<SceneDrawFilter::EngineScope> scope;
     if (wantFilter) {
         scope.reset(new SceneDrawFilter::EngineScope);
     }
+    const MtlxSceneIndex::EngineScope mtlxScope(mtlxColour);
     const std::function<void()> make = [&]() {
         engine.reset(EngineLifecycle::run([&]() -> UsdImagingGLEngine* {
             EngineLifecycle::registerAllSceneIndices();
@@ -984,6 +992,9 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
         }));
         if (scope && filterId) {
             *filterId = scope->getInstanceId();
+        }
+        if (mtlxIds) {
+            *mtlxIds = mtlxScope.instanceIds();
         }
     };
 
@@ -1002,6 +1013,44 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
     }
 
     return engine;
+}
+
+const std::string&
+mtlxColourKey(const std::shared_ptr<const MtlxColour>& colour)
+{
+    static const std::string none;
+
+    return colour ? colour->cacheKey() : none;
+}
+
+// Outside any sync of the engine the indices belong to: a change of colour sends scene notices.
+void
+recolourMtlx(const std::vector<std::string>& instanceIds,
+             const std::shared_ptr<const MtlxColour>& colour)
+{
+    for (const std::string& id : instanceIds) {
+        const MtlxSceneIndexPtr index = MtlxSceneIndex::find(id);
+        if (MtlxSceneIndex* found = get_pointer(index)) {
+            found->setColour(colour);
+        }
+    }
+}
+
+std::shared_ptr<MtlxDiagnostics>
+attachMtlxDiagnostics(const std::vector<std::string>& instanceIds)
+{
+    if (instanceIds.empty()) {
+        return std::shared_ptr<MtlxDiagnostics>();
+    }
+    const std::shared_ptr<MtlxDiagnostics> diagnostics = std::make_shared<MtlxDiagnostics>();
+    for (const std::string& id : instanceIds) {
+        const MtlxSceneIndexPtr index = MtlxSceneIndex::find(id);
+        if (MtlxSceneIndex* found = get_pointer(index)) {
+            found->setDiagnosticsSink(diagnostics);
+        }
+    }
+
+    return diagnostics;
 }
 
 // Storm's texture memory limit per volume field, in MB: the setting when the render sets it, else
@@ -1060,6 +1109,16 @@ struct EngineEntry {
     // found since the stage or the delegate last changed.
     std::string supportWarning;
     bool supportChecked = false;
+    // The renderInstanceIds of the engine's MtlxSceneIndex instances, the cacheKey() of the colour
+    // they convert into, and where they report each material; null without any. mtlxWarning and
+    // mtlxInfo are what was made of the reports at their version mtlxVersion.
+    std::vector<std::string> mtlxInstanceIds;
+    std::string mtlxKey;
+    std::shared_ptr<MtlxDiagnostics> mtlxDiagnostics;
+    std::uint64_t mtlxVersion = 0;
+    bool mtlxRead = false;
+    std::string mtlxWarning;
+    std::string mtlxInfo;
     // The stage's volumes, found once per stage edit, and what their fields at volumeTime and the
     // write count volumeWrites lack; a field's file can change in time, so on a stage that may vary
     // in time that is checked again at each new time.
@@ -1098,7 +1157,9 @@ struct EngineEntry {
     U64 writeCount = 0;
     // What the delegate could not render of that render's stage, by DelegateSupport and by its
     // log, and the errors it logged naming no prim of it; empty for a delegate that reports neither.
+    // info is what it renders only approximately.
     std::string warning;
+    std::string info;
     std::string errors;
     HydraRender::RenderTrace trace;
     std::string device;
@@ -2208,8 +2269,13 @@ RenderThread::makeEngine(EngineEntry& entry,
     std::string startError;
     {
         TfErrorMark mark;
-        entry.engine = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), _gl && RenderDelegates::isStorm(renderer), false);
+        std::vector<std::string> mtlxIds;
+        entry.engine = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), _gl && RenderDelegates::isStorm(renderer), false, nullptr, request.mtlxColour, &mtlxIds);
         ++gEngineBuilds;
+        entry.mtlxDiagnostics = attachMtlxDiagnostics(mtlxIds);
+        entry.mtlxInstanceIds.swap(mtlxIds);
+        entry.mtlxKey = mtlxColourKey(request.mtlxColour);
+        entry.mtlxRead = false;
         // The engine reports a delegate it could not start as coding errors and renders nothing.
         if (entry.engine->GetCurrentRendererId() != TfToken(renderer)) {
             for (TfErrorMark::Iterator it = mark.GetBegin(); it != mark.GetEnd(); ++it) {
@@ -2406,6 +2472,15 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         // What the buffers hold was drawn under the old settings.
         entry.rendered = false;
     }
+    // Retranslating only the MaterialX materials costs the delegate far less than a new engine,
+    // which would sync the whole stage again.
+    bool recoloured = false;
+    const std::string colourKey = mtlxColourKey(request.mtlxColour);
+    if (colourKey != entry.mtlxKey) {
+        recolourMtlx(entry.mtlxInstanceIds, request.mtlxColour);
+        entry.mtlxKey = colourKey;
+        recoloured = !entry.mtlxInstanceIds.empty();
+    }
     UsdImagingGLEngine* engine = entry.engine.get();
     const GfMatrix4d view = request.frustum.ComputeViewMatrix();
     const GfMatrix4d projection = request.frustum.ComputeProjectionMatrix();
@@ -2422,7 +2497,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const bool cameraMoved = (entry.camera != request.camera) || (entry.fit != request.fit) || (entry.pixelAspect != request.pixelAspect);
     const U64 writeCount = SceneWriteBarrier::getWriteCount();
     entry.lastUse = ++_useSerial;
-    const bool sameRender = entry.rendered && !edited && (entry.writeCount == writeCount) && (entry.time == request.time) && (entry.view == view) && (entry.projection == projection) && (entry.width == width) && (entry.height == height) && (entry.framing == framing) && !cameraMoved && (entry.showRender == request.showRender) && (entry.showProxy == request.showProxy) && (entry.showGuides == request.showGuides) && (entry.cameraMotion == request.cameraMotion);
+    const bool sameRender = entry.rendered && !edited && !recoloured && (entry.writeCount == writeCount) && (entry.time == request.time) && (entry.view == view) && (entry.projection == projection) && (entry.width == width) && (entry.height == height) && (entry.framing == framing) && !cameraMoved && (entry.showRender == request.showRender) && (entry.showProxy == request.showProxy) && (entry.showGuides == request.showGuides) && (entry.cameraMotion == request.cameraMotion);
     // The windows of one request all copy the same pass of a frame still refining.
     if (sameRender && (!entry.partial || (request.refine && (request.sequence != 0) && (request.sequence == entry.partialSequence)))) {
         return &entry;
@@ -2458,7 +2533,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     // nothing it sees would wait out kRestartUnseen for one, then make the engine again.
     bool watchRestart = false;
     if (!freshEngine && RestartWatch::watches(renderer)) {
-        watchRestart = !entry.rendered || edited || (entry.writeCount != writeCount) || (entry.view != view) || (entry.projection != projection) || (entry.width != width) || (entry.height != height) || (entry.framing != framing) || cameraMoved;
+        watchRestart = !entry.rendered || edited || recoloured || (entry.writeCount != writeCount) || (entry.view != view) || (entry.projection != projection) || (entry.width != width) || (entry.height != height) || (entry.framing != framing) || cameraMoved;
         if (!watchRestart && (entry.time != request.time)) {
             watchRestart = timeVarying();
         }
@@ -2535,6 +2610,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         return true;
     };
     entry.warning.clear();
+    entry.info.clear();
     entry.errors.clear();
     entry.device.clear();
     entry.trace = HydraRender::RenderTrace();
@@ -2812,6 +2888,21 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             entry.supportWarning = CyclesAovs::isCycles(renderer) ? DelegateSupport::warningText(stage, CyclesAovs::support(), entry.rendererName) : std::string();
             entry.supportChecked = true;
         }
+        // The materials are translated as the pass syncs them, so what they report is read after it.
+        if (!entry.mtlxDiagnostics) {
+            entry.mtlxWarning.clear();
+            entry.mtlxInfo.clear();
+        } else if (!entry.mtlxRead || (entry.mtlxDiagnostics->version() != entry.mtlxVersion)) {
+            entry.mtlxVersion = entry.mtlxDiagnostics->version();
+            const std::vector<MtlxMaterialReport> reports = entry.mtlxDiagnostics->reports();
+            entry.mtlxWarning = DelegateSupport::mtlxWarningText(reports, entry.rendererName);
+            entry.mtlxInfo = DelegateSupport::mtlxInfoText(reports, entry.rendererName);
+            entry.mtlxRead = true;
+        }
+        if (!entry.mtlxWarning.empty()) {
+            entry.warning = entry.mtlxWarning + (entry.warning.empty() ? std::string() : std::string("\n") + entry.warning);
+        }
+        entry.info = entry.mtlxInfo;
         if (!entry.supportWarning.empty()) {
             entry.warning = entry.supportWarning + (entry.warning.empty() ? std::string() : std::string("\n") + entry.warning);
         }
@@ -3290,6 +3381,7 @@ RenderThread::frame(EngineEntry& entry,
             result->primPaths = entry.primPaths;
         }
         result->warning = entry.warning;
+        result->info = entry.info;
         result->errors = entry.errors;
         result->trace = entry.trace;
         if (!readAovs(entry, cancel, aovPixels, result)) {
@@ -3320,6 +3412,7 @@ RenderThread::frame(EngineEntry& entry,
     }
     result->primPaths = entry.primPaths;
     result->warning = entry.warning;
+    result->info = entry.info;
     result->errors = entry.errors;
     result->trace = entry.trace;
     if (!readAovs(entry, cancel, aovPixels, result)) {
@@ -3702,6 +3795,20 @@ framing(const Request& request)
     }
 
     return CameraUtilFraming(GfRange2f(GfVec2f(left, top), GfVec2f(right, bottom)), data);
+}
+
+std::shared_ptr<const MtlxColour>
+mtlxColourOf(const Project* project)
+{
+    if (!project) {
+        return std::shared_ptr<const MtlxColour>();
+    }
+    const ProjectColorManagementPtr colour = project->getColorManagement();
+    if (!colour) {
+        return MtlxColour::shared(OCIO_NAMESPACE::ConstConfigRcPtr(), std::string());
+    }
+
+    return MtlxColour::shared(colour->getConfig(), project->getWorkingColorSpace());
 }
 
 GfVec2d
@@ -4217,6 +4324,7 @@ namespace {
         std::map<std::uint32_t, std::string> primPaths;
         std::array<float, 8> depthFromWindow {};
         std::string warning;
+        std::string info;
         std::string errors;
         std::string device;
     };
@@ -4407,6 +4515,7 @@ recordDeviceWindow(const Request& request,
                         }
                     }
                     renderedInfo.warning = entry->warning;
+                    renderedInfo.info = entry->info;
                     renderedInfo.errors = entry->errors;
                     renderedInfo.device = entry->device;
                     ok = true;
@@ -4442,6 +4551,7 @@ recordDeviceWindow(const Request& request,
             frame->partial = renderedPartial;
             frame->sequence = request.sequence;
             frame->warning = renderedInfo.warning;
+            frame->info = renderedInfo.info;
             frame->errors = renderedInfo.errors;
             frame->device = renderedInfo.device;
             frame->valid = true;
@@ -4451,6 +4561,7 @@ recordDeviceWindow(const Request& request,
         ids = frame->ids;
         depthFromWindow = frame->depthFromWindow;
         info->warning = frame->warning;
+        info->info = frame->info;
         info->errors = frame->errors;
         info->device = frame->device;
         info->partial = frame->partial;
@@ -4962,6 +5073,8 @@ struct ProgressiveRender::Implementation {
     int maxSamples = 0;
     // The settings of the stage's render settings prim for the renderer (setSettings()).
     RendererSettings settings;
+    // The colour MaterialX constants are converted into (setMtlxColour()).
+    std::shared_ptr<const MtlxColour> mtlxColour;
     bool stopped = false;
     bool quit = false;
     // A barrier write waits for the worker to park; parkedReport is the report still to make.
@@ -4995,6 +5108,10 @@ struct ProgressiveRender::Implementation {
     std::string engineRenderer;
     // The settings the engine was made under, and the AOV its depth is read from.
     RendererSettings engineSettings;
+    // The renderInstanceIds of the engine's MtlxSceneIndex instances and the cacheKey() of the
+    // colour they convert into.
+    std::vector<std::string> engineMtlxIds;
+    std::string engineMtlxKey;
     TfToken depthAov;
     std::string rendererName;
     std::string failedRenderer;
@@ -5135,6 +5252,8 @@ struct ProgressiveRender::Implementation {
             engineLightsKnown = false;
             dropped = std::move(engine);
             engineRenderer.clear();
+            engineMtlxIds.clear();
+            engineMtlxKey.clear();
             samplesKey = TfToken();
             appliedCap = 0;
             paused = false;
@@ -5201,6 +5320,7 @@ struct ProgressiveRender::Implementation {
                     bool cycles,
                     int threads,
                     const RendererSettings& primSettings,
+                    const std::shared_ptr<const MtlxColour>& colour,
                     const SceneDrawFilter::Rules& rules,
                     std::uint64_t rulesEdits,
                     int* defaultCap,
@@ -5221,9 +5341,10 @@ struct ProgressiveRender::Implementation {
         }
         EnginePtr made;
         std::string filterId;
+        std::vector<std::string> mtlxIds;
         {
             TfErrorMark mark;
-            made = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), false, true, &filterId);
+            made = newEngine(parameters, cycles, threads, cycles && CyclesAovs::subdivides(settings), false, true, &filterId, colour, &mtlxIds);
             ++gEngineBuilds;
             if (made->GetCurrentRendererId() != TfToken(id)) {
                 std::string reasons;
@@ -5297,6 +5418,8 @@ struct ProgressiveRender::Implementation {
         engineLightsKnown = false;
         engineRenderer = id;
         engineSettings = primSettings;
+        engineMtlxIds.swap(mtlxIds);
+        engineMtlxKey = mtlxColourKey(colour);
         depthAov = moonRay ? MoonRayAovs::depthAov() : HdAovTokens->depth;
         engineThreads = threads;
         rendererName = name;
@@ -5722,6 +5845,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             const std::string id = renderer;
             const std::function<int()> threadsFn = threadsOf;
             const RendererSettings primSettings = settings;
+            const std::shared_ptr<const MtlxColour> colour = mtlxColour;
             const SceneDrawFilter::Rules rules = drawTarget();
             const std::uint64_t rulesEdits = drawEdits;
             lock.unlock();
@@ -5741,7 +5865,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             std::string error;
             int cap = 0;
-            const bool made = makeEngine(id, cycles, threads, primSettings, rules, rulesEdits, &cap, &error);
+            const bool made = makeEngine(id, cycles, threads, primSettings, colour, rules, rulesEdits, &cap, &error);
             lock.lock();
             if (!made) {
                 fail(lock, id, error, workingEdits);
@@ -5790,6 +5914,24 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 std::lock_guard<std::mutex> l(engineMutex);
                 applyChangedSettings(engine.get(), engineSettings, changed, overrides);
                 engineSettings = changed;
+            }
+            lock.lock();
+            lastSamples = -1;
+            lastUtilitySamples = 0;
+            lastConverged = false;
+            needRestart = true;
+            continue;
+        }
+        if ((mtlxColourKey(mtlxColour) != engineMtlxKey) && engineMtlxIds.empty()) {
+            engineMtlxKey = mtlxColourKey(mtlxColour);
+        }
+        if (mtlxColourKey(mtlxColour) != engineMtlxKey) {
+            const std::shared_ptr<const MtlxColour> colour = mtlxColour;
+            lock.unlock();
+            {
+                std::lock_guard<std::mutex> l(engineMutex);
+                recolourMtlx(engineMtlxIds, colour);
+                engineMtlxKey = mtlxColourKey(colour);
             }
             lock.lock();
             lastSamples = -1;
@@ -6368,6 +6510,19 @@ ProgressiveRender::setSettings(const std::map<std::string, VtValue>& settings)
     }
     _imp->settings = settings;
     ++_imp->engineChanges;
+    ++_imp->sceneEdits;
+    _imp->edited();
+}
+
+void
+ProgressiveRender::setMtlxColour(const std::shared_ptr<const MtlxColour>& colour)
+{
+    std::lock_guard<std::mutex> l(_imp->mutex);
+
+    if (mtlxColourKey(colour) == mtlxColourKey(_imp->mtlxColour)) {
+        return;
+    }
+    _imp->mtlxColour = colour;
     ++_imp->sceneEdits;
     _imp->edited();
 }

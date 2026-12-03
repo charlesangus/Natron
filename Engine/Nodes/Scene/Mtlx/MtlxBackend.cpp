@@ -1,0 +1,165 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "MtlxBackend.h"
+
+#include <cctype>
+#include <cstddef>
+#include <utility>
+
+NATRON_NAMESPACE_ENTER
+
+std::string
+mtlxUniqueName(const std::string& hint, std::set<std::string>& used)
+{
+    std::size_t start = 0;
+    while (start < hint.size() && hint[start] == '/') {
+        ++start;
+    }
+    std::string base;
+    for (std::size_t i = start; i < hint.size(); ++i) {
+        const char c = hint[i];
+        base += (std::isalnum(static_cast<unsigned char>(c)) || c == '_') ? c : '_';
+    }
+    if (base.empty()) {
+        base = "node";
+    }
+    if (std::isdigit(static_cast<unsigned char>(base.front()))) {
+        base.insert(0, 1, '_');
+    }
+    std::string name = base;
+    for (int i = 2; !used.insert(name).second; ++i) {
+        name = base + '_' + std::to_string(i);
+    }
+    return name;
+}
+
+MtlxExpansion::MtlxExpansion(std::string name, MtlxNode source, MtlxNetwork& network, std::set<std::string>& usedNames)
+    : _name(std::move(name))
+    , _source(std::move(source))
+    , _network(network)
+    , _usedNames(usedNames)
+{
+}
+
+std::string
+MtlxExpansion::addNode(const std::string& suffix, MtlxNode node)
+{
+    std::string name;
+    if (suffix.empty() && !_ownNameUsed) {
+        // The replaced node's name was reserved when it was emitted, so it is free for exactly one
+        // of its replacements; keeping it makes the native network read like the authored one.
+        _ownNameUsed = true;
+        name = _name;
+    } else {
+        name = mtlxUniqueName(suffix.empty() ? _name : _name + '_' + suffix, _usedNames);
+    }
+    _network.nodes[name] = std::move(node);
+    return name;
+}
+
+void
+MtlxExpansion::setOutput(const std::string& output, const MtlxConnection& connection)
+{
+    _outputs[output] = connection;
+}
+
+bool
+MtlxExpansion::fail(std::string detail)
+{
+    _error = std::move(detail);
+    return false;
+}
+
+MtlxBackend::MtlxBackend(std::string context)
+    : _context(std::move(context))
+{
+}
+
+void
+MtlxBackend::map(const std::string& nodeDef, MtlxNodeMapping mapping)
+{
+    _mappings[nodeDef] = std::move(mapping);
+}
+
+void
+MtlxBackend::reject(const std::string& category)
+{
+    _rejected.insert(category);
+}
+
+void
+MtlxBackend::setTerminal(MtlxTerminal terminal, const std::string& name)
+{
+    _terminals[terminal] = name;
+}
+
+void
+MtlxBackend::setFallback(MtlxNetwork network)
+{
+    _fallback = std::move(network);
+}
+
+const MtlxNodeMapping*
+MtlxBackend::mapping(const std::string& nodeDef) const
+{
+    const auto it = _mappings.find(nodeDef);
+    return it == _mappings.end() ? nullptr : &it->second;
+}
+
+bool
+MtlxBackend::isAtomic(const std::string& nodeDef) const
+{
+    const MtlxNodeMapping* found = mapping(nodeDef);
+    return found && !found->direct;
+}
+
+bool
+MtlxBackend::mapsDirectly(const std::string& nodeDef) const
+{
+    const MtlxNodeMapping* found = mapping(nodeDef);
+    return found && found->direct;
+}
+
+bool
+MtlxBackend::rejectsCategory(const std::string& category) const
+{
+    return _rejected.count(category) != 0;
+}
+
+std::string
+MtlxBackend::terminal(MtlxTerminal terminal) const
+{
+    const auto it = _terminals.find(terminal);
+    return it == _terminals.end() ? std::string() : it->second;
+}
+
+MtlxNetwork
+MtlxBackend::fallback() const
+{
+    return _fallback;
+}
+
+NATRON_NAMESPACE_EXIT

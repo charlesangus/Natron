@@ -79,7 +79,7 @@ Reference: Nuke 17's EdgeExtend (`.local/docs/nuke/html/content/reference_guide/
 
 ## Phase 238.3: Goldens, docs and sign-off
 
-- [ ] M238.P3.T1 — Goldens, description and docs
+- [x] M238.P3.T1 — Goldens, description and docs
   - files: `Tests/Native/NativeGolden_Test.cpp`, `Tests/fixtures/native-golden/EdgePush/`, `EdgePush.h` description, `Engine/Nodes/Filter/docs/EdgePush.md`, `Engine/Nodes/docs/edge-policy.md` if it names EdgeExtend
   - approach: replace the oneslice and wide cases with matte, erode, softness, fill extent and edge mask cases, then re-record them (≤256 px crops). Rewrite the doc and description, naming every knob and the kit stages.
   - verify: `ctest -R NativeGolden`; every knob is named in the doc.

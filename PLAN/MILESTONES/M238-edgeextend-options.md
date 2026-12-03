@@ -58,7 +58,7 @@ Reference: Nuke 17's EdgeExtend (`.local/docs/nuke/html/content/reference_guide/
   - approach: remove `size`, `slices`, `sliceSigmas` and `kMaxSlices`. Build a weighted pyramid of (straight colour·w, w) with [1 3 3 1] decimation, reusing Bloom's helpers, down until no level has a zero-weight pixel or it reaches 1 px. Come back up with bicubic upsampling, merge each finer level over the coarser one (`a + b(1 − αa)`), and normalise. The output is `w·src + (1 − w)·fill`; if nothing is solid, the fill is 0. The kit's `fillExtent` sets the output RoD and the RoI, which is the whole extent.
   - verify: solid pixels are unchanged; a pixel 500 px from the matte gets the nearest edge colour; nothing solid gives black with no NaN; RoD And Format fills outside the source RoD; a tiled render equals a whole-frame render bit-exact.
   - size: L
-- [ ] M238.P1.T5 — Edge mask layer output (CPU)
+- [x] M238.P1.T5 — Edge mask layer output (CPU)
   - files: `Engine/Nodes/Filter/EdgeFillKit.{h,cpp}`, `Engine/Nodes/Filter/EdgePush.{h,cpp}`, `Tests/Native/NativeEdgePush_Test.cpp`
   - approach: add an `edgeMaskLayer` layer choice: none (default), an existing layer, or a new one, the way Shuffle's output layer works (`Shuffle::getOutputLayer` and `resolveOutputLayerDesc`). When set, the node also produces that layer, filled with `alpha × (1 − w)`. RGBA is unchanged.
   - verify: the mask of a known disc matches analytically in a named layer; with none, no extra layer and RGBA bit-identical to the run with the layer set.

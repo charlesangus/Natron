@@ -1,0 +1,207 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Filter_EdgeFillKit_h
+#define Engine_Nodes_Filter_EdgeFillKit_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <memory>
+#include <vector>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Nodes/NodeSpec.h"
+#include "Engine/RectI.h"
+
+#define kEdgeFillParamMatte "matte"
+#define kEdgeFillParamSourcePremultiplied "sourcePremultiplied"
+#define kEdgeFillParamThreshold "threshold"
+#define kEdgeFillParamSoftness "softness"
+#define kEdgeFillParamPremultiplyOutput "premultiplyOutput"
+
+#define kEdgeFillMatteNone "none"
+#define kEdgeFillMatteSourceAlpha "sourceAlpha"
+#define kEdgeFillMatteSourceInvertedAlpha "sourceInvertedAlpha"
+#define kEdgeFillMatteLuminance "matteLuminance"
+#define kEdgeFillMatteInvertedLuminance "matteInvertedLuminance"
+#define kEdgeFillMatteAlpha "matteAlpha"
+#define kEdgeFillMatteInvertedAlpha "matteInvertedAlpha"
+
+#define kEdgeFillInputMatteLabel "Matte"
+
+NATRON_NAMESPACE_ENTER
+
+class KnobReader;
+
+/**
+ * @brief The Matte input every fill node carries. It is an Aux input, so the host's mask and mix
+ * never blend it: the node reads it itself, through EdgeFillMatte.
+ **/
+inline constexpr InputSpec kEdgeFillMatteInputSpec = {
+    .label = kEdgeFillInputMatteLabel,
+    .role = InputRole::Aux,
+    .optional = true,
+};
+
+/**
+ * @brief Where the matte a fill node keeps its solid pixels from comes from. The values are the
+ * indices of the `matte` choice.
+ **/
+enum EdgeFillMatteEnum {
+    eEdgeFillMatteNone = 0,
+    eEdgeFillMatteSourceAlpha,
+    eEdgeFillMatteSourceInvertedAlpha,
+    eEdgeFillMatteLuminance,
+    eEdgeFillMatteInvertedLuminance,
+    eEdgeFillMatteAlpha,
+    eEdgeFillMatteInvertedAlpha,
+};
+
+/**
+ * @brief Whether matte is read from the Matte input rather than from the source.
+ **/
+bool edgeFillMatteReadsInput(EdgeFillMatteEnum matte) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The knob values the kit's evaluation reads.
+ *
+ * A pixel's matte value is chosen by `matte`; its solid weight w ramps from 0 to 1 across
+ * [threshold - softness / 2, threshold + softness / 2], a step at the threshold with a softness of
+ * 0: w is 1 where the value is at least the threshold. With `matte` None every pixel is solid.
+ **/
+struct EdgeFillParams {
+    EdgeFillMatteEnum matte = eEdgeFillMatteSourceAlpha;
+    // The source's colour is premultiplied by its alpha, and is unpremultiplied first.
+    bool sourcePremultiplied = false;
+    double threshold = 1.;
+    double softness = 0.;
+    // The filled colour is multiplied by the source's alpha on output.
+    bool premultiplyOutput = false;
+};
+
+/**
+ * @brief The kit's knobs on a fill node.
+ **/
+struct EdgeFillKnobs {
+    KnobChoiceWPtr matte;
+    KnobBoolWPtr sourcePremultiplied;
+    KnobDoubleWPtr threshold;
+    KnobDoubleWPtr softness;
+    KnobBoolWPtr premultiplyOutput;
+
+    /**
+     * @brief Creates the knobs from Matte to Softness on page, in panel order. The knobs that
+     * follow them in the panel are the node's own, then createOutputKnobs().
+     **/
+    void createMatteKnobs(KnobHolder* holder,
+                          const KnobPagePtr& page);
+
+    /**
+     * @brief Creates Premultiply Output, the last knob of the panel.
+     **/
+    void createOutputKnobs(KnobHolder* holder,
+                           const KnobPagePtr& page);
+
+    /**
+     * @brief Takes the kit's knobs of holder by name, for a node that bakes its params outside
+     * of its op.
+     **/
+    void bind(const KnobHolder* holder);
+
+    /**
+     * @brief The kit's params from reader, threshold and softness held to [0, 1].
+     **/
+    EdgeFillParams read(const KnobReader& reader) const WARN_UNUSED_RETURN;
+};
+
+/**
+ * @brief A Matte input's pixels over a window, interleaved, nComps floats a pixel. Pixels outside
+ * bounds are 0. An empty view, as with no Matte connected, is an empty matte.
+ **/
+struct EdgeFillMatte {
+    RectI bounds;
+    int nComps = 0;
+    std::vector<float> pixels;
+
+    bool empty() const WARN_UNUSED_RETURN
+    {
+        return pixels.empty() || (nComps < 1);
+    }
+
+    /**
+     * @brief The matte's pixels of image over window: its bounds cut to window. An image that is
+     * not float or has no pixels in window gives an empty matte.
+     **/
+    static std::shared_ptr<EdgeFillMatte> fromImage(const ImagePtr& image,
+                                                    const RectI& window) WARN_UNUSED_RETURN;
+};
+
+namespace EdgeFillKit {
+/**
+ * @brief The solid weight of a matte value: 0 below threshold - softness / 2, 1 above
+ * threshold + softness / 2, linear between; a step that gives 1 at the threshold when softness is
+ * 0.
+ **/
+float solidWeight(float value,
+                  double threshold,
+                  double softness) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The working space's luma weights of red, green and blue: the ones the native colour
+ * nodes use, the project's when there is one.
+ **/
+void workingLuma(const AppInstancePtr& app,
+                 double luma[3]);
+
+/**
+ * @brief The solid weights of n pixels of row y from x1, into weights. sourceAlpha is the
+ * source's alpha over the same n pixels; it is the matte for the source options and is unused for
+ * the others. matte may be null for the source options and `matte` None. A matte option with an
+ * empty matte gives an empty matte whatever the inversion: 0 everywhere.
+ **/
+void weightsRow(const EdgeFillParams& params,
+                const double luma[3],
+                const float* sourceAlpha,
+                const EdgeFillMatte* matte,
+                int x1,
+                int y,
+                int n,
+                float* weights);
+
+/**
+ * @brief The solid weights over window, rows of window.width() floats from the bottom row.
+ * sourceAlpha is the source's alpha over window, laid out the same way.
+ **/
+void computeWeights(const EdgeFillParams& params,
+                    const double luma[3],
+                    const RectI& window,
+                    const float* sourceAlpha,
+                    const EdgeFillMatte* matte,
+                    std::vector<float>* weights);
+} // namespace EdgeFillKit
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Filter_EdgeFillKit_h

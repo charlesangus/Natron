@@ -214,15 +214,16 @@ TEST_F(NativeEdgePushTest, InputsAndKnobs)
     ASSERT_TRUE(isNative(node));
     EXPECT_EQ(std::string("Source"), node->getInputLabel(0));
     EXPECT_EQ(std::string("Mask"), node->getInputLabel(1));
+    EXPECT_EQ(std::string(kEdgeFillInputMatteLabel), node->getInputLabel(kEdgePushInputMatte));
     EXPECT_TRUE(node->getEffectInstance()->isInputMask(1));
     EXPECT_TRUE(bool(node->getKnobByName("enableMask_Mask")));
 
-    KnobBoolPtr sourcePremultiplied = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kEdgePushParamSourcePremultiplied));
+    KnobBoolPtr sourcePremultiplied = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kEdgeFillParamSourcePremultiplied));
     ASSERT_TRUE(bool(sourcePremultiplied));
-    EXPECT_TRUE(sourcePremultiplied->getValue());
-    KnobDoublePtr threshold = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kEdgePushParamThreshold));
+    EXPECT_FALSE(sourcePremultiplied->getValue());
+    KnobDoublePtr threshold = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kEdgeFillParamThreshold));
     ASSERT_TRUE(bool(threshold));
-    EXPECT_EQ(0.5, threshold->getValue());
+    EXPECT_EQ(1., threshold->getValue());
     EXPECT_EQ(0., threshold->getMinimum());
     EXPECT_EQ(1., threshold->getMaximum());
     KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kEdgePushParamSize));
@@ -231,20 +232,20 @@ TEST_F(NativeEdgePushTest, InputsAndKnobs)
     KnobIntPtr slices = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(kEdgePushParamSlices));
     ASSERT_TRUE(bool(slices));
     EXPECT_EQ(5, slices->getValue());
-    KnobBoolPtr premultiplyOutput = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kEdgePushParamPremultiplyOutput));
+    KnobBoolPtr premultiplyOutput = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kEdgeFillParamPremultiplyOutput));
     ASSERT_TRUE(bool(premultiplyOutput));
     EXPECT_FALSE(premultiplyOutput->getValue());
 
-    // The input's premultiplication comes first, above the size.
+    // The matte options come first, above the size, and Premultiply Output last.
     const std::vector<KnobIPtr> knobs = node->getEffectInstance()->getKnobs_mt_safe();
     std::vector<std::string> order;
     for (const KnobIPtr& knob : knobs) {
         const std::string name = knob->getName();
-        if ((name == kEdgePushParamSourcePremultiplied) || (name == kEdgePushParamThreshold) || (name == kEdgePushParamSize) || (name == kEdgePushParamSlices) || (name == kEdgePushParamPremultiplyOutput)) {
+        if ((name == kEdgeFillParamMatte) || (name == kEdgeFillParamSourcePremultiplied) || (name == kEdgeFillParamThreshold) || (name == kEdgeFillParamSoftness) || (name == kEdgePushParamSize) || (name == kEdgePushParamSlices) || (name == kEdgeFillParamPremultiplyOutput)) {
             order.push_back(name);
         }
     }
-    const std::vector<std::string> expected = { kEdgePushParamSourcePremultiplied, kEdgePushParamThreshold, kEdgePushParamSize, kEdgePushParamSlices, kEdgePushParamPremultiplyOutput };
+    const std::vector<std::string> expected = { kEdgeFillParamMatte, kEdgeFillParamSourcePremultiplied, kEdgeFillParamThreshold, kEdgeFillParamSoftness, kEdgePushParamSize, kEdgePushParamSlices, kEdgeFillParamPremultiplyOutput };
     EXPECT_EQ(expected, order);
 }
 
@@ -367,7 +368,7 @@ TEST_F(NativeEdgePushTest, EdgeModeDecidesWhatTheBorderAdds)
 }
 
 // The colour of the contaminated ring, kRingColour, at alpha kRingAlpha around the box, which has
-// alpha kBoxAlpha over the ring, 0.72: with the default threshold of 0.5, the box is solid and the
+// alpha kBoxAlpha over the ring, 0.72: with a threshold of 0.5, the box is solid and the
 // ring is not.
 const RectI kRing(10, 6, 54, 42);
 const double kRingColour[3] = { 0.1, 0.9, 0.1 };
@@ -420,7 +421,11 @@ TEST_F(NativeEdgePushSoftTest, PremultipliedRoundTrip)
     NodePtr premultiplied = makeEdgePush(source);
     NodePtr straight = makeEdgePush(source);
     ASSERT_TRUE(bool(premultiplied) && bool(straight));
-    ASSERT_TRUE(setKnobValues(premultiplied, kEdgePushParamPremultiplyOutput, { 1. }));
+    for (const NodePtr& n : { premultiplied, straight }) {
+        ASSERT_TRUE(setKnobValues(n, kEdgeFillParamSourcePremultiplied, { 1. }));
+        ASSERT_TRUE(setKnobValues(n, kEdgeFillParamThreshold, { 0.5 }));
+    }
+    ASSERT_TRUE(setKnobValues(premultiplied, kEdgeFillParamPremultiplyOutput, { 1. }));
     RenderedPlane in, out, unpremultiplied;
     ASSERT_NO_FATAL_FAILURE(renderPair(source, premultiplied, &in, &out));
     ASSERT_NO_FATAL_FAILURE(renderPair(source, straight, &in, &unpremultiplied));
@@ -465,7 +470,7 @@ TEST_F(NativeEdgePushSoftTest, StraightRoundTrip)
     ASSERT_TRUE(bool(source));
     NodePtr node = makeEdgePush(source);
     ASSERT_TRUE(bool(node));
-    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSourcePremultiplied, { 0. }));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamThreshold, { 0.5 }));
     RenderedPlane in, out;
     ASSERT_NO_FATAL_FAILURE(renderPair(source, node, &in, &out));
     const int y = (kBox.y1 + kBox.y2) / 2;
@@ -496,8 +501,11 @@ TEST_F(NativeEdgePushSoftTest, ThresholdSetsTheSolidPixels)
     NodePtr low = makeEdgePush(source);
     NodePtr high = makeEdgePush(source);
     ASSERT_TRUE(bool(low) && bool(high));
-    ASSERT_TRUE(setKnobValues(low, kEdgePushParamThreshold, { 0.25 }));
-    ASSERT_TRUE(setKnobValues(high, kEdgePushParamThreshold, { 0.8 }));
+    for (const NodePtr& n : { low, high }) {
+        ASSERT_TRUE(setKnobValues(n, kEdgeFillParamSourcePremultiplied, { 1. }));
+    }
+    ASSERT_TRUE(setKnobValues(low, kEdgeFillParamThreshold, { 0.25 }));
+    ASSERT_TRUE(setKnobValues(high, kEdgeFillParamThreshold, { 0.8 }));
     RenderedPlane in, lowOut, highOut;
     ASSERT_NO_FATAL_FAILURE(renderPair(source, low, &in, &lowOut));
     ASSERT_NO_FATAL_FAILURE(renderPair(source, high, &in, &highOut));
@@ -586,9 +594,9 @@ TEST_F(NativeEdgePushTest, SameBothWays)
         }
     };
     expectSame("default");
-    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSourcePremultiplied, { 0. }));
-    ASSERT_TRUE(setKnobValues(node, kEdgePushParamPremultiplyOutput, { 1. }));
-    ASSERT_TRUE(setKnobValues(node, kEdgePushParamThreshold, { 0.2 }));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSourcePremultiplied, { 0. }));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamPremultiplyOutput, { 1. }));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamThreshold, { 0.2 }));
     ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { 2. }));
     expectSame("premultiplied-2-slices");
 

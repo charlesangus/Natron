@@ -408,9 +408,9 @@ TEST_F(NativeEdgePushGpuTest, MatchesTheCpuRender)
             connectNodes(source, node, 0, true);
             ASSERT_TRUE(setKnobValues(node, kEdgePushParamSize, { c.size }));
             ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { (double)c.slices }));
-            ASSERT_TRUE(setKnobValues(node, kEdgePushParamSourcePremultiplied, { c.sourcePremultiplied ? 1. : 0. }));
-            ASSERT_TRUE(setKnobValues(node, kEdgePushParamPremultiplyOutput, { c.premultiplyOutput ? 1. : 0. }));
-            ASSERT_TRUE(setKnobValues(node, kEdgePushParamThreshold, { c.threshold }));
+            ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSourcePremultiplied, { c.sourcePremultiplied ? 1. : 0. }));
+            ASSERT_TRUE(setKnobValues(node, kEdgeFillParamPremultiplyOutput, { c.premultiplyOutput ? 1. : 0. }));
+            ASSERT_TRUE(setKnobValues(node, kEdgeFillParamThreshold, { c.threshold }));
             ASSERT_TRUE(setKnobValue(node, kEdgeModeParam, std::string(edgeMode)));
             KnobChannelSetPtr channelSet = std::dynamic_pointer_cast<KnobChannelSet>(node->getKnobByName(kNodeParamChannelSet));
             ASSERT_TRUE(bool(channelSet));

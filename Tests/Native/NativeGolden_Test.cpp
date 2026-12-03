@@ -801,10 +801,10 @@ TEST_F(NativeGoldenTest, EdgePush)
     v.push_back(variant("wide", wide));
     v.push_back(variant("oneslice", [](const GoldenGraph& g) { return num(g, kEdgePushParamSize, { 6. }) && num(g, kEdgePushParamSlices, { 1. }); }));
     v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
-        return num(g, kEdgePushParamPremultiplyOutput, { 1. }) && num(g, kEdgePushParamThreshold, { 0.2 });
+        return num(g, kEdgeFillParamSourcePremultiplied, { 1. }) && num(g, kEdgeFillParamPremultiplyOutput, { 1. }) && num(g, kEdgeFillParamThreshold, { 0.2 });
     }));
     v.push_back(variant("straight", [](const GoldenGraph& g) {
-        return num(g, kEdgePushParamSourcePremultiplied, { 0. }) && num(g, kEdgePushParamThreshold, { 0.9 });
+        return num(g, kEdgeFillParamSourcePremultiplied, { 0. }) && num(g, kEdgeFillParamThreshold, { 0.9 });
     }));
     v.push_back(filterMaskMix(wide));
     run(filterSpec("EdgePush", PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH), v);

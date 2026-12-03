@@ -1,0 +1,299 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "EdgeFillKit.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/ChoiceOption.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/Image.h"
+#include "Engine/Nodes/Image/ColorMath.h"
+#include "Engine/Nodes/Image/PassExecutor.h"
+#include "Engine/Nodes/KnobReader.h"
+#include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
+
+NATRON_NAMESPACE_ENTER
+
+bool
+edgeFillMatteReadsInput(EdgeFillMatteEnum matte)
+{
+    return (matte == eEdgeFillMatteLuminance) || (matte == eEdgeFillMatteInvertedLuminance) || (matte == eEdgeFillMatteAlpha) || (matte == eEdgeFillMatteInvertedAlpha);
+}
+
+void
+EdgeFillKnobs::createMatteKnobs(KnobHolder* holder,
+                                const KnobPagePtr& page)
+{
+    KnobChoicePtr matteKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Matte"));
+    matteKnob->setName(kEdgeFillParamMatte);
+    matteKnob->setHintToolTip(EffectInstance::tr("Which pixels are solid: their colour is kept and filled outwards. The colour of the others is replaced."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kEdgeFillMatteNone, EffectInstance::tr("None").toStdString(), EffectInstance::tr("Every pixel is solid: the colour passes through.").toStdString()));
+        options.push_back(ChoiceOption(kEdgeFillMatteSourceAlpha, EffectInstance::tr("Source Alpha").toStdString(), EffectInstance::tr("The source's alpha.").toStdString()));
+        options.push_back(ChoiceOption(kEdgeFillMatteSourceInvertedAlpha, EffectInstance::tr("Source Inverted Alpha").toStdString(), EffectInstance::tr("One minus the source's alpha.").toStdString()));
+        options.push_back(ChoiceOption(kEdgeFillMatteLuminance, EffectInstance::tr("Matte Luminance").toStdString(), EffectInstance::tr("The luminance of the Matte input, by the working space's luma weights. With no Matte connected, nothing is solid.").toStdString()));
+        options.push_back(ChoiceOption(kEdgeFillMatteInvertedLuminance, EffectInstance::tr("Matte Inverted Luminance").toStdString(), EffectInstance::tr("One minus the luminance of the Matte input. With no Matte connected, nothing is solid.").toStdString()));
+        options.push_back(ChoiceOption(kEdgeFillMatteAlpha, EffectInstance::tr("Matte Alpha").toStdString(), EffectInstance::tr("The alpha of the Matte input. With no Matte connected, nothing is solid.").toStdString()));
+        options.push_back(ChoiceOption(kEdgeFillMatteInvertedAlpha, EffectInstance::tr("Matte Inverted Alpha").toStdString(), EffectInstance::tr("One minus the alpha of the Matte input. With no Matte connected, nothing is solid.").toStdString()));
+        matteKnob->populateChoices(options);
+    }
+    matteKnob->setDefaultValue((int)eEdgeFillMatteSourceAlpha);
+    page->addKnob(matteKnob);
+    matte = matteKnob;
+
+    KnobBoolPtr premultKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Source Premultiplied"));
+    premultKnob->setName(kEdgeFillParamSourcePremultiplied);
+    premultKnob->setHintToolTip(EffectInstance::tr("Check it when the input's colour is premultiplied by its alpha, as a keyer outputs it: the colour is divided by the alpha before it is filled. Leave it unchecked for a straight (unpremultiplied) input, whose colour is filled as it is."));
+    premultKnob->setDefaultValue(false);
+    page->addKnob(premultKnob);
+    sourcePremultiplied = premultKnob;
+
+    KnobDoublePtr thresholdKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Threshold"));
+    thresholdKnob->setName(kEdgeFillParamThreshold);
+    thresholdKnob->setHintToolTip(EffectInstance::tr("The matte value at or above which a pixel is solid, with a Softness of 0. 1 keeps only the opaque core, whose colour the background contaminates least; lower it to start at the matte's edge."));
+    thresholdKnob->setMinimum(0.);
+    thresholdKnob->setMaximum(1.);
+    thresholdKnob->setDisplayMinimum(0.);
+    thresholdKnob->setDisplayMaximum(1.);
+    thresholdKnob->setIncrement(0.01);
+    thresholdKnob->setDefaultValue(1.);
+    page->addKnob(thresholdKnob);
+    threshold = thresholdKnob;
+
+    KnobDoublePtr softnessKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Softness"));
+    softnessKnob->setName(kEdgeFillParamSoftness);
+    softnessKnob->setHintToolTip(EffectInstance::tr("The width of the ramp from clear to solid, centred on the Threshold: a pixel's solidity rises from 0 to 1 across [Threshold - Softness / 2, Threshold + Softness / 2]. 0 is a step."));
+    softnessKnob->setMinimum(0.);
+    softnessKnob->setMaximum(1.);
+    softnessKnob->setDisplayMinimum(0.);
+    softnessKnob->setDisplayMaximum(1.);
+    softnessKnob->setIncrement(0.01);
+    softnessKnob->setDefaultValue(0.);
+    page->addKnob(softnessKnob);
+    softness = softnessKnob;
+}
+
+void
+EdgeFillKnobs::createOutputKnobs(KnobHolder* holder,
+                                 const KnobPagePtr& page)
+{
+    KnobBoolPtr outKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Premultiply Output"));
+    outKnob->setName(kEdgeFillParamPremultiplyOutput);
+    outKnob->setHintToolTip(EffectInstance::tr("Multiply the filled colour by the input's alpha: a premultiplied image whose soft edges carry the filled colour. Unchecked, the output colour is the filled colour, straight. The output alpha is the input's either way."));
+    outKnob->setDefaultValue(false);
+    page->addKnob(outKnob);
+    premultiplyOutput = outKnob;
+}
+
+void
+EdgeFillKnobs::bind(const KnobHolder* holder)
+{
+    matte = holder->getKnobByNameAndType<KnobChoice>(kEdgeFillParamMatte);
+    sourcePremultiplied = holder->getKnobByNameAndType<KnobBool>(kEdgeFillParamSourcePremultiplied);
+    threshold = holder->getKnobByNameAndType<KnobDouble>(kEdgeFillParamThreshold);
+    softness = holder->getKnobByNameAndType<KnobDouble>(kEdgeFillParamSoftness);
+    premultiplyOutput = holder->getKnobByNameAndType<KnobBool>(kEdgeFillParamPremultiplyOutput);
+}
+
+EdgeFillParams
+EdgeFillKnobs::read(const KnobReader& reader) const
+{
+    EdgeFillParams params;
+    const int m = reader.value(matte);
+
+    params.matte = ((m >= (int)eEdgeFillMatteNone) && (m <= (int)eEdgeFillMatteInvertedAlpha)) ? (EdgeFillMatteEnum)m : eEdgeFillMatteSourceAlpha;
+    params.sourcePremultiplied = reader.value(sourcePremultiplied);
+    params.threshold = std::min(std::max((double)reader.value(threshold), 0.), 1.);
+    params.softness = std::min(std::max((double)reader.value(softness), 0.), 1.);
+    params.premultiplyOutput = reader.value(premultiplyOutput);
+
+    return params;
+}
+
+std::shared_ptr<EdgeFillMatte>
+EdgeFillMatte::fromImage(const ImagePtr& image,
+                         const RectI& window)
+{
+    std::shared_ptr<EdgeFillMatte> result = std::make_shared<EdgeFillMatte>();
+
+    if (!image || !PassExec::isFloatImage(image)) {
+        return result;
+    }
+    RectI valid;
+    if (!PassExec::intersectRects(image->getBounds(), window, &valid)) {
+        return result;
+    }
+    const int nComps = (int)image->getComponentsCount();
+    if ((nComps < 1) || (nComps > 4)) {
+        return result;
+    }
+    const std::size_t rowFloats = (std::size_t)valid.width() * (std::size_t)nComps;
+
+    result->bounds = valid;
+    result->nComps = nComps;
+    result->pixels.assign(rowFloats * (std::size_t)valid.height(), 0.f);
+    Image::ReadAccess access(image.get());
+    for (int y = valid.y1; y < valid.y2; ++y) {
+        const float* row = (const float*)access.pixelAt(valid.x1, y);
+        if (row) {
+            std::memcpy(result->pixels.data() + (std::size_t)(y - valid.y1) * rowFloats, row, rowFloats * sizeof(float));
+        }
+    }
+
+    return result;
+}
+
+namespace EdgeFillKit {
+float
+solidWeight(float value,
+            double threshold,
+            double softness)
+{
+    if (softness <= 0.) {
+        return (value >= (float)threshold) ? 1.f : 0.f;
+    }
+    const double lo = threshold - softness * 0.5;
+    const double t = ((double)value - lo) / softness;
+
+    if (!(t > 0.)) {
+        return 0.f;
+    }
+
+    return (t >= 1.) ? 1.f : (float)t;
+}
+
+void
+workingLuma(const AppInstancePtr& app,
+            double luma[3])
+{
+    const double* fallback = ColorMath::acesCgLumaWeights();
+
+    for (int i = 0; i < 3; ++i) {
+        luma[i] = fallback[i];
+    }
+    ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    ProjectColorManagementPtr cm = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    if (cm) {
+        cm->getWorkingLuma(luma);
+    }
+}
+
+namespace {
+    // The Matte's luminance or alpha at a pixel: the luma of red, green and blue from three
+    // components, the first component from fewer; the alpha is the fourth component of four, the
+    // first of a single one, and 0 for two or three, which carry none.
+    float
+    matteValue(const EdgeFillMatte& matte,
+               bool luminance,
+               const double luma[3],
+               int x,
+               int y)
+    {
+        if ((x < matte.bounds.x1) || (x >= matte.bounds.x2) || (y < matte.bounds.y1) || (y >= matte.bounds.y2)) {
+            return 0.f;
+        }
+        const float* px = matte.pixels.data() + ((std::size_t)(y - matte.bounds.y1) * (std::size_t)matte.bounds.width() + (std::size_t)(x - matte.bounds.x1)) * (std::size_t)matte.nComps;
+
+        if (luminance) {
+            if (matte.nComps < 3) {
+                return px[0];
+            }
+
+            return (float)(luma[0] * px[0] + luma[1] * px[1] + luma[2] * px[2]);
+        }
+        if (matte.nComps == 4) {
+            return px[3];
+        }
+
+        return (matte.nComps == 1) ? px[0] : 0.f;
+    }
+} // anonymous namespace
+
+void
+weightsRow(const EdgeFillParams& params,
+           const double luma[3],
+           const float* sourceAlpha,
+           const EdgeFillMatte* matte,
+           int x1,
+           int y,
+           int n,
+           float* weights)
+{
+    switch (params.matte) {
+    case eEdgeFillMatteNone:
+        std::fill(weights, weights + n, 1.f);
+        return;
+    case eEdgeFillMatteSourceAlpha:
+    case eEdgeFillMatteSourceInvertedAlpha: {
+        const bool invert = (params.matte == eEdgeFillMatteSourceInvertedAlpha);
+        for (int i = 0; i < n; ++i) {
+            weights[i] = solidWeight(invert ? (1.f - sourceAlpha[i]) : sourceAlpha[i], params.threshold, params.softness);
+        }
+        return;
+    }
+    default:
+        break;
+    }
+    if (!matte || matte->empty()) {
+        std::fill(weights, weights + n, 0.f);
+        return;
+    }
+    const bool luminance = (params.matte == eEdgeFillMatteLuminance) || (params.matte == eEdgeFillMatteInvertedLuminance);
+    const bool invert = (params.matte == eEdgeFillMatteInvertedLuminance) || (params.matte == eEdgeFillMatteInvertedAlpha);
+
+    for (int i = 0; i < n; ++i) {
+        const float v = matteValue(*matte, luminance, luma, x1 + i, y);
+        weights[i] = solidWeight(invert ? (1.f - v) : v, params.threshold, params.softness);
+    }
+}
+
+void
+computeWeights(const EdgeFillParams& params,
+               const double luma[3],
+               const RectI& window,
+               const float* sourceAlpha,
+               const EdgeFillMatte* matte,
+               std::vector<float>* weights)
+{
+    const int width = window.width();
+    const int height = window.height();
+
+    weights->assign((std::size_t)std::max(width, 0) * (std::size_t)std::max(height, 0), 0.f);
+    for (int row = 0; row < height; ++row) {
+        const std::size_t offset = (std::size_t)row * (std::size_t)width;
+        weightsRow(params, luma, sourceAlpha ? sourceAlpha + offset : nullptr, matte, window.x1, window.y1 + row, width, weights->data() + offset);
+    }
+}
+} // namespace EdgeFillKit
+
+NATRON_NAMESPACE_EXIT

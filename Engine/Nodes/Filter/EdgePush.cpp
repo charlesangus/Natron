@@ -35,8 +35,14 @@
 #include <vector>
 
 #include "Engine/AppManager.h"
+#include "Engine/Image.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Filter/BlurKernels.h"
+#include "Engine/Nodes/Filter/EdgeFillKit.h"
+#include "Engine/Nodes/Image/ColorMath.h"
+#include "Engine/Nodes/KnobReader.h"
+#include "Engine/RectD.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuBlur.h"
@@ -132,17 +138,32 @@ lineWorker(const LineFilterPtr& filter,
     };
 }
 
-// The source's alpha saved and, with extend, the running result started: the straight colour with
-// an alpha of 1 where the source's alpha is at least the threshold, 0 elsewhere. The straight
-// colour of a premultiplied source is its colour divided by its alpha where that exceeds the
-// epsilon. Like the passes after it, a no-op unless the four channels are processed.
+// What the fill needs besides the params: the Matte input's pixels and the working luma.
+struct FillInputs {
+    std::shared_ptr<const EdgeFillMatte> matte;
+    double luma[3];
+
+    FillInputs()
+    {
+        const double* fallback = ColorMath::acesCgLumaWeights();
+
+        for (int i = 0; i < 3; ++i) {
+            luma[i] = fallback[i];
+        }
+    }
+};
+
+// The source's alpha saved and, with extend, the running result started: the straight colour times
+// the solid weight, with the weight as alpha. The straight colour of a premultiplied source is its
+// colour divided by its alpha where that exceeds the epsilon. Like the passes after it, a no-op
+// unless the four channels are processed.
 std::function<PassRowFn(const PassScratch&)>
 prepareWorker(bool extend,
-              bool sourcePremultiplied,
-              float threshold)
+              const EdgeFillParams& fill,
+              const FillInputs& inputs)
 {
-    return [extend, sourcePremultiplied, threshold](const PassScratch& scratch) -> PassRowFn {
-        return [&scratch, extend, sourcePremultiplied, threshold](int row) {
+    return [extend, fill, inputs](const PassScratch& scratch) -> PassRowFn {
+        return [&scratch, extend, fill, inputs](int row) {
             if (scratch.nPlanes != kNPlanes) {
                 return;
             }
@@ -153,18 +174,22 @@ prepareWorker(bool extend,
             if (!extend) {
                 return;
             }
+            std::vector<float> weights((std::size_t)scratch.width);
+            EdgeFillKit::weightsRow(fill, inputs.luma, alpha, inputs.matte.get(), scratch.rect.x1, scratch.rect.y1 + row, scratch.width, weights.data());
             for (int i = 0; i < scratch.width; ++i) {
                 const float a = alpha[i];
-                const bool solid = a >= threshold;
+                const float w = weights[i];
                 for (int p = 0; p < kAlphaPlane; ++p) {
                     float* colour = scratch.plane(kSlotResult, p) + offset;
-                    if (!solid) {
+                    if (!(w > 0.f)) {
                         colour[i] = 0.f;
-                    } else if (sourcePremultiplied && (a > EdgePush::kAlphaEpsilon)) {
-                        colour[i] = colour[i] / a;
+                    } else if (fill.sourcePremultiplied && (a > EdgePush::kAlphaEpsilon)) {
+                        colour[i] = colour[i] / a * w;
+                    } else {
+                        colour[i] = colour[i] * w;
                     }
                 }
-                alpha[i] = solid ? 1.f : 0.f;
+                alpha[i] = w;
             }
         };
     };
@@ -289,9 +314,9 @@ struct EdgePushGpuPlan {
     // There is a slice: the fill starts the running result and the finish ends it, as
     // prepareWorker() and finishWorker() do; without one both copy.
     bool extend = false;
-    bool sourcePremultiplied = true;
+    bool sourcePremultiplied = false;
     bool premultiplyOutput = false;
-    float threshold = 0.5f;
+    float threshold = 1.f;
     struct GpuSlice {
         int radiusX = 0;
         int radiusY = 0;
@@ -508,11 +533,11 @@ edgePushGpuRecorder(const std::shared_ptr<const EdgePushGpuPlan>& plan)
 PassList
 edgePushPasses(const EdgePushParams& params,
                const PixelSizes& s,
-               EdgeMode edgeMode)
+               EdgeMode edgeMode,
+               const FillInputs& inputs = FillInputs())
 {
     const std::vector<Slice> slices = activeSlices(params, s);
     const bool extend = !slices.empty();
-    const float threshold = (float)params.threshold;
 
     PassList list;
     list.edgeMode = edgeMode;
@@ -528,7 +553,7 @@ edgePushPasses(const EdgePushParams& params,
         list.stretchReachY += slices[i].radiusY;
     }
 
-    list.passes.push_back(Pass::point(false, prepareWorker(extend, params.sourcePremultiplied, threshold)));
+    list.passes.push_back(Pass::point(false, prepareWorker(extend, params.fill, inputs)));
     for (const Slice& slice : slices) {
         const LineFilterPtr filterX = std::make_shared<const BlurKernels::LineFilter>(BlurKernels::LineFilter::firGaussian(slice.sigmaX, 0, edgeMode));
         const LineFilterPtr filterY = std::make_shared<const BlurKernels::LineFilter>(BlurKernels::LineFilter::firGaussian(slice.sigmaY, 0, edgeMode));
@@ -545,15 +570,15 @@ edgePushPasses(const EdgePushParams& params,
         list.passes.push_back(Pass::point(false, overWorker()));
     }
     if (extend) {
-        list.passes.push_back(Pass::point(false, finishWorker(params.premultiplyOutput)));
+        list.passes.push_back(Pass::point(false, finishWorker(params.fill.premultiplyOutput)));
     }
 
 #ifdef NATRON_HAVE_GPU
     std::shared_ptr<EdgePushGpuPlan> plan = std::make_shared<EdgePushGpuPlan>();
     plan->extend = extend;
-    plan->sourcePremultiplied = params.sourcePremultiplied;
-    plan->premultiplyOutput = params.premultiplyOutput;
-    plan->threshold = threshold;
+    plan->sourcePremultiplied = params.fill.sourcePremultiplied;
+    plan->premultiplyOutput = params.fill.premultiplyOutput;
+    plan->threshold = (float)params.fill.threshold;
     bool fits = true;
     for (const Slice& slice : slices) {
         EdgePushGpuPlan::GpuSlice g;
@@ -564,6 +589,8 @@ edgePushPasses(const EdgePushParams& params,
         plan->slices.push_back(g);
         fits = fits && (slice.radiusX <= (int)gpu::kGpuBlurMaxRadius) && (slice.radiusY <= (int)gpu::kGpuBlurMaxRadius);
     }
+    // The recorder thresholds the source's alpha with a step: no other matte or ramp runs there.
+    fits = fits && (params.fill.matte == eEdgeFillMatteSourceAlpha) && (params.fill.softness <= 0.);
     if (fits) {
         list.gpu = edgePushGpuRecorder(plan);
     }
@@ -577,24 +604,7 @@ void
 EdgePushOp::createKnobs(KnobHolder* holder,
                         const KnobPagePtr& page)
 {
-    KnobBoolPtr premultKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Source Premultiplied"));
-    premultKnob->setName(kEdgePushParamSourcePremultiplied);
-    premultKnob->setHintToolTip(EffectInstance::tr("Check it when the input's colour is premultiplied by its alpha, as a keyer outputs it: the colour is divided by the alpha before it is extended. Leave it unchecked for a straight (unpremultiplied) input, whose colour is extended as it is."));
-    premultKnob->setDefaultValue(true);
-    page->addKnob(premultKnob);
-    sourcePremultiplied = premultKnob;
-
-    KnobDoublePtr thresholdKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Threshold"));
-    thresholdKnob->setName(kEdgePushParamThreshold);
-    thresholdKnob->setHintToolTip(EffectInstance::tr("The alpha at or above which a pixel is solid: its colour is kept and extended outwards. The colour of the pixels below it is replaced by the colour extended from the solid pixels nearby. 0.5 starts the extension at the matte's edge; raise it to keep only the colour of the nearly opaque core, whose colour the background contaminates least."));
-    thresholdKnob->setMinimum(0.);
-    thresholdKnob->setMaximum(1.);
-    thresholdKnob->setDisplayMinimum(0.);
-    thresholdKnob->setDisplayMaximum(1.);
-    thresholdKnob->setIncrement(0.01);
-    thresholdKnob->setDefaultValue(0.5);
-    page->addKnob(thresholdKnob);
-    threshold = thresholdKnob;
+    fillKnobs.createMatteKnobs(holder, page);
 
     KnobDoublePtr sizeKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Size"));
     sizeKnob->setName(kEdgePushParamSize);
@@ -622,24 +632,25 @@ EdgePushOp::createKnobs(KnobHolder* holder,
     page->addKnob(slicesKnob);
     slices = slicesKnob;
 
-    KnobBoolPtr outKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Premultiply Output"));
-    outKnob->setName(kEdgePushParamPremultiplyOutput);
-    outKnob->setHintToolTip(EffectInstance::tr("Multiply the extended colour by the input's alpha: a premultiplied image whose soft edges carry the extended colour. Unchecked, the output colour is the extended colour, straight, filling the areas the matte leaves clear. The output alpha is the input's either way."));
-    outKnob->setDefaultValue(false);
-    page->addKnob(outKnob);
-    premultiplyOutput = outKnob;
+    fillKnobs.createOutputKnobs(holder, page);
 } // EdgePushOp::createKnobs
+
+void
+EdgePushOp::bindKnobs(const KnobHolder* holder)
+{
+    fillKnobs.bind(holder);
+    size = holder->getKnobByNameAndType<KnobDouble>(kEdgePushParamSize);
+    slices = holder->getKnobByNameAndType<KnobInt>(kEdgePushParamSlices);
+}
 
 EdgePushOp::Params
 EdgePushOp::bake(const KnobReader& reader) const
 {
     Params params;
 
-    params.sourcePremultiplied = reader.value(sourcePremultiplied);
-    params.threshold = std::min(std::max((double)reader.value(threshold), 0.), 1.);
+    params.fill = fillKnobs.read(reader);
     params.sizeX = params.sizeY = std::max(0., (double)reader.value(size));
     params.slices = std::min(EdgePush::kMaxSlices, std::max(1, (int)reader.value(slices)));
-    params.premultiplyOutput = reader.value(premultiplyOutput);
 
     return params;
 }
@@ -674,6 +685,69 @@ EdgePush::EdgePush(NodePtr node)
 
 EdgePush::~EdgePush()
 {
+}
+
+void
+EdgePush::initializeKnobs()
+{
+    ImageNode<EdgePushOp>::initializeKnobs();
+    _baker.bindKnobs(this);
+}
+
+// The Matte is read over the pixels the passes run over, which the source's region of interest
+// covers.
+void
+EdgePush::getRegionsOfInterest(double time,
+                               const RenderScale& scale,
+                               const RectD& outputRoD,
+                               const RectD& renderWindow,
+                               ViewIdx view,
+                               RoIMap* ret)
+{
+    ImageNode<EdgePushOp>::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
+
+    const EdgePushParams params = _baker.bake(KnobReader(time, view));
+    EffectInstancePtr matte = getInput(kEdgePushInputMatte);
+    if (!edgeFillMatteReadsInput(params.fill.matte) || !matte) {
+        return;
+    }
+    const PassContext context = getPassContext(time, view, scale);
+    const RectI rectPixel = PassExec::toPixelEnclosing(renderWindow, scale, context.pixelAspectRatio);
+    const RectI needed = passListSourceRoI(rectPixel, edgePushPasses(params, pixelSizes(params, context), context.edgeMode));
+    const RectD matteRoI = PassExec::toCanonical(needed, scale, context.pixelAspectRatio);
+    RoIMap::iterator found = ret->find(matte);
+    if (found != ret->end()) {
+        found->second.merge(matteRoI);
+    } else {
+        ret->insert(std::make_pair(matte, matteRoI));
+    }
+}
+
+StatusEnum
+EdgePush::renderOp(const RenderActionArgs& args,
+                   const StagePlan& plan)
+{
+    const EdgePushParams params = _baker.bake(KnobReader(args.time, args.view));
+    const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
+    FillInputs inputs;
+
+    EdgeFillKit::workingLuma(getApp(), inputs.luma);
+    PassList list = edgePushPasses(params, pixelSizes(params, context), context.edgeMode, inputs);
+    if (edgeFillMatteReadsInput(params.fill.matte) && getInput(kEdgePushInputMatte) && !list.empty()) {
+        RectI scratch;
+        if (!passScratchRect(*this, plan, list, args.roi, args.time, args.mappedScale, args.view, &scratch)) {
+            return eStatusFailed;
+        }
+        ImageLayerDesc layer;
+        if (resolveInputPlaneForRender(kEdgePushInputMatte, args.time, args.view, &layer, NULL)) {
+            RectI roiPixel;
+            const ImagePtr image = getImage(kEdgePushInputMatte, args.time, args.mappedScale, args.view, NULL, &layer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roiPixel);
+            inputs.matte = EdgeFillMatte::fromImage(image, scratch);
+        }
+        list = edgePushPasses(params, pixelSizes(params, context), context.edgeMode, inputs);
+    }
+
+    return runPassesCpu(*this, plan, args, list);
 }
 
 RectI

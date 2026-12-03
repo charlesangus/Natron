@@ -1,0 +1,418 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <cmath>
+#include <cstddef>
+#include <list>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QString>
+
+#include "BaseTest.h"
+#include "NativeParity.h"
+#include "RenderBothWays.h"
+
+#include "Engine/AppInstance.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/Format.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Filter/EdgeFillKit.h"
+#include "Engine/Nodes/Filter/EdgePush.h"
+#include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Project.h"
+#include "Engine/RectI.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+const double kLuma[3] = { 0.25, 0.5, 0.25 };
+
+// A 4 x 1 window of source alpha values.
+const RectI kWindow(0, 0, 4, 1);
+const float kAlpha[4] = { 0.f, 0.25f, 0.75f, 1.f };
+
+EdgeFillParams
+paramsFor(EdgeFillMatteEnum matte,
+          double threshold,
+          double softness)
+{
+    EdgeFillParams params;
+
+    params.matte = matte;
+    params.threshold = threshold;
+    params.softness = softness;
+
+    return params;
+}
+
+// A 4 x 1 RGBA matte whose alpha is 0, 0.5, 1, 1 and whose colour is (0.2, 0.4, 0.8) throughout.
+std::shared_ptr<EdgeFillMatte>
+makeMatte()
+{
+    std::shared_ptr<EdgeFillMatte> matte = std::make_shared<EdgeFillMatte>();
+    const float alpha[4] = { 0.f, 0.5f, 1.f, 1.f };
+
+    matte->bounds = kWindow;
+    matte->nComps = 4;
+    for (int i = 0; i < 4; ++i) {
+        matte->pixels.push_back(0.2f);
+        matte->pixels.push_back(0.4f);
+        matte->pixels.push_back(0.8f);
+        matte->pixels.push_back(alpha[i]);
+    }
+
+    return matte;
+}
+
+std::vector<float>
+weights(const EdgeFillParams& params,
+        const EdgeFillMatte* matte)
+{
+    std::vector<float> w;
+
+    EdgeFillKit::computeWeights(params, kLuma, kWindow, kAlpha, matte, &w);
+
+    return w;
+}
+
+void
+expectWeights(const std::vector<float>& actual,
+              const std::vector<float>& expected)
+{
+    ASSERT_EQ(expected.size(), actual.size());
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_NEAR(expected[i], actual[i], 1e-6) << "pixel " << i;
+    }
+}
+} // namespace
+
+TEST(NativeEdgeFillKitMath, SolidWeightStepAtTheThreshold)
+{
+    EXPECT_EQ(0.f, EdgeFillKit::solidWeight(0.49f, 0.5, 0.));
+    EXPECT_EQ(1.f, EdgeFillKit::solidWeight(0.5f, 0.5, 0.));
+    EXPECT_EQ(1.f, EdgeFillKit::solidWeight(1.f, 1., 0.));
+    EXPECT_EQ(1.f, EdgeFillKit::solidWeight(3.f, 1., 0.));
+}
+
+TEST(NativeEdgeFillKitMath, SolidWeightRampsAcrossTheSoftness)
+{
+    // [0.3, 0.7] around 0.5.
+    EXPECT_EQ(0.f, EdgeFillKit::solidWeight(0.3f, 0.5, 0.4));
+    EXPECT_NEAR(0.25, EdgeFillKit::solidWeight(0.4f, 0.5, 0.4), 1e-6);
+    EXPECT_NEAR(0.5, EdgeFillKit::solidWeight(0.5f, 0.5, 0.4), 1e-6);
+    EXPECT_NEAR(0.75, EdgeFillKit::solidWeight(0.6f, 0.5, 0.4), 1e-6);
+    EXPECT_EQ(1.f, EdgeFillKit::solidWeight(0.7f, 0.5, 0.4));
+    EXPECT_EQ(1.f, EdgeFillKit::solidWeight(2.f, 0.5, 0.4));
+    EXPECT_EQ(0.f, EdgeFillKit::solidWeight(-1.f, 0.5, 0.4));
+}
+
+TEST(NativeEdgeFillKitMath, SoftnessZeroAndRampDiffer)
+{
+    const std::vector<float> step = weights(paramsFor(eEdgeFillMatteSourceAlpha, 0.5, 0.), nullptr);
+    const std::vector<float> ramp = weights(paramsFor(eEdgeFillMatteSourceAlpha, 0.4, 0.4), nullptr);
+
+    expectWeights(weights(paramsFor(eEdgeFillMatteSourceAlpha, 0.4, 0.), nullptr), { 0.f, 0.f, 1.f, 1.f });
+    expectWeights(step, { 0.f, 0.f, 1.f, 1.f });
+    // [0.2, 0.6]: 0.25 is an eighth of the way up and 0.75 is past the end.
+    expectWeights(ramp, { 0.f, 0.125f, 1.f, 1.f });
+    const std::vector<float> wide = weights(paramsFor(eEdgeFillMatteSourceAlpha, 0.5, 1.), nullptr);
+    // [0, 1]: the weight is the value.
+    expectWeights(wide, { 0.f, 0.25f, 0.75f, 1.f });
+}
+
+TEST(NativeEdgeFillKitMath, NoneIsEverySolid)
+{
+    EdgeFillParams params = paramsFor(eEdgeFillMatteNone, 1., 0.);
+    expectWeights(weights(params, nullptr), { 1.f, 1.f, 1.f, 1.f });
+    params.softness = 0.5;
+    expectWeights(weights(params, nullptr), { 1.f, 1.f, 1.f, 1.f });
+}
+
+TEST(NativeEdgeFillKitMath, SourceAlphaOptions)
+{
+    expectWeights(weights(paramsFor(eEdgeFillMatteSourceAlpha, 0.5, 0.), nullptr), { 0.f, 0.f, 1.f, 1.f });
+    expectWeights(weights(paramsFor(eEdgeFillMatteSourceInvertedAlpha, 0.5, 0.), nullptr), { 1.f, 1.f, 0.f, 0.f });
+    expectWeights(weights(paramsFor(eEdgeFillMatteSourceAlpha, 1., 0.), nullptr), { 0.f, 0.f, 0.f, 1.f });
+}
+
+TEST(NativeEdgeFillKitMath, MatteAlphaOptions)
+{
+    const std::shared_ptr<EdgeFillMatte> matte = makeMatte();
+
+    expectWeights(weights(paramsFor(eEdgeFillMatteAlpha, 0.5, 0.), matte.get()), { 0.f, 1.f, 1.f, 1.f });
+    expectWeights(weights(paramsFor(eEdgeFillMatteAlpha, 1., 0.), matte.get()), { 0.f, 0.f, 1.f, 1.f });
+    expectWeights(weights(paramsFor(eEdgeFillMatteInvertedAlpha, 0.5, 0.), matte.get()), { 1.f, 1.f, 0.f, 0.f });
+    expectWeights(weights(paramsFor(eEdgeFillMatteAlpha, 0.5, 1.), matte.get()), { 0.f, 0.5f, 1.f, 1.f });
+}
+
+TEST(NativeEdgeFillKitMath, MatteLuminanceOptions)
+{
+    // Luminance 0.25 * 0.2 + 0.5 * 0.4 + 0.25 * 0.8 = 0.45 at every pixel, whatever its alpha.
+    const std::shared_ptr<EdgeFillMatte> matte = makeMatte();
+
+    expectWeights(weights(paramsFor(eEdgeFillMatteLuminance, 0.4, 0.), matte.get()), { 1.f, 1.f, 1.f, 1.f });
+    expectWeights(weights(paramsFor(eEdgeFillMatteLuminance, 0.5, 0.), matte.get()), { 0.f, 0.f, 0.f, 0.f });
+    expectWeights(weights(paramsFor(eEdgeFillMatteInvertedLuminance, 0.5, 0.), matte.get()), { 1.f, 1.f, 1.f, 1.f });
+    expectWeights(weights(paramsFor(eEdgeFillMatteInvertedLuminance, 0.6, 0.), matte.get()), { 0.f, 0.f, 0.f, 0.f });
+    expectWeights(weights(paramsFor(eEdgeFillMatteLuminance, 0.45, 0.2), matte.get()), { 0.5f, 0.5f, 0.5f, 0.5f });
+}
+
+TEST(NativeEdgeFillKitMath, MatteOutsideItsBoundsIsClear)
+{
+    std::shared_ptr<EdgeFillMatte> matte = makeMatte();
+
+    matte->bounds = RectI(1, 0, 3, 1);
+    matte->pixels.assign(matte->pixels.begin() + 4, matte->pixels.begin() + 12);
+    expectWeights(weights(paramsFor(eEdgeFillMatteAlpha, 0.5, 0.), matte.get()), { 0.f, 1.f, 1.f, 0.f });
+    expectWeights(weights(paramsFor(eEdgeFillMatteInvertedAlpha, 0.5, 0.), matte.get()), { 1.f, 1.f, 0.f, 1.f });
+}
+
+TEST(NativeEdgeFillKitMath, DisconnectedMatteIsEmpty)
+{
+    const EdgeFillMatte empty;
+
+    for (EdgeFillMatteEnum option : { eEdgeFillMatteLuminance, eEdgeFillMatteInvertedLuminance, eEdgeFillMatteAlpha, eEdgeFillMatteInvertedAlpha }) {
+        EXPECT_TRUE(edgeFillMatteReadsInput(option));
+        expectWeights(weights(paramsFor(option, 0., 0.), nullptr), { 0.f, 0.f, 0.f, 0.f });
+        expectWeights(weights(paramsFor(option, 0., 0.), &empty), { 0.f, 0.f, 0.f, 0.f });
+    }
+    EXPECT_FALSE(edgeFillMatteReadsInput(eEdgeFillMatteNone));
+    EXPECT_FALSE(edgeFillMatteReadsInput(eEdgeFillMatteSourceAlpha));
+    EXPECT_FALSE(edgeFillMatteReadsInput(eEdgeFillMatteSourceInvertedAlpha));
+}
+
+TEST(NativeEdgeFillKitMath, ParamDefaults)
+{
+    const EdgeFillParams params;
+
+    EXPECT_EQ(eEdgeFillMatteSourceAlpha, params.matte);
+    EXPECT_FALSE(params.sourcePremultiplied);
+    EXPECT_FALSE(params.premultiplyOutput);
+    EXPECT_EQ(1., params.threshold);
+    EXPECT_EQ(0., params.softness);
+}
+
+namespace {
+const int kWidth = 64;
+const int kHeight = 48;
+const RectI kBox(20, 14, 44, 34);
+const double kColour = 0.5;
+} // namespace
+
+class NativeEdgeFillKitTest
+    : public BaseTest {
+protected:
+    void resetProject()
+    {
+        ProjectPtr project = getApp()->getProject();
+
+        project->reset(false, true);
+        project->setAutoSetProjectFormatEnabled(true);
+        project->setOrAddProjectFormat(Format(0, 0, kWidth, kHeight, "nativeEdgeFillKit64x48", 1.));
+    }
+
+    NodePtr makeConstant(const std::vector<double>& rgba,
+                         const RectI* box)
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT), PLUGIN_MAJOR_NATRON_CONSTANT);
+        EXPECT_TRUE(bool(node));
+        if (!node) {
+            return node;
+        }
+        if (box) {
+            EXPECT_TRUE(setKnobValue(node, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentSize)));
+            EXPECT_TRUE(setKnobValues(node, kNativeGeneratorParamBottomLeft, { (double)box->x1, (double)box->y1 }));
+            EXPECT_TRUE(setKnobValues(node, kNativeGeneratorParamSize, { (double)box->width(), (double)box->height() }));
+            setBlackOutside(node, true);
+        } else {
+            EXPECT_TRUE(setKnobValue(node, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentProject)));
+        }
+        EXPECT_TRUE(setKnobValues(node, kConstantParamColor, rgba));
+
+        return node;
+    }
+
+    // An opaque box over transparent black covering the format.
+    NodePtr makeBoxMatte()
+    {
+        NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
+        EXPECT_TRUE(bool(merge));
+        if (!merge) {
+            return merge;
+        }
+        EXPECT_TRUE(setKnobValue(merge, kNativeMergeParamOperation, std::string("over")));
+        connectNodes(makeConstant({ 0., 0., 0., 0. }, NULL), merge, 0, true);
+        connectNodes(makeConstant({ 1., 1., 1., 1. }, &kBox), merge, 1, true);
+
+        return merge;
+    }
+
+    // A node over an opaque constant grey that is solid under the default knobs.
+    NodePtr makeEdgePush()
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_EDGEPUSH), PLUGIN_MAJOR_NATRON_EDGEPUSH);
+        EXPECT_TRUE(bool(node));
+        if (node) {
+            connectNodes(makeConstant({ kColour, kColour, kColour, 1. }, NULL), node, 0, true);
+        }
+
+        return node;
+    }
+
+    bool render(const NodePtr& node,
+                RenderedPlane* plane)
+    {
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        const RectI window(0, 0, kWidth, kHeight);
+        const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, window, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error);
+        EXPECT_TRUE(ok) << error;
+        if (!ok || (planes.size() != 1) || (planes[0].channels.size() != 4)) {
+            return false;
+        }
+        *plane = planes[0];
+
+        return true;
+    }
+
+    static float at(const RenderedPlane& plane,
+                    int x,
+                    int y,
+                    int c)
+    {
+        return plane.pixels[((std::size_t)y * kWidth + (std::size_t)x) * 4 + c];
+    }
+};
+
+TEST_F(NativeEdgeFillKitTest, KnobDefaultsAndOrder)
+{
+    resetProject();
+    NodePtr node = makeEdgePush();
+    ASSERT_TRUE(bool(node));
+
+    KnobChoicePtr matte = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kEdgeFillParamMatte));
+    ASSERT_TRUE(bool(matte));
+    EXPECT_EQ((int)eEdgeFillMatteSourceAlpha, matte->getValue());
+    const std::vector<std::string> ids = { kEdgeFillMatteNone, kEdgeFillMatteSourceAlpha, kEdgeFillMatteSourceInvertedAlpha, kEdgeFillMatteLuminance, kEdgeFillMatteInvertedLuminance, kEdgeFillMatteAlpha, kEdgeFillMatteInvertedAlpha };
+    ASSERT_EQ(ids.size(), matte->getNumEntries());
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        EXPECT_EQ(ids[i], matte->getEntry((int)i).id) << "option " << i;
+    }
+    KnobBoolPtr sourcePremultiplied = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kEdgeFillParamSourcePremultiplied));
+    ASSERT_TRUE(bool(sourcePremultiplied));
+    EXPECT_FALSE(sourcePremultiplied->getValue());
+    KnobBoolPtr premultiplyOutput = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kEdgeFillParamPremultiplyOutput));
+    ASSERT_TRUE(bool(premultiplyOutput));
+    EXPECT_FALSE(premultiplyOutput->getValue());
+    KnobDoublePtr threshold = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kEdgeFillParamThreshold));
+    ASSERT_TRUE(bool(threshold));
+    EXPECT_EQ(1., threshold->getValue());
+    KnobDoublePtr softness = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kEdgeFillParamSoftness));
+    ASSERT_TRUE(bool(softness));
+    EXPECT_EQ(0., softness->getValue());
+}
+
+// With matte None every pixel is solid, so the colour passes through, outside the box too.
+TEST_F(NativeEdgeFillKitTest, MatteNoneIsIdentity)
+{
+    resetProject();
+    NodePtr node = makeEdgePush();
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteNone)));
+    RenderedPlane out;
+    ASSERT_TRUE(render(node, &out));
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                ASSERT_NEAR(kColour, at(out, x, y, c), 1e-6) << "(" << x << "," << y << ") channel " << c;
+            }
+            ASSERT_EQ(1.f, at(out, x, y, 3));
+        }
+    }
+}
+
+// A Matte option with no Matte connected is an empty matte: nothing is solid, the colour is black,
+// the alpha is the source's, and nothing fails.
+TEST_F(NativeEdgeFillKitTest, DisconnectedMatteGivesBlack)
+{
+    resetProject();
+    NodePtr node = makeEdgePush();
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
+    RenderedPlane out;
+    ASSERT_TRUE(render(node, &out));
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                ASSERT_EQ(0.f, at(out, x, y, c)) << "(" << x << "," << y << ") channel " << c;
+            }
+            ASSERT_EQ(1.f, at(out, x, y, 3));
+        }
+    }
+}
+
+// The Matte's alpha picks the solid pixels: the grey source is kept inside the box and extended
+// just outside it, and far from the box nothing has reached.
+TEST_F(NativeEdgeFillKitTest, MatteAlphaSelectsTheSolidPixels)
+{
+    resetProject();
+    NodePtr node = makeEdgePush();
+    ASSERT_TRUE(bool(node));
+    connectNodes(makeBoxMatte(), node, kEdgePushInputMatte, true);
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
+    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSize, { 2.4 }));
+    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { 1. }));
+    RenderedPlane out;
+    ASSERT_TRUE(render(node, &out));
+    const int y = (kBox.y1 + kBox.y2) / 2;
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(kColour, at(out, (kBox.x1 + kBox.x2) / 2, y, c), 1e-6) << "channel " << c;
+        EXPECT_NEAR(kColour, at(out, kBox.x1 - 1, y, c), 1e-4) << "channel " << c;
+        EXPECT_EQ(0.f, at(out, 0, 0, c)) << "channel " << c;
+    }
+    EXPECT_EQ(1.f, at(out, 0, 0, 3));
+
+    // The inverted alpha keeps the outside and fills the inside.
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteInvertedAlpha)));
+    RenderedPlane inverted;
+    ASSERT_TRUE(render(node, &inverted));
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(kColour, at(inverted, 0, 0, c), 1e-6) << "channel " << c;
+        EXPECT_NEAR(kColour, at(inverted, kBox.x1, y, c), 1e-4) << "channel " << c;
+        EXPECT_EQ(0.f, at(inverted, (kBox.x1 + kBox.x2) / 2, y, c)) << "channel " << c;
+    }
+}

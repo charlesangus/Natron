@@ -170,6 +170,7 @@
 #include "Engine/Nodes/NodeSpec.h"
 #include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
+#include "Engine/Nodes/Scene/MtlxSpikeFilter.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
@@ -738,6 +739,7 @@ AppManager::loadFromArgs(const CLArgs& cl)
             std::cerr << geoLayerError << std::endl;
         }
     }
+    MtlxSpike::setUp();
     // After the plug-in registrations above: the scene index registry discovers its plug-ins once,
     // when first used.
     EngineLifecycle::registerAllSceneIndices();

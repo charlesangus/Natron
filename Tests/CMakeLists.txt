@@ -306,6 +306,10 @@ list(APPEND Tests_SOURCES ${Tests_FLOW_SOURCES})
 file(GLOB Tests_SCENE_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Scene/*_Test.cpp)
 # Authors the layers of SceneTestEffect.h's stubs, which wmain.cpp registers.
 list(APPEND Tests_SCENE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Scene/SceneTestAuthoring.cpp)
+if(NOT TARGET materialx::MaterialXFormat)
+    message(WARNING "MaterialX is not linkable from this OpenUSD install; Scene/MtlxInlineSpike_Test.cpp is left out")
+    list(REMOVE_ITEM Tests_SCENE_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/Scene/MtlxInlineSpike_Test.cpp)
+endif()
 list(APPEND Tests_SOURCES ${Tests_SCENE_SOURCES})
 # They include OpenUSD's headers, which need the full Python API (see Engine/CMakeLists.txt).
 set_source_files_properties(${Tests_SCENE_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
@@ -327,6 +331,11 @@ target_link_libraries(Tests
         # Its half-float grids need Imath, which the OpenVDB stand-in target does not carry.
         Imath::Imath
 )
+if(TARGET materialx::MaterialXFormat)
+    target_link_libraries(Tests PRIVATE materialx::MaterialXFormat materialx::MaterialXCore)
+    set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Scene/MtlxInlineSpike_Test.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        NATRON_MTLX_SPIKE_USD_PREFIX="${NATRON_USD_PREFIX}")
+endif()
 natron_link_embedded_python(Tests)
 # Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an
 # executable only exports what a linked library happens to reference unless told to.

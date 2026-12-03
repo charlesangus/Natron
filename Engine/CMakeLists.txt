@@ -387,6 +387,14 @@ if(NATRON_MOONRAY_PREFIX)
     set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/MoonRayAovs.cpp APPEND PROPERTY COMPILE_DEFINITIONS
         NATRON_HAVE_LOG4CPLUS=1)
 endif()
+# Without hdMtlx the spike still logs what Hydra delivers; only its MaterialX library probe is lost.
+if(TARGET hdMtlx)
+    target_link_libraries(NatronEngine PRIVATE hdMtlx materialx::MaterialXFormat materialx::MaterialXCore)
+    set_property(SOURCE ${CMAKE_CURRENT_SOURCE_DIR}/Nodes/Scene/MtlxSpikeFilter.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        NATRON_MTLX_SPIKE_HDMTLX=1)
+else()
+    message(WARNING "hdMtlx is not a target of this OpenUSD install; MtlxSpikeFilter skips its MaterialX probe")
+endif()
 target_compile_definitions(NatronEngine
     PRIVATE
         NATRON_CUSTOM_BUILD_USER_TOKEN="${BUILD_USER_NAME}"

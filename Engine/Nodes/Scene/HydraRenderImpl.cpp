@@ -108,6 +108,7 @@
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/MoonRaySettings.h"
+#include "Engine/Nodes/Scene/MtlxSpikeFilter.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
@@ -976,11 +977,10 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
     const std::function<void()> make = [&]() {
         engine.reset(EngineLifecycle::run([&]() -> UsdImagingGLEngine* {
             EngineLifecycle::registerAllSceneIndices();
-            if (stormIds) {
-                return new StormIdEngine(parameters);
-            }
+            UsdImagingGLEngine* made = stormIds ? new StormIdEngine(parameters) : new UsdImagingGLEngine(parameters);
+            MtlxSpike::engineBuilt(made);
 
-            return new UsdImagingGLEngine(parameters);
+            return made;
         }));
         if (scope && filterId) {
             *filterId = scope->getInstanceId();

@@ -781,7 +781,7 @@ future core work has solid ground to build on.
 | M719 | GeoModify Handle GUI Script | todo | M604, M612 |  | E9 |  | | [M719-geomodify-handle-gui-script.md](PLAN/MILESTONES/M719-geomodify-handle-gui-script.md) |
 | M720 | Level-Set Isosurface Display | todo | M417, M634 |  | E9 |  | | [M720-level-set-isosurface-display.md](PLAN/MILESTONES/M720-level-set-isosurface-display.md) |
 | M721 | Remote Build Attach And Timeout | done | - | bosley-executor-2 | E2 |  | | [M721-remote-build-attach-and-timeout.md](PLAN/MILESTONES/M721-remote-build-attach-and-timeout.md) |
-| M725 | MoonRay Progressive Frame Count | doing | M711 | bosley-executor-2 | E14 | | | [M725-moonray-progressive-frame-count.md](PLAN/MILESTONES/M725-moonray-progressive-frame-count.md) |
+| M725 | MoonRay Progressive Frame Count | done | M711 | bosley-executor-2 | E14 | | | [M725-moonray-progressive-frame-count.md](PLAN/MILESTONES/M725-moonray-progressive-frame-count.md) |
 | M722 | Edges Draw Over Selection Halo | doing | - | bosley-executor-2 | E10 | F44 | | [M722-edges-draw-over-selection-halo.md](PLAN/MILESTONES/M722-edges-draw-over-selection-halo.md) |
 | M723 | Viewer Pipe Insert Allowed | done | M277 | bosley-executor-2 | E10 | F44 | | [M723-viewer-pipe-insert-allowed.md](PLAN/MILESTONES/M723-viewer-pipe-insert-allowed.md) |
 | M724 | USDRender Settings Summary Race | done | - | - | E14 |  | | [M724-usdrender-settings-summary-race.md](PLAN/MILESTONES/M724-usdrender-settings-summary-race.md) |

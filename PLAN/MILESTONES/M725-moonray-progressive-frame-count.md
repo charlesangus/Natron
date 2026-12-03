@@ -13,7 +13,7 @@
 
 ## Phase 725.1: Fix
 
-- [ ] M725.P1.T1 — Make the MoonRay progressive render reliably show three frames at one sample count
+- [x] M725.P1.T1 — Make the MoonRay progressive render reliably show three frames at one sample count
   - files: `Tests/Scene/ProgressiveRender_Test.cpp` (~2435–2468, settings), `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`moonRaySamplesOf` ~356–380, frame publication), `Engine/Nodes/Scene/ProgressiveRender*.{h,cpp}`, hdMoonray settings (`MoonRaySettings.cpp`)
   - approach: Trace frame delivery from hdMoonray to the test's callback; count deliveries vs passes; find what limits it. Decide the minimal change (product or test) and record the evidence in Decisions.
   - verify: gate with `--repeat-test '^ProgressiveRenderTest$':50` green.
@@ -24,3 +24,4 @@
 - 2026-12-03 (implementer) — Why M711 didn't help: a higher fps sends more images, but they all carry the pinned progress, so none was published.
 - 2026-12-03 (implementer) — Fix (product): the worker also publishes a MoonRay pass when hdMoonray's `totalClockTime` stat (the time of its last session message, set per ProgressiveFrame in `ArrasRenderer::messageHandler`) moved, and drops that publish when the read pixels equal the last frame's byte for byte (statistics-only messages leave the buffers unresolved). Test keeps its settings; comment rewritten. Not built or run.
 - 2026-12-03 (PM, review round 1) — An arrival-only trigger (MoonRay only) compares the engine's colour buffer in place against the shown frame's colour, 2048 pixels at a time, before any readback; identical colour drops the message with no allocation or depth work. Only the resolve/map and that compare run under `engineMutex`. Depth is no longer compared. GPU-resident or size-mismatched frames fall back to the full read. Follow-up filed: an `imageCount` render stat from our hdMoonray fork (ClientReceiverFb's activity counter) would replace the time-stamp trigger and the compare.
+- 2026-12-03 (PM) — Merged as PR #501 (a91c815390) after two green PR CI attempts on run 47104502573 (main merged in after a one-off USDRenderRendererTest failure that didn't reproduce in 10 repeats).

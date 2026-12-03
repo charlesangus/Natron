@@ -854,3 +854,221 @@ TEST_F(USDRenderCyclesMtlxGeometryTest, AWorldPositionDrivesColourOnAMovedObject
     EXPECT_NEAR(x, pixel[0], 0.08f);
     EXPECT_NEAR(0.5f, pixel[2], 0.05f);
 }
+
+// A plane lit by a low dome and a raking distant light, so a tilt of its shading normal moves its
+// brightness. Cycles' displacement method is left at its default, which is bump: hdCycles never sets
+// it on the shader, and true displacement would also need the mesh subdivided to be diced.
+class USDRenderCyclesMtlxDisplacementTest
+    : public USDRenderCyclesMtlxGeometryTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderCyclesMtlxGeometryTest::SetUp();
+        std::string stage = planeStage("(0, 0, 0)");
+        const std::string dome = "inputs:intensity = 1\n";
+        stage.replace(stage.find(dome), dome.size(), "inputs:intensity = 0.1\n");
+        const std::string plane = "    def Mesh \"Plane\"";
+        stage.insert(stage.find(plane),
+                     "    def DistantLight \"Sun\"\n    {\n        float inputs:intensity = 3\n        float inputs:angle = 0\n"
+                     "        double3 xformOp:rotateXYZ = (0, 60, 0)\n        uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n    }\n");
+        _stageText = stage;
+    }
+
+    // The material with a displacement shader of the given scale and type, or without one when scale
+    // is null. The height is the object-space x, so it slopes across the plane.
+    static std::string displacementDocument(const char* scale,
+                                            bool vector)
+    {
+        std::string nodes = "  <position name=\"Pos\" type=\"vector3\">\n    <input name=\"space\" type=\"string\" value=\"object\" />\n  </position>\n"
+                            "  <dotproduct name=\"Height\" type=\"float\">\n"
+                            "    <input name=\"in1\" type=\"vector3\" nodename=\"Pos\" />\n"
+                            "    <input name=\"in2\" type=\"vector3\" value=\"1, 0, 0\" />\n  </dotproduct>\n";
+        std::string terminal;
+        if (scale) {
+            if (vector) {
+                nodes += "  <convert name=\"HeightVector\" type=\"vector3\">\n    <input name=\"in\" type=\"float\" nodename=\"Height\" />\n  </convert>\n"
+                         "  <displacement name=\"Disp\" type=\"displacementshader\">\n"
+                         "    <input name=\"displacement\" type=\"vector3\" nodename=\"HeightVector\" />\n";
+            } else {
+                nodes += "  <displacement name=\"Disp\" type=\"displacementshader\">\n"
+                         "    <input name=\"displacement\" type=\"float\" nodename=\"Height\" />\n";
+            }
+            nodes += std::string("    <input name=\"scale\" type=\"float\" value=\"") + scale + "\" />\n  </displacement>\n";
+            terminal = "    <input name=\"displacementshader\" type=\"displacementshader\" nodename=\"Disp\" />\n";
+        }
+
+        return "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n" + nodes
+            + "  <standard_surface name=\"Surface\" type=\"surfaceshader\">\n"
+              "    <input name=\"base\" type=\"float\" value=\"0.8\" />\n    <input name=\"specular\" type=\"float\" value=\"0\" />\n"
+              "  </standard_surface>\n"
+              "  <surfacematerial name=\"Mat\" type=\"material\">\n"
+              "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
+            + terminal + "  </surfacematerial>\n</materialx>\n";
+    }
+
+    // The mean of the red channel over the middle of the plane; -1 after a gtest failure.
+    float middleBrightness(const char* scale,
+                           bool vector,
+                           bool* hasMessage = nullptr)
+    {
+        std::vector<float> rgba;
+        NodePtr render;
+        if (!renderMaterial(displacementDocument(scale, vector), &rgba, &render)) {
+            return -1.f;
+        }
+        if (hasMessage) {
+            *hasMessage = render->hasPersistentMessage();
+        }
+        float sum = 0.f;
+        for (int y = 13; y < 19; ++y) {
+            for (int x = 13; x < 19; ++x) {
+                sum += rgba[4 * pixelIndex(x, y)];
+            }
+        }
+
+        return sum / 36.f;
+    }
+};
+
+// Displacement acts as bump here, so a height sloping toward the light brightens the plane and one
+// sloping away darkens it; with the displacement terminal gone the plane is as flat as it was.
+TEST_F(USDRenderCyclesMtlxDisplacementTest, DisplacementFloatTiltsTheShadingAndRemovingTheTerminalRestoresIt)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const float flat = middleBrightness(nullptr, false);
+    const float raised = middleBrightness("0.5", false);
+    const float restored = middleBrightness(nullptr, false);
+    const float lowered = middleBrightness("-0.5", false);
+    ASSERT_GT(flat, 0.01f);
+    EXPECT_NEAR(flat, restored, 0.02f * flat);
+    EXPECT_GT(std::fabs(raised - flat), 0.1f * flat) << "flat " << flat << ", +0.5 " << raised;
+    EXPECT_GT(std::fabs(lowered - flat), 0.1f * flat) << "flat " << flat << ", -0.5 " << lowered;
+    EXPECT_LT((raised - flat) * (lowered - flat), 0.f) << "opposite scales must move the brightness opposite ways: " << raised << ", " << lowered << " about " << flat;
+}
+
+TEST_F(USDRenderCyclesMtlxDisplacementTest, DisplacementVector3RendersWithoutFallback)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    bool hasMessage = true;
+    const float brightness = middleBrightness("0.5", true, &hasMessage);
+    EXPECT_GT(brightness, 0.f);
+    EXPECT_FALSE(hasMessage);
+}
+
+// The volume fixture's smoke, in front of its emissive backdrop, with the material bound to the
+// smoke. The materials weigh their medium by the density grid, which also has Cycles load the grid.
+class USDRenderCyclesMtlxVolumeTest
+    : public USDRenderCyclesMtlxTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderCyclesMtlxTest::SetUp();
+        _stageText = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n)\n\n"
+                     "def Xform \"World\" (\n    references = @"
+            + std::string(NATRON_TESTS_FIXTURES_DIR) + "/scene-volume.usda@</World>\n)\n{\n"
+                                                       "    over \"Smoke\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                                       "        rel material:binding = </MaterialX/Materials/Mat>\n    }\n}\n\n"
+                                                       "def Scope \"MaterialX\" (\n    references = @./material.mtlx@</MaterialX>\n)\n{\n}\n";
+    }
+
+    // The volume shader nodes, weighed by the density grid, and the material using them; empty nodes
+    // give a material with no volume terminal.
+    static std::string volumeDocument(const std::string& vdfOrEdfNodes,
+                                      const std::string& volumeInputs)
+    {
+        const std::string terminal = volumeInputs.empty() ? std::string() : "    <input name=\"volumeshader\" type=\"volumeshader\" nodename=\"Vol\" />\n";
+        const std::string volume = volumeInputs.empty() ? std::string() : "  <volume name=\"Vol\" type=\"volumeshader\">\n" + volumeInputs + "  </volume>\n";
+
+        return "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n"
+               "  <geompropvalue name=\"Density\" type=\"float\">\n    <input name=\"geomprop\" type=\"string\" value=\"density\" />\n  </geompropvalue>\n"
+            + vdfOrEdfNodes + volume
+            + "  <standard_surface name=\"Surface\" type=\"surfaceshader\" />\n"
+              "  <surfacematerial name=\"Mat\" type=\"material\">\n"
+              "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
+            + terminal + "  </surfacematerial>\n</materialx>\n";
+    }
+
+    // The mean of one channel over a block of the sphere's middle, which falls left of centre on
+    // frame 1; -1 after a gtest failure.
+    float sphereMean(const std::string& document,
+                     int channel)
+    {
+        std::vector<float> rgba;
+        NodePtr render;
+        if (!renderMaterial(document, &rgba, &render)) {
+            return -1.f;
+        }
+        float sum = 0.f;
+        for (int y = 15; y < 18; ++y) {
+            for (int x = 10; x < 13; ++x) {
+                sum += rgba[4 * pixelIndex(x, y) + channel];
+            }
+        }
+
+        return sum / 9.f;
+    }
+};
+
+TEST_F(USDRenderCyclesMtlxVolumeTest, AbsorptionVdfDarkensTheBackdropAndRemovingTheTerminalRestoresIt)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string nodes = "  <absorption_vdf name=\"Vdf\" type=\"VDF\">\n    <input name=\"absorption\" type=\"vector3\" value=\"8, 8, 8\" />\n  </absorption_vdf>\n"
+                              "  <multiply name=\"Weighted\" type=\"VDF\">\n"
+                              "    <input name=\"in1\" type=\"VDF\" nodename=\"Vdf\" />\n"
+                              "    <input name=\"in2\" type=\"float\" nodename=\"Density\" />\n  </multiply>\n";
+    const std::string volume = "    <input name=\"vdf\" type=\"VDF\" nodename=\"Weighted\" />\n";
+    const float clear = sphereMean(volumeDocument(std::string(), std::string()), 1);
+    const float absorbed = sphereMean(volumeDocument(nodes, volume), 1);
+    const float restored = sphereMean(volumeDocument(std::string(), std::string()), 1);
+    ASSERT_GT(clear, 0.1f);
+    EXPECT_LT(absorbed, 0.7f * clear) << "clear " << clear << ", absorbed " << absorbed;
+    EXPECT_NEAR(clear, restored, 0.02f * clear);
+}
+
+// An anisotropic VDF is an absorption plus a scattering medium; its extinction is the sum, so it
+// dims the backdrop at least as much as its absorption alone.
+TEST_F(USDRenderCyclesMtlxVolumeTest, AnisotropicVdfAbsorbsAndScatters)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string nodes = "  <anisotropic_vdf name=\"Vdf\" type=\"VDF\">\n"
+                              "    <input name=\"absorption\" type=\"vector3\" value=\"4, 4, 4\" />\n"
+                              "    <input name=\"scattering\" type=\"vector3\" value=\"4, 4, 4\" />\n"
+                              "    <input name=\"anisotropy\" type=\"float\" value=\"0.3\" />\n  </anisotropic_vdf>\n"
+                              "  <multiply name=\"Weighted\" type=\"VDF\">\n"
+                              "    <input name=\"in1\" type=\"VDF\" nodename=\"Vdf\" />\n"
+                              "    <input name=\"in2\" type=\"float\" nodename=\"Density\" />\n  </multiply>\n";
+    const std::string volume = "    <input name=\"vdf\" type=\"VDF\" nodename=\"Weighted\" />\n";
+    const float clear = sphereMean(volumeDocument(std::string(), std::string()), 1);
+    const float medium = sphereMean(volumeDocument(nodes, volume), 1);
+    ASSERT_GT(clear, 0.1f);
+    EXPECT_LT(medium, 0.9f * clear) << "clear " << clear << ", medium " << medium;
+}
+
+// The volume's EDF becomes an emission closure on the volume output: a red emitter adds red over
+// the neutral backdrop and nothing to the other channels' ordering.
+TEST_F(USDRenderCyclesMtlxVolumeTest, VolumeEdfEmitsIntoTheVolume)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string nodes = "  <uniform_edf name=\"Edf\" type=\"EDF\">\n    <input name=\"color\" type=\"color3\" value=\"40, 0, 0\" />\n  </uniform_edf>\n"
+                              "  <multiply name=\"Weighted\" type=\"EDF\">\n"
+                              "    <input name=\"in1\" type=\"EDF\" nodename=\"Edf\" />\n"
+                              "    <input name=\"in2\" type=\"float\" nodename=\"Density\" />\n  </multiply>\n";
+    const std::string volume = "    <input name=\"edf\" type=\"EDF\" nodename=\"Weighted\" />\n";
+    const float clearRed = sphereMean(volumeDocument(std::string(), std::string()), 0);
+    const float clearGreen = sphereMean(volumeDocument(std::string(), std::string()), 1);
+    const std::string document = volumeDocument(nodes, volume);
+    const float red = sphereMean(document, 0);
+    const float green = sphereMean(document, 1);
+    ASSERT_GT(clearGreen, 0.1f);
+    EXPECT_GT(red / green, 1.3f * (clearRed / clearGreen)) << "red/green " << red / green << " against " << clearRed / clearGreen << " without the volume";
+}

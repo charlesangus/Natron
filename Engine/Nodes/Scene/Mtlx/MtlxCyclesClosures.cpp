@@ -863,18 +863,25 @@ expandGeneralizedSchlickEdf(MtlxExpansion& e)
 
 // Shader constructors
 
+// The closure plus the emission an EDF input carries.
+Closure
+withEmission(Builder& b, const Closure& closure)
+{
+    const Value edf = mtlxCyclesInput(b.e, "edf", Kind::Colour3);
+    if (!edf.valid || !edf.connected) {
+        return closure;
+    }
+    MtlxNode emission = mtlxCyclesNode("emission");
+    mtlxCyclesSet(emission, "color", edf);
+    mtlxCyclesSetFloat(emission, "strength", 1.f);
+    return b.addClosures(closure, b.emitClosure("emission", std::move(emission), "emission"));
+}
+
 bool
 expandSurface(MtlxExpansion& e)
 {
     Builder b(e);
-    Closure result = b.closureInput("bsdf");
-    const Value edf = mtlxCyclesInput(e, "edf", Kind::Colour3);
-    if (edf.valid && edf.connected) {
-        MtlxNode emission = mtlxCyclesNode("emission");
-        mtlxCyclesSet(emission, "color", edf);
-        mtlxCyclesSetFloat(emission, "strength", 1.f);
-        result = b.addClosures(result, b.emitClosure("emission", std::move(emission), "emission"));
-    }
+    Closure result = withEmission(b, b.closureInput("bsdf"));
     const Value opacity = b.in("opacity", Kind::Float);
     if (opacity.valid && !(isConstant(opacity) && opacity.constant[0] >= 1.f)) {
         MtlxNode clear = mtlxCyclesNode("transparent_bsdf");
@@ -882,6 +889,127 @@ expandSurface(MtlxExpansion& e)
         result = b.mixClosures(b.emitClosure("transparent", std::move(clear), "BSDF"), result, opacity);
     }
     return b.finish(result);
+}
+
+// Volumes. Cycles' absorption and scatter volumes take a colour and a density that multiply into the
+// coefficient, so a constant coefficient splits into its largest channel as the density and the
+// rest as the colour; a connected one keeps density 1 and is clamped by what a colour can hold.
+
+bool
+splitCoefficient(const Value& coefficient, float* density, Value* normalized)
+{
+    if (!coefficient.valid) {
+        return false;
+    }
+    if (!isConstant(coefficient)) {
+        *density = 1.f;
+        *normalized = coefficient;
+        return true;
+    }
+    const float largest = std::max(std::max(coefficient.constant[0], coefficient.constant[1]), std::max(coefficient.constant[2], 0.f));
+    if (largest <= 0.f) {
+        return false;
+    }
+    *density = largest;
+    *normalized = colour(std::max(coefficient.constant[0], 0.f) / largest, std::max(coefficient.constant[1], 0.f) / largest, std::max(coefficient.constant[2], 0.f) / largest);
+    return true;
+}
+
+Value
+oneMinus(MtlxExpansion& e, const Value& c)
+{
+    if (isConstant(c)) {
+        return colour(1.f - c.constant[0], 1.f - c.constant[1], 1.f - c.constant[2]);
+    }
+    MtlxNode clamped = mtlxCyclesNode("vector_math");
+    mtlxCyclesSetEnum(clamped, "math_type", "minimum");
+    mtlxCyclesSet(clamped, "vector1", asKind(c, Kind::Vector3));
+    mtlxCyclesSet(clamped, "vector2", mtlxCyclesConstant(Kind::Vector3, 1.f, 1.f, 1.f));
+    const MtlxConnection limited = mtlxCyclesEmit(e, "limited", std::move(clamped), "vector");
+    MtlxNode inverse = mtlxCyclesNode("vector_math");
+    mtlxCyclesSetEnum(inverse, "math_type", "subtract");
+    mtlxCyclesSet(inverse, "vector1", mtlxCyclesConstant(Kind::Vector3, 1.f, 1.f, 1.f));
+    mtlxCyclesSet(inverse, "vector2", mtlxCyclesConnected(Kind::Vector3, limited));
+    return mtlxCyclesConnected(Kind::Colour3, mtlxCyclesEmit(e, "inverse", std::move(inverse), "vector"));
+}
+
+Closure
+absorptionVolume(Builder& b, const Value& coefficient)
+{
+    float density = 1.f;
+    Value normalized;
+    if (!splitCoefficient(coefficient, &density, &normalized)) {
+        return Closure();
+    }
+    MtlxNode node = mtlxCyclesNode("absorption_volume");
+    mtlxCyclesSet(node, "color", oneMinus(b.e, normalized));
+    mtlxCyclesSetFloat(node, "density", density);
+    return b.emitClosure("absorption", std::move(node), "volume");
+}
+
+Closure
+scatterVolume(Builder& b, const Value& coefficient, const Value& anisotropy)
+{
+    float density = 1.f;
+    Value normalized;
+    if (!splitCoefficient(coefficient, &density, &normalized)) {
+        return Closure();
+    }
+    MtlxNode node = mtlxCyclesNode("scatter_volume");
+    mtlxCyclesSet(node, "color", normalized);
+    mtlxCyclesSetFloat(node, "density", density);
+    mtlxCyclesSet(node, "anisotropy", anisotropy);
+    return b.emitClosure("scatter", std::move(node), "volume");
+}
+
+bool
+expandAbsorptionVdf(MtlxExpansion& e)
+{
+    Builder b(e);
+    return b.finish(absorptionVolume(b, b.in("absorption", Kind::Colour3)));
+}
+
+bool
+expandAnisotropicVdf(MtlxExpansion& e)
+{
+    Builder b(e);
+    const Closure absorption = absorptionVolume(b, b.in("absorption", Kind::Colour3));
+    const Closure scatter = scatterVolume(b, b.in("scattering", Kind::Colour3), b.in("anisotropy", Kind::Float));
+    return b.finish(b.addClosures(absorption, scatter));
+}
+
+bool
+expandVolume(MtlxExpansion& e)
+{
+    Builder b(e);
+    return b.finish(withEmission(b, b.closureInput("vdf")));
+}
+
+// Displacement. Cycles takes the height about a midlevel, and MaterialX has none, so it is 0.
+
+bool
+expandDisplacementFloat(MtlxExpansion& e)
+{
+    Builder b(e);
+    MtlxNode node = mtlxCyclesNode("displacement");
+    mtlxCyclesSet(node, "height", b.in("displacement", Kind::Float));
+    mtlxCyclesSetFloat(node, "midlevel", 0.f);
+    mtlxCyclesSet(node, "scale", b.in("scale", Kind::Float));
+    e.setOutput("out", mtlxCyclesEmit(e, "displacement", std::move(node), "displacement"));
+    return true;
+}
+
+bool
+expandDisplacementVector(MtlxExpansion& e)
+{
+    Builder b(e);
+    MtlxNode node = mtlxCyclesNode("vector_displacement");
+    mtlxCyclesSet(node, "vector", b.in("displacement", Kind::Colour3));
+    mtlxCyclesSetFloat(node, "midlevel", 0.f);
+    mtlxCyclesSet(node, "scale", b.in("scale", Kind::Float));
+    mtlxCyclesSetEnum(node, "space", "tangent");
+    e.setOutput("out", mtlxCyclesEmit(e, "displacement", std::move(node), "displacement"));
+    return true;
 }
 
 // Helper nodes the bxdf nodegraphs use
@@ -993,6 +1121,17 @@ mapMtlxCyclesClosures(MtlxBackend& backend)
     mapClosure(backend, "ND_multiply_edfC", expandMultiplyEdfColour);
 
     mapClosure(backend, "ND_surface", expandSurface, { "thin_walled" });
+
+    mapClosure(backend, "ND_absorption_vdf", expandAbsorptionVdf);
+    mapClosure(backend, "ND_anisotropic_vdf", expandAnisotropicVdf);
+    mapClosure(backend, "ND_mix_vdf", expandMixBsdf);
+    mapClosure(backend, "ND_add_vdf", expandAddBsdf);
+    mapClosure(backend, "ND_multiply_vdfF", expandMultiplyBsdfFloat);
+    mapClosure(backend, "ND_multiply_vdfC", expandMultiplyBsdfColour);
+    mapClosure(backend, "ND_volume", expandVolume);
+
+    mapClosure(backend, "ND_displacement_float", expandDisplacementFloat);
+    mapClosure(backend, "ND_displacement_vector3", expandDisplacementVector);
 
     mapClosure(backend, "ND_roughness_anisotropy", expandRoughnessAnisotropy);
     mapClosure(backend, "ND_roughness_dual", expandRoughnessDual);

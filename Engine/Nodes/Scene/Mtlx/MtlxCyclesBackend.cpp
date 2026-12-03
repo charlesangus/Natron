@@ -516,6 +516,8 @@ buildCyclesBackend(bool directSurfaces)
         mapMtlxCyclesSurfaces(*backend);
     }
     backend->setTerminal(MtlxTerminal::Surface, "surface");
+    backend->setTerminal(MtlxTerminal::Displacement, "displacement");
+    backend->setTerminal(MtlxTerminal::Volume, "volume");
 
     // Magenta lit by nothing but itself: emission carries the colour and the specular lobe is off, so
     // lights hardly change it.

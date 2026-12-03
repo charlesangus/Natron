@@ -218,23 +218,41 @@ delegateStallError(std::chrono::milliseconds bound)
     return std::string("MoonRay's render session stopped answering: its progress held still, and once its session was made again held still for ") + seconds + " s.";
 }
 
-// MoonRay's progress in percent, -1 when its stats carry none. hdMoonray moves it only when an image
-// arrives from the render process, so a new value means a new image.
 double
-moonRayPercentOf(const VtDictionary& stats)
+realStatOf(const VtDictionary& stats,
+           const char* key)
 {
-    const VtDictionary::const_iterator percent = stats.find("percentDone");
-    if (percent == stats.end()) {
+    const VtDictionary::const_iterator value = stats.find(key);
+    if (value == stats.end()) {
         return -1.;
     }
-    if (percent->second.IsHolding<float>()) {
-        return percent->second.UncheckedGet<float>();
+    if (value->second.IsHolding<float>()) {
+        return value->second.UncheckedGet<float>();
     }
-    if (percent->second.IsHolding<double>()) {
-        return percent->second.UncheckedGet<double>();
+    if (value->second.IsHolding<double>()) {
+        return value->second.UncheckedGet<double>();
     }
 
     return -1.;
+}
+
+// MoonRay's progress in percent, -1 when its stats carry none. hdMoonray moves it only when an image
+// arrives from the render process, so a new value means a new image; but not every new image moves
+// it. MoonRay counts camera samples as done once they are queued for shading, and its vectorized
+// engine queues up to a thousand per thread ahead of the shading: on a small image the count can
+// reach the whole frame's while most of it is still being shaded and sent.
+double
+moonRayPercentOf(const VtDictionary& stats)
+{
+    return realStatOf(stats, "percentDone");
+}
+
+// When hdMoonray last took in a message from its render session, in seconds into the render, -1
+// when its stats carry none: it moves with each image, and with each message of statistics alone.
+double
+moonRayArrivalOf(const VtDictionary& stats)
+{
+    return realStatOf(stats, "totalClockTime");
 }
 
 // Whether MoonRay's stats show a frame from its render process: hdMoonray's percentDone stays 0 until
@@ -5640,6 +5658,21 @@ namespace {
         }
         counts.ended.notify_all();
     }
+
+    // Byte for byte, as a buffer hdMoonray did not resolve again holds the very bytes it held.
+    bool
+    samePixels(const ProgressiveRender::Frame& a,
+               const ProgressiveRender::Frame& b)
+    {
+        if ((a.width != b.width) || (a.height != b.height) || (a.rgba.size() != b.rgba.size()) || (a.depth.size() != b.depth.size())) {
+            return false;
+        }
+        if (!a.rgba.empty() && (std::memcmp(a.rgba.data(), b.rgba.data(), a.rgba.size() * sizeof(GfHalf)) != 0)) {
+            return false;
+        }
+
+        return a.depth.empty() || (std::memcmp(a.depth.data(), b.depth.data(), a.depth.size() * sizeof(float)) == 0);
+    }
 } // anon namespace
 
 // Returns with lock held. Its record of the render's progress dies with a failure, as the engine does.
@@ -5649,8 +5682,10 @@ void
 ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
 {
     int lastSamples = -1;
-    // MoonRay's image refines between whole samples per pixel: a move of its progress is a new one.
+    // MoonRay's image refines between whole samples per pixel: a move of its progress, or a message
+    // from its session that brings other pixels, is a new one.
     double lastProgress = -1.;
+    double lastArrival = -1.;
     std::size_t lastUtilitySamples = 0;
     RestartWatch restartWatch;
     bool lastConverged = false;
@@ -5760,6 +5795,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             keepFrame = false;
             lastSamples = -1;
             lastProgress = -1.;
+            lastArrival = -1.;
             lastUtilitySamples = 0;
             lastConverged = false;
             engineRendered = false;
@@ -6061,6 +6097,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         const bool moonRay = MoonRayAovs::isMoonRay(engineRenderer);
         const int samples = moonRay ? moonRaySamplesOf(stats, cap, rendered, converged, lastSamples) : samplesOf(stats, cap);
         const double progress = moonRay ? moonRayPercentOf(stats) : -1.;
+        const double arrival = moonRay ? moonRayArrivalOf(stats) : -1.;
         lock.lock();
         engineRendered = engineRendered || rendered;
         if (hasStage && !lightingMoved) {
@@ -6160,6 +6197,8 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         lastSamples = samples;
         lastProgress = progress;
+        const bool arrived = arrival != lastArrival;
+        lastArrival = arrival;
         lastConverged = converged;
         status.samples = samples;
         status.maxSamples = cap;
@@ -6175,7 +6214,10 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         const std::size_t utilitySamples = (utilityStat != stats.end() && utilityStat->second.IsHolding<std::size_t>()) ? utilityStat->second.UncheckedGet<std::size_t>() : 0;
         const bool samplesLanded = (utilitySamples > 0) && (utilitySamples != lastUtilitySamples);
         lastUtilitySamples = utilitySamples;
-        bool publish = restartSeen && (samples != 0) && (wholeFrames ? (finished || samplesLanded) : (changed || finished || (samples < 0) || !frame || (frame->restart != restartIndex)));
+        const bool shows = changed || finished || (samples < 0) || !frame || (frame->restart != restartIndex);
+        bool publish = restartSeen && (samples != 0) && (wholeFrames ? (finished || samplesLanded) : (shows || arrived));
+        // A message of statistics alone leaves hdMoonray's buffers as they were.
+        const bool unlessUnchanged = publish && !wholeFrames && !shows;
         if (publish && parkPoint(lock)) {
             // What the pass rendered may be of the layers before the write.
             done = false;
@@ -6198,6 +6240,9 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             if (generation != passGeneration) {
                 continue;
+            }
+            if (publish && unlessUnchanged && samePixels(*frame, *read)) {
+                publish = false;
             }
         }
         if (publish) {

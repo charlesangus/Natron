@@ -43,6 +43,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QIcon>
 #include <QKeySequence>
 #include <QMenu>
+#include <QPainter>
 #include <QPixmapCache>
 #include <QSettings>
 #include <QTimer>
@@ -1452,6 +1453,27 @@ usdSubmenuIconPath(const PluginGroupNode& node)
     return QString();
 }
 
+// A non-square icon is centred on a transparent square canvas so every icon shares one visual centre.
+QPixmap
+fitPixmapCentred(const QPixmap& src, int size)
+{
+    if (src.isNull()) {
+        return src;
+    }
+    if (src.width() == size && src.height() == size) {
+        return src;
+    }
+    const QPixmap scaled = src.scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QPixmap canvas(size, size);
+    canvas.fill(Qt::transparent);
+    canvas.setDevicePixelRatio(src.devicePixelRatio());
+    QPainter painter(&canvas);
+    const qreal ratio = canvas.devicePixelRatio();
+    painter.drawPixmap(QPointF((size - scaled.width()) / 2.0 / ratio, (size - scaled.height()) / 2.0 / ratio), scaled);
+    painter.end();
+    return canvas;
+}
+
 void
 makePluginGroupIcons(const PluginGroupNode& node,
                      QIcon* menuIcon,
@@ -1475,14 +1497,9 @@ makePluginGroupIcons(const PluginGroupNode& node,
             *menuIcon = ThemedIcon::tintedIcon(iconPath, menuSize);
             *toolButtonIcon = ThemedIcon::tintedIcon(iconPath, toolButtonSize);
         } else {
-            QPixmap pix(iconPath);
-            QPixmap menuPix = pix, toolbuttonPix = pix;
-            if ((std::max(menuPix.width(), menuPix.height()) != menuSize) && !menuPix.isNull()) {
-                menuPix = menuPix.scaled(menuSize, menuSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            }
-            if ((std::max(toolbuttonPix.width(), toolbuttonPix.height()) != toolButtonSize) && !toolbuttonPix.isNull()) {
-                toolbuttonPix = toolbuttonPix.scaled(toolButtonSize, toolButtonSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            }
+            const QPixmap pix(iconPath);
+            const QPixmap menuPix = fitPixmapCentred(pix, menuSize);
+            const QPixmap toolbuttonPix = fitPixmapCentred(pix, toolButtonSize);
             menuIcon->addPixmap(menuPix);
             toolButtonIcon->addPixmap(toolbuttonPix);
         }

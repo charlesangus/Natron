@@ -151,6 +151,20 @@ if(NOT "USDRenderSingleSampleTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
 endif()
 set_tests_properties(USDRenderSingleSampleTest PROPERTIES ENVIRONMENT "HDX_MSAA_SAMPLE_COUNT=1")
 
+# The MaterialX parity suite checks render output through a GL context and would otherwise pass by skipping.
+if(NOT "MtlxParity" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxParity' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(MtlxParity PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+
+# The USD read MaterialX suite includes a Storm render that needs a GL context and would otherwise pass by skipping.
+if(NOT "USDReadMtlxTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'USDReadMtlxTest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+set_tests_properties(USDReadMtlxTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+
 # These suites skip when the MoonRay plug-in is missing, which would hide a bundling or plug-in
 # discovery regression in a build that does carry MoonRay.
 if(NATRON_MOONRAY_BUNDLED)

@@ -24,6 +24,20 @@ _ADAPTER_PATH = os.path.join(
 
 _DEFAULT_SPACE_MODE_ORDER = ["anchored_fuzzy", "non_anchored_fuzzy", "consecutive"]
 
+_CORE_CREATE_ORDER_TESTS_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "..",
+    "Gui", "Resources", "TabTabTab", "tests", "test_create_order.py",
+)
+
+
+def _load_core_create_order_tests():
+    spec = importlib.util.spec_from_file_location(
+        "tabtabtab_core_create_order_tests", _CORE_CREATE_ORDER_TESTS_PATH
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
 
 class _FakeQIcon(object):
     def __init__(self, path):
@@ -878,6 +892,18 @@ class NatronAdapterTests(unittest.TestCase):
 
         self.assertEqual(self._labels(items), ["Blur", "Dot", "Grade"])
 
+    def test_polymorphic_input_kind_lists_every_node_and_no_command(self):
+        h = self._load_adapter()
+        self._kind_menu(h)
+
+        h.module.launch(_FakeApp(), {"inputKind": "polymorphic", "needsPrimPathKnob": False})
+        items = h.module._plugin.get_items()
+
+        self.assertEqual(self._labels(items), [
+            "Blur", "Dot", "Grade", "USDEditTransform", "USDMerge", "USDPreviewSurface",
+            "USDPrune", "USDXformPrim",
+        ])
+
     def test_plain_launch_after_a_filtered_one_lists_everything(self):
         h = self._load_adapter()
         self._kind_menu(h)
@@ -1298,6 +1324,37 @@ class NatronAdapterTests(unittest.TestCase):
         _args, kwargs = h.core.launch.call_args
         self.assertEqual(kwargs["space_mode_order"], _DEFAULT_SPACE_MODE_ORDER)
         self.assertTrue(kwargs["scroll_enabled"])
+
+    def test_launch_with_empty_initial_text_opens_an_empty_field(self):
+        h = self._load_adapter()
+        h.natron_ns.getSettings = lambda: _FakeSettings({})
+
+        h.module.launch(_FakeApp())
+        self.assertIsNone(h.core.launch.call_args[1]["initial_text"])
+        h.module.launch(_FakeApp(), {"inputKind": "image"}, initial_text="")
+
+        self.assertEqual(h.core.launch.call_args[1]["initial_text"], "")
+
+    def test_empty_initial_text_clears_the_last_search_in_the_real_core(self):
+        h = self._load_adapter()
+        h.natron_ns.getSettings = lambda: _FakeSettings({})
+        helpers = _load_core_create_order_tests()
+        core = helpers._load_core()
+        widget, _events = helpers._widget(core)
+        widget.things_model.set_scroll_enabled = lambda enabled: None
+        widget.parent = lambda: object()
+        widget.under_cursor = lambda: None
+        widget.raise_ = lambda: None
+        widget.show = widget._refresh_before_show
+        core._tabtabtab_instance = widget
+        h.core.launch = core.launch
+
+        widget.create()
+        h.module.launch(_FakeApp())
+        self.assertEqual(widget.input.text(), " Blur [Filter]")
+        h.module.launch(_FakeApp(), {"inputKind": "image"}, initial_text="")
+
+        self.assertEqual(widget.input.text(), "")
 
     def test_launch_reparents_cached_popup_to_launching_window(self):
         h = self._load_adapter()

@@ -547,6 +547,10 @@ private:
 
     bool connectOutputArrowToNode(Edge* arrow, const NodeGuiPtr& target);
 
+    bool connectSourceToPreferredInput(const NodeGuiPtr& source, const NodeGuiPtr& target);
+
+    bool launchTabMenuForDroppedArrow(Edge* arrow, const QPointF& dropScenePos);
+
     void applyConnectPlan(const std::vector<ConnectPlanConnection>& plan, const QString& undoText);
 
     bool hasPickedUpArrow() const;

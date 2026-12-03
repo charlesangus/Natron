@@ -162,24 +162,38 @@ reportAdapterCall(const char* function,
     }
 }
 
-// Calls the adapter's function with args, a new reference or null for none, which it releases. The
-// function is looked up per call so that a script may replace it. The GIL must be held.
-void
+// Calls the adapter's function with args and kwargs, new references or null for none, which it
+// releases, and returns whether the call returned. The function is looked up per call so that a
+// script may replace it. The GIL must be held.
+bool
 callAdapter(const char* function,
             PyObject* args,
-            const GuiAppInstancePtr& app)
+            const GuiAppInstancePtr& app,
+            PyObject* kwargs = nullptr)
 {
     if (!g_adapter) {
         Py_XDECREF(args);
+        Py_XDECREF(kwargs);
 
-        return;
+        return false;
     }
     PyObject* callable = PyObject_GetAttrString(g_adapter, function);
-    PyObject* result = callable ? PyObject_CallObject(callable, args) : nullptr;
+    PyObject* result = nullptr;
+    if (callable) {
+        PyObject* positional = args ? args : PyTuple_New(0);
+        result = PyObject_Call(callable, positional, kwargs);
+        if (!args) {
+            Py_DECREF(positional);
+        }
+    }
     Py_XDECREF(callable);
     Py_XDECREF(args);
+    Py_XDECREF(kwargs);
+    const bool returned = (result != nullptr);
     Py_XDECREF(result);
-    reportAdapterCall(function, !result, app);
+    reportAdapterCall(function, !returned, app);
+
+    return returned;
 }
 
 // The menu's filter, as the adapter's launch() takes it; see tabtabtab_natron.launch().
@@ -192,22 +206,27 @@ struct MenuFilter {
     bool needsPrimPathKnob = false;
 };
 
-void
+// Returns whether the adapter's launch() returned.
+bool
 openMenu(NodeGraph* graph,
-         const MenuFilter& filter)
+         const MenuFilter& filter,
+         const std::optional<std::string>& initialText = std::nullopt)
 {
     Gui* gui = graph->getGui();
     GuiAppInstancePtr app = gui ? gui->getApp() : GuiAppInstancePtr();
     if (!app) {
-        return;
+        return false;
     }
 
     PythonGILLocker pgl;
+    if (!g_adapter) {
+        return false;
+    }
     PyObject* appObject = PyObject_GetAttrString(NATRON_PYTHON_NAMESPACE::getMainModule(), app->getAppIDString().c_str());
     if (!appObject) {
         reportAdapterCall("launch", true, app);
 
-        return;
+        return false;
     }
     PyObject* args;
     if (filter.kindKey) {
@@ -224,7 +243,19 @@ openMenu(NodeGraph* graph,
         args = PyTuple_Pack(1, appObject);
     }
     Py_DECREF(appObject);
-    callAdapter("launch", args, app);
+    PyObject* kwargs = nullptr;
+    if (initialText) {
+        kwargs = PyDict_New();
+        PyObject* text = PyUnicode_FromStringAndSize(initialText->data(), (Py_ssize_t)initialText->size());
+        if (text) {
+            PyDict_SetItemString(kwargs, "initial_text", text);
+            Py_DECREF(text);
+        } else {
+            PyErr_Clear();
+        }
+    }
+
+    return callAdapter("launch", args, app, kwargs);
 }
 
 // The kind every selected node outputs, false when the selection is empty, mixed, or holds a node
@@ -450,12 +481,12 @@ launch(NodeGraph* graph)
     openMenu(graph, filter);
 }
 
-void
+bool
 launch(NodeGraph* graph,
        const LaunchContext& context)
 {
     if (!graph || !graph->getGui() || !graph->getGui()->getApp()) {
-        return;
+        return false;
     }
 
     g_target = graph;
@@ -466,7 +497,13 @@ launch(NodeGraph* graph,
     filter.kind = context.inputKind;
     filter.withPrimPathKnob = true;
     filter.needsPrimPathKnob = context.needsPrimPathKnob;
-    openMenu(graph, filter);
+    if (!openMenu(graph, filter, context.initialText)) {
+        g_context.reset();
+
+        return false;
+    }
+
+    return true;
 }
 
 void

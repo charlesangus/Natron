@@ -131,7 +131,8 @@ def _filter_info(action):
 def _accepts_info(info, context):
     input_kind, has_plugin, input_kinds, has_prim_knob = info
     kind = context.get('inputKind')
-    if kind and input_kind not in (kind, _ANY_KIND):
+    # A pipe that carries any kind can feed any node type.
+    if kind and kind != _ANY_KIND and input_kind not in (kind, _ANY_KIND):
         return False
     selected = context.get('selectedKind')
     # A script's action declares no inputs, which must not read as a source
@@ -645,7 +646,7 @@ def _watch_popup_close(popup):
     _watched_popup = popup
 
 
-def launch(app, context=None):
+def launch(app, context=None, initial_text=None):
     """Open the tab menu for `app`, the GuiApp whose node graph has focus.
 
     `context`, when given, lists only the node types that fit it, see
@@ -653,6 +654,9 @@ def launch(app, context=None):
     "scene"), 'selectedKind' (the kind the selected nodes output) and
     'needsPrimPathKnob'. Menu commands, and actions scripts added to the
     nodes menu, stay listed unless 'inputKind' is set.
+
+    `initial_text`, when not None, is what the search field opens with, in
+    place of the text the last choice left; "" opens it empty.
     """
     window = _window_for(app)
     _plugin.set_app(app)
@@ -664,6 +668,7 @@ def launch(app, context=None):
         _plugin,
         space_mode_order=space_mode_order,
         scroll_enabled=scroll_enabled,
+        initial_text=initial_text,
     )
     _watch_popup_close(tabtabtab_nuke_core._tabtabtab_instance)
 

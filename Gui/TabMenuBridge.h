@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <optional>
+#include <string>
 
 #include <QPointF>
 #include <QString>
@@ -59,6 +61,9 @@ struct LaunchContext {
     std::function<void(CreateNodeArgs& args)> decorateArgs;
     // Called with the node created, in the undo step that creates it.
     std::function<void(const NodePtr& created)> created;
+    // When engaged, the search field opens holding this text in place of the one the last choice
+    // left, which an empty string clears. Disengaged, the field opens as after any other launch.
+    std::optional<std::string> initialText;
 };
 
 // The name the tab menu's adapter knows kind by: "image", "deep", "scene", "polymorphic" or "raw".
@@ -95,8 +100,10 @@ void launch(NodeGraph* graph);
  * undo step, with nothing selected in graph so that the node it creates connects to nothing by
  * itself; context.created is then called with that node. The selection ends as after any tab menu
  * choice, with the node created selected; the selection the user had before is not restored.
+ * Returns false when the menu could not be opened, such as when its Python module failed to load;
+ * the context is then dropped.
  **/
-void launch(NodeGraph* graph, const LaunchContext& context);
+bool launch(NodeGraph* graph, const LaunchContext& context);
 
 /**
  * @brief Puts the bundled tabtabtab folder (<bin>/../Resources/tabtabtab) on sys.path, imports the

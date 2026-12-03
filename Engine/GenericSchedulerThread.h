@@ -39,14 +39,18 @@ NATRON_NAMESPACE_ENTER
 
 class GenericThreadStartArgs
 {
+    friend class GenericSchedulerThread;
+
     // Used to wake-up the thread when calling abortThreadedTask
     bool _isNull;
+    // Set by an abort that met this task queued and not taken, cleared as the thread takes it. Protected by the
+    // scheduler's queue lock.
+    bool _abortedBeforeTaken;
 
 public:
-
-
     GenericThreadStartArgs(bool isNullTask = false)
         : _isNull(isNullTask)
+        , _abortedBeforeTaken(false)
     {
     }
 
@@ -216,7 +220,8 @@ public:
         eStopWindowTasksDropped,
         // On a stopping thread, in abortThreadedTaskIfWorking(), before it reads whether a task runs.
         eStopWindowBeforeReadingWork,
-        // On a stopping thread, once it has read that and flagged the abort, before onAbortRequested().
+        // On a stopping thread, once it has read that and flagged the abort or marked the queued task, before
+        // onAbortRequested().
         eStopWindowWorkRead
     };
 
@@ -296,13 +301,22 @@ public Q_SLOTS:
      * @brief Same as abortThreadedTask(), but requests nothing and returns false unless the thread is
      * active, which it is from taking a task until it settles after that task returns. The state is
      * read in the section in which the thread takes its tasks, so a task taken during this call is
-     * either seen active and aborted, or still queued and left to run.
+     * either seen active and aborted, or still queued.
+     * With abortQueuedTask, a thread that is not active and has no abort in progress has the task it
+     * takes next marked instead, and true is returned: that task runs as aborted from its start, so
+     * it goes through threadLoopOnce() and its stop, and the tasks queued behind it are kept.
+     * onAbortRequested() is not called for it. With abortQueuedTask and without keepOldestRender, an
+     * abort already in progress also has the task the thread takes once it is processed marked the
+     * same way, as that task would otherwise run unaborted; with keepOldestRender that task is left
+     * to run. Without abortQueuedTask, a queued task is left to run.
      * This call drops no queued task. Once the thread has processed the abort, with
      * eTaskQueueBehaviorSkipToMostRecent the queued tasks stay queued, which an output's next render
      * relies on as it is queued by the aborted one's stop; with eTaskQueueBehaviorProcessInOrder
-     * the tasks queued before the abort was flagged are discarded, without onQueuedTasksDropped().
+     * the tasks queued before the abort was flagged on a running task are discarded, without
+     * onQueuedTasksDropped().
      **/
-    bool abortThreadedTaskIfWorking(bool keepOldestRender = true);
+    bool abortThreadedTaskIfWorking(bool keepOldestRender = true,
+                                    bool abortQueuedTask = false);
 
     void onWatcherTaskFinishedEmitted();
 

@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <utility>
@@ -1359,6 +1360,70 @@ authorShaderNetwork(const NodePtr& result,
 
     return true;
 } // authorShaderNetwork
+
+bool
+findImageSettings(const std::string& shaderId,
+                  const std::string& input,
+                  std::vector<ImageSetting>* settings)
+{
+    struct Found {
+        bool image = false;
+        std::vector<ImageSetting> settings;
+    };
+    static std::mutex cacheMutex;
+    static std::map<std::pair<std::string, std::string>, Found> cache;
+    const std::pair<std::string, std::string> key(shaderId, input);
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        const std::map<std::pair<std::string, std::string>, Found>::const_iterator cached = cache.find(key);
+        if (cached != cache.end()) {
+            *settings = cached->second.settings;
+
+            return cached->second.image;
+        }
+    }
+
+    Found found;
+    // A shader's plug-in ID is its info:id unless another renderer's node already has that ID.
+    std::vector<std::string> candidates(1, shaderId);
+    for (const std::pair<std::string, std::vector<std::string>>& plugin : NetworkNode::registeredPlugins()) {
+        if (plugin.first != shaderId) {
+            candidates.push_back(plugin.first);
+        }
+    }
+    for (const std::string& pluginId : candidates) {
+        const NetworkNodeLayout* layout = NetworkNode::findLayout(pluginId);
+        if (!layout || (layout->getShaderId() != shaderId)) {
+            continue;
+        }
+        const std::vector<NetworkAttribute>::const_iterator file = std::find_if(layout->attributes.begin(), layout->attributes.end(), [&input](const NetworkAttribute& a) { return a.image && (a.name == input); });
+        if (file == layout->attributes.end()) {
+            continue;
+        }
+        found.image = true;
+        for (const std::pair<std::string, std::string>& setting : file->imageSettings) {
+            const std::vector<NetworkAttribute>::const_iterator attribute = std::find_if(layout->attributes.begin(), layout->attributes.end(), [&setting](const NetworkAttribute& a) { return a.name == setting.first; });
+            if (attribute == layout->attributes.end()) {
+                continue;
+            }
+            ImageSetting value;
+            value.input = setting.first;
+            value.type = inputValueType(*attribute);
+            value.value = settingValue(*attribute, setting.second);
+            if (value.type && !value.value.IsEmpty()) {
+                found.settings.push_back(value);
+            }
+        }
+        break;
+    }
+    {
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        cache[key] = found;
+    }
+    *settings = found.settings;
+
+    return found.image;
+} // findImageSettings
 } // namespace ShaderAuthoring
 
 NATRON_NAMESPACE_EXIT

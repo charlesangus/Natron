@@ -70,6 +70,23 @@ PXR_NS::SdfValueTypeName inputValueType(const NetworkAttribute& attribute);
 // The value type of an output or port of the target's type name type, Token for a closure or object.
 PXR_NS::SdfValueTypeName portValueType(const std::string& type);
 
+// An input authored beside an image file input so that the image is read as it is.
+struct ImageSetting {
+    // Without "inputs:".
+    std::string input;
+    PXR_NS::SdfValueTypeName type;
+    PXR_NS::VtValue value;
+};
+
+/**
+ * @brief The settings (NetworkAttribute::imageSettings) of the image file input input, without
+ * "inputs:", of the shaders whose info:id is shaderId, as the shader manifests give them. False when
+ * no manifest has such an image file input. Any thread.
+ **/
+bool findImageSettings(const std::string& shaderId,
+                       const std::string& input,
+                       std::vector<ImageSetting>* settings);
+
 // The value type of the interface input a shader Parameter of type is authored as.
 PXR_NS::SdfValueTypeName parameterValueType(ShaderParameterType type);
 

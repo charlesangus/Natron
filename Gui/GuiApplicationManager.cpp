@@ -71,6 +71,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
+#include "Engine/Nodes/Scene/USDShaderTweak.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/Optics/LensKnobs.h"
 #include "Engine/Plugin.h"
@@ -91,6 +92,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/PreviewThread.h"
 #include "Gui/QtEnumConvert.h"
 #include "Gui/SceneViewport.h"
+#include "Gui/ShaderTweakPicker.h"
 #include "Gui/SplashScreen.h"
 #include "Gui/TabMenuBridge.h"
 #include "Gui/ThemedIcon.h"
@@ -1228,6 +1230,7 @@ GuiApplicationManager::initGui(const CLArgs& args)
     NodeCreationTrace::startFromEnvironment();
 
     Optics::LensKnobs::setBrowseHandler([](const KnobStringPtr& lens, const Optics::LensPreviewContext& context) { LensBrowser::open(lens, context); });
+    USDShaderTweak::setPickHandler([](const NodePtr& node) { ShaderTweakPicker::open(node); });
 
     return exec();
 } // GuiApplicationManager::initGui

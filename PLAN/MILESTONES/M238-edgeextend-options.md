@@ -105,3 +105,4 @@ Reference: Nuke 17's EdgeExtend (`.local/docs/nuke/html/content/reference_guide/
 - 2026-11-24 — Nothing solid gives a black fill and never an error (user).
 - 2026-11-24 — Fill extent is the source RoD by default, with an option for the union of the source RoD and the format (user). There is no separate reach limit.
 - 2026-11-24 — Detail restoration is the separate M595 - Native EdgeDetail node (user), not knobs here.
+- 2026-12-03 — **Edge Mode removed from EdgePush (PM):** push-pull reads the whole fill extent, so the edge-mode stage has no effect; EdgePush leaves the EdgePolicy matrix. The GPU path is off until Phase 238.2.

@@ -780,8 +780,8 @@ future core work has solid ground to build on.
 | M719 | GeoModify Handle GUI Script | todo | M604, M612 |  | E9 |  | | [M719-geomodify-handle-gui-script.md](PLAN/MILESTONES/M719-geomodify-handle-gui-script.md) |
 | M720 | Level-Set Isosurface Display | todo | M417, M634 |  | E9 |  | | [M720-level-set-isosurface-display.md](PLAN/MILESTONES/M720-level-set-isosurface-display.md) |
 | M721 | Remote Build Attach And Timeout | todo | - |  | E2 |  | | [M721-remote-build-attach-and-timeout.md](PLAN/MILESTONES/M721-remote-build-attach-and-timeout.md) |
-| M722 | Edges Draw Over Selection Halo | todo | - |  | E10 |  | | [M722-edges-draw-over-selection-halo.md](PLAN/MILESTONES/M722-edges-draw-over-selection-halo.md) |
-| M723 | Viewer Pipe Insert Allowed | todo | M277 |  | E10 |  | | [M723-viewer-pipe-insert-allowed.md](PLAN/MILESTONES/M723-viewer-pipe-insert-allowed.md) |
+| M722 | Edges Draw Over Selection Halo | todo | - |  | E10 | F44 | | [M722-edges-draw-over-selection-halo.md](PLAN/MILESTONES/M722-edges-draw-over-selection-halo.md) |
+| M723 | Viewer Pipe Insert Allowed | todo | M277 |  | E10 | F44 | | [M723-viewer-pipe-insert-allowed.md](PLAN/MILESTONES/M723-viewer-pipe-insert-allowed.md) |
 
 # Epics
 

@@ -28,121 +28,38 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <string>
+#include <utility>
 #include <vector>
 
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/Format.h"
 #include "Engine/Image.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/Filter/BlurKernels.h"
+#include "Engine/Nodes/Filter/BloomKernels.h"
 #include "Engine/Nodes/Filter/EdgeFillKit.h"
 #include "Engine/Nodes/Image/ColorMath.h"
+#include "Engine/Nodes/Image/WholeFrame.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Project.h"
 #include "Engine/RectD.h"
-
-#ifdef NATRON_HAVE_GPU
-#include "Engine/Gpu/GpuBlur.h"
-#include "Engine/Gpu/GpuRecord.h"
-#endif
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
-// The running result, filled with the source; the copy of it each slice blurs; the source's alpha,
-// in its plane 3 only.
-const int kSlotResult = 0;
-const int kSlotBlur = 1;
-const int kSlotAlpha = 2;
-
 // The planes of a pixel the node works on: red, green, blue and alpha, in that order.
 const int kNPlanes = 4;
 const int kAlphaPlane = 3;
 
-/// The size of each axis in pixels at the render scale.
-struct PixelSizes {
-    double x;
-    double y;
-    // The fill's erosion radii, signed.
-    double erodeX;
-    double erodeY;
-};
+// Larger than any extent, so that the scratch, clipped to the region of definition, is all of it.
+const int kWholeExtentHalo = 1 << 24;
 
-PixelSizes
-pixelSizes(const EdgePushParams& params,
-           const PassContext& context)
-{
-    const OfxPointD rs = context.scale.toOfxPointD();
-    PixelSizes sizes;
-
-    sizes.x = rs.x * (params.sizeX / context.pixelAspectRatio);
-    sizes.y = rs.y * params.sizeY;
-    sizes.erodeX = rs.x * (params.fill.erode / context.pixelAspectRatio);
-    sizes.erodeY = rs.y * params.fill.erode;
-
-    return sizes;
-}
-
-/// One slice's blur: the standard deviation and the FIR radius of each axis.
-struct Slice {
-    double sigmaX;
-    double sigmaY;
-    int radiusX;
-    int radiusY;
-};
-
-/// The slices whose blur changes something, in order; the others merge the result over itself
-/// unblurred, which the node leaves out.
-std::vector<Slice>
-activeSlices(const EdgePushParams& params,
-             const PixelSizes& s)
-{
-    const std::vector<double> sx = EdgePush::sliceSigmas(s.x, params.slices);
-    const std::vector<double> sy = EdgePush::sliceSigmas(s.y, params.slices);
-    std::vector<Slice> out;
-
-    for (std::size_t i = 0; i < sx.size(); ++i) {
-        Slice slice;
-        slice.sigmaX = sx[i];
-        slice.sigmaY = sy[i];
-        slice.radiusX = BlurKernels::LineFilter::firGaussianRadius(sx[i]);
-        slice.radiusY = BlurKernels::LineFilter::firGaussianRadius(sy[i]);
-        if (slice.radiusX || slice.radiusY) {
-            out.push_back(slice);
-        }
-    }
-
-    return out;
-}
-
-using LineFilterPtr = std::shared_ptr<const BlurKernels::LineFilter>;
-
-/// Filters each line the executor hands over with filter, through a scratch owned by the chunk.
-/// A FIR column block always goes through applyColumns(), even a last block of one column.
-std::function<PassLineFn()>
-lineWorker(const LineFilterPtr& filter,
-           bool columns)
-{
-    if (filter->isIdentity()) {
-        return std::function<PassLineFn()>();
-    }
-
-    return [filter, columns]() -> PassLineFn {
-        std::shared_ptr<BlurKernels::LineScratch> scratch = std::make_shared<BlurKernels::LineScratch>();
-
-        return [filter, columns, scratch](float* line, int length, std::ptrdiff_t stride, int count) {
-            if (columns) {
-                filter->applyColumns(line, length, stride, count, *scratch);
-            } else {
-                filter->apply(line, length, stride, *scratch);
-            }
-        };
-    };
-}
+// A level halves its axes until one pixel is left, which no int extent takes this many levels for.
+const int kMaxLevels = 40;
 
 // What the fill needs besides the params: the Matte input's pixels and the working luma.
 struct FillInputs {
@@ -159,494 +76,320 @@ struct FillInputs {
     }
 };
 
-// The solid weights of the whole scratch window, eroded, computed once by the first chunk of the
-// pass that precedes the fill: the erosion reads neighbouring rows, which the fill rewrites.
-struct ErodedWeights {
+// One level of the pyramid: three colour planes, premultiplied by the weight, and the weight.
+struct Level {
+    int width = 0;
+    int height = 0;
+    std::vector<float> planes[kNPlanes];
+
+    void resize(int w,
+                int h)
+    {
+        width = w;
+        height = h;
+        for (std::vector<float>& plane : planes) {
+            plane.assign((std::size_t)w * h, 0.f);
+        }
+    }
+};
+
+int
+halved(int n)
+{
+    return (n > 1) ? ((n + 1) / 2) : 1;
+}
+
+// Samples 2j - 1 to 2j + 2 of a line of n, zero past its ends, under the [1 3 3 1] / 8 kernel; a
+// line of one sample is kept as it is.
+void
+downLine(const float* in,
+         std::ptrdiff_t inStride,
+         int n,
+         float* out,
+         std::ptrdiff_t outStride)
+{
+    if (n <= 1) {
+        out[0] = in[0];
+
+        return;
+    }
+    const int m = halved(n);
+    for (int j = 0; j < m; ++j) {
+        float v = 0.f;
+        for (int t = 0; t < 4; ++t) {
+            const int k = 2 * j - 1 + t;
+            if ((k >= 0) && (k < n)) {
+                v += BloomKernels::kDown[t] * in[k * inStride];
+            }
+        }
+        out[j * outStride] = v;
+    }
+}
+
+void
+downsample(const Level& in,
+           Level* out)
+{
+    const int w = halved(in.width);
+    const int h = halved(in.height);
+    std::vector<float> rows((std::size_t)w * in.height);
+
+    out->resize(w, h);
+    for (int p = 0; p < kNPlanes; ++p) {
+        const float* src = in.planes[p].data();
+        for (int y = 0; y < in.height; ++y) {
+            downLine(src + (std::size_t)y * in.width, 1, in.width, rows.data() + (std::size_t)y * w, 1);
+        }
+        float* dst = out->planes[p].data();
+        for (int x = 0; x < w; ++x) {
+            downLine(rows.data() + x, w, in.height, dst + x, w);
+        }
+    }
+}
+
+// The taps of each of the n samples of a line upsampled from a line of m by factor, their indices
+// held to [0, m).
+std::vector<BloomKernels::Taps>
+upLineTaps(int n,
+           int m)
+{
+    const int factor = (n > 1) ? 2 : 1;
+    std::vector<BloomKernels::Taps> taps((std::size_t)n);
+
+    for (int x = 0; x < n; ++x) {
+        BloomKernels::Taps t = BloomKernels::upTaps(factor, x);
+        if (t.n == 1) {
+            t.i0 = std::min(std::max(t.i0, 0), m - 1);
+        }
+        taps[(std::size_t)x] = t;
+    }
+
+    return taps;
+}
+
+float
+upSample(const BloomKernels::Taps& t,
+         const float* in,
+         std::ptrdiff_t stride,
+         int m)
+{
+    if (t.n == 1) {
+        return in[t.i0 * stride];
+    }
+    float v = 0.f;
+    for (int k = 0; k < t.n; ++k) {
+        const int i = std::min(std::max(t.i0 + k, 0), m - 1);
+        v += t.w[k] * in[i * stride];
+    }
+
+    return v;
+}
+
+// coarse upsampled bicubically to width by height, the size of the level coarse was halved from.
+void
+upsample(const Level& coarse,
+         int width,
+         int height,
+         Level* out)
+{
+    const std::vector<BloomKernels::Taps> tapsX = upLineTaps(width, coarse.width);
+    const std::vector<BloomKernels::Taps> tapsY = upLineTaps(height, coarse.height);
+    std::vector<float> rows((std::size_t)width * coarse.height);
+
+    out->resize(width, height);
+    for (int p = 0; p < kNPlanes; ++p) {
+        const float* src = coarse.planes[p].data();
+        for (int y = 0; y < coarse.height; ++y) {
+            const float* line = src + (std::size_t)y * coarse.width;
+            float* dst = rows.data() + (std::size_t)y * width;
+            for (int x = 0; x < width; ++x) {
+                dst[x] = upSample(tapsX[(std::size_t)x], line, 1, coarse.width);
+            }
+        }
+        float* dst = out->planes[p].data();
+        for (int y = 0; y < height; ++y) {
+            const BloomKernels::Taps& t = tapsY[(std::size_t)y];
+            for (int x = 0; x < width; ++x) {
+                dst[(std::size_t)y * width + x] = upSample(t, rows.data() + x, width, coarse.height);
+            }
+        }
+    }
+}
+
+bool
+hasEmptyPixel(const Level& level)
+{
+    const std::vector<float>& w = level.planes[kAlphaPlane];
+
+    return std::any_of(w.begin(), w.end(), [](float v) { return !(v > 0.f); });
+}
+
+// The colour planes of level divided by its weight, zero where that is not positive.
+void
+normalise(Level* level)
+{
+    std::vector<float>& w = level->planes[kAlphaPlane];
+
+    for (std::size_t i = 0; i < w.size(); ++i) {
+        const bool solid = (w[i] > 0.f);
+        for (int p = 0; p < kAlphaPlane; ++p) {
+            float& c = level->planes[p][i];
+            c = solid ? (c / w[i]) : 0.f;
+        }
+        w[i] = solid ? 1.f : 0.f;
+    }
+}
+
+// The push-pull fill of base, whose colour is premultiplied by its weight, in its colour planes.
+// It runs on one thread in a fixed order, so the same base always gives the same fill.
+void
+pushPull(Level&& base,
+         std::vector<float> fill[3])
+{
+    std::vector<Level> levels;
+
+    levels.push_back(std::move(base));
+    while (((int)levels.size() < kMaxLevels) && ((levels.back().width > 1) || (levels.back().height > 1)) && ((levels.size() == 1) || hasEmptyPixel(levels.back()))) {
+        Level next;
+        downsample(levels.back(), &next);
+        levels.push_back(std::move(next));
+    }
+
+    Level merged = std::move(levels.back());
+    normalise(&merged);
+    for (std::size_t k = levels.size() - 1; k-- > 1;) {
+        Level& level = levels[k];
+        Level up;
+        upsample(merged, level.width, level.height, &up);
+        const std::vector<float>& w = level.planes[kAlphaPlane];
+        for (std::size_t i = 0; i < w.size(); ++i) {
+            const float t = 1.f - w[i];
+            for (int p = 0; p < kNPlanes; ++p) {
+                level.planes[p][i] += up.planes[p][i] * t;
+            }
+        }
+        merged = std::move(level);
+    }
+    if (levels.size() > 1) {
+        Level up;
+        upsample(merged, levels[0].width, levels[0].height, &up);
+        merged = std::move(up);
+        normalise(&merged);
+    }
+    for (int p = 0; p < kAlphaPlane; ++p) {
+        fill[p] = std::move(merged.planes[p]);
+    }
+} // pushPull
+
+// The solid weights and the fill of the whole scratch, computed once by the first chunk to ask:
+// both read the whole extent, which the output rows rewrite.
+struct FillState {
     std::once_flag once;
     std::vector<float> weights;
+    std::vector<float> fill[3];
 };
 
-std::function<PassRowFn(const PassScratch&)>
-erodedWeightsWorker(const std::shared_ptr<ErodedWeights>& state,
-                    const EdgeFillParams& fill,
-                    const FillInputs& inputs,
-                    double erodeX,
-                    double erodeY)
+float
+straightColour(float colour,
+               float alpha,
+               bool sourcePremultiplied)
 {
+    return (sourcePremultiplied && (alpha > EdgePush::kAlphaEpsilon)) ? (colour / alpha) : colour;
+}
+
+void
+computeFill(const PassScratch& scratch,
+            const EdgeFillParams& fill,
+            const FillInputs& inputs,
+            double erodeX,
+            double erodeY,
+            FillState* state)
+{
+    const float* alpha = scratch.plane(0, kAlphaPlane);
+
+    EdgeFillKit::computeWeights(fill, inputs.luma, scratch.rect, alpha, inputs.matte.get(), &state->weights, erodeX, erodeY);
+
+    Level base;
+    base.resize(scratch.width, scratch.height);
+    const std::size_t n = state->weights.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const float w = state->weights[i];
+        for (int p = 0; p < kAlphaPlane; ++p) {
+            base.planes[p][i] = (w > 0.f) ? (straightColour(scratch.plane(0, p)[i], alpha[i], fill.sourcePremultiplied) * w) : 0.f;
+        }
+        base.planes[kAlphaPlane][i] = std::max(w, 0.f);
+    }
+    pushPull(std::move(base), state->fill);
+}
+
+// The output rows: w * straight + (1 - w) * fill, times the source's alpha with premultiplyOutput;
+// the source's alpha is kept. A no-op unless the four channels are processed.
+std::function<PassRowFn(const PassScratch&)>
+fillWorker(const EdgeFillParams& fill,
+           const FillInputs& inputs,
+           double erodeX,
+           double erodeY)
+{
+    std::shared_ptr<FillState> state = std::make_shared<FillState>();
+
     return [state, fill, inputs, erodeX, erodeY](const PassScratch& scratch) -> PassRowFn {
-        std::call_once(state->once, [&]() {
-            if (scratch.nPlanes != kNPlanes) {
-                return;
-            }
-            EdgeFillKit::computeWeights(fill, inputs.luma, scratch.rect, scratch.plane(kSlotResult, kAlphaPlane), inputs.matte.get(), &state->weights, erodeX, erodeY);
-        });
+        if (scratch.nPlanes == kNPlanes) {
+            std::call_once(state->once, [&]() { computeFill(scratch, fill, inputs, erodeX, erodeY, state.get()); });
+        }
 
-        return [](int) {
-        };
-    };
-}
-
-// The source's alpha saved and, with extend, the running result started: the straight colour times
-// the solid weight, with the weight as alpha. The straight colour of a premultiplied source is its
-// colour divided by its alpha where that exceeds the epsilon. Like the passes after it, a no-op
-// unless the four channels are processed.
-std::function<PassRowFn(const PassScratch&)>
-prepareWorker(bool extend,
-              const EdgeFillParams& fill,
-              const FillInputs& inputs,
-              const std::shared_ptr<ErodedWeights>& eroded)
-{
-    return [extend, fill, inputs, eroded](const PassScratch& scratch) -> PassRowFn {
-        return [&scratch, extend, fill, inputs, eroded](int row) {
-            if (scratch.nPlanes != kNPlanes) {
+        return [&scratch, state, fill](int row) {
+            if ((scratch.nPlanes != kNPlanes) || state->weights.empty()) {
                 return;
             }
             const std::size_t offset = (std::size_t)row * scratch.width;
-            float* alpha = scratch.plane(kSlotResult, kAlphaPlane) + offset;
-
-            std::copy(alpha, alpha + scratch.width, scratch.plane(kSlotAlpha, kAlphaPlane) + offset);
-            if (!extend) {
-                return;
-            }
-            std::vector<float> rowWeights;
-            const float* weights;
-            if (eroded) {
-                weights = eroded->weights.data() + offset;
-            } else {
-                rowWeights.resize((std::size_t)scratch.width);
-                EdgeFillKit::weightsRow(fill, inputs.luma, alpha, inputs.matte.get(), scratch.rect.x1, scratch.rect.y1 + row, scratch.width, rowWeights.data());
-                weights = rowWeights.data();
-            }
-            for (int i = 0; i < scratch.width; ++i) {
-                const float a = alpha[i];
-                const float w = weights[i];
-                for (int p = 0; p < kAlphaPlane; ++p) {
-                    float* colour = scratch.plane(kSlotResult, p) + offset;
-                    if (!(w > 0.f)) {
-                        colour[i] = 0.f;
-                    } else if (fill.sourcePremultiplied && (a > EdgePush::kAlphaEpsilon)) {
-                        colour[i] = colour[i] / a * w;
-                    } else {
-                        colour[i] = colour[i] * w;
-                    }
-                }
-                alpha[i] = w;
-            }
-        };
-    };
-}
-
-// The running result copied into the buffer a slice blurs.
-std::function<PassRowFn(const PassScratch&)>
-copyWorker()
-{
-    return [](const PassScratch& scratch) -> PassRowFn {
-        return [&scratch](int line) {
-            const int p = line / scratch.height;
-            const int row = line % scratch.height;
-            const std::size_t offset = (std::size_t)row * scratch.width;
-            const float* result = scratch.plane(kSlotResult, p) + offset;
-
-            std::copy(result, result + scratch.width, scratch.plane(kSlotBlur, p) + offset);
-        };
-    };
-}
-
-// The running result over its blur, a + b * (1 - alpha a): what edgepush.slang's over computes.
-std::function<PassRowFn(const PassScratch&)>
-overWorker()
-{
-    return [](const PassScratch& scratch) -> PassRowFn {
-        return [&scratch](int row) {
-            if (scratch.nPlanes != kNPlanes) {
-                return;
-            }
-            const std::size_t offset = (std::size_t)row * scratch.width;
-            float* alpha = scratch.plane(kSlotResult, kAlphaPlane) + offset;
-
-            for (int i = 0; i < scratch.width; ++i) {
-                const float t = 1.f - alpha[i];
-                for (int p = 0; p < kNPlanes; ++p) {
-                    float* a = scratch.plane(kSlotResult, p) + offset;
-                    a[i] = a[i] + scratch.plane(kSlotBlur, p)[offset + i] * t;
-                }
-            }
-        };
-    };
-}
-
-// The extended colour, the result's colour divided by the grown alpha where that exceeds the
-// epsilon, multiplied by the source's alpha with premultiplyOutput; the source's alpha restored.
-std::function<PassRowFn(const PassScratch&)>
-finishWorker(bool premultiplyOutput)
-{
-    return [premultiplyOutput](const PassScratch& scratch) -> PassRowFn {
-        return [&scratch, premultiplyOutput](int row) {
-            if (scratch.nPlanes != kNPlanes) {
-                return;
-            }
-            const std::size_t offset = (std::size_t)row * scratch.width;
-            float* alpha = scratch.plane(kSlotResult, kAlphaPlane) + offset;
-            const float* source = scratch.plane(kSlotAlpha, kAlphaPlane) + offset;
+            const float* alpha = scratch.plane(0, kAlphaPlane) + offset;
+            const float* weights = state->weights.data() + offset;
 
             for (int p = 0; p < kAlphaPlane; ++p) {
-                float* colour = scratch.plane(kSlotResult, p) + offset;
+                float* colour = scratch.plane(0, p) + offset;
+                const float* filled = state->fill[p].data() + offset;
                 for (int i = 0; i < scratch.width; ++i) {
-                    float v = colour[i];
-                    if (alpha[i] > EdgePush::kAlphaEpsilon) {
-                        v = v / alpha[i];
+                    const float w = weights[i];
+                    float v;
+                    if (w >= 1.f) {
+                        v = straightColour(colour[i], alpha[i], fill.sourcePremultiplied);
+                    } else if (w > 0.f) {
+                        v = w * straightColour(colour[i], alpha[i], fill.sourcePremultiplied) + (1.f - w) * filled[i];
+                    } else {
+                        v = filled[i];
                     }
-                    colour[i] = premultiplyOutput ? v * source[i] : v;
+                    colour[i] = fill.premultiplyOutput ? (v * alpha[i]) : v;
                 }
             }
-            std::copy(source, source + scratch.width, alpha);
         };
     };
-}
+} // fillWorker
 
-Pass
-atSlot(Pass pass,
-       int slot)
-{
-    pass.slot = slot;
-
-    return pass;
-}
-
-#ifdef NATRON_HAVE_GPU
-// Mirrors EdgePushParams in Kernels/edgepush.slang, which has no padding between members.
-struct EdgePushGpuParams {
-    int32_t bufX1;
-    int32_t bufY1;
-    uint32_t bufWidth;
-    uint32_t bufHeight;
-    int32_t extX1;
-    int32_t extY1;
-    uint32_t extWidth;
-    uint32_t extHeight;
-    int32_t outX1;
-    int32_t outY1;
-    uint32_t outWidth;
-    uint32_t outHeight;
-    uint32_t dstOffset;
-    uint32_t dstStride;
-    uint32_t channels;
-    uint32_t active;
-    int32_t srcX1;
-    int32_t srcY1;
-    int32_t srcX2;
-    int32_t srcY2;
-    uint32_t srcOffset;
-    uint32_t srcStride;
-    uint32_t extend;
-    uint32_t sourcePremultiplied;
-    uint32_t premultiplyOutput;
-    float epsilon;
-    float threshold;
-    uint32_t edgeMode;
-};
-static_assert(sizeof(EdgePushGpuParams) == 112);
-static_assert(offsetof(EdgePushGpuParams, dstOffset) == 48);
-static_assert(offsetof(EdgePushGpuParams, srcX1) == 64);
-static_assert(offsetof(EdgePushGpuParams, epsilon) == 100);
-
-// The slices of edgePushPasses() as the GPU recorder runs them.
-struct EdgePushGpuPlan {
-    // There is a slice: the fill starts the running result and the finish ends it, as
-    // prepareWorker() and finishWorker() do; without one both copy.
-    bool extend = false;
-    bool sourcePremultiplied = false;
-    bool premultiplyOutput = false;
-    float threshold = 1.f;
-    struct GpuSlice {
-        int radiusX = 0;
-        int radiusY = 0;
-        std::vector<float> weightsX;
-        std::vector<float> weightsY;
-    };
-    std::vector<GpuSlice> slices;
-};
-
-// A tightly packed scratch buffer of nComps floats per pixel of rect.
-gpu::GpuBlurImage
-scratchImage(gpu::GpuBuffer* buffer,
-             const RectI& rect,
-             int nComps)
-{
-    gpu::GpuBlurImage image;
-
-    image.buffer = buffer;
-    image.bounds = PassExec::toGpuBlurRect(rect);
-    image.strideFloats = (uint32_t)(rect.width() * nComps);
-
-    return image;
-}
-
-// The float index of pixel (x, y) of image, or false when the image exceeds the kernels' 32-bit
-// indices.
-bool
-gpuFloatIndex(const gpu::GpuBlurImage& image,
-              int x,
-              int y,
-              int nComps,
-              uint32_t* out)
-{
-    const uint64_t index = image.offsetFloats + (uint64_t)(y - image.bounds.y1) * image.strideFloats + (uint64_t)(x - image.bounds.x1) * nComps;
-    const uint64_t end = image.offsetFloats + (uint64_t)(image.bounds.y2 - image.bounds.y1) * image.strideFloats;
-    if ((index > UINT32_MAX) || (end > UINT32_MAX)) {
-        return false;
-    }
-    *out = (uint32_t)index;
-
-    return true;
-}
-
-// A scratch buffer for nComps floats per pixel of rect, at least one float.
-bool
-scratchFor(gpu::GpuRecordContext& ctx,
-           const RectI& rect,
-           int nComps,
-           gpu::GpuBuffer** buffer)
-{
-    const uint64_t floats = PassExec::isEmptyRect(rect) ? 0 : (uint64_t)rect.width() * rect.height() * nComps;
-    if (floats > UINT32_MAX) {
-        return false;
-    }
-    gpu::GpuBuffer* out = nullptr;
-    if (!ctx.scratch((VkDeviceSize)std::max<uint64_t>(floats, 1) * sizeof(float), out) || !out) {
-        return false;
-    }
-    *buffer = out;
-
-    return true;
-}
-
-bool
-dispatchEdgePush(gpu::GpuRecordContext& ctx,
-                 gpu::GpuKernelId kernel,
-                 const gpu::GpuBuffer* in,
-                 const gpu::GpuBuffer* blurred,
-                 const gpu::GpuBuffer* out,
-                 const EdgePushGpuParams& p,
-                 uint32_t width,
-                 uint32_t height)
-{
-    if (!width || !height) {
-        return true;
-    }
-
-    return (bool)ctx.dispatch(kernel, { in, blurred, out }, p, { width, height, 1 });
-}
-
-/// The pass list on the GPU, over the CPU's buffer, io.domain. The running result is filled there
-/// by io.edgeMode, as the CPU fills its own. Each slice reads the result past the buffer by the
-/// same mode over the slice's radius, which gives the CPU's line ends to a blur that reads past
-/// its domain, blurs that back over the buffer and merges the result over it. The finish then writes
-/// io.filtered over io.output, zero outside the CPU's buffer as the CPU writes it. With fewer than
-/// the four channels processed every pass leaves the source as it is, as on the CPU.
-PassGpuRecorder
-edgePushGpuRecorder(const std::shared_ptr<const EdgePushGpuPlan>& plan)
-{
-    return [plan](const PassGpuIO& io) -> StatusEnum {
-        gpu::GpuRecordContext& ctx = io.context;
-        const int nComps = io.nComps;
-        const bool active = (nComps == kNPlanes) && io.channels.all();
-        const gpu::GpuBlurImage filtered = PassExec::toGpuBlurImage(io.filtered);
-        const RectI& domain = io.domain;
-
-        EdgePushGpuParams base {};
-        base.channels = (uint32_t)nComps;
-        base.active = active ? 1u : 0u;
-        base.extend = plan->extend ? 1u : 0u;
-        base.sourcePremultiplied = plan->sourcePremultiplied ? 1u : 0u;
-        base.premultiplyOutput = plan->premultiplyOutput ? 1u : 0u;
-        base.epsilon = EdgePush::kAlphaEpsilon;
-        base.threshold = plan->threshold;
-        base.edgeMode = gpu::gpuEdgeMode(io.edgeMode);
-        if (!PassExec::isEmptyRect(domain)) {
-            base.bufX1 = domain.x1;
-            base.bufY1 = domain.y1;
-            base.bufWidth = (uint32_t)domain.width();
-            base.bufHeight = (uint32_t)domain.height();
-        }
-        base.outX1 = io.output.x1;
-        base.outY1 = io.output.y1;
-        base.outWidth = (uint32_t)std::max(0, io.output.width());
-        base.outHeight = (uint32_t)std::max(0, io.output.height());
-        base.dstStride = filtered.strideFloats;
-        if (!PassExec::isEmptyRect(io.output) && !gpuFloatIndex(filtered, io.output.x1, io.output.y1, nComps, &base.dstOffset)) {
-            return eStatusFailed;
-        }
-        const gpu::GpuBuffer* sourceBuffer = io.source.buffer;
-        const bool hasSource = sourceBuffer && !PassExec::isEmptyRect(io.sourceValid);
-        if (hasSource) {
-            const gpu::GpuBlurImage source = PassExec::toGpuBlurImage(io.source);
-            base.srcX1 = io.sourceValid.x1;
-            base.srcY1 = io.sourceValid.y1;
-            base.srcX2 = io.sourceValid.x2;
-            base.srcY2 = io.sourceValid.y2;
-            base.srcStride = source.strideFloats;
-            if (!gpuFloatIndex(source, io.sourceValid.x1, io.sourceValid.y1, nComps, &base.srcOffset)) {
-                return eStatusFailed;
-            }
-        }
-
-        gpu::GpuBuffer* result = nullptr;
-        if (!scratchFor(ctx, domain, nComps, &result)) {
-            return eStatusFailed;
-        }
-        if (!hasSource) {
-            // The kernels still bind a source, which the empty source rect keeps unread.
-            sourceBuffer = result;
-        }
-        if (PassExec::isEmptyRect(domain)) {
-            // Every pixel of the window lies outside the empty buffer, so the finish writes zero.
-            return dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_finish, result, sourceBuffer, filtered.buffer, base, base.outWidth, base.outHeight) ? eStatusOK : eStatusFailed;
-        }
-
-        EdgePushGpuParams fill = base;
-        fill.extX1 = domain.x1;
-        fill.extY1 = domain.y1;
-        fill.extWidth = base.bufWidth;
-        fill.extHeight = base.bufHeight;
-        if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_fill, sourceBuffer, sourceBuffer, result, fill, fill.extWidth, fill.extHeight)) {
-            return eStatusFailed;
-        }
-        ctx.computeBarrier();
-
-        if (active && !plan->slices.empty()) {
-            int maxX = 0;
-            int maxY = 0;
-            for (const EdgePushGpuPlan::GpuSlice& slice : plan->slices) {
-                maxX = std::max(maxX, slice.radiusX);
-                maxY = std::max(maxY, slice.radiusY);
-            }
-            gpu::GpuBuffer* extended = nullptr;
-            gpu::GpuBuffer* blurred = nullptr;
-            if (!scratchFor(ctx, RectI(domain.x1 - maxX, domain.y1 - maxY, domain.x2 + maxX, domain.y2 + maxY), nComps, &extended) || !scratchFor(ctx, domain, nComps, &blurred)) {
-                return eStatusFailed;
-            }
-            const gpu::GpuBlurImage blurImage = scratchImage(blurred, domain, nComps);
-            for (const EdgePushGpuPlan::GpuSlice& slice : plan->slices) {
-                const RectI extRect(domain.x1 - slice.radiusX, domain.y1 - slice.radiusY, domain.x2 + slice.radiusX, domain.y2 + slice.radiusY);
-                EdgePushGpuParams extend = base;
-                extend.extX1 = extRect.x1;
-                extend.extY1 = extRect.y1;
-                extend.extWidth = (uint32_t)extRect.width();
-                extend.extHeight = (uint32_t)extRect.height();
-                if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_extend, result, result, extended, extend, extend.extWidth, extend.extHeight)) {
-                    return eStatusFailed;
-                }
-                ctx.computeBarrier();
-
-                const gpu::GpuBlurImage extImage = scratchImage(extended, extRect, nComps);
-                gpu::GpuSeparableBlur blur;
-                blur.src = extImage;
-                blur.srcValid = extImage.bounds;
-                blur.dst = blurImage;
-                blur.output = blurImage.bounds;
-                blur.domain = extImage.bounds;
-                blur.channels = (uint32_t)nComps;
-                blur.weightsX = slice.weightsX;
-                blur.weightsY = slice.weightsY;
-                if (!gpu::recordSeparableBlur(ctx, blur)) {
-                    return eStatusFailed;
-                }
-                ctx.computeBarrier();
-
-                if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_over, blurred, blurred, result, base, base.bufWidth, base.bufHeight)) {
-                    return eStatusFailed;
-                }
-                ctx.computeBarrier();
-            }
-        }
-
-        return dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_finish, result, sourceBuffer, filtered.buffer, base, base.outWidth, base.outHeight) ? eStatusOK : eStatusFailed;
-    };
-} // edgePushGpuRecorder
-#endif // NATRON_HAVE_GPU
-
-/// The passes of one extension at pixel sizes s. Each slice's blur reads its radius beyond what
-/// it writes, so the halo is the sum of the slices' radii. The source's fill and the blurs' line
-/// ends follow edgeMode; the region of definition is the source's under either mode. Without an active slice the node is an
-/// identity, so neither path starts or ends the running result: that would replace the colour
-/// below the threshold, which the pass-through keeps.
 PassList
 edgePushPasses(const EdgePushParams& params,
-               const PixelSizes& s,
-               EdgeMode edgeMode,
+               const PassContext& context,
                const FillInputs& inputs = FillInputs())
 {
-    const std::vector<Slice> slices = activeSlices(params, s);
-    const bool extend = !slices.empty();
+    double erodeX = 0.;
+    double erodeY = 0.;
+
+    EdgeFillKit::erodeRadii(params.fill, context.scale, context.pixelAspectRatio, &erodeX, &erodeY);
 
     PassList list;
-    list.edgeMode = edgeMode;
-    list.scratchSlots = 3;
-    list.resultSlot = kSlotResult;
+    // Past the source its colour and alpha are 0, and the scratch is the whole region of
+    // definition, the fill extent.
+    list.edgeMode = EdgeMode::Black;
+    list.clipToRegion = true;
+    list.scratchSlots = 1;
+    list.resultSlot = 0;
 
-    // Each slice blurs the running result, which past the source varies as far as the earlier
-    // slices reached: the scratch holds that much, and the last slice's line ends repeat its edge.
-    list.stretchReachX = 0;
-    list.stretchReachY = 0;
-    for (std::size_t i = 0; i + 1 < slices.size(); ++i) {
-        list.stretchReachX += slices[i].radiusX;
-        list.stretchReachY += slices[i].radiusY;
-    }
-
-    std::shared_ptr<ErodedWeights> eroded;
-    if (extend && ((s.erodeX != 0.) || (s.erodeY != 0.))) {
-        eroded = std::make_shared<ErodedWeights>();
-        Pass erosion = Pass::gather((int)std::ceil(std::fabs(s.erodeX)), (int)std::ceil(std::fabs(s.erodeY)), false, erodedWeightsWorker(eroded, params.fill, inputs, s.erodeX, s.erodeY));
-        erosion.growX = 0;
-        erosion.growY = 0;
-        list.passes.push_back(erosion);
-    }
-    list.passes.push_back(Pass::point(false, prepareWorker(extend, params.fill, inputs, eroded)));
-    for (const Slice& slice : slices) {
-        const LineFilterPtr filterX = std::make_shared<const BlurKernels::LineFilter>(BlurKernels::LineFilter::firGaussian(slice.sigmaX, 0, edgeMode));
-        const LineFilterPtr filterY = std::make_shared<const BlurKernels::LineFilter>(BlurKernels::LineFilter::firGaussian(slice.sigmaY, 0, edgeMode));
-        // A FIR Gaussian sample costs its 2r + 1 taps, so the passes are split by taps rather than
-        // by pixels, and it takes the columns a block of adjacent ones at a time.
-        Pass passX = Pass::lineX(slice.radiusX, 0, lineWorker(filterX, false));
-        passX.tapsPerSample = (std::size_t)(2 * slice.radiusX + 1);
-        Pass passY = Pass::lineY(slice.radiusY, 0, lineWorker(filterY, true));
-        passY.tapsPerSample = (std::size_t)(2 * slice.radiusY + 1);
-        passY.columnBlock = BlurKernels::LineFilter::kColumnBlock;
-        list.passes.push_back(Pass::point(true, copyWorker()));
-        list.passes.push_back(atSlot(passX, kSlotBlur));
-        list.passes.push_back(atSlot(passY, kSlotBlur));
-        list.passes.push_back(Pass::point(false, overWorker()));
-    }
-    if (extend) {
-        list.passes.push_back(Pass::point(false, finishWorker(params.fill.premultiplyOutput)));
-    }
-
-#ifdef NATRON_HAVE_GPU
-    std::shared_ptr<EdgePushGpuPlan> plan = std::make_shared<EdgePushGpuPlan>();
-    plan->extend = extend;
-    plan->sourcePremultiplied = params.fill.sourcePremultiplied;
-    plan->premultiplyOutput = params.fill.premultiplyOutput;
-    plan->threshold = (float)params.fill.threshold;
-    bool fits = true;
-    for (const Slice& slice : slices) {
-        EdgePushGpuPlan::GpuSlice g;
-        g.radiusX = slice.radiusX;
-        g.radiusY = slice.radiusY;
-        g.weightsX = BlurKernels::LineFilter::firGaussianWeights(slice.sigmaX);
-        g.weightsY = BlurKernels::LineFilter::firGaussianWeights(slice.sigmaY);
-        plan->slices.push_back(g);
-        fits = fits && (slice.radiusX <= (int)gpu::kGpuBlurMaxRadius) && (slice.radiusY <= (int)gpu::kGpuBlurMaxRadius);
-    }
-    // The recorder thresholds the source's alpha with a step: no other matte, ramp or erosion runs there.
-    fits = fits && (params.fill.matte == eEdgeFillMatteSourceAlpha) && (params.fill.softness <= 0.) && (s.erodeX == 0.) && (s.erodeY == 0.);
-    if (fits) {
-        list.gpu = edgePushGpuRecorder(plan);
-    }
-#endif
+    Pass pass = Pass::gather(kWholeExtentHalo, kWholeExtentHalo, false /*perPlane*/, fillWorker(params.fill, inputs, erodeX, erodeY));
+    pass.growX = 0;
+    pass.growY = 0;
+    list.passes.push_back(std::move(pass));
 
     return list;
-} // edgePushPasses
+}
 } // anonymous namespace
 
 void
@@ -654,42 +397,13 @@ EdgePushOp::createKnobs(KnobHolder* holder,
                         const KnobPagePtr& page)
 {
     fillKnobs.createMatteKnobs(holder, page);
-
-    KnobDoublePtr sizeKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Size"));
-    sizeKnob->setName(kEdgePushParamSize);
-    sizeKnob->setValueRole(eValueRoleSize);
-    sizeKnob->setHintToolTip(EffectInstance::tr("How far the colour is extended, in pixel units (>=0): the size (diameter) of the blur the slices add up to. The standard deviation of the corresponding Gaussian is size/2.4."));
-    sizeKnob->setSpatial(true);
-    sizeKnob->setMinimum(0.);
-    sizeKnob->setMaximum(1000.);
-    sizeKnob->setDisplayMinimum(0.);
-    sizeKnob->setDisplayMaximum(100.);
-    sizeKnob->setIncrement(0.1);
-    sizeKnob->setDecimals(1);
-    sizeKnob->setDefaultValue(10.);
-    page->addKnob(sizeKnob);
-    size = sizeKnob;
-
-    KnobIntPtr slicesKnob = AppManager::createKnob<KnobInt>(holder, EffectInstance::tr("Slices"));
-    slicesKnob->setName(kEdgePushParamSlices);
-    slicesKnob->setHintToolTip(EffectInstance::tr("How many blurs, of growing size, extend the colour one after the other. More slices keep the colour sharper near the solid edge. 1 merges the solid pixels over a single blur of the size."));
-    slicesKnob->setMinimum(1);
-    slicesKnob->setMaximum(EdgePush::kMaxSlices);
-    slicesKnob->setDisplayMinimum(1);
-    slicesKnob->setDisplayMaximum(10);
-    slicesKnob->setDefaultValue(5);
-    page->addKnob(slicesKnob);
-    slices = slicesKnob;
-
     fillKnobs.createOutputKnobs(holder, page);
-} // EdgePushOp::createKnobs
+}
 
 void
 EdgePushOp::bindKnobs(const KnobHolder* holder)
 {
     fillKnobs.bind(holder);
-    size = holder->getKnobByNameAndType<KnobDouble>(kEdgePushParamSize);
-    slices = holder->getKnobByNameAndType<KnobInt>(kEdgePushParamSlices);
 }
 
 EdgePushOp::Params
@@ -698,33 +412,22 @@ EdgePushOp::bake(const KnobReader& reader) const
     Params params;
 
     params.fill = fillKnobs.read(reader);
-    params.sizeX = params.sizeY = std::max(0., (double)reader.value(size));
-    params.slices = std::min(EdgePush::kMaxSlices, std::max(1, (int)reader.value(slices)));
 
     return params;
 }
 
 bool
-EdgePushOp::isIdentity(const Params& params,
-                       const PassContext& context) const
+EdgePushOp::isIdentity(const Params& /*params*/,
+                       const PassContext& /*context*/) const
 {
-    return activeSlices(params, pixelSizes(params, context)).empty();
+    return false;
 }
 
 PassList
 EdgePushOp::passes(const Params& params,
                    const PassContext& context) const
 {
-    return edgePushPasses(params, pixelSizes(params, context), context.edgeMode);
-}
-
-std::optional<GpuWeight>
-EdgePushOp::gpuWeight(const Params& params,
-                      const PassContext& context) const
-{
-    const PixelSizes sizes = pixelSizes(params, context);
-
-    return gpuSizeScaledWeight(std::max(sizes.x, sizes.y));
+    return edgePushPasses(params, context);
 }
 
 EdgePush::EdgePush(NodePtr node)
@@ -743,8 +446,6 @@ EdgePush::initializeKnobs()
     _baker.bindKnobs(this);
 }
 
-// The Matte is read over the pixels the passes run over, which the source's region of interest
-// covers.
 void
 EdgePush::getRegionsOfInterest(double time,
                                const RenderScale& scale,
@@ -755,36 +456,77 @@ EdgePush::getRegionsOfInterest(double time,
 {
     ImageNode<EdgePushOp>::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
 
+    // An infinite extent cannot be read whole; the render then fails, and reads only its window.
+    RectD whole = (outputRoD.isInfinite() ? renderWindow : outputRoD);
+    whole.merge(renderWindow);
+    const int sourceInput = getSourceInput();
+    EffectInstancePtr source = (sourceInput >= 0) ? getInput(sourceInput) : EffectInstancePtr();
+    if (source) {
+        RoIMap::iterator found = ret->find(source);
+        if (found != ret->end()) {
+            found->second = whole;
+        }
+    }
+
     const EdgePushParams params = _baker.bake(KnobReader(time, view));
     EffectInstancePtr matte = getInput(kEdgePushInputMatte);
     if (!edgeFillMatteReadsInput(params.fill.matte) || !matte) {
         return;
     }
-    const PassContext context = getPassContext(time, view, scale);
-    const RectI rectPixel = PassExec::toPixelEnclosing(renderWindow, scale, context.pixelAspectRatio);
-    const RectI needed = passListSourceRoI(rectPixel, edgePushPasses(params, pixelSizes(params, context), context.edgeMode));
-    const RectD matteRoI = PassExec::toCanonical(needed, scale, context.pixelAspectRatio);
     RoIMap::iterator found = ret->find(matte);
     if (found != ret->end()) {
-        found->second.merge(matteRoI);
+        found->second.merge(whole);
     } else {
-        ret->insert(std::make_pair(matte, matteRoI));
+        ret->insert(std::make_pair(matte, whole));
     }
+}
+
+bool
+EdgePush::clipRegionOfDefinition(double time,
+                                 const RenderScale& scale,
+                                 ViewIdx view,
+                                 const EffectInstancePtr& /*source*/,
+                                 const RectI& /*srcRoD*/,
+                                 RectI* rod)
+{
+    const EdgePushParams params = _baker.bake(KnobReader(time, view));
+
+    if (params.fill.fillExtent != eEdgeFillExtentSourceRoDAndFormat) {
+        return false;
+    }
+    Format format;
+    getApp()->getProject()->getProjectDefaultFormat(&format);
+    const OfxPointD rs = scale.toOfxPointD();
+    RectI formatPixels;
+    formatPixels.x1 = (int)std::floor(format.x1 * rs.x);
+    formatPixels.x2 = (int)std::ceil(format.x2 * rs.x);
+    formatPixels.y1 = (int)std::floor(format.y1 * rs.y);
+    formatPixels.y2 = (int)std::ceil(format.y2 * rs.y);
+    if (formatPixels.isNull()) {
+        return false;
+    }
+    rod->merge(formatPixels);
+
+    return true;
 }
 
 StatusEnum
 EdgePush::renderOp(const RenderActionArgs& args,
                    const StagePlan& plan)
 {
+    RectI extent;
+    if (!wholeFramePixels(*this, plan.sourceInput, args.time, args.view, args.mappedScale, &extent) && wholeFrameSourceIsInfinite(*this, plan.sourceInput, args.time, args.view)) {
+        return eStatusFailed;
+    }
+
     const EdgePushParams params = _baker.bake(KnobReader(args.time, args.view));
     const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
     FillInputs inputs;
 
     EdgeFillKit::workingLuma(getApp(), inputs.luma);
-    PassList list = edgePushPasses(params, pixelSizes(params, context), context.edgeMode, inputs);
-    if (edgeFillMatteReadsInput(params.fill.matte) && getInput(kEdgePushInputMatte) && !list.empty()) {
+    if (edgeFillMatteReadsInput(params.fill.matte) && getInput(kEdgePushInputMatte)) {
         RectI scratch;
-        if (!passScratchRect(*this, plan, list, args.roi, args.time, args.mappedScale, args.view, &scratch)) {
+        if (!passScratchRect(*this, plan, edgePushPasses(params, context), args.roi, args.time, args.mappedScale, args.view, &scratch)) {
             return eStatusFailed;
         }
         ImageLayerDesc layer;
@@ -793,37 +535,9 @@ EdgePush::renderOp(const RenderActionArgs& args,
             const ImagePtr image = getImage(kEdgePushInputMatte, args.time, args.mappedScale, args.view, NULL, &layer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roiPixel);
             inputs.matte = EdgeFillMatte::fromImage(image, scratch);
         }
-        list = edgePushPasses(params, pixelSizes(params, context), context.edgeMode, inputs);
     }
 
-    return runPassesCpu(*this, plan, args, list);
-}
-
-RectI
-EdgePush::getSourceRoI(const RectI& rect,
-                       const RenderScale& scale,
-                       const EdgePushParams& params)
-{
-    PassContext context;
-
-    context.scale = scale;
-
-    return passListSourceRoI(rect, edgePushPasses(params, pixelSizes(params, context), EdgeMode::Black));
-}
-
-std::vector<double>
-EdgePush::sliceSigmas(double size,
-                      int slices)
-{
-    const int n = std::max(1, slices);
-    const double base = size / (2.4 * std::sqrt(n * (n + 1) * (n + 0.5) / 3.));
-    std::vector<double> sigmas(n);
-
-    for (int i = 0; i < n; ++i) {
-        sigmas[i] = base * (i + 1);
-    }
-
-    return sigmas;
+    return runPassesCpu(*this, plan, args, edgePushPasses(params, context, inputs));
 }
 
 NATRON_NAMESPACE_EXIT

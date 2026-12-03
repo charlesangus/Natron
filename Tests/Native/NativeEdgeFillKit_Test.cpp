@@ -226,6 +226,7 @@ TEST(NativeEdgeFillKitMath, ParamDefaults)
     EXPECT_EQ(1., params.threshold);
     EXPECT_EQ(0., params.softness);
     EXPECT_EQ(0., params.erode);
+    EXPECT_EQ(eEdgeFillExtentSourceRoD, params.fillExtent);
 }
 
 namespace {
@@ -337,22 +338,20 @@ TEST(NativeEdgeFillKitMath, ErodeLeavesNoneAndEmptyMatteAlone)
 
 TEST(NativeEdgeFillKitMath, ErodeFollowsTheRenderScale)
 {
-    EdgePushParams params;
-    const RectI rect(0, 0, 100, 100);
+    const auto radii = [](double erode, unsigned int mipmapLevel, double par) {
+        EdgeFillParams params;
+        params.erode = erode;
+        double x = 0.;
+        double y = 0.;
+        EdgeFillKit::erodeRadii(params, RenderScale::fromMipmapLevel(mipmapLevel), par, &x, &y);
 
-    auto growth = [&](double erode, unsigned int mipmapLevel) {
-        EdgePushParams withErode = params;
-        withErode.fill.erode = erode;
-        const RenderScale scale = RenderScale::fromMipmapLevel(mipmapLevel);
-        const RectI none = EdgePush::getSourceRoI(rect, scale, params);
-        const RectI grown = EdgePush::getSourceRoI(rect, scale, withErode);
-
-        return std::make_pair(none.x1 - grown.x1, none.y1 - grown.y1);
+        return std::make_pair(x, y);
     };
 
-    EXPECT_EQ(std::make_pair(4, 4), growth(4., 0));
-    EXPECT_EQ(growth(2., 0), growth(4., 1));
-    EXPECT_EQ(std::make_pair(5, 5), growth(4.5, 0));
+    EXPECT_EQ(std::make_pair(4., 4.), radii(4., 0, 1.));
+    EXPECT_EQ(radii(2., 0, 1.), radii(4., 1, 1.));
+    EXPECT_EQ(std::make_pair(4.5, 4.5), radii(4.5, 0, 1.));
+    EXPECT_EQ(std::make_pair(-1., -2.), radii(-2., 0, 2.));
 }
 
 namespace {
@@ -476,6 +475,14 @@ TEST_F(NativeEdgeFillKitTest, KnobDefaultsAndOrder)
     KnobDoublePtr erode = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kEdgeFillParamErode));
     ASSERT_TRUE(bool(erode));
     EXPECT_EQ(0., erode->getValue());
+    KnobChoicePtr fillExtent = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kEdgeFillParamFillExtent));
+    ASSERT_TRUE(bool(fillExtent));
+    EXPECT_EQ((int)eEdgeFillExtentSourceRoD, fillExtent->getValue());
+    const std::vector<std::string> extents = { kEdgeFillExtentSourceRoD, kEdgeFillExtentSourceRoDAndFormat };
+    ASSERT_EQ(extents.size(), fillExtent->getNumEntries());
+    for (std::size_t i = 0; i < extents.size(); ++i) {
+        EXPECT_EQ(extents[i], fillExtent->getEntry((int)i).id) << "extent option " << i;
+    }
 }
 
 // With matte None every pixel is solid, so the colour passes through, outside the box too.
@@ -517,34 +524,34 @@ TEST_F(NativeEdgeFillKitTest, DisconnectedMatteGivesBlack)
     }
 }
 
-// The Matte's alpha picks the solid pixels: the grey source is kept inside the box and extended
-// just outside it, and far from the box nothing has reached.
+// The Matte's alpha picks the solid pixels. The source is the box matte too: with the alpha the
+// white box is kept and fills the transparent black around it, however far; with the inverted
+// alpha the black outside is kept and fills the box.
 TEST_F(NativeEdgeFillKitTest, MatteAlphaSelectsTheSolidPixels)
 {
     resetProject();
     NodePtr node = makeEdgePush();
     ASSERT_TRUE(bool(node));
+    connectNodes(makeBoxMatte(), node, 0, true);
     connectNodes(makeBoxMatte(), node, kEdgePushInputMatte, true);
     ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
-    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSize, { 2.4 }));
-    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { 1. }));
     RenderedPlane out;
     ASSERT_TRUE(render(node, &out));
     const int y = (kBox.y1 + kBox.y2) / 2;
     for (int c = 0; c < 3; ++c) {
-        EXPECT_NEAR(kColour, at(out, (kBox.x1 + kBox.x2) / 2, y, c), 1e-6) << "channel " << c;
-        EXPECT_NEAR(kColour, at(out, kBox.x1 - 1, y, c), 1e-4) << "channel " << c;
-        EXPECT_EQ(0.f, at(out, 0, 0, c)) << "channel " << c;
+        EXPECT_EQ(1.f, at(out, (kBox.x1 + kBox.x2) / 2, y, c)) << "channel " << c;
+        EXPECT_NEAR(1., at(out, kBox.x1 - 1, y, c), 1e-4) << "channel " << c;
+        EXPECT_NEAR(1., at(out, 0, 0, c), 1e-4) << "channel " << c;
     }
-    EXPECT_EQ(1.f, at(out, 0, 0, 3));
+    EXPECT_EQ(0.f, at(out, 0, 0, 3));
 
-    // The inverted alpha keeps the outside and fills the inside.
     ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteInvertedAlpha)));
     RenderedPlane inverted;
     ASSERT_TRUE(render(node, &inverted));
     for (int c = 0; c < 3; ++c) {
-        EXPECT_NEAR(kColour, at(inverted, 0, 0, c), 1e-6) << "channel " << c;
-        EXPECT_NEAR(kColour, at(inverted, kBox.x1, y, c), 1e-4) << "channel " << c;
-        EXPECT_EQ(0.f, at(inverted, (kBox.x1 + kBox.x2) / 2, y, c)) << "channel " << c;
+        EXPECT_EQ(0.f, at(inverted, 0, 0, c)) << "channel " << c;
+        EXPECT_NEAR(0., at(inverted, kBox.x1, y, c), 1e-4) << "channel " << c;
+        EXPECT_NEAR(0., at(inverted, (kBox.x1 + kBox.x2) / 2, y, c), 1e-4) << "channel " << c;
     }
+    EXPECT_EQ(1.f, at(inverted, (kBox.x1 + kBox.x2) / 2, y, 3));
 }

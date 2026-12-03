@@ -40,6 +40,7 @@
 #define kEdgeFillParamThreshold "threshold"
 #define kEdgeFillParamSoftness "softness"
 #define kEdgeFillParamErode "erode"
+#define kEdgeFillParamFillExtent "fillExtent"
 #define kEdgeFillParamPremultiplyOutput "premultiplyOutput"
 
 #define kEdgeFillMatteNone "none"
@@ -49,6 +50,9 @@
 #define kEdgeFillMatteInvertedLuminance "matteInvertedLuminance"
 #define kEdgeFillMatteAlpha "matteAlpha"
 #define kEdgeFillMatteInvertedAlpha "matteInvertedAlpha"
+
+#define kEdgeFillExtentSourceRoD "sourceRoD"
+#define kEdgeFillExtentSourceRoDAndFormat "sourceRoDAndFormat"
 
 #define kEdgeFillInputMatteLabel "Matte"
 
@@ -83,6 +87,11 @@ enum EdgeFillMatteEnum {
 /**
  * @brief Whether matte is read from the Matte input rather than from the source.
  **/
+enum EdgeFillExtentEnum {
+    eEdgeFillExtentSourceRoD = 0,
+    eEdgeFillExtentSourceRoDAndFormat,
+};
+
 bool edgeFillMatteReadsInput(EdgeFillMatteEnum matte) WARN_UNUSED_RETURN;
 
 /**
@@ -102,6 +111,7 @@ struct EdgeFillParams {
     double softness = 0.;
     // In canonical pixel units; the caller scales it to the render scale.
     double erode = 0.;
+    EdgeFillExtentEnum fillExtent = eEdgeFillExtentSourceRoD;
     // The filled colour is multiplied by the source's alpha on output.
     bool premultiplyOutput = false;
 };
@@ -115,10 +125,11 @@ struct EdgeFillKnobs {
     KnobDoubleWPtr threshold;
     KnobDoubleWPtr softness;
     KnobDoubleWPtr erode;
+    KnobChoiceWPtr fillExtent;
     KnobBoolWPtr premultiplyOutput;
 
     /**
-     * @brief Creates the knobs from Matte to Erode on page, in panel order. The knobs that
+     * @brief Creates the knobs from Matte to Fill Extent on page, in panel order. The knobs that
      * follow them in the panel are the node's own, then createOutputKnobs().
      **/
     void createMatteKnobs(KnobHolder* holder,
@@ -215,6 +226,15 @@ void computeWeights(const EdgeFillParams& params,
                     std::vector<float>* weights,
                     double erodeX = 0.,
                     double erodeY = 0.);
+
+/**
+ * @brief The erode radii in pixels at scale, for a pixel aspect ratio of par.
+ **/
+void erodeRadii(const EdgeFillParams& params,
+                const RenderScale& scale,
+                double par,
+                double* erodeX,
+                double* erodeY);
 } // namespace EdgeFillKit
 
 NATRON_NAMESPACE_EXIT

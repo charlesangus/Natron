@@ -226,47 +226,31 @@ TEST_F(NativeEdgePushTest, InputsAndKnobs)
     EXPECT_EQ(1., threshold->getValue());
     EXPECT_EQ(0., threshold->getMinimum());
     EXPECT_EQ(1., threshold->getMaximum());
-    KnobDoublePtr size = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kEdgePushParamSize));
-    ASSERT_TRUE(bool(size));
-    EXPECT_EQ(10., size->getValue());
-    KnobIntPtr slices = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(kEdgePushParamSlices));
-    ASSERT_TRUE(bool(slices));
-    EXPECT_EQ(5, slices->getValue());
+    KnobChoicePtr fillExtent = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kEdgeFillParamFillExtent));
+    ASSERT_TRUE(bool(fillExtent));
+    EXPECT_EQ((int)eEdgeFillExtentSourceRoD, fillExtent->getValue());
+    EXPECT_FALSE(bool(node->getKnobByName("size")));
+    EXPECT_FALSE(bool(node->getKnobByName("slices")));
+    EXPECT_FALSE(bool(node->getKnobByName(kEdgeModeParam)));
     KnobBoolPtr premultiplyOutput = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kEdgeFillParamPremultiplyOutput));
     ASSERT_TRUE(bool(premultiplyOutput));
     EXPECT_FALSE(premultiplyOutput->getValue());
 
-    // The matte options come first, above the size, and Premultiply Output last.
+    // The panel order: the matte options, Fill Extent, then Premultiply Output last.
     const std::vector<KnobIPtr> knobs = node->getEffectInstance()->getKnobs_mt_safe();
+    const std::vector<std::string> expected = { kEdgeFillParamMatte, kEdgeFillParamSourcePremultiplied, kEdgeFillParamThreshold, kEdgeFillParamSoftness, kEdgeFillParamErode, kEdgeFillParamFillExtent, kEdgeFillParamPremultiplyOutput };
     std::vector<std::string> order;
     for (const KnobIPtr& knob : knobs) {
         const std::string name = knob->getName();
-        if ((name == kEdgeFillParamMatte) || (name == kEdgeFillParamSourcePremultiplied) || (name == kEdgeFillParamThreshold) || (name == kEdgeFillParamSoftness) || (name == kEdgePushParamSize) || (name == kEdgePushParamSlices) || (name == kEdgeFillParamPremultiplyOutput)) {
+        if (std::find(expected.begin(), expected.end(), name) != expected.end()) {
             order.push_back(name);
         }
     }
-    const std::vector<std::string> expected = { kEdgeFillParamMatte, kEdgeFillParamSourcePremultiplied, kEdgeFillParamThreshold, kEdgeFillParamSoftness, kEdgePushParamSize, kEdgePushParamSlices, kEdgeFillParamPremultiplyOutput };
     EXPECT_EQ(expected, order);
 }
 
-// The slices' blurs add up to one of the size: their variances sum to that of size / 2.4, each
-// slice's standard deviation i times the first's.
-TEST_F(NativeEdgePushTest, SlicesAddUpToTheSize)
-{
-    for (int n : { 1, 2, 5, 12 }) {
-        const std::vector<double> sigmas = EdgePush::sliceSigmas(24., n);
-        ASSERT_EQ((std::size_t)n, sigmas.size());
-        double variance = 0.;
-        for (int i = 0; i < n; ++i) {
-            EXPECT_NEAR(sigmas[0] * (i + 1), sigmas[i], 1e-12) << n << " slices, slice " << i;
-            variance += sigmas[i] * sigmas[i];
-        }
-        EXPECT_NEAR(10., std::sqrt(variance), 1e-9) << n << " slices";
-    }
-}
-
-// The opaque pixels keep their colour and every alpha is the source's; the transparent pixels
-// near the box take the box's colour, and those beyond the reach of the slices stay black.
+// The opaque pixels keep their colour and every alpha is the source's; every transparent pixel,
+// however far from the box, takes the box's colour.
 TEST_F(NativeEdgePushTest, ExtendsTheEdgeColourOutwards)
 {
     resetProject();
@@ -287,84 +271,120 @@ TEST_F(NativeEdgePushTest, ExtendsTheEdgeColourOutwards)
             }
         }
     }
-    // One and three pixels outside each side of the box.
-    for (int d : { 1, 3 }) {
-        const int px[4][2] = {
-            { kBox.x1 - d, (kBox.y1 + kBox.y2) / 2 },
-            { kBox.x2 - 1 + d, (kBox.y1 + kBox.y2) / 2 },
-            { (kBox.x1 + kBox.x2) / 2, kBox.y1 - d },
-            { (kBox.x1 + kBox.x2) / 2, kBox.y2 - 1 + d },
-        };
-        for (const auto& p : px) {
-            ASSERT_EQ(0.f, at(in, p[0], p[1], 3));
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            if (kBox.contains(x, y)) {
+                continue;
+            }
+            ASSERT_EQ(0.f, at(in, x, y, 3));
             for (int c = 0; c < 3; ++c) {
-                EXPECT_NEAR(kColour[c], at(out, p[0], p[1], c), 1e-4) << "(" << p[0] << "," << p[1] << ") channel " << c;
+                ASSERT_NEAR(kColour[c], at(out, x, y, c), 1e-4) << "(" << x << "," << y << ") channel " << c;
             }
         }
     }
 }
 
-// Nothing spreads past the reach of the kernels: one slice of size 2.4 is a Gaussian of standard
-// deviation 1 and radius 3, so the colour reaches three pixels out and the fourth stays black.
-TEST_F(NativeEdgePushTest, StopsAtTheKernelsReach)
+// Solid pixels of several colours keep theirs bit for bit, and every alpha is the source's.
+TEST_F(NativeEdgePushTest, SolidPixelsAreUnchanged)
+{
+    resetProject();
+    const RectI strip(0, 0, 8, kHeight);
+    NodePtr source = makeOver(makeMatte(), makeConstant({ 0.9, 0.2, 0.1, 1. }, &strip));
+    ASSERT_TRUE(bool(source));
+    NodePtr node = makeEdgePush(source);
+    ASSERT_TRUE(bool(node));
+    RenderedPlane in, out;
+    ASSERT_NO_FATAL_FAILURE(renderPair(source, node, &in, &out));
+
+    int solid = 0;
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            ASSERT_EQ(at(in, x, y, 3), at(out, x, y, 3)) << "alpha at (" << x << "," << y << ")";
+            if (at(in, x, y, 3) < 1.f) {
+                continue;
+            }
+            ++solid;
+            for (int c = 0; c < 3; ++c) {
+                ASSERT_EQ(at(in, x, y, c), at(out, x, y, c)) << "solid pixel (" << x << "," << y << ") channel " << c;
+            }
+        }
+    }
+    EXPECT_EQ(kBox.width() * kBox.height() + strip.width() * strip.height(), solid);
+}
+
+// The fill has no reach limit: a pixel 500 pixels from the matte takes the colour of its edge.
+TEST_F(NativeEdgePushTest, FarPixelTakesTheEdgeColour)
+{
+    resetProject();
+    const int distance = 500;
+    const RectI wide(0, 0, kBox.x2 + distance + 16, kHeight);
+    NodePtr source = makeOver(makeConstant({ 0., 0., 0., 0. }, &wide), makeConstant({ kColour[0], kColour[1], kColour[2], 1. }, &kBox));
+    ASSERT_TRUE(bool(source));
+    NodePtr node = makeEdgePush(source);
+    ASSERT_TRUE(bool(node));
+    ASSERT_EQ(wide, pixelRoD(node));
+
+    const int x = kBox.x2 - 1 + distance;
+    const int y = (kBox.y1 + kBox.y2) / 2;
+    RenderedPlane out;
+    ASSERT_TRUE(renderRGBA(node, RectI(x - 4, y - 4, x + 4, y + 4), &out));
+    EXPECT_EQ(0.f, at(out, x, y, 3));
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(kColour[c], at(out, x, y, c), 1e-4) << "channel " << c;
+    }
+}
+
+// With no solid pixel, here eroded away, the replaced colour is black, never NaN, and the render
+// succeeds; the alpha is the source's.
+TEST_F(NativeEdgePushTest, NothingSolidIsBlack)
 {
     resetProject();
     NodePtr source = makeMatte();
     ASSERT_TRUE(bool(source));
     NodePtr node = makeEdgePush(source);
     ASSERT_TRUE(bool(node));
-    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSize, { 2.4 }));
-    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { 1. }));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamErode, { 100. }));
     RenderedPlane in, out;
     ASSERT_NO_FATAL_FAILURE(renderPair(source, node, &in, &out));
-
-    const int y = (kBox.y1 + kBox.y2) / 2;
-    for (int c = 0; c < 3; ++c) {
-        EXPECT_NEAR(kColour[c], at(out, kBox.x1 - 3, y, c), 1e-4) << "channel " << c;
-        EXPECT_EQ(0.f, at(out, kBox.x1 - 4, y, c)) << "channel " << c;
+    for (std::size_t i = 0; i < out.pixels.size(); ++i) {
+        ASSERT_FALSE(std::isnan(out.pixels[i])) << "float " << i;
+        if ((i % 4) == 3) {
+            ASSERT_EQ(in.pixels[i], out.pixels[i]) << "float " << i;
+        } else {
+            ASSERT_EQ(0.f, out.pixels[i]) << "float " << i;
+        }
     }
-    EXPECT_EQ(0.f, at(out, kBox.x1 - 3, y, 3));
 }
 
-// The extended colour is a weighted mean of the solid colours nearby, so the black that Black
-// reads past the border lowers every weight there alike: a solid constant keeps its colour to the
-// border under either mode. Where the solid colours reach the border unevenly, the edge pixels
-// that Stretch repeats weigh in and Black's do not: a red box on the bottom edge and a blue one
-// clear of it, with a transparent gap between them on that edge.
-TEST_F(NativeEdgePushTest, EdgeModeDecidesWhatTheBorderAdds)
+// Source RoD And Format joins the project format to the region, and fills its pixels past the
+// source, whose colour and alpha are 0 there, with the edge colour; Source RoD keeps the source's.
+TEST_F(NativeEdgePushTest, RoDAndFormatFillsOutsideTheSourceRoD)
 {
-    const RectI red(0, 0, 4, 4);
-    const RectI blue(8, 2, 12, 6);
-    float gapRed[2] = { 0.f, 0.f };
-    const char* const modes[2] = { "stretch", "black" };
-    for (int m = 0; m < 2; ++m) {
-        resetProject();
-        NodePtr constant = makeConstant({ 0.3, 0.6, 0.9, 1. }, NULL);
-        ASSERT_TRUE(bool(constant));
-        NodePtr flat = makeEdgePush(constant);
-        ASSERT_TRUE(bool(flat));
-        ASSERT_TRUE(setKnobValue(flat, kEdgeModeParam, std::string(modes[m])));
-        RenderedPlane in, out;
-        ASSERT_NO_FATAL_FAILURE(renderPair(constant, flat, &in, &out));
-        for (std::size_t i = 0; i < in.pixels.size(); ++i) {
-            ASSERT_NEAR(in.pixels[i], out.pixels[i], 1e-6) << modes[m] << ": the constant, float " << i;
-        }
+    resetProject();
+    NodePtr source = makeConstant({ kColour[0], kColour[1], kColour[2], 1. }, &kBox);
+    ASSERT_TRUE(bool(source));
+    NodePtr node = makeEdgePush(source);
+    ASSERT_TRUE(bool(node));
+    EXPECT_EQ(kBox, pixelRoD(node));
 
-        NodePtr base = makeConstant({ 0., 0., 0., 0. }, NULL);
-        NodePtr source = makeOver(makeOver(base, makeConstant({ 1., 0., 0., 1. }, &red)), makeConstant({ 0., 0., 1., 1. }, &blue));
-        ASSERT_TRUE(bool(source));
-        NodePtr node = makeEdgePush(source);
-        ASSERT_TRUE(bool(node));
-        ASSERT_TRUE(setKnobValues(node, kEdgePushParamSize, { 9.6 }));
-        ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { 1. }));
-        ASSERT_TRUE(setKnobValue(node, kEdgeModeParam, std::string(modes[m])));
-        ASSERT_NO_FATAL_FAILURE(renderPair(source, node, &in, &out));
-        ASSERT_EQ(0.f, at(in, 6, 0, 3));
-        gapRed[m] = at(out, 6, 0, 0);
-        EXPECT_GT(gapRed[m], 0.f) << modes[m];
-        EXPECT_GT(at(out, 6, 0, 2), 0.f) << modes[m];
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
+    const RectI format(0, 0, kWidth, kHeight);
+    ASSERT_EQ(format, pixelRoD(node));
+    RenderedPlane out;
+    ASSERT_TRUE(renderRGBA(node, format, &out));
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const bool inside = kBox.contains(x, y);
+            ASSERT_EQ(inside ? 1.f : 0.f, at(out, x, y, 3)) << "alpha at (" << x << "," << y << ")";
+            for (int c = 0; c < 3; ++c) {
+                if (inside) {
+                    ASSERT_EQ((float)kColour[c], at(out, x, y, c)) << "(" << x << "," << y << ") channel " << c;
+                } else {
+                    ASSERT_NEAR(kColour[c], at(out, x, y, c), 1e-4) << "(" << x << "," << y << ") channel " << c;
+                }
+            }
+        }
     }
-    EXPECT_GT(gapRed[0], gapRed[1] + 1e-3f) << "the repeated edge adds red under Stretch only";
 }
 
 // The colour of the contaminated ring, kRingColour, at alpha kRingAlpha around the box, which has
@@ -525,51 +545,44 @@ TEST_F(NativeEdgePushSoftTest, ThresholdSetsTheSolidPixels)
     }
 }
 
-// Size 0 blurs nothing, and the node returns the source exactly, neither unpremultiplied nor
-// replaced below the threshold.
-TEST_F(NativeEdgePushTest, SizeZeroIsIdentity)
+// The fill reads the whole extent whatever the window, so the two halves of the frame rendered
+// apart equal the whole frame rendered at once, bit for bit.
+TEST_F(NativeEdgePushTest, TiledRenderMatchesWholeFrame)
 {
     resetProject();
-    NodePtr source = makeMatte();
+    const RectI strip(0, 0, 8, kHeight);
+    const RectI corner(54, 40, kWidth, kHeight);
+    NodePtr matte = makeOver(makeMatte(), makeConstant({ 0.9, 0.2, 0.1, 1. }, &strip));
+    NodePtr source = makeOver(matte, makeConstant({ 0.1, 0.3, 0.9, 1. }, &corner));
     ASSERT_TRUE(bool(source));
-    NodePtr node = makeEdgePush(source);
-    ASSERT_TRUE(bool(node));
-    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSize, { 0. }));
-    RenderedPlane in, out;
-    ASSERT_NO_FATAL_FAILURE(renderPair(source, node, &in, &out));
-    for (std::size_t i = 0; i < in.pixels.size(); ++i) {
-        ASSERT_EQ(in.pixels[i], out.pixels[i]) << "float " << i;
+    NodePtr tiled = makeEdgePush(source);
+    NodePtr whole = makeEdgePush(source);
+    ASSERT_TRUE(bool(tiled) && bool(whole));
+    for (const NodePtr& node : { tiled, whole }) {
+        ASSERT_TRUE(setKnobValues(node, kEdgeFillParamErode, { 1.5 }));
+        ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSoftness, { 0.2 }));
     }
-}
 
-// A tile of the render equals the same pixels of the full render: the halo covers every slice's
-// blur, and the nearest-pixel boundary only applies at the region of definition's edges.
-TEST_F(NativeEdgePushTest, TileMatchesFullFrame)
-{
-    resetProject();
-    NodePtr source = makeMatte();
-    ASSERT_TRUE(bool(source));
-    NodePtr node = makeEdgePush(source);
-    ASSERT_TRUE(bool(node));
-    for (int slices : { 1, 5 }) {
-        ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { (double)slices }));
-        const RectI rod = pixelRoD(node);
-        const RectI tile(6, 4, 30, 22);
-        RenderedPlane whole, part;
-        ASSERT_TRUE(renderRGBA(node, rod, &whole));
-        ASSERT_TRUE(renderRGBA(node, tile, &part));
-        for (int y = tile.y1; y < tile.y2; ++y) {
-            for (int x = tile.x1; x < tile.x2; ++x) {
-                for (int c = 0; c < 4; ++c) {
-                    ASSERT_NEAR(at(whole, x, y, c), at(part, x, y, c), 1e-6 * std::max(1.f, std::fabs(at(whole, x, y, c)))) << slices << " slices at (" << x << "," << y << ")";
-                }
+    const RectI rod = pixelRoD(whole);
+    ASSERT_EQ(rod, pixelRoD(tiled));
+    const int half = (rod.y1 + rod.y2) / 2;
+    RenderedPlane bottom, top, all;
+    ASSERT_TRUE(renderRGBA(tiled, RectI(rod.x1, rod.y1, rod.x2, half), &bottom));
+    ASSERT_TRUE(renderRGBA(tiled, RectI(rod.x1, half, rod.x2, rod.y2), &top));
+    ASSERT_TRUE(renderRGBA(whole, rod, &all));
+    for (int y = rod.y1; y < rod.y2; ++y) {
+        const RenderedPlane& part = (y < half) ? bottom : top;
+        for (int x = rod.x1; x < rod.x2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                ASSERT_EQ(at(all, x, y, c), at(part, x, y, c)) << "(" << x << "," << y << ") channel " << c;
             }
         }
     }
 }
 
 // Legacy and task-graph renders agree bit for bit, with the default and the opposite
-// premultiplications and another threshold, and with a mask and mix.
+// premultiplications, another threshold, an erosion and the format joined to the extent, and with
+// a mask and mix.
 TEST_F(NativeEdgePushTest, SameBothWays)
 {
     resetProject();
@@ -578,7 +591,6 @@ TEST_F(NativeEdgePushTest, SameBothWays)
     setParitySourceOrigin(source, 0, 0);
     NodePtr node = makeEdgePush(source);
     ASSERT_TRUE(bool(node));
-    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSize, { 6. }));
 
     const std::function<void(const std::string&)> expectSame = [&](const std::string& caseName) {
         std::vector<int> poolSizes;
@@ -597,8 +609,9 @@ TEST_F(NativeEdgePushTest, SameBothWays)
     ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSourcePremultiplied, { 0. }));
     ASSERT_TRUE(setKnobValues(node, kEdgeFillParamPremultiplyOutput, { 1. }));
     ASSERT_TRUE(setKnobValues(node, kEdgeFillParamThreshold, { 0.2 }));
-    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { 2. }));
-    expectSame("premultiplied-2-slices");
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamErode, { 1.5 }));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
+    expectSame("premultiplied-eroded-format");
 
     NodePtr mask = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
     ASSERT_TRUE(bool(mask));
@@ -606,69 +619,5 @@ TEST_F(NativeEdgePushTest, SameBothWays)
     connectNodes(mask, node, 1, true);
     ASSERT_TRUE(setKnobValues(node, "enableMask_Mask", { 1. }));
     ASSERT_TRUE(setKnobValues(node, kOfxMixParamName, { 0.5 }));
-    expectSame("premultiplied-2-slices-mask-mix");
-}
-
-// Under Stretch the cascade holds the source grown by the slices before the last, whose line ends
-// repeat the edge: the result matches the same cascade under Black over a source whose edge is
-// laid out explicitly past every pixel it reaches, and a single slice far larger than the image
-// stays finite with a tile matching the whole.
-TEST_F(NativeEdgePushTest, StretchFarPastTheImageMatchesTheLaidOutEdge)
-{
-    const RectI format(0, 0, kWidth, kHeight);
-    const int pad = 400;
-    const RectI tile(5, 30, 27, 48);
-    const auto makeSource = [&](int grow) -> NodePtr {
-        const RectI strip(-grow, -grow, 12, kHeight + grow);
-        const RectI corner(54, 40, kWidth + grow, kHeight + grow);
-        NodePtr base = makeConstant({ 0., 0., 0., 0. }, NULL);
-        NodePtr left = makeOver(base, makeConstant({ 0.9, 0.2, 0.1, 1. }, &strip));
-        NodePtr box = makeOver(left, makeConstant({ kColour[0], kColour[1], kColour[2], 1. }, &kBox));
-
-        return makeOver(box, makeConstant({ 0.1, 0.3, 0.9, 1. }, &corner));
-    };
-    const auto expectMatches = [&](const RenderedPlane& got, const RenderedPlane& want, const RectI& over, double tolerance, const std::string& what) {
-        for (int y = over.y1; y < over.y2; ++y) {
-            for (int x = over.x1; x < over.x2; ++x) {
-                for (int c = 0; c < 4; ++c) {
-                    const float v = at(got, x, y, c);
-                    ASSERT_TRUE(std::isfinite(v)) << what;
-                    ASSERT_NEAR(at(want, x, y, c), v, tolerance * std::max(1.f, std::fabs(v))) << what << " at (" << x << "," << y << "," << c << ")";
-                }
-            }
-        }
-    };
-
-    for (double slices : { 1., 3. }) {
-        resetProject();
-        const std::string what = std::to_string((int)slices) + " slices";
-        NodePtr stretched = makeEdgePush(makeSource(0));
-        NodePtr reference = makeEdgePush(makeSource(pad));
-        ASSERT_TRUE(bool(stretched) && bool(reference));
-        for (const NodePtr& node : { stretched, reference }) {
-            ASSERT_TRUE(setKnobValues(node, kEdgePushParamSize, { 40. }));
-            ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { slices }));
-        }
-        ASSERT_TRUE(setKnobValue(stretched, kEdgeModeParam, std::string("stretch")));
-        ASSERT_TRUE(setKnobValue(reference, kEdgeModeParam, std::string("black")));
-        RenderedPlane whole, part, expected;
-        ASSERT_TRUE(renderRGBA(stretched, format, &whole)) << what;
-        ASSERT_TRUE(renderRGBA(stretched, tile, &part)) << what;
-        ASSERT_TRUE(renderRGBA(reference, format, &expected)) << what;
-        ASSERT_NO_FATAL_FAILURE(expectMatches(whole, expected, format, 1e-5, what));
-        ASSERT_NO_FATAL_FAILURE(expectMatches(part, whole, tile, 1e-5, what + ", tile"));
-    }
-
-    // One slice reads only the source, so a blur far larger than the image costs no more memory
-    // than the image.
-    resetProject();
-    NodePtr huge = makeEdgePush(makeSource(0));
-    ASSERT_TRUE(bool(huge));
-    ASSERT_TRUE(setKnobValues(huge, kEdgePushParamSize, { 5000. }));
-    ASSERT_TRUE(setKnobValues(huge, kEdgePushParamSlices, { 1. }));
-    ASSERT_TRUE(setKnobValue(huge, kEdgeModeParam, std::string("stretch")));
-    RenderedPlane whole, part;
-    ASSERT_TRUE(renderRGBA(huge, format, &whole));
-    ASSERT_TRUE(renderRGBA(huge, tile, &part));
-    ASSERT_NO_FATAL_FAILURE(expectMatches(part, whole, tile, 1e-5, "one huge slice"));
+    expectSame("premultiplied-eroded-format-mask-mix");
 }

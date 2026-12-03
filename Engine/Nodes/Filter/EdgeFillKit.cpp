@@ -117,6 +117,19 @@ EdgeFillKnobs::createMatteKnobs(KnobHolder* holder,
     erodeKnob->setDefaultValue(0.);
     page->addKnob(erodeKnob);
     erode = erodeKnob;
+
+    KnobChoicePtr extentKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Fill Extent"));
+    extentKnob->setName(kEdgeFillParamFillExtent);
+    extentKnob->setHintToolTip(EffectInstance::tr("The region the fill covers, which is the output's region. The whole region is read and filled at once, so a larger one costs more."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kEdgeFillExtentSourceRoD, EffectInstance::tr("Source RoD").toStdString(), EffectInstance::tr("The source's region of definition.").toStdString()));
+        options.push_back(ChoiceOption(kEdgeFillExtentSourceRoDAndFormat, EffectInstance::tr("Source RoD And Format").toStdString(), EffectInstance::tr("The source's region of definition together with the project format: the pixels of the format past the source are filled too.").toStdString()));
+        extentKnob->populateChoices(options);
+    }
+    extentKnob->setDefaultValue((int)eEdgeFillExtentSourceRoD);
+    page->addKnob(extentKnob);
+    fillExtent = extentKnob;
 }
 
 void
@@ -139,6 +152,7 @@ EdgeFillKnobs::bind(const KnobHolder* holder)
     threshold = holder->getKnobByNameAndType<KnobDouble>(kEdgeFillParamThreshold);
     softness = holder->getKnobByNameAndType<KnobDouble>(kEdgeFillParamSoftness);
     erode = holder->getKnobByNameAndType<KnobDouble>(kEdgeFillParamErode);
+    fillExtent = holder->getKnobByNameAndType<KnobChoice>(kEdgeFillParamFillExtent);
     premultiplyOutput = holder->getKnobByNameAndType<KnobBool>(kEdgeFillParamPremultiplyOutput);
 }
 
@@ -153,6 +167,7 @@ EdgeFillKnobs::read(const KnobReader& reader) const
     params.threshold = std::min(std::max((double)reader.value(threshold), 0.), 1.);
     params.softness = std::min(std::max((double)reader.value(softness), 0.), 1.);
     params.erode = reader.value(erode);
+    params.fillExtent = (reader.value(fillExtent) == (int)eEdgeFillExtentSourceRoDAndFormat) ? eEdgeFillExtentSourceRoDAndFormat : eEdgeFillExtentSourceRoD;
     params.premultiplyOutput = reader.value(premultiplyOutput);
 
     return params;
@@ -358,6 +373,19 @@ computeWeights(const EdgeFillParams& params,
     for (std::size_t i = 0; i < pixels; ++i) {
         (*weights)[i] = solidWeight(filtered[i], params.threshold, params.softness);
     }
+}
+
+void
+erodeRadii(const EdgeFillParams& params,
+           const RenderScale& scale,
+           double par,
+           double* erodeX,
+           double* erodeY)
+{
+    const OfxPointD rs = scale.toOfxPointD();
+
+    *erodeX = rs.x * (params.erode / par);
+    *erodeY = rs.y * params.erode;
 }
 } // namespace EdgeFillKit
 

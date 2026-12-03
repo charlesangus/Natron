@@ -105,6 +105,44 @@ testLibrary()
     return library;
 }
 
+const char* const kEnvLibrary = R"(<?xml version="1.0"?>
+<materialx version="1.39">
+  <nodedef name="ND_natron_env_triple_float" node="natron_env_triple" nodegroup="math">
+    <input name="in" type="float" value="0.0" />
+    <output name="out" type="float" />
+  </nodedef>
+  <nodegraph name="NG_natron_env_triple_float" nodedef="ND_natron_env_triple_float">
+    <multiply name="thrice" type="float">
+      <input name="in1" type="float" interfacename="in" />
+      <input name="in2" type="float" value="3.0" />
+    </multiply>
+    <output name="out" type="float" nodename="thrice" />
+  </nodegraph>
+</materialx>
+)";
+
+// USD reads the search path variable once per process, so it is set during static initialisation,
+// ahead of any test that builds a library.
+struct EnvLibraryDir {
+    std::filesystem::path path;
+
+    EnvLibraryDir()
+        : path(std::filesystem::temp_directory_path() / ("natron_mtlx_env_" + std::to_string(::getpid())))
+    {
+        std::filesystem::create_directories(path);
+        std::ofstream(path / "natron_env_defs.mtlx") << kEnvLibrary;
+        ::setenv("PXR_MTLX_PLUGIN_SEARCH_PATHS", path.c_str(), 1);
+    }
+
+    ~EnvLibraryDir()
+    {
+        std::error_code ignored;
+        std::filesystem::remove_all(path, ignored);
+    }
+};
+
+const EnvLibraryDir g_envLibraryDir;
+
 const char* const kSurfaceTerminal = "test_surface_terminal";
 
 MtlxNodeMapping
@@ -579,4 +617,90 @@ TEST(MtlxTranslator, ApproximateParameterAwayFromDefaultRecordsOneNote)
     EXPECT_EQ("/Mat/Surface", translation.approximations.front().node);
     EXPECT_EQ("ND_standard_surface_surfaceshader", translation.approximations.front().nodeDef);
     EXPECT_EQ("specular_anisotropy", translation.approximations.front().input);
+}
+
+TEST(MtlxTranslator, DisplacementAndVolumeTerminalsUseTheBackendNames)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    HdMaterialNode2 displacement;
+    displacement.nodeTypeId = TfToken("ND_displacement_float");
+    displacement.parameters[TfToken("displacement")] = VtValue(0.1f);
+    network.nodes[SdfPath("/Mat/Disp")] = displacement;
+    HdMaterialNode2 volume;
+    volume.nodeTypeId = TfToken("ND_volume");
+    network.nodes[SdfPath("/Mat/Vol")] = volume;
+    network.terminals[TfToken("displacement")] = HdMaterialConnection2 { SdfPath("/Mat/Disp"), TfToken("out") };
+    network.terminals[TfToken("volume")] = HdMaterialConnection2 { SdfPath("/Mat/Vol"), TfToken("out") };
+    MtlxBackend backend = nativeBackend();
+    backend.setTerminal(MtlxTerminal::Displacement, "test_displacement_terminal");
+    backend.setTerminal(MtlxTerminal::Volume, "test_volume_terminal");
+
+    const MtlxTranslation translation = translate(network, backend);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    expectWellFormed(translation.network);
+    EXPECT_EQ(3u, translation.network.terminals.size());
+    ASSERT_EQ(1u, translation.network.terminals.count("test_displacement_terminal"));
+    EXPECT_EQ("ND_displacement_float",
+              translation.network.nodes.at(translation.network.terminals.at("test_displacement_terminal").node).nodeDef);
+    ASSERT_EQ(1u, translation.network.terminals.count("test_volume_terminal"));
+    EXPECT_EQ("ND_volume", translation.network.nodes.at(translation.network.terminals.at("test_volume_terminal").node).nodeDef);
+    EXPECT_EQ(1u, translation.network.terminals.count("surface"));
+}
+
+TEST(MtlxTranslator, TerminalTheBackendLeavesUnnamedIsUntranslatable)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    HdMaterialNode2 displacement;
+    displacement.nodeTypeId = TfToken("ND_displacement_float");
+    network.nodes[SdfPath("/Mat/Disp")] = displacement;
+    network.terminals[TfToken("displacement")] = HdMaterialConnection2 { SdfPath("/Mat/Disp"), TfToken("out") };
+
+    const MtlxTranslation translation = translate(network, nativeBackend());
+
+    EXPECT_FALSE(translation.translated());
+    EXPECT_TRUE(translation.network.nodes.empty());
+    EXPECT_TRUE(hasUntranslatable(translation, MtlxUntranslatable::Reason::NotSupported, "/Mat/Disp", "ND_displacement_float"))
+        << describe(translation);
+}
+
+TEST(MtlxTranslator, PrimvarNamesSurviveInlining)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addUpstream(network, "/Mat/Image", "ND_image_color3", "coat_color");
+    HdMaterialNode2 texcoord;
+    texcoord.nodeTypeId = TfToken("ND_texcoord_vector2");
+    texcoord.parameters[TfToken("index")] = VtValue(1);
+    network.nodes[SdfPath("/Mat/Uv")] = texcoord;
+    network.nodes[SdfPath("/Mat/Image")].inputConnections[TfToken("texcoord")]
+        = { HdMaterialConnection2 { SdfPath("/Mat/Uv"), TfToken("out") } };
+    addUpstream(network, "/Mat/Prop", "ND_geompropvalue_float", "specular_roughness");
+    network.nodes[SdfPath("/Mat/Prop")].parameters[TfToken("geomprop")] = VtValue(std::string("natron_test_set"));
+
+    const MtlxTranslation translation = translate(network, nativeBackend());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    expectWellFormed(translation.network);
+    bool index = false;
+    bool primvar = false;
+    for (const auto& node : translation.network.nodes) {
+        const auto& parameters = node.second.parameters;
+        if (node.second.category == "texcoord" && parameters.count("index") && parameters.at("index").value.IsHolding<int>()) {
+            index = index || parameters.at("index").value.UncheckedGet<int>() == 1;
+        }
+        if (node.second.category == "geompropvalue" && parameters.count("geomprop") && parameters.at("geomprop").value.IsHolding<std::string>()) {
+            primvar = primvar || parameters.at("geomprop").value.UncheckedGet<std::string>() == "natron_test_set";
+        }
+    }
+    EXPECT_TRUE(index);
+    EXPECT_TRUE(primvar);
+}
+
+TEST(MtlxLibrary, LoadsLibrariesFromPluginSearchPathsEnvironment)
+{
+    const MtlxLibrary library(std::vector<std::string> {});
+
+    const MaterialX::NodeDefPtr nodeDef = library.nodeDef("ND_natron_env_triple_float");
+    ASSERT_TRUE(nodeDef != nullptr);
+    EXPECT_TRUE(MtlxLibrary::graphImplementation(nodeDef) != nullptr);
 }

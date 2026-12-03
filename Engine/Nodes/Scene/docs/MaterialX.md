@@ -60,9 +60,7 @@ place of a half-translated look. A material falls back when:
 - it uses a node with no MaterialX nodedef, or with no mapping for the renderer;
 - it uses a custom nodedef that has neither a nodegraph implementation nor a
   mapping;
-- it has a colour space the OCIO config does not know;
-- its graph is malformed (a cycle, a connection to a missing node, nodegraphs
-  nested too deeply).
+- it has a colour space the OCIO config does not know.
 
 The render shows a warning, one line per missing node:
 
@@ -77,8 +75,8 @@ single node, such as an unknown colour space, reads:
 <Renderer> cannot translate the MaterialX networks (<detail>) of materials: <material>
 ```
 
-Materials are listed by prim path, the first eight, then "and N more". Fix the
-material and the line is gone at the next sync.
+Materials are listed by prim path. Fix the material and the line is gone at the
+next sync.
 
 ## Approximations
 
@@ -96,13 +94,10 @@ never a warning, and do not make a material fall back.
 ## Custom libraries
 
 The standard MaterialX libraries are loaded together with every library found
-under the directories on USD's `PXR_MTLX_PLUGIN_SEARCH_PATHS` (and
-`PXR_MTLX_STDLIB_SEARCH_PATHS`), once per process. Set the variable before
+under the directories on USD's `PXR_MTLX_PLUGIN_SEARCH_PATHS`, once per process. Set the variable before
 starting Natron. A custom nodedef implemented as a nodegraph in such a library
 translates like a built-in node; one with no implementation and no mapping falls
-back to magenta. A library file that fails to load is skipped with a warning,
-and the rest still load. A document from an older MaterialX version is upgraded
-by MaterialX itself on load.
+back to magenta.
 
 ## Coverage
 

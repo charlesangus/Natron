@@ -422,9 +422,9 @@ try:
               % (len(rows) if rows else -1))
 
     def panel_children(cls):
-        p = panel_of(paint)
+        p = hold(panel_of(paint))
         try:
-            return p.findChildren(cls) if p is not None else []
+            return [hold(c) for c in p.findChildren(cls)] if p is not None else []
         except RuntimeError:
             return []
 
@@ -436,10 +436,13 @@ try:
 
     def show_page(title):
         for tabs in panel_children(QTabWidget):
-            titles = [tabs.tabText(i) for i in range(tabs.count())]
-            if title in titles:
-                tabs.setCurrentIndex(titles.index(title))
-                return True
+            try:
+                titles = [tabs.tabText(i) for i in range(tabs.count())]
+                if title in titles:
+                    tabs.setCurrentIndex(titles.index(title))
+                    return True
+            except RuntimeError:
+                continue
         return False
 
     def table_section():

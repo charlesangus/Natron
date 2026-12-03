@@ -749,6 +749,11 @@ public:
      * mismatched declared kind: the connection is refused, and an edge that comes to carry it
      * puts the node in error.
      **/
+    virtual bool canRefuseInputKinds() const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
     virtual bool inputRefusesDataKind(int /*inputNb*/,
                                       DataKindEnum /*kind*/,
                                       std::string* /*reason*/) const WARN_UNUSED_RETURN

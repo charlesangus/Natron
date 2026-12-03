@@ -64,8 +64,8 @@ struct FrameHoldOp {
         .id = PLUGINID_NATRON_FRAMEHOLD,
         .label = "FrameHold",
         .description = "Holds one frame of the input at every frame, or, with an increment, holds every "
-                       "increment-th frame from the first frame until the next one. Works on images, deep images "
-                       "and geometry.",
+                       "increment-th frame from the first frame until the next one. Works on images, deep images, "
+                       "geometry and raw data.",
         .grouping = PLUGIN_GROUP_TIME,
         .majorVersion = PLUGIN_MAJOR_NATRON_FRAMEHOLD,
         .minorVersion = 0,

@@ -1058,6 +1058,13 @@ public:
      **/
     bool isInputDataKindUnacceptable(const NodePtr& input, int inputNumber, std::string* reason = 0) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Whether input, whose kind nothing yet fixes, is able to carry kind out of its own
+     * output: false when it is a polymorphic node that refuses kind at one of its inputs, with
+     * the reason in *reason.
+     **/
+    bool upstreamCanCarryKind(const NodePtr& input, DataKindEnum kind, std::string* reason) const WARN_UNUSED_RETURN;
+
     /** @brief Adds the node parent to the input inputNumber of the
      * node. Returns true if it succeeded, false otherwise.
      * When returning false, this means an input was already

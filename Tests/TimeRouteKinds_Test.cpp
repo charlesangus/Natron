@@ -40,11 +40,13 @@
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
+#include "Engine/CreateNodeArgs.h"
 #include "Engine/DeepImage.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Geometry/GeoFileCache.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
@@ -52,6 +54,7 @@
 #include "Engine/Nodes/Time/FrameHold.h"
 #include "Engine/Nodes/Time/TimeOffset.h"
 #include "Engine/ParallelRenderArgs.h"
+#include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
 #include "Engine/TimeLine.h"
@@ -174,6 +177,28 @@ protected:
                           double sourceTime)
     {
         EXPECT_NEAR(xminAt(source, sourceTime), xminAt(node, time), 1e-9) << "at " << time << ", expected the source at " << sourceTime;
+    }
+
+    NodePtr createGroupInput(const NodePtr& group,
+                             const char* pluginID)
+    {
+        NodeCollectionPtr collection = std::dynamic_pointer_cast<NodeCollection>(group->getEffectInstance());
+        if (!collection) {
+            return NodePtr();
+        }
+        CreateNodeArgs args(pluginID, collection);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+
+        return getApp()->createNode(args);
+    }
+
+    NodePtr createEmptyGroup()
+    {
+        CreateNodeArgs args(PLUGINID_NATRON_GROUP, getApp()->getProject());
+        args.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+        args.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+
+        return getApp()->createNode(args);
     }
 
     static Route routeAt(const NodePtr& node,
@@ -388,4 +413,171 @@ TEST_F(TimeRouteKindsTest, ASceneIsRefused)
         node->disconnectInput(0);
         EXPECT_FALSE(node->hasPersistentMessage());
     }
+}
+
+TEST_F(TimeRouteKindsTest, TheKindFollowsAReconnectedSource)
+{
+    const char* ids[] = { PLUGINID_NATRON_FRAMEHOLD, PLUGINID_NATRON_TIMEOFFSET };
+    for (const char* id : ids) {
+        SCOPED_TRACE(id);
+        NodePtr node = createNode(QString::fromUtf8(id));
+        NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+        ASSERT_TRUE(node != NULL);
+        ASSERT_TRUE(dot != NULL);
+        connectNodes(node, dot, 0, true);
+
+        NodePtr image = createNode(QString::fromUtf8(kTestPluginIDImageRenderSource));
+        NodePtr geometry = createNode(QString::fromUtf8(kTestPluginIDDataKindGeometrySource));
+        ASSERT_TRUE(image != NULL);
+        ASSERT_TRUE(geometry != NULL);
+
+        ASSERT_TRUE(node->connectInput(image, 0));
+        EXPECT_EQ(eDataKindImage, node->getEffectiveOutputDataKind());
+        EXPECT_EQ(eDataKindImage, dot->getEffectiveOutputDataKind());
+
+        node->disconnectInput(0);
+        ASSERT_TRUE(node->connectInput(geometry, 0));
+        EXPECT_EQ(eDataKindGeometry, node->getEffectiveOutputDataKind());
+        EXPECT_EQ(eDataKindGeometry, dot->getEffectiveOutputDataKind());
+        EXPECT_FALSE(node->hasPersistentMessage());
+
+        node->disconnectInput(0);
+        ASSERT_TRUE(node->connectInput(image, 0));
+        EXPECT_EQ(eDataKindImage, node->getEffectiveOutputDataKind());
+        EXPECT_EQ(eDataKindImage, dot->getEffectiveOutputDataKind());
+        EXPECT_FALSE(node->getEffectInstance()->producesGeometryData());
+        EXPECT_FALSE(node->hasPersistentMessage());
+    }
+}
+
+TEST_F(TimeRouteKindsTest, ATimeNodeBetweenTwoDotsRoutesAndRefuses)
+{
+    const char* ids[] = { PLUGINID_NATRON_FRAMEHOLD, PLUGINID_NATRON_TIMEOFFSET };
+    for (const char* id : ids) {
+        SCOPED_TRACE(id);
+        NodePtr geometry = createNode(QString::fromUtf8(kTestPluginIDDataKindGeometrySource));
+        NodePtr dotBefore = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+        NodePtr node = createNode(QString::fromUtf8(id));
+        NodePtr dotAfter = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+        NodePtr sink = createNode(QString::fromUtf8(kTestPluginIDDataKindGeometrySink));
+        ASSERT_TRUE(geometry && dotBefore && node && dotAfter && sink);
+
+        ASSERT_TRUE(dotBefore->connectInput(geometry, 0));
+        ASSERT_TRUE(node->connectInput(dotBefore, 0));
+        ASSERT_TRUE(dotAfter->connectInput(node, 0));
+        ASSERT_TRUE(sink->connectInput(dotAfter, 0));
+
+        EXPECT_EQ(eDataKindGeometry, dotBefore->getEffectiveOutputDataKind());
+        EXPECT_EQ(eDataKindGeometry, node->getEffectiveOutputDataKind());
+        EXPECT_EQ(eDataKindGeometry, dotAfter->getEffectiveOutputDataKind());
+        EXPECT_FALSE(node->hasPersistentMessage());
+
+        NodePtr scene = createNode(QString::fromUtf8(kTestPluginIDDataKindScenePolicy));
+        NodePtr imageSink = createNode(QString::fromUtf8(kTestPluginIDDataKindImageSink));
+        ASSERT_TRUE(scene && imageSink);
+        EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, imageSink->canConnectInput(dotAfter, 0));
+
+        // With the time node between, a scene is refused at the first Dot.
+        dotBefore->disconnectInput(0);
+        EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, dotBefore->canConnectInput(scene, 0));
+    }
+}
+
+TEST_F(TimeRouteKindsTest, ASceneIsRefusedAcrossAGroupBoundary)
+{
+    const char* ids[] = { PLUGINID_NATRON_FRAMEHOLD, PLUGINID_NATRON_TIMEOFFSET };
+    for (const char* id : ids) {
+        SCOPED_TRACE(id);
+        NodePtr group = createEmptyGroup();
+        ASSERT_TRUE(group != NULL);
+        NodePtr groupInput = createGroupInput(group, PLUGINID_NATRON_INPUT);
+        NodePtr inner = createGroupInput(group, id);
+        NodePtr groupOutput = createGroupInput(group, PLUGINID_NATRON_OUTPUT);
+        ASSERT_TRUE(groupInput && inner && groupOutput);
+        ASSERT_TRUE(inner->connectInput(groupInput, 0));
+        ASSERT_TRUE(groupOutput->connectInput(inner, 0));
+        ASSERT_GE(group->getNInputs(), 1);
+
+        NodePtr scene = createNode(QString::fromUtf8(kTestPluginIDDataKindScenePolicy));
+        NodePtr image = createNode(QString::fromUtf8(kTestPluginIDImageRenderSource));
+        NodePtr geometry = createNode(QString::fromUtf8(kTestPluginIDDataKindGeometrySource));
+        ASSERT_TRUE(scene && image && geometry);
+
+        EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, group->canConnectInput(scene, 0));
+        EXPECT_EQ(Node::eCanConnectInput_ok, group->canConnectInput(image, 0));
+        EXPECT_EQ(Node::eCanConnectInput_ok, group->canConnectInput(geometry, 0));
+    }
+}
+
+TEST_F(TimeRouteKindsTest, EvaluatingASceneThroughATimeNodeFailsWithTheMessage)
+{
+    const char* ids[] = { PLUGINID_NATRON_FRAMEHOLD, PLUGINID_NATRON_TIMEOFFSET };
+    for (const char* id : ids) {
+        SCOPED_TRACE(id);
+        NodePtr scene = createNode(QString::fromUtf8(kTestPluginIDDataKindScenePolicy));
+        NodePtr node = createNode(QString::fromUtf8(id));
+        ASSERT_TRUE(scene && node);
+        ASSERT_TRUE(node->connectInput(scene, 0));
+
+        ScenePayload payload;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed,
+                  node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error));
+        EXPECT_NE(std::string::npos, error.find("cannot change the time of a USD scene")) << error;
+    }
+}
+
+// Nothing upstream gives an unconnected node a kind, so a scene input would otherwise resolve it
+// as a scene.
+TEST_F(TimeRouteKindsTest, AnUnconnectedTimeNodeIsRefusedAtASceneInputAndRendersBlack)
+{
+    const char* ids[] = { PLUGINID_NATRON_FRAMEHOLD, PLUGINID_NATRON_TIMEOFFSET };
+    for (const char* id : ids) {
+        SCOPED_TRACE(id);
+        NodePtr node = createNode(QString::fromUtf8(id));
+        NodePtr sceneSink = createNode(QString::fromUtf8(kTestPluginIDDataKindSceneSink));
+        NodePtr imageSink = createNode(QString::fromUtf8(kTestPluginIDDataKindImageSink));
+        ASSERT_TRUE(node && sceneSink && imageSink);
+
+        EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, sceneSink->canConnectInput(node, 0));
+        EXPECT_EQ(Node::eCanConnectInput_ok, imageSink->canConnectInput(node, 0));
+
+        EXPECT_EQ(Route::Kind::Black, routeAt(node, 10.).kind);
+        ASSERT_TRUE(imageSink->connectInput(node, 0));
+        EXPECT_EQ(Route::Kind::Black, routeAt(node, 10.).kind);
+    }
+}
+
+// The frame args of a node the setter installs without walking upstream carry no frame-varying
+// answer: a cache keyed as time-invariant would serve the first time's geometry at the next.
+TEST_F(TimeRouteKindsTest, GeometryIsNotServedStaleWhereTheFrameArgsAreUncomputed)
+{
+    NodePtr cube = createMovingCube();
+    ASSERT_TRUE(cube != NULL);
+    NodePtr offset = createOver(PLUGINID_NATRON_TIMEOFFSET, cube);
+    ASSERT_TRUE(offset != NULL);
+    setKnob<KnobDouble>(offset, kTimeOffsetParamTimeOffset, 2.);
+
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    ParallelRenderArgsSetter frameRenderArgs(10.,
+                                             ViewIdx(0),
+                                             true /*isRenderUserInteraction*/,
+                                             false /*isSequential*/,
+                                             abortInfo,
+                                             offset,
+                                             0 /*textureIndex*/,
+                                             getApp()->getTimeLine().get(),
+                                             NodePtr(),
+                                             false /*isAnalysis*/,
+                                             false /*draftMode*/,
+                                             RenderStatsPtr(),
+                                             false /*setUpstreamArgs*/);
+    ParallelRenderArgsPtr args = offset->getEffectInstance()->getFrameArgs();
+    ASSERT_TRUE(args != NULL);
+    EXPECT_FALSE(args->frameVaryingComputed);
+
+    expectGeometryOf(offset, 10., cube, 8.);
+    expectGeometryOf(offset, 12., cube, 10.);
+    EXPECT_TRUE(args->frameVaryingComputed);
+    EXPECT_TRUE(args->isFrameVaryingOrAnimated);
 }

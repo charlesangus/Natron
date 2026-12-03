@@ -38,8 +38,8 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief The Source input of a time node that routes whatever reaches it: images, deep images
- * and geometry (VDB volumes included) alike.
+ * @brief The Source input of a time node that routes whatever reaches it: images, deep images,
+ * raw data and geometry (VDB volumes included) alike.
  **/
 inline constexpr InputSpec kTimeRouteInputs[] = {
     InputSpec { .label = "Source", .kind = eDataKindPolymorphic, .time = InputTime::Any },
@@ -47,10 +47,11 @@ inline constexpr InputSpec kTimeRouteInputs[] = {
 
 /**
  * @brief A time node made of a Route op whose Source and output are polymorphic: the render
- * paths of images, deep images and geometry each follow route()'s answer, reading the Source at
+ * paths of images, deep images, raw data and geometry each follow route()'s answer, reading the Source at
  * the time it names. A USD scene is refused: the scene path stacks layers without evaluating
  * them, so routing it to another time would hand it on unchanged. Connecting one is refused, an
  * edge that comes to carry one puts the node in error, and evaluating the node as a scene fails.
+ * Wiring its output into a scene input is refused too, so a node with no Source never resolves as a scene.
  **/
 template <typename OP>
 class TimeRouteNode
@@ -64,11 +65,21 @@ public:
     virtual Route route(double time,
                         ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN
     {
-        if (this->producesSceneData()) {
+        // Only the Source is asked: this node's own kind would need a graph walk on every call.
+        const EffectInstancePtr source = this->getInput(0);
+        if (!source) {
+            return Route::black();
+        }
+        if (source->producesSceneData()) {
             return Route::none();
         }
 
         return ImageNode<OP>::route(time, view);
+    }
+
+    virtual bool canRefuseInputKinds() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
     }
 
     virtual bool inputRefusesDataKind(int /*inputNb*/,
@@ -99,7 +110,7 @@ public:
 private:
     std::string sceneRefusal() const
     {
-        return EffectInstance::tr("%1 cannot change the time of a USD scene: it takes images, deep images and geometry.")
+        return EffectInstance::tr("%1 cannot change the time of a USD scene: it takes images, deep images, raw data and geometry.")
             .arg(QString::fromUtf8(this->getPluginLabel().c_str()))
             .toStdString();
     }

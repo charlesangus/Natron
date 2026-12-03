@@ -67,8 +67,8 @@ struct TimeOffsetOp {
         .label = "TimeOffset",
         .description = "Moves the input through time: frame t shows the input at t minus the offset, so a "
                        "positive offset shows each input frame later. The input can also be played backwards "
-                       "over its frame range, and held at the ends of that range. Works on images, deep images "
-                       "and geometry.",
+                       "over its frame range, and held at the ends of that range. Works on images, deep images, "
+                       "geometry and raw data.",
         .grouping = PLUGIN_GROUP_TIME,
         .majorVersion = PLUGIN_MAJOR_NATRON_TIMEOFFSET,
         .minorVersion = 0,

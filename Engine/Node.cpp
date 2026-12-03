@@ -3241,7 +3241,7 @@ Node::findDataKindConflictDownstream(const DataKindConstraint& constraint,
             }
             continue;
         }
-        if (!constraint.ambiguous && (constraint.kind != eDataKindPolymorphic) && consumer->getEffectInstance()->inputRefusesDataKind(slot, constraint.kind, 0)) {
+        if (!constraint.ambiguous && (constraint.kind != eDataKindPolymorphic) && consumer->getEffectInstance()->canRefuseInputKinds() && consumer->getEffectInstance()->inputRefusesDataKind(slot, constraint.kind, 0)) {
             if (conflictingNode) {
                 *conflictingNode = consumer;
             }
@@ -3286,6 +3286,24 @@ Node::findDataKindConflictInsideGroup(int inputNb,
 }
 
 bool
+Node::upstreamCanCarryKind(const NodePtr& input,
+                           DataKindEnum kind,
+                           std::string* reason) const
+{
+    const EffectInstancePtr inputEffect = input->getEffectInstance();
+    if (!inputEffect->canRefuseInputKinds() || (inputEffect->getOutputDataKind() != eDataKindPolymorphic)) {
+        return true;
+    }
+    for (int i = 0; i < inputEffect->getNInputs(); ++i) {
+        if ((inputEffect->getInputDataKind(i) == eDataKindPolymorphic) && inputEffect->inputRefusesDataKind(i, kind, reason)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
 Node::isInputDataKindUnacceptable(const NodePtr& input,
                                   int inputNumber,
                                   std::string* reason) const
@@ -3293,6 +3311,9 @@ Node::isInputDataKindUnacceptable(const NodePtr& input,
     DataKindEnum requiredKind = _imp->effect->getInputDataKind(inputNumber);
 
     if (requiredKind == eDataKindPolymorphic) {
+        if (!_imp->effect->canRefuseInputKinds()) {
+            return false;
+        }
         const DataKindConstraint upstream = effectiveDataKindConstraintOf(input);
 
         return !upstream.ambiguous && (upstream.kind != eDataKindPolymorphic) && _imp->effect->inputRefusesDataKind(inputNumber, upstream.kind, reason);
@@ -3303,7 +3324,12 @@ Node::isInputDataKindUnacceptable(const NodePtr& input,
     if (upstream.ambiguous) {
         return true;
     }
-    if ((upstream.kind == eDataKindPolymorphic) || (requiredKind == upstream.kind)) {
+    if (upstream.kind == eDataKindPolymorphic) {
+        // An input with nothing yet to give it a kind would take on the kind required here, so
+        // it must be able to carry it.
+        return !upstreamCanCarryKind(input, requiredKind, reason);
+    }
+    if (requiredKind == upstream.kind) {
         return false;
     }
 

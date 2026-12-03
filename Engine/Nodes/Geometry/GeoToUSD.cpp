@@ -402,9 +402,32 @@ GeoToUSD::initializeKnobs()
     page->addKnob(prefixAbsolute);
     _prefixAbsolutePaths = prefixAbsolute;
 
+    KnobChoicePtr mode = createKnob<KnobChoice>(tr("Mode"));
+    mode->setName(kGeoToUSDParamMode);
+    mode->setHintToolTip(tr("What meshes, curves and points read with USDToGeo become when they are back at the "
+                            "prim they were read from. Either way their points and normals go back into that "
+                            "prim's own space, so its transforms and the prims above it keep their opinions.")
+                             .toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("editSourcePrims", tr("Edit Source Prims").toStdString(),
+                                       tr("An over of the prim each was read from, when the Scene input holds it, "
+                                          "holding only what was edited. Other Primitives applies to the rest.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("createPrims", tr("Create Prims").toStdString(),
+                                       tr("Other Primitives applies to all of them.").toStdString()));
+        mode->populateChoices(options);
+    }
+    mode->setDefaultValue(0);
+    mode->setAnimationEnabled(false);
+    page->addKnob(mode);
+    _mode = mode;
+
     KnobChoicePtr otherPrimitives = createKnob<KnobChoice>(tr("Other Primitives"));
     otherPrimitives->setName(kGeoToUSDParamOtherPrimitives);
-    otherPrimitives->setHintToolTip(tr("What meshes, curves and points become. Packed geometry is always defined.").toStdString());
+    otherPrimitives->setHintToolTip(tr("What meshes, curves and points become, apart from those Mode makes overs of "
+                                       "their source prims. Packed geometry is always defined.")
+                                        .toStdString());
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("define", tr("Define").toStdString(),
@@ -529,8 +552,8 @@ GeoToUSD::initializeKnobs()
     adjust->setName(kGeoToUSDParamAdjustTransformsForInputHierarchy);
     adjust->setHintToolTip(tr("On, geometry keeps its world position under the Scene input's transformed prims: "
                               "their world transform is undone in the points and transforms written. Geometry "
-                              "USDToGeo read in its prim's own space is written as it is. Off, the geometry is "
-                              "written as it is, and moves with the prims above it.")
+                              "back at the prim USDToGeo read it from always goes back into that prim's space. "
+                              "Off, other geometry is written as it is, and moves with the prims above it.")
                                .toStdString());
     adjust->setDefaultValue(true);
     adjust->setAnimationEnabled(false);
@@ -910,6 +933,7 @@ GeoToUSD::updateKnobsEnabled()
     enable(_parentPrimitiveKind, reference);
     // A referenced layer is converted without the Scene input and served, never copied.
     enable(_layerStyle, !reference);
+    enable(_mode, !reference);
     enable(_adjustTransformsForInputHierarchy, !reference);
     enable(_authorTimeSamples, copy);
     const KnobBoolPtr missingWidths = _setMissingWidths.lock();
@@ -1022,6 +1046,7 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
     options.setDefaultPrim = boolValue(node->_setDefaultPrimitive, false);
     options.prefixSubsets = boolValue(node->_prefixSubsets, false);
     options.translateUvToSt = boolValue(node->_translateUvToSt, true);
+    options.mode = (choiceValue(node->_mode, 0) == 1) ? eGeoUsdModeCreatePrims : eGeoUsdModeEditSourcePrims;
     switch (choiceValue(node->_otherPrimitives, 0)) {
     case 1:
         options.otherPrimitives = eGeoUsdOtherOverlay;
@@ -1245,6 +1270,7 @@ GeoToUSD::Implementation::layerKey(const NodeSettings& settings,
     h.appendI64((std::int64_t)options.packedMode);
     h.appendI64((std::int64_t)options.otherPrimitives);
     h.appendBool(options.defineOnlyLeafPrimitives);
+    h.appendI64((std::int64_t)options.mode);
     h.appendI64((std::int64_t)options.packedUsdPrimitives);
     h.appendString(options.parentPrimitiveType.GetString());
     h.appendI64((std::int64_t)options.kindAuthoring);

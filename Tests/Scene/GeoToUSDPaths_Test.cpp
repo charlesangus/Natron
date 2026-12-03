@@ -400,7 +400,7 @@ TEST(GeoToUSDPaths, OneComponentKindAuthoringMarksThePrefix)
 }
 
 // A quad read from /T/m, translated by (1, 0, 0) in the input: with @p worldSpace as USDToGeo
-// writes it in world space, else in the prim's own space.
+// writes it in world space, else in the prim's own space, its kGeoUsdXformAttr saying which.
 GeoDetailConstPtr
 quadReadFromT(bool worldSpace)
 {
@@ -440,7 +440,7 @@ TEST(GeoToUSDPaths, AdjustingForTheInputHierarchyKeepsTheWorldPosition)
     EXPECT_TRUE(PXR_NS::GfIsClose(PXR_NS::GfVec3d(1., 1., 0.), world[2], 1e-6)) << world[2];
 }
 
-TEST(GeoToUSDPaths, WithoutTheAdjustmentTheInputHierarchyOffsetsTheGeometry)
+TEST(GeoToUSDPaths, GeometryBackAtItsSourcePrimIsUnbakedWithoutTheAdjustment)
 {
     const PXR_NS::SdfLayerRefPtr input = sceneLayer();
     GeoUsdConvertOptions options = prefixed("/pre");
@@ -451,8 +451,8 @@ TEST(GeoToUSDPaths, WithoutTheAdjustmentTheInputHierarchyOffsetsTheGeometry)
     ASSERT_TRUE(stage);
     const std::vector<PXR_NS::GfVec3d> world = worldPoints(stage, "/T/m");
     ASSERT_EQ(std::size_t(4), world.size());
-    EXPECT_TRUE(PXR_NS::GfIsClose(PXR_NS::GfVec3d(1., 0., 0.), world[0], 1e-6)) << world[0];
-    EXPECT_TRUE(PXR_NS::GfIsClose(PXR_NS::GfVec3d(2., 1., 0.), world[2], 1e-6)) << world[2];
+    EXPECT_TRUE(PXR_NS::GfIsClose(PXR_NS::GfVec3d(0., 0., 0.), world[0], 1e-6)) << world[0];
+    EXPECT_TRUE(PXR_NS::GfIsClose(PXR_NS::GfVec3d(1., 1., 0.), world[2], 1e-6)) << world[2];
 }
 
 TEST(GeoToUSDPaths, GeometryReadFromUsdInItsPrimsSpaceIsNotAdjusted)

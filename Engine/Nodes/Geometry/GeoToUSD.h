@@ -46,6 +46,7 @@
 #define kGeoToUSDParamPathAttributes "pathAttributes"
 #define kGeoToUSDParamPathPrefix "pathPrefix"
 #define kGeoToUSDParamPrefixAbsolutePaths "prefixAbsolutePaths"
+#define kGeoToUSDParamMode "mode"
 #define kGeoToUSDParamOtherPrimitives "otherPrimitives"
 #define kGeoToUSDParamDefineOnlyLeafPrimitives "defineOnlyLeafPrimitives"
 #define kGeoToUSDParamPackedUsdPrimitives "packedUsdPrimitives"
@@ -97,8 +98,9 @@ NATRON_NAMESPACE_ENTER
  *
  * Only the part of the detail the group selects (selectGeometry()) is gathered and converted.
  *
- * Path Attributes and Path Prefix place each partition (GeoUsdConvert); Other Primitives makes
- * them defs or overs of the Scene input's prims. Layer Style Copy Into Node Layer authors the
+ * Path Attributes and Path Prefix place each partition (GeoUsdConvert); Mode makes geometry back at
+ * the prim it was read from an over of it, and Other Primitives makes the rest defs or overs of the
+ * Scene input's prims. Layer Style Copy Into Node Layer authors the
  * detail into the node's own layer instead, optionally as time samples over the project range.
  * Load As Reference instead puts the served layer on the prefix prim as a reference or payload.
  **/
@@ -147,9 +149,10 @@ public:
         .description = "Put geometry on the scene, over the optional Scene input; Group restricts it to the selected "
                        "points or primitives. The first of the Path Attributes a primitive has names the prim it "
                        "becomes: relative paths go under Path Prefix, and so do absolute ones with Prefix Absolute "
-                       "Paths; primitives without one go under Path Prefix as mesh_0, curves_0 and so on. Other "
-                       "Primitives defines the prims, or overlays the Scene input's prims at those paths; set it to "
-                       "Overlay to edit geometry read with USDToGeo in place. Packed Primitives and Packed USD "
+                       "Paths; primitives without one go under Path Prefix as mesh_0, curves_0 and so on. In Edit "
+                       "Source Prims mode, geometry read with USDToGeo edits the prim it was read from in place, in "
+                       "that prim's own space, and an unedited round trip authors nothing over it. Other Primitives "
+                       "defines the other prims, or overlays the Scene input's prims at those paths. Packed Primitives and Packed USD "
                        "Primitives choose what packed geometry becomes. The geometry is served to the scene as it "
                        "is, without a copy, as a sublayer or as a reference or payload on the Path Prefix prim "
                        "(Load As Reference); Layer Style Copy Into Node Layer copies it into the node's layer "
@@ -219,6 +222,7 @@ private:
     KnobStringWPtr _pathAttributes;
     KnobStringWPtr _pathPrefix;
     KnobBoolWPtr _prefixAbsolutePaths;
+    KnobChoiceWPtr _mode;
     KnobChoiceWPtr _otherPrimitives;
     KnobBoolWPtr _defineOnlyLeafPrimitives;
     KnobChoiceWPtr _packedUsdPrimitives;

@@ -142,6 +142,15 @@ enum GeoUsdOtherPrimitivesEnum {
     eGeoUsdOtherOverlayTransforms,
 };
 
+/** @brief What happens to geometry that names the prim it was read from (kGeoUsdSourcePathAttr). */
+enum GeoUsdModeEnum {
+    // Geometry at its source prim's path, where the input scene holds that prim, is an over of it,
+    // whatever options.otherPrimitives says.
+    eGeoUsdModeEditSourcePrims = 0,
+    // Every partition is a def or an over by options.otherPrimitives.
+    eGeoUsdModeCreatePrims,
+};
+
 /** @brief How the topology properties (face and curve vertex counts, face vertex indices) are authored. */
 enum GeoUsdTopologyEnum {
     // Time sampled with the other values.
@@ -239,6 +248,7 @@ struct GeoUsdConvertOptions {
     // When set, absolute path values go under rootPath too.
     bool prefixAbsolutePaths = false;
     GeoUsdPackedModeEnum packedMode = eGeoUsdPackedPointInstancer;
+    GeoUsdModeEnum mode = eGeoUsdModeEditSourcePrims;
     GeoUsdOtherPrimitivesEnum otherPrimitives = eGeoUsdOtherDefine;
     // When set, the intermediate prims a conversion creates are overs, so that its leaf prims
     // only show where the input already holds their ancestors.
@@ -248,9 +258,10 @@ struct GeoUsdConvertOptions {
     // empty for typeless prims.
     PXR_NS::TfToken parentPrimitiveType { "Xform" };
     GeoUsdKindAuthoringEnum kindAuthoring = eGeoUsdKindNone;
-    // When set, values in the detail's space (world-space points, packed transforms) are written
-    // relative to the input's prims above them, so the composed result lands where the detail
-    // puts it; otherwise they are written as they are.
+    // When set, values in the detail's space that do not go back to their source prim (geometry
+    // without kGeoUsdSourcePathAttr, packed transforms) are written relative to the input's prims
+    // above them, so the composed result lands where the detail puts it; otherwise they are
+    // written as they are.
     bool adjustTransformsForInputHierarchy = true;
     // Transforms are authored as XformCommonAPI translate, rotateXYZ and scale ops rather than
     // one matrix op; a transform that shears, which those ops cannot hold, stays a matrix.
@@ -370,20 +381,24 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * nothing (options.packedUsdPrimitives); packed geometry becomes a UsdGeomPointInstancer, native
  * instances, an Xform per primitive or unpacked geometry, by mode. A point instancer cannot hold
  * shear, so packed geometry whose transform shears becomes native instances instead, with a
- * warning. Packed transforms are in the detail's space, which is world space. Points are in the
- * space of their prim when read from USD, or in world space when their kGeoUsdRootXformAttr is
- * the identity or the geometry was not read from USD; normal and vector attributes
- * follow world-space points into prim space. With options.adjustTransformsForInputHierarchy,
- * world-space values are written relative to the world transform the input gives the prim they
- * land under, so the composed result keeps the detail's positions.
+ * warning. Packed transforms are in the detail's space, which is world space. Each primitive (each
+ * point of a points prim) is carried into its prim's space on its own: geometry whose
+ * kGeoUsdSourcePathAttr is the prim's path by the inverse of its kGeoUsdXformAttr, which undoes
+ * what the read baked in; other geometry, with options.adjustTransformsForInputHierarchy, by its
+ * kGeoUsdRootXformAttr (the identity when absent) into world space and then relative to the world
+ * transform the input gives the prim it lands under, so the composed result keeps the detail's
+ * positions. Normal attributes follow by the inverse transpose, vector attributes by the matrix.
+ * With options.mode eGeoUsdModeEditSourcePrims, a mesh, curves or points partition holding
+ * geometry read from the prim at its path is an over of that prim when the input holds it.
  *
  * Meshes, curves and points are defs, or overs by options.otherPrimitives; intermediate prims
  * are defs of options.parentPrimitiveType where the input lacks them, typeless defs where it holds
  * them, and overs above overs or with options.defineOnlyLeafPrimitives. options.kindAuthoring
  * sets kinds on the intermediate prims defined where the input lacks them. A partition of the
- * input's type at a prim the input holds carries points plus the values that differ from the
- * input's; topology only when it differs, in full. A defined partition read from a prim the
- * input no longer holds goes under the root path, with a warning (geoUsdPlacedPath()); an
+ * input's type at a prim the input holds carries only the values that differ from the input's:
+ * points and normals when some element is further from the input's than 16 * FLT_EPSILON times
+ * the larger of its two magnitudes, extent with the points, topology in full when it differs. A
+ * defined partition read from a prim the input no longer holds goes under the root path, with a warning (geoUsdPlacedPath()); an
  * overlaid partition on a prim the input lacks is listed by overlaysWithoutPrim().
  *
  * Attribute classes map detail -> constant, primitive -> uniform, point -> vertex and
@@ -559,14 +574,22 @@ private:
     PXR_NS::GfMatrix4d localParent(const Partition& partition) const;
     PXR_NS::GfMatrix4d transformOnlyValue(const Partition& partition) const;
     PXR_NS::GfMatrix4d ownTransform(const Partition& partition) const;
+    // The row-vector matrix carrying the detail-space values of the element at offset of class cls,
+    // one behind the partition, into the space of the partition's prim.
+    PXR_NS::GfMatrix4d toPrimSpace(const Partition& partition,
+                                   GeoAttribClassEnum cls,
+                                   std::size_t offset) const;
     PXR_NS::SdfSpecifier parentSpecifier(PXR_NS::SdfSpecifier childSpecifier) const;
     void authorKinds();
     void finishSpecs();
     const SpecEntry* findEntry(const PXR_NS::SdfPath& path) const;
     const GeoUsdConvert* delegateFor(const SpecEntry& entry) const;
     std::shared_ptr<const std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtValue, PXR_NS::SdfPath::Hash>> partitionValues(std::size_t partition) const;
+    // With magnitudes, the length of each element of points and normals as the detail holds them,
+    // before they are carried into the prim's space, by property name.
     void buildValues(const Partition& partition,
-                     std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtValue, PXR_NS::SdfPath::Hash>& values) const;
+                     std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtValue, PXR_NS::SdfPath::Hash>& values,
+                     std::unordered_map<PXR_NS::TfToken, std::vector<double>, PXR_NS::TfToken::HashFunctor>* magnitudes = nullptr) const;
     U64 computeSignature(const Partition& partition) const;
     void visitPrim(const PXR_NS::SdfPath& path,
                    const std::function<bool(const PXR_NS::SdfPath&)>& visitor,

@@ -28,10 +28,12 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <set>
@@ -491,6 +493,47 @@ carryDirections(void* data,
     }
 }
 
+// The elements of a float or double 3-vector array value, as doubles.
+bool
+vec3Elements(const VtValue& value,
+             std::vector<GfVec3d>* out)
+{
+    if (value.IsHolding<VtVec3fArray>()) {
+        const VtVec3fArray& a = value.UncheckedGet<VtVec3fArray>();
+        out->assign(a.begin(), a.end());
+
+        return true;
+    }
+    if (value.IsHolding<VtVec3dArray>()) {
+        const VtVec3dArray& a = value.UncheckedGet<VtVec3dArray>();
+        out->assign(a.begin(), a.end());
+
+        return true;
+    }
+
+    return false;
+}
+
+// The length of the @p index th float or double 3-vector of @p data.
+double
+directionLength(const void* data,
+                GeoStorageEnum storage,
+                std::size_t index)
+{
+    if (storage == eGeoStorageFloat32) {
+        const float* f = static_cast<const float*>(data) + index * 3;
+
+        return GfVec3d(f[0], f[1], f[2]).GetLength();
+    }
+    if (storage == eGeoStorageFloat64) {
+        const double* d = static_cast<const double*>(data) + index * 3;
+
+        return GfVec3d(d[0], d[1], d[2]).GetLength();
+    }
+
+    return 0.;
+}
+
 // Whether the upper 3x3 of a USD (row-vector) matrix shears: its rows are not orthogonal.
 bool
 shears(const GfMatrix4d& m)
@@ -588,20 +631,21 @@ setTransformValues(GeoUsdValueMap& values,
     values[primPath.AppendProperty(tk.xformOpScale)] = VtValue(scale);
 }
 
-// Detail space is world space exactly where kGeoUsdRootXformAttr is the identity.
-bool
-isWorldSpace(const GeoDetail& d,
-             GeoAttribClassEnum cls,
-             std::size_t off)
+// The matrix attribute @p name records for the element, the identity without one.
+GfMatrix4d
+recordedMatrix(const GeoDetail& d,
+               GeoAttribClassEnum cls,
+               const char* name,
+               std::size_t off)
 {
-    const GeoAttribute* a = d.findAttribute(cls, kGeoUsdRootXformAttr);
+    const GeoAttribute* a = d.findAttribute(cls, name);
     if (!a || (a->storage() != eGeoStorageFloat64) || (a->tupleSize() != 16) || a->isArray()) {
-        return false;
+        return GfMatrix4d(1.);
     }
     GeoMatrix4 m {};
     a->getTuple<double>(off, std::span<double>(m.data(), m.size()));
 
-    return geoUsdMatrix(m) == GfMatrix4d(1.);
+    return geoUsdMatrix(m);
 }
 
 const GeoAttribute*
@@ -879,6 +923,26 @@ gatherPositions(const GeoDetail& d,
     return out;
 }
 
+std::vector<GfVec3d>
+gatherPositionsDouble(const GeoDetail& d,
+                      const std::vector<std::size_t>& offsets)
+{
+    std::vector<GfVec3d> out(offsets.size());
+    const GeoAttribute& p = d.position();
+    if (p.storage() == eGeoStorageFloat32) {
+        std::vector<float> tmp(offsets.size() * 3);
+        p.copyDense<float>(std::span<const std::size_t>(offsets.data(), offsets.size()), std::span<float>(tmp));
+        for (std::size_t i = 0; i < offsets.size(); ++i) {
+            out[i] = GfVec3d(tmp[i * 3], tmp[i * 3 + 1], tmp[i * 3 + 2]);
+        }
+    } else {
+        p.copyDense<double>(std::span<const std::size_t>(offsets.data(), offsets.size()),
+                            std::span<double>(reinterpret_cast<double*>(out.data()), offsets.size() * 3));
+    }
+
+    return out;
+}
+
 VtVec3fArray
 extentOf(const VtVec3fArray& points)
 {
@@ -1091,6 +1155,8 @@ struct GeoUsdConvert::Partition {
     bool sameTypeOnInput = false;
     // Some of its geometry was read from USD (kGeoUsdSourcePathAttr).
     bool readFromUsd = false;
+    // An over of the input's prim that some of its geometry was read from (eGeoUsdModeEditSourcePrims).
+    bool editsSource = false;
     // An over rather than a def, and one carrying the transform only.
     bool overlay = false;
     bool transformOnly = false;
@@ -1434,6 +1500,22 @@ GeoUsdConvert::build(bool nested)
         _shearedInstances.push_back(p->path);
         _warnings.push_back("Packed geometry at " + p->path.GetString() + " is sheared, which a point instancer cannot hold; it is written as native instances");
     }
+    const GeoAttribute* pointSource = usdSourceAttribute(d, eGeoAttribClassPoint);
+    const auto namesItsSource = [&](const Partition& p) {
+        const std::string& path = p.path.GetString();
+        for (std::size_t off : p.primitives) {
+            if (primitiveSource && primitiveSource->getString(off) == path) {
+                return true;
+            }
+        }
+        for (std::size_t off : p.points) {
+            if (pointSource && pointSource->getString(off) == path) {
+                return true;
+            }
+        }
+
+        return false;
+    };
     for (const auto& p : _partitions) {
         const GeoUsdInputPrim* input = inputPrim(p->path);
         p->onInput = input != nullptr;
@@ -1442,8 +1524,9 @@ GeoUsdConvert::build(bool nested)
             continue;
         }
         p->sameTypeOnInput = input && input->typeName == (p->kind == eGeoUsdPrimTyped ? p->primType : kindTypeName(p->kind));
-        p->overlay = overlaid(p->kind);
-        p->transformOnly = p->overlay && (_options.otherPrimitives == eGeoUsdOtherOverlayTransforms);
+        p->editsSource = (_options.mode == eGeoUsdModeEditSourcePrims) && p->onInput && isGprim(p->kind) && namesItsSource(*p);
+        p->overlay = p->editsSource || overlaid(p->kind);
+        p->transformOnly = p->overlay && !p->editsSource && (_options.otherPrimitives == eGeoUsdOtherOverlayTransforms);
         if (p->overlay && !p->onInput) {
             _overlaysWithoutPrim.push_back(p->path);
         }
@@ -2681,7 +2764,8 @@ GeoUsdConvert::trimInputOverrides(Partition& p)
     }
     const GeoUsdInputPrim& input = *inputPrim(p.path);
     auto values = std::make_shared<GeoUsdValueMap>();
-    buildValues(p, *values);
+    std::unordered_map<TfToken, std::vector<double>, TfToken::HashFunctor> magnitudes;
+    buildValues(p, *values, &magnitudes);
 
     const auto inputValue = [&](const TfToken& name) -> const VtValue* {
         const auto it = input.values.find(name);
@@ -2694,6 +2778,36 @@ GeoUsdConvert::trimInputOverrides(Partition& p)
 
         return it != values->end() && before && *before == it->second;
     };
+    // Values carried into the prim's space and back differ from the input's by rounding alone
+    // when nothing was edited.
+    const auto withinRounding = [&](const TfToken& name) {
+        const auto it = values->find(p.path.AppendProperty(name));
+        const VtValue* before = inputValue(name);
+        if (it == values->end() || !before) {
+            return false;
+        }
+        if (*before == it->second) {
+            return true;
+        }
+        std::vector<GfVec3d> written;
+        std::vector<GfVec3d> source;
+        if (!vec3Elements(it->second, &written) || !vec3Elements(*before, &source) || (written.size() != source.size())) {
+            return false;
+        }
+        const auto lengths = magnitudes.find(name);
+        const bool haveLengths = (lengths != magnitudes.end()) && (lengths->second.size() == written.size());
+        for (std::size_t i = 0; i < written.size(); ++i) {
+            const double component = haveLengths ? lengths->second[i] : written[i].GetLength();
+            const double tolerance = 16. * FLT_EPSILON * std::max(source[i].GetLength(), component);
+            const GfVec3d delta = written[i] - source[i];
+            if ((std::abs(delta[0]) > tolerance) || (std::abs(delta[1]) > tolerance) || (std::abs(delta[2]) > tolerance)) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+    const bool samePoints = withinRounding(UsdGeomTokens->points);
     const TfToken topologyNames[] = { UsdGeomTokens->faceVertexCounts, UsdGeomTokens->faceVertexIndices, UsdGeomTokens->curveVertexCounts };
     const auto isTopology = [&](const TfToken& name) {
         return std::find(std::begin(topologyNames), std::end(topologyNames), name) != std::end(topologyNames);
@@ -2713,8 +2827,10 @@ GeoUsdConvert::trimInputOverrides(Partition& p)
     std::vector<PropertyPlan> blocks;
     for (PropertyPlan& plan : p.properties) {
         bool keep;
-        if (plan.name == UsdGeomTokens->points) {
-            keep = true;
+        if ((plan.name == UsdGeomTokens->points) || (plan.name == UsdGeomTokens->extent)) {
+            keep = !samePoints;
+        } else if (plan.name == UsdGeomTokens->normals) {
+            keep = !withinRounding(plan.name);
         } else if (plan.name == UsdGeomTokens->subdivisionScheme && p.subdivision) {
             // Only polygon meshes become subdivision surfaces: a mesh the input already gives
             // another scheme (loop, bilinear) keeps it.
@@ -2816,6 +2932,23 @@ GeoUsdConvert::ownTransform(const Partition& p) const
     }
 
     return relativeTo(geoUsdMatrix(geoPackedTransform(d, GeoOffset(p.primitives.front()))), overrideParent(p));
+}
+
+GfMatrix4d
+GeoUsdConvert::toPrimSpace(const Partition& p,
+                           GeoAttribClassEnum cls,
+                           std::size_t off) const
+{
+    const GeoDetail& d = *_detail;
+    const GeoAttribute* source = usdSourceAttribute(d, cls);
+    if (source && (source->getString(off) == p.path.GetString())) {
+        return relativeTo(GfMatrix4d(1.), recordedMatrix(d, cls, kGeoUsdXformAttr, off));
+    }
+    if (!_options.adjustTransformsForInputHierarchy) {
+        return GfMatrix4d(1.);
+    }
+
+    return relativeTo(recordedMatrix(d, cls, kGeoUsdRootXformAttr, off), frameOf(p.path));
 }
 
 GfMatrix4d
@@ -3186,7 +3319,7 @@ GeoUsdConvert::computeSignature(const Partition& p) const
         hashMatrix(h, adjustedFrame(p.path));
     }
     // The options that change what a partition writes without changing its path or data.
-    h.append(U64(p.overlay) | (U64(p.transformOnly) << 1) | (U64(p.readFromUsd) << 2) | (U64(_options.adjustTransformsForInputHierarchy) << 3));
+    h.append(U64(p.overlay) | (U64(p.transformOnly) << 1) | (U64(p.readFromUsd) << 2) | (U64(_options.adjustTransformsForInputHierarchy) << 3) | (U64(p.editsSource) << 4));
     h.append(U64(_options.packedUsdPrimitives));
     h.append(U64(_options.topology));
     h.append(U64(_options.bindMaterials));
@@ -3273,7 +3406,8 @@ GeoUsdConvert::partitionValues(std::size_t partition) const
 
 void
 GeoUsdConvert::buildValues(const Partition& p,
-                           GeoUsdValueMap& values) const
+                           GeoUsdValueMap& values,
+                           std::unordered_map<TfToken, std::vector<double>, TfToken::HashFunctor>* magnitudes) const
 {
     const GeoDetail& d = *_detail;
 
@@ -3314,8 +3448,20 @@ GeoUsdConvert::buildValues(const Partition& p,
     std::vector<std::size_t> vertices;
     // The offset behind each USD point.
     std::vector<std::size_t> pointElems;
-    bool worldSpace = false;
-    GfMatrix4d toPrim(1.);
+    // The distinct matrices carrying detail-space values into the prim's space, and which of them
+    // each primitive, vertex and USD point takes; empty when nothing is carried.
+    std::vector<GfMatrix4d> frames;
+    std::vector<std::uint32_t> primitiveFrame;
+    std::vector<std::uint32_t> vertexFrame;
+    std::vector<std::uint32_t> pointFrame;
+    const auto frameIndex = [&](const GfMatrix4d& m) {
+        // The primitives of one prim are contiguous and share a matrix.
+        if (frames.empty() || frames.back() != m) {
+            frames.push_back(m);
+        }
+
+        return std::uint32_t(frames.size() - 1);
+    };
     if (p.kind == eGeoUsdPrimOverride) {
         setTransformValues(values, p.path, ownTransform(p), p.commonTransform);
         if (_options.packedUsdPrimitives != eGeoUsdPackedUsdOverlayTransformsAndAttributes) {
@@ -3328,9 +3474,12 @@ GeoUsdConvert::buildValues(const Partition& p,
     } else {
         VtIntArray counts;
         const bool reverse = _options.reversePolygons && p.kind == eGeoUsdPrimMesh;
+        primitiveFrame.reserve(p.primitives.size());
         for (std::size_t off : p.primitives) {
             const GeoVertexRange r = d.primitiveVertices(GeoOffset(off));
             counts.push_back(int(r.count));
+            primitiveFrame.push_back(frameIndex(toPrimSpace(p, eGeoAttribClassPrimitive, off)));
+            vertexFrame.insert(vertexFrame.end(), std::size_t(r.count), primitiveFrame.back());
             for (GeoOffset v = r.start; v < r.start + r.count; ++v) {
                 vertices.push_back(std::size_t(v));
             }
@@ -3341,11 +3490,16 @@ GeoUsdConvert::buildValues(const Partition& p,
 
         if (p.kind == eGeoUsdPrimPoints) {
             pointElems = p.points;
+            pointFrame.reserve(pointElems.size());
+            for (std::size_t off : pointElems) {
+                pointFrame.push_back(frameIndex(toPrimSpace(p, eGeoAttribClassPoint, off)));
+            }
         } else if (p.kind == eGeoUsdPrimCurves) {
             pointElems.reserve(vertices.size());
             for (std::size_t v : vertices) {
                 pointElems.push_back(std::size_t(d.vertexPoint(GeoOffset(v))));
             }
+            pointFrame = vertexFrame;
         } else {
             pointElems.reserve(vertices.size());
             for (std::size_t v : vertices) {
@@ -3354,22 +3508,41 @@ GeoUsdConvert::buildValues(const Partition& p,
             std::sort(pointElems.begin(), pointElems.end());
             pointElems.erase(std::unique(pointElems.begin(), pointElems.end()), pointElems.end());
             VtIntArray indices(vertices.size());
+            // A point shared by primitives of different prims follows the first of them.
+            pointFrame.assign(pointElems.size(), std::numeric_limits<std::uint32_t>::max());
             for (std::size_t i = 0; i < vertices.size(); ++i) {
                 const std::size_t pt = std::size_t(d.vertexPoint(GeoOffset(vertices[i])));
                 indices[i] = int(std::lower_bound(pointElems.begin(), pointElems.end(), pt) - pointElems.begin());
+                std::uint32_t& owner = pointFrame[std::size_t(indices[i])];
+                if (owner == std::numeric_limits<std::uint32_t>::max()) {
+                    owner = vertexFrame[i];
+                }
             }
             values[p.path.AppendProperty(UsdGeomTokens->faceVertexIndices)] = VtValue(indices);
         }
+        if ((frames.size() == 1) && (frames.front() == GfMatrix4d(1.))) {
+            frames.clear();
+        }
 
-        VtVec3fArray points = gatherPositions(d, pointElems);
-        // Geometry made here is world space; geometry read from USD in its prim's own space is not.
-        const bool readInWorldSpace = p.primitives.empty() ? (!p.points.empty() && isWorldSpace(d, eGeoAttribClassPoint, p.points.front()))
-                                                           : isWorldSpace(d, eGeoAttribClassPrimitive, p.primitives.front());
-        worldSpace = _options.adjustTransformsForInputHierarchy && (readInWorldSpace || !p.readFromUsd);
-        toPrim = worldSpace ? relativeTo(GfMatrix4d(1.), frameOf(p.path)) : GfMatrix4d(1.);
-        if (worldSpace) {
-            for (GfVec3f& point : points) {
-                point = GfVec3f(toPrim.Transform(GfVec3d(point)));
+        VtVec3fArray points;
+        if (frames.empty() && !magnitudes) {
+            points = gatherPositions(d, pointElems);
+        } else {
+            points.resize(pointElems.size());
+            std::vector<double>* lengths = magnitudes ? &(*magnitudes)[UsdGeomTokens->points] : nullptr;
+            if (lengths) {
+                lengths->resize(pointElems.size());
+            }
+            const std::vector<GfVec3d> detailPoints = gatherPositionsDouble(d, pointElems);
+            for (std::size_t i = 0; i < pointElems.size(); ++i) {
+                GfVec3d q = detailPoints[i];
+                if (lengths) {
+                    (*lengths)[i] = q.GetLength();
+                }
+                if (!frames.empty()) {
+                    q = frames[pointFrame[i]].Transform(q);
+                }
+                points[i] = GfVec3f(q);
             }
         }
         values[p.path.AppendProperty(UsdGeomTokens->points)] = VtValue(points);
@@ -3546,8 +3719,42 @@ GeoUsdConvert::buildValues(const Partition& p,
                 transpose16(m + i * 16);
             }
         }
-        if (worldSpace && !plan.toTexCoord2 && (plan.elementSize <= 1) && (tuple == 3) && isDirection(plan.type->typeInfo)) {
-            carryDirections(flat.data(), a->storage(), elems.size(), directionMatrix(toPrim, plan.type->typeInfo), plan.type->typeInfo);
+        if (!plan.toTexCoord2 && (plan.elementSize <= 1) && (tuple == 3) && isDirection(plan.type->typeInfo)) {
+            if (magnitudes && (plan.name == UsdGeomTokens->normals)) {
+                std::vector<double>& lengths = (*magnitudes)[plan.name];
+                lengths.resize(elems.size());
+                for (std::size_t i = 0; i < elems.size(); ++i) {
+                    lengths[i] = directionLength(flat.data(), a->storage(), i);
+                }
+            }
+            if (!frames.empty()) {
+                const std::vector<std::uint32_t>* owners = nullptr;
+                switch (plan.cls) {
+                case eGeoAttribClassPoint:
+                    owners = &pointFrame;
+                    break;
+                case eGeoAttribClassVertex:
+                    owners = &vertexFrame;
+                    break;
+                case eGeoAttribClassPrimitive:
+                    owners = &primitiveFrame;
+                    break;
+                case eGeoAttribClassDetail:
+                    break;
+                }
+                const std::size_t scalarBytes = storageBytes(a->storage());
+                // Runs of elements sharing a matrix are carried together.
+                std::size_t i = 0;
+                while (i < elems.size()) {
+                    const std::uint32_t frame = (owners && (i < owners->size())) ? (*owners)[i] : 0;
+                    std::size_t end = i + 1;
+                    while ((end < elems.size()) && owners && (end < owners->size()) && ((*owners)[end] == frame)) {
+                        ++end;
+                    }
+                    carryDirections(reinterpret_cast<char*>(flat.data()) + i * 3 * scalarBytes, a->storage(), end - i, directionMatrix(frames[frame], plan.type->typeInfo), plan.type->typeInfo);
+                    i = end;
+                }
+            }
         }
         const std::size_t elementScalars = plan.toTexCoord2 ? 2 : tuple;
         std::size_t distinctElements = elems.size();

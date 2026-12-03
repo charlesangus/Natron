@@ -42,7 +42,7 @@ Port sources: `flare/engine/tasks/common/raytracing.py`, `common/disc.py`, `task
 
 ## Phase 466.1: Node and knobs
 
-- [ ] M466.P1.T1 — LensFlare node with lens, camera, raytracing, ghost and debug knobs
+- [x] M466.P1.T1 — LensFlare node with lens, camera, raytracing, ghost and debug knobs
   - files: `Engine/Nodes/Generator/LensFlare.{h,cpp}` (new), `Engine/Nodes/Generator/LensFlare.reg.inc` (new), `Engine/Nodes/Generator/docs/LensFlare.md` (new, stub), `Engine/CMakeLists.txt`
   - approach: Follow `CheckerBoard` (a `NativeGenerator` with extent knobs, `NATRON_NATIVE_NODE` registration). Create the Lens tab knobs with `LensKnobs` (M463), the camera, raytracing and debug knobs, and the Ghost tab with `ApertureKnobs::create(…, "ghostAperture", …)` (M465) plus `ghostDistance`, `ghostVignette`, `ghostResolution`, all with the Scope's defaults and ranges. Declare the optional "Ghost Aperture" input. Render black for now.
   - verify: `Tests/Native/NativeLensFlare_Test.cpp` (new): the node instantiates with every knob at its default, the generator's RoD follows its extent, and the output is black with alpha 0.

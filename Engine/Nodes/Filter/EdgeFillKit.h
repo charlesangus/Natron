@@ -59,7 +59,14 @@
 
 #define kEdgeFillInputMatteLabel "Matte"
 
+namespace gpu {
+class GpuBuffer;
+class GpuRecordContext;
+}
+
 NATRON_NAMESPACE_ENTER
+
+struct GpuImageView;
 
 class KnobReader;
 class RenderCancellation;
@@ -289,6 +296,61 @@ void erodeRadii(const EdgeFillParams& params,
                 double par,
                 double* erodeX,
                 double* erodeY);
+
+#ifdef NATRON_HAVE_GPU
+/**
+ * @brief The largest erode radius, in pixels, the GPU records: ierodedilate.slang's ellipse
+ * arithmetic is in 32-bit integers.
+ **/
+inline constexpr int kGpuMaxErodeRadius = 255;
+
+/**
+ * @brief Whether recordWeightsGpu() records the erosion of radii erodeX and erodeY.
+ **/
+bool canErodeOnGpu(double erodeX,
+                   double erodeY) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Records into ctx the GPU twin of computeWeights(): the solid weights over window into
+ * weights, window.width() floats a row from the bottom row, from offset 0. weights holds at least
+ * window.width() * window.height() floats.
+ *
+ * source is the source image, whose alpha is component alphaComp, none (0) when that is negative;
+ * pixels outside source.bounds have an alpha of 0. matte is the Matte input's image; one with no
+ * buffer, or no pixels, is an empty matte. Its components are read as EdgeFillMatte's are, and its
+ * pixels outside matte.bounds are 0. The erosion runs through ierodedilate.slang's kernels over
+ * window, as computeWeights() clips it to the window.
+ *
+ * The weights match the CPU's to a few ulps, the luminance and the ramp being computed in float.
+ * False, with nothing usable recorded, when a radius exceeds kGpuMaxErodeRadius, a buffer exceeds
+ * the kernels' 32-bit indices, or the context refuses a scratch buffer or a dispatch.
+ **/
+bool recordWeightsGpu(gpu::GpuRecordContext& ctx,
+                      const EdgeFillParams& params,
+                      const double luma[3],
+                      const RectI& window,
+                      const GpuImageView& source,
+                      int alphaComp,
+                      const GpuImageView& matte,
+                      const gpu::GpuBuffer& weights,
+                      double erodeX,
+                      double erodeY) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Records into ctx the edge mask, alpha * (1 - w), into every channel of dst over output:
+ * w from weights as recordWeightsGpu() laid them out over window, the alpha component alphaComp of
+ * source. Pixels of output outside valid, or outside window, get 0. output lies within dst.bounds.
+ * False when a buffer exceeds the kernels' 32-bit indices or the context refuses a dispatch.
+ **/
+bool recordEdgeMaskGpu(gpu::GpuRecordContext& ctx,
+                       const RectI& window,
+                       const gpu::GpuBuffer& weights,
+                       const GpuImageView& source,
+                       int alphaComp,
+                       const RectI& valid,
+                       const GpuImageView& dst,
+                       const RectI& output) WARN_UNUSED_RETURN;
+#endif // NATRON_HAVE_GPU
 } // namespace EdgeFillKit
 
 NATRON_NAMESPACE_EXIT

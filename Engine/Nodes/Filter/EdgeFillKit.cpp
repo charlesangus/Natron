@@ -47,6 +47,16 @@
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
 
+#ifdef NATRON_HAVE_GPU
+#include <cstdint>
+#include <initializer_list>
+#include <span>
+
+#include "Engine/Gpu/GpuBlur.h"
+#include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Nodes/Image/GpuRender.h"
+#endif
+
 NATRON_NAMESPACE_ENTER
 
 bool
@@ -520,6 +530,413 @@ erodeRadii(const EdgeFillParams& params,
     *erodeX = rs.x * (params.erode / par);
     *erodeY = rs.y * params.erode;
 }
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+    // Mirror kFlagRamp and kFlagMatteRead in Kernels/edgefillkit_stages.slang.
+    const uint32_t kGpuFlagRamp = 1;
+    const uint32_t kGpuFlagMatteRead = 2;
+
+    // Mirror kDisc and kTakeMax in Kernels/ierodedilate.slang.
+    const uint32_t kGpuErodeDisc = 1;
+    const uint32_t kGpuErodeTakeMax = 2;
+
+    // Mirrors EdgeFillKitParams in Kernels/edgefillkit_stages.slang, which has no padding between
+    // members.
+    struct EdgeFillKitGpuParams {
+        int32_t winX1;
+        int32_t winY1;
+        uint32_t winWidth;
+        uint32_t winHeight;
+        uint32_t matte;
+        uint32_t flags;
+        int32_t srcX1;
+        int32_t srcY1;
+        int32_t srcX2;
+        int32_t srcY2;
+        uint32_t srcOffset;
+        uint32_t srcStride;
+        uint32_t srcChannels;
+        int32_t alphaComp;
+        int32_t outX1;
+        int32_t outY1;
+        uint32_t outWidth;
+        uint32_t outHeight;
+        uint32_t dstOffset;
+        uint32_t dstStride;
+        uint32_t dstChannels;
+        int32_t validX1;
+        int32_t validY1;
+        int32_t validX2;
+        int32_t validY2;
+    };
+    static_assert(sizeof(EdgeFillKitGpuParams) == 100);
+    static_assert(offsetof(EdgeFillKitGpuParams, srcX1) == 24);
+    static_assert(offsetof(EdgeFillKitGpuParams, outX1) == 56);
+
+    // Mirrors EdgeFillKitConstants in Kernels/edgefillkit_stages.slang.
+    struct EdgeFillKitGpuConstants {
+        float threshold;
+        float lo;
+        float softness;
+        float lumaR;
+        float lumaG;
+        float lumaB;
+        int32_t matX1;
+        int32_t matY1;
+        int32_t matX2;
+        int32_t matY2;
+        uint32_t matOffset;
+        uint32_t matStride;
+        uint32_t matChannels;
+    };
+    static_assert(sizeof(EdgeFillKitGpuConstants) == 52);
+
+    // Mirrors MorphParams in Kernels/ierodedilate.slang, as IErodeDilate.cpp's
+    // IErodeDilateGpuParams does.
+    struct ErodeGpuParams {
+        int32_t domX1;
+        int32_t domY1;
+        uint32_t domWidth;
+        uint32_t domHeight;
+        uint32_t channels;
+        uint32_t comp;
+        uint32_t level;
+        uint32_t flags;
+        int32_t srcX1;
+        int32_t srcY1;
+        int32_t srcX2;
+        int32_t srcY2;
+        uint32_t srcOffset;
+        uint32_t srcStride;
+        int32_t outX1;
+        int32_t outY1;
+        uint32_t outWidth;
+        uint32_t outHeight;
+        uint32_t dstOffset;
+        uint32_t dstStride;
+        uint32_t edgeMode;
+    };
+    static_assert(sizeof(ErodeGpuParams) == 84);
+
+    // Mirrors MorphConstants in Kernels/ierodedilate.slang.
+    struct ErodeGpuConstants {
+        uint32_t mapFlags;
+        uint32_t mapChannel;
+        uint32_t mapChannels;
+        uint32_t mapOffset;
+        uint32_t mapStride;
+        int32_t mapX1;
+        int32_t mapY1;
+        int32_t mapX2;
+        int32_t mapY2;
+        float exponent;
+        uint32_t remapPad;
+        float outside;
+        float blackRx;
+        float whiteRx;
+        float blackRy;
+        float whiteRy;
+    };
+    static_assert(sizeof(ErodeGpuConstants) == 64);
+
+    bool
+    viewHasPixels(const GpuImageView& view)
+    {
+        return view.buffer && !PassExec::isEmptyRect(view.bounds) && (view.nComps >= 1) && (view.rowStrideFloats >= view.bounds.width() * view.nComps);
+    }
+
+    // The float index of pixel (x, y) of view, or false when the view exceeds the kernels' 32-bit
+    // indices.
+    bool
+    viewFloatIndex(const GpuImageView& view,
+                   int x,
+                   int y,
+                   uint32_t* out)
+    {
+        const uint64_t base = view.byteOffset / sizeof(float);
+        const uint64_t index = base + (uint64_t)(y - view.bounds.y1) * (uint64_t)view.rowStrideFloats + (uint64_t)(x - view.bounds.x1) * (uint64_t)view.nComps;
+        const uint64_t end = base + (uint64_t)view.bounds.height() * (uint64_t)view.rowStrideFloats;
+
+        if ((index > UINT32_MAX) || (end > UINT32_MAX)) {
+            return false;
+        }
+        *out = (uint32_t)index;
+
+        return true;
+    }
+
+    // The source's fields of p; no alpha when source has no pixels or no component alphaComp.
+    bool
+    setGpuSource(const GpuImageView& source,
+                 int alphaComp,
+                 EdgeFillKitGpuParams* p)
+    {
+        p->alphaComp = -1;
+        if (!viewHasPixels(source) || (alphaComp < 0) || (alphaComp >= source.nComps)) {
+            return true;
+        }
+        if (!viewFloatIndex(source, source.bounds.x1, source.bounds.y1, &p->srcOffset)) {
+            return false;
+        }
+        p->srcX1 = source.bounds.x1;
+        p->srcY1 = source.bounds.y1;
+        p->srcX2 = source.bounds.x2;
+        p->srcY2 = source.bounds.y2;
+        p->srcStride = (uint32_t)source.rowStrideFloats;
+        p->srcChannels = (uint32_t)source.nComps;
+        p->alphaComp = alphaComp;
+
+        return true;
+    }
+
+    // Every kernel of Kernels/edgefillkit_stages.slang binds these, in this order.
+    struct EdgeFillKitGpuBuffers {
+        const gpu::GpuBuffer* source = nullptr;
+        const gpu::GpuBuffer* matte = nullptr;
+        const gpu::GpuBuffer* constants = nullptr;
+        const gpu::GpuBuffer* weights = nullptr;
+        const gpu::GpuBuffer* out = nullptr;
+    };
+
+    bool
+    dispatchKit(gpu::GpuRecordContext& ctx,
+                gpu::GpuKernelId kernel,
+                const EdgeFillKitGpuBuffers& b,
+                const EdgeFillKitGpuParams& p,
+                uint32_t width,
+                uint32_t height)
+    {
+        if (!width || !height) {
+            return true;
+        }
+
+        return (bool)ctx.dispatch(kernel, { b.source, b.matte, b.constants, b.weights, b.out }, p, { width, height, 1 });
+    }
+
+    // Records the erosion of the matte values in values over window into weights, through
+    // ierodedilate.slang's kernels as IErodeDilate records one stage of one component: the radii
+    // are the same at every pixel, so the Map is left unread and its value outside, 1, picks them.
+    bool
+    recordErodeGpu(gpu::GpuRecordContext& ctx,
+                   const RectI& window,
+                   const gpu::GpuBuffer& values,
+                   const gpu::GpuBuffer& weights,
+                   double erodeX,
+                   double erodeY)
+    {
+        const uint64_t width = (uint64_t)window.width();
+        const uint64_t height = (uint64_t)window.height();
+        const float rx = (float)std::fabs(erodeX);
+        const float ry = (float)std::fabs(erodeY);
+        const int levels = IErodeDilateKernels::levelCount((int)std::ceil(rx));
+        const uint64_t workFloats = (uint64_t)std::max(1, levels) * width * height;
+
+        if (workFloats > UINT32_MAX) {
+            return false;
+        }
+        ErodeGpuConstants k {};
+        k.exponent = 1.f;
+        k.outside = 1.f;
+        k.blackRx = rx;
+        k.whiteRx = rx;
+        k.blackRy = ry;
+        k.whiteRy = ry;
+
+        gpu::GpuBuffer* constants = nullptr;
+        gpu::GpuBuffer* work = nullptr;
+        if (!ctx.scratch(sizeof(k), constants) || !constants || !ctx.scratch(workFloats * sizeof(float), work) || !work) {
+            return false;
+        }
+        if (!ctx.updateBuffer(*constants, 0, std::as_bytes(std::span<const ErodeGpuConstants>(&k, 1)))) {
+            return false;
+        }
+
+        ErodeGpuParams p {};
+        p.domX1 = window.x1;
+        p.domY1 = window.y1;
+        p.domWidth = (uint32_t)width;
+        p.domHeight = (uint32_t)height;
+        p.channels = 1;
+        p.flags = kGpuErodeDisc | (((erodeX < 0.) || (erodeY < 0.)) ? kGpuErodeTakeMax : 0u);
+        p.srcX1 = window.x1;
+        p.srcY1 = window.y1;
+        p.srcX2 = window.x2;
+        p.srcY2 = window.y2;
+        p.srcStride = (uint32_t)width;
+        p.outX1 = window.x1;
+        p.outY1 = window.y1;
+        p.outWidth = (uint32_t)width;
+        p.outHeight = (uint32_t)height;
+        p.dstStride = (uint32_t)width;
+        p.edgeMode = gpu::gpuEdgeMode(EdgeMode::Black);
+
+        const std::initializer_list<const gpu::GpuBuffer*> buffers = { &values, constants, constants, work, &weights };
+        if (!ctx.dispatch(gpu::GpuKernelId::ierodedilate_load, buffers, p, { p.domWidth, p.domHeight, 1 })) {
+            return false;
+        }
+        ctx.computeBarrier();
+        for (int level = 1; level < levels; ++level) {
+            p.level = (uint32_t)level;
+            if (!ctx.dispatch(gpu::GpuKernelId::ierodedilate_level, buffers, p, { p.domWidth, p.domHeight, 1 })) {
+                return false;
+            }
+            ctx.computeBarrier();
+        }
+
+        return (bool)ctx.dispatch(gpu::GpuKernelId::ierodedilate_filter, buffers, p, { p.outWidth, p.outHeight, 1 });
+    } // recordErodeGpu
+} // anonymous namespace
+
+bool
+canErodeOnGpu(double erodeX,
+              double erodeY)
+{
+    return std::ceil(std::max(std::fabs(erodeX), std::fabs(erodeY))) <= (double)kGpuMaxErodeRadius;
+}
+
+bool
+recordWeightsGpu(gpu::GpuRecordContext& ctx,
+                 const EdgeFillParams& params,
+                 const double luma[3],
+                 const RectI& window,
+                 const GpuImageView& source,
+                 int alphaComp,
+                 const GpuImageView& matte,
+                 const gpu::GpuBuffer& weights,
+                 double erodeX,
+                 double erodeY)
+{
+    const int width = window.width();
+    const int height = window.height();
+
+    if ((width <= 0) || (height <= 0)) {
+        return true;
+    }
+    const uint64_t pixels = (uint64_t)width * (uint64_t)height;
+    if (pixels > UINT32_MAX) {
+        return false;
+    }
+    // As EdgeFillMatte::fromImage(): more than four components is an empty matte.
+    const bool matteRead = edgeFillMatteReadsInput(params.matte) && viewHasPixels(matte) && (matte.nComps <= 4);
+    const bool hasValues = (params.matte != eEdgeFillMatteNone) && (!edgeFillMatteReadsInput(params.matte) || matteRead);
+    const bool erode = ((erodeX != 0.) || (erodeY != 0.)) && hasValues;
+    if (erode && !canErodeOnGpu(erodeX, erodeY)) {
+        return false;
+    }
+
+    EdgeFillKitGpuConstants k {};
+    k.threshold = (float)params.threshold;
+    k.lo = (float)(params.threshold - params.softness * 0.5);
+    k.softness = (float)params.softness;
+    k.lumaR = (float)luma[0];
+    k.lumaG = (float)luma[1];
+    k.lumaB = (float)luma[2];
+
+    EdgeFillKitGpuParams p {};
+    p.winX1 = window.x1;
+    p.winY1 = window.y1;
+    p.winWidth = (uint32_t)width;
+    p.winHeight = (uint32_t)height;
+    p.matte = (uint32_t)params.matte;
+    p.flags = (erode ? 0u : kGpuFlagRamp) | (matteRead ? kGpuFlagMatteRead : 0u);
+    if (!setGpuSource(source, alphaComp, &p)) {
+        return false;
+    }
+    if (matteRead) {
+        if (!viewFloatIndex(matte, matte.bounds.x1, matte.bounds.y1, &k.matOffset)) {
+            return false;
+        }
+        k.matX1 = matte.bounds.x1;
+        k.matY1 = matte.bounds.y1;
+        k.matX2 = matte.bounds.x2;
+        k.matY2 = matte.bounds.y2;
+        k.matStride = (uint32_t)matte.rowStrideFloats;
+        k.matChannels = (uint32_t)matte.nComps;
+    }
+
+    gpu::GpuBuffer* constants = nullptr;
+    gpu::GpuBuffer* values = nullptr;
+    if (!ctx.scratch(sizeof(k), constants) || !constants) {
+        return false;
+    }
+    if (erode && (!ctx.scratch(pixels * sizeof(float), values) || !values)) {
+        return false;
+    }
+    if (!ctx.updateBuffer(*constants, 0, std::as_bytes(std::span<const EdgeFillKitGpuConstants>(&k, 1)))) {
+        return false;
+    }
+
+    EdgeFillKitGpuBuffers b;
+    b.source = (p.alphaComp >= 0) ? source.buffer : constants;
+    b.matte = matteRead ? matte.buffer : constants;
+    b.constants = constants;
+    b.weights = erode ? values : &weights;
+    b.out = constants;
+    if (!dispatchKit(ctx, gpu::GpuKernelId::edgefillkit_weight, b, p, p.winWidth, p.winHeight)) {
+        return false;
+    }
+    if (!erode) {
+        return true;
+    }
+    ctx.computeBarrier();
+    if (!recordErodeGpu(ctx, window, *values, weights, erodeX, erodeY)) {
+        return false;
+    }
+    ctx.computeBarrier();
+    b.weights = &weights;
+
+    return dispatchKit(ctx, gpu::GpuKernelId::edgefillkit_ramp, b, p, p.winWidth, p.winHeight);
+} // recordWeightsGpu
+
+bool
+recordEdgeMaskGpu(gpu::GpuRecordContext& ctx,
+                  const RectI& window,
+                  const gpu::GpuBuffer& weights,
+                  const GpuImageView& source,
+                  int alphaComp,
+                  const RectI& valid,
+                  const GpuImageView& dst,
+                  const RectI& output)
+{
+    if (PassExec::isEmptyRect(output)) {
+        return true;
+    }
+    if (!dst.buffer || (dst.nComps < 1)) {
+        return false;
+    }
+    EdgeFillKitGpuParams p {};
+    p.winX1 = window.x1;
+    p.winY1 = window.y1;
+    p.winWidth = (uint32_t)std::max(0, window.width());
+    p.winHeight = (uint32_t)std::max(0, window.height());
+    if (!setGpuSource(source, alphaComp, &p)) {
+        return false;
+    }
+    p.validX1 = std::max(valid.x1, window.x1);
+    p.validY1 = std::max(valid.y1, window.y1);
+    p.validX2 = std::min(valid.x2, window.x2);
+    p.validY2 = std::min(valid.y2, window.y2);
+    p.outX1 = output.x1;
+    p.outY1 = output.y1;
+    p.outWidth = (uint32_t)output.width();
+    p.outHeight = (uint32_t)output.height();
+    p.dstStride = (uint32_t)dst.rowStrideFloats;
+    p.dstChannels = (uint32_t)dst.nComps;
+    if (!viewFloatIndex(dst, output.x1, output.y1, &p.dstOffset)) {
+        return false;
+    }
+
+    EdgeFillKitGpuBuffers b;
+    b.source = (p.alphaComp >= 0) ? source.buffer : &weights;
+    b.matte = &weights;
+    b.constants = &weights;
+    b.weights = &weights;
+    b.out = dst.buffer;
+
+    return dispatchKit(ctx, gpu::GpuKernelId::edgefillkit_mask, b, p, p.outWidth, p.outHeight);
+}
+#endif // NATRON_HAVE_GPU
 } // namespace EdgeFillKit
 
 NATRON_NAMESPACE_EXIT

@@ -53,19 +53,19 @@ controls, trimmed to four) at render time, and the same library ships as a stand
 
 ## Phase 286.2: Deep from Natron Utility
 
-- [ ] M286.P2.T1 — Deep fragments and bins in the shared kernels, CPU executor
+- [x] M286.P2.T1 — Deep fragments and bins in the shared kernels, CPU executor
   - files: `Engine/Nodes/Scene/Utility/Kernels/DeepBins.slang` (new), `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang`, `Engine/Nodes/Scene/Utility/Kernels/UtilityTypes.slang`, `Engine/Nodes/Scene/Utility/UtilityKernels.{h,cpp}`, `Engine/Nodes/Scene/Utility/WavefrontCpu.{h,cpp}`, `Tests/Scene/NatronUtilityDeep_Test.cpp` (new)
   - approach: a new `UtilityAov::Deep` bit (registry in UtilityAovs.{h,cpp}, which must stay <=64) and a `KernelShadeParams` deep flag. When set, a camera ray's hit records fragment (z, premult colour, alpha from `surface.opacity`) and queues a deterministic continuation through partial-opacity or ior-1 surfaces instead of `continuePath`'s stochastic lobe pick; an opaque or refractive hit records its fragment and ends the ray. Fragments insert into fixed per-pixel bins (`Working Samples`, default 32) with merge-within-distance and closest-pair overflow, written once in shared Slang (`DeepBins.slang`) and consumed by the CPU executor. Deep is final-frame, so bins accumulate across sample passes with the pixel filter weight.
   - verify: gtest on the CPU executor — two 50%-opaque parallel cards give two samples per covered pixel at their depths; an opaque card behind adds a third and ends the ray; bin overflow merges the closest pair.
   - size: L
 
-- [ ] M286.P2.T5 — Deep bins on the GPU executor
+- [x] M286.P2.T5 — Deep bins on the GPU executor
   - files: `Engine/Nodes/Scene/Utility/WavefrontGpu.{h,cpp}`, `Engine/Nodes/Scene/Utility/GpuTracer.cpp`, `Engine/Nodes/Scene/Utility/UtilityKernels.cpp`, `Tests/Scene/NatronUtilityDeep_Test.cpp`
   - approach: allocate the bin buffer on the device, add its bytes to `batchBytesPerRay` (WavefrontGpu.cpp:2010) and the batch sizing at ~:2048, bind it to the DeepBins path of ShadeSurface, and download bins per tile into the deep film sink. The kernels are already shared (P2.T1), so this is binding, accounting and readback only.
   - verify: gtest — CPU and GPU bins agree within tolerance on the P2.T1 scene (Xvfb/llvmpipe locally, GPU gate remotely); a large frame's batch size drops by the bin bytes.
   - size: L
 
-- [ ] M286.P2.T6 — Per-sample AOV channels in deep fragments
+- [x] M286.P2.T6 — Per-sample AOV channels in deep fragments
   - files: `Engine/Nodes/Scene/Utility/Kernels/DeepBins.slang`, `Engine/Nodes/Scene/Utility/Kernels/AovData.slang`, `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang`, `Engine/Nodes/Scene/Utility/UtilityKernels.h`, `Engine/Nodes/Scene/Utility/WavefrontCpu.cpp`, `Tests/Scene/NatronUtilityDeep_Test.cpp`
   - approach: each fragment also carries the bound data/lobe/light-group AOVs of M285 (`wavefrontDataAovs`, `kernelDataAovFloats`, light-group planes; Cryptomatte excluded), written per fragment with the `aovStart()` layout of AovData.slang instead of once at the primary hit. Merge adds weighted values and keeps the heavier sample's id and Closest-kind values (`UtilityAovKind`). The slot count comes from the AOV mask, so the opacity-only mask in P2.T4 allocates none.
   - verify: gtest — a bound `N` and `primId` appear on every sample of the two-card scene, and a merged sample keeps the higher-coverage id.

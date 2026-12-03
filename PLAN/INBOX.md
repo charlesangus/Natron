@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-03T23:30:00Z — change-request
+- refs: none
+- Flaky test on main (priority, affects every gate): `USDRenderRendererTest.SceneDefaultFallsBackToNatronUtilityThenStorm` (Tests/Scene/USDRender_Test.cpp ~:1502, added by M285 - Utility Renderer AOVs, PR #513) fails under parallel ctest load — with Natron Utility forced unavailable it still reads `HdNatronUtilityRendererPlugin` — and passes on the serial rerun (seen in M286's gate run 47212644685). Likely the forced-unavailable flag (`RenderDelegates::setUtilityUnavailableForFallback`) races the node's cached settings summary or a settings-worker read, so the resolved renderer is read before/after the toggle lands. Fix the test to settle the settings worker after toggling (or read the fallback directly), and check the production path re-resolves when availability changes. Found by natron-executor-5.
+
 ### 2026-12-03T21:30:00Z — change-request — Rotate traced shift and rim between anamorphic grid points
 - refs: M476
 - from: natron-executor-6 (M476 - Traced Anamorphic Bokeh, PR #521 review round 1)

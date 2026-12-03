@@ -764,6 +764,8 @@ future core work has solid ground to build on.
 | M680 | CopyToPoints 2.0 Parity | done | - | bosley-executor-2 | E9 | F21 | | [M680-copytopoints-2-0-parity.md](PLAN/MILESTONES/M680-copytopoints-2-0-parity.md) |
 | M726 | Polymorphic FrameHold And TimeOffset | doing | M416 | bosley-executor-2 | E9 | F21 | | [M726-polymorphic-frame-hold-and-time-offset.md](PLAN/MILESTONES/M726-polymorphic-frame-hold-and-time-offset.md) |
 | M727 | Geometry Node Panel Layout | doing | M726 | bosley-executor-2 | E9 | F21 | | [M727-geometry-node-panel-layout.md](PLAN/MILESTONES/M727-geometry-node-panel-layout.md) |
+| M730 | Hide Bezier Mode | doing | M420 | bosley-executor-2 | E9 | F21 | | [M730-hide-bezier-mode.md](PLAN/MILESTONES/M730-hide-bezier-mode.md) |
+| M731 | Bezier Curve Tool | todo | M730, F21, F40 | | E9 | | | [M731-bezier-curve-tool.md](PLAN/MILESTONES/M731-bezier-curve-tool.md) |
 | M681 | Photo Metadata Via Exiv2 | done | - | natron-executor-7 | E29 | F45 | | [M681-photo-metadata-via-exiv2.md](PLAN/MILESTONES/M681-photo-metadata-via-exiv2.md) |
 | M682 | Photo Catalog Core | doing | M681 | natron-executor-7 | E29 | F45 | | [M682-photo-catalog-core.md](PLAN/MILESTONES/M682-photo-catalog-core.md) |
 | M683 | Render Output Node | todo | - |  | E29 | F45 | | [M683-render-output-node.md](PLAN/MILESTONES/M683-render-output-node.md) |

@@ -369,7 +369,7 @@ PhotoCatalog::connect(const std::string& path, bool createFile)
         failure = exec("PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL");
     }
     if (!failure.empty()) {
-        close();
+        closeConnection();
         if (createFile) {
             std::filesystem::remove(std::filesystem::path(path), ec);
         }

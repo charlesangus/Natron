@@ -55,7 +55,7 @@ The renderer-neutral half of F26 - MaterialX Rendering: a Hydra scene index filt
 
 - [ ] M440.P2.T1 — Filter materials per renderer
   - files: `Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.{h,cpp}`, `Engine/AppManager.cpp`, `Tests/Scene/MtlxSceneIndex_Test.cpp`
-  - approach: an `HdMaterialFilteringSceneIndexBase` subclass per M439 - MaterialX Translation Spike's note, registered for each renderer that has a registered backend, at the insertion point the note chose. It skips materials that have a native network for that renderer, translates the `mtlx` network otherwise, and presents it under the context the note settled on. It handles dirtiness: only dirtied material prims re-translate, with results cached by network hash. Translation is safe to run from several sync threads.
+  - approach: `MtlxSceneIndex`, an `HdSingleInputFilteringSceneIndexBase` (not `HdMaterialFilteringSceneIndexBase`, which in USD 26.08 never runs for a context the input lacks and has `final` prim/notice methods), registered through `HdSceneIndexPluginRegistry` for each renderer that has a registered backend, per M439 - MaterialX Translation Spike's note (`Engine/Nodes/Scene/docs/materialx-translation.md`). Its material container adds the backend context to `GetNames()` when `mtlx` is present; `Get(<backend>)` returns the input's own backend context if one exists (native wins) and otherwise the translated `mtlx` network. Dirtying `material/mtlx` (prefix match, including whole-prim) also dirties `material/<backend>`; removing a prim evicts every cached entry at or below it. Results are cached per prim path and backend, keyed also on the project's OCIO config identity and working space, which are passed in per render instance. Add `MtlxSceneIndex_Test` covering context synthesis, native-wins, dirty propagation and eviction. Translation is safe to run from several sync threads.
   - verify: gtest on a retained scene index with a test backend — an `mtlx` material comes out mapped; a material with a native network is untouched; editing one parameter re-translates that material only (counted); two threads translating different materials agree with a serial run.
   - size: L
 
@@ -102,3 +102,4 @@ The renderer-neutral half of F26 - MaterialX Rendering: a Hydra scene index filt
 - 2026-11-15 — **Custom libraries through `PXR_MTLX_PLUGIN_SEARCH_PATHS` (user):** no new preference.
 - 2026-11-15 — **Surface, displacement and volume terminals (user).**
 - 2026-11-15 — **Approximations render with an info note (user):** the fallback is reserved for nodes with no translation.
+- 2026-12-03 — P2.T1 uses `MtlxSceneIndex` (an `HdSingleInputFilteringSceneIndexBase`) instead of an `HdMaterialFilteringSceneIndexBase` subclass, per M439's reviewed note (inbox change-request).

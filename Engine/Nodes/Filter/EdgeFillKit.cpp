@@ -35,6 +35,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Image.h"
+#include "Engine/Nodes/Filter/IErodeDilate.h"
 #include "Engine/Nodes/Image/ColorMath.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/KnobReader.h"
@@ -101,6 +102,21 @@ EdgeFillKnobs::createMatteKnobs(KnobHolder* holder,
     softnessKnob->setDefaultValue(0.);
     page->addKnob(softnessKnob);
     softness = softnessKnob;
+
+    KnobDoublePtr erodeKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Erode"));
+    erodeKnob->setName(kEdgeFillParamErode);
+    erodeKnob->setValueRole(eValueRoleSize);
+    erodeKnob->setHintToolTip(EffectInstance::tr("Shrinks the solid region by this many pixels before the Threshold applies, so that the colour is taken from further inside the matte, away from contaminated edge pixels. A negative value grows it. Fractional values blend between whole pixels, and the size follows the render scale. 0 leaves the matte as it is."));
+    erodeKnob->setSpatial(true);
+    erodeKnob->setMinimum(-1000.);
+    erodeKnob->setMaximum(1000.);
+    erodeKnob->setDisplayMinimum(-50.);
+    erodeKnob->setDisplayMaximum(50.);
+    erodeKnob->setIncrement(0.1);
+    erodeKnob->setDecimals(1);
+    erodeKnob->setDefaultValue(0.);
+    page->addKnob(erodeKnob);
+    erode = erodeKnob;
 }
 
 void
@@ -122,6 +138,7 @@ EdgeFillKnobs::bind(const KnobHolder* holder)
     sourcePremultiplied = holder->getKnobByNameAndType<KnobBool>(kEdgeFillParamSourcePremultiplied);
     threshold = holder->getKnobByNameAndType<KnobDouble>(kEdgeFillParamThreshold);
     softness = holder->getKnobByNameAndType<KnobDouble>(kEdgeFillParamSoftness);
+    erode = holder->getKnobByNameAndType<KnobDouble>(kEdgeFillParamErode);
     premultiplyOutput = holder->getKnobByNameAndType<KnobBool>(kEdgeFillParamPremultiplyOutput);
 }
 
@@ -135,6 +152,7 @@ EdgeFillKnobs::read(const KnobReader& reader) const
     params.sourcePremultiplied = reader.value(sourcePremultiplied);
     params.threshold = std::min(std::max((double)reader.value(threshold), 0.), 1.);
     params.softness = std::min(std::max((double)reader.value(softness), 0.), 1.);
+    params.erode = reader.value(erode);
     params.premultiplyOutput = reader.value(premultiplyOutput);
 
     return params;
@@ -239,6 +257,46 @@ namespace {
     }
 } // anonymous namespace
 
+namespace {
+    // The matte value of each of n pixels of row y from x1, inverted where the option inverts, for
+    // the options that read the source's alpha or a non-empty Matte.
+    void
+    matteValuesRow(const EdgeFillParams& params,
+                   const double luma[3],
+                   const float* sourceAlpha,
+                   const EdgeFillMatte* matte,
+                   int x1,
+                   int y,
+                   int n,
+                   float* values)
+    {
+        const bool invert = (params.matte == eEdgeFillMatteSourceInvertedAlpha) || (params.matte == eEdgeFillMatteInvertedLuminance) || (params.matte == eEdgeFillMatteInvertedAlpha);
+
+        if ((params.matte == eEdgeFillMatteSourceAlpha) || (params.matte == eEdgeFillMatteSourceInvertedAlpha)) {
+            for (int i = 0; i < n; ++i) {
+                values[i] = invert ? (1.f - sourceAlpha[i]) : sourceAlpha[i];
+            }
+            return;
+        }
+        const bool luminance = (params.matte == eEdgeFillMatteLuminance) || (params.matte == eEdgeFillMatteInvertedLuminance);
+        for (int i = 0; i < n; ++i) {
+            const float v = matteValue(*matte, luminance, luma, x1 + i, y);
+            values[i] = invert ? (1.f - v) : v;
+        }
+    }
+
+    bool
+    hasMatteValues(const EdgeFillParams& params,
+                   const EdgeFillMatte* matte)
+    {
+        if (params.matte == eEdgeFillMatteNone) {
+            return false;
+        }
+
+        return !edgeFillMatteReadsInput(params.matte) || (matte && !matte->empty());
+    }
+} // anonymous namespace
+
 void
 weightsRow(const EdgeFillParams& params,
            const double luma[3],
@@ -249,31 +307,17 @@ weightsRow(const EdgeFillParams& params,
            int n,
            float* weights)
 {
-    switch (params.matte) {
-    case eEdgeFillMatteNone:
+    if (params.matte == eEdgeFillMatteNone) {
         std::fill(weights, weights + n, 1.f);
         return;
-    case eEdgeFillMatteSourceAlpha:
-    case eEdgeFillMatteSourceInvertedAlpha: {
-        const bool invert = (params.matte == eEdgeFillMatteSourceInvertedAlpha);
-        for (int i = 0; i < n; ++i) {
-            weights[i] = solidWeight(invert ? (1.f - sourceAlpha[i]) : sourceAlpha[i], params.threshold, params.softness);
-        }
-        return;
     }
-    default:
-        break;
-    }
-    if (!matte || matte->empty()) {
+    if (!hasMatteValues(params, matte)) {
         std::fill(weights, weights + n, 0.f);
         return;
     }
-    const bool luminance = (params.matte == eEdgeFillMatteLuminance) || (params.matte == eEdgeFillMatteInvertedLuminance);
-    const bool invert = (params.matte == eEdgeFillMatteInvertedLuminance) || (params.matte == eEdgeFillMatteInvertedAlpha);
-
+    matteValuesRow(params, luma, sourceAlpha, matte, x1, y, n, weights);
     for (int i = 0; i < n; ++i) {
-        const float v = matteValue(*matte, luminance, luma, x1 + i, y);
-        weights[i] = solidWeight(invert ? (1.f - v) : v, params.threshold, params.softness);
+        weights[i] = solidWeight(weights[i], params.threshold, params.softness);
     }
 }
 
@@ -283,15 +327,36 @@ computeWeights(const EdgeFillParams& params,
                const RectI& window,
                const float* sourceAlpha,
                const EdgeFillMatte* matte,
-               std::vector<float>* weights)
+               std::vector<float>* weights,
+               double erodeX,
+               double erodeY)
 {
     const int width = window.width();
     const int height = window.height();
 
     weights->assign((std::size_t)std::max(width, 0) * (std::size_t)std::max(height, 0), 0.f);
+    const bool erode = ((erodeX != 0.) || (erodeY != 0.)) && hasMatteValues(params, matte) && (width > 0) && (height > 0);
+
     for (int row = 0; row < height; ++row) {
         const std::size_t offset = (std::size_t)row * (std::size_t)width;
-        weightsRow(params, luma, sourceAlpha ? sourceAlpha + offset : nullptr, matte, window.x1, window.y1 + row, width, weights->data() + offset);
+        const float* alphaRow = sourceAlpha ? sourceAlpha + offset : nullptr;
+        if (erode) {
+            matteValuesRow(params, luma, alphaRow, matte, window.x1, window.y1 + row, width, weights->data() + offset);
+        } else {
+            weightsRow(params, luma, alphaRow, matte, window.x1, window.y1 + row, width, weights->data() + offset);
+        }
+    }
+    if (!erode) {
+        return;
+    }
+    const std::size_t pixels = weights->size();
+    std::vector<float> radiusX(pixels, (float)std::fabs(erodeX));
+    std::vector<float> radiusY(pixels, (float)std::fabs(erodeY));
+    std::vector<float> filtered(pixels);
+
+    IErodeDilateKernels::filterPlane(weights->data(), width, height, radiusX.data(), radiusY.data(), true /*disc*/, (erodeX < 0.) || (erodeY < 0.) /*takeMax*/, filtered.data());
+    for (std::size_t i = 0; i < pixels; ++i) {
+        (*weights)[i] = solidWeight(filtered[i], params.threshold, params.softness);
     }
 }
 } // namespace EdgeFillKit

@@ -39,6 +39,7 @@
 #define kEdgeFillParamSourcePremultiplied "sourcePremultiplied"
 #define kEdgeFillParamThreshold "threshold"
 #define kEdgeFillParamSoftness "softness"
+#define kEdgeFillParamErode "erode"
 #define kEdgeFillParamPremultiplyOutput "premultiplyOutput"
 
 #define kEdgeFillMatteNone "none"
@@ -90,6 +91,8 @@ bool edgeFillMatteReadsInput(EdgeFillMatteEnum matte) WARN_UNUSED_RETURN;
  * A pixel's matte value is chosen by `matte`; its solid weight w ramps from 0 to 1 across
  * [threshold - softness / 2, threshold + softness / 2], a step at the threshold with a softness of
  * 0: w is 1 where the value is at least the threshold. With `matte` None every pixel is solid.
+ * The values are first eroded by `erode` pixels (dilated when negative), so the solid region
+ * shrinks or grows before the threshold applies.
  **/
 struct EdgeFillParams {
     EdgeFillMatteEnum matte = eEdgeFillMatteSourceAlpha;
@@ -97,6 +100,8 @@ struct EdgeFillParams {
     bool sourcePremultiplied = false;
     double threshold = 1.;
     double softness = 0.;
+    // In canonical pixel units; the caller scales it to the render scale.
+    double erode = 0.;
     // The filled colour is multiplied by the source's alpha on output.
     bool premultiplyOutput = false;
 };
@@ -109,10 +114,11 @@ struct EdgeFillKnobs {
     KnobBoolWPtr sourcePremultiplied;
     KnobDoubleWPtr threshold;
     KnobDoubleWPtr softness;
+    KnobDoubleWPtr erode;
     KnobBoolWPtr premultiplyOutput;
 
     /**
-     * @brief Creates the knobs from Matte to Softness on page, in panel order. The knobs that
+     * @brief Creates the knobs from Matte to Erode on page, in panel order. The knobs that
      * follow them in the panel are the node's own, then createOutputKnobs().
      **/
     void createMatteKnobs(KnobHolder* holder,
@@ -193,13 +199,22 @@ void weightsRow(const EdgeFillParams& params,
 /**
  * @brief The solid weights over window, rows of window.width() floats from the bottom row.
  * sourceAlpha is the source's alpha over window, laid out the same way.
+ *
+ * erodeX and erodeY are the erosion's radii in pixels: the matte values are replaced by the
+ * minimum over a disc (an ellipse when they differ) of those radii before the threshold, the
+ * maximum when either is negative. A fractional radius blends the whole radii around it. The disc
+ * is clipped to window, so a pixel within the radius of window's edge sees only the window: pass a
+ * window grown by ceil(radius) for the pixels that matter. Radii of 0 leave the values as they
+ * are, exactly. No matte, and an empty matte, are not eroded: all solid, and none.
  **/
 void computeWeights(const EdgeFillParams& params,
                     const double luma[3],
                     const RectI& window,
                     const float* sourceAlpha,
                     const EdgeFillMatte* matte,
-                    std::vector<float>* weights);
+                    std::vector<float>* weights,
+                    double erodeX = 0.,
+                    double erodeY = 0.);
 } // namespace EdgeFillKit
 
 NATRON_NAMESPACE_EXIT

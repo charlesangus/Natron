@@ -30,6 +30,7 @@
 #include <list>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -224,6 +225,134 @@ TEST(NativeEdgeFillKitMath, ParamDefaults)
     EXPECT_FALSE(params.premultiplyOutput);
     EXPECT_EQ(1., params.threshold);
     EXPECT_EQ(0., params.softness);
+    EXPECT_EQ(0., params.erode);
+}
+
+namespace {
+// A 11 x 11 window of source alpha: a solid 5 x 5 block at 3..7 in x and y, 0 elsewhere.
+const RectI kErodeWindow(0, 0, 11, 11);
+
+std::vector<float>
+blockAlpha()
+{
+    std::vector<float> alpha(121, 0.f);
+
+    for (int y = 3; y < 8; ++y) {
+        for (int x = 3; x < 8; ++x) {
+            alpha[y * 11 + x] = 1.f;
+        }
+    }
+
+    return alpha;
+}
+
+std::vector<float>
+erodedWeights(double erode)
+{
+    const std::vector<float> alpha = blockAlpha();
+    std::vector<float> w;
+
+    EdgeFillKit::computeWeights(paramsFor(eEdgeFillMatteSourceAlpha, 1., 0.), kLuma, kErodeWindow, alpha.data(), nullptr, &w, erode, erode);
+
+    return w;
+}
+
+int
+solidCount(const std::vector<float>& w)
+{
+    int n = 0;
+
+    for (float v : w) {
+        n += (v > 0.f) ? 1 : 0;
+    }
+
+    return n;
+}
+} // namespace
+
+TEST(NativeEdgeFillKitMath, ErodeZeroIsIdentity)
+{
+    const std::vector<float> w = erodedWeights(0.);
+    const std::vector<float> alpha = blockAlpha();
+
+    ASSERT_EQ(alpha.size(), w.size());
+    for (std::size_t i = 0; i < w.size(); ++i) {
+        EXPECT_EQ(alpha[i], w[i]) << "pixel " << i;
+    }
+}
+
+TEST(NativeEdgeFillKitMath, ErodeShrinksTheSolidRegion)
+{
+    const std::vector<float> w = erodedWeights(1.);
+
+    EXPECT_LT(solidCount(w), 25);
+    EXPECT_GT(solidCount(w), 0);
+    EXPECT_EQ(1.f, w[5 * 11 + 5]);
+    EXPECT_EQ(0.f, w[3 * 11 + 3]);
+    EXPECT_EQ(0.f, w[5 * 11 + 3]);
+    EXPECT_EQ(1.f, w[5 * 11 + 4]);
+}
+
+TEST(NativeEdgeFillKitMath, NegativeErodeGrowsTheSolidRegion)
+{
+    const std::vector<float> w = erodedWeights(-1.);
+
+    EXPECT_GT(solidCount(w), 25);
+    EXPECT_EQ(1.f, w[5 * 11 + 2]);
+    EXPECT_EQ(1.f, w[5 * 11 + 5]);
+    EXPECT_EQ(0.f, w[5 * 11 + 1]);
+}
+
+TEST(NativeEdgeFillKitMath, ErodingPastTheMatteLeavesNothing)
+{
+    const std::vector<float> w = erodedWeights(6.);
+
+    EXPECT_EQ(0, solidCount(w));
+    for (float v : w) {
+        EXPECT_EQ(0.f, v);
+        EXPECT_FALSE(std::isnan(v));
+    }
+}
+
+TEST(NativeEdgeFillKitMath, FractionalErodeIsBetweenItsWholeNeighbours)
+{
+    const int lo = solidCount(erodedWeights(2.));
+    const int mid = solidCount(erodedWeights(1.5));
+    const int hi = solidCount(erodedWeights(1.));
+
+    EXPECT_LE(lo, mid);
+    EXPECT_LE(mid, hi);
+}
+
+TEST(NativeEdgeFillKitMath, ErodeLeavesNoneAndEmptyMatteAlone)
+{
+    const std::vector<float> alpha = blockAlpha();
+    std::vector<float> w;
+
+    EdgeFillKit::computeWeights(paramsFor(eEdgeFillMatteNone, 1., 0.), kLuma, kErodeWindow, alpha.data(), nullptr, &w, 3., 3.);
+    EXPECT_EQ(121, solidCount(w));
+    EdgeFillKit::computeWeights(paramsFor(eEdgeFillMatteAlpha, 0., 0.), kLuma, kErodeWindow, alpha.data(), nullptr, &w, -3., -3.);
+    EXPECT_EQ(0, solidCount(w));
+}
+
+TEST(NativeEdgeFillKitMath, ErodeFollowsTheRenderScale)
+{
+    EdgePushParams params;
+    const RectI rect(0, 0, 100, 100);
+
+    auto growth = [&](double erode, unsigned int mipmapLevel) {
+        EdgePushParams withErode = params;
+        withErode.fill.erode = erode;
+        const RenderScale scale = RenderScale::fromMipmapLevel(mipmapLevel);
+        const RectI none = EdgePush::getSourceRoI(rect, scale, params);
+        const RectI grown = EdgePush::getSourceRoI(rect, scale, withErode);
+
+        return std::make_pair(none.x1 - grown.x1, none.y1 - grown.y1);
+    };
+
+    EXPECT_EQ(std::make_pair(4, 4), growth(4., 0));
+    EXPECT_EQ(growth(2., 0), growth(4., 1));
+    EXPECT_EQ(std::make_pair(5, 5), growth(4.5, 0));
 }
 
 namespace {
@@ -344,6 +473,9 @@ TEST_F(NativeEdgeFillKitTest, KnobDefaultsAndOrder)
     KnobDoublePtr softness = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kEdgeFillParamSoftness));
     ASSERT_TRUE(bool(softness));
     EXPECT_EQ(0., softness->getValue());
+    KnobDoublePtr erode = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kEdgeFillParamErode));
+    ASSERT_TRUE(bool(erode));
+    EXPECT_EQ(0., erode->getValue());
 }
 
 // With matte None every pixel is solid, so the colour passes through, outside the box too.

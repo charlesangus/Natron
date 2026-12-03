@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -66,6 +67,9 @@ const int kAlphaPlane = 3;
 struct PixelSizes {
     double x;
     double y;
+    // The fill's erosion radii, signed.
+    double erodeX;
+    double erodeY;
 };
 
 PixelSizes
@@ -77,6 +81,8 @@ pixelSizes(const EdgePushParams& params,
 
     sizes.x = rs.x * (params.sizeX / context.pixelAspectRatio);
     sizes.y = rs.y * params.sizeY;
+    sizes.erodeX = rs.x * (params.fill.erode / context.pixelAspectRatio);
+    sizes.erodeY = rs.y * params.fill.erode;
 
     return sizes;
 }
@@ -153,6 +159,33 @@ struct FillInputs {
     }
 };
 
+// The solid weights of the whole scratch window, eroded, computed once by the first chunk of the
+// pass that precedes the fill: the erosion reads neighbouring rows, which the fill rewrites.
+struct ErodedWeights {
+    std::once_flag once;
+    std::vector<float> weights;
+};
+
+std::function<PassRowFn(const PassScratch&)>
+erodedWeightsWorker(const std::shared_ptr<ErodedWeights>& state,
+                    const EdgeFillParams& fill,
+                    const FillInputs& inputs,
+                    double erodeX,
+                    double erodeY)
+{
+    return [state, fill, inputs, erodeX, erodeY](const PassScratch& scratch) -> PassRowFn {
+        std::call_once(state->once, [&]() {
+            if (scratch.nPlanes != kNPlanes) {
+                return;
+            }
+            EdgeFillKit::computeWeights(fill, inputs.luma, scratch.rect, scratch.plane(kSlotResult, kAlphaPlane), inputs.matte.get(), &state->weights, erodeX, erodeY);
+        });
+
+        return [](int) {
+        };
+    };
+}
+
 // The source's alpha saved and, with extend, the running result started: the straight colour times
 // the solid weight, with the weight as alpha. The straight colour of a premultiplied source is its
 // colour divided by its alpha where that exceeds the epsilon. Like the passes after it, a no-op
@@ -160,10 +193,11 @@ struct FillInputs {
 std::function<PassRowFn(const PassScratch&)>
 prepareWorker(bool extend,
               const EdgeFillParams& fill,
-              const FillInputs& inputs)
+              const FillInputs& inputs,
+              const std::shared_ptr<ErodedWeights>& eroded)
 {
-    return [extend, fill, inputs](const PassScratch& scratch) -> PassRowFn {
-        return [&scratch, extend, fill, inputs](int row) {
+    return [extend, fill, inputs, eroded](const PassScratch& scratch) -> PassRowFn {
+        return [&scratch, extend, fill, inputs, eroded](int row) {
             if (scratch.nPlanes != kNPlanes) {
                 return;
             }
@@ -174,8 +208,15 @@ prepareWorker(bool extend,
             if (!extend) {
                 return;
             }
-            std::vector<float> weights((std::size_t)scratch.width);
-            EdgeFillKit::weightsRow(fill, inputs.luma, alpha, inputs.matte.get(), scratch.rect.x1, scratch.rect.y1 + row, scratch.width, weights.data());
+            std::vector<float> rowWeights;
+            const float* weights;
+            if (eroded) {
+                weights = eroded->weights.data() + offset;
+            } else {
+                rowWeights.resize((std::size_t)scratch.width);
+                EdgeFillKit::weightsRow(fill, inputs.luma, alpha, inputs.matte.get(), scratch.rect.x1, scratch.rect.y1 + row, scratch.width, rowWeights.data());
+                weights = rowWeights.data();
+            }
             for (int i = 0; i < scratch.width; ++i) {
                 const float a = alpha[i];
                 const float w = weights[i];
@@ -553,7 +594,15 @@ edgePushPasses(const EdgePushParams& params,
         list.stretchReachY += slices[i].radiusY;
     }
 
-    list.passes.push_back(Pass::point(false, prepareWorker(extend, params.fill, inputs)));
+    std::shared_ptr<ErodedWeights> eroded;
+    if (extend && ((s.erodeX != 0.) || (s.erodeY != 0.))) {
+        eroded = std::make_shared<ErodedWeights>();
+        Pass erosion = Pass::gather((int)std::ceil(std::fabs(s.erodeX)), (int)std::ceil(std::fabs(s.erodeY)), false, erodedWeightsWorker(eroded, params.fill, inputs, s.erodeX, s.erodeY));
+        erosion.growX = 0;
+        erosion.growY = 0;
+        list.passes.push_back(erosion);
+    }
+    list.passes.push_back(Pass::point(false, prepareWorker(extend, params.fill, inputs, eroded)));
     for (const Slice& slice : slices) {
         const LineFilterPtr filterX = std::make_shared<const BlurKernels::LineFilter>(BlurKernels::LineFilter::firGaussian(slice.sigmaX, 0, edgeMode));
         const LineFilterPtr filterY = std::make_shared<const BlurKernels::LineFilter>(BlurKernels::LineFilter::firGaussian(slice.sigmaY, 0, edgeMode));
@@ -589,8 +638,8 @@ edgePushPasses(const EdgePushParams& params,
         plan->slices.push_back(g);
         fits = fits && (slice.radiusX <= (int)gpu::kGpuBlurMaxRadius) && (slice.radiusY <= (int)gpu::kGpuBlurMaxRadius);
     }
-    // The recorder thresholds the source's alpha with a step: no other matte or ramp runs there.
-    fits = fits && (params.fill.matte == eEdgeFillMatteSourceAlpha) && (params.fill.softness <= 0.);
+    // The recorder thresholds the source's alpha with a step: no other matte, ramp or erosion runs there.
+    fits = fits && (params.fill.matte == eEdgeFillMatteSourceAlpha) && (params.fill.softness <= 0.) && (s.erodeX == 0.) && (s.erodeY == 0.);
     if (fits) {
         list.gpu = edgePushGpuRecorder(plan);
     }

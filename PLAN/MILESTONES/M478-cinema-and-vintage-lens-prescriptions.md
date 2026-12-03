@@ -91,3 +91,4 @@ Each batch transcribes about ten approved designs into `tools/optics/patent-lens
 - 2026-11-16 — **Every missing vintage design plus a wide cinema search (user, /cat-plan grill):** "also search for any lenses that we can find that aren't in the database or that list, focusing especially on cinema lenses, Zeiss super speed, standard, ultra and Master prime, cooke s, anamorphics, etc".
 - 2026-11-16 — **Product name plus a "(patent)" tag, with a confidence (user).**
 - 2026-11-16 — **Research all, transcribe in batches, after the user approves the list (user).**
+- 2026-12-03 — **BICONICX PARM layout unconfirmed (PM):** PARM 1 = x radius, PARM 2 = x conic, CURV/CONI = y section, from memory; TOROIDAL follows optiland's converter. Verify against a real biconic file before transcribing anamorphics. Lens tables reject anamorphic lenses, as they already did for cylinders.

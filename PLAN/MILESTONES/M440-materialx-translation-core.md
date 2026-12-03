@@ -39,13 +39,13 @@ The renderer-neutral half of F26 - MaterialX Rendering: a Hydra scene index filt
   - verify: gtest — standard_surface inlines to atomic nodes when the test backend doesn't map it, and stays whole when it does; a custom nodegraph nodedef in a temporary search path inlines; a node with no implementation is reported untranslatable.
   - size: L
 
-- [ ] M440.P1.T2 — Map nodes through a backend table
+- [x] M440.P1.T2 — Map nodes through a backend table
   - files: `Engine/Nodes/Scene/Mtlx/MtlxBackend.{h,cpp}`, `Engine/Nodes/Scene/Mtlx/MtlxTranslator.cpp`, `Tests/Scene/MtlxTranslator_Test.cpp`
   - approach: a `MtlxBackend` interface with the atomic set, direct-mapped nodes, a per-node mapping (target node id, input renames, scale, swizzle, constants, and an `expand` hook for a node that becomes a small native subgraph), terminal output names for surface, displacement and volume, and a `fallback()` network. The translator writes the mapped network back through `HdMaterialNetworkInterface`. An unmapped node marks the material untranslatable. A mapping flagged approximate records the parameter when its value differs from the nodedef default.
   - verify: gtest with a test backend — a two-node graph maps with renamed inputs and an `expand` subgraph; an unmapped node yields the fallback network and a diagnostic naming it; an approximate parameter at default records nothing, and away from default records one note.
   - size: L
 
-- [ ] M440.P1.T3 — Convert colour into the working space
+- [x] M440.P1.T3 — Convert colour into the working space
   - files: `Engine/Nodes/Scene/Mtlx/MtlxColour.{h,cpp}`, `Engine/Nodes/Scene/Mtlx/MtlxTranslator.cpp`, `Tests/Scene/MtlxColour_Test.cpp`
   - approach: resolve each colour value's colour space (its own, else its nodegraph's, else the document's) and convert constants into the project's OCIO working space through the project config (decision `2026-10-02-project-ocio-full-replacement`). Map MaterialX colour-space names to the config's names. Image nodes keep their space as an OCIO name for the backend. A name OCIO can't resolve marks the material untranslatable with an error naming it.
   - verify: gtest — an `srgb_texture` constant converts to the working space within 1e-5 of OCIO's own transform; a `lin_rec709` constant in an ACEScg working space converts; an unknown space gives the fallback and an error.
@@ -53,19 +53,19 @@ The renderer-neutral half of F26 - MaterialX Rendering: a Hydra scene index filt
 
 ## Phase 440.2: Hydra
 
-- [ ] M440.P2.T1 — Filter materials per renderer
+- [x] M440.P2.T1 — Filter materials per renderer
   - files: `Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.{h,cpp}`, `Engine/AppManager.cpp`, `Tests/Scene/MtlxSceneIndex_Test.cpp`
   - approach: `MtlxSceneIndex`, an `HdSingleInputFilteringSceneIndexBase` (not `HdMaterialFilteringSceneIndexBase`, which in USD 26.08 never runs for a context the input lacks and has `final` prim/notice methods), registered through `HdSceneIndexPluginRegistry` for each renderer that has a registered backend, per M439 - MaterialX Translation Spike's note (`Engine/Nodes/Scene/docs/materialx-translation.md`). Its material container adds the backend context to `GetNames()` when `mtlx` is present; `Get(<backend>)` returns the input's own backend context if one exists (native wins) and otherwise the translated `mtlx` network. Dirtying `material/mtlx` (prefix match, including whole-prim) also dirties `material/<backend>`; removing a prim evicts every cached entry at or below it. Results are cached per prim path and backend, keyed also on the project's OCIO config identity and working space, which are passed in per render instance. Add `MtlxSceneIndex_Test` covering context synthesis, native-wins, dirty propagation and eviction. Translation is safe to run from several sync threads.
   - verify: gtest on a retained scene index with a test backend — an `mtlx` material comes out mapped; a material with a native network is untouched; editing one parameter re-translates that material only (counted); two threads translating different materials agree with a serial run.
   - size: L
 
-- [ ] M440.P2.T2 — Report fallbacks and approximations
+- [x] M440.P2.T2 — Report fallbacks and approximations
   - files: `Engine/Nodes/Scene/Mtlx/MtlxDiagnostics.{h,cpp}`, `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Engine/Nodes/Scene/DelegateSupport.cpp`, `Tests/Scene/MtlxSceneIndex_Test.cpp`
   - approach: the filter writes each material's diagnostics to a per-render-index sink. `HydraRenderImpl` reads it after each sync and shows warnings in the same place as `DelegateSupport`'s lines (`DelegateSupport.cpp:256`): "<renderer> cannot translate MaterialX node <id> in materials: …" as a warning, approximations at info level. A material that translates cleanly on a later edit clears its line.
   - verify: gtest — an untranslatable material yields one warning line naming node and material; fixing it clears the line on the next sync; an approximation yields an info line only.
   - size: M
 
-- [ ] M440.P2.T3 — Open and reference `.mtlx` files
+- [x] M440.P2.T3 — Open and reference `.mtlx` files
   - files: `Engine/Nodes/Scene/USDRead.cpp`, `tools/ci/local/stage-bundle.sh`, `Tests/Scene/USDReadMtlx_Test.cpp`, small `.mtlx` and `.usda` fixtures under `Tests/Scene/data/`
   - approach: make sure `usdMtlx`'s file format plug-in is on the plug-in path in the build tree and the AppImage. Add `.mtlx` to USDRead's accepted extensions and file dialog filter. A `.mtlx` opened directly becomes a stage with its materials under `/MaterialX`.
   - verify: gtest — USDRead opens a `.mtlx` and lists its material prims; a `.usda` referencing the same `.mtlx` composes the material; both render with Storm without error.
@@ -73,19 +73,19 @@ The renderer-neutral half of F26 - MaterialX Rendering: a Hydra scene index filt
 
 ## Phase 440.3: Test harnesses and docs
 
-- [ ] M440.P3.T1 — Coverage test per backend
+- [x] M440.P3.T1 — Coverage test per backend
   - files: `Tests/Scene/MtlxCoverage_Test.cpp`, `Tests/Scene/data/mtlx/`
   - approach: walk every nodedef in the loaded libraries and, for each registered backend, decide whether it translates (directly or after inlining). Write a per-backend report under the build tree. Each backend has a committed known-unsupported JSON listing nodedefs with a reason; the test fails on any unsupported nodedef not in the list, and on a listed one that now translates. Lands with the test backend only; M442 - MoonRay MaterialX Backend and M443 - Cycles MaterialX Backend register theirs.
   - verify: gtest passes for the test backend with its list; removing one entry from the list makes it fail naming that nodedef.
   - size: M
 
-- [ ] M440.P3.T2 — Reference-parity harness
+- [x] M440.P3.T2 — Reference-parity harness
   - files: `Tests/Scene/MtlxParity.{h,cpp}`, `Tests/Scene/MtlxParity_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: wrap M439 - MaterialX Translation Spike's reference evaluator: for an atomic nodedef and input values, evaluate it over a fixed grid of positions and UVs into a float image. Add a helper that renders the same node through `USDRender` as an unlit card's emission at matching positions, and compares the two with a per-node tolerance. Here it is tested only on the reference side; the backends call it.
   - verify: gtest — the reference side evaluates noise3d and add_color3 deterministically twice in a row, and an add_color3 of known constants matches its analytic value.
   - size: M
 
-- [ ] M440.P3.T3 — Document MaterialX support
+- [x] M440.P3.T3 — Document MaterialX support
   - files: `Engine/Nodes/Scene/docs/MaterialX.md`, `Engine/Nodes/Scene/docs/USDRead.md`
   - approach: user docs — how MaterialX materials reach Cycles and MoonRay, native-wins precedence, colour handling, the magenta fallback and its warning, info notes for approximations, `.mtlx` input, custom libraries through `PXR_MTLX_PLUGIN_SEARCH_PATHS`. Leave per-renderer coverage sections for the backends to fill.
   - verify: the doc covers each Scope **In** item, and every behaviour it states is exercised by one of this milestone's tests.
@@ -103,3 +103,4 @@ The renderer-neutral half of F26 - MaterialX Rendering: a Hydra scene index filt
 - 2026-11-15 — **Surface, displacement and volume terminals (user).**
 - 2026-11-15 — **Approximations render with an info note (user):** the fallback is reserved for nodes with no translation.
 - 2026-12-03 — P2.T1 uses `MtlxSceneIndex` (an `HdSingleInputFilteringSceneIndexBase`) instead of an `HdMaterialFilteringSceneIndexBase` subclass, per M439's reviewed note (inbox change-request).
+- 2026-12-03 — Colour reaches `MtlxSceneIndex` through `HydraRender::Request::mtlxColour`; a colour change recolours existing indices in place rather than remaking the engine. A backend must map every node a default geometric property reads through (normal, tangent, texcoord), or materials using those defaults fall back. Gate green (run 47153938078), all nine MaterialX suites ran.

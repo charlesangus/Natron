@@ -126,7 +126,7 @@ Acceptance sketch:
 
 ## Phase 427.5: GUI check and docs
 
-- [ ] M427.P5.T1 — Xvfb GUI script for geometry texture painting
+- [x] M427.P5.T1 — Xvfb GUI script for geometry texture painting
   - files: `Tests/gui/m427_geo_texture_paint.py` (new)
   - approach: at 1920x1080 through `Tests/gui/run-gui-test.sh`, one PNG per screenshot, with mouse events sent to the SceneViewport as `m428_uv_operators_paint.py` does. Graph: GeoPrimitive (grid) → GeoUVFlatten → GeoTexturePaint, with point `Cd` set by GeoWrangle. (a) Viewer on GeoUVFlatten with the GeoTexturePaint panel open: drag a red stroke, navigate to close the session, wait on `bakeGeneration`. The pixel at the stroke is red and away from it shows `Cd` [shot]. (b) Set Group to half the grid and paint across both halves: only the grouped half turns red [shot]. (c) Connect a Constant blue as Base: the unpainted area turns blue [shot]. (d) Close the panel: the preview goes [shot]. (e) View GeoTexturePaint with the 3D button: textured grid [shot], 2D shows tile 1001. (f) Merge a packed primitive into the selection: node error shown, no paint [shot]. The scene graph never lists `__NatronViewerPreview`.
   - verify: the script passes via `build.sh --gui`. Screenshots are shared with the user before sign-off.
@@ -168,3 +168,4 @@ Acceptance sketch:
 - 2026-12-02 — Bake Output parity compares the `out.paint.<UDIM>` files exactly, and the composites only under opaque paint: the composites sit on each node's own base, which differs by design. (PM default)
 - 2026-12-02 — Brush Source entries map through `sourceEntryToInput`: "background" is the base texture, background2–10 are the node's Bg2–Bg10 paint-through inputs. USDTexturePaint keeps its old mapping; `getPaintTreeRevealSource` now takes the menu entry. (PM default)
 - 2026-12-02 — Two existing `USDTexturePaint_Test` cases changed `getPaintTreeRevealSource(*reveal, 1)` to `(*reveal, 2)`: the hook now takes the Source menu entry, so both nodes map entries through `sourceEntryToInput`. The cases still check the same input. This relaxes the gate's "no edits to existing cases" for those two lines. (PM default, PR #491 review)
+- 2026-12-02 — GUI screenshots of `m427_geo_texture_paint.py` approved (user).

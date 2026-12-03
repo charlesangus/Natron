@@ -219,6 +219,14 @@ try:
             report("NOTE %s is missing or a Git LFS pointer: nothing to check" % CR2)
             return
 
+        # The fitted viewer is below 100%, where the Fast preference skips the dual blend and capture
+        # sharpening that RawDemosaic's views show.
+        zoomed_out = NatronEngine.natron.getSettings().getParam("zoomedOutDemosaic")
+        require(zoomed_out is not None, "Preferences have zoomedOutDemosaic")
+        options = [zoomed_out.getOption(i) for i in range(zoomed_out.getNumOptions())]
+        require("full" in options, "zoomedOutDemosaic offers full (%r)" % options)
+        zoomed_out.setValue(options.index("full"))
+
         read = app.createReader(CR2)
         require(read is not None, "create a Read for the CR2")
         read.setPosition(0, 0)

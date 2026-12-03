@@ -648,11 +648,13 @@ NodeGraphLowDetailLayer::paintHalos(QPainter* painter,
         if (!node || !node->isVisible() || !isFaded(node)) {
             continue;
         }
-        QGraphicsItem* halo = node->getStateIndicator();
+        const NodeGraphRectItem* halo = node->getStateIndicator();
         if (!halo || !halo->isVisible()) {
             continue;
         }
-        collectNodeChild(halo, transformToParent(halo), 1., _graph->isDoingPreviewRender, exposed, &bucket);
+        // Without the item's hairline outline: aliased drawing widens it to a whole pixel, which at
+        // these zooms covers the about one pixel wide ring and turns the halo into a black line.
+        addRect(&bucket, Qt::NoPen, halo->brush(), 1., halo->rect(), halo->getCornerRadiusPx(), transformToParent(halo));
     }
     drawBucket(painter, bucket, viewHints, widget);
 }

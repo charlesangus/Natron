@@ -32,6 +32,7 @@
 #include <iostream>
 #include <list>
 #include <map>
+#include <regex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -96,6 +97,60 @@ knownIssues()
     return ret;
 }
 
+// What MoonRay says when it refuses a shader the sweep leaves at its defaults because an input the
+// shader cannot do without is unset there, with why that is the defaults' doing and not a fault of
+// the authoring. A pattern matches a reason whole.
+struct DefaultsReason {
+    const char* pattern;
+    const char* why;
+};
+
+const DefaultsReason kDefaultsReasons[] = {
+    { "FATAL: failed to open texture file \"\" \\(\\)", "the texture's file is empty by default" },
+    { "texture:  is not valid", "the texture's file is empty by default" },
+    { "You must specify a valid \\.vdb filename", "the .vdb file is empty by default" },
+    { "CombineNormalMap: No input normal objects provided\\.", "the normal inputs are unbound by default" },
+    { "CombineNormalMap not connected properly", "the normal inputs are unbound by default" },
+    { "part \"\" fail to provide primitive attribute \"scatter_tag\" required by shading network \"[^\"]*\"", "the map reads a scatter_tag primvar the box has not" },
+    { "part \"\" fail to provide primitive attribute \"ref_P\" required by shading network \"[^\"]*\"", "the map reads reference positions (ref_P) the box has not" },
+};
+
+// When warning is only MoonRay's refusal of materials, every one for a reason of kDefaultsReasons,
+// a line per refusal with why it is accepted; empty otherwise, a refusal list cut short included.
+std::string
+defaultsRefusals(const std::string& warning)
+{
+    static const std::string head = "MoonRay could not render these materials as authored: ";
+    if (warning.compare(0, head.size(), head) != 0) {
+        return std::string();
+    }
+    std::string ret;
+    size_t at = head.size();
+    for (;;) {
+        bool matched = false;
+        for (const DefaultsReason& reason : kDefaultsReasons) {
+            const std::regex refusal(std::string("/[^ ]+ \\(") + reason.pattern + "\\)");
+            std::smatch found;
+            if (std::regex_search(warning.cbegin() + at, warning.cend(), found, refusal, std::regex_constants::match_continuous)) {
+                ret += found.str() + ": " + reason.why + "\n";
+                at += found.length();
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
+            return std::string();
+        }
+        if (at == warning.size()) {
+            return ret;
+        }
+        if (warning.compare(at, 2, ", ") != 0) {
+            return std::string();
+        }
+        at += 2;
+    }
+}
+
 bool
 allFinite(const MoonRayRender& render)
 {
@@ -123,13 +178,19 @@ class USDRenderMoonRayShadersTest
 protected:
     // What rendering a shader on its terminal brings that the plain DwaBaseMaterial baseline did
     // not: the node's warning, the delegate's warnings and pixels that are not finite. Empty when
-    // clean.
+    // clean. A node warning that only refuses the shader's unset inputs at its defaults is no
+    // problem: its refusals go to *accepted instead.
     std::string problemsOf(const MoonRayRender& render,
-                           const MoonRayRender& baseline)
+                           const MoonRayRender& baseline,
+                           std::string* accepted)
     {
         std::ostringstream ret;
+        accepted->clear();
         if (!render.warning.empty() && (render.warning != baseline.warning)) {
-            ret << "node warning: " << render.warning << "\n";
+            *accepted = defaultsRefusals(render.warning);
+            if (accepted->empty()) {
+                ret << "node warning: " << render.warning << "\n";
+            }
         }
         const std::set<std::string> known(baseline.delegateWarnings.begin(), baseline.delegateWarnings.end());
         for (const std::string& message : render.delegateWarnings) {
@@ -277,10 +338,13 @@ protected:
                 MoonRayRender image;
                 std::string failure;
                 if (render(&image, &failure)) {
-                    const std::string found = problemsOf(image, baseline);
+                    std::string accepted;
+                    const std::string found = problemsOf(image, baseline, &accepted);
                     if (!found.empty()) {
                         problems[id] = found;
                         result = found;
+                    } else if (!accepted.empty()) {
+                        result = "refused at its defaults only:\n" + accepted;
                     }
                 } else {
                     problems[id] = "the render failed: " + failure + "\n";
@@ -317,7 +381,8 @@ protected:
 };
 
 // Every MoonRay shader node renders on its terminal with nothing for the node or the delegate to
-// warn about, but those listed in MoonRayShaderKnownIssues.json with the reason the user accepted.
+// warn about, but those listed in MoonRayShaderKnownIssues.json with the reason the user accepted,
+// and those MoonRay refuses only for an input left unset at the shader's defaults (kDefaultsReasons).
 // A listed node that renders clean is a stale entry and fails too, so the list only shrinks. The
 // result of each node is printed. Each render starts a MoonRay render process, so the shaders are
 // split across suites, each its own ctest entry within the suite timeout and the watchdog's limit.

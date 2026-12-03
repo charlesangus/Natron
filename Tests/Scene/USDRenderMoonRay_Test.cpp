@@ -147,6 +147,7 @@ namespace {
 const char* const kFixture = NATRON_TESTS_FIXTURES_DIR "/scene-moonray.usda";
 // The fixture with a PortalLight, which hdMoonray has no Hydra prim type for.
 const char* const kPortalFixture = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-portal.usda";
+const char* const kLooksPlane = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-looks-plane.usda";
 // A quad with the same image as a plain JPEG, as a plain PNG, and through maketx.
 const char* const kTexturedJpg = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-textured.usda";
 const char* const kTexturedPng = NATRON_TESTS_FIXTURES_DIR "/scene-moonray-textured-png.usda";
@@ -768,9 +769,9 @@ TEST_F(USDRenderMoonRayTest, ASessionLoadingItsSceneIsNotFailedByTheEngineBound)
     HydraRender::release(&owner);
 }
 
-// A texture file MoonRay's render process cannot open is reported there, in another process: the
-// error it logs reaches the render's warning, which names the file. hdMoonray drops a texture whose
-// path does not resolve before the render process sees it, so the file exists and is not an image.
+// An error MoonRay's render process logs while it prepares the render, in another process, reaches
+// the render's warning, which names the shader and MoonRay's reason. An ImageMap shader authored
+// without a texture file is not a texture Natron can name, so only the forwarded line is the source.
 TEST_F(USDRenderMoonRayTest, ARenderProcessErrorReachesTheRendersWarning)
 {
     if (!moonRayOrSkip()) {
@@ -778,18 +779,23 @@ TEST_F(USDRenderMoonRayTest, ARenderProcessErrorReachesTheRendersWarning)
     }
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
-    const std::string texturePath = tmp.path().toStdString() + "/unreadable-texture.png";
-    const QString scenePath = tmp.path() + QString::fromUtf8("/unreadable-texture.usda");
-    {
-        QFile texture(QString::fromStdString(texturePath));
-        ASSERT_TRUE(texture.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        ASSERT_GT(texture.write("not an image\n"), 0);
-    }
-    std::string text = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n";
-    text += std::string("    subLayers = [@") + kTexturedJpg + "@]\n)\n";
-    text += "over \"World\"\n{\n    over \"Looks\"\n    {\n        over \"Textured\"\n        {\n            over \"Texture\"\n            {\n";
-    text += "                asset inputs:file = @" + texturePath + "@\n";
-    text += "            }\n        }\n    }\n}\n";
+    const QString scenePath = tmp.path() + QString::fromUtf8("/empty-image-map.usda");
+    std::string text = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxis = \"Y\"\n";
+    text += std::string("    subLayers = [@") + kLooksPlane + "@]\n)\n";
+    text += "over \"World\"\n{\n"
+            "    over \"Plane\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+            "        rel material:binding = </World/Looks/EmptyMap>\n    }\n"
+            "    def Scope \"Looks\"\n    {\n"
+            "        def Material \"EmptyMap\"\n        {\n"
+            "            token outputs:moonray:surface.connect = </World/Looks/EmptyMap/Dwa.outputs:out>\n"
+            "            def Shader \"Dwa\"\n            {\n"
+            "                uniform token info:id = \"DwaBaseMaterial\"\n"
+            "                color3f inputs:albedo.connect = </World/Looks/EmptyMap/Image.outputs:out>\n"
+            "                token outputs:out\n            }\n"
+            "            def Shader \"Image\"\n            {\n"
+            "                uniform token info:id = \"ImageMap\"\n"
+            "                token outputs:out\n            }\n"
+            "        }\n    }\n}\n";
     {
         QFile file(scenePath);
         ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
@@ -801,13 +807,14 @@ TEST_F(USDRenderMoonRayTest, ARenderProcessErrorReachesTheRendersWarning)
     std::vector<RenderedPlane> planes;
     ASSERT_TRUE(renderAll(node, &planes));
 
-    ASSERT_TRUE(node->hasPersistentMessage()) << "no warning of the texture the render process could not open";
+    ASSERT_TRUE(node->hasPersistentMessage()) << "no warning of the shader the render process could not prepare";
     QString message;
     int type = 0;
     node->getPersistentMessage(&message, &type, false);
     EXPECT_EQ((int)eMessageTypeWarning, type) << message.toStdString();
-    EXPECT_TRUE(message.contains(QString::fromUtf8("could not read these texture files"))) << message.toStdString();
-    EXPECT_TRUE(message.contains(QString::fromStdString(texturePath))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("could not render these materials as authored"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/World/Looks/EmptyMap/Image"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("failed to open texture file \"\""))) << message.toStdString();
 }
 
 // With the per-effect thread count at 2, USDRender's MoonRay session renders on 2 threads. Arras

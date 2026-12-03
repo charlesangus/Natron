@@ -274,6 +274,17 @@ TEST(MoonRayAovs, KeepsMoonRaysTextForEachPrimOnce)
     EXPECT_EQ(std::string("MoonRay could not render these prims as authored: /World/Ground (unknown Rprim type foo), /World/Ground (another problem)"), warning);
 }
 
+TEST(MoonRayAovs, DropsMoonRaysRepeatCountFromTheReason)
+{
+    const PXR_NS::UsdStageRefPtr stage = lightStage();
+    std::vector<MoonRayAovs::Notice> notices;
+    notices.push_back(notice(MoonRayAovs::Notice::eLevelError, "/World/Ground: (3 times) unknown Rprim type foo"));
+    notices.push_back(notice(MoonRayAovs::Notice::eLevelError, "/World/Ground: unknown Rprim type foo"));
+
+    const std::string warning = MoonRayAovs::warningText(stage, std::vector<MoonRayAovs::Light>(), notices);
+    EXPECT_EQ(std::string("MoonRay could not render these prims as authored: /World/Ground (unknown Rprim type foo)"), warning);
+}
+
 TEST(MoonRayAovs, DropsOnlyTheFrameHoldPrimvarNoticesThatAreNotTranslated)
 {
     const PXR_NS::UsdStageRefPtr stage = lightStage();

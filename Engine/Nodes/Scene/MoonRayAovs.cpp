@@ -467,8 +467,13 @@ namespace {
             return std::string();
         }
         const size_t last = rest.find_last_not_of(" \t\r\n");
+        std::string message = rest.substr(first, last - first + 1);
+        // MoonRay's logger prefixes a line it has repeated with its count, which would make the
+        // warning differ from one render to the next.
+        static const std::regex repeated("^\\([0-9]+ times\\)[ \t]*");
+        message = std::regex_replace(message, repeated, "");
 
-        return rest.substr(first, last - first + 1);
+        return message;
     }
 
     // The nearest prim at or above path on stage.

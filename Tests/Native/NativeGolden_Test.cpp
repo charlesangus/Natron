@@ -38,6 +38,7 @@
 #include "NativeParity.h"
 #include "SplineWarpTestCurves.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/ImageLayerDesc.h"
@@ -816,7 +817,7 @@ TEST_F(NativeGoldenTest, EdgePush)
             return false;
         }
         const ImageLayerDesc desc("edge", std::vector<std::string>(1, "mask"));
-        const LayerRegistry::AddResult added = project->addLayer(desc, LayerRegistryEntry::eOriginUser, &error);
+        const LayerRegistry::AddResultEnum added = project->addLayer(desc, LayerRegistryEntry::eOriginUser, &error);
         if (added != LayerRegistry::eAddResultAdded && added != LayerRegistry::eAddResultUnchanged) {
             return false;
         }

@@ -62,7 +62,7 @@ Code (origin/main, 2026-11-29):
 
 ## Phase 657.2: Shift-drop
 
-- [ ] M657.P2.T1 — Prefill control in the Tab menu launch
+- [x] M657.P2.T1 — Prefill control in the Tab menu launch
   - files: `Gui/TabMenuBridge.h`, `Gui/TabMenuBridge.cpp`, `Gui/Resources/TabTabTab/tabtabtab_natron.py`,
     `Gui/Resources/TabTabTab/tabtabtab_nuke_core.py`
   - approach: add `std::optional<std::string> initialText` to `LaunchContext`. An engaged empty string

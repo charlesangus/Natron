@@ -28,6 +28,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -71,10 +72,13 @@ protected:
         return path;
     }
 
-    static void addBag(Exiv2::XmpData& xmp, const char* key, const char* value)
+    // XmpData::add refuses a key that is already present, so every item must go into one bag.
+    static void addBag(Exiv2::XmpData& xmp, const char* key, std::initializer_list<const char*> values)
     {
         Exiv2::Value::UniquePtr v = Exiv2::Value::create(Exiv2::xmpBag);
-        v->read(value);
+        for (const char* value : values) {
+            v->read(value);
+        }
         xmp.add(Exiv2::XmpKey(key), v.get());
     }
 
@@ -125,8 +129,7 @@ TEST_F(PhotoMetadataTest, ReadsExifAndXmpFromImage)
         exif["Exif.GPSInfo.GPSLongitudeRef"] = "E";
         exif["Exif.GPSInfo.GPSLongitude"] = "20/1 0/1 0/1";
         Exiv2::XmpData& xmp = image->xmpData();
-        addBag(xmp, "Xmp.dc.subject", "landscape");
-        addBag(xmp, "Xmp.dc.subject", "mountain");
+        addBag(xmp, "Xmp.dc.subject", { "landscape", "mountain" });
         xmp["Xmp.xmp.Rating"] = "4";
         xmp["Xmp.xmp.Label"] = "Green";
         image->writeMetadata();
@@ -170,7 +173,7 @@ TEST_F(PhotoMetadataTest, SidecarOverridesImage)
         ASSERT_TRUE(image != nullptr);
         image->readMetadata();
         image->exifData()["Exif.Image.Make"] = "ACME";
-        addBag(image->xmpData(), "Xmp.dc.subject", "fromImage");
+        addBag(image->xmpData(), "Xmp.dc.subject", { "fromImage" });
         image->xmpData()["Xmp.xmp.Rating"] = "2";
         image->writeMetadata();
     }
@@ -178,7 +181,7 @@ TEST_F(PhotoMetadataTest, SidecarOverridesImage)
         Exiv2::XmpParser::initialize();
         Exiv2::XmpProperties::registerNs(kPhotoXmpNamespaceUri, kPhotoXmpNamespacePrefix);
         Exiv2::XmpData xmp;
-        addBag(xmp, "Xmp.dc.subject", "fromSidecar");
+        addBag(xmp, "Xmp.dc.subject", { "fromSidecar" });
         xmp["Xmp.xmp.Rating"] = "-1";
         xmp["Xmp.nucleon.Pick"] = "1";
         writeSidecarPacket(path, xmp);

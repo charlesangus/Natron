@@ -57,7 +57,7 @@ Deps: M292 - Traced Lens Bokeh.
 
 ## Phase 476.3: Docs and GUI
 
-- [ ] M476.P3.T1 — Goldens, docs and GUI check
+- [x] M476.P3.T1 — Goldens, docs and GUI check
   - files: `Tests/Native/goldens/ZDefocus/` (anamorphic golden), `Engine/Nodes/Filter/docs/ZDefocus.md`, `Engine/Nodes/Filter/docs/Defocus.md`, `Tests/gui/m476_anamorphic.py` (new)
   - approach: A golden of the 2× fixture on a point grid, desqueezed. Docs explain the 2D table, the plate choice and Auto's rule. The GUI script screenshots a squeezed (PAR 2) and a desqueezed render.
   - verify: `ctest -R "NativeZDefocus|LensTable|LensTrace"` passes; the GUI script passes, and its screenshots are collected for F13 - ZDefocus Rework's UAT.

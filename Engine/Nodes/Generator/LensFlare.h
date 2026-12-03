@@ -28,15 +28,31 @@
 
 #include "Global/Macros.h"
 
+#include <mutex>
+#include <string>
+#include <vector>
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Image/NativeGenerator.h"
 #include "Engine/Optics/ApertureKnobs.h"
 #include "Engine/Optics/LensKnobs.h"
+#include "Serialization/SerializationFwd.h"
 
 #define PLUGINID_NATRON_LENSFLARE "LensFlare"
 #define PLUGIN_MAJOR_NATRON_LENSFLARE 1
 
 #define kLensFlareInputGhostAperture 0
+
+#define kLensFlareParamAddLight "addLight"
+#define kLensFlareParamLights "lights"
+#define kLensFlareParamLightPrefix "light"
+#define kLensFlareParamRemoveLightPrefix "removeLight"
+#define kLensFlareLightEnabledSuffix "Enabled"
+#define kLensFlareLightPositionSuffix "Position"
+#define kLensFlareLightIntensitySuffix "Intensity"
+#define kLensFlareLightIlluminantSuffix "Illuminant"
+#define kLensFlareLightTintSuffix "Tint"
+#define kLensFlareDefaultIlluminant "D65"
 
 #define kLensFlareParamSensorSize "sensorSize"
 #define kLensFlareParamFStop "fStop"
@@ -67,6 +83,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+struct LensFlareLightSnapshot;
+
 inline constexpr InputSpec kLensFlareInputs[] = {
     InputSpec { .label = "Ghost Aperture", .role = InputRole::Aux, .optional = true },
 };
@@ -75,6 +93,13 @@ inline constexpr InputSpec kLensFlareInputs[] = {
  * @brief LensFlare: ghosts of lights traced through a lens prescription, emitted as light with
  * alpha 0. It has no Source input; the optional Ghost Aperture input feeds the ghost aperture's
  * image layer.
+ *
+ * Each light is a numbered group of knobs, light<N> holding light<N>Enabled, light<N>Position,
+ * light<N>Intensity, light<N>Illuminant, light<N>Tint and the removeLight<N> button. Add Light
+ * creates the group numbered one past the highest, and a light keeps its number for its whole
+ * life: removing light 2 of 3 leaves lights 1 and 3. The hidden lights knob lists the live
+ * numbers, such as "1 3"; it is what a project saves, and loading creates the groups it lists
+ * before the knob values are restored into them.
  **/
 struct LensFlareOp {
     struct Params {
@@ -125,7 +150,51 @@ struct LensFlareOp {
 
     GpuOpRef gpu(const Params& params) const;
 
-    bool knobChanged(KnobI* k) const;
+    bool knobChanged(KnobI* k);
+
+    /**
+     * @brief Creates the light groups serialization's lights knob lists and deletes the others,
+     * so that the values it holds have knobs to be restored into.
+     **/
+    void onKnobsAboutToBeLoaded(KnobHolder* knobHolder,
+                                const Serialization::NodeSerialization& serialization);
+
+    struct LightKnobs {
+        int number = 0;
+        KnobGroupWPtr group;
+        KnobBoolWPtr enabled;
+        KnobDoubleWPtr position;
+        KnobDoubleWPtr intensity;
+        KnobChoiceWPtr illuminant;
+        KnobColorWPtr tint;
+        KnobButtonWPtr remove;
+    };
+
+    /**
+     * @brief The script name of light number's knob with suffix, such as light2Position; the
+     * light's group with an empty suffix.
+     **/
+    static std::string lightKnobName(int number,
+                                     const char* suffix);
+
+    /**
+     * @brief The live lights, in increasing number.
+     **/
+    std::vector<LightKnobs> lights() const;
+
+    std::vector<int> lightNumbers() const;
+
+    /**
+     * @brief Creates a light numbered one past the highest, as one undoable edit. Returns its
+     * number, 0 on failure.
+     **/
+    int addLight();
+
+    /**
+     * @brief Deletes light number, animated or not, as one undoable edit that brings it back
+     * with its values, animation and expressions.
+     **/
+    bool removeLight(int number);
 
     Optics::LensKnobs lensKnobs;
     Optics::ApertureKnobs ghostAperture;
@@ -145,6 +214,27 @@ struct LensFlareOp {
     KnobDoubleWPtr ghostDistance;
     KnobDoubleWPtr ghostVignette;
     KnobChoiceWPtr ghostResolution;
+
+private:
+    friend class LensFlareLightsCommand;
+
+    bool createLight(int number);
+    bool deleteLight(int number);
+    LensFlareLightSnapshot captureLight(int number) const;
+    void restoreLight(const LensFlareLightSnapshot& snapshot);
+    void recordLightsEdit(const std::vector<LensFlareLightSnapshot>& removed,
+                          const std::vector<LensFlareLightSnapshot>& added,
+                          const std::string& text);
+    void writeLightList();
+    void lightsChanged();
+
+    KnobHolder* effectHolder = nullptr;
+    KnobPageWPtr lightPage;
+    KnobButtonWPtr addLightButton;
+    KnobStringWPtr lightList;
+    mutable std::mutex lightsMutex;
+    std::vector<LightKnobs> lightGroups;
+    bool panelRefreshPending = false;
 };
 
 static_assert(PointOp<LensFlareOp>);

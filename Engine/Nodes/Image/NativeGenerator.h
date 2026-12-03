@@ -35,6 +35,7 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/RectD.h"
+#include "Serialization/SerializationFwd.h"
 
 #define kNativeGeneratorSourceInputLabel "Source"
 
@@ -194,8 +195,10 @@ generatorDefaultExtent()
  * output metadata and frame range. Its knobs are the generator's, then the op's, on one
  * "Controls" page. An op with a `const NativeGenerator* generator` member gets it pointed at the
  * node's, so that bake() can read the region of definition and pixel aspect ratio. An op with a
- * `bool knobChanged(KnobI*)` member sees the knob changes the generator does not handle. A
- * generator has no Source input but may have optional Aux inputs.
+ * `bool knobChanged(KnobI*)` member sees the knob changes the generator does not handle. An op
+ * with an `onKnobsAboutToBeLoaded(KnobHolder*, const Serialization::NodeSerialization&)` member
+ * is given a saved node before its knob values are restored, to create the knobs it made at
+ * run time. A generator has no Source input but may have optional Aux inputs.
  **/
 template <typename OP, const NodeSpec& SPEC = OP::kNodeSpec>
 class GeneratorNode
@@ -270,6 +273,15 @@ protected:
             return this->op().knobChanged(k) || handled;
         } else {
             return handled;
+        }
+    }
+
+    virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL
+    {
+        if constexpr (requires(OP& o, KnobHolder* h, const Serialization::NodeSerialization& s) { o.onKnobsAboutToBeLoaded(h, s); }) {
+            if (serialization) {
+                this->op().onKnobsAboutToBeLoaded(static_cast<KnobHolder*>(this), *serialization);
+            }
         }
     }
 

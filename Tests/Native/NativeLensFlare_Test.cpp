@@ -25,13 +25,16 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <list>
+#include <memory>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 #include "NativeParity.h"
@@ -49,6 +52,8 @@
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RenderScale.h"
+#include "Engine/UndoCommand.h"
+#include "Engine/UndoRecorder.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -86,6 +91,75 @@ regionOfDefinition(const NodePtr& node)
 
     return rod;
 }
+
+std::string
+lightKnob(int number,
+          const char* suffix)
+{
+    return LensFlareOp::lightKnobName(number, suffix);
+}
+
+bool
+hasLight(const NodePtr& node,
+         int number)
+{
+    return bool(node->getKnobByName(lightKnob(number, "")));
+}
+
+std::string
+lightList(const NodePtr& node)
+{
+    KnobStringPtr list = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(kLensFlareParamLights));
+
+    return list ? list->getValue() : std::string("<no lights knob>");
+}
+
+// Keeps every record, so that a test can undo and redo the last one.
+class LightsRecorder
+    : public UndoRecorderI {
+public:
+    LightsRecorder()
+        : UndoRecorderI()
+        , depth(0)
+        , serial(0)
+        , commands()
+    {
+    }
+
+    virtual void openStep(const std::string& /*text*/) OVERRIDE FINAL
+    {
+        if (depth++ == 0) {
+            ++serial;
+        }
+    }
+
+    virtual void closeStep() OVERRIDE FINAL
+    {
+        if (depth > 0) {
+            --depth;
+        }
+    }
+
+    virtual bool isCapturing() const OVERRIDE FINAL
+    {
+        return depth > 0;
+    }
+
+    virtual std::uint64_t getCaptureSerial() const OVERRIDE FINAL
+    {
+        return serial;
+    }
+
+    virtual void record(const UndoCommandPtr& command,
+                        const UndoTouched& /*touched*/) OVERRIDE FINAL
+    {
+        commands.push_back(command);
+    }
+
+    int depth;
+    std::uint64_t serial;
+    std::vector<UndoCommandPtr> commands;
+};
 
 } // namespace
 
@@ -254,4 +328,151 @@ TEST_F(NativeLensFlareTest, RendersBlackWithAlphaZero)
 TEST_F(NativeLensFlareTest, RegisteredIdentity)
 {
     expectNativeIdentity(PLUGINID_NATRON_LENSFLARE, PLUGIN_MAJOR_NATRON_LENSFLARE, "LensFlare");
+}
+
+TEST_F(NativeLensFlareTest, LightOneExistsWithItsDefaults)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+
+    EXPECT_EQ(std::string("1"), lightList(node));
+    EXPECT_FALSE(hasLight(node, 2));
+    KnobGroupPtr group = findKnob<KnobGroup>(node, lightKnob(1, "").c_str());
+    ASSERT_TRUE(group != nullptr);
+    EXPECT_EQ(std::string("Light 1"), group->getLabel());
+    KnobBoolPtr enabled = findKnob<KnobBool>(node, lightKnob(1, kLensFlareLightEnabledSuffix).c_str());
+    ASSERT_TRUE(enabled != nullptr);
+    EXPECT_TRUE(enabled->getValue());
+    EXPECT_EQ(std::string("Light 1 Enabled"), enabled->getLabel());
+    KnobDoublePtr position = findKnob<KnobDouble>(node, lightKnob(1, kLensFlareLightPositionSuffix).c_str());
+    ASSERT_TRUE(position != nullptr);
+    ASSERT_EQ(2, position->getDimension());
+    EXPECT_EQ(32., position->getValue(0));
+    EXPECT_EQ(24., position->getValue(1));
+    EXPECT_TRUE(position->getHasHostOverlayHandle());
+    EXPECT_EQ(std::string("Light 1 Position"), position->getLabel());
+    KnobDoublePtr intensity = findKnob<KnobDouble>(node, lightKnob(1, kLensFlareLightIntensitySuffix).c_str());
+    ASSERT_TRUE(intensity != nullptr);
+    EXPECT_EQ(1., intensity->getValue());
+    KnobChoicePtr illuminant = findKnob<KnobChoice>(node, lightKnob(1, kLensFlareLightIlluminantSuffix).c_str());
+    ASSERT_TRUE(illuminant != nullptr);
+    EXPECT_EQ(std::string(kLensFlareDefaultIlluminant), illuminant->getEntries_mt_safe()[illuminant->getValue()].id);
+    KnobColorPtr tint = findKnob<KnobColor>(node, lightKnob(1, kLensFlareLightTintSuffix).c_str());
+    ASSERT_TRUE(tint != nullptr);
+    ASSERT_EQ(3, tint->getDimension());
+    for (int d = 0; d < 3; ++d) {
+        EXPECT_EQ(1., tint->getValue(d)) << d;
+    }
+}
+
+// Lights added and animated survive a save and a load; Remove Light takes one out without
+// renumbering the others, and undoes and redoes as one record.
+TEST_F(NativeLensFlareTest, LightsSurviveSaveLoadAndRemoveUndoes)
+{
+    resetProject();
+    ProjectPtr project = getApp()->getProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+
+    KnobButtonPtr add = findKnob<KnobButton>(node, kLensFlareParamAddLight);
+    ASSERT_TRUE(add != nullptr);
+    add->trigger();
+    add->trigger();
+    EXPECT_EQ(std::string("1 2 3"), lightList(node));
+    ASSERT_TRUE(hasLight(node, 2) && hasLight(node, 3));
+
+    KnobDoublePtr position = findKnob<KnobDouble>(node, lightKnob(2, kLensFlareLightPositionSuffix).c_str());
+    ASSERT_TRUE(position != nullptr);
+    position->setValueAtTime(1., 10., ViewSpec::all(), 0);
+    position->setValueAtTime(10., 50., ViewSpec::all(), 0);
+    KnobDoublePtr intensity = findKnob<KnobDouble>(node, lightKnob(3, kLensFlareLightIntensitySuffix).c_str());
+    ASSERT_TRUE(intensity != nullptr);
+    intensity->setValue(4.);
+    position.reset();
+    intensity.reset();
+    add.reset();
+
+    const std::string name = node->getScriptName();
+    node.reset();
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("lensflare-lights.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    node = project->getNodeByName(name);
+    ASSERT_TRUE(node != nullptr);
+    EXPECT_EQ(std::string("1 2 3"), lightList(node));
+    EXPECT_TRUE(hasLight(node, 1));
+    EXPECT_TRUE(hasLight(node, 2));
+    EXPECT_TRUE(hasLight(node, 3));
+    EXPECT_FALSE(hasLight(node, 4));
+    position = findKnob<KnobDouble>(node, lightKnob(2, kLensFlareLightPositionSuffix).c_str());
+    ASSERT_TRUE(position != nullptr);
+    EXPECT_EQ(2, position->getKeyFramesCount(ViewSpec::current(), 0));
+    EXPECT_EQ(10., position->getValueAtTime(1., 0));
+    EXPECT_EQ(50., position->getValueAtTime(10., 0));
+    intensity = findKnob<KnobDouble>(node, lightKnob(3, kLensFlareLightIntensitySuffix).c_str());
+    ASSERT_TRUE(intensity != nullptr);
+    EXPECT_EQ(4., intensity->getValue());
+    position.reset();
+    intensity.reset();
+
+    std::shared_ptr<LightsRecorder> recorder = std::make_shared<LightsRecorder>();
+    getApp()->setUndoRecorder(recorder);
+    {
+        KnobButtonPtr remove = findKnob<KnobButton>(node, (std::string(kLensFlareParamRemoveLightPrefix) + "2").c_str());
+        ASSERT_TRUE(remove != nullptr);
+        UndoStepGuard step(getApp(), "test");
+        remove->trigger();
+    }
+    ASSERT_EQ(1u, recorder->commands.size());
+    EXPECT_EQ(std::string("1 3"), lightList(node));
+    EXPECT_TRUE(hasLight(node, 1));
+    EXPECT_FALSE(hasLight(node, 2));
+    EXPECT_FALSE(bool(node->getKnobByName(lightKnob(2, kLensFlareLightPositionSuffix))));
+    EXPECT_TRUE(hasLight(node, 3));
+
+    {
+        UndoReplayGuard replaying(getApp());
+        recorder->commands.back()->undo();
+    }
+    EXPECT_EQ(std::string("1 2 3"), lightList(node));
+    position = findKnob<KnobDouble>(node, lightKnob(2, kLensFlareLightPositionSuffix).c_str());
+    ASSERT_TRUE(position != nullptr);
+    EXPECT_EQ(2, position->getKeyFramesCount(ViewSpec::current(), 0));
+    EXPECT_EQ(10., position->getValueAtTime(1., 0));
+    EXPECT_EQ(50., position->getValueAtTime(10., 0));
+    EXPECT_TRUE(position->getHasHostOverlayHandle());
+    position.reset();
+
+    {
+        UndoReplayGuard replaying(getApp());
+        recorder->commands.back()->redo();
+    }
+    EXPECT_EQ(std::string("1 3"), lightList(node));
+    EXPECT_FALSE(hasLight(node, 2));
+
+    // The next light is numbered past the highest, not into the gap.
+    {
+        KnobButtonPtr add2 = findKnob<KnobButton>(node, kLensFlareParamAddLight);
+        ASSERT_TRUE(add2 != nullptr);
+        UndoStepGuard step(getApp(), "test");
+        add2->trigger();
+    }
+    ASSERT_EQ(2u, recorder->commands.size());
+    EXPECT_EQ(std::string("1 3 4"), lightList(node));
+    {
+        UndoReplayGuard replaying(getApp());
+        recorder->commands.back()->undo();
+    }
+    EXPECT_EQ(std::string("1 3"), lightList(node));
+    EXPECT_FALSE(hasLight(node, 4));
+
+    recorder->commands.clear();
+    getApp()->setUndoRecorder(UndoRecorderPtr());
 }

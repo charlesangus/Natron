@@ -25,22 +25,56 @@
 
 #include "LensFlare.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <climits>
+#include <cstdlib>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <stdexcept>
 #include <string>
+#include <utility>
+#include <variant>
 #include <vector>
 
+#include <QtCore/QTimer>
+
+#include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
+#include "Engine/Optics/Spectral.h"
+#include "Engine/UndoCommand.h"
+#include "Engine/UndoRecorder.h"
+#include "Serialization/KnobSerialization.h"
+#include "Serialization/NodeSerialization.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuRecord.h"
 #endif
 
 NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief A light's knob values as they were, to bring the light back as it was after it is
+ * deleted: values, animation and expressions, keyed by the suffix of each knob's name.
+ **/
+struct LensFlareLightSnapshot {
+    struct Value {
+        std::string suffix;
+        KnobIPtr values;
+        std::vector<std::string> expressions;
+        std::vector<bool> expressionsHaveRet;
+    };
+
+    int number = 0;
+    std::vector<Value> values;
+};
 
 namespace {
 std::string
@@ -144,12 +178,128 @@ addChoice(KnobHolder* holder,
 
     return knob;
 }
+std::vector<std::pair<const char*, KnobIPtr>>
+valueKnobsOf(const LensFlareOp::LightKnobs& light)
+{
+    return {
+        { kLensFlareLightEnabledSuffix, light.enabled.lock() },
+        { kLensFlareLightPositionSuffix, light.position.lock() },
+        { kLensFlareLightIntensitySuffix, light.intensity.lock() },
+        { kLensFlareLightIlluminantSuffix, light.illuminant.lock() },
+        { kLensFlareLightTintSuffix, light.tint.lock() },
+    };
+}
+
+// The positive numbers text lists, separated by white space, in increasing order and once each.
+std::vector<int>
+parseLightList(const std::string& text)
+{
+    std::set<int> numbers;
+    std::istringstream in(text);
+    std::string word;
+
+    while (in >> word) {
+        char* end = NULL;
+        const long number = std::strtol(word.c_str(), &end, 10);
+        if (end && (*end == '\0') && (number > 0) && (number <= INT_MAX)) {
+            numbers.insert((int)number);
+        }
+    }
+
+    return std::vector<int>(numbers.begin(), numbers.end());
+}
+
+NodePtr
+nodeOf(KnobHolder* holder)
+{
+    EffectInstance* effect = dynamic_cast<EffectInstance*>(holder);
+
+    return effect ? effect->getNode() : NodePtr();
+}
 } // anonymous namespace
+
+/**
+ * @brief Undoes an Add Light or a Remove Light press: the lights it deleted come back with the
+ * values they had, the lights it created go.
+ **/
+class LensFlareLightsCommand
+    : public UndoCommand {
+public:
+    LensFlareLightsCommand(const EffectInstancePtr& effect,
+                           LensFlareOp* op,
+                           const std::vector<LensFlareLightSnapshot>& removed,
+                           const std::vector<LensFlareLightSnapshot>& added,
+                           const std::string& text)
+        : UndoCommand(text)
+        , _effect(effect)
+        , _op(op)
+        , _removed(removed)
+        , _added(added)
+    {
+    }
+
+    virtual void redo() OVERRIDE FINAL
+    {
+        apply(_removed, _added);
+    }
+
+    virtual void undo() OVERRIDE FINAL
+    {
+        apply(_added, _removed);
+    }
+
+private:
+    void apply(const std::vector<LensFlareLightSnapshot>& gone,
+               const std::vector<LensFlareLightSnapshot>& back)
+    {
+        // The op lives inside the effect.
+        EffectInstancePtr effect = _effect.lock();
+        if (!effect) {
+            return;
+        }
+        for (const LensFlareLightSnapshot& snapshot : gone) {
+            _op->deleteLight(snapshot.number);
+        }
+        for (const LensFlareLightSnapshot& snapshot : back) {
+            _op->restoreLight(snapshot);
+        }
+        _op->writeLightList();
+        _op->lightsChanged();
+    }
+
+    EffectInstanceWPtr _effect;
+    LensFlareOp* _op;
+    std::vector<LensFlareLightSnapshot> _removed;
+    std::vector<LensFlareLightSnapshot> _added;
+};
 
 void
 LensFlareOp::createKnobs(KnobHolder* holder,
-                         const KnobPagePtr& /*page*/)
+                         const KnobPagePtr& page)
 {
+    effectHolder = holder;
+    lightPage = page;
+    {
+        KnobButtonPtr button = AppManager::createKnob<KnobButton>(holder, tr("Add Light"));
+        button->setName(kLensFlareParamAddLight);
+        button->setHintToolTip(tr("Adds a light, numbered one past the highest."));
+        button->setEvaluateOnChange(false);
+        page->addKnob(button);
+        addLightButton = button;
+    }
+    {
+        KnobStringPtr list = AppManager::createKnob<KnobString>(holder, tr("Lights"));
+        list->setName(kLensFlareParamLights);
+        list->setHintToolTip(tr("The numbers of the lights, separated by spaces. Add Light and the Remove Light buttons keep it up to date; "
+                                "a project is loaded with the lights it lists."));
+        list->setAnimationEnabled(false);
+        list->setSecretByDefault(true);
+        list->setDefaultValue("1");
+        page->addKnob(list);
+        lightList = list;
+    }
+    createLight(1);
+
     const KnobPagePtr lensPage = addPage(holder, "Lens");
     Optics::LensKnobOptions lensOptions;
 
@@ -266,9 +416,410 @@ LensFlareOp::gpu(const Params& /*params*/) const
 }
 
 bool
-LensFlareOp::knobChanged(KnobI* k) const
+LensFlareOp::knobChanged(KnobI* k)
 {
+    if (!k) {
+        return false;
+    }
+    if (k == addLightButton.lock().get()) {
+        addLight();
+
+        return true;
+    }
+    for (const LightKnobs& light : lights()) {
+        if (k == light.remove.lock().get()) {
+            removeLight(light.number);
+
+            return true;
+        }
+    }
+
     return lensKnobs.knobChanged(k);
+}
+
+void
+LensFlareOp::onKnobsAboutToBeLoaded(KnobHolder* knobHolder,
+                                    const Serialization::NodeSerialization& serialization)
+{
+    effectHolder = knobHolder;
+    KnobStringPtr list = lightList.lock();
+    if (!list) {
+        return;
+    }
+    // A list equal to the default is not saved.
+    std::string text = list->getDefaultValue(0);
+    for (const Serialization::KnobSerialization& saved : serialization.knobs) {
+        if (saved.name != kLensFlareParamLights) {
+            continue;
+        }
+        const Serialization::KnobSerialization knob = completeKnobSerializationForKnob(*list, saved);
+        if (!knob.dimensions.empty() && knob.dimensions[0].value) {
+            if (const std::string* value = std::get_if<std::string>(&*knob.dimensions[0].value)) {
+                text = *value;
+            }
+        }
+        break;
+    }
+    const std::vector<int> wanted = parseLightList(text);
+    for (int number : lightNumbers()) {
+        if (std::find(wanted.begin(), wanted.end(), number) == wanted.end()) {
+            deleteLight(number);
+        }
+    }
+    for (int number : wanted) {
+        createLight(number);
+    }
+}
+
+std::string
+LensFlareOp::lightKnobName(int number,
+                           const char* suffix)
+{
+    return std::string(kLensFlareParamLightPrefix) + std::to_string(number) + suffix;
+}
+
+std::vector<LensFlareOp::LightKnobs>
+LensFlareOp::lights() const
+{
+    std::lock_guard<std::mutex> lock(lightsMutex);
+
+    return lightGroups;
+}
+
+std::vector<int>
+LensFlareOp::lightNumbers() const
+{
+    std::lock_guard<std::mutex> lock(lightsMutex);
+    std::vector<int> numbers;
+
+    numbers.reserve(lightGroups.size());
+    for (const LightKnobs& light : lightGroups) {
+        numbers.push_back(light.number);
+    }
+
+    return numbers;
+}
+
+int
+LensFlareOp::addLight()
+{
+    const std::vector<int> numbers = lightNumbers();
+    const int number = numbers.empty() ? 1 : (numbers.back() + 1);
+
+    if (!createLight(number)) {
+        return 0;
+    }
+    writeLightList();
+    lightsChanged();
+    recordLightsEdit(std::vector<LensFlareLightSnapshot>(), std::vector<LensFlareLightSnapshot>(1, captureLight(number)), tr("Add Light"));
+
+    return number;
+}
+
+bool
+LensFlareOp::removeLight(int number)
+{
+    const LensFlareLightSnapshot snapshot = captureLight(number);
+
+    if (!deleteLight(number)) {
+        return false;
+    }
+    writeLightList();
+    lightsChanged();
+    recordLightsEdit(std::vector<LensFlareLightSnapshot>(1, snapshot), std::vector<LensFlareLightSnapshot>(), tr("Remove Light"));
+
+    return true;
+}
+
+bool
+LensFlareOp::createLight(int number)
+{
+    KnobPagePtr page = lightPage.lock();
+    if (!effectHolder || !page || (number <= 0)) {
+        return false;
+    }
+    std::set<KnobI*> before;
+    {
+        std::lock_guard<std::mutex> lock(lightsMutex);
+        for (const LightKnobs& light : lightGroups) {
+            if (light.number == number) {
+                return false;
+            }
+            if (light.number < number) {
+                before.insert(light.group.lock().get());
+            }
+        }
+    }
+
+    // After Add Light, the lights list and the lights numbered lower.
+    const std::vector<KnobIPtr> children = page->getChildren();
+    const KnobIPtr addButton = addLightButton.lock();
+    const KnobIPtr list = lightList.lock();
+    int at = (int)children.size();
+    int last = -1;
+    for (int i = 0; i < (int)children.size(); ++i) {
+        if ((children[i] == addButton) || (children[i] == list) || before.count(children[i].get())) {
+            last = i;
+        }
+    }
+    if (last >= 0) {
+        at = last + 1;
+    }
+
+    const std::string prefix = tr("Light") + " " + std::to_string(number) + " ";
+    LightKnobs light;
+    light.number = number;
+
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(effectHolder, tr("Light") + " " + std::to_string(number));
+    group->setName(lightKnobName(number, ""));
+    group->setHintToolTip(tr("A light the lens forms ghosts of."));
+    group->setDefaultValue(true);
+    page->insertKnob(at, group);
+    light.group = group;
+
+    {
+        KnobBoolPtr knob = AppManager::createKnob<KnobBool>(effectHolder, prefix + tr("Enabled"));
+        knob->setName(lightKnobName(number, kLensFlareLightEnabledSuffix));
+        knob->setHintToolTip(tr("Whether the light forms ghosts."));
+        knob->setDefaultValue(true);
+        group->addKnob(knob);
+        light.enabled = knob;
+    }
+    {
+        KnobDoublePtr knob = AppManager::createKnob<KnobDouble>(effectHolder, prefix + tr("Position"), 2);
+        knob->setName(lightKnobName(number, kLensFlareLightPositionSuffix));
+        knob->setHintToolTip(tr("Where the light is, in pixels of the format. It may be outside the format."));
+        knob->setSpatial(true);
+        knob->disableSlider();
+        knob->setDefaultValuesAreNormalized(true);
+        for (int d = 0; d < 2; ++d) {
+            knob->setMinimum(-DBL_MAX, d);
+            knob->setMaximum(DBL_MAX, d);
+            knob->setDisplayMinimum(-10000., d);
+            knob->setDisplayMaximum(10000., d);
+            knob->setIncrement(1., d);
+            knob->setDefaultValue(0.5, d);
+        }
+        group->addKnob(knob);
+        knob->setHasHostOverlayHandle(true);
+        light.position = knob;
+    }
+    {
+        KnobDoublePtr knob = AppManager::createKnob<KnobDouble>(effectHolder, prefix + tr("Intensity"));
+        knob->setName(lightKnobName(number, kLensFlareLightIntensitySuffix));
+        knob->setHintToolTip(tr("How bright the light is."));
+        knob->setMinimum(0.);
+        knob->setMaximum(DBL_MAX);
+        knob->setDisplayMinimum(0.);
+        knob->setDisplayMaximum(10.);
+        knob->setDefaultValue(1.);
+        group->addKnob(knob);
+        light.intensity = knob;
+    }
+    {
+        const std::vector<std::string> names = Optics::illuminantNames();
+        std::vector<ChoiceOption> options;
+        int defaultIndex = 0;
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            options.push_back(ChoiceOption(names[i], "", ""));
+            if (names[i] == kLensFlareDefaultIlluminant) {
+                defaultIndex = (int)i;
+            }
+        }
+        KnobChoicePtr knob = AppManager::createKnob<KnobChoice>(effectHolder, prefix + tr("Illuminant"));
+        knob->setName(lightKnobName(number, kLensFlareLightIlluminantSuffix));
+        knob->setHintToolTip(tr("The CIE illuminant whose spectrum the light emits."));
+        knob->populateChoices(options);
+        knob->setDefaultValue(defaultIndex);
+        group->addKnob(knob);
+        light.illuminant = knob;
+    }
+    {
+        KnobColorPtr knob = AppManager::createKnob<KnobColor>(effectHolder, prefix + tr("Tint"), 3);
+        knob->setName(lightKnobName(number, kLensFlareLightTintSuffix));
+        knob->setHintToolTip(tr("A colour the light's emission is multiplied by."));
+        for (int d = 0; d < 3; ++d) {
+            knob->setDisplayMinimum(0., d);
+            knob->setDisplayMaximum(1., d);
+            knob->setDefaultValue(1., d);
+        }
+        group->addKnob(knob);
+        light.tint = knob;
+    }
+    {
+        KnobButtonPtr knob = AppManager::createKnob<KnobButton>(effectHolder, tr("Remove Light") + " " + std::to_string(number));
+        knob->setName(std::string(kLensFlareParamRemoveLightPrefix) + std::to_string(number));
+        knob->setHintToolTip(tr("Deletes this light."));
+        knob->setEvaluateOnChange(false);
+        group->addKnob(knob);
+        light.remove = knob;
+    }
+
+    std::lock_guard<std::mutex> lock(lightsMutex);
+    std::vector<LightKnobs>::iterator it = lightGroups.begin();
+    while ((it != lightGroups.end()) && (it->number < number)) {
+        ++it;
+    }
+    lightGroups.insert(it, light);
+
+    return true;
+} // LensFlareOp::createLight
+
+bool
+LensFlareOp::deleteLight(int number)
+{
+    LightKnobs light;
+    {
+        std::lock_guard<std::mutex> lock(lightsMutex);
+        std::vector<LightKnobs>::iterator it = lightGroups.begin();
+        while ((it != lightGroups.end()) && (it->number != number)) {
+            ++it;
+        }
+        if (it == lightGroups.end()) {
+            return false;
+        }
+        light = *it;
+        lightGroups.erase(it);
+    }
+    KnobGroupPtr group = light.group.lock();
+    if (!effectHolder || !group) {
+        return true;
+    }
+    // Children first and without their widgets: deleting a group deletes its children's widgets,
+    // and the press of the light's own Remove Light button lands here from its widget.
+    // lightsChanged() rebuilds the panel once the press has returned.
+    const std::vector<KnobIPtr> children = group->getChildren();
+    for (const KnobIPtr& child : children) {
+        effectHolder->deleteKnob(child.get(), false);
+    }
+    effectHolder->deleteKnob(group.get(), false);
+
+    return true;
+}
+
+LensFlareLightSnapshot
+LensFlareOp::captureLight(int number) const
+{
+    LensFlareLightSnapshot snapshot;
+    snapshot.number = number;
+    for (const LightKnobs& light : lights()) {
+        if (light.number != number) {
+            continue;
+        }
+        for (const std::pair<const char*, KnobIPtr>& entry : valueKnobsOf(light)) {
+            const KnobIPtr& knob = entry.second;
+            if (!knob) {
+                continue;
+            }
+            LensFlareLightSnapshot::Value value;
+            value.suffix = entry.first;
+            Serialization::KnobSerialization serialization;
+            knob->toSerialization(&serialization);
+            value.values = createDetachedKnobFromSerialization(completeKnobSerializationForKnob(*knob, serialization));
+            for (int d = 0; d < knob->getDimension(); ++d) {
+                value.expressions.push_back(knob->getExpression(d));
+                value.expressionsHaveRet.push_back(knob->isExpressionUsingRetVariable(d));
+            }
+            snapshot.values.push_back(value);
+        }
+        break;
+    }
+
+    return snapshot;
+}
+
+void
+LensFlareOp::restoreLight(const LensFlareLightSnapshot& snapshot)
+{
+    createLight(snapshot.number);
+    for (const LightKnobs& light : lights()) {
+        if (light.number != snapshot.number) {
+            continue;
+        }
+        const std::vector<std::pair<const char*, KnobIPtr>> knobs = valueKnobsOf(light);
+        for (const LensFlareLightSnapshot::Value& value : snapshot.values) {
+            for (const std::pair<const char*, KnobIPtr>& entry : knobs) {
+                const KnobIPtr& knob = entry.second;
+                if (!knob || (value.suffix != entry.first)) {
+                    continue;
+                }
+                knob->beginChanges();
+                if (value.values) {
+                    knob->clone(value.values);
+                }
+                for (int d = 0; d < knob->getDimension(); ++d) {
+                    knob->clearExpression(d, true);
+                    if ((d < (int)value.expressions.size()) && !value.expressions[d].empty()) {
+                        try {
+                            knob->setExpression(d, value.expressions[d], value.expressionsHaveRet[d], false);
+                        } catch (...) {
+                            // The expression was valid when the light was removed; what it names may since be gone.
+                        }
+                    }
+                }
+                knob->endChanges();
+            }
+        }
+        break;
+    }
+}
+
+void
+LensFlareOp::recordLightsEdit(const std::vector<LensFlareLightSnapshot>& removed,
+                              const std::vector<LensFlareLightSnapshot>& added,
+                              const std::string& text)
+{
+    NodePtr node = nodeOf(effectHolder);
+    AppInstancePtr app = effectHolder ? effectHolder->getApp() : AppInstancePtr();
+    const UndoRecorderPtr recorder = app ? app->getRecordingUndoRecorder() : UndoRecorderPtr();
+    if (!recorder || !node) {
+        return;
+    }
+    UndoTouched touched;
+    touched.nodes.push_back(node);
+    recorder->record(std::make_shared<LensFlareLightsCommand>(node->getEffectInstance(), this, removed, added, text), touched);
+}
+
+void
+LensFlareOp::writeLightList()
+{
+    KnobStringPtr list = lightList.lock();
+    if (!list) {
+        return;
+    }
+    std::string text;
+    for (int number : lightNumbers()) {
+        if (!text.empty()) {
+            text += ' ';
+        }
+        text += std::to_string(number);
+    }
+    if (list->getValue() != text) {
+        list->setValue(text);
+    }
+}
+
+void
+LensFlareOp::lightsChanged()
+{
+    NodePtr node = nodeOf(effectHolder);
+    if (node && node->isNodeCreated()) {
+        try {
+            node->declarePythonFields();
+        } catch (const std::logic_error&) {
+            // The node is not in Python yet: creating it declares every knob.
+        }
+    }
+    // Deferred, because the press of a Remove Light button lands here from inside its own
+    // widget, which the rebuild destroys.
+    if (effectHolder && !panelRefreshPending) {
+        panelRefreshPending = true;
+        KnobHolder* knobHolder = effectHolder;
+        QTimer::singleShot(0, knobHolder, [this, knobHolder]() {
+            panelRefreshPending = false;
+            knobHolder->recreateKnobs(true);
+        });
+    }
 }
 
 NATRON_NAMESPACE_EXIT

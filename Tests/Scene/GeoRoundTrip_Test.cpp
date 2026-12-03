@@ -316,7 +316,7 @@ protected:
         return node;
     }
 
-    // USDRead -> USDToGeo(unpack) -> GeoToUSD, whose Scene input is the reader.
+    // USDRead -> USDToGeo(unpack, local) -> GeoToUSD, whose Scene input is the reader.
     void build(const char* scene = kScene)
     {
         const std::string path = _dir.path().toStdString() + "/roundtrip.usda";
@@ -342,10 +342,15 @@ protected:
         KnobBool* unpack = dynamic_cast<KnobBool*>(_toGeo->getKnobByName(kUSDToGeoParamUnpack).get());
         ASSERT_TRUE(unpack != NULL);
         unpack->setValue(true);
+        KnobChoice* space = dynamic_cast<KnobChoice*>(_toGeo->getKnobByName(kUSDToGeoParamSpace).get());
+        ASSERT_TRUE(space != NULL);
+        space->setValueFromID("local", 0);
 
         KnobChoice* other = dynamic_cast<KnobChoice*>(_toUSD->getKnobByName(kGeoToUSDParamOtherPrimitives).get());
         ASSERT_TRUE(other != NULL);
         other->setValueFromID("define", 0);
+        // Edit Source Prims turns every sourced prim into an over whatever Other Primitives says.
+        setMode("createPrims");
 
         connectNodes(_reader, _toGeo, 0, true);
         connectNodes(_toGeo, _toUSD, kGeoToUSDInputGeometry, true);
@@ -380,6 +385,20 @@ protected:
         KnobBool* k = dynamic_cast<KnobBool*>(_toGeo->getKnobByName(name).get());
         ASSERT_TRUE(k != NULL) << name;
         k->setValue(value);
+    }
+
+    void setMode(const char* id)
+    {
+        KnobChoice* mode = dynamic_cast<KnobChoice*>(_toUSD->getKnobByName(kGeoToUSDParamMode).get());
+        ASSERT_TRUE(mode != NULL);
+        mode->setValueFromID(id, 0);
+    }
+
+    void setSpace(const char* id)
+    {
+        KnobChoice* space = dynamic_cast<KnobChoice*>(_toGeo->getKnobByName(kUSDToGeoParamSpace).get());
+        ASSERT_TRUE(space != NULL);
+        space->setValueFromID(id, 0);
     }
 
     void setOtherPrimitives(const char* id)
@@ -438,7 +457,7 @@ protected:
         EXPECT_EQ(subsetsOf(before, kBody), subsetsOf(after, kBody));
         // What the reader records about where the geometry came from stays out of the scene.
         const PXR_NS::UsdGeomPrimvarsAPI primvars(after->GetPrimAtPath(PXR_NS::SdfPath(kBody)));
-        for (const char* recorded : { kGeoUsdXformAttr, kGeoUsdMaterialPathAttr, kGeoUsdSourceAttr }) {
+        for (const char* recorded : { kGeoUsdXformAttr, kGeoUsdRootXformAttr, kGeoUsdMaterialPathAttr, kGeoUsdSourcePathAttr, kGeoUsdRootPathAttr }) {
             EXPECT_FALSE(primvars.HasPrimvar(PXR_NS::TfToken(recorded))) << recorded;
         }
     }
@@ -458,11 +477,11 @@ TEST_F(GeoRoundTripTest, AnUnpackedRoundTripKeepsPointsPrimvarsTransformsAndBind
     expectRoundTripIsTheIdentity();
 }
 
-TEST_F(GeoRoundTripTest, AFlattenedRoundTripWithTheInverseAppliedKeepsTheSame)
+TEST_F(GeoRoundTripTest, AComponentRoundTripEditingTheSourcePrimsKeepsTheSame)
 {
     build();
-    setBool(kUSDToGeoParamFlattenTransforms, true);
-    setBool(kUSDToGeoParamApplyInverseUsdTransform, true);
+    setSpace("component");
+    setMode("editSourcePrims");
     expectRoundTripIsTheIdentity();
 }
 
@@ -487,8 +506,10 @@ TEST_F(GeoRoundTripTest, PrimsReadByNameAloneArePlacedByThatNameAndCarryNoReader
 
     KnobString* rootPath = dynamic_cast<KnobString*>(_toUSD->getKnobByName(kGeoToUSDParamPathPrefix).get());
     ASSERT_TRUE(rootPath != NULL);
-    const PXR_NS::UsdPrim body = after->GetPrimAtPath(PXR_NS::SdfPath(rootPath->getValue() + "/Body"));
+    // A relative name resolves against the only read root, not the Path Prefix.
+    const PXR_NS::UsdPrim body = after->GetPrimAtPath(PXR_NS::SdfPath("/World/Body"));
     EXPECT_TRUE(body && body.IsA<PXR_NS::UsdGeomMesh>());
+    EXPECT_FALSE(after->GetPrimAtPath(PXR_NS::SdfPath(rootPath->getValue() + "/Body")).IsValid());
     for (const PXR_NS::UsdPrim& prim : after->Traverse(PXR_NS::UsdPrimAllPrimsPredicate)) {
         const PXR_NS::UsdGeomPrimvarsAPI primvars(prim);
         for (const char* recorded : { "name", kGeoUsdActiveAttr }) {

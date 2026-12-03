@@ -2,11 +2,11 @@
 
 Tolerance: none recorded.
 
-GeoToUSD puts the geometry of its Geometry input on the scene, over the optional Scene input. A path attribute on each primitive names the prim it becomes. Primitives without one go under **Path Prefix**. **Other Primitives** decides whether a prim is defined anew or laid over the one the Scene input already has.
+GeoToUSD puts the geometry of its Geometry input on the scene, over the optional Scene input. A path attribute on each primitive names the prim it becomes. Primitives without one go under **Path Prefix**. Geometry USDToGeo read goes back onto the prims it came from by default; **Mode** and **Other Primitives** decide whether a prim is defined anew or laid over the one the Scene input already has.
 
 ## Controls
 
-The controls most edits need sit at the top: **Group**, **Group Type**, **Path Attributes**, **Path Prefix**, **Prefix Absolute Paths** and **Other Primitives**. The rest are in groups that start closed:
+The controls most edits need sit at the top: **Group**, **Group Type**, **Path Attributes**, **Path Prefix**, **Prefix Absolute Paths**, **Mode**, **Deactivate Removed Primitives** and **Other Primitives**. The rest are in groups that start closed:
 
 - **Primitives And Hierarchy**: Define Only Leaf Primitives, Packed USD Primitives, Packed Primitives, Parent Primitive Type, Kind Authoring, Adjust Transforms For Input Hierarchy and Use XformCommonAPI.
 - **Reference**: Load As Reference and the controls of the reference or payload.
@@ -25,15 +25,44 @@ Geometry with no path is named by its type under the prefix: `mesh_0`, `curves_0
 
 Primitives of different types (a mesh and curves, say) sharing one path cannot be one prim. Each becomes a sibling with a number added, `/a/b_0` and `/a/b_1`, and the node warns. Primitives of one type sharing a path are merged into one prim.
 
-## Defining and overlaying
+## Editing source prims and creating prims
 
-**Other Primitives** applies to meshes, curves and points:
+USDToGeo records on each primitive the prim it was read from (`usdsourcepath`), the selected prim it was read beneath (`usdrootpath`), and the transforms baked into it (`usdxform`, from the source prim's space to the geometry's, and `usdrootxform`, from the geometry's space to world space). GeoToUSD always takes such geometry back through the inverse of `usdxform`, so its points and normals land in the source prim's own space whatever space USDToGeo read it in, and the source prim's transforms and the prims above it keep their opinions.
+
+**Mode** says what that geometry becomes when it is back at the prim it was read from:
+
+- **Edit Source Prims** (the default): an `over` on the source prim, when the Scene input holds it, carrying only what was edited. Points and normals within rounding of the source's are not written, and the extent follows the points, so an unedited round trip writes no geometry at all. When the point count changes, the points are always written. Once any frame writes points or normals for a prim, every frame does. Packed USD primitives become overs as well (see Packed geometry). **Other Primitives** applies to everything else.
+- **Create Prims**: **Other Primitives** applies to all the geometry.
+
+**Other Primitives** applies to the meshes, curves and points Mode does not make overs of:
 
 - **Define** (the default): each prim is a `def`. On a path the Scene input already has, it redefines that prim: its type and the properties GeoToUSD writes replace the input's, and properties it does not write still come from the input.
 - **Overlay**: each prim is an `over` carrying the geometry, which changes the input's prim in place. A prim the Scene input lacks has nothing to change, so it is not drawn. The node warns and lists those paths.
 - **Overlay Transforms**: each prim is an `over` carrying only its transform (`xformOp:transform`), so the input's geometry and properties are kept. Meshes, curves and points carry no transform of their own, so the over writes the input prim's own local transform, or the world origin for a prim the input lacks.
 
-With Define, geometry read from USD whose prim is no longer in the Scene input (a pruned prim, say) goes under the prefix rather than defining a prim at its old path. The node lists those paths.
+With Define, geometry read from USD whose own prim is no longer in the Scene input (a pruned prim, say) goes under the prefix rather than defining a prim at its old path. The node lists those paths.
+
+## New and moved geometry
+
+Geometry with no `usdsourcepath`, such as a sphere merged into a component read with USDToGeo, is placed by its path:
+
+- A relative path resolves against the selected prim the geometry was read beneath, when the detail holds only one, rather than against Path Prefix. When that prim is itself a mesh, curves or points, the new prim goes beside it, under its parent.
+- A path under a selected prim the detail holds, or a relative one, is taken to be in that prim's frame: the geometry is written through the frame's recorded `usdrootxform`, so it lands where it appears beside the component.
+- Any other path, and geometry with no path at all, is in world space. An absolute path stays where it says unless **Prefix Absolute Paths** is on. **Adjust Transforms For Input Hierarchy** decides whether it keeps its world position under transformed prims.
+
+A primitive whose path no longer matches its `usdsourcepath` has been moved. It is defined at its new path, placed through its own `usdrootxform`, so it keeps the position it has in the geometry. Numbered names for new prims skip names the Scene input already holds.
+
+The node message lists each new geometry path and the frame it was placed in.
+
+## Deactivating removed prims
+
+USDToGeo also lists every prim it read in the detail attribute `usdreadprims`; GeoMerge joins the lists of its inputs. **Deactivate Removed Primitives** (on) authors `active = false` on each listed prim the Scene input holds that no primitive names as its source any more: its geometry was deleted, or all of it was moved to other paths. A rename is a move, so with this on the prim at the old path is deactivated; turn it off to keep both.
+
+It applies only in Edit Source Prims mode, only with a Scene input, and not while **Group** is set, since a group leaves the rest of the geometry out of the conversion without removing it. `active` cannot vary over time, so a prim deleted on any frame of the range is deactivated on every frame. The node message lists the deactivated prims.
+
+## Without a Scene input
+
+With no Scene input, in either mode, geometry read from USD is defined at its `usdsourcepath` with one `xformOp:transform` holding `usdxform` times `usdrootxform`, its full world transform at read time, so it lands where it was read. The prims above it are plain prims of **Parent Primitive Type**; their own transforms are not rebuilt.
 
 - **Define Only Leaf Primitives**: on, the prims above each geometry prim are written as `over`, so they only exist where the Scene input already has them.
 - **Parent Primitive Type**: the type of the prims written above the geometry: **Xform**, **Scope** or **None** (typeless). It applies only where the Scene input lacks the prim. A prim the input holds is left with its own type.
@@ -41,12 +70,12 @@ With Define, geometry read from USD whose prim is no longer in the Scene input (
 
 ## Packed geometry
 
-- **Packed USD Primitives**: what packed USD primitives (as USDToGeo writes with Unpack off) do to the prim they were read from. **Ignore** writes nothing. **Overlay Transforms** writes the moved transform (the default). **Overlay Transforms And Attributes** also writes their primitive attributes as constant primvars.
+- **Packed USD Primitives**: what packed USD primitives (as USDToGeo writes with Unpack off) do to the prim they were read from. Their transforms are taken back from the geometry's space through the recorded parent transform, and a transform within rounding of the prim's own is not written. **Ignore** writes nothing. **Overlay Transforms** writes the moved transform (the default). **Overlay Transforms And Attributes** also writes their primitive attributes as constant primvars.
 - **Packed Primitives**: what packed geometry becomes. **Create Xforms** gives each packed primitive an Xform holding its geometry. **Native Instances** gives each one an instanceable prim sharing one prototype. **Point Instancer** (the default) gives one point instancer per path. **Unpack** writes the geometry as plain meshes, curves and points. Sheared packed geometry is written as native instances, because a point instancer cannot hold shear.
 
 ## Transforms
 
-- **Adjust Transforms For Input Hierarchy** (on): geometry keeps its world position under the Scene input's prims. Each prim's points or transform are written relative to the world transform of its ancestors in the input, so a mesh at the origin under a parent moved by (1, 0, 0) stays at the origin. Off, the geometry is written as it is and moves with its ancestors. Geometry not read from USD, and geometry USDToGeo flattened into world space, count as world space. Geometry read from USD in its own space keeps it.
+- **Adjust Transforms For Input Hierarchy** (on): geometry not read from USD keeps its world position under the Scene input's prims. Each prim's points or transform are written relative to the world transform of its ancestors in the input, so a mesh at the origin under a parent moved by (1, 0, 0) stays at the origin. Off, the geometry is written as it is and moves with its ancestors. Geometry read from USD is always taken back into its source prim's space, whatever this says.
 - **Use XformCommonAPI** (off): transforms are written as separate `xformOp:translate`, `xformOp:rotateXYZ` and `xformOp:scale` operations, in that order, instead of one `xformOp:transform` matrix. A mirror becomes a negative X scale. A transform with shear cannot be split this way, so it stays a matrix and the node warns. With time samples, a transform that shears on any frame is a matrix on every frame, so all its samples share one operation. This applies to Xform prims, prims made by `usdprimtype`, overlaid prims and native instances.
 
 ## Loading as a reference
@@ -131,20 +160,20 @@ Select one of these by a path pattern over the parent prim when the group may ch
 
 ## Node message
 
-After each evaluation the node message lists where the geometry went: up to 20 prims, each with its path and whether it was **defined** or **overlaid**. It also lists overlays the Scene input has no prim for, geometry whose source prim is gone, and sheared packed geometry. The message is a warning when any of those lists is non-empty, and information otherwise.
+After each evaluation the node message lists where the geometry went: up to 20 prims, each with its path and whether it was **defined** or **overlaid**. It also lists where geometry not read from USD was placed, the prims deactivated, overlays the Scene input has no prim for, geometry whose source prim is gone, and sheared packed geometry. The message is a warning when any of those lists is non-empty, and information otherwise.
 
 ## Editing a scene's geometry in place
 
 To change geometry and put it back where it came from:
 
 1. **USDRead** the scene.
-2. **USDToGeo** with the prims to edit, wired to the USDRead. Turn on **Unpack** to edit the points.
-3. Edit the geometry, with **GeoTransform** for example.
-4. **GeoToUSD** with the edited geometry on its Geometry input and the USDRead on its Scene input. Set **Other Primitives** to **Overlay**. The `path` attribute USDToGeo wrote puts each prim back at its original path. Adjust Transforms keeps the parent prims' transforms intact.
+2. **USDToGeo** with the prims to edit, wired to the USDRead. Its defaults (Gprims traversal) read the meshes of a component pattern, unpacked, in Component space, so a component sits at the origin and looks assembled.
+3. Edit the geometry, with **GeoTransform** for example. Delete what should go, and give a primitive a new `path` to move it.
+4. **GeoToUSD** with the edited geometry on its Geometry input and the USDRead on its Scene input, with its defaults. Each prim goes back onto its source prim as an over, the prims above it are left as they were, deleted geometry deactivates its prim, and new geometry is placed beside the component.
 5. **USDMerge** the GeoToUSD output over the scene, or use the GeoToUSD output directly. It already holds the Scene input.
 
-With Define instead of Overlay, the edited prims redefine the originals. That also works, but the type and every property GeoToUSD writes replace the input's.
+In Create Prims mode with Define, the edited prims redefine the originals instead. That also works, but the type and every property GeoToUSD writes replace the input's.
 
 On a prim the Scene input holds with the same type, GeoToUSD writes only what differs from it. A primvar, normal or width that is constant on the input prim is written as constant again while its value is still the same across the prim's elements, so **Promote Constants** on USDToGeo does not change its interpolation. Per-face materials that resolve to the same materials as the input's bindings, face for face, write no binding. When they differ, a material the input already binds through a `materialBind` GeomSubset reuses that subset's name, and the input's other `materialBind` subsets are emptied, so no face is in two of them. With no edits, the output is the input scene.
 
-Geometry made from the edited prims, such as GeoScatter's points, has no `path` and goes under **Path Prefix**.
+Geometry made from the edited prims, such as GeoScatter's points, has no `usdsourcepath` and is placed as new geometry.

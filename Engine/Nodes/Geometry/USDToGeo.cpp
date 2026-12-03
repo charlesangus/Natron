@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -34,6 +35,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -66,6 +68,20 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
+
+void
+writeReadPrims(GeoDetailBuilder& builder,
+               const std::vector<std::string>& readPrims)
+{
+    if (readPrims.empty()) {
+        return;
+    }
+    GeoAttributeDesc desc;
+    desc.name = kGeoUsdReadPrimsAttr;
+    desc.storage = eGeoStorageString;
+    desc.isArray = true;
+    builder.addAttribute(eGeoAttribClassDetail, desc).setStringArray(0, std::span<const std::string>(readPrims.data(), readPrims.size()));
+}
 
 bool
 boolAt(const KnobBoolWPtr& knob,
@@ -171,14 +187,13 @@ pointInstancesMightVary(const PXR_NS::UsdGeomPointInstancer& instancer)
 }
 
 // Whether what geoUsdReadPrim() reads from the prim may change over time: its attributes and its
-// GeomSubsets', its world transform when that is baked in or recorded, and the primvars it
+// GeomSubsets', its world transform, which is always baked in or recorded, and the primvars it
 // inherits when those are read.
 bool
 unpackedMightVary(const PXR_NS::UsdPrim& prim,
-                  bool withTransform,
                   bool inheritedPrimvars)
 {
-    if (attributesMightVary(prim, false) || (withTransform && SceneProjectionCameras::transformMightVary(prim))) {
+    if (attributesMightVary(prim, false) || SceneProjectionCameras::transformMightVary(prim)) {
         return true;
     }
     for (const PXR_NS::UsdPrim& child : prim.GetChildren()) {
@@ -273,7 +288,7 @@ readPredicate(bool includeInactive)
 }
 
 struct TraversalWalk {
-    USDToGeoTraversalEnum traversal = eUSDToGeoTraversalNone;
+    USDToGeoTraversalEnum traversal = eUSDToGeoTraversalGprims;
     PXR_NS::TfTokenVector purposes;
     bool includeInactive = false;
     std::vector<PXR_NS::UsdPrim>* out = nullptr;
@@ -357,6 +372,85 @@ struct TraversalWalk {
     }
 };
 
+// What a prim is read with: usdXform takes its space to the detail's, rootXform the detail's to
+// world, so that usdXform * rootXform is its world transform.
+struct PrimSpace {
+    PXR_NS::GfMatrix4d usdXform { 1. };
+    PXR_NS::GfMatrix4d rootXform { 1. };
+};
+
+// @p atFrame is set when the prim is the frame's own prim, whose space the detail's then is.
+PrimSpace
+primSpace(USDToGeoSpaceEnum space,
+          const PXR_NS::GfMatrix4d& frameWorld,
+          bool atFrame,
+          const PXR_NS::GfMatrix4d& world)
+{
+    PrimSpace out;
+    if (space == eUSDToGeoSpaceLocal || (space == eUSDToGeoSpaceComponent && atFrame)) {
+        out.rootXform = world;
+
+        return out;
+    }
+    double det = 0.;
+    const PXR_NS::GfMatrix4d inverse = frameWorld.GetInverse(&det);
+    // A frame that cannot be inverted leaves the prim in world space.
+    if (space == eUSDToGeoSpaceWorld || std::abs(det) < 1e-12) {
+        out.usdXform = world;
+
+        return out;
+    }
+    out.usdXform = world * inverse;
+    out.rootXform = frameWorld;
+
+    return out;
+}
+
+// The world transform @p m in the detail's space, which @p rootXform takes to world.
+PXR_NS::GfMatrix4d
+inDetailSpace(const PXR_NS::GfMatrix4d& m,
+              const PXR_NS::GfMatrix4d& rootXform)
+{
+    double det = 0.;
+    const PXR_NS::GfMatrix4d inverse = rootXform.GetInverse(&det);
+
+    return (std::abs(det) < 1e-12) ? m : m * inverse;
+}
+
+// The prims the read starts from, each matched prim folded into the outermost matched prim above
+// it, and the frame they share.
+struct ReadRoots {
+    std::unordered_map<PXR_NS::SdfPath, PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> rootOf;
+    PXR_NS::SdfPath frame;
+
+    void add(const std::vector<PXR_NS::SdfPath>& matches)
+    {
+        const std::unordered_set<PXR_NS::SdfPath, PXR_NS::SdfPath::Hash> matched(matches.begin(), matches.end());
+        for (const PXR_NS::SdfPath& path : matches) {
+            PXR_NS::SdfPath root = path;
+            for (PXR_NS::SdfPath above = path.GetParentPath(); !above.IsEmpty(); above = above.GetParentPath()) {
+                if (matched.count(above)) {
+                    root = above;
+                }
+            }
+            rootOf[path] = root;
+        }
+    }
+
+    // Called for the roots that are read, so that unreadable matches do not widen the frame.
+    void widenFrame(const PXR_NS::SdfPath& root)
+    {
+        if (frame.IsEmpty()) {
+            frame = root;
+
+            return;
+        }
+        while (!root.HasPrefix(frame)) {
+            frame = frame.GetParentPath();
+        }
+    }
+};
+
 // What a packed primitive names and whether its source is active.
 struct PackedRecord {
     GeoOffset primitive = 0;
@@ -367,7 +461,29 @@ struct PackedRecord {
     // Only instances an instancer lists in invisibleIds are hidden; a prim's own visibility
     // stays on the prim it names.
     bool invisible = false;
+    std::string rootPath;
+    PXR_NS::GfMatrix4d usdXform { 1. };
+    PXR_NS::GfMatrix4d rootXform { 1. };
 };
+
+// Fills @p fill over each run of consecutive primitives whose records give the same @p valueOf,
+// so that a value shared by many primitives is stored once per page.
+template <typename ValueOf, typename Fill>
+void
+fillRecordRuns(const std::vector<PackedRecord>& records,
+               ValueOf valueOf,
+               Fill fill)
+{
+    std::size_t i = 0;
+    while (i < records.size()) {
+        std::size_t j = i + 1;
+        while (j < records.size() && (records[j].primitive == records[j - 1].primitive + 1) && (valueOf(records[j]) == valueOf(records[i]))) {
+            ++j;
+        }
+        fill(std::size_t(records[i].primitive), std::size_t(records[j - 1].primitive) + 1, valueOf(records[i]));
+        i = j;
+    }
+}
 
 void
 writePackedRecords(GeoDetailBuilder& builder,
@@ -390,6 +506,39 @@ writePackedRecords(GeoDetailBuilder& builder,
         for (const PackedRecord& record : records) {
             attribute.setString(std::size_t(record.primitive), isPath ? record.path : record.name);
         }
+    }
+    const std::pair<const char*, std::string PackedRecord::*> recordedStrings[] = {
+        { kGeoUsdSourcePathAttr, &PackedRecord::path },
+        { kGeoUsdRootPathAttr, &PackedRecord::rootPath },
+    };
+    for (const auto& [name, member] : recordedStrings) {
+        GeoAttributeDesc desc;
+        desc.name = name;
+        desc.storage = eGeoStorageString;
+        GeoAttribute& attribute = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+        fillRecordRuns(
+            records, [member = member](const PackedRecord& r) -> const std::string& { return r.*member; },
+            [&](std::size_t begin, std::size_t end, const std::string& value) {
+                const std::int32_t index = attribute.internString(value);
+                attribute.fill<std::int32_t>(begin, end, std::span<const std::int32_t>(&index, 1));
+            });
+    }
+    const std::pair<const char*, PXR_NS::GfMatrix4d PackedRecord::*> recordedMatrices[] = {
+        { kGeoUsdXformAttr, &PackedRecord::usdXform },
+        { kGeoUsdRootXformAttr, &PackedRecord::rootXform },
+    };
+    for (const auto& [name, member] : recordedMatrices) {
+        GeoAttributeDesc desc;
+        desc.name = name;
+        desc.storage = eGeoStorageFloat64;
+        desc.tupleSize = 16;
+        GeoAttribute& attribute = builder.addAttribute(eGeoAttribClassPrimitive, desc);
+        fillRecordRuns(
+            records, [member = member](const PackedRecord& r) -> const PXR_NS::GfMatrix4d& { return r.*member; },
+            [&](std::size_t begin, std::size_t end, const PXR_NS::GfMatrix4d& value) {
+                const GeoMatrix4 m = geoMatrixFromUsd(value);
+                attribute.fill<double>(begin, end, std::span<const double>(m.data(), m.size()));
+            });
     }
     if (std::any_of(records.begin(), records.end(), [](const PackedRecord& r) { return r.invisible; })) {
         GeoAttributeDesc desc;
@@ -418,6 +567,11 @@ struct PackedContext {
     PXR_NS::UsdTimeCode time;
     USDToGeoPivotLocationEnum pivotLocation;
     std::vector<PackedRecord>& records;
+    USDToGeoSpaceEnum space;
+    PXR_NS::GfMatrix4d frameWorld;
+    PXR_NS::SdfPath frame;
+    // The root of the prims appended next.
+    std::string rootPath;
 };
 
 GeoOffset
@@ -427,7 +581,8 @@ appendPacked(PackedContext& c,
              const PXR_NS::GfMatrix4d& worldUsd,
              bool active)
 {
-    const GeoMatrix4 world = geoMatrixFromUsd(worldUsd);
+    const PrimSpace primSpaceOf = primSpace(c.space, c.frameWorld, source.GetPath() == c.frame, worldUsd);
+    const GeoMatrix4 world = geoMatrixFromUsd(primSpaceOf.usdXform);
     const GeoBounds bounds = geoBoundsFromRange(c.bboxes.ComputeUntransformedBound(source).ComputeAlignedRange());
     std::array<double, 3> local = { 0., 0., 0. };
     if (c.pivotLocation == eUSDToGeoPivotLocationCentroid) {
@@ -438,8 +593,10 @@ appendPacked(PackedContext& c,
     const std::array<double, 3> pivot = geoTransformPoint(world, local);
     const GeoOffset point = c.builder.appendPoints(1);
     c.builder.setPointPosition(point, pivot[0], pivot[1], pivot[2]);
-    const GeoOffset primitive = geoAppendPackedUSD(c.builder, point, source.GetPath().GetString(), geoMatrixFromUsd(parentWorld), world, bounds);
-    c.records.push_back(PackedRecord { primitive, point, source.GetPath().GetString(), source.GetName().GetString(), active, false });
+    const GeoOffset primitive = geoAppendPackedUSD(c.builder, point, source.GetPath().GetString(),
+                                                   geoMatrixFromUsd(inDetailSpace(parentWorld, primSpaceOf.rootXform)), world, bounds);
+    c.records.push_back(PackedRecord { primitive, point, source.GetPath().GetString(), source.GetName().GetString(), active, false, c.rootPath,
+                                       primSpaceOf.usdXform, primSpaceOf.rootXform });
 
     return primitive;
 }
@@ -709,7 +866,7 @@ USDToGeo::initializeKnobs()
         options.push_back(ChoiceOption("groups", tr("Groups").toStdString(), tr("Each prim of kind group or assembly.").toStdString()));
         traversal->populateChoices(options);
     }
-    traversal->setDefaultValue((int)eUSDToGeoTraversalNone);
+    traversal->setDefaultValue((int)eUSDToGeoTraversalGprims);
     traversal->setAnimationEnabled(false);
     page->addKnob(traversal);
     _traversal = traversal;
@@ -801,8 +958,8 @@ USDToGeo::initializeKnobs()
                               .toStdString());
     {
         std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("centroid", tr("Centroid").toStdString(), tr("The centre of the prim's bounds, in world space.").toStdString()));
-        options.push_back(ChoiceOption("origin", tr("Origin").toStdString(), tr("The prim's origin, in world space.").toStdString()));
+        options.push_back(ChoiceOption("centroid", tr("Centroid").toStdString(), tr("The centre of the prim's bounds, in the geometry's space.").toStdString()));
+        options.push_back(ChoiceOption("origin", tr("Origin").toStdString(), tr("The prim's origin, in the geometry's space.").toStdString()));
         pivot->populateChoices(options);
     }
     pivot->setDefaultValue((int)eUSDToGeoPivotLocationCentroid);
@@ -816,20 +973,35 @@ USDToGeo::initializeKnobs()
                               "and no point is read. On, meshes, points and curves are read as polygons, points and "
                               "curves sharing one point pool; other prims are skipped.")
                                .toStdString());
-    unpack->setDefaultValue(false);
+    unpack->setDefaultValue(true);
     unpack->setAnimationEnabled(false);
     page->addKnob(unpack);
     _unpack = unpack;
 
-    KnobBoolPtr flatten = createKnob<KnobBool>(tr("Flatten Transforms").toStdString());
-    flatten->setName(kUSDToGeoParamFlattenTransforms);
-    flatten->setHintToolTip(tr("When unpacked, moves the points into world space by each prim's world transform. "
-                               "Off, they stay in the prim's own space.")
-                                .toStdString());
-    flatten->setDefaultValue(false);
-    flatten->setAnimationEnabled(false);
-    page->addKnob(flatten);
-    _flatten = flatten;
+    KnobChoicePtr space = createKnob<KnobChoice>(tr("Space").toStdString());
+    space->setName(kUSDToGeoParamSpace);
+    space->setHintToolTip(tr("The space the geometry is read in, packed or unpacked. Each primitive records what was "
+                             "baked into it: usdsourcepath, the prim it was read from; usdrootpath, the selected prim it "
+                             "was read beneath; usdxform, from the prim's space to the geometry's; usdrootxform, from "
+                             "the geometry's space to world space.")
+                              .toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("component", tr("Component").toStdString(),
+                                       tr("The transform of each selected prim and of its ancestors is removed, so a "
+                                          "selected component sits at the origin; the transforms beneath it are baked "
+                                          "in, so it looks assembled. Several selected prims share the frame of their "
+                                          "nearest common ancestor, so they keep their placement.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("world", tr("World").toStdString(), tr("Every transform is baked in.").toStdString()));
+        options.push_back(ChoiceOption("local", tr("Local").toStdString(),
+                                       tr("No transform is baked in: each prim's geometry stays in its own space.").toStdString()));
+        space->populateChoices(options);
+    }
+    space->setDefaultValue((int)eUSDToGeoSpaceComponent);
+    space->setAnimationEnabled(false);
+    page->addKnob(space);
+    _space = space;
 
     KnobStringPtr importPrimvars = createKnob<KnobString>(tr("Import Primvars"));
     importPrimvars->setName(kUSDToGeoParamImportPrimvars);
@@ -919,28 +1091,6 @@ USDToGeo::initializeKnobs()
     page->addKnob(translateSt);
     _translateStToUv = translateSt;
 
-    KnobBoolPtr writeXform = createKnob<KnobBool>(tr("Write USD Xform"));
-    writeXform->setName(kUSDToGeoParamWriteUsdXform);
-    writeXform->setHintToolTip(tr("When unpacked, writes each prim's local-to-world matrix on its primitives as the "
-                                  "usdxform attribute (on the points of a points prim). It records where the prim was, "
-                                  "so transforming the geometry leaves it as it is, and it is not written back to USD.")
-                                   .toStdString());
-    writeXform->setDefaultValue(true);
-    writeXform->setAnimationEnabled(false);
-    page->addKnob(writeXform);
-    _writeUsdXform = writeXform;
-
-    KnobBoolPtr applyInverse = createKnob<KnobBool>(tr("Apply Inverse USD Transform"));
-    applyInverse->setName(kUSDToGeoParamApplyInverseUsdTransform);
-    applyInverse->setHintToolTip(tr("When unpacked, applies the inverse of each prim's world transform to points read in "
-                                    "world space, so the points are in the prim's own space and writing them back to "
-                                    "the same prim does not apply its transform twice. It overrides Flatten Transforms.")
-                                     .toStdString());
-    applyInverse->setDefaultValue(false);
-    applyInverse->setAnimationEnabled(false);
-    page->addKnob(applyInverse);
-    _applyInverseUsdTransform = applyInverse;
-
     KnobBoolPtr materialPath = createKnob<KnobBool>(tr("Import Material Path"));
     materialPath->setName(kUSDToGeoParamImportMaterialPath);
     materialPath->setHintToolTip(tr("When unpacked, writes the path of the material bound to each prim on its primitives "
@@ -975,25 +1125,18 @@ USDToGeo::updateEnabled()
         return;
     }
     const bool unpack = unpackKnob->getValue();
-    const KnobBoolPtr applyInverse = _applyInverseUsdTransform.lock();
-    const bool inverse = applyInverse && applyInverse->getValue();
     const KnobIPtr unpackedOnly[] = {
         _importPrimvars.lock(),
         _importInheritedPrimvars.lock(),
         _importAttributes.lock(),
         _nonTransformingPrimvars.lock(),
         _translateStToUv.lock(),
-        _writeUsdXform.lock(),
-        _applyInverseUsdTransform.lock(),
         _importMaterialPath.lock(),
     };
     for (const KnobIPtr& knob : unpackedOnly) {
         if (knob) {
             knob->setAllDimensionsEnabled(unpack);
         }
-    }
-    if (const KnobBoolPtr flatten = _flatten.lock()) {
-        flatten->setAllDimensionsEnabled(unpack && !inverse);
     }
     const KnobIPtr packedOnly[] = { _pivotLocation.lock(), _importPointInstances.lock() };
     for (const KnobIPtr& knob : packedOnly) {
@@ -1023,7 +1166,7 @@ USDToGeo::knobChanged(KnobI* k,
                       double /*time*/,
                       bool /*originatedFromMainThread*/)
 {
-    const KnobIPtr drivers[] = { _unpack.lock(), _applyInverseUsdTransform.lock(), _timeSample.lock(), _importPointInstances.lock() };
+    const KnobIPtr drivers[] = { _unpack.lock(), _timeSample.lock(), _importPointInstances.lock() };
     for (const KnobIPtr& driver : drivers) {
         if (driver && (k == driver.get())) {
             updateEnabled();
@@ -1085,10 +1228,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
 {
     const std::string pattern = _primPattern.getExpression();
     const bool unpack = boolAt(_unpack, args.time, args.view);
-    const bool applyInverse = unpack && boolAt(_applyInverseUsdTransform, args.time, args.view);
-    // Points baked into world space and then brought back by the inverse are the prim's own
-    // points, so the inverse is applied by not baking.
-    const bool flatten = unpack && !applyInverse && boolAt(_flatten, args.time, args.view);
+    const USDToGeoSpaceEnum space = (USDToGeoSpaceEnum)choiceOf(_space);
     const bool staticSample = isStatic();
     const KnobDoublePtr importFrameKnob = _importFrame.lock();
     const double readFrame = (staticSample && importFrameKnob) ? importFrameKnob->getValue() : args.time;
@@ -1096,7 +1236,6 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
     const USDToGeoPivotLocationEnum pivotLocation = (USDToGeoPivotLocationEnum)choiceOf(_pivotLocation);
     const bool includeInactive = !boolAt(_excludeInactive, args.time, args.view);
     const bool pointInstances = !unpack && boolAt(_importPointInstances, args.time, args.view);
-    const bool writeXform = unpack && boolAt(_writeUsdXform, args.time, args.view);
     const std::string pathAttribute = stringOf(_pathAttribute);
     const std::string nameAttribute = stringOf(_nameAttribute);
 
@@ -1178,7 +1317,11 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
         if (!selected) {
             return eStatusFailed;
         }
+        ReadRoots roots;
+        roots.add(matches);
         std::vector<PXR_NS::UsdPrim> prims;
+        // The root each prim of prims was reached from.
+        std::vector<std::string> rootPaths;
         {
             TraversalWalk walk;
             walk.traversal = traversal;
@@ -1191,7 +1334,10 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
                     skipped.push_back(path.GetString());
                     continue;
                 }
+                const PXR_NS::SdfPath& root = roots.rootOf[path];
+                roots.widenFrame(root);
                 walk.visit(prim);
+                rootPaths.resize(prims.size(), root.GetString());
             }
         }
 
@@ -1199,12 +1345,18 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
         const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
         const PXR_NS::UsdTimeCode time(SceneOps::frameToTimeCode(scene, readFrame, fps));
         PXR_NS::UsdGeomXformCache xforms(time);
+        std::vector<std::string> readPrims;
+        PXR_NS::GfMatrix4d frameWorld(1.);
+        if (space == eUSDToGeoSpaceComponent && !roots.frame.IsEmpty() && roots.frame != PXR_NS::SdfPath::AbsoluteRootPath()) {
+            const PXR_NS::UsdPrim framePrim = stage->GetPrimAtPath(roots.frame);
+            frameWorld = xforms.GetLocalToWorldTransform(framePrim);
+        }
 
         if (!unpack) {
             PXR_NS::UsdGeomBBoxCache bboxes(time, purposes, true);
             std::vector<PackedRecord> records;
             std::vector<GeoOffset> dropped;
-            PackedContext context { builder, xforms, bboxes, time, pivotLocation, records };
+            PackedContext context { builder, xforms, bboxes, time, pivotLocation, records, space, frameWorld, roots.frame, std::string() };
             if (pointInstances && promoteIfDifferent) {
                 std::vector<std::map<std::string, PXR_NS::VtValue>> perInstancer;
                 for (const PXR_NS::UsdPrim& prim : prims) {
@@ -1214,11 +1366,13 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
                 }
                 sharedConstants = geoUsdSharedConstants(perInstancer);
             }
-            for (const PXR_NS::UsdPrim& prim : prims) {
+            for (std::size_t i = 0; i < prims.size(); ++i) {
+                const PXR_NS::UsdPrim& prim = prims[i];
                 if (!prim.IsA<PXR_NS::UsdGeomImageable>()) {
                     skipped.push_back(prim.GetPath().GetString());
                     continue;
                 }
+                context.rootPath = rootPaths[i];
                 if (pointInstances && prim.IsA<PXR_NS::UsdGeomPointInstancer>()) {
                     varying = varying || pointInstancesMightVary(PXR_NS::UsdGeomPointInstancer(prim));
                     appendPointInstances(context, PXR_NS::UsdGeomPointInstancer(prim), includeInactive, readOptions, &dropped, &warnings);
@@ -1229,11 +1383,13 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
                 const PXR_NS::GfMatrix4d local = xforms.GetLocalTransformation(prim, &resetsXformStack);
                 const PXR_NS::GfMatrix4d parentWorld = resetsXformStack ? PXR_NS::GfMatrix4d(1.) : xforms.GetParentToWorldTransform(prim);
                 appendPacked(context, prim, parentWorld, local * parentWorld, prim.IsActive());
+                readPrims.push_back(prim.GetPath().GetString());
             }
             writePackedRecords(builder, records, pathAttribute, nameAttribute);
             if (!dropped.empty()) {
                 builder.deletePrimitives(std::span<const GeoOffset>(dropped.data(), dropped.size()), true);
             }
+            writeReadPrims(builder, readPrims);
 
             return eStatusOK;
         }
@@ -1244,33 +1400,45 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
                 if (!isReadableUnpacked(prim)) {
                     continue;
                 }
-                const PXR_NS::GfMatrix4d world = flatten ? xforms.GetLocalToWorldTransform(prim) : PXR_NS::GfMatrix4d(1.);
-                if (std::optional<std::map<std::string, PXR_NS::VtValue>> constants = geoUsdReadConstants(prim, time, flatten ? &world : nullptr, readOptions)) {
+                const PrimSpace primSpaceOf = primSpace(space, frameWorld, prim.GetPath() == roots.frame, xforms.GetLocalToWorldTransform(prim));
+                const bool bake = space != eUSDToGeoSpaceLocal;
+                if (std::optional<std::map<std::string, PXR_NS::VtValue>> constants = geoUsdReadConstants(prim, time, bake ? &primSpaceOf.usdXform : nullptr, readOptions)) {
                     perPrim.push_back(std::move(*constants));
                 }
             }
             sharedConstants = geoUsdSharedConstants(perPrim);
         }
-        for (const PXR_NS::UsdPrim& prim : prims) {
+        for (std::size_t i = 0; i < prims.size(); ++i) {
+            const PXR_NS::UsdPrim& prim = prims[i];
             if (!isReadableUnpacked(prim)) {
                 skipped.push_back(prim.GetPath().GetString());
                 continue;
             }
-            varying = varying || unpackedMightVary(prim, flatten || writeXform, readOptions.importInheritedPrimvars);
-            const PXR_NS::GfMatrix4d world = xforms.GetLocalToWorldTransform(prim);
-            readOptions.usdXform = writeXform ? &world : nullptr;
+            varying = varying || unpackedMightVary(prim, readOptions.importInheritedPrimvars);
+            const PrimSpace primSpaceOf = primSpace(space, frameWorld, prim.GetPath() == roots.frame, xforms.GetLocalToWorldTransform(prim));
+            readOptions.rootPath = rootPaths[i];
+            readOptions.rootXform = &primSpaceOf.rootXform;
             std::string readError;
-            if (!geoUsdReadPrim(prim, time, flatten ? &world : nullptr, readOptions, builder, &warnings, &readError)) {
+            const bool bake = space != eUSDToGeoSpaceLocal;
+            // Only a prim that gets owners carries its source path, so only such a prim is listed:
+            // a listed prim with no owners would read as removed and be deactivated.
+            const bool pointOwners = prim.IsA<PXR_NS::UsdGeomPoints>();
+            const auto ownerCount = [&] {
+                const GeoDetail& d = builder.detail();
+
+                return pointOwners ? d.pointMap().offsetSize() : d.primitiveMap().offsetSize();
+            };
+            const GeoOffset ownersBefore = ownerCount();
+            if (geoUsdReadPrim(prim, time, bake ? &primSpaceOf.usdXform : nullptr, readOptions, builder, &warnings, &readError)) {
+                if (ownerCount() > ownersBefore) {
+                    readPrims.push_back(prim.GetPath().GetString());
+                }
+            } else {
                 skipped.push_back(prim.GetPath().GetString() + ": " + readError);
             }
         }
-        readOptions.usdXform = nullptr;
-        if (flatten) {
-            GeoAttributeDesc worldSpaceDesc;
-            worldSpaceDesc.name = kGeoUsdWorldSpaceAttr;
-            worldSpaceDesc.storage = eGeoStorageInt32;
-            builder.addAttribute(eGeoAttribClassDetail, worldSpaceDesc).set<std::int32_t>(0, 1);
-        }
+        readOptions.rootXform = nullptr;
+        writeReadPrims(builder, readPrims);
 
         return eStatusOK;
     },

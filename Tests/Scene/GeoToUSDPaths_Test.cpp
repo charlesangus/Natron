@@ -30,7 +30,9 @@
 #include <cstdint>
 #include <memory>
 #include <set>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -136,12 +138,13 @@ setPrimitiveStrings(GeoDetailBuilder& b,
     }
 }
 
-// One quad whose `path` is @p path.
+// One quad at @p x whose `path` is @p path.
 GeoDetailConstPtr
-quadAt(const std::string& path)
+quadAt(const std::string& path,
+       double x = 0.)
 {
     GeoDetailBuilder b;
-    addQuad(b, 0.);
+    addQuad(b, x);
     setPrimitiveStrings(b, "path", { path });
 
     return std::make_shared<const GeoDetail>(b.finish());
@@ -302,7 +305,8 @@ TEST(GeoToUSDPaths, DefineAuthorsADefOnAPrimTheInputHolds)
 {
     GeoUsdConvertOptions options = prefixed("/pre");
     options.otherPrimitives = eGeoUsdOtherDefine;
-    const std::unique_ptr<const GeoUsdConvert> convert = convertOver(quadAt("/a/m"), options, sceneLayer());
+    // Points equal to the input's are skipped, so the quad is moved off /a/m's.
+    const std::unique_ptr<const GeoUsdConvert> convert = convertOver(quadAt("/a/m", 2.), options, sceneLayer());
     ASSERT_EQ(std::size_t(1), convert->partitionCount());
     EXPECT_FALSE(convert->isPartitionOverlay(0));
     // A spec handle does not keep its layer alive.
@@ -317,7 +321,7 @@ TEST(GeoToUSDPaths, OverlayAuthorsAnOverWithTheData)
 {
     GeoUsdConvertOptions options = prefixed("/pre");
     options.otherPrimitives = eGeoUsdOtherOverlay;
-    const std::unique_ptr<const GeoUsdConvert> convert = convertOver(quadAt("/a/m"), options, sceneLayer());
+    const std::unique_ptr<const GeoUsdConvert> convert = convertOver(quadAt("/a/m", 2.), options, sceneLayer());
     ASSERT_EQ(std::size_t(1), convert->partitionCount());
     EXPECT_TRUE(convert->isPartitionOverlay(0));
     EXPECT_TRUE(convert->overlaysWithoutPrim().empty());
@@ -398,22 +402,26 @@ TEST(GeoToUSDPaths, OneComponentKindAuthoringMarksThePrefix)
 }
 
 // A quad read from /T/m, translated by (1, 0, 0) in the input: with @p worldSpace as USDToGeo
-// writes it with flattened transforms, else in the prim's own space.
+// writes it in world space, else in the prim's own space, its kGeoUsdXformAttr saying which.
 GeoDetailConstPtr
 quadReadFromT(bool worldSpace)
 {
     GeoDetailBuilder b;
     addQuad(b, 0.);
     setPrimitiveStrings(b, "path", { "/T/m" });
-    GeoAttributeDesc source;
-    source.name = kGeoUsdSourceAttr;
-    source.storage = eGeoStorageInt32;
-    b.addAttribute(eGeoAttribClassPrimitive, source).set<std::int32_t>(0, 1);
-    if (worldSpace) {
+    setPrimitiveStrings(b, kGeoUsdSourcePathAttr, { "/T/m" });
+    const GeoMatrix4 identity = geoMatrixFromUsd(PXR_NS::GfMatrix4d(1.));
+    const GeoMatrix4 world = geoMatrixFromUsd(PXR_NS::GfMatrix4d(1.).SetTranslate(PXR_NS::GfVec3d(1., 0., 0.)));
+    const std::pair<const char*, const GeoMatrix4*> matrices[] = {
+        { kGeoUsdXformAttr, worldSpace ? &world : &identity },
+        { kGeoUsdRootXformAttr, worldSpace ? &identity : &world },
+    };
+    for (const auto& [name, value] : matrices) {
         GeoAttributeDesc desc;
-        desc.name = kGeoUsdWorldSpaceAttr;
-        desc.storage = eGeoStorageInt32;
-        b.addAttribute(eGeoAttribClassDetail, desc).set<std::int32_t>(0, 1);
+        desc.name = name;
+        desc.storage = eGeoStorageFloat64;
+        desc.tupleSize = 16;
+        b.addAttribute(eGeoAttribClassPrimitive, desc).setTuple<double>(0, std::span<const double>(value->data(), value->size()));
     }
 
     return std::make_shared<const GeoDetail>(b.finish());
@@ -434,7 +442,7 @@ TEST(GeoToUSDPaths, AdjustingForTheInputHierarchyKeepsTheWorldPosition)
     EXPECT_TRUE(PXR_NS::GfIsClose(PXR_NS::GfVec3d(1., 1., 0.), world[2], 1e-6)) << world[2];
 }
 
-TEST(GeoToUSDPaths, WithoutTheAdjustmentTheInputHierarchyOffsetsTheGeometry)
+TEST(GeoToUSDPaths, GeometryBackAtItsSourcePrimIsUnbakedWithoutTheAdjustment)
 {
     const PXR_NS::SdfLayerRefPtr input = sceneLayer();
     GeoUsdConvertOptions options = prefixed("/pre");
@@ -445,8 +453,8 @@ TEST(GeoToUSDPaths, WithoutTheAdjustmentTheInputHierarchyOffsetsTheGeometry)
     ASSERT_TRUE(stage);
     const std::vector<PXR_NS::GfVec3d> world = worldPoints(stage, "/T/m");
     ASSERT_EQ(std::size_t(4), world.size());
-    EXPECT_TRUE(PXR_NS::GfIsClose(PXR_NS::GfVec3d(1., 0., 0.), world[0], 1e-6)) << world[0];
-    EXPECT_TRUE(PXR_NS::GfIsClose(PXR_NS::GfVec3d(2., 1., 0.), world[2], 1e-6)) << world[2];
+    EXPECT_TRUE(PXR_NS::GfIsClose(PXR_NS::GfVec3d(0., 0., 0.), world[0], 1e-6)) << world[0];
+    EXPECT_TRUE(PXR_NS::GfIsClose(PXR_NS::GfVec3d(1., 1., 0.), world[2], 1e-6)) << world[2];
 }
 
 TEST(GeoToUSDPaths, GeometryReadFromUsdInItsPrimsSpaceIsNotAdjusted)

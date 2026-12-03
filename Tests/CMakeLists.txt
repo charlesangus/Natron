@@ -51,6 +51,7 @@ set(Tests_SOURCES
     DataKindProjectLoad_Test.cpp
     DeepChannelNodes_Test.cpp
     DeepExpressionEvaluator_Test.cpp
+    DeepCompaction_Test.cpp
     DeepFlatten_Test.cpp
     DeepImage_Test.cpp
     DeepImageCache_Test.cpp

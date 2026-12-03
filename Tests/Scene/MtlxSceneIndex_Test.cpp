@@ -31,6 +31,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -434,6 +435,109 @@ TEST(MtlxSceneIndex, TranslatesMtlxIntoBackendContext)
     ASSERT_EQ(1u, reports.size());
     EXPECT_EQ(kA, reports.front().material);
     EXPECT_TRUE(reports.front().untranslatable.empty());
+}
+
+namespace {
+
+// Names the way usdImaging authors them: relative to the material, nested ones with a slash.
+HdContainerDataSourceHandle
+relativeNetwork(bool missingUpstream)
+{
+    const auto node = [](const char* type, const HdContainerDataSourceHandle& connections) {
+        return HdMaterialNodeSchema::Builder()
+            .SetParameters(HdRetainedContainerDataSource::New())
+            .SetInputConnections(connections)
+            .SetNodeIdentifier(token(type))
+            .Build();
+    };
+    const HdDataSourceBaseHandle upstream = connection("NodeGraphs/Missing");
+    const HdContainerDataSourceHandle connections = missingUpstream
+        ? HdRetainedContainerDataSource::New(TfToken("specular_roughness"), HdRetainedSmallVectorDataSource::New(1, &upstream))
+        : HdRetainedContainerDataSource::New();
+    const TfToken names[] = { TfToken("Surface"), TfToken("NodeGraphs/Missing"), TfToken("NodeGraphs/Unused") };
+    const HdDataSourceBaseHandle nodes[] = {
+        node("ND_standard_surface_surfaceshader", connections),
+        node(missingUpstream ? "ND_natron_missing_float" : "ND_normal_vector3", HdRetainedContainerDataSource::New()),
+        node("ND_normal_vector3", HdRetainedContainerDataSource::New()),
+    };
+    return HdMaterialNetworkSchema::Builder()
+        .SetNodes(HdRetainedContainerDataSource::New(3, names, nodes))
+        .SetTerminals(HdRetainedContainerDataSource::New(TfToken("surface"), connection("Surface")))
+        .Build();
+}
+
+// What the scene delegate emulation hands a renderer: a node per name, keyed by an absolute path,
+// connections and terminals naming nodes that exist.
+void
+expectResolvesAsAbsoluteNodePaths(const HdContainerDataSourceHandle& network)
+{
+    ASSERT_TRUE(network != nullptr);
+    const HdMaterialNetworkSchema schema(network);
+    std::set<SdfPath> paths;
+    const auto asPath = [](const TfToken& name) { return SdfPath::AbsoluteRootPath().AppendChild(name); };
+    const HdMaterialNodeContainerSchema nodes = schema.GetNodes();
+    ASSERT_TRUE(nodes.IsDefined());
+    for (const TfToken& name : nodes.GetNames()) {
+        const SdfPath path = asPath(name);
+        EXPECT_TRUE(!path.IsEmpty() && path.IsAbsolutePath() && path.IsPrimPath()) << "node '" << name << "'";
+        EXPECT_TRUE(paths.insert(path).second) << "duplicate node " << path;
+    }
+    for (const TfToken& name : nodes.GetNames()) {
+        const HdMaterialNodeSchema node = nodes.Get(name);
+        ASSERT_TRUE(node.IsDefined()) << "node '" << name << "' has no data";
+        ASSERT_TRUE(node.GetNodeIdentifier() != nullptr) << "node '" << name << "' has no type";
+        EXPECT_FALSE(node.GetNodeIdentifier()->GetTypedValue(0.f).IsEmpty()) << name;
+        const HdMaterialConnectionVectorContainerSchema inputs = node.GetInputConnections();
+        for (const TfToken& input : inputs.GetNames()) {
+            const HdMaterialConnectionVectorSchema vector = inputs.Get(input);
+            ASSERT_TRUE(vector.IsDefined()) << name << '.' << input;
+            for (std::size_t i = 0; i < vector.GetNumElements(); ++i) {
+                const HdMaterialConnectionSchema c = vector.GetElement(i);
+                ASSERT_TRUE(c.IsDefined() && c.GetUpstreamNodePath() != nullptr);
+                const SdfPath upstream = asPath(c.GetUpstreamNodePath()->GetTypedValue(0.f));
+                EXPECT_EQ(1u, paths.count(upstream)) << name << '.' << input << " <- " << upstream;
+            }
+        }
+        const HdContainerDataSourceHandle parameters = node.GetParameters().GetContainer();
+        if (parameters) {
+            for (const TfToken& parameter : parameters->GetNames()) {
+                EXPECT_TRUE(parameters->Get(parameter) != nullptr) << name << '.' << parameter;
+            }
+        }
+    }
+    const HdMaterialConnectionContainerSchema terminals = schema.GetTerminals();
+    ASSERT_TRUE(terminals.IsDefined());
+    EXPECT_FALSE(terminals.GetNames().empty());
+    for (const TfToken& terminal : terminals.GetNames()) {
+        const HdMaterialConnectionSchema c = terminals.Get(terminal);
+        ASSERT_TRUE(c.IsDefined() && c.GetUpstreamNodePath() != nullptr) << terminal;
+        const SdfPath upstream = asPath(c.GetUpstreamNodePath()->GetTypedValue(0.f));
+        EXPECT_EQ(1u, paths.count(upstream)) << "terminal " << terminal << " <- " << upstream;
+    }
+}
+
+} // namespace
+
+TEST(MtlxSceneIndex, TranslatedNetworkResolvesAsAbsoluteNodePaths)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kA, materialPrim({ { TfToken("mtlx"), relativeNetwork(false) } }));
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, testBackend(), nullptr);
+
+    const HdContainerDataSourceHandle network = networkOf(index, kA);
+    EXPECT_EQ("test_surface", surfaceOf(kA, network).type);
+    expectResolvesAsAbsoluteNodePaths(network);
+}
+
+TEST(MtlxSceneIndex, FallbackNetworkResolvesAsAbsoluteNodePaths)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kB, materialPrim({ { TfToken("mtlx"), relativeNetwork(true) } }));
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, testBackend(), nullptr);
+
+    const HdContainerDataSourceHandle network = networkOf(index, kB);
+    EXPECT_EQ("test_flat", surfaceOf(kB, network).type);
+    expectResolvesAsAbsoluteNodePaths(network);
 }
 
 TEST(MtlxSceneIndex, MaterialWithoutMtlxIsUntouched)

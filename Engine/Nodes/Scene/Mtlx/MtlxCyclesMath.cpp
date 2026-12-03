@@ -109,7 +109,8 @@ families()
         "sign", "fract", "sin", "cos", "tan", "asin", "acos", "atan2", "sqrt", "ln", "exp", "clamp", "invert",
         "smoothstep", "normalize", "magnitude", "dotproduct", "crossproduct", "rotate2d", "rotate3d",
         "transformpoint", "transformvector", "transformnormal", "transformmatrix", "determinant", "invertmatrix",
-        "transpose", "creatematrix", "ifgreater", "ifgreatereq", "ifequal", "switch"
+        "transpose", "creatematrix", "ifgreater", "ifgreatereq", "ifequal", "switch",
+        "and", "or", "not"
     };
     return names;
 }
@@ -522,6 +523,33 @@ expandCompare(MtlxExpansion& e,
     }));
 }
 
+// A boolean travels as 1 or 0, so and is the product, or the larger and not the complement.
+bool
+expandLogic(MtlxExpansion& e,
+            const std::string& category)
+{
+    Math m(e);
+    if (category == "not") {
+        const Value v = m.in("in", Kind::Float);
+        if (!v.valid) {
+            return m.finish(Value());
+        }
+        return m.finish(isConstant(v) ? constant(v.constant[0] > 0.5f ? 0.f : 1.f) : m.fmath("subtract", "not", constant(1.f), v));
+    }
+    const Value a = m.in("in1", Kind::Float);
+    const Value b = m.in("in2", Kind::Float);
+    if (!a.valid || !b.valid) {
+        return m.finish(Value());
+    }
+    const bool both = category == "and";
+    if (isConstant(a) && isConstant(b)) {
+        const bool x = a.constant[0] > 0.5f;
+        const bool y = b.constant[0] > 0.5f;
+        return m.finish(constant((both ? (x && y) : (x || y)) ? 1.f : 0.f));
+    }
+    return m.finish(m.fmath(both ? "multiply" : "maximum", "logic", a, b));
+}
+
 // MaterialX's switch picks in<k> for the smallest k greater than which, or zero past in10. A
 // constant which picks directly; otherwise the choices chain from in10 down, dropping a link whose
 // choice equals the constant it would fall through to.
@@ -737,6 +765,9 @@ buildExpansion(const Signature& s,
             return nullptr;
         }
         return [cmp, kind, boolean](MtlxExpansion& e) { return expandCompare(e, cmp, kind, boolean); };
+    }
+    if (category == "and" || category == "or" || category == "not") {
+        return [category](MtlxExpansion& e) { return expandLogic(e, category); };
     }
     if (category == "switch" && narrowKind(s.out, &kind)) {
         *direct = true;

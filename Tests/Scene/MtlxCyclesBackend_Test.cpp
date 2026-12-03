@@ -437,7 +437,7 @@ familyCategories()
         "sign", "fract", "sin", "cos", "tan", "asin", "acos", "atan2", "sqrt", "ln", "exp", "clamp", "invert",
         "smoothstep", "normalize", "magnitude", "dotproduct", "crossproduct", "rotate2d", "rotate3d",
         "transformpoint", "transformvector", "transformnormal", "transformmatrix", "determinant", "invertmatrix",
-        "transpose", "creatematrix", "ifgreater", "ifgreatereq", "ifequal", "switch"
+        "transpose", "creatematrix", "ifgreater", "ifgreatereq", "ifequal", "switch", "and", "or", "not"
     };
     return names;
 }
@@ -538,6 +538,18 @@ TEST(MtlxCyclesMath, ConstantConditionalFoldsToTheChosenOperand)
     const MtlxTranslation translation = translate("ND_ifgreater_float", { { "value1", VtValue(2.f) }, { "value2", VtValue(1.f) }, { "in1", VtValue(0.8f) }, { "in2", VtValue(0.2f) } });
     ASSERT_TRUE(translation.translated()) << describe(translation);
     EXPECT_EQ(0, countNodes(translation, "cycles_math"));
+}
+
+TEST(MtlxCyclesMath, LogicalNodesAndXorTranslate)
+{
+    for (const char* nodeDef : { "ND_logical_and", "ND_logical_or", "ND_logical_xor" }) {
+        const MtlxTranslation translation = translate(nodeDef, { { "in1", VtValue(true) }, { "in2", VtValue(false) } });
+        EXPECT_TRUE(translation.translated()) << nodeDef << "\n"
+                                              << describe(translation);
+        EXPECT_EQ(0, countNodes(translation, "cycles_math")) << nodeDef;
+    }
+    const MtlxTranslation negated = translate("ND_logical_not", { { "in", VtValue(false) } });
+    EXPECT_TRUE(negated.translated()) << describe(negated);
 }
 
 TEST(MtlxCyclesMath, ConstantSwitchFoldsToTheChosenInput)

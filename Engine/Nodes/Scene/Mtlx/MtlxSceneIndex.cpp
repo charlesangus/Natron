@@ -102,6 +102,31 @@ hasName(const TfTokenVector& names,
 {
     return std::find(names.begin(), names.end(), name) != names.end();
 }
+
+// HdDataSourceMaterialNetworkInterface deletes by overlaying a block data source, which Get() hides
+// but GetNames() still lists. Renderers walking the node and terminal names then meet a name with
+// no data, or an authored name that is not a valid prim name, and fail on it.
+HdContainerDataSourceHandle
+withoutDeletedEntries(const HdContainerDataSourceHandle& container)
+{
+    if (!container) {
+        return container;
+    }
+    TfTokenVector names;
+    std::vector<HdDataSourceBaseHandle> values;
+    for (const TfToken& name : container->GetNames()) {
+        HdDataSourceBaseHandle child = container->Get(name);
+        if (!child || HdBlockDataSource::Cast(child)) {
+            continue;
+        }
+        if (const HdContainerDataSourceHandle nested = HdContainerDataSource::Cast(child)) {
+            child = withoutDeletedEntries(nested);
+        }
+        names.push_back(name);
+        values.push_back(child);
+    }
+    return HdRetainedContainerDataSource::New(names.size(), names.data(), values.data());
+}
 } // anon namespace
 
 struct MtlxSceneIndexState {
@@ -175,7 +200,7 @@ struct MtlxSceneIndexState {
         try {
             HdDataSourceMaterialNetworkInterface network(path, mtlx, prim);
             translation = translator.translateInPlace(&network);
-            entry.network = network.Finish();
+            entry.network = withoutDeletedEntries(network.Finish());
         } catch (...) {
             translation = MtlxTranslation();
             translation.untranslatable.push_back(MtlxUntranslatable { MtlxUntranslatable::Reason::BadGraph, path.GetString(), std::string(), failureText() });
@@ -214,7 +239,7 @@ struct MtlxSceneIndexState {
             HdDataSourceMaterialNetworkInterface fallback(path, mtlx, prim);
             MtlxTranslator::write(backend->fallback(), &fallback);
 
-            return fallback.Finish();
+            return withoutDeletedEntries(fallback.Finish());
         } catch (...) {
             return HdContainerDataSourceHandle();
         }

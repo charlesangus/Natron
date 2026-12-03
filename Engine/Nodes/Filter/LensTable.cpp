@@ -1111,6 +1111,8 @@ namespace LensTrace {
             Optics::Prescription out = lens;
             for (Optics::Surface& s : out.surfaces) {
                 s.curvature /= scale;
+                s.curvatureX /= scale;
+                s.rotationRadius *= scale;
                 s.spacing *= scale;
                 s.semiDiameter *= scale;
                 const bool odd = s.type == Optics::SurfaceType::ExtendedOddAsphere;
@@ -1456,6 +1458,41 @@ namespace LensTrace {
             k->a[i] = A[i] * qm / rThinMm;
         }
         k->shift = bx / rThinMm;
+    }
+
+    LensGridJob::Surface
+    LensGridJob::fromOptics(const Optics::Surface& s,
+                            const Optics::SurfaceLayout& layout)
+    {
+        Surface js;
+        if (s.isAspheric()) {
+            js.kind = s.type == Optics::SurfaceType::ExtendedOddAsphere ? SurfaceKind::OddAsphere : SurfaceKind::EvenAsphere;
+            js.coefficients = s.coefficients;
+        } else if (s.type == Optics::SurfaceType::Biconic) {
+            js.kind = SurfaceKind::Biconic;
+        } else if (s.type == Optics::SurfaceType::Toroidal) {
+            js.kind = SurfaceKind::Toroidal;
+            js.coefficients = s.coefficients;
+        } else if (s.curvature == 0.) {
+            js.kind = SurfaceKind::Plane;
+        } else if (s.type == Optics::SurfaceType::CylinderX) {
+            js.kind = SurfaceKind::CylinderX;
+        } else if (s.type == Optics::SurfaceType::CylinderY) {
+            js.kind = SurfaceKind::CylinderY;
+        } else {
+            js.kind = SurfaceKind::Sphere;
+        }
+        js.stop = s.type == Optics::SurfaceType::Stop;
+        js.vertexZ = layout.vertexZ;
+        js.centreZ = layout.centreZ;
+        js.curvature = s.curvature;
+        js.conic = s.conic;
+        js.semiDiameter = s.semiDiameter;
+        js.curvatureX = s.curvatureX;
+        js.conicX = s.conicX;
+        js.rotationRadius = s.rotationRadius;
+
+        return js;
     }
 
     std::shared_ptr<LensTable>
@@ -2131,27 +2168,7 @@ namespace LensTrace {
         const int nEntries = (int)(nChannels * nU * nR);
         if (gridTracer) {
             for (size_t i = 0; i < work.surfaces.size(); ++i) {
-                const Optics::Surface& s = work.surfaces[i];
-                LensGridJob::Surface js;
-                if (s.isAspheric()) {
-                    js.kind = s.type == Optics::SurfaceType::ExtendedOddAsphere ? LensGridJob::SurfaceKind::OddAsphere : LensGridJob::SurfaceKind::EvenAsphere;
-                    js.coefficients = s.coefficients;
-                } else if (s.curvature == 0.) {
-                    js.kind = LensGridJob::SurfaceKind::Plane;
-                } else if (s.type == Optics::SurfaceType::CylinderX) {
-                    js.kind = LensGridJob::SurfaceKind::CylinderX;
-                } else if (s.type == Optics::SurfaceType::CylinderY) {
-                    js.kind = LensGridJob::SurfaceKind::CylinderY;
-                } else {
-                    js.kind = LensGridJob::SurfaceKind::Sphere;
-                }
-                js.stop = s.type == Optics::SurfaceType::Stop;
-                js.vertexZ = layout[i].vertexZ;
-                js.centreZ = layout[i].centreZ;
-                js.curvature = s.curvature;
-                js.conic = s.conic;
-                js.semiDiameter = s.semiDiameter;
-                job.surfaces.push_back(std::move(js));
+                job.surfaces.push_back(LensGridJob::fromOptics(work.surfaces[i], layout[i]));
             }
             job.wavelengths = (int)wavelengths.size();
             for (size_t i = 0; i < work.surfaces.size(); ++i) {
@@ -2788,7 +2805,7 @@ namespace LensTrace {
     bool
     LensTable::anamorphic(const Optics::Prescription& lens)
     {
-        return lens.hasCylinders();
+        return lens.isAnamorphic();
     }
 
     namespace {

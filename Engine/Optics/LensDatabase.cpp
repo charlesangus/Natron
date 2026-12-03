@@ -108,7 +108,7 @@ namespace Optics {
                 }
             }
             info->aspheric = lens.hasAspheres();
-            info->anamorphic = lens.hasCylinders();
+            info->anamorphic = lens.isAnamorphic();
             if (info->source.empty()) {
                 info->source = lens.source;
             }

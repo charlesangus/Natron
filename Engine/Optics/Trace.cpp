@@ -250,6 +250,137 @@ namespace Optics {
             return true;
         }
 
+        struct SagSlope {
+            double sag = 0.;
+            double dx = 0.;
+            double dy = 0.;
+        };
+
+        SagSlope
+        biconicSag(const Surface& s,
+                   double x,
+                   double y)
+        {
+            const double cx = s.curvatureX, cy = s.curvature, x2 = x * x, y2 = y * y;
+            const double numerator = cx * x2 + cy * y2;
+            const double root = std::sqrt(std::max(0., 1. - (1. + s.conicX) * cx * cx * x2 - (1. + s.conic) * cy * cy * y2));
+            const double denominator = 1. + root;
+            const double rootFloor = std::max(root, 1e-9);
+            const double spread = numerator / (rootFloor * denominator * denominator);
+            SagSlope out;
+            out.sag = numerator / denominator;
+            out.dx = 2. * cx * x / denominator + spread * (1. + s.conicX) * cx * cx * x;
+            out.dy = 2. * cy * y / denominator + spread * (1. + s.conic) * cy * cy * y;
+
+            return out;
+        }
+
+        SagSlope
+        toroidalSag(const Surface& s,
+                    double x,
+                    double y)
+        {
+            const double c = s.curvature, y2 = y * y;
+            double curve = 0.;
+            double curveSlope = 0.;
+            if (c != 0.) {
+                const double root = std::sqrt(std::max(0., 1. - (1. + s.conic) * c * c * y2));
+                curve = c * y2 / (1. + root);
+                curveSlope = c * y / std::max(root, 1e-9);
+            }
+            double poly = 0.;
+            double polySlope = 0.;
+            for (size_t i = s.coefficients.size(); i-- > 0;) {
+                poly = poly * y2 + s.coefficients[i];
+                polySlope = polySlope * y2 + (2. * i + 2.) * s.coefficients[i];
+            }
+            curve = curve + poly * y2;
+            curveSlope = curveSlope + polySlope * y;
+            SagSlope out;
+            const double R = s.rotationRadius;
+            if (R == 0.) {
+                out.sag = curve;
+                out.dy = curveSlope;
+
+                return out;
+            }
+            // The y-z curve's point at height y sits rho from the axis; rotating it sweeps a circle in x.
+            const double rho = R - curve;
+            const double root = std::sqrt(std::max(0., rho * rho - x * x));
+            const double side = R > 0. ? 1. : -1.;
+            const double rootFloor = std::max(root, 1e-9);
+            out.sag = R - side * root;
+            out.dx = side * x / rootFloor;
+            out.dy = side * rho * curveSlope / rootFloor;
+
+            return out;
+        }
+
+        SagSlope
+        freeformSag(const Surface& s,
+                    double x,
+                    double y)
+        {
+            return s.type == SurfaceType::Biconic ? biconicSag(s, x, y) : toroidalSag(s, x, y);
+        }
+
+        // Newton's method on f(t) = z(t) - (vertex + sag(x(t), y(t))), from the vertex plane, as for
+        // the asphere; a converged t takes one more step, so the hit is exact to rounding rather than
+        // to the tolerance.
+        bool
+        intersectFreeform(const Ray& ray,
+                          const Surface& s,
+                          double vertexZ,
+                          SurfaceHit* hit)
+        {
+            if (ray.direction.z == 0.) {
+                return false;
+            }
+            double t = std::max(1e-6, (vertexZ - ray.position.z) / ray.direction.z);
+            bool converged = false;
+            for (int iteration = 0; iteration < kAsphereIterations; ++iteration) {
+                const Vec3 p = ray.position + ray.direction * t;
+                const SagSlope f = freeformSag(s, p.x, p.y);
+                const double residual = p.z - (vertexZ + f.sag);
+                const double rate = ray.direction.z - (f.dx * ray.direction.x + f.dy * ray.direction.y);
+                const bool close = std::fabs(residual) < kAsphereTolerance;
+                if (std::fabs(rate) < 1e-12) {
+                    converged = close;
+                    break;
+                }
+                double next = t - residual / rate;
+                // Large steps overshoot into the region where the conic is undefined.
+                if (std::fabs(next - t) > 10.) {
+                    next = t + (next > t ? 10. : -10.);
+                }
+                if (close) {
+                    converged = true;
+                    if (next >= 1e-6) {
+                        t = next;
+                    }
+                    break;
+                }
+                if (next < 1e-6) {
+                    break;
+                }
+                t = next;
+            }
+            if (!converged) {
+                const Vec3 p = ray.position + ray.direction * t;
+                converged = std::fabs(p.z - (vertexZ + freeformSag(s, p.x, p.y).sag)) < kAsphereTolerance;
+            }
+            if (!converged) {
+                return false;
+            }
+            const Vec3 p = ray.position + ray.direction * t;
+            const SagSlope f = freeformSag(s, p.x, p.y);
+            hit->position = p;
+            hit->normal = normalised(Vec3 { -f.dx, -f.dy, 1. });
+            faceAgainst(ray.direction, hit);
+
+            return true;
+        }
+
         Vec3
         reflect(const Vec3& d,
                 const Vec3& n)
@@ -379,6 +510,9 @@ namespace Optics {
         const SurfaceLayout& l = _layout[surface];
         if (_useAspheric && s.isAspheric()) {
             return intersectAsphere(ray, s, l.vertexZ, hit);
+        }
+        if (s.type == SurfaceType::Biconic || s.type == SurfaceType::Toroidal) {
+            return intersectFreeform(ray, s, l.vertexZ, hit);
         }
         if (s.curvature == 0.) {
             return intersectPlane(ray, l.vertexZ, hit);

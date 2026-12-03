@@ -59,10 +59,10 @@ namespace Optics {
     }
 
     bool
-    Prescription::hasCylinders() const
+    Prescription::isAnamorphic() const
     {
         for (const Surface& s : surfaces) {
-            if (s.isCylinder()) {
+            if (s.isAnamorphic()) {
                 return true;
             }
         }

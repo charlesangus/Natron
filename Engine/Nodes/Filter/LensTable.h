@@ -271,7 +271,10 @@ namespace LensTrace {
             // Curved in y z only, and in x z only.
             CylinderX,
             CylinderY,
+            Biconic,
+            Toroidal,
         };
+        // Optics::Surface's values, which each kind reads as Optics::TraceSystem does.
         struct Surface {
             SurfaceKind kind = SurfaceKind::Plane;
             bool stop = false;
@@ -280,8 +283,13 @@ namespace LensTrace {
             double curvature = 0.;
             double conic = 0.;
             double semiDiameter = 0.;
+            double curvatureX = 0.;
+            double conicX = 0.;
+            double rotationRadius = 0.;
             std::vector<double> coefficients;
         };
+        static Surface fromOptics(const Optics::Surface& s,
+                                  const Optics::SurfaceLayout& layout);
         struct Task {
             int wavelength = 0;
             // Signed relative defocus: the object point sits at focusDistance / (1 - u) from the

@@ -62,7 +62,7 @@ namespace Optics {
     };
 
     struct TraceResult {
-        // False when the ray missed a surface (or the asphere solve did not converge) or was totally
+        // False when the ray missed a surface (or a Newton solve did not converge) or was totally
         // internally reflected. The clear apertures do not invalidate a ray; see rrel.
         bool valid = false;
         // On the image plane when valid.
@@ -124,7 +124,8 @@ namespace Optics {
         double imagePlaneZ() const { return _imagePlaneZ; }
         void setImagePlaneZ(double z) { _imagePlaneZ = z; }
 
-        // Off traces aspheres as spheres of their vertex curvature; cylinders stay cylinders.
+        // Off traces aspheres as spheres of their vertex curvature; cylinders, biconics and toroids stay
+        // as they are.
         bool useAspheric() const { return _useAspheric; }
         void setUseAspheric(bool use) { _useAspheric = use; }
 

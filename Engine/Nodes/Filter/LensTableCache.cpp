@@ -118,6 +118,9 @@ namespace LensTrace {
                 append(&key, s.conic);
                 append(&key, s.nd);
                 append(&key, s.vd);
+                append(&key, s.curvatureX);
+                append(&key, s.conicX);
+                append(&key, s.rotationRadius);
                 append(&key, s.coefficients.size());
                 for (double c : s.coefficients) {
                     append(&key, c);

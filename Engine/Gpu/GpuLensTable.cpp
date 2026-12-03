@@ -20,9 +20,9 @@ namespace {
     using Natron::LensTrace::LensGridJob;
     using Natron::LensTrace::LensGridPoint;
 
-    // Must match lenstable.slang and opticsTrace.slang.
+    // Must match lenstable.slang, opticsIntersect.slang and opticsTrace.slang.
     constexpr uint32_t kHeaderWords = 22;
-    constexpr uint32_t kSurfaceWords = 10;
+    constexpr uint32_t kSurfaceWords = 12;
     constexpr uint32_t kTaskWords = 16;
     constexpr uint32_t kSolvedWords = 12;
     constexpr uint32_t kRayWords = 6;
@@ -60,6 +60,10 @@ namespace {
             return 4;
         case LensGridJob::SurfaceKind::CylinderY:
             return 5;
+        case LensGridJob::SurfaceKind::Biconic:
+            return 6;
+        case LensGridJob::SurfaceKind::Toroidal:
+            return 7;
         }
 
         return 0;
@@ -99,6 +103,9 @@ namespace {
             words[base + 6] = s.semiDiameter;
             words[base + 7] = (double)words.size();
             words[base + 8] = (double)s.coefficients.size();
+            words[base + 9] = s.curvatureX;
+            words[base + 10] = s.conicX;
+            words[base + 11] = s.rotationRadius;
             words.insert(words.end(), s.coefficients.begin(), s.coefficients.end());
         }
         *iorOffset = (uint32_t)words.size();
@@ -310,6 +317,97 @@ traceLensGrids(GpuRuntime& runtime,
         }
     }
     *points = std::move(out);
+
+    return true;
+}
+
+bool
+intersectLensSurface(GpuRuntime& runtime,
+                     const LensGridJob& job,
+                     int surface,
+                     const std::vector<GpuOpticsRay>& rays,
+                     std::vector<GpuOpticsHit>* hits,
+                     std::string* error)
+{
+    constexpr uint32_t kProbeRayWords = 6;
+    constexpr uint32_t kProbeHitWords = 7;
+    hits->clear();
+    if (!lensGridsSupported(runtime)) {
+        return fail(error, "the device has no double-precision shaders");
+    }
+    if (surface < 0 || (std::size_t)surface >= job.surfaces.size() || job.wavelengths <= 0
+        || job.ior.size() != job.surfaces.size() * (std::size_t)job.wavelengths) {
+        return fail(error, "the surface is not in the lens, or the indices do not match its surfaces");
+    }
+    if (rays.empty()) {
+        return true;
+    }
+
+    uint32_t iorOffset = 0;
+    std::vector<double> lensWords = packLens(job, &iorOffset);
+    std::vector<double> rayWords(rays.size() * kProbeRayWords);
+    for (std::size_t i = 0; i < rays.size(); ++i) {
+        std::copy(rays[i].position, rays[i].position + 3, rayWords.begin() + i * kProbeRayWords);
+        std::copy(rays[i].direction, rays[i].direction + 3, rayWords.begin() + i * kProbeRayWords + 3);
+    }
+    std::vector<double> hitWords(rays.size() * kProbeHitWords);
+
+    GpuBufferHandle lensBuffer, rayBuffer, hitBuffer;
+    const struct {
+        GpuBufferHandle* handle;
+        std::size_t bytes;
+    } allocations[] = {
+        { &lensBuffer, lensWords.size() * sizeof(double) },
+        { &rayBuffer, rayWords.size() * sizeof(double) },
+        { &hitBuffer, hitWords.size() * sizeof(double) },
+    };
+    for (const auto& a : allocations) {
+        const GpuStatus s = runtime.acquire(a.bytes, *a.handle);
+        if (!s) {
+            return fail(error, "cannot allocate the intersection buffers", s);
+        }
+    }
+    GpuStatus s = transfer(runtime, lensBuffer.buffer(), lensWords.data(), lensWords.size() * sizeof(double), true);
+    if (s) {
+        s = transfer(runtime, rayBuffer.buffer(), rayWords.data(), rayWords.size() * sizeof(double), true);
+    }
+    if (!s) {
+        return fail(error, "cannot upload the lens or the rays", s);
+    }
+
+    std::unique_ptr<GpuRecordContext> ctx;
+    s = runtime.newRecordContext(ctx);
+    if (!s) {
+        return fail(error, "cannot record the intersection", s);
+    }
+    GpuOpticsIntersectPush push;
+    push.surfaces = (uint32_t)job.surfaces.size();
+    push.wavelengths = (uint32_t)job.wavelengths;
+    push.iorOffset = iorOffset;
+    push.rayCount = (uint32_t)rays.size();
+    push.surface = (uint32_t)surface;
+    s = ctx->dispatch(GpuKernelId::optics_intersect, { &lensBuffer.buffer(), &rayBuffer.buffer(), &hitBuffer.buffer() },
+                      push, { push.rayCount, 1, 1 });
+    if (s) {
+        s = ctx->submitAndWait();
+    }
+    ctx.reset();
+    if (!s) {
+        return fail(error, "cannot run the intersection", s);
+    }
+    s = transfer(runtime, hitBuffer.buffer(), hitWords.data(), hitWords.size() * sizeof(double), false);
+    if (!s) {
+        return fail(error, "cannot read the hits back", s);
+    }
+
+    hits->resize(rays.size());
+    for (std::size_t i = 0; i < rays.size(); ++i) {
+        const double* w = &hitWords[i * kProbeHitWords];
+        GpuOpticsHit& h = (*hits)[i];
+        h.valid = w[0] != 0.;
+        std::copy(w + 1, w + 4, h.position);
+        std::copy(w + 4, w + 7, h.normal);
+    }
 
     return true;
 }

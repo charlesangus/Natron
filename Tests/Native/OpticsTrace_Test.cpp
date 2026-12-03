@@ -473,3 +473,177 @@ TEST(OpticsParaxial, FocusingInsideTheFocalLengthFails)
     EXPECT_FALSE(focusTo(biconvex(), 50., &z, &error));
     EXPECT_FALSE(error.empty());
 }
+
+namespace {
+
+Surface
+biconic(double radiusY,
+        double radiusX,
+        double conicY = 0.,
+        double conicX = 0.)
+{
+    Surface s = surface(SurfaceType::Biconic, radiusY, 2., 20., 1.5, 60.);
+    s.curvatureX = radiusX == 0. ? 0. : 1. / radiusX;
+    s.conic = conicY;
+    s.conicX = conicX;
+
+    return s;
+}
+
+Surface
+toroidal(double radiusY,
+         double rotationRadius,
+         std::vector<double> coefficients = {})
+{
+    Surface s = surface(SurfaceType::Toroidal, radiusY, 2., 20., 1.5, 60.);
+    s.rotationRadius = rotationRadius;
+    s.coefficients = std::move(coefficients);
+
+    return s;
+}
+
+// The surface followed by a plane, so that it is surface 0 of a traceable lens.
+TraceSystem
+single(const Surface& s)
+{
+    Prescription lens;
+    lens.surfaces.push_back(s);
+    lens.surfaces.push_back(surface(SurfaceType::Standard, 0., 50., 20.));
+
+    return TraceSystem(lens, kNoCatalogue, std::string(), 0., { kWavelengthDNm });
+}
+
+// Rays from in front of and behind the vertex, straight and tilted both ways, over most of a
+// 20 mm semi-diameter.
+std::vector<Ray>
+probeRays()
+{
+    std::vector<Ray> rays;
+    const Vec3 directions[] = { { 0., 0., 1. }, { 0.1, -0.05, 1. }, { -0.2, 0.15, 1. }, { 0.05, 0.1, -1. } };
+    for (const Vec3& d : directions) {
+        const double l = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+        const Vec3 unit { d.x / l, d.y / l, d.z / l };
+        const double z = d.z > 0. ? -5. : 15.;
+        for (double y = -15.; y <= 15.; y += 5.) {
+            for (double x = -15.; x <= 15.; x += 5.) {
+                rays.push_back(Ray { Vec3 { x, y, z }, unit });
+            }
+        }
+    }
+
+    return rays;
+}
+
+void
+expectSameHits(const TraceSystem& a,
+               const TraceSystem& b,
+               double tolerance,
+               const std::string& what)
+{
+    int hits = 0;
+    for (const Ray& ray : probeRays()) {
+        SurfaceHit ha, hb;
+        const bool hitA = a.intersect(0, ray, &ha);
+        const bool hitB = b.intersect(0, ray, &hb);
+        const std::string where = what + " from (" + std::to_string(ray.position.x) + ", " + std::to_string(ray.position.y) + ", "
+            + std::to_string(ray.position.z) + ") along (" + std::to_string(ray.direction.x) + ", "
+            + std::to_string(ray.direction.y) + ", " + std::to_string(ray.direction.z) + ")";
+        ASSERT_EQ(hitA, hitB) << where;
+        if (!hitA) {
+            continue;
+        }
+        ++hits;
+        EXPECT_NEAR(ha.position.x, hb.position.x, tolerance) << where;
+        EXPECT_NEAR(ha.position.y, hb.position.y, tolerance) << where;
+        EXPECT_NEAR(ha.position.z, hb.position.z, tolerance) << where;
+        EXPECT_NEAR(ha.normal.x, hb.normal.x, tolerance) << where;
+        EXPECT_NEAR(ha.normal.y, hb.normal.y, tolerance) << where;
+        EXPECT_NEAR(ha.normal.z, hb.normal.z, tolerance) << where;
+    }
+    EXPECT_GT(hits, 100) << what;
+}
+
+} // namespace
+
+TEST(OpticsTrace, BiconicWithEqualCurvaturesIsASphere)
+{
+    for (double radius : { 40., -40. }) {
+        const std::string what = "radius " + std::to_string(radius);
+        expectSameHits(single(biconic(radius, radius)), single(surface(SurfaceType::Standard, radius, 2., 20., 1.5, 60.)), 1e-9, what);
+    }
+}
+
+// CylinderX curves in y only (power in y-z) and CylinderY in x only.
+TEST(OpticsTrace, BiconicFlatInOneSectionIsACylinder)
+{
+    expectSameHits(single(biconic(40., 0.)), single(surface(SurfaceType::CylinderX, 40., 2., 20., 1.5, 60.)), 1e-9, "flat in x");
+    expectSameHits(single(biconic(0., 40.)), single(surface(SurfaceType::CylinderY, 40., 2., 20., 1.5, 60.)), 1e-9, "flat in y");
+}
+
+TEST(OpticsTrace, ToroidRotatedAboutItsCentreIsASphere)
+{
+    for (double radius : { 40., -40. }) {
+        const std::string what = "radius " + std::to_string(radius);
+        expectSameHits(single(toroidal(radius, radius)), single(surface(SurfaceType::Standard, radius, 2., 20., 1.5, 60.)), 1e-9, what);
+    }
+}
+
+TEST(OpticsTrace, ToroidWithoutRotationIsACylinder)
+{
+    expectSameHits(single(toroidal(40., 0.)), single(surface(SurfaceType::CylinderX, 40., 2., 20., 1.5, 60.)), 1e-9, "toroid");
+}
+
+// Off the axis in both x and y, the hit lies on the surface each sag formula defines.
+TEST(OpticsTrace, BiconicAndToroidHitsLieOnTheirSurfaces)
+{
+    const Surface b = biconic(30., -60., -0.5, 1.2);
+    const Surface t = toroidal(30., -60., { 1e-4, -2e-7 });
+    const TraceSystem bs = single(b), ts = single(t);
+    for (const Ray& ray : probeRays()) {
+        SurfaceHit hit;
+        if (bs.intersect(0, ray, &hit)) {
+            const double x = hit.position.x, y = hit.position.y, cx = b.curvatureX, cy = b.curvature;
+            const double sag = (cx * x * x + cy * y * y)
+                / (1. + std::sqrt(1. - (1. + b.conicX) * cx * cx * x * x - (1. + b.conic) * cy * cy * y * y));
+            EXPECT_NEAR(hit.position.z, sag, 1e-9) << "biconic at " << x << ", " << y;
+        }
+        if (ts.intersect(0, ray, &hit)) {
+            const double x = hit.position.x, y = hit.position.y, c = t.curvature, R = t.rotationRadius;
+            const double curve = c * y * y / (1. + std::sqrt(1. - c * c * y * y)) + t.coefficients[0] * std::pow(y, 2.) + t.coefficients[1] * std::pow(y, 4.);
+            // (z - R)^2 + x^2 = (R - curve)^2, on the vertex's side of the axis.
+            const double sag = R + std::sqrt((R - curve) * (R - curve) - x * x);
+            EXPECT_NEAR(hit.position.z, sag, 1e-9) << "toroid at " << x << ", " << y;
+        }
+    }
+}
+
+// A plano-convex element focuses at R / (n - 1) whatever its thickness, in each section.
+TEST(OpticsParaxial, BiconicAndToroidHavePowerPerMeridian)
+{
+    const double n = 1.5;
+    const struct {
+        Surface front;
+        double radiusY;
+        double radiusX;
+    } cases[] = {
+        { biconic(50., 100.), 50., 100. },
+        { toroidal(50., 100.), 50., 100. },
+        // A y^2 term a adds 2 a to the y-z curvature.
+        { toroidal(50., 100., { 0.5 / 100. }), 1. / (1. / 50. + 1. / 100.), 100. },
+    };
+    for (const auto& c : cases) {
+        Prescription lens;
+        lens.surfaces.push_back(surface(SurfaceType::Stop, 0., 1., 10.));
+        lens.surfaces.push_back(c.front);
+        lens.surfaces.push_back(surface(SurfaceType::Standard, 0., 100., 20.));
+        ParaxialFacts y, x;
+        std::string error;
+        ASSERT_TRUE(paraxialFacts(lens, &y, &error, {}, Meridian::YZ)) << error;
+        ASSERT_TRUE(paraxialFacts(lens, &x, &error, {}, Meridian::XZ)) << error;
+        EXPECT_NEAR(y.effectiveFocalLength, c.radiusY / (n - 1.), 1e-9);
+        EXPECT_NEAR(x.effectiveFocalLength, c.radiusX / (n - 1.), 1e-9);
+    }
+    Prescription lens;
+    lens.surfaces.push_back(biconic(50., 100.));
+    EXPECT_TRUE(lens.isAnamorphic());
+}

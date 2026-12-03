@@ -61,7 +61,9 @@ std::vector<std::string> graphOpNodeIds(const Serialization::GraphOp& op);
  * @brief project.yaml as the bundle writer writes it, less what each peer keeps for itself and no
  * operation sends: what Serialization::editableState() leaves out (the timeline position, cache
  * IDs, the saving version, project ID and creation date), the knobs' dimension fold state (saved
- * as a knob nothing has folded or unfolded saves) and the viewers' 3D view states.
+ * as a knob nothing has folded or unfolded saves) and the viewers' 3D view states. Every
+ * persistent knob's value is written, even at its default, since a default can differ between
+ * peers.
  **/
 std::string canonicalProjectYaml(const ProjectPtr& project);
 
@@ -77,7 +79,8 @@ std::string describeYamlDifference(const std::string& hostYaml, const std::strin
 std::string projectChecksum(const ProjectPtr& project);
 
 /**
- * @brief The project as a bundle (.ntpz) written in memory.
+ * @brief The project as a bundle (.ntpz) written in memory, with every persistent knob value
+ * written even at its default, as canonicalProjectYaml() does.
  **/
 std::vector<std::byte> projectBundleBytes(const ProjectPtr& project);
 

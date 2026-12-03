@@ -68,6 +68,7 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Project.h"
+#include "Engine/ViewerInstance.h"
 
 #include "Serialization/NodeSerialization.h"
 
@@ -300,8 +301,8 @@ peerCommand(const AppInstancePtr& app,
 
     std::string name;
     in >> name;
-    if (verb == "named") {
-        NodePtr created = createIn(app, PLUGINID_NATRON_GRADE);
+    if ((verb == "named") || (verb == "viewer")) {
+        NodePtr created = createIn(app, (verb == "viewer") ? PLUGINID_NATRON_VIEWER : PLUGINID_NATRON_GRADE);
         if (!created) {
             return "failed";
         }
@@ -1170,6 +1171,128 @@ TEST_F(LiveSessionDerivedStateTest, ACacheIDOfItsOwnLeavesTheChecksumsEqual)
     expectChecksumsMatch();
     const std::vector<PeerState> after = statesOf(_peers);
     for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(after[i].loads, before[i].loads) << "client " << (i + 1);
+    }
+}
+
+namespace {
+KnobIntPtr
+intKnob(const KnobHolder& holder,
+        const std::string& name)
+{
+    return std::dynamic_pointer_cast<KnobInt>(holder.getKnobByName(name));
+}
+
+void
+setProjectFrameRange(const ProjectPtr& project,
+                     int first,
+                     int last)
+{
+    KnobIntPtr frameRange = intKnob(*project, "frameRange");
+    ASSERT_NE(frameRange, nullptr);
+    frameRange->setValue(first, ViewSpec::all(), 0);
+    frameRange->setValue(last, ViewSpec::all(), 1);
+}
+
+// The viewer's In and Out Points following the project's frame range, as the GUI's timeline does.
+void
+followFrameRange(const NodePtr& viewer,
+                 int first,
+                 int last)
+{
+    KnobIntPtr inPoint = intKnob(*viewer->getEffectInstance(), kViewerParamInPoint);
+    KnobIntPtr outPoint = intKnob(*viewer->getEffectInstance(), kViewerParamOutPoint);
+    ASSERT_TRUE(inPoint && outPoint);
+    inPoint->setValue(first, ViewSpec::all(), 0);
+    outPoint->setValue(last, ViewSpec::all(), 0);
+}
+} // namespace
+
+// A knob's default can depend on when its node was made, such as a viewer's In Point on the
+// project's frame range then: the same value can be the default in one peer and not in another.
+TEST_F(LiveSessionDerivedStateTest, AValueThatIsTheDefaultOnlyOnOneSideLeavesTheChecksumsEqual)
+{
+    const ProjectPtr project = _hostApp->getProject();
+    setProjectFrameRange(project, 1, 250);
+    if (HasFatalFailure()) {
+        return;
+    }
+    NodePtr early = createIn(_hostApp, PLUGINID_NATRON_VIEWER);
+    ASSERT_NE(early, nullptr);
+    early->setScriptName("Personal");
+    early->setLabel("Personal");
+    early->setPosition(10., 20.);
+    setProjectFrameRange(project, 201, 212);
+    followFrameRange(early, 201, 212);
+    if (HasFatalFailure()) {
+        return;
+    }
+    Serialization::NodeSerialization earlySaved;
+    early->toSerialization(&earlySaved);
+    ASSERT_NE(savedDimensionCount(earlySaved, kViewerParamInPoint), 0u);
+    const std::string id = early->getNodeId();
+    const std::string checksum = LiveSession::projectChecksum(project);
+    early->destroyNode(true, false);
+    early.reset();
+
+    NodePtr late = createIn(_hostApp, PLUGINID_NATRON_VIEWER);
+    ASSERT_NE(late, nullptr);
+    late->setScriptName("Personal");
+    late->setLabel("Personal");
+    late->setPosition(10., 20.);
+    QString refusal;
+    ASSERT_TRUE(late->adoptNodeId(id, &refusal)) << refusal.toStdString();
+    KnobIntPtr inPoint = intKnob(*late->getEffectInstance(), kViewerParamInPoint);
+    ASSERT_NE(inPoint, nullptr);
+    EXPECT_EQ(inPoint->getValue(), 201);
+    Serialization::NodeSerialization lateSaved;
+    late->toSerialization(&lateSaved);
+    ASSERT_EQ(savedDimensionCount(lateSaved, kViewerParamInPoint), 0u) << "the In Point is saved at its default, so this tests nothing";
+
+    EXPECT_EQ(LiveSession::projectChecksum(project), checksum);
+}
+
+// A host viewer made before the project's frame range changed, joined by clients that make
+// theirs after loading it: no edit afterwards may reload a client.
+TEST_F(LiveSessionDerivedStateTest, AViewerMadeBeforeTheFrameRangeChangedNeverReloadsAJoiner)
+{
+    const ProjectPtr project = _hostApp->getProject();
+    setProjectFrameRange(project, 1, 250);
+    if (HasFatalFailure()) {
+        return;
+    }
+    NodePtr viewer = createIn(_hostApp, PLUGINID_NATRON_VIEWER);
+    ASSERT_NE(viewer, nullptr);
+    setProjectFrameRange(project, 201, 212);
+    followFrameRange(viewer, 201, 212);
+    buildComp();
+    if (HasFatalFailure()) {
+        return;
+    }
+    ASSERT_NE(intKnob(*viewer->getEffectInstance(), kViewerParamInPoint)->getDefaultValue(0), 201) << "the In Point is at its default, so this tests nothing";
+    startSession();
+    if (HasFatalFailure()) {
+        return;
+    }
+    const std::vector<PeerState> before = statesOf(_peers);
+    ASSERT_EQ(_peers[0]->command("viewer Viewer_joiner"), "ok");
+    ASSERT_TRUE(quiesce());
+    expectConverged();
+    expectChecksumsMatch();
+
+    NodePtr grade = hostNode("Grade1");
+    ASSERT_NE(grade, nullptr);
+    for (int step = 0; step < 4; ++step) {
+        doubleKnob(grade, kGradeParamMultiply)->setValue(1. + 0.25 * step, ViewSpec::all(), 0);
+        _host->flushLocalEdits();
+        ASSERT_EQ(_peers[1]->command(std::string("set Blur1 ") + kBlurParamSize + " " + std::to_string(2. + step)), "ok");
+        ASSERT_TRUE(quiesce());
+        expectChecksumsMatch();
+    }
+    expectConverged();
+    const std::vector<PeerState> after = statesOf(_peers);
+    for (int i = 0; i < kClientCount; ++i) {
+        EXPECT_EQ(after[i].mismatches, before[i].mismatches) << "client " << (i + 1) << ": " << _host->lastResyncReason().toStdString();
         EXPECT_EQ(after[i].loads, before[i].loads) << "client " << (i + 1);
     }
 }

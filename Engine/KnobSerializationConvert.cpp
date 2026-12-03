@@ -784,7 +784,10 @@ KnobHelper::toSerialization(Serialization::KnobSerialization* serialization)
     // differs per node, so a value left out would be read back as whatever the default is then.
     // A knob left at its defaults is not saved, which would also lose a fold state other than
     // the one a new GUI starts with.
-    return hasExpressionOrLink || (getIsPersistent() && (foldStateDiffersFromDefault || hasModificationsForSerialization()));
+    const bool holdsValue = serialization->parametricCurves || (!serialization->dimensions.empty() && serialization->dimensions.front().value);
+    const bool savedAtDefault = holdsValue && AllKnobValuesSerializationScope::isActive();
+
+    return hasExpressionOrLink || (getIsPersistent() && (savedAtDefault || foldStateDiffersFromDefault || hasModificationsForSerialization()));
 } // KnobHelper::toSerialization
 
 namespace {
@@ -983,6 +986,26 @@ bool
 DefaultFoldStateSerializationScope::isActive()
 {
     return defaultFoldStateSerializationDepth > 0;
+}
+
+namespace {
+thread_local int allKnobValuesSerializationDepth = 0;
+} // anonymous namespace
+
+AllKnobValuesSerializationScope::AllKnobValuesSerializationScope()
+{
+    ++allKnobValuesSerializationDepth;
+}
+
+AllKnobValuesSerializationScope::~AllKnobValuesSerializationScope()
+{
+    --allKnobValuesSerializationDepth;
+}
+
+bool
+AllKnobValuesSerializationScope::isActive()
+{
+    return allKnobValuesSerializationDepth > 0;
 }
 
 void

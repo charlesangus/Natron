@@ -96,6 +96,7 @@ namespace {
         Serialization::ProjectSerialization serialization;
         {
             DefaultFoldStateSerializationScope defaultFoldState;
+            AllKnobValuesSerializationScope allValues;
             project->toSerialization(&serialization);
         }
         // Cache IDs, the saving version and the creation date are each process's own, so a
@@ -369,7 +370,11 @@ projectBundleBytes(const ProjectPtr& project)
 {
     Serialization::ProjectBundleWriter writer;
     Serialization::ProjectSerialization serialization;
-    project->toSerialization(&serialization);
+    {
+        // A peer loading this must end with every value the checksum covers, defaults included.
+        AllKnobValuesSerializationScope allValues;
+        project->toSerialization(&serialization);
+    }
     writer.setProject(serialization);
     QString stem = project->getProjectFilename();
     if (stem.endsWith(QString::fromUtf8(".ntpz"), Qt::CaseInsensitive)) {
@@ -459,7 +464,10 @@ nodeStateOps(const NodePtr& node)
     Serialization::CreateNodeOp create;
     create.parentId = parentIdOf(node);
     create.node = std::make_shared<Serialization::NodeSerialization>();
-    node->toSerialization(create.node.get());
+    {
+        AllKnobValuesSerializationScope allValues;
+        node->toSerialization(create.node.get());
+    }
     ops.push_back(Serialization::GraphOp(create));
 
     std::vector<Serialization::GraphOp> switches;

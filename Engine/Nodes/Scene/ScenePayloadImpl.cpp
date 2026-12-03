@@ -25,8 +25,12 @@
 
 #include "ScenePayloadImpl.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <unordered_set>
+
+#include "Engine/ContentHasher.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -104,7 +108,13 @@ ScenePayload::~ScenePayload()
 bool
 ScenePayload::isEmpty() const
 {
-    return !_imp;
+    return !_imp || (_imp->numLayers == 0);
+}
+
+std::size_t
+ScenePayload::getNumOpenRegions() const
+{
+    return _imp ? _imp->openRegions.size() : 0;
 }
 
 std::size_t
@@ -117,6 +127,12 @@ U64
 ScenePayload::getStackHash() const
 {
     return _imp ? _imp->stackHash : 0;
+}
+
+U64
+ScenePayload::getContentHash() const
+{
+    return _imp ? _imp->contentHash : 0;
 }
 
 const SceneMetadata&
@@ -144,6 +160,94 @@ ScenePayload::isSameStack(const ScenePayload& other) const
     }
 
     return true;
+}
+
+bool
+SceneLayerRegionSettings::isEmpty() const
+{
+    return savePath.empty() && !defaultPrim && !comment && !startTime && !endTime && !timeCodesPerSecond && !framesPerSecond
+        && !upAxis && !metersPerUnit && !colorConfiguration && !colorManagementSystem && !renderSettingsPrimPath
+        && customData.empty();
+}
+
+void
+SceneLayerRegionSettings::mergeFrom(const SceneLayerRegionSettings& stronger)
+{
+    if (!stronger.savePath.empty()) {
+        savePath = stronger.savePath;
+    }
+    if (!stronger.node.empty()) {
+        node = stronger.node;
+    }
+    const auto take = [](auto* field, const auto& other) {
+        if (other) {
+            *field = other;
+        }
+    };
+    take(&defaultPrim, stronger.defaultPrim);
+    take(&comment, stronger.comment);
+    take(&startTime, stronger.startTime);
+    take(&endTime, stronger.endTime);
+    take(&timeCodesPerSecond, stronger.timeCodesPerSecond);
+    take(&framesPerSecond, stronger.framesPerSecond);
+    take(&upAxis, stronger.upAxis);
+    take(&metersPerUnit, stronger.metersPerUnit);
+    take(&colorConfiguration, stronger.colorConfiguration);
+    take(&colorManagementSystem, stronger.colorManagementSystem);
+    take(&renderSettingsPrimPath, stronger.renderSettingsPrimPath);
+    for (const SceneLayerCustomDatum& datum : stronger.customData) {
+        std::vector<SceneLayerCustomDatum>::iterator found = std::find_if(customData.begin(), customData.end(), [&datum](const SceneLayerCustomDatum& d) {
+            return d.name == datum.name;
+        });
+        if (found != customData.end()) {
+            *found = datum;
+        } else {
+            customData.push_back(datum);
+        }
+    }
+}
+
+U64
+SceneLayerRegionSettings::hash() const
+{
+    ContentHasher h;
+
+    h.appendString(savePath);
+    h.appendString(node);
+    const auto appendString = [&h](const std::optional<std::string>& field) {
+        h.appendBool(bool(field));
+        if (field) {
+            h.appendString(*field);
+        }
+    };
+    const auto appendDouble = [&h](const std::optional<double>& field) {
+        h.appendBool(bool(field));
+        if (field) {
+            h.appendDouble(*field);
+        }
+    };
+    appendString(defaultPrim);
+    appendString(comment);
+    appendDouble(startTime);
+    appendDouble(endTime);
+    appendDouble(timeCodesPerSecond);
+    appendDouble(framesPerSecond);
+    h.appendBool(bool(upAxis));
+    if (upAxis) {
+        h.appendI64((std::int64_t)*upAxis);
+    }
+    appendDouble(metersPerUnit);
+    appendString(colorConfiguration);
+    appendString(colorManagementSystem);
+    appendString(renderSettingsPrimPath);
+    h.appendU64(customData.size());
+    for (const SceneLayerCustomDatum& datum : customData) {
+        h.appendString(datum.name);
+        h.appendString(datum.type);
+        h.appendString(datum.text);
+    }
+
+    return h.finalize();
 }
 
 const SceneDrawRules&

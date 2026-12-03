@@ -120,8 +120,8 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_USDTOGEO,
         .label = "USDToGeo",
-        .description = "Turn the prims a pattern matches in a scene into geometry. By default meshes, points and "
-                       "curves are read as editable geometry in the frame of the selected prims, so a component "
+        .description = "Turn the prims a pattern matches in a scene into geometry. By default meshes, points, curves "
+                       "and volumes are read as editable geometry in the frame of the selected prims, so a component "
                        "sits at the origin as it is assembled; with Unpack off each prim becomes one packed "
                        "primitive carrying its path, transforms and bounds. Each primitive records the prim it "
                        "came from and the transforms baked into it.",

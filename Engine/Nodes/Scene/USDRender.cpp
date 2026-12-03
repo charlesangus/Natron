@@ -29,7 +29,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -497,6 +499,33 @@ std::atomic<std::uint64_t> gSettingsPrimReads { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryEvaluations { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryReuses { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryJoins { 0 };
+std::atomic<bool> gSettingsScopeStoreHookSet { false };
+std::mutex gSettingsScopeStoreHookMutex;
+std::function<void(double)> gSettingsScopeStoreHook;
+
+void
+runSettingsScopeStoreHook(double time)
+{
+    if (!gSettingsScopeStoreHookSet.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::function<void(double)> hook;
+    {
+        const std::lock_guard<std::mutex> l(gSettingsScopeStoreHookMutex);
+        hook = gSettingsScopeStoreHook;
+    }
+    if (hook) {
+        hook(time);
+    }
+}
+
+// A node deactivated or being destroyed has had its worker drained: nothing may be posted for it.
+bool
+isSettingsNodeLive(const NodePtr& node)
+{
+    return node && node->isActivated() && !node->isBeingDestroyed();
+}
+
 std::atomic<std::uint64_t> gSpecAovsComputations { 0 };
 std::atomic<std::uint64_t> gSpecAovsReads { 0 };
 
@@ -661,6 +690,14 @@ std::uint64_t
 USDRender::settingsSummaryJoinCount()
 {
     return gSettingsSummaryJoins.load();
+}
+
+void
+USDRender::setSettingsScopeStoreHookForTesting(const std::function<void(double time)>& hook)
+{
+    const std::lock_guard<std::mutex> l(gSettingsScopeStoreHookMutex);
+    gSettingsScopeStoreHook = hook;
+    gSettingsScopeStoreHookSet.store(bool(hook), std::memory_order_release);
 }
 
 bool
@@ -920,6 +957,7 @@ USDRender::summarizeSettings(double time,
         _settingsSummariesByContent[std::make_tuple(time, view.value(), digest)] = summary;
     }
     if (scoped && summary.read) {
+        runSettingsScopeStoreHook(time);
         // The graph may have moved while the scene was evaluated: the summary is of the scope
         // only if neither the scope nor the node did.
         U64 keyAfter = 0;
@@ -930,6 +968,11 @@ USDRender::summarizeSettings(double time,
                 _settingsSummariesByScope.clear();
             }
             _settingsSummariesByScope[scopeKey] = summary;
+        } else {
+            // Any move of the hash during the read is read again under the current hash: otherwise
+            // the scope keeps no summary until an edit evaluates the scene for it, as only the
+            // main thread's readers ask again on their own.
+            rereadSettingsSummary(time, view);
         }
     }
 
@@ -1055,16 +1098,20 @@ USDRender::postSettingsRead(U64 hash) const
 void
 USDRender::readGivenSettingsSummaries() const
 {
+    // Re-reads asked for during this job go to the next one, which the worker defers while
+    // renders run, rather than being read back to back while the hash keeps moving.
+    std::set<std::pair<double, int>> rereads;
     {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
         _settingsSummariesPosted = false;
+        rereads.swap(_settingsSummariesRereads);
     }
     for (;;) {
         U64 hash = 0;
         bool hasNode = false;
         {
             const NodePtr node = getNode();
-            hasNode = bool(node);
+            hasNode = isSettingsNodeLive(node);
             hash = node ? node->getHashValue() : 0;
         }
         bool found = false;
@@ -1084,10 +1131,38 @@ USDRender::readGivenSettingsSummaries() const
                 ++it;
             }
         }
+        if (!found && !rereads.empty()) {
+            key = *rereads.begin();
+            rereads.erase(rereads.begin());
+            found = true;
+        }
         if (!found || !hasNode) {
             return;
         }
         (void)readSettingsSummary(hash, key.first, ViewIdx(key.second));
+    }
+}
+
+void
+USDRender::rereadSettingsSummary(double time,
+                                 ViewIdx view) const
+{
+    const NodePtr node = getNode();
+    if (!isSettingsNodeLive(node)) {
+        return;
+    }
+    bool post = false;
+    {
+        std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        if (_settingsSummariesRereads.size() >= kMaxSettingsSummaries) {
+            _settingsSummariesRereads.clear();
+        }
+        _settingsSummariesRereads.insert(std::make_pair(time, view.value()));
+        post = !_settingsSummariesPosted;
+        _settingsSummariesPosted = true;
+    }
+    if (post) {
+        postSettingsRead(node->getHashValue());
     }
 }
 
@@ -2482,6 +2557,9 @@ USDRender::readRenderSetup(double time,
     }
     setup->domes = RenderSettingsPrim::domeLights(stage);
     RenderSettingsPrim::addDomeLightCameraVisibility(stage, setup->domes, active.time, &setup->request.settings);
+    setup->request.camera = cameraPath;
+    setup->request.fit = fit;
+    setup->request.pixelAspect = par;
 
     return readSetupCamera(&active, setup, error);
 } // USDRender::readRenderSetup
@@ -2530,7 +2608,10 @@ USDRender::render(const RenderActionArgs& args)
     };
     request.aborted = [this, noRoom]() { return aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
-    request.threads = appPTR->getNCPUsAvailableForEffect();
+    // Cycles and MoonRay make their engine again under a new count, so they get the preferences' count
+    // rather than the pool's momentary one; the copy into the planes below follows the pool's load.
+    request.threads = appPTR->getStableNCPUsForEffect();
+    const int copyThreads = appPTR->getNCPUsAvailableForEffect();
     request.planes = 0;
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
         if (!it->second) {
@@ -2608,7 +2689,7 @@ USDRender::render(const RenderActionArgs& args)
         const int insideX1 = std::max(roi.x1, pixels.x1);
         const int insideX2 = std::min(roi.x2, pixels.x2);
         const bool asIs = (plane == ePlaneColor) && (nComps == 4) && (insideX1 < insideX2);
-        parallelForOnGlobalPool(roi.y2 - roi.y1, std::max(1, request.threads), [&](int r) {
+        parallelForOnGlobalPool(roi.y2 - roi.y1, std::max(1, copyThreads), [&](int r) {
             const int y = roi.y1 + r;
             float* row = reinterpret_cast<float*>(access.pixelAt(roi.x1, y));
             if (!row) {

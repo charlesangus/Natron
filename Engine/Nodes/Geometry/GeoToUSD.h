@@ -154,7 +154,12 @@ public:
                        "Source Prims mode, geometry read with USDToGeo edits the prim it was read from in place, in "
                        "that prim's own space, and an unedited round trip authors nothing over it. Other Primitives "
                        "defines the other prims, or overlays the Scene input's prims at those paths. Packed Primitives and Packed USD "
-                       "Primitives choose what packed geometry becomes. The geometry is served to the scene as it "
+                       "Primitives choose what packed geometry becomes. VDB primitives become Volume prims, their grids "
+                       "the fields: grids sharing a path gather into one volume, and a field name that repeats starts "
+                       "the next volume. Each volume's grids are written together to one .vdb file in the disk cache. "
+                       "Packed copies of a volume, unless Packed Primitives unpacks them, share one prototype written "
+                       "once however many copies there are; MoonRay renders instanced volumes without transform "
+                       "motion blur. The geometry is served to the scene as it "
                        "is, without a copy, as a sublayer or as a reference or payload on the Path Prefix prim "
                        "(Load As Reference); Layer Style Copy Into Node Layer copies it into the node's layer "
                        "instead.",

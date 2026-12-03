@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -124,6 +125,13 @@ inline constexpr const char* kGeoUsdApiSchemasAttr = "usdapischemas";
 inline constexpr const char* kGeoUsdInstancerPathAttr = "usdinstancerpath";
 inline constexpr const char* kGeoUsdPrototypesPathAttr = "usdprototypespath";
 
+/**
+ * @brief A primitive string attribute on VDB primitives read from a USD volume: the field
+ * relationship the grid came through, without its namespace. An override of that volume authors
+ * the same field again rather than adding one beside it. Not exported.
+ **/
+inline constexpr const char* kGeoUsdFieldAttr = "usdField";
+
 /** @brief How packed geometry primitives become USD prims. */
 enum GeoUsdPackedModeEnum {
     eGeoUsdPackedPointInstancer = 0,
@@ -195,6 +203,8 @@ enum GeoUsdPrimKindEnum {
     eGeoUsdPrimXform,
     // A prim of the type a loose point's kGeoUsdPrimTypeAttr names, carrying the point's transform.
     eGeoUsdPrimTyped,
+    // A UsdVolVolume of VDB primitives, one OpenVDBAsset field child per grid.
+    eGeoUsdPrimVolume,
 };
 
 /** @brief What the stage the converted layer will be composed over holds at one prim. */
@@ -223,6 +233,8 @@ struct GeoUsdInputPrim {
     };
     PXR_NS::SdfPath primMaterial;
     std::vector<MaterialSubset> materialSubsets;
+    // A volume's OpenVDB field relationships, namespace stripped, and the field prims they target.
+    std::vector<std::pair<PXR_NS::TfToken, PXR_NS::SdfPath>> fields;
     U64 hash = 0;
 };
 
@@ -340,6 +352,12 @@ struct GeoUsdConvertOptions {
     bool translateUvToSt = true;
     // The stage the conversion is composed over, read for placement and transforms.
     GeoUsdInputSceneConstPtr inputScene;
+    // Where VDB primitives' grids are written; empty for geoVDBCacheDirectory().
+    std::string volumeDirectory;
+    // Asked while volume files are hashed and written during construction; a volume whose file
+    // the abort stopped is left without one. Cleared once construction is done, since it is the
+    // building render's.
+    GeoVDBAbortFunc aborted;
 };
 
 /**
@@ -436,6 +454,23 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * the larger of its two magnitudes, extent with the points, topology in full when it differs. A
  * defined partition read from a prim the input no longer holds goes under the root path, with a warning (geoUsdPlacedPath()); an
  * overlaid partition on a prim the input lacks is listed by overlaysWithoutPrim().
+ *
+ * VDB primitives sharing a path (the `name` attribute names their grids, never their prim)
+ * gather into one UsdVolVolume, unpathed ones into volume_0 under the root. In primitive order, a
+ * field name already in the current volume starts the next one: the volumes of one path are the
+ * siblings <name>_0, <name>_1 (volume_0, volume_1 under the root when unpathed), noted in
+ * volumeNotes(). Each grid
+ * becomes an OpenVDBAsset child prim named after its field, the grid's name, else the field it
+ * was read through, else "field", bound by a field:<name> relationship. All of a volume's grids
+ * are written, in primitive order, to one content-addressed file under the volume directory
+ * (geoEnsureVDBFile()), which every field's filePath names. The file stores each grid under, and
+ * its field's fieldName names it by, the grid's name, else the field it was read through, else
+ * "field"; fieldIndex tells same-named grids of the file apart and is 0 for the others. Grids
+ * are carried into the volume prim's space as points are into a mesh's, a copy sharing the tree
+ * whenever that changes the grid's transform, so a volume read from USD goes back un-baked like
+ * any other gprim. Packed geometry holding volumes becomes a point
+ * instancer as any other, so a volume copied by packed primitives is one prototype and one file
+ * however many copies there are.
  *
  * Attribute classes map detail -> constant, primitive -> uniform, point -> vertex and
  * vertex -> faceVarying, and names map P -> points, N -> normals, uv -> primvars:st (with
@@ -534,6 +569,17 @@ public:
 
     /** @brief The sorted paths of the GeomSubsets options.subsetAttributes makes. */
     std::vector<PXR_NS::SdfPath> attributeSubsetPaths() const;
+    /** @brief The paths whose grids make several volumes, and the fields renamed for an input's field prims. */
+    const std::vector<std::string>& volumeNotes() const
+    {
+        return _volumeNotes;
+    }
+
+    /** @brief The grids whose file could not be written, so their fields have none. */
+    const std::vector<std::string>& volumeWriteFailures() const
+    {
+        return _volumeWriteFailures;
+    }
 
     std::size_t partitionCount() const;
     const PXR_NS::SdfPath& partitionPath(std::size_t partition) const;
@@ -678,6 +724,8 @@ private:
     std::vector<PXR_NS::SdfPath> _keptValues;
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>> _placements;
     std::vector<PXR_NS::SdfPath> _deactivated;
+    std::vector<std::string> _volumeNotes;
+    std::vector<std::string> _volumeWriteFailures;
     std::vector<std::unique_ptr<Partition>> _partitions;
     std::unordered_map<PXR_NS::SdfPath, SpecEntry, PXR_NS::SdfPath::Hash> _specs;
     PXR_NS::SdfPath _topPath;
@@ -697,36 +745,53 @@ std::vector<PXR_NS::SdfPath> geoUsdRangeKeptValues(const std::vector<const GeoUs
 
 /** @brief GeoMatrix4 (column vectors) as a GfMatrix4d (row vectors), and back. */
 PXR_NS::GfMatrix4d geoUsdMatrix(const GeoMatrix4& m);
+
+/**
+ * @brief Ensures the file of every volume of @p detail and of the packed geometry in it is in
+ * place as GeoUsdConvert writes it, under @p options' volume directory: marks a file found as
+ * used, and writes one that is gone, such as after the disk cache was cleared or evicted it. Grids
+ * going back to their own source prim are un-baked as GeoUsdConvert does; any other grid is taken
+ * as already in its prim's space, which the output's hierarchy can make untrue. Asks
+ * @p aborted between and within files (geoEnsureVDBFile()) and returns false once it says so; a
+ * write that fails is left for GeoUsdConvert to report.
+ **/
+bool geoUsdEnsureVolumeFiles(const GeoDetail& detail,
+                             const GeoUsdConvertOptions& options,
+                             const GeoVDBAbortFunc& aborted);
 GeoMatrix4 geoMatrixFromUsd(const PXR_NS::GfMatrix4d& m);
 
 /**
  * @brief The detail with every packed geometry primitive replaced by its contents, transformed
- * by its local transform, recursively. Unpacked primitives take the packed primitive's
- * primitive attributes and primitive groups. Packed USD primitives inside packed geometry are
- * dropped with a warning.
+ * by its local transform, recursively; a VDB primitive's grid takes the transform on top of its
+ * own and keeps its name. Unpacked primitives take the packed primitive's primitive attributes
+ * and primitive groups. Packed USD primitives inside packed geometry are dropped with a warning.
  **/
 GeoDetail geoUnpackPackedGeometry(const GeoDetail& source,
                                   std::vector<std::string>* warnings);
 
 /**
- * @brief Appends a UsdGeomMesh, UsdGeomBasisCurves or UsdGeomPoints prim to @p builder at
+ * @brief Appends a UsdGeomMesh, UsdGeomBasisCurves, UsdGeomPoints or UsdVolVolume prim to @p builder at
  * @p time, the inverse of GeoUsdConvert's mapping, and sets each new primitive's `path` to the
  * prim path, or for a points prim, which has no primitives, each new point's `path`, and records
  * kGeoUsdSourcePathAttr, kGeoUsdRootPathAttr, kGeoUsdXformAttr and kGeoUsdRootXformAttr on them
  * as constant pages. With @p worldTransform, positions are baked into that space, and normal and
  * vector attributes too, normals by its inverse transpose and renormalised; it is what
  * kGeoUsdXformAttr records, the identity without it.
- * GeomSubsets of faces become primitive groups and bool primvars become groups. An attribute that exists in
+ * GeomSubsets of faces become primitive groups and bool primvars become groups. A volume's
+ * OpenVDBAsset fields with a file become VDB primitives named after the field's grid, their grids
+ * read from the files; other fields are skipped with a warning. An attribute that exists in
  * the builder with another description is skipped with a warning. Returns false with
  * *errorMessage set for another prim type or inconsistent topology, leaving the builder as it
- * was.
+ * was. @p aborted is asked before each volume field's grid is read; once it says so, the read
+ * fails the same way.
  **/
 bool geoUsdReadPrim(const PXR_NS::UsdPrim& prim,
                     PXR_NS::UsdTimeCode time,
                     const PXR_NS::GfMatrix4d* worldTransform,
                     GeoDetailBuilder& builder,
                     std::vector<std::string>* warnings,
-                    std::string* errorMessage);
+                    std::string* errorMessage,
+                    const GeoVDBAbortFunc& aborted = GeoVDBAbortFunc());
 
 /** @brief What geoUsdReadPrim() reads besides topology and points, and under which names. */
 struct GeoUsdReadOptions {
@@ -802,7 +867,8 @@ bool geoUsdReadPrim(const PXR_NS::UsdPrim& prim,
                     const GeoUsdReadOptions& options,
                     GeoDetailBuilder& builder,
                     std::vector<std::string>* warnings,
-                    std::string* errorMessage);
+                    std::string* errorMessage,
+                    const GeoVDBAbortFunc& aborted = GeoVDBAbortFunc());
 
 /**
  * @brief Writes a USD value of type @p typeName into the attribute @p name of class @p cls, one

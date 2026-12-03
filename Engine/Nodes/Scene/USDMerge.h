@@ -88,8 +88,12 @@ public:
      * @brief The union of inputs, each one's layers stacked over the ones before, each layer kept
      * only at its first, weakest, position. The inputs are taken from the first to the last, so
      * that the last is strongest, or from the last to the first when lowerWins is set, so that
-     * input 0 is strongest. A payload that holds every layer of the first non-empty input taken
-     * is built on that input's stack, so a single input passes through as it is under both orders.
+     * input 0 is strongest. A kept layer is context (SceneLayerEntry::context) only if it is in
+     * every input holding it, and sealed (SceneLayerEntry::sealed) only if no input holding it
+     * could gather it into a region; the strongest is the merge's top (SceneLayerEntry::mergeTop).
+     * No region stays open. A payload that holds every layer of the first non-empty input taken in
+     * order, flagged the same, is built on that input's stack, and a single input passes through
+     * with its regions closed under both orders.
      **/
     static ScenePayload mergeStacks(const std::vector<ScenePayload>& inputs,
                                     bool lowerWins = false);

@@ -49,6 +49,7 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/CyclesSettings.h"
 #include "Engine/Nodes/Scene/RenderSettingsKnobs.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -848,6 +849,33 @@ TEST_F(RenderSettingsKnobsTest, GeneratedSettingsAreGrouped)
     }
 }
 
+// Storm declares its volume settings with a name only: each gets a knob in the Volumes group, a
+// tooltip that says what it does, and the declared default, so USD's memory limit is kept.
+TEST_F(RenderSettingsKnobsTest, StormVolumeSettingsGetKnobsInVolumesWithTooltips)
+{
+    const std::string prefix = "natronTestSettingsRenderer";
+    RenderSettingsKnobs::DescriptorList list;
+    list.push_back(descriptor("volumeRaymarchingStepSize", VtValue(1.f)));
+    list.push_back(descriptor("volumeRaymarchingStepSizeLighting", VtValue(10.f)));
+    list.push_back(descriptor("volumeMaxTextureMemoryPerField", VtValue(128.f)));
+    RenderSettingsKnobs::setDescriptorsForTests(kRenderer, list);
+    NodePtr node = createSettings();
+    ASSERT_TRUE(bool(node));
+    const RenderSettingsKnobs* settings = settingsOf(node);
+    ASSERT_TRUE(settings != nullptr);
+    for (const char* key : { "volumeRaymarchingStepSize", "volumeRaymarchingStepSizeLighting", "volumeMaxTextureMemoryPerField" }) {
+        KnobIPtr k = settings->knob(kRenderer, key);
+        ASSERT_TRUE(bool(k)) << key;
+        EXPECT_EQ(prefix + "Volumes", k->getParentKnob()->getName()) << key;
+        EXPECT_EQ(std::string::npos, k->getHintToolTip().find(std::string("The ") + key + " setting")) << key;
+    }
+    KnobDouble* memory = dynamic_cast<KnobDouble*>(settings->knob(kRenderer, "volumeMaxTextureMemoryPerField").get());
+    ASSERT_TRUE(memory != nullptr);
+    EXPECT_EQ(128., memory->getDefaultValue(0));
+    EXPECT_NE(std::string::npos, settings->knob(kRenderer, "volumeMaxTextureMemoryPerField")->getHintToolTip().find("megabytes"));
+    getApp()->getProject()->reset(false, true);
+}
+
 // Prints every installed delegate's declared settings: the list the curated groups are built from.
 TEST_F(RenderSettingsKnobsTest, DumpEveryDelegatesDescriptors)
 {
@@ -855,4 +883,38 @@ TEST_F(RenderSettingsKnobsTest, DumpEveryDelegatesDescriptors)
 
     std::printf("renderer\tkey\ttype\tdefault\tname\n%s", dump.c_str());
     EXPECT_FALSE(dump.empty());
+}
+
+// The Cycles table's motion blur setting is sent only once its knob leaves the delegate's default,
+// so the camera's shutter drives the blur until the user changes it.
+TEST_F(RenderSettingsKnobsTest, CyclesMotionBlurIsSentOnlyOnceChanged)
+{
+    const std::string key = "cycles:integrator:motion_blur";
+    const std::string knobName = "natronTestSettingsRendererMotionBlur";
+    RenderSettingsKnobs::Curated table = CyclesSettings::curated();
+    RenderSettingsKnobs::setCuratedForTests(kRenderer, &table);
+
+    for (int declaredDefault = 0; declaredDefault < 2; ++declaredDefault) {
+        // An empty list would drop the renderer altogether, so the case without the key declares another.
+        RenderSettingsKnobs::DescriptorList declared;
+        declared.push_back(descriptor("test:flag", VtValue(false)));
+        if (declaredDefault) {
+            declared.push_back(descriptor(key.c_str(), VtValue(true)));
+        }
+        RenderSettingsKnobs::setDescriptorsForTests(kRenderer, declared);
+        NodePtr node = createSettings();
+        ASSERT_TRUE(bool(node));
+        const RenderSettingsKnobs* settings = settingsOf(node);
+        ASSERT_TRUE(settings != nullptr);
+
+        EXPECT_EQ(0u, settings->values(kRenderer).count(key)) << declaredDefault;
+        const bool changed = !declaredDefault;
+        setKnob(node, knobName, VtValue(changed));
+        const RenderSettingsKnobs::Values sent = settings->values(kRenderer);
+        ASSERT_EQ(1u, sent.count(key)) << declaredDefault;
+        EXPECT_EQ(VtValue(changed), sent.find(key)->second) << declaredDefault;
+        setKnob(node, knobName, VtValue(!changed));
+        EXPECT_EQ(0u, settings->values(kRenderer).count(key)) << declaredDefault;
+        getApp()->getProject()->reset(false, true);
+    }
 }

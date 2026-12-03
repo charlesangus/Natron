@@ -106,6 +106,7 @@
 #define kViewerParamNormals "normals"
 #define kViewerParamNormalScale "normalScale"
 #define kViewerParamHighlightGroup "highlightGroup"
+#define kViewerParamSdfAdaptivity "sdfAdaptivity"
 
 NATRON_NAMESPACE_ENTER
 
@@ -492,17 +493,16 @@ private:
                                                          const RenderStatsPtr& stats,
                                                          ViewerArgs* outArgs);
 
-
     /**
-     * @brief Setup the ViewerArgs struct with the info requested by the user from the Viewer UI
+     * @brief Setup the ViewerArgs struct with the info requested by the user from the Viewer UI.
+     * Returns false once the UI context is cleared.
      **/
-    void setupMinimalUpdateViewerParams(const SequenceTime time,
+    bool setupMinimalUpdateViewerParams(const SequenceTime time,
                                         const ViewIdx view,
                                         const int textureIndex,
                                         const AbortableRenderInfoPtr& abortInfo,
                                         const bool isSequential,
                                         ViewerArgs* outArgs);
-
 
     /**
      * @brief Get the RoI from the Viewer and lookup the cache for a texture at the given mipmapLevel.

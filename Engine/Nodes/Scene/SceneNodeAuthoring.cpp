@@ -1711,6 +1711,7 @@ graftMaterialInput(const ScenePayload& material,
                    const SceneEvaluationContext& materialContext,
                    const std::string& primPath,
                    const std::string& layerTag,
+                   const NodePtr& author,
                    SceneGraftMemo* memo,
                    SceneMaterialGraft* graft,
                    std::string* errorMessage)
@@ -1720,6 +1721,7 @@ graftMaterialInput(const ScenePayload& material,
     args.inputs.push_back(material);
     args.destinationPath = primPath;
     args.layerTag = layerTag;
+    args.author = author;
     args.inputContexts.push_back(materialContext);
 
     return graftMaterial(material, args, memo, graft, errorMessage);
@@ -1746,6 +1748,7 @@ graftSharedMaterial(const ScenePayload& material,
                     const SceneEvaluationContext& materialContext,
                     const std::string& scope,
                     const std::string& layerTag,
+                    const NodePtr& author,
                     SceneGraftMemo* memo,
                     SceneMaterialGraft* graft,
                     std::string* errorMessage)
@@ -1763,6 +1766,7 @@ graftSharedMaterial(const ScenePayload& material,
     args.ancestorType = "Scope";
     args.passThroughRoot = scope;
     args.layerTag = layerTag;
+    args.author = author;
     args.inputContexts.push_back(materialContext);
 
     return graftMaterial(material, args, memo, graft, errorMessage);

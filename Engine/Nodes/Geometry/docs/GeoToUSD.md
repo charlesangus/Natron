@@ -177,3 +177,9 @@ In Create Prims mode with Define, the edited prims redefine the originals instea
 On a prim the Scene input holds with the same type, GeoToUSD writes only what differs from it. A primvar, normal or width that is constant on the input prim is written as constant again while its value is still the same across the prim's elements, so **Promote Constants** on USDToGeo does not change its interpolation. Per-face materials that resolve to the same materials as the input's bindings, face for face, write no binding. When they differ, a material the input already binds through a `materialBind` GeomSubset reuses that subset's name, and the input's other `materialBind` subsets are emptied, so no face is in two of them. With no edits, the output is the input scene.
 
 Geometry made from the edited prims, such as GeoScatter's points, has no `usdsourcepath` and is placed as new geometry.
+
+## In the 3D view
+
+The 3D view shows an SDF as its surface: the polygons where the distance is zero, lit and shaded like other geometry. Picking them picks the VDB primitive. A volume that also holds a fog volume is still drawn as a volume. The surface is built in the background, and the volume's bounding box shows until it is ready. The viewer's **SDF Adaptivity** sets how far flat parts of the surface are simplified, 0.1 by default; grids of more than ten million active voxels are shown at 0.3 or coarser.
+
+Renders do not change: USDRender gets the volume, whatever renderer it uses. To render an SDF as a surface, turn it into polygons with VDBConvert before GeoToUSD.

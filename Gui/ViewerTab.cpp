@@ -142,6 +142,7 @@ const char* const kViewerKnobNames[] = {
     kViewerParamNormals,
     kViewerParamNormalScale,
     kViewerParamHighlightGroup,
+    kViewerParamSdfAdaptivity,
 };
 
 // One value per dimension: numbers for bool/int/double knobs, strings for string knobs.
@@ -990,6 +991,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
             _imp->setViewerValue<bool>(kViewerParamNormals, options.normals);
             _imp->setViewerValue<double>(kViewerParamNormalScale, options.normalScale);
             _imp->setViewerValue<std::string>(kViewerParamHighlightGroup, options.highlightGroup);
+            _imp->setViewerValue<double>(kViewerParamSdfAdaptivity, options.sdfAdaptivity);
         });
         refreshSceneRenderFromKnobs();
     });
@@ -1977,7 +1979,7 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
     } else if ((name == kViewerParamInPoint) || (name == kViewerParamOutPoint)) {
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
-    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || (name == kViewerParamPointMarkers) || (name == kViewerParamPointNumbers) || (name == kViewerParamPrimitiveNumbers) || (name == kViewerParamNormals) || (name == kViewerParamNormalScale) || (name == kViewerParamHighlightGroup)) {
+    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || (name == kViewerParamPointMarkers) || (name == kViewerParamPointNumbers) || (name == kViewerParamPrimitiveNumbers) || (name == kViewerParamNormals) || (name == kViewerParamNormalScale) || (name == kViewerParamHighlightGroup) || (name == kViewerParamSdfAdaptivity)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamApplyCameraExposure) {
         refreshCameraExposureControls();
@@ -2115,6 +2117,7 @@ ViewerTab::refreshSceneRenderFromKnobs()
     geoOptions.normals = _imp->viewerValue<bool>(kViewerParamNormals, false);
     geoOptions.normalScale = _imp->viewerValue<double>(kViewerParamNormalScale, geoOptions.normalScale);
     geoOptions.highlightGroup = _imp->viewerValue<std::string>(kViewerParamHighlightGroup, std::string());
+    geoOptions.sdfAdaptivity = _imp->viewerValue<double>(kViewerParamSdfAdaptivity, geoOptions.sdfAdaptivity);
     _imp->geoDisplayRow->setOptions(geoOptions);
 
     {

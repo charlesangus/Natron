@@ -1440,12 +1440,27 @@ GeoToUSD::prepareSceneSources(const EvaluateSceneArgs& args,
     const NodePtr node = getNode();
     NodeSettings settings;
     std::string error;
-    if (!node || node->isNodeDisabled() || !_imp->readSettings(this, &settings, &error) || settings.copy) {
+    if (!node || node->isNodeDisabled() || !_imp->readSettings(this, &settings, &error)) {
         return eRenderRoIRetCodeOk;
     }
 
-    Gathered gathered;
     RenderCancellation cancel(this);
+    const GeoVDBAbortFunc aborted = [&cancel]() { return cancel.check(); };
+    // Every evaluation, a memoized one too, marks its volume files used and puts back those the
+    // disk cache dropped, so the layer never names a file that is gone.
+    if (settings.copy) {
+        const EffectInstancePtr geometry = getInput(kGeoToUSDInputGeometry);
+        GeoDetailConstPtr detail;
+        std::string ignored;
+        if (geometry && geometry->producesGeometryData() && (geometry->evaluateGeometry(EvaluateGeometryArgs(args.time, args.view), &detail, &ignored) == eRenderRoIRetCodeOk) && detail
+            && selectGeometry(detail, settings.group, settings.groupType, &detail, &ignored) && !geoUsdEnsureVolumeFiles(*detail, settings.options, aborted)) {
+            return eRenderRoIRetCodeAborted;
+        }
+
+        return cancel.check() ? eRenderRoIRetCodeAborted : eRenderRoIRetCodeOk;
+    }
+
+    Gathered gathered;
     const RenderRoIRetCode code = _imp->gather(this, args.time, args.view, nullptr, getSceneInputContext_public(kGeoToUSDInputScene, args.context, args.time, args.view), settings, cancel, &gathered, &error);
     if (code == eRenderRoIRetCodeAborted) {
         return code;
@@ -1453,6 +1468,9 @@ GeoToUSD::prepareSceneSources(const EvaluateSceneArgs& args,
     // renderScene() reports what failed here, and copies a layer this could not refresh.
     if ((code != eRenderRoIRetCodeOk) || isEmptyDetail(gathered.detail)) {
         return eRenderRoIRetCodeOk;
+    }
+    if (!geoUsdEnsureVolumeFiles(*gathered.detail, settings.options, aborted)) {
+        return eRenderRoIRetCodeAborted;
     }
     const bool timeKeyed = isFrameVaryingOrAnimated_Recursive();
     PXR_NS::SdfLayerRefPtr layer;
@@ -1655,6 +1673,14 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
             return eStatusFailed;
         }
     }
+    {
+        const GeoVDBAbortFunc aborted = [&cancel]() { return cancel.check(); };
+        for (const Gathered& g : gathered) {
+            if (!isEmptyDetail(g.detail) && !geoUsdEnsureVolumeFiles(*g.detail, settings.options, aborted)) {
+                return eStatusFailed;
+            }
+        }
+    }
     for (std::size_t i = 0; i < frames.size(); ++i) {
         for (const std::string& path : gathered[i].missing) {
             if (std::find(missing.begin(), missing.end(), path) == missing.end()) {
@@ -1693,10 +1719,22 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     // The attribute subsets some frames of the range lack: their indices hold over those frames.
     std::vector<PXR_NS::SdfPath> partialSubsets;
     std::vector<std::string> sheared;
+    std::vector<std::string> volumeNotes;
+    std::vector<std::string> volumeFailures;
     const auto noteSheared = [&](const GeoUsdConvert& convert) {
         for (const PXR_NS::SdfPath& path : convert.shearedInstances()) {
             if (std::find(sheared.begin(), sheared.end(), path.GetString()) == sheared.end()) {
                 sheared.push_back(path.GetString());
+            }
+        }
+        for (const std::string& note : convert.volumeNotes()) {
+            if (std::find(volumeNotes.begin(), volumeNotes.end(), note) == volumeNotes.end()) {
+                volumeNotes.push_back(note);
+            }
+        }
+        for (const std::string& failure : convert.volumeWriteFailures()) {
+            if (std::find(volumeFailures.begin(), volumeFailures.end(), failure) == volumeFailures.end()) {
+                volumeFailures.push_back(failure);
             }
         }
     };
@@ -1708,6 +1746,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
             }
             GeoUsdConvertOptions options = settings.options;
             options.inputScene = gathered[i].inputScene;
+            options.aborted = [&cancel]() { return cancel.check(); };
             converts[i].reset(new GeoUsdConvert(gathered[i].detail, options));
         });
         if (cancel.check()) {
@@ -1732,6 +1771,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
                 GeoUsdConvertOptions options = settings.options;
                 options.inputScene = gathered[i].inputScene;
                 options.keptValues = keptValues;
+                options.aborted = [&cancel]() { return cancel.check(); };
                 converts[i].reset(new GeoUsdConvert(gathered[i].detail, options));
             });
             if (cancel.check()) {
@@ -1751,6 +1791,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
                 options.inputScene = gathered[i].inputScene;
                 options.keptValues = keptValues;
                 options.matrixTransforms = matrixTransforms;
+                options.aborted = [&cancel]() { return cancel.check(); };
                 converts[i].reset(new GeoUsdConvert(gathered[i].detail, options));
             });
             if (cancel.check()) {
@@ -1974,7 +2015,7 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     const std::vector<PXR_NS::SdfPath> noPaths;
     const std::vector<PXR_NS::SdfPath>& overlaysWithoutPrim = reported ? reported->overlaysWithoutPrim() : noPaths;
     const std::vector<PXR_NS::SdfPath>& droppedTopology = reported ? reported->droppedTopology() : noPaths;
-    const bool warn = !missing.empty() || !sheared.empty() || !matrixTransforms.empty() || !partialSubsets.empty() || !overlaysWithoutPrim.empty() || !referenceWarning.empty() || !droppedTopology.empty();
+    const bool warn = !missing.empty() || !sheared.empty() || !matrixTransforms.empty() || !partialSubsets.empty() || !overlaysWithoutPrim.empty() || !referenceWarning.empty() || !droppedTopology.empty() || !volumeFailures.empty();
     QString message;
     const auto section = [&](const QString& heading) {
         if (!message.isEmpty()) {
@@ -2060,6 +2101,11 @@ GeoToUSD::renderScene(const SceneRenderActionArgs& args,
     }
     if (!referenceWarning.empty()) {
         section(QString::fromStdString(referenceWarning));
+    }
+    for (const std::vector<std::string>* notes : { &volumeFailures, &volumeNotes }) {
+        for (const std::string& note : *notes) {
+            section(QString::fromStdString(note));
+        }
     }
     if (message.isEmpty()) {
         clearPersistentMessage(false);

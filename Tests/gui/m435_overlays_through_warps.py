@@ -5,7 +5,7 @@ black), then a warp, and the viewer shows the warp's output with the Roto panel 
   roto-lens        LensDistortion, k1 = 0.3
   roto-splinewarp  a SplineWarp whose destination curve is a wider shape than its source
   roto-stmap       an STMap whose UV input is a LensDistortion in STMap output mode
-  ofx-lens         the CornerPin (a handle overlay) behind a LensDistortion
+  cornerpin-lens   the native CornerPin (a handle overlay) behind a LensDistortion
 For each Roto case the test waits for the "Overlay mapping pending" cue to clear, then
   - requires the rendered top-right corner to sit well away from where the matrix alone would put it, so
     the warp is really exercised (the square is off-centre, towards a corner of the frame);
@@ -14,7 +14,7 @@ For each Roto case the test waits for the "Overlay mapping pending" cue to clear
   - drags the square's top-right corner by a viewer offset and requires the corner of the re-rendered
     matte to have moved by that offset to within 3 px (the point stays under the cursor) and the
     Roto point to have moved.
-For the OFX case it compares the drawn handle with the corner of the rendered quad within 2 px, and
+For the CornerPin case it compares the drawn handle with the corner of the rendered quad within 2 px, and
 requires the handle to have left its matrix-only position towards the rendered corner. The offset
 measured is recorded either way.
 
@@ -28,7 +28,7 @@ Run in the natron-dev container (software GL needs the same setup as the other G
         NATRON_GUI_TEST_OUT=build/m435-overlays/out GUI_TEST_TIMEOUT=420 \\
         Tests/gui/run-gui-test.sh Tests/gui/m435_overlays_through_warps.py <AppImage or build/fast/App/Natron>'
 Screenshots: m435_<case>_before.png and m435_<case>_after.png for each Roto case (the lens pair is the
-P1.T2 and P1.T3 evidence), m435_ofx_lens.png for the OFX case.
+P1.T2 and P1.T3 evidence), m435_cornerpin_lens.png for the CornerPin case.
 
 Canonical coordinates are mapped to viewer widget pixels through the ViewerGL's
 natronCanonicalToWidget property [origin x, origin y, pixels per unit x, pixels per unit y].
@@ -59,8 +59,14 @@ DRAG_PX = (-30.0, 25.0)
 DRAG_STEPS = 6
 EDGE_TOL_PX = 1.0
 DRAG_TOL_PX = 3.0
-OFX_TOL_PX = 2.0
-OFX_MOVE_MIN_PX = 1.0
+HANDLE_TOL_PX = 2.0
+HANDLE_MOVE_MIN_PX = 1.0
+HANDLE_SEARCH_PX = 40
+HANDLE_WINDOW = 3
+HANDLE_MIN_PIXELS = 15
+DIFF_MIN = 40
+OFF_TEXT_SIZE = (220, 40)
+EDGE_MODE_BLACK = 1
 OVERLAY_MIN = 40
 BLUE_MIN = 128
 
@@ -178,9 +184,13 @@ try:
         return c.red() + c.green() - 2 * min(c.red(), c.green(), c.blue())
 
     def overlay_pixel_count(img):
+        """Overlay-coloured pixels, leaving out the bottom left corner: with the overlays hidden the viewer
+        writes "Overlays off" there in red, which is not an overlay."""
         n = 0
         for y in range(0, img.height(), 2):
             for x in range(0, img.width(), 2):
+                if x < OFF_TEXT_SIZE[0] and y >= img.height() - OFF_TEXT_SIZE[1]:
+                    continue
                 if overlay_weight(img.pixelColor(x, y)) > 60:
                     n += 1
         return n
@@ -245,17 +255,26 @@ try:
                         best, best_dot = (x + 0.5, y + 0.5), d
         return best
 
-    def overlay_centroid(img, near, radius):
-        sx = sy = total = 0.0
+    def handle_near(drawn, plain, near):
+        """Centre of the handle the overlay draws near `near`: the densest HANDLE_WINDOW-radius block of pixels
+        that differ between the frame with overlays and the frame without. Lines and labels are sparser than
+        the handle's filled square, so they do not pull the centre."""
         cx, cy = int(round(near[0])), int(round(near[1]))
-        for y in range(max(0, cy - radius), min(img.height(), cy + radius)):
-            for x in range(max(0, cx - radius), min(img.width(), cx + radius)):
-                w = overlay_weight(img.pixelColor(x, y))
-                if w > 60:
-                    sx += (x + 0.5) * w
-                    sy += (y + 0.5) * w
-                    total += w
-        return (sx / total, sy / total) if total else None
+        changed = set()
+        for y in range(max(0, cy - HANDLE_SEARCH_PX), min(drawn.height(), cy + HANDLE_SEARCH_PX)):
+            for x in range(max(0, cx - HANDLE_SEARCH_PX), min(drawn.width(), cx + HANDLE_SEARCH_PX)):
+                a, b = drawn.pixelColor(x, y), plain.pixelColor(x, y)
+                if max(abs(a.red() - b.red()), abs(a.green() - b.green()), abs(a.blue() - b.blue())) > DIFF_MIN:
+                    changed.add((x, y))
+        best, best_count = None, 0
+        for (x, y) in changed:
+            block = [(i, j) for i in range(x - HANDLE_WINDOW, x + HANDLE_WINDOW + 1)
+                     for j in range(y - HANDLE_WINDOW, y + HANDLE_WINDOW + 1) if (i, j) in changed]
+            if len(block) > best_count:
+                best, best_count = block, len(block)
+        if best is None or best_count < HANDLE_MIN_PIXELS:
+            return None
+        return (sum(i + 0.5 for i, _ in best) / len(best), sum(j + 0.5 for _, j in best) / len(best))
 
     def unit(dx, dy):
         n = math.hypot(dx, dy) or 1.0
@@ -312,7 +331,8 @@ try:
         ctx = warp.getRotoContext()
         sw = warp.getSplineWarp()
         gt.require(ctx is not None and sw is not None, "the SplineWarp has curves and links")
-        big = 1.3 * half
+        # The source curve hugs the matte so the warp's displacement is nearly whole at the matte's corners.
+        big = 1.1 * half
         src = make_square(ctx, corners(ax, ay, big), t)
         # A destination that pushes the top corners outwards and the sides in: a clearly non-affine warp.
         spread = 0.4 * half
@@ -374,7 +394,7 @@ try:
         yield ("sleep", SETTLE_MS)
         matte = grab()
         hidden_pixels = overlay_pixel_count(matte)
-        check(hidden_pixels < drawn_pixels / 4, "%s: the O key hides the overlay (%d pixels left)" % (label, hidden_pixels))
+        check(hidden_pixels < drawn_pixels / 4, "%s: toggling the overlays off leaves %d overlay-coloured pixels" % (label, hidden_pixels))
         rendered_edge = edge_crossing(matte, column, mid[1])
         check(drawn_edge is not None and rendered_edge is not None,
               "%s: found the drawn edge (%r) and the rendered edge (%r) in column %d" % (label, drawn_edge, rendered_edge, column))
@@ -431,16 +451,18 @@ try:
               "%s: the rendered corner moved by (%.1f, %.1f) px for a pen drag of (%.1f, %.1f), off by %.2f px (within %g; matrix-only target at (%.1f, %.1f))"
               % (label, actual[0], actual[1], DRAG_PX[0], DRAG_PX[1], error, DRAG_TOL_PX, w1[0], w1[1]))
 
-    # ---- the OFX case -------------------------------------------------------------------------
+    # ---- the CornerPin case -------------------------------------------------------------------
 
-    def ofx_case():
-        label = "ofx-lens"
+    def cornerpin_case():
+        label = "cornerpin-lens"
         gt.section(label)
         ax, ay, half = square()
         bg = create("Constant")
         param(bg, "color").set(0.0, 0.0, 1.0, 1.0)
         cp = create(PLUGIN_CORNERPIN, True)
         connect(cp, 0, bg)
+        # Under the default Input edge mode a Constant extends over the whole frame, so no quad corner is visible.
+        param(cp, "edgeMode").setValue(EDGE_MODE_BLACK)
         pts = corners(ax, ay, half)
         yield ("sleep", RENDER_MS)
         # CornerPin's to1..to4 run bottom left, bottom right, top right, top left. They are set after the
@@ -454,13 +476,12 @@ try:
         yield ("sleep", RENDER_MS)
         activate()
         yield from wait_cue_clear(label)
-        gt.shot("m435_ofx_lens.png")
+        gt.shot("m435_cornerpin_lens.png")
 
         w0 = to_widget(*pts[T_CORNER])
         centre = to_widget(ax, ay)
         v = unit(w0[0] - centre[0], w0[1] - centre[1])
         with_overlay = grab()
-        handle = overlay_centroid(with_overlay, w0, 40)
         toggle_overlays()
         yield ("sleep", SETTLE_MS)
         matte = grab()
@@ -468,18 +489,21 @@ try:
         yield ("sleep", SETTLE_MS)
         rendered = render_corner(matte, w0, v)
         check(rendered is not None, "%s: the quad's corner is rendered near (%.0f, %.0f)" % (label, w0[0], w0[1]))
-        check(handle is not None, "%s: the OFX handle is drawn near (%.0f, %.0f)" % (label, w0[0], w0[1]))
-        if rendered is None or handle is None:
+        if rendered is None:
+            return
+        handle = handle_near(with_overlay, matte, rendered)
+        check(handle is not None, "%s: a CornerPin handle is drawn near the rendered corner (%.0f, %.0f)" % (label, rendered[0], rendered[1]))
+        if handle is None:
             return
         offset = math.hypot(handle[0] - rendered[0], handle[1] - rendered[1])
         shift = (rendered[0] - w0[0], rendered[1] - w0[1])
         moved = (handle[0] - w0[0], handle[1] - w0[1])
         report("NOTE %s: matrix-only position (%.1f, %.1f), rendered corner (%.1f, %.1f), drawn handle (%.1f, %.1f); handle off the rendered corner by %.2f px"
                % (label, w0[0], w0[1], rendered[0], rendered[1], handle[0], handle[1], offset))
-        check(offset <= OFX_TOL_PX,
-              "%s: the handle is within %g px of where the render moves its point (%.2f px)" % (label, OFX_TOL_PX, offset))
+        check(offset <= HANDLE_TOL_PX,
+              "%s: the handle is within %g px of where the render moves its point (%.2f px)" % (label, HANDLE_TOL_PX, offset))
         along = (moved[0] * shift[0] + moved[1] * shift[1]) / (math.hypot(*shift) or 1.0)
-        check(math.hypot(*shift) < OFX_MOVE_MIN_PX or along >= OFX_MOVE_MIN_PX * 0.5,
+        check(math.hypot(*shift) < HANDLE_MOVE_MIN_PX or along >= HANDLE_MOVE_MIN_PX * 0.5,
               "%s: the handle left its matrix-only position towards the rendered corner (moved %.2f px along a %.2f px shift)"
               % (label, along, math.hypot(*shift)))
 
@@ -512,12 +536,10 @@ try:
         yield ("sleep", SETTLE_MS)
 
         for label, build in (("roto-lens", build_lens), ("roto-splinewarp", build_splinewarp), ("roto-stmap", build_stmap)):
-            for cmd in roto_case(label, build):
-                yield cmd
+            yield from roto_case(label, build)
             destroy_case()
             yield ("sleep", SETTLE_MS)
-        for cmd in ofx_case():
-            yield cmd
+        yield from cornerpin_case()
         destroy_case()
         faulthandler.cancel_dump_traceback_later()
 

@@ -743,6 +743,19 @@ public:
         return false;
     }
 
+    /**
+     * @brief Whether polymorphic input inputNb refuses kind although it accepts any other, with
+     * in *reason what the user should read about it. A refused kind is held to the rules of a
+     * mismatched declared kind: the connection is refused, and an edge that comes to carry it
+     * puts the node in error.
+     **/
+    virtual bool inputRefusesDataKind(int /*inputNb*/,
+                                      DataKindEnum /*kind*/,
+                                      std::string* /*reason*/) const WARN_UNUSED_RETURN
+    {
+        return false;
+    }
+
     virtual bool getMakeSettingsPanel() const { return true; }
 
     // False for a node that is saved back exactly as it was read, where any change would be lost.

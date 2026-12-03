@@ -120,6 +120,7 @@ set(Tests_SOURCES
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
     GeoTrail_Test.cpp
+    GeoTrailGraph_Test.cpp
     GeoSweep_Test.cpp
     GeoTransform_Test.cpp
     GeoTriangulate_Test.cpp
@@ -293,6 +294,7 @@ set(Tests_SOURCES
     Shuffle_Test.cpp
     ShufflePluginList_Test.cpp
     ShuffleRender_Test.cpp
+    TimeRouteKinds_Test.cpp
     TimeVaryingLayers_Test.cpp
     TrackerLayer_Test.cpp
     Tracker_Test.cpp

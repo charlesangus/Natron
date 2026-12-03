@@ -213,6 +213,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
 
@@ -416,6 +417,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
 
@@ -556,6 +558,7 @@ jobs:
             build/assets/CImg
             build/assets/rawspeed
             build/assets/lensfun
+            build/assets/exiv2
             build/assets/onnxruntime
           key: assets-linux-${{ hashFiles('tools/ci/local/fetch-assets.sh') }}
 

@@ -421,3 +421,306 @@ TEST_F(ShaderParameterTest, TheBuilderControlSurvivesSaveAndReload)
     ASSERT_TRUE(value != nullptr);
     EXPECT_DOUBLE_EQ(0.65, value->getValue());
 }
+
+TEST_F(ShaderParameterTest, AFloatParameterFeedingAColourInputAuthorsAGreyColour)
+{
+    NodePtr bsdf = create(kPrincipledBsdf);
+    NodePtr dwa = create(kDwaBaseMaterial);
+    NodePtr parameter = createParameter(ShaderParameterType::Float, "brightness");
+    ASSERT_TRUE(_output && bsdf && dwa && parameter);
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+    ASSERT_TRUE(connectShaderPort(dwa, _output, "moonray_surface"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("base_color"));
+    ASSERT_TRUE(shaderEffect(dwa)->showPort("albedo"));
+    ASSERT_TRUE(connectShaderPort(parameter, bsdf, "base_color"));
+    ASSERT_TRUE(connectShaderPort(parameter, dwa, "albedo"));
+    KnobDoublePtr value = attributeKnob<KnobDouble>(parameter, kShaderParameterParamFloatValue);
+    ASSERT_TRUE(value != nullptr);
+    value->setValue(0.3);
+
+    const PXR_NS::UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood")));
+    ASSERT_TRUE(bool(material));
+    const PXR_NS::UsdShadeInput interfaceInput = material.GetInput(PXR_NS::TfToken("brightness"));
+    ASSERT_TRUE(interfaceInput.GetAttr().IsValid());
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Color3f, interfaceInput.GetTypeName());
+    PXR_NS::GfVec3f color;
+    ASSERT_TRUE(interfaceInput.Get(&color, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_FLOAT_EQ(0.3f, color[0]);
+    EXPECT_FLOAT_EQ(0.3f, color[1]);
+    EXPECT_FLOAT_EQ(0.3f, color[2]);
+    expectConnectedTo(material, shaderInput(stage, "cycles", bsdf, "base_color"), "brightness");
+    expectConnectedTo(material, shaderInput(stage, "moonray", dwa, "albedo"), "brightness");
+    EXPECT_TRUE(warningOf(_builder).empty()) << warningOf(_builder);
+}
+
+TEST_F(ShaderParameterTest, AnIntegerFeedingAFloatAndABooleanFeedingAnIntegerConvert)
+{
+    NodePtr bsdf = create(kPrincipledBsdf);
+    NodePtr count = createParameter(ShaderParameterType::Int, "count");
+    NodePtr flag = createParameter(ShaderParameterType::Bool, "flag");
+    ASSERT_TRUE(_output && bsdf && count && flag);
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("roughness"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("thin_wall"));
+    ASSERT_TRUE(connectShaderPort(count, bsdf, "roughness"));
+    ASSERT_TRUE(connectShaderPort(flag, bsdf, "thin_wall"));
+    KnobIntPtr countValue = attributeKnob<KnobInt>(count, kShaderParameterParamIntValue);
+    KnobBoolPtr flagValue = attributeKnob<KnobBool>(flag, kShaderParameterParamBoolValue);
+    ASSERT_TRUE(countValue != nullptr);
+    ASSERT_TRUE(flagValue != nullptr);
+    countValue->setValue(2);
+    flagValue->setValue(true);
+
+    const PXR_NS::UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood")));
+    ASSERT_TRUE(bool(material));
+    const PXR_NS::UsdShadeInput countInput = material.GetInput(PXR_NS::TfToken("count"));
+    const PXR_NS::UsdShadeInput flagInput = material.GetInput(PXR_NS::TfToken("flag"));
+    ASSERT_TRUE(countInput.GetAttr().IsValid());
+    ASSERT_TRUE(flagInput.GetAttr().IsValid());
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Float, countInput.GetTypeName());
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Int, flagInput.GetTypeName());
+    float countAuthored = 0.f;
+    int flagAuthored = 0;
+    ASSERT_TRUE(countInput.Get(&countAuthored, PXR_NS::UsdTimeCode(1.)));
+    ASSERT_TRUE(flagInput.Get(&flagAuthored, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_FLOAT_EQ(2.f, countAuthored);
+    EXPECT_EQ(1, flagAuthored);
+    expectConnectedTo(material, shaderInput(stage, "cycles", bsdf, "roughness"), "count");
+    expectConnectedTo(material, shaderInput(stage, "cycles", bsdf, "thin_wall"), "flag");
+    EXPECT_TRUE(warningOf(_builder).empty()) << warningOf(_builder);
+}
+
+TEST_F(ShaderParameterTest, InputsReadingAnotherTypeThanTheOthersAreRefused)
+{
+    NodePtr bsdf = create(kPrincipledBsdf);
+    NodePtr parameter = createParameter(ShaderParameterType::Float, "level");
+    ASSERT_TRUE(_output && bsdf && parameter);
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("base_color"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("roughness"));
+    ASSERT_TRUE(connectShaderPort(parameter, bsdf, "base_color"));
+    ASSERT_TRUE(connectShaderPort(parameter, bsdf, "roughness"));
+    KnobColorPtr baseColor = attributeKnob<KnobColor>(bsdf, "base_color");
+    ASSERT_TRUE(baseColor != nullptr);
+    baseColor->setValue(0.25, ViewSpec::all(), 0);
+
+    const PXR_NS::UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood")));
+    ASSERT_TRUE(bool(material));
+    const PXR_NS::UsdShadeInput interfaceInput = material.GetInput(PXR_NS::TfToken("level"));
+    ASSERT_TRUE(interfaceInput.GetAttr().IsValid());
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Float, interfaceInput.GetTypeName());
+    expectConnectedTo(material, shaderInput(stage, "cycles", bsdf, "roughness"), "level");
+    const PXR_NS::UsdShadeInput refused = shaderInput(stage, "cycles", bsdf, "base_color");
+    ASSERT_TRUE(bool(refused));
+    EXPECT_FALSE(refused.HasConnectedSource());
+    PXR_NS::GfVec3f own;
+    ASSERT_TRUE(refused.Get(&own));
+    EXPECT_FLOAT_EQ(0.25f, own[0]);
+    const std::string warning = warningOf(_builder);
+    EXPECT_NE(std::string::npos, warning.find(parameter->getScriptName() + " cannot feed the input base_color of " + bsdf->getScriptName())) << warning;
+}
+
+TEST_F(ShaderParameterTest, AFloatFeedingAnIntegerInputIsRefused)
+{
+    NodePtr bsdf = create(kPrincipledBsdf);
+    NodePtr parameter = createParameter(ShaderParameterType::Float, "wall");
+    ASSERT_TRUE(_output && bsdf && parameter);
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("thin_wall"));
+    ASSERT_TRUE(connectShaderPort(parameter, bsdf, "thin_wall"));
+
+    const PXR_NS::UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood")));
+    ASSERT_TRUE(bool(material));
+    EXPECT_TRUE(material.GetInterfaceInputs().empty());
+    const PXR_NS::UsdShadeInput refused = shaderInput(stage, "cycles", bsdf, "thin_wall");
+    EXPECT_TRUE(!refused || !refused.HasConnectedSource());
+    const std::string warning = warningOf(_builder);
+    EXPECT_NE(std::string::npos, warning.find(parameter->getScriptName() + " cannot feed the input thin_wall of " + bsdf->getScriptName())) << warning;
+}
+
+TEST_F(ShaderParameterTest, IntegerBooleanVectorAndStringParametersAuthorTheirOwnTypes)
+{
+    NodePtr bsdf = create(kPrincipledBsdf);
+    NodePtr mapRange = create("cycles_map_range");
+    NodePtr volume = create("cycles_principled_volume");
+    NodePtr count = createParameter(ShaderParameterType::Int, "count");
+    NodePtr clamp = createParameter(ShaderParameterType::Bool, "clamp");
+    NodePtr direction = createParameter(ShaderParameterType::Vector, "direction");
+    NodePtr density = createParameter(ShaderParameterType::String, "density");
+    ASSERT_TRUE(_output && bsdf && mapRange && volume && count && clamp && direction && density);
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+    ASSERT_TRUE(connectShaderPort(volume, _output, "cycles_volume"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("thin_wall"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("roughness"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("tangent"));
+    ASSERT_TRUE(connectShaderPort(count, bsdf, "thin_wall"));
+    ASSERT_TRUE(connectShaderPort(mapRange, bsdf, "roughness"));
+    ASSERT_TRUE(shaderEffect(mapRange)->showPort("clamp"));
+    ASSERT_TRUE(connectShaderPort(clamp, mapRange, "clamp"));
+    ASSERT_TRUE(connectShaderPort(direction, bsdf, "tangent"));
+    ASSERT_TRUE(shaderEffect(volume)->showPort("density_attribute"));
+    ASSERT_TRUE(connectShaderPort(density, volume, "density_attribute"));
+    attributeKnob<KnobInt>(count, kShaderParameterParamIntValue)->setValue(3);
+    attributeKnob<KnobBool>(clamp, kShaderParameterParamBoolValue)->setValue(true);
+    KnobDoublePtr directionValue = attributeKnob<KnobDouble>(direction, kShaderParameterParamVectorValue);
+    ASSERT_TRUE(directionValue != nullptr);
+    directionValue->setValue(0.1, ViewSpec::all(), 0);
+    directionValue->setValue(0.2, ViewSpec::all(), 1);
+    directionValue->setValue(0.3, ViewSpec::all(), 2);
+    attributeKnob<KnobString>(density, kShaderParameterParamStringValue)->setValue(std::string("smoke"));
+
+    const PXR_NS::UsdStageRefPtr stage = compose();
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath("/Wood")));
+    ASSERT_TRUE(bool(material));
+
+    const PXR_NS::UsdShadeInput countInput = material.GetInput(PXR_NS::TfToken("count"));
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Int, countInput.GetTypeName());
+    int countAuthored = 0;
+    ASSERT_TRUE(countInput.Get(&countAuthored, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_EQ(3, countAuthored);
+    expectConnectedTo(material, shaderInput(stage, "cycles", bsdf, "thin_wall"), "count");
+
+    const PXR_NS::UsdShadeInput clampInput = material.GetInput(PXR_NS::TfToken("clamp"));
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Bool, clampInput.GetTypeName());
+    bool clampAuthored = false;
+    ASSERT_TRUE(clampInput.Get(&clampAuthored, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_TRUE(clampAuthored);
+    expectConnectedTo(material, shaderInput(stage, "cycles", mapRange, "clamp"), "clamp");
+
+    const PXR_NS::UsdShadeInput directionInput = material.GetInput(PXR_NS::TfToken("direction"));
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->Vector3f, directionInput.GetTypeName());
+    PXR_NS::GfVec3f directionAuthored;
+    ASSERT_TRUE(directionInput.Get(&directionAuthored, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_FLOAT_EQ(0.1f, directionAuthored[0]);
+    EXPECT_FLOAT_EQ(0.2f, directionAuthored[1]);
+    EXPECT_FLOAT_EQ(0.3f, directionAuthored[2]);
+    expectConnectedTo(material, shaderInput(stage, "cycles", bsdf, "tangent"), "direction");
+
+    const PXR_NS::UsdShadeInput densityInput = material.GetInput(PXR_NS::TfToken("density"));
+    EXPECT_EQ(PXR_NS::SdfValueTypeNames->String, densityInput.GetTypeName());
+    std::string densityAuthored;
+    ASSERT_TRUE(densityInput.Get(&densityAuthored, PXR_NS::UsdTimeCode(1.)));
+    EXPECT_EQ(std::string("smoke"), densityAuthored);
+    expectConnectedTo(material, shaderInput(stage, "cycles", volume, "density_attribute"), "density");
+}
+
+TEST_F(ShaderParameterTest, RenamingOrRetypingAShownParameterKeepsItsControlLinked)
+{
+    NodePtr parameter = createParameter(ShaderParameterType::Float, "gloss");
+    ShaderParameter* effect = parameterEffect(parameter);
+    ASSERT_TRUE(effect != nullptr);
+    KnobBoolPtr show = attributeKnob<KnobBool>(parameter, kShaderParameterParamShowOnBuilderPanel);
+    KnobStringPtr name = attributeKnob<KnobString>(parameter, kShaderParameterParamName);
+    KnobChoicePtr type = attributeKnob<KnobChoice>(parameter, kShaderParameterParamType);
+    KnobDoublePtr floatValue = attributeKnob<KnobDouble>(parameter, kShaderParameterParamFloatValue);
+    KnobColorPtr colorValue = attributeKnob<KnobColor>(parameter, kShaderParameterParamColorValue);
+    ASSERT_TRUE(show && name && type && floatValue && colorValue);
+    show->setValue(true);
+    KnobDoublePtr gloss = std::dynamic_pointer_cast<KnobDouble>(_builder->getKnobByName("gloss"));
+    ASSERT_TRUE(gloss != nullptr);
+    gloss->setValue(0.3, ViewSpec::all(), 0);
+
+    name->setValue(std::string("sheen"));
+    gloss.reset();
+    EXPECT_FALSE(bool(_builder->getKnobByName("gloss")));
+    KnobDoublePtr sheen = std::dynamic_pointer_cast<KnobDouble>(_builder->getKnobByName("sheen"));
+    ASSERT_TRUE(sheen != nullptr);
+    EXPECT_EQ(KnobIPtr(sheen), floatValue->getAliasMaster());
+    EXPECT_EQ(KnobIPtr(sheen), effect->getBuilderControl());
+    EXPECT_DOUBLE_EQ(0.3, sheen->getValue());
+    sheen->setValue(0.4, ViewSpec::all(), 0);
+    EXPECT_DOUBLE_EQ(0.4, floatValue->getValue());
+
+    colorValue->setValue(0.1, ViewSpec::all(), 0);
+    colorValue->setValue(0.5, ViewSpec::all(), 1);
+    colorValue->setValue(0.9, ViewSpec::all(), 2);
+    type->setValue((int)ShaderParameterType::Color);
+    sheen.reset();
+    KnobColorPtr colorControl = std::dynamic_pointer_cast<KnobColor>(_builder->getKnobByName("sheen"));
+    ASSERT_TRUE(colorControl != nullptr);
+    EXPECT_EQ(KnobIPtr(colorControl), colorValue->getAliasMaster());
+    EXPECT_EQ(KnobIPtr(colorControl), effect->getBuilderControl());
+    EXPECT_FALSE(bool(floatValue->getAliasMaster()));
+    EXPECT_DOUBLE_EQ(0.4, floatValue->getValue());
+    EXPECT_DOUBLE_EQ(0.1, colorControl->getValue(0));
+    EXPECT_DOUBLE_EQ(0.5, colorControl->getValue(1));
+    EXPECT_DOUBLE_EQ(0.9, colorControl->getValue(2));
+    colorControl->setValue(0.7, ViewSpec::all(), 1);
+    EXPECT_DOUBLE_EQ(0.7, colorValue->getValue(1));
+}
+
+TEST_F(ShaderParameterTest, TheParameterNameFollowsANodeRenameUntilSet)
+{
+    NodePtr parameter = create(PLUGINID_NATRON_SHADERPARAMETER);
+    ShaderParameter* effect = parameterEffect(parameter);
+    ASSERT_TRUE(effect != nullptr);
+    parameter->setScriptName("roughnessControl");
+    EXPECT_EQ(std::string("roughnessControl"), effect->getParameterName());
+
+    KnobStringPtr name = attributeKnob<KnobString>(parameter, kShaderParameterParamName);
+    ASSERT_TRUE(name != nullptr);
+    name->setValue(std::string("fixedName"));
+    parameter->setScriptName("renamedAgain");
+    EXPECT_EQ(std::string("fixedName"), effect->getParameterName());
+}
+
+TEST_F(ShaderParameterTest, DeletingAShownParameterRemovesItsControlAndUndoingRestoresIt)
+{
+    NodePtr parameter = createParameter(ShaderParameterType::Float, "gloss");
+    ShaderParameter* effect = parameterEffect(parameter);
+    ASSERT_TRUE(effect != nullptr);
+    KnobBoolPtr show = attributeKnob<KnobBool>(parameter, kShaderParameterParamShowOnBuilderPanel);
+    KnobDoublePtr value = attributeKnob<KnobDouble>(parameter, kShaderParameterParamFloatValue);
+    ASSERT_TRUE(show != nullptr);
+    ASSERT_TRUE(value != nullptr);
+    show->setValue(true);
+    KnobDoublePtr control = std::dynamic_pointer_cast<KnobDouble>(_builder->getKnobByName("gloss"));
+    ASSERT_TRUE(control != nullptr);
+    control->setValue(0.55, ViewSpec::all(), 0);
+    control.reset();
+
+    parameter->deactivate(NodesList(), true, false, true, false);
+    EXPECT_FALSE(bool(_builder->getKnobByName("gloss")));
+    EXPECT_FALSE(bool(value->getAliasMaster()));
+
+    parameter->activate(NodesList(), true, false);
+    KnobDoublePtr restored = std::dynamic_pointer_cast<KnobDouble>(_builder->getKnobByName("gloss"));
+    ASSERT_TRUE(restored != nullptr);
+    EXPECT_EQ(KnobIPtr(restored), value->getAliasMaster());
+    EXPECT_EQ(KnobIPtr(restored), effect->getBuilderControl());
+    EXPECT_DOUBLE_EQ(0.55, restored->getValue());
+    restored->setValue(0.15, ViewSpec::all(), 0);
+    EXPECT_DOUBLE_EQ(0.15, value->getValue());
+}
+
+TEST_F(ShaderParameterTest, DeletingAShownParameterKeepsAControlOtherKnobsAlias)
+{
+    NodePtr bsdf = create(kPrincipledBsdf);
+    NodePtr parameter = createParameter(ShaderParameterType::Float, "gloss");
+    ASSERT_TRUE(bsdf && parameter);
+    KnobBoolPtr show = attributeKnob<KnobBool>(parameter, kShaderParameterParamShowOnBuilderPanel);
+    KnobDoublePtr roughness = attributeKnob<KnobDouble>(bsdf, "roughness");
+    ASSERT_TRUE(show != nullptr);
+    ASSERT_TRUE(roughness != nullptr);
+    show->setValue(true);
+    KnobIPtr control = _builder->getKnobByName("gloss");
+    ASSERT_TRUE(bool(control));
+    ASSERT_TRUE(roughness->setKnobAsAliasOfThis(control, true));
+
+    parameter->deactivate(NodesList(), true, false, true, false);
+    EXPECT_EQ(control, _builder->getKnobByName("gloss"));
+    EXPECT_EQ(control, roughness->getAliasMaster());
+
+    parameter->activate(NodesList(), true, false);
+    EXPECT_EQ(control, _builder->getKnobByName("gloss"));
+    EXPECT_EQ(control, parameterEffect(parameter)->getBuilderControl());
+}

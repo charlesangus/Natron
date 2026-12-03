@@ -90,6 +90,11 @@ public:
     // The knob holding the value of the current type.
     KnobIPtr getValueKnob() const;
 
+    // Whether knob holds the value of one of the types.
+    bool isValueKnob(const KnobI* knob) const;
+
+    KnobBoolPtr getShowOnBuilderPanelKnob() const;
+
     /**
      * @brief The builder control the value knob is an alias of: the knob the value is read from,
      * null when it is not shown on the builder's panel.
@@ -109,6 +114,10 @@ public:
     {
         return true;
     }
+
+    // Sets the Type to the one that input reads without converting, else to the first that feeds it.
+    virtual void followPipeInput(const PortDescriptor& input,
+                                 const std::vector<std::string>& inputTargets) OVERRIDE;
 
 protected:
     virtual void initializeKnobs() OVERRIDE;
@@ -133,6 +142,13 @@ private:
      * more is removed. Main thread.
      **/
     void syncBuilderControl();
+
+    /**
+     * @brief Removes the builder control when the node is deleted, as the toggle off does; undoing
+     * the deletion reactivates the node, which shows it again. A control other knobs alias stays,
+     * aliased by the value knob still. Main thread.
+     **/
+    void releaseBuilderControl();
 
     std::string getDefaultParameterName() const;
 };

@@ -327,7 +327,8 @@ upstreamValueKnob(const NodePtr& upstream,
 {
     const EffectInstancePtr effect = upstream ? upstream->getEffectInstance() : EffectInstancePtr();
     const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect.get());
-    if (!parameter) {
+    // A Parameter the material does not connect leaves the shader its own value there too.
+    if (!parameter || !ShaderAuthoring::parameterFeeds(upstream, network, attribute)) {
         return valueKnob(network, attribute);
     }
     const KnobIPtr control = parameter->getBuilderControl();

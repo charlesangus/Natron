@@ -170,6 +170,9 @@ struct NetworkNodeLayout {
     std::vector<std::string> pages;
     std::vector<NetworkAttribute> attributes;
     std::vector<OutputPortDescriptor> outputs;
+    // For nodes whose outputs follow their knobs (NetworkNode::hasVaryingOutputs()): every output
+    // one can have, which offering the plug-in for a dragged pipe considers. Empty means outputs.
+    std::vector<OutputPortDescriptor> possibleOutputs;
     std::vector<std::string> defaultPorts;
     // Lowercase words the Tab menu matches like the label, so that a type name finds the node.
     std::vector<std::string> searchAliases;
@@ -281,6 +284,15 @@ public:
     virtual bool hasVaryingOutputs() const
     {
         return false;
+    }
+
+    /**
+     * @brief For a node with varying outputs created from a pipe held by an input: sets its knobs so
+     * that an output feeds input, of a node built for inputTargets, when one can. Main thread.
+     **/
+    virtual void followPipeInput(const PortDescriptor& /*input*/,
+                                 const std::vector<std::string>& /*inputTargets*/)
+    {
     }
 
     /**

@@ -504,15 +504,16 @@ private:
                     continue;
                 }
                 bool fromParameter = false;
-                if (!authorParameter(upstream, network, attribute, name, *shader, &fromParameter, errorMessage)) {
+                bool parameterConnected = false;
+                if (!authorParameter(upstream, network, attribute, name, *shader, &fromParameter, &parameterConnected, errorMessage)) {
                     return false;
                 }
-                if (fromParameter) {
+                if (parameterConnected) {
                     continue;
                 }
                 PXR_NS::UsdShadeOutput source;
                 bool connected = false;
-                if (!authorSource(upstream, network.getOutputForInput(attribute.name), target, &source, &connected, errorMessage)) {
+                if (!fromParameter && !authorSource(upstream, network.getOutputForInput(attribute.name), target, &source, &connected, errorMessage)) {
                     return false;
                 }
                 if (connected) {
@@ -701,7 +702,8 @@ private:
     /**
      * @brief Connects input attribute of the shader nodeName to the interface input of the Parameter
      * feeding it (past any Dots), authoring that input first. *isParameter is false, authoring
-     * nothing, when no Parameter feeds the input or the Parameter's type cannot feed it.
+     * nothing, when no Parameter feeds the input; *connected is false, with a warning, when the
+     * Parameter cannot feed it, and the input keeps its own value.
      **/
     bool authorParameter(const NodePtr& upstream,
                          const NetworkNode& network,
@@ -709,15 +711,18 @@ private:
                          const std::string& nodeName,
                          PXR_NS::UsdShadeShader shader,
                          bool* isParameter,
+                         bool* connected,
                          std::string* errorMessage)
     {
         *isParameter = false;
+        *connected = false;
         const NodePtr node = skipDots(upstream);
         const EffectInstancePtr effect = node ? node->getEffectInstance() : EffectInstancePtr();
         const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect.get());
         if (!parameter) {
             return true;
         }
+        *isParameter = true;
         const std::string parameterNode = node->getScriptName_mt_safe();
         std::string reason;
         if (NetworkNode::checkConnection(*parameter, network.getOutputForInput(attribute.name), network, attribute.name, &reason) != NetworkNode::eConnectionOk) {
@@ -726,13 +731,28 @@ private:
 
             return true;
         }
-        *isParameter = true;
+        std::map<const Node*, ShaderAuthoring::ParameterFeed>::const_iterator feed = _feeds.find(node.get());
+        if (feed == _feeds.end()) {
+            feed = _feeds.insert(std::make_pair(node.get(), ShaderAuthoring::parameterFeed(node))).first;
+        }
+        const PXR_NS::SdfValueTypeName shaderType = ShaderAuthoring::shaderInputType(attribute);
+        const NodePtr shaderNode = network.getNode();
+        for (const std::pair<NodePtr, std::string>& refused : feed->second.refused) {
+            if ((refused.first == shaderNode) && (refused.second == attribute.name)) {
+                warn("The Parameter " + parameterNode + " cannot feed the input " + attribute.name + " of " + nodeName + ", which reads a "
+                     + shaderType.GetAsToken().GetString() + " where the other inputs it feeds read a " + feed->second.type.GetAsToken().GetString()
+                     + ": the input keeps its own value.");
+
+                return true;
+            }
+        }
+        *connected = true;
         const KnobIPtr control = parameter->getBuilderControl();
         const KnobIPtr value = control ? control : parameter->getValueKnob();
-        const NetworkAttribute* valueAttribute = parameter->findAttribute(ShaderParameter::valueAttribute(parameter->getType()));
-        const PXR_NS::SdfValueTypeName type = ShaderAuthoring::parameterValueType(parameter->getType());
+        const ShaderParameterType parameterType = parameter->getType();
+        const PXR_NS::SdfValueTypeName type = feed->second.type;
         const std::string interfaceName = parameter->getParameterName();
-        if (!value || !valueAttribute) {
+        if (!value || !type) {
             return true;
         }
         if (!PXR_NS::SdfPath::IsValidNamespacedIdentifier(interfaceName)) {
@@ -747,18 +767,22 @@ private:
         std::map<std::string, PXR_NS::UsdShadeInput>::const_iterator found = _interface.find(interfaceName);
         if (found == _interface.end()) {
             const PXR_NS::UsdShadeInput created = _material.CreateInput(PXR_NS::TfToken(interfaceName), type);
-            if (!created || !authorValue(*valueAttribute, value, type, SceneNodeAuthoring::isAnimated(value), created.GetAttr())) {
+            const PXR_NS::TfType target = type.GetType();
+            if (!created || !author(created.GetAttr(), SceneNodeAuthoring::isAnimated(value), [parameterType, value, target](double frame) {
+                    return ShaderAuthoring::parameterValue(parameterType, value, target, frame);
+                })) {
                 *errorMessage = "Could not author the interface input " + interfaceName + " of " + _materialPath.GetString();
 
                 return false;
             }
             found = _interface.insert(std::make_pair(interfaceName, created)).first;
         }
-        const PXR_NS::SdfValueTypeName inputType = ShaderAuthoring::inputValueType(attribute);
-        const PXR_NS::SdfValueTypeName shaderType = inputType ? inputType : ShaderAuthoring::portValueType(attribute.port.type);
         if (found->second.GetTypeName().GetType() != shaderType.GetType()) {
             warn("The material's input " + interfaceName + " is a " + found->second.GetTypeName().GetAsToken().GetString() + ", which the input "
-                 + attribute.name + " of " + nodeName + " reads as a " + shaderType.GetAsToken().GetString() + ".");
+                 + attribute.name + " of " + nodeName + " reads as a " + shaderType.GetAsToken().GetString() + ": the input keeps its own value.");
+            *connected = false;
+
+            return true;
         }
         const PXR_NS::UsdShadeInput input = shader.CreateInput(inputToken(attribute.name), shaderType);
         if (!input || !input.ConnectToSource(found->second)) {
@@ -932,6 +956,8 @@ private:
     ShaderAuthoring::InputTextures _ownRecorded;
     // The textures recorded in _edit, by the Input bringing each in.
     ShaderAuthoring::InputTextures& _recorded;
+    // What each Parameter node met so far is authored as.
+    std::map<const Node*, ShaderAuthoring::ParameterFeed> _feeds;
     // The material's interface inputs, by name.
     std::map<std::string, PXR_NS::UsdShadeInput> _interface;
     // The knob each interface input takes its value from, and who that is in a warning, by name.
@@ -996,6 +1022,186 @@ parameterValueType(ShaderParameterType type)
     }
 
     return PXR_NS::SdfValueTypeNames->Float;
+}
+
+PXR_NS::SdfValueTypeName
+shaderInputType(const NetworkAttribute& attribute)
+{
+    const PXR_NS::SdfValueTypeName type = inputValueType(attribute);
+
+    return type ? type : portValueType(attribute.port.type);
+}
+
+PXR_NS::VtValue
+parameterValue(ShaderParameterType type,
+               const KnobIPtr& knob,
+               const PXR_NS::TfType& target,
+               double frame)
+{
+    const bool toFloat = target.IsA<float>();
+    const bool toDouble = target.IsA<double>();
+    const bool toVec3f = target.IsA<PXR_NS::GfVec3f>();
+    const bool toVec3d = target.IsA<PXR_NS::GfVec3d>();
+
+    switch (type) {
+    case ShaderParameterType::Float:
+    case ShaderParameterType::Int:
+    case ShaderParameterType::Bool: {
+        double v = 0;
+        if (type == ShaderParameterType::Float) {
+            const KnobDoubleBasePtr k = std::dynamic_pointer_cast<KnobDoubleBase>(knob);
+            if (!k) {
+                return PXR_NS::VtValue();
+            }
+            v = k->getValueAtTime(frame, 0);
+        } else if (type == ShaderParameterType::Int) {
+            const KnobIntBasePtr k = std::dynamic_pointer_cast<KnobIntBase>(knob);
+            if (!k) {
+                return PXR_NS::VtValue();
+            }
+            v = k->getValueAtTime(frame, 0);
+        } else {
+            const KnobBoolBasePtr k = std::dynamic_pointer_cast<KnobBoolBase>(knob);
+            if (!k) {
+                return PXR_NS::VtValue();
+            }
+            v = k->getValueAtTime(frame, 0) ? 1 : 0;
+        }
+        if (toFloat) {
+            return PXR_NS::VtValue((float)v);
+        }
+        if (toDouble) {
+            return PXR_NS::VtValue(v);
+        }
+        // A fractional value has no integer or boolean reading that would not surprise.
+        if (type != ShaderParameterType::Float) {
+            if (target.IsA<int>()) {
+                return PXR_NS::VtValue((int)v);
+            }
+            if (target.IsA<bool>()) {
+                return PXR_NS::VtValue(v != 0);
+            }
+        }
+        // A boolean is a switch, not a level.
+        if (type != ShaderParameterType::Bool) {
+            if (toVec3f) {
+                return PXR_NS::VtValue(PXR_NS::GfVec3f((float)v));
+            }
+            if (toVec3d) {
+                return PXR_NS::VtValue(PXR_NS::GfVec3d(v));
+            }
+        }
+
+        return PXR_NS::VtValue();
+    }
+    case ShaderParameterType::Vector:
+    case ShaderParameterType::Color: {
+        const KnobDoubleBasePtr k = std::dynamic_pointer_cast<KnobDoubleBase>(knob);
+        if (!k || (k->getDimension() < 3)) {
+            return PXR_NS::VtValue();
+        }
+        const PXR_NS::GfVec3d v(k->getValueAtTime(frame, 0), k->getValueAtTime(frame, 1), k->getValueAtTime(frame, 2));
+        if (toVec3f) {
+            return PXR_NS::VtValue(PXR_NS::GfVec3f(v));
+        }
+        if (toVec3d) {
+            return PXR_NS::VtValue(v);
+        }
+
+        return PXR_NS::VtValue();
+    }
+    case ShaderParameterType::String: {
+        const KnobStringBasePtr k = std::dynamic_pointer_cast<KnobStringBase>(knob);
+        if (!k || !target.IsA<std::string>()) {
+            return PXR_NS::VtValue();
+        }
+
+        return PXR_NS::VtValue(k->getValueAtTime(frame, 0));
+    }
+    }
+
+    return PXR_NS::VtValue();
+} // parameterValue
+
+ParameterFeed
+parameterFeed(const NodePtr& parameter)
+{
+    ParameterFeed ret;
+    const EffectInstancePtr effect = parameter ? parameter->getEffectInstance() : EffectInstancePtr();
+    const ShaderParameter* own = dynamic_cast<const ShaderParameter*>(effect.get());
+    if (!own) {
+        return ret;
+    }
+    const ShaderParameterType ownType = own->getType();
+    ret.type = parameterValueType(ownType);
+    const KnobIPtr value = own->getValueKnob();
+    const NodeCollectionPtr group = parameter->getGroup();
+    if (!group || !value) {
+        return ret;
+    }
+    struct Fed {
+        NodePtr node;
+        std::string attribute;
+        PXR_NS::SdfValueTypeName type;
+    };
+    std::vector<Fed> fed;
+    const NodesList nodes = group->getNodes();
+    for (const NodePtr& node : nodes) {
+        const EffectInstancePtr nodeEffect = (node && node->isActivated()) ? node->getEffectInstance() : EffectInstancePtr();
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(nodeEffect.get());
+        if (!network || dynamic_cast<const ShaderParameter*>(network)) {
+            continue;
+        }
+        const std::vector<std::string> ports = network->getPorts();
+        for (int i = 0; i < (int)ports.size(); ++i) {
+            if (realSource(node, i) != parameter) {
+                continue;
+            }
+            const NetworkAttribute* attribute = findAttribute(*network, ports[i]);
+            if (!attribute || (NetworkNode::checkConnection(*own, network->getOutputForInput(ports[i]), *network, ports[i]) != NetworkNode::eConnectionOk)) {
+                continue;
+            }
+            fed.push_back(Fed { node, ports[i], shaderInputType(*attribute) });
+        }
+    }
+    std::set<std::string> types;
+    for (const Fed& input : fed) {
+        types.insert(input.type.GetType().GetTypeName());
+    }
+    if ((types.size() == 1) && (fed.front().type.GetType() != ret.type.GetType())
+        && !parameterValue(ownType, value, fed.front().type.GetType(), 0).IsEmpty()) {
+        ret.type = fed.front().type;
+
+        return ret;
+    }
+    for (const Fed& input : fed) {
+        if (input.type.GetType() != ret.type.GetType()) {
+            ret.refused.push_back(std::make_pair(input.node, input.attribute));
+        }
+    }
+
+    return ret;
+} // parameterFeed
+
+bool
+parameterFeeds(const NodePtr& parameter,
+               const NetworkNode& network,
+               const std::string& attribute)
+{
+    const EffectInstancePtr effect = parameter ? parameter->getEffectInstance() : EffectInstancePtr();
+    const ShaderParameter* own = dynamic_cast<const ShaderParameter*>(effect.get());
+    if (!own || (NetworkNode::checkConnection(*own, network.getOutputForInput(attribute), network, attribute) != NetworkNode::eConnectionOk)) {
+        return false;
+    }
+    const ParameterFeed feed = parameterFeed(parameter);
+    const NodePtr node = network.getNode();
+    for (const std::pair<NodePtr, std::string>& refused : feed.refused) {
+        if ((refused.first == node) && (refused.second == attribute)) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 PXR_NS::SdfValueTypeName

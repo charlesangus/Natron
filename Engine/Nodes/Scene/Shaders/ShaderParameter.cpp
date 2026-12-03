@@ -38,6 +38,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/PortDescriptor.h"
+#include "Engine/Nodes/Network/PortTypes.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Project.h"
@@ -155,6 +156,25 @@ ShaderParameter::getValueKnob() const
     return getAttributeKnob(valueAttribute(getType()));
 }
 
+bool
+ShaderParameter::isValueKnob(const KnobI* knob) const
+{
+    for (int t = 0; t < kTypeCount; ++t) {
+        const KnobIPtr value = getAttributeKnob(valueAttribute((ShaderParameterType)t));
+        if (knob && (value.get() == knob)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+KnobBoolPtr
+ShaderParameter::getShowOnBuilderPanelKnob() const
+{
+    return std::dynamic_pointer_cast<KnobBool>(getAttributeKnob(kShaderParameterParamShowOnBuilderPanel));
+}
+
 KnobIPtr
 ShaderParameter::getBuilderControl() const
 {
@@ -210,6 +230,10 @@ ShaderParameter::initializeKnobs()
         name->setDefaultValue(getDefaultParameterName());
     }
     refreshValueKnobs();
+    if (const NodePtr node = getNode()) {
+        QObject::connect(node.get(), &Node::deactivated, this, [this]() { releaseBuilderControl(); });
+        QObject::connect(node.get(), &Node::activated, this, [this]() { syncBuilderControl(); });
+    }
 }
 
 void
@@ -257,6 +281,50 @@ ShaderParameter::knobChanged(KnobI* k,
     }
 
     return false;
+}
+
+void
+ShaderParameter::followPipeInput(const PortDescriptor& input,
+                                 const std::vector<std::string>& inputTargets)
+{
+    const KnobChoicePtr typeKnob = std::dynamic_pointer_cast<KnobChoice>(getAttributeKnob(kShaderParameterParamType));
+    if (!typeKnob) {
+        return;
+    }
+    std::vector<ShaderParameterType> candidates;
+    switch (input.typeClass) {
+    case PortTypeClass::Float:
+        candidates.push_back(ShaderParameterType::Float);
+        break;
+    case PortTypeClass::Int:
+        candidates.push_back(((input.type == "boolean") || (input.type == "bool") || (input.type == "Bool")) ? ShaderParameterType::Bool : ShaderParameterType::Int);
+        break;
+    case PortTypeClass::Vector3:
+    case PortTypeClass::Normal:
+    case PortTypeClass::Point:
+        candidates.push_back(ShaderParameterType::Vector);
+        break;
+    case PortTypeClass::Color:
+        candidates.push_back(ShaderParameterType::Color);
+        break;
+    case PortTypeClass::String:
+        candidates.push_back(ShaderParameterType::String);
+        break;
+    default:
+        break;
+    }
+    for (int t = 0; t < kTypeCount; ++t) {
+        candidates.push_back((ShaderParameterType)t);
+    }
+    for (ShaderParameterType type : candidates) {
+        if (canConnectPorts(layout().targets, outputsOf(type).front(), inputTargets, input)) {
+            if (type != getType()) {
+                typeKnob->setValue((int)type);
+            }
+
+            return;
+        }
+    }
 }
 
 void
@@ -332,6 +400,33 @@ ShaderParameter::syncBuilderControl()
         setPersistentMessage(eMessageTypeWarning, warning);
     }
 } // syncBuilderControl
+
+void
+ShaderParameter::releaseBuilderControl()
+{
+    const NodePtr node = getNode();
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    if (!node || !project || project->isLoadingProject() || project->isProjectClosing()) {
+        return;
+    }
+    const std::shared_ptr<NetworkBuilder> builder = std::dynamic_pointer_cast<NetworkBuilder>(node->getGroup());
+    const NodePtr builderNode = builder ? builder->getNode() : NodePtr();
+    // A builder being deleted takes its controls with it, and gets them back when undone.
+    if (!builderNode || !builderNode->isActivated() || builder->getIsDeactivatingGroup()) {
+        return;
+    }
+    const KnobHolder* builderHolder = builder.get();
+    for (int t = 0; t < kTypeCount; ++t) {
+        const KnobIPtr knob = getAttributeKnob(valueAttribute((ShaderParameterType)t));
+        const KnobIPtr master = knob ? knob->getAliasMaster() : KnobIPtr();
+        if (!master || (master->getHolder() != builderHolder) || (master->getAliasesOfThis().size() > 1)) {
+            continue;
+        }
+        (void)knob->setKnobAsAliasOfThis(master, false);
+        builder->deleteKnob(master.get(), true);
+    }
+}
 
 NetworkNodeLayout
 shaderParameterLayout()
@@ -424,6 +519,9 @@ shaderParameterLayout()
     layout.attributes.push_back(valueAttributeOf(ShaderParameterType::String, "String Value", NetworkKnobKind::String, 1, "The value, for a String parameter."));
 
     layout.outputs = outputsOf(ShaderParameterType::Float);
+    for (int t = 0; t < kTypeCount; ++t) {
+        layout.possibleOutputs.push_back(outputsOf((ShaderParameterType)t).front());
+    }
 
     return layout;
 } // shaderParameterLayout

@@ -57,6 +57,7 @@
 #include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_USING
@@ -611,4 +612,70 @@ TEST_F(USDRenderMoonRayShadersTest, AnInterfaceInputDrivesAShaderInputOverTime)
     const float* two = pixelAt(second, kSize / 2, kSize / 2);
     EXPECT_GT(two[1], 2.f * two[0]) << "frame 2: red " << two[0] << ", green " << two[1];
     EXPECT_GT(two[1], 2.f * two[2]) << "frame 2: green " << two[1] << ", blue " << two[2];
+}
+
+// A builder's colour Parameter, keyed red at frame 1 and green at frame 2, drives a material's albedo.
+TEST_F(USDRenderMoonRayShadersTest, AnAnimatedParameterDrivesAShaderInputOverTime)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(kPlaneFixture, kPlane));
+    NodePtr parameter = shader(PLUGINID_NATRON_SHADERPARAMETER);
+    NodePtr dwa = shader("DwaBaseMaterial");
+    ASSERT_TRUE(parameter && dwa);
+    ASSERT_TRUE(setText(parameter, kShaderParameterParamType, std::string("color")));
+    KnobColorPtr tint = std::dynamic_pointer_cast<KnobColor>(shaderEffect(parameter)->getAttributeKnob(kShaderParameterParamColorValue));
+    ASSERT_TRUE(tint != nullptr);
+    const double red[] = { 0.8, 0.05, 0.05 };
+    const double green[] = { 0.05, 0.8, 0.05 };
+    for (int c = 0; c < 3; ++c) {
+        tint->setValueAtTime(1., red[c], ViewSpec::all(), c);
+        tint->setValueAtTime(2., green[c], ViewSpec::all(), c);
+    }
+    ASSERT_TRUE(connect(parameter, std::string(), dwa, "albedo"));
+    ASSERT_TRUE(connectTerminal(dwa, "out", "moonray_surface"));
+
+    MoonRayRender first;
+    ASSERT_TRUE(render(&first, nullptr, 1.));
+    EXPECT_TRUE(first.warning.empty()) << first.warning;
+    const float* one = pixelAt(first, kSize / 2, kSize / 2);
+    EXPECT_GT(one[0], 2.f * one[1]) << "frame 1: red " << one[0] << ", green " << one[1];
+    EXPECT_GT(one[0], 2.f * one[2]) << "frame 1: red " << one[0] << ", blue " << one[2];
+
+    MoonRayRender second;
+    ASSERT_TRUE(render(&second, nullptr, 2.));
+    const float* two = pixelAt(second, kSize / 2, kSize / 2);
+    EXPECT_GT(two[1], 2.f * two[0]) << "frame 2: red " << two[0] << ", green " << two[1];
+    EXPECT_GT(two[1], 2.f * two[2]) << "frame 2: green " << two[1] << ", blue " << two[2];
+}
+
+// A Float Parameter feeding a colour input reaches MoonRay as a grey albedo: brighter when the
+// value rises, with near-equal channels.
+TEST_F(USDRenderMoonRayShadersTest, AFloatParameterFeedsAColourInputAsGrey)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(kPlaneFixture, kPlane));
+    NodePtr parameter = shader(PLUGINID_NATRON_SHADERPARAMETER);
+    NodePtr dwa = shader("DwaBaseMaterial");
+    ASSERT_TRUE(parameter && dwa);
+    KnobDoublePtr level = std::dynamic_pointer_cast<KnobDouble>(shaderEffect(parameter)->getAttributeKnob(kShaderParameterParamFloatValue));
+    ASSERT_TRUE(level != nullptr);
+    level->setValueAtTime(1., 0.05, ViewSpec::all(), 0);
+    level->setValueAtTime(2., 0.9, ViewSpec::all(), 0);
+    ASSERT_TRUE(connect(parameter, std::string(), dwa, "albedo"));
+    ASSERT_TRUE(connectTerminal(dwa, "out", "moonray_surface"));
+
+    MoonRayRender dim;
+    ASSERT_TRUE(render(&dim, nullptr, 1.));
+    EXPECT_TRUE(dim.warning.empty()) << dim.warning;
+    MoonRayRender bright;
+    ASSERT_TRUE(render(&bright, nullptr, 2.));
+    const float* one = pixelAt(dim, kSize / 2, kSize / 2);
+    const float* two = pixelAt(bright, kSize / 2, kSize / 2);
+    EXPECT_GT(two[0], 4.f * one[0]) << "frame 1 " << one[0] << ", frame 2 " << two[0];
+    EXPECT_NEAR(1.f, two[1] / std::max(two[0], 1e-6f), 0.1f) << "red " << two[0] << ", green " << two[1];
+    EXPECT_NEAR(1.f, two[2] / std::max(two[0], 1e-6f), 0.1f) << "red " << two[0] << ", blue " << two[2];
 }

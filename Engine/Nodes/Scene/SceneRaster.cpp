@@ -514,7 +514,8 @@ namespace {
     /**
      * Fills *out from the mesh, keeping its MeshData in *data for further primvar reads; (*sources)[t]
      * is the HdMeshUtil triangle out->triangles[t] comes from. With stName empty no st is read;
-     * otherwise readTriangleTexCoords' errors.
+     * otherwise readTriangleTexCoords' errors, unless stOptional, when a mesh whose st cannot be
+     * read is filled with no st instead.
      **/
     bool
     triangulate(const UsdGeomMesh& mesh,
@@ -524,15 +525,24 @@ namespace {
                 MeshData* data,
                 TriangulatedMesh* out,
                 std::vector<std::size_t>* sources,
-                std::string* error)
+                std::string* error,
+                bool stOptional = false)
     {
         readMesh(mesh, time, xformCache, data);
 
         std::vector<GfVec2f> stCorners;
         std::vector<std::uint8_t> covered;
-        const bool wantSt = !stName.IsEmpty();
-        if (wantSt && !readTriangleTexCoords(mesh, stName, time, data, &stCorners, &covered, error)) {
-            return false;
+        bool wantSt = !stName.IsEmpty();
+        if (wantSt) {
+            std::string stError;
+            if (!readTriangleTexCoords(mesh, stName, time, data, &stCorners, &covered, &stError)) {
+                if (!stOptional) {
+                    *error = stError;
+
+                    return false;
+                }
+                wantSt = false;
+            }
         }
 
         out->path = mesh.GetPath();
@@ -767,7 +777,171 @@ namespace {
         GfVec3f dpdu;
         GfVec3f dpdv;
     };
+
+    // Draws meshes through buffers->frustum, which the caller has set.
+    bool
+    drawMeshes(const std::vector<TriangulatedMesh>& meshes,
+               const CameraArgs& args,
+               CameraBuffers* buffers,
+               std::string* errorMessage)
+    {
+        const GfMatrix4d view = buffers->frustum.ComputeViewMatrix();
+        const GfMatrix4d viewProjection = view * buffers->frustum.ComputeProjectionMatrix();
+
+        buffers->meshPaths.clear();
+        std::vector<RasterTriangle> tris;
+        const bool wantSt = !args.stName.IsEmpty();
+        for (const TriangulatedMesh& mesh : meshes) {
+            const std::int32_t index = (std::int32_t)buffers->meshPaths.size();
+            buffers->meshPaths.push_back(mesh.path);
+            const bool hasSt = wantSt && (mesh.hasSt.size() == mesh.triangles.size()) && (mesh.st.size() == mesh.triangles.size() * 3);
+            for (std::size_t ti = 0; ti < mesh.triangles.size(); ++ti) {
+                const GfVec3i& t = mesh.triangles[ti];
+                if (!validTriangle(t, mesh.worldPoints.size())) {
+                    continue;
+                }
+                const GfVec3f world[3] = { mesh.worldPoints[t[0]], mesh.worldPoints[t[1]], mesh.worldPoints[t[2]] };
+                const bool triangleHasSt = hasSt && mesh.hasSt[ti];
+                addCameraTriangle(world, view, viewProjection, args.width, args.height, index, triangleHasSt ? &mesh.st[ti * 3] : nullptr, &tris);
+            }
+        }
+
+        const std::size_t numPixels = (std::size_t)args.width * (std::size_t)args.height;
+        buffers->width = args.width;
+        buffers->height = args.height;
+        buffers->depth.assign(numPixels, std::numeric_limits<float>::infinity());
+        buffers->primIndex.assign(numPixels, -1);
+        buffers->worldPosition.assign(numPixels, GfVec3f(0.f));
+        buffers->st.clear();
+        buffers->udimTile.clear();
+        if (wantSt) {
+            buffers->st.assign(numPixels, GfVec2f(0.f));
+            buffers->udimTile.assign(numPixels, 0);
+        }
+
+        const bool drawn = rasterize(args.width, args.height, tris, args.cancelled, [buffers, wantSt](const RasterTriangle& tri, std::size_t i, const float w[3]) {
+            const float depth = w[0] * tri.depth[0] + w[1] * tri.depth[1] + w[2] * tri.depth[2];
+            if (depth < buffers->depth[i]) {
+                buffers->depth[i] = depth;
+                buffers->primIndex[i] = tri.prim;
+                buffers->worldPosition[i] = tri.world[0] * w[0] + tri.world[1] * w[1] + tri.world[2] * w[2];
+                if (wantSt) {
+                    if (tri.hasSt) {
+                        const GfVec2f st = tri.st[0] * w[0] + tri.st[1] * w[1] + tri.st[2] * w[2];
+                        buffers->st[i] = st;
+                        buffers->udimTile[i] = udimTileOf(st[0], st[1]);
+                    } else {
+                        buffers->st[i] = GfVec2f(0.f);
+                        buffers->udimTile[i] = 0;
+                    }
+                }
+            }
+        });
+        if (!drawn) {
+            errorMessage->clear();
+
+            return false;
+        }
+
+        return true;
+    } // drawMeshes
+
+    // What a UV layout reads besides the mesh's own st: the reader st and the shading frame, each
+    // indexed by the HdMeshUtil triangle sources[t] names; all null for neither.
+    struct LayoutExtras {
+        const std::vector<std::size_t>* sources = nullptr;
+        const std::vector<GfVec2f>* readerCorners = nullptr;
+        const std::vector<std::uint8_t>* readerCovered = nullptr;
+        const std::vector<GfVec3f>* shadingNormals = nullptr;
+        const std::vector<GfVec4f>* tangents = nullptr;
+    };
+
+    // Lays out mesh's triangles with st in the tile args.udimTile; a shading frame is kept per
+    // triangle when extras has one.
+    void
+    layoutTriangles(const TriangulatedMesh& mesh,
+                    const BakeArgs& args,
+                    const LayoutExtras& extras,
+                    std::vector<RasterTriangle>* tris,
+                    std::vector<ShadingCorners>* frames)
+    {
+        const float tileU = (float)((args.udimTile - 1001) % 10);
+        const float tileV = (float)((args.udimTile - 1001) / 10);
+        const bool wantReader = extras.readerCorners != nullptr;
+        const bool wantFrame = extras.shadingNormals != nullptr;
+
+        tris->reserve(mesh.triangles.size());
+        for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
+            const GfVec3i& corners = mesh.triangles[t];
+            if (!mesh.hasSt[t]) {
+                continue;
+            }
+            const GfVec2f* uv = &mesh.st[t * 3];
+            RasterTriangle tri;
+            for (int k = 0; k < 3; ++k) {
+                tri.x[k] = (uv[k][0] - tileU) * (double)args.width;
+                tri.y[k] = (uv[k][1] - tileV) * (double)args.height;
+                tri.invW[k] = 1.f;
+                tri.world[k] = mesh.worldPoints[corners[k]];
+                tri.depth[k] = 0.f;
+                tri.st[k] = GfVec2f(0.f);
+            }
+            if (wantReader) {
+                const std::size_t source = (*extras.sources)[t];
+                if ((*extras.readerCovered)[source]) {
+                    tri.hasSt = true;
+                    for (int k = 0; k < 3; ++k) {
+                        tri.st[k] = (*extras.readerCorners)[source * 3 + k];
+                    }
+                }
+            }
+            if (!setRows(&tri, args.height)) {
+                continue;
+            }
+            tri.normal = mesh.normals[t];
+            tri.prim = 0;
+            if (wantFrame) {
+                ShadingCorners frame;
+                for (int k = 0; k < 3; ++k) {
+                    frame.normal[k] = (*extras.shadingNormals)[t * 3 + k];
+                    frame.tangent[k] = (*extras.tangents)[t * 3 + k];
+                }
+                const GfVec3f dp1 = tri.world[1] - tri.world[0];
+                const GfVec3f dp2 = tri.world[2] - tri.world[0];
+                const GfVec2f duv1 = uv[1] - uv[0];
+                const GfVec2f duv2 = uv[2] - uv[0];
+                const float det = duv1[0] * duv2[1] - duv1[1] * duv2[0];
+                frame.dpdu = GfVec3f(0.f);
+                frame.dpdv = GfVec3f(0.f);
+                if (std::abs(det) >= 1e-12f) {
+                    frame.dpdu = (dp1 * duv2[1] - dp2 * duv1[1]) / det;
+                    frame.dpdv = (dp2 * duv1[0] - dp1 * duv2[0]) / det;
+                }
+                tri.prim = (std::int32_t)frames->size();
+                frames->push_back(frame);
+            }
+            tris->push_back(tri);
+        }
+    } // layoutTriangles
 } // anonymous namespace
+
+bool
+validBakeSize(const BakeArgs& args,
+              std::string* errorMessage)
+{
+    if ((args.width <= 0) || (args.height <= 0)) {
+        *errorMessage = "The texture size is empty.";
+
+        return false;
+    }
+    if (args.udimTile < 1001) {
+        *errorMessage = "UDIM tile " + std::to_string(args.udimTile) + " is not a tile: tiles start at 1001.";
+
+        return false;
+    }
+
+    return true;
+}
 
 bool
 cameraFrustum(const UsdStageRefPtr& stage,
@@ -779,6 +953,11 @@ cameraFrustum(const UsdStageRefPtr& stage,
         *errorMessage = "The camera raster size is empty.";
 
         return false;
+    }
+    if (args.frustum) {
+        *frustum = *args.frustum;
+
+        return true;
     }
     if (args.explicitCamera) {
         const ExplicitCamera& cam = *args.explicitCamera;
@@ -888,6 +1067,25 @@ triangulateMeshes(const UsdStageRefPtr& stage,
     return true;
 }
 
+void
+readDrawnMeshes(const UsdStageRefPtr& stage,
+                const std::vector<SdfPath>& prims,
+                const TfToken& stName,
+                UsdTimeCode time,
+                std::vector<TriangulatedMesh>* meshes)
+{
+    meshes->clear();
+    UsdGeomXformCache xformCache(time);
+    for (const SdfPath& path : drawnMeshes(stage, prims, time)) {
+        const UsdGeomMesh mesh(stage->GetPrimAtPath(path));
+        MeshData data;
+        std::vector<std::size_t> sources;
+        std::string ignored;
+        meshes->emplace_back();
+        triangulate(mesh, stName, time, &xformCache, &data, &meshes->back(), &sources, &ignored, true);
+    }
+}
+
 bool
 renderCamera(const UsdStageRefPtr& stage,
              const CameraArgs& args,
@@ -897,73 +1095,29 @@ renderCamera(const UsdStageRefPtr& stage,
     if (!cameraFrustum(stage, args, &buffers->frustum, errorMessage)) {
         return false;
     }
-    const GfMatrix4d view = buffers->frustum.ComputeViewMatrix();
-    const GfMatrix4d viewProjection = view * buffers->frustum.ComputeProjectionMatrix();
+    std::vector<TriangulatedMesh> meshes;
+    readDrawnMeshes(stage, args.prims, args.stName, args.time, &meshes);
 
-    buffers->meshPaths.clear();
-    std::vector<RasterTriangle> tris;
-    const bool wantSt = !args.stName.IsEmpty();
-    UsdGeomXformCache xformCache(args.time);
-    for (const SdfPath& path : drawnMeshes(stage, args.prims, args.time)) {
-        const UsdGeomMesh mesh(stage->GetPrimAtPath(path));
-        MeshData data;
-        readMesh(mesh, args.time, &xformCache, &data);
-        const std::int32_t index = (std::int32_t)buffers->meshPaths.size();
-        buffers->meshPaths.push_back(path);
-        std::vector<GfVec2f> corners;
-        std::vector<std::uint8_t> covered;
-        std::string ignored;
-        const bool hasSt = wantSt && readTriangleTexCoords(mesh, args.stName, args.time, &data, &corners, &covered, &ignored);
-        for (std::size_t ti = 0; ti < data.triangles.size(); ++ti) {
-            const GfVec3i& t = data.triangles[ti];
-            if (!validTriangle(t, data.worldPoints.size())) {
-                continue;
-            }
-            const GfVec3f world[3] = { data.worldPoints[t[0]], data.worldPoints[t[1]], data.worldPoints[t[2]] };
-            const bool triangleHasSt = hasSt && covered[ti];
-            addCameraTriangle(world, view, viewProjection, args.width, args.height, index, triangleHasSt ? &corners[ti * 3] : nullptr, &tris);
-        }
-    }
+    return drawMeshes(meshes, args, buffers, errorMessage);
+}
 
-    const std::size_t numPixels = (std::size_t)args.width * (std::size_t)args.height;
-    buffers->width = args.width;
-    buffers->height = args.height;
-    buffers->depth.assign(numPixels, std::numeric_limits<float>::infinity());
-    buffers->primIndex.assign(numPixels, -1);
-    buffers->worldPosition.assign(numPixels, GfVec3f(0.f));
-    buffers->st.clear();
-    buffers->udimTile.clear();
-    if (wantSt) {
-        buffers->st.assign(numPixels, GfVec2f(0.f));
-        buffers->udimTile.assign(numPixels, 0);
-    }
-
-    const bool drawn = rasterize(args.width, args.height, tris, args.cancelled, [buffers, wantSt](const RasterTriangle& tri, std::size_t i, const float w[3]) {
-        const float depth = w[0] * tri.depth[0] + w[1] * tri.depth[1] + w[2] * tri.depth[2];
-        if (depth < buffers->depth[i]) {
-            buffers->depth[i] = depth;
-            buffers->primIndex[i] = tri.prim;
-            buffers->worldPosition[i] = tri.world[0] * w[0] + tri.world[1] * w[1] + tri.world[2] * w[2];
-            if (wantSt) {
-                if (tri.hasSt) {
-                    const GfVec2f st = tri.st[0] * w[0] + tri.st[1] * w[1] + tri.st[2] * w[2];
-                    buffers->st[i] = st;
-                    buffers->udimTile[i] = udimTileOf(st[0], st[1]);
-                } else {
-                    buffers->st[i] = GfVec2f(0.f);
-                    buffers->udimTile[i] = 0;
-                }
-            }
-        }
-    });
-    if (!drawn) {
-        errorMessage->clear();
+bool
+renderCamera(const std::vector<TriangulatedMesh>& meshes,
+             const CameraArgs& args,
+             CameraBuffers* buffers,
+             std::string* errorMessage)
+{
+    if (!args.frustum && !args.explicitCamera) {
+        *errorMessage = "Drawing meshes given as data needs an explicit camera or a frustum.";
 
         return false;
     }
+    if (!cameraFrustum(UsdStageRefPtr(), args, &buffers->frustum, errorMessage)) {
+        return false;
+    }
 
-    return true;
-} // renderCamera
+    return drawMeshes(meshes, args, buffers, errorMessage);
+}
 
 struct UVLayout::Data {
     BakeArgs args;
@@ -992,14 +1146,7 @@ UVLayout::prepare(const UsdStageRefPtr& stage,
 
     _data->tris.clear();
     _data->frames.clear();
-    if ((args.width <= 0) || (args.height <= 0)) {
-        *errorMessage = "The texture size is empty.";
-
-        return false;
-    }
-    if (args.udimTile < 1001) {
-        *errorMessage = "UDIM tile " + std::to_string(args.udimTile) + " is not a tile: tiles start at 1001.";
-
+    if (!validBakeSize(args, errorMessage)) {
         return false;
     }
     const UsdGeomMesh mesh(stage ? stage->GetPrimAtPath(args.primPath) : UsdPrim());
@@ -1042,64 +1189,49 @@ UVLayout::prepare(const UsdStageRefPtr& stage,
         }
     }
 
-    const float tileU = (float)((args.udimTile - 1001) % 10);
-    const float tileV = (float)((args.udimTile - 1001) / 10);
-    std::vector<RasterTriangle>& tris = _data->tris;
-    tris.reserve(triangulated.triangles.size());
-    for (std::size_t t = 0; t < triangulated.triangles.size(); ++t) {
-        const GfVec3i& corners = triangulated.triangles[t];
-        if (!triangulated.hasSt[t]) {
-            continue;
-        }
-        const GfVec2f* uv = &triangulated.st[t * 3];
-        RasterTriangle tri;
-        for (int k = 0; k < 3; ++k) {
-            tri.x[k] = (uv[k][0] - tileU) * (double)args.width;
-            tri.y[k] = (uv[k][1] - tileV) * (double)args.height;
-            tri.invW[k] = 1.f;
-            tri.world[k] = triangulated.worldPoints[corners[k]];
-            tri.depth[k] = 0.f;
-            tri.st[k] = GfVec2f(0.f);
-        }
-        const std::size_t source = sources[t];
-        if (wantReader && readerCovered[source]) {
-            tri.hasSt = true;
-            for (int k = 0; k < 3; ++k) {
-                tri.st[k] = readerCorners[source * 3 + k];
-            }
-        }
-        if (!setRows(&tri, args.height)) {
-            continue;
-        }
-        tri.normal = triangulated.normals[t];
-        tri.prim = 0;
-        if (args.shadingFrame) {
-            ShadingCorners frame;
-            for (int k = 0; k < 3; ++k) {
-                frame.normal[k] = shadingNormals[t * 3 + k];
-                frame.tangent[k] = tangents[t * 3 + k];
-            }
-            const GfVec3f dp1 = tri.world[1] - tri.world[0];
-            const GfVec3f dp2 = tri.world[2] - tri.world[0];
-            const GfVec2f duv1 = uv[1] - uv[0];
-            const GfVec2f duv2 = uv[2] - uv[0];
-            const float det = duv1[0] * duv2[1] - duv1[1] * duv2[0];
-            frame.dpdu = GfVec3f(0.f);
-            frame.dpdv = GfVec3f(0.f);
-            if (std::abs(det) >= 1e-12f) {
-                frame.dpdu = (dp1 * duv2[1] - dp2 * duv1[1]) / det;
-                frame.dpdv = (dp2 * duv1[0] - dp1 * duv2[0]) / det;
-            }
-            tri.prim = (std::int32_t)_data->frames.size();
-            _data->frames.push_back(frame);
-        }
-        tris.push_back(tri);
+    LayoutExtras extras;
+    extras.sources = &sources;
+    if (wantReader) {
+        extras.readerCorners = &readerCorners;
+        extras.readerCovered = &readerCovered;
     }
+    if (args.shadingFrame) {
+        extras.shadingNormals = &shadingNormals;
+        extras.tangents = &tangents;
+    }
+    layoutTriangles(triangulated, args, extras, &_data->tris, &_data->frames);
     _data->args = args;
     _data->wantReader = wantReader;
 
     return true;
 } // UVLayout::prepare
+
+bool
+UVLayout::prepare(const TriangulatedMesh& mesh,
+                  const BakeArgs& args,
+                  std::string* errorMessage)
+{
+    _data->tris.clear();
+    _data->frames.clear();
+    if (!args.readerStName.IsEmpty() || args.shadingFrame) {
+        *errorMessage = "A UV layout of a mesh given as data bakes no reader texture coordinate or shading frame.";
+
+        return false;
+    }
+    if (!validBakeSize(args, errorMessage)) {
+        return false;
+    }
+    if ((mesh.hasSt.size() != mesh.triangles.size()) || (mesh.st.size() != mesh.triangles.size() * 3) || (mesh.normals.size() != mesh.triangles.size())) {
+        *errorMessage = mesh.path.GetString() + " has no texture coordinates to lay it out by.";
+
+        return false;
+    }
+    layoutTriangles(mesh, args, LayoutExtras(), &_data->tris, &_data->frames);
+    _data->args = args;
+    _data->wantReader = false;
+
+    return true;
+}
 
 bool
 UVLayout::bakeRows(int firstRow,
@@ -1252,20 +1384,30 @@ udimTiles(const UsdStageRefPtr& stage,
     }
     UsdGeomXformCache xformCache(time);
     MeshData data;
-    readMesh(mesh, time, &xformCache, &data);
-    std::vector<GfVec2f> corners;
-    std::vector<std::uint8_t> covered;
-    if (!readTriangleTexCoords(mesh, stName, time, &data, &corners, &covered, errorMessage)) {
+    TriangulatedMesh triangulated;
+    std::vector<std::size_t> sources;
+    if (!triangulate(mesh, stName, time, &xformCache, &data, &triangulated, &sources, errorMessage)) {
         return false;
     }
+    udimTiles(triangulated, tiles);
 
+    return true;
+}
+
+void
+udimTiles(const TriangulatedMesh& mesh,
+          std::set<int>* tiles)
+{
+    if ((mesh.hasSt.size() != mesh.triangles.size()) || (mesh.st.size() != mesh.triangles.size() * 3)) {
+        return;
+    }
     // A face whose edge lies on a tile boundary covers no area of the tile beyond it.
     const double edge = 1e-5;
-    for (std::size_t t = 0; t < data.triangles.size(); ++t) {
-        if (!covered[t]) {
+    for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
+        if (!mesh.hasSt[t]) {
             continue;
         }
-        const GfVec2f* uv = &corners[t * 3];
+        const GfVec2f* uv = &mesh.st[t * 3];
         const double minU = std::min({ uv[0][0], uv[1][0], uv[2][0] });
         const double maxU = std::max({ uv[0][0], uv[1][0], uv[2][0] });
         const double minV = std::min({ uv[0][1], uv[1][1], uv[2][1] });
@@ -1283,8 +1425,6 @@ udimTiles(const UsdStageRefPtr& stage,
             }
         }
     }
-
-    return true;
 } // udimTiles
 } // namespace SceneRaster
 

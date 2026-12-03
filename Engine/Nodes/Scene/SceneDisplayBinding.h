@@ -58,6 +58,11 @@ NATRON_NAMESPACE_ENTER
  * meshes' own materials are overridden on purpose: the paint is what the view is for. A binding
  * an ancestor makes strongerThanDescendants still wins, as USD resolves it, and is reported.
  *
+ * A binding with a primitive group binds on the viewer geometry layers of the scene instead: each
+ * mesh prim whose polygons the group all selects is bound as a whole, and a mesh prim it selects
+ * some polygons of gets a materialBind GeomSubset of those faces, bound the same way. A
+ * conversion's partitions say which prim and face each primitive is.
+ *
  * The layer is memoized on the scene's stack hash, the load set, the binding and the live
  * sources' versions, a few at once, so re-evaluating an unchanged scene authors nothing. Free of
  * pxr types so a viewer can hold one. MT-safe.
@@ -87,7 +92,9 @@ public:
      * shows: why nothing is bound, the prims an ancestor's binding keeps, and the live textures'
      * own warnings. The pattern's reach is added to context.reach, so a load set change that can
      * match more meshes re-evaluates. aborted is polled between steps; once it returns true apply
-     * returns eResultAborted at once.
+     * returns eResultAborted at once. geometryDetail, when set, is the detail the viewer geometry
+     * layer of base shows once it is refreshed, which its conversion may not hold yet: a binding
+     * with a primitive group is made on it rather than on what the layer holds.
      **/
     ResultEnum apply(const ScenePayload& base,
                      const EffectInstance& source,
@@ -97,7 +104,8 @@ public:
                      double time,
                      const std::function<bool()>& aborted,
                      ScenePayload* payload,
-                     std::vector<std::string>* messages);
+                     std::vector<std::string>* messages,
+                     const GeoDetailConstPtr& geometryDetail = GeoDetailConstPtr());
 
     // How many layers apply() has authored.
     U64 getAuthorCount() const;

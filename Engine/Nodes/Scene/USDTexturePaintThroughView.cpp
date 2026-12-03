@@ -44,6 +44,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/PaintMeshSource.h"
 #include "Engine/Nodes/Scene/PaintThroughProjection.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -441,33 +442,26 @@ USDTexturePaintThroughView::renderView(double time,
 
         return true;
     }
-    ScenePayload scene;
-    if (input->evaluateScene(EvaluateSceneArgs(time, view), &scene, error) != eRenderRoIRetCodeOk) {
+    AppInstancePtr app = getApp();
+    const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+    KnobStringPtr primPattern = _primPattern.lock();
+    const std::string pattern = primPattern ? primPattern->getValue() : std::string();
+    // No texture coordinates: the pattern is read only once the camera is found.
+    std::shared_ptr<const PaintMeshSource> source;
+    const EffectInstancePtr cameraInput = (getNInputs() > kUSDTexturePaintThroughViewInputCamera) ? getInput(kUSDTexturePaintThroughViewInputCamera) : EffectInstancePtr();
+    if (!PaintMeshSource::open(input, time, view, pattern, PXR_NS::TfToken(), fps, &source, error, cameraInput)) {
         if (cancelled()) {
             error->clear();
-        } else if (error->empty()) {
-            *error = tr("The input scene could not be evaluated.").toStdString();
         }
 
         return false;
     }
-    if (scene.isEmpty()) {
+    const PXR_NS::UsdStageRefPtr stage = source ? source->cameraStage() : PXR_NS::UsdStageRefPtr();
+    if (!stage) {
         *warning = tr("No scene to find the camera \"%1\" in.").arg(QString::fromStdString(cameraPath)).toStdString();
 
         return true;
     }
-    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, SceneLoadSet::everything(), error);
-    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
-    if (!stage) {
-        if (error->empty()) {
-            *error = tr("USD could not compose the input scene.").toStdString();
-        }
-
-        return false;
-    }
-    AppInstancePtr app = getApp();
-    const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
-    const PXR_NS::UsdTimeCode timeCode(SceneOps::frameToTimeCode(scene, time, fps));
 
     if (cameraPath.empty()) {
         const std::vector<PXR_NS::SdfPath> cameras = HydraRender::cameraPaths(stage);
@@ -487,21 +481,15 @@ USDTexturePaintThroughView::renderView(double time,
         fit = PaintThrough::eFitModeVertical;
     }
     PaintThrough::Projector projector;
-    if (!projector.resolve(stage, cameraPath, timeCode, inputAspect, fit, warning)) {
+    if (!projector.resolve(stage, cameraPath, source->time(), inputAspect, fit, warning)) {
         return true;
     }
 
-    KnobStringPtr primPattern = _primPattern.lock();
-    const std::string pattern = primPattern ? primPattern->getValue() : std::string();
-    if (!PrimSelector::validate(pattern, error)) {
+    std::shared_ptr<const std::vector<SceneRaster::TriangulatedMesh>> meshes;
+    if (!source->viewMeshes(&meshes, error)) {
         return false;
     }
-    std::vector<PXR_NS::SdfPath> selected;
-    if (!SceneOps::selectPrims(stage, pattern, &selected, error)) {
-        return false;
-    }
-    // SceneRaster draws every mesh for an empty prim list; selecting nothing must show nothing.
-    if (selected.empty()) {
+    if (meshes->empty()) {
         return true;
     }
 
@@ -530,13 +518,12 @@ USDTexturePaintThroughView::renderView(double time,
 
     SceneRaster::CameraArgs args;
     args.explicitCamera = camera;
-    args.time = timeCode;
+    args.time = source->time();
     args.width = pixels.width();
     args.height = pixels.height();
-    args.prims = selected;
     args.cancelled = cancelled;
     SceneRaster::CameraBuffers buffers;
-    if (!SceneRaster::renderCamera(stage, args, &buffers, error)) {
+    if (!SceneRaster::renderCamera(*meshes, args, &buffers, error)) {
         if (cancelled()) {
             error->clear();
         }

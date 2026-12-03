@@ -38,6 +38,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class PaintMeshSource;
+
 /**
  * @brief A ray-tracing index over the meshes a texture is painted on, for placing paint on them
  * directly: the surface under a point of the view, the triangles near a point, and whether points
@@ -128,7 +130,17 @@ public:
                         int threads,
                         std::string* errorMessage) WARN_UNUSED_RETURN;
 
-    // Whether the index was last built by buildFromStage() with key, and that build succeeded.
+    /**
+     * @brief Replaces the index with one over source: the targets are its targets, the occluders
+     * its occluders but for its targets. key names what source reads, for isBuiltFrom(). The
+     * source's errors, and build()'s.
+     **/
+    bool buildFromSource(const PaintMeshSource& source,
+                         const Key& key,
+                         int threads,
+                         std::string* errorMessage) WARN_UNUSED_RETURN;
+
+    // Whether the index was last built by buildFromStage() or buildFromSource() with key, and that build succeeded.
     bool isBuiltFrom(const Key& key) const;
 
     void clear();

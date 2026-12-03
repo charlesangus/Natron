@@ -587,6 +587,20 @@ public:
     void hasViewersConnected(std::list<ViewerInstance* >* viewers) const;
 
     /**
+     * @brief Registers a viewer node that shows what this node outputs without being downstream of
+     * it, as one previewing it. Walks downstream of this node (hasViewersConnected(), the render
+     * and abort walks of an edit) reach it as if it were an output, and marking this node's hash
+     * dirty marks it. Held weakly; adding one twice adds it once. MT-safe.
+     **/
+    void addOffGraphViewer(const NodePtr& viewer);
+    void removeOffGraphViewer(const Node* viewer);
+
+    /**
+     * @brief Appends the live viewers addOffGraphViewer() registered. MT-safe.
+     **/
+    void appendOffGraphViewers(std::vector<NodePtr>* viewers) const;
+
+    /**
      * @brief False when no walk downstream of this node can reach a viewer: it is not one, and no
      * viewer of the process has an input.
      **/

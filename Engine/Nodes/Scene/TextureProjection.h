@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -39,6 +40,8 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 NATRON_NAMESPACE_ENTER
+
+class PaintMeshSource;
 
 /**
  * @brief Projects an image painted through a camera into the texture space of one mesh: each
@@ -128,6 +131,27 @@ bool projectOver(const PXR_NS::UsdStageRefPtr& stage,
                  const float* mask,
                  const Args& args,
                  const std::vector<PXR_NS::SdfPath>& meshes,
+                 float* rgba,
+                 std::string* errorMessage) WARN_UNUSED_RETURN;
+
+/**
+ * @brief project() onto target i of source: the mesh, its texture coordinates, the time and the
+ * occluders are the source's, so args.meshPath, args.stName and args.time are ignored, and the
+ * camera is found by source.resolveCamera(). project()'s errors, with the source's in place of
+ * the stage's.
+ **/
+bool project(const PaintMeshSource& source,
+             std::size_t target,
+             const SourceImage& image,
+             const Args& args,
+             Result* result,
+             std::string* errorMessage) WARN_UNUSED_RETURN;
+
+// projectOver() onto every target of source in its order, read as project(source, ...) reads it.
+bool projectOver(const PaintMeshSource& source,
+                 const SourceImage& paint,
+                 const float* mask,
+                 const Args& args,
                  float* rgba,
                  std::string* errorMessage) WARN_UNUSED_RETURN;
 } // namespace TextureProjection

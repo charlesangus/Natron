@@ -38,15 +38,17 @@
 #include <vector>
 
 #include "Engine/Nodes/Scene/SceneRaster.h"
-#include "Engine/Nodes/Scene/USDTexturePaint.h"
+#include "Engine/Nodes/Scene/TexturePaintBase.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/RectI.h"
 #include "Global/GlobalDefines.h"
 
 NATRON_NAMESPACE_ENTER
 
+class PaintMeshSource;
+
 /**
- * @brief How USDTexturePaint turns its sessions into UDIM tiles, and the disk cache it keeps them in.
+ * @brief How a texture paint node turns its sessions into UDIM tiles, and the disk cache it keeps them in.
  *
  * A tile of one plane starts from the base: the file TileArgs::basePath names when set (the
  * material's look baked by MaterialBake), else, on the texels a matched mesh's UV layout covers,
@@ -79,7 +81,15 @@ bool matchedMeshes(const PXR_NS::UsdStageRefPtr& stage,
                    std::vector<PXR_NS::SdfPath>* meshes,
                    std::string* error) WARN_UNUSED_RETURN;
 
+// Of the prims selected, in their order, the meshes matchedMeshes() keeps.
+std::vector<PXR_NS::SdfPath> meshesWithPrimvar(const PXR_NS::UsdStageRefPtr& stage,
+                                               const std::vector<PXR_NS::SdfPath>& selected,
+                                               const PXR_NS::TfToken& stName) WARN_UNUSED_RETURN;
+
 struct TileArgs {
+    // When set, the meshes are its targets read at its time with its stName, and stage, meshes,
+    // stName and time are ignored.
+    std::shared_ptr<const PaintMeshSource> source;
     PXR_NS::UsdStageRefPtr stage;
     std::vector<PXR_NS::SdfPath> meshes;
     PXR_NS::TfToken stName = PXR_NS::TfToken("st");
@@ -92,6 +102,8 @@ struct TileArgs {
     std::string basePath;
     // With no basePath, the base is transparent black on every plane rather than the constant one.
     bool paintOnly = false;
+    // With no basePath and this unset, the base is transparent black on every plane, as for paintOnly.
+    bool constantBase = true;
     // When it returns true the composition stops and fails, between meshes and projections.
     std::function<bool()> cancelled;
 };
@@ -102,7 +114,7 @@ struct TileArgs {
  **/
 struct PaintSession {
     SceneRaster::ExplicitCamera camera;
-    std::function<bool(USDTexturePaint::SessionBuffer* buffer, std::string* error)> renderBuffer;
+    std::function<bool(TexturePaintBase::SessionBuffer* buffer, std::string* error)> renderBuffer;
     std::function<bool(std::vector<float>* rgba, std::string* error)> layDirect;
 };
 

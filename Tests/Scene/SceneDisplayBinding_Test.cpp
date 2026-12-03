@@ -26,12 +26,14 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <pxr/usd/sdf/layer.h>
+#include <pxr/usd/usdGeom/subset.h>
 
 #include "Global/Macros.h"
 
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -43,8 +45,10 @@
 #include "UdimTilesTestEffect.h"
 
 #include "Engine/EffectInstance.h"
+#include "Engine/GeoDetail.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Color/Invert.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/SceneDisplayBinding.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -117,6 +121,68 @@ mentions(const std::vector<std::string>& messages,
     return std::any_of(messages.begin(), messages.end(), [&text](const std::string& message) {
         return message.find(text) != std::string::npos;
     });
+}
+
+/**
+ * Five quads in z = 0, each with point uv: four side by side in /geo/grid, the first two in the
+ * primitive group "half", and one more in /geo/card.
+ **/
+GeoDetailConstPtr
+makeGeoGrid(bool withUv)
+{
+    GeoDetailBuilder b;
+    std::vector<GeoOffset> quads;
+    for (int q = 0; q < 5; ++q) {
+        const GeoOffset first = b.appendPoints(4);
+        const double x = q;
+        b.setPointPosition(first, x, 0., 0.);
+        b.setPointPosition(first + 1, x + 1., 0., 0.);
+        b.setPointPosition(first + 2, x + 1., 1., 0.);
+        b.setPointPosition(first + 3, x, 1., 0.);
+        const GeoOffset corners[4] = { first, first + 1, first + 2, first + 3 };
+        quads.push_back(b.appendPrimitive(eGeoPrimitivePolygon, corners));
+    }
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    GeoAttribute& path = b.addAttribute(eGeoAttribClassPrimitive, pathDesc);
+    for (int q = 0; q < 5; ++q) {
+        path.setString((std::size_t)quads[q], (q < 4) ? "/geo/grid" : "/geo/card");
+    }
+    b.addGroup(eGeoAttribClassPrimitive, "half").add(std::span<const GeoOffset>(quads.data(), 2));
+    if (withUv) {
+        GeoAttributeDesc uvDesc;
+        uvDesc.name = "uv";
+        uvDesc.storage = eGeoStorageFloat32;
+        uvDesc.tupleSize = 2;
+        GeoAttribute& uv = b.addAttribute(eGeoAttribClassPoint, uvDesc);
+        for (std::size_t p = 0; p < 20; ++p) {
+            const float value[2] = { (float)((p / 4) + ((p % 4 == 1) || (p % 4 == 2) ? 1 : 0)) / 5.f, (p % 4 >= 2) ? 1.f : 0.f };
+            uv.setTuple<float>(p, std::span<const float>(value, 2));
+        }
+    }
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+OutputBinding
+makeGeoBinding(const std::string& group)
+{
+    OutputBinding binding = makeBinding("/Ignored");
+
+    binding.uvPrimvar = "ignored";
+    binding.primitiveGroup = group;
+
+    return binding;
+}
+
+std::vector<int>
+getSubsetFaces(const PXR_NS::UsdGeomSubset& subset)
+{
+    PXR_NS::VtIntArray indices;
+    subset.GetIndicesAttr().Get(&indices);
+
+    return std::vector<int>(indices.begin(), indices.end());
 }
 
 std::string
@@ -321,4 +387,109 @@ TEST_F(SceneDisplayBindingTest, AnUnchangedSceneIsNotAuthoredAgain)
     EXPECT_EQ(1u, binding.getAuthorCount());
     EXPECT_TRUE(second.isSameStack(first));
     EXPECT_EQ(firstMessages, messages);
+}
+
+TEST_F(SceneDisplayBindingTest, GeoGroupBindsSubset)
+{
+    ASSERT_TRUE(_tiles && _consumer);
+
+    GeoViewerLayer layer("binding-test-subset");
+    ScenePayload base;
+    std::string error;
+    ASSERT_TRUE(layer.serve(makeGeoGrid(true), &base, &error)) << error;
+    SceneDisplayBinding binding;
+    ScenePayload payload;
+    std::vector<std::string> messages;
+
+    ASSERT_EQ(SceneDisplayBinding::eResultBound, apply(binding, base, makeGeoBinding("half"), loadingEverything(), &payload, &messages)) << joined(messages);
+    EXPECT_FALSE(payload.isSameStack(base));
+    EXPECT_EQ(1u, GeoViewerLayer::findLayers(payload).size());
+
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    const PXR_NS::UsdPrim grid = stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/grid"));
+    ASSERT_TRUE(bool(grid));
+    const std::vector<PXR_NS::UsdGeomSubset> subsets = PXR_NS::UsdShadeMaterialBindingAPI(grid).GetMaterialBindSubsets();
+    ASSERT_EQ(1u, subsets.size());
+    EXPECT_EQ(std::vector<int>({ 0, 1 }), getSubsetFaces(subsets[0]));
+    EXPECT_EQ(getMaterialPath(), getBoundMaterial(stage, subsets[0].GetPath().GetString()));
+    EXPECT_EQ(getMaterialPath(), getBoundMaterial(stage, subsets[0].GetPath().GetString(), PXR_NS::UsdShadeTokens->preview));
+    EXPECT_EQ(std::string(), getBoundMaterial(stage, "/geo/grid"));
+    EXPECT_EQ(std::string(), getBoundMaterial(stage, "/geo/card"));
+
+    // The UV reader reads st, as GeoToUSD exports uv, whatever the binding's UV primvar says.
+    const PXR_NS::UsdPrim reader = stage->GetPrimAtPath(PXR_NS::SdfPath(getMaterialPath() + "/UvReader"));
+    ASSERT_TRUE(bool(reader));
+    std::string varname;
+    PXR_NS::UsdShadeShader(reader).GetInput(PXR_NS::TfToken("varname")).Get(&varname);
+    EXPECT_EQ("st", varname);
+}
+
+TEST_F(SceneDisplayBindingTest, GeoAllSelectedBindsPrim)
+{
+    ASSERT_TRUE(_tiles && _consumer);
+
+    GeoViewerLayer layer("binding-test-all");
+    ScenePayload base;
+    std::string error;
+    ASSERT_TRUE(layer.serve(makeGeoGrid(true), &base, &error)) << error;
+    SceneDisplayBinding binding;
+    ScenePayload payload;
+    std::vector<std::string> messages;
+
+    ASSERT_EQ(SceneDisplayBinding::eResultBound, apply(binding, base, makeGeoBinding(""), loadingEverything(), &payload, &messages)) << joined(messages);
+    const PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(bool(stage));
+    EXPECT_EQ(getMaterialPath(), getBoundMaterial(stage, "/geo/grid"));
+    EXPECT_EQ(getMaterialPath(), getBoundMaterial(stage, "/geo/card"));
+    EXPECT_TRUE(PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/geo/grid"))).GetMaterialBindSubsets().empty());
+
+    // Re-evaluating the same detail authors nothing.
+    ScenePayload again;
+    ASSERT_EQ(SceneDisplayBinding::eResultBound, apply(binding, base, makeGeoBinding(""), loadingEverything(), &again, &messages)) << joined(messages);
+    EXPECT_EQ(1u, binding.getAuthorCount());
+    EXPECT_TRUE(again.isSameStack(payload));
+
+    // A detail served but not yet refreshed into the layer is bound on as given.
+    const GeoDetailConstPtr next = makeGeoGrid(true);
+    ScenePayload nextBase;
+    ASSERT_TRUE(layer.serveFrame(next, 1, false, &nextBase, &error)) << error;
+    ScenePayload nextPayload;
+    ASSERT_EQ(SceneDisplayBinding::eResultBound,
+              binding.apply(nextBase, *_tiles->getEffectInstance(), *_consumer->getEffectInstance(), makeGeoBinding("half"), loadingEverything(), 1., std::function<bool()>(), &nextPayload, &messages, next))
+        << joined(messages);
+    EXPECT_EQ(2u, binding.getAuthorCount());
+    const PXR_NS::UsdStageRefPtr nextStage = SceneOps::compose(nextPayload);
+    ASSERT_TRUE(bool(nextStage));
+    EXPECT_EQ(1u, PXR_NS::UsdShadeMaterialBindingAPI(nextStage->GetPrimAtPath(PXR_NS::SdfPath("/geo/grid"))).GetMaterialBindSubsets().size());
+}
+
+TEST_F(SceneDisplayBindingTest, GeoNoMatchMessage)
+{
+    ASSERT_TRUE(_tiles && _consumer);
+
+    GeoViewerLayer layer("binding-test-none");
+    ScenePayload base;
+    std::string error;
+    ASSERT_TRUE(layer.serve(makeGeoGrid(true), &base, &error)) << error;
+    SceneDisplayBinding binding;
+    ScenePayload payload;
+    std::vector<std::string> messages;
+
+    EXPECT_EQ(SceneDisplayBinding::eResultUnbound, apply(binding, base, makeGeoBinding("nothing"), loadingEverything(), &payload, &messages));
+    EXPECT_TRUE(payload.isSameStack(base));
+    EXPECT_TRUE(mentions(messages, "nothing")) << joined(messages);
+    EXPECT_EQ(0u, binding.getAuthorCount());
+
+    GeoViewerLayer bare("binding-test-no-uv");
+    ScenePayload bareBase;
+    ASSERT_TRUE(bare.serve(makeGeoGrid(false), &bareBase, &error)) << error;
+    EXPECT_EQ(SceneDisplayBinding::eResultUnbound, apply(binding, bareBase, makeGeoBinding("half"), loadingEverything(), &payload, &messages));
+    EXPECT_TRUE(payload.isSameStack(bareBase));
+    EXPECT_TRUE(mentions(messages, "2 polygons")) << joined(messages);
+    EXPECT_TRUE(mentions(messages, "no uv attribute")) << joined(messages);
+
+    EXPECT_EQ(SceneDisplayBinding::eResultFailed, apply(binding, base, makeGeoBinding("@"), loadingEverything(), &payload, &messages));
+    EXPECT_TRUE(payload.isSameStack(base));
+    EXPECT_EQ(0u, binding.getAuthorCount());
 }

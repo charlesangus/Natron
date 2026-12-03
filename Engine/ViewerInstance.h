@@ -296,6 +296,9 @@ public:
     EffectInstancePtr displaySource;
     int displaySceneInput = -1;
     bool displaySceneConnected = false;
+    // For geometry input A shows from upstream of the geometry paint preview's geometry input:
+    // that node, whose binding the 3D view shows on the geometry.
+    EffectInstancePtr geometryPreview;
     std::optional<RawDisplay::Normalisation> rawNormalisation;
     bool forceRender;
     int activeInputIndex;
@@ -871,6 +874,21 @@ public:
     bool getActiveDisplaySceneNode(NodePtr* sceneNode) const;
 
     /**
+     * @brief Requests the node, a texture paint node binding a primitive group, whose binding the
+     * 3D view shows on geometry input A shows when that geometry feeds the node's geometry input,
+     * as getSceneDisplaySource() declares it. Held weakly. Null clears it. Main thread only.
+     *
+     * The request applies only while input A is geometry that feeds the node; only then is the
+     * node's hash part of this viewer's and are its edits re-rendering this viewer. Re-evaluated
+     * here and whenever refreshActiveInputDataKind() runs.
+     **/
+    void setGeometryPaintPreview(const NodePtr& node);
+    // The requested preview, applying or not. MT-safe.
+    NodePtr getGeometryPaintPreview() const WARN_UNUSED_RETURN;
+    // The requested preview while it applies, null otherwise. MT-safe.
+    NodePtr getAppliedGeometryPaintPreview() const WARN_UNUSED_RETURN;
+
+    /**
      * @brief Whether the last scene evaluated for the given texture's input came from an image
      * node's display source. *cameraPath gets the camera that node renders through, empty for
      * none, and *sourceNode the node. Any pointer may be null. MT-safe.
@@ -1104,6 +1122,8 @@ private:
      *******************************************/
 
     virtual void onNodeHashChanged(U64 hash) OVERRIDE FINAL;
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE FINAL;
+    virtual void appendExtraHashSources(std::vector<NodePtr>* sources) const OVERRIDE FINAL;
     virtual void quitBackgroundWork(bool blocking) OVERRIDE FINAL;
     virtual bool isOutput() const OVERRIDE FINAL
     {
@@ -1187,14 +1207,31 @@ private:
                                     const std::function<bool()>& aborted,
                                     ScenePayload* scene,
                                     std::string* cameraPath,
-                                    std::vector<std::string>* messages) const;
+                                    std::vector<std::string>* messages,
+                                    const GeoDetailConstPtr& geometryDetail = GeoDetailConstPtr()) const;
 
+    // Serves the geometry input A shows into the viewer's geometry layer, then puts the binding
+    // of the display source or geometry paint preview on *scene, with what the HUD says about it in
+    // *messages.
     bool evaluateGeometryInput(ViewerArgs& inArgs,
+                               const SceneEvaluationContext& context,
                                ScenePayload* scene,
                                std::string* error,
                                bool* aborted,
                                std::unique_lock<std::mutex>& publish,
-                               bool* superseded);
+                               bool* superseded,
+                               std::string* cameraPath,
+                               std::vector<std::string>* messages);
+
+    // preview's effect when its geometry input is viewed, or is upstream of viewed; null
+    // otherwise. Never evaluates.
+    static EffectInstancePtr findGeometryPreviewFor(const NodePtr& preview,
+                                                    const EffectInstancePtr& viewed,
+                                                    double time,
+                                                    ViewIdx view) WARN_UNUSED_RETURN;
+
+    // Applies the requested geometry paint preview, or stops applying it, as input A now warrants.
+    void refreshGeometryPaintPreview();
 
     bool claimScenePublish(const ViewerArgs& inArgs,
                            std::unique_lock<std::mutex>& publish);

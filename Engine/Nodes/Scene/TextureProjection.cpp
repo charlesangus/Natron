@@ -32,6 +32,7 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/Nodes/Image/Resampler.h"
+#include "Engine/Nodes/Scene/PaintMeshSource.h"
 #include "Engine/PoolParallelFor.h"
 #include "Engine/RectI.h"
 
@@ -192,7 +193,7 @@ namespace {
         int imageHeight = 0;
 
         bool
-        prepare(const PXR_NS::UsdStageRefPtr& stage,
+        prepare(const PaintMeshSource* source,
                 const SourceImage& image,
                 const Args& args,
                 std::string* errorMessage)
@@ -202,7 +203,7 @@ namespace {
 
                 return false;
             }
-            if (!stage) {
+            if (!source) {
                 *errorMessage = "There is no scene to project onto.";
 
                 return false;
@@ -210,7 +211,7 @@ namespace {
             SceneRaster::CameraArgs cameraArgs;
             cameraArgs.cameraPath = args.cameraPath;
             cameraArgs.explicitCamera = args.explicitCamera;
-            cameraArgs.time = args.time;
+            cameraArgs.time = source->time();
             cameraArgs.width = image.width;
             cameraArgs.height = image.height;
             cameraArgs.pixelAspect = image.pixelAspect;
@@ -218,8 +219,16 @@ namespace {
             cameraArgs.cancelled = args.cancelled;
 
             PXR_NS::GfFrustum frustum;
+            if (!source->resolveCamera(cameraArgs, &frustum, errorMessage)) {
+                return false;
+            }
             if (args.occlusion) {
-                if (!SceneRaster::renderCamera(stage, cameraArgs, &zbuffer, errorMessage)) {
+                std::shared_ptr<const std::vector<SceneRaster::TriangulatedMesh>> occluders;
+                if (!source->occluders(&occluders, errorMessage)) {
+                    return false;
+                }
+                cameraArgs.frustum = frustum;
+                if (!SceneRaster::renderCamera(*occluders, cameraArgs, &zbuffer, errorMessage)) {
                     return false;
                 }
                 frustum = zbuffer.frustum;
@@ -228,8 +237,6 @@ namespace {
                 std::vector<PXR_NS::GfVec3f>().swap(zbuffer.worldPosition);
                 std::vector<PXR_NS::GfVec2f>().swap(zbuffer.st);
                 std::vector<std::int32_t>().swap(zbuffer.udimTile);
-            } else if (!SceneRaster::cameraFrustum(stage, cameraArgs, &frustum, errorMessage)) {
-                return false;
             }
             viewMatrix = frustum.ComputeViewMatrix();
             viewProjection = viewMatrix * frustum.ComputeProjectionMatrix();
@@ -288,35 +295,46 @@ namespace {
 
     // Rows per band of a mesh's layout: a band's bake buffers stay a few tens of megabytes at 8K.
     const int kBandRows = 256;
+
+    SceneRaster::BakeArgs
+    bakeArgsOf(const Args& args)
+    {
+        SceneRaster::BakeArgs bakeArgs;
+        bakeArgs.width = args.width;
+        bakeArgs.height = args.height;
+        bakeArgs.udimTile = args.udimTile;
+        bakeArgs.cancelled = args.cancelled;
+
+        return bakeArgs;
+    }
 } // anonymous namespace
 
-bool
-project(const PXR_NS::UsdStageRefPtr& stage,
-        const SourceImage& image,
-        const Args& args,
-        Result* result,
-        std::string* errorMessage)
+static bool
+projectSource(const PaintMeshSource* source,
+              std::size_t target,
+              const SourceImage& image,
+              const Args& args,
+              Result* result,
+              std::string* errorMessage)
 {
     Viewer viewer;
 
-    if (!viewer.prepare(stage, image, args, errorMessage)) {
+    if (!viewer.prepare(source, image, args, errorMessage)) {
+        return false;
+    }
+    if (target >= source->targets().size()) {
+        *errorMessage = "There is no mesh to project onto.";
+
         return false;
     }
 
-    SceneRaster::BakeArgs bakeArgs;
-    bakeArgs.primPath = args.meshPath;
-    bakeArgs.stName = args.stName;
-    bakeArgs.time = args.time;
-    bakeArgs.width = args.width;
-    bakeArgs.height = args.height;
-    bakeArgs.udimTile = args.udimTile;
-    bakeArgs.cancelled = args.cancelled;
+    SceneRaster::UVLayout layout;
     SceneRaster::BakeBuffers bake;
-    if (!SceneRaster::bakeUV(stage, bakeArgs, &bake, errorMessage)) {
+    if (!source->prepareLayout(target, bakeArgsOf(args), &layout, errorMessage) || !layout.bakeRows(0, args.height, &bake, errorMessage)) {
         return false;
     }
 
-    const Resampler::SourceImage source(image.rgba, RectI(0, 0, image.width, image.height), 4);
+    const Resampler::SourceImage sourceImage(image.rgba, RectI(0, 0, image.width, image.height), 4);
     const int width = args.width;
     const int height = args.height;
     result->width = width;
@@ -339,7 +357,7 @@ project(const PXR_NS::UsdStageRefPtr& stage,
             if (!bake.coverage[i] || !viewer.sees(bake.worldPosition[i], bake.worldNormal[i], &fx, &fy)) {
                 continue;
             }
-            Resampler::interpolate(Resampler::eFilterBilinear, false, fx, fy, source, EdgeMode::Stretch, &result->rgba[i * 4]);
+            Resampler::interpolate(Resampler::eFilterBilinear, false, fx, fy, sourceImage, EdgeMode::Stretch, &result->rgba[i * 4]);
             result->coverage[i] = 1;
         }
     });
@@ -354,16 +372,15 @@ project(const PXR_NS::UsdStageRefPtr& stage,
     }
 
     return true;
-} // project
+} // projectSource
 
-bool
-projectOver(const PXR_NS::UsdStageRefPtr& stage,
-            const SourceImage& paint,
-            const float* mask,
-            const Args& args,
-            const std::vector<PXR_NS::SdfPath>& meshes,
-            float* rgba,
-            std::string* errorMessage)
+static bool
+projectSourceOver(const PaintMeshSource* source,
+                  const SourceImage& paint,
+                  const float* mask,
+                  const Args& args,
+                  float* rgba,
+                  std::string* errorMessage)
 {
     if (!rgba || !mask) {
         *errorMessage = "There is no texture to project onto.";
@@ -376,7 +393,7 @@ projectOver(const PXR_NS::UsdStageRefPtr& stage,
         return false;
     }
     Viewer viewer;
-    if (!viewer.prepare(stage, paint, args, errorMessage)) {
+    if (!viewer.prepare(source, paint, args, errorMessage)) {
         return false;
     }
 
@@ -388,17 +405,9 @@ projectOver(const PXR_NS::UsdStageRefPtr& stage,
     if (args.edgeDilation > 0) {
         gutter.assign((std::size_t)args.width * (std::size_t)args.height, eGutterFree);
     }
-    for (const PXR_NS::SdfPath& mesh : meshes) {
-        SceneRaster::BakeArgs bakeArgs;
-        bakeArgs.primPath = mesh;
-        bakeArgs.stName = args.stName;
-        bakeArgs.time = args.time;
-        bakeArgs.width = args.width;
-        bakeArgs.height = args.height;
-        bakeArgs.udimTile = args.udimTile;
-        bakeArgs.cancelled = args.cancelled;
+    for (std::size_t target = 0; target < source->targets().size(); ++target) {
         SceneRaster::UVLayout layout;
-        if (!layout.prepare(stage, bakeArgs, errorMessage)) {
+        if (!source->prepareLayout(target, bakeArgsOf(args), &layout, errorMessage)) {
             return false;
         }
         SceneRaster::BakeBuffers bake;
@@ -462,7 +471,61 @@ projectOver(const PXR_NS::UsdStageRefPtr& stage,
     }
 
     return true;
-} // projectOver
+} // projectSourceOver
+
+bool
+project(const PXR_NS::UsdStageRefPtr& stage,
+        const SourceImage& image,
+        const Args& args,
+        Result* result,
+        std::string* errorMessage)
+{
+    if (!stage) {
+        return projectSource(nullptr, 0, image, args, result, errorMessage);
+    }
+    const UsdPaintMeshSource source(stage, args.time, { args.meshPath }, args.stName);
+
+    return projectSource(&source, 0, image, args, result, errorMessage);
+}
+
+bool
+projectOver(const PXR_NS::UsdStageRefPtr& stage,
+            const SourceImage& paint,
+            const float* mask,
+            const Args& args,
+            const std::vector<PXR_NS::SdfPath>& meshes,
+            float* rgba,
+            std::string* errorMessage)
+{
+    if (!stage) {
+        return projectSourceOver(nullptr, paint, mask, args, rgba, errorMessage);
+    }
+    const UsdPaintMeshSource source(stage, args.time, meshes, args.stName);
+
+    return projectSourceOver(&source, paint, mask, args, rgba, errorMessage);
+}
+
+bool
+project(const PaintMeshSource& source,
+        std::size_t target,
+        const SourceImage& image,
+        const Args& args,
+        Result* result,
+        std::string* errorMessage)
+{
+    return projectSource(&source, target, image, args, result, errorMessage);
+}
+
+bool
+projectOver(const PaintMeshSource& source,
+            const SourceImage& paint,
+            const float* mask,
+            const Args& args,
+            float* rgba,
+            std::string* errorMessage)
+{
+    return projectSourceOver(&source, paint, mask, args, rgba, errorMessage);
+}
 } // namespace TextureProjection
 
 NATRON_NAMESPACE_EXIT

@@ -32,8 +32,8 @@
 NATRON_NAMESPACE_ENTER
 
 USDTexturePaintBakeOutputUndoCommand::USDTexturePaintBakeOutputUndoCommand(const NodePtr& node,
-                                                                           const USDTexturePaint::BakeOutputState& state,
-                                                                           const std::shared_ptr<USDTexturePaint::BakeOutputFiles>& files)
+                                                                           const TexturePaintBase::BakeOutputState& state,
+                                                                           const std::shared_ptr<TexturePaintBase::BakeOutputFiles>& files)
     : UndoCommand(QCoreApplication::translate("USDTexturePaint", "Bake Output").toStdString())
     , _node(node)
     , _state(state)
@@ -45,21 +45,21 @@ USDTexturePaintBakeOutputUndoCommand::USDTexturePaintBakeOutputUndoCommand(const
 
 USDTexturePaintBakeOutputUndoCommand::~USDTexturePaintBakeOutputUndoCommand()
 {
-    USDTexturePaint::enqueueBakeOutputDiscard(_files);
+    TexturePaintBase::enqueueBakeOutputDiscard(_files);
 }
 
-std::shared_ptr<USDTexturePaint>
+std::shared_ptr<TexturePaintBase>
 USDTexturePaintBakeOutputUndoCommand::getPaint() const
 {
     NodePtr node = _node.lock();
 
-    return node ? std::dynamic_pointer_cast<USDTexturePaint>(node->getEffectInstance()) : std::shared_ptr<USDTexturePaint>();
+    return node ? std::dynamic_pointer_cast<TexturePaintBase>(node->getEffectInstance()) : std::shared_ptr<TexturePaintBase>();
 }
 
 void
 USDTexturePaintBakeOutputUndoCommand::undo()
 {
-    std::shared_ptr<USDTexturePaint> paint = getPaint();
+    std::shared_ptr<TexturePaintBase> paint = getPaint();
 
     if (paint) {
         (void)paint->enqueueBakeOutputSwap(_files, _state, true, _applied);
@@ -75,7 +75,7 @@ USDTexturePaintBakeOutputUndoCommand::redo()
 
         return;
     }
-    std::shared_ptr<USDTexturePaint> paint = getPaint();
+    std::shared_ptr<TexturePaintBase> paint = getPaint();
     if (paint) {
         (void)paint->enqueueBakeOutputSwap(_files, _state, false, _applied);
     }

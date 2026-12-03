@@ -42,6 +42,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
+#include "Engine/Nodes/Scene/PaintMeshSource.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
@@ -350,41 +351,24 @@ USDTexturePaintView::renderView(double time,
     if (!input) {
         return true;
     }
-    ScenePayload scene;
-    if (input->evaluateScene(EvaluateSceneArgs(time, view), &scene, error) != eRenderRoIRetCodeOk) {
-        if (error->empty()) {
-            *error = tr("The input scene could not be evaluated.").toStdString();
-        }
-
-        return false;
-    }
-    if (scene.isEmpty()) {
-        return true;
-    }
-    SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(scene, SceneLoadSet::everything(), error);
-    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
-    if (!stage) {
-        if (error->empty()) {
-            *error = tr("USD could not compose the input scene.").toStdString();
-        }
-
-        return false;
-    }
     AppInstancePtr app = getApp();
     const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
-    const PXR_NS::UsdTimeCode timeCode(SceneOps::frameToTimeCode(scene, time, fps));
-
     KnobStringPtr primPattern = _primPattern.lock();
     const std::string pattern = primPattern ? primPattern->getValue() : std::string();
-    if (!PrimSelector::validate(pattern, error)) {
+    KnobStringPtr uvPrimvar = _uvPrimvar.lock();
+    const std::string primvar = uvPrimvar ? uvPrimvar->getValue() : std::string("st");
+    std::shared_ptr<const PaintMeshSource> source;
+    if (!PaintMeshSource::open(input, time, view, pattern, PXR_NS::TfToken(primvar.empty() ? std::string("st") : primvar), fps, &source, error)) {
         return false;
     }
-    std::vector<PXR_NS::SdfPath> selected;
-    if (!SceneOps::selectPrims(stage, pattern, &selected, error)) {
+    if (!source) {
+        return true;
+    }
+    std::shared_ptr<const std::vector<SceneRaster::TriangulatedMesh>> meshes;
+    if (!source->viewMeshes(&meshes, error)) {
         return false;
     }
-    // SceneRaster draws every mesh for an empty prim list; selecting nothing must show nothing.
-    if (selected.empty()) {
+    if (meshes->empty()) {
         return true;
     }
 
@@ -410,18 +394,15 @@ USDTexturePaintView::renderView(double time,
         KnobDoublePtr knob = _farClip.lock();
         camera.farClip = knob ? knob->getValue() : camera.farClip;
     }
-    KnobStringPtr uvPrimvar = _uvPrimvar.lock();
-    const std::string primvar = uvPrimvar ? uvPrimvar->getValue() : std::string("st");
 
     SceneRaster::CameraArgs args;
     args.explicitCamera = camera;
-    args.stName = PXR_NS::TfToken(primvar.empty() ? std::string("st") : primvar);
-    args.time = timeCode;
+    args.stName = source->stName();
+    args.time = source->time();
     args.width = width;
     args.height = height;
-    args.prims = selected;
     SceneRaster::CameraBuffers buffers;
-    if (!SceneRaster::renderCamera(stage, args, &buffers, error)) {
+    if (!SceneRaster::renderCamera(*meshes, args, &buffers, error)) {
         return false;
     }
     if ((buffers.width != width) || (buffers.height != height)) {
@@ -433,7 +414,7 @@ USDTexturePaintView::renderView(double time,
     std::vector<PXR_NS::GfVec3f> colors;
     colors.reserve(buffers.meshPaths.size());
     for (const PXR_NS::SdfPath& path : buffers.meshPaths) {
-        colors.push_back(USDTexturePaintCache::meshBaseColor(stage->GetPrimAtPath(path), timeCode));
+        colors.push_back(source->constantBaseOf(path));
     }
 
     const std::size_t count = (std::size_t)width * (std::size_t)height;

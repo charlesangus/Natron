@@ -840,7 +840,7 @@ AppManager::~AppManager()
         }
     }
 
-    // No event loop deletes retired bakers or lands bakes any more: every USDTexturePaint bake is
+    // No event loop deletes retired bakers or lands bakes any more: every texture paint bake is
     // stopped and joined here, the files of those that never landed go back, and every file step
     // runs whole, while the plug-ins and statics they use still exist.
     setTeardownStage("stopping the texture paint bakers");

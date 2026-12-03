@@ -32,14 +32,14 @@
 
 NATRON_NAMESPACE_ENTER
 
-class USDTexturePaint;
+class TexturePaintBase;
 
 namespace SceneRaster {
 struct ExplicitCamera;
 }
 
 /**
- * @brief Paints a USDTexturePaint node from a 3D view: pen events in normalized view coordinates,
+ * @brief Paints a texture paint node from a 3D view: pen events in normalized view coordinates,
  * with the camera the view looks through, become strokes of the node's shared stroke builder in
  * the current session.
  *
@@ -57,7 +57,7 @@ struct ExplicitCamera;
  **/
 class USDTexturePaintInteract {
 public:
-    explicit USDTexturePaintInteract(USDTexturePaint* node);
+    explicit USDTexturePaintInteract(TexturePaintBase* node);
 
     ~USDTexturePaintInteract();
 
@@ -121,7 +121,7 @@ private:
 
     void toPaintSpace(double u, double v, double* x, double* y) const;
 
-    USDTexturePaint* _node;
+    TexturePaintBase* _node;
     RotoLayerWPtr _session;
     // The RotoToolEnum the current session is painted with.
     int _sessionTool;

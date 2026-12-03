@@ -953,7 +953,7 @@ RotoDrawableItem::refreshNodesConnections()
         if ( ( (type == eRotoStrokeTypeReveal) ||
                ( type == eRotoStrokeTypeClone) ) && ( reveal_i > 0) ) {
             shouldUseUpstreamForReveal = false;
-            revealInput = hostEffect->getPaintTreeRevealSource(*this, reveal_i - 1);
+            revealInput = hostEffect->getPaintTreeRevealSource(*this, reveal_i);
         }
         if (!revealInput && shouldUseUpstreamForReveal) {
             if (type != eRotoStrokeTypeSolid) {

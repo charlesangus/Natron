@@ -56,6 +56,7 @@
 #include "Engine/Nodes/IO/OiioReadSupport.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
+#include "Engine/Nodes/Scene/PaintMeshSource.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/TexelPages.h"
@@ -172,6 +173,21 @@ matchedMeshes(const PXR_NS::UsdStageRefPtr& stage,
     if (!SceneOps::selectPrims(stage, pattern, &selected, error)) {
         return false;
     }
+    *meshes = meshesWithPrimvar(stage, selected, stName);
+
+    return true;
+}
+
+std::vector<PXR_NS::SdfPath>
+meshesWithPrimvar(const PXR_NS::UsdStageRefPtr& stage,
+                  const std::vector<PXR_NS::SdfPath>& selected,
+                  const PXR_NS::TfToken& stName)
+{
+    std::vector<PXR_NS::SdfPath> meshes;
+
+    if (!stage) {
+        return meshes;
+    }
     for (const PXR_NS::SdfPath& path : selected) {
         const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
         if (!prim || !prim.IsA<PXR_NS::UsdGeomMesh>()) {
@@ -181,10 +197,10 @@ matchedMeshes(const PXR_NS::UsdStageRefPtr& stage,
         if (!primvar || !primvar.HasValue()) {
             continue;
         }
-        meshes->push_back(path);
+        meshes.push_back(path);
     }
 
-    return true;
+    return meshes;
 }
 
 bool
@@ -214,16 +230,21 @@ composeTile(const TileArgs& args,
     } else {
         rgba->assign(count * 4, 0.f);
     }
-    if (args.meshes.empty()) {
+    std::shared_ptr<const PaintMeshSource> meshSource = args.source;
+    if (!meshSource) {
+        meshSource = std::make_shared<UsdPaintMeshSource>(args.stage, args.time, args.meshes, args.stName);
+    }
+    const std::vector<PXR_NS::SdfPath>& meshes = meshSource->targets();
+    if (meshes.empty()) {
         return true;
     }
 
-    const bool paintMeshes = colour && !hasBase && !args.paintOnly;
+    const bool paintMeshes = colour && !hasBase && !args.paintOnly && args.constantBase;
     if (paintMeshes || overlaps) {
         // The index of the last mesh covering each texel, plus one; 0 for none.
         std::vector<std::uint16_t> owner16;
         std::vector<std::uint32_t> owner32;
-        const bool wide = args.meshes.size() >= 0xffff;
+        const bool wide = meshes.size() >= 0xffff;
         if (overlaps) {
             if (wide) {
                 owner32.assign(count, 0);
@@ -232,23 +253,20 @@ composeTile(const TileArgs& args,
             }
         }
         std::set<std::pair<std::uint32_t, std::uint32_t>> pairs;
-        for (std::size_t m = 0; m < args.meshes.size(); ++m) {
+        for (std::size_t m = 0; m < meshes.size(); ++m) {
             if (isCancelled(args, error)) {
                 return false;
             }
             SceneRaster::BakeArgs bake;
-            bake.primPath = args.meshes[m];
-            bake.stName = args.stName;
-            bake.time = args.time;
             bake.width = args.size;
             bake.height = args.size;
             bake.udimTile = args.udimTile;
             bake.cancelled = args.cancelled;
             SceneRaster::UVLayout layout;
-            if (!layout.prepare(args.stage, bake, error)) {
+            if (!meshSource->prepareLayout(m, bake, &layout, error)) {
                 return false;
             }
-            const PXR_NS::GfVec3f color = paintMeshes ? meshBaseColor(args.stage->GetPrimAtPath(args.meshes[m]), args.time) : PXR_NS::GfVec3f(0.f);
+            const PXR_NS::GfVec3f color = paintMeshes ? meshSource->constantBase(m) : PXR_NS::GfVec3f(0.f);
             const std::uint32_t self = (std::uint32_t)m + 1;
             SceneRaster::BakeBuffers buffers;
             for (int firstRow = 0; firstRow < args.size; firstRow += kBandRows) {
@@ -259,7 +277,7 @@ composeTile(const TileArgs& args,
                 const std::size_t offset = (std::size_t)firstRow * (std::size_t)args.size;
                 const std::size_t texels = (std::size_t)rows * (std::size_t)args.size;
                 if (buffers.coverage.size() != texels) {
-                    return fail(error, args.meshes[m].GetString() + " was baked at the wrong size.");
+                    return fail(error, meshes[m].GetString() + " was baked at the wrong size.");
                 }
                 for (std::size_t j = 0; j < texels; ++j) {
                     if (!buffers.coverage[j]) {
@@ -289,7 +307,7 @@ composeTile(const TileArgs& args,
         }
         if (overlaps) {
             for (const std::pair<std::uint32_t, std::uint32_t>& pair : pairs) {
-                overlaps->push_back(MeshPair(args.meshes[pair.first], args.meshes[pair.second]));
+                overlaps->push_back(MeshPair(meshes[pair.first], meshes[pair.second]));
             }
         }
     }
@@ -307,7 +325,7 @@ composeTile(const TileArgs& args,
         if (isCancelled(args, error)) {
             return false;
         }
-        USDTexturePaint::SessionBuffer buffer;
+        TexturePaintBase::SessionBuffer buffer;
         if (!session.renderBuffer(&buffer, error)) {
             return false;
         }
@@ -341,8 +359,8 @@ composeTile(const TileArgs& args,
 
         TextureProjection::Args project;
         project.explicitCamera = session.camera;
-        project.stName = args.stName;
-        project.time = args.time;
+        project.stName = meshSource->stName();
+        project.time = meshSource->time();
         project.udimTile = args.udimTile;
         project.width = args.size;
         project.height = args.size;
@@ -350,7 +368,9 @@ composeTile(const TileArgs& args,
         project.projectBackFaces = false;
         project.edgeDilation = TexelPages::kSeamGutter;
         project.cancelled = args.cancelled;
-        if (!TextureProjection::projectOver(args.stage, source, mask.data(), project, args.meshes, rgba->data(), error)) {
+        // Without a scene there is nothing to project onto, which the stage's projection reports.
+        const bool projected = (args.source || args.stage) ? TextureProjection::projectOver(*meshSource, source, mask.data(), project, rgba->data(), error) : TextureProjection::projectOver(args.stage, source, mask.data(), project, meshes, rgba->data(), error);
+        if (!projected) {
             return false;
         }
     }

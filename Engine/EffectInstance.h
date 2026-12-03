@@ -676,10 +676,10 @@ public:
     virtual NodePtr getPaintTreeSourceFor(const RotoDrawableItem& item) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief The node a Clone or Reveal stroke reads when its Source is the host's input inputNb
-     * rather than the strokes below it: that input by default.
+     * @brief The node a Clone or Reveal stroke reads when its Source menu entry sourceEntry, 1 or more, names
+     * an image rather than the strokes below it: by default input sourceEntry - 1, so "background" is input 0.
      **/
-    virtual NodePtr getPaintTreeRevealSource(const RotoDrawableItem& item, int inputNb) const WARN_UNUSED_RETURN;
+    virtual NodePtr getPaintTreeRevealSource(const RotoDrawableItem& item, int sourceEntry) const WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether the strokes under layer form a tree of their own, merged over

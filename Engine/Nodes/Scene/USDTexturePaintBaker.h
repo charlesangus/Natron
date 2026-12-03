@@ -42,7 +42,7 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief Runs the bakes of a USDTexturePaint node one after the other on a thread of its own, so the
+ * @brief Runs the bakes of a texture paint node one after the other on a thread of its own, so the
  * main thread only ever enqueues them. A bake is a worker function and a completion function:
  * the worker runs on the scheduler thread and polls Context for cancellation between tiles and
  * sessions; the completion runs on the main thread, queued, once the worker returned, and is

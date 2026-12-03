@@ -5189,7 +5189,7 @@ TEST_F(USDTexturePaintTest, RevealFromBg2PaintsTheInputIntoTheBuffer)
     RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kBlueU, 0.5);
     reveal->getBrushSourceTypeKnob()->setValue(2);
     paint->getRotoContext()->refreshRotoPaintTree();
-    EXPECT_TRUE(bool(getUSDTexturePaint(paint)->getPaintTreeRevealSource(*reveal, 1)));
+    EXPECT_TRUE(bool(getUSDTexturePaint(paint)->getPaintTreeRevealSource(*reveal, 2)));
 
     USDTexturePaint::SessionBuffer buffer;
     ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &buffer));
@@ -5211,7 +5211,7 @@ TEST_F(USDTexturePaintTest, RevealFromAnUnconnectedInputPaintsNothing)
     RotoStrokeItemPtr reveal = addBrushStroke(paint, session, eRotoStrokeTypeReveal, "reveal", kBlueU, 0.5);
     reveal->getBrushSourceTypeKnob()->setValue(2);
     paint->getRotoContext()->refreshRotoPaintTree();
-    EXPECT_FALSE(bool(getUSDTexturePaint(paint)->getPaintTreeRevealSource(*reveal, 1)));
+    EXPECT_FALSE(bool(getUSDTexturePaint(paint)->getPaintTreeRevealSource(*reveal, 2)));
 
     USDTexturePaint::SessionBuffer buffer;
     ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &buffer));
@@ -5624,6 +5624,30 @@ TEST_F(USDTexturePaintTest, ActivePaintThroughInputFollowsToolAndSource)
 
     pickPaintTool(effect, interact->brushAction.lock());
     EXPECT_EQ(-1, effect->getActivePaintThroughInput());
+}
+
+TEST_F(USDTexturePaintTest, InputLayoutHooks)
+{
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect);
+    const TexturePaintBase* base = effect;
+
+    EXPECT_EQ(std::make_pair(1, 9), base->paintThroughInputs());
+    EXPECT_EQ(0, base->meshInput());
+    EXPECT_EQ(std::string(PLUGINID_NATRON_USDTEXTUREPAINTVIEW), base->sessionViewPluginId());
+    EXPECT_EQ(std::string(PLUGINID_NATRON_USDTEXTUREPAINTTHROUGHVIEW), base->throughViewPluginId());
+    EXPECT_FALSE(base->isPaintThroughInput(0));
+    EXPECT_TRUE(base->isPaintThroughInput(1));
+    EXPECT_TRUE(base->isPaintThroughInput(9));
+    EXPECT_FALSE(base->isPaintThroughInput(10));
+
+    const RotoPaintInteractPtr interact = effect->getPaintInteract();
+    const KnobChoicePtr source = interact->sourceTypeChoice.lock();
+    ASSERT_TRUE(bool(source));
+    pickPaintTool(effect, interact->revealAction.lock());
+    source->setValue(3);
+    EXPECT_EQ(2, base->getActivePaintThroughInput()) << "Reveal from background 3";
 }
 
 TEST_F(USDTexturePaintTest, PaintThroughPlacementIsOneUndoStep)

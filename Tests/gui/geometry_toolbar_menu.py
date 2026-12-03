@@ -31,7 +31,7 @@ GEOMETRY_IDS = [
     "GeoAttribPaint", "GeoCopyToPoints", "GeoDelete", "GeoDisplace", "GeoEdit", "GeoFile", "GeoFileCache",
     "GeoGroup", "GeoImportOBJ", "GeoMerge",
     "GeoNormals", "GeoPrimitive", "GeoPython",
-    "GeoScatter", "GeoSubdivide", "GeoToUSD",
+    "GeoScatter", "GeoSubdivide", "GeoTexturePaint", "GeoToUSD",
     "GeoTransform", "GeoUVFlatten", "GeoUVLayout",
     "GeoUVProject", "GeoWrangle",
     "USDToGeo",

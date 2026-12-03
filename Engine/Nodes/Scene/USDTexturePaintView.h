@@ -39,6 +39,7 @@
 // Py_LIMITED_API, which USD's headers cannot be compiled under.
 
 #define PLUGINID_NATRON_USDTEXTUREPAINTVIEW "USDTexturePaintView"
+#define PLUGINID_NATRON_GEOTEXTUREPAINTVIEW "GeoTexturePaintView"
 
 #define kUSDTexturePaintViewParamCameraToWorld "cameraToWorld"
 #define kUSDTexturePaintViewParamViewHeight "viewHeight"
@@ -59,7 +60,7 @@ struct ExplicitCamera;
 }
 
 /**
- * @brief The image a USDTexturePaint session's strokes are painted over: the meshes of the scene on
+ * @brief The image a texture paint node's session's strokes are painted over: the meshes of the scene on
  * its input that Prim Pattern selects, unlit, as the session camera sees them. A mesh pixel holds
  * the texel of the base file of its UDIM tile under its st, sampled bilinearly, when Base Files
  * names one for the tile; otherwise the constant diffuseColor of the mesh's bound
@@ -72,7 +73,7 @@ struct ExplicitCamera;
  * is the paint space rendered at the mipmap level bufferMipmapLevel() gives, so neither the
  * strokes nor the buffer depend on the size of the Viewer they were painted in.
  *
- * Internal: USDTexturePaint creates one per session, outside the project, and keeps its knobs in step
+ * Internal: the texture paint node creates one per session, outside the project, and keeps its knobs in step
  * with the session and its own knobs.
  **/
 class USDTexturePaintView
@@ -166,7 +167,7 @@ public:
     double getAspect() const WARN_UNUSED_RETURN;
 
 private:
-    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
 
     /**
@@ -186,6 +187,44 @@ private:
     KnobStringWPtr _baseFiles;
     KnobIntWPtr _baseResolution;
     KnobBoolWPtr _paintOnly;
+};
+
+// The session view of GeoTexturePaint: the polygons of the geometry on its input that Prim Pattern, a primitive group, selects.
+class GeoTexturePaintView
+    : public USDTexturePaintView {
+public:
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "Geometry", .kind = eDataKindGeometry, .optional = true },
+    };
+
+    static constexpr NodeSpec kNodeSpec = {
+        .id = PLUGINID_NATRON_GEOTEXTUREPAINTVIEW,
+        .label = "GeoTexturePaintView",
+        .description = "The unlit view of a GeoTexturePaint session's polygons through its camera, which the session's "
+                       "strokes are painted over.",
+        .grouping = PLUGIN_GROUP_GEOMETRY,
+        .majorVersion = 1,
+        .minorVersion = 0,
+        .internal = true,
+        .outputKind = eDataKindImage,
+        .inputs = kInputs,
+    };
+
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new GeoTexturePaintView(node);
+    }
+
+    explicit GeoTexturePaintView(NodePtr node)
+        : USDTexturePaintView(node)
+    {
+    }
+
+private:
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return staticNodeSpec<kNodeSpec>();
+    }
 };
 
 NATRON_NAMESPACE_EXIT

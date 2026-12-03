@@ -35,6 +35,11 @@
 #include "Engine/AppInstance.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoInterpolate.h"
+#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
@@ -54,6 +59,8 @@ namespace {
 const std::size_t kMemoizedLayers = 4;
 const char* const kSurfaceName = "PreviewSurface";
 const char* const kReaderName = "UvReader";
+// The materialBind GeomSubset of a partly selected mesh, a child of the mesh.
+const char* const kSubsetName = "NatronViewerPreview";
 
 struct SurfaceInput {
     PXR_NS::SdfValueTypeName type;
@@ -105,11 +112,16 @@ getPurposes(std::size_t* count)
     return purposes;
 }
 
+// A mesh prim and the faces of it a binding takes.
+typedef std::pair<PXR_NS::SdfPath, PXR_NS::VtIntArray> FaceSubset;
+
+// targets holds the paths of subsets too, as kSubsetName children of their meshes.
 bool
 authorBindingLayer(const SceneLayerEdit& edit,
                    const PXR_NS::SdfPath& materialPath,
                    const std::string& uvPrimvar,
                    const std::vector<BoundTexture>& textures,
+                   const std::vector<FaceSubset>& subsets,
                    const std::vector<PXR_NS::SdfPath>& targets,
                    std::string* error)
 {
@@ -170,6 +182,15 @@ authorBindingLayer(const SceneLayerEdit& edit,
         }
     }
 
+    for (const FaceSubset& subset : subsets) {
+        const PXR_NS::UsdGeomSubset created = PXR_NS::UsdShadeMaterialBindingAPI(stage->OverridePrim(subset.first)).CreateMaterialBindSubset(PXR_NS::TfToken(kSubsetName), subset.second);
+        if (!created) {
+            *error = EffectInstance::tr("USD could not define the face subset %1 of %2.").arg(qs(kSubsetName)).arg(qs(subset.first.GetString())).toStdString();
+
+            return false;
+        }
+    }
+
     std::size_t numPurposes = 0;
     const PXR_NS::TfToken* purposes = getPurposes(&numPurposes);
     for (const PXR_NS::SdfPath& path : targets) {
@@ -223,6 +244,80 @@ findOverriddenTargets(const PXR_NS::UsdStageRefPtr& stage,
 
     return overridden;
 }
+
+// The `uv` GeoUsdConvert exports as primvars:st, when it is of a class that gives each face its
+// own st: a detail `uv` shadows the others and is a constant st, which binds nothing.
+bool
+hasFaceUv(const GeoDetail& detail)
+{
+    const GeoAttribClassEnum order[] = { eGeoAttribClassDetail, eGeoAttribClassPrimitive, eGeoAttribClassPoint, eGeoAttribClassVertex };
+    for (GeoAttribClassEnum cls : order) {
+        const GeoAttribute* uv = detail.findAttribute(cls, "uv");
+        if (uv && geoIsNumeric(*uv) && (uv->tupleSize() >= 2) && (uv->tupleSize() <= 3)) {
+            return cls != eGeoAttribClassDetail;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * The mesh prims of converts whose polygons group all selects, in *prims, and the faces of those
+ * it selects some of, in *subsets. Sets *message when nothing is bound. False with *error set for
+ * a malformed group.
+ **/
+bool
+findGeometryTargets(const std::vector<std::shared_ptr<const GeoUsdConvert>>& converts,
+                    const std::string& group,
+                    std::vector<PXR_NS::SdfPath>* prims,
+                    std::vector<FaceSubset>* subsets,
+                    std::string* message,
+                    std::string* error)
+{
+    std::size_t withoutUv = 0;
+    for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
+        const GeoDetail& detail = *convert->detail();
+        GeoElementMask mask;
+        if (!geoSelectElements(detail, eGeoAttribClassPrimitive, group, &mask, error)) {
+            return false;
+        }
+        const bool uv = hasFaceUv(detail);
+        for (std::size_t partition = 0; partition < convert->partitionCount(); ++partition) {
+            if (convert->partitionKind(partition) != eGeoUsdPrimMesh) {
+                continue;
+            }
+            const std::vector<std::size_t>& offsets = convert->partitionPrimitives(partition);
+            PXR_NS::VtIntArray faces;
+            for (std::size_t i = 0; i < offsets.size(); ++i) {
+                if ((offsets[i] < mask.size()) && mask[offsets[i]] && (detail.primitiveType(GeoOffset(offsets[i])) == eGeoPrimitivePolygon)) {
+                    faces.push_back(int(i));
+                }
+            }
+            if (faces.empty()) {
+                continue;
+            }
+            if (!uv) {
+                withoutUv += faces.size();
+            } else if (faces.size() == offsets.size()) {
+                prims->push_back(convert->partitionPath(partition));
+            } else {
+                subsets->emplace_back(convert->partitionPath(partition), faces);
+            }
+        }
+    }
+    if (!prims->empty() || !subsets->empty()) {
+        return true;
+    }
+    if (withoutUv > 0) {
+        *message = EffectInstance::tr("The %1 polygons shown have no uv attribute, so they are shown untextured: add one with GeoUVProject or GeoUVFlatten.").arg(withoutUv).toStdString();
+    } else if (group.empty()) {
+        *message = EffectInstance::tr("The geometry shown has no polygons, so it is shown untextured.").toStdString();
+    } else {
+        *message = EffectInstance::tr("The group %1 selects no polygon of the geometry shown, so it is shown untextured.").arg(qs(group)).toStdString();
+    }
+
+    return true;
+} // findGeometryTargets
 } // anonymous namespace
 
 struct SceneDisplayBinding::Implementation {
@@ -235,9 +330,22 @@ struct SceneDisplayBinding::Implementation {
         std::vector<std::string> loadReach;
     };
 
+    // What a primitive group selects of the details shown, kept so that re-showing the same
+    // details does not select again.
+    struct Selection {
+        U64 key = 0;
+        bool valid = false;
+        bool ok = false;
+        std::vector<PXR_NS::SdfPath> meshes;
+        std::vector<FaceSubset> subsets;
+        std::string message;
+        std::string error;
+    };
+
     mutable std::mutex mutex;
     // Most recently used first.
     std::list<Memoized> memoized;
+    Selection selection;
     std::atomic<U64> authorCount { 0 };
 
     bool find(U64 key,
@@ -304,7 +412,8 @@ SceneDisplayBinding::apply(const ScenePayload& base,
                            double time,
                            const std::function<bool()>& aborted,
                            ScenePayload* payload,
-                           std::vector<std::string>* messages)
+                           std::vector<std::string>* messages,
+                           const GeoDetailConstPtr& geometryDetail)
 {
     *payload = base;
     messages->clear();
@@ -318,7 +427,8 @@ SceneDisplayBinding::apply(const ScenePayload& base,
         return eResultUnbound;
     }
 
-    const std::string uvPrimvar = binding.uvPrimvar.empty() ? std::string("st") : binding.uvPrimvar;
+    // GeoUsdConvert exports `uv` as st.
+    const std::string uvPrimvar = (binding.primitiveGroup || binding.uvPrimvar.empty()) ? std::string("st") : binding.uvPrimvar;
     std::vector<BoundTexture> textures;
     for (const OutputBinding::Texture& texture : binding.textures) {
         BoundTexture bound;
@@ -358,11 +468,84 @@ SceneDisplayBinding::apply(const ScenePayload& base,
         edit.framesPerSecond = app->getProject()->getProjectFrameRate();
     }
 
+    // The viewer geometry layers keep their stack hash as their detail changes, and are refreshed
+    // in place: the key is what the group selects rather than the details, so that an edit
+    // selecting the same faces keeps the binding layer and the stack.
+    Implementation::Selection selection;
+    std::size_t convertCount = 0;
+    if (binding.primitiveGroup) {
+        std::vector<std::shared_ptr<const GeoUsdConvert>> converts;
+        std::vector<GeoDetailConstPtr> convertedDetails;
+        for (const std::string& identifier : GeoViewerLayer::findLayers(base)) {
+            std::shared_ptr<const GeoUsdConvert> convert = GeoViewerLayer::layerConvert(identifier);
+            if (convert && convert->detail()) {
+                converts.push_back(convert);
+                convertedDetails.push_back(geometryDetail ? geometryDetail : convert->detail());
+            }
+        }
+        convertCount = converts.size();
+        ContentHasher sh;
+        sh.appendString(*binding.primitiveGroup);
+        for (std::size_t i = 0; i < converts.size(); ++i) {
+            const GeoUsdInputSceneConstPtr& inputScene = converts[i]->options().inputScene;
+            sh.appendU64(convertedDetails[i]->contentHash());
+            sh.appendU64(inputScene ? inputScene->hash : 0);
+            sh.appendString(converts[i]->options().rootPath.GetString());
+        }
+        selection.key = sh.finalize();
+        {
+            std::lock_guard<std::mutex> lock(_imp->mutex);
+            if (_imp->selection.valid && (_imp->selection.key == selection.key)) {
+                selection = _imp->selection;
+            }
+        }
+        if (!selection.valid) {
+            for (std::size_t i = 0; i < converts.size(); ++i) {
+                if (isAborted()) {
+                    return eResultAborted;
+                }
+                if (convertedDetails[i] != converts[i]->detail()) {
+                    // The layer is refreshed to this detail after the binding is published.
+                    converts[i] = std::make_shared<const GeoUsdConvert>(convertedDetails[i], converts[i]->options());
+                }
+            }
+            if (isAborted()) {
+                return eResultAborted;
+            }
+            selection.ok = findGeometryTargets(converts, *binding.primitiveGroup, &selection.meshes, &selection.subsets, &selection.message, &selection.error);
+            selection.valid = true;
+            std::lock_guard<std::mutex> lock(_imp->mutex);
+            _imp->selection = selection;
+        }
+        if (!selection.ok) {
+            messages->push_back(EffectInstance::tr("The group %1 is not valid: %2").arg(qs(*binding.primitiveGroup)).arg(qs(selection.error)).toStdString());
+
+            return eResultFailed;
+        }
+    }
+
     ContentHasher h;
     h.appendU64(base.getStackHash());
     h.appendU64(context.includesEverything() ? 0 : context.loadSet->getHash());
-    h.appendString(binding.primPattern);
-    h.appendString(uvPrimvar);
+    if (binding.primitiveGroup) {
+        h.appendString("primitiveGroup");
+        h.appendU64(convertCount);
+        for (const PXR_NS::SdfPath& mesh : selection.meshes) {
+            h.appendString(mesh.GetString());
+        }
+        h.appendU64(selection.subsets.size());
+        for (const FaceSubset& subset : selection.subsets) {
+            h.appendString(subset.first.GetString());
+            h.appendU64(subset.second.size());
+            for (int face : subset.second) {
+                h.appendU64(U64(face));
+            }
+        }
+        h.appendString(selection.message);
+    } else {
+        h.appendString(binding.primPattern);
+        h.appendString(uvPrimvar);
+    }
     h.appendString(materialPath.GetString());
     h.appendDouble(edit.firstFrame);
     h.appendDouble(edit.lastFrame);
@@ -383,7 +566,20 @@ SceneDisplayBinding::apply(const ScenePayload& base,
         std::string error;
         std::vector<PXR_NS::SdfPath> meshes;
         std::vector<PXR_NS::SdfPath> targets;
-        {
+        std::vector<FaceSubset> subsets;
+        if (binding.primitiveGroup) {
+            if (convertCount == 0) {
+                result.messages.push_back(EffectInstance::tr("The scene shown holds no geometry, so nothing is textured.").toStdString());
+            } else if (!selection.message.empty()) {
+                result.messages.push_back(selection.message);
+            }
+            meshes = selection.meshes;
+            subsets = selection.subsets;
+            targets = meshes;
+            for (const FaceSubset& subset : subsets) {
+                targets.push_back(subset.first.AppendChild(PXR_NS::TfToken(kSubsetName)));
+            }
+        } else {
             SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(base, context.loadSet, &error);
             if (!lease.isValid()) {
                 messages->push_back(error);
@@ -429,7 +625,7 @@ SceneDisplayBinding::apply(const ScenePayload& base,
                 }
             }
         }
-        if (!meshes.empty()) {
+        if (!targets.empty()) {
             if (isAborted()) {
                 return eResultAborted;
             }
@@ -441,7 +637,7 @@ SceneDisplayBinding::apply(const ScenePayload& base,
 
                 return eResultFailed;
             }
-            if (!authorBindingLayer(edit, materialPath, uvPrimvar, textures, targets, &error)) {
+            if (!authorBindingLayer(edit, materialPath, uvPrimvar, textures, subsets, targets, &error)) {
                 messages->push_back(error);
 
                 return eResultFailed;
@@ -457,7 +653,8 @@ SceneDisplayBinding::apply(const ScenePayload& base,
                 return eResultAborted;
             }
 
-            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(SceneOps::appendEntry(base, result.entry), context.loadSet, &error);
+            // Converted geometry binds no materials of its own, so only a scene is checked.
+            SceneQueryPool::Lease lease = binding.primitiveGroup ? SceneQueryPool::Lease() : SceneQueryPool::instance().borrow(SceneOps::appendEntry(base, result.entry), context.loadSet, &error);
             if (lease.isValid()) {
                 for (const OverriddenTarget& kept : findOverriddenTargets(lease.getStage(), materialPath, targets)) {
                     result.messages.push_back(EffectInstance::tr("%1 keeps the material %2, which %3 binds with strongerThanDescendants, so the viewer does not show its texture there.")

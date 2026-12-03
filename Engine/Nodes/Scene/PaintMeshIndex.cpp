@@ -41,6 +41,7 @@
 #include <pxr/base/tf/diagnostic.h>
 
 #include "Engine/AppManager.h"
+#include "Engine/Nodes/Scene/PaintMeshSource.h"
 #include "Global/FloatingPointExceptions.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -377,33 +378,42 @@ PaintMeshIndex::buildFromStage(const UsdStageRefPtr& stage,
                                int threads,
                                std::string* errorMessage)
 {
-    _imp->release();
     if (!stage) {
+        _imp->release();
         *errorMessage = "There is no scene to paint on.";
 
         return false;
     }
+
+    return buildFromSource(UsdPaintMeshSource(stage, key.time, key.meshes, key.stName), key, threads, errorMessage);
+}
+
+bool
+PaintMeshIndex::buildFromSource(const PaintMeshSource& source,
+                                const Key& key,
+                                int threads,
+                                std::string* errorMessage)
+{
+    _imp->release();
     std::vector<SceneRaster::TriangulatedMesh> targets;
-    if (!SceneRaster::triangulateMeshes(stage, key.meshes, key.stName, key.time, &targets, errorMessage)) {
+    targets.reserve(source.targets().size());
+    for (std::size_t i = 0; i < source.targets().size(); ++i) {
+        std::shared_ptr<const SceneRaster::TriangulatedMesh> mesh;
+        if (!source.triangulate(i, &mesh, errorMessage)) {
+            return false;
+        }
+        targets.push_back(*mesh);
+    }
+    std::shared_ptr<const std::vector<SceneRaster::TriangulatedMesh>> drawn;
+    if (!source.occluders(&drawn, errorMessage)) {
         return false;
     }
-    const std::set<SdfPath> targetPaths(key.meshes.begin(), key.meshes.end());
-    std::vector<SdfPath> occluderPaths;
-    for (const SdfPath& path : SceneRaster::drawnMeshes(stage, std::vector<SdfPath>(), key.time)) {
-        if (targetPaths.find(path) == targetPaths.end()) {
-            occluderPaths.push_back(path);
-        }
-    }
-    // An occluder only hides paint, so one that cannot be triangulated costs some occlusion rather than the stroke.
+    const std::set<SdfPath> targetPaths(source.targets().begin(), source.targets().end());
     std::vector<SceneRaster::TriangulatedMesh> occluders;
-    occluders.reserve(occluderPaths.size());
-    for (const SdfPath& path : occluderPaths) {
-        SceneRaster::TriangulatedMesh mesh;
-        std::string error;
-        if (SceneRaster::triangulateMesh(stage, path, TfToken(), key.time, &mesh, &error)) {
-            occluders.push_back(std::move(mesh));
-        } else {
-            TF_WARN("Painting ignores %s as an occluder: %s", path.GetText(), error.c_str());
+    occluders.reserve(drawn->size());
+    for (const SceneRaster::TriangulatedMesh& mesh : *drawn) {
+        if (targetPaths.find(mesh.path) == targetPaths.end()) {
+            occluders.push_back(mesh);
         }
     }
     if (!build(std::move(targets), std::move(occluders), threads, errorMessage)) {

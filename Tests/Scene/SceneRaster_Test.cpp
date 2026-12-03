@@ -29,6 +29,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <set>
 #include <sstream>
 #include <string>
@@ -777,4 +778,161 @@ TEST(SceneRaster, AQuadWithoutNormalsBakesItsFaceNormalAndAPlusXTangent)
     EXPECT_TRUE(buffers.worldTangent.empty());
     EXPECT_TRUE(buffers.worldDpDu.empty());
     EXPECT_TRUE(buffers.worldDpDv.empty());
+}
+
+namespace {
+template <typename T>
+bool
+sameBits(const std::vector<T>& a,
+         const std::vector<T>& b)
+{
+    return (a.size() == b.size()) && (a.empty() || (std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0));
+}
+
+void
+expectSameCameraBuffers(const SceneRaster::CameraBuffers& stage,
+                        const SceneRaster::CameraBuffers& meshes)
+{
+    EXPECT_EQ(stage.width, meshes.width);
+    EXPECT_EQ(stage.height, meshes.height);
+    EXPECT_TRUE(sameBits(stage.depth, meshes.depth));
+    EXPECT_TRUE(sameBits(stage.primIndex, meshes.primIndex));
+    EXPECT_TRUE(sameBits(stage.worldPosition, meshes.worldPosition));
+    EXPECT_TRUE(sameBits(stage.st, meshes.st));
+    EXPECT_TRUE(sameBits(stage.udimTile, meshes.udimTile));
+    EXPECT_TRUE(stage.meshPaths == meshes.meshPaths);
+}
+
+void
+expectSameBakeBuffers(const SceneRaster::BakeBuffers& stage,
+                      const SceneRaster::BakeBuffers& mesh)
+{
+    EXPECT_EQ(stage.width, mesh.width);
+    EXPECT_EQ(stage.height, mesh.height);
+    EXPECT_TRUE(sameBits(stage.coverage, mesh.coverage));
+    EXPECT_TRUE(sameBits(stage.worldPosition, mesh.worldPosition));
+    EXPECT_TRUE(sameBits(stage.worldNormal, mesh.worldNormal));
+}
+
+int
+countDrawn(const SceneRaster::CameraBuffers& buffers)
+{
+    int drawn = 0;
+
+    for (std::int32_t index : buffers.primIndex) {
+        drawn += (index >= 0) ? 1 : 0;
+    }
+
+    return drawn;
+}
+
+// The overloads' results on stage, with the camera args draws through, against the stage versions';
+// uvMesh is laid out in tile and its band of rows from firstRow compared.
+void
+expectMeshOverloadsMatchStage(const PXR_NS::UsdStageRefPtr& stage,
+                              const SceneRaster::CameraArgs& args,
+                              const PXR_NS::SdfPath& uvMesh,
+                              int tile,
+                              int firstRow,
+                              int rowCount)
+{
+    std::string error;
+    SceneRaster::CameraBuffers fromStage;
+    ASSERT_TRUE(SceneRaster::renderCamera(stage, args, &fromStage, &error)) << error;
+    EXPECT_GT(countDrawn(fromStage), 0);
+
+    std::vector<SceneRaster::TriangulatedMesh> meshes;
+    SceneRaster::readDrawnMeshes(stage, args.prims, args.stName, args.time, &meshes);
+    SceneRaster::CameraArgs meshArgs = args;
+    PXR_NS::GfFrustum frustum;
+    ASSERT_TRUE(SceneRaster::cameraFrustum(stage, args, &frustum, &error)) << error;
+    meshArgs.frustum = frustum;
+    meshArgs.cameraPath = PXR_NS::SdfPath();
+    meshArgs.explicitCamera.reset();
+    SceneRaster::CameraBuffers fromMeshes;
+    ASSERT_TRUE(SceneRaster::renderCamera(meshes, meshArgs, &fromMeshes, &error)) << error;
+    expectSameCameraBuffers(fromStage, fromMeshes);
+
+    SceneRaster::BakeArgs bake = bakeArgs(uvMesh.GetString(), 64);
+    bake.udimTile = tile;
+    SceneRaster::UVLayout stageLayout;
+    ASSERT_TRUE(stageLayout.prepare(stage, bake, &error)) << error;
+    SceneRaster::TriangulatedMesh mesh;
+    ASSERT_TRUE(SceneRaster::triangulateMesh(stage, uvMesh, bake.stName, bake.time, &mesh, &error)) << error;
+    SceneRaster::UVLayout meshLayout;
+    ASSERT_TRUE(meshLayout.prepare(mesh, bake, &error)) << error;
+    SceneRaster::BakeBuffers stageBand;
+    SceneRaster::BakeBuffers meshBand;
+    ASSERT_TRUE(stageLayout.bakeRows(firstRow, rowCount, &stageBand, &error)) << error;
+    ASSERT_TRUE(meshLayout.bakeRows(firstRow, rowCount, &meshBand, &error)) << error;
+    expectSameBakeBuffers(stageBand, meshBand);
+    int covered = 0;
+    for (std::uint8_t c : meshBand.coverage) {
+        covered += c;
+    }
+    EXPECT_GT(covered, 0);
+
+    std::set<int> stageTiles;
+    std::set<int> meshTiles;
+    ASSERT_TRUE(SceneRaster::udimTiles(stage, uvMesh, bake.stName, bake.time, &stageTiles, &error)) << error;
+    SceneRaster::udimTiles(mesh, &meshTiles);
+    EXPECT_FALSE(meshTiles.empty());
+    EXPECT_TRUE(stageTiles == meshTiles);
+}
+} // anonymous namespace
+
+TEST(SceneRasterTest, MeshOverloadMatchesStageOnTheTexturePaintQuad)
+{
+    PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(NATRON_TESTS_FIXTURES_DIR "/texture-paint-quad.usda");
+    ASSERT_TRUE(bool(stage));
+
+    SceneRaster::CameraArgs args = cameraArgs(96);
+    args.explicitCamera = explicitCameraLikeKCamera();
+    args.stName = PXR_NS::TfToken("st");
+    expectMeshOverloadsMatchStage(stage, args, PXR_NS::SdfPath("/World/Quad"), 1001, 16, 24);
+}
+
+TEST(SceneRasterTest, MeshOverloadMatchesStageOnTwoOverlappingMeshes)
+{
+    // The near card has no st and hides part of the far one, whose st spans tiles 1001 and 1002.
+    const double nearZ[4] = { 2., 2., 2., 2. };
+    PXR_NS::UsdStageRefPtr stage = openStage(std::string(kCamera)
+                                             + quad("far", -3., -3., 3., 3., kFlat,
+                                                    "    texCoord2f[] primvars:st = [(0.25, 0), (1.75, 0), (1.75, 1), (0.25, 1)] (\n"
+                                                    "        interpolation = \"vertex\"\n"
+                                                    "    )\n")
+                                             + quad("near", -1., -2., 2., 1., nearZ));
+    ASSERT_TRUE(bool(stage));
+
+    SceneRaster::CameraArgs args = cameraArgs(80);
+    args.stName = PXR_NS::TfToken("primvars:st");
+    expectMeshOverloadsMatchStage(stage, args, PXR_NS::SdfPath("/far"), 1002, 0, 64);
+
+    SceneRaster::CameraBuffers buffers;
+    std::string error;
+    ASSERT_TRUE(SceneRaster::renderCamera(stage, args, &buffers, &error)) << error;
+    ASSERT_EQ((std::size_t)2, buffers.meshPaths.size());
+
+    std::vector<SceneRaster::TriangulatedMesh> meshes;
+    SceneRaster::readDrawnMeshes(stage, std::vector<PXR_NS::SdfPath>(), args.stName, args.time, &meshes);
+    ASSERT_EQ((std::size_t)2, meshes.size());
+    EXPECT_FALSE(meshes[0].hasSt.empty());
+    EXPECT_TRUE(meshes[1].st.empty());
+    EXPECT_TRUE(meshes[1].hasSt.empty());
+}
+
+TEST(SceneRasterTest, MeshOverloadNeedsACameraOrAFrustum)
+{
+    std::vector<SceneRaster::TriangulatedMesh> meshes;
+    SceneRaster::CameraBuffers buffers;
+    std::string error;
+    EXPECT_FALSE(SceneRaster::renderCamera(meshes, cameraArgs(16), &buffers, &error));
+    EXPECT_FALSE(error.empty());
+
+    SceneRaster::TriangulatedMesh mesh;
+    SceneRaster::UVLayout layout;
+    SceneRaster::BakeArgs bake = bakeArgs("/card", 16);
+    bake.shadingFrame = true;
+    EXPECT_FALSE(layout.prepare(mesh, bake, &error));
+    EXPECT_FALSE(error.empty());
 }

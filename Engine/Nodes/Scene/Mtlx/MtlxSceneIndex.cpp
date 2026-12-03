@@ -331,6 +331,18 @@ MtlxSceneIndex::registerBackend(const std::string& rendererDisplayName,
     registry.factories[rendererDisplayName] = std::move(factory);
 }
 
+std::vector<std::string>
+MtlxSceneIndex::registeredRenderers()
+{
+    BackendRegistry& registry = backendRegistry();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    std::vector<std::string> renderers;
+    for (const auto& factory : registry.factories) {
+        renderers.push_back(factory.first);
+    }
+    return renderers;
+}
+
 std::shared_ptr<const MtlxBackend>
 MtlxSceneIndex::makeBackend(const std::string& rendererDisplayName)
 {

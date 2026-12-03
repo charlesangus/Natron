@@ -118,6 +118,11 @@ public:
     static void registerBackend(const std::string& rendererDisplayName, MtlxBackendFactory factory);
 
     /**
+     * @brief The display names of every renderer with a backend factory, sorted. MT-safe.
+     **/
+    static std::vector<std::string> registeredRenderers();
+
+    /**
      * @brief A new backend of the renderer, or null when none is registered for it. MT-safe.
      **/
     static std::shared_ptr<const MtlxBackend> makeBackend(const std::string& rendererDisplayName);

@@ -81,6 +81,15 @@ struct MtlxApproximation {
 };
 
 /**
+ * @brief Whether the backend translates every node of a nodedef, and when it does not, the first
+ * nodedef that stops it.
+ **/
+struct MtlxSupport {
+    bool supported = false;
+    std::string reason;
+};
+
+/**
  * @brief A translated material. network is the backend's native network: node ids are the backend's
  * (MtlxNode::nodeDef holds the native id, category and type stay the MaterialX node's), inputs carry
  * native names and terminals the backend's terminal names. network is empty whenever anything in it
@@ -118,6 +127,13 @@ public:
                             std::shared_ptr<const MtlxColour> colour = nullptr);
 
     MtlxTranslation translate(PXR_NS::HdMaterialNetworkInterface* network) const;
+
+    /**
+     * @brief Whether a node of nodeDef translates: it is mapped, or it is not rejected and its
+     * nodegraph implementation reduces to nodedefs that translate. This follows the order the
+     * translation itself decides in, without needing a material; reason is empty when supported.
+     **/
+    MtlxSupport supports(const MaterialX::NodeDefPtr& nodeDef) const;
 
     /**
      * @brief Translates network and replaces its contents with the result, or with the backend's

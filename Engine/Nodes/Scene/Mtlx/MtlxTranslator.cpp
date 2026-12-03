@@ -1023,7 +1023,60 @@ private:
     std::vector<MtlxApproximation> _approximations;
 };
 
+MtlxSupport
+supportOf(const MtlxBackend& backend,
+          const mx::NodeDefPtr& nodeDef,
+          std::map<std::string, MtlxSupport>& memo,
+          std::set<std::string>& active,
+          int depth)
+{
+    const std::string qualified = nodeDef->getQualifiedName(nodeDef->getName());
+    if (backend.mapsDirectly(qualified) || backend.isAtomic(qualified)) {
+        return MtlxSupport { true, std::string() };
+    }
+    if (backend.rejectsCategory(nodeDef->getNodeString())) {
+        return MtlxSupport { false, "category '" + nodeDef->getNodeString() + "' is rejected" };
+    }
+    const mx::NodeGraphPtr graph = MtlxLibrary::graphImplementation(nodeDef);
+    if (!graph) {
+        return MtlxSupport { false,
+                             MtlxLibrary::hasImplementation(nodeDef) ? "implemented only per shading language, with no mapping"
+                                                                     : "no implementation" };
+    }
+    const auto known = memo.find(qualified);
+    if (known != memo.end()) {
+        return known->second;
+    }
+    if (depth >= kMaxInlineDepth || !active.insert(qualified).second) {
+        return MtlxSupport { false, "nodegraphs nest too deeply or in a cycle" };
+    }
+    MtlxSupport result { true, std::string() };
+    for (const mx::NodePtr& node : graph->getNodes()) {
+        mx::NodeDefPtr inner = node->hasNodeDefString() ? node->getNodeDef() : node->getNodeDef(mx::EMPTY_STRING, true);
+        if (!inner) {
+            result = MtlxSupport { false, "no nodedef for '" + node->getName() + "' (" + node->getCategory() + ")" };
+            break;
+        }
+        const MtlxSupport innerSupport = supportOf(backend, inner, memo, active, depth + 1);
+        if (!innerSupport.supported) {
+            result = MtlxSupport { false, inner->getQualifiedName(inner->getName()) + ": " + innerSupport.reason };
+            break;
+        }
+    }
+    active.erase(qualified);
+    memo[qualified] = result;
+    return result;
+}
+
 } // namespace
+
+MtlxSupport
+MtlxTranslator::supports(const mx::NodeDefPtr& nodeDef) const
+{
+    std::map<std::string, MtlxSupport> memo;
+    std::set<std::string> active;
+    return nodeDef ? supportOf(_backend, nodeDef, memo, active, 0) : MtlxSupport { false, "no nodedef" };
+}
 
 MtlxTranslator::MtlxTranslator(const MtlxBackend& backend, const MtlxLibrary& library, std::shared_ptr<const MtlxColour> colour)
     : _backend(backend)

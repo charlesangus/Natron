@@ -40,6 +40,7 @@
 
 #include "BaseTest.h"
 #include "DataKindTestEffect.h"
+#include "ImageFileTestUtils.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -47,260 +48,16 @@
 #include "Engine/Format.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/OiioWriteSupport.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
 #include "Engine/OutputEffectInstance.h"
+#include "Engine/Photo/RenderOutputAttach.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
-
-namespace {
-
-struct ExrChannelInfo {
-    std::string name;
-    int32_t pixelType;
-};
-
-bool
-readExrCString(std::ifstream& in,
-               std::string* out)
-{
-    out->clear();
-    char c;
-    while (in.get(c)) {
-        if (c == '\0') {
-            return true;
-        }
-        out->push_back(c);
-    }
-
-    return false;
-}
-
-template <typename T>
-bool
-readExrPod(std::ifstream& in,
-           T* out)
-{
-    in.read(reinterpret_cast<char*>(out), sizeof(T));
-
-    return bool(in);
-}
-
-// Same rationale as RenderRange_Test.cpp's readExrFirstPixelRed, generalized to the whole
-// image instead of a single pixel: the Write is configured below with bitDepth=32f and
-// compression=none, giving a single-part, scanline, uncompressed, 32-bit float layout that
-// a small hand-rolled reader can parse exactly, rather than linking OpenImageIO/OpenEXR into
-// the Tests binary. This is what lets the "renders identically" test below compare every
-// pixel of the two renders instead of only their first one.
-bool
-readExrChannel(const std::string& path,
-               const std::string& channelName,
-               std::vector<float>* outValues,
-               int* outWidth,
-               int* outHeight,
-               std::string* error)
-{
-    std::ifstream in(path, std::ios::binary);
-
-    if (!in) {
-        *error = "cannot open file";
-
-        return false;
-    }
-
-    char magic[4];
-    in.read(magic, 4);
-    static const char kMagic[4] = { 0x76, 0x2f, 0x31, 0x01 };
-    if (!in || (std::memcmp(magic, kMagic, 4) != 0)) {
-        *error = "bad magic number";
-
-        return false;
-    }
-
-    int32_t version = 0;
-    if (!readExrPod(in, &version)) {
-        *error = "cannot read version field";
-
-        return false;
-    }
-    if (version & 0x200) {
-        *error = "tiled EXR files are not supported by this test's parser";
-
-        return false;
-    }
-    if (version & 0x1000) {
-        *error = "deep EXR files are not supported by this test's parser";
-
-        return false;
-    }
-    if (version & 0x2000) {
-        *error = "multipart EXR files are not supported by this test's parser";
-
-        return false;
-    }
-
-    std::vector<ExrChannelInfo> channels;
-    int32_t dataWindow[4] = { 0, 0, 0, 0 };
-    bool haveDataWindow = false;
-    int compression = -1;
-
-    for (;;) {
-        std::string name;
-        if (!readExrCString(in, &name)) {
-            *error = "truncated header (attribute name)";
-
-            return false;
-        }
-        if (name.empty()) {
-            break;
-        }
-        std::string type;
-        if (!readExrCString(in, &type)) {
-            *error = "truncated header (attribute type)";
-
-            return false;
-        }
-        int32_t size = 0;
-        if (!readExrPod(in, &size) || (size < 0)) {
-            *error = "truncated header (attribute size)";
-
-            return false;
-        }
-        std::vector<char> data(size);
-        if ((size > 0) && !in.read(data.data(), size)) {
-            *error = "truncated attribute data for " + name;
-
-            return false;
-        }
-
-        if (name == "channels") {
-            size_t pos = 0;
-            while (pos < data.size()) {
-                std::string cname;
-                while ((pos < data.size()) && (data[pos] != '\0')) {
-                    cname.push_back(data[pos]);
-                    ++pos;
-                }
-                if (pos >= data.size()) {
-                    break;
-                }
-                ++pos; // the channel name's null terminator
-                if (cname.empty()) {
-                    break; // empty name terminates the channel list
-                }
-                if (pos + 16 > data.size()) {
-                    *error = "malformed channel list entry for " + cname;
-
-                    return false;
-                }
-                int32_t pixelType = 0;
-                std::memcpy(&pixelType, &data[pos], 4);
-                pos += 16; // pixelType(4) + pLinear/reserved(4) + xSampling(4) + ySampling(4)
-                channels.push_back(ExrChannelInfo { cname, pixelType });
-            }
-        } else if ((name == "compression") && (size >= 1)) {
-            compression = static_cast<unsigned char>(data[0]);
-        } else if ((name == "dataWindow") && (size >= 16)) {
-            std::memcpy(dataWindow, data.data(), 16);
-            haveDataWindow = true;
-        }
-    }
-
-    if (!haveDataWindow) {
-        *error = "no dataWindow attribute found";
-
-        return false;
-    }
-    if (compression != 0) {
-        *error = "expected NO_COMPRESSION, found compression id " + std::to_string(compression);
-
-        return false;
-    }
-
-    int channelIndex = -1;
-    std::string foundNames;
-    for (size_t i = 0; i < channels.size(); ++i) {
-        if (!foundNames.empty()) {
-            foundNames += ",";
-        }
-        foundNames += channels[i].name;
-        if ((channelIndex < 0) && (channels[i].name == channelName)) {
-            channelIndex = static_cast<int>(i);
-        }
-    }
-    if (channelIndex < 0) {
-        *error = "no " + channelName + " channel found, channels were: " + foundNames;
-
-        return false;
-    }
-    if (channels[channelIndex].pixelType != 2 /* FLOAT, per the OpenEXR spec */) {
-        *error = channelName + " channel is not 32-bit float";
-
-        return false;
-    }
-
-    const int width = dataWindow[2] - dataWindow[0] + 1;
-    const int height = dataWindow[3] - dataWindow[1] + 1;
-
-    *outWidth = width;
-    *outHeight = height;
-    outValues->assign(static_cast<size_t>(width) * static_cast<size_t>(height), 0.f);
-
-    size_t byteOffset = 0;
-    for (int i = 0; i < channelIndex; ++i) {
-        const int bytesPerSample = (channels[i].pixelType == 1 /* HALF */) ? 2 : 4;
-        byteOffset += static_cast<size_t>(width) * bytesPerSample;
-    }
-
-    for (int row = 0; row < height; ++row) {
-        int64_t offset = 0;
-        if (!readExrPod(in, &offset)) {
-            *error = "cannot read the scanline offset table";
-
-            return false;
-        }
-
-        const std::streampos afterOffsetEntry = in.tellg();
-
-        in.seekg(offset, std::ios::beg);
-        int32_t y = 0;
-        int32_t chunkDataSize = 0;
-        if (!readExrPod(in, &y) || !readExrPod(in, &chunkDataSize) || (chunkDataSize < 0)) {
-            *error = "cannot read the scanline chunk header";
-
-            return false;
-        }
-
-        std::vector<char> chunk(chunkDataSize);
-        if (!in.read(chunk.data(), chunkDataSize)) {
-            *error = "truncated scanline pixel data";
-
-            return false;
-        }
-        if (byteOffset + static_cast<size_t>(width) * 4 > chunk.size()) {
-            *error = "scanline data too small to hold the requested channel";
-
-            return false;
-        }
-
-        const int rowIndex = y - dataWindow[1];
-        if ((rowIndex < 0) || (rowIndex >= height)) {
-            *error = "scanline y is outside dataWindow";
-
-            return false;
-        }
-        std::memcpy(&(*outValues)[static_cast<size_t>(rowIndex) * width], &chunk[byteOffset], static_cast<size_t>(width) * 4);
-
-        in.seekg(afterOffsetEntry);
-    }
-
-    return true;
-} // readExrChannel
-
-} // namespace
 
 namespace {
 KnobChoice*
@@ -484,4 +241,139 @@ TEST_F(BaseTest, RenderOutputPassesPixelsThrough)
 
     QFile::remove(QString::fromStdString(directPath));
     QFile::remove(QString::fromStdString(throughPath));
+}
+
+namespace {
+bool
+markOutput(const NodePtr& output,
+           const NodePtr& source,
+           const std::string& purpose)
+{
+    KnobString* knob = dynamic_cast<KnobString*>(output->getKnobByName(kRenderOutputParamPurpose).get());
+    if (!knob) {
+        return false;
+    }
+    knob->setValue(purpose);
+
+    return NodeCollection::connectNodes(0, source, output);
+}
+
+void
+renderWriters(const AppInstancePtr& app,
+              const std::vector<NodePtr>& writers)
+{
+    std::list<AppInstance::RenderWork> works;
+    for (std::size_t i = 0; i < writers.size(); ++i) {
+        OutputEffectInstance* effect = dynamic_cast<OutputEffectInstance*>(writers[i]->getEffectInstance().get());
+        ASSERT_TRUE(effect != NULL);
+        works.push_back(AppInstance::RenderWork(effect, 1, 1, 1, false));
+    }
+    app->startWritersRendering(eRenderModeBlocking, works);
+}
+} // namespace
+
+TEST_F(BaseTest, RenderOutputAttachWritesEachPurposeWithItsSettings)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string folder = tmp.path().toStdString();
+
+    Format f(0, 0, 400, 200, "renderOutputAttachFormat", 1.);
+    getApp()->getProject()->setOrAddProjectFormat(f);
+
+    NodePtr generator = createNode(_generatorPluginID);
+    ASSERT_TRUE(bool(generator));
+
+    NodePtr web = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+    NodePtr print = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+    ASSERT_TRUE(web && print);
+    ASSERT_TRUE(markOutput(web, generator, "web"));
+    ASSERT_TRUE(markOutput(print, generator, "print"));
+
+    dynamic_cast<KnobBool*>(web->getKnobByName(kRenderOutputParamUseOutputSettings).get())->setValue(true);
+    choiceKnob(web, kRenderOutputParamFileType)->setValueFromID("jpg", 0);
+    choiceKnob(web, kRenderOutputParamResize)->setValueFromID(kRenderOutputResizeLongEdge, 0);
+    dynamic_cast<KnobInt*>(web->getKnobByName(kRenderOutputParamResizeValue).get())->setValue(200);
+
+    // The print output takes everything from the caller.
+    RenderOutputOverrides overrides;
+    overrides.folder = folder;
+    overrides.stem = "photo";
+    overrides.fileType = std::string("tif");
+    overrides.bitDepth = std::string("16i");
+
+    {
+        RenderOutputAttachResult both = attachOutputs(getApp()->getProject(), std::vector<std::string>(), overrides);
+        ASSERT_TRUE(both.ok()) << both.error;
+        ASSERT_EQ((std::size_t)2, both.writers.size());
+        renderWriters(getApp(), both.writers);
+    }
+
+    ImageFileInfo webInfo, printInfo;
+    std::string error;
+    ASSERT_TRUE(readImageFileInfo(folder + "/photo_web.jpg", &webInfo, &error)) << error;
+    ASSERT_TRUE(readImageFileInfo(folder + "/photo_print.tif", &printInfo, &error)) << error;
+    EXPECT_EQ(std::string("jpeg"), webInfo.format);
+    EXPECT_EQ(200, webInfo.width);
+    EXPECT_EQ(100, webInfo.height);
+    EXPECT_EQ(8, webInfo.bitsPerSample);
+    EXPECT_EQ(std::string("tiff"), printInfo.format);
+    EXPECT_EQ(400, printInfo.width);
+    EXPECT_EQ(200, printInfo.height);
+    EXPECT_EQ(16, printInfo.bitsPerSample);
+}
+
+TEST_F(BaseTest, RenderOutputAttachRendersOnlyTheRequestedPurpose)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+
+    Format f(0, 0, 64, 32, "renderOutputAttachOnlyFormat", 1.);
+    getApp()->getProject()->setOrAddProjectFormat(f);
+
+    NodePtr generator = createNode(_generatorPluginID);
+    ASSERT_TRUE(bool(generator));
+    NodePtr web = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+    NodePtr print = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+    ASSERT_TRUE(web && print);
+    ASSERT_TRUE(markOutput(web, generator, "web"));
+    ASSERT_TRUE(markOutput(print, generator, "print"));
+
+    RenderOutputOverrides overrides;
+    overrides.folder = tmp.path().toStdString();
+    overrides.stem = "photo";
+    overrides.fileType = std::string("png");
+
+    RenderOutputAttachResult only = attachOutputs(getApp()->getProject(), std::vector<std::string>(1, "web"), overrides);
+    ASSERT_TRUE(only.ok()) << only.error;
+    ASSERT_EQ((std::size_t)1, only.writers.size());
+    renderWriters(getApp(), only.writers);
+
+    EXPECT_TRUE(QFile::exists(tmp.path() + QLatin1String("/photo_web.png")));
+    EXPECT_FALSE(QFile::exists(tmp.path() + QLatin1String("/photo_print.png")));
+}
+
+TEST_F(BaseTest, RenderOutputAttachDisambiguatesSamePurposeAndReportsNoMatch)
+{
+    NodePtr generator = createNode(_generatorPluginID);
+    ASSERT_TRUE(bool(generator));
+    NodePtr a = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+    NodePtr b = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+    ASSERT_TRUE(a && b);
+    ASSERT_TRUE(markOutput(a, generator, "web"));
+    ASSERT_TRUE(markOutput(b, generator, "web"));
+
+    RenderOutputOverrides overrides;
+    overrides.folder = "/tmp/renderOutputAttachNames";
+    overrides.stem = "photo";
+
+    RenderOutputAttachResult same = attachOutputs(getApp()->getProject(), std::vector<std::string>(1, "web"), overrides);
+    ASSERT_TRUE(same.ok()) << same.error;
+    ASSERT_EQ((std::size_t)2, same.files.size());
+    EXPECT_NE(same.files[0], same.files[1]);
+
+    RenderOutputAttachResult none = attachOutputs(getApp()->getProject(), std::vector<std::string>(1, "client"), overrides);
+    EXPECT_FALSE(none.ok());
+    EXPECT_FALSE(none.error.empty());
+    EXPECT_TRUE(none.writers.empty());
 }

@@ -1,0 +1,100 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Photo_RenderOutputAttach_h
+#define Engine_Photo_RenderOutputAttach_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "Engine/EngineFwd.h"
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief What the caller (a preset) supplies for the files written. A field set on a
+ * RenderOutput that has Use Output Settings on wins over the same field here; a field it leaves
+ * at its neutral value (resize None, bit depth Auto, colourspace Project default) takes this
+ * one. A RenderOutput with Use Output Settings off takes everything from here.
+ **/
+struct RenderOutputOverrides {
+    /// The folder the files are written to. Required.
+    std::string folder;
+
+    /// File name template tokens. {date} is today's date (yyyyMMdd) when empty; the others are
+    /// empty when empty.
+    std::string stem;
+    std::string sourceExtension; ///< {ext}
+    std::string take;
+    std::string version;
+    std::string date;
+
+    /// Output settings; unset ones fall back to the Write's own defaults, except the file type
+    /// (jpg when writable) and the template (RenderOutput's default).
+    std::optional<std::string> fileType; ///< a writable file extension
+    std::optional<std::string> resize; ///< a kRenderOutputResize* id
+    std::optional<int> resizeValue;
+    std::optional<std::string> outputColourspace; ///< a colourspace menu id
+    std::optional<std::string> bitDepth; ///< a bit depth id, as NativeWrite's
+    std::optional<int> quality;
+    std::optional<std::string> fileNameTemplate;
+};
+
+struct RenderOutputAttachResult {
+    /// The Write nodes to render, one per matching RenderOutput, in a deterministic order.
+    std::vector<NodePtr> writers;
+    /// The absolute file each writer writes, in the same order.
+    std::vector<std::string> files;
+    /// Why nothing was attached. Empty on success.
+    std::string error;
+
+    bool ok() const
+    {
+        return error.empty() && !writers.empty();
+    }
+};
+
+/**
+ * @brief Adds, after every RenderOutput of \p project (searching groups) whose purpose is in
+ * \p purposes (empty means all), a Reformat when its resize is set and a Write configured from
+ * the merged settings. The RenderOutput's own output keeps feeding what it fed before.
+ *
+ * This edits \p project, so it must be a project the caller owns and will discard, such as a
+ * copy loaded for a batch render, and never the user's open project.
+ *
+ * RenderOutputs with the same file name get their node name appended to it, and any name still
+ * taken gets a counter. When no RenderOutput matches, or the folder is empty, the result is
+ * empty with an error.
+ **/
+RenderOutputAttachResult attachOutputs(const ProjectPtr& project,
+                                       const std::vector<std::string>& purposes,
+                                       const RenderOutputOverrides& overrides);
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Photo_RenderOutputAttach_h

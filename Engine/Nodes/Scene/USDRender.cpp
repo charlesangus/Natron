@@ -504,6 +504,7 @@ std::atomic<std::uint64_t> gSettingsSummaryReuses { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryJoins { 0 };
 std::atomic<std::uint64_t> gSpecAovsComputations { 0 };
 std::atomic<std::uint64_t> gSpecAovsReads { 0 };
+std::atomic<std::uint64_t> gSpecLayersRefreshes { 0 };
 
 // The prim fields through which a prim composes opinions from specs other than those at its own
 // path and its ancestors' in the layer stack.
@@ -1328,21 +1329,31 @@ USDRender::specAovs(double time,
     const U64 generation = _specGeneration.load();
     std::set<std::pair<std::string, std::string>> refused;
     std::shared_ptr<const SpecAovs> given;
+    bool cached = false;
+    bool settle = false;
     {
         std::lock_guard<std::mutex> l(_specMutex);
         dropClearedSpecAovs();
         const std::shared_ptr<const SpecAovs>* found = _specAovs.find(key);
         if (found) {
-            return *found;
-        }
-        if (provisional) {
+            given = *found;
+            cached = true;
+            settle = provisional && _specLayersGiven.count(frame);
+        } else if (provisional) {
             given = _lastSpecAovs;
-            WantedSpecAovs& wanted = _specAovsWanted[frame];
-            wanted.hash = nodeHash;
-            wanted.given = given;
+            _specAovsWanted.insert(frame);
+            _specLayersGiven[frame] = specLayerIds(given);
         } else {
             refused = _refusedAovs;
         }
+    }
+    if (cached) {
+        // Other readers of the frame may still hold a provisional answer a store left uncorrected.
+        if (settle) {
+            settleGivenSpecLayers(frame, key);
+        }
+
+        return given;
     }
     if (provisional) {
         bool post = false;
@@ -1447,15 +1458,95 @@ USDRender::specAovs(double time,
     // A spec of a scene that moved, or of refused AOVs that changed, while it was read must not be
     // served under the newer state.
     const bool current = (specKey(time, view) == key);
-    std::lock_guard<std::mutex> l(_specMutex);
-    dropClearedSpecAovs();
-    if (current && (generation == _specAovsDroppedAt)) {
-        _specAovs.get(key) = spec;
-        _lastSpecAovs = spec;
+    bool stored = false;
+    {
+        std::lock_guard<std::mutex> l(_specMutex);
+        dropClearedSpecAovs();
+        if (current && (generation == _specAovsDroppedAt)) {
+            _specAovs.get(key) = spec;
+            _lastSpecAovs = spec;
+            stored = true;
+        }
+    }
+    if (stored) {
+        settleGivenSpecLayers(frame, key);
     }
 
     return spec;
 } // USDRender::specAovs
+
+std::vector<std::string>
+USDRender::specLayerIds(const std::shared_ptr<const SpecAovs>& spec)
+{
+    std::vector<std::string> layers;
+    if (!spec) {
+        return layers;
+    }
+    layers.push_back(spec->renderer);
+    for (std::size_t i = 0; spec->error.empty() && (i < spec->aovs.size()); ++i) {
+        if (spec->aovs[i].declared) {
+            layers.push_back(spec->aovs[i].layer.getLayerID());
+            const std::vector<std::string>& channels = spec->aovs[i].layer.getChannels();
+            layers.insert(layers.end(), channels.begin(), channels.end());
+        }
+    }
+
+    return layers;
+}
+
+void
+USDRender::settleGivenSpecLayers(const FrameKey& frame,
+                                 const HashedFrameKey& key) const
+{
+    // An aborted render leaves the readers' answer to the settings worker's read of the frame.
+    if (aborted()) {
+        return;
+    }
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> l(_specMutex);
+        dropClearedSpecAovs();
+        std::map<FrameKey, std::vector<std::string>>::iterator given = _specLayersGiven.find(frame);
+        const std::shared_ptr<const SpecAovs>* found = _specAovs.find(key);
+        if ((given == _specLayersGiven.end()) || !found || !*found) {
+            return;
+        }
+        changed = (given->second != specLayerIds(*found));
+        _specLayersGiven.erase(given);
+    }
+    if (changed) {
+        scheduleLayersRefresh();
+    }
+}
+
+void
+USDRender::scheduleLayersRefresh() const
+{
+    const NodePtr node = getNode();
+    if (!QCoreApplication::instance() || !node || !node->isActivated() || node->isBeingDestroyed()) {
+        return;
+    }
+    const std::weak_ptr<const EffectInstance> weakThis = weak_from_this();
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [weakThis]() {
+        const std::shared_ptr<const EffectInstance> self = weakThis.lock();
+        const USDRender* render = dynamic_cast<const USDRender*>(self.get());
+        const NodePtr owner = render ? render->getNode() : NodePtr();
+        const AppInstancePtr app = render ? render->getApp() : AppInstancePtr();
+        if (!owner || !owner->isActivated() || owner->isBeingDestroyed() || !app || app->isQuitRequested()) {
+            return;
+        }
+        ++gSpecLayersRefreshes;
+        USDRender* r = const_cast<USDRender*>(render);
+        r->invalidateOutputMetadata();
+        // The layers moved under an unchanged hash, so nothing else re-lists the layer menus downstream, the viewers' among them.
+        r->refreshMetadataSideEffects(); }, Qt::QueuedConnection);
+}
+
+std::uint64_t
+USDRender::specLayersRefreshCount()
+{
+    return gSpecLayersRefreshes.load();
+}
 
 USDRender::HashedFrameKey
 USDRender::specKey(double time,
@@ -1516,57 +1607,26 @@ USDRender::dropClearedSpecAovs() const
 void
 USDRender::readWantedSpecAovs() const
 {
-    // What getComponentsNeededAndProduced() takes from a spec: its renderer and declared layers.
-    const auto declaredLayers = [](const std::shared_ptr<const SpecAovs>& spec) {
-        std::vector<std::string> layers;
-        if (!spec) {
-            return layers;
-        }
-        layers.push_back(spec->renderer);
-        for (std::size_t i = 0; spec->error.empty() && (i < spec->aovs.size()); ++i) {
-            if (spec->aovs[i].declared) {
-                layers.push_back(spec->aovs[i].layer.getLayerID());
-                const std::vector<std::string>& channels = spec->aovs[i].layer.getChannels();
-                layers.insert(layers.end(), channels.begin(), channels.end());
-            }
-        }
-
-        return layers;
-    };
+    // Every frame is read whatever hash it was asked under: a hash moved by the read's own
+    // evaluation of the input, as a reader's first walk of its file moves it, has no edit behind
+    // it that would make the main thread ask again.
     for (;;) {
-        const U64 hash = getHash();
         FrameKey frame;
-        std::shared_ptr<const SpecAovs> given;
         bool found = false;
         {
             std::lock_guard<std::mutex> l(_specMutex);
-            for (std::map<FrameKey, WantedSpecAovs>::iterator it = _specAovsWanted.begin(); it != _specAovsWanted.end();) {
-                // Given under a hash the node left: its readers ask again under the new one.
-                if (!found && (it->second.hash == hash)) {
-                    frame = it->first;
-                    given = it->second.given;
-                    found = true;
-                }
-                it = _specAovsWanted.erase(it);
-                if (found) {
-                    break;
-                }
+            if (!_specAovsWanted.empty()) {
+                frame = *_specAovsWanted.begin();
+                _specAovsWanted.erase(_specAovsWanted.begin());
+                found = true;
             }
         }
         if (!found || !getNode()) {
             return;
         }
-        const std::shared_ptr<const SpecAovs> spec = specAovs(frame.first, ViewIdx(frame.second), nullptr);
-        if (spec && (getHash() == hash) && (declaredLayers(spec) != declaredLayers(given)) && QCoreApplication::instance()) {
-            const std::weak_ptr<const EffectInstance> weakThis = weak_from_this();
-            QMetaObject::invokeMethod(QCoreApplication::instance(), [weakThis]() {
-                const std::shared_ptr<const EffectInstance> self = weakThis.lock();
-                if (const USDRender* render = dynamic_cast<const USDRender*>(self.get())) {
-                    USDRender* r = const_cast<USDRender*>(render);
-                    r->invalidateOutputMetadata();
-                    // The layers moved under an unchanged hash, so nothing else re-lists the layer menus downstream.
-                    r->refreshMetadataSideEffects();
-                } }, Qt::QueuedConnection);
+        const ViewIdx view(frame.second);
+        if (specAovs(frame.first, view, nullptr)) {
+            settleGivenSpecLayers(frame, specKey(frame.first, view));
         }
     }
 } // USDRender::readWantedSpecAovs

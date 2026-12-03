@@ -3227,6 +3227,57 @@ TEST_F(USDRenderAovTest, UtilityAovsGiveTheirLayersAndAWriteCarriesTheCryptomatt
     HydraRender::releaseAllCpuEngines();
 }
 
+// Scene Default on a stage whose settings prim names no renderer: the main thread's first layer
+// query, made before the settings worker read the prim, has none of the RenderVars' layers. Once
+// the worker read them the node refreshes its readers once, and the main thread lists them, as a
+// viewer's layer menu must without being reconnected.
+TEST_F(USDRenderAovTest, AProvisionalLayerAnswerIsCorrectedOnceTheSettingsAreRead)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string scene = writeScene(tmp, "utility-scene-default.usda", kUtilityAovWorld);
+    ASSERT_FALSE(scene.empty());
+    settleSceneJobs();
+    NodePtr reader = createReader(scene.c_str());
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(reader && node);
+    USDRender* effect = renderOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    EXPECT_EQ(std::string(kRenderDelegateSceneDefaultId), rendererKnob(node)->getActiveEntry().id);
+    const auto mainThreadLayerIds = [effect]() {
+        EffectInstance::ComponentsNeededMap comps;
+        double passThroughTime = 0.;
+        int passThroughView = 0;
+        int passThroughInput = -1;
+        effect->getComponentsNeededAndProduced(1., ViewIdx(0), &comps, &passThroughTime, &passThroughView, &passThroughInput);
+        std::set<std::string> ids;
+        for (const ImageLayerDesc& layer : comps[-1]) {
+            ids.insert(layer.getLayerID());
+        }
+
+        return ids;
+    };
+
+    std::uint64_t refreshes = 0;
+    {
+        // Holds the settings worker's read, so that the query below is answered before it.
+        SceneWorker::InteractiveRender holdSettingsReads;
+        connectNodes(reader, node, 0, true);
+        refreshes = USDRender::specLayersRefreshCount();
+        const std::set<std::string> provisional = mainThreadLayerIds();
+        ASSERT_EQ(0u, provisional.count("N")) << "the settings were read before the first layer query";
+        EXPECT_EQ(0u, provisional.count("motionFwd"));
+    }
+    settleSceneJobs();
+    EXPECT_EQ(refreshes + 1, USDRender::specLayersRefreshCount());
+    const std::set<std::string> settled = mainThreadLayerIds();
+    EXPECT_EQ(1u, settled.count("N"));
+    EXPECT_EQ(1u, settled.count("motionFwd"));
+    EXPECT_EQ(1u, settled.count("CryptoObject00"));
+    settleSceneJobs();
+    EXPECT_EQ(refreshes + 1, USDRender::specLayersRefreshCount()) << "the layers were refreshed again with nothing changed";
+}
+
 // A texCoord2f var keeps its two channels when Cycles gives three: a render after the first moves
 // neither the layers nor the metadata.
 TEST_F(USDRenderAovTest, ARenderedTexCoordLayerSettles)

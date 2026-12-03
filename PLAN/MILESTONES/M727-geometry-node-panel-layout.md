@@ -15,7 +15,7 @@ F21 - Geometry Operators UAT round 1 (user, 2026-12-03): "need to clean up the n
 
 ## Phase 727.1: Convention and per-node plan
 
-- [ ] M727.P1.T1 — Write the panel convention and a per-node grouping plan
+- [x] M727.P1.T1 — Write the panel convention and a per-node grouping plan
   - files: `Engine/Nodes/README.md` (or the existing knob layout doc), a plan table in this milestone's Decisions (node → groups/separators/open state)
   - approach: Survey well-organised native nodes, write the convention, then list each F21 node's current knobs and the proposed grouping.
   - verify: every F21 geometry node has a row; the convention covers groups, separators, pages, open state, ordering.
@@ -35,3 +35,5 @@ F21 - Geometry Operators UAT round 1 (user, 2026-12-03): "need to clean up the n
   - size: M
 
 ## Decisions
+- 2026-12-03 (PM, P1.T1) — Convention written to `Engine/Nodes/README.md` ("Panel layout"): nodes with about eight controls or fewer stay flat; order selection → main operation → secondary twirl-downs (named by what they control, script name = camelCase label, never `group`) → advanced (closed) → output names last; only the main section opens by default; separators split runs inside a section, none next to a twirl-down; `Use <X>`/`Output <X>` toggle right before its field. Per-node plan for the 36 F21 geometry nodes kept at `.local/tmp/m727-plan.md` (18 grouped, 11 separators only, 7 already fine; GeoTimeShift drops out with M726). Shared `geoOpsAdd*Knob` helpers (`GeoAttribOpsCommon.h` ~108–119) need group-taking versions plus `geoOpsAddGroup`/`geoOpsAddSeparator`.
+- 2026-12-03 (user) — Hide mode-dependent groups that don't apply (Fuse snap modes, Boolean depth matching, Trail velocity, PolyExtrude spine). Disable a field while its `Use <X>` toggle is off, on every F21 node. Keep existing pages (GeoBoolean 2, GeoPolyExtrude 5); organise within each page only.

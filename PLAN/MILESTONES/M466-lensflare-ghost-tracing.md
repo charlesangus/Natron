@@ -94,7 +94,7 @@ Port sources: `flare/engine/tasks/common/raytracing.py`, `common/disc.py`, `task
   - verify: gtest: a Nikon 28-85 default render is deterministic across two runs; moving a light re-traces only that light; changing intensity re-rasterises without re-tracing (counter); an abort mid-render returns within 1 s.
   - size: M
 
-- [ ] M466.P3.T2 — Control audit against realflare
+- [x] M466.P3.T2 — Control audit against realflare
   - files: `docs/lensflare/controls-audit.md` (new)
   - approach: Table every control in realflare's `flare/api/project/model.py` (Flare tab: light, lens, camera, raytracing, render, debug; Ghost tab; the aperture form): realflare name, our knob, default, milestone. Starburst and output rows name M468 - LensFlare Starburst and M469 - LensFlare Layers And Diagram. No row may say MISSING; ruled-out controls name the decision.
   - verify: every field of realflare's `Project` model appears in the table, with no MISSING rows.

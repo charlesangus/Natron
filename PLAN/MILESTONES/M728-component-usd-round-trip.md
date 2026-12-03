@@ -95,7 +95,7 @@ A member of F42 - Geometry USD Bridge Controls, added from its UAT round 1. USDT
 
 ## Phase 728.2: Write side
 
-- [ ] M728.P2.T1 — GeoToUSD Mode and per-primitive un-bake
+- [x] M728.P2.T1 — GeoToUSD Mode and per-primitive un-bake
   - files:
     - `Engine/Nodes/Geometry/GeoToUSD.{h,cpp}`: `otherPrimitives`, `readSettings`, enable logic and `layerKey`
     - `GeoUsdConvert.{h,cpp}`:
@@ -117,7 +117,7 @@ A member of F42 - Geometry USD Bridge Controls, added from its UAT round 1. USDT
     - `/set/chair` and `seat` keep their ops.
     - Two USDToGeo outputs merged together round-trip.
   - size: M
-- [ ] M728.P2.T2 — Bit-identical no-edit (tolerance skip)
+- [x] M728.P2.T2 — Bit-identical no-edit (tolerance skip)
   - files:
     - `GeoUsdConvert.cpp`: the overlay trim (~2683-2720), where `points` is currently always kept, and the capture (~5059-5100)
     - `GeoToUSD.cpp`: `gather`
@@ -129,7 +129,7 @@ A member of F42 - Geometry USD Bridge Controls, added from its UAT round 1. USDT
     - An unedited round trip of the fixture gives a flattened stage equal to the input's (text compare), including at an animated frame.
     - A 1e-3 edit is written.
   - size: M
-- [ ] M728.P2.T3 — New and moved geometry; packed overlay transforms
+- [x] M728.P2.T3 — New and moved geometry; packed overlay transforms
   - files:
     - `GeoUsdConvert.cpp`: `ensurePrim`, path resolution and suffixing via `geoUsdPlacedPath`, `ownTransform` / `overrideParent`
     - `GeoUsdConvert.h`: revive `GeoUsdInputScene::children` / `holds()` and `siblingParents` from bd5d099d63
@@ -143,7 +143,7 @@ A member of F42 - Geometry USD Bridge Controls, added from its UAT round 1. USDT
     - Renaming the path to `/set/chair/seat2` defines a copy.
     - A packed read with no edit authors no `xformOp` values.
   - size: M
-- [ ] M728.P2.T4 — Deactivate source prims of deleted geometry
+- [x] M728.P2.T4 — Deactivate source prims of deleted geometry
   - files:
     - `USDToGeo.cpp`: record the read prims
     - `GeoUsdConvert.{h,cpp}`: the read-prims detail attribute and its merge rule
@@ -158,7 +158,7 @@ A member of F42 - Geometry USD Bridge Controls, added from its UAT round 1. USDT
     - With the toggle off, nothing is deactivated.
     - Merging two reads unions their lists.
   - size: M
-- [ ] M728.P2.T5 — Create Prims without a Scene input
+- [x] M728.P2.T5 — Create Prims without a Scene input
   - files: `GeoUsdConvert.cpp` (`ownTransform`, `ensurePrim`)
   - approach:
     - Sourced partitions are defined at `usdsourcepath` with local points.
@@ -201,3 +201,12 @@ A member of F42 - Geometry USD Bridge Controls, added from its UAT round 1. USDT
 - 2026-12-03 — Knobs folded (user): USDToGeo `space` (Component/World/Local) replaces Flatten Transforms, Apply Inverse USD Transform and Write USD Xform. GeoToUSD `mode` defaults to Edit Source Prims. This supersedes M611's "Apply Inverse USD Transform kept" (2026-11-26) and M609's reference-defaults rule for this knob (2026-11-25).
 - 2026-12-03 — Several roots share their common ancestor's frame (user). Deleted geometry deactivates its source prim (user). Unpack defaults to on (user).
 - 2026-12-03 — Default write-back is overs onto the source prims from the Scene input. Create Prims mode with no Scene input collapses each prim's transform into one matrix op (consultant).
+- 2026-12-03 — Write side implemented (29974f9896, then T3–T5). Rules settled while building:
+  - Sourced geometry is always un-baked by inverse(`usdxform`), in both modes. Adjust affects only unsourced geometry.
+  - A rename is a move: with deactivation on (the default), the source prim is deactivated. Turn the toggle off to keep a copy.
+  - Absolute unsourced paths outside every root stay where they were written, in world space. Prefix Absolute Paths decides whether Path Prefix applies.
+  - Deactivation is off when a Group is set.
+  - `active` isn't time-sampled, so a prim deleted on any frame of the range is deactivated on every frame.
+  - Create Prims rebuilding applies whenever there's no Scene input, in either mode.
+  - Once any frame writes points or normals for a prim, every frame writes them.
+

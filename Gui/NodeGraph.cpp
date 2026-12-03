@@ -38,6 +38,7 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QApplication>
 #include <QPaintEvent>
 #include <QPolygonF>
 #include <QScrollBar>
@@ -67,6 +68,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/NodeGraphLowDetailLayer.h"
 #include "Gui/NodeGraphTextItem.h"
 #include "Gui/NodeGui.h"
+#include "Gui/NodeSettingsPanel.h"
 #include "Gui/UndoHistory.h"
 
 #include "Global/QtCompat.h"
@@ -728,6 +730,16 @@ NodeGraph::createNodeGUI(const NodePtr & node,
         }
     }
 
+    if (panelOpened && !serialization) {
+        // Opening the panel or closing the Tab menu can leave keyboard focus outside the graph, and the
+        // next Tab would then miss it. Qt finishes its own focus handling after this call returns, hence
+        // the deferral. The graph is the timer's context, so the call is dropped if it is destroyed first.
+        const NodeGuiWPtr createdWeak = node_ui;
+        QTimer::singleShot(0, this, [this, createdWeak]() {
+            restoreFocusAfterCreation(createdWeak.lock());
+        });
+    }
+
     bool addUndoRedo = args.getProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand);
     if (addUndoRedo) {
         NodeCreationStageLog::Scope stage("undoPush");
@@ -745,6 +757,33 @@ NodeGraph::createNodeGUI(const NodePtr & node,
 
     return node_ui;
 } // NodeGraph::createNodeGUI
+
+void
+NodeGraph::restoreFocusAfterCreation(const NodeGuiPtr& created)
+{
+    if (!isVisible()) {
+        return;
+    }
+    QWidget* focused = QApplication::focusWidget();
+    if (focused && ((focused == this) || isAncestorOf(focused))) {
+        return;
+    }
+    if (focused) {
+        // Only focus the creation itself moved is taken back: the Tab menu's window, or the new panel.
+        // A widget the user has clicked into since is left alone.
+        const bool inTabMenu = QLatin1String(focused->window()->metaObject()->className()) == QLatin1String("TabTabTabWidget");
+        NodeSettingsPanel* panel = created ? created->getSettingPanel() : nullptr;
+        const bool inPanel = panel && ((focused == panel) || panel->isAncestorOf(focused));
+        if (!inTabMenu && !inPanel) {
+            return;
+        }
+    }
+    setFocus(Qt::OtherFocusReason);
+    QWidget* graphWindow = window();
+    if (graphWindow && !graphWindow->isActiveWindow()) {
+        graphWindow->activateWindow();
+    }
+}
 
 void
 NodeGraph::pushUndoCommand(QUndoCommand* command,

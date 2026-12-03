@@ -366,6 +366,10 @@ public:
     // Takes the node out of the schedulePanelBuild() queue; returns whether it was queued.
     bool cancelPanelBuild(const NodeGuiPtr& node);
 
+    // Returns keyboard focus to this graph after a node was created from it, unless the user has moved
+    // it somewhere else since.
+    void restoreFocusAfterCreation(const NodeGuiPtr& created);
+
     // The activated Viewer of this graph's group whose tab was focused last, other than excluded.
     ViewerTab* mostRecentlyFocusedViewer(const ViewerTab* excluded) const;
 

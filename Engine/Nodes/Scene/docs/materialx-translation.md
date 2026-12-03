@@ -36,7 +36,7 @@ All 30 batch cases exited 0 within 3–24 s.
 
 ## 1. Does a registry filter run for every renderer, in USDRender and the viewer?
 
-**Answer: yes, for Cycles, MoonRay and Storm, in batch USDRender and in the GUI viewer. Confidence: high.**
+**Answer: yes, for Cycles and MoonRay, in batch USDRender and in the GUI viewer. Storm consumes `mtlx` as authored and is out of the translation work. Confidence: high.**
 
 Batch evidence, from `R/spike/batch/mtlx_spike_registry_{cycles,moonray,storm}.jsonl`:
 
@@ -47,7 +47,7 @@ GUI evidence, from `R/spike/gui/mtlx_spike_registry.jsonl`:
 
 - The callback fires for `GL` at about 4 s. It fires for `Cycles` (about 246 s) and `Moonray` (about 248 s) when the script switches the renderer.
 - `material`, `network`, `node` and `context_get` events follow for each renderer.
-- Storm in the GUI logs no `context_get`. That viewer drew no geometry (see section 6), so Storm's sync in the viewer is unverified. Storm's sync is verified in batch.
+- Storm in the GUI logs no `context_get`. Storm needs no translation (section 7), so its viewer sync does not matter for this design; that viewer also drew no geometry (see section 6).
 
 The engine insertion point does not exist. In 26.08, `UsdImagingGLEngine` keeps the merging scene index and the terminal scene index private, and its chain builder is not virtual. Every `engine` case logs `engine_insert_unavailable`.
 
@@ -270,26 +270,26 @@ How the M440 harness calls it:
 - Tolerance is about 1e-5 for the reference across GPUs, plus whatever the backend's own sampling noise needs.
 - For local probing, `t4_noise.py` stays as a Python fallback using pip MaterialX.
 
-## 7. Storm with OpenPBR and standard_surface on a real GPU
+## 7. Storm and MaterialX
 
-**Answer: not verified. Confidence in the negative result: high. Its cause is outside MaterialX.**
+**Answer: Storm needs no translation. Confidence: high for the context handling, not applicable to appearance.**
+
+Storm consumes the `mtlx` context as authored, and no translation is applied to it. Storm's MaterialX rendering is hdSt's own support (user-confirmed), not something this design adds.
 
 What is established:
 
-- Batch Storm requests `mtlx` and receives both full networks (section 2), so hdMtlx gets the input it needs.
+- Filter dumps show Storm requests `mtlx` and receives both full networks (section 2).
 - The environment probe finds:
   - hdMtlx linked;
   - 807 nodedefs, including `ND_open_pbr_surface_surfaceshader` and `gltf_pbr`;
   - Sdr reports `open_pbr_surface`, `standard_surface`, `image_color3` and `noise3d_color3` with source type `mtlx`.
 
-What failed:
+Why the spike has no Storm appearance result. These are harness limits, not MaterialX results:
 
-- **Batch USDRender Storm** renders black spheres in every mode, including `off`. The sphere mean is about 1.6e-4 with a maximum of 0.002, alpha is 1, and the background is transparent. Every batch log warns "HgiGL minimum OpenGL requirements not met… 4.5", on the GPU host as well. The headless GL context that USDRender creates for Storm is the problem, not the materials.
-- **The GUI viewer** draws no geometry with any renderer: only the stage bounds and the light gizmo, with "Budget: 0 / 20000000 polys". The same happens locally. The GUI shots therefore do not show material appearance.
-- The GUI script waits for Storm to converge (`natronSceneSamples -1`, `RefineConverged False`), which never happens. This is the source of the status 1 at about 253 s.
-- After the first GUI run, three `mtlx_ref` cases got status 2 at 0 s because `glxinfo` saw no GL renderer on `:0`. They have no data.
+- Batch Storm images are black in every mode, including with the filter off. The headless GL context that USDRender creates for Storm is below 4.5 ("HgiGL minimum OpenGL requirements not met").
+- The GUI script waited on a convergence Storm never reports (`RefineConverged False`), and its viewer had no framed geometry.
 
-M445 must re-run Storm once batch Storm has a 4.5 context, or with a GUI scene that has framed geometry.
+A Storm look check belongs with M445 - USDOpenPBR Node's own UAT.
 
 ## Bundle and search paths
 
@@ -349,6 +349,6 @@ Tests:
 
 ## Open items
 
-- Storm appearance on a real GPU (section 7), and the empty GUI viewer.
+- Storm look check: belongs with M445 - USDOpenPBR Node's own UAT, not this design (section 7). The GUI viewer drawing no geometry is a separate harness limit.
 - The `mtlx_ref` GUI cases in `engine`, `both` and `remap` (GLX lost on `:0`). `mtlx_ref_remap_moonray` in batch built no engine (an image-cache hit), so the remap evidence for usdMtlx comes from Cycles only.
 - Colour space on constants, and a non-default document `colorspace` (section 4).

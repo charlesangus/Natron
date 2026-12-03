@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <list>
+#include <optional>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -155,10 +156,19 @@ struct EdgePushOp {
     /**
      * @brief One point pass writing the output rows from the source and the whole extent's fill,
      * which renderOp() takes from the node's WholeFrameCache; without a fill the source passes
-     * through. CPU only.
+     * through. A gather whose halo exceeds any extent follows, so that the GPU reads the source over
+     * the whole fill extent, where its recorder computes the weights, the push-pull and the
+     * composite (Kernels/edgepush.slang). The GPU takes the colour planes only, and no erosion
+     * beyond EdgeFillKit::kGpuMaxErodeRadius.
      **/
     PassList passes(const Params& params,
                     const PassContext& context) const;
+
+    /**
+     * @brief The largest Filter weight: every render fills the whole extent, whatever its window.
+     **/
+    std::optional<GpuWeight> gpuWeight(const Params& params,
+                                       const PassContext& context) const;
 
     /**
      * @brief Takes the knobs createKnobs() made from holder by name, for an op instance that
@@ -167,6 +177,9 @@ struct EdgePushOp {
     void bindKnobs(const KnobHolder* holder);
 
     EdgeFillKnobs fillKnobs;
+
+    // The node, whose app gives the GPU recorder the working luminance.
+    const KnobHolder* holder = nullptr;
 };
 
 static_assert(PassesOp<EdgePushOp>);
@@ -210,6 +223,25 @@ public:
     static constexpr float kAlphaEpsilon = 1e-6f;
 
 protected:
+    /**
+     * @brief The Matte in the layer renderOp() reads it in; every other input in plane.
+     **/
+    virtual bool opPassesInputLayer(int inputNb,
+                                    const ImageLayerDesc& plane,
+                                    double time,
+                                    ViewIdx view,
+                                    ImageLayerDesc* layer) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The Matte over the whole fill extent, which the weights cover; every other input over
+     * outputRect.
+     **/
+    virtual RectI opPassesInputRoI(int inputNb,
+                                   double time,
+                                   ViewIdx view,
+                                   const RectI& outputRect,
+                                   const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
 

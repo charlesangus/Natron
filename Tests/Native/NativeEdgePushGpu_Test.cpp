@@ -16,7 +16,6 @@
  * You should have received a copy of the GNU General Public License
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
-
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
 // "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
@@ -34,18 +33,25 @@
 #include <QString>
 
 #include "BaseTest.h"
+#include "Native/NativeGpuParity.h"
 #include "NativeParity.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/LayerRegistry.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Filter/EdgeFillKit.h"
 #include "Engine/Nodes/Filter/EdgePush.h"
 #include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/Project.h"
+#include "Engine/RectI.h"
 #include "Engine/RenderScale.h"
+#include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
 
@@ -53,73 +59,289 @@ namespace {
 
 const double kTime = 1.;
 
+// Where the source sits: off the project format's origin, so that Source RoD And Format fills past
+// it on two sides and the format past it on the other two.
+const int kSourceX = 10;
+const int kSourceY = 8;
+
+// The fill extent, which is the output's region, under Source RoD and under Source RoD And Format.
+const RectI kSourceExtent(kSourceX, kSourceY, kSourceX + kParitySourceWidth, kSourceY + kParitySourceHeight);
+const RectI kFormatExtent(0, 0, kSourceX + kParitySourceWidth, kSourceY + kParitySourceHeight);
+
+const char kEdgeMaskLayerID[] = "edge";
+
+ImageLayerDesc
+edgeMaskDesc()
+{
+    return ImageLayerDesc(kEdgeMaskLayerID, std::vector<std::string>(1, "mask"));
+}
+
 GpuQuery
-eligibleQuery()
+colourQuery()
 {
     GpuQuery q;
     q.time = kTime;
     q.nComps = 4;
     q.bitDepth = eImageBitDepthFloat;
+    q.plane = ImageLayerDesc::getRGBAComponents();
 
     return q;
 }
+
+const ParityTolerance kTolerance = ParityTolerance::make(0., 1e-4);
 
 } // namespace
 
 class NativeEdgePushGpuTest
     : public BaseTest {
 protected:
-    // A 64x48 project format, the parity source's size.
-    void resetProject()
+    void SetUp() OVERRIDE
     {
+        BaseTest::SetUp();
         ProjectPtr project = getApp()->getProject();
 
         project->reset(false, true);
         project->setAutoSetProjectFormatEnabled(true);
         project->setOrAddProjectFormat(Format(0, 0, kParitySourceWidth, kParitySourceHeight, "nativeEdgePushGpu64x48", 1.));
     }
+
+    // A parity source with its bottom-left pixel at (x, y), its colour noise when `noise`.
+    NodePtr makeSource(int x,
+                       int y,
+                       bool noise)
+    {
+        NodePtr source = createNodeAtMajor(getApp(), kTestPluginIDParitySource, -1);
+
+        EXPECT_TRUE(bool(source));
+        if (source) {
+            setParitySourceOrigin(source, x, y);
+            setParitySourceNoise(source, noise);
+        }
+
+        return source;
+    }
+
+    // An EdgePush of `source`, its Matte `matte` when there is one.
+    NodePtr makeNode(const NodePtr& source,
+                     const NodePtr& matte)
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_EDGEPUSH), PLUGIN_MAJOR_NATRON_EDGEPUSH);
+
+        EXPECT_TRUE(bool(node));
+        if (!node) {
+            return node;
+        }
+        if (source) {
+            connectNodes(source, node, 0, true);
+        }
+        if (matte) {
+            connectNodes(matte, node, kEdgePushInputMatte, true);
+        }
+
+        return node;
+    }
+
+    static StagedImageEffect* effectOf(const NodePtr& node)
+    {
+        return node ? dynamic_cast<StagedImageEffect*>(node->getEffectInstance().get()) : NULL;
+    }
+
+    void addMaskLayer()
+    {
+        std::string error;
+
+        ASSERT_EQ(LayerRegistry::eAddResultAdded, getApp()->getProject()->addLayer(edgeMaskDesc(), LayerRegistryEntry::eOriginUser, &error)) << error;
+    }
+
+    void setMaskLayer(const NodePtr& node,
+                      const std::string& layerID)
+    {
+        KnobLayerSelectPtr knob = std::dynamic_pointer_cast<KnobLayerSelect>(node->getEffectInstance()->getKnobByName(kEdgeFillParamEdgeMaskLayer));
+        ASSERT_TRUE(knob != nullptr);
+        knob->setLayer(layerID);
+    }
+
+    // Renders node over window on the GPU and on the CPU, expects the node on the device and the
+    // two within kTolerance, and returns the GPU frame, empty when there is no GPU.
+    std::vector<float> expectParity(const std::vector<NodePtr>& graph,
+                                    const NodePtr& node,
+                                    const RectI& window,
+                                    const std::string& name)
+    {
+        const EndToEndResult result = renderEndToEnd(graph, node, window, kTime);
+        if (result.skipped) {
+            return std::vector<float>();
+        }
+        EXPECT_TRUE(result.ok) << name << ": " << result.error;
+        if (!result.ok) {
+            return std::vector<float>();
+        }
+        EXPECT_TRUE(result.ranInRegion(node)) << name;
+        EXPECT_EQ(1u, result.gpuTasksPerNode.count(node->getScriptName_mt_safe())) << name << ": the region fell back to the CPU";
+
+        EXPECT_EQ(result.cpu.size(), result.gpu.size()) << name;
+        EXPECT_EQ((std::size_t)window.area() * 4, result.gpu.size()) << name;
+        if (result.cpu.size() != result.gpu.size()) {
+            return std::vector<float>();
+        }
+        const ImageDiff diff = compareImages(result.cpu, result.gpu, kTolerance);
+        EXPECT_GT(diff.compared, 0u) << name;
+        if (diff.mismatches) {
+            ADD_FAILURE() << name << ": " << describeGpuMismatch(result, std::vector<float>(), kTolerance);
+        }
+
+        return result.gpu;
+    }
 };
 
-// The push-pull fill has no GPU recorder: every render falls back to the CPU, whatever the
-// settings, the channels, the mask or the scale.
-TEST_F(NativeEdgePushGpuTest, FallsBackToTheCpu)
+// Every setting renders on the GPU, but for an erosion beyond the GPU's radius, of either sign,
+// and the edge mask's own plane, which the recorder does not compute.
+TEST_F(NativeEdgePushGpuTest, EligibilityFollowsTheErosionAndThePlane)
 {
-    resetProject();
-    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_EDGEPUSH), PLUGIN_MAJOR_NATRON_EDGEPUSH);
-    ASSERT_TRUE(bool(node));
-    StagedImageEffect* effect = dynamic_cast<StagedImageEffect*>(node->getEffectInstance().get());
+#ifdef NATRON_HAVE_GPU
+    const bool supported = true;
+#else
+    const bool supported = false;
+#endif
+    addMaskLayer();
+    NodePtr source = makeSource(kSourceX, kSourceY, false);
+    NodePtr matte = makeSource(0, 0, true);
+    NodePtr node = makeNode(source, matte);
+    StagedImageEffect* effect = effectOf(node);
     ASSERT_TRUE(effect != NULL);
 
-    std::vector<GpuQuery> queries;
-    for (int nComps : { 1, 2, 3, 4 }) {
-        GpuQuery q = eligibleQuery();
-        q.nComps = nComps;
-        queries.push_back(q);
-    }
-    {
-        GpuQuery q = eligibleQuery();
-        q.processChannels[3] = false;
-        queries.push_back(q);
-    }
-    {
-        GpuQuery q = eligibleQuery();
-        q.hasMask = true;
-        q.maskInPlane = true;
-        q.mix = 0.5;
-        queries.push_back(q);
-    }
-    {
-        GpuQuery q = eligibleQuery();
-        q.mappedScale = RenderScale::fromMipmapLevel(2);
-        queries.push_back(q);
-    }
     for (const char* extent : { kEdgeFillExtentSourceRoD, kEdgeFillExtentSourceRoDAndFormat }) {
         ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(extent)));
-        for (const char* matte : { kEdgeFillMatteNone, kEdgeFillMatteSourceAlpha }) {
-            ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(matte)));
-            for (std::size_t i = 0; i < queries.size(); ++i) {
-                EXPECT_FALSE(effect->canRenderOnGpu(queries[i])) << extent << ", " << matte << ", query " << i;
+        for (const char* option : { kEdgeFillMatteNone, kEdgeFillMatteSourceAlpha, kEdgeFillMatteSourceInvertedAlpha, kEdgeFillMatteLuminance,
+                                    kEdgeFillMatteInvertedLuminance, kEdgeFillMatteAlpha, kEdgeFillMatteInvertedAlpha }) {
+            ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(option)));
+            for (double erode : { 0., 3.5, -3.5, 255., -255. }) {
+                ASSERT_TRUE(setKnobValues(node, kEdgeFillParamErode, { erode }));
+                EXPECT_EQ(supported, effect->canRenderOnGpu(colourQuery())) << extent << ", " << option << ", erode " << erode;
+            }
+            for (double erode : { 300., -300. }) {
+                ASSERT_TRUE(setKnobValues(node, kEdgeFillParamErode, { erode }));
+                EXPECT_FALSE(effect->canRenderOnGpu(colourQuery())) << extent << ", " << option << ", erode " << erode;
             }
         }
     }
+
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamErode, { 0. }));
+    setMaskLayer(node, kEdgeMaskLayerID);
+    EXPECT_EQ(supported, effect->canRenderOnGpu(colourQuery())) << "the colour planes with an edge mask layer";
+    GpuQuery mask = colourQuery();
+    mask.plane = edgeMaskDesc();
+    mask.nComps = 1;
+    EXPECT_FALSE(effect->canRenderOnGpu(mask)) << "the edge mask's plane";
+}
+
+// The Matte is read in the layer the CPU reads it in, over the whole fill extent whatever the
+// window.
+TEST_F(NativeEdgePushGpuTest, MatteIsReadOverTheWholeExtent)
+{
+    NodePtr source = makeSource(kSourceX, kSourceY, false);
+    NodePtr matte = makeSource(0, 0, true);
+    NodePtr node = makeNode(source, matte);
+    StagedImageEffect* effect = effectOf(node);
+    ASSERT_TRUE(effect != NULL);
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteLuminance)));
+
+    const RectI rect(20, 12, 31, 27);
+    const RectI matteRoI = effect->getGpuInputRoI(kEdgePushInputMatte, kTime, ViewIdx(0), rect, RenderScale::identity);
+    EXPECT_TRUE(matteRoI.contains(kFormatExtent));
+    const RectI sourceRoI = effect->getGpuInputRoI(0, kTime, ViewIdx(0), rect, RenderScale::identity);
+    EXPECT_TRUE(sourceRoI.contains(kFormatExtent));
+}
+
+// Both fill extents and every Matte option, a straight and a premultiplied source and output.
+TEST_F(NativeEdgePushGpuTest, MatchesTheCpuForEveryMatteAndExtent)
+{
+    NodePtr source = makeSource(kSourceX, kSourceY, true);
+    NodePtr matte = makeSource(4, 2, true);
+    NodePtr node = makeNode(source, matte);
+    ASSERT_TRUE(bool(node));
+
+    for (const char* extent : { kEdgeFillExtentSourceRoD, kEdgeFillExtentSourceRoDAndFormat }) {
+        ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(extent)));
+        const RectI window = (std::string(extent) == kEdgeFillExtentSourceRoD) ? kSourceExtent : kFormatExtent;
+        for (const char* option : { kEdgeFillMatteNone, kEdgeFillMatteSourceAlpha, kEdgeFillMatteSourceInvertedAlpha, kEdgeFillMatteLuminance,
+                                    kEdgeFillMatteInvertedLuminance, kEdgeFillMatteAlpha, kEdgeFillMatteInvertedAlpha }) {
+            ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(option)));
+            for (bool premultiplied : { false, true }) {
+                ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSourcePremultiplied, { premultiplied ? 1. : 0. }));
+                ASSERT_TRUE(setKnobValues(node, kEdgeFillParamPremultiplyOutput, { premultiplied ? 1. : 0. }));
+                const std::string name = std::string(extent) + ", " + option + (premultiplied ? ", premultiplied" : ", straight");
+                (void)expectParity({ source, matte, node }, node, window, name);
+            }
+        }
+    }
+}
+
+// Erosion either way, by a fraction of a pixel too, with and without softness, and a threshold
+// inside the alpha ramp.
+TEST_F(NativeEdgePushGpuTest, MatchesTheCpuWithErosionAndSoftness)
+{
+    NodePtr source = makeSource(kSourceX, kSourceY, true);
+    NodePtr node = makeNode(source, NodePtr());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteSourceAlpha)));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamThreshold, { 0.4 }));
+
+    for (double erode : { 0., 2., 1.5, -2., -1.5 }) {
+        for (double softness : { 0., 0.3 }) {
+            ASSERT_TRUE(setKnobValues(node, kEdgeFillParamErode, { erode }));
+            ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSoftness, { softness }));
+            const std::string name = "erode " + std::to_string(erode) + ", softness " + std::to_string(softness);
+            (void)expectParity({ source, node }, node, kFormatExtent, name);
+        }
+    }
+}
+
+// A window inside the extent gives the same pixels as the whole frame, the fill being the whole
+// extent's.
+TEST_F(NativeEdgePushGpuTest, TileMatchesTheWholeFrame)
+{
+    NodePtr source = makeSource(kSourceX, kSourceY, true);
+    NodePtr node = makeNode(source, NodePtr());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteSourceAlpha)));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSoftness, { 0.2 }));
+
+    const std::vector<float> whole = expectParity({ source, node }, node, kFormatExtent, "whole frame");
+    if (whole.empty()) {
+        return;
+    }
+    const RectI tile(3, 5, 41, 30);
+    const std::vector<float> got = expectParity({ source, node }, node, tile, "tile");
+    ASSERT_EQ((std::size_t)tile.area() * 4, got.size());
+
+    std::vector<float> crop;
+    crop.reserve(got.size());
+    for (int y = tile.y1; y < tile.y2; ++y) {
+        for (int x = tile.x1; x < tile.x2; ++x) {
+            const std::size_t at = ((std::size_t)(y - kFormatExtent.y1) * kFormatExtent.width() + (std::size_t)(x - kFormatExtent.x1)) * 4;
+            for (int c = 0; c < 4; ++c) {
+                crop.push_back(whole[at + c]);
+            }
+        }
+    }
+    const ImageDiff diff = compareImages(crop, got, ParityTolerance::exact());
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
+}
+
+// With an edge mask layer the colour output is unchanged and still renders on the GPU.
+TEST_F(NativeEdgePushGpuTest, MatchesTheCpuWithAnEdgeMaskLayer)
+{
+    addMaskLayer();
+    NodePtr source = makeSource(kSourceX, kSourceY, true);
+    NodePtr node = makeNode(source, NodePtr());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteSourceAlpha)));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
+    setMaskLayer(node, kEdgeMaskLayerID);
+
+    (void)expectParity({ source, node }, node, kFormatExtent, "edge mask layer");
 }

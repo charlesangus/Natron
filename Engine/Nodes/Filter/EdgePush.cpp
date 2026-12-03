@@ -34,6 +34,7 @@
 #include <functional>
 #include <list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -54,6 +55,15 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
+
+#ifdef NATRON_HAVE_GPU
+#include <cstdint>
+#include <initializer_list>
+#include <span>
+
+#include "Engine/Gpu/GpuRecord.h"
+#include "Engine/Nodes/Image/GpuRender.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -435,6 +445,288 @@ wholeExtentList()
     return list;
 }
 
+#ifdef NATRON_HAVE_GPU
+// Mirrors EdgePushParams in Kernels/edgepush.slang.
+struct EdgePushGpuParams {
+    int32_t extX1 = 0;
+    int32_t extY1 = 0;
+    uint32_t extWidth = 0;
+    uint32_t extHeight = 0;
+    uint32_t inWidth = 0;
+    uint32_t inHeight = 0;
+    uint32_t outWidth = 0;
+    uint32_t outHeight = 0;
+    uint32_t level = 0;
+    uint32_t lastLevel = 0;
+    uint32_t flags = 0;
+    int32_t srcX1 = 0;
+    int32_t srcY1 = 0;
+    int32_t srcX2 = 0;
+    int32_t srcY2 = 0;
+    uint32_t srcOffset = 0;
+    uint32_t srcStride = 0;
+    uint32_t srcChannels = 0;
+    int32_t outX1 = 0;
+    int32_t outY1 = 0;
+    uint32_t dstOffset = 0;
+    uint32_t dstStride = 0;
+    uint32_t dstChannels = 0;
+    uint32_t pad = 0;
+};
+static_assert(sizeof(EdgePushGpuParams) == 96);
+
+// Mirrored in Kernels/edgepush.slang.
+const uint32_t kGpuFlagSourcePremultiplied = 1;
+const uint32_t kGpuFlagPremultiplyOutput = 2;
+const uint32_t kGpuFlagFill = 4;
+const uint32_t kGpuFlagDirect = 8;
+
+bool
+gpuViewHasPixels(const GpuImageView& view)
+{
+    return view.buffer && !PassExec::isEmptyRect(view.bounds) && (view.nComps >= 1) && (view.rowStrideFloats >= view.bounds.width() * view.nComps);
+}
+
+// The float index of view's first pixel, or false when the view exceeds the kernels' 32-bit
+// indices.
+bool
+gpuViewFirstIndex(const GpuImageView& view,
+                  uint32_t* out)
+{
+    const uint64_t base = view.byteOffset / sizeof(float);
+    const uint64_t end = base + (uint64_t)view.bounds.height() * (uint64_t)view.rowStrideFloats;
+
+    if (end > UINT32_MAX) {
+        return false;
+    }
+    *out = (uint32_t)base;
+
+    return true;
+}
+
+// Every kernel of Kernels/edgepush.slang binds these, in this order.
+struct EdgePushGpuBuffers {
+    const gpu::GpuBuffer* source = nullptr;
+    const gpu::GpuBuffer* weights = nullptr;
+    const gpu::GpuBuffer* in = nullptr;
+    const gpu::GpuBuffer* flags = nullptr;
+    const gpu::GpuBuffer* out = nullptr;
+};
+
+bool
+dispatchEdgePush(gpu::GpuRecordContext& ctx,
+                 gpu::GpuKernelId kernel,
+                 const EdgePushGpuBuffers& b,
+                 const EdgePushGpuParams& p,
+                 uint32_t width,
+                 uint32_t height)
+{
+    if (!width || !height) {
+        return true;
+    }
+
+    return (bool)ctx.dispatch(kernel, { b.source, b.weights, b.in, b.flags, b.out }, p, { width, height, 1 });
+}
+
+// Records renderOp()'s colour output into io.filtered over io.output: EdgeFillKit's weights over
+// the whole extent, io.domain, which the pass list's halo makes it; the push-pull, its levels kept
+// on the device; and the composite with the source. With fewer than the four channels processed,
+// or no output within the extent, the source passes through, as the CPU passes leave it.
+StatusEnum
+recordEdgePushGpu(const PassGpuIO& io,
+                  const EdgeFillParams& fill,
+                  const std::array<double, 3>& luma,
+                  double erodeX,
+                  double erodeY)
+{
+    gpu::GpuRecordContext& ctx = io.context;
+    const RectI& extent = io.domain;
+    RectI overlap;
+    const bool fills = (io.nComps == kNPlanes) && io.channels.all() && !PassExec::isEmptyRect(extent) && PassExec::intersectRects(io.output, extent, &overlap) && !PassExec::isEmptyRect(overlap);
+
+    EdgePushGpuParams p;
+    p.flags = (fill.sourcePremultiplied ? kGpuFlagSourcePremultiplied : 0u) | (fill.premultiplyOutput ? kGpuFlagPremultiplyOutput : 0u);
+    p.extX1 = extent.x1;
+    p.extY1 = extent.y1;
+    p.extWidth = fills ? (uint32_t)extent.width() : 0u;
+    p.extHeight = fills ? (uint32_t)extent.height() : 0u;
+    const bool hasSource = gpuViewHasPixels(io.source);
+    if (hasSource) {
+        if (!gpuViewFirstIndex(io.source, &p.srcOffset)) {
+            return eStatusFailed;
+        }
+        p.srcX1 = io.source.bounds.x1;
+        p.srcY1 = io.source.bounds.y1;
+        p.srcX2 = io.source.bounds.x2;
+        p.srcY2 = io.source.bounds.y2;
+        p.srcStride = (uint32_t)io.source.rowStrideFloats;
+        p.srcChannels = (uint32_t)io.source.nComps;
+    }
+    if (!gpuViewHasPixels(io.filtered) || !io.filtered.bounds.contains(io.output) || PassExec::isEmptyRect(io.output)) {
+        return eStatusFailed;
+    }
+    const uint64_t dstFirst = io.filtered.byteOffset / sizeof(float) + (uint64_t)(io.output.y1 - io.filtered.bounds.y1) * (uint64_t)io.filtered.rowStrideFloats + (uint64_t)(io.output.x1 - io.filtered.bounds.x1) * (uint64_t)io.filtered.nComps;
+    uint32_t dstBase = 0;
+    if (!gpuViewFirstIndex(io.filtered, &dstBase) || (dstFirst > UINT32_MAX)) {
+        return eStatusFailed;
+    }
+    p.dstOffset = (uint32_t)dstFirst;
+    p.dstStride = (uint32_t)io.filtered.rowStrideFloats;
+    p.dstChannels = (uint32_t)io.filtered.nComps;
+    p.outX1 = io.output.x1;
+    p.outY1 = io.output.y1;
+
+    // The level sizes, halved down to one pixel as pushPull() halves them at most.
+    std::vector<std::pair<int, int>> sizes;
+    if (fills) {
+        sizes.push_back(std::make_pair(extent.width(), extent.height()));
+        while (((int)sizes.size() < kMaxLevels) && ((sizes.back().first > 1) || (sizes.back().second > 1))) {
+            sizes.push_back(std::make_pair(halved(sizes.back().first), halved(sizes.back().second)));
+        }
+    }
+    const int lastLevel = fills ? (int)sizes.size() - 1 : 0;
+
+    gpu::GpuBuffer* flags = nullptr;
+    const std::vector<uint32_t> noFlags((std::size_t)lastLevel + 1, 0u);
+    if (!ctx.scratch((VkDeviceSize)noFlags.size() * sizeof(uint32_t), flags) || !flags || !ctx.updateBuffer(*flags, 0, std::as_bytes(std::span<const uint32_t>(noFlags.data(), noFlags.size())))) {
+        return eStatusFailed;
+    }
+
+    EdgePushGpuBuffers b;
+    b.source = hasSource ? io.source.buffer : flags;
+    b.weights = flags;
+    b.in = flags;
+    b.flags = flags;
+    b.out = io.filtered.buffer;
+    if (!fills) {
+        p.outWidth = (uint32_t)io.output.width();
+        p.outHeight = (uint32_t)io.output.height();
+
+        return dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_composite, b, p, p.outWidth, p.outHeight) ? eStatusOK : eStatusFailed;
+    }
+
+    const uint64_t pixels = (uint64_t)extent.width() * (uint64_t)extent.height();
+    if (pixels * kNPlanes > UINT32_MAX) {
+        return eStatusFailed;
+    }
+    gpu::GpuBuffer* weights = nullptr;
+    if (!ctx.scratch((VkDeviceSize)pixels * sizeof(float), weights) || !weights) {
+        return eStatusFailed;
+    }
+    const GpuImageView matte = (kEdgePushInputMatte < (int)io.inputs.size()) ? io.inputs[kEdgePushInputMatte] : GpuImageView();
+    if (!EdgeFillKit::recordWeightsGpu(ctx, fill, luma.data(), extent, io.source, kAlphaPlane, matte, *weights, erodeX, erodeY)) {
+        return eStatusFailed;
+    }
+    ctx.computeBarrier();
+
+    std::vector<gpu::GpuBuffer*> levels(sizes.size(), nullptr);
+    uint64_t tempPixels = 1;
+    for (std::size_t k = 0; k < sizes.size(); ++k) {
+        const uint64_t levelPixels = (uint64_t)sizes[k].first * (uint64_t)sizes[k].second;
+        if (!ctx.scratch((VkDeviceSize)levelPixels * kNPlanes * sizeof(float), levels[k]) || !levels[k]) {
+            return eStatusFailed;
+        }
+        if (k + 1 < sizes.size()) {
+            tempPixels = std::max(tempPixels, (uint64_t)halved(sizes[k].first) * (uint64_t)sizes[k].second);
+            tempPixels = std::max(tempPixels, (uint64_t)sizes[k].first * (uint64_t)sizes[k + 1].second);
+        }
+    }
+    gpu::GpuBuffer* temp = nullptr;
+    if (!ctx.scratch((VkDeviceSize)tempPixels * kNPlanes * sizeof(float), temp) || !temp) {
+        return eStatusFailed;
+    }
+
+    p.lastLevel = (uint32_t)lastLevel;
+    b.weights = weights;
+    b.out = levels[0];
+    if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_base, b, p, p.extWidth, p.extHeight)) {
+        return eStatusFailed;
+    }
+    ctx.computeBarrier();
+
+    for (int k = 0; k < lastLevel; ++k) {
+        const std::pair<int, int>& from = sizes[(std::size_t)k];
+        const std::pair<int, int>& to = sizes[(std::size_t)k + 1];
+        EdgePushGpuParams rows = p;
+        rows.inWidth = (uint32_t)from.first;
+        rows.inHeight = (uint32_t)from.second;
+        rows.outWidth = (uint32_t)to.first;
+        rows.outHeight = (uint32_t)from.second;
+        b.in = levels[(std::size_t)k];
+        b.out = temp;
+        if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_down_rows, b, rows, rows.outWidth, rows.outHeight)) {
+            return eStatusFailed;
+        }
+        ctx.computeBarrier();
+        EdgePushGpuParams cols = p;
+        cols.inWidth = (uint32_t)to.first;
+        cols.inHeight = (uint32_t)from.second;
+        cols.outWidth = (uint32_t)to.first;
+        cols.outHeight = (uint32_t)to.second;
+        cols.level = (uint32_t)k + 1;
+        b.in = temp;
+        b.out = levels[(std::size_t)k + 1];
+        if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_down_cols, b, cols, cols.outWidth, cols.outHeight)) {
+            return eStatusFailed;
+        }
+        ctx.computeBarrier();
+    }
+
+    // Level k + 1 upsampled to level k's width, into temp; for k from lastLevel - 1 down to 1 then
+    // merged into level k, and for k = 0 left for the composite. The kernels skip the levels past
+    // the one the CPU stops halving at.
+    for (int k = lastLevel - 1; k >= 0; --k) {
+        const std::pair<int, int>& fine = sizes[(std::size_t)k];
+        const std::pair<int, int>& coarse = sizes[(std::size_t)k + 1];
+        EdgePushGpuParams rows = p;
+        rows.inWidth = (uint32_t)coarse.first;
+        rows.inHeight = (uint32_t)coarse.second;
+        rows.outWidth = (uint32_t)fine.first;
+        rows.outHeight = (uint32_t)coarse.second;
+        rows.level = (uint32_t)k + 1;
+        b.in = levels[(std::size_t)k + 1];
+        b.out = temp;
+        if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_up_rows, b, rows, rows.outWidth, rows.outHeight)) {
+            return eStatusFailed;
+        }
+        ctx.computeBarrier();
+        if (k == 0) {
+            break;
+        }
+        EdgePushGpuParams merge = p;
+        merge.inWidth = (uint32_t)fine.first;
+        merge.inHeight = (uint32_t)coarse.second;
+        merge.outWidth = (uint32_t)fine.first;
+        merge.outHeight = (uint32_t)fine.second;
+        merge.level = (uint32_t)k;
+        b.in = temp;
+        b.out = levels[(std::size_t)k];
+        if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_up_merge, b, merge, merge.outWidth, merge.outHeight)) {
+            return eStatusFailed;
+        }
+        ctx.computeBarrier();
+    }
+
+    EdgePushGpuParams composite = p;
+    composite.flags |= kGpuFlagFill;
+    if (lastLevel == 0) {
+        composite.flags |= kGpuFlagDirect;
+        composite.inWidth = (uint32_t)sizes[0].first;
+        composite.inHeight = (uint32_t)sizes[0].second;
+        b.in = levels[0];
+    } else {
+        composite.inWidth = (uint32_t)sizes[0].first;
+        composite.inHeight = (uint32_t)sizes[1].second;
+        b.in = temp;
+    }
+    composite.outWidth = (uint32_t)io.output.width();
+    composite.outHeight = (uint32_t)io.output.height();
+    b.out = io.filtered.buffer;
+
+    return dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_composite, b, composite, composite.outWidth, composite.outHeight) ? eStatusOK : eStatusFailed;
+} // recordEdgePushGpu
+#endif // NATRON_HAVE_GPU
+
 // A float as its exact bits, for a cache key.
 std::string
 exactKey(double v)
@@ -571,6 +863,7 @@ void
 EdgePushOp::createKnobs(KnobHolder* holder,
                         const KnobPagePtr& page)
 {
+    this->holder = holder;
     fillKnobs.createMatteKnobs(holder, page);
     fillKnobs.createOutputKnobs(holder, page);
 }
@@ -578,6 +871,7 @@ EdgePushOp::createKnobs(KnobHolder* holder,
 void
 EdgePushOp::bindKnobs(const KnobHolder* holder)
 {
+    this->holder = holder;
     fillKnobs.bind(holder);
 }
 
@@ -600,9 +894,39 @@ EdgePushOp::isIdentity(const Params& /*params*/,
 
 PassList
 EdgePushOp::passes(const Params& params,
-                   const PassContext& /*context*/) const
+                   const PassContext& context) const
 {
-    return edgePushPasses(params);
+    PassList list = wholeExtentList();
+
+    list.passes.front() = edgePushPasses(params).passes.front();
+#ifdef NATRON_HAVE_GPU
+    double erodeX = 0.;
+    double erodeY = 0.;
+    EdgeFillKit::erodeRadii(params.fill, context.scale, context.pixelAspectRatio, &erodeX, &erodeY);
+    std::array<double, 3> luma;
+    EdgeFillKit::workingLuma(holder ? holder->getApp() : AppInstancePtr(), luma.data());
+    const bool erodes = EdgeFillKit::canErodeOnGpu(erodeX, erodeY);
+    // The edge mask is computed from the source's colour planes, which a query for its own plane
+    // does not read.
+    list.gpuAccepts = [erodes](const GpuQuery& query) {
+        return erodes && query.plane.isColorLayer();
+    };
+    const EdgeFillParams fill = params.fill;
+    list.gpu = [fill, luma, erodeX, erodeY](const PassGpuIO& io) {
+        return recordEdgePushGpu(io, fill, luma, erodeX, erodeY);
+    };
+#else
+    Q_UNUSED(context);
+#endif
+
+    return list;
+}
+
+std::optional<GpuWeight>
+EdgePushOp::gpuWeight(const Params& /*params*/,
+                      const PassContext& /*context*/) const
+{
+    return GpuWeight::filter(kGpuFilterWeightCap);
 }
 
 EdgePush::EdgePush(NodePtr node)
@@ -679,6 +1003,37 @@ EdgePush::getRegionsOfInterest(double time,
     } else {
         ret->insert(std::make_pair(matte, whole));
     }
+}
+
+bool
+EdgePush::opPassesInputLayer(int inputNb,
+                             const ImageLayerDesc& plane,
+                             double time,
+                             ViewIdx view,
+                             ImageLayerDesc* layer) const
+{
+    if (inputNb != kEdgePushInputMatte) {
+        *layer = plane;
+
+        return true;
+    }
+
+    // Resolving only reads knobs and the inputs' layers.
+    return const_cast<EdgePush*>(this)->resolveInputPlaneForRender(kEdgePushInputMatte, time, view, layer, NULL);
+}
+
+RectI
+EdgePush::opPassesInputRoI(int inputNb,
+                           double /*time*/,
+                           ViewIdx /*view*/,
+                           const RectI& outputRect,
+                           const RenderScale& /*scale*/) const
+{
+    if (inputNb != kEdgePushInputMatte) {
+        return outputRect;
+    }
+
+    return RectI(outputRect.x1 - kWholeExtentHalo, outputRect.y1 - kWholeExtentHalo, outputRect.x2 + kWholeExtentHalo, outputRect.y2 + kWholeExtentHalo);
 }
 
 bool

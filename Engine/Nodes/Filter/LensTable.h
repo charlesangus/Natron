@@ -95,7 +95,6 @@ namespace LensTrace {
             return s[i] + (f - i) * (s[i + 1] - s[i]);
         }
 
-        // Mirrors the outline in y.
         void mirror() { std::swap_ranges(r, r + kSamples, rLow); }
 
         // radius() less the distance from the centre, along the stop point's own direction: positive

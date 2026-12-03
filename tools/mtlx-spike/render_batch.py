@@ -13,6 +13,8 @@ import sys
 import time
 import traceback
 
+from PySide6 import QtCore
+
 CAMERA = "/World/Cam"
 
 
@@ -75,8 +77,10 @@ def main():
 
     camera = settings.getParam("camera")
     deadline = time.time() + 60.0
+    # The camera menu fills from a queued refresh, which only runs while Qt events are processed.
     while time.time() < deadline and CAMERA not in [str(o) for o in camera.getOptions()]:
-        time.sleep(0.2)
+        QtCore.QCoreApplication.processEvents()
+        time.sleep(0.05)
     if CAMERA not in [str(o) for o in camera.getOptions()]:
         log("camera %s never appeared; options %r" % (CAMERA, [str(o) for o in camera.getOptions()]))
         return 1

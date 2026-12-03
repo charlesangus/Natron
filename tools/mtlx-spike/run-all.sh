@@ -18,7 +18,7 @@
 #   SPIKE_RENDERERS   batch renderer plugin ids (default HdCyclesPlugin HdMoonrayRendererPlugin HdStormRendererPlugin)
 #   SPIKE_REMAP       render contexts the remap mode copies mtlx into (default cycles,moonray)
 #   SPIKE_SIZE        batch image size (default 640x360)
-#   SPIKE_TIMEOUT     seconds per batch run (default 600)
+#   SPIKE_TIMEOUT     seconds per batch run (default 300)
 #   SPIKE_GUI         0 skips the GUI runs (default 1)
 #   SPIKE_GUI_MODES   modes for the GUI runs (default "registry engine both remap")
 #   SPIKE_MTLX_LIBS   if set, every run also gets PXR_MTLX_STDLIB_SEARCH_PATHS=<this>, for a bundle
@@ -56,7 +56,7 @@ RENDERER_BIN="$APP/bin/NatronRenderer"
 MODES="${SPIKE_MODES:-off registry engine both remap}"
 RENDERERS="${SPIKE_RENDERERS:-HdCyclesPlugin HdMoonrayRendererPlugin HdStormRendererPlugin}"
 GUI_MODES="${SPIKE_GUI_MODES:-registry engine both remap}"
-TIMEOUT="${SPIKE_TIMEOUT:-600}"
+TIMEOUT="${SPIKE_TIMEOUT:-300}"
 export GUI_TEST_TIMEOUT="${GUI_TEST_TIMEOUT:-900}"
 # The GUI is handed the extracted AppRun, which run-gui-test.sh runs under the caller's HOME; a fresh
 # one keeps the first-launch update question from blocking the script and the host's settings out.

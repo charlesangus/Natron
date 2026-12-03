@@ -47,8 +47,11 @@ if [ ! -f "$SCRIPT" ]; then
     exit 2
 fi
 APPIMAGE=0
+APPDIR=0
 case "$NATRON" in
     *.AppImage) APPIMAGE=1 ;;
+    # An already extracted bundle runs like an AppImage, minus the extraction.
+    */AppRun) APPIMAGE=1 APPDIR=1 ;;
 esac
 if [ "$APPIMAGE" -eq 1 ] && [ -f "$NATRON" ]; then
     NATRON="$(cd "$(dirname "$NATRON")" && pwd)/$(basename "$NATRON")"
@@ -77,12 +80,15 @@ trap cleanup EXIT
 
 if [ "$APPIMAGE" -eq 1 ]; then
     EXTRACT_DIR="$(mktemp -d)"
-    if ! (cd "$EXTRACT_DIR" && "$NATRON" --appimage-extract > /dev/null 2>&1) \
+    if [ "$APPDIR" -eq 1 ]; then
+        :
+    elif ! (cd "$EXTRACT_DIR" && "$NATRON" --appimage-extract > /dev/null 2>&1) \
         || [ ! -x "$EXTRACT_DIR/squashfs-root/AppRun" ]; then
         echo "could not extract $NATRON" >&2
         exit 2
+    else
+        NATRON="$EXTRACT_DIR/squashfs-root/AppRun"
     fi
-    NATRON="$EXTRACT_DIR/squashfs-root/AppRun"
 
     if grep -Eq 'QtTest|QTest' "$SCRIPT"; then
         BUNDLE_PYSIDE="$(ls -d "$EXTRACT_DIR"/squashfs-root/lib/python3*/site-packages/PySide6 2>/dev/null | head -n 1)"

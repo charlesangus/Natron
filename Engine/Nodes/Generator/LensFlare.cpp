@@ -1333,7 +1333,7 @@ LensFlare::renderOp(const RenderActionArgs& args,
         const float* src = pixels + ((std::size_t)(io.y - roi.y1) * width + (io.x0 - roi.x1)) * 3;
         float* dst = io.dst;
         for (int x = 0; x < io.width; ++x, dst += io.nComps, src += 3) {
-            const float rgba[4] = { src[0], src[1], src[2], 0.f };
+            const float rgba[4] = { std::max(src[0], 0.f), std::max(src[1], 0.f), std::max(src[2], 0.f), 0.f };
             channels.write(rgba, dst);
         }
     };

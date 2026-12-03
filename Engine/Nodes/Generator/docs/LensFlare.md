@@ -18,6 +18,8 @@ Sensor Size (millimetres) and F Stop set the camera. Sizes of the ghosts are der
 
 If the prescription cannot be traced, the node shows the reason as a message and renders black.
 
+Wavelength colours that lie outside the working colour space's gamut are clipped at zero, so the flare never has negative values.
+
 ## Coatings
 
 Most surfaces of a real lens carry an anti-reflection coating. The Coatings table lists, for each coated surface, the wavelength in nanometres the coating is a quarter wave thick for and its refractive index.

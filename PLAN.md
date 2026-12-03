@@ -760,7 +760,7 @@ future core work has solid ground to build on.
 | M678 | MoonRay Hang And SceneWorker Threads | todo | - |  | E9 |  | | [M678-moonray-hang-and-sceneworker-threads.md](PLAN/MILESTONES/M678-moonray-hang-and-sceneworker-threads.md) |
 | M679 | Viewer Budget Orbit Performance | todo | M481 |  | E9 |  | | [M679-viewer-budget-orbit-performance.md](PLAN/MILESTONES/M679-viewer-budget-orbit-performance.md) |
 | M680 | CopyToPoints 2.0 Parity | done | - | bosley-executor-2 | E9 | F21 | | [M680-copytopoints-2-0-parity.md](PLAN/MILESTONES/M680-copytopoints-2-0-parity.md) |
-| M681 | Photo Metadata Via Exiv2 | doing | - | natron-executor-7 | E29 | F45 | | [M681-photo-metadata-via-exiv2.md](PLAN/MILESTONES/M681-photo-metadata-via-exiv2.md) |
+| M681 | Photo Metadata Via Exiv2 | done | - | natron-executor-7 | E29 | F45 | | [M681-photo-metadata-via-exiv2.md](PLAN/MILESTONES/M681-photo-metadata-via-exiv2.md) |
 | M682 | Photo Catalog Core | todo | M681 |  | E29 | F45 | | [M682-photo-catalog-core.md](PLAN/MILESTONES/M682-photo-catalog-core.md) |
 | M683 | Render Output Node | todo | - |  | E29 | F45 | | [M683-render-output-node.md](PLAN/MILESTONES/M683-render-output-node.md) |
 | M684 | Versioned Photo Takes | todo | M682, M683 |  | E29 | F45 | | [M684-versioned-photo-takes.md](PLAN/MILESTONES/M684-versioned-photo-takes.md) |

@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-03T09:30:00Z — change-request — EdgePush edge mask on the GPU
+- refs: M238
+- from: natron-executor-6 (M238 - EdgePush And Edge Fill Kit, task M238.P2.T2)
+
+EdgePush renders colour on the GPU but its edge-mask layer on the CPU: a GPU query for the mask plane reads the source in that plane, which upstream does not produce, so `recordEdgeMaskGpu` cannot get source colour and alpha. Let a Passes op in `StagedImageEffect` read the source's colour layer for a non-colour output plane, then route EdgePush's mask through the GPU so a mask-enabled render needs no CPU fill. The EdgeClamp, EdgeSmear and other F39 - Edge Extend Family nodes will hit the same limit. Small, E3.
+
 ### 2026-12-03T08:40:00Z — change-request — ONNX Runtime 1.31.1 download returns 404 on a cold asset build
 - refs: none
 - from: natron-executor-6 (found in M238 - EdgePush And Edge Fill Kit's phase gate)

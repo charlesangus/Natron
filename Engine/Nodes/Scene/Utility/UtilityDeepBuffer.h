@@ -52,10 +52,13 @@ struct UtilityDeepSettings {
     DeepCompaction::Settings compaction;
     // The Working Samples: the bins of each pixel while the frame renders, before compaction.
     std::uint32_t workingSamples = kWavefrontDefaultDeepSlots;
+    // Whether the samples are only Z, ZBack and A (HydraDeepBuffer::opacityChannelNames()), set by the deep AOV's
+    // binding rather than by a render setting.
+    bool opacityOnly = false;
 
     bool operator==(const UtilityDeepSettings& other) const
     {
-        return compaction.mergeDistance == other.compaction.mergeDistance && compaction.maxSamples == other.compaction.maxSamples
+        return opacityOnly == other.opacityOnly && compaction.mergeDistance == other.compaction.mergeDistance && compaction.maxSamples == other.compaction.maxSamples
             && compaction.alphaCull == other.compaction.alphaCull && compaction.occlusionCutoff == other.compaction.occlusionCutoff
             && workingSamples == other.workingSamples;
     }

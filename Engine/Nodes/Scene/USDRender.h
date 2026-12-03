@@ -56,6 +56,7 @@
 #define kUSDRenderParamSettingsPrim "settingsPrim"
 #define kUSDRenderParamHeadlight "headlight"
 #define kUSDRenderParamOutputKind "outputKind"
+#define kUSDRenderParamDeepContent "deepContent"
 #define kUSDRenderParamRenderer "renderer"
 #define kUSDRenderParamRenderPurpose "renderPurpose"
 #define kUSDRenderParamProxyPurpose "proxyPurpose"
@@ -271,12 +272,19 @@ private:
 
     bool isDeepOutput() const;
 
+    // Whether a deep output holds alpha and depth only.
+    bool isOpacityOnlyOutput() const;
+
+    // Shows the Deep Content knob when the output is deep.
+    void refreshDeepContentVisibility();
+
     // Invalidates the node's data-kind cache when the Output knob has moved the kind.
     void refreshOutputDataKind();
 
     // The channels of a deep output over spec's declared layers, each as its name in the output and
-    // the name of the delegate's deep channel that fills it: R, G, B and A, then those layers'.
+    // the name of the delegate's deep channel that fills it: R, G, B and A, then those layers'; A alone when opacityOnly.
     static void deepChannelPlan(const SpecAovs* spec,
+                                bool opacityOnly,
                                 std::vector<std::pair<std::string, std::string>>* plan);
 
     // Keeps a loaded renderer that is not installed as an entry of its own, so the project keeps it.
@@ -553,6 +561,7 @@ private:
     KnobBoolWPtr _guidePurpose;
     KnobChoiceWPtr _renderer;
     KnobChoiceWPtr _outputKind;
+    KnobChoiceWPtr _deepContent;
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     mutable std::mutex _specMutex;
     // Under _specMutex: the specs by specKey(), the last one stored, the frames the main

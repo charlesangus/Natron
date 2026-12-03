@@ -58,8 +58,7 @@ channelNamesOf(const std::string& aovName,
     return names;
 }
 
-// The channels every sample has, before its AOVs: the depths, then the alpha and colour that compaction works on.
-const std::size_t kBaseChannels = 6;
+// The depths every sample has before its alpha, colour and AOVs.
 const std::size_t kDepthChannels = 2;
 } // anon namespace
 
@@ -316,8 +315,14 @@ UtilityDeepBuffer::resolveLocked() const
         return;
     }
 
-    std::vector<std::string> names = { "Z", "ZBack", "A", "R", "G", "B" };
+    // The base bin keeps its colour floats in either case, so the bin layout stays one; an opacity-only frame just does
+    // not read them out.
+    const std::size_t colourChannels = _settings.opacityOnly ? 0 : 3;
+    std::vector<std::string> names = HydraDeepBuffer::opacityChannelNames();
 
+    if (!_settings.opacityOnly) {
+        names.insert(names.end(), { "R", "G", "B" });
+    }
     for (const UtilityDeepAovChannels& aov : _aovChannels) {
         names.insert(names.end(), aov.names.begin(), aov.names.end());
     }
@@ -379,11 +384,11 @@ UtilityDeepBuffer::resolveLocked() const
                 z[k] = bin[kKernelDeepZSum] / weight;
                 zback[k] = z[k];
                 scratch[0][k] = alpha;
-                for (std::size_t c = 0; c < 3; ++c) {
+                for (std::size_t c = 0; c < colourChannels; ++c) {
                     scratch[1 + c][k] = bin[kKernelDeepColor + c] / pixelWeight;
                 }
 
-                std::size_t channel = kBaseChannels - kDepthChannels;
+                std::size_t channel = 1 + colourChannels;
 
                 for (const UtilityDeepAovChannels& aov : _aovChannels) {
                     for (std::size_t c = 0; c < aov.names.size(); ++c, ++channel) {

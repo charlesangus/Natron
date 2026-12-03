@@ -66,8 +66,11 @@
 #include "FlatExrReader.h"
 #include "Gpu/GpuTestSelector.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/DeepFlatten.h"
+#include "Engine/DeepImage.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GpuContext.h"
 #include "Engine/ImageLayerDesc.h"
@@ -100,10 +103,15 @@
 #include "Engine/Nodes/Scene/USDSetAttribute.h"
 #include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
+#include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
 #include "Engine/OutputEffectInstance.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
+#include "Engine/RenderStats.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 #include "RenderBothWays.h"
 #include "RenderSettingsTestUtils.h"
@@ -3383,6 +3391,60 @@ protected:
 
         return true;
     }
+
+    // node's deep data over the frame, rendered as the scheduler does.
+    bool renderDeepImage(const NodePtr& node,
+                         DeepImagePtr* image)
+    {
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        ParallelRenderArgsSetter frameRenderArgs(1., ViewIdx(0), true, false, abortInfo, node, 0, getApp()->getTimeLine().get(), NodePtr(), false, false, RenderStatsPtr());
+        EffectInstance::RenderDeepRoIArgs args(1., RenderScale::identity, 0, ViewIdx(0), false, RectI(0, 0, kWidth, kHeight), RectD(), 0, 1.);
+        const bool ok = node->getEffectInstance()->renderDeepRoI(args, image) == EffectInstance::eRenderRoIRetCodeOk;
+
+        EXPECT_TRUE(ok);
+
+        return ok && (*image != nullptr);
+    }
+
+    // The coverage of pixel (x, y) of image: its samples' alphas composited front to back.
+    static float flattenedAlpha(const DeepImage& image,
+                                int x,
+                                int y)
+    {
+        std::vector<std::string> names;
+        std::vector<DeepSample> samples;
+
+        if (!DeepFlatten::getSamplesAtPixel(image, x, y, &names, &samples)) {
+            return 0.f;
+        }
+        const std::size_t alphaIndex = std::find(names.begin(), names.end(), "A") - names.begin();
+        float transparency = 1.f;
+
+        for (const DeepSample& sample : samples) {
+            transparency *= 1.f - sample.channels[alphaIndex];
+        }
+
+        return 1.f - transparency;
+    }
+
+    // A deep USDRender of the two boxes whose Deep Content is opacity when opacityOnly.
+    NodePtr createDeepRender(const std::string& path,
+                             bool opacityOnly)
+    {
+        NodePtr node = createLitRender(path, kRenderDelegateUtilityId, true);
+        if (!node) {
+            return NodePtr();
+        }
+        KnobChoice* content = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDRenderParamDeepContent).get());
+        if (!content) {
+            ADD_FAILURE() << "USDRender lacks the Deep Content knob";
+
+            return NodePtr();
+        }
+        content->setValueFromID(opacityOnly ? "opacity" : "full", 0);
+
+        return node;
+    }
 };
 
 // A deep render flattened with DeepToImage is the flat render.
@@ -3459,6 +3521,102 @@ TEST_F(USDRenderDeepTest, DeepOutputIsHeldOutByADeepFromImageCard)
     }
     EXPECT_GT(gone, 0) << "the card holds out nothing";
     EXPECT_GT(kept, 0) << "the card holds out the whole render";
+}
+
+// Opacity Only gives exactly A, Z and ZBack, and the same coverage as Full.
+TEST_F(USDRenderDeepTest, OpacityOnlyHasOnlyAlphaAndDepthAndTheCoverageOfFull)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeScene(tmp, "deep-cubes.usda", deepCubeScene(true));
+    ASSERT_FALSE(path.empty());
+    NodePtr full = createDeepRender(path, false);
+    NodePtr opacity = createDeepRender(path, true);
+    ASSERT_TRUE(full && opacity);
+
+    DeepImagePtr fullImage;
+    DeepImagePtr opacityImage;
+    ASSERT_TRUE(renderDeepImage(full, &fullImage));
+    ASSERT_TRUE(renderDeepImage(opacity, &opacityImage));
+
+    std::set<std::string> names;
+    for (const std::pair<const std::string, DeepChannelBuffer>& channel : opacityImage->getChannels()) {
+        names.insert(channel.first);
+    }
+    EXPECT_EQ((std::set<std::string> { "A", "Z", "ZBack" }), names);
+    EXPECT_TRUE(fullImage->hasChannel("R") && fullImage->hasChannel("B"));
+
+    int covered = 0;
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const float expected = flattenedAlpha(*fullImage, x, y);
+
+            EXPECT_NEAR(expected, flattenedAlpha(*opacityImage, x, y), 1e-4f) << "pixel " << x << "," << y;
+            covered += expected > 0.5f;
+        }
+    }
+    EXPECT_GT(covered, 0) << "the render shows no surface";
+}
+
+// The bins of an opacity-only deep frame are smaller than a full one's with an AOV bound.
+TEST_F(USDRenderDeepTest, OpacityOnlyBinsAreSmallerThanFullWithAnAovBound)
+{
+    WavefrontAovs flat;
+    flat.set(UtilityAov::N, true);
+    UtilityDeepSettings fullSettings;
+    UtilityDeepSettings opacitySettings;
+    opacitySettings.opacityOnly = true;
+    UtilityDeepBuffer fullBuffer(SdfPath("/aov_deep_full"));
+    UtilityDeepBuffer opacityBuffer(SdfPath("/aov_deep_opacity"));
+
+    ASSERT_TRUE(fullBuffer.Allocate(PXR_NS::GfVec3i(16, 16, 1), PXR_NS::HdFormatFloat32Vec4, false));
+    ASSERT_TRUE(opacityBuffer.Allocate(PXR_NS::GfVec3i(16, 16, 1), PXR_NS::HdFormatFloat32Vec4, false));
+    UtilityDeepFilm fullFilm(fullBuffer, flat, std::string(), fullSettings);
+    UtilityDeepFilm opacityFilm(opacityBuffer, flat, std::string(), opacitySettings);
+
+    EXPECT_GT(fullBuffer.binFloatsPerPixel(), 0u);
+    EXPECT_GT(opacityBuffer.binFloatsPerPixel(), 0u);
+    EXPECT_LT(opacityBuffer.binFloatsPerPixel(), fullBuffer.binFloatsPerPixel());
+}
+
+// A deep merge holdout by a card gives the same coverage with the opacity-only render as with the full one.
+TEST_F(USDRenderDeepTest, OpacityOnlyIsHeldOutLikeFull)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string both = writeScene(tmp, "both.usda", deepCubeScene(true));
+    const std::string leftOnly = writeScene(tmp, "left.usda", deepCubeScene(false));
+    ASSERT_FALSE(both.empty() || leftOnly.empty());
+    NodePtr cardImage = createLitRender(leftOnly, kRenderDelegateUtilityId, false);
+    ASSERT_TRUE(bool(cardImage));
+    NodePtr card = createAfter(PLUGINID_NATRON_DEEPFROMIMAGE, cardImage);
+    ASSERT_TRUE(bool(card));
+    KnobDouble* depth = dynamic_cast<KnobDouble*>(card->getKnobByName("depth").get());
+    ASSERT_TRUE(depth != nullptr);
+    depth->setValue(1.);
+
+    DeepImagePtr held[2];
+    for (int i = 0; i < 2; ++i) {
+        NodePtr deep = createDeepRender(both, i == 1);
+        ASSERT_TRUE(bool(deep));
+        NodePtr merge = createAfter(PLUGINID_NATRON_DEEPMERGE, deep, 0);
+        ASSERT_TRUE(bool(merge));
+        connectNodes(card, merge, 1, true);
+        KnobChoice* operation = dynamic_cast<KnobChoice*>(merge->getKnobByName("operation").get());
+        ASSERT_TRUE(operation != nullptr);
+        operation->setValueFromID("holdout", 0);
+        ASSERT_TRUE(renderDeepImage(merge, &held[i]));
+    }
+    int kept = 0;
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const float full = flattenedAlpha(*held[0], x, y);
+
+            EXPECT_NEAR(full, flattenedAlpha(*held[1], x, y), 1e-4f) << "pixel " << x << "," << y;
+            kept += full > 0.5f;
+        }
+    }
+    EXPECT_GT(kept, 0) << "the holdout removes the whole render";
 }
 
 // A renderer with no deep output is the node's error, naming it.

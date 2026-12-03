@@ -205,7 +205,7 @@ UtilityDeepFilm::UtilityDeepFilm(UtilityDeepBuffer& buffer,
                                  const std::string& primvarName,
                                  const UtilityDeepSettings& settings)
     : _buffer(buffer)
-    , _aovs(flatAovs)
+    , _aovs(settings.opacityOnly ? WavefrontAovs() : flatAovs)
 {
     _aovs.mask &= ~(utilityAovBit(UtilityAov::CryptoObject) | utilityAovBit(UtilityAov::CryptoMaterial) | utilityAovBit(UtilityAov::CryptoAsset));
     _aovs.set(UtilityAov::Color, true);
@@ -525,6 +525,29 @@ boundDeepBuffer(const HdRenderPassAovBindingVector& bindings)
     }
 
     return nullptr;
+}
+
+// Whether the deep AOV's binding asks for the opacity-only channel set. The binding's settings are the aovSettings the
+// request gave the AOV, as a string or a token.
+bool
+deepBindingIsOpacityOnly(const HdRenderPassAovBindingVector& bindings)
+{
+    for (const HdRenderPassAovBinding& binding : bindings) {
+        if (!dynamic_cast<UtilityDeepBuffer*>(binding.renderBuffer)) {
+            continue;
+        }
+        for (const auto& entry : binding.aovSettings) {
+            if (TfToken(entry.first) != TfToken(kHydraDeepAovSettingContent)) {
+                continue;
+            }
+            const VtValue& value = entry.second;
+
+            return (value.IsHolding<std::string>() && value.UncheckedGet<std::string>() == kHydraDeepAovContentOpacity)
+                || (value.IsHolding<TfToken>() && value.UncheckedGet<TfToken>() == TfToken(kHydraDeepAovContentOpacity));
+        }
+    }
+
+    return false;
 }
 
 std::uint32_t
@@ -862,7 +885,8 @@ UtilityRenderPass::_Sync()
 
     // A subdivided mesh refines its UVs with its topology.
     UtilityDeepBuffer* const deepBuffer = boundDeepBuffer(bindings);
-    const UtilityDeepSettings deep = deepSettings(*GetRenderIndex()->GetRenderDelegate());
+    UtilityDeepSettings deep = deepSettings(*GetRenderIndex()->GetRenderDelegate());
+    deep.opacityOnly = deepBindingIsOpacityOnly(bindings);
     const UtilityUnwrapTarget unwrap = utilityUnwrapTarget(*delegate);
 
     if (unwrap.prim != _unwrapSeen.prim || unwrap.primvar != _unwrapSeen.primvar) {

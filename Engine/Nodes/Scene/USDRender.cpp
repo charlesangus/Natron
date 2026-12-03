@@ -260,6 +260,24 @@ USDRender::initializeKnobs()
     page->addKnob(outputKind);
     _outputKind = outputKind;
 
+    KnobChoicePtr deepContent = createKnob<KnobChoice>(tr("Deep Content"));
+    deepContent->setName(kUSDRenderParamDeepContent);
+    deepContent->setHintToolTip(tr("What a deep output holds. Full has the colour and alpha of each sample and the selected AOVs. "
+                                   "Opacity Only has the alpha and depth of each sample and nothing else, which is all a "
+                                   "holdout or a deep merge of the render's coverage needs, and costs the renderer less "
+                                   "memory."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("full", tr("Full").toStdString(), tr("Colour, alpha, depth and the selected AOVs.").toStdString()));
+        options.push_back(ChoiceOption("opacity", tr("Opacity Only").toStdString(), tr("Alpha and depth only.").toStdString()));
+        deepContent->populateChoices(options);
+        deepContent->setDefaultValue(0);
+    }
+    deepContent->setAnimationEnabled(false);
+    deepContent->setSecret(true);
+    page->addKnob(deepContent);
+    _deepContent = deepContent;
+
     KnobChoicePtr settingsPrim = createKnob<KnobChoice>(tr("Settings Prim"));
     settingsPrim->setName(kUSDRenderParamSettingsPrim);
     settingsPrim->setHintToolTip(tr("The RenderSettings prim whose camera, resolution, aspect ratio conform policy, renderer "
@@ -345,6 +363,25 @@ USDRender::onKnobsLoaded()
     keepLoadedRenderer();
     scheduleSettingsPrimMenuRefresh();
     refreshOutputDataKind();
+    refreshDeepContentVisibility();
+}
+
+void
+USDRender::refreshDeepContentVisibility()
+{
+    const KnobChoicePtr deepContent = _deepContent.lock();
+
+    if (deepContent) {
+        deepContent->setSecret(!isDeepOutput());
+    }
+}
+
+bool
+USDRender::isOpacityOnlyOutput() const
+{
+    const KnobChoicePtr deepContent = _deepContent.lock();
+
+    return deepContent && (deepContent->getActiveEntry().id == "opacity");
 }
 
 bool
@@ -388,6 +425,7 @@ USDRender::knobChanged(KnobI* k,
 
     if (outputKind && (k == outputKind.get())) {
         refreshOutputDataKind();
+        refreshDeepContentVisibility();
 
         return true;
     }
@@ -2869,9 +2907,15 @@ USDRender::render(const RenderActionArgs& args)
 
 void
 USDRender::deepChannelPlan(const SpecAovs* spec,
+                           bool opacityOnly,
                            std::vector<std::pair<std::string, std::string>>* plan)
 {
     plan->clear();
+    if (opacityOnly) {
+        plan->push_back(std::make_pair(std::string("A"), std::string("A")));
+
+        return;
+    }
     for (const char* name : { "R", "G", "B", "A" }) {
         plan->push_back(std::make_pair(std::string(name), std::string(name)));
     }
@@ -2902,7 +2946,7 @@ USDRender::getDeepLayers(double time,
     layers->clear();
     const std::shared_ptr<const SpecAovs> spec = specAovs(time, view, nullptr);
     std::vector<std::pair<std::string, std::string>> plan;
-    deepChannelPlan(spec.get(), &plan);
+    deepChannelPlan(spec.get(), isOpacityOnlyOutput(), &plan);
     std::vector<std::string> names;
     for (const std::pair<std::string, std::string>& channel : plan) {
         names.push_back(channel.first);
@@ -2927,6 +2971,12 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
     HydraRender::Request& request = setup.request;
     HydraRender::Aov deepAov;
     deepAov.name = PXR_NS::TfToken("deep");
+    const bool opacityOnly = isOpacityOnlyOutput();
+    if (opacityOnly) {
+        // No flat AOV is read for it, so none is drawn beside the deep pass.
+        request.aovs.clear();
+        deepAov.settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
+    }
     request.aovs.push_back(deepAov);
     request.aovPixels = std::set<PXR_NS::TfToken>();
     request.planes = 1u << HydraRender::ePlaneColor;
@@ -2973,7 +3023,7 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
     }
 
     std::vector<std::pair<std::string, std::string>> plan;
-    deepChannelPlan(setup.spec.get(), &plan);
+    deepChannelPlan(setup.spec.get(), opacityOnly, &plan);
     std::vector<std::string> channelNames;
     std::vector<int> sources;
     int alphaChannelIndex = 0;

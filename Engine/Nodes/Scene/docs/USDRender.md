@@ -123,6 +123,15 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
   - Deep output takes the same camera, resolution and renderer settings as the
     flat one; Natron Utility's deep merge settings choose how its samples are
     merged.
+- Deep Content (`deepContent`): Full, the default, or Opacity Only. Shown when
+  Output is Deep.
+  - Full has the colour, alpha and AOV layers described under Output.
+  - Opacity Only has the alpha and the depth of each sample (A, Z and ZBack)
+    and no colour or AOV layer. It is what a holdout or a deep merge of the
+    render's coverage needs, and Natron Utility then keeps no colour or AOV
+    values in its per-pixel bins, so the frame takes less memory. The alpha is
+    the same as Full's. A renderer that gives more than that has the rest
+    dropped.
 - Settings Prim (`settingsPrim`): the RenderSettings prim to render with.
   - Stage Default, the default, uses the prim the stage's
     `renderSettingsPrimPath` names: the last USDRenderSettings upstream with

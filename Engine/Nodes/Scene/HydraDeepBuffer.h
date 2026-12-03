@@ -37,6 +37,12 @@
 // Free of USD and of any delegate, so that every delegate returns the same handle from HdRenderBuffer::GetResource()
 // in a VtValue and the host converts it without knowing which renderer made it.
 
+// The aovSettings key of the "deep" AOV that says which channels the delegate gives, and its value for the opacity-only
+// set: Z, ZBack and A, with no colour and no per-sample AOV. Without the key the delegate gives the full set. A delegate
+// that does not know the key gives the full set, and the host drops what it did not ask for.
+#define kHydraDeepAovSettingContent "deepContent"
+#define kHydraDeepAovContentOpacity "opacity"
+
 NATRON_NAMESPACE_ENTER
 
 /**
@@ -106,6 +112,18 @@ struct HydraDeepBuffer {
                          std::uint32_t y) const
     {
         return samples->channels[static_cast<std::size_t>(index)].data() + offset(x, y);
+    }
+
+    // The channels of the opacity-only set, in channelNames' order.
+    static std::vector<std::string> opacityChannelNames()
+    {
+        return { "Z", "ZBack", "A" };
+    }
+
+    // Whether the buffer holds exactly the opacity-only set.
+    bool opacityOnly() const
+    {
+        return channelNames == opacityChannelNames();
     }
 
     bool operator==(const HydraDeepBuffer& other) const

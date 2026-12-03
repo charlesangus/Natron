@@ -29,7 +29,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -497,6 +499,33 @@ std::atomic<std::uint64_t> gSettingsPrimReads { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryEvaluations { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryReuses { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryJoins { 0 };
+std::atomic<bool> gSettingsScopeStoreHookSet { false };
+std::mutex gSettingsScopeStoreHookMutex;
+std::function<void(double)> gSettingsScopeStoreHook;
+
+void
+runSettingsScopeStoreHook(double time)
+{
+    if (!gSettingsScopeStoreHookSet.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::function<void(double)> hook;
+    {
+        const std::lock_guard<std::mutex> l(gSettingsScopeStoreHookMutex);
+        hook = gSettingsScopeStoreHook;
+    }
+    if (hook) {
+        hook(time);
+    }
+}
+
+// A node deactivated or being destroyed has had its worker drained: nothing may be posted for it.
+bool
+isSettingsNodeLive(const NodePtr& node)
+{
+    return node && node->isActivated() && !node->isBeingDestroyed();
+}
+
 std::atomic<std::uint64_t> gSpecAovsComputations { 0 };
 std::atomic<std::uint64_t> gSpecAovsReads { 0 };
 
@@ -661,6 +690,14 @@ std::uint64_t
 USDRender::settingsSummaryJoinCount()
 {
     return gSettingsSummaryJoins.load();
+}
+
+void
+USDRender::setSettingsScopeStoreHookForTesting(const std::function<void(double time)>& hook)
+{
+    const std::lock_guard<std::mutex> l(gSettingsScopeStoreHookMutex);
+    gSettingsScopeStoreHook = hook;
+    gSettingsScopeStoreHookSet.store(bool(hook), std::memory_order_release);
 }
 
 bool
@@ -920,6 +957,7 @@ USDRender::summarizeSettings(double time,
         _settingsSummariesByContent[std::make_tuple(time, view.value(), digest)] = summary;
     }
     if (scoped && summary.read) {
+        runSettingsScopeStoreHook(time);
         // The graph may have moved while the scene was evaluated: the summary is of the scope
         // only if neither the scope nor the node did.
         U64 keyAfter = 0;
@@ -930,6 +968,11 @@ USDRender::summarizeSettings(double time,
                 _settingsSummariesByScope.clear();
             }
             _settingsSummariesByScope[scopeKey] = summary;
+        } else {
+            // Any move of the hash during the read is read again under the current hash: otherwise
+            // the scope keeps no summary until an edit evaluates the scene for it, as only the
+            // main thread's readers ask again on their own.
+            rereadSettingsSummary(time, view);
         }
     }
 
@@ -1055,16 +1098,20 @@ USDRender::postSettingsRead(U64 hash) const
 void
 USDRender::readGivenSettingsSummaries() const
 {
+    // Re-reads asked for during this job go to the next one, which the worker defers while
+    // renders run, rather than being read back to back while the hash keeps moving.
+    std::set<std::pair<double, int>> rereads;
     {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
         _settingsSummariesPosted = false;
+        rereads.swap(_settingsSummariesRereads);
     }
     for (;;) {
         U64 hash = 0;
         bool hasNode = false;
         {
             const NodePtr node = getNode();
-            hasNode = bool(node);
+            hasNode = isSettingsNodeLive(node);
             hash = node ? node->getHashValue() : 0;
         }
         bool found = false;
@@ -1084,10 +1131,38 @@ USDRender::readGivenSettingsSummaries() const
                 ++it;
             }
         }
+        if (!found && !rereads.empty()) {
+            key = *rereads.begin();
+            rereads.erase(rereads.begin());
+            found = true;
+        }
         if (!found || !hasNode) {
             return;
         }
         (void)readSettingsSummary(hash, key.first, ViewIdx(key.second));
+    }
+}
+
+void
+USDRender::rereadSettingsSummary(double time,
+                                 ViewIdx view) const
+{
+    const NodePtr node = getNode();
+    if (!isSettingsNodeLive(node)) {
+        return;
+    }
+    bool post = false;
+    {
+        std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        if (_settingsSummariesRereads.size() >= kMaxSettingsSummaries) {
+            _settingsSummariesRereads.clear();
+        }
+        _settingsSummariesRereads.insert(std::make_pair(time, view.value()));
+        post = !_settingsSummariesPosted;
+        _settingsSummariesPosted = true;
+    }
+    if (post) {
+        postSettingsRead(node->getHashValue());
     }
 }
 

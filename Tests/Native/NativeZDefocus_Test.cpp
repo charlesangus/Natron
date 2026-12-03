@@ -291,7 +291,7 @@ protected:
     }
 
     void checkCellsBlendWithoutDoubling(bool high);
-    void checkNoCellSeams(bool high);
+    void checkNoCellSeams(bool high, const char* lensFile = nullptr);
 
     // Makes the project format width by height, so that a traced lens spans several cells.
     void setFormat(int width,
@@ -1510,7 +1510,8 @@ TEST_F(NativeZDefocusTest, TracedLensBlendsFineCellsWithoutDoubling)
 // cells meet: the step in luminance across them is no larger than across the lines through cells'
 // centres, give or take half.
 void
-NativeZDefocusTest::checkNoCellSeams(bool high)
+NativeZDefocusTest::checkNoCellSeams(bool high,
+                                     const char* lensFile)
 {
     setFormat(128, 96);
     const RectI window(0, 0, 128, 96);
@@ -1524,6 +1525,11 @@ NativeZDefocusTest::checkNoCellSeams(bool high)
     NodePtr zdefocus = makeZDefocus(noise, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
     ASSERT_TRUE(bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, high));
+    if (lensFile) {
+        ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("fromFile")));
+        ASSERT_TRUE(setKnobValue(zdefocus, "lensFile", std::string(lensFile)));
+        ASSERT_TRUE(setKnobValue(zdefocus, kTracedLensParamAnamorphicPlate, std::string(kTracedLensParamAnamorphicPlateSqueezed)));
+    }
 
     RenderedPlane traced;
     ASSERT_TRUE(renderRGBA(zdefocus, window, &traced));
@@ -1598,6 +1604,11 @@ TEST_F(NativeZDefocusTest, TracedLensShowsNoCellSeams)
 TEST_F(NativeZDefocusTest, TracedLensShowsNoFineCellSeams)
 {
     checkNoCellSeams(true);
+}
+
+TEST_F(NativeZDefocusTest, AnamorphicLensShowsNoCellSeams)
+{
+    checkNoCellSeams(false, NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx");
 }
 
 // Lens Quality sets the traced lens's cell: 32 pixels at Draft, 16 at High, and the procedural
@@ -1900,6 +1911,45 @@ TEST_F(NativeZDefocusTest, GoldenTracedLens)
             checkGolden(zdefocus, "ZDefocus", "ZDefocus_traced_" + c.name + "_rgba_s05", 1);
         }
     }
+}
+
+// The 2x anamorphic fixture lens on a 3 x 3 grid of points at one depth, on a desqueezed plate,
+// so each point's bokeh shows the 2D field table.
+TEST_F(NativeZDefocusTest, GoldenAnamorphicLens)
+{
+    GpuPlacementOffGuard cpuOnly;
+
+    ProjectPtr project = getApp()->getProject();
+    project->reset(false, true);
+    project->setAutoSetProjectFormatEnabled(true);
+    project->setOrAddProjectFormat(Format(0, 0, kGoldenWidth, kGoldenHeight, "nativeGolden64x48", 1.));
+
+    NodePtr grid = makeConstant(RectI(0, 0, kGoldenWidth, kGoldenHeight), { 0., 0., 0., 0.3 });
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            const int x = 8 + column * 24;
+            const int y = 6 + row * 18;
+            NodePtr point = makeConstant(RectI(x, y, x + 2, y + 2), { 4., 4., 4., 0. });
+            setBlackOutside(point, true);
+            NodePtr plus = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
+            ASSERT_TRUE(bool(point) && bool(plus));
+            ASSERT_TRUE(setKnobValue(plus, kNativeMergeParamOperation, std::string("plus")));
+            connectNodes(grid, plus, 0, true);
+            connectNodes(point, plus, 1, true);
+            grid = plus;
+        }
+    }
+
+    NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("fromFile")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensFile", std::string(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx")));
+    ASSERT_TRUE(setKnobValue(zdefocus, kTracedLensParamAnamorphicPlate, std::string(kTracedLensParamAnamorphicPlateDesqueezed)));
+
+    checkGolden(zdefocus, "ZDefocus", "ZDefocus_anamorphic_desqueezed_rgba_s1", 0);
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
 }
 
 // Under Stretch bokeh far larger than the image read only the source and the window, the slice

@@ -36,6 +36,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <span>
 #include <string>
 #include <utility>
@@ -1193,7 +1194,9 @@ TEST_F(GeoTexturePaintTest, ErrorClearsWhenFixed)
 /**
  * A cube with uv from GeoUVFlatten, laid out over UDIM tiles by GeoUVLayout, feeding both a
  * GeoTexturePaint and GeoToUSD into a USDTexturePaint, each with a session through viewCamera()
- * and Output Mode Paint Only: the bases differ by design.
+ * and Output Mode Paint Only: the bases differ by design. Each 2 by 2 face is an island packed at
+ * Fixed Scale 0.2, so 0.4 uv wide: four fit in tile 1001 and the other two go to 1002, every
+ * island packed and the tiles compared few.
  **/
 class GeoTexturePaintParity
     : public GeoTexturePaintTest {
@@ -1225,7 +1228,7 @@ protected:
         getKnob<KnobChoice>(uvLayout, kGeoUVLayoutParamPackInto)->setValueFromID("udim", 0);
         getKnob<KnobBool>(uvLayout, kGeoUVLayoutParamScaleIslandsToMatchSurfaceArea)->setValue(true);
         getKnob<KnobChoice>(uvLayout, kGeoUVLayoutParamScale)->setValueFromID("fixed", 0);
-        getKnob<KnobDouble>(uvLayout, kGeoUVLayoutParamFixedScale)->setValue(0.9);
+        getKnob<KnobDouble>(uvLayout, kGeoUVLayoutParamFixedScale)->setValue(0.2);
         connectNodes(primitive, flatten, 0, true);
         connectNodes(flatten, uvLayout, 0, true);
         connectNodes(uvLayout, toUsd, kGeoToUSDInputGeometry, true);
@@ -1261,11 +1264,19 @@ protected:
         }
     }
 
-    // Every UDIM tile the layout may fill at time, rendered by both and compared texel for texel.
+    // Every UDIM tile the layout fills at time, rendered by both and compared texel for texel.
     void expectSameTiles(double time)
     {
+        std::set<int> tiles;
+        std::set<int> usdTiles;
+        std::string error;
+        ASSERT_TRUE(getPaint(_geo)->getCoveredTiles(time, ViewIdx(0), &tiles, &error)) << error;
+        ASSERT_TRUE(getPaint(_usd)->getCoveredTiles(time, ViewIdx(0), &usdTiles, &error)) << error;
+        EXPECT_TRUE(tiles == usdTiles) << "both cover the same tiles";
+        ASSERT_FALSE(tiles.empty());
+        EXPECT_LE(tiles.size(), 2u) << "the layout packs every island into tiles 1001 and 1002";
         std::size_t painted = 0;
-        for (int tile = 1001; tile <= 1010; ++tile) {
+        for (int tile : tiles) {
             SCOPED_TRACE(tile);
             getKnob<KnobInt>(_geo, kTexturePaintParamOutputTile)->setValue(tile);
             getKnob<KnobInt>(_usd, kTexturePaintParamOutputTile)->setValue(tile);

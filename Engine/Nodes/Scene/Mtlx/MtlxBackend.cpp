@@ -91,6 +91,21 @@ void
 MtlxExpansion::setOutput(const std::string& output, const MtlxConnection& connection)
 {
     _outputs[output] = connection;
+    _trailing.erase(output);
+}
+
+void
+MtlxExpansion::setSplitOutput(const std::string& output, const std::vector<MtlxConnection>& ports)
+{
+    if (ports.empty()) {
+        return;
+    }
+    _outputs[output] = ports.front();
+    if (ports.size() > 1) {
+        _trailing[output].assign(ports.begin() + 1, ports.end());
+    } else {
+        _trailing.erase(output);
+    }
 }
 
 bool

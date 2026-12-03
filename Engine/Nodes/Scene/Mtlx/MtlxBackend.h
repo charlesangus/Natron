@@ -32,6 +32,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "Engine/Nodes/Scene/Mtlx/MtlxNetwork.h"
 
@@ -86,6 +87,15 @@ public:
     void setOutput(const std::string& output, const MtlxConnection& connection);
 
     /**
+     * @brief Says that one MaterialX output is several native connections, in order, such as the
+     * three-wide part of a color4 and then its fourth component. A downstream expansion reading the
+     * output gets the first in its source connections and the rest in MtlxNode::trailing; a node
+     * mapped without expand, and a terminal, take one connection, so reading a split output there
+     * is untranslatable. ports must not be empty.
+     **/
+    void setSplitOutput(const std::string& output, const std::vector<MtlxConnection>& ports);
+
+    /**
      * @brief A native node already in the network, such as one an input connection points at. Null
      * when there is none by that name. Hooks that scale or fold an upstream value read it and add a
      * modified copy; they never change the original, which other nodes may share.
@@ -95,6 +105,14 @@ public:
     const std::map<std::string, MtlxConnection>& outputs() const
     {
         return _outputs;
+    }
+
+    /**
+     * @brief For each split output, the connections after the first.
+     **/
+    const std::map<std::string, std::vector<MtlxConnection>>& trailingOutputs() const
+    {
+        return _trailing;
     }
 
     /**
@@ -114,6 +132,7 @@ private:
     std::set<std::string>& _usedNames;
     bool _ownNameUsed = false;
     std::map<std::string, MtlxConnection> _outputs;
+    std::map<std::string, std::vector<MtlxConnection>> _trailing;
     std::string _error;
 };
 

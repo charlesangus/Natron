@@ -41,6 +41,7 @@
 #include <QString>
 #include <QTemporaryDir>
 
+#include <pxr/base/gf/vec4f.h>
 #include <pxr/imaging/hd/material.h>
 #include <pxr/imaging/hd/materialNetwork2Interface.h>
 
@@ -54,6 +55,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesColour.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesMath.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
@@ -302,6 +304,131 @@ describe(const MtlxTranslation& translation)
     return text;
 }
 
+// A node under a name of its own, for chains whose last node is called N.
+std::string
+named(const char* name,
+      const char* category,
+      const char* type,
+      const std::string& inputs)
+{
+    return std::string("  <") + category + " name=\"" + name + "\" type=\"" + type + "\">\n" + inputs + "  </" + category + ">\n";
+}
+
+// The three colour channels of a color4 node, as the colour result of the test node N.
+std::string
+colourOf(const char* node)
+{
+    return named("N", "convert", "color3", link("in", "color4", node));
+}
+
+// One channel of a node, as the float result of the test node N.
+std::string
+channelOf(const char* node,
+          const char* type,
+          int index)
+{
+    return named("N", "extract", "float", link("in", type, node) + attr("index", "integer", std::to_string(index)));
+}
+
+float
+lumaOf(float r,
+       float g,
+       float b)
+{
+    return r * 0.2722287f + g * 0.6740818f + b * 0.0536895f;
+}
+
+std::vector<Family>
+colourFamilies()
+{
+    const float luma = lumaOf(0.5f, 0.25f, 0.75f);
+    const std::string fg4 = "0.5, 0.25, 0.125, 0.5";
+    const std::string bg4 = "0.2, 0.4, 0.6, 0.75";
+    const std::string lin = "0.5, 0.5, 0.5";
+    const float linear = std::pow((0.5f + 0.055f) / 1.055f, 2.4f);
+    const auto blend = [](const char* category, const char* type, const std::string& fg, const std::string& bg, const std::string& mix) {
+        return op(category, type, attr("fg", type, fg) + attr("bg", type, bg) + attr("mix", "float", mix));
+    };
+    const auto composite = [&](const char* category) {
+        return named("C", category, "color4", attr("fg", "color4", fg4) + attr("bg", "color4", bg4) + attr("mix", "float", "1"));
+    };
+    return {
+        { "combine3 color3", op("combine3", "color3", attr("in1", "float", "0.1") + attr("in2", "float", "0.2") + attr("in3", "float", "0.3")), "color3", { 0.1f, 0.2f, 0.3f }, true },
+        { "combine3 color3 connected", constantNode("A", "float", "0.2") + op("combine3", "color3", attr("in1", "float", "0.1") + link("in2", "float", "A") + attr("in3", "float", "0.3")), "color3", { 0.1f, 0.2f, 0.3f }, true },
+        { "extract color3", op("extract", "float", attr("in", "color3", "0.1, 0.2, 0.3") + attr("index", "integer", "1")), "float", { 0.2f, 0.2f, 0.2f }, false },
+        { "combine2 color4CF colour", named("C", "combine2", "color4", attr("in1", "color3", "0.1, 0.2, 0.3") + attr("in2", "float", "0.5")) + colourOf("C"), "color3", { 0.1f, 0.2f, 0.3f }, true },
+        { "combine2 color4CF alpha", named("C", "combine2", "color4", attr("in1", "color3", "0.1, 0.2, 0.3") + attr("in2", "float", "0.5")) + channelOf("C", "color4", 3), "float", { 0.5f, 0.5f, 0.5f }, false },
+        { "combine4 vector4 third", named("C", "combine4", "vector4", attr("in1", "float", "0.1") + attr("in2", "float", "0.2") + attr("in3", "float", "0.3") + attr("in4", "float", "0.4")) + channelOf("C", "vector4", 2), "float", { 0.3f, 0.3f, 0.3f }, false },
+        { "combine2 vector4VV last", named("C", "combine2", "vector4", attr("in1", "vector2", "0.1, 0.2") + attr("in2", "vector2", "0.3, 0.4")) + channelOf("C", "vector4", 3), "float", { 0.4f, 0.4f, 0.4f }, false },
+        { "add color4 through a split value", named("C", "add", "color4", attr("in1", "color4", fg4) + attr("in2", "color4", bg4)) + channelOf("C", "color4", 3), "float", { 1.25f, 1.25f, 1.25f }, false },
+        { "multiply vector4 by float", named("C", "multiply", "vector4", attr("in1", "vector4", fg4) + attr("in2", "float", "2")) + channelOf("C", "vector4", 3), "float", { 1.f, 1.f, 1.f }, false },
+        { "dot color3", op("dot", "color3", attr("in", "color3", "0.1, 0.2, 0.3")), "color3", { 0.1f, 0.2f, 0.3f }, true },
+        { "mix float", blend("mix", "float", "0.6", "0.2", "0.25"), "float", { 0.3f, 0.3f, 0.3f }, false },
+        { "mix color3 by color3", op("mix", "color3", attr("fg", "color3", "0.6, 0.8, 1") + attr("bg", "color3", "0.2, 0.4, 0.6") + attr("mix", "color3", "0, 0.5, 1")), "color3", { 0.2f, 0.6f, 1.f }, true },
+        { "mix color4 alpha", named("C", "mix", "color4", attr("fg", "color4", fg4) + attr("bg", "color4", bg4) + attr("mix", "float", "0.5")) + channelOf("C", "color4", 3), "float", { 0.625f, 0.625f, 0.625f }, false },
+        { "remap float", op("remap", "float", attr("in", "float", "0.5") + attr("inlow", "float", "0") + attr("inhigh", "float", "1") + attr("outlow", "float", "1") + attr("outhigh", "float", "3")), "float", { 2.f, 2.f, 2.f }, false },
+        { "remap color3 with float bounds", op("remap", "color3", attr("in", "color3", "0.25, 0.5, 0.75") + attr("inlow", "float", "0") + attr("inhigh", "float", "1") + attr("outlow", "float", "0") + attr("outhigh", "float", "2")), "color3", { 0.5f, 1.f, 1.5f }, true },
+        { "luminance color3", op("luminance", "color3", attr("in", "color3", "0.5, 0.25, 0.75")), "color3", { luma, luma, luma }, true },
+        { "rgbtohsv color3", op("rgbtohsv", "color3", attr("in", "color3", "0.5, 0.25, 0.75")), "color3", { 0.75f, 2.f / 3.f, 0.75f }, true },
+        { "hsvtorgb color3", op("hsvtorgb", "color3", attr("in", "color3", "0.75, 0.5, 0.8")), "color3", { 0.6f, 0.4f, 0.8f }, true },
+        { "premult color4", named("C", "premult", "color4", attr("in", "color4", "0.5, 0.25, 1, 0.5")) + colourOf("C"), "color3", { 0.25f, 0.125f, 0.5f }, true },
+        { "unpremult color4", named("C", "unpremult", "color4", attr("in", "color4", "0.25, 0.125, 0.5, 0.5")) + colourOf("C"), "color3", { 0.5f, 0.25f, 1.f }, true },
+        { "plus color3", blend("plus", "color3", "0.1, 0.2, 0.3", "0.4, 0.4, 0.4", "0.5"), "color3", { 0.45f, 0.5f, 0.55f }, true },
+        { "minus color3", blend("minus", "color3", "0.1, 0.2, 0.3", "0.4, 0.4, 0.4", "0.5"), "color3", { 0.35f, 0.3f, 0.25f }, true },
+        { "difference float", blend("difference", "float", "0.2", "0.5", "1"), "float", { 0.3f, 0.3f, 0.3f }, false },
+        { "screen float", blend("screen", "float", "0.5", "0.5", "1"), "float", { 0.75f, 0.75f, 0.75f }, false },
+        { "burn float", blend("burn", "float", "0.5", "0.75", "1"), "float", { 0.5f, 0.5f, 0.5f }, false },
+        { "burn float below the epsilon", blend("burn", "float", "0", "0.75", "1"), "float", { 0.f, 0.f, 0.f }, false },
+        { "dodge float", blend("dodge", "float", "0.5", "0.25", "1"), "float", { 0.5f, 0.5f, 0.5f }, false },
+        { "dodge color3", blend("dodge", "color3", "0.5, 0.5, 0.5", "0.25, 0.1, 0.4", "1"), "color3", { 0.5f, 0.2f, 0.8f }, true },
+        { "inside float", op("inside", "float", attr("in", "float", "0.8") + attr("mask", "float", "0.25")), "float", { 0.2f, 0.2f, 0.2f }, false },
+        { "outside color3", op("outside", "color3", attr("in", "color3", "0.4, 0.8, 0.2") + attr("mask", "float", "0.5")), "color3", { 0.2f, 0.4f, 0.1f }, true },
+        { "over colour", composite("over") + colourOf("C"), "color3", { 0.6f, 0.45f, 0.425f }, true },
+        { "over alpha", composite("over") + channelOf("C", "color4", 3), "float", { 0.5f + 0.75f * 0.5f, 0.5f + 0.75f * 0.5f, 0.5f + 0.75f * 0.5f }, false },
+        { "in colour", composite("in") + colourOf("C"), "color3", { 0.375f, 0.1875f, 0.09375f }, true },
+        { "out colour", composite("out") + colourOf("C"), "color3", { 0.125f, 0.0625f, 0.03125f }, true },
+        { "mask colour", composite("mask") + colourOf("C"), "color3", { 0.1f, 0.2f, 0.3f }, true },
+        { "matte colour", composite("matte") + colourOf("C"), "color3", { 0.35f, 0.325f, 0.3625f }, true },
+        { "disjointover colour", composite("disjointover") + colourOf("C"), "color3", { 0.5f + 0.2f * (0.5f / 0.75f), 0.25f + 0.4f * (0.5f / 0.75f), 0.125f + 0.6f * (0.5f / 0.75f) }, true },
+        { "disjointover alpha", composite("disjointover") + channelOf("C", "color4", 3), "float", { 1.f, 1.f, 1.f }, false },
+        { "contrast color3", op("contrast", "color3", attr("in", "color3", "0.2, 0.5, 0.8") + attr("amount", "color3", "0.5, 0.5, 0.5") + attr("pivot", "color3", lin)), "color3", { 0.35f, 0.5f, 0.65f }, true },
+        { "saturate color3 to grey", op("saturate", "color3", attr("in", "color3", "0.5, 0.25, 0.75") + attr("amount", "float", "0")), "color3", { luma, luma, luma }, true },
+        { "smoothstep color3", op("smoothstep", "color3", attr("in", "color3", "0.25, 0.25, 0.25") + attr("low", "color3", "0, 0, 0") + attr("high", "color3", "1, 1, 1")), "color3", { 0.15625f, 0.15625f, 0.15625f }, true },
+        { "srgb texture to linear", op("srgb_texture_to_lin_rec709", "color3", attr("in", "color3", lin)), "color3", { linear, linear, linear }, true },
+    };
+}
+
+// Two nodes in a row: A feeds the input of B, which feeds the emission.
+HdMaterialNetwork2
+chainOf(const std::string& nodeDefA,
+        const std::map<std::string, VtValue>& valuesA,
+        const std::string& nodeDefB,
+        const std::string& input)
+{
+    HdMaterialNetwork2 network = networkOf(nodeDefB, {});
+    HdMaterialNode2 first;
+    first.nodeTypeId = TfToken(nodeDefA);
+    for (const auto& value : valuesA) {
+        first.parameters[TfToken(value.first)] = value.second;
+    }
+    network.nodes[SdfPath("/Mat/A")] = first;
+    network.nodes[SdfPath("/Mat/N")].inputConnections[TfToken(input)] = { HdMaterialConnection2 { SdfPath("/Mat/A"), TfToken("out") } };
+
+    return network;
+}
+
+MtlxTranslation
+translateChain(const std::string& nodeDefA,
+               const std::map<std::string, VtValue>& valuesA,
+               const std::string& nodeDefB,
+               const std::string& input)
+{
+    HdMaterialNetwork2 network = chainOf(nodeDefA, valuesA, nodeDefB, input);
+    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
+
+    return MtlxTranslator(*mtlxCyclesBackend(), MtlxLibrary::standard()).translate(&networkInterface);
+}
+
 const std::set<std::string>&
 familyCategories()
 {
@@ -354,6 +481,33 @@ TEST(MtlxCyclesMath, MatrixNodesAreUnsupportedExceptTheConstantTransforms)
     for (const char* name : { "ND_transformmatrix_vector3", "ND_transformmatrix_vector3M4", "ND_transformmatrix_vector2M3", "ND_transformvector_vector3", "ND_transformpoint_vector3", "ND_transformnormal_vector3" }) {
         EXPECT_TRUE(backend->mapping(name) != nullptr) << name;
     }
+}
+
+TEST(MtlxCyclesMath, WideVariantsAreMappedAndOnlyMatrixNodesAreUnsupported)
+{
+    const std::shared_ptr<const MtlxBackend> backend = mtlxCyclesBackend();
+    for (const char* name : { "ND_add_color4", "ND_multiply_vector4FA", "ND_normalize_vector4", "ND_magnitude_vector4", "ND_dotproduct_vector4", "ND_clamp_color4", "ND_ifgreater_color4", "ND_switch_vector4", "ND_transformmatrix_vector4" }) {
+        EXPECT_TRUE(backend->mapping(name) != nullptr) << name;
+    }
+    for (const MtlxCyclesMathUnsupported& entry : mtlxCyclesMathUnsupported()) {
+        EXPECT_EQ(std::string::npos, entry.nodeDef.find("color4")) << entry.nodeDef;
+        EXPECT_EQ(std::string::npos, entry.nodeDef.find("vector4_vector4")) << entry.nodeDef;
+    }
+}
+
+TEST(MtlxCyclesMath, WideValueFlowsThroughTwoExpandedNodesAsTwoConnections)
+{
+    const std::map<std::string, VtValue> wide = { { "in1", VtValue(GfVec4f(0.5f, 0.25f, 0.125f, 0.5f)) }, { "in2", VtValue(GfVec4f(0.2f, 0.4f, 0.6f, 0.75f)) } };
+    const MtlxTranslation translation = translateChain("ND_add_color4", wide, "ND_extract_color4", "in");
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(1, countNodes(translation, "cycles_vector_math"));
+    EXPECT_GE(countNodes(translation, "cycles_math"), 1);
+}
+
+TEST(MtlxCyclesMath, WideValueIsUntranslatableAtASingleConnectionTerminal)
+{
+    const MtlxTranslation translation = translate("ND_add_color4", { { "in1", VtValue(GfVec4f(0.5f, 0.25f, 0.125f, 0.5f)) }, { "in2", VtValue(GfVec4f(0.2f, 0.4f, 0.6f, 0.75f)) } });
+    EXPECT_FALSE(translation.translated());
 }
 
 TEST(MtlxCyclesMath, BinaryFloatMathBecomesOneMathNode)
@@ -412,6 +566,83 @@ TEST(MtlxCyclesMath, UnknownSpaceIsUntranslatable)
 {
     const MtlxTranslation translation = translate("ND_transformvector_vector3", { { "in", VtValue(GfVec3f(1.f, 2.f, 3.f)) }, { "fromspace", VtValue(std::string("tangent")) }, { "tospace", VtValue(std::string("world")) } });
     EXPECT_FALSE(translation.translated());
+}
+
+TEST(MtlxCyclesColour, EveryColourNodeDefIsMappedOrListedUnsupported)
+{
+    std::set<std::string> unsupported;
+    for (const MtlxCyclesColourUnsupported& entry : mtlxCyclesColourUnsupported()) {
+        EXPECT_FALSE(entry.reason.empty()) << entry.nodeDef;
+        unsupported.insert(entry.nodeDef);
+    }
+    const std::set<std::string> categories = { "extract", "combine2", "combine3", "combine4", "dot", "mix", "remap", "luminance", "rgbtohsv", "hsvtorgb", "premult", "unpremult",
+                                               "burn", "dodge", "screen", "difference", "plus", "minus", "disjointover", "over", "in", "out", "mask", "matte", "inside", "outside" };
+    const std::shared_ptr<const MtlxBackend> backend = mtlxCyclesBackend();
+    int mapped = 0;
+    for (const MaterialX::NodeDefPtr& nodeDef : MtlxLibrary::standard().document()->getNodeDefs()) {
+        const std::string type = nodeDef->getType();
+        if (!categories.count(nodeDef->getNodeString()) || !nodeDef->getNamespace().empty() || MtlxLibrary::graphImplementation(nodeDef)
+            || (type.size() >= 6 && type.compare(type.size() - 6, 6, "shader") == 0)) {
+            continue;
+        }
+        const std::string name = nodeDef->getQualifiedName(nodeDef->getName());
+        const bool isMapped = backend->mapping(name) != nullptr;
+        EXPECT_NE(isMapped, unsupported.count(name) != 0) << name << (isMapped ? " is mapped and listed unsupported" : " is neither mapped nor listed unsupported");
+        mapped += isMapped ? 1 : 0;
+    }
+    EXPECT_GT(mapped, 60);
+}
+
+TEST(MtlxCyclesColour, OnlyNonNumericAndMatrixNodesAreUnsupported)
+{
+    for (const MtlxCyclesColourUnsupported& entry : mtlxCyclesColourUnsupported()) {
+        const bool expected = entry.nodeDef.find("matrix") != std::string::npos || entry.nodeDef.find("string") != std::string::npos || entry.nodeDef.find("filename") != std::string::npos;
+        EXPECT_TRUE(expected) << entry.nodeDef << ": " << entry.reason;
+    }
+}
+
+TEST(MtlxCyclesColour, NodeGraphDefinitionsInlineToMappedNodes)
+{
+    for (const char* name : { "ND_contrast_color3", "ND_contrast_color4", "ND_range_color3", "ND_hsvadjust_color3", "ND_saturate_color3", "ND_saturate_color4", "ND_colorcorrect_color3",
+                              "ND_overlay_color3", "ND_smoothstep_color3", "ND_separate3_color3", "ND_separate4_color4", "ND_convert_color3_vector3", "ND_convert_float_color3",
+                              "ND_srgb_texture_to_lin_rec709_color3", "ND_lin_rec709_to_srgb_texture_color4", "ND_acescg_to_lin_rec709_color3", "ND_lin_rec709_to_acescg_color4" }) {
+        const MtlxTranslation translation = translate(name, {});
+        EXPECT_TRUE(translation.translated()) << name << "\n"
+                                              << describe(translation);
+    }
+}
+
+TEST(MtlxCyclesColour, ChannelNodesWireIntoSeparateAndCombineNodes)
+{
+    const std::map<std::string, VtValue> colour = { { "in1", VtValue(GfVec3f(0.1f, 0.2f, 0.3f)) }, { "in2", VtValue(GfVec3f(0.2f, 0.2f, 0.2f)) } };
+    const MtlxTranslation extract = translateChain("ND_add_color3", colour, "ND_extract_color3", "in");
+    ASSERT_TRUE(extract.translated()) << describe(extract);
+    EXPECT_EQ(1, countNodes(extract, "cycles_separate_color"));
+    const MtlxTranslation hsv = translateChain("ND_add_color3", colour, "ND_rgbtohsv_color3", "in");
+    ASSERT_TRUE(hsv.translated()) << describe(hsv);
+    EXPECT_EQ(1, countNodes(hsv, "cycles_separate_color"));
+    EXPECT_EQ(1, countNodes(hsv, "cycles_combine_color"));
+}
+
+TEST(MtlxCyclesColour, CompositingNodesUseMathAndVectorMath)
+{
+    const MtlxTranslation mask = translateChain("ND_add_float", { { "in1", VtValue(0.25f) }, { "in2", VtValue(0.5f) } }, "ND_inside_float", "in");
+    ASSERT_TRUE(mask.translated()) << describe(mask);
+    EXPECT_EQ(2, countNodes(mask, "cycles_math"));
+    const MtlxTranslation blend = translate("ND_plus_color3", { { "fg", VtValue(GfVec3f(0.1f, 0.2f, 0.3f)) }, { "bg", VtValue(GfVec3f(0.4f, 0.4f, 0.4f)) }, { "mix", VtValue(0.5f) } });
+    ASSERT_TRUE(blend.translated()) << describe(blend);
+    EXPECT_GT(countNodes(blend, "cycles_vector_math"), 0);
+}
+
+TEST(MtlxCyclesColour, AdjustmentNodesUseDotProductAndHsvNodes)
+{
+    const std::map<std::string, VtValue> colour = { { "in1", VtValue(GfVec3f(0.1f, 0.2f, 0.3f)) }, { "in2", VtValue(GfVec3f(0.2f, 0.2f, 0.2f)) } };
+    const MtlxTranslation luminance = translateChain("ND_add_color3", colour, "ND_luminance_color3", "in");
+    ASSERT_TRUE(luminance.translated()) << describe(luminance);
+    EXPECT_EQ(2, countNodes(luminance, "cycles_vector_math"));
+    const MtlxTranslation hsv = translateChain("ND_add_color3", colour, "ND_hsvtorgb_color3", "in");
+    ASSERT_TRUE(hsv.translated()) << describe(hsv);
+    EXPECT_EQ(1, countNodes(hsv, "cycles_combine_color"));
 }
 
 class USDRenderCyclesMtlxMathTest
@@ -517,7 +748,11 @@ TEST_F(USDRenderCyclesMtlxMathTest, EveryFamilyRendersItsExpectedValueAtTheCentr
         return;
     }
     const std::size_t centre = ((std::size_t)(kSize / 2) * (std::size_t)kSize + (std::size_t)(kSize / 2)) * 4;
-    for (const Family& family : families()) {
+    std::vector<Family> all = families();
+    for (const Family& family : colourFamilies()) {
+        all.push_back(family);
+    }
+    for (const Family& family : all) {
         std::vector<float> pixels;
         NodePtr render;
         ASSERT_TRUE(renderMaterial(emissionDocument(family), &pixels, &render)) << family.name;

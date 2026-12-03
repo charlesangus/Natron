@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <utility>
+#include <vector>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -45,6 +46,7 @@
 #endif
 
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesClosures.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesColour.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesMath.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesSurfaces.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
@@ -313,7 +315,17 @@ mtlxCyclesInput(const MtlxExpansion& expansion, const std::string& input, MtlxCy
     const MtlxNode& source = expansion.source();
     const auto connection = source.connections.find(input);
     if (connection != source.connections.end()) {
-        return isFourWide(kind) ? MtlxCyclesValue() : mtlxCyclesConnected(kind, connection->second);
+        if (!isFourWide(kind)) {
+            return mtlxCyclesConnected(kind, connection->second);
+        }
+        const auto trailing = source.trailing.find(input);
+        if (trailing == source.trailing.end() || trailing->second.size() != 1) {
+            return MtlxCyclesValue();
+        }
+        MtlxCyclesValue value = mtlxCyclesConnected(kind, connection->second);
+        value.alphaConnected = true;
+        value.alphaConnection = trailing->second.front();
+        return value;
     }
     const auto found = source.parameters.find(input);
     if (found == source.parameters.end()) {
@@ -531,7 +543,7 @@ mtlxCyclesConnection(MtlxExpansion& expansion, const std::string& suffix, const 
         return expansion.fail("a value has no native form");
     }
     if (isFourWide(value.kind)) {
-        return expansion.fail("a vector4 or color4 cannot leave the node as one native output");
+        return expansion.fail("a vector4 or color4 is two native connections, not one");
     }
     if (value.connected) {
         *connection = value.connection;
@@ -551,6 +563,21 @@ mtlxCyclesConnection(MtlxExpansion& expansion, const std::string& suffix, const 
 bool
 mtlxCyclesOutput(MtlxExpansion& expansion, const std::string& output, const MtlxCyclesValue& value)
 {
+    if (!value.valid) {
+        return expansion.fail("a value has no native form");
+    }
+    if (isFourWide(value.kind)) {
+        MtlxCyclesValue main = value;
+        main.kind = isColour(value.kind) ? MtlxCyclesKind::Colour3 : MtlxCyclesKind::Vector3;
+        const MtlxCyclesValue alpha = value.alphaConnected ? mtlxCyclesConnected(MtlxCyclesKind::Float, value.alphaConnection)
+                                                           : mtlxCyclesConstant(MtlxCyclesKind::Float, value.constant[3]);
+        MtlxConnection ports[2];
+        if (!mtlxCyclesConnection(expansion, output + "_out", main, &ports[0]) || !mtlxCyclesConnection(expansion, output + "_alpha", alpha, &ports[1])) {
+            return false;
+        }
+        expansion.setSplitOutput(output, std::vector<MtlxConnection>(ports, ports + 2));
+        return true;
+    }
     MtlxConnection connection;
     if (!mtlxCyclesConnection(expansion, output + "_out", value, &connection)) {
         return false;
@@ -567,6 +594,7 @@ buildCyclesBackend(bool directSurfaces)
     mapConstants(*backend);
     mapMultiplies(*backend);
     mapMtlxCyclesMath(*backend);
+    mapMtlxCyclesColour(*backend);
     mapGeometry(*backend);
     mapMtlxCyclesClosures(*backend);
     if (directSurfaces) {

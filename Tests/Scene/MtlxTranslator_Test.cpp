@@ -605,6 +605,111 @@ TEST(MtlxTranslator, ApproximateParameterAtDefaultRecordsNothing)
     EXPECT_TRUE(translation.approximations.empty());
 }
 
+namespace {
+
+// ND_add_color4 as a node of two native connections (the colour and the alpha) and ND_multiply_color4
+// as a node that reads both and leaves as one connection.
+MtlxBackend
+splitBackend(size_t ports)
+{
+    MtlxBackend backend = surfaceBackend();
+
+    MtlxNodeMapping add;
+    add.expand = [ports](MtlxExpansion& e) {
+        MtlxNode pair;
+        pair.nodeDef = "test_pair";
+        const std::string pairName = e.addNode("pair", pair);
+        std::vector<MtlxConnection> outputs = { MtlxConnection { pairName, "colour" }, MtlxConnection { pairName, "alpha" } };
+        outputs.resize(ports);
+        e.setSplitOutput("out", outputs);
+        return true;
+    };
+    backend.map("ND_add_color4", add);
+
+    MtlxNodeMapping multiply;
+    multiply.expand = [](MtlxExpansion& e) {
+        const auto colour = e.source().connections.find("in1");
+        const auto alpha = e.source().trailing.find("in1");
+        if (colour == e.source().connections.end() || alpha == e.source().trailing.end() || alpha->second.size() != 1) {
+            return e.fail("needs a colour and an alpha connection");
+        }
+        MtlxNode scale;
+        scale.nodeDef = "test_scale";
+        scale.connections["colour"] = colour->second;
+        scale.connections["alpha"] = alpha->second.front();
+        e.setOutput("out", MtlxConnection { e.addNode(std::string(), scale), "result" });
+        return true;
+    };
+    backend.map("ND_multiply_color4", multiply);
+    return backend;
+}
+
+HdMaterialNetwork2
+splitNetwork(const std::string& reader)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    HdMaterialNode2 add;
+    add.nodeTypeId = TfToken("ND_add_color4");
+    network.nodes[SdfPath("/Mat/Add")] = add;
+    if (reader.empty()) {
+        network.nodes[SdfPath("/Mat/Surface")].inputConnections[TfToken("base_color")] = { HdMaterialConnection2 { SdfPath("/Mat/Add"), TfToken("out") } };
+        return network;
+    }
+    addUpstream(network, "/Mat/Reader", reader, "base_color");
+    network.nodes[SdfPath("/Mat/Reader")].inputConnections[TfToken("in1")] = { HdMaterialConnection2 { SdfPath("/Mat/Add"), TfToken("out") } };
+    return network;
+}
+
+} // namespace
+
+TEST(MtlxTranslator, SplitOutputReachesAnExpansionAsTwoConnections)
+{
+    HdMaterialNetwork2 network = splitNetwork("ND_multiply_color4");
+    const MtlxTranslation translation = translate(network, splitBackend(2));
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    expectWellFormed(translation.network);
+    ASSERT_EQ(1u, translation.network.nodes.count("Reader"));
+    const MtlxNode& scale = translation.network.nodes.at("Reader");
+    EXPECT_EQ("test_scale", scale.nodeDef);
+    ASSERT_EQ(1u, scale.connections.count("colour"));
+    ASSERT_EQ(1u, scale.connections.count("alpha"));
+    EXPECT_EQ("colour", scale.connections.at("colour").output);
+    EXPECT_EQ("alpha", scale.connections.at("alpha").output);
+    EXPECT_EQ(scale.connections.at("colour").node, scale.connections.at("alpha").node);
+    EXPECT_EQ("test_pair", translation.network.nodes.at(scale.connections.at("colour").node).nodeDef);
+    ASSERT_EQ(1u, translation.network.nodes.at("Surface").connections.count("diffuse"));
+    EXPECT_EQ("result", translation.network.nodes.at("Surface").connections.at("diffuse").output);
+}
+
+TEST(MtlxTranslator, SplitOutputIsUntranslatableAtADirectMapping)
+{
+    HdMaterialNetwork2 network = splitNetwork(std::string());
+    const MtlxTranslation translation = translate(network, splitBackend(2));
+
+    EXPECT_FALSE(translation.translated());
+    EXPECT_TRUE(hasUntranslatable(translation, MtlxUntranslatable::Reason::NotSupported, "/Mat/Surface", "ND_standard_surface_surfaceshader")) << describe(translation);
+}
+
+TEST(MtlxTranslator, SplitOutputOfOnePortBehavesAsASingleOutput)
+{
+    HdMaterialNetwork2 network = splitNetwork(std::string());
+    const MtlxTranslation translation = translate(network, splitBackend(1));
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    ASSERT_EQ(1u, translation.network.nodes.at("Surface").connections.count("diffuse"));
+    EXPECT_EQ("colour", translation.network.nodes.at("Surface").connections.at("diffuse").output);
+}
+
+TEST(MtlxTranslator, ExpansionReadingASingleConnectionSeesNoTrailingOutputs)
+{
+    HdMaterialNetwork2 network = splitNetwork("ND_multiply_color4");
+    const MtlxTranslation translation = translate(network, splitBackend(1));
+
+    EXPECT_FALSE(translation.translated());
+    EXPECT_TRUE(hasUntranslatable(translation, MtlxUntranslatable::Reason::NotSupported, "/Mat/Reader", "ND_multiply_color4")) << describe(translation);
+}
+
 TEST(MtlxTranslator, ApproximateParameterAwayFromDefaultRecordsOneNote)
 {
     HdMaterialNetwork2 network = twoNodeNetwork();

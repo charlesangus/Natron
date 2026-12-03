@@ -72,7 +72,9 @@ void registerMtlxCyclesBackend();
  * Cycles has float, colour and vector sockets only, all vectors three wide. A MaterialX value
  * therefore travels as one connection (or constant) of its kind; vector2 is a vector with z = 0, and
  * vector4/color4 are the three-wide main part plus a separate float for the fourth component.
- * A 4-wide value cannot leave an expansion as one MaterialX output (see mtlxCyclesOutput()).
+ * A 4-wide value leaves an expansion as one MaterialX output of two native connections, the
+ * three-wide part and then the float (see mtlxCyclesOutput()), and an expansion reading it gets both
+ * from mtlxCyclesInput().
  **/
 enum class MtlxCyclesKind {
     Float,
@@ -116,8 +118,8 @@ MtlxCyclesValue mtlxCyclesConnected(MtlxCyclesKind kind, const MtlxConnection& c
 /**
  * @brief The expanded node's input, as a connection when it is connected and otherwise as the
  * constant its parameter holds (float, integer, boolean and 2-, 3- and 4-vectors are read). valid is
- * false when the input is missing, holds anything else, or is a connected 4-wide input, whose
- * fourth component a single connection cannot carry.
+ * false when the input is missing, holds anything else, or is a connected 4-wide input that was not
+ * fed by a split output (its fourth component then has no connection).
  **/
 MtlxCyclesValue mtlxCyclesInput(const MtlxExpansion& expansion, const std::string& input, MtlxCyclesKind kind);
 
@@ -179,13 +181,14 @@ MtlxCyclesValue mtlxCyclesSwizzle(MtlxExpansion& expansion, const std::string& s
 
 /**
  * @brief The connection of value, with a value or colour node added for constants. Returns false
- * (after expansion.fail) for a 4-wide value, which has no single native output.
+ * (after expansion.fail) for a 4-wide value, which is two connections.
  **/
 bool mtlxCyclesConnection(MtlxExpansion& expansion, const std::string& suffix, const MtlxCyclesValue& value, MtlxConnection* connection);
 
 /**
- * @brief expansion.setOutput(output, ...) for value; false after expansion.fail when it cannot be
- * made one connection.
+ * @brief Sets the expansion's output from value: one connection, or for a 4-wide value two (the
+ * three-wide part, then the float), with a value or colour node added for each constant part. False
+ * after expansion.fail when value is invalid.
  **/
 bool mtlxCyclesOutput(MtlxExpansion& expansion, const std::string& output, const MtlxCyclesValue& value);
 

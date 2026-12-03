@@ -43,8 +43,9 @@ NATRON_NAMESPACE_ENTER
  *
  * Integer and boolean values travel as floats. vector2 is a vector with z = 0. A matrix has no
  * Cycles socket, so only transformmatrix with a constant matrix is expanded, into vector math.
- * A node with a vector4 or color4 result is not mapped: such a value cannot leave an expansion as one
- * native connection. Nodedefs already mapped on backend are left alone.
+ * A vector4 or color4 runs as its first three components on the colour or vector nodes and the fourth
+ * on a math node, and leaves the expansion as two native connections. Nodedefs already mapped on
+ * backend are left alone.
  **/
 void mapMtlxCyclesMath(MtlxBackend& backend);
 

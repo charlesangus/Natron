@@ -52,33 +52,22 @@
 #endif
 
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesOps.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
 NATRON_NAMESPACE_ENTER
 
-namespace {
-using Kind = MtlxCyclesKind;
-using Value = MtlxCyclesValue;
+using namespace MtlxCyclesOps;
 
+namespace {
 const float kRadiansPerDegree = 0.017453292519943295f;
 
 // Cycles' logarithm node takes the base as its second operand.
 const float kEulerNumber = 2.7182818284590452f;
 
 const char* const kMatrixReason = "matrices have no Cycles socket";
-const char* const kWideReason = "a vector4 or color4 result cannot leave a node as one native connection";
-
-// A native math operation for one MaterialX category. vector is null when Cycles' vector math lacks
-// the operation, which then runs per component. leaksZ marks operations that turn the zero z of a
-// vector2 into something else.
-struct Op {
-    const char* math;
-    const char* vector;
-    bool leaksZ;
-    float second;
-};
 
 const std::map<std::string, Op>&
 operations()
@@ -125,233 +114,6 @@ families()
     return names;
 }
 
-MtlxParameter
-vectorParameter(float x, float y, float z)
-{
-    return MtlxParameter { VtValue(GfVec3f(x, y, z)), "vector3", std::string() };
-}
-
-std::string
-stringOf(const VtValue& value)
-{
-    if (value.IsHolding<std::string>()) {
-        return value.UncheckedGet<std::string>();
-    }
-    if (value.IsHolding<TfToken>()) {
-        return value.UncheckedGet<TfToken>().GetString();
-    }
-    return std::string();
-}
-
-Value
-constant(float v)
-{
-    return mtlxCyclesConstant(Kind::Float, v);
-}
-
-bool
-isColour(Kind kind)
-{
-    return kind == Kind::Colour3;
-}
-
-bool
-isConstant(const Value& v)
-{
-    return v.valid && !v.connected;
-}
-
-bool
-sameConstant(const Value& a,
-             const Value& b)
-{
-    const int count = mtlxCyclesComponentCount(a.kind);
-    for (int i = 0; i < count; ++i) {
-        if (a.constant[i] != b.constant[i]) {
-            return false;
-        }
-    }
-    return true;
-}
-
-class Math {
-public:
-    explicit Math(MtlxExpansion& expansion)
-        : e(expansion)
-    {
-    }
-
-    Value in(const char* input,
-             Kind kind) const
-    {
-        return mtlxCyclesInput(e, input, kind);
-    }
-
-    std::string text(const char* input) const
-    {
-        const auto it = e.source().parameters.find(input);
-        return it == e.source().parameters.end() ? std::string() : stringOf(it->second.value);
-    }
-
-    bool finish(const Value& v)
-    {
-        if (!v.valid) {
-            return e.fail("an input has no value of the expected type");
-        }
-        return mtlxCyclesOutput(e, "out", v);
-    }
-
-    Value fmath(const char* type,
-                const char* suffix,
-                const Value& a,
-                const Value& b = Value(),
-                const Value& c = Value())
-    {
-        MtlxNode node = mtlxCyclesNode("math");
-        mtlxCyclesSetEnum(node, "math_type", type);
-        mtlxCyclesSet(node, "value1", a);
-        mtlxCyclesSet(node, "value2", b);
-        mtlxCyclesSet(node, "value3", c);
-        return mtlxCyclesConnected(Kind::Float, mtlxCyclesEmit(e, suffix, std::move(node), "value"));
-    }
-
-    // A vector math node; valueOutput picks its float output over its vector one.
-    Value vmath(const char* type,
-                const char* suffix,
-                Kind kind,
-                const Value& a,
-                const Value& b = Value(),
-                const Value& c = Value(),
-                bool valueOutput = false)
-    {
-        MtlxNode node = mtlxCyclesNode("vector_math");
-        mtlxCyclesSetEnum(node, "math_type", type);
-        mtlxCyclesSet(node, "vector1", a);
-        mtlxCyclesSet(node, "vector2", b);
-        mtlxCyclesSet(node, "vector3", c);
-        return mtlxCyclesConnected(valueOutput ? Kind::Float : kind, mtlxCyclesEmit(e, suffix, std::move(node), valueOutput ? "value" : "vector"));
-    }
-
-    Value maskZ(const Value& v)
-    {
-        if (!v.connected) {
-            return v;
-        }
-        MtlxNode node = mtlxCyclesNode("vector_math");
-        mtlxCyclesSetEnum(node, "math_type", "multiply");
-        mtlxCyclesSet(node, "vector1", v);
-        node.parameters["vector2"] = vectorParameter(1.f, 1.f, 0.f);
-        return mtlxCyclesConnected(Kind::Vector2, mtlxCyclesEmit(e, "flat", std::move(node), "vector"));
-    }
-
-    // A float spread over every component of kind.
-    Value broadcast(const Value& f,
-                    Kind kind)
-    {
-        if (!f.valid || kind == Kind::Float) {
-            return f;
-        }
-        const float z = kind == Kind::Vector2 ? 0.f : f.constant[0];
-        if (!f.connected) {
-            return mtlxCyclesConstant(kind, f.constant[0], f.constant[0], z);
-        }
-        Value spread = isColour(kind) ? mtlxCyclesFloatToColour(e, "spread", f) : mtlxCyclesFloatToVector(e, "spread", f);
-        spread.kind = kind;
-        return kind == Kind::Vector2 ? maskZ(spread) : spread;
-    }
-
-    // op applied to args of kind. Per component when vector math lacks it.
-    Value apply(const Op& op,
-                Kind kind,
-                std::initializer_list<Value> args,
-                const char* suffix)
-    {
-        const Value* a = args.begin();
-        const int count = static_cast<int>(args.size());
-        for (int i = 0; i < count; ++i) {
-            if (!a[i].valid) {
-                return Value();
-            }
-        }
-        if (kind == Kind::Float) {
-            return fmathOp(op, suffix, a, count);
-        }
-        if (op.vector) {
-            Value r = vmath(op.vector, suffix, kind, a[0], count > 1 ? a[1] : Value(), count > 2 ? a[2] : Value());
-            return kind == Kind::Vector2 && op.leaksZ ? maskZ(r) : r;
-        }
-        const int width = mtlxCyclesComponentCount(kind);
-        Value split[3][4];
-        for (int i = 0; i < count; ++i) {
-            if (!mtlxCyclesComponents(e, std::string(suffix) + "_split" + std::to_string(i), a[i], split[i])) {
-                return Value();
-            }
-        }
-        Value out[4];
-        for (int j = 0; j < width; ++j) {
-            const Value parts[3] = { split[0][j], count > 1 ? split[1][j] : Value(), count > 2 ? split[2][j] : Value() };
-            out[j] = fmathOp(op, (std::string(suffix) + "_" + std::to_string(j)).c_str(), parts, count);
-        }
-        return mtlxCyclesCombine(e, std::string(suffix) + "_join", kind, out);
-    }
-
-    Value fclamp(const Value& v,
-                 const Value& low,
-                 const Value& high)
-    {
-        MtlxNode node = mtlxCyclesNode("clamp");
-        mtlxCyclesSetEnum(node, "clamp_type", "minmax");
-        mtlxCyclesSet(node, "value", v);
-        mtlxCyclesSet(node, "min", low);
-        mtlxCyclesSet(node, "max", high);
-        return mtlxCyclesConnected(Kind::Float, mtlxCyclesEmit(e, "clamped", std::move(node), "result"));
-    }
-
-    // a where f is 0 and b where it is 1.
-    Value select(Kind kind,
-                 const Value& a,
-                 const Value& b,
-                 const Value& f)
-    {
-        if (kind == Kind::Float) {
-            const Value delta = fmath("subtract", "delta", b, a);
-            return fmath("multiply_add", "picked", delta, f, a);
-        }
-        MtlxNode node = mtlxCyclesNode("mix");
-        mtlxCyclesSetEnum(node, "mix_type", "mix");
-        mtlxCyclesSet(node, "color1", a);
-        mtlxCyclesSet(node, "color2", b);
-        mtlxCyclesSet(node, "fac", f);
-        return mtlxCyclesConnected(kind, mtlxCyclesEmit(e, "picked", std::move(node), "color"));
-    }
-
-    Value scale(Kind kind,
-                const Value& v,
-                const Value& factor)
-    {
-        MtlxNode node = mtlxCyclesNode("vector_math");
-        mtlxCyclesSetEnum(node, "math_type", "scale");
-        mtlxCyclesSet(node, "vector1", v);
-        mtlxCyclesSet(node, "scale", factor);
-        return mtlxCyclesConnected(kind, mtlxCyclesEmit(e, "scaled", std::move(node), "vector"));
-    }
-
-    MtlxExpansion& e;
-
-private:
-    Value fmathOp(const Op& op,
-                  const char* suffix,
-                  const Value* a,
-                  int count)
-    {
-        Value second = count > 1 ? a[1] : Value();
-        if (op.second != 0.f) {
-            second = constant(op.second);
-        }
-        return fmath(op.math, suffix, a[0], second, count > 2 ? a[2] : Value());
-    }
-};
-
 bool
 expandBinary(MtlxExpansion& e,
              const Op& op,
@@ -359,18 +121,22 @@ expandBinary(MtlxExpansion& e,
              Kind second)
 {
     Math m(e);
-    const Value a = m.in("in1", kind);
-    Value b = m.in("in2", second);
-    if (!a.valid || !b.valid) {
+    const Value in1 = m.in("in1", kind);
+    const Value in2 = m.in("in2", second);
+    if (!in1.valid || !in2.valid) {
         return m.finish(Value());
     }
-    if (second == Kind::Float && kind != Kind::Float) {
-        if (std::string(op.math) == "multiply") {
-            return m.finish(m.scale(kind, a, b));
+    return m.finish(m.lanes(kind, [&](Kind k, auto pick) {
+        const Value a = pick(in1);
+        Value b = pick(in2);
+        if (second == Kind::Float && k != Kind::Float) {
+            if (std::string(op.math) == "multiply") {
+                return m.scale(k, a, b);
+            }
+            b = m.broadcast(b, k);
         }
-        b = m.broadcast(b, kind);
-    }
-    return m.finish(m.apply(op, kind, { a, b }, "op"));
+        return m.apply(op, k, { a, b }, "op");
+    }));
 }
 
 bool
@@ -379,7 +145,8 @@ expandUnary(MtlxExpansion& e,
             Kind kind)
 {
     Math m(e);
-    return m.finish(m.apply(op, kind, { m.in("in", kind) }, "op"));
+    const Value v = m.in("in", kind);
+    return m.finish(m.lanes(kind, [&](Kind k, auto pick) { return m.apply(op, k, { pick(v) }, "op"); }));
 }
 
 bool
@@ -388,7 +155,9 @@ expandAtan2(MtlxExpansion& e,
             Kind kind)
 {
     Math m(e);
-    return m.finish(m.apply(op, kind, { m.in("iny", kind), m.in("inx", kind) }, "op"));
+    const Value y = m.in("iny", kind);
+    const Value x = m.in("inx", kind);
+    return m.finish(m.lanes(kind, [&](Kind k, auto pick) { return m.apply(op, k, { pick(y), pick(x) }, "op"); }));
 }
 
 bool
@@ -398,14 +167,14 @@ expandInvert(MtlxExpansion& e,
 {
     Math m(e);
     const Value v = m.in("in", kind);
-    Value amount = m.in("amount", amountKind);
+    const Value amount = m.in("amount", amountKind);
     if (!v.valid || !amount.valid) {
         return m.finish(Value());
     }
-    if (amountKind == Kind::Float) {
-        amount = m.broadcast(amount, kind);
-    }
-    return m.finish(m.apply(operations().at("subtract"), kind, { amount, v }, "op"));
+    return m.finish(m.lanes(kind, [&](Kind k, auto pick) {
+        const Value spread = amountKind == Kind::Float ? m.broadcast(pick(amount), k) : pick(amount);
+        return m.apply(operations().at("subtract"), k, { spread, pick(v) }, "op");
+    }));
 }
 
 bool
@@ -415,20 +184,20 @@ expandClamp(MtlxExpansion& e,
 {
     Math m(e);
     const Value v = m.in("in", kind);
-    Value low = m.in("low", boundKind);
-    Value high = m.in("high", boundKind);
+    const Value low = m.in("low", boundKind);
+    const Value high = m.in("high", boundKind);
     if (!v.valid || !low.valid || !high.valid) {
         return m.finish(Value());
     }
-    if (kind == Kind::Float) {
-        return m.finish(m.fclamp(v, low, high));
-    }
-    if (boundKind == Kind::Float) {
-        low = m.broadcast(low, kind);
-        high = m.broadcast(high, kind);
-    }
-    const Value floored = m.apply(operations().at("max"), kind, { v, low }, "low");
-    return m.finish(m.apply(operations().at("min"), kind, { floored, high }, "high"));
+    return m.finish(m.lanes(kind, [&](Kind k, auto pick) {
+        if (k == Kind::Float) {
+            return m.fclamp(pick(v), pick(low), pick(high));
+        }
+        const Value lo = boundKind == Kind::Float ? m.broadcast(pick(low), k) : pick(low);
+        const Value hi = boundKind == Kind::Float ? m.broadcast(pick(high), k) : pick(high);
+        const Value floored = m.apply(operations().at("max"), k, { pick(v), lo }, "low");
+        return m.apply(operations().at("min"), k, { floored, hi }, "high");
+    }));
 }
 
 // Cycles' smoothstep range type folds wrongly when every input is constant, so the curve is spelled
@@ -455,7 +224,15 @@ expandNormalize(MtlxExpansion& e,
 {
     Math m(e);
     const Value v = m.in("in", kind);
-    return m.finish(v.valid ? m.vmath("normalize", "normalized", kind, v) : Value());
+    if (!v.valid) {
+        return m.finish(Value());
+    }
+    if (!isWide(kind)) {
+        return m.finish(m.vmath("normalize", "normalized", kind, v));
+    }
+    const Value length = m.wideLength(v);
+    const Value inverse = m.fmath("divide", "inverse", constant(1.f), length);
+    return m.finish(Math::joinWide(kind, m.scale(mainKind(kind), Math::mainOf(v), inverse), m.fmath("multiply", "alpha", Math::alphaOf(v), inverse)));
 }
 
 bool
@@ -464,7 +241,10 @@ expandMagnitude(MtlxExpansion& e,
 {
     Math m(e);
     const Value v = m.in("in", kind);
-    return m.finish(v.valid ? m.vmath("length", "length", kind, v, Value(), Value(), true) : Value());
+    if (!v.valid) {
+        return m.finish(Value());
+    }
+    return m.finish(isWide(kind) ? m.wideLength(v) : m.vmath("length", "length", kind, v, Value(), Value(), true));
 }
 
 bool
@@ -474,7 +254,13 @@ expandDot(MtlxExpansion& e,
     Math m(e);
     const Value a = m.in("in1", kind);
     const Value b = m.in("in2", kind);
-    return m.finish(a.valid && b.valid ? m.vmath("dot_product", "dot", kind, a, b, Value(), true) : Value());
+    if (!a.valid || !b.valid) {
+        return m.finish(Value());
+    }
+    if (isWide(kind)) {
+        return m.finish(m.wideDot(a, b));
+    }
+    return m.finish(m.vmath("dot_product", "dot", kind, a, b, Value(), true));
 }
 
 bool
@@ -484,43 +270,6 @@ expandCross(MtlxExpansion& e)
     const Value a = m.in("in1", Kind::Vector3);
     const Value b = m.in("in2", Kind::Vector3);
     return m.finish(a.valid && b.valid ? m.vmath("cross_product", "cross", Kind::Vector3, a, b) : Value());
-}
-
-// A connected vector4 has no single native connection, so only constants reach these.
-bool
-readWide(const MtlxExpansion& e,
-         const char* input,
-         float out[4])
-{
-    const MtlxNode& source = e.source();
-    const auto found = source.parameters.find(input);
-    if (source.connections.count(input) || found == source.parameters.end() || !found->second.value.IsHolding<GfVec4f>()) {
-        return false;
-    }
-    const GfVec4f& v = found->second.value.UncheckedGet<GfVec4f>();
-    std::copy(v.data(), v.data() + 4, out);
-    return true;
-}
-
-bool
-expandWideMagnitude(MtlxExpansion& e)
-{
-    float v[4];
-    if (!readWide(e, "in", v)) {
-        return e.fail("a connected vector4 cannot be carried natively");
-    }
-    return mtlxCyclesOutput(e, "out", constant(std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2] + v[3] * v[3])));
-}
-
-bool
-expandWideDot(MtlxExpansion& e)
-{
-    float a[4];
-    float b[4];
-    if (!readWide(e, "in1", a) || !readWide(e, "in2", b)) {
-        return e.fail("a connected vector4 cannot be carried natively");
-    }
-    return mtlxCyclesOutput(e, "out", constant(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]));
 }
 
 bool
@@ -654,7 +403,7 @@ expandTransformMatrix(MtlxExpansion& e,
     if (!readMatrix(e.source(), "mat", dim, mat)) {
         return e.fail("the matrix is connected or not a constant; a matrix has no native form");
     }
-    const Value v = m.in("in", kind);
+    const Value v = m.in("in", width == 4 ? Kind::Vector4 : kind);
     Value c[4];
     if (!v.valid || !mtlxCyclesComponents(e, "split", v, c)) {
         return m.finish(Value());
@@ -689,7 +438,20 @@ expandTransformMatrix(MtlxExpansion& e,
             sum = m.vmath("add", "sum", kind, sum, term);
         }
     }
-    return m.finish(sum.valid ? sum : mtlxCyclesConstant(kind, 0.f, 0.f, 0.f));
+    const Value main = sum.valid ? sum : mtlxCyclesConstant(kind, 0.f, 0.f, 0.f);
+    if (width < 4) {
+        return m.finish(main);
+    }
+    Value alpha;
+    for (int i = 0; i < 4; ++i) {
+        const float weight = static_cast<float>(mat[i][3]);
+        if (weight == 0.f) {
+            continue;
+        }
+        const Value term = isConstant(c[i]) ? constant(c[i].constant[0] * weight) : m.fmath("multiply", "alpha_term", c[i], constant(weight));
+        alpha = !alpha.valid ? term : (isConstant(alpha) && isConstant(term) ? constant(alpha.constant[0] + term.constant[0]) : m.fmath("add", "alpha_sum", alpha, term));
+    }
+    return m.finish(Math::joinWide(Kind::Vector4, main, alpha.valid ? alpha : constant(0.f)));
 }
 
 enum class Cmp {
@@ -738,21 +500,26 @@ expandCompare(MtlxExpansion& e,
         const bool yes = holds(cmp, v1.constant[0], v2.constant[0]);
         return m.finish(booleanResult ? constant(yes ? 1.f : 0.f) : (yes ? a : b));
     }
+    Value test;
+    bool picksFirstWhenTrue = true;
     switch (cmp) {
-    case Cmp::Greater: {
-        const Value f = m.fmath("greater_than", "test", v1, v2);
-        return m.finish(booleanResult ? f : m.select(kind, b, a, f));
+    case Cmp::Greater:
+        test = m.fmath("greater_than", "test", v1, v2);
+        break;
+    case Cmp::GreaterEq:
+        test = m.fmath("less_than", "test", v1, v2);
+        picksFirstWhenTrue = false;
+        break;
+    case Cmp::Equal:
+        test = m.fmath("compare", "test", v1, v2, constant(0.f));
+        break;
     }
-    case Cmp::GreaterEq: {
-        const Value less = m.fmath("less_than", "test", v1, v2);
-        return m.finish(booleanResult ? m.fmath("subtract", "not", constant(1.f), less) : m.select(kind, a, b, less));
+    if (booleanResult) {
+        return m.finish(picksFirstWhenTrue ? test : m.fmath("subtract", "not", constant(1.f), test));
     }
-    case Cmp::Equal: {
-        const Value f = m.fmath("compare", "test", v1, v2, constant(0.f));
-        return m.finish(booleanResult ? f : m.select(kind, b, a, f));
-    }
-    }
-    return false;
+    return m.finish(m.lanes(kind, [&](Kind k, auto pick) {
+        return picksFirstWhenTrue ? m.select(k, pick(b), pick(a), test) : m.select(k, pick(a), pick(b), test);
+    }));
 }
 
 // MaterialX's switch picks in<k> for the smallest k greater than which, or zero past in10. A
@@ -780,15 +547,25 @@ expandSwitch(MtlxExpansion& e,
         const int k = w < 1.f ? 1 : (w >= 10.f ? 11 : static_cast<int>(std::floor(w)) + 1);
         return m.finish(k > 10 ? zero : inputs[k - 1]);
     }
-    Value chosen = zero;
-    for (int k = 10; k >= 1; --k) {
-        const Value& x = inputs[k - 1];
-        if (isConstant(chosen) && isConstant(x) && sameConstant(chosen, x)) {
-            continue;
+    // The comparisons are shared by every lane, so each is made once, when a lane first needs it.
+    Value tests[10];
+    const auto test = [&](int k) {
+        if (!tests[k - 1].valid) {
+            tests[k - 1] = m.fmath("greater_than", "test", constant(static_cast<float>(k)), which);
         }
-        chosen = m.select(kind, chosen, x, m.fmath("greater_than", "test", constant(static_cast<float>(k)), which));
-    }
-    return m.finish(chosen);
+        return tests[k - 1];
+    };
+    return m.finish(m.lanes(kind, [&](Kind kk, auto pick) {
+        Value chosen = mtlxCyclesConstant(kk, 0.f, 0.f, 0.f);
+        for (int k = 10; k >= 1; --k) {
+            const Value x = pick(inputs[k - 1]);
+            if (isConstant(chosen) && isConstant(x) && sameConstant(chosen, x)) {
+                continue;
+            }
+            chosen = m.select(kk, chosen, x, test(k));
+        }
+        return chosen;
+    }));
 }
 
 enum class Cls {
@@ -796,7 +573,8 @@ enum class Cls {
     Vec2,
     Vec3,
     Colour3,
-    Wide,
+    Vec4,
+    Colour4,
     Matrix,
     Other
 };
@@ -816,8 +594,11 @@ classify(const std::string& type)
     if (type == "color3") {
         return Cls::Colour3;
     }
-    if (type == "vector4" || type == "color4") {
-        return Cls::Wide;
+    if (type == "vector4") {
+        return Cls::Vec4;
+    }
+    if (type == "color4") {
+        return Cls::Colour4;
     }
     if (type == "matrix33" || type == "matrix44") {
         return Cls::Matrix;
@@ -841,6 +622,12 @@ narrowKind(Cls cls,
         return true;
     case Cls::Colour3:
         *kind = Kind::Colour3;
+        return true;
+    case Cls::Vec4:
+        *kind = Kind::Vector4;
+        return true;
+    case Cls::Colour4:
+        *kind = Kind::Colour4;
         return true;
     default:
         return false;
@@ -913,18 +700,12 @@ buildExpansion(const Signature& s,
         return [kind](MtlxExpansion& e) { return expandNormalize(e, kind); };
     }
     if (category == "magnitude") {
-        if (s.input("in") == Cls::Wide) {
-            return expandWideMagnitude;
-        }
         if (narrowKind(s.input("in"), &kind)) {
             return [kind](MtlxExpansion& e) { return expandMagnitude(e, kind); };
         }
         return nullptr;
     }
     if (category == "dotproduct") {
-        if (s.input("in1") == Cls::Wide) {
-            return expandWideDot;
-        }
         if (narrowKind(s.input("in1"), &kind)) {
             return [kind](MtlxExpansion& e) { return expandDot(e, kind); };
         }
@@ -945,7 +726,7 @@ buildExpansion(const Signature& s,
     }
     if (category == "transformmatrix") {
         const bool small = s.inputTypes.at("mat") == "matrix33";
-        const int width = s.input("in") == Cls::Vec2 ? 2 : 3;
+        const int width = s.input("in") == Cls::Vec2 ? 2 : (s.input("in") == Cls::Vec4 ? 4 : 3);
         const int dim = small ? 3 : 4;
         return [width, dim](MtlxExpansion& e) { return expandTransformMatrix(e, width, dim, width < dim); };
     }
@@ -988,11 +769,9 @@ enumerate()
         Entry entry;
         entry.name = nodeDef->getQualifiedName(nodeDef->getName());
         const bool matrixOnly = category == "determinant" || category == "invertmatrix" || category == "transpose" || category == "creatematrix";
-        const bool constantMatrix = category == "transformmatrix" && s.out != Cls::Wide && s.has("mat") && s.has("in");
-        if (matrixOnly || (anyMatrix && !constantMatrix && s.out != Cls::Wide)) {
+        const bool constantMatrix = category == "transformmatrix" && s.has("mat") && s.has("in");
+        if (matrixOnly || (anyMatrix && !constantMatrix)) {
             entry.reason = kMatrixReason;
-        } else if (s.out == Cls::Wide) {
-            entry.reason = kWideReason;
         } else {
             entry.expand = buildExpansion(s, &entry.direct);
             if (!entry.expand) {

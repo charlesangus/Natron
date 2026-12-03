@@ -802,6 +802,7 @@ private:
         bool failed = false;
         const MtlxNodeMapping* mapping = nullptr;
         std::map<std::string, MtlxConnection> expandedOutputs;
+        std::map<std::string, std::vector<MtlxConnection>> expandedTrailing;
     };
 
     // A colour authored with no space of its own, its nodegraph's or its document's is taken to be in
@@ -884,14 +885,27 @@ private:
             reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node, "the renderer takes no " + name + " terminal");
             return;
         }
-        MtlxConnection native;
+        NativeSource native;
         if (nativeConnection(connection, &native)) {
-            _native.terminals[target] = native;
+            if (!native.trailing.empty()) {
+                reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node,
+                         "the " + name + " terminal reads a value of several native connections");
+                return;
+            }
+            _native.terminals[target] = native.connection;
         }
     }
 
-    bool nativeConnection(const MtlxConnection& connection, MtlxConnection* native)
+    // What a MaterialX connection reads in the native network: a connection plus, for a split output,
+    // the connections after the first.
+    struct NativeSource {
+        MtlxConnection connection;
+        std::vector<MtlxConnection> trailing;
+    };
+
+    bool nativeConnection(const MtlxConnection& connection, NativeSource* native)
     {
+        *native = NativeSource();
         const Mapped& upstream = mapNode(connection.node);
         if (upstream.failed || !upstream.mapping) {
             return false;
@@ -903,11 +917,15 @@ private:
                          "the expansion has no output '" + connection.output + "'");
                 return false;
             }
-            *native = it->second;
+            native->connection = it->second;
+            const auto split = upstream.expandedTrailing.find(connection.output);
+            if (split != upstream.expandedTrailing.end()) {
+                native->trailing = split->second;
+            }
             return true;
         }
         const auto renamed = upstream.mapping->outputs.find(connection.output);
-        *native = MtlxConnection { connection.node, renamed == upstream.mapping->outputs.end() ? connection.output : renamed->second };
+        native->connection = MtlxConnection { connection.node, renamed == upstream.mapping->outputs.end() ? connection.output : renamed->second };
         return true;
     }
 
@@ -948,10 +966,14 @@ private:
         noteApproximations(name, node, mapping);
 
         std::map<std::string, MtlxConnection> upstream;
+        std::map<std::string, std::vector<MtlxConnection>> upstreamTrailing;
         for (const auto& connection : node.connections) {
-            MtlxConnection native;
+            NativeSource native;
             if (nativeConnection(connection.second, &native)) {
-                upstream[connection.first] = native;
+                upstream[connection.first] = native.connection;
+                if (!native.trailing.empty()) {
+                    upstreamTrailing[connection.first] = std::move(native.trailing);
+                }
             } else {
                 mapped.failed = true;
             }
@@ -963,6 +985,7 @@ private:
         if (mapping.expand) {
             MtlxNode source = node;
             source.connections = std::move(upstream);
+            source.trailing = std::move(upstreamTrailing);
             MtlxExpansion expansion(name, std::move(source), _native, _usedNames);
             if (!mapping.expand(expansion)) {
                 reportAt(MtlxUntranslatable::Reason::NotSupported, name,
@@ -971,6 +994,7 @@ private:
                 return;
             }
             mapped.expandedOutputs = expansion.outputs();
+            mapped.expandedTrailing = expansion.trailingOutputs();
             return;
         }
 
@@ -995,6 +1019,12 @@ private:
         for (const auto& connection : upstream) {
             const MtlxInputMapping* input = inputMapping(mapping, connection.first);
             if (input && input->drop) {
+                continue;
+            }
+            if (upstreamTrailing.count(connection.first)) {
+                reportAt(MtlxUntranslatable::Reason::NotSupported, name,
+                         "input '" + connection.first + "' is connected to a value of several native connections");
+                mapped.failed = true;
                 continue;
             }
             if (input && (input->scale != 1.f || !input->swizzle.empty())) {

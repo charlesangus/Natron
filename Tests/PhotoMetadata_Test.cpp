@@ -28,7 +28,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -291,4 +293,133 @@ TEST_F(PhotoMetadataTest, EmbeddedPreviewIsNullWithoutThumbnail)
     const std::string path = makeJpeg("r.jpg");
     EXPECT_TRUE(PhotoMetadata::embeddedPreview(path, 1).isNull());
     EXPECT_TRUE(PhotoMetadata::embeddedPreview((std::filesystem::path(_dir) / "missing.jpg").string(), 1).isNull());
+}
+
+namespace {
+
+std::string
+slurp(const std::string& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+Exiv2::XmpData
+decodeSidecar(const std::string& path)
+{
+    Exiv2::XmpData xmp;
+    EXPECT_EQ(0, Exiv2::XmpParser::decode(xmp, slurp(path)));
+    return xmp;
+}
+
+std::vector<std::string>
+historyDatums(const Exiv2::XmpData& xmp)
+{
+    std::vector<std::string> out;
+    for (Exiv2::XmpData::const_iterator it = xmp.begin(); it != xmp.end(); ++it) {
+        if (it->key().compare(0, 21, "Xmp.darktable.history") == 0) {
+            out.push_back(it->key() + "=" + it->toString());
+        }
+    }
+    return out;
+}
+
+std::string
+xmpValue(const Exiv2::XmpData& xmp, const char* key)
+{
+    Exiv2::XmpData::const_iterator it = xmp.findKey(Exiv2::XmpKey(key));
+    return it == xmp.end() ? std::string("<absent>") : it->toString();
+}
+
+} // namespace
+
+TEST_F(PhotoMetadataTest, WriteSidecarKeepsDarktableHistory)
+{
+    const std::string image = makeJpeg("w.jpg");
+    const std::string sidecar = PhotoMetadata::sidecarPath(image);
+    std::filesystem::copy_file(std::string(NATRON_TESTS_FIXTURES_DIR "/photo/darktable-sidecar.xmp"), sidecar);
+
+    const Exiv2::XmpData before = decodeSidecar(sidecar);
+    const std::vector<std::string> historyBefore = historyDatums(before);
+    ASSERT_FALSE(historyBefore.empty());
+    EXPECT_EQ("1", xmpValue(before, "Xmp.xmp.Rating"));
+
+    PhotoUserFields fields;
+    fields.rating = 4;
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(image, fields));
+
+    const Exiv2::XmpData after = decodeSidecar(sidecar);
+    EXPECT_EQ("4", xmpValue(after, "Xmp.xmp.Rating"));
+    EXPECT_EQ(historyBefore, historyDatums(after));
+    EXPECT_EQ(xmpValue(before, "Xmp.darktable.history_end"), xmpValue(after, "Xmp.darktable.history_end"));
+    EXPECT_EQ(xmpValue(before, "Xmp.darktable.xmp_version"), xmpValue(after, "Xmp.darktable.xmp_version"));
+}
+
+TEST_F(PhotoMetadataTest, WriteSidecarRoundTripsOwnedFields)
+{
+    const std::string image = makeJpeg("rt.jpg");
+
+    PhotoUserFields fields;
+    fields.keywords = { "harbour", "dusk" };
+    fields.hierarchicalKeywords = { "place|harbour", "time|dusk" };
+    fields.title = "Evening";
+    fields.caption = "Boats at dusk";
+    fields.rating = 3;
+    fields.picked = true;
+    fields.colorLabel = PhotoColorLabel::ePurple;
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(image, fields));
+
+    PhotoMetadata m = PhotoMetadata::read(image);
+    ASSERT_TRUE(m.ok());
+    EXPECT_TRUE(m.hasSidecar);
+    EXPECT_EQ(fields.keywords, m.user.keywords);
+    EXPECT_EQ(fields.hierarchicalKeywords, m.user.hierarchicalKeywords);
+    EXPECT_EQ("Evening", m.user.title);
+    EXPECT_EQ("Boats at dusk", m.user.caption);
+    ASSERT_TRUE(m.user.rating.has_value());
+    EXPECT_EQ(3, *m.user.rating);
+    EXPECT_TRUE(m.user.picked);
+    EXPECT_FALSE(m.user.rejected);
+    EXPECT_EQ(PhotoColorLabel::ePurple, m.user.colorLabel);
+
+    PhotoUserFields rejected;
+    rejected.rejected = true;
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(image, rejected));
+    m = PhotoMetadata::read(image);
+    EXPECT_TRUE(m.user.rejected);
+    EXPECT_FALSE(m.user.rating.has_value());
+    EXPECT_FALSE(m.user.picked);
+    EXPECT_EQ(PhotoColorLabel::eNone, m.user.colorLabel);
+    EXPECT_TRUE(m.user.keywords.empty());
+    EXPECT_EQ("", m.user.title);
+
+    const Exiv2::XmpData xmp = decodeSidecar(PhotoMetadata::sidecarPath(image));
+    EXPECT_EQ("<absent>", xmpValue(xmp, "Xmp.xmp.Label"));
+    EXPECT_EQ("<absent>", xmpValue(xmp, "Xmp.darktable.colorlabels"));
+}
+
+TEST_F(PhotoMetadataTest, WriteSidecarBacksUpAnUnparseableSidecar)
+{
+    const std::string image = makeJpeg("bad.jpg");
+    const std::string sidecar = PhotoMetadata::sidecarPath(image);
+    const std::string garbage = "<x:xmpmeta this is not <<< xml";
+    {
+        std::ofstream out(sidecar, std::ios::binary);
+        out << garbage;
+    }
+
+    PhotoUserFields fields;
+    fields.rating = 2;
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(image, fields));
+
+    EXPECT_EQ(garbage, slurp(sidecar + ".bak"));
+    const PhotoMetadata m = PhotoMetadata::read(image);
+    ASSERT_TRUE(m.user.rating.has_value());
+    EXPECT_EQ(2, *m.user.rating);
+}
+
+TEST_F(PhotoMetadataTest, WriteSidecarReportsAnUnwritableLocation)
+{
+    PhotoUserFields fields;
+    EXPECT_FALSE(PhotoMetadata::writeSidecar((std::filesystem::path(_dir) / "no" / "such" / "a.jpg").string(), fields).empty());
 }

@@ -22,12 +22,17 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
 #include <sstream>
 
 #include <QTransform>
+
+#include <QByteArray>
+#include <QSaveFile>
+#include <QString>
 
 #include <exiv2/exiv2.hpp>
 
@@ -353,6 +358,66 @@ readSidecar(const std::string& path, PhotoMetadata& m)
     }
 }
 
+void
+eraseXmpKey(Exiv2::XmpData& xmp, const char* key)
+{
+    for (auto it = xmp.findKey(Exiv2::XmpKey(key)); it != xmp.end(); it = xmp.findKey(Exiv2::XmpKey(key))) {
+        xmp.erase(it);
+    }
+}
+
+void
+setXmpText(Exiv2::XmpData& xmp, const char* key, const std::string& text)
+{
+    eraseXmpKey(xmp, key);
+    Exiv2::Value::UniquePtr v = Exiv2::Value::create(Exiv2::xmpText);
+    v->read(text);
+    xmp.add(Exiv2::XmpKey(key), v.get());
+}
+
+void
+setXmpArray(Exiv2::XmpData& xmp, const char* key, Exiv2::TypeId type, const std::vector<std::string>& items)
+{
+    eraseXmpKey(xmp, key);
+    if (items.empty()) {
+        return;
+    }
+    Exiv2::Value::UniquePtr v = Exiv2::Value::create(type);
+    for (const std::string& item : items) {
+        v->read(item);
+    }
+    xmp.add(Exiv2::XmpKey(key), v.get());
+}
+
+void
+setXmpLangAlt(Exiv2::XmpData& xmp, const char* key, const std::string& text)
+{
+    eraseXmpKey(xmp, key);
+    if (text.empty()) {
+        return;
+    }
+    Exiv2::Value::UniquePtr v = Exiv2::Value::create(Exiv2::langAlt);
+    v->read("lang=\"x-default\" " + text);
+    xmp.add(Exiv2::XmpKey(key), v.get());
+}
+
+bool
+writeFileAtomically(const std::string& path, const std::string& bytes, std::string& error)
+{
+    QSaveFile file(QString::fromUtf8(path.c_str()));
+    if (!file.open(QIODevice::WriteOnly)) {
+        error = "Cannot write " + path + ": " + file.errorString().toStdString();
+        return false;
+    }
+    if (file.write(bytes.data(), (qint64)bytes.size()) != (qint64)bytes.size() || !file.commit()) {
+        error = "Cannot write " + path + ": " + file.errorString().toStdString();
+        return false;
+    }
+    return true;
+}
+
+const char* const kLabelNames[] = { "Red", "Yellow", "Green", "Blue", "Purple" };
+
 } // namespace
 
 std::string
@@ -388,6 +453,77 @@ PhotoMetadata::read(const std::string& imagePath)
 
     readSidecar(sidecarPath(imagePath), m);
     return m;
+}
+
+std::string
+PhotoMetadata::writeSidecar(const std::string& imagePath, const PhotoUserFields& fields)
+{
+    try {
+        initExiv2Xmp();
+        const std::string path = sidecarPath(imagePath);
+
+        Exiv2::XmpData xmp;
+        std::error_code ec;
+        if (std::filesystem::exists(path, ec)) {
+            std::ifstream in(path, std::ios::binary);
+            if (!in) {
+                return "Cannot read existing sidecar: " + path;
+            }
+            const std::string packet((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            bool parsed = false;
+            try {
+                parsed = Exiv2::XmpParser::decode(xmp, packet) == 0;
+            } catch (...) {
+                parsed = false;
+            }
+            if (!parsed) {
+                xmp.clear();
+                std::string error;
+                if (!writeFileAtomically(path + ".bak", packet, error)) {
+                    return "Cannot back up unparseable sidecar: " + error;
+                }
+            }
+        }
+
+        if (fields.rejected) {
+            setXmpText(xmp, "Xmp.xmp.Rating", "-1");
+        } else if (fields.rating) {
+            setXmpText(xmp, "Xmp.xmp.Rating", std::to_string(std::clamp(*fields.rating, 0, 5)));
+        } else {
+            eraseXmpKey(xmp, "Xmp.xmp.Rating");
+        }
+        setXmpText(xmp, "Xmp.nucleon.Pick", fields.picked ? "1" : "0");
+
+        const int labelIndex = (int)fields.colorLabel - 1;
+        if (labelIndex >= 0 && labelIndex < 5) {
+            setXmpText(xmp, "Xmp.xmp.Label", kLabelNames[labelIndex]);
+            setXmpArray(xmp, "Xmp.darktable.colorlabels", Exiv2::xmpSeq, { std::to_string(labelIndex) });
+        } else {
+            eraseXmpKey(xmp, "Xmp.xmp.Label");
+            eraseXmpKey(xmp, "Xmp.darktable.colorlabels");
+        }
+
+        setXmpArray(xmp, "Xmp.dc.subject", Exiv2::xmpBag, fields.keywords);
+        setXmpArray(xmp, "Xmp.lr.hierarchicalSubject", Exiv2::xmpBag, fields.hierarchicalKeywords);
+        setXmpLangAlt(xmp, "Xmp.dc.title", fields.title);
+        setXmpLangAlt(xmp, "Xmp.dc.description", fields.caption);
+
+        std::string packet;
+        if (Exiv2::XmpParser::encode(packet, xmp) != 0) {
+            return "Cannot encode XMP for " + path;
+        }
+        std::string error;
+        if (!writeFileAtomically(path, packet, error)) {
+            return error;
+        }
+        return std::string();
+    } catch (const Exiv2::Error& e) {
+        return std::string("Cannot write sidecar: ") + e.what();
+    } catch (const std::exception& e) {
+        return std::string("Cannot write sidecar: ") + e.what();
+    } catch (...) {
+        return "Cannot write sidecar";
+    }
 }
 
 QImage

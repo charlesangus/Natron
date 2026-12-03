@@ -94,6 +94,12 @@ struct PhotoMetadata {
     /// keep separate sidecars.
     static std::string sidecarPath(const std::string& imagePath);
 
+    /// Writes the user fields into "<imagePath>.xmp" and leaves every other property of an existing
+    /// sidecar (darktable's history stack included) as it was; the image itself is never modified.
+    /// An existing sidecar that cannot be parsed is first copied to "<sidecar>.bak". Returns an
+    /// error message, empty on success. Never throws.
+    static std::string writeSidecar(const std::string& imagePath, const PhotoUserFields& fields);
+
     /// The smallest embedded preview whose long edge is at least minLongEdge (the largest when
     /// none is), decoded and rotated upright by the EXIF orientation. Never throws; null when
     /// the file has no preview or anything fails.

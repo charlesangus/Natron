@@ -1,5 +1,17 @@
 ## Pending
 
+### 2026-12-03T14:00:00Z — change-request — TimeWarp and Retime on geometry
+- refs: M726
+- from: bosley-executor-2 (F21 - Geometry Operators UAT, user decision 2026-12-03: hybrid time nodes)
+
+New Feature, E9: TimeWarp and Retime (and the other `TimeSampledEffect` nodes where it makes sense) accept geometry and VDB. Nearest/single-sample results route like M726; Blend/Box need a geometry frame blend — interpolate P and other attributes between two frames when topology matches, fall back to Nearest when it changes; rescale velocity by speed; watch sub-frame cook cost. `TimeSampledEffect` (`Engine/Nodes/Time/TimeSampledEffect.h` ~84–140) is image-only and FINAL today. Size M.
+
+### 2026-12-03T14:00:01Z — change-request — USD time remapping for the time nodes
+- refs: M726
+- from: bosley-executor-2 (F21 - Geometry Operators UAT, user decision 2026-12-03)
+
+New Feature, E9: FrameHold, TimeOffset, TimeWarp and Retime on scenes. Author the time change into the scene so the viewer, Hydra and USDWrite all see it: TimeOffset / linear Retime as an `SdfLayerOffset` (offset, scale) on the upstream layers; FrameHold (scale 0) and TimeWarp curves via value clips or baked samples. Needs per-layer offsets in `ScenePayload` (flat stack today, `SceneOps.cpp` ~785), SceneStage and the query pool, and USDWrite. Until then M726 refuses scene inputs. Size L.
+
 ### 2026-12-03T14:00:00Z — change-request
 - refs: none
 - New milestone candidate, "Render Settings Without A Camera": a render settings prim (or RenderProduct) that names no camera makes `UsdRenderComputeSpec` drop the product and all its RenderVars, so USDRender (e.g. on Scene Default with no USDRenderSettings node) silently produces no AOVs; the only sign is USD's "Could not find camera <> for the render product" runtime error. Decide the behaviour (warn on the node, and/or fall back to the scene's primary or viewer camera the way the reference 3D DCC does) and add a test. Found while fixing a test in M285 - Utility Renderer AOVs (natron-executor-5).

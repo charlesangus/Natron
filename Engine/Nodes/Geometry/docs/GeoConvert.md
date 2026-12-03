@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoConvert converts curves between Bezier curves and polylines. Primitives outside **Group**, and primitives of the other type, pass through untouched; an empty group selects every primitive.
+GeoConvert converts Bezier curves to polylines. Primitives outside **Group**, and primitives that are not Bezier curves, pass through untouched; an empty group selects every primitive.
 
 ## Bezier To Polyline
 
@@ -12,10 +12,6 @@ Every span of a curve is cut into segments and a new point is placed on the curv
 - **Segment Length** gives each span as many equal steps in its parameter as fit its length, at least one.
 
 A closed curve becomes a polyline whose last vertex reuses its first point. Control points that no other primitive uses are removed.
-
-## Polyline To Bezier
-
-Each polyline of two or more points becomes an open cubic Bezier curve through its points, with tangents taken from the neighbouring points. The polyline's points are the curve's anchors and each segment adds two handle points a third and two thirds of the way along it.
 
 ## Attributes
 

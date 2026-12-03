@@ -52,6 +52,17 @@ valueAt(const std::weak_ptr<Knob<T>>& knob,
 
     return fallback;
 }
+
+bool
+hasBezierCurves(const GeoDetail& detail)
+{
+    bool any = false;
+    detail.primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        any = any || detail.primitiveType(prim) == eGeoPrimitiveBezierCurve;
+    });
+
+    return any;
+}
 } // anonymous namespace
 
 bool
@@ -117,8 +128,6 @@ GeoConvert::initializeKnobs()
     std::vector<ChoiceOption> directions;
     directions.push_back(ChoiceOption("bezierToPolyline", tr("Bezier To Polyline").toStdString(),
                                       tr("Replace Bezier curves with polylines of points on the curve.").toStdString()));
-    directions.push_back(ChoiceOption("polylineToBezier", tr("Polyline To Bezier").toStdString(),
-                                      tr("Replace polylines with cubic Bezier curves through their points.").toStdString()));
     convert->populateChoices(directions);
     convert->setDefaultValue((int)eGeoConvertBezierToPolyline);
     convert->setAnimationEnabled(false);
@@ -166,18 +175,15 @@ GeoConvert::initializeKnobs()
 void
 GeoConvert::updateVisibility()
 {
-    const KnobChoicePtr convert = _convert.lock();
     const KnobChoicePtr sampling = _sampling.lock();
     const KnobIntPtr segments = _segmentsPerSpan.lock();
     const KnobDoublePtr length = _segmentLength.lock();
-    if (!convert || !sampling || !segments || !length) {
+    if (!sampling || !segments || !length) {
         return;
     }
-    const bool toPolyline = convert->getValue() == (int)eGeoConvertBezierToPolyline;
     const bool perSpan = sampling->getValue() == (int)eGeoCurveSamplingSegmentsPerSpan;
-    sampling->setSecret(!toPolyline);
-    segments->setSecret(!toPolyline || !perSpan);
-    length->setSecret(!toPolyline || perSpan);
+    segments->setSecret(!perSpan);
+    length->setSecret(perSpan);
 }
 
 void
@@ -193,9 +199,8 @@ GeoConvert::knobChanged(KnobI* k,
                         double /*time*/,
                         bool /*originatedFromMainThread*/)
 {
-    const KnobChoicePtr convert = _convert.lock();
     const KnobChoicePtr sampling = _sampling.lock();
-    if ((convert && k == convert.get()) || (sampling && k == sampling.get())) {
+    if (sampling && k == sampling.get()) {
         updateVisibility();
 
         return true;
@@ -212,8 +217,12 @@ GeoConvert::renderGeometry(const GeoRenderActionArgs& args,
     GeoConvertParams params;
     params.group = valueAt<std::string>(_group, params.group, args.time, args.view);
     const int direction = valueAt<int>(_convert, (int)params.direction, args.time, args.view);
-    if (direction >= eGeoConvertBezierToPolyline && direction <= eGeoConvertPolylineToBezier) {
-        params.direction = (GeoConvertDirectionEnum)direction;
+    if (direction != eGeoConvertBezierToPolyline) {
+        if (errorMessage) {
+            *errorMessage = tr("The Convert knob holds %1, which is not one of its options: 0 (Bezier To Polyline).").arg(direction).toStdString();
+        }
+
+        return eStatusFailed;
     }
     const int mode = valueAt<int>(_sampling, (int)params.sampling.mode, args.time, args.view);
     if (mode >= eGeoCurveSamplingSegmentsPerSpan && mode <= eGeoCurveSamplingSegmentLength) {
@@ -222,7 +231,11 @@ GeoConvert::renderGeometry(const GeoRenderActionArgs& args,
     params.sampling.segmentsPerSpan = valueAt<int>(_segmentsPerSpan, params.sampling.segmentsPerSpan, args.time, args.view);
     params.sampling.segmentLength = valueAt<double>(_segmentLength, params.sampling.segmentLength, args.time, args.view);
 
-    return renderGeometryFromInput(args, 0, [&params](GeoDetailBuilder& detail, std::string* error) {
+    std::string info;
+    const StatusEnum status = renderGeometryFromInput(args, 0, [&params, &info](GeoDetailBuilder& detail, std::string* error) {
+        if (!hasBezierCurves(detail.detail())) {
+            info = "The input has no Bezier curves, so the geometry passes through unchanged.";
+        }
         try {
             return convert(detail, params, error) ? eStatusOK : eStatusFailed;
         } catch (const std::exception& e) {
@@ -232,6 +245,15 @@ GeoConvert::renderGeometry(const GeoRenderActionArgs& args,
 
             return eStatusFailed;
         } }, outputDetail, errorMessage);
+    if (status == eStatusOK) {
+        if (info.empty()) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeInfo, info);
+        }
+    }
+
+    return status;
 }
 
 NATRON_NAMESPACE_EXIT

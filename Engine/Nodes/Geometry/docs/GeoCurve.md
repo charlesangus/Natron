@@ -2,7 +2,7 @@
 
 Tolerance: none recorded.
 
-GeoCurve builds one primitive through a list of points: a polygon, a polyline or a Bezier curve.
+GeoCurve builds one primitive through a list of points: a polygon or a polyline.
 
 ## Points
 
@@ -13,4 +13,3 @@ GeoCurve builds one primitive through a list of points: a polygon, a polyline or
 
 - **Polygon** is a closed face and needs at least 3 points.
 - **Polyline** is a chain of straight segments and needs at least 2 points. **Close** joins the last point back to the first.
-- **Bezier** makes a Bezier curve whose control points are the points. **Order** is the number of control points per span, 4 for a cubic; neighbouring spans share their end control point. An open curve needs `order + k * (order - 1)` points, a closed one (**Close** on) `k * (order - 1)`, where the last span ends on the first point. A count that fits neither is an error that says what counts fit.

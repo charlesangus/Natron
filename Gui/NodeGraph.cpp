@@ -39,6 +39,7 @@
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QApplication>
+#include <QEvent>
 #include <QPaintEvent>
 #include <QPolygonF>
 #include <QScrollBar>
@@ -658,6 +659,54 @@ NodeGraph::visibleWidgetRect() const
     return viewport()->rect();
 }
 
+namespace {
+// Watches input between a creation and its deferred focus restore. A press anywhere outside the graph
+// and the Tab menu is the user choosing where focus goes, which the restore must then leave alone. The
+// graph's ancestors are ignored too: a key the graph does not take, such as the one whose shortcut
+// made the node, is passed up to them.
+class CreationFocusGuard
+    : public QObject {
+public:
+    explicit CreationFocusGuard(NodeGraph* graph)
+        : QObject(graph)
+        , _graph(graph)
+    {
+        qApp->installEventFilter(this);
+    }
+
+    bool userMovedFocus() const
+    {
+        return _userMovedFocus;
+    }
+
+protected:
+    bool eventFilter(QObject* watched,
+                     QEvent* event) override
+    {
+        const QEvent::Type type = event->type();
+        if (!_userMovedFocus && ((type == QEvent::MouseButtonPress) || (type == QEvent::KeyPress))) {
+            QWidget* widget = qobject_cast<QWidget*>(watched);
+            if (widget && (widget != _graph) && !_graph->isAncestorOf(widget) && !widget->isAncestorOf(_graph) && !isInTabMenu(widget)) {
+                _userMovedFocus = true;
+            }
+        }
+
+        return false;
+    }
+
+private:
+    static bool isInTabMenu(QWidget* widget)
+    {
+        QWidget* window = widget->window();
+
+        return window && (QLatin1String(window->metaObject()->className()) == QLatin1String("TabTabTabWidget"));
+    }
+
+    NodeGraph* _graph;
+    bool _userMovedFocus = false;
+};
+} // anonymous namespace
+
 NodeGuiPtr
 NodeGraph::createNodeGUI(const NodePtr & node,
                          const CreateNodeArgs& args)
@@ -730,13 +779,22 @@ NodeGraph::createNodeGUI(const NodePtr & node,
         }
     }
 
-    if (panelOpened && !serialization) {
+    // Creations made by code turn the panel off, so asking for it marks a creation made by the user,
+    // even for the nodes whose panel stays shut.
+    const bool userCreation = args.getProperty<bool>(kCreateNodeArgsPropSettingsOpened) && !serialization;
+    if (userCreation) {
         // Opening the panel or closing the Tab menu can leave keyboard focus outside the graph, and the
         // next Tab would then miss it. Qt finishes its own focus handling after this call returns, hence
-        // the deferral. The graph is the timer's context, so the call is dropped if it is destroyed first.
+        // the deferral. The guard is the timer's context and a child of the graph, so the call is dropped
+        // if the graph is destroyed first.
+        CreationFocusGuard* guard = new CreationFocusGuard(this);
         const NodeGuiWPtr createdWeak = node_ui;
-        QTimer::singleShot(0, this, [this, createdWeak]() {
-            restoreFocusAfterCreation(createdWeak.lock());
+        QTimer::singleShot(0, guard, [this, guard, createdWeak]() {
+            const bool userMovedFocus = guard->userMovedFocus();
+            guard->deleteLater();
+            if (!userMovedFocus) {
+                restoreFocusAfterCreation(createdWeak.lock());
+            }
         });
     }
 

@@ -131,7 +131,10 @@ def _filter_info(action):
 def _accepts_info(info, context):
     input_kind, has_plugin, input_kinds, has_prim_knob = info
     kind = context.get('inputKind')
-    # A pipe that carries any kind can feed any node type.
+    # A node with no input cannot take the pipe; one that carries any kind
+    # can feed every other node type.
+    if kind and not input_kind:
+        return False
     if kind and kind != _ANY_KIND and input_kind not in (kind, _ANY_KIND):
         return False
     selected = context.get('selectedKind')

@@ -291,13 +291,6 @@ NodeGraph::launchTabMenuForDroppedArrow(Edge* arrow,
         }
         fixed->refreshEdges();
         createdGui->refreshEdges();
-        // Panel-less nodes such as a Dot get no refocus from createNodeGui.
-        const NodeGuiWPtr createdWeak = createdGui;
-        QTimer::singleShot(0, graph.data(), [graph, createdWeak]() {
-            if (graph) {
-                graph->restoreFocusAfterCreation(createdWeak.lock());
-            }
-        });
     };
 
     arrow->initLine();

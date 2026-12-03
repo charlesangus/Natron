@@ -892,16 +892,16 @@ class NatronAdapterTests(unittest.TestCase):
 
         self.assertEqual(self._labels(items), ["Blur", "Dot", "Grade"])
 
-    def test_polymorphic_input_kind_lists_every_node_and_no_command(self):
+    def test_polymorphic_input_kind_lists_every_node_with_an_input_and_no_command(self):
         h = self._load_adapter()
         self._kind_menu(h)
 
         h.module.launch(_FakeApp(), {"inputKind": "polymorphic", "needsPrimPathKnob": False})
         items = h.module._plugin.get_items()
 
+        # USDPreviewSurface is a source: the pipe would have nowhere to connect.
         self.assertEqual(self._labels(items), [
-            "Blur", "Dot", "Grade", "USDEditTransform", "USDMerge", "USDPreviewSurface",
-            "USDPrune", "USDXformPrim",
+            "Blur", "Dot", "Grade", "USDEditTransform", "USDMerge", "USDPrune", "USDXformPrim",
         ])
 
     def test_plain_launch_after_a_filtered_one_lists_everything(self):

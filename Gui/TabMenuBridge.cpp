@@ -206,7 +206,6 @@ struct MenuFilter {
     bool needsPrimPathKnob = false;
 };
 
-// Returns whether the adapter's launch() returned.
 bool
 openMenu(NodeGraph* graph,
          const MenuFilter& filter,

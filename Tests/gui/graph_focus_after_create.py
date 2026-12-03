@@ -2,8 +2,9 @@
 
 Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/graph_focus_after_create.py
 
-Asserts, once for a node made from the Tab menu and once for a node made from a toolbar menu:
-  - the properties panel of the new node is open;
+Asserts, for a node made from the Tab menu, one made from a toolbar menu and a Dot, which opens no
+panel, made from the Tab menu:
+  - the properties panel of the new node is open, except for the Dot;
   - QApplication.focusWidget() is the node graph or one of its children, once the event loop has
     settled;
   - a Tab key sent to the focused widget opens the Tab menu again.
@@ -81,9 +82,10 @@ try:
         QApplication.processEvents()
         require(focus_in_graph(graph), "the graph holds focus before the creation")
 
-    def check_after(label, graph):
+    def check_after(label, graph, expect_panel=True):
         yield ("sleep", SETTLE_MS)
-        check(gt.any_panel_open(), "%s: the new node's panel is open" % label)
+        if expect_panel:
+            check(gt.any_panel_open(), "%s: the new node's panel is open" % label)
         check(focus_in_graph(graph), "%s: focus is in the node graph (it is in %s)" % (label, describe_focus()))
         target = QApplication.focusWidget() or graph
         QTest.keyClick(target, Qt.Key_Tab)
@@ -94,6 +96,23 @@ try:
             QTest.keyClick(menu, Qt.Key_Escape)
             yield ("until", lambda: tab_menu() is None, 5.0)
 
+    def create_from_tab_menu(graph, text):
+        yield from put_focus_in(graph)
+        QTest.keyClick(graph, Qt.Key_Tab)
+        ok = yield ("until", lambda: tab_menu() is not None, POLL_TIMEOUT_S)
+        require(ok, "the Tab menu opens for %s" % text)
+        menu = tab_menu()
+        line_edit = menu.findChildren(QLineEdit)[0]
+        line_edit.setText(text)
+        yield ("sleep", SETTLE_MS)
+        menu = tab_menu()
+        line_edit = menu.findChildren(QLineEdit)[0]
+        QTest.keyClick(line_edit, Qt.Key_Return)
+        menu = None
+        line_edit = None
+        ok = yield ("until", lambda: tab_menu() is None, 5.0)
+        check(ok, "the Tab menu closes after choosing %s" % text)
+
     def steps():
         ok = yield ("until", lambda: root_graph() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the node graph is up")
@@ -101,19 +120,7 @@ try:
         graph = root_graph()
 
         gt.section("create from the Tab menu")
-        yield from put_focus_in(graph)
-        QTest.keyClick(graph, Qt.Key_Tab)
-        ok = yield ("until", lambda: tab_menu() is not None, POLL_TIMEOUT_S)
-        require(ok, "the Tab menu opens")
-        menu = tab_menu()
-        line_edit = menu.findChildren(QLineEdit)[0]
-        line_edit.setText("Blur")
-        yield ("sleep", SETTLE_MS)
-        QTest.keyClick(line_edit, Qt.Key_Return)
-        menu = None
-        line_edit = None
-        ok = yield ("until", lambda: tab_menu() is None, 5.0)
-        check(ok, "the Tab menu closes after the choice")
+        yield from create_from_tab_menu(graph, "Blur")
         yield from check_after("Tab menu", graph)
 
         gt.section("create from the toolbar menu")
@@ -123,6 +130,11 @@ try:
         require(action is not None, "found Grade in the nodes menu")
         action.trigger()
         yield from check_after("toolbar menu", graph)
+
+        gt.section("create a Dot from the Tab menu")
+        gt.close_all_panels()
+        yield from create_from_tab_menu(graph, "Dot")
+        yield from check_after("Dot", graph, expect_panel=False)
 
         faulthandler.cancel_dump_traceback_later()
 

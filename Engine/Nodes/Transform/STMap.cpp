@@ -485,20 +485,17 @@ mixHash(U64 h,
 }
 } // anon namespace
 
-OverlayPointMap::Result
-STMap::mapOverlayPoint(double time,
-                       ViewIdx view,
-                       int inputNb,
-                       OverlayPointMap::Direction direction,
-                       const Point& in,
-                       Point* out)
+OverlayPointMap::PreparedLegConstPtr
+STMap::prepareOverlayMap(double time,
+                         ViewIdx view,
+                         int inputNb)
 {
     if ((inputNb != kSTMapInputSource) || !getInput(kSTMapInputSource) || !getInput(kSTMapInputUV) || (getMixValue(time, view) == 0.)) {
-        return OverlayPointMap::eIdentity;
+        return OverlayPointMap::identityLeg();
     }
     RectI domain;
     if (!getSourceDomain(time, view, RenderScale::identity, &domain)) {
-        return OverlayPointMap::eUnmappable;
+        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, false);
     }
     Settings settings;
     readSettings(time, view, &settings);
@@ -535,7 +532,7 @@ STMap::mapOverlayPoint(double time,
     if (!channels.empty()) {
         uv = OverlayMapFetch::fetch(self, kSTMapInputUV, time, view, channels, &fetched);
         if (!uv) {
-            return fetched;
+            return OverlayPointMap::resultLeg(fetched, false);
         }
     }
     const NodeMetadataConstPtr metadata = getMetadata(time, view);
@@ -544,11 +541,11 @@ STMap::mapOverlayPoint(double time,
     const bool mapped = (bool)getInput(kSTMapInputMap);
     const MapOverlaySampler mapSampler = _map.overlaySampler(self, kSTMapInputMap, time, view);
     if (mapped && (mapSampler.status() == OverlayPointMap::eUnmappable)) {
-        return OverlayPointMap::eUnmappable;
+        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, false);
     }
     // A pending Map leaves the point unmoved until its copy arrives.
     const bool mapPending = mapped && (mapSampler.status() == OverlayPointMap::ePending);
-    const OverlayPointMap::PointFn toSource = [&](const Point& p, Point* s) {
+    const OverlayPointMap::PointFn toSource = [uv, alphaIndex, uIndex, vIndex, settings, domain, mapped, mapSampler, outputPar, sourcePar](const Point& p, Point* s) {
         float values[3] = { 0.f, 0.f, 1.f };
         if (uv && !uv->sample(p.x, p.y, values)) {
             return OverlayPointMap::eUnmappable;
@@ -599,53 +596,72 @@ STMap::mapOverlayPoint(double time,
 
         return OverlayPointMap::eMapped;
     };
-    OverlayPointMap::Result result = OverlayPointMap::eUnmappable;
-    if (direction == OverlayPointMap::eDirectionInverse) {
-        result = toSource(in, out);
-    } else if (uv) {
-        U64 key = mixHash((U64)0, (U64)(std::uintptr_t)this);
-        for (const double v : { settings.uOffset, settings.vOffset, settings.uScale, settings.vScale, outputPar, sourcePar,
-                                (double)domain.x1, (double)domain.y1, (double)domain.x2, (double)domain.y2 }) {
-            key = mixHash(key, v);
-        }
-        key = mixHash(key, (U64)settings.wrapU);
-        key = mixHash(key, (U64)settings.wrapV);
-        key = mixHash(key, (U64)(alphaIndex >= 0 ? 1 : 0));
-        key = mixHash(key, (U64)(mapped ? getInput(kSTMapInputMap)->getHash() : 0));
-        // The node's own hash covers its Map knobs (invert, response, gamma).
-        key = mixHash(key, getHash());
-        const RectD sourceRegion(domain.x1 * sourcePar, domain.y1, domain.x2 * sourcePar, domain.y2);
-        const std::function<std::shared_ptr<const OverlayPointMap::SeedGrid>()> buildSeeds = [&]() {
-            std::shared_ptr<OverlayPointMap::SeedGrid> grid = std::make_shared<OverlayPointMap::SeedGrid>(sourceRegion, uv->bounds.width(), uv->bounds.height());
-            for (int y = uv->bounds.y1; y < uv->bounds.y2; ++y) {
-                for (int x = uv->bounds.x1; x < uv->bounds.x2; ++x) {
-                    const Point c = uv->pixelCentre(x, y);
-                    Point s;
-                    if (toSource(c, &s) == OverlayPointMap::eMapped) {
-                        grid->add(s, c);
-                    }
+    if (!uv) {
+        const OverlayPointMap::LegFn fn = [toSource, mapPending](OverlayPointMap::Direction direction,
+                                                                 const Point& in,
+                                                                 Point* out) {
+            if (direction == OverlayPointMap::eDirectionForward) {
+                return OverlayPointMap::eUnmappable;
+            }
+            const OverlayPointMap::Result result = toSource(in, out);
+
+            return mapPending ? OverlayPointMap::ePending : result;
+        };
+
+        return OverlayPointMap::makePreparedLeg(fn, !mapPending);
+    }
+    U64 key = mixHash((U64)0, (U64)(std::uintptr_t)this);
+    for (const double v : { settings.uOffset, settings.vOffset, settings.uScale, settings.vScale, outputPar, sourcePar,
+                            (double)domain.x1, (double)domain.y1, (double)domain.x2, (double)domain.y2 }) {
+        key = mixHash(key, v);
+    }
+    key = mixHash(key, (U64)settings.wrapU);
+    key = mixHash(key, (U64)settings.wrapV);
+    key = mixHash(key, (U64)(alphaIndex >= 0 ? 1 : 0));
+    key = mixHash(key, (U64)(mapped ? getInput(kSTMapInputMap)->getHash() : 0));
+    // The node's own hash covers its Map knobs (invert, response, gamma).
+    key = mixHash(key, getHash());
+    const RectD sourceRegion(domain.x1 * sourcePar, domain.y1, domain.x2 * sourcePar, domain.y2);
+    const std::function<std::shared_ptr<const OverlayPointMap::SeedGrid>()> buildSeeds = [&]() {
+        std::shared_ptr<OverlayPointMap::SeedGrid> grid = std::make_shared<OverlayPointMap::SeedGrid>(sourceRegion, uv->bounds.width(), uv->bounds.height());
+        for (int y = uv->bounds.y1; y < uv->bounds.y2; ++y) {
+            for (int x = uv->bounds.x1; x < uv->bounds.x2; ++x) {
+                const Point c = uv->pixelCentre(x, y);
+                Point s;
+                if (toSource(c, &s) == OverlayPointMap::eMapped) {
+                    grid->add(s, c);
                 }
             }
-            grid->fillHoles();
-
-            return std::shared_ptr<const OverlayPointMap::SeedGrid>(grid);
-        };
-        // A grid scattered with the Map read as 1 is wrong once the Map arrives, so it is not kept.
-        const std::shared_ptr<const OverlayPointMap::SeedGrid> seeds = mapPending ? buildSeeds() : uv->seedGrid(key, buildSeeds);
-        Point seed = *out;
-        if (seeds && !seeds->lookup(in, &seed)) {
-            return mapPending ? OverlayPointMap::ePending : OverlayPointMap::eUnmappable;
         }
-        OverlayPointMap::InvertOptions options;
-        // The UV copy holds floats, which bounds how closely the polish can land.
-        options.tolerance = 1e-4;
-        result = OverlayPointMap::invertNumerically(toSource, in, seed, out, options);
-    } else {
-        return OverlayPointMap::eUnmappable;
-    }
+        grid->fillHoles();
 
-    return mapPending ? OverlayPointMap::ePending : result;
-} // STMap::mapOverlayPoint
+        return std::shared_ptr<const OverlayPointMap::SeedGrid>(grid);
+    };
+    // A grid scattered with the Map read as 1 is wrong once the Map arrives, so it is not kept.
+    const std::shared_ptr<const OverlayPointMap::SeedGrid> seeds = mapPending ? buildSeeds() : uv->seedGrid(key, buildSeeds);
+
+    const OverlayPointMap::LegFn fn = [toSource, seeds, mapPending](OverlayPointMap::Direction direction,
+                                                                    const Point& in,
+                                                                    Point* out) {
+        OverlayPointMap::Result result;
+        if (direction == OverlayPointMap::eDirectionInverse) {
+            result = toSource(in, out);
+        } else {
+            Point seed = *out;
+            if (seeds && !seeds->lookup(in, &seed)) {
+                return mapPending ? OverlayPointMap::ePending : OverlayPointMap::eUnmappable;
+            }
+            OverlayPointMap::InvertOptions options;
+            // The UV copy holds floats, which bounds how closely the polish can land.
+            options.tolerance = 1e-4;
+            result = OverlayPointMap::invertNumerically(toSource, in, seed, out, options);
+        }
+
+        return mapPending ? OverlayPointMap::ePending : result;
+    };
+
+    return OverlayPointMap::makePreparedLeg(fn, !mapPending);
+} // STMap::prepareOverlayMap
 
 OverlayPointMap::Kind
 STMap::overlayMapKind(double time,

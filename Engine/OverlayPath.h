@@ -34,6 +34,7 @@
 #include "Global/GlobalDefines.h"
 
 #include "Engine/EngineFwd.h"
+#include "Engine/OverlayPointMap.h"
 #include "Engine/Transform.h"
 #include "Engine/ViewIdx.h"
 
@@ -59,10 +60,14 @@ enum class OverlayPathRelation {
  * placed at this frame (the legs that have to be inverted collapse the plane onto a line or a
  * point, as a Transform scale of 0 does, or a frame hold holds another frame), and then it is
  * neither drawn nor sent events.
+ * chain is the same path leg by leg, each leg mapping at its own node's time, when a leg of it is
+ * non-linear; it is then the map from the overlay node's space to the viewed node's, and matrix
+ * holds only what the legs' matrices compose to. Empty when every leg is a matrix.
  **/
 struct OverlayPathResult {
     OverlayPathRelation relation = OverlayPathRelation::eUnrelated;
     Transform::Matrix3x3 matrix;
+    OverlayPointMap::OverlayMapChain chain;
     double time = 0.;
     bool visible = true;
 };

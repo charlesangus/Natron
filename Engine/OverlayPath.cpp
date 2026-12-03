@@ -61,6 +61,14 @@ struct PathStep {
     int inputNb;
 };
 
+// One leg of a path as a point crosses it, at the time its node is evaluated at.
+struct PathLeg {
+    EffectInstance* node;
+    int inputNb;
+    OverlayPointMap::Direction direction;
+    double time;
+};
+
 class OverlayPathResolver {
 public:
     explicit OverlayPathResolver(ViewIdx view)
@@ -260,14 +268,15 @@ public:
     }
 
     // Depth-first from current down to target, following a transform's own input and otherwise
-    // every input in preference order.
+    // every input in preference order. legs gets the path's legs, the one next to target first.
     bool forwardWalk(EffectInstance* current,
                      EffectInstance* target,
                      double time,
                      Transform::Matrix3x3* matrix,
                      double* targetTime,
                      bool* visible,
-                     std::set<EffectInstance*>* explored) const
+                     std::set<EffectInstance*>* explored,
+                     std::vector<PathLeg>* legs) const
     {
         if (current == target) {
             *matrix = Transform::Matrix3x3();
@@ -299,8 +308,9 @@ public:
             bool legVisible = true;
             const double inputTime = forwardTime(current, inputNb, time, &legVisible);
             Transform::Matrix3x3 below;
-            if (forwardWalk(current->getInput(inputNb).get(), target, inputTime, &below, targetTime, &legVisible, explored)) {
+            if (forwardWalk(current->getInput(inputNb).get(), target, inputTime, &below, targetTime, &legVisible, explored, legs)) {
                 *matrix = Transform::matMul(local, below);
+                legs->push_back(PathLeg { current, inputNb, OverlayPointMap::eDirectionForward, time });
                 *visible = *visible && legVisible;
 
                 return true;
@@ -363,14 +373,18 @@ public:
         return searchInputs(root, [target](EffectInstance* node) { return node == target; }, steps, &explored);
     }
 
-    // Composes steps forward from the time the first of them is shown at.
+    // Composes steps forward from the time the first of them is shown at. legs gets their legs,
+    // the last step's first, as a point crosses them on its way to the first step's output.
     Transform::Matrix3x3 composeForward(const std::vector<PathStep>& steps,
                                         double time,
                                         double* endTime,
-                                        bool* visible) const
+                                        bool* visible,
+                                        std::vector<PathLeg>* legs) const
     {
         Transform::Matrix3x3 matrix;
+        const std::size_t firstLeg = legs->size();
         for (const PathStep& step : steps) {
+            legs->push_back(PathLeg { step.node, step.inputNb, OverlayPointMap::eDirectionForward, time });
             StatusEnum status = eStatusReplyDefault;
             matrix = Transform::matMul(matrix, edgeMatrix(step.node, step.inputNb, time, &status));
             if (status == eStatusFailed) {
@@ -378,6 +392,7 @@ public:
             }
             time = forwardTime(step.node, step.inputNb, time, visible);
         }
+        std::reverse(legs->begin() + firstLeg, legs->end());
         *endTime = time;
 
         return matrix;
@@ -385,25 +400,30 @@ public:
 
     // Composes steps forward, their times found back from the time the last one reads. The first
     // step is the overlay node's own edge: only its retime counts, as its overlay is drawn in the
-    // space of its input.
+    // space of its input. legs gets the other steps' legs inverted, the second step's first, as a
+    // point crosses them on its way from the overlay down to the last step's input.
     Transform::Matrix3x3 composeBackward(const std::vector<PathStep>& steps,
                                          double endTime,
                                          double* startTime,
-                                         bool* visible) const
+                                         bool* visible,
+                                         std::vector<PathLeg>* legs) const
     {
         Transform::Matrix3x3 matrix;
+        const std::size_t firstLeg = legs->size();
         double time = endTime;
         for (std::vector<PathStep>::const_reverse_iterator step = steps.rbegin(); step != steps.rend(); ++step) {
             time = inverseTime(step->node, step->inputNb, time, visible);
             if (step + 1 == steps.rend()) {
                 break;
             }
+            legs->push_back(PathLeg { step->node, step->inputNb, OverlayPointMap::eDirectionInverse, time });
             StatusEnum status = eStatusReplyDefault;
             matrix = Transform::matMul(edgeMatrix(step->node, step->inputNb, time, &status), matrix);
             if (status == eStatusFailed) {
                 *visible = false;
             }
         }
+        std::reverse(legs->begin() + firstLeg, legs->end());
         *startTime = time;
 
         return matrix;
@@ -472,6 +492,27 @@ collapsesPlane(const Transform::Matrix3x3& m)
     return (jacobianDet / largest) <= kCollapsedScale;
 }
 
+// The legs as a chain when one of them is non-linear, and otherwise empty, as the matrix then
+// holds the whole path.
+OverlayPointMap::OverlayMapChain
+chainOf(const std::vector<PathLeg>& legs,
+        ViewIdx view)
+{
+    OverlayPointMap::OverlayMapChain chain;
+    bool nonLinear = false;
+
+    for (const PathLeg& leg : legs) {
+        const OverlayPointMap::Kind kind = leg.node->overlayMapKind_public(leg.time, view);
+        if (kind == OverlayPointMap::eKindNone) {
+            continue;
+        }
+        nonLinear = nonLinear || (kind == OverlayPointMap::eKindNonLinear);
+        chain.append(leg.node->shared_from_this(), leg.inputNb, leg.direction, leg.time);
+    }
+
+    return nonLinear ? chain : OverlayPointMap::OverlayMapChain();
+}
+
 // The node whose overlay space a Group's overlay is drawn in: its output node's input.
 NodePtr
 resolvedOverlayNode(const NodePtr& overlayNode)
@@ -508,9 +549,11 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
         Transform::Matrix3x3 matrix;
         double targetTime = time;
         bool visible = true;
-        if (resolver.forwardWalk(viewed, targetEffect, time, &matrix, &targetTime, &visible, &explored)) {
+        std::vector<PathLeg> legs;
+        if (resolver.forwardWalk(viewed, targetEffect, time, &matrix, &targetTime, &visible, &explored, &legs)) {
             result.relation = OverlayPathRelation::eDownstream;
             result.matrix = matrix;
+            result.chain = chainOf(legs, view);
             result.time = targetTime;
             result.visible = visible;
 
@@ -530,7 +573,9 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
         OverlayPathResolver::pathTo(viewed, targetEffect, &fromViewed);
         bool visible = true;
         double targetTime = time;
-        result.matrix = resolver.composeForward(fromViewed, time, &targetTime, &visible);
+        std::vector<PathLeg> legs;
+        result.matrix = resolver.composeForward(fromViewed, time, &targetTime, &visible, &legs);
+        result.chain = chainOf(legs, view);
         result.time = targetTime;
         result.visible = visible;
 
@@ -575,9 +620,12 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
 
     bool visible = true;
     double ancestorTime = time;
-    const Transform::Matrix3x3 toViewed = resolver.composeForward(fromViewed, time, &ancestorTime, &visible);
+    std::vector<PathLeg> toViewedLegs;
+    const Transform::Matrix3x3 toViewed = resolver.composeForward(fromViewed, time, &ancestorTime, &visible, &toViewedLegs);
     double overlayTime = ancestorTime;
-    const Transform::Matrix3x3 fromAncestor = resolver.composeBackward(fromOverlay, ancestorTime, &overlayTime, &visible);
+    std::vector<PathLeg> legs;
+    const Transform::Matrix3x3 fromAncestor = resolver.composeBackward(fromOverlay, ancestorTime, &overlayTime, &visible, &legs);
+    legs.insert(legs.end(), toViewedLegs.begin(), toViewedLegs.end());
 
     if (collapsesPlane(fromAncestor)) {
         result.matrix = Transform::Matrix3x3();
@@ -587,6 +635,7 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
         return result;
     }
     result.matrix = Transform::matMul(toViewed, Transform::matInverse(fromAncestor, Transform::matDeterminant(fromAncestor)));
+    result.chain = chainOf(legs, view);
     result.time = overlayTime;
     result.visible = visible;
 

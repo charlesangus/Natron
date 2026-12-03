@@ -800,40 +800,41 @@ LensDistortion::getGeometry(double time,
                              (int)std::floor(reference.y2 + 0.5) + padY);
 } // LensDistortion::getGeometry
 
-OverlayPointMap::Result
-LensDistortion::mapOverlayPoint(double time,
-                                ViewIdx view,
-                                int inputNb,
-                                OverlayPointMap::Direction direction,
-                                const Point& in,
-                                Point* out)
+OverlayPointMap::PreparedLegConstPtr
+LensDistortion::prepareOverlayMap(double time,
+                                  ViewIdx view,
+                                  int inputNb)
 {
     if ((inputNb != kLensDistortionInputSource) || !getInput(kLensDistortionInputSource) || (getMixValue(time, view) == 0.)) {
-        return OverlayPointMap::eIdentity;
+        return OverlayPointMap::identityLeg();
     }
     Settings settings;
     readSettings(time, view, &settings);
     if (settings.stmap) {
-        return OverlayPointMap::eIdentity;
+        return OverlayPointMap::identityLeg();
     }
     Geometry geometry;
     getGeometry(time, view, false, &geometry);
     const LensModels::Model model = buildModel(time, view, geometry);
     if (!model.valid) {
-        return OverlayPointMap::eUnmappable;
+        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, true);
     }
-    const LensModels::Direction opposite = (settings.direction == LensModels::eDirectionDistort) ? LensModels::eDirectionUndistort : LensModels::eDirectionDistort;
-    const LensModels::Direction lens = (direction == OverlayPointMap::eDirectionForward) ? settings.direction : opposite;
+    const LensModels::Direction forward = settings.direction;
+    const LensModels::Direction inverse = (forward == LensModels::eDirectionDistort) ? LensModels::eDirectionUndistort : LensModels::eDirectionDistort;
     const double par = (geometry.par > 0.) ? geometry.par : 1.;
-    LensModels::Sample s;
-    if (!model.map(lens, in.x / par, in.y, &s) || !std::isfinite(s.x) || !std::isfinite(s.y)) {
-        return OverlayPointMap::eUnmappable;
-    }
-    out->x = s.x * par;
-    out->y = s.y;
 
-    return OverlayPointMap::eMapped;
-}
+    return OverlayPointMap::makePreparedLeg([model, forward, inverse, par](OverlayPointMap::Direction direction, const Point& in, Point* out) {
+        const LensModels::Direction lens = (direction == OverlayPointMap::eDirectionForward) ? forward : inverse;
+        LensModels::Sample s;
+        if (!model.map(lens, in.x / par, in.y, &s) || !std::isfinite(s.x) || !std::isfinite(s.y)) {
+            return OverlayPointMap::eUnmappable;
+        }
+        out->x = s.x * par;
+        out->y = s.y;
+
+        return OverlayPointMap::eMapped;
+    });
+} // LensDistortion::prepareOverlayMap
 
 OverlayPointMap::Kind
 LensDistortion::overlayMapKind(double time,

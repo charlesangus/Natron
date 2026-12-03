@@ -1575,6 +1575,78 @@ SplineWarp::mapOverlayPoint(double time,
     return OverlayPointMap::invertNumerically(toSource, in, *out, out, options);
 } // SplineWarp::mapOverlayPoint
 
+OverlayPointMap::PreparedLegConstPtr
+SplineWarp::prepareOverlayMap(double time,
+                              ViewIdx view,
+                              int inputNb)
+{
+    if ((inputNb != kSplineWarpInputSource) || !getInput(kSplineWarpInputSource) || (getMixValue(time, view) == 0.)) {
+        return OverlayPointMap::identityLeg();
+    }
+    Settings settings;
+    readSettings(time, view, &settings);
+    Warp warp;
+    if (!computeWarp(time, view, settings, &warp) || warp.identity || !warp.samples || (!warp.mesh && !warp.map)) {
+        return OverlayPointMap::identityLeg();
+    }
+    const double scaleX = 1. / getOutputPixelAspectRatio(time, view);
+    const double fieldResolution = settings.fieldResolution;
+    const RectD bounds = warp.mesh ? warp.meshBox : getSourceBounds(time, view);
+    OverlayPointMap::InvertOptions options;
+    if (!bounds.isNull()) {
+        options.seedRegion = bounds;
+        options.seedStep = std::max(bounds.width(), bounds.height()) / 16.;
+    }
+    // One field over the region the points mostly fall in, solved once; mapPoint takes a point's
+    // source from it when it holds the few pixels mapOverlayPoint solves around the point. The
+    // grid sits on the same lattice whatever the window, so both give the same source.
+    SplineWarpFieldConstPtr field;
+    const double margin = std::ceil(std::max(fieldResolution, 1.)) + 2.;
+    const double wx1 = std::floor(bounds.x1 * scaleX) - margin;
+    const double wy1 = std::floor(bounds.y1) - margin;
+    const double wx2 = std::ceil(bounds.x2 * scaleX) + margin;
+    const double wy2 = std::ceil(bounds.y2) + margin;
+    const double step = std::max(fieldResolution, 1.);
+    const double gridPoints = ((wx2 - wx1) / step + 2.) * ((wy2 - wy1) / step + 2.);
+    // Past this many grid points the solve costs more than the points it would serve, and an
+    // unbounded region has no grid at all, so those points solve their few pixels each.
+    const double kMaxGridPoints = 4e6;
+    if (!bounds.isNull() && std::isfinite(gridPoints) && (gridPoints <= kMaxGridPoints) && (std::fabs(wx1) < 1e9) && (std::fabs(wx2) < 1e9) && (std::fabs(wy1) < 1e9) && (std::fabs(wy2) < 1e9)) {
+        // Built apart from the render's field cache, so an overlay never evicts a render's fields.
+        const RectI window((int)wx1, (int)wy1, (int)wx2, (int)wy2);
+        field = warp.mesh ? std::make_shared<const SplineWarpField>(*warp.mesh, warp.samples->boundaries, window, scaleX, 1., fieldResolution)
+                          : std::make_shared<const SplineWarpField>(*warp.map, warp.samples->boundaries, window, scaleX, 1., fieldResolution);
+    }
+
+    return OverlayPointMap::makePreparedLeg([warp, field, scaleX, fieldResolution, options](OverlayPointMap::Direction direction,
+                                                                                            const Point& in,
+                                                                                            Point* out) {
+        const OverlayPointMap::PointFn toSource = [&](const Point& p, Point* source) {
+            const double px = p.x * scaleX;
+            if (!(std::fabs(px) < 1e9) || !(std::fabs(p.y) < 1e9)) {
+                return OverlayPointMap::eUnmappable;
+            }
+            const int x = (int)std::floor(px);
+            const int y = (int)std::floor(p.y);
+            const RectI window(x - 1, y - 1, x + 2, y + 2);
+            if (field && field->getWindow().contains(window)) {
+                *source = field->getSource(p.x, p.y);
+            } else if (warp.mesh) {
+                *source = SplineWarpField(*warp.mesh, warp.samples->boundaries, window, scaleX, 1., fieldResolution).getSource(p.x, p.y);
+            } else {
+                *source = SplineWarpField(*warp.map, warp.samples->boundaries, window, scaleX, 1., fieldResolution).getSource(p.x, p.y);
+            }
+
+            return OverlayPointMap::eMapped;
+        };
+        if (direction == OverlayPointMap::eDirectionInverse) {
+            return toSource(in, out);
+        }
+
+        return OverlayPointMap::invertNumerically(toSource, in, *out, out, options);
+    });
+} // SplineWarp::prepareOverlayMap
+
 OverlayPointMap::Kind
 SplineWarp::overlayMapKind(double time,
                            ViewIdx view)

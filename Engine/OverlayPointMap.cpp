@@ -27,6 +27,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 
 #include "Engine/EffectInstance.h"
@@ -504,56 +506,177 @@ SeedGrid::lookup(const Point& at,
     return true;
 }
 
-void
-OverlayMapChain::append(const EffectInstancePtr& effect,
-                        int inputNb,
-                        Direction direction)
-{
-    Leg leg;
+namespace {
+    U64
+    mixHash(U64 h,
+            U64 v)
+    {
+        h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
 
-    leg.effect = effect;
-    leg.inputNb = inputNb;
-    leg.direction = direction;
-    _legs.push_back(leg);
-}
-
-OverlayMapChain
-OverlayMapChain::inverted() const
-{
-    OverlayMapChain ret;
-
-    for (std::vector<Leg>::const_reverse_iterator it = _legs.rbegin(); it != _legs.rend(); ++it) {
-        Leg leg = *it;
-        leg.direction = opposite(leg.direction);
-        ret._legs.push_back(leg);
+        return h;
     }
 
-    return ret;
+    U64
+    mixHash(U64 h,
+            double v)
+    {
+        U64 bits = 0;
+
+        std::memcpy(&bits, &v, sizeof(bits));
+
+        return mixHash(h, bits);
+    }
+
+    class FunctionLeg
+        : public PreparedLeg {
+    public:
+        FunctionLeg(const LegFn& fn,
+                    bool settled)
+            : _fn(fn)
+            , _settled(settled)
+        {
+        }
+
+        virtual Result map(Direction direction,
+                           const Point& in,
+                           Point* out) const OVERRIDE FINAL
+        {
+            return _fn(direction, in, out);
+        }
+
+        virtual bool settled() const OVERRIDE FINAL
+        {
+            return _settled;
+        }
+
+    private:
+        const LegFn _fn;
+        const bool _settled;
+    };
+
+    class IdentityLeg
+        : public PreparedLeg {
+    public:
+        virtual Result map(Direction /*direction*/,
+                           const Point& /*in*/,
+                           Point* /*out*/) const OVERRIDE FINAL
+        {
+            return eIdentity;
+        }
+    };
+
+    class MatrixLeg
+        : public PreparedLeg {
+    public:
+        explicit MatrixLeg(const Transform::Matrix3x3& forward)
+            : _forward(forward)
+            , _invertible(false)
+        {
+            const double det = Transform::matDeterminant(forward);
+            if (std::isfinite(det) && (std::fabs(det) >= 1e-12)) {
+                _inverse = Transform::matInverse(forward, det);
+                _invertible = true;
+            }
+        }
+
+        virtual Result map(Direction direction,
+                           const Point& in,
+                           Point* out) const OVERRIDE FINAL
+        {
+            if (direction == eDirectionForward) {
+                return applyMatrix(_forward, in, out);
+            }
+            if (!_invertible) {
+                return eUnmappable;
+            }
+
+            return applyMatrix(_inverse, in, out);
+        }
+
+    private:
+        Transform::Matrix3x3 _forward;
+        Transform::Matrix3x3 _inverse;
+        bool _invertible;
+    };
+} // anon namespace
+
+PreparedLegConstPtr
+makePreparedLeg(const LegFn& fn,
+                bool settled)
+{
+    return std::make_shared<FunctionLeg>(fn, settled);
+}
+
+PreparedLegConstPtr
+identityLeg()
+{
+    return std::make_shared<IdentityLeg>();
+}
+
+PreparedLegConstPtr
+resultLeg(Result result,
+          bool settled)
+{
+    return makePreparedLeg([result](Direction, const Point&, Point*) { return result; }, settled);
+}
+
+PreparedLegConstPtr
+matrixLeg(const Transform::Matrix3x3& forward)
+{
+    if (forward.isIdentity()) {
+        return identityLeg();
+    }
+
+    return std::make_shared<MatrixLeg>(forward);
 }
 
 Result
-OverlayMapChain::mapPoint(double time,
-                          ViewIdx view,
-                          const Point& in,
-                          Point* out,
-                          std::vector<Point>* seeds) const
+PreparedOverlayMapChain::mapStep(const Step& step,
+                                 const Point& in,
+                                 const Point* seed,
+                                 Point* out) const
+{
+    if (!step.leg) {
+        EffectInstancePtr effect = step.effect.lock();
+        if (!effect) {
+            return eUnmappable;
+        }
+
+        return effect->mapOverlayPoint_public(step.time, step.view, step.inputNb, step.direction, in, out, seed);
+    }
+    Point result = seed ? *seed : in;
+    const Result answer = step.leg->map(step.direction, in, &result);
+    switch (answer) {
+    case eMapped:
+        *out = result;
+        break;
+    case eIdentity:
+        *out = in;
+        break;
+    case eUnmappable:
+    case ePending:
+        break;
+    }
+
+    return answer;
+}
+
+Result
+PreparedOverlayMapChain::mapPoint(const Point& in,
+                                  Point* out,
+                                  std::vector<Point>* seeds) const
 {
     Point p = in;
     bool pending = false;
     bool mapped = false;
 
-    if (seeds && (seeds->size() != _legs.size())) {
-        seeds->assign(_legs.size(), in);
+    if (seeds && (seeds->size() != _steps.size())) {
+        seeds->assign(_steps.size(), in);
     }
-    for (std::size_t i = 0; i < _legs.size(); ++i) {
-        const Leg& leg = _legs[i];
-        EffectInstancePtr effect = leg.effect.lock();
-        if (!effect) {
-            return eUnmappable;
-        }
+    for (std::size_t i = 0; i < _steps.size(); ++i) {
         Point next = p;
         const Point* seed = seeds ? &(*seeds)[i] : 0;
-        const Result result = effect->mapOverlayPoint_public(time, view, leg.inputNb, leg.direction, p, &next, seed);
+        const Result result = mapStep(_steps[i], p, seed, &next);
         switch (result) {
         case eUnmappable:
 
@@ -580,7 +703,222 @@ OverlayMapChain::mapPoint(double time,
     *out = p;
 
     return mapped ? eMapped : eIdentity;
-} // OverlayMapChain::mapPoint
+} // PreparedOverlayMapChain::mapPoint
+
+Result
+PreparedOverlayMapChain::mapPolyline(const std::vector<Point>& points,
+                                     bool closed,
+                                     double tolerancePx,
+                                     double viewportScale,
+                                     std::vector<std::vector<Point>>* runs) const
+{
+    // Samples arrive in nearly curve order, so each leg's last answer is a close seed for the next
+    // sample's numeric inverse.
+    std::vector<Point> seeds;
+    const SeededPointFn fn = [&](const Point& in, const Point& /*seed*/, Point* out) {
+        std::vector<Point> trial = seeds;
+        const Result result = mapPoint(in, out, &trial);
+        if (isUsable(result)) {
+            seeds.swap(trial);
+        }
+
+        return result;
+    };
+
+    return OverlayPointMap::mapPolyline(fn, points, closed, tolerancePx, viewportScale, runs);
+}
+
+bool
+PreparedOverlayMapChain::settled() const
+{
+    for (const Step& step : _steps) {
+        if (step.leg && !step.leg->settled()) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+OverlayMapChain::OverlayMapChain()
+    : _cache(std::make_shared<PreparedCache>())
+{
+}
+
+void
+OverlayMapChain::append(const EffectInstancePtr& effect,
+                        int inputNb,
+                        Direction direction)
+{
+    Leg leg;
+
+    leg.effect = effect;
+    leg.inputNb = inputNb;
+    leg.direction = direction;
+    _legs.push_back(leg);
+    // Copies of this chain keep the old legs, and with them the old prepared legs.
+    _inverted = false;
+    _cache = std::make_shared<PreparedCache>();
+}
+
+void
+OverlayMapChain::append(const EffectInstancePtr& effect,
+                        int inputNb,
+                        Direction direction,
+                        double time)
+{
+    append(effect, inputNb, direction);
+    _legs.back().timed = true;
+    _legs.back().time = time;
+}
+
+OverlayMapChain
+OverlayMapChain::inverted() const
+{
+    OverlayMapChain ret;
+
+    for (std::vector<Leg>::const_reverse_iterator it = _legs.rbegin(); it != _legs.rend(); ++it) {
+        Leg leg = *it;
+        leg.direction = opposite(leg.direction);
+        ret._legs.push_back(leg);
+    }
+    ret._inverted = !_inverted;
+    ret._cache = _cache;
+
+    return ret;
+}
+
+U64
+OverlayMapChain::appendedHash() const
+{
+    const std::size_t n = _legs.size();
+    U64 h = mixHash((U64)0, (U64)n);
+
+    for (std::size_t a = 0; a < n; ++a) {
+        const Leg& leg = _legs[_inverted ? n - 1 - a : a];
+        EffectInstancePtr effect = leg.effect.lock();
+        if (!effect) {
+            return 0;
+        }
+        h = mixHash(h, (U64)(std::uintptr_t)effect.get());
+        h = mixHash(h, effect->getHash());
+        h = mixHash(h, (U64)(leg.inputNb + 1));
+        h = mixHash(h, (U64)(_inverted ? opposite(leg.direction) : leg.direction));
+        h = mixHash(h, (U64)(leg.timed ? 1 : 0));
+        if (leg.timed) {
+            h = mixHash(h, leg.time);
+        }
+    }
+
+    // 0 stands for a chain whose node is gone.
+    return h ? h : 1;
+}
+
+U64
+OverlayMapChain::hash() const
+{
+    const U64 h = appendedHash();
+
+    if (!h) {
+        return 0;
+    }
+    const U64 oriented = mixHash(h, (U64)(_inverted ? 1 : 0));
+
+    return oriented ? oriented : 1;
+}
+
+PreparedOverlayMapChainConstPtr
+OverlayMapChain::prepare(double time,
+                         ViewIdx view) const
+{
+    const std::size_t n = _legs.size();
+    const int orientation = _inverted ? 1 : 0;
+    const U64 hash = appendedHash();
+
+    if (!hash) {
+        return PreparedOverlayMapChainConstPtr();
+    }
+    std::vector<double> times(n);
+    for (std::size_t a = 0; a < n; ++a) {
+        const Leg& leg = _legs[_inverted ? n - 1 - a : a];
+        times[a] = leg.timed ? leg.time : time;
+    }
+    const auto chainOf = [&](const std::vector<PreparedLegConstPtr>& legs) {
+        std::shared_ptr<PreparedOverlayMapChain> chain = std::make_shared<PreparedOverlayMapChain>();
+        chain->_steps.resize(n);
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::size_t a = _inverted ? n - 1 - k : k;
+            PreparedOverlayMapChain::Step& step = chain->_steps[k];
+            step.effect = _legs[k].effect;
+            step.inputNb = _legs[k].inputNb;
+            step.direction = _legs[k].direction;
+            step.time = times[a];
+            step.view = view;
+            step.leg = legs[a];
+        }
+
+        return PreparedOverlayMapChainConstPtr(chain);
+    };
+    PreparedCache& cache = *_cache;
+    const auto cached = [&]() {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        if ((cache.hash != hash) || (cache.times != times) || ((int)cache.view != (int)view) || (cache.legs.size() != n)) {
+            return PreparedOverlayMapChainConstPtr();
+        }
+        if (!cache.chains[orientation]) {
+            cache.chains[orientation] = chainOf(cache.legs);
+        }
+
+        return cache.chains[orientation];
+    };
+
+    PreparedOverlayMapChainConstPtr ret = cached();
+    if (ret) {
+        return ret;
+    }
+    std::lock_guard<std::mutex> preparing(cache.prepareMutex);
+    ret = cached();
+    if (ret) {
+        return ret;
+    }
+    std::vector<PreparedLegConstPtr> legs(n);
+    for (std::size_t a = 0; a < n; ++a) {
+        const Leg& leg = _legs[_inverted ? n - 1 - a : a];
+        EffectInstancePtr effect = leg.effect.lock();
+        if (!effect) {
+            return PreparedOverlayMapChainConstPtr();
+        }
+        legs[a] = effect->prepareOverlayMap_public(times[a], view, leg.inputNb);
+    }
+    ret = chainOf(legs);
+    if (ret->settled()) {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        cache.hash = hash;
+        cache.times = times;
+        cache.view = view;
+        cache.legs = legs;
+        cache.chains[orientation] = ret;
+        cache.chains[1 - orientation].reset();
+    }
+
+    return ret;
+} // OverlayMapChain::prepare
+
+Result
+OverlayMapChain::mapPoint(double time,
+                          ViewIdx view,
+                          const Point& in,
+                          Point* out,
+                          std::vector<Point>* seeds) const
+{
+    const PreparedOverlayMapChainConstPtr prepared = prepare(time, view);
+
+    if (!prepared) {
+        return eUnmappable;
+    }
+
+    return prepared->mapPoint(in, out, seeds);
+}
 
 Result
 OverlayMapChain::mapPolyline(double time,
@@ -591,20 +929,15 @@ OverlayMapChain::mapPolyline(double time,
                              double viewportScale,
                              std::vector<std::vector<Point>>* runs) const
 {
-    // Samples arrive in nearly curve order, so each leg's last answer is a close seed for the next
-    // sample's numeric inverse.
-    std::vector<Point> seeds;
-    const SeededPointFn fn = [&](const Point& in, const Point& /*seed*/, Point* out) {
-        std::vector<Point> trial = seeds;
-        const Result result = mapPoint(time, view, in, out, &trial);
-        if (isUsable(result)) {
-            seeds.swap(trial);
-        }
+    const PreparedOverlayMapChainConstPtr prepared = prepare(time, view);
 
-        return result;
-    };
+    if (!prepared) {
+        runs->clear();
 
-    return OverlayPointMap::mapPolyline(fn, points, closed, tolerancePx, viewportScale, runs);
+        return eUnmappable;
+    }
+
+    return prepared->mapPolyline(points, closed, tolerancePx, viewportScale, runs);
 }
 } // namespace OverlayPointMap
 

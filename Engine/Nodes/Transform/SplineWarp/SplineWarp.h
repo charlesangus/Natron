@@ -437,6 +437,12 @@ private:
                                                     const Point& in,
                                                     Point* out) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    // mapOverlayPoint's map with the warp solved once and, where it can be, one field over the
+    // warped region in place of a few pixels' field per point.
+    virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
+                                                                   ViewIdx view,
+                                                                   int inputNb) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     virtual OverlayPointMap::Kind overlayMapKind(double time,
                                                  ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 

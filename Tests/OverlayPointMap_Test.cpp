@@ -1323,3 +1323,211 @@ TEST_F(OverlayPointMapTest, MatrixNodesDotsFollowTheirMaps)
         expectRoundTrip(n, pt(30., 25.), 1e-9);
     }
 }
+
+namespace {
+// The chain folded leg by leg through each node's mapOverlayPoint_public, one point at a time.
+OverlayPointMap::Result
+foldPerPoint(const OverlayPointMap::OverlayMapChain& chain,
+             const Point& in,
+             Point* out)
+{
+    Point p = in;
+    bool mapped = false;
+
+    for (const OverlayPointMap::Leg& leg : chain.legs()) {
+        const EffectInstancePtr effect = leg.effect.lock();
+        if (!effect) {
+            return OverlayPointMap::eUnmappable;
+        }
+        Point next = p;
+        const OverlayPointMap::Result result = effect->mapOverlayPoint_public(kTime, ViewIdx(0), leg.inputNb, leg.direction, p, &next);
+        if ((result == OverlayPointMap::eUnmappable) || (result == OverlayPointMap::ePending)) {
+            return result;
+        }
+        if (result == OverlayPointMap::eMapped) {
+            mapped = true;
+            p = next;
+        }
+    }
+    *out = p;
+
+    return mapped ? OverlayPointMap::eMapped : OverlayPointMap::eIdentity;
+}
+
+// Points around the warped region of the dot fixtures, inside the 128x96 format both ways.
+const Point kPreparedPoints[] = { { 35., 25. }, { 40.5, 30.5 }, { 48.25, 38.75 }, { 64., 48. }, { 80., 60. } };
+} // namespace
+
+class PreparedOverlayMapTest
+    : public OverlayPointMapTest {
+protected:
+    // dot -> LensDistortion -> SplineWarp -> STMap, with the STMap's UV copy fetched.
+    void build()
+    {
+        source = dot(40, 30);
+        lens = node(PLUGINID_NATRON_LENSDISTORTION, PLUGIN_MAJOR_NATRON_LENSDISTORTION, source, kLensDistortionInputSource);
+        warp = node(PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, lens, kSplineWarpInputSource);
+        NodePtr uv = createNodeAtMajor(getApp(), kTestPluginIDOverlayUV, -1);
+        stmap = node(PLUGINID_NATRON_STMAP, PLUGIN_MAJOR_NATRON_STMAP);
+        ASSERT_TRUE(source && lens && warp && uv && stmap);
+        ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamModel, std::string(kLensDistortionModelPFBarrel)));
+        ASSERT_TRUE(setKnobValues(lens, kLensDistortionParamPFC3, { 0.1 }));
+        ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamBoundaryBBox, { 0. }));
+        ASSERT_TRUE(bool(SplineWarpTestCurves::linkQuad(SplineWarpTestCurves::contextOf(warp), 40., 30., 16., 30., 0.)));
+        connectNodes(uv, stmap, kSTMapInputUV, true);
+        connectNodes(warp, stmap, kSTMapInputSource, true);
+        ASSERT_TRUE(setChannelSelect(stmap, kSTMapParamChannelU, "rgba.R"));
+        ASSERT_TRUE(setChannelSelect(stmap, kSTMapParamChannelV, "rgba.G"));
+        Point q = kDotCentre;
+        ASSERT_EQ(OverlayPointMap::eMapped, mapSettled(stmap, OverlayPointMap::eDirectionForward, kDotCentre, &q, kSTMapInputSource));
+    }
+
+    static OverlayPointMap::OverlayMapChain chainOf(const std::vector<std::pair<NodePtr, int>>& legs)
+    {
+        OverlayPointMap::OverlayMapChain chain;
+
+        for (const std::pair<NodePtr, int>& leg : legs) {
+            chain.append(leg.first->getEffectInstance(), leg.second, OverlayPointMap::eDirectionForward);
+        }
+
+        return chain;
+    }
+
+    OverlayPointMap::OverlayMapChain threeLegs() const
+    {
+        return chainOf({ { lens, kLensDistortionInputSource }, { warp, kSplineWarpInputSource }, { stmap, kSTMapInputSource } });
+    }
+
+    // The chain and its inverse map every point as the per-point fold does, within tolerance.
+    static void expectPreparedMatchesPerPoint(const OverlayPointMap::OverlayMapChain& chain,
+                                              const char* what)
+    {
+        const OverlayPointMap::OverlayMapChain back = chain.inverted();
+        int mapped = 0;
+
+        for (const Point& p : kPreparedPoints) {
+            Point expected = p;
+            const OverlayPointMap::Result perPoint = foldPerPoint(chain, p, &expected);
+            Point prepared = p;
+            ASSERT_EQ(perPoint, chain.mapPoint(kTime, ViewIdx(0), p, &prepared)) << what << " at " << p.x << "," << p.y;
+            if (perPoint != OverlayPointMap::eMapped) {
+                continue;
+            }
+            ++mapped;
+            EXPECT_LE(dist(expected, prepared), 1e-6) << what << " at " << p.x << "," << p.y;
+
+            Point expectedBack = prepared;
+            const OverlayPointMap::Result perPointBack = foldPerPoint(back, prepared, &expectedBack);
+            Point preparedBack = prepared;
+            ASSERT_EQ(perPointBack, back.mapPoint(kTime, ViewIdx(0), prepared, &preparedBack)) << what << " back from " << prepared.x << "," << prepared.y;
+            if (perPointBack == OverlayPointMap::eMapped) {
+                EXPECT_LE(dist(expectedBack, preparedBack), 1e-6) << what << " back from " << prepared.x << "," << prepared.y;
+            }
+        }
+        EXPECT_GT(mapped, 0) << what;
+    }
+
+    NodePtr source;
+    NodePtr lens;
+    NodePtr warp;
+    NodePtr stmap;
+};
+
+TEST_F(PreparedOverlayMapTest, PreparedLegsMatchThePerPointMaps)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    expectPreparedMatchesPerPoint(chainOf({ { lens, kLensDistortionInputSource } }), "lens");
+    expectPreparedMatchesPerPoint(chainOf({ { warp, kSplineWarpInputSource } }), "spline warp");
+    expectPreparedMatchesPerPoint(chainOf({ { stmap, kSTMapInputSource } }), "stmap");
+    expectPreparedMatchesPerPoint(threeLegs(), "lens, spline warp and stmap");
+}
+
+TEST_F(PreparedOverlayMapTest, KnobChangeReplacesThePreparedMap)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    const OverlayPointMap::OverlayMapChain chain = chainOf({ { lens, kLensDistortionInputSource } });
+    const U64 before = chain.hash();
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr prepared = chain.prepare(kTime, ViewIdx(0));
+    ASSERT_TRUE(bool(prepared));
+    EXPECT_EQ(prepared.get(), chain.prepare(kTime, ViewIdx(0)).get());
+    const Point p = pt(20., 20.);
+    Point first = p;
+    ASSERT_EQ(OverlayPointMap::eMapped, chain.mapPoint(kTime, ViewIdx(0), p, &first));
+
+    ASSERT_TRUE(setKnobValues(lens, kLensDistortionParamPFC3, { 0.2 }));
+    EXPECT_NE(before, chain.hash());
+    EXPECT_NE(prepared.get(), chain.prepare(kTime, ViewIdx(0)).get());
+    Point second = p;
+    ASSERT_EQ(OverlayPointMap::eMapped, chain.mapPoint(kTime, ViewIdx(0), p, &second));
+    EXPECT_GT(dist(first, second), 1e-3);
+    Point expected = p;
+    ASSERT_EQ(OverlayPointMap::eMapped, foldPerPoint(chain, p, &expected));
+    EXPECT_LE(dist(expected, second), 1e-6);
+}
+
+TEST_F(PreparedOverlayMapTest, ConcurrentMappingAgrees)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    const OverlayPointMap::OverlayMapChain chain = threeLegs();
+    const OverlayPointMap::OverlayMapChain back = chain.inverted();
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr prepared = chain.prepare(kTime, ViewIdx(0));
+    ASSERT_TRUE(bool(prepared));
+    ASSERT_TRUE(prepared->settled());
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr preparedBack = back.prepare(kTime, ViewIdx(0));
+    ASSERT_TRUE(bool(preparedBack));
+
+    const std::size_t n = sizeof(kPreparedPoints) / sizeof(kPreparedPoints[0]);
+    std::vector<Point> expected(2 * n);
+    std::vector<OverlayPointMap::Result> expectedResults(2 * n);
+    for (std::size_t i = 0; i < n; ++i) {
+        expected[i] = kPreparedPoints[i];
+        expectedResults[i] = prepared->mapPoint(kPreparedPoints[i], &expected[i]);
+        expected[n + i] = expected[i];
+        expectedResults[n + i] = preparedBack->mapPoint(expected[i], &expected[n + i]);
+    }
+
+    const int kThreads = 8;
+    std::vector<std::vector<Point>> got(kThreads, std::vector<Point>(2 * n));
+    std::vector<std::vector<OverlayPointMap::Result>> results(kThreads, std::vector<OverlayPointMap::Result>(2 * n, OverlayPointMap::eUnmappable));
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.push_back(std::thread([&, t]() {
+            for (int round = 0; round < 20; ++round) {
+                for (std::size_t i = 0; i < n; ++i) {
+                    Point q = kPreparedPoints[i];
+                    // Half the threads go through the chain, which finds the prepared legs kept.
+                    results[t][i] = (t % 2) ? chain.mapPoint(kTime, ViewIdx(0), kPreparedPoints[i], &q) : prepared->mapPoint(kPreparedPoints[i], &q);
+                    got[t][i] = q;
+                    Point r = expected[i];
+                    results[t][n + i] = (t % 2) ? back.mapPoint(kTime, ViewIdx(0), expected[i], &r) : preparedBack->mapPoint(expected[i], &r);
+                    got[t][n + i] = r;
+                }
+            }
+        }));
+    }
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+
+    int mapped = 0;
+    for (std::size_t i = 0; i < 2 * n; ++i) {
+        mapped += (expectedResults[i] == OverlayPointMap::eMapped) ? 1 : 0;
+    }
+    EXPECT_GT(mapped, 0);
+    for (int t = 0; t < kThreads; ++t) {
+        for (std::size_t i = 0; i < 2 * n; ++i) {
+            EXPECT_EQ(expectedResults[i], results[t][i]) << "thread " << t << " point " << i;
+            if (expectedResults[i] == OverlayPointMap::eMapped) {
+                EXPECT_EQ(expected[i].x, got[t][i].x) << "thread " << t << " point " << i;
+                EXPECT_EQ(expected[i].y, got[t][i].y) << "thread " << t << " point " << i;
+            }
+        }
+    }
+    EXPECT_EQ(prepared.get(), chain.prepare(kTime, ViewIdx(0)).get());
+}

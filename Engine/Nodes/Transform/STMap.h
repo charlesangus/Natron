@@ -253,12 +253,9 @@ private:
      * out. Forward: seeded from that copy scattered onto a grid over the Source, then polished by
      * Newton.
      **/
-    virtual OverlayPointMap::Result mapOverlayPoint(double time,
-                                                    ViewIdx view,
-                                                    int inputNb,
-                                                    OverlayPointMap::Direction direction,
-                                                    const Point& in,
-                                                    Point* out) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
+                                                                   ViewIdx view,
+                                                                   int inputNb) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual OverlayPointMap::Kind overlayMapKind(double time,
                                                  ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;

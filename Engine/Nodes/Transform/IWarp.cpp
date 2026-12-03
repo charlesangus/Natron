@@ -612,64 +612,71 @@ applyMat3(const TransformMath::Mat3& c,
 }
 } // anon namespace
 
-OverlayPointMap::Result
-IWarp::mapOverlayPoint(double time,
-                       ViewIdx view,
-                       int inputNb,
-                       OverlayPointMap::Direction direction,
-                       const Point& in,
-                       Point* out)
+OverlayPointMap::PreparedLegConstPtr
+IWarp::prepareOverlayMap(double time,
+                         ViewIdx view,
+                         int inputNb)
 {
     if ((inputNb != kIWarpInputSource) || isTransformIdentity(time, view) || (getMixValue(time, view) == 0.)) {
-        return OverlayPointMap::eIdentity;
+        return OverlayPointMap::identityLeg();
     }
     WarpSettings settings;
     warpSettings(time, view, &settings);
-    const bool mapped = (bool)getInput(kIWarpInputMap);
-    if (!mapped) {
-        TransformMath::Mat3 c;
-        const bool toOutput = (direction == OverlayPointMap::eDirectionForward);
-        if (!canonicalMatrixFn(time, view, toOutput ? !settings.invert : settings.invert)(1., &c)) {
-            return OverlayPointMap::eUnmappable;
-        }
+    // The Map at 1 everywhere: the whole map with the Map disconnected, and the forward seed with
+    // it connected, exact where the Map is white.
+    TransformMath::Mat3 toOutputAtOne;
+    TransformMath::Mat3 toSourceAtOne;
+    const bool toOutputValid = canonicalMatrixFn(time, view, !settings.invert)(1., &toOutputAtOne);
+    const bool toSourceValid = canonicalMatrixFn(time, view, settings.invert)(1., &toSourceAtOne);
+    if (!getInput(kIWarpInputMap)) {
+        return OverlayPointMap::makePreparedLeg([toOutputAtOne, toSourceAtOne, toOutputValid, toSourceValid](OverlayPointMap::Direction direction,
+                                                                                                             const Point& in,
+                                                                                                             Point* out) {
+            if (direction == OverlayPointMap::eDirectionForward) {
+                return toOutputValid ? applyMat3(toOutputAtOne, in, out) : OverlayPointMap::eUnmappable;
+            }
 
-        return applyMat3(c, in, out);
+            return toSourceValid ? applyMat3(toSourceAtOne, in, out) : OverlayPointMap::eUnmappable;
+        });
     }
     const EffectInstancePtr self = shared_from_this();
     const TransformInterp::MatrixFn toSourceAt = canonicalMatrixFn(time, view, settings.invert);
     const MapOverlaySampler mapSampler = _map.overlaySampler(self, kIWarpInputMap, time, view);
     if (mapSampler.status() == OverlayPointMap::eUnmappable) {
-        return OverlayPointMap::eUnmappable;
+        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, false);
     }
     const bool mapPending = (mapSampler.status() == OverlayPointMap::ePending);
-    const OverlayPointMap::PointFn toSource = [&](const Point& p, Point* s) {
-        TransformMath::Mat3 c;
-        if (!toSourceAt(mapSampler.value(p), &c)) {
-            return OverlayPointMap::eUnmappable;
-        }
 
-        return applyMat3(c, p, s);
-    };
-    OverlayPointMap::Result result;
-    if (direction == OverlayPointMap::eDirectionInverse) {
-        result = toSource(in, out);
-    } else {
-        // The Map at 1 everywhere is the seed: exact where the Map is white.
-        TransformMath::Mat3 c;
-        Point seed = *out;
-        if (canonicalMatrixFn(time, view, !settings.invert)(1., &c)) {
+    const OverlayPointMap::LegFn fn = [toSourceAt, mapSampler, mapPending, toOutputAtOne, toOutputValid](OverlayPointMap::Direction direction,
+                                                                                                         const Point& in,
+                                                                                                         Point* out) {
+        const OverlayPointMap::PointFn toSource = [&](const Point& p, Point* s) {
+            TransformMath::Mat3 c;
+            if (!toSourceAt(mapSampler.value(p), &c)) {
+                return OverlayPointMap::eUnmappable;
+            }
+
+            return applyMat3(c, p, s);
+        };
+        OverlayPointMap::Result result;
+        if (direction == OverlayPointMap::eDirectionInverse) {
+            result = toSource(in, out);
+        } else {
+            Point seed = *out;
             Point s;
-            if (applyMat3(c, in, &s) == OverlayPointMap::eMapped) {
+            if (toOutputValid && (applyMat3(toOutputAtOne, in, &s) == OverlayPointMap::eMapped)) {
                 seed = s;
             }
+            OverlayPointMap::InvertOptions options;
+            options.tolerance = 1e-4;
+            result = OverlayPointMap::invertNumerically(toSource, in, seed, out, options);
         }
-        OverlayPointMap::InvertOptions options;
-        options.tolerance = 1e-4;
-        result = OverlayPointMap::invertNumerically(toSource, in, seed, out, options);
-    }
 
-    return mapPending ? OverlayPointMap::ePending : result;
-} // IWarp::mapOverlayPoint
+        return mapPending ? OverlayPointMap::ePending : result;
+    };
+
+    return OverlayPointMap::makePreparedLeg(fn, !mapPending);
+} // IWarp::prepareOverlayMap
 
 OverlayPointMap::Kind
 IWarp::overlayMapKind(double time,

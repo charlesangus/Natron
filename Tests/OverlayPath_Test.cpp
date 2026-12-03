@@ -33,6 +33,7 @@
 #include <QString>
 
 #include "BaseTest.h"
+#include "NativeParity.h"
 
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
@@ -42,8 +43,10 @@
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Time/FrameHold.h"
 #include "Engine/Nodes/Time/TimeOffset.h"
+#include "Engine/Nodes/Transform/LensDistortion.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/OverlayPath.h"
+#include "Engine/OverlayPointMap.h"
 #include "Engine/RenderScale.h"
 #include "Engine/Transform.h"
 #include "Engine/ViewIdx.h"
@@ -530,6 +533,50 @@ TEST_F(OverlayPathTest, CacheFollowsKnobAndConnectionEdits)
 
     disconnectNodes(read, rotoNode, true);
     EXPECT_EQ(OverlayPathRelation::eUnrelated, cache.resolve(viewed, rotoNode, 1., ViewIdx(0), true).relation);
+}
+
+TEST_F(OverlayPathTest, UpstreamLensGivesAChainThroughItsInverse)
+{
+    NodePtr read = constant();
+    NodePtr lens = createOver(PLUGINID_NATRON_LENSDISTORTION, PLUGIN_MAJOR_NATRON_LENSDISTORTION, read);
+    NodePtr rotoNode = roto(lens);
+    NodePtr viewer = viewerOf(read);
+    ASSERT_TRUE(read && lens && rotoNode && viewer);
+    ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamModel, std::string(kLensDistortionModelPFBarrel)));
+    ASSERT_TRUE(setKnobValues(lens, kLensDistortionParamPFC3, { 0.1 }));
+
+    const OverlayPathResult result = resolve(viewer, rotoNode);
+    EXPECT_EQ(OverlayPathRelation::eUpstream, result.relation);
+    EXPECT_TRUE(result.visible);
+    ASSERT_EQ((std::size_t)1, result.chain.legs().size());
+    EXPECT_EQ(OverlayPointMap::eDirectionInverse, result.chain.legs().front().direction);
+
+    const EffectInstancePtr effect = lens->getEffectInstance();
+    bool moved = false;
+    for (const Point& p : { Point { 40., 30. }, Point { 200., 150. }, Point { 400., 300. } }) {
+        Point viaChain;
+        ASSERT_EQ(OverlayPointMap::eMapped, result.chain.mapPoint(1., ViewIdx(0), p, &viaChain)) << p.x << "," << p.y;
+        Point viaLens;
+        ASSERT_EQ(OverlayPointMap::eMapped, effect->mapOverlayPoint_public(1., ViewIdx(0), kLensDistortionInputSource, OverlayPointMap::eDirectionInverse, p, &viaLens));
+        EXPECT_NEAR(viaLens.x, viaChain.x, 1e-9);
+        EXPECT_NEAR(viaLens.y, viaChain.y, 1e-9);
+        moved = moved || (std::hypot(viaChain.x - p.x, viaChain.y - p.y) > 0.1);
+    }
+    EXPECT_TRUE(moved);
+}
+
+TEST_F(OverlayPathTest, MatrixPathGivesNoChain)
+{
+    NodePtr read = constant();
+    NodePtr transform = translate(read, 10.);
+    NodePtr rotoNode = roto(transform);
+    NodePtr viewer = viewerOf(read);
+    ASSERT_TRUE(read && transform && rotoNode && viewer);
+
+    const OverlayPathResult result = resolve(viewer, rotoNode);
+    EXPECT_EQ(OverlayPathRelation::eUpstream, result.relation);
+    EXPECT_TRUE(result.chain.empty());
+    expectTranslation(result, -10., 0.);
 }
 
 } // anonymous namespace

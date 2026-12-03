@@ -6033,23 +6033,27 @@ EffectInstance::mapOverlayPoint(double time,
                                 const Point& in,
                                 Point* out)
 {
+    const OverlayPointMap::PreparedLegConstPtr leg = prepareOverlayMap(time, view, inputNb);
+
+    if (!leg) {
+        return OverlayPointMap::eIdentity;
+    }
+
+    return leg->map(direction, in, out);
+}
+
+OverlayPointMap::PreparedLegConstPtr
+EffectInstance::prepareOverlayMap(double time,
+                                  ViewIdx view,
+                                  int inputNb)
+{
     Transform::Matrix3x3 forward;
 
     if (!getOverlayCanonicalMatrix(time, view, inputNb, &forward)) {
-        return OverlayPointMap::eIdentity;
-    }
-    if (forward.isIdentity()) {
-        return OverlayPointMap::eIdentity;
-    }
-    if (direction == OverlayPointMap::eDirectionForward) {
-        return OverlayPointMap::applyMatrix(forward, in, out);
-    }
-    const double det = Transform::matDeterminant(forward);
-    if (!std::isfinite(det) || (std::fabs(det) < 1e-12)) {
-        return OverlayPointMap::eUnmappable;
+        return OverlayPointMap::identityLeg();
     }
 
-    return OverlayPointMap::applyMatrix(Transform::matInverse(forward, det), in, out);
+    return OverlayPointMap::matrixLeg(forward);
 }
 
 OverlayPointMap::Kind
@@ -6108,6 +6112,19 @@ EffectInstance::overlayMapKind_public(double time,
     }
 
     return overlayMapKind(time, view);
+}
+
+OverlayPointMap::PreparedLegConstPtr
+EffectInstance::prepareOverlayMap_public(double time,
+                                         ViewIdx view,
+                                         int inputNb)
+{
+    RECURSIVE_ACTION();
+    if (getNode()->isNodeDisabled(time)) {
+        return OverlayPointMap::identityLeg();
+    }
+
+    return prepareOverlayMap(time, view, inputNb);
 }
 
 bool

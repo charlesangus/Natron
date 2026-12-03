@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -150,11 +152,98 @@ private:
     bool _any = false;
 };
 
+/**
+ * @brief One node's map between an input and its output, worked out for one time and view so that
+ * mapping a point reads no knob and fetches nothing. Immutable once made, so any number of threads
+ * map through it at once.
+ **/
+class PreparedLeg {
+public:
+    virtual ~PreparedLeg() { }
+
+    /**
+     * @brief The map mapOverlayPoint applies, with its results. On entry *out holds a seed for
+     * numeric inverses.
+     **/
+    virtual Result map(Direction direction, const Point& in, Point* out) const = 0;
+
+    /**
+     * @brief False while the map waits on an image, or could not get one. Such a leg serves one
+     * mapping and is prepared again for the next: the image arriving does not change the node's
+     * hash, which keys prepared legs.
+     **/
+    virtual bool settled() const
+    {
+        return true;
+    }
+};
+
+typedef std::shared_ptr<const PreparedLeg> PreparedLegConstPtr;
+
+typedef std::function<Result(Direction direction, const Point& in, Point* out)> LegFn;
+
+/**
+ * @brief A leg mapping through fn, which owns everything it reads and is safe to call from several
+ * threads at once.
+ **/
+PreparedLegConstPtr makePreparedLeg(const LegFn& fn, bool settled = true);
+
+// A leg moving no point: every mapping is eIdentity.
+PreparedLegConstPtr identityLeg();
+
+// A leg answering result for every point, as a map that cannot be made answers.
+PreparedLegConstPtr resultLeg(Result result, bool settled);
+
+// A leg applying forward, or its inverse; unmappable both ways when forward is singular.
+PreparedLegConstPtr matrixLeg(const Transform::Matrix3x3& forward);
+
 struct Leg {
     EffectInstanceWPtr effect;
     int inputNb = 0;
     Direction direction = eDirectionForward;
+    // With timed, the leg maps at time whatever time the chain is mapped at.
+    bool timed = false;
+    double time = 0.;
 };
+
+/**
+ * @brief The legs of a chain prepared for one time and view. A leg whose node has no prepared form
+ * calls the node per point. Immutable, so any number of threads map through it at once.
+ **/
+class PreparedOverlayMapChain {
+public:
+    // As OverlayMapChain::mapPoint.
+    Result mapPoint(const Point& in, Point* out, std::vector<Point>* seeds = 0) const;
+
+    // As OverlayMapChain::mapPolyline.
+    Result mapPolyline(const std::vector<Point>& points,
+                       bool closed,
+                       double tolerancePx,
+                       double viewportScale,
+                       std::vector<std::vector<Point>>* runs) const;
+
+    // Whether every leg is settled, and so whether the chain may be kept for later mappings.
+    bool settled() const;
+
+private:
+    friend class OverlayMapChain;
+
+    struct Step {
+        EffectInstanceWPtr effect;
+        int inputNb = 0;
+        Direction direction = eDirectionForward;
+        double time = 0.;
+        ViewIdx view;
+        // Null where the node has no prepared form.
+        PreparedLegConstPtr leg;
+    };
+
+    Result mapStep(const Step& step, const Point& in, const Point* seed, Point* out) const;
+
+    std::vector<Step> _steps;
+};
+
+typedef std::shared_ptr<const PreparedOverlayMapChain> PreparedOverlayMapChainConstPtr;
 
 /**
  * @brief The legs between an overlay's node and the viewed node, applied in order. A forward chain
@@ -162,7 +251,12 @@ struct Leg {
  **/
 class OverlayMapChain {
 public:
+    OverlayMapChain();
+
     void append(const EffectInstancePtr& effect, int inputNb, Direction direction);
+
+    // A leg that maps at time whatever time the chain is mapped at.
+    void append(const EffectInstancePtr& effect, int inputNb, Direction direction, double time);
 
     const std::vector<Leg>& legs() const
     {
@@ -174,14 +268,28 @@ public:
         return _legs.empty();
     }
 
-    // The same legs reversed and each leg's direction flipped.
+    // The same legs reversed and each leg's direction flipped. It shares this chain's prepared legs.
     OverlayMapChain inverted() const;
+
+    /**
+     * @brief Identifies the legs and what their maps are made from: each node's hash, which any
+     * knob or upstream edit moves, its input, direction and own time. 0 when a node is gone.
+     **/
+    U64 hash() const;
+
+    /**
+     * @brief The legs prepared for time and view, kept while the hash and every leg's time stay
+     * the same, and shared with the chains copied from this one. The first caller prepares them on
+     * its thread while any other waits for them. Null when a node is gone.
+     **/
+    PreparedOverlayMapChainConstPtr prepare(double time, ViewIdx view) const;
 
     /**
      * @brief Folds in through every leg. A pending leg passes the point through unchanged so the
      * remaining legs still start their own fetches, and the whole result is pending; an
      * unmappable leg ends the fold. seeds, when given, holds one seed per leg and receives each
-     * leg's output.
+     * leg's output. Goes through prepare(), so a caller mapping many points prepares once and maps
+     * through the result instead.
      **/
     Result mapPoint(double time, ViewIdx view, const Point& in, Point* out, std::vector<Point>* seeds = 0) const;
 
@@ -194,7 +302,27 @@ public:
                        std::vector<std::vector<Point>>* runs) const;
 
 private:
+    // The legs prepared at one time and view, in the order of the chain this one was inverted
+    // from, if any, so that a chain and its inverse share them.
+    struct PreparedCache {
+        std::mutex mutex;
+        // Held while preparing, so concurrent callers prepare once.
+        std::mutex prepareMutex;
+        U64 hash = 0;
+        std::vector<double> times;
+        ViewIdx view;
+        std::vector<PreparedLegConstPtr> legs;
+        // Per orientation: as appended, and inverted.
+        PreparedOverlayMapChainConstPtr chains[2];
+    };
+
+    // The hash of the legs in their appended order and directions.
+    U64 appendedHash() const;
+
     std::vector<Leg> _legs;
+    // Whether _legs are the appended legs reversed and flipped.
+    bool _inverted = false;
+    std::shared_ptr<PreparedCache> _cache;
 };
 } // namespace OverlayPointMap
 

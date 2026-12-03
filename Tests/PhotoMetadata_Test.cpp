@@ -105,6 +105,24 @@ TEST_F(PhotoMetadataTest, MissingFileIsAnErrorNotAThrow)
     EXPECT_FALSE(m.error.empty());
 }
 
+TEST_F(PhotoMetadataTest, SidecarIsStillReadWhenTheImageCannotBe)
+{
+    const std::string image = (std::filesystem::path(_dir) / "odd.exr").string();
+    {
+        std::ofstream out(image, std::ios::binary);
+        out << "not an image exiv2 knows";
+    }
+    PhotoUserFields fields;
+    fields.rating = 4;
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(image, fields));
+
+    const PhotoMetadata m = PhotoMetadata::read(image);
+    EXPECT_FALSE(m.ok());
+    EXPECT_TRUE(m.hasSidecar);
+    ASSERT_TRUE(m.user.rating.has_value());
+    EXPECT_EQ(4, *m.user.rating);
+}
+
 TEST_F(PhotoMetadataTest, SidecarPathAppendsToFullName)
 {
     EXPECT_EQ("/a/IMG_0001.CR3.xmp", PhotoMetadata::sidecarPath("/a/IMG_0001.CR3"));

@@ -81,7 +81,8 @@ struct PhotoMetadata {
 
     PhotoUserFields user;
 
-    bool hasSidecar = false;
+    bool hasSidecar = false; ///< a sidecar file exists, readable or not
+    bool sidecarParsed = false; ///< the sidecar was read and applied; false when it is absent, unreadable or unparseable
     std::string error;
     std::string warning;
 
@@ -93,6 +94,8 @@ struct PhotoMetadata {
     static void initializeXmp();
 
     /// Reads the image's own EXIF, IPTC and XMP, then lets the sidecar override it field by field.
+    /// A sidecar is read and applied even when the image's own metadata cannot be, so error and a
+    /// sidecar's user fields can both be set.
     /// The user fields of a sidecar written by writeSidecar() replace the image's as a whole, so
     /// a field cleared there stays cleared.
     static PhotoMetadata read(const std::string& imagePath);
@@ -100,6 +103,9 @@ struct PhotoMetadata {
     /// "<imagePath>.xmp": the full file name plus the extension, so IMG_0001.CR3 and IMG_0001.JPG
     /// keep separate sidecars.
     static std::string sidecarPath(const std::string& imagePath);
+
+    /// "<imagePath>.<takeName>.xmp": the sidecar of a named take of the image.
+    static std::string takeSidecarPath(const std::string& imagePath, const std::string& takeName);
 
     /// Writes the user fields into "<imagePath>.xmp" and leaves every other property of an existing
     /// sidecar (darktable's history stack included) as it was; the image itself is never modified.

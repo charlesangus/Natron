@@ -1,0 +1,323 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Photo_PhotoCatalog_h
+#define Engine_Photo_PhotoCatalog_h
+
+#include "Global/Macros.h"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "Engine/Photo/PhotoMetadata.h"
+
+struct sqlite3;
+struct sqlite3_stmt;
+
+NATRON_NAMESPACE_ENTER
+
+/// The photo library: one SQLite file (".ntcat") holding folders, images, keywords, takes,
+/// collections and thumbnails. At most one PhotoCatalog, in any process, has a given file open;
+/// the lock is held until close(). Nothing here throws: failures come back as an error message,
+/// empty on success.
+///
+/// Threading: the catalog has one connection and no queue. While an ImageWriter exists (that is,
+/// while an import runs, on any thread) the catalog is busy, and every other call that touches the
+/// connection (create, open, close, rescan, relocateFolder, the setters, the keyword edits and the
+/// sidecar calls) returns "catalog busy: import in progress" without touching it. The same
+/// refusal applies to a second ImageWriter, and to any of those calls while another is running.
+/// An import takes the same hold (an ImportLease) before it walks its sources, so the refusal
+/// covers the whole import. The destructor cancels a running import, waits for it to release the
+/// catalog and only then closes the connection.
+class PhotoCatalog {
+public:
+    /// Bumped whenever the schema changes; a catalog with another version is refused, not migrated.
+    static constexpr int kSchemaVersion = 1;
+
+    /// Including the dot.
+    static const char* extension();
+
+    PhotoCatalog();
+    ~PhotoCatalog();
+
+    PhotoCatalog(const PhotoCatalog&) = delete;
+    PhotoCatalog& operator=(const PhotoCatalog&) = delete;
+
+    /// Creates a new catalog and leaves it open. Fails when the file already exists.
+    std::string create(const std::string& path);
+
+    /// Opens an existing catalog. Fails with "catalog in use" when another instance or process
+    /// has it open, and with a version message when its schema_version is not kSchemaVersion.
+    std::string open(const std::string& path);
+
+    /// Releases the file and its lock. Safe on a closed catalog. Returns the busy error, and
+    /// leaves the catalog open, while an import runs.
+    std::string close();
+
+    /// Safe against a close() or open() on another thread.
+    bool isOpen() const { return _open.load(); }
+
+    /// The text every refused call returns while the catalog is busy.
+    static const char* busyError();
+
+    /// True once the destructor has started; a running import stops at its next file.
+    bool shuttingDown() const { return _shuttingDown.load(); }
+
+    /// Claims the catalog for one operation; ok() is false when another holds it. An import holds
+    /// one for its whole run.
+    class ImportLease {
+    public:
+        explicit ImportLease(PhotoCatalog& catalog);
+        ~ImportLease();
+        ImportLease(const ImportLease&) = delete;
+        ImportLease& operator=(const ImportLease&) = delete;
+        bool ok() const { return _held; }
+        void release();
+
+    private:
+        PhotoCatalog& _catalog;
+        bool _held;
+    };
+    const std::string& path() const { return _path; }
+
+    /// Modification time of a file in nanoseconds since the Unix epoch, the unit of the mtime
+    /// and sidecar_mtime_read columns; 0 when the file does not exist.
+    static std::int64_t modificationTime(const std::string& path);
+
+    /// One image row to add; the metadata's GPS goes to the latitude, longitude and altitude
+    /// columns, each null when absent. pick is 1 for picked, -1 for rejected, 0 otherwise.
+    struct ImageRecord {
+        std::string folder; ///< absolute, canonical directory
+        std::string filename;
+        std::string originalFilename; ///< name the file had before a copy renamed it; empty means filename
+        std::int64_t fileSize = 0;
+        std::int64_t mtime = 0;
+        std::int64_t originalMtime = 0; ///< mtime of the file that was imported; 0 means mtime
+        std::int64_t sidecarMtimeRead = 0; ///< 0 when no sidecar was read
+        const PhotoMetadata* metadata = nullptr; ///< null leaves every metadata column empty
+    };
+
+    /// Adds images in explicit transactions with prepared statements kept across rows, for bulk
+    /// import. The catalog is busy for its whole life (see the threading note); destroying it
+    /// rolls back an open transaction. With leaseHeld the caller already holds an ImportLease on
+    /// the catalog and keeps it past the writer's life; otherwise the writer takes its own.
+    class ImageWriter {
+    public:
+        explicit ImageWriter(PhotoCatalog& catalog, bool leaseHeld = false);
+        ~ImageWriter();
+        ImageWriter(const ImageWriter&) = delete;
+        ImageWriter& operator=(const ImageWriter&) = delete;
+
+        /// Why the statements could not be prepared; every other call fails while it is set.
+        const std::string& error() const;
+
+        std::string begin();
+        std::string commit();
+        void rollback();
+        bool inTransaction() const;
+
+        /// Whether the catalog already holds folder/filename.
+        std::string contains(const std::string& folder, const std::string& filename, bool* present);
+
+        /// Whether an image with this original name, size and capture time is already there; an
+        /// empty captureTime matches only images with none and also requires originalMtime to match.
+        std::string containsDuplicate(const std::string& originalFilename, std::int64_t fileSize, const std::string& captureTime,
+                                      std::int64_t originalMtime, bool* present);
+
+        /// Adds the image with its keywords, creating its folder and keyword rows as needed.
+        /// *inserted is false, and nothing changes, when folder/filename is already there.
+        std::string insert(const ImageRecord& record, bool* inserted);
+
+    private:
+        struct Private;
+        std::unique_ptr<Private> _imp;
+    };
+
+    struct RescanResult {
+        std::size_t added = 0; ///< new files, added as an import in place would
+        std::size_t markedMissing = 0;
+        std::size_t restored = 0; ///< missing images whose file is back
+        std::size_t sidecarNewer = 0; ///< images newly flagged sidecar_newer
+        std::vector<std::string> problems; ///< "path: message" for unlistable folders and unreadable files
+    };
+
+    /// Brings the catalog in line with the disk for each folder and every subfolder of it (catalog
+    /// folder paths, as stored). New supported files are added; images whose file is gone get
+    /// missing=1 (rows are never deleted) and lose it when the file returns; an image whose sidecar
+    /// is newer than sidecar_mtime_read, or has appeared since none was read, gets sidecar_newer=1.
+    /// Flag updates run in one transaction; new files are then added by an import in place, in
+    /// its own transactions. One hold covers both steps, so nothing else may use the catalog
+    /// meanwhile.
+    std::string rescan(const std::vector<std::string>& folders, RescanResult* result = nullptr);
+
+    /// Re-points oldPath and its subfolders in the catalog to newPath, for a folder moved or
+    /// renamed on disk, and clears missing on their images. Refused, changing nothing, unless
+    /// every image row of every affected folder (missing or not) has a file of the same name in
+    /// the matching folder under newPath: the error names the first absent file. Also refused when
+    /// newPath is oldPath or inside it, or a catalog folder outside the moved set already has a
+    /// target path. One transaction.
+    std::string relocateFolder(const std::string& oldPath, const std::string& newPath);
+
+    /// What an edit applies to. A take has only a rating, pick and label of its own; title,
+    /// caption and keywords belong to the image, so their setters take image ids only.
+    enum class ItemKind {
+        eImage,
+        eTake,
+    };
+
+    enum ChangeField : unsigned {
+        eFieldRating = 1u << 0,
+        eFieldPick = 1u << 1,
+        eFieldLabel = 1u << 2,
+        eFieldTitle = 1u << 3,
+        eFieldCaption = 1u << 4,
+        eFieldKeywords = 1u << 5,
+        eFieldSidecarState = 1u << 6, ///< sidecar_mtime_read and sidecar_newer
+        eFieldLocation = 1u << 7, ///< latitude, longitude and altitude
+    };
+
+    struct Change {
+        ItemKind kind = ItemKind::eImage;
+        std::vector<std::int64_t> ids; ///< image ids or take ids, per kind; each once
+        unsigned fields = 0; ///< ChangeField bits
+    };
+
+    using ChangeCallback = std::function<void(const Change&)>;
+
+    /// Registers a callback run once per successful edit, after its transaction has committed
+    /// and with no catalog-internal lock held, on the thread that made the edit; it may call
+    /// back into the catalog from that thread. A failed or rolled-back edit notifies nobody.
+    /// subscribe() and unsubscribe() may be called from any thread, concurrently with edits; the
+    /// rest of the catalog is for one thread at a time. A callback already collected for an edit
+    /// may still run once after unsubscribe() returns on another thread. Returns the token for
+    /// unsubscribe().
+    std::uint64_t subscribe(ChangeCallback callback);
+    void unsubscribe(std::uint64_t token);
+
+    /// Each setter is one transaction over every id and returns an error message, empty on
+    /// success. An unknown id or out-of-range value fails the whole call and changes nothing.
+    /// Empty id lists succeed without notifying. rating is 0..5; pick is 1 picked, -1 rejected,
+    /// 0 neither.
+    std::string setRating(ItemKind kind, const std::vector<std::int64_t>& ids, int rating);
+    std::string setPick(ItemKind kind, const std::vector<std::int64_t>& ids, int pick);
+    std::string setLabel(ItemKind kind, const std::vector<std::int64_t>& ids, PhotoColorLabel label);
+    std::string setTitle(const std::vector<std::int64_t>& imageIds, const std::string& title);
+    std::string setCaption(const std::vector<std::int64_t>& imageIds, const std::string& caption);
+
+    /// Keywords are hierarchical paths such as "Places|France|Paris"; an image holds the leaf
+    /// of each path. Missing keyword rows are created. A path needs at least one non-empty
+    /// level. removeKeywords ignores paths the catalog does not know and images
+    /// that do not hold them; it never deletes the keyword rows. setKeywords replaces all of
+    /// each image's keywords.
+    std::string addKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths);
+    std::string removeKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths);
+    std::string setKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths);
+
+    struct SidecarResult {
+        std::vector<std::int64_t> succeeded;
+        std::vector<std::pair<std::int64_t, std::string>> failures; ///< id and message
+    };
+
+    /// Writes the rating, pick, label (and, for images, title, caption and keywords) of each id
+    /// to its XMP sidecar: "<image>.xmp" for an image, "<image>.<take>.xmp" for a take, where a
+    /// take's sidecar carries rating, pick and label only. Images then record the sidecar's
+    /// mtime as read and lose sidecar_newer; takes have no such columns. Runs only when called:
+    /// no edit writes a sidecar. A failing id lands in result->failures and the rest go on; the
+    /// returned error is for catalog-level failures only.
+    std::string saveMetadataToFile(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult* result = nullptr);
+
+    /// Overwrites each id's catalog fields from its sidecar (an image's keywords are replaced
+    /// by the sidecar's), records the sidecar's mtime as read and clears sidecar_newer. An id
+    /// with no readable sidecar is a failure and keeps its fields.
+    std::string readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult* result = nullptr);
+
+private:
+    struct KeywordLinker;
+
+    /// A prepared statement that finalizes itself. The first failure is kept in error().
+    class Statement {
+    public:
+        Statement(sqlite3* db, const char* sql);
+        ~Statement();
+        Statement(const Statement&) = delete;
+        Statement& operator=(const Statement&) = delete;
+
+        bool ok() const { return _stmt != nullptr; }
+        const std::string& error() const { return _error; }
+
+        /// Makes the statement runnable again with every parameter unbound and the error cleared.
+        void reset();
+
+        /// Parameter indices are 1-based. Each returns false on failure.
+        bool bindNull(int index);
+        bool bindInt(int index, std::int64_t value);
+        bool bindDouble(int index, double value);
+        bool bindText(int index, const std::string& value);
+        bool bindBlob(int index, const void* data, int size);
+
+        /// True when a row is available; false when done or failed (see error()).
+        bool step();
+
+        std::int64_t columnInt(int index) const;
+        double columnDouble(int index) const;
+        std::string columnText(int index) const;
+        bool columnIsNull(int index) const;
+
+    private:
+        sqlite3* _db;
+        sqlite3_stmt* _stmt;
+        std::string _error;
+    };
+
+    using Lease = ImportLease;
+
+    void closeConnection();
+
+    /// Opens the file, takes the exclusive lock and applies the connection settings.
+    std::string connect(const std::string& path, bool createFile);
+    std::string createSchema();
+    std::string checkSchemaVersion();
+    std::string exec(const char* sql);
+    std::string lastError(const char* what) const;
+
+    std::string setColumn(ItemKind kind, const std::vector<std::int64_t>& ids, const char* column,
+                          const std::function<void(Statement&)>& bindValue, unsigned field);
+    std::string editKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths, int mode);
+    void notify(const Change& change);
+
+    sqlite3* _db = nullptr;
+    std::atomic<bool> _open { false };
+    std::atomic<bool> _shuttingDown { false };
+    std::atomic<bool> _busy { false };
+    std::string _path;
+    std::mutex _subscribersMutex;
+    std::map<std::uint64_t, ChangeCallback> _subscribers;
+    std::uint64_t _nextToken = 1;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Photo_PhotoCatalog_h

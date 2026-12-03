@@ -146,6 +146,9 @@ if(NOT EXISTS "${NATRON_EXIV2_ROOT}/lib/cmake/exiv2/exiv2Config.cmake")
     message(FATAL_ERROR "exiv2 is not installed at ${NATRON_EXIV2_ROOT}. Run tools/ci/local/fetch-assets.sh first.")
 endif()
 find_package(exiv2 CONFIG REQUIRED PATHS "${NATRON_EXIV2_ROOT}" NO_DEFAULT_PATH)
+
+# The photo catalog is a SQLite database; the system library is shared and stage-bundle.sh ships it.
+find_package(SQLite3 REQUIRED)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${NATRON_LENSFUN_ROOT}/lib/cmake/lensfun/lensfunConfig.cmake")
 
 # ONNX Runtime is unpacked by tools/ci/local/fetch-assets.sh. Only its C API headers are used at

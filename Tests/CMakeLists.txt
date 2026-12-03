@@ -192,6 +192,7 @@ set(Tests_SOURCES
     Gpu/GpuSplitWork_Test.cpp
     Ai/AiSettings_Test.cpp
     PhotoMetadata_Test.cpp
+    PhotoCatalog_Test.cpp
     Ai/OrtLoader_Test.cpp
     Ai/OrtTelemetry_Test.cpp
     Ai/InferenceSession_Test.cpp
@@ -322,6 +323,7 @@ target_link_libraries(Tests
         rawspeed::rawspeed
         lensfun::lensfun
         Exiv2::exiv2lib
+        SQLite::SQLite3
         Qt::Gui
         # The scene tests inspect payloads through USD directly; NatronEngine links it privately.
         ${NATRON_USD_ENGINE_LIBRARIES}

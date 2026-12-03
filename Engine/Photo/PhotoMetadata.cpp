@@ -682,6 +682,7 @@ readSidecar(const std::string& path, PhotoMetadata& m)
             m.user = PhotoUserFields();
         }
         applyXmp(xmp, m);
+        m.sidecarParsed = true;
     } catch (const Exiv2::Error& e) {
         m.warning = std::string("Unparseable XMP sidecar: ") + e.what();
     } catch (const std::exception& e) {
@@ -769,6 +770,12 @@ PhotoMetadata::sidecarPath(const std::string& imagePath)
     return imagePath + ".xmp";
 }
 
+std::string
+PhotoMetadata::takeSidecarPath(const std::string& imagePath, const std::string& takeName)
+{
+    return sidecarPath(imagePath + "." + takeName);
+}
+
 PhotoMetadata
 PhotoMetadata::read(const std::string& imagePath)
 {
@@ -784,20 +791,18 @@ PhotoMetadata::read(const std::string& imagePath)
         Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(imagePath);
         if (!image) {
             m.error = "Cannot open image: " + imagePath;
-            return m;
+        } else {
+            image->readMetadata();
+            m.pixelWidth = (int)image->pixelWidth();
+            m.pixelHeight = (int)image->pixelHeight();
+            applyExif(image->exifData(), m);
+            applyIptc(image->iptcData(), m);
+            applyXmp(image->xmpData(), m);
         }
-        image->readMetadata();
-        m.pixelWidth = (int)image->pixelWidth();
-        m.pixelHeight = (int)image->pixelHeight();
-        applyExif(image->exifData(), m);
-        applyIptc(image->iptcData(), m);
-        applyXmp(image->xmpData(), m);
     } catch (const Exiv2::Error& e) {
         m.error = std::string("Cannot read metadata of ") + imagePath + ": " + e.what();
-        return m;
     } catch (const std::exception& e) {
         m.error = std::string("Cannot read metadata of ") + imagePath + ": " + e.what();
-        return m;
     }
 
     readSidecar(sidecarPath(imagePath), m);

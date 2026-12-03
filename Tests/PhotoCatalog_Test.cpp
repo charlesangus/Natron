@@ -735,7 +735,8 @@ TEST_F(PhotoMetadataEditTest, SaveWritesSidecarAndReadTakesExternalEdits)
     catalog.close();
 
     const std::string where = " WHERE id = " + std::to_string(_idA);
-    EXPECT_EQ(std::vector<std::string>({ "1" }), column("SELECT rating FROM images" + where));
+    // A reject is stored as xmp:Rating -1, which drops the rating.
+    EXPECT_EQ(std::vector<std::string>({ "0" }), column("SELECT rating FROM images" + where));
     EXPECT_EQ(std::vector<std::string>({ "-1" }), column("SELECT pick FROM images" + where));
     EXPECT_EQ(std::vector<std::string>({ "0" }), column("SELECT label FROM images" + where));
     EXPECT_EQ(std::vector<std::string>({ "Edited" }), column("SELECT title FROM images" + where));

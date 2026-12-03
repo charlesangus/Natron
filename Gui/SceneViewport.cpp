@@ -17271,12 +17271,10 @@ SceneViewport::paintGL()
             painter.drawText(rect().adjusted(kHudInsetX, kHudInsetY + int(hudLines.size()) * painter.fontMetrics().height(), -kHudInsetX, -kHudInsetY), Qt::AlignLeft | Qt::AlignTop, heldHud);
             hudLines << heldHud;
         }
-        if (!heldHud.isEmpty()) {
-            ++hudLines;
-        }
         if (!_imp->hudMessages.isEmpty()) {
             painter.setPen(QColor(200, 200, 200));
-            painter.drawText(rect().adjusted(8, 6 + hudLines * painter.fontMetrics().height(), -8, -6), Qt::AlignLeft | Qt::AlignTop, _imp->hudMessages.join(QLatin1Char('\n')));
+            painter.drawText(rect().adjusted(kHudInsetX, kHudInsetY + int(hudLines.size()) * painter.fontMetrics().height(), -kHudInsetX, -kHudInsetY), Qt::AlignLeft | Qt::AlignTop, _imp->hudMessages.join(QLatin1Char('\n')));
+            hudLines << _imp->hudMessages;
         }
         if (!_imp->lockMessage.isEmpty()) {
             painter.setPen(QColor(230, 160, 80));

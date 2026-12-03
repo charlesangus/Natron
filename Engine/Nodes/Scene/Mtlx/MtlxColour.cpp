@@ -67,6 +67,7 @@ MtlxColour::MtlxColour(OCIO_NAMESPACE::ConstConfigRcPtr config, const std::strin
         _cacheKey = std::string(_config->getCacheID()) + '\n' + workingSpace;
     } catch (const std::exception& e) {
         _error = std::string("OCIO config: ") + e.what();
+        _cacheKey = "invalid OCIO config";
         return;
     }
     const std::string name = resolve(workingSpace);

@@ -32,6 +32,7 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -498,6 +499,38 @@ TEST(MtlxSceneIndex, UntranslatableMaterialServesFallbackAndReports)
     const std::vector<MtlxMaterialReport> reports = index->reports();
     ASSERT_EQ(1u, reports.size());
     EXPECT_FALSE(reports.front().untranslatable.empty());
+}
+
+namespace {
+
+class ThrowingFallbackBackend
+    : public MtlxBackend {
+public:
+    ThrowingFallbackBackend()
+        : MtlxBackend(kContext)
+    {
+        setTerminal(MtlxTerminal::Surface, "surface");
+    }
+
+    MtlxNetwork fallback() const override
+    {
+        throw std::runtime_error("no fallback");
+    }
+};
+
+} // namespace
+
+TEST(MtlxSceneIndex, ThrowingFallbackServesNoNetworkAndReports)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kB, mtlxMaterial(kB, constant(0.25f), true));
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, std::make_shared<ThrowingFallbackBackend>(), nullptr);
+    const std::shared_ptr<RecordingSink> sink = std::make_shared<RecordingSink>();
+    index->setDiagnosticsSink(sink);
+
+    EXPECT_TRUE(networkOf(index, kB) == nullptr);
+    ASSERT_EQ(1u, sink->reports.count(kB));
+    EXPECT_FALSE(sink->reports.at(kB).untranslatable.empty());
 }
 
 namespace {

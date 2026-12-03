@@ -35,7 +35,7 @@ Deps: M292 - Traced Lens Bokeh.
 
 ## Phase 473.1: Film formats
 
-- [ ] M473.P1.T1 — Film format table and knob
+- [x] M473.P1.T1 — Film format table and knob
   - files: `Engine/Optics/FilmFormats.{h,cpp}` (new), `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/Defocus.{h,cpp}`, `Tests/Native/NativeZDefocus_Test.cpp`, `Tests/Native/NativeDefocus_Test.cpp`
   - approach: `Optics::filmFormats()` returns the Scope's entries as (id, label, width mm, height mm, source URL), with values from each maker's published sensor specification and the URL in the table. Add `filmFormat` (choice, label "Film Format") beside `filmBackWidth` on both nodes. Changing it writes the width as one undoable edit, and `filmBackWidth` is enabled only for Custom. Labels follow script names.
   - verify: tests: each format sets the table's width; Custom enables the width knob; the default renders bit-identical to the existing goldens.
@@ -84,3 +84,4 @@ Deps: M292 - Traced Lens Bokeh.
 - 2026-11-16 — **Generic and cinema film formats (user, /cat-plan grill):** the generic formats plus Alexa 35, Mini LF, Alexa 65, V-Raptor VV, Venice 2 and IMAX 15/70, all cited.
 - 2026-11-16 — **Filmback Offset is the only new focus method (user):** a normalised focus slider is not wanted; Focal Plane and the picker cover everyday use.
 - 2026-11-16 — **No close-focus clamp (planner, per the no-hand-holding rule):** a focus nearer than the lens allows is traced as is.
+- 2026-12-03 — **Film format values (PM):** Super 35 and IMAX 15/70 from SMPTE ST 59 and ST 417; camera formats from maker pages; APS-C uses Nikon DX 23.6 mm and Super 16 uses 12.52 mm, as neither has a single standard.

@@ -4576,7 +4576,7 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
         return;
     }
 
-    ViewerGLPrivate::OverlayMapperEntry& entry = _imp->overlayMappers[&list];
+    ViewerGL::Implementation::OverlayMapperEntry& entry = _imp->overlayMappers[&list];
     entry.node = _imp->overlayMapping.node;
     std::unique_ptr<OverlayDrawListMap::Mapper>& mapper = entry.mapper;
     if (!mapper) {

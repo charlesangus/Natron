@@ -289,7 +289,14 @@ layout(const std::string& rendererId,
        std::string* warning)
 {
     Layout out;
-    const bool known = (!dataType.empty() && layoutFromDataType(dataType, &out)) || layoutFromName(rendererId, aovName, &out);
+    const bool typed = !dataType.empty() && layoutFromDataType(dataType, &out);
+    const bool known = typed || layoutFromName(rendererId, aovName, &out);
+    Layout named;
+
+    // A float3 or float4 gives only the channel count; its colour kind is a guess the AOV's name can correct.
+    if (typed && (out.kind == eKindColor) && (dataType.compare(0, 5, "color") != 0) && layoutFromName(rendererId, aovName, &named) && (named.channels == out.channels)) {
+        out.kind = named.kind;
+    }
 
     if (formatChannels <= 0) {
         return out;

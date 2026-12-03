@@ -15,7 +15,8 @@ CryptoObject00) into a USDRender whose Renderer is set to Natron Utility explici
     and the image is current and steady, and saves one screenshot of the viewer (m285-<layer>.png);
   - compares the project format's area of those shots: every layer differs from the beauty by a mean
     absolute difference over the lit pixels well above the difference between two captures of the
-    beauty, and the key and fill light groups differ from each other;
+    beauty (diffuse, most of this scene's beauty, over the metallic mirror sphere only), and the key
+    and fill light groups differ from each other;
   - builds a second USDRender on a stage whose render settings prim names no renderer, with its
     Renderer left on Scene Default and no USDRenderSettings node, and checks the viewer lists the N and P
     layers only Natron Utility renders (m285-scene-default.png).
@@ -49,6 +50,10 @@ UTILITY_ID = "HdNatronUtilityRendererPlugin"
 SAMPLES = 4
 FRAME = 1
 MIN_MOTION_PIXELS = 1.0
+# The mirror sphere's centre and an inner radius, as fractions of the format's width and height: the
+# scene is lit mostly diffusely, so only there must the diffuse layer differ from the beauty in full.
+MIRROR_CENTRE = (0.5, 164.0 / 270.0)
+MIRROR_INNER_RADIUS = 20.0 / 480.0
 
 # AOV (a Custom AOVs row's name) to the layer it renders to.
 AOV_LAYERS = [
@@ -261,6 +266,18 @@ try:
                 out.append(((p >> 16) & 255, (p >> 8) & 255, p & 255))
         return out
 
+    area_widths = {}
+
+    def mirror_disc(px, name):
+        """The pixels of px, a layer's format area, inside the mirror sphere's inner disc."""
+        width = area_widths.get(name)
+        if not px or not width:
+            return None
+        height = len(px) // width
+        cx, cy = MIRROR_CENTRE[0] * width, MIRROR_CENTRE[1] * height
+        r = MIRROR_INNER_RADIUS * width
+        return [p for i, p in enumerate(px) if (i % width - cx) ** 2 + (i // width - cy) ** 2 <= r * r]
+
     def lit(px):
         return sum(px) > LIT_SUM
 
@@ -349,6 +366,7 @@ try:
         path = os.path.join(OUT, "m285-%s.png" % name)
         image.save(path)
         report("SHOT " + path)
+        area_widths[name] = (area.width() + 1) // 2
         return pixels(area)
 
     if not os.path.isdir(OUT):
@@ -459,6 +477,14 @@ try:
         for layer in wanted:
             if layer == BEAUTY:
                 continue
+            if layer == "diffuse":
+                # Diffuse is most of the beauty here; the metallic mirror sphere has none.
+                a, b = mirror_disc(shown.get(layer), layer), mirror_disc(beauty, BEAUTY)
+                d = mean_difference(a, b) if a and b else None
+                check(d is not None and d > MIN_LAYER_DIFF,
+                      "the viewer shows diffuse differently from the beauty over the mirror sphere (mean difference %s over lit pixels, wanted > %.2f)"
+                      % ("n/a" if d is None else "%.3f" % d, MIN_LAYER_DIFF))
+                continue
             d = mean_difference(shown.get(layer), beauty) if shown.get(layer) and beauty else None
             check(d is not None and d > MIN_LAYER_DIFF,
                   "the viewer shows %s differently from the beauty (mean difference %s over lit pixels, wanted > %.2f)"
@@ -480,6 +506,14 @@ try:
         ok = yield ("until", lambda: all(layer_listed(n) for n in SCENE_DEFAULT_LAYERS), RENDER_TIMEOUT_S)
         items = layer_combo()[1]
         report("NOTE Scene Default viewer layer menu %s" % items)
+        report("NOTE Scene Default USDRender warning %r" % (default_render.getPersistentMessage() or ""))
+        if not ok:
+            # Tells a spec without N and P from a layer menu that kept the provisional layers.
+            viewer.disconnectInput(0)
+            yield ("sleep", 500)
+            viewer.connectInput(0, default_render)
+            relisted = yield ("until", lambda: all(layer_listed(n) for n in SCENE_DEFAULT_LAYERS), RENDER_TIMEOUT_S)
+            report("NOTE reconnecting the viewer: N and P listed %s, menu %s" % (relisted, layer_combo()[1]))
         check(ok, "Scene Default with no renderer authored renders the layers only Natron Utility has (menu %r)" % items)
         message = default_render.getPersistentMessage() or ""
         check("error" not in message.lower(), "the Scene Default USDRender carries no error (%r)" % message)

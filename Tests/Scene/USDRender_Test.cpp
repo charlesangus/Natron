@@ -1758,7 +1758,7 @@ TEST_F(USDRenderRendererTest, AHandWrittenRenderSettingsPrimIsHonoured)
     EXPECT_EQ(64., rod.x2);
     EXPECT_EQ(32., rod.y2);
     std::string error;
-    EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(node, &error)) << error;
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(node, &error)) << error;
 
     // The camera: /World/Cam sees the box, the decoy sees nothing.
     if (!skipWithoutGL()) {

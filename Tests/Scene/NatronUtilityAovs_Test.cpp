@@ -856,6 +856,15 @@ TEST_P(NatronUtilityAovFilm, PositionsAndNormalsOnASphereMatchTheSphere)
                 EXPECT_EQ(std::numeric_limits<float>::infinity(), zlinear[at]) << "pixel " << x << ", " << y;
                 continue;
             }
+            // The closest-sample AOVs take the pixel's heaviest sample, the first of the box filter's equal ones,
+            // which can miss where the sphere covers only part of the pixel.
+            if (zlinear[at] == std::numeric_limits<float>::infinity()) {
+                EXPECT_LT(coverage[at], 1.f) << "pixel " << x << ", " << y;
+                EXPECT_EQ(GfVec3f(0.f), p[at]) << "pixel " << x << ", " << y;
+                EXPECT_EQ(GfVec3f(0.f), peye[at]) << "pixel " << x << ", " << y;
+                EXPECT_EQ(std::numeric_limits<float>::infinity(), zdistance[at]) << "pixel " << x << ", " << y;
+                continue;
+            }
             // The closest-sample AOVs all take the same sample.
             const GfVec3f& position = p[at];
             const float length = position.GetLength();
@@ -873,11 +882,13 @@ TEST_P(NatronUtilityAovFilm, PositionsAndNormalsOnASphereMatchTheSphere)
             }
             ++covered;
 
-            // The filtered normals average the pixel's samples, which are within a pixel of the closest.
+            // The filtered normals average the pixel's samples, which are within a pixel of the closest. A pixel's
+            // step across the sphere turns its normal by about 1 / (radius * nz), which grows toward the silhouette.
             const GfVec3f analytic = position / length;
+            const float spread = static_cast<float>(std::cos(std::min(M_PI / 2., 1. / (radius * analytic[2]))));
 
-            EXPECT_GT(GfDot(n[at].GetNormalized(), analytic), 0.98f) << "pixel " << x << ", " << y;
-            EXPECT_GT(GfDot(ng[at].GetNormalized(), analytic), 0.98f) << "pixel " << x << ", " << y;
+            EXPECT_GT(GfDot(n[at].GetNormalized(), analytic), spread) << "pixel " << x << ", " << y;
+            EXPECT_GT(GfDot(ng[at].GetNormalized(), analytic), spread) << "pixel " << x << ", " << y;
             EXPECT_NEAR(1.f, n[at].GetLength(), 0.02f) << "pixel " << x << ", " << y;
             // The camera only moves back along z, so the view keeps the world's directions.
             for (int c = 0; c < 3; ++c) {

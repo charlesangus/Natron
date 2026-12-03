@@ -83,6 +83,7 @@
 #include "Engine/OverlayDrawListMap.h"
 #include "Engine/OverlayMapFetch.h"
 #include "Engine/OverlayPointMap.h"
+#include "Engine/OverlayTextureGrid.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -1857,4 +1858,170 @@ TEST_F(PreparedOverlayMapTest, PenPixelScaleFollowsTheLensJacobian)
     ASSERT_TRUE(OverlayPointMap::inversePixelScale(*inverse, centre, std::vector<Point>(), 1., 1., &centreX, &centreY));
     ASSERT_TRUE(OverlayPointMap::inversePixelScale(*inverse, edge, std::vector<Point>(), 1., 1., &edgeX, &edgeY));
     EXPECT_NE(centreX, edgeX);
+}
+
+namespace {
+OverlayPointMap::Result
+scaledTexel(const Point& uv,
+            Point* position)
+{
+    position->x = 100. * uv.x;
+    position->y = 80. * uv.y;
+
+    return OverlayPointMap::eMapped;
+}
+
+// Pulls the middle of the grid toward its centre, as a lens does.
+OverlayPointMap::Result
+pinchedTexel(const Point& uv,
+             Point* position)
+{
+    const double dx = uv.x - 0.5, dy = uv.y - 0.5;
+    const double r2 = dx * dx + dy * dy;
+    const double k = 1. + 6. * r2;
+
+    position->x = 100. * (0.5 + dx * k);
+    position->y = 100. * (0.5 + dy * k);
+
+    return OverlayPointMap::eMapped;
+}
+}
+
+TEST(OverlayTextureGridTest, LinearMapMakesOneQuadPerCell)
+{
+    OverlayTextureGrid::BuildOptions options;
+    options.pixelsPerUnit = 1.;
+    const std::shared_ptr<OverlayTextureGrid::Grid> grid = OverlayTextureGrid::buildGrid(&scaledTexel, options);
+
+    ASSERT_TRUE(bool(grid));
+    EXPECT_EQ((std::size_t)(32 * 32), grid->quads.size());
+    for (const OverlayTextureGrid::Quad& q : grid->quads) {
+        for (int k = 0; k < 4; ++k) {
+            EXPECT_NEAR(100. * q.texel[k].x, q.position[k].x, 1e-9);
+            EXPECT_NEAR(80. * q.texel[k].y, q.position[k].y, 1e-9);
+        }
+    }
+}
+
+TEST(OverlayTextureGridTest, CurvedMapRefinesWhereTheCentreLeavesTheCorners)
+{
+    OverlayTextureGrid::BuildOptions options;
+    options.cells = 4;
+    options.pixelsPerUnit = 4.;
+    options.tolerancePx = 0.1;
+    const std::shared_ptr<OverlayTextureGrid::Grid> grid = OverlayTextureGrid::buildGrid(&pinchedTexel, options);
+
+    ASSERT_TRUE(bool(grid));
+    EXPECT_GT(grid->quads.size(), (std::size_t)16);
+    EXPECT_LE(grid->quads.size(), (std::size_t)(16 * 16));
+    for (const OverlayTextureGrid::Quad& q : grid->quads) {
+        for (int k = 0; k < 4; ++k) {
+            Point expected;
+            ASSERT_EQ(OverlayPointMap::eMapped, pinchedTexel(q.texel[k], &expected));
+            EXPECT_NEAR(expected.x, q.position[k].x, 1e-9);
+            EXPECT_NEAR(expected.y, q.position[k].y, 1e-9);
+        }
+    }
+}
+
+TEST(OverlayTextureGridTest, CellsWithoutAnImageAreLeftOut)
+{
+    // The right half has no image.
+    const OverlayTextureGrid::TexelMapFn half = [](const Point& uv, Point* position) {
+        if (uv.x > 0.5) {
+            return OverlayPointMap::eUnmappable;
+        }
+
+        return scaledTexel(uv, position);
+    };
+    OverlayTextureGrid::BuildOptions options;
+    options.cells = 8;
+    const std::shared_ptr<OverlayTextureGrid::Grid> grid = OverlayTextureGrid::buildGrid(half, options);
+
+    ASSERT_TRUE(bool(grid));
+    EXPECT_EQ((std::size_t)(4 * 8), grid->quads.size());
+    for (const OverlayTextureGrid::Quad& q : grid->quads) {
+        for (int k = 0; k < 4; ++k) {
+            EXPECT_LE(q.texel[k].x, 0.5 + 1e-12);
+        }
+    }
+}
+
+TEST(OverlayTextureGridTest, CancelledBuildReturnsNothing)
+{
+    const std::shared_ptr<OverlayTextureGrid::Grid> grid = OverlayTextureGrid::buildGrid(&scaledTexel, OverlayTextureGrid::BuildOptions(), []() { return true; });
+
+    EXPECT_FALSE(bool(grid));
+}
+
+TEST(OverlayTextureGridTest, SourceFromTexelInvertsTheClipTransform)
+{
+    // Source to clip: scale 2/100 and shift, as an ortho over x in [0, 100] makes it.
+    const Transform::Matrix3x3 sourceToClip(0.02, 0., -1.,
+                                            0., 0.025, -1.,
+                                            0., 0., 1.);
+    Transform::Matrix3x3 m;
+
+    ASSERT_TRUE(OverlayTextureGrid::sourceFromTexel(sourceToClip, &m));
+    // Texel (0, 0) is the clip corner (-1, -1), source (0, 0); (1, 1) is source (100, 80).
+    EXPECT_NEAR(0., m.c, 1e-9);
+    EXPECT_NEAR(0., m.f, 1e-9);
+    EXPECT_NEAR(100., m.a + m.c, 1e-9);
+    EXPECT_NEAR(80., m.e + m.f, 1e-9);
+    EXPECT_FALSE(OverlayTextureGrid::sourceFromTexel(Transform::Matrix3x3(1., 2., 0., 2., 4., 0., 0., 0., 1.), &m));
+}
+
+TEST_F(PreparedOverlayMapTest, GridMapperBuildsOnceAndKeepsTheLastGridForALayout)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    OverlayTextureGrid::GridMapper::Request request;
+    request.chain = chainOf({ { lens, kLensDistortionInputSource } });
+    request.time = kTime;
+    request.view = ViewIdx(0);
+    request.width = 640;
+    request.height = 480;
+    request.pixelsPerUnit = 1.;
+    request.sourceFromTexel = Transform::Matrix3x3(128., 0., 0., 0., 96., 0., 0., 0., 1.);
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr prepared = request.chain.prepare(kTime, ViewIdx(0));
+    ASSERT_TRUE(bool(prepared));
+
+    OverlayTextureGrid::GridMapper mapper;
+    // Nothing is built for this layout yet.
+    EXPECT_FALSE(bool(mapper.update(request)));
+    EXPECT_FALSE(mapper.complete());
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    EXPECT_EQ(1ULL, mapper.buildCount());
+
+    const OverlayTextureGrid::GridConstPtr grid = mapper.update(request);
+    ASSERT_TRUE(bool(grid));
+    EXPECT_TRUE(mapper.complete());
+    ASSERT_FALSE(grid->quads.empty());
+    for (std::size_t i = 0; i < grid->quads.size(); i += 97) {
+        const OverlayTextureGrid::Quad& q = grid->quads[i];
+        Point expected;
+        expected.x = 128. * q.texel[0].x;
+        expected.y = 96. * q.texel[0].y;
+        ASSERT_TRUE(OverlayPointMap::isUsable(prepared->mapPoint(expected, &expected)));
+        EXPECT_NEAR(expected.x, q.position[0].x, 1e-6);
+        EXPECT_NEAR(expected.y, q.position[0].y, 1e-6);
+    }
+    EXPECT_EQ(grid.get(), mapper.update(request).get());
+    EXPECT_EQ(1ULL, mapper.buildCount());
+
+    // A zoom change builds again and meanwhile shows the last grid, which has the same layout.
+    request.pixelsPerUnit = 4.;
+    EXPECT_EQ(grid.get(), mapper.update(request).get());
+    EXPECT_FALSE(mapper.complete());
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    EXPECT_EQ(2ULL, mapper.buildCount());
+    EXPECT_TRUE(bool(mapper.update(request)));
+    EXPECT_TRUE(mapper.complete());
+
+    // A pan changes the layout: the last grid no longer fits.
+    request.sourceFromTexel.c = 10.;
+    EXPECT_FALSE(bool(mapper.update(request)));
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    EXPECT_EQ(3ULL, mapper.buildCount());
 }

@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <limits>
 #include <string>
 #include <utility>
@@ -442,6 +443,20 @@ public:
     void clearOverlayMapping();
 
     /**
+     * @brief Draws an overlay that draws with raw GL, which cannot be mapped point by point, through
+     * a non-linear chain: drawOverlay draws into a texture the size of the viewport with matrix
+     * applied, and the texture is drawn on a grid forward-mapped through chain, built off this
+     * thread. Until the grid is ready the overlay draws directly with matrix. The GL state is as
+     * it was on return.
+     **/
+    void drawOverlayThroughTexture(const OverlayPointMap::OverlayMapChain& chain,
+                                   double time,
+                                   ViewIdx view,
+                                   const Transform::Matrix3x3& matrix,
+                                   const Node* node,
+                                   const std::function<void()>& drawOverlay);
+
+    /**
      * @brief The source position of the point, handle or anchored-shape anchor nearest (x, y), in the
      * viewed node's canonical space, among node's lists last drawn mapped, within radiusPx screen
      * pixels.
@@ -460,6 +475,7 @@ public:
 
 private:
     void releaseUndrawnOverlayRenderers();
+    void connectOverlayMapChanged(const OverlayPointMap::OverlayMapChain& chain);
 
 public:
     /**

@@ -41,6 +41,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/OfxEffectInstance.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Transform.h"
@@ -134,6 +135,27 @@ ViewerTab::drawOverlays(double time,
         // A retimed overlay is drawn dimmed: it shows another frame of its node, which cannot be edited from here.
         nodeUi->setOverlayLocked(placement.time != time);
 
+        EffectInstancePtr effect = (*it)->getEffectInstance();
+        assert(effect);
+        const bool hidden = _imp->isOverlayHiddenByViewerSlot(*it);
+        const auto drawEffect = [&]() {
+            if (!hidden) {
+                effect->setCurrentViewportForOverlays_public(_imp->viewer);
+                effect->setDrawingPassiveOverlay(_imp->hasInactiveNodeViewerContext(*it));
+                effect->drawOverlay_public(placement.time, renderScale, view);
+                effect->setDrawingPassiveOverlay(false);
+            }
+        };
+
+        // An OFX overlay draws with raw GL, so no point of it can be mapped: it is drawn into a
+        // texture that is bent through the chain.
+        if (!placement.chain.empty() && effect->hasOverlay() && !effect->hasOverlayDrawList() && std::dynamic_pointer_cast<OfxEffectInstance>(effect)) {
+            if (!hidden) {
+                _imp->viewer->drawOverlayThroughTexture(placement.chain, time, view, placement.matrix, it->get(), drawEffect);
+            }
+            continue;
+        }
+
         // Draw lists go through the whole chain with the modelview as it is now; the matrix legs
         // still apply below to overlays that draw with raw GL.
         const bool mapped = !placement.chain.empty();
@@ -150,14 +172,7 @@ ViewerTab::drawOverlays(double time,
             glMultMatrixd(oglMat);
         }
 
-        if (!_imp->isOverlayHiddenByViewerSlot(*it)) {
-            EffectInstancePtr effect = (*it)->getEffectInstance();
-            assert(effect);
-            effect->setCurrentViewportForOverlays_public(_imp->viewer);
-            effect->setDrawingPassiveOverlay(_imp->hasInactiveNodeViewerContext(*it));
-            effect->drawOverlay_public(placement.time, renderScale, view);
-            effect->setDrawingPassiveOverlay(false);
-        }
+        drawEffect();
 
         if (transformed) {
             glMatrixMode(GL_MODELVIEW);

@@ -134,6 +134,7 @@ struct DeepBinsGlobals {
     KernelBuffer cameraRows;
     KernelBuffer bins;
     KernelBuffer aovOut;
+    KernelBuffer colorTotal;
     const NATRON_NAMESPACE::KernelDeepBinsParams* params;
 };
 
@@ -433,6 +434,7 @@ runDeepBinsKernel(const KernelDeepBinsParams& params,
         { cameraRows, kKernelCameraRows },
         { bins, pixels * pixelFloats },
         { aovOut, aovOut ? aovOutFloats : 0 },
+        { nullptr, 0 },
         &params,
     };
 

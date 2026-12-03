@@ -37,11 +37,14 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <memory>
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -52,6 +55,14 @@
 #include "Engine/Nodes/Scene/Utility/UtilityScene.h"
 #include "Engine/Nodes/Scene/Utility/Wavefront.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontCpu.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuBufferPool.h"
+#include "Engine/Gpu/GpuKernelRegistry.h"
+#include "Engine/Nodes/Scene/Utility/GpuTracer.h"
+#include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
+#include "Gpu/GpuTestDevice.h"
+#endif
 
 PXR_NAMESPACE_USING_DIRECTIVE
 NATRON_NAMESPACE_USING
@@ -172,11 +183,65 @@ private:
     std::vector<float> _storage;
 };
 
-class NatronUtilityDeep : public ::testing::Test {
+enum class Backend {
+    Cpu,
+    Gpu,
+};
+
+void
+PrintTo(Backend backend,
+        std::ostream* os)
+{
+    *os << (backend == Backend::Cpu ? "Cpu" : "Gpu");
+}
+
+class NatronUtilityDeep : public ::testing::TestWithParam<Backend> {
 protected:
     void SetUp() OVERRIDE
     {
         _nextPrimId = 1;
+        if (GetParam() == Backend::Cpu) {
+            _available = true;
+
+            return;
+        }
+#ifdef NATRON_HAVE_GPU
+        const gpu::GpuStatus s = gputest::createDevice(_device);
+
+        GPUTEST_DEVICE_OR_SKIP(s.ok(), s.message);
+
+        const std::string missing = GpuTracer::missingRayQuerySupport(*_device);
+
+        if (!missing.empty()) {
+            GPUTEST_SKIP() << missing;
+        }
+        _registry.reset(new gpu::GpuKernelRegistry(*_device));
+        _pool.reset(new gpu::GpuBufferPool(*_device));
+        _gpu.reset(new WavefrontGpu(*_registry, *_pool));
+        _available = true;
+#else
+        std::printf("[  SKIPPED ] Natron was built without the Vulkan backend, so there is no GPU executor\n");
+#endif
+    }
+
+    void TearDown() OVERRIDE
+    {
+#ifdef NATRON_HAVE_GPU
+        _gpu.reset();
+        if (_device) {
+            EXPECT_TRUE(WavefrontGpu::waitForWarmUps(*_device, std::chrono::milliseconds(60000)));
+            _device->waitIdle();
+        }
+        _pool.reset();
+        _registry.reset();
+        _device.reset();
+        _check.expectClean("the test");
+#endif
+    }
+
+    bool available() const
+    {
+        return _available;
     }
 
     // A card of side 2 * half facing the camera at z, with a material that emits red at the given opacity.
@@ -208,7 +273,7 @@ protected:
         _scene.setMaterialId(id, SdfPath(material));
     }
 
-    void render(DeepFilm& film)
+    WavefrontFrame makeFrame(int sampleIndex = 0) const
     {
         GfFrustum camera;
 
@@ -227,22 +292,65 @@ protected:
         frame.sampling.seed = 11;
         frame.reflectionDepth = 2;
         frame.maxRayDepth = 8;
+        frame.sampling.sampleIndex = sampleIndex;
 
-        WavefrontCpu executor;
+        return frame;
+    }
+
+    void renderWith(WavefrontExecutor& executor,
+                    DeepFilm& film,
+                    int sampleIndex = 0)
+    {
         const UtilityScene::Snapshot snapshot = _scene.snapshot();
         const std::atomic<bool> stop(false);
 
-        ASSERT_TRUE(executor.render(snapshot, frame, film, stop, 2));
+        ASSERT_TRUE(executor.render(snapshot, makeFrame(sampleIndex), film, stop, 2));
+    }
+
+    void render(DeepFilm& film,
+                int sampleIndex = 0)
+    {
+        if (GetParam() == Backend::Cpu) {
+            WavefrontCpu executor;
+
+            renderWith(executor, film, sampleIndex);
+
+            return;
+        }
+#ifdef NATRON_HAVE_GPU
+        renderWith(*_gpu, film, sampleIndex);
+#endif
     }
 
     UtilityScene _scene;
     int _nextPrimId = 1;
+
+private:
+    bool _available = false;
+#ifdef NATRON_HAVE_GPU
+    gputest::ValidationCheck _check;
+    std::unique_ptr<gpu::GpuDevice> _device;
+    std::unique_ptr<gpu::GpuKernelRegistry> _registry;
+    std::unique_ptr<gpu::GpuBufferPool> _pool;
+    std::unique_ptr<WavefrontGpu> _gpu;
+#endif
+
+protected:
+#ifdef NATRON_HAVE_GPU
+    WavefrontGpu* gpuExecutor() const
+    {
+        return _gpu.get();
+    }
+#endif
 };
 
 } // anon namespace
 
-TEST_F(NatronUtilityDeep, TwoHalfOpaqueCardsGiveTwoSamplesAtTheirDepths)
+TEST_P(NatronUtilityDeep, TwoHalfOpaqueCardsGiveTwoSamplesAtTheirDepths)
 {
+    if (!available()) {
+        return;
+    }
     addCard("Near", 0., 0.5f);
     addCard("Far", -5., 0.5f);
 
@@ -262,8 +370,11 @@ TEST_F(NatronUtilityDeep, TwoHalfOpaqueCardsGiveTwoSamplesAtTheirDepths)
     }
 }
 
-TEST_F(NatronUtilityDeep, AnOpaqueCardBehindAddsOneSampleAndEndsTheRay)
+TEST_P(NatronUtilityDeep, AnOpaqueCardBehindAddsOneSampleAndEndsTheRay)
 {
+    if (!available()) {
+        return;
+    }
     addCard("Near", 0., 0.5f);
     addCard("Far", -5., 0.5f);
     addCard("Back", -10., 1.f, true);
@@ -283,8 +394,11 @@ TEST_F(NatronUtilityDeep, AnOpaqueCardBehindAddsOneSampleAndEndsTheRay)
     }
 }
 
-TEST_F(NatronUtilityDeep, OverflowMergesTheClosestPair)
+TEST_P(NatronUtilityDeep, OverflowMergesTheClosestPair)
 {
+    if (!available()) {
+        return;
+    }
     addCard("A", 0., 0.5f);
     addCard("B", -0.5, 0.5f);
     addCard("C", -10., 0.5f);
@@ -306,8 +420,11 @@ TEST_F(NatronUtilityDeep, OverflowMergesTheClosestPair)
     }
 }
 
-TEST_F(NatronUtilityDeep, EverySampleCarriesTheBoundNormalAndPrimId)
+TEST_P(NatronUtilityDeep, EverySampleCarriesTheBoundNormalAndPrimId)
 {
+    if (!available()) {
+        return;
+    }
     addCard("Near", 0., 0.5f);
     addCard("Far", -5., 0.5f);
 
@@ -331,8 +448,11 @@ TEST_F(NatronUtilityDeep, EverySampleCarriesTheBoundNormalAndPrimId)
     }
 }
 
-TEST_F(NatronUtilityDeep, AMergedSampleKeepsTheIdOfTheHigherCoverage)
+TEST_P(NatronUtilityDeep, AMergedSampleKeepsTheIdOfTheHigherCoverage)
 {
+    if (!available()) {
+        return;
+    }
     addCard("A", 0., 0.3f);
     addCard("B", -0.5, 0.7f);
     addCard("C", -10., 0.5f);
@@ -351,8 +471,11 @@ TEST_F(NatronUtilityDeep, AMergedSampleKeepsTheIdOfTheHigherCoverage)
     }
 }
 
-TEST_F(NatronUtilityDeep, WithNoAovsBoundABinIsItsBaseFloats)
+TEST_P(NatronUtilityDeep, WithNoAovsBoundABinIsItsBaseFloats)
 {
+    if (!available()) {
+        return;
+    }
     addCard("Near", 0., 0.5f);
     addCard("Far", -5., 0.5f);
 
@@ -372,3 +495,68 @@ TEST_F(NatronUtilityDeep, WithNoAovsBoundABinIsItsBaseFloats)
         }
     }
 }
+
+#ifdef NATRON_HAVE_GPU
+TEST_P(NatronUtilityDeep, GpuBinsMatchTheCpusOnTheTwoCardScene)
+{
+    if (!available() || GetParam() != Backend::Gpu) {
+        return;
+    }
+    addCard("Near", 0., 0.5f);
+    addCard("Far", -5., 0.5f);
+
+    WavefrontAovs aovs = defaultAovs();
+
+    aovs.set(UtilityAov::N, true);
+
+    DeepFilm cpuFilm(32, aovs);
+    DeepFilm gpuFilm(32, aovs);
+    WavefrontCpu cpu;
+
+    // Two passes, so that the second starts from the bins the first left in the film.
+    for (int pass = 0; pass < 2; ++pass) {
+        renderWith(cpu, cpuFilm, pass);
+        renderWith(*gpuExecutor(), gpuFilm, pass);
+    }
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            ASSERT_EQ(cpuFilm.used(x, y), gpuFilm.used(x, y)) << x << ", " << y;
+            EXPECT_NEAR(cpuFilm.bins().pixel(x, y)[kKernelDeepPixelWeight], gpuFilm.bins().pixel(x, y)[kKernelDeepPixelWeight], kTolerance);
+            for (std::uint32_t bin = 0; bin < cpuFilm.used(x, y); ++bin) {
+                EXPECT_NEAR(cpuFilm.depth(x, y, bin), gpuFilm.depth(x, y, bin), kTolerance);
+                EXPECT_NEAR(cpuFilm.alpha(x, y, bin), gpuFilm.alpha(x, y, bin), kTolerance);
+                EXPECT_NEAR(cpuFilm.red(x, y, bin), gpuFilm.red(x, y, bin), kTolerance);
+                for (std::uint32_t component = 0; component < 3; ++component) {
+                    EXPECT_NEAR(cpuFilm.aovMean(x, y, bin, UtilityAov::N, component), gpuFilm.aovMean(x, y, bin, UtilityAov::N, component), kTolerance);
+                }
+                EXPECT_EQ(cpuFilm.id(x, y, bin, UtilityAov::PrimId), gpuFilm.id(x, y, bin, UtilityAov::PrimId));
+            }
+        }
+    }
+}
+
+TEST_P(NatronUtilityDeep, DeepBinsTakeTheirBytesOutOfTheGpusBatches)
+{
+    if (!available() || GetParam() != Backend::Gpu) {
+        return;
+    }
+
+    WavefrontAovs flat = defaultAovs();
+
+    flat.set(UtilityAov::Deep, false);
+
+    DeepFilm deepFilm(32);
+    DeepFilm flatFilm(32, flat);
+    const WavefrontFrame frame = makeFrame();
+    const std::uint64_t withBins = gpuExecutor()->batchBytesPerRay(frame, deepFilm);
+    const std::uint64_t without = gpuExecutor()->batchBytesPerRay(frame, flatFilm);
+
+    EXPECT_GE(withBins, without + deepFilm.bins().pixelFloats() * sizeof(float));
+
+    DeepFilm fewer(4);
+
+    EXPECT_LT(gpuExecutor()->batchBytesPerRay(frame, fewer), withBins);
+}
+#endif
+
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityDeep, ::testing::Values(Backend::Cpu, Backend::Gpu));

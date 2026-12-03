@@ -335,6 +335,9 @@ struct KernelDeepBinsParams {
     std::uint32_t binAovs;
     std::uint32_t closestAovs;
     std::uint32_t binAovFloats;
+    // Nonzero when the batch's slots are its pixels and colorTotal, which the CPU entry point leaves unbound,
+    // takes each later bounce's colour, so that a bounce's colour is its own for the fragments.
+    std::uint32_t accumulate;
 };
 
 // Mirrors ResolveParams in Kernels/ResolveHits.slang.

@@ -9,6 +9,8 @@ import AovData;
 // aovOut holds for each of aovRays camera rays, in its layout. binAovs: the AOVs a bin carries, binAovFloats
 // floats after its kBinFloats, laid out as aovStart() does for one ray with binAovs as the mask, then three floats
 // per light group. closestAovs: the bits of those whose value a merged bin takes from its heavier contributor.
+// accumulate: nonzero for a batch whose slots are its pixels, where colorTotal holds each pixel's colour and a
+// later bounce's colorOut is added to it here.
 struct DeepBinsParams
 {
     uint count;
@@ -29,6 +31,7 @@ struct DeepBinsParams
     uint binAovs;
     uint closestAovs;
     uint binAovFloats;
+    uint accumulate;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<float> rays;
@@ -50,6 +53,8 @@ struct DeepBinsParams
 // The AOVs of the camera ray at each pixel of the tile: the hit the bounce shaded, and what each bounce added to the
 // lighting AOVs and the light groups, which this kernel takes into the bins and clears.
 [[vk::binding(10, 0)]] RWStructuredBuffer<float> aovOut;
+// What every bounce so far gave each pixel, read and written only when params.accumulate is set.
+[[vk::binding(11, 0)]] RWStructuredBuffer<float4> colorTotal;
 [[vk::push_constant]] ConstantBuffer<DeepBinsParams> params;
 
 // The header: the weight of every sample of the pixel, misses included, which the bins' weights are shares of, and
@@ -385,6 +390,8 @@ void utilityDeepBins(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= params.count || params.tileWidth == 0)
         return;
+    if (params.accumulate != 0 && params.bounce > 0)
+        colorTotal[id.x] += colorOut[id.x];
 
     PathState path;
 

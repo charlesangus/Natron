@@ -776,7 +776,7 @@ future core work has solid ground to build on.
 | M715 | Utility Raster Motion Blur | todo | M514 |  | E19 |  | | [M715-utility-raster-motion-blur.md](PLAN/MILESTONES/M715-utility-raster-motion-blur.md) |
 | M716 | Shader Parameter Node | doing | M621, M352 | bosley-executor | E9 | F2 | | [M716-shader-parameter-node.md](PLAN/MILESTONES/M716-shader-parameter-node.md) |
 | M717 | Personal Viewer Placement Collision | todo | M561 |  | E11 |  | | [M717-personal-viewer-placement-collision.md](PLAN/MILESTONES/M717-personal-viewer-placement-collision.md) |
-| M718 | Paint Catch-Up Reliability | todo | M314 |  | E9 | F11 | | [M718-paint-catch-up-reliability.md](PLAN/MILESTONES/M718-paint-catch-up-reliability.md) |
+| M718 | Paint Catch-Up Reliability | doing | M314 | natron-executor-3 | E9 | F11 | | [M718-paint-catch-up-reliability.md](PLAN/MILESTONES/M718-paint-catch-up-reliability.md) |
 | M719 | GeoModify Handle GUI Script | todo | M604, M612 |  | E9 |  | | [M719-geomodify-handle-gui-script.md](PLAN/MILESTONES/M719-geomodify-handle-gui-script.md) |
 | M720 | Level-Set Isosurface Display | todo | M417, M634 |  | E9 |  | | [M720-level-set-isosurface-display.md](PLAN/MILESTONES/M720-level-set-isosurface-display.md) |
 | M721 | Remote Build Attach And Timeout | doing | - | bosley-executor-2 | E2 |  | | [M721-remote-build-attach-and-timeout.md](PLAN/MILESTONES/M721-remote-build-attach-and-timeout.md) |

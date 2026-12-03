@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-03T17:30:00Z — change-request
+- refs: none
+- `Engine/Nodes/Time/docs/FrameHold.md` (on main) carries a "Port audit (every OFX and Nuke control)" table naming Nuke and its knob defaults, which node docs must never do (parity audits belong in reports). Move the audit out of the shipped docs and keep only the user-facing knob descriptions. Spotted while M435 - Overlays Deform Through Warps added an overlay section to that page (natron-executor-5).
+
 ### 2026-12-03T14:00:00Z — change-request — TimeWarp and Retime on geometry
 - refs: M726
 - from: bosley-executor-2 (F21 - Geometry Operators UAT, user decision 2026-12-03: hybrid time nodes)

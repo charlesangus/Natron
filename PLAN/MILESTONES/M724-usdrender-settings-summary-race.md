@@ -22,3 +22,4 @@ Suspected race, from reading the code (unconfirmed): a settings-summary evaluati
   - size: M
 
 ## Decisions
+- 2026-12-02 — Cause (implementer's trace, PM): a settings summary read for the render-settings scope was dropped silently when the node's hash moved during the read (`summarizeSettings` checks hash and scope key before keeping it); only main-thread readers asked again, so the next camera edit paid an evaluation. A dropped read now queues its time/view and the settings worker re-reads it under the new hash. Chosen over keeping it under the new hash, since a same-key check can't rule out a read from an in-between state. Menu refills that keep the chosen entry don't move the hash; any hash move outside the scope causes the drop. The test-side settle was already done on main by M697's `settleSceneJobs`. (PM default)

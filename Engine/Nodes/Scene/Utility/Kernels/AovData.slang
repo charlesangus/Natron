@@ -16,6 +16,23 @@ public static const uint kAovMotionBwd = 12;
 public static const uint kAovAlbedo = 15;
 public static const uint kAovCoverage = 16;
 public static const uint kAovPrimvar = 17;
+// The lighting lobes, which ShadeSurface and ShadeLights add to at every bounce.
+public static const uint kAovDiffuse = 18;
+public static const uint kAovSpecular = 19;
+public static const uint kAovReflection = 20;
+public static const uint kAovRefraction = 21;
+public static const uint kAovEmission = 22;
+public static const uint kAovShadow = 23;
+public static const uint kLightingAovs = (1u << kAovDiffuse) | (1u << kAovSpecular) | (1u << kAovReflection) | (1u << kAovRefraction)
+    | (1u << kAovEmission) | (1u << kAovShadow);
+
+// The lobe a path's light goes to: direct until its first bend, then that bend's kind for good.
+public static const uint kPathDirect = 0;
+public static const uint kPathReflected = 1;
+public static const uint kPathRefracted = 2;
+
+// Where nothing groups a light, as the light group table and AovLayout::z hold it.
+public static const uint kNoLightGroup = 0xffffffffu;
 
 public bool aovWanted(uint mask, uint aov)
 {
@@ -42,6 +59,22 @@ public uint aovStart(uint mask, uint aov, uint count)
             floats += aovComponents(below);
     }
     return floats * count;
+}
+
+// The first float of light group plane group, which follows every AOV of mask, in an aovOut of rays camera rays.
+public uint lightGroupStart(uint mask, uint group, uint rays)
+{
+    return aovStart(mask, 32, rays) + 3 * group * rays;
+}
+
+// The lobe a path's emitted light, background included, goes to.
+public uint emittedAov(uint path)
+{
+    if (path == kPathReflected)
+        return kAovReflection;
+    if (path == kPathRefracted)
+        return kAovRefraction;
+    return kAovEmission;
 }
 
 // The value every pixel nothing covers keeps: the farthest depth, zero for the rest.

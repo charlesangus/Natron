@@ -207,6 +207,9 @@ struct WavefrontFrame {
 // The outputs a film takes in tiles. An executor may leave the planes of the others null.
 struct WavefrontAovs {
     UtilityAovMask mask = 0;
+    // The suffixes of the bound lightgroup:<name> AOVs, a plane each in this order; the LightGroup bit is set when
+    // there are any.
+    std::vector<PXR_NS::TfToken> lightGroups;
 
     WavefrontAovs() = default;
     explicit WavefrontAovs(UtilityAovMask bits)
@@ -231,7 +234,10 @@ static_assert(kKernelAovZlinear == utilityAovIndex(UtilityAov::Zlinear) && kKern
                   && kKernelAovNeye == utilityAovIndex(UtilityAov::Neye) && kKernelAovUv == utilityAovIndex(UtilityAov::Uv)
                   && kKernelAovSt == utilityAovIndex(UtilityAov::St) && kKernelAovMotionFwd == utilityAovIndex(UtilityAov::MotionFwd)
                   && kKernelAovMotionBwd == utilityAovIndex(UtilityAov::MotionBwd) && kKernelAovAlbedo == utilityAovIndex(UtilityAov::Albedo)
-                  && kKernelAovCoverage == utilityAovIndex(UtilityAov::Coverage) && kKernelAovPrimvar == utilityAovIndex(UtilityAov::Primvar),
+                  && kKernelAovCoverage == utilityAovIndex(UtilityAov::Coverage) && kKernelAovPrimvar == utilityAovIndex(UtilityAov::Primvar)
+                  && kKernelAovDiffuse == utilityAovIndex(UtilityAov::Diffuse) && kKernelAovSpecular == utilityAovIndex(UtilityAov::Specular)
+                  && kKernelAovReflection == utilityAovIndex(UtilityAov::Reflection) && kKernelAovRefraction == utilityAovIndex(UtilityAov::Refraction)
+                  && kKernelAovEmission == utilityAovIndex(UtilityAov::Emission) && kKernelAovShadow == utilityAovIndex(UtilityAov::Shadow),
               "ShadeSurface's data AOVs are named by their UtilityAov index");
 
 // The colour, depth and ids, which a film that names no AOVs of its own takes.
@@ -245,14 +251,35 @@ wavefrontBaseAovs()
 inline WavefrontAovs
 wavefrontProducedAovs()
 {
-    return WavefrontAovs(wavefrontBaseAovs().mask | UtilityAovMask(kKernelDataAovs));
+    return WavefrontAovs(wavefrontBaseAovs().mask | UtilityAovMask(kKernelDataAovs | kKernelLightingAovs) | utilityAovBit(UtilityAov::LightGroup));
 }
 
 // The AOVs of aovs that ShadeSurface writes into its aovOut binding, as KernelShadeParams::aovs takes them.
 inline std::uint32_t
 wavefrontDataAovs(const WavefrontAovs& aovs)
 {
-    return static_cast<std::uint32_t>(aovs.mask & kKernelDataAovs);
+    return static_cast<std::uint32_t>(aovs.mask & (kKernelDataAovs | kKernelLightingAovs));
+}
+
+// The light group planes ShadeSurface writes after the AOVs in aovOut.
+inline std::uint32_t
+wavefrontLightGroupCount(const WavefrontAovs& aovs)
+{
+    return aovs.has(UtilityAov::LightGroup) ? static_cast<std::uint32_t>(aovs.lightGroups.size()) : 0u;
+}
+
+// Whether ShadeLights splits the lights' contributions among AOVs, which then needs KernelShadeBuffers::shadowLobes.
+inline bool
+wavefrontSplitsLighting(const WavefrontAovs& aovs)
+{
+    return (wavefrontDataAovs(aovs) & kKernelLightingAovs) != 0 || wavefrontLightGroupCount(aovs) != 0;
+}
+
+// The floats per camera ray of aovOut: the AOVs, then three per light group plane.
+inline std::size_t
+wavefrontAovFloats(const WavefrontAovs& aovs)
+{
+    return kernelDataAovFloats(wavefrontDataAovs(aovs)) + 3 * std::size_t(wavefrontLightGroupCount(aovs));
 }
 
 // Where aov's values start in an aovOut of count rays holding dataAovs, in floats.
@@ -262,6 +289,15 @@ wavefrontDataAovOffset(std::uint32_t dataAovs,
                        std::size_t count)
 {
     return kernelDataAovStart(dataAovs, static_cast<std::uint32_t>(utilityAovIndex(aov))) * count;
+}
+
+// Where light group plane group starts in an aovOut of count rays holding dataAovs, in floats.
+inline std::size_t
+wavefrontLightGroupOffset(std::uint32_t dataAovs,
+                          std::size_t group,
+                          std::size_t count)
+{
+    return (kernelDataAovFloats(dataAovs) + 3 * group) * count;
 }
 
 // One sample of each pixel of a tile, in rows from its bottom. Where hitGeometry is Tracer::kNoHit
@@ -275,8 +311,11 @@ struct WavefrontTile {
     // otherwise; null for an AOV the executor does not hand over, the colour among them when it went to the film's
     // deviceColor() on the device.
     std::array<const void*, kUtilityAovCount> planes {};
-    // Whether a miss's colour is the background a dome light shows rather than the film's clear
-    // colour; a miss's other AOVs stay clear either way.
+    // The planes of WavefrontAovs::lightGroups, each three floats a pixel of the tile, one after another; null when
+    // none are handed over.
+    const float* lightGroups = nullptr;
+    // Whether a miss's colour, emission and light groups are the background a dome light shows rather
+    // than the film's clear values; a miss's other AOVs stay clear either way.
     bool background = false;
 
     const void* plane(UtilityAov aov) const { return planes[utilityAovIndex(aov)]; }
@@ -606,6 +645,8 @@ public:
     // kept otherwise.
     std::uint64_t geometryDataVersion() const;
     std::uint32_t lightCount() const;
+    // Each light's UtilityLightDesc::lightGroup, in the order of the light records.
+    const std::vector<PXR_NS::TfToken>& lightGroups() const;
     // Whether a dome light shows where camera rays miss.
     bool hasBackground() const;
     // Whether any material can leave holes in its surface, which rays then need ResolveHits to go
@@ -674,6 +715,7 @@ private:
     std::vector<float> _lightData;
     // Each light's light-link and shadow-link category; empty for all of the scene.
     std::vector<std::pair<PXR_NS::TfToken, PXR_NS::TfToken>> _lightLinks;
+    std::vector<PXR_NS::TfToken> _lightGroups;
     std::uint32_t _linkWords = 0;
     // Whether any light's shadows fall from only some of the scene, which needs filtered occlusion.
     bool _shadowLinked = false;
@@ -698,6 +740,17 @@ private:
  **/
 bool wavefrontShowsBackground(const WavefrontFrame& frame,
                               const WavefrontShadeTables& tables);
+
+// The name of the light group of the lights with none, and of what surfaces show themselves.
+const PXR_NS::TfToken& wavefrontDefaultLightGroup();
+
+/**
+ * @brief Per light of tables, the plane of aovs' light groups its light goes to or kKernelNoLightGroup, then
+ * the plane of the default group: lightCount() + 1 values, as KernelShadeBuffers::lightGroupPlanes and
+ * KernelShadeParams::aovLayout take them.
+ **/
+std::vector<std::uint32_t> wavefrontLightGroupPlanes(const WavefrontShadeTables& tables,
+                                                     const WavefrontAovs& aovs);
 
 NATRON_NAMESPACE_EXIT
 

@@ -183,8 +183,8 @@ public bool bendsLight(float ior)
 
 // KernelPathState in UtilityKernels.h mirrors this: what a ray after the camera's carries to its pixel.
 // throughput scales the light the ray finds, w the share of the pixel's alpha what it hits adds.
-// counters: the pixel's index in the batch, then the bounces taken in all, by reflection and by
-// refraction.
+// counters: the pixel's index in the batch, then the bounces taken in all in the low 16 bits with the
+// path's kPath lobe of AovData.slang above them, then the bounces by reflection and by refraction.
 public struct PathState
 {
     public float4 throughput;

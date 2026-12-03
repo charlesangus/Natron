@@ -80,6 +80,8 @@ struct ShadeSurfaceGlobals {
     KernelBuffer liveBounces;
     KernelBuffer aovOut;
     KernelBuffer cameraRows;
+    KernelBuffer shadowLobes;
+    KernelBuffer lightGroupPlanes;
     const NATRON_NAMESPACE::KernelShadeParams* params;
 };
 
@@ -106,6 +108,8 @@ struct ShadeLightsGlobals {
     KernelBuffer colorOut;
     KernelBuffer shadowContributions;
     KernelBuffer blocked;
+    KernelBuffer shadowLobes;
+    KernelBuffer aovOut;
     const NATRON_NAMESPACE::KernelShadeLightsParams* params;
 };
 
@@ -115,6 +119,8 @@ const std::uint32_t kGroupSize = 64;
 // What ShadeSurface's cameraRows binding reads when nothing asks for an AOV of the camera: an identity
 // view, and zero scales that give zero motion vectors.
 const float kNoCameraRows[kKernelCameraRows * 4] = { 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f };
+
+const std::uint32_t kNoLightGroups[1] = { NATRON_NAMESPACE::kKernelNoLightGroup };
 
 KernelVarying
 varyingFor(std::size_t count)
@@ -238,6 +244,8 @@ runShadeSurfaceKernel(const KernelShadeParams& params,
     // The tile's own scan of the continuations tells which paths go on, so the flags are not read.
     std::vector<std::uint32_t> liveBounces(continues ? params.bounce[1] : 0);
     const std::array<KernelTableAddress, eKernelTableCount> addresses = tableAddresses(buffers);
+    const std::size_t aovFloats = static_cast<std::size_t>(params.aovLayout[0]) * (kernelDataAovFloats(params.aovs) + 3 * params.aovLayout[1]);
+    const bool splits = buffers.shadowLobes && ((params.aovs & kKernelLightingAovs) != 0 || params.aovLayout[1] != 0);
     ShadeSurfaceGlobals globals {
         { buffers.rays, count * kKernelRayArrays },
         { buffers.hitSurface, count * 3 },
@@ -259,8 +267,10 @@ runShadeSurfaceKernel(const KernelShadeParams& params,
         { buffers.nextRays, continues ? count * kKernelRayArrays : 0 },
         { buffers.nextPaths, continues ? count : 0 },
         { liveBounces.data(), liveBounces.size() },
-        { buffers.aovOut, buffers.aovOut ? count * kernelDataAovFloats(params.aovs) : 0 },
+        { buffers.aovOut, buffers.aovOut ? aovFloats : 0 },
         { buffers.cameraRows ? buffers.cameraRows : kNoCameraRows, kKernelCameraRows },
+        { buffers.shadowLobes, splits ? shadowCount * 2 : 0 },
+        { buffers.lightGroupPlanes ? buffers.lightGroupPlanes : kNoLightGroups, buffers.lightGroupPlanes ? buffers.lightGroupPlaneCount : 1 },
         &params,
     };
 
@@ -308,7 +318,10 @@ void
 runShadeLightsKernel(const KernelShadeLightsParams& params,
                      float* colorOut,
                      const float* shadowContributions,
-                     const std::uint32_t* blocked)
+                     const std::uint32_t* blocked,
+                     const std::uint32_t* shadowLobes,
+                     float* aovOut,
+                     std::size_t aovFloats)
 {
     const std::size_t count = params.count;
 
@@ -322,6 +335,8 @@ runShadeLightsKernel(const KernelShadeLightsParams& params,
         { colorOut, count },
         { shadowContributions, shadowCount },
         { blocked, shadowCount },
+        { shadowLobes, shadowLobes ? shadowCount * 2 : 0 },
+        { aovOut, aovOut ? aovFloats : 0 },
         &params,
     };
 

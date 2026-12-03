@@ -627,6 +627,8 @@ makeShadeParams(const WavefrontFrame& frame,
     params.viewZAtFar = static_cast<float>(inverse.Transform(GfVec3d(0., 0., kNdcFar))[2]);
     params.count = count;
     params.aovs = 0;
+    params.aovLayout[0] = count;
+    params.aovLayout[2] = kKernelNoLightGroup;
 
     // A pixel's width on the near and far planes; between them it grows linearly along every ray.
     const GfMatrix4d toWorld = (frame.worldToView * projection).GetInverse();
@@ -841,6 +843,7 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
     _lights.clear();
     _lightData.clear();
     _lightLinks.clear();
+    _lightGroups.clear();
     _shadowLinked = false;
     _background = false;
     for (const auto& entry : snapshot.lights) {
@@ -869,6 +872,7 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
         _background = _background || desc.type == UtilityLightDesc::eTypeDome;
         _lights.push_back(record);
         _lightLinks.push_back(std::make_pair(desc.lightLink, desc.shadowLink));
+        _lightGroups.push_back(desc.lightGroup);
         _shadowLinked = _shadowLinked || !desc.shadowLink.IsEmpty();
     }
 
@@ -1203,6 +1207,12 @@ WavefrontShadeTables::lightCount() const
     return static_cast<std::uint32_t>(_lights.size());
 }
 
+const std::vector<TfToken>&
+WavefrontShadeTables::lightGroups() const
+{
+    return _lightGroups;
+}
+
 // The texels go to the device as one table it reads through its address, so no binding limit bounds it and
 // every image keeps all of its levels.
 bool
@@ -1258,6 +1268,42 @@ wavefrontShowsBackground(const WavefrontFrame& frame,
                          const WavefrontShadeTables& tables)
 {
     return tables.hasBackground() && frame.mapping != WavefrontMapping::UvUnwrap;
+}
+
+const TfToken&
+wavefrontDefaultLightGroup()
+{
+    static const TfToken name("default");
+
+    return name;
+}
+
+std::vector<std::uint32_t>
+wavefrontLightGroupPlanes(const WavefrontShadeTables& tables,
+                          const WavefrontAovs& aovs)
+{
+    const std::vector<TfToken>& groups = tables.lightGroups();
+    const std::uint32_t count = wavefrontLightGroupCount(aovs);
+    const auto planeOf = [&aovs, count](const TfToken& group) {
+        const TfToken& name = group.IsEmpty() ? wavefrontDefaultLightGroup() : group;
+
+        for (std::uint32_t plane = 0; plane < count; ++plane) {
+            if (aovs.lightGroups[plane] == name) {
+                return plane;
+            }
+        }
+
+        return kKernelNoLightGroup;
+    };
+    std::vector<std::uint32_t> planes;
+
+    planes.reserve(groups.size() + 1);
+    for (const TfToken& group : groups) {
+        planes.push_back(planeOf(group));
+    }
+    planes.push_back(planeOf(TfToken()));
+
+    return planes;
 }
 
 bool

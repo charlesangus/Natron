@@ -156,7 +156,7 @@ struct KernelShadeParams {
     float viewZAtNear;
     float viewZAtFar;
     std::uint32_t count;
-    // The data AOVs the camera rays write into KernelShadeBuffers::aovOut, as wavefrontDataAovs() returns them.
+    // The AOVs in KernelShadeBuffers::aovOut, as wavefrontDataAovs() returns them, the same at every bounce.
     std::uint32_t aovs;
     float pixelFootprint[4];
     // First light of the pass, lights in the pass, words per link mask, lights in the scene.
@@ -166,7 +166,12 @@ struct KernelShadeParams {
     // The bounce shaded, 0 for camera rays; the bounces the frame traces; the most by reflection and by
     // refraction.
     std::uint32_t bounce[4];
+    // The camera rays aovOut holds, the light group planes after its AOVs, and the plane of what surfaces
+    // show themselves, or kKernelNoLightGroup.
+    std::uint32_t aovLayout[4];
 };
+
+static_assert(sizeof(KernelShadeParams) <= 128, "KernelShadeParams must fit the 128 bytes of push constants every device has");
 
 // The kAov constants of Kernels/AovData.slang: the UtilityAov indices of the AOVs ShadeSurface writes into
 // KernelShadeBuffers::aovOut, each a bit of KernelShadeParams::aovs.
@@ -184,9 +189,22 @@ const std::uint32_t kKernelAovMotionBwd = 12;
 const std::uint32_t kKernelAovAlbedo = 15;
 const std::uint32_t kKernelAovCoverage = 16;
 const std::uint32_t kKernelAovPrimvar = 17;
+const std::uint32_t kKernelAovDiffuse = 18;
+const std::uint32_t kKernelAovSpecular = 19;
+const std::uint32_t kKernelAovReflection = 20;
+const std::uint32_t kKernelAovRefraction = 21;
+const std::uint32_t kKernelAovEmission = 22;
+const std::uint32_t kKernelAovShadow = 23;
 const std::uint32_t kKernelDataAovs = (1u << kKernelAovZlinear) | (1u << kKernelAovZdistance) | (1u << kKernelAovP) | (1u << kKernelAovPeye) | (1u << kKernelAovN)
     | (1u << kKernelAovNg) | (1u << kKernelAovNeye) | (1u << kKernelAovUv) | (1u << kKernelAovSt) | (1u << kKernelAovMotionFwd) | (1u << kKernelAovMotionBwd) | (1u << kKernelAovAlbedo) | (1u << kKernelAovCoverage)
     | (1u << kKernelAovPrimvar);
+// The lighting lobes, kLightingAovs in Kernels/AovData.slang, which every bounce adds to.
+const std::uint32_t kKernelLightingAovs = (1u << kKernelAovDiffuse) | (1u << kKernelAovSpecular) | (1u << kKernelAovReflection) | (1u << kKernelAovRefraction)
+    | (1u << kKernelAovEmission) | (1u << kKernelAovShadow);
+// kNoLightGroup in Kernels/AovData.slang.
+const std::uint32_t kKernelNoLightGroup = 0xffffffffu;
+// The uint32s per shadow ray of KernelShadeBuffers::shadowLobes.
+const std::size_t kKernelShadowLobeWords = 8;
 
 // aovComponents() in Kernels/AovData.slang.
 inline std::size_t
@@ -232,15 +250,20 @@ const std::size_t kKernelCameraRows = 18;
 // Mirrors PathState in Kernels/UtilityTypes.slang.
 struct KernelPathState {
     float throughput[4];
-    // The pixel's index in the batch, then the bounces taken in all, by reflection and by refraction.
+    // The pixel's index in the batch, then the bounces taken in all with the path's lobe above the low 16
+    // bits, then the bounces by reflection and by refraction.
     std::uint32_t counters[4];
 };
 
-// Mirrors ShadeLightsParams in Kernels/ShadeLights.slang.
+// Mirrors ShadeLightsParams in Kernels/ShadeLights.slang: aovs, lightGroups and rays are KernelShadeParams::aovs
+// and the first two of KernelShadeParams::aovLayout.
 struct KernelShadeLightsParams {
     std::uint32_t count;
     std::uint32_t lightBatch;
-    std::uint32_t padding[2];
+    std::uint32_t aovs;
+    std::uint32_t lightGroups;
+    std::uint32_t rays;
+    std::uint32_t padding[3];
 };
 
 // Mirrors ResolveParams in Kernels/ResolveHits.slang.
@@ -440,10 +463,15 @@ struct KernelShadeBuffers {
     std::size_t normalCount = 0;
     const float* primvars = nullptr; // four per value
     std::size_t primvarCount = 0;
-    // The data AOVs of the camera rays, as wavefrontDataAovOffset() lays them out, and the frame's camera
-    // as wavefrontCameraRows() lays it out.
+    // The AOVs of the camera rays, as wavefrontDataAovOffset() and wavefrontLightGroupOffset() lay them out, and
+    // the frame's camera as wavefrontCameraRows() lays it out.
     float* aovOut = nullptr;
     const float* cameraRows = nullptr;
+    // When the lighting AOVs are bound, kKernelShadowLobeWords per shadow ray for ShadeLights to split its light
+    // with, and per light its light group plane or kKernelNoLightGroup.
+    std::uint32_t* shadowLobes = nullptr;
+    const std::uint32_t* lightGroupPlanes = nullptr;
+    std::size_t lightGroupPlaneCount = 0;
     // Past the first bounce, each ray's path; when a bounce follows, each ray's continuation in the
     // nine-array layout and its path.
     const KernelPathState* paths = nullptr;
@@ -507,12 +535,16 @@ void runResolveHitsKernel(const KernelResolveParams& params,
 
 /**
  * @brief Runs the C++ build of ShadeLights.slang: adds to colorOut the contributions of the
- * params.lightBatch shadow rays per hit that blocked marks 0. MT-safe.
+ * params.lightBatch shadow rays per hit that blocked marks 0, and when the lighting AOVs are bound splits
+ * them by shadowLobes into aovOut, of aovFloats floats. MT-safe.
  **/
 void runShadeLightsKernel(const KernelShadeLightsParams& params,
                           float* colorOut,
                           const float* shadowContributions,
-                          const std::uint32_t* blocked);
+                          const std::uint32_t* blocked,
+                          const std::uint32_t* shadowLobes = nullptr,
+                          float* aovOut = nullptr,
+                          std::size_t aovFloats = 0);
 
 NATRON_NAMESPACE_EXIT
 

@@ -94,6 +94,9 @@ private:
     UtilityAovMask _bound = 0;
     // Indexed by utilityAovIndex(); only the produced AOVs have buffers here.
     std::array<std::vector<UtilityRenderBuffer*>, kUtilityAovCount> _buffers;
+    // The bound light groups, by name, and the buffers of each.
+    std::vector<PXR_NS::TfToken> _lightGroups;
+    std::vector<std::vector<UtilityRenderBuffer*>> _lightGroupBuffers;
     const bool _progressive;
     std::size_t _drawn = 0;
     std::size_t _published = 0;

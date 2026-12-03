@@ -160,6 +160,17 @@ UtilityAovFilm::UtilityAovFilm(const HdRenderPassAovBindingVector& bindings,
         if (aov == UtilityAov::Primvar && utilityAovSuffix(binding.aovName) != primvar) {
             continue;
         }
+        if (aov == UtilityAov::LightGroup) {
+            const TfToken group = utilityAovSuffix(binding.aovName);
+            const std::size_t plane = std::find(_lightGroups.begin(), _lightGroups.end(), group) - _lightGroups.begin();
+
+            if (plane == _lightGroups.size()) {
+                _lightGroups.push_back(group);
+                _lightGroupBuffers.emplace_back();
+            }
+            _lightGroupBuffers[plane].push_back(buffer);
+            continue;
+        }
         if (produced & utilityAovBit(aov)) {
             _buffers[utilityAovIndex(aov)].push_back(buffer);
         }
@@ -195,6 +206,13 @@ UtilityAovFilm::prepareTiles(const std::atomic<bool>& stop,
             }
         }
     }
+    for (const std::vector<UtilityRenderBuffer*>& buffers : _lightGroupBuffers) {
+        for (UtilityRenderBuffer* buffer : buffers) {
+            if (!buffer->ensureHost(stop, threads)) {
+                return false;
+            }
+        }
+    }
 
     return true;
 }
@@ -209,11 +227,13 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
         std::size_t bytes;
         bool isInt;
         bool filtered;
-        // A miss shows the background in the colour; the other AOVs keep their clear values.
+        // A miss shows the background in the colour, the lighting lobes and the light groups; the other AOVs keep
+        // their clear values.
         bool showsBackground;
     };
-    std::array<Plane, kUtilityAovCount> planes;
-    std::size_t planeCount = 0;
+    std::vector<Plane> planes;
+
+    planes.reserve(kUtilityAovCount + _lightGroupBuffers.size());
 
     for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
         const UtilityAov aov = static_cast<UtilityAov>(index);
@@ -226,17 +246,36 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
         for (UtilityRenderBuffer* buffer : _buffers[index]) {
             buffer->ensureHost();
         }
-        planes[planeCount++] = Plane {
+        planes.push_back(Plane {
             &_buffers[index],
             static_cast<const unsigned char*>(values),
             utilityAovComponents(aov),
             utilityAovPixelBytes(aov),
             utilityAovIsInt(aov),
             utilityAovInfo(aov).kind == UtilityAovKind::Filtered,
-            aov == UtilityAov::Color,
-        };
+            aov == UtilityAov::Color || (index < 32 && ((kKernelLightingAovs >> index) & 1u)),
+        });
     }
-    if (planeCount == 0) {
+    if (tile.lightGroups) {
+        const std::size_t pixels = static_cast<std::size_t>(tile.rect.width) * tile.rect.height;
+        const std::size_t components = utilityAovComponents(UtilityAov::LightGroup);
+
+        for (std::size_t group = 0; group < _lightGroupBuffers.size(); ++group) {
+            for (UtilityRenderBuffer* buffer : _lightGroupBuffers[group]) {
+                buffer->ensureHost();
+            }
+            planes.push_back(Plane {
+                &_lightGroupBuffers[group],
+                reinterpret_cast<const unsigned char*>(tile.lightGroups + group * components * pixels),
+                components,
+                utilityAovPixelBytes(UtilityAov::LightGroup),
+                false,
+                true,
+                true,
+            });
+        }
+    }
+    if (planes.empty()) {
         return;
     }
 
@@ -250,8 +289,7 @@ UtilityAovFilm::writeTile(const WavefrontTile& tile)
             const float weight = tile.weight ? tile.weight[index] : 1.f;
             const unsigned int x = static_cast<unsigned int>(tile.rect.x + column);
 
-            for (std::size_t p = 0; p < planeCount; ++p) {
-                const Plane& plane = planes[p];
+            for (const Plane& plane : planes) {
                 const bool taken = hit || (plane.showsBackground && tile.background);
                 const unsigned char* pixel = taken ? plane.values + index * plane.bytes : nullptr;
 
@@ -336,7 +374,11 @@ UtilityAovFilm::leaveDevice()
 WavefrontAovs
 UtilityAovFilm::aovs() const
 {
-    return WavefrontAovs(_bound);
+    WavefrontAovs aovs(_bound);
+
+    aovs.lightGroups = _lightGroups;
+
+    return aovs;
 }
 
 void
@@ -354,6 +396,11 @@ UtilityAovFilm::publish()
         }
 #endif
         for (UtilityRenderBuffer* buffer : _buffers[index]) {
+            buffer->publishPass();
+        }
+    }
+    for (const std::vector<UtilityRenderBuffer*>& buffers : _lightGroupBuffers) {
+        for (UtilityRenderBuffer* buffer : buffers) {
             buffer->publishPass();
         }
     }

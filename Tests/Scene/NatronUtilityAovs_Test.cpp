@@ -27,6 +27,7 @@
 
 #include <pxr/base/gf/frustum.h>
 #include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/rotation.h>
 #include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
@@ -42,6 +43,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -61,6 +63,8 @@
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityKernels.h"
+#include "Engine/Nodes/Scene/Utility/UtilityLight.h"
+#include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
@@ -296,6 +300,78 @@ addSphere(UtilityScene& scene,
     scene.setInstances(id, { GfMatrix4d().SetScale(radius) });
 }
 
+// A rectangle facing the camera at depth z, spanning [x0, x1) along x and the frame along y.
+void
+addCard(UtilityScene& scene,
+        const std::string& name,
+        int primId,
+        float x0,
+        float x1,
+        float z,
+        const UtilityMaterialDesc& material)
+{
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/" + name), primId);
+    const std::string materialPath = "/Materials/" + name;
+
+    scene.setMaterial(SdfPath(materialPath), std::make_shared<const UtilityMaterialDesc>(material));
+    scene.setTopology(id, VtVec3fArray { GfVec3f(x0, -50.f, z), GfVec3f(x1, -50.f, z), GfVec3f(x1, 50.f, z), GfVec3f(x0, 50.f, z) }, VtVec3iArray { GfVec3i(0, 1, 2), GfVec3i(0, 2, 3) });
+    scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { GfVec4f(1.f, 1.f, 1.f, 1.f) });
+    scene.setInstances(id, { GfMatrix4d(1.) });
+    scene.setMaterialId(id, SdfPath(materialPath));
+}
+
+// A sun turned by degrees about axis from shining straight down -z.
+void
+addSun(UtilityScene& scene,
+       const std::string& name,
+       const GfVec3d& axis,
+       double degrees,
+       const GfVec3f& emission,
+       const std::string& group)
+{
+    UtilityLightDesc sun;
+
+    sun.type = UtilityLightDesc::eTypeDistant;
+    sun.transform.SetRotate(GfRotation(axis, degrees));
+    sun.angleDegrees = 0.f;
+    sun.emission = emission;
+    sun.lightGroup = TfToken(group);
+    scene.setLight(SdfPath("/" + name), std::make_shared<const UtilityLightDesc>(sun));
+}
+
+// Expects the planes, filtered sums of the same samples, to add up to the colour at every pixel.
+void
+expectSumsToColor(const std::vector<GfVec4f>& color,
+                  const std::vector<std::vector<GfVec3f>>& parts)
+{
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const std::size_t at = static_cast<std::size_t>(y) * kSize + x;
+
+            for (int c = 0; c < 3; ++c) {
+                float sum = 0.f;
+
+                for (const std::vector<GfVec3f>& part : parts) {
+                    sum += part[at][c];
+                }
+                EXPECT_NEAR(color[at][c], sum, 1e-4f * std::max(1.f, std::abs(color[at][c]))) << "pixel " << x << ", " << y << ", channel " << c;
+            }
+        }
+    }
+}
+
+float
+total(const std::vector<GfVec3f>& plane)
+{
+    float sum = 0.f;
+
+    for (const GfVec3f& pixel : plane) {
+        sum += pixel[0] + pixel[1] + pixel[2];
+    }
+
+    return sum;
+}
+
 WavefrontFrame
 makeFrame()
 {
@@ -441,7 +517,8 @@ protected:
 
     void draw(const UtilityScene& scene,
               UtilityAovFilm& film,
-              const WavefrontMotion& motion = WavefrontMotion())
+              const WavefrontMotion& motion = WavefrontMotion(),
+              const WavefrontFrame& frame = makeFrame())
     {
         const std::atomic<bool> stop(false);
         WavefrontExecutor* executor = executorFor();
@@ -451,7 +528,7 @@ protected:
 
             return;
         }
-        EXPECT_TRUE(wavefrontDrawSamples(*executor, scene.snapshot(), makeFrame(), motion, film, stop, 2, std::function<void(std::size_t)>()));
+        EXPECT_TRUE(wavefrontDrawSamples(*executor, scene.snapshot(), frame, motion, film, stop, 2, std::function<void(std::size_t)>()));
     }
 
 private:
@@ -534,14 +611,12 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
     more.bind("depth");
     more.bind("primId");
     more.bind("instanceId");
-    more.bind("diffuse");
-    more.bind("lightgroup:key");
+    more.bind("CryptoObject00");
 
     UtilityAovFilm fourFilm(four.bindings(), false);
     UtilityAovFilm moreFilm(more.bindings(), false);
 
-    EXPECT_TRUE(moreFilm.aovs().has(UtilityAov::Diffuse));
-    EXPECT_TRUE(moreFilm.aovs().has(UtilityAov::LightGroup));
+    EXPECT_TRUE(moreFilm.aovs().has(UtilityAov::CryptoObject));
     EXPECT_FALSE(moreFilm.aovs().has(UtilityAov::N));
     draw(scene, fourFilm);
     draw(scene, moreFilm);
@@ -557,16 +632,14 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
     const std::vector<std::int32_t> primMore = more.pixels<std::int32_t>(primId);
     const std::vector<std::int32_t> instanceFour = four.pixels<std::int32_t>(instanceId);
     const std::vector<std::int32_t> instanceMore = more.pixels<std::int32_t>(instanceId);
-    const std::vector<GfVec3f> diffuse = more.pixels<GfVec3f>(instanceId + 1);
-    const std::vector<GfVec3f> lightGroup = more.pixels<GfVec3f>(instanceId + 2);
+    const std::vector<GfVec4f> crypto = more.pixels<GfVec4f>(instanceId + 1);
 
     ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), colorMore.size());
     ASSERT_EQ(colorFour.size(), colorMore.size());
     ASSERT_EQ(depthFour.size(), depthMore.size());
     ASSERT_EQ(primFour.size(), primMore.size());
     ASSERT_EQ(instanceFour.size(), instanceMore.size());
-    ASSERT_EQ(colorMore.size(), diffuse.size());
-    ASSERT_EQ(colorMore.size(), lightGroup.size());
+    ASSERT_EQ(colorMore.size(), crypto.size());
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
             const std::size_t at = static_cast<std::size_t>(y) * kSize + x;
@@ -587,8 +660,7 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
                 EXPECT_EQ(-1, primMore[at]) << "pixel " << x << ", " << y;
                 EXPECT_EQ(-1, instanceMore[at]) << "pixel " << x << ", " << y;
             }
-            EXPECT_EQ(GfVec3f(0.f), diffuse[at]) << "pixel " << x << ", " << y;
-            EXPECT_EQ(GfVec3f(0.f), lightGroup[at]) << "pixel " << x << ", " << y;
+            EXPECT_EQ(GfVec4f(0.f), crypto[at]) << "pixel " << x << ", " << y;
         }
     }
 }
@@ -879,6 +951,121 @@ TEST_P(NatronUtilityAovFilm, AClosedShutterGivesZeroMotionVectors)
             EXPECT_EQ(GfVec2f(0.f), backward[at]) << "pixel " << x << ", " << y;
         }
     }
+}
+
+TEST_P(NatronUtilityAovFilm, TheLightingLobesSumToTheColour)
+{
+    if (!available()) {
+        return;
+    }
+    UtilityScene scene;
+    UtilityMaterialDesc floor;
+    UtilityMaterialDesc glow;
+    UtilityMaterialDesc glass;
+    UtilityLightDesc dome;
+
+    floor.diffuseColor = GfVec3f(0.6f, 0.5f, 0.4f);
+    floor.metallic = 0.4f;
+    floor.roughness = 0.3f;
+    glow.diffuseColor = GfVec3f(0.f);
+    glow.emissiveColor = GfVec3f(0.5f, 1.f, 0.25f);
+    glass.diffuseColor = GfVec3f(1.f);
+    glass.opacity = 0.f;
+    glass.roughness = 0.f;
+    glass.ior = 1.5f;
+    // The floor leaves the right of the frame to the dome, which the floor's reflections see too.
+    addCard(scene, "Floor", 1, -8.f, 4.f, 0.f, floor);
+    addCard(scene, "Glow", 2, -6.f, -5.f, 0.5f, glow);
+    addCard(scene, "Glass", 3, -3.f, -1.f, 5.f, glass);
+    addSun(scene, "Sun", GfVec3d(0., 1., 0.), 30., GfVec3f(2.f), "");
+    dome.type = UtilityLightDesc::eTypeDome;
+    dome.emission = GfVec3f(0.25f, 0.5f, 0.75f);
+    scene.setLight(SdfPath("/Dome"), std::make_shared<const UtilityLightDesc>(dome));
+
+    Bound bound;
+
+    bindColor(bound);
+
+    const std::size_t first = colorBuffers();
+
+    bound.bind("diffuse");
+    bound.bind("specular");
+    bound.bind("reflection");
+    bound.bind("refraction");
+    bound.bind("emission");
+    bound.bind("shadow");
+
+    UtilityAovFilm film(bound.bindings(), false);
+    WavefrontFrame frame = makeFrame();
+
+    frame.maxRayDepth = 4;
+    draw(scene, film, WavefrontMotion(), frame);
+
+    const std::vector<GfVec4f> color = bound.pixels<GfVec4f>(0);
+    std::vector<std::vector<GfVec3f>> lobes;
+
+    for (std::size_t lobe = 0; lobe < 5; ++lobe) {
+        lobes.push_back(bound.pixels<GfVec3f>(first + lobe));
+        ASSERT_EQ(color.size(), lobes.back().size());
+    }
+
+    const std::vector<GfVec3f> shadow = bound.pixels<GfVec3f>(first + 5);
+
+    ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), color.size());
+    ASSERT_EQ(color.size(), shadow.size());
+    expectSumsToColor(color, lobes);
+    EXPECT_GT(total(lobes[0]), 0.f) << "diffuse";
+    EXPECT_GT(total(lobes[1]), 0.f) << "specular";
+    EXPECT_GT(total(lobes[2]), 0.f) << "reflection";
+    EXPECT_GT(total(lobes[3]), 0.f) << "refraction";
+    EXPECT_GT(total(lobes[4]), 0.f) << "emission";
+    for (const GfVec3f& pixel : shadow) {
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_GE(pixel[c], -1e-4f);
+        }
+    }
+}
+
+TEST_P(NatronUtilityAovFilm, TheLightGroupsSumToTheColour)
+{
+    if (!available()) {
+        return;
+    }
+    UtilityScene scene;
+    UtilityMaterialDesc floor;
+
+    floor.diffuseColor = GfVec3f(0.8f);
+    addCard(scene, "Floor", 1, -8.f, 8.f, 0.f, floor);
+    addSun(scene, "Key", GfVec3d(0., 1., 0.), 30., GfVec3f(2.f, 1.5f, 1.f), "key");
+    addSun(scene, "Fill", GfVec3d(1., 0., 0.), -50., GfVec3f(0.25f, 0.5f, 1.f), "fill");
+
+    Bound bound;
+
+    bindColor(bound);
+
+    const std::size_t first = colorBuffers();
+
+    bound.bind("lightgroup:key");
+    bound.bind("lightgroup:fill");
+
+    UtilityAovFilm film(bound.bindings(), false);
+
+    EXPECT_TRUE(film.aovs().has(UtilityAov::LightGroup));
+    ASSERT_EQ(2u, film.aovs().lightGroups.size());
+    draw(scene, film);
+
+    const std::vector<GfVec4f> color = bound.pixels<GfVec4f>(0);
+    const std::vector<std::vector<GfVec3f>> groups = { bound.pixels<GfVec3f>(first), bound.pixels<GfVec3f>(first + 1) };
+
+    ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), color.size());
+    ASSERT_EQ(color.size(), groups[0].size());
+    ASSERT_EQ(color.size(), groups[1].size());
+    expectSumsToColor(color, groups);
+    EXPECT_GT(total(groups[0]), 0.f) << "key";
+    EXPECT_GT(total(groups[1]), 0.f) << "fill";
+    // The fill is blue, the key warm.
+    EXPECT_GT(groups[0][0][0], groups[0][0][2]);
+    EXPECT_LT(groups[1][0][0], groups[1][0][2]);
 }
 
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityAovFilm, ::testing::Values(Backend::Cpu, Backend::GpuTiles, Backend::GpuFilm));

@@ -39,13 +39,13 @@ controls, trimmed to four) at render time, and the same library ships as a stand
 
 ## Phase 286.1: Compaction library and node
 
-- [ ] M286.P1.T1 — DeepCompaction library
+- [x] M286.P1.T1 — DeepCompaction library
   - files: `Engine/DeepCompaction.{h,cpp}` (new, globbed by Engine/CMakeLists.txt), `Tests/DeepCompaction_Test.cpp` (new; add to Tests/CMakeLists.txt as the sibling Deep tests are)
   - approach: operate on one pixel's front-to-back sorted sample run over `DeepImage`'s SoA channels (`getSampleTable()` counts/offsets, `getChannelForWriting`), plus a delegate-neutral span view so the Utility bins and the host converter can call it without a DeepImage. Order: alpha cull, occlusion cutoff, merge within distance, then enforce max samples by merging the closest adjacent pair. Premultiplied channels add and alpha composites as `a + b(1-a)`; document the exact merge rule in the header. Id channels keep the higher-coverage contributor. Thread-local scratch, no per-pixel allocation. Before coding, check whether M694's `Engine/DeepSampleOptimizer.h` has reached main and reuse its pair-merge core if so. Otherwise write standalone and record the overlap in Decisions.
   - verify: gtest — all controls off flattens bit-identical via `DeepFlatten::flattenToImage`; 20 samples compacted to 5 flatten within 1e-4; cutoff 0.999 drops samples behind accumulated alpha 0.999; distance 0.1 joins z 1.00 and 1.05 but not 1.2.
   - size: L
 
-- [ ] M286.P1.T2 — DeepCompact node
+- [x] M286.P1.T2 — DeepCompact node
   - files: `Engine/Nodes/Deep/DeepCompact.{h,cpp,reg.inc}`, `Engine/Nodes/Deep/docs/DeepCompact.md`, `Tests/DeepNodes_Test.cpp` (add cases; or a new `Tests/DeepCompact_Test.cpp` registered in Tests/CMakeLists.txt)
   - approach: native deep node modelled on `DeepFromImage` (`renderDeepTwoPass`: count pass runs `DeepCompaction`, fill pass writes survivors) over `DeepCompaction`; knobs `mergeDistance` "Merge Distance", `maxSamples` "Max Samples", `alphaCull` "Alpha Cull", `occlusionCutoff` "Occlusion Cutoff"; every channel passes through; info text reports samples in/out for the last render. No AppManager edit.
   - verify: gtest — DeepRead of a fixture, then DeepCompact (Max Samples 4): every pixel has <=4 samples and DeepToImage matches the uncompacted flatten within tolerance.

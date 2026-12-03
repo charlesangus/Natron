@@ -25,3 +25,4 @@ In `GenericSchedulerThread::run()`, an abort can land after the thread has decid
   - size: M
 
 **Verification gate:** the new stop-window test and the scheduler gtests pass in the debug build; PR CI green.
+- 2026-12-02 (PM, from the implementer) — Deviation from the T1 approach: the idle decision is not held under the scheduler mutex (it is made in `resolveState()`, which takes `abortRequestedMutex` itself; QMutex isn't recursive). Instead the reset section that already holds `enqueuedTasksMutex` + `abortRequestedMutex` always hands `queuedTaskWhileProcessingAbort` back to `enqueuedTasks` and writes Idle in the same section; an abort landing in the window counts and is reset at the idle write, so tasks queued meanwhile run unaborted after the earlier ones. Turning such an abort into Aborted was rejected: that path clears in-order tasks queued before the abort. Branch starts from M703's branch; merges after M703. New stop-window point `eStopWindowStateDecided`.

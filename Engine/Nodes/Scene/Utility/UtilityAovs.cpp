@@ -165,6 +165,20 @@ utilityAovFind(const TfToken& name,
     return false;
 }
 
+TfToken
+utilityAovSuffix(const TfToken& name)
+{
+    UtilityAov aov = UtilityAov::Color;
+
+    if (!utilityAovFind(name, &aov)) {
+        return TfToken();
+    }
+
+    const UtilityAovInfo& info = utilityAovInfo(aov);
+
+    return (info.pattern == UtilityAovPattern::Exact) ? TfToken() : TfToken(name.GetString().substr(info.name.size()));
+}
+
 HdAovDescriptor
 utilityAovDescriptor(const TfToken& name)
 {

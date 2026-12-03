@@ -125,6 +125,21 @@ sameWindow(const WavefrontRect& a,
 // A watched frame's samples are shown no more often than this, as showing them reads the device back.
 const std::chrono::milliseconds kProgressivePublishInterval(50);
 
+// The primvar the first primvars:<name> binding names, which is the one the meshes pull; empty with none bound.
+TfToken
+boundAovPrimvar(const HdRenderPassAovBindingVector& bindings)
+{
+    for (const HdRenderPassAovBinding& binding : bindings) {
+        UtilityAov aov = UtilityAov::Color;
+
+        if (dynamic_cast<UtilityRenderBuffer*>(binding.renderBuffer) && utilityAovFind(binding.aovName, &aov) && aov == UtilityAov::Primvar) {
+            return utilityAovSuffix(binding.aovName);
+        }
+    }
+
+    return TfToken();
+}
+
 } // anon namespace
 
 UtilityAovFilm::UtilityAovFilm(const HdRenderPassAovBindingVector& bindings,
@@ -132,6 +147,7 @@ UtilityAovFilm::UtilityAovFilm(const HdRenderPassAovBindingVector& bindings,
     : _progressive(progressive)
 {
     const UtilityAovMask produced = wavefrontProducedAovs().mask;
+    const TfToken primvar = boundAovPrimvar(bindings);
 
     for (const HdRenderPassAovBinding& binding : bindings) {
         UtilityRenderBuffer* buffer = dynamic_cast<UtilityRenderBuffer*>(binding.renderBuffer);
@@ -141,6 +157,9 @@ UtilityAovFilm::UtilityAovFilm(const HdRenderPassAovBindingVector& bindings,
             continue;
         }
         _bound |= utilityAovBit(aov);
+        if (aov == UtilityAov::Primvar && utilityAovSuffix(binding.aovName) != primvar) {
+            continue;
+        }
         if (produced & utilityAovBit(aov)) {
             _buffers[utilityAovIndex(aov)].push_back(buffer);
         }
@@ -715,6 +734,25 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 
             return;
         }
+    }
+
+    // The meshes pull the primvar as they sync, which comes before this, so a newly bound one waits a pass.
+    const TfToken aovPrimvar = boundAovPrimvar(bindings);
+
+    if (aovPrimvar != _renderParam->aovPrimvar()) {
+        _renderParam->setAovPrimvar(aovPrimvar);
+        GetRenderIndex()->GetChangeTracker().MarkAllRprimsDirty(HdChangeTracker::DirtyPrimvar);
+
+        const std::lock_guard<std::mutex> l(_landingMutex);
+
+        if (_renderParam->frameRunning()) {
+            _renderParam->cancelFrame();
+        }
+        _converged.store(false);
+        setBuffersConverged(bindings, false);
+        _frameFinished = false;
+
+        return;
     }
 
     UtilityScene* const scene = _renderParam->scene();

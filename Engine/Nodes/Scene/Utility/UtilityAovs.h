@@ -128,6 +128,10 @@ const UtilityAovInfo& utilityAovInfo(UtilityAov aov);
 bool utilityAovFind(const PXR_NS::TfToken& name,
                     UtilityAov* aov);
 
+// What follows a pattern AOV's prefix in name, as the primvar of `primvars:st`; empty for an exact name or one
+// the registry does not know.
+PXR_NS::TfToken utilityAovSuffix(const PXR_NS::TfToken& name);
+
 // The descriptor of the AOV name binds, or an invalid one, of HdFormatInvalid, for a name the registry does not know.
 PXR_NS::HdAovDescriptor utilityAovDescriptor(const PXR_NS::TfToken& name);
 

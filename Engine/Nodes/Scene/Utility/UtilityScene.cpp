@@ -318,6 +318,30 @@ UtilityScene::setUnwrapSt(GeometryId id,
 }
 
 void
+UtilityScene::setAovPrimvar(GeometryId id,
+                            bool hasPrimvar,
+                            ColorBinding binding,
+                            const VtVec3fArray& values)
+{
+    std::lock_guard<std::mutex> l(_mutex);
+    const auto it = _records.find(id);
+
+    if (!TF_VERIFY(it != _records.end())) {
+        return;
+    }
+    Geometry& geometry = it->second.geometry;
+
+    if (geometry.hasAovPrimvar == hasPrimvar && geometry.aovPrimvarBinding == binding && geometry.aovPrimvar == values) {
+        return;
+    }
+    geometry.hasAovPrimvar = hasPrimvar;
+    geometry.aovPrimvarBinding = binding;
+    geometry.aovPrimvar = values;
+    ++geometry.aovPrimvarVersion;
+    ++_version;
+}
+
+void
 UtilityScene::setMaterial(const SdfPath& path,
                           const std::shared_ptr<const UtilityMaterialDesc>& material)
 {

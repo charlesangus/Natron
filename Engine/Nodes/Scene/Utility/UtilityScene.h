@@ -127,6 +127,11 @@ public:
         PXR_NS::VtVec2fArray unwrapSt;
         ColorBinding unwrapStBinding = eColorBindingConstant;
         bool hasUnwrapSt = false;
+        // The values of the primvar a primvars:<name> AOV shows, bound like the colours; hasAovPrimvar is false,
+        // and the AOV zero, when the prim has none of that name or no such AOV is bound.
+        PXR_NS::VtVec3fArray aovPrimvar;
+        ColorBinding aovPrimvarBinding = eColorBindingConstant;
+        bool hasAovPrimvar = false;
         // The light- and shadow-link categories the prim belongs to, and those of its instancer.
         PXR_NS::TfTokenVector categories;
         // Each counts the changes to that part, so a render can tell a refit from a rebuild.
@@ -135,6 +140,7 @@ public:
         std::uint64_t colorVersion = 0;
         std::uint64_t stVersion = 0;
         std::uint64_t normalsVersion = 0;
+        std::uint64_t aovPrimvarVersion = 0;
         // Null for a geometry that does not deform within the shutter; points are at the frame.
         std::shared_ptr<const PointMotion> pointMotion;
         // In a snapshot at the shutter, for a deforming geometry, its points at each of the snapshot's
@@ -226,6 +232,10 @@ public:
                      bool hasSt,
                      ColorBinding binding,
                      const PXR_NS::VtVec2fArray& st);
+    void setAovPrimvar(GeometryId id,
+                       bool hasPrimvar,
+                       ColorBinding binding,
+                       const PXR_NS::VtVec3fArray& values);
     void setMaterial(const PXR_NS::SdfPath& path,
                      const std::shared_ptr<const UtilityMaterialDesc>& material);
     void removeMaterial(const PXR_NS::SdfPath& path);

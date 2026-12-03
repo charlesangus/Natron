@@ -415,6 +415,22 @@ UtilityRenderParam::frameReport(std::string* device,
 }
 
 void
+UtilityRenderParam::setAovPrimvar(const TfToken& name)
+{
+    const std::lock_guard<std::mutex> l(_aovPrimvarMutex);
+
+    _aovPrimvar = name;
+}
+
+TfToken
+UtilityRenderParam::aovPrimvar() const
+{
+    const std::lock_guard<std::mutex> l(_aovPrimvarMutex);
+
+    return _aovPrimvar;
+}
+
+void
 UtilityRenderParam::setSampleProgress(std::size_t done,
                                       std::size_t wanted)
 {

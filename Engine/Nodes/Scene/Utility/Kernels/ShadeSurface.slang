@@ -4,6 +4,7 @@ import PreviewSurface;
 import Project3D;
 import Lights;
 import Surface;
+import AovData;
 
 // KernelShadeParams in UtilityKernels.h mirrors this. projection holds the row-vector projection terms
 // that decide clip z and w from view z: clip z = A * z + B, clip w = C * z + D. pixelFootprint holds a
@@ -11,14 +12,15 @@ import Surface;
 // samples, how many it samples, the 32-bit words per link mask, and the scene's light count. pixels: the
 // frame position of the first hit's pixel, the width of the rows the hits cover, and the sample seed.
 // bounce: the bounce the pass shades, 0 for camera rays; the bounces the frame traces in all; the most
-// a path takes by reflection and by refraction.
+// a path takes by reflection and by refraction. aovs: the bits, at the kAov indices of AovData.slang,
+// of the AOVs the camera rays write into aovOut.
 struct ShadeParams
 {
     float4 projection;
     float viewZAtNear;
     float viewZAtFar;
     uint count;
-    uint padding;
+    uint aovs;
     float4 pixelFootprint;
     uint4 lighting;
     uint4 pixels;
@@ -53,6 +55,10 @@ struct ShadeParams
 // Per bounce, set to 1 when the bounce queues any path that goes on, which the host reads to stop
 // tracing once no path is left. Every writer stores the same value, so the race between them is benign.
 [[vk::binding(19, 0)]] RWStructuredBuffer<uint> liveBounces;
+// The camera rays' data AOVs, as aovStart() lays them out.
+[[vk::binding(20, 0)]] RWStructuredBuffer<float> aovOut;
+// The frame's world-to-view transform, rows that take a column vector.
+[[vk::binding(21, 0)]] StructuredBuffer<float4> viewRows;
 [[vk::push_constant]] ConstantBuffer<ShadeParams> params;
 
 property GeometryTable geometries { get { return GeometryTable(tableAddresses[kTableGeometries]); } }
@@ -70,6 +76,7 @@ property UintTable linkMasks { get { return UintTable(tableAddresses[kTableLinkM
 property Float4Table texels { get { return Float4Table(tableAddresses[kTableTexels]); } }
 property UintTable instanceMotion { get { return UintTable(tableAddresses[kTableInstanceMotion]); } }
 property Float4Table motionRows { get { return Float4Table(tableAddresses[kTableMotionRows]); } }
+property Float4Table primvars { get { return Float4Table(tableAddresses[kTablePrimvars]); } }
 
 static const float4 kUnsupportedColor = float4(1.0, 0.0, 1.0, 1.0);
 // lightRandom()'s light numbers for what is not a light: choosing a hit's continuation and drawing its
@@ -274,6 +281,21 @@ void sampleLights(uint index, PathState path, uint instance, PreviewSurfaceSampl
     }
 }
 
+void writeAov(uint aov, uint index, float3 value)
+{
+    if (!aovWanted(params.aovs, aov))
+        return;
+
+    const uint components = aovComponents(aov);
+    const uint at = aovStart(params.aovs, aov, params.count) + index * components;
+
+    aovOut[at] = value.x;
+    if (components > 1)
+        aovOut[at + 1] = value.y;
+    if (components > 2)
+        aovOut[at + 2] = value.z;
+}
+
 // Where nothing shows the pixel takes the film's clear values, as a miss leaves them.
 void writeNothing(uint index)
 {
@@ -281,6 +303,57 @@ void writeNothing(uint index)
     depthOut[index] = 1.0;
     primIdOut[index] = -1;
     instanceIdOut[index] = -1;
+    if (params.aovs == 0)
+        return;
+    for (uint aov = 0; aov < 32; ++aov)
+        writeAov(aov, index, float3(aovCleared(aov)));
+}
+
+float3 toView(float3 world, float w)
+{
+    const float4 p = float4(world, w);
+    return float3(dot(viewRows[0], p), dot(viewRows[1], p), dot(viewRows[2], p));
+}
+
+// The camera rays' data AOVs at a hit. shading is the normal the surface was shaded with, when it had one.
+void writeDataAovs(uint index, GeometryRecord geometry, uint primitive, float u, float v, float time, InstanceFrame frame, float3 position,
+                   float3 geometric, bool hasShading, float3 shading, float3 albedo)
+{
+    const uint mask = params.aovs;
+    const float3 eye = toView(position, 1.0);
+
+    writeAov(kAovZlinear, index, float3(-eye.z));
+    writeAov(kAovZdistance, index, float3(length(eye)));
+    writeAov(kAovP, index, position);
+    writeAov(kAovPeye, index, eye);
+    writeAov(kAovNg, index, geometric);
+    if (aovWanted(mask, kAovN) || aovWanted(mask, kAovNeye)) {
+        const float3 normal = hasShading ? shading : shadingNormal(surfaceNormal(normals, triangles, geometry, primitive, u, v, time), frame.w0, frame.w1, frame.w2, geometric);
+        const float3 eyeNormal = toView(normal, 0.0);
+        const float eyeLength = length(eyeNormal);
+
+        writeAov(kAovN, index, normal);
+        writeAov(kAovNeye, index, eyeLength > 0.0 ? eyeNormal / eyeLength : eyeNormal);
+    }
+    if ((aovWanted(mask, kAovUv) || aovWanted(mask, kAovSt)) && geometry.stBinding != kStBindingNone) {
+        float2 st0;
+        float2 st1;
+        float2 st2;
+
+        cornerSts(sts, triangles, geometry, primitive, st0, st1, st2);
+
+        const float2 st = (1.0 - u - v) * st0 + u * st1 + v * st2;
+
+        writeAov(kAovUv, index, float3(st, 0.0));
+        writeAov(kAovSt, index, float3(st, 0.0));
+    } else {
+        writeAov(kAovUv, index, float3(0.0));
+        writeAov(kAovSt, index, float3(0.0));
+    }
+    writeAov(kAovAlbedo, index, albedo);
+    writeAov(kAovCoverage, index, float3(1.0));
+    if (aovWanted(mask, kAovPrimvar))
+        writeAov(kAovPrimvar, index, surfacePrimvar(primvars, triangles, geometry, primitive, u, v));
 }
 
 // A miss sees every dome light behind the scene, opaque as Storm's sky dome draws it.
@@ -504,8 +577,12 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
     // Past the first bounce a ray has no pixel footprint, and reads textures at their finest.
     const float width = params.bounce.x == 0 ? pixelWidth(alongRay) : 0.0;
     const float cosine = abs(dot(outward, direction));
+    const float3 geometric = dot(outward, direction) > 0.0 ? -outward : outward;
 
     float4 shaded = kUnsupportedColor;
+    float3 albedo = kUnsupportedColor.xyz;
+    bool hasShading = false;
+    float3 shading = geometric;
 
     if (material.kind.x == kMaterialProject3D) {
 
@@ -516,6 +593,7 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
                 writeBackground(id.x, path);
             return;
         }
+        albedo = shaded.xyz;
         if (writesContinuations() && (material.kind.z & kMaterialPlateTranslucent) != 0)
             continueThroughPlate(id.x, path, shaded.w, worldPosition, direction, outward);
         else
@@ -553,7 +631,6 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
             opacity = 1.0;
         }
 
-        const float3 geometric = dot(outward, direction) > 0.0 ? -outward : outward;
         const float3 smooth = shadingNormal(surfaceNormal(normals, triangles, geometry, primitive, u, v, time), frame.w0, frame.w1, frame.w2, geometric);
         const float3 normalConstant = float3(material.diffuseColor.w, material.emissiveColor.w, material.coverage.w);
         const float3 tangentNormal = colorInput(material, kSlotNormal, normalConstant, hasSt, st, footprint);
@@ -574,6 +651,10 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
         surface.useSpecularWorkflow = material.specularColor.w != 0.0;
         surface.opacityPresence = (flags & kMaterialOpacityPresence) != 0;
 
+        albedo = surface.diffuseColor;
+        hasShading = true;
+        shading = normal;
+
         const float3 radiance = surface.emissiveColor;
         shaded = float4(radiance * opacity, opacity);
         sampleLights(id.x, path, instance, surface, worldPosition, geometric, -direction);
@@ -592,4 +673,6 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
     depthOut[id.x] = windowDepth(alongRay);
     primIdOut[id.x] = geometry.primId;
     instanceIdOut[id.x] = instanceIds[instance];
+    if (params.aovs != 0)
+        writeDataAovs(id.x, geometry, primitive, u, v, time, frame, worldPosition, geometric, hasShading, shading, albedo);
 }

@@ -154,12 +154,12 @@ static_assert(utility_raygen_uv_storage_buffers == 5);
 static_assert(sizeof(KernelShadeParams) == utility_shade_surface_push_bytes);
 static_assert(sizeof(KernelShadeLightsParams) == utility_shade_lights_push_bytes);
 static_assert(sizeof(KernelResolveParams) == utility_resolve_hits_push_bytes);
-static_assert(utility_raygen_storage_buffers == 3 && utility_shade_surface_storage_buffers == 20 && utility_shade_lights_storage_buffers == 3);
+static_assert(utility_raygen_storage_buffers == 3 && utility_shade_surface_storage_buffers == 22 && utility_shade_lights_storage_buffers == 3);
 static_assert(utility_resolve_hits_storage_buffers == 15);
 static_assert(sizeof(KernelRasterHitsParams) == utility_raster_hits_push_bytes && utility_raster_hits_storage_buffers == 5);
 static_assert(sizeof(KernelPathState) == 32);
 static_assert(sizeof(KernelLightRecord) == 144);
-static_assert(sizeof(KernelGeometryRecord) == 56);
+static_assert(sizeof(KernelGeometryRecord) == 64);
 static_assert(sizeof(KernelMaterialRecord) == 144 && sizeof(KernelTextureBinding) == 112 && sizeof(KernelProjectionRecord) == 256);
 
 const std::size_t kRayArrays = kUtilityRayArrays;
@@ -302,7 +302,7 @@ struct BatchReadback {
     std::array<gpu::GpuBuffer, kUtilityAovCount> planes;
 };
 
-constexpr std::size_t kShadeTableCount = 17;
+constexpr std::size_t kShadeTableCount = 18;
 
 struct ShadeTableBuffers {
     std::uint64_t version = 0;
@@ -324,6 +324,7 @@ struct ShadeTableBuffers {
     gpu::GpuBufferHandle linkMasks;
     gpu::GpuBufferHandle instanceMotion;
     gpu::GpuBufferHandle motionRows;
+    gpu::GpuBufferHandle primvars;
     // The device addresses of the tables at the KernelTableSlot slots, which ShadeSurface and ResolveHits
     // read through them rather than through bindings the storage buffer range would bound.
     gpu::GpuBufferHandle addresses;
@@ -1117,6 +1118,7 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
         contentKey(source.linkMasks, source.linkMaskCount * sizeof(std::uint32_t)),
         contentKey(source.instanceMotion, source.instanceMotionCount * sizeof(std::uint32_t)),
         contentKey(source.motionRows, source.motionRowCount * 4 * sizeof(float)),
+        geometryKey(source.primvarCount * 4 * sizeof(float)),
     };
 
     // Nothing the passes left running read is replaced, so they need not be waited for.
@@ -1166,6 +1168,7 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
         &previous.linkMasks,
         &previous.instanceMotion,
         &previous.motionRows,
+        &previous.primvars,
     };
 
     // The tables the kernels bind rather than read through their addresses. They grow with the materials,
@@ -1247,7 +1250,8 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
         || !put(source.lightData, source.lightDataCount * sizeof(float), "light tables", next.lightData)
         || !put(source.linkMasks, source.linkMaskCount * sizeof(std::uint32_t), "light-link masks", next.linkMasks)
         || !put(source.instanceMotion, source.instanceMotionCount * sizeof(std::uint32_t), "instance motion", next.instanceMotion)
-        || !put(source.motionRows, source.motionRowCount * 4 * sizeof(float), "motion rows", next.motionRows)) {
+        || !put(source.motionRows, source.motionRowCount * 4 * sizeof(float), "motion rows", next.motionRows)
+        || !put(source.primvars, source.primvarCount * 4 * sizeof(float), "AOV primvars", next.primvars)) {
         if (stoppedHere) {
             tables.texels = std::move(next.texels);
             tables.texelVersion = texelVersion;
@@ -1273,6 +1277,7 @@ WavefrontGpu::Implementation::uploadTables(std::uint64_t version,
     addresses[eKernelTableTexels] = tableAddress(next.texels);
     addresses[eKernelTableInstanceMotion] = tableAddress(next.instanceMotion);
     addresses[eKernelTableMotionRows] = tableAddress(next.motionRows);
+    addresses[eKernelTablePrimvars] = tableAddress(next.primvars);
     if (!upload(*ctx, addresses.data(), sizeof(addresses), "table addresses", next.addresses)) {
         return false;
     }
@@ -2429,6 +2434,24 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
         return fail("WavefrontGpu could not hold the instance ids of " + rayCount, s);
     }
 
+    const std::uint32_t dataAovs = wavefrontDataAovs(aovs);
+    gpu::GpuBuffer* aovOut = nullptr;
+    gpu::GpuBuffer* viewRows = nullptr;
+    const std::array<float, 16> viewRowValues = wavefrontViewRows(frame);
+
+    // Vulkan has no zero-sized buffer, and the shading binds these whether or not it writes them.
+    if (gpu::GpuStatus s = rec.ctx().scratch(std::max<std::size_t>(count * kernelDataAovFloats(dataAovs), 4) * sizeof(float), aovOut); !s) {
+        return fail("WavefrontGpu could not hold the AOVs of " + rayCount, s);
+    }
+    if (gpu::GpuStatus s = rec.ctx().scratch(sizeof(viewRowValues), viewRows); !s) {
+        return fail("WavefrontGpu could not hold the camera of " + rayCount, s);
+    }
+    if (dataAovs != 0) {
+        if (gpu::GpuStatus s = rec.ctx().updateBuffer(*viewRows, 0, std::as_bytes(std::span(viewRowValues))); !s) {
+            return fail("WavefrontGpu could not set the camera of " + rayCount, s);
+        }
+    }
+
     const KernelRayGenParams rayGenParams = makeRayGenParams(frame, rect);
 
     if (!rec.reserve(2 * count)) {
@@ -2569,6 +2592,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     shadeParams.pixels[1] = static_cast<std::uint32_t>(rect.y);
     shadeParams.pixels[2] = static_cast<std::uint32_t>(rect.width);
     shadeParams.bounce[1] = limit;
+    shadeParams.aovs = dataAovs;
 
     const auto shadeBindingsOf = [&](const gpu::GpuBuffer& bounceRays,
                                      const gpu::GpuBuffer& bounceValues,
@@ -2576,7 +2600,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
                                      const gpu::GpuBuffer& paths,
                                      const gpu::GpuBuffer& nextRays,
                                      const gpu::GpuBuffer& nextPaths) {
-        return std::array<gpu::GpuBinding, 20> {
+        return std::array<gpu::GpuBinding, 22> {
             gpu::GpuBinding::storage(0, bounceRays),
             gpu::GpuBinding::storage(1, bounceValues),
             gpu::GpuBinding::storage(2, bounceIds),
@@ -2597,6 +2621,8 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
             gpu::GpuBinding::storage(17, nextRays),
             gpu::GpuBinding::storage(18, nextPaths),
             gpu::GpuBinding::storage(19, *liveBounces),
+            gpu::GpuBinding::storage(20, *aovOut),
+            gpu::GpuBinding::storage(21, *viewRows),
         };
     };
     const std::array<gpu::GpuBinding, 3> lightsBindings = {
@@ -2608,7 +2634,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
     const bool shadowLinked = shadeTables.occlusionFilter(nullptr).casterMasks != nullptr;
     const std::uint32_t linkWords = shadeTables.linkWords();
     // Shades a bounce's hits into the colour, every light batch, and on the first queues each path's next ray.
-    const auto shade = [&](KernelShadeParams params, const std::array<gpu::GpuBinding, 20>& shadeBindings) -> bool {
+    const auto shade = [&](KernelShadeParams params, const std::array<gpu::GpuBinding, 22>& shadeBindings) -> bool {
         std::uint32_t first = 0;
 
         do {
@@ -2713,6 +2739,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
             return false;
         }
         bounceParams.bounce[0] = bounce;
+        bounceParams.aovs = 0;
         if (!shade(bounceParams, shadeBindingsOf(*queueRays[from], *bounceHitValues, *bounceHitIds, *queuePaths[from], *queueRays[to], *queuePaths[to]))) {
             return false;
         }
@@ -2769,6 +2796,18 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
                 continue;
             }
             if (gpu::GpuStatus s = rec.ctx().copyBuffer(*copy.source, 0, *copy.target, 0, copy.bytes); !s) {
+                return fail("WavefrontGpu could not read a batch back", s);
+            }
+        }
+        for (std::size_t index = 0; index < kUtilityAovCount && index < 32; ++index) {
+            if (!((dataAovs >> index) & 1u)) {
+                continue;
+            }
+
+            const UtilityAov aov = static_cast<UtilityAov>(index);
+            const VkDeviceSize offset = wavefrontDataAovOffset(dataAovs, aov, count) * sizeof(float);
+
+            if (gpu::GpuStatus s = rec.ctx().copyBuffer(*aovOut, offset, readback.planes[index], 0, count * utilityAovPixelBytes(aov)); !s) {
                 return fail("WavefrontGpu could not read a batch back", s);
             }
         }

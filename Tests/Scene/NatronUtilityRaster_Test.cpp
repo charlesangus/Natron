@@ -1718,7 +1718,7 @@ public:
 
     virtual WavefrontAovs aovs() const override
     {
-        return wavefrontProducedAovs();
+        return wavefrontBaseAovs();
     }
 
     virtual void frameDrawn() override

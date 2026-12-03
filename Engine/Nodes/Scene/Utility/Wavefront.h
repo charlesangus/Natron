@@ -209,11 +209,42 @@ struct WavefrontAovs {
     bool any() const { return mask != 0; }
 };
 
+static_assert(kKernelAovZlinear == utilityAovIndex(UtilityAov::Zlinear) && kKernelAovZdistance == utilityAovIndex(UtilityAov::Zdistance)
+                  && kKernelAovP == utilityAovIndex(UtilityAov::P) && kKernelAovPeye == utilityAovIndex(UtilityAov::Peye)
+                  && kKernelAovN == utilityAovIndex(UtilityAov::N) && kKernelAovNg == utilityAovIndex(UtilityAov::Ng)
+                  && kKernelAovNeye == utilityAovIndex(UtilityAov::Neye) && kKernelAovUv == utilityAovIndex(UtilityAov::Uv)
+                  && kKernelAovSt == utilityAovIndex(UtilityAov::St) && kKernelAovAlbedo == utilityAovIndex(UtilityAov::Albedo)
+                  && kKernelAovCoverage == utilityAovIndex(UtilityAov::Coverage) && kKernelAovPrimvar == utilityAovIndex(UtilityAov::Primvar),
+              "ShadeSurface's data AOVs are named by their UtilityAov index");
+
+// The colour, depth and ids, which a film that names no AOVs of its own takes.
+inline WavefrontAovs
+wavefrontBaseAovs()
+{
+    return WavefrontAovs(utilityAovBit(UtilityAov::Color) | utilityAovBit(UtilityAov::Depth) | utilityAovBit(UtilityAov::PrimId) | utilityAovBit(UtilityAov::InstanceId));
+}
+
 // What the executors produce; a film's other AOVs keep their clear values.
 inline WavefrontAovs
 wavefrontProducedAovs()
 {
-    return WavefrontAovs(utilityAovBit(UtilityAov::Color) | utilityAovBit(UtilityAov::Depth) | utilityAovBit(UtilityAov::PrimId) | utilityAovBit(UtilityAov::InstanceId));
+    return WavefrontAovs(wavefrontBaseAovs().mask | UtilityAovMask(kKernelDataAovs));
+}
+
+// The AOVs of aovs that ShadeSurface writes into its aovOut binding, as KernelShadeParams::aovs takes them.
+inline std::uint32_t
+wavefrontDataAovs(const WavefrontAovs& aovs)
+{
+    return static_cast<std::uint32_t>(aovs.mask & kKernelDataAovs);
+}
+
+// Where aov's values start in an aovOut of count rays holding dataAovs, in floats.
+inline std::size_t
+wavefrontDataAovOffset(std::uint32_t dataAovs,
+                       UtilityAov aov,
+                       std::size_t count)
+{
+    return kernelDataAovStart(dataAovs, static_cast<std::uint32_t>(utilityAovIndex(aov))) * count;
 }
 
 // One sample of each pixel of a tile, in rows from its bottom. Where hitGeometry is Tracer::kNoHit
@@ -291,7 +322,7 @@ public:
     // What writeTile() reads, the colour included even when deviceColor() may take it instead.
     virtual WavefrontAovs aovs() const
     {
-        return wavefrontProducedAovs();
+        return wavefrontBaseAovs();
     }
 
     // Whether the passDrawn() that follows the pass now drawing will show it to readers.
@@ -516,6 +547,9 @@ KernelRayGenParams makeRayGenParams(const WavefrontFrame& frame,
 KernelShadeParams makeShadeParams(const WavefrontFrame& frame,
                                   std::uint32_t count);
 
+// The frame's world-to-view transform as ShadeSurface's viewRows binding takes it: four rows that take a column vector.
+std::array<float, 16> wavefrontViewRows(const WavefrontFrame& frame);
+
 /**
  * @brief The bounces after the camera rays' a frame traces at most: without transmissive surfaces only
  * reflections continue a path, so no more than the reflection depth. None for a UvUnwrap without
@@ -572,13 +606,14 @@ private:
         std::uint64_t pointsVersion;
         std::uint64_t stVersion;
         std::uint64_t normalsVersion;
+        std::uint64_t aovPrimvarVersion;
         std::size_t pointCount;
 
         bool operator==(const SourceVersion& other) const
         {
             return id == other.id && colorVersion == other.colorVersion && topologyVersion == other.topologyVersion
                 && pointsVersion == other.pointsVersion && stVersion == other.stVersion && normalsVersion == other.normalsVersion
-                && pointCount == other.pointCount;
+                && aovPrimvarVersion == other.aovPrimvarVersion && pointCount == other.pointCount;
         }
     };
 
@@ -604,6 +639,7 @@ private:
     std::vector<float> _motionRows;
     std::vector<PXR_NS::GfVec2f> _sts;
     std::vector<PXR_NS::GfVec4f> _normals;
+    std::vector<PXR_NS::GfVec4f> _primvars;
     std::vector<SourceVersion> _sources;
     std::vector<KernelLightRecord> _lights;
     // The dome importance tables and IES tables the light records point into.

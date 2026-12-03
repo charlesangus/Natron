@@ -82,7 +82,9 @@ public static const uint kTableTexels = 10;
 // Per instance, the first row of its steps in kTableMotionRows, or kNoMotion where it does not move.
 public static const uint kTableInstanceMotion = 11;
 public static const uint kTableMotionRows = 12;
-public static const uint kTableCount = 13;
+// The values of the primvar a primvars:<name> AOV shows, GeometryRecord::primvarBinding bound; w is unused.
+public static const uint kTablePrimvars = 13;
+public static const uint kTableCount = 14;
 
 // UtilityScene::ColorBinding
 public static const uint kColorBindingConstant = 0;
@@ -98,9 +100,11 @@ public static const uint kColorNoDisplayOpacity = 0x200u;
 public static const uint kStBindingNone = 0xffffffffu;
 // A geometry without shading normals, shaded faceted.
 public static const uint kNormalBindingNone = 0xffffffffu;
+// A geometry without the primvar the frame's primvar AOV shows, which then reads zero.
+public static const uint kPrimvarBindingNone = 0xffffffffu;
 
 // KernelGeometryRecord in UtilityKernels.h mirrors this. stBinding is a colour binding or kStBindingNone,
-// normalBinding one or kNormalBindingNone.
+// normalBinding one or kNormalBindingNone, primvarBinding one or kPrimvarBindingNone.
 public struct GeometryRecord
 {
     public uint colorOffset;
@@ -119,6 +123,8 @@ public struct GeometryRecord
     public uint pointStride;
     public uint normalSteps;
     public uint normalStride;
+    public uint primvarOffset;
+    public uint primvarBinding;
 };
 
 // UtilityMaterialDesc::Kind

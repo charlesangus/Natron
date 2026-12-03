@@ -78,6 +78,8 @@ struct ShadeSurfaceGlobals {
     KernelBuffer nextRays;
     KernelBuffer nextPaths;
     KernelBuffer liveBounces;
+    KernelBuffer aovOut;
+    KernelBuffer viewRows;
     const NATRON_NAMESPACE::KernelShadeParams* params;
 };
 
@@ -109,6 +111,9 @@ struct ShadeLightsGlobals {
 
 // numthreads in every kernel.
 const std::uint32_t kGroupSize = 64;
+
+// What ShadeSurface's viewRows binding reads when nothing asks for an AOV in view space.
+const float kIdentityRows[16] = { 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f };
 
 KernelVarying
 varyingFor(std::size_t count)
@@ -150,6 +155,7 @@ tableAddresses(const KernelShadeBuffers& buffers)
     addresses[eKernelTableTexels] = hostAddress(buffers.texels);
     addresses[eKernelTableInstanceMotion] = hostAddress(buffers.instanceMotion);
     addresses[eKernelTableMotionRows] = hostAddress(buffers.motionRows);
+    addresses[eKernelTablePrimvars] = hostAddress(buffers.primvars);
 
     return addresses;
 }
@@ -252,6 +258,8 @@ runShadeSurfaceKernel(const KernelShadeParams& params,
         { buffers.nextRays, continues ? count * kKernelRayArrays : 0 },
         { buffers.nextPaths, continues ? count : 0 },
         { liveBounces.data(), liveBounces.size() },
+        { buffers.aovOut, buffers.aovOut ? count * kernelDataAovFloats(params.aovs) : 0 },
+        { buffers.viewRows ? buffers.viewRows : kIdentityRows, 4 },
         &params,
     };
 

@@ -27,6 +27,7 @@
 
 #include <pxr/base/gf/frustum.h>
 #include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3d.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec3i.h>
@@ -43,11 +44,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -217,6 +220,64 @@ addStripe(UtilityScene& scene)
     scene.setTopology(id, VtVec3fArray { GfVec3f(0.f, -50.f, 0.f), GfVec3f(1.f, -50.f, 0.f), GfVec3f(1.f, 50.f, 0.f), GfVec3f(0.f, 50.f, 0.f) }, VtVec3iArray { GfVec3i(0, 1, 2), GfVec3i(0, 2, 3) });
     scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { GfVec4f(1.f, 0.5f, 0.25f, 1.f) });
     scene.setInstances(id, { GfMatrix4d(1.) });
+}
+
+// A stripe one pixel wide like addStripe()'s, covering [x, x + 1) along x.
+UtilityScene::GeometryId
+addStripeAt(UtilityScene& scene,
+            const std::string& path,
+            int primId,
+            float x)
+{
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath(path), primId);
+
+    scene.setTopology(id, VtVec3fArray { GfVec3f(x, -50.f, 0.f), GfVec3f(x + 1.f, -50.f, 0.f), GfVec3f(x + 1.f, 50.f, 0.f), GfVec3f(x, 50.f, 0.f) }, VtVec3iArray { GfVec3i(0, 1, 2), GfVec3i(0, 2, 3) });
+    scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { GfVec4f(1.f, 0.5f, 0.25f, 1.f) });
+    scene.setInstances(id, { GfMatrix4d(1.) });
+
+    return id;
+}
+
+// A unit sphere wound outward with its own normals at its points, drawn scaled to radius.
+void
+addSphere(UtilityScene& scene,
+          double radius)
+{
+    const int rows = 48;
+    const int columns = 96;
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/sphere"), 1);
+    VtVec3fArray points;
+    VtVec3iArray triangles;
+
+    for (int row = 0; row <= rows; ++row) {
+        const double theta = M_PI * row / rows;
+
+        for (int column = 0; column <= columns; ++column) {
+            const double phi = 2. * M_PI * column / columns;
+
+            points.push_back(GfVec3f(static_cast<float>(std::sin(theta) * std::sin(phi)), static_cast<float>(std::cos(theta)), static_cast<float>(std::sin(theta) * std::cos(phi))));
+        }
+    }
+    for (int row = 0; row < rows; ++row) {
+        for (int column = 0; column < columns; ++column) {
+            const int a = row * (columns + 1) + column;
+            const int b = a + columns + 1;
+            const int c = b + 1;
+            const int d = a + 1;
+
+            // The triangles that would meet at a pole have no area.
+            if (row < rows - 1) {
+                triangles.push_back(GfVec3i(a, b, c));
+            }
+            if (row > 0) {
+                triangles.push_back(GfVec3i(a, c, d));
+            }
+        }
+    }
+    scene.setTopology(id, points, triangles);
+    scene.setNormals(id, UtilityScene::eColorBindingVertex, points);
+    scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { GfVec4f(0.5f, 0.5f, 0.5f, 1.f) });
+    scene.setInstances(id, { GfMatrix4d().SetScale(radius) });
 }
 
 WavefrontFrame
@@ -456,13 +517,13 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
     more.bind("depth");
     more.bind("primId");
     more.bind("instanceId");
-    more.bind("P");
+    more.bind("motionFwd");
     more.bind("lightgroup:key");
 
     UtilityAovFilm fourFilm(four.bindings(), false);
     UtilityAovFilm moreFilm(more.bindings(), false);
 
-    EXPECT_TRUE(moreFilm.aovs().has(UtilityAov::P));
+    EXPECT_TRUE(moreFilm.aovs().has(UtilityAov::MotionFwd));
     EXPECT_TRUE(moreFilm.aovs().has(UtilityAov::LightGroup));
     EXPECT_FALSE(moreFilm.aovs().has(UtilityAov::N));
     draw(scene, fourFilm);
@@ -479,7 +540,7 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
     const std::vector<std::int32_t> primMore = more.pixels<std::int32_t>(primId);
     const std::vector<std::int32_t> instanceFour = four.pixels<std::int32_t>(instanceId);
     const std::vector<std::int32_t> instanceMore = more.pixels<std::int32_t>(instanceId);
-    const std::vector<GfVec3f> p = more.pixels<GfVec3f>(instanceId + 1);
+    const std::vector<GfVec2f> motion = more.pixels<GfVec2f>(instanceId + 1);
     const std::vector<GfVec3f> lightGroup = more.pixels<GfVec3f>(instanceId + 2);
 
     ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), colorMore.size());
@@ -487,7 +548,7 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
     ASSERT_EQ(depthFour.size(), depthMore.size());
     ASSERT_EQ(primFour.size(), primMore.size());
     ASSERT_EQ(instanceFour.size(), instanceMore.size());
-    ASSERT_EQ(colorMore.size(), p.size());
+    ASSERT_EQ(colorMore.size(), motion.size());
     ASSERT_EQ(colorMore.size(), lightGroup.size());
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
@@ -509,8 +570,203 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
                 EXPECT_EQ(-1, primMore[at]) << "pixel " << x << ", " << y;
                 EXPECT_EQ(-1, instanceMore[at]) << "pixel " << x << ", " << y;
             }
-            EXPECT_EQ(GfVec3f(0.f), p[at]) << "pixel " << x << ", " << y;
+            EXPECT_EQ(GfVec2f(0.f), motion[at]) << "pixel " << x << ", " << y;
             EXPECT_EQ(GfVec3f(0.f), lightGroup[at]) << "pixel " << x << ", " << y;
+        }
+    }
+}
+
+TEST_P(NatronUtilityAovFilm, PositionsAndNormalsOnASphereMatchTheSphere)
+{
+    if (!available()) {
+        return;
+    }
+    const double radius = 6.;
+    UtilityScene scene;
+    Bound bound;
+
+    addSphere(scene, radius);
+    bindColor(bound);
+
+    const std::size_t first = colorBuffers();
+
+    bound.bind("P");
+    bound.bind("N");
+    bound.bind("Ng");
+    bound.bind("Peye");
+    bound.bind("Neye");
+    bound.bind("Zlinear");
+    bound.bind("Zdistance");
+    bound.bind("coverage");
+
+    UtilityAovFilm film(bound.bindings(), false);
+
+    draw(scene, film);
+
+    const std::vector<GfVec3f> p = bound.pixels<GfVec3f>(first);
+    const std::vector<GfVec3f> n = bound.pixels<GfVec3f>(first + 1);
+    const std::vector<GfVec3f> ng = bound.pixels<GfVec3f>(first + 2);
+    const std::vector<GfVec3f> peye = bound.pixels<GfVec3f>(first + 3);
+    const std::vector<GfVec3f> neye = bound.pixels<GfVec3f>(first + 4);
+    const std::vector<float> zlinear = bound.pixels<float>(first + 5);
+    const std::vector<float> zdistance = bound.pixels<float>(first + 6);
+    const std::vector<float> coverage = bound.pixels<float>(first + 7);
+    int covered = 0;
+
+    ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), coverage.size());
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const std::size_t at = static_cast<std::size_t>(y) * kSize + x;
+
+            if (coverage[at] == 0.f) {
+                EXPECT_EQ(GfVec3f(0.f), p[at]) << "pixel " << x << ", " << y;
+                EXPECT_EQ(std::numeric_limits<float>::infinity(), zlinear[at]) << "pixel " << x << ", " << y;
+                continue;
+            }
+            // The closest-sample AOVs all take the same sample.
+            const GfVec3f& position = p[at];
+            const float length = position.GetLength();
+
+            EXPECT_NEAR(radius, length, 0.02) << "pixel " << x << ", " << y;
+            EXPECT_GT(position[2], 0.f) << "pixel " << x << ", " << y;
+            EXPECT_NEAR(x - kHalfSize + 0.5, position[0], 0.5 + 1e-3) << "pixel " << x << ", " << y;
+            EXPECT_NEAR(kCameraZ - position[2], zlinear[at], 1e-3) << "pixel " << x << ", " << y;
+            EXPECT_NEAR((position - GfVec3f(0.f, 0.f, static_cast<float>(kCameraZ))).GetLength(), zdistance[at], 1e-3) << "pixel " << x << ", " << y;
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(position[c] - (c == 2 ? kCameraZ : 0.), peye[at][c], 1e-3) << "pixel " << x << ", " << y;
+            }
+            if (coverage[at] < 1.f - 1e-5f) {
+                continue;
+            }
+            ++covered;
+
+            // The filtered normals average the pixel's samples, which are within a pixel of the closest.
+            const GfVec3f analytic = position / length;
+
+            EXPECT_GT(GfDot(n[at].GetNormalized(), analytic), 0.98f) << "pixel " << x << ", " << y;
+            EXPECT_GT(GfDot(ng[at].GetNormalized(), analytic), 0.98f) << "pixel " << x << ", " << y;
+            EXPECT_NEAR(1.f, n[at].GetLength(), 0.02f) << "pixel " << x << ", " << y;
+            // The camera only moves back along z, so the view keeps the world's directions.
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(n[at].GetNormalized()[c], neye[at][c], 0.02f) << "pixel " << x << ", " << y;
+            }
+        }
+    }
+    EXPECT_GT(covered, 60);
+}
+
+TEST_P(NatronUtilityAovFilm, APrimvarAovShowsTheAuthoredValueAndZeroWhereAPrimHasNone)
+{
+    if (!available()) {
+        return;
+    }
+    const int withColumn = kStripeColumn;
+    const int withoutColumn = kStripeColumn + 3;
+    const GfVec3f authored(0.25f, 0.5f, 0.75f);
+    UtilityScene scene;
+    Bound bound;
+
+    const UtilityScene::GeometryId with = addStripeAt(scene, "/with", 1, static_cast<float>(withColumn - kHalfSize));
+
+    addStripeAt(scene, "/without", 2, static_cast<float>(withoutColumn - kHalfSize));
+    scene.setAovPrimvar(with, true, UtilityScene::eColorBindingConstant, VtVec3fArray { authored });
+    bindColor(bound);
+
+    const std::size_t first = colorBuffers();
+
+    bound.bind("primvars:mask");
+    bound.bind("coverage");
+
+    UtilityAovFilm film(bound.bindings(), false);
+
+    EXPECT_TRUE(film.aovs().has(UtilityAov::Primvar));
+    draw(scene, film);
+
+    const std::vector<GfVec3f> primvar = bound.pixels<GfVec3f>(first);
+    const std::vector<float> coverage = bound.pixels<float>(first + 1);
+
+    ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), primvar.size());
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const std::size_t at = static_cast<std::size_t>(y) * kSize + x;
+            const bool hit = x == withColumn || x == withoutColumn;
+
+            EXPECT_NEAR(hit ? 1.f : 0.f, coverage[at], 1e-5f) << "pixel " << x << ", " << y;
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(x == withColumn ? authored[c] : 0.f, primvar[at][c], 1e-5f) << "pixel " << x << ", " << y;
+            }
+        }
+    }
+}
+
+TEST_P(NatronUtilityAovFilm, AMissLeavesTheDataAovsTheirClearValues)
+{
+    if (!available()) {
+        return;
+    }
+    UtilityScene scene;
+    Bound bound;
+
+    addStripe(scene);
+    bindColor(bound);
+
+    const std::size_t first = colorBuffers();
+    const char* const vectors[] = { "P", "Peye", "N", "Ng", "Neye", "albedo", "primvars:mask" };
+    const char* const depths[] = { "Zlinear", "Zdistance" };
+    const char* const pairs[] = { "uv", "st" };
+
+    for (const char* name : vectors) {
+        bound.bind(name);
+    }
+    for (const char* name : depths) {
+        bound.bind(name);
+    }
+    for (const char* name : pairs) {
+        bound.bind(name);
+    }
+    bound.bind("coverage");
+
+    UtilityAovFilm film(bound.bindings(), false);
+
+    draw(scene, film);
+
+    std::size_t index = first;
+    std::vector<std::vector<GfVec3f>> vectorPixels;
+    std::vector<std::vector<float>> depthPixels;
+    std::vector<std::vector<GfVec2f>> pairPixels;
+
+    for (std::size_t i = 0; i < sizeof(vectors) / sizeof(vectors[0]); ++i) {
+        vectorPixels.push_back(bound.pixels<GfVec3f>(index++));
+    }
+    for (std::size_t i = 0; i < sizeof(depths) / sizeof(depths[0]); ++i) {
+        depthPixels.push_back(bound.pixels<float>(index++));
+    }
+    for (std::size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
+        pairPixels.push_back(bound.pixels<GfVec2f>(index++));
+    }
+
+    const std::vector<float> coverage = bound.pixels<float>(index);
+
+    ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), coverage.size());
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const std::size_t at = static_cast<std::size_t>(y) * kSize + x;
+
+            if (x == kStripeColumn) {
+                EXPECT_NEAR(1.f, coverage[at], 1e-5f) << "pixel " << x << ", " << y;
+                EXPECT_NEAR(kCameraZ, depthPixels[0][at], 1e-3) << "pixel " << x << ", " << y;
+                continue;
+            }
+            EXPECT_EQ(0.f, coverage[at]) << "pixel " << x << ", " << y;
+            for (std::size_t i = 0; i < vectorPixels.size(); ++i) {
+                EXPECT_EQ(GfVec3f(0.f), vectorPixels[i][at]) << vectors[i] << " at pixel " << x << ", " << y;
+            }
+            for (std::size_t i = 0; i < depthPixels.size(); ++i) {
+                EXPECT_EQ(std::numeric_limits<float>::infinity(), depthPixels[i][at]) << depths[i] << " at pixel " << x << ", " << y;
+            }
+            for (std::size_t i = 0; i < pairPixels.size(); ++i) {
+                EXPECT_EQ(GfVec2f(0.f), pairPixels[i][at]) << pairs[i] << " at pixel " << x << ", " << y;
+            }
         }
     }
 }

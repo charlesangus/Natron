@@ -26,6 +26,7 @@
 #include "WavefrontCpu.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <iterator>
@@ -226,6 +227,15 @@ renderTile(const WavefrontFrame& frame,
     buffers.primIdOut = primId.data();
     buffers.instanceIdOut = instanceId.data();
 
+    const WavefrontAovs wanted = film.aovs();
+    const std::uint32_t dataAovs = wavefrontDataAovs(wanted);
+    std::vector<float> aovOut(count * kernelDataAovFloats(dataAovs));
+    const std::array<float, 16> viewRows = wavefrontViewRows(frame);
+
+    params.aovs = dataAovs;
+    buffers.aovOut = aovOut.empty() ? nullptr : aovOut.data();
+    buffers.viewRows = viewRows.data();
+
     // The rays the paths go on with, as many as the batch last shaded and in its layout.
     std::vector<float> nextRays(limit > 0 ? count * kKernelRayArrays : 0);
     std::vector<KernelPathState> nextPaths(limit > 0 ? count : 0);
@@ -370,6 +380,7 @@ renderTile(const WavefrontFrame& frame,
         KernelShadeParams bounceParams = params;
 
         bounceParams.bounce[0] = bounce;
+        bounceParams.aovs = 0;
         buffers.rays = bounceRays.data();
         buffers.hitSurface = bounceSurface.data();
         buffers.hitIds = bounceIds.data();
@@ -391,7 +402,6 @@ renderTile(const WavefrontFrame& frame,
     tile.rect = rect;
     tile.hitGeometry = hits.geometry;
     tile.weight = weights.data();
-    const WavefrontAovs wanted = film.aovs();
     const std::pair<UtilityAov, const void*> planes[] = {
         { UtilityAov::Color, color.data() },
         { UtilityAov::Depth, depth.data() },
@@ -402,6 +412,13 @@ renderTile(const WavefrontFrame& frame,
     for (const std::pair<UtilityAov, const void*>& plane : planes) {
         if (wanted.has(plane.first)) {
             tile.setPlane(plane.first, plane.second);
+        }
+    }
+    for (std::size_t index = 0; index < kUtilityAovCount; ++index) {
+        const UtilityAov aov = static_cast<UtilityAov>(index);
+
+        if (index < 32 && ((dataAovs >> index) & 1u)) {
+            tile.setPlane(aov, aovOut.data() + wavefrontDataAovOffset(dataAovs, aov, count));
         }
     }
     tile.background = wavefrontShowsBackground(frame, tables);

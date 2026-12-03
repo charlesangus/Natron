@@ -156,7 +156,8 @@ struct KernelShadeParams {
     float viewZAtNear;
     float viewZAtFar;
     std::uint32_t count;
-    std::uint32_t padding;
+    // The data AOVs the camera rays write into KernelShadeBuffers::aovOut, as wavefrontDataAovs() returns them.
+    std::uint32_t aovs;
     float pixelFootprint[4];
     // First light of the pass, lights in the pass, words per link mask, lights in the scene.
     std::uint32_t lighting[4];
@@ -166,6 +167,61 @@ struct KernelShadeParams {
     // refraction.
     std::uint32_t bounce[4];
 };
+
+// The kAov constants of Kernels/AovData.slang: the UtilityAov indices of the AOVs ShadeSurface writes into
+// KernelShadeBuffers::aovOut, each a bit of KernelShadeParams::aovs.
+const std::uint32_t kKernelAovZlinear = 2;
+const std::uint32_t kKernelAovZdistance = 3;
+const std::uint32_t kKernelAovP = 4;
+const std::uint32_t kKernelAovPeye = 5;
+const std::uint32_t kKernelAovN = 6;
+const std::uint32_t kKernelAovNg = 7;
+const std::uint32_t kKernelAovNeye = 8;
+const std::uint32_t kKernelAovUv = 9;
+const std::uint32_t kKernelAovSt = 10;
+const std::uint32_t kKernelAovAlbedo = 15;
+const std::uint32_t kKernelAovCoverage = 16;
+const std::uint32_t kKernelAovPrimvar = 17;
+const std::uint32_t kKernelDataAovs = (1u << kKernelAovZlinear) | (1u << kKernelAovZdistance) | (1u << kKernelAovP) | (1u << kKernelAovPeye) | (1u << kKernelAovN)
+    | (1u << kKernelAovNg) | (1u << kKernelAovNeye) | (1u << kKernelAovUv) | (1u << kKernelAovSt) | (1u << kKernelAovAlbedo) | (1u << kKernelAovCoverage)
+    | (1u << kKernelAovPrimvar);
+
+// aovComponents() in Kernels/AovData.slang.
+inline std::size_t
+kernelDataAovComponents(std::uint32_t aov)
+{
+    if (aov == kKernelAovZlinear || aov == kKernelAovZdistance || aov == kKernelAovCoverage) {
+        return 1;
+    }
+    if (aov == kKernelAovUv || aov == kKernelAovSt) {
+        return 2;
+    }
+
+    return 3;
+}
+
+// aovStart() in Kernels/AovData.slang for one ray: the floats per ray of the AOVs of mask below aov.
+inline std::size_t
+kernelDataAovStart(std::uint32_t mask,
+                   std::uint32_t aov)
+{
+    std::size_t floats = 0;
+
+    for (std::uint32_t below = 0; below < aov && below < 32; ++below) {
+        if ((mask >> below) & 1u) {
+            floats += kernelDataAovComponents(below);
+        }
+    }
+
+    return floats;
+}
+
+// The floats per ray of every AOV of mask in aovOut.
+inline std::size_t
+kernelDataAovFloats(std::uint32_t mask)
+{
+    return kernelDataAovStart(mask, 32);
+}
 
 // Mirrors PathState in Kernels/UtilityTypes.slang.
 struct KernelPathState {
@@ -232,10 +288,13 @@ struct KernelGeometryRecord {
     std::uint32_t pointStride;
     std::uint32_t normalSteps;
     std::uint32_t normalStride;
+    std::uint32_t primvarOffset;
+    std::uint32_t primvarBinding;
 };
 
 const std::uint32_t kKernelStBindingNone = 0xffffffffu;
 const std::uint32_t kKernelNormalBindingNone = 0xffffffffu;
+const std::uint32_t kKernelPrimvarBindingNone = 0xffffffffu;
 // The flags above the binding in GeometryRecord::colorBinding in Kernels/UtilityTypes.slang.
 const std::uint32_t kKernelColorBindingMask = 0xffu;
 const std::uint32_t kKernelColorNoDisplayColor = 0x100u;
@@ -297,7 +356,8 @@ enum KernelTableSlot : std::uint32_t {
     eKernelTableTexels = 10,
     eKernelTableInstanceMotion = 11,
     eKernelTableMotionRows = 12,
-    eKernelTableCount = 13,
+    eKernelTablePrimvars = 13,
+    eKernelTableCount = 14,
 };
 
 // kRayArrays in Kernels/UtilityTypes.slang: the float arrays of a ray batch.
@@ -372,6 +432,12 @@ struct KernelShadeBuffers {
     std::uint32_t* shadowLights = nullptr;
     const float* normals = nullptr; // four per value
     std::size_t normalCount = 0;
+    const float* primvars = nullptr; // four per value
+    std::size_t primvarCount = 0;
+    // The data AOVs of the camera rays, as wavefrontDataAovOffset() lays them out, and the frame's
+    // world-to-view transform as four rows that take a column vector.
+    float* aovOut = nullptr;
+    const float* viewRows = nullptr;
     // Past the first bounce, each ray's path; when a bounce follows, each ray's continuation in the
     // nine-array layout and its path.
     const KernelPathState* paths = nullptr;

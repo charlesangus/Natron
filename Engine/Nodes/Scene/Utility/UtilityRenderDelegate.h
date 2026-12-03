@@ -269,6 +269,13 @@ public:
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> takeSyncsAgain();
 
     /**
+     * @brief The primvar the bound primvars:<name> AOV shows, which meshes pull as they sync: empty when
+     * none is bound. Only one is pulled, so a render shows the first such AOV and leaves others clear. MT-safe.
+     **/
+    void setAovPrimvar(const PXR_NS::TfToken& name);
+    PXR_NS::TfToken aovPrimvar() const;
+
+    /**
      * @brief Runs body on a thread of its own and returns at once, because Hydra's sync and everything
      * else under Render() holds locks the host's main thread can block on. Returns false, without
      * running it, when stopped. A frame must not be running.
@@ -317,6 +324,8 @@ private:
     std::atomic<std::chrono::steady_clock::rep> _stoppedFrameEndedAt { 0 };
     std::mutex _syncAgainMutex;
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::HdDirtyBits>> _syncAgain;
+    mutable std::mutex _aovPrimvarMutex;
+    PXR_NS::TfToken _aovPrimvar;
     // Serializes starting and waiting for frames, and is held only for as long as a cancelled frame takes to return.
     std::mutex _threadMutex;
     // One thread draws every frame, so a frame does not pay for a thread's creation.

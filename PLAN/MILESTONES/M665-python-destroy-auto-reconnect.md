@@ -25,7 +25,7 @@ Found during M649 - On-Graph Merge Resolution. `Node::destroyNode(bool blockingD
 
 ## Phase 665.1: Audit and fix
 
-- [ ] M665.P1.T1 — Audit in-tree Python callers of destroy() outside a recording
+- [x] M665.P1.T1 — Audit in-tree Python callers of destroy() outside a recording
   - files: read-only: `Tests/gui/*.py` (about 48 files), `Tests/python/`, `tools/bench/**/*.py` (6 files), `Gui/Resources/PyPlugs/*.py`, `Tests/*_Test.cpp` that run Python (`Tests/PythonUndo_Test.cpp` and the like), and the Python reference docs (grep `Documentation/` for `destroy(`). Write the list to `build/m665/destroy-audit.md`.
   - approach: `git grep -n '\.destroy(' -- '*.py' Tests Documentation`. For each call, note:
     - whether it runs under an undo recording;
@@ -34,12 +34,12 @@ Found during M649 - On-Graph Merge Resolution. `Node::destroyNode(bool blockingD
     Verdict per call: "unaffected", "wants reconnect (benefits)" or "needs destroy(False)".
   - verify: Every match of the grep appears in the list with file:line and a verdict.
   - size: M
-- [ ] M665.P1.T2 — Make the scripts that rely on no reconnect call destroy(False)
+- [x] M665.P1.T2 — Make the scripts that rely on no reconnect call destroy(False)
   - files: each file the T1 list marks "needs destroy(False)"
   - approach: Change exactly those calls to `destroy(False)`. With current code this changes no behaviour, so the scripts stay green before and after P1.T3.
   - verify: Run each changed GUI script under Xvfb (`Tests/gui/run-gui-test.sh <script>`), and each changed bench script's self-check or dry run where it has one: all pass. The diff touches only the calls on the T1 list.
   - size: M
-- [ ] M665.P1.T3 — Honour autoReconnect on destroyNode's immediate branch
+- [x] M665.P1.T3 — Honour autoReconnect on destroyNode's immediate branch
   - files: `Engine/NodeMain.cpp` (`Node::destroyNode` ~860-905), `Tests/PythonUndo_Test.cpp`, the `Effect.destroy` Python reference page if it describes the flag
   - approach: Pass `autoReconnect` to `doDestroyNodeInternalEnd` on the immediate branch (~891), as the deferred branch does. Add tests next to `WithoutARecorderDestroyDestroys` (~264):
     - A → B → C, `B.destroy()` without a recorder leaves C's input on A;
@@ -53,3 +53,4 @@ Found during M649 - On-Graph Merge Resolution. `Node::destroyNode(bool blockingD
 **Verification gate:** ctest PythonUndo, GraphEditRecorder, GraphEditReplay, GraphOpApply, LinkedNode and PyPlugInstantiate pass; every GUI script on the P1.T1 audit list (changed or "wants reconnect") passes under Xvfb.
 - 2026-12-02 (PM, from the implementer) — Audit of all 105 `destroy(` calls (kept in the worktree at build/m665/destroy-audit.md): a call needs `destroy(False)` only when the reconnect would reach a Viewer or something the script checks later; bridges between nodes the same teardown removes next, with no Viewer downstream, are left alone. Three scripts changed (m116_gpu_overlay, m165_raw_aids, m219_curves_follow_vectors); scene_expand_hierarchy already expects the reconnect. The recorded reconnect is already covered by `DestroyKeepsTheNodeAndUndoReconnectsIt`, so no new recorded test.
 - 2026-12-03 (PM, review round 1) — Correction to the audit entry above: a fresh node's preview thread is still live, so a non-blocking Python `destroy()` normally takes the deferred path, which already passed `autoReconnect`; only the immediate branch (all processing threads already quit) dropped it. So no GUI script needed `destroy(False)`; those edits were reverted. The tests call `quitAnyProcessing_blocking(false)` first to reach the immediate branch and check right after the destroy returns, plus one deferred-path case. Every C++ caller passes `autoReconnect = false`, so only Python destroys change. m165 sets the Zoomed-Out Demosaic preference to Full only for its RawDemosaic sections and restores it in a finally.
+- 2026-12-03 (PM) — Merged as PR #495 (7dd0e024b0) after two green PR CI attempts on run 47036605656.

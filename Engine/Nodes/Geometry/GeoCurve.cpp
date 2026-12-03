@@ -283,9 +283,14 @@ GeoCurve::renderGeometry(const GeoRenderActionArgs& args,
 {
     GeoCurveParams params;
     const int type = valueAt<int>(_type, (int)params.type, args.time, args.view);
-    if (type >= eGeoCurveTypePolygon && type <= eGeoCurveTypePolyline) {
-        params.type = (GeoCurveTypeEnum)type;
+    if (type < eGeoCurveTypePolygon || type > eGeoCurveTypePolyline) {
+        if (errorMessage) {
+            *errorMessage = tr("The Type knob holds %1, which is not one of its options: 0 (Polygon) or 1 (Polyline).").arg(type).toStdString();
+        }
+
+        return eStatusFailed;
     }
+    params.type = (GeoCurveTypeEnum)type;
     params.order = valueAt<int>(_order, params.order, args.time, args.view);
     params.close = valueAt<bool>(_close, params.close, args.time, args.view);
     const std::string text = valueAt<std::string>(_coordinates, std::string(), args.time, args.view);

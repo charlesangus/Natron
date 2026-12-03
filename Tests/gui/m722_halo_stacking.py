@@ -6,7 +6,8 @@ instead of the white that pipes of a selected node take. The viewport is grabbed
 top halo band are read: in every row where the halo shows on either side of the pipe, the pipe must
 show over it. With the halo above the pipes, those rows are white straight across. The halo must also
 show along the body's left edge. Moving the node moves the halo with it and deleting the node
-removes it. Driven by Tests/gui/run-gui-test.sh.
+removes it, and so do undoing and redoing the delete. A coloured Backdrop keeps its halo beside its
+left edge without washing out its body or its name band. Driven by Tests/gui/run-gui-test.sh.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     docker exec natron-dev bash -c 'cd /home/bosley/git/Natron && \
@@ -39,10 +40,17 @@ PIPE_AT = 0.2
 BAND_END = 0.35
 WHITE_MIN = 235
 COLOUR_TOLERANCE = 24
+BACKDROP_POS = (-700.0, 0.0)
+BACKDROP_SIZE = (300.0, 200.0)
+BACKDROP_COLOUR = (0.1, 0.8, 0.1)
+BACKDROP_FULL_SCALE = 1.5
+GREEN_MARGIN = 15
+BAND_WHITE_MAX = 0.5
+POLL_TIMEOUT_S = 10.0
 
 try:
     from PySide6.QtCore import QEvent, QPointF, Qt
-    from PySide6.QtGui import QColor, QFontMetrics, QMouseEvent
+    from PySide6.QtGui import QColor, QFontMetrics, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import QApplication, QMainWindow
 
     import guitest as gt
@@ -193,13 +201,58 @@ try:
         check(len(side) > 0, "%s: the halo shows along the body's left edge (%d pixels)" % (label, len(side)))
 
     def halo_beside_left_edge(graph, node):
-        image = grab_view(graph)
-        s = device_scale(graph, image)
         x, y = node.getPosition()
         _w, h = node.getSize()
+        return halo_beside_rect_left(graph, x, y, h)
+
+    def halo_beside_rect_left(graph, x, y, h):
+        image = grab_view(graph)
+        s = device_scale(graph, image)
         left, top = to_device(graph, image, x, y)
         row = int(math.floor(top + h * s / 2.0))
         return any(is_white(pixel(image, c, row)) for c in range(int(math.floor(left - HALO_OFFSET * s)), int(math.floor(left)) + 1))
+
+    def is_green(c):
+        return c is not None and not is_white(c) and c.green() - max(c.red(), c.blue()) >= GREEN_MARGIN
+
+    def white_at(graph, scene_x, scene_y):
+        image = grab_view(graph)
+        px, py = to_device(graph, image, scene_x, scene_y)
+        return is_white(pixel(image, int(px), int(py)))
+
+    def check_backdrop(label, graph, backdrop):
+        image = grab_view(graph)
+        x, y = backdrop.getPosition()
+        w, h = backdrop.getSize()
+        check(halo_beside_rect_left(graph, x, y, h), "%s: the halo shows beside the backdrop's left edge" % label)
+        for fx, fy in ((0.25, 0.6), (0.75, 0.6), (0.5, 0.85)):
+            px, py = to_device(graph, image, x + fx * w, y + fy * h)
+            c = pixel(image, int(px), int(py))
+            check(is_green(c), "%s: the body shows the backdrop colour at (%.2f, %.2f) (%s)"
+                  % (label, fx, fy, c.name() if c is not None else None))
+        _px, py = to_device(graph, image, x, y + 0.05 * h)
+        cols = range(int(to_device(graph, image, x + 0.05 * w, y)[0]), int(to_device(graph, image, x + 0.95 * w, y)[0]) + 1)
+        whites = sum(1 for c in cols if is_white(pixel(image, c, int(py))))
+        fraction = float(whites) / max(1, len(cols))
+        check(fraction < BAND_WHITE_MAX, "%s: the name band is not mostly white (%.2f white)" % (label, fraction))
+
+    def edit_action(prefix):
+        win = main_window()
+        for act in win.menuBar().actions():
+            menu = gt.menu_of(act)
+            if menu is None or not act.text().replace("&", "").lower().startswith("edit"):
+                continue
+            for a in menu.actions():
+                if a.text().replace("&", "").lower().startswith(prefix) and a.isEnabled():
+                    a.trigger()
+                    QApplication.processEvents()
+                    return True
+        return False
+
+    def send_backspace(widget):
+        QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyPress, Qt.Key_Backspace, Qt.NoModifier))
+        QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyRelease, Qt.Key_Backspace, Qt.NoModifier))
+        QApplication.processEvents()
 
     def steps():
         ok = yield ("until", lambda: root_graph() is not None, STARTUP_TIMEOUT_S)
@@ -246,15 +299,73 @@ try:
         check_stacking("low detail", graph, target)
         gt.shot("m722_halo_low_detail.png")
 
+        gt.section("backdrop")
+        backdrop = app.createNode("Backdrop", -1, None)
+        gt.require(backdrop is not None, "create Backdrop", gt.plugin_problem("Backdrop"))
+        backdrop.setPosition(BACKDROP_POS[0], BACKDROP_POS[1])
+        backdrop.setSize(BACKDROP_SIZE[0], BACKDROP_SIZE[1])
+        backdrop.setColor(BACKDROP_COLOUR[0], BACKDROP_COLOUR[1], BACKDROP_COLOUR[2])
+        gt.close_all_panels()
+        app.selectNode(backdrop, True)
+        QApplication.processEvents()
+        frame(graph, backdrop, BACKDROP_FULL_SCALE)
+        yield ("sleep", 400)
+        check(selected_names() == [backdrop.getScriptName()],
+              "only the backdrop is selected (got %r)" % selected_names())
+        check_backdrop("backdrop full detail", graph, backdrop)
+        gt.shot("m722_halo_backdrop_full_detail.png")
+        frame(graph, backdrop, switch_zoom * LOW_DETAIL_FACTOR)
+        yield ("sleep", 300)
+        align_edges(graph, backdrop, LOW_DETAIL_EDGE_FRACTION)
+        yield ("sleep", 500)
+        check_backdrop("backdrop low detail", graph, backdrop)
+        gt.shot("m722_halo_backdrop_low_detail.png")
+
         gt.section("delete")
+        app.selectNode(target, True)
+        QApplication.processEvents()
         frame(graph, target, FULL_DETAIL_SCALE)
         yield ("sleep", 300)
         x, y = target.getPosition()
-        w, _h = target.getSize()
+        w, h = target.getSize()
+        name = target.getScriptName()
         probe = (x + 0.75 * w, y - HALO_OFFSET / 2.0)
-        image = grab_view(graph)
-        px, py = to_device(graph, image, probe[0], probe[1])
-        check(is_white(pixel(image, int(px), int(py))), "the halo shows at the probe before the delete")
+        check(white_at(graph, probe[0], probe[1]), "the halo shows at the probe before the delete")
+        send_backspace(graph)
+        ok = yield ("until", lambda: app.getNode(name) is None, POLL_TIMEOUT_S)
+        check(ok, "Backspace in the graph deleted " + name)
+        yield ("sleep", 400)
+        check(not white_at(graph, probe[0], probe[1]), "the halo is hidden after the delete")
+        check(not halo_beside_rect_left(graph, x, y, h), "no halo beside the left edge after the delete")
+
+        gt.require(edit_action("undo"), "Edit > Undo is enabled after the delete")
+        ok = yield ("until", lambda: app.getNode(name) is not None, POLL_TIMEOUT_S)
+        gt.require(ok, "undo brought " + name + " back")
+        yield ("sleep", 400)
+        check(selected_names() == [], "the restored node is not selected (got %r)" % selected_names())
+        check(not white_at(graph, probe[0], probe[1]), "no halo at the probe after the undo")
+        app.selectNode(app.getNode(name), True)
+        QApplication.processEvents()
+        yield ("sleep", 400)
+        check(white_at(graph, probe[0], probe[1]), "selecting the restored node shows its halo at the probe")
+        check(halo_beside_rect_left(graph, x, y, h), "selecting the restored node shows its halo beside the left edge")
+
+        gt.require(edit_action("redo"), "Edit > Redo is enabled after the undo")
+        ok = yield ("until", lambda: app.getNode(name) is None, POLL_TIMEOUT_S)
+        check(ok, "redo deleted " + name + " again")
+        yield ("sleep", 400)
+        check(not white_at(graph, probe[0], probe[1]), "the halo is hidden after the redo")
+
+        gt.require(edit_action("undo"), "Edit > Undo is enabled after the redo")
+        ok = yield ("until", lambda: app.getNode(name) is not None, POLL_TIMEOUT_S)
+        gt.require(ok, "the second undo brought " + name + " back")
+        target = app.getNode(name)
+        app.selectNode(target, True)
+        QApplication.processEvents()
+        yield ("sleep", 400)
+
+        gt.section("destroy")
+        check(white_at(graph, probe[0], probe[1]), "the halo shows at the probe before destroy()")
         target.destroy()
         QApplication.processEvents()
         yield ("sleep", 400)

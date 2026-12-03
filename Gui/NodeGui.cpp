@@ -134,7 +134,8 @@ CLANG_DIAG_ON(uninitialized)
 
 #define NATRON_STATE_INDICATOR_OFFSET 5
 
-// Between the nodes' pipes (z 15) and the backdrops below them.
+// The z Edge gives the pipes, and that of a node's halo, between the pipes and the backdrops.
+static const double kPipesZ = 15;
 static const double kStateIndicatorZ = 14;
 
 // Strictly thinner than the state indicator band around the node, so the two never look alike.
@@ -657,7 +658,10 @@ QVariant
 NodeGui::itemChange(GraphicsItemChange change,
                     const QVariant& value)
 {
-    if (_stateIndicator) {
+    if (_stateIndicator && (change == QGraphicsItem::ItemVisibleHasChanged)) {
+        syncStateIndicatorVisibility();
+    }
+    if (isStateIndicatorSibling()) {
         switch (change) {
         case QGraphicsItem::ItemPositionHasChanged:
             _stateIndicator->setPos(pos());
@@ -670,9 +674,6 @@ NodeGui::itemChange(GraphicsItemChange change,
             break;
         case QGraphicsItem::ItemOpacityHasChanged:
             _stateIndicator->setOpacity(opacity());
-            break;
-        case QGraphicsItem::ItemVisibleHasChanged:
-            syncStateIndicatorVisibility();
             break;
         case QGraphicsItem::ItemParentHasChanged:
             if (parentItem()) {
@@ -706,6 +707,12 @@ NodeGui::itemChange(GraphicsItemChange change,
     }
 
     return QGraphicsItem::itemChange(change, value);
+}
+
+bool
+NodeGui::isStateIndicatorSibling() const
+{
+    return _stateIndicator && (_stateIndicator->parentItem() != this);
 }
 
 void
@@ -1207,12 +1214,16 @@ NodeGui::createGui()
         _messageCaption->setData(0, QString::fromUtf8("nodeMessageCaption"));
     }
 
-    // Pipes sit at z 15 and the node at depth, so the halo goes between them.
-    _stateIndicator = new NodeGraphRectItem(parentItem(), cornerRadiusPx);
-    _stateIndicator->setZValue(kStateIndicatorZ);
+    // A backdrop's halo stays its child, just under its body: a sibling would have to stack under
+    // every backdrop sharing the depth, so that a backdrop nested in another would hide it.
+    const bool haloIsSibling = (depth > kPipesZ);
+    _stateIndicator = new NodeGraphRectItem(haloIsSibling ? parentItem() : this, cornerRadiusPx);
+    _stateIndicator->setZValue(haloIsSibling ? kStateIndicatorZ : depth - 1);
     _stateIndicator->setAcceptedMouseButtons(Qt::NoButton);
     _stateIndicator->hide();
-    syncStateIndicatorTransform();
+    if (haloIsSibling) {
+        syncStateIndicatorTransform();
+    }
 
     QRectF bbox = boundingRect();
     QGradientStops bitDepthGrad;

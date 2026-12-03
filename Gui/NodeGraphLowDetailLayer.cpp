@@ -648,8 +648,9 @@ NodeGraphLowDetailLayer::paintHalos(QPainter* painter,
         if (!node || !node->isVisible() || !isFaded(node)) {
             continue;
         }
+        // A halo that is its node's child stacks with the node, so it is no business of the pipes' pass.
         const NodeGraphRectItem* halo = node->getStateIndicator();
-        if (!halo || !halo->isVisible()) {
+        if (!node->isStateIndicatorSibling() || !halo->isVisible()) {
             continue;
         }
         // Without the item's hairline outline: aliased drawing widens it to a whole pixel, which at

@@ -212,3 +212,4 @@ A member of F42 - Geometry USD Bridge Controls, added from its UAT round 1. USDT
 
   - Numbered names for unpathed geometry skip names the Scene input already holds, in every mode and Other Primitives setting; geometry meant to edit an input prim names it via `path` (gate m728-g1 caught four tests relying on the old `mesh_0` collision; fixed in 6eb0e22968).
 - Gates: m728-g1 (d999079b3d..4e096716dd) GUI m728_component_roundtrip, m609, m361, m337 all pass; ctest failed only GeoToUSDAttributes (test fix above). m728-g2 on 6eb0e22968 green.
+- Merged into feature/f42 as e7af649a6e (PR #520); review round 1: 3 findings fixed (eec19ffdc6), gate m728-g3 green.

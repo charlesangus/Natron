@@ -828,6 +828,10 @@ public:
     std::shared_ptr<SceneMenuJob> refreshPaintThroughCameraMenu(int inputNb);
 
 protected:
+    // Clears the paintIdle knob, then polls isPaintIdle() until it sets it again. Called before
+    // every bake is queued. Main thread.
+    void notePaintBusy();
+
     virtual ImageMetadata deriveOutputMetadata(double time, ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     // Also has the baker catch the Direct sessions up with an edit of their strokes.
@@ -1211,8 +1215,6 @@ private:
 
     // Queues the request requestDirectPaint() recorded on the baker. Main thread.
     void enqueueDirectPaint();
-    // Clears the paintIdle knob, then polls isPaintIdle() until it sets it again. Main thread.
-    void notePaintBusy();
     void pollPaintIdle();
     // Drops the paint-through inputs and samplers of every texel set of session. The baker.
     void dropDirectPaintThrough(const RotoLayerPtr& session);

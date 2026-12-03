@@ -2428,6 +2428,78 @@ TEST_F(USDTexturePaintTest, ADirectPaintThatKeepsFailingIsNotRetriedWithoutAnEdi
     effect->setDirectPaintHookForTesting(nullptr);
 }
 
+TEST_F(USDTexturePaintTest, PaintIdleSettlesAfterUndoingADeleteMidDirectPaint)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
+    pickBrush(effect);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+
+    const std::shared_ptr<DirectPaintGate> gate = std::make_shared<DirectPaintGate>();
+    effect->setDirectPaintHookForTesting(DirectPaintGate::hook(gate));
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    ASSERT_TRUE(view != nullptr);
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time));
+    EXPECT_TRUE(pumpUntil([&]() { return gate->entered.load() > 0; }, 30000));
+    // Requested while the first paint is held, so they wait for it.
+    for (int i = 1; i <= 5; ++i) {
+        EXPECT_TRUE(view->penMotion(kRedU + 0.01 * i, 0.5, 1., 1. + i));
+    }
+    EXPECT_TRUE(view->penUp());
+    EXPECT_FALSE(effect->isPaintIdle());
+
+    paint->deactivate(NodesList(), true, false, true, false);
+    gate->released = true;
+    EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking(); }, 30000));
+    pumpFor(200);
+    paint->activate(NodesList(), true, false);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000)) << "the dropped paint leaves nothing pending";
+    EXPECT_TRUE(effect->isPaintIdle());
+    effect->setDirectPaintHookForTesting(nullptr);
+}
+
+TEST_F(USDTexturePaintTest, PaintIdleClearsAsAFrameChangeQueuesACatchUp)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    USDTexturePaint::setSessionPaintModel(session, USDTexturePaint::ePaintModelDirect);
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    // Left unpainted, so that the frame change has a catch-up to run.
+    effect->setDirectCatchUpForTesting(false);
+    setColor(addBrushStroke(paint, session, eRotoStrokeTypeSolid, "first", kRedU, 0.5), 0., 1., 0.);
+    endStroke(paint);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    EXPECT_FALSE(effect->isDirectSessionPublished(session, time, ViewIdx(0)));
+
+    effect->setDirectCatchUpForTesting(true);
+    effect->refreshAfterTimeChange(false, time);
+    EXPECT_FALSE(paintIdleKnob(paint)) << "the catch-up is queued";
+    EXPECT_FALSE(effect->isPaintIdle());
+    bool publishedWhenIdle = false;
+    const std::function<bool()> idleNoted = [&]() {
+        if (!paintIdleKnob(paint)) {
+            return false;
+        }
+        publishedWhenIdle = !effect->isBaking() && effect->isDirectSessionPublished(session, time, ViewIdx(0));
+
+        return true;
+    };
+    EXPECT_TRUE(pumpUntil(idleNoted, 30000));
+    EXPECT_TRUE(publishedWhenIdle) << "idle only once the catch-up landed";
+}
+
 TEST_F(USDTexturePaintTest, DeletingTheNodeMidDirectStrokeIsSafe)
 {
     QTemporaryDir dir;

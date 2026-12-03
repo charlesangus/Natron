@@ -171,7 +171,7 @@ SEEXPR_REF="a5f02bb03199630759b0b94a64f37ce56c08675a"
 # It also excludes Keyer, ChromaKeyer, ColorLookup, CImgErode, CImgDilate and
 # EdgeDetect, which the native nodes in Engine/Nodes/Keyer, Engine/Nodes/Color and Engine/Nodes/Filter take over.
 #
-# EdgePush passes non-RGBA input through unchanged rather than premultiplying
+# EdgeExtend passes non-RGBA input through unchanged rather than premultiplying
 # a channel the buffer lacks, and CImg/CImg.h.patch initialises the expression
 # parser's variable name even when cimg_mp_operator_dollar is undefined.
 #

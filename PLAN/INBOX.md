@@ -1,2 +1,7 @@
 ## Pending
 
+### 2026-12-03T04:00:00Z — change-request — RawDemosaic mask views show nothing when zoomed out
+- refs: M165, M303
+- from: bosley-executor-2 (found diagnosing M665 - Python Destroy Auto-Reconnect's m165 GUI run)
+
+With the "Zoomed-Out Demosaic" preference on its default, Fast, RawDemosaic below 100% zoom takes the preview path (`Engine/Nodes/Raw/RawDemosaic.cpp` ~1107–1118), which returns before the mask is built (~1294), so the Dual, Sharpened Areas and Radius mask views change nothing on screen and give no message. This matches M303's recorded Fast behaviour, but a user turning on a mask view while fitted sees nothing. Decide the behaviour: e.g. compute the mask at full resolution when a mask view is on (even in Fast), or show a viewer note asking to zoom to 100% or switch to Full. `Tests/gui/m165_raw_aids.py` now forces Full to test the views. Small, E17.

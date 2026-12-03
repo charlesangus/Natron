@@ -36,7 +36,7 @@ Deps: M462 - Shared Optics Library, M463 - Bundled Lens Database.
   - verify: the file lists all 19 intro designs (or why one is excluded) and at least the Zeiss and Cooke cine families and five anamorphic designs; every row has a source and a confidence; OpticsDatabase duplicates are flagged.
   - size: M
 
-- [ ] M478.P1.T2 — Biconic and toroidal surfaces
+- [x] M478.P1.T2 — Biconic and toroidal surfaces
   - files: `Engine/Optics/Prescription.{h,cpp}`, `Engine/Optics/Trace.{h,cpp}`, `Engine/Optics/ZemaxParser.{h,cpp}`, `Engine/Gpu/Kernels/opticsTrace.slang`, `Tests/Native/OpticsTrace_Test.cpp`, `Tests/Native/OpticsZemax_Test.cpp`, `Tests/fixtures/optics/biconic.zmx` (new, small)
   - approach: Add Biconic (separate x and y curvature and conic) and Toroidal (a rotated circle's radius plus a y-polynomial) surface types, with Newton intersection like the asphere's (12 steps, a miss on no convergence). Parse `BICONICX` and `TOROIDAL` with their `PARM` layout. Mirror the intersection in the Slang include.
   - verify: gtest: a biconic with equal curvatures matches a sphere's intersections within 1e-9; a biconic with zero y-curvature matches Cylinder X; the fixture parses; CPU and GPU intersections agree within 1e-6.

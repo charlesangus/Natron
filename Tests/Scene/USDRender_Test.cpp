@@ -28,12 +28,14 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <limits>
@@ -1045,8 +1047,7 @@ TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatin
     EXPECT_EQ((double)kWidth, rod.x2);
     EXPECT_EQ((double)kHeight, rod.y2);
 
-    // A summary read while a menu filled is not kept for the scope, as the node's hash moved under
-    // it: the one the edits look for is read once the graph is at rest.
+    // The summary the edits look for is the one of the scope the graph has at rest.
     settleSceneJobs();
     (void)rodOf(node);
     settleSceneJobs();
@@ -1063,6 +1064,89 @@ TEST_F(USDRenderNodeTest, ACameraOnlyEditFindsTheSettingsSummaryWithoutEvaluatin
     EXPECT_LT(reuses, USDRender::settingsSummaryReuseCount());
     EXPECT_EQ((double)kWidth, rod.x2);
     EXPECT_EQ((double)kHeight, rod.y2);
+}
+
+// A summary read for the scope while the node's hash moves is not kept for it, so the worker reads
+// it again under the new hash: the camera edit after it finds it without evaluating the scene.
+TEST_F(USDRenderNodeTest, ASummaryReadWhileTheHashMovesIsReadAgainForTheScope)
+{
+    NodePtr settings, transform;
+    NodePtr node = createTransformedRender(&settings, &transform);
+    ASSERT_TRUE(node != nullptr);
+    USDRender* render = renderOf(node);
+    ASSERT_TRUE(render != nullptr);
+    KnobDouble* translate = dynamic_cast<KnobDouble*>(transform->getKnobByName(kSceneParamTranslate).get());
+    ASSERT_TRUE(translate != nullptr);
+    KnobBool* headlight = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamHeadlight).get());
+    ASSERT_TRUE(headlight != nullptr);
+    (void)rodAt(node, 1.);
+    settleSceneJobs();
+    (void)rodAt(node, 1.);
+    settleSceneJobs();
+
+    // Frame 2 has a scope key of its own and the main thread never asks for it, so nothing but
+    // the worker's second read keeps it for the scope.
+    struct HookState {
+        std::promise<void> entered;
+        std::promise<void> release;
+        std::shared_future<void> released;
+        std::atomic<bool> armed { true };
+    };
+    const std::shared_ptr<HookState> state = std::make_shared<HookState>();
+    state->released = state->release.get_future().share();
+    std::future<void> entered = state->entered.get_future();
+    USDRender::setSettingsScopeStoreHookForTesting([state](double time) {
+        if ((time > 1.5) && state->armed.exchange(false)) {
+            state->entered.set_value();
+            state->released.wait();
+        } });
+    const U64 hashBefore = node->getHashValue();
+    std::future<RectD> pending = std::async(std::launch::async, [render, hashBefore]() {
+        RectD r;
+        EXPECT_EQ(eStatusOK, render->getRegionOfDefinition(hashBefore, 2., RenderScale::identity, ViewIdx(0), &r));
+
+        return r; });
+    // Destroyed before pending, so that an early return lets the read end before it is joined.
+    struct HookRelease {
+        std::shared_ptr<HookState> held;
+        bool done;
+
+        void now()
+        {
+            if (done) {
+                return;
+            }
+            done = true;
+            USDRender::setSettingsScopeStoreHookForTesting(std::function<void(double)>());
+            held->release.set_value();
+        }
+
+        ~HookRelease()
+        {
+            now();
+        }
+    } hookRelease { state, false };
+
+    ASSERT_TRUE(entered.wait_for(std::chrono::seconds(30)) == std::future_status::ready) << "frame 2's summary was not read for the scope";
+    // The Headlight is outside the settings scope: the hash moves, the scope key holds.
+    headlight->setValue(!headlight->getValue());
+    EXPECT_NE(hashBefore, node->getHashValue());
+    hookRelease.now();
+    EXPECT_EQ((double)kHeight, pending.get().y2);
+
+    const std::uint64_t evaluationsAtDrop = USDRender::settingsSummaryEvaluationCount();
+    settleSceneJobs();
+    EXPECT_LT(evaluationsAtDrop, USDRender::settingsSummaryEvaluationCount());
+
+    const std::uint64_t evaluations = USDRender::settingsSummaryEvaluationCount();
+    const std::uint64_t reads = USDRender::settingsSummaryReadCount();
+    const std::uint64_t reuses = USDRender::settingsSummaryReuseCount();
+    translate->setValue(0.5, ViewSpec::all(), 0);
+    EXPECT_EQ((double)kHeight, rodAt(node, 2.).y2);
+    settleSceneJobs();
+    EXPECT_EQ(evaluations, USDRender::settingsSummaryEvaluationCount());
+    EXPECT_EQ(reads, USDRender::settingsSummaryReadCount());
+    EXPECT_LT(reuses, USDRender::settingsSummaryReuseCount());
 }
 
 TEST_F(USDRenderNodeTest, ASettingsKnobEditEvaluatesTheSettingsSummaryAgain)

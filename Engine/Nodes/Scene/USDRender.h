@@ -32,6 +32,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -224,6 +225,10 @@ public:
     static std::uint64_t specAovsReadCount();
     // Waits up to timeoutMs for the settings worker's summary and spec reads to end. False on timeout.
     bool waitForSettingsReads(int timeoutMs) const;
+    // For tests: called with the time on the thread of every summary read for a render settings
+    // scope, once the scene is evaluated and before the summary is kept for the scope. An empty
+    // hook removes it.
+    static void setSettingsScopeStoreHookForTesting(const std::function<void(double time)>& hook);
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -414,8 +419,13 @@ private:
     // Stores summary under hash, and tells the readers given another one for it to ask again.
     void storeSettingsSummary(U64 hash, double time, ViewIdx view, const SettingsSummary& summary) const;
 
-    // On the worker: reads every summary the main thread was given a provisional one for under the node's hash.
+    // On the worker: reads every summary the main thread was given a provisional one for under
+    // the node's hash, and every one rereadSettingsSummary() asked for.
     void readGivenSettingsSummaries() const;
+
+    // Has the worker read the summary at time and view again under the node's hash, for one read
+    // for the scope that was not kept as the hash moved while it was read.
+    void rereadSettingsSummary(double time, ViewIdx view) const;
 
     /**
      * @brief Reads and stores the summary at time and view under hash, off the main thread. A read
@@ -543,6 +553,8 @@ private:
     mutable U64 _settingsSummariesHash;
     mutable std::map<std::pair<double, int>, SettingsSummary> _settingsSummaries;
     mutable std::map<std::pair<double, int>, GivenSettingsSummary> _settingsSummariesGiven;
+    // The times and views rereadSettingsSummary() asked for, until the worker reads them.
+    mutable std::set<std::pair<double, int>> _settingsSummariesRereads;
     // The summaries read, by time, view and settingsPrimDigest(), whatever the node's hash.
     mutable std::map<std::tuple<double, int, U64>, SettingsSummary> _settingsSummariesByContent;
     // The summaries read, by settingsScopeKey(), whatever the node's hash.

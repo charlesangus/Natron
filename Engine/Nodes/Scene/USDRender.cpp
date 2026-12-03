@@ -29,7 +29,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -497,6 +499,21 @@ std::atomic<std::uint64_t> gSettingsPrimReads { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryEvaluations { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryReuses { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryJoins { 0 };
+std::mutex gSettingsScopeStoreHookMutex;
+std::function<void(double)> gSettingsScopeStoreHook;
+
+void
+runSettingsScopeStoreHook(double time)
+{
+    std::function<void(double)> hook;
+    {
+        const std::lock_guard<std::mutex> l(gSettingsScopeStoreHookMutex);
+        hook = gSettingsScopeStoreHook;
+    }
+    if (hook) {
+        hook(time);
+    }
+}
 std::atomic<std::uint64_t> gSpecAovsComputations { 0 };
 std::atomic<std::uint64_t> gSpecAovsReads { 0 };
 
@@ -661,6 +678,13 @@ std::uint64_t
 USDRender::settingsSummaryJoinCount()
 {
     return gSettingsSummaryJoins.load();
+}
+
+void
+USDRender::setSettingsScopeStoreHookForTesting(const std::function<void(double time)>& hook)
+{
+    const std::lock_guard<std::mutex> l(gSettingsScopeStoreHookMutex);
+    gSettingsScopeStoreHook = hook;
 }
 
 bool
@@ -920,6 +944,7 @@ USDRender::summarizeSettings(double time,
         _settingsSummariesByContent[std::make_tuple(time, view.value(), digest)] = summary;
     }
     if (scoped && summary.read) {
+        runSettingsScopeStoreHook(time);
         // The graph may have moved while the scene was evaluated: the summary is of the scope
         // only if neither the scope nor the node did.
         U64 keyAfter = 0;
@@ -930,6 +955,11 @@ USDRender::summarizeSettings(double time,
                 _settingsSummariesByScope.clear();
             }
             _settingsSummariesByScope[scopeKey] = summary;
+        } else if (node) {
+            // A move that leaves the scope alone, such as a menu filling, would otherwise leave
+            // the scope without a summary until the next edit evaluates the scene for it, as
+            // only the main thread's readers ask again on their own.
+            rereadSettingsSummary(time, view);
         }
     }
 
@@ -1083,11 +1113,36 @@ USDRender::readGivenSettingsSummaries() const
                 }
                 ++it;
             }
+            if (!found && !_settingsSummariesRereads.empty()) {
+                key = *_settingsSummariesRereads.begin();
+                _settingsSummariesRereads.erase(_settingsSummariesRereads.begin());
+                found = true;
+            }
         }
         if (!found || !hasNode) {
             return;
         }
         (void)readSettingsSummary(hash, key.first, ViewIdx(key.second));
+    }
+}
+
+void
+USDRender::rereadSettingsSummary(double time,
+                                 ViewIdx view) const
+{
+    bool post = false;
+    {
+        std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        if (_settingsSummariesRereads.size() >= kMaxSettingsSummaries) {
+            _settingsSummariesRereads.clear();
+        }
+        _settingsSummariesRereads.insert(std::make_pair(time, view.value()));
+        post = !_settingsSummariesPosted;
+        _settingsSummariesPosted = true;
+    }
+    if (post) {
+        const NodePtr node = getNode();
+        postSettingsRead(node ? node->getHashValue() : 0);
     }
 }
 

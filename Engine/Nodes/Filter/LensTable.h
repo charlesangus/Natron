@@ -184,6 +184,8 @@ namespace LensTrace {
         double focusDistanceMm = 5000.;
         // Optical centre to the frame corner on the sensor.
         double fieldRadiusMm = 21.6;
+        // The table bakes field radii up to max(1, fieldCoverage), 1 being the frame corner.
+        double fieldCoverage = 1.;
         double wavelengthNm[3] = { 610., 550., 465. };
         // False traces the green wavelength only and uses it for every channel.
         bool colour = true;
@@ -380,6 +382,10 @@ namespace LensTrace {
         double _mapRhoMax = 1.;
         std::vector<double> _mapScale[3], _mapIllum;
         double _mapExposure = 1.;
+
+        // rho beyond the frame corner held at the last field radius, over the two u rows iu and iu + 1,
+        // whose kernel passes light; rho when none does or when rho is within the corner.
+        double withinImageCircle(int channel, int iu, double rho) const;
 
         const TracedKernel& at(int ch, int iu, int ir) const { return _k[((size_t)ch * _u.size() + iu) * _rho.size() + ir]; }
     };

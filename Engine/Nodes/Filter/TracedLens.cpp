@@ -552,7 +552,8 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     key.table = table.serial();
     key.channel = table.params().colour ? std::clamp(group, 0, 2) : 1;
     key.u = u;
-    key.rho = std::min(1., std::hypot(px, py));
+    const double coverage = lens.coverage();
+    key.rho = std::min(std::max(1., coverage), coverage * std::hypot(px, py));
     key.stopScale = stopScale;
     BokehTracedParams& traced = key.traced;
     traced.character = settings.character;

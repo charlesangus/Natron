@@ -116,6 +116,7 @@ namespace LensTrace {
             append(&key, p.fNumber);
             append(&key, p.focusDistanceMm);
             append(&key, p.fieldRadiusMm);
+            append(&key, std::max(1., p.fieldCoverage));
             for (double w : p.wavelengthNm) {
                 append(&key, w);
             }

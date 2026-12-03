@@ -134,6 +134,7 @@ LensAberration::LensAberration(const LensAberrationParams& params,
     // Without a format no position is known, and every cell but the centre would be past the corners.
     _catEye = ((_amount > 0.) || params.perCell) && (halfDiagonal > 0.);
     _orientation = params.catEyeOrientation;
+    _coverage = std::clamp(finiteOr(params.coverage, 1.), 0., 2.);
     _cellSize = (std::isfinite(params.cellSize) && (params.cellSize >= 1.)) ? params.cellSize : kLensCellSize;
 
     for (int c = 0; c < 3; ++c) {
@@ -317,6 +318,8 @@ LensAberration::clip(int i,
     double px = 0.;
     double py = 0.;
     cellPosition(i, j, &px, &py);
+    px *= _coverage;
+    py *= _coverage;
     double amount = _amount;
     if (_start > 0.) {
         const double rho = std::hypot(px, py);

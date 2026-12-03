@@ -73,6 +73,8 @@ struct DepthOfFieldParams {
     // depth lies on the near side.
     bool useFocusDistanceMm = false;
     double focusDistanceMm = 0.;
+    // Lens: multiplies the diameter before maxSize caps it.
+    double sizeScale = 1.;
 };
 
 /**

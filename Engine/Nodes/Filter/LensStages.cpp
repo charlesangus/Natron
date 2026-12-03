@@ -55,6 +55,7 @@ namespace LensTrace {
         const bool haveMaps = table.mapSize() >= 2;
         _warps = haveMaps && (a.distortion != 0. || a.breathingX != 0. || a.breathingY != 0. || a.lateralCA != 0.);
         _vignettes = haveMaps && a.vignetting != 0.;
+        _coverage = std::isfinite(a.coverage) ? std::clamp(a.coverage, 0., 2.) : 1.;
         if (!haveMaps) {
             return;
         }
@@ -144,7 +145,7 @@ namespace LensTrace {
             return 1.;
         }
         // The curve is read further out than rho, so it falls off sooner, and agrees with it at the corner.
-        const double r = std::clamp(rho, 0., 1.);
+        const double r = std::min(std::max(1., _coverage), _coverage * std::max(0., rho));
         const double eff = _spread > 0. ? std::pow(r, 1. / (1. + _spread)) : r;
 
         return 1. + _vignetting * (sample(_curve, _rhoMax, eff) - 1.);

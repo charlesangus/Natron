@@ -894,6 +894,7 @@ ZDefocus::ZDefocus(NodePtr node)
     , _depthOfField()
     , _size()
     , _maxSize()
+    , _sizeScale()
     , _nearGain()
     , _farGain()
     , _focalLength()
@@ -1057,6 +1058,17 @@ ZDefocus::initializeKnobs()
     maxSizeKnob->setDefaultValue(50.);
     page->addKnob(maxSizeKnob);
     _maxSize = maxSizeKnob;
+
+    KnobDoublePtr sizeScaleKnob = AppManager::createKnob<KnobDouble>(this, tr("Size Scale"));
+    sizeScaleKnob->setName(kZDefocusParamSizeScale);
+    sizeScaleKnob->setHintToolTip(tr("Lens mode only: multiplies the circle of confusion the lens gives, before Max Size caps it, leaving the bokeh's shape unchanged."));
+    sizeScaleKnob->setMinimum(0.);
+    sizeScaleKnob->setMaximum(10.);
+    sizeScaleKnob->setDisplayMinimum(0.);
+    sizeScaleKnob->setDisplayMaximum(10.);
+    sizeScaleKnob->setDefaultValue(1.);
+    page->addKnob(sizeScaleKnob);
+    _sizeScale = sizeScaleKnob;
 
     KnobDoublePtr nearGainKnob = AppManager::createKnob<KnobDouble>(this, tr("Near Gain"));
     nearGainKnob->setName(kZDefocusParamNearGain);
@@ -1375,6 +1387,7 @@ ZDefocus::getParams(double time,
     dof.depthOfField = clampedKnob(reader.value(_depthOfField), 0., DBL_MAX, 0.);
     dof.size = clampedKnob(reader.value(_size), 0., kMaxSize, 0.);
     dof.maxSize = clampedKnob(reader.value(_maxSize), 0., kMaxSize, 0.);
+    dof.sizeScale = clampedKnob(reader.value(_sizeScale), 0., 10., 1.);
     dof.nearGain = clampedKnob(reader.value(_nearGain), 0., 2., 1.);
     dof.farGain = clampedKnob(reader.value(_farGain), 0., 2., 1.);
     dof.focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
@@ -1421,7 +1434,11 @@ ZDefocus::getParams(double time,
         }
         tracedTableGeometry(dof, diagonal, &table);
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
+        const double coverage = params.lens.coverage;
         params.lens = LensAberrationParams();
+        params.lens.coverage = coverage;
+        table.fieldCoverage = coverage;
+        params.traced.stages.coverage = coverage;
         params.lens.perCell = true;
         params.lens.perChannel = table.colour;
         params.lens.cellSize = (table.quality == LensTrace::LensTableQuality::Draft) ? kLensCellSize : kLensFineCellSize;
@@ -3166,6 +3183,10 @@ ZDefocus::refreshFocusMethod()
     }
     if (offset) {
         offset->setAllDimensionsEnabled(byOffset);
+    }
+    KnobDoublePtr sizeScale = _sizeScale.lock();
+    if (sizeScale && mode) {
+        sizeScale->setAllDimensionsEnabled(mode->getValue() == kModeLens);
     }
 }
 

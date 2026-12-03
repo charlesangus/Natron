@@ -1495,6 +1495,14 @@ namespace LensTrace {
             tab->_rho = { 0., 0.15, 0.3, 0.45, 0.6, 0.7, 0.8, 0.9, 1. };
             tab->_meshN = TracedKernel::kMeshDraft;
         }
+        if (std::isfinite(p.fieldCoverage) && (p.fieldCoverage > 1.)) {
+            const double coverage = std::min(p.fieldCoverage, 2.);
+            const double step = (p.quality == LensTableQuality::High) ? 0.1 : 0.2;
+            for (int i = 1; 1. + i * step < coverage - 1e-9; ++i) {
+                tab->_rho.push_back(1. + i * step);
+            }
+            tab->_rho.push_back(coverage);
+        }
         const double rInfMm = 0.5 * p.focalLengthMm * p.focalLengthMm / (std::max(0.1, p.fNumber) * (S - p.focalLengthMm));
         tab->_rInfMm = rInfMm;
         const size_t nU = tab->_u.size(), nR = tab->_rho.size();
@@ -2028,6 +2036,28 @@ namespace LensTrace {
         return tab;
     }
 
+    double
+    LensTable::withinImageCircle(int channel,
+                                 int iu,
+                                 double rho) const
+    {
+        if (rho <= 1.) {
+            return rho;
+        }
+        double last = -1.;
+        for (int row = iu; row <= iu + 1; ++row) {
+            int ir = (int)_rho.size() - 1;
+            while ((ir >= 0) && !(at(channel, row, ir).valid && (at(channel, row, ir).energy > 0.))) {
+                --ir;
+            }
+            if (ir >= 0) {
+                last = (last < 0.) ? _rho[ir] : std::min(last, _rho[ir]);
+            }
+        }
+
+        return (last >= 0.) ? std::min(rho, last) : rho;
+    }
+
     void
     LensTable::kernel(double u,
                       double rho,
@@ -2060,7 +2090,11 @@ namespace LensTrace {
         if (_u[iu] < 0. && _u[iu + 1] > 0.) {
             fu = u < 0. ? 0. : 1.;
         }
-        locate(_rho, std::max(0., rho), &ir, &fr);
+        rho = std::max(0., rho);
+        if (_rho.back() > 1.) {
+            rho = withinImageCircle(channel, iu, rho);
+        }
+        locate(_rho, rho, &ir, &fr);
         const TracedKernel* k[4] = { &at(channel, iu, ir), &at(channel, iu + 1, ir), &at(channel, iu, ir + 1), &at(channel, iu + 1, ir + 1) };
         const double w[4] = { (1 - fu) * (1 - fr), fu * (1 - fr), (1 - fu) * fr, fu * fr };
         TracedKernel r;
@@ -2110,6 +2144,9 @@ namespace LensTrace {
         }
         const double fu = std::clamp((u - _u[iu]) / (_u[iu + 1] - _u[iu]), 0., 1.);
         rho = std::max(0., rho);
+        if (_rho.back() > 1.) {
+            rho = withinImageCircle(channel, iu, rho);
+        }
         int ir = 0;
         while (ir + 2 < (int)_rho.size() && rho > _rho[ir + 1]) {
             ++ir;

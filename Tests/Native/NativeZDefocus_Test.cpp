@@ -1877,3 +1877,127 @@ TEST_F(NativeZDefocusTest, StretchFarPastTheImageMatchesTheLaidOutEdge)
         EXPECT_GT(change, 1e-2) << type << ": the bokeh changes the image";
     }
 }
+
+// Size Scale multiplies the lens's circle of confusion before Max Size caps it, so every depth's diameter,
+// the slices' among them, is the scale times the unscaled one.
+TEST_F(NativeZDefocusTest, SizeScaleMultipliesTheLensCircleOfConfusion)
+{
+    NodePtr source = makeConstant(kWindow, { 0., 0., 0., 1. });
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 4. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 1000. }));
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+
+    const double depths[5] = { 0.5, 2., 8., 20., 400. };
+    const DepthOfField unscaled(effect->getParams(kTime, ViewIdx(0)).dof);
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamSizeScale, { 2. }));
+    const DepthOfField doubled(effect->getParams(kTime, ViewIdx(0)).dof);
+    for (double depth : depths) {
+        EXPECT_NE(0., unscaled.coc(depth)) << "depth " << depth;
+        EXPECT_DOUBLE_EQ(2. * unscaled.coc(depth), doubled.coc(depth)) << "depth " << depth;
+    }
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamSizeScale, { 0. }));
+    const DepthOfField none(effect->getParams(kTime, ViewIdx(0)).dof);
+    for (double depth : depths) {
+        EXPECT_EQ(0., none.coc(depth)) << "depth " << depth;
+    }
+
+    // Manual mode ignores it, and the knob is disabled there.
+    KnobDoublePtr sizeScale = std::dynamic_pointer_cast<KnobDouble>(zdefocus->getKnobByName(kZDefocusParamSizeScale));
+    ASSERT_TRUE(sizeScale != nullptr);
+    EXPECT_TRUE(sizeScale->isEnabled(0));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeManual)));
+    EXPECT_FALSE(sizeScale->isEnabled(0));
+}
+
+// Lens Coverage multiplies the field radius a traced lens's kernels are read at, and the table bakes field
+// radii up to the larger of 1 and the coverage.
+TEST_F(NativeZDefocusTest, LensCoverageScalesTheFieldRadiusOfTheTracedKernels)
+{
+    Optics::Prescription lens;
+    std::string error;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    ASSERT_FALSE(catalogue.glasses().empty()) << catalogueError;
+
+    const auto buildTable = [&](double coverage) {
+        LensTrace::LensTableParams p;
+        p.focalLengthMm = 50.;
+        p.fNumber = 2.;
+        p.focusDistanceMm = 5000.;
+        p.fieldRadiusMm = 20.;
+        p.colour = false;
+        p.quality = LensTrace::LensTableQuality::Draft;
+        p.fieldCoverage = coverage;
+        std::string buildError;
+        std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
+        EXPECT_TRUE(table != nullptr) << buildError;
+
+        return table;
+    };
+    const std::shared_ptr<const LensTrace::LensTable> plain = buildTable(1.);
+    const std::shared_ptr<const LensTrace::LensTable> narrow = buildTable(0.5);
+    const std::shared_ptr<const LensTrace::LensTable> wide = buildTable(2.);
+    ASSERT_TRUE(plain != nullptr);
+    ASSERT_TRUE(narrow != nullptr);
+    ASSERT_TRUE(wide != nullptr);
+    EXPECT_DOUBLE_EQ(1., plain->rhoAxis().back());
+    EXPECT_DOUBLE_EQ(1., narrow->rhoAxis().back());
+    EXPECT_DOUBLE_EQ(2., wide->rhoAxis().back());
+
+    const RectI format(0, 0, 400, 300);
+    const TracedLensSettings settings;
+    const BokehShapeParams shape;
+    const auto aberration = [&](double coverage) {
+        LensAberrationParams params;
+        params.perCell = true;
+        params.cellSize = kLensCellSize;
+        params.coverage = coverage;
+
+        return LensAberration(params, format, 1., 1., 1.);
+    };
+    const auto runsAt = [&](const std::shared_ptr<const LensTrace::LensTable>& table,
+                            const LensAberration& cells,
+                            int i,
+                            int j) {
+        BokehRunCache cache;
+        const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, -0.5, 8., 8., 16., 16., 40, 40, 1, i, j);
+        EXPECT_TRUE(bool(runs));
+
+        return runs ? *runs : std::vector<BokehRun>();
+    };
+    const auto same = [](const std::vector<BokehRun>& a,
+                         const std::vector<BokehRun>& b,
+                         double tolerance) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (std::size_t k = 0; k < a.size(); ++k) {
+            if ((a[k].dy != b[k].dy) || (a[k].dx0 != b[k].dx0) || (a[k].length != b[k].length) || (std::fabs((double)a[k].weight - (double)b[k].weight) > tolerance)) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+
+    // Coverage 0 reads the on-axis kernel everywhere.
+    const std::vector<BokehRun> axis = runsAt(plain, aberration(0.), 0, 0);
+    EXPECT_FALSE(axis.empty());
+    EXPECT_TRUE(same(axis, runsAt(plain, aberration(0.), 6, 0), 0.));
+    EXPECT_FALSE(same(axis, runsAt(plain, aberration(1.), 6, 0), 0.)) << "the corner's kernel differs from the axis's at coverage 1";
+
+    // At coverage 1 the table's baked range is the same however low the coverage it was asked for.
+    const std::vector<BokehRun> corner = runsAt(plain, aberration(1.), 6, 0);
+    EXPECT_TRUE(same(corner, runsAt(narrow, aberration(1.), 6, 0), 0.));
+
+    // Coverage 2 at half the field radius reads what coverage 1 does at the full one.
+    EXPECT_TRUE(same(corner, runsAt(wide, aberration(2.), 3, 0), 1e-6));
+}

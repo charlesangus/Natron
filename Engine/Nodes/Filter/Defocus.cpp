@@ -806,6 +806,17 @@ Defocus::initializeKnobs()
     lensPage->addKnob(fromLensKnob);
     _sizeFromLens = fromLensKnob;
 
+    KnobDoublePtr sizeScaleKnob = AppManager::createKnob<KnobDouble>(this, tr("Size Scale"));
+    sizeScaleKnob->setName(kDefocusParamSizeScale);
+    sizeScaleKnob->setHintToolTip(tr("With Size From Lens: multiplies the circle of confusion the lens gives, leaving the bokeh's shape unchanged."));
+    sizeScaleKnob->setMinimum(0.);
+    sizeScaleKnob->setMaximum(10.);
+    sizeScaleKnob->setDisplayMinimum(0.);
+    sizeScaleKnob->setDisplayMaximum(10.);
+    sizeScaleKnob->setDefaultValue(1.);
+    lensPage->addKnob(sizeScaleKnob);
+    _sizeScale = sizeScaleKnob;
+
     KnobDoublePtr focalLengthKnob = AppManager::createKnob<KnobDouble>(this, tr("Focal Length"));
     focalLengthKnob->setName(kDefocusParamFocalLength);
     focalLengthKnob->setHintToolTip(tr("The lens's focal length in millimetres."));
@@ -961,6 +972,7 @@ Defocus::getParams(double time,
             lensParams.useFocusDistanceMm = true;
             lensParams.focusDistanceMm = offsetFocusDistanceMm(reader, traced);
         }
+        lensParams.sizeScale = clampedKnob(reader.value(_sizeScale), 0., 10., 1.);
         const DepthOfField dof(lensParams);
         const double coc = dof.coc(reader.value(_objectDistance));
         params.size = std::isfinite(coc) ? std::min(kMaxSize, std::abs(coc)) : 0.;
@@ -971,7 +983,11 @@ Defocus::getParams(double time,
         readTracedLens(reader, imageWidth, imageHeight, &params.traced);
         const LensTrace::LensTableParams& table = params.traced.table;
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
+        const double coverage = params.lens.coverage;
         params.lens = LensAberrationParams();
+        params.lens.coverage = coverage;
+        params.traced.table.fieldCoverage = coverage;
+        params.traced.stages.coverage = coverage;
         params.lens.perCell = true;
         params.lens.perChannel = table.colour;
         params.lens.cellSize = (table.quality == LensTrace::LensTableQuality::Draft) ? kLensCellSize : kLensFineCellSize;
@@ -1941,6 +1957,10 @@ Defocus::refreshSizeKnobs()
         if (knob) {
             knob->setAllDimensionsEnabled(enabled);
         }
+    }
+    KnobDoublePtr sizeScale = _sizeScale.lock();
+    if (sizeScale) {
+        sizeScale->setAllDimensionsEnabled(!enabled);
     }
 }
 

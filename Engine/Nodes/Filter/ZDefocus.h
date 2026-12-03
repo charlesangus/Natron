@@ -69,6 +69,7 @@
 #define kZDefocusParamDepthOfField "depthOfField"
 #define kZDefocusParamSize "size"
 #define kZDefocusParamMaxSize "maxSize"
+#define kZDefocusParamSizeScale "sizeScale"
 #define kZDefocusParamNearGain "nearGain"
 #define kZDefocusParamFarGain "farGain"
 #define kZDefocusParamFocalLength "focalLength"
@@ -474,6 +475,7 @@ private:
     KnobDoubleWPtr _depthOfField;
     KnobDoubleWPtr _size;
     KnobDoubleWPtr _maxSize;
+    KnobDoubleWPtr _sizeScale;
     KnobDoubleWPtr _nearGain;
     KnobDoubleWPtr _farGain;
     KnobDoubleWPtr _focalLength;

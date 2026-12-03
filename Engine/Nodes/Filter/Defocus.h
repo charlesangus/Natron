@@ -66,6 +66,7 @@
 #define kDefocusParamFocusSideInFront "inFront"
 #define kDefocusParamRelativeDefocus "relativeDefocus"
 #define kDefocusParamSizeFromLens "sizeFromLens"
+#define kDefocusParamSizeScale "sizeScale"
 #define kDefocusParamFocalLength "focalLength"
 #define kDefocusParamFStop "fStop"
 #define kDefocusParamFilmFormat "filmFormat"
@@ -326,6 +327,7 @@ private:
     KnobChoiceWPtr _focusSide;
     KnobDoubleWPtr _relativeDefocus;
     KnobBoolWPtr _sizeFromLens;
+    KnobDoubleWPtr _sizeScale;
     KnobDoubleWPtr _focalLength;
     KnobDoubleWPtr _fStop;
     KnobChoiceWPtr _filmFormat;

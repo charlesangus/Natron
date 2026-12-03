@@ -125,6 +125,8 @@ DepthOfField::DepthOfField(const DepthOfFieldParams& params)
                 // Converted to canonical pixels, and from 1/mm to 1/unit for the distances.
                 _scale = f * f / n / (1. - fOverS) * (width / filmBack) / unit;
             }
+            const double sizeScale = std::max(0., finiteOr(params.sizeScale, 1.));
+            _scale = (sizeScale > 0.) ? _scale * sizeScale : 0.;
         }
     }
 

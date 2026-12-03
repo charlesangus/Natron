@@ -693,6 +693,44 @@ vdbStream(const openvdb::GridCPtrVec& grids)
 
 } // namespace
 
+TEST(GeoFileFormat, PackedDetailReferenceOutOfRangeFails)
+{
+    for (const std::int32_t bad : { std::int32_t(99), std::int32_t(-5) }) {
+        SCOPED_TRACE(bad);
+        GeoDetailBuilder b;
+        const GeoOffset first = b.appendPoints(1);
+        const GeoOffset prim = geoAppendPackedGeometry(b, first, makeContained(2.));
+        b.attributeForWriting(eGeoAttribClassPrimitive, kGeoPackedDetailAttr)->set<std::int32_t>(std::size_t(prim), bad);
+        const std::vector<unsigned char> bytes = geoFileEncode(b.finish());
+        expectFileError(bytes, "detail record");
+        expectFileError(bytes, "packed geometry primitive");
+        expectFileError(bytes, "refers to embedded detail");
+    }
+}
+
+TEST(GeoFileFormat, PackedDetailReferenceWrongTypeFails)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(1);
+    const std::int32_t count = 1;
+    b.appendPrimitives(eGeoPrimitivePackedGeometry, std::span<const std::int32_t>(&count, 1), std::span<const GeoOffset>(&first, 1));
+    b.addAttribute(eGeoAttribClassPrimitive, desc(kGeoPackedDetailAttr, eGeoStorageFloat32));
+    const std::vector<unsigned char> bytes = geoFileEncode(b.finish());
+    expectFileError(bytes, "detail record");
+    expectFileError(bytes, "is not a single int32");
+}
+
+TEST(GeoFileFormat, PackedDetailReferenceMissingAttributeFails)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(1);
+    const std::int32_t count = 1;
+    b.appendPrimitives(eGeoPrimitivePackedGeometry, std::span<const std::int32_t>(&count, 1), std::span<const GeoOffset>(&first, 1));
+    const std::vector<unsigned char> bytes = geoFileEncode(b.finish());
+    expectFileError(bytes, "detail record");
+    expectFileError(bytes, "has no packedDetail attribute");
+}
+
 TEST(GeoFileFormat, CorruptGridCountFails)
 {
     std::vector<unsigned char> bytes = encodedFog();

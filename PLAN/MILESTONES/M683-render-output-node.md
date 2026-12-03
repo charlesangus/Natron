@@ -20,12 +20,12 @@ Code: native nodes register through `.reg.inc` files beside their sources (`Engi
 
 ## Phase 683.1: Node and attach helper
 
-- [ ] M683.P1.T1 — The RenderOutput node
+- [x] M683.P1.T1 — The RenderOutput node
   - files: Engine/Nodes/IO/RenderOutput.h, Engine/Nodes/IO/RenderOutput.cpp, Engine/Nodes/IO/RenderOutput.reg.inc (new), Engine/Nodes/IO/docs/RenderOutput.md (new), Engine/CMakeLists.txt, Tests/RenderOutput_Test.cpp (new)
   - approach: A native pass-through image node (one input, output identical) with knobs: `purpose` (string), `useOutputSettings` (bool, off), and, enabled by it, `fileType` (choice of NativeWrite's types), `resize` (none/long edge/short edge/width/height/percent), `resizeValue`, `outputColourspace` (OCIO colourspace), `bitDepth`, `quality`, `fileNameTemplate` (default `{stem}_{purpose}`, tokens `{stem}`, `{ext}`, `{purpose}`, `{take}`, `{version}`, `{date}`). Labels are the readable script names. It shows its purpose in its node label.
   - verify: gtest: the node passes pixels through unchanged; knob defaults and enabling as specified.
   - size: M
-- [ ] M683.P1.T2 — Attach Reformat and Write after RenderOutputs
+- [x] M683.P1.T2 — Attach Reformat and Write after RenderOutputs
   - files: Engine/Photo/RenderOutputAttach.h, Engine/Photo/RenderOutputAttach.cpp (new), Engine/CMakeLists.txt, Tests/RenderOutput_Test.cpp
   - approach: `attachOutputs(project, purposes, overrides)` finds RenderOutputs whose purpose is in `purposes` (empty = all), and for each creates a Reformat (only if resize is set) and a NativeWrite configured from the merged settings (node settings, else overrides), with the file name from the template and the destination folder from overrides. Returns the Write nodes to render. It works on a project instance the caller owns, never on the user's open project.
   - verify: gtest: a graph with `web` (jpeg, long edge 2048) and `print` (tiff 16-bit) outputs, rendered for both purposes, writes two files with those formats and sizes; asking for `web` only writes one.
@@ -36,3 +36,4 @@ Code: native nodes register through `.reg.inc` files beside their sources (`Engi
 ## Decisions
 
 - 2026-11-30 — A RenderOutput node with purpose and optional output settings (user), instead of a Write named by convention.
+- 2026-12-03 — Node settings win over preset overrides except resize, bit depth and colourspace left at their neutral value (none, Auto, Project default), which the override fills. `fileType` lists the Write's writable extensions, since NativeWrite picks its format from the extension. Gate green (run 47198759717).

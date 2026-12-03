@@ -44,6 +44,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QString>
+#include <QTemporaryDir>
 
 #include <pxr/base/vt/array.h>
 #include <pxr/usd/usd/attribute.h>
@@ -56,6 +57,7 @@
 #include "Engine/Curve.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/ScenePayload.h"
 
 NATRON_NAMESPACE_USING
@@ -512,4 +514,168 @@ TEST_F(USDRenderMoonRayShadersTest, WhatTheDelegateRejectsIsNamedInTheNodeWarnin
     }
     EXPECT_EQ(std::string::npos, warning.find("could not render these materials")) << warning;
     EXPECT_NEAR(1.f, pixelAt(rendered, kSize / 2, kSize / 2)[3], 1e-3f);
+}
+
+// A material's interface input (inputs:tint on the Material prim) with time samples drives a MoonRay
+// shader input through a connection: the render follows the samples, red at frame 1, green at frame 2.
+TEST_F(USDRenderMoonRayShadersTest, AnInterfaceInputDrivesAShaderInputOverTime)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString path = tmp.path() + QString::fromUtf8("/interface-input.usda");
+    QFile stage(path);
+    ASSERT_TRUE(stage.open(QIODevice::WriteOnly));
+    stage.write(
+        "#usda 1.0\n"
+        "(\n"
+        "    defaultPrim = \"World\"\n"
+        "    upAxis = \"Y\"\n"
+        ")\n"
+        "\n"
+        "def Xform \"World\"\n"
+        "{\n"
+        "    def Mesh \"Card\" (\n"
+        "        prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+        "    )\n"
+        "    {\n"
+        "        int[] faceVertexCounts = [4]\n"
+        "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+        "        point3f[] points = [(-3, -3, 0), (3, -3, 0), (3, 3, 0), (-3, 3, 0)]\n"
+        "        uniform token subdivisionScheme = \"none\"\n"
+        "        rel material:binding = </World/Looks/Mat>\n"
+        "    }\n"
+        "\n"
+        "    def Scope \"Looks\"\n"
+        "    {\n"
+        "        def Material \"Mat\"\n"
+        "        {\n"
+        "            color3f inputs:tint.timeSamples = {\n"
+        "                1: (1, 0, 0),\n"
+        "                2: (0, 1, 0),\n"
+        "            }\n"
+        "            token outputs:moonray:surface.connect = </World/Looks/Mat/Dwa.outputs:out>\n"
+        "\n"
+        "            def Shader \"Dwa\"\n"
+        "            {\n"
+        "                uniform token info:id = \"DwaBaseMaterial\"\n"
+        "                color3f inputs:albedo.connect = </World/Looks/Mat.inputs:tint>\n"
+        "                token outputs:out\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "\n"
+        "    def Camera \"Cam\"\n"
+        "    {\n"
+        "        float focalLength = 35\n"
+        "        float horizontalAperture = 20.955\n"
+        "        float verticalAperture = 20.955\n"
+        "        double3 xformOp:translate = (0, 0, 10)\n"
+        "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+        "    }\n"
+        "\n"
+        "    def DistantLight \"Sun\"\n"
+        "    {\n"
+        "        float inputs:intensity = 48000\n"
+        "        float inputs:angle = 0.5\n"
+        "        float3 xformOp:rotateXYZ = (-35, 25, 0)\n"
+        "        uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n"
+        "    }\n"
+        "}\n");
+    stage.close();
+
+    NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    _render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(read && settings && _render);
+    KnobFile* file = dynamic_cast<KnobFile*>(read->getKnobByName(kUSDReadParamFile).get());
+    KnobChoice* renderer = dynamic_cast<KnobChoice*>(_render->getKnobByName(kUSDRenderParamRenderer).get());
+    ASSERT_TRUE(file && renderer);
+    file->setValue(path.toStdString());
+    ASSERT_TRUE(selectEntry(renderer, kMoonRayRendererId));
+    connectNodes(read, settings, 0, true);
+    connectNodes(settings, _render, 0, true);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, kCamera, kSize, kSize));
+
+    MoonRayRender first;
+    ASSERT_TRUE(render(&first, nullptr, 1.));
+    EXPECT_TRUE(first.warning.empty()) << first.warning;
+    const float* one = pixelAt(first, kSize / 2, kSize / 2);
+    EXPECT_GT(one[0], 2.f * one[1]) << "frame 1: red " << one[0] << ", green " << one[1];
+    EXPECT_GT(one[0], 2.f * one[2]) << "frame 1: red " << one[0] << ", blue " << one[2];
+
+    MoonRayRender second;
+    ASSERT_TRUE(render(&second, nullptr, 2.));
+    EXPECT_TRUE(second.warning.empty()) << second.warning;
+    const float* two = pixelAt(second, kSize / 2, kSize / 2);
+    EXPECT_GT(two[1], 2.f * two[0]) << "frame 2: red " << two[0] << ", green " << two[1];
+    EXPECT_GT(two[1], 2.f * two[2]) << "frame 2: green " << two[1] << ", blue " << two[2];
+}
+
+// A builder's colour Parameter, keyed red at frame 1 and green at frame 2, drives a material's albedo.
+TEST_F(USDRenderMoonRayShadersTest, AnAnimatedParameterDrivesAShaderInputOverTime)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(kPlaneFixture, kPlane));
+    NodePtr parameter = shader(PLUGINID_NATRON_SHADERPARAMETER);
+    NodePtr dwa = shader("DwaBaseMaterial");
+    ASSERT_TRUE(parameter && dwa);
+    ASSERT_TRUE(setText(parameter, kShaderParameterParamType, std::string("color")));
+    KnobColorPtr tint = std::dynamic_pointer_cast<KnobColor>(shaderEffect(parameter)->getAttributeKnob(kShaderParameterParamColorValue));
+    ASSERT_TRUE(tint != nullptr);
+    const double red[] = { 0.8, 0.05, 0.05 };
+    const double green[] = { 0.05, 0.8, 0.05 };
+    for (int c = 0; c < 3; ++c) {
+        tint->setValueAtTime(1., red[c], ViewSpec::all(), c);
+        tint->setValueAtTime(2., green[c], ViewSpec::all(), c);
+    }
+    ASSERT_TRUE(connect(parameter, std::string(), dwa, "albedo"));
+    ASSERT_TRUE(connectTerminal(dwa, "out", "moonray_surface"));
+
+    MoonRayRender first;
+    ASSERT_TRUE(render(&first, nullptr, 1.));
+    EXPECT_TRUE(first.warning.empty()) << first.warning;
+    const float* one = pixelAt(first, kSize / 2, kSize / 2);
+    EXPECT_GT(one[0], 2.f * one[1]) << "frame 1: red " << one[0] << ", green " << one[1];
+    EXPECT_GT(one[0], 2.f * one[2]) << "frame 1: red " << one[0] << ", blue " << one[2];
+
+    MoonRayRender second;
+    ASSERT_TRUE(render(&second, nullptr, 2.));
+    const float* two = pixelAt(second, kSize / 2, kSize / 2);
+    EXPECT_GT(two[1], 2.f * two[0]) << "frame 2: red " << two[0] << ", green " << two[1];
+    EXPECT_GT(two[1], 2.f * two[2]) << "frame 2: green " << two[1] << ", blue " << two[2];
+}
+
+// A Float Parameter feeding a colour input reaches MoonRay as a grey albedo: brighter when the
+// value rises, with near-equal channels.
+TEST_F(USDRenderMoonRayShadersTest, AFloatParameterFeedsAColourInputAsGrey)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    ASSERT_TRUE(buildGraph(kPlaneFixture, kPlane));
+    NodePtr parameter = shader(PLUGINID_NATRON_SHADERPARAMETER);
+    NodePtr dwa = shader("DwaBaseMaterial");
+    ASSERT_TRUE(parameter && dwa);
+    KnobDoublePtr level = std::dynamic_pointer_cast<KnobDouble>(shaderEffect(parameter)->getAttributeKnob(kShaderParameterParamFloatValue));
+    ASSERT_TRUE(level != nullptr);
+    level->setValueAtTime(1., 0.05, ViewSpec::all(), 0);
+    level->setValueAtTime(2., 0.9, ViewSpec::all(), 0);
+    ASSERT_TRUE(connect(parameter, std::string(), dwa, "albedo"));
+    ASSERT_TRUE(connectTerminal(dwa, "out", "moonray_surface"));
+
+    MoonRayRender dim;
+    ASSERT_TRUE(render(&dim, nullptr, 1.));
+    EXPECT_TRUE(dim.warning.empty()) << dim.warning;
+    MoonRayRender bright;
+    ASSERT_TRUE(render(&bright, nullptr, 2.));
+    const float* one = pixelAt(dim, kSize / 2, kSize / 2);
+    const float* two = pixelAt(bright, kSize / 2, kSize / 2);
+    EXPECT_GT(two[0], 4.f * one[0]) << "frame 1 " << one[0] << ", frame 2 " << two[0];
+    EXPECT_NEAR(1.f, two[1] / std::max(two[0], 1e-6f), 0.1f) << "red " << two[0] << ", green " << two[1];
+    EXPECT_NEAR(1.f, two[2] / std::max(two[0], 1e-6f), 0.1f) << "red " << two[0] << ", blue " << two[2];
 }

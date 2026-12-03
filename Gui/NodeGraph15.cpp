@@ -558,7 +558,7 @@ layoutTakesPipe(const NetworkNodeLayout& layout,
     }
     const NetworkAttribute* fixedAttribute = fixed.findAttribute(input->attribute);
     const std::vector<std::string>& inputTargets = (fixedAttribute && !fixedAttribute->targets.empty()) ? fixedAttribute->targets : fixedTargets;
-    for (const OutputPortDescriptor& output : layout.outputs) {
+    for (const OutputPortDescriptor& output : layout.possibleOutputs.empty() ? layout.outputs : layout.possibleOutputs) {
         if (canConnectPorts(layout.targets, output, inputTargets, *input)) {
             return true;
         }
@@ -1184,6 +1184,15 @@ NodeGraph::launchShiftDropMenu()
         _imp->_portCycle.reset();
         if (!gui || !fixedGui) {
             return;
+        }
+        NetworkNode* created = networkOf(gui);
+        NetworkNode* fixedNetwork = networkOf(fixedGui);
+        if (!pipe.anchorIsOutput && created && fixedNetwork && created->hasVaryingOutputs()) {
+            const std::optional<PortDescriptor> input = fixedNetwork->getInputPortDescriptor(pipe.anchorInput);
+            const NetworkAttribute* fixedAttribute = input ? fixedNetwork->findAttribute(input->attribute) : NULL;
+            if (input) {
+                created->followPipeInput(*input, (fixedAttribute && !fixedAttribute->targets.empty()) ? fixedAttribute->targets : fixedNetwork->layout().targets);
+            }
         }
         const std::vector<ConnectorHit> ports = connectorsTakingPipe(gui, fixedGui, pipe.anchorIsOutput, pipe.anchorOutput, pipe.anchorInput);
         if (ports.empty()) {

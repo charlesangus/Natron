@@ -41,6 +41,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Network/NetworkBuilder.h"
 #include "Engine/Nodes/Network/NetworkNode.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Project.h"
 #include "Engine/PythonUndoCommands.h"
 #include "Engine/RFV.h"
@@ -979,7 +980,32 @@ KnobGui::createAnimationMenu(QMenu* menu,
         QObject::connect( unlinkAction, SIGNAL(triggered()), this, SLOT(onUnlinkActionTriggered()) );
         menu->addAction(unlinkAction);
     }
-    if ( isCollecGroup && !knob->getAliasMaster() ) {
+    ShaderParameter* parameter = dynamic_cast<ShaderParameter*>(holder);
+    const KnobBoolPtr parameterShow = (parameter && parameter->isValueKnob(knob.get())) ? parameter->getShowOnBuilderPanelKnob() : KnobBoolPtr();
+    if (isCollecGroup && !knob->getAliasMaster() && parameterShow) {
+        // The Parameter owns its control: promoting through Show lets Show and deletion remove it.
+        QAction* promoteParameter = new QAction(tr("Promote to builder"), menu);
+        const KnobIWPtr weakShow = parameterShow;
+        QObject::connect(promoteParameter, &QAction::triggered, this, [this, weakShow]() {
+            const KnobBoolPtr show = std::dynamic_pointer_cast<KnobBool>(weakShow.lock());
+            if (!show) {
+                return;
+            }
+            UndoHistory* history = getGui() ? getGui()->getUndoHistory() : nullptr;
+            if (history) {
+                history->openStep(tr("Promote to builder"));
+            }
+            recordKnobEdit(show);
+            show->setValue(true);
+            if (history) {
+                history->closeStep();
+            }
+            if (show->getHolder() && show->getHolder()->getApp()) {
+                show->getHolder()->getApp()->triggerAutoSave();
+            }
+        });
+        menu->addAction(promoteParameter);
+    } else if (isCollecGroup && !knob->getAliasMaster()) {
         const NetworkBuilder* builder = dynamic_cast<NetworkBuilder*>(isCollecGroup);
         QAction* createMasterOnGroup = new QAction(builder ? tr("Promote to builder") : tr("Create alias on group"), menu);
         QObject::connect( createMasterOnGroup, SIGNAL(triggered()), this, SLOT(onCreateAliasOnGroupActionTriggered()) );

@@ -367,6 +367,15 @@ NetworkNode::registeredPlugins()
     return registry.registered;
 }
 
+EffectInstance*
+NetworkNode::BuildEffect(NodePtr node)
+{
+    const Plugin* plugin = node ? node->getPlugin() : nullptr;
+    const NetworkNodeLayout* layout = plugin ? findLayout(plugin->getPluginID().toStdString()) : nullptr;
+
+    return (layout && layout->buildEffect) ? layout->buildEffect(node) : new NetworkNode(node);
+}
+
 NetworkNode::NetworkNode(NodePtr node)
     : NativeEffectBase(node)
     , _layout(nullptr)
@@ -416,10 +425,12 @@ NetworkNode::findAttribute(const std::string& name) const
 const OutputPortDescriptor*
 NetworkNode::findOutput(const std::string& name) const
 {
+    const std::vector<OutputPortDescriptor>& outputs = getOutputPorts();
+
     if (name.empty()) {
-        return _layout->outputs.empty() ? nullptr : &_layout->outputs.front();
+        return outputs.empty() ? nullptr : &outputs.front();
     }
-    for (const OutputPortDescriptor& output : _layout->outputs) {
+    for (const OutputPortDescriptor& output : outputs) {
         if (output.name == name) {
             return &output;
         }

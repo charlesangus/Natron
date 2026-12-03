@@ -83,6 +83,7 @@
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Nodes/Scene/USDAssignMaterial.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDCard.h"
@@ -104,6 +105,7 @@
 #include "Engine/ViewIdx.h"
 #include "RenderBothWays.h"
 #include "RenderSettingsTestUtils.h"
+#include "Scene/ShaderBuilderTestUtils.h"
 #include "SceneTestEffect.h"
 #include "Tests/Native/NativeGolden.h"
 #include "ofxNatron.h"
@@ -1019,6 +1021,77 @@ protected:
                                double frame)
     {
         return coverageByAlpha(renderColour(render, frame));
+    }
+
+    /**
+     * @brief A card under a camera, written to dir, with the material of a new builder assigned:
+     * USDRead -> USDAssignMaterial -> USDRenderSettings -> USDRender, headlit. Sets *builder to
+     * the builder and returns the render node, null after a gtest failure.
+     **/
+    NodePtr builderCardScene(const QString& dir,
+                             NodePtr* builder)
+    {
+        const QString path = dir + QString::fromUtf8("/builder-card.usda");
+        QFile stage(path);
+        if (!stage.open(QIODevice::WriteOnly)) {
+            ADD_FAILURE() << "could not write " << path.toStdString();
+
+            return NodePtr();
+        }
+        stage.write(
+            "#usda 1.0\n"
+            "(\n"
+            "    defaultPrim = \"World\"\n"
+            "    upAxis = \"Y\"\n"
+            ")\n"
+            "\n"
+            "def Xform \"World\"\n"
+            "{\n"
+            "    def Mesh \"Card\"\n"
+            "    {\n"
+            "        int[] faceVertexCounts = [4]\n"
+            "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+            "        point3f[] points = [(-3, -3, 0), (3, -3, 0), (3, 3, 0), (-3, 3, 0)]\n"
+            "        uniform token subdivisionScheme = \"none\"\n"
+            "    }\n"
+            "\n"
+            "    def Camera \"Cam\"\n"
+            "    {\n"
+            "        float focalLength = 35\n"
+            "        float horizontalAperture = 20.955\n"
+            "        float verticalAperture = 20.955\n"
+            "        double3 xformOp:translate = (0, 0, 10)\n"
+            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+            "    }\n"
+            "}\n");
+        stage.close();
+
+        NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+        NodePtr assign = createNode(QString::fromUtf8(PLUGINID_NATRON_USDASSIGNMATERIAL));
+        NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+        NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+        *builder = createShaderNode(getApp(), PLUGINID_NATRON_USDMATERIALBUILDER, getApp()->getProject());
+        KnobFile* file = read ? knob<KnobFile>(read, kUSDReadParamFile) : nullptr;
+        KnobBool* headlight = render ? knob<KnobBool>(render, kUSDRenderParamHeadlight) : nullptr;
+        if (!assign || !settings || !*builder || !file || !headlight || !setString(assign, kUSDAssignMaterialParamPrimPattern, "/World/Card")
+            || !setString(*builder, kSceneParamPrimPath, "/World/Looks/Mat")) {
+            ADD_FAILURE() << "could not set up the builder's card";
+
+            return NodePtr();
+        }
+        file->setValue(path.toStdString());
+        headlight->setValue(true);
+        connectNodes(read, assign, kUSDAssignMaterialInputScene, true);
+        connectNodes(*builder, assign, kUSDAssignMaterialInputMaterial, true);
+        connectNodes(assign, settings, 0, true);
+        connectNodes(settings, render, 0, true);
+        if (!RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight)) {
+            ADD_FAILURE() << "could not configure the render settings";
+
+            return NodePtr();
+        }
+
+        return render;
     }
 
     // The colour plane of render at frame, rendered off the main thread as renderCard explains.
@@ -2972,4 +3045,177 @@ TEST_F(USDRenderStormTest, AnExceptionFromHydraFailsTheRenderAndTheNextRenderSuc
     ASSERT_TRUE(renderOffMainThread(node, 1., &planes, &error)) << error;
     ASSERT_EQ(3u, planes.size());
     checkAgainstReference(planes[0], kGoldenCase);
+}
+
+// A material's interface input (inputs:tint on the Material prim) with time samples drives a
+// UsdPreviewSurface input through a connection: the card is red at frame 1 and green at frame 2.
+TEST_F(USDRenderStormTest, AnInterfaceInputDrivesAShaderInputOverTime)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString path = tmp.path() + QString::fromUtf8("/interface-input.usda");
+    QFile stage(path);
+    ASSERT_TRUE(stage.open(QIODevice::WriteOnly));
+    stage.write(
+        "#usda 1.0\n"
+        "(\n"
+        "    defaultPrim = \"World\"\n"
+        "    upAxis = \"Y\"\n"
+        ")\n"
+        "\n"
+        "def Xform \"World\"\n"
+        "{\n"
+        "    def Mesh \"Card\" (\n"
+        "        prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+        "    )\n"
+        "    {\n"
+        "        int[] faceVertexCounts = [4]\n"
+        "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+        "        point3f[] points = [(-3, -3, 0), (3, -3, 0), (3, 3, 0), (-3, 3, 0)]\n"
+        "        uniform token subdivisionScheme = \"none\"\n"
+        "        rel material:binding = </World/Looks/Mat>\n"
+        "    }\n"
+        "\n"
+        "    def Scope \"Looks\"\n"
+        "    {\n"
+        "        def Material \"Mat\"\n"
+        "        {\n"
+        "            color3f inputs:tint.timeSamples = {\n"
+        "                1: (1, 0, 0),\n"
+        "                2: (0, 1, 0),\n"
+        "            }\n"
+        "            token outputs:surface.connect = </World/Looks/Mat/Surface.outputs:surface>\n"
+        "\n"
+        "            def Shader \"Surface\"\n"
+        "            {\n"
+        "                uniform token info:id = \"UsdPreviewSurface\"\n"
+        "                color3f inputs:diffuseColor.connect = </World/Looks/Mat.inputs:tint>\n"
+        "                float inputs:roughness = 1\n"
+        "                token outputs:surface\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "\n"
+        "    def Camera \"Cam\"\n"
+        "    {\n"
+        "        float focalLength = 35\n"
+        "        float horizontalAperture = 20.955\n"
+        "        float verticalAperture = 20.955\n"
+        "        double3 xformOp:translate = (0, 0, 10)\n"
+        "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+        "    }\n"
+        "}\n");
+    stage.close();
+
+    NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(read != nullptr);
+    ASSERT_TRUE(settings != nullptr);
+    ASSERT_TRUE(render != nullptr);
+    KnobFile* file = knob<KnobFile>(read, kUSDReadParamFile);
+    KnobBool* headlight = knob<KnobBool>(render, kUSDRenderParamHeadlight);
+    ASSERT_TRUE(file != nullptr);
+    ASSERT_TRUE(headlight != nullptr);
+    file->setValue(path.toStdString());
+    headlight->setValue(true);
+    connectNodes(read, settings, 0, true);
+    connectNodes(settings, render, 0, true);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight));
+
+    double one[4];
+    double two[4];
+    centreOf(renderColour(render, 1.), one);
+    centreOf(renderColour(render, 2.), two);
+    EXPECT_GT(one[0], 0.1) << "frame 1: red " << one[0];
+    EXPECT_GT(one[0], 5. * one[1]) << "frame 1: red " << one[0] << ", green " << one[1];
+    EXPECT_GT(one[0], 5. * one[2]) << "frame 1: red " << one[0] << ", blue " << one[2];
+    EXPECT_GT(two[1], 0.1) << "frame 2: green " << two[1];
+    EXPECT_GT(two[1], 5. * two[0]) << "frame 2: red " << two[0] << ", green " << two[1];
+    EXPECT_GT(two[1], 5. * two[2]) << "frame 2: green " << two[1] << ", blue " << two[2];
+}
+
+// A builder's colour Parameter, keyed red at frame 1 and green at frame 2, feeds a Cycles surface's
+// base colour, which Storm shows through the material's translated preview.
+TEST_F(USDRenderStormTest, ThePreviewFollowsAnAnimatedParameter)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr builder;
+    NodePtr render = builderCardScene(tmp.path(), &builder);
+    ASSERT_TRUE(render != nullptr);
+    const NodeCollectionPtr graph = builderGraph(builder);
+    const NodePtr output = builderOutput(builder);
+    NodePtr parameter = createShaderNode(getApp(), PLUGINID_NATRON_SHADERPARAMETER, graph);
+    NodePtr bsdf = createShaderNode(getApp(), "cycles_principled_bsdf", graph);
+    ASSERT_TRUE(output && parameter && bsdf);
+    KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(shaderEffect(parameter)->getAttributeKnob(kShaderParameterParamType));
+    KnobColorPtr tint = std::dynamic_pointer_cast<KnobColor>(shaderEffect(parameter)->getAttributeKnob(kShaderParameterParamColorValue));
+    KnobDoublePtr roughness = std::dynamic_pointer_cast<KnobDouble>(shaderEffect(bsdf)->getAttributeKnob("roughness"));
+    ASSERT_TRUE(type && tint && roughness);
+    type->setValue((int)ShaderParameterType::Color);
+    const double red[] = { 1., 0., 0. };
+    const double green[] = { 0., 1., 0. };
+    for (int c = 0; c < 3; ++c) {
+        tint->setValueAtTime(1., red[c], ViewSpec::all(), c);
+        tint->setValueAtTime(2., green[c], ViewSpec::all(), c);
+    }
+    roughness->setValue(1.);
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("base_color"));
+    ASSERT_TRUE(connectShaderPort(parameter, bsdf, "base_color"));
+    ASSERT_TRUE(connectShaderPort(bsdf, output, "cycles_surface"));
+
+    double one[4];
+    double two[4];
+    centreOf(renderColour(render, 1.), one);
+    centreOf(renderColour(render, 2.), two);
+    EXPECT_GT(one[0], 0.1) << "frame 1: red " << one[0];
+    EXPECT_GT(one[0], 5. * one[1]) << "frame 1: red " << one[0] << ", green " << one[1];
+    EXPECT_GT(one[0], 5. * one[2]) << "frame 1: red " << one[0] << ", blue " << one[2];
+    EXPECT_GT(two[1], 0.1) << "frame 2: green " << two[1];
+    EXPECT_GT(two[1], 5. * two[0]) << "frame 2: red " << two[0] << ", green " << two[1];
+    EXPECT_GT(two[1], 5. * two[2]) << "frame 2: green " << two[1] << ", blue " << two[2];
+}
+
+// A Float Parameter feeding a preview surface's diffuse colour reaches Storm as a grey colour:
+// brighter when the value rises, with equal channels.
+TEST_F(USDRenderStormTest, AFloatParameterFeedsAColourInputAsGrey)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr builder;
+    NodePtr render = builderCardScene(tmp.path(), &builder);
+    ASSERT_TRUE(render != nullptr);
+    const NodeCollectionPtr graph = builderGraph(builder);
+    const NodePtr output = builderOutput(builder);
+    NodePtr parameter = createShaderNode(getApp(), PLUGINID_NATRON_SHADERPARAMETER, graph);
+    NodePtr surface = createShaderNode(getApp(), "preview_UsdPreviewSurface", graph);
+    ASSERT_TRUE(output && parameter && surface);
+    KnobDoublePtr level = std::dynamic_pointer_cast<KnobDouble>(shaderEffect(parameter)->getAttributeKnob(kShaderParameterParamFloatValue));
+    KnobDoublePtr roughness = std::dynamic_pointer_cast<KnobDouble>(shaderEffect(surface)->getAttributeKnob("roughness"));
+    ASSERT_TRUE(level && roughness);
+    level->setValueAtTime(1., 0.05, ViewSpec::all(), 0);
+    level->setValueAtTime(2., 0.9, ViewSpec::all(), 0);
+    roughness->setValue(1.);
+    ASSERT_TRUE(shaderEffect(surface)->showPort("diffuseColor"));
+    ASSERT_TRUE(connectShaderPort(parameter, surface, "diffuseColor"));
+    ASSERT_TRUE(connectShaderPort(surface, output, "preview_surface"));
+
+    double one[4];
+    double two[4];
+    centreOf(renderColour(render, 1.), one);
+    centreOf(renderColour(render, 2.), two);
+    EXPECT_GT(two[0], 0.2) << "frame 2: red " << two[0];
+    EXPECT_GT(two[0], 4. * one[0]) << "frame 1 " << one[0] << ", frame 2 " << two[0];
+    EXPECT_NEAR(two[0], two[1], 0.05);
+    EXPECT_NEAR(two[0], two[2], 0.05);
 }

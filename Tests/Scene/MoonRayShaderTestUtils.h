@@ -366,7 +366,8 @@ protected:
     // the missing-texture colour. clearAllCaches() belongs to the main thread, so the caches are
     // emptied here on both sides of a render through them.
     bool render(MoonRayRender* out,
-                std::string* failure = nullptr)
+                std::string* failure = nullptr,
+                double frame = 1.)
     {
         DelegateWarnings warnings;
         std::list<ImageLayerDesc> layers;
@@ -376,7 +377,7 @@ protected:
         bool rendered = false;
         appPTR->clearAllCaches();
         std::thread worker([&]() {
-            rendered = renderNodePlanesDirect(_render, 1., ViewIdx(0), 0, RectI(0, 0, _size, _size), layers, &planes, &error, false /*byPassCache*/);
+            rendered = renderNodePlanesDirect(_render, frame, ViewIdx(0), 0, RectI(0, 0, _size, _size), layers, &planes, &error, false /*byPassCache*/);
         });
         worker.join();
         appPTR->clearAllCaches();

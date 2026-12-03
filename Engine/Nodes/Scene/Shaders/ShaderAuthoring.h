@@ -32,6 +32,7 @@
 
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -42,6 +43,7 @@ struct LiveTextureSource;
 struct NetworkAttribute;
 struct SceneLayerEdit;
 class NetworkNode;
+enum class ShaderParameterType;
 
 namespace ShaderAuthoring {
 // node past any Dots, without following an Input of the builder out.
@@ -67,6 +69,36 @@ PXR_NS::SdfValueTypeName inputValueType(const NetworkAttribute& attribute);
 
 // The value type of an output or port of the target's type name type, Token for a closure or object.
 PXR_NS::SdfValueTypeName portValueType(const std::string& type);
+
+// The value type of the interface input a shader Parameter of type is authored as.
+PXR_NS::SdfValueTypeName parameterValueType(ShaderParameterType type);
+
+/**
+ * @brief What the material input of a shader Parameter is authored as. When every shader input
+ * the Parameter feeds reads one value type its value converts to, it is authored as that type, so
+ * that each renderer gets the type its input reads; otherwise as the Parameter's own type, and the
+ * inputs reading another type are refused, keeping their own value.
+ **/
+struct ParameterFeed {
+    PXR_NS::SdfValueTypeName type;
+    // Each refused input, as its node and attribute.
+    std::vector<std::pair<NodePtr, std::string>> refused;
+};
+
+// The feed of the Parameter node parameter, from the shader inputs of its group it is wired to.
+ParameterFeed parameterFeed(const NodePtr& parameter);
+
+// The value type of the input attribute of network.
+PXR_NS::SdfValueTypeName shaderInputType(const NetworkAttribute& attribute);
+
+/**
+ * @brief Whether the Parameter node parameter feeds the input attribute of network: the
+ * connection is one checkConnection() accepts and parameterFeed() does not refuse.
+ **/
+bool parameterFeeds(const NodePtr& parameter, const NetworkNode& network, const std::string& attribute);
+
+// The value at frame of knob, the value of a Parameter of type, as a target value; empty when it does not convert.
+PXR_NS::VtValue parameterValue(ShaderParameterType type, const KnobIPtr& knob, const PXR_NS::TfType& target, double frame);
 
 /**
  * @brief Authors the shader network the material Output node result reads into stage: a

@@ -170,12 +170,17 @@ struct NetworkNodeLayout {
     std::vector<std::string> pages;
     std::vector<NetworkAttribute> attributes;
     std::vector<OutputPortDescriptor> outputs;
+    // For nodes whose outputs follow their knobs (NetworkNode::hasVaryingOutputs()): every output
+    // one can have, which offering the plug-in for a dragged pipe considers. Empty means outputs.
+    std::vector<OutputPortDescriptor> possibleOutputs;
     std::vector<std::string> defaultPorts;
     // Lowercase words the Tab menu matches like the label, so that a type name finds the node.
     std::vector<std::string> searchAliases;
     // The node a builder reads its result from (see NetworkBuilder::getResultNode()): a builder
     // holds one, and users cannot delete it.
     bool builderResult = false;
+    // Builds the plug-in's nodes, for a plug-in whose nodes are a subclass; null builds a NetworkNode.
+    EffectInstance* (*buildEffect)(NodePtr node) = nullptr;
 
     const std::string& getShaderId() const
     {
@@ -205,10 +210,7 @@ public:
         eConnectionNotAnImage,
     };
 
-    static EffectInstance* BuildEffect(NodePtr node)
-    {
-        return new NetworkNode(node);
-    }
+    static EffectInstance* BuildEffect(NodePtr node);
 
     explicit NetworkNode(NodePtr node);
 
@@ -266,9 +268,31 @@ public:
      **/
     const OutputPortDescriptor* findOutput(const std::string& name) const;
 
-    const std::vector<OutputPortDescriptor>& getOutputPorts() const
+    /**
+     * @brief The node's outputs: its layout's, unless hasVaryingOutputs(). Any thread; the vector
+     * must outlive the node.
+     **/
+    virtual const std::vector<OutputPortDescriptor>& getOutputPorts() const
     {
         return _layout->outputs;
+    }
+
+    /**
+     * @brief Whether getOutputPorts() changes with the node's knobs, emitting Node::outputsChanged()
+     * when it does.
+     **/
+    virtual bool hasVaryingOutputs() const
+    {
+        return false;
+    }
+
+    /**
+     * @brief For a node with varying outputs created from a pipe held by an input: sets its knobs so
+     * that an output feeds input, of a node built for inputTargets, when one can. Main thread.
+     **/
+    virtual void followPipeInput(const PortDescriptor& /*input*/,
+                                 const std::vector<std::string>& /*inputTargets*/)
+    {
     }
 
     /**
@@ -411,6 +435,17 @@ public:
      **/
     static std::string connectionCheckReason(ConnectionCheckEnum check);
 
+protected:
+    virtual void initializeKnobs() OVERRIDE;
+
+    virtual void onKnobsLoaded() OVERRIDE;
+
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE WARN_UNUSED_RETURN;
+
 private:
     struct SpecStorage {
         std::vector<std::string> labels;
@@ -435,17 +470,7 @@ private:
         return _current.load(std::memory_order_acquire);
     }
 
-    virtual void initializeKnobs() OVERRIDE FINAL;
-
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
-
-    virtual void onKnobsLoaded() OVERRIDE FINAL;
-
-    virtual bool knobChanged(KnobI* k,
-                             ValueChangedReasonEnum reason,
-                             ViewSpec view,
-                             double time,
-                             bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual StatusEnum render(const RenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 

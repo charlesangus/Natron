@@ -58,6 +58,7 @@
 
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"
+#include "FlatExrReader.h"
 #include "Gpu/GpuTestSelector.h"
 
 #include "Engine/AppInstance.h"
@@ -65,9 +66,11 @@
 #include "Engine/EffectInstance.h"
 #include "Engine/GpuContext.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobChannelSet.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/IO/NativeRead.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
@@ -88,8 +91,10 @@
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
 #include "Engine/Nodes/Scene/USDSetAttribute.h"
 #include "Engine/Nodes/Scene/USDSphere.h"
+#include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
+#include "Engine/OutputEffectInstance.h"
 #include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
 #include "RenderBothWays.h"
@@ -2983,6 +2988,209 @@ def Scope "Render"
 }
 )";
 } // anon namespace
+
+namespace {
+// Two boxes side by side, seen by /World/Cam, with the Utility AOVs a compositor takes.
+const char* const kUtilityAovWorld = R"(#usda 1.0
+
+def Xform "World"
+{
+    def Cube "Left"
+    {
+        double size = 1
+        double3 xformOp:translate = (-0.8, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Cube "Right"
+    {
+        double size = 1
+        double3 xformOp:translate = (0.8, 0, 0)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def Camera "Cam"
+    {
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+}
+
+def Scope "Render"
+{
+    def RenderSettings "rendersettings"
+    {
+        rel products = </Render/product>
+    }
+
+    def RenderProduct "product"
+    {
+        rel orderedVars = [</Render/product/N>, </Render/product/motionFwd>, </Render/product/CryptoObject00>]
+
+        def RenderVar "N"
+        {
+            uniform string sourceName = "N"
+        }
+
+        def RenderVar "motionFwd"
+        {
+            uniform string sourceName = "motionFwd"
+        }
+
+        def RenderVar "CryptoObject00"
+        {
+            uniform string sourceName = "CryptoObject00"
+        }
+    }
+}
+)";
+
+// Reads a Cryptomatte manifest, a flat JSON object of strings, into name -> hash digits.
+bool
+decodeManifest(const std::string& json,
+               std::map<std::string, std::string>* names)
+{
+    std::size_t i = 0;
+    auto readString = [&json, &i](std::string* out) {
+        if ((i >= json.size()) || (json[i] != '"')) {
+            return false;
+        }
+        for (++i; (i < json.size()) && (json[i] != '"'); ++i) {
+            if ((json[i] == '\\') && (i + 1 < json.size())) {
+                ++i;
+            }
+            out->push_back(json[i]);
+        }
+        ++i;
+
+        return i <= json.size();
+    };
+    if (json.empty() || (json[i++] != '{')) {
+        return false;
+    }
+    while ((i < json.size()) && (json[i] != '}')) {
+        std::string name;
+        std::string hash;
+        if (!readString(&name) || (i >= json.size()) || (json[i++] != ':') || !readString(&hash)) {
+            return false;
+        }
+        (*names)[name] = hash;
+        if ((i < json.size()) && (json[i] == ',')) {
+            ++i;
+        }
+    }
+
+    return true;
+}
+
+// The name a Cryptomatte pixel's rank gives: the id float's bits are the hash the manifest lists.
+bool
+decodeRank(const std::map<std::string, std::string>& manifest,
+           float id,
+           std::string* name)
+{
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &id, sizeof(bits));
+    char digits[9];
+    std::snprintf(digits, sizeof(digits), "%08x", bits);
+    for (const std::pair<const std::string, std::string>& entry : manifest) {
+        if (entry.second == digits) {
+            *name = entry.first;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+} // anon namespace
+
+TEST_F(USDRenderAovTest, UtilityAovsGiveTheirLayersAndAWriteCarriesTheCryptomatteHeader)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string scene = writeScene(tmp, "utility-aovs.usda", kUtilityAovWorld);
+    ASSERT_FALSE(scene.empty());
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+    NodePtr node = createRender(scene.c_str());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+
+    const std::list<ImageLayerDesc> present = presentLayers(node);
+    const ImageLayerDesc* normal = findLayer(present, "N");
+    const ImageLayerDesc* motion = findLayer(present, "motionFwd");
+    const ImageLayerDesc* crypto = findLayer(present, "CryptoObject00");
+    ASSERT_TRUE(normal && motion && crypto);
+    EXPECT_EQ(std::vector<std::string>({ "X", "Y", "Z" }), normal->getChannels());
+    EXPECT_EQ(std::vector<std::string>({ "X", "Y" }), motion->getChannels());
+    EXPECT_EQ(std::vector<std::string>({ "R", "G", "B", "A" }), crypto->getChannels());
+
+    NodePtr writer = createNativeWriter();
+    ASSERT_TRUE(bool(writer));
+    connectNodes(node, writer, 0, true);
+    KnobChoice* partSplitting = dynamic_cast<KnobChoice*>(writer->getKnobByName("partSplitting").get());
+    KnobChoice* bitDepth = dynamic_cast<KnobChoice*>(writer->getKnobByName("bitDepth").get());
+    KnobChoice* compression = dynamic_cast<KnobChoice*>(writer->getKnobByName("compression").get());
+    KnobChannelSet* writerChannels = dynamic_cast<KnobChannelSet*>(writer->getKnobByName(kNodeParamChannelSet).get());
+    ASSERT_TRUE(partSplitting && bitDepth && compression && writerChannels);
+    partSplitting->setValueFromID("single", 0);
+    bitDepth->setValueFromID("32f", 0);
+    compression->setValueFromID("none", 0);
+    writerChannels->setAll();
+    const std::string path = (tmp.path() + QLatin1String("/out.exr")).toStdString();
+    writer->setOutputFilesForWriter(path);
+    OutputEffectInstance* writerEffect = dynamic_cast<OutputEffectInstance*>(writer->getEffectInstance().get());
+    ASSERT_TRUE(writerEffect != nullptr);
+    std::list<AppInstance::RenderWork> works;
+    works.push_back(AppInstance::RenderWork(writerEffect, 1, 1, 1, false));
+    getApp()->startWritersRendering(eRenderModeBlocking, works);
+    ASSERT_TRUE(QFile::exists(QString::fromStdString(path)));
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, {});
+
+    FlatExrImage image;
+    std::string error;
+    ASSERT_TRUE(readFlatExr(path, &image, &error)) << error;
+    for (const char* channel : { "N.X", "N.Y", "N.Z", "motionFwd.X", "motionFwd.Y", "CryptoObject00.R", "CryptoObject00.G", "CryptoObject00.B", "CryptoObject00.A" }) {
+        EXPECT_NE(-1, image.channelIndex(channel)) << channel;
+    }
+
+    NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_READ), PLUGIN_MAJOR_NATRON_READ);
+    ASSERT_TRUE(bool(read));
+    KnobFile* readFile = dynamic_cast<KnobFile*>(read->getKnobByName(kOfxImageEffectFileParamName).get());
+    ASSERT_TRUE(readFile != nullptr);
+    readFile->setValue(path);
+    read->getEffectInstance()->dropCachedMetadata();
+    NativeEffectBase* readEffect = dynamic_cast<NativeEffectBase*>(read->getEffectInstance().get());
+    ASSERT_TRUE(readEffect != nullptr);
+    const ImageMetadata metadata = readEffect->getOutputMetadata(1., ViewIdx(0));
+    char id[9];
+    std::snprintf(id, sizeof(id), "%08x", utilityCryptomatteHash("CryptoObject"));
+    id[7] = '\0';
+    const std::string prefix = std::string("exr/cryptomatte/") + id + "/";
+    EXPECT_EQ(std::optional<std::string>("CryptoObject"), metadata.getString(prefix + "name"));
+    EXPECT_EQ(std::optional<std::string>("MurmurHash3_32"), metadata.getString(prefix + "hash"));
+    EXPECT_EQ(std::optional<std::string>("uint32_to_float32"), metadata.getString(prefix + "conversion"));
+    const std::optional<std::string> manifestText = metadata.getString(prefix + "manifest");
+    ASSERT_TRUE(manifestText.has_value());
+    EXPECT_FALSE(metadata.getString("exr/aov/CryptoObject00/manifest").has_value());
+    std::map<std::string, std::string> manifest;
+    ASSERT_TRUE(decodeManifest(*manifestText, &manifest)) << *manifestText;
+
+    // Rank 0 of a pixel inside a box is the box, covering all of it.
+    const int row = image.y1 + image.height / 2;
+    const int leftColumn = image.x1 + (int)std::lround(image.width * (0.5 - 0.8 / (2. * 2.096)));
+    const int rightColumn = image.x1 + (int)std::lround(image.width * (0.5 + 0.8 / (2. * 2.096)));
+    std::string leftName;
+    std::string rightName;
+    ASSERT_TRUE(decodeRank(manifest, image.at(leftColumn, row, "CryptoObject00.R"), &leftName));
+    ASSERT_TRUE(decodeRank(manifest, image.at(rightColumn, row, "CryptoObject00.R"), &rightName));
+    EXPECT_EQ("/World/Left", leftName);
+    EXPECT_EQ("/World/Right", rightName);
+    EXPECT_NEAR(1.f, image.at(leftColumn, row, "CryptoObject00.G"), 1e-3f);
+    EXPECT_NEAR(1.f, image.at(rightColumn, row, "CryptoObject00.G"), 1e-3f);
+    EXPECT_NEAR(0.f, image.at(leftColumn, row, "CryptoObject00.A"), 1e-3f);
+    HydraRender::releaseAllCpuEngines();
+}
 
 // A texCoord2f var keeps its two channels when Cycles gives three: a render after the first moves
 // neither the layers nor the metadata.

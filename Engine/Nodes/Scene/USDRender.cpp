@@ -75,6 +75,8 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
@@ -2724,8 +2726,22 @@ USDRender::followRenderedAovs(U64 hash,
         if (layer == layers.end()) {
             continue;
         }
+        UtilityAov utilityAov = UtilityAov::Color;
+        std::size_t cryptoLevel = 0;
+        std::string cryptoKey;
+        if (spec->renderer == kRenderDelegateUtilityId && utilityAovFind(aov.first, &utilityAov) && utilityCryptomatteLevel(utilityAov, &cryptoLevel)) {
+            const PXR_NS::VtDictionary::const_iterator levelName = aov.second.find("name");
+            if (levelName != aov.second.end() && levelName->second.IsHolding<std::string>()) {
+                // The Cryptomatte header key is the first seven hex digits of the layer name's hash.
+                char id[9];
+                std::snprintf(id, sizeof(id), "%08x", utilityCryptomatteHash(levelName->second.UncheckedGet<std::string>()));
+                id[7] = '\0';
+                cryptoKey = std::string("exr/cryptomatte/") + id + "/";
+            }
+        }
         for (const std::pair<const std::string, PXR_NS::VtValue>& value : aov.second) {
-            setMetadataValue(&metadata, std::string(kUSDRenderMetadataAovPrefix) + layer->second + "/" + value.first, value.second);
+            const std::string prefix = cryptoKey.empty() ? std::string(kUSDRenderMetadataAovPrefix) + layer->second + "/" : cryptoKey;
+            setMetadataValue(&metadata, prefix + value.first, value.second);
         }
     }
     bool metadataChanged = false;

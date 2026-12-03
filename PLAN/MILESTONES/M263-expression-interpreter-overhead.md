@@ -30,13 +30,13 @@ Cuts the fixed cost of every Python expression evaluation without changing what 
 
 ## Phase 263.1: Direct call
 
-- [ ] M263.P1.T1 — Call the cached expression function object directly
+- [x] M263.P1.T1 — Call the cached expression function object directly
   - files: Engine/Knob.cpp, Engine/Knob.h
   - approach: Add `KnobHelper::executeExpressionFunction(double time, ViewIdx view, int dimension, PyObject** ret, std::string* error)`. It looks the function up once per expression and keeps a strong `PyObject*` in the dimension's `Expr` (drop it when the expression is set, cleared or its node renamed, under `expressionMutex`; release it under the GIL). It calls `PyObject_CallFunction(fn, "(dI)", time, view)` and returns the result as a new reference. Errors go through the existing `catchErrors`. The `executeExpression(double time, ...)` overload (Engine/Knob.cpp:3729) calls it instead of building source. The string overload at :3760 stays for callers that run arbitrary scripts.
   - verify: existing expression tests pass (`Tests/GraphScalingExpressionDeps_Test.cpp` and the Python expression cases); a new gtest in Tests/KnobExpressionCall_Test.cpp sets an expression on a Double knob, evaluates it at three frames, renames the node and checks the value still resolves, then clears it and checks no stale function is called.
   - size: L
 
-- [ ] M263.P1.T2 — Generate the expression function so it returns its value, with no `ret` on the call path
+- [x] M263.P1.T2 — Generate the expression function so it returns its value, with no `ret` on the call path
   - files: Engine/Knob.cpp
   - approach: In `validateExpression` (Engine/Knob.cpp:2982-3138) the generated function already ends `return ret`. For single-line expressions emit `return (<expr>)` directly instead of `ret = <expr>` then `return ret`; keep `ret` for `hasRetVariable` bodies, whose user code assigns it. The one-time validation run keeps reading `ret` from `__main__`.
   - verify: tests from M263.P1.T1 still pass; a gtest case covers a multi-line `ret =` expression and a single-line expression with a trailing comment.
@@ -56,7 +56,7 @@ Cuts the fixed cost of every Python expression evaluation without changing what 
   - verify: gtest in Tests/KnobExpressionSiblings_Test.cpp: a bare sibling reference evaluates; renaming the sibling makes the old name raise the same error text as before and the new one work; a sibling added after the expression was set resolves; deleting an unreferenced sibling leaves the expression valid; a helper defined in `__main__` is visible; listeners match the previous registration.
   - size: L
 
-- [ ] M263.P2.T3 — Emit the sibling line only for identifiers the expression uses
+- [x] M263.P2.T3 — Emit the sibling line only for identifiers the expression uses
   - files: Engine/Knob.cpp, Tests/KnobExpressionSiblings_Test.cpp
   - approach: M266 - Expression Namespace Spike chose this path. In `declarePythonVariables` extract the identifiers of the expression with `pythonCodeMask` (Engine/Knob.cpp:2584-2629) and emit the existing `if hasattr(...)` assignment only for those equal to a sibling's script name, looked up in a hash set built once per call. The parse for dependencies uses the same expression text.
   - verify: gtest in Tests/KnobExpressionSiblings_Test.cpp: a bare sibling reference evaluates; renaming the sibling makes the old name raise the same error text as before and the new one work; deleting an unreferenced sibling leaves the expression valid (#1453); a helper defined in `__main__` is visible; listeners match the previous registration; an expression referencing one of 1000 siblings emits one sibling line.
@@ -93,3 +93,4 @@ Cuts the fixed cost of every Python expression evaluation without changing what 
 - 2026-10-27 — GIL batching is measured and droppable (user): PyGILState_Ensure nests and is cheap uncontended, so P3.T2 only ships if P3.T1 shows GIL handoff is a real share on a many-core host.
 - 2026-10-27 — Gate (user): at least 5x lower cold per-evaluation time at `exprchain` N=5000 and a N=5000 to N=100 ratio under 3.
 - 2026-11-30 — Referenced-names-only (M266 result, inbox): M266 - Expression Namespace Spike measured the uncached shim at 1655 ns vs 375 ns per evaluation at N=5000, all six semantics checks passing for every form, so P2.T3 ships and P2.T1/P2.T2 are struck. The cached shim was within ~130 ns at N=5000, should the user want the rule revisited.
+- 2026-12-03 — P1.T1, P1.T2 and P2.T3 in 6de14f32df, gate green (run 47042701847, 1165/1165). Most of P1.T1 (cached function, direct call) and the referenced-names emission already existed from M118; this milestone added the direct `return (<expr>)` path, code-only (pythonCodeMask) sibling detection, and redefining a renamed node's own expression functions (rename inside a deferred-declaration batch does not trigger it). The dependency parse still uses the full text, so dependencies register exactly as before.

@@ -1,0 +1,214 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include <gtest/gtest.h>
+
+#include <QImage>
+#include <QString>
+
+#include <exiv2/exiv2.hpp>
+
+#include "Engine/Photo/PhotoMetadata.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+class PhotoMetadataTest : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        std::string tmpl = (std::filesystem::temp_directory_path() / "natron_photometa_XXXXXX").string();
+        ASSERT_TRUE(mkdtemp(&tmpl[0]) != nullptr);
+        _dir = tmpl;
+    }
+
+    void TearDown() override
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(_dir, ec);
+    }
+
+    std::string makeJpeg(const std::string& name)
+    {
+        const std::string path = (std::filesystem::path(_dir) / name).string();
+        QImage img(8, 6, QImage::Format_RGB32);
+        img.fill(Qt::gray);
+        EXPECT_TRUE(img.save(QString::fromStdString(path), "JPEG"));
+        return path;
+    }
+
+    static void addBag(Exiv2::XmpData& xmp, const char* key, const char* value)
+    {
+        Exiv2::Value::UniquePtr v = Exiv2::Value::create(Exiv2::xmpBag);
+        v->read(value);
+        xmp.add(Exiv2::XmpKey(key), v.get());
+    }
+
+    static void writeSidecarPacket(const std::string& imagePath, const Exiv2::XmpData& xmp)
+    {
+        std::string packet;
+        ASSERT_EQ(0, Exiv2::XmpParser::encode(packet, xmp));
+        std::ofstream out(PhotoMetadata::sidecarPath(imagePath), std::ios::binary);
+        out << packet;
+    }
+
+    std::string _dir;
+};
+
+} // namespace
+
+TEST_F(PhotoMetadataTest, MissingFileIsAnErrorNotAThrow)
+{
+    const PhotoMetadata m = PhotoMetadata::read((std::filesystem::path(_dir) / "nope.jpg").string());
+    EXPECT_FALSE(m.ok());
+    EXPECT_FALSE(m.error.empty());
+}
+
+TEST_F(PhotoMetadataTest, SidecarPathAppendsToFullName)
+{
+    EXPECT_EQ("/a/IMG_0001.CR3.xmp", PhotoMetadata::sidecarPath("/a/IMG_0001.CR3"));
+}
+
+TEST_F(PhotoMetadataTest, ReadsExifAndXmpFromImage)
+{
+    const std::string path = makeJpeg("a.jpg");
+    {
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path);
+        ASSERT_TRUE(image != nullptr);
+        image->readMetadata();
+        Exiv2::ExifData& exif = image->exifData();
+        exif["Exif.Image.Make"] = "ACME";
+        exif["Exif.Image.Model"] = "Cam 9";
+        exif["Exif.Photo.LensModel"] = "50mm Prime";
+        exif["Exif.Photo.DateTimeOriginal"] = "2021:05:06 07:08:09";
+        exif["Exif.Photo.ISOSpeedRatings"] = "400";
+        exif["Exif.Photo.FNumber"] = "28/10";
+        exif["Exif.Photo.ExposureTime"] = "1/250";
+        exif["Exif.Photo.FocalLength"] = "50/1";
+        exif["Exif.Image.Orientation"] = "6";
+        exif["Exif.GPSInfo.GPSLatitudeRef"] = "S";
+        exif["Exif.GPSInfo.GPSLatitude"] = "10/1 30/1 0/1";
+        exif["Exif.GPSInfo.GPSLongitudeRef"] = "E";
+        exif["Exif.GPSInfo.GPSLongitude"] = "20/1 0/1 0/1";
+        Exiv2::XmpData& xmp = image->xmpData();
+        addBag(xmp, "Xmp.dc.subject", "landscape");
+        addBag(xmp, "Xmp.dc.subject", "mountain");
+        xmp["Xmp.xmp.Rating"] = "4";
+        xmp["Xmp.xmp.Label"] = "Green";
+        image->writeMetadata();
+    }
+
+    const PhotoMetadata m = PhotoMetadata::read(path);
+    ASSERT_TRUE(m.ok()) << m.error;
+    EXPECT_FALSE(m.hasSidecar);
+    EXPECT_EQ("ACME", m.make);
+    EXPECT_EQ("Cam 9", m.model);
+    EXPECT_EQ("50mm Prime", m.lens);
+    EXPECT_EQ("2021-05-06T07:08:09", m.captureTime);
+    ASSERT_TRUE(m.iso.has_value());
+    EXPECT_EQ(400, *m.iso);
+    ASSERT_TRUE(m.aperture.has_value());
+    EXPECT_NEAR(2.8, *m.aperture, 1e-4);
+    ASSERT_TRUE(m.shutterSeconds.has_value());
+    EXPECT_NEAR(1. / 250., *m.shutterSeconds, 1e-6);
+    ASSERT_TRUE(m.focalLengthMm.has_value());
+    EXPECT_NEAR(50., *m.focalLengthMm, 1e-4);
+    ASSERT_TRUE(m.orientation.has_value());
+    EXPECT_EQ(6, *m.orientation);
+    ASSERT_TRUE(m.gps.has_value());
+    EXPECT_NEAR(-10.5, m.gps->latitude, 1e-6);
+    EXPECT_NEAR(20., m.gps->longitude, 1e-6);
+    EXPECT_EQ(8, m.pixelWidth);
+    EXPECT_EQ(6, m.pixelHeight);
+    ASSERT_EQ(2u, m.user.keywords.size());
+    EXPECT_EQ("landscape", m.user.keywords[0]);
+    EXPECT_EQ("mountain", m.user.keywords[1]);
+    ASSERT_TRUE(m.user.rating.has_value());
+    EXPECT_EQ(4, *m.user.rating);
+    EXPECT_EQ(PhotoColorLabel::eGreen, m.user.colorLabel);
+}
+
+TEST_F(PhotoMetadataTest, SidecarOverridesImage)
+{
+    const std::string path = makeJpeg("b.jpg");
+    {
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path);
+        ASSERT_TRUE(image != nullptr);
+        image->readMetadata();
+        image->exifData()["Exif.Image.Make"] = "ACME";
+        addBag(image->xmpData(), "Xmp.dc.subject", "fromImage");
+        image->xmpData()["Xmp.xmp.Rating"] = "2";
+        image->writeMetadata();
+    }
+    {
+        Exiv2::XmpParser::initialize();
+        Exiv2::XmpProperties::registerNs(kPhotoXmpNamespaceUri, kPhotoXmpNamespacePrefix);
+        Exiv2::XmpData xmp;
+        addBag(xmp, "Xmp.dc.subject", "fromSidecar");
+        xmp["Xmp.xmp.Rating"] = "-1";
+        xmp["Xmp.nucleon.Pick"] = "1";
+        writeSidecarPacket(path, xmp);
+    }
+
+    const PhotoMetadata m = PhotoMetadata::read(path);
+    ASSERT_TRUE(m.ok()) << m.error;
+    EXPECT_TRUE(m.hasSidecar);
+    EXPECT_TRUE(m.warning.empty()) << m.warning;
+    EXPECT_EQ("ACME", m.make);
+    ASSERT_EQ(1u, m.user.keywords.size());
+    EXPECT_EQ("fromSidecar", m.user.keywords[0]);
+    EXPECT_TRUE(m.user.rejected);
+    EXPECT_FALSE(m.user.rating.has_value());
+    EXPECT_TRUE(m.user.picked);
+}
+
+TEST_F(PhotoMetadataTest, UnparseableSidecarWarnsAndKeepsImageData)
+{
+    const std::string path = makeJpeg("c.jpg");
+    {
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path);
+        ASSERT_TRUE(image != nullptr);
+        image->readMetadata();
+        image->exifData()["Exif.Image.Make"] = "ACME";
+        image->writeMetadata();
+    }
+    {
+        std::ofstream out(PhotoMetadata::sidecarPath(path), std::ios::binary);
+        out << "this is <not xmp";
+    }
+
+    const PhotoMetadata m = PhotoMetadata::read(path);
+    ASSERT_TRUE(m.ok()) << m.error;
+    EXPECT_FALSE(m.warning.empty());
+    EXPECT_EQ("ACME", m.make);
+}

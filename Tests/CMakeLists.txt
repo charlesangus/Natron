@@ -191,6 +191,7 @@ set(Tests_SOURCES
     Gpu/GpuFlowConfidence_Test.cpp
     Gpu/GpuSplitWork_Test.cpp
     Ai/AiSettings_Test.cpp
+    PhotoMetadata_Test.cpp
     Ai/OrtLoader_Test.cpp
     Ai/OrtTelemetry_Test.cpp
     Ai/InferenceSession_Test.cpp
@@ -320,6 +321,8 @@ target_link_libraries(Tests
         openMVG
         rawspeed::rawspeed
         lensfun::lensfun
+        Exiv2::exiv2lib
+        Qt::Gui
         # The scene tests inspect payloads through USD directly; NatronEngine links it privately.
         ${NATRON_USD_ENGINE_LIBRARIES}
         # Scene/StormVolumeDefaultMaterial_Test.cpp writes the .vdb files it reads.

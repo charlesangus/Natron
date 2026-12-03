@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-03T14:00:00Z — change-request
+- refs: none
+- New milestone candidate, "Render Settings Without A Camera": a render settings prim (or RenderProduct) that names no camera makes `UsdRenderComputeSpec` drop the product and all its RenderVars, so USDRender (e.g. on Scene Default with no USDRenderSettings node) silently produces no AOVs; the only sign is USD's "Could not find camera <> for the render product" runtime error. Decide the behaviour (warn on the node, and/or fall back to the scene's primary or viewer camera the way the reference 3D DCC does) and add a test. Found while fixing a test in M285 - Utility Renderer AOVs (natron-executor-5).
+
 ### 2026-12-03T12:00:00Z — change-request — Traced lenses focused past infinity by Filmback Offset
 - refs: M473
 - from: natron-executor-6 (M473 - Lens Camera And Focus Controls, PR #505 review round 1)

@@ -714,13 +714,17 @@ GenericSchedulerThread::run()
             state = eThreadStateIdle;
         }
 
+        reachStopWindowPoint(this, eStopWindowStateDecided);
+
         const int delayMs = idleTransitionDelayMs.load();
         if (delayMs > 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
         }
 
-        _imp->setThreadState(state);
-        Q_EMIT stateChanged( (int)state );
+        if (state != eThreadStateIdle) {
+            _imp->setThreadState(state);
+            Q_EMIT stateChanged((int)state);
+        }
 
         if (state == eThreadStateStopped) {
             // The thread is now stopped
@@ -764,13 +768,18 @@ GenericSchedulerThread::run()
                 if (behavior == eTaskQueueBehaviorProcessInOrder) {
                     _imp->enqueuedTasks.clear();
                 }
-
-                _imp->enqueuedTasks.insert( _imp->enqueuedTasks.end(), _imp->queuedTaskWhileProcessingAbort.begin(), _imp->queuedTaskWhileProcessingAbort.end() );
-                _imp->queuedTaskWhileProcessingAbort.clear();
             } else {
 #ifdef TRACE_GENERIC_SCHEDULER_THREAD
                 qDebug() << getThreadName().c_str() << ": Thread going idle normally.";
 #endif
+            }
+
+            // An abort that lands after the thread decided to go idle still counts, so tasks queued until here wait
+            // in the post-abort queue whatever the state: left there, nothing but a later abort would run them. Once
+            // the thread reads idle under this lock, no abort counts and no task goes there.
+            _imp->enqueuedTasks.splice(_imp->enqueuedTasks.end(), _imp->queuedTaskWhileProcessingAbort);
+            if (state == eThreadStateIdle) {
+                _imp->setThreadState(state);
             }
 
             if (_imp->abortRequested > 0) {
@@ -778,7 +787,9 @@ GenericSchedulerThread::run()
                 _imp->abortRequestedCond.wakeAll();
             }
         }
-
+        if (state == eThreadStateIdle) {
+            Q_EMIT stateChanged((int)state);
+        }
 
         {
             QMutexLocker l(&_imp->startRequestsMutex);

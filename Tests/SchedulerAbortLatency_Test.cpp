@@ -1024,6 +1024,7 @@ private:
             break;
         case eStopWindowBeforeReadingWork:
         case eStopWindowWorkRead:
+        case eStopWindowStateDecided:
             break;
         }
     }
@@ -1245,6 +1246,7 @@ private:
             break;
         case GenericSchedulerThread::eStopWindowBeforeDroppingTasks:
         case GenericSchedulerThread::eStopWindowTasksDropped:
+        case GenericSchedulerThread::eStopWindowStateDecided:
             break;
         }
     }
@@ -1348,8 +1350,9 @@ public:
     const int number;
 };
 
-// Holds its thread before it looks for a task, once armed, until released, and holds one chosen task in its run until
-// that is released; every task notes whether it ran aborted once it is let through.
+// Holds its thread at one stop-window point, before it looks for a task unless told otherwise, once armed, until
+// released, and holds one chosen task in its run until that is released; every task notes whether it ran aborted once it
+// is let through.
 class QueuedAbortScheduler
     : public GenericSchedulerThread {
 public:
@@ -1375,10 +1378,11 @@ public:
         waitForThreadToQuit_enforce_blocking();
     }
 
-    void arm()
+    void arm(StopWindowPointEnum point = eStopWindowBeforeTakingTask)
     {
         {
             std::lock_guard<std::mutex> l(_mutex);
+            _holdPoint = point;
             _holding = true;
             _held = false;
         }
@@ -1432,6 +1436,17 @@ public:
         return _runs;
     }
 
+    // Returns the runs so far once there are n of them or the time is up, so that a task that never runs fails the test
+    // rather than hanging it.
+    std::vector<Run> waitForRunsFor(std::size_t n,
+                                    int milliseconds)
+    {
+        std::unique_lock<std::mutex> l(_mutex);
+        _cond.wait_for(l, std::chrono::milliseconds(milliseconds), [this, n]() { return _runs.size() >= n; });
+
+        return _runs;
+    }
+
     int abortsRequested() const
     {
         std::lock_guard<std::mutex> l(_mutex);
@@ -1452,15 +1467,15 @@ private:
     {
         QueuedAbortScheduler* self = armed().load();
 
-        if ((self != nullptr) && (thread == self) && (point == eStopWindowBeforeTakingTask)) {
-            self->holdIfArmed();
+        if ((self != nullptr) && (thread == self)) {
+            self->holdIfArmed(point);
         }
     }
 
-    void holdIfArmed()
+    void holdIfArmed(StopWindowPointEnum point)
     {
         std::unique_lock<std::mutex> l(_mutex);
-        if (!_holding) {
+        if (!_holding || (point != _holdPoint)) {
             return;
         }
         _held = true;
@@ -1505,6 +1520,7 @@ private:
 
     mutable std::mutex _mutex;
     std::condition_variable _cond;
+    StopWindowPointEnum _holdPoint = eStopWindowBeforeTakingTask;
     bool _holding = false;
     bool _held = false;
     int _heldTaskNumber = -1;
@@ -1551,6 +1567,34 @@ TEST(SchedulerAbortLatencyStopWindow, AnAbortBeforeTheThreadTakesAQueuedTaskAbor
     EXPECT_EQ(3, runs[3].number);
     EXPECT_FALSE(runs[3].aborting) << "the abort reached a task queued after it";
     EXPECT_EQ(0, scheduler.abortsRequested());
+}
+
+// An abort that lands once the thread has decided to go idle, and before it reads idle, still counts: a task queued in
+// that window waits for the abort to be through and must then run, unaborted, with no later abort to hand it on.
+TEST(SchedulerAbortLatencyStopWindow, AnAbortAsTheThreadGoesIdleLeavesTheTaskQueuedMeanwhileToRun)
+{
+    QueuedAbortScheduler scheduler;
+    Watchdog watchdog("an abort met as the thread goes idle");
+
+    scheduler.arm(GenericSchedulerThread::eStopWindowStateDecided);
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(0)));
+    scheduler.waitForThreadHeld();
+    ASSERT_EQ(1u, scheduler.waitForRuns(1).size());
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, scheduler.getThreadState());
+    EXPECT_TRUE(scheduler.abortThreadedTaskIfWorking(true, true));
+    EXPECT_TRUE(scheduler.isBeingAborted());
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    scheduler.release();
+
+    const std::vector<QueuedAbortScheduler::Run> runs = scheduler.waitForRunsFor(2, 10000);
+
+    ASSERT_EQ(2u, runs.size()) << "the task queued as the thread went idle never ran";
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[0].state);
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "the abort reached a task queued after it";
+    EXPECT_FALSE(runs[1].aborting);
+    EXPECT_EQ(1, scheduler.abortsRequested());
 }
 
 namespace {

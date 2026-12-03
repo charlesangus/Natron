@@ -2584,6 +2584,7 @@ USDRender::render(const RenderActionArgs& args)
         return fail(error);
     }
     HydraRender::Request& request = setup.request;
+    request.mtlxColour = mtlxColour();
     request.aovPixels = std::set<PXR_NS::TfToken>();
     for (std::size_t i = 0; setup.spec && (i < setup.spec->aovs.size()); ++i) {
         for (const std::pair<ImageLayerDesc, ImagePtr>& output : args.outputLayers) {
@@ -2741,7 +2742,7 @@ USDRender::render(const RenderActionArgs& args)
     if (!aovWarning.empty()) {
         warning = warning.empty() ? aovWarning : warning + "\n" + aovWarning;
     }
-    showRenderMessages(warning, result.warning, result.errors, result.device);
+    showRenderMessages(warning, result.warning, result.info, result.errors, result.device);
 
     return eStatusOK;
 } // USDRender::render
@@ -2838,6 +2839,7 @@ USDRender::followRenderedAovs(U64 hash,
 void
 USDRender::showRenderMessages(const std::string& setupWarning,
                               const std::string& resultWarning,
+                              const std::string& info,
                               const std::string& errors,
                               const std::string& device)
 {
@@ -2847,7 +2849,10 @@ USDRender::showRenderMessages(const std::string& setupWarning,
     if (!resultWarning.empty()) {
         warning = warning.empty() ? resultWarning : warning + "\n" + resultWarning;
     }
-    const std::string rendered = device.empty() ? std::string() : "Rendered on " + device + ".";
+    std::string rendered = device.empty() ? std::string() : "Rendered on " + device + ".";
+    if (!info.empty()) {
+        rendered = rendered.empty() ? info : info + "\n" + rendered;
+    }
     if (!errors.empty()) {
         setPersistentMessage(eMessageTypeError, warning.empty() ? errors : errors + "\n" + warning);
     } else if (!warning.empty()) {
@@ -2861,6 +2866,15 @@ USDRender::showRenderMessages(const std::string& setupWarning,
     } else {
         showWarning(warning);
     }
+}
+
+std::shared_ptr<const MtlxColour>
+USDRender::mtlxColour() const
+{
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+
+    return HydraRender::mtlxColourOf(project.get());
 }
 
 std::string
@@ -3004,6 +3018,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
     window.y1 = args.outputRect.y1 - setup.pixels.y1;
     window.x2 = args.outputRect.x2 - setup.pixels.x1;
     window.y2 = args.outputRect.y2 - setup.pixels.y1;
+    setup.request.mtlxColour = mtlxColour();
     if (setup.request.renderer == kRenderDelegateUtilityId) {
         setup.request.aborted = [this]() { return aborted(); };
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
@@ -3019,7 +3034,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         if (info.partial && args.refinement) {
             args.refinement->markRefining();
         }
-        showRenderMessages(setup.warning, info.warning, info.errors, info.device);
+        showRenderMessages(setup.warning, info.warning, info.info, info.errors, info.device);
 
         return eStatusOK;
     }

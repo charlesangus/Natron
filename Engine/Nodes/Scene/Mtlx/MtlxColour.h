@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -48,6 +49,14 @@ NATRON_NAMESPACE_ENTER
 class MtlxColour {
 public:
     MtlxColour(OCIO_NAMESPACE::ConstConfigRcPtr config, const std::string& workingSpace);
+
+    /**
+     * @brief An instance for config and workingSpace, the same one as the last call's when both are
+     * the same, so its converters are made once rather than for every render. Null for a null
+     * config. MT-safe.
+     **/
+    static std::shared_ptr<const MtlxColour> shared(const OCIO_NAMESPACE::ConstConfigRcPtr& config,
+                                                    const std::string& workingSpace);
 
     /**
      * @brief False when the config is null or does not know the working space; error() says why and

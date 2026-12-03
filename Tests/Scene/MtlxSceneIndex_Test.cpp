@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -37,8 +38,10 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxBackend.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxColour.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxDiagnostics.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -489,6 +492,100 @@ TEST(MtlxSceneIndex, UntranslatableMaterialServesFallbackAndReports)
     const std::vector<MtlxMaterialReport> reports = index->reports();
     ASSERT_EQ(1u, reports.size());
     EXPECT_FALSE(reports.front().untranslatable.empty());
+}
+
+namespace {
+
+// The test backend, with the surface's base input marked as one it only approximates.
+std::shared_ptr<const MtlxBackend>
+approximatingBackend()
+{
+    std::shared_ptr<MtlxBackend> backend = std::const_pointer_cast<MtlxBackend>(testBackend());
+    MtlxNodeMapping surface;
+    surface.target = "test_surface";
+    surface.direct = true;
+    surface.inputs["base"].approximate = true;
+    backend->map("ND_standard_surface_surfaceshader", surface);
+    return backend;
+}
+
+} // namespace
+
+TEST(MtlxDiagnostics, UntranslatableMaterialGivesOneWarningLine)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kA, mtlxMaterial(kA, constant(0.25f)));
+    addMaterial(scene, kB, mtlxMaterial(kB, constant(0.25f), true));
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, testBackend(), nullptr);
+    const std::shared_ptr<MtlxDiagnostics> diagnostics = std::make_shared<MtlxDiagnostics>();
+    index->setDiagnosticsSink(diagnostics);
+
+    (void)networkOf(index, kA);
+    (void)networkOf(index, kB);
+
+    const std::vector<MtlxMaterialReport> reports = diagnostics->reports();
+    ASSERT_EQ(1u, reports.size());
+    EXPECT_EQ(kB, reports.front().material);
+    const std::string warning = DelegateSupport::mtlxWarningText(reports, "Test");
+    EXPECT_EQ(std::string::npos, warning.find('\n')) << warning;
+    EXPECT_EQ(0u, warning.find("Test cannot translate MaterialX node ND_natron_missing_float")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("in materials: " + kB.GetString())) << warning;
+    EXPECT_EQ(std::string::npos, warning.find(kA.GetString())) << warning;
+    EXPECT_TRUE(DelegateSupport::mtlxInfoText(reports, "Test").empty());
+}
+
+TEST(MtlxDiagnostics, FixedMaterialClearsItsLine)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kB, mtlxMaterial(kB, constant(0.25f), true));
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, testBackend(), nullptr);
+    const std::shared_ptr<MtlxDiagnostics> diagnostics = std::make_shared<MtlxDiagnostics>();
+    index->setDiagnosticsSink(diagnostics);
+
+    (void)networkOf(index, kB);
+    EXPECT_FALSE(DelegateSupport::mtlxWarningText(diagnostics->reports(), "Test").empty());
+    const std::uint64_t reported = diagnostics->version();
+
+    addMaterial(scene, kB, mtlxMaterial(kB, constant(0.25f)));
+    (void)networkOf(index, kB);
+
+    EXPECT_NE(reported, diagnostics->version());
+    EXPECT_TRUE(diagnostics->reports().empty());
+    EXPECT_TRUE(DelegateSupport::mtlxWarningText(diagnostics->reports(), "Test").empty());
+}
+
+TEST(MtlxDiagnostics, RemovedMaterialClearsItsLine)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kB, mtlxMaterial(kB, constant(0.25f), true));
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, testBackend(), nullptr);
+    const std::shared_ptr<MtlxDiagnostics> diagnostics = std::make_shared<MtlxDiagnostics>();
+    index->setDiagnosticsSink(diagnostics);
+
+    (void)networkOf(index, kB);
+    ASSERT_EQ(1u, diagnostics->reports().size());
+
+    remove(scene, kB);
+    EXPECT_TRUE(diagnostics->reports().empty());
+}
+
+TEST(MtlxDiagnostics, ApproximationGivesAnInfoLineOnly)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kA, mtlxMaterial(kA, constant(0.25f)));
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, approximatingBackend(), nullptr);
+    const std::shared_ptr<MtlxDiagnostics> diagnostics = std::make_shared<MtlxDiagnostics>();
+    index->setDiagnosticsSink(diagnostics);
+
+    const HdContainerDataSourceHandle network = networkOf(index, kA);
+    EXPECT_EQ("test_surface", surfaceOf(kA, network).type) << describe(kA, network);
+
+    const std::vector<MtlxMaterialReport> reports = diagnostics->reports();
+    ASSERT_EQ(1u, reports.size());
+    EXPECT_TRUE(DelegateSupport::mtlxWarningText(reports, "Test").empty());
+    const std::string info = DelegateSupport::mtlxInfoText(reports, "Test");
+    EXPECT_EQ(std::string::npos, info.find('\n')) << info;
+    EXPECT_EQ("Test only approximates input base of MaterialX node ND_standard_surface_surfaceshader in materials: " + kA.GetString(), info);
 }
 
 TEST(MtlxSceneIndex, EditingOneParameterRetranslatesThatMaterialOnly)

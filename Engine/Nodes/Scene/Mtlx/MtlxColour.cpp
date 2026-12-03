@@ -26,6 +26,8 @@
 #include "MtlxColour.h"
 
 #include <exception>
+#include <memory>
+#include <mutex>
 #include <utility>
 
 NATRON_NAMESPACE_ENTER
@@ -71,6 +73,28 @@ MtlxColour::MtlxColour(OCIO_NAMESPACE::ConstConfigRcPtr config, const std::strin
         return;
     }
     _workingSpace = name;
+}
+
+std::shared_ptr<const MtlxColour>
+MtlxColour::shared(const OCIO_NAMESPACE::ConstConfigRcPtr& config,
+                   const std::string& workingSpace)
+{
+    if (!config) {
+        return std::shared_ptr<const MtlxColour>();
+    }
+    static std::mutex mutex;
+    // Held, the last config cannot be freed and its address taken by another one.
+    static std::shared_ptr<const MtlxColour> last;
+    static OCIO_NAMESPACE::ConstConfigRcPtr lastConfig;
+    static std::string lastWorkingSpace;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!last || (lastConfig != config) || (lastWorkingSpace != workingSpace)) {
+        last = std::make_shared<const MtlxColour>(config, workingSpace);
+        lastConfig = config;
+        lastWorkingSpace = workingSpace;
+    }
+
+    return last;
 }
 
 std::string

@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-03T09:30:00Z — change-request
+- refs: none
+- New milestone candidate, "USDRender Provisional Settings Refresh": `USDRender::storeSettingsSummary()` drops a provisional settings summary when the node's hash moves during the settings read (a USDRead's hash is a placeholder until its file is walked), with no refresh, so the output format or other summary-derived state shown before the first read can stay stale until something else invalidates the node. M285 - Utility Renderer AOVs fixed the same pattern for the layer list only (provisional answers recorded per frame, corrected once a spec is cached, at most one refresh). Apply the same record-and-correct approach to the settings summary, with a regression test that queries the summary before the worker read completes. Found by the M285 menu-staleness fix (natron-executor-5).
+
 ### 2026-12-03T09:30:00Z — change-request — EdgePush edge mask on the GPU
 - refs: M238
 - from: natron-executor-6 (M238 - EdgePush And Edge Fill Kit, task M238.P2.T2)

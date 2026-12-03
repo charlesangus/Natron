@@ -377,6 +377,31 @@ TEST(LensFlareRaster, WireframeDrawsOnlyEdges)
     EXPECT_LT(sum, 400.);
 }
 
+TEST(LensFlareRaster, PixelAspectRatioWidensPixelsNotTheFilm)
+{
+    RasterSettings settings;
+    settings.format = { 0., 0., 100., 100. };
+    settings.sensorWidthMm = 100.;
+    settings.pixelAspectRatio = 2.;
+    settings.window = { 0, 0, 50, 100 };
+
+    // 20 mm right of the film's centre is 10 pixels right of pixel column 25 with pixels twice as wide.
+    const std::vector<float> rgb = render({ discAt(0, 70., 50., 10., 6) }, settings);
+    double sum = 0.;
+    double weightedX = 0.;
+    for (int y = 0; y < 100; ++y) {
+        for (int x = 0; x < 50; ++x) {
+            const double v = red(rgb, x, y, 50);
+            sum += v;
+            weightedX += v * (x + 0.5);
+        }
+    }
+    ASSERT_GT(sum, 0.);
+    EXPECT_NEAR(weightedX / sum, 35., 0.2);
+    EXPECT_GT(red(rgb, 35, 50, 50), 0.f);
+    EXPECT_EQ(red(rgb, 45, 50, 50), 0.f);
+}
+
 TEST(LensFlareRaster, AbortStopsTheRaster)
 {
     const GhostMesh disc = discAt(0, 50., 50., 30., 6);

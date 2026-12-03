@@ -387,7 +387,7 @@ rasteriseGhosts(const std::vector<GhostMesh>& meshes,
     const double formatWidth = settings.format.x2 - settings.format.x1;
     const double formatHeight = settings.format.y2 - settings.format.y1;
     if (outWidth <= 0 || outHeight <= 0 || !rgb || !(formatWidth > 0.) || !(formatHeight > 0.)
-        || !(settings.sensorWidthMm > 0.) || !(settings.renderScale > 0.)) {
+        || !(settings.sensorWidthMm > 0.) || !(settings.renderScale > 0.) || !(settings.pixelAspectRatio > 0.)) {
         return !(aborted && aborted());
     }
 
@@ -406,8 +406,8 @@ rasteriseGhosts(const std::vector<GhostMesh>& meshes,
 
     const double sensorHeightMm = settings.sensorWidthMm * formatHeight / formatWidth;
     FilmMap map;
-    map.sx = scale * formatWidth / settings.sensorWidthMm;
-    map.ox = scale * (settings.format.x1 + formatWidth / 2.) - (double)settings.window.x1 * factor;
+    map.sx = scale * formatWidth / (settings.pixelAspectRatio * settings.sensorWidthMm);
+    map.ox = scale * (settings.format.x1 + formatWidth / 2.) / settings.pixelAspectRatio - (double)settings.window.x1 * factor;
     map.sy = scale * formatHeight / sensorHeightMm;
     map.oy = scale * (settings.format.y1 + formatHeight / 2.) - (double)settings.window.y1 * factor;
 

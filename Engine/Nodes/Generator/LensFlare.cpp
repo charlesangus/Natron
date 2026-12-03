@@ -420,7 +420,7 @@ LensFlareOp::createKnobs(KnobHolder* holder,
     minSliver = addDouble(holder, tracePage, kLensFlareParamMinSliver, "Min Sliver",
                           "Triangles thinner than this fade out, which hides slivers.", 0., 1., 0.1);
     cullPercentage = addDouble(holder, tracePage, kLensFlareParamCullPercentage, "Cull Percentage",
-                               "Ghosts whose brightness is below this percentage of the brightest are skipped.", 0., 100., 0.5);
+                               "The fraction of the ghosts, dimmest first, that are skipped: 0.5 culls the dimmest half of the ghosts that are not black.", 0., 1., 0.5);
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption(kLensFlareSupersamplingNone, tr("None"), tr("Renders at the output's resolution.")));
@@ -1474,6 +1474,7 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     LensFlareRaster::RasterSettings raster;
     raster.format = film;
     raster.sensorWidthMm = params.sensorWidth;
+    raster.pixelAspectRatio = par;
     raster.renderScale = args.mappedScale.toOfxPointD().x;
     raster.window.x1 = args.roi.x1;
     raster.window.y1 = args.roi.y1;

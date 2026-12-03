@@ -72,6 +72,9 @@ struct RasterSettings {
     // format's aspect vertically, centred, as in LensFlareGhosts::lightDirection().
     LensFlareGhosts::FilmFormat format;
     double sensorWidthMm = 36.;
+    // The output's pixel aspect ratio: format's x values are in pixels multiplied by it, so a pixel
+    // is this many film units wide.
+    double pixelAspectRatio = 1.;
     double renderScale = 1.;
     // The pixels drawn, at renderScale.
     PixelWindow window;

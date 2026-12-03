@@ -1208,19 +1208,19 @@ TEST_F(NativeZDefocusTest, TracedFilmbackOffsetFocusesAtTheParaxialDistance)
 // squeezed one; the other choices ignore it.
 TEST_F(NativeZDefocusTest, AnamorphicPlateAutoFollowsThePixelAspect)
 {
-    NodePtr source = makeConstant(kWindow, { 0., 0., 0., 5. });
-    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
-    ASSERT_TRUE(bool(zdefocus));
-    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("fromFile")));
-    ASSERT_TRUE(setKnobValue(zdefocus, "lensFile", std::string(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx")));
-    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
-    ASSERT_TRUE(effect != nullptr);
     ProjectPtr project = getApp()->getProject();
     project->setAutoSetProjectFormatEnabled(false);
 
     const auto desqueezed = [&](double par, const char* plate) {
         project->setOrAddProjectFormat(Format(0, 0, 64, 48, "nativeZDefocusPlate", par));
+        NodePtr source = makeConstant(kWindow, { 0., 0., 0., 5. });
+        NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+        EXPECT_TRUE(bool(zdefocus));
+        EXPECT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("fromFile")));
+        EXPECT_TRUE(setKnobValue(zdefocus, "lensFile", std::string(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx")));
         EXPECT_TRUE(setKnobValue(zdefocus, kTracedLensParamAnamorphicPlate, std::string(plate)));
+        const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+        EXPECT_TRUE(effect != nullptr);
 
         return effect->getParams(kTime, ViewIdx(0)).traced.desqueezed;
     };

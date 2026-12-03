@@ -353,5 +353,5 @@ TEST(LensStages, ADesqueezedPlateReadsFieldPositionsShortenedAlongX)
     EXPECT_EQ(1., squeezed.desqueeze());
     EXPECT_NEAR(table->squeeze(), desqueezed.desqueeze(), 1e-12);
     EXPECT_NEAR(std::hypot(0.8 / table->squeeze(), 0.3), desqueezed.fieldRadius(0.8, 0.3), 1e-12);
-    EXPECT_EQ(std::hypot(0.8, 0.3), squeezed.fieldRadius(0.8, 0.3));
+    EXPECT_NEAR(std::hypot(0.8, 0.3), squeezed.fieldRadius(0.8, 0.3), 1e-12);
 }

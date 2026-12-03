@@ -23,3 +23,4 @@ F21 - Geometry Operators UAT round 1 (user, 2026-12-03): Bezier curves don't dra
 
 ## Decisions
 - 2026-12-03 (user) — Remove the Bezier mode only (not the type or other nodes' Bezier handling); restore it in M731.
+- 2026-12-03 (PM, from the implementer) — GeoCurve: Type offers Polygon/Polyline (indices unchanged; Bezier enum internal), default Polyline, Order always hidden, `renderGeometry` ignores types above polyline. GeoConvert: menu keeps only "Bezier To Polyline" (Bezier can still arrive from USD import), `eGeoConvertPolylineToBezier` internal. M731 must restore: GeoCurve's "bezier" Type entry, un-hide Order, widen the type range check in `renderGeometry`; GeoConvert's `polylineToBezier` entry and its direction-range check; the docs sections.

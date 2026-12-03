@@ -88,7 +88,7 @@ Port sources: `flare/engine/tasks/common/raytracing.py`, `common/disc.py`, `task
 
 ## Phase 466.3: Render and finish
 
-- [ ] M466.P3.T1 — Render action, caching and cancel
+- [x] M466.P3.T1 — Render action, caching and cancel
   - files: `Engine/Nodes/Generator/LensFlare.{h,cpp}`, `Tests/Native/NativeLensFlare_Test.cpp`
   - approach: For each enabled light, run P2.T1–T3 and sum. Cache the trace (P2.T1–T2 results) per light, keyed by the resolved prescription hash, glass vendor, Abbe offset, `useAspheric`, coatings table, `sensorSize`, `fStop`, raytracing knobs and the light direction, LRU-bounded; the raster runs per render. Abort checks between ghosts and bands. Add the content hash of the knobs and the Ghost Aperture input. Alpha stays 0.
   - verify: gtest: a Nikon 28-85 default render is deterministic across two runs; moving a light re-traces only that light; changing intensity re-rasterises without re-tracing (counter); an abort mid-render returns within 1 s.

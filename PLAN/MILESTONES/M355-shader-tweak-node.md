@@ -62,3 +62,4 @@ A `USDShaderTweak` scene node that edits materials already on the stage, such as
 ## Decisions
 
 - 2026-11-05 — **Values and image swaps, no rewiring (user):** a plate on an imported material is the core comp case; rewiring overlaps the builder and is much bigger.
+- 2026-12-03 — **P2.T2 renderer checks are analytic, no reference crops (PM, review r1):** the Cycles and MoonRay tweak tests assert pixel colours and ratios against values the tweak fixes (strength ×4, swapped Constant colour), as the neighbouring Cycles/MoonRay shader tests do, instead of committing reference crops: the expected value is exact, and crops would add LFS weight without catching more. A Principled BSDF case is added alongside the emission one.

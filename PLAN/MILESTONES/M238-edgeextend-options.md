@@ -38,7 +38,7 @@ Reference: Nuke 17's EdgeExtend (`.local/docs/nuke/html/content/reference_guide/
 
 ## Phase 238.1: Kit and EdgePush on the CPU
 
-- [ ] M238.P1.T1 — Rename the native EdgeExtend to EdgePush
+- [x] M238.P1.T1 — Rename the native EdgeExtend to EdgePush
   - files: `Engine/Nodes/Filter/EdgeExtend.{h,cpp,reg.inc}` → `EdgePush.*`, `Engine/Nodes/Filter/docs/EdgeExtend.md` → `EdgePush.md`, `Engine/Gpu/Kernels/edgeextend.{slang,cmake}` → `edgepush.*`, `Tests/Native/NativeEdgeExtend*_Test.cpp` → `NativeEdgePush*_Test.cpp`, `Tests/fixtures/native-golden/EdgeExtend/` → `EdgePush/`, CMake and test lists, `Engine/OfxRetired/README.md` (the retired `eu.cimg.EdgeExtend` now points at EdgePush)
   - approach: `git mv` the files, then rename the class, plug-in ID, label, kernel and test names. Add no alias for the old native ID. Make no behaviour change in this task. Add an "extend" search tag to the description.
   - verify: `tools/ci/local/syntax-check.py` on the touched TUs; at the phase build, `ctest -R NativeEdgePush` and `NativeGolden` pass unchanged.
@@ -93,6 +93,8 @@ Reference: Nuke 17's EdgeExtend (`.local/docs/nuke/html/content/reference_guide/
 **Verification gate:** remote `release --tests` green, including `NativeEdgeFillKit*`, `NativeEdgePush*` and `NativeGolden`; GPU parity on RADV; the GUI check passes remotely; screenshots approved; an AppImage for UAT.
 
 ## Decisions
+
+- 2026-12-03 — **Search tag via description (PM):** native nodes have no tag field, so "extend" is a "Search tags:" line in the EdgePush description.
 
 - 2026-10-28: elaborated (consultant); blocked on Q1–Q3 before implementation.
 - 2026-11-24 — Split into a node family on a shared kit (user): single-method nodes avoid an opaque uber node. This milestone is the kit plus EdgePush; M591–M595 are the rest. Resolves Q1.

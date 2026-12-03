@@ -529,6 +529,7 @@ namespace LensTrace {
                     f[0] = f[1] = nan;
                     if (!passes(out->cx, 0., f)) {
                         std::fill(out->r, out->r + RimOutline::kSamples, 0.f);
+                        std::fill(out->rLow, out->rLow + RimOutline::kSamples, 0.f);
 
                         return;
                     }
@@ -613,16 +614,12 @@ namespace LensTrace {
 
                 return lo;
             };
-            // An asymmetric bundle's outline is traced on both sides of the x axis and keeps the
-            // nearer cut of the two, since the outline holds one side for both.
             for (int k = 0; k < RimOutline::kSamples; ++k) {
                 const double t = pi * k / (RimOutline::kSamples - 1);
                 const double dx = std::cos(t), dy = std::sin(t);
-                double r = radiusAlong(dx, dy);
-                if (!pr.symmetric) {
-                    r = std::min(r, radiusAlong(dx, -dy));
-                }
+                const double r = radiusAlong(dx, dy);
                 out->r[k] = (float)r;
+                out->rLow[k] = pr.symmetric ? (float)r : (float)radiusAlong(dx, -dy);
             }
         }
 
@@ -2468,7 +2465,7 @@ namespace LensTrace {
 
         // Entry e, traced in the frame of its own field direction, in a frame turned delta from it:
         // the map and the spot mesh turn with the frame. The shift, the centroid and the rim outline
-        // are radial and kept, which a neighbour's small turn doesn't change much.
+        // stay in the neighbour's own frame; turning them needs a vector shift and rim centre.
         void
         toFrame(const TracedKernel& e,
                 double delta,
@@ -2612,6 +2609,7 @@ namespace LensTrace {
         if ((x < 0.) != (y < 0.)) {
             out->a[1] = -out->a[1];
             out->a[2] = -out->a[2];
+            out->rim.mirror();
             if (!out->mesh.empty()) {
                 mirrorMesh(out->mesh.data(), _meshN);
             }
@@ -2738,6 +2736,7 @@ namespace LensTrace {
         if ((x < 0.) != (y < 0.)) {
             out->a[1] = -out->a[1];
             out->a[2] = -out->a[2];
+            out->rim.mirror();
             if (out->useMesh) {
                 mirrorMesh(out->mesh, out->meshSize);
             }
@@ -2807,6 +2806,7 @@ namespace LensTrace {
         out->rim.cuts = false;
         for (int i = 0; i < RimOutline::kSamples; ++i) {
             out->rim.r[i] = 0.f;
+            out->rim.rLow[i] = 0.f;
         }
         for (int j = 0; j < n; ++j) {
             if (!(w[j] > 0.)) {
@@ -2817,6 +2817,7 @@ namespace LensTrace {
             out->rim.cx += w[j] * rj.cx;
             for (int i = 0; i < RimOutline::kSamples; ++i) {
                 out->rim.r[i] += (float)(w[j] * rj.r[i]);
+                out->rim.rLow[i] += (float)(w[j] * rj.rLow[i]);
             }
         }
 

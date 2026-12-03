@@ -602,8 +602,8 @@ struct TracedShape {
         rimC = c;
         rimS = s;
         rimCh = ch;
-        rimMin = *std::min_element(outline.r, outline.r + LensTrace::RimOutline::kSamples);
-        rimMax = *std::max_element(outline.r, outline.r + LensTrace::RimOutline::kSamples);
+        rimMin = outline.inner();
+        rimMax = outline.outer();
         rimSlope = outline.slope();
     }
 
@@ -1276,8 +1276,8 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
     }
     const double o = traced.beyondFocus ? -1. : 1.;
     bool rimFinite = std::isfinite(lens.rim.cx);
-    for (const float r : lens.rim.r) {
-        rimFinite = rimFinite && std::isfinite(r);
+    for (int i = 0; i < LensTrace::RimOutline::kSamples; ++i) {
+        rimFinite = rimFinite && std::isfinite(lens.rim.r[i]) && std::isfinite(lens.rim.rLow[i]);
     }
     const auto addClips = [&lens, &traced, rimFinite, o, c, s, ch](TracedShape* k) {
         k->soft = std::max(0., finiteOr(traced.clipSoftness, 0.));

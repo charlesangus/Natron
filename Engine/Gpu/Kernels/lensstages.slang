@@ -50,7 +50,6 @@ struct LensStagesParams
     // tracedStageMaxDisplacement(), in field radii.
     float maxDisplacement;
     float coverage;
-    // LensStages::desqueeze().
     float desqueeze;
 };
 [[vk::push_constant]] ConstantBuffer<LensStagesParams> params;

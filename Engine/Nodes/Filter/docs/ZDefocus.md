@@ -56,12 +56,12 @@ sets the bokeh's size; only its shape and the way it changes with depth come fro
 - An anamorphic lens, whose horizontal and vertical squeeze differ, is traced over a two-dimensional
   field: the table holds a grid of field positions over the frame's quadrant rather than a line out
   from the centre, and each cell's kernel and chief ray are looked up in both x and y. The image
-  stages (distortion, breathing, lateral colour, vignetting) are likewise traced per axis, so
-  breathing scales x and y by different amounts. A rotationally symmetric lens keeps the
+  stages (distortion, breathing, lateral colour) are likewise traced per axis, so breathing scales
+  x and y by different amounts; vignetting is one falloff curve read at the elliptical field radius. A rotationally symmetric lens keeps the
   one-dimensional table and renders exactly as before.
 - `anamorphicPlate` says how the source was shot through an anamorphic lens. Squeezed takes the
   plate as it came off the sensor, squeezed along x. Desqueezed takes a plate already stretched
-  back to the scene's proportions: x is stretched by the lens's squeeze and the field table is read
+  back to the scene's proportions: the kernels keep the shape the lens traces and the field table is read
   at x divided by the squeeze, treating the film back as the display width. Auto (the default)
   takes the plate as desqueezed when the project format's pixel aspect ratio is 1 and as squeezed
   for any other. The knob is shown only for an anamorphic lens.

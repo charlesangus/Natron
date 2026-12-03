@@ -292,9 +292,9 @@ void tracedRadiiAtInfinity(double cocAtInfinity,
                            double* radiusY);
 
 /**
- * @brief The factor a desqueezed plate stretches an anamorphic traced lens's kernels by along x,
- * and shortens the field positions they are looked up at by: table's squeeze, and 1 on a squeezed
- * plate and for a rotationally symmetric lens.
+ * @brief The factor a desqueezed plate shortens the field positions an anamorphic traced lens's
+ * kernels are looked up at along x by: the table's squeeze, and 1 on a squeezed plate and for a
+ * rotationally symmetric lens. The kernels themselves are not rescaled.
  **/
 double tracedDesqueeze(const LensTrace::LensTable& table,
                        const TracedLensSettings& settings) WARN_UNUSED_RETURN;

@@ -162,7 +162,7 @@ TracedLensKnobs::create(KnobHolder* holder,
         options.push_back(ChoiceOption(kTracedLensParamAnamorphicPlateSqueezed, EffectInstance::tr("Squeezed").toStdString(),
                                        EffectInstance::tr("The kernels stay in sensor space, and the format's pixel aspect stretches them.").toStdString()));
         options.push_back(ChoiceOption(kTracedLensParamAnamorphicPlateDesqueezed, EffectInstance::tr("Desqueezed").toStdString(),
-                                       EffectInstance::tr("The kernels are stretched horizontally by the lens's squeeze.").toStdString()));
+                                       EffectInstance::tr("The field positions the kernels are traced at are shortened along x by the lens's squeeze.").toStdString()));
         plateKnob->populateChoices(options);
     }
     plateKnob->setDefaultValue(0);
@@ -573,9 +573,6 @@ tracedKernelCaps(const LensTrace::LensTable* table,
         return;
     }
     const double stopScale = tracedStopScale(*table, settings);
-    const double desqueeze = tracedDesqueeze(*table, settings);
-    radiusX *= desqueeze;
-    infX *= desqueeze;
     // Past a radius cap a mesh still scales with u.
     const double a = std::abs(u);
     *capX = BokehKernel::tracedExtent(radiusX, stopScale * table->reach(std::max(std::abs(radiusX), a * infX), infX));
@@ -602,8 +599,6 @@ tracedKernelRuns(const LensTrace::LensTable& table,
 {
     const double stopScale = tracedStopScale(table, settings);
     const double desqueeze = tracedDesqueeze(table, settings);
-    radiusX *= desqueeze;
-    infX *= desqueeze;
     double px = 0.;
     double py = 0.;
     lens.cellPosition(i, j, &px, &py);
@@ -899,7 +894,7 @@ tracedPreviewKernels(const Optics::Prescription& lens,
     const double stopScale = tracedStopScale(*table, preview.settings);
     const double aspect = (std::isfinite(preview.aspectRatio) && (preview.aspectRatio > 0.)) ? preview.aspectRatio : 1.;
     const double desqueeze = tracedDesqueeze(*table, preview.settings);
-    const double radiusX = radius * aspect * desqueeze;
+    const double radiusX = radius * aspect;
     const double radiusY = radius;
     const bool colour = table->params().colour;
     // Some tens of kilobytes of mesh, too much for a pool thread's stack.

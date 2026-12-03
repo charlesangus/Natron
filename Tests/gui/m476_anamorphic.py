@@ -1,6 +1,7 @@
 """Anamorphic ZDefocus in the running GUI: the 2x fixture lens traced in Lens mode, rendered on a
-squeezed plate (project pixel aspect 2) and a desqueezed one (pixel aspect 1), one screenshot each.
-Checks the two renders differ and that Anamorphic Plate is visible for this lens.
+squeezed plate (640x360 at pixel aspect 2) and the desqueezed counterpart of the same display width
+(1280x360 at pixel aspect 1), one screenshot each. Checks the two renders differ, that Anamorphic Plate
+is visible for this lens, and that an isolated bokeh disc on the desqueezed plate is taller than wide.
 
 A render counts as finished only after the GL viewer's natronViewerStale went true and back to false
 (natronViewerStaleTransitions grew): reading the viewer before that grabs the previous frame.
@@ -33,8 +34,12 @@ PLUGIN_ZDEFOCUS = "ZDefocus"
 LENS_FILE = os.path.join(ROOT, "Tests", "fixtures", "optics", "anamorphic_2x.zmx")
 PLATE_LABEL = "Anamorphic Plate"
 FORMAT_SIZE = (640, 360)
-SQUEEZED_FORMAT = ("m476squeezed", 2.0)
-DESQUEEZED_FORMAT = ("m476desqueezed", 1.0)
+SQUEEZED_FORMAT = ("m476squeezed", 2.0, (640, 360))
+DESQUEEZED_FORMAT = ("m476desqueezed", 1.0, (1280, 360))
+ISOLATED_DIVISIONS = (2, 2)
+ORIENTATION_MIN = 1.3
+DISC_THRESHOLD = 0.3
+DISC_PEAK_MIN = 30
 
 LIGHTS_X = 16
 LIGHTS_Y = 10
@@ -65,6 +70,7 @@ try:
 
     # Wrappers of widgets looked up in a panel die with a temporary wrapper of the panel.
     _held = []
+    _state = {"size": FORMAT_SIZE}
 
     def create(plugin_id, x=0, y=0):
         props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False)}
@@ -134,18 +140,18 @@ try:
         param(plate, "bbox").set("2")
         return plate, [plate, ramp]
 
-    def make_lights(line_width):
+    def make_lights(line_width, divisions=(LIGHTS_X, LIGHTS_Y)):
         probe = create(PLUGIN_CHECKER, -400, 0)
         try:
             rod = probe.getRegionOfDefinition(1, 0)
             w, h = rod.x2 - rod.x1, rod.y2 - rod.y1
         except Exception:
-            w, h = float(FORMAT_SIZE[0]), float(FORMAT_SIZE[1])
+            w, h = float(_state["size"][0]), float(_state["size"][1])
         if not (w > 0 and h > 0):
-            w, h = float(FORMAT_SIZE[0]), float(FORMAT_SIZE[1])
+            w, h = float(_state["size"][0]), float(_state["size"][1])
         probe.destroy(False)
-        rows = line_checker(-200, 0, 4.0 * w, h / LIGHTS_Y, line_width)
-        columns = line_checker(0, 0, w / LIGHTS_X, 4.0 * h, line_width)
+        rows = line_checker(-200, 0, 4.0 * w, h / divisions[1], line_width)
+        columns = line_checker(0, 0, w / divisions[0], 4.0 * h, line_width)
         lights = create(PLUGIN_MERGE, -100, 150)
         set_choice(lights, "operation", "multiply")
         connect(lights, 0, columns)
@@ -326,8 +332,9 @@ try:
         top_left = widget.mapTo(area.viewport(), widget.rect().topLeft())
         return area.viewport().rect().intersects(widget.rect().translated(top_left))
 
-    def use_format(name, pixel_aspect):
-        app.addFormat("%s %dx%d %g" % (name, FORMAT_SIZE[0], FORMAT_SIZE[1], pixel_aspect))
+    def use_format(name, pixel_aspect, size):
+        _state["size"] = size
+        app.addFormat("%s %dx%d %g" % (name, size[0], size[1], pixel_aspect))
         project_format = app.getProjectParam("outputFormat")
         require(project_format is not None, "the project has an outputFormat parameter")
         options = [str(o) for o in project_format.getOptions()]
@@ -358,11 +365,11 @@ try:
         yield ("sleep", 300)
         return shown
 
-    def setup(pixel_format):
+    def setup(pixel_format, divisions):
         """The lights, and a ZDefocus in Lens mode with the 2x anamorphic fixture as its lens file."""
         use_format(*pixel_format)
         viewer = viewer_node()
-        lights, nodes = make_lights(LIGHT_WIDTH)
+        lights, nodes = make_lights(LIGHT_WIDTH, divisions)
         node = create(PLUGIN_ZDEFOCUS, 0, 450)
         connect(node, 0, lights)
         param(node, "depth").set("rgba.A")
@@ -389,8 +396,29 @@ try:
         QApplication.processEvents()
         yield ("sleep", 200)
 
-    def render_plate(pixel_format, shot_name):
-        viewer, node, nodes = yield from setup(pixel_format)
+    def central_disc(image):
+        """(width, height) in widget pixels of the bright blob around the image's centre, or None."""
+        if image is None:
+            return None
+        cx, cy = image.width() // 2, image.height() // 2
+        half_w, half_h = image.width() // 4, image.height() // 4
+        luma = {}
+        peak = 0
+        for y in range(cy - half_h, cy + half_h):
+            for x in range(cx - half_w, cx + half_w):
+                c = image.pixelColor(x, y)
+                v = max(c.red(), c.green(), c.blue())
+                luma[(x, y)] = v
+                peak = max(peak, v)
+        if peak < DISC_PEAK_MIN:
+            return None
+        lit = [p for p, v in luma.items() if v >= DISC_THRESHOLD * peak]
+        xs = [p[0] for p in lit]
+        ys = [p[1] for p in lit]
+        return max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+
+    def render_plate(pixel_format, shot_name, divisions=(LIGHTS_X, LIGHTS_Y)):
+        viewer, node, nodes = yield from setup(pixel_format, divisions)
         yield from show(viewer, nodes[1])
         sharp = viewer_grab()
         yield from show(viewer, node)
@@ -417,6 +445,15 @@ try:
         squeezed = yield from render_plate(SQUEEZED_FORMAT, "m476-squeezed.png")
         gt.section("desqueezed")
         desqueezed = yield from render_plate(DESQUEEZED_FORMAT, "m476-desqueezed.png")
+        gt.section("isolated desqueezed")
+        isolated = yield from render_plate(DESQUEEZED_FORMAT, "m476-desqueezed-isolated.png", ISOLATED_DIVISIONS)
+        disc = central_disc(isolated)
+        check(disc is not None, "an isolated bokeh disc is found at the centre of the desqueezed plate")
+        if disc is not None:
+            width, height = disc
+            check(height >= ORIENTATION_MIN * width,
+                  "the desqueezed bokeh is vertically elongated: %d wide, %d tall, need height >= %.1f x width" % (
+                      width, height, ORIENTATION_MIN))
         gt.section("compare")
         differing, total = changed_pixels(squeezed, desqueezed)
         check(differing >= 0 and differing >= int(total * DIFFERING_FRACTION_MIN),

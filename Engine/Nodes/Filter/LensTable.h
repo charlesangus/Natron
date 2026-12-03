@@ -60,8 +60,9 @@ namespace Natron {
 namespace LensTrace {
 
     // The part of the stop that the rays through every rim but the stop's own reach, as a polar
-    // outline about a centre (cx, 0): the ray through stop point (cx + r cos t, r sin t), 0 <= t <= pi,
-    // passes every rim for r below radius(t). Mirror symmetric in y like the bundle. Traced out to
+    // outline about a centre (cx, 0): the ray through stop point (cx + r cos t, +-r sin t), 0 <= t <= pi,
+    // passes every rim for r below radius(t, lower), lower selecting the side of the x axis. The two
+    // sides are equal for a mirror symmetric bundle and differ for an off-axis anamorphic one. Traced out to
     // kReach stop radii from the stop's centre, so the cut reaches past the stop's edge for clip
     // feathering and blends smoothly where a rim comes into the stop; past it, the circle of that
     // radius. A default outline cuts nothing.
@@ -74,17 +75,28 @@ namespace LensTrace {
         bool cuts = false;
         // radius(pi i / (kSamples - 1)).
         float r[kSamples];
+        // The same for the side of the x axis below it, y < 0.
+        float rLow[kSamples];
 
-        RimOutline() { std::fill(r, r + kSamples, (float)kReach); }
+        RimOutline()
+        {
+            std::fill(r, r + kSamples, (float)kReach);
+            std::fill(rLow, rLow + kSamples, (float)kReach);
+        }
 
         // Linear between the samples; t in [0, pi].
-        double radius(double t) const
+        double radius(double t,
+                      bool lower = false) const
         {
             const double f = std::clamp(t, 0., kPi) * ((kSamples - 1) / kPi);
             const int i = std::min(kSamples - 2, (int)f);
+            const float* s = lower ? rLow : r;
 
-            return r[i] + (f - i) * (r[i + 1] - r[i]);
+            return s[i] + (f - i) * (s[i + 1] - s[i]);
         }
+
+        // Mirrors the outline in y.
+        void mirror() { std::swap_ranges(r, r + kSamples, rLow); }
 
         // radius() less the distance from the centre, along the stop point's own direction: positive
         // inside, in stop radii.
@@ -93,18 +105,20 @@ namespace LensTrace {
         {
             const double dx = x - cx, dy = std::fabs(y);
 
-            return radius(std::atan2(dy, dx)) - std::sqrt(dx * dx + dy * dy);
+            return radius(std::atan2(dy, dx), y < 0.) - std::sqrt(dx * dx + dy * dy);
         }
 
         // The smallest radius: every point nearer the centre is inside.
-        double inner() const { return *std::min_element(r, r + kSamples); }
+        double inner() const { return std::min(*std::min_element(r, r + kSamples), *std::min_element(rLow, rLow + kSamples)); }
+
+        double outer() const { return std::max(*std::max_element(r, r + kSamples), *std::max_element(rLow, rLow + kSamples)); }
 
         // Largest rate of change of radius() with t.
         double slope() const
         {
             double m = 0.;
             for (int i = 0; i + 1 < kSamples; ++i) {
-                m = std::max(m, (double)std::fabs(r[i + 1] - r[i]));
+                m = std::max(m, (double)std::max(std::fabs(r[i + 1] - r[i]), std::fabs(rLow[i + 1] - rLow[i])));
             }
 
             return m * ((kSamples - 1) / kPi);

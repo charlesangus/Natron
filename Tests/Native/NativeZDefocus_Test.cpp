@@ -1235,9 +1235,9 @@ TEST_F(NativeZDefocusTest, AnamorphicPlateAutoFollowsThePixelAspect)
     EXPECT_TRUE(desqueezed(2., kTracedLensParamAnamorphicPlateDesqueezed));
 }
 
-// A desqueezed plate's kernels reach as much further along x as the lens's squeeze, and no further
-// along y; a rotationally symmetric lens is unaffected.
-TEST_F(NativeZDefocusTest, DesqueezedKernelsAreTwiceAsWideAsSqueezedOnes)
+// A desqueezed plate's kernels reach no further than a squeezed plate's, along either axis: the
+// squeeze shortens field positions only.
+TEST_F(NativeZDefocusTest, DesqueezedKernelsReachAsFarAsSqueezedOnes)
 {
     std::string error;
     const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
@@ -1272,7 +1272,7 @@ TEST_F(NativeZDefocusTest, DesqueezedKernelsAreTwiceAsWideAsSqueezedOnes)
     caps(*anamorphic, true, &desqueezedX, &desqueezedY);
     EXPECT_EQ(squeezedY, desqueezedY);
     EXPECT_GT(squeezedX, 0);
-    EXPECT_NEAR(2. * squeezedX, desqueezedX, 0.06 * desqueezedX);
+    EXPECT_EQ(squeezedX, desqueezedX);
 
     const std::shared_ptr<const LensTrace::LensTable> symmetric = build(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx");
     ASSERT_TRUE(symmetric != nullptr);
@@ -1280,6 +1280,62 @@ TEST_F(NativeZDefocusTest, DesqueezedKernelsAreTwiceAsWideAsSqueezedOnes)
     caps(*symmetric, true, &desqueezedX, &desqueezedY);
     EXPECT_EQ(squeezedX, desqueezedX);
     EXPECT_EQ(squeezedY, desqueezedY);
+}
+
+// The 2x anamorphic fixture's kernels are taller than wide on the sensor, and a desqueezed plate
+// keeps that shape: the squeeze only shortens the field position, which on the axis is nothing.
+TEST_F(NativeZDefocusTest, DesqueezedAnamorphicKernelsStayTallerThanWide)
+{
+    std::string error;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
+    ASSERT_FALSE(catalogue.glasses().empty()) << error;
+    Optics::Prescription lens;
+    Optics::LensFileError fileError;
+    ASSERT_TRUE(Optics::loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx", &lens, &fileError)) << fileError.text();
+    LensTrace::LensTableParams p;
+    p.colour = false;
+    p.fNumber = 32.;
+    p.fieldRadiusMm = 4.;
+    p.quality = LensTrace::LensTableQuality::Draft;
+    std::string buildError;
+    std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
+    ASSERT_TRUE(table != nullptr) << buildError;
+    ASSERT_NEAR(2., table->squeeze(), 0.02);
+
+    LensAberrationParams aberration;
+    aberration.perCell = true;
+    aberration.cellSize = kLensCellSize;
+    aberration.coverage = 0.;
+    const LensAberration cells(aberration, RectI(0, 0, 400, 300), 1., 1., 1.);
+    const BokehShapeParams shape {};
+    const auto extents = [&](bool desqueezed, int* width, int* height) {
+        TracedLensSettings settings;
+        settings.enabled = true;
+        settings.desqueezed = desqueezed;
+        BokehRunCache cache;
+        const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, -0.5, 10., 10., 10., 10., 60, 60, 1, 0, 0);
+        ASSERT_TRUE(bool(runs));
+        int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+        for (const BokehRun& run : *runs) {
+            if (run.weight <= 0.f) {
+                continue;
+            }
+            x0 = std::min(x0, (int)run.dx0);
+            x1 = std::max(x1, (int)run.dx0 + (int)run.length - 1);
+            y0 = std::min(y0, (int)run.dy);
+            y1 = std::max(y1, (int)run.dy);
+        }
+        *width = x1 - x0 + 1;
+        *height = y1 - y0 + 1;
+    };
+    int squeezedWidth = 0, squeezedHeight = 0, desqueezedWidth = 0, desqueezedHeight = 0;
+    extents(false, &squeezedWidth, &squeezedHeight);
+    extents(true, &desqueezedWidth, &desqueezedHeight);
+    ASSERT_GT(squeezedWidth, 0);
+    ASSERT_GT(desqueezedWidth, 0);
+    EXPECT_GE(desqueezedHeight, 1.5 * desqueezedWidth);
+    EXPECT_EQ(squeezedWidth, desqueezedWidth);
+    EXPECT_EQ(squeezedHeight, desqueezedHeight);
 }
 
 // An Image kernel with no Kernel input leaves the image unchanged and warns.

@@ -554,7 +554,7 @@ try:
         check(prop("regionCount") == 0 and prop("fadedCount") == 0,
               "turning the preference off clears the counts and the fading (%s)" % state())
         for node in reversed(chain):
-            node.destroy()
+            node.destroy(False)
 
     gt.run(steps())
 except Exception:

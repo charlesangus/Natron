@@ -188,7 +188,7 @@ try:
         """Read, RawPrepare, the upstream nodes and the node under test with its panel open, fed to the
         Viewer. Returns the node under test."""
         for node in state.get("chain", []):
-            node.destroy()
+            node.destroy(False)
         state["chain"] = []
         previous = state["prepare"]
         for plugin_id in upstream + [node_id]:

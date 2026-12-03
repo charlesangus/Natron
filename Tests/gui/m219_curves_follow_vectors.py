@@ -450,7 +450,7 @@ try:
     def section_rows_roto_paint(scene):
         gt.section("rows-rotopaint")
         gt.close_all_panels()
-        scene.roto.destroy()
+        scene.roto.destroy(False)
         QApplication.processEvents()
         paint, ctx = rg.open_roto(app, "RotoPaint")
         require(paint is not None and ctx is not None, "create a RotoPaint with its panel open", gt.plugin_problem("RotoPaint"))

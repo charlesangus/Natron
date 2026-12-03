@@ -204,6 +204,8 @@ public:
 
     void selectAllNodes(bool onlyInVisiblePortion);
 
+    void selectAllUpstreamOfSelection();
+
     /**
      * @brief Calls setParentItem(NULL) on all items of the scene to avoid Qt to double delete the nodes.
      **/
@@ -365,6 +367,10 @@ public:
 
     // Takes the node out of the schedulePanelBuild() queue; returns whether it was queued.
     bool cancelPanelBuild(const NodeGuiPtr& node);
+
+    // Returns keyboard focus to this graph after a node was created from it, unless the user has moved
+    // it somewhere else since.
+    void restoreFocusAfterCreation(const NodeGuiPtr& created);
 
     // The activated Viewer of this graph's group whose tab was focused last, other than excluded.
     ViewerTab* mostRecentlyFocusedViewer(const ViewerTab* excluded) const;
@@ -542,6 +548,10 @@ private:
     bool moveInputArrowDestinationToNode(Edge* arrow, const NodeGuiPtr& target);
 
     bool connectOutputArrowToNode(Edge* arrow, const NodeGuiPtr& target);
+
+    bool connectSourceToPreferredInput(const NodeGuiPtr& source, const NodeGuiPtr& target);
+
+    bool launchTabMenuForDroppedArrow(Edge* arrow, const QPointF& dropScenePos);
 
     void applyConnectPlan(const std::vector<ConnectPlanConnection>& plan, const QString& undoText);
 

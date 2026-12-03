@@ -147,6 +147,7 @@ ActionWithShortcut::ActionWithShortcut(const std::string & group,
     (void)QT_TR_NOOP(kShortcutDescActionGraphNavigateUpstream);
     (void)QT_TR_NOOP(kShortcutDescActionGraphNavigateDownstram);
     (void)QT_TR_NOOP(kShortcutDescActionGraphSelectUp);
+    (void)QT_TR_NOOP(kShortcutDescActionGraphSelectAllUpstream);
     (void)QT_TR_NOOP(kShortcutDescActionGraphSelectDown);
     (void)QT_TR_NOOP(kShortcutDescActionGraphSelectAll);
     (void)QT_TR_NOOP(kShortcutDescActionGraphSelectAllVisible);

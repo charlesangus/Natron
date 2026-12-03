@@ -25,11 +25,15 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <list>
+#include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -42,7 +46,9 @@
 #include "NativePluginIdentity.h"
 #include "RenderBothWays.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
@@ -50,6 +56,9 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/LensFlare.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Optics/Glass.h"
+#include "Engine/Optics/LensDatabase.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RenderScale.h"
@@ -62,6 +71,8 @@ NATRON_NAMESPACE_USING
 namespace {
 
 const double kTime = 1.;
+const char* const kLensArchive = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/lenses.zmx.gz";
+const char* const kGlassCatalogue = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/glass.json";
 
 bool
 isNative(const NodePtr& node)
@@ -167,6 +178,14 @@ public:
 class NativeLensFlareTest
     : public BaseTest {
 protected:
+    void SetUp() override
+    {
+        BaseTest::SetUp();
+        // Both are false once another test loaded them, from the same bundled files.
+        Optics::LensDatabase::setSharedArchivePath(kLensArchive);
+        Optics::GlassCatalogue::setSharedPath(kGlassCatalogue);
+    }
+
     void resetProject()
     {
         ProjectPtr project = getApp()->getProject();
@@ -306,12 +325,14 @@ TEST_F(NativeLensFlareTest, RegionOfDefinitionFollowsTheExtent)
     EXPECT_EQ(70., rod.y2);
 }
 
-TEST_F(NativeLensFlareTest, RendersBlackWithAlphaZero)
+TEST_F(NativeLensFlareTest, DisabledLightsRenderBlackWithAlphaZeroWithoutTracing)
 {
     resetProject();
     NodePtr node = makeNode();
     ASSERT_TRUE(node != nullptr);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightEnabledSuffix), { 0. }));
 
+    const std::uint64_t traces = LensFlare::traceCount();
     std::list<ImageLayerDesc> layers;
     layers.push_back(ImageLayerDesc::getRGBAComponents());
     std::vector<RenderedPlane> planes;
@@ -324,6 +345,7 @@ TEST_F(NativeLensFlareTest, RendersBlackWithAlphaZero)
     for (size_t i = 0; i < planes[0].pixels.size(); ++i) {
         ASSERT_EQ(0.f, planes[0].pixels[i]) << "value " << i;
     }
+    EXPECT_EQ(traces, LensFlare::traceCount());
 }
 
 TEST_F(NativeLensFlareTest, RegisteredIdentity)
@@ -621,4 +643,244 @@ TEST_F(NativeLensFlareTest, EditedCoatingSurvivesSaveAndLoadAndReachesTheHelper)
     ASSERT_EQ(surfaceCount, after.size());
     EXPECT_EQ(1.75, after[surface - 1].ior);
     EXPECT_EQ(before[surface - 1].wavelengthNm, after[surface - 1].wavelengthNm);
+}
+
+namespace {
+
+const RectI kFrame(0, 0, 64, 48);
+
+// Few wavelengths, coarse grids and the smallest ghost image, so that a render takes little time.
+void
+makeQuick(const NodePtr& node)
+{
+    EXPECT_TRUE(setKnobValues(node, kLensFlareParamWavelengths, { 3. }));
+    EXPECT_TRUE(setKnobValues(node, kLensFlareParamMinDivisions, { 4. }));
+    EXPECT_TRUE(setKnobValues(node, kLensFlareParamMaxDivisions, { 8. }));
+    EXPECT_TRUE(setKnobValues(node, kLensFlareParamGhostResolution, { 0. }));
+}
+
+std::vector<float>
+renderRgba(const NodePtr& node,
+           const RectI& window,
+           bool byPassCache)
+{
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+
+    if (!renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, window, layers, &planes, &error, byPassCache)) {
+        ADD_FAILURE() << error;
+
+        return std::vector<float>();
+    }
+    if ((planes.size() != 1) || (planes[0].channels.size() != 4)) {
+        ADD_FAILURE() << "expected one RGBA plane";
+
+        return std::vector<float>();
+    }
+
+    return planes[0].pixels;
+}
+
+void
+addLight(const NodePtr& node)
+{
+    KnobButtonPtr add = std::dynamic_pointer_cast<KnobButton>(node->getKnobByName(kLensFlareParamAddLight));
+
+    ASSERT_TRUE(add != nullptr);
+    add->trigger();
+}
+
+} // namespace
+
+TEST_F(NativeLensFlareTest, DefaultLensRenderIsDeterministicAndLit)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+
+    const std::vector<float> first = renderRgba(node, kFrame, true);
+    const std::uint64_t traces = LensFlare::traceCount();
+    node->getEffectInstance()->purgeCaches();
+    const std::vector<float> second = renderRgba(node, kFrame, true);
+    EXPECT_EQ(traces + 1, LensFlare::traceCount()) << "the second render did not trace again";
+    ASSERT_EQ((size_t)64 * 48 * 4, first.size());
+    ASSERT_EQ(first.size(), second.size());
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.isEmpty()) << message.toStdString();
+
+    double sum = 0.;
+    for (size_t i = 0; i < first.size(); ++i) {
+        ASSERT_EQ(first[i], second[i]) << "value " << i;
+        if ((i % 4) == 3) {
+            ASSERT_EQ(0.f, first[i]) << "alpha of pixel " << i / 4;
+        } else {
+            ASSERT_GE(first[i], 0.f) << "value " << i;
+            sum += first[i];
+        }
+    }
+    EXPECT_GT(sum, 0.);
+}
+
+TEST_F(NativeLensFlareTest, MovingALightTracesOnlyThatLight)
+{
+    resetProject();
+    // A render cached by an earlier case would be served without running the node.
+    appPTR->clearAllCaches();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    addLight(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(2, kLensFlareLightPositionSuffix), { 12., 30. }));
+
+    const std::uint64_t before = LensFlare::traceCount();
+    EXPECT_FALSE(renderRgba(node, kFrame, false).empty());
+    EXPECT_EQ(before + 2, LensFlare::traceCount());
+
+    ASSERT_TRUE(setKnobValues(node, lightKnob(2, kLensFlareLightPositionSuffix), { 50., 10. }));
+    EXPECT_FALSE(renderRgba(node, kFrame, false).empty());
+    EXPECT_EQ(before + 3, LensFlare::traceCount());
+}
+
+TEST_F(NativeLensFlareTest, ChangingIntensityDrawsAgainWithoutTracing)
+{
+    resetProject();
+    // A render cached by an earlier case would be served without running the node.
+    appPTR->clearAllCaches();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+
+    const std::uint64_t before = LensFlare::traceCount();
+    const std::vector<float> once = renderRgba(node, kFrame, false);
+    ASSERT_EQ(before + 1, LensFlare::traceCount());
+
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightIntensitySuffix), { 2. }));
+    const std::vector<float> twice = renderRgba(node, kFrame, false);
+    EXPECT_EQ(before + 1, LensFlare::traceCount());
+    ASSERT_EQ(once.size(), twice.size());
+    double sumOnce = 0.;
+    double sumTwice = 0.;
+    for (size_t i = 0; i < once.size(); ++i) {
+        sumOnce += once[i];
+        sumTwice += twice[i];
+    }
+    EXPECT_GT(sumOnce, 0.);
+    EXPECT_NEAR(2. * sumOnce, sumTwice, 1e-4 * sumTwice);
+}
+
+TEST_F(NativeLensFlareTest, TiledRenderEqualsWholeFrame)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
+
+    const std::vector<float> whole = renderRgba(node, kFrame, true);
+    ASSERT_EQ((size_t)kFrame.width() * kFrame.height() * 4, whole.size());
+    const int xs[3] = { 0, 23, 64 };
+    const int ys[3] = { 0, 17, 48 };
+    for (int ty = 0; ty < 2; ++ty) {
+        for (int tx = 0; tx < 2; ++tx) {
+            const RectI tile(xs[tx], ys[ty], xs[tx + 1], ys[ty + 1]);
+            const std::vector<float> part = renderRgba(node, tile, true);
+            ASSERT_EQ((size_t)tile.width() * tile.height() * 4, part.size());
+            for (int y = tile.y1; y < tile.y2; ++y) {
+                for (int x = tile.x1; x < tile.x2; ++x) {
+                    for (int c = 0; c < 4; ++c) {
+                        const float expected = whole[((size_t)(y - kFrame.y1) * kFrame.width() + (x - kFrame.x1)) * 4 + c];
+                        const float got = part[((size_t)(y - tile.y1) * tile.width() + (x - tile.x1)) * 4 + c];
+                        ASSERT_EQ(expected, got) << "pixel (" << x << ", " << y << ") channel " << c;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// This case asserts a wall-clock bound, so it forms its own suite and runs alone while the rest of the fixture's cases run in parallel.
+class NativeLensFlareTiming : public NativeLensFlareTest { };
+
+TEST_F(NativeLensFlareTiming, AnAbortMidRenderReturnsWithinASecond)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    // Enough lights at the default quality that the render is still tracing when the abort lands.
+    const double positions[6][2] = { { 32., 24. }, { 5., 5. }, { 60., 40. }, { 10., 44. }, { 55., 8. }, { -20., 30. } };
+    for (int i = 1; i < 6; ++i) {
+        addLight(node);
+    }
+    for (int i = 0; i < 6; ++i) {
+        ASSERT_TRUE(setKnobValues(node, lightKnob(i + 1, kLensFlareLightPositionSuffix), { positions[i][0], positions[i][1] }));
+    }
+
+    typedef std::chrono::steady_clock Clock;
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    ParallelRenderArgsSetter frameArgs(kTime,
+                                       ViewIdx(0),
+                                       true /*isRenderUserInteraction*/,
+                                       false /*isSequential*/,
+                                       abortInfo,
+                                       node,
+                                       0 /*textureIndex*/,
+                                       getApp()->getTimeLine().get(),
+                                       NodePtr(),
+                                       false /*isAnalysis*/,
+                                       false /*draftMode*/,
+                                       RenderStatsPtr());
+    EffectInstancePtr effect = node->getEffectInstance();
+    const RectD canonicalWindow = kFrame.toCanonical_noClipping(0, 1.);
+    std::shared_ptr<FrameRequestMap> request = std::make_shared<FrameRequestMap>();
+    ASSERT_NE(eStatusFailed, EffectInstance::computeRequestPass(kTime, ViewIdx(0), 0, canonicalWindow, node, *request));
+    frameArgs.updateNodesRequest(*request);
+
+    const std::uint64_t before = LensFlare::traceCount();
+    std::atomic<bool> done(false);
+    std::atomic<long long> abortedAtNs(0);
+    std::thread aborter([&]() {
+        const Clock::time_point start = Clock::now();
+        while (!done.load() && (LensFlare::traceCount() == before) && (Clock::now() - start < std::chrono::seconds(60))) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        abortedAtNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+        abortInfo->setAborted();
+    });
+
+    std::list<ImageLayerDesc> components;
+    components.push_back(ImageLayerDesc::getRGBAComponents());
+    EffectInstance::RenderRoIArgs args(kTime,
+                                       RenderScale::fromMipmapLevel(0),
+                                       0,
+                                       ViewIdx(0),
+                                       true /*byPassCache*/,
+                                       kFrame,
+                                       RectD(),
+                                       components,
+                                       eImageBitDepthFloat,
+                                       false /*calledFromGetImage*/,
+                                       0 /*caller*/,
+                                       eStorageModeRAM,
+                                       kTime);
+    std::map<ImageLayerDesc, ImagePtr> planes;
+    EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeOk;
+    try {
+        code = effect->renderRoI(args, &planes);
+    } catch (const std::exception&) {
+        code = EffectInstance::eRenderRoIRetCodeFailed;
+    }
+    const long long returnedAtNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
+    done = true;
+    aborter.join();
+
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, code) << "the render finished before the abort";
+    EXPECT_GT(LensFlare::traceCount(), before);
+    EXPECT_LT(LensFlare::traceCount(), before + 6) << "every light was traced before the abort";
+    const double ms = (returnedAtNs - abortedAtNs.load()) / 1e6;
+    EXPECT_LT(ms, 1000.) << "the render returned " << ms << " ms after the abort";
 }

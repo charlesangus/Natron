@@ -28,6 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -268,7 +271,64 @@ private:
 
 static_assert(PointOp<LensFlareOp>);
 
-using LensFlare = GeneratorNode<LensFlareOp>;
+class LensFlareTraceCache;
+
+/**
+ * @brief The LensFlare node: a GeneratorNode over LensFlareOp whose render traces every enabled
+ * light's ghosts through the lens and rasterises them into the render window. The traces of recent
+ * lights are kept, keyed by everything they depend on, so a render that only changes how the
+ * ghosts are drawn (intensity, colour, the ghost aperture, the window) does not trace again.
+ **/
+class LensFlare
+    : public GeneratorNode<LensFlareOp> {
+    typedef GeneratorNode<LensFlareOp> Base;
+
+public:
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new LensFlare(node);
+    }
+
+    explicit LensFlare(NodePtr node);
+
+    virtual ~LensFlare();
+
+    /**
+     * @brief How many light traces every LensFlare in the process has computed rather than found
+     * in its cache.
+     **/
+    static std::uint64_t traceCount();
+
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE;
+
+    virtual void purgeCaches() OVERRIDE;
+
+protected:
+    virtual void getRegionsOfInterest(double time,
+                                      const RenderScale& scale,
+                                      const RectD& outputRoD,
+                                      const RectD& renderWindow,
+                                      ViewIdx view,
+                                      RoIMap* ret) OVERRIDE;
+
+    virtual StatusEnum renderOp(const RenderActionArgs& args,
+                                const StagePlan& plan) OVERRIDE WARN_UNUSED_RETURN;
+
+private:
+    /**
+     * @brief Adds the flare over args.roi into rgb, interleaved RGB from the window's bottom row.
+     * False once aborted returns true.
+     **/
+    bool drawFlare(const RenderActionArgs& args,
+                   const std::function<bool()>& aborted,
+                   float* rgb);
+
+    void setLensError(const std::string& message);
+
+    std::unique_ptr<LensFlareTraceCache> _traceCache;
+    std::mutex _lensErrorMutex;
+    std::string _lensError;
+};
 
 NATRON_NAMESPACE_EXIT
 

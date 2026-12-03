@@ -26,9 +26,15 @@
 #include "LensFlare.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cfloat>
+#include <chrono>
 #include <climits>
+#include <condition_variable>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <functional>
 #include <list>
 #include <memory>
 #include <random>
@@ -45,16 +51,30 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Image.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Generator/LensFlareGhostImage.h"
+#include "Engine/Nodes/Generator/LensFlareGhosts.h"
+#include "Engine/Nodes/Generator/LensFlareRaster.h"
+#include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
+#include "Engine/Nodes/Image/StagePlan.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Optics/Coating.h"
+#include "Engine/Optics/Glass.h"
+#include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Spectral.h"
+#include "Engine/Optics/Trace.h"
 #include "Engine/Project.h"
+#include "Engine/ProjectColorManagement.h"
+#include "Engine/RenderScale.h"
 #include "Engine/UndoCommand.h"
 #include "Engine/UndoRecorder.h"
 #include "Serialization/KnobSerialization.h"
@@ -1033,5 +1053,496 @@ LensFlareOp::lightsChanged()
         });
     }
 }
+
+/**
+ * @brief One light's ghosts traced through the lens: the meshes and the wavelengths they were
+ * traced at.
+ **/
+struct LensFlareTrace {
+    std::vector<LensFlareGhosts::GhostMesh> meshes;
+    std::vector<double> wavelengthsNm;
+};
+
+/**
+ * @brief The most recently used light traces, keyed by everything a trace depends on. A key being
+ * traced is traced once: other renders asking for it wait for that trace, each still answering its
+ * own abort, and trace it themselves when the tracing render was aborted.
+ **/
+class LensFlareTraceCache {
+public:
+    typedef std::vector<std::uint64_t> Key;
+    typedef std::shared_ptr<const LensFlareTrace> TracePtr;
+
+    explicit LensFlareTraceCache(std::size_t capacity)
+        : _capacity(capacity)
+    {
+    }
+
+    // Null once aborted returns true.
+    TracePtr get(const Key& key,
+                 const std::function<TracePtr()>& trace,
+                 const std::function<bool()>& aborted)
+    {
+        {
+            std::unique_lock<std::mutex> lock(_mutex);
+            for (;;) {
+                for (std::list<Entry>::iterator it = _entries.begin(); it != _entries.end(); ++it) {
+                    if (it->key == key) {
+                        _entries.splice(_entries.begin(), _entries, it);
+
+                        return _entries.front().trace;
+                    }
+                }
+                if (std::find(_tracing.begin(), _tracing.end(), key) == _tracing.end()) {
+                    _tracing.push_back(key);
+                    break;
+                }
+                if (aborted()) {
+                    return TracePtr();
+                }
+                // A timed wait, so that an abort of this render is seen while another traces.
+                _changed.wait_for(lock, std::chrono::milliseconds(10));
+            }
+        }
+
+        TracePtr result;
+        try {
+            result = trace();
+        } catch (...) {
+            finish(key, TracePtr());
+            throw;
+        }
+        finish(key, result);
+
+        return result;
+    }
+
+    void clear()
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+
+        _entries.clear();
+    }
+
+private:
+    struct Entry {
+        Key key;
+        TracePtr trace;
+    };
+
+    void finish(const Key& key,
+                const TracePtr& trace)
+    {
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            std::vector<Key>::iterator found = std::find(_tracing.begin(), _tracing.end(), key);
+            if (found != _tracing.end()) {
+                _tracing.erase(found);
+            }
+            if (trace) {
+                _entries.push_front(Entry { key, trace });
+                while (_entries.size() > _capacity) {
+                    _entries.pop_back();
+                }
+            }
+        }
+        _changed.notify_all();
+    }
+
+    std::mutex _mutex;
+    std::condition_variable _changed;
+    std::size_t _capacity;
+    // Most recently used first.
+    std::list<Entry> _entries;
+    std::vector<Key> _tracing;
+};
+
+namespace {
+std::atomic<std::uint64_t> lensFlareTraces(0);
+
+// Enough for a handful of lights moving back and forth without tracing again.
+const std::size_t kTraceCacheCapacity = 16;
+
+void
+appendKey(std::vector<std::uint64_t>* key,
+          double value)
+{
+    std::uint64_t bits = 0;
+
+    std::memcpy(&bits, &value, sizeof(bits));
+    key->push_back(bits);
+}
+
+void
+appendKey(std::vector<std::uint64_t>* key,
+          const std::string& value)
+{
+    key->push_back((std::uint64_t)std::hash<std::string>()(value));
+    key->push_back((std::uint64_t)value.size());
+}
+
+void
+appendLensKey(std::vector<std::uint64_t>* key,
+              const Optics::Prescription& lens)
+{
+    key->push_back((std::uint64_t)lens.surfaces.size());
+    for (const Optics::Surface& surface : lens.surfaces) {
+        key->push_back((std::uint64_t)surface.type);
+        appendKey(key, surface.curvature);
+        appendKey(key, surface.spacing);
+        appendKey(key, surface.semiDiameter);
+        appendKey(key, surface.conic);
+        key->push_back((std::uint64_t)surface.coefficients.size());
+        for (double c : surface.coefficients) {
+            appendKey(key, c);
+        }
+        appendKey(key, surface.nd);
+        appendKey(key, surface.vd);
+    }
+    key->push_back(lens.imageDistance ? 1u : 0u);
+    appendKey(key, lens.imageDistance ? *lens.imageDistance : 0.);
+    appendKey(key, lens.fNumber);
+}
+
+struct LightValues {
+    double x = 0.;
+    double y = 0.;
+    double intensity = 0.;
+    std::string illuminant;
+    Optics::Rgb tint { 1., 1., 1. };
+};
+
+std::string
+lensErrorMessage(const std::string& error)
+{
+    return tr("The lens cannot be traced: ") + error;
+}
+} // namespace
+
+LensFlare::LensFlare(NodePtr node)
+    : Base(node)
+    , _traceCache(new LensFlareTraceCache(kTraceCacheCapacity))
+    , _lensErrorMutex()
+    , _lensError()
+{
+}
+
+LensFlare::~LensFlare()
+{
+}
+
+std::uint64_t
+LensFlare::traceCount()
+{
+    return lensFlareTraces.load();
+}
+
+void
+LensFlare::appendNodeContentHash(ContentHasher& h) const
+{
+    Base::appendNodeContentHash(h);
+    // The ghosts' colours are in the working space of the project's colour config.
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    const ProjectColorManagementPtr cm = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    h.appendString(cm ? cm->getConfigSource() : std::string());
+}
+
+void
+LensFlare::purgeCaches()
+{
+    Base::purgeCaches();
+    _traceCache->clear();
+}
+
+void
+LensFlare::getRegionsOfInterest(double time,
+                                const RenderScale& scale,
+                                const RectD& outputRoD,
+                                const RectD& renderWindow,
+                                ViewIdx view,
+                                RoIMap* ret)
+{
+    Base::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
+
+    EffectInstancePtr input = getInput(kLensFlareInputGhostAperture);
+    if (!input) {
+        return;
+    }
+    // The ghost image is the whole input, whatever the window.
+    RectD rod;
+    bool isProjectFormat = false;
+    if (input->getRegionOfDefinition_public(input->getRenderHash(), time, scale, view, &rod, &isProjectFormat) != eStatusOK) {
+        return;
+    }
+    RoIMap::iterator found = ret->find(input);
+    if (found != ret->end()) {
+        found->second.merge(rod);
+    } else {
+        ret->insert(std::make_pair(input, rod));
+    }
+}
+
+void
+LensFlare::setLensError(const std::string& message)
+{
+    const NodePtr node = getNode();
+
+    if (!node) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(_lensErrorMutex);
+    QString current;
+    int type = 0;
+    node->getPersistentMessage(&current, &type, false);
+    if (!message.empty()) {
+        if (current != QString::fromUtf8(message.c_str())) {
+            node->setPersistentMessage(eMessageTypeError, message);
+        }
+        _lensError = message;
+
+        return;
+    }
+    // Only our own error is taken back: anything posted since has replaced it.
+    if (!_lensError.empty() && (current == QString::fromUtf8(_lensError.c_str()))) {
+        node->clearPersistentMessage(false);
+    }
+    _lensError.clear();
+}
+
+StatusEnum
+LensFlare::renderOp(const RenderActionArgs& args,
+                    const StagePlan& plan)
+{
+    RenderCancellation cancel(this);
+    const std::function<bool()> aborted = [&cancel]() {
+        return cancel.check();
+    };
+    const RectI& roi = args.roi;
+    const int width = std::max(0, roi.x2 - roi.x1);
+    const int height = std::max(0, roi.y2 - roi.y1);
+    std::vector<float> rgb((std::size_t)width * height * 3, 0.f);
+
+    if (!drawFlare(args, aborted, rgb.data()) || aborted()) {
+        return eStatusFailed;
+    }
+
+    const float* pixels = rgb.data();
+    const auto row = [pixels, &roi, width](const RowIO& io) {
+        const GeneratorRowChannels channels(io);
+        const float* src = pixels + ((std::size_t)(io.y - roi.y1) * width + (io.x0 - roi.x1)) * 3;
+        float* dst = io.dst;
+        for (int x = 0; x < io.width; ++x, dst += io.nComps, src += 3) {
+            const float rgba[4] = { src[0], src[1], src[2], 0.f };
+            channels.write(rgba, dst);
+        }
+    };
+
+    return runStagesCpu(*this, plan, args, StageRowFn(row));
+}
+
+bool
+LensFlare::drawFlare(const RenderActionArgs& args,
+                     const std::function<bool()>& aborted,
+                     float* rgb)
+{
+    const LensFlareOp& flare = op();
+    const KnobReader reader(args.time, args.view);
+    const LensFlareOp::Params params = bakeParams(flare, reader);
+
+    std::vector<LightValues> lights;
+    for (const LensFlareOp::LightKnobs& knobs : flare.lights()) {
+        if (!reader.valueOr(knobs.enabled, false)) {
+            continue;
+        }
+        LightValues light;
+        light.intensity = reader.valueOr(knobs.intensity, 0.);
+        if (!(light.intensity > 0.)) {
+            continue;
+        }
+        light.x = reader.valueOr(knobs.position, 0., 0);
+        light.y = reader.valueOr(knobs.position, 0., 1);
+        if (KnobChoicePtr illuminant = knobs.illuminant.lock()) {
+            light.illuminant = illuminant->getEntry(reader.value(illuminant)).id;
+        }
+        for (int c = 0; c < 3; ++c) {
+            light.tint[c] = reader.valueOr(knobs.tint, 1., c);
+        }
+        lights.push_back(light);
+    }
+
+    Optics::Prescription lens;
+    std::string error;
+    if (!flare.lensKnobs.resolve(reader, &lens, &error)) {
+        setLensError(lensErrorMessage(error));
+
+        return true;
+    }
+    Optics::ParaxialFacts facts;
+    if (!Optics::paraxialFacts(lens, &facts, &error)) {
+        setLensError(lensErrorMessage(error));
+
+        return true;
+    }
+    setLensError(std::string());
+    if (lights.empty()) {
+        return true;
+    }
+
+    const int nThreads = appPTR->getNCPUsAvailableForEffect();
+    const std::string vendor = flare.lensKnobs.glassVendor(reader);
+    const double abbeOffset = flare.lensKnobs.abbeOffset(reader);
+    const bool useAspheric = flare.lensKnobs.useAspheric(reader);
+    const std::vector<Optics::Coating> coatings = flare.coatings(lens.surfaces.size());
+    const int isolateGhost = params.isolateGhost ? params.ghost : -1;
+
+    LensFlareTraceCache::Key baseKey;
+    appendLensKey(&baseKey, lens);
+    appendKey(&baseKey, vendor);
+    appendKey(&baseKey, abbeOffset);
+    baseKey.push_back(useAspheric ? 1u : 0u);
+    for (const Optics::Coating& coating : coatings) {
+        appendKey(&baseKey, coating.wavelengthNm);
+        appendKey(&baseKey, coating.ior);
+    }
+    appendKey(&baseKey, params.sensorWidth);
+    appendKey(&baseKey, params.sensorHeight);
+    appendKey(&baseKey, params.fStop);
+    baseKey.push_back((std::uint64_t)params.wavelengths);
+    baseKey.push_back((std::uint64_t)params.minDivisions);
+    baseKey.push_back((std::uint64_t)params.maxDivisions);
+    appendKey(&baseKey, params.minArea);
+    appendKey(&baseKey, params.minSliver);
+    appendKey(&baseKey, params.cullPercentage);
+    baseKey.push_back((std::uint64_t)(std::int64_t)isolateGhost);
+
+    const NodeMetadataConstPtr metadata = getRenderMetadata(args.time, args.view);
+    const double par = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+    LensFlareGhosts::FilmFormat film;
+    {
+        const RectI format = metadata ? metadata->getOutputFormat() : RectI();
+        film.x1 = format.x1 * par;
+        film.y1 = format.y1;
+        film.x2 = format.x2 * par;
+        film.y2 = format.y2;
+    }
+
+    // The aperture's image layer is read from the Ghost Aperture input's first channel.
+    const Optics::ApertureParams aperture = flare.ghostAperture.params(reader);
+    std::vector<float> apertureLayer;
+    Optics::ApertureImage apertureImage;
+    if ((aperture.imageStrength > 0.) && getInput(kLensFlareInputGhostAperture)) {
+        RectI imageRoi;
+        const ImagePtr image = getImage(kLensFlareInputGhostAperture, args.time, args.mappedScale, args.view, NULL, NULL, true /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &imageRoi);
+        if (aborted()) {
+            return false;
+        }
+        if (image && PassExec::isFloatImage(image) && (image->getComponentsCount() > 0)) {
+            const RectI bounds = image->getBounds();
+            const int imageWidth = std::max(0, bounds.x2 - bounds.x1);
+            const int imageHeight = std::max(0, bounds.y2 - bounds.y1);
+            if ((imageWidth > 0) && (imageHeight > 0)) {
+                apertureLayer.resize((std::size_t)imageWidth * imageHeight);
+                Image::ReadAccess access(image.get());
+                for (int y = 0; y < imageHeight; ++y) {
+                    PassExec::readChannelRow(image.get(), &access, bounds, (int)image->getComponentsCount(), 0, bounds.x1, bounds.y1 + y, imageWidth, 0.f, &apertureLayer[(std::size_t)y * imageWidth]);
+                }
+                apertureImage.pixels = apertureLayer.data();
+                apertureImage.width = imageWidth;
+                apertureImage.height = imageHeight;
+            }
+        }
+    }
+    LensFlareGhostImage::Settings ghostSettings;
+    ghostSettings.aperture = aperture;
+    ghostSettings.image = apertureImage;
+    ghostSettings.resolution = params.ghostResolution;
+    ghostSettings.distance = params.ghostDistance;
+    ghostSettings.vignette = params.ghostVignette;
+    const std::shared_ptr<const std::vector<float>> ghostPixels = LensFlareGhostImage::sharedCache().get(ghostSettings, nThreads, aborted);
+    if (aborted()) {
+        return false;
+    }
+    // Settings the aperture rejects leave the ghosts unshaped rather than black.
+    LensFlareRaster::GhostImage ghostImage;
+    if (ghostPixels && ((int)ghostPixels->size() == params.ghostResolution * params.ghostResolution)) {
+        ghostImage.pixels = ghostPixels->data();
+        ghostImage.width = params.ghostResolution;
+        ghostImage.height = params.ghostResolution;
+    }
+
+    LensFlareRaster::RasterSettings raster;
+    raster.format = film;
+    raster.sensorWidthMm = params.sensorWidth;
+    raster.renderScale = args.mappedScale.toOfxPointD().x;
+    raster.window.x1 = args.roi.x1;
+    raster.window.y1 = args.roi.y1;
+    raster.window.x2 = args.roi.x2;
+    raster.window.y2 = args.roi.y2;
+    LensFlareGhostImage::applyStopScale(raster, params.fStop);
+    raster.subWavelengths = params.subWavelengths;
+    raster.supersample = params.supersample;
+    raster.wireframe = params.wireframe;
+    raster.isolateGhost = isolateGhost;
+
+    const AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    const ProjectColorManagementPtr cm = project ? project->getColorManagement() : ProjectColorManagementPtr();
+    const Optics::Matrix3 xyzToWorking = Optics::xyzToWorkingSpace(cm ? cm->getConfig() : OCIO_NAMESPACE::ConstConfigRcPtr());
+
+    LensFlareGhosts::PreprocessSettings preprocess;
+    preprocess.fStop = params.fStop;
+    preprocess.cullPercentage = params.cullPercentage;
+    preprocess.minDivisions = params.minDivisions;
+    preprocess.maxDivisions = params.maxDivisions;
+    preprocess.isolateGhost = isolateGhost;
+    LensFlareGhosts::TriangleSettings triangles;
+    triangles.minArea = params.minArea;
+    triangles.minSliver = params.minSliver;
+
+    for (const LightValues& light : lights) {
+        const Optics::Vec3 direction = LensFlareGhosts::lightDirection(light.x, light.y, film, params.sensorWidth, facts.effectiveFocalLength);
+        LensFlareTraceCache::Key key = baseKey;
+        appendKey(&key, direction.x);
+        appendKey(&key, direction.y);
+        appendKey(&key, direction.z);
+
+        const std::function<LensFlareTraceCache::TracePtr()> trace = [&]() -> LensFlareTraceCache::TracePtr {
+            const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared();
+            Optics::TraceSystem single(lens, catalogue, vendor, abbeOffset, { LensFlareGhosts::kPreprocessWavelengthNm });
+            single.setUseAspheric(useAspheric);
+            single.setCoatings(coatings);
+            std::vector<LensFlareGhosts::GhostGrid> grids;
+            if (!LensFlareGhosts::preprocessGhosts(single, 0, direction, preprocess, nThreads, aborted, &grids)) {
+                return LensFlareTraceCache::TracePtr();
+            }
+            Optics::TraceSystem spectral(lens, catalogue, vendor, abbeOffset, Optics::sampleWavelengths(params.wavelengths));
+            spectral.setUseAspheric(useAspheric);
+            spectral.setCoatings(coatings);
+            std::shared_ptr<LensFlareTrace> traced = std::make_shared<LensFlareTrace>();
+            if (!LensFlareGhosts::traceGhostMeshes(spectral, grids, direction, triangles, nThreads, aborted, &traced->meshes)) {
+                return LensFlareTraceCache::TracePtr();
+            }
+            traced->wavelengthsNm = spectral.wavelengths();
+            ++lensFlareTraces;
+
+            return traced;
+        };
+        const LensFlareTraceCache::TracePtr traced = _traceCache->get(key, trace, aborted);
+        if (!traced) {
+            return false;
+        }
+
+        std::vector<Optics::Rgb> colours;
+        if (!LensFlareRaster::sampleColours(traced->wavelengthsNm, params.subWavelengths, light.illuminant, xyzToWorking, Optics::SpectralWhite::Physical, light.tint, light.intensity, &colours)) {
+            continue;
+        }
+        if (!LensFlareRaster::rasteriseGhosts(traced->meshes, ghostImage, colours, raster, nThreads, aborted, rgb)) {
+            return false;
+        }
+    }
+
+    return true;
+} // LensFlare::drawFlare
 
 NATRON_NAMESPACE_EXIT

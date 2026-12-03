@@ -236,6 +236,7 @@ private:
     void updateEnabled();
 
     KnobChoiceWPtr _resultType;
+    KnobGroupWPtr _velocityGroup;
     KnobIntWPtr _trailLength;
     KnobIntWPtr _trailIncrement;
     KnobIntWPtr _cacheSize;

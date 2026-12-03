@@ -45,6 +45,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPointTree.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 
 NATRON_NAMESPACE_ENTER
@@ -434,30 +435,31 @@ void
 GeoAttribTransfer::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+    GeoAttribOps::GeoOpsKnobParent parent = page;
 
-    auto createString = [this, &page](const QString& label,
-                                      const char* name,
-                                      const QString& toolTip,
-                                      const std::string& defaultValue) {
+    auto createString = [this, &parent](const QString& label,
+                                        const char* name,
+                                        const QString& toolTip,
+                                        const std::string& defaultValue) {
         KnobStringPtr knob = createKnob<KnobString>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto createToggle = [this, &page](const QString& label,
-                                      const char* name,
-                                      const QString& toolTip,
-                                      bool defaultValue) {
+    auto createToggle = [this, &parent](const QString& label,
+                                        const char* name,
+                                        const QString& toolTip,
+                                        bool defaultValue) {
         KnobBoolPtr knob = createKnob<KnobBool>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
@@ -471,6 +473,8 @@ GeoAttribTransfer::initializeKnobs()
                                 tr("The Source elements that give attributes: a group pattern read over points for point attributes and over "
                                    "primitives for vertex and primitive attributes. Empty is every element."),
                                 std::string());
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "attributesSeparator");
     _pointAttributes = createString(tr("Point Attributes"), kGeoAttribTransferParamPointAttributes,
                                     tr("The point attributes to transfer. ") + patternHelp, "Cd");
     _vertexAttributes = createString(tr("Vertex Attributes"), kGeoAttribTransferParamVertexAttributes,
@@ -482,33 +486,7 @@ GeoAttribTransfer::initializeKnobs()
     _detailAttributes = createString(tr("Detail Attributes"), kGeoAttribTransferParamDetailAttributes,
                                      tr("The detail attributes to copy as they are. ") + patternHelp, std::string());
 
-    _useDistanceThreshold = createToggle(tr("Use Distance Threshold"), kGeoAttribTransferParamUseDistanceThreshold,
-                                         tr("Only transfer from Source elements within the Distance Threshold. Off, the nearest ones are used however far."),
-                                         false);
-    {
-        KnobDoublePtr threshold = createKnob<KnobDouble>(tr("Distance Threshold").toStdString());
-        threshold->setName(kGeoAttribTransferParamDistanceThreshold);
-        threshold->setHintToolTip(tr("How far a Source element may be from a Destination element and still give it attributes.").toStdString());
-        threshold->setDefaultValue(1.);
-        threshold->setMinimum(0.);
-        threshold->setDisplayMinimum(0.);
-        threshold->setDisplayMaximum(10.);
-        page->addKnob(threshold);
-        _distanceThreshold = threshold;
-
-        KnobDoublePtr blend = createKnob<KnobDouble>(tr("Blend Width").toStdString());
-        blend->setName(kGeoAttribTransferParamBlendWidth);
-        blend->setHintToolTip(tr("The fraction of the Distance Threshold, counted in from its edge, over which the transfer fades out to the "
-                                 "Destination's own values. 0 is a hard edge.")
-                                  .toStdString());
-        blend->setDefaultValue(0.);
-        blend->setMinimum(0.);
-        blend->setMaximum(1.);
-        blend->setDisplayMinimum(0.);
-        blend->setDisplayMaximum(1.);
-        page->addKnob(blend);
-        _blendWidth = blend;
-    }
+    GeoAttribOps::geoOpsAddSeparator(this, page, "sampleSeparator");
     {
         KnobChoicePtr kernel = createKnob<KnobChoice>(tr("Kernel").toStdString());
         kernel->setName(kGeoAttribTransferParamKernel);
@@ -542,6 +520,36 @@ GeoAttribTransfer::initializeKnobs()
     _matchP = createToggle(tr("Match P"), kGeoAttribTransferParamMatchP,
                            tr("Also move each Destination point that finds a Source to that Source's position, as the position is blended."),
                            false);
+
+    const KnobGroupPtr distanceLimitGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Distance Limit"), "distanceLimit", false);
+    parent = distanceLimitGroup;
+    _useDistanceThreshold = createToggle(tr("Use Distance Threshold"), kGeoAttribTransferParamUseDistanceThreshold,
+                                         tr("Only transfer from Source elements within the Distance Threshold. Off, the nearest ones are used however far."),
+                                         false);
+    {
+        KnobDoublePtr threshold = createKnob<KnobDouble>(tr("Distance Threshold").toStdString());
+        threshold->setName(kGeoAttribTransferParamDistanceThreshold);
+        threshold->setHintToolTip(tr("How far a Source element may be from a Destination element and still give it attributes.").toStdString());
+        threshold->setDefaultValue(1.);
+        threshold->setMinimum(0.);
+        threshold->setDisplayMinimum(0.);
+        threshold->setDisplayMaximum(10.);
+        distanceLimitGroup->addKnob(threshold);
+        _distanceThreshold = threshold;
+
+        KnobDoublePtr blend = createKnob<KnobDouble>(tr("Blend Width").toStdString());
+        blend->setName(kGeoAttribTransferParamBlendWidth);
+        blend->setHintToolTip(tr("The fraction of the Distance Threshold, counted in from its edge, over which the transfer fades out to the "
+                                 "Destination's own values. 0 is a hard edge.")
+                                  .toStdString());
+        blend->setDefaultValue(0.);
+        blend->setMinimum(0.);
+        blend->setMaximum(1.);
+        blend->setDisplayMinimum(0.);
+        blend->setDisplayMaximum(1.);
+        distanceLimitGroup->addKnob(blend);
+        _blendWidth = blend;
+    }
 
     updateEnabled();
 } // GeoAttribTransfer::initializeKnobs

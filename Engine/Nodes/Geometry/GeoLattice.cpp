@@ -692,7 +692,7 @@ GeoLattice::nodeSpec() const
 namespace {
 KnobIntPtr
 addIntTripleKnob(KnobHolder* holder,
-                 const KnobPagePtr& page,
+                 const GeoAttribOps::GeoOpsKnobParent& page,
                  const QString& label,
                  const char* name,
                  const QString& toolTip,
@@ -710,7 +710,7 @@ addIntTripleKnob(KnobHolder* holder,
         knob->setDisplayMaximum(displayMaximum, d);
     }
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
@@ -727,6 +727,8 @@ GeoLattice::initializeKnobs()
                                  tr("The points to deform: a group pattern read over the points (group names, globs, point numbers, "
                                     "@attr comparisons, ! and ^). Empty is every point."),
                                  std::string());
+
+    geoOpsAddSeparator(this, page, "modeSeparator");
     std::vector<ChoiceOption> modes;
     modes.push_back(ChoiceOption("lattice", tr("Lattice").toStdString(),
                                  tr("The rest and deformed inputs are a box lattice of Divisions, as a subdivided box makes.").toStdString()));
@@ -736,7 +738,10 @@ GeoLattice::initializeKnobs()
                                      .toStdString()));
     _mode = geoOpsAddChoiceKnob(this, page, tr("Mode"), kGeoLatticeParamMode, tr("What the rest and deformed inputs are."), modes,
                                 (int)eGeoLatticeModeLattice);
-    _divisions = addIntTripleKnob(this, page, tr("Divisions"), kGeoLatticeParamDivisions,
+
+    const KnobGroupPtr latticeGroup = geoOpsAddGroup(this, page, tr("Lattice"), "lattice", true);
+    _latticeGroup = latticeGroup;
+    _divisions = addIntTripleKnob(this, latticeGroup, tr("Divisions"), kGeoLatticeParamDivisions,
                                   tr("The number of cells of the lattice along X, Y and Z. It must match the lattice on the Rest Lattice "
                                      "input, which has one more point than this along each axis."),
                                   2, 1, 16);
@@ -750,19 +755,22 @@ GeoLattice::initializeKnobs()
                                           tr("Each point follows the lattice points nearest it along each axis, as many as the Order, as a "
                                              "NURBS volume.")
                                               .toStdString()));
-    _interpolation = geoOpsAddChoiceKnob(this, page, tr("Interpolation"), kGeoLatticeParamInterpolation,
+    _interpolation = geoOpsAddChoiceKnob(this, latticeGroup, tr("Interpolation"), kGeoLatticeParamInterpolation,
                                          tr("How the lattice's motion is interpolated over the points inside it."), interpolations,
                                          (int)eGeoLatticeInterpolationBezier);
-    _order = addIntTripleKnob(this, page, tr("Order"), kGeoLatticeParamOrder,
+    _order = addIntTripleKnob(this, latticeGroup, tr("Order"), kGeoLatticeParamOrder,
                               tr("The NURBS order along X, Y and Z: 2 is linear, higher is smoother but strays further from the lattice. "
                                  "Above Divisions + 1 it smooths no further."),
                               3, 2, 11);
-    _falloff = geoOpsAddDoubleKnob(this, page, tr("Falloff"), kGeoLatticeParamFalloff,
+    _falloff = geoOpsAddDoubleKnob(this, latticeGroup, tr("Falloff"), kGeoLatticeParamFalloff,
                                    tr("How far outside the rest lattice points are still deformed. Points on its surface move fully, points "
                                       "this far away do not move, and the motion fades linearly between. 0 leaves every point outside alone; "
                                       "a negative value deforms every point, those outside by the motion at the nearest place on the lattice."),
                                    1, 0., -1., 10.);
-    _restGroup = geoOpsAddStringKnob(this, page, tr("Rest Group"), kGeoLatticeParamRestGroup,
+
+    const KnobGroupPtr pointsGroup = geoOpsAddGroup(this, page, tr("Points"), "points", true);
+    _pointsGroup = pointsGroup;
+    _restGroup = geoOpsAddStringKnob(this, pointsGroup, tr("Rest Group"), kGeoLatticeParamRestGroup,
                                      tr("The rest points that capture, a group pattern read over the Rest Lattice's points; the deformed "
                                         "points with the same numbers drive them. Empty is every point."),
                                      std::string());
@@ -779,20 +787,20 @@ GeoLattice::initializeKnobs()
                                    tr("1 - 3 t^2 + 3 t^4 - t^6.").toStdString()));
     kernels.push_back(ChoiceOption("hart", tr("Hart").toStdString(),
                                    tr("1 - 6 t^5 + 15 t^4 - 10 t^3.").toStdString()));
-    _kernelFunction = geoOpsAddChoiceKnob(this, page, tr("Kernel Function"), kGeoLatticeParamKernelFunction,
+    _kernelFunction = geoOpsAddChoiceKnob(this, pointsGroup, tr("Kernel Function"), kGeoLatticeParamKernelFunction,
                                           tr("How a rest point's influence falls off from 1 at its position to 0 at the Radius."), kernels,
                                           (int)eGeoCaptureKernelWyvill);
-    _radius = geoOpsAddDoubleKnob(this, page, tr("Radius"), kGeoLatticeParamRadius,
+    _radius = geoOpsAddDoubleKnob(this, pointsGroup, tr("Radius"), kGeoLatticeParamRadius,
                                   tr("How far each rest point's influence reaches. Larger radii average more rest points and deform "
                                      "more smoothly; smaller ones give sharper, more local deformations."),
                                   1, 1., 0., 10.);
-    _normalizeThreshold = geoOpsAddDoubleKnob(this, page, tr("Normalize Threshold"), kGeoLatticeParamNormalizeThreshold,
+    _normalizeThreshold = geoOpsAddDoubleKnob(this, pointsGroup, tr("Normalize Threshold"), kGeoLatticeParamNormalizeThreshold,
                                               tr("A point whose capture weights sum to more than this has them divided by their sum, so it "
                                                  "follows the rest points fully; below it the weights are kept and the motion fades out "
                                                  "toward the edge of the capture regions. 0 gives a steep transition at that edge, larger "
                                                  "values a smoother one."),
                                               1, 1., 0., 4.);
-    _visualizeRadii = geoOpsAddBoolKnob(this, page, tr("Visualize Radii"), kGeoLatticeParamVisualizeRadii,
+    _visualizeRadii = geoOpsAddBoolKnob(this, pointsGroup, tr("Visualize Radii"), kGeoLatticeParamVisualizeRadii,
                                         tr("Add three circles of the Radius around each capturing rest point, at its rest position, to the "
                                            "output, in the primitive group latticeRadii."),
                                         false);
@@ -805,34 +813,15 @@ GeoLattice::updateEnabled()
 {
     const KnobChoicePtr mode = _mode.lock();
     const bool points = mode && mode->getValue() == (int)eGeoLatticeModePoints;
+    if (const KnobGroupPtr group = _latticeGroup.lock()) {
+        group->setSecret(points);
+    }
+    if (const KnobGroupPtr group = _pointsGroup.lock()) {
+        group->setSecret(!points);
+    }
     const KnobChoicePtr interpolation = _interpolation.lock();
-    const bool nurbs = interpolation && interpolation->getValue() == (int)eGeoLatticeInterpolationNurbs;
-    if (const KnobIntPtr k = _divisions.lock()) {
-        k->setAllDimensionsEnabled(!points);
-    }
-    if (interpolation) {
-        interpolation->setAllDimensionsEnabled(!points);
-    }
     if (const KnobIntPtr k = _order.lock()) {
-        k->setAllDimensionsEnabled(!points && nurbs);
-    }
-    if (const KnobDoublePtr k = _falloff.lock()) {
-        k->setAllDimensionsEnabled(!points);
-    }
-    if (const KnobStringPtr k = _restGroup.lock()) {
-        k->setAllDimensionsEnabled(points);
-    }
-    if (const KnobChoicePtr k = _kernelFunction.lock()) {
-        k->setAllDimensionsEnabled(points);
-    }
-    if (const KnobDoublePtr k = _radius.lock()) {
-        k->setAllDimensionsEnabled(points);
-    }
-    if (const KnobDoublePtr k = _normalizeThreshold.lock()) {
-        k->setAllDimensionsEnabled(points);
-    }
-    if (const KnobBoolPtr k = _visualizeRadii.lock()) {
-        k->setAllDimensionsEnabled(points);
+        k->setAllDimensionsEnabled(interpolation && interpolation->getValue() == (int)eGeoLatticeInterpolationNurbs);
     }
 }
 

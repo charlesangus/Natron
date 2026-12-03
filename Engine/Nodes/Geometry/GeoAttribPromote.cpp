@@ -41,6 +41,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -497,6 +498,23 @@ GeoAttribPromote::initializeKnobs()
     page->addKnob(newClass);
     _newClass = newClass;
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "methodSeparator");
+    KnobChoicePtr method = AppManager::createKnob<KnobChoice>(this, tr("Promotion Method").toStdString());
+    method->setName(kGeoAttribPromoteParamMethod);
+    method->setHintToolTip(tr("How the values of the elements that meet at a destination element are combined, per component. "
+                              "Strings support only Mode, First Match, Last Match, Array of All and Unique Values; "
+                              "dictionaries merge their keys for the numeric methods, the later element winning a key.")
+                               .toStdString());
+    std::vector<ChoiceOption> methods;
+    for (int i = 0; i < kGeoPromoteMethodCount; ++i) {
+        methods.push_back(ChoiceOption(geoReduceMethodLabel((GeoReduceMethodEnum)i), geoReduceMethodLabel((GeoReduceMethodEnum)i), ""));
+    }
+    method->populateChoices(methods);
+    method->setDefaultValue((int)eGeoReduceMaximum);
+    method->setAnimationEnabled(false);
+    page->addKnob(method);
+    _method = method;
+
     KnobBoolPtr usePiece = AppManager::createKnob<KnobBool>(this, tr("Use Piece Attribute").toStdString());
     usePiece->setName(kGeoAttribPromoteParamUsePieceAttribute);
     usePiece->setHintToolTip(tr("Promotes per piece: the new class's elements that share a value of the piece attribute all take the "
@@ -514,22 +532,6 @@ GeoAttribPromote::initializeKnobs()
     piece->setAnimationEnabled(false);
     page->addKnob(piece);
     _piece = piece;
-
-    KnobChoicePtr method = AppManager::createKnob<KnobChoice>(this, tr("Promotion Method").toStdString());
-    method->setName(kGeoAttribPromoteParamMethod);
-    method->setHintToolTip(tr("How the values of the elements that meet at a destination element are combined, per component. "
-                              "Strings support only Mode, First Match, Last Match, Array of All and Unique Values; "
-                              "dictionaries merge their keys for the numeric methods, the later element winning a key.")
-                               .toStdString());
-    std::vector<ChoiceOption> methods;
-    for (int i = 0; i < kGeoPromoteMethodCount; ++i) {
-        methods.push_back(ChoiceOption(geoReduceMethodLabel((GeoReduceMethodEnum)i), geoReduceMethodLabel((GeoReduceMethodEnum)i), ""));
-    }
-    method->populateChoices(methods);
-    method->setDefaultValue((int)eGeoReduceMaximum);
-    method->setAnimationEnabled(false);
-    page->addKnob(method);
-    _method = method;
 
     KnobBoolPtr useIndex = AppManager::createKnob<KnobBool>(this, tr("Use Index Attribute").toStdString());
     useIndex->setName(kGeoAttribPromoteParamUseIndexAttribute);
@@ -550,6 +552,7 @@ GeoAttribPromote::initializeKnobs()
     page->addKnob(index);
     _index = index;
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "newNameSeparator");
     KnobBoolPtr changeName = AppManager::createKnob<KnobBool>(this, tr("Change New Name").toStdString());
     changeName->setName(kGeoAttribPromoteParamChangeNewName);
     changeName->setHintToolTip(tr("Gives the promoted attributes another name.").toStdString());

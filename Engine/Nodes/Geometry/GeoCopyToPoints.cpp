@@ -48,6 +48,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 
 NATRON_NAMESPACE_ENTER
@@ -1423,45 +1424,46 @@ void
 GeoCopyToPoints::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+    GeoAttribOps::GeoOpsKnobParent parent = page;
 
-    auto createString = [this, &page](const QString& label,
-                                      const char* name,
-                                      const QString& toolTip,
-                                      const std::string& defaultValue) {
+    auto createString = [this, &parent](const QString& label,
+                                        const char* name,
+                                        const QString& toolTip,
+                                        const std::string& defaultValue) {
         KnobStringPtr knob = createKnob<KnobString>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto createToggle = [this, &page](const QString& label,
-                                      const char* name,
-                                      const QString& toolTip,
-                                      bool defaultValue) {
+    auto createToggle = [this, &parent](const QString& label,
+                                        const char* name,
+                                        const QString& toolTip,
+                                        bool defaultValue) {
         KnobBoolPtr knob = createKnob<KnobBool>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto createChoice = [this, &page](const QString& label,
-                                      const char* name,
-                                      const QString& toolTip,
-                                      const std::vector<ChoiceOption>& options,
-                                      int defaultValue) {
+    auto createChoice = [this, &parent](const QString& label,
+                                        const char* name,
+                                        const QString& toolTip,
+                                        const std::vector<ChoiceOption>& options,
+                                        int defaultValue) {
         KnobChoicePtr knob = createKnob<KnobChoice>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->populateChoices(options);
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
@@ -1485,6 +1487,8 @@ GeoCopyToPoints::initializeKnobs()
                                 tr("The Target points to copy onto: a group pattern (group names, globs, element numbers, @attr comparisons, "
                                    "! and ^). Empty copies onto every point."),
                                 std::string());
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "pieceSeparator");
     _usePieceAttribute = createToggle(tr("Use Piece Attribute"), kGeoCopyToPointsParamUsePieceAttribute,
                                       tr("Copies onto each Target point only the piece of the Source whose Piece Attribute "
                                          "matches the point's, instead of the whole Source."),
@@ -1496,6 +1500,21 @@ GeoCopyToPoints::initializeKnobs()
                                       "an integer and no such Source attribute, the value numbers the Source primitive to copy. "
                                       "A point whose value matches no piece gets no copy."),
                                    "variant");
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "orientationSeparator");
+    _useTargetOrientations = createToggle(tr("Use Target Orientations"), kGeoCopyToPointsParamUseTargetOrientations,
+                                          tr("Orients, scales and offsets each copy from its point's transform, orient, N, "
+                                             "v, up, rot, pscale, scale, trans and pivot attributes. A transform replaces "
+                                             "orient, N, v, up, rot, scale and pscale. Off, copies are only moved to their "
+                                             "points."),
+                                          true);
+    _useImplicitNormal = createToggle(tr("Use Implicit Normal"), kGeoCopyToPointsParamUseImplicitNormal,
+                                      tr("When the Target points have no N, orient or transform, aims each copy's +Z along "
+                                         "the Target's vertex normals at its point, else the normal of its surface there."),
+                                      true);
+
+    const KnobGroupPtr packingGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Packing"), "packing", false);
+    parent = packingGroup;
     _packAndInstance = createToggle(tr("Pack And Instance"), kGeoCopyToPointsParamPackAndInstance,
                                     tr("Makes each copy one packed primitive, all copies of a piece sharing it instead of "
                                        "repeating it. Much lighter for many copies, but the copies cannot be edited one "
@@ -1515,21 +1534,13 @@ GeoCopyToPoints::initializeKnobs()
           ChoiceOption("centroid", tr("Centroid").toStdString(), tr("A point at each copy's origin.").toStdString()),
           ChoiceOption("hidden", tr("Hidden").toStdString(), tr("Nothing.").toStdString()) },
         (int)eGeoCopyDisplayAsFull);
-    _useTargetOrientations = createToggle(tr("Use Target Orientations"), kGeoCopyToPointsParamUseTargetOrientations,
-                                          tr("Orients, scales and offsets each copy from its point's transform, orient, N, "
-                                             "v, up, rot, pscale, scale, trans and pivot attributes. A transform replaces "
-                                             "orient, N, v, up, rot, scale and pscale. Off, copies are only moved to their "
-                                             "points."),
-                                          true);
-    _useImplicitNormal = createToggle(tr("Use Implicit Normal"), kGeoCopyToPointsParamUseImplicitNormal,
-                                      tr("When the Target points have no N, orient or transform, aims each copy's +Z along "
-                                         "the Target's vertex normals at its point, else the normal of its surface there."),
-                                      true);
 
+    const KnobGroupPtr attributesFromTargetGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Attributes From Target"), "attributesFromTarget", true);
+    parent = attributesFromTargetGroup;
     KnobButtonPtr reset = createKnob<KnobButton>(tr("Reset Attributes").toStdString());
     reset->setName(kGeoCopyToPointsParamResetAttributes);
     reset->setHintToolTip(tr("Replaces the Target Attributes rules with the default one.").toStdString());
-    page->addKnob(reset);
+    attributesFromTargetGroup->addKnob(reset);
     _resetAttributes = reset;
 
     KnobAttributeRulesPtr rules = createKnob<KnobAttributeRules>(tr("Target Attributes").toStdString());
@@ -1544,7 +1555,7 @@ GeoCopyToPoints::initializeKnobs()
             .toStdString());
     rules->setDefaultValue(rules->encodeToKnobTableFormat(geoCopyAttributeRulesToTable(geoCopyDefaultAttributeRules())));
     rules->setAnimationEnabled(false);
-    page->addKnob(rules);
+    attributesFromTargetGroup->addKnob(rules);
     _targetAttributes = rules;
 
     updateEnabled();

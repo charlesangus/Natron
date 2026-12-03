@@ -908,7 +908,49 @@ GeoTrail::initializeKnobs()
                                     tr("How many copies of earlier frames follow the current frame's geometry."), 10, 0, INT_MAX, 100);
     _trailIncrement = geoOpsAddIntKnob(this, page, tr("Trail Increment"), kGeoTrailParamTrailIncrement,
                                        tr("Frames between successive copies."), 1, 1, INT_MAX, 10);
-    _cacheSize = geoOpsAddIntKnob(this, page, tr("Cache Size"), kGeoTrailParamCacheSize,
+
+    geoOpsAddSeparator(this, page, "connectivitySeparator");
+    _connectivity = geoOpsAddChoiceKnob(this, page, tr("Connectivity"), kGeoTrailParamConnectivity,
+                                        tr("How Connect as Mesh joins the points: polylines along the rows (one frame's points) or the "
+                                           "columns (one point's frames), or quads or triangles between them."),
+                                        connectivityOptions(), (int)eGeoTrailConnectivityQuads);
+    _closeRows = geoOpsAddBoolKnob(this, page, tr("Close Rows"), kGeoTrailParamCloseRows,
+                                   tr("Also join each row's last point to its first, in rows of at least three points."), false);
+
+    const KnobGroupPtr velocityGroup = geoOpsAddGroup(this, page, tr("Velocity"), "velocity", true);
+    _velocityGroup = velocityGroup;
+    _velocityScale = geoOpsAddDoubleKnob(this, velocityGroup, tr("Velocity Scale"), kGeoTrailParamVelocityScale,
+                                         tr("Multiplies the velocity. The change over a frame is already scaled by the project frame "
+                                            "rate, so velocities are in units per second."),
+                                         1, 1., 0., 2.);
+    _velocityApproximation = geoOpsAddChoiceKnob(this, velocityGroup, tr("Velocity Approximation"), kGeoTrailParamVelocityApproximation,
+                                                 tr("Which frames the velocity is measured between."), approximationOptions(),
+                                                 (int)eGeoTrailVelocityCentral);
+    _velocityAttribute = geoOpsAddStringKnob(this, velocityGroup, tr("Velocity Attribute"), kGeoTrailParamVelocityAttribute,
+                                             tr("The vector point attribute the velocity is written to. v feeds motion blur once the "
+                                                "geometry is in a scene."),
+                                             "v");
+    _computeAcceleration = geoOpsAddBoolKnob(this, velocityGroup, tr("Compute Acceleration"), kGeoTrailParamComputeAcceleration,
+                                             tr("Also write the acceleration, in units per second squared. It is only non-zero with "
+                                                "Central Difference."),
+                                             false);
+    _accelerationAttribute = geoOpsAddStringKnob(this, velocityGroup, tr("Acceleration Attribute"), kGeoTrailParamAccelerationAttribute,
+                                                 tr("The vector point attribute the acceleration is written to."), "accel");
+    _computeAngularVelocity = geoOpsAddBoolKnob(this, velocityGroup, tr("Compute Angular Velocity"), kGeoTrailParamComputeAngularVelocity,
+                                                tr("Also write w, the rotation per second turning each point's N between the frames the "
+                                                   "velocity is measured over, as axis times radians. Without N it is zero."),
+                                                false);
+
+    const KnobGroupPtr pointMatchingGroup = geoOpsAddGroup(this, page, tr("Point Matching"), "pointMatching", false);
+    _matchByAttribute = geoOpsAddBoolKnob(this, pointMatchingGroup, tr("Match by Attribute"), kGeoTrailParamMatchByAttribute,
+                                          tr("Pair points across frames by the Attribute to Match when the current frame has it. Off, or "
+                                             "without it, points are paired by point number."),
+                                          true);
+    _attributeToMatch = geoOpsAddStringKnob(this, pointMatchingGroup, tr("Attribute to Match"), kGeoTrailParamAttributeToMatch,
+                                            tr("The integer or string point attribute identifying a point across frames."), "id");
+
+    const KnobGroupPtr cacheGroup = geoOpsAddGroup(this, page, tr("Cache"), "cache", false);
+    _cacheSize = geoOpsAddIntKnob(this, cacheGroup, tr("Cache Size"), kGeoTrailParamCacheSize,
                                   tr("How many input frames the node keeps the prepared points and geometry of between renders, so "
                                      "stepping through frames only prepares the new ones. The frames farthest from the current one "
                                      "are dropped first; 0 keeps none."),
@@ -916,45 +958,12 @@ GeoTrail::initializeKnobs()
     KnobButtonPtr resetCache = createKnob<KnobButton>(tr("Reset Cache").toStdString());
     resetCache->setName(kGeoTrailParamResetCache);
     resetCache->setHintToolTip(tr("Drops every frame the node keeps between renders.").toStdString());
-    page->addKnob(resetCache);
+    cacheGroup->addKnob(resetCache);
     _resetCache = resetCache;
-    _evaluateWithinFrameRange = geoOpsAddBoolKnob(this, page, tr("Evaluate Within Frame Range"), kGeoTrailParamEvaluateWithinFrameRange,
+    _evaluateWithinFrameRange = geoOpsAddBoolKnob(this, cacheGroup, tr("Evaluate Within Frame Range"), kGeoTrailParamEvaluateWithinFrameRange,
                                                   tr("Never read the input outside the project frame range: frames before its start or after "
                                                      "its end read the start or the end instead."),
                                                   false);
-    _connectivity = geoOpsAddChoiceKnob(this, page, tr("Connectivity"), kGeoTrailParamConnectivity,
-                                        tr("How Connect as Mesh joins the points: polylines along the rows (one frame's points) or the "
-                                           "columns (one point's frames), or quads or triangles between them."),
-                                        connectivityOptions(), (int)eGeoTrailConnectivityQuads);
-    _closeRows = geoOpsAddBoolKnob(this, page, tr("Close Rows"), kGeoTrailParamCloseRows,
-                                   tr("Also join each row's last point to its first, in rows of at least three points."), false);
-    _velocityScale = geoOpsAddDoubleKnob(this, page, tr("Velocity Scale"), kGeoTrailParamVelocityScale,
-                                         tr("Multiplies the velocity. The change over a frame is already scaled by the project frame "
-                                            "rate, so velocities are in units per second."),
-                                         1, 1., 0., 2.);
-    _velocityApproximation = geoOpsAddChoiceKnob(this, page, tr("Velocity Approximation"), kGeoTrailParamVelocityApproximation,
-                                                 tr("Which frames the velocity is measured between."), approximationOptions(),
-                                                 (int)eGeoTrailVelocityCentral);
-    _velocityAttribute = geoOpsAddStringKnob(this, page, tr("Velocity Attribute"), kGeoTrailParamVelocityAttribute,
-                                             tr("The vector point attribute the velocity is written to. v feeds motion blur once the "
-                                                "geometry is in a scene."),
-                                             "v");
-    _computeAcceleration = geoOpsAddBoolKnob(this, page, tr("Compute Acceleration"), kGeoTrailParamComputeAcceleration,
-                                             tr("Also write the acceleration, in units per second squared. It is only non-zero with "
-                                                "Central Difference."),
-                                             false);
-    _accelerationAttribute = geoOpsAddStringKnob(this, page, tr("Acceleration Attribute"), kGeoTrailParamAccelerationAttribute,
-                                                 tr("The vector point attribute the acceleration is written to."), "accel");
-    _computeAngularVelocity = geoOpsAddBoolKnob(this, page, tr("Compute Angular Velocity"), kGeoTrailParamComputeAngularVelocity,
-                                                tr("Also write w, the rotation per second turning each point's N between the frames the "
-                                                   "velocity is measured over, as axis times radians. Without N it is zero."),
-                                                false);
-    _matchByAttribute = geoOpsAddBoolKnob(this, page, tr("Match by Attribute"), kGeoTrailParamMatchByAttribute,
-                                          tr("Pair points across frames by the Attribute to Match when the current frame has it. Off, or "
-                                             "without it, points are paired by point number."),
-                                          true);
-    _attributeToMatch = geoOpsAddStringKnob(this, page, tr("Attribute to Match"), kGeoTrailParamAttributeToMatch,
-                                            tr("The integer or string point attribute identifying a point across frames."), "id");
 
     updateEnabled();
 }
@@ -982,12 +991,10 @@ GeoTrail::updateEnabled()
     enable(_cacheSize.lock(), true);
     enable(_connectivity.lock(), mesh);
     enable(_closeRows.lock(), mesh && connectivityValue != (int)eGeoTrailConnectivityColumns);
-    enable(_velocityScale.lock(), velocity);
-    enable(_velocityApproximation.lock(), velocity);
-    enable(_velocityAttribute.lock(), velocity);
-    enable(acceleration, velocity);
-    enable(_accelerationAttribute.lock(), velocity && acceleration && acceleration->getValue());
-    enable(_computeAngularVelocity.lock(), velocity);
+    if (const KnobGroupPtr group = _velocityGroup.lock()) {
+        group->setSecret(!velocity);
+    }
+    enable(_accelerationAttribute.lock(), acceleration && acceleration->getValue());
     enable(_attributeToMatch.lock(), match && match->getValue());
 }
 

@@ -316,6 +316,11 @@ private:
     KnobBoolWPtr _useSnappedDestination;
     KnobStringWPtr _snappedDestination;
 
+    KnobGroupWPtr _nearPointsGroup;
+    KnobGroupWPtr _gridGroup;
+    KnobGroupWPtr _specifiedPointsGroup;
+    KnobGroupWPtr _attributeMatchingGroup;
+
     NativeKnobRepeat _attributesToSnap;
     NativeKnobRepeat _groupsToSnap;
 };

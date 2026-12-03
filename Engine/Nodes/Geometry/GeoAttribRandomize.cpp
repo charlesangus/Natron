@@ -246,6 +246,7 @@ GeoAttribRandomize::initializeKnobs()
                                       "keep their own; Direction creates three and Orientation four."),
                                    1, 1, GeoAttribute::kMaxTupleSize, 4);
 
+    geoOpsAddSeparator(this, page, "distributionSeparator");
     std::vector<ChoiceOption> distributions;
     distributions.push_back(ChoiceOption("uniform", tr("Uniform").toStdString(), tr("Every value between Minimum and Maximum is as likely.").toStdString()));
     distributions.push_back(ChoiceOption("gaussian", tr("Gaussian").toStdString(), tr("Normally distributed around the Mean.").toStdString()));
@@ -265,6 +266,7 @@ GeoAttribRandomize::initializeKnobs()
                                      tr("The standard deviation of the Gaussian values."), 1, 1., 0., 10.);
     _deviation.lock()->setMinimum(0.);
 
+    geoOpsAddSeparator(this, page, "seedSeparator");
     _seed = geoOpsAddIntKnob(this, page, tr("Seed"), kGeoAttribRandomizeParamSeed,
                              tr("Selects a different set of values."), 0, -2147483647, 2147483647, 100);
     _idAttribute = geoOpsAddStringKnob(this, page, tr("ID Attribute"), kGeoAttribRandomizeParamIdAttribute,

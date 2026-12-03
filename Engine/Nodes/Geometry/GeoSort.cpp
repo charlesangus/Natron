@@ -449,6 +449,7 @@ GeoSort::initializeKnobs()
 
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
+    geoOpsAddSeparator(this, page, "pointsSeparator", tr("Points"));
     _pointSort = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Point Sort"), kGeoSortParamPointSort, tr("How to reorder the points."), sortModes(), 0);
     _pointAttribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Point Attribute"), kGeoSortParamPointAttribute,
                                                         tr("The point attribute to sort the points on."), "P");
@@ -459,6 +460,7 @@ GeoSort::initializeKnobs()
     _reversePoints = GeoAttribOps::geoOpsAddBoolKnob(this, page, tr("Reverse Points"), kGeoSortParamReversePoints,
                                                      tr("Reverse the point order after sorting."), false);
 
+    geoOpsAddSeparator(this, page, "primitivesSeparator", tr("Primitives"));
     _primitiveSort = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Primitive Sort"), kGeoSortParamPrimitiveSort, tr("How to reorder the primitives."), sortModes(), 0);
     _primitiveAttribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Primitive Attribute"), kGeoSortParamPrimitiveAttribute,
                                                             tr("The primitive attribute to sort the primitives on."), std::string());
@@ -469,6 +471,7 @@ GeoSort::initializeKnobs()
     _reversePrimitives = GeoAttribOps::geoOpsAddBoolKnob(this, page, tr("Reverse Primitives"), kGeoSortParamReversePrimitives,
                                                          tr("Reverse the primitive order after sorting."), false);
 
+    geoOpsAddSeparator(this, page, "sortInputsSeparator", tr("Sort Inputs"));
     _seed = GeoAttribOps::geoOpsAddIntKnob(this, page, tr("Seed"), kGeoSortParamSeed, tr("Picks the shuffle for Random."), 0, -1000000000, 1000000000, 100);
     _vector = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Vector"), kGeoSortParamVector,
                                                 tr("The direction Along Vector measures in."), 3, 0., -1., 1.);

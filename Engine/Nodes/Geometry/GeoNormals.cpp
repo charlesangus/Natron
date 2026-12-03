@@ -38,6 +38,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -396,6 +397,7 @@ GeoNormals::initializeKnobs()
                               .toStdString());
     group->setAnimationEnabled(false);
     page->addKnob(group);
+    GeoAttribOps::geoOpsAddSeparator(this, page, "groupSeparator");
     _group = group;
 
     KnobChoicePtr target = createKnob<KnobChoice>(tr("Add Normals To").toStdString());

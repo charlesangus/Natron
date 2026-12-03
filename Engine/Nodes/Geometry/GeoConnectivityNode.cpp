@@ -287,6 +287,22 @@ GeoConnectivityNode::initializeKnobs()
     _connectivityType = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Connectivity Type"), kGeoConnectivityParamConnectivityType,
                                                           tr("Which elements get a piece number."), types, 1);
 
+    std::vector<ChoiceOption> connections;
+    connections.push_back(ChoiceOption("sharedPoints", tr("Shared Points").toStdString(), tr("Primitives touching at a single point are one piece.").toStdString()));
+    connections.push_back(ChoiceOption("sharedEdges", tr("Shared Edges").toStdString(), tr("Primitives are one piece only when they share a whole edge.").toStdString()));
+    _primitiveConnection = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Primitive Connection"), kGeoConnectivityParamPrimitiveConnection,
+                                                             tr("What makes two primitives touch."), connections, 0);
+
+    geoOpsAddSeparator(this, page, "uvSeparator");
+    _useUVConnectivity = GeoAttribOps::geoOpsAddBoolKnob(this, page, tr("Use UV Connectivity"), kGeoConnectivityParamUseUVConnectivity,
+                                                         tr("Treat vertices as the same only when they share a point and have the same uv, so the pieces "
+                                                            "are the islands of the texture map."),
+                                                         false);
+
+    _uvAttribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("UV Attribute"), kGeoConnectivityParamUVAttribute,
+                                                     tr("The vertex attribute that holds the uv."), "uv");
+
+    geoOpsAddSeparator(this, page, "outputSeparator");
     _attribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Attribute"), kGeoConnectivityParamAttribute,
                                                    tr("The attribute that receives the piece number."), "class");
 
@@ -298,20 +314,6 @@ GeoConnectivityNode::initializeKnobs()
 
     _prefix = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Prefix"), kGeoConnectivityParamPrefix,
                                                 tr("The text put before the piece number when the attribute type is String."), "piece");
-
-    _useUVConnectivity = GeoAttribOps::geoOpsAddBoolKnob(this, page, tr("Use UV Connectivity"), kGeoConnectivityParamUseUVConnectivity,
-                                                         tr("Treat vertices as the same only when they share a point and have the same uv, so the pieces "
-                                                            "are the islands of the texture map."),
-                                                         false);
-
-    _uvAttribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("UV Attribute"), kGeoConnectivityParamUVAttribute,
-                                                     tr("The vertex attribute that holds the uv."), "uv");
-
-    std::vector<ChoiceOption> connections;
-    connections.push_back(ChoiceOption("sharedPoints", tr("Shared Points").toStdString(), tr("Primitives touching at a single point are one piece.").toStdString()));
-    connections.push_back(ChoiceOption("sharedEdges", tr("Shared Edges").toStdString(), tr("Primitives are one piece only when they share a whole edge.").toStdString()));
-    _primitiveConnection = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Primitive Connection"), kGeoConnectivityParamPrimitiveConnection,
-                                                             tr("What makes two primitives touch."), connections, 0);
 
     updateEnabled();
 } // GeoConnectivityNode::initializeKnobs

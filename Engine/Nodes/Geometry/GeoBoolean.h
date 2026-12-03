@@ -257,6 +257,9 @@ private:
     KnobBoolWPtr _bResolveSelfIntersections;
 
     KnobChoiceWPtr _operation;
+    KnobGroupWPtr _depthMatchingGroup;
+    KnobGroupWPtr _seamCurvesGroup;
+    KnobGroupWPtr _detectGroupsGroup;
     KnobChoiceWPtr _subtract;
     KnobChoiceWPtr _shatter;
     KnobChoiceWPtr _detriangulate;

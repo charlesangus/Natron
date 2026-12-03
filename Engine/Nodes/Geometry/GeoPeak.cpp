@@ -38,6 +38,7 @@
 #include <QString>
 
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 
@@ -151,6 +152,7 @@ GeoPeak::initializeKnobs()
                               .toStdString());
     group->setAnimationEnabled(false);
     page->addKnob(group);
+    GeoAttribOps::geoOpsAddSeparator(this, page, "groupSeparator");
     _group = group;
 
     KnobDoublePtr distance = createKnob<KnobDouble>(tr("Distance").toStdString());

@@ -300,9 +300,57 @@ splitNames(const std::string& list)
     return names;
 }
 
+void
+GeoOpsKnobParent::addKnob(const KnobIPtr& knob) const
+{
+    if (_group) {
+        _group->addKnob(knob);
+    } else {
+        _page->addKnob(knob);
+    }
+}
+
+KnobGroupPtr
+geoOpsAddGroup(KnobHolder* holder,
+               const KnobPagePtr& page,
+               const QString& label,
+               const char* name,
+               bool open)
+{
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(holder, label);
+    group->setName(name);
+    group->setDefaultValue(open);
+    page->addKnob(group);
+
+    return group;
+}
+
+KnobSeparatorPtr
+geoOpsAddSeparator(KnobHolder* holder,
+                   const GeoOpsKnobParent& parent,
+                   const char* name,
+                   const QString& label)
+{
+    KnobSeparatorPtr separator = AppManager::createKnob<KnobSeparator>(holder, label.toStdString(), 1, false);
+    separator->setName(name);
+    separator->setIsPersistent(false);
+    parent.addKnob(separator);
+
+    return separator;
+}
+
+void
+geoOpsEnableWhen(const KnobBoolPtr& toggle,
+                 const KnobIPtr& field)
+{
+    if (toggle && field) {
+        field->setAllDimensionsEnabled(toggle->getValue());
+    }
+}
+
 KnobStringPtr
 geoOpsAddStringKnob(KnobHolder* holder,
-                    const KnobPagePtr& page,
+                    const GeoOpsKnobParent& page,
                     const QString& label,
                     const char* name,
                     const QString& toolTip,
@@ -313,14 +361,14 @@ geoOpsAddStringKnob(KnobHolder* holder,
     knob->setHintToolTip(toolTip.toStdString());
     knob->setDefaultValue(defaultValue);
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
 
 KnobBoolPtr
 geoOpsAddBoolKnob(KnobHolder* holder,
-                  const KnobPagePtr& page,
+                  const GeoOpsKnobParent& page,
                   const QString& label,
                   const char* name,
                   const QString& toolTip,
@@ -331,14 +379,14 @@ geoOpsAddBoolKnob(KnobHolder* holder,
     knob->setHintToolTip(toolTip.toStdString());
     knob->setDefaultValue(defaultValue);
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
 
 KnobIntPtr
 geoOpsAddIntKnob(KnobHolder* holder,
-                 const KnobPagePtr& page,
+                 const GeoOpsKnobParent& page,
                  const QString& label,
                  const char* name,
                  const QString& toolTip,
@@ -355,14 +403,14 @@ geoOpsAddIntKnob(KnobHolder* holder,
     knob->setMaximum(maximum);
     knob->setDisplayMinimum(minimum);
     knob->setDisplayMaximum(displayMaximum);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
 
 KnobDoublePtr
 geoOpsAddDoubleKnob(KnobHolder* holder,
-                    const KnobPagePtr& page,
+                    const GeoOpsKnobParent& page,
                     const QString& label,
                     const char* name,
                     const QString& toolTip,
@@ -379,14 +427,14 @@ geoOpsAddDoubleKnob(KnobHolder* holder,
         knob->setDisplayMinimum(displayMinimum, d);
         knob->setDisplayMaximum(displayMaximum, d);
     }
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
 
 KnobChoicePtr
 geoOpsAddChoiceKnob(KnobHolder* holder,
-                    const KnobPagePtr& page,
+                    const GeoOpsKnobParent& page,
                     const QString& label,
                     const char* name,
                     const QString& toolTip,
@@ -399,7 +447,7 @@ geoOpsAddChoiceKnob(KnobHolder* holder,
     knob->populateChoices(options);
     knob->setDefaultValue(defaultValue);
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }

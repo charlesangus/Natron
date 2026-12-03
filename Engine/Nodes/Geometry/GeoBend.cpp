@@ -313,29 +313,11 @@ GeoBend::initializeKnobs()
                                  tr("The points to deform: a group pattern read over the points (group names, globs, point numbers, "
                                     "@attr comparisons, ! and ^). Empty is every point."),
                                  std::string());
-    _captureOrigin = geoOpsAddDoubleKnob(this, page, tr("Capture Origin"), kGeoBendParamCaptureOrigin,
-                                         tr("The start of the capture region, where the deformation begins."), 3, 0., -10., 10.);
-    _captureDirection = geoOpsAddDoubleKnob(this, page, tr("Capture Direction"), kGeoBendParamCaptureDirection,
-                                            tr("The direction the capture region runs in, which becomes the axis that bends. It need not be unit length."),
-                                            3, 0., -1., 1.);
-    _captureDirection.lock()->setDefaultValue(1., 1);
-    _captureLength = geoOpsAddDoubleKnob(this, page, tr("Capture Length"), kGeoBendParamCaptureLength,
-                                         tr("The length of the capture region along the direction. Bend, twist and taper grow along it."),
-                                         1, 1., 0., 10.);
-    _limitToRegion = geoOpsAddBoolKnob(this, page, tr("Limit Deformation to Capture Region"), kGeoBendParamLimitToRegion,
-                                       tr("Points beyond either end of the region follow the end frame rigidly. Off, the deformation continues "
-                                          "past the ends."),
-                                       true);
+
+    geoOpsAddSeparator(this, page, "deformationSeparator");
     _bend = geoOpsAddDoubleKnob(this, page, tr("Bend"), kGeoBendParamBend,
                                 tr("The angle in degrees the axis turns through over the capture length, as an arc of that length."),
                                 1, 45., -180., 180.);
-    _useUpVector = geoOpsAddBoolKnob(this, page, tr("Use Up Vector"), kGeoBendParamUseUpVector,
-                                     tr("Choose the direction the axis bends toward. Off, an arbitrary direction across the axis is used."),
-                                     false);
-    _upVector = geoOpsAddDoubleKnob(this, page, tr("Up Vector"), kGeoBendParamUpVector,
-                                    tr("With the capture direction, the plane the bend happens in; the axis curves toward this vector."),
-                                    3, 0., -1., 1.);
-    _upVector.lock()->setDefaultValue(1., 2);
     _twist = geoOpsAddDoubleKnob(this, page, tr("Twist"), kGeoBendParamTwist,
                                  tr("The angle in degrees the cross-section turns about the axis over the capture length."),
                                  1, 0., -360., 360.);
@@ -348,10 +330,36 @@ GeoBend::initializeKnobs()
                                               tr("How much the scale across the axis compensates for Squash Stretch: 1 keeps the volume constant, 0 leaves "
                                                  "the cross-section alone."),
                                               1, 0., 0., 1.);
+
+    geoOpsAddSeparator(this, page, "vectorsSeparator");
     _modifyVectors = geoOpsAddBoolKnob(this, page, tr("Modify Vectors"), kGeoBendParamModifyVectors,
                                        tr("Rotate the normals and other vector point attributes with the deformation so they keep facing the same way "
                                           "relative to the surface."),
                                        true);
+
+    const KnobGroupPtr captureRegionGroup = geoOpsAddGroup(this, page, tr("Capture Region"), "captureRegion", true);
+    _captureOrigin = geoOpsAddDoubleKnob(this, captureRegionGroup, tr("Capture Origin"), kGeoBendParamCaptureOrigin,
+                                         tr("The start of the capture region, where the deformation begins."), 3, 0., -10., 10.);
+    _captureDirection = geoOpsAddDoubleKnob(this, captureRegionGroup, tr("Capture Direction"), kGeoBendParamCaptureDirection,
+                                            tr("The direction the capture region runs in, which becomes the axis that bends. It need not be unit length."),
+                                            3, 0., -1., 1.);
+    _captureDirection.lock()->setDefaultValue(1., 1);
+    _captureLength = geoOpsAddDoubleKnob(this, captureRegionGroup, tr("Capture Length"), kGeoBendParamCaptureLength,
+                                         tr("The length of the capture region along the direction. Bend, twist and taper grow along it."),
+                                         1, 1., 0., 10.);
+    _limitToRegion = geoOpsAddBoolKnob(this, captureRegionGroup, tr("Limit Deformation to Capture Region"), kGeoBendParamLimitToRegion,
+                                       tr("Points beyond either end of the region follow the end frame rigidly. Off, the deformation continues "
+                                          "past the ends."),
+                                       true);
+
+    const KnobGroupPtr bendPlaneGroup = geoOpsAddGroup(this, page, tr("Bend Plane"), "bendPlane", false);
+    _useUpVector = geoOpsAddBoolKnob(this, bendPlaneGroup, tr("Use Up Vector"), kGeoBendParamUseUpVector,
+                                     tr("Choose the direction the axis bends toward. Off, an arbitrary direction across the axis is used."),
+                                     false);
+    _upVector = geoOpsAddDoubleKnob(this, bendPlaneGroup, tr("Up Vector"), kGeoBendParamUpVector,
+                                    tr("With the capture direction, the plane the bend happens in; the axis curves toward this vector."),
+                                    3, 0., -1., 1.);
+    _upVector.lock()->setDefaultValue(1., 2);
 
     updateEnabled();
 }

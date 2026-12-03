@@ -51,3 +51,4 @@ Found during M649 - On-Graph Merge Resolution. `Node::destroyNode(bool blockingD
   - size: M
 
 **Verification gate:** ctest PythonUndo, GraphEditRecorder, GraphEditReplay, GraphOpApply, LinkedNode and PyPlugInstantiate pass; every GUI script on the P1.T1 audit list (changed or "wants reconnect") passes under Xvfb.
+- 2026-12-02 (PM, from the implementer) — Audit of all 105 `destroy(` calls (kept in the worktree at build/m665/destroy-audit.md): a call needs `destroy(False)` only when the reconnect would reach a Viewer or something the script checks later; bridges between nodes the same teardown removes next, with no Viewer downstream, are left alone. Three scripts changed (m116_gpu_overlay, m165_raw_aids, m219_curves_follow_vectors); scene_expand_hierarchy already expects the reconnect. The recorded reconnect is already covered by `DestroyKeepsTheNodeAndUndoReconnectsIt`, so no new recorded test.

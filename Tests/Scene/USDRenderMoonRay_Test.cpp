@@ -724,6 +724,92 @@ TEST_F(USDRenderMoonRayTest, AnAbortEndsARenderWaitingForItsEngine)
     HydraRender::release(&owner);
 }
 
+// A session whose engine came ready and whose render process is still loading the scene it was sent
+// sends nothing until its render prep reports, for as long as the scene is heavy: neither the engine
+// bound nor the startup bound ends that wait, and the render waits until it is aborted.
+TEST_F(USDRenderMoonRayTest, ASessionLoadingItsSceneIsNotFailedByTheEngineBound)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const int kBoundSeconds = 1;
+    // Past the engine and startup bounds, each met twice, with the remaking between.
+    const std::chrono::milliseconds kWait(6 * kBoundSeconds * 1000);
+    const ScopedEnv engineStallBound("NATRON_DELEGATE_ENGINE_STALL_S", std::to_string(kBoundSeconds).c_str());
+    const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", std::to_string(kBoundSeconds).c_str());
+    const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", std::to_string(kBoundSeconds).c_str());
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    bool abortSeen = false;
+    request.aborted = [&]() {
+        abortSeen = abortSeen || (Clock::now() - start > kWait);
+
+        return abortSeen;
+    };
+    HydraRender::setMoonRaySceneLoadingForTests(true);
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("render loading its scene until abort");
+    const bool rendered = HydraRender::render(request, &result, &error);
+    HydraRender::setMoonRaySceneLoadingForTests(false);
+
+    EXPECT_FALSE(rendered);
+    ASSERT_TRUE(abortSeen) << "the render ended before it was aborted: " << error;
+    EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+    EXPECT_EQ(std::string::npos, error.find("never came ready")) << error;
+    EXPECT_EQ(std::string::npos, error.find("stopped answering")) << error;
+    HydraRender::release(&owner);
+}
+
+// A texture file MoonRay's render process cannot open is reported there, in another process: the
+// error it logs reaches the render's warning, which names the file. hdMoonray drops a texture whose
+// path does not resolve before the render process sees it, so the file exists and is not an image.
+TEST_F(USDRenderMoonRayTest, ARenderProcessErrorReachesTheRendersWarning)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string texturePath = tmp.path().toStdString() + "/unreadable-texture.png";
+    const QString scenePath = tmp.path() + QString::fromUtf8("/unreadable-texture.usda");
+    {
+        QFile texture(QString::fromStdString(texturePath));
+        ASSERT_TRUE(texture.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_GT(texture.write("not an image\n"), 0);
+    }
+    std::string text = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n";
+    text += std::string("    subLayers = [@") + kTexturedJpg + "@]\n)\n";
+    text += "over \"World\"\n{\n    over \"Looks\"\n    {\n        over \"Textured\"\n        {\n            over \"Texture\"\n            {\n";
+    text += "                asset inputs:file = @" + texturePath + "@\n";
+    text += "            }\n        }\n    }\n}\n";
+    {
+        QFile file(scenePath);
+        ASSERT_TRUE(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
+        ASSERT_GT(file.write(text.c_str()), 0);
+    }
+    const std::string scene = scenePath.toStdString();
+    NodePtr node = createGraph(scene.c_str());
+    ASSERT_TRUE(bool(node));
+    std::vector<RenderedPlane> planes;
+    ASSERT_TRUE(renderAll(node, &planes));
+
+    ASSERT_TRUE(node->hasPersistentMessage()) << "no warning of the texture the render process could not open";
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("could not read these texture files"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromStdString(texturePath))) << message.toStdString();
+}
+
 // With the per-effect thread count at 2, USDRender's MoonRay session renders on 2 threads. Arras
 // starts the render on hardware_concurrency() minus the reserved cores, so its render process has
 // fewer threads than an unbudgeted render's, by about the cores the budget leaves out; the

@@ -49,7 +49,7 @@ Deps: M292 - Traced Lens Bokeh.
   - verify: tests: with the 2× fixture, a PAR 2 format under Auto equals Squeezed exactly; a PAR 1 format under Auto equals Desqueezed exactly; Desqueezed kernels are twice as wide as Squeezed in pixels.
   - size: M
 
-- [ ] M476.P2.T2 — Per-axis image stages
+- [x] M476.P2.T2 — Per-axis image stages
   - files: `Engine/Nodes/Filter/LensStages.{h,cpp}`, `Engine/Gpu/Kernels/lensstages.slang`, `Tests/Native/LensTrace_Test.cpp`
   - approach: For a 2D table, build separable x and y source maps per channel (distortion, breathing, lateral CA) from the traced chief rays along each axis. Rotationally symmetric lenses keep the radial maps.
   - verify: tests: a spherical lens gives the same warp through both paths within 1e-4 px; the 2× fixture's breathing scales x and y by different traced amounts; GPU parity.

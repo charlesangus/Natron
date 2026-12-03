@@ -62,7 +62,7 @@ Port sources: `flare/engine/tasks/common/raytracing.py`, `common/disc.py`, `task
 
 ## Phase 466.2: Ghost engine (CPU)
 
-- [ ] M466.P2.T1 — Light directions, ray grid and preprocessing
+- [x] M466.P2.T1 — Light directions, ray grid and preprocessing
   - files: `Engine/Nodes/Generator/LensFlareGhosts.{h,cpp}` (new, engine-free apart from `Engine/Optics`), `Engine/CMakeLists.txt`, `Tests/Native/LensFlareGhosts_Test.cpp` (new)
   - approach: Light direction from its position: pixel → normalised film coordinates over `sensorSize` (vertical extent following the format's aspect, as in realflare) → angle through the lens's paraxial EFL (M462). Port `DiscMesh` (hexagonal grid, 1+3d(d+1) vertices, 6d² triangles, neighbour lists). Enumerate ghosts with M462. Preprocess as `preprocess.py`: trace every ghost at 16 divisions and one wavelength, per-triangle area and intensity; drop ghosts with mean intensity ≤ 1e-9 and cull the lowest `cullPercentage` by mean intensity; map divisions from `minDivisions` to `maxDivisions` by log1p of the triangle-area CV²; fit each ghost's grid centre and radius to its valid rays (finite reflectance, rrel ≤ 1, stop position ≤ 1/f-stop) with one division of padding, rotated to the light direction.
   - verify: gtest: an on-axis light gives grids centred on the axis; `cullPercentage` 0.5 keeps half of the non-zero ghosts; a higher-distortion ghost gets more divisions; the grid of a ghost covers all its valid rays.

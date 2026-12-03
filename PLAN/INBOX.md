@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-03T12:00:00Z — change-request — Traced lenses focused past infinity by Filmback Offset
+- refs: M473
+- from: natron-executor-6 (M473 - Lens Camera And Focus Controls, PR #505 review round 1)
+
+With a traced lens, a negative Filmback Offset (past infinity) or one focusing nearer than the focal length is clamped before the lens table is built, so the Scope edge cases hold only for the thin lens. Fix: pass the offset into `LensTableParams` and the cache key and place the sensor at the infinity focus plus the offset; let `Optics::focusTo()` accept a virtual focus; extend the table's u axis beyond 1 for a virtual focus; and handle a negative rInf in `tracedRadiiAtInfinity`, the kernel caps and the GPU stages. Medium, E24, F13 - ZDefocus Rework.
+
 ### 2026-12-03T10:00:00Z — change-request — hdMoonray image counter in render stats
 - refs: M725
 - from: bosley-executor-2 (M725 - MoonRay Progressive Frame Count review round 1)

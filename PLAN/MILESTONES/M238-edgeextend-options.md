@@ -66,7 +66,7 @@ Reference: Nuke 17's EdgeExtend (`.local/docs/nuke/html/content/reference_guide/
 
 ## Phase 238.2: GPU
 
-- [ ] M238.P2.T1 — EdgeFillKit GPU stages
+- [x] M238.P2.T1 — EdgeFillKit GPU stages
   - files: `Engine/Gpu/Kernels/edgefillkit.{slang,cmake}` (new), `Engine/Nodes/Filter/EdgeFillKit.cpp`, `Tests/Native/NativeEdgeFillKitGpu_Test.cpp` (new)
   - approach: entries for matte selection, the solid weight and the edge mask; erode goes through `ierodedilate.slang`. It is a module the other fill nodes' kernels import.
   - verify: `ctest -R NativeEdgeFillKitGpu` within 1e-4 relative on RADV for every `matte` option, erode in both directions and softness.

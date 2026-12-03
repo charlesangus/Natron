@@ -588,28 +588,36 @@ setTransformValues(GeoUsdValueMap& values,
     values[primPath.AppendProperty(tk.xformOpScale)] = VtValue(scale);
 }
 
+// Detail space is world space exactly where kGeoUsdRootXformAttr is the identity.
 bool
-isWorldSpace(const GeoDetail& d)
+isWorldSpace(const GeoDetail& d,
+             GeoAttribClassEnum cls,
+             std::size_t off)
 {
-    const GeoAttribute* a = d.findAttribute(eGeoAttribClassDetail, kGeoUsdWorldSpaceAttr);
+    const GeoAttribute* a = d.findAttribute(cls, kGeoUsdRootXformAttr);
+    if (!a || (a->storage() != eGeoStorageFloat64) || (a->tupleSize() != 16) || a->isArray()) {
+        return false;
+    }
+    GeoMatrix4 m {};
+    a->getTuple<double>(off, std::span<double>(m.data(), m.size()));
 
-    return a && (a->storage() == eGeoStorageInt32) && !a->isArray() && (a->get<std::int32_t>(0) != 0);
+    return geoUsdMatrix(m) == GfMatrix4d(1.);
 }
 
 const GeoAttribute*
 usdSourceAttribute(const GeoDetail& d,
                    GeoAttribClassEnum cls)
 {
-    const GeoAttribute* a = d.findAttribute(cls, kGeoUsdSourceAttr);
+    const GeoAttribute* a = d.findAttribute(cls, kGeoUsdSourcePathAttr);
 
-    return (a && (a->storage() == eGeoStorageInt32) && (a->tupleSize() == 1) && !a->isArray()) ? a : nullptr;
+    return (a && (a->storage() == eGeoStorageString) && (a->tupleSize() == 1) && !a->isArray()) ? a : nullptr;
 }
 
 bool
 readFromUsd(const GeoAttribute* source,
             GeoOffset off)
 {
-    return source && (source->get<std::int32_t>(std::size_t(off)) != 0);
+    return source && !source->getString(std::size_t(off)).empty();
 }
 
 SdfPath resolvePathValue(std::string_view value,
@@ -1081,7 +1089,7 @@ struct GeoUsdConvert::Partition {
     // The input holds this prim, and with the type this partition authors.
     bool onInput = false;
     bool sameTypeOnInput = false;
-    // Some of its geometry was read from USD (kGeoUsdSourceAttr).
+    // Some of its geometry was read from USD (kGeoUsdSourcePathAttr).
     bool readFromUsd = false;
     // An over rather than a def, and one carrying the transform only.
     bool overlay = false;
@@ -1903,7 +1911,7 @@ GeoUsdConvert::planProperties(Partition& p)
             if (cls == eGeoAttribClassPrimitive && (isPathAttributeName(_options.pathAttributes, name) || isPackedIntrinsic(name))) {
                 continue;
             }
-            if ((cls == eGeoAttribClassPoint && isPathAttributeName(_options.pathAttributes, name)) || (cls == eGeoAttribClassDetail && name == kGeoUsdWorldSpaceAttr) || ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && name == kGeoUsdSourceAttr)) {
+            if ((cls == eGeoAttribClassPoint && isPathAttributeName(_options.pathAttributes, name)) || ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && (name == kGeoUsdSourcePathAttr || name == kGeoUsdRootPathAttr || name == kGeoUsdRootXformAttr))) {
                 continue;
             }
             // Records of where geometry was read from and of the prim's state, which a primvar
@@ -3355,7 +3363,9 @@ GeoUsdConvert::buildValues(const Partition& p,
 
         VtVec3fArray points = gatherPositions(d, pointElems);
         // Geometry made here is world space; geometry read from USD in its prim's own space is not.
-        worldSpace = _options.adjustTransformsForInputHierarchy && (isWorldSpace(d) || !p.readFromUsd);
+        const bool readInWorldSpace = p.primitives.empty() ? (!p.points.empty() && isWorldSpace(d, eGeoAttribClassPoint, p.points.front()))
+                                                           : isWorldSpace(d, eGeoAttribClassPrimitive, p.primitives.front());
+        worldSpace = _options.adjustTransformsForInputHierarchy && (readInWorldSpace || !p.readFromUsd);
         toPrim = worldSpace ? relativeTo(GfMatrix4d(1.), frameOf(p.path)) : GfMatrix4d(1.);
         if (worldSpace) {
             for (GfVec3f& point : points) {
@@ -4268,6 +4278,41 @@ writeString(ReadTarget& t,
     }
 }
 
+void
+fillString(ReadTarget& t,
+           GeoAttribClassEnum cls,
+           const char* name,
+           std::size_t begin,
+           std::size_t end,
+           const std::string& value)
+{
+    GeoAttributeDesc desc;
+    desc.name = name;
+    desc.storage = eGeoStorageString;
+    if (GeoAttribute* a = writableAttribute(t, cls, desc)) {
+        const std::int32_t index = a->internString(value);
+        a->fill<std::int32_t>(begin, end, std::span<const std::int32_t>(&index, 1));
+    }
+}
+
+void
+fillMatrix(ReadTarget& t,
+           GeoAttribClassEnum cls,
+           const char* name,
+           std::size_t begin,
+           std::size_t end,
+           const GfMatrix4d& value)
+{
+    GeoAttributeDesc desc;
+    desc.name = name;
+    desc.storage = eGeoStorageFloat64;
+    desc.tupleSize = 16;
+    if (GeoAttribute* a = writableAttribute(t, cls, desc)) {
+        const GeoMatrix4 m = geoMatrixFromUsd(value);
+        a->fill<double>(begin, end, std::span<const double>(m.data(), m.size()));
+    }
+}
+
 // usdactive only exists once an inactive prim is read, so the geometry read before then is
 // marked active when it is created, and every prim read after writes its own state.
 void
@@ -4711,28 +4756,25 @@ geoUsdReadPrim(const UsdPrim& prim,
     const std::vector<std::size_t>& ownerOffsets = isPoints ? pointOffsets : primOffsets;
     writeString(target, ownerClass, options.pathAttribute, ownerOffsets, prim.GetPath().GetString());
     writeString(target, ownerClass, options.nameAttribute, ownerOffsets, prim.GetName().GetString());
-    if (!ownerOffsets.empty()) {
-        GeoAttributeDesc sourceDesc;
-        sourceDesc.name = kGeoUsdSourceAttr;
-        sourceDesc.storage = eGeoStorageInt32;
-        if (GeoAttribute* source = writableAttribute(target, ownerClass, sourceDesc)) {
-            for (std::size_t off : ownerOffsets) {
-                source->set<std::int32_t>(off, 1);
-            }
-        }
-    }
     writeActive(target, ownerClass, ownerOffsets, prim.IsActive());
-    if (options.usdXform && !ownerOffsets.empty()) {
-        GeoAttributeDesc xformDesc;
-        xformDesc.name = kGeoUsdXformAttr;
-        xformDesc.storage = eGeoStorageFloat64;
-        xformDesc.tupleSize = 16;
-        if (GeoAttribute* xform = writableAttribute(target, ownerClass, xformDesc)) {
-            const GeoMatrix4 m = geoMatrixFromUsd(*options.usdXform);
-            for (std::size_t off : ownerOffsets) {
-                xform->setTuple<double>(off, std::span<const double>(m.data(), m.size()));
-            }
+    if (!ownerOffsets.empty()) {
+        const GfMatrix4d usdXform = worldTransform ? *worldTransform : GfMatrix4d(1.);
+        GfMatrix4d rootXform(1.);
+        if (options.rootXform) {
+            rootXform = *options.rootXform;
+        } else {
+            double det = 0.;
+            const GfMatrix4d inverse = usdXform.GetInverse(&det);
+            const GfMatrix4d world = UsdGeomImageable(prim).ComputeLocalToWorldTransform(time);
+            rootXform = (std::abs(det) < 1e-12) ? world : inverse * world;
         }
+        // The owners of one prim are appended together, so they are one run of offsets.
+        const std::size_t begin = ownerOffsets.front();
+        const std::size_t end = ownerOffsets.back() + 1;
+        fillString(target, ownerClass, kGeoUsdSourcePathAttr, begin, end, prim.GetPath().GetString());
+        fillString(target, ownerClass, kGeoUsdRootPathAttr, begin, end, options.rootPath.empty() ? prim.GetPath().GetString() : options.rootPath);
+        fillMatrix(target, ownerClass, kGeoUsdXformAttr, begin, end, usdXform);
+        fillMatrix(target, ownerClass, kGeoUsdRootXformAttr, begin, end, rootXform);
     }
     if (options.importMaterialPath && !ownerOffsets.empty()) {
         // Faces of a subset with its own binding take the subset's material; the rest the prim's.

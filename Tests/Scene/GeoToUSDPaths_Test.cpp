@@ -30,7 +30,9 @@
 #include <cstdint>
 #include <memory>
 #include <set>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -398,22 +400,26 @@ TEST(GeoToUSDPaths, OneComponentKindAuthoringMarksThePrefix)
 }
 
 // A quad read from /T/m, translated by (1, 0, 0) in the input: with @p worldSpace as USDToGeo
-// writes it with flattened transforms, else in the prim's own space.
+// writes it in world space, else in the prim's own space.
 GeoDetailConstPtr
 quadReadFromT(bool worldSpace)
 {
     GeoDetailBuilder b;
     addQuad(b, 0.);
     setPrimitiveStrings(b, "path", { "/T/m" });
-    GeoAttributeDesc source;
-    source.name = kGeoUsdSourceAttr;
-    source.storage = eGeoStorageInt32;
-    b.addAttribute(eGeoAttribClassPrimitive, source).set<std::int32_t>(0, 1);
-    if (worldSpace) {
+    setPrimitiveStrings(b, kGeoUsdSourcePathAttr, { "/T/m" });
+    const GeoMatrix4 identity = geoMatrixFromUsd(PXR_NS::GfMatrix4d(1.));
+    const GeoMatrix4 world = geoMatrixFromUsd(PXR_NS::GfMatrix4d(1.).SetTranslate(PXR_NS::GfVec3d(1., 0., 0.)));
+    const std::pair<const char*, const GeoMatrix4*> matrices[] = {
+        { kGeoUsdXformAttr, worldSpace ? &world : &identity },
+        { kGeoUsdRootXformAttr, worldSpace ? &identity : &world },
+    };
+    for (const auto& [name, value] : matrices) {
         GeoAttributeDesc desc;
-        desc.name = kGeoUsdWorldSpaceAttr;
-        desc.storage = eGeoStorageInt32;
-        b.addAttribute(eGeoAttribClassDetail, desc).set<std::int32_t>(0, 1);
+        desc.name = name;
+        desc.storage = eGeoStorageFloat64;
+        desc.tupleSize = 16;
+        b.addAttribute(eGeoAttribClassPrimitive, desc).setTuple<double>(0, std::span<const double>(value->data(), value->size()));
     }
 
     return std::make_shared<const GeoDetail>(b.finish());

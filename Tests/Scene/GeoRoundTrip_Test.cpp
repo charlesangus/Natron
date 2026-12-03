@@ -316,7 +316,7 @@ protected:
         return node;
     }
 
-    // USDRead -> USDToGeo(unpack) -> GeoToUSD, whose Scene input is the reader.
+    // USDRead -> USDToGeo(unpack, local) -> GeoToUSD, whose Scene input is the reader.
     void build(const char* scene = kScene)
     {
         const std::string path = _dir.path().toStdString() + "/roundtrip.usda";
@@ -342,6 +342,9 @@ protected:
         KnobBool* unpack = dynamic_cast<KnobBool*>(_toGeo->getKnobByName(kUSDToGeoParamUnpack).get());
         ASSERT_TRUE(unpack != NULL);
         unpack->setValue(true);
+        KnobChoice* space = dynamic_cast<KnobChoice*>(_toGeo->getKnobByName(kUSDToGeoParamSpace).get());
+        ASSERT_TRUE(space != NULL);
+        space->setValueFromID("local", 0);
 
         KnobChoice* other = dynamic_cast<KnobChoice*>(_toUSD->getKnobByName(kGeoToUSDParamOtherPrimitives).get());
         ASSERT_TRUE(other != NULL);
@@ -438,7 +441,7 @@ protected:
         EXPECT_EQ(subsetsOf(before, kBody), subsetsOf(after, kBody));
         // What the reader records about where the geometry came from stays out of the scene.
         const PXR_NS::UsdGeomPrimvarsAPI primvars(after->GetPrimAtPath(PXR_NS::SdfPath(kBody)));
-        for (const char* recorded : { kGeoUsdXformAttr, kGeoUsdMaterialPathAttr, kGeoUsdSourceAttr }) {
+        for (const char* recorded : { kGeoUsdXformAttr, kGeoUsdRootXformAttr, kGeoUsdMaterialPathAttr, kGeoUsdSourcePathAttr, kGeoUsdRootPathAttr }) {
             EXPECT_FALSE(primvars.HasPrimvar(PXR_NS::TfToken(recorded))) << recorded;
         }
     }
@@ -455,14 +458,6 @@ private:
 TEST_F(GeoRoundTripTest, AnUnpackedRoundTripKeepsPointsPrimvarsTransformsAndBindings)
 {
     build();
-    expectRoundTripIsTheIdentity();
-}
-
-TEST_F(GeoRoundTripTest, AFlattenedRoundTripWithTheInverseAppliedKeepsTheSame)
-{
-    build();
-    setBool(kUSDToGeoParamFlattenTransforms, true);
-    setBool(kUSDToGeoParamApplyInverseUsdTransform, true);
     expectRoundTripIsTheIdentity();
 }
 

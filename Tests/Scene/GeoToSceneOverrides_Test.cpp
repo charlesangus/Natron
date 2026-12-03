@@ -196,9 +196,9 @@ quadAt(const char* path,
     b.addAttribute(eGeoAttribClassPrimitive, pathDesc).setString(0, path);
     if (fromUsd) {
         GeoAttributeDesc sourceDesc;
-        sourceDesc.name = kGeoUsdSourceAttr;
-        sourceDesc.storage = eGeoStorageInt32;
-        b.addAttribute(eGeoAttribClassPrimitive, sourceDesc).set<std::int32_t>(0, 1);
+        sourceDesc.name = kGeoUsdSourcePathAttr;
+        sourceDesc.storage = eGeoStorageString;
+        b.addAttribute(eGeoAttribClassPrimitive, sourceDesc).setString(0, path);
     }
 
     return std::make_shared<const GeoDetail>(b.finish());
@@ -376,6 +376,7 @@ protected:
         KnobBool* unpackKnob = knob<KnobBool>(_toGeo, kUSDToGeoParamUnpack);
         ASSERT_TRUE(unpackKnob != NULL);
         unpackKnob->setValue(unpack);
+        setWorldSpace(false);
         KnobDouble* translate = knob<KnobDouble>(_transform, kGeoTransformParamTranslate);
         ASSERT_TRUE(translate != NULL);
         translate->setValue(kShift, ViewSpec::all(), 2);
@@ -418,11 +419,11 @@ protected:
         return imp->top.dependencies->layers.front();
     }
 
-    void setFlatten(bool flatten)
+    void setWorldSpace(bool world)
     {
-        KnobBool* k = knob<KnobBool>(_toGeo, kUSDToGeoParamFlattenTransforms);
+        KnobChoice* k = knob<KnobChoice>(_toGeo, kUSDToGeoParamSpace);
         ASSERT_TRUE(k != NULL);
-        k->setValue(flatten);
+        k->setValue((int)(world ? eUSDToGeoSpaceWorld : eUSDToGeoSpaceLocal));
     }
 
     static PXR_NS::UsdStageRefPtr stageOf(const ScenePayload& payload,
@@ -511,7 +512,7 @@ TEST_F(GeoToSceneOverridesTest, AnUnpackedPrimIsOverriddenOnItsPointsOnly)
     EXPECT_EQ(PXR_NS::SdfSpecifierOver, spec->GetSpecifier());
     EXPECT_TRUE(spec->GetAttributes().get(PXR_NS::UsdGeomTokens->points));
     for (const PXR_NS::TfToken& name : { PXR_NS::UsdGeomTokens->faceVertexCounts, PXR_NS::UsdGeomTokens->faceVertexIndices,
-                                         PXR_NS::TfToken(std::string("primvars:") + kGeoUsdSourceAttr) }) {
+                                         PXR_NS::TfToken(std::string("primvars:") + kGeoUsdSourcePathAttr) }) {
         EXPECT_FALSE(spec->GetAttributes().get(name)) << name.GetString();
     }
 
@@ -554,7 +555,7 @@ TEST_F(GeoToSceneOverridesTest, APrunedSourcePathRaisesAWarning)
 TEST_F(GeoToSceneOverridesTest, AFlattenedUnpackRoundTripMovesThePointsOnlyByTheEdit)
 {
     build("/World/A", true);
-    setFlatten(true);
+    setWorldSpace(true);
     const ScenePayload source = evaluate(_reader);
     const ScenePayload result = evaluate(_toUSD);
     SceneQueryPool::Lease sourceLease;
@@ -586,11 +587,11 @@ TEST_F(GeoToSceneOverridesTest, AnUnpackedPointsPrimIsOverriddenAtItsPath)
     const GeoAttribute* path = detail->findAttribute(eGeoAttribClassPoint, "path");
     ASSERT_TRUE(path != nullptr);
     ASSERT_EQ(3, int(detail->pointCount()));
-    const GeoAttribute* fromUsd = detail->findAttribute(eGeoAttribClassPoint, kGeoUsdSourceAttr);
+    const GeoAttribute* fromUsd = detail->findAttribute(eGeoAttribClassPoint, kGeoUsdSourcePathAttr);
     ASSERT_TRUE(fromUsd != nullptr);
     for (std::size_t p = 0; p < 3; ++p) {
         EXPECT_EQ(std::string("/World/P"), path->getString(p)) << p;
-        EXPECT_EQ(1, fromUsd->get<std::int32_t>(p)) << p;
+        EXPECT_EQ(std::string("/World/P"), fromUsd->getString(p)) << p;
     }
 
     const ScenePayload source = evaluate(_reader);
@@ -699,7 +700,7 @@ TEST_F(GeoToSceneOverridesTest, DefinedGeometryOnAPrimTheSceneHoldsRedefinesItIn
 TEST_F(GeoToSceneOverridesTest, AFlattenedUnpackRoundTripKeepsNormalsAndVectors)
 {
     build("/World/N", true);
-    setFlatten(true);
+    setWorldSpace(true);
     const ScenePayload source = evaluate(_reader);
     SceneQueryPool::Lease sourceLease;
     const PXR_NS::UsdStageRefPtr before = stageOf(source, &sourceLease);

@@ -959,7 +959,7 @@ TEST_F(USDToGeoControlsTest, AStaticSampleReadsTheImportFrameAtEveryFrame)
 
     // The same when unpacked: the points are read at the import frame.
     setBool(toGeo, kUSDToGeoParamUnpack, true);
-    setBool(toGeo, kUSDToGeoParamFlattenTransforms, true);
+    setChoice(toGeo, kUSDToGeoParamSpace, (int)eUSDToGeoSpaceWorld);
     const GeoDetailConstPtr unpackedFirst = evaluate(toGeo, 1.);
     const GeoDetailConstPtr unpackedLast = evaluate(toGeo, 20.);
     ASSERT_TRUE(unpackedFirst && unpackedLast);
@@ -1079,29 +1079,33 @@ TEST_F(USDToGeoControlsTest, TranslateStToUvAndNonTransformingPrimvars)
     EXPECT_EQ(transforming->typeInfo(), eGeoTypeInfoPoint);
 }
 
-TEST_F(USDToGeoControlsTest, UsdXformIsTheWorldMatrix)
+TEST_F(USDToGeoControlsTest, LocalSpaceRecordsTheWorldMatrixAsTheRootXform)
 {
     const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
     ASSERT_TRUE(toGeo != nullptr);
     setBool(toGeo, kUSDToGeoParamUnpack, true);
+    setChoice(toGeo, kUSDToGeoParamSpace, (int)eUSDToGeoSpaceLocal);
     const GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
     ASSERT_EQ(detail->primitiveCount(), GeoIndex(2));
     const GeoAttribute* xform = detail->findAttribute(eGeoAttribClassPrimitive, kGeoUsdXformAttr);
+    const GeoAttribute* rootXform = detail->findAttribute(eGeoAttribClassPrimitive, kGeoUsdRootXformAttr);
     ASSERT_TRUE(xform != nullptr);
+    ASSERT_TRUE(rootXform != nullptr);
     EXPECT_EQ(xform->tupleSize(), 16);
     EXPECT_EQ(xform->typeInfo(), eGeoTypeInfoNone);
-    const GeoMatrix4 expected = geoMatrixFromUsd(PXR_NS::GfMatrix4d(1.).SetTranslate(PXR_NS::GfVec3d(10., 0., 0.)));
+    EXPECT_EQ(rootXform->tupleSize(), 16);
+    const GeoMatrix4 identity = geoMatrixFromUsd(PXR_NS::GfMatrix4d(1.));
+    const GeoMatrix4 world = geoMatrixFromUsd(PXR_NS::GfMatrix4d(1.).SetTranslate(PXR_NS::GfVec3d(10., 0., 0.)));
     for (GeoOffset primitive = 0; primitive < 2; ++primitive) {
         GeoMatrix4 got {};
         xform->getTuple<double>(std::size_t(primitive), std::span<double>(got.data(), got.size()));
-        EXPECT_EQ(got, expected) << primitive;
+        EXPECT_EQ(got, identity) << primitive;
+        rootXform->getTuple<double>(std::size_t(primitive), std::span<double>(got.data(), got.size()));
+        EXPECT_EQ(got, world) << primitive;
     }
-
-    setBool(toGeo, kUSDToGeoParamWriteUsdXform, false);
-    const GeoDetailConstPtr without = evaluate(toGeo);
-    ASSERT_TRUE(without != nullptr);
-    EXPECT_TRUE(without->findAttribute(eGeoAttribClassPrimitive, kGeoUsdXformAttr) == nullptr);
+    EXPECT_EQ(stringAt(*detail, eGeoAttribClassPrimitive, kGeoUsdSourcePathAttr, 0), "/Geo/Bound");
+    EXPECT_EQ(stringAt(*detail, eGeoAttribClassPrimitive, kGeoUsdRootPathAttr, 1), "/Geo/Bound");
 }
 
 TEST_F(USDToGeoControlsTest, MaterialPathFollowsTheBindingAndItsSubsets)
@@ -1121,24 +1125,32 @@ TEST_F(USDToGeoControlsTest, MaterialPathFollowsTheBindingAndItsSubsets)
     EXPECT_TRUE(without->findAttribute(eGeoAttribClassPrimitive, kGeoUsdMaterialPathAttr) == nullptr);
 }
 
-TEST_F(USDToGeoControlsTest, ApplyingTheInverseUsdTransformLeavesThePointsLocal)
+TEST_F(USDToGeoControlsTest, LocalSpaceLeavesThePointsInThePrimsOwnSpace)
 {
     const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
     ASSERT_TRUE(toGeo != nullptr);
     setBool(toGeo, kUSDToGeoParamUnpack, true);
-    setBool(toGeo, kUSDToGeoParamFlattenTransforms, true);
+    setChoice(toGeo, kUSDToGeoParamSpace, (int)eUSDToGeoSpaceWorld);
     const GeoDetailConstPtr world = evaluate(toGeo);
     ASSERT_TRUE(world != nullptr);
     expectNear({ 10., 0., 0. }, world->pointPosition(world->pointMap().offsetFromIndex(0)));
-    EXPECT_TRUE(world->findAttribute(eGeoAttribClassDetail, kGeoUsdWorldSpaceAttr) != nullptr);
+    const GeoMatrix4 identity = geoMatrixFromUsd(PXR_NS::GfMatrix4d(1.));
+    const GeoAttribute* worldRoot = world->findAttribute(eGeoAttribClassPrimitive, kGeoUsdRootXformAttr);
+    ASSERT_TRUE(worldRoot != nullptr);
+    GeoMatrix4 got {};
+    worldRoot->getTuple<double>(0, std::span<double>(got.data(), got.size()));
+    EXPECT_EQ(got, identity);
 
-    setBool(toGeo, kUSDToGeoParamApplyInverseUsdTransform, true);
+    setChoice(toGeo, kUSDToGeoParamSpace, (int)eUSDToGeoSpaceLocal);
     const GeoDetailConstPtr local = evaluate(toGeo);
     ASSERT_TRUE(local != nullptr);
     ASSERT_EQ(local->pointCount(), GeoIndex(6));
     expectNear({ 0., 0., 0. }, local->pointPosition(local->pointMap().offsetFromIndex(0)));
     expectNear({ 2., 1., 0. }, local->pointPosition(local->pointMap().offsetFromIndex(5)));
-    EXPECT_TRUE(local->findAttribute(eGeoAttribClassDetail, kGeoUsdWorldSpaceAttr) == nullptr);
+    const GeoAttribute* localRoot = local->findAttribute(eGeoAttribClassPrimitive, kGeoUsdRootXformAttr);
+    ASSERT_TRUE(localRoot != nullptr);
+    localRoot->getTuple<double>(0, std::span<double>(got.data(), got.size()));
+    EXPECT_EQ(got, geoMatrixFromUsd(PXR_NS::GfMatrix4d(1.).SetTranslate(PXR_NS::GfVec3d(10., 0., 0.))));
 }
 
 TEST_F(USDToGeoControlsTest, PromoteConstantsIfDifferentKeepsSharedValuesOnTheDetail)
@@ -1345,13 +1357,14 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsIfDifferentComparesFlattenedNormals
     ASSERT_TRUE(toGeo != nullptr);
     setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalGprims);
     setBool(toGeo, kUSDToGeoParamUnpack, true);
+    setChoice(toGeo, kUSDToGeoParamSpace, (int)eUSDToGeoSpaceLocal);
 
     const GeoDetailConstPtr local = evaluate(toGeo);
     ASSERT_TRUE(local != nullptr);
     EXPECT_EQ(classOf(*local, "N"), (int)eGeoAttribClassDetail);
     expectNear({ 0., 0., 1. }, vec3Of(*local, eGeoAttribClassDetail, "N", 0));
 
-    setBool(toGeo, kUSDToGeoParamFlattenTransforms, true);
+    setChoice(toGeo, kUSDToGeoParamSpace, (int)eUSDToGeoSpaceWorld);
     const GeoDetailConstPtr world = evaluate(toGeo);
     ASSERT_TRUE(world != nullptr);
     ASSERT_EQ(paths(*world), (std::vector<std::string> { "/Geo/A", "/Geo/B" }));

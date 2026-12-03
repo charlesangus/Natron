@@ -39,7 +39,7 @@
 #define PLUGINID_NATRON_USDTOGEO "USDToGeo"
 #define kUSDToGeoParamPrimPattern "primPattern"
 #define kUSDToGeoParamUnpack "unpack"
-#define kUSDToGeoParamFlattenTransforms "flattenTransforms"
+#define kUSDToGeoParamSpace "space"
 #define kUSDToGeoParamPathAttribute "pathAttribute"
 #define kUSDToGeoParamNameAttribute "nameAttribute"
 #define kUSDToGeoParamTraversal "traversal"
@@ -53,8 +53,6 @@
 #define kUSDToGeoParamImportInheritedPrimvars "importInheritedPrimvars"
 #define kUSDToGeoParamImportAttributes "importAttributes"
 #define kUSDToGeoParamNonTransformingPrimvars "nonTransformingPrimvars"
-#define kUSDToGeoParamWriteUsdXform "writeUsdXform"
-#define kUSDToGeoParamApplyInverseUsdTransform "applyInverseUsdTransform"
 #define kUSDToGeoParamTranslateStToUv "translateStToUv"
 #define kUSDToGeoParamImportMaterialPath "importMaterialPath"
 #define kUSDToGeoParamPromoteConstants "promoteConstants"
@@ -87,6 +85,17 @@ enum USDToGeoTimeSampleEnum {
     eUSDToGeoTimeSampleStatic,
 };
 
+/** @brief The space the geometry read is expressed in, the detail's space. */
+enum USDToGeoSpaceEnum {
+    // The frame of the selected prims: their own transforms and their ancestors' are removed, the
+    // transforms beneath them are baked in. Several selected prims share the frame of their
+    // nearest common ancestor.
+    eUSDToGeoSpaceComponent = 0,
+    eUSDToGeoSpaceWorld,
+    // Each prim's own space: no transform is baked in.
+    eUSDToGeoSpaceLocal,
+};
+
 /** @brief Where a packed primitive's point goes. */
 enum USDToGeoPivotLocationEnum {
     eUSDToGeoPivotLocationCentroid = 0,
@@ -98,8 +107,9 @@ enum USDToGeoPivotLocationEnum {
  * Packed, each imageable prim becomes one packed USD primitive and no point array is read;
  * unpacked, meshes, points and curves become polygons, points and curves in one point pool.
  * The controls follow a USD import: which prims (traversal, purpose, activation, point instances),
- * at which time, and what an unpacked prim carries besides its points (primvars, custom
- * attributes, its world transform and its bound material).
+ * at which time, the space it is expressed in, and what an unpacked prim carries besides its
+ * points (primvars, custom attributes and its bound material). Every primitive records its source
+ * prim, its root and the transforms baked into it.
  **/
 class USDToGeo
     : public NativeEffectBase {
@@ -110,10 +120,11 @@ public:
     static constexpr NodeSpec kNodeSpec = {
         .id = PLUGINID_NATRON_USDTOGEO,
         .label = "USDToGeo",
-        .description = "Turn the prims a pattern matches in a scene into geometry. By default each prim becomes one "
-                       "packed primitive carrying its path, transforms and bounds, so moving prims stays cheap; "
-                       "Unpack reads meshes, points and curves as editable geometry. Each primitive's path "
-                       "attribute names the prim it came from.",
+        .description = "Turn the prims a pattern matches in a scene into geometry. By default meshes, points and "
+                       "curves are read as editable geometry in the frame of the selected prims, so a component "
+                       "sits at the origin as it is assembled; with Unpack off each prim becomes one packed "
+                       "primitive carrying its path, transforms and bounds. Each primitive records the prim it "
+                       "came from and the transforms baked into it.",
         .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -157,7 +168,7 @@ private:
 
     PrimSelector _primPattern;
     KnobBoolWPtr _unpack;
-    KnobBoolWPtr _flatten;
+    KnobChoiceWPtr _space;
     KnobStringWPtr _pathAttribute;
     KnobStringWPtr _nameAttribute;
     KnobChoiceWPtr _traversal;
@@ -171,8 +182,6 @@ private:
     KnobBoolWPtr _importInheritedPrimvars;
     KnobStringWPtr _importAttributes;
     KnobStringWPtr _nonTransformingPrimvars;
-    KnobBoolWPtr _writeUsdXform;
-    KnobBoolWPtr _applyInverseUsdTransform;
     KnobBoolWPtr _translateStToUv;
     KnobBoolWPtr _importMaterialPath;
     KnobChoiceWPtr _promoteConstants;

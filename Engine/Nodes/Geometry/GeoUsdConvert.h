@@ -46,25 +46,34 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief A detail int attribute, nonzero when the detail's points are in world space rather than
- * in the space of the prims they came from: each prim's points are then written relative to
- * that prim's world transform. Not exported.
+ * @brief A primitive string attribute, a point one for points prims, holding the path of the USD
+ * prim the geometry was read from. Unlike the path attributes, which may be rewritten to move the
+ * geometry, it keeps naming the source. Geometry carrying it overrides that prim when the input
+ * scene still holds it; geometry without it only ever defines new prims. Not exported.
  **/
-inline constexpr const char* kGeoUsdWorldSpaceAttr = "usdWorldSpace";
+inline constexpr const char* kGeoUsdSourcePathAttr = "usdsourcepath";
 
 /**
- * @brief A primitive int attribute, and a point one for points prims, nonzero on geometry read
- * from a USD prim at its `path`: such geometry overrides that prim when the input scene still
- * holds it. Geometry without it only ever defines new prims. Not exported.
+ * @brief A primitive string attribute, a point one for points prims, holding the path of the
+ * selected prim the geometry was read beneath: the root whose frame the points are expressed in.
+ * Not exported.
  **/
-inline constexpr const char* kGeoUsdSourceAttr = "usdSource";
+inline constexpr const char* kGeoUsdRootPathAttr = "usdrootpath";
 
 /**
- * @brief A primitive matrix attribute, a point one for points prims, holding the local-to-world
- * transform of the prim the geometry was read from. It records where the prim was, so it carries
- * no type info and geometry transforms leave it as it is. Not exported.
+ * @brief A primitive matrix attribute, a point one for points prims, holding the transform from
+ * the space of the prim the geometry was read from to the detail's space: what was baked into the
+ * points. Together with kGeoUsdRootXformAttr it records where the prim was, so it carries no type
+ * info and geometry transforms leave it as it is. Not exported.
  **/
 inline constexpr const char* kGeoUsdXformAttr = "usdxform";
+
+/**
+ * @brief A primitive matrix attribute, a point one for points prims, holding the transform from
+ * the detail's space to world space when the geometry was read. kGeoUsdXformAttr times it is the
+ * source prim's local-to-world transform. Not exported.
+ **/
+inline constexpr const char* kGeoUsdRootXformAttr = "usdrootxform";
 
 /**
  * @brief A primitive string attribute, a point one for points prims, naming the material bound
@@ -302,8 +311,8 @@ struct GeoUsdConvertOptions {
 
 /**
  * @brief The prim paths a conversion of @p detail would touch, and the packed USD source paths
- * among them. pathsFromUsd[i] is nonzero when geometry read from USD (kGeoUsdSourceAttr) names
- * paths[i].
+ * among them. pathsFromUsd[i] is nonzero when geometry read from USD (kGeoUsdSourcePathAttr)
+ * names paths[i].
  **/
 struct GeoUsdDetailPaths {
     std::vector<PXR_NS::SdfPath> paths;
@@ -362,8 +371,8 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * instances, an Xform per primitive or unpacked geometry, by mode. A point instancer cannot hold
  * shear, so packed geometry whose transform shears becomes native instances instead, with a
  * warning. Packed transforms are in the detail's space, which is world space. Points are in the
- * space of their prim when read from USD, or in world space when the detail says so
- * (kGeoUsdWorldSpaceAttr) or the geometry was not read from USD; normal and vector attributes
+ * space of their prim when read from USD, or in world space when their kGeoUsdRootXformAttr is
+ * the identity or the geometry was not read from USD; normal and vector attributes
  * follow world-space points into prim space. With options.adjustTransformsForInputHierarchy,
  * world-space values are written relative to the world transform the input gives the prim they
  * land under, so the composed result keeps the detail's positions.
@@ -381,8 +390,8 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * vertex -> faceVarying, and names map P -> points, N -> normals, uv -> primvars:st (with
  * options.translateUvToSt), Cd -> primvars:displayColor, pscale -> widths (points and curves),
  * the rest to primvars:<name>, or to custom attributes <name> (options.customAttributes).
- * `path`, `name`, kGeoUsdXformAttr, kGeoUsdMaterialPathAttr and the packed intrinsics are not
- * exported. Primitive groups matching options.subsetGroups
+ * `path`, `name`, kGeoUsdSourcePathAttr, kGeoUsdRootPathAttr, kGeoUsdXformAttr,
+ * kGeoUsdRootXformAttr, kGeoUsdMaterialPathAttr and the packed intrinsics are not exported. Primitive groups matching options.subsetGroups
  * become UsdGeomSubsets on meshes and bool uniform primvars on curves; point groups become bool
  * vertex primvars; vertex and edge groups are dropped with a warning, as are array attributes.
  *
@@ -597,9 +606,11 @@ GeoDetail geoUnpackPackedGeometry(const GeoDetail& source,
 /**
  * @brief Appends a UsdGeomMesh, UsdGeomBasisCurves or UsdGeomPoints prim to @p builder at
  * @p time, the inverse of GeoUsdConvert's mapping, and sets each new primitive's `path` to the
- * prim path, or for a points prim, which has no primitives, each new point's `path`, and marks
- * them with kGeoUsdSourceAttr. With @p worldTransform, positions are baked into that space, and
- * normal and vector attributes too, normals by its inverse transpose and renormalised.
+ * prim path, or for a points prim, which has no primitives, each new point's `path`, and records
+ * kGeoUsdSourcePathAttr, kGeoUsdRootPathAttr, kGeoUsdXformAttr and kGeoUsdRootXformAttr on them
+ * as constant pages. With @p worldTransform, positions are baked into that space, and normal and
+ * vector attributes too, normals by its inverse transpose and renormalised; it is what
+ * kGeoUsdXformAttr records, the identity without it.
  * GeomSubsets of faces become primitive groups and bool primvars become groups. An attribute that exists in
  * the builder with another description is skipped with a warning. Returns false with
  * *errorMessage set for another prim type or inconsistent topology, leaving the builder as it
@@ -629,8 +640,11 @@ struct GeoUsdReadOptions {
     // Globs over primvar names read without type info, so geometry transforms leave them alone.
     std::string nonTransformingPrimvars;
     bool translateStToUv = true;
-    // When set, written as kGeoUsdXformAttr.
-    const PXR_NS::GfMatrix4d* usdXform = nullptr;
+    // Written as kGeoUsdRootPathAttr; empty writes the prim's own path.
+    std::string rootPath;
+    // Written as kGeoUsdRootXformAttr; without it, whatever makes kGeoUsdXformAttr times it the
+    // prim's local-to-world transform.
+    const PXR_NS::GfMatrix4d* rootXform = nullptr;
     // Writes kGeoUsdMaterialPathAttr from the prim's resolved binding, and per GeomSubset.
     bool importMaterialPath = false;
     // Where constant values go (constant primvars, normals and widths, and custom attributes

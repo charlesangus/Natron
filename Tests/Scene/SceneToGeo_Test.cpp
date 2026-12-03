@@ -30,6 +30,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -118,22 +119,38 @@ translation(const GeoMatrix4& m)
     return { m[3], m[7], m[11] };
 }
 
-// Reading from USD marks every primitive, which changes what GeoToUSD authors and so stays in
-// the content hash, and records each prim's world matrix as usdxform; the round trip is
+// Reading from USD records on every primitive the prim it came from, which changes what GeoToUSD
+// authors and so stays in the content hash, and the transforms baked into it; the round trip is
 // otherwise the identity.
 GeoDetail
 withoutUsdSource(const GeoDetail& detail)
 {
-    const GeoAttribute* marker = detail.findAttribute(eGeoAttribClassPrimitive, kGeoUsdSourceAttr);
-    EXPECT_TRUE(marker != nullptr);
-    for (GeoIndex p = 0; marker && p < detail.primitiveCount(); ++p) {
-        EXPECT_EQ(1, marker->get<std::int32_t>(std::size_t(p))) << p;
+    const GeoAttribute* source = detail.findAttribute(eGeoAttribClassPrimitive, kGeoUsdSourcePathAttr);
+    EXPECT_TRUE(source != nullptr);
+    for (GeoIndex p = 0; source && p < detail.primitiveCount(); ++p) {
+        EXPECT_FALSE(source->getString(std::size_t(p)).empty()) << p;
     }
     GeoDetailBuilder b(detail);
-    b.removeAttribute(eGeoAttribClassPrimitive, kGeoUsdSourceAttr);
-    b.removeAttribute(eGeoAttribClassPrimitive, kGeoUsdXformAttr);
+    for (const char* recorded : { kGeoUsdSourcePathAttr, kGeoUsdRootPathAttr, kGeoUsdXformAttr, kGeoUsdRootXformAttr }) {
+        b.removeAttribute(eGeoAttribClassPrimitive, recorded);
+    }
 
     return b.finish();
+}
+
+GeoMatrix4
+matrixAt(const GeoDetail& detail,
+         const char* name,
+         GeoOffset primitive)
+{
+    GeoMatrix4 m {};
+    const GeoAttribute* attribute = detail.findAttribute(eGeoAttribClassPrimitive, name);
+    EXPECT_TRUE(attribute != nullptr) << name;
+    if (attribute) {
+        attribute->getTuple<double>(std::size_t(primitive), std::span<double>(m.data(), m.size()));
+    }
+
+    return m;
 }
 } // anonymous namespace
 
@@ -209,6 +226,15 @@ protected:
 
         ASSERT_TRUE(knob != NULL);
         knob->setValue(value);
+    }
+
+    static void setSpace(const NodePtr& node,
+                         USDToGeoSpaceEnum space)
+    {
+        KnobChoice* knob = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDToGeoParamSpace).get());
+
+        ASSERT_TRUE(knob != NULL);
+        knob->setValue((int)space);
     }
 
     static GeoDetailConstPtr evaluate(const NodePtr& node,
@@ -298,12 +324,12 @@ TEST_F(SceneToGeoTest, UnpackGivesPolygonsInOnePointPoolAndListsSkippedPrims)
     EXPECT_TRUE(message.contains(QString::fromUtf8("/World/C"))) << message.toStdString();
 }
 
-TEST_F(SceneToGeoTest, FlattenMovesATranslatedPrimsPoints)
+TEST_F(SceneToGeoTest, WorldSpaceMovesATranslatedPrimsPoints)
 {
     const NodePtr toGeo = chain(writeScene("meshes.usda", kMeshScene), "/World/A /World/B");
     ASSERT_TRUE(toGeo != nullptr);
     setBool(toGeo, kUSDToGeoParamUnpack, true);
-    setBool(toGeo, kUSDToGeoParamFlattenTransforms, true);
+    setSpace(toGeo, eUSDToGeoSpaceWorld);
     const GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
 
@@ -345,21 +371,25 @@ TEST_F(SceneToGeoTest, AuthoredDetailReadsBackUnpackedAsTheSameDetail)
     EXPECT_EQ(withoutUsdSource(*back).contentHash(), source->contentHash());
 }
 
-TEST_F(SceneToGeoTest, FlattenMarksTheDetailAsWorldSpace)
+TEST_F(SceneToGeoTest, TheRootXformIsTheIdentityExactlyInWorldSpace)
 {
-    const NodePtr toGeo = chain(writeScene("meshes.usda", kMeshScene), "/World/A");
+    const NodePtr toGeo = chain(writeScene("meshes.usda", kMeshScene), "/World/B");
     ASSERT_TRUE(toGeo != nullptr);
     setBool(toGeo, kUSDToGeoParamUnpack, true);
+    const GeoMatrix4 identity = geoMatrixFromUsd(PXR_NS::GfMatrix4d(1.));
+    const GeoMatrix4 world = geoMatrixFromUsd(PXR_NS::GfMatrix4d(1.).SetTranslate(PXR_NS::GfVec3d(10., 0., 0.)));
+
+    setSpace(toGeo, eUSDToGeoSpaceLocal);
     GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
-    EXPECT_EQ(detail->findAttribute(eGeoAttribClassDetail, kGeoUsdWorldSpaceAttr), nullptr);
+    EXPECT_EQ(matrixAt(*detail, kGeoUsdXformAttr, 0), identity);
+    EXPECT_EQ(matrixAt(*detail, kGeoUsdRootXformAttr, 0), world);
 
-    setBool(toGeo, kUSDToGeoParamFlattenTransforms, true);
+    setSpace(toGeo, eUSDToGeoSpaceWorld);
     detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
-    const GeoAttribute* worldSpace = detail->findAttribute(eGeoAttribClassDetail, kGeoUsdWorldSpaceAttr);
-    ASSERT_TRUE(worldSpace != nullptr);
-    EXPECT_NE(worldSpace->get<std::int32_t>(0), 0);
+    EXPECT_EQ(matrixAt(*detail, kGeoUsdXformAttr, 0), world);
+    EXPECT_EQ(matrixAt(*detail, kGeoUsdRootXformAttr, 0), identity);
 }
 
 TEST_F(SceneToGeoTest, OnlyAnimatedPrimsMakeTheGeometryVaryOverTime)

@@ -177,6 +177,12 @@ try:
         app.selectNode(node, True)
         QMetaObject.invokeMethod(graphs[0], "showSelectedNodeSettingsPanel")
         ok = yield ("until", lambda: panel_of(node) is not None, POLL_TIMEOUT_S)
+        if not ok:
+            popup, modal = QApplication.activePopupWidget(), QApplication.activeModalWidget()
+            report("NOTE panel open failed: popup %r, modal %r, selection %r, visible panels %r"
+                   % (popup.objectName() if popup is not None else None, modal.objectName() if modal is not None else None,
+                      [n.getLabel() for n in (app.getSelectedNodes() if hasattr(app, "getSelectedNodes") else [])],
+                      [p.objectName() or p.metaObject().className() for p in widgets_of("NodeSettingsPanel") if p.isVisible()]))
         require(ok, "open %s's settings panel" % node.getLabel())
 
     def panel_button(node, name):

@@ -1,13 +1,18 @@
 """Geometry node handles in the 3D view: GeoTransform's translate arrows, rotate rings and scale
 boxes under each transform target, a GeoTransform made by Always Edit, GeoPrimitive's size boxes
-and GeoUVProject's projection frame with the node handle tool. Always Edit on a disabled viewed
-GeoTransform makes a new one, and picked GeoEdit components show no Nothing to move message.
+and GeoUVProject's projection frame with the node handle tool. The GeoTransform Always Edit makes
+opens its panel and a second drag edits it rather than making another. Always Edit on a disabled
+viewed GeoTransform makes a new one, and picked GeoEdit components show no Nothing to move message.
+With the node handle tool, Local Space turns Xform's arrows with its rotation and an arrow drag
+moves it along the turned axis; Parent Space and Current Prim are greyed out, and Cube's size
+boxes grey out every Space and Pivot entry.
 
 Graph: GeoPrimitive Cube (cube) into GeoTransform Xform into GeoUVProject UV, with Viewer1 on
 Xform. Handles are read from natronSceneTransformHandles (handle, x, y; handle = kind * 3 + axis,
 kind 0 translate, 1 rotate, 2 scale, 3 plane, and 12 the centre box) and the frame from
 natronSceneTransformFrame (origin, then X, Y and Z axes).
 """
+import math
 import os
 import sys
 import traceback
@@ -31,8 +36,8 @@ COMBINED_KINDS = [0, 1, 2, 3, 4]
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPointF, Qt
-    from PySide6.QtGui import QMouseEvent
-    from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
+    from PySide6.QtGui import QAction, QMouseEvent
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QMainWindow, QWidget
 
     import guitest as gt
     from guitest import check, class_name, finish, menu_of, plugin_problem, report, require, run, section, shot, widgets_of
@@ -116,6 +121,21 @@ try:
     def tool():
         return str(prop("natronSceneTransformTool"))
 
+    def x_axis():
+        value = prop("natronSceneTransformFrame")
+        f = [float(x) for x in value] if value else []
+        if len(f) != 12:
+            return []
+        length = math.sqrt(sum(c * c for c in f[3:6])) or 1.0
+        return [c / length for c in f[3:6]]
+
+    def view_action(name):
+        v = view()
+        found = [a for a in v.findChildren(QAction) if a.objectName() == name] if v is not None else []
+        if found:
+            _held.append(found[0])
+        return found[0] if found else None
+
     def mouse(v, kind, pos, button, buttons):
         event = QMouseEvent(kind, QPointF(pos), v.mapToGlobal(QPointF(pos)), button, buttons, Qt.NoModifier)
         QApplication.sendEvent(v, event)
@@ -172,6 +192,19 @@ try:
         require(graphs, "the node graph is on screen")
         QMetaObject.invokeMethod(graphs[0], "showSelectedNodeSettingsPanel")
         QApplication.processEvents()
+
+    def panel_open(node):
+        label = node.getLabel()
+        for panel in widgets_of("NodeSettingsPanel"):
+            if not panel.isVisible():
+                continue
+            for w in panel.findChildren(QLineEdit) + panel.findChildren(QLabel):
+                try:
+                    if w.text() == label:
+                        return True
+                except RuntimeError:
+                    continue
+        return False
 
     def geo_transforms():
         return [n for n in app.getChildren() if n.getPluginID() == "GeoTransform"]
@@ -288,6 +321,19 @@ try:
             check(changed(new_translate[0:1], [0.0]) and not changed(new_translate[1:], [0.0, 0.0]),
                   "which holds the move along X (%r)" % (new_translate,))
             check(made[0].getInput(0) is not None and made[0].getInput(0).getScriptName() == "Cube", "after Cube")
+            ok = yield ("until", lambda: panel_open(made[0]), POLL_TIMEOUT_S)
+            check(ok, "the drag opens the made GeoTransform's settings panel")
+            ok = yield ("until", lambda: TRANSLATE_X in handles(), POLL_TIMEOUT_S)
+            check(ok and drag_handle(v, TRANSLATE_X, QPointF(80.0, 0.0)), "the X arrow is drawn after the first drag")
+            yield from wait_scene("the second Always Edit drag")
+            check(len(geo_transforms()) == count + 1,
+                  "a second drag edits the GeoTransform whose panel the first opened (%d -> %d)" % (count, len(geo_transforms())))
+            again = values(made[0].getParam("translate"))
+            check(abs(again[0]) > abs(new_translate[0]) + 1e-4 and not changed(again[1:], [0.0, 0.0]),
+                  "and moves it further along X (%r -> %r)" % (new_translate, again))
+            check(edit_undo(), "Edit > Undo undoes the second drag")
+            yield from wait_scene("the undo of the second drag")
+            check(not changed(values(made[0].getParam("translate")), new_translate), "which restores the first drag's value")
         check(edit_undo(), "Edit > Undo is enabled")
         yield from wait_scene("the undo")
         check(len(geo_transforms()) == count, "undo takes the made GeoTransform away (%d)" % (len(geo_transforms()),))
@@ -329,6 +375,63 @@ try:
         check(drag_handle(v, TRANSLATE_X, QPointF(60.0, 0.0)), "the projection's X arrow is drawn")
         yield from wait_scene("the projection drag")
         check(only_x_changed(values(uv_translate), before), "a drag moves UV's projection along X (%r)" % (values(uv_translate),))
+
+        section("Node handle tool: Space and Pivot on Xform's handle")
+        rotate_before = values(rotate)
+        rotate.set(0.0, 0.0, 90.0)
+        view_input(xform, "Xform")
+        yield from wait_scene("viewing Xform turned about Z")
+        open_panel(xform)
+        yield settle()
+        ok = yield ("until", lambda: node_handle is not None and node_handle.isEnabled(), POLL_TIMEOUT_S)
+        check(ok, "Xform's open panel enables the node handle tool")
+        if node_handle is not None and tool() != "nodeHandle":
+            node_handle.click()
+        ok = yield ("until", lambda: tool() == "nodeHandle" and TRANSLATE_X in handles(), POLL_TIMEOUT_S)
+        check(ok, "the node handle tool draws Xform's handle (%r)" % (sorted(handles()),))
+        choices = dict((name, view_action(name)) for name in ("world", "local", "parent", "selectionCentre", "currentPrim", "edited"))
+        require(all(a is not None for a in choices.values()), "the view has every Space and Pivot action")
+        choices["world"].trigger()
+        ok = yield ("until", lambda: choices["parent"] is not None and not choices["parent"].isEnabled(), POLL_TIMEOUT_S)
+        check(ok, "Parent Space is greyed out for a geometry node's handle")
+        check(choices["world"].isEnabled() and choices["local"].isEnabled(), "World and Local Space stay offered")
+        check(not choices["currentPrim"].isEnabled(), "Current Prim Pivot is greyed out: geometry has no current prim")
+        check(choices["selectionCentre"].isEnabled() and choices["edited"].isEnabled(), "Selection Centre and Edited Pivot stay offered")
+        ok = yield ("until", lambda: len(x_axis()) == 3 and abs(x_axis()[0] - 1.0) < 1e-3, POLL_TIMEOUT_S)
+        check(ok, "in World Space Xform's X arrow points along world X (%r)" % (x_axis(),))
+        choices["local"].trigger()
+        ok = yield ("until", lambda: len(x_axis()) == 3 and abs(x_axis()[1] - 1.0) < 1e-3, POLL_TIMEOUT_S)
+        check(ok, "in Local Space it turns with Xform's 90 degree turn about Z onto world Y (%r)" % (x_axis(),))
+        before = values(translate)
+        for offset in (QPointF(0.0, -80.0), QPointF(80.0, 0.0)):
+            check(drag_handle(v, TRANSLATE_X, offset), "the local X arrow is drawn")
+            yield from wait_scene("the local X arrow drag")
+            if changed(values(translate), before):
+                break
+        after = values(translate)
+        report("NOTE local X arrow: translate %r -> %r" % (before, after))
+        check(changed(after[1:2], before[1:2]) and not changed(after[0:1], before[0:1]) and not changed(after[2:], before[2:]),
+              "a drag of the local X arrow moves Xform along world Y alone")
+        check(edit_undo(), "Edit > Undo is available after the local arrow drag")
+        yield from wait_scene("the undo of the local arrow drag")
+        check(not changed(values(translate), before), "one Undo puts Xform back")
+        choices["world"].trigger()
+        ok = yield ("until", lambda: len(x_axis()) == 3 and abs(x_axis()[0] - 1.0) < 1e-3, POLL_TIMEOUT_S)
+        check(ok, "World Space puts the arrow back along X")
+
+        view_input(cube, "Cube")
+        yield from wait_scene("viewing Cube")
+        open_panel(cube)
+        yield settle()
+        if node_handle is not None and tool() != "nodeHandle":
+            node_handle.click()
+        ok = yield ("until", lambda: SCALE_X in handles() and not choices["world"].isEnabled(), POLL_TIMEOUT_S)
+        check(ok, "with Cube's size boxes, which stretch along its own axes, the Space entries are greyed out")
+        check(not choices["selectionCentre"].isEnabled() and not choices["edited"].isEnabled(),
+              "and so are the Pivot entries: Cube's size has no pivot")
+        rotate.set(*rotate_before)
+        view_input(xform, "Xform")
+        yield from wait_scene("viewing Xform again")
 
         section("Always Edit: a disabled viewed GeoTransform is not reused")
         gt.close_all_panels()

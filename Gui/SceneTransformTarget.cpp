@@ -47,8 +47,11 @@
 #include "Engine/Nodes/Scene/SceneReparentNode.h"
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Settings.h"
+#include "Gui/Gui.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGraphUndoRedo.h"
+#include "Gui/NodeGui.h"
+#include "Gui/NodeSettingsPanel.h"
 #include "Gui/SceneSelectionActions.h"
 #include "Gui/SceneTransformWidget.h"
 #include "Gui/SceneViewport.h"
@@ -393,6 +396,40 @@ toEditTransform(const NodePtr& node)
     return node ? dynamic_cast<USDEditTransform*>(node->getEffectInstance().get()) : nullptr;
 }
 
+// As a double-click on the node does: the next drag finds it as the node whose panel is open.
+void
+openSettingsPanel(const NodePtr& node)
+{
+    NodeGuiPtr nodeGui = node ? std::dynamic_pointer_cast<NodeGui>(node->getNodeGui()) : NodeGuiPtr();
+    NodeGraph* graph = nodeGui ? nodeGui->getDagGui() : nullptr;
+    if (!graph) {
+        return;
+    }
+    nodeGui->setVisibleSettingsPanel(true);
+    if (Gui* gui = graph->getGui()) {
+        gui->putSettingsPanelFirst(nodeGui->getSettingPanel());
+    }
+}
+
+// Whether the USDEditTransform node matches exactly the prims.
+bool
+matchesExactly(const NodePtr& node,
+               const std::vector<const SceneTransformPrim*>& prims)
+{
+    USDEditTransform* edit = toEditTransform(node);
+    if (!edit) {
+        return false;
+    }
+    std::vector<std::string> matched, opNames;
+    edit->getMatchedPrims(&matched, &opNames);
+    std::set<std::string> selected;
+    for (const SceneTransformPrim* prim : prims) {
+        selected.insert(prim->path);
+    }
+
+    return selected == std::set<std::string>(matched.begin(), matched.end());
+}
+
 std::string
 joinPaths(const std::vector<std::string>& paths)
 {
@@ -543,6 +580,7 @@ createEditNode(const NodePtr& viewed,
         // The connections are made, so the command's first redo does nothing.
         graph->pushUndoCommand(new ReconnectInputsCommand(graph, changes), scope);
     }
+    openSettingsPanel(node);
 
     return node;
 } // createEditNode
@@ -629,6 +667,17 @@ makeSceneKnobEdit(const KnobDoublePtr& knob,
     edit.hadKey = edit.animated && (knob->getKeyFrameIndex(ViewSpec::current(), dimension, frame) >= 0);
 
     return edit;
+}
+
+bool
+makeSceneOpEdits(const NodePtr& node,
+                 const double space[16],
+                 const double delta[16],
+                 double uniformScale,
+                 double frame,
+                 std::vector<SceneKnobEdit>* edits)
+{
+    return makeOpEdits(node, SceneTransformWidget::loadMatrix(space), SceneTransformWidget::loadMatrix(delta), uniformScale, frame, edits);
 }
 
 void
@@ -793,6 +842,7 @@ createGeoTransformAfter(const NodePtr& viewed,
         return NodePtr();
     }
     SceneSelectionActions::insertNodeAfter(viewed, node, eDataKindGeometry, true);
+    openSettingsPanel(node);
 
     return node;
 }
@@ -886,17 +936,14 @@ SceneTransformPolicyTarget::commit(const SceneTransformDrag& drag)
         break;
     }
     case Settings::eViewer3DTransformTargetAlwaysEdit: {
-        if (USDEditTransform* edit = toEditTransform(viewed)) {
-            std::vector<std::string> matched, opNames;
-            edit->getMatchedPrims(&matched, &opNames);
-            std::set<std::string> selected;
-            for (const SceneTransformPrim* prim : rest) {
-                selected.insert(prim->path);
-            }
-            if (selected == std::set<std::string>(matched.begin(), matched.end())) {
-                written = editExistingNode(viewed, rest, drag, history, text);
-                rest.clear();
-            }
+        // A new node per edit, but a node already moving exactly these prims, the one whose
+        // panel is open (as the drag that made it leaves it) or the viewed one, is that edit.
+        NodePtr open = _context.openEditNode ? _context.openEditNode() : NodePtr();
+        const NodePtr reused = matchesExactly(open, rest) ? open : matchesExactly(viewed, rest) ? viewed
+                                                                                                : NodePtr();
+        if (reused) {
+            written = editExistingNode(reused, rest, drag, history, text);
+            rest.clear();
         }
         break;
     }
@@ -940,17 +987,16 @@ SceneTransformPolicyTarget::resolvePlacers(const SceneTransformDrag& drag) const
         return true;
     };
 
-    // commit() reuses the viewed USDEditTransform only for exactly the prims it matches, and
-    // otherwise inserts a new one, which has nothing to key yet.
-    bool reusesViewed = false;
-    if ((policy == Settings::eViewer3DTransformTargetAlwaysEdit) && toEditTransform(viewed)) {
-        std::vector<std::string> matched, opNames;
-        toEditTransform(viewed)->getMatchedPrims(&matched, &opNames);
-        std::set<std::string> selected;
+    // commit() reuses the open or viewed USDEditTransform only for exactly the prims it matches,
+    // and otherwise inserts a new one, which has nothing to key yet.
+    NodePtr reused;
+    if (policy == Settings::eViewer3DTransformTargetAlwaysEdit) {
+        std::vector<const SceneTransformPrim*> prims;
         for (const SceneTransformPrim& prim : drag.prims) {
-            selected.insert(prim.path);
+            prims.push_back(&prim);
         }
-        reusesViewed = (selected == std::set<std::string>(matched.begin(), matched.end()));
+        reused = matchesExactly(open, prims) ? open : matchesExactly(viewed, prims) ? viewed
+                                                                                    : NodePtr();
     }
 
     for (const SceneTransformPrim& prim : drag.prims) {
@@ -979,8 +1025,8 @@ SceneTransformPolicyTarget::resolvePlacers(const SceneTransformDrag& drag) const
             }
             break;
         case Settings::eViewer3DTransformTargetAlwaysEdit:
-            if (reusesViewed && editOpName(viewed, prim.path, &placer.opName)) {
-                placer.node = viewed;
+            if (reused && editOpName(reused, prim.path, &placer.opName)) {
+                placer.node = reused;
             }
             break;
         }

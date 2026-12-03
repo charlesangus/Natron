@@ -146,8 +146,47 @@ protected:
         knob->setValue(z, ViewSpec::all(), 2);
     }
 
+    // Drags part of node's handle in space by change at frame 0 and writes the result.
+    static bool dragIn(const NodePtr& node,
+                       GeoHandleSpaceEnum space,
+                       int part,
+                       double change,
+                       bool pivotMode = false)
+    {
+        GeoNodeHandle handle;
+        std::vector<GeoHandleKnobValue> values;
+        if (!handleOf(node, 0., &handle) || !computeGeoHandleValues(geoHandleInSpace(handle, space), part, pivotMode, change, 0., &values)) {
+            return false;
+        }
+        std::vector<SceneKnobEdit> edits;
+        for (const GeoHandleKnobValue& v : values) {
+            edits.push_back(makeSceneKnobEdit(v.knob, v.dimension, 0., v.value));
+        }
+        applySceneKnobEdits(node, 0., edits, nullptr, QString());
+
+        return true;
+    }
+
     AppInstancePtr _app;
 };
+
+void
+expectSameRotation(const GeoMatrix4& expected,
+                   const GeoMatrix4& actual)
+{
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(expected[std::size_t(r * 4 + c)], actual[std::size_t(r * 4 + c)], 1e-9) << "row " << r << " column " << c;
+        }
+    }
+}
+
+GeoMatrix4
+rotationOf(const std::array<double, 3>& degrees,
+           GeoRotateOrderEnum order = eGeoRotateOrderXYZ)
+{
+    return geoComposeTransform({ 0., 0., 0. }, degrees, { 1., 1., 1. }, { 0., 0., 0. }, order);
+}
 
 GeoDetail
 cube()
@@ -484,4 +523,137 @@ TEST_F(GeoTransformHandlesTest, CreatedGeoTransformGroupsTheSelectionAfterTheVie
         EXPECT_DOUBLE_EQ(pivot[std::size_t(i)], written[std::size_t(i)]);
     }
     EXPECT_EQ(created, findGeoHandleOwner(created, &detail, primitive(3)));
+}
+
+TEST(GeoHandleSpace, DecomposedRotationComposesBackInEveryOrder)
+{
+    const std::array<std::array<double, 3>, 4> angles = { { { 10., 20., 30. }, { -75., 40., 160. }, { 120., -60., -5. }, { 0., 89., 45. } } };
+    for (int order = eGeoRotateOrderXYZ; order <= eGeoRotateOrderZYX; ++order) {
+        for (const std::array<double, 3>& a : angles) {
+            const GeoMatrix4 rotation = rotationOf(a, GeoRotateOrderEnum(order));
+            const std::array<double, 3> found = geoDecomposeRotation(rotation, GeoRotateOrderEnum(order), a);
+            expectSameRotation(rotation, rotationOf(found, GeoRotateOrderEnum(order)));
+            for (int i = 0; i < 3; ++i) {
+                EXPECT_NEAR(a[std::size_t(i)], found[std::size_t(i)], 1e-6) << "order " << order;
+            }
+        }
+    }
+    // Of the equivalent angles, the ones nearest the hint, a turn past 180 included.
+    const std::array<double, 3> wrapped = geoDecomposeRotation(rotationOf({ 0., 0., 190. }), eGeoRotateOrderXYZ, { 0., 0., 185. });
+    EXPECT_NEAR(190., wrapped[2], 1e-9);
+}
+
+TEST_F(GeoTransformHandlesTest, LocalArrowsFollowTheRotationAndWorldArrowsDoNot)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr translate = doubleKnob(node, kGeoTransformParamTranslate);
+    KnobDoublePtr rotate = doubleKnob(node, kGeoTransformParamRotate);
+    ASSERT_TRUE(translate && rotate);
+    set3(rotate, 0., 0., 90.);
+    GeoNodeHandle handle;
+    ASSERT_TRUE(handleOf(node, 0., &handle));
+    ASSERT_TRUE(geoHandleHasSpace(handle));
+    const GeoNodeHandle local = geoHandleInSpace(handle, eGeoHandleSpaceLocal);
+    EXPECT_NEAR(0., local.axes[0][0], 1e-12);
+    EXPECT_NEAR(1., local.axes[0][1], 1e-12);
+    EXPECT_NEAR(-1., local.axes[1][0], 1e-12);
+    EXPECT_NEAR(0., local.axes[1][1], 1e-12);
+    const GeoNodeHandle world = geoHandleInSpace(handle, eGeoHandleSpaceWorld);
+    EXPECT_DOUBLE_EQ(1., world.axes[0][0]);
+    EXPECT_DOUBLE_EQ(0., world.axes[0][1]);
+
+    ASSERT_TRUE(dragIn(node, eGeoHandleSpaceLocal, kTranslateX, 2.));
+    EXPECT_NEAR(0., translate->getValue(0), 1e-12);
+    EXPECT_NEAR(2., translate->getValue(1), 1e-12);
+    EXPECT_NEAR(0., translate->getValue(2), 1e-12);
+    ASSERT_TRUE(dragIn(node, eGeoHandleSpaceWorld, kTranslateX, 3.));
+    EXPECT_NEAR(3., translate->getValue(0), 1e-12);
+    EXPECT_NEAR(2., translate->getValue(1), 1e-12);
+}
+
+TEST_F(GeoTransformHandlesTest, WorldRingTurnsAboutTheWorldAxisAndLocalRingAboutItsOwn)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr translate = doubleKnob(node, kGeoTransformParamTranslate);
+    KnobDoublePtr rotate = doubleKnob(node, kGeoTransformParamRotate);
+    KnobDoublePtr pivot = doubleKnob(node, kGeoTransformParamPivot);
+    ASSERT_TRUE(translate && rotate && pivot);
+    set3(translate, 1., 2., 3.);
+    set3(pivot, 0.5, 0., -1.);
+    set3(rotate, 90., 0., 0.);
+    GeoNodeHandle handle;
+    ASSERT_TRUE(handleOf(node, 0., &handle));
+    const GeoNodeHandle world = geoHandleInSpace(handle, eGeoHandleSpaceWorld);
+    EXPECT_DOUBLE_EQ(1., world.rotateAxes[2][2]);
+    EXPECT_FALSE(geoHandlePartReadOnly(world, kRotateZ, false));
+
+    // About world Z the turn comes after the transform's own rotation.
+    const GeoMatrix4 expected = geoMatrixMultiply(rotationOf({ 0., 0., 30. }), rotationOf({ 90., 0., 0. }));
+    ASSERT_TRUE(dragIn(node, eGeoHandleSpaceWorld, kRotateZ, 30.));
+    expectSameRotation(expected, rotationOf(value3(rotate)));
+    // The frame sits at pivot + translate, which a turn about it leaves where it is.
+    EXPECT_DOUBLE_EQ(1., translate->getValue(0));
+    EXPECT_DOUBLE_EQ(2., translate->getValue(1));
+    EXPECT_DOUBLE_EQ(3., translate->getValue(2));
+
+    // About its own Y, the turn comes before it.
+    set3(rotate, 0., 0., 90.);
+    const GeoMatrix4 own = geoMatrixMultiply(rotationOf({ 0., 0., 90. }), rotationOf({ 0., 25., 0. }));
+    ASSERT_TRUE(dragIn(node, eGeoHandleSpaceLocal, kRotateY, 25.));
+    expectSameRotation(own, rotationOf(value3(rotate)));
+}
+
+TEST_F(GeoTransformHandlesTest, PivotMoveInLocalSpaceKeepsTheGeometryInPlace)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr translate = doubleKnob(node, kGeoTransformParamTranslate);
+    KnobDoublePtr rotate = doubleKnob(node, kGeoTransformParamRotate);
+    KnobDoublePtr scale = doubleKnob(node, kGeoTransformParamScale);
+    KnobDoublePtr pivot = doubleKnob(node, kGeoTransformParamPivot);
+    ASSERT_TRUE(translate && rotate && scale && pivot);
+    set3(translate, 1., 0., 0.);
+    set3(rotate, 0., 0., 90.);
+    set3(scale, 2., 1., 1.);
+    const GeoMatrix4 before = geoComposeTransform(value3(translate), value3(rotate), value3(scale), value3(pivot), eGeoRotateOrderXYZ);
+    GeoNodeHandle handle;
+    ASSERT_TRUE(handleOf(node, 0., &handle));
+    const std::array<double, 3> origin = handle.origin;
+    ASSERT_TRUE(dragIn(node, eGeoHandleSpaceLocal, kTranslateX, 1., true));
+    const GeoMatrix4 after = geoComposeTransform(value3(translate), value3(rotate), value3(scale), value3(pivot), eGeoRotateOrderXYZ);
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        EXPECT_NEAR(before[i], after[i], 1e-9);
+    }
+    // The local X arrow points along world Y once turned by 90 about Z.
+    ASSERT_TRUE(handleOf(node, 0., &handle));
+    EXPECT_NEAR(origin[0], handle.origin[0], 1e-9);
+    EXPECT_NEAR(origin[1] + 1., handle.origin[1], 1e-9);
+    EXPECT_NEAR(origin[2], handle.origin[2], 1e-9);
+}
+
+TEST_F(GeoTransformHandlesTest, InvertedAndScaleOnlyHandlesHaveNoSpace)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(bool(node));
+    KnobBoolPtr invert = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(kGeoTransformParamInvertTransform));
+    ASSERT_TRUE(invert != nullptr);
+    invert->setValue(true);
+    GeoNodeHandle handle;
+    ASSERT_TRUE(handleOf(node, 0., &handle));
+    EXPECT_FALSE(geoHandleHasSpace(handle));
+    const GeoNodeHandle same = geoHandleInSpace(handle, eGeoHandleSpaceLocal);
+    EXPECT_FALSE(same.turnsAboutAxes);
+    for (int i = 0; i < 3; ++i) {
+        for (int k = 0; k < 3; ++k) {
+            EXPECT_DOUBLE_EQ(handle.axes[std::size_t(i)][std::size_t(k)], same.axes[std::size_t(i)][std::size_t(k)]);
+        }
+    }
+
+    NodePtr cubeNode = create(PLUGINID_NATRON_GEOPRIMITIVE);
+    ASSERT_TRUE(bool(cubeNode));
+    GeoNodeHandle box;
+    ASSERT_TRUE(handleOf(cubeNode, 0., &box));
+    EXPECT_FALSE(geoHandleHasSpace(box));
 }

@@ -30,8 +30,10 @@
 
 #include <array>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <QFrame>
@@ -56,8 +58,9 @@ class SceneViewport;
  * @brief The groups of the geometry a 3D view shows, listed over the view's top-left corner by
  * class with their member counts. Clicking a group replaces the component selection with its
  * members, Shift adds them and Ctrl removes them, carried over to the pick mode when that is
- * another component type. Clicking a group's swatch opens a colour picker: the view draws the
- * group in the colour picked there, a colour of its own until the user picks one.
+ * another component type. Clicking a group's swatch turns its colouring on or off; right-clicking
+ * it opens a colour picker: the view draws the group in the colour picked there, a colour of its
+ * own until the user picks one.
  *
  * While shown it checks whether the view shows another detail: the counts follow it, and the
  * list is rebuilt only when the groups themselves differ.
@@ -96,7 +99,9 @@ private:
     void updateCounts();
     void rebuild(bool hasDetail);
     void selectGroup(GeoComponentEnum type, const std::string& name, Qt::KeyboardModifiers modifiers);
-    void openColourMenu(QToolButton* swatch);
+    std::array<float, 3> colourFor(GeoComponentEnum type, const std::string& name) const;
+    void toggleGroupColour(QToolButton* swatch);
+    void openColourMenu(QToolButton* swatch, const QPoint& pos);
     void clearGroupColour(GeoComponentEnum type, const std::string& name);
     void setGroupColour(GeoComponentEnum type, const std::string& name, const std::array<float, 3>& colour);
     void refreshSwatches();
@@ -108,6 +113,8 @@ private:
     std::weak_ptr<const GeoDetail> _listed;
     GeoGroupSummary _summary;
     std::vector<GeoHighlightGroup> _highlights;
+    // Colours of groups turned off, so turning one back on restores the colour picked for it.
+    std::map<std::pair<int, std::string>, std::array<float, 3>> _pickedColours;
     std::function<void()> _highlightCallback;
     Qt::KeyboardModifiers _clickModifiers;
     bool _requested;

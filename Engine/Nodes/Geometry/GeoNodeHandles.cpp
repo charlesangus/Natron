@@ -39,6 +39,7 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 typedef GeoNodeHandle::Vec3 Vec3;
 
 const int kTranslateKind = 0;
+const int kRotateKind = 1;
 const int kScaleKind = 2;
 
 int
@@ -121,6 +122,30 @@ axisRotation(int axis,
     return geoComposeTransform({ 0., 0., 0. }, rotate, { 1., 1., 1. }, { 0., 0., 0. }, eGeoRotateOrderXYZ);
 }
 
+// A right-handed turn by degrees about the unit direction about, through the origin.
+GeoMatrix4
+aboutRotation(const Vec3& about,
+              double degrees)
+{
+    const double radians = degrees * M_PI / 180.;
+    const double c = std::cos(radians);
+    const double s = std::sin(radians);
+    const double t = 1. - c;
+    const double x = about[0], y = about[1], z = about[2];
+    GeoMatrix4 m = geoMatrixIdentity();
+    m[0] = t * x * x + c;
+    m[1] = t * x * y - s * z;
+    m[2] = t * x * z + s * y;
+    m[4] = t * x * y + s * z;
+    m[5] = t * y * y + c;
+    m[6] = t * y * z - s * x;
+    m[8] = t * x * z - s * y;
+    m[9] = t * y * z + s * x;
+    m[10] = t * z * z + c;
+
+    return m;
+}
+
 std::optional<std::array<double, 9>>
 invert3(const std::array<double, 9>& m)
 {
@@ -176,6 +201,8 @@ partBindings(const GeoNodeHandle& handle,
         int first, second;
         planeAxes(part, &first, &second);
         parts = { first, second };
+    } else if (handle.turnsAboutAxes && (partKind(part) == kRotateKind)) {
+        parts = { 3, 4, 5 };
     } else {
         parts = { part };
     }
@@ -219,7 +246,8 @@ pivotMoveValues(const GeoNodeHandle& handle,
     for (int r = 0; r < 3; ++r) {
         const double moved = l[std::size_t(r * 3)] * dp[0] + l[std::size_t(r * 3 + 1)] * dp[1] + l[std::size_t(r * 3 + 2)] * dp[2];
         add(handle.pivot[std::size_t(r)], handle.pivot[std::size_t(r)].value + dp[std::size_t(r)]);
-        for (const GeoNodeHandle::Binding& b : handle.bindings[std::size_t(r)]) {
+        const std::vector<GeoNodeHandle::Binding>& translate = handle.pivotTranslate[std::size_t(r)].empty() ? handle.bindings[std::size_t(r)] : handle.pivotTranslate[std::size_t(r)];
+        for (const GeoNodeHandle::Binding& b : translate) {
             add(b, b.value - b.factor * (dp[std::size_t(r)] - moved));
         }
     }
@@ -322,6 +350,26 @@ computeGeoHandleValues(const GeoNodeHandle& handle,
 
         return !values->empty();
     }
+    if (handle.turnsAboutAxes && (partKind(part) == kRotateKind)) {
+        // The transform turns about the ring's axis through the origin, which for a transform
+        // placed at pivot + translate leaves the translate as it is.
+        std::array<double, 3> base;
+        for (int i = 0; i < 3; ++i) {
+            base[std::size_t(i)] = handle.bindings[std::size_t(3 + i)].front().value;
+        }
+        const GeoMatrix4 rotation = geoComposeTransform({ 0., 0., 0. }, base, { 1., 1., 1. }, { 0., 0., 0. }, handle.rotateOrder);
+        const GeoMatrix4 turned = geoMatrixMultiply(aboutRotation(normalized(handle.rotateAxes[std::size_t(partAxis(part))]), change), rotation);
+        const std::array<double, 3> angles = geoDecomposeRotation(turned, handle.rotateOrder, base);
+        for (int i = 0; i < 3; ++i) {
+            const GeoNodeHandle::Binding& b = handle.bindings[std::size_t(3 + i)].front();
+            // Rounding leaves an angle the turn does not change a hair off, which is not written.
+            if (std::abs(angles[std::size_t(i)] - b.value) > 1e-9) {
+                add(b, angles[std::size_t(i)]);
+            }
+        }
+
+        return !values->empty();
+    }
     const bool scales = (partKind(part) == kScaleKind) || (part == GeoNodeHandle::kUniformScalePart);
     for (const GeoNodeHandle::Binding& b : handle.bindings[std::size_t(part)]) {
         if (scales) {
@@ -364,6 +412,11 @@ geoHandleRecentre(const GeoNodeHandle& handle,
             update(b);
         }
     }
+    for (std::vector<GeoNodeHandle::Binding>& part : recentred->pivotTranslate) {
+        for (GeoNodeHandle::Binding& b : part) {
+            update(b);
+        }
+    }
     for (GeoNodeHandle::Binding& b : recentred->pivot) {
         update(b);
     }
@@ -371,6 +424,144 @@ geoHandleRecentre(const GeoNodeHandle& handle,
 
     return true;
 }
+
+bool
+geoHandleHasSpace(const GeoNodeHandle& handle)
+{
+    if (!handle.anyAxisRotate) {
+        return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        const std::vector<GeoNodeHandle::Binding>& rotate = handle.bindings[std::size_t(3 + i)];
+        if (handle.bindings[std::size_t(i)].empty() || (rotate.size() != 1) || (rotate.front().dimension != i) || (rotate.front().factor != 1.)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+GeoNodeHandle
+geoHandleInSpace(const GeoNodeHandle& handle,
+                 GeoHandleSpaceEnum space)
+{
+    if (!geoHandleHasSpace(handle)) {
+        return handle;
+    }
+    std::array<Vec3, 3> target;
+    for (int i = 0; i < 3; ++i) {
+        target[std::size_t(i)] = (space == eGeoHandleSpaceLocal) ? normalized(handle.scaleAxes[std::size_t(i)]) : unit(i);
+    }
+    // Column j of along is where a unit of translate part j moves the frame, so a move along a
+    // target axis is along^-1 times it in units of the parts.
+    std::array<double, 9> along;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            along[std::size_t(r * 3 + c)] = handle.axes[std::size_t(c)][std::size_t(r)];
+        }
+    }
+    const std::optional<std::array<double, 9>> inverse = invert3(along);
+    if (!inverse) {
+        return handle;
+    }
+    GeoNodeHandle spaced = handle;
+    for (int i = 0; i < 3; ++i) {
+        if (spaced.pivotTranslate[std::size_t(i)].empty()) {
+            spaced.pivotTranslate[std::size_t(i)] = handle.bindings[std::size_t(i)];
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        const Vec3& axis = target[std::size_t(i)];
+        std::vector<GeoNodeHandle::Binding> merged;
+        for (int j = 0; j < 3; ++j) {
+            const double amount = (*inverse)[std::size_t(j * 3)] * axis[0] + (*inverse)[std::size_t(j * 3 + 1)] * axis[1] + (*inverse)[std::size_t(j * 3 + 2)] * axis[2];
+            for (const GeoNodeHandle::Binding& b : handle.bindings[std::size_t(j)]) {
+                const KnobDoublePtr knob = b.knob.lock();
+                const auto same = std::find_if(merged.begin(), merged.end(), [&knob, &b](const GeoNodeHandle::Binding& m) {
+                    return (m.knob.lock() == knob) && (m.dimension == b.dimension);
+                });
+                if (same != merged.end()) {
+                    same->factor += b.factor * amount;
+                } else {
+                    GeoNodeHandle::Binding scaled = b;
+                    scaled.factor = b.factor * amount;
+                    merged.push_back(scaled);
+                }
+            }
+        }
+        // A dimension the move leaves alone is not written, so no key is set on it.
+        merged.erase(std::remove_if(merged.begin(), merged.end(), [](const GeoNodeHandle::Binding& m) {
+                         return std::abs(m.factor) < 1e-12;
+                     }),
+                     merged.end());
+        spaced.bindings[std::size_t(i)] = merged;
+        spaced.axes[std::size_t(i)] = axis;
+        spaced.rotateAxes[std::size_t(i)] = axis;
+    }
+    spaced.turnsAboutAxes = true;
+
+    return spaced;
+} // geoHandleInSpace
+
+std::array<double, 3>
+geoDecomposeRotation(const GeoMatrix4& rotation,
+                     GeoRotateOrderEnum order,
+                     const std::array<double, 3>& hint)
+{
+    static const int kAxes[6][3] = {
+        { 0, 1, 2 },
+        { 0, 2, 1 },
+        { 1, 0, 2 },
+        { 1, 2, 0 },
+        { 2, 0, 1 },
+        { 2, 1, 0 },
+    };
+    const int o = ((order >= eGeoRotateOrderXYZ) && (order <= eGeoRotateOrderZYX)) ? int(order) : 0;
+    const int i = kAxes[o][0];
+    const int j = kAxes[o][1];
+    const int k = kAxes[o][2];
+    // The rotation is Rk Rj Ri over column vectors; r(a, b) is its element at row a, column b.
+    const auto r = [&rotation](int a, int b) {
+        return rotation[std::size_t(a * 4 + b)];
+    };
+    // +1 when the order is a cyclic permutation of XYZ.
+    const double s = ((j - i + 3) % 3 == 1) ? 1. : -1.;
+    const double b = std::asin(std::min(1., std::max(-1., -s * r(k, i))));
+    double a, c;
+    if (std::abs(r(k, i)) < 1. - 1e-10) {
+        a = std::atan2(s * r(k, j), r(k, k));
+        c = std::atan2(s * r(j, i), r(i, i));
+    } else {
+        // Gimbal lock: only the sum or difference of the outer angles is defined.
+        c = 0.;
+        a = std::atan2(-s * r(j, k), r(j, j));
+    }
+    const double toDegrees = 180. / M_PI;
+    // Two sets of angles give each rotation: (a, b, c) and (a + 180, 180 - b, c + 180).
+    std::array<std::array<double, 3>, 2> candidates;
+    candidates[0][std::size_t(i)] = a * toDegrees;
+    candidates[0][std::size_t(j)] = b * toDegrees;
+    candidates[0][std::size_t(k)] = c * toDegrees;
+    candidates[1][std::size_t(i)] = a * toDegrees + 180.;
+    candidates[1][std::size_t(j)] = 180. - b * toDegrees;
+    candidates[1][std::size_t(k)] = c * toDegrees + 180.;
+    std::array<double, 3> best = candidates[0];
+    double bestDistance = -1.;
+    for (std::array<double, 3>& candidate : candidates) {
+        double distance = 0.;
+        for (int axis = 0; axis < 3; ++axis) {
+            double& angle = candidate[std::size_t(axis)];
+            angle += 360. * std::round((hint[std::size_t(axis)] - angle) / 360.);
+            distance += std::abs(angle - hint[std::size_t(axis)]);
+        }
+        if ((bestDistance < 0.) || (distance < bestDistance)) {
+            best = candidate;
+            bestDistance = distance;
+        }
+    }
+
+    return best;
+} // geoDecomposeRotation
 
 GeoNodeHandle
 makeGeoTransformHandle(const GeoTransformHandleKnobs& knobs,
@@ -428,6 +619,8 @@ makeGeoTransformHandle(const GeoTransformHandleKnobs& knobs,
     }
 
     if (!inverted) {
+        handle.anyAxisRotate = true;
+        handle.rotateOrder = GeoRotateOrderEnum(o);
         handle.origin = { pivot[0] + translate[0], pivot[1] + translate[1], pivot[2] + translate[2] };
         for (int i = 0; i < 3; ++i) {
             handle.axes[std::size_t(i)] = unit(i);

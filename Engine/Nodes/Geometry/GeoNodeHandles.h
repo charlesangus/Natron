@@ -81,6 +81,23 @@ struct GeoNodeHandle {
 
     // Lines drawn with the handle in world space, such as a projection's extent.
     std::vector<std::vector<Vec3>> outline;
+
+    // Set when the rotate parts are one binding each on dimensions 0, 1 and 2 of a rotate knob in
+    // rotateOrder (the parts' axis order), so a ring may turn about any axis and write all three.
+    bool anyAxisRotate = false;
+    GeoRotateOrderEnum rotateOrder = eGeoRotateOrderXYZ;
+    // Set once rings turn about rotateAxes as given rather than each about its own angle's axis.
+    bool turnsAboutAxes = false;
+    // The translate parts' bindings along the world's axes, which a pivot move offsets; when
+    // empty, bindings[0..2] are those.
+    std::array<std::vector<Binding>, 3> pivotTranslate;
+};
+
+// The axes a handle's translate and rotate parts go along.
+enum GeoHandleSpaceEnum {
+    eGeoHandleSpaceWorld = 0,
+    // The axes the handle's boxes stretch along: those of the transform's rotation.
+    eGeoHandleSpaceLocal,
 };
 
 // What a drag writes into one knob dimension.
@@ -123,6 +140,29 @@ bool geoHandleRecentre(const GeoNodeHandle& handle,
                        const GeoNodeHandle::Vec3& origin,
                        GeoNodeHandle* recentred,
                        std::vector<GeoHandleKnobValue>* values);
+
+/**
+ * @brief Whether geoHandleInSpace() can put @p handle in another space: its translate parts are
+ * all offered, and its rings can turn about any axis.
+ **/
+bool geoHandleHasSpace(const GeoNodeHandle& handle);
+
+/**
+ * @brief @p handle with its arrows and rings along the axes of @p space; boxes keep stretching
+ * along the transform's own axes. An arrow writes each translate dimension so that a unit of it
+ * moves the frame one unit along its axis, and a ring turns the transform about its axis through
+ * the origin, writing the three angles that give that turn. @p handle itself when
+ * geoHandleHasSpace() is false.
+ **/
+GeoNodeHandle geoHandleInSpace(const GeoNodeHandle& handle, GeoHandleSpaceEnum space);
+
+/**
+ * @brief The angles (degrees, indexed by axis) that geoComposeTransform() turns into the rotation
+ * part of @p rotation in @p order: of the equivalent angles, those closest to @p hint.
+ **/
+std::array<double, 3> geoDecomposeRotation(const GeoMatrix4& rotation,
+                                           GeoRotateOrderEnum order,
+                                           const std::array<double, 3>& hint);
 
 /**
  * @brief The knobs of a translate, rotate, scale and pivot transform, composed as

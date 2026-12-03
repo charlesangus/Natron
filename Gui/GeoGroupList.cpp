@@ -347,7 +347,8 @@ GeoGroupList::rebuild(bool hasDetail)
             swatch->setProperty("groupName", name);
             swatch->setProperty("groupType", int(section.type));
             swatch->setAutoRaise(true);
-            swatch->setToolTip(tr("Picks the colour the view draws %1 in.").arg(name));
+            swatch->setToolTip(tr("Click to draw %1 in a colour of its own or stop, right-click to pick the colour.").arg(name));
+            swatch->setContextMenuPolicy(Qt::CustomContextMenu);
             const GeoComponentEnum type = section.type;
             const std::string stdName = entry.name;
             const auto found = std::find_if(_highlights.begin(), _highlights.end(), [&](const GeoHighlightGroup& h) {
@@ -356,7 +357,10 @@ GeoGroupList::rebuild(bool hasDetail)
             const bool coloured = (found != _highlights.end());
             swatch->setProperty("coloured", coloured);
             swatch->setIcon(swatchIcon(coloured ? &found->colour : nullptr));
-            QObject::connect(swatch, &QToolButton::clicked, this, [this, swatch]() { openColourMenu(swatch); });
+            QObject::connect(swatch, &QToolButton::clicked, this, [this, swatch]() { toggleGroupColour(swatch); });
+            QObject::connect(swatch, &QToolButton::customContextMenuRequested, this, [this, swatch](const QPoint& pos) {
+                openColourMenu(swatch, pos);
+            });
             _tree->setItemWidget(item, 0, swatch);
         }
     }
@@ -417,16 +421,49 @@ GeoGroupList::nextColour() const
     return kColours[_highlights.size() % (sizeof(kColours) / sizeof(kColours[0]))];
 }
 
-void
-GeoGroupList::openColourMenu(QToolButton* swatch)
+std::array<float, 3>
+GeoGroupList::colourFor(GeoComponentEnum type,
+                        const std::string& name) const
 {
-    const GeoComponentEnum type = GeoComponentEnum(swatch->property("groupType").toInt());
-    const std::string name = swatch->property("groupName").toString().toStdString();
     const auto found = std::find_if(_highlights.begin(), _highlights.end(), [&](const GeoHighlightGroup& h) {
         return (h.type == type) && (h.name == name);
     });
-    const bool coloured = (found != _highlights.end());
-    const std::array<float, 3> colour = coloured ? found->colour : nextColour();
+    if (found != _highlights.end()) {
+        return found->colour;
+    }
+    const auto picked = _pickedColours.find(std::make_pair(int(type), name));
+    if (picked != _pickedColours.end()) {
+        return picked->second;
+    }
+
+    return nextColour();
+}
+
+void
+GeoGroupList::toggleGroupColour(QToolButton* swatch)
+{
+    const GeoComponentEnum type = GeoComponentEnum(swatch->property("groupType").toInt());
+    const std::string name = swatch->property("groupName").toString().toStdString();
+    const bool coloured = std::any_of(_highlights.begin(), _highlights.end(), [&](const GeoHighlightGroup& h) {
+        return (h.type == type) && (h.name == name);
+    });
+    if (coloured) {
+        clearGroupColour(type, name);
+    } else {
+        setGroupColour(type, name, colourFor(type, name));
+    }
+}
+
+void
+GeoGroupList::openColourMenu(QToolButton* swatch,
+                             const QPoint& pos)
+{
+    const GeoComponentEnum type = GeoComponentEnum(swatch->property("groupType").toInt());
+    const std::string name = swatch->property("groupName").toString().toStdString();
+    const bool coloured = std::any_of(_highlights.begin(), _highlights.end(), [&](const GeoHighlightGroup& h) {
+        return (h.type == type) && (h.name == name);
+    });
+    const std::array<float, 3> colour = colourFor(type, name);
 
     QMenu* menu = new QMenu(this);
     menu->setObjectName(QString::fromUtf8("geoGroupListColourMenu"));
@@ -458,7 +495,7 @@ GeoGroupList::openColourMenu(QToolButton* swatch)
         const QSignalBlocker blocker(shown);
         shown->setChecked(true);
     });
-    menu->popup(swatch->mapToGlobal(QPoint(0, swatch->height())));
+    menu->popup(swatch->mapToGlobal(pos));
 }
 
 void
@@ -496,6 +533,7 @@ GeoGroupList::clearGroupColour(GeoComponentEnum type,
     if (found == _highlights.end()) {
         return;
     }
+    _pickedColours[std::make_pair(int(type), name)] = found->colour;
     _highlights.erase(found);
     refreshSwatches();
     if (_highlightCallback) {

@@ -11,8 +11,10 @@ Checks:
     points selected there and Enter write "0-2" into the field;
   - the display bar's Group List toggle (sceneGroupList) shows the list over the view; clicking
     "top" selects as many points as the list counts for it;
-  - a swatch opens the colour menu (geoGroupListColourMenu): its Coloured action colours "top" in
-    a default colour, and a colour typed into its picker's hex field colours "bottom" in that colour;
+  - clicking top's swatch colours "top" and clicking it again stops, without opening a menu;
+    right-clicking a swatch opens the colour menu (geoGroupListColourMenu): its Coloured action
+    colours "top" again in the same colour, and a colour typed into its picker's hex field colours
+    "bottom" in that colour;
     the two highlight guides, HighlightPoints0 and HighlightPoints1, stay while the list is hidden,
     and the reopened list shows both swatches coloured, bottom in the picked colour;
   - Shift+P opens the pattern field (geoPatternField); @P.y>0 selects the same points as the "top"
@@ -260,10 +262,16 @@ try:
     def open_colour_menu(name):
         button = swatch(name)
         require(button is not None, "the Group List has a swatch for %s" % name)
-        button.click()
+        button.customContextMenuRequested.emit(QPoint(button.width() // 2, button.height() // 2))
         ok = yield ("until", lambda: find_widget(QMenu, "geoGroupListColourMenu") is not None, POLL_TIMEOUT_S)
-        require(ok, "the %s swatch opens the colour menu" % name)
+        require(ok, "right-clicking the %s swatch opens the colour menu" % name)
         return find_widget(QMenu, "geoGroupListColourMenu")
+
+    def click_swatch(name):
+        button = swatch(name)
+        require(button is not None, "the Group List has a swatch for %s" % name)
+        button.click()
+        QApplication.processEvents()
 
     def select_by_pattern(pattern):
         key(view(), Qt.Key_P, Qt.ShiftModifier)
@@ -355,6 +363,14 @@ try:
         top_selection = selection()
         report("NOTE top's selection pattern: %r" % (top_selection,))
 
+        click_swatch("top")
+        ok = yield ("until", lambda: swatch_rgb("top") is not None, POLL_TIMEOUT_S)
+        check(ok, "clicking top's swatch colours top")
+        check(find_widget(QMenu, "geoGroupListColourMenu") is None, "a left-click on the swatch opens no colour menu")
+        first_top_rgb = swatch_rgb("top")
+        click_swatch("top")
+        ok = yield ("until", lambda: swatch_rgb("top") is None, POLL_TIMEOUT_S)
+        check(ok, "clicking top's swatch again stops colouring top")
         menu = yield from open_colour_menu("top")
         shown = [a for a in menu.actions() if a.objectName() == "geoGroupListColourShown"]
         require(len(shown) == 1 and not shown[0].isChecked(), "the colour menu has an unchecked Coloured action")
@@ -362,6 +378,8 @@ try:
         menu.close()
         ok = yield ("until", lambda: swatch_rgb("top") is not None, POLL_TIMEOUT_S)
         check(ok, "the Coloured action colours top")
+        check(close_to(swatch_rgb("top"), first_top_rgb),
+              "top comes back in the colour it had (%r, was %r)" % (swatch_rgb("top"), first_top_rgb))
         menu = yield from open_colour_menu("bottom")
         hex_field = hold(menu.findChild(QLineEdit, "ColorSelectorHex"))
         require(hex_field is not None, "the colour menu holds the colour picker")

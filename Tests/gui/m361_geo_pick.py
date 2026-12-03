@@ -19,6 +19,10 @@ Checks:
     its nearest edge;
   - Primitives: a click at the centre selects one primitive; a marquee over the view selects
     primitives;
+  - hover: with no button down, the pointer resting on the corner, the right side, the centre
+    in Points, Edges, Primitives and Objects mode publishes what a click there would pick
+    (natronSceneHover) and draws it, a click there then picks exactly that, and a press, a drag
+    and leaving the view clear it;
   - packed USD from USDToGeo picks as one whole primitive, and not in Edges mode;
   - downstream of GeoToUSD the view is a scene: no component picking (natronGeoComponents false),
     the pick mode buttons are disabled and a click selects a prim (natronSceneSelection).
@@ -225,6 +229,38 @@ try:
             edges.extend(zip(path, path[1:]))
         return edges
 
+    def hovered():
+        return str(prop("natronSceneHover", "") or "")
+
+    def hover_at(pos):
+        v = view()
+        mouse(v, QEvent.MouseMove, pos, Qt.NoButton, Qt.NoButton)
+        QApplication.processEvents()
+
+    def hover_until(positions, want):
+        """Rests the pointer on each position in turn until want() holds."""
+        for pos in positions:
+            hover_at(pos)
+            ok = yield ("until", want, PICK_TIMEOUT_S)
+            if ok:
+                return pos
+        return None
+
+    def hover_mode(index, positions, what, want):
+        ok = yield set_mode(index)
+        require(ok, "%s mode is on" % MODES[index][0])
+        hover_at(QPoint(3, 3))
+        yield ("until", lambda: hovered() == "", PICK_TIMEOUT_S)
+        yield settle()
+        before = framebuffer()
+        hit = yield from hover_until(positions, lambda: want(hovered()))
+        if not check(hit is not None, "in %s mode, resting on %s shows what a click would pick (%r)" % (MODES[index][0], what, hovered())):
+            return None
+        yield settle()
+        check(differs(before, framebuffer(), around=hit), "the %s under the pointer is drawn highlighted" % what)
+        shot("m361-hover-%s.png" % MODES[index][0])
+        return hit
+
     def whole_view():
         v = view()
         return QPoint(3, 3), QPoint(v.width() - 4, v.height() - 4)
@@ -324,6 +360,48 @@ try:
         ok = yield ("until", lambda: count() >= 1, PICK_TIMEOUT_S)
         report("NOTE primitives marquee %r" % pattern())
         check(ok and count() <= 6, "a marquee over the view selects the cube's primitives (%d)" % count())
+
+        corner = centre + QPoint(half_w, -half_h)
+        hit = yield from hover_mode(1, around(corner), "a corner", lambda t: t != "" and not t.startswith("p"))
+        if hit is not None:
+            shown = hovered()
+            click(hit)
+            ok = yield ("until", lambda: pattern() == shown, PICK_TIMEOUT_S)
+            check(ok, "a click where the hover shows %r picks it (%r)" % (shown, pattern()))
+            v = view()
+            mouse(v, QEvent.MouseButtonPress, hit, Qt.LeftButton, Qt.LeftButton)
+            for i in range(1, 6):
+                mouse(v, QEvent.MouseMove, hit + QPoint(-8 * i, 8 * i), Qt.NoButton, Qt.LeftButton)
+            ok = yield ("until", lambda: hovered() == "", PICK_TIMEOUT_S)
+            check(ok, "a drag clears the hover highlight (%r)" % hovered())
+            yield ("sleep", SETTLE_MS)
+            check(hovered() == "", "and none is picked while the button is down (%r)" % hovered())
+            mouse(v, QEvent.MouseButtonRelease, hit + QPoint(-40, 40), Qt.LeftButton, Qt.NoButton)
+            QApplication.processEvents()
+            hit = yield from hover_until(around(corner), lambda: hovered() != "")
+            check(hit is not None, "after the release the hover highlight comes back (%r)" % hovered())
+            QApplication.sendEvent(v, QEvent(QEvent.Leave))
+            ok = yield ("until", lambda: hovered() == "", PICK_TIMEOUT_S)
+            check(ok, "leaving the view clears the hover highlight (%r)" % hovered())
+        hit = yield from hover_mode(2, around(side, radius=4, step=2), "the right side",
+                                    lambda t: t.startswith("p") and t.count("-") == 1)
+        if hit is not None:
+            shown = hovered()
+            click(hit)
+            ok = yield ("until", lambda: pattern() == shown, PICK_TIMEOUT_S)
+            check(ok, "a click where the hover shows edge %r picks it (%r)" % (shown, pattern()))
+        hit = yield from hover_mode(3, around(centre), "the front face", lambda t: t != "")
+        if hit is not None:
+            shown = hovered()
+            click(hit)
+            ok = yield ("until", lambda: pattern() == shown, PICK_TIMEOUT_S)
+            check(ok, "a click where the hover shows primitive %r picks it (%r)" % (shown, pattern()))
+        yield from hover_mode(0, around(centre), "the cube", lambda t: t.startswith("/"))
+        report("NOTE Objects hover %r" % hovered())
+        QApplication.sendEvent(view(), QEvent(QEvent.Leave))
+        yield ("until", lambda: hovered() == "", PICK_TIMEOUT_S)
+        ok = yield set_mode(3)
+        require(ok, "Primitives mode is on again")
 
         viewer.disconnectInput(0)
         require(viewer.connectInput(0, to_geo), "connect the Viewer to the USDToGeo")

@@ -1449,6 +1449,25 @@ struct SceneViewportRenderer::Implementation {
     // modes would show none of displayPoints, and it lights its selection colour, so a face lit
     // black shows none of displayFaces: both are drawn over the frame instead.
     std::atomic<bool> hasDisplayHighlight { false };
+    // What a click would pick under the pointer, set by the main thread and drawn by whichever
+    // thread draws the overlays: a shape in world space, or a prim whose bounds a draw holding
+    // stageMutex resolves into hoverBound. Under hoverMutex.
+    mutable std::mutex hoverMutex;
+    SceneHoverShape hoverShape;
+    std::string hoverPrim;
+    U64 hoverPosted = 0;
+    struct HoverBound {
+        bool valid = false;
+        U64 posted = 0;
+        const void* stage = nullptr;
+        U64 editCount = 0;
+        U64 loadEditCount = 0;
+        U64 previewGeneration = 0;
+        double time = 0.;
+        std::vector<std::array<double, 3>> segments;
+    };
+    HoverBound hoverBound;
+    std::atomic<bool> hasHover { false };
     std::atomic<bool> engineSelectionDirty { false };
     // A selection change leaves the view and the stage as they were, so these counts are what
     // asks for the frame that tints it: posted by the main thread, applied with engineSelection,
@@ -3817,6 +3836,71 @@ struct SceneViewportRenderer::Implementation {
         return SceneGizmo::computeOpSpace(stage->GetPrimAtPath(path), opName, timeCode(), space);
     }
 
+    /**
+     * @brief Whether the op's handles are its own, in Parent space about the Edited Pivot: arrows
+     * along the axes of the op's space and rings on its angles at its pivot, each writing one
+     * value. In any other space or about any other pivot, a drag moves the op's result by a world
+     * change, as the Transform tool moves the selection.
+     **/
+    bool opHandlesOwn() const
+    {
+        return (transformSpace == SceneTransform::eSpaceParent) && (transformPivot == SceneTransform::ePivotEdited);
+    }
+
+    // Unit vectors made square to each other in order; false for a degenerate set.
+    static bool orthonormalize(const GfVec3d in[3],
+                               GfVec3d out[3])
+    {
+        for (int i = 0; i < 3; ++i) {
+            out[i] = in[i];
+            for (int j = 0; j < i; ++j) {
+                out[i] -= GfDot(out[i], out[j]) * out[j];
+            }
+            const double length = out[i].GetLength();
+            if (!(length > 1e-12) || !std::isfinite(length)) {
+                return false;
+            }
+            out[i] /= length;
+        }
+
+        return true;
+    }
+
+    /**
+     * @brief The op's handles in the transform space about the transform pivot: the Edited Pivot
+     * is the op's own, the others are taken from the selection, else from the op's prim. Boxes
+     * stretch along the op's own axes, which keeps its scale a scale. Needs stageMutex.
+     **/
+    void placeOpFrame(SceneGizmo::Frame* frame) const
+    {
+        if (transformPivot != SceneTransform::ePivotEdited) {
+            std::vector<UsdPrim> prims = transformablePrims();
+            const UsdStageRefPtr stage = currentStage();
+            if (prims.empty() && stage && SdfPath::IsValidPathString(handles.primPath)) {
+                const UsdPrim prim = stage->GetPrimAtPath(SdfPath(handles.primPath));
+                if (prim) {
+                    prims.push_back(prim);
+                }
+            }
+            SceneGizmo::Frame placed;
+            if (SceneTransformWidget::computeFrame(prims, timeCode(), SceneTransform::eSpaceWorld, transformPivot, &placed)) {
+                frame->origin = placed.origin;
+            }
+        }
+        GfVec3d axes[3] = { GfVec3d(1., 0., 0.), GfVec3d(0., 1., 0.), GfVec3d(0., 0., 1.) };
+        GfVec3d square[3];
+        if ((transformSpace == SceneTransform::eSpaceLocal) && orthonormalize(frame->scaleAxes, square)) {
+            std::copy(square, square + 3, axes);
+        } else if ((transformSpace == SceneTransform::eSpaceParent) && orthonormalize(frame->axes, square)) {
+            std::copy(square, square + 3, axes);
+        }
+        for (int i = 0; i < 3; ++i) {
+            frame->axes[i] = axes[i];
+            frame->rotateAxes[i] = axes[i];
+            frame->scaleAxes[i] = frame->scaleAxes[i].GetNormalized();
+        }
+    }
+
     // Where an op's handles sit at the shown time, moved by a drag of them under way; only the
     // node handle tool shows them. Needs stageMutex.
     bool computeOpFrame(SceneGizmo::Frame* frame) const
@@ -3825,6 +3909,11 @@ struct SceneViewportRenderer::Implementation {
             return false;
         }
         const bool dragged = (dragHandle != SceneGizmo::kNoHandle) && !dragSelection;
+        if (dragged && !opHandlesOwn()) {
+            *frame = moveFrame(dragFrame, SceneTransformWidget::computeDelta(dragFrame, dragHandle, dragChange, dragSecond));
+
+            return true;
+        }
         GfMatrix4d space = dragOpSpace;
         if (!dragged && !computeTargetSpace(handles.primPath, handles.opName, &space)) {
             return false;
@@ -3834,6 +3923,9 @@ struct SceneViewportRenderer::Implementation {
         *frame = SceneGizmo::computeFrame(space, translate, rotate,
                                           GfVec3d(handles.pivot[0], handles.pivot[1], handles.pivot[2]),
                                           (SceneRotateOrderEnum)handles.rotateOrder);
+        if (!opHandlesOwn()) {
+            placeOpFrame(frame);
+        }
 
         return true;
     }
@@ -4374,8 +4466,132 @@ struct SceneViewportRenderer::Implementation {
 
     bool drawsOverlays() const
     {
-        return showGrid || showGuides || hasHandles || hasBoxes() || hasDisplayHighlight;
+        return showGrid || showGuides || hasHandles || hasBoxes() || hasDisplayHighlight || hasHover;
     }
+
+    // Resolves hoverPrim's world bounds at the shown time, unless it, the stage and the time are
+    // as they were resolved. Needs stageMutex.
+    void resolveHoverBound()
+    {
+        const UsdStageRefPtr stage = currentStage();
+        const double time = timeCode();
+        const void* stageId = get_pointer(stage);
+        const U64 editCount = sceneStage ? sceneStage->getEditCount() : 0;
+        const U64 loadEditCount = sceneStage ? sceneStage->getLoadEditCount() : 0;
+        const U64 previewGeneration = sceneStage ? sceneStage->getPreviewGeneration() : 0;
+        std::string path;
+        U64 posted = 0;
+        {
+            std::lock_guard<std::mutex> lock(hoverMutex);
+            const HoverBound& b = hoverBound;
+            if (b.valid && (b.posted == hoverPosted) && (b.stage == stageId) && (b.editCount == editCount) && (b.loadEditCount == loadEditCount)
+                && (b.previewGeneration == previewGeneration) && (b.time == time)) {
+                return;
+            }
+            path = hoverPrim;
+            posted = hoverPosted;
+        }
+        HoverBound resolved;
+        resolved.valid = true;
+        resolved.posted = posted;
+        resolved.stage = stageId;
+        resolved.editCount = editCount;
+        resolved.loadEditCount = loadEditCount;
+        resolved.previewGeneration = previewGeneration;
+        resolved.time = time;
+        if (stage && SdfPath::IsValidPathString(path)) {
+            const UsdPrim prim = stage->GetPrimAtPath(SdfPath(path));
+            if (prim) {
+                UsdGeomBBoxCache bboxes(UsdTimeCode(time), { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true);
+                const GfRange3d range = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
+                if (!range.IsEmpty()) {
+                    const GfVec3d& low = range.GetMin();
+                    const GfVec3d& high = range.GetMax();
+                    resolved.segments = sceneHoverBoxSegments({ low[0], low[1], low[2] }, { high[0], high[1], high[2] });
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lock(hoverMutex);
+        if (resolved.posted == hoverPosted) {
+            hoverBound = std::move(resolved);
+        }
+    }
+
+    /**
+     * @brief The hover highlight at half the selection's strength, without depth so that it shows
+     * through what hides it, and without writing depth so that nothing drawn after depends on it.
+     **/
+    void drawHover(const GfFrustum& frustum)
+    {
+        SceneHoverShape shape;
+        {
+            std::lock_guard<std::mutex> lock(hoverMutex);
+            shape = hoverShape;
+            if (!hoverPrim.empty() && hoverBound.valid && (hoverBound.posted == hoverPosted)) {
+                shape.segments.insert(shape.segments.end(), hoverBound.segments.begin(), hoverBound.segments.end());
+            }
+        }
+        if (shape.empty()) {
+            return;
+        }
+        const float r = 1.f, g = 0.8f, b = 0.1f;
+
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glLoadMatrixd(frustum.ComputeProjectionMatrix().GetArray());
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadMatrixd(frustum.ComputeViewMatrix().GetArray());
+
+        glDisable(GL_LIGHTING);
+        glDisable(GL_TEXTURE_2D);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        if (!shape.counts.empty()) {
+            glColor4f(r, g, b, 0.2f);
+            glBegin(GL_TRIANGLES);
+            std::size_t first = 0;
+            for (const int count : shape.counts) {
+                for (int corner = 1; corner + 1 < count; ++corner) {
+                    for (const std::size_t i : { first, first + (std::size_t)corner, first + (std::size_t)corner + 1 }) {
+                        glVertex3d(shape.corners[i][0], shape.corners[i][1], shape.corners[i][2]);
+                    }
+                }
+                first += (std::size_t)count;
+            }
+            glEnd();
+        }
+        glColor4f(r, g, b, 0.5f);
+        if (!shape.segments.empty()) {
+            glLineWidth(2.f);
+            glBegin(GL_LINES);
+            for (const std::array<double, 3>& p : shape.segments) {
+                glVertex3d(p[0], p[1], p[2]);
+            }
+            glEnd();
+            glLineWidth(1.f);
+        }
+        if (!shape.points.empty()) {
+            glPointSize(7.f);
+            glBegin(GL_POINTS);
+            for (const std::array<double, 3>& p : shape.points) {
+                glVertex3d(p[0], p[1], p[2]);
+            }
+            glEnd();
+            glPointSize(1.f);
+        }
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
+
+        glMatrixMode(GL_MODELVIEW);
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+        glMatrixMode(GL_MODELVIEW);
+    } // drawHover
 
     // Resolves displayPoints and displayFaces to world space at the shown time, unless they, the
     // stage and the time are as they were resolved. Needs stageMutex.
@@ -5724,10 +5940,14 @@ struct SceneViewportRenderer::Implementation {
         if (stageReadable && displayHighlight) {
             resolveDisplayHighlight();
         }
+        const bool hover = hasHover;
+        if (stageReadable && hover) {
+            resolveHoverBound();
+        }
         const std::shared_ptr<SceneStageEditor> editor = getStageEditor();
         const std::shared_ptr<const SceneOverlayLines> overlay = editor ? editor->overlayLines() : std::shared_ptr<const SceneOverlayLines>();
         const bool overlayShown = overlay && !overlay->points.empty();
-        if (!standIn && !fillBoxes && !showGrid && !showGuides && !hasHandles && !hasBoxes() && !displayHighlight && !overlayShown) {
+        if (!standIn && !fillBoxes && !showGrid && !showGuides && !hasHandles && !hasBoxes() && !displayHighlight && !overlayShown && !hover) {
             return;
         }
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -5759,6 +5979,9 @@ struct SceneViewportRenderer::Implementation {
         }
         if (displayHighlight) {
             drawDisplayHighlight(frustum);
+        }
+        if (hover) {
+            drawHover(frustum);
         }
     }
 
@@ -8309,6 +8532,14 @@ SceneViewportRenderer::previewTransformDrag(const SceneTransform::Change& change
         for (std::size_t i = 0; i < primDeltas.size(); ++i) {
             deltas.push_back(std::make_pair(_imp->dragPrims[i].path, primDeltas[i]));
         }
+    } else if (!_imp->opHandlesOwn()) {
+        // op' = op * space * delta * space^-1, so a target placed by its own space moves by
+        // target^-1 * space * delta * space^-1 * target.
+        const GfMatrix4d delta = SceneTransformWidget::computeDelta(_imp->dragFrame, _imp->dragHandle, change.value, change.second);
+        const GfMatrix4d opChange = _imp->dragOpSpace * delta * _imp->dragOpSpace.GetInverse();
+        for (const std::pair<std::string, GfMatrix4d>& target : _imp->dragOpTargets) {
+            deltas.push_back(std::make_pair(target.first, target.second.GetInverse() * opChange * target.second));
+        }
     } else {
         // W = inner * op * space, so W' = W * space^-1 op^-1 op' space.
         GfVec3d translate, rotate, scale;
@@ -8372,6 +8603,22 @@ SceneViewportRenderer::getTransformDrag(const SceneTransform::Change& change,
     for (int i = 0; i < 3; ++i) {
         drag->pivot[i] = _imp->dragFrame.origin[i];
     }
+
+    return true;
+}
+
+bool
+SceneViewportRenderer::getOpHandleDrag(const SceneTransform::Change& change,
+                                       double space[16],
+                                       double delta[16],
+                                       double* uniformScale) const
+{
+    if ((_imp->dragHandle == SceneGizmo::kNoHandle) || _imp->dragSelection || _imp->dragComponents || _imp->dragGeo || _imp->opHandlesOwn()) {
+        return false;
+    }
+    SceneTransformWidget::storeMatrix(_imp->dragOpSpace, space);
+    SceneTransformWidget::storeMatrix(SceneTransformWidget::computeDelta(_imp->dragFrame, _imp->dragHandle, change.value, change.second), delta);
+    *uniformScale = (SceneGizmo::getHandleKind(_imp->dragHandle) == SceneGizmo::eHandleKindUniformScale) ? change.value : 1.;
 
     return true;
 }
@@ -8685,6 +8932,9 @@ SceneViewportRenderer::drawOverlays(unsigned int fbo,
             }
             if (imp.hasDisplayHighlight) {
                 imp.resolveDisplayHighlight();
+            }
+            if (imp.hasHover) {
+                imp.resolveHoverBound();
             }
         }
     }
@@ -9259,6 +9509,24 @@ SceneViewportRenderer::setDisplayHighlight(std::vector<std::pair<std::string, st
     ++_imp->displayPosted;
     ++_imp->selectionPosted;
     _imp->engineSelectionDirty = true;
+}
+
+void
+SceneViewportRenderer::setHoverHighlight(const SceneHoverShape& shape,
+                                         const std::string& primPath)
+{
+    std::lock_guard<std::mutex> lock(_imp->hoverMutex);
+    _imp->hoverShape = shape;
+    _imp->hoverPrim = primPath;
+    _imp->hoverBound = Implementation::HoverBound();
+    ++_imp->hoverPosted;
+    _imp->hasHover = !shape.empty() || !primPath.empty();
+}
+
+bool
+SceneViewportRenderer::hasHoverHighlight() const
+{
+    return _imp->hasHover;
 }
 
 void
@@ -10700,6 +10968,7 @@ struct GeoHandleResolution {
     GeoComponentEnum pickMode = eGeoComponentObjects;
     GeoComponentSelection selection;
     int pivot = 0;
+    int space = 0;
     bool found = false;
     NodeWPtr node;
     GeoNodeHandle handle;
@@ -11511,6 +11780,11 @@ struct SceneViewport::Implementation {
     // natronGeoPick was published while no geometry was synced, as a selection made on the scene
     // shown before the geometry's sync landed is.
     bool geoPickOwed = false;
+    // What a click would pick under the resting pointer, picked again at most every interval.
+    SceneHoverThrottle hoverThrottle;
+    QTimer* hoverTimer = nullptr;
+    QElapsedTimer hoverClock;
+    QString hoverText;
 
     // The thread requests for payload loads are serviced on. It waits under this mutex's condition
     // for the stage to have requests; a request only needs to wake it.
@@ -12383,6 +12657,10 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->drawStates.reset(new SceneDrawStateQueue([imp = _imp.get()](const std::function<void()>& run) { imp->postToView(run); },
                                                    [this](const SceneDrawChange& change) { deliverDrawChange(change); }));
 
+    _imp->hoverClock.start();
+    _imp->hoverTimer = new QTimer(this);
+    _imp->hoverTimer->setSingleShot(true);
+    QObject::connect(_imp->hoverTimer, &QTimer::timeout, this, [this]() { pickHover(); });
     _imp->cameraIdleTimer = new QTimer(this);
     _imp->cameraIdleTimer->setSingleShot(true);
     _imp->cameraIdleTimer->setInterval(250);
@@ -15226,6 +15504,8 @@ SceneViewport::setGeoPickMode(GeoComponentEnum mode)
         return;
     }
     _imp->geoPickMode = mode;
+    clearHover(false);
+    scheduleHover(_imp->hoverThrottle.invalidate(_imp->hoverClock.elapsed()));
     GeoComponentSelection converted;
     converted.type = mode;
     if ((mode != eGeoComponentObjects) && !_imp->componentSelection.empty()) {
@@ -15821,6 +16101,11 @@ SceneViewport::refreshComponentHighlight()
         } else if (_imp->componentSelection.type == eGeoComponentPrimitives) {
             faces = GeoViewerLayer::componentHighlights(*convert, _imp->componentSelection);
         }
+    }
+    if (convert != _imp->highlightConvert) {
+        // Indices into the geometry replaced name other components, or none.
+        clearHover(false);
+        scheduleHover(_imp->hoverThrottle.invalidate(_imp->hoverClock.elapsed()));
     }
     _imp->highlightConvert = convert;
     _imp->renderer.setComponentHighlight(pickable, std::move(edges), std::move(faces));
@@ -16891,13 +17176,17 @@ SceneViewport::resolveGeoHandle(NodePtr* node,
     case Settings::eViewer3DTransformTargetAlwaysEdit:
         break;
     }
-    // The viewed GeoTransform is edited when it is enabled and its group is exactly the selection;
-    // otherwise a new one is made on release, its pivot at the centre of what it moves.
-    if ((viewed->getPluginID() == PLUGINID_NATRON_GEOTRANSFORM) && !viewed->isNodeDisabled()) {
-        KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(viewed->getKnobByName(kGeoTransformParamGroup));
+    // The GeoTransform whose panel is open (as the drag that made one leaves it), else the viewed
+    // one, is edited when it is enabled and its group is exactly the selection; otherwise a new
+    // one is made on release, its pivot at the centre of what it moves.
+    for (const NodePtr& candidate : { getHandleNode(), viewed }) {
+        if (!candidate || (candidate->getPluginID() != PLUGINID_NATRON_GEOTRANSFORM) || candidate->isNodeDisabled()) {
+            continue;
+        }
+        KnobStringPtr group = std::dynamic_pointer_cast<KnobString>(candidate->getKnobByName(kGeoTransformParamGroup));
         const bool emptyGroup = !group || QString::fromStdString(group->getValue()).trimmed().isEmpty();
-        if ((emptyGroup ? selection.empty() : geoTransformGroupMatches(viewed, detail.get(), selection)) && handleOf(viewed, handle)) {
-            *node = viewed;
+        if ((emptyGroup ? selection.empty() : geoTransformGroupMatches(candidate, detail.get(), selection)) && handleOf(candidate, handle)) {
+            *node = candidate;
 
             return true;
         }
@@ -16943,6 +17232,7 @@ SceneViewport::refreshGeoHandles()
         _imp->renderer.clearGeoHandles();
         _imp->geoHandleNode.reset();
         _imp->geoHandleProblem.clear();
+        syncTransformChoices();
 
         return;
     }
@@ -16956,13 +17246,14 @@ SceneViewport::refreshGeoHandles()
     const int policy = settings ? (int)settings->getViewer3DTransformTarget() : (int)Settings::eViewer3DTransformTargetOwner;
     const int tool = _imp->renderer.getTransformTool();
     const int pivot = _imp->renderer.getTransformPivot();
+    const int space = _imp->renderer.getTransformSpace();
     const U64 viewedMarks = viewed ? viewed->getHashMarkCount() : 0;
     const U64 openMarks = open ? open->getHashMarkCount() : 0;
     const bool upToDate = cached.valid && (cached.geometryContext == _imp->geometryContext) && (cached.tool == tool) && (cached.policy == policy)
         && (cached.frame == _imp->frame) && (cached.viewed.lock() == viewed) && (cached.viewedMarks == viewedMarks)
         && (cached.open.lock() == open) && (cached.openMarks == openMarks) && (cached.detail == detail)
         && (cached.pickMode == _imp->geoPickMode) && (cached.selection == _imp->componentSelection) && (cached.pivot == pivot)
-        && (!cached.found || cached.node.lock());
+        && (cached.space == space) && (!cached.found || cached.node.lock());
     if (!upToDate) {
         NodePtr resolvedNode;
         cached.handle = GeoNodeHandle();
@@ -16973,11 +17264,15 @@ SceneViewport::refreshGeoHandles()
         const bool picked = (_imp->geoPickMode != eGeoComponentObjects) && !_imp->componentSelection.empty();
         std::array<double, 3> centre;
         if (cached.found && !cached.creates && picked && detail && (pivot == SceneTransform::ePivotSelectionCentre)
-            && (tool != SceneTransform::eToolNodeHandle) && GeoEdit::centre(*detail, GeoEdit::targets(*detail, _imp->componentSelection), &centre)) {
+            && GeoEdit::centre(*detail, GeoEdit::targets(*detail, _imp->componentSelection), &centre)) {
             GeoNodeHandle recentred;
             if (geoHandleRecentre(cached.handle, centre, &recentred, &cached.recentre)) {
                 cached.handle = recentred;
             }
+        }
+        if (cached.found && !cached.creates) {
+            // Geometry has no parent space: Parent is greyed out for it and taken as World.
+            cached.handle = geoHandleInSpace(cached.handle, (space == SceneTransform::eSpaceLocal) ? eGeoHandleSpaceLocal : eGeoHandleSpaceWorld);
         }
         cached.node = resolvedNode;
         cached.geometryContext = _imp->geometryContext;
@@ -16992,6 +17287,7 @@ SceneViewport::refreshGeoHandles()
         cached.pickMode = _imp->geoPickMode;
         cached.selection = _imp->componentSelection;
         cached.pivot = pivot;
+        cached.space = space;
         cached.valid = true;
     }
     const NodePtr node = cached.node.lock();
@@ -17001,6 +17297,7 @@ SceneViewport::refreshGeoHandles()
     if (!cached.found) {
         _imp->renderer.clearGeoHandles();
         _imp->geoHandleNode.reset();
+        syncTransformChoices();
         if (problem != _imp->geoHandleProblem) {
             _imp->geoHandleProblem = problem;
             if (!problem.isEmpty()) {
@@ -17022,6 +17319,7 @@ SceneViewport::refreshGeoHandles()
     _imp->geoHandleRecentre = cached.recentre;
     _imp->geoHandleCreates = creates;
     _imp->renderer.setGeoHandles(handle, readOnly);
+    syncTransformChoices();
 } // SceneViewport::refreshGeoHandles
 
 void
@@ -17627,6 +17925,7 @@ SceneViewport::paintGL()
 void
 SceneViewport::mousePressEvent(QMouseEvent* e)
 {
+    clearHover(true);
     // A handle drag is still to be written, and this press would start over it.
     if (_imp->handleEndOwed) {
         e->accept();
@@ -17734,6 +18033,7 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
     }
     if (_imp->button == Qt::NoButton) {
         highlightHandleAt(pos);
+        hoverMoved(pos);
         QOpenGLWidget::mouseMoveEvent(e);
 
         return;
@@ -17742,6 +18042,7 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
         return;
     }
     _imp->dragging = true;
+    clearHover(true);
     const QPoint delta = pos - _imp->lastPos;
     _imp->lastPos = pos;
 
@@ -17790,6 +18091,8 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
             dragHandle(_imp->handleLastPos);
         }
         endHandleDrag();
+        const QPoint releasePos = e->position().toPoint();
+        scheduleHover(_imp->hoverThrottle.resume(releasePos.x(), releasePos.y(), _imp->hoverClock.elapsed()));
         e->accept();
 
         return;
@@ -17853,6 +18156,8 @@ SceneViewport::mouseReleaseEvent(QMouseEvent* e)
     } else if (!dragged && menu) {
         showContextMenu(e->globalPosition().toPoint());
     }
+    const QPoint releasePos = e->position().toPoint();
+    scheduleHover(_imp->hoverThrottle.resume(releasePos.x(), releasePos.y(), _imp->hoverClock.elapsed()));
     e->accept();
 }
 
@@ -18079,7 +18384,7 @@ SceneViewport::endHandleDrag()
                 }
             }
         } else {
-            written = commitOpHandleDrag(change.value);
+            written = commitOpHandleDrag(change);
         }
     }
     _imp->renderer.endTransformDrag();
@@ -18113,7 +18418,7 @@ SceneViewport::endHandleDrag()
 } // SceneViewport::endHandleDrag
 
 bool
-SceneViewport::commitOpHandleDrag(double change)
+SceneViewport::commitOpHandleDrag(const SceneTransform::Change& drag)
 {
     NodePtr node = _imp->handleNode.lock();
     USDEditTransform* effect = node ? dynamic_cast<USDEditTransform*>(node->getEffectInstance().get()) : nullptr;
@@ -18121,6 +18426,18 @@ SceneViewport::commitOpHandleDrag(double change)
     if (!effect) {
         return false;
     }
+    const QString text = tr("Move %1").arg(QString::fromUtf8(node->getLabel().c_str()));
+    double space[16], delta[16], uniformScale = 1.;
+    if (_imp->renderer.getOpHandleDrag(drag, space, delta, &uniformScale)) {
+        std::vector<SceneKnobEdit> edits;
+        if (!makeSceneOpEdits(node, space, delta, uniformScale, _imp->frame, &edits) || edits.empty()) {
+            return false;
+        }
+        applySceneKnobEdits(node, _imp->frame, edits, _imp->undoHistory.data(), text);
+
+        return true;
+    }
+    const double change = drag.value;
     const SceneTransformKnobs& knobs = effect->getTransformKnobs();
     KnobDoublePtr knob;
     switch (SceneGizmo::getHandleKind(_imp->handle)) {
@@ -18143,8 +18460,7 @@ SceneViewport::commitOpHandleDrag(double change)
     if (value == old) {
         return false;
     }
-    applySceneKnobEdits(node, _imp->frame, { makeSceneKnobEdit(knob, axis, _imp->frame, value) }, _imp->undoHistory.data(),
-                        tr("Move %1").arg(QString::fromUtf8(node->getLabel().c_str())));
+    applySceneKnobEdits(node, _imp->frame, { makeSceneKnobEdit(knob, axis, _imp->frame, value) }, _imp->undoHistory.data(), text);
 
     return true;
 } // SceneViewport::commitOpHandleDrag
@@ -18354,8 +18670,114 @@ SceneViewport::highlightHandleAt(const QPoint& pos)
 }
 
 void
+SceneViewport::hoverMoved(const QPoint& pos)
+{
+    const long long now = _imp->hoverClock.elapsed();
+    // A release that went to a menu or another window never resumed it.
+    if (_imp->hoverThrottle.isSuspended() && (_imp->handle == SceneGizmo::kNoHandle) && !_imp->handleEndOwed) {
+        scheduleHover(_imp->hoverThrottle.resume(pos.x(), pos.y(), now));
+
+        return;
+    }
+    scheduleHover(_imp->hoverThrottle.moved(pos.x(), pos.y(), now));
+}
+
+void
+SceneViewport::scheduleHover(int delayMs)
+{
+    if (delayMs < 0) {
+        return;
+    }
+    if (!_imp->hoverTimer->isActive() || (_imp->hoverTimer->remainingTime() > delayMs)) {
+        _imp->hoverTimer->start(delayMs);
+    }
+}
+
+void
+SceneViewport::clearHover(bool suspend)
+{
+    if (suspend) {
+        _imp->hoverThrottle.suspend();
+        _imp->hoverTimer->stop();
+    }
+    if (_imp->renderer.hasHoverHighlight()) {
+        _imp->renderer.setHoverHighlight(SceneHoverShape(), std::string());
+        update();
+    }
+    if (!_imp->hoverText.isEmpty()) {
+        _imp->hoverText.clear();
+        setProperty("natronSceneHover", _imp->hoverText);
+    }
+}
+
+void
+SceneViewport::pickHover()
+{
+    const long long now = _imp->hoverClock.elapsed();
+    if (!_imp->hoverThrottle.isOwed()) {
+        return;
+    }
+    if (!_imp->hoverThrottle.due(now)) {
+        scheduleHover(_imp->hoverThrottle.retryDelay(now));
+
+        return;
+    }
+    // A press or a drag owns the pointer until its release.
+    if ((_imp->button != Qt::NoButton) || (_imp->handle != SceneGizmo::kNoHandle) || _imp->handleEndOwed) {
+        clearHover(true);
+
+        return;
+    }
+    // Clicks waiting go first, and a wheel move is still being written.
+    if (!_imp->deferredSelections.empty() || _imp->cameraLock.active || !isVisible()) {
+        scheduleHover(_imp->hoverThrottle.retryDelay(now));
+
+        return;
+    }
+    const QPoint pos(_imp->hoverThrottle.x(), _imp->hoverThrottle.y());
+    bool busy = false;
+    SceneHoverShape shape;
+    std::string prim;
+    QString text;
+    const qreal dpr = devicePixelRatio();
+    const GfVec2d pixel = Implementation::toPixel(this, pos);
+    // A press there drags the handle, so the handle is what it would pick.
+    const bool onHandle = _imp->renderer.hitTestTransformHandles(pixel[0], pixel[1], int(width() * dpr), int(height() * dpr), &busy) != SceneGizmo::kNoHandle;
+    if (!busy && !onHandle) {
+        if (componentsPickable()) {
+            const GeoComponentSelection picked = pickComponentsAt(pos, &busy);
+            const std::shared_ptr<const GeoUsdConvert> convert = _imp->geoDisplay->componentConvert();
+            if (!busy && !picked.empty() && convert && convert->detail()) {
+                shape = sceneHoverShape(*convert->detail(), picked);
+                text = QString::fromStdString(componentSelectionPattern(*convert->detail(), picked));
+            }
+        } else {
+            const QString path = pickPrimAt(pos, &busy);
+            if (!busy) {
+                prim = path.toStdString();
+                text = path;
+            }
+        }
+    }
+    if (busy) {
+        scheduleHover(_imp->hoverThrottle.retryDelay(now));
+
+        return;
+    }
+    _imp->hoverThrottle.picked(now, int(_imp->hoverClock.elapsed() - now));
+    _imp->renderer.setHoverHighlight(shape, prim);
+    if (text != _imp->hoverText) {
+        _imp->hoverText = text;
+        setProperty("natronSceneHover", text);
+    }
+    update();
+} // SceneViewport::pickHover
+
+void
 SceneViewport::leaveEvent(QEvent* e)
 {
+    clearHover(false);
+    _imp->hoverThrottle.left();
     if (_imp->geoDisplay->setPointer(false, 0., 0.)) {
         update();
     }
@@ -18383,6 +18805,7 @@ SceneViewport::wheelEvent(QWheelEvent* e)
                 _imp->wheelMoveTimer->start();
             }
         }
+        clearHover(false);
         update();
         e->accept();
 
@@ -18390,6 +18813,7 @@ SceneViewport::wheelEvent(QWheelEvent* e)
     }
     _imp->renderer.dolly(std::pow(0.85, steps));
     endLockOutsideLookThrough();
+    clearHover(false);
     update();
     e->accept();
 }
@@ -18933,6 +19357,35 @@ SceneViewport::refreshActionShortcuts()
 }
 
 void
+SceneViewport::syncTransformChoices()
+{
+    const bool geo = _imp->renderer.hasGeoHandles() && !_imp->renderer.hasComponentHandles();
+    const bool creates = _imp->geoHandleCreates;
+    const GeoNodeHandle& handle = _imp->geoHandle;
+    // A GeoTransform made on release starts on world axes at the centre of what it moves.
+    const bool spaced = creates || geoHandleHasSpace(handle);
+    for (int i = 0; i < _imp->transformSpaceActions.size(); ++i) {
+        const int space = kTransformSpaces[i].value;
+        const bool enabled = !geo || ((space != SceneTransform::eSpaceParent) && spaced);
+        if (_imp->transformSpaceActions[i]->isEnabled() != enabled) {
+            _imp->transformSpaceActions[i]->setEnabled(enabled);
+        }
+    }
+    for (int i = 0; i < _imp->transformPivotActions.size(); ++i) {
+        const int pivot = kTransformPivots[i].value;
+        bool enabled = true;
+        if (geo && creates) {
+            enabled = (pivot == SceneTransform::ePivotSelectionCentre);
+        } else if (geo) {
+            enabled = handle.hasPivot && (pivot != SceneTransform::ePivotCurrentPrim);
+        }
+        if (_imp->transformPivotActions[i]->isEnabled() != enabled) {
+            _imp->transformPivotActions[i]->setEnabled(enabled);
+        }
+    }
+}
+
+void
 SceneViewport::syncDisplayActions()
 {
     if (!_imp->showGridAction) {
@@ -18964,6 +19417,7 @@ SceneViewport::syncDisplayActions()
     for (int i = 0; i < _imp->transformPivotActions.size(); ++i) {
         check(_imp->transformPivotActions[i], renderer.getTransformPivot() == kTransformPivots[i].value);
     }
+    syncTransformChoices();
     for (int i = 0; i < _imp->transformOptionActions.size(); ++i) {
         check(_imp->transformOptionActions[i], getTransformOption(renderer, kTransformOptions[i].option));
     }

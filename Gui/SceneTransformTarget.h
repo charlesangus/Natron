@@ -210,6 +210,19 @@ void applySceneKnobEdits(const NodePtr& node,
                          const QString& text);
 
 /**
+ * @brief The edits of node's transform knobs that move the result of its op, which space places in
+ * the world, by the world delta (both Gf matrices stored row by row): op' = op * space * delta *
+ * space^-1. uniformScale, the part of delta that is a centre-box drag, goes to the uniform scale
+ * knob. False if node has no transform knobs or the change collapses an axis.
+ **/
+bool makeSceneOpEdits(const NodePtr& node,
+                      const double space[16],
+                      const double delta[16],
+                      double uniformScale,
+                      double frame,
+                      std::vector<SceneKnobEdit>* edits);
+
+/**
  * @brief Puts edits, which belong to node and were written at frame without a history, back to
  * their old values, removing keys they added.
  **/
@@ -233,8 +246,9 @@ void applySceneStringEdit(const NodePtr& node,
  * @brief The policy the Preferences choose: the knobs of each prim's owner node (or the
  * matrix of its owning Replace-mode USDEditTransform), else an
  * USDEditTransform; the USDEditTransform whose panel is open; or one at the end of the viewed
- * branch. A USDEditTransform it creates goes after the viewed node, its pattern naming the
- * prims, in the same undo step as the edit.
+ * branch (unless the open or viewed one already matches exactly the dragged prims). A
+ * USDEditTransform it creates goes after the viewed node, its pattern naming the prims, in the
+ * same undo step as the edit, and its settings panel opens so that the next drag edits it.
  **/
 class SceneTransformPolicyTarget
     : public SceneTransformTarget {
@@ -310,6 +324,7 @@ NodePtr findGeoHandleOwner(const NodePtr& viewed, const GeoDetail* detail, const
  * viewed's place in every input it fed, the viewer's included. Its group and group type select
  * @p selection, picked on @p detail; an empty selection leaves the group empty, transforming
  * everything. The connections are undoable; the caller wraps creation and edits in one step.
+ * Its settings panel opens, making it the node the next drag edits.
  **/
 NodePtr createGeoTransformAfter(const NodePtr& viewed,
                                 const GeoDetail* detail,

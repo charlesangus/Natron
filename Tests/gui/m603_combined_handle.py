@@ -1,5 +1,7 @@
 """The 3D view's combined transform handle: its parts, space, pivot, size, persistent and detached
-options, K to key the target's transform knobs, and the handle's own menu.
+options, K to key the target's transform knobs, and the handle's own menu. With the node handle
+tool on Edit, World and Local Space turn its arrows, Selection Centre and Edited Pivot move it,
+and Parent Space about Edited Pivot writes one translate value per arrow drag.
 
 Graph: USDLight Key (Prim Path /Key, translate 3 1 0) and USDRead(scene-reference.usda) into USDMerge
 Merge, into USDEditTransform Edit (pattern /World/Box, Replace mode), into Viewer1, with the Maya
@@ -37,7 +39,7 @@ TOL = 1e-6
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
+    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt, QTimer
     from PySide6.QtGui import QAction, QContextMenuEvent, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMainWindow, QWidget
@@ -558,6 +560,92 @@ try:
                 QTest.keyClick(popup, Qt.Key_Escape)
             ok = yield ("until", lambda: state.get("closed", False), POLL_TIMEOUT_S)
             check(ok, "Esc closes the handle menu")
+
+        section("Node handle tool: Space and Pivot on Edit's handle")
+        app.clearSelection()
+        app.selectNode(edit, True)
+        graphs = [w for w in widgets_of("NodeGraph") if w.isVisible()]
+        require(graphs, "the node graph is on screen")
+        QMetaObject.invokeMethod(graphs[0], "showSelectedNodeSettingsPanel")
+        QApplication.processEvents()
+        rotate_before = values(edit_rotate)
+        pivot_before = values(edit_pivot)
+        edit_rotate.set(0.0, 0.0, 90.0)
+        edit_pivot.set(0.5, 0.0, 0.0)
+        yield from wait_scene("Edit turned about Z with its pivot off centre")
+        key(v, Qt.Key_Return)
+        yield settle()
+        node_handle = control("sceneToolBar", "sceneToolNodeHandle")
+        if tool() != "nodeHandle" and node_handle is not None:
+            node_handle.click()
+        ok = yield ("until", lambda: tool() == "nodeHandle" and TRANSLATE_X in handles(), POLL_TIMEOUT_S)
+        check(ok, "the node handle tool draws Edit's handle (%r, %r)" % (tool(), sorted(handles())))
+        choices = dict((name, view_action(name)) for name in ("world", "local", "parent", "selectionCentre", "currentPrim", "edited"))
+        require(all(a is not None for a in choices.values()), "the view has every Space and Pivot action")
+        check(all(a.isEnabled() for a in choices.values()), "every Space and Pivot entry is offered for an op's handle")
+
+        def x_axis():
+            f = frame()
+            if len(f) != 12:
+                return []
+            length = math.sqrt(sum(c * c for c in f[3:6])) or 1.0
+            return [c / length for c in f[3:6]]
+
+        choices["edited"].trigger()
+        choices["world"].trigger()
+        ok = yield ("until", lambda: close(x_axis(), [1.0, 0.0, 0.0], 1e-3), POLL_TIMEOUT_S)
+        check(ok, "in World Space the node handle's X arrow points along world X (%r)" % (x_axis(),))
+        world_axis = x_axis()
+        edited_origin = origin()
+        choices["local"].trigger()
+        ok = yield ("until", lambda: len(x_axis()) == 3 and changed(x_axis(), world_axis), POLL_TIMEOUT_S)
+        local_axis = x_axis()
+        report("NOTE node handle X arrow: world %r, local %r" % (world_axis, local_axis))
+        check(ok and abs(sum(a * b for a, b in zip(local_axis, world_axis))) < 1e-3,
+              "Local Space turns the node handle's arrows with Edit's 90 degree turn (%r)" % (local_axis,))
+        translate_before = values(edit_translate)
+        rotate_set = values(edit_rotate)
+        for offset in (QPointF(80.0, 0.0), QPointF(0.0, -80.0)):
+            check(drag_handle(v, TRANSLATE_X, offset), "the local X arrow is drawn")
+            yield from wait_scene("the local X arrow drag")
+            if changed(values(edit_translate), translate_before):
+                break
+        moved = [a - b for a, b in zip(values(edit_translate), translate_before)]
+        report("NOTE local X arrow drag moved Edit's translate by %r" % (moved,))
+        check(changed(moved, [0.0, 0.0, 0.0]) and not changed(values(edit_rotate), rotate_set),
+              "a drag of the local X arrow moves Edit without turning it")
+        check(abs(moved[0]) < 1e-3 * max(1.0, abs(moved[1])), "along the turned X axis, not along X (%r)" % (moved,))
+        check(edit_undo(), "Edit > Undo is available after the local arrow drag")
+        yield from wait_scene("the undo of the local arrow drag")
+        check(close(values(edit_translate), translate_before, 1e-3), "one Undo puts Edit back")
+
+        choices["selectionCentre"].trigger()
+        ok = yield ("until", lambda: len(origin()) == 3 and changed(origin(), edited_origin), POLL_TIMEOUT_S)
+        report("NOTE node handle origin: edited %r, selection centre %r" % (edited_origin, origin()))
+        check(ok, "Selection Centre Pivot moves the node handle off Edit's own pivot")
+        choices["edited"].trigger()
+        ok = yield ("until", lambda: close(origin(), edited_origin, 1e-3), POLL_TIMEOUT_S)
+        check(ok, "Edited Pivot puts it back on Edit's pivot (%r)" % (origin(),))
+
+        choices["parent"].trigger()
+        yield settle()
+        translate_before = values(edit_translate)
+        for offset in (QPointF(80.0, 0.0), QPointF(0.0, -80.0)):
+            check(drag_handle(v, TRANSLATE_X, offset), "the X arrow is drawn in Parent Space")
+            yield from wait_scene("the Parent Space arrow drag")
+            if changed(values(edit_translate), translate_before):
+                break
+        check(changed(values(edit_translate)[0:1], translate_before[0:1]) and not changed(values(edit_translate)[1:], translate_before[1:]),
+              "in Parent Space about Edit's pivot, the X arrow writes Edit's translate X alone (%r)" % (values(edit_translate),))
+        check(edit_undo(), "Edit > Undo is available after the Parent Space drag")
+        yield from wait_scene("the undo of the Parent Space drag")
+
+        choices["world"].trigger()
+        choices["selectionCentre"].trigger()
+        edit_rotate.set(*rotate_before)
+        edit_pivot.set(*pivot_before)
+        key(v, Qt.Key_Escape)
+        yield from wait_scene("Edit put back")
 
         navigation.setValue(original_navigation)
         handle_size.setValue(original_handle_size)

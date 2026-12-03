@@ -52,6 +52,7 @@
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 
+#include "Gui/SceneHover.h"
 #include "Gui/StaleCueLook.h"
 
 // Free of USD: the viewer tab includes it, and USD's headers need the full Python API. Everything
@@ -1031,6 +1032,14 @@ public:
     bool getTransformDrag(const SceneTransform::Change& change, double frame, SceneTransformDrag* drag) const;
 
     /**
+     * @brief For a drag of an op's handles that moves the op's result by a world change, in any
+     * space or about any pivot but the op's own, that change for change (a Gf matrix stored row
+     * by row), the space placing the op's result, and the part of it a centre-box drag scales by.
+     * False for any other drag, and for the op's own handles, which write one value each.
+     **/
+    bool getOpHandleDrag(const SceneTransform::Change& change, double space[16], double delta[16], double* uniformScale) const;
+
+    /**
      * @brief The prims the selection's handles move now, as a drag of them would start with, in
      * drag->prims, at frame and with an identity delta. False if no selection handles are drawn.
      **/
@@ -1118,6 +1127,16 @@ public:
      **/
     void setDisplayHighlight(std::vector<std::pair<std::string, std::vector<GeoIndex>>> points,
                              std::vector<std::pair<std::string, std::vector<GeoIndex>>> faces);
+
+    /**
+     * @brief Draws over the frame, at half strength, what a click would pick under the pointer:
+     * @p shape for components, else the bounds of the prim @p primPath. Drawn only, never picked.
+     * An empty shape and path clear it.
+     **/
+    void setHoverHighlight(const SceneHoverShape& shape,
+                           const std::string& primPath);
+
+    bool hasHoverHighlight() const;
 
     // Destroys the engine. Needs the context of render() current.
     void releaseGL();
@@ -2081,6 +2100,12 @@ private:
      **/
     void syncDisplayActions();
 
+    /**
+     * @brief Greys out the Space and Pivot entries meaningless for the handle shown: a geometry
+     * node's has no parent space and no current prim, and without a pivot no pivot to choose.
+     **/
+    void syncTransformChoices();
+
     // False for the node handle tool while no node offers a handle, so that its key passes on.
     bool offersTransformTool(int tool) const;
 
@@ -2110,8 +2135,20 @@ private:
 
     void highlightHandleAt(const QPoint& pos);
 
+    // The pointer moved to pos with no button down: the hover highlight is picked again when due.
+    void hoverMoved(const QPoint& pos);
+
+    // Picks what a click at the pointer would, for the hover highlight, if a pick is due.
+    void pickHover();
+
+    // Clears the hover highlight; with suspend, none is picked until the next release.
+    void clearHover(bool suspend);
+
+    // Schedules the next hover pick in delayMs, none for a negative delay.
+    void scheduleHover(int delayMs);
+
     // Writes the change of the op handle drag under way to its node, as one undo step.
-    bool commitOpHandleDrag(double change);
+    bool commitOpHandleDrag(const SceneTransform::Change& drag);
 
     /**
      * @brief Draws handles on the frame of the picked components' first piece, as the GeoEdit's

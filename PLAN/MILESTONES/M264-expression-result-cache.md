@@ -23,13 +23,13 @@ Makes an expression's evaluated value cost nothing after its first evaluation wh
 
 ## Phase 264.1: Key and classify
 
-- [ ] M264.P1.T1 — Key the expression result cache on view as well as time
+- [x] M264.P1.T1 — Key the expression result cache on view as well as time
   - files: Engine/Knob.h, Engine/KnobImpl.h
   - approach: Change `FrameValueMap` use for `_exprRes` to a map keyed on `(ViewIdx, double)` (or one map per view) in the `Knob<T>` template, in both `getValueFromExpression` (Engine/KnobImpl.h:471) and its `_pod` and string variants (:527, :579). `clearExpressionsResults` clears every view. The accessor at Engine/Knob.h:2364 that copies the map keeps its meaning for callers.
   - verify: gtest in Tests/KnobExpressionCache_Test.cpp: an expression using `view` returns a different value per view and each is cached separately; a clear drops both.
   - size: M
 
-- [ ] M264.P1.T2 — Classify expressions as time-independent
+- [x] M264.P1.T2 — Classify expressions as time-independent
   - files: Engine/Knob.cpp, Engine/Knob.h
   - approach: When an expression is set (`setExpressionInternal`, Engine/Knob.cpp:3234), compute `bool timeIndependent` for the dimension from the expression text and the knobs it reads, conservatively as in this milestone's edge cases, and store it in the dimension's `Expr` beside `hasRet`. It is recomputed when a listener's animation state changes (the existing listener path), and is false for `hasRet` bodies with more than one statement. Expose it as `KnobHelper::isExpressionTimeIndependent(int dimension)`.
   - verify: gtest cases in Tests/KnobExpressionCache_Test.cpp: `2*3` and `thisNode.other.get()*2` (other not animated) are independent; `frame*2`, `thisNode.other.get()` with `other` animated, `random()` and `thisNode.getMetadata(...)` are dependent; animating `other` flips the second.
@@ -37,13 +37,13 @@ Makes an expression's evaluated value cost nothing after its first evaluation wh
 
 ## Phase 264.2: Use it
 
-- [ ] M264.P2.T1 — Serve a time-independent expression from one cached value
+- [x] M264.P2.T1 — Serve a time-independent expression from one cached value
   - files: Engine/KnobImpl.h
   - approach: In `getValueFromExpression` and its variants, when `isExpressionTimeIndependent(dimension)` holds, look up and store the result under a fixed time key (for example `0.`) so every frame hits the same entry. The generation guard stays.
   - verify: gtest: a constant expression is evaluated exactly once across 100 frames (count Python calls through a test hook or a Python-side counter in a sibling expression); editing a knob it reads makes the next call evaluate again.
   - size: M
 
-- [ ] M264.P2.T2 — Make a cache hit lock-light
+- [x] M264.P2.T2 — Make a cache hit lock-light
   - files: Engine/Knob.h, Engine/KnobImpl.h
   - approach: Replace the `_valueMutex` lock on the hit path with a shared (reader) lock on a dedicated `_exprResMutex` so concurrent render threads reading cached expression values do not serialise. Writers (insert, clear) take it exclusively. `_valueMutex` is no longer taken by the expression cache at all.
   - verify: existing knob and expression tests pass; a gtest reads one cached value from 8 threads 100000 times each and every read returns the expected value while another thread alternately clears and re-fills it.
@@ -58,3 +58,4 @@ Makes an expression's evaluated value cost nothing after its first evaluation wh
   - size: S
 
 **Verification gate:** all expression and knob gtests pass; evaluated values for every existing comp and Python expression test are unchanged; a multi-view expression returns per-view values; the GUI bench (`tools/bench/gui/run.sh --xvfb`, `compare.py`) shows no regression and is recorded in `## Decisions`; M264.P3.T1's figures are recorded.
+- 2026-12-03 — P1.T1–P2.T2 green on ed2e92417e (run 47191144190; KnobExpressionCacheTest passes; USDRenderMoonRayProjectionTest timed out under load and passed serially). Root cause of the first-read misses: setting an expression dirties the node hash, and its recompute inside the first evaluation cleared every knob's results and moved the generation, dropping the fresh result; a cache miss now settles the holder's hash before the generation snapshot (`KnobHelper::settleHolderHash`). Test-visible counters for dropped stores and clears stay. A Mix-keyframe test expected a value above Mix's 0..1 clamp; fixed in the test. Implemented by sonnet after the opus implementer hit the weekly limit.

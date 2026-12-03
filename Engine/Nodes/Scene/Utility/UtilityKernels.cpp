@@ -122,6 +122,20 @@ struct CryptomatteGlobals {
     const NATRON_NAMESPACE::KernelCryptomatteParams* params;
 };
 
+struct DeepBinsGlobals {
+    KernelBuffer rays;
+    KernelBuffer hitSurface;
+    KernelBuffer hitIds;
+    KernelBuffer colorOut;
+    KernelBuffer paths;
+    KernelBuffer nextRays;
+    KernelBuffer nextPaths;
+    KernelBuffer weights;
+    KernelBuffer cameraRows;
+    KernelBuffer bins;
+    const NATRON_NAMESPACE::KernelDeepBinsParams* params;
+};
+
 // numthreads in every kernel.
 const std::uint32_t kGroupSize = 64;
 
@@ -144,6 +158,7 @@ extern "C" void utilityShadeSurface(KernelVarying*, void* entryPointParams, void
 extern "C" void utilityResolveHits(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityShadeLights(KernelVarying*, void* entryPointParams, void* globalParams);
 extern "C" void utilityCryptomatte(KernelVarying*, void* entryPointParams, void* globalParams);
+extern "C" void utilityDeepBins(KernelVarying*, void* entryPointParams, void* globalParams);
 
 NATRON_NAMESPACE_ENTER
 
@@ -379,6 +394,45 @@ runCryptomatteKernel(const KernelCryptomatteParams& params,
     };
 
     utilityCryptomatte(&varying, nullptr, &globals);
+}
+
+void
+runDeepBinsKernel(const KernelDeepBinsParams& params,
+                  const float* rays,
+                  const float* hitSurface,
+                  const std::uint32_t* hitIds,
+                  const float* colorOut,
+                  const std::uint32_t* paths,
+                  const float* nextRays,
+                  std::uint32_t* nextPaths,
+                  const float* weights,
+                  const float* cameraRows,
+                  float* bins)
+{
+    const std::size_t count = params.count;
+
+    if (count == 0) {
+        return;
+    }
+
+    KernelVarying varying = varyingFor(count);
+    const std::size_t pixels = static_cast<std::size_t>(params.filmWidth) * params.filmHeight;
+    const std::size_t pixelFloats = kKernelDeepHeaderFloats + static_cast<std::size_t>(params.slotCount) * kKernelDeepBinFloats;
+    DeepBinsGlobals globals {
+        { rays, count * kKernelRayArrays },
+        { hitSurface, count * 3 },
+        { hitIds, count * 3 },
+        { colorOut, count },
+        { paths, count },
+        { nextRays, count * kKernelRayArrays },
+        { nextPaths, count },
+        { weights, count },
+        { cameraRows, kKernelCameraRows },
+        { bins, pixels * pixelFloats },
+        &params,
+    };
+
+    utilityDeepBins(&varying, nullptr, &globals);
 }
 
 NATRON_NAMESPACE_EXIT

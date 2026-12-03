@@ -15,7 +15,8 @@ import AovData;
 // a path takes by reflection and by refraction. aovs: the bits, at the kAov indices of AovData.slang,
 // of the AOVs in aovOut, the same at every bounce. aovLayout: the camera rays aovOut holds, which every
 // bounce writes at its path's pixel; the light group planes after the AOVs; the plane emission and
-// surfaces that show themselves go to, or kNoLightGroup.
+// surfaces that show themselves go to, or kNoLightGroup. deep.x: nonzero for a deep frame, whose camera rays go on
+// through the surfaces that do not end them, each hit being a fragment DeepBins.slang records.
 struct ShadeParams
 {
     float4 projection;
@@ -28,6 +29,7 @@ struct ShadeParams
     uint4 pixels;
     uint4 bounce;
     uint4 aovLayout;
+    uint4 deep;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<float> rays;
@@ -146,7 +148,13 @@ uint bouncesOf(PathState path)
 
 uint lobeOf(PathState path)
 {
-    return path.counters.y >> 16;
+    return (path.counters.y >> 16) & kDeepLobeMask;
+}
+
+// Whether a ray is still on its camera ray of a deep frame, rather than bouncing off the surface that ended it.
+bool onDeepChain(PathState path)
+{
+    return params.deep.x != 0 && (path.counters.y >> kDeepSlotShift) == 0;
 }
 
 // Every bounce draws its own light samples and directions.
@@ -654,6 +662,25 @@ void continuePath(uint index, PathState path, PreviewSurfaceSample surface, floa
     liveBounces[params.bounce.x] = 1;
 }
 
+// Queues the ray a deep frame's camera ray goes on with through a surface that lets it through: straight on and
+// as strong as before, since each fragment along it is composited by whoever reads the deep image.
+void continueDeepChain(uint index, PathState path, float3 position, float3 direction, float3 geometric)
+{
+    if (!(bouncesOf(path) < params.bounce.y)) {
+        endPath(index, path);
+        return;
+    }
+
+    PathState continued = path;
+    const float3 scaled = abs(position);
+    const float offset = 1e-4 * max(1.0, max(scaled.x, max(scaled.y, scaled.z)));
+
+    continued.counters.y += 1;
+    continued.counters.y |= kDeepChainBit;
+    writeContinuation(index, position - offset * geometric, normalize(direction), kLightAtInfinity, continued);
+    liveBounces[params.bounce.x] = 1;
+}
+
 // A projection is premultiplied over what lies behind it, as Storm's translucent pass blends it, so the path
 // goes on straight with the share of the pixel its plate leaves uncovered.
 void continueThroughPlate(uint index, PathState path, float coverage, float3 position, float3 direction, float3 outward)
@@ -753,9 +780,14 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
             return;
         }
         albedo = shaded.xyz;
-        if (writesContinuations() && (material.kind.z & kMaterialPlateTranslucent) != 0)
-            continueThroughPlate(id.x, path, shaded.w, worldPosition, direction, outward);
-        else
+        if (writesContinuations() && (material.kind.z & kMaterialPlateTranslucent) != 0) {
+            if (!onDeepChain(path))
+                continueThroughPlate(id.x, path, shaded.w, worldPosition, direction, outward);
+            else if (shaded.w < 1.0)
+                continueDeepChain(id.x, path, worldPosition, direction, geometric);
+            else
+                endPath(id.x, path);
+        } else
             endPath(id.x, path);
     } else if (material.kind.x == kMaterialPreviewSurface) {
         const bool hasSt = geometry.stBinding != kStBindingNone;
@@ -817,8 +849,13 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
         const float3 radiance = surface.emissiveColor;
         shaded = float4(radiance * opacity, opacity);
         sampleLights(id.x, path, instance, surface, worldPosition, geometric, -direction);
-        if (writesContinuations())
-            continuePath(id.x, path, surface, worldPosition, direction, geometric, dot(outward, direction) < 0.0);
+        if (writesContinuations()) {
+            // A surface that is neither opaque nor bends light is one the camera ray goes on through.
+            if (onDeepChain(path) && saturate(surface.opacity) < 1.0 && !refracts(surface))
+                continueDeepChain(id.x, path, worldPosition, direction, geometric);
+            else
+                continuePath(id.x, path, surface, worldPosition, direction, geometric, dot(outward, direction) < 0.0);
+        }
     } else {
         writeNoShadows(id.x, path);
         endPath(id.x, path);

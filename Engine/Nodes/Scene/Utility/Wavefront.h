@@ -348,6 +348,44 @@ struct WavefrontTile {
     const std::int32_t* instanceId() const { return static_cast<const std::int32_t*>(plane(UtilityAov::InstanceId)); }
 };
 
+// The default for WavefrontDeepBins::slotCount, the Working Samples of a deep render.
+const std::uint32_t kWavefrontDefaultDeepSlots = 32;
+
+/**
+ * @brief Where an executor accumulates a deep frame's fragments: for each pixel of a width by height film,
+ * kKernelDeepHeaderFloats floats, then slotCount bins of kKernelDeepBinFloats floats, laid out as
+ * Kernels/DeepBins.slang describes. data holds every pixel's, zeroed before the frame's first pass, and stays
+ * the film's; the executor adds to it with each pass's samples, MT-safe for tiles that do not overlap.
+ **/
+struct WavefrontDeepBins {
+    float* data = nullptr;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint32_t slotCount = kWavefrontDefaultDeepSlots;
+    // How far apart, in view depth, two fragments may lie and still share a bin.
+    float mergeDistance = 0.001f;
+
+    std::size_t pixelFloats() const
+    {
+        return kKernelDeepHeaderFloats + std::size_t(slotCount) * kKernelDeepBinFloats;
+    }
+
+    // Pixel (x, y)'s header, whose second float is how many of its bins are in use.
+    float* pixel(std::uint32_t x,
+                 std::uint32_t y) const
+    {
+        return data + (std::size_t(y) * width + x) * pixelFloats();
+    }
+
+    // The bin'th bin of pixel (x, y), front to back.
+    float* bin(std::uint32_t x,
+               std::uint32_t y,
+               std::uint32_t bin) const
+    {
+        return pixel(x, y) + kKernelDeepHeaderFloats + std::size_t(bin) * kKernelDeepBinFloats;
+    }
+};
+
 /**
  * @brief Receives what an executor renders.
  **/
@@ -395,6 +433,15 @@ public:
     virtual WavefrontAovs aovs() const
     {
         return wavefrontBaseAovs();
+    }
+
+    /**
+     * @brief Where a CPU executor keeps the fragments of a frame whose aovs() hold UtilityAov::Deep; null for a
+     * film that keeps none. The GPU executor ignores it.
+     **/
+    virtual const WavefrontDeepBins* deepBins() const
+    {
+        return nullptr;
     }
 
     // Whether the passDrawn() that follows the pass now drawing will show it to readers.

@@ -169,6 +169,8 @@ struct KernelShadeParams {
     // The camera rays aovOut holds, the light group planes after its AOVs, and the plane of what surfaces
     // show themselves, or kKernelNoLightGroup.
     std::uint32_t aovLayout[4];
+    // Nonzero for a deep frame, whose camera rays go on through the surfaces that do not end them.
+    std::uint32_t deep[4];
 };
 
 static_assert(sizeof(KernelShadeParams) <= 128, "KernelShadeParams must fit the 128 bytes of push constants every device has");
@@ -286,6 +288,34 @@ struct KernelCryptomatteParams {
     std::uint32_t filmWidth;
     std::uint32_t filmHeight;
     std::uint32_t slotCount;
+    std::uint32_t padding;
+};
+
+// kHeaderFloats and kBinFloats in Kernels/DeepBins.slang: the floats of a pixel's deep header and of each of its bins.
+const std::uint32_t kKernelDeepHeaderFloats = 2;
+const std::uint32_t kKernelDeepBinFloats = 8;
+// Where a bin keeps the sum of its fragments' weight times depth, their weight, weight times colour (three floats)
+// and weight times alpha, and where a pixel's header keeps the weight of all its samples and its bins in use.
+const std::uint32_t kKernelDeepZSum = 0;
+const std::uint32_t kKernelDeepWeightSum = 1;
+const std::uint32_t kKernelDeepColor = 2;
+const std::uint32_t kKernelDeepAlpha = 5;
+const std::uint32_t kKernelDeepPixelWeight = 0;
+const std::uint32_t kKernelDeepBinsUsed = 1;
+
+// Mirrors DeepBinsParams in Kernels/DeepBins.slang.
+struct KernelDeepBinsParams {
+    std::uint32_t count;
+    std::uint32_t bounce;
+    std::uint32_t continues;
+    std::uint32_t tileX;
+    std::uint32_t tileY;
+    std::uint32_t tileWidth;
+    std::uint32_t filmWidth;
+    std::uint32_t filmHeight;
+    std::uint32_t slotCount;
+    std::uint32_t sampleTag;
+    float mergeDistance;
     std::uint32_t padding;
 };
 
@@ -585,6 +615,24 @@ void runCryptomatteKernel(const KernelCryptomatteParams& params,
                           const std::uint32_t* ids,
                           std::uint32_t* slotTable,
                           float* totals);
+
+/**
+ * @brief Runs the C++ build of DeepBins.slang over the params.count rays of one bounce of a deep frame, after the
+ * bounce was shaded: records each camera ray's hit as a fragment in the bins of its pixel, bins being
+ * params.slotCount bins of kKernelDeepBinFloats floats behind a kKernelDeepHeaderFloats header for every pixel of
+ * the film. nextPaths is read and written when params.continues is set. MT-safe for tiles that do not overlap.
+ **/
+void runDeepBinsKernel(const KernelDeepBinsParams& params,
+                       const float* rays,
+                       const float* hitSurface,
+                       const std::uint32_t* hitIds,
+                       const float* colorOut,
+                       const std::uint32_t* paths,
+                       const float* nextRays,
+                       std::uint32_t* nextPaths,
+                       const float* weights,
+                       const float* cameraRows,
+                       float* bins);
 
 NATRON_NAMESPACE_EXIT
 

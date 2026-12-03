@@ -1128,13 +1128,14 @@ TEST_F(USDRenderNodeTest, ASummaryReadWhileTheHashMovesIsReadAgainForTheScope)
     } hookRelease { state, false };
 
     ASSERT_TRUE(entered.wait_for(std::chrono::seconds(30)) == std::future_status::ready) << "frame 2's summary was not read for the scope";
+    // Taken while the read is held: once released, the worker may read it again before pending returns.
+    const std::uint64_t evaluationsAtDrop = USDRender::settingsSummaryEvaluationCount();
     // The Headlight is outside the settings scope: the hash moves, the scope key holds.
     headlight->setValue(!headlight->getValue());
     EXPECT_NE(hashBefore, node->getHashValue());
     hookRelease.now();
     EXPECT_EQ((double)kHeight, pending.get().y2);
 
-    const std::uint64_t evaluationsAtDrop = USDRender::settingsSummaryEvaluationCount();
     settleSceneJobs();
     EXPECT_LT(evaluationsAtDrop, USDRender::settingsSummaryEvaluationCount());
 

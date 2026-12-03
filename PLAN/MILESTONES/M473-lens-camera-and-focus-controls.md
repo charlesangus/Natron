@@ -57,7 +57,7 @@ Deps: M292 - Traced Lens Bokeh.
 
 ## Phase 473.3: Size, coverage and highlights
 
-- [ ] M473.P3.T1 — Size Scale and Lens Coverage
+- [x] M473.P3.T1 — Size Scale and Lens Coverage
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/Defocus.{h,cpp}`, `Engine/Nodes/Filter/LensTable.{h,cpp}`, `Engine/Nodes/Filter/LensTableCache.{h,cpp}`, `Engine/Nodes/Filter/LensAberration.{h,cpp}`, `Tests/Native/NativeZDefocus_Test.cpp`
   - approach: `sizeScale` multiplies the signed CoC after the Lens-mode computation and before `maxSize`. u stays from the unscaled geometry, so the shape is unchanged. `lensCoverage` multiplies ρ before the table lookup. The table bakes field radii up to max(1, coverage), which goes into the cache key. Procedural lenses scale M133's cat-eye position by it.
   - verify: tests: sizeScale 2 doubles every slice's diameter; coverage 0 gives every cell the ρ = 0 kernel; coverage 1 is bit-identical to M292; coverage 2 at ρ = 0.5 equals coverage 1 at ρ = 1 within 1e-6.

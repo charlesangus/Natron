@@ -212,15 +212,25 @@ struct Leg {
  **/
 class PreparedOverlayMapChain {
 public:
-    // As OverlayMapChain::mapPoint.
-    Result mapPoint(const Point& in, Point* out, std::vector<Point>* seeds = 0) const;
+    /**
+     * @brief As OverlayMapChain::mapPoint. With pendingLegs, a pending leg moves no point instead
+     * of making the whole result pending, and sets *pendingLegs; an overlay then draws and takes
+     * events through the legs that are ready.
+     **/
+    Result mapPoint(const Point& in, Point* out, std::vector<Point>* seeds = 0, bool* pendingLegs = 0) const;
 
-    // As OverlayMapChain::mapPolyline.
+    // As OverlayMapChain::mapPolyline, with pendingLegs as in mapPoint.
     Result mapPolyline(const std::vector<Point>& points,
                        bool closed,
                        double tolerancePx,
                        double viewportScale,
-                       std::vector<std::vector<Point>>* runs) const;
+                       std::vector<std::vector<Point>>* runs,
+                       bool* pendingLegs = 0) const;
+
+    std::size_t legCount() const
+    {
+        return _steps.size();
+    }
 
     // Whether every leg is settled, and so whether the chain may be kept for later mappings.
     bool settled() const;
@@ -324,6 +334,44 @@ private:
     bool _inverted = false;
     std::shared_ptr<PreparedCache> _cache;
 };
+
+/**
+ * @brief Seeds for mapping a viewer point back through inverse, the inverted forward chain, to
+ * near source, a point of the overlay's space: one per inverse leg, each the point that leg should
+ * land on, from mapping source through forward leg by leg. Pending legs pass the point through.
+ * False when source has no image through forward.
+ **/
+bool inverseSeedsFrom(const PreparedOverlayMapChain& forward, const Point& source, std::vector<Point>* inverseSeeds);
+
+/**
+ * @brief Maps target back through inverse once per seed set (as inverseSeedsFrom makes, or as a
+ * previous call returned in seeds), plus once unseeded, and keeps the usable preimage nearest
+ * reference when there is one, else the first. Where a warp folds, several preimages exist and
+ * the seed picks which one a leg finds. Pending legs move no point and set *pendingLegs. On
+ * success *seeds holds the chosen mapping's per-leg results, the seeds for the next event.
+ **/
+Result invertPoint(const PreparedOverlayMapChain& inverse,
+                   const Point& target,
+                   const std::vector<std::vector<Point>>& seedSets,
+                   const Point* reference,
+                   Point* out,
+                   std::vector<Point>* seeds,
+                   bool* pendingLegs);
+
+/**
+ * @brief The overlay space's canonical units per screen pixel along x and y at target, from
+ * central differences of inverse over one screen pixel, which is pixelX by pixelY canonical
+ * units of the viewed space: each is the reach along that axis of the preimage of a one-pixel
+ * circle, so hit tolerances stay one pixel on screen however the chain stretches. A side that
+ * does not map falls back to a one-sided difference. False when an axis has neither.
+ **/
+bool inversePixelScale(const PreparedOverlayMapChain& inverse,
+                       const Point& target,
+                       const std::vector<Point>& seeds,
+                       double pixelX,
+                       double pixelY,
+                       double* scaleX,
+                       double* scaleY);
 } // namespace OverlayPointMap
 
 NATRON_NAMESPACE_EXIT

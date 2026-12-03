@@ -664,7 +664,8 @@ PreparedOverlayMapChain::mapStep(const Step& step,
 Result
 PreparedOverlayMapChain::mapPoint(const Point& in,
                                   Point* out,
-                                  std::vector<Point>* seeds) const
+                                  std::vector<Point>* seeds,
+                                  bool* pendingLegs) const
 {
     Point p = in;
     bool pending = false;
@@ -698,7 +699,10 @@ PreparedOverlayMapChain::mapPoint(const Point& in,
         p = next;
     }
     if (pending) {
-        return ePending;
+        if (!pendingLegs) {
+            return ePending;
+        }
+        *pendingLegs = true;
     }
     *out = p;
 
@@ -710,14 +714,15 @@ PreparedOverlayMapChain::mapPolyline(const std::vector<Point>& points,
                                      bool closed,
                                      double tolerancePx,
                                      double viewportScale,
-                                     std::vector<std::vector<Point>>* runs) const
+                                     std::vector<std::vector<Point>>* runs,
+                                     bool* pendingLegs) const
 {
     // Samples arrive in nearly curve order, so each leg's last answer is a close seed for the next
     // sample's numeric inverse.
     std::vector<Point> seeds;
     const SeededPointFn fn = [&](const Point& in, const Point& /*seed*/, Point* out) {
         std::vector<Point> trial = seeds;
-        const Result result = mapPoint(in, out, &trial);
+        const Result result = mapPoint(in, out, &trial, pendingLegs);
         if (isUsable(result)) {
             seeds.swap(trial);
         }
@@ -939,6 +944,154 @@ OverlayMapChain::mapPolyline(double time,
 
     return prepared->mapPolyline(points, closed, tolerancePx, viewportScale, runs);
 }
+
+bool
+inverseSeedsFrom(const PreparedOverlayMapChain& forward,
+                 const Point& source,
+                 std::vector<Point>* inverseSeeds)
+{
+    std::vector<Point> forwardSeeds;
+    Point image = source;
+    bool pending = false;
+
+    if (!isUsable(forward.mapPoint(source, &image, &forwardSeeds, &pending))) {
+        return false;
+    }
+    // Inverse leg k undoes forward leg n - 1 - k, so it lands on that leg's input: the output of
+    // the forward leg before it, or source itself for the first forward leg.
+    const std::size_t n = forwardSeeds.size();
+    inverseSeeds->resize(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t forwardLeg = n - 1 - k;
+        (*inverseSeeds)[k] = (forwardLeg > 0) ? forwardSeeds[forwardLeg - 1] : source;
+    }
+
+    return true;
+}
+
+Result
+invertPoint(const PreparedOverlayMapChain& inverse,
+            const Point& target,
+            const std::vector<std::vector<Point>>& seedSets,
+            const Point* reference,
+            Point* out,
+            std::vector<Point>* seeds,
+            bool* pendingLegs)
+{
+    Result best = eUnmappable;
+    double bestDistance = std::numeric_limits<double>::infinity();
+    Point bestPoint = target;
+    std::vector<Point> bestSeeds;
+    bool bestPending = false;
+    const std::size_t n = inverse.legCount();
+
+    for (std::size_t attempt = 0; attempt <= seedSets.size(); ++attempt) {
+        std::vector<Point> trialSeeds;
+        if (attempt < seedSets.size()) {
+            if (seedSets[attempt].size() != n) {
+                continue;
+            }
+            trialSeeds = seedSets[attempt];
+        } else {
+            trialSeeds.assign(n, target);
+        }
+        Point p = target;
+        bool pending = false;
+        const Result result = inverse.mapPoint(target, &p, &trialSeeds, &pending);
+        if (!isUsable(result) || !isFinite(p)) {
+            continue;
+        }
+        const double d = reference ? distance(p, *reference) : 0.;
+        if (isUsable(best) && !(d < bestDistance)) {
+            continue;
+        }
+        best = result;
+        bestDistance = d;
+        bestPoint = p;
+        bestSeeds.swap(trialSeeds);
+        bestPending = pending;
+        if (!reference) {
+            break;
+        }
+    }
+    if (!isUsable(best)) {
+        return best;
+    }
+    *out = bestPoint;
+    if (seeds) {
+        seeds->swap(bestSeeds);
+    }
+    if (bestPending && pendingLegs) {
+        *pendingLegs = true;
+    }
+
+    return best;
+} // invertPoint
+
+bool
+inversePixelScale(const PreparedOverlayMapChain& inverse,
+                  const Point& target,
+                  const std::vector<Point>& seeds,
+                  double pixelX,
+                  double pixelY,
+                  double* scaleX,
+                  double* scaleY)
+{
+    if (!(pixelX > 0.) || !(pixelY > 0.)) {
+        return false;
+    }
+    std::vector<Point> centreSeeds = seeds;
+    if (centreSeeds.size() != inverse.legCount()) {
+        centreSeeds.assign(inverse.legCount(), target);
+    }
+    bool pending = false;
+    Point centre = target;
+    std::vector<Point> centreOut = centreSeeds;
+    if (!isUsable(inverse.mapPoint(target, &centre, &centreOut, &pending))) {
+        return false;
+    }
+    // The preimage's change per screen pixel along one screen axis.
+    const auto column = [&](double dx, double dy, Point* d) {
+        Point lo = target, hi = target;
+        lo.x -= dx;
+        lo.y -= dy;
+        hi.x += dx;
+        hi.y += dy;
+        Point loOut = centre, hiOut = centre;
+        std::vector<Point> loSeeds = centreOut;
+        std::vector<Point> hiSeeds = centreOut;
+        bool p = false;
+        const bool loOk = isUsable(inverse.mapPoint(lo, &loOut, &loSeeds, &p)) && isFinite(loOut);
+        const bool hiOk = isUsable(inverse.mapPoint(hi, &hiOut, &hiSeeds, &p)) && isFinite(hiOut);
+        if (loOk && hiOk) {
+            d->x = 0.5 * (hiOut.x - loOut.x);
+            d->y = 0.5 * (hiOut.y - loOut.y);
+        } else if (hiOk) {
+            d->x = hiOut.x - centre.x;
+            d->y = hiOut.y - centre.y;
+        } else if (loOk) {
+            d->x = centre.x - loOut.x;
+            d->y = centre.y - loOut.y;
+        } else {
+            return false;
+        }
+
+        return true;
+    };
+    Point cx, cy;
+    if (!column(pixelX, 0., &cx) || !column(0., pixelY, &cy)) {
+        return false;
+    }
+    const double sx = std::hypot(cx.x, cy.x);
+    const double sy = std::hypot(cx.y, cy.y);
+    if (!(sx > 0.) || !(sy > 0.) || !std::isfinite(sx) || !std::isfinite(sy)) {
+        return false;
+    }
+    *scaleX = sx;
+    *scaleY = sy;
+
+    return true;
+} // inversePixelScale
 } // namespace OverlayPointMap
 
 NATRON_NAMESPACE_EXIT

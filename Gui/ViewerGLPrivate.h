@@ -44,6 +44,8 @@ CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/Image.h"
+#include "Engine/OverlayDrawListMap.h"
+#include "Engine/OverlayPointMap.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
 
@@ -251,6 +253,27 @@ struct ViewerGL::Implementation
     std::map<const OverlayDrawList*, std::unique_ptr<NodeOverlayRenderer>> overlayRenderers;
     std::set<const OverlayDrawList*> overlayRenderersDrawn;
     unsigned long long overlayUploadsReleased;
+    // The placement the overlay being drawn goes through when a leg of it is non-linear.
+    struct OverlayMapping {
+        bool active = false;
+        OverlayPointMap::OverlayMapChain chain;
+        double time = 0.;
+        ViewIdx view;
+        const Node* node = nullptr;
+        GLdouble modelview[16];
+    };
+    OverlayMapping overlayMapping;
+    // One mapper per draw list drawn mapped, dropped with the list's renderer.
+    struct OverlayMapperEntry {
+        std::unique_ptr<OverlayDrawListMap::Mapper> mapper;
+        const Node* node = nullptr;
+    };
+    std::map<const OverlayDrawList*, OverlayMapperEntry> overlayMappers;
+    std::set<const OverlayDrawList*> overlayMappersDrawn;
+    bool overlayMappingPending = false;
+    bool pixelScaleOverridden = false;
+    double pixelScaleOverrideX = 1.;
+    double pixelScaleOverrideY = 1.;
     OverlayImageRenderer overlayImageRenderer;
     QPoint lastMousePosition; //< in widget coordinates
     QPointF lastDragStartPos; //< in zoom coordinates

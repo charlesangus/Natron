@@ -80,6 +80,7 @@
 #include "Engine/Nodes/Transform/STMap.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarp.h"
 #include "Engine/Nodes/Transform/Transform.h"
+#include "Engine/OverlayDrawListMap.h"
 #include "Engine/OverlayMapFetch.h"
 #include "Engine/OverlayPointMap.h"
 #include "Engine/Plugin.h"
@@ -1530,4 +1531,330 @@ TEST_F(PreparedOverlayMapTest, ConcurrentMappingAgrees)
         }
     }
     EXPECT_EQ(prepared.get(), chain.prepare(kTime, ViewIdx(0)).get());
+}
+
+namespace {
+OverlayDrawList::Point
+listPoint(double x,
+          double y)
+{
+    OverlayDrawList::Point p;
+
+    p.x = x;
+    p.y = y;
+
+    return p;
+}
+
+std::vector<OverlayDrawList::Point>
+primitivePointsOf(const OverlayDrawList& list,
+                  std::size_t index)
+{
+    const OverlayDrawList::Primitive& p = list.primitives()[index];
+
+    return std::vector<OverlayDrawList::Point>(list.points().begin() + p.first, list.points().begin() + p.first + p.count);
+}
+
+void
+expectSamePoints(const std::vector<OverlayDrawList::Point>& expected,
+                 const std::vector<OverlayDrawList::Point>& got,
+                 const char* what)
+{
+    ASSERT_EQ(expected.size(), got.size()) << what;
+    for (std::size_t i = 0; i < expected.size(); ++i) {
+        EXPECT_EQ(expected[i].x, got[i].x) << what << " point " << i;
+        EXPECT_EQ(expected[i].y, got[i].y) << what << " point " << i;
+    }
+}
+
+// Three deformable curves, the middle one at offset, in the warped region of the dot fixtures.
+void
+buildCurves(OverlayDrawList* list,
+            double offset)
+{
+    list->clear();
+    list->addPolyline({ listPoint(30., 20.), listPoint(50., 22.), listPoint(60., 40.) }, false);
+    list->addPolyline({ listPoint(35. + offset, 45.), listPoint(55. + offset, 50.), listPoint(70. + offset, 30.) }, false);
+    list->addPolyline({ listPoint(25., 60.), listPoint(45., 62.), listPoint(65., 70.) }, true);
+}
+} // namespace
+
+TEST_F(PreparedOverlayMapTest, MappedCopyMatchesPerPointMapping)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    const OverlayPointMap::OverlayMapChain chain = chainOf({ { lens, kLensDistortionInputSource } });
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr prepared = chain.prepare(kTime, ViewIdx(0));
+    ASSERT_TRUE(bool(prepared));
+
+    OverlayDrawList list;
+    list.addPoints({ listPoint(35., 25.), listPoint(64., 48.) });
+    list.addHandle(3, 48.25, 38.75);
+    list.addText(80., 60., "label");
+    OverlayDrawList::AnchoredShape cross;
+    list.addAnchoredShape(40.5, 30.5, 1., 0., cross);
+    const std::vector<OverlayDrawList::Point> curve = { listPoint(30., 20.), listPoint(50., 22.), listPoint(60., 40.) };
+    list.addPolyline(curve, false);
+
+    const double kPixelsPerUnit = 2.;
+    OverlayDrawList mapped;
+    bool pending = false;
+    OverlayDrawListMap::mapList(*prepared, list, OverlayDrawListMap::kDefaultTolerancePx, kPixelsPerUnit, &mapped, &pending);
+    EXPECT_FALSE(pending);
+    ASSERT_EQ(list.primitives().size(), mapped.primitives().size());
+
+    // Anchors land where the chain maps them one by one, and keep their handle id and text.
+    for (std::size_t i = 0; i < 4; ++i) {
+        const std::vector<OverlayDrawList::Point> sourcePoints = primitivePointsOf(list, i);
+        const std::vector<OverlayDrawList::Point> mappedPoints = primitivePointsOf(mapped, i);
+        ASSERT_EQ(sourcePoints.size(), mappedPoints.size()) << "primitive " << i;
+        for (std::size_t j = 0; j < sourcePoints.size(); ++j) {
+            Point expected = pt(sourcePoints[j].x, sourcePoints[j].y);
+            ASSERT_EQ(OverlayPointMap::eMapped, foldPerPoint(chain, expected, &expected));
+            EXPECT_LE(dist(expected, pt(mappedPoints[j].x, mappedPoints[j].y)), 1e-6) << "primitive " << i << " point " << j;
+        }
+    }
+    EXPECT_EQ(3, mapped.primitives()[1].handleId);
+    EXPECT_EQ(std::string("label"), mapped.primitives()[2].text);
+
+    // The anchored shape turns as the chain turns a step of one screen pixel along its direction.
+    Point lo = pt(40.5 - 1. / kPixelsPerUnit, 30.5), hi = pt(40.5 + 1. / kPixelsPerUnit, 30.5);
+    ASSERT_EQ(OverlayPointMap::eMapped, foldPerPoint(chain, lo, &lo));
+    ASSERT_EQ(OverlayPointMap::eMapped, foldPerPoint(chain, hi, &hi));
+    const OverlayDrawList::Primitive& shape = mapped.primitives()[3];
+    EXPECT_NEAR(std::atan2(hi.y - lo.y, hi.x - lo.x), std::atan2(shape.directionY, shape.directionX), 1e-4);
+    EXPECT_GT(std::abs(shape.directionY), 0.);
+
+    // The curve is the chain's own subdivided mapping of it, so it bends with the image.
+    std::vector<Point> curvePoints;
+    for (const OverlayDrawList::Point& p : curve) {
+        curvePoints.push_back(pt(p.x, p.y));
+    }
+    std::vector<std::vector<Point>> runs;
+    prepared->mapPolyline(curvePoints, false, OverlayDrawListMap::kDefaultTolerancePx, kPixelsPerUnit, &runs);
+    ASSERT_EQ((std::size_t)1, runs.size());
+    const std::vector<OverlayDrawList::Point> mappedCurve = primitivePointsOf(mapped, 4);
+    ASSERT_EQ(runs[0].size(), mappedCurve.size());
+    EXPECT_GE(mappedCurve.size(), curve.size());
+    for (std::size_t j = 0; j < mappedCurve.size(); ++j) {
+        EXPECT_EQ(runs[0][j].x, mappedCurve[j].x) << "curve point " << j;
+        EXPECT_EQ(runs[0][j].y, mappedCurve[j].y) << "curve point " << j;
+    }
+    Point end = pt(curve.back().x, curve.back().y);
+    ASSERT_EQ(OverlayPointMap::eMapped, foldPerPoint(chain, end, &end));
+    EXPECT_LE(dist(end, pt(mappedCurve.back().x, mappedCurve.back().y)), 1e-6);
+}
+
+TEST_F(PreparedOverlayMapTest, MapperCachesAndRemapsOnlyTheEditedPrimitive)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    OverlayDrawListMap::Mapper::Request request;
+    request.chain = chainOf({ { lens, kLensDistortionInputSource } });
+    request.time = kTime;
+    request.view = ViewIdx(0);
+    request.pixelsPerUnit = 1.;
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr prepared = request.chain.prepare(kTime, ViewIdx(0));
+    ASSERT_TRUE(bool(prepared));
+
+    OverlayDrawListMap::Mapper mapper;
+    OverlayDrawList list;
+    buildCurves(&list, 0.);
+    mapper.update(list, request);
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    EXPECT_EQ(3ULL, mapper.mappingCount());
+    const OverlayDrawList& first = mapper.update(list, request);
+    EXPECT_TRUE(mapper.complete());
+    OverlayDrawList expected;
+    OverlayDrawListMap::mapList(*prepared, list, request.tolerancePx, request.pixelsPerUnit, &expected, 0);
+    ASSERT_EQ(expected.primitives().size(), first.primitives().size());
+    for (std::size_t i = 0; i < expected.primitives().size(); ++i) {
+        expectSamePoints(primitivePointsOf(expected, i), primitivePointsOf(first, i), "first mapping");
+    }
+
+    // An unchanged key maps nothing again, even for a list rebuilt with the same geometry.
+    const unsigned long long firstBuild = first.buildId();
+    EXPECT_EQ(firstBuild, mapper.update(list, request).buildId());
+    buildCurves(&list, 0.);
+    mapper.update(list, request);
+    EXPECT_TRUE(mapper.complete());
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    EXPECT_EQ(3ULL, mapper.mappingCount());
+
+    // Moving one curve maps that curve only; until it lands the copy keeps the curve's last mapping.
+    const std::vector<OverlayDrawList::Point> before = primitivePointsOf(mapper.mapped(), 1);
+    buildCurves(&list, 5.);
+    const OverlayDrawList& interim = mapper.update(list, request);
+    ASSERT_EQ((std::size_t)3, interim.primitives().size());
+    if (!mapper.complete()) {
+        expectSamePoints(before, primitivePointsOf(interim, 1), "held mapping");
+    }
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    EXPECT_EQ(4ULL, mapper.mappingCount());
+    const OverlayDrawList& edited = mapper.update(list, request);
+    EXPECT_TRUE(mapper.complete());
+    OverlayDrawListMap::mapList(*prepared, list, request.tolerancePx, request.pixelsPerUnit, &expected, 0);
+    ASSERT_EQ(expected.primitives().size(), edited.primitives().size());
+    for (std::size_t i = 0; i < expected.primitives().size(); ++i) {
+        expectSamePoints(primitivePointsOf(expected, i), primitivePointsOf(edited, i), "after the edit");
+    }
+    EXPECT_GT(std::abs(primitivePointsOf(edited, 1)[0].x - before[0].x), 1.);
+}
+
+TEST_F(OverlayPointMapTest, PendingLegsActAsIdentity)
+{
+    NodePtr source = dot(40, 30);
+    NodePtr lens = node(PLUGINID_NATRON_LENSDISTORTION, PLUGIN_MAJOR_NATRON_LENSDISTORTION, source, kLensDistortionInputSource);
+    NodePtr uv = createNodeAtMajor(getApp(), kTestPluginIDOverlayUV, -1);
+    NodePtr stmap = node(PLUGINID_NATRON_STMAP, PLUGIN_MAJOR_NATRON_STMAP);
+    ASSERT_TRUE(source && lens && uv && stmap);
+    ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamModel, std::string(kLensDistortionModelPFBarrel)));
+    ASSERT_TRUE(setKnobValues(lens, kLensDistortionParamPFC3, { 0.1 }));
+    connectNodes(uv, stmap, kSTMapInputUV, true);
+    connectNodes(lens, stmap, kSTMapInputSource, true);
+    ASSERT_TRUE(setChannelSelect(stmap, kSTMapParamChannelU, "rgba.R"));
+    ASSERT_TRUE(setChannelSelect(stmap, kSTMapParamChannelV, "rgba.G"));
+
+    OverlayPointMap::OverlayMapChain lensOnly;
+    lensOnly.append(lens->getEffectInstance(), kLensDistortionInputSource, OverlayPointMap::eDirectionForward);
+    OverlayPointMap::OverlayMapChain chain = lensOnly;
+    chain.append(stmap->getEffectInstance(), kSTMapInputSource, OverlayPointMap::eDirectionForward);
+
+    // Prepared before the UV copy is fetched, the STMap leg stays pending in this prepared chain.
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr prepared = chain.prepare(kTime, ViewIdx(0));
+    ASSERT_TRUE(bool(prepared));
+    ASSERT_FALSE(prepared->settled());
+    const Point p = pt(35., 25.);
+    Point strict = p;
+    EXPECT_EQ(OverlayPointMap::ePending, prepared->mapPoint(p, &strict));
+
+    Point expected = p;
+    ASSERT_EQ(OverlayPointMap::eMapped, foldPerPoint(lensOnly, p, &expected));
+    Point lenient = p;
+    bool pendingLegs = false;
+    EXPECT_EQ(OverlayPointMap::eMapped, prepared->mapPoint(p, &lenient, 0, &pendingLegs));
+    EXPECT_TRUE(pendingLegs);
+    EXPECT_LE(dist(expected, lenient), 1e-6);
+
+    // A draw list maps through the legs that are ready and reports the pending one.
+    OverlayDrawList list;
+    list.addPoint(p.x, p.y);
+    list.addPolyline({ listPoint(30., 20.), listPoint(50., 22.), listPoint(60., 40.) }, false);
+    OverlayDrawList mapped;
+    bool pending = false;
+    OverlayDrawListMap::mapList(*prepared, list, OverlayDrawListMap::kDefaultTolerancePx, 1., &mapped, &pending);
+    EXPECT_TRUE(pending);
+    ASSERT_EQ((std::size_t)2, mapped.primitives().size());
+    const std::vector<OverlayDrawList::Point> point = primitivePointsOf(mapped, 0);
+    ASSERT_EQ((std::size_t)1, point.size());
+    EXPECT_LE(dist(expected, pt(point[0].x, point[0].y)), 1e-6);
+
+    // The pen maps back through the ready legs too.
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr inverse = chain.inverted().prepare(kTime, ViewIdx(0));
+    ASSERT_TRUE(bool(inverse));
+    Point back = expected;
+    std::vector<Point> seeds;
+    bool inversePending = false;
+    if (!inverse->settled()) {
+        EXPECT_TRUE(OverlayPointMap::isUsable(OverlayPointMap::invertPoint(*inverse, expected, std::vector<std::vector<Point>>(), 0, &back, &seeds, &inversePending)));
+        EXPECT_TRUE(inversePending);
+        EXPECT_LE(dist(back, p), 1e-3);
+    }
+    EXPECT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
+}
+
+TEST_F(PreparedOverlayMapTest, PenMapsBackLegByLeg)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    const OverlayPointMap::OverlayMapChain chain = chainOf({ { lens, kLensDistortionInputSource }, { warp, kSplineWarpInputSource } });
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr forward = chain.prepare(kTime, ViewIdx(0));
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr inverse = chain.inverted().prepare(kTime, ViewIdx(0));
+    ASSERT_TRUE(forward && inverse);
+
+    int mapped = 0;
+    for (const Point& p : kPreparedPoints) {
+        Point pen = p;
+        if (forward->mapPoint(p, &pen) != OverlayPointMap::eMapped) {
+            continue;
+        }
+        ++mapped;
+
+        // Seeded from the handle the pen is over.
+        std::vector<Point> handleSeeds;
+        ASSERT_TRUE(OverlayPointMap::inverseSeedsFrom(*forward, p, &handleSeeds));
+        ASSERT_EQ((std::size_t)2, handleSeeds.size());
+        Point back = pen;
+        std::vector<Point> seeds;
+        bool pending = false;
+        ASSERT_TRUE(OverlayPointMap::isUsable(OverlayPointMap::invertPoint(*inverse, pen, { handleSeeds }, &p, &back, &seeds, &pending))) << p.x << "," << p.y;
+        EXPECT_FALSE(pending);
+        EXPECT_LE(dist(back, p), 1e-2) << p.x << "," << p.y;
+        ASSERT_EQ((std::size_t)2, seeds.size());
+
+        // Then from the last preimage, as the pen moves on by a pixel.
+        Point next = pt(pen.x + 1., pen.y);
+        Point nextBack = next;
+        std::vector<Point> nextSeeds;
+        ASSERT_TRUE(OverlayPointMap::isUsable(OverlayPointMap::invertPoint(*inverse, next, { seeds }, &back, &nextBack, &nextSeeds, &pending)));
+        Point again = nextBack;
+        ASSERT_EQ(OverlayPointMap::eMapped, forward->mapPoint(nextBack, &again));
+        EXPECT_LE(dist(again, next), 1e-2) << p.x << "," << p.y;
+    }
+    EXPECT_GT(mapped, 0);
+}
+
+TEST_F(PreparedOverlayMapTest, PenPixelScaleFollowsTheLensJacobian)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    const OverlayPointMap::OverlayMapChain chain = chainOf({ { lens, kLensDistortionInputSource } });
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr forward = chain.prepare(kTime, ViewIdx(0));
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr inverse = chain.inverted().prepare(kTime, ViewIdx(0));
+    ASSERT_TRUE(forward && inverse);
+
+    const double kPixel = 0.5;
+    int checked = 0;
+    for (const Point& p : { pt(10., 10.), pt(64., 48.), pt(110., 80.) }) {
+        Point pen = p;
+        if (forward->mapPoint(p, &pen) != OverlayPointMap::eMapped) {
+            continue;
+        }
+        // The forward Jacobian at p, inverted, is the inverse's Jacobian at the pen.
+        const double h = 1e-3;
+        Point xl = pt(p.x - h, p.y), xh = pt(p.x + h, p.y), yl = pt(p.x, p.y - h), yh = pt(p.x, p.y + h);
+        ASSERT_EQ(OverlayPointMap::eMapped, forward->mapPoint(xl, &xl));
+        ASSERT_EQ(OverlayPointMap::eMapped, forward->mapPoint(xh, &xh));
+        ASSERT_EQ(OverlayPointMap::eMapped, forward->mapPoint(yl, &yl));
+        ASSERT_EQ(OverlayPointMap::eMapped, forward->mapPoint(yh, &yh));
+        const double a = (xh.x - xl.x) / (2. * h), b = (yh.x - yl.x) / (2. * h);
+        const double c = (xh.y - xl.y) / (2. * h), d = (yh.y - yl.y) / (2. * h);
+        const double det = a * d - b * c;
+        ASSERT_GT(std::abs(det), 1e-9);
+        const double i00 = d / det, i01 = -b / det, i10 = -c / det, i11 = a / det;
+        const double expectedX = std::hypot(i00 * kPixel, i01 * kPixel);
+        const double expectedY = std::hypot(i10 * kPixel, i11 * kPixel);
+
+        std::vector<Point> seeds;
+        ASSERT_TRUE(OverlayPointMap::inverseSeedsFrom(*forward, p, &seeds));
+        double scaleX = 0., scaleY = 0.;
+        ASSERT_TRUE(OverlayPointMap::inversePixelScale(*inverse, pen, seeds, kPixel, kPixel, &scaleX, &scaleY));
+        EXPECT_NEAR(expectedX, scaleX, 1e-2 * expectedX) << p.x << "," << p.y;
+        EXPECT_NEAR(expectedY, scaleY, 1e-2 * expectedY) << p.x << "," << p.y;
+        ++checked;
+    }
+    EXPECT_GT(checked, 0);
+
+    // Unlike the global zoom, the scale differs across the lens.
+    double centreX = 0., centreY = 0., edgeX = 0., edgeY = 0.;
+    Point centre = pt(64., 48.), edge = pt(110., 80.);
+    ASSERT_TRUE(OverlayPointMap::isUsable(forward->mapPoint(centre, &centre)));
+    ASSERT_TRUE(OverlayPointMap::isUsable(forward->mapPoint(edge, &edge)));
+    ASSERT_TRUE(OverlayPointMap::inversePixelScale(*inverse, centre, std::vector<Point>(), 1., 1., &centreX, &centreY));
+    ASSERT_TRUE(OverlayPointMap::inversePixelScale(*inverse, edge, std::vector<Point>(), 1., 1., &edgeX, &edgeY));
+    EXPECT_NE(centreX, edgeX);
 }

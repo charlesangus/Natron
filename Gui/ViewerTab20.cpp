@@ -134,6 +134,12 @@ ViewerTab::drawOverlays(double time,
         // A retimed overlay is drawn dimmed: it shows another frame of its node, which cannot be edited from here.
         nodeUi->setOverlayLocked(placement.time != time);
 
+        // Draw lists go through the whole chain with the modelview as it is now; the matrix legs
+        // still apply below to overlays that draw with raw GL.
+        const bool mapped = !placement.chain.empty();
+        if (mapped) {
+            _imp->viewer->setOverlayMapping(placement.chain, time, view, it->get());
+        }
         const bool transformed = !placement.matrix.isIdentity();
         GLfloat oldMat[16];
         if (transformed) {
@@ -157,8 +163,32 @@ ViewerTab::drawOverlays(double time,
             glMatrixMode(GL_MODELVIEW);
             glLoadMatrixf(oldMat);
         }
+        if (mapped) {
+            _imp->viewer->clearOverlayMapping();
+        }
     }
 } // ViewerTab::drawOverlays
+
+namespace {
+// An event's override of the viewer's pixel scale ends with the event, before any paint reads it.
+class PixelScaleOverrideScope {
+public:
+    explicit PixelScaleOverrideScope(ViewerGL* viewer)
+        : _viewer(viewer)
+    {
+    }
+
+    ~PixelScaleOverrideScope()
+    {
+        if (_viewer) {
+            _viewer->clearPixelScaleOverride();
+        }
+    }
+
+private:
+    ViewerGL* _viewer;
+};
+} // anon namespace
 
 bool
 ViewerTab::overlayTimeAndPosition(const NodePtr& node,
@@ -174,11 +204,19 @@ ViewerTab::overlayTimeAndPosition(const NodePtr& node,
      * A retimed overlay takes no edits: they would key its node at a frame other than the one shown,
      * possibly a fractional one. Its dimmed colour says so.
      */
+    _imp->viewer->clearPixelScaleOverride();
     if (!placement.visible || (placement.time != viewerTime)) {
         return false;
     }
     double x = 0., y = 0.;
-    if (!mapToOverlaySpace(placement, pos.x(), pos.y(), keepBehind, &x, &y)) {
+    if (!placement.chain.empty()) {
+        QPointF mapped;
+        if (!_imp->mapPenThroughChain(node, placement, viewerTime, getCurrentView(), pos, &mapped)) {
+            return false;
+        }
+        x = mapped.x();
+        y = mapped.y();
+    } else if (!mapToOverlaySpace(placement, pos.x(), pos.y(), keepBehind, &x, &y)) {
         return false;
     }
     *time = placement.time;
@@ -196,13 +234,90 @@ ViewerTab::overlayTime(const NodePtr& node,
     const double viewerTime = getGui()->getApp()->getTimeLine()->currentFrame();
     const OverlayPathResult placement = _imp->resolveOverlay(viewerTime, getCurrentView(), node);
 
+    _imp->viewer->clearPixelScaleOverride();
     if (!placement.visible || (editable && (placement.time != viewerTime))) {
         return false;
+    }
+    if (!placement.chain.empty()) {
+        // A key acts where the pen last was, so it gets the pixel scale the pen had there.
+        std::map<const Node*, ViewerTabPrivate::PenInverse>::const_iterator found = _imp->penInverses.find(node.get());
+        if ((found != _imp->penInverses.end()) && found->second.hasPixelScale) {
+            _imp->viewer->setPixelScaleOverride(found->second.pixelScaleX, found->second.pixelScaleY);
+        }
     }
     *time = placement.time;
 
     return true;
 }
+
+bool
+ViewerTabPrivate::mapPenThroughChain(const NodePtr& node,
+                                     const OverlayPathResult& placement,
+                                     double time,
+                                     ViewIdx view,
+                                     const QPointF& pos,
+                                     QPointF* overlayPos)
+{
+    // How near a drawn handle the pen must be for that handle to pick the preimage at a fold.
+    const double kHandleSeedRadiusPx = 10.;
+    PenInverse& state = penInverses[node.get()];
+    Point target;
+
+    target.x = pos.x();
+    target.y = pos.y();
+
+    // Leg by leg through the inverted chain, as a pending leg moves no point: inverting the whole
+    // forward chain numerically would search through every leg at once and could land on any fold.
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr inverse = placement.chain.inverted().prepare(time, view);
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr forward = placement.chain.prepare(time, view);
+    std::vector<std::vector<Point>> seedSets;
+    Point reference;
+    bool hasReference = false;
+    double handleX = 0., handleY = 0.;
+    if (forward && viewer->nearestMappedOverlayAnchor(node.get(), pos.x(), pos.y(), kHandleSeedRadiusPx, &handleX, &handleY)) {
+        reference.x = handleX;
+        reference.y = handleY;
+        hasReference = true;
+        std::vector<Point> handleSeeds;
+        if (OverlayPointMap::inverseSeedsFrom(*forward, reference, &handleSeeds)) {
+            seedSets.push_back(handleSeeds);
+        }
+    }
+    if (state.valid) {
+        seedSets.push_back(state.seeds);
+        if (!hasReference) {
+            reference = state.position;
+            hasReference = true;
+        }
+    }
+
+    Point mapped = target;
+    std::vector<Point> seeds;
+    bool pendingLegs = false;
+    const bool usable = inverse && OverlayPointMap::isUsable(OverlayPointMap::invertPoint(*inverse, target, seedSets, hasReference ? &reference : 0, &mapped, &seeds, &pendingLegs));
+    if (usable) {
+        state.valid = true;
+        state.position = mapped;
+        state.seeds = seeds;
+        double pixelX = 1., pixelY = 1.;
+        viewer->getPixelScale(pixelX, pixelY);
+        double scaleX = 1., scaleY = 1.;
+        if (OverlayPointMap::inversePixelScale(*inverse, target, seeds, pixelX, pixelY, &scaleX, &scaleY)) {
+            state.hasPixelScale = true;
+            state.pixelScaleX = scaleX;
+            state.pixelScaleY = scaleY;
+        }
+    } else if (!state.valid) {
+        return false;
+    }
+    if (state.hasPixelScale) {
+        viewer->setPixelScaleOverride(state.pixelScaleX, state.pixelScaleY);
+    }
+    overlayPos->setX(state.position.x);
+    overlayPos->setY(state.position.y);
+
+    return true;
+} // ViewerTabPrivate::mapPenThroughChain
 
 bool
 ViewerTab::notifyOverlaysPenDown_internal(const NodePtr& node,
@@ -250,6 +365,7 @@ ViewerTab::notifyOverlaysPenDown(const RenderScale & renderScale,
                                  double pressure,
                                  double timestamp)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {
         return false;
     }
@@ -290,6 +406,7 @@ bool
 ViewerTab::overlaysClaimAltPenDown(const QPointF& pos,
                                    double timestamp)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if (!getGui()->getApp() || getGui()->getApp()->isClosing() || getGui()->getApp()->isShowingDialog()) {
         return false;
     }
@@ -342,6 +459,7 @@ ViewerTab::notifyOverlaysPenDoubleClick(const RenderScale & renderScale,
                                         const QPointF & viewportPos,
                                         const QPointF & pos)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {
         return false;
     }
@@ -427,6 +545,7 @@ ViewerTab::notifyOverlaysPenMotion(const RenderScale & renderScale,
                                    double pressure,
                                    double timestamp)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     bool didSomething = false;
 
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {
@@ -467,6 +586,7 @@ ViewerTab::notifyOverlaysWheel(const RenderScale& renderScale,
                                double delta,
                                const Qt::KeyboardModifiers& mods)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if (!getGui()->getApp() || getGui()->getApp()->isClosing()) {
         return false;
     }
@@ -516,6 +636,7 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
                                double pressure,
                                double timestamp)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     OverlayEditStepCloser stepCloser;
     bool didSomething = false;
 
@@ -579,7 +700,13 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
         if (!overlayTimeAndPosition(penDownOverlay, pos, &time, &transformPos, true)) {
             double x = pos.x();
             double y = pos.y();
-            mapToOverlaySpace(_imp->penDownPlacement, pos.x(), pos.y(), true, &x, &y);
+            std::map<const Node*, ViewerTabPrivate::PenInverse>::const_iterator held = _imp->penInverses.find(penDownOverlay.get());
+            if (!_imp->penDownPlacement.chain.empty() && (held != _imp->penInverses.end()) && held->second.valid) {
+                x = held->second.position.x;
+                y = held->second.position.y;
+            } else {
+                mapToOverlaySpace(_imp->penDownPlacement, pos.x(), pos.y(), true, &x, &y);
+            }
             time = _imp->penDownPlacement.time;
             transformPos = QPointF(x, y);
         }
@@ -761,6 +888,7 @@ bool
 ViewerTab::notifyOverlaysKeyDown(const RenderScale & renderScale,
                                  QKeyEvent* e)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     bool didSomething = false;
     GuiAppInstancePtr app = getGui()->getApp();
 
@@ -809,6 +937,7 @@ bool
 ViewerTab::notifyOverlaysKeyUp(const RenderScale & renderScale,
                                QKeyEvent* e)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     bool didSomething = false;
     GuiAppInstancePtr app = getGui()->getApp();
 
@@ -899,6 +1028,7 @@ bool
 ViewerTab::notifyOverlaysKeyRepeat(const RenderScale & renderScale,
                                    QKeyEvent* e)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {
         return false;
     }
@@ -927,6 +1057,7 @@ ViewerTab::notifyOverlaysKeyRepeat(const RenderScale & renderScale,
 bool
 ViewerTab::notifyOverlaysFocusGained(const RenderScale & renderScale)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {
         return false;
     }
@@ -975,6 +1106,7 @@ ViewerTab::notifyOverlaysFocusGained(const RenderScale & renderScale)
 bool
 ViewerTab::notifyOverlaysFocusLost(const RenderScale & renderScale)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     OverlayEditStepCloser stepCloser;
 
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {

@@ -28,6 +28,7 @@
 
 #include <algorithm> // min, max
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstring> // for std::memcpy, std::memset, std::strcmp, std::strchr
 #include <limits>
@@ -889,6 +890,8 @@ ViewerGL::drawOverlay(unsigned int mipmapLevel)
          */
         double time = getCurrentlyDisplayedTime();
         _imp->overlayRenderersDrawn.clear();
+        _imp->overlayMappersDrawn.clear();
+        _imp->overlayMappingPending = false;
         OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
         double drawStartMs = 0.;
         if (drawProbe) {
@@ -902,6 +905,16 @@ ViewerGL::drawOverlay(unsigned int mipmapLevel)
         if (drawProbe) {
             glFinish();
             drawProbe->notePass(drawStartMs, OverlayDrawProbe::nowMs());
+        }
+        if (_imp->overlayMappingPending) {
+            const QFont& f = font();
+            QFontMetrics fm(f);
+            QPointF pos;
+            {
+                QMutexLocker k(&_imp->zoomCtxMutex);
+                pos = _imp->zoomCtx.toZoomCoordinates(10, height() - 2 * fm.height());
+            }
+            renderText(pos.x(), pos.y(), tr("Overlay mapping pending"), QColor(200, 200, 0), f);
         }
 
         glCheckErrorIgnoreOSXBug();
@@ -4509,9 +4522,31 @@ ViewerGL::getPixelScale(double & xScale,
 {
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
+    if (_imp->pixelScaleOverridden) {
+        xScale = _imp->pixelScaleOverrideX;
+        yScale = _imp->pixelScaleOverrideY;
+
+        return;
+    }
     QMutexLocker l(&_imp->zoomCtxMutex);
     xScale = _imp->zoomCtx.screenPixelWidth();
     yScale = _imp->zoomCtx.screenPixelHeight();
+}
+
+void
+ViewerGL::setPixelScaleOverride(double xScale,
+                                double yScale)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    _imp->pixelScaleOverridden = true;
+    _imp->pixelScaleOverrideX = xScale;
+    _imp->pixelScaleOverrideY = yScale;
+}
+
+void
+ViewerGL::clearPixelScaleOverride()
+{
+    _imp->pixelScaleOverridden = false;
 }
 
 #ifdef OFX_EXTENSIONS_NATRON
@@ -4530,12 +4565,138 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
     assert(qApp && qApp->thread() == QThread::currentThread());
     assert(QOpenGLContext::currentContext() == context());
 
-    std::unique_ptr<NodeOverlayRenderer>& renderer = _imp->overlayRenderers[&list];
+    if (!_imp->overlayMapping.active) {
+        std::unique_ptr<NodeOverlayRenderer>& renderer = _imp->overlayRenderers[&list];
+        if (!renderer) {
+            renderer.reset(new NodeOverlayRenderer());
+        }
+        _imp->overlayRenderersDrawn.insert(&list);
+        renderer->draw(list, state, this);
+
+        return;
+    }
+
+    ViewerGLPrivate::OverlayMapperEntry& entry = _imp->overlayMappers[&list];
+    entry.node = _imp->overlayMapping.node;
+    std::unique_ptr<OverlayDrawListMap::Mapper>& mapper = entry.mapper;
+    if (!mapper) {
+        mapper.reset(new OverlayDrawListMap::Mapper());
+        ViewerGL* viewer = this;
+        // Runs on a pool thread; the mapper, which this viewer outlives, disarms it when destroyed.
+        mapper->setLandedCallback([viewer]() {
+            QMetaObject::invokeMethod(viewer, "update", Qt::QueuedConnection);
+        });
+    }
+    _imp->overlayMappersDrawn.insert(&list);
+
+    // Screen pixels per canonical unit of the viewed space, through the projection and the modelview
+    // the mapped copy draws with.
+    GLdouble projection[16];
+    GLint viewport[4];
+    glGetDoublev(GL_PROJECTION_MATRIX, projection);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    const GLdouble* m = _imp->overlayMapping.modelview;
+    const double a00 = projection[0] * m[0] + projection[4] * m[1];
+    const double a01 = projection[0] * m[4] + projection[4] * m[5];
+    const double a10 = projection[1] * m[0] + projection[5] * m[1];
+    const double a11 = projection[1] * m[4] + projection[5] * m[5];
+    const double ppuX = 0.5 * viewport[2] * std::hypot(a00, a01);
+    const double ppuY = 0.5 * viewport[3] * std::hypot(a10, a11);
+
+    OverlayDrawListMap::Mapper::Request request;
+    request.chain = _imp->overlayMapping.chain;
+    request.time = _imp->overlayMapping.time;
+    request.view = _imp->overlayMapping.view;
+    request.pixelsPerUnit = std::max(ppuX, ppuY);
+    const OverlayDrawList& mapped = mapper->update(list, request);
+    if (mapper->pending()) {
+        _imp->overlayMappingPending = true;
+    }
+
+    std::unique_ptr<NodeOverlayRenderer>& renderer = _imp->overlayRenderers[&mapped];
     if (!renderer) {
         renderer.reset(new NodeOverlayRenderer());
     }
-    _imp->overlayRenderersDrawn.insert(&list);
-    renderer->draw(list, state, this);
+    _imp->overlayRenderersDrawn.insert(&mapped);
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadMatrixd(_imp->overlayMapping.modelview);
+    renderer->draw(mapped, state, this);
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix();
+}
+
+void
+ViewerGL::setOverlayMapping(const OverlayPointMap::OverlayMapChain& chain,
+                            double time,
+                            ViewIdx view,
+                            const Node* node)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    _imp->overlayMapping.active = true;
+    _imp->overlayMapping.node = node;
+    _imp->overlayMapping.chain = chain;
+    _imp->overlayMapping.time = time;
+    _imp->overlayMapping.view = view;
+    glGetDoublev(GL_MODELVIEW_MATRIX, _imp->overlayMapping.modelview);
+    for (const OverlayPointMap::Leg& leg : chain.legs()) {
+        EffectInstancePtr effect = leg.effect.lock();
+        NodePtr node = effect ? effect->getNode() : NodePtr();
+        if (node) {
+            QObject::connect(node.get(), SIGNAL(overlayMapChanged()), this, SLOT(onOverlayMapChanged()), Qt::UniqueConnection);
+        }
+    }
+}
+
+void
+ViewerGL::clearOverlayMapping()
+{
+    _imp->overlayMapping.active = false;
+    _imp->overlayMapping.chain = OverlayPointMap::OverlayMapChain();
+    _imp->overlayMapping.node = nullptr;
+}
+
+bool
+ViewerGL::isOverlayMappingPending() const
+{
+    return _imp->overlayMappingPending;
+}
+
+void
+ViewerGL::onOverlayMapChanged()
+{
+    for (auto& entry : _imp->overlayMappers) {
+        entry.second.mapper->invalidatePending();
+    }
+    update();
+}
+
+bool
+ViewerGL::nearestMappedOverlayAnchor(const Node* node,
+                                     double x,
+                                     double y,
+                                     double radiusPx,
+                                     double* sourceX,
+                                     double* sourceY) const
+{
+    double pixelX = 1., pixelY = 1.;
+    {
+        QMutexLocker l(&_imp->zoomCtxMutex);
+        pixelX = _imp->zoomCtx.screenPixelWidth();
+        pixelY = _imp->zoomCtx.screenPixelHeight();
+    }
+    bool found = false;
+    double radius = radiusPx;
+    for (const auto& entry : _imp->overlayMappers) {
+        OverlayDrawList::Point source;
+        if ((entry.second.node == node) && entry.second.mapper->nearestAnchor(x, y, pixelX, pixelY, &radius, &source)) {
+            *sourceX = source.x;
+            *sourceY = source.y;
+            found = true;
+        }
+    }
+
+    return found;
 }
 
 void
@@ -4550,7 +4711,15 @@ ViewerGL::releaseUndrawnOverlayRenderers()
         it->second->releaseGLResources();
         it = _imp->overlayRenderers.erase(it);
     }
+    for (auto it = _imp->overlayMappers.begin(); it != _imp->overlayMappers.end();) {
+        if (_imp->overlayMappersDrawn.count(it->first)) {
+            ++it;
+        } else {
+            it = _imp->overlayMappers.erase(it);
+        }
+    }
     _imp->overlayRenderersDrawn.clear();
+    _imp->overlayMappersDrawn.clear();
 }
 
 qulonglong

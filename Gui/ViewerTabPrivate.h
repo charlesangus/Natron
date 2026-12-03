@@ -30,11 +30,13 @@
 
 #include <map>
 #include <set>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 #include <QElapsedTimer>
 #include <QMutex>
+#include <QPointF>
 #include <QTimer>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
@@ -243,6 +245,19 @@ struct ViewerTabPrivate
 
     mutable OverlayPathCache overlayPathCache;
 
+    // Per overlay node placed through a non-linear chain, where the pen last mapped back to: the
+    // seeds and fold choice for the next event, the position held while the pen is unmappable, and
+    // the pixel scale handed to key events.
+    struct PenInverse {
+        bool valid = false;
+        Point position;
+        std::vector<Point> seeds;
+        bool hasPixelScale = false;
+        double pixelScaleX = 1.;
+        double pixelScaleY = 1.;
+    };
+    std::map<const Node*, PenInverse> penInverses;
+
     ViewerTabPrivate(ViewerTab* publicInterface,
                      ViewerInstance* node);
 
@@ -280,6 +295,18 @@ struct ViewerTabPrivate
     OverlayPathResult resolveOverlay(double time,
                                      ViewIdx view,
                                      const NodePtr& node) const;
+
+    /**
+     * @brief Maps pos, in the viewed node's canonical space, back through placement's chain into
+     * node's overlay space, and sets the viewer's pixel scale override to the chain's local scale
+     * there. Holds the last position while pos is unmappable; false when there is none.
+     **/
+    bool mapPenThroughChain(const NodePtr& node,
+                            const OverlayPathResult& placement,
+                            double time,
+                            ViewIdx view,
+                            const QPointF& pos,
+                            QPointF* overlayPos);
 
     void getComponentsAvailabel(double time, ViewIdx view, std::set<ImageLayerDesc>* comps) const;
 

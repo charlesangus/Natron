@@ -334,12 +334,12 @@ try:
         # The source curve hugs the matte so the warp's displacement is nearly whole at the matte's corners.
         big = 1.1 * half
         src = make_square(ctx, corners(ax, ay, big), t)
-        # The destination equals the source except at the tested top right corner, which it pushes outwards,
+        # The destination equals the source except at the tested top right corner, which it pushes inwards,
         # so that corner's displacement is not lost to the shear of a symmetric reshape.
         sx = abs(mapping()[2])
-        push = 60.0 / math.sqrt(2.0) / sx
+        push = 40.0 / math.sqrt(2.0) / sx
         dst_pts = corners(ax, ay, big)
-        dst_pts[T_CORNER] = (dst_pts[T_CORNER][0] + push, dst_pts[T_CORNER][1] + push)
+        dst_pts[T_CORNER] = (dst_pts[T_CORNER][0] - push, dst_pts[T_CORNER][1] - push)
         dst = make_square(ctx, dst_pts, t)
         held["warp"] = sw
         link = sw.link(src, dst)

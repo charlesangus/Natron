@@ -47,7 +47,7 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-struct Settings {
+struct MergedOutputSettings {
     std::string fileType;
     std::string resize = kRenderOutputResizeNone;
     int resizeValue = 0;
@@ -60,7 +60,7 @@ struct Settings {
 struct Candidate {
     NodePtr output;
     std::string purpose;
-    Settings settings;
+    MergedOutputSettings settings;
     std::string baseName;
     std::string path;
 };
@@ -95,11 +95,11 @@ setChoice(const NodePtr& node,
 }
 
 // The node's value wins; the override fills what the node leaves neutral.
-Settings
+MergedOutputSettings
 mergeSettings(const NodePtr& output,
               const RenderOutputOverrides& overrides)
 {
-    Settings s;
+    MergedOutputSettings s;
     const std::vector<std::string>& extensions = OiioWriteSupport::writableExtensions();
     const bool hasJpg = std::find(extensions.begin(), extensions.end(), "jpg") != extensions.end();
     s.fileType = overrides.fileType.value_or(hasJpg || extensions.empty() ? std::string("jpg") : extensions.front());
@@ -204,7 +204,7 @@ createIn(const NodeCollectionPtr& group,
 
 NodePtr
 attachReformat(const NodePtr& output,
-               const Settings& s)
+               const MergedOutputSettings& s)
 {
     NodePtr reformat = createIn(output->getGroup(), PLUGINID_NATRON_REFORMAT);
     if (!reformat) {
@@ -322,7 +322,7 @@ attachOutputs(const ProjectPtr& project,
 
     for (std::size_t i = 0; i < candidates.size(); ++i) {
         const Candidate& c = candidates[i];
-        const Settings& s = c.settings;
+        const MergedOutputSettings& s = c.settings;
 
         NodePtr upstream = c.output;
         if (s.resize != kRenderOutputResizeNone) {

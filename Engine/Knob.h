@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -2045,6 +2046,20 @@ protected:
 public:
 
     virtual bool isExpressionUsingRetVariable(int dimension = 0) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether the expression of dimension gives the same value at every time, as last
+     * classified: when it was set, or when a knob it reads last changed. False without an
+     * expression, and whenever the expression could read anything that varies in time.
+     **/
+    bool isExpressionTimeIndependent(int dimension) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Classifies the expression of dimension again from its text and the knobs it reads,
+     * keeps the result for isExpressionTimeIndependent() and returns it.
+     **/
+    bool refreshExpressionTimeIndependence(int dimension);
+
     virtual bool getExpressionDependencies(int dimension, std::list<std::pair<KnobIWPtr, int> >& dependencies) const OVERRIDE FINAL;
     virtual void addMetadataDependency(int dimension, const NodePtr& node) OVERRIDE FINAL;
     virtual void getMetadataDependencies(int dimension, std::list<NodePtr>* nodes) const OVERRIDE FINAL;
@@ -2083,6 +2098,11 @@ public:
      **/
     static U64 getExpressionFunctionsResolvedCount();
     static U64 getExpressionScriptsRunCount();
+
+    /**
+     * @brief For tests: how many times an expression of any knob was evaluated.
+     **/
+    static U64 getExpressionEvaluationCount();
 
     /**
      * @brief For tests: how many listener refreshes refreshListenersAfterValueChange() made.
@@ -2569,6 +2589,14 @@ public:
     virtual void getListeners(KnobI::ListenerDimsMap& listeners) const OVERRIDE FINAL;
     virtual void clearExpressionsResults(int /*dimension*/) OVERRIDE {}
 
+protected:
+    /**
+     * @brief Called once the expression of dimension was set or cleared, after its
+     * classification: results computed for the expression before must not be stored under it.
+     **/
+    virtual void onExpressionReplaced(int /*dimension*/) { }
+
+public:
     void incrementExpressionRecursionLevel() const;
 
     void decrementExpressionRecursionLevel() const;
@@ -3083,7 +3111,7 @@ public:
     void getExpressionResults(int dim,
                               FrameValueMap& map)
     {
-        QMutexLocker k(&_valueMutex);
+        QReadLocker k(&_exprResMutex);
 
         map = _exprRes[dim];
     }
@@ -3091,7 +3119,7 @@ public:
     void getExpressionContextResults(int dim,
                                      ContextValueMap& map)
     {
-        QMutexLocker k(&_valueMutex);
+        QReadLocker k(&_exprResMutex);
 
         map = _exprCtxRes[dim];
     }
@@ -3156,14 +3184,51 @@ private:
 
     virtual void clearExpressionsResults(int dimension) OVERRIDE FINAL
     {
-        QMutexLocker k(&_valueMutex);
+        QWriteLocker k(&_exprResMutex);
 
         _exprRes[dimension].clear();
         _exprCtxRes[dimension].clear();
         ++_exprResGenerations[dimension];
+        _exprTimeIndependence[dimension] = kExprTimeIndependenceUnknown;
     }
 
+protected:
+    virtual void onExpressionReplaced(int dimension) OVERRIDE FINAL
+    {
+        QWriteLocker k(&_exprResMutex);
 
+        ++_exprResGenerations[dimension];
+        _exprTimeIndependence[dimension] = kExprTimeIndependenceUnknown;
+    }
+
+private:
+    // The time a time-independent expression's one result is kept at: no read is at it, so no
+    // result kept for a time is taken for it, nor it for one.
+    static double timeIndependentResultTime()
+    {
+        return -std::numeric_limits<double>::infinity();
+    }
+
+    /**
+     * @brief Looks for the kept result of the expression of dimension at (time, view), and of
+     * contextKey when byContext. On a miss, sets *generation and *timeIndependent to what the
+     * result about to be computed is to be stored with by storeExpressionResult().
+     **/
+    bool findExpressionResult(int dimension, double time, ViewIdx view, bool byContext, U64 contextKey,
+                              T* value, U64* generation, bool* timeIndependent);
+
+    /**
+     * @brief Keeps value as the result of the expression of dimension, unless the results were
+     * cleared or the expression replaced since generation was handed out.
+     **/
+    void storeExpressionResult(int dimension, double time, ViewIdx view, bool byContext, U64 contextKey,
+                               const T& value, U64 generation, bool timeIndependent);
+
+    // _exprResMutex held.
+    bool findExpressionResultLocked(int dimension, double time, ViewIdx view, bool byContext, U64 contextKey,
+                                    T* value) const;
+
+public:
 public:
     /// This static publicly-available function is useful to evaluate simple python expressions that evaluate to a double, int or string value.
     /// The expression must put its result in the Python variable named "ret"
@@ -3268,11 +3333,20 @@ private:
         bool defaultValueSet;
     };
     std::vector<DefaultValue> _defaultValues;
+    // Guards the four members below and nothing else, so render threads reading kept results
+    // share it and never wait on the knob's values.
+    mutable QReadWriteLock _exprResMutex;
     mutable ExprResults _exprRes;
     mutable ExprContextResults _exprCtxRes;
     // By dimension, moved by every clear of _exprRes and _exprCtxRes: a result computed while a clear landed may
     // predate what the clear was for, and is then not stored.
     mutable std::vector<U64> _exprResGenerations;
+    // By dimension, whether the expression is time-independent as classified at the current
+    // generation, or kExprTimeIndependenceUnknown.
+    enum {
+        kExprTimeIndependenceUnknown = -1
+    };
+    mutable std::vector<signed char> _exprTimeIndependence;
 
     //Only for double and int
     mutable QReadWriteLock _minMaxMutex;

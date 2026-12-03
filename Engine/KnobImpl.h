@@ -102,9 +102,11 @@ Knob<T>::Knob(KnobHolder* holder,
     , _values(dimension)
     , _guiValues(dimension)
     , _defaultValues(dimension)
+    , _exprResMutex()
     , _exprRes(dimension)
     , _exprCtxRes(dimension)
     , _exprResGenerations(dimension, 0)
+    , _exprTimeIndependence(dimension, kExprTimeIndependenceUnknown)
     , _minMaxMutex()
     , _minimums(dimension)
     , _maximums(dimension)
@@ -490,6 +492,97 @@ Knob<T>::evaluateExpression_pod(double time,
 
 template <typename T>
 bool
+Knob<T>::findExpressionResultLocked(int dimension,
+                                    double time,
+                                    ViewIdx view,
+                                    bool byContext,
+                                    U64 contextKey,
+                                    T* value) const
+{
+    if (byContext) {
+        typename ContextValueMap::const_iterator found = _exprCtxRes[dimension].find(std::make_tuple(time, (int)view, contextKey));
+        if (found == _exprCtxRes[dimension].end()) {
+            return false;
+        }
+        *value = found->second;
+
+        return true;
+    }
+    typename FrameValueMap::const_iterator found = _exprRes[dimension].find(std::make_pair(time, (int)view));
+    if (found == _exprRes[dimension].end()) {
+        return false;
+    }
+    *value = found->second;
+
+    return true;
+}
+
+template <typename T>
+bool
+Knob<T>::findExpressionResult(int dimension,
+                              double time,
+                              ViewIdx view,
+                              bool byContext,
+                              U64 contextKey,
+                              T* value,
+                              U64* generation,
+                              bool* timeIndependent)
+{
+    signed char classified;
+    {
+        QReadLocker k(&_exprResMutex);
+        classified = _exprTimeIndependence[dimension];
+        // Until classified, a result kept for the time itself is still the value at that time.
+        const double key = (classified == 1) ? timeIndependentResultTime() : time;
+        if (findExpressionResultLocked(dimension, key, view, byContext, contextKey, value)) {
+            return true;
+        }
+        *generation = _exprResGenerations[dimension];
+    }
+    if (classified != kExprTimeIndependenceUnknown) {
+        *timeIndependent = (classified == 1);
+
+        return false;
+    }
+
+    // Classified after the generation was taken: a change to a knob it reads made afterwards
+    // moves the generation, and then neither this classification nor the result is kept.
+    *timeIndependent = refreshExpressionTimeIndependence(dimension);
+    QWriteLocker k(&_exprResMutex);
+    if (_exprResGenerations[dimension] != *generation) {
+        return false;
+    }
+    _exprTimeIndependence[dimension] = *timeIndependent ? 1 : 0;
+
+    return *timeIndependent && findExpressionResultLocked(dimension, timeIndependentResultTime(), view, byContext, contextKey, value);
+}
+
+template <typename T>
+void
+Knob<T>::storeExpressionResult(int dimension,
+                               double time,
+                               ViewIdx view,
+                               bool byContext,
+                               U64 contextKey,
+                               const T& value,
+                               U64 generation,
+                               bool timeIndependent)
+{
+    const double key = timeIndependent ? timeIndependentResultTime() : time;
+    QWriteLocker k(&_exprResMutex);
+
+    if (_exprResGenerations[dimension] != generation) {
+        return;
+    }
+    if (byContext) {
+        _exprCtxRes[dimension].insert(std::make_pair(std::make_tuple(key, (int)view, contextKey), value));
+    } else {
+        _exprRes[dimension].insert(std::make_pair(std::make_pair(key, (int)view), value));
+    }
+}
+
+template <typename T>
+bool
 Knob<T>::getValueFromExpression(double time,
                                 ViewIdx view,
                                 int dimension,
@@ -504,30 +597,18 @@ Knob<T>::getValueFromExpression(double time,
     ///Check first if a value was already computed:
 
     // A knob reading context variables keeps a result per context, its key computed before the
-    // mutex is taken.
+    // results are looked at.
     U64 contextKey = 0;
     RenderContextPtr keyContext;
     const bool byContext = getExpressionContextKey(&contextKey, &keyContext);
-    const std::tuple<double, int, U64> contextResultKey(time, (int)view, contextKey);
-    U64 generation;
-    {
-        QMutexLocker k(&_valueMutex);
-        if (byContext) {
-            typename ContextValueMap::iterator found = _exprCtxRes[dimension].find(contextResultKey);
-            if (found != _exprCtxRes[dimension].end()) {
-                *ret = clamp ? clampToMinMax(found->second, dimension) : found->second;
-
-                return true;
-            }
-        } else {
-            typename FrameValueMap::iterator found = _exprRes[dimension].find(std::make_pair(time, (int)view));
-            if (found != _exprRes[dimension].end()) {
-                *ret = clamp ? clampToMinMax(found->second, dimension) : found->second;
-
-                return true;
-            }
+    U64 generation = 0;
+    bool timeIndependent = false;
+    if (findExpressionResult(dimension, time, view, byContext, contextKey, ret, &generation, &timeIndependent)) {
+        if (clamp) {
+            *ret = clampToMinMax(*ret, dimension);
         }
-        generation = _exprResGenerations[dimension];
+
+        return true;
     }
     // A binding in the key is read live from its knob, so an edit of that knob during the
     // evaluation must not leave its result under the key of the content before it.
@@ -550,16 +631,8 @@ Knob<T>::getValueFromExpression(double time,
     }
 
     // Stored unclamped: the same result serves clamped and unclamped reads.
-    {
-        const bool bindingsCurrent = bindings.isCurrent();
-        QMutexLocker k(&_valueMutex);
-        if ((_exprResGenerations[dimension] == generation) && bindingsCurrent) {
-            if (byContext) {
-                _exprCtxRes[dimension].insert(std::make_pair(contextResultKey, *ret));
-            } else {
-                _exprRes[dimension].insert(std::make_pair(std::make_pair(time, (int)view), *ret));
-            }
-        }
+    if (bindings.isCurrent()) {
+        storeExpressionResult(dimension, time, view, byContext, contextKey, *ret, generation, timeIndependent);
     }
     if (clamp) {
         *ret =  clampToMinMax(*ret, dimension);
@@ -615,31 +688,21 @@ Knob<T>::getValueFromExpression_pod(double time,
         return false;
     }
 
-    // Not held while the expression runs: the clear that moves the generation must be able to land
-    // meanwhile, and another thread holding the Python lock may be waiting for this one.
+    // The results lock is not held while the expression runs: the clear that moves the generation
+    // must be able to land meanwhile, and another thread holding the Python lock may be waiting for
+    // this one.
     U64 contextKey = 0;
     RenderContextPtr keyContext;
     const bool byContext = getExpressionContextKey(&contextKey, &keyContext);
-    const std::tuple<double, int, U64> contextResultKey(time, (int)view, contextKey);
-    U64 generation;
+    U64 generation = 0;
+    bool timeIndependent = false;
     {
-        QMutexLocker k(&_valueMutex);
-        if (byContext) {
-            typename ContextValueMap::iterator found = _exprCtxRes[dimension].find(contextResultKey);
-            if (found != _exprCtxRes[dimension].end()) {
-                *ret = clamp ? clampToMinMax(found->second, dimension) : found->second;
+        T found;
+        if (findExpressionResult(dimension, time, view, byContext, contextKey, &found, &generation, &timeIndependent)) {
+            *ret = clamp ? clampToMinMax(found, dimension) : found;
 
-                return true;
-            }
-        } else {
-            typename FrameValueMap::iterator found = _exprRes[dimension].find(std::make_pair(time, (int)view));
-            if (found != _exprRes[dimension].end()) {
-                *ret = clamp ? clampToMinMax(found->second, dimension) : found->second;
-
-                return true;
-            }
+            return true;
         }
-        generation = _exprResGenerations[dimension];
     }
     // A binding in the key is read live from its knob, so an edit of that knob during the
     // evaluation must not leave its result under the key of the content before it.
@@ -662,16 +725,8 @@ Knob<T>::getValueFromExpression_pod(double time,
     }
 
     // Stored unclamped: the same result serves clamped and unclamped reads.
-    {
-        const bool bindingsCurrent = bindings.isCurrent();
-        QMutexLocker k(&_valueMutex);
-        if ((_exprResGenerations[dimension] == generation) && bindingsCurrent) {
-            if (byContext) {
-                _exprCtxRes[dimension].insert(std::make_pair(contextResultKey, *ret));
-            } else {
-                _exprRes[dimension].insert(std::make_pair(std::make_pair(time, (int)view), *ret));
-            }
-        }
+    if (bindings.isCurrent()) {
+        storeExpressionResult(dimension, time, view, byContext, contextKey, (T)*ret, generation, timeIndependent);
     }
     if (clamp) {
         *ret =  clampToMinMax(*ret, dimension);
@@ -2931,7 +2986,7 @@ Knob<T>::cloneExpressionsResults(KnobI* other,
             ContextValueMap contextResults;
             otherKnob->getExpressionResults(i, results);
             otherKnob->getExpressionContextResults(i, contextResults);
-            QMutexLocker k(&_valueMutex);
+            QWriteLocker k(&_exprResMutex);
             _exprRes[i] = results;
             _exprCtxRes[i] = contextResults;
         }
@@ -2943,7 +2998,7 @@ Knob<T>::cloneExpressionsResults(KnobI* other,
         ContextValueMap contextResults;
         otherKnob->getExpressionResults(otherDimension, results);
         otherKnob->getExpressionContextResults(otherDimension, contextResults);
-        QMutexLocker k(&_valueMutex);
+        QWriteLocker k(&_exprResMutex);
         _exprRes[dimension] = results;
         _exprCtxRes[dimension] = contextResults;
     }

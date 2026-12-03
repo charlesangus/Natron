@@ -28,6 +28,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -39,6 +40,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1186,6 +1188,48 @@ TEST_F(GeoTexturePaintTest, ErrorClearsWhenFixed)
     ASSERT_TRUE(bool(tile));
     EXPECT_EQ(std::string(), persistentMessage(paint, &type));
     expectColor(texelAt(tile, 0.25, 0.5), 1.f, 0.f, 0.f, 1.f, "the stroke once the uv is there");
+}
+
+TEST_F(GeoTexturePaintTest, PaintIdleWaitsForTheDirectPaint)
+{
+    NodePtr quads;
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(GeoTexturePaintTestQuadsLayout(), &quads, &session);
+    ASSERT_TRUE(bool(paint));
+    TexturePaintBase* effect = getPaint(paint);
+    const KnobBoolPtr idle = getKnob<KnobBool>(paint, kTexturePaintParamPaintIdle);
+    ASSERT_TRUE(bool(idle));
+    TexturePaintBase::setSessionPaintModel(session, TexturePaintBase::ePaintModelDirect);
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    EXPECT_TRUE(pumpUntil([&]() { return idle->getValue(); }, 30000));
+
+    std::atomic<int> entered(0);
+    std::atomic<bool> released(false);
+    // Bounded, so that a failed test never leaves the baker held.
+    effect->setDirectPaintHookForTesting([&entered, &released](std::string*) -> bool {
+        ++entered;
+        const Clock::time_point deadline = Clock::now() + std::chrono::seconds(30);
+        while (!released.load() && (Clock::now() < deadline)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        return true;
+    });
+    setColor(addBrushStroke(paint, session, eRotoStrokeTypeSolid, "red", 0.25, 0.5), 1., 0., 0.);
+    paint->getRotoContext()->evaluateChange();
+    EXPECT_FALSE(idle->getValue());
+    EXPECT_TRUE(pumpUntil([&]() { return entered.load() > 0; }, 30000));
+    EXPECT_FALSE(effect->isPaintIdle());
+    EXPECT_FALSE(idle->getValue());
+
+    released = true;
+    EXPECT_TRUE(pumpUntil([&]() { return idle->getValue(); }, 30000));
+    EXPECT_TRUE(effect->isPaintIdle());
+    EXPECT_FALSE(effect->isBaking());
+    EXPECT_TRUE(effect->isDirectSessionPublished(session, time, ViewIdx(0)));
+    // The hook refers to this frame's locals.
+    effect->setDirectPaintHookForTesting(nullptr);
+    EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking(); }, 30000));
 }
 
 // ---------------------------------------------------------------------------------------------

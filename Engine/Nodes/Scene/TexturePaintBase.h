@@ -62,6 +62,7 @@
 #define kTexturePaintParamBakeOutput "bakeOutput"
 #define kTexturePaintParamBakedOutput "bakedOutput"
 #define kTexturePaintParamBakeGeneration "bakeGeneration"
+#define kTexturePaintParamPaintIdle "paintIdle"
 #define kTexturePaintParamOutputTile "outputTile"
 #define kTexturePaintParamOutputMode "outputMode"
 
@@ -733,6 +734,19 @@ public:
     // How many bakes have landed successfully, since the node was created.
     quint64 getBakeGeneration() const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Whether the node has no paint work left: no pen stroke open or waiting its turn, no
+     * bake queued, running or landing, and no Direct paint, catch-up or landing pending. The
+     * hidden paintIdle knob follows it, within a poll interval, for scripts. Main thread.
+     **/
+    bool isPaintIdle() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Runs hook on the baker at the start of every Direct paint's work, before it paints; a
+     * false return fails the paint, with the error hook sets, if any. Null removes it.
+     **/
+    void setDirectPaintHookForTesting(const std::function<bool(std::string*)>& hook);
+
     // The node's baker, created on first use. Main thread.
     USDTexturePaintBaker* getBaker();
 
@@ -814,6 +828,10 @@ public:
     std::shared_ptr<SceneMenuJob> refreshPaintThroughCameraMenu(int inputNb);
 
 protected:
+    // Clears the paintIdle knob, then polls isPaintIdle() until it sets it again. Called before
+    // every bake is queued. Main thread.
+    void notePaintBusy();
+
     virtual ImageMetadata deriveOutputMetadata(double time, ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     // Also has the baker catch the Direct sessions up with an edit of their strokes.
@@ -1197,6 +1215,7 @@ private:
 
     // Queues the request requestDirectPaint() recorded on the baker. Main thread.
     void enqueueDirectPaint();
+    void pollPaintIdle();
     // Drops the paint-through inputs and samplers of every texel set of session. The baker.
     void dropDirectPaintThrough(const RotoLayerPtr& session);
     // Lands the paint now when final, else once 100 ms passed since the last landing. Main thread.
@@ -1266,6 +1285,8 @@ private:
     KnobStringWPtr _bakedOutput;
     // Set to the baker's generation as each bake lands, so that the node's hash changes and the output refreshes.
     KnobIntWPtr _bakeGeneration;
+    KnobBoolWPtr _paintIdle;
+    bool _paintIdlePollQueued = false;
     KnobIntWPtr _outputTile;
     KnobChoiceWPtr _outputMode;
     PaintThrough::Knobs _paintThrough[kMaxPaintThroughInputs];
@@ -1282,6 +1303,8 @@ private:
     // yet owned by an undo step or put back.
     const std::shared_ptr<std::atomic<int>> _pendingBakeOutputs;
     std::function<void(const UndoCommandPtr&)> _undoSinkForTesting;
+    mutable std::mutex _directPaintHookMutex;
+    std::function<bool(std::string*)> _directPaintHookForTesting;
     // quitBackgroundWork clears this from a destroyNode watcher thread, and a queued
     // clear could outlive the node, so the map is guarded rather than main-thread only.
     mutable std::mutex _pendingSessionBakesMutex;
@@ -1299,6 +1322,10 @@ private:
     std::atomic<const RotoLayer*> _directPainting { nullptr };
     std::atomic<bool> _directCatchUpPosted { false };
     std::atomic<bool> _directCatchUpEnabled { true };
+    // Bumped by every edit or frame change that schedules a catch-up.
+    std::atomic<quint64> _directEdits { 0 };
+    // _directEdits when the queued paint, or the first of the paints that followed it, was requested.
+    quint64 _directEditsAtQueue = 0;
     // Between the pen's first request of a stroke and its final one.
     std::atomic<bool> _directPenDown { false };
     // Bumped by quitBackgroundWork(), which drops a queued paint and its completion.

@@ -111,6 +111,11 @@ try:
     def bake_generation():
         return int(paint.getParam("bakeGeneration").getValue())
 
+    def paint_idle():
+        """Whether the node has no stroke, paint or bake left to land: its hidden paintIdle knob."""
+        knob = paint.getParam("paintIdle")
+        return knob is not None and bool(knob.getValue())
+
     def free_camera():
         v = view()
         return list(v.property("natronSceneFreeCamera") or []) if v is not None else []
@@ -235,7 +240,7 @@ try:
         camera = free_camera()
         generation = bake_generation()
         drag(v, start, end - start, steps=40)
-        ok = yield ("until", lambda: bake_generation() > generation, BAKE_TIMEOUT_S)
+        ok = yield ("until", lambda: bake_generation() > generation and paint_idle(), BAKE_TIMEOUT_S)
         check(ok, "the stroke's texels landed without an orbit (bakeGeneration %d, was %d)"
               % (bake_generation(), generation))
         check(free_camera() == camera, "the camera did not move")
@@ -271,6 +276,8 @@ try:
         require(action is not None and action.isEnabled(), "the Edit menu offers an enabled Undo")
         action.trigger()
         QApplication.processEvents()
+        ok = yield ("until", paint_idle, BAKE_TIMEOUT_S)
+        check(ok, "the undo's Direct catch-up finished")
         yield ("sleep", SETTLE_MS)
         undone = dict((udim, read_tile(udim, "tile-%d-undone.png" % udim)) for udim in (1001, 1002))
         report("NOTE red texels after the undo: %r" % (undone,))
@@ -294,7 +301,7 @@ try:
         ok = yield ("until", lambda: overlay_count() > 0, POLL_TIMEOUT_S)
         check(ok, "the Buffer stroke is drawn over the view until it is baked")
         drag(v, v.rect().center(), QPoint(0, 40), Qt.ControlModifier)
-        ok = yield ("until", lambda: bake_generation() > generation, BAKE_TIMEOUT_S)
+        ok = yield ("until", lambda: bake_generation() > generation and paint_idle(), BAKE_TIMEOUT_S)
         check(ok, "the Buffer session's bake landed (bakeGeneration %d, was %d)" % (bake_generation(), generation))
         yield ("until", lambda: overlay_count() == 0, POLL_TIMEOUT_S)
         yield ("sleep", SETTLE_MS)

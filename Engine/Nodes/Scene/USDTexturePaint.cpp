@@ -610,6 +610,8 @@ USDTexturePaint::enqueueBakeInputs(double time,
         self->landBake(true);
     };
 
+    notePaintBusy();
+
     return getBaker()->enqueue(bake);
 }
 

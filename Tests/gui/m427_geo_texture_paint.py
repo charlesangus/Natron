@@ -162,6 +162,11 @@ try:
     def bake_generation():
         return int(paint.getParam("bakeGeneration").getValue())
 
+    def paint_idle():
+        """Whether the node has no stroke, paint or bake left to land: its hidden paintIdle knob."""
+        knob = paint.getParam("paintIdle")
+        return knob is not None and bool(knob.getValue())
+
     def settle():
         v = view()
         if v is not None:
@@ -430,7 +435,7 @@ try:
         closing = close()
         if closing is not None:
             yield from closing
-        ok = yield ("until", lambda: bake_generation() > generation, BAKE_TIMEOUT_S)
+        ok = yield ("until", lambda: bake_generation() > generation and paint_idle(), BAKE_TIMEOUT_S)
         check(ok, "the session's bake landed (bakeGeneration %d, was %d)" % (bake_generation(), generation))
         ok = yield ("until", lambda: overlay_count() == 0, POLL_TIMEOUT_S)
         check(ok, "the unbaked stroke's overlay is gone (%d)" % overlay_count())
@@ -660,6 +665,8 @@ try:
         if not ok:
             report("NOTE no message from the stroke; viewing GeoTexturePaint makes it render")
         yield ("sleep", NO_BAKE_WAIT_MS)
+        ok = yield ("until", paint_idle, BAKE_TIMEOUT_S)
+        check(ok, "the refused stroke leaves no paint work pending")
         check(bake_generation() == generation, "the stroke does not bake (bakeGeneration %d, was %d)"
               % (bake_generation(), generation))
         shot("m427-f-packed-stroke-refused.png")

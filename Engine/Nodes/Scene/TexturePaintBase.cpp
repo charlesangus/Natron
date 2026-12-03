@@ -614,6 +614,17 @@ TexturePaintBase::initializeKnobs()
     page->addKnob(bakeGeneration);
     _bakeGeneration = bakeGeneration;
 
+    KnobBoolPtr paintIdle = createKnob<KnobBool>(tr("Paint Idle"));
+    paintIdle->setName(kTexturePaintParamPaintIdle);
+    paintIdle->setHintToolTip(tr("On when no stroke, paint or bake is left to land.").toStdString());
+    paintIdle->setAnimationEnabled(false);
+    paintIdle->setSecretByDefault(true);
+    paintIdle->setIsPersistent(false);
+    paintIdle->setEvaluateOnChange(false);
+    paintIdle->setDefaultValue(true);
+    page->addKnob(paintIdle);
+    _paintIdle = paintIdle;
+
     KnobIntPtr outputTile = createKnob<KnobInt>(tr("Output Tile"));
     outputTile->setName(kTexturePaintParamOutputTile);
     outputTile->setHintToolTip(tr("The UDIM tile the node outputs as its image, when the render names none: a "
@@ -642,6 +653,8 @@ TexturePaintBase::initializeKnobs()
             }
         });
     }
+    // The poll stops while the node is deleted, so an undo restarts it.
+    QObject::connect(getNode().get(), &Node::activated, this, [this]() { notePaintBusy(); });
     const KnobButtonPtr brush = paint->brushAction.lock();
     paint->setCurrentTool(brush);
     paint->onRoleChangedInternal(paint->paintBrushToolGroup.lock());
@@ -690,6 +703,7 @@ TexturePaintBase::refreshExtraStateAfterTimeChanged(bool isPlayback,
         _paintInteract->refreshAfterTimeChanged(time);
     }
     if (!isPlayback) {
+        ++_directEdits;
         scheduleDirectCatchUp();
     }
 }
@@ -3105,6 +3119,7 @@ TexturePaintBase::enqueueBakeOutputSwap(const std::shared_ptr<BakeOutputFiles>& 
             self->reapplyBakeOutputState(state);
         }
     };
+    notePaintBusy();
     if (!getBaker()->enqueue(bake)) {
         setPersistentMessage(eMessageTypeError, tr("The files of the bake could not be swapped: the node no longer bakes.").toStdString());
 
@@ -3934,6 +3949,7 @@ namespace {
 // The Direct sessions whose texels a node keeps, so that a few frames or views each keep theirs.
 const std::size_t kDirectPaintsKept = 4;
 const std::chrono::milliseconds kDirectLandInterval(100);
+const int kPaintIdlePollMs = 50;
 // How long a render that must show a session's strokes as they are waits for the baker to catch up
 // before painting them itself.
 const std::chrono::milliseconds kDirectCatchUpWait(2000);
@@ -4793,12 +4809,20 @@ TexturePaintBase::scheduleDirectCatchUp()
 {
     QCoreApplication* qapp = QCoreApplication::instance();
 
-    if (!qapp || !_directCatchUpEnabled.load() || _directCatchUpPosted.exchange(true)) {
+    if (!qapp) {
+        return;
+    }
+    // Off the main thread, the posted catch-up clears it, and isPaintIdle() is false meanwhile.
+    if (QThread::currentThread() == qapp->thread()) {
+        notePaintBusy();
+    }
+    if (!_directCatchUpEnabled.load() || _directCatchUpPosted.exchange(true)) {
         return;
     }
     const std::weak_ptr<TexturePaintBase> weak = weakSelf();
     QMetaObject::invokeMethod(qapp, [weak]() {
         if (const std::shared_ptr<TexturePaintBase> self = weak.lock()) {
+            self->notePaintBusy();
             self->_directCatchUpPosted = false;
             self->catchUpDirectPaint();
         } }, Qt::QueuedConnection);
@@ -4831,6 +4855,7 @@ TexturePaintBase::evaluate(bool isSignificant,
 {
     NativeEffectBase::evaluate(isSignificant, refreshMetadatas);
     if (isSignificant) {
+        ++_directEdits;
         scheduleDirectCatchUp();
     }
 }
@@ -4847,6 +4872,8 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
                                      ViewIdx view,
                                      bool final)
 {
+    // The pen of every paint model comes through here, so its open stroke is waited for too.
+    notePaintBusy();
     if (!session || (getSessionPaintModel(session) != ePaintModelDirect)) {
         return;
     }
@@ -4861,6 +4888,7 @@ TexturePaintBase::requestDirectPaint(const RotoLayerPtr& session,
         _directQueued = false;
     }
     if (!_directQueued) {
+        _directEditsAtQueue = _directEdits.load();
         enqueueDirectPaint();
     }
 }
@@ -4919,6 +4947,14 @@ TexturePaintBase::enqueueDirectPaint()
         const std::function<bool()> cancelled = [&context]() -> bool {
             return context.cancelled();
         };
+        std::function<bool(std::string*)> hook;
+        {
+            std::lock_guard<std::mutex> lock(self->_directPaintHookMutex);
+            hook = self->_directPaintHookForTesting;
+        }
+        if (hook && !hook(failure.get())) {
+            return false;
+        }
         const std::shared_ptr<USDTexturePaintDirect> direct = self->findDirectPaint(layer, nullptr, self->getTextureTime(time), view);
 
         // Until the stroke ends, it stays open, so that the next paint lays only the dabs it gains.
@@ -4941,6 +4977,9 @@ TexturePaintBase::enqueueDirectPaint()
         if (!again) {
             self->_directPainting = nullptr;
         }
+        // The catch-ups those edits scheduled were turned away while it painted. A failure with
+        // none is not retried, as it would most likely fail the same way again.
+        const bool editedMeanwhile = self->_directEdits.load() != self->_directEditsAtQueue;
         if (!ok && !failure->empty()) {
             self->setPersistentMessage(eMessageTypeError, *failure);
         }
@@ -4949,13 +4988,15 @@ TexturePaintBase::enqueueDirectPaint()
         }
         if (again) {
             self->enqueueDirectPaint();
-        } else if (ok) {
+        } else if (ok || editedMeanwhile) {
             // Edits made while it painted, or other sessions left stale, are caught up next.
             self->scheduleDirectCatchUp();
         }
+        self->notePaintBusy();
     };
     _directQueued = true;
     _directQueuedStops = _directStops.load();
+    notePaintBusy();
     if (!getBaker()->enqueue(bake)) {
         _directQueued = false;
         _directPainting = nullptr;
@@ -5629,6 +5670,14 @@ TexturePaintBase::quitBackgroundWork(bool /*blocking*/)
     _directPainting = nullptr;
     _directPenDown = false;
     _directCatchUpPosted = false;
+    // The request they hold is dropped with its paint. A project close quits from a watcher
+    // thread, but only a delete, on the main thread, can be undone.
+    const QCoreApplication* qapp = QCoreApplication::instance();
+    if (qapp && (QThread::currentThread() == qapp->thread())) {
+        _directDirty = false;
+        _directFinal = false;
+        _directRelease.reset();
+    }
     if (!_baker) {
         return;
     }
@@ -5860,6 +5909,70 @@ TexturePaintBase::getBakeGeneration() const
 }
 
 bool
+TexturePaintBase::isPaintIdle() const
+{
+    if (_paintInteract && _paintInteract->isPaintStrokePending()) {
+        return false;
+    }
+    if (isBaking() || _directCatchUpPosted.load() || _directPenDown.load() || _directPainting.load()) {
+        return false;
+    }
+
+    // A paint quitBackgroundWork() dropped never completes.
+    const bool queued = _directQueued && (_directQueuedStops == _directStops.load());
+
+    return !queued && !_directDirty && !_directFinal && _directRelease.expired() && !_directLandQueued;
+}
+
+void
+TexturePaintBase::notePaintBusy()
+{
+    if (KnobBoolPtr idle = _paintIdle.lock()) {
+        if (idle->getValue()) {
+            idle->setValue(false);
+        }
+    }
+    if (_paintIdlePollQueued) {
+        return;
+    }
+    _paintIdlePollQueued = true;
+    const std::weak_ptr<TexturePaintBase> weak = weakSelf();
+    QTimer::singleShot(kPaintIdlePollMs, [weak]() {
+        if (const std::shared_ptr<TexturePaintBase> self = weak.lock()) {
+            self->pollPaintIdle();
+        }
+    });
+}
+
+void
+TexturePaintBase::pollPaintIdle()
+{
+    _paintIdlePollQueued = false;
+    // A deleted node, kept for its undo, polls again once the undo reactivates it.
+    const NodePtr node = getNode();
+    if (!node || !node->isActivated()) {
+        return;
+    }
+    if (!isPaintIdle()) {
+        notePaintBusy();
+
+        return;
+    }
+    if (KnobBoolPtr idle = _paintIdle.lock()) {
+        if (!idle->getValue()) {
+            idle->setValue(true);
+        }
+    }
+}
+
+void
+TexturePaintBase::setDirectPaintHookForTesting(const std::function<bool(std::string*)>& hook)
+{
+    std::lock_guard<std::mutex> lock(_directPaintHookMutex);
+    _directPaintHookForTesting = hook;
+}
+
+bool
 TexturePaintBase::isSessionBakePending(const RotoLayerPtr& session) const
 {
     if (!session) {
@@ -6020,6 +6133,8 @@ TexturePaintBase::enqueueBakeOutput(double time,
         }
     };
 
+    notePaintBusy();
+
     return getBaker()->enqueue(bake);
 }
 
@@ -6109,6 +6224,7 @@ TexturePaintBase::enqueueSessionBake(const RotoLayerPtr& session,
         std::lock_guard<std::mutex> lock(_pendingSessionBakesMutex);
         ++_pendingSessionBakes[key];
     }
+    notePaintBusy();
     if (!getBaker()->enqueue(bake)) {
         std::lock_guard<std::mutex> lock(_pendingSessionBakesMutex);
         if (--_pendingSessionBakes[key] <= 0) {

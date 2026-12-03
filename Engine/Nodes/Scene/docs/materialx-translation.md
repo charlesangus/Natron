@@ -5,49 +5,39 @@ Translation Core through M445 build on. It covers OpenUSD 26.08 and MaterialX 1.
 
 ## Evidence
 
-The spike tooling is on branch `milestone/m439-materialx-translation-spike`:
+Measured with throwaway tooling on branch `milestone/m439-materialx-translation-spike` (not merged): a logging scene index `Engine/Nodes/Scene/MtlxSpikeFilter.cpp` and the fixtures and scripts in `tools/mtlx-spike/`. Case names below (`<fixture>_<mode>_<renderer>`) are that branch's batch cases, run on an NVIDIA GPU with a real X display and again on llvmpipe.
 
-- `Engine/Nodes/Scene/MtlxSpikeFilter.cpp` is a throwaway material filter, enabled by `NATRON_MTLX_SPIKE=1`. It writes one JSON line per event to `NATRON_MTLX_SPIKE_LOG`.
-- `tools/mtlx-spike/` holds the fixtures, `run-all.sh`, `t4-probe.sh`, `t4_noise.py` and `atomic_set.py`.
-
-The fixtures:
+Fixtures:
 
 - `mtlx_spike.usda`, USD-authored, at `/World/Looks`:
   - `OpenPbr`: `ND_open_pbr_surface_surfaceshader`. `base_color` comes from `ND_image_color3` (file `colorSpace = "srgb_texture"`). `specular_color` comes from a nodegraph `Graph`: position(object) × the graph input `scale` = 4, into `noise3d_color3`.
   - `Standard`: `ND_standard_surface_surfaceshader`, with `base_color` from `ND_checkerboard_color3`.
 - `mtlx_ref.usda` references `mtlx_spike.mtlx` (the same OpenPbr material, document `colorspace="lin_rec709"`) through usdMtlx, at `/MaterialX`.
 
-Runs:
-
-- **GPU run**: `run-all.sh` on a rented RTX 3060 with a real Xorg display.
-  - Results are under `.local/vast/runs/cloud-gpu-20261203T103504Z/out/` (called `R/` below).
-  - Batch cases are `R/spike/batch/<usd>_<mode>_<renderer>.{jsonl,exr,png,log}`.
-  - GUI cases are `R/spike/gui/<usd>_<mode>/`.
-- **Local run**: the same AppImage, extracted at `.local/tmp/m439/appimg`, on llvmpipe. Results are in `.local/tmp/m439/local-run1/`.
-
 Modes:
 
-- `off`: the filter is disabled.
-- `registry`: the filter is registered with `HdSceneIndexPluginRegistry`.
+- `off`: the spike index is disabled.
+- `registry`: the spike index is registered with `HdSceneIndexPluginRegistry`.
 - `engine`: an attempted insertion into `UsdImagingGLEngine`.
-- `remap`: `registry`, plus copying the `mtlx` network into the `cycles` and `moonray` contexts.
+- `both`: `registry` plus `engine`.
+- `remap`: `registry`, plus serving the `mtlx` network under the `cycles` and `moonray` contexts.
 
-All 30 batch cases exited 0 within 3–24 s.
+All 30 batch cases (2 fixtures × 5 modes × 3 renderers) exited 0 within 3–24 s.
 
 ## 1. Does a registry filter run for every renderer, in USDRender and the viewer?
 
 **Answer: yes, for Cycles and MoonRay, in batch USDRender and in the GUI viewer. Storm consumes `mtlx` as authored and is out of the translation work. Confidence: high.**
 
-Batch evidence, from `R/spike/batch/mtlx_spike_registry_{cycles,moonray,storm}.jsonl`:
+Batch evidence, from cases `mtlx_spike_registry_{cycles,moonray,storm}`:
 
 - `registry_callback_fired` and `filter_created` appear once per engine, with `renderInstanceId` `UsdImagingGLEngine_Cycles_0x…`.
 - `engine_built` has `usesUsdImagingSceneIndex: true` in every case, so 26.08 takes the scene-index path and the registry callback is always reached.
 
-GUI evidence, from `R/spike/gui/mtlx_spike_registry.jsonl`:
+GUI evidence, from the `mtlx_spike_registry` GUI case:
 
 - The callback fires for `GL` at about 4 s. It fires for `Cycles` (about 246 s) and `Moonray` (about 248 s) when the script switches the renderer.
 - `material`, `network`, `node` and `context_get` events follow for each renderer.
-- Storm in the GUI logs no `context_get`. Storm needs no translation (section 7), so its viewer sync does not matter for this design; that viewer also drew no geometry (see section 6).
+- Storm in the GUI logs no `context_get`. Storm needs no translation (section 7), so its viewer sync does not matter for this design; that viewer also drew no geometry (see section 7).
 
 The engine insertion point does not exist. In 26.08, `UsdImagingGLEngine` keeps the merging scene index and the terminal scene index private, and its chain builder is not virtual. Every `engine` case logs `engine_insert_unavailable`.
 
@@ -60,13 +50,23 @@ Not verified:
 
 At startup, beside `registerLiveTextures`, call `HdSceneIndexPluginRegistry::RegisterSceneIndexForRenderer` once per renderer display name, with:
 
-- display names `"Cycles"`, `"Moonray"` and `"GL"` (these are the names the delegates report);
+- display names `"Cycles"` and `"Moonray"` (the names those delegates report); the spike also registered `"GL"`, only to observe Storm;
 - insertion phase 0;
 - `InsertionOrderAtStart`.
 
-The callback receives the input scene and the `renderInstanceId`. It builds the filter and binds the backend from the display name.
+The callback receives the input scene and the `renderInstanceId`. It builds the scene index and binds the backend from the display name.
 
-`HdMaterialFilteringSceneIndexBase::GetPrim` is final. The spike therefore puts a pass-through `HdSingleInputFilteringSceneIndexBase` in front of the filter to observe context requests. M440 does not need that pass-through: the filtering function alone is enough.
+### Mechanism: not an `HdMaterialFilteringSceneIndexBase`
+
+The remap that section 3 shows working was done by the spike's `ContextProbe`, a pass-through `HdSingleInputFilteringSceneIndexBase` in front of the `HdMaterialFilteringSceneIndexBase` subclass. `ContextProbe` wraps each material prim's `material` container: `GetNames()` adds `cycles`/`moonray` when `mtlx` is present, and `Get(cycles)` returns the `mtlx` network. The filtering function only logged.
+
+A bare `HdMaterialFilteringSceneIndexBase` cannot do this in 26.08:
+
+- its material container's `Get(name)` calls the input's `Get(name)` and runs the filtering function only when a container comes back; for a context the input lacks it returns null without calling the function, and `GetNames()` is the input's unchanged;
+- the function receives one `HdMaterialNetworkInterface` for the requested context, so it can neither read `mtlx` while serving `cycles` nor see whether a sibling context exists;
+- `GetPrim`, `GetChildPrimPaths` and `_PrimsAdded/_Removed/_Dirtied` are `final`, so none of this can be added in a subclass.
+
+M440's index is therefore an `HdSingleInputFilteringSceneIndexBase` that wraps the `material` container itself, as `ContextProbe` did, and translates where `ContextProbe` copied. It can still use `HdDataSourceMaterialNetworkInterface(primPath, mtlxNetwork, primContainer)` internally to read the `mtlx` network and build the result (`Finish()`).
 
 ## 2. Network shape handed to the filter
 
@@ -89,7 +89,7 @@ Each node has:
 
 Nodegraphs are flattened: there is no node for the graph itself, and graph interface inputs are resolved into values. For example, the graph input `scale` = 4 arrives as `Graph/Scaled.in2 = 4`.
 
-USD-authored OpenPbr, `mtlx` context (`mtlx_spike_registry_storm.jsonl`, `interface_network`):
+USD-authored OpenPbr, `mtlx` context (case `mtlx_spike_registry_storm`):
 
 ```
 terminal surface -> Surface.out
@@ -103,7 +103,7 @@ Graph/Position ND_position_vector3  space=object
 
 Standard has 2 nodes: `Surface` (`ND_standard_surface_surfaceshader`, base=1, metalness=0, specular_roughness=0.3) and `Checker` (`ND_checkerboard_color3`, colours and `uvtiling=(8,8)`).
 
-usdMtlx OpenPbr, `mtlx` context (`mtlx_ref_registry_storm.jsonl`):
+usdMtlx OpenPbr, `mtlx` context (case `mtlx_ref_registry_storm`):
 
 ```
 terminal surface -> Surface.surface        (output named "surface", not "out")
@@ -124,7 +124,7 @@ Parameter value types in the dump are `GfVec3f`, `float`, `SdfAssetPath` and `st
 
 **Answer: the difference is caused by an unreached duplicate of the nodegraph, which usdMtlx authors under the material. Confidence: high (composed stage inspected).**
 
-The composed stage of `mtlx_ref.usda` (local run, `natron-python`, `Usd.PrimRange`) has these shader prims under `/MaterialX/Materials/OpenPbr`:
+The composed stage of `mtlx_ref.usda` (`Usd.PrimRange`) has these shader prims under `/MaterialX/Materials/OpenPbr`:
 
 - `Surface`;
 - `NodeGraphs/Image`;
@@ -138,9 +138,9 @@ The composed stage of `mtlx_ref.usda` (local run, `natron-python`, `Usd.PrimRang
 
 USD-authored materials have no such copy, so both contexts have 5 nodes. This is a second reason to walk from the terminal.
 
-## 3. Context handling: remap in the filter, or forks that ask for `mtlx`
+## 3. Context handling: remap in the scene index, or forks that ask for `mtlx`
 
-**Answer: remap in the filter. No change to the Cycles or MoonRay fork is needed. Confidence: high.**
+**Answer: remap in the scene index (synthesize the delegate's context from `mtlx`, then translate). No change to the Cycles or MoonRay fork is needed. Confidence: high.**
 
 What each delegate requests (`engine_built.materialRenderContexts`, and the order of `context_get`):
 
@@ -150,33 +150,31 @@ What each delegate requests (`engine_built.materialRenderContexts`, and the orde
 | MoonRay | `moonray`, then `''` |
 | Storm | `glslfx`, `mtlx` |
 
-Without remapping (`mtlx_spike_registry_cycles.jsonl`), every request returns `presentInInput false, returned false`.
+Without remapping (case `mtlx_spike_registry_cycles`), every request returns `presentInInput false, returned false`.
 
 - Cycles logs "Cycles finds no surface or volume for its render contexts" and renders the fallback grey: spheres around 0.14–0.20 on a 0.25 background.
 - MoonRay renders 0.13 grey.
 
-With `remap` (`mtlx_spike_remap_{cycles,moonray}.jsonl`):
+With `remap` (cases `mtlx_spike_remap_{cycles,moonray}`), where `ContextProbe` served `mtlx` under the delegate's context:
 
 - `context_get` reports `remapped true, returned true`.
 - `interface_network` shows the network under `cycles` or `moonray`, with terminal `surface`.
 - The delegates consume it, and fail only because the ids are untranslated `ND_*`:
-  - **hdCycles** logs "Could not create node '/Surface'" and "Invalid prim name 'Graph/Noise'", then "Could not find terminal node '/Surface'". Both spheres vanish: every pixel equals the 0.25 background (`mtlx_spike_remap_cycles.exr`). hdCycles creates nodes as `AbsoluteRoot.AppendChild(name)`, so **translated node names must be single prim-name tokens**. Use `Graph_Noise`, not `Graph/Noise`.
+  - **hdCycles** logs "Could not create node '/Surface'" and "Invalid prim name 'Graph/Noise'", then "Could not find terminal node '/Surface'". Both spheres vanish: every pixel equals the 0.25 background. hdCycles creates nodes as `AbsoluteRoot.AppendChild(name)`, so **translated node names must be single prim-name tokens**. Use `Graph_Noise`, not `Graph/Noise`.
   - **hdMoonray** logs "Couldn't find DSO for 'ND_image_color3'" and similar for every node, including `/World/Looks/OpenPbr/Graph/Position`, so nested names do not trouble it. It renders error purple (0.215, 0.043, 0.249).
 
 Design for M440:
 
-- The translator reads `mtlx`, translates, and writes the result under the delegate's own context (`cycles` or `moonray`).
+- The index adds the delegate's own context (`cycles` or `moonray`) to the material's names when `mtlx` is present, and serves it by translating the `mtlx` network.
+- Native wins: if the input already holds the delegate's own context, the index passes the material through untouched.
+- The universal `''` context (e.g. UsdPreviewSurface), which hdCycles and hdMoonray request after their own, does not count as native: a material with `''` and `mtlx` is still translated, and the delegate takes its own context first.
 - Storm keeps `mtlx` untouched.
-
-### Native wins
-
-Native wins: if the input already holds the delegate's own context, the filter passes it through.
 
 ## 4. Colour-space metadata
 
 **Answer: a per-parameter `colorSpace` reaches the filter. The document-level colour space does not. Confidence: medium-high.**
 
-The `file` parameter of the image node carries `colorSpace: srgb_texture` in both sources and in every context, including the remapped ones (`mtlx_ref_registry_cycles.jsonl`, `material` event). All other parameters have an empty `colorSpace`.
+The `file` parameter of the image node carries `colorSpace: srgb_texture` in both sources and in every context, including the remapped ones (case `mtlx_ref_registry_cycles`). All other parameters have an empty `colorSpace`.
 
 The `.mtlx` document's `colorspace="lin_rec709"` does not appear anywhere in the network, and neither does the `__usdPrimInfo` data that the filter sees.
 
@@ -194,7 +192,7 @@ Not verified:
 
 ## 5. Inlining and the atomic set
 
-**Answer: 540 atomic nodedefs (137 categories) after recursive nodegraph inlining of the 807 nodedefs that ship in the bundle. Confidence: high.**
+**Answer: 540 atomic nodedefs (137 distinct categories) after recursive nodegraph inlining of the 807 nodedefs that ship in the bundle. Confidence: high.**
 
 Run: `tools/mtlx-spike/atomic_set.py <AppDir>/lib/usd/usdMtlx/resources`, with pip MaterialX 1.39.5.
 
@@ -210,7 +208,7 @@ Run: `tools/mtlx-spike/atomic_set.py <AppDir>/lib/usd/usdMtlx/resources`, with p
 | checkerboard_color3 | 6 | `mix_color3`, `dotproduct_vector2`, `floor_vector2`, `modulo_float`, `multiply_vector2`, `subtract_vector2` |
 | gltf_pbr | 32 | |
 
-Library groups (nodedefs/categories):
+Library groups (atomic nodedefs/categories). The category counts sum to 140 because `add`, `multiply` (math and pbr) and `mix` (compositing and pbr) appear in two groups:
 
 - math 230/41
 - conditional 73/6
@@ -240,6 +238,7 @@ Inlining rule for `MtlxTranslator`:
 
 - If the backend maps a nodedef directly, emit it.
 - Otherwise, if the nodedef is a nodegraph, inline it recursively, prefixing the inner node names with the outer name and joining with `_`.
+- Node names are flattened the same way (`Graph/Noise` → `Graph_Noise`). If a flattened name collides with a name already emitted, append `_2`, `_3`, … until it is unique; connections follow the renamed node.
 - Otherwise the node is unsupported, and the whole material falls back.
 
 Inlining needs the nodedef library. The network carries only ids.
@@ -252,13 +251,13 @@ OSL:
 
 - `oslc` and `testshade` are absent from the bundle and from natron-dev.
 - Ubuntu 22.04 has no `openshadinglanguage` package.
-- Generating OSL source works (`R/t4/noise3d.osl`), but nothing can run it.
+- Generating OSL source works, but nothing can run it.
 
 GLSL route (`tools/mtlx-spike/t4_noise.py`, via `t4-probe.sh`):
 
 - Graph: `position(object) × 8 → noise3d_float(amplitude 1, pivot 0)`.
-- Rendered with `MaterialXRenderGlsl.GlslRenderer` at 64×64, FLOAT, using `renderTextureSpace`, and read back to `R/t4/noise3d.exr`, channel Y.
-- Range −0.7027…0.6587 on both the RTX 3060 and llvmpipe. Largest absolute difference 1.18e-6, mean −0.00668.
+- Rendered with `MaterialXRenderGlsl.GlslRenderer` at 64×64, FLOAT, using `renderTextureSpace`, and read back to EXR, channel Y.
+- Range −0.7027…0.6587 on both the NVIDIA GPU and llvmpipe. Largest absolute difference between them 1.18e-6; image mean −0.00668.
 - Render time about 1 s. Installing pip MaterialX takes 8–11 s.
 
 Caveat: texture-space rendering maps object-space position onto the screen quad. Parity cases must sample the same domain in Natron, a quad or a camera-facing card, or feed `texcoord` instead.
@@ -331,12 +330,13 @@ All classes live in `Engine/Nodes/Scene/Mtlx/`.
 - **`MtlxColour`**
   - Maps a parameter's `colorSpace` (empty means `lin_rec709`) to the OCIO working space for constants.
   - Passes texture spaces through to the backend.
-- **`MtlxSceneIndex`** (`HdMaterialFilteringSceneIndexBase`)
-  - Its filtering function:
-    1. leaves the network alone if the backend's own context is present (native wins);
-    2. otherwise reads `mtlx`, translates, and writes the result under the backend context with single-token node names;
-    3. otherwise does nothing.
-  - Caches results by network hash. The cache is thread-safe.
+- **`MtlxSceneIndex`** (`HdSingleInputFilteringSceneIndexBase`, not `HdMaterialFilteringSceneIndexBase`; see section 1, "Mechanism")
+  - `GetPrim` passes non-material prims through. For a material prim it wraps the prim container so that `Get(material)` returns a wrapping material container:
+    1. `GetNames()`: the input's names; if the backend context is absent and `mtlx` is present, the backend context is added.
+    2. `Get(<backend>)`: if the input has the backend context, return it (native wins). Otherwise read `mtlx` from the terminal, translate, and return the result with single-token node names; on fallback, return the backend's fallback network.
+    3. `Get(other)`: the input's value, unchanged (Storm's `mtlx` included).
+  - Dirtiness: `_PrimsDirtied` forwards every entry, and for each locator on or under `material/mtlx` also adds `material/<backend>` (a `material` locator already covers it). Added, removed and dirtied material prims evict their cache entry.
+  - Cache: keyed by material prim path plus backend token, holding the translated network container and diagnostics. Data sources carry no hash, so entries are not compared by content; a cache entry lives until the prim is dirtied on `material`/`material/mtlx`, re-added or removed. Thread-safe for concurrent sync threads.
   - Registered at startup through `HdSceneIndexPluginRegistry` for `"Cycles"` and `"Moonray"` (phase 0, at start). Storm is not registered.
 - **`MtlxDiagnostics`**: a sink per render index, keyed by `renderInstanceId`. `HydraRenderImpl` reads it to surface unsupported nodes and fallbacks.
 - **USDRead**: accepts `.mtlx` through the usdMtlx file format.
@@ -346,6 +346,7 @@ Tests:
 - `MtlxCoverage_Test`: the atomic set against each backend's map, with a known-unsupported JSON list.
 - `MtlxParity`: section 6.
 - Network-walk cases built from both fixtures: the `__all` duplicate, the terminal output name `surface`, and path flattening.
+- `MtlxSceneIndex_Test`: the backend context appears only when `mtlx` is present, native wins, `''` does not block translation, and a `material/mtlx` dirty also dirties `material/<backend>` and evicts the cache entry.
 
 ## Open items
 

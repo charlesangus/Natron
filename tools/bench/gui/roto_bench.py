@@ -26,6 +26,15 @@ Ops, each with GUI_BENCH_REPS repetitions:
     overlay_draw_all  (topology roto-overlay-all, n = shapes, for each ROTO_BENCH_OVERLAY_ALL_SHAPES
                    count) overlay_draw with every shape and every point selected, so the hover
                    lights feather bars on any shape and the drag moves all of them
+    overlay_warp   (topology roto-overlay-warp-<chain>, n = shapes, for each
+                   ROTO_BENCH_OVERLAY_WARP_SHAPES count and ROTO_BENCH_OVERLAY_WARP chain; runs only
+                   when named in GUI_BENCH_OPS) every shape and point selected on a Roto node that
+                   reaches the viewer through the chain (a LensDistortion, a SplineWarp, an STMap fed
+                   by a lens map, or all three; none is the matrix-only baseline). Records the
+                   GUI-thread time of the overlay mapping per frame (the probe's map_ms) over a hover
+                   pass and over unchanged redraws once the mapping has landed, the unchanged
+                   redraw's frame time, the time for the first mapping to land, and the same
+                   per-frame figures while a warp knob change is remapped
 
 Configured by the environment:
     GUI_BENCH_REPS, GUI_BENCH_OPS, GUI_BENCH_OP_TIMEOUT_S, GUI_BENCH_SEED, GUI_BENCH_OUT
@@ -45,6 +54,11 @@ Configured by the environment:
     ROTO_BENCH_OVERLAY_ALL_SHAPES  shape counts for overlay_draw_all (default 30)
     ROTO_BENCH_OVERLAY_KEYS    keyframes per overlay_draw shape (default 1)
     ROTO_BENCH_OVERLAY_TRACKS  tracks for overlay_draw's Tracker (default 50)
+    ROTO_BENCH_OVERLAY_WARP    warp chains for overlay_warp, from none, lens, spline, stmap, all
+                            (default all five)
+    ROTO_BENCH_OVERLAY_WARP_SHAPES  shape counts for overlay_warp (default 30,100,500)
+    ROTO_BENCH_OVERLAY_REDRAWS  unchanged redraws timed per rep of overlay_warp (default 20)
+    ROTO_BENCH_OVERLAY_LAND_TIMEOUT_S  how long overlay_warp waits for a mapping to land (default 60)
     NATRON_OVERLAY_DRAW_LOG the overlay draw probe's log; overlay_draw needs it
     NATRON_ROTO_LATENCY_LOG the latency probe's log; without it no latency is reported
     NATRON_STALL_LOG        the stall monitor's log; stalls are attributed as in gui_bench.py
@@ -116,6 +130,13 @@ OVERLAY_SHAPE_COUNTS = sorted(int(v) for v in env_list("ROTO_BENCH_OVERLAY_SHAPE
 OVERLAY_ALL_SHAPE_COUNTS = sorted(int(v) for v in env_list("ROTO_BENCH_OVERLAY_ALL_SHAPES", "30"))
 OVERLAY_KEYS = int(os.environ.get("ROTO_BENCH_OVERLAY_KEYS", "1"))
 OVERLAY_TRACKS = int(os.environ.get("ROTO_BENCH_OVERLAY_TRACKS", "50"))
+WARP_MODES = env_list("ROTO_BENCH_OVERLAY_WARP", "none,lens,spline,stmap,all")
+WARP_SHAPE_COUNTS = sorted(int(v) for v in env_list("ROTO_BENCH_OVERLAY_WARP_SHAPES", "30,100,500"))
+WARP_REDRAWS = int(os.environ.get("ROTO_BENCH_OVERLAY_REDRAWS", "20"))
+WARP_LAND_TIMEOUT_S = float(os.environ.get("ROTO_BENCH_OVERLAY_LAND_TIMEOUT_S", "60"))
+WARP_K1 = 0.3
+WARP_K1_NUDGE = 0.02
+WARP_AMOUNT_NUDGE = -0.02
 
 try:
     import NatronEngine
@@ -1081,6 +1102,220 @@ try:
         node.destroy(False)
         yield ("sleep", SETTLE_MS)
 
+    def overlay_passes(t0, t1):
+        """The draw probe's records for the overlay passes that started between t0 and t1."""
+        return [r for r in read_jsonl(OVERLAY_DRAW_LOG)
+                if r.get("start_ms") is not None and t0 <= r["start_ms"] <= t1]
+
+    def map_values(passes):
+        """The GUI-thread mapping time of each pass; a pass with no mapper in it (the matrix path) mapped for 0."""
+        return [float(r.get("map_ms", 0.0)) for r in passes]
+
+    def spread(rec, prefix, values):
+        rec[prefix + "_passes"] = len(values)
+        if values:
+            rec[prefix + "_p50_ms"] = round(statistics.median(values), 4)
+            rec[prefix + "_p95_ms"] = round(p95(values), 4)
+            rec[prefix + "_max_ms"] = round(max(values), 4)
+
+    def warp_curve_square(ctx, pts, t):
+        bez = ctx.createBezier(pts[0][0], pts[0][1], t)
+        gt.require(bez is not None, "createBezier made a curve")
+        for p in pts[1:]:
+            bez.addControlPoint(p[0], p[1])
+        bez.setCurveFinished(True)
+        return bez
+
+    def build_warp_chain(mode, roto, x, y):
+        """Creates the chain's nodes below roto with their panels closed, so only the Roto draws an
+        overlay. Returns (the node to view, every node made, the knob that nudges the chain)."""
+        made = []
+
+        def make(plugin_id):
+            node = app.createNode(plugin_id, -1, None,
+                                  {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False)})
+            gt.require(node is not None, "create " + plugin_id, gt.plugin_problem(plugin_id))
+            node.setPosition(x, y + 120 * (len(made) + 1))
+            made.append(node)
+            return node
+
+        def connect(node, index, source):
+            gt.require(node.connectInput(index, source), "%s input %d reads %s" % (node.getScriptName(), index, source.getScriptName()))
+
+        def knob(node, name):
+            p = node.getParam(name)
+            gt.require(p is not None, "%s has a parameter %s" % (node.getScriptName(), name))
+            return p
+
+        tail = roto
+        nudge = None
+        if mode in ("lens", "all"):
+            lens = make("LensDistortion")
+            knob(lens, "k1").set(WARP_K1)
+            connect(lens, 0, tail)
+            tail = lens
+            nudge = (knob(lens, "k1"), WARP_K1, WARP_K1 + WARP_K1_NUDGE)
+        if mode in ("spline", "all"):
+            warp = make("SplineWarp")
+            connect(warp, 0, tail)
+            ctx, sw = warp.getRotoContext(), warp.getSplineWarp()
+            gt.require(ctx is not None and sw is not None, "the SplineWarp has curves and links")
+            w, h = (float(v) for v in xy_format_size())
+            half = 0.3 * h
+            t = app.timelineGetTime()
+            src_pts = [(w / 2 - half, h / 2 - half), (w / 2 + half, h / 2 - half),
+                       (w / 2 + half, h / 2 + half), (w / 2 - half, h / 2 + half)]
+            dst_pts = list(src_pts)
+            dst_pts[2] = (dst_pts[2][0] - 0.15 * half, dst_pts[2][1] - 0.15 * half)
+            src = warp_curve_square(ctx, src_pts, t)
+            dst = warp_curve_square(ctx, dst_pts, t)
+            gt.require(sw.link(src, dst) is not None, "the SplineWarp links its source and destination curves")
+            tail = warp
+            if mode == "spline":
+                nudge = (knob(warp, "amount"), 1.0, 1.0 + WARP_AMOUNT_NUDGE)
+        if mode in ("stmap", "all"):
+            bg = make("Constant")
+            uv = make("LensDistortion")
+            knob(uv, "k1").set(WARP_K1)
+            connect(uv, 0, bg)
+            knob(uv, "outputMode").set("STMap")
+            stmap = make("STMap")
+            connect(stmap, 0, uv)
+            connect(stmap, 1, tail)
+            tail = stmap
+            if mode == "stmap":
+                nudge = (knob(uv, "k1"), WARP_K1, WARP_K1 + WARP_K1_NUDGE)
+        return tail, made, nudge
+
+    def xy_format_size():
+        fmt = FORMATS[SHAPE_FORMAT]
+        return {"2K_DCP": (2048, 1080), "UHD_4K": (3840, 2160)}[fmt]
+
+    def overlay_warp_op(sc, nudge):
+        """Every shape and point selected; times the overlay passes' mapping on the GUI thread over a
+        hover sweep and over unchanged redraws, and the unchanged redraw's frame time. The first mapping
+        is waited for before the first rep, and nudge's knob is changed and restored after the last."""
+        gl = sc.gl
+
+        def repaint_until_landed(deadline_s, passes_out=None):
+            """Repaints, letting the pool and the event loop run, until a pass reports every mapping landed."""
+            end = time.monotonic() + deadline_s
+            t0 = mono_ms()
+            seen_incomplete = False
+            while time.monotonic() < end:
+                p0 = mono_ms()
+                gl.repaint()
+                passes = overlay_passes(p0, mono_ms())
+                if passes_out is not None:
+                    passes_out.extend(passes)
+                if passes and any(r.get("map_incomplete") for r in passes):
+                    seen_incomplete = True
+                if passes and not any(r.get("map_incomplete") for r in passes):
+                    return True, mono_ms() - t0, seen_incomplete
+                yield ("sleep", 10)
+            return False, mono_ms() - t0, seen_incomplete
+
+        def setup(st):
+            if not OVERLAY_DRAW_LOG:
+                raise RuntimeError("NATRON_OVERLAY_DRAW_LOG is not set")
+            st["hover"], st["cached"], st["frames"], st["cached_overlay"] = [], [], [], []
+            click(gl, sc.empty_spot())
+            select_all_points(gl)
+            select_all_points(gl)
+            yield ("sleep", SETTLE_MS)
+            ok, land_ms, _ = yield from repaint_until_landed(WARP_LAND_TIMEOUT_S)
+            st["land"] = (ok, land_ms)
+            if not ok:
+                raise RuntimeError("the first overlay mapping did not land within %g s" % WARP_LAND_TIMEOUT_S)
+
+        def events(st, rep):
+            w, h = float(gl.width()), float(gl.height())
+            n = max(1, DRAG_EVENTS)
+            h0 = mono_ms()
+            for i in range(n + 1):
+                f = i / float(n)
+                move(gl, QPointF(0.05 * w + 0.9 * w * f, 0.5 * h + 0.4 * h * math.sin(2 * math.pi * f)))
+                timed_repaint(gl, st["overlay"])
+                yield None
+            st["hover"].extend(overlay_passes(h0, mono_ms()))
+            move(gl, QPointF(w / 2.0, h / 2.0))
+            gl.repaint()
+            c0 = mono_ms()
+            for _ in range(max(1, WARP_REDRAWS)):
+                f0 = mono_ms()
+                gl.repaint()
+                st["frames"].append(mono_ms() - f0)
+                yield None
+            st["cached"].extend(overlay_passes(c0, mono_ms()))
+
+        def teardown(st):
+            rec = {"overlay_warp_land_ms": round(st["land"][1], 3) if "land" in st else None}
+            cached_passes = st.get("cached", [])
+            hover, cached = map_values(st.get("hover", [])), map_values(cached_passes)
+            spread(rec, "overlay_warp_map_hover", hover)
+            spread(rec, "overlay_warp_map_cached", cached)
+            spread(rec, "overlay_warp_cached_frame", st.get("frames", []))
+            spread(rec, "overlay_warp_cached_overlay", [float(r["duration_ms"]) for r in cached_passes])
+            rec["overlay_warp_cached_incomplete"] = sum(1 for r in cached_passes if r.get("map_incomplete"))
+            st["headline"].extend(hover + cached)
+            if nudge is not None and "land" in st:
+                knob, base, moved = nudge
+                n0 = mono_ms()
+                knob.set(moved)
+                remap = []
+                ok, _, saw = yield from repaint_until_landed(WARP_LAND_TIMEOUT_S, remap)
+                rec["overlay_warp_remap_landed"] = bool(ok)
+                rec["overlay_warp_remap_saw_incomplete"] = bool(saw)
+                rec["overlay_warp_remap_land_ms"] = round(mono_ms() - n0, 3)
+                spread(rec, "overlay_warp_remap_map", map_values(remap))
+                knob.set(base)
+                yield from repaint_until_landed(WARP_LAND_TIMEOUT_S)
+            st["record"] = rec
+            yield ("sleep", 0)
+
+        return {"setup": setup, "events": events, "teardown": teardown, "headline": "values"}
+
+    def overlay_warp_phase():
+        set_format(SHAPE_FORMAT)
+        gt.close_all_panels()
+        node = create("Roto", 0, 400)
+        gt.require(node.getRotoContext() is not None, "the Roto node has a roto context")
+        view(node)
+        yield ("sleep", RENDER_MS)
+        gl = viewer_gl()
+        gt.require(gl is not None, "the viewer is visible")
+        fit_viewer(gl)
+        yield ("sleep", RENDER_MS)
+        vmap = ViewerMap(gl)
+        gt.require(vmap.ok, "calibrated the viewer for the overlay warp shapes")
+        send_key(gl, Qt.Key_Q)
+        sc = ShapeCtx(node, gl, vmap, app.timelineGetTime(), grid=(32, 24), keys=OVERLAY_KEYS)
+        for count in WARP_SHAPE_COUNTS:
+            gt.section("overlay-warp-shapes-%d" % count)
+            view(None)
+            t0 = mono_ms()
+            for cmd in sc.grow(count):
+                yield cmd
+            emit({"type": "setup", "what": "overlay-warp-shapes", "n": count, "points": POINTS,
+                  "keys": OVERLAY_KEYS, "build_ms": round(mono_ms() - t0, 3)})
+            for mode in WARP_MODES:
+                gt.require(mode in ("none", "lens", "spline", "stmap", "all"), "overlay warp chain %s is known" % mode)
+                t0 = mono_ms()
+                tail, made, nudge = build_warp_chain(mode, node, 0, 400)
+                view(tail)
+                yield ("sleep", RENDER_MS)
+                extra = {"format": FORMATS[SHAPE_FORMAT], "shapes": count, "points": POINTS, "keys": OVERLAY_KEYS,
+                         "warp": mode, "chain_build_ms": round(mono_ms() - t0, 3)}
+                for cmd in run_op("overlay_warp", overlay_warp_op(sc, nudge), "roto-overlay-warp-" + mode, count, extra):
+                    yield cmd
+                view(None)
+                for made_node in made:
+                    made_node.destroy(False)
+                yield ("sleep", SETTLE_MS)
+        view(None)
+        node.destroy(False)
+        yield ("sleep", SETTLE_MS)
+
     def xy(value):
         if hasattr(value, "x") and hasattr(value, "y"):
             return float(value.x), float(value.y)
@@ -1236,6 +1471,11 @@ try:
             if not OVERLAY_DRAW_LOG:
                 report("NOTE NATRON_OVERLAY_DRAW_LOG is not set; overlay_draw has nothing to measure")
             for cmd in overlay_shape_phase():
+                yield cmd
+        if "overlay_warp" in ONLY_OPS:
+            if not OVERLAY_DRAW_LOG:
+                report("NOTE NATRON_OVERLAY_DRAW_LOG is not set; overlay_warp has nothing to measure")
+            for cmd in overlay_warp_phase():
                 yield cmd
         if selected("overlay_draw"):
             for cmd in overlay_track_phase():

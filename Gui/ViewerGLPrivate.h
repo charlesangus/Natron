@@ -274,6 +274,10 @@ struct ViewerGL::Implementation
     std::map<const OverlayDrawList*, OverlayMapperEntry> overlayMappers;
     std::set<const OverlayDrawList*> overlayMappersDrawn;
     bool overlayMappingPending = false;
+    // Set only while the overlay draw probe runs: the pass's time in Mapper::update (-1 when no mapper ran)
+    // and whether any mapped copy still lacks a mapping.
+    double overlayMapMs = -1.;
+    bool overlayMapIncomplete = false;
     // One texture and grid per raw-GL overlay drawn through a non-linear chain. The texture is
     // never larger than the viewport it was made for.
     struct OverlayTextureEntry {

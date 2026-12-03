@@ -7,7 +7,7 @@
 # Options:
 #   --driver gui|roto|utility  gui_bench.py (node graph, default), roto_bench.py (roto/paint) or
 #                            utility_bench.py (Natron Utility Raster edit-to-viewer frame time)
-#   --preset gate|full|create|overlay  the matrix (default gate): gate is comp at 300,3000 nodes; full is chain,
+#   --preset gate|full|create|overlay|overlay-warp  the matrix (default gate): gate is comp at 300,3000 nodes; full is chain,
 #                            wide, comp and mixed at 300,1000,3000. Both use --reps auto and the graph cache.
 #                            create is mixed at 0,300,3000 nodes running only the node-creation ops
 #                            create_by_shortcut, tab_menu_open, tab_menu_create and create_then_key (20 reps
@@ -15,11 +15,21 @@
 #                            overlay is the M434 overlay_draw gate: roto driver (implied), only overlay_draw,
 #                            3 reps, a 30 minute cap on the run and 300 s per op, at 1, 30 and 100 shapes,
 #                            and overlay_draw_all (every shape and point selected) at 30 shapes
+#                            overlay-warp is the M435 overlay_warp matrix: roto driver (implied), only
+#                            overlay_warp, 3 reps, a 2 hour cap on the run and 600 s per op, every chain
+#                            of --overlay-warp (default none,lens,spline,stmap,all) at 30, 100 and 500
+#                            shapes
 #   --overlay-shapes N[,N...]  roto driver: the overlay_draw shape counts (ROTO_BENCH_OVERLAY_SHAPES,
 #                            default 1,30,100); larger counts take far longer to build, so raise
 #                            GUI_BENCH_TIMEOUT and GUI_BENCH_OP_TIMEOUT_S with them
 #   --overlay-all-shapes N[,N...]  roto driver: the overlay_draw_all shape counts
 #                            (ROTO_BENCH_OVERLAY_ALL_SHAPES, default 30)
+#   --overlay-warp C[,C...]  roto driver: the warp chains inserted between the Roto and the viewed node
+#                            by overlay_warp (ROTO_BENCH_OVERLAY_WARP): none (matrix-only baseline),
+#                            lens, spline, stmap, all. Given with --preset overlay, it adds overlay_warp
+#                            to that preset's ops
+#   --overlay-warp-shapes N[,N...]  roto driver: the overlay_warp shape counts
+#                            (ROTO_BENCH_OVERLAY_WARP_SHAPES, default 30,100,500)
 #   --stages                 write NATRON_NODE_CREATION_STAGE_LOG beside the result, so the node-creation
 #                            ops also record a per-stage split of the creation and the tab menu
 #   --sizes N[,N...]         node counts (overrides the preset)
@@ -109,7 +119,9 @@ while [ $# -gt 0 ]; do
         --host) mode=host ;;
         --driver) driver=${2:?--driver needs gui, roto or utility}; driver_given=1; shift ;;
         --appimage) appimage=${2:?--appimage needs a path}; shift ;;
-        --preset) preset=${2:?--preset needs gate, full, create or overlay}; shift ;;
+        --preset) preset=${2:?--preset needs gate, full, create, overlay or overlay-warp}; shift ;;
+        --overlay-warp) export ROTO_BENCH_OVERLAY_WARP=${2:?--overlay-warp needs a list}; shift ;;
+        --overlay-warp-shapes) export ROTO_BENCH_OVERLAY_WARP_SHAPES=${2:?--overlay-warp-shapes needs a list}; shift ;;
         --stages) stages=1 ;;
         --overlay-shapes) export ROTO_BENCH_OVERLAY_SHAPES=${2:?--overlay-shapes needs a list}; shift ;;
         --overlay-all-shapes) export ROTO_BENCH_OVERLAY_ALL_SHAPES=${2:?--overlay-all-shapes needs a list}; shift ;;
@@ -133,7 +145,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -n "$mode" ] || usage
-[ "$preset" = overlay ] && [ "$driver_given" -eq 0 ] && driver=roto
+case $preset in overlay|overlay-warp) [ "$driver_given" -eq 0 ] && driver=roto ;; esac
 case $driver in
     gui) suffix="" ;;
     roto) suffix="-roto" ;;
@@ -147,8 +159,12 @@ case $preset in
             preset_ops=create_by_shortcut,tab_menu_open,tab_menu_create,create_then_key ;;
     overlay) preset_sizes=300 preset_topologies=comp preset_restarts=0 preset_ops=overlay_draw,overlay_draw_all preset_reps=3
              preset_timeout=1800 preset_op_timeout=300
-             [ "$driver" = roto ] || { echo "--preset overlay runs the roto driver" >&2; exit 2; } ;;
-    *) echo "unknown preset: $preset (gate, full, create or overlay)" >&2; exit 2 ;;
+             [ "$driver" = roto ] || { echo "--preset overlay runs the roto driver" >&2; exit 2; }
+             [ -n "${ROTO_BENCH_OVERLAY_WARP:-}" ] && preset_ops=$preset_ops,overlay_warp ;;
+    overlay-warp) preset_sizes=300 preset_topologies=comp preset_restarts=0 preset_ops=overlay_warp preset_reps=3
+                  preset_timeout=7200 preset_op_timeout=600
+                  [ "$driver" = roto ] || { echo "--preset overlay-warp runs the roto driver" >&2; exit 2; } ;;
+    *) echo "unknown preset: $preset (gate, full, create, overlay or overlay-warp)" >&2; exit 2 ;;
 esac
 if [ -n "$rerun" ]; then
     if [ -n "$ops" ]; then

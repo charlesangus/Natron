@@ -89,9 +89,16 @@ OverlayDrawProbe::~OverlayDrawProbe()
 
 void
 OverlayDrawProbe::notePass(double startMs,
-                           double endMs)
+                           double endMs,
+                           double mapMs,
+                           bool mapIncomplete)
 {
-    std::fprintf(_log, "{\"start_ms\": %.3f, \"end_ms\": %.3f, \"duration_ms\": %.4f}\n", startMs, endMs, endMs - startMs);
+    if (mapMs >= 0.) {
+        std::fprintf(_log, "{\"start_ms\": %.3f, \"end_ms\": %.3f, \"duration_ms\": %.4f, \"map_ms\": %.4f, \"map_incomplete\": %d}\n",
+                     startMs, endMs, endMs - startMs, mapMs, mapIncomplete ? 1 : 0);
+    } else {
+        std::fprintf(_log, "{\"start_ms\": %.3f, \"end_ms\": %.3f, \"duration_ms\": %.4f}\n", startMs, endMs, endMs - startMs);
+    }
     std::fflush(_log);
 }
 

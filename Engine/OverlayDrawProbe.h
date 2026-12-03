@@ -37,7 +37,8 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief Times each viewer overlay pass for the GUI bench. When NATRON_OVERLAY_DRAW_LOG names a
  * path, every pass appends one JSON line: start_ms and end_ms on std::chrono::steady_clock, and
- * duration_ms between them. Main thread only.
+ * duration_ms between them. A pass that mapped overlays through a chain also has map_ms and
+ * map_incomplete (0 or 1). Main thread only.
  **/
 class OverlayDrawProbe {
 public:
@@ -60,7 +61,11 @@ public:
 
     static double nowMs();
 
-    void notePass(double startMs, double endMs);
+    /**
+     * @brief mapMs, when not negative, is the part of the pass spent in the overlay mappers' update()
+     * on the calling thread; mapIncomplete says a mapped copy still lacked a mapping at the end of it.
+     **/
+    void notePass(double startMs, double endMs, double mapMs = -1., bool mapIncomplete = false);
 
 private:
     explicit OverlayDrawProbe(std::FILE* log);

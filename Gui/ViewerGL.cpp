@@ -898,6 +898,8 @@ ViewerGL::drawOverlay(unsigned int mipmapLevel)
         _imp->overlayMappersDrawn.clear();
         _imp->overlayTexturesDrawn.clear();
         _imp->overlayMappingPending = false;
+        _imp->overlayMapMs = -1.;
+        _imp->overlayMapIncomplete = false;
         OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
         double drawStartMs = 0.;
         if (drawProbe) {
@@ -910,7 +912,7 @@ ViewerGL::drawOverlay(unsigned int mipmapLevel)
         releaseUndrawnOverlayRenderers();
         if (drawProbe) {
             glFinish();
-            drawProbe->notePass(drawStartMs, OverlayDrawProbe::nowMs());
+            drawProbe->notePass(drawStartMs, OverlayDrawProbe::nowMs(), _imp->overlayMapMs, _imp->overlayMapIncomplete);
         }
         if (_imp->overlayMappingPending) {
             const QFont& f = font();
@@ -4680,7 +4682,13 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
     request.time = _imp->overlayMapping.time;
     request.view = _imp->overlayMapping.view;
     request.pixelsPerUnit = pixelsPerUnit;
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double updateStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
     const OverlayDrawList& mapped = mapper->update(list, request);
+    if (drawProbe) {
+        _imp->overlayMapMs = std::max(_imp->overlayMapMs, 0.) + (OverlayDrawProbe::nowMs() - updateStartMs);
+        _imp->overlayMapIncomplete = _imp->overlayMapIncomplete || !mapper->complete() || mapper->pending();
+    }
     if (mapper->pending()) {
         _imp->overlayMappingPending = true;
     }

@@ -44,6 +44,7 @@
 #define emit
 #endif
 
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesSurfaces.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
@@ -171,17 +172,6 @@ renamed(const char* name)
     return mapping;
 }
 
-// An input the direct surface mapping does not carry yet: its value is dropped, and a value away
-// from the nodedef default is reported as an approximation.
-MtlxInputMapping
-unmapped()
-{
-    MtlxInputMapping mapping;
-    mapping.drop = true;
-    mapping.approximate = true;
-    return mapping;
-}
-
 MtlxParameter
 text(const char* value)
 {
@@ -197,22 +187,6 @@ principled(const GfVec3f& base, const GfVec3f& emission, float emissionStrength)
     node.parameters["emission_strength"] = parameter(VtValue(emissionStrength), "float");
     node.parameters["specular_ior_level"] = parameter(VtValue(0.f), "float");
     return node;
-}
-
-void
-mapStandardSurface(MtlxBackend& backend)
-{
-    MtlxNodeMapping surface;
-    surface.target = "cycles_principled_bsdf";
-    surface.direct = true;
-    surface.outputs["out"] = "BSDF";
-    surface.inputs["base_color"] = MtlxInputMapping();
-    surface.inputs["specular_roughness"] = renamed("roughness");
-    surface.inputs["metalness"] = renamed("metallic");
-    for (const char* input : { "base", "diffuse_roughness", "specular", "specular_color", "specular_IOR", "specular_anisotropy", "specular_rotation", "transmission", "transmission_color", "transmission_depth", "transmission_scatter", "transmission_scatter_anisotropy", "transmission_dispersion", "transmission_extra_roughness", "subsurface", "subsurface_color", "subsurface_radius", "subsurface_scale", "subsurface_anisotropy", "sheen", "sheen_color", "sheen_roughness", "coat", "coat_color", "coat_roughness", "coat_anisotropy", "coat_rotation", "coat_IOR", "coat_normal", "coat_affect_color", "coat_affect_roughness", "thin_film_thickness", "thin_film_IOR", "emission", "emission_color", "opacity", "thin_walled", "normal", "tangent" }) {
-        surface.inputs[input] = unmapped();
-    }
-    backend.map("ND_standard_surface_surfaceshader", std::move(surface));
 }
 
 void
@@ -590,7 +564,7 @@ mtlxCyclesBackend()
     mapConstants(*backend);
     mapMultiplies(*backend);
     mapGeometry(*backend);
-    mapStandardSurface(*backend);
+    mapMtlxCyclesSurfaces(*backend);
     backend->setTerminal(MtlxTerminal::Surface, "surface");
 
     // Magenta lit by nothing but itself: emission carries the colour and the specular lobe is off, so

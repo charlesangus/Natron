@@ -27,10 +27,12 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <list>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -49,6 +51,8 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesSurfaces.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxLibrary.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -105,6 +109,140 @@ literalBaseColor(const char* value)
 // noise2d has no Cycles mapping yet, so a material using it cannot be translated.
 const char* const kNoiseNode = "  <noise2d name=\"Noise\" type=\"color3\" />\n";
 const char* const kNoiseAsBaseColor = "    <input name=\"base_color\" type=\"color3\" nodename=\"Noise\" />\n";
+
+std::string
+materialDocument(const std::string& category,
+                 const std::string& inputs)
+{
+    return "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n  <" + category
+        + " name=\"Surface\" type=\"surfaceshader\">\n" + inputs + "  </" + category + ">\n"
+                                                                                       "  <surfacematerial name=\"Mat\" type=\"material\">\n"
+                                                                                       "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
+                                                                                       "  </surfacematerial>\n</materialx>\n";
+}
+
+std::string
+input(const char* name,
+      const char* type,
+      const char* value)
+{
+    return std::string("    <input name=\"") + name + "\" type=\"" + type + "\" value=\"" + value + "\" />\n";
+}
+
+std::string
+number(const char* name,
+       const char* value)
+{
+    return input(name, "float", value);
+}
+
+std::string
+rgb(const char* name,
+    const char* value)
+{
+    return input(name, "color3", value);
+}
+
+std::string
+integer(const char* name,
+        const char* value)
+{
+    return input(name, "integer", value);
+}
+
+enum class Check {
+    Neutral, // grey between lo and hi
+    Red, // red at least lo times the larger of green and blue
+    Ordered, // red above green above blue, red at least lo times blue
+    Green, // green above lo, red and blue small beside it
+    Clear, // alpha under 0.1
+    Opaque, // alpha over 0.9
+    Finite // renders with no fallback
+};
+
+struct Expectation {
+    const char* name;
+    const char* category;
+    std::string inputs;
+    Check check;
+    float lo;
+    float hi;
+};
+
+// One sphere per surface at its defaults and with one lobe set away from them, under a white dome.
+// The thresholds are loose: they tell a lobe that took effect from one that was dropped.
+std::vector<Expectation>
+surfaceExpectations()
+{
+    return {
+        { "standard defaults", "standard_surface", std::string(), Check::Neutral, 0.3f, 1.2f },
+        { "standard red base", "standard_surface", rgb("base_color", "1, 0, 0") + number("base", "1"), Check::Red, 3.f, 0.f },
+        { "standard metal", "standard_surface", number("metalness", "1") + rgb("base_color", "0.9, 0.5, 0.1") + number("specular_roughness", "0.6"), Check::Ordered, 2.f, 0.f },
+        { "standard red glass", "standard_surface", number("transmission", "1") + rgb("transmission_color", "1, 0, 0"), Check::Red, 2.f, 0.f },
+        { "standard red coat", "standard_surface", rgb("base_color", "1, 1, 1") + number("coat", "1") + rgb("coat_color", "1, 0, 0"), Check::Red, 2.f, 0.f },
+        { "standard red subsurface", "standard_surface", number("subsurface", "1") + rgb("subsurface_color", "1, 0, 0") + number("subsurface_scale", "0.1"), Check::Red, 1.5f, 0.f },
+        { "standard emission", "standard_surface", number("base", "0") + number("emission", "1") + rgb("emission_color", "0, 1, 0"), Check::Green, 0.5f, 0.f },
+        { "standard clear", "standard_surface", rgb("opacity", "0, 0, 0"), Check::Clear, 0.f, 0.f },
+        { "standard sheen", "standard_surface", number("sheen", "1") + rgb("sheen_color", "1, 1, 1"), Check::Finite, 0.f, 0.f },
+        { "standard thin film", "standard_surface", number("thin_film_thickness", "400") + number("metalness", "1"), Check::Finite, 0.f, 0.f },
+        { "standard anisotropy", "standard_surface", number("specular_anisotropy", "0.8") + number("specular_rotation", "0.25") + number("metalness", "1"), Check::Finite, 0.f, 0.f },
+        { "standard dropped inputs", "standard_surface", number("transmission", "0.5") + number("transmission_depth", "1") + number("transmission_dispersion", "0.5") + number("coat", "0.5") + number("coat_anisotropy", "0.5") + number("coat_affect_color", "1"), Check::Finite, 0.f, 0.f },
+        { "standard thin walled", "standard_surface", input("thin_walled", "boolean", "true") + number("transmission", "1"), Check::Finite, 0.f, 0.f },
+
+        { "open_pbr defaults", "open_pbr_surface", std::string(), Check::Neutral, 0.3f, 1.2f },
+        { "open_pbr red base", "open_pbr_surface", rgb("base_color", "1, 0, 0"), Check::Red, 3.f, 0.f },
+        { "open_pbr metal", "open_pbr_surface", number("base_metalness", "1") + rgb("base_color", "0.9, 0.5, 0.1") + number("specular_roughness", "0.6"), Check::Ordered, 2.f, 0.f },
+        { "open_pbr red glass", "open_pbr_surface", number("transmission_weight", "1") + rgb("transmission_color", "1, 0, 0"), Check::Red, 2.f, 0.f },
+        { "open_pbr red coat", "open_pbr_surface", rgb("base_color", "1, 1, 1") + number("coat_weight", "1") + rgb("coat_color", "1, 0, 0"), Check::Red, 2.f, 0.f },
+        { "open_pbr red subsurface", "open_pbr_surface", number("subsurface_weight", "1") + rgb("subsurface_color", "1, 0, 0") + number("subsurface_radius", "0.1"), Check::Red, 1.5f, 0.f },
+        { "open_pbr emission", "open_pbr_surface", rgb("base_color", "0, 0, 0") + number("emission_luminance", "1") + rgb("emission_color", "0, 1, 0"), Check::Green, 0.5f, 0.f },
+        { "open_pbr clear", "open_pbr_surface", number("geometry_opacity", "0"), Check::Clear, 0.f, 0.f },
+        { "open_pbr fuzz", "open_pbr_surface", number("fuzz_weight", "1") + rgb("fuzz_color", "1, 1, 1"), Check::Finite, 0.f, 0.f },
+        { "open_pbr thin film", "open_pbr_surface", number("thin_film_weight", "1") + number("thin_film_thickness", "0.4") + number("base_metalness", "1"), Check::Finite, 0.f, 0.f },
+        { "open_pbr anisotropy", "open_pbr_surface", number("specular_roughness_anisotropy", "0.8") + number("base_metalness", "1"), Check::Finite, 0.f, 0.f },
+        { "open_pbr dropped inputs", "open_pbr_surface", number("transmission_weight", "0.5") + number("transmission_depth", "1") + number("coat_weight", "0.5") + number("coat_darkening", "0.5") + number("coat_roughness_anisotropy", "0.5"), Check::Finite, 0.f, 0.f },
+
+        { "UsdPreviewSurface defaults", "UsdPreviewSurface", std::string(), Check::Neutral, 0.1f, 0.5f },
+        { "UsdPreviewSurface red diffuse", "UsdPreviewSurface", rgb("diffuseColor", "1, 0, 0"), Check::Red, 3.f, 0.f },
+        { "UsdPreviewSurface metal", "UsdPreviewSurface", number("metallic", "1") + rgb("diffuseColor", "0.9, 0.5, 0.1") + number("roughness", "0.6"), Check::Ordered, 2.f, 0.f },
+        { "UsdPreviewSurface red specular workflow", "UsdPreviewSurface", integer("useSpecularWorkflow", "1") + rgb("diffuseColor", "0, 0, 0") + rgb("specularColor", "1, 0, 0"), Check::Red, 4.f, 0.f },
+        { "UsdPreviewSurface emission", "UsdPreviewSurface", rgb("diffuseColor", "0, 0, 0") + rgb("emissiveColor", "0, 1, 0"), Check::Green, 0.5f, 0.f },
+        { "UsdPreviewSurface clear", "UsdPreviewSurface", number("opacity", "0"), Check::Clear, 0.f, 0.f },
+        { "UsdPreviewSurface cutout below", "UsdPreviewSurface", number("opacity", "0.5") + number("opacityThreshold", "0.8"), Check::Clear, 0.f, 0.f },
+        { "UsdPreviewSurface cutout above", "UsdPreviewSurface", number("opacity", "0.9") + number("opacityThreshold", "0.8"), Check::Opaque, 0.f, 0.f },
+        { "UsdPreviewSurface clearcoat", "UsdPreviewSurface", number("clearcoat", "1") + number("clearcoatRoughness", "0.1"), Check::Finite, 0.f, 0.f },
+        { "UsdPreviewSurface tangent normal", "UsdPreviewSurface", input("normal", "vector3", "0.3, 0, 0.95"), Check::Finite, 0.f, 0.f },
+
+        { "gltf_pbr defaults", "gltf_pbr", std::string(), Check::Neutral, 0.3f, 1.2f },
+        { "gltf_pbr red base", "gltf_pbr", number("metallic", "0") + rgb("base_color", "1, 0, 0"), Check::Red, 3.f, 0.f },
+        { "gltf_pbr metal", "gltf_pbr", rgb("base_color", "0.9, 0.5, 0.1") + number("metallic", "1") + number("roughness", "0.6"), Check::Ordered, 2.f, 0.f },
+        { "gltf_pbr red glass", "gltf_pbr", number("metallic", "0") + rgb("base_color", "1, 0, 0") + number("transmission", "1"), Check::Red, 2.f, 0.f },
+        { "gltf_pbr emission", "gltf_pbr", number("metallic", "0") + rgb("base_color", "0, 0, 0") + rgb("emissive", "0, 1, 0"), Check::Green, 0.5f, 0.f },
+        { "gltf_pbr opaque ignores alpha", "gltf_pbr", integer("alpha_mode", "0") + number("alpha", "0"), Check::Opaque, 0.f, 0.f },
+        { "gltf_pbr blend clear", "gltf_pbr", integer("alpha_mode", "2") + number("alpha", "0"), Check::Clear, 0.f, 0.f },
+        { "gltf_pbr mask below", "gltf_pbr", integer("alpha_mode", "1") + number("alpha", "0.3") + number("alpha_cutoff", "0.5"), Check::Clear, 0.f, 0.f },
+        { "gltf_pbr mask above", "gltf_pbr", integer("alpha_mode", "1") + number("alpha", "0.7") + number("alpha_cutoff", "0.5"), Check::Opaque, 0.f, 0.f },
+        { "gltf_pbr sheen", "gltf_pbr", number("metallic", "0") + rgb("sheen_color", "1, 1, 1") + number("sheen_roughness", "0.3"), Check::Finite, 0.f, 0.f },
+        { "gltf_pbr clearcoat", "gltf_pbr", number("metallic", "0") + number("clearcoat", "1") + number("clearcoat_roughness", "0.1"), Check::Finite, 0.f, 0.f },
+        { "gltf_pbr iridescence", "gltf_pbr", number("iridescence", "1") + number("iridescence_thickness", "400"), Check::Finite, 0.f, 0.f },
+        { "gltf_pbr anisotropy", "gltf_pbr", number("anisotropy_strength", "0.8") + number("anisotropy_rotation", "1.5"), Check::Finite, 0.f, 0.f },
+
+        { "disney_principled defaults", "disney_principled", std::string(), Check::Neutral, 0.08f, 0.5f },
+        { "disney_principled red base", "disney_principled", rgb("baseColor", "1, 0, 0"), Check::Red, 3.f, 0.f },
+        { "disney_principled metal", "disney_principled", number("metallic", "1") + rgb("baseColor", "0.9, 0.5, 0.1") + number("roughness", "0.6"), Check::Ordered, 2.f, 0.f },
+        { "disney_principled red glass", "disney_principled", rgb("baseColor", "1, 0, 0") + number("specTrans", "1"), Check::Red, 2.f, 0.f },
+        { "disney_principled sheen", "disney_principled", number("sheen", "1") + number("sheenTint", "0.5"), Check::Finite, 0.f, 0.f },
+        { "disney_principled clearcoat", "disney_principled", number("clearcoat", "1") + number("clearcoatGloss", "0.5"), Check::Finite, 0.f, 0.f },
+        { "disney_principled subsurface", "disney_principled", number("subsurface", "1") + rgb("subsurfaceDistance", "1, 0.2, 0.1"), Check::Finite, 0.f, 0.f },
+        { "disney_principled anisotropy", "disney_principled", number("anisotropic", "0.8") + number("metallic", "1"), Check::Finite, 0.f, 0.f },
+    };
+}
+
+float
+brightness(const float* pixel)
+{
+    return (pixel[0] + pixel[1] + pixel[2]) / 3.f;
+}
 
 std::size_t
 pixelIndex(int x,
@@ -287,4 +425,175 @@ TEST_F(USDRenderCyclesMtlxTest, UntranslatableMaterialRendersMagentaWithAWarning
     int type = 0;
     render->getPersistentMessage(&message, &type, false);
     EXPECT_NE(std::string::npos, message.toStdString().find("cannot translate MaterialX node ND_noise2d_color3")) << message.toStdString();
+}
+
+class USDRenderCyclesMtlxSurfacesTest
+    : public USDRenderCyclesMtlxTest {
+protected:
+    bool renderCentre(const std::string& category,
+                      const std::string& inputs,
+                      float* pixel)
+    {
+        std::vector<float> rgba;
+        NodePtr render;
+        if (!renderMaterial(materialDocument(category, inputs), &rgba, &render)) {
+            return false;
+        }
+        EXPECT_FALSE(render->hasPersistentMessage()) << category << "\n"
+                                                     << inputs;
+        const std::size_t centre = pixelIndex(kSize / 2, kSize / 2);
+        for (int c = 0; c < 4; ++c) {
+            pixel[c] = rgba[centre * 4 + c];
+            EXPECT_TRUE(std::isfinite(pixel[c])) << category << "\n"
+                                                 << inputs;
+        }
+
+        return true;
+    }
+};
+
+TEST_F(USDRenderCyclesMtlxSurfacesTest, EveryInputOfEachSurfaceIsInItsTable)
+{
+    const std::shared_ptr<const MtlxBackend> backend = MtlxSceneIndex::makeBackend(kMtlxCyclesRenderer);
+    ASSERT_TRUE(backend != nullptr);
+    const std::set<std::string> sockets = { "base_color", "metallic", "roughness", "ior", "alpha", "thin_wall", "normal", "diffuse_roughness", "subsurface_weight", "subsurface_scale", "subsurface_radius", "subsurface_ior", "subsurface_anisotropy", "specular_ior_level", "specular_tint", "anisotropic", "anisotropic_rotation", "tangent", "transmission_weight", "sheen_weight", "sheen_roughness", "sheen_tint", "coat_weight", "coat_roughness", "coat_ior", "coat_tint", "coat_normal", "emission_color", "emission_strength", "thin_film_thickness", "thin_film_ior" };
+    const std::vector<MtlxCyclesSurfaceTable>& tables = mtlxCyclesSurfaceTables();
+    EXPECT_EQ(5u, tables.size());
+    for (const MtlxCyclesSurfaceTable& table : tables) {
+        SCOPED_TRACE(table.nodeDef);
+        const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().nodeDef(table.nodeDef);
+        ASSERT_TRUE(nodeDef != nullptr);
+        std::set<std::string> declared;
+        for (const MaterialX::InputPtr& declaredInput : nodeDef->getActiveInputs()) {
+            declared.insert(declaredInput->getName());
+        }
+        std::set<std::string> tabled;
+        for (const MtlxCyclesSurfaceInput& row : table.inputs) {
+            SCOPED_TRACE(row.input);
+            EXPECT_TRUE(tabled.insert(row.input).second) << "listed twice";
+            EXPECT_EQ(1u, declared.count(row.input)) << "not an input of the nodedef";
+            if (row.conversion == MtlxCyclesConversion::Dropped) {
+                EXPECT_EQ(std::string(), std::string(row.socket));
+                EXPECT_NE(std::string(), std::string(row.note)) << "a dropped input says why";
+                EXPECT_TRUE(row.approximate);
+            } else {
+                EXPECT_EQ(1u, sockets.count(row.socket)) << "not a principled_bsdf socket: " << row.socket;
+            }
+            if (row.conversion == MtlxCyclesConversion::Computed) {
+                EXPECT_NE(std::string(), std::string(row.note)) << "a computed input says how";
+            }
+        }
+        for (const std::string& name : declared) {
+            EXPECT_EQ(1u, tabled.count(name)) << "input '" << name << "' is not in the table";
+        }
+
+        EXPECT_TRUE(backend->mapsDirectly(table.nodeDef));
+        const MtlxNodeMapping* mapping = backend->mapping(table.nodeDef);
+        ASSERT_TRUE(mapping != nullptr);
+        EXPECT_TRUE(bool(mapping->expand));
+        for (const MtlxCyclesSurfaceInput& row : table.inputs) {
+            const auto it = mapping->inputs.find(row.input);
+            ASSERT_TRUE(it != mapping->inputs.end()) << row.input;
+            EXPECT_EQ(row.approximate, it->second.approximate) << row.input;
+        }
+    }
+}
+
+TEST_F(USDRenderCyclesMtlxSurfacesTest, EverySurfaceRendersAtDefaultsAndPerLobe)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    for (const Expectation& expectation : surfaceExpectations()) {
+        SCOPED_TRACE(expectation.name);
+        float p[4];
+        ASSERT_TRUE(renderCentre(expectation.category, expectation.inputs, p));
+        const float maxGB = std::max(p[1], p[2]);
+        switch (expectation.check) {
+        case Check::Neutral:
+            EXPECT_GT(p[0], expectation.lo);
+            EXPECT_LT(p[0], expectation.hi);
+            EXPECT_NEAR(p[0], p[1], 0.1f * p[0]);
+            EXPECT_NEAR(p[1], p[2], 0.1f * p[0]);
+            EXPECT_GT(p[3], 0.9f);
+            break;
+        case Check::Red:
+            EXPECT_GT(p[0], 0.02f);
+            EXPECT_GT(p[0], expectation.lo * maxGB);
+            break;
+        case Check::Ordered:
+            EXPECT_GT(p[0], p[1]);
+            EXPECT_GT(p[1], p[2]);
+            EXPECT_GT(p[0], expectation.lo * p[2]);
+            break;
+        case Check::Green:
+            EXPECT_GT(p[1], expectation.lo);
+            EXPECT_LT(p[0], 0.15f * p[1]);
+            EXPECT_LT(p[2], 0.15f * p[1]);
+            break;
+        case Check::Clear:
+            EXPECT_LT(p[3], 0.1f);
+            break;
+        case Check::Opaque:
+            EXPECT_GT(p[3], 0.9f);
+            break;
+        case Check::Finite:
+            EXPECT_GT(p[3], 0.f);
+            break;
+        }
+    }
+}
+
+// The weight multiplies the colour: half the weight gives about half the diffuse brightness, the
+// specular layer's share being the same in both.
+TEST_F(USDRenderCyclesMtlxSurfacesTest, WeightsScaleTheirColours)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    float full[4];
+    float half[4];
+    ASSERT_TRUE(renderCentre("standard_surface", number("base", "0.8") + rgb("base_color", "1, 1, 1"), full));
+    ASSERT_TRUE(renderCentre("standard_surface", number("base", "0.4") + rgb("base_color", "1, 1, 1"), half));
+    EXPECT_GT(brightness(half), 0.35f * brightness(full));
+    EXPECT_LT(brightness(half), 0.75f * brightness(full));
+
+    ASSERT_TRUE(renderCentre("open_pbr_surface", number("base_weight", "1") + rgb("base_color", "1, 1, 1"), full));
+    ASSERT_TRUE(renderCentre("open_pbr_surface", number("base_weight", "0.5") + rgb("base_color", "1, 1, 1"), half));
+    EXPECT_GT(brightness(half), 0.35f * brightness(full));
+    EXPECT_LT(brightness(half), 0.75f * brightness(full));
+}
+
+// A black base shows the specular layer alone, which the specular weight turns up and down.
+TEST_F(USDRenderCyclesMtlxSurfacesTest, SpecularWeightScalesTheReflection)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    float off[4];
+    float on[4];
+    ASSERT_TRUE(renderCentre("standard_surface", number("base", "0") + number("specular", "0"), off));
+    ASSERT_TRUE(renderCentre("standard_surface", number("base", "0") + number("specular", "1"), on));
+    EXPECT_GT(brightness(on), brightness(off) + 0.01f);
+
+    ASSERT_TRUE(renderCentre("open_pbr_surface", rgb("base_color", "0, 0, 0") + number("specular_weight", "0"), off));
+    ASSERT_TRUE(renderCentre("open_pbr_surface", rgb("base_color", "0, 0, 0") + number("specular_weight", "1"), on));
+    EXPECT_GT(brightness(on), brightness(off) + 0.01f);
+
+    ASSERT_TRUE(renderCentre("gltf_pbr", number("metallic", "0") + rgb("base_color", "0, 0, 0") + number("specular", "0"), off));
+    ASSERT_TRUE(renderCentre("gltf_pbr", number("metallic", "0") + rgb("base_color", "0, 0, 0") + number("specular", "1"), on));
+    EXPECT_GT(brightness(on), brightness(off) + 0.01f);
+}
+
+// specularTint blends the specular colour from white toward the base colour, here black.
+TEST_F(USDRenderCyclesMtlxSurfacesTest, DisneySpecularTintBlendsTowardTheBaseColour)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    float white[4];
+    float tinted[4];
+    ASSERT_TRUE(renderCentre("disney_principled", rgb("baseColor", "0, 0, 0") + number("specularTint", "0"), white));
+    ASSERT_TRUE(renderCentre("disney_principled", rgb("baseColor", "0, 0, 0") + number("specularTint", "1"), tinted));
+    EXPECT_GT(brightness(white), brightness(tinted) + 0.01f);
 }

@@ -40,41 +40,53 @@ controls, trimmed to four) at render time, and the same library ships as a stand
 ## Phase 286.1: Compaction library and node
 
 - [ ] M286.P1.T1 — DeepCompaction library
-  - files: `Engine/DeepCompaction.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/DeepCompaction_Test.cpp`
-  - approach: operate on one pixel's sample run (front-to-back sorted SoA view over `DeepImage`'s channels): alpha cull → occlusion cutoff → merge within distance → enforce max samples by repeatedly merging the closest adjacent pair (premultiplied channels add; alpha composites as `a + b(1−a)` with colours combined over-style for non-coincident samples — document the exact merge rule in the header). Thread-local scratch, no allocation per pixel.
-  - verify: gtest — with all controls off the flattened result is unchanged bit-for-bit; a 20-sample pixel compacted to 5 flattens within 1e-4 of the original; samples behind accumulated alpha 0.999 are dropped with the cutoff at 0.999; merge distance 0.1 joins samples at z 1.00 and 1.05 but not 1.2.
+  - files: `Engine/DeepCompaction.{h,cpp}` (new, globbed by Engine/CMakeLists.txt), `Tests/DeepCompaction_Test.cpp` (new; add to Tests/CMakeLists.txt as the sibling Deep tests are)
+  - approach: operate on one pixel's front-to-back sorted sample run over `DeepImage`'s SoA channels (`getSampleTable()` counts/offsets, `getChannelForWriting`), plus a delegate-neutral span view so the Utility bins and the host converter can call it without a DeepImage. Order: alpha cull, occlusion cutoff, merge within distance, then enforce max samples by merging the closest adjacent pair. Premultiplied channels add and alpha composites as `a + b(1-a)`; document the exact merge rule in the header. Id channels keep the higher-coverage contributor. Thread-local scratch, no per-pixel allocation. Before coding, check whether M694's `Engine/DeepSampleOptimizer.h` has reached main and reuse its pair-merge core if so. Otherwise write standalone and record the overlap in Decisions.
+  - verify: gtest — all controls off flattens bit-identical via `DeepFlatten::flattenToImage`; 20 samples compacted to 5 flatten within 1e-4; cutoff 0.999 drops samples behind accumulated alpha 0.999; distance 0.1 joins z 1.00 and 1.05 but not 1.2.
   - size: L
 
 - [ ] M286.P1.T2 — DeepCompact node
-  - files: `Engine/Nodes/Deep/DeepCompact.{h,cpp,reg.inc}`, `Engine/AppManager.cpp`, `Engine/Nodes/Deep/docs/DeepCompact.md`, `Tests/DeepCompact_Test.cpp`
-  - approach: native deep node over `DeepCompaction`; knobs `mergeDistance` ("Merge Distance"), `maxSamples` ("Max Samples"), `alphaCull` ("Alpha Cull"), `occlusionCutoff` ("Occlusion Cutoff"); passes every channel through; info text reports samples in/out for the last render.
-  - verify: gtest — DeepRead of a fixture → DeepCompact (Max Samples 4) → every pixel has ≤4 samples and DeepToImage matches the uncompacted flatten within tolerance.
+  - files: `Engine/Nodes/Deep/DeepCompact.{h,cpp,reg.inc}`, `Engine/Nodes/Deep/docs/DeepCompact.md`, `Tests/DeepNodes_Test.cpp` (add cases; or a new `Tests/DeepCompact_Test.cpp` registered in Tests/CMakeLists.txt)
+  - approach: native deep node modelled on `DeepFromImage` (`renderDeepTwoPass`: count pass runs `DeepCompaction`, fill pass writes survivors) over `DeepCompaction`; knobs `mergeDistance` "Merge Distance", `maxSamples` "Max Samples", `alphaCull` "Alpha Cull", `occlusionCutoff` "Occlusion Cutoff"; every channel passes through; info text reports samples in/out for the last render. No AppManager edit.
+  - verify: gtest — DeepRead of a fixture, then DeepCompact (Max Samples 4): every pixel has <=4 samples and DeepToImage matches the uncompacted flatten within tolerance.
   - size: M
 
 ## Phase 286.2: Deep from Natron Utility
 
-- [ ] M286.P2.T1 — Deep fragments and working bins in the wavefront
-  - files: `Engine/Nodes/Scene/Utility/Kernels/DeepBins.slang`, `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang`, `Engine/Nodes/Scene/Utility/UtilityRenderPass.cpp`, `Engine/Nodes/Scene/Utility/WavefrontGpu.cpp`, `Tests/Scene/NatronUtilityDeep_Test.cpp`
-  - approach: when a deep AOV is bound, primary-ray shading emits a fragment per hit and continues through partial-opacity/ior-1 surfaces (a continuation in the bounce queue tagged primary-deep); fragments insert into fixed per-pixel bins (Working Samples) with merge-within-distance and closest-pair overflow, in shared Slang on both backends.
-  - verify: gtest — two 50%-opaque parallel cards give two samples per covered pixel at their depths; an opaque card behind ends the ray with a third sample; CPU and GPU bins agree within tolerance.
+- [ ] M286.P2.T1 — Deep fragments and bins in the shared kernels, CPU executor
+  - files: `Engine/Nodes/Scene/Utility/Kernels/DeepBins.slang` (new), `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang`, `Engine/Nodes/Scene/Utility/Kernels/UtilityTypes.slang`, `Engine/Nodes/Scene/Utility/UtilityKernels.{h,cpp}`, `Engine/Nodes/Scene/Utility/WavefrontCpu.{h,cpp}`, `Tests/Scene/NatronUtilityDeep_Test.cpp` (new)
+  - approach: a new `UtilityAov::Deep` bit (registry in UtilityAovs.{h,cpp}, which must stay <=64) and a `KernelShadeParams` deep flag. When set, a camera ray's hit records fragment (z, premult colour, alpha from `surface.opacity`) and queues a deterministic continuation through partial-opacity or ior-1 surfaces instead of `continuePath`'s stochastic lobe pick; an opaque or refractive hit records its fragment and ends the ray. Fragments insert into fixed per-pixel bins (`Working Samples`, default 32) with merge-within-distance and closest-pair overflow, written once in shared Slang (`DeepBins.slang`) and consumed by the CPU executor. Deep is final-frame, so bins accumulate across sample passes with the pixel filter weight.
+  - verify: gtest on the CPU executor — two 50%-opaque parallel cards give two samples per covered pixel at their depths; an opaque card behind adds a third and ends the ray; bin overflow merges the closest pair.
+  - size: L
+
+- [ ] M286.P2.T5 — Deep bins on the GPU executor
+  - files: `Engine/Nodes/Scene/Utility/WavefrontGpu.{h,cpp}`, `Engine/Nodes/Scene/Utility/GpuTracer.cpp`, `Engine/Nodes/Scene/Utility/UtilityKernels.cpp`, `Tests/Scene/NatronUtilityDeep_Test.cpp`
+  - approach: allocate the bin buffer on the device, add its bytes to `batchBytesPerRay` (WavefrontGpu.cpp:2010) and the batch sizing at ~:2048, bind it to the DeepBins path of ShadeSurface, and download bins per tile into the deep film sink. The kernels are already shared (P2.T1), so this is binding, accounting and readback only.
+  - verify: gtest — CPU and GPU bins agree within tolerance on the P2.T1 scene (Xvfb/llvmpipe locally, GPU gate remotely); a large frame's batch size drops by the bin bytes.
+  - size: L
+
+- [ ] M286.P2.T6 — Per-sample AOV channels in deep fragments
+  - files: `Engine/Nodes/Scene/Utility/Kernels/DeepBins.slang`, `Engine/Nodes/Scene/Utility/Kernels/AovData.slang`, `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang`, `Engine/Nodes/Scene/Utility/UtilityKernels.h`, `Engine/Nodes/Scene/Utility/WavefrontCpu.cpp`, `Tests/Scene/NatronUtilityDeep_Test.cpp`
+  - approach: each fragment also carries the bound data/lobe/light-group AOVs of M285 (`wavefrontDataAovs`, `kernelDataAovFloats`, light-group planes; Cryptomatte excluded), written per fragment with the `aovStart()` layout of AovData.slang instead of once at the primary hit. Merge adds weighted values and keeps the heavier sample's id and Closest-kind values (`UtilityAovKind`). The slot count comes from the AOV mask, so the opacity-only mask in P2.T4 allocates none.
+  - verify: gtest — a bound `N` and `primId` appear on every sample of the two-card scene, and a merged sample keeps the higher-coverage id.
   - size: L
 
 - [ ] M286.P2.T2 — Deep render buffer and final compaction
-  - files: `Engine/Nodes/Scene/Utility/UtilityDeepBuffer.{h,cpp}`, `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp`, `Engine/Nodes/Scene/HydraDeepBuffer.h` (new, the delegate-neutral handle), `Tests/Scene/NatronUtilityDeep_Test.cpp`
-  - approach: a `deep` AOV served by a render buffer subclass whose `Resolve()` sorts bins front-to-back and runs `DeepCompaction` with the four delegate settings, producing counts/offsets/channels; `GetResource` wraps them in the `HydraDeepBuffer` handle defined host-side so any delegate can produce it.
+  - files: `Engine/Nodes/Scene/HydraDeepBuffer.h` (new, delegate-neutral handle with a layout version, sample counts, offsets, named channels), `Engine/Nodes/Scene/Utility/UtilityDeepBuffer.{h,cpp}` (new), `Engine/Nodes/Scene/Utility/UtilityAovs.{h,cpp}` (register `deep`), `Engine/Nodes/Scene/Utility/UtilityRenderPass.{h,cpp}` (`UtilityAovFilm` deep sink), `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp`, `Tests/Scene/NatronUtilityDeep_Test.cpp`
+  - approach: depends on P1.T1, P2.T1 and P2.T6. A `deep` AOV is served by an `HdRenderBuffer` subclass whose `Resolve()` sorts bins front-to-back and runs `DeepCompaction` with the four delegate settings, and `GetResource` returns the `HydraDeepBuffer` wrapped in a `VtValue` (the delegate-neutral handle every delegate will return, per M257/M258).
   - verify: gtest — the resolved buffer's flatten equals the flat `color` render within 1e-4 with compaction off; Max Samples 2 caps every pixel.
   - size: L
 
 - [ ] M286.P2.T3 — USDRender deep output
-  - files: `Engine/Nodes/Scene/USDRender.{h,cpp}`, `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Engine/Nodes/Scene/docs/USDRender.md`, `Tests/Scene/USDRender_Test.cpp`
-  - approach: a deep output on USDRender (per the typed-edge framework) that requests the `deep` AOV plus the selected per-sample AOVs, converts the `HydraDeepBuffer` into a `DeepImage` with layers named as the flat AOVs, in `renderDeep`. A delegate that can't produce deep gives a node error naming it.
-  - verify: gtest — USDRender (Natron Utility, deep) → DeepToImage equals the flat USDRender within tolerance; → DeepMerge with a DeepFromImage card holds out correctly; Storm with deep requested gives the named error.
+  - files: `Engine/Nodes/Scene/USDRender.{h,cpp}` (polymorphic output kind via `resolveOutputDataKind`, `renderDeep`), `Engine/Nodes/Scene/HydraRenderImpl.{h,cpp}` (deep field on Request/Result; read `GetResource` into `HydraDeepBuffer`), `Engine/Nodes/Scene/docs/USDRender.md`, `Tests/Scene/USDRender_Test.cpp`
+  - approach: depends on P2.T2. An output-kind knob makes USDRender produce deep; `renderDeep` requests the `deep` AOV plus the selected per-sample AOVs, converts the `HydraDeepBuffer` to a `DeepImage` with layers named as the flat AOVs. A delegate that returns no deep resource gives a node error naming it. Confirm first whether `Node.cpp:2900`'s deep-to-image edge conversion makes a second-output design unnecessary.
+  - verify: gtest — USDRender (Natron Utility, deep) then DeepToImage equals the flat USDRender within tolerance; DeepMerge with a DeepFromImage card holds out correctly; Storm with deep requested gives the named error.
   - size: L
 
 - [ ] M286.P2.T4 — Deep opacity output
   - files: `Engine/Nodes/Scene/USDRender.{h,cpp}`, `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Engine/Nodes/Scene/HydraDeepBuffer.h`, `Engine/Nodes/Scene/Utility/UtilityDeepBuffer.cpp`, `Engine/Nodes/Scene/Utility/UtilityRenderPass.cpp`, `Engine/Nodes/Scene/docs/USDRender.md`, `Tests/Scene/USDRender_Test.cpp`
-  - approach: a USDRender deep-content choice (`deepContent`, "Deep Content": Full / Opacity Only). Opacity Only requests the `deep` AOV with an opacity-only channel set recorded in the `HydraDeepBuffer` handle (alpha, Z, ZBack); Natron Utility's bins then allocate no colour or AOV slots, compaction runs on alpha alone, and the converted `DeepImage` has only those channels. A delegate that ignores the flag still works: the host drops the extra channels at conversion.
-  - verify: gtest — Opacity Only gives a `DeepImage` with exactly alpha/Z/ZBack, its flattened alpha equals Full's within 1e-4, and its working-bin allocation is smaller than Full's; DeepMerge holdout with the opacity-only render matches the Full holdout.
+  - approach: unchanged in intent: `deepContent` ("Deep Content": Full / Opacity Only). Opacity Only requests `deep` with an opacity-only channel set recorded in `HydraDeepBuffer` (alpha, Z, ZBack); the bins allocate no colour or AOV slots because P2.T6's slot count comes from the AOV mask, so this task passes an empty mask. A delegate that ignores the flag still works: the host drops the extra channels at conversion. Expose the per-pixel bin float count on `UtilityDeepBuffer` so the test can compare allocations.
+  - verify: gtest — Opacity Only gives a `DeepImage` with exactly alpha/Z/ZBack, flattened alpha equals Full's within 1e-4, bin floats per pixel are lower than Full's; DeepMerge holdout with the opacity-only render matches Full's.
   - size: M
 
 **Verification gate:** full build and ctest green on both backends; a deep render of overlapping semi-transparent and opaque objects is merged with a 2D card via DeepMerge in the GUI under Xvfb and the screenshot is shared with the user.
@@ -87,3 +99,4 @@ controls, trimmed to four) at render time, and the same library ships as a stand
 - 2026-11-01 — **Refractive surfaces end the deep ray** with refracted light baked into their colour; only partial opacity and ior-1 transparency continue it.
 - 2026-11-16 — **Deep opacity output (user, inbox):** every deep render path offers alpha+Z+ZBack-only deep; here as USDRender's Deep Content choice and an opacity-only channel set in `HydraDeepBuffer` (task P2.T4). See `PLAN/DECISIONS/2026-11-16-deep-opacity-output.md`.
 - 2026-12-03 — Claimed by natron-executor-5. Main (with M285) merged into feature/f24-deep-rendering (fa37637fa9). The MoonRay fork pins had diverged (M460 deep at 7d524a9d vs main's 8aee2ff7), so the Feature branch temporarily uses main's pin, which lacks M460's deep patch; a fork merge branch `natron/merge-m460-main-2026-12-03` is being made and the pin follows as an F24 fix commit before any MoonRay deep member (M461, M258) starts. M286 does not depend on MoonRay.
+- 2026-12-03 — **Freshness re-plan (PM, consultant) after M285:** no deep transport, DeepCompaction, DeepCompact or HydraDeepBuffer exists on main; M285's film is one sample per pixel (planes, aovOut), so deep bins need a parallel per-sample path. P2.T1 split into kernel+CPU (T1), GPU binding and memory (T5) and per-sample AOVs (T6); P1.T2 registers through `.reg.inc` (no AppManager edit); P2.T3 uses USDRender's `resolveOutputDataKind` (polymorphic, as NativeRead) plus a deep field on `HydraRenderImpl` Request/Result; check `Node.cpp` ~2900's deep-to-image edge conversion first. Scope wording about "four fixed outputs", "HydraRenderImpl recognises" and "typed-edge framework" is superseded by these tasks. M694's DeepSampleOptimizer (c43ad8f9b1) is not on main; P1.T1 reuses it if it lands, else records the overlap.

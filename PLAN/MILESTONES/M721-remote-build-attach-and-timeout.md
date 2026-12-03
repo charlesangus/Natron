@@ -12,16 +12,17 @@
 
 ## Phase 721.1: Wait and attach
 
-- [ ] M721.P1.T1 — Lengthen the run lookup wait, make it overridable, and print the token on timeout
+- [x] M721.P1.T1 — Lengthen the run lookup wait, make it overridable, and print the token on timeout
   - files: tools/ci/remote/build.sh
   - approach: Default `FIND_TIMEOUT_SECS` to 900, read it from the environment when set, and on timeout print the dispatch token and the exact attach command.
   - verify: bash -n passes; with FIND_TIMEOUT_SECS=5 and no matching run the script exits non-zero printing the token.
   - size: S
 
-- [ ] M721.P1.T2 — Add an --attach <run-id> mode that collects an existing run
+- [x] M721.P1.T2 — Add an --attach <run-id> mode that collects an existing run
   - files: tools/ci/remote/build.sh
   - approach: Skip dispatch and lookup and go straight to the existing wait and result collection for the given run id, so a late-appearing run is adopted instead of relaunched.
   - verify: Attaching to a completed recent run collects its results without dispatching anything.
   - size: M
 
 **Verification gate:** `--attach` collects a known finished run, and a forced short timeout prints the token.
+- 2026-12-03 (PM) — Merged as PR #493 (352a1c4345) after two green PR CI attempts on run 47019473245. `--attach` infers the run's mode from its title and artifacts; it refuses cache-warm runs and a goldens run from another commit unless NATRON_ATTACH_ANY_HEAD=1.

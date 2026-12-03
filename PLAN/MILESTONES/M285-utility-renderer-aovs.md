@@ -20,7 +20,7 @@ defaults to Natron Utility.
 - The AOV selection UI and the AOV→layer mapping mechanism — M256 - Delegate AOV Selection.
 - A Cryptomatte keyer node — M290 - Native Cryptomatte Keyer.
 - Deep versions of these AOVs — M286 - Utility Renderer Deep Output.
-- Indirect lighting AOVs — none (no GI).
+- Diffuse GI AOVs — none (no diffuse GI); reflection and refraction AOVs carry the renderer's specular bounces.
 
 **Edge cases:**
 - Unselected AOVs cost nothing: the shading stage only computes bound AOVs (bitmask).
@@ -36,42 +36,48 @@ defaults to Natron Utility.
 
 ## Phase 285.1: AOV production
 
-- [ ] M285.P1.T1 — AOV registry and bound-AOV mask
-  - files: `Engine/Nodes/Scene/Utility/UtilityAovs.{h,cpp}`, `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp`, `Engine/Nodes/Scene/Utility/Kernels/Film.slang`, `Tests/Scene/NatronUtilityAovs_Test.cpp`
-  - approach: one table of AOV names → `HdAovDescriptor` (format, clear value, filter kind); `GetDefaultAovDescriptor` serves it; the render pass turns bindings into a bitmask the kernels test. Film gains per-kind accumulation (filtered sum, closest-sample, min).
-  - verify: gtest — every AOV name returns a descriptor; binding only `color` runs no data-AOV writes (counter); binding an unknown name is rejected with a warning.
+- [ ] M285.P1.T1 — AOV registry and generic data-AOV film path
+  - files: `Engine/Nodes/Scene/Utility/UtilityAovs.{h,cpp}` (new), `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp`, `Engine/Nodes/Scene/Utility/UtilityRenderPass.cpp`, `Engine/Nodes/Scene/Utility/Wavefront.h`, `Engine/Nodes/Scene/Utility/UtilityRenderBuffer.{h,cpp}`, `Engine/Nodes/Scene/Utility/Kernels/FilmPick.slang`, `Engine/Nodes/Scene/Utility/Kernels/FilmAovPack.slang`, `Engine/Nodes/Scene/Utility/Kernels/FilmIdsTable.slang`, `Tests/Scene/NatronUtilityAovs_Test.cpp`
+  - approach: one table of AOV name → HdAovDescriptor (format, clear value, kind: filtered or closest/heaviest-sample) in UtilityAovs; GetDefaultAovDescriptor (UtilityRenderDelegate.cpp:772) serves it. Replace the four hard-coded outputs (WavefrontAovs bools Wavefront.h:189-197, WavefrontTile arrays :201-214, AovFilm's _depth/_primId/_instanceId UtilityRenderPass.cpp:129-330, UtilityDeviceAovs' fixed planes UtilityRenderBuffer.h:231-292, the FilmIdsTable pick-plane constants) with a bitmask and indexed planes. Filtered kinds reuse the colour path (FilmScatter / addSample(...,true)); closest kinds reuse FilmPick. color/depth/primId/instanceId keep their current output.
+  - verify: gtest, CPU and GPU — every registry name returns a valid descriptor and an unknown one an invalid descriptor; binding only `color` gives an aovs() mask with no data bits and allocates no pick planes; existing NatronUtility* tests stay green.
+  - size: L
+
+- [ ] M285.P1.T2 — Geometric data AOVs
+  - files: `Engine/Nodes/Scene/Utility/Kernels/AovData.slang` (new module), `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang`, `Engine/Nodes/Scene/Utility/Kernels/Surface.slang`, `Engine/Nodes/Scene/Utility/Kernels/PreviewSurface.slang`, `Engine/Nodes/Scene/Utility/UtilityKernels.h`, `Engine/Nodes/Scene/Utility/UtilityMesh.{h,cpp}`, `Engine/Nodes/Scene/Utility/Wavefront.cpp`, `Engine/Nodes/Scene/Utility/UtilityAovs.cpp`, `Tests/Scene/NatronUtilityAovs_Test.cpp`
+  - approach: at the primary hit, write Zlinear, Zdistance, P, Peye, N, Ng, Neye, uv/st, albedo, coverage and primvars:<name> into the T1 planes, only for set mask bits. Primvar AOVs need UtilityMesh to carry the named primvar as a channel (today it carries only st/unwrap ones, UtilityMesh.h:99-140); a prim lacking it gives zero. depth already exists.
+  - verify: gtest — P and N on a unit sphere match the analytic values; a primvar AOV returns an authored constant and zero on a prim without it; a miss gives the clear values.
+  - size: L
+
+- [ ] M285.P1.T5 — Motion-vector AOVs
+  - files: `Engine/Nodes/Scene/Utility/Kernels/AovData.slang`, `Engine/Nodes/Scene/Utility/Wavefront.cpp`, `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp`, `Engine/Nodes/Scene/Utility/UtilityAovs.cpp`, `Tests/Scene/NatronUtilityAovs_Test.cpp`
+  - approach: motionFwd/motionBwd project the hit's object-space point through its instance's motion rows and the camera at shutter open/close or ±1 frame (cameraAt Wavefront.cpp:1267, wavefrontCameraSteps, _motionRows Wavefront.cpp:1063-1086); a mode render setting selects pixels/frame, distance, velocity or normalized; a static frame or zero shutter gives (0,0).
+  - verify: gtest — a cube translating 10 px/frame gives motionFwd (10,0) on its pixels and 0 on the static background; zero shutter gives zero vectors.
   - size: M
 
-- [ ] M285.P1.T2 — Data AOVs
-  - files: `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang`, `Engine/Nodes/Scene/Utility/Kernels/AovData.slang`, `Engine/Nodes/Scene/Utility/UtilityScene.cpp`, `Tests/Scene/NatronUtilityAovs_Test.cpp`
-  - approach: write the data AOVs at the primary hit; motion vectors project the hit's object-space point at shutter open/close (or ±1 frame per mode) through the camera at those times using M283's motion samples.
-  - verify: gtest — a cube translating 10 px per frame gives motionFwd (10, 0) on its pixels and 0 on the static background; P and N match analytic values on a unit sphere; primvar AOV returns an authored constant.
-  - size: L
-
 - [ ] M285.P1.T3 — Lighting lobes and light groups
-  - files: `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang`, `Engine/Nodes/Scene/Utility/Kernels/Lights.slang`, `Engine/Nodes/Scene/Utility/UtilityLight.cpp`, `Tests/Scene/NatronUtilityAovs_Test.cpp`
-  - approach: split each contribution by lobe and by its light's group into separate accumulators; group AOV names are discovered from the scene's lights and published as descriptors on sync.
-  - verify: gtest — the lobe AOVs sum to `color` within 1e-4; two lights in groups `key` and `fill` produce two AOVs summing to the direct lighting.
+  - files: `Engine/Nodes/Scene/Utility/Kernels/ShadeSurface.slang`, `Engine/Nodes/Scene/Utility/Kernels/ShadeLights.slang`, `Engine/Nodes/Scene/Utility/Kernels/Lights.slang`, `Engine/Nodes/Scene/Utility/UtilityLight.{h,cpp}`, `Engine/Nodes/Scene/Utility/UtilityKernels.h`, `Engine/Nodes/Scene/Utility/UtilityAovs.cpp`, `Tests/Scene/NatronUtilityAovs_Test.cpp`
+  - approach: split each light contribution (ShadeSurface.slang:255-259) by lobe into filtered planes; contributions arriving after a specular bounce (ShadeSurface.slang:314-374) go to reflection/refraction, so the lobes still sum to `color`. UtilityLight reads the UsdLux lightgroup into a per-light group index; the registry accepts `lightgroup:<name>` by pattern (no group → default group). Hydra has no way for a delegate to advertise new AOV names, so group names are matched by pattern, not published on sync.
+  - verify: gtest — the lobe AOVs sum to `color` within 1e-4 with a reflective surface in view; lights in groups `key` and `fill` give two AOVs that sum to `color`.
   - size: L
 
-- [ ] M285.P1.T4 — Cryptomatte
-  - files: `Engine/Nodes/Scene/Utility/UtilityCryptomatte.{h,cpp}`, `Engine/Nodes/Scene/Utility/Kernels/Cryptomatte.slang`, `Engine/Nodes/Scene/Utility/UtilityAovs.cpp`, `Tests/Scene/NatronUtilityAovs_Test.cpp`
-  - approach: per camera sample record (id, filter weight) for each level; per pixel keep the top-N by accumulated coverage (fixed-size per-pixel table on both backends); write ranked pairs as Cryptomatte layers; the manifest (name → MurmurHash3 float, the same `primPathHash` as primId) is published as AOV metadata.
-  - verify: gtest — two half-covering prims in one pixel give two ranks with coverage ≈0.5 each; the manifest maps both names to their hash values; output decodes with the reference Cryptomatte Python decoder on a written EXR.
+- [ ] M285.P1.T4 — Cryptomatte AOVs and manifests
+  - files: `Engine/Nodes/Scene/Utility/UtilityCryptomatte.{h,cpp}` (new), `Engine/Nodes/Scene/Utility/Kernels/Cryptomatte.slang` (new, plus slang_add_kernel in `Engine/Nodes/Scene/Utility/CMakeLists.txt`), `Engine/Nodes/Scene/Utility/UtilityScene.{h,cpp}`, `Engine/Nodes/Scene/Utility/UtilityRenderPass.cpp`, `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp`, `Engine/Nodes/Scene/Utility/UtilityAovs.cpp`, `Tests/Scene/NatronUtilityAovs_Test.cpp`
+  - approach: at sync, UtilityScene keeps per-prim object/material/asset path hashes (HydraRender::primPathHash, HydraRenderImpl.h:179) in a kernel table; per sample, accumulate (hash, filter weight) into a fixed per-pixel top-N table; write ranked pairs as Crypto<Level>00..NN 4-channel AOVs. GetRenderStats (UtilityRenderDelegate.cpp:891) publishes `aovMetadata:<aov>` = {name, hash, conversion, manifest}.
+  - verify: gtest — two prims each half-covering a pixel give two ranks of ≈0.5; more than 6 overlaps keeps the 6 highest; the render stats map both names to their hashes.
   - size: L
 
 ## Phase 285.2: Delivery
 
-- [ ] M285.P2.T1 — Natron Utility AOVs through M256's mechanism
-  - files: `Engine/Nodes/Scene/USDRender.cpp`, `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Engine/Nodes/Scene/docs/USDRender.md`, `Tests/Scene/USDRender_Test.cpp`
-  - approach: implement whatever M256 - Delegate AOV Selection decided for this delegate's full list, including metadata pass-through for Cryptomatte and the motion-vector mode setting; document the AOV list.
-  - verify: gtest — selecting `N`, `motionFwd` and `CryptoObject` on USDRender produces those Natron layers with the right channel names and Cryptomatte metadata.
+- [ ] M285.P2.T1 — Natron Utility AOVs through USDRender, written to EXR
+  - files: `Engine/Nodes/Scene/USDRender.cpp`, `Engine/Nodes/Scene/AovLayers.cpp`, `Engine/Nodes/Scene/docs/USDRender.md`, `Tests/Scene/USDRender_Test.cpp`, `Tests/Scene/AovLayers_Test.cpp`
+  - approach: add layouts and channel names for Zlinear, Zdistance, Ng, motionFwd/Bwd, albedo, coverage, lightgroup:*, Crypto*NN (AovLayers.cpp:159-191). In USDRender.cpp:2722-2729, emit Cryptomatte keys as `exr/cryptomatte/<7-hex>/{name,hash,conversion,manifest}` rather than `aov/<layer>/…`, so OiioWriteSupport.cpp:1074-1079 writes standard header attributes. Expose the motion-vector mode as a Utility render setting; document the AOV list.
+  - verify: gtest — RenderVars N, motionFwd and CryptoObject give those layers with the right channel names; a native Write EXR carries cryptomatte/<id>/manifest and decodes two prims with a reference-decoder reimplementation in the test.
   - size: M
 
-- [ ] M285.P2.T2 — Natron Utility as the USDRender default
-  - files: `Engine/Nodes/Scene/USDRender.cpp`, `Tests/Scene/USDRender_Test.cpp`, `Engine/Nodes/Scene/docs/USDRender.md`
-  - approach: new USDRender nodes default the Renderer knob to Natron Utility when it is loadable (Storm otherwise); a saved value is never changed. The viewer default stays Storm.
-  - verify: gtest — a new node's Renderer is Natron Utility; a project saved with Storm reloads as Storm; with the delegate forced unavailable a new node gets Storm.
+- [ ] M285.P2.T2 — Natron Utility as the USDRender fallback renderer
+  - files: `Engine/Nodes/Scene/USDRender.cpp`, `Engine/Nodes/Scene/docs/USDRender.md`, `Tests/Scene/USDRender_Test.cpp`
+  - approach: the Renderer knob now defaults to Scene Default (USDRender.cpp:259,271), which falls back to Storm when the settings prim names none (USDRender.cpp:820-827 and 1597-1600). Change USDRender's fallback to Natron Utility when available, else Storm; update the tooltip (USDRender.cpp:251-256) and docs. Leave USDRenderSettings' Default Renderer (Storm, USDRenderSettings.cpp:182-196) alone, because the viewer also reads natron:renderer (Gui/SceneViewport.cpp:1772). Waits on the open question about existing Scene Default projects.
+  - verify: gtest — a new node with no natron:renderer renders with Natron Utility; an explicit Storm choice stays Storm; with the delegate forced unavailable it falls back to Storm.
   - size: M
 
 **Verification gate:** full build and ctest green on both backends; a multi-AOV render is written to EXR and opened in the viewer per layer under Xvfb, screenshots shared with the user.
@@ -82,3 +88,4 @@ defaults to Natron Utility.
 - 2026-11-01 — **Cryptomatte in this milestone (user);** the keyer is M290 - Native Cryptomatte Keyer.
 - 2026-11-01 — **AOVs go through M256 - Delegate AOV Selection (user):** no interim per-AOV toggles.
 - 2026-11-01 — **New USDRender nodes default to Natron Utility (user)** once this milestone lands; the viewer stays Storm.
+- 2026-12-03 — **Freshness re-plan (PM, consultant):** the Utility film already had a fixed four-output AOV path (color, depth, primId, instanceId) and `Film.slang` was split into Film* kernels, so P1.T1 generalises that path; motion vectors split out as P1.T5; Cryptomatte EXR decoding moved to P2.T1; P2.T2 retargeted to the Scene Default fallback. Both assumptions hold, the EXR one only with `exr/cryptomatte/...` keys.

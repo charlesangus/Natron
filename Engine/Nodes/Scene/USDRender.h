@@ -420,7 +420,7 @@ private:
     void storeSettingsSummary(U64 hash, double time, ViewIdx view, const SettingsSummary& summary) const;
 
     // On the worker: reads every summary the main thread was given a provisional one for under
-    // the node's hash, and every one rereadSettingsSummary() asked for.
+    // the node's hash, and every one rereadSettingsSummary() asked for before the job started.
     void readGivenSettingsSummaries() const;
 
     // Has the worker read the summary at time and view again under the node's hash, for one read

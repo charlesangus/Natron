@@ -68,6 +68,7 @@
 #include "Engine/Nodes/Filter/Sharpen.h"
 #include "Engine/Nodes/Generator/CheckerBoard.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Generator/LensFlare.h"
 #include "Engine/Nodes/Generator/Noise.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
@@ -742,6 +743,27 @@ TEST_F(NativeGoldenTest, CheckerBoard)
     }));
     v.push_back(variant("boxes", [](const GoldenGraph& g) { return num(g, kCheckerBoardParamBoxSize, { 12., 9. }) && num(g, kCheckerBoardParamLineWidth, { 2. }); }));
     run(generatorSpec("CheckerBoard", PLUGINID_NATRON_CHECKERBOARD, PLUGIN_MAJOR_NATRON_CHECKERBOARD), v);
+}
+
+// A fast trace for the golden crops: few wavelengths and divisions, and the smallest ghost image.
+bool
+quickLensFlare(const GoldenGraph& g)
+{
+    return num(g, kLensFlareParamWavelengths, { 3. }) && num(g, kLensFlareParamMinDivisions, { 4. }) && num(g, kLensFlareParamMaxDivisions, { 8. }) && num(g, kLensFlareParamGhostResolution, { 0. });
+}
+
+TEST_F(NativeGoldenTest, LensFlare)
+{
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default", [](const GoldenGraph& g) { return quickLensFlare(g); }));
+    v.push_back(variant("offAxis", [](const GoldenGraph& g) {
+        return quickLensFlare(g) && num(g, std::string(kLensFlareParamLightPrefix) + "1" + kLensFlareLightPositionSuffix, { 50., 10. });
+    }));
+    v.push_back(variant("coatingsSeed1", [](const GoldenGraph& g) { return quickLensFlare(g) && num(g, kLensFlareParamCoatingSeed, { 1. }); }));
+    v.push_back(variant("isolatedGhost", [](const GoldenGraph& g) {
+        return quickLensFlare(g) && num(g, kLensFlareParamIsolateGhost, { 1. }) && num(g, kLensFlareParamGhost, { 2. });
+    }));
+    run(generatorSpec("LensFlare", PLUGINID_NATRON_LENSFLARE, PLUGIN_MAJOR_NATRON_LENSFLARE), v);
 }
 
 TEST_F(NativeGoldenTest, Noise)

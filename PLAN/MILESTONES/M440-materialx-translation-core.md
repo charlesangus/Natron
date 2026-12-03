@@ -33,7 +33,7 @@ The renderer-neutral half of F26 - MaterialX Rendering: a Hydra scene index filt
 
 ## Phase 440.1: Translator
 
-- [ ] M440.P1.T1 — Read, normalise and inline networks
+- [x] M440.P1.T1 — Read, normalise and inline networks
   - files: `Engine/Nodes/Scene/Mtlx/MtlxTranslator.{h,cpp}`, `Engine/CMakeLists.txt`, `cmake/NatronUsd.cmake`, `Tests/Scene/MtlxTranslator_Test.cpp`, `Tests/CMakeLists.txt`
   - approach: link `hdMtlx`, `usdMtlx`, `MaterialXCore` and `MaterialXFormat`. Build a MaterialX document from an `HdMaterialNetworkInterface` with `hdMtlx`'s helpers, load the standard libraries plus `PXR_MTLX_PLUGIN_SEARCH_PATHS` once per process, and resolve each node to its nodedef. Inline nodegraph implementations recursively until every node is in the atomic set the backend declares, keeping input defaults and `geompropvalue`/`texcoord` primvar names. A backend may also declare nodes it maps directly (main surface shaders) so they are not inlined.
   - verify: gtest — standard_surface inlines to atomic nodes when the test backend doesn't map it, and stays whole when it does; a custom nodegraph nodedef in a temporary search path inlines; a node with no implementation is reported untranslatable.

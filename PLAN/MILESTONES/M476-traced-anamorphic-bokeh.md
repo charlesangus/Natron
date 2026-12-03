@@ -70,3 +70,4 @@ Deps: M292 - Traced Lens Bokeh.
 - 2026-11-16 — **Trace anamorphics truly (user, /cat-plan grill):** a 2D field table rather than a node error plus a squeeze knob.
 - 2026-11-16 — **Anamorphic Plate: Auto from the pixel aspect, with an override (user).**
 - 2026-12-03 — **Off-axis chief rays solved on the CPU (PM):** for anamorphic lenses the CPU solves each off-axis chief ray before the GPU traces the grids, so both sides share one chief ray and the nested 2D Newton solve is not ported to Slang. Rotationally symmetric lenses keep the 1D table unchanged.
+- 2026-12-03 — **Desqueezed plate assumes the film back is the display width (PM, unconfirmed):** Desqueezed stretches x by the squeeze and reads the 2D table at x / squeeze, matching how the existing pixel-aspect code treats the film back. Confirm at F13 UAT.

@@ -180,7 +180,7 @@ The `.mtlx` document's `colorspace="lin_rec709"` does not appear anywhere in the
 
 Recommendation for `MtlxColour`:
 
-- treat an empty `colorSpace` as the MaterialX default `lin_rec709`;
+- resolve a value's space as M440's chain does (the input's own, else its nodegraph's, else the document's). The filter sees only what usdMtlx folds into the input's `colorSpace`, and the document space does not reach it (above), so an empty `colorSpace` at the filter means the project working-space default (`lin_rec709` in MaterialX terms, mapped onto the working space); a nodegraph-level space is untested here and M440 must cover it;
 - map MaterialX names (`srgb_texture`, `lin_rec709`, `acescg`, …) onto the OCIO working space;
 - for `color3` constants with a non-empty `colorSpace`, convert the value at translation time;
 - for textures, pass the space to the delegate's texture node.
@@ -328,15 +328,15 @@ All classes live in `Engine/Nodes/Scene/Mtlx/`.
   - Provides terminal mapping for surface, displacement and volume, and `fallback()`, the whole-material magenta.
   - Provides a pre-inline reject list (e.g. `blur`).
 - **`MtlxColour`**
-  - Maps a parameter's `colorSpace` (empty means `lin_rec709`) to the OCIO working space for constants.
+  - Maps a parameter's `colorSpace` (empty means the project working-space default, after M440's input, nodegraph, document chain) to the OCIO working space for constants.
   - Passes texture spaces through to the backend.
 - **`MtlxSceneIndex`** (`HdSingleInputFilteringSceneIndexBase`, not `HdMaterialFilteringSceneIndexBase`; see section 1, "Mechanism")
   - `GetPrim` passes non-material prims through. For a material prim it wraps the prim container so that `Get(material)` returns a wrapping material container:
     1. `GetNames()`: the input's names; if the backend context is absent and `mtlx` is present, the backend context is added.
     2. `Get(<backend>)`: if the input has the backend context, return it (native wins). Otherwise read `mtlx` from the terminal, translate, and return the result with single-token node names; on fallback, return the backend's fallback network.
     3. `Get(other)`: the input's value, unchanged (Storm's `mtlx` included).
-  - Dirtiness: `_PrimsDirtied` forwards every entry, and for each locator on or under `material/mtlx` also adds `material/<backend>` (a `material` locator already covers it). Added, removed and dirtied material prims evict their cache entry.
-  - Cache: keyed by material prim path plus backend token, holding the translated network container and diagnostics. Data sources carry no hash, so entries are not compared by content; a cache entry lives until the prim is dirtied on `material`/`material/mtlx`, re-added or removed. Thread-safe for concurrent sync threads.
+  - Dirtiness: `_PrimsDirtied` forwards every entry, and for each locator on or under `material/mtlx` also adds `material/<backend>` (a `material` locator already covers it). Eviction uses prefix matching: a dirty entry whose locator set intersects `material` (the locator contains or is contained by it, including the empty whole-prim locator) evicts that prim's entries, and removing a prim evicts every cached entry whose path is at or below the removed path (a removed entry can name a subtree root such as `/World/Looks`). Added prims evict too.
+  - Cache: keyed by material prim path plus backend token, holding the translated network container and diagnostics. Data sources carry no hash, so entries are not compared by content; a cache entry lives until the prim is dirtied on `material`/`material/mtlx`, re-added or removed. The cache key also includes the project's OCIO config identity and working space, so a colour-setting change cannot serve constants converted into the old space. The registry callback receives only `renderInstanceId` and `inputArgs`, and no existing `Engine/Nodes/Scene` code passes OCIO info into Hydra render setup, so M440 must pass the project's OCIO config in when the index is constructed per render instance (the same per-`renderInstanceId` lookup `MtlxDiagnostics` uses). Thread-safe for concurrent sync threads.
   - Registered at startup through `HdSceneIndexPluginRegistry` for `"Cycles"` and `"Moonray"` (phase 0, at start). Storm is not registered.
 - **`MtlxDiagnostics`**: a sink per render index, keyed by `renderInstanceId`. `HydraRenderImpl` reads it to surface unsupported nodes and fallbacks.
 - **USDRead**: accepts `.mtlx` through the usdMtlx file format.
@@ -346,7 +346,7 @@ Tests:
 - `MtlxCoverage_Test`: the atomic set against each backend's map, with a known-unsupported JSON list.
 - `MtlxParity`: section 6.
 - Network-walk cases built from both fixtures: the `__all` duplicate, the terminal output name `surface`, and path flattening.
-- `MtlxSceneIndex_Test`: the backend context appears only when `mtlx` is present, native wins, `''` does not block translation, and a `material/mtlx` dirty also dirties `material/<backend>` and evicts the cache entry.
+- `MtlxSceneIndex_Test`: the backend context appears only when `mtlx` is present, native wins, `''` does not block translation, and a `material/mtlx` dirty also dirties `material/<backend>` and evicts the cache entry, an empty-locator dirty evicts, removing a parent prim evicts descendants' entries, and a changed OCIO config or working space misses the cache.
 
 ## Open items
 

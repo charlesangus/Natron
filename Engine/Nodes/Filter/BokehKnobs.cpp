@@ -136,6 +136,14 @@ BokehKnobs::addLensKnobs(KnobHolder* holder,
 {
     const KnobGroupPtr group = addClosedGroup(holder, page, kBokehParamLensAberrationsGroup, EffectInstance::tr("Lens Aberrations"),
                                               EffectInstance::tr("Cat-eye vignetting and chromatic aberration."));
+    KnobDoublePtr coverage = addFraction(holder, group, kBokehParamLensCoverage, EffectInstance::tr("Lens Coverage"),
+                                         EffectInstance::tr("Multiplies each position's distance from the format's centre before the traced lens and the cat-eye "
+                                                            "read it. 0 gives every position the centre's look, and 2 reaches the corner's look "
+                                                            "halfway out. Past 1, a traced lens takes the look of the last field radius that "
+                                                            "transmits light beyond its image circle."),
+                                         0., 2., 1.);
+    _lensCoverage = coverage;
+
     KnobDoublePtr catEye = addFraction(holder, group, kBokehParamCatEye, EffectInstance::tr("Cat Eye"),
                                        EffectInstance::tr("Optical vignetting: away from the format's centre the bokeh is cut by a second aperture "
                                                           "offset by this many bokeh radii at the corners, turning discs into cat's eyes. Kernels "
@@ -209,6 +217,7 @@ BokehKnobs::readLens(const KnobReader& reader) const
 {
     LensAberrationParams lens;
 
+    lens.coverage = std::clamp(finiteOr(reader.value(_lensCoverage), 1.), 0., 2.);
     lens.catEye = std::clamp(finiteOr(reader.value(_catEye), 0.), 0., 1.5);
     lens.catEyeStart = std::clamp(finiteOr(reader.value(_catEyeStart), 0.), 0., 1.);
     lens.catEyeOrientation = (reader.value(_catEyeOrientation) == kOrientationTangential) ? CatEyeOrientation::Tangential : CatEyeOrientation::Radial;

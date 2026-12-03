@@ -77,8 +77,9 @@ struct LensStagesGpuParams {
     float rhoMax;
     float spread;
     float maxDisplacement;
+    float coverage;
 };
-static_assert(sizeof(LensStagesGpuParams) == 108);
+static_assert(sizeof(LensStagesGpuParams) == 112);
 static_assert(offsetof(LensStagesGpuParams, centreX) == 64);
 
 // The float index of pixel (x, y) of image, or false past the kernel's 32-bit indices.
@@ -205,6 +206,7 @@ recordTracedStagesGpu(const PassGpuIO& io,
     p.rhoMax = (float)stages.rhoMax();
     p.spread = (float)stages.vignettingSpread();
     p.maxDisplacement = (float)tracedStageMaxDisplacement(&stages);
+    p.coverage = (float)stages.coverage();
 
     return ctx.dispatch(gpu::GpuKernelId::lensstages_main, { sourceBuffer, knotBuffer, io.filtered.buffer }, p, { p.outWidth, p.outHeight, 1 }) ? eStatusOK : eStatusFailed;
 } // recordTracedStagesGpu

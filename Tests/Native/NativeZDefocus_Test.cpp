@@ -66,7 +66,11 @@
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Optics/FilmFormats.h"
+#include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
+#include "Engine/Optics/Paraxial.h"
+#include "Engine/Optics/Trace.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
@@ -867,6 +871,78 @@ TEST_F(NativeZDefocusTest, DebugDepthClassesAreTheModelsAtEveryStep)
     EXPECT_FLOAT_EQ((float)lens.uncappedCoc(aboveMin), pixelAt(actual, kWindow.width() - 4, 24, 0));
 }
 
+// Depth Gain and Depth Bias act on the depth the Source holds, before the Depth Units.
+TEST_F(NativeZDefocusTest, DepthGainAndBiasAdjustTheDepthBeforeTheUnits)
+{
+    const auto depthImage = [&](double background, double box) {
+        return makeBoxOver(makeConstant(kWindow, { background, 0.2, 0.6, 1. }), RectI(20, 14, 44, 34), { box, 1., 0.25, 1. });
+    };
+    const auto defocusOf = [&](const NodePtr& source) {
+        NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".R", 2., 9.);
+        EXPECT_TRUE(bool(zdefocus));
+        if (zdefocus) {
+            EXPECT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+        }
+
+        return zdefocus;
+    };
+    // Green, blue and alpha. Red is the depth and is defocused too, so it differs wherever the source depths do.
+    const auto others = [](const RenderedPlane& plane) {
+        std::vector<float> values;
+        for (std::size_t i = 0; i + 3 < plane.pixels.size(); i += 4) {
+            values.push_back(plane.pixels[i + 1]);
+            values.push_back(plane.pixels[i + 2]);
+            values.push_back(plane.pixels[i + 3]);
+        }
+
+        return values;
+    };
+
+    NodePtr stepped = depthImage(8., 2.);
+    ASSERT_TRUE(bool(stepped));
+    NodePtr plain = defocusOf(stepped);
+    ASSERT_TRUE(bool(plain));
+    RenderedPlane untouched;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &untouched));
+
+    // Setting the knobs away and back leaves the render bit-identical.
+    ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthGain, { 2. }));
+    ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthBias, { 3. }));
+    RenderedPlane adjusted;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &adjusted));
+    EXPECT_GT(countDiffering(others(untouched), others(adjusted)), 0u);
+    ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthGain, { 1. }));
+    ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthBias, { 0. }));
+    RenderedPlane restored;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &restored));
+    EXPECT_EQ(0u, countDiffering(untouched.pixels, restored.pixels));
+
+    // A gain of 2 is exactly a doubled depth.
+    NodePtr halved = depthImage(4., 1.);
+    NodePtr doubledByGain = defocusOf(halved);
+    ASSERT_TRUE(bool(doubledByGain));
+    ASSERT_TRUE(setKnobValues(doubledByGain, kZDefocusParamDepthGain, { 2. }));
+    RenderedPlane byGain;
+    ASSERT_TRUE(renderRGBA(doubledByGain, kWindow, &byGain));
+    NodePtr doubled = defocusOf(depthImage(8., 2.));
+    ASSERT_TRUE(bool(doubled));
+    RenderedPlane byImage;
+    ASSERT_TRUE(renderRGBA(doubled, kWindow, &byImage));
+    EXPECT_EQ(0u, countDiffering(others(byImage), others(byGain)));
+
+    // A gain of -1 and a bias of 10 swap a depth of 2 and a depth of 8.
+    NodePtr swapped = defocusOf(depthImage(2., 8.));
+    ASSERT_TRUE(bool(swapped));
+    RenderedPlane swappedByImage;
+    ASSERT_TRUE(renderRGBA(swapped, kWindow, &swappedByImage));
+    ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthGain, { -1. }));
+    ASSERT_TRUE(setKnobValues(plain, kZDefocusParamDepthBias, { 10. }));
+    RenderedPlane flipped;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &flipped));
+    EXPECT_EQ(0u, countDiffering(others(swappedByImage), others(flipped)));
+    EXPECT_GT(countDiffering(others(untouched), others(flipped)), 0u);
+}
+
 // Only the Result output reads the Mask and the Kernel, so only it requests their regions; an
 // input that is also the Source stays requested.
 TEST_F(NativeZDefocusTest, DebugOutputsRequestNeitherMaskNorKernel)
@@ -945,6 +1021,184 @@ TEST_F(NativeZDefocusTest, LensStoppedDownIsSharper)
     EXPECT_GT(narrowSpread, 1u);
     EXPECT_GT(pixelAt(narrow, cx, cy, 0), pixelAt(wide, cx, cy, 0));
     EXPECT_LT(pixelAt(narrow, cx, cy, 0), 1.f);
+}
+
+TEST_F(NativeZDefocusTest, FilmFormatSetsTheFilmBackWidth)
+{
+    NodePtr source = makeConstant(kWindow, { 0., 0., 0., 1. });
+    NodePtr node = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr width = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kZDefocusParamFilmBackWidth));
+    ASSERT_TRUE(width != nullptr);
+    EXPECT_DOUBLE_EQ(36., width->getValue());
+    EXPECT_FALSE(width->isEnabled(0));
+
+    const std::vector<Optics::FilmFormat>& formats = Optics::filmFormats();
+    ASSERT_EQ(16u, formats.size());
+    for (std::size_t i = 1; i < formats.size(); ++i) {
+        ASSERT_TRUE(setKnobValue(node, kZDefocusParamFilmFormat, formats[i].id));
+        EXPECT_DOUBLE_EQ(formats[i].widthMm, width->getValue()) << formats[i].label;
+        EXPECT_FALSE(width->isEnabled(0)) << formats[i].label;
+    }
+
+    ASSERT_TRUE(setKnobValue(node, kZDefocusParamFilmFormat, formats[0].id));
+    EXPECT_TRUE(width->isEnabled(0));
+    ASSERT_TRUE(setKnobValues(node, kZDefocusParamFilmBackWidth, { 30. }));
+    EXPECT_DOUBLE_EQ(30., width->getValue());
+}
+
+// Filmback Offset 0 racks the lens to infinity: the farthest depth is in focus, and every nearer
+// one is in front of the focus.
+TEST_F(NativeZDefocusTest, FilmbackOffsetZeroFocusesAtInfinity)
+{
+    NodePtr background = makeConstant(kWindow, { 0.2, 0.3, 0.4, 0. });
+    NodePtr source = makeBoxOver(background, RectI(20, 14, 44, 34), { 0.2, 0.3, 0.4, 5. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamFocusMethod, std::string(kZDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmbackOffset, { 0. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamOutput, std::string(kZDefocusParamOutputBlurRadius)));
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+
+    const DepthOfField dof(effect->getParams(kTime, ViewIdx(0)).dof);
+    EXPECT_EQ(0., dof.coc(0.));
+    EXPECT_LT(dof.coc(5.), 0.);
+
+    RenderedPlane plane;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &plane));
+    EXPECT_EQ(0.f, pixelAt(plane, 5, 5, 0));
+    EXPECT_LT(pixelAt(plane, 30, 24, 0), 0.f);
+}
+
+// A negative offset racks past infinity: no depth is in focus and every depth is in front of the
+// virtual focus, by the paraxial image equation's circle.
+TEST_F(NativeZDefocusTest, NegativeFilmbackOffsetPutsEveryDepthInFront)
+{
+    NodePtr source = makeConstant(kWindow, { 0.2, 0.3, 0.4, 5. });
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 2.8 }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 500. }));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamFocusMethod, std::string(kZDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmbackOffset, { -1. }));
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+
+    const DepthOfFieldParams params = effect->getParams(kTime, ViewIdx(0)).dof;
+    const DepthOfField dof(params);
+    // The virtual focus is 50 * 49 / -1 = -2450 mm away, and the sensor 49 mm behind the lens.
+    const double pixelsPerMm = params.imageWidth / params.filmBackWidth;
+    const double depths[] = { 0.5, 1., 5., 100. };
+    for (const double depth : depths) {
+        const double expected = -(50. * 49. / 2.8) * pixelsPerMm * (1. / (depth * 1000.) + 1. / 2450.);
+        EXPECT_NEAR(expected, dof.coc(depth), 1e-6 * std::fabs(expected)) << depth;
+    }
+    EXPECT_LT(dof.coc(0.), 0.);
+}
+
+// The thin-lens offset that focuses 50 mm at 5 m renders the same as a Focal Plane of 5 m.
+TEST_F(NativeZDefocusTest, ThinLensFilmbackOffsetMatchesFocalPlane)
+{
+    NodePtr background = makeConstant(kWindow, { 0., 0.2, 0.7, 3. });
+    NodePtr box = makeBoxOver(background, RectI(20, 14, 44, 34), { 1., 0.5, 0.25, 8. });
+    NodePtr source = makeBoxOver(box, RectI(30, 20, 33, 23), { 4., 3., 0.1, 5. });
+    ASSERT_TRUE(bool(source));
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 1.4 }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 20. }));
+
+    RenderedPlane expected, actual;
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &expected));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamFocusMethod, std::string(kZDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmbackOffset, { 50. * 50. / (5000. - 50.) }));
+    ASSERT_TRUE(renderRGBA(zdefocus, kWindow, &actual));
+    double worst = 0.;
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            for (int c = 0; c < 4; ++c) {
+                const double e = pixelAt(expected, x, y, c);
+                worst = std::max(worst, std::fabs((double)pixelAt(actual, x, y, c) - e) / std::max(1., std::fabs(e)));
+            }
+        }
+    }
+    EXPECT_LE(worst, 1e-5);
+}
+
+// The Focal Plane and the Focal Point follow the Focus Method; the Filmback Offset only applies by offset.
+TEST_F(NativeZDefocusTest, FocusMethodEnablesItsKnobs)
+{
+    NodePtr source = makeConstant(kWindow, { 0., 0., 0., 1. });
+    NodePtr node = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 1., 0.);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr focalPlane = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kZDefocusParamFocalPlane));
+    KnobDoublePtr focalPoint = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kZDefocusParamFocalPoint));
+    KnobDoublePtr offset = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kZDefocusParamFilmbackOffset));
+    ASSERT_TRUE(focalPlane != nullptr);
+    ASSERT_TRUE(focalPoint != nullptr);
+    ASSERT_TRUE(offset != nullptr);
+    EXPECT_TRUE(focalPlane->isEnabled(0));
+    EXPECT_FALSE(focalPoint->getIsSecret());
+    EXPECT_FALSE(offset->isEnabled(0));
+
+    ASSERT_TRUE(setKnobValue(node, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValue(node, kZDefocusParamFocusMethod, std::string(kZDefocusParamFocusMethodFilmbackOffset)));
+    EXPECT_FALSE(focalPlane->isEnabled(0));
+    EXPECT_TRUE(focalPoint->getIsSecret());
+    EXPECT_TRUE(offset->isEnabled(0));
+
+    ASSERT_TRUE(setKnobValue(node, kZDefocusParamFocusMethod, std::string(kZDefocusParamFocusMethodFocalPlane)));
+    EXPECT_TRUE(focalPlane->isEnabled(0));
+    EXPECT_FALSE(focalPoint->getIsSecret());
+    EXPECT_FALSE(offset->isEnabled(0));
+}
+
+// With the traced Double-Gauss, the offset the lens's paraxial focusing gives for 5 m focuses at 5 m.
+TEST_F(NativeZDefocusTest, TracedFilmbackOffsetFocusesAtTheParaxialDistance)
+{
+    NodePtr source = makeConstant(kWindow, { 0., 0., 0., 5. });
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+
+    Optics::Prescription lens;
+    std::string error;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    ASSERT_FALSE(catalogue.glasses().empty()) << catalogueError;
+    std::vector<double> greenIor;
+    {
+        const Optics::TraceSystem media(lens, catalogue, "Schott", 0., { 550. });
+        for (std::size_t i = 0; i < lens.surfaces.size(); ++i) {
+            greenIor.push_back(media.ior((int)i, 0));
+        }
+    }
+    Optics::ParaxialFacts facts;
+    ASSERT_TRUE(Optics::paraxialFacts(lens, &facts, &error, greenIor)) << error;
+    // The prescription's own scale; the offset and the distance scale with the focal length.
+    const double scale = 50. / facts.effectiveFocalLength;
+    double imageZ = 0.;
+    ASSERT_TRUE(Optics::focusTo(lens, 5000. / scale, &imageZ, &error, greenIor)) << error;
+    const double offset = (imageZ - facts.backFocusZ) * scale;
+    EXPECT_GT(offset, 0.);
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamFocusMethod, std::string(kZDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFilmbackOffset, { offset }));
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    EXPECT_NEAR(5000., params.traced.table.focusDistanceMm, 50.);
 }
 
 // An Image kernel with no Kernel input leaves the image unchanged and warns.
@@ -1622,4 +1876,128 @@ TEST_F(NativeZDefocusTest, StretchFarPastTheImageMatchesTheLaidOutEdge)
         }
         EXPECT_GT(change, 1e-2) << type << ": the bokeh changes the image";
     }
+}
+
+// Size Scale multiplies the lens's circle of confusion before Max Size caps it, so every depth's diameter,
+// the slices' among them, is the scale times the unscaled one.
+TEST_F(NativeZDefocusTest, SizeScaleMultipliesTheLensCircleOfConfusion)
+{
+    NodePtr source = makeConstant(kWindow, { 0., 0., 0., 1. });
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamFStop, { 4. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 1000. }));
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+
+    const double depths[5] = { 0.5, 2., 8., 20., 400. };
+    const DepthOfField unscaled(effect->getParams(kTime, ViewIdx(0)).dof);
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamSizeScale, { 2. }));
+    const DepthOfField doubled(effect->getParams(kTime, ViewIdx(0)).dof);
+    for (double depth : depths) {
+        EXPECT_NE(0., unscaled.coc(depth)) << "depth " << depth;
+        EXPECT_DOUBLE_EQ(2. * unscaled.coc(depth), doubled.coc(depth)) << "depth " << depth;
+    }
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamSizeScale, { 0. }));
+    const DepthOfField none(effect->getParams(kTime, ViewIdx(0)).dof);
+    for (double depth : depths) {
+        EXPECT_EQ(0., none.coc(depth)) << "depth " << depth;
+    }
+
+    // Manual mode ignores it, and the knob is disabled there.
+    KnobDoublePtr sizeScale = std::dynamic_pointer_cast<KnobDouble>(zdefocus->getKnobByName(kZDefocusParamSizeScale));
+    ASSERT_TRUE(sizeScale != nullptr);
+    EXPECT_TRUE(sizeScale->isEnabled(0));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeManual)));
+    EXPECT_FALSE(sizeScale->isEnabled(0));
+}
+
+// Lens Coverage multiplies the field radius a traced lens's kernels are read at, and the table bakes field
+// radii up to the larger of 1 and the coverage.
+TEST_F(NativeZDefocusTest, LensCoverageScalesTheFieldRadiusOfTheTracedKernels)
+{
+    Optics::Prescription lens;
+    std::string error;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    ASSERT_FALSE(catalogue.glasses().empty()) << catalogueError;
+
+    const auto buildTable = [&](double coverage) {
+        LensTrace::LensTableParams p;
+        p.focalLengthMm = 50.;
+        p.fNumber = 2.;
+        p.focusDistanceMm = 5000.;
+        p.fieldRadiusMm = 20.;
+        p.colour = false;
+        p.quality = LensTrace::LensTableQuality::Draft;
+        p.fieldCoverage = coverage;
+        std::string buildError;
+        std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
+        EXPECT_TRUE(table != nullptr) << buildError;
+
+        return table;
+    };
+    const std::shared_ptr<const LensTrace::LensTable> plain = buildTable(1.);
+    const std::shared_ptr<const LensTrace::LensTable> narrow = buildTable(0.5);
+    const std::shared_ptr<const LensTrace::LensTable> wide = buildTable(2.);
+    ASSERT_TRUE(plain != nullptr);
+    ASSERT_TRUE(narrow != nullptr);
+    ASSERT_TRUE(wide != nullptr);
+    EXPECT_DOUBLE_EQ(1., plain->rhoAxis().back());
+    EXPECT_DOUBLE_EQ(1., narrow->rhoAxis().back());
+    EXPECT_DOUBLE_EQ(2., wide->rhoAxis().back());
+
+    const RectI format(0, 0, 400, 300);
+    const TracedLensSettings settings {};
+    const BokehShapeParams shape {};
+    const auto aberration = [&](double coverage) {
+        LensAberrationParams params;
+        params.perCell = true;
+        params.cellSize = kLensCellSize;
+        params.coverage = coverage;
+
+        return LensAberration(params, format, 1., 1., 1.);
+    };
+    const auto runsAt = [&](const std::shared_ptr<const LensTrace::LensTable>& table,
+                            const LensAberration& cells,
+                            int i,
+                            int j) {
+        BokehRunCache cache;
+        const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, -0.5, 8., 8., 16., 16., 40, 40, 1, i, j);
+        EXPECT_TRUE(bool(runs));
+
+        return runs ? *runs : std::vector<BokehRun>();
+    };
+    const auto same = [](const std::vector<BokehRun>& a,
+                         const std::vector<BokehRun>& b,
+                         double tolerance) {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        for (std::size_t k = 0; k < a.size(); ++k) {
+            if ((a[k].dy != b[k].dy) || (a[k].dx0 != b[k].dx0) || (a[k].length != b[k].length) || (std::fabs((double)a[k].weight - (double)b[k].weight) > tolerance)) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+
+    // Coverage 0 reads the on-axis kernel everywhere.
+    const std::vector<BokehRun> axis = runsAt(plain, aberration(0.), 0, 0);
+    EXPECT_FALSE(axis.empty());
+    EXPECT_TRUE(same(axis, runsAt(plain, aberration(0.), 6, 0), 0.));
+    EXPECT_FALSE(same(axis, runsAt(plain, aberration(1.), 6, 0), 0.)) << "the corner's kernel differs from the axis's at coverage 1";
+
+    // At coverage 1 the table's baked range is the same however low the coverage it was asked for.
+    const std::vector<BokehRun> corner = runsAt(plain, aberration(1.), 6, 0);
+    EXPECT_TRUE(same(corner, runsAt(narrow, aberration(1.), 6, 0), 0.));
+
+    // Coverage 2 at half the field radius reads what coverage 1 does at the full one.
+    EXPECT_TRUE(same(corner, runsAt(wide, aberration(2.), 3, 0), 1e-6));
 }

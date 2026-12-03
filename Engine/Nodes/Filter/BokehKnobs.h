@@ -41,6 +41,7 @@
 #define kBokehParamCatadioptric "catadioptric"
 #define kBokehParamCatadioptricSize "catadioptricSize"
 #define kBokehParamSphericalAberration "sphericalAberration"
+#define kBokehParamLensCoverage "lensCoverage"
 #define kBokehParamCatEye "catEye"
 #define kBokehParamCatEyeStart "catEyeStart"
 #define kBokehParamCatEyeOrientation "catEyeOrientation"
@@ -78,6 +79,7 @@ private:
     KnobBoolWPtr _catadioptric;
     KnobDoubleWPtr _catadioptricSize;
     KnobDoubleWPtr _sphericalAberration;
+    KnobDoubleWPtr _lensCoverage;
     KnobDoubleWPtr _catEye;
     KnobDoubleWPtr _catEyeStart;
     KnobChoiceWPtr _catEyeOrientation;

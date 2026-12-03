@@ -48,6 +48,7 @@ struct LensStagesParams
     float spread;
     // tracedStageMaxDisplacement(), in field radii.
     float maxDisplacement;
+    float coverage;
 };
 [[vk::push_constant]] ConstantBuffer<LensStagesParams> params;
 
@@ -69,7 +70,7 @@ float knots(uint k, float rho)
 // LensStages::illumination().
 float illumination(float rho)
 {
-    const float r = clamp(rho, 0.0, 1.0);
+    const float r = min(max(1.0, params.coverage), params.coverage * max(0.0, rho));
     const float eff = params.spread > 0.0 ? pow(r, 1.0 / (1.0 + params.spread)) : r;
     return knots(3, eff);
 }

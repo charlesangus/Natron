@@ -326,6 +326,21 @@ TEST_F(NativeZDefocusGpuTest, DistanceUnitsMatchTheCpu)
     expectParity(zdefocus, "distance");
 }
 
+TEST_F(NativeZDefocusGpuTest, DepthGainAndBiasMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamDepthGain, { 0.5 }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamDepthBias, { 0.25 }));
+
+    expectParity(zdefocus, "inverse distance, gain 0.5, bias 0.25");
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamDepthGain, { 2. }));
+    expectParity(zdefocus, "distance, gain 2, bias 0.25");
+}
+
 TEST_F(NativeZDefocusGpuTest, LensBladesAndBoostMatchTheCpu)
 {
     NodePtr source = makeParitySource();
@@ -343,6 +358,20 @@ TEST_F(NativeZDefocusGpuTest, LensBladesAndBoostMatchTheCpu)
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightGain, { 6. }));
 
     expectParity(zdefocus, "lens, five blades, boost");
+}
+
+TEST_F(NativeZDefocusGpuTest, HighlightGammaAndRolloffMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightThreshold, { 0.5 }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightGain, { 6. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightGamma, { 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightRolloff, { 4. }));
+
+    expectParity(zdefocus, "boost gamma and rolloff");
 }
 
 TEST_F(NativeZDefocusGpuTest, FocalPlaneOutputMatchesTheCpu)
@@ -571,6 +600,11 @@ TEST_F(NativeZDefocusGpuTest, EdgeModesMatchTheCpu)
         ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string(mode)));
         expectParity(zdefocus, std::string("edge mode ") + mode);
     }
+
+    // Depth read past its edge in Black mode is zero, which the bias still shifts.
+    ASSERT_TRUE(setKnobValue(zdefocus, kEdgeModeParam, std::string("black")));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamDepthBias, { 0.25 }));
+    expectParity(zdefocus, "edge mode black, depth bias 0.25");
 }
 
 // A traced lens's kernels per slice, cell by cell and blended across the cells' edges, at either

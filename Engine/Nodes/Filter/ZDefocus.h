@@ -53,6 +53,8 @@
 #define PLUGIN_MAJOR_NATRON_ZDEFOCUS 1
 
 #define kZDefocusParamDepth "depth"
+#define kZDefocusParamDepthGain "depthGain"
+#define kZDefocusParamDepthBias "depthBias"
 #define kZDefocusParamDepthUnits "depthUnits"
 #define kZDefocusParamDepthUnitsDistance "distance"
 #define kZDefocusParamDepthUnitsInverseDistance "inverseDistance"
@@ -60,13 +62,19 @@
 #define kZDefocusParamModeManual "manual"
 #define kZDefocusParamModeLens "lens"
 #define kZDefocusParamFocalPlane "focalPlane"
+#define kZDefocusParamFocusMethod "focusMethod"
+#define kZDefocusParamFocusMethodFocalPlane "focalPlane"
+#define kZDefocusParamFocusMethodFilmbackOffset "filmbackOffset"
+#define kZDefocusParamFilmbackOffset "filmbackOffset"
 #define kZDefocusParamDepthOfField "depthOfField"
 #define kZDefocusParamSize "size"
 #define kZDefocusParamMaxSize "maxSize"
+#define kZDefocusParamSizeScale "sizeScale"
 #define kZDefocusParamNearGain "nearGain"
 #define kZDefocusParamFarGain "farGain"
 #define kZDefocusParamFocalLength "focalLength"
 #define kZDefocusParamFStop "fStop"
+#define kZDefocusParamFilmFormat "filmFormat"
 #define kZDefocusParamFilmBackWidth "filmBackWidth"
 #define kZDefocusParamSceneUnit "sceneUnit"
 #define kZDefocusParamSceneUnitMillimetres "millimetres"
@@ -87,6 +95,8 @@
 #define kZDefocusParamKernelChannel "kernelChannel"
 #define kZDefocusParamHighlightThreshold "highlightThreshold"
 #define kZDefocusParamHighlightGain "highlightGain"
+#define kZDefocusParamHighlightGamma "highlightGamma"
+#define kZDefocusParamHighlightRolloff "highlightRolloff"
 #define kZDefocusParamOutput "output"
 #define kZDefocusParamOutputResult "result"
 #define kZDefocusParamOutputFocalPlane "focalPlane"
@@ -118,6 +128,9 @@ enum class ZDefocusOutput {
 
 struct ZDefocusParams {
     DepthOfFieldParams dof;
+    /// The sampled depth becomes depth * depthGain + depthBias, before the depth units apply.
+    double depthGain = 1.;
+    double depthBias = 0.;
     int layers = 16;
     double aspectRatio = 1.;
     BokehShapeParams shape;
@@ -130,6 +143,16 @@ struct ZDefocusParams {
     bool gathers() const
     {
         return output == ZDefocusOutput::Result;
+    }
+
+    bool adjustsDepth() const
+    {
+        return (depthGain != 1.) || (depthBias != 0.);
+    }
+
+    float adjustedDepth(float raw) const
+    {
+        return adjustsDepth() ? (raw * (float)depthGain + (float)depthBias) : raw;
     }
 };
 
@@ -362,6 +385,7 @@ private:
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onEffectCreated(bool mayCreateFileDialog,
                                  const CreateNodeArgs& args) OVERRIDE FINAL;
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
@@ -436,17 +460,29 @@ private:
     /// Enables the lens knobs that apply under the Lens Model and Kernel Type.
     void refreshLensKnobs();
 
+    /// Film Back Width is editable only under the Custom Film Format.
+    void refreshFilmFormat();
+
+    /// Focal Plane and the Focal Point follow the Focus Method; Filmback Offset applies in Lens mode.
+    void refreshFocusMethod();
+
     KnobChannelSelectWPtr _depth;
+    KnobDoubleWPtr _depthGain;
+    KnobDoubleWPtr _depthBias;
     KnobChoiceWPtr _depthUnits;
     KnobChoiceWPtr _mode;
     KnobDoubleWPtr _focalPlane;
+    KnobChoiceWPtr _focusMethod;
+    KnobDoubleWPtr _filmbackOffset;
     KnobDoubleWPtr _depthOfField;
     KnobDoubleWPtr _size;
     KnobDoubleWPtr _maxSize;
+    KnobDoubleWPtr _sizeScale;
     KnobDoubleWPtr _nearGain;
     KnobDoubleWPtr _farGain;
     KnobDoubleWPtr _focalLength;
     KnobDoubleWPtr _fStop;
+    KnobChoiceWPtr _filmFormat;
     KnobDoubleWPtr _filmBackWidth;
     KnobChoiceWPtr _sceneUnit;
     KnobDoubleWPtr _focalPoint;
@@ -459,6 +495,8 @@ private:
     KnobChannelSelectWPtr _kernelChannel;
     KnobDoubleWPtr _highlightThreshold;
     KnobDoubleWPtr _highlightGain;
+    KnobDoubleWPtr _highlightGamma;
+    KnobDoubleWPtr _highlightRolloff;
     KnobChoiceWPtr _output;
     BokehKnobs _bokehKnobs;
     Optics::ApertureKnobs _apertureKnobs;

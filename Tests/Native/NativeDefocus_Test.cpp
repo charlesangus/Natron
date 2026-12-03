@@ -60,9 +60,12 @@
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
+#include "Engine/Optics/FilmFormats.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
+#include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/Trace.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/ViewIdx.h"
@@ -1205,4 +1208,250 @@ TEST_F(NativeDefocusTest, TracedVignettingLeavesAlphaAlone)
         }
     }
     EXPECT_LT(pixelAt(out, kWindow.x2 - 1, kWindow.y2 - 1, 0), pixelAt(out, kWindow.x2 / 2, kWindow.y2 / 2, 0));
+}
+
+TEST_F(NativeDefocusTest, FilmFormatSetsTheFilmBackWidth)
+{
+    NodePtr source = makeParitySource();
+    NodePtr node = makeDefocus(source, NodePtr(), 10.);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr width = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kDefocusParamFilmBackWidth));
+    ASSERT_TRUE(width != nullptr);
+    EXPECT_DOUBLE_EQ(36., width->getValue());
+    EXPECT_FALSE(width->isEnabled(0));
+
+    const std::vector<Optics::FilmFormat>& formats = Optics::filmFormats();
+    ASSERT_EQ(16u, formats.size());
+    for (std::size_t i = 1; i < formats.size(); ++i) {
+        ASSERT_TRUE(setKnobValue(node, kDefocusParamFilmFormat, formats[i].id));
+        EXPECT_DOUBLE_EQ(formats[i].widthMm, width->getValue()) << formats[i].label;
+        EXPECT_FALSE(width->isEnabled(0)) << formats[i].label;
+    }
+
+    ASSERT_TRUE(setKnobValue(node, kDefocusParamFilmFormat, formats[0].id));
+    EXPECT_TRUE(width->isEnabled(0));
+    ASSERT_TRUE(setKnobValues(node, kDefocusParamFilmBackWidth, { 30. }));
+    EXPECT_DOUBLE_EQ(30., width->getValue());
+}
+
+// Loading a project restores the knobs after creation refreshed them, so the load refreshes them again.
+TEST_F(NativeDefocusTest, LoadedSizeFromLensEnablesSizeScale)
+{
+    NodePtr source = makeParitySource();
+    NodePtr node = makeDefocus(source, NodePtr(), 10.);
+    ASSERT_TRUE(bool(node));
+    KnobIPtr size = node->getKnobByName(kDefocusParamSize);
+    KnobIPtr focusSide = node->getKnobByName(kDefocusParamFocusSide);
+    KnobIPtr sizeScale = node->getKnobByName(kDefocusParamSizeScale);
+    ASSERT_TRUE(size != nullptr);
+    ASSERT_TRUE(focusSide != nullptr);
+    ASSERT_TRUE(sizeScale != nullptr);
+    ASSERT_TRUE(setKnobValues(node, kDefocusParamSizeFromLens, { 1. }));
+    size->setAllDimensionsEnabled(true);
+    focusSide->setAllDimensionsEnabled(true);
+    sizeScale->setAllDimensionsEnabled(false);
+
+    node->getEffectInstance()->onKnobsLoaded();
+    EXPECT_FALSE(size->isEnabled(0));
+    EXPECT_FALSE(focusSide->isEnabled(0));
+    EXPECT_TRUE(sizeScale->isEnabled(0));
+}
+
+// The thin-lens offset that focuses 50 mm at 5 m sizes the blur as a Focus Distance of 5 m, and an
+// offset of 0 focuses at infinity.
+TEST_F(NativeDefocusTest, FilmbackOffsetMatchesTheFocusDistance)
+{
+    resetFormat(1920, 1080);
+    NodePtr source = makeBoxOverBlack(RectI(20, 15, 40, 30), { 1., 0.5, 0.25, 1. });
+    NodePtr defocus = makeDefocus(source, NodePtr(), 10.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSizeFromLens, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFStop, { 2.8 }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocusDistance, { 5. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamObjectDistance, { 10. }));
+    const DefocusParams expected = paramsOf(defocus);
+    EXPECT_GT(expected.size, 1.);
+
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmbackOffset, { 50. * 50. / (5000. - 50.) }));
+    const DefocusParams actual = paramsOf(defocus);
+    EXPECT_NEAR(expected.size, actual.size, 1e-9 * expected.size);
+    EXPECT_EQ(expected.inFront, actual.inFront);
+
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmbackOffset, { 0. }));
+    const DefocusParams infinity = paramsOf(defocus);
+    EXPECT_TRUE(infinity.inFront) << "an object at 10 m is in front of the focus at infinity";
+}
+
+// Focus Distance follows the Focus Method, and Filmback Offset only applies by offset.
+TEST_F(NativeDefocusTest, FocusMethodEnablesItsKnobs)
+{
+    NodePtr source = makeParitySource();
+    NodePtr node = makeDefocus(source, NodePtr(), 10.);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr focusDistance = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kDefocusParamFocusDistance));
+    KnobDoublePtr offset = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kDefocusParamFilmbackOffset));
+    ASSERT_TRUE(focusDistance != nullptr);
+    ASSERT_TRUE(offset != nullptr);
+    EXPECT_TRUE(focusDistance->isEnabled(0));
+    EXPECT_FALSE(offset->isEnabled(0));
+
+    ASSERT_TRUE(setKnobValue(node, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFilmbackOffset)));
+    EXPECT_FALSE(focusDistance->isEnabled(0));
+    EXPECT_TRUE(offset->isEnabled(0));
+
+    ASSERT_TRUE(setKnobValue(node, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFocalPlane)));
+    EXPECT_TRUE(focusDistance->isEnabled(0));
+    EXPECT_FALSE(offset->isEnabled(0));
+}
+
+// With the traced Double-Gauss, the offset the lens's paraxial focusing gives for 5 m focuses at 5 m.
+TEST_F(NativeDefocusTest, TracedFilmbackOffsetFocusesAtTheParaxialDistance)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeTracedDefocus(source, 12., "Classic Designs/dgauss50");
+    ASSERT_TRUE(bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 50. }));
+
+    Optics::Prescription lens;
+    std::string error;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    ASSERT_FALSE(catalogue.glasses().empty()) << catalogueError;
+    std::vector<double> greenIor;
+    {
+        const Optics::TraceSystem media(lens, catalogue, "Schott", 0., { 550. });
+        for (std::size_t i = 0; i < lens.surfaces.size(); ++i) {
+            greenIor.push_back(media.ior((int)i, 0));
+        }
+    }
+    Optics::ParaxialFacts facts;
+    ASSERT_TRUE(Optics::paraxialFacts(lens, &facts, &error, greenIor)) << error;
+    const double scale = 50. / facts.effectiveFocalLength;
+    double imageZ = 0.;
+    ASSERT_TRUE(Optics::focusTo(lens, 5000. / scale, &imageZ, &error, greenIor)) << error;
+    const double offset = (imageZ - facts.backFocusZ) * scale;
+    EXPECT_GT(offset, 0.);
+
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmbackOffset, { offset }));
+    const DefocusParams params = paramsOf(defocus);
+    EXPECT_NEAR(5000., params.traced.table.focusDistanceMm, 50.);
+}
+
+TEST(BokehHighlightShape, DefaultsMatchTheLinearBoostBitForBit)
+{
+    BokehHighlight h;
+    h.threshold = 0.7f;
+    h.gain = 5.f;
+    for (int i = 0; i < 1000; ++i) {
+        const float v = (float)i * 0.013f;
+        const float linear = (v > h.threshold) ? h.threshold + (v - h.threshold) * h.gain : v;
+        const float inverse = (v > h.threshold) ? h.threshold + (v - h.threshold) / h.gain : v;
+        EXPECT_EQ(linear, h.boost(v));
+        EXPECT_EQ(inverse, h.unboost(v));
+    }
+    EXPECT_FALSE(BokehHighlight().isActive());
+}
+
+TEST(BokehHighlightShape, NeverDarkensAndLeavesValuesAtTheRolloffAlone)
+{
+    unsigned state = 12345u;
+    const auto next = [&state]() {
+        state = state * 1664525u + 1013904223u;
+
+        return (float)(state >> 8) / (float)(1u << 24);
+    };
+    const float gammas[] = { 0.5f, 1.f, 2.f, 3.f };
+    for (float gamma : gammas) {
+        for (float rolloff : { 0.f, 8.f }) {
+            BokehHighlight h;
+            h.threshold = 1.f;
+            h.gain = 4.f;
+            h.gamma = gamma;
+            h.rolloff = rolloff;
+            for (int i = 0; i < 10000; ++i) {
+                const float v = next() * 12.f;
+                const float boosted = h.boost(v);
+                EXPECT_GE(boosted, v) << "gamma " << gamma << " rolloff " << rolloff << " v " << v;
+                if (rolloff > 0.f && v >= rolloff) {
+                    EXPECT_EQ(v, boosted);
+                }
+            }
+        }
+    }
+}
+
+TEST(BokehHighlightShape, GammaTwoBoostsJustAboveTheThresholdLess)
+{
+    BokehHighlight linear;
+    linear.threshold = 1.f;
+    linear.gain = 4.f;
+    BokehHighlight squared = linear;
+    squared.gamma = 2.f;
+    const float v = 1.1f;
+    EXPECT_LT(squared.boost(v), linear.boost(v));
+    EXPECT_GE(squared.boost(v), v);
+}
+
+TEST(BokehHighlightShape, UnboostInvertsTheShapedBoost)
+{
+    BokehHighlight h;
+    h.threshold = 1.f;
+    h.gain = 4.f;
+    h.gamma = 2.f;
+    h.rolloff = 8.f;
+    for (float v = 1.05f; v < 7.9f; v += 0.37f) {
+        EXPECT_NEAR(v, h.unboost(h.boost(v)), 1e-3f) << v;
+    }
+}
+
+TEST(BokehHighlightShape, RolloffStaysFiniteWhenTheShapedBoostOverflows)
+{
+    BokehHighlight h;
+    h.threshold = 1.f;
+    h.gamma = 10.f;
+    h.rolloff = 1e6f;
+    for (float v : { 2.f, 1e3f, 1e5f, 9.9e5f }) {
+        const float boosted = h.boost(v);
+        EXPECT_TRUE(std::isfinite(boosted)) << v;
+        EXPECT_GE(boosted, v) << v;
+        EXPECT_LT(boosted, h.rolloff) << v;
+    }
+    h.rolloff = 3e38f;
+    const float boosted = h.boost(1e30f);
+    EXPECT_TRUE(std::isfinite(boosted));
+    EXPECT_GE(boosted, 1e30f);
+}
+
+TEST(BokehHighlightShape, ShapedBoostIsMonotoneAndInvertible)
+{
+    const float gammas[] = { 0.1f, 0.5f, 2.f, 10.f };
+    const float gains[] = { 1.f, 4.f, 1000.f };
+    const float rolloffs[] = { 0.f, 1.5f, 8.f, 100.f };
+    for (float gamma : gammas) {
+        for (float gain : gains) {
+            for (float rolloff : rolloffs) {
+                BokehHighlight h;
+                h.threshold = 1.f;
+                h.gain = gain;
+                h.gamma = gamma;
+                h.rolloff = rolloff;
+                const float top = (rolloff > 0.f) ? 1.2f * rolloff : 4.f;
+                float previous = h.boost(0.f);
+                for (int i = 1; i <= 2000; ++i) {
+                    const float v = top * (float)i / 2000.f;
+                    const float b = h.boost(v);
+                    EXPECT_GE(b, previous - 1e-6f * std::fabs(previous)) << gamma << " " << gain << " " << rolloff << " " << v;
+                    if (rolloff > 0.f && v < rolloff) {
+                        EXPECT_LT(b, rolloff) << gamma << " " << gain << " " << rolloff << " " << v;
+                    }
+                    EXPECT_NEAR(v, h.unboost(b), 1e-3f * std::max(1.f, v)) << gamma << " " << gain << " " << rolloff << " " << v;
+                    previous = b;
+                }
+            }
+        }
+    }
 }

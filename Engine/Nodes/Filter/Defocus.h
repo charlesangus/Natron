@@ -61,14 +61,22 @@
 #define kDefocusParamKernelChannel "kernelChannel"
 #define kDefocusParamHighlightThreshold "highlightThreshold"
 #define kDefocusParamHighlightGain "highlightGain"
+#define kDefocusParamHighlightGamma "highlightGamma"
+#define kDefocusParamHighlightRolloff "highlightRolloff"
 #define kDefocusParamFocusSide "focusSide"
 #define kDefocusParamFocusSideBehind "behind"
 #define kDefocusParamFocusSideInFront "inFront"
 #define kDefocusParamRelativeDefocus "relativeDefocus"
 #define kDefocusParamSizeFromLens "sizeFromLens"
+#define kDefocusParamSizeScale "sizeScale"
 #define kDefocusParamFocalLength "focalLength"
 #define kDefocusParamFStop "fStop"
+#define kDefocusParamFilmFormat "filmFormat"
 #define kDefocusParamFilmBackWidth "filmBackWidth"
+#define kDefocusParamFocusMethod "focusMethod"
+#define kDefocusParamFocusMethodFocalPlane "focalPlane"
+#define kDefocusParamFocusMethodFilmbackOffset "filmbackOffset"
+#define kDefocusParamFilmbackOffset "filmbackOffset"
 #define kDefocusParamFocusDistance "focusDistance"
 #define kDefocusParamObjectDistance "objectDistance"
 #define kDefocusParamLensModelProcedural kTracedLensModelProcedural
@@ -246,6 +254,7 @@ private:
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onEffectCreated(bool mayCreateFileDialog,
                                  const CreateNodeArgs& args) OVERRIDE FINAL;
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
@@ -298,8 +307,15 @@ private:
     // Posts the warning while the kernel type is Image and the Kernel input is disconnected.
     void refreshKernelWarning();
     void refreshLensKnobs();
+    // Film Back Width is editable only under the Custom Film Format.
+    void refreshFilmFormat();
     // With Size From Lens the size and its side come from the Lens page.
     void refreshSizeKnobs();
+    // The Focus Distance follows the Focus Method.
+    void refreshFocusMethod();
+    // The signed distance in millimetres the Filmback Offset focuses at: the thin lens's, or the traced lens's from its entrance pupil.
+    double offsetFocusDistanceMm(const KnobReader& reader,
+                                 bool traced) const WARN_UNUSED_RETURN;
 
     KnobDoubleWPtr _size;
     KnobDoubleWPtr _aspectRatio;
@@ -310,12 +326,18 @@ private:
     KnobChannelSelectWPtr _kernelChannel;
     KnobDoubleWPtr _highlightThreshold;
     KnobDoubleWPtr _highlightGain;
+    KnobDoubleWPtr _highlightGamma;
+    KnobDoubleWPtr _highlightRolloff;
     KnobChoiceWPtr _focusSide;
     KnobDoubleWPtr _relativeDefocus;
     KnobBoolWPtr _sizeFromLens;
+    KnobDoubleWPtr _sizeScale;
     KnobDoubleWPtr _focalLength;
     KnobDoubleWPtr _fStop;
+    KnobChoiceWPtr _filmFormat;
     KnobDoubleWPtr _filmBackWidth;
+    KnobChoiceWPtr _focusMethod;
+    KnobDoubleWPtr _filmbackOffset;
     KnobDoubleWPtr _focusDistance;
     KnobDoubleWPtr _objectDistance;
     TracedLensKnobs _tracedLensKnobs;

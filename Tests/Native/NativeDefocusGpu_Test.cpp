@@ -286,6 +286,19 @@ TEST_F(NativeDefocusGpuTest, HighlightBoostMatchesTheCpu)
     expectParity(defocus, "boost");
 }
 
+TEST_F(NativeDefocusGpuTest, HighlightGammaAndRolloffMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 11.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamHighlightThreshold, { 0.5 }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamHighlightGain, { 6. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamHighlightGamma, { 2. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamHighlightRolloff, { 4. }));
+
+    expectParity(defocus, "boost gamma and rolloff");
+}
+
 // NaN, +Inf and -Inf in the source count as 0 in both gathers, so the CPU and the GPU agree.
 TEST_F(NativeDefocusGpuTest, NonFiniteSourceMatchesTheCpu)
 {

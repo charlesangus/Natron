@@ -163,6 +163,42 @@ TEST(LensStages, VignettingSpreadKeepsTheCornerAndDarkensTheMidField)
     EXPECT_GE(spread.illumination(0.5), spread.illumination(1.));
 }
 
+TEST(LensStages, CoverageScalesTheFieldRadiusTheVignettingReads)
+{
+    const std::shared_ptr<const LensTable> table = doubleGauss(2.);
+    ASSERT_NE(table, nullptr);
+    for (LensVignettingMode mode : { LensVignettingMode::Relative, LensVignettingMode::Absolute }) {
+        LensStageAmounts a;
+        a.vignetting = 1.;
+        a.vignettingSpread = 1.;
+        a.vignettingMode = mode;
+        const LensStages plain(*table, a);
+        a.coverage = 0.;
+        const LensStages none(*table, a);
+        a.coverage = 2.;
+        const LensStages wide(*table, a);
+        ASSERT_LT(plain.illumination(1.), plain.illumination(0.) - 1e-3);
+
+        for (double rho : { 0., 0.2, 0.5, 0.9, 1., 1.4, 3. }) {
+            EXPECT_EQ(plain.illumination(0.), none.illumination(rho)) << "rho " << rho;
+        }
+        for (double rho : { 0., 0.1, 0.25, 0.4, 0.5 }) {
+            EXPECT_NEAR(plain.illumination(2. * rho), wide.illumination(rho), 1e-6) << "rho " << rho;
+        }
+        EXPECT_NEAR(plain.illumination(1.), wide.illumination(0.5), 1e-6);
+        EXPECT_EQ(wide.illumination(1.), wide.illumination(5.));
+    }
+
+    LensStageAmounts a;
+    a.vignetting = 1.;
+    const LensStages plain(*table, a);
+    a.coverage = 1.;
+    const LensStages explicitOne(*table, a);
+    for (double rho : { 0., 0.3, 0.7, 1., 2. }) {
+        EXPECT_EQ(plain.illumination(rho), explicitOne.illumination(rho)) << "rho " << rho;
+    }
+}
+
 TEST(LensStages, RelativeIsOneAtTheCentre)
 {
     const std::shared_ptr<const LensTable> table = doubleGauss(8.);

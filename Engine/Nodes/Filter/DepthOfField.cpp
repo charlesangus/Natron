@@ -63,6 +63,16 @@ depthDistance(double raw,
     return std::isfinite(distance) ? distance : kInfinity;
 }
 
+double
+thinLensFocusDistanceMm(double focalLengthMm,
+                        double offsetMm)
+{
+    if (!std::isfinite(focalLengthMm) || !std::isfinite(offsetMm) || (offsetMm == 0.)) {
+        return kInfinity;
+    }
+    return focalLengthMm * (focalLengthMm + offsetMm) / offsetMm;
+}
+
 DepthOfField::DepthOfField(const DepthOfFieldParams& params)
     : _units(params.units)
 {
@@ -95,7 +105,7 @@ DepthOfField::DepthOfField(const DepthOfFieldParams& params)
         const double filmBack = finiteOr(params.filmBackWidth, 0.);
         const double width = std::max(0., finiteOr(params.imageWidth, 0.));
         const double unit = std::max(0., finiteOr(params.millimetresPerUnit, 0.));
-        const double focus = depthDistance(focal, params.units);
+        const double focus = params.useFocusDistanceMm ? (std::isnan(params.focusDistanceMm) ? kInfinity : params.focusDistanceMm / std::max(unit, 1e-30)) : depthDistance(focal, params.units);
         _near = focus;
         _far = focus;
         if ((f <= 0.) || (n <= 0.) || (filmBack <= 0.) || (width <= 0.) || (unit <= 0.)) {
@@ -104,18 +114,26 @@ DepthOfField::DepthOfField(const DepthOfFieldParams& params)
             _minDistance = f / unit;
             // f^2 / (N (S - f)) * S in millimetres, S in millimetres; f / S -> 0 as S -> infinity.
             const double fOverS = std::isinf(focus) ? 0. : f / (focus * unit);
-            if (fOverS >= 1.) {
+            if ((fOverS >= 1.) && (focus > 0.)) {
                 _scale = kInfinity;
             } else {
                 // Converted to canonical pixels, and from 1/mm to 1/unit for the distances.
                 _scale = f * f / n / (1. - fOverS) * (width / filmBack) / unit;
             }
+            const double sizeScale = std::max(0., finiteOr(params.sizeScale, 1.));
+            _scale = (sizeScale > 0.) ? _scale * sizeScale : 0.;
         }
     }
 
     if (_scale <= 0.) {
         _frontMax = 0.;
         _backMax = 0.;
+    } else if (_near < 0.) {
+        // Past infinity: every depth is in front of the virtual focus, which the far edge's
+        // formula already signs correctly, scaled by the near gain.
+        _frontMax = (_nearGain > 0.) ? _maxSize : 0.;
+        _backMax = 0.;
+        _farGain = _nearGain;
     } else {
         _frontMax = ((_near > 0.) && (_nearGain > 0.)) ? _maxSize : 0.;
         _backMax = std::isinf(_far) ? 0. : std::min(_maxSize, _scale * inverse(_far) * _farGain);

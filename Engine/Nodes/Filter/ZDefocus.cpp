@@ -63,9 +63,11 @@
 #include "Engine/Nodes/Image/PixelKernel.h"
 #include "Engine/Nodes/Image/StagePlan.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Optics/FilmFormats.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/Prescription.h"
 #include "Engine/PoolParallelFor.h"
+#include "Engine/PythonUndoCommands.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuBlur.h"
@@ -131,6 +133,7 @@ const int kKernelTypeDisc = 0;
 const int kKernelTypeBlades = 1;
 const int kKernelTypeImage = 2;
 const int kModeLens = 1;
+const int kFocusMethodFilmbackOffset = 1;
 const int kUnitsInverseDistance = 1;
 // A Kernel image larger than this many pixels is read over its image only.
 const std::size_t kMaxKernelImagePixels = (std::size_t)1 << 24;
@@ -766,6 +769,8 @@ const uint32_t kGpuLens = 32;
 const uint32_t kGpuEdgeBlack = 64;
 const uint32_t kGpuSlicesOutput = 128;
 const uint32_t kGpuBlend = 256;
+const uint32_t kGpuDepthAdjust = 512;
+// Bits 16 to 23 of the flags hold the depth image's component count, bits 24 to 31 the component read.
 const std::size_t kGpuMetaCocScale = 12;
 const std::size_t kGpuMetaGroups = 13;
 const std::size_t kGpuMetaCellColumns = 14;
@@ -776,7 +781,9 @@ const std::size_t kGpuMetaSharp = 18;
 const std::size_t kGpuMetaClasses = 19;
 const std::size_t kGpuMetaNearGain = 20;
 const std::size_t kGpuMetaFarGain = 21;
-const std::size_t kGpuMetaCentres = 22;
+const std::size_t kGpuMetaDepthGain = 22;
+const std::size_t kGpuMetaDepthBias = 23;
+const std::size_t kGpuMetaCentres = 24;
 // The most bytes of metadata, kernel runs and cell tables, the GPU uploads for a render with lens
 // aberrations; more stays on the CPU, which holds a band of cells' kernels at a time.
 const uint64_t kGpuMaxLensBytes = (uint64_t)256 << 20;
@@ -799,6 +806,8 @@ struct ZDefocusGpuParams {
     uint32_t flags;
     float threshold;
     float gain;
+    float gamma;
+    float rolloff;
     int32_t srcX1;
     int32_t srcY1;
     int32_t srcX2;
@@ -813,12 +822,10 @@ struct ZDefocusGpuParams {
     uint32_t dstStride;
     uint32_t depthOffset;
     uint32_t depthStride;
-    uint32_t depthComps;
-    uint32_t depthComponent;
 };
 static_assert(sizeof(ZDefocusGpuParams) == 128);
-static_assert(offsetof(ZDefocusGpuParams, srcX1) == 64);
-static_assert(offsetof(ZDefocusGpuParams, depthOffset) == 112);
+static_assert(offsetof(ZDefocusGpuParams, srcX1) == 72);
+static_assert(offsetof(ZDefocusGpuParams, depthOffset) == 120);
 
 // The float index of pixel (x, y) of image, or false when the image exceeds the kernels' 32-bit
 // indices.
@@ -881,12 +888,15 @@ struct ZDefocus::KernelCache {
 ZDefocus::ZDefocus(NodePtr node)
     : StagedImageEffect(node)
     , _depth()
+    , _depthGain()
+    , _depthBias()
     , _depthUnits()
     , _mode()
     , _focalPlane()
     , _depthOfField()
     , _size()
     , _maxSize()
+    , _sizeScale()
     , _nearGain()
     , _farGain()
     , _focalLength()
@@ -903,6 +913,8 @@ ZDefocus::ZDefocus(NodePtr node)
     , _kernelChannel()
     , _highlightThreshold()
     , _highlightGain()
+    , _highlightGamma()
+    , _highlightRolloff()
     , _output()
     , _bokehKnobs()
     , _kernelCache(new KernelCache)
@@ -954,6 +966,24 @@ ZDefocus::initializeKnobs()
                                  "or None, reads 0, which is infinitely far."));
     page->addKnob(depthKnob);
     _depth = depthKnob;
+
+    KnobDoublePtr depthGainKnob = AppManager::createKnob<KnobDouble>(this, tr("Depth Gain"));
+    depthGainKnob->setName(kZDefocusParamDepthGain);
+    depthGainKnob->setHintToolTip(tr("Multiplies the depth before the Depth Units apply. A negative gain swaps near and far."));
+    depthGainKnob->setDisplayMinimum(-10.);
+    depthGainKnob->setDisplayMaximum(10.);
+    depthGainKnob->setDefaultValue(1.);
+    page->addKnob(depthGainKnob);
+    _depthGain = depthGainKnob;
+
+    KnobDoublePtr biasKnob = AppManager::createKnob<KnobDouble>(this, tr("Depth Bias"));
+    biasKnob->setName(kZDefocusParamDepthBias);
+    biasKnob->setHintToolTip(tr("Added to the depth, after the Depth Gain and before the Depth Units apply."));
+    biasKnob->setDisplayMinimum(-100.);
+    biasKnob->setDisplayMaximum(100.);
+    biasKnob->setDefaultValue(0.);
+    page->addKnob(biasKnob);
+    _depthBias = biasKnob;
 
     KnobChoicePtr unitsKnob = AppManager::createKnob<KnobChoice>(this, tr("Depth Units"));
     unitsKnob->setName(kZDefocusParamDepthUnits);
@@ -1033,6 +1063,17 @@ ZDefocus::initializeKnobs()
     page->addKnob(maxSizeKnob);
     _maxSize = maxSizeKnob;
 
+    KnobDoublePtr sizeScaleKnob = AppManager::createKnob<KnobDouble>(this, tr("Size Scale"));
+    sizeScaleKnob->setName(kZDefocusParamSizeScale);
+    sizeScaleKnob->setHintToolTip(tr("Lens mode only: multiplies the circle of confusion the lens gives, before Max Size caps it, leaving the bokeh's shape unchanged."));
+    sizeScaleKnob->setMinimum(0.);
+    sizeScaleKnob->setMaximum(10.);
+    sizeScaleKnob->setDisplayMinimum(0.);
+    sizeScaleKnob->setDisplayMaximum(10.);
+    sizeScaleKnob->setDefaultValue(1.);
+    page->addKnob(sizeScaleKnob);
+    _sizeScale = sizeScaleKnob;
+
     KnobDoublePtr nearGainKnob = AppManager::createKnob<KnobDouble>(this, tr("Near Gain"));
     nearGainKnob->setName(kZDefocusParamNearGain);
     nearGainKnob->setHintToolTip(tr("Multiplies the blur in front of the focal plane, before Max Size caps it. 0 leaves the foreground sharp."));
@@ -1077,6 +1118,21 @@ ZDefocus::initializeKnobs()
     page->addKnob(fStopKnob);
     _fStop = fStopKnob;
 
+    KnobChoicePtr filmFormatKnob = AppManager::createKnob<KnobChoice>(this, tr("Film Format"));
+    filmFormatKnob->setName(kZDefocusParamFilmFormat);
+    filmFormatKnob->setHintToolTip(tr("Lens mode only: The film or sensor format. It sets the Film Back Width; Custom leaves the width to you."));
+    {
+        std::vector<ChoiceOption> options;
+        for (const Optics::FilmFormat& format : Optics::filmFormats()) {
+            options.push_back(ChoiceOption(format.id, format.label, format.source));
+        }
+        filmFormatKnob->populateChoices(options);
+    }
+    filmFormatKnob->setDefaultValue(Optics::defaultFilmFormatIndex());
+    filmFormatKnob->setAnimationEnabled(false);
+    page->addKnob(filmFormatKnob);
+    _filmFormat = filmFormatKnob;
+
     KnobDoublePtr filmBackKnob = AppManager::createKnob<KnobDouble>(this, tr("Film Back Width"));
     filmBackKnob->setName(kZDefocusParamFilmBackWidth);
     filmBackKnob->setHintToolTip(tr("Lens mode only: the width, in millimetres, of the film back or sensor the image's width spans."));
@@ -1104,6 +1160,33 @@ ZDefocus::initializeKnobs()
     unitKnob->setAnimationEnabled(false);
     page->addKnob(unitKnob);
     _sceneUnit = unitKnob;
+
+    KnobChoicePtr focusMethodKnob = AppManager::createKnob<KnobChoice>(this, tr("Focus Method"));
+    focusMethodKnob->setName(kZDefocusParamFocusMethod);
+    focusMethodKnob->setHintToolTip(tr("Lens mode only: how the focus is set. Focal Plane focuses at the depth of the Focal Plane. Filmback Offset "
+                                       "focuses by moving the sensor, as a lens racks its focus, and takes the focus distance from the Filmback Offset."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kZDefocusParamFocusMethodFocalPlane, tr("Focal Plane").toStdString(), tr("Focus at the depth of the Focal Plane.").toStdString()));
+        options.push_back(ChoiceOption(kZDefocusParamFocusMethodFilmbackOffset, tr("Filmback Offset").toStdString(),
+                                       tr("Focus by the sensor's travel from the infinity focus.").toStdString()));
+        focusMethodKnob->populateChoices(options);
+    }
+    focusMethodKnob->setDefaultValue(0);
+    focusMethodKnob->setAnimationEnabled(false);
+    page->addKnob(focusMethodKnob);
+    _focusMethod = focusMethodKnob;
+
+    KnobDoublePtr filmbackOffsetKnob = AppManager::createKnob<KnobDouble>(this, tr("Filmback Offset"));
+    filmbackOffsetKnob->setName(kZDefocusParamFilmbackOffset);
+    filmbackOffsetKnob->setHintToolTip(tr("Lens mode with the Filmback Offset Focus Method: the sensor's travel, in millimetres, beyond the focus at infinity. "
+                                          "0 focuses at infinity and a positive offset focuses closer. A negative offset racks past infinity, where nothing is in focus and "
+                                          "every depth is blurred as if in front of the focus."));
+    filmbackOffsetKnob->setDisplayMinimum(-5.);
+    filmbackOffsetKnob->setDisplayMaximum(5.);
+    filmbackOffsetKnob->setDefaultValue(0.);
+    page->addKnob(filmbackOffsetKnob);
+    _filmbackOffset = filmbackOffsetKnob;
 
     KnobDoublePtr focalPointKnob = AppManager::createKnob<KnobDouble>(this, tr("Focal Point"), 2);
     focalPointKnob->setName(kZDefocusParamFocalPoint);
@@ -1243,6 +1326,31 @@ ZDefocus::initializeKnobs()
     page->addKnob(gainKnob);
     _highlightGain = gainKnob;
 
+    KnobDoublePtr gammaKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Gamma"));
+    gammaKnob->setName(kZDefocusParamHighlightGamma);
+    gammaKnob->setHintToolTip(tr("Shapes the boost: the highlight's excess over the threshold, in units of the threshold, is raised to this power "
+                                 "before Highlight Gain applies. Above 1 boosts values just over the threshold less and bright values more. "
+                                 "The boost never darkens. 1 leaves the excess linear."));
+    gammaKnob->setMinimum(0.1);
+    gammaKnob->setMaximum(10.);
+    gammaKnob->setDisplayMinimum(0.5);
+    gammaKnob->setDisplayMaximum(4.);
+    gammaKnob->setDefaultValue(1.);
+    page->addKnob(gammaKnob);
+    _highlightGamma = gammaKnob;
+
+    KnobDoublePtr rolloffKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Rolloff"));
+    rolloffKnob->setName(kZDefocusParamHighlightRolloff);
+    rolloffKnob->setHintToolTip(tr("The value at which the boost has faded out. Below it the amount the boost adds is capped so that boosted values "
+                                   "stay below the rolloff and keep their order, tapering smoothly to nothing as values approach it. Values at "
+                                   "or above it are left as they are. 0 turns the rolloff off."));
+    rolloffKnob->setMinimum(0.);
+    rolloffKnob->setDisplayMinimum(0.);
+    rolloffKnob->setDisplayMaximum(100.);
+    rolloffKnob->setDefaultValue(0.);
+    page->addKnob(rolloffKnob);
+    _highlightRolloff = rolloffKnob;
+
     KnobChoicePtr outputKnob = AppManager::createKnob<KnobChoice>(this, tr("Output"));
     outputKnob->setName(kZDefocusParamOutput);
     outputKnob->setHintToolTip(tr("What the node outputs."));
@@ -1282,7 +1390,7 @@ tracedTableGeometry(const DepthOfFieldParams& dof,
 {
     table->focalLengthMm = dof.focalLength;
     table->fNumber = dof.fStop;
-    table->focusDistanceMm = tracedFocusDistanceMm(depthDistance(dof.focalPlane, dof.units) * dof.millimetresPerUnit);
+    table->focusDistanceMm = tracedFocusDistanceMm(dof.useFocusDistanceMm ? dof.focusDistanceMm : depthDistance(dof.focalPlane, dof.units) * dof.millimetresPerUnit);
     table->fieldRadiusMm = dof.filmBackWidth / 2. * diagonal;
 }
 
@@ -1296,12 +1404,19 @@ ZDefocus::getParams(double time,
     ZDefocusParams params;
     DepthOfFieldParams& dof = params.dof;
 
+    params.depthGain = reader.value(_depthGain);
+    params.depthBias = reader.value(_depthBias);
+    if (!std::isfinite(params.depthGain) || !std::isfinite(params.depthBias)) {
+        params.depthGain = 1.;
+        params.depthBias = 0.;
+    }
     dof.units = (reader.value(_depthUnits) == kUnitsInverseDistance) ? DepthUnits::InverseDistance : DepthUnits::Distance;
     dof.mode = (reader.value(_mode) == kModeLens) ? DepthOfFieldMode::Lens : DepthOfFieldMode::Manual;
     dof.focalPlane = clampedKnob(reader.value(_focalPlane), -DBL_MAX, DBL_MAX, 0.);
     dof.depthOfField = clampedKnob(reader.value(_depthOfField), 0., DBL_MAX, 0.);
     dof.size = clampedKnob(reader.value(_size), 0., kMaxSize, 0.);
     dof.maxSize = clampedKnob(reader.value(_maxSize), 0., kMaxSize, 0.);
+    dof.sizeScale = clampedKnob(reader.value(_sizeScale), 0., 10., 1.);
     dof.nearGain = clampedKnob(reader.value(_nearGain), 0., 2., 1.);
     dof.farGain = clampedKnob(reader.value(_farGain), 0., 2., 1.);
     dof.focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
@@ -1330,19 +1445,38 @@ ZDefocus::getParams(double time,
     _bokehKnobs.readTexture(reader, &params.shape);
     params.shape.aperture = _apertureKnobs.params(reader);
     params.lens = _bokehKnobs.readLens(reader);
+    const bool filmbackOffset = (dof.mode == DepthOfFieldMode::Lens) && (reader.value(_focusMethod) == kFocusMethodFilmbackOffset);
+    const double offset = reader.value(_filmbackOffset);
+    if (filmbackOffset) {
+        dof.useFocusDistanceMm = true;
+        dof.focusDistanceMm = thinLensFocusDistanceMm(dof.focalLength, offset);
+    }
     if ((params.shape.shape != BokehShape::Image) && _tracedLensKnobs.traced(reader)) {
         _tracedLensKnobs.read(reader, &params.traced);
         LensTrace::LensTableParams& table = params.traced.table;
+        if (filmbackOffset) {
+            table.focalLengthMm = dof.focalLength;
+            double tracedFocusMm = 0.;
+            if (_tracedLensKnobs.focusDistanceForOffset(reader, table, offset, &tracedFocusMm)) {
+                dof.focusDistanceMm = tracedFocusMm;
+            }
+        }
         tracedTableGeometry(dof, diagonal, &table);
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
+        const double coverage = params.lens.coverage;
         params.lens = LensAberrationParams();
+        params.lens.coverage = coverage;
+        table.fieldCoverage = coverage;
+        params.traced.stages.coverage = coverage;
         params.lens.perCell = true;
         params.lens.perChannel = table.colour;
         params.lens.cellSize = (table.quality == LensTrace::LensTableQuality::Draft) ? kLensCellSize : kLensFineCellSize;
     }
     params.highlight.threshold = (float)std::max(0., reader.value(_highlightThreshold));
     params.highlight.gain = (float)std::max(1., reader.value(_highlightGain));
-    if (!std::isfinite(params.highlight.threshold) || !std::isfinite(params.highlight.gain)) {
+    params.highlight.gamma = (float)std::max(0.1, reader.value(_highlightGamma));
+    params.highlight.rolloff = (float)std::max(0., reader.value(_highlightRolloff));
+    if (!std::isfinite(params.highlight.threshold) || !std::isfinite(params.highlight.gain) || !std::isfinite(params.highlight.gamma) || !std::isfinite(params.highlight.rolloff)) {
         params.highlight = BokehHighlight();
     }
     params.output = outputOf((int)reader.value(_output));
@@ -1842,6 +1976,8 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     meta[11] = (uint32_t)sliceList.size();
     meta[kGpuMetaNearGain] = floatBits(dof.nearGain());
     meta[kGpuMetaFarGain] = floatBits(dof.farGain());
+    meta[kGpuMetaDepthGain] = floatBits(params.depthGain);
+    meta[kGpuMetaDepthBias] = floatBits(params.depthBias);
     meta[kGpuMetaCocScale] = floatBits(params.lens.maxScale());
     meta[kGpuMetaGroups] = (uint32_t)groups << 8;
     for (int c = 0; c < std::min(nComps, 4); ++c) {
@@ -2024,6 +2160,9 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     if (dof.units() == DepthUnits::InverseDistance) {
         base.flags |= kGpuInverseDistance;
     }
+    if (params.adjustsDepth()) {
+        base.flags |= kGpuDepthAdjust;
+    }
     if (lensActive) {
         base.flags |= kGpuLens;
         if (traced) {
@@ -2035,6 +2174,8 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     }
     base.threshold = params.highlight.threshold;
     base.gain = params.highlight.gain;
+    base.gamma = params.highlight.gamma;
+    base.rolloff = params.highlight.rolloff;
     if (depth->view.buffer) {
         const int component = stageGpuMaskViewComponent(depthLayer, depthChannel, depth->view.nComps);
         if ((component < 0) || (component >= depth->view.nComps) || ((depth->view.byteOffset % sizeof(float)) != 0)) {
@@ -2045,9 +2186,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             return eStatusFailed;
         }
         base.depthStride = image.strideFloats;
-        base.depthComps = (uint32_t)depth->view.nComps;
-        base.depthComponent = (uint32_t)component;
-        base.flags |= kGpuHasDepth;
+        base.flags |= kGpuHasDepth | ((uint32_t)depth->view.nComps << 16) | ((uint32_t)component << 24);
         buffers.depth = depth->view.buffer;
     }
     if (io.source.buffer && !PassExec::isEmptyRect(io.sourceValid)) {
@@ -2786,6 +2925,11 @@ ZDefocus::renderOp(const RenderActionArgs& args,
         for (int r = first; r < end; ++r) {
             if (depth) {
                 PassExec::readChannelRow(depth.get(), access.get(), depthBounds, depthComps, depthChannel, cocRect.x1, cocRect.y1 + r, cocWidth, full.edgeMode, row.data());
+                if (params.adjustsDepth()) {
+                    for (float& d : row) {
+                        d = params.adjustedDepth(d);
+                    }
+                }
             }
             const std::size_t base = (std::size_t)r * cocWidth;
             for (int x = 0; x < cocWidth; ++x) {
@@ -2899,6 +3043,15 @@ ZDefocus::onEffectCreated(bool /*mayCreateFileDialog*/,
 {
     refreshKernelWarning();
     refreshLensKnobs();
+    refreshFilmFormat();
+    refreshFocusMethod();
+}
+
+void
+ZDefocus::onKnobsLoaded()
+{
+    refreshFilmFormat();
+    refreshFocusMethod();
 }
 
 void
@@ -2918,6 +3071,28 @@ ZDefocus::knobChanged(KnobI* k,
     if (type && (k == type.get())) {
         refreshKernelWarning();
         refreshLensKnobs();
+
+        return true;
+    }
+    KnobChoicePtr filmFormat = _filmFormat.lock();
+    if (filmFormat && (k == filmFormat.get())) {
+        const std::vector<Optics::FilmFormat>& formats = Optics::filmFormats();
+        const int index = filmFormat->getValue();
+        KnobDoublePtr width = _filmBackWidth.lock();
+
+        if (width && (index > 0) && (index < (int)formats.size()) && (width->getValue() != formats[(std::size_t)index].widthMm)) {
+            // Recorded into the choice's own undo step, so undoing the choice restores a custom width.
+            recordKnobEdit(width);
+            width->setValue(formats[(std::size_t)index].widthMm);
+        }
+        refreshFilmFormat();
+
+        return true;
+    }
+    KnobChoicePtr focusMethod = _focusMethod.lock();
+    KnobChoicePtr mode = _mode.lock();
+    if ((focusMethod && (k == focusMethod.get())) || (mode && (k == mode.get()))) {
+        refreshFocusMethod();
 
         return true;
     }
@@ -2970,6 +3145,7 @@ ZDefocus::sampleFocalPoint(double time)
         Image::ReadAccess access(image.get());
         PassExec::readChannelRow(image.get(), &access, bounds, (int)image->getComponentsCount(), channel, x, y, 1, 0.f, &value);
     }
+    value = getParams(time, view).adjustedDepth(value);
     if (std::isfinite(value)) {
         focalPlane->setValue((double)value);
     }
@@ -3006,6 +3182,43 @@ ZDefocus::refreshKernelWarning()
     const bool image = type && (shapeOf(type->getValue()) == BokehShape::Image);
 
     setKernelWarning((image && !getInput(kZDefocusInputKernel)) ? Defocus::kernelNotConnectedMessage() : std::string());
+}
+
+void
+ZDefocus::refreshFilmFormat()
+{
+    KnobChoicePtr filmFormat = _filmFormat.lock();
+    KnobDoublePtr width = _filmBackWidth.lock();
+
+    if (filmFormat && width) {
+        width->setAllDimensionsEnabled(filmFormat->getValue() == 0);
+    }
+}
+
+void
+ZDefocus::refreshFocusMethod()
+{
+    KnobChoicePtr focusMethod = _focusMethod.lock();
+    KnobChoicePtr mode = _mode.lock();
+    KnobDoublePtr focalPlane = _focalPlane.lock();
+    KnobDoublePtr focalPoint = _focalPoint.lock();
+    KnobDoublePtr offset = _filmbackOffset.lock();
+    const bool byOffset = focusMethod && mode && (mode->getValue() == kModeLens) && (focusMethod->getValue() == kFocusMethodFilmbackOffset);
+
+    if (focalPlane) {
+        focalPlane->setAllDimensionsEnabled(!byOffset);
+    }
+    if (focalPoint) {
+        focalPoint->setSecret(byOffset);
+        focalPoint->setAllDimensionsEnabled(!byOffset);
+    }
+    if (offset) {
+        offset->setAllDimensionsEnabled(byOffset);
+    }
+    KnobDoublePtr sizeScale = _sizeScale.lock();
+    if (sizeScale && mode) {
+        sizeScale->setAllDimensionsEnabled(mode->getValue() == kModeLens);
+    }
 }
 
 void

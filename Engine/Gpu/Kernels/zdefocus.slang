@@ -51,6 +51,8 @@ struct ZDefocusParams
     uint flags;
     float threshold;
     float gain;
+    float gamma;
+    float rolloff;
     int srcX1;
     int srcY1;
     int srcX2;
@@ -65,8 +67,6 @@ struct ZDefocusParams
     uint dstStride;
     uint depthOffset;
     uint depthStride;
-    uint depthComps;
-    uint depthComponent;
 };
 [[vk::push_constant]] ConstantBuffer<ZDefocusParams> params;
 
@@ -81,6 +81,8 @@ static const uint kLens = 32;
 static const uint kEdgeBlackFlag = 64;
 static const uint kSlicesOutput = 128;
 static const uint kBlend = 256;
+static const uint kDepthAdjust = 512;
+// Bits 16 to 23 of flags hold the depth image's component count, bits 24 to 31 the component read.
 static const uint kMetaDepthX1 = 0;
 static const uint kMetaDepthY1 = 1;
 static const uint kMetaDepthX2 = 2;
@@ -108,7 +110,9 @@ static const uint kMetaClasses = 19;
 // DepthOfField::nearGain() and farGain().
 static const uint kMetaNearGain = 20;
 static const uint kMetaFarGain = 21;
-static const uint kMetaCentres = 22;
+static const uint kMetaDepthGain = 22;
+static const uint kMetaDepthBias = 23;
+static const uint kMetaCentres = 24;
 // ZDefocusCocClass.
 static const uint kCocInfiniteFront = 0;
 static const uint kCocFinite = 1;
@@ -121,6 +125,13 @@ bool isFiniteValue(float v)
 float metaFloat(uint i)
 {
     return asfloat(metaBuf[i]);
+}
+
+uint adjustDepthBits(uint bits)
+{
+    if ((params.flags & kDepthAdjust) == 0u)
+        return bits;
+    return asuint(asfloat(bits) * metaFloat(kMetaDepthGain) + metaFloat(kMetaDepthBias));
 }
 
 uint groupCount()
@@ -148,8 +159,9 @@ uint rawDepthBits(int x, int y)
     const int y1 = int(metaBuf[kMetaDepthY1]);
     int2 at;
     if (!edgePixel(int2(x, y), int4(x1, y1, int(metaBuf[kMetaDepthX2]), int(metaBuf[kMetaDepthY2])), edgeModeFromFlags(params.flags, kEdgeBlackFlag), at))
-        return 0u;
-    return depthBuf[params.depthOffset + uint(at.y - y1) * params.depthStride + uint(at.x - x1) * params.depthComps + params.depthComponent];
+        return adjustDepthBits(0u);
+    const uint bits = depthBuf[params.depthOffset + uint(at.y - y1) * params.depthStride + uint(at.x - x1) * ((params.flags >> 16) & 255u) + (params.flags >> 24)];
+    return adjustDepthBits(bits);
 }
 
 float rawDepth(int x, int y)
@@ -253,14 +265,64 @@ float sourceValue(int x, int y, uint c)
     return asfloat(srcBuf[params.srcOffset + uint(at.y - params.srcY1) * params.srcStride + uint(at.x - params.srcX1) * params.channels + c]);
 }
 
+float boostShape(float v)
+{
+    const float norm = (params.threshold > 0.0) ? params.threshold : 1.0;
+    const float excess = v - params.threshold;
+    const float shaped = (params.gamma != 1.0) ? norm * pow(excess / norm, params.gamma) : excess;
+    float added = max(shaped * params.gain - excess, 0.0);
+    if (params.rolloff > 0.0 && added > 0.0)
+    {
+        const float room = params.rolloff - v;
+        const float cap = room * (0.25 * (room / (params.rolloff - params.threshold)));
+        added = (added <= cap) ? added / (1.0 + added / cap) : cap / (1.0 + cap / added);
+    }
+    return v + added;
+}
+
+float boostValue(float v)
+{
+    if (!(v > params.threshold))
+        return v;
+    if (params.gamma == 1.0 && params.rolloff <= 0.0)
+        return params.threshold + (v - params.threshold) * params.gain;
+    if (params.rolloff > 0.0 && v >= params.rolloff)
+        return v;
+    return boostShape(v);
+}
+
+float unboostValue(float v)
+{
+    if (params.gamma == 1.0 && params.rolloff <= 0.0)
+        return (v > params.threshold) ? params.threshold + (v - params.threshold) / params.gain : v;
+    if (!(v > params.threshold) || (params.rolloff > 0.0 && v >= params.rolloff))
+        return v;
+    if (!(params.rolloff > 0.0))
+    {
+        const float norm = (params.threshold > 0.0) ? params.threshold : 1.0;
+        return min(v, params.threshold + norm * pow((v - params.threshold) / (params.gain * norm), 1.0 / params.gamma));
+    }
+    float lo = params.threshold;
+    float hi = v;
+    for (int i = 0; i < 32; ++i)
+    {
+        const float mid = 0.5 * (lo + hi);
+        if (boostValue(mid) < v)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+
 float boost(float v)
 {
-    return ((params.flags & kBoost) != 0u && v > params.threshold) ? params.threshold + (v - params.threshold) * params.gain : v;
+    return ((params.flags & kBoost) != 0u) ? boostValue(v) : v;
 }
 
 float unboost(float v)
 {
-    return ((params.flags & kBoost) != 0u && v > params.threshold) ? params.threshold + (v - params.threshold) / params.gain : v;
+    return ((params.flags & kBoost) != 0u) ? unboostValue(v) : v;
 }
 
 // boostWorker() and the slices of renderOp(): the boosted source, and each pixel's nearer slice

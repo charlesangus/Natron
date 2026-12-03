@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <limits>
 #include <vector>
@@ -363,26 +365,91 @@ void bokehGatherRow(const double* tables,
 
 /**
  * @brief The highlight boost: values above threshold are pushed away from it by gain, so that the
- * gather spreads them as bright bokeh; unboostHighlight() undoes it after the gather. Values at or
- * below threshold, and a gain of 1, are left as they are.
+ * gather spreads them as bright bokeh; unboost() undoes it after the gather. Values at or below
+ * threshold are left as they are, and so is every value when gain and gamma are 1 and rolloff is 0.
+ *
+ * With gamma or rolloff the excess over threshold, normalised to threshold, is raised to gamma and
+ * scaled back, then multiplied by gain; the amount added a is never negative. A rolloff R above 0
+ * leaves values at or above R unchanged and below it adds a·c/(a + c) instead of a, where
+ * c = (R - v)² / (4 (R - threshold)) is a cap that fades to 0 with zero slope at R.
+ *
+ * unboost() needs the boost strictly increasing. Where a > 0 its slope satisfies a' ≥ gamma - 1 > -1
+ * (gain ≥ 1, gamma > 0), and c' ≥ -1/2. The added amount's slope is (c² a' + a² c') / (a + c)², and
+ * (a + c)² ≥ a² + c², so the boost's slope is at least min(gamma, 1/2) / 2, which also bounds how much
+ * the inverse amplifies the gather's rounding. The boost never exceeds R below it.
+ * Mirror this in Kernels/defocus.slang and Kernels/zdefocus.slang.
  **/
 struct BokehHighlight {
     float threshold = 1.f;
     float gain = 1.f;
+    float gamma = 1.f;
+    float rolloff = 0.f;
 
     bool isActive() const
     {
-        return gain != 1.f;
+        return gain != 1.f || gamma != 1.f || rolloff > 0.f;
+    }
+
+    bool isShaped() const
+    {
+        return gamma != 1.f || rolloff > 0.f;
     }
 
     float boost(float v) const
     {
-        return (v > threshold) ? threshold + (v - threshold) * gain : v;
+        if (!(v > threshold)) {
+            return v;
+        }
+        if (!isShaped()) {
+            return threshold + (v - threshold) * gain;
+        }
+        if (rolloff > 0.f && v >= rolloff) {
+            return v;
+        }
+        const float excess = v - threshold;
+        const float norm = (threshold > 0.f) ? threshold : 1.f;
+        const float shaped = (gamma != 1.f) ? norm * std::pow(excess / norm, gamma) : excess;
+        float added = shaped * gain - excess;
+        added = (added > 0.f) ? added : 0.f;
+        if (rolloff > 0.f && added > 0.f) {
+            const float room = rolloff - v;
+            const float cap = room * (0.25f * (room / (rolloff - threshold)));
+            // The harmonic combination a·c/(a+c), divided by the larger term so neither overflows.
+            added = (added <= cap) ? added / (1.f + added / cap) : cap / (1.f + cap / added);
+        }
+
+        return v + added;
     }
 
     float unboost(float v) const
     {
-        return (v > threshold) ? threshold + (v - threshold) / gain : v;
+        if (!isShaped()) {
+            return (v > threshold) ? threshold + (v - threshold) / gain : v;
+        }
+        if (!(v > threshold) || (rolloff > 0.f && v >= rolloff)) {
+            return v;
+        }
+        if (!(rolloff > 0.f)) {
+            // Without rolloff the boost is max(v, threshold + gain·shaped), so the source is the
+            // smaller of v and the inverse of the second branch.
+            const float norm = (threshold > 0.f) ? threshold : 1.f;
+            const float src = threshold + norm * std::pow((v - threshold) / (gain * norm), 1.f / gamma);
+
+            return std::min(v, src);
+        }
+        // The boost only adds and stays below rolloff, so the source lies between threshold and v.
+        float lo = threshold;
+        float hi = v;
+        for (int i = 0; i < 32; ++i) {
+            const float mid = 0.5f * (lo + hi);
+            if (boost(mid) < v) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+
+        return 0.5f * (lo + hi);
     }
 };
 

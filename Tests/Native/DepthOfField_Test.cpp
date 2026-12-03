@@ -206,3 +206,13 @@ TEST(DepthOfField, LensFocusedAtInfinity)
     EXPECT_NEAR(dof.coc(10.), -2500. / (2. * 10000.) * 1920. / 36., 1e-9);
     EXPECT_EQ(dof.backMax(), 0.);
 }
+
+TEST(DepthOfField, ThinLensOffsetFollowsTheImageEquationEverywhere)
+{
+    EXPECT_TRUE(std::isinf(thinLensFocusDistanceMm(50., 0.)));
+    EXPECT_DOUBLE_EQ(50. * 51. / 1., thinLensFocusDistanceMm(50., 1.));
+    EXPECT_DOUBLE_EQ(50. * 25. / -25., thinLensFocusDistanceMm(50., -25.));
+    // Past -f the sensor sits in front of the lens, and the equation gives a focus inside f.
+    EXPECT_DOUBLE_EQ(50. * -50. / -100., thinLensFocusDistanceMm(50., -100.));
+    EXPECT_DOUBLE_EQ(0., std::abs(thinLensFocusDistanceMm(50., -50.)));
+}

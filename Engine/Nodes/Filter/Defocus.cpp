@@ -54,7 +54,9 @@
 #include "Engine/Nodes/Filter/TracedStagesGpu.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Optics/FilmFormats.h"
 #include "Engine/PoolParallelFor.h"
+#include "Engine/PythonUndoCommands.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuBlur.h"
@@ -101,6 +103,7 @@ const int kKernelTypeImage = 2;
 // A Kernel image larger than this many pixels is read over its image only.
 const std::size_t kMaxKernelImagePixels = (std::size_t)1 << 24;
 const int kFocusSideInFront = 1;
+const int kFocusMethodFilmbackOffset = 1;
 
 double
 clampedKnob(double value,
@@ -385,6 +388,8 @@ struct DefocusGpuParams {
     uint32_t flags;
     float threshold;
     float gain;
+    float gamma;
+    float rolloff;
     int32_t srcX1;
     int32_t srcY1;
     int32_t srcX2;
@@ -404,9 +409,9 @@ struct DefocusGpuParams {
     uint32_t cellRows;
     uint32_t channelGroups;
 };
-static_assert(sizeof(DefocusGpuParams) == 120);
-static_assert(offsetof(DefocusGpuParams, srcX1) == 48);
-static_assert(offsetof(DefocusGpuParams, outX1) == 72);
+static_assert(sizeof(DefocusGpuParams) == 128);
+static_assert(offsetof(DefocusGpuParams, srcX1) == 56);
+static_assert(offsetof(DefocusGpuParams, outX1) == 80);
 
 // The float index of pixel (x, y) of image, or false when the image exceeds the kernels' 32-bit
 // indices.
@@ -542,6 +547,8 @@ recordDefocusGpu(const PassGpuIO& io,
     }
     base.threshold = params.highlight.threshold;
     base.gain = params.highlight.gain;
+    base.gamma = params.highlight.gamma;
+    base.rolloff = params.highlight.rolloff;
     const gpu::GpuBlurImage filtered = PassExec::toGpuBlurImage(io.filtered);
     base.outX1 = io.output.x1;
     base.outY1 = io.output.y1;
@@ -601,6 +608,8 @@ Defocus::Defocus(NodePtr node)
     , _kernelChannel()
     , _highlightThreshold()
     , _highlightGain()
+    , _highlightGamma()
+    , _highlightRolloff()
     , _bokehKnobs()
     , _shapeCache(new ShapeCache)
     , _runCache(BokehRunCache::shared())
@@ -790,6 +799,31 @@ Defocus::initializeKnobs()
     page->addKnob(gainKnob);
     _highlightGain = gainKnob;
 
+    KnobDoublePtr gammaKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Gamma"));
+    gammaKnob->setName(kDefocusParamHighlightGamma);
+    gammaKnob->setHintToolTip(tr("Shapes the boost: the highlight's excess over the threshold, in units of the threshold, is raised to this power "
+                                 "before Highlight Gain applies. Above 1 boosts values just over the threshold less and bright values more. "
+                                 "The boost never darkens. 1 leaves the excess linear."));
+    gammaKnob->setMinimum(0.1);
+    gammaKnob->setMaximum(10.);
+    gammaKnob->setDisplayMinimum(0.5);
+    gammaKnob->setDisplayMaximum(4.);
+    gammaKnob->setDefaultValue(1.);
+    page->addKnob(gammaKnob);
+    _highlightGamma = gammaKnob;
+
+    KnobDoublePtr rolloffKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Rolloff"));
+    rolloffKnob->setName(kDefocusParamHighlightRolloff);
+    rolloffKnob->setHintToolTip(tr("The value at which the boost has faded out. Below it the amount the boost adds is capped so that boosted values "
+                                   "stay below the rolloff and keep their order, tapering smoothly to nothing as values approach it. Values at "
+                                   "or above it are left as they are. 0 turns the rolloff off."));
+    rolloffKnob->setMinimum(0.);
+    rolloffKnob->setDisplayMinimum(0.);
+    rolloffKnob->setDisplayMaximum(100.);
+    rolloffKnob->setDefaultValue(0.);
+    page->addKnob(rolloffKnob);
+    _highlightRolloff = rolloffKnob;
+
     addStageKnobs(page);
 
     const KnobPagePtr lensPage = createKnob<KnobPage>(tr("Lens"));
@@ -803,6 +837,17 @@ Defocus::initializeKnobs()
     fromLensKnob->setAnimationEnabled(false);
     lensPage->addKnob(fromLensKnob);
     _sizeFromLens = fromLensKnob;
+
+    KnobDoublePtr sizeScaleKnob = AppManager::createKnob<KnobDouble>(this, tr("Size Scale"));
+    sizeScaleKnob->setName(kDefocusParamSizeScale);
+    sizeScaleKnob->setHintToolTip(tr("With Size From Lens: multiplies the circle of confusion the lens gives, leaving the bokeh's shape unchanged."));
+    sizeScaleKnob->setMinimum(0.);
+    sizeScaleKnob->setMaximum(10.);
+    sizeScaleKnob->setDisplayMinimum(0.);
+    sizeScaleKnob->setDisplayMaximum(10.);
+    sizeScaleKnob->setDefaultValue(1.);
+    lensPage->addKnob(sizeScaleKnob);
+    _sizeScale = sizeScaleKnob;
 
     KnobDoublePtr focalLengthKnob = AppManager::createKnob<KnobDouble>(this, tr("Focal Length"));
     focalLengthKnob->setName(kDefocusParamFocalLength);
@@ -826,6 +871,21 @@ Defocus::initializeKnobs()
     lensPage->addKnob(fStopKnob);
     _fStop = fStopKnob;
 
+    KnobChoicePtr filmFormatKnob = AppManager::createKnob<KnobChoice>(this, tr("Film Format"));
+    filmFormatKnob->setName(kDefocusParamFilmFormat);
+    filmFormatKnob->setHintToolTip(tr("The film or sensor format. It sets the Film Back Width; Custom leaves the width to you."));
+    {
+        std::vector<ChoiceOption> options;
+        for (const Optics::FilmFormat& format : Optics::filmFormats()) {
+            options.push_back(ChoiceOption(format.id, format.label, format.source));
+        }
+        filmFormatKnob->populateChoices(options);
+    }
+    filmFormatKnob->setDefaultValue(Optics::defaultFilmFormatIndex());
+    filmFormatKnob->setAnimationEnabled(false);
+    lensPage->addKnob(filmFormatKnob);
+    _filmFormat = filmFormatKnob;
+
     KnobDoublePtr filmBackKnob = AppManager::createKnob<KnobDouble>(this, tr("Film Back Width"));
     filmBackKnob->setName(kDefocusParamFilmBackWidth);
     filmBackKnob->setHintToolTip(tr("The width, in millimetres, of the film back or sensor the image's width spans."));
@@ -836,6 +896,33 @@ Defocus::initializeKnobs()
     filmBackKnob->setDefaultValue(36.);
     lensPage->addKnob(filmBackKnob);
     _filmBackWidth = filmBackKnob;
+
+    KnobChoicePtr focusMethodKnob = AppManager::createKnob<KnobChoice>(this, tr("Focus Method"));
+    focusMethodKnob->setName(kDefocusParamFocusMethod);
+    focusMethodKnob->setHintToolTip(tr("How the focus is set. Focal Plane focuses at the Focus Distance. Filmback Offset focuses by moving the sensor, "
+                                       "as a lens racks its focus, and takes the focus distance from the Filmback Offset."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kDefocusParamFocusMethodFocalPlane, tr("Focal Plane").toStdString(), tr("Focus at the Focus Distance.").toStdString()));
+        options.push_back(ChoiceOption(kDefocusParamFocusMethodFilmbackOffset, tr("Filmback Offset").toStdString(),
+                                       tr("Focus by the sensor's travel from the infinity focus.").toStdString()));
+        focusMethodKnob->populateChoices(options);
+    }
+    focusMethodKnob->setDefaultValue(0);
+    focusMethodKnob->setAnimationEnabled(false);
+    lensPage->addKnob(focusMethodKnob);
+    _focusMethod = focusMethodKnob;
+
+    KnobDoublePtr filmbackOffsetKnob = AppManager::createKnob<KnobDouble>(this, tr("Filmback Offset"));
+    filmbackOffsetKnob->setName(kDefocusParamFilmbackOffset);
+    filmbackOffsetKnob->setHintToolTip(tr("With the Filmback Offset Focus Method: the sensor's travel, in millimetres, beyond the focus at infinity. "
+                                          "0 focuses at infinity and a positive offset focuses closer. A negative offset racks past infinity, where nothing is in focus and "
+                                          "every depth is blurred as if in front of the focus."));
+    filmbackOffsetKnob->setDisplayMinimum(-5.);
+    filmbackOffsetKnob->setDisplayMaximum(5.);
+    filmbackOffsetKnob->setDefaultValue(0.);
+    lensPage->addKnob(filmbackOffsetKnob);
+    _filmbackOffset = filmbackOffsetKnob;
 
     KnobDoublePtr focusKnob = AppManager::createKnob<KnobDouble>(this, tr("Focus Distance"));
     focusKnob->setName(kDefocusParamFocusDistance);
@@ -859,6 +946,7 @@ Defocus::initializeKnobs()
 
     refreshLensKnobs();
     refreshSizeKnobs();
+    refreshFocusMethod();
 
     getNode()->declareLayerKnob(channelKnob, kDefocusInputKernel, LayerKnobSpec::eRoleInputBound);
 } // Defocus::initializeKnobs
@@ -883,7 +971,9 @@ Defocus::getParams(double time,
     params.lens = _bokehKnobs.readLens(reader);
     params.highlight.threshold = (float)std::max(0., reader.value(_highlightThreshold));
     params.highlight.gain = (float)std::max(1., reader.value(_highlightGain));
-    if (!std::isfinite(params.highlight.threshold) || !std::isfinite(params.highlight.gain)) {
+    params.highlight.gamma = (float)std::max(0.1, reader.value(_highlightGamma));
+    params.highlight.rolloff = (float)std::max(0., reader.value(_highlightRolloff));
+    if (!std::isfinite(params.highlight.threshold) || !std::isfinite(params.highlight.gain) || !std::isfinite(params.highlight.gamma) || !std::isfinite(params.highlight.rolloff)) {
         params.highlight = BokehHighlight();
     }
 
@@ -911,7 +1001,13 @@ Defocus::getParams(double time,
         imageHeight = (double)format.height();
     }
     if (sizeFromLens) {
-        const DepthOfField dof(lensDepthOfFieldParams(focalLength, fStop, filmBack, focusDistance, imageWidth, kMaxSize));
+        DepthOfFieldParams lensParams = lensDepthOfFieldParams(focalLength, fStop, filmBack, focusDistance, imageWidth, kMaxSize);
+        if (reader.value(_focusMethod) == kFocusMethodFilmbackOffset) {
+            lensParams.useFocusDistanceMm = true;
+            lensParams.focusDistanceMm = offsetFocusDistanceMm(reader, traced);
+        }
+        lensParams.sizeScale = clampedKnob(reader.value(_sizeScale), 0., 10., 1.);
+        const DepthOfField dof(lensParams);
         const double coc = dof.coc(reader.value(_objectDistance));
         params.size = std::isfinite(coc) ? std::min(kMaxSize, std::abs(coc)) : 0.;
         params.inFront = coc < 0.;
@@ -921,13 +1017,37 @@ Defocus::getParams(double time,
         readTracedLens(reader, imageWidth, imageHeight, &params.traced);
         const LensTrace::LensTableParams& table = params.traced.table;
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
+        const double coverage = params.lens.coverage;
         params.lens = LensAberrationParams();
+        params.lens.coverage = coverage;
+        params.traced.table.fieldCoverage = coverage;
+        params.traced.stages.coverage = coverage;
         params.lens.perCell = true;
         params.lens.perChannel = table.colour;
         params.lens.cellSize = (table.quality == LensTrace::LensTableQuality::Draft) ? kLensCellSize : kLensFineCellSize;
     }
 
     return params;
+}
+
+double
+Defocus::offsetFocusDistanceMm(const KnobReader& reader,
+                               bool traced) const
+{
+    const double focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
+    const double offset = reader.value(_filmbackOffset);
+
+    if (traced) {
+        TracedLensSettings settings;
+        _tracedLensKnobs.read(reader, &settings);
+        settings.table.focalLengthMm = focalLength;
+        double distance = 0.;
+        if (_tracedLensKnobs.focusDistanceForOffset(reader, settings.table, offset, &distance)) {
+            return distance;
+        }
+    }
+
+    return thinLensFocusDistanceMm(focalLength, offset);
 }
 
 void
@@ -940,7 +1060,7 @@ Defocus::readTracedLens(const KnobReader& reader,
     LensTrace::LensTableParams& table = settings->table;
     table.focalLengthMm = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
     table.fNumber = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
-    table.focusDistanceMm = tracedFocusDistanceMm(reader.value(_focusDistance) * 1000.);
+    table.focusDistanceMm = tracedFocusDistanceMm((reader.value(_focusMethod) == kFocusMethodFilmbackOffset) ? offsetFocusDistanceMm(reader, true) : reader.value(_focusDistance) * 1000.);
     table.fieldRadiusMm = tracedFieldRadiusMm(clampedKnob(reader.value(_filmBackWidth), 0.1, 1000., 36.), imageWidth, imageHeight);
 }
 
@@ -1724,6 +1844,16 @@ Defocus::onEffectCreated(bool /*mayCreateFileDialog*/,
     refreshKernelWarning();
     refreshLensKnobs();
     refreshSizeKnobs();
+    refreshFilmFormat();
+    refreshFocusMethod();
+}
+
+void
+Defocus::onKnobsLoaded()
+{
+    refreshSizeKnobs();
+    refreshFilmFormat();
+    refreshFocusMethod();
 }
 
 void
@@ -1746,6 +1876,21 @@ Defocus::knobChanged(KnobI* k,
 
         return true;
     }
+    KnobChoicePtr filmFormat = _filmFormat.lock();
+    if (filmFormat && (k == filmFormat.get())) {
+        const std::vector<Optics::FilmFormat>& formats = Optics::filmFormats();
+        const int index = filmFormat->getValue();
+        KnobDoublePtr width = _filmBackWidth.lock();
+
+        if (width && (index > 0) && (index < (int)formats.size()) && (width->getValue() != formats[(std::size_t)index].widthMm)) {
+            // Recorded into the choice's own undo step, so undoing the choice restores a custom width.
+            recordKnobEdit(width);
+            width->setValue(formats[(std::size_t)index].widthMm);
+        }
+        refreshFilmFormat();
+
+        return true;
+    }
     if (_tracedLensKnobs.knobChanged(k)) {
         refreshLensKnobs();
         // The next render posts the error again if the lens still cannot be traced.
@@ -1756,6 +1901,12 @@ Defocus::knobChanged(KnobI* k,
     KnobBoolPtr fromLens = _sizeFromLens.lock();
     if (fromLens && (k == fromLens.get())) {
         refreshSizeKnobs();
+
+        return true;
+    }
+    KnobChoicePtr focusMethod = _focusMethod.lock();
+    if (focusMethod && (k == focusMethod.get())) {
+        refreshFocusMethod();
 
         return true;
     }
@@ -1797,11 +1948,38 @@ Defocus::refreshKernelWarning()
 }
 
 void
+Defocus::refreshFilmFormat()
+{
+    KnobChoicePtr filmFormat = _filmFormat.lock();
+    KnobDoublePtr width = _filmBackWidth.lock();
+
+    if (filmFormat && width) {
+        width->setAllDimensionsEnabled(filmFormat->getValue() == 0);
+    }
+}
+
+void
 Defocus::refreshLensKnobs()
 {
     KnobChoicePtr type = _kernelType.lock();
 
     _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
+}
+
+void
+Defocus::refreshFocusMethod()
+{
+    KnobChoicePtr focusMethod = _focusMethod.lock();
+    KnobDoublePtr focusDistance = _focusDistance.lock();
+    KnobDoublePtr offset = _filmbackOffset.lock();
+    const bool byOffset = focusMethod && (focusMethod->getValue() == kFocusMethodFilmbackOffset);
+
+    if (focusDistance) {
+        focusDistance->setAllDimensionsEnabled(!byOffset);
+    }
+    if (offset) {
+        offset->setAllDimensionsEnabled(byOffset);
+    }
 }
 
 void
@@ -1814,6 +1992,10 @@ Defocus::refreshSizeKnobs()
         if (knob) {
             knob->setAllDimensionsEnabled(enabled);
         }
+    }
+    KnobDoublePtr sizeScale = _sizeScale.lock();
+    if (sizeScale) {
+        sizeScale->setAllDimensionsEnabled(!enabled);
     }
 }
 

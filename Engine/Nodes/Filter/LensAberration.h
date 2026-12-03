@@ -78,6 +78,9 @@ struct LensAberrationParams {
     bool perChannel = false;
     // The side of a cell of the grid, in full-resolution pixels.
     double cellSize = kLensCellSize;
+    // Multiplies the field position of every cell before the cat-eye and a traced lens read it; 0
+    // gives every cell the centre's look.
+    double coverage = 1.;
 
     bool hasCatEye() const
     {
@@ -111,7 +114,8 @@ struct LensAberrationParams {
     bool operator==(const LensAberrationParams& o) const
     {
         return (catEye == o.catEye) && (catEyeStart == o.catEyeStart) && (catEyeOrientation == o.catEyeOrientation) && (chromaticAberration == o.chromaticAberration)
-            && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset) && (perCell == o.perCell) && (perChannel == o.perChannel) && (cellSize == o.cellSize);
+            && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset) && (perCell == o.perCell) && (perChannel == o.perChannel) && (cellSize == o.cellSize)
+            && (coverage == o.coverage);
     }
 
     bool operator!=(const LensAberrationParams& o) const
@@ -256,6 +260,12 @@ public:
     /// The position of the centre of cell (i, j): x right and y up, 1 at the corners.
     void cellPosition(int i, int j, double* x, double* y) const;
 
+    /// What multiplies a cell's field position for the lens to read.
+    double coverage() const
+    {
+        return _coverage;
+    }
+
     /// The second aperture of cell (i, j); no clip at the format's centre or without the cat-eye.
     BokehClip clip(int i, int j) const WARN_UNUSED_RETURN;
 
@@ -294,6 +304,7 @@ public:
 
 private:
     bool _catEye = false;
+    double _coverage = 1.;
     double _amount = 0.;
     double _start = 0.;
     CatEyeOrientation _orientation = CatEyeOrientation::Radial;

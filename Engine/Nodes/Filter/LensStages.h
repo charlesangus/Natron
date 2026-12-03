@@ -57,6 +57,8 @@ namespace LensTrace {
         // 0..4: pulls the falloff towards the centre, the corner value unchanged.
         double vignettingSpread = 0.;
         LensVignettingMode vignettingMode = LensVignettingMode::Relative;
+        // 0..2: multiplies a pixel's field radius before the vignetting reads it, as the traced lens's kernels are.
+        double coverage = 1.;
     };
 
     class LensStages {
@@ -82,7 +84,7 @@ namespace LensTrace {
         // Factors of the source offset along x and y from breathing.
         double breathingScaleX() const { return _breathing[0]; }
         double breathingScaleY() const { return _breathing[1]; }
-        // Colour gain at field radius rho.
+        // Colour gain at a pixel's field radius rho, read at the coverage's multiple of it.
         double illumination(double rho) const;
         // The farthest any source position lies from its output position, over the frame. Past the
         // frame the displacement keeps growing, so the stages' pass holds it to this.
@@ -93,8 +95,9 @@ namespace LensTrace {
         double rhoMax() const { return _rhoMax; }
         const std::vector<double>& scaleKnots(int channel) const { return _scale[std::clamp(channel, 0, 2)]; }
         std::vector<double> illuminationKnots() const;
-        // illumination() reads the knots at rho^(1 / (1 + vignettingSpread())).
+        // illumination() reads the knots at r^(1 / (1 + vignettingSpread())), r being min(max(1, coverage), coverage * rho).
         double vignettingSpread() const { return _spread; }
+        double coverage() const { return _coverage; }
 
     private:
         static double sample(const std::vector<double>& v,
@@ -106,7 +109,7 @@ namespace LensTrace {
         double _breathing[2] = { 1., 1. };
         std::vector<double> _scale[3];
         std::vector<double> _curve;
-        double _vignetting = 0., _spread = 0.;
+        double _vignetting = 0., _spread = 0., _coverage = 1.;
         double _maxDisplacement = 0.;
     };
 

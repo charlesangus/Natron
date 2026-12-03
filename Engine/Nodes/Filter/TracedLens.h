@@ -120,6 +120,18 @@ public:
     bool knobChanged(KnobI* k) const;
 
     /**
+     * @brief The distance from the entrance pupil, in millimetres, the selected lens focuses at with
+     * its sensor offsetMm beyond the back focus, scaled to table's focal length and measured at the
+     * green wavelength like the table's own focusing. It is signed: +infinity at offset 0 and
+     * negative where the focus is virtual, past infinity. False when the lens cannot be read or
+     * has no paraxial focus.
+     **/
+    bool focusDistanceForOffset(const KnobReader& reader,
+                                const LensTrace::LensTableParams& table,
+                                double offsetMm,
+                                double* focusDistanceMm) const WARN_UNUSED_RETURN;
+
+    /**
      * @brief The table of the selected lens with table's parameters, traced on a helper thread so
      * that an abort of effect's render stops it; null with *error set when the lens cannot be read
      * or traced, and with *cancelled set when the render was aborted.

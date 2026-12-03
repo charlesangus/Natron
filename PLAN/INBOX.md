@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-03T08:40:00Z — change-request — ONNX Runtime 1.31.1 download returns 404 on a cold asset build
+- refs: none
+- from: natron-executor-6 (found in M238 - EdgePush And Edge Fill Kit's phase gate)
+
+`tools/ci/local/fetch-assets.sh` downloads `https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/onnxruntime-linux-x64-1.31.1.tgz`, which returned HTTP 404 on remote run 47065215504 (job "Build · release"). Gates only pass today because the remote assets cache is warm; any change to fetch-assets.sh, or a cache eviction, makes every remote build fail before compiling. Check the release name or pin a version whose asset exists, and consider mirroring it. Small, E2.
+
 ### 2026-12-03T05:00:00Z — change-request — Abort-everything leaves a skip-to-most-recent queued render running
 - refs: M703, M712
 - from: bosley-executor-2 (found fixing M712 - Scheduler Idle Abort Hand-Back review round 1)

@@ -65,3 +65,7 @@ Prove the mechanism F26 - MaterialX Rendering is built on before anything lands:
   - size: M
 
 **Verification gate:** release gate green per `.local/build-mode`; the design note `Engine/Nodes/Scene/docs/materialx-translation.md` answers every Scope **In** question; the user has read it and confirmed the design before M440 - MaterialX Translation Core starts. Only the design note lands; scratch code is not merged.
+
+## Decisions
+
+- 2026-12-03 — Experiments run on a Vast VM (user): no Docker on the executing host, so scratch code lives on `spike/m439-materialx` (never merged), is built once on Actions with `--appimage`, and every T1/T2/T4/T5 experiment runs on one long-lived Vast VM with a real GPU Xorg. Only the design note lands, on `milestone/m439-materialx-translation-spike`.

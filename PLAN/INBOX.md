@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-03T21:30:00Z — change-request — Rotate traced shift and rim between anamorphic grid points
+- refs: M476
+- from: natron-executor-6 (M476 - Traced Anamorphic Bokeh, PR #521 review round 1)
+
+When the 2D anamorphic field table blends between grid points, `toFrame` rotates the kernel but not the decentre shift or the rim centre, which are scalar today. Carry a vector shift and a 2D rim centre through `LensTable`, `BokehKernel` and `TracedLens`, rotate them with the kernel, and add an off-axis test comparing a blended lookup with a directly traced point. Small to medium, E24, F13 - ZDefocus Rework.
+
 ### 2026-12-03T17:30:00Z — change-request
 - refs: none
 - `Engine/Nodes/Time/docs/FrameHold.md` (on main) carries a "Port audit (every OFX and Nuke control)" table naming Nuke and its knob defaults, which node docs must never do (parity audits belong in reports). Move the audit out of the shipped docs and keep only the user-facing knob descriptions. Spotted while M435 - Overlays Deform Through Warps added an overlay section to that page (natron-executor-5).

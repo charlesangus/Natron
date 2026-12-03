@@ -61,3 +61,4 @@ Builds on `PhotoMetadata` (M681 - Photo Metadata Via Exiv2).
 
 - 2026-11-30 — Catalog first, user-chosen catalog files, add in place with optional copy (user).
 - 2026-11-30 — Sidecars are written and read only on explicit actions (user); missing images are flagged and relocated, never auto-removed (user).
+- 2026-12-03 — Copy-mode import skips suspected duplicates: an image already in the catalog with the same original filename, file size and capture time (user). Same-named but different files still get `_1`, `_2`.

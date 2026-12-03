@@ -169,7 +169,7 @@ A member of F42 - Geometry USD Bridge Controls, added from its UAT round 1. USDT
 
 ## Phase 728.3: Docs, existing tests, GUI
 
-- [ ] M728.P3.T1 — Update the existing tests and docs
+- [x] M728.P3.T1 — Update the existing tests and docs
   - files:
     - tests: `Tests/Scene/USDToGeoControls_Test.cpp`, `GeoRoundTrip_Test.cpp`, `GeoToUSDPaths_Test.cpp`, `SceneToGeo_Test.cpp`
     - docs: `Engine/Nodes/Geometry/docs/USDToGeo.md`, `docs/GeoToUSD.md`
@@ -181,7 +181,7 @@ A member of F42 - Geometry USD Bridge Controls, added from its UAT round 1. USDT
     - The ctest targets pass.
     - `rg 'usdWorldSpace|flattenTransforms|applyInverseUsdTransform'` over the tree returns nothing.
   - size: S
-- [ ] M728.P3.T2 — GUI round trip script
+- [x] M728.P3.T2 — GUI round trip script
   - files: `Tests/gui/m728_component_roundtrip.py` (follow the pattern of `Tests/gui/m609_geotousd_paths.py`)
   - approach: USDRead (the chair fixture, written to the work dir) → USDToGeo (`/set/chair`) → GeoTransform → GeoToUSD (Scene input = USDRead) → a probe USDWrite.
   - verify:
@@ -210,3 +210,5 @@ A member of F42 - Geometry USD Bridge Controls, added from its UAT round 1. USDT
   - Create Prims rebuilding applies whenever there's no Scene input, in either mode.
   - Once any frame writes points or normals for a prim, every frame writes them.
 
+  - Numbered names for unpathed geometry skip names the Scene input already holds, in every mode and Other Primitives setting; geometry meant to edit an input prim names it via `path` (gate m728-g1 caught four tests relying on the old `mesh_0` collision; fixed in 6eb0e22968).
+- Gates: m728-g1 (d999079b3d..4e096716dd) GUI m728_component_roundtrip, m609, m361, m337 all pass; ctest failed only GeoToUSDAttributes (test fix above). m728-g2 on 6eb0e22968 green.

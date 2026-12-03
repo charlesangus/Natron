@@ -148,11 +148,13 @@ how it reaches a mesh that has UVs of its own (`primvars:st`):
 
 A mesh without `st` is given the projection's `st` either way. Bake Texture Path
 (`bakeTexturePath`) names the files, one per group and UDIM tile: relative to
-File's folder, `<UDIM>` for the tile number, `<file>` for File without its
-extension and `<group>` for the group, named as USDBakeTextures names its
+File's folder, `<UDIM>` for the tile number, `<file>` for File, its extension
+included, and `<group>` for the group, named as USDBakeTextures names its
 groups (`/World/Box` gives `World_Box`). The default,
 `<file>_textures/<group>/proj.<UDIM>.exr`, gives
-`scene_textures/World_Box/proj.1001.exr` for `scene.usda`. A per-frame bake
+`scene.usda_textures/World_Box/proj.1001.exr` for `scene.usda`, so that, as with
+live textures, `scene.usda` and `scene.usdc` in one folder keep their bakes
+apart. A per-frame bake
 places the frame where a frame token such as `####` is, and without one inserts
 it before `.exr` (`proj.1001.0001.exr`). Bake Grouping (`bakeGrouping`) is Per
 Mesh (the default), each mesh baking its own set, or Per Material, the meshes
@@ -189,18 +191,21 @@ page shows, the tree follows every change to the input and to the node's
 parameters. It is computed in the background, a newer change cancelling the
 computation under way, and the last tree stays up, marked Updating…, until the
 new one is ready. Nothing is computed while the page is hidden. A large scene's
-prims are listed as their parents are expanded.
+prims are listed as their parents are expanded. Projection bakes are not shown:
+with Bake To Texture on, the materials a render defines for the baked textures
+(`<material>_<mesh>_bakedTexture` or `<material>_bakedTexture`) and the meshes it
+binds to them are missing from the tree, as are the surfaces and `st` every
+projection bake writes.
 
 The node sets an error, and the render fails, when File is empty or does not end
 in a USD extension, when the input scene fails, when Layered mode would
 overwrite a file the scene reads, when a write that strips breaks would
 overwrite a file read above a break, when a region's Save Path is not a USD
 file, is File, is read by the scene or collides under Error, or when a live
-texture whose node exists cannot be rendered or written. The error is checked again
+texture whose node exists cannot be rendered or written, or, with Bake To Texture
+on, when Bake Texture Path is empty, holds no `<UDIM>` or does not end in `.exr`,
+or when Bake Resolution is below 1. The error is checked again
 before every render, and refreshed while the node's panel is open or a viewer shows it; with
-neither, it can lag behind an edit upstream until one of them returns. With Bake
-To Texture on, the render also fails when Bake Texture Path is empty, holds no
-`<UDIM>` or does not end in `.exr`, or when Bake Resolution is below 1; these
-are checked only when the node renders.
+neither, it can lag behind an edit upstream until one of them returns.
 
 Tolerance: none recorded.

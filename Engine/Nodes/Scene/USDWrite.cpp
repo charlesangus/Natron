@@ -669,17 +669,6 @@ struct ProjectionSpecs {
     WrittenSpecs prims;
 };
 
-// Where Bake To Texture writes, given to bakeProjections() when it is on.
-struct TextureBakeSettings {
-    bool enabled = false;
-    // Absolute, holding <UDIM>: the files of a bake that does not change over the frame range, and
-    // those of each of its times, which differ by frame, for one that does.
-    std::string path;
-    std::vector<std::string> framePaths;
-    // Whether the meshes bound to one material share its files, rather than each having its own.
-    bool perMaterial = false;
-};
-
 // The meshes whose projection is baked into files, to bake once the export's overs are authored.
 struct TextureBake {
     std::vector<PXR_NS::SdfPath> meshes;
@@ -1776,9 +1765,10 @@ USDWrite::initializeKnobs()
     bakeTexturePath->setName(kUSDWriteParamBakeTexturePath);
     bakeTexturePath->setHintToolTip(tr("The OpenEXR files Bake To Texture writes, one per group of Bake Grouping and UDIM tile "
                                        "its UVs cover. A relative path is relative to File's folder. <UDIM> stands for the tile "
-                                       "number, <file> for File without its extension and <group> for the group's mesh or "
+                                       "number, <file> for File, its extension included, and <group> for the group's mesh or "
                                        "material, its prim path with '/' and other characters a file name cannot hold made '_': "
-                                       "for scene.usda and /World/Box, scene_textures/World_Box/proj.1001.exr. Groups whose paths "
+                                       "for scene.usda and /World/Box, scene.usda_textures/World_Box/proj.1001.exr, so that "
+                                       "scene.usda and scene.usdc beside it keep their textures apart, as live textures do. Groups whose paths "
                                        "give the same name add _2, _3 and so on in path order, and a path without <group> bakes "
                                        "more than one group into folders named so, inserted before the file name. When a "
                                        "projection changes over the frame range, a file is baked per frame: a frame token such as "
@@ -1918,18 +1908,19 @@ USDWrite::knobChanged(KnobI* k,
         return false;
     }
     KnobBoolPtr bakeToTexture = _bakeToTexture.lock();
-    if (bakeToTexture && (k == bakeToTexture.get())) {
-        refreshBakeKnobs();
-
-        return true;
-    }
     KnobChoicePtr frameRange = _frameRange.lock();
-    const KnobIPtr planned[] = { _filename.lock(), _exportMode.lock(), _pathMode.lock(), _stripLayersAboveBreaks.lock(), _saveCollisions.lock(), frameRange, _firstFrame.lock(), _lastFrame.lock() };
+    const KnobIPtr planned[] = { _filename.lock(), _exportMode.lock(), _pathMode.lock(), _stripLayersAboveBreaks.lock(), _saveCollisions.lock(), frameRange, _firstFrame.lock(), _lastFrame.lock(),
+                                 bakeToTexture, _bakeTexturePath.lock(), _bakeGrouping.lock(), _bakeResolution.lock() };
     const bool readByPlan = std::any_of(std::begin(planned), std::end(planned), [k](const KnobIPtr& knob) {
         return knob && (knob.get() == k);
     });
     if (readByPlan) {
         scheduleExportCheck();
+    }
+    if (bakeToTexture && (k == bakeToTexture.get())) {
+        refreshBakeKnobs();
+
+        return true;
     }
     if (!frameRange || (k != frameRange.get())) {
         return readByPlan;
@@ -2062,6 +2053,48 @@ USDWrite::getExportSettings(int firstFrame,
     if (app && app->getProject()) {
         settings->views = app->getProject()->getProjectViewNames();
         app->getProject()->getEnvironmentVariables(settings->env);
+    }
+
+    KnobBoolPtr bakeToTextureKnob = _bakeToTexture.lock();
+    KnobOutputFilePtr bakeTexturePathKnob = _bakeTexturePath.lock();
+    KnobIntPtr bakeResolutionKnob = _bakeResolution.lock();
+    KnobChoicePtr bakeGroupingKnob = _bakeGrouping.lock();
+    TextureBakeSettings& textureBake = settings->textureBake;
+    textureBake = TextureBakeSettings();
+    textureBake.enabled = bakeToTextureKnob && bakeToTextureKnob->getValue();
+    textureBake.perMaterial = bakeGroupingKnob && (bakeGroupingKnob->getValue() == (int)eBakeGroupingPerMaterial);
+    textureBake.resolution = bakeResolutionKnob ? bakeResolutionKnob->getValue() : 1024;
+    if (textureBake.enabled) {
+        const QString outputDir = outputInfo.absolutePath();
+        const auto bakePathAt = [&](int frame) {
+            QString path = bakeTexturePathKnob ? bakeTexturePathKnob->generateFileNameAtTime(frame, view) : QString();
+            path.replace(QString::fromUtf8("<file>"), outputPath);
+
+            return path.isEmpty() ? QString() : QDir::cleanPath(QDir(outputDir).absoluteFilePath(path));
+        };
+        const QString bakePath = bakePathAt(firstFrame);
+        if (bakePath.isEmpty()) {
+            return tr("No file to bake the projections into: set Bake Texture Path, or turn off Bake To Texture.");
+        }
+        if (!bakePath.contains(QString::fromUtf8("<UDIM>"))) {
+            return tr("%1 holds no <UDIM> token, which stands for the tile number, as in <file>_textures/<group>/proj.<UDIM>.exr.").arg(bakePath);
+        }
+        if (QFileInfo(bakePath).suffix().toLower() != QString::fromUtf8("exr")) {
+            return tr("%1 is not an OpenEXR file name: it must end in .exr.").arg(bakePath);
+        }
+        if (textureBake.resolution <= 0) {
+            return tr("Bake Resolution must be at least 1.");
+        }
+        const bool framed = (bakePathAt(firstFrame + 1) != bakePath);
+        textureBake.path = bakePath.toStdString();
+        for (int frame = firstFrame; frame <= lastFrame; ++frame) {
+            QString path = bakePathAt(frame);
+            if (!framed) {
+                path.chop(4);
+                path += QString::fromUtf8(".%1.exr").arg(frame, 4, 10, QLatin1Char('0'));
+            }
+            textureBake.framePaths.push_back(path.toStdString());
+        }
     }
 
     return QString();
@@ -2303,46 +2336,8 @@ USDWrite::writeFrameRange(int firstFrame,
         return fail(tr("Cannot create the directory %1.").arg(outputDir));
     }
 
-    KnobBoolPtr bakeToTextureKnob = _bakeToTexture.lock();
-    KnobOutputFilePtr bakeTexturePathKnob = _bakeTexturePath.lock();
-    KnobIntPtr bakeResolutionKnob = _bakeResolution.lock();
-    KnobChoicePtr bakeGroupingKnob = _bakeGrouping.lock();
-    TextureBakeSettings textureBake;
-    textureBake.enabled = bakeToTextureKnob && bakeToTextureKnob->getValue();
-    textureBake.perMaterial = bakeGroupingKnob && (bakeGroupingKnob->getValue() == (int)eBakeGroupingPerMaterial);
-    const int bakeResolution = bakeResolutionKnob ? bakeResolutionKnob->getValue() : 1024;
-    if (textureBake.enabled) {
-        const QString fileStem = QDir(outputDir).filePath(outputInfo.completeBaseName());
-        const auto bakePathAt = [&](int frame) {
-            QString path = bakeTexturePathKnob ? bakeTexturePathKnob->generateFileNameAtTime(frame, view) : QString();
-            path.replace(QString::fromUtf8("<file>"), fileStem);
-
-            return path.isEmpty() ? QString() : QDir::cleanPath(QDir(outputDir).absoluteFilePath(path));
-        };
-        const QString bakePath = bakePathAt(firstFrame);
-        if (bakePath.isEmpty()) {
-            return fail(tr("No file to bake the projections into: set Bake Texture Path, or turn off Bake To Texture."));
-        }
-        if (!bakePath.contains(QString::fromUtf8("<UDIM>"))) {
-            return fail(tr("%1 holds no <UDIM> token, which stands for the tile number, as in <file>_textures/<group>/proj.<UDIM>.exr.").arg(bakePath));
-        }
-        if (QFileInfo(bakePath).suffix().toLower() != QString::fromUtf8("exr")) {
-            return fail(tr("%1 is not an OpenEXR file name: it must end in .exr.").arg(bakePath));
-        }
-        if (bakeResolution <= 0) {
-            return fail(tr("Bake Resolution must be at least 1."));
-        }
-        const bool framed = (bakePathAt(firstFrame + 1) != bakePath);
-        textureBake.path = bakePath.toStdString();
-        for (int frame = firstFrame; frame <= lastFrame; ++frame) {
-            QString path = bakePathAt(frame);
-            if (!framed) {
-                path.chop(4);
-                path += QString::fromUtf8(".%1.exr").arg(frame, 4, 10, QLatin1Char('0'));
-            }
-            textureBake.framePaths.push_back(path.toStdString());
-        }
-    }
+    const TextureBakeSettings& textureBake = settings.textureBake;
+    const int bakeResolution = textureBake.resolution;
 
     ScenePayload scene;
     std::string sceneError;

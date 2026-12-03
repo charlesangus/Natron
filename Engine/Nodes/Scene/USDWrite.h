@@ -91,14 +91,18 @@ struct ExportSettings;
  *
  * A USDProject3D projection is baked for renderers other than Storm: onto a mesh's UVs as the
  * projected st it is given, or, with Bake To Texture, for a mesh with st of its own, into UDIM
- * OpenEXR files at Bake Texture Path that the mesh reads through its own st.
+ * OpenEXR files at Bake Texture Path that the mesh reads through its own st. The default path,
+ * like live textures', is named after the whole file name, so scene.usda and scene.usdc keep
+ * their bakes apart.
  *
- * Whenever its input, anything upstream or a control the export plan reads changes, the node plans
- * the export off the main thread, without writing, and shows why it would fail as its error before
- * anyone renders it.
+ * Whenever its input, anything upstream or a control the export plan or Bake To Texture reads
+ * changes, the node plans the export off the main thread, without writing, and shows why it would
+ * fail, a Bake To Texture setting that cannot be written included, as its error before anyone
+ * renders it.
  *
  * Its Preview page lists the prims the export writes, by file and by authoring node, computed off
- * the main thread from the same plan while the page shows.
+ * the main thread from the same plan while the page shows. Projection bakes are not in the plan,
+ * so the materials and bindings they add are not listed.
  **/
 class USDWrite
     : public NativeEffectBase {
@@ -199,7 +203,8 @@ private:
 
     /**
      * @brief Fills *settings from the controls and the project for a write of [firstFrame,
-     * lastFrame], returning why File names nothing USDWrite can write, or an empty string.
+     * lastFrame], returning why File names nothing USDWrite can write or, with Bake To Texture on,
+     * why the bake's files cannot be named, or an empty string.
      **/
     QString getExportSettings(int firstFrame,
                               int lastFrame,

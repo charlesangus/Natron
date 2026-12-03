@@ -2245,8 +2245,8 @@ TEST_F(USDWriteProjectionTest, BakeToTextureBakesAMeshWithItsOwnUVsToUdimTiles)
         EXPECT_EQ((std::size_t)0, st.GetAttr().GetNumTimeSamples()) << what;
         PXR_NS::VtVec2fArray uvs;
         ASSERT_TRUE(st.ComputeFlattened(&uvs)) << what;
-        const QString tile1001 = dir + QString::fromUtf8("/scene_textures/Box/proj.1001.exr");
-        const QString tile1002 = dir + QString::fromUtf8("/scene_textures/Box/proj.1002.exr");
+        const QString tile1001 = dir + QString::fromUtf8("/scene.usda_textures/Box/proj.1001.exr");
+        const QString tile1002 = dir + QString::fromUtf8("/scene.usda_textures/Box/proj.1002.exr");
 
         if (!bake) {
             EXPECT_NE(authored, uvs) << "the projection's UVs replace the box's own";
@@ -2264,7 +2264,7 @@ TEST_F(USDWriteProjectionTest, BakeToTextureBakesAMeshWithItsOwnUVsToUdimTiles)
         EXPECT_EQ(authored, uvs) << "the box's own UVs are written as they were";
         EXPECT_FALSE(message.contains(QString::fromUtf8("behind"))) << message.toStdString();
         EXPECT_EQ(QStringList() << QString::fromUtf8("proj.1001.exr") << QString::fromUtf8("proj.1002.exr"),
-                  fileNames(dir + QString::fromUtf8("/scene_textures/Box")));
+                  fileNames(dir + QString::fromUtf8("/scene.usda_textures/Box")));
 
         // The plate's pixels are premultiplied, so the files hold their straight colour with the alpha, which the surface reads as opacity.
         const double expectedTexel[4] = { plateColour[0] / plateColour[3], plateColour[1] / plateColour[3], plateColour[2] / plateColour[3], plateColour[3] };
@@ -2294,7 +2294,7 @@ TEST_F(USDWriteProjectionTest, BakeToTextureBakesAMeshWithItsOwnUVsToUdimTiles)
         const PXR_NS::UsdShadeShader textureShader(texture.GetPrim());
         PXR_NS::SdfAssetPath file;
         ASSERT_TRUE(textureShader.GetInput(PXR_NS::TfToken("file")).Get(&file));
-        EXPECT_EQ(std::string("./scene_textures/Box/proj.<UDIM>.exr"), file.GetAssetPath());
+        EXPECT_EQ(std::string("./scene.usda_textures/Box/proj.<UDIM>.exr"), file.GetAssetPath());
         EXPECT_EQ((std::size_t)0, textureShader.GetInput(PXR_NS::TfToken("file")).GetAttr().GetNumTimeSamples());
         PXR_NS::UsdShadeConnectableAPI reader;
         ASSERT_TRUE(textureShader.GetInput(PXR_NS::TfToken("st")).GetConnectedSource(&reader, &sourceName, &sourceType));
@@ -2372,7 +2372,7 @@ TEST_F(USDWriteProjectionTest, BakeGroupingBakesEachMeshOrEachMaterialIntoFilesO
         const PXR_NS::UsdShadeMaterial behind = materialOf("/Far/Box");
         ASSERT_TRUE(bool(facing)) << what;
         ASSERT_TRUE(bool(behind)) << what;
-        const QDir textures(dir + QString::fromUtf8("/scene_textures"));
+        const QDir textures(dir + QString::fromUtf8("/scene.usda_textures"));
         const QStringList tiles = QStringList() << QString::fromUtf8("proj.1001.exr") << QString::fromUtf8("proj.1002.exr");
 
         if (perMaterial) {
@@ -2380,7 +2380,7 @@ TEST_F(USDWriteProjectionTest, BakeGroupingBakesEachMeshOrEachMaterialIntoFilesO
             const QString folder = QString::fromStdString(facing.GetPath().GetString().substr(1)).replace(QLatin1Char('/'), QLatin1Char('_'));
             EXPECT_EQ(QStringList() << folder, textures.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name));
             EXPECT_EQ(tiles, fileNames(textures.filePath(folder)));
-            EXPECT_EQ("./scene_textures/" + folder.toStdString() + "/proj.<UDIM>.exr", fileOf(facing));
+            EXPECT_EQ("./scene.usda_textures/" + folder.toStdString() + "/proj.<UDIM>.exr", fileOf(facing));
             expectNoProjectionData(dir, what);
             continue;
         }
@@ -2404,8 +2404,8 @@ TEST_F(USDWriteProjectionTest, BakeGroupingBakesEachMeshOrEachMaterialIntoFilesO
         EXPECT_NE(std::string::npos, facing.GetPath().GetName().find("_Box_bakedTexture")) << facing.GetPath().GetString();
         EXPECT_EQ(std::string::npos, facing.GetPath().GetName().find("Far")) << facing.GetPath().GetString();
         EXPECT_NE(std::string::npos, behind.GetPath().GetName().find("_Far_Box_bakedTexture")) << behind.GetPath().GetString();
-        EXPECT_EQ(std::string("./scene_textures/Box/proj.<UDIM>.exr"), fileOf(facing));
-        EXPECT_EQ(std::string("./scene_textures/Far_Box/proj.<UDIM>.exr"), fileOf(behind));
+        EXPECT_EQ(std::string("./scene.usda_textures/Box/proj.<UDIM>.exr"), fileOf(facing));
+        EXPECT_EQ(std::string("./scene.usda_textures/Far_Box/proj.<UDIM>.exr"), fileOf(behind));
         expectNoProjectionData(dir, what);
     }
 }
@@ -2544,6 +2544,120 @@ TEST_F(USDWriteProjectionTest, BakedTexturesFollowAssetPaths)
         const std::string expected = absolute ? (textures + QString::fromUtf8("/proj.<UDIM>.exr")).toStdString() : std::string("../textures/Box/proj.<UDIM>.exr");
         EXPECT_EQ(expected, file.GetAssetPath()) << what;
     }
+}
+
+// The Bake To Texture settings are part of the background export check: a bad Bake Texture Path
+// is the node's error before anything renders it, and it clears as soon as the path is fixed or
+// Bake To Texture is turned off.
+TEST_F(USDWriteProjectionTest, ABadBakeTexturePathIsTheNodesErrorBeforeARender)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        defineUdimBox(file, "/Box");
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    }
+    NodePtr assign = createHeldAssignOf(source, "/Box");
+    ASSERT_TRUE(bool(assign));
+
+    const QString dir = tmp.path() + QString::fromUtf8("/out");
+    NodePtr writer = createWriter(assign, dir + QString::fromUtf8("/scene.usda"), USDWrite::eExportModeFlattened, 1, 1);
+    ASSERT_TRUE(writer && getWriter(writer));
+    KnobBool* bakeToTexture = getKnob<KnobBool>(writer, kUSDWriteParamBakeToTexture);
+    KnobOutputFile* bakeTexturePath = getKnob<KnobOutputFile>(writer, kUSDWriteParamBakeTexturePath);
+    ASSERT_NE(bakeToTexture, nullptr);
+    ASSERT_NE(bakeTexturePath, nullptr);
+
+    const auto pumpUntil = [](const std::function<bool()>& condition) {
+        const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!condition() && (std::chrono::steady_clock::now() < end)) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+
+        return condition();
+    };
+    const auto shown = [&writer]() {
+        return writer->hasPersistentMessage() ? messageOf(writer) : QString();
+    };
+    const auto showsUdimError = [&shown]() {
+        return shown().contains(QString::fromUtf8("no <UDIM> token"));
+    };
+
+    bakeTexturePath->setValue("<file>_textures/<group>/proj.exr");
+    bakeToTexture->setValue(true);
+    ASSERT_TRUE(pumpUntil(showsUdimError)) << shown().toStdString();
+    EXPECT_TRUE(shown().contains(dir + QString::fromUtf8("/scene.usda_textures/<group>/proj.exr"))) << shown().toStdString();
+    EXPECT_EQ(0u, getWriter(writer)->getWriteCount());
+    EXPECT_FALSE(QFileInfo::exists(dir));
+
+    bakeTexturePath->setValue("<file>_textures/<group>/proj.<UDIM>.exr");
+    EXPECT_TRUE(pumpUntil([&writer]() { return !writer->hasPersistentMessage(); })) << shown().toStdString();
+
+    bakeTexturePath->setValue("<file>_textures/<group>/proj.<UDIM>.tif");
+    ASSERT_TRUE(pumpUntil([&shown]() { return shown().contains(QString::fromUtf8("not an OpenEXR file name")); })) << shown().toStdString();
+    bakeToTexture->setValue(false);
+    EXPECT_TRUE(pumpUntil([&writer]() { return !writer->hasPersistentMessage(); })) << shown().toStdString();
+
+    bakeTexturePath->setValue("<file>_textures/<group>/proj.exr");
+    bakeToTexture->setValue(true);
+    ASSERT_TRUE(pumpUntil(showsUdimError)) << shown().toStdString();
+    EXPECT_EQ(eStatusFailed, writeOffMainThread(writer, 1, 1));
+    EXPECT_TRUE(showsUdimError()) << shown().toStdString();
+    EXPECT_EQ(0u, getWriter(writer)->getWriteCount());
+    EXPECT_FALSE(QFileInfo::exists(dir + QString::fromUtf8("/scene.usda")));
+}
+
+// The default Bake Texture Path is named after the whole file name, as live textures are, so that
+// outputs differing only in their extension bake into folders of their own.
+TEST_F(USDWriteProjectionTest, OutputsSharingAFolderKeepTheirBakesApart)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString source = tmp.path() + QString::fromUtf8("/source.usda");
+    {
+        const PXR_NS::UsdStageRefPtr file = PXR_NS::UsdStage::CreateNew(source.toStdString());
+        ASSERT_TRUE(bool(file));
+        defineUdimBox(file, "/Box");
+        ASSERT_TRUE(file->GetRootLayer()->Save());
+    }
+    NodePtr assign = createHeldAssignOf(source, "/Box");
+    ASSERT_TRUE(bool(assign));
+
+    const QString dir = tmp.path() + QString::fromUtf8("/out");
+    const QStringList tiles = QStringList() << QString::fromUtf8("proj.1001.exr") << QString::fromUtf8("proj.1002.exr");
+    for (const char* name : { "scene.usda", "scene.usdc" }) {
+        const QString path = dir + QLatin1Char('/') + QString::fromUtf8(name);
+        NodePtr writer = createWriter(assign, path, USDWrite::eExportModeFlattened, 1, 1);
+        ASSERT_TRUE(writer && getWriter(writer)) << name;
+        KnobBool* bakeToTexture = getKnob<KnobBool>(writer, kUSDWriteParamBakeToTexture);
+        KnobInt* bakeResolution = getKnob<KnobInt>(writer, kUSDWriteParamBakeResolution);
+        ASSERT_NE(bakeToTexture, nullptr);
+        ASSERT_NE(bakeResolution, nullptr);
+        bakeToTexture->setValue(true);
+        bakeResolution->setValue(16);
+        ASSERT_EQ(eStatusOK, writeOffMainThread(writer, 1, 1)) << name << ": " << messageOf(writer).toStdString();
+
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(path.toStdString());
+        ASSERT_TRUE(bool(stage)) << name;
+        const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterialBindingAPI(stage->GetPrimAtPath(PXR_NS::SdfPath("/Box"))).ComputeBoundMaterial();
+        ASSERT_TRUE(bool(material)) << name;
+        const PXR_NS::UsdShadeShader surface = material.ComputeSurfaceSource();
+        ASSERT_TRUE(bool(surface)) << name;
+        PXR_NS::UsdShadeConnectableAPI texture;
+        PXR_NS::TfToken sourceName;
+        PXR_NS::UsdShadeAttributeType sourceType;
+        ASSERT_TRUE(surface.GetInput(PXR_NS::TfToken("emissiveColor")).GetConnectedSource(&texture, &sourceName, &sourceType)) << name;
+        PXR_NS::SdfAssetPath file;
+        ASSERT_TRUE(PXR_NS::UsdShadeShader(texture.GetPrim()).GetInput(PXR_NS::TfToken("file")).Get(&file)) << name;
+        EXPECT_EQ("./" + std::string(name) + "_textures/Box/proj.<UDIM>.exr", file.GetAssetPath());
+    }
+    EXPECT_EQ(tiles, exrNames(dir + QString::fromUtf8("/scene.usda_textures/Box")));
+    EXPECT_EQ(tiles, exrNames(dir + QString::fromUtf8("/scene.usdc_textures/Box")));
+    EXPECT_FALSE(QFileInfo::exists(dir + QString::fromUtf8("/scene_textures")));
 }
 
 TEST_F(USDWriteProjectionTest, ASkinnedMeshBakesOneSetOfUVsFromItsSkinnedPointsAtTheHold)

@@ -36,12 +36,12 @@ Builds on `PhotoMetadata` (M681 - Photo Metadata Via Exiv2).
 
 ## Phase 682.2: Import and rescan
 
-- [ ] M682.P2.T1 — Import in place or by copy
+- [x] M682.P2.T1 — Import in place or by copy
   - files: Engine/Photo/PhotoCatalog.h, Engine/Photo/PhotoCatalog.cpp, Engine/Photo/PhotoImport.h, Engine/Photo/PhotoImport.cpp (new), Tests/PhotoCatalog_Test.cpp
   - approach: `PhotoImport` takes folders/files, recursion flag, mode (in place / copy to destination with a date template such as `{YYYY}/{YYYY}-{MM}-{DD}`), and runs on a worker with progress and cancel. Supported extensions: everything NativeRead accepts (raws via rawspeed, JPEG, TIFF, PNG, EXR, HEIF). Each image gets a row with PhotoMetadata's fields (sidecar included) in one transaction per 500 images.
   - verify: gtest on a temp folder of small synthetic images: in-place import adds every file once; re-import adds nothing; copy mode lands files under the dated folders with suffixes on clashes; cancel stops mid-way with a consistent catalog.
   - size: L
-- [ ] M682.P2.T2 — Rescan, missing images and Find Missing Folder
+- [x] M682.P2.T2 — Rescan, missing images and Find Missing Folder
   - files: Engine/Photo/PhotoCatalog.h, Engine/Photo/PhotoCatalog.cpp, Tests/PhotoCatalog_Test.cpp
   - approach: `rescan(folders)` adds new files, sets `missing` on files that are gone (never deletes rows), clears it on files that came back, and sets `sidecar_newer` when a sidecar's mtime is later than `sidecar_mtime_read`. `relocateFolder(oldPath, newPath)` re-points a folder and its subfolders when the new location holds the same filenames, and clears `missing`.
   - verify: gtest: delete a file → missing; restore → cleared; touch a sidecar → sidecar_newer; move the folder and relocate → all images found.
@@ -49,7 +49,7 @@ Builds on `PhotoMetadata` (M681 - Photo Metadata Via Exiv2).
 
 ## Phase 682.3: Metadata
 
-- [ ] M682.P3.T1 — Edit metadata and the explicit sidecar actions
+- [x] M682.P3.T1 — Edit metadata and the explicit sidecar actions
   - files: Engine/Photo/PhotoCatalog.h, Engine/Photo/PhotoCatalog.cpp, Tests/PhotoCatalog_Test.cpp
   - approach: Setters for rating, pick/reject, label, title, caption and keywords (by hierarchical path, creating keyword rows), on images and on takes, each a transaction with change notification (a callback list the GUI model can subscribe to). `saveMetadataToFile(ids)` writes each image's sidecar through `PhotoMetadata::writeSidecar` (and a take's own sidecar `IMG_0001.CR3.<take>.xmp` for named takes) and updates `sidecar_mtime_read`; `readMetadataFromFile(ids)` overwrites the catalog fields from the sidecar and clears `sidecar_newer`. Nothing writes sidecars implicitly.
   - verify: gtest: set fields → no sidecar on disk; save → sidecar holds them; edit the sidecar externally, rescan, read → catalog takes the file's values.
@@ -62,3 +62,4 @@ Builds on `PhotoMetadata` (M681 - Photo Metadata Via Exiv2).
 - 2026-11-30 — Catalog first, user-chosen catalog files, add in place with optional copy (user).
 - 2026-11-30 — Sidecars are written and read only on explicit actions (user); missing images are flagged and relocated, never auto-removed (user).
 - 2026-12-03 — Copy-mode import skips suspected duplicates: an image already in the catalog with the same original filename, file size and capture time (user). Same-named but different files still get `_1`, `_2`.
+- 2026-12-03 — Gate green (run 47137762035): 10,000-image import in 3.4 s. A reject is stored as `xmp:Rating = -1` and clears the star rating, as darktable does. When exiv2 cannot open an image, its sidecar is still read and stored.

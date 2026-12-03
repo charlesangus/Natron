@@ -283,6 +283,7 @@ target_link_libraries(NatronEngine
         rawspeed::rawspeed
         lensfun::lensfun
         Exiv2::exiv2lib
+        SQLite::SQLite3
         ZLIB::ZLIB
         ${CMAKE_DL_LIBS}
         ${NATRON_USD_ENGINE_LIBRARIES}

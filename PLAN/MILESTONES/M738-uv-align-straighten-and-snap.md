@@ -1,0 +1,64 @@
+# M738 - UV Align Straighten And Snap
+
+Last member of F46 - UV Editor. Adds align, straighten and snapping tools to GeoUVEdit in the viewer's UV
+mode.
+
+Code (2026-12-03):
+- GeoUVEdit, its selection and handle: M736 - GeoUVEdit Select And Transform.
+- 3D snapping: M606 - Viewer Snapping (F40 - 3D Viewer Tools); reuse its snap settings UI and engine
+  where they fit 2D.
+
+## Scope
+
+**In:**
+- Align the selection: to min/max/centre in U or V.
+- Straighten: selected edge loop to a straight line (fit line, keep spacing or distribute evenly).
+- Snap while dragging: to grid (spacing knob), to texture pixels (resolution from the UV background
+  image, or a knob), to UDIM tile edges, to other UV points.
+- Toolbar buttons in UV mode while GeoUVEdit is active; each operation is one undoable edit stored in the
+  node like a drag.
+
+**Out:**
+- Packing and layout (GeoUVLayout exists).
+- Rectangularise island (follow-up if asked).
+
+**Edge cases:**
+- Straighten on a non-loop selection (branching edges): refused with a status message.
+- Pixel snap with no background image and no resolution set: falls back to grid snap.
+
+## Phase 738.1: Operations
+
+- [ ] M738.P1.T1 — Align and straighten operations
+  - files: `Engine/Geo/GeoUVEditOps.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/GeoUVEditOps_Test.cpp`
+    (new)
+  - approach: pure functions over a UV array and a vertex selection returning new UVs: align
+    (min/max/centre, U/V); straighten an ordered edge chain (least-squares line, keep spacing or even).
+    Ordering the chain from an edge selection lives here too.
+  - verify: gtests for each op, including a refused branching selection.
+  - size: M
+
+- [ ] M738.P1.T2 — Align and straighten buttons
+  - files: `Gui/SceneToolBar.cpp`, `Gui/SceneViewport.cpp`, `Engine/Nodes/Geometry/GeoUVEdit.cpp`
+  - approach: UV-mode toolbar buttons call P1.T1 on the current selection and store the result as one
+    GeoUVEdit delta set (one undo step).
+  - verify: GUI script below.
+  - size: M
+
+## Phase 738.2: Snapping
+
+- [ ] M738.P2.T1 — UV snapping during drags
+  - files: `Gui/SceneViewport.cpp`, `Gui/SceneGizmo.cpp`, `Gui/SceneToolBar.cpp`
+  - approach: in UV mode, the handle's drag result passes through a 2D snapper (grid, pixel, tile edge,
+    UV point), toggled from the M606 snap controls with UV-specific options shown in UV mode.
+  - verify: GUI script below.
+  - size: M
+
+- [ ] M738.P2.T2 — Align, straighten and snap GUI script
+  - files: `Tests/gui/m738_uv_align_snap.py`
+  - approach: align a selection to U min and check equal u values; straighten a loop and check
+    collinearity; drag with grid snap on and check the moved UV is on the grid.
+  - verify: passes under Xvfb.
+  - size: M
+
+**Verification gate:** release build, full ctest, GUI script under Xvfb; UAT collected at
+F46 - UV Editor.

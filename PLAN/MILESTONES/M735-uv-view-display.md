@@ -1,0 +1,103 @@
+# M735 - UV View Display
+
+First member of F46 - UV Editor (user, 2026-12-03). Adds a UV mode to the viewer: the viewed node's
+geometry drawn in UV space, with a UDIM tile grid, an optional texture behind the layout, and a stretch
+heat map. Native geometry and USD meshes are both shown; only native geometry is editable, which
+M736 - GeoUVEdit Select And Transform adds.
+
+Code (2026-12-03):
+- Native UVs are a vertex attribute `uv`, float, tuple 3 (`Engine/Nodes/Geometry/GeoPrimitive.cpp`
+  ~207-210); GeoUVFlatten writes vertex `uv`, GeoUVLayout keeps whichever class exists (F11 - Texture
+  Painting, `Engine/Nodes/Geometry/docs/GeoUVFlatten.md`, `GeoUVLayout.md`). Island and pack code:
+  `Engine/Geo/GeoUV{FlattenSolver,Islands,Pack}.*` (F11).
+- USD meshes carry `primvars:st` (indexed or not); `USDWrite.cpp` ~1192 shows the read pattern.
+- Nothing draws UVs in 2D today. The 3D view is `Gui/SceneViewport.{h,cpp}`; the viewer's 2D/3D switch is
+  M430's `view3D` knob (`Engine/ViewerInstance.h` ~110) and `isShowingScene()` (`Gui/ViewerTab.cpp`).
+- The view control on the toolbar is M734 - Viewer Camera Controls.
+
+## Scope
+
+**In:**
+- A **UV** entry in M734's view control. UV mode is an orthographic 2D view of the viewed node's
+  geometry in UV space, with pan and zoom like the 2D viewer.
+- UDIM tile grid (0–1 tile outlined, tile numbers shown for occupied tiles), UV wireframe of every face,
+  points shown on request.
+- Sources: native geometry vertex `uv` (point `uv` if no vertex one), a **UV Attribute** choice listing
+  the detail's float2/float3 vertex and point attributes; USD meshes' `primvars:st` (or another chosen
+  texcoord primvar), read-only.
+- Texture background: an image from a chosen viewer input, drawn across the 0–1 tile, with opacity.
+- Stretch display: per-face area and angle distortion as a heat map, in UV mode and on the meshes in 3D;
+  a checker texture override in 3D.
+
+**Out:**
+- Editing: M736 - GeoUVEdit Select And Transform, M737 - UV Pins And Interactive Flatten,
+  M738 - UV Align Straighten And Snap.
+- Editing USD `primvars:st` (user, 2026-12-03: view only).
+
+**Edge cases:**
+- No UV attribute: UV mode shows the empty grid and a "no UVs" note.
+- Several meshes: all drawn, the selected prim or group highlighted.
+- Heavy meshes: draw from a GPU line buffer rebuilt only when the geometry hash changes; F4's draw
+  budgets apply.
+
+**Assumptions:**
+- Unconfirmed: the texture background picks from the viewer's inputs rather than any node.
+
+## Decisions
+
+- 2026-12-03 — Full UV editor, native editable, USD view only (user).
+- 2026-12-03 — UV is a mode of the viewer's camera/view control (user: "add proper camera controls
+  (free/look through/top/sides/uv/etc.) to the viewer toolbars").
+
+## Phase 735.1: UV mode
+
+- [ ] M735.P1.T1 — UV-space mesh extraction
+  - files: `Engine/Geo/GeoUVView.{h,cpp}` (new), `Engine/CMakeLists.txt`, `Tests/GeoUVView_Test.cpp` (new)
+  - approach: a pure function taking a `GeoDetail` (or a USD mesh's face counts, indices and texcoord
+    primvar with its interpolation) and an attribute name, returning UV edge segments, face triangles with
+    face IDs, and occupied UDIM tiles. Handles vertex, point and faceVarying/varying interpolation.
+  - verify: gtests on a GeoPrimitive grid and a hand-built USD mesh with indexed `st`: segment counts,
+    tile set {1001, 1002} for a mesh spanning two tiles, empty result without UVs.
+  - size: M
+
+- [ ] M735.P1.T2 — UV mode in the scene viewport
+  - files: `Gui/SceneViewport.{h,cpp}`, `Gui/SceneToolBar.cpp`
+  - approach: add a UV view mode beside the axis views: orthographic 2D camera with pan/zoom/frame; draw
+    the tile grid and labels, then the wireframe from P1.T1's buffers (rebuilt on geometry hash change);
+    add **UV** to M734's control and a UV Attribute chooser on the toolbar in UV mode.
+  - verify: build passes; M734's GUI script still passes.
+  - size: L
+
+- [ ] M735.P1.T3 — UV mode GUI script
+  - files: `Tests/gui/m735_uv_view.py`
+  - approach: view a GeoPrimitive grid with GeoUVProject, switch to UV, grab the viewport and check the
+    wireframe covers tile 1001 (pixel probe), switch UV Attribute, frame; view a USD mesh with `st`.
+  - verify: passes under Xvfb.
+  - size: M
+
+## Phase 735.2: Display aids
+
+- [ ] M735.P2.T1 — Texture background in UV mode
+  - files: `Gui/SceneViewport.{h,cpp}`, `Gui/SceneToolBar.cpp`
+  - approach: a toolbar choice of viewer input plus opacity; fetch that input's image as a live texture
+    the way M233 - Live Node Textures does, and draw it on the 0–1 quad under the wireframe.
+  - verify: GUI script `m735_uv_view.py` extended: a Constant red input makes the tile red at a probe.
+  - size: M
+
+- [ ] M735.P2.T2 — Stretch metrics
+  - files: `Engine/Geo/GeoUVView.{h,cpp}`, `Tests/GeoUVView_Test.cpp`
+  - approach: per-face area ratio (UV area / 3D area, normalised by the mesh total) and angle distortion
+    (max deviation of triangle angles), mapped to a blue–white–red ramp value.
+  - verify: gtests: an isometric projection gives ~0 distortion, a non-uniformly scaled UV gives the
+    expected area ratio.
+  - size: M
+
+- [ ] M735.P2.T3 — Stretch heat map and checker display
+  - files: `Gui/SceneViewport.{h,cpp}`, `Gui/SceneToolBar.cpp`
+  - approach: toolbar toggles: Stretch (area/angle) colours faces in UV mode and overrides mesh display
+    colour in 3D; Checker swaps in a procedural checker texture on viewed meshes in 3D only.
+  - verify: GUI script extended: stretch toggle changes a face probe colour on a stretched mesh.
+  - size: M
+
+**Verification gate:** release build, full ctest, the UV GUI script under Xvfb; screenshots (UV mode,
+texture background, stretch) shared and approved; UAT collected at F46 - UV Editor.

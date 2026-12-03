@@ -1,0 +1,70 @@
+# M744 - AttribInterpolate And PointsFromVolume
+
+Third member of F48 - Scatter Toolkit. Two Houdini companions to Scatter: Attribute Interpolate (makes
+scattered points stick to deforming geometry from prim num + prim uvw, or weights) and Points From
+Volume (regular or tetrahedral point fills of a volume or closed mesh). Every control of each is ported.
+
+Code (2026-12-03):
+- `Engine/Nodes/Geometry/GeoInterpolate.{h,cpp}` (`geoBlendElement`, `geoCopyElement`).
+- Kernel `primuv` evaluation: `Engine/Geo/GeoKernelBinding.cpp` (~172, ~852, F21 - Geometry Operators).
+- VDB: `Engine/Geo/GeoVDB.h`, `GeoVDBConvert.*`, VDBFromPolygons node (F22 - Native VDB, landed);
+  sampler from M743 - GeoScatter Volumes.
+- Houdini: `.local/docs/houdini/nodes/sop/attribinterpolate.md`, `pointsfromvolume.md`.
+
+## Scope
+
+**In:**
+- GeoAttribInterpolate: inputs Points and Source; modes Primitive Number and (u,v,w), Point Numbers and
+  Weights, Vertex Numbers and Weights, Primitive Numbers and Weights; attribute name knobs and the
+  attribute pattern to interpolate (P included); every Houdini parameter.
+- GeoPointsFromVolume: Source Type, Construction Method (Dense Grid, Sparse Volume), Invert Volume, Point
+  Configuration (Grid, Tetrahedral), Point Separation, Isovalue, Min Isovalue, Jitter Seed, Jitter Scale,
+  Convert To Fog, Grid Offset, Add Scale Attribute, Particle Radius Scale, Dither Surface/Normal/Angle,
+  Scatter Density, Relax Iterations, Oversampling, Oversampling Bandwidth, Create Output Group, Output
+  Group. Closed polygon input is converted to an SDF first.
+
+**Out:**
+- ScatterAlign: M745 - GeoScatterAlign.
+
+**Edge cases:**
+- AttribInterpolate: a prim number out of range or a missing weights attribute leaves the point unchanged
+  with a warning count.
+- PointsFromVolume on an open mesh: node error, as Houdini.
+
+## Phase 744.1: Attribute Interpolate
+
+- [ ] M744.P1.T1 — GeoAttribInterpolate node
+  - files: `Engine/Nodes/Geometry/GeoAttribInterpolate.{h,cpp,reg.inc}` (new),
+    `Engine/Nodes/Geometry/docs/GeoAttribInterpolate.md` (new), `Engine/CMakeLists.txt`,
+    `Tests/GeoAttribInterpolate_Test.cpp` (new)
+  - approach: per point, resolve source elements and weights by mode (prim + uvw → the prim's vertex
+    weights, as GeoScatter's prim uvw output defines them; or explicit index/weight array attributes) and
+    blend matching attributes with `geoBlendElement`.
+  - verify: gtests: scatter a grid with prim num + prim uvw, deform the grid, interpolate P: every point
+    lies on the deformed surface to 1e-6; each weights mode on a hand-built case.
+  - size: M
+
+## Phase 744.2: Points From Volume
+
+- [ ] M744.P2.T1 — GeoPointsFromVolume node
+  - files: `Engine/Nodes/Geometry/GeoPointsFromVolume.{h,cpp,reg.inc}` (new),
+    `Engine/Nodes/Geometry/docs/GeoPointsFromVolume.md` (new), `Engine/CMakeLists.txt`,
+    `Tests/GeoPointsFromVolume_Test.cpp` (new)
+  - approach: build an SDF/fog from the input (VDB pass-through or polygons via the VDBFromPolygons
+    path), then fill: grid or tetrahedral lattice at Point Separation with offset and jitter, keep points
+    inside the isovalue band (Invert flips), surface dithering, scale attribute, relax using GeoScatter's
+    relax helper, output group.
+  - verify: gtests: a unit cube with separation 0.1 gives ~1000 grid points all inside; tetrahedral
+    configuration count matches the expected lattice; jitter seed changes positions, not count.
+  - size: L
+
+## Phase 744.3: Audit
+
+- [ ] M744.P3.T1 — Parameter audit for both nodes
+  - files: report only (PR body); the two Houdini docs and the two node headers
+  - approach: list every Houdini parameter and the matching knob with default; flag any gap.
+  - verify: the tables cover every parameter heading in both docs.
+  - size: S
+
+**Verification gate:** release build, full ctest; audit tables in the PR body with no gaps; UAT collected
+at F48 - Scatter Toolkit.

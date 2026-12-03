@@ -790,6 +790,20 @@ future core work has solid ground to build on.
 | M722 | Edges Draw Over Selection Halo | doing | - | bosley-executor-2 | E10 | F44 | | [M722-edges-draw-over-selection-halo.md](PLAN/MILESTONES/M722-edges-draw-over-selection-halo.md) |
 | M723 | Viewer Pipe Insert Allowed | done | M277 | bosley-executor-2 | E10 | F44 | | [M723-viewer-pipe-insert-allowed.md](PLAN/MILESTONES/M723-viewer-pipe-insert-allowed.md) |
 | M724 | USDRender Settings Summary Race | done | - | - | E14 |  | | [M724-usdrender-settings-summary-race.md](PLAN/MILESTONES/M724-usdrender-settings-summary-race.md) |
+| M732 | Tab Menu Shows Generators | todo | - |  | E10 | F44 | | [M732-tab-menu-shows-generators.md](PLAN/MILESTONES/M732-tab-menu-shows-generators.md) |
+| M733 | Pointer-Routed Shortcuts | todo | - |  | E10 | F44 | | [M733-pointer-routed-shortcuts.md](PLAN/MILESTONES/M733-pointer-routed-shortcuts.md) |
+| M734 | Viewer Camera Controls | todo | M602 |  | E28 |  | | [M734-viewer-camera-controls.md](PLAN/MILESTONES/M734-viewer-camera-controls.md) |
+| M735 | UV View Display | todo | M734, M428, M430 |  | E28 | F46 | | [M735-uv-view-display.md](PLAN/MILESTONES/M735-uv-view-display.md) |
+| M736 | GeoUVEdit Select And Transform | todo | M735, M605 |  | E28 | F46 | | [M736-geouvedit-select-and-transform.md](PLAN/MILESTONES/M736-geouvedit-select-and-transform.md) |
+| M737 | UV Pins And Interactive Flatten | todo | M736 |  | E28 | F46 | | [M737-uv-pins-and-interactive-flatten.md](PLAN/MILESTONES/M737-uv-pins-and-interactive-flatten.md) |
+| M738 | UV Align Straighten And Snap | todo | M736, M606 |  | E28 | F46 | | [M738-uv-align-straighten-and-snap.md](PLAN/MILESTONES/M738-uv-align-straighten-and-snap.md) |
+| M739 | Look-Through Plate Background | todo | M734 |  | E28 | F47 | | [M739-look-through-plate-background.md](PLAN/MILESTONES/M739-look-through-plate-background.md) |
+| M740 | GeoPin Object Solve | todo | M739, M605, M726 |  | E28 | F47 | | [M740-geopin-object-solve.md](PLAN/MILESTONES/M740-geopin-object-solve.md) |
+| M741 | GeoPin Camera Solve And Export | todo | M740 |  | E28 | F47 | | [M741-geopin-camera-solve-and-export.md](PLAN/MILESTONES/M741-geopin-camera-solve-and-export.md) |
+| M742 | GeoScatter Houdini Parity | todo | M727, M430 |  | E9 | F48 | | [M742-geoscatter-houdini-parity.md](PLAN/MILESTONES/M742-geoscatter-houdini-parity.md) |
+| M743 | GeoScatter Volumes | todo | M742, M634 |  | E9 | F48 | | [M743-geoscatter-volumes.md](PLAN/MILESTONES/M743-geoscatter-volumes.md) |
+| M744 | AttribInterpolate And PointsFromVolume | todo | M742, M743 |  | E9 | F48 | | [M744-attribinterpolate-and-pointsfromvolume.md](PLAN/MILESTONES/M744-attribinterpolate-and-pointsfromvolume.md) |
+| M745 | GeoScatterAlign | todo | M742 |  | E9 | F48 | | [M745-geoscatteralign.md](PLAN/MILESTONES/M745-geoscatteralign.md) |
 
 # Epics
 
@@ -874,6 +888,9 @@ future core work has solid ground to build on.
 | F43 | USD Asset Pipeline | open |  |  | feature/f43-usd-asset-pipeline | Hand assets from lookdev to lighting in plain USD: look layers applied across stages, published components with a material layer and variants, and an asset gallery to drop them into a graph. |
 | F44 | UI Polish Batch III | open | natron-executor-6 |  | feature/f44-ui-polish-batch-iii | Node graph, toolbar, icon, scene graph and 3D viewer follow-ups — centred and complete icons, toolbar modes, smoother creation and wiring, look-through handoff and forced draw states — on one build, one UAT and one merge. |
 | F45 | Photo Library | open | natron-executor-7 |  | feature/f45-photo-library | A dockable Library panel over a SQLite catalog: import, culling, takes, rendered thumbnails, loupe and compare, filters and collections, keywords, explicit XMP sidecars, Render Output nodes and batch export, accepted in one UAT. |
+| F46 | UV Editor | open |  |  | feature/f46-uv-editor | A UV mode in the viewer with UDIM grid, texture and stretch display, and a full native UV editor: select and transform, pins with interactive flatten, align, straighten and snap. |
+| F47 | Geometry Pin Alignment | open |  |  | feature/f47-geometry-pin-alignment | Align geometry or a camera to a plate by pinning and dragging points on the mesh while looking through the camera over the plate, with keyed solves and a baked camera export. |
+| F48 | Scatter Toolkit | open |  |  | feature/f48-scatter-toolkit | Houdini-parity scattering: every Scatter control on surfaces, curves and VDB volumes with any-attribute transfer, plus Attribute Interpolate, Points From Volume and Scatter and Align. |
 
 # Open questions
 

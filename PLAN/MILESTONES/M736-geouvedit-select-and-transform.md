@@ -1,0 +1,76 @@
+# M736 - GeoUVEdit Select And Transform
+
+Second member of F46 - UV Editor. A GeoUVEdit node holds interactive UV edits on native geometry, made
+in the viewer's UV mode: select UV components and move, rotate and scale them with the combined handle.
+
+Code (2026-12-03):
+- `Engine/Nodes/Geometry/GeoEdit.{h,cpp}` stores component edits to `P` (M605 - GeoEdit Component
+  Transforms on F40 - 3D Viewer Tools); its storage and undo are the pattern to mirror.
+- Combined handle: `Gui/SceneGizmo.cpp` (M603/M604); geometry component pick modes
+  (`geoPickModeForKey`) on F40.
+- UV islands: `Engine/Geo/GeoUVIslands.*` (F11 - Texture Painting).
+- UV mode and its buffers: M735 - UV View Display (`Engine/Geo/GeoUVView.*`).
+
+## Scope
+
+**In:**
+- GeoUVEdit node (geometry in, geometry out) with a UV Attribute knob, storing per-vertex UV deltas,
+  applied at cook. Its viewer interact runs in UV mode.
+- Selection in UV space: points, vertices, edges, faces and islands; click, box, add/toggle/remove
+  modifiers matching the 3D component selection; select-all and invert.
+- Move, rotate and scale through the combined handle in 2D (pivot at selection centre, movable).
+- Undo per drag; edits keyed by vertex so they survive upstream changes that keep topology.
+
+**Out:**
+- Pins and flattening: M737 - UV Pins And Interactive Flatten.
+- Align, straighten and snapping: M738 - UV Align Straighten And Snap.
+- Editing USD `primvars:st`.
+- Soft (falloff) selection.
+
+**Edge cases:**
+- Point `uv` input: edits a point UV and moves it in every face sharing the point; a vertex UV moves only
+  that corner. The node says which class it edited.
+- Upstream topology change: edits whose vertex no longer exists are dropped with a node warning, as
+  GeoEdit does.
+- A seam vertex selected as an edge end: only the vertices on the picked side of the seam move.
+
+## Phase 736.1: Node
+
+- [ ] M736.P1.T1 — GeoUVEdit node core
+  - files: `Engine/Nodes/Geometry/GeoUVEdit.{h,cpp,reg.inc}` (new),
+    `Engine/Nodes/Geometry/docs/GeoUVEdit.md` (new), `Engine/CMakeLists.txt`, `Tests/GeoUVEdit_Test.cpp`
+    (new)
+  - approach: mirror GeoEdit's edit storage and serialization, holding UV deltas per vertex (or point)
+    offset with a topology fingerprint; cook copies the input and applies deltas to the chosen attribute.
+    Knobs: UV Attribute, Reset. Register under the geometry UV submenu.
+  - verify: gtests: a stored delta moves the right vertex; a point-class input moves all corners of the
+    point; a topology change drops stale edits with a warning; serialization round-trips.
+  - size: L
+
+## Phase 736.2: Interaction
+
+- [ ] M736.P2.T1 — UV-space picking
+  - files: `Engine/Geo/GeoUVView.{h,cpp}`, `Tests/GeoUVView_Test.cpp`
+  - approach: CPU picking on M735's UV buffers: nearest point/vertex within a pixel radius, nearest edge,
+    face containing the point, island of that face (via `GeoUVIslands`), and box selection for each
+    component type.
+  - verify: gtests on a two-island mesh for each component type and the box select.
+  - size: M
+
+- [ ] M736.P2.T2 — Selection and transform interact
+  - files: `Gui/SceneViewport.{h,cpp}`, `Gui/SceneGizmo.{h,cpp}`, `Engine/Nodes/Geometry/GeoUVEdit.cpp`
+  - approach: when GeoUVEdit's panel is open and the viewer is in UV mode, route clicks to P2.T1's
+    picking with the F40 pick-mode keys; draw the selection; show the combined handle constrained to the
+    UV plane; each drag writes one undoable delta set into the node.
+  - verify: build passes; GUI script below.
+  - size: L
+
+- [ ] M736.P2.T3 — GeoUVEdit GUI script
+  - files: `Tests/gui/m736_uv_edit.py`
+  - approach: grid + GeoUVProject + GeoUVEdit; in UV mode box-select faces, drag the handle, check the
+    output `uv` changed for those vertices only; select an island and rotate 90°; undo restores.
+  - verify: passes under Xvfb.
+  - size: M
+
+**Verification gate:** release build, full ctest, GUI script under Xvfb; UAT collected at
+F46 - UV Editor.

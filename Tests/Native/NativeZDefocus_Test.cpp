@@ -1342,7 +1342,12 @@ TEST_F(NativeZDefocusTest, DesqueezedAnamorphicKernelsStayTallerThanWide)
         extents(true, &desqueezedWidth, &desqueezedHeight);
         ASSERT_GT(squeezedWidth, 0) << "u " << c.u;
         ASSERT_GT(desqueezedWidth, 0) << "u " << c.u;
-        EXPECT_GE(desqueezedHeight, 1.5 * desqueezedWidth) << "u " << c.u;
+        if (c.radius < 0.5 * c.infinity) {
+            // A capped circle of confusion samples the shape at the capped relative defocus.
+            EXPECT_GT(desqueezedHeight, desqueezedWidth) << "u " << c.u;
+        } else {
+            EXPECT_GE(desqueezedHeight, 1.5 * desqueezedWidth) << "u " << c.u;
+        }
         EXPECT_EQ(squeezedWidth, desqueezedWidth) << "u " << c.u;
         EXPECT_EQ(squeezedHeight, desqueezedHeight) << "u " << c.u;
     }

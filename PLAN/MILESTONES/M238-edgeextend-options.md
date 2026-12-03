@@ -106,3 +106,4 @@ Reference: Nuke 17's EdgeExtend (`.local/docs/nuke/html/content/reference_guide/
 - 2026-11-24 — Fill extent is the source RoD by default, with an option for the union of the source RoD and the format (user). There is no separate reach limit.
 - 2026-11-24 — Detail restoration is the separate M595 - Native EdgeDetail node (user), not knobs here.
 - 2026-12-03 — **Edge Mode removed from EdgePush (PM):** push-pull reads the whole fill extent, so the edge-mode stage has no effect; EdgePush leaves the EdgePolicy matrix. The GPU path is off until Phase 238.2.
+- 2026-12-03 — **GPU erode limit (PM):** the existing erode kernels stop at radius 255; above it EdgePush renders the whole node on the CPU rather than clamping (no size caps).

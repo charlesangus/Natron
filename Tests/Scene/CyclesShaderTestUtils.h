@@ -319,7 +319,8 @@ protected:
     // main thread, as renders do outside the tests: LiveTextureStore renders no natron:// texture on
     // the main thread, so a plate would show the missing-texture colour. clearAllCaches() belongs
     // to the main thread, so the caches are emptied here on both sides of a render through them.
-    bool render(CyclesRender* out)
+    bool render(CyclesRender* out,
+                double frame = 1.)
     {
         DelegateWarnings warnings;
         std::list<ImageLayerDesc> layers;
@@ -329,7 +330,7 @@ protected:
         bool rendered = false;
         appPTR->clearAllCaches();
         std::thread worker([&]() {
-            rendered = renderNodePlanesDirect(_render, 1., ViewIdx(0), 0, RectI(0, 0, _size, _size), layers, &planes, &error, false /*byPassCache*/);
+            rendered = renderNodePlanesDirect(_render, frame, ViewIdx(0), 0, RectI(0, 0, _size, _size), layers, &planes, &error, false /*byPassCache*/);
         });
         worker.join();
         appPTR->clearAllCaches();

@@ -2973,3 +2973,94 @@ TEST_F(USDRenderStormTest, AnExceptionFromHydraFailsTheRenderAndTheNextRenderSuc
     ASSERT_EQ(3u, planes.size());
     checkAgainstReference(planes[0], kGoldenCase);
 }
+
+// A material's interface input (inputs:tint on the Material prim) with time samples drives a
+// UsdPreviewSurface input through a connection: the card is red at frame 1 and green at frame 2.
+TEST_F(USDRenderStormTest, AnInterfaceInputDrivesAShaderInputOverTime)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString path = tmp.path() + QString::fromUtf8("/interface-input.usda");
+    QFile stage(path);
+    ASSERT_TRUE(stage.open(QIODevice::WriteOnly));
+    stage.write(
+        "#usda 1.0\n"
+        "(\n"
+        "    defaultPrim = \"World\"\n"
+        "    upAxis = \"Y\"\n"
+        ")\n"
+        "\n"
+        "def Xform \"World\"\n"
+        "{\n"
+        "    def Mesh \"Card\" (\n"
+        "        prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+        "    )\n"
+        "    {\n"
+        "        int[] faceVertexCounts = [4]\n"
+        "        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+        "        point3f[] points = [(-3, -3, 0), (3, -3, 0), (3, 3, 0), (-3, 3, 0)]\n"
+        "        uniform token subdivisionScheme = \"none\"\n"
+        "        rel material:binding = </World/Looks/Mat>\n"
+        "    }\n"
+        "\n"
+        "    def Scope \"Looks\"\n"
+        "    {\n"
+        "        def Material \"Mat\"\n"
+        "        {\n"
+        "            color3f inputs:tint.timeSamples = {\n"
+        "                1: (1, 0, 0),\n"
+        "                2: (0, 1, 0),\n"
+        "            }\n"
+        "            token outputs:surface.connect = </World/Looks/Mat/Surface.outputs:surface>\n"
+        "\n"
+        "            def Shader \"Surface\"\n"
+        "            {\n"
+        "                uniform token info:id = \"UsdPreviewSurface\"\n"
+        "                color3f inputs:diffuseColor.connect = </World/Looks/Mat.inputs:tint>\n"
+        "                float inputs:roughness = 1\n"
+        "                token outputs:surface\n"
+        "            }\n"
+        "        }\n"
+        "    }\n"
+        "\n"
+        "    def Camera \"Cam\"\n"
+        "    {\n"
+        "        float focalLength = 35\n"
+        "        float horizontalAperture = 20.955\n"
+        "        float verticalAperture = 20.955\n"
+        "        double3 xformOp:translate = (0, 0, 10)\n"
+        "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+        "    }\n"
+        "}\n");
+    stage.close();
+
+    NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_USDREAD));
+    NodePtr settings = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDERSETTINGS));
+    NodePtr render = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    ASSERT_TRUE(read != nullptr);
+    ASSERT_TRUE(settings != nullptr);
+    ASSERT_TRUE(render != nullptr);
+    KnobFile* file = knob<KnobFile>(read, kUSDReadParamFile);
+    KnobBool* headlight = knob<KnobBool>(render, kUSDRenderParamHeadlight);
+    ASSERT_TRUE(file != nullptr);
+    ASSERT_TRUE(headlight != nullptr);
+    file->setValue(path.toStdString());
+    headlight->setValue(true);
+    connectNodes(read, settings, 0, true);
+    connectNodes(settings, render, 0, true);
+    ASSERT_TRUE(RenderSettingsTestUtils::configure(settings, "/World/Cam", kWidth, kHeight));
+
+    double one[4];
+    double two[4];
+    centreOf(renderColour(render, 1.), one);
+    centreOf(renderColour(render, 2.), two);
+    EXPECT_GT(one[0], 0.1) << "frame 1: red " << one[0];
+    EXPECT_GT(one[0], 5. * one[1]) << "frame 1: red " << one[0] << ", green " << one[1];
+    EXPECT_GT(one[0], 5. * one[2]) << "frame 1: red " << one[0] << ", blue " << one[2];
+    EXPECT_GT(two[1], 0.1) << "frame 2: green " << two[1];
+    EXPECT_GT(two[1], 5. * two[0]) << "frame 2: red " << two[0] << ", green " << two[1];
+    EXPECT_GT(two[1], 5. * two[2]) << "frame 2: green " << two[1] << ", blue " << two[2];
+}

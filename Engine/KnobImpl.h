@@ -529,15 +529,25 @@ Knob<T>::findExpressionResult(int dimension,
                               bool* timeIndependent)
 {
     signed char classified;
-    {
-        QReadLocker k(&_exprResMutex);
-        classified = _exprTimeIndependence[dimension];
-        // Until classified, a result kept for the time itself is still the value at that time.
-        const double key = (classified == 1) ? timeIndependentResultTime() : time;
-        if (findExpressionResultLocked(dimension, key, view, byContext, contextKey, value)) {
-            return true;
+    bool settled = false;
+    for (;;) {
+        {
+            QReadLocker k(&_exprResMutex);
+            classified = _exprTimeIndependence[dimension];
+            // Until classified, a result kept for the time itself is still the value at that time.
+            const double key = (classified == 1) ? timeIndependentResultTime() : time;
+            if (findExpressionResultLocked(dimension, key, view, byContext, contextKey, value)) {
+                return true;
+            }
+            if (settled) {
+                *generation = _exprResGenerations[dimension];
+                break;
+            }
         }
-        *generation = _exprResGenerations[dimension];
+        // Only a miss pays for it: the clears of a recompute then land before the generation is
+        // taken. One that a later edit causes still moves the generation and drops the result.
+        settleHolderHash();
+        settled = true;
     }
     if (classified != kExprTimeIndependenceUnknown) {
         *timeIndependent = (classified == 1);

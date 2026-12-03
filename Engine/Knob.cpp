@@ -4857,6 +4857,15 @@ KnobHelper::noteExpressionResultsCleared()
 }
 
 void
+KnobHelper::settleHolderHash() const
+{
+    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(getHolder());
+    if (effect) {
+        (void)effect->getHash();
+    }
+}
+
+void
 KnobHelper::appendHashedMetadataSources(int dimension,
                                         std::vector<NodePtr>* sources,
                                         std::set<std::pair<const KnobI*, int>>* visited) const

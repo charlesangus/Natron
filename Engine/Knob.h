@@ -2607,6 +2607,14 @@ protected:
     static void noteExpressionResultsCleared();
 
     /**
+     * @brief Brings the hash of the node holding this knob up to date, if it is dirty. The recompute
+     * clears the expression results of the node's knobs, so it must land before a result is
+     * computed against a generation: afterwards the clear would drop that result although no input
+     * changed. No knob or results lock may be held.
+     **/
+    void settleHolderHash() const;
+
+    /**
      * @brief Called once the expression of dimension was set or cleared, after its
      * classification: results computed for the expression before must not be stored under it.
      **/

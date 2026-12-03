@@ -56,7 +56,7 @@ try:
     def select(*nodes):
         app.clearSelection()
         for n in nodes:
-            app.selectNode(n, True)
+            app.selectNode(n, False)
         QApplication.processEvents()
 
     def press_e(graph):

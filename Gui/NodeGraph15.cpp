@@ -532,8 +532,10 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
         NodeGui* nearbyNode;
         Edge* nearbyEdge;
         NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
+        // The dragged pipe's free end sits under the cursor, so it is always found near the drop.
+        const bool dropOnEmptySpace = (nearbyItemCode == eNearbyItemNone) || (((nearbyItemCode == eNearbyItemNodeEdge) || (nearbyItemCode == eNearbyItemEdgeBendPoint)) && (nearbyEdge == _imp->_arrowSelected));
 
-        if ((nearbyItemCode == eNearbyItemNone) && modCASIsShift(e)) {
+        if (dropOnEmptySpace && modCASIsShift(e)) {
             if (launchTabMenuForDroppedArrow(_imp->_arrowSelected, mapToScene(e->pos()))) {
                 // The node chosen is wired by the menu's callback; nothing to disconnect here.
                 foundSrc = true;

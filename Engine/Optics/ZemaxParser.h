@@ -37,8 +37,9 @@
  * rho^4, ... for XASPHERE and of rho, rho^2, ... for XOSPHERE), with no limit on the term count. An
  * XASPHERE with nonzero PARM coefficients reads them as EVENASPH does and must have no nonzero XDAT
  * coefficients. Numbers must be finite; only DISZ may be
- * INFINITY. Surface 0, the object, and any surface spaced at infinity are dropped; the last surface
- * is the image plane and sets Prescription::imageDistance. A surface without CURV is a plane. Files
+ * INFINITY. Surface 0, the object, and any surface spaced at infinity are dropped; a last surface
+ * that is a glass-free plane is the image plane and sets Prescription::imageDistance; a file that ends
+ * on a curved or glass surface has no image surface, and that surface's spacing is the image distance. A surface without CURV is a plane. Files
  * may be UTF-8 or UTF-16.
  */
 

@@ -374,6 +374,20 @@ TEST(OpticsZemax, IndentedSurfStartsANewSurface)
     EXPECT_DOUBLE_EQ(*lens.imageDistance, 10.);
 }
 
+TEST(OpticsZemax, AFileWithoutAnImageSurfaceKeepsItsLastSurface)
+{
+    const std::string text = "SURF 1\n  CURV 0.1\n  DISZ 2\n  GLAS ___BLANK 1 0 1.5 60\n  DIAM 5\n"
+                             "SURF 2\n  STOP\n  DISZ 10\n  DIAM 4\n"
+                             "SURF 3\n  CURV -0.05\n  DISZ 30\n  DIAM 5\n";
+    Prescription lens;
+    LensFileError error;
+    ASSERT_TRUE(parseZemax(text, &lens, &error)) << error.text();
+    ASSERT_EQ(lens.surfaces.size(), 3u);
+    EXPECT_DOUBLE_EQ(lens.surfaces[2].curvature, -0.05);
+    ASSERT_TRUE(lens.imageDistance.has_value());
+    EXPECT_DOUBLE_EQ(*lens.imageDistance, 30.);
+}
+
 TEST(OpticsZemax, StopWithoutSemiDiameterIsAnError)
 {
     const std::string text = "SURF 0\n  DISZ INFINITY\n"

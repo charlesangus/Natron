@@ -55,6 +55,12 @@ extern const char kMtlxCyclesContext[];
 std::shared_ptr<const MtlxBackend> mtlxCyclesBackend();
 
 /**
+ * @brief mtlxCyclesBackend() without the direct surface shader entries, so every surface is inlined
+ * to its pbrlib closures. Not registered; it stands in the tests for a surface with no mapping.
+ **/
+std::shared_ptr<const MtlxBackend> mtlxCyclesInliningBackend();
+
+/**
  * @brief Registers mtlxCyclesBackend() with MtlxSceneIndex under kMtlxCyclesRenderer. Call before
  * MtlxSceneIndex::registerForRenderers().
  **/

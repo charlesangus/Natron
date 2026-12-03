@@ -597,3 +597,107 @@ TEST_F(USDRenderCyclesMtlxSurfacesTest, DisneySpecularTintBlendsTowardTheBaseCol
     ASSERT_TRUE(renderCentre("disney_principled", rgb("baseColor", "0, 0, 0") + number("specularTint", "1"), tinted));
     EXPECT_GT(brightness(white), brightness(tinted) + 0.01f);
 }
+
+class USDRenderCyclesMtlxClosuresTest
+    : public USDRenderCyclesMtlxTest {
+protected:
+    // Registers the backend without the direct surface entries for the scope of a test.
+    class InliningBackendScope {
+    public:
+        InliningBackendScope()
+        {
+            MtlxSceneIndex::registerBackend(kMtlxCyclesRenderer, []() { return mtlxCyclesInliningBackend(); });
+        }
+
+        ~InliningBackendScope()
+        {
+            MtlxSceneIndex::registerBackend(kMtlxCyclesRenderer, []() { return mtlxCyclesBackend(); });
+        }
+    };
+
+    bool renderDocument(const std::string& document,
+                        float* pixel,
+                        bool* hasMessage)
+    {
+        std::vector<float> rgba;
+        NodePtr render;
+        if (!renderMaterial(document, &rgba, &render)) {
+            return false;
+        }
+        *hasMessage = render->hasPersistentMessage();
+        const std::size_t centre = pixelIndex(kSize / 2, kSize / 2);
+        for (int c = 0; c < 4; ++c) {
+            pixel[c] = rgba[centre * 4 + c];
+            EXPECT_TRUE(std::isfinite(pixel[c]));
+        }
+
+        return true;
+    }
+};
+
+// Inlining standard_surface to its closures is an approximation of the direct mapping to the
+// Principled BSDF, so only the order of the brightnesses and their rough size must agree: within a
+// factor of 1.5 at fixed sampling and seed on a dome-lit sphere.
+TEST_F(USDRenderCyclesMtlxClosuresTest, InlinedStandardSurfaceStaysNearItsDirectMapping)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string inputs[] = {
+        number("base", "0.8") + rgb("base_color", "0.8, 0.8, 0.8"),
+        number("base", "0.8") + rgb("base_color", "0.9, 0.3, 0.2") + number("specular_roughness", "0.4"),
+        number("base", "0") + number("metalness", "1") + rgb("base_color", "0.9, 0.7, 0.4") + number("specular_roughness", "0.3"),
+    };
+    for (std::size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
+        const std::string document = materialDocument("standard_surface", inputs[i]);
+        float direct[4];
+        float inlined[4];
+        bool directMessage = false;
+        bool inlinedMessage = false;
+        ASSERT_TRUE(renderDocument(document, direct, &directMessage));
+        EXPECT_FALSE(directMessage) << inputs[i];
+        {
+            InliningBackendScope scope;
+            ASSERT_TRUE(renderDocument(document, inlined, &inlinedMessage));
+        }
+        EXPECT_FALSE(inlinedMessage) << "the inlined surface fell back\n"
+                                     << inputs[i];
+        ASSERT_GT(brightness(direct), 0.f);
+        const float ratio = brightness(inlined) / brightness(direct);
+        EXPECT_GT(ratio, 1.f / 1.5f) << inputs[i];
+        EXPECT_LT(ratio, 1.5f) << inputs[i];
+    }
+}
+
+// A dielectric layered over a conductor, wired by hand, translates with no fallback and no note.
+TEST_F(USDRenderCyclesMtlxClosuresTest, DielectricOverConductorLayerRendersWithoutFallback)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string document = "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n"
+                                 "  <dielectric_bsdf name=\"Top\" type=\"BSDF\">\n"
+                                 "    <input name=\"ior\" type=\"float\" value=\"1.5\" />\n"
+                                 "    <input name=\"roughness\" type=\"vector2\" value=\"0.2, 0.2\" />\n"
+                                 "  </dielectric_bsdf>\n"
+                                 "  <conductor_bsdf name=\"Base\" type=\"BSDF\">\n"
+                                 "    <input name=\"ior\" type=\"color3\" value=\"0.2, 0.9, 1.1\" />\n"
+                                 "    <input name=\"extinction\" type=\"color3\" value=\"3.9, 2.4, 2.2\" />\n"
+                                 "    <input name=\"roughness\" type=\"vector2\" value=\"0.3, 0.3\" />\n"
+                                 "  </conductor_bsdf>\n"
+                                 "  <layer name=\"Layered\" type=\"BSDF\">\n"
+                                 "    <input name=\"top\" type=\"BSDF\" nodename=\"Top\" />\n"
+                                 "    <input name=\"base\" type=\"BSDF\" nodename=\"Base\" />\n"
+                                 "  </layer>\n"
+                                 "  <surface name=\"Surface\" type=\"surfaceshader\">\n"
+                                 "    <input name=\"bsdf\" type=\"BSDF\" nodename=\"Layered\" />\n"
+                                 "  </surface>\n"
+                                 "  <surfacematerial name=\"Mat\" type=\"material\">\n"
+                                 "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
+                                 "  </surfacematerial>\n</materialx>\n";
+    float pixel[4];
+    bool hasMessage = true;
+    ASSERT_TRUE(renderDocument(document, pixel, &hasMessage));
+    EXPECT_FALSE(hasMessage);
+    EXPECT_GT(brightness(pixel), 0.f);
+}

@@ -85,6 +85,13 @@ public:
 
     void setOutput(const std::string& output, const MtlxConnection& connection);
 
+    /**
+     * @brief A native node already in the network, such as one an input connection points at. Null
+     * when there is none by that name. Hooks that scale or fold an upstream value read it and add a
+     * modified copy; they never change the original, which other nodes may share.
+     **/
+    const MtlxNode* nativeNode(const std::string& name) const;
+
     const std::map<std::string, MtlxConnection>& outputs() const
     {
         return _outputs;

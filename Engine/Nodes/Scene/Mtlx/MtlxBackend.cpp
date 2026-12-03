@@ -80,6 +80,13 @@ MtlxExpansion::addNode(const std::string& suffix, MtlxNode node)
     return name;
 }
 
+const MtlxNode*
+MtlxExpansion::nativeNode(const std::string& name) const
+{
+    const auto it = _network.nodes.find(name);
+    return it == _network.nodes.end() ? nullptr : &it->second;
+}
+
 void
 MtlxExpansion::setOutput(const std::string& output, const MtlxConnection& connection)
 {

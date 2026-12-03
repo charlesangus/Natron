@@ -44,6 +44,7 @@
 #define emit
 #endif
 
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesClosures.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesSurfaces.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 
@@ -557,14 +558,18 @@ mtlxCyclesOutput(MtlxExpansion& expansion, const std::string& output, const Mtlx
     return true;
 }
 
+namespace {
 std::shared_ptr<const MtlxBackend>
-mtlxCyclesBackend()
+buildCyclesBackend(bool directSurfaces)
 {
     std::shared_ptr<MtlxBackend> backend = std::make_shared<MtlxBackend>(kMtlxCyclesContext);
     mapConstants(*backend);
     mapMultiplies(*backend);
     mapGeometry(*backend);
-    mapMtlxCyclesSurfaces(*backend);
+    mapMtlxCyclesClosures(*backend);
+    if (directSurfaces) {
+        mapMtlxCyclesSurfaces(*backend);
+    }
     backend->setTerminal(MtlxTerminal::Surface, "surface");
 
     // Magenta lit by nothing but itself: emission carries the colour and the specular lobe is off, so
@@ -574,6 +579,19 @@ mtlxCyclesBackend()
     fallback.terminals["surface"] = MtlxConnection { "Fallback", "BSDF" };
     backend->setFallback(std::move(fallback));
     return backend;
+}
+} // anon namespace
+
+std::shared_ptr<const MtlxBackend>
+mtlxCyclesBackend()
+{
+    return buildCyclesBackend(true);
+}
+
+std::shared_ptr<const MtlxBackend>
+mtlxCyclesInliningBackend()
+{
+    return buildCyclesBackend(false);
 }
 
 void

@@ -351,9 +351,49 @@ struct WavefrontTile {
 // The default for WavefrontDeepBins::slotCount, the Working Samples of a deep render.
 const std::uint32_t kWavefrontDefaultDeepSlots = 32;
 
+// The AOVs each fragment of a deep frame carries: the data and lighting AOVs aovs binds but the Cryptomatte ones, and
+// the ids. The light groups follow them in a bin.
+inline std::uint32_t
+wavefrontDeepAovs(const WavefrontAovs& aovs)
+{
+    std::uint32_t mask = wavefrontDataAovs(aovs) & ~kKernelCryptoAovs;
+
+    if (aovs.has(UtilityAov::PrimId)) {
+        mask |= 1u << kKernelAovPrimId;
+    }
+    if (aovs.has(UtilityAov::InstanceId)) {
+        mask |= 1u << kKernelAovInstanceId;
+    }
+
+    return mask;
+}
+
+// The floats of the AOVs of each bin of a deep frame, none for the opacity-only frame whose aovs bind none.
+inline std::uint32_t
+wavefrontDeepAovFloats(const WavefrontAovs& aovs)
+{
+    return static_cast<std::uint32_t>(kernelDataAovFloats(wavefrontDeepAovs(aovs)) + 3 * std::size_t(wavefrontLightGroupCount(aovs)));
+}
+
+// The AOVs of wavefrontDeepAovs() whose merged value is the heavier contributor's, not a weighted sum.
+inline std::uint32_t
+wavefrontDeepClosestAovs(const WavefrontAovs& aovs)
+{
+    const std::uint32_t deepAovs = wavefrontDeepAovs(aovs);
+    std::uint32_t closest = 0;
+
+    for (std::uint32_t index = 0; index < 32 && index < kUtilityAovCount; ++index) {
+        if (((deepAovs >> index) & 1u) && utilityAovTable()[index].kind == UtilityAovKind::Closest) {
+            closest |= 1u << index;
+        }
+    }
+
+    return closest;
+}
+
 /**
  * @brief Where an executor accumulates a deep frame's fragments: for each pixel of a width by height film,
- * kKernelDeepHeaderFloats floats, then slotCount bins of kKernelDeepBinFloats floats, laid out as
+ * kKernelDeepHeaderFloats floats, then slotCount bins of kKernelDeepBinFloats + aovFloats floats, laid out as
  * Kernels/DeepBins.slang describes. data holds every pixel's, zeroed before the frame's first pass, and stays
  * the film's; the executor adds to it with each pass's samples, MT-safe for tiles that do not overlap.
  **/
@@ -362,12 +402,19 @@ struct WavefrontDeepBins {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::uint32_t slotCount = kWavefrontDefaultDeepSlots;
+    // The floats of the AOVs of each bin, which wavefrontDeepAovFloats() gives for the film's aovs().
+    std::uint32_t aovFloats = 0;
     // How far apart, in view depth, two fragments may lie and still share a bin.
     float mergeDistance = 0.001f;
 
+    std::size_t binFloats() const
+    {
+        return kKernelDeepBinFloats + std::size_t(aovFloats);
+    }
+
     std::size_t pixelFloats() const
     {
-        return kKernelDeepHeaderFloats + std::size_t(slotCount) * kKernelDeepBinFloats;
+        return kKernelDeepHeaderFloats + std::size_t(slotCount) * binFloats();
     }
 
     // Pixel (x, y)'s header, whose second float is how many of its bins are in use.
@@ -382,7 +429,7 @@ struct WavefrontDeepBins {
                std::uint32_t y,
                std::uint32_t bin) const
     {
-        return pixel(x, y) + kKernelDeepHeaderFloats + std::size_t(bin) * kKernelDeepBinFloats;
+        return pixel(x, y) + kKernelDeepHeaderFloats + std::size_t(bin) * binFloats();
     }
 };
 

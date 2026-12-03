@@ -15,7 +15,8 @@ import AovData;
 // a path takes by reflection and by refraction. aovs: the bits, at the kAov indices of AovData.slang,
 // of the AOVs in aovOut, the same at every bounce. aovLayout: the camera rays aovOut holds, which every
 // bounce writes at its path's pixel; the light group planes after the AOVs; the plane emission and
-// surfaces that show themselves go to, or kNoLightGroup. deep.x: nonzero for a deep frame, whose camera rays go on
+// surfaces that show themselves go to, or kNoLightGroup; when aovLayout.w is nonzero, the primId and instanceId of each hit follow
+// those planes, a float of each per camera ray. deep.x: nonzero for a deep frame, whose camera rays go on
 // through the surfaces that do not end them, each hit being a fragment DeepBins.slang records.
 struct ShadeParams
 {
@@ -865,11 +866,22 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
         return;
     addColor(id.x, path, shaded);
     addEmitted(path, shaded.xyz, params.aovLayout.z);
-    if (params.bounce.x > 0)
+    if (params.bounce.x > 0 && !onDeepChain(path))
         return;
-    depthOut[id.x] = windowDepth(alongRay);
-    primIdOut[id.x] = geometry.primId;
-    instanceIdOut[id.x] = instanceIds[instance];
+    // A deep frame's camera ray writes at every hit, each of which DeepBins.slang takes as a fragment.
+    const uint pixel = path.counters.x;
+
+    if (params.bounce.x == 0) {
+        depthOut[id.x] = windowDepth(alongRay);
+        primIdOut[id.x] = geometry.primId;
+        instanceIdOut[id.x] = instanceIds[instance];
+    }
+    if (params.aovLayout.w != 0) {
+        const uint at = lightGroupStart(params.aovs, params.aovLayout.y, params.aovLayout.x) + pixel;
+
+        aovOut[at] = asfloat(geometry.primId);
+        aovOut[at + params.aovLayout.x] = asfloat(instanceIds[instance]);
+    }
     if (params.aovs != 0)
-        writeDataAovs(id.x, geometry, instance, primitive, u, v, time, frame, worldPosition, geometric, hasShading, shading, albedo);
+        writeDataAovs(pixel, geometry, instance, primitive, u, v, time, frame, worldPosition, geometric, hasShading, shading, albedo);
 }

@@ -133,6 +133,7 @@ struct DeepBinsGlobals {
     KernelBuffer weights;
     KernelBuffer cameraRows;
     KernelBuffer bins;
+    KernelBuffer aovOut;
     const NATRON_NAMESPACE::KernelDeepBinsParams* params;
 };
 
@@ -269,7 +270,7 @@ runShadeSurfaceKernel(const KernelShadeParams& params,
     // The tile's own scan of the continuations tells which paths go on, so the flags are not read.
     std::vector<std::uint32_t> liveBounces(continues ? params.bounce[1] : 0);
     const std::array<KernelTableAddress, eKernelTableCount> addresses = tableAddresses(buffers);
-    const std::size_t aovFloats = static_cast<std::size_t>(params.aovLayout[0]) * (kernelDataAovFloats(params.aovs) + 3 * params.aovLayout[1]);
+    const std::size_t aovFloats = static_cast<std::size_t>(params.aovLayout[0]) * (kernelDataAovFloats(params.aovs) + 3 * params.aovLayout[1] + (params.aovLayout[3] != 0 ? 2 : 0));
     const bool splits = buffers.shadowLobes && ((params.aovs & kKernelLightingAovs) != 0 || params.aovLayout[1] != 0);
     ShadeSurfaceGlobals globals {
         { buffers.rays, count * kKernelRayArrays },
@@ -407,7 +408,9 @@ runDeepBinsKernel(const KernelDeepBinsParams& params,
                   std::uint32_t* nextPaths,
                   const float* weights,
                   const float* cameraRows,
-                  float* bins)
+                  float* bins,
+                  float* aovOut,
+                  std::size_t aovOutFloats)
 {
     const std::size_t count = params.count;
 
@@ -417,7 +420,7 @@ runDeepBinsKernel(const KernelDeepBinsParams& params,
 
     KernelVarying varying = varyingFor(count);
     const std::size_t pixels = static_cast<std::size_t>(params.filmWidth) * params.filmHeight;
-    const std::size_t pixelFloats = kKernelDeepHeaderFloats + static_cast<std::size_t>(params.slotCount) * kKernelDeepBinFloats;
+    const std::size_t pixelFloats = kKernelDeepHeaderFloats + static_cast<std::size_t>(params.slotCount) * (kKernelDeepBinFloats + params.binAovFloats);
     DeepBinsGlobals globals {
         { rays, count * kKernelRayArrays },
         { hitSurface, count * 3 },
@@ -429,6 +432,7 @@ runDeepBinsKernel(const KernelDeepBinsParams& params,
         { weights, count },
         { cameraRows, kKernelCameraRows },
         { bins, pixels * pixelFloats },
+        { aovOut, aovOut ? aovOutFloats : 0 },
         &params,
     };
 

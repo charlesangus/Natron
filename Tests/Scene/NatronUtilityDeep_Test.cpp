@@ -37,8 +37,10 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <vector>
@@ -62,14 +64,27 @@ const double kHalfSize = 2.;
 const double kCameraZ = 30.;
 const double kTolerance = 1e-3;
 
+WavefrontAovs
+defaultAovs()
+{
+    WavefrontAovs aovs = wavefrontBaseAovs();
+
+    aovs.set(UtilityAov::Deep, true);
+
+    return aovs;
+}
+
 // A film that keeps no colour and only the deep bins.
 class DeepFilm : public WavefrontFilm {
 public:
-    DeepFilm(std::uint32_t slotCount)
+    DeepFilm(std::uint32_t slotCount,
+             const WavefrontAovs& aovs = defaultAovs())
+        : _aovs(aovs)
     {
         _bins.width = kSize;
         _bins.height = kSize;
         _bins.slotCount = slotCount;
+        _bins.aovFloats = wavefrontDeepAovFloats(_aovs);
         _storage.assign(std::size_t(kSize) * kSize * _bins.pixelFloats(), 0.f);
         _bins.data = _storage.data();
     }
@@ -78,11 +93,12 @@ public:
 
     virtual WavefrontAovs aovs() const OVERRIDE
     {
-        WavefrontAovs aovs = wavefrontBaseAovs();
+        return _aovs;
+    }
 
-        aovs.set(UtilityAov::Deep, true);
-
-        return aovs;
+    const WavefrontDeepBins& bins() const
+    {
+        return _bins;
     }
 
     virtual const WavefrontDeepBins* deepBins() const OVERRIDE
@@ -120,7 +136,38 @@ public:
         return _bins.bin(x, y, bin)[kKernelDeepColor] / _bins.pixel(x, y)[kKernelDeepPixelWeight];
     }
 
+    // The weighted mean of component of aov over the fragments of the bin, for an AOV that adds weighted.
+    float aovMean(std::uint32_t x,
+                  std::uint32_t y,
+                  std::uint32_t bin,
+                  UtilityAov aov,
+                  std::uint32_t component) const
+    {
+        const float* at = _bins.bin(x, y, bin);
+
+        return at[kKernelDeepBinFloats + aovOffset(aov) + component] / at[kKernelDeepWeightSum];
+    }
+
+    // An id AOV of the bin, which the bin keeps as the bits of an int.
+    std::int32_t id(std::uint32_t x,
+                    std::uint32_t y,
+                    std::uint32_t bin,
+                    UtilityAov aov) const
+    {
+        std::int32_t value = 0;
+
+        std::memcpy(&value, _bins.bin(x, y, bin) + kKernelDeepBinFloats + aovOffset(aov), sizeof(value));
+
+        return value;
+    }
+
 private:
+    std::size_t aovOffset(UtilityAov aov) const
+    {
+        return kernelDataAovStart(wavefrontDeepAovs(_aovs), static_cast<std::uint32_t>(utilityAovIndex(aov)));
+    }
+
+    WavefrontAovs _aovs;
     WavefrontDeepBins _bins;
     std::vector<float> _storage;
 };
@@ -255,6 +302,73 @@ TEST_F(NatronUtilityDeep, OverflowMergesTheClosestPair)
             // The two merged fragments of one ray cover the pixel as one 50% card behind another does.
             EXPECT_NEAR(0.75, film.alpha(x, y, 0), kTolerance);
             EXPECT_NEAR(0.5, film.alpha(x, y, 1), kTolerance);
+        }
+    }
+}
+
+TEST_F(NatronUtilityDeep, EverySampleCarriesTheBoundNormalAndPrimId)
+{
+    addCard("Near", 0., 0.5f);
+    addCard("Far", -5., 0.5f);
+
+    WavefrontAovs aovs = defaultAovs();
+
+    aovs.set(UtilityAov::N, true);
+
+    DeepFilm film(32, aovs);
+
+    render(film);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            ASSERT_EQ(2u, film.used(x, y)) << x << ", " << y;
+            for (std::uint32_t bin = 0; bin < 2; ++bin) {
+                EXPECT_NEAR(0., film.aovMean(x, y, bin, UtilityAov::N, 0), kTolerance);
+                EXPECT_NEAR(0., film.aovMean(x, y, bin, UtilityAov::N, 1), kTolerance);
+                EXPECT_NEAR(1., std::fabs(film.aovMean(x, y, bin, UtilityAov::N, 2)), kTolerance);
+                EXPECT_EQ(static_cast<std::int32_t>(bin) + 1, film.id(x, y, bin, UtilityAov::PrimId));
+            }
+        }
+    }
+}
+
+TEST_F(NatronUtilityDeep, AMergedSampleKeepsTheIdOfTheHigherCoverage)
+{
+    addCard("A", 0., 0.3f);
+    addCard("B", -0.5, 0.7f);
+    addCard("C", -10., 0.5f);
+    addCard("D", -20., 0.5f);
+
+    DeepFilm film(3);
+
+    render(film);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            ASSERT_EQ(3u, film.used(x, y)) << x << ", " << y;
+            EXPECT_EQ(2, film.id(x, y, 0, UtilityAov::PrimId));
+            EXPECT_EQ(3, film.id(x, y, 1, UtilityAov::PrimId));
+            EXPECT_EQ(4, film.id(x, y, 2, UtilityAov::PrimId));
+        }
+    }
+}
+
+TEST_F(NatronUtilityDeep, WithNoAovsBoundABinIsItsBaseFloats)
+{
+    addCard("Near", 0., 0.5f);
+    addCard("Far", -5., 0.5f);
+
+    WavefrontAovs aovs;
+
+    aovs.set(UtilityAov::Deep, true);
+
+    DeepFilm film(32, aovs);
+
+    EXPECT_EQ(0u, wavefrontDeepAovFloats(aovs));
+    EXPECT_EQ(static_cast<std::size_t>(kKernelDeepBinFloats), film.bins().binFloats());
+    EXPECT_EQ(kKernelDeepHeaderFloats + 32 * static_cast<std::size_t>(kKernelDeepBinFloats), film.bins().pixelFloats());
+    render(film);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            EXPECT_EQ(2u, film.used(x, y)) << x << ", " << y;
         }
     }
 }

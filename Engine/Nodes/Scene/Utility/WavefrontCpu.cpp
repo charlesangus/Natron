@@ -207,7 +207,11 @@ renderTile(const WavefrontFrame& frame,
     // Shadow rays then take closest hits, so that a hole or a transmissive surface lets them go on.
     const bool resolveShadows = holes || transmission;
     const WavefrontDeepBins* deepBins = film.deepBins();
-    const bool deep = film.aovs().has(UtilityAov::Deep) && deepBins && deepBins->data && deepBins->width > 0 && deepBins->height > 0 && deepBins->slotCount > 0;
+    const WavefrontAovs wanted = film.aovs();
+    const bool deep = wanted.has(UtilityAov::Deep) && deepBins && deepBins->data && deepBins->width > 0 && deepBins->height > 0 && deepBins->slotCount > 0
+        && deepBins->aovFloats == wavefrontDeepAovFloats(wanted);
+    // The ids are not in aovOut's AOVs, so a deep frame that carries them has the shading write them after its planes.
+    const bool deepIds = deep && (wanted.has(UtilityAov::PrimId) || wanted.has(UtilityAov::InstanceId));
     // A deep camera ray goes on through every surface that lets it, whatever the frame's transmission.
     const std::uint32_t limit = wavefrontBounceLimit(frame, transmission || deep);
     KernelResolveParams resolveParams {};
@@ -230,16 +234,16 @@ renderTile(const WavefrontFrame& frame,
     buffers.primIdOut = primId.data();
     buffers.instanceIdOut = instanceId.data();
 
-    const WavefrontAovs wanted = film.aovs();
     const std::uint32_t dataAovs = wavefrontDataAovs(wanted);
     const std::uint32_t lightGroups = wavefrontLightGroupCount(wanted);
     const bool splits = wavefrontSplitsLighting(wanted);
-    std::vector<float> aovOut(count * wavefrontAovFloats(wanted));
+    std::vector<float> aovOut(count * (wavefrontAovFloats(wanted) + (deepIds ? 2 : 0)));
     const std::array<float, kKernelCameraRows * 4> cameraRows = wavefrontCameraRows(frame);
     const std::vector<std::uint32_t> groupPlanes = lightGroups > 0 ? wavefrontLightGroupPlanes(tables, wanted) : std::vector<std::uint32_t>();
 
     params.aovs = dataAovs;
     params.aovLayout[1] = lightGroups;
+    params.aovLayout[3] = deepIds ? 1u : 0u;
     params.aovLayout[2] = groupPlanes.empty() ? kKernelNoLightGroup : groupPlanes.back();
     buffers.aovOut = aovOut.empty() ? nullptr : aovOut.data();
     buffers.cameraRows = cameraRows.data();
@@ -290,8 +294,15 @@ renderTile(const WavefrontFrame& frame,
         deepParams.slotCount = deepBins->slotCount;
         deepParams.sampleTag = static_cast<std::uint32_t>(std::max(0, frame.sampling.sampleIndex)) + 1u;
         deepParams.mergeDistance = deepBins->mergeDistance;
+        deepParams.aovs = dataAovs;
+        deepParams.lightGroups = lightGroups;
+        deepParams.ids = deepIds ? 1u : 0u;
+        deepParams.aovRays = static_cast<std::uint32_t>(count);
+        deepParams.binAovs = wavefrontDeepAovs(wanted);
+        deepParams.closestAovs = wavefrontDeepClosestAovs(wanted);
+        deepParams.binAovFloats = deepBins->aovFloats;
         runDeepBinsKernel(deepParams, rayArrays, surface, ids, colorOut, reinterpret_cast<const std::uint32_t*>(paths), nextRays.data(),
-                          reinterpret_cast<std::uint32_t*>(nextPaths.data()), weights.data(), cameraRows.data(), deepBins->data);
+                          reinterpret_cast<std::uint32_t*>(nextPaths.data()), weights.data(), cameraRows.data(), deepBins->data, aovOut.data(), aovOut.size());
     };
 
     // Shades n hits into colorOut, every light batch, and on the first queues each path's next ray.

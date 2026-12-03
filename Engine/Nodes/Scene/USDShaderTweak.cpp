@@ -1,0 +1,1255 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "USDShaderTweak.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include <QCoreApplication>
+#include <QString>
+#include <QStringList>
+#include <QtConcurrentRun>
+
+#include <pxr/base/gf/vec2i.h>
+#include <pxr/base/gf/vec3i.h>
+#include <pxr/base/gf/vec4i.h>
+
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
+#include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SchemaKnobMapper.h"
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Project.h"
+#include "Engine/ScenePayload.h"
+#include "Serialization/KnobSerialization.h"
+#include "Serialization/NodeSerialization.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+const char* const kDefaultTweakType = "float";
+
+const std::string kInputsPrefix("inputs:");
+
+// Stands for the filter keeping only materials, so the pattern cache can tell its matches apart.
+const U64 kMaterialFilterKey = 0x5348545745414bULL;
+
+// Past this many, the warnings are summed up in one line.
+const int kMaxWarnings = 12;
+
+USDShaderTweak::PickHandler&
+pickHandler()
+{
+    static USDShaderTweak::PickHandler handler;
+
+    return handler;
+}
+
+std::string
+rowLabel(int id,
+         const char* suffix)
+{
+    return QString::fromUtf8("Tweak %1 %2").arg(id).arg(QString::fromUtf8(suffix)).toStdString();
+}
+
+std::string
+stripInputsPrefix(const std::string& name)
+{
+    const std::string trimmed = QString::fromStdString(name).trimmed().toStdString();
+    if (trimmed.compare(0, kInputsPrefix.size(), kInputsPrefix) == 0) {
+        return trimmed.substr(kInputsPrefix.size());
+    }
+
+    return trimmed;
+}
+
+template <typename T>
+T
+combineScalar(const T& a,
+              const T& b,
+              USDShaderTweak::ModeEnum mode)
+{
+    return (mode == USDShaderTweak::eModeAdd) ? T(a + b) : T(a * b);
+}
+
+// Componentwise, so a colour multiplies channel by channel.
+template <typename V>
+V
+combineVector(const V& a,
+              const V& b,
+              USDShaderTweak::ModeEnum mode)
+{
+    V result;
+    for (std::size_t i = 0; i < V::dimension; ++i) {
+        result[i] = (mode == USDShaderTweak::eModeAdd) ? (a[i] + b[i]) : (a[i] * b[i]);
+    }
+
+    return result;
+}
+
+template <typename T>
+bool
+tryScalar(const PXR_NS::VtValue& base,
+          const PXR_NS::VtValue& operand,
+          USDShaderTweak::ModeEnum mode,
+          PXR_NS::VtValue* result)
+{
+    if (!base.IsHolding<T>() || !operand.IsHolding<T>()) {
+        return false;
+    }
+    *result = PXR_NS::VtValue(combineScalar<T>(base.UncheckedGet<T>(), operand.UncheckedGet<T>(), mode));
+
+    return true;
+}
+
+template <typename V>
+bool
+tryVector(const PXR_NS::VtValue& base,
+          const PXR_NS::VtValue& operand,
+          USDShaderTweak::ModeEnum mode,
+          PXR_NS::VtValue* result)
+{
+    if (!base.IsHolding<V>() || !operand.IsHolding<V>()) {
+        return false;
+    }
+    *result = PXR_NS::VtValue(combineVector<V>(base.UncheckedGet<V>(), operand.UncheckedGet<V>(), mode));
+
+    return true;
+}
+
+// base combined with operand, both of the same type; empty for a type add and multiply do not apply to.
+PXR_NS::VtValue
+combine(const PXR_NS::VtValue& base,
+        const PXR_NS::VtValue& operand,
+        USDShaderTweak::ModeEnum mode)
+{
+    PXR_NS::VtValue result;
+
+    (void)(tryScalar<int>(base, operand, mode, &result) || tryScalar<unsigned int>(base, operand, mode, &result) || tryScalar<float>(base, operand, mode, &result) || tryScalar<double>(base, operand, mode, &result) || tryScalar<PXR_NS::GfHalf>(base, operand, mode, &result) || tryVector<PXR_NS::GfVec2f>(base, operand, mode, &result) || tryVector<PXR_NS::GfVec3f>(base, operand, mode, &result) || tryVector<PXR_NS::GfVec4f>(base, operand, mode, &result) || tryVector<PXR_NS::GfVec2d>(base, operand, mode, &result) || tryVector<PXR_NS::GfVec3d>(base, operand, mode, &result) || tryVector<PXR_NS::GfVec4d>(base, operand, mode, &result) || tryVector<PXR_NS::GfVec2h>(base, operand, mode, &result) || tryVector<PXR_NS::GfVec3h>(base, operand, mode, &result) || tryVector<PXR_NS::GfVec4h>(base, operand, mode, &result) || tryVector<PXR_NS::GfVec2i>(base, operand, mode, &result) || tryVector<PXR_NS::GfVec3i>(base, operand, mode, &result) || tryVector<PXR_NS::GfVec4i>(base, operand, mode, &result));
+
+    return result;
+}
+
+bool
+isArithmetic(const PXR_NS::TfType& type)
+{
+    return (type == PXR_NS::TfType::Find<int>()) || (type == PXR_NS::TfType::Find<unsigned int>()) || (type == PXR_NS::TfType::Find<float>()) || (type == PXR_NS::TfType::Find<double>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfHalf>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfVec2f>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfVec3f>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfVec4f>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfVec2d>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfVec3d>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfVec4d>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfVec2h>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfVec3h>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfVec4h>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfVec2i>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfVec3i>()) || (type == PXR_NS::TfType::Find<PXR_NS::GfVec4i>());
+}
+
+// value as a value of type, or empty when USD has no cast between them.
+PXR_NS::VtValue
+castTo(const PXR_NS::VtValue& value,
+       const PXR_NS::TfType& type)
+{
+    if (value.IsEmpty() || (value.GetType() == type)) {
+        return value;
+    }
+
+    return PXR_NS::VtValue::CastToTypeid(value, type.GetTypeid());
+}
+
+// The instance whose proxy prim is, for naming it.
+PXR_NS::SdfPath
+getInstanceOf(PXR_NS::UsdPrim prim)
+{
+    while (prim && prim.IsInstanceProxy()) {
+        prim = prim.GetParent();
+    }
+
+    return prim ? prim.GetPath() : PXR_NS::SdfPath();
+}
+
+bool
+isMaterial(const PXR_NS::UsdPrim& prim)
+{
+    return prim.IsA<PXR_NS::UsdShadeMaterial>();
+}
+
+// One step of the tweak of an input.
+struct Op {
+    int rowId = 0;
+    USDShaderTweak::ModeEnum mode = USDShaderTweak::eModeReplace;
+    SchemaKnobMapper::AttributeKnob description;
+    KnobIPtr value;
+};
+
+// An input the node authors, with the rows on it in list order.
+struct Target {
+    PXR_NS::SdfPath prim;
+    PXR_NS::TfToken name;
+    PXR_NS::SdfValueTypeName type;
+    bool uniform = false;
+    PXR_NS::UsdAttribute upstream;
+    std::vector<Op> ops;
+};
+
+// A row's knobs, read once per render.
+struct RowState {
+    int id = 0;
+    std::string shader;
+    std::string input;
+    USDShaderTweak::ModeEnum mode = USDShaderTweak::eModeReplace;
+    SchemaKnobMapper::AttributeKnob description;
+    KnobIPtr value;
+};
+
+void
+setKnobValue(const KnobIPtr& knob,
+             const std::vector<double>& numbers,
+             const std::string& text)
+{
+    if (!knob || dynamic_cast<KnobChoice*>(knob.get())) {
+        return;
+    }
+    if (Knob<bool>* isBool = dynamic_cast<Knob<bool>*>(knob.get())) {
+        if (!numbers.empty()) {
+            (void)isBool->setValue(numbers[0] != 0., ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
+        }
+    } else if (Knob<int>* isInt = dynamic_cast<Knob<int>*>(knob.get())) {
+        if (!numbers.empty()) {
+            (void)isInt->setValue((int)std::lround(numbers[0]), ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
+        }
+    } else if (Knob<double>* isDouble = dynamic_cast<Knob<double>*>(knob.get())) {
+        const int count = std::min((int)numbers.size(), isDouble->getDimension());
+        for (int i = 0; i < count; ++i) {
+            (void)isDouble->setValue(numbers[i], ViewSpec::all(), i, eValueChangedReasonNatronInternalEdited, nullptr);
+        }
+    } else if (Knob<std::string>* isString = dynamic_cast<Knob<std::string>*>(knob.get())) {
+        (void)isString->setValue(text, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
+    }
+}
+} // anonymous namespace
+
+USDShaderTweak::USDShaderTweak(NodePtr node)
+    : NativeEffectBase(node)
+    , _nextId(1)
+    , _applying(false)
+    , _guiRefreshPending(false)
+    , _lookupGeneration(0)
+{
+}
+
+USDShaderTweak::~USDShaderTweak()
+{
+}
+
+const NodeSpec*
+USDShaderTweak::nodeSpec() const
+{
+    return staticNodeSpec<kNodeSpec>();
+}
+
+void
+USDShaderTweak::setPickHandler(const PickHandler& handler)
+{
+    pickHandler() = handler;
+}
+
+std::string
+USDShaderTweak::getRowKnobName(int id,
+                               const char* suffix)
+{
+    return std::string(kUSDShaderTweakRowPrefix) + std::to_string(id) + suffix;
+}
+
+void
+USDShaderTweak::initializeKnobs()
+{
+    KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
+
+    _materialPattern.create(this, page, kUSDShaderTweakParamMaterialPattern, tr("Material Pattern"),
+                            tr("The materials whose shaders the node edits. Prims the pattern matches that are not materials "
+                               "are left out."));
+
+    KnobBoolPtr ignoreMissing = createKnob<KnobBool>(tr("Ignore Missing"));
+    ignoreMissing->setName(kUSDShaderTweakParamIgnoreMissing);
+    ignoreMissing->setHintToolTip(tr("Leaves out without a warning the matched materials that lack a tweak's shader or "
+                                     "input, for a pattern matching materials built from different shaders."));
+    ignoreMissing->setDefaultValue(false);
+    ignoreMissing->setAnimationEnabled(false);
+    page->addKnob(ignoreMissing);
+    _ignoreMissing = ignoreMissing;
+
+    KnobGroupPtr tweaks = createKnob<KnobGroup>(tr("Tweaks"));
+    tweaks->setName(kUSDShaderTweakParamTweaks);
+    tweaks->setHintToolTip(tr("One row per shader input: the shader under the material, the input, how the value "
+                              "combines with the input's own, and the value. Rows on the same input apply in "
+                              "list order."));
+    tweaks->setDefaultValue(true);
+    page->addKnob(tweaks);
+    _tweaksGroup = tweaks;
+
+    KnobButtonPtr addTweak = createKnob<KnobButton>(tr("Add Tweak"));
+    addTweak->setName(kUSDShaderTweakParamAddTweak);
+    addTweak->setHintToolTip(tr("Adds an empty row, of a float value until its input is found on the input scene."));
+    addTweak->setEvaluateOnChange(false);
+    addTweak->setAddNewLine(false);
+    tweaks->addKnob(addTweak);
+    _addTweak = addTweak;
+
+    KnobButtonPtr pickInput = createKnob<KnobButton>(tr("Pick Input"));
+    pickInput->setName(kUSDShaderTweakParamPickInput);
+    pickInput->setHintToolTip(tr("Lists the materials of the input scene, their shaders and the shaders' inputs, and "
+                                 "adds a row for the input picked, of its type and set to its value."));
+    pickInput->setEvaluateOnChange(false);
+    tweaks->addKnob(pickInput);
+    _pickInput = pickInput;
+
+    KnobStringPtr tweakList = createKnob<KnobString>(tr("Tweak List"));
+    tweakList->setName(kUSDShaderTweakParamTweakList);
+    tweakList->setHintToolTip(tr("The rows, one per line as their id and value type, saved so that loading the project "
+                                 "builds them before their values load."));
+    tweakList->setAnimationEnabled(false);
+    tweakList->setEvaluateOnChange(false);
+    tweakList->setSecret(true);
+    page->addKnob(tweakList);
+    _tweakList = tweakList;
+} // USDShaderTweak::initializeKnobs
+
+std::vector<USDShaderTweak::RowSpec>
+USDShaderTweak::decodeTweakList(const std::string& text)
+{
+    std::vector<RowSpec> rows;
+    std::set<int> seen;
+    std::istringstream lines(text);
+    std::string line;
+
+    while (std::getline(lines, line)) {
+        const std::size_t tab = line.find('\t');
+        if (tab == std::string::npos) {
+            continue;
+        }
+        bool ok = false;
+        const int id = QString::fromStdString(line.substr(0, tab)).trimmed().toInt(&ok);
+        if (!ok || (id <= 0) || !seen.insert(id).second) {
+            continue;
+        }
+        RowSpec row;
+        row.id = id;
+        row.typeName = QString::fromStdString(line.substr(tab + 1)).trimmed().toStdString();
+        rows.push_back(row);
+    }
+
+    return rows;
+}
+
+std::string
+USDShaderTweak::encodeTweakList(const std::vector<RowSpec>& rows)
+{
+    std::string text;
+
+    for (const RowSpec& row : rows) {
+        text += std::to_string(row.id) + "\t" + row.typeName + "\n";
+    }
+
+    return text;
+}
+
+KnobIPtr
+USDShaderTweak::createValueKnob(int id,
+                                const std::string& typeName,
+                                std::string* builtType)
+{
+    SchemaKnobMapper::AttributeKnob description;
+
+    if (!SchemaKnobMapper::describeValueType(typeName, &description) && !SchemaKnobMapper::describeValueType(kDefaultTweakType, &description)) {
+        return KnobIPtr();
+    }
+    KnobIPtr value = SchemaKnobMapper::createKnob(this, description, getRowKnobName(id, kUSDShaderTweakRowValue));
+    if (!value) {
+        return value;
+    }
+    value->setLabel(rowLabel(id, kUSDShaderTweakRowValue));
+    value->setHintToolTip(tr("The value, of the input's type (%1): what replaces the input's value, is added to it or "
+                             "multiplies it, component by component.")
+                              .arg(QString::fromStdString(description.typeName))
+                              .toStdString());
+    *builtType = description.typeName;
+
+    return value;
+}
+
+USDShaderTweak::Row
+USDShaderTweak::createRow(int id,
+                          const std::string& typeName)
+{
+    Row row;
+    row.id = id;
+    KnobGroupPtr group = _tweaksGroup.lock();
+    if (!group) {
+        return row;
+    }
+
+    KnobBoolPtr enabled = AppManager::createKnob<KnobBool>(this, rowLabel(id, kUSDShaderTweakRowEnabled));
+    enabled->setName(getRowKnobName(id, kUSDShaderTweakRowEnabled));
+    enabled->setHintToolTip(tr("Whether the row applies.").toStdString());
+    enabled->setDefaultValue(true);
+    enabled->setAnimationEnabled(false);
+    enabled->setAddNewLine(false);
+    group->addKnob(enabled);
+    row.enabled = enabled;
+
+    KnobStringPtr shader = AppManager::createKnob<KnobString>(this, rowLabel(id, kUSDShaderTweakRowShader));
+    shader->setName(getRowKnobName(id, kUSDShaderTweakRowShader));
+    shader->setHintToolTip(tr("The shader's path relative to the material (Surface, or Network/Texture), empty for the "
+                              "material's own interface inputs.")
+                               .toStdString());
+    shader->setAnimationEnabled(false);
+    shader->setAddNewLine(false);
+    group->addKnob(shader);
+    row.shader = shader;
+
+    KnobStringPtr input = AppManager::createKnob<KnobString>(this, rowLabel(id, kUSDShaderTweakRowInput));
+    input->setName(getRowKnobName(id, kUSDShaderTweakRowInput));
+    input->setHintToolTip(tr("The input's name, with or without inputs: (roughness, diffuseColor).").toStdString());
+    input->setAnimationEnabled(false);
+    input->setAddNewLine(false);
+    group->addKnob(input);
+    row.input = input;
+
+    KnobChoicePtr mode = AppManager::createKnob<KnobChoice>(this, rowLabel(id, kUSDShaderTweakRowMode));
+    mode->setName(getRowKnobName(id, kUSDShaderTweakRowMode));
+    mode->setHintToolTip(tr("Replace sets the input to the value; Add adds the value to the input's own and Multiply "
+                            "multiplies it, component by component, for number, vector and colour inputs only.")
+                             .toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("replace", tr("Replace").toStdString(), ""));
+        options.push_back(ChoiceOption("add", tr("Add").toStdString(), ""));
+        options.push_back(ChoiceOption("multiply", tr("Multiply").toStdString(), ""));
+        mode->populateChoices(options);
+    }
+    mode->setDefaultValue((int)eModeReplace);
+    mode->setAnimationEnabled(false);
+    mode->setAddNewLine(false);
+    group->addKnob(mode);
+    row.mode = mode;
+
+    KnobButtonPtr remove = AppManager::createKnob<KnobButton>(this, rowLabel(id, kUSDShaderTweakRowRemove));
+    remove->setName(getRowKnobName(id, kUSDShaderTweakRowRemove));
+    remove->setHintToolTip(tr("Removes the row.").toStdString());
+    remove->setEvaluateOnChange(false);
+    group->addKnob(remove);
+    row.remove = remove;
+
+    KnobIPtr value = createValueKnob(id, typeName, &row.typeName);
+    if (value) {
+        group->addKnob(value);
+    }
+    row.value = value;
+
+    return row;
+} // USDShaderTweak::createRow
+
+void
+USDShaderTweak::deleteRow(const Row& row)
+{
+    const KnobIPtr knobs[] = {
+        row.enabled.lock(),
+        row.shader.lock(),
+        row.input.lock(),
+        row.mode.lock(),
+        row.remove.lock(),
+        row.value.lock(),
+    };
+
+    for (const KnobIPtr& knob : knobs) {
+        if (knob) {
+            deleteKnob(knob.get(), false);
+        }
+    }
+}
+
+void
+USDShaderTweak::applyTweakList(const std::vector<RowSpec>& specs)
+{
+    if (_applying) {
+        return;
+    }
+    _applying = true;
+
+    std::vector<Row> previous;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        previous = _rows;
+    }
+    std::map<int, Row> byId;
+    for (const Row& row : previous) {
+        byId[row.id] = row;
+    }
+
+    bool rebuilt = false;
+    std::vector<Row> rows;
+    std::set<int> kept;
+    for (const RowSpec& spec : specs) {
+        std::map<int, Row>::iterator found = byId.find(spec.id);
+        if (found == byId.end()) {
+            rows.push_back(createRow(spec.id, spec.typeName));
+            rebuilt = true;
+        } else {
+            rows.push_back(found->second);
+            kept.insert(spec.id);
+        }
+        _nextId = std::max(_nextId, spec.id + 1);
+    }
+    for (const Row& row : previous) {
+        if (!kept.count(row.id)) {
+            deleteRow(row);
+            rebuilt = true;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        _rows = rows;
+    }
+    _applying = false;
+
+    // A kept row whose type changed rebuilds its Value knob in place.
+    for (const RowSpec& spec : specs) {
+        if (kept.count(spec.id)) {
+            rebuilt = setTweakType(spec.id, spec.typeName) || rebuilt;
+        }
+    }
+
+    std::vector<RowSpec> built;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        for (const Row& row : _rows) {
+            RowSpec spec;
+            spec.id = row.id;
+            spec.typeName = row.typeName;
+            built.push_back(spec);
+        }
+    }
+    const KnobStringPtr tweakList = _tweakList.lock();
+    const std::string text = encodeTweakList(built);
+    if (tweakList && (tweakList->getValue() != text)) {
+        _applying = true;
+        (void)tweakList->setValue(text, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
+        _applying = false;
+    }
+    if (!rebuilt) {
+        return;
+    }
+    NodePtr node = getNode();
+    if (node) {
+        node->markHashDirty();
+    }
+    scheduleGuiRefresh();
+} // USDShaderTweak::applyTweakList
+
+bool
+USDShaderTweak::setTweakType(int id,
+                             const std::string& typeName)
+{
+    SchemaKnobMapper::AttributeKnob description;
+    if (!SchemaKnobMapper::describeValueType(typeName, &description)) {
+        return false;
+    }
+    Row row;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        std::vector<Row>::const_iterator found = std::find_if(_rows.begin(), _rows.end(), [id](const Row& r) { return r.id == id; });
+        if (found == _rows.end()) {
+            return false;
+        }
+        row = *found;
+    }
+    const KnobIPtr old = row.value.lock();
+    if (old && (row.typeName == description.typeName)) {
+        return false;
+    }
+    KnobGroupPtr group = _tweaksGroup.lock();
+    if (!group) {
+        return false;
+    }
+    int index = -1;
+    if (old) {
+        const std::vector<KnobIPtr> children = group->getChildren();
+        for (std::size_t i = 0; i < children.size(); ++i) {
+            if (children[i] == old) {
+                index = (int)i;
+                break;
+            }
+        }
+        deleteKnob(old.get(), false);
+    }
+    std::string built;
+    KnobIPtr value = createValueKnob(id, description.typeName, &built);
+    if (!value) {
+        return false;
+    }
+    if (index >= 0) {
+        group->insertKnob(index, value);
+    } else {
+        group->addKnob(value);
+    }
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        for (Row& r : _rows) {
+            if (r.id == id) {
+                r.typeName = built;
+                r.value = value;
+            }
+        }
+    }
+    if (!_applying) {
+        const KnobStringPtr tweakList = _tweakList.lock();
+        std::vector<RowSpec> specs;
+        {
+            std::lock_guard<std::mutex> l(_rowsLock);
+            for (const Row& r : _rows) {
+                RowSpec spec;
+                spec.id = r.id;
+                spec.typeName = r.typeName;
+                specs.push_back(spec);
+            }
+        }
+        if (tweakList) {
+            _applying = true;
+            (void)tweakList->setValue(encodeTweakList(specs), ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
+            _applying = false;
+        }
+        NodePtr node = getNode();
+        if (node) {
+            node->markHashDirty();
+        }
+        scheduleGuiRefresh();
+    }
+
+    return true;
+} // USDShaderTweak::setTweakType
+
+void
+USDShaderTweak::scheduleGuiRefresh()
+{
+    // Deferred: the knob that triggered the rebuild may be the one whose GUI is being edited.
+    if (!qApp || _guiRefreshPending.exchange(true)) {
+        return;
+    }
+    NodeWPtr weakNode = getNode();
+    QMetaObject::invokeMethod(qApp, [weakNode]() {
+        NodePtr node = weakNode.lock();
+        USDShaderTweak* effect = node ? dynamic_cast<USDShaderTweak*>( node->getEffectInstance().get() ) : NULL;
+        if (!effect) {
+            return;
+        }
+        effect->_guiRefreshPending.store(false);
+        effect->recreateKnobs(true); }, Qt::QueuedConnection);
+}
+
+int
+USDShaderTweak::addTweak(const std::string& shader,
+                         const std::string& input,
+                         const std::string& typeName,
+                         const std::vector<double>& numbers,
+                         const std::string& text)
+{
+    std::vector<RowSpec> specs;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        for (const Row& r : _rows) {
+            RowSpec spec;
+            spec.id = r.id;
+            spec.typeName = r.typeName;
+            specs.push_back(spec);
+        }
+    }
+    RowSpec added;
+    added.id = _nextId;
+    added.typeName = typeName.empty() ? std::string(kDefaultTweakType) : typeName;
+    specs.push_back(added);
+    applyTweakList(specs);
+
+    Row row;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        std::vector<Row>::const_iterator found = std::find_if(_rows.begin(), _rows.end(), [&added](const Row& r) { return r.id == added.id; });
+        if (found == _rows.end()) {
+            return 0;
+        }
+        row = *found;
+    }
+    // The row's type is the one given: no lookup should replace it.
+    _applying = true;
+    if (KnobStringPtr shaderKnob = row.shader.lock()) {
+        (void)shaderKnob->setValue(QString::fromStdString(shader).trimmed().toStdString(), ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
+    }
+    if (KnobStringPtr inputKnob = row.input.lock()) {
+        (void)inputKnob->setValue(stripInputsPrefix(input), ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, nullptr);
+    }
+    setKnobValue(row.value.lock(), numbers, text);
+    _applying = false;
+
+    return added.id;
+} // USDShaderTweak::addTweak
+
+void
+USDShaderTweak::removeTweak(int id)
+{
+    std::vector<RowSpec> specs;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        for (const Row& r : _rows) {
+            if (r.id == id) {
+                continue;
+            }
+            RowSpec spec;
+            spec.id = r.id;
+            spec.typeName = r.typeName;
+            specs.push_back(spec);
+        }
+    }
+    applyTweakList(specs);
+}
+
+std::vector<int>
+USDShaderTweak::getTweakIds() const
+{
+    std::vector<int> ids;
+    std::lock_guard<std::mutex> l(_rowsLock);
+
+    for (const Row& row : _rows) {
+        ids.push_back(row.id);
+    }
+
+    return ids;
+}
+
+std::string
+USDShaderTweak::getTweakType(int id) const
+{
+    std::lock_guard<std::mutex> l(_rowsLock);
+
+    for (const Row& row : _rows) {
+        if (row.id == id) {
+            return row.typeName;
+        }
+    }
+
+    return std::string();
+}
+
+bool
+USDShaderTweak::knobChanged(KnobI* k,
+                            ValueChangedReasonEnum reason,
+                            ViewSpec /*view*/,
+                            double /*time*/,
+                            bool /*originatedFromMainThread*/)
+{
+    const KnobStringPtr tweakList = _tweakList.lock();
+
+    if (tweakList && (k == tweakList.get())) {
+        if (!_applying) {
+            applyTweakList(decodeTweakList(tweakList->getValue()));
+        }
+
+        return true;
+    }
+    if (k == _addTweak.lock().get()) {
+        (void)addTweak(std::string(), std::string(), kDefaultTweakType);
+
+        return true;
+    }
+    if (k == _pickInput.lock().get()) {
+        const PickHandler& handler = pickHandler();
+        if (handler) {
+            handler(getNode());
+        }
+
+        return true;
+    }
+
+    std::vector<Row> rows;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        rows = _rows;
+    }
+    const bool edited = (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonNatronGuiEdited) || (reason == eValueChangedReasonNatronInternalEdited);
+    for (const Row& row : rows) {
+        if (k == row.remove.lock().get()) {
+            const int id = row.id;
+            // Deferred: the row's own button is the knob being handled.
+            if (qApp) {
+                NodeWPtr weakNode = getNode();
+                QMetaObject::invokeMethod(qApp, [weakNode, id]() {
+                    NodePtr node = weakNode.lock();
+                    USDShaderTweak* effect = node ? dynamic_cast<USDShaderTweak*>( node->getEffectInstance().get() ) : NULL;
+                    if (effect) {
+                        effect->removeTweak(id);
+                    } }, Qt::QueuedConnection);
+            } else {
+                removeTweak(id);
+            }
+
+            return true;
+        }
+        if (edited && !_applying && ((k == row.shader.lock().get()) || (k == row.input.lock().get()))) {
+            startTypeLookup(row.id);
+
+            return true;
+        }
+    }
+
+    return false;
+} // USDShaderTweak::knobChanged
+
+// Builds the saved rows before the saved values load, so the values land in knobs of their type.
+void
+USDShaderTweak::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization)
+{
+    const KnobStringPtr tweakList = _tweakList.lock();
+
+    if (!serialization || !tweakList) {
+        return;
+    }
+    std::string text;
+    for (const Serialization::KnobSerialization& saved : serialization->knobs) {
+        if (saved.name != kUSDShaderTweakParamTweakList) {
+            continue;
+        }
+        const Serialization::KnobSerialization knob = completeKnobSerializationForKnob(*tweakList, saved);
+        if (!knob.dimensions.empty() && knob.dimensions[0].value) {
+            if (const std::string* value = std::get_if<std::string>(&*knob.dimensions[0].value)) {
+                text = *value;
+            }
+        }
+        break;
+    }
+    applyTweakList(decodeTweakList(text));
+}
+
+void
+USDShaderTweak::onKnobsLoaded()
+{
+    const KnobStringPtr tweakList = _tweakList.lock();
+
+    if (tweakList) {
+        applyTweakList(decodeTweakList(tweakList->getValue()));
+    }
+}
+
+void
+USDShaderTweak::startTypeLookup(int id)
+{
+    AppInstancePtr app = getApp();
+    // A saved type must survive the load, which connects inputs and sets every knob.
+    if (!app || !app->getProject() || app->getProject()->isLoadingProject()) {
+        return;
+    }
+    Row row;
+    {
+        std::lock_guard<std::mutex> l(_rowsLock);
+        std::vector<Row>::const_iterator found = std::find_if(_rows.begin(), _rows.end(), [id](const Row& r) { return r.id == id; });
+        if (found == _rows.end()) {
+            return;
+        }
+        row = *found;
+    }
+    const KnobStringPtr shaderKnob = row.shader.lock();
+    const KnobStringPtr inputKnob = row.input.lock();
+    if (!shaderKnob || !inputKnob) {
+        return;
+    }
+    const int generation = ++_lookupGeneration;
+    const std::string pattern = _materialPattern.getExpression();
+    const std::string shader = QString::fromStdString(shaderKnob->getValue()).trimmed().toStdString();
+    const std::string input = stripInputsPrefix(inputKnob->getValue());
+    EffectInstancePtr upstream = getInput(0);
+    if (!upstream || PrimSelector::isBlank(pattern) || input.empty() || (!shader.empty() && (shader[0] == '/'))) {
+        return;
+    }
+    // Without a showing viewer there is no load set the user chose, and the lookup must not load payloads on its own.
+    SceneEvaluationContext context;
+    if (!SceneNodeAuthoring::getShowingViewerContext(this, &context)) {
+        return;
+    }
+    const double time = getCurrentTime();
+    NodeWPtr weakNode = getNode();
+    const EffectInstanceWPtr weakInput = upstream;
+    upstream.reset();
+
+    QtConcurrent::run([weakInput, weakNode, generation, id, pattern, shader, input, time, context]() {
+        std::string typeName;
+        {
+            // The worker may hold the last reference to the input; it is released on the main thread.
+            SceneNodeAuthoring::EffectReleasedOnMainThread held(weakInput.lock());
+            if (!held.get()) {
+                return;
+            }
+            ScenePayload scene;
+            std::string lookupError;
+            if ((held.get()->evaluateScene(EvaluateSceneArgs(time, ViewIdx(0), context), &scene, &lookupError) != eRenderRoIRetCodeOk) || scene.isEmpty()) {
+                return;
+            }
+            PrimPatternCache cache;
+            SceneQueryPool::Lease lease;
+            SceneNodeAuthoring::PatternMatches found;
+            if (!SceneNodeAuthoring::matchPattern(&cache, scene, pattern, context, kMaterialFilterKey, isMaterial, &lease, &found, &lookupError, true)) {
+                return;
+            }
+            if (!lease.isValid()) {
+                lease = SceneQueryPool::instance().borrow(scene, context.loadSet, &lookupError);
+            }
+            PXR_NS::UsdStageRefPtr stage = lease.getStage();
+            if (!stage || !PXR_NS::SdfPath::IsValidNamespacedIdentifier(kInputsPrefix + input) || (!shader.empty() && !PXR_NS::SdfPath::IsValidPathString(shader))) {
+                return;
+            }
+            const PXR_NS::TfToken name(kInputsPrefix + input);
+            for (const PXR_NS::SdfPath& material : found.paths) {
+                const PXR_NS::SdfPath path = shader.empty() ? material : material.AppendPath(PXR_NS::SdfPath(shader));
+                const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+                const PXR_NS::UsdAttribute attribute = prim ? prim.GetAttribute(name) : PXR_NS::UsdAttribute();
+                if (attribute) {
+                    typeName = attribute.GetTypeName().GetAsToken().GetString();
+                    break;
+                }
+            }
+        }
+        SchemaKnobMapper::AttributeKnob description;
+        if (typeName.empty() || !SchemaKnobMapper::describeValueType(typeName, &description) || !qApp) {
+            return;
+        }
+        QMetaObject::invokeMethod(qApp, [weakNode, generation, id, typeName]() {
+            NodePtr node = weakNode.lock();
+            USDShaderTweak* effect = node ? dynamic_cast<USDShaderTweak*>( node->getEffectInstance().get() ) : NULL;
+            if (!effect || (effect->_lookupGeneration.load() != generation)) {
+                return;
+            }
+            (void)effect->setTweakType(id, typeName); }, Qt::QueuedConnection);
+    });
+} // USDShaderTweak::startTypeLookup
+
+StatusEnum
+USDShaderTweak::renderScene(const SceneRenderActionArgs& args,
+                            ScenePayload* outputScene,
+                            std::string* errorMessage)
+{
+    const ScenePayload upstream = args.getInputScene(0);
+    const std::string pattern = _materialPattern.getExpression();
+    const KnobBoolPtr ignoreKnob = _ignoreMissing.lock();
+    const bool ignoreMissing = ignoreKnob && ignoreKnob->getValue();
+
+    std::vector<RowState> rows;
+    {
+        std::vector<Row> snapshot;
+        {
+            std::lock_guard<std::mutex> l(_rowsLock);
+            snapshot = _rows;
+        }
+        for (const Row& row : snapshot) {
+            const KnobBoolPtr enabled = row.enabled.lock();
+            const KnobStringPtr shader = row.shader.lock();
+            const KnobStringPtr input = row.input.lock();
+            const KnobChoicePtr mode = row.mode.lock();
+            RowState state;
+            state.value = row.value.lock();
+            if (!enabled || !shader || !input || !mode || !state.value || !enabled->getValue()) {
+                continue;
+            }
+            if (!SchemaKnobMapper::describeValueType(row.typeName, &state.description)) {
+                continue;
+            }
+            state.id = row.id;
+            state.shader = QString::fromStdString(shader->getValue()).trimmed().toStdString();
+            state.input = stripInputsPrefix(input->getValue());
+            const int modeIndex = mode->getValue();
+            state.mode = (modeIndex == (int)eModeAdd) ? eModeAdd : ((modeIndex == (int)eModeMultiply) ? eModeMultiply : eModeReplace);
+            if (state.input.empty()) {
+                continue;
+            }
+            rows.push_back(state);
+        }
+    }
+
+    if (!PrimSelector::validate(pattern, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+    if (upstream.isEmpty() || PrimSelector::isBlank(pattern) || rows.empty()) {
+        *outputScene = upstream;
+        clearPersistentMessage(false);
+
+        return eStatusOK;
+    }
+
+    QStringList warnings;
+    std::vector<Target> targets;
+    SceneNodeAuthoring::PatternMatches found;
+    SceneQueryPool::Lease lease;
+    if (!SceneNodeAuthoring::matchPattern(&_matches, upstream, pattern, args.context, kMaterialFilterKey, isMaterial, &lease, &found, errorMessage, true)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+    if (found.paths.empty()) {
+        *outputScene = upstream;
+        setPersistentMessage(eMessageTypeWarning,
+                             SceneNodeAuthoring::describeNoMatch(pattern, found, tr("no material matched, so the scene is passed through unchanged").toStdString()));
+
+        return eStatusOK;
+    }
+    if (!lease.isValid()) {
+        lease = SceneQueryPool::instance().borrow(upstream, args.context.loadSet, errorMessage);
+    }
+    // Held until the layer is emitted: the author reads the input values add and multiply start from.
+    const PXR_NS::UsdStageRefPtr stage = lease.getStage();
+    if (!stage) {
+        if (errorMessage->empty()) {
+            *errorMessage = tr("USD could not compose the input scene.").toStdString();
+        }
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+
+    std::map<PXR_NS::SdfPath, std::size_t> targetIndex;
+    for (const RowState& row : rows) {
+        const QString rowName = tr("Tweak %1").arg(row.id);
+        const QString inputText = QString::fromStdString(kInputsPrefix + row.input);
+        if (!row.shader.empty() && ((row.shader[0] == '/') || !PXR_NS::SdfPath::IsValidPathString(row.shader))) {
+            warnings += tr("%1: \"%2\" is not a shader path relative to the material (Surface, Network/Texture).")
+                            .arg(rowName)
+                            .arg(QString::fromStdString(row.shader));
+            continue;
+        }
+        if (!PXR_NS::SdfPath::IsValidNamespacedIdentifier(kInputsPrefix + row.input)) {
+            warnings += tr("%1: \"%2\" is not an input name.").arg(rowName).arg(QString::fromStdString(row.input));
+            continue;
+        }
+        const PXR_NS::TfToken name(kInputsPrefix + row.input);
+        const PXR_NS::SdfValueTypeName rowType = SchemaKnobMapper::getValueTypeName(row.description);
+        for (const PXR_NS::SdfPath& material : found.paths) {
+            const PXR_NS::SdfPath shaderPath = row.shader.empty() ? material : material.AppendPath(PXR_NS::SdfPath(row.shader));
+            const QString shaderText = QString::fromStdString(shaderPath.GetString());
+            const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(shaderPath);
+            if (!prim) {
+                if (!ignoreMissing) {
+                    warnings += tr("%1: %2 has no shader %3.").arg(rowName).arg(QString::fromStdString(material.GetString())).arg(QString::fromStdString(row.shader));
+                }
+                continue;
+            }
+            if (prim.IsInstanceProxy()) {
+                warnings += tr("%1: %2 is inside the instance %3, whose prims cannot be edited; it is left as it is.")
+                                .arg(rowName)
+                                .arg(shaderText)
+                                .arg(QString::fromStdString(getInstanceOf(prim).GetString()));
+                continue;
+            }
+            const PXR_NS::UsdAttribute attribute = prim.GetAttribute(name);
+            if (!attribute) {
+                if (!ignoreMissing) {
+                    warnings += tr("%1: %2 has no input %3.").arg(rowName).arg(shaderText).arg(inputText);
+                }
+                continue;
+            }
+            if (PXR_NS::UsdShadeConnectableAPI::HasConnectedSource(PXR_NS::UsdShadeInput(attribute))) {
+                warnings += tr("%1: %2.%3 is connected to another shader's output, which overrides its value; it is left as "
+                               "it is.")
+                                .arg(rowName)
+                                .arg(shaderText)
+                                .arg(inputText);
+                continue;
+            }
+            const PXR_NS::SdfValueTypeName inputType = attribute.GetTypeName();
+            const QString inputTypeText = QString::fromStdString(inputType.GetAsToken().GetString());
+            if (inputType.IsArray()) {
+                warnings += tr("%1: %2.%3 is an array (%4), which the node does not edit.").arg(rowName).arg(shaderText).arg(inputText).arg(inputTypeText);
+                continue;
+            }
+            if ((row.mode != eModeReplace) && !isArithmetic(inputType.GetType())) {
+                warnings += tr("%1: %2.%3 is a %4 input, which can only be replaced, not added to or multiplied.")
+                                .arg(rowName)
+                                .arg(shaderText)
+                                .arg(inputText)
+                                .arg(inputTypeText);
+                continue;
+            }
+            if ((rowType.GetType() != inputType.GetType()) && castTo(SchemaKnobMapper::getValue(row.description, row.value, args.time), inputType.GetType()).IsEmpty()) {
+                warnings += tr("%1: %2.%3 is a %4 input, which a %5 value cannot set.")
+                                .arg(rowName)
+                                .arg(shaderText)
+                                .arg(inputText)
+                                .arg(inputTypeText)
+                                .arg(QString::fromStdString(rowType.GetAsToken().GetString()));
+                continue;
+            }
+            if ((row.mode != eModeReplace) && !attribute.HasValue()) {
+                warnings += tr("%1: %2.%3 has no value to add to or multiply.").arg(rowName).arg(shaderText).arg(inputText);
+                continue;
+            }
+            const PXR_NS::SdfPath attributePath = shaderPath.AppendProperty(name);
+            std::map<PXR_NS::SdfPath, std::size_t>::const_iterator known = targetIndex.find(attributePath);
+            std::size_t index;
+            if (known == targetIndex.end()) {
+                Target target;
+                target.prim = shaderPath;
+                target.name = name;
+                target.type = inputType;
+                target.uniform = (attribute.GetVariability() == PXR_NS::SdfVariabilityUniform);
+                target.upstream = attribute;
+                index = targets.size();
+                targets.push_back(target);
+                targetIndex[attributePath] = index;
+            } else {
+                index = known->second;
+            }
+            Op op;
+            op.rowId = row.id;
+            op.mode = row.mode;
+            op.description = row.description;
+            op.value = row.value;
+            targets[index].ops.push_back(op);
+        }
+    }
+    if (warnings.size() > kMaxWarnings) {
+        const int more = warnings.size() - kMaxWarnings;
+        warnings = warnings.mid(0, kMaxWarnings);
+        warnings += tr("%1 more warnings.").arg(more);
+    }
+
+    if (targets.empty()) {
+        *outputScene = upstream;
+        if (warnings.isEmpty()) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
+        }
+
+        return eStatusOK;
+    }
+
+    std::vector<bool> animated(targets.size(), false);
+    bool anyAnimated = false;
+    ContentHasher facts;
+    facts.appendU64(targets.size());
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+        const Target& target = targets[i];
+        bool readsUpstream = false;
+        for (const Op& op : target.ops) {
+            animated[i] = animated[i] || SceneNodeAuthoring::isAnimated(op.value);
+            readsUpstream = readsUpstream || (op.mode != eModeReplace);
+        }
+        if (readsUpstream && target.upstream.ValueMightBeTimeVarying()) {
+            animated[i] = true;
+        }
+        if (target.uniform) {
+            animated[i] = false;
+        }
+        anyAnimated = anyAnimated || animated[i];
+        facts.appendString(target.prim.GetString());
+        facts.appendString(target.name.GetString());
+        facts.appendU64(target.ops.size());
+        for (const Op& op : target.ops) {
+            facts.appendU64((U64)op.rowId);
+        }
+    }
+
+    SceneLayerMemo::AuthorFunc author = [&targets, &animated](const SceneLayerEdit& edit,
+                                                              std::string* error) {
+        PXR_NS::UsdStageRefPtr layerStage = SceneNodeAuthoring::openLayerStage(edit, error);
+        if (!layerStage) {
+            if (error->empty()) {
+                *error = tr("USD could not open the node's layer.").toStdString();
+            }
+
+            return false;
+        }
+        for (std::size_t i = 0; i < targets.size(); ++i) {
+            const Target& target = targets[i];
+            const PXR_NS::TfType type = target.type.GetType();
+            const auto valueAt = [&target, &edit, &type](double frame) {
+                PXR_NS::VtValue current;
+                bool read = false;
+                for (const Op& op : target.ops) {
+                    const PXR_NS::VtValue operand = castTo(SchemaKnobMapper::getValue(op.description, op.value, frame), type);
+                    if (op.mode == eModeReplace) {
+                        current = operand;
+                        read = true;
+                        continue;
+                    }
+                    if (!read) {
+                        (void)target.upstream.Get(&current, SceneNodeAuthoring::frameToTimeCode(edit, frame));
+                        current = castTo(current, type);
+                        read = true;
+                    }
+                    const PXR_NS::VtValue combined = combine(current, operand, op.mode);
+                    if (!combined.IsEmpty()) {
+                        current = combined;
+                    }
+                }
+
+                return current;
+            };
+            const PXR_NS::UsdPrim prim = layerStage->OverridePrim(target.prim);
+            const PXR_NS::UsdAttribute attribute = prim ? prim.CreateAttribute(target.name, target.type, false,
+                                                                               target.uniform ? PXR_NS::SdfVariabilityUniform : PXR_NS::SdfVariabilityVarying)
+                                                        : PXR_NS::UsdAttribute();
+            if (!SceneNodeAuthoring::authorValue(attribute, edit, animated[i], valueAt)) {
+                *error = tr("USD could not author %1 on %2.")
+                             .arg(QString::fromStdString(target.name.GetString()))
+                             .arg(QString::fromStdString(target.prim.GetString()))
+                             .toStdString();
+
+                return false;
+            }
+        }
+
+        return true;
+    };
+
+    // Add and multiply read the input's values, anywhere in the stack.
+    SceneLayerReads reads;
+    reads.upstream = SceneLayerMemo::Key::eUpstreamReadWholeStack;
+    reads.factsDigest = facts.finalize();
+    reads.frameRange = anyAnimated;
+    if (!emitSceneLayer(upstream, reads, author, outputScene, errorMessage)) {
+        setPersistentMessage(eMessageTypeError, *errorMessage);
+
+        return eStatusFailed;
+    }
+    if (warnings.isEmpty()) {
+        clearPersistentMessage(false);
+    } else {
+        setPersistentMessage(eMessageTypeWarning, warnings.join(QLatin1Char('\n')).toStdString());
+    }
+
+    return eStatusOK;
+} // USDShaderTweak::renderScene
+
+NATRON_NAMESPACE_EXIT

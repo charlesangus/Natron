@@ -1,0 +1,212 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Scene_USDShaderTweak_h
+#define Engine_Nodes_Scene_USDShaderTweak_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <atomic>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Scene/PrimSelector.h"
+#include "Serialization/SerializationFwd.h"
+
+// Free of USD, like every node header.
+
+#define PLUGINID_NATRON_USDSHADERTWEAK "USDShaderTweak"
+
+#define kUSDShaderTweakParamMaterialPattern "materialPattern"
+#define kUSDShaderTweakParamIgnoreMissing "ignoreMissing"
+#define kUSDShaderTweakParamTweaks "tweaks"
+#define kUSDShaderTweakParamTweakList "tweakList"
+#define kUSDShaderTweakParamAddTweak "addTweak"
+#define kUSDShaderTweakParamPickInput "pickInput"
+
+// A row's knobs are named tweak<id><suffix>.
+#define kUSDShaderTweakRowPrefix "tweak"
+#define kUSDShaderTweakRowEnabled "Enabled"
+#define kUSDShaderTweakRowShader "Shader"
+#define kUSDShaderTweakRowInput "Input"
+#define kUSDShaderTweakRowMode "Mode"
+#define kUSDShaderTweakRowValue "Value"
+#define kUSDShaderTweakRowRemove "Remove"
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief Edits the inputs of the shaders of the materials a pattern matches, as overs in the
+ * node's layer: one row per input, replacing its value, adding to it or multiplying it, rows on
+ * the same input applying in list order.
+ **/
+class USDShaderTweak
+    : public NativeEffectBase {
+public:
+    static constexpr InputSpec kInputs[] = {
+        InputSpec { .label = "Scene", .kind = eDataKindScene, .optional = true },
+    };
+
+    static constexpr NodeSpec kNodeSpec = {
+        .id = PLUGINID_NATRON_USDSHADERTWEAK,
+        .label = "USDShaderTweak",
+        .description = "Replace, add to or multiply the inputs of the shaders of the materials a pattern matches.",
+        .grouping = PLUGIN_GROUP_USD_MATERIALS,
+        .majorVersion = 1,
+        .minorVersion = 0,
+        .isWriter = false,
+        .outputKind = eDataKindScene,
+        .inputs = kInputs,
+    };
+
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new USDShaderTweak(node);
+    }
+
+    enum ModeEnum {
+        eModeReplace = 0,
+        eModeAdd,
+        eModeMultiply
+    };
+
+    // Opens the input picker for the node; the GUI installs it so the engine has no GUI dependency.
+    using PickHandler = std::function<void(const NodePtr& node)>;
+
+    static void setPickHandler(const PickHandler& handler);
+
+    explicit USDShaderTweak(NodePtr node);
+
+    virtual ~USDShaderTweak();
+
+    /**
+     * @brief Appends a row for the input named input (without "inputs:") of the shader at shader,
+     * relative to the material, empty for the material's own interface inputs. The row's Value
+     * knob is of the Sdf value type typeName, a float one when no knob maps typeName. numbers
+     * (one per dimension) or, for a string or asset type, text set its value. Returns the row's
+     * id. Main thread only.
+     **/
+    int addTweak(const std::string& shader,
+                 const std::string& input,
+                 const std::string& typeName,
+                 const std::vector<double>& numbers = std::vector<double>(),
+                 const std::string& text = std::string());
+
+    // Main thread only.
+    void removeTweak(int id);
+
+    // Main thread only: rebuilds the row's Value knob for typeName, keeping its place.
+    bool setTweakType(int id,
+                      const std::string& typeName);
+
+    // The rows' ids, in list order.
+    std::vector<int> getTweakIds() const;
+
+    // The Sdf value type the row's Value knob is built for, empty for no such row.
+    std::string getTweakType(int id) const;
+
+    static std::string getRowKnobName(int id,
+                                      const char* suffix);
+
+private:
+    struct Row {
+        int id = 0;
+        std::string typeName;
+        KnobBoolWPtr enabled;
+        KnobStringWPtr shader;
+        KnobStringWPtr input;
+        KnobChoiceWPtr mode;
+        KnobButtonWPtr remove;
+        KnobIWPtr value;
+    };
+
+    struct RowSpec {
+        int id = 0;
+        std::string typeName;
+    };
+
+    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual void initializeKnobs() OVERRIDE FINAL;
+
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL;
+
+    virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
+
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
+
+    virtual StatusEnum renderScene(const SceneRenderActionArgs& args,
+                                   ScenePayload* outputScene,
+                                   std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    static std::vector<RowSpec> decodeTweakList(const std::string& text);
+
+    static std::string encodeTweakList(const std::vector<RowSpec>& rows);
+
+    // Makes the rows those of specs, keeping the knobs (and values) of rows whose id and type stay.
+    void applyTweakList(const std::vector<RowSpec>& specs);
+
+    Row createRow(int id,
+                  const std::string& typeName);
+
+    KnobIPtr createValueKnob(int id,
+                             const std::string& typeName,
+                             std::string* builtType);
+
+    void deleteRow(const Row& row);
+
+    void scheduleGuiRefresh();
+
+    void startTypeLookup(int id);
+
+    PrimSelector _materialPattern;
+    KnobBoolWPtr _ignoreMissing;
+    KnobGroupWPtr _tweaksGroup;
+    KnobStringWPtr _tweakList;
+    KnobButtonWPtr _addTweak;
+    KnobButtonWPtr _pickInput;
+    PrimPatternCache _matches;
+
+    mutable std::mutex _rowsLock;
+    // Under _rowsLock: renders read them while the main thread edits the list.
+    std::vector<Row> _rows;
+    int _nextId;
+    bool _applying;
+    std::atomic<bool> _guiRefreshPending;
+    // Drops the result of a lookup an edit has since superseded.
+    std::atomic<int> _lookupGeneration;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Scene_USDShaderTweak_h

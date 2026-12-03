@@ -3235,11 +3235,17 @@ TEST_F(USDRenderAovTest, AProvisionalLayerAnswerIsCorrectedOnceTheSettingsAreRea
 {
     QTemporaryDir tmp;
     ASSERT_TRUE(tmp.isValid());
-    // With no USDRenderSettings node downstream, only the stage's metadata makes the prim active.
+    // With no USDRenderSettings node downstream, only the stage's metadata makes the prim active,
+    // and only the prim names the camera: UsdRenderComputeSpec drops a product whose camera it
+    // cannot find, and the product's RenderVars with it.
     std::string text(kUtilityAovWorld);
     const std::string header("#usda 1.0\n");
     ASSERT_EQ(0u, text.find(header));
     text.replace(0, header.size(), "#usda 1.0\n(\n    renderSettingsPrimPath = \"/Render/rendersettings\"\n)\n");
+    const std::string products("rel products = </Render/product>");
+    const std::size_t productsAt = text.find(products);
+    ASSERT_NE(std::string::npos, productsAt);
+    text.insert(productsAt, "rel camera = </World/Cam>\n        ");
     const std::string scene = writeScene(tmp, "utility-scene-default.usda", text);
     ASSERT_FALSE(scene.empty());
     settleSceneJobs();
@@ -3264,23 +3270,55 @@ TEST_F(USDRenderAovTest, AProvisionalLayerAnswerIsCorrectedOnceTheSettingsAreRea
     };
 
     std::uint64_t refreshes = 0;
+    std::set<std::string> provisional;
+    std::set<std::string> settled;
+    const auto joined = [](const std::set<std::string>& ids) {
+        std::string text;
+        for (const std::string& id : ids) {
+            text += (text.empty() ? "" : ", ") + id;
+        }
+
+        return "{" + text + "}";
+    };
+    // Asking for the renderer reads the settings, which would end the provisional state the held reads keep.
+    const auto describe = [&](bool askRenderer) {
+        std::string rendererError("not asked while the settings reads are held");
+        const std::string renderer = askRenderer ? activeRendererOf(node, &rendererError) : std::string();
+        KnobChoice* primKnob = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDRenderParamSettingsPrim).get());
+        const std::string chosenPrim = primKnob ? primKnob->getActiveEntry().id : std::string("<no knob>");
+        std::string primError;
+        const PXR_NS::UsdStageRefPtr stage = PXR_NS::UsdStage::Open(scene);
+        const PXR_NS::UsdRenderSettings prim = RenderSettingsPrim::activePrim(stage,
+                                                                              (chosenPrim == kUSDRenderSettingsPrimStageDefault) ? std::string() : chosenPrim,
+                                                                              &primError);
+        std::string camera;
+        if (prim) {
+            PXR_NS::SdfPathVector targets;
+            prim.GetCameraRel().GetForwardedTargets(&targets);
+            for (const PXR_NS::SdfPath& target : targets) {
+                camera += (camera.empty() ? "" : ", ") + target.GetString();
+            }
+        }
+
+        return "\n  settled layers: " + joined(settled) + "\n  provisional layers: " + joined(provisional) + "\n  active renderer: " + (renderer.empty() ? "<none: " + rendererError + ">" : renderer) + "\n  Settings Prim knob: " + chosenPrim + "\n  active settings prim: " + (prim ? prim.GetPath().GetString() : "<none: " + primError + ">") + " (camera <" + camera + ">)" + "\n  layer refreshes since the provisional answer: " + std::to_string(USDRender::specLayersRefreshCount() - refreshes);
+    };
     {
         // Holds the settings worker's read, so that the query below is answered before it.
         SceneWorker::InteractiveRender holdSettingsReads;
         connectNodes(reader, node, 0, true);
         refreshes = USDRender::specLayersRefreshCount();
-        const std::set<std::string> provisional = mainThreadLayerIds();
-        ASSERT_EQ(0u, provisional.count("N")) << "the settings were read before the first layer query";
-        EXPECT_EQ(0u, provisional.count("motionFwd"));
+        provisional = mainThreadLayerIds();
+        ASSERT_EQ(0u, provisional.count("N")) << "the settings were read before the first layer query" << describe(false);
+        EXPECT_EQ(0u, provisional.count("motionFwd")) << describe(false);
     }
     settleSceneJobs();
-    EXPECT_EQ(refreshes + 1, USDRender::specLayersRefreshCount());
-    const std::set<std::string> settled = mainThreadLayerIds();
-    EXPECT_EQ(1u, settled.count("N"));
-    EXPECT_EQ(1u, settled.count("motionFwd"));
-    EXPECT_EQ(1u, settled.count("CryptoObject00"));
+    EXPECT_EQ(refreshes + 1, USDRender::specLayersRefreshCount()) << describe(true);
+    settled = mainThreadLayerIds();
+    EXPECT_EQ(1u, settled.count("N")) << describe(true);
+    EXPECT_EQ(1u, settled.count("motionFwd")) << describe(true);
+    EXPECT_EQ(1u, settled.count("CryptoObject00")) << describe(true);
     settleSceneJobs();
-    EXPECT_EQ(refreshes + 1, USDRender::specLayersRefreshCount()) << "the layers were refreshed again with nothing changed";
+    EXPECT_EQ(refreshes + 1, USDRender::specLayersRefreshCount()) << "the layers were refreshed again with nothing changed" << describe(true);
 }
 
 // A texCoord2f var keeps its two channels when Cycles gives three: a render after the first moves

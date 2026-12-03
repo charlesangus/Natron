@@ -90,7 +90,7 @@ RenderOutput::initializeKnobs()
 
     KnobBoolPtr useOutputSettings = createKnob<KnobBool>(tr("Use Output Settings"));
     useOutputSettings->setName(kRenderOutputParamUseOutputSettings);
-    useOutputSettings->setHintToolTip(tr("Set the file written for this output here. A setting left at its neutral value (Resize None, Bit Depth Auto, Output Colourspace Project default) takes the value of whatever renders it, and the Write's own behaviour when that sets none. When off, every setting comes from whatever renders it."));
+    useOutputSettings->setHintToolTip(tr("Set the file written for this output here. A setting here applies only where whatever renders this output (such as a preset) leaves it unset; a setting that renders sets wins. A setting left at its neutral value (Resize None, Bit Depth Auto, Output Colourspace Project default) is unset, and the Write's own behaviour applies when nothing sets it. When off, every setting comes from whatever renders it."));
     useOutputSettings->setDefaultValue(false);
     useOutputSettings->setAnimationEnabled(false);
     useOutputSettings->setEvaluateOnChange(false);
@@ -150,7 +150,7 @@ RenderOutput::initializeKnobs()
     OcioSpaceKnobs::Description outputSpace;
     outputSpace.name = kRenderOutputParamOutputColourspace;
     outputSpace.label = tr("Output Colourspace");
-    outputSpace.hint = tr("The OpenColorIO colourspace of the file. Project default takes the colourspace of whatever renders it, and the file's own rules when that sets none. The OCIO Context below is passed to the Write with it.");
+    outputSpace.hint = tr("The OpenColorIO colourspace of the file. Project default is unset: the colourspace whatever renders this output sets, else the file's own rules. A colourspace that renders sets wins over this one. The OCIO Context below is passed to the Write with it.");
     outputSpace.defaultHint = tr("Take the colourspace of whatever renders this output, or the file's own rules when that sets none.");
     _outputSpace.create(this, page, outputSpace, []() -> std::optional<std::string> { return std::string(); });
     {
@@ -170,7 +170,7 @@ RenderOutput::initializeKnobs()
 
     KnobChoicePtr bitDepth = createKnob<KnobChoice>(tr("Bit Depth"));
     bitDepth->setName(kRenderOutputParamBitDepth);
-    bitDepth->setHintToolTip(tr("Number of bits per sample in the file. Auto takes the depth of whatever renders this output, and the depth the file type suits when that sets none."));
+    bitDepth->setHintToolTip(tr("Number of bits per sample in the file. Auto is unset: the depth whatever renders this output sets, else the depth the file type suits. A depth that renders sets wins over this one."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption(kNatronWriteBitDepthAuto, std::string(), "Take the depth of whatever renders this output, or guess from the output format"));
@@ -206,7 +206,7 @@ RenderOutput::initializeKnobs()
     KnobStringPtr fileNameTemplate = createKnob<KnobString>(tr("File Name Template"));
     fileNameTemplate->setName(kRenderOutputParamFileNameTemplate);
     fileNameTemplate->setHintToolTip(tr("The name of the file written, without the extension. {stem} is the source file's name, {ext} its extension, "
-                                        "{purpose} the purpose, {take} the take, {version} the version and {date} today's date. A token with no value drops one underscore next to it, "
+                                        "{purpose} the purpose, {take} the take, {version} the version and {date} today's date. A token with no value removes one adjacent underscore only where it would leave two underscores touching or one at the start or end of the name, "
                                         "and the name cannot contain a path separator."));
     fileNameTemplate->setDefaultValue(kRenderOutputDefaultFileNameTemplate);
     fileNameTemplate->setAnimationEnabled(false);

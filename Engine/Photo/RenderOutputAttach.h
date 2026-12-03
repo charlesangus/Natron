@@ -37,10 +37,10 @@
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief What the caller (a preset) supplies for the files written. A field set on a
- * RenderOutput that has Use Output Settings on wins over the same field here; a field it leaves
- * at its neutral value (resize None, bit depth Auto, colourspace Project default) takes this
- * one. A RenderOutput with Use Output Settings off takes everything from here.
+ * @brief What the caller (a preset) supplies for the files written. A field set here wins. A
+ * RenderOutput that has Use Output Settings on supplies the fields left unset here, except those
+ * at their neutral value (resize None, bit depth Auto, colourspace Project default); anything
+ * still unset takes the defaults. A RenderOutput with Use Output Settings off supplies nothing.
  **/
 struct RenderOutputOverrides {
     /// The folder the files are written to. Required.
@@ -54,8 +54,8 @@ struct RenderOutputOverrides {
     std::string version;
     std::string date;
 
-    /// Output settings; unset ones fall back to the Write's own defaults, except the file type
-    /// (jpg when writable) and the template (RenderOutput's default).
+    /// Output settings; unset ones come from the RenderOutput, then fall back to the Write's own
+    /// defaults, except the file type (jpg when writable) and the template (RenderOutput's default).
     std::optional<std::string> fileType; ///< a writable file extension
     std::optional<std::string> resize; ///< a kRenderOutputResize* id
     std::optional<int> resizeValue;
@@ -89,8 +89,8 @@ struct RenderOutputAttachResult {
  *
  * RenderOutputs with the same file name get their node name appended to it, and any name still
  * taken gets a counter. When no RenderOutput matches, the folder is empty, a file name or file
- * type would leave the folder or is not writable, or a bit depth or colourspace is not offered
- * for the file written, the result is empty with an error naming the output.
+ * type would leave the folder or is not writable, or a resize mode is unknown or lacks a positive value, or a bit depth or
+ * colourspace is not offered for the file written, the result is empty with an error naming the output, and the project is left untouched.
  **/
 RenderOutputAttachResult attachOutputs(const ProjectPtr& project,
                                        const std::vector<std::string>& purposes,

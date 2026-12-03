@@ -13,9 +13,10 @@ nothing.
   changes and when the node's knobs load. Several outputs may share a purpose.
 - **Output settings.** `useOutputSettings` is off by default. While it is off
   every setting below is disabled and the caller supplies them. While it is on,
-  a setting left neutral (`resize` none, `bitDepth` auto, colourspace Project
-  default) takes the caller's value first and the Write's own behaviour when the
-  caller sets none:
+  the caller's (preset's) value wins for any field it sets, and the node's value
+  applies only where the caller leaves the field unset; a node setting at its
+  neutral value (`resize` none, `bitDepth` auto, colourspace Project default)
+  is unset too, and the Write's own behaviour applies when nothing sets it:
   - `fileType`: the extensions of `OiioWriteSupport::writableExtensions()`, the
     same source the Write accepts, with `jpg` the default where it exists. The
     choice is saved by id, the extension.
@@ -24,8 +25,8 @@ nothing.
     pixels or the percentage, and is enabled only while `resize` is not `none`.
   - `outputColourspace`: the `OcioSpaceKnobs` menu, with its `ocioContext`
     group and hidden config knobs. Project default, the first entry, stands for
-    no choice: the caller's colourspace is used, and the Write keeps its own
-    default when the caller sets none. The context keys and values are copied
+    no choice: the caller's colourspace, if any, is used, and the Write keeps its
+    own default when none is set. The context keys and values are copied
     to the Write.
   - `bitDepth`: the Write's ids (`auto` default, `8i`, `10i`, `12i`, `16i`,
     `16f`, `32i`, `32f`, `64i`, `64f`).
@@ -34,8 +35,10 @@ nothing.
     `{purpose}`, `{take}`, `{version}`, `{date}`. The node stores the text; the
     code that attaches the Write expands it in one pass: token values are
     inserted literally with path separators replaced by `_`, an empty token
-    drops one adjacent underscore (the one before it, or after it at the start
-    of the name), and other template text is kept. A template with a path
+    removes one adjacent underscore only where it would leave two underscores touching or one at the start or end of the name, and other template text is kept. A template with a path
     separator, or a file type not in the writable list, is an error for that
-    output, as is a bit depth or colourspace the Write does not offer.
+    output, as is an unknown resize mode, a resize without a value of at least
+    1, or a bit depth or colourspace the Write does not offer. These are
+    checked before any node is created, so a refusal leaves the project
+    untouched.
 - **Evaluation.** No knob affects the image, so none re-evaluates the graph.

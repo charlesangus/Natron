@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <set>
 
@@ -101,46 +102,65 @@ setChoice(const NodePtr& node,
     return knob->getActiveEntry().id == id;
 }
 
-// The node's value wins; the override fills what the node leaves neutral.
+// A field the overrides set wins; the node fills the fields they leave unset, when it has Use Output
+// Settings on and the field is not at its neutral value.
 MergedOutputSettings
 mergeSettings(const NodePtr& output,
               const RenderOutputOverrides& overrides)
 {
     MergedOutputSettings s;
+    KnobBool* use = dynamic_cast<KnobBool*>(output->getKnobByName(kRenderOutputParamUseOutputSettings).get());
+    const bool useNode = use && use->getValue();
+
     const std::vector<std::string>& extensions = OiioWriteSupport::writableExtensions();
     const bool hasJpg = std::find(extensions.begin(), extensions.end(), "jpg") != extensions.end();
-    s.fileType = overrides.fileType.value_or(hasJpg || extensions.empty() ? std::string("jpg") : extensions.front());
-    s.resize = overrides.resize.value_or(std::string(kRenderOutputResizeNone));
-    s.resizeValue = overrides.resizeValue.value_or(0);
-    s.colourspace = overrides.outputColourspace.value_or(std::string());
-    s.bitDepth = overrides.bitDepth.value_or(std::string(kNatronWriteBitDepthAuto));
+    s.fileType = hasJpg || extensions.empty() ? std::string("jpg") : extensions.front();
     s.quality = overrides.quality;
-    s.fileNameTemplate = overrides.fileNameTemplate.value_or(std::string(kRenderOutputDefaultFileNameTemplate));
+    if (useNode) {
+        s.fileType = choiceId(output, kRenderOutputParamFileType);
+        s.fileNameTemplate = stringValue(output, kRenderOutputParamFileNameTemplate);
+        KnobInt* quality = dynamic_cast<KnobInt*>(output->getKnobByName(kRenderOutputParamQuality).get());
+        if (quality && !s.quality) {
+            s.quality = quality->getValue();
+        }
+    }
+    if (overrides.fileType) {
+        s.fileType = *overrides.fileType;
+    }
+    if (overrides.fileNameTemplate) {
+        s.fileNameTemplate = *overrides.fileNameTemplate;
+    }
 
-    KnobBool* use = dynamic_cast<KnobBool*>(output->getKnobByName(kRenderOutputParamUseOutputSettings).get());
-    if (!use || !use->getValue()) {
+    if (useNode) {
+        const std::string resize = choiceId(output, kRenderOutputParamResize);
+        if (resize != kRenderOutputResizeNone) {
+            s.resize = resize;
+            KnobInt* value = dynamic_cast<KnobInt*>(output->getKnobByName(kRenderOutputParamResizeValue).get());
+            s.resizeValue = value ? value->getValue() : 0;
+        }
+        const std::string bitDepth = choiceId(output, kRenderOutputParamBitDepth);
+        if (bitDepth != kNatronWriteBitDepthAuto) {
+            s.bitDepth = bitDepth;
+        }
+        const std::string colourspace = choiceId(output, kRenderOutputParamOutputColourspace);
+        if (!colourspace.empty() && (colourspace != OcioSpaceKnobs::projectDefaultID())) {
+            s.colourspace = colourspace;
+        }
+    }
+    if (overrides.resize) {
+        s.resize = *overrides.resize;
+    }
+    if (overrides.resizeValue) {
+        s.resizeValue = *overrides.resizeValue;
+    }
+    if (overrides.bitDepth) {
+        s.bitDepth = *overrides.bitDepth;
+    }
+    if (overrides.outputColourspace) {
+        s.colourspace = *overrides.outputColourspace;
+    }
+    if (!useNode) {
         return s;
-    }
-
-    s.fileType = choiceId(output, kRenderOutputParamFileType);
-    s.fileNameTemplate = stringValue(output, kRenderOutputParamFileNameTemplate);
-    KnobInt* quality = dynamic_cast<KnobInt*>(output->getKnobByName(kRenderOutputParamQuality).get());
-    if (quality) {
-        s.quality = quality->getValue();
-    }
-    const std::string resize = choiceId(output, kRenderOutputParamResize);
-    if (resize != kRenderOutputResizeNone) {
-        s.resize = resize;
-        KnobInt* value = dynamic_cast<KnobInt*>(output->getKnobByName(kRenderOutputParamResizeValue).get());
-        s.resizeValue = value ? value->getValue() : s.resizeValue;
-    }
-    const std::string bitDepth = choiceId(output, kRenderOutputParamBitDepth);
-    if (bitDepth != kNatronWriteBitDepthAuto) {
-        s.bitDepth = bitDepth;
-    }
-    const std::string colourspace = choiceId(output, kRenderOutputParamOutputColourspace);
-    if (!colourspace.empty() && (colourspace != OcioSpaceKnobs::projectDefaultID())) {
-        s.colourspace = colourspace;
     }
     for (int i = 0; i < 4; ++i) {
         const std::string n = std::to_string(i + 1);
@@ -165,8 +185,10 @@ fileSafe(const std::string& value)
     return out;
 }
 
-// Tokens expand literally, never re-scanned. An empty token also drops one adjacent underscore, the one
-// before it or, at the start of the name, the one after it; every other character of the template stays.
+// Tokens expand literally, never re-scanned. An empty token removes one adjacent literal underscore only
+// when it would otherwise leave two underscores touching, or a leading or trailing underscore on the name;
+// every other character of the template stays. Judged after the whole name is built, because whether an
+// underscore ends up at the end depends on what follows it.
 // False when the literal template text holds a path separator, which would leave the folder.
 bool
 expandTemplate(const std::string& tmpl,
@@ -179,7 +201,8 @@ expandTemplate(const std::string& tmpl,
     const std::string* const values[] = { &overrides.stem, &overrides.sourceExtension, &purpose, &overrides.take, &overrides.version, &date };
 
     name->clear();
-    bool skipUnderscore = false;
+    std::vector<bool> literal;
+    std::vector<std::size_t> emptyAt;
     for (std::size_t i = 0; i < tmpl.size();) {
         bool matched = false;
         for (std::size_t t = 0; t < sizeof(tokens) / sizeof(tokens[0]); ++t) {
@@ -189,14 +212,10 @@ expandTemplate(const std::string& tmpl,
             }
             const std::string value = fileSafe(*values[t]);
             if (value.empty()) {
-                if (!name->empty() && (name->back() == '_')) {
-                    name->pop_back();
-                } else if (name->empty()) {
-                    skipUnderscore = true;
-                }
+                emptyAt.push_back(name->size());
             } else {
                 *name += value;
-                skipUnderscore = false;
+                literal.resize(name->size(), false);
             }
             i += length;
             matched = true;
@@ -209,15 +228,73 @@ expandTemplate(const std::string& tmpl,
         if ((c == '/') || (c == '\\') || (c == '\0')) {
             return false;
         }
-        if (skipUnderscore && (c == '_')) {
-            skipUnderscore = false;
+        name->push_back(c);
+        literal.push_back(true);
+    }
+
+    for (std::size_t e = 0; e < emptyAt.size(); ++e) {
+        const std::size_t p = emptyAt[e];
+        const bool before = (p > 0) && literal[p - 1] && ((*name)[p - 1] == '_');
+        const bool after = (p < name->size()) && literal[p] && ((*name)[p] == '_');
+        std::size_t erased = name->size();
+        if (before && after) {
+            erased = p - 1;
+        } else if (after && (p == 0)) {
+            erased = p;
+        } else if (before && (p == name->size())) {
+            erased = p - 1;
+        }
+        if (erased == name->size()) {
             continue;
         }
-        skipUnderscore = false;
-        name->push_back(c);
+        name->erase(erased, 1);
+        literal.erase(literal.begin() + erased);
+        for (std::size_t k = e; k < emptyAt.size(); ++k) {
+            if (emptyAt[k] > erased) {
+                --emptyAt[k];
+            }
+        }
     }
 
     return true;
+}
+
+// Everything that can be refused without a node, so a refusal leaves the project untouched.
+std::string
+validateSettings(const NodePtr& output,
+                 const MergedOutputSettings& s)
+{
+    const std::string name = output->getFullyQualifiedName();
+    const char* const resizes[] = { kRenderOutputResizeNone, kRenderOutputResizeLongEdge, kRenderOutputResizeShortEdge, kRenderOutputResizeWidth, kRenderOutputResizeHeight, kRenderOutputResizePercent };
+    if (std::find(std::begin(resizes), std::end(resizes), s.resize) == std::end(resizes)) {
+        return name + ": '" + s.resize + "' is not a resize mode";
+    }
+    if ((s.resize != kRenderOutputResizeNone) && (s.resizeValue < 1)) {
+        return name + ": resize '" + s.resize + "' needs a resize value of at least 1";
+    }
+    if (s.bitDepth != kNatronWriteBitDepthAuto) {
+        OiioWriteSupport::DataType type;
+        const std::vector<OiioWriteSupport::DataType>& valid = OiioWriteSupport::validDataTypes(OiioWriteSupport::formatNameForWritableExtension(s.fileType));
+        if (!OiioWriteSupport::dataTypeFromId(s.bitDepth, &type) || (std::find(valid.begin(), valid.end(), type) == valid.end())) {
+            return name + ": bit depth '" + s.bitDepth + "' is not available for " + s.fileType + " files";
+        }
+    }
+    if (!s.colourspace.empty()) {
+        // The Write offers the same colourspaces as the RenderOutput's menu, both read from the project's config.
+        KnobChoice* menu = dynamic_cast<KnobChoice*>(output->getKnobByName(kRenderOutputParamOutputColourspace).get());
+        bool found = false;
+        if (menu) {
+            const std::vector<ChoiceOption> entries = menu->getEntries_mt_safe();
+            for (std::size_t i = 0; i < entries.size(); ++i) {
+                found = found || (entries[i].id == s.colourspace);
+            }
+        }
+        if (!found) {
+            return name + ": colourspace '" + s.colourspace + "' is not available";
+        }
+    }
+
+    return std::string();
 }
 
 NodePtr
@@ -326,6 +403,12 @@ attachOutputs(const ProjectPtr& project,
         const std::vector<std::string>& writable = OiioWriteSupport::writableExtensions();
         if (type.empty() || (type.find_first_of("/\\") != std::string::npos) || (!writable.empty() && (std::find(writable.begin(), writable.end(), type) == writable.end()))) {
             result.error = c.output->getFullyQualifiedName() + ": '" + type + "' is not a writable file type";
+
+            return result;
+        }
+        const std::string failure = validateSettings(c.output, c.settings);
+        if (!failure.empty()) {
+            result.error = failure;
 
             return result;
         }

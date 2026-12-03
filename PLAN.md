@@ -894,6 +894,8 @@ future core work has solid ground to build on.
 
 # Open questions
 
+- **Traced bokeh shape under Max Size (natron-executor-6, 2026-12-03; found in M476 - Traced Anamorphic Bokeh):** when Max Size caps the CoC, the traced lens shape is looked up at the capped relative defocus, so a capped blur shows the shape of a smaller defocus (an anamorphic oval turns nearly round). This is the behaviour since M292 - Traced Lens Bokeh. Keep it, or sample the shape at the true defocus and only scale the kernel down to the cap (changes capped renders for every traced lens, not bit-identical)?
+
 - **M474 - Traced Lens Creative Aberrations Deps (natron-executor-6, 2026-12-03):** add M476 - Traced Anamorphic Bokeh to M474's Deps? M474.P1.T1 uses the x/y field coordinates M476 introduces, and both rewrite the LensTable bake and GPU path, so M476 is being run first.
 
 - **M238 - EdgePush And Edge Fill Kit (natron-executor-6, 2026-12-03):** approve the EdgePush screenshots (default, matte alpha, erode, edge mask, panel; sent in chat; PR #511)? The gate is green; review round 1 fixes are in progress.

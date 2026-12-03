@@ -285,8 +285,8 @@ struct GeoUsdConvertOptions {
     // the prims, and native instances, that shear on any frame of a time-sampled range, so that
     // every frame authors the same ops.
     std::vector<PXR_NS::SdfPath> matrixTransforms;
-    // Sorted property paths (points, normals, and xformOpOrder for a packed USD primitive's
-    // transform) written even when they match the input within rounding: those some frame of a
+    // Sorted property paths (points, normals, other vectors, and xformOpOrder for a packed USD
+    // primitive's transform) written even when they match the input within rounding: those some frame of a
     // time-sampled range writes, so that every frame writes them.
     std::vector<PXR_NS::SdfPath> keptValues;
     // With mode eGeoUsdModeEditSourcePrims, the prims kGeoUsdReadPrimsAttr lists that no geometry
@@ -432,7 +432,7 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * them, and overs above overs or with options.defineOnlyLeafPrimitives. options.kindAuthoring
  * sets kinds on the intermediate prims defined where the input lacks them. A partition of the
  * input's type at a prim the input holds carries only the values that differ from the input's:
- * points and normals when some element is further from the input's than 16 * FLT_EPSILON times
+ * points, normals and other vectors when some element is further from the input's than 16 * FLT_EPSILON times
  * the larger of its two magnitudes, extent with the points, topology in full when it differs. A
  * defined partition read from a prim the input no longer holds goes under the root path, with a warning (geoUsdPlacedPath()); an
  * overlaid partition on a prim the input lacks is listed by overlaysWithoutPrim().
@@ -503,7 +503,7 @@ public:
 
     /**
      * @brief The sorted property paths options.keptValues describes that this conversion writes:
-     * the points, normals and packed transforms that differ from the input's on this frame, or
+     * the points, normals, other vectors and packed transforms that differ from the input's on this frame, or
      * that options.keptValues forces.
      **/
     const std::vector<PXR_NS::SdfPath>& keptValues() const
@@ -658,8 +658,8 @@ private:
     const SpecEntry* findEntry(const PXR_NS::SdfPath& path) const;
     const GeoUsdConvert* delegateFor(const SpecEntry& entry) const;
     std::shared_ptr<const std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtValue, PXR_NS::SdfPath::Hash>> partitionValues(std::size_t partition) const;
-    // With magnitudes, the length of each element of points and normals as the detail holds them,
-    // before they are carried into the prim's space, by property name.
+    // With magnitudes, the length of each element of points, normals and other vectors as the
+    // detail holds them, before they are carried into the prim's space, by property name.
     void buildValues(const Partition& partition,
                      std::unordered_map<PXR_NS::SdfPath, PXR_NS::VtValue, PXR_NS::SdfPath::Hash>& values,
                      std::unordered_map<PXR_NS::TfToken, std::vector<double>, PXR_NS::TfToken::HashFunctor>* magnitudes = nullptr) const;
@@ -691,7 +691,7 @@ std::vector<PXR_NS::SdfPath> geoUsdRangeMatrixTransforms(const std::vector<const
 
 /**
  * @brief The options.keptValues under which the converts of one time-sampled range write the
- * same points, normals and packed transforms on every frame: every one any of them keeps, sorted.
+ * same points, normals, other vectors and packed transforms on every frame: every one any of them keeps, sorted.
  **/
 std::vector<PXR_NS::SdfPath> geoUsdRangeKeptValues(const std::vector<const GeoUsdConvert*>& converts);
 

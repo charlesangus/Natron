@@ -1420,8 +1420,19 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
             readOptions.rootXform = &primSpaceOf.rootXform;
             std::string readError;
             const bool bake = space != eUSDToGeoSpaceLocal;
+            // Only a prim that gets owners carries its source path, so only such a prim is listed:
+            // a listed prim with no owners would read as removed and be deactivated.
+            const bool pointOwners = prim.IsA<PXR_NS::UsdGeomPoints>();
+            const auto ownerCount = [&] {
+                const GeoDetail& d = builder.detail();
+
+                return pointOwners ? d.pointMap().offsetSize() : d.primitiveMap().offsetSize();
+            };
+            const GeoOffset ownersBefore = ownerCount();
             if (geoUsdReadPrim(prim, time, bake ? &primSpaceOf.usdXform : nullptr, readOptions, builder, &warnings, &readError)) {
-                readPrims.push_back(prim.GetPath().GetString());
+                if (ownerCount() > ownersBefore) {
+                    readPrims.push_back(prim.GetPath().GetString());
+                }
             } else {
                 skipped.push_back(prim.GetPath().GetString() + ": " + readError);
             }

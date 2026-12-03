@@ -47,7 +47,8 @@ NATRON_NAMESPACE_USING
 
 namespace {
 // Two chairs in a rotated set, each a translated and rotated Xform holding a non-uniformly scaled
-// seat, which holds a translated unit quad. The first chair's seat scale is animated.
+// seat, which holds a translated unit quad. The first chair's seat scale is animated. A stool
+// is built like a chair, its quad carrying a vector primvar, and a crate holds an empty mesh.
 const char* const kSetScene = "#usda 1.0\n"
                               "(\n"
                               "    metersPerUnit = 0.01\n"
@@ -104,6 +105,45 @@ const char* const kSetScene = "#usda 1.0\n"
                               "                int[] faceVertexIndices = [0, 1, 2, 3]\n"
                               "                point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
                               "            }\n"
+                              "        }\n"
+                              "    }\n"
+                              "\n"
+                              "    def Xform \"stool\"\n"
+                              "    {\n"
+                              "        double3 xformOp:translate = (0, 10, 0)\n"
+                              "        float xformOp:rotateZ = 30\n"
+                              "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateZ\"]\n"
+                              "\n"
+                              "        def Xform \"seat\"\n"
+                              "        {\n"
+                              "            float3 xformOp:scale = (2, 3, 7)\n"
+                              "            float xformOp:rotateX = 17\n"
+                              "            uniform token[] xformOpOrder = [\"xformOp:scale\", \"xformOp:rotateX\"]\n"
+                              "\n"
+                              "            def Mesh \"mesh\"\n"
+                              "            {\n"
+                              "                double3 xformOp:translate = (1, 0, 0)\n"
+                              "                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                              "                int[] faceVertexCounts = [4]\n"
+                              "                int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                              "                point3f[] points = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]\n"
+                              "                vector3f[] primvars:drift = [(0.1, 0.7, 0.3), (-0.37, 0.11, 0.9), (0.33, -0.21, 0.07), (1.3, 0.77, -0.61)] (\n"
+                              "                    interpolation = \"vertex\"\n"
+                              "                )\n"
+                              "            }\n"
+                              "        }\n"
+                              "    }\n"
+                              "\n"
+                              "    def Xform \"crate\"\n"
+                              "    {\n"
+                              "        double3 xformOp:translate = (0, -10, 0)\n"
+                              "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                              "\n"
+                              "        def Mesh \"mesh\"\n"
+                              "        {\n"
+                              "            int[] faceVertexCounts = []\n"
+                              "            int[] faceVertexIndices = []\n"
+                              "            point3f[] points = []\n"
                               "        }\n"
                               "    }\n"
                               "}\n";
@@ -704,14 +744,72 @@ TEST_F(GeoComponentRoundTripTest, AnUneditedRoundTripFlattensToTheInputAtEveryFr
         ASSERT_TRUE(before && after);
         EXPECT_EQ(flattenedPrims(before), flattenedPrims(after)) << "frame " << time;
 
-        if (const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result)) {
-            for (const char* mesh : { "/set/chair/seat/mesh", "/set/chair2/seat/mesh" }) {
-                if (const PXR_NS::SdfPrimSpecHandle spec = geo->GetPrimAtPath(PXR_NS::SdfPath(mesh))) {
-                    EXPECT_FALSE(spec->GetAttributes().get(PXR_NS::UsdGeomTokens->points)) << mesh << " frame " << time;
-                    EXPECT_FALSE(spec->GetAttributes().get(PXR_NS::UsdGeomTokens->extent)) << mesh << " frame " << time;
-                }
+        const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+        ASSERT_TRUE(bool(geo)) << "frame " << time;
+        for (const char* mesh : { "/set/chair/seat/mesh", "/set/chair2/seat/mesh" }) {
+            if (const PXR_NS::SdfPrimSpecHandle spec = geo->GetPrimAtPath(PXR_NS::SdfPath(mesh))) {
+                EXPECT_FALSE(spec->GetAttributes().get(PXR_NS::UsdGeomTokens->points)) << mesh << " frame " << time;
+                EXPECT_FALSE(spec->GetAttributes().get(PXR_NS::UsdGeomTokens->extent)) << mesh << " frame " << time;
             }
         }
+    }
+}
+
+TEST_F(GeoComponentRoundTripTest, AnUneditedVectorPrimvarUnderATransformedRootIsNotWritten)
+{
+    NodePtr reader;
+    const NodePtr toGeo = chain("/set/stool", &reader);
+    ASSERT_TRUE(toGeo != nullptr);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    const GeoAttribute* drift = detail->findAttribute(eGeoAttribClassPoint, "drift");
+    ASSERT_TRUE(drift != nullptr);
+    EXPECT_EQ(eGeoTypeInfoVector, drift->typeInfo());
+    const NodePtr toUSD = toUsd(toGeo, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+
+    const ScenePayload source = evaluateScene(reader);
+    const ScenePayload result = evaluateScene(toUSD);
+    SceneQueryPool::Lease sourceLease;
+    SceneQueryPool::Lease resultLease;
+    const PXR_NS::UsdStageRefPtr before = stageOf(source, &sourceLease);
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+    ASSERT_TRUE(before && after);
+    EXPECT_EQ(flattenedPrims(before), flattenedPrims(after));
+
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    if (const PXR_NS::SdfPrimSpecHandle spec = geo->GetPrimAtPath(PXR_NS::SdfPath("/set/stool/seat/mesh"))) {
+        EXPECT_FALSE(spec->GetAttributes().get(PXR_NS::TfToken("primvars:drift")));
+        EXPECT_FALSE(spec->GetAttributes().get(PXR_NS::UsdGeomTokens->points));
+    }
+}
+
+TEST_F(GeoComponentRoundTripTest, AnEmptyMeshSurvivesAnUneditedRoundTripActive)
+{
+    NodePtr reader;
+    const NodePtr toGeo = chain("/set/chair /set/crate", &reader);
+    ASSERT_TRUE(toGeo != nullptr);
+    const NodePtr toUSD = toUsd(toGeo, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    const GeoAttribute* listed = detail->findAttribute(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr);
+    ASSERT_TRUE(listed != nullptr);
+    std::vector<std::string> paths;
+    listed->getStringArray(0, paths);
+    const std::vector<std::string> expected = { "/set/chair/seat/mesh" };
+    EXPECT_EQ(expected, paths);
+
+    const ScenePayload result = evaluateScene(toUSD);
+    SceneQueryPool::Lease resultLease;
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+    ASSERT_TRUE(after);
+    for (const char* path : { "/set/crate/mesh", "/set/crate", "/set/chair/seat/mesh" }) {
+        const PXR_NS::UsdPrim prim = after->GetPrimAtPath(PXR_NS::SdfPath(path));
+        ASSERT_TRUE(prim.IsValid()) << path;
+        EXPECT_TRUE(prim.IsActive()) << path;
     }
 }
 
@@ -842,11 +940,11 @@ TEST_F(GeoComponentRoundTripTest, AnUneditedPackedReadAuthorsNoTransform)
     ASSERT_TRUE(after);
     expectMatrixNear(worldOf("/set/chair/seat/mesh"), PXR_NS::UsdGeomXformable(after->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat/mesh"))).ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(1.)), 1e-9);
 
-    if (const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result)) {
-        if (const PXR_NS::SdfPrimSpecHandle spec = geo->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat/mesh"))) {
-            for (const PXR_NS::SdfAttributeSpecHandle& attribute : spec->GetAttributes()) {
-                EXPECT_TRUE(attribute->GetName().rfind("xformOp", 0) != 0) << attribute->GetName();
-            }
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    if (const PXR_NS::SdfPrimSpecHandle spec = geo->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat/mesh"))) {
+        for (const PXR_NS::SdfAttributeSpecHandle& attribute : spec->GetAttributes()) {
+            EXPECT_TRUE(attribute->GetName().rfind("xformOp", 0) != 0) << attribute->GetName();
         }
     }
 }

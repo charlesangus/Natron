@@ -493,7 +493,7 @@ carryDirections(void* data,
     }
 }
 
-// The elements of a float or double 3-vector array value, as doubles.
+// The elements of a float or double 3-vector value or array value, as doubles.
 bool
 vec3Elements(const VtValue& value,
              std::vector<GfVec3d>* out)
@@ -507,6 +507,16 @@ vec3Elements(const VtValue& value,
     if (value.IsHolding<VtVec3dArray>()) {
         const VtVec3dArray& a = value.UncheckedGet<VtVec3dArray>();
         out->assign(a.begin(), a.end());
+
+        return true;
+    }
+    if (value.IsHolding<GfVec3f>()) {
+        out->assign(1, GfVec3d(value.UncheckedGet<GfVec3f>()));
+
+        return true;
+    }
+    if (value.IsHolding<GfVec3d>()) {
+        out->assign(1, value.UncheckedGet<GfVec3d>());
 
         return true;
     }
@@ -3096,7 +3106,8 @@ GeoUsdConvert::trimInputOverrides(Partition& p)
         bool keep;
         if ((plan.name == UsdGeomTokens->points) || (plan.name == UsdGeomTokens->extent)) {
             keep = keepPoints;
-        } else if (plan.name == UsdGeomTokens->normals) {
+        } else if ((plan.name == UsdGeomTokens->normals) || magnitudes.count(plan.name)) {
+            // Vectors and normals are carried through the prim's transform like the points.
             keep = forcedValue(p.path, plan.name) || !withinRounding(plan.name);
             if (keep) {
                 _keptValues.push_back(p.path.AppendProperty(plan.name));
@@ -3589,7 +3600,12 @@ GeoUsdConvert::computeSignature(const Partition& p) const
     hashMatrix(h, p.world);
     hashMatrix(h, p.detailToWorld);
     hashMatrix(h, p.unsourcedToPrim);
-    h.append(U64(p.unmoved) | (U64(p.namesSource) << 1) | (U64(placesOwnSource(p)) << 2) | (U64(forcedValue(p.path, UsdGeomTokens->points)) << 3) | (U64(forcedValue(p.path, UsdGeomTokens->normals)) << 4) | (U64(forcedValue(p.path, UsdGeomTokens->xformOpOrder)) << 5));
+    h.append(U64(p.unmoved) | (U64(p.namesSource) << 1) | (U64(placesOwnSource(p)) << 2));
+    for (const SdfPath& forced : _options.keptValues) {
+        if (forced.GetPrimPath() == p.path) {
+            h.append(U64(forced.GetHash()));
+        }
+    }
     // The options that change what a partition writes without changing its path or data.
     h.append(U64(p.overlay) | (U64(p.transformOnly) << 1) | (U64(p.readFromUsd) << 2) | (U64(_options.adjustTransformsForInputHierarchy) << 3) | (U64(p.editsSource) << 4));
     h.append(U64(_options.packedUsdPrimitives));
@@ -3997,7 +4013,7 @@ GeoUsdConvert::buildValues(const Partition& p,
             }
         }
         if (!plan.toTexCoord2 && (plan.elementSize <= 1) && (tuple == 3) && isDirection(plan.type->typeInfo)) {
-            if (magnitudes && (plan.name == UsdGeomTokens->normals)) {
+            if (magnitudes) {
                 std::vector<double>& lengths = (*magnitudes)[plan.name];
                 lengths.resize(elems.size());
                 for (std::size_t i = 0; i < elems.size(); ++i) {

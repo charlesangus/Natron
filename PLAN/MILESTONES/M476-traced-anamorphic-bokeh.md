@@ -43,7 +43,7 @@ Deps: M292 - Traced Lens Bokeh.
 
 ## Phase 476.2: Plates and stages
 
-- [ ] M476.P2.T1 — Anamorphic Plate choice
+- [x] M476.P2.T1 — Anamorphic Plate choice
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/Defocus.{h,cpp}`, `Engine/Nodes/Filter/BokehKernel.{h,cpp}`, `Tests/Native/NativeZDefocus_Test.cpp`
   - approach: Add `anamorphicPlate` (Auto, Squeezed, Desqueezed), shown only for an anamorphic traced lens. Resolve Auto from the output format's pixel aspect. For Desqueezed, scale the rasterised kernel horizontally by `squeeze()`, and map positions to the 2D field accounting for the desqueeze.
   - verify: tests: with the 2× fixture, a PAR 2 format under Auto equals Squeezed exactly; a PAR 1 format under Auto equals Desqueezed exactly; Desqueezed kernels are twice as wide as Squeezed in pixels.

@@ -71,7 +71,7 @@ Reference: Nuke 17's EdgeExtend (`.local/docs/nuke/html/content/reference_guide/
   - approach: entries for matte selection, the solid weight and the edge mask; erode goes through `ierodedilate.slang`. It is a module the other fill nodes' kernels import.
   - verify: `ctest -R NativeEdgeFillKitGpu` within 1e-4 relative on RADV for every `matte` option, erode in both directions and softness.
   - size: L
-- [ ] M238.P2.T2 — EdgePush push-pull on the GPU
+- [x] M238.P2.T2 — EdgePush push-pull on the GPU
   - files: `Engine/Gpu/Kernels/edgepush.{slang,cmake}`, `Engine/Nodes/Filter/EdgePush.cpp`, `Tests/Native/NativeEdgePushGpu_Test.cpp`
   - approach: pyramid-down and pyramid-up/merge entries. The pyramid stays resident, with no CPU fallback. Update gpuWeight.
   - verify: `ctest -R NativeEdgePushGpu` within 1e-4 relative on RADV, including both fill extents and the edge mask layer.

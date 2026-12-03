@@ -387,6 +387,8 @@ struct DefocusGpuParams {
     uint32_t flags;
     float threshold;
     float gain;
+    float gamma;
+    float rolloff;
     int32_t srcX1;
     int32_t srcY1;
     int32_t srcX2;
@@ -406,9 +408,9 @@ struct DefocusGpuParams {
     uint32_t cellRows;
     uint32_t channelGroups;
 };
-static_assert(sizeof(DefocusGpuParams) == 120);
-static_assert(offsetof(DefocusGpuParams, srcX1) == 48);
-static_assert(offsetof(DefocusGpuParams, outX1) == 72);
+static_assert(sizeof(DefocusGpuParams) == 128);
+static_assert(offsetof(DefocusGpuParams, srcX1) == 56);
+static_assert(offsetof(DefocusGpuParams, outX1) == 80);
 
 // The float index of pixel (x, y) of image, or false when the image exceeds the kernels' 32-bit
 // indices.
@@ -544,6 +546,8 @@ recordDefocusGpu(const PassGpuIO& io,
     }
     base.threshold = params.highlight.threshold;
     base.gain = params.highlight.gain;
+    base.gamma = params.highlight.gamma;
+    base.rolloff = params.highlight.rolloff;
     const gpu::GpuBlurImage filtered = PassExec::toGpuBlurImage(io.filtered);
     base.outX1 = io.output.x1;
     base.outY1 = io.output.y1;
@@ -603,6 +607,8 @@ Defocus::Defocus(NodePtr node)
     , _kernelChannel()
     , _highlightThreshold()
     , _highlightGain()
+    , _highlightGamma()
+    , _highlightRolloff()
     , _bokehKnobs()
     , _shapeCache(new ShapeCache)
     , _runCache(BokehRunCache::shared())
@@ -792,6 +798,30 @@ Defocus::initializeKnobs()
     page->addKnob(gainKnob);
     _highlightGain = gainKnob;
 
+    KnobDoublePtr gammaKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Gamma"));
+    gammaKnob->setName(kDefocusParamHighlightGamma);
+    gammaKnob->setHintToolTip(tr("Shapes the boost: the highlight's excess over the threshold, in units of the threshold, is raised to this power "
+                                 "before Highlight Gain applies. Above 1 boosts values just over the threshold less and bright values more. "
+                                 "The boost never darkens. 1 leaves the excess linear."));
+    gammaKnob->setMinimum(0.1);
+    gammaKnob->setMaximum(10.);
+    gammaKnob->setDisplayMinimum(0.5);
+    gammaKnob->setDisplayMaximum(4.);
+    gammaKnob->setDefaultValue(1.);
+    page->addKnob(gammaKnob);
+    _highlightGamma = gammaKnob;
+
+    KnobDoublePtr rolloffKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Rolloff"));
+    rolloffKnob->setName(kDefocusParamHighlightRolloff);
+    rolloffKnob->setHintToolTip(tr("The value at which the boost has faded out. The amount the boost adds tapers smoothly to nothing over the last "
+                                   "fifth of the range below it, and values at or above it are left as they are. 0 turns the rolloff off."));
+    rolloffKnob->setMinimum(0.);
+    rolloffKnob->setDisplayMinimum(0.);
+    rolloffKnob->setDisplayMaximum(100.);
+    rolloffKnob->setDefaultValue(0.);
+    page->addKnob(rolloffKnob);
+    _highlightRolloff = rolloffKnob;
+
     addStageKnobs(page);
 
     const KnobPagePtr lensPage = createKnob<KnobPage>(tr("Lens"));
@@ -939,7 +969,9 @@ Defocus::getParams(double time,
     params.lens = _bokehKnobs.readLens(reader);
     params.highlight.threshold = (float)std::max(0., reader.value(_highlightThreshold));
     params.highlight.gain = (float)std::max(1., reader.value(_highlightGain));
-    if (!std::isfinite(params.highlight.threshold) || !std::isfinite(params.highlight.gain)) {
+    params.highlight.gamma = (float)std::max(0.1, reader.value(_highlightGamma));
+    params.highlight.rolloff = (float)std::max(0., reader.value(_highlightRolloff));
+    if (!std::isfinite(params.highlight.threshold) || !std::isfinite(params.highlight.gain) || !std::isfinite(params.highlight.gamma) || !std::isfinite(params.highlight.rolloff)) {
         params.highlight = BokehHighlight();
     }
 

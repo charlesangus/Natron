@@ -95,6 +95,8 @@
 #define kZDefocusParamKernelChannel "kernelChannel"
 #define kZDefocusParamHighlightThreshold "highlightThreshold"
 #define kZDefocusParamHighlightGain "highlightGain"
+#define kZDefocusParamHighlightGamma "highlightGamma"
+#define kZDefocusParamHighlightRolloff "highlightRolloff"
 #define kZDefocusParamOutput "output"
 #define kZDefocusParamOutputResult "result"
 #define kZDefocusParamOutputFocalPlane "focalPlane"
@@ -493,6 +495,8 @@ private:
     KnobChannelSelectWPtr _kernelChannel;
     KnobDoubleWPtr _highlightThreshold;
     KnobDoubleWPtr _highlightGain;
+    KnobDoubleWPtr _highlightGamma;
+    KnobDoubleWPtr _highlightRolloff;
     KnobChoiceWPtr _output;
     BokehKnobs _bokehKnobs;
     Optics::ApertureKnobs _apertureKnobs;

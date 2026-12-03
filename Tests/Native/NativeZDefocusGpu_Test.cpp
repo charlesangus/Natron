@@ -360,6 +360,20 @@ TEST_F(NativeZDefocusGpuTest, LensBladesAndBoostMatchTheCpu)
     expectParity(zdefocus, "lens, five blades, boost");
 }
 
+TEST_F(NativeZDefocusGpuTest, HighlightGammaAndRolloffMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightThreshold, { 0.5 }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightGain, { 6. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightGamma, { 2. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamHighlightRolloff, { 4. }));
+
+    expectParity(zdefocus, "boost gamma and rolloff");
+}
+
 TEST_F(NativeZDefocusGpuTest, FocalPlaneOutputMatchesTheCpu)
 {
     NodePtr source = makeParitySource();

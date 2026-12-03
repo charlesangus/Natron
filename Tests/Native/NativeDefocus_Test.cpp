@@ -1317,3 +1317,70 @@ TEST_F(NativeDefocusTest, TracedFilmbackOffsetFocusesAtTheParaxialDistance)
     const DefocusParams params = paramsOf(defocus);
     EXPECT_NEAR(5000., params.traced.table.focusDistanceMm, 50.);
 }
+
+TEST(BokehHighlightShape, DefaultsMatchTheLinearBoostBitForBit)
+{
+    BokehHighlight h;
+    h.threshold = 0.7f;
+    h.gain = 5.f;
+    for (int i = 0; i < 1000; ++i) {
+        const float v = (float)i * 0.013f;
+        const float linear = (v > h.threshold) ? h.threshold + (v - h.threshold) * h.gain : v;
+        const float inverse = (v > h.threshold) ? h.threshold + (v - h.threshold) / h.gain : v;
+        EXPECT_EQ(linear, h.boost(v));
+        EXPECT_EQ(inverse, h.unboost(v));
+    }
+    EXPECT_FALSE(BokehHighlight().isActive());
+}
+
+TEST(BokehHighlightShape, NeverDarkensAndLeavesValuesAtTheRolloffAlone)
+{
+    unsigned state = 12345u;
+    const auto next = [&state]() {
+        state = state * 1664525u + 1013904223u;
+
+        return (float)(state >> 8) / (float)(1u << 24);
+    };
+    const float gammas[] = { 0.5f, 1.f, 2.f, 3.f };
+    for (float gamma : gammas) {
+        for (float rolloff : { 0.f, 8.f }) {
+            BokehHighlight h;
+            h.threshold = 1.f;
+            h.gain = 4.f;
+            h.gamma = gamma;
+            h.rolloff = rolloff;
+            for (int i = 0; i < 10000; ++i) {
+                const float v = next() * 12.f;
+                const float boosted = h.boost(v);
+                EXPECT_GE(boosted, v) << "gamma " << gamma << " rolloff " << rolloff << " v " << v;
+                if (rolloff > 0.f && v >= rolloff) {
+                    EXPECT_EQ(v, boosted);
+                }
+            }
+        }
+    }
+}
+
+TEST(BokehHighlightShape, GammaTwoBoostsJustAboveTheThresholdLess)
+{
+    BokehHighlight linear;
+    linear.threshold = 1.f;
+    linear.gain = 4.f;
+    BokehHighlight squared = linear;
+    squared.gamma = 2.f;
+    const float v = 1.1f;
+    EXPECT_LT(squared.boost(v), linear.boost(v));
+    EXPECT_GE(squared.boost(v), v);
+}
+
+TEST(BokehHighlightShape, UnboostInvertsTheShapedBoost)
+{
+    BokehHighlight h;
+    h.threshold = 1.f;
+    h.gain = 4.f;
+    h.gamma = 2.f;
+    h.rolloff = 8.f;
+    for (float v = 1.05f; v < 7.9f; v += 0.37f) {
+        EXPECT_NEAR(v, h.unboost(h.boost(v)), 1e-3f) << v;
+    }
+}

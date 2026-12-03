@@ -61,6 +61,8 @@
 #define kDefocusParamKernelChannel "kernelChannel"
 #define kDefocusParamHighlightThreshold "highlightThreshold"
 #define kDefocusParamHighlightGain "highlightGain"
+#define kDefocusParamHighlightGamma "highlightGamma"
+#define kDefocusParamHighlightRolloff "highlightRolloff"
 #define kDefocusParamFocusSide "focusSide"
 #define kDefocusParamFocusSideBehind "behind"
 #define kDefocusParamFocusSideInFront "inFront"
@@ -324,6 +326,8 @@ private:
     KnobChannelSelectWPtr _kernelChannel;
     KnobDoubleWPtr _highlightThreshold;
     KnobDoubleWPtr _highlightGain;
+    KnobDoubleWPtr _highlightGamma;
+    KnobDoubleWPtr _highlightRolloff;
     KnobChoiceWPtr _focusSide;
     KnobDoubleWPtr _relativeDefocus;
     KnobBoolWPtr _sizeFromLens;

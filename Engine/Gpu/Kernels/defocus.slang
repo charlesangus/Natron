@@ -44,6 +44,8 @@ struct DefocusParams
     uint flags;
     float threshold;
     float gain;
+    float gamma;
+    float rolloff;
     // load: the source pixels that exist, the first at srcOffset; empty when there are none.
     int srcX1;
     int srcY1;
@@ -89,6 +91,51 @@ uint totalIndex(uint c, uint y, uint k)
     return params.totalOffset + (c * params.domHeight + y) * params.nBlocks + k;
 }
 
+// The highlight boost and its inverse, as BokehHighlight in Engine/Nodes/Filter/BokehKernel.h.
+float boostShape(float v)
+{
+    const float norm = (params.threshold > 0.0) ? params.threshold : 1.0;
+    const float excess = v - params.threshold;
+    const float shaped = (params.gamma != 1.0) ? norm * pow(excess / norm, params.gamma) : excess;
+    float added = max(shaped * params.gain - excess, 0.0);
+    if (params.rolloff > 0.0)
+    {
+        const float t = clamp((v - 0.8 * params.rolloff) / (0.2 * params.rolloff), 0.0, 1.0);
+        added *= 1.0 - t * t * (3.0 - 2.0 * t);
+    }
+    return v + added;
+}
+
+float boostValue(float v)
+{
+    if (!(v > params.threshold))
+        return v;
+    if (params.gamma == 1.0 && params.rolloff <= 0.0)
+        return params.threshold + (v - params.threshold) * params.gain;
+    if (params.rolloff > 0.0 && v >= params.rolloff)
+        return v;
+    return boostShape(v);
+}
+
+float unboostValue(float v)
+{
+    if (params.gamma == 1.0 && params.rolloff <= 0.0)
+        return (v > params.threshold) ? params.threshold + (v - params.threshold) / params.gain : v;
+    if (!(v > params.threshold) || (params.rolloff > 0.0 && v >= params.rolloff))
+        return v;
+    float lo = params.threshold;
+    float hi = (params.rolloff > 0.0) ? min(v, params.rolloff) : v;
+    for (int i = 0; i < 32; ++i)
+    {
+        const float mid = 0.5 * (lo + hi);
+        if (boostValue(mid) < v)
+            lo = mid;
+        else
+            hi = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+
 // boostWorker(): the source with its highlights boosted, read past the source by the edge mode.
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -110,7 +157,7 @@ void defocus_load(uint3 tid : SV_DispatchThreadID)
     const bool boost = (params.flags & kBoost) != 0u;
     for (uint c = 0; c < n && c < 4; ++c) {
         const float v = asfloat(srcBuf[src + c]);
-        workBuf[dst + c] = (boost && v > params.threshold) ? params.threshold + (v - params.threshold) * params.gain : v;
+        workBuf[dst + c] = boost ? boostValue(v) : v;
     }
 }
 
@@ -288,6 +335,6 @@ void defocus_gather(uint3 tid : SV_DispatchThreadID)
     const bool boost = (params.flags & kBoost) != 0u;
     for (uint c = 0; c < n && c < 4; ++c) {
         const float v = acc[c];
-        outBuf[dst + c] = (boost && v > params.threshold) ? params.threshold + (v - params.threshold) / params.gain : v;
+        outBuf[dst + c] = boost ? unboostValue(v) : v;
     }
 }

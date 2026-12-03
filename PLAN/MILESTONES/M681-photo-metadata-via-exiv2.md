@@ -24,7 +24,7 @@ Sidecar naming follows darktable: `IMG_0001.CR3.xmp` beside the image (user: sid
 
 ## Phase 681.1: Dependency
 
-- [ ] M681.P1.T1 — Build exiv2 from a pin and link it
+- [x] M681.P1.T1 — Build exiv2 from a pin and link it
   - files: tools/ci/local/fetch-assets.sh, Engine/CMakeLists.txt, tools/ci/local/package.sh or tools/release/make-appimage.sh (whichever bundles libraries), CI cache keys if assets are cached per stamp
   - approach: Mirror rawspeed's pin-and-stamp block: fetch exiv2 0.28.x at a pinned tag, build with `EXIV2_ENABLE_BMFF=ON`, no XMP-toolkit-free mode, no tools/samples, into build/assets/exiv2; `find_package(exiv2)` against it in Engine. Bundle the shared library (or link statically like rawspeed) so the AppImage runs on a clean host.
   - verify: the devshell build links Engine with exiv2; `ldd` of the packaged AppImage binary resolves exiv2 from the bundle; a remote gate build passes.
@@ -32,17 +32,17 @@ Sidecar naming follows darktable: `IMG_0001.CR3.xmp` beside the image (user: sid
 
 ## Phase 681.2: Metadata
 
-- [ ] M681.P2.T1 — Read EXIF, IPTC and XMP into PhotoMetadata
+- [x] M681.P2.T1 — Read EXIF, IPTC and XMP into PhotoMetadata
   - files: Engine/Photo/PhotoMetadata.h, Engine/Photo/PhotoMetadata.cpp (new), Engine/CMakeLists.txt, Tests/PhotoMetadata_Test.cpp (new)
   - approach: `PhotoMetadata::read(path)` returns a plain struct: capture time, make, model, lens, ISO, aperture, shutter, focal length, pixel size, orientation, GPS if present, keywords (`dc:subject`, `lr:hierarchicalSubject`), title, caption, rating, pick/reject, colour label — taken from the image's own metadata and then overridden by its sidecar if one exists. Exceptions from exiv2 become an error string on the result, never a throw.
   - verify: gtest on the existing raw/JPEG fixtures in Tests (no new camera raws; small synthetic JPEGs with written EXIF are fine): known fields read back; a nonexistent file yields an error result. (Bundled gtest is old: no GTEST_SKIP, no ASSERT_TRUE(ptr).)
   - size: M
-- [ ] M681.P2.T2 — Extract the embedded preview
+- [x] M681.P2.T2 — Extract the embedded preview
   - files: Engine/Photo/PhotoMetadata.h, Engine/Photo/PhotoMetadata.cpp, Tests/PhotoMetadata_Test.cpp
   - approach: `PhotoMetadata::embeddedPreview(path, minLongEdge)` picks the smallest exiv2 preview at least `minLongEdge` long (else the largest), decodes it to a QImage and applies the EXIF orientation.
   - verify: gtest: a fixture with an embedded preview returns a non-empty, correctly oriented image; a file without one returns null.
   - size: M
-- [ ] M681.P2.T3 — Write the XMP sidecar, preserving what we don't own
+- [x] M681.P2.T3 — Write the XMP sidecar, preserving what we don't own
   - files: Engine/Photo/PhotoMetadata.h, Engine/Photo/PhotoMetadata.cpp, Tests/PhotoMetadata_Test.cpp, Tests/fixtures/photo/darktable-sidecar.xmp (small text fixture)
   - approach: `PhotoMetadata::writeSidecar(imagePath, fields)` reads the existing sidecar (or starts empty), sets only rating, pick/reject, `xmp:Label` (Red/Yellow/Green/Blue/Purple) plus `darktable:colorlabels`, `dc:subject`, `lr:hierarchicalSubject`, `dc:title`, `dc:description`, and writes it back atomically (temp file + rename). Every other property, including darktable's history stack, stays as it was.
   - verify: gtest: writing a rating into a copy of the darktable fixture changes `xmp:Rating` and leaves `darktable:history` identical; read-after-write round-trips every owned field.
@@ -53,3 +53,4 @@ Sidecar naming follows darktable: `IMG_0001.CR3.xmp` beside the image (user: sid
 ## Decisions
 
 - 2026-11-30 — exiv2 over a hand-written Qt XML reader (user): one library for EXIF, IPTC, XMP and embedded previews, matching darktable's field mapping.
+- 2026-12-03 — exiv2 is linked statically (like rawspeed); nothing in the app references it yet, so the AppImage carries no exiv2 runtime dependency. Its CI asset cache is a separate `assets-exiv2-linux-` step: adding a path to the shared assets cache changes the cache version and cannot restore main's cache, whose ONNX Runtime copy is the only one left (upstream repo 404s). The shared cache gained `restore-keys: assets-linux-`.

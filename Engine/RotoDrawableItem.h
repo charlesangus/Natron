@@ -160,9 +160,7 @@ public:
 
     void setKeyframeOnAllTransformParameters(double time);
 
-    const std::list<KnobIPtr>& getKnobs() const;
-
-    KnobIPtr getKnobByName(const std::string& name) const;
+    virtual const std::list<KnobIPtr>& getKnobs() const OVERRIDE FINAL;
 
     /**
      * @brief Adds a knob the hosting effect owns on this item: it is saved, copied and hashed
@@ -170,7 +168,11 @@ public:
      **/
     void addHostKnob(const KnobIPtr& knob);
 
-    virtual RectD getBoundingBox(double time) const = 0;
+    /**
+     * @brief The item's bounding box at time. Renders pass useGuiCurves false: a shape edited during
+     * a render has a GUI side the render must not see until it is written back.
+     **/
+    virtual RectD getBoundingBox(double time, bool useGuiCurves) const = 0;
 
     /**
      * @brief The item's transform as drawn and rendered: its own, through the context's
@@ -189,6 +191,12 @@ public:
     void setTransform(double time, double tx, double ty, double sx, double sy, double centerX, double centerY, double rot, double skewX, double skewY);
 
     void setExtraMatrix(bool setKeyframe, double time, const Transform::Matrix3x3& mat);
+
+    /**
+     * @brief Keys the translation alone, whatever the auto-key setting, and leaves the item's other
+     * transform knobs as they are.
+     **/
+    void setTranslateKeyframe(double time, double tx, double ty);
 
     NodePtr getEffectNode() const;
     NodePtr getMergeNode() const;
@@ -211,7 +219,24 @@ public:
                                   const unsigned int mipmapLevel,
                                   const RectD& rotoNodeSrcRod);
 
+    /**
+     * @brief Whether the mask is the same at every frame: no keyframed point or feather, no
+     * animated, expression-driven or linked render-hashed knob, no track link and no per-shape
+     * motion blur. Activation and lifetime are left out, since an inactive item renders as an
+     * identity. Memoized against getContentHash(). MT-safe.
+     **/
+    bool isMaskFrameInvariant() const;
+
+    /**
+     * @brief Whether the item renders the same at every frame: its mask is frame invariant and it
+     * is active at every frame or at none. MT-safe.
+     **/
+    bool isFrameInvariant() const;
+
 private:
+    bool isMaskFrameInvariant(U64 contentHash) const;
+    bool computeMaskFrameInvariant() const;
+
     ImagePtr renderMaskInternal(const RectI& roi,
                                 const ImageLayerDesc& components,
                                 const double startTime,

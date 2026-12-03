@@ -393,6 +393,17 @@ public:
 
     //to the inputs in a thread-safe manner.
     EffectInstancePtr effect;  //< the effect hosted by this node
+    // Guards only the pointer: hashes are computed on worker threads while destroyNode() takes the
+    // effect away. effectTeardownMutex cannot serve, as it is held across waits on render threads
+    // that hash this node.
+    mutable QMutex effectPointerMutex;
+
+    EffectInstancePtr effectForWorker() const
+    {
+        QMutexLocker l(&effectPointerMutex);
+
+        return effect;
+    }
 
     ///The accepted components in input and in output of the plug-in
     ///These two are also protected by inputsMutex
@@ -479,6 +490,7 @@ public:
     mutable bool knobsDigestHasLiveEntries = false;
     mutable U64 knobsDigest = 0; //< valid when there are no live entries
     mutable bool knobsDigestHasExpression = false;
+    mutable bool knobsDigestHasAnimation = false;
     mutable QMutex metadataReadersMutex; //< protects metadataReaders
     std::list<std::pair<KnobIWPtr, int>> metadataReaders;
     // One queued refresh serves every change made before it runs, so a burst of hash changes on a

@@ -82,9 +82,11 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/NodeCreationStageLog.h"
 #include "Engine/Nodes/IO/NativeRead.h"
 #include "Engine/Nodes/IO/NativeWrite.h"
+#include "Engine/Nodes/IO/ReadTimeDomainKnobs.h"
 #include "Engine/Nodes/Merge/Dissolve.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Merge/Switch.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/Plugin.h"
 #include "Engine/ProcessHandler.h"
@@ -411,6 +413,18 @@ AppInstance::getNodesBeingCreated() const
     assert( QThread::currentThread() == qApp->thread() );
 
     return _imp->_creatingNodeQueue;
+}
+
+std::list<NodePtr>
+AppInstance::getViewerNodesByRecentActivity() const
+{
+    std::list<NodePtr> viewers;
+    const NodePtr active = getActiveViewerNode();
+    if (active) {
+        viewers.push_back(active);
+    }
+
+    return viewers;
 }
 
 void
@@ -1462,13 +1476,14 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
     bool isSilentCreation = args.getProperty<bool>(kCreateNodeArgsPropSilent);
 
     // The file is picked before the node exists so that a deep image creates a DeepRead rather than a Read.
+    std::optional<std::pair<int, int>> pickedFrameRange;
     if (!serialization && !isSilentCreation && !isBackground() && (argsPluginID == QString::fromUtf8(PLUGINID_NATRON_READ)) && !args.getProperty<bool>(kCreateNodeArgsPropOutOfProject) && !args.getProperty<bool>(kCreateNodeArgsPropNoNodeGUI)) {
         const std::string fileParam(kOfxImageEffectFileParamName);
         const std::vector<std::string> defaultParams = args.getPropertyN<std::string>(kCreateNodeArgsPropNodeInitialParamValues);
         const std::string valueProp = std::string(kCreateNodeArgsPropParamValue) + "_" + fileParam;
         const bool hasFile = std::find(defaultParams.begin(), defaultParams.end(), fileParam) != defaultParams.end() && !args.getProperty<std::string>(valueProp).empty();
         if (!hasFile) {
-            const std::string picked = openImageFileDialog();
+            const std::string picked = openImageFileDialog(&pickedFrameRange);
             if (picked.empty()) {
                 return node;
             }
@@ -1640,6 +1655,9 @@ AppInstance::createNodeInternal(CreateNodeArgs& args,
 
         return NodePtr();
     }
+    if (pickedFrameRange) {
+        ReadTimeDomainKnobs::limitToFrames(node->getEffectInstance().get(), pickedFrameRange->first, pickedFrameRange->second);
+    }
 
     NodePtr multiInstanceParent = node->getParentMultiInstance();
 
@@ -1736,7 +1754,17 @@ AppInstance::createNode(CreateNodeArgs & args)
         step.reset(new UndoStepGuard(shared_from_this(), std::string()));
     }
 
-    return createNodeInternal(args);
+    NodePtr node;
+    {
+        NodeCreationStageLog::Scope stage("createNode");
+        node = createNodeInternal(args);
+    }
+    if (step) {
+        NodeCreationStageLog::Scope stage("undoStepCommit");
+        step.reset();
+    }
+
+    return node;
 }
 
 NodePtr
@@ -1817,6 +1845,7 @@ AppInstance::exportDocs(const QString path)
         QStringList groups;
         // Group ordering is set at every place in the code where GROUP_ORDER appears in the comments
         groups << QString::fromUtf8(PLUGIN_GROUP_IMAGE);
+        groups << QString::fromUtf8(PLUGIN_GROUP_RAW);
         groups << QString::fromUtf8(PLUGIN_GROUP_PAINT);
         groups << QString::fromUtf8(PLUGIN_GROUP_TIME);
         groups << QString::fromUtf8(PLUGIN_GROUP_CHANNEL);
@@ -1825,6 +1854,10 @@ AppInstance::exportDocs(const QString path)
         groups << QString::fromUtf8(PLUGIN_GROUP_KEYER);
         groups << QString::fromUtf8(PLUGIN_GROUP_MERGE);
         groups << QString::fromUtf8(PLUGIN_GROUP_TRANSFORM);
+        groups << QString::fromUtf8(PLUGIN_GROUP_3D);
+        groups << QString::fromUtf8(PLUGIN_GROUP_USD);
+        groups << QString::fromUtf8(PLUGIN_GROUP_GEOMETRY);
+        groups << QString::fromUtf8(PLUGIN_GROUP_DEEP);
         groups << QString::fromUtf8(PLUGIN_GROUP_METADATA);
         groups << QString::fromUtf8(PLUGIN_GROUP_LOOP);
         groups << QString::fromUtf8(PLUGIN_GROUP_RFV);
@@ -2588,6 +2621,11 @@ AppInstance::aboutToQuit()
     ///Clear nodes now, not in the destructor of the project as
     ///deleting nodes might reference the project.
     _imp->_currentProject->reset(true /*aboutToQuit*/, /*blocking*/true);
+
+    // A scene job that already started still holds its node and reads this app through it.
+    if (!SceneWorker::retireApp(shared_from_this(), 5000)) {
+        std::cerr << "A scene job of a closed project still runs after 5 s; the project stays in memory until Natron exits." << std::endl;
+    }
 
     // Queued renders never start now, no task can restart, and a running render process dies
     // with this app, possibly before loading its file.

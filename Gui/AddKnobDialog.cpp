@@ -44,6 +44,7 @@
 #include "Engine/Project.h"
 #include "Engine/ProjectPathVariableCommands.h"
 #include "Engine/RFV.h"
+#include "Engine/UserKnobEdit.h"
 #include "Engine/Utils.h" // convertFromPlainText
 
 #include "Gui/ActionShortcuts.h"
@@ -1785,7 +1786,8 @@ AddKnobDialog::onOkClicked()
         _imp->knob->getListeners(listeners);
         for (KnobI::ListenerDimsMap::iterator it = listeners.begin(); it != listeners.end(); ++it) {
             KnobIPtr listener = it->first.lock();
-            if (!listener) {
+            // The knob is deleted below; its own expressions are saved in expressions.
+            if (!listener || (listener == _imp->knob)) {
                 continue;
             }
             std::vector<std::pair<std::string, bool> > exprs;
@@ -1843,7 +1845,11 @@ AddKnobDialog::onOkClicked()
         try {
             for (std::size_t i = 0; i < expressions.size(); ++i) {
                 if ( !expressions[i].first.empty() ) {
-                    _imp->knob->setExpression(i, expressions[i].first, expressions[i].second, false);
+                    std::string expr = expressions[i].first;
+                    if (!oldKnobScriptName.empty() && (oldKnobScriptName != _imp->knob->getName())) {
+                        expr = renameUserKnobInExpression(_imp->panel->getHolder(), _imp->knob, expr, oldKnobScriptName, _imp->knob->getName());
+                    }
+                    _imp->knob->setExpression(i, expr, expressions[i].second, false);
                 }
             }
         } catch (...) {
@@ -1951,10 +1957,7 @@ AddKnobDialog::onOkClicked()
             try {
                 std::string expr;
                 if ( oldKnobScriptName != _imp->knob->getName() ) {
-                    //Change in expressions the script-name
-                    QString estr = QString::fromUtf8( it->second[i].first.c_str() );
-                    estr.replace( QString::fromUtf8( oldKnobScriptName.c_str() ), QString::fromUtf8( _imp->knob->getName().c_str() ) );
-                    expr = estr.toStdString();
+                    expr = renameUserKnobInExpression(_imp->panel->getHolder(), it->first, it->second[i].first, oldKnobScriptName, _imp->knob->getName());
                 } else {
                     expr = it->second[i].first;
                 }

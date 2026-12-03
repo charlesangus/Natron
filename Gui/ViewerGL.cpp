@@ -61,19 +61,24 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/Lut.h"
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
+#include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGuiI.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Color/ColorWarp/ColorWarp.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxOverlayInteract.h"
 #include "Engine/Project.h"
 #include "Engine/RotoLatencyProbe.h"
 #include "Engine/Settings.h"
 #include "Engine/Texture.h"
 #include "Engine/Timer.h" // for gettimeofday
+#include "Engine/Transform.h"
 #include "Engine/Utils.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
 
 #include "Gui/ActionShortcuts.h" // kShortcutGroupViewer ...
+#include "Gui/ColorSpaceView.h"
 #include "Gui/CurveWidget.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
@@ -82,14 +87,16 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/GuiMacros.h" // buttonDownIsLeft...
 #include "Gui/Histogram.h"
 #include "Gui/InfoViewerWidget.h"
+#include "Gui/KnobGuiParametric.h"
 #include "Gui/Menu.h"
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
-#include "Gui/KnobGuiParametric.h"
 #include "Gui/NodeSettingsPanel.h"
 #include "Gui/Shaders.h"
+#include "Gui/StaleCueLook.h"
 #include "Gui/TabWidget.h"
 #include "Gui/ViewerTab.h"
+#include "Gui/ViewerZoomLadder.h"
 
 #include <QOpenGLContext>
 #include <QRegularExpression>
@@ -121,6 +128,22 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
    Everything related to OpenGL will (almost always) be in this class */
 
 NATRON_NAMESPACE_ENTER
+
+// The colour space inset: 40% of the viewer's width within [240, 640] logical pixels, 4:3 unless
+// that is taller than 60% of the viewer, inset from the corner by a margin.
+static QRect
+colorSpaceInsetRect(int viewerWidth,
+                    int viewerHeight,
+                    ColorWarpViewCornerEnum corner)
+{
+    const int margin = 10;
+    const int width = std::max(1, std::min(viewerWidth - 2 * margin, std::clamp((int)std::lround(viewerWidth * 0.4), 240, 640)));
+    const int height = std::max(1, std::min((int)std::lround(width * 0.75), (int)std::lround(viewerHeight * 0.6)));
+    const bool left = (corner == eColorWarpViewCornerTopLeft) || (corner == eColorWarpViewCornerBottomLeft);
+    const bool top = (corner == eColorWarpViewCornerTopLeft) || (corner == eColorWarpViewCornerTopRight);
+
+    return QRect(left ? margin : (viewerWidth - margin - width), top ? margin : (viewerHeight - margin - height), width, height);
+}
 
 static bool
 resolvePickOutput(const Gui* gui,
@@ -217,6 +240,8 @@ ViewerGL::resizeGL(int w,
         oldWidth = _imp->zoomCtx.screenWidth();
         oldHeight = _imp->zoomCtx.screenHeight();
         _imp->zoomCtx.setScreenSize(zoomWidth, zoomHeight, /*alignTop=*/ true, /*alignRight=*/ false);
+        // An estimate for events before the next paint; paintGL replaces it with the viewport Qt set.
+        _imp->zoomCtx.setDevicePixelGrid(static_cast<int>(w * devicePixelRatio()), static_cast<int>(h * devicePixelRatio()));
         zoomSinceLastFit = _imp->zoomOrPannedSinceLastFit;
     }
     glCheckError();
@@ -272,11 +297,84 @@ public:
     }
 };
 
+static void
+fillStaleCueRect(double x0,
+                 double y0,
+                 double x1,
+                 double y1)
+{
+    glVertex2d(x0, y0);
+    glVertex2d(x1, y0);
+    glVertex2d(x1, y1);
+    glVertex2d(x0, y1);
+}
+
+static void
+fillStaleCueFrame(double left,
+                  double right,
+                  double bottom,
+                  double top,
+                  double bx,
+                  double by)
+{
+    glBegin(GL_QUADS);
+    fillStaleCueRect(left, bottom, right, bottom + by);
+    fillStaleCueRect(left, top - by, right, top);
+    fillStaleCueRect(left, bottom + by, left + bx, top - by);
+    fillStaleCueRect(right - bx, bottom + by, right, top - by);
+    glEnd();
+}
+
+// Sizes are in screen pixels: pixel is one widget pixel in zoom coordinates, per axis, so the
+// dot stays round whatever the pixel aspect ratio.
+static void
+drawStaleCue(StaleCueStyleEnum style,
+             const QPointF& pixel,
+             double left,
+             double right,
+             double bottom,
+             double top)
+{
+    GLProtectAttrib a(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT);
+    glDisable(GL_TEXTURE_2D);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    const double px = pixel.x();
+    const double py = pixel.y();
+    switch (style) {
+    case eStaleCueStyleSubtleOutline:
+        glColor4d(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kOutlineAlpha);
+        fillStaleCueFrame(left, right, bottom, top, StaleCueLook::kOutlineWidth * px, StaleCueLook::kOutlineWidth * py);
+        break;
+    case eStaleCueStyleCornerDot: {
+        const double radius = StaleCueLook::kDotRadius;
+        const double inset = StaleCueLook::kDotInset;
+        const double cx = right - (inset + radius) * px;
+        const double cy = top - (inset + radius) * py;
+        const int segments = 32;
+        glColor4d(StaleCueLook::kRed, StaleCueLook::kGreen, StaleCueLook::kBlue, StaleCueLook::kDotAlpha);
+        glBegin(GL_TRIANGLE_FAN);
+        glVertex2d(cx, cy);
+        for (int i = 0; i <= segments; ++i) {
+            const double t = 2. * M_PI * i / segments;
+            glVertex2d(cx + radius * px * std::cos(t), cy + radius * py * std::sin(t));
+        }
+        glEnd();
+        break;
+    }
+    case eStaleCueStyleOff:
+        break;
+    }
+}
+
 void
 ViewerGL::paintGL()
 {
+    NodeCreationStageLog::Scope creationStage("viewerPaint");
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
+    // Qt swaps the buffers after paintGL returns: the span's end is the last host step of a frame.
+    const utilityProfile::Span timed("viewer_paint");
 
     //if app is closing, just return
     if ( !_imp->viewerTab->getGui() ) {
@@ -300,10 +398,13 @@ ViewerGL::paintGL()
     }
     assert(_imp->_textFont);
 
+    GLint viewport[4] = { 0, 0, 0, 0 };
+    glGetIntegerv(GL_VIEWPORT, viewport);
     double zoomLeft, zoomRight, zoomBottom, zoomTop;
     {
         QMutexLocker l(&_imp->zoomCtxMutex);
         assert(0 < _imp->zoomCtx.factor() && _imp->zoomCtx.factor() <= 1024);
+        _imp->zoomCtx.setDevicePixelGrid(viewport[2], viewport[3]);
         zoomLeft = _imp->zoomCtx.left();
         zoomRight = _imp->zoomCtx.right();
         zoomBottom = _imp->zoomCtx.bottom();
@@ -324,7 +425,6 @@ ViewerGL::paintGL()
         // However,
         // - Nuke uses a different matrix (RoD.width is the width of the RoD of the displayed image)
         // - Nuke transforms the interacts using the modelview if there are Transform nodes between the viewer and the interact.
-
 
         glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
@@ -530,6 +630,13 @@ ViewerGL::paintGL()
         if (_imp->ms == eMouseStateSelecting) {
             _imp->drawSelectionRectangle();
         }
+        if (_imp->staleCueVisible) {
+            drawStaleCue(_imp->staleCueStyle, _imp->glShadow, zoomLeft, zoomRight, zoomBottom, zoomTop);
+        }
+        refreshColorSpaceInset();
+        if (_imp->colorSpaceViewActive) {
+            _imp->colorSpaceView->paint(_imp->clearColor, *_imp->_textFont, _imp->textRenderer);
+        }
         glCheckErrorAssert();
     } // GLProtectAttrib a(GL_TRANSFORM_BIT);
 
@@ -564,6 +671,44 @@ ViewerGL::clearColorBuffer(double r,
         glClear(GL_COLOR_BUFFER_BIT);
     } // GLProtectAttrib a(GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT);
     glCheckErrorIgnoreOSXBug();
+}
+
+void
+ViewerGL::setStaleCue(StaleCueStyleEnum style,
+                      bool visible)
+{
+    if ((_imp->staleCueStyle == style) && (_imp->staleCueVisible == visible)) {
+        return;
+    }
+    _imp->staleCueStyle = style;
+    _imp->staleCueVisible = visible;
+    update();
+}
+
+bool
+ViewerGL::isStaleCueVisible() const
+{
+    return _imp->staleCueVisible;
+}
+
+void
+ViewerGL::noteStaleTransition()
+{
+    ++_imp->staleTransitions;
+}
+
+int
+ViewerGL::staleTransitionCount() const
+{
+    return _imp->staleTransitions;
+}
+
+bool
+ViewerGL::isViewerImageStale() const
+{
+    ViewerInstance* viewer = getInternalNode();
+
+    return viewer && viewer->isStale();
 }
 
 void
@@ -1254,6 +1399,8 @@ ViewerGL::drawPersistentMessage()
 void
 ViewerGL::initializeGL()
 {
+    // How many contexts the widget was initialised in: a dock or split that recreates it adds one.
+    setProperty("natronGlInitCount", property("natronGlInitCount").toInt() + 1);
     // always running in the main thread
     assert( qApp && qApp->thread() == QThread::currentThread() );
     appPTR->initializeOpenGLFunctionsOnce();
@@ -1271,10 +1418,10 @@ ViewerGL::initializeGL()
         });
         QObject::disconnect(_imp->handoffContextConnection);
         _imp->handoffContextConnection = QObject::connect(glContext, &QOpenGLContext::aboutToBeDestroyed, this, [this]() {
+            // Left current: the slots after this one need the dying context current (see GLContextLoss).
             if (_imp->handoff) {
                 makeCurrent();
                 _imp->handoff->release();
-                doneCurrent();
             }
         });
         prepareHandoffAhead();
@@ -1545,8 +1692,8 @@ ViewerGL::endTransferBufferFromRAMToGPU(int textureIndex,
 {
     if (recenterViewer) {
         QMutexLocker k(&_imp->zoomCtxMutex);
-        double curCenterX = ( _imp->zoomCtx.left() + _imp->zoomCtx.right() ) / 2.;
-        double curCenterY = ( _imp->zoomCtx.bottom() + _imp->zoomCtx.top() ) / 2.;
+        double curCenterX = _imp->zoomCtx.unsnappedLeft() + (_imp->zoomCtx.right() - _imp->zoomCtx.left()) / 2.;
+        double curCenterY = _imp->zoomCtx.unsnappedBottom() + (_imp->zoomCtx.top() - _imp->zoomCtx.bottom()) / 2.;
         _imp->zoomCtx.translate(viewportCenter.x - curCenterX, viewportCenter.y - curCenterY);
     }
 
@@ -1836,18 +1983,14 @@ ViewerGL::handoffRung() const
     return _imp->handoff ? _imp->handoff->rung() : ViewerHandoffRung::Cpu;
 }
 
-ViewerHandoffResult
-ViewerGL::prepareHandoff(const ProjectColorManagement::DisplayProcessorPtr& processor,
-                         ViewerHandoffFormat format)
+ViewerHandoffPrepareFn
+ViewerGL::handoffPreparer()
 {
     if (!_imp->handoff) {
-        ViewerHandoffResult refused;
-        refused.reason = "rung cpu";
-
-        return refused;
+        return OpenGLViewerI::handoffPreparer();
     }
 
-    return _imp->handoff->prepare(processor, format);
+    return _imp->handoff->preparer();
 }
 
 void
@@ -1861,7 +2004,7 @@ ViewerGL::prepareHandoffAhead()
     }
     const ImageBitDepthEnum depth = getBitDepth();
 
-    // The format and processor ViewerInstance hands prepareHandoff() for its frames.
+    // The format and processor ViewerInstance hands handoffPreparer()'s function for its frames.
     const ViewerHandoffFormat processFormat = (depth == eImageBitDepthFloat) ? ViewerHandoffFormat::Rgba32F : ViewerHandoffFormat::Bgra8;
     std::string key;
     ViewerHandoffProcessorFn processor;
@@ -2161,6 +2304,14 @@ ViewerGL::mousePressEvent(QMouseEvent* e)
 
     _imp->viewerTab->onMousePressCalledInViewer();
 
+    if (isOverColorSpaceInset(e->position())) {
+        _imp->colorSpaceViewCapture = true;
+        _imp->colorSpaceView->mousePress(e);
+        e->accept();
+
+        return;
+    }
+
     _imp->hasMovedSincePress = false;
     _imp->pressureOnRelease = 1.;
     if ( (e->buttons() == Qt::LeftButton) && !(e->modifiers() &  Qt::MetaModifier) ) {
@@ -2452,6 +2603,18 @@ ViewerGL::mouseReleaseEvent(QMouseEvent* e)
         return;
     }
 
+    if (_imp->colorSpaceViewCapture) {
+        if (e->buttons() == Qt::NoButton) {
+            _imp->colorSpaceViewCapture = false;
+        }
+        if (_imp->colorSpaceView) {
+            _imp->colorSpaceView->mouseRelease(e);
+        }
+        e->accept();
+
+        return;
+    }
+
     _imp->pressureOnPress = 1;
     _imp->pointerTypeOnPress = ePenTypeLMB;
 
@@ -2542,6 +2705,12 @@ ViewerGL::mouseMoveEvent(QMouseEvent* e)
     if (RotoLatencyProbe* probe = RotoLatencyProbe::instance()) {
         probe->noteInputEvent();
     }
+    if (_imp->colorSpaceViewCapture && _imp->colorSpaceView) {
+        _imp->colorSpaceView->mouseMove(e);
+        e->accept();
+
+        return;
+    }
     if ( !penMotionInternal(e->position().x(), e->position().y(), /*pressure=*/ 1., currentTimeForEvent(e), e) ) {
         QOpenGLWidget::mouseMoveEvent(e);
     }
@@ -2552,6 +2721,12 @@ ViewerGL::tabletEvent(QTabletEvent* e)
 {
     if (RotoLatencyProbe* probe = RotoLatencyProbe::instance()) {
         probe->noteInputEvent();
+    }
+    if (_imp->colorSpaceViewCapture || isOverColorSpaceInset(e->position())) {
+        // Ignored, the event comes back as a mouse event, which the colour space view handles.
+        e->ignore();
+
+        return;
     }
     qreal pressure = e->pressure();
     if (pressure <= 0.) {
@@ -2624,20 +2799,22 @@ ViewerGL::penMotionInternal(int x,
     //    _imp->pickerState = ePickerStateInactive;
     //}
 
+    QPointF texelPos;
     double zoomScreenPixelWidth, zoomScreenPixelHeight; // screen pixel size in zoom coordinates
     {
         QMutexLocker l(&_imp->zoomCtxMutex);
         zoomPos = _imp->zoomCtx.toZoomCoordinates(x, y);
+        texelPos = _imp->zoomCtx.toZoomCoordinatesAtPixelCentre(x, y);
         zoomScreenPixelWidth = _imp->zoomCtx.screenPixelWidth();
         zoomScreenPixelHeight = _imp->zoomCtx.screenPixelHeight();
     }
 
-    updateInfoWidgetColorPicker( zoomPos, QPoint(x, y) );
+    updateInfoWidgetColorPicker(texelPos, QPoint(x, y));
     if ( _imp->viewerTab->isViewersSynchroEnabled() ) {
         const std::list<ViewerTab*>& allViewers = gui->getViewersList();
         for (std::list<ViewerTab*>::const_iterator it = allViewers.begin(); it != allViewers.end(); ++it) {
             if ( (*it)->getViewer() != this ) {
-                (*it)->getViewer()->updateInfoWidgetColorPicker( zoomPos, QPoint(x, y) );
+                (*it)->getViewer()->updateInfoWidgetColorPicker(texelPos, QPoint(x, y));
             }
         }
     }
@@ -2977,6 +3154,11 @@ ViewerGL::penMotionInternal(int x,
 void
 ViewerGL::mouseDoubleClickEvent(QMouseEvent* e)
 {
+    if (isOverColorSpaceInset(e->position())) {
+        e->accept();
+
+        return;
+    }
     QPointF pos_opengl;
     {
         QMutexLocker l(&_imp->zoomCtxMutex);
@@ -2994,6 +3176,14 @@ ViewerGL::toZoomCoordinates(const QPointF& position) const
     QMutexLocker l(&_imp->zoomCtxMutex);
 
     return _imp->zoomCtx.toZoomCoordinates( position.x(), position.y() );
+}
+
+QPointF
+ViewerGL::toZoomCoordinatesAtPixelCentre(const QPointF& position) const
+{
+    QMutexLocker l(&_imp->zoomCtxMutex);
+
+    return _imp->zoomCtx.toZoomCoordinatesAtPixelCentre(position.x(), position.y());
 }
 
 QPointF
@@ -3062,21 +3252,21 @@ ViewerGL::updateColorPicker(int textureIndex,
         if ( !_imp->viewerTab->isViewersSynchroEnabled() ) {
             pos = mapFromGlobal( QCursor::pos() );
             QMutexLocker l(&_imp->zoomCtxMutex);
-            imgPosCanonical = _imp->zoomCtx.toZoomCoordinates( pos.x(), pos.y() );
+            imgPosCanonical = _imp->zoomCtx.toZoomCoordinatesAtPixelCentre(pos.x(), pos.y());
         } else {
             ViewerTab* masterViewer = getViewerTab()->getGui()->getMasterSyncViewer();
             if (masterViewer) {
                 pos = masterViewer->getViewer()->mapFromGlobal( QCursor::pos() );
-                imgPosCanonical = masterViewer->getViewer()->toZoomCoordinates(pos);
+                imgPosCanonical = masterViewer->getViewer()->toZoomCoordinatesAtPixelCentre(pos);
             } else {
                 pos = mapFromGlobal( QCursor::pos() );
                 QMutexLocker l(&_imp->zoomCtxMutex);
-                imgPosCanonical = _imp->zoomCtx.toZoomCoordinates( pos.x(), pos.y() );
+                imgPosCanonical = _imp->zoomCtx.toZoomCoordinatesAtPixelCentre(pos.x(), pos.y());
             }
         }
     } else {
         QMutexLocker l(&_imp->zoomCtxMutex);
-        imgPosCanonical = _imp->zoomCtx.toZoomCoordinates( pos.x(), pos.y() );
+        imgPosCanonical = _imp->zoomCtx.toZoomCoordinatesAtPixelCentre(pos.x(), pos.y());
     }
 
     float r, g, b, a;
@@ -3203,6 +3393,13 @@ ViewerGL::wheelEvent(QWheelEvent* e)
     if (!_imp->viewerTab) {
         return QOpenGLWidget::wheelEvent(e);
     }
+    if (isOverColorSpaceInset(e->position())) {
+        if (!_imp->colorSpaceView->wheel(e)) {
+            e->ignore();
+        }
+
+        return;
+    }
 
     // delta=120 is a standard wheel mouse click, but mice may be more accurate
     // - Apple Trackpad has an accuracy of delta=2
@@ -3257,44 +3454,73 @@ ViewerGL::wheelEvent(QWheelEvent* e)
     NodeGuiPtr nodeGui = std::dynamic_pointer_cast<NodeGui>(nodeGui_i);
     gui->selectNode(nodeGui);
 
-    double zoomFactor;
-    unsigned int oldMipmapLevel, newMipmapLevel;
-    double scaleFactor = std::pow( NATRON_WHEEL_ZOOM_PER_DELTA, e->angleDelta().y() );
+    double oldZoomFactor, zoomFactor;
     {
         QMutexLocker l(&_imp->zoomCtxMutex);
-        QPointF zoomCenter = _imp->zoomCtx.toZoomCoordinates( e->position().x(), e->position().y() );
-
+        oldZoomFactor = _imp->zoomCtx.factor();
+        // Fit, the menu or the +/- actions moved the zoom since the last wheel step.
+        if (std::fabs(oldZoomFactor - _imp->wheelZoomFactor) > 1e-9 * oldZoomFactor) {
+            _imp->wheelZoomRaw = oldZoomFactor;
+        }
+        const ViewerWheelZoom z = wheelZoomSnap(_imp->wheelZoomRaw, std::pow(NATRON_WHEEL_ZOOM_PER_DELTA, e->angleDelta().y()),
+                                                _imp->zoomCtx.minFactor(), _imp->zoomCtx.maxFactor());
+        _imp->wheelZoomRaw = z.raw;
+        if (z.factor != oldZoomFactor) {
+            const QPointF zoomCenter = _imp->zoomCtx.toZoomCoordinates(e->position().x(), e->position().y());
+            _imp->zoomCtx.zoom(zoomCenter.x(), zoomCenter.y(), z.factor / oldZoomFactor);
+            _imp->zoomOrPannedSinceLastFit = true;
+        }
         zoomFactor = _imp->zoomCtx.factor();
-        //oldMipmapLevel = std::log( zoomFactor >= 1 ? 1 : ipow( 2, -std::ceil(std::log(zoomFactor) / M_LN2) ) ) / M_LN2;
-        oldMipmapLevel = zoomFactor >= 1 ? 0 : -std::ceil(std::log(zoomFactor) / M_LN2);
+        _imp->wheelZoomFactor = zoomFactor;
+    }
+    if (zoomFactor != oldZoomFactor) {
+        onZoomStepped(oldZoomFactor, zoomFactor);
+    }
+}
 
-        _imp->zoomCtx.zoom(zoomCenter.x(), zoomCenter.y(), scaleFactor);
+void
+ViewerGL::stepZoomPresets(int steps,
+                          const QPointF& pivot)
+{
+    assert(qApp && qApp->thread() == QThread::currentThread());
+
+    double oldZoomFactor, zoomFactor;
+    {
+        QMutexLocker l(&_imp->zoomCtxMutex);
+        oldZoomFactor = _imp->zoomCtx.factor();
+        const double target = stepZoomPreset(oldZoomFactor, steps, _imp->zoomCtx.minFactor(), _imp->zoomCtx.maxFactor());
+        if (target == oldZoomFactor) {
+            return;
+        }
+        const QPointF zoomCenter = _imp->zoomCtx.toZoomCoordinates(pivot.x(), pivot.y());
+        _imp->zoomCtx.zoom(zoomCenter.x(), zoomCenter.y(), target / oldZoomFactor);
         zoomFactor = _imp->zoomCtx.factor();
+        _imp->zoomOrPannedSinceLastFit = true;
     }
-    //newMipmapLevel = std::log( zoomFactor >= 1 ? 1 : std::pow( 2, -std::ceil(std::log(zoomFactor) / M_LN2) ) ) / M_LN2;
-    newMipmapLevel = zoomFactor >= 1 ? 0 : -std::ceil(std::log(zoomFactor) / M_LN2);
-    _imp->zoomOrPannedSinceLastFit = true;
-    int zoomValue = (int)(100 * zoomFactor);
-    if (zoomValue == 0) {
-        zoomValue = 1; // sometimes, floor(100*0.01) makes 0
-    }
-    assert(zoomValue > 0);
-    Q_EMIT zoomChanged(zoomValue);
+    onZoomStepped(oldZoomFactor, zoomFactor);
+}
 
-    if ( _imp->viewerTab->isViewersSynchroEnabled() ) {
+void
+ViewerGL::onZoomStepped(double oldZoomFactor,
+                        double zoomFactor)
+{
+    const unsigned int oldMipmapLevel = oldZoomFactor >= 1 ? 0 : -std::ceil(std::log(oldZoomFactor) / M_LN2);
+    const unsigned int newMipmapLevel = zoomFactor >= 1 ? 0 : -std::ceil(std::log(zoomFactor) / M_LN2);
+    Q_EMIT zoomChanged(std::max(1, (int)std::lround(100 * zoomFactor)));
+
+    if (_imp->viewerTab && _imp->viewerTab->isViewersSynchroEnabled()) {
         _imp->viewerTab->synchronizeOtherViewersProjection();
     }
 
     checkIfViewPortRoIValidOrRender();
 
-
     ///Clear green cached line so the user doesn't expect to see things in the cache
     ///since we're changing the zoom factor
-    if (oldMipmapLevel != newMipmapLevel) {
+    if (_imp->viewerTab && oldMipmapLevel != newMipmapLevel) {
         _imp->viewerTab->clearTimelineCacheLine();
     }
     update();
-} // ViewerGL::wheelEvent
+}
 
 void
 ViewerGL::zoomSlot(double v)
@@ -3607,6 +3833,16 @@ ViewerGL::enterEvent(QEnterEvent* e)
 bool
 ViewerGL::event(QEvent* e)
 {
+    // Test the event type before touching _imp: the Implementation constructor parents its
+    // context menu to this widget, so a ChildAdded event arrives while _imp is still unset.
+    const QEvent::Type type = e->type();
+    // Space reaches the inset only while the pointer is over it or a drag in it runs, so that it
+    // keeps its viewer binding elsewhere; a release always does, to end a hold begun there.
+    const bool colorSpaceKeyDown = (type == QEvent::ShortcutOverride) || (type == QEvent::KeyPress);
+    const bool colorSpaceViewEvent = (type == QEvent::KeyRelease) || (type == QEvent::FocusOut) || (colorSpaceKeyDown && _imp && isColorSpaceInsetUnderPointer());
+    if (colorSpaceViewEvent && _imp && _imp->colorSpaceView && _imp->colorSpaceView->event(e)) {
+        return true;
+    }
     if ((e->type() == QEvent::ShortcutOverride) && _imp->viewerTab && _imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
         return true;
     }
@@ -3623,8 +3859,13 @@ ViewerGL::event(QEvent* e)
             }
         }
     }
+    const bool handled = QOpenGLWidget::event(e);
+    // Hiding the viewer's tab hides this widget too; the colour space view stops fetching for it.
+    if (((type == QEvent::Show) || (type == QEvent::Hide)) && _imp && _imp->colorSpaceView) {
+        _imp->colorSpaceView->onWidgetVisibilityChanged();
+    }
 
-    return QOpenGLWidget::event(e);
+    return handled;
 }
 
 void
@@ -3760,6 +4001,56 @@ ViewerGL::renderText(double x,
     return true;
 }
 
+bool
+ViewerGL::renderViewportText(double x,
+                             double y,
+                             const std::string& string,
+                             double r,
+                             double g,
+                             double b,
+                             int flags)
+{
+    // An off-path overlay is drawn through its path's matrix on the modelview; the viewport's
+    // own coordinates are the identity modelview paintGL sets up.
+    GLProtectMatrix p(GL_MODELVIEW);
+    glLoadIdentity();
+
+    return renderText(x, y, string, r, g, b, flags);
+}
+
+void
+ViewerGL::drawInViewportSpace(const std::function<void()>& draw)
+{
+    GLProtectMatrix p(GL_MODELVIEW);
+    glLoadIdentity();
+    draw();
+}
+
+void
+ViewerGL::getCursorPositionInOverlay(double& x,
+                                     double& y) const
+{
+    getCursorPosition(x, y);
+
+    // The modelview is the overlay path's matrix on top of the identity paintGL sets up.
+    GLdouble m[16];
+    glGetDoublev(GL_MODELVIEW_MATRIX, m);
+    const Transform::Matrix3x3 path(m[0], m[4], m[12], m[1], m[5], m[13], m[3], m[7], m[15]);
+    const double det = Transform::matDeterminant(path);
+    if (det == 0.) {
+        return;
+    }
+    const Transform::Matrix3x3 inv = Transform::matInverse(path, det);
+    const double w = inv.g * x + inv.h * y + inv.i;
+    if (w == 0.) {
+        return;
+    }
+    const double ox = (inv.a * x + inv.b * y + inv.c) / w;
+    const double oy = (inv.d * x + inv.e * y + inv.f) / w;
+    x = ox;
+    y = oy;
+}
+
 void
 ViewerGL::renderText(double x,
                      double y,
@@ -3822,7 +4113,7 @@ ViewerGL::updatePersistentMessageToWidth(int w)
         QString mess;
         int nType = 0;
         (*it)->getPersistentMessage(&mess, &nType);
-        if (mess.isEmpty() || allMessages.contains(mess)) {
+        if (mess.isEmpty() || (nType == 0) || allMessages.contains(mess)) {
             continue;
         }
         allMessages.append(mess);
@@ -3863,8 +4154,8 @@ ViewerGL::getProjection(double *zoomLeft,
     // MT-SAFE
     QMutexLocker l(&_imp->zoomCtxMutex);
 
-    *zoomLeft = _imp->zoomCtx.left();
-    *zoomBottom = _imp->zoomCtx.bottom();
+    *zoomLeft = _imp->zoomCtx.unsnappedLeft();
+    *zoomBottom = _imp->zoomCtx.unsnappedBottom();
     *zoomFactor = _imp->zoomCtx.factor();
     *zoomAspectRatio = _imp->zoomCtx.aspectRatio();
 }
@@ -3880,6 +4171,101 @@ ViewerGL::setProjection(double zoomLeft,
     QMutexLocker l(&_imp->zoomCtxMutex);
     _imp->zoomCtx.setZoom(zoomLeft, zoomBottom, zoomFactor, zoomAspectRatio);
     Q_EMIT zoomChanged(100 * zoomFactor);
+}
+
+void
+ViewerGL::refreshColorSpaceInset()
+{
+    // always running in the main thread
+    assert(qApp && qApp->thread() == QThread::currentThread());
+    NodePtr shown;
+    ColorWarp* colorWarp = nullptr;
+    Gui* gui = _imp->viewerTab ? _imp->viewerTab->getGui() : nullptr;
+    if (gui && _imp->overlay && !_imp->viewerTab->isShowingScene()) {
+        NodesList nodes;
+        gui->getNodesEntitledForOverlays(nodes);
+        for (const NodePtr& node : nodes) {
+            ColorWarp* cw = (node && node->isActivated()) ? dynamic_cast<ColorWarp*>(node->getEffectInstance().get()) : nullptr;
+            if (cw && cw->isShowing3DView()) {
+                shown = node;
+                colorWarp = cw;
+                break;
+            }
+        }
+    }
+    if (!shown) {
+        _imp->colorSpaceViewActive = false;
+        _imp->colorSpaceViewCapture = false;
+        if (_imp->colorSpaceView) {
+            _imp->colorSpaceView->setActive(false);
+        }
+
+        return;
+    }
+    if (!_imp->colorSpaceView) {
+        _imp->colorSpaceView.reset(new ColorSpaceView(this, [this]() -> ColorSpaceView::DisplayConverter {
+            const ProjectColorManagement::DisplayProcessorPtr processor = _imp->getDisplayProcessor();
+            if (!processor || !processor->cpu) {
+                return ColorSpaceView::DisplayConverter();
+            }
+
+            return [processor](float* rgba, int count) {
+                processor->applyForEightBitOutput(rgba, count);
+            }; }, [this]() { return getCurrentView(); }));
+    }
+    _imp->colorSpaceView->setViewportRect(colorSpaceInsetRect(width(), height(), colorWarp->get3DViewCorner()));
+    _imp->colorSpaceView->setNode(shown);
+    _imp->colorSpaceView->setShowOutput(colorWarp->is3DViewShowingOutput());
+    _imp->colorSpaceView->setActive(true);
+    _imp->colorSpaceViewActive = true;
+}
+
+bool
+ViewerGL::isOverColorSpaceInset(const QPointF& widgetPos) const
+{
+    return _imp->colorSpaceViewActive && _imp->colorSpaceView && _imp->colorSpaceView->contains(widgetPos);
+}
+
+bool
+ViewerGL::isColorSpaceInsetUnderPointer() const
+{
+    return _imp->colorSpaceViewCapture || isOverColorSpaceInset(mapFromGlobal(QCursor::pos()));
+}
+
+bool
+ViewerGL::frameColorSpaceViewUnderPointer()
+{
+    if (!isOverColorSpaceInset(mapFromGlobal(QCursor::pos()))) {
+        return false;
+    }
+    _imp->colorSpaceView->frameAll();
+    update();
+
+    return true;
+}
+
+QVariantMap
+ViewerGL::colorSpaceViewState() const
+{
+    return (_imp->colorSpaceViewActive && _imp->colorSpaceView) ? _imp->colorSpaceView->state() : QVariantMap();
+}
+
+QVariantMap
+ViewerGL::colorSpaceViewProbe(double r,
+                              double g,
+                              double b) const
+{
+    return (_imp->colorSpaceViewActive && _imp->colorSpaceView) ? _imp->colorSpaceView->probe(r, g, b) : QVariantMap();
+}
+
+QVariantList
+ViewerGL::viewProjection() const
+{
+    double left, bottom, factor, aspect;
+
+    getProjection(&left, &bottom, &factor, &aspect);
+
+    return QVariantList { left, bottom, factor, aspect };
 }
 
 RectD
@@ -4217,7 +4603,7 @@ ViewerGL::pickColorInternal(double x,
     QPointF imgPos;
     {
         QMutexLocker l(&_imp->zoomCtxMutex);
-        imgPos = _imp->zoomCtx.toZoomCoordinates(x, y);
+        imgPos = _imp->zoomCtx.toZoomCoordinatesAtPixelCentre(x, y);
     }
 
     _imp->lastPickerPos = imgPos;

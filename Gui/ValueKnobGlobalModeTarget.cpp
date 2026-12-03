@@ -49,6 +49,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Gui/KnobGui.h"
 #include "Gui/KnobGuiContainerI.h"
 #include "Gui/KnobGuiValue.h"
+#include "Gui/ValueModeDiscWidget.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -256,18 +257,27 @@ void
 ValueGlobalModeTargetBase::attach()
 {
     _attached = true;
-    refreshHighlight();
 
     KnobGui* knobGui = getKnobGui();
 
     if (!knobGui) {
+        refreshHighlight();
+
         return;
     }
+    revealKnobInPanel(getPanel(), knobGui->getKnob());
+    const std::vector<KnobGuiPtr> strokeKnobGuis = getStrokeKnobGuis();
+    for (std::size_t i = 0; i < strokeKnobGuis.size(); ++i) {
+        if (strokeKnobGuis[i]) {
+            strokeKnobGuis[i]->ensureRowBuilt();
+        }
+    }
+    refreshHighlight();
     touchGlobalModeKnob(knobGui);
 
     KnobGuiValue* value = dynamic_cast<KnobGuiValue*>(knobGui);
 
-    revealKnobInPanel(getPanel(), knobGui->getKnob(), value ? value->getGlobalModeRowWidget() : 0);
+    scrollWidgetIntoView(value ? value->getGlobalModeRowWidget() : 0);
 }
 
 void
@@ -380,7 +390,14 @@ ValueGlobalModeTargetBase::syncReveal(ColorTrackballReveal* reveal,
     const bool stroking = strokeActive && _session.isActive();
 
     reveal->setValueKind(getStrokeKind());
+    reveal->setPillTexts(directionLabels());
     reveal->setValueTravel(stroking ? _stroke.getTotalDx() : 0., stroking ? _stroke.getTotalDy() : 0.);
+}
+
+ColorTrackballRevealLabels
+ValueGlobalModeTargetBase::directionLabels() const
+{
+    return valueModeRevealDirectionLabels(getStrokeKind());
 }
 
 ValueKnobGlobalModeTarget::ValueKnobGlobalModeTarget(const KnobGuiPtr& knobGui)

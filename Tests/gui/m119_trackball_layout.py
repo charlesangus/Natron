@@ -318,8 +318,11 @@ try:
         found.sort(key=lambda s: s.mapToGlobal(QPoint(0, 0)).y())
         return found[0] if found else None
 
+    pref_params = {n: NatronEngine.natron.getSettings().getParam(n)
+                   for n in ("colorTrackballFeedback", "colorTrackballWheelWidth")}
+
     def set_pref(name, value):
-        NatronEngine.natron.getSettings().getParam(name).set(value)
+        pref_params[name].set(value)
         QApplication.processEvents()
 
     def set_feedback(value):
@@ -472,12 +475,12 @@ try:
         return any(b.isChecked() for b in named("ColorGlobalModeButton"))
 
     def hud():
-        # The hint block's own window, by the pointer while engaged in Crosshair + reveal with no
-        # stroke; with a disc up the block is the reveal's child "ColorTrackballHudBlock".
+        # The pointer window holding the hint block, by the pointer while engaged in Crosshair +
+        # reveal with no stroke; with a disc up the block is the reveal's child instead.
         return first_named("ColorTrackballHudWindow")
 
     def hud_block():
-        return first_named("ColorTrackballHudWindow", True) or first_named("ColorTrackballHudBlock", True)
+        return first_named("ColorTrackballHudBlock", True)
 
     def hud_mode_text():
         w = hud_block()
@@ -896,8 +899,11 @@ try:
                 row_left = ap.mapToGlobal(row.topLeft()).x()
                 row_right = ap.mapToGlobal(row.topRight()).x()
                 lines_area = hue.parentWidget()
-                area_layout = wheel.parentWidget().layout()
-                spacing = area_layout.spacing() if area_layout is not None else 0
+                wheel_area = wheel.parentWidget()
+                area_layout = wheel_area.layout() if wheel_area is not None else None
+                if not check(area_layout is not None, "%s: the wheel sits in a laid-out area" % tag):
+                    continue
+                spacing = area_layout.spacing()
                 column = lines_area.sizeHint().height()
                 lines_min = lines_area.minimumSizeHint().width()
                 fraction = int(row.width() * WHEEL_FRACTIONS[choice] + 0.5)

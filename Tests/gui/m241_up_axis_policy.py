@@ -76,6 +76,7 @@ try:
     project_meters_per_unit.setValue(1.0)
 
     reader = make("USDRead", 0, 0)
+    reader.getParam("initialDraw").setValue(3)
     reader.getParam("filename").setValue(box_path)
     match_up_axis = reader.getParam("matchUpAxis")
     match_units = reader.getParam("matchUnits")
@@ -91,7 +92,7 @@ try:
 
     # Kept for the whole run: the child wrappers die with their parent wrapper.
     probe = make("USDWrite", 300, 100)
-    probe.getParam("exportMode").setValue(1)  # flattened
+    probe.getParam("exportMode").setValue(2)  # flattened
     counter = [0]
 
     def view():

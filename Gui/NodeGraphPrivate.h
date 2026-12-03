@@ -309,6 +309,7 @@ public:
     QGraphicsItem* _root;
     QGraphicsItem* _nodeRoot; ///< this is the parent of all nodes
     LoopBlockOverlay* _loopBlocks;
+    bool _selectionChangeScheduled = false;
     GpuRegionOverlay* _gpuRegions;
     NodeGraphLowDetailLayer* lowDetailEdgeLayer;
     NodeGraphLowDetailLayer* lowDetailNodeLayer;
@@ -351,6 +352,10 @@ public:
     std::map<std::pair<std::pair<const Node*, int>, const Node*>, int> _spliceEntryInputForPipe;
     NodeGuiPtr _spliceExit;
     Edge* _splicePipe = nullptr;
+    // The edges, by owner and input (-1 for the output), that the splice and kiss previews leave
+    // undrawn because the previewed connections replace them.
+    std::vector<std::pair<NodeGuiWPtr, int>> _spliceSuperseded;
+    std::vector<std::pair<NodeGuiWPtr, int>> _kissSuperseded;
     // Set by Escape or focus loss, and cleared by the next press, so that the rest of the drag
     // does not rebuild the plan that was just dismissed.
     bool _spliceCancelled = false;
@@ -382,6 +387,11 @@ public:
     int _pickedUpArrowInput = -1;
     bool _pickedUpArrowIsOutput = false;
     PickUpEndEnum _pickedUpArrowEnd = ePickUpEndSource;
+
+    // The edge a click at the cursor would pick up, highlighted while no button is down. Held by
+    // node and input number (-1 for the output stub), like the picked-up arrow.
+    NodeGuiWPtr _hoverEdgeNode;
+    int _hoverEdgeInput = -1;
 
     NodeGuiPtr _backdropResized; //< the backdrop being resized
     UndoGesture _dragGesture; //< from a press to its release, so one resize drag is one undo step
@@ -460,6 +470,8 @@ public:
     std::unordered_map<const QGraphicsItem*, GridItem> itemGridStale;
     bool antiAliasing;
     bool lowDetail;
+    // The zoom the Dots' rings were last laid out for; see NodeGraph::refreshDotRingZoom().
+    double dotRingZoom;
     int lowDetailFontHeight;
 
     int stackingBatchDepth;
@@ -472,12 +484,9 @@ public:
     std::vector<std::pair<NodeGuiWPtr, int>> refreshPending;
     std::unordered_map<NodeGui*, std::size_t> refreshPendingIndex;
 
-    // Panels waiting for the graph's next paint, then those whose build is already queued.
+    // Panels waiting for the end of the creation that queued them.
     std::vector<NodeGuiWPtr> panelBuildsPending;
-    std::vector<NodeGuiWPtr> panelBuildsPosted;
     bool panelBuildFlushPosted = false;
-    // Bumped to cancel a pending wait for a paint.
-    unsigned panelBuildGeneration = 0;
 
     // Nodes whose rendering counters or persistent message changed since refreshRenderStateTimer
     // last fired, keyed by address so that a node queued twice is refreshed once.

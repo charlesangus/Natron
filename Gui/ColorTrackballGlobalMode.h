@@ -49,6 +49,7 @@ CLANG_DIAG_ON(uninitialized)
 #include "Engine/ColorWheelMath.h"
 #include "Engine/Settings.h"
 
+#include "Gui/ColorGlobalModeHook.h"
 #include "Gui/ColorTrackballTarget.h"
 #include "Gui/GlobalModeTarget.h"
 #include "Gui/GuiFwd.h"
@@ -60,8 +61,10 @@ class QWheelEvent;
 
 NATRON_NAMESPACE_ENTER
 
-class ColorTrackballHudBlock;
+class ColorTrackballGlobalModeTestAccess;
+class ColorTrackballPointerHud;
 struct ColorTrackballHudState;
+struct ColorTrackballRevealLabels;
 class ColorTrackballReveal;
 class WindowHighlightFrame;
 
@@ -156,6 +159,13 @@ struct ColorGlobalModeFeedbackState {
 bool colorGlobalModeReturnPointer(const QPoint& target);
 
 ColorGlobalModeFeedbackState colorGlobalModeFeedbackState(Settings::ColorTrackballFeedbackEnum feedback, bool engaged, bool strokeActive);
+
+/**
+ * @brief Brings the pointer window in line with state: hidden unless the hint block follows
+ * the pointer, otherwise showing the target's direction labels (none where they are empty, as
+ * in C) and hudState, placed by the pointer at globalPointer.
+ **/
+void colorGlobalModeSyncPointerHud(ColorTrackballPointerHud& hud, const ColorGlobalModeFeedbackState& state, const ColorTrackballRevealLabels& labels, const ColorTrackballHudState& hudState, const QPoint& globalPointer);
 
 /**
  * @brief The feedback global mode works with. A change arriving mid-stroke is held until the
@@ -325,16 +335,20 @@ private:
 };
 
 /**
- * @brief Global mode on one colour knob: C, S, T and V strokes through the knob's own edit
- * session, the four mode keys, the trackball HUD legend and the wheel or mode disc on the
- * reveal.
+ * @brief Global mode on one colour: C, S, T and V strokes through the colour's hook (a colour
+ * knob's own edit session, or a colour held in another knob's data), the four mode keys, the
+ * trackball HUD legend and the wheel or mode disc on the reveal.
  **/
 class ColorGlobalModeTarget
     : public GlobalModeTarget {
 public:
     explicit ColorGlobalModeTarget(const KnobGuiColorPtr& knob);
+    explicit ColorGlobalModeTarget(const std::shared_ptr<ColorGlobalModeHook>& hook);
     virtual ~ColorGlobalModeTarget() OVERRIDE;
 
+    /**
+     * @brief The colour knob the target drives, or null when it drives a hook of another kind.
+     **/
     KnobGuiColor* getColorKnobGui() const;
 
     virtual KnobGui* getKnobGui() const OVERRIDE FINAL;
@@ -349,6 +363,7 @@ public:
     virtual bool handleKey(int key, Qt::KeyboardModifiers modifiers, bool strokeActive) OVERRIDE FINAL;
     virtual void fillHudState(ColorTrackballHudState* state) const OVERRIDE FINAL;
     virtual void syncReveal(ColorTrackballReveal* reveal, bool strokeActive) OVERRIDE FINAL;
+    virtual ColorTrackballRevealLabels directionLabels() const OVERRIDE FINAL;
 
     ColorGlobalModeEnum getMode() const
     {
@@ -380,8 +395,9 @@ public:
 private:
     QString strokeLabel() const;
 
-    std::weak_ptr<KnobGuiColor> _knob;
-    QPointer<KnobGuiColor> _knobObject;
+    ColorGlobalModeHook* getHook() const;
+
+    std::shared_ptr<ColorGlobalModeHook> _hook;
     ColorGlobalModeEnum _mode;
     TrackballRates _rates;
     double _rememberedHue;
@@ -529,6 +545,8 @@ Q_SIGNALS:
     void knobListEndReached(int direction);
 
 private:
+    friend class ColorTrackballGlobalModeTestAccess;
+
     explicit ColorTrackballGlobalMode(Gui* gui);
 
     void setTarget(const std::shared_ptr<GlobalModeTarget>& target);
@@ -539,10 +557,11 @@ private:
     ColorGlobalModeTarget* getColorTarget() const;
     void setGear(double gearFactor);
 
-    ColorTrackballHudBlock* ensureHudBlock();
+    ColorTrackballPointerHud* ensurePointerHud();
     ColorTrackballReveal* ensureReveal();
     void syncReveal();
-    void syncHudBlock(const ColorGlobalModeFeedbackState& state);
+    void syncPointerHud(const ColorGlobalModeFeedbackState& state, const std::shared_ptr<GlobalModeTarget>& target);
+    void followPointer(const QPoint& globalPos);
     void showChrome();
     void hideChrome();
     ColorTrackballHudState hudState() const;
@@ -601,7 +620,7 @@ private:
     QPoint _pointerPos;
     QPoint _strokeStartPos;
 
-    QPointer<ColorTrackballHudBlock> _hudBlock;
+    QPointer<ColorTrackballPointerHud> _pointerHud;
     QPointer<ColorTrackballReveal> _reveal;
     bool _revealFollowing;
     std::vector<QPointer<WindowHighlightFrame>> _highlightFrames;

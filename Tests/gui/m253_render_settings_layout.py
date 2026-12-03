@@ -39,23 +39,31 @@ try:
     CYCLES = [
         G("cyclesSampling", True, "cyclesSamples", "cyclesUseAdaptiveSampling", "cyclesAdaptiveThreshold",
           "cyclesAdaptiveMinSamples", "cyclesTimeLimit", "cyclesSeed"),
-        G("cyclesDenoise", True, "cyclesUseDenoise", "cyclesDenoiserType", "cyclesDenoiserQuality",
+        G("cyclesDenoise", False, "cyclesUseDenoise", "cyclesDenoiserType", "cyclesDenoiserQuality",
           "cyclesDenoiserPrefilter", "cyclesDenoiserPasses", "cyclesDenoiseStartSample",
-          "cyclesDenoiserUpscaleFactor", "cyclesDenoiseUseGpu"),
+          "cyclesDenoiserUpscaleFactor", "cyclesDenoiseUseGpu", "cyclesDenoisingPassFollowReflections",
+          "cyclesDenoisingPassUseAlbedoRoughnessWeighting"),
         G("cyclesLightPaths", True,
           G("cyclesBounces", False, "cyclesMaxBounce", "cyclesMaxDiffuseBounce", "cyclesMaxGlossyBounce",
             "cyclesMaxTransmissionBounce", "cyclesMaxVolumeBounce", "cyclesTransparentMaxBounce"),
           G("cyclesClamping", False, "cyclesSampleClampDirect", "cyclesSampleClampIndirect"),
           G("cyclesCaustics", False, "cyclesCausticsReflective", "cyclesCausticsRefractive", "cyclesFilterGlossy"),
           G("cyclesFastGi", False, "cyclesAoBounces", "cyclesAoFactor", "cyclesAoDistance", "cyclesAoAdditiveFactor")),
-        G("cyclesLights", False, "cyclesUseLightTree", "cyclesLightSamplingThreshold"),
+        G("cyclesLights", False, "cyclesMatchLightLevels", "cyclesUseLightTree", "cyclesLightSamplingThreshold"),
         G("cyclesVolumes", False, "cyclesVolumeRayMarching", "cyclesVolumeMaxSteps", "cyclesVolumeStepRate"),
+        G("cyclesSubdivision", False, "cyclesSubdivisionSurfaces", "cyclesDicingRate", "cyclesMaxSubdivisionLevel",
+          "cyclesAdaptiveSpace", "cyclesDicingCamera"),
         G("cyclesPathGuiding", False, "cyclesUseGuiding", "cyclesDeterministicGuiding", "cyclesUseSurfaceGuiding",
           "cyclesSurfaceGuidingProbability", "cyclesUseVolumeGuiding", "cyclesVolumeGuidingProbability",
           "cyclesGuidingTrainingSamples", "cyclesUseGuidingDirectLight", "cyclesUseGuidingMisWeights",
           "cyclesGuidingDistributionType", "cyclesGuidingDirectionalSamplingType", "cyclesGuidingRoughnessThreshold"),
         G("cyclesLightContributions", False, "cyclesUseDirectLight", "cyclesUseIndirectLight", "cyclesUseDiffuse",
           "cyclesUseGlossy", "cyclesUseTransmission", "cyclesUseEmission"),
+        G("cyclesFilm", False, "cyclesExposure", "cyclesFilterType", "cyclesFilterWidth", "cyclesTransparent",
+          "cyclesTransparentGlass", "cyclesTransparentRoughnessThreshold", "cyclesUseApproximateShadowCatcher"),
+        G("cyclesPasses", False, "cyclesMistStart", "cyclesMistDepth", "cyclesMistFalloff", "cyclesCryptomattePasses",
+          "cyclesCryptomatteDepth", "cyclesPassAlphaThreshold"),
+        G("cyclesWorld", False, "cyclesUseShader", "cyclesVisibility", "cyclesLightgroup"),
         G("cyclesAdvanced", False, "cyclesSamplingPattern", "cyclesScramblingDistance", "cyclesAaSamples",
           "cyclesMinBounce", "cyclesTransparentMinBounce", "cyclesMotionBlur", "cyclesUsePixelJitter",
           "cyclesUseCustomPixelJitterSample", "cyclesCustomPixelJitterSample",
@@ -72,10 +80,12 @@ try:
         G("moonrayFiltering", True, "moonrayPixelFilter", "moonrayPixelFilterWidth"),
         G("moonrayDenoise", True, "moonrayEnableDenoise", "moonrayEnableOIDN", "moonrayDenoiseAlbedoGuiding",
           "moonrayDenoiseNormalGuiding"),
-        G("moonraySceneToggles", False, "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayDoubleSided",
-          "moonrayDecodeNormals", "moonrayForcePolygon",
+        G("moonraySceneToggles", False, "moonrayEnableMotionBlur", "moonrayDisableLighting", "moonrayCullBackfaces",
+          "moonrayDecodeNormals",
           G("moonrayPrune", False, "moonrayPruneWillow", "moonrayPruneFurDeform", "moonrayPruneVolume",
             "moonrayPruneWrapDeform", "moonrayPruneCurveDeform")),
+        G("moonraySubdivision", False, "moonraySubdivisionSurfaces", "moonrayMeshResolution",
+          "moonrayAdaptiveError", "moonrayDicingCamera"),
         G("moonrayPerformance", False, "moonrayExecutionMode", "moonrayMaxFps"),
         G("moonrayRemote", False, "moonrayUseRemoteHosts", "moonrayRemoteHosts"),
         G("moonrayLogging", False, "moonrayLogLevel", "moonrayDebug", "moonrayInfo", "moonrayRdlOutput"),
@@ -374,7 +384,18 @@ try:
     def storm_tree():
         """The Storm tab's table from its parameters: groups, with their knobs, in layout order."""
         everything = [hold(p) for p in settings.getParams()]
-        mine = [p for p in everything if p.getScriptName().startswith("storm") and p.getScriptName() != "storm"]
+
+        def page_of(p):
+            top = p
+            while True:
+                parent = top.getParent()
+                if parent is None:
+                    return top.getScriptName()
+                top = hold(parent)
+
+        # The AOVs tab holds a stormAovs group too, so the prefix alone takes in knobs of other tabs.
+        mine = [p for p in everything
+                if p.getScriptName().startswith("storm") and p.getScriptName() != "storm" and page_of(p) == "storm"]
         by_name = {p.getScriptName(): p for p in mine}
         children = {}
         for p in mine:

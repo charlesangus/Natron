@@ -1,6 +1,7 @@
 #include "GpuBuffer.h"
 
 #include <algorithm>
+#include <initializer_list>
 #include <string>
 #include <utility>
 
@@ -36,6 +37,40 @@ namespace {
         return bci;
     }
 
+    // The distinct families a buffer may be used on, when the graphics family is not the compute family.
+    struct SharedFamilies {
+        uint32_t indices[3] = {};
+        uint32_t count = 0;
+    };
+
+    SharedFamilies sharedFamilies(const GpuDevice& dev)
+    {
+        SharedFamilies out;
+        const GpuDeviceInfo& info = dev.info();
+        if (!info.graphicsQueue || info.graphicsFamily == info.computeFamily) {
+            return out;
+        }
+        for (const uint32_t family : { info.computeFamily, info.transferFamily, info.graphicsFamily }) {
+            if (std::find(out.indices, out.indices + out.count, family) == out.indices + out.count) {
+                out.indices[out.count++] = family;
+            }
+        }
+        return out;
+    }
+
+    // Raster passes read scene and material tables that compute work reads at the same time, and write hits that
+    // compute work then reads, so an exclusive buffer could not belong to both families at once. Concurrent
+    // sharing costs buffers nothing on the devices that give graphics a family of its own, and leaves the
+    // timeline waits between submissions as the only ordering cross-family work needs.
+    void shareAcrossFamilies(VkBufferCreateInfo& bci, const SharedFamilies& families)
+    {
+        if (families.count > 1) {
+            bci.sharingMode = VK_SHARING_MODE_CONCURRENT;
+            bci.queueFamilyIndexCount = families.count;
+            bci.pQueueFamilyIndices = families.indices;
+        }
+    }
+
 } // namespace
 
 void
@@ -58,16 +93,23 @@ void
 GpuBuffer::reset()
 {
     if (device_ && !device_->hasAbandonedWork()) {
-        if (allocation_) {
-            vmaDestroyBuffer(device_->allocator(), buffer_, allocation_);
-        } else if (buffer_ != VK_NULL_HANDLE) {
-            vkDestroyBuffer(device_->device(), buffer_, nullptr);
-        }
-        if (importedMemory_ != VK_NULL_HANDLE) {
-            vkFreeMemory(device_->device(), importedMemory_, nullptr);
-        }
-        if (pool_) {
-            vmaDestroyPool(device_->allocator(), pool_);
+        auto destroy = [dev = device_, buffer = buffer_, allocation = allocation_, imported = importedMemory_, pool = pool_]() {
+            if (allocation) {
+                vmaDestroyBuffer(dev->allocator(), buffer, allocation);
+            } else if (buffer != VK_NULL_HANDLE) {
+                vkDestroyBuffer(dev->device(), buffer, nullptr);
+            }
+            if (imported != VK_NULL_HANDLE) {
+                vkFreeMemory(dev->device(), imported, nullptr);
+            }
+            if (pool) {
+                vmaDestroyPool(dev->allocator(), pool);
+            }
+        };
+        if (device_->hasRetiringWork()) {
+            device_->destroyWhenRetired(std::move(destroy));
+        } else {
+            destroy();
         }
     }
     device_ = nullptr;
@@ -82,6 +124,15 @@ GpuBuffer::reset()
     exportInfo_.reset();
 }
 
+VkDeviceAddress
+GpuBuffer::deviceAddress(GpuDevice& dev) const
+{
+    VkBufferDeviceAddressInfo info { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
+
+    info.buffer = buffer_;
+    return vkGetBufferDeviceAddress(dev.device(), &info);
+}
+
 GpuStatus
 GpuBuffer::createDeviceLocal(GpuDevice& dev, VkDeviceSize size, VkBufferUsageFlags usage, GpuBuffer& out)
 {
@@ -92,7 +143,9 @@ GpuBuffer::createDeviceLocal(GpuDevice& dev, VkDeviceSize size, VkBufferUsageFla
     if (dev.isLost()) {
         return reject(VK_ERROR_DEVICE_LOST, "device is lost");
     }
-    const VkBufferCreateInfo bci = bufferInfo(size, usage);
+    const SharedFamilies families = sharedFamilies(dev);
+    VkBufferCreateInfo bci = bufferInfo(size, usage);
+    shareAcrossFamilies(bci, families);
     VmaAllocationCreateInfo aci {};
     aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
     GpuBuffer b;
@@ -121,7 +174,9 @@ GpuBuffer::createStaging(GpuDevice& dev, VkDeviceSize size, VkBufferUsageFlags u
     if (dev.isLost()) {
         return reject(VK_ERROR_DEVICE_LOST, "device is lost");
     }
-    const VkBufferCreateInfo bci = bufferInfo(size, usage);
+    const SharedFamilies families = sharedFamilies(dev);
+    VkBufferCreateInfo bci = bufferInfo(size, usage);
+    shareAcrossFamilies(bci, families);
     VmaAllocationCreateInfo aci {};
     aci.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
     aci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;

@@ -7,8 +7,8 @@
 #   tools/bench/run_matrix.sh <tag> <res> <frames> <range> expr   (the exprchain, exprfan and exprmixed sizes)
 # BENCH_SETTINGS="name=value;name=value" is passed to NatronRenderer as --setting arguments.
 # BENCH_KEEP=1 copies each configuration's written frames to build/bench/keep/<tag>/ first.
-# BENCH_PLATES_DIR (plates from make_plates.py, default build/bench/fixtures), NATRON_GPU and
-# NATRON_RENDER_SCHEDULER are forwarded when set.
+# BENCH_PLATES_DIR (plates from make_plates.py, default build/bench/fixtures), and NATRON_GPU
+# are forwarded when set.
 # Each configuration waits for the load average to drop (BENCH_MAX_LOAD, BENCH_COOLDOWN_TIMEOUT)
 # and then sleeps BENCH_COOLDOWN seconds, and its CPU clock is logged to
 # build/bench/freq-<tag>-<topo>-<n>.txt and summarised into the result record.
@@ -58,7 +58,7 @@ for spec in "${specs[@]}"; do
             -e BENCH_FRAMES="$frames" -e BENCH_RANGE="$range" -e BENCH_OUT="$out" -e BENCH_NAMED="${BENCH_NAMED:-1}" \
             -e BENCH_SETTINGS="${BENCH_SETTINGS:-}" -e BENCH_TIMEOUT="${BENCH_TIMEOUT:-1800}" -e REPO="$repo" \
             -e OMP_WAIT_POLICY -e GOMP_SPINCOUNT -e OMP_THREAD_LIMIT -e OMP_DISPLAY_ENV -e BENCH_RENDER_STATS -e BENCH_PLATES_DIR \
-            -e NATRON_GPU -e NATRON_RENDER_SCHEDULER -e BENCH_RENDERER="$renderer_dir/Renderer/NatronRenderer" -e BENCH_RENDERER_DIR="$renderer_dir" \
+            -e NATRON_GPU -e BENCH_RENDERER="$renderer_dir/Renderer/NatronRenderer" -e BENCH_RENDERER_DIR="$renderer_dir" \
             -e OFX_PLUGIN_PATH="$plugin_path" natron-dev bash -lc "$inner" \
             > "$log" 2>&1
         code=$?

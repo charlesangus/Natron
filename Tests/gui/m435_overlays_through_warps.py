@@ -334,10 +334,12 @@ try:
         # The source curve hugs the matte so the warp's displacement is nearly whole at the matte's corners.
         big = 1.1 * half
         src = make_square(ctx, corners(ax, ay, big), t)
-        # A destination that pushes the top corners outwards and the sides in: a clearly non-affine warp.
-        spread = 0.4 * half
-        dst_pts = [(ax - big + spread, ay - big), (ax + big - spread, ay - big),
-                   (ax + big + spread, ay + big), (ax - big - spread, ay + big)]
+        # The destination equals the source except at the tested top right corner, which it pushes outwards,
+        # so that corner's displacement is not lost to the shear of a symmetric reshape.
+        sx = abs(mapping()[2])
+        push = 60.0 / math.sqrt(2.0) / sx
+        dst_pts = corners(ax, ay, big)
+        dst_pts[T_CORNER] = (dst_pts[T_CORNER][0] + push, dst_pts[T_CORNER][1] + push)
         dst = make_square(ctx, dst_pts, t)
         held["warp"] = sw
         link = sw.link(src, dst)

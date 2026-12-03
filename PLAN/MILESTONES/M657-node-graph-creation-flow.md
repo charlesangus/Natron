@@ -47,7 +47,7 @@ Code (origin/main, 2026-11-29):
 
 ## Phase 657.1: Focus
 
-- [ ] M657.P1.T1 — Keep focus in the node graph after creation
+- [x] M657.P1.T1 — Keep focus in the node graph after creation
   - files: `Gui/TabMenuBridge.cpp`, `Gui/NodeGraph.cpp`, `Gui/Gui15.cpp`
   - approach: first find who takes focus: log `QApplication::focusChanged` while creating a Blur from the
     Tab menu under Xvfb. Then, after the panel is added and the Tab menu has closed, return focus to the

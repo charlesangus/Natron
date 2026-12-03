@@ -596,16 +596,17 @@ makeRayGenParams(const WavefrontFrame& frame,
     return params;
 }
 
-std::array<float, 16>
-wavefrontViewRows(const WavefrontFrame& frame)
+std::array<float, kKernelCameraRows * 4>
+wavefrontCameraRows(const WavefrontFrame& frame)
 {
-    std::array<float, 16> rows {};
+    std::array<float, kKernelCameraRows * 4> rows {};
 
     for (int row = 0; row < 4; ++row) {
         for (int column = 0; column < 4; ++column) {
             rows[row * 4 + column] = static_cast<float>(frame.worldToView[column][row]);
         }
     }
+    std::copy(frame.motionCameras.begin(), frame.motionCameras.end(), rows.begin() + 16);
 
     return rows;
 }
@@ -1527,6 +1528,58 @@ wavefrontFrameAt(const WavefrontFrame& frame,
     return out;
 }
 
+std::array<float, kWavefrontMotionCameraFloats>
+wavefrontMotionCameras(const WavefrontFrame& frame,
+                       const WavefrontMotion& motion)
+{
+    std::array<float, kWavefrontMotionCameraFloats> rows {};
+
+    if (frame.mapping != WavefrontMapping::Camera || !motion.isOpen() || frame.window.width <= 0 || frame.window.height <= 0) {
+        return rows;
+    }
+    const double length = motion.close - motion.open;
+    const double now = std::clamp(-motion.open / length, 0., 1.);
+    const WavefrontMotionVectors mode = frame.motionVectors;
+    const bool velocity = mode == WavefrontMotionVectors::Velocity;
+    // A change in NDC is half the window's size in pixels.
+    const double pixelsX = mode == WavefrontMotionVectors::Normalized ? 0.5 : 0.5 * frame.window.width;
+    const double pixelsY = mode == WavefrontMotionVectors::Normalized ? 0.5 : 0.5 * frame.window.height;
+    const double scaleX = velocity ? 1. : pixelsX;
+    const double scaleY = velocity ? 1. : pixelsY;
+    // Each of motionFwd and motionBwd: its from and to times as fractions of the shutter.
+    const std::array<double, 4> times = { now < 1. ? now : 0., 1., now > 0. ? now : 1., 0. };
+
+    for (int which = 0; which < 2; ++which) {
+        const double from = times[which * 2];
+        const double to = times[which * 2 + 1];
+        const double frames = std::abs(to - from) * length;
+        const double perFrame = (mode == WavefrontMotionVectors::Distance ? length : 1.) / frames;
+
+        rows[which * 2] = static_cast<float>(from);
+        rows[which * 2 + 1] = static_cast<float>(to);
+        rows[4 + which * 2] = static_cast<float>(scaleX * perFrame);
+        rows[4 + which * 2 + 1] = static_cast<float>(scaleY * perFrame);
+        for (int end = 0; end < 2; ++end) {
+            const WavefrontFrame moved = wavefrontFrameAt(frame, motion, motion.open + times[which * 2 + end] * length);
+            const GfMatrix4d toScreen = velocity ? moved.worldToView : moved.worldToView * moved.projection;
+            const std::size_t at = 8 + (which * 2 + end) * 12;
+
+            for (int row = 0; row < 3; ++row) {
+                // Velocity divides by nothing: its w row is (0, 0, 0, 1).
+                const int column = row < 2 ? row : 3;
+
+                for (int c = 0; c < 4; ++c) {
+                    const double value = (velocity && row == 2) ? (c == 3 ? 1. : 0.) : toScreen[c][column];
+
+                    rows[at + row * 4 + c] = static_cast<float>(value);
+                }
+            }
+        }
+    }
+
+    return rows;
+}
+
 WavefrontUnwrapConstPtr
 wavefrontUnwrap(const UtilityScene::Snapshot& snapshot,
                 const WavefrontFrame& frame,
@@ -1877,6 +1930,8 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
     }
     const UtilityScene::Snapshot& scene = blurred ? *shuttered : snapshot;
     WavefrontFrame drawn = frame;
+
+    drawn.motionCameras = wavefrontMotionCameras(frame, motion);
     // The film is shown only what the device has finished.
     const auto passDrawn = [&executor, &film, &stop](bool last) -> bool {
         if ((film.showsNextPass() || last) && !executor.finishPasses(stop)) {
@@ -1911,7 +1966,7 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
                 pass.time = 0.5f;
             }
 
-            WavefrontFrame atPass = motion.isOpen() ? wavefrontFrameAt(frame, motion, motion.open + pass.time * (motion.close - motion.open)) : frame;
+            WavefrontFrame atPass = motion.isOpen() ? wavefrontFrameAt(drawn, motion, motion.open + pass.time * (motion.close - motion.open)) : drawn;
 
             atPass.rasterPass = pass;
             atPass.cameraSteps.clear();

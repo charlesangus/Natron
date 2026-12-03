@@ -892,8 +892,10 @@ struct WavefrontGpu::Implementation {
     // Keeps the device no further ahead of the host than one submission of the frame's.
     bool throttlePasses(const WavefrontFrame& frame,
                         const std::atomic<bool>& stop);
-    std::uint64_t batchBytesPerRay(const WavefrontFrame& frame) const;
-    std::uint64_t batchRaysFor(const WavefrontFrame& frame) const;
+    std::uint64_t batchBytesPerRay(const WavefrontFrame& frame,
+                                   std::uint32_t dataAovs) const;
+    std::uint64_t batchRaysFor(const WavefrontFrame& frame,
+                               std::uint32_t dataAovs) const;
     bool haveFilmKernels();
     UtilityRenderBuffer* deviceColorOf(const WavefrontFilm& film);
     UtilityDeviceAovs* deviceAovsOf(const WavefrontFilm& film,
@@ -1990,9 +1992,11 @@ WavefrontGpu::Implementation::finishPasses(const std::atomic<bool>* stop)
     return true;
 }
 
-// The device bytes renderBatch() asks for per ray of a batch, an upper bound for the frame's settings.
+// The device bytes renderBatch() asks for per ray of a batch, an upper bound for the frame's settings and for
+// dataAovs, the data AOVs its film binds as wavefrontDataAovs() returns them.
 std::uint64_t
-WavefrontGpu::Implementation::batchBytesPerRay(const WavefrontFrame& frame) const
+WavefrontGpu::Implementation::batchBytesPerRay(const WavefrontFrame& frame,
+                                               std::uint32_t dataAovs) const
 {
     const std::uint64_t f = sizeof(float);
     const bool holes = shadeTables.hasHoles();
@@ -2002,7 +2006,7 @@ WavefrontGpu::Implementation::batchBytesPerRay(const WavefrontFrame& frame) cons
     const std::uint64_t lights = std::min<std::uint64_t>(shadeTables.lightCount(), kLightBatch);
     const std::uint64_t resolve = kRayArrays * f + 2 * kHitArrays * f;
     // The rays, weights, hits, hit ids, colours, depths, prim and instance ids, and the visibility buffer.
-    std::uint64_t bytes = kRayArrays * f + f + 2 * kHitArrays * f + 4 * f + 3 * f + 2 * sizeof(std::uint32_t);
+    std::uint64_t bytes = kRayArrays * f + f + 2 * kHitArrays * f + 4 * f + 3 * f + 2 * sizeof(std::uint32_t) + kernelDataAovFloats(dataAovs) * f;
 
     if (holes) {
         bytes += resolve;
@@ -2020,13 +2024,14 @@ WavefrontGpu::Implementation::batchBytesPerRay(const WavefrontFrame& frame) cons
  * allow it, so that a pass is one submission, else fewer, each batch a submission of its own at least.
  **/
 std::uint64_t
-WavefrontGpu::Implementation::batchRaysFor(const WavefrontFrame& frame) const
+WavefrontGpu::Implementation::batchRaysFor(const WavefrontFrame& frame,
+                                           std::uint32_t dataAovs) const
 {
     const std::uint64_t window = static_cast<std::uint64_t>(frame.window.width) * static_cast<std::uint64_t>(frame.window.height);
     const std::uint64_t budget = pool.budget();
     const std::uint64_t live = pool.stats().liveBytes;
     // Half the free memory, as the pool rounds each request up to a size class and other nodes need some too.
-    const std::uint64_t memoryRays = (budget > live ? (budget - live) / 2 : 0) / std::max<std::uint64_t>(batchBytesPerRay(frame), 1);
+    const std::uint64_t memoryRays = (budget > live ? (budget - live) / 2 : 0) / std::max<std::uint64_t>(batchBytesPerRay(frame, dataAovs), 1);
     const std::uint64_t latencyRays = std::max(kMinBatchRays, submitWork / kWorkPerBatchRay);
 
     return std::min({ window, memoryRays, latencyRays });
@@ -2436,18 +2441,18 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
 
     const std::uint32_t dataAovs = wavefrontDataAovs(aovs);
     gpu::GpuBuffer* aovOut = nullptr;
-    gpu::GpuBuffer* viewRows = nullptr;
-    const std::array<float, 16> viewRowValues = wavefrontViewRows(frame);
+    gpu::GpuBuffer* cameraRows = nullptr;
+    const std::array<float, kKernelCameraRows * 4> cameraRowValues = wavefrontCameraRows(frame);
 
     // Vulkan has no zero-sized buffer, and the shading binds these whether or not it writes them.
     if (gpu::GpuStatus s = rec.ctx().scratch(std::max<std::size_t>(count * kernelDataAovFloats(dataAovs), 4) * sizeof(float), aovOut); !s) {
         return fail("WavefrontGpu could not hold the AOVs of " + rayCount, s);
     }
-    if (gpu::GpuStatus s = rec.ctx().scratch(sizeof(viewRowValues), viewRows); !s) {
+    if (gpu::GpuStatus s = rec.ctx().scratch(sizeof(cameraRowValues), cameraRows); !s) {
         return fail("WavefrontGpu could not hold the camera of " + rayCount, s);
     }
     if (dataAovs != 0) {
-        if (gpu::GpuStatus s = rec.ctx().updateBuffer(*viewRows, 0, std::as_bytes(std::span(viewRowValues))); !s) {
+        if (gpu::GpuStatus s = rec.ctx().updateBuffer(*cameraRows, 0, std::as_bytes(std::span(cameraRowValues))); !s) {
             return fail("WavefrontGpu could not set the camera of " + rayCount, s);
         }
     }
@@ -2622,7 +2627,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
             gpu::GpuBinding::storage(18, nextPaths),
             gpu::GpuBinding::storage(19, *liveBounces),
             gpu::GpuBinding::storage(20, *aovOut),
-            gpu::GpuBinding::storage(21, *viewRows),
+            gpu::GpuBinding::storage(21, *cameraRows),
         };
     };
     const std::array<gpu::GpuBinding, 3> lightsBindings = {
@@ -3171,9 +3176,12 @@ WavefrontGpu::render(const UtilityScene::Snapshot& snapshot,
             rec.ctx().computeBarrier();
         }
 
-        const std::uint64_t bindable = std::min(rec.ctx().maxScratchBytes(), rec.ctx().maxStorageBufferBytes()) / (kRayArrays * sizeof(float));
+        const std::uint32_t dataAovs = wavefrontDataAovs(film.aovs());
+        // The largest per-ray buffer a batch binds: the rays, or the data AOVs when they hold more.
+        const std::uint64_t widest = std::max<std::uint64_t>(kRayArrays, kernelDataAovFloats(dataAovs)) * sizeof(float);
+        const std::uint64_t bindable = std::min(rec.ctx().maxScratchBytes(), rec.ctx().maxStorageBufferBytes()) / widest;
         // A row too wide for the memory or the latency cap still goes in one batch, so that any width renders.
-        const std::uint64_t wanted = std::max(imp.batchRaysFor(frame), static_cast<std::uint64_t>(window.width));
+        const std::uint64_t wanted = std::max(imp.batchRaysFor(frame, dataAovs), static_cast<std::uint64_t>(window.width));
         const std::uint64_t batchRays = std::min({ bindable, kUtilityMaxDispatchRays, wanted });
         const std::uint64_t rows = std::min<std::uint64_t>(batchRays / static_cast<std::uint64_t>(window.width), window.height - row);
 

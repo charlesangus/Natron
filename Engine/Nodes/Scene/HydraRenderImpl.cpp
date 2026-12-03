@@ -750,6 +750,7 @@ onlyUtilityFrameSettingsDiffer(const RendererSettings& a,
         kUtilitySettingReflectionDepth,
         kUtilitySettingRefractionDepth,
         kUtilitySettingMaxCutouts,
+        kUtilitySettingMotionVectorMode,
     };
 
     if (a.size() != b.size()) {

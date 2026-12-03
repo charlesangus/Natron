@@ -138,6 +138,15 @@
 #define kUtilityDefaultShutter 0.5f
 #define kUtilityDefaultShutterSegments 1
 
+// What the motionFwd and motionBwd AOVs measure: Motion Vector Mode, a TfToken, one of the four values
+// below. Pixels per frame, the default; the pixels moved while the shutter is open; view-space units
+// per frame; or pixels per frame over the window's width and height. A closed shutter gives zero vectors.
+#define kUtilitySettingMotionVectorMode "motionVectorMode"
+#define kUtilityMotionVectorsPixelsPerFrame "pixelsPerFrame"
+#define kUtilityMotionVectorsDistance "distance"
+#define kUtilityMotionVectorsVelocity "velocity"
+#define kUtilityMotionVectorsNormalized "normalized"
+
 // How pixels map to rays: Projection, a TfToken, one of the four values below. Overscan, an int, is how
 // many pixels the frame grows by on every side, for each projection but uvUnwrap. A uvUnwrap render
 // bakes the prim at UV Prim, a std::string path, through its UV Primvar, a std::string, over the UDIM

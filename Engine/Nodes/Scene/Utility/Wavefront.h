@@ -141,6 +141,19 @@ struct WavefrontUnwrap {
 };
 typedef std::shared_ptr<const WavefrontUnwrap> WavefrontUnwrapConstPtr;
 
+// What motionFwd and motionBwd measure: the pixels a surface moves per frame; the pixels it moves while
+// the shutter is open; its view-space speed per frame, along the view's x and y; or its pixels per frame
+// over the window's width and height.
+enum class WavefrontMotionVectors {
+    PixelsPerFrame,
+    Distance,
+    Velocity,
+    Normalized,
+};
+
+// The floats of the cameraRows binding after its world-to-view rows, as wavefrontMotionCameras() lays them out.
+const std::size_t kWavefrontMotionCameraFloats = (kKernelCameraRows - 4) * 4;
+
 // What one render draws.
 struct WavefrontFrame {
     PXR_NS::GfMatrix4d worldToView = PXR_NS::GfMatrix4d(1.);
@@ -171,6 +184,9 @@ struct WavefrontFrame {
     // A camera that moves over the shutter, as RayGen.slang's cameraSteps binding takes it; empty for one
     // that does not. wavefrontDrawSamples() fills it in from the motion it draws with.
     std::vector<float> cameraSteps;
+    WavefrontMotionVectors motionVectors = WavefrontMotionVectors::PixelsPerFrame;
+    // wavefrontDrawSamples() fills it in from the motion it draws with; all zero, the vectors are zero.
+    std::array<float, kWavefrontMotionCameraFloats> motionCameras {};
     // Raster mode, for the Camera mapping on a device that draws visibility buffers: each pass rasterizes which
     // surface every pixel's sample sees, with one jitter and one time for the whole frame, and rebuilds the
     // camera rays' hits from it; the rest of the path traces as Ray mode does. rasterSamples passes draw a frame.
@@ -213,7 +229,8 @@ static_assert(kKernelAovZlinear == utilityAovIndex(UtilityAov::Zlinear) && kKern
                   && kKernelAovP == utilityAovIndex(UtilityAov::P) && kKernelAovPeye == utilityAovIndex(UtilityAov::Peye)
                   && kKernelAovN == utilityAovIndex(UtilityAov::N) && kKernelAovNg == utilityAovIndex(UtilityAov::Ng)
                   && kKernelAovNeye == utilityAovIndex(UtilityAov::Neye) && kKernelAovUv == utilityAovIndex(UtilityAov::Uv)
-                  && kKernelAovSt == utilityAovIndex(UtilityAov::St) && kKernelAovAlbedo == utilityAovIndex(UtilityAov::Albedo)
+                  && kKernelAovSt == utilityAovIndex(UtilityAov::St) && kKernelAovMotionFwd == utilityAovIndex(UtilityAov::MotionFwd)
+                  && kKernelAovMotionBwd == utilityAovIndex(UtilityAov::MotionBwd) && kKernelAovAlbedo == utilityAovIndex(UtilityAov::Albedo)
                   && kKernelAovCoverage == utilityAovIndex(UtilityAov::Coverage) && kKernelAovPrimvar == utilityAovIndex(UtilityAov::Primvar),
               "ShadeSurface's data AOVs are named by their UtilityAov index");
 
@@ -547,8 +564,19 @@ KernelRayGenParams makeRayGenParams(const WavefrontFrame& frame,
 KernelShadeParams makeShadeParams(const WavefrontFrame& frame,
                                   std::uint32_t count);
 
-// The frame's world-to-view transform as ShadeSurface's viewRows binding takes it: four rows that take a column vector.
-std::array<float, 16> wavefrontViewRows(const WavefrontFrame& frame);
+// The frame's camera as ShadeSurface's cameraRows binding takes it, in rows that take a column vector.
+std::array<float, kKernelCameraRows * 4> wavefrontCameraRows(const WavefrontFrame& frame);
+
+/**
+ * @brief How motionFwd and motionBwd measure the frame's motion, as the cameraRows binding takes it after
+ * the world-to-view rows: the shutter times each measures from and to, and the scale of each one's x and y;
+ * then each one's camera at its from time and at its to time, three rows each that turn a world position
+ * into x, y and the w they divide by. motionFwd measures from the frame's time to the shutter's close and
+ * motionBwd from it to the open, each across the whole shutter when the frame's time is at its end. Only
+ * the Camera mapping with an open shutter moves; anything else gives zero vectors.
+ **/
+std::array<float, kWavefrontMotionCameraFloats> wavefrontMotionCameras(const WavefrontFrame& frame,
+                                                                       const WavefrontMotion& motion);
 
 /**
  * @brief The bounces after the camera rays' a frame traces at most: without transmissive surfaces only

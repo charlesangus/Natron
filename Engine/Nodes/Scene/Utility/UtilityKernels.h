@@ -179,11 +179,13 @@ const std::uint32_t kKernelAovNg = 7;
 const std::uint32_t kKernelAovNeye = 8;
 const std::uint32_t kKernelAovUv = 9;
 const std::uint32_t kKernelAovSt = 10;
+const std::uint32_t kKernelAovMotionFwd = 11;
+const std::uint32_t kKernelAovMotionBwd = 12;
 const std::uint32_t kKernelAovAlbedo = 15;
 const std::uint32_t kKernelAovCoverage = 16;
 const std::uint32_t kKernelAovPrimvar = 17;
 const std::uint32_t kKernelDataAovs = (1u << kKernelAovZlinear) | (1u << kKernelAovZdistance) | (1u << kKernelAovP) | (1u << kKernelAovPeye) | (1u << kKernelAovN)
-    | (1u << kKernelAovNg) | (1u << kKernelAovNeye) | (1u << kKernelAovUv) | (1u << kKernelAovSt) | (1u << kKernelAovAlbedo) | (1u << kKernelAovCoverage)
+    | (1u << kKernelAovNg) | (1u << kKernelAovNeye) | (1u << kKernelAovUv) | (1u << kKernelAovSt) | (1u << kKernelAovMotionFwd) | (1u << kKernelAovMotionBwd) | (1u << kKernelAovAlbedo) | (1u << kKernelAovCoverage)
     | (1u << kKernelAovPrimvar);
 
 // aovComponents() in Kernels/AovData.slang.
@@ -193,7 +195,7 @@ kernelDataAovComponents(std::uint32_t aov)
     if (aov == kKernelAovZlinear || aov == kKernelAovZdistance || aov == kKernelAovCoverage) {
         return 1;
     }
-    if (aov == kKernelAovUv || aov == kKernelAovSt) {
+    if (aov == kKernelAovUv || aov == kKernelAovSt || aov == kKernelAovMotionFwd || aov == kKernelAovMotionBwd) {
         return 2;
     }
 
@@ -222,6 +224,10 @@ kernelDataAovFloats(std::uint32_t mask)
 {
     return kernelDataAovStart(mask, 32);
 }
+
+// The float4 rows of ShadeSurface's cameraRows binding: four rows of the world-to-view transform, then
+// the cameras motionFwd and motionBwd measure between.
+const std::size_t kKernelCameraRows = 18;
 
 // Mirrors PathState in Kernels/UtilityTypes.slang.
 struct KernelPathState {
@@ -434,10 +440,10 @@ struct KernelShadeBuffers {
     std::size_t normalCount = 0;
     const float* primvars = nullptr; // four per value
     std::size_t primvarCount = 0;
-    // The data AOVs of the camera rays, as wavefrontDataAovOffset() lays them out, and the frame's
-    // world-to-view transform as four rows that take a column vector.
+    // The data AOVs of the camera rays, as wavefrontDataAovOffset() lays them out, and the frame's camera
+    // as wavefrontCameraRows() lays it out.
     float* aovOut = nullptr;
-    const float* viewRows = nullptr;
+    const float* cameraRows = nullptr;
     // Past the first bounce, each ray's path; when a bounce follows, each ray's continuation in the
     // nine-array layout and its path.
     const KernelPathState* paths = nullptr;

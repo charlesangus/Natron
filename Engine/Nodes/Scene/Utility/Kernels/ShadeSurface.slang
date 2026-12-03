@@ -57,8 +57,9 @@ struct ShadeParams
 [[vk::binding(19, 0)]] RWStructuredBuffer<uint> liveBounces;
 // The camera rays' data AOVs, as aovStart() lays them out.
 [[vk::binding(20, 0)]] RWStructuredBuffer<float> aovOut;
-// The frame's world-to-view transform, rows that take a column vector.
-[[vk::binding(21, 0)]] StructuredBuffer<float4> viewRows;
+// The frame's camera, as wavefrontCameraRows() lays it out: the world-to-view transform in rows that take
+// a column vector, then what motionFwd and motionBwd measure between.
+[[vk::binding(21, 0)]] StructuredBuffer<float4> cameraRows;
 [[vk::push_constant]] ConstantBuffer<ShadeParams> params;
 
 property GeometryTable geometries { get { return GeometryTable(tableAddresses[kTableGeometries]); } }
@@ -312,12 +313,60 @@ void writeNothing(uint index)
 float3 toView(float3 world, float w)
 {
     const float4 p = float4(world, w);
-    return float3(dot(viewRows[0], p), dot(viewRows[1], p), dot(viewRows[2], p));
+    return float3(dot(cameraRows[0], p), dot(cameraRows[1], p), dot(cameraRows[2], p));
+}
+
+// The hit's point on its surface at a shutter time, which moves with its instance and its points.
+float3 surfaceAt(GeometryRecord geometry, uint instance, uint primitive, float u, float v, float time)
+{
+    const InstanceFrame frame = instanceFrame(instanceTransforms, instanceMotion, motionRows, instance, time);
+    float3 p0;
+    float3 p1;
+    float3 p2;
+
+    triangleCorners(points, triangles, geometry, primitive, time, frame.o0, frame.o1, frame.o2, frame.o3, p0, p1, p2);
+
+    return (1.0 - u - v) * p0 + u * p1 + v * p2;
+}
+
+// A world position through one of the cameras at cameraRows[row]; false behind it.
+bool onScreen(uint row, float3 world, out float2 screen)
+{
+    const float4 p = float4(world, 1.0);
+    const float w = dot(cameraRows[row + 2], p);
+
+    screen = float2(0.0);
+    if (!(w > 0.0))
+        return false;
+    screen = float2(dot(cameraRows[row], p), dot(cameraRows[row + 1], p)) / w;
+
+    return true;
+}
+
+// motionFwd for which = 0 and motionBwd for 1. A point behind either camera has no vector.
+float2 motionVector(uint which, GeometryRecord geometry, uint instance, uint primitive, float u, float v)
+{
+    const float4 times = cameraRows[4];
+    const float2 scale = which == 0 ? cameraRows[5].xy : cameraRows[5].zw;
+
+    if (all(scale == float2(0.0)))
+        return float2(0.0);
+
+    const float from = which == 0 ? times.x : times.z;
+    const float to = which == 0 ? times.y : times.w;
+    const uint row = 6 + which * 6;
+    float2 start;
+    float2 end;
+
+    if (!onScreen(row, surfaceAt(geometry, instance, primitive, u, v, from), start) || !onScreen(row + 3, surfaceAt(geometry, instance, primitive, u, v, to), end))
+        return float2(0.0);
+
+    return (end - start) * scale;
 }
 
 // The camera rays' data AOVs at a hit. shading is the normal the surface was shaded with, when it had one.
-void writeDataAovs(uint index, GeometryRecord geometry, uint primitive, float u, float v, float time, InstanceFrame frame, float3 position,
-                   float3 geometric, bool hasShading, float3 shading, float3 albedo)
+void writeDataAovs(uint index, GeometryRecord geometry, uint instance, uint primitive, float u, float v, float time, InstanceFrame frame,
+                   float3 position, float3 geometric, bool hasShading, float3 shading, float3 albedo)
 {
     const uint mask = params.aovs;
     const float3 eye = toView(position, 1.0);
@@ -350,6 +399,10 @@ void writeDataAovs(uint index, GeometryRecord geometry, uint primitive, float u,
         writeAov(kAovUv, index, float3(0.0));
         writeAov(kAovSt, index, float3(0.0));
     }
+    if (aovWanted(mask, kAovMotionFwd))
+        writeAov(kAovMotionFwd, index, float3(motionVector(0, geometry, instance, primitive, u, v), 0.0));
+    if (aovWanted(mask, kAovMotionBwd))
+        writeAov(kAovMotionBwd, index, float3(motionVector(1, geometry, instance, primitive, u, v), 0.0));
     writeAov(kAovAlbedo, index, albedo);
     writeAov(kAovCoverage, index, float3(1.0));
     if (aovWanted(mask, kAovPrimvar))
@@ -674,5 +727,5 @@ void utilityShadeSurface(uint3 id : SV_DispatchThreadID)
     primIdOut[id.x] = geometry.primId;
     instanceIdOut[id.x] = instanceIds[instance];
     if (params.aovs != 0)
-        writeDataAovs(id.x, geometry, primitive, u, v, time, frame, worldPosition, geometric, hasShading, shading, albedo);
+        writeDataAovs(id.x, geometry, instance, primitive, u, v, time, frame, worldPosition, geometric, hasShading, shading, albedo);
 }

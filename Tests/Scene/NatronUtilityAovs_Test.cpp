@@ -238,6 +238,22 @@ addStripeAt(UtilityScene& scene,
     return id;
 }
 
+// A block eight pixels wide, covering [-4, 4) along x and the frame along y, that moves 10 pixels a frame
+// to the right by its transform.
+void
+addMovingBlock(UtilityScene& scene)
+{
+    const UtilityScene::GeometryId id = scene.addGeometry(SdfPath("/block"), 1);
+    std::shared_ptr<UtilityScene::TransformMotion> motion = std::make_shared<UtilityScene::TransformMotion>();
+
+    scene.setTopology(id, VtVec3fArray { GfVec3f(-4.f, -50.f, 0.f), GfVec3f(4.f, -50.f, 0.f), GfVec3f(4.f, 50.f, 0.f), GfVec3f(-4.f, 50.f, 0.f) }, VtVec3iArray { GfVec3i(0, 1, 2), GfVec3i(0, 2, 3) });
+    scene.setColors(id, UtilityScene::eColorBindingConstant, VtVec4fArray { GfVec4f(1.f, 0.5f, 0.25f, 1.f) });
+    scene.setInstances(id, { GfMatrix4d(1.) });
+    motion->times = { -1., 1. };
+    motion->transforms = { { GfMatrix4d(1.).SetTranslate(GfVec3d(-10., 0., 0.)) }, { GfMatrix4d(1.).SetTranslate(GfVec3d(10., 0., 0.)) } };
+    scene.setTransformMotion(id, motion);
+}
+
 // A unit sphere wound outward with its own normals at its points, drawn scaled to radius.
 void
 addSphere(UtilityScene& scene,
@@ -424,7 +440,8 @@ protected:
     }
 
     void draw(const UtilityScene& scene,
-              UtilityAovFilm& film)
+              UtilityAovFilm& film,
+              const WavefrontMotion& motion = WavefrontMotion())
     {
         const std::atomic<bool> stop(false);
         WavefrontExecutor* executor = executorFor();
@@ -434,7 +451,7 @@ protected:
 
             return;
         }
-        EXPECT_TRUE(wavefrontDrawSamples(*executor, scene.snapshot(), makeFrame(), WavefrontMotion(), film, stop, 2, std::function<void(std::size_t)>()));
+        EXPECT_TRUE(wavefrontDrawSamples(*executor, scene.snapshot(), makeFrame(), motion, film, stop, 2, std::function<void(std::size_t)>()));
     }
 
 private:
@@ -517,13 +534,13 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
     more.bind("depth");
     more.bind("primId");
     more.bind("instanceId");
-    more.bind("motionFwd");
+    more.bind("diffuse");
     more.bind("lightgroup:key");
 
     UtilityAovFilm fourFilm(four.bindings(), false);
     UtilityAovFilm moreFilm(more.bindings(), false);
 
-    EXPECT_TRUE(moreFilm.aovs().has(UtilityAov::MotionFwd));
+    EXPECT_TRUE(moreFilm.aovs().has(UtilityAov::Diffuse));
     EXPECT_TRUE(moreFilm.aovs().has(UtilityAov::LightGroup));
     EXPECT_FALSE(moreFilm.aovs().has(UtilityAov::N));
     draw(scene, fourFilm);
@@ -540,7 +557,7 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
     const std::vector<std::int32_t> primMore = more.pixels<std::int32_t>(primId);
     const std::vector<std::int32_t> instanceFour = four.pixels<std::int32_t>(instanceId);
     const std::vector<std::int32_t> instanceMore = more.pixels<std::int32_t>(instanceId);
-    const std::vector<GfVec2f> motion = more.pixels<GfVec2f>(instanceId + 1);
+    const std::vector<GfVec3f> diffuse = more.pixels<GfVec3f>(instanceId + 1);
     const std::vector<GfVec3f> lightGroup = more.pixels<GfVec3f>(instanceId + 2);
 
     ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), colorMore.size());
@@ -548,7 +565,7 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
     ASSERT_EQ(depthFour.size(), depthMore.size());
     ASSERT_EQ(primFour.size(), primMore.size());
     ASSERT_EQ(instanceFour.size(), instanceMore.size());
-    ASSERT_EQ(colorMore.size(), motion.size());
+    ASSERT_EQ(colorMore.size(), diffuse.size());
     ASSERT_EQ(colorMore.size(), lightGroup.size());
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
@@ -570,7 +587,7 @@ TEST_P(NatronUtilityAovFilm, UnproducedAovsStayClearAndLeaveTheOthersAsTheyWere)
                 EXPECT_EQ(-1, primMore[at]) << "pixel " << x << ", " << y;
                 EXPECT_EQ(-1, instanceMore[at]) << "pixel " << x << ", " << y;
             }
-            EXPECT_EQ(GfVec2f(0.f), motion[at]) << "pixel " << x << ", " << y;
+            EXPECT_EQ(GfVec3f(0.f), diffuse[at]) << "pixel " << x << ", " << y;
             EXPECT_EQ(GfVec3f(0.f), lightGroup[at]) << "pixel " << x << ", " << y;
         }
     }
@@ -713,7 +730,7 @@ TEST_P(NatronUtilityAovFilm, AMissLeavesTheDataAovsTheirClearValues)
     const std::size_t first = colorBuffers();
     const char* const vectors[] = { "P", "Peye", "N", "Ng", "Neye", "albedo", "primvars:mask" };
     const char* const depths[] = { "Zlinear", "Zdistance" };
-    const char* const pairs[] = { "uv", "st" };
+    const char* const pairs[] = { "uv", "st", "motionFwd", "motionBwd" };
 
     for (const char* name : vectors) {
         bound.bind(name);
@@ -767,6 +784,99 @@ TEST_P(NatronUtilityAovFilm, AMissLeavesTheDataAovsTheirClearValues)
             for (std::size_t i = 0; i < pairPixels.size(); ++i) {
                 EXPECT_EQ(GfVec2f(0.f), pairPixels[i][at]) << pairs[i] << " at pixel " << x << ", " << y;
             }
+        }
+    }
+}
+
+// Over a shutter of 0.2 frames the block moves 2 pixels, so columns 5 to 10 see it all the time and
+// columns 0 to 2 and 13 to 15 never do.
+bool
+blockAlwaysCovers(int x)
+{
+    return x >= 5 && x <= 10;
+}
+
+bool
+blockNeverCovers(int x)
+{
+    return x <= 2 || x >= 13;
+}
+
+TEST_P(NatronUtilityAovFilm, ABlockMovingTenPixelsAFrameHasMotionVectorsOfTenPixels)
+{
+    if (!available()) {
+        return;
+    }
+    UtilityScene scene;
+    Bound bound;
+    WavefrontMotion motion;
+
+    addMovingBlock(scene);
+    bindColor(bound);
+    bound.bind("motionFwd");
+    bound.bind("motionBwd");
+    motion.open = -0.1;
+    motion.close = 0.1;
+
+    UtilityAovFilm film(bound.bindings(), false);
+
+    draw(scene, film, motion);
+
+    const std::vector<GfVec2f> forward = bound.pixels<GfVec2f>(colorBuffers());
+    const std::vector<GfVec2f> backward = bound.pixels<GfVec2f>(colorBuffers() + 1);
+
+    ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), forward.size());
+    ASSERT_EQ(forward.size(), backward.size());
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const std::size_t at = static_cast<std::size_t>(y) * kSize + x;
+
+            if (blockAlwaysCovers(x)) {
+                EXPECT_NEAR(10.f, forward[at][0], 1e-2f) << "pixel " << x << ", " << y;
+                EXPECT_NEAR(0.f, forward[at][1], 1e-2f) << "pixel " << x << ", " << y;
+                EXPECT_NEAR(-10.f, backward[at][0], 1e-2f) << "pixel " << x << ", " << y;
+                EXPECT_NEAR(0.f, backward[at][1], 1e-2f) << "pixel " << x << ", " << y;
+            } else if (blockNeverCovers(x)) {
+                EXPECT_EQ(GfVec2f(0.f), forward[at]) << "pixel " << x << ", " << y;
+                EXPECT_EQ(GfVec2f(0.f), backward[at]) << "pixel " << x << ", " << y;
+            }
+        }
+    }
+}
+
+TEST_P(NatronUtilityAovFilm, AClosedShutterGivesZeroMotionVectors)
+{
+    if (!available()) {
+        return;
+    }
+    UtilityScene scene;
+    Bound bound;
+
+    addMovingBlock(scene);
+    bindColor(bound);
+    bound.bind("motionFwd");
+    bound.bind("motionBwd");
+    bound.bind("coverage");
+
+    UtilityAovFilm film(bound.bindings(), false);
+
+    draw(scene, film, WavefrontMotion());
+
+    const std::vector<GfVec2f> forward = bound.pixels<GfVec2f>(colorBuffers());
+    const std::vector<GfVec2f> backward = bound.pixels<GfVec2f>(colorBuffers() + 1);
+    const std::vector<float> coverage = bound.pixels<float>(colorBuffers() + 2);
+
+    ASSERT_EQ(static_cast<std::size_t>(kSize * kSize), forward.size());
+    ASSERT_EQ(forward.size(), backward.size());
+    ASSERT_EQ(forward.size(), coverage.size());
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const std::size_t at = static_cast<std::size_t>(y) * kSize + x;
+
+            // The block is hit, and its vectors are zero rather than missing.
+            EXPECT_NEAR((x >= 4 && x < 12) ? 1.f : 0.f, coverage[at], 1e-5f) << "pixel " << x << ", " << y;
+            EXPECT_EQ(GfVec2f(0.f), forward[at]) << "pixel " << x << ", " << y;
+            EXPECT_EQ(GfVec2f(0.f), backward[at]) << "pixel " << x << ", " << y;
         }
     }
 }

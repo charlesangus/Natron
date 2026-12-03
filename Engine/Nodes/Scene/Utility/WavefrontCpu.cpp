@@ -230,11 +230,11 @@ renderTile(const WavefrontFrame& frame,
     const WavefrontAovs wanted = film.aovs();
     const std::uint32_t dataAovs = wavefrontDataAovs(wanted);
     std::vector<float> aovOut(count * kernelDataAovFloats(dataAovs));
-    const std::array<float, 16> viewRows = wavefrontViewRows(frame);
+    const std::array<float, kKernelCameraRows * 4> cameraRows = wavefrontCameraRows(frame);
 
     params.aovs = dataAovs;
     buffers.aovOut = aovOut.empty() ? nullptr : aovOut.data();
-    buffers.viewRows = viewRows.data();
+    buffers.cameraRows = cameraRows.data();
 
     // The rays the paths go on with, as many as the batch last shaded and in its layout.
     std::vector<float> nextRays(limit > 0 ? count * kKernelRayArrays : 0);

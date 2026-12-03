@@ -11,6 +11,8 @@ public static const uint kAovNg = 7;
 public static const uint kAovNeye = 8;
 public static const uint kAovUv = 9;
 public static const uint kAovSt = 10;
+public static const uint kAovMotionFwd = 11;
+public static const uint kAovMotionBwd = 12;
 public static const uint kAovAlbedo = 15;
 public static const uint kAovCoverage = 16;
 public static const uint kAovPrimvar = 17;
@@ -25,7 +27,7 @@ public uint aovComponents(uint aov)
 {
     if (aov == kAovZlinear || aov == kAovZdistance || aov == kAovCoverage)
         return 1;
-    if (aov == kAovUv || aov == kAovSt)
+    if (aov == kAovUv || aov == kAovSt || aov == kAovMotionFwd || aov == kAovMotionBwd)
         return 2;
     return 3;
 }

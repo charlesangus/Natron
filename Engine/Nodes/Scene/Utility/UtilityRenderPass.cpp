@@ -566,6 +566,26 @@ rasterSetting(const VtValue& value)
     throw std::runtime_error("The Utility renderer's render mode must be " kUtilityRenderModeRay " or " kUtilityRenderModeRaster ", not \"" + mode + "\"");
 }
 
+WavefrontMotionVectors
+motionVectorsSetting(const VtValue& value)
+{
+    const std::string mode = value.IsEmpty() ? std::string(kUtilityMotionVectorsPixelsPerFrame) : deviceSettingText(value);
+
+    if (mode == kUtilityMotionVectorsPixelsPerFrame) {
+        return WavefrontMotionVectors::PixelsPerFrame;
+    }
+    if (mode == kUtilityMotionVectorsDistance) {
+        return WavefrontMotionVectors::Distance;
+    }
+    if (mode == kUtilityMotionVectorsVelocity) {
+        return WavefrontMotionVectors::Velocity;
+    }
+    if (mode == kUtilityMotionVectorsNormalized) {
+        return WavefrontMotionVectors::Normalized;
+    }
+    throw std::runtime_error("The Utility renderer's motion vector mode must be " kUtilityMotionVectorsPixelsPerFrame ", " kUtilityMotionVectorsDistance ", " kUtilityMotionVectorsVelocity " or " kUtilityMotionVectorsNormalized ", not \"" + mode + "\"");
+}
+
 const char*
 projectionName(WavefrontMapping mapping)
 {
@@ -672,7 +692,7 @@ UtilityRenderPass::FrameKey::operator==(const FrameKey& other) const
     return device == other.device && maxCutouts == other.maxCutouts && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
         && refractionDepth == other.refractionDepth && version == other.version && worldToView == other.worldToView && projection == other.projection
         && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && raster == other.raster
-        && rasterSamples == other.rasterSamples && unwrap == other.unwrap
+        && rasterSamples == other.rasterSamples && unwrap == other.unwrap && motionVectors == other.motionVectors
         && sameSampling(sampling, other.sampling) && motion == other.motion && bindings == other.bindings;
 }
 
@@ -790,6 +810,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     frame.sampling = samplingSettings(*GetRenderIndex()->GetRenderDelegate());
     frame.raster = rasterSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRenderMode)));
     frame.rasterSamples = std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRasterSamples)), kWavefrontDefaultRasterSamples));
+    frame.motionVectors = motionVectorsSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingMotionVectorMode)));
 
     const UtilityUnwrapTarget unwrap = utilityUnwrapTarget(*GetRenderIndex()->GetRenderDelegate());
 
@@ -819,6 +840,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.mapping = frame.mapping;
     key.raster = frame.raster;
     key.rasterSamples = frame.rasterSamples;
+    key.motionVectors = frame.motionVectors;
     key.unwrap = unwrap;
     key.maxCutouts = frame.maxCutouts;
     key.maxRayDepth = frame.maxRayDepth;

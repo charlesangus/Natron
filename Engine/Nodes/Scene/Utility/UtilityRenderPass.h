@@ -143,6 +143,7 @@ private:
         WavefrontMapping mapping = WavefrontMapping::Camera;
         bool raster = false;
         int rasterSamples = 0;
+        WavefrontMotionVectors motionVectors = WavefrontMotionVectors::PixelsPerFrame;
         UtilityUnwrapTarget unwrap;
         WavefrontSampling sampling;
         WavefrontMotion motion;

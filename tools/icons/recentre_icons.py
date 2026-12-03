@@ -8,10 +8,15 @@ Usage:
                                          write a contact image of DIR's icons (or the named ones)
 """
 import argparse
+import struct
 import sys
+import zlib
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+try:
+    from PIL import Image, ImageDraw
+except ImportError:
+    Image = ImageDraw = None
 
 ALPHA_THRESHOLD = 8
 
@@ -78,10 +83,84 @@ def pngs(directory):
     return sorted(Path(directory).glob("*.png"))
 
 
+CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
+
+
+def png_alpha_plane(path):
+    """Decode a non-interlaced PNG of 8 bits or fewer per sample to (width, height, rows of alpha bytes) with the stdlib only."""
+    data = Path(path).read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not a PNG")
+    pos, idat, trns, hdr = 8, [], b"", None
+    while pos < len(data):
+        n, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        pos += 12 + n
+        if kind == b"IHDR":
+            hdr = struct.unpack(">IIBBBBB", body)
+        elif kind == b"IDAT":
+            idat.append(body)
+        elif kind == b"tRNS":
+            trns = body
+    w, h, depth, ctype, _, _, interlace = hdr
+    if depth not in (1, 2, 4, 8) or interlace or ctype not in CHANNELS or (depth < 8 and ctype not in (0, 3)):
+        raise ValueError(f"unsupported PNG layout (depth {depth}, colour type {ctype}, interlace {interlace})")
+    channels = CHANNELS[ctype]
+    bpp = max(1, channels * depth // 8)
+    stride = (w * channels * depth + 7) // 8
+    raw = zlib.decompress(b"".join(idat))
+    prev = bytearray(stride)
+    alpha_rows = []
+    for y in range(h):
+        base = y * (stride + 1)
+        ft = raw[base]
+        cur = bytearray(raw[base + 1:base + 1 + stride])
+        for i in range(stride):
+            a = cur[i - bpp] if i >= bpp else 0
+            b = prev[i]
+            c = prev[i - bpp] if i >= bpp else 0
+            if ft == 1:
+                cur[i] = (cur[i] + a) & 255
+            elif ft == 2:
+                cur[i] = (cur[i] + b) & 255
+            elif ft == 3:
+                cur[i] = (cur[i] + ((a + b) >> 1)) & 255
+            elif ft == 4:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                pred = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
+                cur[i] = (cur[i] + pred) & 255
+        prev = cur
+        if depth < 8:
+            mask = (1 << depth) - 1
+            per = 8 // depth
+            cur = bytearray((cur[x // per] >> (8 - depth * (x % per + 1))) & mask for x in range(w))
+        if ctype == 6:
+            alpha_rows.append(cur[3::4])
+        elif ctype == 4:
+            alpha_rows.append(cur[1::2])
+        elif ctype == 3:
+            alpha_rows.append(bytes(trns[v] if v < len(trns) else 255 for v in cur))
+        elif ctype == 0 and len(trns) == 2:
+            key = trns[1]
+            alpha_rows.append(bytes(0 if v == key else 255 for v in cur))
+        else:
+            alpha_rows.append(b"\xff" * w)
+    return w, h, alpha_rows
+
+
+def png_off_centre(path):
+    w, h, rows = png_alpha_plane(path)
+    cols = [x for x in range(w) if any(r[x] > ALPHA_THRESHOLD for r in rows)]
+    ys = [y for y, r in enumerate(rows) if any(v > ALPHA_THRESHOLD for v in r)]
+    if not cols:
+        return 0, 0
+    return abs(cols[0] - (w - 1 - cols[-1])), abs(ys[0] - (h - 1 - ys[-1]))
+
+
 def run_check(directory):
     bad = 0
     for p in pngs(directory):
-        dx, dy = off_centre(load(p))
+        dx, dy = png_off_centre(p)
         if dx > 1 or dy > 1:
             print(f"{p.name}: off-centre by {dx} px horizontally, {dy} px vertically")
             bad += 1

@@ -1,11 +1,11 @@
 import edgesample;
 
-// EdgeExtend's own passes, after the workers of Engine/Nodes/Filter/EdgeExtend.cpp: the source fill
+// EdgePush's own passes, after the workers of Engine/Nodes/Filter/EdgePush.cpp: the source fill
 // by the edge mode and the running result started from the solid pixels, the running result read
 // past the CPU's buffer by the edge mode for a slice's blur, the merge of the result over
 // its blur, and the extended colour into the output. The blur of each slice is blur.slang's. The running result,
 // the extended and the blurred buffers are tightly packed, `channels` floats per pixel.
-// EdgeExtendGpuParams in Engine/Nodes/Filter/EdgeExtend.cpp mirrors EdgeExtendParams.
+// EdgePushGpuParams in Engine/Nodes/Filter/EdgePush.cpp mirrors EdgePushParams.
 
 // extend: the running result; finish: the running result.
 StructuredBuffer<uint> inBuf;
@@ -16,7 +16,7 @@ StructuredBuffer<uint> blurBuf;
 // pixel is at dstOffset.
 RWStructuredBuffer<uint> outBuf;
 
-struct EdgeExtendParams
+struct EdgePushParams
 {
     // The running result's rect, the CPU's buffer.
     int bufX1;
@@ -57,7 +57,7 @@ struct EdgeExtendParams
     // or kEdgeBlack.
     uint edgeMode;
 };
-[[vk::push_constant]] ConstantBuffer<EdgeExtendParams> params;
+[[vk::push_constant]] ConstantBuffer<EdgePushParams> params;
 
 // The float index of the source pixel that (x, y) reads by the edge mode, or false when it reads
 // zero.
@@ -73,7 +73,7 @@ bool sourceIndex(int x, int y, out uint index)
 // where the source is solid, zero elsewhere.
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgeextend_fill(uint3 tid : SV_DispatchThreadID)
+void edgepush_fill(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= params.extWidth || tid.y >= params.extHeight)
         return;
@@ -118,7 +118,7 @@ void edgeextend_fill(uint3 tid : SV_DispatchThreadID)
 // blur then reads the line ends the CPU's filter gives.
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgeextend_extend(uint3 tid : SV_DispatchThreadID)
+void edgepush_extend(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= params.extWidth || tid.y >= params.extHeight)
         return;
@@ -139,7 +139,7 @@ void edgeextend_extend(uint3 tid : SV_DispatchThreadID)
 // overWorker(): the running result over its blur, a + b * (1 - alpha a), in place.
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgeextend_over(uint3 tid : SV_DispatchThreadID)
+void edgepush_over(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= params.bufWidth || tid.y >= params.bufHeight || params.active == 0)
         return;
@@ -153,7 +153,7 @@ void edgeextend_over(uint3 tid : SV_DispatchThreadID)
 // alpha with premultiplyOutput, and the source's alpha; zero outside the CPU's buffer.
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgeextend_finish(uint3 tid : SV_DispatchThreadID)
+void edgepush_finish(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= params.outWidth || tid.y >= params.outHeight)
         return;

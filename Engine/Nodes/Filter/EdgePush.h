@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Nodes_Filter_EdgeExtend_h
-#define Engine_Nodes_Filter_EdgeExtend_h
+#ifndef Engine_Nodes_Filter_EdgePush_h
+#define Engine_Nodes_Filter_EdgePush_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -34,23 +34,23 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 
-#define PLUGINID_NATRON_EDGEEXTEND "EdgeExtend"
-#define PLUGIN_MAJOR_NATRON_EDGEEXTEND 1
+#define PLUGINID_NATRON_EDGEPUSH "EdgePush"
+#define PLUGIN_MAJOR_NATRON_EDGEPUSH 1
 
-#define kEdgeExtendParamSourcePremultiplied "sourcePremultiplied"
-#define kEdgeExtendParamThreshold "threshold"
-#define kEdgeExtendParamSize "size"
-#define kEdgeExtendParamSlices "slices"
-#define kEdgeExtendParamPremultiplyOutput "premultiplyOutput"
+#define kEdgePushParamSourcePremultiplied "sourcePremultiplied"
+#define kEdgePushParamThreshold "threshold"
+#define kEdgePushParamSize "size"
+#define kEdgePushParamSlices "slices"
+#define kEdgePushParamPremultiplyOutput "premultiplyOutput"
 
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief The knob values one EdgeExtend evaluation reads. sizeX and sizeY are the size knob's,
+ * @brief The knob values one EdgePush evaluation reads. sizeX and sizeY are the size knob's,
  * in canonical units, scaled to pixels at the render scale and divided by the pixel aspect ratio
  * as Blur's are.
  **/
-struct EdgeExtendParams {
+struct EdgePushParams {
     // The source's colour is premultiplied by its alpha, and is unpremultiplied first.
     bool sourcePremultiplied;
     // The alpha, in [0, 1], at or above which a pixel is solid: its colour is kept and extended.
@@ -61,7 +61,7 @@ struct EdgeExtendParams {
     // The extended colour is multiplied by the source's alpha on output.
     bool premultiplyOutput;
 
-    EdgeExtendParams()
+    EdgePushParams()
         : sourcePremultiplied(true)
         , threshold(0.5)
         , sizeX(10.)
@@ -72,13 +72,13 @@ struct EdgeExtendParams {
     }
 };
 
-inline constexpr InputSpec kEdgeExtendInputs[] = {
+inline constexpr InputSpec kEdgePushInputs[] = {
     InputSpec { .label = "Source" },
     InputSpec { .label = "Mask", .role = InputRole::Mask, .optional = true },
 };
 
 /**
- * @brief EdgeExtend: smears the colour of a matte's edge outwards, into where the matte is clear.
+ * @brief EdgePush: smears the colour of a matte's edge outwards, into where the matte is clear.
  *
  * The source's straight colour is its colour, divided by its alpha where that exceeds
  * kAlphaEpsilon with sourcePremultiplied. A pixel whose alpha is at least the threshold is solid:
@@ -96,14 +96,14 @@ inline constexpr InputSpec kEdgeExtendInputs[] = {
  * Mode; the region of definition is the source's, and nothing spreads past the reach of the
  * slices' kernels. The node works on the four channels of a pixel at once; with fewer of them
  * processed, there is no matte to extend from, and the processed channels are passed through, as
- * the OpenFX CImg EdgeExtend does. Nothing is clamped.
+ * the OpenFX CImg EdgePush does. Nothing is clamped.
  **/
-struct EdgeExtendOp {
-    using Params = EdgeExtendParams;
+struct EdgePushOp {
+    using Params = EdgePushParams;
 
     static constexpr NodeSpec kNodeSpec = {
-        .id = PLUGINID_NATRON_EDGEEXTEND,
-        .label = "EdgeExtend",
+        .id = PLUGINID_NATRON_EDGEPUSH,
+        .label = "EdgePush",
         .description = "Extend the colour at the edges of a matte outwards, into the area the matte leaves clear. This fills the transparent areas of a keyed plate with the colour of the nearest edge, so that later filtering and despill do not pull in black.\n"
                        "\n"
                        "The pixels whose alpha is at least the threshold are solid: their colour is kept, and spread outwards over the other pixels by a blur merged under it, several times (the slices) with a growing blur. Size is the total size of the extension, and more slices keep the colour sharper near the solid edge. The colour of the pixels below the threshold is replaced by the colour extended from the solid ones nearby.\n"
@@ -114,12 +114,14 @@ struct EdgeExtendOp {
                        "\n"
                        "Outside the image the blurs read by the edge mode: Stretch repeats the edge pixels, Black reads transparent black.\n"
                        "\n"
-                       "The node needs the red, green, blue and alpha channels: with fewer of them processed, it passes the input through.",
+                       "The node needs the red, green, blue and alpha channels: with fewer of them processed, it passes the input through.\n"
+                       "\n"
+                       "Search tags: extend, edge extend.",
         .grouping = PLUGIN_GROUP_FILTER,
-        .majorVersion = PLUGIN_MAJOR_NATRON_EDGEEXTEND,
+        .majorVersion = PLUGIN_MAJOR_NATRON_EDGEPUSH,
         .minorVersion = 0,
-        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgeExtend.png",
-        .inputs = kEdgeExtendInputs,
+        .icon = NATRON_IMAGES_PATH "NativeNodes/EdgePush.png",
+        .inputs = kEdgePushInputs,
     };
 
     static constexpr ImagePipelineSpec kPipeline = {
@@ -162,26 +164,26 @@ struct EdgeExtendOp {
     KnobBoolWPtr premultiplyOutput;
 };
 
-static_assert(PassesOp<EdgeExtendOp>);
+static_assert(PassesOp<EdgePushOp>);
 
-class EdgeExtend
-    : public ImageNode<EdgeExtendOp> {
+class EdgePush
+    : public ImageNode<EdgePushOp> {
 public:
     static EffectInstance* BuildEffect(NodePtr node)
     {
-        return new EdgeExtend(node);
+        return new EdgePush(node);
     }
 
-    explicit EdgeExtend(NodePtr node);
+    explicit EdgePush(NodePtr node);
 
-    virtual ~EdgeExtend();
+    virtual ~EdgePush();
 
     /**
      * @brief The pixels needed to extend `rect` (pixel coordinates at `scale`) with params on a
      * square-pixel source, before clipping to the source's region of definition: rect grown by
      * the sum of the slices' radii.
      **/
-    static RectI getSourceRoI(const RectI& rect, const RenderScale& scale, const EdgeExtendParams& params) WARN_UNUSED_RETURN;
+    static RectI getSourceRoI(const RectI& rect, const RenderScale& scale, const EdgePushParams& params) WARN_UNUSED_RETURN;
 
     /**
      * @brief The standard deviation, in pixels, of each slice's blur along one axis whose total
@@ -201,4 +203,4 @@ public:
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Nodes_Filter_EdgeExtend_h
+#endif // Engine_Nodes_Filter_EdgePush_h

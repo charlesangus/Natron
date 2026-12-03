@@ -1,4 +1,4 @@
-# EdgeExtend
+# EdgePush
 
 Extends the colour of a matte's solid pixels outwards, over the pixels the matte leaves clear or
 partly clear. The output alpha is always the input's.
@@ -32,7 +32,7 @@ fewer processed it passes the input through, as the OFX CImg EdgeExtend does. Si
 input through unchanged. Mask and mix are the host's stages; the node does its own
 unpremultiplication and premultiplication. Nothing is clamped.
 
-EdgeExtend replaces the OFX CImg EdgeExtend, whose default IIR filter it does not offer: that
+EdgePush replaces the OFX CImg EdgeExtend, whose default IIR filter it does not offer: that
 filter's tails spread colour indefinitely, and its documentation recommends FIR. Its ID,
 `eu.cimg.EdgeExtend`, is retired (`Engine/OfxRetired/`): a project naming it gets the missing-plug-in
 node.
@@ -41,10 +41,10 @@ Tolerance:
 
 | Node (ID) | Class | Test constant | Notes |
 |---|---|---|---|
-| EdgeExtend (EdgeExtend) | resampling | `kTolerance` | GPU against CPU, FIR Gaussian slices |
+| EdgePush (EdgePush) | resampling | `kTolerance` | GPU against CPU, FIR Gaussian slices |
 
 The CPU properties (solid pixels and alpha unchanged, the edge colour outside the box, the
 kernels' reach, the premultiplied and straight round trips, the threshold, size 0 is the
 identity) are in
-`Tests/Native/NativeEdgeExtend_Test.cpp`; the GPU parity is in
-`Tests/Native/NativeEdgeExtendGpu_Test.cpp`.
+`Tests/Native/NativeEdgePush_Test.cpp`; the GPU parity is in
+`Tests/Native/NativeEdgePushGpu_Test.cpp`.

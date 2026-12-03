@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "EdgeExtend.h"
+#include "EdgePush.h"
 
 #include <algorithm>
 #include <cmath>
@@ -63,7 +63,7 @@ struct PixelSizes {
 };
 
 PixelSizes
-pixelSizes(const EdgeExtendParams& params,
+pixelSizes(const EdgePushParams& params,
            const PassContext& context)
 {
     const OfxPointD rs = context.scale.toOfxPointD();
@@ -86,11 +86,11 @@ struct Slice {
 /// The slices whose blur changes something, in order; the others merge the result over itself
 /// unblurred, which the node leaves out.
 std::vector<Slice>
-activeSlices(const EdgeExtendParams& params,
+activeSlices(const EdgePushParams& params,
              const PixelSizes& s)
 {
-    const std::vector<double> sx = EdgeExtend::sliceSigmas(s.x, params.slices);
-    const std::vector<double> sy = EdgeExtend::sliceSigmas(s.y, params.slices);
+    const std::vector<double> sx = EdgePush::sliceSigmas(s.x, params.slices);
+    const std::vector<double> sy = EdgePush::sliceSigmas(s.y, params.slices);
     std::vector<Slice> out;
 
     for (std::size_t i = 0; i < sx.size(); ++i) {
@@ -160,7 +160,7 @@ prepareWorker(bool extend,
                     float* colour = scratch.plane(kSlotResult, p) + offset;
                     if (!solid) {
                         colour[i] = 0.f;
-                    } else if (sourcePremultiplied && (a > EdgeExtend::kAlphaEpsilon)) {
+                    } else if (sourcePremultiplied && (a > EdgePush::kAlphaEpsilon)) {
                         colour[i] = colour[i] / a;
                     }
                 }
@@ -186,7 +186,7 @@ copyWorker()
     };
 }
 
-// The running result over its blur, a + b * (1 - alpha a): what edgeextend.slang's over computes.
+// The running result over its blur, a + b * (1 - alpha a): what edgepush.slang's over computes.
 std::function<PassRowFn(const PassScratch&)>
 overWorker()
 {
@@ -227,7 +227,7 @@ finishWorker(bool premultiplyOutput)
                 float* colour = scratch.plane(kSlotResult, p) + offset;
                 for (int i = 0; i < scratch.width; ++i) {
                     float v = colour[i];
-                    if (alpha[i] > EdgeExtend::kAlphaEpsilon) {
+                    if (alpha[i] > EdgePush::kAlphaEpsilon) {
                         v = v / alpha[i];
                     }
                     colour[i] = premultiplyOutput ? v * source[i] : v;
@@ -248,8 +248,8 @@ atSlot(Pass pass,
 }
 
 #ifdef NATRON_HAVE_GPU
-// Mirrors EdgeExtendParams in Kernels/edgeextend.slang, which has no padding between members.
-struct EdgeExtendGpuParams {
+// Mirrors EdgePushParams in Kernels/edgepush.slang, which has no padding between members.
+struct EdgePushGpuParams {
     int32_t bufX1;
     int32_t bufY1;
     uint32_t bufWidth;
@@ -279,13 +279,13 @@ struct EdgeExtendGpuParams {
     float threshold;
     uint32_t edgeMode;
 };
-static_assert(sizeof(EdgeExtendGpuParams) == 112);
-static_assert(offsetof(EdgeExtendGpuParams, dstOffset) == 48);
-static_assert(offsetof(EdgeExtendGpuParams, srcX1) == 64);
-static_assert(offsetof(EdgeExtendGpuParams, epsilon) == 100);
+static_assert(sizeof(EdgePushGpuParams) == 112);
+static_assert(offsetof(EdgePushGpuParams, dstOffset) == 48);
+static_assert(offsetof(EdgePushGpuParams, srcX1) == 64);
+static_assert(offsetof(EdgePushGpuParams, epsilon) == 100);
 
-// The slices of edgeExtendPasses() as the GPU recorder runs them.
-struct EdgeExtendGpuPlan {
+// The slices of edgePushPasses() as the GPU recorder runs them.
+struct EdgePushGpuPlan {
     // There is a slice: the fill starts the running result and the finish ends it, as
     // prepareWorker() and finishWorker() do; without one both copy.
     bool extend = false;
@@ -356,14 +356,14 @@ scratchFor(gpu::GpuRecordContext& ctx,
 }
 
 bool
-dispatchEdgeExtend(gpu::GpuRecordContext& ctx,
-                   gpu::GpuKernelId kernel,
-                   const gpu::GpuBuffer* in,
-                   const gpu::GpuBuffer* blurred,
-                   const gpu::GpuBuffer* out,
-                   const EdgeExtendGpuParams& p,
-                   uint32_t width,
-                   uint32_t height)
+dispatchEdgePush(gpu::GpuRecordContext& ctx,
+                 gpu::GpuKernelId kernel,
+                 const gpu::GpuBuffer* in,
+                 const gpu::GpuBuffer* blurred,
+                 const gpu::GpuBuffer* out,
+                 const EdgePushGpuParams& p,
+                 uint32_t width,
+                 uint32_t height)
 {
     if (!width || !height) {
         return true;
@@ -379,7 +379,7 @@ dispatchEdgeExtend(gpu::GpuRecordContext& ctx,
 /// io.filtered over io.output, zero outside the CPU's buffer as the CPU writes it. With fewer than
 /// the four channels processed every pass leaves the source as it is, as on the CPU.
 PassGpuRecorder
-edgeExtendGpuRecorder(const std::shared_ptr<const EdgeExtendGpuPlan>& plan)
+edgePushGpuRecorder(const std::shared_ptr<const EdgePushGpuPlan>& plan)
 {
     return [plan](const PassGpuIO& io) -> StatusEnum {
         gpu::GpuRecordContext& ctx = io.context;
@@ -388,13 +388,13 @@ edgeExtendGpuRecorder(const std::shared_ptr<const EdgeExtendGpuPlan>& plan)
         const gpu::GpuBlurImage filtered = PassExec::toGpuBlurImage(io.filtered);
         const RectI& domain = io.domain;
 
-        EdgeExtendGpuParams base {};
+        EdgePushGpuParams base {};
         base.channels = (uint32_t)nComps;
         base.active = active ? 1u : 0u;
         base.extend = plan->extend ? 1u : 0u;
         base.sourcePremultiplied = plan->sourcePremultiplied ? 1u : 0u;
         base.premultiplyOutput = plan->premultiplyOutput ? 1u : 0u;
-        base.epsilon = EdgeExtend::kAlphaEpsilon;
+        base.epsilon = EdgePush::kAlphaEpsilon;
         base.threshold = plan->threshold;
         base.edgeMode = gpu::gpuEdgeMode(io.edgeMode);
         if (!PassExec::isEmptyRect(domain)) {
@@ -435,15 +435,15 @@ edgeExtendGpuRecorder(const std::shared_ptr<const EdgeExtendGpuPlan>& plan)
         }
         if (PassExec::isEmptyRect(domain)) {
             // Every pixel of the window lies outside the empty buffer, so the finish writes zero.
-            return dispatchEdgeExtend(ctx, gpu::GpuKernelId::edgeextend_finish, result, sourceBuffer, filtered.buffer, base, base.outWidth, base.outHeight) ? eStatusOK : eStatusFailed;
+            return dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_finish, result, sourceBuffer, filtered.buffer, base, base.outWidth, base.outHeight) ? eStatusOK : eStatusFailed;
         }
 
-        EdgeExtendGpuParams fill = base;
+        EdgePushGpuParams fill = base;
         fill.extX1 = domain.x1;
         fill.extY1 = domain.y1;
         fill.extWidth = base.bufWidth;
         fill.extHeight = base.bufHeight;
-        if (!dispatchEdgeExtend(ctx, gpu::GpuKernelId::edgeextend_fill, sourceBuffer, sourceBuffer, result, fill, fill.extWidth, fill.extHeight)) {
+        if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_fill, sourceBuffer, sourceBuffer, result, fill, fill.extWidth, fill.extHeight)) {
             return eStatusFailed;
         }
         ctx.computeBarrier();
@@ -451,7 +451,7 @@ edgeExtendGpuRecorder(const std::shared_ptr<const EdgeExtendGpuPlan>& plan)
         if (active && !plan->slices.empty()) {
             int maxX = 0;
             int maxY = 0;
-            for (const EdgeExtendGpuPlan::GpuSlice& slice : plan->slices) {
+            for (const EdgePushGpuPlan::GpuSlice& slice : plan->slices) {
                 maxX = std::max(maxX, slice.radiusX);
                 maxY = std::max(maxY, slice.radiusY);
             }
@@ -461,14 +461,14 @@ edgeExtendGpuRecorder(const std::shared_ptr<const EdgeExtendGpuPlan>& plan)
                 return eStatusFailed;
             }
             const gpu::GpuBlurImage blurImage = scratchImage(blurred, domain, nComps);
-            for (const EdgeExtendGpuPlan::GpuSlice& slice : plan->slices) {
+            for (const EdgePushGpuPlan::GpuSlice& slice : plan->slices) {
                 const RectI extRect(domain.x1 - slice.radiusX, domain.y1 - slice.radiusY, domain.x2 + slice.radiusX, domain.y2 + slice.radiusY);
-                EdgeExtendGpuParams extend = base;
+                EdgePushGpuParams extend = base;
                 extend.extX1 = extRect.x1;
                 extend.extY1 = extRect.y1;
                 extend.extWidth = (uint32_t)extRect.width();
                 extend.extHeight = (uint32_t)extRect.height();
-                if (!dispatchEdgeExtend(ctx, gpu::GpuKernelId::edgeextend_extend, result, result, extended, extend, extend.extWidth, extend.extHeight)) {
+                if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_extend, result, result, extended, extend, extend.extWidth, extend.extHeight)) {
                     return eStatusFailed;
                 }
                 ctx.computeBarrier();
@@ -488,16 +488,16 @@ edgeExtendGpuRecorder(const std::shared_ptr<const EdgeExtendGpuPlan>& plan)
                 }
                 ctx.computeBarrier();
 
-                if (!dispatchEdgeExtend(ctx, gpu::GpuKernelId::edgeextend_over, blurred, blurred, result, base, base.bufWidth, base.bufHeight)) {
+                if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_over, blurred, blurred, result, base, base.bufWidth, base.bufHeight)) {
                     return eStatusFailed;
                 }
                 ctx.computeBarrier();
             }
         }
 
-        return dispatchEdgeExtend(ctx, gpu::GpuKernelId::edgeextend_finish, result, sourceBuffer, filtered.buffer, base, base.outWidth, base.outHeight) ? eStatusOK : eStatusFailed;
+        return dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_finish, result, sourceBuffer, filtered.buffer, base, base.outWidth, base.outHeight) ? eStatusOK : eStatusFailed;
     };
-} // edgeExtendGpuRecorder
+} // edgePushGpuRecorder
 #endif // NATRON_HAVE_GPU
 
 /// The passes of one extension at pixel sizes s. Each slice's blur reads its radius beyond what
@@ -506,9 +506,9 @@ edgeExtendGpuRecorder(const std::shared_ptr<const EdgeExtendGpuPlan>& plan)
 /// identity, so neither path starts or ends the running result: that would replace the colour
 /// below the threshold, which the pass-through keeps.
 PassList
-edgeExtendPasses(const EdgeExtendParams& params,
-                 const PixelSizes& s,
-                 EdgeMode edgeMode)
+edgePushPasses(const EdgePushParams& params,
+               const PixelSizes& s,
+               EdgeMode edgeMode)
 {
     const std::vector<Slice> slices = activeSlices(params, s);
     const bool extend = !slices.empty();
@@ -549,14 +549,14 @@ edgeExtendPasses(const EdgeExtendParams& params,
     }
 
 #ifdef NATRON_HAVE_GPU
-    std::shared_ptr<EdgeExtendGpuPlan> plan = std::make_shared<EdgeExtendGpuPlan>();
+    std::shared_ptr<EdgePushGpuPlan> plan = std::make_shared<EdgePushGpuPlan>();
     plan->extend = extend;
     plan->sourcePremultiplied = params.sourcePremultiplied;
     plan->premultiplyOutput = params.premultiplyOutput;
     plan->threshold = threshold;
     bool fits = true;
     for (const Slice& slice : slices) {
-        EdgeExtendGpuPlan::GpuSlice g;
+        EdgePushGpuPlan::GpuSlice g;
         g.radiusX = slice.radiusX;
         g.radiusY = slice.radiusY;
         g.weightsX = BlurKernels::LineFilter::firGaussianWeights(slice.sigmaX);
@@ -565,27 +565,27 @@ edgeExtendPasses(const EdgeExtendParams& params,
         fits = fits && (slice.radiusX <= (int)gpu::kGpuBlurMaxRadius) && (slice.radiusY <= (int)gpu::kGpuBlurMaxRadius);
     }
     if (fits) {
-        list.gpu = edgeExtendGpuRecorder(plan);
+        list.gpu = edgePushGpuRecorder(plan);
     }
 #endif
 
     return list;
-} // edgeExtendPasses
+} // edgePushPasses
 } // anonymous namespace
 
 void
-EdgeExtendOp::createKnobs(KnobHolder* holder,
-                          const KnobPagePtr& page)
+EdgePushOp::createKnobs(KnobHolder* holder,
+                        const KnobPagePtr& page)
 {
     KnobBoolPtr premultKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Source Premultiplied"));
-    premultKnob->setName(kEdgeExtendParamSourcePremultiplied);
+    premultKnob->setName(kEdgePushParamSourcePremultiplied);
     premultKnob->setHintToolTip(EffectInstance::tr("Check it when the input's colour is premultiplied by its alpha, as a keyer outputs it: the colour is divided by the alpha before it is extended. Leave it unchecked for a straight (unpremultiplied) input, whose colour is extended as it is."));
     premultKnob->setDefaultValue(true);
     page->addKnob(premultKnob);
     sourcePremultiplied = premultKnob;
 
     KnobDoublePtr thresholdKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Threshold"));
-    thresholdKnob->setName(kEdgeExtendParamThreshold);
+    thresholdKnob->setName(kEdgePushParamThreshold);
     thresholdKnob->setHintToolTip(EffectInstance::tr("The alpha at or above which a pixel is solid: its colour is kept and extended outwards. The colour of the pixels below it is replaced by the colour extended from the solid pixels nearby. 0.5 starts the extension at the matte's edge; raise it to keep only the colour of the nearly opaque core, whose colour the background contaminates least."));
     thresholdKnob->setMinimum(0.);
     thresholdKnob->setMaximum(1.);
@@ -597,7 +597,7 @@ EdgeExtendOp::createKnobs(KnobHolder* holder,
     threshold = thresholdKnob;
 
     KnobDoublePtr sizeKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Size"));
-    sizeKnob->setName(kEdgeExtendParamSize);
+    sizeKnob->setName(kEdgePushParamSize);
     sizeKnob->setValueRole(eValueRoleSize);
     sizeKnob->setHintToolTip(EffectInstance::tr("How far the colour is extended, in pixel units (>=0): the size (diameter) of the blur the slices add up to. The standard deviation of the corresponding Gaussian is size/2.4."));
     sizeKnob->setSpatial(true);
@@ -612,10 +612,10 @@ EdgeExtendOp::createKnobs(KnobHolder* holder,
     size = sizeKnob;
 
     KnobIntPtr slicesKnob = AppManager::createKnob<KnobInt>(holder, EffectInstance::tr("Slices"));
-    slicesKnob->setName(kEdgeExtendParamSlices);
+    slicesKnob->setName(kEdgePushParamSlices);
     slicesKnob->setHintToolTip(EffectInstance::tr("How many blurs, of growing size, extend the colour one after the other. More slices keep the colour sharper near the solid edge. 1 merges the solid pixels over a single blur of the size."));
     slicesKnob->setMinimum(1);
-    slicesKnob->setMaximum(EdgeExtend::kMaxSlices);
+    slicesKnob->setMaximum(EdgePush::kMaxSlices);
     slicesKnob->setDisplayMinimum(1);
     slicesKnob->setDisplayMaximum(10);
     slicesKnob->setDefaultValue(5);
@@ -623,74 +623,74 @@ EdgeExtendOp::createKnobs(KnobHolder* holder,
     slices = slicesKnob;
 
     KnobBoolPtr outKnob = AppManager::createKnob<KnobBool>(holder, EffectInstance::tr("Premultiply Output"));
-    outKnob->setName(kEdgeExtendParamPremultiplyOutput);
+    outKnob->setName(kEdgePushParamPremultiplyOutput);
     outKnob->setHintToolTip(EffectInstance::tr("Multiply the extended colour by the input's alpha: a premultiplied image whose soft edges carry the extended colour. Unchecked, the output colour is the extended colour, straight, filling the areas the matte leaves clear. The output alpha is the input's either way."));
     outKnob->setDefaultValue(false);
     page->addKnob(outKnob);
     premultiplyOutput = outKnob;
-} // EdgeExtendOp::createKnobs
+} // EdgePushOp::createKnobs
 
-EdgeExtendOp::Params
-EdgeExtendOp::bake(const KnobReader& reader) const
+EdgePushOp::Params
+EdgePushOp::bake(const KnobReader& reader) const
 {
     Params params;
 
     params.sourcePremultiplied = reader.value(sourcePremultiplied);
     params.threshold = std::min(std::max((double)reader.value(threshold), 0.), 1.);
     params.sizeX = params.sizeY = std::max(0., (double)reader.value(size));
-    params.slices = std::min(EdgeExtend::kMaxSlices, std::max(1, (int)reader.value(slices)));
+    params.slices = std::min(EdgePush::kMaxSlices, std::max(1, (int)reader.value(slices)));
     params.premultiplyOutput = reader.value(premultiplyOutput);
 
     return params;
 }
 
 bool
-EdgeExtendOp::isIdentity(const Params& params,
-                         const PassContext& context) const
+EdgePushOp::isIdentity(const Params& params,
+                       const PassContext& context) const
 {
     return activeSlices(params, pixelSizes(params, context)).empty();
 }
 
 PassList
-EdgeExtendOp::passes(const Params& params,
-                     const PassContext& context) const
+EdgePushOp::passes(const Params& params,
+                   const PassContext& context) const
 {
-    return edgeExtendPasses(params, pixelSizes(params, context), context.edgeMode);
+    return edgePushPasses(params, pixelSizes(params, context), context.edgeMode);
 }
 
 std::optional<GpuWeight>
-EdgeExtendOp::gpuWeight(const Params& params,
-                        const PassContext& context) const
+EdgePushOp::gpuWeight(const Params& params,
+                      const PassContext& context) const
 {
     const PixelSizes sizes = pixelSizes(params, context);
 
     return gpuSizeScaledWeight(std::max(sizes.x, sizes.y));
 }
 
-EdgeExtend::EdgeExtend(NodePtr node)
-    : ImageNode<EdgeExtendOp>(node)
+EdgePush::EdgePush(NodePtr node)
+    : ImageNode<EdgePushOp>(node)
 {
 }
 
-EdgeExtend::~EdgeExtend()
+EdgePush::~EdgePush()
 {
 }
 
 RectI
-EdgeExtend::getSourceRoI(const RectI& rect,
-                         const RenderScale& scale,
-                         const EdgeExtendParams& params)
+EdgePush::getSourceRoI(const RectI& rect,
+                       const RenderScale& scale,
+                       const EdgePushParams& params)
 {
     PassContext context;
 
     context.scale = scale;
 
-    return passListSourceRoI(rect, edgeExtendPasses(params, pixelSizes(params, context), EdgeMode::Black));
+    return passListSourceRoI(rect, edgePushPasses(params, pixelSizes(params, context), EdgeMode::Black));
 }
 
 std::vector<double>
-EdgeExtend::sliceSigmas(double size,
-                        int slices)
+EdgePush::sliceSigmas(double size,
+                      int slices)
 {
     const int n = std::max(1, slices);
     const double base = size / (2.4 * std::sqrt(n * (n + 1) * (n + 0.5) / 3.));

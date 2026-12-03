@@ -50,7 +50,7 @@
 #include "Engine/KnobChannelSet.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/Filter/EdgeExtend.h"
+#include "Engine/Nodes/Filter/EdgePush.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
@@ -83,7 +83,7 @@ eligibleQuery()
 
 } // namespace
 
-class NativeEdgeExtendGpuTest
+class NativeEdgePushGpuTest
     : public BaseTest {
 protected:
     // A 64x48 project format, the parity source's size.
@@ -93,12 +93,12 @@ protected:
 
         project->reset(false, true);
         project->setAutoSetProjectFormatEnabled(true);
-        project->setOrAddProjectFormat(Format(0, 0, kParitySourceWidth, kParitySourceHeight, "nativeEdgeExtendGpu64x48", 1.));
+        project->setOrAddProjectFormat(Format(0, 0, kParitySourceWidth, kParitySourceHeight, "nativeEdgePushGpu64x48", 1.));
     }
 
-    NodePtr makeEdgeExtend()
+    NodePtr makeEdgePush()
     {
-        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_EDGEEXTEND), PLUGIN_MAJOR_NATRON_EDGEEXTEND);
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_EDGEPUSH), PLUGIN_MAJOR_NATRON_EDGEPUSH);
         EXPECT_TRUE(bool(node));
 
         return node;
@@ -110,7 +110,7 @@ protected:
     }
 };
 
-TEST_F(NativeEdgeExtendGpuTest, EligibilityFollowsTheSupportedSettings)
+TEST_F(NativeEdgePushGpuTest, EligibilityFollowsTheSupportedSettings)
 {
 #ifdef NATRON_HAVE_GPU
     const bool supported = true;
@@ -118,7 +118,7 @@ TEST_F(NativeEdgeExtendGpuTest, EligibilityFollowsTheSupportedSettings)
     const bool supported = false;
 #endif
     resetProject();
-    NodePtr node = makeEdgeExtend();
+    NodePtr node = makeEdgePush();
     StagedImageEffect* effect = effectOf(node);
     ASSERT_TRUE(effect != NULL);
 
@@ -150,17 +150,17 @@ TEST_F(NativeEdgeExtendGpuTest, EligibilityFollowsTheSupportedSettings)
         EXPECT_FALSE(effect->canRenderOnGpu(q)) << "bit depth " << (int)depth;
     }
     for (int slices : { 1, 5, 50 }) {
-        ASSERT_TRUE(setKnobValues(node, kEdgeExtendParamSlices, { (double)slices }));
+        ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { (double)slices }));
         for (double size : { 0., 10., 100. }) {
-            ASSERT_TRUE(setKnobValues(node, kEdgeExtendParamSize, { size }));
+            ASSERT_TRUE(setKnobValues(node, kEdgePushParamSize, { size }));
             EXPECT_EQ(supported, effect->canRenderOnGpu(eligibleQuery())) << slices << " slices, size " << size;
         }
     }
 
     // The FIR blur's tile reaches radius 512. One slice of size 1000 is sigma 416.7, a radius of
     // about 1250 at full scale and 313 at a quarter.
-    ASSERT_TRUE(setKnobValues(node, kEdgeExtendParamSlices, { 1. }));
-    ASSERT_TRUE(setKnobValues(node, kEdgeExtendParamSize, { 1000. }));
+    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { 1. }));
+    ASSERT_TRUE(setKnobValues(node, kEdgePushParamSize, { 1000. }));
     EXPECT_FALSE(effect->canRenderOnGpu(eligibleQuery())) << "radius beyond the blur's tile";
     {
         GpuQuery q = eligibleQuery();
@@ -169,23 +169,23 @@ TEST_F(NativeEdgeExtendGpuTest, EligibilityFollowsTheSupportedSettings)
     }
 }
 
-TEST_F(NativeEdgeExtendGpuTest, InputRegionIsTheSourceRegionOfInterest)
+TEST_F(NativeEdgePushGpuTest, InputRegionIsTheSourceRegionOfInterest)
 {
     resetProject();
-    NodePtr node = makeEdgeExtend();
+    NodePtr node = makeEdgePush();
     StagedImageEffect* effect = effectOf(node);
     ASSERT_TRUE(effect != NULL);
 
     const RectI rect(10, 20, 31, 47);
     for (int slices : { 1, 3, 5 }) {
-        ASSERT_TRUE(setKnobValues(node, kEdgeExtendParamSlices, { (double)slices }));
-        ASSERT_TRUE(setKnobValues(node, kEdgeExtendParamSize, { 30. }));
-        EdgeExtendParams params;
+        ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { (double)slices }));
+        ASSERT_TRUE(setKnobValues(node, kEdgePushParamSize, { 30. }));
+        EdgePushParams params;
         params.sizeX = params.sizeY = 30.;
         params.slices = slices;
         for (unsigned mipmapLevel = 0; mipmapLevel <= 1; ++mipmapLevel) {
             const RenderScale scale = RenderScale::fromMipmapLevel(mipmapLevel);
-            const RectI roi = EdgeExtend::getSourceRoI(rect, scale, params);
+            const RectI roi = EdgePush::getSourceRoI(rect, scale, params);
             EXPECT_EQ(roi, effect->getGpuInputRoI(0, effect->getCurrentTime(), effect->getCurrentView(), rect, scale)) << slices << " slices, mipmap " << mipmapLevel;
             EXPECT_TRUE(roi.contains(rect));
             EXPECT_NE(roi, rect);
@@ -384,7 +384,7 @@ channelNames(unsigned processed)
 // compared with the same pixels of the full-frame CPU render. The source sits off the format's
 // origin so the buffer's edges fall inside the slices' reach and each edge mode is exercised on
 // both sides.
-TEST_F(NativeEdgeExtendGpuTest, MatchesTheCpuRender)
+TEST_F(NativeEdgePushGpuTest, MatchesTheCpuRender)
 {
     std::unique_ptr<GpuParityRuntime> runtime;
     if (!createRuntime(runtime)) {
@@ -402,15 +402,15 @@ TEST_F(NativeEdgeExtendGpuTest, MatchesTheCpuRender)
         for (const ParityCase& c : parityCases()) {
             // A fresh node per setting, so no region of definition cached under an earlier setting is
             // reused.
-            NodePtr node = makeEdgeExtend();
+            NodePtr node = makeEdgePush();
             StagedImageEffect* effect = effectOf(node);
             ASSERT_TRUE(effect != NULL);
             connectNodes(source, node, 0, true);
-            ASSERT_TRUE(setKnobValues(node, kEdgeExtendParamSize, { c.size }));
-            ASSERT_TRUE(setKnobValues(node, kEdgeExtendParamSlices, { (double)c.slices }));
-            ASSERT_TRUE(setKnobValues(node, kEdgeExtendParamSourcePremultiplied, { c.sourcePremultiplied ? 1. : 0. }));
-            ASSERT_TRUE(setKnobValues(node, kEdgeExtendParamPremultiplyOutput, { c.premultiplyOutput ? 1. : 0. }));
-            ASSERT_TRUE(setKnobValues(node, kEdgeExtendParamThreshold, { c.threshold }));
+            ASSERT_TRUE(setKnobValues(node, kEdgePushParamSize, { c.size }));
+            ASSERT_TRUE(setKnobValues(node, kEdgePushParamSlices, { (double)c.slices }));
+            ASSERT_TRUE(setKnobValues(node, kEdgePushParamSourcePremultiplied, { c.sourcePremultiplied ? 1. : 0. }));
+            ASSERT_TRUE(setKnobValues(node, kEdgePushParamPremultiplyOutput, { c.premultiplyOutput ? 1. : 0. }));
+            ASSERT_TRUE(setKnobValues(node, kEdgePushParamThreshold, { c.threshold }));
             ASSERT_TRUE(setKnobValue(node, kEdgeModeParam, std::string(edgeMode)));
             KnobChannelSetPtr channelSet = std::dynamic_pointer_cast<KnobChannelSet>(node->getKnobByName(kNodeParamChannelSet));
             ASSERT_TRUE(bool(channelSet));
@@ -467,7 +467,7 @@ TEST_F(NativeEdgeExtendGpuTest, MatchesTheCpuRender)
         }
     }
     EXPECT_GT(nCompared, 0u);
-    std::printf("edgeextend gpu vs cpu: %d renders, %zu floats compared\n", nRenders, nCompared);
+    std::printf("edgepush gpu vs cpu: %d renders, %zu floats compared\n", nRenders, nCompared);
 }
 
 #endif // NATRON_HAVE_GPU

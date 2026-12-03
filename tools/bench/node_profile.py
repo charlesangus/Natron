@@ -84,7 +84,7 @@ NODES = {
     "ierode": ("IErodeDilate", {"size": (6.0, 6.0)}, False),
     "idilate": ("IErodeDilate", {"size": (-6.0, -6.0)}, False),
     "sharpen": ("Sharpen", {"size": (6.0, 6.0), "amount": 1.5, "threshold": 0.01}, False),
-    "edgeextend": ("EdgeExtend", {"size": 40.0, "slices": 5}, False),
+    "edgepush": ("EdgePush", {"size": 40.0, "slices": 5}, False),
     "bloom": ("Bloom", {"size": (24.0, 24.0), "ratio": 2.0, "count": 5}, False),
     "glow": ("Glow", {"threshold": 0.25, "knee": 0.2, "size": 24.0, "count": 7, "brightness": 1.5,
                       "tint": (1.0, 0.9, 0.8, 1.0)}, False),

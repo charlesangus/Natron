@@ -62,7 +62,7 @@
 #include "Engine/Nodes/Filter/Bloom.h"
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Filter/EdgeDetect.h"
-#include "Engine/Nodes/Filter/EdgeExtend.h"
+#include "Engine/Nodes/Filter/EdgePush.h"
 #include "Engine/Nodes/Filter/ErodeDilate.h"
 #include "Engine/Nodes/Filter/Glow.h"
 #include "Engine/Nodes/Filter/Sharpen.h"
@@ -793,21 +793,21 @@ TEST_F(NativeGoldenTest, EdgeDetect)
     run(filterSpec("EdgeDetect", PLUGINID_NATRON_EDGEDETECT, PLUGIN_MAJOR_NATRON_EDGEDETECT), v);
 }
 
-TEST_F(NativeGoldenTest, EdgeExtend)
+TEST_F(NativeGoldenTest, EdgePush)
 {
-    const Apply wide = [](const GoldenGraph& g) { return num(g, kEdgeExtendParamSize, { 20. }) && num(g, kEdgeExtendParamSlices, { 8. }); };
+    const Apply wide = [](const GoldenGraph& g) { return num(g, kEdgePushParamSize, { 20. }) && num(g, kEdgePushParamSlices, { 8. }); };
     std::vector<GoldenVariant> v;
     v.push_back(variant("default"));
     v.push_back(variant("wide", wide));
-    v.push_back(variant("oneslice", [](const GoldenGraph& g) { return num(g, kEdgeExtendParamSize, { 6. }) && num(g, kEdgeExtendParamSlices, { 1. }); }));
+    v.push_back(variant("oneslice", [](const GoldenGraph& g) { return num(g, kEdgePushParamSize, { 6. }) && num(g, kEdgePushParamSlices, { 1. }); }));
     v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
-        return num(g, kEdgeExtendParamPremultiplyOutput, { 1. }) && num(g, kEdgeExtendParamThreshold, { 0.2 });
+        return num(g, kEdgePushParamPremultiplyOutput, { 1. }) && num(g, kEdgePushParamThreshold, { 0.2 });
     }));
     v.push_back(variant("straight", [](const GoldenGraph& g) {
-        return num(g, kEdgeExtendParamSourcePremultiplied, { 0. }) && num(g, kEdgeExtendParamThreshold, { 0.9 });
+        return num(g, kEdgePushParamSourcePremultiplied, { 0. }) && num(g, kEdgePushParamThreshold, { 0.9 });
     }));
     v.push_back(filterMaskMix(wide));
-    run(filterSpec("EdgeExtend", PLUGINID_NATRON_EDGEEXTEND, PLUGIN_MAJOR_NATRON_EDGEEXTEND), v);
+    run(filterSpec("EdgePush", PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH), v);
 }
 
 TEST_F(NativeGoldenTest, Sharpen)

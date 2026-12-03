@@ -42,7 +42,9 @@ NATRON_NAMESPACE_ENTER
  *
  * Inert unless NATRON_MTLX_SPIKE=1. The other variables:
  *   NATRON_MTLX_SPIKE_LOG         file the lines are appended to (default stderr)
- *   NATRON_MTLX_SPIKE_INSERT      registry | engine | both (default registry)
+ *   NATRON_MTLX_SPIKE_INSERT      registry | engine | both (default registry); engine has no
+ *                                 insertion point in UsdImagingGLEngine, so it logs that and
+ *                                 registers through the registry instead
  *   NATRON_MTLX_SPIKE_RENDERERS   comma-separated registry display names (default Cycles,Moonray,GL)
  *   NATRON_MTLX_SPIKE_PHASE       registry insertion phase (default 0)
  *   NATRON_MTLX_SPIKE_ORDER       start | end, registry insertion order within the phase (default start)
@@ -55,7 +57,7 @@ bool isEnabled();
 // Logs the MaterialX environment, then makes the registry registrations. Once per process.
 void setUp();
 
-// Logs the engine's delegate, and in engine mode puts a filter in front of its render index.
+// Logs the engine's renderer and the render contexts and shader source types it asks materials for.
 void engineBuilt(PXR_NS::UsdImagingGLEngine* engine);
 } // namespace MtlxSpike
 

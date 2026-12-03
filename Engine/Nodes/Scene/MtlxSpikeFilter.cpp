@@ -46,11 +46,13 @@
 #include <pxr/base/tf/token.h>
 #include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/dataSource.h>
+#include <pxr/imaging/hd/filteringSceneIndex.h>
+#include <pxr/imaging/hd/legacyRenderControlInterface.h>
 #include <pxr/imaging/hd/materialFilteringSceneIndexBase.h>
 #include <pxr/imaging/hd/materialNetworkInterface.h>
 #include <pxr/imaging/hd/materialSchema.h>
-#include <pxr/imaging/hd/renderDelegate.h>
-#include <pxr/imaging/hd/renderIndex.h>
+#include <pxr/imaging/hd/pluginRendererUniqueHandle.h>
+#include <pxr/imaging/hd/renderer.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/usd/sdf/fileFormat.h>
@@ -302,6 +304,10 @@ namespace {
         return c;
     }
 
+    const char* const kNoEngineInsertion = "UsdImagingGLEngine hands its terminal scene index straight to HdRendererPlugin::CreateRenderer; "
+                                           "the merging and terminal scene indices are private and the chain builder is not virtual, so "
+                                           "only HdSceneIndexPluginRegistry can put a filter in its chain";
+
     bool
     insertsAt(const char* where)
     {
@@ -417,6 +423,11 @@ namespace {
         }
     }
 
+    // The material filter's data source fetches one render context's network from ContextProbe and
+    // runs the filtering function on it in the same call, on the same thread; the interface itself
+    // does not say which context it holds.
+    thread_local std::string tCurrentContext;
+
     void
     logInterface(const Site& site,
                  HdMaterialNetworkInterface* network)
@@ -424,6 +435,15 @@ namespace {
         if (!network) {
             return;
         }
+        const std::string context = tCurrentContext;
+        tCurrentContext.clear();
+        std::string configJson = "{";
+        bool firstKey = true;
+        for (const TfToken& key : network->GetMaterialConfigKeys()) {
+            configJson += (firstKey ? "" : ",") + jstr(key.GetString()) + ":" + valueJson(network->GetMaterialConfigValue(key));
+            firstKey = false;
+        }
+        configJson += "}";
         std::string terminals = "{";
         bool first = true;
         for (const TfToken& terminal : network->GetTerminalNames()) {
@@ -438,10 +458,18 @@ namespace {
             std::string params = "{";
             bool firstParam = true;
             for (const TfToken& param : network->GetAuthoredNodeParameterNames(nodeName)) {
-                params += (firstParam ? "" : ",") + jstr(param.GetString()) + ":" + valueJson(network->GetNodeParameterValue(nodeName, param));
+                const HdMaterialNetworkInterface::NodeParamData data = network->GetNodeParameterData(nodeName, param);
+                params += (firstParam ? "" : ",") + jstr(param.GetString()) + ":{\"value\":" + valueJson(data.value) + ",\"colorSpace\":" + jstr(data.colorSpace.GetString()) + ",\"typeName\":" + jstr(data.typeName.GetString()) + "}";
                 firstParam = false;
             }
             params += "}";
+            std::string typeInfo = "{";
+            bool firstInfo = true;
+            for (const TfToken& key : network->GetNodeTypeInfoKeys(nodeName)) {
+                typeInfo += (firstInfo ? "" : ",") + jstr(key.GetString()) + ":" + valueJson(network->GetNodeTypeInfoValue(nodeName, key));
+                firstInfo = false;
+            }
+            typeInfo += "}";
             std::string inputs = "{";
             bool firstInput = true;
             for (const TfToken& input : network->GetNodeInputConnectionNames(nodeName)) {
@@ -455,15 +483,23 @@ namespace {
                 firstInput = false;
             }
             inputs += "}";
-            nodes += (first ? "" : ",") + std::string("{\"name\":") + jstr(nodeName.GetString()) + ",\"type\":" + jstr(network->GetNodeType(nodeName).GetString()) + ",\"parameters\":" + params + ",\"inputs\":" + inputs + "}";
+            nodes += (first ? "" : ",") + std::string("{\"name\":") + jstr(nodeName.GetString()) + ",\"type\":" + jstr(network->GetNodeType(nodeName).GetString()) + ",\"typeInfo\":" + typeInfo + ",\"parameters\":" + params + ",\"inputs\":" + inputs + "}";
             first = false;
         }
         nodes += "]";
         const std::string path = network->GetMaterialPrimPath().GetString();
-        if (!changed(site.id + "|iface|" + path, terminals + nodes)) {
+        const std::string modelAssetName = network->GetModelAssetName();
+        if (!changed(site.id + "|iface|" + path + "|" + context, configJson + terminals + nodes + modelAssetName)) {
             return;
         }
-        emit("interface_network", siteFields(site).str("path", path).raw("terminals", terminals).raw("nodes", nodes));
+        emit("interface_network",
+             siteFields(site)
+                 .str("path", path)
+                 .str("context", context)
+                 .str("modelAssetName", modelAssetName)
+                 .raw("config", configJson)
+                 .raw("terminals", terminals)
+                 .raw("nodes", nodes));
     }
 
     // Records which render contexts the delegate asks the material for, and answers each remapped
@@ -495,6 +531,7 @@ namespace {
             const bool present = (std::find(names.begin(), names.end(), name) != names.end());
             const bool remapped = hasSource(names) && (std::find(config().remap.begin(), config().remap.end(), name.GetString()) != config().remap.end());
             const HdDataSourceBaseHandle result = remapped ? _input->Get(TfToken(config().remapFrom)) : _input->Get(name);
+            tCurrentContext = name.GetString();
             const std::string key = _site.id + "|get|" + _path.GetString() + "|" + name.GetString();
             const std::string state = std::string(remapped ? "r" : "-") + (present ? "p" : "-") + (result ? "f" : "-");
             if (changed(key, state)) {
@@ -570,6 +607,67 @@ namespace {
         SdfPath _path;
     };
 
+    class ContextProbe;
+    typedef TfRefPtr<ContextProbe> ContextProbeRefPtr;
+
+    // HdMaterialFilteringSceneIndexBase makes GetPrim final, so the raw material dump and the
+    // context remap live in this pass-through index placed directly in front of SpikeFilter.
+    class ContextProbe
+        : public HdSingleInputFilteringSceneIndexBase {
+    public:
+        static ContextProbeRefPtr New(const HdSceneIndexBaseRefPtr& input,
+                                      const Site& site)
+        {
+            return TfCreateRefPtr(new ContextProbe(input, site));
+        }
+
+        HdSceneIndexPrim GetPrim(const SdfPath& path) const override
+        {
+            HdSceneIndexPrim prim = _GetInputSceneIndex()->GetPrim(path);
+            if ((prim.primType != HdPrimTypeTokens->material) || !prim.dataSource) {
+                return prim;
+            }
+            dumpMaterial(_site, path, prim.dataSource);
+            prim.dataSource = PrimContainer::New(prim.dataSource, _site, path);
+
+            return prim;
+        }
+
+        SdfPathVector GetChildPrimPaths(const SdfPath& path) const override
+        {
+            return _GetInputSceneIndex()->GetChildPrimPaths(path);
+        }
+
+    protected:
+        void _PrimsAdded(const HdSceneIndexBase& /*sender*/,
+                         const HdSceneIndexObserver::AddedPrimEntries& entries) override
+        {
+            _SendPrimsAdded(entries);
+        }
+
+        void _PrimsRemoved(const HdSceneIndexBase& /*sender*/,
+                           const HdSceneIndexObserver::RemovedPrimEntries& entries) override
+        {
+            _SendPrimsRemoved(entries);
+        }
+
+        void _PrimsDirtied(const HdSceneIndexBase& /*sender*/,
+                           const HdSceneIndexObserver::DirtiedPrimEntries& entries) override
+        {
+            _SendPrimsDirtied(entries);
+        }
+
+    private:
+        ContextProbe(const HdSceneIndexBaseRefPtr& input,
+                     const Site& site)
+            : HdSingleInputFilteringSceneIndexBase(input)
+            , _site(site)
+        {
+        }
+
+        Site _site;
+    };
+
     class SpikeFilter;
     typedef TfRefPtr<SpikeFilter> SpikeFilterRefPtr;
 
@@ -579,22 +677,7 @@ namespace {
         static SpikeFilterRefPtr New(const HdSceneIndexBaseRefPtr& input,
                                      const Site& site)
         {
-            return TfCreateRefPtr(new SpikeFilter(input, site));
-        }
-
-        HdSceneIndexPrim GetPrim(const SdfPath& path) const override
-        {
-            HdSceneIndexPrim prim = HdMaterialFilteringSceneIndexBase::GetPrim(path);
-            if ((prim.primType != HdPrimTypeTokens->material) || !prim.dataSource) {
-                return prim;
-            }
-            const HdSceneIndexPrim input = _GetInputSceneIndex()->GetPrim(path);
-            if (input.dataSource) {
-                dumpMaterial(_site, path, input.dataSource);
-            }
-            prim.dataSource = PrimContainer::New(prim.dataSource, _site, path);
-
-            return prim;
+            return TfCreateRefPtr(new SpikeFilter(ContextProbe::New(input, site), site));
         }
 
     protected:
@@ -622,16 +705,11 @@ namespace {
     public:
         EngineAccess() = delete;
 
-        static HdRenderIndex* renderIndex(UsdImagingGLEngine* engine)
+        static HdLegacyRenderControlInterface* renderControl(UsdImagingGLEngine* engine)
         {
-            const auto& index = engine->*(&EngineAccess::_renderIndex);
+            const HdPluginRendererUniqueHandle& renderer = engine->*(&EngineAccess::_renderer);
 
-            return index ? &*index : nullptr;
-        }
-
-        static HdSceneIndexBaseRefPtr sceneIndex(UsdImagingGLEngine* engine)
-        {
-            return engine->*(&EngineAccess::_sceneIndex);
+            return renderer ? renderer->GetLegacyRenderControl() : nullptr;
         }
 
         static SdfPath sceneDelegateId(UsdImagingGLEngine* engine)
@@ -728,7 +806,10 @@ setUp()
     static std::once_flag once;
     std::call_once(once, []() {
         probeEnvironment();
-        if (!insertsAt("registry")) {
+        if (insertsAt("engine")) {
+            emit("engine_insert_unavailable", Fields().str("reason", kNoEngineInsertion).str("fallback", "registry"));
+        }
+        if (!insertsAt("registry") && !insertsAt("engine")) {
             emit("registry_skipped", Fields().str("insert", config().insert));
 
             return;
@@ -761,32 +842,19 @@ engineBuilt(UsdImagingGLEngine* engine)
     setUp();
     const TfToken rendererId = engine->GetCurrentRendererId();
     const std::string displayName = UsdImagingGLEngine::GetRendererDisplayName(rendererId);
-    HdRenderIndex* index = EngineAccess::renderIndex(engine);
-    HdRenderDelegate* delegate = index ? index->GetRenderDelegate() : nullptr;
-    const HdSceneIndexBaseRefPtr input = EngineAccess::sceneIndex(engine);
+    HdLegacyRenderControlInterface* control = EngineAccess::renderControl(engine);
     emit("engine_built",
          Fields()
              .str("rendererId", rendererId.GetString())
              .str("displayName", displayName)
-             .flag("hasRenderIndex", index != nullptr)
-             .flag("usesSceneIndex", static_cast<bool>(input))
-             .raw("materialRenderContexts", delegate ? jtokens(delegate->GetMaterialRenderContexts()) : std::string("null"))
-             .raw("shaderSourceTypes", delegate ? jtokens(delegate->GetShaderSourceTypes()) : std::string("null")));
-    if (!insertsAt("engine")) {
-        return;
+             .flag("usesUsdImagingSceneIndex", UsdImagingGLEngine::UseUsdImagingSceneIndex())
+             .str("sceneDelegateId", EngineAccess::sceneDelegateId(engine).GetString())
+             .flag("hasRenderControl", control != nullptr)
+             .raw("materialRenderContexts", control ? jtokens(control->GetMaterialRenderContexts()) : std::string("null"))
+             .raw("shaderSourceTypes", control ? jtokens(control->GetShaderSourceTypes()) : std::string("null")));
+    if (insertsAt("engine")) {
+        emit("engine_insert_unavailable", Fields().str("rendererId", rendererId.GetString()).str("reason", kNoEngineInsertion));
     }
-    if (!index || !input) {
-        emit("engine_insert_skipped", Fields().str("rendererId", rendererId.GetString()).str("reason", index ? "the engine uses the scene delegate path" : "no render index"));
-
-        return;
-    }
-    std::ostringstream id;
-    id << "engine:" << displayName << "#" << static_cast<const void*>(engine);
-    const Site site { id.str(), displayName, "engine, between the engine's scene index chain and the render index" };
-    const SdfPath prefix = EngineAccess::sceneDelegateId(engine);
-    index->RemoveSceneIndex(input);
-    index->InsertSceneIndex(SpikeFilter::New(input, site), prefix);
-    emit("engine_insert", siteFields(site).str("sceneDelegateId", prefix.GetString()));
 }
 } // namespace MtlxSpike
 

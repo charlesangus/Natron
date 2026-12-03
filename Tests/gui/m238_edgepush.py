@@ -1,5 +1,5 @@
-"""EdgePush at 1920x1080: a soft-alpha Rectangle source, a second Rectangle on the Matte input and a
-Viewer. The script cycles every Matte option, Erode +3 and -3, Softness 0 and 0.2, both Fill Extent
+"""EdgePush at 1920x1080: a CheckerBoard keyed into the alpha of a soft Rectangle as the source (so the
+pushed edge colours show against the empty area), a smaller Radial on the Matte input and a Viewer. The script cycles every Matte option, Erode +3 and -3, Softness 0 and 0.2, both Fill Extent
 options and the Edge Mask Layer set to a new layer, checking after each change that the viewer
 renders and the node reports no error. The properties panel, opened at its natural size, must fit
 without a scrollbar, with every knob label on screen. Screenshots go to
@@ -11,12 +11,20 @@ Usage: Tests/gui/run-gui-test.sh Tests/gui/m238_edgepush.py <Natron.AppImage>
 """
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 POLL_TIMEOUT_S = 20.0
 STARTUP_TIMEOUT_S = 60.0
-SETTLE_MS = 700
+RENDER_TIMEOUT_S = 120.0
+NO_RENDER_GRACE_S = 4.0
+STABLE_S = 1.0
+GRAB_INTERVAL_S = 0.3
+BOX_SIZE = 120.0
+BOX_COLOURS = (
+    (0.9, 0.1, 0.1, 1.0), (0.1, 0.8, 0.2, 1.0), (0.1, 0.2, 0.9, 1.0), (0.95, 0.85, 0.1, 1.0),
+)
 MATTE_INPUT = 2
 MATTE_OPTIONS = (
     "none", "sourceAlpha", "sourceInvertedAlpha", "matteLuminance", "matteInvertedLuminance",
@@ -83,14 +91,117 @@ try:
         visible = [w for w in gt.widgets_of("ViewerGL") if w.isVisible()]
         return visible[0] if visible else None
 
-    def shape(name, x, softness):
-        node = app.createNode("Rectangle")
-        require(node is not None, "create " + name, gt.plugin_problem("Rectangle"))
-        node.setPosition(x, 0)
-        soft = node.getParam("softness")
-        if soft is not None:
-            soft.setValue(softness)
+    def make_node(plugin, name, x, y):
+        node = app.createNode(plugin)
+        require(node is not None, "create " + name, gt.plugin_problem(plugin))
+        node.setPosition(x, y)
         return node
+
+    def set_pair(node, name, x, y):
+        knob = node.getParam(name)
+        require(knob is not None, "%s has a %s knob" % (node.getLabel(), name))
+        knob.set(x, y)
+
+    def frame_size():
+        probe = make_node("CheckerBoard", "the size probe", -600, 0)
+        w, h = 1920.0, 1080.0
+        try:
+            rod = probe.getRegionOfDefinition(1, 0)
+            if rod.x2 - rod.x1 > 0 and rod.y2 - rod.y1 > 0:
+                w, h = rod.x2 - rod.x1, rod.y2 - rod.y1
+        except Exception:
+            report("NOTE no region of definition from the probe; assuming 1920x1080")
+        probe.destroy(False)
+        return w, h
+
+    def boxed_shape(plugin, name, x, y, frame, fraction, softness):
+        """A shape of the given fraction of the frame, centred: opaque white inside, alpha 0 outside."""
+        node = make_node(plugin, name, x, y)
+        extent = node.getParam("extent")
+        require(extent is not None, name + " has an extent knob")
+        options = [str(o).lower().replace(" ", "") for o in extent.getOptions()]
+        require("size" in options, "%s's extent menu has a Size entry (%r)" % (name, options))
+        extent.setValue(options.index("size"))
+        w, h = frame
+        set_pair(node, "bottomLeft", w * (1 - fraction) / 2, h * (1 - fraction) / 2)
+        set_pair(node, "size", w * fraction, h * fraction)
+        node.getParam("color0").set(0.0, 0.0, 0.0, 0.0)
+        node.getParam("color1").set(1.0, 1.0, 1.0, 1.0)
+        node.getParam("softness").setValue(softness)
+        return node
+
+    def make_source(frame):
+        checker = make_node("CheckerBoard", "the source CheckerBoard", -300, -150)
+        set_pair(checker, "boxSize", BOX_SIZE, BOX_SIZE)
+        for index, rgba in enumerate(BOX_COLOURS):
+            checker.getParam("color%d" % index).set(*rgba)
+        for name in ("lineWidth", "centerlineWidth"):
+            knob = checker.getParam(name)
+            if knob is not None:
+                knob.setValue(0.0)
+        window = boxed_shape("Rectangle", "the source Rectangle", -100, -150, frame, 0.5, 60.0)
+        keyed = make_node("Merge", "the Merge keying the checker into the Rectangle", -200, -50)
+        operation = keyed.getParam("operation")
+        require(operation is not None and "in" in list(operation.getOptions()), "Merge offers the in operation")
+        operation.set("in")
+        require(keyed.connectInput(0, window), "connect the Rectangle to the Merge's B input")
+        require(keyed.connectInput(1, checker), "connect the CheckerBoard to the Merge's A input")
+        return keyed
+
+    def viewer_flag(name):
+        widget = viewer_widget()
+        return widget is not None and bool(widget.property(name))
+
+    def stale_transitions():
+        widget = viewer_widget()
+        return int(widget.property("natronViewerStaleTransitions") or 0) if widget is not None else 0
+
+    def grab_viewer():
+        widget = viewer_widget()
+        if widget is None:
+            return None
+        QApplication.processEvents()
+        top_left = widget.mapToGlobal(widget.rect().topLeft())
+        img = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+        return img.copy(top_left.x(), top_left.y(), widget.width(), widget.height())
+
+    def render_finished(transitions_before, need_render):
+        """True once a render requested after transitions_before has been displayed, the stale cue is gone
+        and two grabs STABLE_S apart match. Without need_render, NO_RENDER_GRACE_S with no stale transition
+        also counts, for a change that does not re-render."""
+        state = {"start": time.time(), "last": None, "since": 0.0, "next": 0.0, "rendered": False}
+
+        def predicate():
+            now = time.time()
+            if now < state["next"]:
+                return False
+            state["next"] = now + GRAB_INTERVAL_S
+            state["rendered"] = state["rendered"] or stale_transitions() > transitions_before
+            waiting = not state["rendered"] and (need_render or now - state["start"] < NO_RENDER_GRACE_S)
+            if waiting or viewer_flag("natronViewerStale") or viewer_flag("natronStaleCueVisible"):
+                state["last"] = None
+                return False
+            img = grab_viewer()
+            if img is None:
+                return False
+            if state["last"] is not None and img == state["last"]:
+                return now - state["since"] >= STABLE_S
+            state["last"] = img
+            state["since"] = now
+            return False
+
+        return predicate
+
+    def frame_viewer():
+        for tab in gt.widgets_of("ViewerTab"):
+            try:
+                if tab.isVisible() and tab.metaObject().indexOfMethod("centerViewer()") >= 0:
+                    QMetaObject.invokeMethod(tab, "centerViewer")
+                    QApplication.processEvents()
+                    return
+            except RuntimeError:
+                continue
+        report("NOTE could not frame the viewer: no centerViewer slot found")
 
     def panel_fits(panel):
         height = QGuiApplication.primaryScreen().geometry().height()
@@ -113,11 +224,10 @@ try:
         screen = QGuiApplication.primaryScreen().geometry()
         check((screen.width(), screen.height()) == (1920, 1080), "the screen is 1920x1080, got %dx%d" % (screen.width(), screen.height()))
 
-        source = shape("the source Rectangle", -200, 0.3)
-        matte = shape("the matte Rectangle", 200, 0.1)
-        node = app.createNode("EdgePush")
-        require(node is not None, "create EdgePush", gt.plugin_problem("EdgePush"))
-        node.setPosition(0, 150)
+        frame = frame_size()
+        source = make_source(frame)
+        matte = boxed_shape("Radial", "the matte Radial", 200, 0, frame, 0.3, 0.0)
+        node = make_node("EdgePush", "EdgePush", 0, 150)
         require(node.connectInput(0, source), "connect the source to EdgePush")
         require(node.connectInput(MATTE_INPUT, matte), "connect the matte to EdgePush's Matte input")
         viewer = app.createNode("Viewer")
@@ -125,6 +235,7 @@ try:
         require(viewer.connectInput(0, node), "connect the Viewer to EdgePush")
         ok = yield ("until", gt.viewer_up, POLL_TIMEOUT_S)
         require(ok, "the viewer is on screen")
+        frame_viewer()
 
         app.selectNode(node, True)
         QMetaObject.invokeMethod(view, "showSelectedNodeSettingsPanel")
@@ -147,46 +258,63 @@ try:
         def viewer_shot(state):
             crop("edgepush_viewer_" + state, viewer_widget())
 
+        def settle(label, transitions_before, need_render=False):
+            ok = yield ("until", render_finished(transitions_before, need_render), RENDER_TIMEOUT_S)
+            check(ok, "the viewer render for %s finishes (stale %r)" % (label, viewer_flag("natronViewerStale")))
+
         def state_ok(label):
             check(not gt.viewer_messages(), "%s: the viewer shows no message, got %r" % (label, gt.viewer_messages()))
             check(gt.viewer_centre_colour() is not None, "%s: the viewer is up" % label)
 
-        yield ("sleep", SETTLE_MS)
+        yield from settle("default", 0)
         state_ok("default")
         viewer_shot("default")
 
         for option in MATTE_OPTIONS:
+            before = stale_transitions()
             matte_knob.set(option)
-            yield ("sleep", SETTLE_MS)
+            yield from settle("Matte " + option, before)
             state_ok("Matte " + option)
             if option == "matteAlpha":
                 viewer_shot("matte_alpha")
+        before = stale_transitions()
         matte_knob.set("sourceAlpha")
+        yield from settle("Matte sourceAlpha", before)
 
         for value, state in ((3., "erode_pos"), (-3., "erode_neg")):
+            before = stale_transitions()
             erode.setValue(value)
-            yield ("sleep", SETTLE_MS)
+            yield from settle("Erode %g" % value, before, True)
             state_ok("Erode %g" % value)
             viewer_shot(state)
+        before = stale_transitions()
         erode.setValue(0.)
+        yield from settle("Erode 0", before)
 
         for value in (0., 0.2):
+            before = stale_transitions()
             softness.setValue(value)
-            yield ("sleep", SETTLE_MS)
+            yield from settle("Softness %g" % value, before)
             state_ok("Softness %g" % value)
         viewer_shot("softness")
+        before = stale_transitions()
         softness.setValue(0.)
+        yield from settle("Softness 0", before)
 
         for option in EXTENT_OPTIONS:
+            before = stale_transitions()
             extent.set(option)
-            yield ("sleep", SETTLE_MS)
+            yield from settle("Fill Extent " + option, before)
             state_ok("Fill Extent " + option)
         viewer_shot("format_extent")
+        before = stale_transitions()
         extent.set("sourceRoD")
+        yield from settle("Fill Extent sourceRoD", before)
 
         require(app.addProjectLayer(MASK_LAYER_ID, MASK_LAYER_CHANNELS) is not None, "add the project layer %s.%s" % (MASK_LAYER_ID, MASK_LAYER_CHANNELS[0]))
+        before = stale_transitions()
         mask_layer.setLayer(MASK_LAYER_ID)
-        yield ("sleep", SETTLE_MS)
+        yield from settle("Edge Mask Layer", before)
         check(mask_layer.getLayer() == MASK_LAYER_ID, "Edge Mask Layer holds %s, got %r" % (MASK_LAYER_ID, mask_layer.getLayer()))
         state_ok("Edge Mask Layer")
         viewer_shot("edge_mask")

@@ -19,12 +19,12 @@ Feasibility (consultant, read-only): FrameHold (`Engine/Nodes/Time/FrameHold.cpp
 
 ## Phase 726.1: Polymorphic time routing
 
-- [ ] M726.P1.T1 — FrameHold and TimeOffset on geometry, VDB and deep; refuse scenes
+- [x] M726.P1.T1 — FrameHold and TimeOffset on geometry, VDB and deep; refuse scenes
   - files: `Engine/Nodes/Time/FrameHold.{h,cpp}`, `Engine/Nodes/Time/TimeOffset.{h,cpp}`, data-kind declarations (`Engine/Nodes/README.md` polymorphic section), `EffectInstanceRenderGeometry.cpp` (~415 hardening), the deep render path's identity handling
   - approach: Declare polymorphic kinds; rely on the existing identity-at-time hop; geometry frame range for Reverse/Clip; scene input refused with a message.
   - verify: gtests — geometry through FrameHold (held frame, increment) and TimeOffset (offset sign, reverse/clip with a bounded GeoFileCache source); VDB (if available on this branch) or geometry stands in; deep routing; scene input refused; the moved GeoTrailGraph test passes through TimeOffset; existing image time-node tests unchanged.
   - size: M
-- [ ] M726.P1.T2 — Remove GeoTimeShift
+- [x] M726.P1.T2 — Remove GeoTimeShift
   - files: `Engine/Nodes/Geometry/GeoTimeShift.{h,cpp}`, registration, toolbar/menus, `Tests/GeoTrail_Test.cpp`, `Tests/gui/m416_deformers_time.py`, `Tests/gui/geometry_toolbar_menu.py`, `Tests/GeoTrailGraph_Test.cpp`, docs, the UAT demo script `build/appimages/Natron-f21-geometry-operators-demo.py` (switch its time-shift node to TimeOffset)
   - approach: Delete the node and its references; tests and scripts use TimeOffset/FrameHold.
   - verify: grep finds no GeoTimeShift; ctest and the listed GUI scripts pass.
@@ -34,3 +34,4 @@ Feasibility (consultant, read-only): FrameHold (`Engine/Nodes/Time/FrameHold.cpp
 - 2026-12-03 (user) — Hybrid: FrameHold and TimeOffset become polymorphic in F21 and GeoTimeShift is removed; TimeWarp/Retime on geometry (geometry frame interpolation for matching topology, Nearest otherwise) and USD time remapping (author `SdfLayerOffset`/value clips into the scene, not evaluate at a remapped time) become follow-up Features. Behaviour changes from GeoTimeShift: the offset sign follows TimeOffset (input read at t − offset); "By Time (seconds)" and Clamp have no equivalent (Clip To Input Range covers bounded sources).
 - 2026-12-03 (PM) — UAT round 1 "GeoTrail → GeoTimeShift loses the trail" did not reproduce in render, direct-call or GUI viewer paths; in the demo graph the transform only moves from frame 1, so with a −10 shift a length-10 trail is degenerate until about frame 21. The repro test is kept (moved to TimeOffset).
 - 2026-12-03 (user) — The GeoTrail → GeoTimeShift report no longer reproduces for the user either ("possibly stale cache or something, no issue now"). Keep the regression test; the `timeVaries` hardening covers one way a stale geometry cache entry could be served.
+- 2026-12-03 (PM) — Merged into feature/f21-geometry-operators as PR #515 (578f315c6f) after two green PR CI attempts on run 47180793769.

@@ -102,6 +102,7 @@ const int kKernelTypeImage = 2;
 // A Kernel image larger than this many pixels is read over its image only.
 const std::size_t kMaxKernelImagePixels = (std::size_t)1 << 24;
 const int kFocusSideInFront = 1;
+const int kFocusMethodFilmbackOffset = 1;
 
 double
 clampedKnob(double value,
@@ -853,6 +854,33 @@ Defocus::initializeKnobs()
     lensPage->addKnob(filmBackKnob);
     _filmBackWidth = filmBackKnob;
 
+    KnobChoicePtr focusMethodKnob = AppManager::createKnob<KnobChoice>(this, tr("Focus Method"));
+    focusMethodKnob->setName(kDefocusParamFocusMethod);
+    focusMethodKnob->setHintToolTip(tr("How the focus is set. Focal Plane focuses at the Focus Distance. Filmback Offset focuses by moving the sensor, "
+                                       "as a lens racks its focus, and takes the focus distance from the Filmback Offset."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kDefocusParamFocusMethodFocalPlane, tr("Focal Plane").toStdString(), tr("Focus at the Focus Distance.").toStdString()));
+        options.push_back(ChoiceOption(kDefocusParamFocusMethodFilmbackOffset, tr("Filmback Offset").toStdString(),
+                                       tr("Focus by the sensor's travel from the infinity focus.").toStdString()));
+        focusMethodKnob->populateChoices(options);
+    }
+    focusMethodKnob->setDefaultValue(0);
+    focusMethodKnob->setAnimationEnabled(false);
+    lensPage->addKnob(focusMethodKnob);
+    _focusMethod = focusMethodKnob;
+
+    KnobDoublePtr filmbackOffsetKnob = AppManager::createKnob<KnobDouble>(this, tr("Filmback Offset"));
+    filmbackOffsetKnob->setName(kDefocusParamFilmbackOffset);
+    filmbackOffsetKnob->setHintToolTip(tr("With the Filmback Offset Focus Method: the sensor's travel, in millimetres, beyond the focus at infinity. "
+                                          "0 focuses at infinity and a positive offset focuses closer. A negative offset racks past infinity, where nothing is in focus and "
+                                          "every depth is blurred as if in front of the focus."));
+    filmbackOffsetKnob->setDisplayMinimum(-5.);
+    filmbackOffsetKnob->setDisplayMaximum(5.);
+    filmbackOffsetKnob->setDefaultValue(0.);
+    lensPage->addKnob(filmbackOffsetKnob);
+    _filmbackOffset = filmbackOffsetKnob;
+
     KnobDoublePtr focusKnob = AppManager::createKnob<KnobDouble>(this, tr("Focus Distance"));
     focusKnob->setName(kDefocusParamFocusDistance);
     focusKnob->setHintToolTip(tr("The distance, in metres, the lens is focused at."));
@@ -875,6 +903,7 @@ Defocus::initializeKnobs()
 
     refreshLensKnobs();
     refreshSizeKnobs();
+    refreshFocusMethod();
 
     getNode()->declareLayerKnob(channelKnob, kDefocusInputKernel, LayerKnobSpec::eRoleInputBound);
 } // Defocus::initializeKnobs
@@ -927,7 +956,12 @@ Defocus::getParams(double time,
         imageHeight = (double)format.height();
     }
     if (sizeFromLens) {
-        const DepthOfField dof(lensDepthOfFieldParams(focalLength, fStop, filmBack, focusDistance, imageWidth, kMaxSize));
+        DepthOfFieldParams lensParams = lensDepthOfFieldParams(focalLength, fStop, filmBack, focusDistance, imageWidth, kMaxSize);
+        if (reader.value(_focusMethod) == kFocusMethodFilmbackOffset) {
+            lensParams.useFocusDistanceMm = true;
+            lensParams.focusDistanceMm = offsetFocusDistanceMm(reader, traced);
+        }
+        const DepthOfField dof(lensParams);
         const double coc = dof.coc(reader.value(_objectDistance));
         params.size = std::isfinite(coc) ? std::min(kMaxSize, std::abs(coc)) : 0.;
         params.inFront = coc < 0.;
@@ -946,6 +980,26 @@ Defocus::getParams(double time,
     return params;
 }
 
+double
+Defocus::offsetFocusDistanceMm(const KnobReader& reader,
+                               bool traced) const
+{
+    const double focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
+    const double offset = reader.value(_filmbackOffset);
+
+    if (traced) {
+        TracedLensSettings settings;
+        _tracedLensKnobs.read(reader, &settings);
+        settings.table.focalLengthMm = focalLength;
+        double distance = 0.;
+        if (_tracedLensKnobs.focusDistanceForOffset(reader, settings.table, offset, &distance)) {
+            return distance;
+        }
+    }
+
+    return thinLensFocusDistanceMm(focalLength, offset);
+}
+
 void
 Defocus::readTracedLens(const KnobReader& reader,
                         double imageWidth,
@@ -956,7 +1010,7 @@ Defocus::readTracedLens(const KnobReader& reader,
     LensTrace::LensTableParams& table = settings->table;
     table.focalLengthMm = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
     table.fNumber = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
-    table.focusDistanceMm = tracedFocusDistanceMm(reader.value(_focusDistance) * 1000.);
+    table.focusDistanceMm = tracedFocusDistanceMm((reader.value(_focusMethod) == kFocusMethodFilmbackOffset) ? offsetFocusDistanceMm(reader, true) : reader.value(_focusDistance) * 1000.);
     table.fieldRadiusMm = tracedFieldRadiusMm(clampedKnob(reader.value(_filmBackWidth), 0.1, 1000., 36.), imageWidth, imageHeight);
 }
 
@@ -1741,12 +1795,14 @@ Defocus::onEffectCreated(bool /*mayCreateFileDialog*/,
     refreshLensKnobs();
     refreshSizeKnobs();
     refreshFilmFormat();
+    refreshFocusMethod();
 }
 
 void
 Defocus::onKnobsLoaded()
 {
     refreshFilmFormat();
+    refreshFocusMethod();
 }
 
 void
@@ -1794,6 +1850,12 @@ Defocus::knobChanged(KnobI* k,
     KnobBoolPtr fromLens = _sizeFromLens.lock();
     if (fromLens && (k == fromLens.get())) {
         refreshSizeKnobs();
+
+        return true;
+    }
+    KnobChoicePtr focusMethod = _focusMethod.lock();
+    if (focusMethod && (k == focusMethod.get())) {
+        refreshFocusMethod();
 
         return true;
     }
@@ -1851,6 +1913,22 @@ Defocus::refreshLensKnobs()
     KnobChoicePtr type = _kernelType.lock();
 
     _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
+}
+
+void
+Defocus::refreshFocusMethod()
+{
+    KnobChoicePtr focusMethod = _focusMethod.lock();
+    KnobDoublePtr focusDistance = _focusDistance.lock();
+    KnobDoublePtr offset = _filmbackOffset.lock();
+    const bool byOffset = focusMethod && (focusMethod->getValue() == kFocusMethodFilmbackOffset);
+
+    if (focusDistance) {
+        focusDistance->setAllDimensionsEnabled(!byOffset);
+    }
+    if (offset) {
+        offset->setAllDimensionsEnabled(byOffset);
+    }
 }
 
 void

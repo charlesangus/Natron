@@ -31,6 +31,7 @@
 #include <chrono>
 #include <cmath>
 #include <future>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -50,7 +51,9 @@
 #include "Engine/Nodes/KnobReader.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Optics/Glass.h"
+#include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/Trace.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -314,6 +317,56 @@ TracedLensKnobs::planningTable(const EffectInstance* effect,
     bool cancelled = false;
 
     return this->table(effect, time, view, table, &error, &cancelled);
+}
+
+bool
+TracedLensKnobs::focusDistanceForOffset(const KnobReader& reader,
+                                        const LensTrace::LensTableParams& table,
+                                        double offsetMm,
+                                        double* focusDistanceMm) const
+{
+    Optics::Prescription design;
+    std::string error;
+    if (!_lensKnobs.resolve(reader, &design, &error)) {
+        return false;
+    }
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    if (catalogue.glasses().empty()) {
+        return false;
+    }
+    if (!table.useAspheric) {
+        for (Optics::Surface& s : design.surfaces) {
+            if (s.isAspheric()) {
+                s.type = Optics::SurfaceType::Standard;
+                s.conic = 0.;
+                s.coefficients.clear();
+            }
+        }
+    }
+    std::vector<double> greenIor;
+    {
+        const Optics::TraceSystem media(design, catalogue, table.glassVendor, table.abbeOffset, { table.wavelengthNm[1] });
+        for (size_t i = 0; i < design.surfaces.size(); ++i) {
+            greenIor.push_back(media.ior((int)i, 0));
+        }
+    }
+    Optics::ParaxialFacts facts;
+    if (!Optics::paraxialFacts(design, &facts, &error, greenIor) || !(facts.effectiveFocalLength > 0.)) {
+        return false;
+    }
+    // Paraxial facts scale with the focal length, so the unit prescription gives the table's.
+    const double scale = table.focalLengthMm / facts.effectiveFocalLength;
+    const double pupilToFrontFocus = (facts.entrancePupilZ - facts.frontFocusZ) * scale;
+    if (offsetMm == 0.) {
+        *focusDistanceMm = std::numeric_limits<double>::infinity();
+
+        return true;
+    }
+    // Newton's imaging equation: the object sits f^2 / offset in front of the front focal point.
+    *focusDistanceMm = pupilToFrontFocus + table.focalLengthMm * table.focalLengthMm / offsetMm;
+
+    return std::isfinite(*focusDistanceMm);
 }
 
 std::shared_ptr<const LensTrace::LensTable>

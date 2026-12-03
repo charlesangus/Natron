@@ -70,6 +70,10 @@
 #define kDefocusParamFStop "fStop"
 #define kDefocusParamFilmFormat "filmFormat"
 #define kDefocusParamFilmBackWidth "filmBackWidth"
+#define kDefocusParamFocusMethod "focusMethod"
+#define kDefocusParamFocusMethodFocalPlane "focalPlane"
+#define kDefocusParamFocusMethodFilmbackOffset "filmbackOffset"
+#define kDefocusParamFilmbackOffset "filmbackOffset"
 #define kDefocusParamFocusDistance "focusDistance"
 #define kDefocusParamObjectDistance "objectDistance"
 #define kDefocusParamLensModelProcedural kTracedLensModelProcedural
@@ -304,6 +308,11 @@ private:
     void refreshFilmFormat();
     // With Size From Lens the size and its side come from the Lens page.
     void refreshSizeKnobs();
+    // The Focus Distance follows the Focus Method.
+    void refreshFocusMethod();
+    // The signed distance in millimetres the Filmback Offset focuses at: the thin lens's, or the traced lens's from its entrance pupil.
+    double offsetFocusDistanceMm(const KnobReader& reader,
+                                 bool traced) const WARN_UNUSED_RETURN;
 
     KnobDoubleWPtr _size;
     KnobDoubleWPtr _aspectRatio;
@@ -321,6 +330,8 @@ private:
     KnobDoubleWPtr _fStop;
     KnobChoiceWPtr _filmFormat;
     KnobDoubleWPtr _filmBackWidth;
+    KnobChoiceWPtr _focusMethod;
+    KnobDoubleWPtr _filmbackOffset;
     KnobDoubleWPtr _focusDistance;
     KnobDoubleWPtr _objectDistance;
     TracedLensKnobs _tracedLensKnobs;

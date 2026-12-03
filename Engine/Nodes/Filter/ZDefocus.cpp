@@ -132,6 +132,7 @@ const int kKernelTypeDisc = 0;
 const int kKernelTypeBlades = 1;
 const int kKernelTypeImage = 2;
 const int kModeLens = 1;
+const int kFocusMethodFilmbackOffset = 1;
 const int kUnitsInverseDistance = 1;
 // A Kernel image larger than this many pixels is read over its image only.
 const std::size_t kMaxKernelImagePixels = (std::size_t)1 << 24;
@@ -1121,6 +1122,33 @@ ZDefocus::initializeKnobs()
     page->addKnob(unitKnob);
     _sceneUnit = unitKnob;
 
+    KnobChoicePtr focusMethodKnob = AppManager::createKnob<KnobChoice>(this, tr("Focus Method"));
+    focusMethodKnob->setName(kZDefocusParamFocusMethod);
+    focusMethodKnob->setHintToolTip(tr("Lens mode only: how the focus is set. Focal Plane focuses at the depth of the Focal Plane. Filmback Offset "
+                                       "focuses by moving the sensor, as a lens racks its focus, and takes the focus distance from the Filmback Offset."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kZDefocusParamFocusMethodFocalPlane, tr("Focal Plane").toStdString(), tr("Focus at the depth of the Focal Plane.").toStdString()));
+        options.push_back(ChoiceOption(kZDefocusParamFocusMethodFilmbackOffset, tr("Filmback Offset").toStdString(),
+                                       tr("Focus by the sensor's travel from the infinity focus.").toStdString()));
+        focusMethodKnob->populateChoices(options);
+    }
+    focusMethodKnob->setDefaultValue(0);
+    focusMethodKnob->setAnimationEnabled(false);
+    page->addKnob(focusMethodKnob);
+    _focusMethod = focusMethodKnob;
+
+    KnobDoublePtr filmbackOffsetKnob = AppManager::createKnob<KnobDouble>(this, tr("Filmback Offset"));
+    filmbackOffsetKnob->setName(kZDefocusParamFilmbackOffset);
+    filmbackOffsetKnob->setHintToolTip(tr("Lens mode with the Filmback Offset Focus Method: the sensor's travel, in millimetres, beyond the focus at infinity. "
+                                          "0 focuses at infinity and a positive offset focuses closer. A negative offset racks past infinity, where nothing is in focus and "
+                                          "every depth is blurred as if in front of the focus."));
+    filmbackOffsetKnob->setDisplayMinimum(-5.);
+    filmbackOffsetKnob->setDisplayMaximum(5.);
+    filmbackOffsetKnob->setDefaultValue(0.);
+    page->addKnob(filmbackOffsetKnob);
+    _filmbackOffset = filmbackOffsetKnob;
+
     KnobDoublePtr focalPointKnob = AppManager::createKnob<KnobDouble>(this, tr("Focal Point"), 2);
     focalPointKnob->setName(kZDefocusParamFocalPoint);
     focalPointKnob->setHintToolTip(tr("A point of the image: moving it sets the Focal Plane to the depth there."));
@@ -1298,7 +1326,7 @@ tracedTableGeometry(const DepthOfFieldParams& dof,
 {
     table->focalLengthMm = dof.focalLength;
     table->fNumber = dof.fStop;
-    table->focusDistanceMm = tracedFocusDistanceMm(depthDistance(dof.focalPlane, dof.units) * dof.millimetresPerUnit);
+    table->focusDistanceMm = tracedFocusDistanceMm(dof.useFocusDistanceMm ? dof.focusDistanceMm : depthDistance(dof.focalPlane, dof.units) * dof.millimetresPerUnit);
     table->fieldRadiusMm = dof.filmBackWidth / 2. * diagonal;
 }
 
@@ -1346,9 +1374,22 @@ ZDefocus::getParams(double time,
     _bokehKnobs.readTexture(reader, &params.shape);
     params.shape.aperture = _apertureKnobs.params(reader);
     params.lens = _bokehKnobs.readLens(reader);
+    const bool filmbackOffset = (dof.mode == DepthOfFieldMode::Lens) && (reader.value(_focusMethod) == kFocusMethodFilmbackOffset);
+    const double offset = reader.value(_filmbackOffset);
+    if (filmbackOffset) {
+        dof.useFocusDistanceMm = true;
+        dof.focusDistanceMm = thinLensFocusDistanceMm(dof.focalLength, offset);
+    }
     if ((params.shape.shape != BokehShape::Image) && _tracedLensKnobs.traced(reader)) {
         _tracedLensKnobs.read(reader, &params.traced);
         LensTrace::LensTableParams& table = params.traced.table;
+        if (filmbackOffset) {
+            table.focalLengthMm = dof.focalLength;
+            double tracedFocusMm = 0.;
+            if (_tracedLensKnobs.focusDistanceForOffset(reader, table, offset, &tracedFocusMm)) {
+                dof.focusDistanceMm = tracedFocusMm;
+            }
+        }
         tracedTableGeometry(dof, diagonal, &table);
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
         params.lens = LensAberrationParams();
@@ -2916,12 +2957,14 @@ ZDefocus::onEffectCreated(bool /*mayCreateFileDialog*/,
     refreshKernelWarning();
     refreshLensKnobs();
     refreshFilmFormat();
+    refreshFocusMethod();
 }
 
 void
 ZDefocus::onKnobsLoaded()
 {
     refreshFilmFormat();
+    refreshFocusMethod();
 }
 
 void
@@ -2956,6 +2999,13 @@ ZDefocus::knobChanged(KnobI* k,
             endChanges();
         }
         refreshFilmFormat();
+
+        return true;
+    }
+    KnobChoicePtr focusMethod = _focusMethod.lock();
+    KnobChoicePtr mode = _mode.lock();
+    if ((focusMethod && (k == focusMethod.get())) || (mode && (k == mode.get()))) {
+        refreshFocusMethod();
 
         return true;
     }
@@ -3054,6 +3104,28 @@ ZDefocus::refreshFilmFormat()
 
     if (filmFormat && width) {
         width->setAllDimensionsEnabled(filmFormat->getValue() == 0);
+    }
+}
+
+void
+ZDefocus::refreshFocusMethod()
+{
+    KnobChoicePtr focusMethod = _focusMethod.lock();
+    KnobChoicePtr mode = _mode.lock();
+    KnobDoublePtr focalPlane = _focalPlane.lock();
+    KnobDoublePtr focalPoint = _focalPoint.lock();
+    KnobDoublePtr offset = _filmbackOffset.lock();
+    const bool byOffset = focusMethod && mode && (mode->getValue() == kModeLens) && (focusMethod->getValue() == kFocusMethodFilmbackOffset);
+
+    if (focalPlane) {
+        focalPlane->setAllDimensionsEnabled(!byOffset);
+    }
+    if (focalPoint) {
+        focalPoint->setSecret(byOffset);
+        focalPoint->setAllDimensionsEnabled(!byOffset);
+    }
+    if (offset) {
+        offset->setAllDimensionsEnabled(byOffset);
     }
 }
 

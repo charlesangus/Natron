@@ -68,7 +68,20 @@ struct DepthOfFieldParams {
     double imageWidth = 0.;
     // Lens: millimetres per unit of distance in the depth channel.
     double millimetresPerUnit = 1000.;
+    // Lens: when set, the focus is focusDistanceMm instead of focalPlane. It is signed: +infinity
+    // focuses at infinity and a negative distance is a virtual focus past infinity, where every
+    // depth lies on the near side.
+    bool useFocusDistanceMm = false;
+    double focusDistanceMm = 0.;
 };
+
+/**
+ * @brief The distance in millimetres a thin lens of focalLengthMm focuses at with its sensor
+ * offsetMm beyond the focal plane: f (f + offset) / offset, +infinity at 0, negative for a
+ * negative offset (a virtual focus past infinity).
+ **/
+double thinLensFocusDistanceMm(double focalLengthMm,
+                               double offsetMm) WARN_UNUSED_RETURN;
 
 /**
  * @brief Lens mode for distances in metres: a lens of focalLength millimetres at fStop focused

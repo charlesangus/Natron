@@ -63,7 +63,9 @@
 #include "Engine/Optics/FilmFormats.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
+#include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/Trace.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/ViewIdx.h"
@@ -1230,4 +1232,88 @@ TEST_F(NativeDefocusTest, FilmFormatSetsTheFilmBackWidth)
     EXPECT_TRUE(width->isEnabled(0));
     ASSERT_TRUE(setKnobValues(node, kDefocusParamFilmBackWidth, { 30. }));
     EXPECT_DOUBLE_EQ(30., width->getValue());
+}
+
+// The thin-lens offset that focuses 50 mm at 5 m sizes the blur as a Focus Distance of 5 m, and an
+// offset of 0 focuses at infinity.
+TEST_F(NativeDefocusTest, FilmbackOffsetMatchesTheFocusDistance)
+{
+    resetFormat(1920, 1080);
+    NodePtr source = makeBoxOverBlack(RectI(20, 15, 40, 30), { 1., 0.5, 0.25, 1. });
+    NodePtr defocus = makeDefocus(source, NodePtr(), 10.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSizeFromLens, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 50. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFStop, { 2.8 }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocusDistance, { 5. }));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamObjectDistance, { 10. }));
+    const DefocusParams expected = paramsOf(defocus);
+    EXPECT_GT(expected.size, 1.);
+
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmbackOffset, { 50. * 50. / (5000. - 50.) }));
+    const DefocusParams actual = paramsOf(defocus);
+    EXPECT_NEAR(expected.size, actual.size, 1e-9 * expected.size);
+    EXPECT_EQ(expected.inFront, actual.inFront);
+
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmbackOffset, { 0. }));
+    const DefocusParams infinity = paramsOf(defocus);
+    EXPECT_TRUE(infinity.inFront) << "an object at 10 m is in front of the focus at infinity";
+}
+
+// Focus Distance follows the Focus Method, and Filmback Offset only applies by offset.
+TEST_F(NativeDefocusTest, FocusMethodEnablesItsKnobs)
+{
+    NodePtr source = makeParitySource();
+    NodePtr node = makeDefocus(source, NodePtr(), 10.);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr focusDistance = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kDefocusParamFocusDistance));
+    KnobDoublePtr offset = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kDefocusParamFilmbackOffset));
+    ASSERT_TRUE(focusDistance != nullptr);
+    ASSERT_TRUE(offset != nullptr);
+    EXPECT_TRUE(focusDistance->isEnabled(0));
+    EXPECT_FALSE(offset->isEnabled(0));
+
+    ASSERT_TRUE(setKnobValue(node, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFilmbackOffset)));
+    EXPECT_FALSE(focusDistance->isEnabled(0));
+    EXPECT_TRUE(offset->isEnabled(0));
+
+    ASSERT_TRUE(setKnobValue(node, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFocalPlane)));
+    EXPECT_TRUE(focusDistance->isEnabled(0));
+    EXPECT_FALSE(offset->isEnabled(0));
+}
+
+// With the traced Double-Gauss, the offset the lens's paraxial focusing gives for 5 m focuses at 5 m.
+TEST_F(NativeDefocusTest, TracedFilmbackOffsetFocusesAtTheParaxialDistance)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeTracedDefocus(source, 12., "Classic Designs/dgauss50");
+    ASSERT_TRUE(bool(defocus));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFocalLength, { 50. }));
+
+    Optics::Prescription lens;
+    std::string error;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    ASSERT_FALSE(catalogue.glasses().empty()) << catalogueError;
+    std::vector<double> greenIor;
+    {
+        const Optics::TraceSystem media(lens, catalogue, "Schott", 0., { 550. });
+        for (std::size_t i = 0; i < lens.surfaces.size(); ++i) {
+            greenIor.push_back(media.ior((int)i, 0));
+        }
+    }
+    Optics::ParaxialFacts facts;
+    ASSERT_TRUE(Optics::paraxialFacts(lens, &facts, &error, greenIor)) << error;
+    const double scale = 50. / facts.effectiveFocalLength;
+    double imageZ = 0.;
+    ASSERT_TRUE(Optics::focusTo(lens, 5000. / scale, &imageZ, &error, greenIor)) << error;
+    const double offset = (imageZ - facts.backFocusZ) * scale;
+    EXPECT_GT(offset, 0.);
+
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamFocusMethod, std::string(kDefocusParamFocusMethodFilmbackOffset)));
+    ASSERT_TRUE(setKnobValues(defocus, kDefocusParamFilmbackOffset, { offset }));
+    const DefocusParams params = paramsOf(defocus);
+    EXPECT_NEAR(5000., params.traced.table.focusDistanceMm, 50.);
 }

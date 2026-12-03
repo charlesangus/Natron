@@ -60,6 +60,10 @@
 #define kZDefocusParamModeManual "manual"
 #define kZDefocusParamModeLens "lens"
 #define kZDefocusParamFocalPlane "focalPlane"
+#define kZDefocusParamFocusMethod "focusMethod"
+#define kZDefocusParamFocusMethodFocalPlane "focalPlane"
+#define kZDefocusParamFocusMethodFilmbackOffset "filmbackOffset"
+#define kZDefocusParamFilmbackOffset "filmbackOffset"
 #define kZDefocusParamDepthOfField "depthOfField"
 #define kZDefocusParamSize "size"
 #define kZDefocusParamMaxSize "maxSize"
@@ -441,10 +445,15 @@ private:
     /// Film Back Width is editable only under the Custom Film Format.
     void refreshFilmFormat();
 
+    /// Focal Plane and the Focal Point follow the Focus Method; Filmback Offset applies in Lens mode.
+    void refreshFocusMethod();
+
     KnobChannelSelectWPtr _depth;
     KnobChoiceWPtr _depthUnits;
     KnobChoiceWPtr _mode;
     KnobDoubleWPtr _focalPlane;
+    KnobChoiceWPtr _focusMethod;
+    KnobDoubleWPtr _filmbackOffset;
     KnobDoubleWPtr _depthOfField;
     KnobDoubleWPtr _size;
     KnobDoubleWPtr _maxSize;

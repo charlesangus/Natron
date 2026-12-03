@@ -359,6 +359,23 @@ TEST_F(BaseTest, RenderOutputAttachRendersOnlyTheRequestedPurpose)
 class RenderOutputAttachTest
     : public BaseTest {
 protected:
+    // Destroys its node on scope exit, including on an ASSERT early return.
+    struct NodeDestroyGuard {
+        explicit NodeDestroyGuard(const NodePtr& node)
+            : _node(node)
+        {
+        }
+
+        ~NodeDestroyGuard()
+        {
+            if (_node) {
+                _node->destroyNode(false, false);
+            }
+        }
+
+        NodePtr _node;
+    };
+
     // Renders a 200x100 source through one web output set to \p mode and \p value.
     void expectResizedSize(const char* mode,
                            int value,
@@ -401,6 +418,8 @@ protected:
     {
         NodePtr generator = createNode(_generatorPluginID);
         NodePtr output = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
+        NodeDestroyGuard destroyGenerator(generator);
+        NodeDestroyGuard destroyOutput(output);
         ASSERT_TRUE(generator && output);
         ASSERT_TRUE(markOutput(output, generator, "web"));
         if (!outputTemplate.empty()) {

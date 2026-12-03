@@ -29,7 +29,7 @@ Deps: M292 - Traced Lens Bokeh.
 
 ## Phase 476.1: 2D field tables
 
-- [ ] M476.P1.T1 — 2D field bake and lookup (CPU)
+- [x] M476.P1.T1 — 2D field bake and lookup (CPU)
   - files: `Engine/Nodes/Filter/LensTable.{h,cpp}`, `Engine/Optics/Paraxial.{h,cpp}`, `Tests/Native/LensTable_Test.cpp`, `Tests/fixtures/optics/anamorphic_2x.zmx` (new, synthetic, small)
   - approach: Detect non-rotationally-symmetric prescriptions. Bake kernels over a 9×9 grid of (hx, hy) in [0, 1]² for each u and channel, and mirror lookups into the quadrant (mirroring the kernel's 2×2 map, clip discs and coma shift with it). Add per-meridian paraxial focal lengths and `squeeze()`. Remove M292's "anamorphic lens" node error.
   - verify: tests: a spherical lens baked in 2D matches its 1D table within 1e-4 at matching radii; the 2× fixture gives an on-axis kernel whose extents ratio is 2 within 3% and whose squeeze() is 2 within 1%; mirrored lookups at (−hx, hy) mirror the (hx, hy) kernel.

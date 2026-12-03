@@ -28,7 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <array>
+#include <functional>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -46,15 +49,25 @@
 #define kUSDVolumeMaterialParamEmissionColor "emissionColor"
 #define kUSDVolumeMaterialParamDensityGrid "densityGrid"
 #define kUSDVolumeMaterialParamEmissionGrid "emissionGrid"
+#define kUSDVolumeMaterialParamUseEmissionRamp "useEmissionRamp"
+#define kUSDVolumeMaterialParamEmissionColorRamp "emissionColorRamp"
+#define kUSDVolumeMaterialParamEmissionRange "emissionRange"
 
 // The names of the shader prims under the material, one network per renderer.
 #define kUSDVolumeMaterialCyclesShader "CyclesVolume"
 #define kUSDVolumeMaterialCyclesEmissionGrid "CyclesEmissionGrid"
 #define kUSDVolumeMaterialCyclesEmission "CyclesEmission"
+#define kUSDVolumeMaterialCyclesEmissionRange "CyclesEmissionRange"
+#define kUSDVolumeMaterialCyclesEmissionRamp "CyclesEmissionRamp"
 #define kUSDVolumeMaterialMoonRayShader "MoonRayVolume"
 #define kUSDVolumeMaterialStormShader "StormVolume"
 #define kUSDVolumeMaterialStormDensityField "StormDensityField"
 #define kUSDVolumeMaterialStormEmissionField "StormEmissionField"
+
+// natronVolume.glslfx's emission ramp inputs besides useEmissionRamp and the stops, whose names
+// USDVolumeMaterial::getStormRampStopName() gives.
+#define kUSDVolumeMaterialStormEmissionRangeMin "emissionRangeMin"
+#define kUSDVolumeMaterialStormEmissionRangeMax "emissionRangeMax"
 
 // The Storm volume shader, installed beside the natronLiveTexture plug-in's plugInfo.json.
 #define kUSDVolumeMaterialShaderFile "natronVolume.glslfx"
@@ -105,6 +118,25 @@ public:
     // The installed natronVolume.glslfx, empty when the plug-in that carries it is not registered.
     static std::string getShaderPath();
 
+    typedef std::array<float, 3> RampColor;
+
+    // natronVolume.glslfx has this many evenly spaced emission ramp stops, the first at the
+    // bottom of the emission range and the last at its top.
+    static constexpr int kStormRampStops = 16;
+    // The length of the table Cycles' rgb_ramp is given, evenly spaced as Storm's stops are.
+    static constexpr int kCyclesRampStops = 256;
+
+    // The default emission colour ramp's colour at position, 0 to 1: black through red and
+    // orange to a yellowish white, as a fire's colours run with its temperature.
+    static RampColor getFireRampColor(double position);
+
+    // colorAt at count evenly spaced positions from 0 to 1, both included.
+    static std::vector<RampColor> sampleRamp(const std::function<RampColor(double)>& colorAt,
+                                             int count);
+
+    // The name of natronVolume.glslfx's input for emission ramp stop index.
+    static std::string getStormRampStopName(int index);
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -126,6 +158,9 @@ private:
     KnobColorWPtr _emissionColor;
     KnobStringWPtr _densityGrid;
     KnobStringWPtr _emissionGrid;
+    KnobBoolWPtr _useEmissionRamp;
+    KnobParametricWPtr _emissionColorRamp;
+    KnobDoubleWPtr _emissionRange;
 };
 
 NATRON_NAMESPACE_EXIT

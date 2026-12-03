@@ -759,6 +759,7 @@ buildLightLines(const UsdPrim& prim,
 
     switch (kind) {
     case eGuideKindCamera:
+    case eGuideKindVolume:
         break;
     case eGuideKindDistantLight: {
         // A disc of parallel rays shining down -Z.

@@ -596,6 +596,21 @@ makeRayGenParams(const WavefrontFrame& frame,
     return params;
 }
 
+std::array<float, kKernelCameraRows * 4>
+wavefrontCameraRows(const WavefrontFrame& frame)
+{
+    std::array<float, kKernelCameraRows * 4> rows {};
+
+    for (int row = 0; row < 4; ++row) {
+        for (int column = 0; column < 4; ++column) {
+            rows[row * 4 + column] = static_cast<float>(frame.worldToView[column][row]);
+        }
+    }
+    std::copy(frame.motionCameras.begin(), frame.motionCameras.end(), rows.begin() + 16);
+
+    return rows;
+}
+
 KernelShadeParams
 makeShadeParams(const WavefrontFrame& frame,
                 std::uint32_t count)
@@ -611,7 +626,9 @@ makeShadeParams(const WavefrontFrame& frame,
     params.viewZAtNear = static_cast<float>(inverse.Transform(GfVec3d(0., 0., kNdcNear))[2]);
     params.viewZAtFar = static_cast<float>(inverse.Transform(GfVec3d(0., 0., kNdcFar))[2]);
     params.count = count;
-    params.padding = 0;
+    params.aovs = 0;
+    params.aovLayout[0] = count;
+    params.aovLayout[2] = kKernelNoLightGroup;
 
     // A pixel's width on the near and far planes; between them it grows linearly along every ray.
     const GfMatrix4d toWorld = (frame.worldToView * projection).GetInverse();
@@ -826,6 +843,7 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
     _lights.clear();
     _lightData.clear();
     _lightLinks.clear();
+    _lightGroups.clear();
     _shadowLinked = false;
     _background = false;
     for (const auto& entry : snapshot.lights) {
@@ -854,6 +872,7 @@ WavefrontShadeTables::updateMaterials(const UtilityScene::Snapshot& snapshot,
         _background = _background || desc.type == UtilityLightDesc::eTypeDome;
         _lights.push_back(record);
         _lightLinks.push_back(std::make_pair(desc.lightLink, desc.shadowLink));
+        _lightGroups.push_back(desc.lightGroup);
         _shadowLinked = _shadowLinked || !desc.shadowLink.IsEmpty();
     }
 
@@ -888,7 +907,8 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
     for (const auto& entry : snapshot.geometries) {
         const UtilityScene::Geometry& geometry = entry.second;
 
-        sources.push_back(SourceVersion { entry.first, geometry.colorVersion, geometry.topologyVersion, geometry.pointsVersion, geometry.stVersion, geometry.normalsVersion, geometry.points.size() });
+        sources.push_back(SourceVersion { entry.first, geometry.colorVersion, geometry.topologyVersion, geometry.pointsVersion, geometry.stVersion, geometry.normalsVersion, geometry.aovPrimvarVersion,
+                                          geometry.points.size() });
     }
 
     const bool recopy = !_synced || sources != _sources;
@@ -898,6 +918,7 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
     std::vector<GfVec4f> previousPoints;
     std::vector<GfVec2f> previousSts;
     std::vector<GfVec4f> previousNormals;
+    std::vector<GfVec4f> previousPrimvars;
 
     _synced = false;
     if (!updateMaterials(snapshot, stop)) {
@@ -909,6 +930,7 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         std::size_t pointTotal = 0;
         std::size_t stTotal = 0;
         std::size_t normalTotal = 0;
+        std::size_t primvarTotal = 0;
 
         for (const auto& entry : snapshot.geometries) {
             const UtilityScene::Geometry& geometry = entry.second;
@@ -918,6 +940,7 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
             pointTotal += geometry.points.size() * std::max<std::size_t>(1, geometry.pointSteps.size());
             stTotal += geometry.st.size();
             normalTotal += geometry.normals.size() * std::max<std::size_t>(1, geometry.normalSteps.size());
+            primvarTotal += geometry.hasAovPrimvar ? geometry.aovPrimvar.size() : 0;
         }
         // Bumped now so that a copy a stop cuts short is never taken for the one before it.
         keptGeometryData = _geometryDataVersion++;
@@ -926,16 +949,19 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         previousPoints.swap(_points);
         previousSts.swap(_sts);
         previousNormals.swap(_normals);
+        previousPrimvars.swap(_primvars);
         _colors.clear();
         _triangles.clear();
         _points.clear();
         _sts.clear();
         _normals.clear();
+        _primvars.clear();
         _colors.reserve(colorTotal);
         _triangles.reserve(triangleTotal);
         _points.reserve(pointTotal);
         _sts.reserve(stTotal);
         _normals.reserve(normalTotal);
+        _primvars.reserve(primvarTotal);
     }
     _geometries.clear();
     _geometries.reserve(snapshot.geometries.size());
@@ -947,6 +973,7 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
     std::uint32_t pointOffset = 0;
     std::uint32_t stOffset = 0;
     std::uint32_t normalOffset = 0;
+    std::uint32_t primvarOffset = 0;
 
     for (const auto& entry : snapshot.geometries) {
         if (stop && stop->load(std::memory_order_relaxed)) {
@@ -960,6 +987,8 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
         const std::uint32_t stCount = stFits ? static_cast<std::uint32_t>(geometry.st.size()) : 0;
         const bool normalsFit = !geometry.normals.empty() && valuesFitBinding(geometry.normalBinding, geometry.normals.size(), geometry.triangles);
         const std::uint32_t normalCount = normalsFit ? static_cast<std::uint32_t>(geometry.normals.size()) : 0;
+        const bool primvarFits = geometry.hasAovPrimvar && !geometry.aovPrimvar.empty() && valuesFitBinding(geometry.aovPrimvarBinding, geometry.aovPrimvar.size(), geometry.triangles);
+        const std::uint32_t primvarCount = primvarFits ? static_cast<std::uint32_t>(geometry.aovPrimvar.size()) : 0;
         const std::uint32_t triangleCount = static_cast<std::uint32_t>(geometry.triangles.size());
         const std::uint32_t pointCount = static_cast<std::uint32_t>(geometry.points.size());
         const std::uint32_t pointSteps = static_cast<std::uint32_t>(std::max<std::size_t>(1, geometry.pointSteps.size()));
@@ -982,6 +1011,12 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
             pointCount,
             normalSteps,
             normalCount,
+            primvarOffset,
+            primvarFits ? static_cast<std::uint32_t>(geometry.aovPrimvarBinding) : kKernelPrimvarBindingNone,
+            geometry.cryptoObject,
+            geometry.cryptoMaterial,
+            geometry.cryptoAsset,
+            0u,
         };
 
         _geometries.push_back(record);
@@ -1041,17 +1076,23 @@ WavefrontShadeTables::update(const UtilityScene::Snapshot& snapshot,
                     }
                 }
             }
+            for (std::uint32_t v = 0; v < primvarCount; ++v) {
+                const GfVec3f& value = geometry.aovPrimvar.cdata()[v];
+
+                _primvars.push_back(GfVec4f(value[0], value[1], value[2], 0.f));
+            }
         }
         colorOffset += colorCount;
         triangleOffset += triangleCount * 3;
         pointOffset += pointCount * pointSteps;
         stOffset += stCount;
         normalOffset += normalCount * normalSteps;
+        primvarOffset += primvarCount;
     }
     // A stage resync hands Hydra every prim again with new versions but the same data: kept, the device keeps
     // its copy rather than upload it again. Compared by bytes, as == takes -0 for +0.
     if (recopy && sameBytes(_colors, previousColors) && sameBytes(_triangles, previousTriangles) && sameBytes(_points, previousPoints)
-        && sameBytes(_sts, previousSts) && sameBytes(_normals, previousNormals)) {
+        && sameBytes(_sts, previousSts) && sameBytes(_normals, previousNormals) && sameBytes(_primvars, previousPrimvars)) {
         _geometryDataVersion = keptGeometryData;
     }
 
@@ -1136,6 +1177,8 @@ WavefrontShadeTables::buffers() const
     buffers.stCount = _sts.size();
     buffers.normals = reinterpret_cast<const float*>(_normals.data());
     buffers.normalCount = _normals.size();
+    buffers.primvars = reinterpret_cast<const float*>(_primvars.data());
+    buffers.primvarCount = _primvars.size();
     buffers.lights = _lights.data();
     buffers.lightCount = _lights.size();
     buffers.lightData = _lightData.data();
@@ -1166,6 +1209,12 @@ std::uint32_t
 WavefrontShadeTables::lightCount() const
 {
     return static_cast<std::uint32_t>(_lights.size());
+}
+
+const std::vector<TfToken>&
+WavefrontShadeTables::lightGroups() const
+{
+    return _lightGroups;
 }
 
 // The texels go to the device as one table it reads through its address, so no binding limit bounds it and
@@ -1223,6 +1272,42 @@ wavefrontShowsBackground(const WavefrontFrame& frame,
                          const WavefrontShadeTables& tables)
 {
     return tables.hasBackground() && frame.mapping != WavefrontMapping::UvUnwrap;
+}
+
+const TfToken&
+wavefrontDefaultLightGroup()
+{
+    static const TfToken name("default");
+
+    return name;
+}
+
+std::vector<std::uint32_t>
+wavefrontLightGroupPlanes(const WavefrontShadeTables& tables,
+                          const WavefrontAovs& aovs)
+{
+    const std::vector<TfToken>& groups = tables.lightGroups();
+    const std::uint32_t count = wavefrontLightGroupCount(aovs);
+    const auto planeOf = [&aovs, count](const TfToken& group) {
+        const TfToken& name = group.IsEmpty() ? wavefrontDefaultLightGroup() : group;
+
+        for (std::uint32_t plane = 0; plane < count; ++plane) {
+            if (aovs.lightGroups[plane] == name) {
+                return plane;
+            }
+        }
+
+        return kKernelNoLightGroup;
+    };
+    std::vector<std::uint32_t> planes;
+
+    planes.reserve(groups.size() + 1);
+    for (const TfToken& group : groups) {
+        planes.push_back(planeOf(group));
+    }
+    planes.push_back(planeOf(TfToken()));
+
+    return planes;
 }
 
 bool
@@ -1491,6 +1576,58 @@ wavefrontFrameAt(const WavefrontFrame& frame,
     out.projection = projection * projectionAtFrame.GetInverse() * frame.projection;
 
     return out;
+}
+
+std::array<float, kWavefrontMotionCameraFloats>
+wavefrontMotionCameras(const WavefrontFrame& frame,
+                       const WavefrontMotion& motion)
+{
+    std::array<float, kWavefrontMotionCameraFloats> rows {};
+
+    if (frame.mapping != WavefrontMapping::Camera || !motion.isOpen() || frame.window.width <= 0 || frame.window.height <= 0) {
+        return rows;
+    }
+    const double length = motion.close - motion.open;
+    const double now = std::clamp(-motion.open / length, 0., 1.);
+    const WavefrontMotionVectors mode = frame.motionVectors;
+    const bool velocity = mode == WavefrontMotionVectors::Velocity;
+    // A change in NDC is half the window's size in pixels.
+    const double pixelsX = mode == WavefrontMotionVectors::Normalized ? 0.5 : 0.5 * frame.window.width;
+    const double pixelsY = mode == WavefrontMotionVectors::Normalized ? 0.5 : 0.5 * frame.window.height;
+    const double scaleX = velocity ? 1. : pixelsX;
+    const double scaleY = velocity ? 1. : pixelsY;
+    // Each of motionFwd and motionBwd: its from and to times as fractions of the shutter.
+    const std::array<double, 4> times = { now < 1. ? now : 0., 1., now > 0. ? now : 1., 0. };
+
+    for (int which = 0; which < 2; ++which) {
+        const double from = times[which * 2];
+        const double to = times[which * 2 + 1];
+        const double frames = std::abs(to - from) * length;
+        const double perFrame = (mode == WavefrontMotionVectors::Distance ? length : 1.) / frames;
+
+        rows[which * 2] = static_cast<float>(from);
+        rows[which * 2 + 1] = static_cast<float>(to);
+        rows[4 + which * 2] = static_cast<float>(scaleX * perFrame);
+        rows[4 + which * 2 + 1] = static_cast<float>(scaleY * perFrame);
+        for (int end = 0; end < 2; ++end) {
+            const WavefrontFrame moved = wavefrontFrameAt(frame, motion, motion.open + times[which * 2 + end] * length);
+            const GfMatrix4d toScreen = velocity ? moved.worldToView : moved.worldToView * moved.projection;
+            const std::size_t at = 8 + (which * 2 + end) * 12;
+
+            for (int row = 0; row < 3; ++row) {
+                // Velocity divides by nothing: its w row is (0, 0, 0, 1).
+                const int column = row < 2 ? row : 3;
+
+                for (int c = 0; c < 4; ++c) {
+                    const double value = (velocity && row == 2) ? (c == 3 ? 1. : 0.) : toScreen[c][column];
+
+                    rows[at + row * 4 + c] = static_cast<float>(value);
+                }
+            }
+        }
+    }
+
+    return rows;
 }
 
 WavefrontUnwrapConstPtr
@@ -1843,6 +1980,8 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
     }
     const UtilityScene::Snapshot& scene = blurred ? *shuttered : snapshot;
     WavefrontFrame drawn = frame;
+
+    drawn.motionCameras = wavefrontMotionCameras(frame, motion);
     // The film is shown only what the device has finished.
     const auto passDrawn = [&executor, &film, &stop](bool last) -> bool {
         if ((film.showsNextPass() || last) && !executor.finishPasses(stop)) {
@@ -1877,7 +2016,7 @@ wavefrontDrawSamples(WavefrontExecutor& executor,
                 pass.time = 0.5f;
             }
 
-            WavefrontFrame atPass = motion.isOpen() ? wavefrontFrameAt(frame, motion, motion.open + pass.time * (motion.close - motion.open)) : frame;
+            WavefrontFrame atPass = motion.isOpen() ? wavefrontFrameAt(drawn, motion, motion.open + pass.time * (motion.close - motion.open)) : drawn;
 
             atPass.rasterPass = pass;
             atPass.cameraSteps.clear();

@@ -93,6 +93,8 @@ struct GenericSchedulerThreadPrivate
 
     // positive when the user wants to stop the thread, protected by abortRequestedMutex
     int abortRequested;
+    // Whether a request counted in abortRequested also aborts the queued task, protected by abortRequestedMutex
+    bool abortOfQueuedTaskRequested;
     mutable QMutex abortRequestedMutex;
     mutable QWaitCondition abortRequestedCond;
 
@@ -137,6 +139,7 @@ struct GenericSchedulerThreadPrivate
         , startRequestsCond()
         , startRequestsMutex()
         , abortRequested(0)
+        , abortOfQueuedTaskRequested(false)
         , abortRequestedMutex()
         , abortRequestedCond()
         , threadState(GenericSchedulerThread::eThreadStateStopped)
@@ -236,6 +239,11 @@ GenericSchedulerThread::quitThread(bool allowRestarts)
     {
         QMutexLocker k(&_imp->enqueuedTasksMutex);
         dropped.swap(_imp->enqueuedTasks);
+        {
+            // Left here, they go back to the queue behind the stub once the thread is idle, where no stop drops them.
+            QMutexLocker a(&_imp->abortRequestedMutex);
+            dropped.splice(dropped.end(), _imp->queuedTaskWhileProcessingAbort);
+        }
         GenericThreadStartArgsPtr stubArgs = std::make_shared<GenericThreadStartArgs>(true);
         _imp->enqueuedTasks.push_back(stubArgs);
         working = getThreadState() == eThreadStateActive;
@@ -472,6 +480,9 @@ GenericSchedulerThread::abortThreadedTaskIfWorking(bool keepOldestRender,
             if (!alreadyAborting) {
                 ++_imp->abortRequested;
                 requested = true;
+                if (abortQueuedTask && !keepOldestRender) {
+                    _imp->abortOfQueuedTaskRequested = true;
+                }
             }
         } else if (abortQueuedTask && !abortInProgress && !_imp->enqueuedTasks.empty()) {
             next = inOrder ? _imp->enqueuedTasks.front() : _imp->enqueuedTasks.back();
@@ -741,6 +752,7 @@ GenericSchedulerThread::run()
                 // No later abort settles this queue once the thread is gone.
                 dropped.swap(_imp->queuedTaskWhileProcessingAbort);
                 _imp->abortRequested = 0;
+                _imp->abortOfQueuedTaskRequested = false;
                 _imp->abortRequestedCond.wakeAll();
             }
             if (!dropped.empty()) {
@@ -774,6 +786,15 @@ GenericSchedulerThread::run()
 #endif
             }
 
+            // An abort of everything that lands after the thread decided to go idle only counts, as the thread still
+            // reads active, and that count is reset here: the task it meant to stop would run whole.
+            if ((state == eThreadStateIdle) && (_imp->abortRequested > 0) && _imp->abortOfQueuedTaskRequested && !_imp->enqueuedTasks.empty()) {
+                const GenericThreadStartArgsPtr& next = (behavior == eTaskQueueBehaviorProcessInOrder) ? _imp->enqueuedTasks.front() : _imp->enqueuedTasks.back();
+                if (!next->isNull()) {
+                    next->_abortedBeforeTaken = true;
+                }
+            }
+
             // An abort that lands after the thread decided to go idle still counts, so tasks queued until here wait
             // in the post-abort queue whatever the state: left there, nothing but a later abort would run them. Once
             // the thread reads idle under this lock, no abort counts and no task goes there.
@@ -782,6 +803,7 @@ GenericSchedulerThread::run()
                 _imp->setThreadState(state);
             }
 
+            _imp->abortOfQueuedTaskRequested = false;
             if (_imp->abortRequested > 0) {
                 _imp->abortRequested = 0;
                 _imp->abortRequestedCond.wakeAll();

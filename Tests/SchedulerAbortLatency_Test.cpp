@@ -1362,8 +1362,9 @@ public:
         bool aborting;
     };
 
-    QueuedAbortScheduler()
+    explicit QueuedAbortScheduler(TaskQueueBehaviorEnum behavior = eTaskQueueBehaviorProcessInOrder)
         : GenericSchedulerThread()
+        , _behavior(behavior)
     {
         setThreadName("SchedulerAbortLatencyQueuedAbort");
     }
@@ -1454,6 +1455,13 @@ public:
         return _abortsRequested;
     }
 
+    std::vector<int> droppedTasks() const
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+
+        return _dropped;
+    }
+
 private:
     static std::atomic<QueuedAbortScheduler*>& armed()
     {
@@ -1485,13 +1493,23 @@ private:
 
     virtual TaskQueueBehaviorEnum tasksQueueBehaviour() const OVERRIDE FINAL
     {
-        return eTaskQueueBehaviorProcessInOrder;
+        return _behavior;
     }
 
     virtual void onAbortRequested(bool /*keepOldestRender*/) OVERRIDE FINAL
     {
         std::lock_guard<std::mutex> l(_mutex);
         ++_abortsRequested;
+    }
+
+    virtual void onQueuedTasksDropped(const std::list<GenericThreadStartArgsPtr>& tasks) OVERRIDE FINAL
+    {
+        std::lock_guard<std::mutex> l(_mutex);
+        for (const GenericThreadStartArgsPtr& task : tasks) {
+            if (const NumberedTask* numbered = dynamic_cast<const NumberedTask*>(task.get())) {
+                _dropped.push_back(numbered->number);
+            }
+        }
     }
 
     virtual ThreadStateEnum threadLoopOnce(const GenericThreadStartArgsPtr& inArgs) OVERRIDE FINAL
@@ -1527,7 +1545,9 @@ private:
     bool _taskHeld = false;
     bool _taskReleased = true;
     std::vector<Run> _runs;
+    std::vector<int> _dropped;
     int _abortsRequested = 0;
+    const TaskQueueBehaviorEnum _behavior;
 };
 
 } // namespace
@@ -1569,18 +1589,28 @@ TEST(SchedulerAbortLatencyStopWindow, AnAbortBeforeTheThreadTakesAQueuedTaskAbor
     EXPECT_EQ(0, scheduler.abortsRequested());
 }
 
-// An abort that lands once the thread has decided to go idle, and before it reads idle, still counts: a task queued in
-// that window waits for the abort to be through and must then run, unaborted, with no later abort to hand it on.
-TEST(SchedulerAbortLatencyStopWindow, AnAbortAsTheThreadGoesIdleLeavesTheTaskQueuedMeanwhileToRun)
-{
-    QueuedAbortScheduler scheduler;
-    Watchdog watchdog("an abort met as the thread goes idle");
+namespace {
 
+// Holds the thread once it has run its first task and decided to go idle, while it still reads active, until released.
+void
+holdAsTheThreadGoesIdle(QueuedAbortScheduler& scheduler)
+{
     scheduler.arm(GenericSchedulerThread::eStopWindowStateDecided);
     ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(0)));
     scheduler.waitForThreadHeld();
     ASSERT_EQ(1u, scheduler.waitForRuns(1).size());
     EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, scheduler.getThreadState());
+}
+
+// An abort that lands once the thread has decided to go idle, and before it reads idle, still counts: a task queued in
+// that window waits for the abort to be through and must then run, unaborted, with no later abort to hand it on.
+void
+expectTheTaskQueuedAfterAnAbortAsTheThreadGoesIdleToRun(GenericSchedulerThread::TaskQueueBehaviorEnum behavior)
+{
+    QueuedAbortScheduler scheduler(behavior);
+    Watchdog watchdog("an abort met as the thread goes idle");
+
+    holdAsTheThreadGoesIdle(scheduler);
     EXPECT_TRUE(scheduler.abortThreadedTaskIfWorking(true, true));
     EXPECT_TRUE(scheduler.isBeingAborted());
     ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
@@ -1595,6 +1625,150 @@ TEST(SchedulerAbortLatencyStopWindow, AnAbortAsTheThreadGoesIdleLeavesTheTaskQue
     EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "the abort reached a task queued after it";
     EXPECT_FALSE(runs[1].aborting);
     EXPECT_EQ(1, scheduler.abortsRequested());
+}
+
+// A quit that lands in that window drops and reports the task queued after the abort, which neither runs before the
+// thread stops nor once it restarts.
+void
+expectAQuitAsTheThreadGoesIdleToDropTheTaskQueuedAfterAnAbort(GenericSchedulerThread::TaskQueueBehaviorEnum behavior)
+{
+    QueuedAbortScheduler scheduler(behavior);
+    Watchdog watchdog("a quit met as the thread goes idle");
+
+    holdAsTheThreadGoesIdle(scheduler);
+    EXPECT_TRUE(scheduler.abortThreadedTaskIfWorking(true, true));
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    EXPECT_TRUE(scheduler.quitThread(true));
+    EXPECT_EQ(std::vector<int>(1, 1), scheduler.droppedTasks()) << "the quit did not report the task queued after the abort";
+    scheduler.release();
+    scheduler.waitForThreadToQuit_enforce_blocking();
+
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(2)));
+    const std::vector<QueuedAbortScheduler::Run> runs = scheduler.waitForRuns(2);
+
+    ASSERT_EQ(2u, runs.size());
+    EXPECT_EQ(0, runs[0].number);
+    EXPECT_EQ(2, runs[1].number) << "the task dropped by the quit ran";
+    EXPECT_FALSE(runs[1].aborting);
+    EXPECT_EQ(std::vector<int>(1, 1), scheduler.droppedTasks());
+}
+
+// An abort of everything that lands in that window runs the task queued before it aborted, and one queued after it
+// unaborted. A thread that skips to the most recent task takes only the later one when there is one.
+void
+expectAnAbortOfEverythingAsTheThreadGoesIdleToAbortTheTaskQueuedBefore(GenericSchedulerThread::TaskQueueBehaviorEnum behavior,
+                                                                       bool queueTaskAfterTheAbort)
+{
+    QueuedAbortScheduler scheduler(behavior);
+    Watchdog watchdog("an abort of everything met as the thread goes idle");
+
+    holdAsTheThreadGoesIdle(scheduler);
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    EXPECT_TRUE(scheduler.abortThreadedTaskIfWorking(false, true));
+    EXPECT_TRUE(scheduler.isBeingAborted());
+    if (queueTaskAfterTheAbort) {
+        ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(2)));
+    }
+    scheduler.release();
+
+    const bool inOrder = behavior == GenericSchedulerThread::eTaskQueueBehaviorProcessInOrder;
+    std::vector<int> expected;
+    expected.push_back(0);
+    if (inOrder) {
+        expected.push_back(1);
+        if (queueTaskAfterTheAbort) {
+            expected.push_back(2);
+        }
+    } else {
+        expected.push_back(queueTaskAfterTheAbort ? 2 : 1);
+    }
+    scheduler.waitForRuns(expected.size());
+    scheduler.waitUntilNotActive([]() { return false; });
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(3)));
+    expected.push_back(3);
+    const std::vector<QueuedAbortScheduler::Run> runs = scheduler.waitForRuns(expected.size());
+
+    std::vector<int> numbers;
+    for (const QueuedAbortScheduler::Run& run : runs) {
+        numbers.push_back(run.number);
+        if (run.number == 1) {
+            EXPECT_EQ(GenericSchedulerThread::eThreadStateAborted, run.state) << "the task queued before the abort ran unaborted";
+            EXPECT_TRUE(run.aborting);
+        } else if (run.number != 0) {
+            EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, run.state) << "the abort reached task " << run.number;
+            EXPECT_FALSE(run.aborting);
+        }
+    }
+    EXPECT_EQ(expected, numbers);
+    EXPECT_EQ(1, scheduler.abortsRequested());
+}
+
+// A cancel that keeps the oldest render, landing in that window, leaves the task queued before it to run unaborted.
+void
+expectACancelAsTheThreadGoesIdleToLeaveTheTaskQueuedBefore(GenericSchedulerThread::TaskQueueBehaviorEnum behavior)
+{
+    QueuedAbortScheduler scheduler(behavior);
+    Watchdog watchdog("a cancel met as the thread goes idle");
+
+    holdAsTheThreadGoesIdle(scheduler);
+    ASSERT_TRUE(scheduler.startTask(std::make_shared<NumberedTask>(1)));
+    EXPECT_TRUE(scheduler.abortThreadedTaskIfWorking(true, true));
+    scheduler.release();
+
+    const std::vector<QueuedAbortScheduler::Run> runs = scheduler.waitForRuns(2);
+
+    ASSERT_EQ(2u, runs.size());
+    EXPECT_EQ(1, runs[1].number);
+    EXPECT_EQ(GenericSchedulerThread::eThreadStateActive, runs[1].state) << "a cancel reached the render queued after the cancelled one";
+    EXPECT_FALSE(runs[1].aborting);
+    EXPECT_EQ(1, scheduler.abortsRequested());
+}
+
+} // namespace
+
+TEST(SchedulerAbortLatencyStopWindow, ACancelAsTheThreadGoesIdleLeavesTheTaskQueuedBeforeItToRun)
+{
+    expectACancelAsTheThreadGoesIdleToLeaveTheTaskQueuedBefore(GenericSchedulerThread::eTaskQueueBehaviorProcessInOrder);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, ACancelAsASkippingThreadGoesIdleLeavesTheTaskQueuedBeforeItToRun)
+{
+    expectACancelAsTheThreadGoesIdleToLeaveTheTaskQueuedBefore(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortAsTheThreadGoesIdleLeavesTheTaskQueuedMeanwhileToRun)
+{
+    expectTheTaskQueuedAfterAnAbortAsTheThreadGoesIdleToRun(GenericSchedulerThread::eTaskQueueBehaviorProcessInOrder);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortAsASkippingThreadGoesIdleLeavesTheTaskQueuedMeanwhileToRun)
+{
+    expectTheTaskQueuedAfterAnAbortAsTheThreadGoesIdleToRun(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AQuitAsTheThreadGoesIdleDropsTheTaskQueuedAfterAnAbort)
+{
+    expectAQuitAsTheThreadGoesIdleToDropTheTaskQueuedAfterAnAbort(GenericSchedulerThread::eTaskQueueBehaviorProcessInOrder);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AQuitAsASkippingThreadGoesIdleDropsTheTaskQueuedAfterAnAbort)
+{
+    expectAQuitAsTheThreadGoesIdleToDropTheTaskQueuedAfterAnAbort(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsTheThreadGoesIdleAbortsTheTaskQueuedBeforeIt)
+{
+    expectAnAbortOfEverythingAsTheThreadGoesIdleToAbortTheTaskQueuedBefore(GenericSchedulerThread::eTaskQueueBehaviorProcessInOrder, true);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsASkippingThreadGoesIdleAbortsTheTaskQueuedBeforeIt)
+{
+    expectAnAbortOfEverythingAsTheThreadGoesIdleToAbortTheTaskQueuedBefore(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent, false);
+}
+
+TEST(SchedulerAbortLatencyStopWindow, AnAbortOfEverythingAsASkippingThreadGoesIdleRunsOnlyTheTaskQueuedAfterIt)
+{
+    expectAnAbortOfEverythingAsTheThreadGoesIdleToAbortTheTaskQueuedBefore(GenericSchedulerThread::eTaskQueueBehaviorSkipToMostRecent, true);
 }
 
 namespace {

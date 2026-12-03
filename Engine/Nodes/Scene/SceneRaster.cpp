@@ -1237,7 +1237,8 @@ bool
 UVLayout::bakeRows(int firstRow,
                    int rowCount,
                    BakeBuffers* buffers,
-                   std::string* errorMessage) const
+                   std::string* errorMessage,
+                   const TexelScore& score) const
 {
     const BakeArgs& args = _data->args;
     const bool wantReader = _data->wantReader;
@@ -1284,9 +1285,25 @@ UVLayout::bakeRows(int firstRow,
         buffers->worldDpDv.assign(numTexels, GfVec3f(0.f));
     }
 
-    const bool drawn = rasterize(args.width, rowCount, band, args.cancelled, [buffers, wantReader, wantFrame, &frames](const RasterTriangle& tri, std::size_t i, const float w[3]) {
+    // NaN until a second face reaches the texel, so that layouts without overlaps score nothing.
+    std::vector<float> scores;
+    if (score) {
+        scores.assign(numTexels, std::numeric_limits<float>::quiet_NaN());
+    }
+    const bool drawn = rasterize(args.width, rowCount, band, args.cancelled, [buffers, wantReader, wantFrame, &frames, &score, &scores](const RasterTriangle& tri, std::size_t i, const float w[3]) {
+        const GfVec3f position = tri.world[0] * w[0] + tri.world[1] * w[1] + tri.world[2] * w[2];
+        if (score && buffers->coverage[i]) {
+            if (std::isnan(scores[i])) {
+                scores[i] = score(buffers->worldPosition[i], buffers->worldNormal[i]);
+            }
+            const float candidate = score(position, tri.normal);
+            if (candidate < scores[i]) {
+                return;
+            }
+            scores[i] = candidate;
+        }
         buffers->coverage[i] = 1;
-        buffers->worldPosition[i] = tri.world[0] * w[0] + tri.world[1] * w[1] + tri.world[2] * w[2];
+        buffers->worldPosition[i] = position;
         buffers->worldNormal[i] = tri.normal;
         if (wantReader) {
             buffers->readerSt[i] = tri.hasSt ? (tri.st[0] * w[0] + tri.st[1] * w[1] + tri.st[2] * w[2]) : GfVec2f(0.f);

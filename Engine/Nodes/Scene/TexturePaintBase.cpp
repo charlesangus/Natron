@@ -3537,14 +3537,24 @@ TexturePaintBase::buildTiles(double time,
         if (!overlapsFound) {
             overlapsFound = true;
             QStringList pairs;
+            QStringList selfOverlapping;
             for (const USDTexturePaintCache::MeshPair& pair : overlaps) {
-                pairs.push_back(tr("%1 and %2").arg(QString::fromUtf8(pair.first.GetString().c_str()), QString::fromUtf8(pair.second.GetString().c_str())));
+                if (pair.first == pair.second) {
+                    selfOverlapping.push_back(QString::fromUtf8(pair.first.GetString().c_str()));
+                } else {
+                    pairs.push_back(tr("%1 and %2").arg(QString::fromUtf8(pair.first.GetString().c_str()), QString::fromUtf8(pair.second.GetString().c_str())));
+                }
             }
             QStringList lines;
             if (!pairs.isEmpty()) {
                 lines.push_back(tr("The UV layouts of these meshes overlap in tile %1, so their paint lands on each other: %2.")
                                     .arg(tile)
                                     .arg(pairs.join(QString::fromUtf8("; "))));
+            }
+            if (!selfOverlapping.isEmpty()) {
+                lines.push_back(tr("Faces of these meshes share texels in tile %1, so paint on one face shows on every face sharing them; give them a non-overlapping UV layout to paint them apart: %2.")
+                                    .arg(tile)
+                                    .arg(selfOverlapping.join(QString::fromUtf8("; "))));
             }
             if (!resampled.isEmpty()) {
                 lines.push_back(tr("Baked inputs of another size than the Tile Resolution, %1, are resampled to it: %2.")

@@ -307,15 +307,23 @@ public:
                  const BakeArgs& args,
                  std::string* errorMessage) WARN_UNUSED_RETURN;
 
+    // Scores a point a texel could stand for, by its world position and face normal.
+    typedef std::function<float(const PXR_NS::GfVec3f& position, const PXR_NS::GfVec3f& normal)> TexelScore;
+
     /**
      * @brief bakeUV()'s buffers over rows [firstRow, firstRow + rowCount) of the tile alone:
      * buffers->height is rowCount, and element x + y * width is texel (x, firstRow + y) of the
      * tile. False with *errorMessage empty when args.cancelled returned true.
+     *
+     * Where faces overlap in UV, a texel stands for the last face drawn there unless score is
+     * given: then it stands for the face whose point scores highest, the later one on a tie. score
+     * is called from several threads at once, and only for texels more than one face covers.
      **/
     bool bakeRows(int firstRow,
                   int rowCount,
                   BakeBuffers* buffers,
-                  std::string* errorMessage) const WARN_UNUSED_RETURN;
+                  std::string* errorMessage,
+                  const TexelScore& score = TexelScore()) const WARN_UNUSED_RETURN;
 
 private:
     struct Data;

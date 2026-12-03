@@ -26,22 +26,31 @@
 #include "USDTexturePaint.h"
 
 #include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cinttypes>
+#include <cstdio>
 #include <filesystem>
 #include <iterator>
 #include <memory>
 #include <set>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include <QCoreApplication>
 #include <QObject>
 #include <QString>
 #include <QStringList>
+#include <QThread>
 
 #include "Engine/AppInstance.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/PaintMeshSource.h"
@@ -354,13 +363,244 @@ USDTexturePaint::getBakedInputPath(const std::string& purpose,
     return path;
 }
 
+namespace {
+const char kLookBasePrefix[] = "lookbase_";
+
+// The key and tile of a look base file name; false for any other file.
+bool
+parseLookBaseFileName(const std::string& name,
+                      U64* key,
+                      int* tile)
+{
+    const std::size_t prefix = sizeof(kLookBasePrefix) - 1;
+    const std::string suffix(".exr");
+    if ((name.size() < prefix + 16 + 2 + suffix.size()) || (name.compare(0, prefix, kLookBasePrefix) != 0) || (name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) || (name[prefix + 16] != '.')) {
+        return false;
+    }
+    const std::string hex = name.substr(prefix, 16);
+    const std::string digits = name.substr(prefix + 17, name.size() - suffix.size() - prefix - 17);
+    if (digits.empty() || (digits.size() > 9) || !std::all_of(hex.begin(), hex.end(), [](char c) { return std::isxdigit((unsigned char)c) != 0; }) || !std::all_of(digits.begin(), digits.end(), [](char c) { return std::isdigit((unsigned char)c) != 0; })) {
+        return false;
+    }
+    *key = (U64)std::stoull(hex, nullptr, 16);
+    *tile = std::stoi(digits);
+
+    return true;
+}
+
+// Whether a mesh's UsdPreviewSurface takes its diffuseColor from a texture, which the constant base cannot show.
+bool
+hasTexturedDiffuse(const PXR_NS::UsdStageRefPtr& stage,
+                   const std::vector<PXR_NS::SdfPath>& meshes)
+{
+    for (const PXR_NS::SdfPath& path : meshes) {
+        const PXR_NS::UsdPrim prim = stage->GetPrimAtPath(path);
+        if (!prim) {
+            continue;
+        }
+        const PXR_NS::UsdShadeMaterial material = PXR_NS::UsdShadeMaterialBindingAPI(prim).ComputeBoundMaterial(PXR_NS::UsdShadeTokens->preview);
+        if (!material) {
+            continue;
+        }
+        const PXR_NS::UsdShadeShader surface = material.ComputeSurfaceSource();
+        PXR_NS::TfToken shaderId;
+        if (!surface || !surface.GetShaderId(&shaderId) || (shaderId != PXR_NS::TfToken("UsdPreviewSurface"))) {
+            continue;
+        }
+        const PXR_NS::UsdShadeInput diffuse = surface.GetInput(PXR_NS::TfToken("diffuseColor"));
+        if (diffuse && diffuse.HasConnectedSource()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+} // anonymous namespace
+
+U64
+USDTexturePaint::getLookBaseKey(double textureTime) const
+{
+    ContentHasher hasher;
+    const NodePtr node = getNode();
+    const NodePtr input = node ? node->getInput(meshInput()) : NodePtr();
+
+    hasher.appendU64(input ? input->getHashValue() : 0);
+    hasher.appendString(getPrimPatternExpression());
+    hasher.appendString(getUvPrimvar());
+    hasher.appendI64(getTileResolution());
+    hasher.appendDouble(textureTime);
+
+    return hasher.finalize();
+}
+
+std::string
+USDTexturePaint::lookBaseFileName(const std::string& directory,
+                                  U64 key,
+                                  const std::string& tile)
+{
+    char name[64];
+    std::snprintf(name, sizeof(name), "%s%016" PRIx64 ".", kLookBasePrefix, (std::uint64_t)key);
+
+    return (std::filesystem::path(directory) / (std::string(name) + tile + ".exr")).string();
+}
+
+std::string
+USDTexturePaint::getLookBasePath(int tile,
+                                 double time) const
+{
+    std::string directory;
+    std::string ignored;
+    if (!getTileDirectory(&directory, &ignored)) {
+        return std::string();
+    }
+    const std::string path = lookBaseFileName(directory, getLookBaseKey(getTextureTime(time)), std::to_string(tile));
+    std::error_code ec;
+
+    return std::filesystem::is_regular_file(path, ec) ? path : std::string();
+}
+
 std::string
 USDTexturePaint::getBasePath(const std::string& purpose,
                              int tile,
                              double time) const
 {
-    return getBakedInputPath(purpose, tile, time);
+    const std::string baked = getBakedInputPath(purpose, tile, time);
+    if (!baked.empty() || (purpose != kUSDTexturePaintPurposeDiffuseColor)) {
+        return baked;
+    }
+
+    return getLookBasePath(tile, time);
 }
+
+bool
+USDTexturePaint::prepareBase(int tile,
+                             double time,
+                             ViewIdx view,
+                             const std::function<bool()>& cancelled,
+                             std::string* warning,
+                             std::string* error)
+{
+    if (!getBakedInputPath(kUSDTexturePaintPurposeDiffuseColor, tile, time).empty()) {
+        return true;
+    }
+    const std::function<bool()> isCancelled = [&cancelled]() {
+        return cancelled && cancelled();
+    };
+    const double textureTime = getTextureTime(time);
+    std::string directory;
+    if (!getTileDirectory(&directory, error)) {
+        return false;
+    }
+    const U64 key = getLookBaseKey(textureTime);
+
+    std::unique_lock<std::mutex> lock(_lookBaseMutex, std::defer_lock);
+    while (!lock.try_lock()) {
+        if (isCancelled()) {
+            error->clear();
+
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (_lookBaseWithoutFile.count(std::make_pair(key, 0)) || _lookBaseWithoutFile.count(std::make_pair(key, tile))) {
+        return true;
+    }
+    std::error_code ec;
+    if (std::filesystem::is_regular_file(lookBaseFileName(directory, key, std::to_string(tile)), ec)) {
+        return true;
+    }
+    // Bounded: each entry is a key nothing will ask for once the inputs change.
+    if (_lookBaseWithoutFile.size() >= 4096) {
+        _lookBaseWithoutFile.clear();
+    }
+
+    const EffectInstancePtr input = getInput(meshInput());
+    if (!input) {
+        return true;
+    }
+    AppInstancePtr app = getApp();
+    const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+    TexturePaintInputScene scene;
+    if (!openInputScene(input, textureTime, view, fps, &scene, error)) {
+        return false;
+    }
+    MaterialBake::TilesArgs args;
+    if (scene.stage) {
+        const std::string primvar = getUvPrimvar();
+        args.stage = scene.stage;
+        args.time = scene.time;
+        args.stName = PXR_NS::TfToken(primvar.empty() ? std::string("st") : primvar);
+        if (!USDTexturePaintCache::matchedMeshes(args.stage, getPrimPatternExpression(), args.stName, &args.meshes, error)) {
+            return false;
+        }
+    }
+    if (args.meshes.empty() || !hasTexturedDiffuse(args.stage, args.meshes)) {
+        _lookBaseWithoutFile.insert(std::make_pair(key, 0));
+
+        return true;
+    }
+    args.size = getTileResolution();
+    args.pathPattern = lookBaseFileName(directory, key, "<UDIM>");
+    args.purposes.insert(kMaterialBakePurposeDiffuseColor);
+    args.cancelled = cancelled;
+
+    std::vector<std::string> warnings;
+    bool lookBaked = false;
+    const auto bakeLookBase = [&]() {
+        LiveTextureStore::instance().prepare(SceneOps::getLiveTextures(scene.scene), textureTime, cancelled);
+        if (isCancelled()) {
+            error->clear();
+
+            return;
+        }
+        std::unique_ptr<MaterialBake::Backend> backend = MaterialBake::createPreviewSurfaceBackend();
+        std::vector<MaterialBake::BakedFile> files;
+        lookBaked = MaterialBake::bakeTiles(*backend, args, &files, &warnings, error);
+    };
+    // Live textures never render on the main thread, which would bake their stand-in colour.
+    QCoreApplication* application = QCoreApplication::instance();
+    if (application && (QThread::currentThread() == application->thread())) {
+        std::thread worker(bakeLookBase);
+        worker.join();
+    } else {
+        bakeLookBase();
+    }
+    if (!lookBaked && error->empty()) {
+        return false;
+    }
+    if (!lookBaked) {
+        *warning = tr("The look of the meshes could not be baked, so the texture starts from their constant colour: %1")
+                       .arg(QString::fromStdString(*error))
+                       .toStdString();
+        error->clear();
+        _lookBaseWithoutFile.insert(std::make_pair(key, 0));
+
+        return true;
+    }
+    for (const std::string& line : warnings) {
+        *warning += (warning->empty() ? std::string() : std::string("\n")) + line;
+    }
+    if (!std::filesystem::is_regular_file(lookBaseFileName(directory, key, std::to_string(tile)), ec)) {
+        _lookBaseWithoutFile.insert(std::make_pair(key, tile));
+    }
+    // A Static texture has one look base; an Animated one keeps one per frame.
+    if (getTextureMode() != eTextureModeAnimated) {
+        std::vector<std::filesystem::path> stale;
+        for (std::filesystem::directory_iterator it(directory, ec), end; !ec && (it != end); it.increment(ec)) {
+            U64 fileKey = 0;
+            int fileTile = 0;
+            if (parseLookBaseFileName(it->path().filename().string(), &fileKey, &fileTile) && (fileKey != key)) {
+                stale.push_back(it->path());
+            }
+        }
+        for (const std::filesystem::path& file : stale) {
+            std::error_code removeError;
+            std::filesystem::remove(file, removeError);
+        }
+    }
+
+    return true;
+} // USDTexturePaint::prepareBase
 
 std::string
 USDTexturePaint::getViewBaseFiles(double time) const
@@ -373,6 +613,19 @@ USDTexturePaint::getViewBaseFiles(double time) const
     tiles.insert(recorded.begin(), recorded.end());
     recorded = getBakedOutputTiles();
     tiles.insert(recorded.begin(), recorded.end());
+    std::string directory;
+    std::string ignored;
+    if (getTileDirectory(&directory, &ignored)) {
+        const U64 key = getLookBaseKey(getTextureTime(time));
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(directory, ec), end; !ec && (it != end); it.increment(ec)) {
+            U64 fileKey = 0;
+            int fileTile = 0;
+            if (parseLookBaseFileName(it->path().filename().string(), &fileKey, &fileTile) && (fileKey == key)) {
+                tiles.insert(fileTile);
+            }
+        }
+    }
 
     std::string lines;
     for (int tile : tiles) {

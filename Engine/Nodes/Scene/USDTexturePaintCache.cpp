@@ -268,10 +268,21 @@ composeTile(const TileArgs& args,
             }
             const PXR_NS::GfVec3f color = paintMeshes ? meshSource->constantBase(m) : PXR_NS::GfVec3f(0.f);
             const std::uint32_t self = (std::uint32_t)m + 1;
+            // Only called on texels a second face reaches, at least twice for each.
+            std::atomic<std::size_t> faceOverlaps(0);
+            std::size_t covered = 0;
+            SceneRaster::UVLayout::TexelScore countOverlaps;
+            if (overlaps) {
+                countOverlaps = [&faceOverlaps](const PXR_NS::GfVec3f& /*position*/, const PXR_NS::GfVec3f& /*normal*/) -> float {
+                    faceOverlaps.fetch_add(1, std::memory_order_relaxed);
+
+                    return 0.f;
+                };
+            }
             SceneRaster::BakeBuffers buffers;
             for (int firstRow = 0; firstRow < args.size; firstRow += kBandRows) {
                 const int rows = std::min(kBandRows, args.size - firstRow);
-                if (!layout.bakeRows(firstRow, rows, &buffers, error)) {
+                if (!layout.bakeRows(firstRow, rows, &buffers, error, countOverlaps)) {
                     return false;
                 }
                 const std::size_t offset = (std::size_t)firstRow * (std::size_t)args.size;
@@ -284,6 +295,7 @@ composeTile(const TileArgs& args,
                         continue;
                     }
                     const std::size_t i = offset + j;
+                    ++covered;
                     if (overlaps) {
                         const std::uint32_t previous = wide ? owner32[i] : (std::uint32_t)owner16[i];
                         if ((previous != 0) && (previous != self)) {
@@ -303,6 +315,9 @@ composeTile(const TileArgs& args,
                         out[3] = 1.f;
                     }
                 }
+            }
+            if (overlaps && (faceOverlaps.load() / 2 * 100 > covered)) {
+                pairs.insert(std::make_pair(self - 1, self - 1));
             }
         }
         if (overlaps) {

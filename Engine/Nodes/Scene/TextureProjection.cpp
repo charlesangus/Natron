@@ -330,7 +330,13 @@ projectSource(const PaintMeshSource* source,
 
     SceneRaster::UVLayout layout;
     SceneRaster::BakeBuffers bake;
-    if (!source->prepareLayout(target, bakeArgsOf(args), &layout, errorMessage) || !layout.bakeRows(0, args.height, &bake, errorMessage)) {
+    // Faces that share texels (a cube's six full-square faces): the texel takes the one the camera sees.
+    const SceneRaster::UVLayout::TexelScore seen = [&viewer](const PXR_NS::GfVec3f& position, const PXR_NS::GfVec3f& normal) -> float {
+        double fx, fy;
+
+        return viewer.sees(position, normal, &fx, &fy) ? 0.f : -1.f;
+    };
+    if (!source->prepareLayout(target, bakeArgsOf(args), &layout, errorMessage) || !layout.bakeRows(0, args.height, &bake, errorMessage, seen)) {
         return false;
     }
 
@@ -405,6 +411,18 @@ projectSourceOver(const PaintMeshSource* source,
     if (args.edgeDilation > 0) {
         gutter.assign((std::size_t)args.width * (std::size_t)args.height, eGutterFree);
     }
+    // Faces that share texels (a cube's six full-square faces): the texel takes the seen face with
+    // the most paint, so a stroke is not lost to a hidden face drawn after the painted one.
+    const SceneRaster::UVLayout::TexelScore painted = [&viewer, &maskSource](const PXR_NS::GfVec3f& position, const PXR_NS::GfVec3f& normal) -> float {
+        double fx, fy;
+        if (!viewer.sees(position, normal, &fx, &fy)) {
+            return -1.f;
+        }
+        float m = 0.f;
+        Resampler::interpolate(Resampler::eFilterBilinear, false, fx, fy, maskSource, EdgeMode::Stretch, &m);
+
+        return m;
+    };
     for (std::size_t target = 0; target < source->targets().size(); ++target) {
         SceneRaster::UVLayout layout;
         if (!source->prepareLayout(target, bakeArgsOf(args), &layout, errorMessage)) {
@@ -413,7 +431,7 @@ projectSourceOver(const PaintMeshSource* source,
         SceneRaster::BakeBuffers bake;
         for (int firstRow = 0; firstRow < args.height; firstRow += kBandRows) {
             const int rows = std::min(kBandRows, args.height - firstRow);
-            if (!layout.bakeRows(firstRow, rows, &bake, errorMessage)) {
+            if (!layout.bakeRows(firstRow, rows, &bake, errorMessage, painted)) {
                 return false;
             }
             std::atomic<bool> stop(false);

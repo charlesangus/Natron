@@ -6,7 +6,10 @@ brushes of RotoPaint, into one UDIM texture set. Prim Pattern names the meshes
 prims that are not meshes are ignored). All the matched meshes share the one
 texture set, laid out by the UV Primvar (`st` by default): tile 1001 covers 0
 to 1 in u and v, each tile further in u adds 1 and each row up in v adds 10.
-Their UV layouts should not overlap.
+Their UV layouts should not overlap, and neither should the faces of one mesh:
+faces that share texels (the six faces of a USDCube all cover the whole of tile
+1001) show the same paint, and a stroke lands where the session's camera sees
+it. The node warns, naming the meshes, when either happens.
 
 GeoTexturePaint is the sibling that paints the polygons of a geometry input, with no GeoToUSD hop.
 
@@ -63,6 +66,10 @@ Controls:
 - Bake Inputs Path: the files the input scene's look is baked into, one per tile,
   with a `<UDIM>` token for the tile number. They are the base strokes are
   painted over. The default is `[Project]/textures/usdTexturePaint_inputs.<UDIM>.exr`.
+  Before any Bake Inputs, the base is each mesh's constant UsdPreviewSurface
+  diffuseColor, else grey 0.18; when a matched mesh's diffuseColor comes from a
+  texture, the node bakes the meshes' diffuseColor into its cache instead, and
+  bakes it again whenever the scene input changes.
 - Bake Output Path: the files the painted texture is baked into, one per tile,
   with a `<UDIM>` token. A bake renders and freezes the sessions there are when
   it starts, not those there were when it was queued; strokes painted after it
@@ -76,8 +83,8 @@ Controls:
   while another node is baking the same files.
 - Output Tile: the UDIM tile the node outputs as its image (1001 by default).
 
-The node does not yet render: its output is transparent black, the size of one
-tile.
+The node's output is Output Tile's texture: the base with every session laid
+over it, the size of one tile.
 
 Paint through:
 

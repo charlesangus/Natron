@@ -97,7 +97,9 @@
 #include "Engine/Nodes/Scene/TexelPages.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDCard.h"
+#include "Engine/Nodes/Scene/USDCube.h"
 #include "Engine/Nodes/Scene/USDLayerMaterial.h"
+#include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDTexturePaint.h"
@@ -6098,4 +6100,105 @@ TEST_F(USDTexturePaintTest, AbortedPaintThroughPreviewReturnsAtOnce)
     const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     EXPECT_FALSE(effect->renderPaintThroughPreview(this, 1, viewCamera(), 1024, 1024, 1., abortInfo, &rgba));
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
+}
+
+namespace {
+// One mesh of two faces sharing all of st: the front at z = 0.5 facing viewCamera(), then the
+// back at z = -0.5 facing away, drawn last.
+const char* const kFacesSharingTexels = R"usda(#usda 1.0
+(
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    def Mesh "Box"
+    {
+        int[] faceVertexCounts = [4, 4]
+        int[] faceVertexIndices = [0, 1, 2, 3, 4, 5, 6, 7]
+        point3f[] points = [(-1, -1, 0.5), (1, -1, 0.5), (1, 1, 0.5), (-1, 1, 0.5), (-1, -1, -0.5), (-1, 1, -0.5), (1, 1, -0.5), (1, -1, -0.5)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1), (0, 0), (0, 1), (1, 1), (1, 0)] (
+            interpolation = "faceVarying"
+        )
+    }
+}
+)usda";
+
+bool
+isNeutralGrey(const BufferPixel& pixel)
+{
+    return (std::abs(pixel.rgba[0] - 0.18f) < 1e-3f) && (std::abs(pixel.rgba[1] - 0.18f) < 1e-3f) && (std::abs(pixel.rgba[2] - 0.18f) < 1e-3f);
+}
+} // anonymous namespace
+
+TEST_F(USDTexturePaintTest, PaintLandsOnTheSeenFaceWhereFacesShareTexels)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, kFacesSharingTexels, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    setColor(addBrushStroke(paint, session, eRotoStrokeTypeSolid, "front", 0.5, 0.5), 0., 1., 0.);
+
+    ImagePtr tile = renderTile(paint);
+    ASSERT_TRUE(bool(tile));
+    expectColor(texelAt(tile, 0.5, 0.5), 0.f, 1.f, 0.f, 1.f, "under the stroke, on the front face");
+    expectColor(texelAt(tile, 0.05, 0.05), 0.18f, 0.18f, 0.18f, 1.f, "away from the stroke");
+
+    QString message;
+    int type = -1;
+    paint->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("/World/Box"))) << message.toStdString();
+}
+
+TEST_F(USDTexturePaintTest, CheckerboardCubeShowsThePaintOverTheCheckerboardAfterTheSessionBake)
+{
+    NodePtr checker = createNode(QString::fromUtf8(PLUGINID_NATRON_CHECKERBOARD));
+    NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDPREVIEWSURFACE));
+    NodePtr cube = createNode(QString::fromUtf8(PLUGINID_NATRON_USDCUBE));
+    NodePtr paint = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    ASSERT_TRUE(checker && material && cube && paint);
+    ASSERT_TRUE(material->connectInput(checker, kUSDPreviewSurfaceInputDiffuseColor));
+    ASSERT_TRUE(cube->connectInput(material, 0));
+    connectNodes(cube, paint, 0, true);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect);
+    useSmallTiles(paint);
+
+    // The unit cube's front face fills a quarter of viewCamera()'s height; the dab covers the
+    // middle of it, which is the middle of the face's st, shared by all six faces.
+    RotoLayerPtr session = effect->addSession(viewCamera());
+    ASSERT_TRUE(bool(session));
+    setColor(addBrushStroke(paint, session, eRotoStrokeTypeSolid, "dab", 0.5, 0.5), 0., 1., 0.);
+    ASSERT_TRUE(effect->enqueueSessionBake(session, 1., ViewIdx(0)));
+    ASSERT_TRUE(pumpUntil([&]() { return !effect->isBaking(); }, 60000));
+    EXPECT_FALSE(effect->isSessionBakePending(session));
+
+    SceneDisplaySource source;
+    ASSERT_TRUE(paint->getEffectInstance()->getSceneDisplaySource(1., ViewIdx(0), &source));
+    ASSERT_TRUE(source.bindOutput.has_value());
+    ASSERT_FALSE(source.bindOutput->textures.empty());
+    EXPECT_EQ(std::string("rgba"), source.bindOutput->textures[0].imageLayer);
+    EXPECT_EQ(std::string(kUSDTexturePaintPurposeDiffuseColor), source.bindOutput->textures[0].surfaceInput);
+
+    ImagePtr tile = renderTile(paint);
+    ASSERT_TRUE(bool(tile));
+    expectColor(texelAt(tile, 0.5, 0.5), 0.f, 1.f, 0.f, 1.f, "under the stroke");
+
+    // Away from the stroke the checkerboard shows, not the grey of a mesh without a constant colour.
+    std::vector<BufferPixel> away;
+    for (int k = 0; k <= 25; ++k) {
+        away.push_back(texelAt(tile, 0.05 + 0.01 * k, 0.1));
+    }
+    bool varies = false;
+    for (const BufferPixel& pixel : away) {
+        EXPECT_FALSE(isNeutralGrey(pixel)) << pixel.rgba[0] << ", " << pixel.rgba[1] << ", " << pixel.rgba[2];
+        EXPECT_NEAR(1.f, pixel.rgba[3], 1e-3);
+        for (int c = 0; c < 3; ++c) {
+            varies = varies || (std::abs(pixel.rgba[c] - away.front().rgba[c]) > 0.05f);
+        }
+    }
+    EXPECT_TRUE(varies) << "the checkerboard's squares";
 }

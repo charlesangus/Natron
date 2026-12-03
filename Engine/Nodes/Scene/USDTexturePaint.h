@@ -28,7 +28,10 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <memory>
+#include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -187,9 +190,21 @@ protected:
                                 std::shared_ptr<const PaintMeshSource>* source,
                                 std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::string getUvPrimvar() const OVERRIDE FINAL WARN_UNUSED_RETURN;
-    // The Bake Inputs file of purpose at tile, as getBakedInputPath().
+    // The Bake Inputs file of purpose at tile, as getBakedInputPath(), else the look base's.
     virtual std::string getBasePath(const std::string& purpose, int tile, double time) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::string getViewBaseFiles(double time) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    /**
+     * @brief Without Bake Inputs files, and when a matched mesh's UsdPreviewSurface takes its
+     * diffuseColor from a texture, bakes the matched meshes' diffuseColor as Bake Inputs would
+     * into the look base files of the tile cache directory, so the tiles start from what the
+     * meshes look like instead of grey. Otherwise the tiles keep the meshes' constant colour.
+     **/
+    virtual bool prepareBase(int tile,
+                             double time,
+                             ViewIdx view,
+                             const std::function<bool()>& cancelled,
+                             std::string* warning,
+                             std::string* error) OVERRIDE FINAL;
     virtual std::vector<std::string> getBaseFiles() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::vector<KnobStringPtr> getBaseRecordKnobs() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::vector<KnobOutputFilePtr> getBasePathKnobs() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -220,6 +235,13 @@ private:
                         TexturePaintInputScene* scene,
                         std::string* error) const WARN_UNUSED_RETURN;
 
+    // What the look base of time depends on, which its files are named by.
+    U64 getLookBaseKey(double textureTime) const WARN_UNUSED_RETURN;
+    // The look base file of key at tile, which may be "<UDIM>".
+    static std::string lookBaseFileName(const std::string& directory, U64 key, const std::string& tile) WARN_UNUSED_RETURN;
+    // The look base file of tile at time, empty when there is none.
+    std::string getLookBasePath(int tile, double time) const WARN_UNUSED_RETURN;
+
     PrimSelector _primPattern;
     KnobStringWPtr _uvPrimvar;
     KnobOutputFileWPtr _bakeInputsPath;
@@ -227,6 +249,11 @@ private:
     // What the last Bake Inputs wrote, saved with the project, so the tiles keep painting over
     // those files and their cache key changes with each bake.
     KnobStringWPtr _bakedInputs;
+    // Held while a look base is checked for or baked.
+    std::mutex _lookBaseMutex;
+    // The look base keys and tiles known to bake no file: tile 0 for a key whose meshes have no
+    // textured diffuseColor, which bakes nothing.
+    std::set<std::pair<U64, int>> _lookBaseWithoutFile;
 };
 
 NATRON_NAMESPACE_EXIT

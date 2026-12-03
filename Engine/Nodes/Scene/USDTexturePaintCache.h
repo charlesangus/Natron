@@ -124,7 +124,8 @@ typedef std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath> MeshPair;
  * @brief The tile args gives, of the colour plane when colour is set and of another plane
  * otherwise, with sessions laid over the base in order, into *rgba: size * size RGBA texels,
  * row-major and bottom-up. When overlaps is given it receives each pair of meshes whose UV
- * layouts cover a same texel of the tile, the earlier mesh first. False with *error set when a
+ * layouts cover a same texel of the tile, the earlier mesh first, and a mesh paired with itself
+ * when more than 1% of the texels it covers are covered by more than one of its faces. False with *error set when a
  * mesh cannot be baked, a buffer cannot be rendered, or a projection fails; false with *error
  * empty once args.cancelled returns true.
  *

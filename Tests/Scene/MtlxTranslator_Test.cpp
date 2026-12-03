@@ -105,39 +105,43 @@ testLibrary()
     return library;
 }
 
-class SetBackend : public MtlxBackend {
-public:
-    std::set<std::string> atomic;
-    std::set<std::string> direct;
-    std::set<std::string> rejected;
+const char* const kSurfaceTerminal = "test_surface_terminal";
 
-    bool isAtomic(const std::string& nodeDef) const override
-    {
-        return atomic.count(nodeDef) != 0;
-    }
-
-    bool mapsDirectly(const std::string& nodeDef) const override
-    {
-        return direct.count(nodeDef) != 0;
-    }
-
-    bool rejectsCategory(const std::string& category) const override
-    {
-        return rejected.count(category) != 0;
-    }
-};
-
-// Every nodedef MaterialX implements natively rather than with a nodegraph, which is what a
-// renderer with a full MaterialX code generator would take.
-SetBackend
-nativeBackend()
+MtlxNodeMapping
+identity(const std::string& nodeDef, bool direct = false)
 {
-    SetBackend backend;
+    MtlxNodeMapping mapping;
+    mapping.target = nodeDef;
+    mapping.direct = direct;
+    return mapping;
+}
+
+MtlxNetwork
+flatFallback()
+{
+    MtlxNetwork network;
+    MtlxNode flat;
+    flat.nodeDef = "test_flat";
+    flat.parameters["colour"] = MtlxParameter { VtValue(MtlxBackend::fallbackColour()), "color3", std::string() };
+    network.nodes["Fallback"] = flat;
+    network.terminals[kSurfaceTerminal] = MtlxConnection { "Fallback", "out" };
+    return network;
+}
+
+// Every nodedef MaterialX implements natively rather than with a nodegraph, mapped to itself, which
+// is what a renderer with a full MaterialX code generator would take.
+MtlxBackend
+nativeBackend(const std::set<std::string>& unmapped = std::set<std::string>())
+{
+    MtlxBackend backend("natron_test");
     for (const MaterialX::NodeDefPtr& nodeDef : testLibrary().document()->getNodeDefs()) {
-        if (MtlxLibrary::hasImplementation(nodeDef) && !MtlxLibrary::graphImplementation(nodeDef)) {
-            backend.atomic.insert(nodeDef->getQualifiedName(nodeDef->getName()));
+        const std::string name = nodeDef->getQualifiedName(nodeDef->getName());
+        if (MtlxLibrary::hasImplementation(nodeDef) && !MtlxLibrary::graphImplementation(nodeDef) && unmapped.count(name) == 0) {
+            backend.map(name, identity(name));
         }
     }
+    backend.setTerminal(MtlxTerminal::Surface, "surface");
+    backend.setFallback(flatFallback());
     return backend;
 }
 
@@ -220,7 +224,7 @@ TEST(MtlxTranslator, StandardSurfaceInlinesToAtomicNodes)
     HdMaterialNetwork2 network = surfaceNetwork();
     addUpstream(network, "/Mat/Checker", "ND_checkerboard_color3", "coat_color");
     network.nodes[SdfPath("/Mat/Checker")].parameters[TfToken("uvtiling")] = VtValue(GfVec2f(8.0f, 8.0f));
-    const SetBackend backend = nativeBackend();
+    const MtlxBackend backend = nativeBackend();
 
     const MtlxTranslation translation = translate(network, backend);
 
@@ -231,7 +235,7 @@ TEST(MtlxTranslator, StandardSurfaceInlinesToAtomicNodes)
     bool texcoord = false;
     bool tiling = false;
     for (const auto& node : translation.network.nodes) {
-        EXPECT_EQ(1u, backend.atomic.count(node.second.nodeDef)) << node.first << ' ' << node.second.nodeDef;
+        EXPECT_TRUE(backend.isAtomic(node.second.nodeDef)) << node.first << ' ' << node.second.nodeDef;
         EXPECT_NE("standard_surface", node.second.category) << node.first;
         EXPECT_NE("checkerboard", node.second.category) << node.first;
         texcoord = texcoord || node.second.category == "texcoord";
@@ -250,8 +254,8 @@ TEST(MtlxTranslator, DirectlyMappedSurfaceStaysWhole)
 {
     HdMaterialNetwork2 network = surfaceNetwork();
     addUpstream(network, "/Mat/Checker", "ND_checkerboard_color3", "coat_color");
-    SetBackend backend = nativeBackend();
-    backend.direct.insert("ND_standard_surface_surfaceshader");
+    MtlxBackend backend = nativeBackend();
+    backend.map("ND_standard_surface_surfaceshader", identity("ND_standard_surface_surfaceshader", true));
 
     const MtlxTranslation translation = translate(network, backend);
 
@@ -277,8 +281,8 @@ TEST(MtlxTranslator, CustomNodeGraphInlines)
     HdMaterialNetwork2 network = surfaceNetwork();
     addUpstream(network, "/Mat/Graph/Double", "ND_natron_test_double_float", "specular_roughness");
     network.nodes[SdfPath("/Mat/Graph/Double")].parameters[TfToken("in")] = VtValue(0.4f);
-    SetBackend backend = nativeBackend();
-    backend.direct.insert("ND_standard_surface_surfaceshader");
+    MtlxBackend backend = nativeBackend();
+    backend.map("ND_standard_surface_surfaceshader", identity("ND_standard_surface_surfaceshader", true));
 
     const MtlxTranslation translation = translate(network, backend);
 
@@ -335,10 +339,9 @@ TEST(MtlxTranslator, RejectedCategoryIsNotInlined)
 {
     HdMaterialNetwork2 network = surfaceNetwork();
     addUpstream(network, "/Mat/Blur", "ND_blur_float", "specular_roughness");
-    SetBackend backend = nativeBackend();
-    backend.atomic.erase("ND_blur_float");
-    backend.direct.insert("ND_standard_surface_surfaceshader");
-    backend.rejected.insert("blur");
+    MtlxBackend backend = nativeBackend();
+    backend.map("ND_standard_surface_surfaceshader", identity("ND_standard_surface_surfaceshader", true));
+    backend.reject("blur");
 
     const MtlxTranslation translation = translate(network, backend);
 
@@ -346,4 +349,234 @@ TEST(MtlxTranslator, RejectedCategoryIsNotInlined)
     EXPECT_TRUE(translation.network.nodes.empty());
     EXPECT_TRUE(hasUntranslatable(translation, MtlxUntranslatable::Reason::Rejected, "/Mat/Blur", "ND_blur_float"))
         << describe(translation);
+}
+
+namespace {
+
+// The standard_surface as the test renderer's own shader, under native input names, with one input
+// it only approximates.
+MtlxBackend
+surfaceBackend()
+{
+    MtlxBackend backend = nativeBackend();
+    backend.setTerminal(MtlxTerminal::Surface, kSurfaceTerminal);
+
+    MtlxNodeMapping surface;
+    surface.target = "test_surface";
+    surface.direct = true;
+    surface.inputs["base_color"].name = "diffuse";
+    surface.inputs["base"].name = "weight";
+    surface.inputs["base"].scale = 0.5f;
+    surface.inputs["specular_color"].name = "tint";
+    surface.inputs["specular_color"].swizzle = "y1";
+    surface.inputs["specular_roughness"].name = "roughness";
+    surface.inputs["coat"].drop = true;
+    surface.inputs["specular_anisotropy"].approximate = true;
+    surface.outputs["out"] = "bsdf";
+    surface.constants["model"] = MtlxParameter { VtValue(std::string("test")), "string", std::string() };
+    backend.map("ND_standard_surface_surfaceshader", surface);
+
+    MtlxNodeMapping multiply;
+    multiply.expand = [](MtlxExpansion& e) {
+        const auto in1 = e.source().parameters.find("in1");
+        const auto in2 = e.source().parameters.find("in2");
+        if (in1 == e.source().parameters.end() || in2 == e.source().parameters.end()) {
+            return e.fail("needs constant inputs");
+        }
+        MtlxNode value;
+        value.nodeDef = "test_value";
+        value.parameters["value"] = in2->second;
+        const std::string valueName = e.addNode("value", value);
+        MtlxNode product;
+        product.nodeDef = "test_math";
+        product.parameters["operation"] = MtlxParameter { VtValue(std::string("multiply")), "string", std::string() };
+        product.parameters["a"] = in1->second;
+        product.connections["b"] = MtlxConnection { valueName, "out" };
+        const std::string productName = e.addNode(std::string(), product);
+        e.setOutput("out", MtlxConnection { productName, "result" });
+        return true;
+    };
+    backend.map("ND_multiply_float", multiply);
+    return backend;
+}
+
+HdMaterialNetwork2
+twoNodeNetwork()
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    HdMaterialNode2& surface = network.nodes[SdfPath("/Mat/Surface")];
+    surface.parameters[TfToken("base")] = VtValue(1.0f);
+    surface.parameters[TfToken("specular_color")] = VtValue(GfVec3f(0.25f, 0.5f, 0.75f));
+    addUpstream(network, "/Mat/Mul", "ND_multiply_float", "specular_roughness");
+    network.nodes[SdfPath("/Mat/Mul")].parameters[TfToken("in1")] = VtValue(0.5f);
+    network.nodes[SdfPath("/Mat/Mul")].parameters[TfToken("in2")] = VtValue(3.0f);
+    return network;
+}
+
+template <class T>
+bool
+parameterIs(const MtlxNode& node, const std::string& name, const T& expected)
+{
+    const auto it = node.parameters.find(name);
+    return it != node.parameters.end() && it->second.value.IsHolding<T>() && it->second.value.UncheckedGet<T>() == expected;
+}
+
+template <class T>
+bool
+hydraParameterIs(const HdMaterialNode2& node, const std::string& name, const T& expected)
+{
+    const auto it = node.parameters.find(TfToken(name));
+    return it != node.parameters.end() && it->second.IsHolding<T>() && it->second.UncheckedGet<T>() == expected;
+}
+
+} // namespace
+
+TEST(MtlxTranslator, MapsRenamedInputsAndExpandsSubgraph)
+{
+    HdMaterialNetwork2 network = twoNodeNetwork();
+    const MtlxBackend backend = surfaceBackend();
+
+    const MtlxTranslation translation = translate(network, backend);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    expectWellFormed(translation.network);
+    EXPECT_TRUE(translation.approximations.empty());
+
+    ASSERT_EQ(1u, translation.network.nodes.count("Surface"));
+    const MtlxNode& surface = translation.network.nodes.at("Surface");
+    EXPECT_EQ("test_surface", surface.nodeDef);
+    EXPECT_TRUE(parameterIs(surface, "diffuse", GfVec3f(0.8f, 0.2f, 0.1f)));
+    EXPECT_EQ(0u, surface.parameters.count("base_color"));
+    EXPECT_TRUE(parameterIs(surface, "weight", 0.5f));
+    EXPECT_TRUE(parameterIs(surface, "tint", GfVec2f(0.5f, 1.0f)));
+    EXPECT_EQ("vector2", surface.parameters.at("tint").type);
+    EXPECT_EQ(0u, surface.parameters.count("coat"));
+    EXPECT_TRUE(parameterIs(surface, "model", std::string("test")));
+    EXPECT_EQ(0u, surface.connections.count("specular_roughness"));
+    ASSERT_EQ(1u, surface.connections.count("roughness"));
+    EXPECT_EQ("Mul", surface.connections.at("roughness").node);
+    EXPECT_EQ("result", surface.connections.at("roughness").output);
+
+    ASSERT_EQ(1u, translation.network.nodes.count("Mul"));
+    const MtlxNode& product = translation.network.nodes.at("Mul");
+    EXPECT_EQ("test_math", product.nodeDef);
+    EXPECT_TRUE(parameterIs(product, "a", 0.5f));
+    ASSERT_EQ(1u, product.connections.count("b"));
+    const std::string valueName = product.connections.at("b").node;
+    ASSERT_EQ(1u, translation.network.nodes.count(valueName));
+    EXPECT_EQ("test_value", translation.network.nodes.at(valueName).nodeDef);
+    EXPECT_TRUE(parameterIs(translation.network.nodes.at(valueName), "value", 3.0f));
+
+    ASSERT_EQ(1u, translation.network.terminals.size());
+    ASSERT_EQ(1u, translation.network.terminals.count(kSurfaceTerminal));
+    EXPECT_EQ("Surface", translation.network.terminals.at(kSurfaceTerminal).node);
+    EXPECT_EQ("bsdf", translation.network.terminals.at(kSurfaceTerminal).output);
+}
+
+TEST(MtlxTranslator, WritesMappedNetworkBack)
+{
+    HdMaterialNetwork2 network = twoNodeNetwork();
+    const MtlxBackend backend = surfaceBackend();
+    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
+
+    const MtlxTranslation translation = MtlxTranslator(backend, testLibrary()).translateInPlace(&networkInterface);
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_EQ(translation.network.nodes.size(), network.nodes.size());
+    EXPECT_EQ(0u, network.nodes.count(SdfPath("/Mat/Surface")));
+    EXPECT_EQ(0u, network.nodes.count(SdfPath("/Mat/Mul")));
+    ASSERT_EQ(1u, network.nodes.count(SdfPath("Surface")));
+    const HdMaterialNode2& surface = network.nodes.at(SdfPath("Surface"));
+    EXPECT_EQ(TfToken("test_surface"), surface.nodeTypeId);
+    EXPECT_TRUE(hydraParameterIs(surface, "diffuse", GfVec3f(0.8f, 0.2f, 0.1f)));
+    EXPECT_TRUE(hydraParameterIs(surface, "weight", 0.5f));
+    const auto roughness = surface.inputConnections.find(TfToken("roughness"));
+    ASSERT_TRUE(roughness != surface.inputConnections.end());
+    ASSERT_EQ(1u, roughness->second.size());
+    EXPECT_EQ(SdfPath("Mul"), roughness->second.front().upstreamNode);
+    EXPECT_EQ(TfToken("result"), roughness->second.front().upstreamOutputName);
+    ASSERT_EQ(1u, network.nodes.count(SdfPath("Mul")));
+    EXPECT_EQ(TfToken("test_math"), network.nodes.at(SdfPath("Mul")).nodeTypeId);
+
+    ASSERT_EQ(1u, network.terminals.size());
+    const auto terminal = network.terminals.find(TfToken(kSurfaceTerminal));
+    ASSERT_TRUE(terminal != network.terminals.end());
+    EXPECT_EQ(SdfPath("Surface"), terminal->second.upstreamNode);
+    EXPECT_EQ(TfToken("bsdf"), terminal->second.upstreamOutputName);
+}
+
+TEST(MtlxTranslator, UnmappedNodeWritesFallback)
+{
+    HdMaterialNetwork2 network = surfaceNetwork();
+    addUpstream(network, "/Mat/Mul", "ND_multiply_float", "specular_roughness");
+    MtlxBackend backend = nativeBackend(std::set<std::string> { "ND_multiply_float" });
+    backend.map("ND_standard_surface_surfaceshader", identity("ND_standard_surface_surfaceshader", true));
+    backend.setTerminal(MtlxTerminal::Surface, kSurfaceTerminal);
+    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
+
+    const MtlxTranslation translation = MtlxTranslator(backend, testLibrary()).translateInPlace(&networkInterface);
+
+    EXPECT_FALSE(translation.translated());
+    EXPECT_TRUE(translation.network.nodes.empty());
+    EXPECT_TRUE(translation.approximations.empty());
+    bool named = false;
+    for (const MtlxUntranslatable& u : translation.untranslatable) {
+        named = named || (u.node == "/Mat/Mul" && u.nodeDef == "ND_multiply_float");
+    }
+    EXPECT_TRUE(named) << describe(translation);
+
+    ASSERT_EQ(1u, network.nodes.size());
+    ASSERT_EQ(1u, network.nodes.count(SdfPath("Fallback")));
+    const HdMaterialNode2& flat = network.nodes.at(SdfPath("Fallback"));
+    EXPECT_EQ(TfToken("test_flat"), flat.nodeTypeId);
+    EXPECT_TRUE(hydraParameterIs(flat, "colour", GfVec3f(1.0f, 0.0f, 1.0f)));
+    EXPECT_TRUE(flat.inputConnections.empty());
+    ASSERT_EQ(1u, network.terminals.size());
+    const auto terminal = network.terminals.find(TfToken(kSurfaceTerminal));
+    ASSERT_TRUE(terminal != network.terminals.end());
+    EXPECT_EQ(SdfPath("Fallback"), terminal->second.upstreamNode);
+}
+
+TEST(MtlxTranslator, ExpansionFailureIsUntranslatable)
+{
+    HdMaterialNetwork2 network = twoNodeNetwork();
+    HdMaterialNode2 bias;
+    bias.nodeTypeId = TfToken("ND_constant_float");
+    bias.parameters[TfToken("value")] = VtValue(3.0f);
+    network.nodes[SdfPath("/Mat/Bias")] = bias;
+    HdMaterialNode2& multiply = network.nodes[SdfPath("/Mat/Mul")];
+    multiply.parameters.erase(TfToken("in2"));
+    multiply.inputConnections[TfToken("in2")] = { HdMaterialConnection2 { SdfPath("/Mat/Bias"), TfToken("out") } };
+
+    const MtlxTranslation translation = translate(network, surfaceBackend());
+
+    EXPECT_FALSE(translation.translated());
+    EXPECT_TRUE(translation.network.nodes.empty());
+    EXPECT_TRUE(hasUntranslatable(translation, MtlxUntranslatable::Reason::NotSupported, "/Mat/Mul", "ND_multiply_float"))
+        << describe(translation);
+}
+
+TEST(MtlxTranslator, ApproximateParameterAtDefaultRecordsNothing)
+{
+    HdMaterialNetwork2 network = twoNodeNetwork();
+    network.nodes[SdfPath("/Mat/Surface")].parameters[TfToken("specular_anisotropy")] = VtValue(0.0f);
+
+    const MtlxTranslation translation = translate(network, surfaceBackend());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    EXPECT_TRUE(translation.approximations.empty());
+}
+
+TEST(MtlxTranslator, ApproximateParameterAwayFromDefaultRecordsOneNote)
+{
+    HdMaterialNetwork2 network = twoNodeNetwork();
+    network.nodes[SdfPath("/Mat/Surface")].parameters[TfToken("specular_anisotropy")] = VtValue(0.6f);
+
+    const MtlxTranslation translation = translate(network, surfaceBackend());
+
+    ASSERT_TRUE(translation.translated()) << describe(translation);
+    ASSERT_EQ(1u, translation.approximations.size());
+    EXPECT_EQ("/Mat/Surface", translation.approximations.front().node);
+    EXPECT_EQ("ND_standard_surface_surfaceshader", translation.approximations.front().nodeDef);
+    EXPECT_EQ("specular_anisotropy", translation.approximations.front().input);
 }

@@ -25,7 +25,6 @@
 
 #include "MtlxTranslator.h"
 
-#include <cctype>
 #include <cstddef>
 #include <exception>
 #include <map>
@@ -196,6 +195,135 @@ defaultOutputName(const mx::NodeDefPtr& nodeDef)
     return outputs.empty() ? std::string("out") : outputs.front()->getName();
 }
 
+const MtlxInputMapping*
+inputMapping(const MtlxNodeMapping& mapping, const std::string& input)
+{
+    const auto it = mapping.inputs.find(input);
+    return it == mapping.inputs.end() ? nullptr : &it->second;
+}
+
+std::string
+nativeInputName(const std::string& input, const MtlxInputMapping* mapping)
+{
+    return (mapping && !mapping->name.empty()) ? mapping->name : input;
+}
+
+int
+components(const VtValue& value, float* out)
+{
+    if (value.IsHolding<float>()) {
+        out[0] = value.UncheckedGet<float>();
+        return 1;
+    }
+    if (value.IsHolding<GfVec2f>()) {
+        const GfVec2f& v = value.UncheckedGet<GfVec2f>();
+        out[0] = v[0];
+        out[1] = v[1];
+        return 2;
+    }
+    if (value.IsHolding<GfVec3f>()) {
+        const GfVec3f& v = value.UncheckedGet<GfVec3f>();
+        out[0] = v[0];
+        out[1] = v[1];
+        out[2] = v[2];
+        return 3;
+    }
+    if (value.IsHolding<GfVec4f>()) {
+        const GfVec4f& v = value.UncheckedGet<GfVec4f>();
+        out[0] = v[0];
+        out[1] = v[1];
+        out[2] = v[2];
+        out[3] = v[3];
+        return 4;
+    }
+    return 0;
+}
+
+VtValue
+fromComponents(const float* c, int count)
+{
+    switch (count) {
+    case 1:
+        return VtValue(c[0]);
+    case 2:
+        return VtValue(GfVec2f(c[0], c[1]));
+    case 3:
+        return VtValue(GfVec3f(c[0], c[1], c[2]));
+    case 4:
+        return VtValue(GfVec4f(c[0], c[1], c[2], c[3]));
+    default:
+        return VtValue();
+    }
+}
+
+bool
+convertValue(const MtlxInputMapping& mapping, MtlxParameter* parameter, std::string* error)
+{
+    if (!mapping.swizzle.empty()) {
+        float in[4];
+        const int count = components(parameter->value, in);
+        if (count == 0 || mapping.swizzle.size() > 4) {
+            *error = "cannot swizzle a " + parameter->type + " with '" + mapping.swizzle + "'";
+            return false;
+        }
+        float out[4];
+        for (std::size_t i = 0; i < mapping.swizzle.size(); ++i) {
+            int index;
+            switch (mapping.swizzle[i]) {
+            case '0':
+                out[i] = 0.f;
+                continue;
+            case '1':
+                out[i] = 1.f;
+                continue;
+            case 'x':
+            case 'r':
+                index = 0;
+                break;
+            case 'y':
+            case 'g':
+                index = 1;
+                break;
+            case 'z':
+            case 'b':
+                index = 2;
+                break;
+            case 'w':
+            case 'a':
+                index = 3;
+                break;
+            default:
+                index = 4;
+                break;
+            }
+            if (index >= count) {
+                *error = "cannot swizzle a " + parameter->type + " with '" + mapping.swizzle + "'";
+                return false;
+            }
+            out[i] = in[index];
+        }
+        const int size = static_cast<int>(mapping.swizzle.size());
+        parameter->value = fromComponents(out, size);
+        parameter->type = size == 1 ? std::string("float") : "vector" + std::to_string(size);
+    }
+    if (mapping.scale != 1.f) {
+        float c[4];
+        const int count = components(parameter->value, c);
+        if (count == 0) {
+            *error = "cannot scale a " + parameter->type;
+            return false;
+        }
+        for (int i = 0; i < count; ++i) {
+            c[i] *= mapping.scale;
+        }
+        parameter->value = fromComponents(c, count);
+    }
+    if (!mapping.type.empty()) {
+        parameter->type = mapping.type;
+    }
+    return true;
+}
+
 struct Resolved {
     enum class Kind {
         None,
@@ -281,10 +409,14 @@ public:
 
     MtlxTranslation finish()
     {
+        if (_errors.empty()) {
+            mapNetwork();
+        }
         MtlxTranslation translation;
         translation.untranslatable = std::move(_errors);
         if (translation.untranslatable.empty()) {
-            translation.network = std::move(_result);
+            translation.network = std::move(_native);
+            translation.approximations = std::move(_approximations);
         }
         return translation;
     }
@@ -347,26 +479,7 @@ private:
 
     std::string uniqueName(const std::string& hint)
     {
-        std::size_t start = 0;
-        while (start < hint.size() && hint[start] == '/') {
-            ++start;
-        }
-        std::string base;
-        for (std::size_t i = start; i < hint.size(); ++i) {
-            const char c = hint[i];
-            base += (std::isalnum(static_cast<unsigned char>(c)) || c == '_') ? c : '_';
-        }
-        if (base.empty()) {
-            base = "node";
-        }
-        if (std::isdigit(static_cast<unsigned char>(base.front()))) {
-            base.insert(0, 1, '_');
-        }
-        std::string name = base;
-        for (int i = 2; !_usedNames.insert(name).second; ++i) {
-            name = base + '_' + std::to_string(i);
-        }
-        return name;
+        return mtlxUniqueName(hint, _usedNames);
     }
 
     // The authored Hydra type names the exact nodedef, where matching by category could pick another
@@ -551,6 +664,7 @@ private:
         const std::string qualified = nodeDef->getQualifiedName(nodeDef->getName());
         if (_backend.mapsDirectly(qualified) || _backend.isAtomic(qualified)) {
             entry->name = uniqueName(nameHint(scope, node));
+            _origins[entry->name] = Origin { nodeDef, authoredNode };
             MtlxNode emitted;
             emitted.nodeDef = qualified;
             emitted.category = nodeDef->getNodeString();
@@ -636,6 +750,210 @@ private:
         return resolved;
     }
 
+    struct Origin {
+        mx::NodeDefPtr nodeDef;
+        std::string authoredNode;
+    };
+
+    struct Mapped {
+        bool inProgress = false;
+        bool done = false;
+        bool failed = false;
+        const MtlxNodeMapping* mapping = nullptr;
+        std::map<std::string, MtlxConnection> expandedOutputs;
+    };
+
+    void mapNetwork()
+    {
+        for (const auto& node : _result.nodes) {
+            mapNode(node.first);
+        }
+        for (const auto& terminal : _result.terminals) {
+            mapTerminal(terminal.first, terminal.second);
+        }
+    }
+
+    void reportAt(MtlxUntranslatable::Reason reason, const std::string& name, const std::string& detail)
+    {
+        const auto node = _result.nodes.find(name);
+        const auto origin = _origins.find(name);
+        report(reason, origin == _origins.end() ? name : origin->second.authoredNode,
+               node == _result.nodes.end() ? std::string() : node->second.nodeDef, detail);
+    }
+
+    void mapTerminal(const std::string& name, const MtlxConnection& connection)
+    {
+        MtlxTerminal kind;
+        if (name == "surface") {
+            kind = MtlxTerminal::Surface;
+        } else if (name == "displacement") {
+            kind = MtlxTerminal::Displacement;
+        } else if (name == "volume") {
+            kind = MtlxTerminal::Volume;
+        } else {
+            reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node, "unknown terminal '" + name + "'");
+            return;
+        }
+        const std::string target = _backend.terminal(kind);
+        if (target.empty()) {
+            reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node, "the renderer takes no " + name + " terminal");
+            return;
+        }
+        MtlxConnection native;
+        if (nativeConnection(connection, &native)) {
+            _native.terminals[target] = native;
+        }
+    }
+
+    bool nativeConnection(const MtlxConnection& connection, MtlxConnection* native)
+    {
+        const Mapped& upstream = mapNode(connection.node);
+        if (upstream.failed || !upstream.mapping) {
+            return false;
+        }
+        if (upstream.mapping->expand) {
+            const auto it = upstream.expandedOutputs.find(connection.output);
+            if (it == upstream.expandedOutputs.end()) {
+                reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node,
+                         "the expansion has no output '" + connection.output + "'");
+                return false;
+            }
+            *native = it->second;
+            return true;
+        }
+        const auto renamed = upstream.mapping->outputs.find(connection.output);
+        *native = MtlxConnection { connection.node, renamed == upstream.mapping->outputs.end() ? connection.output : renamed->second };
+        return true;
+    }
+
+    const Mapped& mapNode(const std::string& name)
+    {
+        Mapped& mapped = _mapped[name];
+        if (mapped.inProgress) {
+            reportAt(MtlxUntranslatable::Reason::BadGraph, name, "cycle through '" + name + "'");
+            mapped.failed = true;
+            return mapped;
+        }
+        if (mapped.done) {
+            return mapped;
+        }
+        mapped.inProgress = true;
+        mapNodeBody(name, mapped);
+        mapped.inProgress = false;
+        mapped.done = true;
+        return mapped;
+    }
+
+    void mapNodeBody(const std::string& name, Mapped& mapped)
+    {
+        const auto found = _result.nodes.find(name);
+        if (found == _result.nodes.end()) {
+            reportAt(MtlxUntranslatable::Reason::BadGraph, name, "connection to missing node '" + name + "'");
+            mapped.failed = true;
+            return;
+        }
+        const MtlxNode& node = found->second;
+        mapped.mapping = _backend.mapping(node.nodeDef);
+        if (!mapped.mapping || (mapped.mapping->target.empty() && !mapped.mapping->expand)) {
+            reportAt(MtlxUntranslatable::Reason::NotSupported, name, "no mapping for this renderer");
+            mapped.failed = true;
+            return;
+        }
+        const MtlxNodeMapping& mapping = *mapped.mapping;
+        noteApproximations(name, node, mapping);
+
+        std::map<std::string, MtlxConnection> upstream;
+        for (const auto& connection : node.connections) {
+            MtlxConnection native;
+            if (nativeConnection(connection.second, &native)) {
+                upstream[connection.first] = native;
+            } else {
+                mapped.failed = true;
+            }
+        }
+        if (mapped.failed) {
+            return;
+        }
+
+        if (mapping.expand) {
+            MtlxNode source = node;
+            source.connections = std::move(upstream);
+            MtlxExpansion expansion(name, std::move(source), _native, _usedNames);
+            if (!mapping.expand(expansion)) {
+                reportAt(MtlxUntranslatable::Reason::NotSupported, name,
+                         expansion.error().empty() ? std::string("cannot be expanded") : expansion.error());
+                mapped.failed = true;
+                return;
+            }
+            mapped.expandedOutputs = expansion.outputs();
+            return;
+        }
+
+        MtlxNode native;
+        native.nodeDef = mapping.target;
+        native.category = node.category;
+        native.type = node.type;
+        for (const auto& parameter : node.parameters) {
+            const MtlxInputMapping* input = inputMapping(mapping, parameter.first);
+            if (input && input->drop) {
+                continue;
+            }
+            MtlxParameter converted = parameter.second;
+            std::string error;
+            if (input && !convertValue(*input, &converted, &error)) {
+                reportAt(MtlxUntranslatable::Reason::NotSupported, name, "input '" + parameter.first + "': " + error);
+                mapped.failed = true;
+                continue;
+            }
+            native.parameters[nativeInputName(parameter.first, input)] = std::move(converted);
+        }
+        for (const auto& connection : upstream) {
+            const MtlxInputMapping* input = inputMapping(mapping, connection.first);
+            if (input && input->drop) {
+                continue;
+            }
+            if (input && (input->scale != 1.f || !input->swizzle.empty())) {
+                reportAt(MtlxUntranslatable::Reason::NotSupported, name,
+                         "input '" + connection.first + "' is connected, and its mapping converts values");
+                mapped.failed = true;
+                continue;
+            }
+            native.connections[nativeInputName(connection.first, input)] = connection.second;
+        }
+        for (const auto& constant : mapping.constants) {
+            native.parameters[constant.first] = constant.second;
+        }
+        if (!mapped.failed) {
+            _native.nodes[name] = std::move(native);
+        }
+    }
+
+    void noteApproximations(const std::string& name, const MtlxNode& node, const MtlxNodeMapping& mapping)
+    {
+        const auto origin = _origins.find(name);
+        if (origin == _origins.end()) {
+            return;
+        }
+        for (const auto& input : mapping.inputs) {
+            if (!input.second.approximate) {
+                continue;
+            }
+            bool away = node.connections.count(input.first) != 0;
+            const auto parameter = node.parameters.find(input.first);
+            if (!away && parameter != node.parameters.end()) {
+                const mx::InputPtr nodeDefInput
+                    = origin->second.nodeDef ? origin->second.nodeDef->getActiveInput(input.first) : mx::InputPtr();
+                const VtValue defaultValue
+                    = nodeDefInput ? toVtValue(nodeDefInput->getValue(), nodeDefInput->getType()) : VtValue();
+                away = defaultValue.IsEmpty() || !(parameter->second.value == defaultValue);
+            }
+            const std::string key = origin->second.authoredNode + '\n' + node.nodeDef + '\n' + input.first;
+            if (away && _noted.insert(key).second) {
+                _approximations.push_back(MtlxApproximation { origin->second.authoredNode, node.nodeDef, input.first });
+            }
+        }
+    }
+
     const MtlxBackend& _backend;
     HdMaterialNetworkInterface* _network;
     SdfPath _material;
@@ -651,6 +969,11 @@ private:
     std::set<std::string> _reported;
     std::vector<MtlxUntranslatable> _errors;
     MtlxNetwork _result;
+    std::map<std::string, Origin> _origins;
+    std::map<std::string, Mapped> _mapped;
+    MtlxNetwork _native;
+    std::set<std::string> _noted;
+    std::vector<MtlxApproximation> _approximations;
 };
 
 } // namespace
@@ -672,6 +995,75 @@ MtlxTranslator::translate(HdMaterialNetworkInterface* network) const
         session.translateTerminal(terminal, _library.document());
     }
     return session.finish();
+}
+
+MtlxTranslation
+MtlxTranslator::translateInPlace(HdMaterialNetworkInterface* network) const
+{
+    MtlxTranslation translation = translate(network);
+    if (network) {
+        write(renderedNetwork(translation), network);
+    }
+    return translation;
+}
+
+MtlxNetwork
+MtlxTranslator::renderedNetwork(const MtlxTranslation& translation) const
+{
+    return translation.translated() ? translation.network : _backend.fallback();
+}
+
+void
+MtlxTranslator::write(const MtlxNetwork& network, HdMaterialNetworkInterface* target)
+{
+    if (!target) {
+        return;
+    }
+    for (const TfToken& terminal : target->GetTerminalNames()) {
+        target->DeleteTerminal(terminal);
+    }
+    // A name the result reuses is emptied rather than deleted, so no interface has to bring a
+    // deleted node back: HdDataSourceMaterialNetworkInterface tracks deletions and overrides apart.
+    for (const TfToken& node : target->GetNodeNames()) {
+        if (network.nodes.count(node.GetString()) == 0) {
+            target->DeleteNode(node);
+            continue;
+        }
+        for (const TfToken& parameter : target->GetAuthoredNodeParameterNames(node)) {
+            target->DeleteNodeParameter(node, parameter);
+        }
+        for (const TfToken& input : target->GetNodeInputConnectionNames(node)) {
+            target->DeleteNodeInputConnection(node, input);
+        }
+    }
+    for (const auto& node : network.nodes) {
+        const TfToken name(node.first);
+        target->SetNodeType(name, TfToken(node.second.nodeDef));
+        for (const auto& parameter : node.second.parameters) {
+            if (parameter.second.value.IsEmpty()) {
+                continue;
+            }
+            if (parameter.second.colorSpace.empty()) {
+                target->SetNodeParameterValue(name, TfToken(parameter.first), parameter.second.value);
+            } else {
+                HdMaterialNetworkInterface::NodeParamData data;
+                data.value = parameter.second.value;
+                data.colorSpace = TfToken(parameter.second.colorSpace);
+                target->SetNodeParameterData(name, TfToken(parameter.first), data);
+            }
+        }
+        for (const auto& connection : node.second.connections) {
+            HdMaterialNetworkInterface::InputConnectionVector upstream;
+            upstream.push_back(
+                HdMaterialNetworkInterface::InputConnection { TfToken(connection.second.node), TfToken(connection.second.output) });
+            target->SetNodeInputConnection(name, TfToken(connection.first), upstream);
+        }
+    }
+    for (const auto& terminal : network.terminals) {
+        target->SetTerminalConnection(
+            TfToken(terminal.first),
+            HdMaterialNetworkInterface::InputConnection { TfToken(terminal.second.node), TfToken(terminal.second.output) });
+    }
 }
 
 NATRON_NAMESPACE_EXIT

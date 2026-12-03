@@ -28,28 +28,199 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
+#include <map>
+#include <set>
 #include <string>
+
+#include "Engine/Nodes/Scene/Mtlx/MtlxNetwork.h"
+
+#ifdef emit
+#define NATRON_MTLXBACKEND_RESTORE_EMIT
+#undef emit
+#endif
+#include <pxr/base/gf/vec3f.h>
+#include <pxr/base/vt/value.h>
+#ifdef NATRON_MTLXBACKEND_RESTORE_EMIT
+#undef NATRON_MTLXBACKEND_RESTORE_EMIT
+#define emit
+#endif
 
 NATRON_NAMESPACE_ENTER
 
 /**
- * @brief What a renderer can take from a MaterialX network, as MtlxTranslator asks it.
+ * @brief hint made into a single prim-name token (anything but letters, digits and '_' becomes '_',
+ * and a leading digit gets a '_' in front), then suffixed _2, _3, ... until it is not in used. The
+ * result is added to used.
+ **/
+std::string mtlxUniqueName(const std::string& hint, std::set<std::string>& used);
+
+/**
+ * @brief The node an expand hook replaces, and where it puts the native nodes that replace it.
  *
- * Nodedef names are qualified (namespace:name) when the nodedef sits in a namespace. A node the
- * backend maps directly is kept whole even if MaterialX implements it as a nodegraph, so a renderer's
- * own surface shader can stand in for the graph. Every other node is inlined down to the atomic set.
- * A rejected category fails the material before inlining: some nodegraphs (blur's) reduce to a
- * pass-through, which would otherwise translate silently into the wrong look.
+ * source() is the MaterialX node: its nodedef, its inputs by their MaterialX names with every
+ * unconnected input carrying a value, and its connections already pointing at the native nodes
+ * upstream. The hook adds native nodes with addNode() and says, with setOutput(), which native
+ * output stands for each MaterialX output that downstream nodes or terminals read.
+ **/
+class MtlxExpansion {
+public:
+    MtlxExpansion(std::string name, MtlxNode source, MtlxNetwork& network, std::set<std::string>& usedNames);
+
+    const std::string& name() const
+    {
+        return _name;
+    }
+
+    const MtlxNode& source() const
+    {
+        return _source;
+    }
+
+    /**
+     * @brief Adds node and returns its name, which is name() itself for the first node added with an
+     * empty suffix and otherwise name()_suffix, made unique in the network.
+     **/
+    std::string addNode(const std::string& suffix, MtlxNode node);
+
+    void setOutput(const std::string& output, const MtlxConnection& connection);
+
+    const std::map<std::string, MtlxConnection>& outputs() const
+    {
+        return _outputs;
+    }
+
+    /**
+     * @brief Records why the node cannot be expanded and returns false, for `return e.fail(...)`.
+     **/
+    bool fail(std::string detail);
+
+    const std::string& error() const
+    {
+        return _error;
+    }
+
+private:
+    std::string _name;
+    MtlxNode _source;
+    MtlxNetwork& _network;
+    std::set<std::string>& _usedNames;
+    bool _ownNameUsed = false;
+    std::map<std::string, MtlxConnection> _outputs;
+    std::string _error;
+};
+
+/**
+ * @brief Returns false (after MtlxExpansion::fail) when the node, as authored, has no native form.
+ **/
+using MtlxExpandFn = std::function<bool(MtlxExpansion&)>;
+
+/**
+ * @brief How one MaterialX input reaches the native node.
+ *
+ * A value is swizzled first, then scaled. swizzle picks components by x/y/z/w or r/g/b/a and fills
+ * with 0 or 1, and its length sets the result's size (float, vector2, vector3, vector4). scale
+ * multiplies a float or every component of a vector. A connected input can take neither: the native
+ * network would need a node to do it, so such a node maps through expand instead.
+ *
+ * approximate marks an input the native node only approximates. Set away from its nodedef default,
+ * or connected, it gives the material an approximation note.
+ **/
+struct MtlxInputMapping {
+    std::string name;
+    bool drop = false;
+    float scale = 1.f;
+    std::string swizzle;
+    std::string type;
+    bool approximate = false;
+};
+
+/**
+ * @brief How one nodedef becomes native nodes.
+ *
+ * Without expand, the node becomes one node of id target under the same name. Its inputs keep their
+ * MaterialX names unless inputs renames them, its outputs likewise through outputs, and constants
+ * adds fixed native parameters. With expand, the hook builds the native nodes instead and target,
+ * outputs, constants and the renames are not used; inputs still flags approximate ones.
+ *
+ * direct keeps the node whole even when MaterialX implements it as a nodegraph, so a renderer's own
+ * surface shader can stand in for the graph. A node mapped without direct is part of the atomic set:
+ * the translator inlines nodegraphs until every node is in it.
+ **/
+struct MtlxNodeMapping {
+    std::string target;
+    bool direct = false;
+    std::map<std::string, MtlxInputMapping> inputs;
+    std::map<std::string, std::string> outputs;
+    std::map<std::string, MtlxParameter> constants;
+    MtlxExpandFn expand;
+};
+
+enum class MtlxTerminal {
+    Surface,
+    Displacement,
+    Volume
+};
+
+/**
+ * @brief What a renderer can take from a MaterialX network, as a table of nodedef mappings.
+ *
+ * Nodedef names are qualified (namespace:name) when the nodedef sits in a namespace. A rejected
+ * category fails the material before inlining: some nodegraphs (blur's) reduce to a pass-through,
+ * which would otherwise translate silently into the wrong look.
+ *
+ * The material's surface, displacement and volume terminals are renamed to the backend's terminal
+ * names; a terminal the backend leaves unnamed makes the material untranslatable. fallback() is the
+ * whole native network an untranslatable material renders with, flat fallbackColour() unlit, in
+ * the backend's own nodes.
+ *
+ * The lookups are virtual so a backend can answer from something other than the table, but a
+ * backend that only fills the table needs no subclass.
  **/
 class MtlxBackend {
 public:
+    explicit MtlxBackend(std::string context);
     virtual ~MtlxBackend() = default;
 
-    virtual bool isAtomic(const std::string& nodeDef) const = 0;
+    static PXR_NS::GfVec3f fallbackColour()
+    {
+        return PXR_NS::GfVec3f(1.f, 0.f, 1.f);
+    }
 
-    virtual bool mapsDirectly(const std::string& nodeDef) const = 0;
+    /**
+     * @brief The Hydra material render context the translated network is served under.
+     **/
+    const std::string& context() const
+    {
+        return _context;
+    }
 
-    virtual bool rejectsCategory(const std::string& category) const = 0;
+    void map(const std::string& nodeDef, MtlxNodeMapping mapping);
+    void reject(const std::string& category);
+    void setTerminal(MtlxTerminal terminal, const std::string& name);
+    void setFallback(MtlxNetwork network);
+
+    virtual const MtlxNodeMapping* mapping(const std::string& nodeDef) const;
+
+    virtual bool isAtomic(const std::string& nodeDef) const;
+
+    virtual bool mapsDirectly(const std::string& nodeDef) const;
+
+    virtual bool rejectsCategory(const std::string& category) const;
+
+    /**
+     * @brief The backend's name for terminal, empty when the renderer cannot take it.
+     **/
+    virtual std::string terminal(MtlxTerminal terminal) const;
+
+    virtual MtlxNetwork fallback() const;
+
+private:
+    std::string _context;
+    std::map<std::string, MtlxNodeMapping> _mappings;
+    std::set<std::string> _rejected;
+    std::map<MtlxTerminal, std::string> _terminals;
+    MtlxNetwork _fallback;
 };
 
 NATRON_NAMESPACE_EXIT

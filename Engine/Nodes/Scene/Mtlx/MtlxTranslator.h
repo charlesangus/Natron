@@ -68,12 +68,26 @@ struct MtlxUntranslatable {
 };
 
 /**
- * @brief A translated material. network is empty whenever anything in it was untranslatable, since a
- * material missing a node would render as something other than what was authored.
+ * @brief An input the backend only approximates, set away from its nodedef default or connected.
+ * node and nodeDef are as in MtlxUntranslatable.
+ **/
+struct MtlxApproximation {
+    std::string node;
+    std::string nodeDef;
+    std::string input;
+};
+
+/**
+ * @brief A translated material. network is the backend's native network: node ids are the backend's
+ * (MtlxNode::nodeDef holds the native id, category and type stay the MaterialX node's), inputs carry
+ * native names and terminals the backend's terminal names. network is empty whenever anything in it
+ * was untranslatable, since a material missing a node would render as something other than what was
+ * authored; approximations are then empty too, as nothing of the material renders.
  **/
 struct MtlxTranslation {
     MtlxNetwork network;
     std::vector<MtlxUntranslatable> untranslatable;
+    std::vector<MtlxApproximation> approximations;
 
     bool translated() const
     {
@@ -82,17 +96,35 @@ struct MtlxTranslation {
 };
 
 /**
- * @brief Turns a Hydra MaterialX network into a network of nodes a backend can take, by inlining
- * nodegraph implementations until only atomic or directly mapped nodes are left. The network is
- * first normalised by hdMtlx into a MaterialX document, which upgrades networks authored against
- * older MaterialX versions. Each translation is independent, so translate() may run on several
- * threads at once.
+ * @brief Turns a Hydra MaterialX network into a backend's native network, by inlining nodegraph
+ * implementations until only atomic or directly mapped nodes are left and then mapping each node
+ * through the backend's table. The network is first normalised by hdMtlx into a MaterialX document,
+ * which upgrades networks authored against older MaterialX versions. Each translation is
+ * independent, so translate() may run on several threads at once.
  **/
 class MtlxTranslator {
 public:
     explicit MtlxTranslator(const MtlxBackend& backend, const MtlxLibrary& library = MtlxLibrary::standard());
 
     MtlxTranslation translate(PXR_NS::HdMaterialNetworkInterface* network) const;
+
+    /**
+     * @brief Translates network and replaces its contents with the result, or with the backend's
+     * fallback when the material is untranslatable. Over an HdDataSourceMaterialNetworkInterface,
+     * Finish() then gives the network to serve under the backend's context.
+     **/
+    MtlxTranslation translateInPlace(PXR_NS::HdMaterialNetworkInterface* network) const;
+
+    /**
+     * @brief The network translation renders with: its own, or the backend's fallback.
+     **/
+    MtlxNetwork renderedNetwork(const MtlxTranslation& translation) const;
+
+    /**
+     * @brief Replaces every node and terminal of target with network. Node names are written as
+     * given, so they must be valid single prim-name tokens.
+     **/
+    static void write(const MtlxNetwork& network, PXR_NS::HdMaterialNetworkInterface* target);
 
 private:
     const MtlxBackend& _backend;

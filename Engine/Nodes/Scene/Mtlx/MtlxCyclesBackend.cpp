@@ -45,6 +45,7 @@
 #endif
 
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesClosures.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesMath.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesSurfaces.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 
@@ -565,6 +566,7 @@ buildCyclesBackend(bool directSurfaces)
     std::shared_ptr<MtlxBackend> backend = std::make_shared<MtlxBackend>(kMtlxCyclesContext);
     mapConstants(*backend);
     mapMultiplies(*backend);
+    mapMtlxCyclesMath(*backend);
     mapGeometry(*backend);
     mapMtlxCyclesClosures(*backend);
     if (directSurfaces) {

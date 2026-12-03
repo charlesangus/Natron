@@ -59,6 +59,11 @@ Local patches:
   set_weights_file() repoints the weights.
   A host whose get_items() builds a new list per call refreshes on every
   open, as before.
+- patches/0005-item-search-aliases.patch — tabtabtab_nuke_core.py's
+  NodeModel.update() also searches an item's optional 'aliases' list like
+  the name ("alias [group]", same anchoring), so a host can let a type name
+  find a node; the row shows the real name. Items without aliases match as
+  before.
 - patches/0006-close-popup-before-invoke.patch — tabtabtab_nuke_core.py's
   create() always closes the popup before invoking the choice, and 0004's
   invoke_opens_window(thing) hook is removed. Hiding first lets the window

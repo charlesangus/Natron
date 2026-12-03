@@ -1,0 +1,54 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    upAxis = "Y"
+)
+
+def Xform "World"
+{
+    # A card facing the camera, with the coordinate system proj bound to the Projector below.
+    def Mesh "Card" (
+        prepend apiSchemas = ["CoordSysAPI:proj"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-2, -2, 0), (2, -2, 0), (2, 2, 0), (-2, 2, 0)]
+        texCoord2f[] primvars:st = [(0, 0), (1, 0), (1, 1), (0, 1)] (
+            interpolation = "vertex"
+        )
+        uniform token subdivisionScheme = "none"
+        rel coordSys:proj:binding = </World/Projector>
+    }
+
+    # A planar projection's space: 4 units across, centred on the card.
+    def Xform "Projector"
+    {
+        double3 xformOp:translate = (0, 0, 0)
+        double3 xformOp:scale = (4, 4, 4)
+        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]
+    }
+
+    def Camera "Cam"
+    {
+        float focalLength = 35
+        float horizontalAperture = 20.955
+        float verticalAperture = 20.955
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def DistantLight "Sun"
+    {
+        # Intensity is radiance, and this light fills only a 0.5 degree disc: this is what it takes to shade a grey card near 0.4.
+        float inputs:intensity = 48000
+        float inputs:angle = 0.5
+        float3 xformOp:rotateXYZ = (-20, 15, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def DomeLight "Fill"
+    {
+        float inputs:intensity = 0.3
+    }
+}

@@ -2927,6 +2927,12 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         if (!entry.supportWarning.empty()) {
             entry.warning = entry.supportWarning + (entry.warning.empty() ? std::string() : std::string("\n") + entry.warning);
         }
+        if (CyclesAovs::isCycles(renderer)) {
+            const std::string rejected = CyclesAovs::rejectionText(engine->GetRenderStats());
+            if (!rejected.empty()) {
+                entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + rejected;
+            }
+        }
         if (renderer == kRenderDelegateUtilityId) {
             const VtDictionary utilityStats = engine->GetRenderStats();
             const VtDictionary::const_iterator device = utilityStats.find(kUtilityStatDevice);
@@ -2964,6 +2970,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             const std::string logged = MoonRayAovs::warningText(stage, MoonRayAovs::unsupportedLights(stage, MoonRayAovs::supportedPrimTypes()), notices);
             if (!logged.empty()) {
                 entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + logged;
+            }
+            const std::string rejected = MoonRayAovs::rejectionText(engine->GetRenderStats());
+            if (!rejected.empty()) {
+                entry.warning += (entry.warning.empty() ? std::string() : std::string("\n")) + rejected;
             }
             entry.errors = MoonRayAovs::errorText(stage, notices);
         }
@@ -5662,6 +5672,7 @@ struct ProgressiveRender::Implementation {
             failedRenderer = id;
             failedEdits = edits;
             status.error = error;
+            status.warning.clear();
             status.active = false;
         }
         lock.unlock();
@@ -6301,6 +6312,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             }
             continue;
         }
+        status.warning = CyclesAovs::isCycles(engineRenderer) ? CyclesAovs::rejectionText(stats) : std::string();
         if (readsRestart) {
             firstPass = false;
             restartWatch.before(before, cap);

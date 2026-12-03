@@ -34,6 +34,7 @@
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 GCC_DIAG_UNUSED_PRIVATE_FIELD_OFF
@@ -42,33 +43,83 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QAction>
 #include <QFileSystemModel>
 #include <QMenu>
+#include <QStatusBar>
 GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/FileSystemModel.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Network/NetworkNode.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 
 #include "Gui/ActionShortcuts.h"
 #include "Gui/BackdropGui.h"
+#include "Gui/Edge.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/Menu.h"
 #include "Gui/NodeGraphStacking.h"
 #include "Gui/NodeGui.h"
+#include "Gui/PortNodeGui.h"
 #include "Gui/SequenceFileDialog.h"
 
 #include "Global/QtCompat.h"
 
 NATRON_NAMESPACE_ENTER
+
+// How long the status bar keeps the message of a refused hide.
+static const int kHidePortRefusedTimeoutMs = 5000;
+
 const NodesGuiList &
 NodeGraph::getAllActiveNodes() const
 {
     return _imp->_nodes;
+}
+
+bool
+NodeGraph::setNodeRenderingIndicatorForced(const QString& scriptName,
+                                           bool forced)
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        if (gui->getNode() && (QString::fromStdString(gui->getNode()->getScriptName()) == scriptName)) {
+            gui->setRenderingIndicatorForced(forced);
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+QVariantList
+NodeGraph::portPipeEnd(const QString& scriptName,
+                       const QString& attribute) const
+{
+    for (const NodeGuiPtr& gui : _imp->_nodes) {
+        NodePtr node = gui->getNode();
+        if (!node || (QString::fromStdString(node->getScriptName()) != scriptName)) {
+            continue;
+        }
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
+        if (!network) {
+            return QVariantList();
+        }
+        const std::vector<std::string> ports = network->getPorts();
+        const std::vector<std::string>::const_iterator it = std::find(ports.begin(), ports.end(), attribute.toStdString());
+        Edge* edge = (it == ports.end()) ? NULL : gui->getInputArrow((int)(it - ports.begin()));
+        if (!edge || !edge->isVisible() || edge->getPipePath().isEmpty()) {
+            return QVariantList();
+        }
+        const QPointF end = edge->mapToScene(edge->getPipePath().currentPosition());
+
+        return QVariantList() << end.x() << end.y();
+    }
+
+    return QVariantList();
 }
 
 NodesGuiList
@@ -477,6 +528,99 @@ NodeGraph::showMenu(const QPoint & pos)
                                                   kShortcutDescActionGraphCreateNode, _imp->_menu);
     _imp->_menu->addAction(createNode);
 
+    PortNodeGui* portNode = isPortGraph() ? portNodeAt(mapToScene(mapFromGlobal(pos))) : NULL;
+    NodeGuiPtr portNodePtr = portNode ? portNode->shared_from_this() : NodeGuiPtr();
+    if (portNodePtr && portNodePtr->getNode() && dynamic_cast<NetworkNode*>(portNodePtr->getNode()->getEffectInstance().get())) {
+        Menu* foldMenu = new Menu(tr("Port Fold"), _imp->_menu);
+        foldMenu->menuAction()->setObjectName(QString::fromUtf8("portFold"));
+        _imp->_menu->addAction(foldMenu->menuAction());
+        const NetworkPortFold current = portNode->getPortFold();
+        for (NetworkPortFold fold : { NetworkPortFold::All, NetworkPortFold::Connected, NetworkPortFold::Header }) {
+            QAction* action = new QAction(PortNodeGui::portFoldLabel(fold), foldMenu);
+            const QString name = PortNodeGui::portFoldName(fold);
+            action->setObjectName(QString::fromUtf8("portFold") + name.left(1).toUpper() + name.mid(1));
+            action->setCheckable(true);
+            action->setChecked(fold == current);
+            const NodeGuiWPtr target = portNodePtr;
+            QObject::connect(action, &QAction::triggered, this, [target, fold]() {
+                NodeGuiPtr gui = target.lock();
+                if (gui && gui->getNode()) {
+                    setNetworkPortFold(gui->getNode(), fold);
+                }
+            });
+            foldMenu->addAction(action);
+        }
+
+        NetworkNode* network = dynamic_cast<NetworkNode*>(portNodePtr->getNode()->getEffectInstance().get());
+        const NodeGuiWPtr target = portNodePtr;
+        const int inputNb = portNode->inputAt(mapToScene(mapFromGlobal(pos)));
+        const std::vector<std::string> shownPorts = network->getPorts();
+        if ((inputNb >= 0) && (inputNb < (int)shownPorts.size()) && !shownPorts[inputNb].empty()) {
+            const std::string attribute = shownPorts[inputNb];
+            const NetworkAttribute* found = network->findAttribute(attribute);
+            if (found && NetworkNode::canHidePort(*found)) {
+                QAction* hide = new QAction(tr("Hide Port %1").arg(QString::fromUtf8(found->label.c_str())), _imp->_menu);
+                hide->setObjectName(QString::fromUtf8("hidePort"));
+                _imp->_menu->addAction(hide);
+                QObject::connect(hide, &QAction::triggered, this, [this, target, attribute, inputNb]() {
+                    NodeGuiPtr gui = target.lock();
+                    NodePtr node = gui ? gui->getNode() : NodePtr();
+                    if (!node) {
+                        return;
+                    }
+                    if (node->getInput(inputNb)) {
+                        getGui()->statusBar()->showMessage(tr("Cannot hide %1: it is connected. Disconnect it first.").arg(QString::fromUtf8(attribute.c_str())),
+                                                           kHidePortRefusedTimeoutMs);
+
+                        return;
+                    }
+                    hideNetworkPort(node, attribute);
+                });
+            }
+        }
+        const NetworkNodeLayout& layout = network->layout();
+        std::vector<std::string> pages = layout.pages;
+        for (const NetworkAttribute& attribute : layout.attributes) {
+            if (std::find(pages.begin(), pages.end(), attribute.page) == pages.end()) {
+                pages.push_back(attribute.page);
+            }
+        }
+        std::vector<std::pair<std::string, std::vector<const NetworkAttribute*>>> hiddenByPage;
+        for (const std::string& page : pages) {
+            std::vector<const NetworkAttribute*> hidden;
+            for (const NetworkAttribute& attribute : layout.attributes) {
+                if ((attribute.page == page) && NetworkNode::canShowPort(attribute) && (std::find(shownPorts.begin(), shownPorts.end(), attribute.name) == shownPorts.end())) {
+                    hidden.push_back(&attribute);
+                }
+            }
+            if (!hidden.empty()) {
+                hiddenByPage.push_back(std::make_pair(page, hidden));
+            }
+        }
+        if (!hiddenByPage.empty()) {
+            Menu* revealMenu = new Menu(tr("Show Port"), _imp->_menu);
+            revealMenu->menuAction()->setObjectName(QString::fromUtf8("showPort"));
+            _imp->_menu->addAction(revealMenu->menuAction());
+            for (const auto& pageAttributes : hiddenByPage) {
+                if (hiddenByPage.size() > 1) {
+                    QAction* section = revealMenu->addSection(pageAttributes.first.empty() ? tr("Other") : QString::fromUtf8(pageAttributes.first.c_str()));
+                    section->setObjectName(QString::fromUtf8("showPortPage_") + QString::fromUtf8(pageAttributes.first.c_str()));
+                }
+                for (const NetworkAttribute* attribute : pageAttributes.second) {
+                    QAction* action = new QAction(QString::fromUtf8(attribute->label.c_str()), revealMenu);
+                    action->setObjectName(QString::fromUtf8("showPort_") + QString::fromUtf8(attribute->name.c_str()));
+                    const std::string name = attribute->name;
+                    QObject::connect(action, &QAction::triggered, this, [target, name]() {
+                        NodeGuiPtr gui = target.lock();
+                        if (gui && gui->getNode()) {
+                            showNetworkPort(gui->getNode(), name);
+                        }
+                    });
+                    revealMenu->addAction(action);
+                }
+            }
+        }
+    }
 
     //QFont font(appFont,appFontSize);
     Menu* editMenu = new Menu(tr("Edit"), _imp->_menu);

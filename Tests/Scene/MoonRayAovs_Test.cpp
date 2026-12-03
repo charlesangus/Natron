@@ -335,3 +335,20 @@ TEST(MoonRayAovs, NothingToSayForACleanRender)
     EXPECT_TRUE(MoonRayAovs::warningText(stage, std::vector<MoonRayAovs::Light>(), std::vector<MoonRayAovs::Notice>()).empty());
     EXPECT_TRUE(MoonRayAovs::errorText(stage, std::vector<MoonRayAovs::Notice>()).empty());
 }
+
+// What the delegate could not take of each material is one line per material, every part named.
+TEST(MoonRayAovs, NamesWhatEachMaterialCouldNotTake)
+{
+    EXPECT_TRUE(MoonRayAovs::rejectionText(PXR_NS::VtDictionary()).empty());
+
+    PXR_NS::VtDictionary rejections;
+    rejections["/Looks/A"] = PXR_NS::VtValue(std::vector<std::string> { "Dwa.bogus: DwaBaseMaterial has no such attribute", "Dwa.specular_model: no choice is named 'sideways'" });
+    rejections["/Looks/B"] = PXR_NS::VtValue(std::vector<std::string> { "Ghost: MoonRay has no shader NoSuchShader" });
+    rejections["/Looks/Clean"] = PXR_NS::VtValue(std::vector<std::string>());
+    PXR_NS::VtDictionary stats;
+    stats["natron:materialRejections"] = PXR_NS::VtValue(rejections);
+
+    EXPECT_EQ("MoonRay could not take all of the material /Looks/A: Dwa.bogus: DwaBaseMaterial has no such attribute; Dwa.specular_model: no choice is named 'sideways'.\n"
+              "MoonRay could not take all of the material /Looks/B: Ghost: MoonRay has no shader NoSuchShader.",
+              MoonRayAovs::rejectionText(stats));
+}

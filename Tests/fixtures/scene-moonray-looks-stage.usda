@@ -1,0 +1,62 @@
+#usda 1.0
+(
+    defaultPrim = "World"
+    upAxis = "Y"
+)
+
+# What every look is seen in: a dark grey card far behind the subject, so the frame has no empty
+# black, a soft grey dome that fills shadows and gives glossy surfaces something to reflect, and the
+# sun of the shader fixtures for shape and highlights.
+def Xform "World"
+{
+    def Mesh "Backdrop" (
+        prepend apiSchemas = ["MaterialBindingAPI"]
+    )
+    {
+        int[] faceVertexCounts = [4]
+        int[] faceVertexIndices = [0, 1, 2, 3]
+        point3f[] points = [(-15, -15, -6), (15, -15, -6), (15, 15, -6), (-15, 15, -6)]
+        uniform token subdivisionScheme = "none"
+        rel material:binding = </World/Materials/Backdrop>
+    }
+
+    def Scope "Materials"
+    {
+        def Material "Backdrop"
+        {
+            token outputs:surface.connect = </World/Materials/Backdrop/Surface.outputs:surface>
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.18, 0.18, 0.18)
+                float inputs:roughness = 1
+                token outputs:surface
+            }
+        }
+    }
+
+    def Camera "Cam"
+    {
+        float focalLength = 35
+        float horizontalAperture = 20.955
+        float verticalAperture = 20.955
+        double3 xformOp:translate = (0, 0, 10)
+        uniform token[] xformOpOrder = ["xformOp:translate"]
+    }
+
+    def DistantLight "Sun"
+    {
+        # Intensity is radiance, and this light fills only a 0.5 degree disc: this is what it takes to shade a grey card near 0.4.
+        float inputs:intensity = 48000
+        float inputs:angle = 0.5
+        float3 xformOp:rotateXYZ = (-35, 25, 0)
+        uniform token[] xformOpOrder = ["xformOp:rotateXYZ"]
+    }
+
+    def DomeLight "Dome"
+    {
+        color3f inputs:color = (0.35, 0.35, 0.35)
+        float inputs:intensity = 1
+    }
+}

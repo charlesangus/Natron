@@ -115,6 +115,20 @@ public:
 
     NodeGraph* getLastSelectedGraph() const;
 
+    /**
+     * @brief Rebuilds the left toolbar if the last selected graph calls for other buttons: inside a
+     * network builder, one button per target of the builder listing its node types, and one for
+     * Backdrop, Dot and Input; anywhere else, one button per grouping of the nodes menu.
+     **/
+    void refreshNodesToolBoxContext();
+
+    /**
+     * @brief Queues refreshNodesToolBoxContext() when graph is the last selected one, for a node
+     * created, removed or brought back in it: a builder then refuses or takes other node types.
+     * Queued because a node being removed is still active while its GUI hears of it.
+     **/
+    void refreshNodesToolBoxContextLater(NodeGraph* graph);
+
     void setActiveViewer(ViewerTab* viewer);
     ViewerTab* getActiveViewer() const;
 

@@ -50,6 +50,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/CreateNodeArgs.h"
 
 #include "Gui/BackdropGui.h"
+#include "Gui/ConnectorLayout.h"
 #include "Gui/DotGui.h"
 #include "Gui/Edge.h"
 #include "Gui/GpuOverlay.h"
@@ -60,6 +61,8 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGraphLowDetailLayer.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PortListLayout.h"
+#include "Gui/PortNodeGui.h"
 
 #include "Global/QtCompat.h"
 
@@ -100,6 +103,28 @@ isEdgeChild(QGraphicsItem* item)
     } else {
         return 0;
     }
+}
+
+// The squared scene distance from scenePos to edge as drawn. An edge is reached through the layout
+// of the node it is a connector of: its destination for an input, its source for an output. The
+// graph's own preview edges may have neither.
+static double
+edgeConnectorDist2(const Edge* edge,
+                   const QPointF& scenePos,
+                   double grabRadius,
+                   double danglingGrabRadius)
+{
+    NodeGuiPtr owner = edge->isOutputEdge() ? edge->getSource() : edge->getDest();
+    const ConnectorLayout* layout = owner ? owner->getConnectorLayout() : NULL;
+    double dist2 = 0.;
+
+    if (layout) {
+        (void)layout->hitEdge(edge, scenePos, grabRadius, danglingGrabRadius, &dist2);
+    } else {
+        (void)ConnectorLayout::hitEdgeLine(edge, scenePos, grabRadius, danglingGrabRadius, &dist2);
+    }
+
+    return dist2;
 }
 
 static void
@@ -653,6 +678,7 @@ NodeGraph::hasItemNearbyMouse(const QPoint& mousePosViewport,
             candidate.onNub = (*it)->isScenePointOnNub(scenePos);
             candidate.onArrowhead = (*it)->isScenePointOnArrowhead(scenePos);
             candidate.isDotRing = (*it)->isDotRing();
+            candidate.drawnDist2 = edgeConnectorDist2(*it, scenePos, grabRadius, danglingGrabRadius);
             candidates.push_back(candidate);
         }
 
@@ -671,6 +697,52 @@ NodeGraph::hasItemNearbyMouse(const QPoint& mousePosViewport,
     return eNearbyItemNone;
 } // NodeGraph::hasItemNearbyMouse
 
+bool
+NodeGraph::portNearbyMouse(const QPoint& viewportPos,
+                           NodeGuiPtr* node,
+                           int* inputNb,
+                           std::string* outputName)
+{
+    // The same reach hasItemNearbyMouse() gives connectors.
+    const double tolerance = Edge::grabRadiusPixels(true);
+    const QRect toleranceRect(viewportPos.x() - tolerance, viewportPos.y() - tolerance, 2. * tolerance, 2. * tolerance);
+    std::vector<QGraphicsItem*> candidates;
+    _imp->getGridCandidatesForViewportRect(toleranceRect, &candidates);
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+    const double grabRadius = Edge::grabRadiusPixels(false) / zoomFactor;
+    const double danglingGrabRadius = Edge::grabRadiusPixels(true) / zoomFactor;
+    const QPointF scenePos = mapToScene(viewportPos);
+
+    std::set<NodeGui*> seen;
+    NodeGui* nearest = NULL;
+    ConnectorHit best;
+    for (QGraphicsItem* item : candidates) {
+        NodeGui* gui = isNodeGuiChild(item);
+        if (!gui || !gui->isVisible() || !seen.insert(gui).second) {
+            continue;
+        }
+        const PortListLayout* layout = dynamic_cast<const PortListLayout*>(gui->getConnectorLayout());
+        if (!layout) {
+            continue;
+        }
+        const ConnectorHit hit = layout->hitTest(scenePos, grabRadius, danglingGrabRadius);
+        if ((hit.kind == eConnectorKindNone) || (nearest && (hit.dist2 >= best.dist2))) {
+            continue;
+        }
+        nearest = gui;
+        best = hit;
+    }
+    if (!nearest) {
+        return false;
+    }
+    *node = nearest->shared_from_this();
+    *inputNb = (best.kind == eConnectorKindInput) ? best.inputNb : -1;
+    *outputName = (best.kind == eConnectorKindOutput) ? best.outputName : std::string();
+
+    return true;
+}
+
 void
 NodeGraph::mousePressEvent(QMouseEvent* e)
 {
@@ -688,6 +760,11 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
     _imp->_dragClock.start();
     _imp->_deltaSinceMousePress = QPointF(0, 0);
     _imp->_dragPickupPositions.clear();
+    // A click confirms the port the created node is wired by and still does its own work, so a
+    // press on a port right after picking from the Shift-drop menu picks up that pipe.
+    if (_imp->_portCycle) {
+        endPortCycle(true);
+    }
     setHoverEdge(0);
     if ( buttonDownIsMiddle(e) ) {
         _imp->_evtState = eEventStateMovingArea;
@@ -751,6 +828,19 @@ NodeGraph::mousePressEvent(QMouseEvent* e)
             getGui()->getApp()->triggerAutoSave();
             update();
         }
+    }
+
+    if (groupEdited && handlePortNodeClick(e)) {
+        _imp->_evtState = eEventStateNone;
+        e->accept();
+
+        return;
+    }
+
+    if (groupEdited && buttonDownIsLeft(e) && !modCASIsControl(e) && isPortGraph() && beginPortPipe(e)) {
+        _imp->_evtState = eEventStateDraggingPortPipe;
+
+        return;
     }
 
     NodeGui* nearbyNode = NULL;

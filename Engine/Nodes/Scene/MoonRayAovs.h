@@ -192,6 +192,13 @@ std::string warningText(const PXR_NS::UsdStageRefPtr& stage,
 // The error notices that name no prim of stage and no texture file, one per line; empty if none.
 std::string errorText(const PXR_NS::UsdStageRefPtr& stage,
                       const std::vector<Notice>& notices) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The shaders and attributes the delegate left out of each material, from the
+ * natron:materialRejections dictionary of its render stats (material path to reasons): one line
+ * per material, empty when it took every material whole.
+ **/
+std::string rejectionText(const PXR_NS::VtDictionary& renderStats) WARN_UNUSED_RETURN;
 } // namespace MoonRayAovs
 
 NATRON_NAMESPACE_EXIT

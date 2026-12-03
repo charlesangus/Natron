@@ -49,6 +49,7 @@
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/imaging/hd/tokens.h>
+#include <pxr/imaging/hdsi/coordSysPrimSceneIndex.h>
 #include <pxr/imaging/hdsi/implicitSurfaceSceneIndex.h>
 #include <pxr/usd/usdLux/lightFilter.h>
 #include <pxr/usdImaging/usdImaging/adapterRegistry.h>
@@ -163,7 +164,44 @@ registerSceneIndices()
             HdRetainedContainerDataSource::New(count, types, modes.data()),
             0,
             HdSceneIndexPluginRegistry::InsertionOrderAtStart);
+        // Gives each coordinate system binding a coordSys prim under its target, which the
+        // delegate resolves a shader's object and projector attributes against.
+        HdSceneIndexPluginRegistry::GetInstance().RegisterSceneIndexForRenderer(
+            "Moonray",
+            [](const std::string& /*renderInstanceId*/, const HdSceneIndexBaseRefPtr& input, const HdContainerDataSourceHandle& /*args*/) -> HdSceneIndexBaseRefPtr {
+                return HdsiCoordSysPrimSceneIndex::New(input);
+            },
+            HdContainerDataSourceHandle(),
+            0,
+            HdSceneIndexPluginRegistry::InsertionOrderAtStart);
     });
+}
+
+std::string
+rejectionText(const VtDictionary& renderStats)
+{
+    const VtDictionary::const_iterator found = renderStats.find("natron:materialRejections");
+    std::string ret;
+
+    if ((found == renderStats.end()) || !found->second.IsHolding<VtDictionary>()) {
+        return ret;
+    }
+    for (const std::pair<const std::string, VtValue>& material : found->second.UncheckedGet<VtDictionary>()) {
+        if (!material.second.IsHolding<std::vector<std::string>>()) {
+            continue;
+        }
+        const std::vector<std::string>& rejections = material.second.UncheckedGet<std::vector<std::string>>();
+        if (rejections.empty()) {
+            continue;
+        }
+        std::string line = "MoonRay could not take all of the material " + material.first + ": ";
+        for (std::size_t i = 0; i < rejections.size(); ++i) {
+            line += (i ? "; " : "") + rejections[i];
+        }
+        ret += (ret.empty() ? "" : "\n") + line + ".";
+    }
+
+    return ret;
 }
 
 struct LogCapture::Imp {

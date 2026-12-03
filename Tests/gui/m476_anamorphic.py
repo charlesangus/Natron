@@ -26,6 +26,7 @@ GRAB_INTERVAL_S = 0.4
 
 PLUGIN_CHECKER = "CheckerBoard"
 PLUGIN_MERGE = "Merge"
+PLUGIN_RECTANGLE = "Rectangle"
 PLUGIN_RAMP = "Ramp"
 PLUGIN_SHUFFLE_COPY = "ShuffleCopy"
 PLUGIN_VIEWER = "Viewer"
@@ -36,7 +37,8 @@ PLATE_LABEL = "Anamorphic Plate"
 FORMAT_SIZE = (640, 360)
 SQUEEZED_FORMAT = ("m476squeezed", 2.0, (640, 360))
 DESQUEEZED_FORMAT = ("m476desqueezed", 1.0, (1280, 360))
-ISOLATED_DIVISIONS = (2, 2)
+ISOLATED_DIVISIONS = None
+ISOLATED_LIGHT_SIZE = 8.0
 ORIENTATION_MIN = 1.3
 DISC_THRESHOLD = 0.3
 DISC_PEAK_MIN = 30
@@ -150,6 +152,15 @@ try:
         if not (w > 0 and h > 0):
             w, h = float(_state["size"][0]), float(_state["size"][1])
         probe.destroy(False)
+        if divisions is None:
+            light = create(PLUGIN_RECTANGLE, -100, 150)
+            param(light, "bottomLeft").set((w - ISOLATED_LIGHT_SIZE) / 2.0, (h - ISOLATED_LIGHT_SIZE) / 2.0)
+            param(light, "size").set(ISOLATED_LIGHT_SIZE, ISOLATED_LIGHT_SIZE)
+            param(light, "softness").set(0.0)
+            param(light, "color1").set(LIGHT_VALUE, LIGHT_VALUE, LIGHT_VALUE, 1.0)
+            param(light, "color0").set(0.0, 0.0, 0.0, 1.0)
+            plate, plate_nodes = make_plate(light, w, h)
+            return plate, plate_nodes + [light]
         rows = line_checker(-200, 0, 4.0 * w, h / divisions[1], line_width)
         columns = line_checker(0, 0, w / divisions[0], 4.0 * h, line_width)
         lights = create(PLUGIN_MERGE, -100, 150)
@@ -451,6 +462,9 @@ try:
         check(disc is not None, "an isolated bokeh disc is found at the centre of the desqueezed plate")
         if disc is not None:
             width, height = disc
+            check(width > 0 and height > 0 and width < isolated.width() // 2 and height < isolated.height() // 2,
+                  "the isolated disc is smaller than the frame: %d x %d in a %d x %d view" % (
+                      width, height, isolated.width(), isolated.height()))
             check(height >= ORIENTATION_MIN * width,
                   "the desqueezed bokeh is vertically elongated: %d wide, %d tall, need height >= %.1f x width" % (
                       width, height, ORIENTATION_MIN))

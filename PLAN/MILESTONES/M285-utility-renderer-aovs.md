@@ -36,7 +36,7 @@ defaults to Natron Utility.
 
 ## Phase 285.1: AOV production
 
-- [ ] M285.P1.T1 — AOV registry and generic data-AOV film path
+- [x] M285.P1.T1 — AOV registry and generic data-AOV film path
   - files: `Engine/Nodes/Scene/Utility/UtilityAovs.{h,cpp}` (new), `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp`, `Engine/Nodes/Scene/Utility/UtilityRenderPass.cpp`, `Engine/Nodes/Scene/Utility/Wavefront.h`, `Engine/Nodes/Scene/Utility/UtilityRenderBuffer.{h,cpp}`, `Engine/Nodes/Scene/Utility/Kernels/FilmPick.slang`, `Engine/Nodes/Scene/Utility/Kernels/FilmAovPack.slang`, `Engine/Nodes/Scene/Utility/Kernels/FilmIdsTable.slang`, `Tests/Scene/NatronUtilityAovs_Test.cpp`
   - approach: one table of AOV name → HdAovDescriptor (format, clear value, kind: filtered or closest/heaviest-sample) in UtilityAovs; GetDefaultAovDescriptor (UtilityRenderDelegate.cpp:772) serves it. Replace the four hard-coded outputs (WavefrontAovs bools Wavefront.h:189-197, WavefrontTile arrays :201-214, AovFilm's _depth/_primId/_instanceId UtilityRenderPass.cpp:129-330, UtilityDeviceAovs' fixed planes UtilityRenderBuffer.h:231-292, the FilmIdsTable pick-plane constants) with a bitmask and indexed planes. Filtered kinds reuse the colour path (FilmScatter / addSample(...,true)); closest kinds reuse FilmPick. color/depth/primId/instanceId keep their current output.
   - verify: gtest, CPU and GPU — every registry name returns a valid descriptor and an unknown one an invalid descriptor; binding only `color` gives an aovs() mask with no data bits and allocates no pick planes; existing NatronUtility* tests stay green.

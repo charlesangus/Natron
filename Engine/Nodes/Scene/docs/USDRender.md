@@ -63,7 +63,8 @@ layer named after the AOV:
 
 A Write of the render to EXR carries each Cryptomatte level's name, hash,
 conversion and manifest as the `cryptomatte/<id>/` header attributes
-Cryptomatte readers look for, where the manifest maps every name to the id
+Cryptomatte readers look for (`<id>` is the first seven hex digits of the MD5
+of the level's name), where the manifest maps every name to the id
 whose bits are read as a float.
 
 Its Device setting picks Auto, GPU or CPU: Auto uses the GPU when it supports
@@ -118,14 +119,15 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
     an error that names it.
 - Renderer (`renderer`): Scene Default, then every render delegate the build
   has. Scene Default, the default, uses the renderer the prim names in
-  `natron:renderer`. A renderer that is not installed is marked unavailable,
+  `natron:renderer`, Natron Utility when it names none (Storm if Natron Utility
+  cannot load here). A renderer that is not installed is marked unavailable,
   and rendering with it is an error that says why.
 
 The renderer is chosen in this order:
 
 1. The Renderer knob, unless it is on Scene Default.
 2. The prim's `natron:renderer`.
-3. Storm.
+3. Natron Utility, or Storm if Natron Utility cannot load.
 
 The prim's attributes in the chosen renderer's namespaces (`cycles:samples`,
 `moonray:sceneVariable:pixel_samples`, ...) are passed to the renderer as its
@@ -148,8 +150,8 @@ The prim's `resolution` and `pixelAspectRatio` set the output format, and its
 
 If the scene has no active prim and Settings Prim is Stage Default, the scene's
 first camera renders the project's format, and the node shows a warning that
-says so. The renderer is then the Renderer knob's choice, or Storm on Scene
-Default, with that renderer's own default settings.
+says so. The renderer is then the Renderer knob's choice, or Natron Utility on
+Scene Default, with that renderer's own default settings.
 
 The node's hash covers only the settings of the renderer it renders with, from
 the prim it renders with. Editing another renderer's tab on a

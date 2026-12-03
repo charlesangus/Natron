@@ -36,7 +36,9 @@
 #include <utility>
 #include <vector>
 
+#include <QByteArray>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QMetaObject>
 #include <QString>
@@ -252,14 +254,15 @@ USDRender::initializeKnobs()
     KnobChoicePtr renderer = createKnob<KnobChoice>(tr("Renderer"));
     renderer->setName(kUSDRenderParamRenderer);
     renderer->setHintToolTip(tr("The Hydra render delegate that renders the scene. Scene Default is the one the render "
-                                "settings prim names (its natron:renderer attribute), Storm when there is none or it "
-                                "names none. Storm renders with OpenGL; the others render on the CPU. A renderer that "
+                                "settings prim names (its natron:renderer attribute), Natron Utility when there is none or "
+                                "it names none (Storm if Natron Utility cannot load here). Storm renders with OpenGL; "
+                                "the others render without it. A renderer that "
                                 "is not installed or cannot run here stays chosen, and the node is an error naming it "
                                 "until it is installed or another is chosen."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption(kRenderDelegateSceneDefaultId, tr("Scene Default").toStdString(),
-                                       tr("The renderer the render settings prim names, Storm if it names none.").toStdString()));
+                                       tr("The renderer the render settings prim names, Natron Utility if it names none.").toStdString()));
         for (const RenderDelegates::Delegate& delegate : RenderDelegates::list()) {
             if (delegate.available) {
                 options.push_back(ChoiceOption(delegate.id, delegate.displayName, ""));
@@ -817,7 +820,7 @@ USDRender::readActiveSettings(double time,
         active->standard = RenderSettingsPrim::standardAttributes(active->prim);
     }
 
-    // The node's renderer, else the prim's, else Storm.
+    // The node's renderer, else the prim's, else the fallback.
     active->renderer = rendererOverride();
     if (active->renderer == kRenderDelegateSceneDefaultId) {
         active->renderer.clear();
@@ -825,7 +828,7 @@ USDRender::readActiveSettings(double time,
             return false;
         }
         if (active->renderer.empty()) {
-            active->renderer = kRenderDelegateStormId;
+            active->renderer = RenderDelegates::sceneDefaultFallback();
         }
     }
 
@@ -987,7 +990,7 @@ USDRender::getSettingsSummary(double time,
                 } else {
                     // The project's format, as outputFormat() gives without a prim.
                     provisional.read = true;
-                    provisional.renderer = kRenderDelegateStormId;
+                    provisional.renderer = RenderDelegates::sceneDefaultFallback();
                 }
                 GivenSettingsSummary entry;
                 entry.hash = hash;
@@ -1598,7 +1601,7 @@ USDRender::appendNodeContentHash(ContentHasher& h) const
     }
     std::string renderer = rendererOverride();
     if (renderer == kRenderDelegateSceneDefaultId) {
-        renderer = scope->second.defaultRenderer.empty() ? std::string(kRenderDelegateStormId) : scope->second.defaultRenderer;
+        renderer = scope->second.defaultRenderer.empty() ? RenderDelegates::sceneDefaultFallback() : scope->second.defaultRenderer;
     }
     h.appendBool(true);
     h.appendString(path);
@@ -1707,7 +1710,7 @@ USDRender::getComponentsNeededAndProduced(double time,
     if (spec) {
         renderer = spec->renderer;
     } else if (!activeRenderer(time, view, &renderer, &error)) {
-        renderer = kRenderDelegateStormId;
+        renderer = RenderDelegates::sceneDefaultFallback();
     }
     if (!RenderDelegates::isStorm(renderer) && (renderer != kRenderDelegateUtilityId)) {
         produced.push_back(normalLayer());
@@ -2732,11 +2735,9 @@ USDRender::followRenderedAovs(U64 hash,
         if (spec->renderer == kRenderDelegateUtilityId && utilityAovFind(aov.first, &utilityAov) && utilityCryptomatteLevel(utilityAov, &cryptoLevel)) {
             const PXR_NS::VtDictionary::const_iterator levelName = aov.second.find("name");
             if (levelName != aov.second.end() && levelName->second.IsHolding<std::string>()) {
-                // The Cryptomatte header key is the first seven hex digits of the layer name's hash.
-                char id[9];
-                std::snprintf(id, sizeof(id), "%08x", utilityCryptomatteHash(levelName->second.UncheckedGet<std::string>()));
-                id[7] = '\0';
-                cryptoKey = std::string("exr/cryptomatte/") + id + "/";
+                // The Cryptomatte header key is the first seven hex digits of the MD5 of the layer name.
+                const QByteArray digest = QCryptographicHash::hash(QByteArray(levelName->second.UncheckedGet<std::string>().c_str()), QCryptographicHash::Md5).toHex();
+                cryptoKey = std::string("exr/cryptomatte/") + digest.left(7).constData() + "/";
             }
         }
         for (const std::pair<const std::string, PXR_NS::VtValue>& value : aov.second) {

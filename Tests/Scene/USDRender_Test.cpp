@@ -51,7 +51,9 @@
 
 #include <gtest/gtest.h>
 
+#include <QByteArray>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QFile>
 #include <QString>
 #include <QTemporaryDir>
@@ -1345,16 +1347,16 @@ TEST_F(USDRenderRendererTest, TheRendererMenuListsSceneDefaultThenTheRegistry)
     }
 }
 
-// The renderer is the Renderer knob's, else the active prim's natron:renderer, else Storm.
-TEST_F(USDRenderRendererTest, TheRendererKnobBeatsThePrimWhichBeatsStorm)
+// The renderer is the Renderer knob's, else the active prim's natron:renderer, else Natron Utility.
+TEST_F(USDRenderRendererTest, TheRendererKnobBeatsThePrimWhichBeatsTheFallback)
 {
-    // No render settings prim: Storm.
+    // No render settings prim: Natron Utility.
     NodePtr bare = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
     NodePtr reader = createReader(kFixture);
     ASSERT_TRUE(bare && reader);
     connectNodes(reader, bare, 0, true);
     std::string error;
-    EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(bare, &error)) << error;
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(bare, &error)) << error;
 
     // The prim names the stub.
     NodePtr settings;
@@ -1374,11 +1376,45 @@ TEST_F(USDRenderRendererTest, TheRendererKnobBeatsThePrimWhichBeatsStorm)
     ASSERT_TRUE(selectRenderer(renderer, kRenderDelegateSceneDefaultId));
     EXPECT_EQ(std::string(kStubRendererId), activeRendererOf(node, &error)) << error;
 
-    // A prim that is not active is not used: Storm.
+    // A prim that is not active is not used: Natron Utility.
     KnobBool* makeActive = dynamic_cast<KnobBool*>(settings->getKnobByName(kUSDRenderSettingsParamMakeActive).get());
     ASSERT_TRUE(makeActive);
     makeActive->setValue(false);
-    EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(node, &error)) << error;
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(node, &error)) << error;
+}
+
+// Scene Default without a renderer named by the scene is Natron Utility, and Storm only when Natron
+// Utility cannot load; a renderer chosen on the node is never replaced.
+TEST_F(USDRenderRendererTest, SceneDefaultFallsBackToNatronUtilityThenStorm)
+{
+    NodePtr bare = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    NodePtr reader = createReader(kFixture);
+    ASSERT_TRUE(bare && reader);
+    connectNodes(reader, bare, 0, true);
+    KnobChoice* renderer = rendererKnob(bare);
+    ASSERT_TRUE(renderer);
+    EXPECT_EQ(std::string(kRenderDelegateSceneDefaultId), renderer->getActiveEntry().id);
+
+    std::string error;
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(bare, &error)) << error;
+
+    ASSERT_TRUE(selectRenderer(renderer, kRenderDelegateStormId));
+    EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(bare, &error)) << error;
+
+    // Fresh nodes, as a node keeps the renderer it resolved from its settings until they change.
+    NodePtr forcedScene = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    NodePtr forcedUtility = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
+    NodePtr forcedReader = createReader(kFixture);
+    ASSERT_TRUE(forcedScene && forcedUtility && forcedReader);
+    connectNodes(forcedReader, forcedScene, 0, true);
+    connectNodes(forcedReader, forcedUtility, 0, true);
+    ASSERT_TRUE(selectRenderer(rendererKnob(forcedUtility), kRenderDelegateUtilityId));
+    RenderDelegates::setUtilityUnavailableForFallback(true);
+    const std::string unavailable = activeRendererOf(forcedScene, &error);
+    const std::string chosen = activeRendererOf(forcedUtility, &error);
+    RenderDelegates::setUtilityUnavailableForFallback(false);
+    EXPECT_EQ(std::string(kRenderDelegateStormId), unavailable) << error;
+    EXPECT_EQ(std::string(kRenderDelegateUtilityId), chosen) << error;
 }
 
 // Natron Utility's overscan widens the output by its pixels on every side, and only while Natron
@@ -3163,10 +3199,8 @@ TEST_F(USDRenderAovTest, UtilityAovsGiveTheirLayersAndAWriteCarriesTheCryptomatt
     NativeEffectBase* readEffect = dynamic_cast<NativeEffectBase*>(read->getEffectInstance().get());
     ASSERT_TRUE(readEffect != nullptr);
     const ImageMetadata metadata = readEffect->getOutputMetadata(1., ViewIdx(0));
-    char id[9];
-    std::snprintf(id, sizeof(id), "%08x", utilityCryptomatteHash("CryptoObject"));
-    id[7] = '\0';
-    const std::string prefix = std::string("exr/cryptomatte/") + id + "/";
+    const QByteArray digest = QCryptographicHash::hash(QByteArray("CryptoObject"), QCryptographicHash::Md5).toHex();
+    const std::string prefix = std::string("exr/cryptomatte/") + digest.left(7).constData() + "/";
     EXPECT_EQ(std::optional<std::string>("CryptoObject"), metadata.getString(prefix + "name"));
     EXPECT_EQ(std::optional<std::string>("MurmurHash3_32"), metadata.getString(prefix + "hash"));
     EXPECT_EQ(std::optional<std::string>("uint32_to_float32"), metadata.getString(prefix + "conversion"));

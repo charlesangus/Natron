@@ -633,6 +633,8 @@ TEST_F(GeoPipelineTest, ModifyRoundTripMovesTheSourcePrimsInPlace)
     const NodePtr packed = after(scene, PLUGINID_NATRON_USDTOGEO);
     ASSERT_TRUE(scene && packed);
     setString(packed, kUSDToGeoParamPrimPattern, "/World/A /World/B");
+    setBool(packed, kUSDToGeoParamUnpack, false);
+    setChoice(packed, kUSDToGeoParamSpace, "world");
     const NodePtr transform = after(packed, PLUGINID_NATRON_GEOTRANSFORM);
     const NodePtr toUSD = transform ? after(transform, PLUGINID_NATRON_GEOTOUSD) : NodePtr();
     ASSERT_TRUE(toUSD != nullptr);

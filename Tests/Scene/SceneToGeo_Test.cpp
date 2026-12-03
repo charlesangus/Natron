@@ -119,9 +119,9 @@ translation(const GeoMatrix4& m)
     return { m[3], m[7], m[11] };
 }
 
-// Reading from USD records on every primitive the prim it came from, which changes what GeoToUSD
-// authors and so stays in the content hash, and the transforms baked into it; the round trip is
-// otherwise the identity.
+// Reading from USD records on every primitive the prim it came from and the transforms baked into
+// it, and on the detail every prim read, all of which change what GeoToUSD authors and so stay in
+// the content hash; the round trip is otherwise the identity.
 GeoDetail
 withoutUsdSource(const GeoDetail& detail)
 {
@@ -134,6 +134,8 @@ withoutUsdSource(const GeoDetail& detail)
     for (const char* recorded : { kGeoUsdSourcePathAttr, kGeoUsdRootPathAttr, kGeoUsdXformAttr, kGeoUsdRootXformAttr }) {
         b.removeAttribute(eGeoAttribClassPrimitive, recorded);
     }
+    EXPECT_TRUE(detail.findAttribute(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr) != nullptr);
+    b.removeAttribute(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr);
 
     return b.finish();
 }
@@ -257,6 +259,8 @@ TEST_F(SceneToGeoTest, PackedGivesOnePackedPrimitivePerPrimAndNoTopology)
 {
     const NodePtr toGeo = chain(kReferenceScene, "/World/*");
     ASSERT_TRUE(toGeo != nullptr);
+    setBool(toGeo, kUSDToGeoParamUnpack, false);
+    setSpace(toGeo, eUSDToGeoSpaceWorld);
     const GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
 
@@ -289,6 +293,8 @@ TEST_F(SceneToGeoTest, PackedTransformsFollowTheFrame)
 {
     const NodePtr toGeo = chain(kReferenceScene, "/World/Ball");
     ASSERT_TRUE(toGeo != nullptr);
+    setBool(toGeo, kUSDToGeoParamUnpack, false);
+    setSpace(toGeo, eUSDToGeoSpaceWorld);
     const GeoDetailConstPtr first = evaluate(toGeo, 1.);
     const GeoDetailConstPtr last = evaluate(toGeo, 24.);
     ASSERT_TRUE(first && last);
@@ -303,6 +309,7 @@ TEST_F(SceneToGeoTest, UnpackGivesPolygonsInOnePointPoolAndListsSkippedPrims)
     const NodePtr toGeo = chain(writeScene("meshes.usda", kMeshScene), "/World/*");
     ASSERT_TRUE(toGeo != nullptr);
     setBool(toGeo, kUSDToGeoParamUnpack, true);
+    setSpace(toGeo, eUSDToGeoSpaceLocal);
     const GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
 
@@ -364,6 +371,7 @@ TEST_F(SceneToGeoTest, AuthoredDetailReadsBackUnpackedAsTheSameDetail)
     const NodePtr toGeo = chain(file, "/geo/*");
     ASSERT_TRUE(toGeo != nullptr);
     setBool(toGeo, kUSDToGeoParamUnpack, true);
+    setSpace(toGeo, eUSDToGeoSpaceLocal);
     const GeoDetailConstPtr back = evaluate(toGeo);
     ASSERT_TRUE(back != nullptr);
     EXPECT_EQ(back->primitiveCount(), source->primitiveCount());
@@ -394,13 +402,16 @@ TEST_F(SceneToGeoTest, TheRootXformIsTheIdentityExactlyInWorldSpace)
 
 TEST_F(SceneToGeoTest, OnlyAnimatedPrimsMakeTheGeometryVaryOverTime)
 {
+    // A Cube and a Sphere only read packed.
     const NodePtr still = chain(kReferenceScene, "/World/Box");
     ASSERT_TRUE(still != nullptr);
+    setBool(still, kUSDToGeoParamUnpack, false);
     ASSERT_TRUE(evaluate(still, 1.) != nullptr);
     EXPECT_FALSE(still->getEffectInstance()->isFrameVaryingOrAnimated_Recursive());
 
     const NodePtr moving = chain(kReferenceScene, "/World/Ball");
     ASSERT_TRUE(moving != nullptr);
+    setBool(moving, kUSDToGeoParamUnpack, false);
     ASSERT_TRUE(evaluate(moving, 1.) != nullptr);
     EXPECT_TRUE(moving->getEffectInstance()->isFrameVaryingOrAnimated_Recursive());
 }

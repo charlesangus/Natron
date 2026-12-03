@@ -654,7 +654,7 @@ protected:
         return path;
     }
 
-    // USDRead(content) -> USDToGeo(pattern); returns the USDToGeo node.
+    // USDRead(content) -> USDToGeo(pattern, packed, World space); returns the USDToGeo node.
     NodePtr chain(const std::string& content,
                   const std::string& pattern)
     {
@@ -673,6 +673,7 @@ protected:
             file->setValue(writeScene("scene" + std::to_string(_nodes.size()) + ".usda", content));
         }
         setString(toGeo, kUSDToGeoParamPrimPattern, pattern);
+        readPacked(toGeo);
         connectNodes(reader, toGeo, 0, true);
 
         return toGeo;
@@ -696,9 +697,23 @@ protected:
             translate->setValueAtTime(20., 19., ViewSpec::all(), 0);
         }
         setString(toGeo, kUSDToGeoParamPrimPattern, "/Anim");
+        readPacked(toGeo);
         connectNodes(xform, toGeo, 0, true);
 
         return toGeo;
+    }
+
+    // The packed checks place prims and pivots in world space.
+    static void readPacked(const NodePtr& toGeo)
+    {
+        setBool(toGeo, kUSDToGeoParamUnpack, false);
+        setChoice(toGeo, kUSDToGeoParamSpace, (int)eUSDToGeoSpaceWorld);
+    }
+
+    static void readUnpacked(const NodePtr& toGeo)
+    {
+        setBool(toGeo, kUSDToGeoParamUnpack, true);
+        setChoice(toGeo, kUSDToGeoParamSpace, (int)eUSDToGeoSpaceComponent);
     }
 
     template <typename K>
@@ -851,7 +866,7 @@ TEST_F(USDToGeoControlsTest, NameAttributeHoldsEachPrimsName)
     EXPECT_EQ(stringAt(*detail, eGeoAttribClassPrimitive, "name", 1), "Leg");
 
     // The same attributes when unpacked.
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     const GeoDetailConstPtr unpacked = evaluate(toGeo);
     ASSERT_TRUE(unpacked != nullptr);
     ASSERT_EQ(unpacked->primitiveCount(), GeoIndex(2));
@@ -878,7 +893,7 @@ TEST_F(USDToGeoControlsTest, AnInactivePrimIsSkippedUnlessInactivePrimsAreInclud
     EXPECT_EQ(active->get<std::int32_t>(1), 1);
     EXPECT_EQ(active->get<std::int32_t>(2), 0);
 
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     setString(toGeo, kUSDToGeoParamPrimPattern, "/World/Chair/Seat /World/Off");
     const GeoDetailConstPtr unpacked = evaluate(toGeo);
     ASSERT_TRUE(unpacked != nullptr);
@@ -958,7 +973,7 @@ TEST_F(USDToGeoControlsTest, AStaticSampleReadsTheImportFrameAtEveryFrame)
     expectNear({ 9., 0., 0. }, pivotOf(*last, 0));
 
     // The same when unpacked: the points are read at the import frame.
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     setChoice(toGeo, kUSDToGeoParamSpace, (int)eUSDToGeoSpaceWorld);
     const GeoDetailConstPtr unpackedFirst = evaluate(toGeo, 1.);
     const GeoDetailConstPtr unpackedLast = evaluate(toGeo, 20.);
@@ -1021,7 +1036,7 @@ TEST_F(USDToGeoControlsTest, ImportPrimvarsFiltersByUsdName)
 {
     const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
     ASSERT_TRUE(toGeo != nullptr);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     const GeoDetailConstPtr all = evaluate(toGeo);
     ASSERT_TRUE(all != nullptr);
     EXPECT_TRUE(hasAttribute(*all, "Cd"));
@@ -1039,7 +1054,7 @@ TEST_F(USDToGeoControlsTest, InheritedPrimvarsAndCustomAttributesAreReadOnReques
 {
     const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
     ASSERT_TRUE(toGeo != nullptr);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     const GeoDetailConstPtr plain = evaluate(toGeo);
     ASSERT_TRUE(plain != nullptr);
     EXPECT_FALSE(hasAttribute(*plain, "shade"));
@@ -1059,7 +1074,7 @@ TEST_F(USDToGeoControlsTest, TranslateStToUvAndNonTransformingPrimvars)
 {
     const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
     ASSERT_TRUE(toGeo != nullptr);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     const GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
     EXPECT_TRUE(hasAttribute(*detail, "uv"));
@@ -1083,7 +1098,7 @@ TEST_F(USDToGeoControlsTest, LocalSpaceRecordsTheWorldMatrixAsTheRootXform)
 {
     const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
     ASSERT_TRUE(toGeo != nullptr);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     setChoice(toGeo, kUSDToGeoParamSpace, (int)eUSDToGeoSpaceLocal);
     const GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
@@ -1112,7 +1127,7 @@ TEST_F(USDToGeoControlsTest, MaterialPathFollowsTheBindingAndItsSubsets)
 {
     const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
     ASSERT_TRUE(toGeo != nullptr);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     const GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
     ASSERT_EQ(detail->primitiveCount(), GeoIndex(2));
@@ -1129,7 +1144,7 @@ TEST_F(USDToGeoControlsTest, LocalSpaceLeavesThePointsInThePrimsOwnSpace)
 {
     const NodePtr toGeo = chain(kDataScene, "/Geo/Bound");
     ASSERT_TRUE(toGeo != nullptr);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     setChoice(toGeo, kUSDToGeoParamSpace, (int)eUSDToGeoSpaceWorld);
     const GeoDetailConstPtr world = evaluate(toGeo);
     ASSERT_TRUE(world != nullptr);
@@ -1158,7 +1173,7 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsIfDifferentKeepsSharedValuesOnTheDe
     const NodePtr toGeo = chain(kConstantsScene, "/Geo");
     ASSERT_TRUE(toGeo != nullptr);
     setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalGprims);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     const GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
     ASSERT_EQ(paths(*detail), (std::vector<std::string> { "/Geo/A", "/Geo/B" }));
@@ -1174,7 +1189,7 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsCopiesEachPrimsValueOntoTheChosenCl
     const NodePtr toGeo = chain(kConstantsScene, "/Geo");
     ASSERT_TRUE(toGeo != nullptr);
     setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalGprims);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
 
     setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)eUSDToGeoPromoteConstantsPrimitive);
     const GeoDetailConstPtr primitive = evaluate(toGeo);
@@ -1268,7 +1283,7 @@ TEST_F(USDToGeoControlsTest, InstancesAndUnpackedPrimsPromoteConstantsAlike)
     ASSERT_TRUE(instances != nullptr);
     ASSERT_TRUE(unpacked != nullptr);
     setBool(instances, kUSDToGeoParamImportPointInstances, true);
-    setBool(unpacked, kUSDToGeoParamUnpack, true);
+    readUnpacked(unpacked);
     const USDToGeoPromoteConstantsEnum options[] = {
         eUSDToGeoPromoteConstantsPrimitiveIfDifferent,
         eUSDToGeoPromoteConstantsPrimitive,
@@ -1303,7 +1318,7 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsIfDifferentIgnoresAPrimTheReadSkips
     const NodePtr toGeo = chain(kConstantEdgesScene, "/Geo");
     ASSERT_TRUE(toGeo != nullptr);
     setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalGprims);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     const GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
     ASSERT_EQ(paths(*detail), (std::vector<std::string> { "/Geo/A", "/Geo/B" }));
@@ -1319,7 +1334,7 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsIfDifferentTurnsASharedBoolIntoAGro
     const NodePtr toGeo = chain(kConstantEdgesScene, "/Geo");
     ASSERT_TRUE(toGeo != nullptr);
     setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalGprims);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     const GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
     ASSERT_EQ(detail->primitiveCount(), GeoIndex(2));
@@ -1337,7 +1352,7 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsWarnsAndSkipsTheSecondTypeOfAClashi
     const NodePtr toGeo = chain(kConstantEdgesScene, "/Geo");
     ASSERT_TRUE(toGeo != nullptr);
     setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalGprims);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     const GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);
     ASSERT_EQ(detail->primitiveCount(), GeoIndex(2));
@@ -1356,7 +1371,7 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsIfDifferentComparesFlattenedNormals
     const NodePtr toGeo = chain(kRotatedNormalsScene, "/Geo");
     ASSERT_TRUE(toGeo != nullptr);
     setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalGprims);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     setChoice(toGeo, kUSDToGeoParamSpace, (int)eUSDToGeoSpaceLocal);
 
     const GeoDetailConstPtr local = evaluate(toGeo);
@@ -1382,7 +1397,7 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsOnPointsAndCurves)
     const NodePtr toGeo = chain(kPointsAndCurvesScene, "/Geo");
     ASSERT_TRUE(toGeo != nullptr);
     setChoice(toGeo, kUSDToGeoParamTraversal, (int)eUSDToGeoTraversalGprims);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     const auto prefix = [](const std::vector<float>& values, std::size_t n) {
         return std::vector<float>(values.begin(), values.begin() + std::min(n, values.size()));
     };
@@ -1427,7 +1442,7 @@ TEST_F(USDToGeoControlsTest, PromoteConstantsWarnsWhenThePrimHasNoElementsOfTheC
 {
     const NodePtr toGeo = chain(kFacelessMeshScene, "/Bare");
     ASSERT_TRUE(toGeo != nullptr);
-    setBool(toGeo, kUSDToGeoParamUnpack, true);
+    readUnpacked(toGeo);
     setChoice(toGeo, kUSDToGeoParamPromoteConstants, (int)eUSDToGeoPromoteConstantsPrimitive);
     const GeoDetailConstPtr detail = evaluate(toGeo);
     ASSERT_TRUE(detail != nullptr);

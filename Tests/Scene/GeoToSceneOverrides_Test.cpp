@@ -376,7 +376,9 @@ protected:
         KnobBool* unpackKnob = knob<KnobBool>(_toGeo, kUSDToGeoParamUnpack);
         ASSERT_TRUE(unpackKnob != NULL);
         unpackKnob->setValue(unpack);
-        setWorldSpace(false);
+        // The packed checks compare world transforms, so packed prims are read in world space;
+        // unpacked points are compared in their own prim's space.
+        setWorldSpace(!unpack);
         KnobDouble* translate = knob<KnobDouble>(_transform, kGeoTransformParamTranslate);
         ASSERT_TRUE(translate != NULL);
         translate->setValue(kShift, ViewSpec::all(), 2);
@@ -385,7 +387,8 @@ protected:
         connectNodes(_toGeo, _transform, 0, true);
         connectNodes(_transform, _toUSD, kGeoToUSDInputGeometry, true);
         connectNodes(sceneInput ? sceneInput : _reader, _toUSD, kGeoToUSDInputScene, true);
-        // The round trip edits prims in place, which is what Overlay is for.
+        // Geometry read from a prim the Scene input lacks keeps its path rather than being defined
+        // under the Path Prefix.
         setOtherPrimitives("overlay");
     }
 

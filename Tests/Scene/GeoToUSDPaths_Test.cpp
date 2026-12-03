@@ -138,12 +138,13 @@ setPrimitiveStrings(GeoDetailBuilder& b,
     }
 }
 
-// One quad whose `path` is @p path.
+// One quad at @p x whose `path` is @p path.
 GeoDetailConstPtr
-quadAt(const std::string& path)
+quadAt(const std::string& path,
+       double x = 0.)
 {
     GeoDetailBuilder b;
-    addQuad(b, 0.);
+    addQuad(b, x);
     setPrimitiveStrings(b, "path", { path });
 
     return std::make_shared<const GeoDetail>(b.finish());
@@ -304,7 +305,8 @@ TEST(GeoToUSDPaths, DefineAuthorsADefOnAPrimTheInputHolds)
 {
     GeoUsdConvertOptions options = prefixed("/pre");
     options.otherPrimitives = eGeoUsdOtherDefine;
-    const std::unique_ptr<const GeoUsdConvert> convert = convertOver(quadAt("/a/m"), options, sceneLayer());
+    // Points equal to the input's are skipped, so the quad is moved off /a/m's.
+    const std::unique_ptr<const GeoUsdConvert> convert = convertOver(quadAt("/a/m", 2.), options, sceneLayer());
     ASSERT_EQ(std::size_t(1), convert->partitionCount());
     EXPECT_FALSE(convert->isPartitionOverlay(0));
     // A spec handle does not keep its layer alive.
@@ -319,7 +321,7 @@ TEST(GeoToUSDPaths, OverlayAuthorsAnOverWithTheData)
 {
     GeoUsdConvertOptions options = prefixed("/pre");
     options.otherPrimitives = eGeoUsdOtherOverlay;
-    const std::unique_ptr<const GeoUsdConvert> convert = convertOver(quadAt("/a/m"), options, sceneLayer());
+    const std::unique_ptr<const GeoUsdConvert> convert = convertOver(quadAt("/a/m", 2.), options, sceneLayer());
     ASSERT_EQ(std::size_t(1), convert->partitionCount());
     EXPECT_TRUE(convert->isPartitionOverlay(0));
     EXPECT_TRUE(convert->overlaysWithoutPrim().empty());

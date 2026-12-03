@@ -89,7 +89,7 @@ TEST_F(KnobExpressionCacheTest, ResultsAreKeptPerView)
     makeHolder(0.5);
     ASSERT_NO_THROW(offset->setExpression(0, "view * 10 + 1", false, true));
     // Setting the expression may have evaluated it already.
-    offset->clearExpressionsResults(0);
+    static_cast<KnobI*>(offset.get())->clearExpressionsResults(0);
 
     U64 before = KnobHelper::getExpressionEvaluationCount();
     EXPECT_DOUBLE_EQ(1., readAtView(offset, 3., 0));
@@ -101,7 +101,7 @@ TEST_F(KnobExpressionCacheTest, ResultsAreKeptPerView)
     EXPECT_DOUBLE_EQ(11., readAtView(offset, 3., 1));
     EXPECT_EQ(0u, KnobHelper::getExpressionEvaluationCount() - before);
 
-    offset->clearExpressionsResults(0);
+    static_cast<KnobI*>(offset.get())->clearExpressionsResults(0);
     before = KnobHelper::getExpressionEvaluationCount();
     EXPECT_DOUBLE_EQ(11., readAtView(offset, 3., 1));
     EXPECT_DOUBLE_EQ(1., readAtView(offset, 3., 0));
@@ -165,7 +165,7 @@ TEST_F(KnobExpressionCacheTest, TimeIndependentExpressionEvaluatesOnce)
     ASSERT_NO_THROW(offset->setExpression(0, "thisNode.mix.get() * 2", false, true));
     ASSERT_TRUE(offset->isExpressionTimeIndependent(0));
     // Setting the expression may have evaluated it already.
-    offset->clearExpressionsResults(0);
+    static_cast<KnobI*>(offset.get())->clearExpressionsResults(0);
 
     U64 before = KnobHelper::getExpressionEvaluationCount();
     for (int frame = 1; frame <= 100; ++frame) {
@@ -227,7 +227,7 @@ TEST_F(KnobExpressionCacheTest, ConcurrentReadsWithAClearer)
         }
         std::thread clearer([&]() {
             while (readersLeft.load() > 0) {
-                knob->clearExpressionsResults(0);
+                static_cast<KnobI*>(knob.get())->clearExpressionsResults(0);
                 ++clears;
                 if (readAtView(knob, 1., 0) != 0.5) {
                     ++wrong;

@@ -54,3 +54,4 @@ Sidecar naming follows darktable: `IMG_0001.CR3.xmp` beside the image (user: sid
 
 - 2026-11-30 — exiv2 over a hand-written Qt XML reader (user): one library for EXIF, IPTC, XMP and embedded previews, matching darktable's field mapping.
 - 2026-12-03 — exiv2 is linked statically (like rawspeed); nothing in the app references it yet, so the AppImage carries no exiv2 runtime dependency. Its CI asset cache is a separate `assets-exiv2-linux-` step: adding a path to the shared assets cache changes the cache version and cannot restore main's cache, whose ONNX Runtime copy is the only one left (upstream repo 404s). The shared cache gained `restore-keys: assets-linux-`.
+- 2026-12-03 — Review round 1 (Codex, 7 findings, all fixed) in 96ec4088e4; gate green (run 47085477878). The fixes were large, so a second round runs.

@@ -46,6 +46,7 @@
 #include <fcntl.h>
 #include <sqlite3.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoImport.h"
@@ -771,6 +772,159 @@ TEST_F(PhotoMetadataEditTest, TakesHaveTheirOwnRatingPickLabelAndSidecar)
     catalog.close();
     EXPECT_EQ(std::vector<std::string>({ "5" }), column("SELECT rating FROM takes"));
     EXPECT_EQ(std::vector<std::string>({ "0" }), column("SELECT pick FROM takes"));
+}
+
+TEST_F(PhotoImportTest, GpsIsStoredOnImport)
+{
+    const std::string located = makeJpeg("src/gps.jpg");
+    {
+        auto image = Exiv2::ImageFactory::open(located);
+        image->readMetadata();
+        Exiv2::ExifData& exif = image->exifData();
+        exif["Exif.GPSInfo.GPSLatitudeRef"] = "S";
+        exif["Exif.GPSInfo.GPSLatitude"] = "10/1 30/1 0/1";
+        exif["Exif.GPSInfo.GPSLongitudeRef"] = "E";
+        exif["Exif.GPSInfo.GPSLongitude"] = "20/1 0/1 0/1";
+        exif["Exif.GPSInfo.GPSAltitude"] = "35/1";
+        image->writeMetadata();
+    }
+    makeJpeg("src/plain.jpg");
+    PhotoImportOptions options;
+    options.sources = { (_dir / "src").string() };
+    ASSERT_EQ("", runImport(options).error);
+    EXPECT_EQ(std::vector<std::string>({ "-10.5" }), column("SELECT latitude FROM images WHERE filename = 'gps.jpg'"));
+    EXPECT_EQ(std::vector<std::string>({ "20.0" }), column("SELECT longitude FROM images WHERE filename = 'gps.jpg'"));
+    EXPECT_EQ(std::vector<std::string>({ "35.0" }), column("SELECT altitude FROM images WHERE filename = 'gps.jpg'"));
+    EXPECT_EQ(std::vector<std::string>({ "plain.jpg" }), column("SELECT filename FROM images WHERE latitude IS NULL AND longitude IS NULL AND altitude IS NULL"));
+}
+
+TEST_F(PhotoImportTest, CopyRefusesADateFolderThatIsASymlinkOutOfTheDestination)
+{
+    makeJpeg("card/x.jpg", "2021:05:06 07:08:09");
+    std::filesystem::create_directories(_dir / "lib");
+    std::filesystem::create_directories(_dir / "outside");
+    std::filesystem::create_directory_symlink(_dir / "outside", _dir / "lib/2021");
+
+    PhotoImportOptions options;
+    options.mode = PhotoImportOptions::Mode::eCopy;
+    options.sources = { (_dir / "card").string() };
+    options.destination = (_dir / "lib").string();
+    const PhotoImportResult result = runImport(options);
+    EXPECT_EQ("", result.error);
+    EXPECT_EQ(0u, result.added);
+    EXPECT_EQ(1u, result.problems.size());
+    EXPECT_TRUE(std::filesystem::is_empty(_dir / "outside"));
+    EXPECT_EQ(0, countRows("images"));
+}
+
+TEST_F(PhotoImportTest, RescanLeavesTheFlagWhenTheFileCannotBeChecked)
+{
+    if (geteuid() == 0) {
+        return;
+    }
+    const std::string a = makeJpeg("outer/src/a.jpg");
+    const std::string b = makeJpeg("outer/src/sub/b.jpg");
+    PhotoImportOptions options;
+    options.sources = { (_dir / "outer/src").string() };
+    ASSERT_EQ("", runImport(options).error);
+    const std::string src = std::filesystem::canonical(_dir / "outer/src").string();
+
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    PhotoCatalog::RescanResult result;
+    ASSERT_EQ(0, chmod((src + "/sub").c_str(), 0));
+    EXPECT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(0u, result.markedMissing);
+    EXPECT_FALSE(result.problems.empty());
+
+    ASSERT_EQ(0, chmod((src + "/sub").c_str(), 0700));
+    ASSERT_EQ(0, chmod((_dir / "outer").c_str(), 0));
+    result = PhotoCatalog::RescanResult();
+    EXPECT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(0, chmod((_dir / "outer").c_str(), 0700));
+    EXPECT_EQ(0u, result.markedMissing);
+    EXPECT_FALSE(result.problems.empty());
+    catalog.close();
+    EXPECT_EQ(0u, column("SELECT filename FROM images WHERE missing = 1").size());
+}
+
+TEST_F(PhotoImportTest, RescanMarksADirectoryAtAnImagePathMissing)
+{
+    const std::string a = makeJpeg("src/a.jpg");
+    PhotoImportOptions options;
+    options.sources = { (_dir / "src").string() };
+    ASSERT_EQ("", runImport(options).error);
+    const std::string src = std::filesystem::canonical(_dir / "src").string();
+    std::filesystem::remove(a);
+    std::filesystem::create_directory(a);
+
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    PhotoCatalog::RescanResult result;
+    EXPECT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(1u, result.markedMissing);
+}
+
+TEST_F(PhotoMetadataEditTest, CatalogIsBusyWhileAnImportHoldsIt)
+{
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    {
+        PhotoCatalog::ImageWriter writer(catalog);
+        ASSERT_EQ("", writer.error());
+        const std::string busy = "catalog busy: import in progress";
+        EXPECT_EQ(busy, catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA }, 3));
+        EXPECT_EQ(busy, catalog.setTitle({ _idA }, "x"));
+        EXPECT_EQ(busy, catalog.addKeywords({ _idA }, { "k" }));
+        EXPECT_EQ(busy, catalog.saveMetadataToFile(PhotoCatalog::ItemKind::eImage, { _idA }));
+        EXPECT_EQ(busy, catalog.readMetadataFromFile(PhotoCatalog::ItemKind::eImage, { _idA }));
+        EXPECT_EQ(busy, catalog.rescan({ _src }));
+        EXPECT_EQ(busy, catalog.relocateFolder(_src, _src + "x"));
+        EXPECT_EQ(busy, catalog.close());
+        EXPECT_EQ(busy, catalog.open(_path));
+        EXPECT_TRUE(catalog.isOpen());
+        PhotoCatalog::ImageWriter second(catalog);
+        EXPECT_EQ(busy, second.error());
+    }
+    EXPECT_EQ("", catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA }, 3));
+}
+
+TEST_F(PhotoMetadataEditTest, UnparseableSidecarIsAFailureAndChangesNothing)
+{
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    ASSERT_EQ("", catalog.setRating(PhotoCatalog::ItemKind::eImage, { _idA }, 3));
+    ASSERT_EQ("", catalog.setTitle({ _idA }, "Keep"));
+    {
+        std::ofstream out(PhotoMetadata::sidecarPath(_a), std::ios::binary);
+        out << "this is not xmp";
+    }
+    PhotoCatalog::SidecarResult result;
+    EXPECT_EQ("", catalog.readMetadataFromFile(PhotoCatalog::ItemKind::eImage, { _idA }, &result));
+    EXPECT_TRUE(result.succeeded.empty());
+    ASSERT_EQ(1u, result.failures.size());
+    EXPECT_EQ(_idA, result.failures[0].first);
+    catalog.close();
+    const std::string where = " WHERE id = " + std::to_string(_idA);
+    EXPECT_EQ(std::vector<std::string>({ "3" }), column("SELECT rating FROM images" + where));
+    EXPECT_EQ(std::vector<std::string>({ "Keep" }), column("SELECT title FROM images" + where));
+    EXPECT_EQ(std::vector<std::string>({ "0" }), column("SELECT sidecar_mtime_read FROM images" + where));
+}
+
+TEST_F(PhotoMetadataEditTest, ReadMetadataFromFileRefreshesTheLocation)
+{
+    execSql("UPDATE images SET latitude = 5, longitude = 6, altitude = 7 WHERE id = " + std::to_string(_idA));
+    PhotoUserFields fields;
+    fields.rating = 2;
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(_a, fields));
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    PhotoCatalog::SidecarResult result;
+    EXPECT_EQ("", catalog.readMetadataFromFile(PhotoCatalog::ItemKind::eImage, { _idA }, &result));
+    ASSERT_EQ(1u, result.succeeded.size());
+    catalog.close();
+    EXPECT_EQ(std::vector<std::string>({ "1" }),
+              column("SELECT latitude IS NULL AND longitude IS NULL AND altitude IS NULL FROM images WHERE id = " + std::to_string(_idA)));
 }
 
 TEST_F(PhotoCatalogPerf, Import10k)

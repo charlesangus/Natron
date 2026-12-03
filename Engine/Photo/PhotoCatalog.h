@@ -22,6 +22,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -42,6 +43,12 @@ NATRON_NAMESPACE_ENTER
 /// collections and thumbnails. At most one PhotoCatalog, in any process, has a given file open;
 /// the lock is held until close(). Nothing here throws: failures come back as an error message,
 /// empty on success.
+///
+/// Threading: the catalog has one connection and no queue. While an ImageWriter exists (that is,
+/// while an import runs, on any thread) the catalog is busy, and every other call that touches the
+/// connection (create, open, close, rescan, relocateFolder, the setters, the keyword edits and the
+/// sidecar calls) returns "catalog busy: import in progress" without touching it. The same
+/// refusal applies to a second ImageWriter, and to any of those calls while another is running.
 class PhotoCatalog {
 public:
     /// Bumped whenever the schema changes; a catalog with another version is refused, not migrated.
@@ -63,8 +70,9 @@ public:
     /// has it open, and with a version message when its schema_version is not kSchemaVersion.
     std::string open(const std::string& path);
 
-    /// Releases the file and its lock. Safe on a closed catalog.
-    void close();
+    /// Releases the file and its lock. Safe on a closed catalog. Returns the busy error, and
+    /// leaves the catalog open, while an import runs.
+    std::string close();
 
     bool isOpen() const { return _db != nullptr; }
     const std::string& path() const { return _path; }
@@ -73,7 +81,8 @@ public:
     /// and sidecar_mtime_read columns; 0 when the file does not exist.
     static std::int64_t modificationTime(const std::string& path);
 
-    /// One image row to add. pick is 1 for picked, -1 for rejected, 0 otherwise.
+    /// One image row to add; the metadata's GPS goes to the latitude, longitude and altitude
+    /// columns, each null when absent. pick is 1 for picked, -1 for rejected, 0 otherwise.
     struct ImageRecord {
         std::string folder; ///< absolute, canonical directory
         std::string filename;
@@ -87,7 +96,7 @@ public:
 
     /// Adds images in explicit transactions with prepared statements kept across rows, for bulk
     /// import. While one exists nothing else may use the catalog: a transaction spans calls, so
-    /// any other write would land in it. Destroying it rolls back an open transaction.
+    /// any other write would land in it, so the catalog is busy for its whole life. Destroying it rolls back an open transaction.
     class ImageWriter {
     public:
         explicit ImageWriter(PhotoCatalog& catalog);
@@ -254,6 +263,23 @@ private:
         std::string _error;
     };
 
+    /// Claims the catalog for one operation; ok() is false when another holds it.
+    class Lease {
+    public:
+        explicit Lease(PhotoCatalog& catalog);
+        ~Lease();
+        Lease(const Lease&) = delete;
+        Lease& operator=(const Lease&) = delete;
+        bool ok() const { return _held; }
+        void release();
+
+    private:
+        PhotoCatalog& _catalog;
+        bool _held;
+    };
+
+    void closeConnection();
+
     /// Opens the file, takes the exclusive lock and applies the connection settings.
     std::string connect(const std::string& path, bool createFile);
     std::string createSchema();
@@ -267,6 +293,7 @@ private:
     void notify(const Change& change);
 
     sqlite3* _db = nullptr;
+    std::atomic<bool> _busy { false };
     std::string _path;
     std::mutex _subscribersMutex;
     std::map<std::uint64_t, ChangeCallback> _subscribers;

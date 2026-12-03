@@ -333,6 +333,17 @@ PhotoImport::expandDateTemplate(const std::string& dateTemplate, const std::stri
     return out;
 }
 
+namespace {
+
+bool
+isInside(const fs::path& path, const fs::path& root)
+{
+    const fs::path relative = path.lexically_relative(root);
+    return !relative.empty() && *relative.begin() != "..";
+}
+
+} // namespace
+
 PhotoImportResult
 PhotoImport::run(const ProgressCallback& progress)
 {
@@ -436,7 +447,7 @@ PhotoImport::run(const ProgressCallback& progress)
                 result.problems.push_back(path + ": " + metadata.warning);
             }
             // An image exiv2 cannot open still has its sidecar applied.
-            const bool haveMetadata = metadata.ok() || metadata.hasSidecar;
+            const bool haveMetadata = metadata.ok() || metadata.sidecarParsed;
             const std::string captureTime = haveMetadata ? metadata.captureTime : std::string();
 
             PhotoCatalog::ImageRecord record;
@@ -470,13 +481,22 @@ PhotoImport::run(const ProgressCallback& progress)
                 if (target == canonicalTargets.end()) {
                     std::error_code ec;
                     const fs::path folder = destination / relative;
-                    fs::create_directories(folder, ec);
-                    const fs::path canonical = fs::canonical(folder, ec);
-                    target = canonicalTargets.emplace(relative, ec ? std::string() : canonical.string()).first;
+                    // weakly_canonical resolves a symlink among the existing components before anything is
+                    // created through it; the final canonical check covers what creation itself resolved.
+                    std::string resolved;
+                    const fs::path planned = fs::weakly_canonical(folder, ec);
+                    if (!ec && isInside(planned, destination)) {
+                        fs::create_directories(folder, ec);
+                        const fs::path canonical = fs::canonical(folder, ec);
+                        if (!ec && isInside(canonical, destination)) {
+                            resolved = canonical.string();
+                        }
+                    }
+                    target = canonicalTargets.emplace(relative, resolved).first;
                 }
                 std::vector<std::string> created;
                 std::string newName;
-                const std::string copyError = target->second.empty() ? "cannot create " + (destination / relative).string()
+                const std::string copyError = target->second.empty() ? "cannot create " + (destination / relative).string() + " inside the destination"
                                                                      : copyWithFreeName(fs::path(path), fs::path(target->second), &newName, &created);
                 if (copyError.empty()) {
                     batchCopies.insert(batchCopies.end(), created.begin(), created.end());
@@ -496,7 +516,7 @@ PhotoImport::run(const ProgressCallback& progress)
             }
 
             if (usable) {
-                if (metadata.hasSidecar) {
+                if (metadata.sidecarParsed) {
                     record.sidecarMtimeRead = PhotoCatalog::modificationTime(PhotoMetadata::sidecarPath(imagePath));
                 }
                 bool inserted = false;

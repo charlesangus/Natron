@@ -20,9 +20,12 @@
 #include "PhotoCatalog.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstring>
 #include <filesystem>
 #include <initializer_list>
 #include <map>
+#include <optional>
 #include <set>
 #include <system_error>
 #include <utility>
@@ -67,6 +70,9 @@ CREATE TABLE images (
     width INTEGER NOT NULL DEFAULT 0,
     height INTEGER NOT NULL DEFAULT 0,
     orientation INTEGER,
+    latitude REAL,
+    longitude REAL,
+    altitude REAL,
     rating INTEGER NOT NULL DEFAULT 0,
     pick INTEGER NOT NULL DEFAULT 0,
     label INTEGER NOT NULL DEFAULT 0,
@@ -256,11 +262,33 @@ PhotoCatalog::extension()
     return ".ntcat";
 }
 
+const char* const kCatalogBusyText = "catalog busy: import in progress";
+
 PhotoCatalog::PhotoCatalog() = default;
+
+PhotoCatalog::Lease::Lease(PhotoCatalog& catalog)
+    : _catalog(catalog)
+    , _held(!catalog._busy.exchange(true))
+{
+}
+
+PhotoCatalog::Lease::~Lease()
+{
+    release();
+}
+
+void
+PhotoCatalog::Lease::release()
+{
+    if (_held) {
+        _catalog._busy = false;
+        _held = false;
+    }
+}
 
 PhotoCatalog::~PhotoCatalog()
 {
-    close();
+    closeConnection();
 }
 
 std::string
@@ -294,7 +322,7 @@ PhotoCatalog::exec(const char* sql)
 std::string
 PhotoCatalog::connect(const std::string& path, bool createFile)
 {
-    close();
+    closeConnection();
 
     std::error_code ec;
     const bool exists = std::filesystem::exists(std::filesystem::path(path), ec);
@@ -393,6 +421,10 @@ PhotoCatalog::checkSchemaVersion()
 std::string
 PhotoCatalog::create(const std::string& path)
 {
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return kCatalogBusyText;
+    }
     std::string error = connect(path, true);
     if (!error.empty()) {
         return error;
@@ -400,7 +432,7 @@ PhotoCatalog::create(const std::string& path)
     error = createSchema();
     if (!error.empty()) {
         error = "Cannot create photo catalog schema: " + error;
-        close();
+        closeConnection();
         std::error_code ec;
         std::filesystem::remove(std::filesystem::path(path), ec);
     }
@@ -410,19 +442,34 @@ PhotoCatalog::create(const std::string& path)
 std::string
 PhotoCatalog::open(const std::string& path)
 {
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return kCatalogBusyText;
+    }
     std::string error = connect(path, false);
     if (!error.empty()) {
         return error;
     }
     error = checkSchemaVersion();
     if (!error.empty()) {
-        close();
+        closeConnection();
     }
     return error;
 }
 
-void
+std::string
 PhotoCatalog::close()
+{
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return kCatalogBusyText;
+    }
+    closeConnection();
+    return std::string();
+}
+
+void
+PhotoCatalog::closeConnection()
 {
     if (_db) {
         sqlite3_close(_db);
@@ -608,7 +655,8 @@ struct PhotoCatalog::KeywordLinker {
 
 struct PhotoCatalog::ImageWriter::Private {
     explicit Private(PhotoCatalog& catalog)
-        : db(catalog._db)
+        : lease(catalog)
+        , db(lease.ok() ? catalog._db : nullptr)
         , selectFolder(db, "SELECT id FROM folders WHERE path = ?")
         , insertFolder(db, "INSERT INTO folders (path) VALUES (?)")
         , selectImage(db, "SELECT 1 FROM images WHERE folder_id = ? AND filename = ?")
@@ -618,11 +666,15 @@ struct PhotoCatalog::ImageWriter::Private {
         , insertImage(db,
                       "INSERT INTO images (folder_id, filename, file_size, mtime, capture_time, make, model, lens,"
                       " iso, aperture, shutter, focal, width, height, orientation, rating, pick, label, title, caption,"
-                      " sidecar_mtime_read, original_filename, original_mtime)"
-                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+                      " sidecar_mtime_read, original_filename, original_mtime, latitude, longitude, altitude)"
+                      " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
                       " ON CONFLICT (folder_id, filename) DO NOTHING")
         , keywords(db)
     {
+        if (!lease.ok()) {
+            error = kCatalogBusyText;
+            return;
+        }
         if (!db) {
             error = "Photo catalog is not open";
             return;
@@ -676,6 +728,7 @@ struct PhotoCatalog::ImageWriter::Private {
         return std::string();
     }
 
+    Lease lease;
     sqlite3* db;
     Statement selectFolder;
     Statement insertFolder;
@@ -849,6 +902,13 @@ PhotoCatalog::ImageWriter::insert(const ImageRecord& record, bool* inserted)
         s.bindInt(18, static_cast<int>(m->user.colorLabel));
         s.bindText(19, m->user.title);
         s.bindText(20, m->user.caption);
+        if (m->gps) {
+            s.bindDouble(24, m->gps->latitude);
+            s.bindDouble(25, m->gps->longitude);
+            if (m->gps->altitude) {
+                s.bindDouble(26, *m->gps->altitude);
+            }
+        }
     } else {
         for (int i : { 5, 6, 7, 8, 19, 20 }) {
             s.bindText(i, std::string());
@@ -965,6 +1025,10 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
     if (!_db) {
         return "The photo catalog is not open";
     }
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
 
     std::map<std::int64_t, ImageRow> rows;
     std::set<std::pair<std::string, std::string>> known;
@@ -979,6 +1043,12 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
         }
         for (const std::string& folder : folders) {
             const Scope scope(folder);
+            // A root that cannot be examined proves nothing about its files, so it is skipped, not marked missing.
+            struct stat rootStat;
+            if (::stat(scope.path.c_str(), &rootStat) != 0 && errno != ENOENT && errno != ENOTDIR) {
+                out.problems.push_back(scope.path + ": cannot check the folder: " + std::strerror(errno));
+                continue;
+            }
             select.reset();
             scope.bind(select);
             while (select.step()) {
@@ -1019,9 +1089,18 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
         for (const auto& entry : rows) {
             const ImageRow& row = entry.second;
             const std::string path = joinPath(row.folder, row.filename);
-            // The listing skips hidden entries and unsupported extensions, so only a failed stat proves the file is gone.
-            struct stat st;
-            const bool present = onDisk.count(std::make_pair(row.folder, row.filename)) || ::stat(path.c_str(), &st) == 0;
+            // The listing skips hidden entries and unsupported extensions, so only a stat saying the path does not
+            // exist proves the file is gone; any other failure leaves the flag as it was.
+            bool present = onDisk.count(std::make_pair(row.folder, row.filename)) != 0;
+            if (!present) {
+                struct stat st;
+                if (::stat(path.c_str(), &st) == 0) {
+                    present = S_ISREG(st.st_mode);
+                } else if (errno != ENOENT && errno != ENOTDIR) {
+                    out.problems.push_back(path + ": cannot check the file: " + std::strerror(errno));
+                    continue;
+                }
+            }
             if (present == row.missing) {
                 setMissing.reset();
                 setMissing.bindInt(1, present ? 0 : 1);
@@ -1050,6 +1129,7 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
             return error;
         }
     }
+    lease.release();
 
     PhotoImportOptions options;
     options.recursive = false;
@@ -1074,6 +1154,10 @@ PhotoCatalog::relocateFolder(const std::string& oldPath, const std::string& newP
     namespace fs = std::filesystem;
     if (!_db) {
         return "The photo catalog is not open";
+    }
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
     }
     const Scope from(oldPath);
     std::error_code ec;
@@ -1246,6 +1330,10 @@ PhotoCatalog::setColumn(ItemKind kind, const std::vector<std::int64_t>& ids, con
     if (!_db) {
         return "The photo catalog is not open";
     }
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
     if (ids.empty()) {
         return std::string();
     }
@@ -1330,6 +1418,10 @@ PhotoCatalog::editKeywords(const std::vector<std::int64_t>& imageIds, const std:
     if (!_db) {
         return "The photo catalog is not open";
     }
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
     for (const std::string& path : paths) {
         if (path.find_first_not_of('|') == std::string::npos) {
             return "A keyword path needs at least one non-empty level";
@@ -1411,6 +1503,10 @@ PhotoCatalog::saveMetadataToFile(ItemKind kind, const std::vector<std::int64_t>&
     out = SidecarResult();
     if (!_db) {
         return "The photo catalog is not open";
+    }
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
     }
     const bool images = kind == ItemKind::eImage;
     Statement select(_db, images ? "SELECT f.path, i.filename, '', i.rating, i.pick, i.label, i.title, i.caption "
@@ -1537,6 +1633,10 @@ PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t
     if (!_db) {
         return "The photo catalog is not open";
     }
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
     const bool images = kind == ItemKind::eImage;
     Statement select(_db, images ? "SELECT f.path, i.filename, '' FROM images i JOIN folders f ON f.id = i.folder_id WHERE i.id = ?" : "SELECT f.path, i.filename, t.name FROM takes t JOIN images i ON i.id = t.image_id "
                                                                                                                                        "JOIN folders f ON f.id = i.folder_id WHERE t.id = ?");
@@ -1548,6 +1648,8 @@ PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t
         std::int64_t id;
         std::int64_t sidecarMtime;
         PhotoUserFields user;
+        bool setGps;
+        std::optional<PhotoGps> gps;
     };
     std::vector<Loaded> loaded;
     for (std::int64_t id : uniqueIds(ids)) {
@@ -1562,11 +1664,11 @@ PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t
         // Taken before the read so a write landing in between still shows as newer on the next rescan.
         const std::int64_t mtime = modificationTime(PhotoMetadata::sidecarPath(source));
         const PhotoMetadata m = PhotoMetadata::read(source);
-        if (!m.hasSidecar) {
-            out.failures.emplace_back(id, "No readable sidecar: " + PhotoMetadata::sidecarPath(source));
+        if (!m.sidecarParsed) {
+            out.failures.emplace_back(id, m.warning.empty() ? "No readable sidecar: " + PhotoMetadata::sidecarPath(source) : m.warning);
             continue;
         }
-        loaded.push_back({ id, mtime, m.user });
+        loaded.push_back({ id, mtime, m.user, images && m.ok(), m.gps });
     }
     select.reset();
     if (loaded.empty()) {
@@ -1576,10 +1678,12 @@ PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t
     Statement update(_db, images ? "UPDATE images SET rating = ?1, pick = ?2, label = ?3, title = ?4, caption = ?5, "
                                    "sidecar_mtime_read = ?6, sidecar_newer = 0 WHERE id = ?7"
                                  : "UPDATE takes SET rating = ?1, pick = ?2, label = ?3 WHERE id = ?7");
+    Statement updateGps(_db, "UPDATE images SET latitude = ?1, longitude = ?2, altitude = ?3 WHERE id = ?4");
     Statement clearKeywords(_db, "DELETE FROM image_keywords WHERE image_id = ?");
     KeywordLinker linker(_db);
-    if (!update.ok() || !clearKeywords.ok() || !linker.ok()) {
-        return "Cannot update the photo catalog: " + (!update.ok() ? update.error() : (!clearKeywords.ok() ? clearKeywords.error() : linker.error()));
+    if (!update.ok() || !updateGps.ok() || !clearKeywords.ok() || !linker.ok()) {
+        return "Cannot update the photo catalog: "
+            + (!update.ok() ? update.error() : (!updateGps.ok() ? updateGps.error() : (!clearKeywords.ok() ? clearKeywords.error() : linker.error())));
     }
     Transaction tx(_db);
     std::string error = tx.begin();
@@ -1600,6 +1704,21 @@ PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t
         update.step();
         if (!update.error().empty()) {
             return std::string("Cannot update ") + kindName(kind) + " " + std::to_string(item.id) + ": " + update.error();
+        }
+        if (item.setGps) {
+            updateGps.reset();
+            if (item.gps) {
+                updateGps.bindDouble(1, item.gps->latitude);
+                updateGps.bindDouble(2, item.gps->longitude);
+                if (item.gps->altitude) {
+                    updateGps.bindDouble(3, *item.gps->altitude);
+                }
+            }
+            updateGps.bindInt(4, item.id);
+            updateGps.step();
+            if (!updateGps.error().empty()) {
+                return "Cannot update the location of image " + std::to_string(item.id) + ": " + updateGps.error();
+            }
         }
         if (images) {
             clearKeywords.reset();

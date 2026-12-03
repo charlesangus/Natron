@@ -81,7 +81,8 @@ struct PhotoMetadata {
 
     PhotoUserFields user;
 
-    bool hasSidecar = false;
+    bool hasSidecar = false; ///< a sidecar file exists, readable or not
+    bool sidecarParsed = false; ///< the sidecar was read and applied; false when it is absent, unreadable or unparseable
     std::string error;
     std::string warning;
 

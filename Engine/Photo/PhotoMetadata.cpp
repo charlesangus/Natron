@@ -682,6 +682,7 @@ readSidecar(const std::string& path, PhotoMetadata& m)
             m.user = PhotoUserFields();
         }
         applyXmp(xmp, m);
+        m.sidecarParsed = true;
     } catch (const Exiv2::Error& e) {
         m.warning = std::string("Unparseable XMP sidecar: ") + e.what();
     } catch (const std::exception& e) {

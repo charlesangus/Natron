@@ -52,13 +52,13 @@ Prove the mechanism F26 - MaterialX Rendering is built on before anything lands:
   - verify: a 64×64 float EXR of noise3d over a known position grid exists, and the note states the chosen route and how a test would call it.
   - size: M
 
-- [ ] M439.P1.T5 — Check Storm's MaterialX path
+- [x] M439.P1.T5 — Check Storm's MaterialX path
   - files: scratch USD under `build/`, `Engine/Nodes/Scene/docs/materialx-translation.md`
   - approach: render an open_pbr_surface and a standard_surface material on `outputs:mtlx:surface` through `USDRender` with Storm, and in the 3D viewer under Xvfb (recipe in `build/deeprepro/run-gui.sh`).
   - verify: the note records whether both render with their base colour and specular, with one Xvfb screenshot each sent to the user as separate files.
   - size: M
 
-- [ ] M439.P1.T6 — Finish the design note
+- [x] M439.P1.T6 — Finish the design note
   - files: `Engine/Nodes/Scene/docs/materialx-translation.md`
   - approach: bring T1–T5's results together: registration and insertion point, context handling (filter remap, or the fork change each backend makes), atomic set, reference evaluator, Storm status. Add an outline of M440 - MaterialX Translation Core's classes. Put any result that changes F26's plan to the user.
   - verify: the note answers every question in this milestone's Scope **In** list, and the user has confirmed it.
@@ -70,3 +70,4 @@ Prove the mechanism F26 - MaterialX Rendering is built on before anything lands:
 
 - 2026-12-03 — Experiments run on a Vast VM (user): no Docker on the executing host, so scratch code lives on `spike/m439-materialx` (never merged), is built once on Actions with `--appimage`, and every T1/T2/T4/T5 experiment runs on one long-lived Vast VM with a real GPU Xorg. Only the design note lands, on `milestone/m439-materialx-translation-spike`.
 - 2026-12-03 — Spike results (GPU VM run cloud-gpu-20261203T103504Z, local CPU runs): registry filter fires for Cycles/MoonRay/GL in batch and viewer; engine insertion impossible in USD 26.08; filter remaps `mtlx` into the delegate context, so no fork change is needed for M442/M443; translated node names must be single tokens; `ND_blur_*` must be rejected before inlining; atomic set 540 nodedefs. T5 open: Storm renders black in batch on the VM even with the filter off (GL context below 4.5), and the GUI viewer draws no geometry. Note on `milestone/m439-materialx-translation-spike` (5d6e5d3ad5), sent to the user.
+- 2026-12-03 — User confirmed the design note. T5: Storm renders MaterialX through hdSt's own support (user); the spike's black Storm images are a harness limit (headless GL context below 4.5), and a Storm look check moves to M445 - USDOpenPBR Node's UAT.

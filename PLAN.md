@@ -782,6 +782,7 @@ future core work has solid ground to build on.
 | M721 | Remote Build Attach And Timeout | todo | - |  | E2 |  | | [M721-remote-build-attach-and-timeout.md](PLAN/MILESTONES/M721-remote-build-attach-and-timeout.md) |
 | M722 | Edges Draw Over Selection Halo | todo | - |  | E10 | F44 | | [M722-edges-draw-over-selection-halo.md](PLAN/MILESTONES/M722-edges-draw-over-selection-halo.md) |
 | M723 | Viewer Pipe Insert Allowed | todo | M277 |  | E10 | F44 | | [M723-viewer-pipe-insert-allowed.md](PLAN/MILESTONES/M723-viewer-pipe-insert-allowed.md) |
+| M724 | USDRender Settings Summary Race | doing | - | natron-executor-3 | E14 |  | | [M724-usdrender-settings-summary-race.md](PLAN/MILESTONES/M724-usdrender-settings-summary-race.md) |
 
 # Epics
 

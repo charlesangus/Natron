@@ -35,7 +35,7 @@ Deps: M292 - Traced Lens Bokeh.
   - verify: tests: a spherical lens baked in 2D matches its 1D table within 1e-4 at matching radii; the 2× fixture gives an on-axis kernel whose extents ratio is 2 within 3% and whose squeeze() is 2 within 1%; mirrored lookups at (−hx, hy) mirror the (hx, hy) kernel.
   - size: L
 
-- [ ] M476.P1.T2 — 2D field bake on the GPU
+- [x] M476.P1.T2 — 2D field bake on the GPU
   - files: `Engine/Gpu/Kernels/lenstable.slang`, `Engine/Gpu/GpuLensTable.{h,cpp}`, `Tests/Native/LensTableGpu_Test.cpp`
   - approach: Extend the GPU bake's dispatch to the 2D grid when the table is 2D, with the same reduction.
   - verify: GPU and CPU 2D tables for the 2× fixture agree within M292's `LensTableGpu_Test` bounds on RADV at the phase build.
@@ -69,3 +69,4 @@ Deps: M292 - Traced Lens Bokeh.
 
 - 2026-11-16 — **Trace anamorphics truly (user, /cat-plan grill):** a 2D field table rather than a node error plus a squeeze knob.
 - 2026-11-16 — **Anamorphic Plate: Auto from the pixel aspect, with an override (user).**
+- 2026-12-03 — **Off-axis chief rays solved on the CPU (PM):** for anamorphic lenses the CPU solves each off-axis chief ray before the GPU traces the grids, so both sides share one chief ray and the nested 2D Newton solve is not ported to Slang. Rotationally symmetric lenses keep the 1D table unchanged.

@@ -28,7 +28,7 @@ Builds on `PhotoMetadata` (M681 - Photo Metadata Via Exiv2).
 
 ## Phase 682.1: Catalog file
 
-- [ ] M682.P1.T1 — Link SQLite and create the catalog schema
+- [x] M682.P1.T1 — Link SQLite and create the catalog schema
   - files: Engine/CMakeLists.txt, tools/ci/local/Dockerfile only if sqlite-devel is missing, Engine/Photo/PhotoCatalog.h, Engine/Photo/PhotoCatalog.cpp (new), Tests/PhotoCatalog_Test.cpp (new)
   - approach: `find_package(SQLite3)` (CMake's module); bundle libsqlite3 in the AppImage if it is not static. `PhotoCatalog::create(path)` / `open(path)` / `close()`, file extension `.ntcat`. Tables: `meta(schema_version)`, `folders(id, path)`, `images(id, folder_id, filename, file_size, mtime, capture_time, make, model, lens, iso, aperture, shutter, focal, width, height, orientation, rating, pick, label, title, caption, missing, sidecar_mtime_read, sidecar_newer)`, `keywords(id, parent_id, name)`, `image_keywords`, `takes(id, image_id, name, latest_version, rating, pick, label)`, `collections(id, parent_id, name, smart_query)`, `collection_images`, `thumbnails(image_id, take_id, long_edge, source_key, data)`. WAL mode, foreign keys on. A different `schema_version` is refused.
   - verify: gtest: create, close, reopen gives the schema; a catalog with a changed schema_version is refused with the message; a second concurrent open is refused.

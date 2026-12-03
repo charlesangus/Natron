@@ -120,3 +120,4 @@ OFX overlays, which draw raw GL, get a fallback: they are rendered to an offscre
 
 - 2026-11-14 — Native interacts deform per vertex through the draw list, and OFX overlays fall back to a warped texture (user, grill: "Both"): crisp, exactly hit-tested handles where we own the code, and coverage for third-party overlays.
 - 2026-11-14 — The warp approach is benchmarked before it is built (CPU per-vertex, composed displacement grid, GPU vertex shader, multithreaded CPU), and chosen on measured cost across the hardware range (user).
+- 2026-12-03 — **Bench runs from a release AppImage on a cloud VM (user):** Docker was unreachable from the PM session, and the gtest bench (1c40716b53) only runs in the dev image, so it is ported to an entry point a release AppImage exposes and run on a 30-vCPU RTX VM for real GPU and many-core numbers. The 4-core figure comes from the dev host when Docker is back, or is dropped.

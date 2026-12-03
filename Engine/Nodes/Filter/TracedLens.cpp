@@ -60,6 +60,8 @@ NATRON_NAMESPACE_ENTER
 namespace {
 const int kLensQualityDraft = 1;
 const int kVignettingModeAbsolute = 1;
+const int kAnamorphicPlateSqueezed = 1;
+const int kAnamorphicPlateDesqueezed = 2;
 const double kFarthestFocusMm = 1e6;
 
 double
@@ -147,6 +149,27 @@ TracedLensKnobs::create(KnobHolder* holder,
     qualityKnob->setAnimationEnabled(false);
     page->addKnob(qualityKnob);
     _quality = qualityKnob;
+
+    KnobChoicePtr plateKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Anamorphic Plate"));
+    plateKnob->setName(kTracedLensParamAnamorphicPlate);
+    plateKnob->setHintToolTip(EffectInstance::tr("Traced anamorphic lenses: whether the plate is still squeezed or already desqueezed. "
+                                                 "Auto takes a pixel aspect other than 1 for a squeezed plate and a pixel aspect of 1 for a desqueezed one; "
+                                                 "set it by hand when a plate was only partly desqueezed."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kTracedLensParamAnamorphicPlateAuto, EffectInstance::tr("Auto").toStdString(),
+                                       EffectInstance::tr("A pixel aspect other than 1 is a squeezed plate, a pixel aspect of 1 a desqueezed one.").toStdString()));
+        options.push_back(ChoiceOption(kTracedLensParamAnamorphicPlateSqueezed, EffectInstance::tr("Squeezed").toStdString(),
+                                       EffectInstance::tr("The kernels stay in sensor space, and the format's pixel aspect stretches them.").toStdString()));
+        options.push_back(ChoiceOption(kTracedLensParamAnamorphicPlateDesqueezed, EffectInstance::tr("Desqueezed").toStdString(),
+                                       EffectInstance::tr("The kernels are stretched horizontally by the lens's squeeze.").toStdString()));
+        plateKnob->populateChoices(options);
+    }
+    plateKnob->setDefaultValue(0);
+    plateKnob->setAnimationEnabled(false);
+    plateKnob->setSecret(true);
+    page->addKnob(plateKnob);
+    _plate = plateKnob;
 
     KnobDoublePtr distortionKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Lens Distortion"));
     distortionKnob->setName(kTracedLensParamDistortion);
@@ -236,7 +259,8 @@ TracedLensKnobs::traced(const KnobReader& reader) const
 
 void
 TracedLensKnobs::read(const KnobReader& reader,
-                      TracedLensSettings* settings) const
+                      TracedLensSettings* settings,
+                      double pixelAspect) const
 {
     LensTrace::LensTableParams& table = settings->table;
 
@@ -257,6 +281,17 @@ TracedLensKnobs::read(const KnobReader& reader,
     stages.vignettingSpread = clampedKnob(reader.value(_vignettingSpread), 0., 4., 0.);
     stages.vignettingMode = (reader.value(_vignettingMode) == kVignettingModeAbsolute) ? LensTrace::LensVignettingMode::Absolute : LensTrace::LensVignettingMode::Relative;
     table.quality = (reader.value(_quality) == kLensQualityDraft) ? LensTrace::LensTableQuality::Draft : LensTrace::LensTableQuality::High;
+    const int plate = reader.value(_plate);
+    if (plate == kAnamorphicPlateSqueezed) {
+        settings->plate = TracedLensSettings::Plate::Squeezed;
+    } else if (plate == kAnamorphicPlateDesqueezed) {
+        settings->plate = TracedLensSettings::Plate::Desqueezed;
+    } else {
+        settings->plate = TracedLensSettings::Plate::Auto;
+    }
+    const bool unitAspect = !std::isfinite(pixelAspect) || (std::fabs(pixelAspect - 1.) < 1e-9);
+    settings->desqueezed = (settings->plate == TracedLensSettings::Plate::Desqueezed) || ((settings->plate == TracedLensSettings::Plate::Auto) && unitAspect);
+    stages.desqueezed = settings->desqueezed;
 }
 
 void
@@ -281,6 +316,16 @@ TracedLensKnobs::refresh(KnobHolder* holder,
         enable(name, traced);
     }
     // The traced lens has its own cat-eye, colour fringes and spherical aberration.
+    KnobIPtr plate = holder->getKnobByName(kTracedLensParamAnamorphicPlate);
+    if (plate) {
+        bool anamorphic = false;
+        if (traced) {
+            Optics::Prescription prescription;
+            std::string error;
+            anamorphic = _lensKnobs.resolve(KnobReader(model->getCurrentTime(), model->getCurrentView()), &prescription, &error) && LensTrace::LensTable::anamorphic(prescription);
+        }
+        plate->setSecret(!anamorphic);
+    }
     for (const char* name : { kBokehParamCatEye, kBokehParamCatEyeStart, kBokehParamCatEyeOrientation, kBokehParamChromaticAberration, kBokehParamChromaticOffset,
                               kBokehParamSphericalAberration }) {
         enable(name, !traced);
@@ -488,6 +533,15 @@ tracedRadiiAtInfinity(double cocAtInfinity,
 }
 
 double
+tracedDesqueeze(const LensTrace::LensTable& table,
+                const TracedLensSettings& settings)
+{
+    const double squeeze = table.squeeze();
+
+    return (settings.desqueezed && std::isfinite(squeeze) && (squeeze > 0.)) ? squeeze : 1.;
+}
+
+double
 tracedStopScale(const LensTrace::LensTable& table,
                 const TracedLensSettings& settings)
 {
@@ -519,6 +573,9 @@ tracedKernelCaps(const LensTrace::LensTable* table,
         return;
     }
     const double stopScale = tracedStopScale(*table, settings);
+    const double desqueeze = tracedDesqueeze(*table, settings);
+    radiusX *= desqueeze;
+    infX *= desqueeze;
     // Past a radius cap a mesh still scales with u.
     const double a = std::abs(u);
     *capX = BokehKernel::tracedExtent(radiusX, stopScale * table->reach(std::max(std::abs(radiusX), a * infX), infX));
@@ -544,9 +601,13 @@ tracedKernelRuns(const LensTrace::LensTable& table,
                  const std::function<bool()>& cancelled)
 {
     const double stopScale = tracedStopScale(table, settings);
+    const double desqueeze = tracedDesqueeze(table, settings);
+    radiusX *= desqueeze;
+    infX *= desqueeze;
     double px = 0.;
     double py = 0.;
     lens.cellPosition(i, j, &px, &py);
+    px /= desqueeze;
 
     BokehRunCache::TracedKey key;
     key.table = table.serial();
@@ -650,7 +711,7 @@ stagePassWorker(const std::shared_ptr<const StagePassState>& state)
             const double fy = ((gy + 0.5) / g.scaleY - g.centreY) / g.halfDiagonal;
             for (int i = 0; i < n; ++i) {
                 const double fx = (((rect.x1 + x1 + i) + 0.5) / g.scaleX - g.centreX) * g.par / g.halfDiagonal;
-                rho[i] = (float)std::hypot(fx, fy);
+                rho[i] = (float)stages.fieldRadius(fx, fy);
                 double ox = fx;
                 double oy = fy;
                 if (stages.warps()) {
@@ -837,7 +898,8 @@ tracedPreviewKernels(const Optics::Prescription& lens,
 
     const double stopScale = tracedStopScale(*table, preview.settings);
     const double aspect = (std::isfinite(preview.aspectRatio) && (preview.aspectRatio > 0.)) ? preview.aspectRatio : 1.;
-    const double radiusX = radius * aspect;
+    const double desqueeze = tracedDesqueeze(*table, preview.settings);
+    const double radiusX = radius * aspect * desqueeze;
     const double radiusY = radius;
     const bool colour = table->params().colour;
     // Some tens of kilobytes of mesh, too much for a pool thread's stack.
@@ -852,7 +914,7 @@ tracedPreviewKernels(const Optics::Prescription& lens,
         BokehTracedParams traced;
         traced.character = preview.settings.character;
         traced.clipSoftness = preview.settings.clipSoftness;
-        traced.fieldX = field * preview.cornerX;
+        traced.fieldX = field * preview.cornerX / desqueeze;
         traced.fieldY = field * preview.cornerY;
         traced.beyondFocus = true;
         traced.radiusAtInfinityX = stopScale * radiusX;

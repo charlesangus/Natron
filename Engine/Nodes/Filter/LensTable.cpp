@@ -1971,18 +1971,24 @@ namespace LensTrace {
             int result = 1;
             double objX = 0., objD = 0., omega = 0.;
         };
-        std::vector<MapSample> mapSamples((size_t)3 * nMap);
+        std::vector<MapSample> mapSamples((size_t)6 * nMap);
         const auto mapHeight = [&](int i) { return std::max(rho0, tab->_mapRhoMax * i / (nMap - 1.)) * p.fieldRadiusMm; };
-        const auto mapSample = [&](int c, int i, int task) {
+        // The 2D table's second set of samples runs along the y axis, in the frame turned a quarter.
+        const auto mapSample = [&](int c, int i, int task, bool alongY) {
             PointRays pr;
-            MapSample& m = mapSamples[(size_t)c * nMap + i];
-            m.result = gridPoints.empty() ? tab->_sampler(c, 0., mapHeight(i), 0., c == 1 ? grid : 0, kBakeReach, &pr)
-                                          : fromTracer(task, c, 0., c == 1, &pr);
+            MapSample& m = mapSamples[(size_t)((alongY ? 3 : 0) + c) * nMap + i];
+            if (alongY) {
+                m.result = gridPoints.empty() ? tab->_sampler(c, 0., 0., mapHeight(i), 0, kBakeReach, &pr) : fromTracer(task, c, 0., false, &pr);
+            } else {
+                m.result = gridPoints.empty() ? tab->_sampler(c, 0., mapHeight(i), 0., c == 1 ? grid : 0, kBakeReach, &pr)
+                                              : fromTracer(task, c, 0., c == 1, &pr);
+            }
             m.objX = pr.objX;
             m.objD = pr.objD;
             m.omega = pr.omega;
         };
-        const int nMapTasks = nChannels * nMap;
+        const int nMapTasksX = nChannels * nMap;
+        const int nMapTasks = tab->_fieldGrid ? 2 * nMapTasksX : nMapTasksX;
 
         const int nEntries = (int)(nChannels * nU * nR);
         if (gridTracer) {
@@ -2027,6 +2033,14 @@ namespace LensTrace {
             for (int c = firstChannel; c <= lastChannel; ++c) {
                 for (int i = 0; i < nMap; ++i) {
                     job.tasks.push_back(LensGridJob::Task { chCopy[c].wavelength, 0., mapHeight(i), c == 1 });
+                }
+            }
+            for (int c = firstChannel; c <= lastChannel && tab->_fieldGrid; ++c) {
+                for (int i = 0; i < nMap; ++i) {
+                    LensGridJob::Task t { chCopy[c].wavelength, 0., mapHeight(i), false };
+                    t.cosine = 0.;
+                    t.sine = 1.;
+                    job.tasks.push_back(t);
                 }
             }
             // The tracer solves the chief rays it can by secant, as the sampler does; the build solves
@@ -2120,7 +2134,9 @@ namespace LensTrace {
                     }
                     const int task = next.fetch_add(1);
                     if (task < nMapTasks) {
-                        mapSample(firstChannel + task / nMap, task % nMap, task);
+                        const bool alongY = task >= nMapTasksX;
+                        const int along = alongY ? task - nMapTasksX : task;
+                        mapSample(firstChannel + along / nMap, along % nMap, task, alongY);
                         continue;
                     }
                     const int e = task - nMapTasks;
@@ -2347,6 +2363,37 @@ namespace LensTrace {
                     tab->_mapScale[c].clear();
                 }
                 tab->_mapIllum.clear();
+            }
+            // The 2D table's y axis images with the lens's y focal length, which is the table's.
+            if (ok && tab->_fieldGrid) {
+                bool okY = true;
+                for (int c = firstChannel; c <= lastChannel && okY; ++c) {
+                    std::vector<double>& sc = tab->_mapScaleY[c];
+                    sc.assign(n, 1.);
+                    int lastGood = -1;
+                    for (int i = 0; i < n; ++i) {
+                        const double h = std::max(rho0, tab->_mapRhoMax * i / (n - 1.)) * p.fieldRadiusMm;
+                        const MapSample& pr = mapSamples[(size_t)(3 + c) * n + i];
+                        if (pr.result == 0 && pr.objD > 0.) {
+                            sc[i] = p.focalLengthMm * std::fabs(pr.objX) / (pr.objD * h);
+                            lastGood = i;
+                        } else if (lastGood >= 0) {
+                            sc[i] = sc[lastGood];
+                        } else {
+                            okY = false;
+                            break;
+                        }
+                    }
+                }
+                if (okY && !p.colour) {
+                    tab->_mapScaleY[0] = tab->_mapScaleY[1];
+                    tab->_mapScaleY[2] = tab->_mapScaleY[1];
+                }
+                if (!okY) {
+                    for (int c = 0; c < 3; ++c) {
+                        tab->_mapScaleY[c].clear();
+                    }
+                }
             }
         }
 

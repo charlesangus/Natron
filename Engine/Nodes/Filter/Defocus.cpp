@@ -993,9 +993,11 @@ Defocus::getParams(double time,
     const double focusDistance = reader.value(_focusDistance);
     double imageWidth = 0.;
     double imageHeight = 0.;
+    double pixelAspect = 1.;
     NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
     if (metadata) {
         const double par = metadata->getPixelAspectRatio(-1);
+        pixelAspect = (par > 0.) ? par : 1.;
         const RectI format = metadata->getOutputFormat();
         imageWidth = (double)format.width() * ((par > 0.) ? par : 1.);
         imageHeight = (double)format.height();
@@ -1014,7 +1016,7 @@ Defocus::getParams(double time,
         params.cocAtInfinity = dof.uncappedCoc(0.);
     }
     if (traced) {
-        readTracedLens(reader, imageWidth, imageHeight, &params.traced);
+        readTracedLens(reader, imageWidth, imageHeight, pixelAspect, &params.traced);
         const LensTrace::LensTableParams& table = params.traced.table;
         // The traced lens is the only aberration: each cell and, in colour, each channel gets its own kernels.
         const double coverage = params.lens.coverage;
@@ -1039,7 +1041,7 @@ Defocus::offsetFocusDistanceMm(const KnobReader& reader,
 
     if (traced) {
         TracedLensSettings settings;
-        _tracedLensKnobs.read(reader, &settings);
+        _tracedLensKnobs.read(reader, &settings, 1.);
         settings.table.focalLengthMm = focalLength;
         double distance = 0.;
         if (_tracedLensKnobs.focusDistanceForOffset(reader, settings.table, offset, &distance)) {
@@ -1054,9 +1056,10 @@ void
 Defocus::readTracedLens(const KnobReader& reader,
                         double imageWidth,
                         double imageHeight,
+                        double pixelAspect,
                         TracedLensSettings* settings) const
 {
-    _tracedLensKnobs.read(reader, settings);
+    _tracedLensKnobs.read(reader, settings, pixelAspect);
     LensTrace::LensTableParams& table = settings->table;
     table.focalLengthMm = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
     table.fNumber = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
@@ -1073,9 +1076,11 @@ Defocus::lensPreview(const KnobReader& reader) const
     preview->aspectRatio = params.aspectRatio;
     double imageWidth = 0.;
     double imageHeight = 0.;
+    double pixelAspect = 1.;
     NodeMetadataConstPtr metadata = getRenderMetadata(reader.time(), reader.view());
     if (metadata) {
         const double par = metadata->getPixelAspectRatio(-1);
+        pixelAspect = (par > 0.) ? par : 1.;
         const RectI format = metadata->getOutputFormat();
         imageWidth = (double)format.width() * ((par > 0.) ? par : 1.);
         imageHeight = (double)format.height();
@@ -1086,7 +1091,7 @@ Defocus::lensPreview(const KnobReader& reader) const
         }
     }
     // The node reads its traced lens only under a traced Lens Model; the browser previews one under any.
-    readTracedLens(reader, imageWidth, imageHeight, &preview->settings);
+    readTracedLens(reader, imageWidth, imageHeight, pixelAspect, &preview->settings);
 
     return preview;
 }

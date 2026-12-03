@@ -380,6 +380,10 @@ namespace LensTrace {
         int mapSize() const { return (int)_mapIllum.size(); }
         double mapRhoMax() const { return _mapRhoMax; }
         const std::vector<double>& mapScale(int channel) const { return _mapScale[std::clamp(channel, 0, 2)]; }
+        // The 2D table's same maps along the y axis, where mapScale() is along x: they image with the
+        // lens's y focal length. Empty for a radial table, whose one curve serves both axes.
+        const std::vector<double>& mapScaleY(int channel) const { return _mapScaleY[std::clamp(channel, 0, 2)]; }
+        bool perAxisMaps() const { return !_mapScaleY[1].empty(); }
         const std::vector<double>& mapIllum() const { return _mapIllum; }
         // The light the centre passes at the table's f-number, as a fraction of what the lens's widest
         // stop passes from the same point: mapIllum() is relative to the centre, this is what
@@ -431,7 +435,7 @@ namespace LensTrace {
         size_t _perU = 0;
         double _squeeze = 1.;
         double _mapRhoMax = 1.;
-        std::vector<double> _mapScale[3], _mapIllum;
+        std::vector<double> _mapScale[3], _mapScaleY[3], _mapIllum;
         double _mapExposure = 1.;
 
         // rho beyond the frame corner held at the last field radius, over the two u rows iu and iu + 1,

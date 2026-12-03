@@ -47,6 +47,7 @@ namespace {
 const uint32_t kGpuWarps = 1;
 const uint32_t kGpuVignettes = 2;
 const uint32_t kGpuEdgeBlack = 4;
+const uint32_t kGpuPerAxis = 8;
 
 // Mirrors LensStagesParams in Kernels/lensstages.slang, which has no padding between members.
 struct LensStagesGpuParams {
@@ -78,8 +79,10 @@ struct LensStagesGpuParams {
     float spread;
     float maxDisplacement;
     float coverage;
+    float desqueeze;
 };
-static_assert(sizeof(LensStagesGpuParams) == 112);
+static_assert(sizeof(LensStagesGpuParams) == 116);
+static_assert(sizeof(LensStagesGpuParams) <= 128);
 static_assert(offsetof(LensStagesGpuParams, centreX) == 64);
 
 // The float index of pixel (x, y) of image, or false past the kernel's 32-bit indices.
@@ -139,7 +142,7 @@ recordTracedStagesGpu(const PassGpuIO& io,
         return eStatusFailed;
     }
     std::vector<float> knots;
-    knots.reserve(4 * mapSize);
+    knots.reserve(7 * mapSize);
     for (int c = 0; c < 3; ++c) {
         if (!appendKnots(stages.scaleKnots(c), mapSize, &knots)) {
             return eStatusFailed;
@@ -147,6 +150,13 @@ recordTracedStagesGpu(const PassGpuIO& io,
     }
     if (!appendKnots(illumination, mapSize, &knots)) {
         return eStatusFailed;
+    }
+    if (stages.perAxis()) {
+        for (int c = 0; c < 3; ++c) {
+            if (!appendKnots(stages.scaleKnotsY(c), mapSize, &knots)) {
+                return eStatusFailed;
+            }
+        }
     }
     gpu::GpuBuffer* knotBuffer = nullptr;
     const std::span<const std::byte> bytes = std::as_bytes(std::span<const float>(knots));
@@ -184,7 +194,7 @@ recordTracedStagesGpu(const PassGpuIO& io,
         sourceBuffer = source.buffer;
     }
     p.channels = (uint32_t)nComps;
-    p.flags = (stages.warps() ? kGpuWarps : 0u) | (stages.vignettes() ? kGpuVignettes : 0u) | ((io.edgeMode == EdgeMode::Black) ? kGpuEdgeBlack : 0u);
+    p.flags = (stages.warps() ? kGpuWarps : 0u) | (stages.vignettes() ? kGpuVignettes : 0u) | ((io.edgeMode == EdgeMode::Black) ? kGpuEdgeBlack : 0u) | (stages.perAxis() ? kGpuPerAxis : 0u);
     // As the CPU pass, a channel that is no colour follows green's map and is not vignetted.
     for (int c = 0; c < nComps; ++c) {
         const int bit = pixelKernelChannelBit(nComps, c);
@@ -207,6 +217,7 @@ recordTracedStagesGpu(const PassGpuIO& io,
     p.spread = (float)stages.vignettingSpread();
     p.maxDisplacement = (float)tracedStageMaxDisplacement(&stages);
     p.coverage = (float)stages.coverage();
+    p.desqueeze = (float)stages.desqueeze();
 
     return ctx.dispatch(gpu::GpuKernelId::lensstages_main, { sourceBuffer, knotBuffer, io.filtered.buffer }, p, { p.outWidth, p.outHeight, 1 }) ? eStatusOK : eStatusFailed;
 } // recordTracedStagesGpu

@@ -59,7 +59,9 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/Defocus.h"
+#include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Filter/LensTableCache.h"
+#include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/Noise.h"
@@ -71,6 +73,7 @@
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Trace.h"
+#include "Engine/Optics/ZemaxParser.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
@@ -1199,6 +1202,80 @@ TEST_F(NativeZDefocusTest, TracedFilmbackOffsetFocusesAtTheParaxialDistance)
     ASSERT_TRUE(effect != nullptr);
     const ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
     EXPECT_NEAR(5000., params.traced.table.focusDistanceMm, 50.);
+}
+
+// Anamorphic Plate's Auto takes a pixel aspect of 1 for a desqueezed plate and any other for a
+// squeezed one; the other choices ignore it.
+TEST_F(NativeZDefocusTest, AnamorphicPlateAutoFollowsThePixelAspect)
+{
+    NodePtr source = makeConstant(kWindow, { 0., 0., 0., 5. });
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("fromFile")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensFile", std::string(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx")));
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    ProjectPtr project = getApp()->getProject();
+    project->setAutoSetProjectFormatEnabled(false);
+
+    const auto desqueezed = [&](double par, const char* plate) {
+        project->setOrAddProjectFormat(Format(0, 0, 64, 48, "nativeZDefocusPlate", par));
+        EXPECT_TRUE(setKnobValue(zdefocus, kTracedLensParamAnamorphicPlate, std::string(plate)));
+
+        return effect->getParams(kTime, ViewIdx(0)).traced.desqueezed;
+    };
+    EXPECT_FALSE(desqueezed(2., kTracedLensParamAnamorphicPlateAuto));
+    EXPECT_FALSE(desqueezed(1.33, kTracedLensParamAnamorphicPlateAuto));
+    EXPECT_TRUE(desqueezed(1., kTracedLensParamAnamorphicPlateAuto));
+    EXPECT_FALSE(desqueezed(1., kTracedLensParamAnamorphicPlateSqueezed));
+    EXPECT_TRUE(desqueezed(2., kTracedLensParamAnamorphicPlateDesqueezed));
+}
+
+// A desqueezed plate's kernels reach as much further along x as the lens's squeeze, and no further
+// along y; a rotationally symmetric lens is unaffected.
+TEST_F(NativeZDefocusTest, DesqueezedKernelsAreTwiceAsWideAsSqueezedOnes)
+{
+    std::string error;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
+    ASSERT_FALSE(catalogue.glasses().empty()) << error;
+    const auto build = [&](const char* path) {
+        Optics::Prescription lens;
+        Optics::LensFileError fileError;
+        EXPECT_TRUE(Optics::loadLensFile(path, &lens, &fileError)) << fileError.text();
+        LensTrace::LensTableParams p;
+        p.colour = false;
+        p.fNumber = 32.;
+        p.fieldRadiusMm = 4.;
+        p.quality = LensTrace::LensTableQuality::Draft;
+        std::string buildError;
+        std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
+        EXPECT_TRUE(table != nullptr) << buildError;
+
+        return table;
+    };
+    const auto caps = [](const LensTrace::LensTable& table, bool desqueezed, int* capX, int* capY) {
+        TracedLensSettings settings;
+        settings.enabled = true;
+        settings.desqueezed = desqueezed;
+        tracedKernelCaps(&table, settings, -1., 10., 10., 10., 10., 1000., capX, capY);
+    };
+
+    const std::shared_ptr<const LensTrace::LensTable> anamorphic = build(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx");
+    ASSERT_TRUE(anamorphic != nullptr);
+    ASSERT_NEAR(2., anamorphic->squeeze(), 0.02);
+    int squeezedX = 0, squeezedY = 0, desqueezedX = 0, desqueezedY = 0;
+    caps(*anamorphic, false, &squeezedX, &squeezedY);
+    caps(*anamorphic, true, &desqueezedX, &desqueezedY);
+    EXPECT_EQ(squeezedY, desqueezedY);
+    EXPECT_GT(squeezedX, 0);
+    EXPECT_NEAR(2. * squeezedX, desqueezedX, 0.06 * desqueezedX);
+
+    const std::shared_ptr<const LensTrace::LensTable> symmetric = build(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx");
+    ASSERT_TRUE(symmetric != nullptr);
+    caps(*symmetric, false, &squeezedX, &squeezedY);
+    caps(*symmetric, true, &desqueezedX, &desqueezedY);
+    EXPECT_EQ(squeezedX, desqueezedX);
+    EXPECT_EQ(squeezedY, desqueezedY);
 }
 
 // An Image kernel with no Kernel input leaves the image unchanged and warns.

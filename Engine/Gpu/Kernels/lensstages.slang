@@ -9,7 +9,8 @@ import edgesample;
 //
 // knotBuf holds mapSize knots over field radius 0 .. rhoMax per curve: from 0 the red, green and
 // blue radial scales one after another, with kWarps; from 3 * mapSize the illumination, with
-// kVignettes. LensStagesGpuParams in Engine/Nodes/Filter/TracedStagesGpu.cpp mirrors the block.
+// kVignettes; with kPerAxis, from 4 * mapSize the y axis's three scales, which
+// otherwise follow the x axis's. LensStagesGpuParams in Engine/Nodes/Filter/TracedStagesGpu.cpp mirrors the block.
 
 StructuredBuffer<float> srcBuf;
 StructuredBuffer<float> knotBuf;
@@ -49,6 +50,8 @@ struct LensStagesParams
     // tracedStageMaxDisplacement(), in field radii.
     float maxDisplacement;
     float coverage;
+    // LensStages::desqueeze().
+    float desqueeze;
 };
 [[vk::push_constant]] ConstantBuffer<LensStagesParams> params;
 
@@ -56,6 +59,7 @@ struct LensStagesParams
 static const uint kWarps = 1;
 static const uint kVignettes = 2;
 static const uint kEdgeBlackFlag = 4;
+static const uint kPerAxis = 8;
 
 // LensStages::sample(): curve k linearly between its knots, rho clamped to 0 .. rhoMax.
 float knots(uint k, float rho)
@@ -103,7 +107,8 @@ void lensstages_main(uint3 tid : SV_DispatchThreadID)
     const int y = params.outY1 + int(tid.y);
     const float fx = ((float(x) + 0.5) / params.scaleX - params.centreX) * params.par / params.halfDiagonal;
     const float fy = ((float(y) + 0.5) / params.scaleY - params.centreY) / params.halfDiagonal;
-    const float rho = sqrt(fx * fx + fy * fy);
+    const float fieldX = fx / params.desqueeze;
+    const float rho = sqrt(fieldX * fieldX + fy * fy);
     const ResampleSource src = stageSource();
     float4 sampled[3];
     if ((params.flags & kWarps) != 0u) {
@@ -121,7 +126,8 @@ void lensstages_main(uint3 tid : SV_DispatchThreadID)
                 continue;
             const float s = knots(k, rho);
             float dx = fx * params.breathingX * s - fx;
-            float dy = fy * params.breathingY * s - fy;
+            const float scaleY = ((params.flags & kPerAxis) != 0u) ? knots(4 + k, rho) : s;
+            float dy = fy * params.breathingY * scaleY - fy;
             const float d = sqrt(dx * dx + dy * dy);
             if (d > params.maxDisplacement) {
                 dx *= params.maxDisplacement / d;

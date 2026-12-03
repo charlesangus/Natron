@@ -66,13 +66,26 @@ namespace LensTrace {
         // focal length at the focus distance against the nominal one at infinity.
         const std::vector<double>& green = table.mapScale(1);
         const double breathing = green[0];
+        _perAxis = table.perAxisMaps() && (table.mapScaleY(1).size() == green.size());
+        _desqueeze = (a.desqueezed && table.squeeze() > 0. && std::isfinite(table.squeeze())) ? table.squeeze() : 1.;
+        const std::vector<double>& greenY = _perAxis ? table.mapScaleY(1) : green;
+        const double breathingY = greenY[0];
         _breathing[0] = ratioPower(breathing, a.breathingX);
-        _breathing[1] = ratioPower(breathing, a.breathingY);
+        _breathing[1] = ratioPower(breathingY, a.breathingY);
         for (int c = 0; c < 3; ++c) {
             const std::vector<double>& sc = table.mapScale(c);
             _scale[c].resize(n);
             for (int i = 0; i < n; ++i) {
                 _scale[c][i] = ratioPower(green[i] / breathing, a.distortion) * ratioPower(sc[i] / green[i], a.lateralCA);
+            }
+            if (_perAxis) {
+                const std::vector<double>& scY = table.mapScaleY(c);
+                _scaleY[c].resize(n);
+                for (int i = 0; i < n; ++i) {
+                    _scaleY[c][i] = ratioPower(greenY[i] / breathingY, a.distortion) * ratioPower(scY[i] / greenY[i], a.lateralCA);
+                }
+            } else {
+                _scaleY[c] = _scale[c];
             }
         }
 
@@ -94,13 +107,14 @@ namespace LensTrace {
             for (int i = 0; (i < n) && (i * step < 1.); ++i) {
                 radii.push_back(i * step);
             }
-            for (int c = 0; c < 3; ++c) {
-                const std::vector<double>& sc = _scale[c];
-                for (int i = 0; i + 1 < n; ++i) {
-                    const double r0 = i * step;
-                    const double slope = (sc[i + 1] - sc[i]) / step;
-                    const double base = sc[i] - slope * r0;
-                    for (double b : _breathing) {
+            for (int axis = 0; axis < 2; ++axis) {
+                const double b = _breathing[axis];
+                for (int c = 0; c < 3; ++c) {
+                    const std::vector<double>& sc = axis == 0 ? _scale[c] : _scaleY[c];
+                    for (int i = 0; i + 1 < n; ++i) {
+                        const double r0 = i * step;
+                        const double slope = (sc[i + 1] - sc[i]) / step;
+                        const double base = sc[i] - slope * r0;
                         if (b * slope != 0.) {
                             const double turn = -(b * base - 1.) / (2. * b * slope);
                             if ((turn > r0) && (turn < r0 + step) && (turn < 1.)) {
@@ -112,8 +126,28 @@ namespace LensTrace {
             }
             for (int c = 0; c < 3; ++c) {
                 for (double r : radii) {
-                    const double s = radialScale(c, r);
-                    _maxDisplacement = std::max({ _maxDisplacement, std::fabs(r * (_breathing[0] * s - 1.)), std::fabs(r * (_breathing[1] * s - 1.)) });
+                    const double sx = radialScale(c, r);
+                    const double sy = radialScaleY(c, r);
+                    _maxDisplacement = std::max({ _maxDisplacement, std::fabs(r * (_breathing[0] * sx - 1.)), std::fabs(r * (_breathing[1] * sy - 1.)) });
+                }
+            }
+            // A desqueezed plate reads x's maps at a shorter radius, so the peak is no longer on an axis
+            // and a knot sits at dq times its radius there.
+            if (_desqueeze != 1.) {
+                std::vector<double> scanned = radii;
+                for (double r : radii) {
+                    scanned.push_back(std::min(1., r * _desqueeze));
+                }
+                for (int c = 0; c < 3; ++c) {
+                    for (double r : scanned) {
+                        for (int k = 0; k <= 32; ++k) {
+                            const double angle = 1.5707963267948966 * k / 32.;
+                            double ox = 0., oy = 0.;
+                            const double x = r * std::cos(angle), y = r * std::sin(angle);
+                            sourceOffset(c, x, y, &ox, &oy);
+                            _maxDisplacement = std::max(_maxDisplacement, std::hypot(ox - x, oy - y));
+                        }
+                    }
                 }
             }
         }
@@ -126,6 +160,13 @@ namespace LensTrace {
         return _warps ? sample(_scale[std::clamp(channel, 0, 2)], _rhoMax, rho) : 1.;
     }
 
+    double
+    LensStages::radialScaleY(int channel,
+                             double rho) const
+    {
+        return _warps ? sample(_scaleY[std::clamp(channel, 0, 2)], _rhoMax, rho) : 1.;
+    }
+
     void
     LensStages::sourceOffset(int channel,
                              double x,
@@ -133,9 +174,10 @@ namespace LensTrace {
                              double* sx,
                              double* sy) const
     {
-        const double s = radialScale(channel, std::hypot(x, y));
+        const double rho = fieldRadius(x, y);
+        const double s = radialScale(channel, rho);
         *sx = x * _breathing[0] * s;
-        *sy = y * _breathing[1] * s;
+        *sy = y * _breathing[1] * (_perAxis ? radialScaleY(channel, rho) : s);
     }
 
     double

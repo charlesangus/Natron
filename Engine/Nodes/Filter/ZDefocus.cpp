@@ -1427,8 +1427,10 @@ ZDefocus::getParams(double time,
     NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
     // The film back's half-diagonal over its half-width.
     double diagonal = 1.;
+    double pixelAspect = 1.;
     if (metadata) {
         const double par = metadata->getPixelAspectRatio(-1);
+        pixelAspect = (par > 0.) ? par : 1.;
         const RectI format = metadata->getOutputFormat();
         dof.imageWidth = (double)format.width() * ((par > 0.) ? par : 1.);
         if (dof.imageWidth > 0.) {
@@ -1452,7 +1454,7 @@ ZDefocus::getParams(double time,
         dof.focusDistanceMm = thinLensFocusDistanceMm(dof.focalLength, offset);
     }
     if ((params.shape.shape != BokehShape::Image) && _tracedLensKnobs.traced(reader)) {
-        _tracedLensKnobs.read(reader, &params.traced);
+        _tracedLensKnobs.read(reader, &params.traced, pixelAspect);
         LensTrace::LensTableParams& table = params.traced.table;
         if (filmbackOffset) {
             table.focalLengthMm = dof.focalLength;
@@ -1492,9 +1494,11 @@ ZDefocus::lensPreview(const KnobReader& reader) const
     preview->iris = params.shape;
     preview->aspectRatio = params.aspectRatio;
     double diagonal = 1.;
+    double pixelAspect = 1.;
     NodeMetadataConstPtr metadata = getRenderMetadata(reader.time(), reader.view());
     if (metadata) {
         const double par = metadata->getPixelAspectRatio(-1);
+        pixelAspect = (par > 0.) ? par : 1.;
         const RectI format = metadata->getOutputFormat();
         const double width = (double)format.width() * ((par > 0.) ? par : 1.);
         if ((width > 0.) && (format.height() > 0)) {
@@ -1504,7 +1508,7 @@ ZDefocus::lensPreview(const KnobReader& reader) const
         }
     }
     // The node reads its traced lens only under a traced Lens Model; the browser previews one under any.
-    _tracedLensKnobs.read(reader, &preview->settings);
+    _tracedLensKnobs.read(reader, &preview->settings, pixelAspect);
     tracedTableGeometry(params.dof, diagonal, &preview->settings.table);
 
     return preview;

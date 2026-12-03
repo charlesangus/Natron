@@ -22,6 +22,9 @@
  * illumination as a gain on colour. Each amount scales its effect from none (0) to the real lens (1),
  * geometrically for the ratios and linearly for the gain.
  *
+ * A 2D table has a map per axis: the source x follows the x axis's maps and the source y the y
+ * axis's, each read at the position's field radius.
+ *
  * Positions are in units of the frame's corner radius from the optical centre (the table's field
  * radius rho, 1 = corner), x to the right and y up.
  */
@@ -30,6 +33,7 @@
 #define Engine_Nodes_Filter_LensStages_h
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "Engine/Nodes/Filter/LensTable.h"
@@ -59,6 +63,9 @@ namespace LensTrace {
         LensVignettingMode vignettingMode = LensVignettingMode::Relative;
         // 0..2: multiplies a pixel's field radius before the vignetting reads it, as the traced lens's kernels are.
         double coverage = 1.;
+        // The plate is already desqueezed by the table's squeeze (see LensTable::squeeze()): field
+        // positions are read along x that much closer to the centre, as on the lens's sensor.
+        bool desqueezed = false;
     };
 
     class LensStages {
@@ -81,6 +88,19 @@ namespace LensTrace {
         // Source radius over output radius from distortion and lateral colour, at output field radius rho.
         double radialScale(int channel,
                            double rho) const;
+        // Source radius over output radius along y where it differs from radialScale()'s along x, which is
+        // the case for a table with per-axis maps.
+        double radialScaleY(int channel,
+                            double rho) const;
+        // The field radius of output position (x, y) that the maps and illumination() read.
+        double fieldRadius(double x,
+                           double y) const
+        {
+            return std::hypot(x / _desqueeze, y);
+        }
+        bool perAxis() const { return _perAxis; }
+        // The factor field positions are shortened along x by, 1 unless the plate is desqueezed.
+        double desqueeze() const { return _desqueeze; }
         // Factors of the source offset along x and y from breathing.
         double breathingScaleX() const { return _breathing[0]; }
         double breathingScaleY() const { return _breathing[1]; }
@@ -94,6 +114,8 @@ namespace LensTrace {
         // way: values at knots evenly spaced over field radius 0 .. rhoMax(), empty without the maps.
         double rhoMax() const { return _rhoMax; }
         const std::vector<double>& scaleKnots(int channel) const { return _scale[std::clamp(channel, 0, 2)]; }
+        // The y axis's knots; the same as scaleKnots() without per-axis maps.
+        const std::vector<double>& scaleKnotsY(int channel) const { return _scaleY[std::clamp(channel, 0, 2)]; }
         std::vector<double> illuminationKnots() const;
         // illumination() reads the knots at r^(1 / (1 + vignettingSpread())), r being min(max(1, coverage), coverage * rho).
         double vignettingSpread() const { return _spread; }
@@ -107,7 +129,9 @@ namespace LensTrace {
         bool _warps = false, _vignettes = false;
         double _rhoMax = 1.;
         double _breathing[2] = { 1., 1. };
-        std::vector<double> _scale[3];
+        std::vector<double> _scale[3], _scaleY[3];
+        bool _perAxis = false;
+        double _desqueeze = 1.;
         std::vector<double> _curve;
         double _vignetting = 0., _spread = 0., _coverage = 1.;
         double _maxDisplacement = 0.;

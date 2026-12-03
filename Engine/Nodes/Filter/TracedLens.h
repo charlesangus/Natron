@@ -54,6 +54,10 @@
 #define kTracedLensParamQualityHigh "high"
 #define kTracedLensParamQualityDraft "draft"
 #define kTracedLensParamDistortion "lensDistortion"
+#define kTracedLensParamAnamorphicPlate "anamorphicPlate"
+#define kTracedLensParamAnamorphicPlateAuto "auto"
+#define kTracedLensParamAnamorphicPlateSqueezed "squeezed"
+#define kTracedLensParamAnamorphicPlateDesqueezed "desqueezed"
 #define kTracedLensParamBreathing "lensBreathing"
 #define kTracedLensParamLateralCA "lensLateralCA"
 #define kTracedLensParamVignetting "lensVignetting"
@@ -72,6 +76,16 @@ class KnobReader;
  **/
 struct TracedLensSettings {
     bool enabled = false;
+    // Anamorphic Plate: how an anamorphic lens's image was captured.
+    enum class Plate {
+        Auto,
+        Squeezed,
+        Desqueezed,
+    };
+    Plate plate = Plate::Auto;
+    // Whether the plate is desqueezed once Auto is resolved from the pixel aspect; only an
+    // anamorphic table's squeeze makes a difference.
+    bool desqueezed = false;
     LensTrace::LensTableParams table;
     double character = 1.;
     // Feathers the rims' cut over this fraction of the kernel's radius; 0 cuts it hard.
@@ -98,10 +112,13 @@ public:
 
     /**
      * @brief Enables settings and reads the image stages' amounts and every knob of the table into it but its geometry: focal
-     * length, f-number, focus distance and field radius are the caller's.
+     * length, f-number, focus distance and field radius are the caller's. Anamorphic Plate's Auto
+     * is resolved with the output format's pixelAspect: a plate with a pixel aspect other than 1 is
+     * squeezed, one of 1 desqueezed.
      **/
     void read(const KnobReader& reader,
-              TracedLensSettings* settings) const;
+              TracedLensSettings* settings,
+              double pixelAspect) const;
 
     /**
      * @brief Enables the knobs that apply under the Lens Model and, with imageKernel, none of
@@ -160,6 +177,7 @@ private:
     KnobBoolWPtr _colour;
     KnobBoolWPtr _clampToLens;
     KnobChoiceWPtr _quality;
+    KnobChoiceWPtr _plate;
     KnobDoubleWPtr _distortion;
     KnobDoubleWPtr _breathing;
     KnobDoubleWPtr _lateralCA;
@@ -272,6 +290,14 @@ void tracedRadiiAtInfinity(double cocAtInfinity,
                            const PassContext& context,
                            double* radiusX,
                            double* radiusY);
+
+/**
+ * @brief The factor a desqueezed plate stretches an anamorphic traced lens's kernels by along x,
+ * and shortens the field positions they are looked up at by: table's squeeze, and 1 on a squeezed
+ * plate and for a rotationally symmetric lens.
+ **/
+double tracedDesqueeze(const LensTrace::LensTable& table,
+                       const TracedLensSettings& settings) WARN_UNUSED_RETURN;
 
 /**
  * @brief The scale of table's maps and meshes, traced at the lens's widest stop when the F-Stop

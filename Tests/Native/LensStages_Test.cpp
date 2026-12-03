@@ -35,6 +35,7 @@
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/ZemaxParser.h"
 
 using namespace Natron::Optics;
 using Natron::LensTrace::LensStageAmounts;
@@ -76,6 +77,39 @@ doubleGauss(double fNumber)
     std::shared_ptr<const LensTable> table = LensTable::build(lens, catalogue, p, &error);
     EXPECT_NE(table, nullptr) << error;
     tables[fNumber] = table;
+
+    return table;
+}
+
+const char* const kTriplet = NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx";
+const char* const kAnamorphic = NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx";
+
+std::shared_ptr<const LensTable>
+fixtureTable(const char* path,
+             double fNumber,
+             double fieldRadiusMm,
+             bool fieldGrid)
+{
+    static GlassCatalogue catalogue;
+    static const bool loaded = [] {
+        std::string error;
+
+        return catalogue.load(kGlassJson, &error);
+    }();
+    EXPECT_TRUE(loaded);
+    Prescription lens;
+    LensFileError fileError;
+    EXPECT_TRUE(loadLensFile(path, &lens, &fileError)) << path << ": " << fileError.text();
+    LensTableParams p;
+    p.colour = true;
+    p.fNumber = fNumber;
+    p.fieldRadiusMm = fieldRadiusMm;
+    p.quality = LensTableQuality::Draft;
+    p.spotMeshes = false;
+    p.fieldGrid = fieldGrid;
+    std::string error;
+    std::shared_ptr<const LensTable> table = LensTable::build(lens, catalogue, p, &error);
+    EXPECT_NE(table, nullptr) << error;
 
     return table;
 }
@@ -249,4 +283,75 @@ TEST(LensStages, BreathingScalesEachAxisOnItsOwn)
     // Negative inverts it.
     a.breathingX = -1.;
     EXPECT_NEAR(1. / real, LensStages(*table, a).breathingScaleX(), 1e-12);
+}
+
+// A rotationally symmetric lens baked on the 2D grid warps the same through the per-axis maps as
+// through the radial one.
+TEST(LensStages, PerAxisMapsOfASymmetricLensMatchTheRadialWarp)
+{
+    const std::shared_ptr<const LensTable> radial = fixtureTable(kTriplet, 4., 12., false);
+    const std::shared_ptr<const LensTable> grid = fixtureTable(kTriplet, 4., 12., true);
+    ASSERT_NE(radial, nullptr);
+    ASSERT_NE(grid, nullptr);
+    ASSERT_GT(radial->mapSize(), 0);
+    ASSERT_TRUE(grid->fieldGrid());
+    EXPECT_FALSE(radial->perAxisMaps());
+    ASSERT_TRUE(grid->perAxisMaps());
+    LensStageAmounts a;
+    a.distortion = 1.;
+    a.breathingX = 1.;
+    a.breathingY = 1.;
+    a.lateralCA = 1.;
+    const LensStages sr(*radial, a);
+    const LensStages sg(*grid, a);
+    EXPECT_FALSE(sr.perAxis());
+    EXPECT_TRUE(sg.perAxis());
+    const double positions[][2] = { { 0., 0. }, { 0.9, 0. }, { 0., 0.5 }, { 0.6, 0.4 }, { -0.3, -0.8 } };
+    for (int c = 0; c < 3; ++c) {
+        for (const auto& pos : positions) {
+            double rx, ry, gx, gy;
+            sr.sourceOffset(c, pos[0], pos[1], &rx, &ry);
+            sg.sourceOffset(c, pos[0], pos[1], &gx, &gy);
+            EXPECT_NEAR(rx, gx, 1e-4) << "channel " << c << " at (" << pos[0] << ", " << pos[1] << ")";
+            EXPECT_NEAR(ry, gy, 1e-4) << "channel " << c << " at (" << pos[0] << ", " << pos[1] << ")";
+        }
+    }
+}
+
+TEST(LensStages, AnamorphicBreathingScalesEachAxisByItsOwnTracedAmount)
+{
+    const std::shared_ptr<const LensTable> table = fixtureTable(kAnamorphic, 32., 4., true);
+    ASSERT_NE(table, nullptr);
+    ASSERT_GT(table->mapSize(), 0);
+    ASSERT_TRUE(table->perAxisMaps());
+    const double realX = table->mapScale(1)[0];
+    const double realY = table->mapScaleY(1)[0];
+    EXPECT_GT(std::fabs(realX - realY), 1e-6);
+    LensStageAmounts a;
+    a.breathingX = 1.;
+    a.breathingY = 1.;
+    const LensStages s(*table, a);
+    EXPECT_NEAR(realX, s.breathingScaleX(), 1e-12);
+    EXPECT_NEAR(realY, s.breathingScaleY(), 1e-12);
+    double sx, sy;
+    s.sourceOffset(1, 0.001, 0.001, &sx, &sy);
+    EXPECT_NEAR(0.001 * realX, sx, 1e-6);
+    EXPECT_NEAR(0.001 * realY, sy, 1e-6);
+    EXPECT_TRUE(std::isfinite(s.maxDisplacement()));
+}
+
+TEST(LensStages, ADesqueezedPlateReadsFieldPositionsShortenedAlongX)
+{
+    const std::shared_ptr<const LensTable> table = fixtureTable(kAnamorphic, 32., 4., true);
+    ASSERT_NE(table, nullptr);
+    ASSERT_GT(table->mapSize(), 0);
+    LensStageAmounts a;
+    a.distortion = 1.;
+    const LensStages squeezed(*table, a);
+    a.desqueezed = true;
+    const LensStages desqueezed(*table, a);
+    EXPECT_EQ(1., squeezed.desqueeze());
+    EXPECT_NEAR(table->squeeze(), desqueezed.desqueeze(), 1e-12);
+    EXPECT_NEAR(std::hypot(0.8 / table->squeeze(), 0.3), desqueezed.fieldRadius(0.8, 0.3), 1e-12);
+    EXPECT_EQ(std::hypot(0.8, 0.3), squeezed.fieldRadius(0.8, 0.3));
 }

@@ -3566,8 +3566,8 @@ TEST_F(USDRenderDeepTest, OpacityOnlyBinsAreSmallerThanFullWithAnAovBound)
     UtilityDeepSettings fullSettings;
     UtilityDeepSettings opacitySettings;
     opacitySettings.opacityOnly = true;
-    UtilityDeepBuffer fullBuffer(SdfPath("/aov_deep_full"));
-    UtilityDeepBuffer opacityBuffer(SdfPath("/aov_deep_opacity"));
+    UtilityDeepBuffer fullBuffer(PXR_NS::SdfPath("/aov_deep_full"));
+    UtilityDeepBuffer opacityBuffer(PXR_NS::SdfPath("/aov_deep_opacity"));
 
     ASSERT_TRUE(fullBuffer.Allocate(PXR_NS::GfVec3i(16, 16, 1), PXR_NS::HdFormatFloat32Vec4, false));
     ASSERT_TRUE(opacityBuffer.Allocate(PXR_NS::GfVec3i(16, 16, 1), PXR_NS::HdFormatFloat32Vec4, false));

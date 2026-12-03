@@ -59,7 +59,7 @@ A member of F42 - Geometry USD Bridge Controls, added from its UAT round 1. USDT
 
 ## Phase 728.1: Read side
 
-- [ ] M728.P1.T1 — USDToGeo Space knob, Unpack on, per-primitive transform attributes
+- [x] M728.P1.T1 — USDToGeo Space knob, Unpack on, per-primitive transform attributes
   - files:
     - `Engine/Nodes/Geometry/USDToGeo.{h,cpp}`: the knobs (~813-942), `updateEnabled` (~971-1000) and render (~1087-1099, ~1240-1273)
     - `Engine/Nodes/Geometry/GeoUsdConvert.{h,cpp}`: the attribute names (~47-67), `GeoUsdReadOptions` and the `geoUsdReadPrim` attribute writes (~4710-4735)
@@ -78,7 +78,7 @@ A member of F42 - Geometry USD Bridge Controls, added from its UAT round 1. USDT
     - Component P equals local P × prim-to-root.
     - `usdxform × usdrootxform` equals `ComputeLocalToWorldTransform` within 1e-12.
   - size: M
-- [ ] M728.P1.T2 — Frames for nested and several roots, packed reads, animation
+- [x] M728.P1.T2 — Frames for nested and several roots, packed reads, animation
   - files:
     - `USDToGeo.cpp`: the pattern match (~1174-1190), packed `appendPacked` (~1228-1231), and `unpackedMightVary` / `packedMightVary`
     - `Engine/Geo/GeoPacked.*`: only if the parent-transform setter needs a detail-space overload

@@ -382,13 +382,15 @@ USDVolumeMaterial::initializeKnobs()
     _densityGrid = makeGridKnob(this, page, tr("Density Grid"), kUSDVolumeMaterialParamDensityGrid,
                                 tr("The field the density is read from: the name the volume binds it under (its field:<name> "
                                    "relationship), as USDVolume's Field Name. Cycles: density_attribute. Storm: the field "
-                                   "it reads. MoonRay always reads the field bound as field:density, whatever this says."),
+                                   "it reads. MoonRay reads the field bound as field:density whatever this says, or, in a "
+                                   "volume with no float one, its first float field by name."),
                                 "density");
     _emissionGrid = makeGridKnob(this, page, tr("Emission Grid"), kUSDVolumeMaterialParamEmissionGrid,
                                  tr("The field the emission is read from, by the name the volume binds it under. Empty, the "
                                     "default, uses the density grid, so the volume glows where it is dense. Cycles and Storm "
-                                    "read the field named. MoonRay reads the field bound as field:emission when the volume "
-                                    "has one, and the density field otherwise."),
+                                    "read the field named. MoonRay reads only the field bound as field:emission, and only when "
+                                    "its grid is an RGB (vec3) one: it renders the volume without a float emission field, and "
+                                    "a volume without an emission field does not glow in MoonRay."),
                                  std::string());
 } // USDVolumeMaterial::initializeKnobs
 

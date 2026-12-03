@@ -262,7 +262,6 @@ private:
     void writeLightList();
     void lightsChanged();
     std::string savedLightList(const Serialization::NodeSerialization& serialization) const;
-    // Creates and deletes light groups so that exactly the lights wanted exist; true if any did.
     bool syncLights(const std::vector<int>& wanted);
     // Makes the groups follow the lights knob after it was set other than by Add or Remove Light.
     void reconcileLights();

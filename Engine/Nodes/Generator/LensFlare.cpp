@@ -1138,8 +1138,10 @@ public:
                  const std::function<bool()>& aborted,
                  std::size_t keep)
     {
+        std::uint64_t epoch = 0;
         {
             std::unique_lock<std::mutex> lock(_mutex);
+            epoch = _epoch;
             for (;;) {
                 for (std::list<Entry>::iterator it = _entries.begin(); it != _entries.end(); ++it) {
                     if (it->key == key) {
@@ -1164,10 +1166,10 @@ public:
         try {
             result = trace();
         } catch (...) {
-            finish(key, TracePtr(), keep);
+            finish(key, TracePtr(), keep, epoch);
             throw;
         }
-        finish(key, result, keep);
+        finish(key, result, keep, epoch);
 
         return result;
     }
@@ -1178,9 +1180,9 @@ public:
 
         _entries.clear();
         _bytes = 0;
+        ++_epoch;
     }
 
-    // A share of the RAM the application's cache may use; 0 without settings.
     static std::size_t byteBudget()
     {
         const SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
@@ -1213,7 +1215,8 @@ private:
 
     void finish(const Key& key,
                 const TracePtr& trace,
-                std::size_t keep)
+                std::size_t keep,
+                std::uint64_t epoch)
     {
         const std::size_t budget = trace ? byteBudget() : 0;
         {
@@ -1222,7 +1225,7 @@ private:
             if (found != _tracing.end()) {
                 _tracing.erase(found);
             }
-            if (trace) {
+            if (trace && (epoch == _epoch)) {
                 const std::size_t bytes = bytesOf(key, *trace);
                 _entries.push_front(Entry { key, trace, bytes });
                 _bytes += bytes;
@@ -1240,6 +1243,7 @@ private:
     std::condition_variable _changed;
     std::list<Entry> _entries;
     std::size_t _bytes = 0;
+    std::uint64_t _epoch = 0;
     std::vector<Key> _tracing;
 };
 
@@ -1295,7 +1299,6 @@ struct LightValues {
     Optics::Rgb tint { 1., 1., 1. };
 };
 
-// Negative and non-finite values become 0.
 float
 finitePositive(float value)
 {
@@ -1314,7 +1317,6 @@ infiniteApertureMessage()
     return tr("The Ghost Aperture input has an infinite size; an image must have a finite size.");
 }
 
-// Empty when the raytracing settings can be traced and drawn.
 std::string
 settingsErrorMessage(const LensFlareOp::Params& params)
 {
@@ -1502,13 +1504,14 @@ LensFlare::drawFlare(const RenderActionArgs& args,
         return true;
     }
     const Optics::ApertureParams aperture = flare.ghostAperture.params(reader);
-    const EffectInstancePtr apertureInput = (aperture.imageStrength > 0.) ? getInput(kLensFlareInputGhostAperture) : EffectInstancePtr();
-    if (apertureInput && wholeFrameSourceIsInfinite(*this, kLensFlareInputGhostAperture, args.time, args.view)) {
+    const EffectInstancePtr connectedAperture = getInput(kLensFlareInputGhostAperture);
+    if (connectedAperture && wholeFrameSourceIsInfinite(*this, kLensFlareInputGhostAperture, args.time, args.view)) {
         setRenderError(infiniteApertureMessage());
 
         return true;
     }
     setRenderError(std::string());
+    const EffectInstancePtr apertureInput = (aperture.imageStrength > 0.) ? connectedAperture : EffectInstancePtr();
     if (lights.empty()) {
         return true;
     }

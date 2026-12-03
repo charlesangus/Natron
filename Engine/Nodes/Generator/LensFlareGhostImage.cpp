@@ -241,8 +241,10 @@ Cache::get(const Settings& settings,
            const ImageLoader& loadImage)
 {
     const std::vector<uint64_t> key = cacheKey(settings);
+    uint64_t epoch = 0;
     {
         std::unique_lock<std::mutex> lock(_mutex);
+        epoch = _epoch;
         for (;;) {
             for (auto it = _entries.begin(); it != _entries.end(); ++it) {
                 if (it->key == key) {
@@ -273,17 +275,18 @@ Cache::get(const Settings& settings,
             shared = std::make_shared<const std::vector<float>>(std::move(image));
         }
     } catch (...) {
-        finish(key, nullptr);
+        finish(key, nullptr, epoch);
         throw;
     }
-    finish(key, shared);
+    finish(key, shared, epoch);
 
     return shared;
 }
 
 void
 Cache::finish(const std::vector<uint64_t>& key,
-              const std::shared_ptr<const std::vector<float>>& image)
+              const std::shared_ptr<const std::vector<float>>& image,
+              uint64_t epoch)
 {
     {
         std::lock_guard<std::mutex> lock(_mutex);
@@ -291,7 +294,7 @@ Cache::finish(const std::vector<uint64_t>& key,
         if (rendering != _rendering.end()) {
             _rendering.erase(rendering);
         }
-        if (image) {
+        if (image && (epoch == _epoch)) {
             _entries.push_front(Entry { key, image });
             while (_entries.size() > _capacity) {
                 _entries.pop_back();
@@ -330,6 +333,7 @@ Cache::clear()
 {
     std::lock_guard<std::mutex> lock(_mutex);
     _entries.clear();
+    ++_epoch;
 }
 
 Cache&

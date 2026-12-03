@@ -143,7 +143,8 @@ private:
     };
 
     void finish(const std::vector<uint64_t>& key,
-                const std::shared_ptr<const std::vector<float>>& image);
+                const std::shared_ptr<const std::vector<float>>& image,
+                uint64_t epoch);
 
     mutable std::mutex _mutex;
     std::condition_variable _changed;
@@ -152,6 +153,7 @@ private:
     std::vector<std::vector<uint64_t>> _rendering;
     uint64_t _hits = 0;
     uint64_t _misses = 0;
+    uint64_t _epoch = 0;
 };
 
 // The cache the render action uses.

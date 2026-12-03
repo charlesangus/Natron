@@ -25,12 +25,14 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -55,6 +57,7 @@ protected:
         std::string tmpl = (std::filesystem::temp_directory_path() / "natron_photometa_XXXXXX").string();
         ASSERT_TRUE(mkdtemp(&tmpl[0]) != nullptr);
         _dir = tmpl;
+        PhotoMetadata::initializeXmp();
     }
 
     void TearDown() override
@@ -178,8 +181,6 @@ TEST_F(PhotoMetadataTest, SidecarOverridesImage)
         image->writeMetadata();
     }
     {
-        Exiv2::XmpParser::initialize();
-        Exiv2::XmpProperties::registerNs(kPhotoXmpNamespaceUri, kPhotoXmpNamespacePrefix);
         Exiv2::XmpData xmp;
         addBag(xmp, "Xmp.dc.subject", { "fromSidecar" });
         xmp["Xmp.xmp.Rating"] = "-1";
@@ -425,4 +426,258 @@ TEST_F(PhotoMetadataTest, WriteSidecarReportsAnUnwritableLocation)
 {
     PhotoUserFields fields;
     EXPECT_FALSE(PhotoMetadata::writeSidecar((std::filesystem::path(_dir) / "no" / "such" / "a.jpg").string(), fields).empty());
+}
+
+TEST_F(PhotoMetadataTest, SidecarOverridesEveryCatalogField)
+{
+    const std::string path = makeJpeg("ov.jpg");
+    {
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path);
+        ASSERT_TRUE(image != nullptr);
+        image->readMetadata();
+        Exiv2::ExifData& exif = image->exifData();
+        exif["Exif.Image.Make"] = "ACME";
+        exif["Exif.Image.Model"] = "Cam 9";
+        exif["Exif.Photo.LensModel"] = "50mm Prime";
+        exif["Exif.Photo.DateTimeOriginal"] = "2021:05:06 07:08:09";
+        exif["Exif.Photo.ISOSpeedRatings"] = "400";
+        exif["Exif.Photo.FNumber"] = "28/10";
+        exif["Exif.Photo.ExposureTime"] = "1/250";
+        exif["Exif.Photo.FocalLength"] = "50/1";
+        exif["Exif.Image.Orientation"] = "6";
+        exif["Exif.GPSInfo.GPSLatitudeRef"] = "S";
+        exif["Exif.GPSInfo.GPSLatitude"] = "10/1 30/1 0/1";
+        exif["Exif.GPSInfo.GPSLongitudeRef"] = "E";
+        exif["Exif.GPSInfo.GPSLongitude"] = "20/1 0/1 0/1";
+        image->writeMetadata();
+    }
+    {
+        Exiv2::XmpData xmp;
+        xmp["Xmp.tiff.Make"] = "Other";
+        xmp["Xmp.tiff.Model"] = "Body 2";
+        xmp["Xmp.exifEX.LensModel"] = "85mm Portrait";
+        xmp["Xmp.exif.DateTimeOriginal"] = "2022-01-02T03:04:05.25+01:00";
+        xmp["Xmp.exif.ISOSpeedRatings"] = "1600";
+        xmp["Xmp.exif.FNumber"] = "4/1";
+        xmp["Xmp.exif.ExposureTime"] = "1/60";
+        xmp["Xmp.exif.FocalLength"] = "85/1";
+        xmp["Xmp.tiff.Orientation"] = "8";
+        xmp["Xmp.exif.GPSLatitude"] = "48,51.5N";
+        xmp["Xmp.exif.GPSLongitude"] = "2,17,45W";
+        xmp["Xmp.exif.GPSAltitude"] = "35/1";
+        xmp["Xmp.exif.PixelXDimension"] = "4000";
+        xmp["Xmp.exif.PixelYDimension"] = "3000";
+        writeSidecarPacket(path, xmp);
+    }
+
+    const PhotoMetadata m = PhotoMetadata::read(path);
+    ASSERT_TRUE(m.ok()) << m.error;
+    EXPECT_TRUE(m.warning.empty()) << m.warning;
+    EXPECT_EQ("Other", m.make);
+    EXPECT_EQ("Body 2", m.model);
+    EXPECT_EQ("85mm Portrait", m.lens);
+    EXPECT_EQ("2022-01-02T03:04:05", m.captureTime);
+    ASSERT_TRUE(m.iso.has_value());
+    EXPECT_EQ(1600, *m.iso);
+    ASSERT_TRUE(m.aperture.has_value());
+    EXPECT_NEAR(4., *m.aperture, 1e-6);
+    ASSERT_TRUE(m.shutterSeconds.has_value());
+    EXPECT_NEAR(1. / 60., *m.shutterSeconds, 1e-9);
+    ASSERT_TRUE(m.focalLengthMm.has_value());
+    EXPECT_NEAR(85., *m.focalLengthMm, 1e-6);
+    ASSERT_TRUE(m.orientation.has_value());
+    EXPECT_EQ(8, *m.orientation);
+    ASSERT_TRUE(m.gps.has_value());
+    EXPECT_NEAR(48. + 51.5 / 60., m.gps->latitude, 1e-9);
+    EXPECT_NEAR(-(2. + 17. / 60. + 45. / 3600.), m.gps->longitude, 1e-9);
+    ASSERT_TRUE(m.gps->altitude.has_value());
+    EXPECT_NEAR(35., *m.gps->altitude, 1e-9);
+    // The decoded image size wins over XMP dimensions.
+    EXPECT_EQ(8, m.pixelWidth);
+    EXPECT_EQ(6, m.pixelHeight);
+}
+
+TEST_F(PhotoMetadataTest, ClearedFieldsStayClearedOverImageMetadata)
+{
+    const std::string image = makeJpeg("clr.jpg");
+    {
+        Exiv2::Image::UniquePtr img = Exiv2::ImageFactory::open(image);
+        ASSERT_TRUE(img != nullptr);
+        img->readMetadata();
+        Exiv2::XmpData& xmp = img->xmpData();
+        addBag(xmp, "Xmp.dc.subject", { "embedded" });
+        addBag(xmp, "Xmp.lr.hierarchicalSubject", { "a|embedded" });
+        xmp["Xmp.dc.title"] = "lang=\"x-default\" Embedded title";
+        xmp["Xmp.dc.description"] = "lang=\"x-default\" Embedded caption";
+        xmp["Xmp.xmp.Rating"] = "4";
+        xmp["Xmp.xmp.Label"] = "Green";
+        img->writeMetadata();
+    }
+
+    PhotoMetadata m = PhotoMetadata::read(image);
+    ASSERT_TRUE(m.ok()) << m.error;
+    ASSERT_EQ(1u, m.user.keywords.size());
+    EXPECT_EQ("Embedded title", m.user.title);
+    ASSERT_TRUE(m.user.rating.has_value());
+
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(image, PhotoUserFields()));
+    m = PhotoMetadata::read(image);
+    ASSERT_TRUE(m.ok()) << m.error;
+    EXPECT_TRUE(m.warning.empty()) << m.warning;
+    EXPECT_TRUE(m.user.keywords.empty());
+    EXPECT_TRUE(m.user.hierarchicalKeywords.empty());
+    EXPECT_EQ("", m.user.title);
+    EXPECT_EQ("", m.user.caption);
+    EXPECT_FALSE(m.user.rating.has_value());
+    EXPECT_FALSE(m.user.rejected);
+    EXPECT_FALSE(m.user.picked);
+    EXPECT_EQ(PhotoColorLabel::eNone, m.user.colorLabel);
+}
+
+TEST_F(PhotoMetadataTest, AlternativeExifTagsFillCatalogFields)
+{
+    const std::string path = makeJpeg("alt.jpg");
+    {
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path);
+        ASSERT_TRUE(image != nullptr);
+        image->readMetadata();
+        Exiv2::ExifData& exif = image->exifData();
+        exif["Exif.Image.Make"] = "ACME";
+        exif["Exif.Photo.LensSpecification"] = "24/1 70/1 28/10 28/10";
+        exif["Exif.Photo.SensitivityType"] = (uint16_t)2;
+        exif["Exif.Photo.RecommendedExposureIndex"] = (uint32_t)800;
+        exif["Exif.Image.FNumber"] = "56/10";
+        exif["Exif.Image.ExposureTime"] = "1/30";
+        exif["Exif.Image.FocalLength"] = "35/1";
+        image->writeMetadata();
+    }
+
+    const PhotoMetadata m = PhotoMetadata::read(path);
+    ASSERT_TRUE(m.ok()) << m.error;
+    EXPECT_EQ(0u, m.lens.find("24-70mm")) << m.lens;
+    ASSERT_TRUE(m.iso.has_value());
+    EXPECT_EQ(800, *m.iso);
+    ASSERT_TRUE(m.aperture.has_value());
+    EXPECT_NEAR(5.6, *m.aperture, 1e-4);
+    ASSERT_TRUE(m.shutterSeconds.has_value());
+    EXPECT_NEAR(1. / 30., *m.shutterSeconds, 1e-6);
+    ASSERT_TRUE(m.focalLengthMm.has_value());
+    EXPECT_NEAR(35., *m.focalLengthMm, 1e-4);
+}
+
+TEST_F(PhotoMetadataTest, EmptySidecarWarnsAndIsBackedUpOnWrite)
+{
+    const std::string image = makeJpeg("empty.jpg");
+    const std::string sidecar = PhotoMetadata::sidecarPath(image);
+    {
+        std::ofstream out(sidecar, std::ios::binary);
+    }
+
+    PhotoMetadata m = PhotoMetadata::read(image);
+    ASSERT_TRUE(m.ok()) << m.error;
+    EXPECT_TRUE(m.hasSidecar);
+    EXPECT_FALSE(m.warning.empty());
+
+    PhotoUserFields fields;
+    fields.rating = 3;
+    ASSERT_EQ("", PhotoMetadata::writeSidecar(image, fields));
+    EXPECT_TRUE(std::filesystem::exists(sidecar + ".bak"));
+    EXPECT_EQ("", slurp(sidecar + ".bak"));
+
+    m = PhotoMetadata::read(image);
+    EXPECT_TRUE(m.warning.empty()) << m.warning;
+    ASSERT_TRUE(m.user.rating.has_value());
+    EXPECT_EQ(3, *m.user.rating);
+}
+
+TEST_F(PhotoMetadataTest, UnreadableSidecarWarnsAndKeepsImageData)
+{
+    const std::string image = makeJpeg("unreadable.jpg");
+    {
+        Exiv2::Image::UniquePtr img = Exiv2::ImageFactory::open(image);
+        ASSERT_TRUE(img != nullptr);
+        img->readMetadata();
+        img->exifData()["Exif.Image.Make"] = "ACME";
+        img->writeMetadata();
+    }
+    // A directory exists but cannot be read as a file, even by root.
+    ASSERT_TRUE(std::filesystem::create_directory(PhotoMetadata::sidecarPath(image)));
+
+    const PhotoMetadata m = PhotoMetadata::read(image);
+    ASSERT_TRUE(m.ok()) << m.error;
+    EXPECT_TRUE(m.hasSidecar);
+    EXPECT_FALSE(m.warning.empty());
+    EXPECT_EQ("ACME", m.make);
+
+    EXPECT_FALSE(PhotoMetadata::writeSidecar(image, PhotoUserFields()).empty());
+}
+
+namespace {
+
+// Each packet declares a namespace exiv2 has not seen, so decoding it registers that namespace
+// while other threads encode.
+std::string
+packetWithNamespace(const std::string& prefix)
+{
+    return "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">"
+           "<rdf:Description rdf:about=\"\" xmlns:"
+        + prefix + "=\"http://example.com/" + prefix + "/\" " + prefix + ":Note=\"kept\"/></rdf:RDF></x:xmpmeta>";
+}
+
+} // namespace
+
+TEST_F(PhotoMetadataTest, ConcurrentReadWriteAndPreview)
+{
+    const int threadCount = 6;
+    const int iterations = 8;
+    const QByteArray thumb = makeThumbJpeg();
+    std::vector<std::string> images;
+    for (int t = 0; t < threadCount; ++t) {
+        const std::string path = makeJpeg("mt" + std::to_string(t) + ".jpg");
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path);
+        ASSERT_TRUE(image != nullptr);
+        image->readMetadata();
+        Exiv2::ExifThumb exifThumb(image->exifData());
+        exifThumb.setJpegThumbnail((const Exiv2::byte*)thumb.constData(), (size_t)thumb.size());
+        image->writeMetadata();
+        images.push_back(path);
+    }
+
+    std::atomic<int> failures(0);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < threadCount; ++t) {
+        threads.emplace_back([&, t] {
+            const std::string& image = images[(size_t)t];
+            for (int i = 0; i < iterations; ++i) {
+                const std::string prefix = "mt" + std::to_string(t) + "x" + std::to_string(i);
+                {
+                    std::ofstream out(PhotoMetadata::sidecarPath(image), std::ios::binary | std::ios::trunc);
+                    out << packetWithNamespace(prefix);
+                }
+                PhotoUserFields fields;
+                fields.rating = i % 6;
+                fields.keywords = { prefix };
+                if (!PhotoMetadata::writeSidecar(image, fields).empty()) {
+                    ++failures;
+                }
+                const PhotoMetadata m = PhotoMetadata::read(image);
+                if (!m.ok() || !m.warning.empty() || !m.user.rating || *m.user.rating != i % 6
+                    || m.user.keywords != fields.keywords) {
+                    ++failures;
+                }
+                if (PhotoMetadata::embeddedPreview(image, 1).isNull()) {
+                    ++failures;
+                }
+            }
+        });
+    }
+    for (std::thread& th : threads) {
+        th.join();
+    }
+    EXPECT_EQ(0, failures.load());
+
+    for (int t = 0; t < threadCount; ++t) {
+        const std::string key = "Xmp.mt" + std::to_string(t) + "x" + std::to_string(iterations - 1) + ".Note";
+        EXPECT_EQ("kept", xmpValue(decodeSidecar(PhotoMetadata::sidecarPath(images[(size_t)t])), key.c_str()));
+    }
 }

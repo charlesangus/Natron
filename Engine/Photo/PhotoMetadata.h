@@ -87,7 +87,14 @@ struct PhotoMetadata {
 
     bool ok() const { return error.empty(); }
 
+    /// Initializes exiv2's XMP toolkit with a namespace-registration lock and registers the
+    /// nucleon and darktable namespaces. Every entry point below calls it; code using exiv2's
+    /// XMP API directly must call it first so the toolkit gets that lock.
+    static void initializeXmp();
+
     /// Reads the image's own EXIF, IPTC and XMP, then lets the sidecar override it field by field.
+    /// The user fields of a sidecar written by writeSidecar() replace the image's as a whole, so
+    /// a field cleared there stays cleared.
     static PhotoMetadata read(const std::string& imagePath);
 
     /// "<imagePath>.xmp": the full file name plus the extension, so IMG_0001.CR3 and IMG_0001.JPG

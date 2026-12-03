@@ -65,7 +65,6 @@ file(GLOB NatronEngineOptics_HEADERS Optics/*.h)
 file(GLOB NatronEngineOptics_SOURCES Optics/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineOptics_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineOptics_SOURCES})
-# Engine/Photo/ reads photo metadata (EXIF, IPTC, XMP and sidecars) through exiv2.
 file(GLOB NatronEnginePhoto_HEADERS Photo/*.h)
 file(GLOB NatronEnginePhoto_SOURCES Photo/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEnginePhoto_HEADERS})

@@ -25,7 +25,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <locale>
 #include <mutex>
+#include <shared_mutex>
 #include <sstream>
 
 #include <QTransform>
@@ -46,14 +48,24 @@ namespace {
 const char* const kDarktableNamespaceUri = "http://darktable.sf.net/";
 
 void
-initExiv2Xmp()
+lockXmpToolkit(void* data, bool lock)
 {
-    static std::once_flag flag;
-    std::call_once(flag, [] {
-        Exiv2::XmpParser::initialize();
-        Exiv2::XmpProperties::registerNs(kPhotoXmpNamespaceUri, kPhotoXmpNamespacePrefix);
-        Exiv2::XmpProperties::registerNs(kDarktableNamespaceUri, "darktable");
-    });
+    std::mutex* m = static_cast<std::mutex*>(data);
+    if (lock) {
+        m->lock();
+    } else {
+        m->unlock();
+    }
+}
+
+// XmpParser::encode walks exiv2's namespace registry without exiv2's own lock while a decode on
+// another thread (an image's embedded packet or a sidecar) may add an unknown namespace to it.
+// Decodes share this gate, encodes take it exclusively. Leaked so no thread outlives it at exit.
+std::shared_mutex&
+xmpGate()
+{
+    static std::shared_mutex* gate = new std::shared_mutex;
+    return *gate;
 }
 
 std::string
@@ -156,42 +168,177 @@ exifGpsCoordinate(const Exiv2::ExifData& exif, const char* valueKey, const char*
     return result;
 }
 
+// Parses "12", "2.8" or "1/250" at the start of s; rest receives the remainder, trimmed.
+std::optional<double>
+leadingNumber(const std::string& s, std::string* rest = nullptr)
+{
+    std::istringstream in(s);
+    in.imbue(std::locale::classic());
+    double value = 0.;
+    if (!(in >> value)) {
+        return std::nullopt;
+    }
+    if (in.peek() == '/') {
+        in.get();
+        double denominator = 0.;
+        if (!(in >> denominator) || denominator == 0.) {
+            return std::nullopt;
+        }
+        value /= denominator;
+    }
+    if (!std::isfinite(value)) {
+        return std::nullopt;
+    }
+    if (rest) {
+        in.clear();
+        const std::streamoff pos = in.tellg();
+        *rest = pos < 0 ? std::string() : trimmed(s.substr((size_t)pos));
+    }
+    return value;
+}
+
+std::optional<double>
+positive(std::optional<double> v)
+{
+    if (v && *v > 0.) {
+        return v;
+    }
+    return std::nullopt;
+}
+
+bool
+isStandardExifKey(const Exiv2::Exifdatum& d)
+{
+    const std::string key = d.key();
+    return key.compare(0, 11, "Exif.Photo.") == 0 || key.compare(0, 11, "Exif.Image.") == 0;
+}
+
+// exiv2 prints values its maker-note tables cannot name as "(raw value)" or "Unknown ...".
+std::string
+printedName(const Exiv2::ExifData& exif, Exiv2::ExifData::const_iterator it)
+{
+    if (it == exif.end()) {
+        return std::string();
+    }
+    const std::string s = trimmed(it->print(&exif));
+    const std::string l = lowered(s);
+    if (s.empty() || s[0] == '(' || l.compare(0, 7, "unknown") == 0 || l == "n/a") {
+        return std::string();
+    }
+    return s;
+}
+
+std::optional<double>
+standardFloat(const Exiv2::Exifdatum& d)
+{
+    if (d.count() == 0) {
+        return std::nullopt;
+    }
+    const double v = (double)d.toFloat(0);
+    return std::isfinite(v) ? positive(v) : std::nullopt;
+}
+
+// Maker-note tags store encoded raw values (tenths, hundredths, lens-relative units), so only
+// their printed form is meaningful; it must carry the expected unit to be trusted.
+std::optional<double>
+exposureSeconds(const Exiv2::ExifData& exif)
+{
+    const Exiv2::ExifData::const_iterator it = Exiv2::exposureTime(exif);
+    if (it == exif.end()) {
+        return std::nullopt;
+    }
+    if (isStandardExifKey(*it)) {
+        return standardFloat(*it);
+    }
+    std::string unit;
+    const std::optional<double> v = positive(leadingNumber(trimmed(it->print(&exif)), &unit));
+    if (v && unit == "s") {
+        return v;
+    }
+    if (v && unit == "ms") {
+        return *v / 1000.;
+    }
+    return std::nullopt;
+}
+
+std::optional<double>
+apertureFNumber(const Exiv2::ExifData& exif)
+{
+    const Exiv2::ExifData::const_iterator it = Exiv2::fNumber(exif);
+    if (it == exif.end()) {
+        return std::nullopt;
+    }
+    if (isStandardExifKey(*it)) {
+        return standardFloat(*it);
+    }
+    const std::string s = trimmed(it->print(&exif));
+    if (s.size() < 2 || s[0] != 'F') {
+        return std::nullopt;
+    }
+    return positive(leadingNumber(s.substr(1)));
+}
+
+std::optional<double>
+focalLengthMillimetres(const Exiv2::ExifData& exif)
+{
+    const Exiv2::ExifData::const_iterator it = Exiv2::focalLength(exif);
+    if (it == exif.end()) {
+        return std::nullopt;
+    }
+    if (isStandardExifKey(*it)) {
+        return standardFloat(*it);
+    }
+    std::string unit;
+    const std::optional<double> v = positive(leadingNumber(trimmed(it->print(&exif)), &unit));
+    return unit == "mm" ? v : std::nullopt;
+}
+
 void
 applyExif(const Exiv2::ExifData& exif, PhotoMetadata& m)
 {
-    if (const Exiv2::Exifdatum* d = findExif(exif, "Exif.Photo.DateTimeOriginal")) {
-        m.captureTime = exifTimeToIso(d->toString());
-    } else if (const Exiv2::Exifdatum* d2 = findExif(exif, "Exif.Image.DateTime")) {
-        m.captureTime = exifTimeToIso(d2->toString());
+    Exiv2::ExifData::const_iterator time = Exiv2::dateTimeOriginal(exif);
+    if (time == exif.end()) {
+        time = exif.findKey(Exiv2::ExifKey("Exif.Image.DateTime"));
     }
-    if (const Exiv2::Exifdatum* d = findExif(exif, "Exif.Image.Make")) {
-        m.make = trimmed(d->toString());
+    if (time != exif.end()) {
+        m.captureTime = exifTimeToIso(time->toString());
     }
-    if (const Exiv2::Exifdatum* d = findExif(exif, "Exif.Image.Model")) {
-        m.model = trimmed(d->toString());
+    const std::string make = printedName(exif, Exiv2::make(exif));
+    if (!make.empty()) {
+        m.make = make;
     }
+    const std::string model = printedName(exif, Exiv2::model(exif));
+    if (!model.empty()) {
+        m.model = model;
+    }
+
+    // lensName() prefers maker-note lens IDs, whose printed names can be a list of candidates
+    // sharing one ID; the camera's own LensModel string is exact when present.
+    std::string lens;
     if (const Exiv2::Exifdatum* d = findExif(exif, "Exif.Photo.LensModel")) {
-        m.lens = trimmed(d->toString());
+        lens = trimmed(d->toString());
     }
-    if (const Exiv2::Exifdatum* d = findExif(exif, "Exif.Photo.ISOSpeedRatings")) {
-        if (d->count() > 0) {
-            m.iso = (int)d->toInt64(0);
+    if (lens.empty()) {
+        lens = printedName(exif, Exiv2::lensName(exif));
+    }
+    if (!lens.empty()) {
+        m.lens = lens;
+    }
+
+    const Exiv2::ExifData::const_iterator iso = Exiv2::isoSpeed(exif);
+    if (iso != exif.end()) {
+        if (const std::optional<double> v = positive(leadingNumber(trimmed(iso->print(&exif))))) {
+            m.iso = (int)std::lround(*v);
         }
     }
-    if (const Exiv2::Exifdatum* d = findExif(exif, "Exif.Photo.FNumber")) {
-        if (d->count() > 0) {
-            m.aperture = (double)d->toFloat(0);
-        }
+    if (const std::optional<double> v = apertureFNumber(exif)) {
+        m.aperture = v;
     }
-    if (const Exiv2::Exifdatum* d = findExif(exif, "Exif.Photo.ExposureTime")) {
-        if (d->count() > 0) {
-            m.shutterSeconds = (double)d->toFloat(0);
-        }
+    if (const std::optional<double> v = exposureSeconds(exif)) {
+        m.shutterSeconds = v;
     }
-    if (const Exiv2::Exifdatum* d = findExif(exif, "Exif.Photo.FocalLength")) {
-        if (d->count() > 0) {
-            m.focalLengthMm = (double)d->toFloat(0);
-        }
+    if (const std::optional<double> v = focalLengthMillimetres(exif)) {
+        m.focalLengthMm = v;
     }
     if (const Exiv2::Exifdatum* d = findExif(exif, "Exif.Image.Orientation")) {
         if (d->count() > 0) {
@@ -265,18 +412,145 @@ labelFromName(const std::string& name)
     return PhotoColorLabel::eNone;
 }
 
+// XMP dates are ISO 8601 with optional fractions and zone; keep the local wall-clock part.
+std::string
+xmpTimeToIso(const std::string& s)
+{
+    std::string out = trimmed(s);
+    if (out.size() >= 16 && out[4] == '-' && out[7] == '-' && out[10] == 'T') {
+        if (out.size() >= 19 && out[16] == ':') {
+            out.resize(19);
+        } else {
+            out = out.substr(0, 16) + ":00";
+        }
+    }
+    return out;
+}
+
+std::optional<double>
+xmpNumber(const Exiv2::XmpData& xmp, const char* key)
+{
+    if (const Exiv2::Xmpdatum* d = findXmp(xmp, key)) {
+        if (d->count() > 0) {
+            return positive(leadingNumber(trimmed(d->toString(0))));
+        }
+    }
+    return std::nullopt;
+}
+
+// XMP GPSCoordinate: "DDD,MM,SSk" or "DDD,MM.mmk", k one of N, S, E, W.
+std::optional<double>
+xmpGpsCoordinate(const Exiv2::XmpData& xmp, const char* key)
+{
+    const Exiv2::Xmpdatum* d = findXmp(xmp, key);
+    if (!d) {
+        return std::nullopt;
+    }
+    std::string s = trimmed(d->toString());
+    if (s.size() < 2) {
+        return std::nullopt;
+    }
+    const char dir = (char)std::toupper((unsigned char)s.back());
+    if (dir != 'N' && dir != 'S' && dir != 'E' && dir != 'W') {
+        return std::nullopt;
+    }
+    s.pop_back();
+    double parts[3] = { 0., 0., 0. };
+    size_t count = 0;
+    std::istringstream in(s);
+    std::string part;
+    while (std::getline(in, part, ',')) {
+        if (count == 3) {
+            return std::nullopt;
+        }
+        std::string rest;
+        const std::optional<double> v = leadingNumber(trimmed(part), &rest);
+        if (!v || !rest.empty() || *v < 0.) {
+            return std::nullopt;
+        }
+        parts[count++] = *v;
+    }
+    if (count < 2) {
+        return std::nullopt;
+    }
+    const double result = parts[0] + parts[1] / 60. + parts[2] / 3600.;
+    return (dir == 'S' || dir == 'W') ? -result : result;
+}
+
 // Only fields the packet actually carries are touched, so a sidecar overrides rather than replaces.
 void
 applyXmp(const Exiv2::XmpData& xmp, PhotoMetadata& m)
 {
     if (const Exiv2::Xmpdatum* d = findXmp(xmp, "Xmp.exif.DateTimeOriginal")) {
-        m.captureTime = trimmed(d->toString());
+        m.captureTime = xmpTimeToIso(d->toString());
     }
     if (const Exiv2::Xmpdatum* d = findXmp(xmp, "Xmp.tiff.Make")) {
         m.make = trimmed(d->toString());
     }
     if (const Exiv2::Xmpdatum* d = findXmp(xmp, "Xmp.tiff.Model")) {
         m.model = trimmed(d->toString());
+    }
+    for (const char* key : { "Xmp.exifEX.LensModel", "Xmp.aux.Lens" }) {
+        if (const Exiv2::Xmpdatum* d = findXmp(xmp, key)) {
+            const std::string lens = trimmed(d->toString());
+            if (!lens.empty()) {
+                m.lens = lens;
+                break;
+            }
+        }
+    }
+    std::optional<double> iso = xmpNumber(xmp, "Xmp.exifEX.PhotographicSensitivity");
+    if (!iso) {
+        iso = xmpNumber(xmp, "Xmp.exif.ISOSpeedRatings");
+    }
+    if (iso) {
+        m.iso = (int)std::lround(*iso);
+    }
+    if (const std::optional<double> v = xmpNumber(xmp, "Xmp.exif.FNumber")) {
+        m.aperture = v;
+    }
+    if (const std::optional<double> v = xmpNumber(xmp, "Xmp.exif.ExposureTime")) {
+        m.shutterSeconds = v;
+    }
+    if (const std::optional<double> v = xmpNumber(xmp, "Xmp.exif.FocalLength")) {
+        m.focalLengthMm = v;
+    }
+    // The decoded image header is authoritative for pixel size; XMP dimensions are often those of
+    // the original a derivative was exported from, so they only fill a size the image lacks.
+    if (m.pixelWidth <= 0 || m.pixelHeight <= 0) {
+        std::optional<double> w = xmpNumber(xmp, "Xmp.exif.PixelXDimension");
+        std::optional<double> h = xmpNumber(xmp, "Xmp.exif.PixelYDimension");
+        if (!w || !h) {
+            w = xmpNumber(xmp, "Xmp.tiff.ImageWidth");
+            h = xmpNumber(xmp, "Xmp.tiff.ImageLength");
+        }
+        if (w && h) {
+            m.pixelWidth = (int)std::lround(*w);
+            m.pixelHeight = (int)std::lround(*h);
+        }
+    }
+    if (const std::optional<double> v = xmpNumber(xmp, "Xmp.tiff.Orientation")) {
+        const int o = (int)std::lround(*v);
+        if (o >= 1 && o <= 8) {
+            m.orientation = o;
+        }
+    }
+    const std::optional<double> lat = xmpGpsCoordinate(xmp, "Xmp.exif.GPSLatitude");
+    const std::optional<double> lon = xmpGpsCoordinate(xmp, "Xmp.exif.GPSLongitude");
+    if (lat && lon) {
+        PhotoGps g;
+        g.latitude = *lat;
+        g.longitude = *lon;
+        if (const Exiv2::Xmpdatum* a = findXmp(xmp, "Xmp.exif.GPSAltitude")) {
+            if (const std::optional<double> alt = leadingNumber(trimmed(a->toString()))) {
+                g.altitude = *alt;
+                const Exiv2::Xmpdatum* ref = findXmp(xmp, "Xmp.exif.GPSAltitudeRef");
+                if (ref && trimmed(ref->toString()) == "1") {
+                    g.altitude = -*alt;
+                }
+            }
+        }
+        m.gps = g;
     }
 
     std::vector<std::string> keywords = xmpArray(xmp, "Xmp.dc.subject");
@@ -335,20 +609,69 @@ applyXmp(const Exiv2::XmpData& xmp, PhotoMetadata& m)
     }
 }
 
+enum class FileRead {
+    eMissing,
+    eOk,
+    eFailed,
+};
+
+FileRead
+readWholeFile(const std::string& path, std::string& out)
+{
+    std::error_code ec;
+    const std::filesystem::file_status st = std::filesystem::status(path, ec);
+    if (st.type() == std::filesystem::file_type::not_found) {
+        return FileRead::eMissing;
+    }
+    if (ec || st.type() != std::filesystem::file_type::regular) {
+        return FileRead::eFailed;
+    }
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return FileRead::eFailed;
+    }
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    if (in.bad() || buffer.bad()) {
+        return FileRead::eFailed;
+    }
+    out = buffer.str();
+    return FileRead::eOk;
+}
+
+// exiv2 decodes an empty packet as a valid, empty one, but an empty sidecar file holds no XMP.
+bool
+decodeSidecarPacket(const std::string& packet, Exiv2::XmpData& xmp)
+{
+    if (trimmed(packet).find_first_not_of('\0') == std::string::npos) {
+        return false;
+    }
+    return Exiv2::XmpParser::decode(xmp, packet) == 0;
+}
+
 void
 readSidecar(const std::string& path, PhotoMetadata& m)
 {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
+    std::string packet;
+    const FileRead r = readWholeFile(path, packet);
+    if (r == FileRead::eMissing) {
         return;
     }
     m.hasSidecar = true;
-    const std::string packet((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (r == FileRead::eFailed) {
+        m.warning = "Cannot read XMP sidecar: " + path;
+        return;
+    }
     try {
         Exiv2::XmpData xmp;
-        if (Exiv2::XmpParser::decode(xmp, packet) != 0) {
+        if (!decodeSidecarPacket(packet, xmp)) {
             m.warning = "Unparseable XMP sidecar: " + path;
             return;
+        }
+        // writeSidecar always stores nucleon:Pick and drops the property of every owned field it
+        // clears, so in a sidecar it wrote an absent owned property is a clear, not a gap.
+        if (findXmp(xmp, "Xmp.nucleon.Pick")) {
+            m.user = PhotoUserFields();
         }
         applyXmp(xmp, m);
     } catch (const Exiv2::Error& e) {
@@ -420,6 +743,18 @@ const char* const kLabelNames[] = { "Red", "Yellow", "Green", "Blue", "Purple" }
 
 } // namespace
 
+void
+PhotoMetadata::initializeXmp()
+{
+    static std::once_flag flag;
+    std::call_once(flag, [] {
+        static std::mutex* toolkitLock = new std::mutex;
+        Exiv2::XmpParser::initialize(&lockXmpToolkit, toolkitLock);
+        Exiv2::XmpProperties::registerNs(kPhotoXmpNamespaceUri, kPhotoXmpNamespacePrefix);
+        Exiv2::XmpProperties::registerNs(kDarktableNamespaceUri, "darktable");
+    });
+}
+
 std::string
 PhotoMetadata::sidecarPath(const std::string& imagePath)
 {
@@ -431,7 +766,13 @@ PhotoMetadata::read(const std::string& imagePath)
 {
     PhotoMetadata m;
     try {
-        initExiv2Xmp();
+        initializeXmp();
+    } catch (const std::exception& e) {
+        m.error = std::string("Cannot initialize XMP support: ") + e.what();
+        return m;
+    }
+    std::shared_lock<std::shared_mutex> gate(xmpGate());
+    try {
         Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(imagePath);
         if (!image) {
             m.error = "Cannot open image: " + imagePath;
@@ -459,20 +800,20 @@ std::string
 PhotoMetadata::writeSidecar(const std::string& imagePath, const PhotoUserFields& fields)
 {
     try {
-        initExiv2Xmp();
+        initializeXmp();
+        std::unique_lock<std::shared_mutex> gate(xmpGate());
         const std::string path = sidecarPath(imagePath);
 
         Exiv2::XmpData xmp;
-        std::error_code ec;
-        if (std::filesystem::exists(path, ec)) {
-            std::ifstream in(path, std::ios::binary);
-            if (!in) {
-                return "Cannot read existing sidecar: " + path;
-            }
-            const std::string packet((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::string packet;
+        const FileRead r = readWholeFile(path, packet);
+        if (r == FileRead::eFailed) {
+            return "Cannot read existing sidecar: " + path;
+        }
+        if (r == FileRead::eOk) {
             bool parsed = false;
             try {
-                parsed = Exiv2::XmpParser::decode(xmp, packet) == 0;
+                parsed = decodeSidecarPacket(packet, xmp);
             } catch (...) {
                 parsed = false;
             }
@@ -508,12 +849,12 @@ PhotoMetadata::writeSidecar(const std::string& imagePath, const PhotoUserFields&
         setXmpLangAlt(xmp, "Xmp.dc.title", fields.title);
         setXmpLangAlt(xmp, "Xmp.dc.description", fields.caption);
 
-        std::string packet;
-        if (Exiv2::XmpParser::encode(packet, xmp) != 0) {
+        std::string encoded;
+        if (Exiv2::XmpParser::encode(encoded, xmp) != 0) {
             return "Cannot encode XMP for " + path;
         }
         std::string error;
-        if (!writeFileAtomically(path, packet, error)) {
+        if (!writeFileAtomically(path, encoded, error)) {
             return error;
         }
         return std::string();
@@ -530,6 +871,8 @@ QImage
 PhotoMetadata::embeddedPreview(const std::string& imagePath, int minLongEdge)
 {
     try {
+        initializeXmp();
+        std::shared_lock<std::shared_mutex> gate(xmpGate());
         Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(imagePath);
         if (!image) {
             return QImage();

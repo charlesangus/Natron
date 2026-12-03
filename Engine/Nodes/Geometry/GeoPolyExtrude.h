@@ -356,6 +356,8 @@ private:
     KnobDoubleWPtr _twist;
     KnobIntWPtr _divisions;
     KnobChoiceWPtr _spineShape;
+    KnobGroupWPtr _spineCurveGroup;
+    KnobGroupWPtr _spineInputGroup;
 
     KnobBoolWPtr _transformExtrudedFront;
     KnobChoiceWPtr _transformSpace;

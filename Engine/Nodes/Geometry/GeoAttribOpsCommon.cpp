@@ -300,9 +300,57 @@ splitNames(const std::string& list)
     return names;
 }
 
+void
+GeoOpsKnobParent::addKnob(const KnobIPtr& knob) const
+{
+    if (_group) {
+        _group->addKnob(knob);
+    } else {
+        _page->addKnob(knob);
+    }
+}
+
+KnobGroupPtr
+geoOpsAddGroup(KnobHolder* holder,
+               const KnobPagePtr& page,
+               const QString& label,
+               const char* name,
+               bool open)
+{
+    KnobGroupPtr group = AppManager::createKnob<KnobGroup>(holder, label);
+    group->setName(name);
+    group->setDefaultValue(open);
+    page->addKnob(group);
+
+    return group;
+}
+
+KnobSeparatorPtr
+geoOpsAddSeparator(KnobHolder* holder,
+                   const GeoOpsKnobParent& parent,
+                   const char* name,
+                   const QString& label)
+{
+    KnobSeparatorPtr separator = AppManager::createKnob<KnobSeparator>(holder, label.toStdString(), 1, false);
+    separator->setName(name);
+    separator->setIsPersistent(false);
+    parent.addKnob(separator);
+
+    return separator;
+}
+
+void
+geoOpsEnableWhen(const KnobBoolPtr& toggle,
+                 const KnobIPtr& field)
+{
+    if (toggle && field) {
+        field->setAllDimensionsEnabled(toggle->getValue());
+    }
+}
+
 KnobStringPtr
 geoOpsAddStringKnob(KnobHolder* holder,
-                    const KnobPagePtr& page,
+                    const GeoOpsKnobParent& page,
                     const QString& label,
                     const char* name,
                     const QString& toolTip,
@@ -320,7 +368,7 @@ geoOpsAddStringKnob(KnobHolder* holder,
 
 KnobBoolPtr
 geoOpsAddBoolKnob(KnobHolder* holder,
-                  const KnobPagePtr& page,
+                  const GeoOpsKnobParent& page,
                   const QString& label,
                   const char* name,
                   const QString& toolTip,
@@ -338,7 +386,7 @@ geoOpsAddBoolKnob(KnobHolder* holder,
 
 KnobIntPtr
 geoOpsAddIntKnob(KnobHolder* holder,
-                 const KnobPagePtr& page,
+                 const GeoOpsKnobParent& page,
                  const QString& label,
                  const char* name,
                  const QString& toolTip,
@@ -362,7 +410,7 @@ geoOpsAddIntKnob(KnobHolder* holder,
 
 KnobDoublePtr
 geoOpsAddDoubleKnob(KnobHolder* holder,
-                    const KnobPagePtr& page,
+                    const GeoOpsKnobParent& page,
                     const QString& label,
                     const char* name,
                     const QString& toolTip,
@@ -386,7 +434,7 @@ geoOpsAddDoubleKnob(KnobHolder* holder,
 
 KnobChoicePtr
 geoOpsAddChoiceKnob(KnobHolder* holder,
-                    const KnobPagePtr& page,
+                    const GeoOpsKnobParent& page,
                     const QString& label,
                     const char* name,
                     const QString& toolTip,

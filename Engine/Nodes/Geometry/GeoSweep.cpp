@@ -45,6 +45,7 @@
 #include "Engine/Geo/GeoCurveArc.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -966,6 +967,7 @@ GeoSweep::initializeKnobs()
     page->addKnob(group);
     _group = group;
 
+    const KnobGroupPtr surfaceGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Surface"), "surface", true);
     KnobChoicePtr shape = createKnob<KnobChoice>(tr("Surface Shape").toStdString());
     shape->setName(kGeoSweepParamSurfaceShape);
     shape->setHintToolTip(tr("The cross section swept along each curve.").toStdString());
@@ -983,7 +985,7 @@ GeoSweep::initializeKnobs()
     shape->populateChoices(shapeOptions);
     shape->setDefaultValue((int)eGeoSweepSurfaceShapeSecondInput);
     shape->setAnimationEnabled(false);
-    page->addKnob(shape);
+    surfaceGroup->addKnob(shape);
     _surfaceShape = shape;
 
     KnobIntPtr columns = createKnob<KnobInt>(tr("Columns").toStdString());
@@ -994,7 +996,7 @@ GeoSweep::initializeKnobs()
     columns->setDisplayMinimum(3);
     columns->setDisplayMaximum(64);
     columns->setAnimationEnabled(false);
-    page->addKnob(columns);
+    surfaceGroup->addKnob(columns);
     _columns = columns;
 
     KnobDoublePtr radius = createKnob<KnobDouble>(tr("Radius").toStdString());
@@ -1003,7 +1005,7 @@ GeoSweep::initializeKnobs()
     radius->setDefaultValue(0.1);
     radius->setDisplayMinimum(0.);
     radius->setDisplayMaximum(10.);
-    page->addKnob(radius);
+    surfaceGroup->addKnob(radius);
     _radius = radius;
 
     KnobDoublePtr width = createKnob<KnobDouble>(tr("Width").toStdString());
@@ -1012,7 +1014,7 @@ GeoSweep::initializeKnobs()
     width->setDefaultValue(0.2);
     width->setDisplayMinimum(0.);
     width->setDisplayMaximum(10.);
-    page->addKnob(width);
+    surfaceGroup->addKnob(width);
     _width = width;
 
     KnobChoicePtr order = createKnob<KnobChoice>(tr("Cross Section Order").toStdString());
@@ -1026,15 +1028,51 @@ GeoSweep::initializeKnobs()
     order->populateChoices(orderOptions);
     order->setDefaultValue((int)eGeoSweepCrossSectionOrderAll);
     order->setAnimationEnabled(false);
-    page->addKnob(order);
+    surfaceGroup->addKnob(order);
     _crossSectionOrder = order;
+    GeoAttribOps::geoOpsAddSeparator(this, surfaceGroup, "surfaceTypeSeparator");
+    KnobChoicePtr surfaceType = createKnob<KnobChoice>(tr("Surface Type").toStdString());
+    surfaceType->setName(kGeoSweepParamSurfaceType);
+    surfaceType->setHintToolTip(tr("The primitives the sweep is built from.").toStdString());
+    std::vector<ChoiceOption> typeOptions;
+    typeOptions.push_back(ChoiceOption("rows", tr("Rows").toStdString(),
+                                       tr("A polyline for each copy of the cross section.").toStdString()));
+    typeOptions.push_back(ChoiceOption("columns", tr("Columns").toStdString(),
+                                       tr("A polyline along the curve for each point of the cross section.").toStdString()));
+    typeOptions.push_back(ChoiceOption("quads", tr("Quads").toStdString(),
+                                       tr("A quad between each pair of neighbouring rows and columns.").toStdString()));
+    typeOptions.push_back(ChoiceOption("triangles", tr("Triangles").toStdString(),
+                                       tr("Each quad cut into two triangles.").toStdString()));
+    surfaceType->populateChoices(typeOptions);
+    surfaceType->setDefaultValue((int)eGeoSweepSurfaceTypeQuads);
+    surfaceType->setAnimationEnabled(false);
+    surfaceGroup->addKnob(surfaceType);
+    _surfaceType = surfaceType;
 
+    KnobChoicePtr caps = createKnob<KnobChoice>(tr("End Caps").toStdString());
+    caps->setName(kGeoSweepParamEndCaps);
+    caps->setHintToolTip(tr("Closes the ends of an open curve swept with a closed cross section, for quads and triangles.").toStdString());
+    std::vector<ChoiceOption> capOptions;
+    capOptions.push_back(ChoiceOption("none", tr("None").toStdString(), tr("The ends stay open.").toStdString()));
+    capOptions.push_back(ChoiceOption("unified", tr("Unified").toStdString(),
+                                      tr("One polygon through the cross section's points at each end.").toStdString()));
+    capOptions.push_back(ChoiceOption("grid", tr("Grid").toStdString(),
+                                      tr("Quads meeting at a point in the middle of the cross section, with a triangle where "
+                                         "the point count is odd. Cross sections of four points or fewer get one polygon.")
+                                          .toStdString()));
+    caps->populateChoices(capOptions);
+    caps->setDefaultValue((int)eGeoSweepEndCapsNone);
+    caps->setAnimationEnabled(false);
+    surfaceGroup->addKnob(caps);
+    _endCaps = caps;
+
+    const KnobGroupPtr scaleAlongCurveGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Scale Along Curve"), "scaleAlongCurve", false);
     KnobBoolPtr applyScale = createKnob<KnobBool>(tr("Apply Scale Along Curve").toStdString());
     applyScale->setName(kGeoSweepParamApplyScaleAlongCurve);
     applyScale->setHintToolTip(tr("Scales the cross section by the Scale Ramp along the curve.").toStdString());
     applyScale->setDefaultValue(false);
     applyScale->setAnimationEnabled(false);
-    page->addKnob(applyScale);
+    scaleAlongCurveGroup->addKnob(applyScale);
     _applyScaleAlongCurve = applyScale;
 
     KnobParametricPtr scaleRamp = createKnob<KnobParametric>(tr("Scale Ramp").toStdString(), 1);
@@ -1052,9 +1090,10 @@ GeoSweep::initializeKnobs()
         Q_UNUSED(second);
     }
     scaleRamp->setDefaultCurvesFromCurves();
-    page->addKnob(scaleRamp);
+    scaleAlongCurveGroup->addKnob(scaleRamp);
     _scaleRamp = scaleRamp;
 
+    const KnobGroupPtr rollAndTwistGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Roll And Twist"), "rollAndTwist", false);
     KnobBoolPtr applyRoll = createKnob<KnobBool>(tr("Apply Roll Or Twist").toStdString());
     applyRoll->setName(kGeoSweepParamApplyRollOrTwist);
     applyRoll->setHintToolTip(tr("Turns the cross section about the curve by Roll, plus the twist given by Full Twists and "
@@ -1062,7 +1101,7 @@ GeoSweep::initializeKnobs()
                                   .toStdString());
     applyRoll->setDefaultValue(false);
     applyRoll->setAnimationEnabled(false);
-    page->addKnob(applyRoll);
+    rollAndTwistGroup->addKnob(applyRoll);
     _applyRollOrTwist = applyRoll;
 
     KnobDoublePtr roll = createKnob<KnobDouble>(tr("Roll").toStdString());
@@ -1071,7 +1110,7 @@ GeoSweep::initializeKnobs()
     roll->setDefaultValue(0.);
     roll->setDisplayMinimum(-180.);
     roll->setDisplayMaximum(180.);
-    page->addKnob(roll);
+    rollAndTwistGroup->addKnob(roll);
     _roll = roll;
 
     KnobIntPtr fullTwists = createKnob<KnobInt>(tr("Full Twists").toStdString());
@@ -1080,7 +1119,7 @@ GeoSweep::initializeKnobs()
     fullTwists->setDefaultValue(0);
     fullTwists->setDisplayMinimum(-10);
     fullTwists->setDisplayMaximum(10);
-    page->addKnob(fullTwists);
+    rollAndTwistGroup->addKnob(fullTwists);
     _fullTwists = fullTwists;
 
     KnobDoublePtr partialTwist = createKnob<KnobDouble>(tr("Partial Twist").toStdString());
@@ -1089,7 +1128,7 @@ GeoSweep::initializeKnobs()
     partialTwist->setDefaultValue(0.);
     partialTwist->setDisplayMinimum(-360.);
     partialTwist->setDisplayMaximum(360.);
-    page->addKnob(partialTwist);
+    rollAndTwistGroup->addKnob(partialTwist);
     _partialTwist = partialTwist;
 
     KnobParametricPtr twistRamp = createKnob<KnobParametric>(tr("Twist Ramp").toStdString(), 1);
@@ -1107,9 +1146,10 @@ GeoSweep::initializeKnobs()
         Q_UNUSED(second);
     }
     twistRamp->setDefaultCurvesFromCurves();
-    page->addKnob(twistRamp);
+    rollAndTwistGroup->addKnob(twistRamp);
     _twistRamp = twistRamp;
 
+    const KnobGroupPtr orientationGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Orientation"), "orientation", false);
     KnobChoicePtr upType = createKnob<KnobChoice>(tr("Up Vector Type").toStdString());
     upType->setName(kGeoSweepParamUpVectorType);
     upType->setHintToolTip(tr("Where the cross section's up direction comes from.").toStdString());
@@ -1125,7 +1165,7 @@ GeoSweep::initializeKnobs()
     upType->populateChoices(upOptions);
     upType->setDefaultValue((int)eGeoSweepUpVectorRotationMinimizing);
     upType->setAnimationEnabled(false);
-    page->addKnob(upType);
+    orientationGroup->addKnob(upType);
     _upVectorType = upType;
 
     KnobStringPtr upAttribute = createKnob<KnobString>(tr("Up Vector Attribute").toStdString());
@@ -1135,7 +1175,7 @@ GeoSweep::initializeKnobs()
                                     .toStdString());
     upAttribute->setDefaultValue("up");
     upAttribute->setAnimationEnabled(false);
-    page->addKnob(upAttribute);
+    orientationGroup->addKnob(upAttribute);
     _upVectorAttribute = upAttribute;
 
     KnobDoublePtr upVector = createKnob<KnobDouble>(tr("Up Vector").toStdString(), 3);
@@ -1149,44 +1189,10 @@ GeoSweep::initializeKnobs()
         upVector->setDisplayMinimum(-1., i);
         upVector->setDisplayMaximum(1., i);
     }
-    page->addKnob(upVector);
+    orientationGroup->addKnob(upVector);
     _upVector = upVector;
 
-    KnobChoicePtr surfaceType = createKnob<KnobChoice>(tr("Surface Type").toStdString());
-    surfaceType->setName(kGeoSweepParamSurfaceType);
-    surfaceType->setHintToolTip(tr("The primitives the sweep is built from.").toStdString());
-    std::vector<ChoiceOption> typeOptions;
-    typeOptions.push_back(ChoiceOption("rows", tr("Rows").toStdString(),
-                                       tr("A polyline for each copy of the cross section.").toStdString()));
-    typeOptions.push_back(ChoiceOption("columns", tr("Columns").toStdString(),
-                                       tr("A polyline along the curve for each point of the cross section.").toStdString()));
-    typeOptions.push_back(ChoiceOption("quads", tr("Quads").toStdString(),
-                                       tr("A quad between each pair of neighbouring rows and columns.").toStdString()));
-    typeOptions.push_back(ChoiceOption("triangles", tr("Triangles").toStdString(),
-                                       tr("Each quad cut into two triangles.").toStdString()));
-    surfaceType->populateChoices(typeOptions);
-    surfaceType->setDefaultValue((int)eGeoSweepSurfaceTypeQuads);
-    surfaceType->setAnimationEnabled(false);
-    page->addKnob(surfaceType);
-    _surfaceType = surfaceType;
-
-    KnobChoicePtr caps = createKnob<KnobChoice>(tr("End Caps").toStdString());
-    caps->setName(kGeoSweepParamEndCaps);
-    caps->setHintToolTip(tr("Closes the ends of an open curve swept with a closed cross section, for quads and triangles.").toStdString());
-    std::vector<ChoiceOption> capOptions;
-    capOptions.push_back(ChoiceOption("none", tr("None").toStdString(), tr("The ends stay open.").toStdString()));
-    capOptions.push_back(ChoiceOption("unified", tr("Unified").toStdString(),
-                                      tr("One polygon through the cross section's points at each end.").toStdString()));
-    capOptions.push_back(ChoiceOption("grid", tr("Grid").toStdString(),
-                                      tr("Quads meeting at a point in the middle of the cross section, with a triangle where "
-                                         "the point count is odd. Cross sections of four points or fewer get one polygon.")
-                                          .toStdString()));
-    caps->populateChoices(capOptions);
-    caps->setDefaultValue((int)eGeoSweepEndCapsNone);
-    caps->setAnimationEnabled(false);
-    page->addKnob(caps);
-    _endCaps = caps;
-
+    const KnobGroupPtr uvsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("UVs"), "uvs", false);
     KnobBoolPtr computeUVs = createKnob<KnobBool>(tr("Compute UVs").toStdString());
     computeUVs->setName(kGeoSweepParamComputeUVs);
     computeUVs->setHintToolTip(tr("Writes the uv vertex attribute: U along the curve and V along the cross section, both by "
@@ -1194,7 +1200,7 @@ GeoSweep::initializeKnobs()
                                    .toStdString());
     computeUVs->setDefaultValue(false);
     computeUVs->setAnimationEnabled(false);
-    page->addKnob(computeUVs);
+    uvsGroup->addKnob(computeUVs);
     _computeUVs = computeUVs;
 
     KnobBoolPtr scaleUVs = createKnob<KnobBool>(tr("Scale UVs To Length").toStdString());
@@ -1204,7 +1210,7 @@ GeoSweep::initializeKnobs()
                                  .toStdString());
     scaleUVs->setDefaultValue(false);
     scaleUVs->setAnimationEnabled(false);
-    page->addKnob(scaleUVs);
+    uvsGroup->addKnob(scaleUVs);
     _scaleUVsToLength = scaleUVs;
 
     updateEnabled();

@@ -49,6 +49,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoWindingLabels.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
 
@@ -1563,6 +1564,7 @@ void
 GeoBoolean::initializeKnobs()
 {
     KnobPagePtr page;
+    GeoAttribOps::GeoOpsKnobParent parent = page;
 
     const auto addString = [&](const QString& label, const char* name, const QString& hint, const char* def) {
         KnobStringPtr k = createKnob<KnobString>(label.toStdString());
@@ -1572,7 +1574,7 @@ GeoBoolean::initializeKnobs()
             k->setDefaultValue(def);
         }
         k->setAnimationEnabled(false);
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1582,7 +1584,7 @@ GeoBoolean::initializeKnobs()
         k->setHintToolTip(hint.toStdString());
         k->setDefaultValue(def);
         k->setAnimationEnabled(false);
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1593,7 +1595,7 @@ GeoBoolean::initializeKnobs()
         k->populateChoices(options);
         k->setDefaultValue(0);
         k->setAnimationEnabled(false);
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1603,7 +1605,7 @@ GeoBoolean::initializeKnobs()
         k->setHintToolTip(hint.toStdString());
         k->setDefaultValue(def);
         k->setAnimationEnabled(false);
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1614,6 +1616,8 @@ GeoBoolean::initializeKnobs()
     };
 
     page = createKnob<KnobPage>(tr("Boolean").toStdString());
+    parent = page;
+    GeoAttribOps::geoOpsAddSeparator(this, page, "aSeparator", tr("A"));
     _aGroup = addString(tr("A Group"), kGeoBooleanParamAGroup,
                         tr("The primitives of A to operate on, as a primitive group pattern. Empty for every primitive. "
                            "Without a B input, B Group picks the other set from A: an empty A Group then takes every "
@@ -1624,6 +1628,8 @@ GeoBoolean::initializeKnobs()
                                          tr("Treats the space A overlaps itself in as inside A once, removing the faces "
                                             "buried inside A. Off keeps every face of A that the operation keeps."),
                                          true);
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "bSeparator", tr("B"));
     _bGroup = addString(tr("B Group"), kGeoBooleanParamBGroup,
                         tr("The primitives of B to operate on, as a primitive group pattern. Empty for every primitive. "
                            "Without a B input the pattern picks primitives of A."),
@@ -1634,6 +1640,7 @@ GeoBoolean::initializeKnobs()
                                             "buried inside B. Off keeps every face of B that the operation keeps."),
                                          true);
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "operationSeparator");
     _operation = addChoice(tr("Operation"), kGeoBooleanParamOperation, tr("What to build from A and B."),
                            { option("union", tr("Union"), tr("The space inside A or B.")),
                              option("intersect", tr("Intersect"), tr("The space inside both A and B.")),
@@ -1650,29 +1657,10 @@ GeoBoolean::initializeKnobs()
                          { option("aPieces", tr("A Pieces"), tr("A minus B, and A and B overlapping.")),
                            option("bPieces", tr("B Pieces"), tr("B minus A, and A and B overlapping.")),
                            option("both", tr("Both"), tr("A minus B, the overlap and B minus A.")) });
-    _detriangulate = addChoice(tr("Detriangulate"), kGeoBooleanParamDetriangulate,
-                               tr("The arrangement works on triangles; how many of them to join back into polygons."),
-                               { option("all", tr("All Polygons"), tr("Joins the flat triangles of each source polygon back into polygons.")),
-                                 option("onlyUnchanged", tr("Only Unchanged Polygons"), tr("Polygons nothing cut come out as they went in; cut ones stay triangles.")),
-                                 option("none", tr("No Polygons"), tr("Every polygon comes out as triangles.")) });
 
-    _assumeSeamPolygonsAreFlat = addBool(tr("Assume Seam Polygons Are Flat"), kGeoBooleanParamAssumeSeamPolygonsAreFlat,
-                                         tr("Takes polygons along the seams to be flat, so they are cut in their own plane."), true);
-    _uniquePointsAlongSeams = addBool(tr("Unique Points Along Seams"), kGeoBooleanParamUniquePointsAlongSeams,
-                                      tr("Gives each side of a seam its own points, so the pieces are not connected."), false);
-    _collapseTinySeamAdjacentEdges = addBool(tr("Collapse Tiny Seam-Adjacent Edges"), kGeoBooleanParamCollapseTinySeamAdjacentEdges,
-                                             tr("Collapses edges next to the seams shorter than Edge Length Threshold."), true);
-    {
-        KnobDoublePtr k = createKnob<KnobDouble>(tr("Edge Length Threshold").toStdString());
-        k->setName(kGeoBooleanParamEdgeLengthThreshold);
-        k->setHintToolTip(tr("Edges next to a seam shorter than this collapse.").toStdString());
-        k->setDefaultValue(1e-5);
-        k->setMinimum(0.);
-        k->setAnimationEnabled(false);
-        page->addKnob(k);
-        _edgeLengthThreshold = k;
-    }
-
+    const KnobGroupPtr depthMatchingGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Depth Matching"), "depthMatching", true);
+    _depthMatchingGroup = depthMatchingGroup;
+    parent = depthMatchingGroup;
     _aDepthMin = addInt(tr("A Depth Min"), kGeoBooleanParamADepthMin,
                         tr("The least number of times a point must lie inside A to count as matching A."), 1);
     _aDepthMax = addInt(tr("A Depth Max"), kGeoBooleanParamADepthMax,
@@ -1692,10 +1680,16 @@ GeoBoolean::initializeKnobs()
                                       "piece of its own."),
                                    true);
 
+    const KnobGroupPtr seamCurvesGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Seam Curves"), "seamCurves", true);
+    _seamCurvesGroup = seamCurvesGroup;
+    parent = seamCurvesGroup;
     _generateAASeams = addBool(tr("Generate A-A Seams"), kGeoBooleanParamGenerateAASeams, tr("Outputs the curves where A crosses itself."), true);
     _generateBBSeams = addBool(tr("Generate B-B Seams"), kGeoBooleanParamGenerateBBSeams, tr("Outputs the curves where B crosses itself."), true);
     _generateABSeams = addBool(tr("Generate A-B Seams"), kGeoBooleanParamGenerateABSeams, tr("Outputs the curves where A and B cross."), true);
 
+    const KnobGroupPtr detectGroupsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Detect Groups"), "detectGroups", true);
+    _detectGroupsGroup = detectGroupsGroup;
+    parent = detectGroupsGroup;
     _axaPolygons = addBool(tr("AxA Polygons"), kGeoBooleanParamAxAPolygons, tr("Groups the polygons of A that cross A."), true);
     _axaPolygonsName = addString(tr("AxA Polygons Name"), kGeoBooleanParamAxAPolygonsName, tr("The name of the AxA Polygons group."), "axapolys");
     _axbPolygons = addBool(tr("AxB Polygons"), kGeoBooleanParamAxBPolygons, tr("Groups the polygons of A and B that cross each other. With B on the second input, only A's polygons are in the output, so only they are grouped."), true);
@@ -1705,7 +1699,33 @@ GeoBoolean::initializeKnobs()
     _axbList = addBool(tr("AxB List"), kGeoBooleanParamAxBList, tr("Stores, per polygon, the polygons of the other set it crosses. With B on the second input, only A's polygons are in the output and hold a list."), false);
     _axbListName = addString(tr("AxB List Name"), kGeoBooleanParamAxBListName, tr("The name of the AxB List attribute."), "axblist");
 
+    const KnobGroupPtr polygonCleanupGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Polygon Cleanup"), "polygonCleanup", false);
+    parent = polygonCleanupGroup;
+    _detriangulate = addChoice(tr("Detriangulate"), kGeoBooleanParamDetriangulate,
+                               tr("The arrangement works on triangles; how many of them to join back into polygons."),
+                               { option("all", tr("All Polygons"), tr("Joins the flat triangles of each source polygon back into polygons.")),
+                                 option("onlyUnchanged", tr("Only Unchanged Polygons"), tr("Polygons nothing cut come out as they went in; cut ones stay triangles.")),
+                                 option("none", tr("No Polygons"), tr("Every polygon comes out as triangles.")) });
+
+    _assumeSeamPolygonsAreFlat = addBool(tr("Assume Seam Polygons Are Flat"), kGeoBooleanParamAssumeSeamPolygonsAreFlat,
+                                         tr("Takes polygons along the seams to be flat, so they are cut in their own plane."), true);
+    _uniquePointsAlongSeams = addBool(tr("Unique Points Along Seams"), kGeoBooleanParamUniquePointsAlongSeams,
+                                      tr("Gives each side of a seam its own points, so the pieces are not connected."), false);
+    _collapseTinySeamAdjacentEdges = addBool(tr("Collapse Tiny Seam-Adjacent Edges"), kGeoBooleanParamCollapseTinySeamAdjacentEdges,
+                                             tr("Collapses edges next to the seams shorter than Edge Length Threshold."), true);
+    {
+        KnobDoublePtr k = createKnob<KnobDouble>(tr("Edge Length Threshold").toStdString());
+        k->setName(kGeoBooleanParamEdgeLengthThreshold);
+        k->setHintToolTip(tr("Edges next to a seam shorter than this collapse.").toStdString());
+        k->setDefaultValue(1e-5);
+        k->setMinimum(0.);
+        k->setAnimationEnabled(false);
+        polygonCleanupGroup->addKnob(k);
+        _edgeLengthThreshold = k;
+    }
+
     page = createKnob<KnobPage>(tr("Output Groups").toStdString());
+    parent = page;
     _aInsideB = addBool(tr("A Inside B"), kGeoBooleanParamAInsideB, tr("Groups the output polygons from A that lie inside B."), false);
     _aInsideBName = addString(tr("A Inside B Name"), kGeoBooleanParamAInsideBName, tr("The name of the A Inside B group."), "ainsideb");
     _aOutsideB = addBool(tr("A Outside B"), kGeoBooleanParamAOutsideB, tr("Groups the output polygons from A that lie outside B."), false);
@@ -1714,6 +1734,8 @@ GeoBoolean::initializeKnobs()
     _bInsideAName = addString(tr("B Inside A Name"), kGeoBooleanParamBInsideAName, tr("The name of the B Inside A group."), "binsidea");
     _bOutsideA = addBool(tr("B Outside A"), kGeoBooleanParamBOutsideA, tr("Groups the output polygons from B that lie outside A."), false);
     _bOutsideAName = addString(tr("B Outside A Name"), kGeoBooleanParamBOutsideAName, tr("The name of the B Outside A group."), "boutsidea");
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "seamGroupsSeparator");
     _aaSeams = addBool(tr("A-A Seams"), kGeoBooleanParamAASeams, tr("Groups the edges where A crosses itself."), false);
     _aaSeamsName = addString(tr("A-A Seams Name"), kGeoBooleanParamAASeamsName, tr("The name of the A-A Seams edge group."), "aaseams");
     _bbSeams = addBool(tr("B-B Seams"), kGeoBooleanParamBBSeams, tr("Groups the edges where B crosses itself."), false);
@@ -1751,18 +1773,15 @@ GeoBoolean::updateVisibility()
     }
     enable(_edgeLengthThreshold.lock(), cleans && isOn(_collapseTinySeamAdjacentEdges));
 
-    const bool custom = op == (int)eGeoBooleanOperationCustom;
-    for (const KnobIPtr& k : { KnobIPtr(_aDepthMin.lock()), KnobIPtr(_aDepthMax.lock()), KnobIPtr(_bDepthMin.lock()),
-                               KnobIPtr(_bDepthMax.lock()), KnobIPtr(_outputPiecesMatching.lock()), KnobIPtr(_mergeAdjacentPieces.lock()) }) {
-        enable(k, custom);
-    }
+    const auto show = [](const KnobGroupWPtr& group, bool visible) {
+        if (const KnobGroupPtr locked = group.lock()) {
+            locked->setSecret(!visible);
+        }
+    };
+    show(_depthMatchingGroup, op == (int)eGeoBooleanOperationCustom);
+    show(_seamCurvesGroup, op == (int)eGeoBooleanOperationSeam);
+    show(_detectGroupsGroup, op == (int)eGeoBooleanOperationDetect);
 
-    const bool seam = op == (int)eGeoBooleanOperationSeam;
-    for (const KnobIPtr& k : { KnobIPtr(_generateAASeams.lock()), KnobIPtr(_generateBBSeams.lock()), KnobIPtr(_generateABSeams.lock()) }) {
-        enable(k, seam);
-    }
-
-    const bool detect = op == (int)eGeoBooleanOperationDetect;
     const std::pair<KnobBoolWPtr, KnobStringWPtr> detectKnobs[] = {
         { _axaPolygons, _axaPolygonsName },
         { _axbPolygons, _axbPolygonsName },
@@ -1770,8 +1789,7 @@ GeoBoolean::updateVisibility()
         { _axbList, _axbListName },
     };
     for (const auto& [toggle, name] : detectKnobs) {
-        enable(toggle.lock(), detect);
-        enable(name.lock(), detect && isOn(toggle));
+        enable(name.lock(), isOn(toggle));
     }
 
     const std::pair<KnobBoolWPtr, KnobStringWPtr> sideGroups[] = {

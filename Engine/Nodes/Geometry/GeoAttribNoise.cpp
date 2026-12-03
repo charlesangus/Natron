@@ -294,15 +294,7 @@ GeoAttribNoise::initializeKnobs()
                              tr("The number of components of an attribute that is created. Existing attributes keep their own."),
                              1, 1, GeoAttribute::kMaxTupleSize, 4);
 
-    std::vector<ChoiceOption> types;
-    types.push_back(ChoiceOption("perlin", tr("Perlin").toStdString(), tr("Smooth gradient noise.").toStdString()));
-    types.push_back(ChoiceOption("simplex", tr("Simplex").toStdString(), tr("Smooth gradient noise with fewer directional artefacts.").toStdString()));
-    types.push_back(ChoiceOption("worley", tr("Worley").toStdString(), tr("Distance to the nearest feature point of a jittered grid.").toStdString()));
-    types.push_back(ChoiceOption("curl", tr("Curl").toStdString(),
-                                 tr("The curl of a vector noise field: smooth, divergence-free vectors. Every three components are one vector.").toStdString()));
-    _noiseType = geoOpsAddChoiceKnob(this, page, tr("Noise Type"), kGeoAttribNoiseParamNoiseType,
-                                     tr("The noise to sample."), types, 0);
-
+    geoOpsAddSeparator(this, page, "operationSeparator");
     std::vector<ChoiceOption> operations;
     operations.push_back(ChoiceOption("set", tr("Set").toStdString(), tr("Replace the value with the noise.").toStdString()));
     operations.push_back(ChoiceOption("add", tr("Add").toStdString(), tr("Add the noise to the value.").toStdString()));
@@ -326,35 +318,46 @@ GeoAttribNoise::initializeKnobs()
     _range = geoOpsAddChoiceKnob(this, page, tr("Range"), kGeoAttribNoiseParamRange,
                                  tr("The range of the noise before the Amplitude. It does not apply to Curl."), ranges, 0);
 
-    _frequency = geoOpsAddDoubleKnob(this, page, tr("Frequency"), kGeoAttribNoiseParamFrequency,
+    const KnobGroupPtr noiseGroup = geoOpsAddGroup(this, page, tr("Noise"), "noise", true);
+    std::vector<ChoiceOption> types;
+    types.push_back(ChoiceOption("perlin", tr("Perlin").toStdString(), tr("Smooth gradient noise.").toStdString()));
+    types.push_back(ChoiceOption("simplex", tr("Simplex").toStdString(), tr("Smooth gradient noise with fewer directional artefacts.").toStdString()));
+    types.push_back(ChoiceOption("worley", tr("Worley").toStdString(), tr("Distance to the nearest feature point of a jittered grid.").toStdString()));
+    types.push_back(ChoiceOption("curl", tr("Curl").toStdString(),
+                                 tr("The curl of a vector noise field: smooth, divergence-free vectors. Every three components are one vector.").toStdString()));
+    _noiseType = geoOpsAddChoiceKnob(this, noiseGroup, tr("Noise Type"), kGeoAttribNoiseParamNoiseType,
+                                     tr("The noise to sample."), types, 0);
+
+    _frequency = geoOpsAddDoubleKnob(this, noiseGroup, tr("Frequency"), kGeoAttribNoiseParamFrequency,
                                      tr("How many noise cells fit in one unit along each axis of the position."), 3, 1., 0., 10.);
-    _offset = geoOpsAddDoubleKnob(this, page, tr("Offset"), kGeoAttribNoiseParamOffset,
+    _offset = geoOpsAddDoubleKnob(this, noiseGroup, tr("Offset"), kGeoAttribNoiseParamOffset,
                                   tr("Moves the noise pattern, in noise cells."), 3, 0., -10., 10.);
-    _animationSpeed = geoOpsAddDoubleKnob(this, page, tr("Animation Speed"), kGeoAttribNoiseParamAnimationSpeed,
+    _animationSpeed = geoOpsAddDoubleKnob(this, noiseGroup, tr("Animation Speed"), kGeoAttribNoiseParamAnimationSpeed,
                                           tr("How far the pattern evolves in its fourth dimension per frame. 0 holds it still."),
                                           1, 0., 0., 1.);
 
+    _seed = geoOpsAddIntKnob(this, noiseGroup, tr("Seed"), kGeoAttribNoiseParamSeed,
+                             tr("Selects a different noise pattern."), 0, -2147483647, 2147483647, 100);
+    _positionAttribute = geoOpsAddStringKnob(this, noiseGroup, tr("Position Attribute"), kGeoAttribNoiseParamPositionAttribute,
+                                             tr("Where each element samples the noise: this attribute of the Attribute Class, or else the point "
+                                                "attribute of that name read through the element's points (their mean for primitives)."),
+                                             GeoDetail::kPositionName);
+
+    const KnobGroupPtr fractalDetailGroup = geoOpsAddGroup(this, page, tr("Fractal Detail"), "fractalDetail", false);
     std::vector<ChoiceOption> fractals;
     fractals.push_back(ChoiceOption("none", tr("None").toStdString(), tr("A single octave.").toStdString()));
     fractals.push_back(ChoiceOption("fbm", tr("fBm").toStdString(), tr("Octaves summed with falling amplitude.").toStdString()));
     fractals.push_back(ChoiceOption("billow", tr("Billow").toStdString(), tr("fBm of the absolute value, giving soft billows.").toStdString()));
     fractals.push_back(ChoiceOption("ridged", tr("Ridged").toStdString(), tr("Sharp ridges where the noise crosses zero.").toStdString()));
     fractals.push_back(ChoiceOption("hybrid", tr("Hybrid").toStdString(), tr("Detail only where the lower octaves are high.").toStdString()));
-    _fractal = geoOpsAddChoiceKnob(this, page, tr("Fractal"), kGeoAttribNoiseParamFractal,
+    _fractal = geoOpsAddChoiceKnob(this, fractalDetailGroup, tr("Fractal"), kGeoAttribNoiseParamFractal,
                                    tr("How octaves of the noise are combined."), fractals, 0);
-    _octaves = geoOpsAddIntKnob(this, page, tr("Octaves"), kGeoAttribNoiseParamOctaves,
+    _octaves = geoOpsAddIntKnob(this, fractalDetailGroup, tr("Octaves"), kGeoAttribNoiseParamOctaves,
                                 tr("The number of octaves summed."), 4, 1, NoiseCore::kNoiseMaxOctaves, 8);
-    _lacunarity = geoOpsAddDoubleKnob(this, page, tr("Lacunarity"), kGeoAttribNoiseParamLacunarity,
+    _lacunarity = geoOpsAddDoubleKnob(this, fractalDetailGroup, tr("Lacunarity"), kGeoAttribNoiseParamLacunarity,
                                       tr("The frequency ratio between one octave and the next."), 1, 2., 1., 4.);
-    _roughness = geoOpsAddDoubleKnob(this, page, tr("Roughness"), kGeoAttribNoiseParamRoughness,
+    _roughness = geoOpsAddDoubleKnob(this, fractalDetailGroup, tr("Roughness"), kGeoAttribNoiseParamRoughness,
                                      tr("The amplitude ratio between one octave and the next."), 1, 0.5, 0., 1.);
-
-    _seed = geoOpsAddIntKnob(this, page, tr("Seed"), kGeoAttribNoiseParamSeed,
-                             tr("Selects a different noise pattern."), 0, -2147483647, 2147483647, 100);
-    _positionAttribute = geoOpsAddStringKnob(this, page, tr("Position Attribute"), kGeoAttribNoiseParamPositionAttribute,
-                                             tr("Where each element samples the noise: this attribute of the Attribute Class, or else the point "
-                                                "attribute of that name read through the element's points (their mean for primitives)."),
-                                             GeoDetail::kPositionName);
 
     updateEnabled();
 } // GeoAttribNoise::initializeKnobs

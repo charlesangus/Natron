@@ -39,6 +39,7 @@
 
 #include "Engine/ChoiceOption.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 
 NATRON_NAMESPACE_ENTER
@@ -255,6 +256,7 @@ GeoSmooth::initializeKnobs()
     attribute->setDefaultValue("P");
     attribute->setAnimationEnabled(false);
     page->addKnob(attribute);
+    GeoAttribOps::geoOpsAddSeparator(this, page, "attributeSeparator");
     _attribute = attribute;
 
     KnobChoicePtr method = createKnob<KnobChoice>(tr("Method").toStdString());

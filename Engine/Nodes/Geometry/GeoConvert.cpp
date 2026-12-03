@@ -34,6 +34,7 @@
 
 #include "Engine/ChoiceOption.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -108,6 +109,7 @@ GeoConvert::initializeKnobs()
     group->setAnimationEnabled(false);
     page->addKnob(group);
     _group = group;
+    GeoAttribOps::geoOpsAddSeparator(this, page, "groupSeparator");
 
     KnobChoicePtr convert = createKnob<KnobChoice>(tr("Convert").toStdString());
     convert->setName(kGeoConvertParamConvert);

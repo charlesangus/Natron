@@ -585,6 +585,7 @@ GeoMeasure::initializeKnobs()
     _elementType = GeoAttribOps::geoOpsAddChoiceKnob(this, page, tr("Element Type"), kGeoMeasureParamElementType,
                                                      tr("Where the value is stored."), elements, 1);
 
+    geoOpsAddSeparator(this, page, "measureSeparator");
     std::vector<ChoiceOption> measures;
     measures.push_back(ChoiceOption("perimeter", tr("Perimeter").toStdString(), tr("The length of the edges around each polygon, or along each polyline.").toStdString()));
     measures.push_back(ChoiceOption("area", tr("Area").toStdString(), tr("The area of each polygon.").toStdString()));
@@ -611,6 +612,7 @@ GeoMeasure::initializeKnobs()
                                                       "component of a tuple."),
                                                    "P.y");
 
+    geoOpsAddSeparator(this, page, "accumulateSeparator");
     std::vector<ChoiceOption> accumulates;
     accumulates.push_back(ChoiceOption("perElement", tr("Per Element").toStdString(), tr("Each element keeps its own value.").toStdString()));
     accumulates.push_back(ChoiceOption("perPiece", tr("Per Piece").toStdString(),
@@ -625,6 +627,7 @@ GeoMeasure::initializeKnobs()
                                                            "the geometry."),
                                                         std::string());
 
+    geoOpsAddSeparator(this, page, "outputSeparator");
     _outputName = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Output Name"), kGeoMeasureParamOutputName,
                                                     tr("The attribute to write. Empty uses the measure's name: perimeter, area, volume, curvature, gradient "
                                                        "or laplacian."),

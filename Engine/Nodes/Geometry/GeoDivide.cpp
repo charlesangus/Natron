@@ -43,6 +43,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 
 NATRON_NAMESPACE_ENTER
@@ -699,6 +700,7 @@ GeoDivide::initializeKnobs()
     page->addKnob(group);
     _group = group;
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "convexSeparator");
     KnobBoolPtr convex = AppManager::createKnob<KnobBool>(this, tr("Convex Polygons").toStdString());
     convex->setName(kGeoDivideParamConvexPolygons);
     convex->setHintToolTip(tr("Splits concave polygons, and polygons with more than Max Edges edges, into convex pieces "
@@ -730,6 +732,7 @@ GeoDivide::initializeKnobs()
     page->addKnob(triangulate);
     _triangulate = triangulate;
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "brickerSeparator");
     KnobBoolPtr bricker = AppManager::createKnob<KnobBool>(this, tr("Bricker").toStdString());
     bricker->setName(kGeoDivideParamBricker);
     bricker->setHintToolTip(tr("Cuts polygons along planes perpendicular to the X, Y and Z axes, spaced Brick Size apart and "

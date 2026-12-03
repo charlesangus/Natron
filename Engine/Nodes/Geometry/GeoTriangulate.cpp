@@ -48,6 +48,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 
 NATRON_NAMESPACE_ENTER
@@ -807,6 +808,17 @@ GeoTriangulate::initializeKnobs()
     page->addKnob(group);
     _group = group;
 
+    KnobStringPtr holeGroup = createKnob<KnobString>(tr("Hole Group").toStdString());
+    holeGroup->setName(kGeoTriangulateParamHoleGroup);
+    holeGroup->setHintToolTip(tr("Polygons mode: the primitives that are holes, written as a primitive group pattern. Each hole "
+                                 "belongs to the smallest selected polygon around it. Blank finds holes by nesting: a polygon "
+                                 "inside one other selected polygon is a hole, one inside two is filled again, and so on.")
+                                  .toStdString());
+    holeGroup->setAnimationEnabled(false);
+    page->addKnob(holeGroup);
+    _holeGroup = holeGroup;
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "modeSeparator");
     KnobChoicePtr mode = createKnob<KnobChoice>(tr("Mode").toStdString());
     mode->setName(kGeoTriangulateParamMode);
     mode->setHintToolTip(tr("What is triangulated.").toStdString());
@@ -820,16 +832,6 @@ GeoTriangulate::initializeKnobs()
     mode->setAnimationEnabled(false);
     page->addKnob(mode);
     _mode = mode;
-
-    KnobStringPtr holeGroup = createKnob<KnobString>(tr("Hole Group").toStdString());
-    holeGroup->setName(kGeoTriangulateParamHoleGroup);
-    holeGroup->setHintToolTip(tr("Polygons mode: the primitives that are holes, written as a primitive group pattern. Each hole "
-                                 "belongs to the smallest selected polygon around it. Blank finds holes by nesting: a polygon "
-                                 "inside one other selected polygon is a hole, one inside two is filled again, and so on.")
-                                  .toStdString());
-    holeGroup->setAnimationEnabled(false);
-    page->addKnob(holeGroup);
-    _holeGroup = holeGroup;
 
     KnobChoicePtr plane = createKnob<KnobChoice>(tr("Plane").toStdString());
     plane->setName(kGeoTriangulateParamPlane);
@@ -846,6 +848,7 @@ GeoTriangulate::initializeKnobs()
     page->addKnob(plane);
     _plane = plane;
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "constraintSeparator");
     KnobBoolPtr constrain = createKnob<KnobBool>(tr("Constrain Edges").toStdString());
     constrain->setName(kGeoTriangulateParamConstrainEdges);
     constrain->setHintToolTip(tr("Keeps the edges of the polygons (in Point Set mode, of the polygons and polylines whose points "

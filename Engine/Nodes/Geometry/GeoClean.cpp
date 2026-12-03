@@ -44,6 +44,7 @@
 #include "Engine/Geo/GeoConnectivity.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -501,6 +502,7 @@ GeoClean::initializeKnobs()
                               .toStdString());
     group->setAnimationEnabled(false);
     page->addKnob(group);
+    GeoAttribOps::geoOpsAddSeparator(this, page, "groupSeparator");
     _group = group;
 
     KnobBoolPtr degenerate = AppManager::createKnob<KnobBool>(this, tr("Remove Degenerate").toStdString());
@@ -563,6 +565,37 @@ GeoClean::initializeKnobs()
     unused->setAnimationEnabled(false);
     page->addKnob(unused);
     _removeUnusedPoints = unused;
+
+    updateEnabled();
+}
+
+void
+GeoClean::updateEnabled()
+{
+    GeoAttribOps::geoOpsEnableWhen(_removeDegenerate.lock(), _degenerateTolerance.lock());
+}
+
+void
+GeoClean::onKnobsLoaded()
+{
+    updateEnabled();
+}
+
+bool
+GeoClean::knobChanged(KnobI* k,
+                      ValueChangedReasonEnum /*reason*/,
+                      ViewSpec /*view*/,
+                      double /*time*/,
+                      bool /*originatedFromMainThread*/)
+{
+    const KnobBoolPtr removeDegenerate = _removeDegenerate.lock();
+    if (removeDegenerate && k == removeDegenerate.get()) {
+        updateEnabled();
+
+        return true;
+    }
+
+    return false;
 }
 
 StatusEnum

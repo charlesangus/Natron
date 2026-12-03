@@ -45,6 +45,7 @@
 #include "Engine/Geo/GeoHalfEdge.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
 
@@ -1485,28 +1486,29 @@ void
 GeoPolyBevel::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+    GeoAttribOps::GeoOpsKnobParent parent = page;
 
-    auto makeString = [this, &page](const QString& label, const char* name, const QString& toolTip, const std::string& defaultValue) {
+    auto makeString = [this, &parent](const QString& label, const char* name, const QString& toolTip, const std::string& defaultValue) {
         KnobStringPtr knob = createKnob<KnobString>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto makeToggle = [this, &page](const QString& label, const char* name, const QString& toolTip, bool defaultValue) {
+    auto makeToggle = [this, &parent](const QString& label, const char* name, const QString& toolTip, bool defaultValue) {
         KnobBoolPtr knob = createKnob<KnobBool>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto makeDouble = [this, &page](const QString& label, const char* name, const QString& toolTip, double defaultValue, double minimum, double displayMaximum) {
+    auto makeDouble = [this, &parent](const QString& label, const char* name, const QString& toolTip, double defaultValue, double minimum, double displayMaximum) {
         KnobDoublePtr knob = createKnob<KnobDouble>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
@@ -1514,18 +1516,18 @@ GeoPolyBevel::initializeKnobs()
         knob->setMinimum(minimum);
         knob->setDisplayMinimum(minimum);
         knob->setDisplayMaximum(displayMaximum);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto makeChoice = [this, &page](const QString& label, const char* name, const QString& toolTip, const std::vector<ChoiceOption>& options, int defaultValue) {
+    auto makeChoice = [this, &parent](const QString& label, const char* name, const QString& toolTip, const std::vector<ChoiceOption>& options, int defaultValue) {
         KnobChoicePtr knob = createKnob<KnobChoice>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->populateChoices(options);
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
@@ -1543,15 +1545,8 @@ GeoPolyBevel::initializeKnobs()
         _groupType = makeChoice(tr("Group Type"), kGeoPolyBevelParamGroupType, tr("What Group selects."), options,
                                 static_cast<int>(eGeoPolyBevelGroupTypeGuess));
     }
-    _ignoreFlatEdges = makeToggle(tr("Ignore Flat Edges"), kGeoPolyBevelParamIgnoreFlatEdges,
-                                  tr("Leave edges whose two polygons are within Flat Angle of facing the same way."), false);
-    _flatAngle = makeDouble(tr("Flat Angle"), kGeoPolyBevelParamFlatAngle,
-                            tr("The angle, in degrees, between two polygons' facing below which the edge between them is flat."), 2., 0., 180.);
-    if (const KnobDoublePtr knob = _flatAngle.lock()) {
-        knob->setMaximum(180.);
-    }
-    _ignoreSharedPoints = makeToggle(tr("Ignore Shared Points"), kGeoPolyBevelParamIgnoreSharedPoints,
-                                     tr("With Group Type Points, leave selected points that share an edge with another selected point."), false);
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "offsetSeparator");
     _offset = makeDouble(tr("Offset"), kGeoPolyBevelParamOffset,
                          tr("How far into each polygon the bevel cuts, measured square to the bevelled edge, or along each edge for a point "
                             "bevel."),
@@ -1570,6 +1565,21 @@ GeoPolyBevel::initializeKnobs()
         page->addKnob(knob);
         _divisions = knob;
     }
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("none", tr("None").toStdString(), tr("Leave the holes where bevels meet open.").toStdString()));
+        options.push_back(ChoiceOption("flat", tr("Flat").toStdString(), tr("Close each hole with one polygon.").toStdString()));
+        options.push_back(ChoiceOption("patch", tr("Patch").toStdString(),
+                                       tr("Close holes bounded by three or more bevels with a grid of quads that follows their profiles; other "
+                                          "holes get one polygon.")
+                                           .toStdString()));
+        _pointFilling = makeChoice(tr("Point Filling"), kGeoPolyBevelParamPointFilling,
+                                   tr("How to close the holes left where bevelled edges meet, and the cut at each bevelled point."), options,
+                                   static_cast<int>(eGeoPolyBevelPointFillingPatch));
+    }
+
+    const KnobGroupPtr profileGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Profile"), "profile", true);
+    parent = profileGroup;
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("round", tr("Round").toStdString(), tr("A circular arc, shaped by Convexity.").toStdString()));
@@ -1604,21 +1614,24 @@ GeoPolyBevel::initializeKnobs()
             Q_UNUSED(stat);
         }
         knob->setDefaultCurvesFromCurves();
-        page->addKnob(knob);
+        profileGroup->addKnob(knob);
         _profileRamp = knob;
     }
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("none", tr("None").toStdString(), tr("Leave the holes where bevels meet open.").toStdString()));
-        options.push_back(ChoiceOption("flat", tr("Flat").toStdString(), tr("Close each hole with one polygon.").toStdString()));
-        options.push_back(ChoiceOption("patch", tr("Patch").toStdString(),
-                                       tr("Close holes bounded by three or more bevels with a grid of quads that follows their profiles; other "
-                                          "holes get one polygon.")
-                                           .toStdString()));
-        _pointFilling = makeChoice(tr("Point Filling"), kGeoPolyBevelParamPointFilling,
-                                   tr("How to close the holes left where bevelled edges meet, and the cut at each bevelled point."), options,
-                                   static_cast<int>(eGeoPolyBevelPointFillingPatch));
+
+    const KnobGroupPtr edgeFilterGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Edge Filter"), "edgeFilter", false);
+    parent = edgeFilterGroup;
+    _ignoreFlatEdges = makeToggle(tr("Ignore Flat Edges"), kGeoPolyBevelParamIgnoreFlatEdges,
+                                  tr("Leave edges whose two polygons are within Flat Angle of facing the same way."), false);
+    _flatAngle = makeDouble(tr("Flat Angle"), kGeoPolyBevelParamFlatAngle,
+                            tr("The angle, in degrees, between two polygons' facing below which the edge between them is flat."), 2., 0., 180.);
+    if (const KnobDoublePtr knob = _flatAngle.lock()) {
+        knob->setMaximum(180.);
     }
+    _ignoreSharedPoints = makeToggle(tr("Ignore Shared Points"), kGeoPolyBevelParamIgnoreSharedPoints,
+                                     tr("With Group Type Points, leave selected points that share an edge with another selected point."), false);
+
+    const KnobGroupPtr outputGroupsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Output Groups"), "outputGroups", false);
+    parent = outputGroupsGroup;
     _outputEdgeGroup = makeToggle(tr("Output Edge Group"), kGeoPolyBevelParamOutputEdgeGroup,
                                   tr("Put the polygons across bevelled edges in a primitive group."), true);
     _edgeGroupName = makeString(tr("Edge Group Name"), kGeoPolyBevelParamEdgeGroupName, tr("The name of the edge bevel group."), "edgeBevel");

@@ -46,6 +46,7 @@
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/Geo/GeoPointTree.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 
 NATRON_NAMESPACE_ENTER
@@ -1245,6 +1246,7 @@ void
 GeoFuse::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+    GeoAttribOps::GeoOpsKnobParent parent = page;
 
     const auto addString = [&](const QString& label, const char* name, const QString& hint, const char* def) {
         KnobStringPtr k = createKnob<KnobString>(label.toStdString());
@@ -1254,7 +1256,7 @@ GeoFuse::initializeKnobs()
             k->setDefaultValue(def);
         }
         k->setAnimationEnabled(false);
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1264,7 +1266,7 @@ GeoFuse::initializeKnobs()
         k->setHintToolTip(hint.toStdString());
         k->setDefaultValue(def);
         k->setAnimationEnabled(false);
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1275,7 +1277,7 @@ GeoFuse::initializeKnobs()
         k->populateChoices(options);
         k->setDefaultValue(0);
         k->setAnimationEnabled(false);
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1286,7 +1288,7 @@ GeoFuse::initializeKnobs()
         for (int d = 0; d < dimension; ++d) {
             k->setDefaultValue(def, d);
         }
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1297,7 +1299,7 @@ GeoFuse::initializeKnobs()
         for (int d = 0; d < dimension; ++d) {
             k->setDefaultValue(def, d);
         }
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1317,6 +1319,8 @@ GeoFuse::initializeKnobs()
                             tr("Gives the target points outside the Group the combined position, snapped attributes and snapped groups too. "
                                "Ignored with a target geometry, which is never changed."),
                             false);
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "snapToSeparator");
     _positionAttribute = addString(tr("Position Attribute"), kGeoFuseParamPositionAttribute,
                                    tr("The point attribute, a float vector of three components, that distances are measured with and "
                                       "that snapping moves."),
@@ -1326,35 +1330,34 @@ GeoFuse::initializeKnobs()
                           option("grid", tr("Grid"), tr("The nearest point of a grid.")),
                           option("specifiedPoints", tr("Specified Points"), tr("The point an attribute names.")) });
 
-    _using = addChoice(tr("Using"), kGeoFuseParamUsing, tr("Which target point within reach a point snaps to."),
-                       { option("leastTargetPointNumber", tr("Least Target Point Number"),
-                                tr("The lowest-numbered one; the joins chain, so points within reach of each other in turn gather together.")),
-                         option("closestTargetPoint", tr("Closest Target Point"), tr("The nearest one, the lower number on a tie.")) });
+    const KnobGroupPtr nearPointsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Near Points"), "nearPoints", true);
+    _nearPointsGroup = nearPointsGroup;
+    parent = nearPointsGroup;
     KnobDoublePtr snapDistance = addDouble(tr("Snap Distance"), kGeoFuseParamSnapDistance,
                                            tr("How far a target point may be. 0 snaps only points at exactly the same position."), 1, 0.001);
     snapDistance->setMinimum(0.);
     snapDistance->setDisplayMaximum(1.);
     _snapDistance = snapDistance;
+
+    _using = addChoice(tr("Using"), kGeoFuseParamUsing, tr("Which target point within reach a point snaps to."),
+                       { option("leastTargetPointNumber", tr("Least Target Point Number"),
+                                tr("The lowest-numbered one; the joins chain, so points within reach of each other in turn gather together.")),
+                         option("closestTargetPoint", tr("Closest Target Point"), tr("The nearest one, the lower number on a tie.")) });
+    GeoAttribOps::geoOpsAddSeparator(this, nearPointsGroup, "radiusSeparator");
+    _useRadius = addBool(tr("Use Radius Attribute"), kGeoFuseParamUseRadiusAttribute,
+                         tr("Reads each point's snap distance from a point attribute instead of Snap Distance."), false);
+    _radius = addString(tr("Radius Attribute"), kGeoFuseParamRadiusAttribute,
+                        tr("The numeric point attribute holding each snapping point's distance."), "pscale");
+    GeoAttribOps::geoOpsAddSeparator(this, nearPointsGroup, "outputPositionsSeparator");
     _outputPositions = addChoice(tr("Output Positions"), kGeoFuseParamOutputPositions,
                                  tr("How the positions of the points that gather together are combined, per component, in point-number order."),
                                  outputOptions(kGeoFuseOutputPositionCount));
     _weightAttribute = addString(tr("Weight Attribute"), kGeoFuseParamWeightAttribute,
                                  tr("The numeric point attribute the weighted methods of Output Positions read."), "weight");
-    _useRadius = addBool(tr("Use Radius Attribute"), kGeoFuseParamUseRadiusAttribute,
-                         tr("Reads each point's snap distance from a point attribute instead of Snap Distance."), false);
-    _radius = addString(tr("Radius Attribute"), kGeoFuseParamRadiusAttribute,
-                        tr("The numeric point attribute holding each snapping point's distance."), "pscale");
-    _useMatch = addBool(tr("Use Match Attribute"), kGeoFuseParamUseMatchAttribute,
-                        tr("Only snaps points whose values of a point attribute meet the match condition."), false);
-    _match = addString(tr("Match Attribute"), kGeoFuseParamMatchAttribute,
-                       tr("The point attribute compared: a number, a vector or a string. With a target geometry it must exist on both."), "name");
-    _matchCondition = addChoice(tr("Match Condition"), kGeoFuseParamMatchCondition, tr("Whether the values must be equal or differ."),
-                                { option("equal", tr("Equal Attribute Values")), option("unequal", tr("Unequal Attribute Values")) });
-    KnobDoublePtr matchTolerance = addDouble(tr("Match Tolerance"), kGeoFuseParamMatchTolerance,
-                                             tr("How far apart numeric values may be, per component, and still be equal. Strings must be identical."), 1, 0.);
-    matchTolerance->setMinimum(0.);
-    _matchTolerance = matchTolerance;
 
+    const KnobGroupPtr gridGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Grid"), "grid", true);
+    _gridGroup = gridGroup;
+    parent = gridGroup;
     _gridType = addChoice(tr("Grid Type"), kGeoFuseParamGridType, tr("How the grid is laid out."),
                           { option("gridSpacing", tr("Grid Spacing"), tr("Lines this far apart on each axis.")),
                             option("gridLines", tr("Grid Lines"), tr("This many lines across the geometry's bounds on each axis.")),
@@ -1368,11 +1371,30 @@ GeoFuse::initializeKnobs()
     _gridTolerance = addDouble(tr("Grid Tolerance"), kGeoFuseParamGridTolerance,
                                tr("How far a point may be from its snapped grid position, as a percentage of the grid cell size, and still snap."), 1, 10.);
 
+    const KnobGroupPtr specifiedPointsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Specified Points"), "specifiedPoints", true);
+    _specifiedPointsGroup = specifiedPointsGroup;
+    parent = specifiedPointsGroup;
     _targetPointsAttribute = addString(tr("Target Points Attribute"), kGeoFuseParamTargetPointsAttribute,
                                        tr("The integer point attribute naming the point each point snaps to."), "snap_to");
     _targetClass = addChoice(tr("Target Class"), kGeoFuseParamTargetClass, tr("What the target points attribute numbers."),
                              { option("point", tr("Point")) });
 
+    const KnobGroupPtr attributeMatchingGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Attribute Matching"), "attributeMatching", false);
+    _attributeMatchingGroup = attributeMatchingGroup;
+    parent = attributeMatchingGroup;
+    _useMatch = addBool(tr("Use Match Attribute"), kGeoFuseParamUseMatchAttribute,
+                        tr("Only snaps points whose values of a point attribute meet the match condition."), false);
+    _match = addString(tr("Match Attribute"), kGeoFuseParamMatchAttribute,
+                       tr("The point attribute compared: a number, a vector or a string. With a target geometry it must exist on both."), "name");
+    _matchCondition = addChoice(tr("Match Condition"), kGeoFuseParamMatchCondition, tr("Whether the values must be equal or differ."),
+                                { option("equal", tr("Equal Attribute Values")), option("unequal", tr("Unequal Attribute Values")) });
+    KnobDoublePtr matchTolerance = addDouble(tr("Match Tolerance"), kGeoFuseParamMatchTolerance,
+                                             tr("How far apart numeric values may be, per component, and still be equal. Strings must be identical."), 1, 0.);
+    matchTolerance->setMinimum(0.);
+    _matchTolerance = matchTolerance;
+
+    const KnobGroupPtr fusingGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Fusing"), "fusing", true);
+    parent = fusingGroup;
     _fuse = addBool(tr("Fuse Snapped Points"), kGeoFuseParamFuseSnappedPoints,
                     tr("Merges the points that gather together into one: their vertices use the lowest-numbered target point among them."),
                     true);
@@ -1388,6 +1410,12 @@ GeoFuse::initializeKnobs()
                                tr("Deletes every point no primitive uses, including ones that were unused before."), false);
     _recomputeNormals = addBool(tr("Recompute Affected Normals"), kGeoFuseParamRecomputeNormals,
                                 tr("Recomputes point or vertex N, where it exists, around the points that snapped."), true);
+
+    _attributesToSnap.create(this, page);
+    _groupsToSnap.create(this, page);
+
+    const KnobGroupPtr outputGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Output"), "output", false);
+    parent = outputGroup;
     _useSnappedGroup = addBool(tr("Use Snapped Points Group"), kGeoFuseParamUseSnappedPointsGroup,
                                tr("Puts the points that snapped, and the points they gathered on, in a point group."), false);
     _snappedGroup = addString(tr("Snapped Points Group"), kGeoFuseParamSnappedPointsGroup, tr("The name of the group."), "snapped_points");
@@ -1397,9 +1425,6 @@ GeoFuse::initializeKnobs()
                                      false);
     _snappedDestination = addString(tr("Snapped Destination Attribute"), kGeoFuseParamSnappedDestinationAttribute,
                                     tr("The name of the integer point attribute."), "snapped_to");
-
-    _attributesToSnap.create(this, page);
-    _groupsToSnap.create(this, page);
 
     updateVisibility();
 }
@@ -1426,15 +1451,9 @@ GeoFuse::updateVisibility()
     const bool nearPoints = mode == eGeoFuseSnapToNearPoints;
     const bool grid = mode == eGeoFuseSnapToGrid;
     const bool specified = mode == eGeoFuseSnapToSpecifiedPoints;
-    for (const KnobIPtr& k : { KnobIPtr(_using.lock()), KnobIPtr(_snapDistance.lock()), KnobIPtr(_outputPositions.lock()), KnobIPtr(_weightAttribute.lock()),
-                               KnobIPtr(_useRadius.lock()), KnobIPtr(_radius.lock()), KnobIPtr(_useMatch.lock()), KnobIPtr(_match.lock()),
-                               KnobIPtr(_matchCondition.lock()), KnobIPtr(_matchTolerance.lock()) }) {
-        show(k, nearPoints);
-    }
-    for (const KnobIPtr& k : { KnobIPtr(_gridType.lock()), KnobIPtr(_gridSpacing.lock()), KnobIPtr(_gridLines.lock()), KnobIPtr(_gridPower2.lock()),
-                               KnobIPtr(_gridOffset.lock()), KnobIPtr(_gridRounding.lock()), KnobIPtr(_gridTolerance.lock()) }) {
-        show(k, grid);
-    }
+    show(_nearPointsGroup.lock(), nearPoints);
+    show(_attributeMatchingGroup.lock(), nearPoints);
+    show(_gridGroup.lock(), grid);
     if (grid) {
         const KnobChoicePtr gridType = _gridType.lock();
         const int type = gridType ? gridType->getValue() : 0;
@@ -1442,8 +1461,7 @@ GeoFuse::updateVisibility()
         show(_gridLines.lock(), type == eGeoFuseGridLines);
         show(_gridPower2.lock(), type == eGeoFuseGridPowerOf2Lines);
     }
-    show(_targetPointsAttribute.lock(), specified);
-    show(_targetClass.lock(), specified);
+    show(_specifiedPointsGroup.lock(), specified);
 
     if (const KnobChoicePtr output = _outputPositions.lock()) {
         if (const KnobStringPtr weight = _weightAttribute.lock()) {

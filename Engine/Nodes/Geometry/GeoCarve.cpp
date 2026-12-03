@@ -41,6 +41,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoCurveArc.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -279,6 +280,23 @@ GeoCarve::initializeKnobs()
     page->addKnob(group);
     _group = group;
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "rangeSeparator");
+    KnobChoicePtr domain = createKnob<KnobChoice>(tr("Domain").toStdString());
+    domain->setName(kGeoCarveParamDomain);
+    domain->setHintToolTip(tr("What U measures.").toStdString());
+    std::vector<ChoiceOption> domains;
+    domains.push_back(ChoiceOption("normalizedArcLength", tr("Normalized Arc Length").toStdString(),
+                                   tr("0 is the start of the curve and 1 its end, in proportion to the distance along it.").toStdString()));
+    domains.push_back(ChoiceOption("parametric", tr("Parametric").toStdString(),
+                                   tr("The curve's own parameter: the number of segments from the start of a polygon or polyline, "
+                                      "the number of spans from the start of a Bezier curve.")
+                                       .toStdString()));
+    domain->populateChoices(domains);
+    domain->setDefaultValue((int)eGeoCarveDomainNormalized);
+    domain->setAnimationEnabled(false);
+    page->addKnob(domain);
+    _domain = domain;
+
     KnobBoolPtr useFirst = createKnob<KnobBool>(tr("Use First U").toStdString());
     useFirst->setName(kGeoCarveParamUseFirstU);
     useFirst->setHintToolTip(tr("Bounds the carve at First U. Off, the carve starts at the start of the curve.").toStdString());
@@ -316,22 +334,7 @@ GeoCarve::initializeKnobs()
     page->addKnob(second);
     _secondU = second;
 
-    KnobChoicePtr domain = createKnob<KnobChoice>(tr("Domain").toStdString());
-    domain->setName(kGeoCarveParamDomain);
-    domain->setHintToolTip(tr("What U measures.").toStdString());
-    std::vector<ChoiceOption> domains;
-    domains.push_back(ChoiceOption("normalizedArcLength", tr("Normalized Arc Length").toStdString(),
-                                   tr("0 is the start of the curve and 1 its end, in proportion to the distance along it.").toStdString()));
-    domains.push_back(ChoiceOption("parametric", tr("Parametric").toStdString(),
-                                   tr("The curve's own parameter: the number of segments from the start of a polygon or polyline, "
-                                      "the number of spans from the start of a Bezier curve.")
-                                       .toStdString()));
-    domain->populateChoices(domains);
-    domain->setDefaultValue((int)eGeoCarveDomainNormalized);
-    domain->setAnimationEnabled(false);
-    page->addKnob(domain);
-    _domain = domain;
-
+    GeoAttribOps::geoOpsAddSeparator(this, page, "operationSeparator");
     KnobChoicePtr operation = createKnob<KnobChoice>(tr("Operation").toStdString());
     operation->setName(kGeoCarveParamOperation);
     operation->setHintToolTip(tr("Which part of the curve to keep.").toStdString());

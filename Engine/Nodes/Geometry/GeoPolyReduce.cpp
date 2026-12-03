@@ -49,6 +49,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoQuadric.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 
 NATRON_NAMESPACE_ENTER
@@ -1965,28 +1966,29 @@ void
 GeoPolyReduce::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+    GeoAttribOps::GeoOpsKnobParent parent = page;
 
-    auto makeString = [this, &page](const QString& label, const char* name, const QString& toolTip, const std::string& defaultValue) {
+    auto makeString = [this, &parent](const QString& label, const char* name, const QString& toolTip, const std::string& defaultValue) {
         KnobStringPtr knob = createKnob<KnobString>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto makeToggle = [this, &page](const QString& label, const char* name, const QString& toolTip, bool defaultValue) {
+    auto makeToggle = [this, &parent](const QString& label, const char* name, const QString& toolTip, bool defaultValue) {
         KnobBoolPtr knob = createKnob<KnobBool>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto makeDouble = [this, &page](const QString& label, const char* name, const QString& toolTip, double defaultValue, double displayMaximum) {
+    auto makeDouble = [this, &parent](const QString& label, const char* name, const QString& toolTip, double defaultValue, double displayMaximum) {
         KnobDoublePtr knob = createKnob<KnobDouble>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
@@ -1994,7 +1996,7 @@ GeoPolyReduce::initializeKnobs()
         knob->setMinimum(0.);
         knob->setDisplayMinimum(0.);
         knob->setDisplayMaximum(displayMaximum);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
@@ -2004,6 +2006,8 @@ GeoPolyReduce::initializeKnobs()
                         tr("The polygons to reduce, as a group pattern: group names, element numbers, @attribute comparisons, ! and ^. "
                            "Empty reduces every polygon. Points shared with polygons outside the group do not move."),
                         std::string());
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "targetSeparator");
     {
         KnobChoicePtr target = createKnob<KnobChoice>(tr("Target").toStdString());
         target->setName(kGeoPolyReduceParamTarget);
@@ -2045,6 +2049,9 @@ GeoPolyReduce::initializeKnobs()
     if (const KnobDoublePtr tolerance = _tolerance.lock()) {
         tolerance->setDecimals(7);
     }
+
+    const KnobGroupPtr qualityGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Quality"), "quality", true);
+    parent = qualityGroup;
     _useNormalDeviation = makeToggle(tr("Use Normal Deviation"), kGeoPolyReduceParamUseNormalDeviation,
                                      tr("Refuse collapses that turn a triangle further than Normal Deviation from its direction in the input."), false);
     _normalDeviation = makeDouble(tr("Normal Deviation"), kGeoPolyReduceParamNormalDeviation,
@@ -2065,9 +2072,12 @@ GeoPolyReduce::initializeKnobs()
     if (const KnobDoublePtr equalize = _equalizeLengths.lock()) {
         equalize->setDecimals(12);
     }
+
+    const KnobGroupPtr boundariesAndSeamsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Boundaries And Seams"), "boundariesAndSeams", false);
+    parent = boundariesAndSeamsGroup;
+    _lockBoundary = makeToggle(tr("Lock Boundary"), kGeoPolyReduceParamLockBoundary, tr("Never move or remove a point on an unshared edge."), false);
     _boundaryWeight = makeDouble(tr("Boundary Weight"), kGeoPolyReduceParamBoundaryWeight,
                                  tr("How strongly unshared edges keep their shape.") + weightHelp, 1., 100.);
-    _lockBoundary = makeToggle(tr("Lock Boundary"), kGeoPolyReduceParamLockBoundary, tr("Never move or remove a point on an unshared edge."), false);
     _seamWeight = makeDouble(tr("Seam Weight"), kGeoPolyReduceParamSeamWeight,
                              tr("How strongly seams, edges where Seam Attributes differ on either side, keep their shape. Seams are never "
                                 "crossed whatever the weight; points on them only collapse along them.")
@@ -2077,12 +2087,16 @@ GeoPolyReduce::initializeKnobs()
                                  tr("The vertex attributes whose differing values across an edge make it a seam, as names separated by spaces "
                                     "(* and ? wildcards, ^ to leave out). Other vertex attributes are averaged at each point."),
                                  "* ^N");
+
+    const KnobGroupPtr lockedAndSoftElementsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Locked And Soft Elements"), "lockedAndSoftElements", false);
+    parent = lockedAndSoftElementsGroup;
     _lockPoints = makeString(tr("Lock Points"), kGeoPolyReduceParamLockPoints,
                              tr("Points never moved or removed, as a point group pattern. Empty locks none."), std::string());
     _lockEdges = makeString(tr("Lock Edges"), kGeoPolyReduceParamLockEdges,
                             tr("Edges whose points are never moved or removed, as an edge pattern (point paths such as p3-4-5, edge groups). "
                                "Empty locks none."),
                             std::string());
+    GeoAttribOps::geoOpsAddSeparator(this, lockedAndSoftElementsGroup, "softSeparator");
     _softPoints = makeString(tr("Soft Points"), kGeoPolyReduceParamSoftPoints,
                              tr("Points that resist moving by Soft Point Weight, as a point group pattern."), std::string());
     _softPointWeight = makeDouble(tr("Soft Point Weight"), kGeoPolyReduceParamSoftPointWeight,
@@ -2091,10 +2105,14 @@ GeoPolyReduce::initializeKnobs()
                             tr("Edges that resist moving by Soft Edge Weight, as an edge pattern."), std::string());
     _softEdgeWeight = makeDouble(tr("Soft Edge Weight"), kGeoPolyReduceParamSoftEdgeWeight,
                                  tr("How strongly Soft Edges keep their shape.") + weightHelp, 1., 100.);
+
+    const KnobGroupPtr attributeWeightsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Attribute Weights"), "attributeWeights", false);
+    parent = attributeWeightsGroup;
     _retainAttribute = makeString(tr("Retain Attribute"), kGeoPolyReduceParamRetainAttribute,
                                   tr("A numeric point or vertex attribute: more polygons are kept where its first component is high."), std::string());
     _retainWeight = makeDouble(tr("Retain Weight"), kGeoPolyReduceParamRetainWeight,
                                tr("A multiplier on Retain Attribute.") + weightHelp, 1., 100.);
+    GeoAttribOps::geoOpsAddSeparator(this, attributeWeightsGroup, "attributeSeparator");
     _useUV = makeToggle(tr("Use UV"), kGeoPolyReduceParamUseUV, tr("Keep polygons where uv changes unevenly."), true);
     _uvWeight = makeDouble(tr("UV Weight"), kGeoPolyReduceParamUVWeight, tr("How strongly uv is kept.") + weightHelp, 1., 100.);
     _useN = makeToggle(tr("Use N"), kGeoPolyReduceParamUseN, tr("Keep polygons where the normals N change."), false);
@@ -2107,6 +2125,9 @@ GeoPolyReduce::initializeKnobs()
                              std::string());
     _attributeWeight = makeDouble(tr("Attribute Weight"), kGeoPolyReduceParamAttributeWeight,
                                   tr("How strongly Attributes are kept.") + weightHelp, 1., 100.);
+
+    const KnobGroupPtr visibilityWeightsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Visibility Weights"), "visibilityWeights", false);
+    parent = visibilityWeightsGroup;
     _silhouetteWeight = makeDouble(tr("Silhouette Weight"), kGeoPolyReduceParamSilhouetteWeight,
                                    tr("With geometry in the View input, how strongly the outline is kept as seen from its points, from anywhere "
                                       "along its curves and from anywhere inside its closed surfaces: where a face turned toward the view meets "

@@ -44,6 +44,7 @@
 #include "Engine/Geo/GeoBVH.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 
 NATRON_NAMESPACE_ENTER
@@ -377,27 +378,28 @@ void
 GeoRay::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+    GeoAttribOps::GeoOpsKnobParent parent = page;
 
-    auto createToggle = [this, &page](const QString& label,
-                                      const char* name,
-                                      const QString& toolTip,
-                                      bool defaultValue) {
+    auto createToggle = [this, &parent](const QString& label,
+                                        const char* name,
+                                        const QString& toolTip,
+                                        bool defaultValue) {
         KnobBoolPtr knob = createKnob<KnobBool>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto createDouble = [this, &page](const QString& label,
-                                      const char* name,
-                                      const QString& toolTip,
-                                      int dimension,
-                                      const std::array<double, 3>& defaults,
-                                      double displayMinimum,
-                                      double displayMaximum) {
+    auto createDouble = [this, &parent](const QString& label,
+                                        const char* name,
+                                        const QString& toolTip,
+                                        int dimension,
+                                        const std::array<double, 3>& defaults,
+                                        double displayMinimum,
+                                        double displayMaximum) {
         KnobDoublePtr knob = createKnob<KnobDouble>(label.toStdString(), dimension);
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
@@ -406,22 +408,22 @@ GeoRay::initializeKnobs()
             knob->setDisplayMinimum(displayMinimum, i);
             knob->setDisplayMaximum(displayMaximum, i);
         }
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto createChoice = [this, &page](const QString& label,
-                                      const char* name,
-                                      const QString& toolTip,
-                                      const std::vector<ChoiceOption>& options,
-                                      int defaultValue) {
+    auto createChoice = [this, &parent](const QString& label,
+                                        const char* name,
+                                        const QString& toolTip,
+                                        const std::vector<ChoiceOption>& options,
+                                        int defaultValue) {
         KnobChoicePtr knob = createKnob<KnobChoice>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->populateChoices(options);
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
@@ -433,6 +435,7 @@ GeoRay::initializeKnobs()
     page->addKnob(group);
     _group = group;
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "methodSeparator");
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("minimumDistance", tr("Minimum Distance").toStdString(),
@@ -454,10 +457,9 @@ GeoRay::initializeKnobs()
     _reverseRays = createToggle(tr("Reverse Rays"), kGeoRayParamReverseRays, tr("Casts the rays the opposite way."), false);
     _intersectFarthestSurface = createToggle(tr("Intersect Farthest Surface"), kGeoRayParamIntersectFarthestSurface,
                                              tr("Takes the farthest surface along each ray instead of the nearest."), false);
-    _pointIntersectionNormal = createToggle(tr("Point Intersection Normal"), kGeoRayParamPointIntersectionNormal,
-                                            tr("Writes the Collision's normal at each hit to the point's N: its point N interpolated when it "
-                                               "has one, else the face normal."),
-                                            false);
+
+    const KnobGroupPtr hitPlacementGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Hit Placement"), "hitPlacement", true);
+    parent = hitPlacementGroup;
     _transformPoints = createToggle(tr("Transform Points"), kGeoRayParamTransformPoints,
                                     tr("Moves the points to their hits. Off, the points stay put and only the hit attributes are written."), true);
     _scale = createDouble(tr("Scale"), kGeoRayParamScale, tr("The fraction of the way to the hit that points move: 1 lands on the surface."),
@@ -467,10 +469,20 @@ GeoRay::initializeKnobs()
     _bias = createDouble(tr("Bias"), kGeoRayParamBias,
                          tr("How far along the ray its start is moved before it is cast, to step off a surface a point sits on."),
                          1, { 0., 0., 0. }, -1., 1.);
+    _pointIntersectionNormal = createToggle(tr("Point Intersection Normal"), kGeoRayParamPointIntersectionNormal,
+                                            tr("Writes the Collision's normal at each hit to the point's N: its point N interpolated when it "
+                                               "has one, else the face normal."),
+                                            false);
+
+    const KnobGroupPtr distanceLimitGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Distance Limit"), "distanceLimit", false);
+    parent = distanceLimitGroup;
     _useMaxDistance = createToggle(tr("Use Max Distance"), kGeoRayParamUseMaxDistance,
                                    tr("Ignores hits farther from the point than Max Distance."), false);
     _maxDistance = createDouble(tr("Max Distance"), kGeoRayParamMaxDistance, tr("The farthest a hit may be from its point."),
                                 1, { 1., 0., 0. }, 0., 10.);
+
+    const KnobGroupPtr outputAttributesGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Output Attributes"), "outputAttributes", false);
+    parent = outputAttributesGroup;
     _putHitDistance = createToggle(tr("Put Hit Distance"), kGeoRayParamPutHitDistance,
                                    tr("Writes the distance from each point to its hit to the point attribute dist, -1 for a miss."), false);
     _putHitPrimitive = createToggle(tr("Put Hit Primitive"), kGeoRayParamPutHitPrimitive,
@@ -484,7 +496,7 @@ GeoRay::initializeKnobs()
                                         "* and ? are wildcards and a name starting with ^ is left out.")
                                          .toStdString());
     importAttributes->setAnimationEnabled(false);
-    page->addKnob(importAttributes);
+    outputAttributesGroup->addKnob(importAttributes);
     _importAttributes = importAttributes;
 
     updateEnabled();

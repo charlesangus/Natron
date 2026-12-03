@@ -1355,6 +1355,8 @@ GeoPointDeform::initializeKnobs()
                                  tr("The points to capture and deform: a group pattern read over the points (group names, globs, point "
                                     "numbers, @attr comparisons, ! and ^). Empty is every point."),
                                  std::string());
+
+    const KnobGroupPtr captureGroup = geoOpsAddGroup(this, page, tr("Capture"), "capture", true);
     std::vector<ChoiceOption> modes;
     modes.push_back(ChoiceOption("captureAndDeform", tr("Capture And Deform").toStdString(),
                                  tr("Capture the points and deform them.").toStdString()));
@@ -1366,17 +1368,17 @@ GeoPointDeform::initializeKnobs()
                                  tr("Only deform, by the capture attributes on the Geometry; without them the points are captured as "
                                     "in the other modes.")
                                      .toStdString()));
-    _mode = geoOpsAddChoiceKnob(this, page, tr("Mode"), kGeoPointDeformParamMode,
+    _mode = geoOpsAddChoiceKnob(this, captureGroup, tr("Mode"), kGeoPointDeformParamMode,
                                 tr("Whether to capture the points, deform them, or both. Capturing and deforming in two nodes gives the same "
                                    "result as one, with the capture attributes in between to inspect or edit."),
                                 modes, (int)eGeoPointDeformModeCaptureAndDeform);
-    _radius = geoOpsAddDoubleKnob(this, page, tr("Radius"), kGeoPointDeformParamRadius,
+    _radius = geoOpsAddDoubleKnob(this, captureGroup, tr("Radius"), kGeoPointDeformParamRadius,
                                   tr("How far from each point to look for rest points to capture it."), 1, 1., 0., 10.);
-    _minPoints = geoOpsAddIntKnob(this, page, tr("Min Points"), kGeoPointDeformParamMinPoints,
+    _minPoints = geoOpsAddIntKnob(this, captureGroup, tr("Min Points"), kGeoPointDeformParamMinPoints,
                                   tr("A point captured by fewer rest points than this within the Radius takes this many nearest rest points "
                                      "instead, however far. This can tear the result but leaves no point behind."),
                                   1, 0, std::numeric_limits<int>::max(), 16);
-    _maxPoints = geoOpsAddIntKnob(this, page, tr("Max Points"), kGeoPointDeformParamMaxPoints,
+    _maxPoints = geoOpsAddIntKnob(this, captureGroup, tr("Max Points"), kGeoPointDeformParamMaxPoints,
                                   tr("The most rest points that capture each point; when more are within the Radius, the nearest are kept. "
                                      "Fewer is faster but less smooth."),
                                   8, 1, std::numeric_limits<int>::max(), 64);
@@ -1385,39 +1387,45 @@ GeoPointDeform::initializeKnobs()
                                     tr("Rest points weigh one over their squared distance.").toStdString()));
     falloffs.push_back(ChoiceOption("elendt", tr("Elendt").toStdString(),
                                     tr("Rest points weigh a smooth metaball falloff that reaches zero at the Radius.").toStdString()));
-    _falloff = geoOpsAddChoiceKnob(this, page, tr("Falloff"), kGeoPointDeformParamFalloff,
+    _falloff = geoOpsAddChoiceKnob(this, captureGroup, tr("Falloff"), kGeoPointDeformParamFalloff,
                                    tr("How a captured rest point's weight falls off with its distance."), falloffs,
                                    (int)eGeoPointDeformFalloffInverseDistance);
-    _pieceAttribute = geoOpsAddStringKnob(this, page, tr("Piece Attribute"), kGeoPointDeformParamPieceAttribute,
+
+    const KnobGroupPtr piecesGroup = geoOpsAddGroup(this, page, tr("Pieces"), "pieces", false);
+    _pieceAttribute = geoOpsAddStringKnob(this, piecesGroup, tr("Piece Attribute"), kGeoPointDeformParamPieceAttribute,
                                           tr("A string or integer point attribute on both the Geometry and the Rest Points. Points are captured "
                                              "only by rest points with the same value, so separate pieces deform independently. Empty "
                                              "captures across everything."),
                                           std::string());
-    _preSeparatePieces = geoOpsAddBoolKnob(this, page, tr("Pre-Separate Pieces"), kGeoPointDeformParamPreSeparatePieces,
+    _preSeparatePieces = geoOpsAddBoolKnob(this, piecesGroup, tr("Pre-Separate Pieces"), kGeoPointDeformParamPreSeparatePieces,
                                            tr("Capture each piece of the Geometry only by rest points of its own piece, so close pieces "
                                               "deform independently. Pieces are the Piece Attribute's values when it is set; otherwise "
                                               "they are the Geometry's connected pieces, and each rest point belongs to the piece of the "
                                               "Geometry point nearest it."),
                                            false);
-    _rigidProjection = geoOpsAddBoolKnob(this, page, tr("Rigid Projection"), kGeoPointDeformParamRigidProjection,
+    _rigidProjection = geoOpsAddBoolKnob(this, piecesGroup, tr("Rigid Projection"), kGeoPointDeformParamRigidProjection,
                                          tr("Each rest point carries its captured points with a rotation only. Off, with the linear transform "
                                             "that best fits its neighbours' motion, including stretch and shear."),
                                          true);
-    _enableMask = geoOpsAddBoolKnob(this, page, tr("Enable Mask"), kGeoPointDeformParamEnableMask,
+
+    const KnobGroupPtr deformationMaskGroup = geoOpsAddGroup(this, page, tr("Deformation Mask"), "deformationMask", false);
+    _enableMask = geoOpsAddBoolKnob(this, deformationMaskGroup, tr("Enable Mask"), kGeoPointDeformParamEnableMask,
                                     tr("Scale the deformation by the Mask."), false);
-    _mask = geoOpsAddDoubleKnob(this, page, tr("Mask"), kGeoPointDeformParamMask,
+    _mask = geoOpsAddDoubleKnob(this, deformationMaskGroup, tr("Mask"), kGeoPointDeformParamMask,
                                 tr("How much of the deformation to apply: 0 leaves the points where they are, 1 deforms them fully."), 1, 1., 0.,
                                 1.);
-    _maskAttribute = geoOpsAddStringKnob(this, page, tr("Mask Attribute"), kGeoPointDeformParamMaskAttribute,
+    _maskAttribute = geoOpsAddStringKnob(this, deformationMaskGroup, tr("Mask Attribute"), kGeoPointDeformParamMaskAttribute,
                                          tr("A numeric point attribute whose first component scales the Mask per point. Empty uses the Mask "
                                             "alone."),
                                          std::string());
-    _recomputeAffectedNormals = geoOpsAddBoolKnob(this, page, tr("Recompute Affected Normals"), kGeoPointDeformParamRecomputeAffectedNormals,
+
+    const KnobGroupPtr attributesGroup = geoOpsAddGroup(this, page, tr("Attributes"), "attributes", false);
+    _recomputeAffectedNormals = geoOpsAddBoolKnob(this, attributesGroup, tr("Recompute Affected Normals"), kGeoPointDeformParamRecomputeAffectedNormals,
                                                   tr("Recompute the N point attribute of the points of polygons that have both deformed and "
                                                      "undeformed points, from the polygons around each. It changes nothing when whole pieces "
                                                      "deform, since their normals are transformed."),
                                                   true);
-    _attributesToTransform = geoOpsAddStringKnob(this, page, tr("Attributes To Transform"), kGeoPointDeformParamAttributesToTransform,
+    _attributesToTransform = geoOpsAddStringKnob(this, attributesGroup, tr("Attributes To Transform"), kGeoPointDeformParamAttributesToTransform,
                                                  tr("The float point and vertex attributes that move with the deformation, as names separated by "
                                                     "spaces; * and ? are wildcards and a name starting with ^ is left out. Each moves by its "
                                                     "type: points like P, vectors by the local transforms, normals by their inverse transpose "
@@ -1425,7 +1433,7 @@ GeoPointDeform::initializeKnobs()
                                                     "and a 4-component orient as a quaternion even without a type. P always moves; empty "
                                                     "moves only P."),
                                                  std::string("*"));
-    _deleteCaptureAttributes = geoOpsAddBoolKnob(this, page, tr("Delete Capture Attributes"), kGeoPointDeformParamDeleteCaptureAttributes,
+    _deleteCaptureAttributes = geoOpsAddBoolKnob(this, attributesGroup, tr("Delete Capture Attributes"), kGeoPointDeformParamDeleteCaptureAttributes,
                                                  tr("Leave the capture attributes (capturePoints and captureWeights) out of the deformed output. Off, they are kept "
                                                     "for use downstream, at the cost of a larger geometry. A Capture output always has them."),
                                                  true);

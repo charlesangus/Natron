@@ -41,6 +41,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoCurveArc.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -228,6 +229,7 @@ GeoResample::initializeKnobs()
     page->addKnob(group);
     _group = group;
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "segmentsSeparator");
     KnobBoolPtr useLength = createKnob<KnobBool>(tr("Use Maximum Segment Length").toStdString());
     useLength->setName(kGeoResampleParamUseMaximumSegmentLength);
     useLength->setHintToolTip(tr("Limits how long a segment may be. Each curve gets the fewest segments that fit.").toStdString());
@@ -266,6 +268,7 @@ GeoResample::initializeKnobs()
     page->addKnob(segments);
     _maximumSegments = segments;
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "lastSegmentSeparator");
     KnobChoicePtr last = createKnob<KnobChoice>(tr("Last Segment").toStdString());
     last->setName(kGeoResampleParamLastSegment);
     last->setHintToolTip(tr("What the last segment looks like when the maximum segment length decides the count.").toStdString());
@@ -290,6 +293,7 @@ GeoResample::initializeKnobs()
     page->addKnob(closed);
     _treatPolygonsAsClosed = closed;
 
+    const KnobGroupPtr outputAttributesGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Output Attributes"), "outputAttributes", false);
     KnobBoolPtr outputU = createKnob<KnobBool>(tr("Output Curve U").toStdString());
     outputU->setName(kGeoResampleParamOutputCurveU);
     outputU->setHintToolTip(tr("Writes each new point's position along its curve to a float point attribute: 0 at the start, "
@@ -297,7 +301,7 @@ GeoResample::initializeKnobs()
                                 .toStdString());
     outputU->setDefaultValue(false);
     outputU->setAnimationEnabled(false);
-    page->addKnob(outputU);
+    outputAttributesGroup->addKnob(outputU);
     _outputCurveU = outputU;
 
     KnobStringPtr uName = createKnob<KnobString>(tr("Curve U Attribute").toStdString());
@@ -305,7 +309,7 @@ GeoResample::initializeKnobs()
     uName->setHintToolTip(tr("The name of the curve U point attribute.").toStdString());
     uName->setDefaultValue("curveu");
     uName->setAnimationEnabled(false);
-    page->addKnob(uName);
+    outputAttributesGroup->addKnob(uName);
     _curveUAttribute = uName;
 
     KnobBoolPtr outputTangent = createKnob<KnobBool>(tr("Output Tangent U").toStdString());
@@ -315,7 +319,7 @@ GeoResample::initializeKnobs()
                                       .toStdString());
     outputTangent->setDefaultValue(false);
     outputTangent->setAnimationEnabled(false);
-    page->addKnob(outputTangent);
+    outputAttributesGroup->addKnob(outputTangent);
     _outputTangentU = outputTangent;
 
     KnobStringPtr tangentName = createKnob<KnobString>(tr("Tangent U Attribute").toStdString());
@@ -323,7 +327,7 @@ GeoResample::initializeKnobs()
     tangentName->setHintToolTip(tr("The name of the tangent point attribute.").toStdString());
     tangentName->setDefaultValue("tangentu");
     tangentName->setAnimationEnabled(false);
-    page->addKnob(tangentName);
+    outputAttributesGroup->addKnob(tangentName);
     _tangentUAttribute = tangentName;
 
     updateEnabled();

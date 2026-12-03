@@ -213,6 +213,7 @@ GeoMountain::initializeKnobs()
                                     "@attr comparisons, ! and ^). Empty is every point."),
                                  std::string());
 
+    geoOpsAddSeparator(this, page, "noiseSeparator");
     std::vector<ChoiceOption> types;
     types.push_back(ChoiceOption("perlin", tr("Perlin").toStdString(), tr("Smooth gradient noise.").toStdString()));
     types.push_back(ChoiceOption("simplex", tr("Simplex").toStdString(), tr("Smooth gradient noise with fewer directional artefacts.").toStdString()));
@@ -222,45 +223,47 @@ GeoMountain::initializeKnobs()
     _noiseType = geoOpsAddChoiceKnob(this, page, tr("Noise Type"), kGeoMountainParamNoiseType, tr("The basis noise."), types,
                                      NoiseCore::kNoiseTypePerlin);
 
-    std::vector<ChoiceOption> fractals;
-    fractals.push_back(ChoiceOption("none", tr("None").toStdString(), tr("A single octave.").toStdString()));
-    fractals.push_back(ChoiceOption("fbm", tr("fBm").toStdString(), tr("Octaves summed with falling amplitude.").toStdString()));
-    fractals.push_back(ChoiceOption("billow", tr("Billow").toStdString(), tr("fBm of the absolute value, giving soft billows.").toStdString()));
-    fractals.push_back(ChoiceOption("ridged", tr("Ridged").toStdString(), tr("Sharp ridges where the noise crosses zero.").toStdString()));
-    fractals.push_back(ChoiceOption("hybrid", tr("Hybrid").toStdString(), tr("Detail only where the lower octaves are high.").toStdString()));
-    _fractal = geoOpsAddChoiceKnob(this, page, tr("Fractal"), kGeoMountainParamFractal,
-                                   tr("How octaves of the noise are combined."), fractals, NoiseCore::kNoiseFractalFBm);
-
     _height = geoOpsAddDoubleKnob(this, page, tr("Height"), kGeoMountainParamHeight,
                                   tr("How far the noise moves a point at its strongest."), 1, 1., -10., 10.);
     _elementSize = geoOpsAddDoubleKnob(this, page, tr("Element Size"), kGeoMountainParamElementSize,
                                        tr("The size of the largest features, in the units of the position."), 1, 1., 0.01, 10.);
     _offset = geoOpsAddDoubleKnob(this, page, tr("Offset"), kGeoMountainParamOffset,
                                   tr("Moves the noise pattern, in noise cells."), 3, 0., -10., 10.);
-    _octaves = geoOpsAddIntKnob(this, page, tr("Octaves"), kGeoMountainParamOctaves,
-                                tr("The most octaves summed."), 4, 1, NoiseCore::kNoiseMaxOctaves, 8);
-    _lacunarity = geoOpsAddDoubleKnob(this, page, tr("Lacunarity"), kGeoMountainParamLacunarity,
-                                      tr("The frequency ratio between one octave and the next."), 1, 2., 1., 4.);
-    _roughness = geoOpsAddDoubleKnob(this, page, tr("Roughness"), kGeoMountainParamRoughness,
-                                     tr("The amplitude ratio between one octave and the next."), 1, 0.5, 0., 1.);
     _seed = geoOpsAddIntKnob(this, page, tr("Seed"), kGeoMountainParamSeed,
                              tr("Selects a different noise pattern."), 0, -2147483647, 2147483647, 100);
+    _animationSpeed = geoOpsAddDoubleKnob(this, page, tr("Animation Speed"), kGeoMountainParamAnimationSpeed,
+                                          tr("How far the pattern evolves in its fourth dimension per frame. 0 holds it still."), 1, 0., 0., 1.);
 
+    const KnobGroupPtr fractalDetailGroup = geoOpsAddGroup(this, page, tr("Fractal Detail"), "fractalDetail", false);
+    std::vector<ChoiceOption> fractals;
+    fractals.push_back(ChoiceOption("none", tr("None").toStdString(), tr("A single octave.").toStdString()));
+    fractals.push_back(ChoiceOption("fbm", tr("fBm").toStdString(), tr("Octaves summed with falling amplitude.").toStdString()));
+    fractals.push_back(ChoiceOption("billow", tr("Billow").toStdString(), tr("fBm of the absolute value, giving soft billows.").toStdString()));
+    fractals.push_back(ChoiceOption("ridged", tr("Ridged").toStdString(), tr("Sharp ridges where the noise crosses zero.").toStdString()));
+    fractals.push_back(ChoiceOption("hybrid", tr("Hybrid").toStdString(), tr("Detail only where the lower octaves are high.").toStdString()));
+    _fractal = geoOpsAddChoiceKnob(this, fractalDetailGroup, tr("Fractal"), kGeoMountainParamFractal,
+                                   tr("How octaves of the noise are combined."), fractals, NoiseCore::kNoiseFractalFBm);
+    _octaves = geoOpsAddIntKnob(this, fractalDetailGroup, tr("Octaves"), kGeoMountainParamOctaves,
+                                tr("The most octaves summed."), 4, 1, NoiseCore::kNoiseMaxOctaves, 8);
+    _lacunarity = geoOpsAddDoubleKnob(this, fractalDetailGroup, tr("Lacunarity"), kGeoMountainParamLacunarity,
+                                      tr("The frequency ratio between one octave and the next."), 1, 2., 1., 4.);
+    _roughness = geoOpsAddDoubleKnob(this, fractalDetailGroup, tr("Roughness"), kGeoMountainParamRoughness,
+                                     tr("The amplitude ratio between one octave and the next."), 1, 0.5, 0., 1.);
+
+    const KnobGroupPtr displacementDirectionGroup = geoOpsAddGroup(this, page, tr("Displacement Direction"), "displacementDirection", false);
     std::vector<ChoiceOption> directions;
     directions.push_back(ChoiceOption("alongNormal", tr("Along Normal").toStdString(),
                                       tr("Move each point along its N, or along the normal of the polygons around it when there is no N. N is not added.").toStdString()));
     directions.push_back(ChoiceOption("fixed", tr("Fixed Vector").toStdString(), tr("Move every point along the Direction Vector.").toStdString()));
-    _direction = geoOpsAddChoiceKnob(this, page, tr("Direction"), kGeoMountainParamDirection,
+    _direction = geoOpsAddChoiceKnob(this, displacementDirectionGroup, tr("Direction"), kGeoMountainParamDirection,
                                      tr("The way points move."), directions, eGeoMountainAlongNormal);
-    _directionVector = geoOpsAddDoubleKnob(this, page, tr("Direction Vector"), kGeoMountainParamDirectionVector,
+    _directionVector = geoOpsAddDoubleKnob(this, displacementDirectionGroup, tr("Direction Vector"), kGeoMountainParamDirectionVector,
                                            tr("The direction every point moves in for a Fixed Vector. It need not be unit length."), 3, 0., -1., 1.);
     _directionVector.lock()->setDefaultValue(1., 1);
 
-    _centerNoise = geoOpsAddBoolKnob(this, page, tr("Center Noise"), kGeoMountainParamCenterNoise,
+    _centerNoise = geoOpsAddBoolKnob(this, displacementDirectionGroup, tr("Center Noise"), kGeoMountainParamCenterNoise,
                                      tr("The noise runs from -1 to 1, so points move both ways. Off, it runs from 0 to 1 and points only move forward."),
                                      true);
-    _animationSpeed = geoOpsAddDoubleKnob(this, page, tr("Animation Speed"), kGeoMountainParamAnimationSpeed,
-                                          tr("How far the pattern evolves in its fourth dimension per frame. 0 holds it still."), 1, 0., 0., 1.);
 
     updateEnabled();
 } // GeoMountain::initializeKnobs

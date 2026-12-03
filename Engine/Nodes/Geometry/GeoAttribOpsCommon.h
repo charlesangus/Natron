@@ -105,17 +105,46 @@ bool elementPositions(const GeoDetail& detail,
 /** @brief The space-separated names in @p list. */
 std::vector<std::string> splitNames(const std::string& list);
 
-KnobStringPtr geoOpsAddStringKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
+/** @brief Where a geoOps knob goes: straight onto a page, or into a group on one. */
+class GeoOpsKnobParent {
+public:
+    GeoOpsKnobParent(const KnobPagePtr& page)
+        : _page(page)
+    {
+    }
+
+    GeoOpsKnobParent(const KnobGroupPtr& group)
+        : _group(group)
+    {
+    }
+
+    void addKnob(const KnobIPtr& knob) const;
+
+private:
+    KnobPagePtr _page;
+    KnobGroupPtr _group;
+};
+
+/** @brief A twirl-down group on @p page, open when @p open is true. */
+KnobGroupPtr geoOpsAddGroup(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name, bool open);
+/** @brief A non-persistent separator, titled by @p label when it is not empty. */
+KnobSeparatorPtr geoOpsAddSeparator(KnobHolder* holder, const GeoOpsKnobParent& parent, const char* name,
+                                    const QString& label = QString());
+
+/** @brief Enables @p field only while @p toggle is on. */
+void geoOpsEnableWhen(const KnobBoolPtr& toggle, const KnobIPtr& field);
+
+KnobStringPtr geoOpsAddStringKnob(KnobHolder* holder, const GeoOpsKnobParent& page, const QString& label, const char* name,
                                   const QString& toolTip, const std::string& defaultValue);
-KnobBoolPtr geoOpsAddBoolKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
+KnobBoolPtr geoOpsAddBoolKnob(KnobHolder* holder, const GeoOpsKnobParent& page, const QString& label, const char* name,
                               const QString& toolTip, bool defaultValue);
-KnobIntPtr geoOpsAddIntKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
+KnobIntPtr geoOpsAddIntKnob(KnobHolder* holder, const GeoOpsKnobParent& page, const QString& label, const char* name,
                             const QString& toolTip, int defaultValue, int minimum, int maximum, int displayMaximum);
 /** @brief A double knob of 1 to 4 dimensions, all defaulting to @p defaultValue. */
-KnobDoublePtr geoOpsAddDoubleKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
+KnobDoublePtr geoOpsAddDoubleKnob(KnobHolder* holder, const GeoOpsKnobParent& page, const QString& label, const char* name,
                                   const QString& toolTip, int dimensions, double defaultValue, double displayMinimum,
                                   double displayMaximum);
-KnobChoicePtr geoOpsAddChoiceKnob(KnobHolder* holder, const KnobPagePtr& page, const QString& label, const char* name,
+KnobChoicePtr geoOpsAddChoiceKnob(KnobHolder* holder, const GeoOpsKnobParent& page, const QString& label, const char* name,
                                   const QString& toolTip, const std::vector<ChoiceOption>& options, int defaultValue);
 
 /** @brief The class knob's value as an attribute class: points, vertices, primitives, detail. */

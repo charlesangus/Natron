@@ -47,6 +47,7 @@
 #include "Engine/Geo/GeoExtrudeSpine.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 #include "Engine/Nodes/Image/CurveSnapshot.h"
@@ -1425,6 +1426,7 @@ void
 GeoPolyExtrude::initializeKnobs()
 {
     KnobPagePtr page;
+    GeoAttribOps::GeoOpsKnobParent parent = page;
 
     const auto addString = [&](const QString& label, const char* name, const QString& hint, const char* def) {
         KnobStringPtr k = createKnob<KnobString>(label.toStdString());
@@ -1434,7 +1436,7 @@ GeoPolyExtrude::initializeKnobs()
             k->setDefaultValue(def);
         }
         k->setAnimationEnabled(false);
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1444,7 +1446,7 @@ GeoPolyExtrude::initializeKnobs()
         k->setHintToolTip(hint.toStdString());
         k->setDefaultValue(def);
         k->setAnimationEnabled(false);
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1455,7 +1457,7 @@ GeoPolyExtrude::initializeKnobs()
         k->populateChoices(options);
         k->setDefaultValue(0);
         k->setAnimationEnabled(false);
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1466,7 +1468,7 @@ GeoPolyExtrude::initializeKnobs()
         for (int d = 0; d < dimension; ++d) {
             k->setDefaultValue(def, d);
         }
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
@@ -1481,12 +1483,13 @@ GeoPolyExtrude::initializeKnobs()
             Q_UNUSED(stat);
         }
         k->setDefaultCurvesFromCurves();
-        page->addKnob(k);
+        parent.addKnob(k);
 
         return k;
     };
 
     page = createKnob<KnobPage>(tr("Extrusion").toStdString());
+    parent = page;
     _group = addString(tr("Group"), kGeoPolyExtrudeParamGroup,
                        tr("The polygons or edges to extrude. Polygons are picked with a primitive group pattern: numbers and "
                           "ranges (0-10, 0-20:2), group names, @attribute comparisons, ^ to remove from the selection and ! to "
@@ -1503,6 +1506,8 @@ GeoPolyExtrude::initializeKnobs()
                                "point paths (p3-4-5), edge group names and @attribute comparisons. Extruding edges, the points they "
                                "are split at, as a point group pattern. Empty splits nothing."),
                             "");
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "extrusionSeparator");
     _extrusionMode = addChoice(tr("Extrusion Mode"), kGeoPolyExtrudeParamExtrusionMode, tr("Which normals the polygons move along."),
                                { option("primitiveNormal", tr("Primitive/Edge Normal"),
                                         tr("Each polygon front moves along the average of its polygons' normals. An edge moves along the "
@@ -1537,6 +1542,8 @@ GeoPolyExtrude::initializeKnobs()
     divisions->setDisplayMaximum(20);
     page->addKnob(divisions);
     _divisions = divisions;
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "spineSeparator");
     _spineShape = addChoice(tr("Spine Shape"), kGeoPolyExtrudeParamSpineShape, tr("The path from the back to the front."),
                             { option("straight", tr("Straight"), tr("A straight line along the normal.")),
                               option("curved", tr("Curved"), tr("A curve leaving the back and arriving at the front along their normals.")),
@@ -1544,6 +1551,7 @@ GeoPolyExtrude::initializeKnobs()
                                      tr("The first polyline or polygon of the Spine input, moved to start at each front's centre.")) });
 
     page = createKnob<KnobPage>(tr("Transform").toStdString());
+    parent = page;
     _transformExtrudedFront = addBool(tr("Transform Extruded Front"), kGeoPolyExtrudeParamTransformExtrudedFront,
                                       tr("Moves, turns and scales the front on top of Distance and Twist."), false);
     _transformSpace = addChoice(tr("Transform Space"), kGeoPolyExtrudeParamTransformSpace, tr("The frame the front transform is in."),
@@ -1558,6 +1566,9 @@ GeoPolyExtrude::initializeKnobs()
     _shear = addDouble(tr("Shear"), kGeoPolyExtrudeParamShear, tr("Shear of X by Y, X by Z and Y by Z, applied after the scale."), 3, 0.);
     _pivotTranslate = addDouble(tr("Pivot Translate"), kGeoPolyExtrudeParamPivotTranslate, tr("The point the rotation and scale are about, in the front's own frame in Local space."), 3, 0.);
     _pivotRotation = addDouble(tr("Pivot Rotation"), kGeoPolyExtrudeParamPivotRotation, tr("Turns the axes the scale, rotation and move are along, in degrees, in Rotate Order."), 3, 0.);
+
+    const KnobGroupPtr preTransformGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Pre-Transform"), "preTransform", false);
+    parent = preTransformGroup;
     _preTransformOrder = addChoice(tr("Pre-Transform Order"), kGeoPolyExtrudeParamPreTransformOrder,
                                    tr("The order the pre-transform's scale, rotate and translate apply in. The pre-transform applies before the transform."),
                                    transformOrderOptions());
@@ -1569,6 +1580,7 @@ GeoPolyExtrude::initializeKnobs()
     _preShear = addDouble(tr("Pre-Shear"), kGeoPolyExtrudeParamPreShear, tr("The pre-transform's shear of X by Y, X by Z and Y by Z."), 3, 0.);
 
     page = createKnob<KnobPage>(tr("Output").toStdString());
+    parent = page;
     _outputFront = addBool(tr("Output Front"), kGeoPolyExtrudeParamOutputFront, tr("Keeps the moved polygons. No effect on edges."), true);
     _useFrontGroup = addBool(tr("Use Front Group"), kGeoPolyExtrudeParamUseFrontGroup, tr("Puts the front polygons in a primitive group."), false);
     _frontGroup = addString(tr("Front Group"), kGeoPolyExtrudeParamFrontGroup, tr("The front polygons' group."), "extrudeFront");
@@ -1579,6 +1591,8 @@ GeoPolyExtrude::initializeKnobs()
     _outputSide = addBool(tr("Output Side"), kGeoPolyExtrudeParamOutputSide, tr("Joins the boundary of each front to where it came from with side polygons."), true);
     _useSideGroup = addBool(tr("Use Side Group"), kGeoPolyExtrudeParamUseSideGroup, tr("Puts the side polygons in a primitive group."), false);
     _sideGroup = addString(tr("Side Group"), kGeoPolyExtrudeParamSideGroup, tr("The side polygons' group."), "extrudeSide");
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "boundaryGroupsSeparator");
     _useFrontBoundaryGroup = addBool(tr("Use Front Boundary Group"), kGeoPolyExtrudeParamUseFrontBoundaryGroup,
                                      tr("Puts the edges between the front and the sides in an edge group. Empty when neither the front nor the sides are output."),
                                      false);
@@ -1586,6 +1600,9 @@ GeoPolyExtrude::initializeKnobs()
     _useBackBoundaryGroup = addBool(tr("Use Back Boundary Group"), kGeoPolyExtrudeParamUseBackBoundaryGroup,
                                     tr("Puts the edges where the sides meet the original geometry in an edge group."), false);
     _backBoundaryGroup = addString(tr("Back Boundary Group"), kGeoPolyExtrudeParamBackBoundaryGroup, tr("The back boundary edges' group."), "extrudeBackSeam");
+
+    const KnobGroupPtr groupCopyingGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Group Copying"), "groupCopying", false);
+    parent = groupCopyingGroup;
     _preserveGroups = addBool(tr("Preserve Groups"), kGeoPolyExtrudeParamPreserveGroups,
                               tr("Adds to output groups that already exist instead of emptying them first."), true);
     _copyEdgeGroups = addBool(tr("Copy Edge Groups"), kGeoPolyExtrudeParamCopyEdgeGroups,
@@ -1596,10 +1613,16 @@ GeoPolyExtrude::initializeKnobs()
                                    tr("Adds the new back and side polygons to the primitive groups of the polygon they come from. "
                                       "The front polygons are the original polygons and keep their groups."),
                                    false);
+
+    const KnobGroupPtr insetLimitGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Inset Limit"), "insetLimit", false);
+    parent = insetLimitGroup;
     _limitInsetting = addBool(tr("Limit Insetting"), kGeoPolyExtrudeParamLimitInsetting,
                               tr("Stops Inset where a boundary edge of the front would shrink to nothing, so the front never turns inside out."), true);
     _useCommonLimit = addBool(tr("Use Common Limit"), kGeoPolyExtrudeParamUseCommonLimit,
                               tr("Stops every front at the smallest front's limit, so all fronts inset by the same amount."), true);
+
+    const KnobGroupPtr normalsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Normals"), "normals", false);
+    parent = normalsGroup;
     _addVertexNormals = addBool(tr("Add Vertex Normals"), kGeoPolyExtrudeParamAddVertexNormals,
                                 tr("Gives the extruded polygons vertex normals, cusped at sharp edges."), false);
     KnobDoublePtr cuspAngle = addDouble(tr("Cusp Angle"), kGeoPolyExtrudeParamCuspAngle,
@@ -1611,6 +1634,9 @@ GeoPolyExtrude::initializeKnobs()
                                  tr("Always gives the edges between the front and the sides separate normals."), true);
     _cuspBackBoundary = addBool(tr("Cusp All Back Boundary Edges"), kGeoPolyExtrudeParamCuspBackBoundary,
                                 tr("Always gives the edges between the back and the sides separate normals."), true);
+
+    const KnobGroupPtr uvsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("UVs"), "uvs", false);
+    parent = uvsGroup;
     _generateSideUVs = addBool(tr("Generate Unwrapped Texture Coordinates for Sides"), kGeoPolyExtrudeParamGenerateSideUVs,
                                tr("Gives the side polygons texture coordinates laid out flat."), true);
     _uvStyle = addChoice(tr("Style"), kGeoPolyExtrudeParamUVStyle, tr("How the side texture coordinates are laid out."),
@@ -1623,6 +1649,10 @@ GeoPolyExtrude::initializeKnobs()
                              option("matchIncidentUVScale", tr("Match Incident UV Scale"), tr("The scale of the texture coordinates of the polygons around them.")) });
 
     page = createKnob<KnobPage>(tr("Spine").toStdString());
+    parent = page;
+    const KnobGroupPtr spineCurveGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Spine Curve"), "spineCurve", true);
+    parent = spineCurveGroup;
+    _spineCurveGroup = spineCurveGroup;
     _frontMagnitude = addDouble(tr("Front Magnitude"), kGeoPolyExtrudeParamFrontMagnitude, tr("How far the curved spine follows the front's normal, as a fraction of the distance from the back to the front."), 1, 1.);
     _backMagnitude = addDouble(tr("Back Magnitude"), kGeoPolyExtrudeParamBackMagnitude, tr("How far the curved spine follows the back's normal, as a fraction of the distance from the back to the front."), 1, 1.);
     _frontStiffness = addDouble(tr("Front Stiffness"), kGeoPolyExtrudeParamFrontStiffness, tr("Pulls the curved spine's direction at the front from the front's normal towards the straight line from the back; 1 arrives along that line."), 1, 0.);
@@ -1630,12 +1660,18 @@ GeoPolyExtrude::initializeKnobs()
     _spacing = addChoice(tr("Spacing"), kGeoPolyExtrudeParamSpacing, tr("How the divisions are spread along the spine."),
                          { option("uniform", tr("Uniform"), tr("Equal steps of length along the spine.")),
                            option("curvatureSensitive", tr("Curvature Sensitive"), tr("Closer steps where the spine bends more.")) });
+
+    const KnobGroupPtr spineInputGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Spine Input"), "spineInput", true);
+    _spineInputGroup = spineInputGroup;
+    parent = spineInputGroup;
     _reverseDirection = addBool(tr("Reverse Direction"), kGeoPolyExtrudeParamReverseDirection, tr("Runs the spine curve from its end to its start."), false);
     _axialRotation = addDouble(tr("Axial Rotation"), kGeoPolyExtrudeParamAxialRotation, tr("Turns the spine curve about its starting direction, in degrees."), 1, 0.);
     _frontBlend = addDouble(tr("Front Blend"), kGeoPolyExtrudeParamFrontBlend, tr("The fraction of the spine curve, at its end, over which the extrusion turns from the curve's direction to the front's own normal, turned by the front transform. 0 follows the curve to the end."), 1, 0.1);
     _backBlend = addDouble(tr("Back Blend"), kGeoPolyExtrudeParamBackBlend, tr("The fraction of the spine curve, at its start, over which the extrusion turns from the original polygons' normal to the curve's direction. 0 follows the curve from the start."), 1, 0.1);
 
     page = createKnob<KnobPage>(tr("Local Control").toStdString());
+    parent = page;
+    GeoAttribOps::geoOpsAddSeparator(this, page, "thicknessSeparator", tr("Thickness"));
     _thicknessScale = addDouble(tr("Thickness Scale"), kGeoPolyExtrudeParamThicknessScale, tr("Multiplies the thickness of the extrusion along the spine."), 1, 1.);
     _useThicknessAttribute = addBool(tr("Use Thickness Attribute"), kGeoPolyExtrudeParamUseThicknessAttribute,
                                      tr("With Curve From Second Input, multiplies the thickness by a point attribute of the spine curve, where it has one."), true);
@@ -1643,6 +1679,8 @@ GeoPolyExtrude::initializeKnobs()
     _useThicknessRamp = addBool(tr("Thickness Ramp"), kGeoPolyExtrudeParamUseThicknessRamp, tr("Shapes the thickness along the extrusion with Thickness Ramp Curve."), true);
     _thicknessRamp = addRamp(tr("Thickness Ramp Curve"), kGeoPolyExtrudeParamThicknessRampCurve,
                              tr("The thickness from the back (left) to the front (right), scaled by twice the curve's value: 0.5 keeps it unchanged and 0.25 halves it."));
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "twistSeparator", tr("Twist"));
     _rangeHalfWidth = addDouble(tr("Range Half-Width"), kGeoPolyExtrudeParamRangeHalfWidth,
                                 tr("The twist, in degrees, that the twist ramp's top and the twist attribute's 1 stand for."), 1, 180.);
     _useTwistAttribute = addBool(tr("Use Twist Attribute"), kGeoPolyExtrudeParamUseTwistAttribute, tr("With Curve From Second Input, adds a point attribute of the spine curve, times Range Half-Width, to the twist, where it has one."), true);
@@ -1651,6 +1689,7 @@ GeoPolyExtrude::initializeKnobs()
     _localTwistRamp = addRamp(tr("Local Twist Ramp Curve"), kGeoPolyExtrudeParamLocalTwistRampCurve,
                               tr("The twist from the back (left) to the front (right); 0.5 is none, below twists one way and above the other."));
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "scalesSeparator", tr("Scales"));
     _useDistanceScale = addBool(tr("Use Distance Scale"), kGeoPolyExtrudeParamUseDistanceScale, tr("Multiplies Distance by a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
     _distanceScale = addString(tr("Distance Scale"), kGeoPolyExtrudeParamDistanceScale, tr("The distance scale attribute."), "zscale");
     _useInsetScale = addBool(tr("Use Inset Scale"), kGeoPolyExtrudeParamUseInsetScale, tr("Multiplies Inset by a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
@@ -1659,6 +1698,8 @@ GeoPolyExtrude::initializeKnobs()
     _twistScale = addString(tr("Twist Scale"), kGeoPolyExtrudeParamTwistScale, tr("The twist scale attribute."), "twistscale");
     _useDivisionsScale = addBool(tr("Use Divisions Scale"), kGeoPolyExtrudeParamUseDivisionsScale, tr("Multiplies Divisions by a primitive attribute, averaged over each front, or a point attribute when the primitives have none; rounded, at least 1."), false);
     _divisionsScale = addString(tr("Divisions Scale"), kGeoPolyExtrudeParamDivisionsScale, tr("The divisions scale attribute."), "divsscale");
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "frameSeparator", tr("Frame"));
     _useXDirection = addBool(tr("Use X Direction"), kGeoPolyExtrudeParamUseXDirection, tr("Reads each front's local X axis from a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
     _xDirection = addString(tr("X Direction"), kGeoPolyExtrudeParamXDirection, tr("The local X axis attribute."), "localx");
     _useZDirection = addBool(tr("Use Z Direction"), kGeoPolyExtrudeParamUseZDirection, tr("Reads each front's local Z axis, the extrusion direction, from a primitive attribute, averaged over each front, or a point attribute when the primitives have none."), false);
@@ -1746,15 +1787,11 @@ GeoPolyExtrude::updateVisibility()
     enable(_uvScaling.lock(), uvs);
 
     const int spine = choice(_spineShape);
-    const bool curved = spine != (int)eGeoPolyExtrudeSpineStraight;
-    const bool external = spine == (int)eGeoPolyExtrudeSpineFromSecondInput;
-    for (const KnobIPtr& k : { KnobIPtr(_frontMagnitude.lock()), KnobIPtr(_backMagnitude.lock()), KnobIPtr(_frontStiffness.lock()),
-                               KnobIPtr(_backStiffness.lock()), KnobIPtr(_spacing.lock()) }) {
-        enable(k, curved);
+    if (const KnobGroupPtr spineCurve = _spineCurveGroup.lock()) {
+        spineCurve->setSecret(spine == (int)eGeoPolyExtrudeSpineStraight);
     }
-    for (const KnobIPtr& k : { KnobIPtr(_reverseDirection.lock()), KnobIPtr(_axialRotation.lock()), KnobIPtr(_frontBlend.lock()),
-                               KnobIPtr(_backBlend.lock()) }) {
-        enable(k, external);
+    if (const KnobGroupPtr spineInput = _spineInputGroup.lock()) {
+        spineInput->setSecret(spine != (int)eGeoPolyExtrudeSpineFromSecondInput);
     }
 }
 

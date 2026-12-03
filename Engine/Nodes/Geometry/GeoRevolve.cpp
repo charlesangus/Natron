@@ -42,6 +42,7 @@
 #include "Engine/Geo/GeoCurveArc.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -426,6 +427,7 @@ GeoRevolve::initializeKnobs()
     page->addKnob(group);
     _group = group;
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "axisSeparator");
     KnobDoublePtr origin = createKnob<KnobDouble>(tr("Origin").toStdString(), 3);
     origin->setName(kGeoRevolveParamOrigin);
     origin->setHintToolTip(tr("A point on the axis of revolution.").toStdString());
@@ -449,6 +451,7 @@ GeoRevolve::initializeKnobs()
     page->addKnob(direction);
     _direction = direction;
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "angleSeparator");
     KnobIntPtr divisions = createKnob<KnobInt>(tr("Divisions").toStdString());
     divisions->setName(kGeoRevolveParamDivisions);
     divisions->setHintToolTip(tr("The steps the turn from the start angle to the end angle is cut into.").toStdString());
@@ -478,6 +481,7 @@ GeoRevolve::initializeKnobs()
     page->addKnob(endAngle);
     _endAngle = endAngle;
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "outputSeparator");
     KnobChoicePtr type = createKnob<KnobChoice>(tr("Revolve Type").toStdString());
     type->setName(kGeoRevolveParamRevolveType);
     type->setHintToolTip(tr("Whether a whole turn joins up.").toStdString());

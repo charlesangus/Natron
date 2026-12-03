@@ -181,6 +181,8 @@ private:
     KnobIntWPtr _order;
     KnobDoubleWPtr _falloff;
     KnobChoiceWPtr _mode;
+    KnobGroupWPtr _latticeGroup;
+    KnobGroupWPtr _pointsGroup;
     KnobStringWPtr _restGroup;
     KnobChoiceWPtr _kernelFunction;
     KnobDoubleWPtr _radius;

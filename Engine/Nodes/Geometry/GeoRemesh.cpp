@@ -51,6 +51,7 @@
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 
@@ -2393,28 +2394,29 @@ void
 GeoRemesh::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+    GeoAttribOps::GeoOpsKnobParent parent = page;
 
-    auto makeString = [this, &page](const QString& label, const char* name, const QString& toolTip, const std::string& defaultValue) {
+    auto makeString = [this, &parent](const QString& label, const char* name, const QString& toolTip, const std::string& defaultValue) {
         KnobStringPtr knob = createKnob<KnobString>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto makeToggle = [this, &page](const QString& label, const char* name, const QString& toolTip, bool defaultValue) {
+    auto makeToggle = [this, &parent](const QString& label, const char* name, const QString& toolTip, bool defaultValue) {
         KnobBoolPtr knob = createKnob<KnobBool>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto makeDouble = [this, &page](const QString& label, const char* name, const QString& toolTip, double defaultValue, double displayMaximum) {
+    auto makeDouble = [this, &parent](const QString& label, const char* name, const QString& toolTip, double defaultValue, double displayMaximum) {
         KnobDoublePtr knob = createKnob<KnobDouble>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
@@ -2422,18 +2424,18 @@ GeoRemesh::initializeKnobs()
         knob->setMinimum(0.);
         knob->setDisplayMinimum(0.);
         knob->setDisplayMaximum(displayMaximum);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
-    auto makeChoice = [this, &page](const QString& label, const char* name, const QString& toolTip, const std::vector<ChoiceOption>& options, int defaultValue) {
+    auto makeChoice = [this, &parent](const QString& label, const char* name, const QString& toolTip, const std::vector<ChoiceOption>& options, int defaultValue) {
         KnobChoicePtr knob = createKnob<KnobChoice>(label.toStdString());
         knob->setName(name);
         knob->setHintToolTip(toolTip.toStdString());
         knob->populateChoices(options);
         knob->setDefaultValue(defaultValue);
         knob->setAnimationEnabled(false);
-        page->addKnob(knob);
+        parent.addKnob(knob);
 
         return knob;
     };
@@ -2442,37 +2444,8 @@ GeoRemesh::initializeKnobs()
                         tr("The polygons to remesh, as a group pattern: group names, element numbers, @attribute comparisons, ! and ^. Empty "
                            "remeshes every polygon."),
                         std::string());
-    _hardEdgesGroup = makeString(tr("Hard Edges Group"), kGeoRemeshParamHardEdgesGroup,
-                                 tr("Edges kept as lines in the output, as an edge pattern (point paths such as p3-4-5, edge groups). They may "
-                                    "be split into shorter edges but their shape stays. Empty hardens none."),
-                                 std::string());
-    _hardPointsGroup = makeString(tr("Hard Points Group"), kGeoRemeshParamHardPointsGroup,
-                                  tr("Points kept exactly where they are in the output, as a point group pattern. Empty keeps none."), std::string());
-    _hardenByAngle = makeToggle(tr("Harden By Angle"), kGeoRemeshParamHardenByAngle,
-                                tr("Also harden every edge whose two polygons meet at more than Hard Angle."), true);
-    _hardAngle = makeDouble(tr("Hard Angle"), kGeoRemeshParamHardAngle,
-                            tr("In degrees. With Harden By Angle, edges whose polygons turn by more than this are hard. A point where a "
-                               "boundary or a line of hard edges turns by more than this stays where it is, as a corner."),
-                            60., 180.);
-    if (const KnobDoublePtr knob = _hardAngle.lock()) {
-        knob->setMaximum(180.);
-    }
-    _preserveBoundary = makeToggle(tr("Preserve Boundary"), kGeoRemeshParamPreserveBoundary,
-                                   tr("Keep unshared edges as lines the new points slide along. Off lets the boundary move and smooth with the "
-                                      "rest of the surface."),
-                                   true);
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("resample", tr("Resample").toStdString(),
-                                       tr("Keep uv seams as hard lines, resampled into edges of the target size.").toStdString()));
-        options.push_back(ChoiceOption("harden", tr("Harden").toStdString(),
-                                       tr("Keep the edges of uv seams exactly as they are: they are not split and their points do not move.").toStdString()));
-        _uvSeams = makeChoice(tr("UV Seams"), kGeoRemeshParamUVSeams,
-                              tr("What to do with uv seams, edges where UV Attribute differs between the polygons on either side. A seam "
-                                 "in any other vertex attribute is always kept as a hard line and resampled."),
-                              options, static_cast<int>(eGeoRemeshUVSeamsResample));
-    }
-    _uvAttribute = makeString(tr("UV Attribute"), kGeoRemeshParamUVAttribute, tr("The vertex attribute whose seams Harden keeps exactly."), "uv");
+
+    GeoAttribOps::geoOpsAddSeparator(this, page, "iterationsSeparator");
     {
         KnobIntPtr knob = createKnob<KnobInt>(tr("Iterations").toStdString());
         knob->setName(kGeoRemeshParamIterations);
@@ -2495,34 +2468,9 @@ GeoRemesh::initializeKnobs()
     if (const KnobDoublePtr knob = _smoothing.lock()) {
         knob->setMaximum(1.);
     }
-    _boundaryDeviation = makeDouble(tr("Boundary Deviation"), kGeoRemeshParamBoundaryDeviation,
-                                    tr("How much detail of boundaries and hard edge lines to keep. A point whose line turns by more than this "
-                                       "times the line's average turn stays where it is. Lower keeps more detail."),
-                                    2., 10.);
-    {
-        std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption("uniform", tr("Uniform").toStdString(), tr("Use Boundary Deviation everywhere.").toStdString()));
-        options.push_back(ChoiceOption("scaleByAttribute", tr("Scale By Attribute").toStdString(),
-                                       tr("Multiply Boundary Deviation by Boundary Deviation Attribute at each point.").toStdString()));
-        _boundaryDeviationMode = makeChoice(tr("Boundary Deviation Mode"), kGeoRemeshParamBoundaryDeviationMode,
-                                            tr("Whether Boundary Deviation is the same everywhere or scaled per point."), options,
-                                            static_cast<int>(eGeoRemeshBoundaryDeviationUniform));
-    }
-    _boundaryDeviationAttribute = makeString(tr("Boundary Deviation Attribute"), kGeoRemeshParamBoundaryDeviationAttribute,
-                                             tr("A numeric point attribute whose first component scales Boundary Deviation."), std::string());
-    _useInputPointsOnly = makeToggle(tr("Use Input Points Only"), kGeoRemeshParamUseInputPointsOnly,
-                                     tr("Only remove points and flip edges: every output point is an input point, unmoved. This limits how good "
-                                        "the triangles can get."),
-                                     false);
-    _detachFromNongroupGeometry = makeToggle(tr("Detach From Nongroup Geometry"), kGeoRemeshParamDetachFromNongroupGeometry,
-                                             tr("Cut the remeshed polygons free of the polygons outside the group. Off keeps them connected: the "
-                                                "points they share stay put, and polygons outside the group gain the points added along their "
-                                                "shared edges."),
-                                             false);
-    _recomputeNormals = makeToggle(tr("Recompute Normals"), kGeoRemeshParamRecomputeNormals,
-                                   tr("Compute new normals N for the remeshed triangles, on the class the input's N is on (vertices when it "
-                                      "has none), keeping edges sharper than Hard Angle hard. Off interpolates N like any other attribute."),
-                                   true);
+
+    const KnobGroupPtr elementSizeGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Element Size"), "elementSize", true);
+    parent = elementSizeGroup;
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("uniform", tr("Uniform").toStdString(), tr("Aim for Target Size everywhere.").toStdString()));
@@ -2549,6 +2497,9 @@ GeoRemesh::initializeKnobs()
                                "Attribute. Small sizes spread out to their neighbours to honour it; 0 makes every edge as short as the "
                                "shortest."),
                             0.25, 1.);
+
+    const KnobGroupPtr sizeAttributesGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Size Attributes"), "sizeAttributes", false);
+    parent = sizeAttributesGroup;
     _meshSizeAttribute = makeString(tr("Mesh Size Attribute"), kGeoRemeshParamMeshSizeAttribute,
                                     tr("A numeric point attribute giving the edge length wanted at each input point, in place of Target Size "
                                        "or the curvature. Empty uses none."),
@@ -2557,6 +2508,75 @@ GeoRemesh::initializeKnobs()
                                    tr("A numeric point attribute giving the shortest edge length allowed at each input point."), std::string());
     _maxSizeAttribute = makeString(tr("Max Size Attribute"), kGeoRemeshParamMaxSizeAttribute,
                                    tr("A numeric point attribute giving the longest edge length allowed at each input point."), std::string());
+
+    const KnobGroupPtr constraintsGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Constraints"), "constraints", false);
+    parent = constraintsGroup;
+    _hardEdgesGroup = makeString(tr("Hard Edges Group"), kGeoRemeshParamHardEdgesGroup,
+                                 tr("Edges kept as lines in the output, as an edge pattern (point paths such as p3-4-5, edge groups). They may "
+                                    "be split into shorter edges but their shape stays. Empty hardens none."),
+                                 std::string());
+    _hardPointsGroup = makeString(tr("Hard Points Group"), kGeoRemeshParamHardPointsGroup,
+                                  tr("Points kept exactly where they are in the output, as a point group pattern. Empty keeps none."), std::string());
+    _hardenByAngle = makeToggle(tr("Harden By Angle"), kGeoRemeshParamHardenByAngle,
+                                tr("Also harden every edge whose two polygons meet at more than Hard Angle."), true);
+    _hardAngle = makeDouble(tr("Hard Angle"), kGeoRemeshParamHardAngle,
+                            tr("In degrees. With Harden By Angle, edges whose polygons turn by more than this are hard. A point where a "
+                               "boundary or a line of hard edges turns by more than this stays where it is, as a corner."),
+                            60., 180.);
+    if (const KnobDoublePtr knob = _hardAngle.lock()) {
+        knob->setMaximum(180.);
+    }
+    GeoAttribOps::geoOpsAddSeparator(this, constraintsGroup, "boundarySeparator");
+    _preserveBoundary = makeToggle(tr("Preserve Boundary"), kGeoRemeshParamPreserveBoundary,
+                                   tr("Keep unshared edges as lines the new points slide along. Off lets the boundary move and smooth with the "
+                                      "rest of the surface."),
+                                   true);
+    _boundaryDeviation = makeDouble(tr("Boundary Deviation"), kGeoRemeshParamBoundaryDeviation,
+                                    tr("How much detail of boundaries and hard edge lines to keep. A point whose line turns by more than this "
+                                       "times the line's average turn stays where it is. Lower keeps more detail."),
+                                    2., 10.);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("uniform", tr("Uniform").toStdString(), tr("Use Boundary Deviation everywhere.").toStdString()));
+        options.push_back(ChoiceOption("scaleByAttribute", tr("Scale By Attribute").toStdString(),
+                                       tr("Multiply Boundary Deviation by Boundary Deviation Attribute at each point.").toStdString()));
+        _boundaryDeviationMode = makeChoice(tr("Boundary Deviation Mode"), kGeoRemeshParamBoundaryDeviationMode,
+                                            tr("Whether Boundary Deviation is the same everywhere or scaled per point."), options,
+                                            static_cast<int>(eGeoRemeshBoundaryDeviationUniform));
+    }
+    _boundaryDeviationAttribute = makeString(tr("Boundary Deviation Attribute"), kGeoRemeshParamBoundaryDeviationAttribute,
+                                             tr("A numeric point attribute whose first component scales Boundary Deviation."), std::string());
+    GeoAttribOps::geoOpsAddSeparator(this, constraintsGroup, "uvSeamsSeparator");
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("resample", tr("Resample").toStdString(),
+                                       tr("Keep uv seams as hard lines, resampled into edges of the target size.").toStdString()));
+        options.push_back(ChoiceOption("harden", tr("Harden").toStdString(),
+                                       tr("Keep the edges of uv seams exactly as they are: they are not split and their points do not move.").toStdString()));
+        _uvSeams = makeChoice(tr("UV Seams"), kGeoRemeshParamUVSeams,
+                              tr("What to do with uv seams, edges where UV Attribute differs between the polygons on either side. A seam "
+                                 "in any other vertex attribute is always kept as a hard line and resampled."),
+                              options, static_cast<int>(eGeoRemeshUVSeamsResample));
+    }
+    _uvAttribute = makeString(tr("UV Attribute"), kGeoRemeshParamUVAttribute, tr("The vertex attribute whose seams Harden keeps exactly."), "uv");
+    GeoAttribOps::geoOpsAddSeparator(this, constraintsGroup, "inputPointsSeparator");
+    _useInputPointsOnly = makeToggle(tr("Use Input Points Only"), kGeoRemeshParamUseInputPointsOnly,
+                                     tr("Only remove points and flip edges: every output point is an input point, unmoved. This limits how good "
+                                        "the triangles can get."),
+                                     false);
+    _detachFromNongroupGeometry = makeToggle(tr("Detach From Nongroup Geometry"), kGeoRemeshParamDetachFromNongroupGeometry,
+                                             tr("Cut the remeshed polygons free of the polygons outside the group. Off keeps them connected: the "
+                                                "points they share stay put, and polygons outside the group gain the points added along their "
+                                                "shared edges."),
+                                             false);
+
+    const KnobGroupPtr outputGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Output"), "output", false);
+    parent = outputGroup;
+    _recomputeNormals = makeToggle(tr("Recompute Normals"), kGeoRemeshParamRecomputeNormals,
+                                   tr("Compute new normals N for the remeshed triangles, on the class the input's N is on (vertices when it "
+                                      "has none), keeping edges sharper than Hard Angle hard. Off interpolates N like any other attribute."),
+                                   true);
+    GeoAttribOps::geoOpsAddSeparator(this, outputGroup, "outputNamesSeparator");
     _outputHardEdges = makeToggle(tr("Output Hard Edges"), kGeoRemeshParamOutputHardEdges,
                                   tr("Write the hard edges of the output, boundaries and hardened uv seams included, to an edge group."),
                                   false);
@@ -2595,6 +2615,7 @@ GeoRemesh::updateEnabled()
     const bool adaptive = choice(_edgeLengths) == static_cast<int>(eGeoRemeshEdgeLengthsAdaptive);
     enable(_uvAttribute, choice(_uvSeams) == static_cast<int>(eGeoRemeshUVSeamsHarden));
     enable(_boundaryDeviationAttribute, choice(_boundaryDeviationMode) == static_cast<int>(eGeoRemeshBoundaryDeviationScaleByAttribute));
+    enable(_hardAngle, on(_hardenByAngle));
     enable(_smoothing, !on(_useInputPointsOnly));
     enable(_targetSize, !adaptive);
     enable(_useMaxSize, adaptive);
@@ -2628,7 +2649,7 @@ GeoRemesh::knobChanged(KnobI* k,
             return true;
         }
     }
-    for (const KnobBoolWPtr& weak : { _useInputPointsOnly, _useMaxSize, _useMinSize, _outputHardEdges, _outputMeshSize, _outputMeshQuality }) {
+    for (const KnobBoolWPtr& weak : { _hardenByAngle, _useInputPointsOnly, _useMaxSize, _useMinSize, _outputHardEdges, _outputMeshSize, _outputMeshQuality }) {
         const KnobBoolPtr knob = weak.lock();
         if (knob && k == knob.get()) {
             updateEnabled();

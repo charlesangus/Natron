@@ -48,6 +48,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDShaderTweak.h"
+#include "Engine/Project.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/ViewIdx.h"
 
@@ -490,4 +491,91 @@ TEST_F(USDShaderTweakTest, AnAnimatedValueIsAuthoredAsTimeSamples)
     PXR_NS::SdfAttributeSpecHandle spec = layer->GetAttributeAtPath(PXR_NS::SdfPath("/Looks/A/Surface.inputs:roughness"));
     ASSERT_TRUE(bool(spec));
     EXPECT_GT(layer->GetNumTimeSamplesForPath(spec->GetPath()), 1u);
+}
+
+TEST_F(USDShaderTweakTest, AListEditThatRetypesARowMovesTheHash)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDSHADERTWEAK));
+    ASSERT_TRUE(node != nullptr);
+    std::shared_ptr<USDShaderTweak> effect = effectOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    const int id = effect->addTweak("Surface", "roughness", "float", std::vector<double> { 0.5 });
+    const U64 before = node->getHashValue();
+
+    KnobStringPtr list = getKnob<KnobString>(node, kUSDShaderTweakParamTweakList);
+    ASSERT_TRUE(list != nullptr);
+    list->setValue(std::to_string(id) + "\tcolor3f\n");
+    ASSERT_EQ(std::string("color3f"), effect->getTweakType(id));
+    EXPECT_NE(before, node->getHashValue());
+}
+
+TEST_F(USDShaderTweakTest, RowsValuesAndAnimationSurviveSaveAndLoad)
+{
+    NodePtr node = createTweak("/Looks/A");
+    ASSERT_TRUE(node != nullptr);
+    const std::string name = node->getScriptName();
+    std::shared_ptr<USDShaderTweak> effect = effectOf(node);
+    ASSERT_TRUE(effect != nullptr);
+    const int colour = effect->addTweak("Surface", "diffuseColor", "color3f", std::vector<double> { 0.5, 0.5, 0.5 });
+    const int scalar = effect->addTweak("Surface", "roughness", "float", std::vector<double> { 0.5 });
+    setMode(node, scalar, USDShaderTweak::eModeMultiply);
+    KnobColorPtr value = getKnob<KnobColor>(node, USDShaderTweak::getRowKnobName(colour, kUSDShaderTweakRowValue));
+    ASSERT_TRUE(value != nullptr);
+    value->setValueAtTime(1., 0.8, ViewSpec::all(), 0);
+    value->setValueAtTime(21., 0.1, ViewSpec::all(), 0);
+
+    ProjectPtr project = getApp()->getProject();
+    const QString dirPath = _dir.path() + QLatin1Char('/');
+    const QString fileName = QString::fromUtf8("shader-tweak.ntpz");
+    QString savedFilePath;
+    ASSERT_TRUE(project->saveProject(dirPath, fileName, &savedFilePath));
+
+    node.reset();
+    effect.reset();
+    value.reset();
+    _reader.reset();
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, fileName));
+
+    NodePtr loaded = project->getNodeByName(name);
+    ASSERT_TRUE(loaded != nullptr);
+    std::shared_ptr<USDShaderTweak> loadedEffect = effectOf(loaded);
+    ASSERT_TRUE(loadedEffect != nullptr);
+    ASSERT_EQ((std::vector<int> { colour, scalar }), loadedEffect->getTweakIds());
+    EXPECT_EQ(std::string("color3f"), loadedEffect->getTweakType(colour));
+    EXPECT_EQ(std::string("float"), loadedEffect->getTweakType(scalar));
+
+    // Each row's knobs exist once: the load fills the rows it built rather than adding more.
+    const std::string valueName = USDShaderTweak::getRowKnobName(colour, kUSDShaderTweakRowValue);
+    int named = 0;
+    for (const KnobIPtr& knob : loaded->getKnobs()) {
+        named += (knob && (knob->getName() == valueName)) ? 1 : 0;
+    }
+    EXPECT_EQ(1, named);
+
+    KnobColorPtr loadedValue = getKnob<KnobColor>(loaded, valueName);
+    ASSERT_TRUE(loadedValue != nullptr);
+    ASSERT_EQ(3, loadedValue->getDimension());
+    EXPECT_TRUE(loadedValue->isAnimated(0));
+    EXPECT_DOUBLE_EQ(0.8, loadedValue->getValueAtTime(1., 0));
+    EXPECT_DOUBLE_EQ(0.1, loadedValue->getValueAtTime(21., 0));
+    EXPECT_DOUBLE_EQ(0.5, loadedValue->getValue(1));
+    KnobStringPtr input = getKnob<KnobString>(loaded, USDShaderTweak::getRowKnobName(colour, kUSDShaderTweakRowInput));
+    ASSERT_TRUE(input != nullptr);
+    EXPECT_EQ(std::string("diffuseColor"), input->getValue());
+    KnobChoicePtr mode = getKnob<KnobChoice>(loaded, USDShaderTweak::getRowKnobName(scalar, kUSDShaderTweakRowMode));
+    ASSERT_TRUE(mode != nullptr);
+    EXPECT_EQ((int)USDShaderTweak::eModeMultiply, mode->getValue());
+    KnobDoublePtr scalarValue = getKnob<KnobDouble>(loaded, USDShaderTweak::getRowKnobName(scalar, kUSDShaderTweakRowValue));
+    ASSERT_TRUE(scalarValue != nullptr);
+    EXPECT_DOUBLE_EQ(0.5, scalarValue->getValue());
+
+    ScenePayload payload;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, evaluate(loaded, &payload));
+    PXR_NS::SdfLayerRefPtr layer = getTopLayer(payload);
+    ASSERT_TRUE(layer != nullptr);
+    EXPECT_GT(layer->GetNumTimeSamplesForPath(PXR_NS::SdfPath("/Looks/A/Surface.inputs:diffuseColor")), 1u);
+    PXR_NS::UsdStageRefPtr stage = SceneOps::compose(payload);
+    ASSERT_TRUE(stage != nullptr);
+    EXPECT_NEAR(0.2f, getInput<float>(stage, "/Looks/A/Surface", "roughness"), 1e-6);
 }

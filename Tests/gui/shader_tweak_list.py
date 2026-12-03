@@ -64,7 +64,7 @@ def Xform "Asset"
 try:
     from PySide6.QtCore import QMetaObject, Q_ARG, QTimer
     from PySide6.QtGui import QGuiApplication
-    from PySide6.QtWidgets import QApplication, QDialogButtonBox, QLabel, QLineEdit, QMessageBox, QScrollArea, QTreeWidget
+    from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QLabel, QLineEdit, QMessageBox, QScrollArea, QTreeWidget
     from pxr import Usd, UsdShade
 
     from guitest import OUT, check, class_name, close_all_panels, finish, plugin_problem, report, require, run, shot, widgets_of
@@ -75,7 +75,8 @@ try:
     asset_path = os.path.join(work_dir, "shader_tweak_asset.usda")
     with open(asset_path, "w") as f:
         f.write(ASSET)
-    project_path = os.path.join(work_dir, "shader_tweak_list.ntp")
+    # saveProjectAs() appends .ntpz to any other name, so the reopen must name the .ntpz.
+    project_path = os.path.join(work_dir, "shader_tweak_list.ntpz")
     if os.path.exists(project_path):
         os.remove(project_path)
 
@@ -141,8 +142,9 @@ try:
         if image is not None and image.save(path):
             report("SHOT " + path)
 
-    def read_stage():
-        """Flattens the tweak's scene to a fresh .usda under the work directory and opens it with pxr."""
+    def read_stage(first, last):
+        """Flattens the tweak's scene over frames first..last to a fresh .usda under the work directory and
+        opens it with pxr. The writer writes only the samples of the frames it renders."""
         counter[0] += 1
         path = os.path.join(work_dir, "shader_tweak_probe%d.usda" % counter[0])
         writer = app.getNode(names["probe"])
@@ -152,7 +154,7 @@ try:
         writer.getParam("filename").setValue(path)
         if os.path.exists(path):
             os.remove(path)
-        app.renderBlocking(writer, 1, 1)
+        app.renderBlocking(writer, int(first), int(last))
         return Usd.Stage.Open(path) if os.path.isfile(path) else None
 
     def diffuse(stage, frame):
@@ -232,8 +234,9 @@ try:
                 area.setMinimumHeight(min(content.sizeHint().height() + 4, 900))
         yield ("sleep", SETTLE_MS)
 
-    def answering(answer_box, call):
-        """Runs call() while a timer answers each modal question answer_box(box) recognises."""
+    def answering(answer_box, call, other_dialog=None):
+        """Runs call() while a timer answers each modal question answer_box(box) recognises, and hands any
+        other modal dialog to other_dialog(dialog)."""
         asked = []
 
         def answer_question():
@@ -242,6 +245,8 @@ try:
                 text = box.text()
                 if answer_box(box):
                     asked.append(text)
+            elif isinstance(box, QDialog) and other_dialog is not None:
+                other_dialog(box)
 
         timer = QTimer()
         timer.timeout.connect(answer_question)
@@ -267,11 +272,19 @@ try:
         require(reset, "reset the project (close it, keep the window)")
         del _held[:]
         yield ("sleep", SETTLE_MS)
+        require(os.path.isfile(project_path), "the saved project is at " + project_path)
+        refused = []
+
+        def refuse(dialog):
+            # An error the open reports; closing it keeps a failed open from hanging the run.
+            refused.append(" ".join(w.text() for w in dialog.findChildren(QLabel) if w.text()) or class_name(dialog))
+            dialog.done(0)
+
         reopened, asked = answering(lambda box: "auto-save" in box.text() and click(box, QMessageBox.StandardButton.No),
-                                    lambda: app.loadProject(project_path))
+                                    lambda: app.loadProject(project_path), refuse)
         if asked:
             report("NOTE declined an auto-save of the closed project (%r)" % asked[0])
-        require(reopened is not None, "reopen " + project_path)
+        require(reopened is not None, "reopen " + project_path, "; ".join(refused))
 
     def check_row(node, frame, label):
         value = node.getParam("tweak1Value")
@@ -291,10 +304,10 @@ try:
         check(near(at_end, BLUE), "%s: the Value is blue at frame %g (%r)" % (label, frame + ANIMATION_FRAMES, at_end))
 
     def check_scene(frame, label):
-        stage = read_stage()
+        later = frame + ANIMATION_FRAMES
+        stage = read_stage(frame, later)
         require(stage is not None, "%s: the probe writer flattened the tweaked scene" % label)
         check(near(diffuse(stage, frame), RED), "%s: diffuseColor is red at frame %g (%r)" % (label, frame, diffuse(stage, frame)))
-        later = frame + ANIMATION_FRAMES
         check(near(diffuse(stage, later), BLUE), "%s: diffuseColor is blue at frame %g (%r)" % (label, later, diffuse(stage, later)))
         roughness = UsdShade.Shader.Get(stage, SURFACE).GetInput("roughness").Get()
         check(roughness is not None and abs(roughness - 0.6) < 1e-6, "%s: roughness is untouched (%r)" % (label, roughness))

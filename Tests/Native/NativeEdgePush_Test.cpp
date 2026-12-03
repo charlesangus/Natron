@@ -98,14 +98,16 @@ pixelRoD(const NodePtr& node)
     return rod.toPixelEnclosing(0, 1.);
 }
 
+// byPassCache empties every cache before and after the render, the fill's too.
 bool
 renderRGBA(const NodePtr& node,
            const RectI& window,
-           RenderedPlane* plane)
+           RenderedPlane* plane,
+           bool byPassCache = true)
 {
     std::vector<RenderedPlane> planes;
     std::string error;
-    const bool ok = renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, window, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error);
+    const bool ok = renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, window, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &planes, &error, byPassCache);
     EXPECT_TRUE(ok) << error;
     if (!ok || (planes.size() != 1) || (planes[0].channels.size() != 4)) {
         return false;
@@ -762,12 +764,12 @@ TEST_F(NativeEdgePushTest, FillIsComputedOncePerFrame)
     const RectI rod = pixelRoD(node);
     const int half = (rod.y1 + rod.y2) / 2;
     RenderedPlane bottom, top, middle;
-    EXPECT_TRUE(renderRGBA(node, RectI(rod.x1, rod.y1, rod.x2, half), &bottom));
-    EXPECT_TRUE(renderRGBA(node, RectI(rod.x1, half, rod.x2, rod.y2), &top));
+    EXPECT_TRUE(renderRGBA(node, RectI(rod.x1, rod.y1, rod.x2, half), &bottom, false));
+    EXPECT_TRUE(renderRGBA(node, RectI(rod.x1, half, rod.x2, rod.y2), &top, false));
     EXPECT_EQ(1, computes.load()) << "keys:" << keys;
 
     EXPECT_TRUE(setKnobValues(node, kEdgeFillParamThreshold, { 0.5 }));
-    EXPECT_TRUE(renderRGBA(node, RectI(rod.x1 + 4, rod.y1 + 4, rod.x2 - 4, rod.y2 - 4), &middle));
+    EXPECT_TRUE(renderRGBA(node, RectI(rod.x1 + 4, rod.y1 + 4, rod.x2 - 4, rod.y2 - 4), &middle, false));
     EXPECT_EQ(2, computes.load()) << "keys:" << keys;
 
     RawNodeSupport::setFrameComputedHookForTests(std::function<void(const char*, U64)>());

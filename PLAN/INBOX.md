@@ -23,3 +23,9 @@ The user asked for volume support in the Natron Utility renderer as a follow-up:
 - from: bosley-executor
 
 MoonRay render suites time out at 300 s now and then on the remote gates: USDRenderMoonRayEveryShader4Test (m355-gate1, run 47020071146) and USDRenderMoonRayProjectionTest (m355-gate2, run 47027578722; passed on ctest's retry). Both trees match F2, where the same suites pass in about 60 s. The stack dump shows the render thread polling in `HydraRender::renderEngine` with an arras `SocketPeer::receive` blocked, and the MoonRay process idle (RenderDriver idle, ProcKeeper waiting): an intermittent hang between Natron and the out-of-process MoonRay, after a texture-open FATAL in the shard-4 case. Diagnose (arras message lost or render-complete not signalled), make a stalled MoonRay render fail fast with a message instead of hanging, and keep the UI cancellable. Will bite F2's PR CI.
+
+### 2026-12-03T08:00:00Z — change-request — VolumeRenderCycles.TheStageRateScalesTheVelocity is intermittent
+- refs: M648, F22, F2
+- from: bosley-executor
+
+`VolumeRender_Test.cpp:699` fails now and then on the remote gates: "the 24 a second shutter does not blur" (darkened24 4.7e-05 against 0.05 × stillTrail; engine "fresh, converged"). Seen on m355-gate3 (run 47036126484, F2 base) and f22-r4c (run 47039177116), while m716-gate2 (47036585896, F2 base, same hour) passed it. Neither change touches volume velocity or Cycles motion blur. Find why the 24 fps shutter render sometimes has no motion blur (velocity field or shutter not applied on a fresh engine, a race with the stage rate edit, or a converged render taken before the edit lands), and make the test deterministic.

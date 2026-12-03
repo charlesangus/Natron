@@ -281,12 +281,6 @@ private:
     // Invalidates the node's data-kind cache when the Output knob has moved the kind.
     void refreshOutputDataKind();
 
-    // The channels of a deep output over spec's declared layers, each as its name in the output and
-    // the name of the delegate's deep channel that fills it: R, G, B and A, then those layers'; A alone when opacityOnly.
-    static void deepChannelPlan(const SpecAovs* spec,
-                                bool opacityOnly,
-                                std::vector<std::pair<std::string, std::string>>* plan);
-
     // Keeps a loaded renderer that is not installed as an entry of its own, so the project keeps it.
     void keepLoadedRenderer();
 
@@ -304,6 +298,12 @@ private:
     struct ActiveSettings;
 
     struct SpecAovs;
+
+    // The channels of a deep output over spec's declared layers, each as its name in the output and
+    // the name of the delegate's deep channel that fills it: R, G, B and A, then those layers'; A alone when opacityOnly.
+    static void deepChannelPlan(const SpecAovs* spec,
+                                bool opacityOnly,
+                                std::vector<std::pair<std::string, std::string>>* plan);
 
     typedef std::pair<double, int> FrameKey;
 

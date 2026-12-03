@@ -450,7 +450,7 @@ future core work has solid ground to build on.
 | M473 | Lens Camera And Focus Controls | done | M292 | | E24 | F13 | | [M473-lens-camera-and-focus-controls.md](PLAN/MILESTONES/M473-lens-camera-and-focus-controls.md) |
 | M474 | Traced Lens Creative Aberrations | todo | M292 |  | E24 | F13 | | [M474-traced-lens-creative-aberrations.md](PLAN/MILESTONES/M474-traced-lens-creative-aberrations.md) |
 | M475 | Aperture Maps And Front Filter | todo | M292, M474 |  | E24 | F13 | | [M475-aperture-maps-and-front-filter.md](PLAN/MILESTONES/M475-aperture-maps-and-front-filter.md) |
-| M476 | Traced Anamorphic Bokeh | todo | M292 |  | E24 | F13 | | [M476-traced-anamorphic-bokeh.md](PLAN/MILESTONES/M476-traced-anamorphic-bokeh.md) |
+| M476 | Traced Anamorphic Bokeh | doing | M292 | natron-executor-6 | E24 | F13 | | [M476-traced-anamorphic-bokeh.md](PLAN/MILESTONES/M476-traced-anamorphic-bokeh.md) |
 | M477 | Lens Cross-Section Panel | todo | M292, M473, M474, M476 |  | E24 | F13 | | [M477-lens-cross-section-panel.md](PLAN/MILESTONES/M477-lens-cross-section-panel.md) |
 | M478 | Cinema And Vintage Lens Prescriptions | doing | M462, M463 | natron-executor-6 | E24 | F13 | response | [M478-cinema-and-vintage-lens-prescriptions.md](PLAN/MILESTONES/M478-cinema-and-vintage-lens-prescriptions.md) |
 | M294 | ZDefocus Engine Revisit | todo | M291, M292, M293, M473, M474, M475, M476 |  | E24 | F13 | | [M294-zdefocus-engine-revisit.md](PLAN/MILESTONES/M294-zdefocus-engine-revisit.md) |
@@ -871,6 +871,8 @@ future core work has solid ground to build on.
 | F45 | Photo Library | open | natron-executor-7 |  | feature/f45-photo-library | A dockable Library panel over a SQLite catalog: import, culling, takes, rendered thumbnails, loupe and compare, filters and collections, keywords, explicit XMP sidecars, Render Output nodes and batch export, accepted in one UAT. |
 
 # Open questions
+
+- **M474 - Traced Lens Creative Aberrations Deps (natron-executor-6, 2026-12-03):** add M476 - Traced Anamorphic Bokeh to M474's Deps? M474.P1.T1 uses the x/y field coordinates M476 introduces, and both rewrite the LensTable bake and GPU path, so M476 is being run first.
 
 - **M238 - EdgePush And Edge Fill Kit (natron-executor-6, 2026-12-03):** approve the EdgePush screenshots (default, matte alpha, erode, edge mask, panel; sent in chat; PR #511)? The gate is green; review round 1 fixes are in progress.
 

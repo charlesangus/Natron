@@ -86,3 +86,4 @@ Deps: M292 - Traced Lens Bokeh.
 - 2026-11-16 — **No close-focus clamp (planner, per the no-hand-holding rule):** a focus nearer than the lens allows is traced as is.
 - 2026-12-03 — **Film format values (PM):** Super 35 and IMAX 15/70 from SMPTE ST 59 and ST 417; camera formats from maker pages; APS-C uses Nikon DX 23.6 mm and Super 16 uses 12.52 mm, as neither has a single standard.
 - 2026-12-03 — **Lens Coverage scales every field lookup (PM):** kernel, cat-eye and vignetting all read the coverage-scaled field radius, so the corner look and its darkening move together.
+- 2026-12-03 — **Highlight rolloff redesigned to be invertible (PM, after gate failure):** a smoothstep taper over the last 20% below the rolloff let boosted values overshoot it and could not be inverted after the gather. The boost now adds a·c/(a+c) with c = (R − v)²/(4(R − threshold)): strictly increasing, below R for inputs below R, smooth at R, defaults unchanged.

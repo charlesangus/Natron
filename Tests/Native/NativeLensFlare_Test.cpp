@@ -1,0 +1,257 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <list>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QString>
+
+#include "BaseTest.h"
+#include "NativeParity.h"
+#include "NativePluginIdentity.h"
+#include "RenderBothWays.h"
+
+#include "Engine/AppInstance.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/Format.h"
+#include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Generator/LensFlare.h"
+#include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Project.h"
+#include "Engine/RectD.h"
+#include "Engine/RenderScale.h"
+#include "Engine/ViewIdx.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+const double kTime = 1.;
+
+bool
+isNative(const NodePtr& node)
+{
+    return node && dynamic_cast<NativeEffectBase*>(node->getEffectInstance().get());
+}
+
+template <typename KNOB>
+std::shared_ptr<KNOB>
+findKnob(const NodePtr& node,
+         const char* name)
+{
+    std::shared_ptr<KNOB> knob = std::dynamic_pointer_cast<KNOB>(node->getKnobByName(name));
+
+    EXPECT_TRUE(knob != nullptr) << "no knob \"" << name << "\" of the expected type";
+
+    return knob;
+}
+
+RectD
+regionOfDefinition(const NodePtr& node)
+{
+    EffectInstancePtr effect = node->getEffectInstance();
+    RectD rod;
+    const StatusEnum stat = effect->getRegionOfDefinition(effect->getRenderHash(), kTime, RenderScale::identity, ViewIdx(0), &rod);
+
+    EXPECT_NE(eStatusFailed, stat);
+
+    return rod;
+}
+
+} // namespace
+
+class NativeLensFlareTest
+    : public BaseTest {
+protected:
+    void resetProject()
+    {
+        ProjectPtr project = getApp()->getProject();
+
+        project->reset(false, true);
+        project->setAutoSetProjectFormatEnabled(true);
+        project->setOrAddProjectFormat(Format(0, 0, 64, 48, "nativeLensFlare", 1.));
+    }
+
+    NodePtr makeNode()
+    {
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_LENSFLARE), PLUGIN_MAJOR_NATRON_LENSFLARE);
+
+        EXPECT_TRUE(isNative(node));
+
+        return node;
+    }
+};
+
+TEST_F(NativeLensFlareTest, KnobsHaveTheirDefaults)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+
+    KnobChoicePtr model = findKnob<KnobChoice>(node, "lensModel");
+    ASSERT_TRUE(model != nullptr);
+    EXPECT_EQ(std::string(kLensModelDatabase), model->getEntries_mt_safe()[model->getDefaultValue(0)].id);
+    KnobStringPtr lens = findKnob<KnobString>(node, "lens");
+    ASSERT_TRUE(lens != nullptr);
+    EXPECT_EQ(std::string(kLensFlareDefaultLens), lens->getDefaultValue(0));
+    EXPECT_TRUE(findKnob<KnobFile>(node, "lensFile") != nullptr);
+    EXPECT_TRUE(findKnob<KnobChoice>(node, "glassVendor") != nullptr);
+    KnobDoublePtr abbe = findKnob<KnobDouble>(node, "abbeOffset");
+    ASSERT_TRUE(abbe != nullptr);
+    EXPECT_EQ(0., abbe->getDefaultValue(0));
+    KnobBoolPtr aspheric = findKnob<KnobBool>(node, "useAspheric");
+    ASSERT_TRUE(aspheric != nullptr);
+    EXPECT_TRUE(aspheric->getDefaultValue(0));
+
+    KnobDoublePtr sensor = findKnob<KnobDouble>(node, kLensFlareParamSensorSize);
+    ASSERT_TRUE(sensor != nullptr);
+    EXPECT_EQ(2, sensor->getDimension());
+    EXPECT_EQ(36., sensor->getDefaultValue(0));
+    EXPECT_EQ(24., sensor->getDefaultValue(1));
+    EXPECT_EQ(std::string("Sensor Size"), sensor->getLabel());
+    KnobDoublePtr fStop = findKnob<KnobDouble>(node, kLensFlareParamFStop);
+    ASSERT_TRUE(fStop != nullptr);
+    EXPECT_EQ(2.8, fStop->getDefaultValue(0));
+    EXPECT_EQ(std::string("F Stop"), fStop->getLabel());
+
+    const struct {
+        const char* name;
+        int value;
+    } ints[] = {
+        { kLensFlareParamWavelengths, 5 },
+        { kLensFlareParamSubWavelengths, 1 },
+        { kLensFlareParamMinDivisions, 16 },
+        { kLensFlareParamMaxDivisions, 64 },
+        { kLensFlareParamGhost, 0 },
+        { "ghostApertureBlades", kLensFlareDefaultGhostBlades },
+    };
+    for (const auto& entry : ints) {
+        KnobIntPtr knob = findKnob<KnobInt>(node, entry.name);
+        ASSERT_TRUE(knob != nullptr) << entry.name;
+        EXPECT_EQ(entry.value, knob->getDefaultValue(0)) << entry.name;
+    }
+
+    const struct {
+        const char* name;
+        double value;
+    } doubles[] = {
+        { kLensFlareParamMinArea, 0.01 },
+        { kLensFlareParamMinSliver, 0.1 },
+        { kLensFlareParamCullPercentage, 0.5 },
+        { kLensFlareParamGhostDistance, 2. },
+        { kLensFlareParamGhostVignette, 0.1 },
+    };
+    for (const auto& entry : doubles) {
+        KnobDoublePtr knob = findKnob<KnobDouble>(node, entry.name);
+        ASSERT_TRUE(knob != nullptr) << entry.name;
+        EXPECT_EQ(entry.value, knob->getDefaultValue(0)) << entry.name;
+    }
+
+    const char* const bools[] = { kLensFlareParamIsolateGhost, kLensFlareParamWireframe };
+    for (const char* name : bools) {
+        KnobBoolPtr knob = findKnob<KnobBool>(node, name);
+        ASSERT_TRUE(knob != nullptr) << name;
+        EXPECT_FALSE(knob->getDefaultValue(0)) << name;
+    }
+
+    KnobChoicePtr supersampling = findKnob<KnobChoice>(node, kLensFlareParamSupersampling);
+    ASSERT_TRUE(supersampling != nullptr);
+    ASSERT_EQ(2u, supersampling->getEntries_mt_safe().size());
+    EXPECT_EQ(std::string(kLensFlareSupersamplingNone), supersampling->getEntries_mt_safe()[supersampling->getDefaultValue(0)].id);
+
+    KnobChoicePtr resolution = findKnob<KnobChoice>(node, kLensFlareParamGhostResolution);
+    ASSERT_TRUE(resolution != nullptr);
+    const std::vector<ChoiceOption> sizes = resolution->getEntries_mt_safe();
+    ASSERT_EQ(5u, sizes.size());
+    EXPECT_EQ(std::string("256"), sizes[0].id);
+    EXPECT_EQ(std::string("4096"), sizes[4].id);
+    EXPECT_EQ(std::string("1024"), sizes[resolution->getDefaultValue(0)].id);
+}
+
+TEST_F(NativeLensFlareTest, GhostApertureInputIsOptional)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    EffectInstancePtr effect = node->getEffectInstance();
+
+    EXPECT_EQ(1, effect->getNInputs());
+    EXPECT_EQ(std::string("Ghost Aperture"), effect->getInputLabel(kLensFlareInputGhostAperture));
+    EXPECT_TRUE(effect->isInputOptional(kLensFlareInputGhostAperture));
+}
+
+TEST_F(NativeLensFlareTest, RegionOfDefinitionFollowsTheExtent)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+
+    RectD rod = regionOfDefinition(node);
+    EXPECT_EQ(0., rod.x1);
+    EXPECT_EQ(0., rod.y1);
+    EXPECT_EQ(64., rod.x2);
+    EXPECT_EQ(48., rod.y2);
+
+    ASSERT_TRUE(setKnobValue(node, kNativeGeneratorParamExtent, kNativeGeneratorExtentSize));
+    ASSERT_TRUE(setKnobValues(node, kNativeGeneratorParamBottomLeft, { 10., 20. }));
+    ASSERT_TRUE(setKnobValues(node, kNativeGeneratorParamSize, { 100., 50. }));
+    rod = regionOfDefinition(node);
+    EXPECT_EQ(10., rod.x1);
+    EXPECT_EQ(20., rod.y1);
+    EXPECT_EQ(110., rod.x2);
+    EXPECT_EQ(70., rod.y2);
+}
+
+TEST_F(NativeLensFlareTest, RendersBlackWithAlphaZero)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    const RectI window(0, 0, 64, 48);
+    ASSERT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, window, layers, &planes, &error)) << error;
+    ASSERT_EQ(1u, planes.size());
+    ASSERT_EQ(4u, planes[0].channels.size());
+    ASSERT_EQ((size_t)64 * 48 * 4, planes[0].pixels.size());
+    for (size_t i = 0; i < planes[0].pixels.size(); ++i) {
+        ASSERT_EQ(0.f, planes[0].pixels[i]) << "value " << i;
+    }
+}
+
+TEST_F(NativeLensFlareTest, RegisteredIdentity)
+{
+    expectNativeIdentity(PLUGINID_NATRON_LENSFLARE, PLUGIN_MAJOR_NATRON_LENSFLARE, "LensFlare");
+}

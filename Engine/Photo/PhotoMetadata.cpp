@@ -560,7 +560,7 @@ PhotoMetadata::embeddedPreview(const std::string& imagePath, int minLongEdge)
             return QImage();
         }
 
-        const Exiv2::PreviewImage preview = manager.getPreview(*chosen);
+        const Exiv2::PreviewImage preview = manager.getPreviewImage(*chosen);
         QImage decoded;
         if (!decoded.loadFromData(preview.pData(), (uint)preview.size())) {
             return QImage();

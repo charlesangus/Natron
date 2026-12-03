@@ -7,6 +7,9 @@ point lights. Sections (all by default; CAMFOCUS_GUI_SECTIONS selects some, comm
     coverage      Lens Coverage 0 and 2 render differently, one screenshot of each
     panel         every new knob has a visible widget once the scrolling panel is scrolled to it, screenshotted
 
+The project format is a small FORMAT_SIZE and the lens is traced at Draft quality so traced CPU renders finish
+in seconds. A render counts as finished once the GL viewer's natronViewerStale property is false after a stale
+transition (natronViewerStaleTransitions grew), the stale cue is hidden and the grab holds still for STABLE_S.
 Only differences between renders are checked, never absolute brightness. Results and screenshots go
 where Tests/gui/run-gui-test.sh puts them; see guitest.py. Remote: build.sh --gui "Tests/gui/m473_camera_focus.py".
 """
@@ -19,11 +22,13 @@ ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
 sys.path.insert(0, os.path.join(ROOT, "Tests", "gui"))
 
 STARTUP_TIMEOUT_S = 60.0
-WATCHDOG_S = 900
+WATCHDOG_S = 860
 SETTLE_MS = 500
 RENDER_MS = 4000
 POLL_TIMEOUT_S = 20.0
-RENDER_TIMEOUT_S = 150.0
+RENDER_TIMEOUT_S = 300.0
+# A viewer change that triggers no render (a cached frame) is current once this passes without a stale transition.
+NO_RENDER_GRACE_S = 10.0
 STABLE_S = 3.0
 GRAB_INTERVAL_S = 0.4
 ALL_SECTIONS = ("film-format", "focus-method", "coverage", "panel")
@@ -43,16 +48,20 @@ FALLBACK_WIDTH_MM = 36.0
 
 LIGHTS_X = 16
 LIGHTS_Y = 10
+FORMAT_NAME = "m473camfocus"
+FORMAT_SIZE = (640, 360)
 LIGHT_WIDTH = 4.0
 LIGHT_VALUE = 10.0
 PIXEL_DIFF_MIN = 12
-COVERAGE_LIGHT_WIDTH = 10.0
+COVERAGE_LIGHT_WIDTH = 4.0
 # Metres, with the focus well in front of the lights: a circle of confusion far past Max Size, so the
 # blur is capped at COVERAGE_MAX_SIZE pixels and every light is a wide disc.
 DEPTH_M = 8.0
 FOCUS_M = 1.0
-COVERAGE_MAX_SIZE = 64.0
-DEFOCUSED_FRACTION_MIN = 0.02
+COVERAGE_MAX_SIZE = 24.0
+DEFOCUSED_FRACTION_MIN = 0.05
+BRIGHT_MIN = 64
+BRIGHT_KEPT_FRACTION_MIN = 0.5
 COVERAGE_FSTOP = 1.2
 COVERAGE_CHANGED_FRACTION_MIN = 0.004
 NOISE_MARGIN = 8
@@ -161,9 +170,9 @@ try:
             rod = probe.getRegionOfDefinition(1, 0)
             w, h = rod.x2 - rod.x1, rod.y2 - rod.y1
         except Exception:
-            w, h = 1920.0, 1080.0
+            w, h = float(FORMAT_SIZE[0]), float(FORMAT_SIZE[1])
         if not (w > 0 and h > 0):
-            w, h = 1920.0, 1080.0
+            w, h = float(FORMAT_SIZE[0]), float(FORMAT_SIZE[1])
         probe.destroy(False)
         rows = line_checker(-200, 0, 4.0 * w, h / LIGHTS_Y, line_width)
         columns = line_checker(0, 0, w / LIGHTS_X, 4.0 * h, line_width)
@@ -193,6 +202,25 @@ try:
         img = QGuiApplication.primaryScreen().grabWindow(0).toImage()
         return img.copy(top_left.x(), top_left.y(), widget.width(), widget.height())
 
+    def viewer_flag(name):
+        widget = visible_viewer()
+        return widget is not None and bool(widget.property(name))
+
+    def stale_transitions():
+        widget = visible_viewer()
+        return int(widget.property("natronViewerStaleTransitions") or 0) if widget is not None else 0
+
+    def bright_pixels(img, stride=2):
+        if img is None:
+            return 0
+        count = 0
+        for y in range(0, img.height(), stride):
+            for x in range(0, img.width(), stride):
+                c = img.pixelColor(x, y)
+                if max(c.red(), c.green(), c.blue()) > BRIGHT_MIN:
+                    count += 1
+        return count
+
     def changed_pixels(a, b, stride=2):
         """(differing sampled pixels, sampled pixels) over the whole image, or (-1, 0) when they cannot be compared."""
         if a is None or b is None or a.size() != b.size():
@@ -218,37 +246,66 @@ try:
                 continue
         report("NOTE could not frame the viewer: no centerViewer slot found")
 
-    def settled(previous=None):
-        """A predicate true once the viewer holds still for STABLE_S, and, when previous is given, differs
-        from it: a long render leaves the old image up, which is still for just as long."""
-        state = {"last": None, "since": 0.0, "next": 0.0}
+    def finished(transitions_before, need_render):
+        """(predicate, state): the predicate is true once a render requested after transitions_before was
+        counted has been displayed (natronViewerStale false), the stale cue is gone and the grab has held
+        still for STABLE_S. Without need_render, NO_RENDER_GRACE_S without any stale transition also counts,
+        for a frame the viewer already had. Pixel stillness alone passes while the old image stays up."""
+        state = {"start": time.time(), "last": None, "since": 0.0, "next": 0.0, "rendered": False, "elapsed": 0.0}
 
         def predicate():
             now = time.time()
             if now < state["next"]:
                 return False
             state["next"] = now + GRAB_INTERVAL_S
-            img = viewer_grab()
-            if img is None or (previous is not None and img == previous):
+            state["rendered"] = state["rendered"] or stale_transitions() > transitions_before
+            waiting = not state["rendered"] and (need_render or now - state["start"] < NO_RENDER_GRACE_S)
+            if waiting or viewer_flag("natronViewerStale") or viewer_flag("natronStaleCueVisible"):
                 state["last"] = None
                 return False
+            img = viewer_grab()
+            if img is None:
+                return False
             if state["last"] is not None and img == state["last"]:
-                return now - state["since"] >= STABLE_S
+                if now - state["since"] >= STABLE_S:
+                    state["elapsed"] = now - state["start"]
+                    return True
+                return False
             state["last"] = img
             state["since"] = now
             return False
 
-        return predicate
+        return predicate, state
+
+    def wait_finished(transitions_before, what, need_render=False):
+        predicate, state = finished(transitions_before, need_render)
+        ok = yield ("until", predicate, RENDER_TIMEOUT_S)
+        check(ok, "the viewer render of %s finishes (stale %r, transitions %d -> %d)" % (
+            what, viewer_flag("natronViewerStale"), transitions_before, stale_transitions()))
+        if ok:
+            report("NOTE the viewer render of %s finished after %.1fs%s" % (
+                what, state["elapsed"], "" if state["rendered"] else ", served without a new render"))
+        return ok, state["rendered"]
+
+    def use_small_format():
+        app.addFormat("%s %dx%d" % ((FORMAT_NAME,) + FORMAT_SIZE))
+        project_format = app.getProjectParam("outputFormat")
+        require(project_format is not None, "the project has an outputFormat parameter")
+        options = [str(o) for o in project_format.getOptions()]
+        index = next((i for i, o in enumerate(options) if FORMAT_NAME in o), -1)
+        require(index >= 0, "the project format %s is listed (%r)" % (FORMAT_NAME, options))
+        project_format.setValue(index)
+        check(project_format.get() == index, "the project format is %s %dx%d" % ((FORMAT_NAME,) + FORMAT_SIZE))
 
     def show(viewer, node):
+        before = stale_transitions()
         if viewer.getInput(0) is not None:
             viewer.disconnectInput(0)
         require(viewer.connectInput(0, node), "connect the Viewer to " + node.getLabel())
         yield ("sleep", RENDER_MS)
         frame_all()
-        yield ("sleep", RENDER_MS)
-        ok = yield ("until", settled(), RENDER_TIMEOUT_S)
-        check(ok, "the viewer render of %s finishes" % node.getLabel())
+        yield ("sleep", SETTLE_MS)
+        yield from wait_finished(before, node.getLabel())
 
     def main_gui():
         guis = [w for w in gt.widgets_of("Gui") if w.isVisible()]
@@ -361,6 +418,7 @@ try:
         param(node, "lens").set(LENS_ID)
         check(param(node, "lens").get() == LENS_ID, "the lens is " + LENS_ID)
         param(node, "fStop").set(f_stop)
+        set_choice(node, "lensQuality", "draft")
         yield ("sleep", 200)
         return viewer, node, [node] + nodes
 
@@ -412,6 +470,7 @@ try:
         param(node, "lensAberrations").setOpened(True)
         param(node, "lensCoverage").set(0.0)
         check(param(node, "lensCoverage").get() == 0.0, "Lens Coverage is 0")
+        check(param(node, "depth").get() == "rgba.A", "ZDefocus reads depth from rgba.A (%r)" % (param(node, "depth").get(),))
         yield from show(viewer, nodes[1])
         sharp = viewer_grab()
         yield from show(viewer, node)
@@ -422,14 +481,22 @@ try:
         noise, _ = changed_pixels(flat, flat_again)
         blurred, total = changed_pixels(sharp, flat)
         check(blurred >= int(total * DEFOCUSED_FRACTION_MIN),
-              "the lights are defocused: ZDefocus differs from its source in %d of %d sampled pixels" % (blurred, total))
+              "the lights are defocused: ZDefocus differs from its source in %d of %d sampled pixels, need %d" % (
+                  blurred, total, int(total * DEFOCUSED_FRACTION_MIN)))
+        flat_bright = bright_pixels(flat)
+        check(flat_bright > bright_pixels(sharp),
+              "defocus spreads the lights: %d bright sampled pixels against %d in the source" % (flat_bright, bright_pixels(sharp)))
 
+        before = stale_transitions()
         param(node, "lensCoverage").set(2.0)
         check(param(node, "lensCoverage").get() == 2.0, "Lens Coverage is 2")
-        ok = yield ("until", settled(flat), RENDER_TIMEOUT_S)
-        check(ok, "the viewer render with Lens Coverage 2 finishes")
+        ok, rendered = yield from wait_finished(before, "Lens Coverage 2", need_render=True)
+        check(rendered, "changing Lens Coverage starts a viewer render")
         wide = viewer_grab()
         gt.shot("m473-coverage-2.png")
+        wide_bright = bright_pixels(wide)
+        check(wide_bright >= int(flat_bright * BRIGHT_KEPT_FRACTION_MIN),
+              "the Lens Coverage 2 render still shows the lights: %d bright sampled pixels against %d at 0" % (wide_bright, flat_bright))
         moved, total = changed_pixels(flat, wide)
         need = max(int(total * COVERAGE_CHANGED_FRACTION_MIN), (noise + 1) * NOISE_MARGIN)
         check(moved >= 0 and moved >= need,
@@ -451,6 +518,7 @@ try:
         gt.close_all_panels()
         yield ("sleep", 1000)
         gt.close_all_panels()
+        use_small_format()
 
         runners = {
             "film-format": section_film_format,

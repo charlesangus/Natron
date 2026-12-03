@@ -55,9 +55,10 @@ private:
         .id = PLUGINID_NATRON_DEEPGAMMA,
         .label = "DeepGamma",
         .description = "Apply a gamma curve to the colour channels of every deep sample, raising them to the power of one over Value, one value per channel. Values that are not positive are left unchanged.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_COLOR,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-gamma.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

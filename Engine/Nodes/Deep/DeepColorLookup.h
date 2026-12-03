@@ -96,9 +96,10 @@ private:
                        "red, green or blue curve.\n"
                        "To match one colour to another, pick Source and Target and press Set RGB: it adds a point "
                        "mapping Source to Target to the red, green and blue curves.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_COLOR,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-color-lookup.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

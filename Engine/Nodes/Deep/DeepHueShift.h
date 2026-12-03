@@ -76,9 +76,10 @@ private:
         .label = "DeepHueShift",
         .description = "Rotate the hue of every deep sample and scale its saturation and brightness separately, "
                        "unpremultiplied by its alpha when Unpremult is on. The rotation is done in YIQ space.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_COLOR,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-hue-shift.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

@@ -130,9 +130,10 @@ private:
         .id = PLUGINID_NATRON_DEEPNORMALMATTE,
         .label = "DeepNormalMatte",
         .description = "Make a matte from the normal of every deep sample: 1 where it points within Angle of Direction, falling off to 0 over the next Falloff degrees, written to the Output channels or combined with them by Operation.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_MATTE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-normal-matte.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

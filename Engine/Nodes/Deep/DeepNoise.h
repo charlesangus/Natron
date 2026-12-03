@@ -156,9 +156,10 @@ private:
         .id = PLUGINID_NATRON_DEEPNOISE,
         .label = "DeepNoise",
         .description = "Make a matte of 3D noise from the position of every deep sample, placed by the Selection transform and graded by the Noise Grade controls, written to the Output channels or combined with them by Operation.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_MATTE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-noise.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

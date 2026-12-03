@@ -161,9 +161,10 @@ private:
                        "input pixel, as under whole-pixel translations and quarter turns, gets "
                        "that pixel's samples unchanged. Motion blur averages the transform over "
                        "the shutter.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_TRANSFORM,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-transform.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepTransformInputs,
     };

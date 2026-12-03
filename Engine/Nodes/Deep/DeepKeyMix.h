@@ -74,9 +74,10 @@ public:
                        "A soft mask, or a Mix below 1, keeps both inputs' samples in the pixel, B's "
                        "scaled by one minus the mask and A's by the mask. Without a mask B passes "
                        "through unchanged.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_MERGE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-keymix.svg",
         .isWriter = false,
         .outputKind = eDataKindDeep,
         .inputs = kDeepKeyMixInputs,

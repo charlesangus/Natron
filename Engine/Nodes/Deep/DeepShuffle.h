@@ -145,9 +145,10 @@ public:
                        "channel, 0 or 1, and by default the same channel of its own slot. Writing a channel "
                        "the Source lacks creates it. Every other channel, and the samples and their depths, "
                        "pass through unchanged.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_CHANNEL,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-shuffle.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepShuffleInputs,
     };

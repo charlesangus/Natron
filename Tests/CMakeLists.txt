@@ -418,6 +418,7 @@ set(GuiTests_SOURCES
     ComboBox_Test.cpp
     CurveTangentJoin_Test.cpp
     CurveWeightedTangent_Test.cpp
+    DeepMenuIcons_Test.cpp
     DisplayLegendColour_Test.cpp
     EdgeGeometry_Test.cpp
     EdgeNearbyGrab_Test.cpp

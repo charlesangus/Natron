@@ -55,9 +55,10 @@ public:
         .label = "DeepCopyBBox",
         .description = "Gives the deep Source the region of definition of the BBox input, leaving the "
                        "samples as they are.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_TRANSFORM,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-copy-bbox.svg",
         .isWriter = false,
         .outputKind = eDataKindDeep,
         .inputs = kDeepCopyBBoxInputs,

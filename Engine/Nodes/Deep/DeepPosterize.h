@@ -62,9 +62,10 @@ private:
         .id = PLUGINID_NATRON_DEEPPOSTERIZE,
         .label = "DeepPosterize",
         .description = "Reduce the colour channels of every deep sample to Levels steps per unit, truncating each value toward zero, unpremultiplied by its alpha when Unpremult is on.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_COLOR,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-posterize.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

@@ -74,9 +74,10 @@ public:
                        "samples, each attenuated by the transparency B accumulates in front of "
                        "it, and drops B's colour. Holdout Output hands the held-out samples on "
                        "as deep data, flattened into an image, or as the alpha of that image alone.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_MERGE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-merge.svg",
         .isWriter = false,
         .outputKind = eDataKindDeep,
         .inputs = kDeepMergeInputs,

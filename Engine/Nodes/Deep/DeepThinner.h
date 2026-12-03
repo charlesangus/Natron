@@ -163,9 +163,10 @@ private:
                        "Color Tolerance in colour. Max Samples keeps only the nearest samples. "
                        "Colours are taken as premultiplied, and merged samples composite with "
                        "over. Statistics shows how many samples the last rendered frame removed.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_UTILITY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-thinner.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepThinnerInputs,
     };

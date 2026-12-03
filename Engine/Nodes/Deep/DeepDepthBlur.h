@@ -116,9 +116,10 @@ private:
                        "sub-samples volumes filling their share of the range or points at its "
                        "centre. With Ref connected, only the samples near one of Ref's samples "
                        "are blurred.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_FILTER,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-depth-blur.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepDepthBlurInputs,
     };

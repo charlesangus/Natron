@@ -55,9 +55,10 @@ private:
         .id = PLUGINID_NATRON_DEEPMULTIPLY,
         .label = "DeepMultiply",
         .description = "Multiply the colour channels of every deep sample by a value, one value per channel, unpremultiplied by the sample's alpha when Unpremult is on.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_COLOR,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-multiply.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

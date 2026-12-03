@@ -62,9 +62,10 @@ private:
         .id = PLUGINID_NATRON_DEEPINVERT,
         .label = "DeepInvert",
         .description = "Invert the colour channels of every deep sample, unpremultiplied by its alpha when Unpremult is on. Clamp holds the result to 0 to 1.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_COLOR,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-invert.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

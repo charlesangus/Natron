@@ -186,9 +186,10 @@ private:
                        "merge further to keep the sample count manageable, without changing the "
                        "flattened result. Channels picks the channels blurred; the others keep "
                        "each pixel's own flattened value, and alpha is always blurred.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_FILTER,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-blur.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepBlurInputs,
     };

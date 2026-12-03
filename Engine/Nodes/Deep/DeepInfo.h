@@ -135,9 +135,10 @@ private:
                        "upstream changes, and are filled once the node has rendered. A render at a "
                        "reduced scale, such as in a zoomed-out viewer, counts the reduced image until "
                        "the node renders at full resolution. They do not describe individual pixels.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_UTILITY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-info.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepInfoInputs,
     };

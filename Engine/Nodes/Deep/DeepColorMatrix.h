@@ -68,9 +68,10 @@ private:
         .description = "Multiply the colour of every deep sample by a 3x3 matrix, unpremultiplied by its alpha when "
                        "Unpremult is on. Each output channel is its row of the matrix multiplied by the input R, G "
                        "and B. Invert uses the inverse of the matrix.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_COLOR,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-color-matrix.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

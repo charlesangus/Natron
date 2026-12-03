@@ -69,9 +69,10 @@ private:
         .id = PLUGINID_NATRON_DEEPCLAMP,
         .label = "DeepClamp",
         .description = "Clamp the colour channels of every deep sample between Minimum and Maximum, unpremultiplied by its alpha when Unpremult is on. A value past either bound can be set to a constant of its own instead of the bound.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_COLOR,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-clamp.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

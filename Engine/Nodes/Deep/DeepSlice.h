@@ -88,9 +88,10 @@ private:
                        "outside it. A volumetric sample crossing Near or Far is split at the plane "
                        "rather than kept or dropped whole. Near Fade and Far Fade ramp the kept "
                        "part in from each cut. A point at Near is inside, one at Far is outside.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_MERGE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-slice.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepSliceInputs,
     };

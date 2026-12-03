@@ -140,9 +140,10 @@ private:
         .id = PLUGINID_NATRON_DEEPPOSITIONMATTE,
         .label = "DeepPositionMatte",
         .description = "Make a matte from the position of every deep sample: 1 inside a sphere or cube placed by the Selection transform, falling off to 0 at its surface, written to the Output channels or combined with them by Operation.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_MATTE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-position-matte.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

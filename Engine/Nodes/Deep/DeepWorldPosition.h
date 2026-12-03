@@ -136,9 +136,10 @@ private:
                        "the default P layer is added when the input lacks it. "
                        "Depth Sample picks the depth used for samples with a thickness, and "
                        "Premultiplied Output multiplies the position by the sample's alpha.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_UTILITY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-world-position.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepWorldPositionInputs,
     };

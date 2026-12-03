@@ -68,9 +68,10 @@ public:
         .description = "Generates deep pixels over a format: a number of samples evenly spanning a depth "
                        "range, coloured from a front colour to a back colour. The split alpha mode sets how "
                        "a colour is shared among the samples of a pixel.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_UTILITY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-constant.svg",
         .isWriter = false,
         .outputKind = eDataKindDeep,
     };

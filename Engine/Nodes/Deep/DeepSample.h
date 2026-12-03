@@ -137,9 +137,10 @@ private:
                        "Ctrl+click in the viewer. Accumulate shows the front-to-back composite as it "
                        "builds up instead. The image is passed through unchanged, and the list is "
                        "only read while the settings panel is open.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_UTILITY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-sample.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepSampleInputs,
     };

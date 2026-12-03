@@ -94,9 +94,10 @@ private:
         .id = PLUGINID_NATRON_DEEPIDMATTE,
         .label = "DeepIDMatte",
         .description = "Make a matte from the ID channel of every deep sample: 1 where the ID is within Tolerance of ID, 0 elsewhere, written to the Output channels or combined with them by Operation.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_MATTE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-id-matte.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

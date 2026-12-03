@@ -182,9 +182,10 @@ private:
         .id = PLUGINID_NATRON_DEEPGRADE,
         .label = "DeepGrade",
         .description = "Grade the colour channels of every deep sample, unpremultiplied by its alpha when Unpremult is on: Black Point and White Point map to Lift and Gain, then Multiply, Offset and Gamma apply. Reverse applies the inverse grade.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_COLOR,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-grade.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

@@ -75,9 +75,10 @@ private:
         .id = PLUGINID_NATRON_DEEPSATURATION,
         .label = "DeepSaturation",
         .description = "Change the saturation of every deep sample, unpremultiplied by its alpha when Unpremult is on. Luminance Math sets how the grey each sample moves toward is computed from its colour.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_COLOR,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-saturation.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepColorOpInputs,
     };

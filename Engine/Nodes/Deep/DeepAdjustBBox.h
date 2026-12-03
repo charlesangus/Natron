@@ -54,9 +54,10 @@ public:
         .label = "DeepAdjustBBox",
         .description = "Grows or shrinks the region of definition of the deep input by a number of pixels "
                        "on every side, leaving the samples as they are.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_TRANSFORM,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-adjust-bbox.svg",
         .isWriter = false,
         .outputKind = eDataKindDeep,
         .inputs = kDeepAdjustBBoxInputs,

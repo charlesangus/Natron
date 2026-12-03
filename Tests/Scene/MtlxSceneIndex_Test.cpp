@@ -84,6 +84,12 @@ testBackend()
     surface.target = "test_surface";
     surface.direct = true;
     backend->map("ND_standard_surface_surfaceshader", surface);
+    // The surface's default geometric properties are read through these nodes, which a backend must map.
+    for (const char* geometry : { "ND_normal_vector3", "ND_tangent_vector3" }) {
+        MtlxNodeMapping node;
+        node.target = geometry;
+        backend->map(geometry, node);
+    }
     backend->setTerminal(MtlxTerminal::Surface, "surface");
 
     MtlxNetwork fallback;

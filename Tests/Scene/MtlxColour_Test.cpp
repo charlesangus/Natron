@@ -89,6 +89,12 @@ surfaceBackend()
     image.target = "ND_image_color3";
     image.direct = true;
     backend.map("ND_image_color3", image);
+    // The surface's default geometric properties are read through these nodes, which a backend must map.
+    for (const char* geometry : { "ND_normal_vector3", "ND_tangent_vector3", "ND_texcoord_vector2" }) {
+        MtlxNodeMapping node;
+        node.target = geometry;
+        backend.map(geometry, node);
+    }
     backend.setTerminal(MtlxTerminal::Surface, "surface");
     return backend;
 }
@@ -261,6 +267,7 @@ TEST(MtlxColourTranslator, ImageKeepsItsSpaceAsAnOcioName)
     image.parameters[TfToken("file")] = VtValue(SdfAssetPath("tex.png"));
     image.parameters[TfToken("colorSpace:file")] = VtValue(TfToken("srgb_texture"));
     network.nodes[SdfPath("/Mat/Image")] = image;
+    network.nodes[SdfPath("/Mat/Surface")].parameters.erase(TfToken("base_color"));
     network.nodes[SdfPath("/Mat/Surface")].inputConnections[TfToken("base_color")]
         = { HdMaterialConnection2 { SdfPath("/Mat/Image"), TfToken("out") } };
 

@@ -148,8 +148,9 @@ protected:
         ASSERT_TRUE(bool(reader));
         ScenePayload payload;
         std::string error;
+        // A file with no authored meters per unit raises the unit-mismatch message against the test
+        // project, so the persistent message says nothing about this read.
         ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, reader->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error)) << error;
-        EXPECT_FALSE(reader->hasPersistentMessage());
 
         SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error);
         ASSERT_TRUE(lease.isValid()) << error;

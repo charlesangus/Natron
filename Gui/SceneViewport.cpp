@@ -408,9 +408,16 @@ gradeFragmentShader(const std::string& displayFunction)
               "    return pow(max(shown, vec3(0.0)), vec3(1.0 / gamma));\n"
               "}\n"
               "\n"
+              // NaN reads as 0 and +-Inf as +-65504, so a bad pixel never reaches the display transform.
+              "vec4 finiteOnly(vec4 v) {\n"
+              "    v = vec4(isnan(v.x) ? 0.0 : v.x, isnan(v.y) ? 0.0 : v.y, isnan(v.z) ? 0.0 : v.z, isnan(v.w) ? 0.0 : v.w);\n"
+              "    return clamp(v, vec4(-65504.0), vec4(65504.0));\n"
+              "}\n"
+              "\n"
               "void main() {\n"
               "    ivec2 p = ivec2(gl_FragCoord.xy);\n"
-              "    vec4 c = stretched ? texture(colorAov, gl_FragCoord.xy / viewSize) : texelFetch(colorAov, p, 0);\n"
+              "    vec2 uv = gl_FragCoord.xy / viewSize;\n"
+              "    vec4 c = finiteOnly(stretched ? texture(colorAov, uv) : texelFetch(colorAov, p, 0));\n"
               "    float a = clamp(c.a, 0.0, 1.0);\n"
               "    if ((a <= 0.0) && (max(max(c.r, c.g), c.b) <= 0.0)) {\n"
               "        discard;\n"
@@ -427,7 +434,9 @@ gradeFragmentShader(const std::string& displayFunction)
               "        light = (graded(background + excess * gain) - graded(background)) * (1.0 - a);\n"
               "    }\n"
               "    gl_FragColor = vec4(covered + light, a);\n"
-              "    gl_FragDepth = hasDepth ? texelFetch(depthAov, p, 0).r : 0.0;\n"
+              "    ivec2 depthSize = textureSize(depthAov, 0);\n"
+              "    ivec2 depthTexel = stretched ? ivec2(uv * vec2(depthSize)) : p;\n"
+              "    gl_FragDepth = hasDepth ? texelFetch(depthAov, clamp(depthTexel, ivec2(0), depthSize - ivec2(1)), 0).r : 0.0;\n"
               "}\n";
 
     return source;

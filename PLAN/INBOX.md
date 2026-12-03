@@ -17,3 +17,9 @@ With the "Zoomed-Out Demosaic" preference on its default, Fast, RawDemosaic belo
 - from: bosley-executor (user request during F22 - Native VDB UAT)
 
 The user asked for volume support in the Natron Utility renderer as a follow-up: nothing is planned for it today. Scope to elaborate: render `UsdVolVolume` prims with OpenVDB fields (density, and emission/temperature through the volume material) on the Utility CPU and GPU paths, honouring USDVolumeMaterial's density, colour, emission and ramp knobs, with the same defaults as Storm's default volume material. User request, after F22 ships.
+
+### 2026-12-03T06:00:00Z — change-request — MoonRay render tests hang intermittently on CI
+- refs: M354, F2
+- from: bosley-executor
+
+MoonRay render suites time out at 300 s now and then on the remote gates: USDRenderMoonRayEveryShader4Test (m355-gate1, run 47020071146) and USDRenderMoonRayProjectionTest (m355-gate2, run 47027578722; passed on ctest's retry). Both trees match F2, where the same suites pass in about 60 s. The stack dump shows the render thread polling in `HydraRender::renderEngine` with an arras `SocketPeer::receive` blocked, and the MoonRay process idle (RenderDriver idle, ProcKeeper waiting): an intermittent hang between Natron and the out-of-process MoonRay, after a texture-open FATAL in the shard-4 case. Diagnose (arras message lost or render-complete not signalled), make a stalled MoonRay render fail fast with a message instead of hanging, and keep the UI cancellable. Will bite F2's PR CI.

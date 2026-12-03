@@ -31,13 +31,13 @@ A `USDShaderTweak` scene node that edits materials already on the stage, such as
 
 ## Phase 355.1: Values
 
-- [ ] M355.P1.T1 — Author value tweaks
+- [x] M355.P1.T1 — Author value tweaks
   - files: `Engine/Nodes/Scene/USDShaderTweak.{h,cpp}`, `Engine/Nodes/Scene/USDShaderTweak.reg.inc`, `Tests/Scene/USDShaderTweak_Test.cpp`
   - approach: add a native scene node with one Scene input. Match materials as `USDAssignMaterial` does. For each row, resolve the shader and input through `UsdShade`, compute the value by mode from the incoming value, and author as an over in the node's layer.
   - verify: gtest — replace, add and multiply on float and colour inputs give the expected authored values on two matched materials; the upstream layer is unchanged; a missing input warns and the other rows still apply.
   - size: L
 
-- [ ] M355.P1.T2 — Add the tweak list and picker
+- [x] M355.P1.T2 — Add the tweak list and picker
   - files: `Engine/Nodes/Scene/USDShaderTweak.cpp`, `Gui/ShaderTweakPicker.{h,cpp}`, `Tests/gui/shader_tweak_list.py`
   - approach: use the existing dynamic or user knob mechanism for rows, each typed from the picked attribute, saved with the node and animatable. The picker lists materials, their shaders and inputs from the incoming stage.
   - verify: an Xvfb script at 1920x1080 loads a USD asset, picks a parameter, edits and animates it, saves and reloads, and sees the viewer change; a screenshot goes to the user.

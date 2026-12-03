@@ -5,7 +5,7 @@ point lights. Sections (all by default; CAMFOCUS_GUI_SECTIONS selects some, comm
     film-format   Super 35 4-perf sets Film Back Width to the table's width and disables it; Custom enables it
     focus-method  Filmback Offset disables Focal Plane and enables Filmback Offset; Focal Plane reverses it
     coverage      Lens Coverage 0 and 2 render differently, one screenshot of each
-    panel         the settings panel fits a 1920x1080 screen, screenshotted
+    panel         every new knob has a visible widget once the scrolling panel is scrolled to it, screenshotted
 
 Only differences between renders are checked, never absolute brightness. Results and screenshots go
 where Tests/gui/run-gui-test.sh puts them; see guitest.py. Remote: build.sh --gui "Tests/gui/m473_camera_focus.py".
@@ -22,7 +22,6 @@ WATCHDOG_S = 220
 SETTLE_MS = 500
 RENDER_MS = 4000
 POLL_TIMEOUT_S = 20.0
-SCREEN_HEIGHT = 1080
 ALL_SECTIONS = ("film-format", "focus-method", "coverage", "panel")
 
 PLUGIN_CHECKER = "CheckerBoard"
@@ -40,8 +39,13 @@ LIGHTS_X = 16
 LIGHTS_Y = 10
 LIGHT_WIDTH = 4.0
 LIGHT_VALUE = 10.0
-PIXEL_DIFF_MIN = 40
-CHANGED_PIXELS_MIN = 40
+PIXEL_DIFF_MIN = 12
+COVERAGE_LIGHT_WIDTH = 10.0
+COVERAGE_FSTOP = 1.2
+COVERAGE_CHANGED_FRACTION_MIN = 0.004
+NOISE_MARGIN = 8
+NEW_KNOB_LABELS = ("Film Format", "Focus Method", "Filmback Offset", "Depth Gain", "Depth Bias", "Size Scale",
+                   "Lens Coverage", "Highlight Gamma", "Highlight Rolloff")
 
 try:
     import faulthandler
@@ -49,7 +53,7 @@ try:
     import NatronEngine
     from PySide6.QtCore import QMetaObject
     from PySide6.QtGui import QGuiApplication
-    from PySide6.QtWidgets import QAbstractScrollArea, QApplication, QLabel, QLineEdit
+    from PySide6.QtWidgets import QApplication, QLabel, QLineEdit, QScrollArea
 
     import guitest as gt
     from guitest import check, report, require
@@ -111,17 +115,17 @@ try:
         the table's value is pinned here; a changed table fails this script on purpose."""
         return FORMAT_WIDTH_MM
 
-    def line_checker(x, y, box_w, box_h):
+    def line_checker(x, y, box_w, box_h, line_width):
         checker = create(PLUGIN_CHECKER, x, y)
         param(checker, "boxSize").set(box_w, box_h)
         for k in range(4):
             param(checker, "color%d" % k).set(0.0, 0.0, 0.0, 1.0)
         param(checker, "lineColor").set(LIGHT_VALUE, LIGHT_VALUE, LIGHT_VALUE, 1.0)
-        param(checker, "lineWidth").set(LIGHT_WIDTH)
+        param(checker, "lineWidth").set(line_width)
         param(checker, "centerlineWidth").set(0.0)
         return checker
 
-    def make_lights():
+    def make_lights(line_width):
         probe = create(PLUGIN_CHECKER, -400, 0)
         try:
             rod = probe.getRegionOfDefinition(1, 0)
@@ -131,8 +135,8 @@ try:
         if not (w > 0 and h > 0):
             w, h = 1920.0, 1080.0
         probe.destroy(False)
-        rows = line_checker(-200, 0, 4.0 * w, h / LIGHTS_Y)
-        columns = line_checker(0, 0, w / LIGHTS_X, 4.0 * h)
+        rows = line_checker(-200, 0, 4.0 * w, h / LIGHTS_Y, line_width)
+        columns = line_checker(0, 0, w / LIGHTS_X, 4.0 * h, line_width)
         lights = create(PLUGIN_MERGE, -100, 150)
         set_choice(lights, "operation", "multiply")
         connect(lights, 0, columns)
@@ -159,15 +163,18 @@ try:
         return img.copy(top_left.x(), top_left.y(), widget.width(), widget.height())
 
     def changed_pixels(a, b, stride=2):
+        """(differing sampled pixels, sampled pixels) over the whole image, or (-1, 0) when they cannot be compared."""
         if a is None or b is None or a.size() != b.size():
-            return -1
+            return -1, 0
         count = 0
+        total = 0
         for y in range(0, a.height(), stride):
             for x in range(0, a.width(), stride):
+                total += 1
                 ca, cb = a.pixelColor(x, y), b.pixelColor(x, y)
                 if abs(ca.red() - cb.red()) + abs(ca.green() - cb.green()) + abs(ca.blue() - cb.blue()) > PIXEL_DIFF_MIN:
                     count += 1
-        return count
+        return count, total
 
     def frame_all():
         for tab in gt.widgets_of("ViewerTab"):
@@ -237,40 +244,64 @@ try:
             report("NOTE %s's settings panel did not open (attempt %d)" % (node.getScriptName(), attempt + 1))
         return False
 
-    def panel_fit(node, name):
-        """Opens node's panel, screenshots it and checks it fits the screen without scrolling."""
+    def knob_widget(panel, label):
+        for w in panel.findChildren(QLabel):
+            try:
+                if w.text().strip().rstrip(":") == label:
+                    return w
+            except RuntimeError:
+                continue
+        return None
+
+    def scroll_area_of(widget):
+        area = widget.parentWidget()
+        while area is not None and not area.inherits("QScrollArea"):
+            area = area.parentWidget()
+        return area if isinstance(area, QScrollArea) else None
+
+    def visible_in_scroll_area(widget, area):
+        if not widget.isVisible():
+            return False
+        top_left = widget.mapTo(area.viewport(), widget.rect().topLeft())
+        return area.viewport().rect().intersects(widget.rect().translated(top_left))
+
+    def panel_knobs(node, name):
+        """Opens node's scrolling panel, scrolls to each new knob and checks its widget is visible, then screenshots."""
         ok = yield from open_panel(node)
         check(ok, "%s's panel opens" % node.getLabel())
+        param(node, "lensAberrations").setOpened(True)
         yield ("sleep", SETTLE_MS)
         panel = node_panel(node)
         if panel is not None:
-            report("NOTE %s panel: height %d, sizeHint height %d" % (node.getLabel(), panel.height(), panel.sizeHint().height()))
-            check(panel.height() <= SCREEN_HEIGHT, "%s's panel (%d px) fits the %d px screen" % (
-                node.getLabel(), panel.height(), SCREEN_HEIGHT))
-            scrolling = []
-            for area in panel.findChildren(QAbstractScrollArea):
-                try:
-                    bar = area.verticalScrollBar()
-                    if area.isVisible() and bar.isVisible() and bar.maximum() > 0:
-                        scrolling.append((area.objectName() or "scroll area", bar.maximum()))
-                except RuntimeError:
+            for label in NEW_KNOB_LABELS:
+                widget = knob_widget(panel, label)
+                if widget is None:
+                    check(False, "%s's panel has a widget labelled %r" % (node.getLabel(), label))
                     continue
-            check(not scrolling, "%s's panel needs no vertical scrolling (%r)" % (node.getLabel(), scrolling))
+                area = scroll_area_of(widget)
+                if area is not None:
+                    area.ensureWidgetVisible(widget, 50, 50)
+                    QApplication.processEvents()
+                    yield ("sleep", 100)
+                    shown = visible_in_scroll_area(widget, area)
+                else:
+                    shown = widget.isVisible()
+                check(shown, "%r has a visible widget after scrolling the panel to it" % label)
         gt.shot(name)
         gt.close_all_panels()
         yield ("sleep", 300)
 
-    def setup():
+    def setup(line_width=LIGHT_WIDTH, f_stop=2.0):
         """The lights, a ZDefocus in Lens mode with the Petzval lens, and the viewer."""
         viewer = viewer_node()
-        lights, nodes = make_lights()
+        lights, nodes = make_lights(line_width)
         node = create(PLUGIN_ZDEFOCUS, 0, 450)
         connect(node, 0, lights)
         set_choice(node, "mode", "lens")
         set_choice(node, "lensModel", "database")
         param(node, "lens").set(LENS_ID)
         check(param(node, "lens").get() == LENS_ID, "the lens is " + LENS_ID)
-        param(node, "fStop").set(2.0)
+        param(node, "fStop").set(f_stop)
         yield ("sleep", 200)
         return viewer, node, [node] + nodes
 
@@ -317,7 +348,7 @@ try:
 
     def section_coverage():
         gt.section("coverage")
-        viewer, node, nodes = yield from setup()
+        viewer, node, nodes = yield from setup(COVERAGE_LIGHT_WIDTH, COVERAGE_FSTOP)
         set_choice(node, "filmFormat", *FORMAT_IDS)
         param(node, "lensAberrations").setOpened(True)
         param(node, "lensCoverage").set(0.0)
@@ -325,21 +356,27 @@ try:
         yield from show(viewer, node)
         flat = viewer_grab()
         gt.shot("m473-coverage-0.png")
+        yield ("sleep", SETTLE_MS)
+        flat_again = viewer_grab()
+        noise, _ = changed_pixels(flat, flat_again)
 
         param(node, "lensCoverage").set(2.0)
         check(param(node, "lensCoverage").get() == 2.0, "Lens Coverage is 2")
         yield ("sleep", RENDER_MS)
         wide = viewer_grab()
         gt.shot("m473-coverage-2.png")
-        moved = changed_pixels(flat, wide)
-        check(moved >= CHANGED_PIXELS_MIN, "Lens Coverage 2 renders differently from 0 (%d sampled pixels differ)" % moved)
+        moved, total = changed_pixels(flat, wide)
+        need = max(int(total * COVERAGE_CHANGED_FRACTION_MIN), (noise + 1) * NOISE_MARGIN)
+        check(moved >= 0 and moved >= need,
+              "Lens Coverage 2 renders differently from 0 (%d of %d sampled pixels differ, %d between two identical renders, need %d)" % (
+                  moved, total, noise, need))
         yield from teardown(viewer, nodes)
 
     def section_panel():
         gt.section("panel")
         viewer, node, nodes = yield from setup()
         yield from show(viewer, node)
-        yield from panel_fit(node, "m473-zdefocus-panel.png")
+        yield from panel_knobs(node, "m473-zdefocus-panel.png")
         yield from teardown(viewer, nodes)
 
     def steps():

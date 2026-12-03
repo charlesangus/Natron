@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -59,6 +61,7 @@
 NATRON_NAMESPACE_ENTER
 
 class KnobReader;
+class RenderCancellation;
 
 /**
  * @brief The Matte input every fill node carries. It is an Aux input, so the host's mask and mix
@@ -226,6 +229,35 @@ void computeWeights(const EdgeFillParams& params,
                     std::vector<float>* weights,
                     double erodeX = 0.,
                     double erodeY = 0.);
+
+/**
+ * @brief computeWeights() with its rows split between nThreads threads, stopping once cancel is
+ * set; false then, with weights unspecified. Each weight is computed by one thread in the same
+ * order whatever nThreads, so the weights do not depend on it. Must be called on the thread that
+ * built cancel.
+ **/
+bool computeWeights(const EdgeFillParams& params,
+                    const double luma[3],
+                    const RectI& window,
+                    const float* sourceAlpha,
+                    const EdgeFillMatte* matte,
+                    std::vector<float>* weights,
+                    double erodeX,
+                    double erodeY,
+                    int nThreads,
+                    RenderCancellation& cancel) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Runs row(r) for every r in [0, nRows), the rows split in bands between nThreads threads
+ * of the global pool, each row run whole by one thread. Stops once cancel is set, between bands
+ * and every few rows within one, and returns false then. Must be called on the thread that built
+ * cancel.
+ **/
+bool forEachRow(int nRows,
+                std::size_t pixelsPerRow,
+                int nThreads,
+                RenderCancellation& cancel,
+                const std::function<void(int)>& row) WARN_UNUSED_RETURN;
 
 /**
  * @brief The erode radii in pixels at scale, for a pixel aspect ratio of par.

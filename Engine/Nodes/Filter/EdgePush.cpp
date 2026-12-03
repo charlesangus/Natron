@@ -26,11 +26,15 @@
 #include "EdgePush.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <functional>
+#include <list>
 #include <memory>
-#include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -42,9 +46,10 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/BloomKernels.h"
 #include "Engine/Nodes/Filter/EdgeFillKit.h"
-#include "Engine/Nodes/Image/ColorMath.h"
+#include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/WholeFrame.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 
@@ -61,20 +66,9 @@ const int kWholeExtentHalo = 1 << 24;
 // A level halves its axes until one pixel is left, which no int extent takes this many levels for.
 const int kMaxLevels = 40;
 
-// What the fill needs besides the params: the Matte input's pixels and the working luma.
-struct FillInputs {
-    std::shared_ptr<const EdgeFillMatte> matte;
-    double luma[3];
-
-    FillInputs()
-    {
-        const double* fallback = ColorMath::acesCgLumaWeights();
-
-        for (int i = 0; i < 3; ++i) {
-            luma[i] = fallback[i];
-        }
-    }
-};
+// Each result holds four floats a pixel, the size of the whole RGBA extent, so fewer are kept than
+// WholeFrameCache's default sized for one plane; two still cover a viewer and a second render.
+const std::size_t kFillCacheCapacity = 2;
 
 // One level of the pyramid: three colour planes, premultiplied by the weight, and the weight.
 struct Level {
@@ -99,36 +93,34 @@ halved(int n)
     return (n > 1) ? ((n + 1) / 2) : 1;
 }
 
-// Samples 2j - 1 to 2j + 2 of a line of n, zero past its ends, under the [1 3 3 1] / 8 kernel; a
-// line of one sample is kept as it is.
-void
-downLine(const float* in,
-         std::ptrdiff_t inStride,
-         int n,
-         float* out,
-         std::ptrdiff_t outStride)
+// Sample j of a line of n halved: samples 2j - 1 to 2j + 2, zero past its ends, under the
+// [1 3 3 1] / 8 kernel; a line of one sample is kept as it is.
+float
+downSample(const float* in,
+           std::ptrdiff_t stride,
+           int n,
+           int j)
 {
     if (n <= 1) {
-        out[0] = in[0];
-
-        return;
+        return in[0];
     }
-    const int m = halved(n);
-    for (int j = 0; j < m; ++j) {
-        float v = 0.f;
-        for (int t = 0; t < 4; ++t) {
-            const int k = 2 * j - 1 + t;
-            if ((k >= 0) && (k < n)) {
-                v += BloomKernels::kDown[t] * in[k * inStride];
-            }
+    float v = 0.f;
+    for (int t = 0; t < 4; ++t) {
+        const int k = 2 * j - 1 + t;
+        if ((k >= 0) && (k < n)) {
+            v += BloomKernels::kDown[t] * in[k * stride];
         }
-        out[j * outStride] = v;
     }
+
+    return v;
 }
 
-void
+// The rows are halved first, then the columns of the halved rows, each output row by one thread.
+bool
 downsample(const Level& in,
-           Level* out)
+           Level* out,
+           int nThreads,
+           RenderCancellation& cancel)
 {
     const int w = halved(in.width);
     const int h = halved(in.height);
@@ -137,14 +129,27 @@ downsample(const Level& in,
     out->resize(w, h);
     for (int p = 0; p < kNPlanes; ++p) {
         const float* src = in.planes[p].data();
-        for (int y = 0; y < in.height; ++y) {
-            downLine(src + (std::size_t)y * in.width, 1, in.width, rows.data() + (std::size_t)y * w, 1);
+        if (!EdgeFillKit::forEachRow(in.height, (std::size_t)in.width, nThreads, cancel, [&](int y) {
+                const float* line = src + (std::size_t)y * in.width;
+                float* dst = rows.data() + (std::size_t)y * w;
+                for (int x = 0; x < w; ++x) {
+                    dst[x] = downSample(line, 1, in.width, x);
+                }
+            })) {
+            return false;
         }
         float* dst = out->planes[p].data();
-        for (int x = 0; x < w; ++x) {
-            downLine(rows.data() + x, w, in.height, dst + x, w);
+        if (!EdgeFillKit::forEachRow(h, (std::size_t)w * 4, nThreads, cancel, [&](int j) {
+                float* line = dst + (std::size_t)j * w;
+                for (int x = 0; x < w; ++x) {
+                    line[x] = downSample(rows.data() + x, w, in.height, j);
+                }
+            })) {
+            return false;
         }
     }
+
+    return true;
 }
 
 // The taps of each of the n samples of a line upsampled from a line of m by factor, their indices
@@ -185,12 +190,15 @@ upSample(const BloomKernels::Taps& t,
     return v;
 }
 
-// coarse upsampled bicubically to width by height, the size of the level coarse was halved from.
-void
+// coarse upsampled bicubically to width by height, the size of the level coarse was halved from:
+// the rows first, then the columns of the upsampled rows, each output row by one thread.
+bool
 upsample(const Level& coarse,
          int width,
          int height,
-         Level* out)
+         Level* out,
+         int nThreads,
+         RenderCancellation& cancel)
 {
     const std::vector<BloomKernels::Taps> tapsX = upLineTaps(width, coarse.width);
     const std::vector<BloomKernels::Taps> tapsY = upLineTaps(height, coarse.height);
@@ -199,95 +207,146 @@ upsample(const Level& coarse,
     out->resize(width, height);
     for (int p = 0; p < kNPlanes; ++p) {
         const float* src = coarse.planes[p].data();
-        for (int y = 0; y < coarse.height; ++y) {
-            const float* line = src + (std::size_t)y * coarse.width;
-            float* dst = rows.data() + (std::size_t)y * width;
-            for (int x = 0; x < width; ++x) {
-                dst[x] = upSample(tapsX[(std::size_t)x], line, 1, coarse.width);
-            }
+        if (!EdgeFillKit::forEachRow(coarse.height, (std::size_t)width * 4, nThreads, cancel, [&](int y) {
+                const float* line = src + (std::size_t)y * coarse.width;
+                float* dst = rows.data() + (std::size_t)y * width;
+                for (int x = 0; x < width; ++x) {
+                    dst[x] = upSample(tapsX[(std::size_t)x], line, 1, coarse.width);
+                }
+            })) {
+            return false;
         }
         float* dst = out->planes[p].data();
-        for (int y = 0; y < height; ++y) {
-            const BloomKernels::Taps& t = tapsY[(std::size_t)y];
-            for (int x = 0; x < width; ++x) {
-                dst[(std::size_t)y * width + x] = upSample(t, rows.data() + x, width, coarse.height);
-            }
+        if (!EdgeFillKit::forEachRow(height, (std::size_t)width * 4, nThreads, cancel, [&](int y) {
+                const BloomKernels::Taps& t = tapsY[(std::size_t)y];
+                float* line = dst + (std::size_t)y * width;
+                for (int x = 0; x < width; ++x) {
+                    line[x] = upSample(t, rows.data() + x, width, coarse.height);
+                }
+            })) {
+            return false;
         }
     }
+
+    return true;
 }
 
+// Whether level has a pixel of no weight; false, as when it has none, once cancel is set.
 bool
-hasEmptyPixel(const Level& level)
+hasEmptyPixel(const Level& level,
+              int nThreads,
+              RenderCancellation& cancel)
 {
-    const std::vector<float>& w = level.planes[kAlphaPlane];
+    const float* w = level.planes[kAlphaPlane].data();
+    std::atomic<bool> found(false);
 
-    return std::any_of(w.begin(), w.end(), [](float v) { return !(v > 0.f); });
+    if (!EdgeFillKit::forEachRow(level.height, (std::size_t)level.width, nThreads, cancel, [&](int y) {
+            if (found.load(std::memory_order_relaxed)) {
+                return;
+            }
+            const float* line = w + (std::size_t)y * level.width;
+            if (std::any_of(line, line + level.width, [](float v) { return !(v > 0.f); })) {
+                found.store(true, std::memory_order_relaxed);
+            }
+        })) {
+        return false;
+    }
+
+    return found.load();
 }
 
 // The colour planes of level divided by its weight, zero where that is not positive.
-void
-normalise(Level* level)
+bool
+normalise(Level* level,
+          int nThreads,
+          RenderCancellation& cancel)
 {
-    std::vector<float>& w = level->planes[kAlphaPlane];
+    const int width = level->width;
 
-    for (std::size_t i = 0; i < w.size(); ++i) {
-        const bool solid = (w[i] > 0.f);
-        for (int p = 0; p < kAlphaPlane; ++p) {
-            float& c = level->planes[p][i];
-            c = solid ? (c / w[i]) : 0.f;
+    return EdgeFillKit::forEachRow(level->height, (std::size_t)width * kNPlanes, nThreads, cancel, [&](int y) {
+        float* w = level->planes[kAlphaPlane].data();
+        const std::size_t end = (std::size_t)(y + 1) * width;
+        for (std::size_t i = (std::size_t)y * width; i < end; ++i) {
+            const bool solid = (w[i] > 0.f);
+            for (int p = 0; p < kAlphaPlane; ++p) {
+                float& c = level->planes[p][i];
+                c = solid ? (c / w[i]) : 0.f;
+            }
+            w[i] = solid ? 1.f : 0.f;
         }
-        w[i] = solid ? 1.f : 0.f;
-    }
+    });
 }
 
 // The push-pull fill of base, whose colour is premultiplied by its weight, in its colour planes.
-// It runs on one thread in a fixed order, so the same base always gives the same fill.
-void
+// Each value is computed by one thread in a fixed order, so the same base always gives the same
+// fill whatever nThreads.
+bool
 pushPull(Level&& base,
-         std::vector<float> fill[3])
+         std::vector<float> fill[3],
+         int nThreads,
+         RenderCancellation& cancel)
 {
     std::vector<Level> levels;
 
     levels.push_back(std::move(base));
-    while (((int)levels.size() < kMaxLevels) && ((levels.back().width > 1) || (levels.back().height > 1)) && ((levels.size() == 1) || hasEmptyPixel(levels.back()))) {
+    while (((int)levels.size() < kMaxLevels) && ((levels.back().width > 1) || (levels.back().height > 1))) {
+        if (levels.size() > 1) {
+            const bool empty = hasEmptyPixel(levels.back(), nThreads, cancel);
+            if (cancel.check()) {
+                return false;
+            }
+            if (!empty) {
+                break;
+            }
+        }
         Level next;
-        downsample(levels.back(), &next);
+        if (!downsample(levels.back(), &next, nThreads, cancel)) {
+            return false;
+        }
         levels.push_back(std::move(next));
     }
 
     Level merged = std::move(levels.back());
-    normalise(&merged);
+    if (!normalise(&merged, nThreads, cancel)) {
+        return false;
+    }
     for (std::size_t k = levels.size() - 1; k-- > 1;) {
         Level& level = levels[k];
         Level up;
-        upsample(merged, level.width, level.height, &up);
-        const std::vector<float>& w = level.planes[kAlphaPlane];
-        for (std::size_t i = 0; i < w.size(); ++i) {
-            const float t = 1.f - w[i];
-            for (int p = 0; p < kNPlanes; ++p) {
-                level.planes[p][i] += up.planes[p][i] * t;
-            }
+        if (!upsample(merged, level.width, level.height, &up, nThreads, cancel)) {
+            return false;
+        }
+        const int width = level.width;
+        if (!EdgeFillKit::forEachRow(level.height, (std::size_t)width * kNPlanes, nThreads, cancel, [&](int y) {
+                const std::vector<float>& w = level.planes[kAlphaPlane];
+                const std::size_t end = (std::size_t)(y + 1) * width;
+                for (std::size_t i = (std::size_t)y * width; i < end; ++i) {
+                    const float t = 1.f - w[i];
+                    for (int p = 0; p < kNPlanes; ++p) {
+                        level.planes[p][i] += up.planes[p][i] * t;
+                    }
+                }
+            })) {
+            return false;
         }
         merged = std::move(level);
     }
     if (levels.size() > 1) {
         Level up;
-        upsample(merged, levels[0].width, levels[0].height, &up);
+        if (!upsample(merged, levels[0].width, levels[0].height, &up, nThreads, cancel)) {
+            return false;
+        }
         merged = std::move(up);
-        normalise(&merged);
+        if (!normalise(&merged, nThreads, cancel)) {
+            return false;
+        }
     }
     for (int p = 0; p < kAlphaPlane; ++p) {
         fill[p] = std::move(merged.planes[p]);
     }
-} // pushPull
 
-// The solid weights and the fill of the whole scratch, computed once by the first chunk to ask:
-// both read the whole extent, which the output rows rewrite.
-struct FillState {
-    std::once_flag once;
-    std::vector<float> weights;
-    std::vector<float> fill[3];
-};
+    return true;
+} // pushPull
 
 float
 straightColour(float colour,
@@ -297,66 +356,44 @@ straightColour(float colour,
     return (sourcePremultiplied && (alpha > EdgePush::kAlphaEpsilon)) ? (colour / alpha) : colour;
 }
 
-void
-computeFill(const PassScratch& scratch,
-            const EdgeFillParams& fill,
-            const FillInputs& inputs,
-            double erodeX,
-            double erodeY,
-            FillState* state)
-{
-    const float* alpha = scratch.plane(0, kAlphaPlane);
-
-    EdgeFillKit::computeWeights(fill, inputs.luma, scratch.rect, alpha, inputs.matte.get(), &state->weights, erodeX, erodeY);
-
-    Level base;
-    base.resize(scratch.width, scratch.height);
-    const std::size_t n = state->weights.size();
-    for (std::size_t i = 0; i < n; ++i) {
-        const float w = state->weights[i];
-        for (int p = 0; p < kAlphaPlane; ++p) {
-            base.planes[p][i] = (w > 0.f) ? (straightColour(scratch.plane(0, p)[i], alpha[i], fill.sourcePremultiplied) * w) : 0.f;
-        }
-        base.planes[kAlphaPlane][i] = std::max(w, 0.f);
-    }
-    pushPull(std::move(base), state->fill);
-}
-
 // The output rows: w * straight + (1 - w) * fill, times the source's alpha with premultiplyOutput;
-// the source's alpha is kept. A no-op unless the four channels are processed.
+// the source's alpha is kept. fill is the whole extent's (EdgePushFill::compute()); without it, or
+// unless the four channels are processed, the source passes through.
 std::function<PassRowFn(const PassScratch&)>
 fillWorker(const EdgeFillParams& fill,
-           const FillInputs& inputs,
-           double erodeX,
-           double erodeY)
+           const WholeFrameCache::Result& filled,
+           const RectI& extent)
 {
-    std::shared_ptr<FillState> state = std::make_shared<FillState>();
-
-    return [state, fill, inputs, erodeX, erodeY](const PassScratch& scratch) -> PassRowFn {
-        if (scratch.nPlanes == kNPlanes) {
-            std::call_once(state->once, [&]() { computeFill(scratch, fill, inputs, erodeX, erodeY, state.get()); });
-        }
-
-        return [&scratch, state, fill](int row) {
-            if ((scratch.nPlanes != kNPlanes) || state->weights.empty()) {
+    return [fill, filled, extent](const PassScratch& scratch) -> PassRowFn {
+        return [&scratch, fill, filled, extent](int row) {
+            if ((scratch.nPlanes != kNPlanes) || !filled || filled->empty()) {
                 return;
             }
-            const std::size_t offset = (std::size_t)row * scratch.width;
+            const int y = scratch.rect.y1 + row;
+            const int x1 = std::max(scratch.rect.x1, extent.x1);
+            const int x2 = std::min(scratch.rect.x2, extent.x2);
+            if ((y < extent.y1) || (y >= extent.y2) || (x1 >= x2)) {
+                return;
+            }
+            const std::size_t extentPixels = (std::size_t)extent.width() * (std::size_t)extent.height();
+            const std::size_t offset = (std::size_t)row * scratch.width + (std::size_t)(x1 - scratch.rect.x1);
+            const std::size_t at = (std::size_t)(y - extent.y1) * extent.width() + (std::size_t)(x1 - extent.x1);
+            const int n = x2 - x1;
             const float* alpha = scratch.plane(0, kAlphaPlane) + offset;
-            const float* weights = state->weights.data() + offset;
+            const float* weights = filled->data() + at;
 
             for (int p = 0; p < kAlphaPlane; ++p) {
                 float* colour = scratch.plane(0, p) + offset;
-                const float* filled = state->fill[p].data() + offset;
-                for (int i = 0; i < scratch.width; ++i) {
+                const float* fillRow = filled->data() + (std::size_t)(p + 1) * extentPixels + at;
+                for (int i = 0; i < n; ++i) {
                     const float w = weights[i];
                     float v;
                     if (w >= 1.f) {
                         v = straightColour(colour[i], alpha[i], fill.sourcePremultiplied);
                     } else if (w > 0.f) {
-                        v = w * straightColour(colour[i], alpha[i], fill.sourcePremultiplied) + (1.f - w) * filled[i];
+                        v = w * straightColour(colour[i], alpha[i], fill.sourcePremultiplied) + (1.f - w) * fillRow[i];
                     } else {
-                        v = filled[i];
+                        v = fillRow[i];
                     }
                     colour[i] = fill.premultiplyOutput ? (v * alpha[i]) : v;
                 }
@@ -367,30 +404,103 @@ fillWorker(const EdgeFillParams& fill,
 
 PassList
 edgePushPasses(const EdgePushParams& params,
-               const PassContext& context,
-               const FillInputs& inputs = FillInputs())
+               const WholeFrameCache::Result& filled = WholeFrameCache::Result(),
+               const RectI& extent = RectI(0, 0, 0, 0))
 {
-    double erodeX = 0.;
-    double erodeY = 0.;
-
-    EdgeFillKit::erodeRadii(params.fill, context.scale, context.pixelAspectRatio, &erodeX, &erodeY);
-
     PassList list;
-    // Past the source its colour and alpha are 0, and the scratch is the whole region of
-    // definition, the fill extent.
+    // Past the source its colour and alpha are 0, and the scratch is the window within the region
+    // of definition, the fill extent.
     list.edgeMode = EdgeMode::Black;
     list.clipToRegion = true;
     list.scratchSlots = 1;
     list.resultSlot = 0;
-
-    Pass pass = Pass::gather(kWholeExtentHalo, kWholeExtentHalo, false /*perPlane*/, fillWorker(params.fill, inputs, erodeX, erodeY));
-    pass.growX = 0;
-    pass.growY = 0;
-    list.passes.push_back(std::move(pass));
+    list.passes.push_back(Pass::point(false /*perPlane*/, fillWorker(params.fill, filled, extent)));
 
     return list;
 }
+
+// A list that only sizes a scratch: its halo makes the scratch the whole fill extent.
+PassList
+wholeExtentList()
+{
+    PassList list = edgePushPasses(EdgePushParams());
+    Pass halo = Pass::gather(kWholeExtentHalo, kWholeExtentHalo, false /*perPlane*/, std::function<PassRowFn(const PassScratch&)>());
+
+    halo.growX = 0;
+    halo.growY = 0;
+    list.passes.push_back(std::move(halo));
+
+    return list;
+}
+
+// A float as its exact bits, for a cache key.
+std::string
+exactKey(double v)
+{
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%a|", v);
+
+    return std::string(buf);
+}
 } // anonymous namespace
+
+bool
+EdgePushFill::compute(const EdgeFillParams& params,
+                      const double luma[3],
+                      const EdgeFillMatte* matte,
+                      const RectI& extent,
+                      const float* source,
+                      double erodeX,
+                      double erodeY,
+                      int nThreads,
+                      RenderCancellation& cancel,
+                      std::vector<float>* result)
+{
+    const int width = extent.width();
+    const int height = extent.height();
+
+    result->clear();
+    if ((width <= 0) || (height <= 0)) {
+        return !cancel.check();
+    }
+    const std::size_t n = (std::size_t)width * (std::size_t)height;
+    const float* alpha = source + (std::size_t)kAlphaPlane * n;
+    std::vector<float> weights;
+
+    if (!EdgeFillKit::computeWeights(params, luma, extent, alpha, matte, &weights, erodeX, erodeY, nThreads, cancel)) {
+        return false;
+    }
+
+    Level base;
+    base.resize(width, height);
+    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * kNPlanes, nThreads, cancel, [&](int y) {
+            const std::size_t end = (std::size_t)(y + 1) * width;
+            for (std::size_t i = (std::size_t)y * width; i < end; ++i) {
+                const float w = weights[i];
+                for (int p = 0; p < kAlphaPlane; ++p) {
+                    base.planes[p][i] = (w > 0.f) ? (straightColour(source[(std::size_t)p * n + i], alpha[i], params.sourcePremultiplied) * w) : 0.f;
+                }
+                base.planes[kAlphaPlane][i] = std::max(w, 0.f);
+            }
+        })) {
+        return false;
+    }
+    std::vector<float> fill[3];
+    if (!pushPull(std::move(base), fill, nThreads, cancel)) {
+        return false;
+    }
+
+    result->resize(n * kNPlanes);
+    float* out = result->data();
+
+    return EdgeFillKit::forEachRow(height, (std::size_t)width * kNPlanes, nThreads, cancel, [&](int y) {
+        const std::size_t first = (std::size_t)y * width;
+        std::copy(weights.begin() + first, weights.begin() + first + width, out + first);
+        for (int p = 0; p < kAlphaPlane; ++p) {
+            std::copy(fill[p].begin() + first, fill[p].begin() + first + width, out + (std::size_t)(p + 1) * n + first);
+        }
+    });
+} // EdgePushFill::compute
 
 void
 EdgePushOp::createKnobs(KnobHolder* holder,
@@ -425,14 +535,22 @@ EdgePushOp::isIdentity(const Params& /*params*/,
 
 PassList
 EdgePushOp::passes(const Params& params,
-                   const PassContext& context) const
+                   const PassContext& /*context*/) const
 {
-    return edgePushPasses(params, context);
+    return edgePushPasses(params);
 }
 
 EdgePush::EdgePush(NodePtr node)
     : ImageNode<EdgePushOp>(node)
+    , _fill(kEdgePushFillCache, kFillCacheCapacity)
 {
+    _fill.setOnAbandonedResult(wholeFrameRerenderViewers(this));
+}
+
+void
+EdgePush::purgeCaches()
+{
+    _fill.clear();
 }
 
 EdgePush::~EdgePush()
@@ -514,30 +632,115 @@ StatusEnum
 EdgePush::renderOp(const RenderActionArgs& args,
                    const StagePlan& plan)
 {
-    RectI extent;
-    if (!wholeFramePixels(*this, plan.sourceInput, args.time, args.view, args.mappedScale, &extent) && wholeFrameSourceIsInfinite(*this, plan.sourceInput, args.time, args.view)) {
+    const int sourceInput = plan.sourceInput;
+    RectI sourceFrame;
+    if (!wholeFramePixels(*this, sourceInput, args.time, args.view, args.mappedScale, &sourceFrame) && wholeFrameSourceIsInfinite(*this, sourceInput, args.time, args.view)) {
         return eStatusFailed;
     }
 
     const EdgePushParams params = _baker.bake(KnobReader(args.time, args.view));
-    const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
-    FillInputs inputs;
-
-    EdgeFillKit::workingLuma(getApp(), inputs.luma);
-    if (edgeFillMatteReadsInput(params.fill.matte) && getInput(kEdgePushInputMatte)) {
-        RectI scratch;
-        if (!passScratchRect(*this, plan, edgePushPasses(params, context), args.roi, args.time, args.mappedScale, args.view, &scratch)) {
-            return eStatusFailed;
-        }
-        ImageLayerDesc layer;
-        if (resolveInputPlaneForRender(kEdgePushInputMatte, args.time, args.view, &layer, NULL)) {
-            RectI roiPixel;
-            const ImagePtr image = getImage(kEdgePushInputMatte, args.time, args.mappedScale, args.view, NULL, &layer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roiPixel);
-            inputs.matte = EdgeFillMatte::fromImage(image, scratch);
+    RectI extent;
+    if (!passScratchRect(*this, plan, wholeExtentList(), args.roi, args.time, args.mappedScale, args.view, &extent)) {
+        return eStatusFailed;
+    }
+    bool fourChannels = false;
+    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
+        if (it->second && ((int)it->second->getComponentsCount() == kNPlanes) && ((int)PassExec::processedBitsForImage(it->first, kNPlanes, args.processChannels).count() == kNPlanes)) {
+            fourChannels = true;
         }
     }
+    RectI overlap;
+    const bool needsFill = fourChannels && (plan.mix != 0.) && !PassExec::isEmptyRect(extent) && PassExec::intersectRects(args.roi, extent, &overlap) && !PassExec::isEmptyRect(overlap);
+    if (!needsFill) {
+        return runPassesCpu(*this, plan, args, edgePushPasses(params));
+    }
 
-    return runPassesCpu(*this, plan, args, edgePushPasses(params, context, inputs));
-}
+    const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
+    double erodeX = 0.;
+    double erodeY = 0.;
+    EdgeFillKit::erodeRadii(params.fill, context.scale, context.pixelAspectRatio, &erodeX, &erodeY);
+    std::array<double, 3> luma;
+    EdgeFillKit::workingLuma(getApp(), luma.data());
+
+    ImageLayerDesc sourceLayer;
+    const bool hasSource = (sourceInput >= 0) && getInput(sourceInput) && resolveInputPlaneForRender(sourceInput, args.time, args.view, &sourceLayer, NULL);
+    const EffectInstancePtr matteInput = getInput(kEdgePushInputMatte);
+    const bool readsMatte = edgeFillMatteReadsInput(params.fill.matte) && matteInput;
+
+    // The effect's hash covers the knobs and the source's; the Matte, the working luma and the
+    // scaled erosion are keyed as well, so that no change to what the fill reads finds a stale one.
+    std::string extra = std::to_string(matteInput ? matteInput->getRenderHash() : 0) + '|';
+    for (double l : luma) {
+        extra += exactKey(l);
+    }
+    extra += exactKey(erodeX) + exactKey(erodeY);
+    const std::string key = wholeFrameKey(*this, sourceInput, args.time, args.view, args.mappedScale, extent, hasSource ? sourceLayer.getLayerID() : std::string(), kNPlanes, extra);
+
+    RenderCancellation cancel(this);
+    const int nThreads = appPTR->getNCPUsAvailableForEffect();
+    const std::function<bool()> waitCancelled = wholeFrameWaitCancelled(*this, cancel);
+    const WholeFrameCache::Result filled = _fill.get(key, waitCancelled, [&]() -> WholeFrameCache::Job {
+        if (cancel.check()) {
+            return WholeFrameCache::Job();
+        }
+        ImagePtr src;
+        if (hasSource) {
+            RectI sourceRoI;
+            // Mapped to the clip's components, as runPassesCpu() reads the source.
+            src = getImage(sourceInput, args.time, args.mappedScale, args.view, NULL, &sourceLayer, true /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &sourceRoI);
+        }
+        std::shared_ptr<const EdgeFillMatte> matte;
+        if (readsMatte) {
+            ImageLayerDesc layer;
+            if (resolveInputPlaneForRender(kEdgePushInputMatte, args.time, args.view, &layer, NULL)) {
+                RectI roiPixel;
+                const ImagePtr image = getImage(kEdgePushInputMatte, args.time, args.mappedScale, args.view, NULL, &layer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roiPixel);
+                matte = EdgeFillMatte::fromImage(image, extent);
+            }
+        }
+        if (cancel.check() || (src && !PassExec::isFloatImage(src))) {
+            return WholeFrameCache::Job();
+        }
+
+        // The source's planes over the extent, read past its image as black, as the scratch reads it.
+        const int width = extent.width();
+        const std::size_t n = (std::size_t)width * (std::size_t)extent.height();
+        std::shared_ptr<std::vector<float>> source = std::make_shared<std::vector<float>>(n * kNPlanes, 0.f);
+        if (src) {
+            const Image::ReadAccess access(src.get());
+            const RectI bounds = src->getBounds();
+            const int srcNComps = (int)src->getComponentsCount();
+            float* planes = source->data();
+            if (!EdgeFillKit::forEachRow(extent.height(), (std::size_t)width * kNPlanes, nThreads, cancel, [&](int r) {
+                    std::vector<float> row((std::size_t)width * kNPlanes);
+                    PassExec::readSourceRow(src.get(), &access, bounds, srcNComps, extent.x1, extent.y1 + r, width, kNPlanes, row.data());
+                    const std::size_t first = (std::size_t)r * width;
+                    for (int i = 0; i < width; ++i) {
+                        for (int p = 0; p < kNPlanes; ++p) {
+                            planes[(std::size_t)p * n + first + i] = row[(std::size_t)i * kNPlanes + p];
+                        }
+                    }
+                })) {
+                return WholeFrameCache::Job();
+            }
+        }
+
+        const EdgeFillParams fill = params.fill;
+        return [source, matte, fill, luma, extent, erodeX, erodeY](const WholeFrameCache::Cancelled& jobCancelled) -> WholeFrameCache::Result {
+            RenderCancellation jobCancel(jobCancelled);
+            std::shared_ptr<std::vector<float>> result = std::make_shared<std::vector<float>>();
+            if (!EdgePushFill::compute(fill, luma.data(), matte.get(), extent, source->data(), erodeX, erodeY, wholeFrameJobThreads(), jobCancel, result.get())) {
+                return WholeFrameCache::Result();
+            }
+
+            return result;
+        };
+    });
+    if (!filled) {
+        return eStatusFailed;
+    }
+
+    return runPassesCpu(*this, plan, args, edgePushPasses(params, filled, extent));
+} // EdgePush::renderOp
 
 NATRON_NAMESPACE_EXIT

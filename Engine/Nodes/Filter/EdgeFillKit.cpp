@@ -39,6 +39,7 @@
 #include "Engine/Nodes/Image/ColorMath.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/KnobReader.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
 
@@ -336,6 +337,25 @@ weightsRow(const EdgeFillParams& params,
     }
 }
 
+bool
+forEachRow(int nRows,
+           std::size_t pixelsPerRow,
+           int nThreads,
+           RenderCancellation& cancel,
+           const std::function<void(int)>& row)
+{
+    PassExec::forEachLineChunk(nRows, pixelsPerRow, nThreads, cancel, [&](int first, int end) {
+        for (int r = first; r < end; ++r) {
+            if ((((r - first) % PassExec::kAbortCheckLines) == 0) && cancel.check()) {
+                return;
+            }
+            row(r);
+        }
+    });
+
+    return !cancel.check();
+}
+
 void
 computeWeights(const EdgeFillParams& params,
                const double luma[3],
@@ -346,34 +366,80 @@ computeWeights(const EdgeFillParams& params,
                double erodeX,
                double erodeY)
 {
+    RenderCancellation never([]() { return false; });
+
+    const bool done = computeWeights(params, luma, window, sourceAlpha, matte, weights, erodeX, erodeY, 1, never);
+
+    Q_UNUSED(done);
+}
+
+bool
+computeWeights(const EdgeFillParams& params,
+               const double luma[3],
+               const RectI& window,
+               const float* sourceAlpha,
+               const EdgeFillMatte* matte,
+               std::vector<float>* weights,
+               double erodeX,
+               double erodeY,
+               int nThreads,
+               RenderCancellation& cancel)
+{
     const int width = window.width();
     const int height = window.height();
 
     weights->assign((std::size_t)std::max(width, 0) * (std::size_t)std::max(height, 0), 0.f);
-    const bool erode = ((erodeX != 0.) || (erodeY != 0.)) && hasMatteValues(params, matte) && (width > 0) && (height > 0);
+    if ((width <= 0) || (height <= 0)) {
+        return !cancel.check();
+    }
+    const bool erode = ((erodeX != 0.) || (erodeY != 0.)) && hasMatteValues(params, matte);
+    float* w = weights->data();
 
-    for (int row = 0; row < height; ++row) {
-        const std::size_t offset = (std::size_t)row * (std::size_t)width;
-        const float* alphaRow = sourceAlpha ? sourceAlpha + offset : nullptr;
-        if (erode) {
-            matteValuesRow(params, luma, alphaRow, matte, window.x1, window.y1 + row, width, weights->data() + offset);
-        } else {
-            weightsRow(params, luma, alphaRow, matte, window.x1, window.y1 + row, width, weights->data() + offset);
-        }
+    if (!forEachRow(height, (std::size_t)width, nThreads, cancel, [&](int row) {
+            const std::size_t offset = (std::size_t)row * (std::size_t)width;
+            const float* alphaRow = sourceAlpha ? sourceAlpha + offset : nullptr;
+            if (erode) {
+                matteValuesRow(params, luma, alphaRow, matte, window.x1, window.y1 + row, width, w + offset);
+            } else {
+                weightsRow(params, luma, alphaRow, matte, window.x1, window.y1 + row, width, w + offset);
+            }
+        })) {
+        return false;
     }
     if (!erode) {
-        return;
+        return true;
     }
+
+    // IErodeDilateKernels::filterPlane() split by rows: the tables of every row, then each
+    // filtered row from them, with the same calls in the same order per row.
     const std::size_t pixels = weights->size();
-    std::vector<float> radiusX(pixels, (float)std::fabs(erodeX));
-    std::vector<float> radiusY(pixels, (float)std::fabs(erodeY));
+    const bool takeMax = (erodeX < 0.) || (erodeY < 0.);
+    const std::vector<float> radiusX((std::size_t)width, (float)std::fabs(erodeX));
+    const std::vector<float> radiusY((std::size_t)width, (float)std::fabs(erodeY));
+    const int levels = IErodeDilateKernels::levelCount((int)std::ceil(std::max(0.f, radiusX[0])));
+    std::vector<float> tables((std::size_t)std::max(0, levels - 1) * pixels);
     std::vector<float> filtered(pixels);
 
-    IErodeDilateKernels::filterPlane(weights->data(), width, height, radiusX.data(), radiusY.data(), true /*disc*/, (erodeX < 0.) || (erodeY < 0.) /*takeMax*/, filtered.data());
-    for (std::size_t i = 0; i < pixels; ++i) {
-        (*weights)[i] = solidWeight(filtered[i], params.threshold, params.softness);
+    if (!forEachRow(height, (std::size_t)width * (std::size_t)std::max(1, levels), nThreads, cancel, [&](int row) {
+            const std::size_t offset = (std::size_t)row * (std::size_t)width;
+            IErodeDilateKernels::buildRowTable(w + offset, width, levels, takeMax, tables.data() + offset, pixels);
+        })) {
+        return false;
     }
-}
+    if (!forEachRow(height, (std::size_t)width, nThreads, cancel, [&](int row) {
+            const std::size_t offset = (std::size_t)row * (std::size_t)width;
+            IErodeDilateKernels::filterRow(w, tables.data(), width, height, row, 0, width, radiusX.data(), radiusY.data(), true /*disc*/, takeMax, filtered.data() + offset);
+        })) {
+        return false;
+    }
+
+    return forEachRow(height, (std::size_t)width, nThreads, cancel, [&](int row) {
+        const std::size_t offset = (std::size_t)row * (std::size_t)width;
+        for (int i = 0; i < width; ++i) {
+            w[offset + i] = solidWeight(filtered[offset + i], params.threshold, params.softness);
+        }
+    });
+} // computeWeights
 
 void
 erodeRadii(const EdgeFillParams& params,

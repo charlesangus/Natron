@@ -28,20 +28,52 @@
 
 #include "Global/Macros.h"
 
+#include <vector>
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Filter/EdgeFillKit.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
+#include "Engine/Nodes/Image/WholeFrame.h"
 
 #define PLUGINID_NATRON_EDGEPUSH "EdgePush"
 #define PLUGIN_MAJOR_NATRON_EDGEPUSH 1
 
 #define kEdgePushInputMatte 2
 
+// The name the fill's whole-extent results are counted under (RawNodeSupport::noteFrameComputed()).
+#define kEdgePushFillCache "EdgePush.fill"
+
 NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The knob values one EdgePush evaluation reads.
  **/
+class RenderCancellation;
+
+namespace EdgePushFill {
+/**
+ * @brief The solid weights and the push-pull fill of the extent, the work every window of a frame
+ * shares. source holds the red, green, blue and alpha planes of the source over extent, one after
+ * the other, each extent.width() x extent.height() floats from the bottom row. result gets the
+ * weights, then the filled red, green and blue, in the same layout.
+ *
+ * The rows of every step are split between nThreads threads, each value computed by one thread in
+ * a fixed order, so the result does not depend on nThreads. Stops between steps and every few rows
+ * once cancel is set, and returns false then, with result unspecified. Must be called on the
+ * thread that built cancel.
+ **/
+bool compute(const EdgeFillParams& params,
+             const double luma[3],
+             const EdgeFillMatte* matte,
+             const RectI& extent,
+             const float* source,
+             double erodeX,
+             double erodeY,
+             int nThreads,
+             RenderCancellation& cancel,
+             std::vector<float>* result) WARN_UNUSED_RETURN;
+} // namespace EdgePushFill
+
 struct EdgePushParams {
     // The matte, premultiplication, threshold, softness, erosion and extent of the fill, and its
     // output.
@@ -84,7 +116,7 @@ struct EdgePushOp {
                        "\n"
                        "The solid pixels are chosen by the Matte: the source's alpha (or its inverse), the luminance or alpha (or the inverse) of the optional Matte input, or none, which makes every pixel solid. A pixel whose matte value is at least the Threshold is solid; Softness ramps from clear to solid across a range centred on the Threshold, and Erode shrinks (or, negative, grows) the solid region first. The colour of the solid pixels is kept; every other pixel is filled from the solid pixels nearby, however far they are, with a smooth blend between them. A Matte option with no Matte connected has no solid pixels, and with no solid pixels the fill is black.\n"
                        "\n"
-                       "Fill Extent sets the region filled, which is the output's region: the source's region, or that together with the project format. The whole region is read and filled for every render.\n"
+                       "Fill Extent sets the region filled, which is the output's region: the source's region, or that together with the project format. The whole region is read and filled once for each frame, whatever part of it is rendered.\n"
                        "\n"
                        "Source Premultiplied: check it when the input's colour is premultiplied by its alpha, as a keyer outputs it; the colour is then unpremultiplied before it is filled. Leave it unchecked for a straight (unpremultiplied) input.\n"
                        "\n"
@@ -118,8 +150,9 @@ struct EdgePushOp {
                     const PassContext& context) const;
 
     /**
-     * @brief One pass over a scratch that holds the whole fill extent: the weights and the fill,
-     * computed once for it, then the output rows. CPU only.
+     * @brief One point pass writing the output rows from the source and the whole extent's fill,
+     * which renderOp() takes from the node's WholeFrameCache; without a fill the source passes
+     * through. CPU only.
      **/
     PassList passes(const Params& params,
                     const PassContext& context) const;
@@ -148,6 +181,8 @@ public:
     virtual ~EdgePush();
 
     virtual void initializeKnobs() OVERRIDE FINAL;
+
+    virtual void purgeCaches() OVERRIDE FINAL;
 
     /**
      * @brief The source and the Matte are read over the whole output region, the fill extent.
@@ -181,6 +216,9 @@ protected:
 private:
     // Bakes the params for renderOp(), which the ImageNode's own bake() is private to.
     EdgePushOp _baker;
+
+    // The fill of the whole extent, so that the windows and tiles of one frame compute it once.
+    WholeFrameCache _fill;
 };
 
 NATRON_NAMESPACE_EXIT

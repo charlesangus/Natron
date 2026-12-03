@@ -26,8 +26,11 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <functional>
 #include <list>
 #include <string>
@@ -43,6 +46,7 @@
 #include "RenderBothWays.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
@@ -54,6 +58,7 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Raw/RawNodeSupport.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
@@ -117,6 +122,54 @@ at(const RenderedPlane& plane,
 
     return plane.pixels[((std::size_t)(y - w.y1) * w.width() + (std::size_t)(x - w.x1)) * 4 + c];
 }
+
+// A source for EdgePushFill::compute() over extent: smooth colour, opaque only in a few discs and a
+// soft ramp, so that most pixels are filled and the pyramid runs many levels.
+std::vector<float>
+fillSource(const RectI& extent)
+{
+    const int width = extent.width();
+    const int height = extent.height();
+    const std::size_t n = (std::size_t)width * height;
+    std::vector<float> planes(n * 4, 0.f);
+
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = (std::size_t)y * width + x;
+            planes[i] = 0.5f + 0.5f * std::sin(0.031f * x + 0.017f * y);
+            planes[n + i] = 0.5f + 0.5f * std::cos(0.023f * x - 0.041f * y);
+            planes[2 * n + i] = (float)((x * 7 + y * 13) % 97) / 96.f;
+            float a = 0.f;
+            for (int d = 0; d < 3; ++d) {
+                const float cx = width * (0.2f + 0.3f * d);
+                const float cy = height * (0.3f + 0.2f * d);
+                if ((x - cx) * (x - cx) + (y - cy) * (y - cy) < 36.f) {
+                    a = 1.f;
+                }
+            }
+            if ((y < 4) && (x < width / 3)) {
+                a = (float)x / (float)(width / 3);
+            }
+            planes[3 * n + i] = a;
+        }
+    }
+
+    return planes;
+}
+
+EdgeFillParams
+fillParams()
+{
+    EdgeFillParams params;
+
+    params.matte = eEdgeFillMatteSourceAlpha;
+    params.threshold = 0.5;
+    params.softness = 0.2;
+
+    return params;
+}
+
+const double kFillLuma[3] = { 0.2722287, 0.6740818, 0.0536895 };
 
 } // namespace
 
@@ -620,4 +673,95 @@ TEST_F(NativeEdgePushTest, SameBothWays)
     ASSERT_TRUE(setKnobValues(node, "enableMask_Mask", { 1. }));
     ASSERT_TRUE(setKnobValues(node, kOfxMixParamName, { 0.5 }));
     expectSame("premultiplied-eroded-format-mask-mix");
+}
+
+// The weights and the fill are split between threads by rows, each value computed by one thread
+// in a fixed order, so any thread count gives the same floats.
+TEST_F(NativeEdgePushTest, FillIsTheSameOnAnyThreadCount)
+{
+    const RectI extent(-13, 7, -13 + 257, 7 + 193);
+    const std::vector<float> source = fillSource(extent);
+    std::vector<float> reference;
+    {
+        RenderCancellation never([]() { return false; });
+        ASSERT_TRUE(EdgePushFill::compute(fillParams(), kFillLuma, nullptr, extent, source.data(), 1.5, 1.5, 1, never, &reference));
+    }
+    ASSERT_EQ((std::size_t)extent.width() * extent.height() * 4, reference.size());
+    for (int nThreads : { 2, 3, 8 }) {
+        RenderCancellation never([]() { return false; });
+        std::vector<float> result;
+        ASSERT_TRUE(EdgePushFill::compute(fillParams(), kFillLuma, nullptr, extent, source.data(), 1.5, 1.5, nThreads, never, &result));
+        ASSERT_EQ(reference.size(), result.size());
+        EXPECT_EQ(0, std::memcmp(reference.data(), result.data(), reference.size() * sizeof(float))) << nThreads << " threads";
+    }
+}
+
+// An abort raised halfway through the fill's checks stops it there: it returns false, without
+// asking again, in less time than the whole fill takes.
+TEST_F(NativeEdgePushTest, AbortedFillReturnsPromptly)
+{
+    using Clock = std::chrono::steady_clock;
+    const RectI extent(0, 0, 1536, 1024);
+    const std::vector<float> source = fillSource(extent);
+
+    int checks = 0;
+    Clock::time_point start = Clock::now();
+    {
+        RenderCancellation counting([&checks]() {
+            ++checks;
+
+            return false;
+        });
+        std::vector<float> result;
+        ASSERT_TRUE(EdgePushFill::compute(fillParams(), kFillLuma, nullptr, extent, source.data(), 2., 2., 1, counting, &result));
+    }
+    const Clock::duration whole = Clock::now() - start;
+    ASSERT_GT(checks, 20);
+
+    const int abortAt = checks / 2;
+    int asked = 0;
+    start = Clock::now();
+    bool finished = true;
+    {
+        RenderCancellation aborting([&asked, abortAt]() {
+            ++asked;
+
+            return asked >= abortAt;
+        });
+        std::vector<float> result;
+        finished = EdgePushFill::compute(fillParams(), kFillLuma, nullptr, extent, source.data(), 2., 2., 1, aborting, &result);
+    }
+    const Clock::duration aborted = Clock::now() - start;
+    EXPECT_FALSE(finished);
+    EXPECT_EQ(abortAt, asked);
+    EXPECT_LT(aborted, whole);
+}
+
+// The fill is computed once for the windows of a frame, and again once a knob changes.
+TEST_F(NativeEdgePushTest, FillIsComputedOncePerFrame)
+{
+    resetProject();
+    NodePtr node = makeEdgePush(makeMatte());
+    ASSERT_TRUE(bool(node));
+    appPTR->clearAllCaches();
+    std::atomic<int> computes(0);
+    RawNodeSupport::setFrameComputedHookForTests([&computes](const char* what, U64 /*key*/) {
+        if (std::string(what) == kEdgePushFillCache) {
+            ++computes;
+        }
+    });
+
+    const RectI rod = pixelRoD(node);
+    const int half = (rod.y1 + rod.y2) / 2;
+    RenderedPlane bottom, top, middle;
+    EXPECT_TRUE(renderRGBA(node, RectI(rod.x1, rod.y1, rod.x2, half), &bottom));
+    EXPECT_TRUE(renderRGBA(node, RectI(rod.x1, half, rod.x2, rod.y2), &top));
+    EXPECT_EQ(1, computes.load());
+
+    EXPECT_TRUE(setKnobValues(node, kEdgeFillParamThreshold, { 0.5 }));
+    EXPECT_TRUE(renderRGBA(node, RectI(rod.x1 + 4, rod.y1 + 4, rod.x2 - 4, rod.y2 - 4), &middle));
+    EXPECT_EQ(2, computes.load());
+
+    RawNodeSupport::setFrameComputedHookForTests(std::function<void(const char*, U64)>());
+    appPTR->clearAllCaches();
 }

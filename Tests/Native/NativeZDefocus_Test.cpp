@@ -1214,6 +1214,9 @@ TEST_F(NativeZDefocusTest, AnamorphicPlateAutoFollowsThePixelAspect)
     const auto desqueezed = [&](double par, const char* plate) {
         project->setOrAddProjectFormat(Format(0, 0, 64, 48, "nativeZDefocusPlate", par));
         NodePtr source = makeConstant(kWindow, { 0., 0., 0., 5. });
+        // A Size extent leaves the source at a pixel aspect of 1; only a Format extent carries its own.
+        EXPECT_TRUE(setKnobValue(source, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentFormat)));
+        EXPECT_TRUE(setKnobValues(source, kNatronParamFormatPar, { par }));
         NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
         EXPECT_TRUE(bool(zdefocus));
         EXPECT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("fromFile")));

@@ -34,6 +34,7 @@
 
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -189,6 +190,12 @@ layoutFromName(const std::string& rendererId,
         return true;
     }
     if (CyclesAovs::isCycles(rendererId) && CyclesAovs::passLayout(aovName, layout)) {
+        return true;
+    }
+    // The Utility renderer's own uv and st give two floats, where a primvar of those names may give three.
+    if ((rendererId == kRenderDelegateUtilityId) && ((aovName == "uv") || (aovName == "st"))) {
+        *layout = Layout { eKindUv, 2 };
+
         return true;
     }
     if (isLightGroupName(aovName)) {

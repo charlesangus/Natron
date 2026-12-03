@@ -115,6 +115,7 @@ private:
                       UtilityScene* scene,
                       const UtilitySubdivRefinement::StopCheck& stopped);
     // The values of the named primvar for the primvars:<name> AOV, none when the prim lacks it; false when stopped.
+    // A scalar fills the first of the AOV's three channels and a vector of two to four its first three, the rest zero.
     bool syncAovPrimvar(PXR_NS::HdSceneDelegate* sceneDelegate,
                         UtilityScene* scene,
                         const PXR_NS::TfToken& name,

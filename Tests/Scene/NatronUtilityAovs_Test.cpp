@@ -1284,4 +1284,55 @@ TEST(NatronUtilityAovs, AManifestEscapesWhatJsonCannotHoldBare)
     EXPECT_EQ(std::string("{}"), utilityCryptomatteManifest({}));
 }
 
+// Feeds one sample of weight 1 that hit id to the single pixel of cryptomatte's object level.
+void
+gatherOneSample(UtilityCryptomatte& cryptomatte,
+                std::uint32_t id)
+{
+    const std::uint32_t hit = 0;
+    const float weight = 1.f;
+    WavefrontTile tile;
+
+    tile.rect.width = 1;
+    tile.rect.height = 1;
+    tile.hitGeometry = &hit;
+    tile.weight = &weight;
+    tile.setPlane(UtilityAov::CryptoObject, &id);
+    cryptomatte.gather(tile);
+}
+
+TEST(NatronUtilityAovs, AnIdArrivingAfterTheSlotsFillRanksByAllItGathers)
+{
+    UtilityCryptomatte cryptomatte(kWavefrontDefaultCryptomatteDepth);
+    UtilityRenderBuffer buffer(SdfPath("/crypto"));
+
+    ASSERT_TRUE(buffer.Allocate(GfVec3i(1, 1, 1), HdFormatFloat32Vec4, false));
+    cryptomatte.bind(0, &buffer, 0);
+
+    // Each early id fills one of the twice depth slots with a single sample.
+    for (std::uint32_t i = 0; i < 2 * kWavefrontDefaultCryptomatteDepth; ++i) {
+        gatherOneSample(cryptomatte, utilityCryptomatteHash("/early" + std::to_string(i)));
+    }
+
+    // The late id's samples, each only as heavy as any early id, alternate with new ids that also want a slot.
+    const std::uint32_t late = utilityCryptomatteHash("/late");
+    const int lateSamples = 4;
+
+    for (int i = 0; i < lateSamples; ++i) {
+        gatherOneSample(cryptomatte, late);
+        gatherOneSample(cryptomatte, utilityCryptomatteHash("/new" + std::to_string(i)));
+    }
+
+    const float total = 2.f * kWavefrontDefaultCryptomatteDepth + 2.f * lateSamples;
+    const std::vector<std::pair<std::uint32_t, float>> ranks = cryptomatte.ranks(0, 0, 0);
+
+    ASSERT_EQ(static_cast<std::size_t>(kWavefrontDefaultCryptomatteDepth), ranks.size());
+    EXPECT_EQ(late, ranks[0].first);
+    EXPECT_FLOAT_EQ(lateSamples / total, ranks[0].second);
+    for (std::size_t rank = 1; rank < ranks.size(); ++rank) {
+        EXPECT_NE(late, ranks[rank].first) << "rank " << rank;
+        EXPECT_FLOAT_EQ(1.f / total, ranks[rank].second) << "rank " << rank;
+    }
+}
+
 } // namespace

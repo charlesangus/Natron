@@ -2784,6 +2784,8 @@ USDRender::followRenderedAovs(U64 hash,
         }
     }
     ImageMetadata metadata;
+    // Each Cryptomatte header's base name, the rank layers' names less their two digits, and the level it is of.
+    std::map<std::string, std::size_t> cryptoBases;
     for (const std::pair<const PXR_NS::TfToken, PXR_NS::VtDictionary>& aov : result.aovMetadata) {
         std::map<PXR_NS::TfToken, std::string>::const_iterator layer = layers.find(aov.first);
         if (layer == layers.end()) {
@@ -2792,17 +2794,31 @@ USDRender::followRenderedAovs(U64 hash,
         UtilityAov utilityAov = UtilityAov::Color;
         std::size_t cryptoLevel = 0;
         std::string cryptoKey;
+        std::string cryptoBase;
         if (spec->renderer == kRenderDelegateUtilityId && utilityAovFind(aov.first, &utilityAov) && utilityCryptomatteLevel(utilityAov, &cryptoLevel)) {
-            const PXR_NS::VtDictionary::const_iterator levelName = aov.second.find("name");
-            if (levelName != aov.second.end() && levelName->second.IsHolding<std::string>()) {
-                // The Cryptomatte header key is the first seven hex digits of the MD5 of the layer name.
-                const QByteArray digest = QCryptographicHash::hash(QByteArray(levelName->second.UncheckedGet<std::string>().c_str()), QCryptographicHash::Md5).toHex();
-                cryptoKey = std::string("exr/cryptomatte/") + digest.left(7).constData() + "/";
+            // Readers find a Cryptomatte's rank layers as its header's name followed by two digits, so the layer
+            // must keep the rank digits of the AOV it shows, and its header takes the name in front of them.
+            const std::string& aovName = aov.first.GetString();
+            const std::string& layerName = layer->second;
+            const std::string digits = aovName.substr(aovName.size() - 2);
+            if (layerName.size() <= 2 || layerName.compare(layerName.size() - 2, 2, digits) != 0) {
+                formatWarnings.push_back(tr("The Cryptomatte layer %1 has no header: it shows %2, so its name must end in %3.").arg(QString::fromStdString(layerName)).arg(QString::fromStdString(aovName)).arg(QString::fromStdString(digits)));
+                continue;
             }
+            cryptoBase = layerName.substr(0, layerName.size() - 2);
+            const std::pair<std::map<std::string, std::size_t>::iterator, bool> claimed = cryptoBases.insert(std::make_pair(cryptoBase, cryptoLevel));
+            if (!claimed.second && claimed.first->second != cryptoLevel) {
+                formatWarnings.push_back(tr("The Cryptomatte layer %1 has no header: another Cryptomatte level's layers are named %2 too.").arg(QString::fromStdString(layerName)).arg(QString::fromStdString(cryptoBase)));
+                continue;
+            }
+            // The Cryptomatte header key is the first seven hex digits of the MD5 of the base name.
+            const QByteArray digest = QCryptographicHash::hash(QByteArray(cryptoBase.c_str()), QCryptographicHash::Md5).toHex();
+            cryptoKey = std::string("exr/cryptomatte/") + digest.left(7).constData() + "/";
         }
         for (const std::pair<const std::string, PXR_NS::VtValue>& value : aov.second) {
             const std::string prefix = cryptoKey.empty() ? std::string(kUSDRenderMetadataAovPrefix) + layer->second + "/" : cryptoKey;
-            setMetadataValue(&metadata, prefix + value.first, value.second);
+            const bool renamed = !cryptoKey.empty() && value.first == "name";
+            setMetadataValue(&metadata, prefix + value.first, renamed ? PXR_NS::VtValue(cryptoBase) : value.second);
         }
     }
     bool metadataChanged = false;

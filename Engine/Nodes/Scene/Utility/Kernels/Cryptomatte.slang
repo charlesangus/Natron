@@ -17,26 +17,32 @@ struct CryptomatteParams
 [[vk::binding(0, 0)]] StructuredBuffer<uint> hitGeometry;
 [[vk::binding(1, 0)]] StructuredBuffer<float> weights;
 [[vk::binding(2, 0)]] StructuredBuffer<uint> ids;
-// Per pixel, slots pairs of an id and the bits of the weight it has gathered; id 0 is an empty slot.
+// The words of a slot: an id, the bits of the weight it is credited with, which counts the weight of the id it
+// displaced, and the bits of that inherited weight; id 0 is an empty slot.
+static const uint kSlotWords = 3;
+
+// Per pixel, slots slots of kSlotWords words.
 [[vk::binding(3, 0)]] RWStructuredBuffer<uint> slotTable;
 // Per pixel, the weight of every sample of positive weight, misses included, which the ids' weights are coverages of.
 [[vk::binding(4, 0)]] RWStructuredBuffer<float> totals;
 [[vk::push_constant]] ConstantBuffer<CryptomatteParams> params;
 
 /**
- * @brief Adds a sample's weight to the slot of its id. A new id takes an empty slot or, when there is none,
- * that of the lightest id so far if it is lighter than the sample: with as many slots as ranks kept, an id
- * whose first samples land after the slots fill would never be kept, so the table has room past the depth
- * and the lightest ids, which the ranks would drop, make way.
+ * @brief Adds a sample's weight to the slot of its id. A new id takes an empty slot or, when there is none, that of
+ * the id credited with the least weight, inheriting that credit as well as the sample's: an id is then never credited
+ * with less than all it gathered, so one whose weight exceeds a slots-th of the pixel's total cannot be pushed out,
+ * however late its samples come. What it gathered itself, its credit less what it inherited, is its coverage.
  **/
 void gather(uint first, uint id, float weight)
 {
     uint empty = params.slotCount;
     uint lightest = params.slotCount;
-    float lightestWeight = 0.0;
+    float lightestCredit = 0.0;
+    float lightestInherited = 0.0;
+    uint lightestId = 0;
 
     for (uint slot = 0; slot < params.slotCount; ++slot) {
-        const uint at = first + 2 * slot;
+        const uint at = first + kSlotWords * slot;
         const uint held = slotTable[at];
 
         if (held == id) {
@@ -49,20 +55,32 @@ void gather(uint first, uint id, float weight)
             continue;
         }
 
-        const float heldWeight = asfloat(slotTable[at + 1]);
+        const float credit = asfloat(slotTable[at + 1]);
+        const float inherited = asfloat(slotTable[at + 2]);
+        // Equal credits give way to the one that gathered the least itself, then to the larger id, so the slot
+        // given up does not hang on where the ids happen to sit.
+        const bool lighter = lightest == params.slotCount || credit < lightestCredit
+            || (credit == lightestCredit && (inherited > lightestInherited || (inherited == lightestInherited && held > lightestId)));
 
-        if (lightest == params.slotCount || heldWeight < lightestWeight) {
+        if (lighter) {
             lightest = slot;
-            lightestWeight = heldWeight;
+            lightestCredit = credit;
+            lightestInherited = inherited;
+            lightestId = held;
         }
     }
 
-    const uint taken = (empty != params.slotCount) ? empty : ((lightest != params.slotCount && lightestWeight < weight) ? lightest : params.slotCount);
+    const uint taken = (empty != params.slotCount) ? empty : lightest;
 
     if (taken == params.slotCount)
         return;
-    slotTable[first + 2 * taken] = id;
-    slotTable[first + 2 * taken + 1] = asuint(weight);
+
+    const float inherited = (empty != params.slotCount) ? 0.0 : lightestCredit;
+    const uint at = first + kSlotWords * taken;
+
+    slotTable[at] = id;
+    slotTable[at + 1] = asuint(inherited + weight);
+    slotTable[at + 2] = asuint(inherited);
 }
 
 [shader("compute")]
@@ -87,5 +105,5 @@ void utilityCryptomatte(uint3 id : SV_DispatchThreadID)
     totals[pixel] += weight;
     if (hitGeometry[id.x] == kNoHit || ids[id.x] == 0)
         return;
-    gather(pixel * params.slotCount * 2, ids[id.x], weight);
+    gather(pixel * params.slotCount * kSlotWords, ids[id.x], weight);
 }

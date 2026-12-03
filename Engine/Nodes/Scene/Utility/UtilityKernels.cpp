@@ -373,7 +373,7 @@ runCryptomatteKernel(const KernelCryptomatteParams& params,
         { hitGeometry, count },
         { weights, count },
         { ids, count },
-        { slotTable, pixels * params.slotCount * 2 },
+        { slotTable, pixels * params.slotCount * kKernelCryptomatteSlotWords },
         { totals, pixels },
         &params,
     };

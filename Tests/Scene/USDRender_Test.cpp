@@ -2765,6 +2765,69 @@ protected:
         return nullptr;
     }
 
+    // Writes frame 1 of node through a native Write as an uncompressed 32-bit float EXR at path, every channel in
+    // one part, and reads it back into image; false after a gtest failure.
+    bool writeAndReadExr(const NodePtr& node,
+                         const std::string& path,
+                         FlatExrImage* image)
+    {
+        NodePtr writer = createNativeWriter();
+        if (!writer) {
+            ADD_FAILURE() << "no native Write";
+
+            return false;
+        }
+        connectNodes(node, writer, 0, true);
+        KnobChoice* partSplitting = dynamic_cast<KnobChoice*>(writer->getKnobByName("partSplitting").get());
+        KnobChoice* bitDepth = dynamic_cast<KnobChoice*>(writer->getKnobByName("bitDepth").get());
+        KnobChoice* compression = dynamic_cast<KnobChoice*>(writer->getKnobByName("compression").get());
+        KnobChannelSet* writerChannels = dynamic_cast<KnobChannelSet*>(writer->getKnobByName(kNodeParamChannelSet).get());
+        OutputEffectInstance* writerEffect = dynamic_cast<OutputEffectInstance*>(writer->getEffectInstance().get());
+        if (!partSplitting || !bitDepth || !compression || !writerChannels || !writerEffect) {
+            ADD_FAILURE() << "the native Write lacks a knob this test sets";
+
+            return false;
+        }
+        partSplitting->setValueFromID("single", 0);
+        bitDepth->setValueFromID("32f", 0);
+        compression->setValueFromID("none", 0);
+        writerChannels->setAll();
+        writer->setOutputFilesForWriter(path);
+        std::list<AppInstance::RenderWork> works;
+        works.push_back(AppInstance::RenderWork(writerEffect, 1, 1, 1, false));
+        getApp()->startWritersRendering(eRenderModeBlocking, works);
+        std::string error;
+        if (!QFile::exists(QString::fromStdString(path)) || !readFlatExr(path, image, &error)) {
+            ADD_FAILURE() << "cannot read " << path << ": " << error;
+
+            return false;
+        }
+
+        return true;
+    }
+
+    // The metadata a native Read of the file at path gives frame 1; empty after a gtest failure.
+    ImageMetadata readMetadata(const std::string& path)
+    {
+        NodePtr read = createNode(QString::fromUtf8(PLUGINID_NATRON_READ), PLUGIN_MAJOR_NATRON_READ);
+        KnobFile* readFile = read ? dynamic_cast<KnobFile*>(read->getKnobByName(kOfxImageEffectFileParamName).get()) : nullptr;
+        if (!readFile) {
+            ADD_FAILURE() << "no native Read";
+
+            return ImageMetadata();
+        }
+        readFile->setValue(path);
+        read->getEffectInstance()->dropCachedMetadata();
+        NativeEffectBase* readEffect = dynamic_cast<NativeEffectBase*>(read->getEffectInstance().get());
+        if (!readEffect) {
+            ADD_FAILURE() << "the native Read is no NativeEffectBase";
+
+            return ImageMetadata();
+        }
+
+        return readEffect->getOutputMetadata(1., ViewIdx(0));
+    }
+
     static std::string persistentMessage(const NodePtr& node,
                                          int* type)
     {
@@ -3225,6 +3288,112 @@ TEST_F(USDRenderAovTest, UtilityAovsGiveTheirLayersAndAWriteCarriesTheCryptomatt
     EXPECT_NEAR(1.f, image.at(rightColumn, row, "CryptoObject00.G"), 1e-3f);
     EXPECT_NEAR(0.f, image.at(leftColumn, row, "CryptoObject00.A"), 1e-3f);
     HydraRender::releaseAllCpuEngines();
+}
+
+TEST_F(USDRenderAovTest, ACryptomatteHeaderTakesTheNameOfTheLayersItsRanksAreWrittenTo)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    std::string text(kUtilityAovWorld);
+    const std::string source("uniform string sourceName = \"CryptoObject00\"");
+    const std::size_t sourceAt = text.find(source);
+    ASSERT_NE(std::string::npos, sourceAt);
+    text.insert(sourceAt + source.size(), "\n            string natron:layer = \"MyCrypto00\"");
+    const std::string scene = writeScene(tmp, "utility-crypto-layer.usda", text);
+    ASSERT_FALSE(scene.empty());
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+    NodePtr node = createRender(scene.c_str());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+
+    const std::string path = (tmp.path() + QLatin1String("/crypto.exr")).toStdString();
+    FlatExrImage image;
+    const bool written = writeAndReadExr(node, path, &image);
+    HydraRender::setRendererSettings(kRenderDelegateUtilityId, {});
+    ASSERT_TRUE(written);
+    EXPECT_NE(-1, image.channelIndex("MyCrypto00.R"));
+    EXPECT_EQ(-1, image.channelIndex("CryptoObject00.R"));
+
+    const ImageMetadata metadata = readMetadata(path);
+    const auto keyOf = [](const char* name) {
+        return std::string("exr/cryptomatte/") + QCryptographicHash::hash(QByteArray(name), QCryptographicHash::Md5).toHex().left(7).constData() + "/";
+    };
+    const std::string prefix = keyOf("MyCrypto");
+    EXPECT_EQ(std::optional<std::string>("MyCrypto"), metadata.getString(prefix + "name"));
+    EXPECT_FALSE(metadata.getString(keyOf("CryptoObject") + "name").has_value());
+    const std::optional<std::string> manifestText = metadata.getString(prefix + "manifest");
+    ASSERT_TRUE(manifestText.has_value());
+    std::map<std::string, std::string> manifest;
+    ASSERT_TRUE(decodeManifest(*manifestText, &manifest)) << *manifestText;
+
+    const int row = image.y1 + image.height / 2;
+    const int leftColumn = image.x1 + (int)std::lround(image.width * (0.5 - 0.8 / (2. * 2.096)));
+    std::string leftName;
+    ASSERT_TRUE(decodeRank(manifest, image.at(leftColumn, row, "MyCrypto00.R"), &leftName));
+    EXPECT_EQ("/World/Left", leftName);
+    HydraRender::releaseAllCpuEngines();
+}
+
+// A primvar AOV of each type the two boxes author, rendered: the box's value in the first of the layer's three
+// channels for a scalar, in its first three for a vector, the channels a value lacks zero.
+TEST_F(USDRenderAovTest, APrimvarAovShowsScalarAndVectorPrimvarsOfEveryWidth)
+{
+    struct Case {
+        const char* left;
+        float leftExpected[3];
+        const char* right;
+        float rightExpected[3];
+    };
+    const Case cases[] = {
+        { "float primvars:mask = 0.25", { 0.25f, 0.f, 0.f }, "float2 primvars:mask = (0.5, 0.75)", { 0.5f, 0.75f, 0.f } },
+        { "int primvars:mask = 3", { 3.f, 0.f, 0.f }, "float4 primvars:mask = (0.1, 0.2, 0.3, 0.4)", { 0.1f, 0.2f, 0.3f } },
+        { "double primvars:mask = 0.5", { 0.5f, 0.f, 0.f }, "double3 primvars:mask = (0.6, 0.7, 0.8)", { 0.6f, 0.7f, 0.8f } },
+    };
+    int index = 0;
+    for (const Case& c : cases) {
+        QTemporaryDir tmp;
+        ASSERT_TRUE(tmp.isValid());
+        std::string text(kUtilityAovWorld);
+        for (const std::pair<const char*, const char*>& box : { std::make_pair("def Cube \"Left\"\n    {", c.left), std::make_pair("def Cube \"Right\"\n    {", c.right) }) {
+            const std::size_t at = text.find(box.first);
+            ASSERT_NE(std::string::npos, at) << box.first;
+            text.insert(at + std::strlen(box.first), std::string("\n        ") + box.second);
+        }
+        const std::size_t productAt = text.find("    def RenderProduct \"product\"");
+        ASSERT_NE(std::string::npos, productAt);
+        text.replace(productAt, std::string::npos,
+                     "    def RenderProduct \"product\"\n    {\n        rel orderedVars = [</Render/product/mask>]\n\n"
+                     "        def RenderVar \"mask\"\n        {\n            uniform token sourceType = \"primvar\"\n"
+                     "            uniform string sourceName = \"mask\"\n            uniform token dataType = \"float3\"\n        }\n    }\n}\n");
+        const std::string name = "utility-primvar-" + std::to_string(index) + ".usda";
+        const std::string scene = writeScene(tmp, name.c_str(), text);
+        ASSERT_FALSE(scene.empty());
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+        NodePtr node = createRender(scene.c_str());
+        ASSERT_TRUE(bool(node));
+        ASSERT_TRUE(selectRenderer(rendererKnob(node), kRenderDelegateUtilityId));
+        const std::list<ImageLayerDesc> present = presentLayers(node);
+        const ImageLayerDesc* mask = findLayer(present, "mask");
+        ASSERT_TRUE(mask != nullptr) << c.left << " / " << c.right;
+        const std::vector<std::string> channels = mask->getChannels();
+        ASSERT_EQ(3u, channels.size());
+
+        const std::string path = (tmp.path() + QLatin1String("/primvar.exr")).toStdString();
+        FlatExrImage image;
+        const bool written = writeAndReadExr(node, path, &image);
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, {});
+        ASSERT_TRUE(written);
+        const int row = image.y1 + image.height / 2;
+        const int leftColumn = image.x1 + (int)std::lround(image.width * (0.5 - 0.8 / (2. * 2.096)));
+        const int rightColumn = image.x1 + (int)std::lround(image.width * (0.5 + 0.8 / (2. * 2.096)));
+        for (std::size_t i = 0; i < channels.size(); ++i) {
+            const std::string channel = "mask." + channels[i];
+            EXPECT_NEAR(c.leftExpected[i], image.at(leftColumn, row, channel), 1e-4f) << c.left << ", " << channel;
+            EXPECT_NEAR(c.rightExpected[i], image.at(rightColumn, row, channel), 1e-4f) << c.right << ", " << channel;
+        }
+        HydraRender::releaseAllCpuEngines();
+        ++index;
+    }
 }
 
 // Scene Default on a stage whose settings prim names no renderer: the main thread's first layer

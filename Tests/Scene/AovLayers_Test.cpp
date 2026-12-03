@@ -203,6 +203,17 @@ TEST(AovLayersTest, UtilityColourAovs)
     }
 }
 
+TEST(AovLayersTest, UtilityUvAndStAreTwoChannelsBeforeARender)
+{
+    for (const char* aov : { "uv", "st" }) {
+        const ImageLayerDesc uv = utilityLayer(aov);
+        EXPECT_EQ(aov, uv.getLayerID());
+        EXPECT_EQ(channels("U", "V"), uv.getChannels()) << aov;
+        EXPECT_EQ(channels("U", "V"), utilityLayer(aov, "", 2).getChannels()) << aov;
+    }
+    EXPECT_EQ(channels("U", "V", "W"), utilityLayer("primvars:st").getChannels());
+}
+
 TEST(AovLayersTest, UtilityLightGroupsKeepTheirPrefix)
 {
     const ImageLayerDesc group = utilityLayer("lightgroup:key");

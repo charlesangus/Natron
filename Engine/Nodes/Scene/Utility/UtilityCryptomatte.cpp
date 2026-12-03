@@ -155,7 +155,7 @@ UtilityCryptomatte::bind(std::size_t level,
 
     const std::size_t pixels = static_cast<std::size_t>(at.width) * at.height;
 
-    at.slotTable.assign(pixels * slotCount() * 2, 0u);
+    at.slotTable.assign(pixels * slotCount() * kKernelCryptomatteSlotWords, 0u);
     at.totals.assign(pixels, 0.f);
 }
 
@@ -221,12 +221,14 @@ UtilityCryptomatte::ranks(std::size_t level,
     }
 
     const std::size_t pixel = static_cast<std::size_t>(y) * at.width + x;
-    const std::uint32_t* held = at.slotTable.data() + pixel * slotCount() * 2;
+    const std::uint32_t* held = at.slotTable.data() + pixel * slotCount() * kKernelCryptomatteSlotWords;
     const float total = at.totals[pixel];
 
     for (std::uint32_t slot = 0; slot < slotCount(); ++slot) {
-        if (held[2 * slot] != 0) {
-            ranked.emplace_back(held[2 * slot], slotWeight(held[2 * slot + 1]));
+        const std::uint32_t* words = held + slot * kKernelCryptomatteSlotWords;
+
+        if (words[0] != 0) {
+            ranked.emplace_back(words[0], std::max(0.f, slotWeight(words[1]) - slotWeight(words[2])));
         }
     }
     std::sort(ranked.begin(), ranked.end(), [](const std::pair<std::uint32_t, float>& a, const std::pair<std::uint32_t, float>& b) {

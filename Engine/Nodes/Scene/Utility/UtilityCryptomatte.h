@@ -70,7 +70,8 @@ PXR_NS::VtDictionary utilityCryptomatteMetadata(const std::string& levelName,
 /**
  * @brief Ranks the ids a film's samples hit at each bound Cryptomatte level into the level's layers: each pixel
  * keeps the depth ids of the most filter weight, as (id, coverage) pairs, coverage being that weight over that
- * of all its samples, misses included; layer n holds ranks 2n and 2n + 1.
+ * of all its samples, misses included; layer n holds ranks 2n and 2n + 1. A pixel tracks 2 × depth ids, so any id
+ * that gathered more than a 2 × depth-th of the pixel's weight is ranked whatever the order of its samples.
  **/
 class UtilityCryptomatte {
 public:
@@ -101,7 +102,7 @@ private:
         std::vector<std::pair<UtilityRenderBuffer*, unsigned int>> layers;
         unsigned int width = 0;
         unsigned int height = 0;
-        // Per pixel, slotCount() (id, weight bits) pairs, as Kernels/Cryptomatte.slang keeps them.
+        // Per pixel, slotCount() slots of kKernelCryptomatteSlotWords words, as Kernels/Cryptomatte.slang keeps them.
         std::vector<std::uint32_t> slotTable;
         // Per pixel, the weight of all its samples.
         std::vector<float> totals;

@@ -272,6 +272,10 @@ struct KernelShadeLightsParams {
     std::uint32_t padding[3];
 };
 
+// kSlotWords in Kernels/Cryptomatte.slang: the words of a Cryptomatte slot, an id, the bits of the weight it is credited
+// with and the bits of the part of that credit it inherited from the id it displaced.
+const std::uint32_t kKernelCryptomatteSlotWords = 3;
+
 // Mirrors CryptomatteParams in Kernels/Cryptomatte.slang: count samples of a tile tileWidth pixels wide at
 // (tileX, tileY), landing in a film filmWidth by filmHeight pixels with slots ids per pixel.
 struct KernelCryptomatteParams {
@@ -573,7 +577,7 @@ void runShadeLightsKernel(const KernelShadeLightsParams& params,
 /**
  * @brief Runs the C++ build of Cryptomatte.slang over a tile's params.count samples: each of positive filter
  * weight adds it to its pixel's totals and, when it hit something with a nonzero id, to that id's slot of the pixel's
- * params.slotCount in slotTable, as (id, the weight's bits) pairs. MT-safe for tiles that do not overlap.
+ * params.slotCount in slotTable, each kKernelCryptomatteSlotWords words. MT-safe for tiles that do not overlap.
  **/
 void runCryptomatteKernel(const KernelCryptomatteParams& params,
                           const std::uint32_t* hitGeometry,

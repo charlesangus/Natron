@@ -37,3 +37,4 @@ Code: native nodes register through `.reg.inc` files beside their sources (`Engi
 
 - 2026-11-30 — A RenderOutput node with purpose and optional output settings (user), instead of a Write named by convention.
 - 2026-12-03 — Node settings win over preset overrides except resize, bit depth and colourspace left at their neutral value (none, Auto, Project default), which the override fills. `fileType` lists the Write's writable extensions, since NativeWrite picks its format from the extension. Gate green (run 47198759717).
+- 2026-12-03 — Correction (review round 2): the merge rule follows the edge case as written. A preset override wins; a field set on the node applies only where the preset leaves it unset. The earlier note that node settings win is superseded.

@@ -445,12 +445,20 @@ GeoNodeHandle
 geoHandleInSpace(const GeoNodeHandle& handle,
                  GeoHandleSpaceEnum space)
 {
-    if (!geoHandleHasSpace(handle)) {
-        return handle;
-    }
     std::array<Vec3, 3> target;
     for (int i = 0; i < 3; ++i) {
         target[std::size_t(i)] = (space == eGeoHandleSpaceLocal) ? normalized(handle.scaleAxes[std::size_t(i)]) : unit(i);
+    }
+
+    return geoHandleInFrame(handle, target);
+}
+
+GeoNodeHandle
+geoHandleInFrame(const GeoNodeHandle& handle,
+                 const std::array<GeoNodeHandle::Vec3, 3>& target)
+{
+    if (!geoHandleHasSpace(handle)) {
+        return handle;
     }
     // Column j of along is where a unit of translate part j moves the frame, so a move along a
     // target axis is along^-1 times it in units of the parts.
@@ -501,7 +509,7 @@ geoHandleInSpace(const GeoNodeHandle& handle,
     spaced.turnsAboutAxes = true;
 
     return spaced;
-} // geoHandleInSpace
+} // geoHandleInFrame
 
 std::array<double, 3>
 geoDecomposeRotation(const GeoMatrix4& rotation,

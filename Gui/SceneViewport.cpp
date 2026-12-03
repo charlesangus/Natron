@@ -10951,6 +10951,44 @@ private:
     bool _firstRedo = true;
 };
 
+// Sets a choice knob from the view as one undo step.
+class SetChoiceKnobCommand
+    : public QUndoCommand {
+public:
+    SetChoiceKnobCommand(const KnobChoicePtr& knob,
+                         int oldValue,
+                         int newValue,
+                         const QString& text)
+        : QUndoCommand(text)
+        , _knob(knob)
+        , _oldValue(oldValue)
+        , _newValue(newValue)
+    {
+    }
+
+    void undo() override
+    {
+        set(_oldValue);
+    }
+
+    void redo() override
+    {
+        set(_newValue);
+    }
+
+private:
+    void set(int value)
+    {
+        if (KnobChoicePtr knob = _knob.lock()) {
+            ignore_result(knob->setValue(value, ViewSpec::all(), 0, eValueChangedReasonUserEdited, nullptr));
+        }
+    }
+
+    KnobChoiceWPtr _knob;
+    int _oldValue;
+    int _newValue;
+};
+
 // What SceneViewport::resolveGeoHandle() last found, and everything it read to find it. The mark
 // counts move with any edit of the viewed node or of anything upstream of it, and with any edit of
 // the open panel's node.
@@ -11324,7 +11362,8 @@ struct SceneViewport::Implementation {
     GeoComponentSelection islandsLead;
     GeoEditOptions islandsOptions;
     std::vector<GeoEditIsland> islandsCache;
-    // The GeoEdit whose drag options repaint the view as they change.
+    // The viewed GeoEdit whose components the view picks: its drag options repaint the view as
+    // they change, and its Transform Space is what the view's Space menu shows and sets.
     NodeWPtr optionsNode;
     std::vector<QMetaObject::Connection> optionConnections;
     // The geometry node handle shown: its node (the viewed node while dragging creates a
@@ -11510,9 +11549,48 @@ struct SceneViewport::Implementation {
         }
         for (const KnobIPtr& knob : effect->getOptionKnobs()) {
             if (const std::shared_ptr<KnobSignalSlotHandler> handler = knob->getSignalSlotHandler()) {
-                optionConnections.push_back(QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, view, [view](ViewSpec, int, int) { view->update(); }));
+                optionConnections.push_back(QObject::connect(handler.get(), &KnobSignalSlotHandler::valueChanged, view, [view](ViewSpec, int, int) {
+                    view->_imp->showEditSpace(view);
+                    view->update();
+                }));
             }
         }
+        showEditSpace(view);
+    }
+
+    // The viewed node when it is a GeoEdit and the view picks components.
+    NodePtr viewedGeoEdit() const
+    {
+        if ((geoPickMode == eGeoComponentObjects) || !viewedNodeProvider) {
+            return NodePtr();
+        }
+        const NodePtr node = viewedNodeProvider();
+
+        return (node && dynamic_cast<const GeoEdit*>(node->getEffectInstance().get())) ? node : NodePtr();
+    }
+
+    KnobChoicePtr editSpaceKnob() const
+    {
+        const NodePtr node = optionsNode.lock();
+
+        return node ? std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kGeoEditParamTransformSpace)) : KnobChoicePtr();
+    }
+
+    // Space shows World for a Global GeoEdit and Local for either Local Frame. A drag keeps the
+    // space it started in.
+    void showEditSpace(SceneViewport* view)
+    {
+        const KnobChoicePtr knob = editSpaceKnob();
+        if (!knob || (handle != SceneGizmo::kNoHandle)) {
+            return;
+        }
+        const int space = (knob->getValue() == (int)eGeoEditSpaceGlobal) ? SceneTransform::eSpaceWorld : SceneTransform::eSpaceLocal;
+        if (renderer.getTransformSpace() == space) {
+            return;
+        }
+        renderer.setTransformSpace(space);
+        view->publishState();
+        view->syncDisplayActions();
     }
 
     // The device pixel of a widget position.
@@ -16200,6 +16278,29 @@ SceneViewport::setTransformSpace(int space)
     if (_imp->handle != SceneGizmo::kNoHandle) {
         return;
     }
+    if (const KnobChoicePtr knob = _imp->editSpaceKnob()) {
+        // A GeoEdit has no parent space; Local keeps Local Frame by Connectivity.
+        if (space == SceneTransform::eSpaceParent) {
+            return;
+        }
+        const int oldValue = knob->getValue();
+        int newValue = oldValue;
+        if (space == SceneTransform::eSpaceWorld) {
+            newValue = (int)eGeoEditSpaceGlobal;
+        } else if (oldValue == (int)eGeoEditSpaceGlobal) {
+            newValue = (int)eGeoEditSpaceLocalFrame;
+        }
+        const NodePtr node = _imp->optionsNode.lock();
+        if (node && (newValue != oldValue)) {
+            SetChoiceKnobCommand* command = new SetChoiceKnobCommand(knob, oldValue, newValue, tr("Set %1 Transform Space").arg(QString::fromUtf8(node->getLabel().c_str())));
+            if (_imp->undoHistory) {
+                _imp->undoHistory->push(command, UndoScope(UndoScope::holderForNode(node)));
+            } else {
+                command->redo();
+                delete command;
+            }
+        }
+    }
     _imp->renderer.setTransformSpace(space);
     publishState();
     update();
@@ -17099,7 +17200,7 @@ SceneViewport::refreshComponentHandles()
     GeoDetailConstPtr detail;
     GeoEditTargets targets;
     const bool found = _imp->findComponentEdit(&node, &knob, &data, &detail, &targets);
-    _imp->watchOptions(found ? node : NodePtr(), this);
+    _imp->watchOptions(_imp->viewedGeoEdit(), this);
     const GeoEdit* effect = found ? dynamic_cast<const GeoEdit*>(node->getEffectInstance().get()) : nullptr;
     const std::vector<GeoEditIsland> none;
     const std::vector<GeoEditIsland>& islands = effect ? _imp->findIslands(detail, effect->getOptions()) : none;
@@ -17270,9 +17371,19 @@ SceneViewport::refreshGeoHandles()
                 cached.handle = recentred;
             }
         }
+        // Local on picked components is the frame of their normals, as a GeoEdit's Local Frame
+        // orients it by default; without picked components it is the transform's own.
+        GeoEditFrame componentFrame;
+        const bool componentLocal = cached.found && picked && detail && (space == SceneTransform::eSpaceLocal)
+            && GeoEdit::localFrame(*detail, _imp->componentSelection, eGeoEditFrameMethodComponent, &componentFrame);
         if (cached.found && !cached.creates) {
             // Geometry has no parent space: Parent is greyed out for it and taken as World.
-            cached.handle = geoHandleInSpace(cached.handle, (space == SceneTransform::eSpaceLocal) ? eGeoHandleSpaceLocal : eGeoHandleSpaceWorld);
+            cached.handle = componentLocal ? geoHandleInFrame(cached.handle, componentFrame.axes)
+                                           : geoHandleInSpace(cached.handle, (space == SceneTransform::eSpaceLocal) ? eGeoHandleSpaceLocal : eGeoHandleSpaceWorld);
+        } else if (componentLocal) {
+            // The GeoTransform made on release starts unturned, so its boxes stay on the world axes.
+            cached.handle.axes = componentFrame.axes;
+            cached.handle.rotateAxes = componentFrame.axes;
         }
         cached.node = resolvedNode;
         cached.geometryContext = _imp->geometryContext;
@@ -18592,7 +18703,7 @@ SceneViewport::writeGeoDrag(const SceneTransform::Change& change,
         std::vector<GeoNodeHandle> handles;
         std::vector<GeoHandleKnobValue> values;
         if (native && native->getGeoNodeHandles(_imp->frame, &handles) && !handles.empty()
-            && computeGeoHandleValues(handles.front(), _imp->handle, false, change.value, change.second, &values)) {
+            && computeGeoHandleValues(geoHandleInFrame(handles.front(), _imp->geoDragHandle.axes), _imp->handle, false, change.value, change.second, &values)) {
             std::vector<SceneKnobEdit> edits;
             for (const GeoHandleKnobValue& v : values) {
                 edits.push_back(makeSceneKnobEdit(v.knob, v.dimension, _imp->frame, v.value));
@@ -19364,9 +19475,13 @@ SceneViewport::syncTransformChoices()
     const GeoNodeHandle& handle = _imp->geoHandle;
     // A GeoTransform made on release starts on world axes at the centre of what it moves.
     const bool spaced = creates || geoHandleHasSpace(handle);
+    const bool editSpace = bool(_imp->editSpaceKnob());
     for (int i = 0; i < _imp->transformSpaceActions.size(); ++i) {
         const int space = kTransformSpaces[i].value;
-        const bool enabled = !geo || ((space != SceneTransform::eSpaceParent) && spaced);
+        bool enabled = !geo || ((space != SceneTransform::eSpaceParent) && spaced);
+        if (editSpace && (space == SceneTransform::eSpaceParent)) {
+            enabled = false;
+        }
         if (_imp->transformSpaceActions[i]->isEnabled() != enabled) {
             _imp->transformSpaceActions[i]->setEnabled(enabled);
         }

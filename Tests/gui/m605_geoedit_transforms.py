@@ -20,6 +20,12 @@ Checks:
   - Selection Centre pivot: one picked corner puts the handle on that corner
     (natronSceneTransformFrame, origin first);
   - soft radius: one picked corner moves with its neighbours, which move less;
+  - Local Space, one picked corner: the handle's Z axis (natronSceneTransformFrame, origin then
+    X, Y and Z) points along the corner's normal, out of the cube; World Space puts it back on
+    world Z;
+  - the Space menu is Edit's Transform Space: choosing Local sets Local Frame and World sets
+    Global, setting the knob checks the matching Space, Local Frame by Connectivity shows as
+    Local and keeps its value when Local is chosen, and Parent is greyed out;
   - By Connectivity, two cubes scaled along X: each cube keeps its own centre;
   - the drawn points change after each drag.
 
@@ -44,6 +50,7 @@ ROTATE_Z = 5
 SCALE_X = 6
 PEAK = 13
 SPACE_GLOBAL = 0
+SPACE_LOCAL_FRAME = 1
 SPACE_BY_CONNECTIVITY = 2
 CUBE_POINTS = 8
 CUBE_HALF = 0.5
@@ -52,7 +59,7 @@ TOL = 1e-4
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-    from PySide6.QtGui import QGuiApplication, QMouseEvent
+    from PySide6.QtGui import QAction, QGuiApplication, QMouseEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
 
@@ -235,6 +242,26 @@ try:
         value = prop("natronSceneTransformFrame")
         return [float(x) for x in value[:3]] if value and len(value) >= 3 else None
 
+    def frame_axis(axis):
+        value = prop("natronSceneTransformFrame")
+        f = [float(x) for x in value] if value else []
+        if len(f) != 12:
+            return None
+        a = f[3 + 3 * axis:6 + 3 * axis]
+        length = math.sqrt(sum(c * c for c in a)) or 1.0
+        return [c / length for c in a]
+
+    def near_axis(a, b, tol=1e-3):
+        return a is not None and all(abs(x - y) <= tol for x, y in zip(a, b))
+
+    held = []
+
+    def space_action(name):
+        v = view()
+        found = [a for a in v.findChildren(QAction) if a.objectName() == name] if v is not None else []
+        held.extend(found[:1])
+        return found[0] if found else None
+
     def wait_handles(want):
         return ("until", lambda: all(h in handles() for h in want), PICK_TIMEOUT_S)
 
@@ -371,6 +398,56 @@ try:
         soft_radius.setValue(0.0)
         yield from reset_edits()
 
+        section("Local space follows the picked corner's normal")
+        picked = False
+        for d in (0, 3, -3, 6):
+            click(corner + QPoint(d, -d))
+            ok = yield ("until", lambda: count() == 1, PICK_TIMEOUT_S)
+            if ok:
+                picked = True
+                break
+        local = space_action("local")
+        world = space_action("world")
+        parent = space_action("parent")
+        require(local is not None and world is not None and parent is not None, "the view has World, Local and Parent Space actions")
+
+        def shows(name):
+            return lambda: prop("natronSceneTransformSpace") == name
+
+        if check(picked, "a click on the cube's corner picks one point"):
+            ok = yield wait_handles([TRANSLATE_X])
+            require(ok, "the picked point has the translate arrows")
+            check(prop("natronSceneTransformSpace") == "world" and world.isChecked(),
+                  "a Global Edit shows World Space (%r)" % (prop("natronSceneTransformSpace"),))
+            check(not parent.isEnabled(), "Parent Space is greyed out for a GeoEdit")
+            check(near_axis(frame_axis(2), [0.0, 0.0, 1.0]), "World Space: the handle's Z is world Z (%r)" % (frame_axis(2),))
+            at = frame_origin()
+            local.trigger()
+            ok = yield ("until", lambda: prop("natronSceneTransformSpace") == "local"
+                        and not near_axis(frame_axis(2), [0.0, 0.0, 1.0]), PICK_TIMEOUT_S)
+            report("NOTE local frame %r at %r" % (prop("natronSceneTransformFrame"), at))
+            check(ok, "Local Space turns the handle")
+            check(space.getValue() == SPACE_LOCAL_FRAME, "choosing Local sets Edit's Transform Space to Local Frame (%r)" % (space.getValue(),))
+            normal = [math.copysign(1.0 / math.sqrt(3.0), c) for c in at] if at else None
+            check(normal is not None and near_axis(frame_axis(2), normal),
+                  "Local Space: the handle's Z is the corner's normal, out of the cube (%r, want %r)" % (frame_axis(2), normal))
+            x, y, z = frame_axis(0), frame_axis(1), frame_axis(2)
+            if x and y and z:
+                check(abs(sum(a * b for a, b in zip(x, z))) <= 1e-3 and abs(sum(a * b for a, b in zip(y, z))) <= 1e-3,
+                      "Local Space: X and Y are perpendicular to the normal")
+            shot("m605-local-corner.png")
+            world.trigger()
+            ok = yield ("until", lambda: prop("natronSceneTransformSpace") == "world"
+                        and near_axis(frame_axis(2), [0.0, 0.0, 1.0]), PICK_TIMEOUT_S)
+            check(ok, "World Space puts the handle back on the world axes (%r)" % (frame_axis(2),))
+            check(space.getValue() == SPACE_GLOBAL, "choosing World sets Edit's Transform Space to Global (%r)" % (space.getValue(),))
+            space.setValue(SPACE_LOCAL_FRAME)
+            ok = yield ("until", shows("local"), PICK_TIMEOUT_S)
+            check(ok and local.isChecked(), "setting Local Frame on Edit checks Local Space (%r)" % (prop("natronSceneTransformSpace"),))
+            space.setValue(SPACE_GLOBAL)
+            ok = yield ("until", shows("world"), PICK_TIMEOUT_S)
+            check(ok and world.isChecked(), "setting Global on Edit checks World Space (%r)" % (prop("natronSceneTransformSpace"),))
+
         section("By Connectivity")
         view().setProperty("natronGeoPublishBounds", True)
         require(merge.connectInput(0, cube) and merge.connectInput(1, shift), "connect Cube and Shift into Merge")
@@ -393,6 +470,10 @@ try:
         space.setValue(SPACE_BY_CONNECTIVITY)
         ok = yield marquee_all(2 * CUBE_POINTS)
         require(ok, "a marquee picks the two cubes' points (%d)" % count())
+        ok = yield ("until", shows("local"), PICK_TIMEOUT_S)
+        check(ok and local.isChecked(), "Local Frame by Connectivity shows as Local Space (%r)" % (prop("natronSceneTransformSpace"),))
+        local.trigger()
+        check(space.getValue() == SPACE_BY_CONNECTIVITY, "choosing Local keeps Local Frame by Connectivity (%r)" % (space.getValue(),))
         ok = yield tool_key(Qt.Key_E, "scale")
         require(ok, "E picks the Scale tool")
         ok = yield wait_handles([SCALE_X])

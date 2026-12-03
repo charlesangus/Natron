@@ -52,6 +52,7 @@ NATRON_NAMESPACE_ENTER
 namespace {
 
 const char kNormalName[] = "N";
+const char kUpName[] = "up";
 const char kFormatVersion[] = "1";
 
 void
@@ -117,7 +118,7 @@ parseNumber(std::string_view s,
 }
 
 bool
-isUsableNormal(const GeoAttribute* attribute)
+isUsableVector(const GeoAttribute* attribute)
 {
     return attribute && !attribute->isArray() && (attribute->tupleSize() >= 3)
         && ((attribute->storage() == eGeoStorageFloat32) || (attribute->storage() == eGeoStorageFloat64));
@@ -222,7 +223,7 @@ public:
         : _detail(detail)
         , _n(detail.findAttribute(eGeoAttribClassPoint, kNormalName))
     {
-        if (!isUsableNormal(_n)) {
+        if (!isUsableVector(_n)) {
             _n = nullptr;
             _reverse = detail.reverseTopology();
         }
@@ -269,6 +270,80 @@ private:
     std::shared_ptr<const GeoReverseTopology> _reverse;
 };
 
+// Unit up vectors from an up attribute on points or primitives, each class standing in for the
+// other by summing over the elements it touches; zero where there is none.
+class UpVectors {
+public:
+    explicit UpVectors(const GeoDetail& detail)
+        : _detail(detail)
+        , _point(detail.findAttribute(eGeoAttribClassPoint, kUpName))
+        , _primitive(detail.findAttribute(eGeoAttribClassPrimitive, kUpName))
+    {
+        if (!isUsableVector(_point)) {
+            _point = nullptr;
+        }
+        if (!isUsableVector(_primitive)) {
+            _primitive = nullptr;
+        }
+        if (!_point && _primitive) {
+            _reverse = detail.reverseTopology();
+        }
+    }
+
+    bool any() const
+    {
+        return _point || _primitive;
+    }
+
+    Vec3 atPoint(GeoOffset point) const
+    {
+        if ((point < 0) || (std::size_t(point) >= _detail.elementOffsetSize(eGeoAttribClassPoint))) {
+            return Vec3 { 0., 0., 0. };
+        }
+        if (_point) {
+            return read(*_point, point);
+        }
+        Vec3 sum { 0., 0., 0. };
+        if (_reverse) {
+            for (GeoOffset vertex : _reverse->pointVertices(point)) {
+                addScaled(&sum, read(*_primitive, _detail.vertexPrimitive(vertex)), 1.);
+            }
+        }
+
+        return normalize(&sum) ? sum : Vec3 { 0., 0., 0. };
+    }
+
+    Vec3 atPrimitive(GeoOffset primitive) const
+    {
+        if (_primitive) {
+            return read(*_primitive, primitive);
+        }
+        Vec3 sum { 0., 0., 0. };
+        if (_point) {
+            const GeoVertexRange vertices = _detail.primitiveVertices(primitive);
+            for (GeoOffset v = 0; v < vertices.count; ++v) {
+                addScaled(&sum, read(*_point, _detail.vertexPoint(vertices.start + v)), 1.);
+            }
+        }
+
+        return normalize(&sum) ? sum : Vec3 { 0., 0., 0. };
+    }
+
+private:
+    static Vec3 read(const GeoAttribute& attribute,
+                     GeoOffset offset)
+    {
+        Vec3 v { readComponent(attribute, offset, 0), readComponent(attribute, offset, 1), readComponent(attribute, offset, 2) };
+
+        return normalize(&v) ? v : Vec3 { 0., 0., 0. };
+    }
+
+    const GeoDetail& _detail;
+    const GeoAttribute* _point;
+    const GeoAttribute* _primitive;
+    std::shared_ptr<const GeoReverseTopology> _reverse;
+};
+
 GeoOffset
 packedPivot(const GeoDetail& detail,
             GeoOffset primitive)
@@ -286,12 +361,14 @@ struct Component {
     GeoOffset anchor = -1;
     Vec3 normal { 0., 0., 0. };
     Vec3 tangent { 0., 0., 0. };
+    Vec3 up { 0., 0., 0. };
 };
 
 std::vector<Component>
 pickedComponents(const GeoDetail& detail,
                  const GeoComponentSelection& selection,
-                 const PointNormals* normals)
+                 const PointNormals* normals,
+                 const UpVectors* ups)
 {
     std::vector<Component> out;
     const GeoIndexMap& pointMap = detail.pointMap();
@@ -300,6 +377,9 @@ pickedComponents(const GeoDetail& detail,
     };
     auto normalOf = [&](GeoOffset o) {
         return normals ? normals->at(o) : Vec3 { 0., 0., 0. };
+    };
+    auto upOf = [&](GeoOffset o) {
+        return ups ? ups->atPoint(o) : Vec3 { 0., 0., 0. };
     };
     switch (selection.type) {
     case eGeoComponentObjects:
@@ -312,6 +392,7 @@ pickedComponents(const GeoDetail& detail,
                 c.points.push_back(o);
                 c.anchor = o;
                 c.normal = normalOf(o);
+                c.up = upOf(o);
                 out.push_back(std::move(c));
             }
         }
@@ -328,6 +409,8 @@ pickedComponents(const GeoDetail& detail,
             c.anchor = a;
             c.normal = normalOf(a);
             addScaled(&c.normal, normalOf(b), 1.);
+            c.up = upOf(a);
+            addScaled(&c.up, upOf(b), 1.);
             c.tangent = sub(detail.pointPosition(b), detail.pointPosition(a));
             out.push_back(std::move(c));
         }
@@ -340,6 +423,9 @@ pickedComponents(const GeoDetail& detail,
                 continue;
             }
             Component c;
+            if (ups) {
+                c.up = ups->atPrimitive(o);
+            }
             if (geoPrimitiveIsPacked(detail.primitiveType(o))) {
                 const GeoMatrix4 m = geoPackedTransform(detail, o);
                 c.packed = o;
@@ -510,6 +596,22 @@ orientedBox(const std::vector<Vec3>& positions,
     return true;
 } // orientedBox
 
+// Of the world axes, the one furthest from the unit @p z; the first of those at the same angle.
+Vec3
+furthestWorldAxis(const Vec3& z)
+{
+    int axis = 0;
+    for (int i = 1; i < 3; ++i) {
+        if (std::abs(z[i]) < std::abs(z[axis])) {
+            axis = i;
+        }
+    }
+    Vec3 out { 0., 0., 0. };
+    out[axis] = 1.;
+
+    return out;
+}
+
 // Axes with the summed component normals as Z; false when they cancel out.
 bool
 normalAxes(const std::vector<const Component*>& components,
@@ -529,9 +631,15 @@ normalAxes(const std::vector<const Component*>& components,
     if ((std::sqrt(dot(z, z)) < 1e-6 * double(count)) || !normalize(&z)) {
         return false;
     }
+    Vec3 up { 0., 0., 0. };
+    for (const Component* c : components) {
+        addScaled(&up, c->up, 1.);
+    }
     Vec3 x;
     Vec3 y;
-    if (method == eGeoEditFrameMethodNormal) {
+    if (perpendicular(up, z, &y)) {
+        x = cross(y, z);
+    } else if (method == eGeoEditFrameMethodNormal) {
         if (!perpendicular(Vec3 { 0., 1., 0. }, z, &y) && !perpendicular(Vec3 { 0., 0., -1. }, z, &y)) {
             return false;
         }
@@ -550,7 +658,7 @@ normalAxes(const std::vector<const Component*>& components,
             }
             addScaled(&sum, t, (dot(t, *first) < 0.) ? -1. : 1.);
         }
-        if (!perpendicular(sum, z, &x) && !perpendicular(Vec3 { 1., 0., 0. }, z, &x) && !perpendicular(Vec3 { 0., 1., 0. }, z, &x)) {
+        if (!perpendicular(sum, z, &x) && !perpendicular(furthestWorldAxis(z), z, &x)) {
             return false;
         }
         y = cross(z, x);
@@ -558,6 +666,18 @@ normalAxes(const std::vector<const Component*>& components,
     frame->axes = { x, y, z };
 
     return true;
+}
+
+// The frame @p method gives @p members, which span @p positions; false when none can be found.
+bool
+frameOf(const std::vector<Vec3>& positions,
+        const std::vector<const Component*>& members,
+        GeoEditFrameMethodEnum method,
+        GeoEditFrame* frame)
+{
+    frame->origin = boxCentre(positions);
+
+    return (method == eGeoEditFrameMethodOrientedBoundingBox) ? orientedBox(positions, frame) : normalAxes(members, method, frame);
 }
 
 // The lead's first element's point, naming the connected piece the handle follows; -1 for none.
@@ -576,7 +696,7 @@ leadAnchor(const GeoDetail& detail,
     if (!lead->elements.empty()) {
         first.elements.push_back(lead->elements.front());
     }
-    const std::vector<Component> components = pickedComponents(detail, first, nullptr);
+    const std::vector<Component> components = pickedComponents(detail, first, nullptr, nullptr);
 
     return components.empty() ? GeoOffset(-1) : components.front().anchor;
 }
@@ -719,7 +839,7 @@ GeoEdit::apply(GeoDetailBuilder& builder,
     GeoAttribClassEnum normalClass = eGeoAttribClassPoint;
     bool hasNormal = false;
     for (GeoAttribClassEnum cls : { eGeoAttribClassPoint, eGeoAttribClassVertex, eGeoAttribClassPrimitive }) {
-        if (isUsableNormal(detail.findAttribute(cls, kNormalName))) {
+        if (isUsableVector(detail.findAttribute(cls, kNormalName))) {
             normalClass = cls;
             hasNormal = true;
             break;
@@ -904,10 +1024,12 @@ GeoEdit::islands(const GeoDetail& detail,
     const bool byConnectivity = (options.space == eGeoEditSpaceLocalFrameByConnectivity);
     const bool needsNormals = local && (options.frameMethod != eGeoEditFrameMethodOrientedBoundingBox);
     std::optional<PointNormals> normals;
+    std::optional<UpVectors> ups;
     if (needsNormals) {
         normals.emplace(detail);
+        ups.emplace(detail);
     }
-    const std::vector<Component> components = pickedComponents(detail, selection, normals ? &*normals : nullptr);
+    const std::vector<Component> components = pickedComponents(detail, selection, normals ? &*normals : nullptr, (ups && ups->any()) ? &*ups : nullptr);
 
     GeoConnectivity connectivity;
     if (byConnectivity) {
@@ -956,10 +1078,8 @@ GeoEdit::islands(const GeoDetail& detail,
             GeoEdit::centre(detail, island.targets, &island.frame.origin);
         } else {
             const std::vector<Vec3> positions = spannedPositions(detail, points, packed);
-            island.frame.origin = boxCentre(positions);
-            const bool framed = (options.frameMethod == eGeoEditFrameMethodOrientedBoundingBox) ? orientedBox(positions, &island.frame)
-                                                                                                : normalAxes(members, options.frameMethod, &island.frame);
-            if (!framed) {
+            if (!frameOf(positions, members, options.frameMethod, &island.frame)) {
+                island.frame.origin = boxCentre(positions);
                 island.frame.axes = GeoEditFrame().axes;
             }
         }
@@ -1022,6 +1142,42 @@ GeoEdit::islands(const GeoDetail& detail,
 
     return out;
 } // GeoEdit::islands
+
+bool
+GeoEdit::localFrame(const GeoDetail& detail,
+                    const GeoComponentSelection& selection,
+                    GeoEditFrameMethodEnum method,
+                    GeoEditFrame* frame)
+{
+    *frame = GeoEditFrame();
+    std::optional<PointNormals> normals;
+    std::optional<UpVectors> ups;
+    if (method != eGeoEditFrameMethodOrientedBoundingBox) {
+        normals.emplace(detail);
+        ups.emplace(detail);
+    }
+    const std::vector<Component> components = pickedComponents(detail, selection, normals ? &*normals : nullptr, (ups && ups->any()) ? &*ups : nullptr);
+    std::vector<const Component*> members;
+    std::vector<GeoOffset> points;
+    std::vector<GeoOffset> packed;
+    for (const Component& c : components) {
+        members.push_back(&c);
+        points.insert(points.end(), c.points.begin(), c.points.end());
+        if (c.packed >= 0) {
+            packed.push_back(c.packed);
+        }
+    }
+    std::sort(points.begin(), points.end());
+    points.erase(std::unique(points.begin(), points.end()), points.end());
+    const std::vector<Vec3> positions = spannedPositions(detail, points, packed);
+    if (positions.empty() || !frameOf(positions, members, method, frame)) {
+        *frame = GeoEditFrame();
+
+        return false;
+    }
+
+    return true;
+}
 
 void
 GeoEdit::transformIslands(GeoEditData* data,
@@ -1189,7 +1345,10 @@ GeoEdit::initializeKnobs()
                              "Global: the world axes, at the centre of the picked elements.\n"
                              "Local Frame: one frame for all the picked elements, from Local Frame Method.\n"
                              "Local Frame by Connectivity: one frame per connected piece the picked elements are on, "
-                             "each piece taking the same change in its own frame. The handles follow the piece picked last.")
+                             "each piece taking the same change in its own frame. The handles follow the piece picked last.\n"
+                             "The 3D view's Space menu shows and sets this choice while this node is edited there: "
+                             "World is Global and Local is Local Frame. Local Frame by Connectivity shows as Local, and "
+                             "choosing Local keeps it.")
                               .toStdString());
     {
         std::vector<ChoiceOption> choices;
@@ -1209,8 +1368,10 @@ GeoEdit::initializeKnobs()
     KnobChoicePtr method = createKnob<KnobChoice>(tr("Local Frame Method").toStdString());
     method->setName(kGeoEditParamLocalFrameMethod);
     method->setHintToolTip(tr("How a local frame is oriented. Its origin is the centre of the box around the elements.\n"
-                              "Component: Z along the elements' mean normal, X along their mean edge direction.\n"
+                              "Component: Z along the elements' mean normal, X along their mean edge direction, or for points "
+                              "the world axis furthest from Z.\n"
                               "Normal: Z along the elements' mean normal, Y turned towards the world up axis.\n"
+                              "With an up attribute on points or primitives, Component and Normal turn Y towards the elements' mean up.\n"
                               "Oriented Bounding Box: the axes of the tightest box around the elements, longest first, "
                               "centred on that box.\n"
                               "A frame that cannot be found, such as for a single point without a normal, uses the world axes.")

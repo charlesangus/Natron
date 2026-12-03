@@ -251,6 +251,19 @@ public:
                                               const GeoComponentSelection* lead = nullptr);
 
     /**
+     * @brief The frame @p method gives the elements of @p selection, as a Local Frame island of
+     * them has it. Component and Normal take Z from the elements' mean normal and, when the
+     * geometry has an up point or primitive attribute, Y from the mean up turned perpendicular to
+     * Z; without one, Component takes X from the elements' mean edge direction, or the world axis
+     * furthest from Z, and Normal turns Y towards world Y. False, leaving @p frame on the world
+     * axes, when no frame can be found.
+     **/
+    static bool localFrame(const GeoDetail& detail,
+                           const GeoComponentSelection& selection,
+                           GeoEditFrameMethodEnum method,
+                           GeoEditFrame* frame);
+
+    /**
      * @brief Adds @p worldDelta, made about @p handleFrame, to @p data for every island: each
      * island takes the same change expressed in its own frame.
      **/

@@ -657,3 +657,195 @@ TEST_F(GeoTransformHandlesTest, InvertedAndScaleOnlyHandlesHaveNoSpace)
     ASSERT_TRUE(handleOf(cubeNode, 0., &box));
     EXPECT_FALSE(geoHandleHasSpace(box));
 }
+
+namespace {
+
+const int kTranslateZ = 2;
+
+typedef std::array<double, 3> Vec3;
+
+double
+dot3(const Vec3& a,
+     const Vec3& b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+Vec3
+cross3(const Vec3& a,
+       const Vec3& b)
+{
+    return { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+}
+
+void
+expectNear(const Vec3& expected,
+           const Vec3& actual,
+           const char* what)
+{
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR(expected[std::size_t(i)], actual[std::size_t(i)], 1e-6) << what << " component " << i;
+    }
+}
+
+void
+expectRightHanded(const GeoEditFrame& frame)
+{
+    expectNear(frame.axes[2], cross3(frame.axes[0], frame.axes[1]), "X x Y");
+    EXPECT_NEAR(0., dot3(frame.axes[0], frame.axes[1]), 1e-9);
+}
+
+const double kTilt = M_PI / 6.;
+
+// A grid, which faces +Y, turned by kTilt about X so it faces (0, cos, sin).
+GeoDetail
+tiltedGrid()
+{
+    GeoShapeParams p;
+    p.shape = eGeoShapeGrid;
+    GeoDetailBuilder builder;
+    buildGeoShape(p, builder);
+    const double c = std::cos(kTilt);
+    const double s = std::sin(kTilt);
+    for (GeoIndex i = 0; i < builder.detail().pointCount(); ++i) {
+        const GeoOffset o = builder.detail().pointMap().offsetFromIndex(i);
+        const std::array<double, 3> a = builder.detail().pointPosition(o);
+        builder.setPointPosition(o, a[0], c * a[1] - s * a[2], s * a[1] + c * a[2]);
+    }
+
+    return builder.finish();
+}
+
+GeoComponentSelection
+point(GeoIndex index)
+{
+    GeoComponentSelection selection;
+    selection.type = eGeoComponentPoints;
+    selection.elements.push_back(index);
+
+    return selection;
+}
+
+} // namespace
+
+TEST(GeoHandleLocalFrame, APointOnATiltedPlaneTakesThePlaneNormalAsZ)
+{
+    const GeoDetail grid = tiltedGrid();
+    GeoEditFrame frame;
+    ASSERT_TRUE(GeoEdit::localFrame(grid, point(60), eGeoEditFrameMethodComponent, &frame));
+    const Vec3 normal { 0., std::cos(kTilt), std::sin(kTilt) };
+    expectNear(normal, frame.axes[2], "Z");
+    // A point has no edge: X is world X, the world axis furthest from the normal.
+    expectNear({ 1., 0., 0. }, frame.axes[0], "X");
+    expectRightHanded(frame);
+}
+
+TEST(GeoHandleLocalFrame, APrimitiveTakesItsFaceNormalAndFirstEdge)
+{
+    const GeoDetail detail = cube();
+    const GeoOffset face = detail.primitiveMap().offsetFromIndex(0);
+    const GeoVertexRange vertices = detail.primitiveVertices(face);
+    ASSERT_GE(vertices.count, 2);
+    const Vec3 a = detail.pointPosition(detail.vertexPoint(vertices.start));
+    const Vec3 b = detail.pointPosition(detail.vertexPoint(vertices.start + 1));
+    const Vec3 centre = selectionCentre(detail, primitive(0));
+
+    GeoEditFrame frame;
+    ASSERT_TRUE(GeoEdit::localFrame(detail, primitive(0), eGeoEditFrameMethodComponent, &frame));
+    // A cube face's normal is a world axis pointing out of the cube, through the face's centre.
+    const Vec3& z = frame.axes[2];
+    EXPECT_NEAR(1., std::abs(z[0]) + std::abs(z[1]) + std::abs(z[2]), 1e-9);
+    EXPECT_NEAR(0.5, dot3(z, centre), 1e-9);
+    // The first edge lies in the face, so it is X as it is.
+    Vec3 edge { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+    const double length = std::sqrt(dot3(edge, edge));
+    ASSERT_GT(length, 0.);
+    for (double& v : edge) {
+        v /= length;
+    }
+    expectNear(edge, frame.axes[0], "X");
+    expectRightHanded(frame);
+}
+
+TEST(GeoHandleLocalFrame, AnUpAttributeTurnsY)
+{
+    GeoDetailBuilder builder(tiltedGrid());
+    GeoAttribute& up = builder.addAttribute(eGeoAttribClassPoint, GeoAttributeDesc { "up", eGeoStorageFloat32, 3, eGeoTypeInfoVector, false });
+    const float along[3] = { 1.f, 0.f, 1.f };
+    for (GeoIndex i = 0; i < builder.detail().pointCount(); ++i) {
+        up.setTuple<float>(std::size_t(builder.detail().pointMap().offsetFromIndex(i)), std::span<const float>(along, 3));
+    }
+    const GeoDetail grid = builder.finish();
+    const Vec3 normal { 0., std::cos(kTilt), std::sin(kTilt) };
+    Vec3 y { 1., 0., 1. };
+    const double d = dot3(y, normal);
+    for (int i = 0; i < 3; ++i) {
+        y[std::size_t(i)] -= d * normal[std::size_t(i)];
+    }
+    const double length = std::sqrt(dot3(y, y));
+    for (double& v : y) {
+        v /= length;
+    }
+    for (GeoEditFrameMethodEnum method : { eGeoEditFrameMethodComponent, eGeoEditFrameMethodNormal }) {
+        GeoEditFrame frame;
+        ASSERT_TRUE(GeoEdit::localFrame(grid, point(60), method, &frame)) << "method " << int(method);
+        expectNear(normal, frame.axes[2], "Z");
+        expectNear(y, frame.axes[1], "Y");
+        expectRightHanded(frame);
+    }
+}
+
+TEST(GeoHandleLocalFrame, GlobalKeepsTheWorldAxesAndLocalFrameTakesTheNormal)
+{
+    const GeoDetail grid = tiltedGrid();
+    GeoEditOptions options;
+    options.space = eGeoEditSpaceGlobal;
+    const std::vector<GeoEditIsland> islands = GeoEdit::islands(grid, point(60), options);
+    ASSERT_EQ(1u, islands.size());
+    EXPECT_EQ(GeoEditFrame().axes, islands[0].frame.axes);
+    options.space = eGeoEditSpaceLocalFrame;
+    const std::vector<GeoEditIsland> local = GeoEdit::islands(grid, point(60), options);
+    ASSERT_EQ(1u, local.size());
+    expectNear({ 0., std::cos(kTilt), std::sin(kTilt) }, local[0].frame.axes[2], "Local Frame Z");
+}
+
+TEST_F(GeoTransformHandlesTest, ArrowsInTheSelectionFrameMoveAlongItsNormal)
+{
+    NodePtr node = create(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(bool(node));
+    KnobDoublePtr translate = doubleKnob(node, kGeoTransformParamTranslate);
+    KnobDoublePtr rotate = doubleKnob(node, kGeoTransformParamRotate);
+    ASSERT_TRUE(translate && rotate);
+    const GeoDetail grid = tiltedGrid();
+    GeoEditFrame frame;
+    ASSERT_TRUE(GeoEdit::localFrame(grid, point(60), eGeoEditFrameMethodComponent, &frame));
+    GeoNodeHandle handle;
+    ASSERT_TRUE(handleOf(node, 0., &handle));
+    const GeoNodeHandle framed = geoHandleInFrame(handle, frame.axes);
+    for (int i = 0; i < 3; ++i) {
+        expectNear(frame.axes[std::size_t(i)], framed.axes[std::size_t(i)], "arrow");
+        expectNear(frame.axes[std::size_t(i)], framed.rotateAxes[std::size_t(i)], "ring");
+    }
+
+    std::vector<GeoHandleKnobValue> values;
+    ASSERT_TRUE(computeGeoHandleValues(framed, kTranslateZ, false, 2., 0., &values));
+    std::vector<SceneKnobEdit> edits;
+    for (const GeoHandleKnobValue& v : values) {
+        edits.push_back(makeSceneKnobEdit(v.knob, v.dimension, 0., v.value));
+    }
+    applySceneKnobEdits(node, 0., edits, nullptr, QString());
+    expectNear({ 0., 2. * std::cos(kTilt), 2. * std::sin(kTilt) }, value3(translate), "translate");
+
+    // A turn on the Z ring is about the normal.
+    ASSERT_TRUE(computeGeoHandleValues(framed, kRotateZ, false, 40., 0., &values));
+    edits.clear();
+    for (const GeoHandleKnobValue& v : values) {
+        edits.push_back(makeSceneKnobEdit(v.knob, v.dimension, 0., v.value));
+    }
+    applySceneKnobEdits(node, 0., edits, nullptr, QString());
+    const GeoMatrix4 turned = rotationOf(value3(rotate));
+    const Vec3& n = frame.axes[2];
+    expectNear(n, { turned[0] * n[0] + turned[1] * n[1] + turned[2] * n[2], turned[4] * n[0] + turned[5] * n[1] + turned[6] * n[2], turned[8] * n[0] + turned[9] * n[1] + turned[10] * n[2] }, "the normal, turned about itself");
+
+    expectNear({ 1., 0., 0. }, geoHandleInSpace(handle, eGeoHandleSpaceWorld).axes[0], "World X");
+}

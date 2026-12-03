@@ -157,6 +157,14 @@ bool geoHandleHasSpace(const GeoNodeHandle& handle);
 GeoNodeHandle geoHandleInSpace(const GeoNodeHandle& handle, GeoHandleSpaceEnum space);
 
 /**
+ * @brief @p handle with its arrows and rings along @p axes, orthonormal and right-handed, as
+ * geoHandleInSpace() puts them along a space's axes; boxes keep stretching along the transform's
+ * own axes, the only ones its scale can stretch along. @p handle itself when geoHandleHasSpace()
+ * is false.
+ **/
+GeoNodeHandle geoHandleInFrame(const GeoNodeHandle& handle, const std::array<GeoNodeHandle::Vec3, 3>& axes);
+
+/**
  * @brief The angles (degrees, indexed by axis) that geoComposeTransform() turns into the rotation
  * part of @p rotation in @p order: of the equivalent angles, those closest to @p hint.
  **/

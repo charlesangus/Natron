@@ -15,7 +15,7 @@ F21 - Geometry Operators UAT round 1 (user, 2026-12-03): Bezier curves don't dra
 
 ## Phase 730.1: Hide
 
-- [ ] M730.P1.T1 — Remove Bezier from GeoCurve's and GeoConvert's menus
+- [x] M730.P1.T1 — Remove Bezier from GeoCurve's and GeoConvert's menus
   - files: `Engine/Nodes/Geometry/GeoCurve.{h,cpp}`, `GeoConvert.{h,cpp}`, their docs, `Tests/GeoConvert_Test.cpp`, `Tests/GeoBezier_Test.cpp`, any Tests/gui script using Bezier type, the UAT demo script and steps
   - approach: Keep enum values internal so the code paths remain; only the menu entries disappear. Record in Decisions what M731 must restore.
   - verify: ctest green; geometry GUI scripts green; GeoCurve's and GeoConvert's menus show no Bezier.
@@ -24,3 +24,4 @@ F21 - Geometry Operators UAT round 1 (user, 2026-12-03): Bezier curves don't dra
 ## Decisions
 - 2026-12-03 (user) — Remove the Bezier mode only (not the type or other nodes' Bezier handling); restore it in M731.
 - 2026-12-03 (PM, from the implementer) — GeoCurve: Type offers Polygon/Polyline (indices unchanged; Bezier enum internal), default Polyline, Order always hidden, `renderGeometry` ignores types above polyline. GeoConvert: menu keeps only "Bezier To Polyline" (Bezier can still arrive from USD import), `eGeoConvertPolylineToBezier` internal. M731 must restore: GeoCurve's "bezier" Type entry, un-hide Order, widen the type range check in `renderGeometry`; GeoConvert's `polylineToBezier` entry and its direction-range check; the docs sections.
+- 2026-12-03 (PM) — Merged into feature/f21-geometry-operators as PR #519 (d7c145edbe) after two green PR CI attempts on run 47190302974.

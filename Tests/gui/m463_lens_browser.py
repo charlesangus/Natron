@@ -5,7 +5,8 @@ the node's lens knob as one undoable edit, and the dialog fits a 1920x1080 scree
 The node under test is any plug-in with the shared lens knobs (lensModel, lens, lensBrowse); pass its
 id in LENS_BROWSER_PLUGIN.
 
-Usage: LENS_BROWSER_PLUGIN=<plug-in id> Tests/gui/run-gui-test.sh Tests/gui/m463_lens_browser.py <Natron>
+Usage: [LENS_BROWSER_PLUGIN=<plug-in id>] Tests/gui/run-gui-test.sh Tests/gui/m463_lens_browser.py <Natron>
+LENS_BROWSER_PLUGIN is optional and defaults to ZDefocus.
 
 Shots: m463_lens_browser.png (the browser filtered to 50 mm primes with a lens selected and its
 cross-section) and m463_lens_browser_empty.png (a search with no match).
@@ -25,7 +26,7 @@ SCREEN = (1920, 1080)
 FOCAL_MIN = 45.0
 FOCAL_MAX = 55.0
 NO_MATCH = "no-such-lens-zzqx"
-PLUGIN_LENS = os.environ.get("LENS_BROWSER_PLUGIN", "")
+PLUGIN_LENS = os.environ.get("LENS_BROWSER_PLUGIN", "ZDefocus")
 
 try:
     import faulthandler

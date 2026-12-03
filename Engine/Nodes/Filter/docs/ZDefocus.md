@@ -9,6 +9,10 @@ Defocus's (see `Defocus.md`); the kernel library is `BokehKernel`.
    `depthUnits` Distance the value is the distance to the camera; with Inverse Distance (the
    default, as most renderers write it) it is one over the distance, larger nearer. `focalPlane`
    and `depthOfField` are in the same units.
+   `depthGain` (default 1) multiplies the depth and `depthBias` (default 0) is then added, both
+   before the units apply: the depth used is `depth * depthGain + depthBias`. A negative gain swaps
+   near and far. `focalPlane`, `depthOfField` and the Focal Point's depth are in these post-gain and
+   post-bias depth units, not the channel's raw values.
 2. **Circle of confusion.** Each depth gives a signed diameter in pixels, negative in front of
    the in-focus slice, positive behind it, 0 inside it and monotone in distance on each side. With
    `E` the nearest edge of the in-focus slice and `D` the distance, it is `a * |1/E - 1/D|`,
@@ -75,6 +79,61 @@ does not parse, is a node error naming it, and the image passes through unchange
 is fixed. The table is traced while the render waits, and an aborted render stops the tracing
 soon after. The passes reserve twice each slice's radius for the traced kernels, which the table
 cannot tell before it is traced; a kernel reaching further may differ at render tile edges.
+
+**Lens camera and focus controls.** All but Size Scale, Film Format, Focus Method and Filmback
+Offset apply in every mode; those four act in Lens mode only.
+
+**Film Format.** `filmFormat` (default Full Frame 3:2) sets `filmBackWidth` from the table below
+whenever it is chosen, and disables the Film Back Width; Custom enables it and leaves the width
+to you. Widths and heights are the published active image area; the source of each is linked.
+The height is informational: only the width enters the lens.
+
+| Film Format | Width x height (mm) | Source |
+|---|---|---|
+| Custom | the Film Back Width you type | |
+| Full Frame 3:2 | 36 x 24 | <https://www.wikipedia.org/wiki/Full_frame_(cinematography)> |
+| Full Frame 16:9 | 36 x 20.25 | <https://www.wikipedia.org/wiki/Full_frame_(cinematography)> |
+| Super 35 3-perf | 24.92 x 13.87 | <https://pub.smpte.org/doc/st59/19981001-pub/st0059-1998_stable2015.pdf> |
+| Super 35 4-perf | 24.92 x 18.67 | <https://pub.smpte.org/doc/st59/19981001-pub/st0059-1998_stable2015.pdf> |
+| Super 35 16:9 | 24.92 x 14.02 | <https://pub.smpte.org/doc/st59/19981001-pub/st0059-1998_stable2015.pdf> |
+| Super 16 | 12.52 x 7.41 | <https://www.wikipedia.org/wiki/16mm> |
+| APS-C 3:2 | 23.6 x 15.7 | <https://en.wikipedia.org/wiki/Nikon_DX_format> |
+| Micro Four Thirds | 17.3 x 13 | <https://www.dpreview.com/articles/microfourthirds/> |
+| Medium Format 4:3 | 43.8 x 32.9 | <https://fujifilm-x.com/en-us/products/cameras/gfx100/specifications/> |
+| ARRI Alexa 35 Open Gate | 27.99 x 19.22 | <https://www.arri.com/alexa35> |
+| ARRI Alexa Mini LF Open Gate | 36.7 x 25.54 | <https://www.arri.com/alexaminilf> |
+| ARRI Alexa 65 Open Gate | 54.12 x 25.58 | <https://www.arrirental.com/alexa65> |
+| RED V-Raptor 8K VV | 40.96 x 21.6 | <https://docs.red.com/955-0225/955-0225_V1.7+Rev-A+RED+PS,+V-RAPTOR+%5BX%5D+8K+VV+Operation+Guide+HTML/Content/C_TechSpecs/Specs_V-RAPTOR%20[X].htm> |
+| Sony Venice 2 8.6K | 35.9 x 24 | <https://pro.sony/en_AU/products/digital-cinema-cameras/venice2> |
+| IMAX 15/70 | 70.41 x 51.61 | <https://pub.smpte.org/latest/st417/st0417-2005_stable2015.pdf> |
+
+**Focus Method and Filmback Offset.** `focusMethod` (default Focal Plane) is Focal Plane or
+Filmback Offset. Under Filmback Offset the focus is set by the sensor's travel instead of a
+depth, and the Focal Plane and the Focal Point are disabled (the Focal Point's overlay is hidden): `filmbackOffset` (default 0, shown from -5 to 5) is how many millimetres the sensor sits
+beyond its position for focus at infinity. In plain words, for a lens of focal length `f` the image
+equation gives the focus distance as `f` times (`f` plus the offset) divided by the offset: an offset of 0
+focuses at infinity, a positive offset focuses closer the larger it is, and an offset at or below
+minus `f` leaves no image, so the blur vanishes. A negative offset above that racks past infinity,
+where nothing is in focus and every depth is blurred as if in front of the focus. A traced lens
+takes the same offset from its entrance pupil rather than from the thin lens's centre.
+
+**Size Scale.** `sizeScale` (default 1, 0 to 10, Lens mode) multiplies the circle of confusion
+the lens gives, before Max Size caps it, and leaves the bokeh's shape unchanged. 0 leaves
+everything sharp.
+
+**Lens Coverage.** `lensCoverage` (Lens Aberrations group, default 1, 0 to 2) multiplies each
+position's distance from the format's centre before the traced lens, the cat-eye and the
+vignetting read it. At 1 every position has its own look; at 0 every position has the look of the
+centre; at 2 the corner's look is reached halfway out from the centre. Past 1 a traced lens takes
+the look of the last field radius that still transmits light beyond its image circle.
+
+**Highlight shaping.** `highlightGamma` (default 1, 0.1 to 10) and `highlightRolloff` (default 0,
+at least 0) shape the highlight boost. With a value `v` above the threshold `t`, the excess
+`v - t`, in units of `t`, is raised to the gamma before the gain applies, so a gamma above 1 boosts
+values just over the threshold less and bright values more. The boost only adds, never darkens. A
+rolloff above 0 is the value at which the boost has faded out: the amount it adds tapers smoothly
+to nothing over the last fifth of the range below the rolloff, and values at or above the rolloff
+are left as they are. Gamma 1 and rolloff 0 are the plain linear boost.
 
 **Which knobs apply.** Under Procedural the traced-lens knobs (`lensCharacter`, `lensColour`,
 `lensClipSoftness`, `clampToLens`, `lensQuality`, `glassVendor`, `abbeOffset`, `useAspheric` and
@@ -164,7 +223,7 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `depthBias` | Depth Bias | 0 | Added to the depth after the gain |
 | `depthUnits` | Depth Units | Inverse Distance | Distance or Inverse Distance |
 | `mode` | Mode | Manual | Manual or Lens |
-| `focalPlane` | Focal Plane | 1 | The depth in focus, in the Depth Units |
+| `focalPlane` | Focal Plane | 1 | The depth in focus, in the Depth Units after the Depth Gain and Depth Bias; disabled under the Filmback Offset method |
 | `depthOfField` | Depth Of Field | 0 | Manual: the width of the sharp slice of depths around the focal plane, at least 0 |
 | `size` | Size | 10 | Manual: the bokeh's diameter infinitely far behind the depth of field, 0 to 500 |
 | `maxSize` | Max Size | 50 | The largest bokeh diameter whatever the depth, 0 to 500; the slices spread over the diameters up to it |
@@ -173,6 +232,10 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `focalLength` | Focal Length | 50 | Lens: millimetres, 1 to 5000 |
 | `fStop` | F Stop | 2.8 | Lens: the f-number, 0.5 to 128 |
 | `filmBackWidth` | Film Back Width | 36 | Lens: millimetres the image's width spans, 0.1 to 1000 |
+| `filmFormat` | Film Format | Full Frame 3:2 | Lens: the film or sensor format; sets Film Back Width and disables it unless Custom (table above) |
+| `sizeScale` | Size Scale | 1 | Lens: multiplies the circle of confusion before Max Size caps it, 0 to 10 |
+| `focusMethod` | Focus Method | Focal Plane | Lens: Focal Plane or Filmback Offset |
+| `filmbackOffset` | Filmback Offset | 0 | Lens, Filmback Offset method: the sensor's travel beyond the infinity focus in millimetres; displayed -5 to 5; 0 focuses at infinity, positive closer |
 | `sceneUnit` | Scene Unit | Metres | Lens: the depth channel's unit (Millimetres, Centimetres, Metres, Inches, Feet) |
 | `focalPoint` | Focal Point | (0.5, 0.5) | Normalised image point; moving it sets Focal Plane to the depth there; a viewer overlay |
 | `layers` | Layers | 16 | Number of depth slices, 2 to 64; more are smoother and slower |
@@ -201,8 +264,11 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `lensVignetting` | Lens Vignetting | 0 | Traced lenses: the lens's falloff towards the corners on the colour, not the alpha, 0 to 1 |
 | `lensVignettingSpread` | Lens Vignetting Spread | 0 | Traced lenses: pulls the falloff in towards the centre, 0 to 4 |
 | `lensVignettingMode` | Lens Vignetting Mode | Relative | Traced lenses: Relative or Absolute (with the light the iris and stopping down remove) |
+| `lensCoverage` | Lens Coverage | 1 | Lens Aberrations: scales each position's distance from the centre before the traced lens, cat-eye and vignetting read it, 0 to 2 |
 | `highlightThreshold` | Highlight Threshold | 1 | Values above it are highlights |
 | `highlightGain` | Highlight Gain | 1 | Factor on the highlights' excess over the threshold, 1 to 1000 |
+| `highlightGamma` | Highlight Gamma | 1 | The power the highlights' excess over the threshold is raised to before the gain, 0.1 to 10 |
+| `highlightRolloff` | Highlight Rolloff | 0 | The value at which the boost has faded out, at least 0; 0 turns it off |
 | `edgeMode` | Edge Mode | Input | What the bokeh reads beyond the image: the Source's own mode (Input), black (Black) or its edge pixels (Stretch) |
 | `output` | Output | Result | Result, Focal Plane, Blur Radius or Slices |
 

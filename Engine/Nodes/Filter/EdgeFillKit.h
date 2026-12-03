@@ -30,11 +30,18 @@
 
 #include <cstddef>
 #include <functional>
+#include <list>
 #include <memory>
+#include <utility>
 #include <vector>
+
+#ifdef NATRON_HAVE_GPU
+#include <cstdint>
+#endif
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/RectI.h"
 
 #define kEdgeFillParamMatte "matte"
@@ -96,13 +103,17 @@ enum EdgeFillMatteEnum {
 };
 
 /**
- * @brief Whether matte is read from the Matte input rather than from the source.
+ * @brief The region a fill node fills, its region of definition. The values are the indices of
+ * the `fillExtent` choice.
  **/
 enum EdgeFillExtentEnum {
     eEdgeFillExtentSourceRoD = 0,
     eEdgeFillExtentSourceRoDAndFormat,
 };
 
+/**
+ * @brief Whether matte is read from the Matte input rather than from the source.
+ **/
 bool edgeFillMatteReadsInput(EdgeFillMatteEnum matte) WARN_UNUSED_RETURN;
 
 /**
@@ -297,7 +308,101 @@ void erodeRadii(const EdgeFillParams& params,
                 double* erodeX,
                 double* erodeY);
 
+/**
+ * @brief A halo larger than any fill extent: a scratch or an input read grown by it, then clipped
+ * to a region of definition, is the whole of that region.
+ **/
+inline constexpr int kWholeExtentHalo = 1 << 24;
+
+/**
+ * @brief The region of definition of a fill node with fillExtent: with Source RoD And Format, rod
+ * (the source's, in pixels at scale) is joined by the project format of effect's app and true is
+ * returned. False, rod unchanged, for Source RoD or an empty format.
+ **/
+bool joinFillExtent(EffectInstance& effect,
+                    EdgeFillExtentEnum fillExtent,
+                    const RenderScale& scale,
+                    RectI* rod) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The fill extent of effect in pixels at scale: its region of definition, which is the
+ * fill extent of a fill node. False when the region cannot be had or is infinite.
+ **/
+bool fillExtentPixels(EffectInstance& effect,
+                      double time,
+                      ViewIdx view,
+                      const RenderScale& scale,
+                      RectI* extent) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Widens the regions of interest ret holds for a fill node, which reads its source and,
+ * with readsMatte, its Matte input matteInput over the whole fill extent, outputRoD, as well as
+ * renderWindow. An infinite outputRoD cannot be read whole, so only the window is read then.
+ **/
+void wholeExtentRegionsOfInterest(EffectInstance& effect,
+                                  int sourceInput,
+                                  int matteInput,
+                                  bool readsMatte,
+                                  const RectD& outputRoD,
+                                  const RectD& renderWindow,
+                                  RoIMap* ret);
+
+/**
+ * @brief outputRect grown by kWholeExtentHalo: the pixels of an input read over the whole fill
+ * extent, once clipped to its region.
+ **/
+RectI wholeExtentInputRoI(const RectI& outputRect) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The source's colour layer, which the fill and the edge mask read whichever plane is
+ * rendered. A render of the edge mask layer alone resolves the source in that layer, which holds
+ * no colour; the colour layer the render's needed list carries for sourceInput is taken then, so
+ * that the mask's weights are the colour's. False with no source connected or no colour layer.
+ **/
+bool sourceColourLayer(EffectInstance& effect,
+                       int sourceInput,
+                       double time,
+                       ViewIdx view,
+                       ImageLayerDesc* layer) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Splits outputs, a render's output layers, into the planes of maskLayer, into masks, and
+ * every other layer, into colour (cleared first). Mask entries with no image are dropped.
+ **/
+void splitEdgeMaskPlanes(const ImageLayerDesc& maskLayer,
+                         const std::list<std::pair<ImageLayerDesc, ImagePtr>>& outputs,
+                         std::list<std::pair<ImageLayerDesc, ImagePtr>>* colour,
+                         std::list<ImagePtr>* masks);
+
+/**
+ * @brief Writes the edge mask, alpha * (1 - w), to every channel of dst over roi. weights holds
+ * the solid weights over extent, extent.width() floats a row from the bottom row; alpha is the
+ * alpha of src, read as four components mapped from its own. The mask is 0 outside valid, the
+ * window the source and the fill extent share, and everywhere when weights or src is null. Fails
+ * when dst, or a given src, is not float.
+ **/
+StatusEnum writeEdgeMaskPlane(const ImagePtr& dst,
+                              const RectI& roi,
+                              const RectI& valid,
+                              const RectI& extent,
+                              const float* weights,
+                              const ImagePtr& src) WARN_UNUSED_RETURN;
+
 #ifdef NATRON_HAVE_GPU
+/**
+ * @brief Whether view has a buffer and pixels, with rows long enough for its components.
+ **/
+bool gpuViewHasPixels(const GpuImageView& view) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The float index of pixel (x, y) of view into out, or false when the view exceeds the
+ * kernels' 32-bit indices.
+ **/
+bool gpuViewFloatIndex(const GpuImageView& view,
+                       int x,
+                       int y,
+                       uint32_t* out) WARN_UNUSED_RETURN;
+
 /**
  * @brief The largest erode radius, in pixels, the GPU records: ierodedilate.slang's ellipse
  * arithmetic is in 32-bit integers.

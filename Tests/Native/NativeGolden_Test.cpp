@@ -825,8 +825,8 @@ TEST_F(NativeGoldenTest, EdgePush)
 
         return true;
     }));
-    v.push_back(variant("straight", [](const GoldenGraph& g) {
-        return num(g, kEdgeFillParamSourcePremultiplied, { 0. }) && num(g, kEdgeFillParamThreshold, { 0.9 });
+    v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
+        return num(g, kEdgeFillParamSourcePremultiplied, { 1. }) && num(g, kEdgeFillParamPremultiplyOutput, { 1. }) && num(g, kEdgeFillParamThreshold, { 0.9 });
     }));
     v.push_back(filterMaskMix(keep));
     GoldenNodeSpec spec = filterSpec("EdgePush", PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH);

@@ -665,7 +665,7 @@ TEST_F(NativeEdgePushTest, SameBothWays)
         }
     };
     expectSame("default");
-    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSourcePremultiplied, { 0. }));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSourcePremultiplied, { 1. }));
     ASSERT_TRUE(setKnobValues(node, kEdgeFillParamPremultiplyOutput, { 1. }));
     ASSERT_TRUE(setKnobValues(node, kEdgeFillParamThreshold, { 0.2 }));
     ASSERT_TRUE(setKnobValues(node, kEdgeFillParamErode, { 1.5 }));
@@ -944,4 +944,41 @@ TEST_F(NativeEdgePushMaskTest, MaskIsZeroOutsideSourceRoD)
             }
         }
     }
+}
+
+// A render of the edge mask layer alone reads the source's colour layer as a render of colour and
+// mask does, so it gives the same mask.
+TEST_F(NativeEdgePushMaskTest, MaskAloneMatchesMaskWithColour)
+{
+    resetProject();
+    addMaskLayer();
+    NodePtr source = makeSoftMatte(true);
+    ASSERT_TRUE(bool(source));
+    NodePtr alone = makeEdgePush(source);
+    NodePtr both = makeEdgePush(source);
+    ASSERT_TRUE(bool(alone) && bool(both));
+    for (const NodePtr& n : { alone, both }) {
+        ASSERT_TRUE(setKnobValues(n, kEdgeFillParamSourcePremultiplied, { 1. }));
+        ASSERT_TRUE(setKnobValues(n, kEdgeFillParamThreshold, { 0.5 }));
+        ASSERT_TRUE(setKnobValues(n, kEdgeFillParamSoftness, { 1. }));
+        ASSERT_NO_FATAL_FAILURE(setMaskLayer(n, kEdgeMaskLayerID));
+    }
+
+    const RectI rod = pixelRoD(alone);
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(edgeMaskDesc());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    ASSERT_TRUE(renderNodePlanesDirect(alone, kTime, ViewIdx(0), 0, rod, layers, &planes, &error)) << error;
+    ASSERT_EQ(1u, planes.size());
+    ASSERT_EQ(1u, planes[0].channels.size());
+    RenderedPlane colour, mask;
+    ASSERT_TRUE(renderWithMask(both, rod, &colour, &mask));
+    ASSERT_EQ(mask.pixels.size(), planes[0].pixels.size());
+    bool anyEdge = false;
+    for (std::size_t i = 0; i < mask.pixels.size(); ++i) {
+        ASSERT_EQ(mask.pixels[i], planes[0].pixels[i]) << "float " << i;
+        anyEdge = anyEdge || (mask.pixels[i] > 0.f);
+    }
+    EXPECT_TRUE(anyEdge);
 }

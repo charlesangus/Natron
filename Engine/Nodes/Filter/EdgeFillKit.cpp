@@ -30,15 +30,20 @@
 #include <cstddef>
 #include <cstring>
 #include <list>
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Format.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobLayerSelect.h"
+#include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Filter/IErodeDilate.h"
 #include "Engine/Nodes/Image/ColorMath.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
@@ -46,6 +51,7 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
+#include "Engine/RectD.h"
 
 #ifdef NATRON_HAVE_GPU
 #include <cstdint>
@@ -121,7 +127,7 @@ EdgeFillKnobs::createMatteKnobs(KnobHolder* holder,
     KnobDoublePtr erodeKnob = AppManager::createKnob<KnobDouble>(holder, EffectInstance::tr("Erode"));
     erodeKnob->setName(kEdgeFillParamErode);
     erodeKnob->setValueRole(eValueRoleSize);
-    erodeKnob->setHintToolTip(EffectInstance::tr("Shrinks the solid region by this many pixels before the Threshold applies, so that the colour is taken from further inside the matte, away from contaminated edge pixels. A negative value grows it. Fractional values blend between whole pixels, and the size follows the render scale. 0 leaves the matte as it is."));
+    erodeKnob->setHintToolTip(EffectInstance::tr("Shrinks the solid region by this many pixels before the Threshold applies, so that the colour is taken from further inside the matte, away from contaminated edge pixels. A negative value grows it. Fractional values blend between whole pixels, and the size follows the render scale. The erosion stops at the edge of the fill extent, so a solid region that touches it is not shrunk from that side. 0 leaves the matte as it is."));
     erodeKnob->setSpatial(true);
     erodeKnob->setMinimum(-1000.);
     erodeKnob->setMaximum(1000.);
@@ -531,7 +537,232 @@ erodeRadii(const EdgeFillParams& params,
     *erodeY = rs.y * params.erode;
 }
 
+bool
+joinFillExtent(EffectInstance& effect,
+               EdgeFillExtentEnum fillExtent,
+               const RenderScale& scale,
+               RectI* rod)
+{
+    if (fillExtent != eEdgeFillExtentSourceRoDAndFormat) {
+        return false;
+    }
+    const AppInstancePtr app = effect.getApp();
+    if (!app || !app->getProject()) {
+        return false;
+    }
+    Format format;
+    app->getProject()->getProjectDefaultFormat(&format);
+    const OfxPointD rs = scale.toOfxPointD();
+    RectI formatPixels;
+    formatPixels.x1 = (int)std::floor(format.x1 * rs.x);
+    formatPixels.x2 = (int)std::ceil(format.x2 * rs.x);
+    formatPixels.y1 = (int)std::floor(format.y1 * rs.y);
+    formatPixels.y2 = (int)std::ceil(format.y2 * rs.y);
+    if (formatPixels.isNull()) {
+        return false;
+    }
+    rod->merge(formatPixels);
+
+    return true;
+}
+
+bool
+fillExtentPixels(EffectInstance& effect,
+                 double time,
+                 ViewIdx view,
+                 const RenderScale& scale,
+                 RectI* extent)
+{
+    RectD rod;
+    bool isProjectFormat = false;
+
+    if ((effect.getRegionOfDefinition_public(effect.getRenderHash(), time, scale, view, &rod, &isProjectFormat) == eStatusFailed) || rod.isInfinite()) {
+        return false;
+    }
+    const NodeMetadataConstPtr metadata = effect.getRenderMetadata(time, view);
+    *extent = rod.toPixelEnclosing(scale, metadata ? metadata->getPixelAspectRatio(-1) : 1.);
+
+    return true;
+}
+
+void
+wholeExtentRegionsOfInterest(EffectInstance& effect,
+                             int sourceInput,
+                             int matteInput,
+                             bool readsMatte,
+                             const RectD& outputRoD,
+                             const RectD& renderWindow,
+                             RoIMap* ret)
+{
+    // An infinite extent cannot be read whole; the render then fails, and reads only its window.
+    RectD whole = (outputRoD.isInfinite() ? renderWindow : outputRoD);
+    whole.merge(renderWindow);
+    const EffectInstancePtr source = (sourceInput >= 0) ? effect.getInput(sourceInput) : EffectInstancePtr();
+    if (source) {
+        RoIMap::iterator found = ret->find(source);
+        if (found != ret->end()) {
+            found->second = whole;
+        }
+    }
+
+    const EffectInstancePtr matte = (matteInput >= 0) ? effect.getInput(matteInput) : EffectInstancePtr();
+    if (!readsMatte || !matte) {
+        return;
+    }
+    RoIMap::iterator found = ret->find(matte);
+    if (found != ret->end()) {
+        found->second.merge(whole);
+    } else {
+        ret->insert(std::make_pair(matte, whole));
+    }
+}
+
+RectI
+wholeExtentInputRoI(const RectI& outputRect)
+{
+    return RectI(outputRect.x1 - kWholeExtentHalo, outputRect.y1 - kWholeExtentHalo, outputRect.x2 + kWholeExtentHalo, outputRect.y2 + kWholeExtentHalo);
+}
+
+bool
+sourceColourLayer(EffectInstance& effect,
+                  int sourceInput,
+                  double time,
+                  ViewIdx view,
+                  ImageLayerDesc* layer)
+{
+    if ((sourceInput < 0) || !effect.getInput(sourceInput)) {
+        return false;
+    }
+    if (effect.resolveInputPlaneForRender(sourceInput, time, view, layer, NULL) && layer->isColorLayer()) {
+        return true;
+    }
+    EffectInstance::ComponentsNeededMapPtr needed;
+    if (!effect.getThreadLocalNeededComponents(&needed) || !needed) {
+        return false;
+    }
+    const EffectInstance::ComponentsNeededMap::const_iterator found = needed->find(sourceInput);
+    if (found == needed->end()) {
+        return false;
+    }
+    for (const ImageLayerDesc& candidate : found->second) {
+        if (candidate.isColorLayer() && (candidate.getNumComponents() > 0)) {
+            *layer = candidate;
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+splitEdgeMaskPlanes(const ImageLayerDesc& maskLayer,
+                    const std::list<std::pair<ImageLayerDesc, ImagePtr>>& outputs,
+                    std::list<std::pair<ImageLayerDesc, ImagePtr>>* colour,
+                    std::list<ImagePtr>* masks)
+{
+    colour->clear();
+    for (const std::pair<ImageLayerDesc, ImagePtr>& output : outputs) {
+        if (output.first.getLayerID() == maskLayer.getLayerID()) {
+            if (output.second) {
+                masks->push_back(output.second);
+            }
+        } else {
+            colour->push_back(output);
+        }
+    }
+}
+
+StatusEnum
+writeEdgeMaskPlane(const ImagePtr& dst,
+                   const RectI& roi,
+                   const RectI& valid,
+                   const RectI& extent,
+                   const float* weights,
+                   const ImagePtr& src)
+{
+    // The four components a source row is read as: red, green, blue and alpha.
+    const int kSourceComps = 4;
+    const int kSourceAlpha = 3;
+
+    if (!PassExec::isFloatImage(dst) || !PassExec::isFloatImage(src)) {
+        return eStatusFailed;
+    }
+    RectI area;
+    if (!PassExec::intersectRects(roi, dst->getBounds(), &area) || PassExec::isEmptyRect(area)) {
+        return eStatusOK;
+    }
+    const int nComps = (int)dst->getComponentsCount();
+    const bool hasFill = weights && src && !PassExec::isEmptyRect(valid);
+    const std::size_t width = (std::size_t)(area.x2 - area.x1);
+    const std::size_t extentWidth = (std::size_t)extent.width();
+    std::unique_ptr<Image::ReadAccess> srcAccess;
+    RectI srcBounds;
+    int srcNComps = 0;
+    if (hasFill) {
+        srcAccess.reset(new Image::ReadAccess(src.get()));
+        srcBounds = src->getBounds();
+        srcNComps = (int)src->getComponentsCount();
+    }
+    std::vector<float> srcRow(hasFill ? width * kSourceComps : 0);
+    std::vector<float> alpha(hasFill ? width : 0);
+    std::vector<float> mask(hasFill ? width : 0);
+    Image::WriteAccess access(dst.get());
+
+    for (int y = area.y1; y < area.y2; ++y) {
+        float* row = (float*)access.pixelAt(area.x1, y);
+        if (!row) {
+            continue;
+        }
+        std::fill(row, row + width * (std::size_t)nComps, 0.f);
+        const int x1 = std::max(area.x1, valid.x1);
+        const int x2 = std::min(area.x2, valid.x2);
+        if (!hasFill || (y < valid.y1) || (y >= valid.y2) || (x1 >= x2)) {
+            continue;
+        }
+        const int n = x2 - x1;
+        PassExec::readSourceRow(src.get(), srcAccess.get(), srcBounds, srcNComps, x1, y, n, kSourceComps, srcRow.data());
+        for (int i = 0; i < n; ++i) {
+            alpha[i] = srcRow[(std::size_t)i * kSourceComps + kSourceAlpha];
+        }
+        const float* rowWeights = weights + (std::size_t)(y - extent.y1) * extentWidth + (std::size_t)(x1 - extent.x1);
+        edgeMaskRow(alpha.data(), rowWeights, n, mask.data());
+        float* out = row + (std::size_t)(x1 - area.x1) * nComps;
+        for (int i = 0; i < n; ++i) {
+            for (int c = 0; c < nComps; ++c) {
+                out[(std::size_t)i * nComps + c] = mask[i];
+            }
+        }
+    }
+
+    return eStatusOK;
+} // writeEdgeMaskPlane
+
 #ifdef NATRON_HAVE_GPU
+bool
+gpuViewHasPixels(const GpuImageView& view)
+{
+    return view.buffer && !PassExec::isEmptyRect(view.bounds) && (view.nComps >= 1) && (view.rowStrideFloats >= view.bounds.width() * view.nComps);
+}
+
+bool
+gpuViewFloatIndex(const GpuImageView& view,
+                  int x,
+                  int y,
+                  uint32_t* out)
+{
+    const uint64_t base = view.byteOffset / sizeof(float);
+    const uint64_t index = base + (uint64_t)(y - view.bounds.y1) * (uint64_t)view.rowStrideFloats + (uint64_t)(x - view.bounds.x1) * (uint64_t)view.nComps;
+    const uint64_t end = base + (uint64_t)view.bounds.height() * (uint64_t)view.rowStrideFloats;
+
+    if ((index > UINT32_MAX) || (end > UINT32_MAX)) {
+        return false;
+    }
+    *out = (uint32_t)index;
+
+    return true;
+}
+
 namespace {
     // Mirror kFlagRamp and kFlagMatteRead in Kernels/edgefillkit_stages.slang.
     const uint32_t kGpuFlagRamp = 1;
@@ -640,32 +871,6 @@ namespace {
     };
     static_assert(sizeof(ErodeGpuConstants) == 64);
 
-    bool
-    viewHasPixels(const GpuImageView& view)
-    {
-        return view.buffer && !PassExec::isEmptyRect(view.bounds) && (view.nComps >= 1) && (view.rowStrideFloats >= view.bounds.width() * view.nComps);
-    }
-
-    // The float index of pixel (x, y) of view, or false when the view exceeds the kernels' 32-bit
-    // indices.
-    bool
-    viewFloatIndex(const GpuImageView& view,
-                   int x,
-                   int y,
-                   uint32_t* out)
-    {
-        const uint64_t base = view.byteOffset / sizeof(float);
-        const uint64_t index = base + (uint64_t)(y - view.bounds.y1) * (uint64_t)view.rowStrideFloats + (uint64_t)(x - view.bounds.x1) * (uint64_t)view.nComps;
-        const uint64_t end = base + (uint64_t)view.bounds.height() * (uint64_t)view.rowStrideFloats;
-
-        if ((index > UINT32_MAX) || (end > UINT32_MAX)) {
-            return false;
-        }
-        *out = (uint32_t)index;
-
-        return true;
-    }
-
     // The source's fields of p; no alpha when source has no pixels or no component alphaComp.
     bool
     setGpuSource(const GpuImageView& source,
@@ -673,10 +878,10 @@ namespace {
                  EdgeFillKitGpuParams* p)
     {
         p->alphaComp = -1;
-        if (!viewHasPixels(source) || (alphaComp < 0) || (alphaComp >= source.nComps)) {
+        if (!gpuViewHasPixels(source) || (alphaComp < 0) || (alphaComp >= source.nComps)) {
             return true;
         }
-        if (!viewFloatIndex(source, source.bounds.x1, source.bounds.y1, &p->srcOffset)) {
+        if (!gpuViewFloatIndex(source, source.bounds.x1, source.bounds.y1, &p->srcOffset)) {
             return false;
         }
         p->srcX1 = source.bounds.x1;
@@ -818,7 +1023,7 @@ recordWeightsGpu(gpu::GpuRecordContext& ctx,
         return false;
     }
     // As EdgeFillMatte::fromImage(): more than four components is an empty matte.
-    const bool matteRead = edgeFillMatteReadsInput(params.matte) && viewHasPixels(matte) && (matte.nComps <= 4);
+    const bool matteRead = edgeFillMatteReadsInput(params.matte) && gpuViewHasPixels(matte) && (matte.nComps <= 4);
     const bool hasValues = (params.matte != eEdgeFillMatteNone) && (!edgeFillMatteReadsInput(params.matte) || matteRead);
     const bool erode = ((erodeX != 0.) || (erodeY != 0.)) && hasValues;
     if (erode && !canErodeOnGpu(erodeX, erodeY)) {
@@ -844,7 +1049,7 @@ recordWeightsGpu(gpu::GpuRecordContext& ctx,
         return false;
     }
     if (matteRead) {
-        if (!viewFloatIndex(matte, matte.bounds.x1, matte.bounds.y1, &k.matOffset)) {
+        if (!gpuViewFloatIndex(matte, matte.bounds.x1, matte.bounds.y1, &k.matOffset)) {
             return false;
         }
         k.matX1 = matte.bounds.x1;
@@ -923,7 +1128,7 @@ recordEdgeMaskGpu(gpu::GpuRecordContext& ctx,
     p.outHeight = (uint32_t)output.height();
     p.dstStride = (uint32_t)dst.rowStrideFloats;
     p.dstChannels = (uint32_t)dst.nComps;
-    if (!viewFloatIndex(dst, output.x1, output.y1, &p.dstOffset)) {
+    if (!gpuViewFloatIndex(dst, output.x1, output.y1, &p.dstOffset)) {
         return false;
     }
 

@@ -47,9 +47,6 @@
 
 NATRON_NAMESPACE_ENTER
 
-/**
- * @brief The knob values one EdgePush evaluation reads.
- **/
 class RenderCancellation;
 
 namespace EdgePushFill {
@@ -76,9 +73,11 @@ bool compute(const EdgeFillParams& params,
              std::vector<float>* result) WARN_UNUSED_RETURN;
 } // namespace EdgePushFill
 
+/**
+ * @brief The knob values one EdgePush evaluation reads: the matte, premultiplication, threshold,
+ * softness, erosion and extent of the fill, and its output.
+ **/
 struct EdgePushParams {
-    // The matte, premultiplication, threshold, softness, erosion and extent of the fill, and its
-    // output.
     EdgeFillParams fill;
 };
 
@@ -160,8 +159,9 @@ struct EdgePushOp {
      * which renderOp() takes from the node's WholeFrameCache; without a fill the source passes
      * through. A gather whose halo exceeds any extent follows, so that the GPU reads the source over
      * the whole fill extent, where its recorder computes the weights, the push-pull and the
-     * composite (Kernels/edgepush.slang). The GPU takes the colour planes only, and no erosion
-     * beyond EdgeFillKit::kGpuMaxErodeRadius.
+     * composite (Kernels/edgepush.slang). The GPU takes the colour planes only, no erosion beyond
+     * EdgeFillKit::kGpuMaxErodeRadius, and no fill extent whose pyramid base, four floats a pixel,
+     * exceeds the device's largest scratch buffer or 32-bit indices; those render on the CPU.
      **/
     PassList passes(const Params& params,
                     const PassContext& context) const;

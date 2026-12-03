@@ -13,8 +13,9 @@ in black. The output alpha is always the input's.
 4. **Push-pull fill.** The straight colour times `w`, with `w` as its weight, goes down a pyramid of
    halved levels and back up, each level merged over the smoother one below it. The colour reaches
    every pixel of the fill extent, however far it is from a solid pixel; there is no reach limit.
-5. **Composite.** The output colour is `w * source + (1 - w) * fill`, so there is no hard line at the
-   threshold. With Premultiply Output on it is then multiplied by the input's alpha.
+5. **Composite.** The output colour is `w * straight source + (1 - w) * fill`, so there is no hard
+   line at the threshold. The straight source is the input's colour, unpremultiplied first when
+   Source Premultiplied is on. With Premultiply Output on it is then multiplied by the input's alpha.
 6. **Edge mask.** With an Edge Mask Layer chosen, the layer receives `alpha * (1 - w)`, the part of
    the alpha the fill replaces.
 
@@ -30,7 +31,9 @@ in black. The output alpha is always the input's.
   1 keeps only the opaque core.
 - **Softness** (default 0): the width of the ramp from clear to solid, centred on the Threshold.
 - **Erode** (default 0): pixels to shrink the solid region by, before the Threshold. Negative values
-  grow it. Fractional values blend between whole pixels, and the size follows the render scale.
+  grow it. Fractional values blend between whole pixels, and the size follows the render scale. The
+  erosion stops at the edge of the fill extent: a solid region that touches it, such as an opaque
+  plate filling its own region, is not shrunk from that side.
 - **Fill Extent** (default Source RoD): the region filled, which is the output's region. Source RoD
   is the source's region of definition. Source RoD And Format is that together with the project
   format; there the source's colour and alpha past its region are 0, so those pixels take the fill

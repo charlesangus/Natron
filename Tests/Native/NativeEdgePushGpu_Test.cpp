@@ -25,6 +25,7 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -234,6 +235,33 @@ TEST_F(NativeEdgePushGpuTest, EligibilityFollowsTheErosionAndThePlane)
     mask.plane = edgeMaskDesc();
     mask.nComps = 1;
     EXPECT_FALSE(effect->canRenderOnGpu(mask)) << "the edge mask's plane";
+}
+
+// The pyramid's base holds four floats a pixel of the whole fill extent; an extent whose base the
+// device cannot bind renders on the CPU.
+TEST_F(NativeEdgePushGpuTest, ExtentPastTheScratchLimitRendersOnTheCpu)
+{
+#ifdef NATRON_HAVE_GPU
+    const bool supported = true;
+#else
+    const bool supported = false;
+#endif
+    NodePtr source = makeSource(kSourceX, kSourceY, false);
+    NodePtr node = makeNode(source, NodePtr());
+    StagedImageEffect* effect = effectOf(node);
+    ASSERT_TRUE(effect != NULL);
+
+    GpuQuery query = colourQuery();
+    query.maxScratchBytes = (uint64_t)kSourceExtent.area() * 4 * sizeof(float);
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoD)));
+    EXPECT_EQ(supported, effect->canRenderOnGpu(query)) << "the source's extent fits";
+    query.maxScratchBytes -= sizeof(float);
+    EXPECT_FALSE(effect->canRenderOnGpu(query)) << "the source's extent, one float short";
+    query.maxScratchBytes = (uint64_t)kSourceExtent.area() * 4 * sizeof(float);
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
+    EXPECT_FALSE(effect->canRenderOnGpu(query)) << "the extent joined by the format";
+    query.maxScratchBytes = UINT64_MAX;
+    EXPECT_EQ(supported, effect->canRenderOnGpu(query)) << "the extent joined by the format, no limit";
 }
 
 // The Matte is read in the layer the CPU reads it in, over the whole fill extent whatever the

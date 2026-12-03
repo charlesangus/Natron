@@ -54,7 +54,7 @@ Port sources: `flare/engine/tasks/common/raytracing.py`, `common/disc.py`, `task
   - verify: gtest: add two lights, animate one position, save and reload the project: three groups with the animation intact; remove light 2: lights 1 and 3 remain; undo restores light 2.
   - size: L
 
-- [ ] M466.P1.T3 — Coating knobs and table
+- [x] M466.P1.T3 — Coating knobs and table
   - files: `Engine/Nodes/Generator/LensFlare.{h,cpp}`, `Tests/Native/NativeLensFlare_Test.cpp`
   - approach: On a lens change, seed change or Randomize, fill the `coatings` KnobTable (one row per coatable surface: Surface, Wavelength, IOR) from M462's `generateCoatings(prescription, seed, ranges)`. User edits to the table are kept until the lens, seed or ranges change. The render reads the table.
   - verify: gtest: the same seed gives the same table; Randomize changes the seed and the table; an edited IOR survives a save and reload and reaches the trace setup.

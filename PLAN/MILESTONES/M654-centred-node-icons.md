@@ -39,7 +39,7 @@ Blur's content centre is about 30 px right of the middle. EdgeDetect is off by -
     `build/m654/` (not committed).
   - size: M
 
-- [ ] M654.P1.T2 — Centre non-square icons in the pixmap builder
+- [x] M654.P1.T2 — Centre non-square icons in the pixmap builder
   - files: `Gui/GuiApplicationManager.cpp` (`makePluginGroupIcons`)
   - approach: after `scaled(size, size, Qt::KeepAspectRatio, Qt::SmoothTransformation)`, paint the result
     centred into a transparent `size x size` QPixmap with the source's device pixel ratio. Apply it on both

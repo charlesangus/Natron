@@ -15,7 +15,7 @@ Suspected race, from reading the code (unconfirmed): a settings-summary evaluati
 
 ## Phase 724.1: Fix
 
-- [ ] M724.P1.T1 — Close the dropped-summary gap and make the test deterministic
+- [x] M724.P1.T1 — Close the dropped-summary gap and make the test deterministic
   - files: `Engine/Nodes/Scene/USDRender.cpp` (settings worker, `storeSettingsSummary`, Settings Prim menu job), `Tests/Scene/USDRender_Test.cpp` (`settleSettingsWorker`, ~1100-1150)
   - approach: Trace every async step between the test's measured edits (worker reads, menu job, hash moves). Confirm the drop-on-hash-move path is what adds the evaluation; fix the product so a dropped summary is re-read (or kept when still valid), then make `settleSettingsWorker` wait for the menu job as `refreshSettingsPrimMenuOf` does. Record the cause in Decisions.
   - verify: `ctest -R USDRenderNodeTest --repeat until-fail:30 -j4` passes in the gate, plus the full suite.
@@ -23,3 +23,4 @@ Suspected race, from reading the code (unconfirmed): a settings-summary evaluati
 
 ## Decisions
 - 2026-12-02 — Cause (implementer's trace, PM): a settings summary read for the render-settings scope was dropped silently when the node's hash moved during the read (`summarizeSettings` checks hash and scope key before keeping it); only main-thread readers asked again, so the next camera edit paid an evaluation. A dropped read now queues its time/view and the settings worker re-reads it under the new hash. Chosen over keeping it under the new hash, since a same-key check can't rule out a read from an in-between state. Menu refills that keep the chosen entry don't move the hash; any hash move outside the scope causes the drop. The test-side settle was already done on main by M697's `settleSceneJobs`. (PM default)
+- 2026-12-02 — The regression test first flaked 2/30 because it snapshotted the evaluation count after the held read was released, so the background re-read could already have counted; the snapshot now happens while the read is held. Gate 2: USDRenderNodeTest repeated 40x in parallel, 0 failures. (PM)

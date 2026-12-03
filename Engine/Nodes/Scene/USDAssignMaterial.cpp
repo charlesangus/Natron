@@ -721,7 +721,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
         bool grafted = false;
         {
             const utilityProfile::Span timed("assign_material_graft", nodeName);
-            grafted = SceneNodeAuthoring::graftSharedMaterial(args.getInputScene(kUSDAssignMaterialInputMaterial), args.getInputContext(kUSDAssignMaterialInputMaterial), scope, getScriptName_mt_safe(), &_graftMemo, &graft, errorMessage);
+            grafted = SceneNodeAuthoring::graftSharedMaterial(args.getInputScene(kUSDAssignMaterialInputMaterial), args.getInputContext(kUSDAssignMaterialInputMaterial), scope, getScriptName_mt_safe(), getNode(), &_graftMemo, &graft, errorMessage);
         }
         if (!grafted) {
             setPersistentMessage(eMessageTypeError, *errorMessage);
@@ -1015,7 +1015,7 @@ USDAssignMaterial::renderScene(const SceneRenderActionArgs& args,
             app->getProject()->getFrameRange(&range.firstFrame, &range.lastFrame);
             const double framesPerSecond = app->getProject()->getProjectFrameRate();
             ContentHasher upstreamHasher;
-            upstreamHasher.appendU64(upstream.getStackHash());
+            upstreamHasher.appendU64(upstream.getContentHash());
             SceneNodeAuthoring::appendUpstreamMetadata(upstream, &upstreamHasher);
             const U64 upstreamKey = upstreamHasher.finalize();
             ContentHasher keyHasher;

@@ -79,6 +79,30 @@
         }
     </template>
 
+    <!--The same early return for a deleted node or parameter, whose check raises a RuntimeError-->
+    <template name="rejectDeletedNode">
+        if (!%CPPSELF.getLiveNode()) {
+        return nullptr;
+        }
+    </template>
+    <template name="rejectDeletedParam">
+        if (!%CPPSELF.getLiveKnob()) {
+        return nullptr;
+        }
+    </template>
+    <template name="rejectDeletedGroup">
+        if (!%CPPSELF.getLiveCollection() &amp;&amp; PyErr_Occurred()) {
+        return nullptr;
+        }
+    </template>
+
+    <!--For injected code that builds its own result: the C++ call may have raised, and a result returned with an error set becomes a SystemError-->
+    <template name="returnOnPythonError">
+        if (PyErr_Occurred()) {
+        return nullptr;
+        }
+    </template>
+
     <!--Templates for type conversions used many times-->
     <template name="stdListToPyList">
         PyObject* %out = PyList_New((int) %in.size());
@@ -727,6 +751,9 @@
             :doc:`Effect` which represents a node in the nodegraph.
         </inject-documentation>
         <modify-function signature="getNode(QString)const">
+            <inject-code class="target" position="beginning">
+                <insert-template name="rejectDeletedGroup"/>
+            </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
@@ -734,6 +761,7 @@
         <modify-function signature="getChildren()const">
             <inject-code class="target" position="beginning">
                 std::list&lt;Effect*&gt; effects = %CPPSELF.%FUNCTION_NAME(%ARGUMENT_NAMES);
+                <insert-template name="returnOnPythonError"/>
                 PyObject* ret = PyList_New((int) effects.size());
                 int idx = 0;
                 for (std::list&lt;Effect*&gt;::iterator it = effects.begin(); it!=effects.end(); ++it,++idx) {
@@ -815,12 +843,14 @@
             </modify-argument>
             <inject-code class="target" position="beginning">
                 %RETURN_TYPE %0 = %CPPSELF.%FUNCTION_NAME(%1,%2,%3, %4);
+                <insert-template name="returnOnPythonError"/>
                 %PYARG_0 = %CONVERTTOPYTHON[%RETURN_TYPE](%0);
             </inject-code>
         </modify-function>
         <modify-function signature="createLoopPair(QString,Group*)const">
             <inject-code class="target" position="beginning">
                 std::list&lt;Effect*&gt; effects = %CPPSELF.%FUNCTION_NAME(%ARGUMENT_NAMES);
+                <insert-template name="returnOnPythonError"/>
                 PyObject* ret = PyList_New((int) effects.size());
                 int idx = 0;
                 for (std::list&lt;Effect*&gt;::iterator it = effects.begin(); it!=effects.end(); ++it,++idx) {
@@ -838,6 +868,7 @@
             </modify-argument>
             <inject-code class="target" position="beginning">
                 %RETURN_TYPE %0 = %CPPSELF.%FUNCTION_NAME(%1,%2, %3);
+                <insert-template name="returnOnPythonError"/>
                 %PYARG_0 = %CONVERTTOPYTHON[%RETURN_TYPE](%0);
             </inject-code>
         </modify-function>
@@ -847,6 +878,7 @@
             </modify-argument>
             <inject-code class="target" position="beginning">
                 %RETURN_TYPE %0 = %CPPSELF.%FUNCTION_NAME(%1,%2, %3);
+                <insert-template name="returnOnPythonError"/>
                 %PYARG_0 = %CONVERTTOPYTHON[%RETURN_TYPE](%0);
             </inject-code>
         </modify-function>
@@ -1200,6 +1232,9 @@
             <inject-documentation format="target">
                 Returns the node at the given input.
             </inject-documentation>
+            <inject-code class="target" position="beginning">
+                <insert-template name="rejectDeletedNode"/>
+            </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
@@ -1208,11 +1243,17 @@
             <inject-documentation format="target">
                 Returns the node at the given input.
             </inject-documentation>
+            <inject-code class="target" position="beginning">
+                <insert-template name="rejectDeletedNode"/>
+            </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
         </modify-function>
         <modify-function signature="getParam(QString)const">
+            <inject-code class="target" position="beginning">
+                <insert-template name="rejectDeletedNode"/>
+            </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
@@ -1220,6 +1261,7 @@
         <modify-function signature="getParams()const">
             <inject-code class="target" position="beginning">
                 std::list&lt;Param*&gt; params = %CPPSELF.%FUNCTION_NAME(%ARGUMENT_NAMES);
+                <insert-template name="returnOnPythonError"/>
                 PyObject* ret = PyList_New((int) params.size());
                 int idx = 0;
                 for (std::list&lt;Param*&gt;::iterator it = params.begin(); it!=params.end(); ++it,++idx) {
@@ -1262,6 +1304,7 @@
             </inject-documentation>
             <inject-code class="target" position="beginning">
                 std::list&lt;Effect*&gt; effects = %CPPSELF.%FUNCTION_NAME(%ARGUMENT_NAMES);
+                <insert-template name="returnOnPythonError"/>
                 PyObject* ret = PyList_New((int) effects.size());
                 int idx = 0;
                 for (std::list&lt;Effect*&gt;::iterator it = effects.begin(); it!=effects.end(); ++it,++idx) {
@@ -1347,6 +1390,7 @@
             <inject-code class="target" position="beginning">
                 double x,y;
                 %CPPSELF.%FUNCTION_NAME(&amp;x,&amp;y);
+                <insert-template name="returnOnPythonError"/>
                 %PYARG_0 = PyTuple_New(2);
                 PyTuple_SET_ITEM(%PYARG_0, 0, %CONVERTTOPYTHON[double](x));
                 PyTuple_SET_ITEM(%PYARG_0, 1, %CONVERTTOPYTHON[double](y));
@@ -1367,6 +1411,7 @@
             <inject-code class="target" position="beginning">
                 double x,y;
                 %CPPSELF.%FUNCTION_NAME(&amp;x,&amp;y);
+                <insert-template name="returnOnPythonError"/>
                 %PYARG_0 = PyTuple_New(2);
                 PyTuple_SET_ITEM(%PYARG_0, 0, %CONVERTTOPYTHON[double](x));
                 PyTuple_SET_ITEM(%PYARG_0, 1, %CONVERTTOPYTHON[double](y));
@@ -1390,6 +1435,7 @@
             <inject-code class="target" position="beginning">
                 double r,g,b;
                 %CPPSELF.%FUNCTION_NAME(&amp;r,&amp;g,&amp;b);
+                <insert-template name="returnOnPythonError"/>
                 %PYARG_0 = PyTuple_New(3);
                 PyTuple_SET_ITEM(%PYARG_0, 0, %CONVERTTOPYTHON[double](r));
                 PyTuple_SET_ITEM(%PYARG_0, 1, %CONVERTTOPYTHON[double](g));
@@ -1425,16 +1471,25 @@
             </inject-code>
         </modify-function>
         <modify-function signature="getRotoContext()const">
+            <inject-code class="target" position="beginning">
+                <insert-template name="rejectDeletedNode"/>
+            </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
         </modify-function>
         <modify-function signature="getTrackerContext()const">
+            <inject-code class="target" position="beginning">
+                <insert-template name="rejectDeletedNode"/>
+            </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
         </modify-function>
         <modify-function signature="getSplineWarp()const">
+            <inject-code class="target" position="beginning">
+                <insert-template name="rejectDeletedNode"/>
+            </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
@@ -1468,6 +1523,9 @@
     
     <object-type name="Param">
         <modify-function signature="getParent()const">
+            <inject-code class="target" position="beginning">
+                <insert-template name="rejectDeletedParam"/>
+            </inject-code>
             <modify-argument index="return">
                 <define-ownership class="target" owner="target"/>
             </modify-argument>
@@ -1510,6 +1568,7 @@
             <inject-code class="target" position="beginning">
                 double time;
                 %RETURN_TYPE %0 = %CPPSELF.%FUNCTION_NAME(%1, %2,&amp;time);
+                <insert-template name="returnOnPythonError"/>
                 %PYARG_0 = PyTuple_New(2);
                 PyTuple_SET_ITEM(%PYARG_0, 0, %CONVERTTOPYTHON[bool](%0));
                 PyTuple_SET_ITEM(%PYARG_0, 1, %CONVERTTOPYTHON[double](time));
@@ -1567,6 +1626,7 @@
             <inject-code class="target" position="beginning">
                 bool hasRetVar;
                 %RETURN_TYPE %0 = %CPPSELF.%FUNCTION_NAME(%1,&amp;hasRetVar);
+                <insert-template name="returnOnPythonError"/>
                 %PYARG_0 = PyTuple_New(2);
                 PyTuple_SET_ITEM(%PYARG_0, 0, %CONVERTTOPYTHON[%RETURN_TYPE](%0));
                 PyTuple_SET_ITEM(%PYARG_0, 1, %CONVERTTOPYTHON[bool](hasRetVar));
@@ -1785,6 +1845,7 @@
             <inject-code class="target" position="beginning">
                 std::list&lt;std::vector&lt;std::string&gt; &gt; table;
                 %CPPSELF.%FUNCTION_NAME(&amp;table);
+                <insert-template name="returnOnPythonError"/>
 
                 std::size_t outListSize = table.size();
                 PyObject* outList = PyList_New((int) outListSize);
@@ -1962,6 +2023,7 @@
                 std::list&lt;std::string&gt; layersOrPatterns;
                 std::list&lt;std::list&lt;std::string&gt; &gt; channels;
                 %CPPSELF.%FUNCTION_NAME(&amp;modes, &amp;layersOrPatterns, &amp;channels);
+                <insert-template name="returnOnPythonError"/>
 
                 PyObject* outList = PyList_New((int) modes.size());
 
@@ -2327,6 +2389,7 @@
             <inject-code class="target" position="beginning">
                 double key,value,left,right,leftWeight,rightWeight;
                 %RETURN_TYPE %0 = %CPPSELF.%FUNCTION_NAME(%1, %2,&amp;key,&amp;value, &amp;left, &amp;right, &amp;leftWeight, &amp;rightWeight);
+                <insert-template name="returnOnPythonError"/>
                 %PYARG_0 = PyTuple_New(7);
                 PyTuple_SET_ITEM(%PYARG_0, 0, %CONVERTTOPYTHON[Natron::StatusEnum](%0));
                 PyTuple_SET_ITEM(%PYARG_0, 1, %CONVERTTOPYTHON[double](key));
@@ -2348,6 +2411,7 @@
             <inject-code class="target" position="beginning">
                 ColorTuple t;
                 %CPPSELF.%FUNCTION_NAME(%1,t);
+                <insert-template name="returnOnPythonError"/>
                 %PYARG_0 = %CONVERTTOPYTHON[ColorTuple](t);
                 return %PYARG_0;
             </inject-code>
@@ -2906,6 +2970,10 @@
     
     <rejection class="App" field-name="_instance"/>
     <rejection class="Effect" field-name="_node"/>
+    <rejection class="Effect" function-name="getLiveNode"/>
+    <rejection class="Group" function-name="getLiveCollection"/>
+    <rejection class="Param" function-name="getLiveKnob"/>
+    <rejection class="UserParamHolder" field-name="_holderNode"/>
     <rejection class="*" field-name="_imp"/>
     <rejection class="Param" function-name="checkIsEditable"/>
     <rejection class="Param" function-name="recordEdit"/>

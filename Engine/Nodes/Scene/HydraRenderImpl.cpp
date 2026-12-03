@@ -1428,6 +1428,41 @@ public:
         return true;
     }
 
+    // Whether an engine deleted here would wait for the engine lifecycle section inside a
+    // StormGLSection, against the order of EngineLifecycle.h.
+    bool mustRetireEngines() const
+    {
+        return _gl && StormGLSection::isHeldOnThisThread() && !EngineLifecycle::isHeldOnThisThread();
+    }
+
+    // Lets entry's engine go, now or, by mustRetireEngines(), once the job is over.
+    void discardEngine(EngineEntry& entry)
+    {
+        if (entry.engine && mustRetireEngines()) {
+            _retired.push_back(RetiredEngine { std::unique_ptr<SceneStage>(), std::move(entry.engine) });
+        }
+        entry.engine.reset();
+    }
+
+    // Deletes the engines let go of during a job. Outside any StormGLSection.
+    void destroyRetiredEngines()
+    {
+        if (_retired.empty()) {
+            return;
+        }
+        const EngineLifecycle::Section lifecycle;
+        StormGLSection section;
+        if (_context && _context->makeCurrent()) {
+            section.collectWith(_hgi.get());
+        } else {
+            // Their GL objects cannot be freed without the context; leak them with the engines.
+            for (RetiredEngine& retired : _retired) {
+                (void)retired.engine.release();
+            }
+        }
+        _retired.clear();
+    }
+
     // Sets key on owner's engine as if it had been made with it; false if owner has none.
     bool setEngineSetting(const void* owner,
                           const TfToken& key,
@@ -1450,8 +1485,17 @@ public:
         if (found == _engines.end()) {
             return;
         }
+        if (mustRetireEngines()) {
+            _retired.push_back(RetiredEngine { std::move(found->second.stage), std::move(found->second.engine) });
+            _engines.erase(found);
+            _engineCount = _engines.size();
+
+            return;
+        }
+        std::optional<EngineLifecycle::Section> lifecycle;
         std::optional<StormGLSection> section;
         if (_gl) {
+            lifecycle.emplace();
             section.emplace();
         }
         if (_gl && (!_context || !_context->makeCurrent())) {
@@ -1784,6 +1828,12 @@ private:
                 job();
             } catch (...) {
             }
+            // After the job, which may have reported to a waiter already: those deletions wait
+            // for whichever thread is inside the engine lifecycle section.
+            try {
+                destroyRetiredEngines();
+            } catch (...) {
+            }
             std::function<void()> parked;
             {
                 std::lock_guard<std::mutex> l(_mutex);
@@ -1851,6 +1901,14 @@ private:
     // which must go first.
     HgiUniquePtr _hgi;
     std::map<const void*, EngineEntry> _engines;
+    // Engines let go of inside a StormGLSection, whose deletion would wait for the engine
+    // lifecycle section there: destroyRetiredEngines() deletes them once the job is over. The
+    // stage is declared first so that the engine, which reads it, goes first.
+    struct RetiredEngine {
+        std::unique_ptr<SceneStage> stage;
+        EnginePtr engine;
+    };
+    std::vector<RetiredEngine> _retired;
     std::atomic<std::size_t> _engineCount { 0 };
     // The thread budget every live Cycles engine was made under; see dropCyclesEnginesUnlessMadeFor().
     int _cyclesThreads = 0;
@@ -2115,7 +2173,8 @@ readInt(const unsigned char* at)
 
 /**
  * Makes entry's engine again for request, with renderer under settings, its stage kept. False
- * with *error set if it could not be made; entry may then have been erased.
+ * with *error set if it could not be made; entry may then have been erased. On Storm's thread,
+ * inside the engine lifecycle section, which the StormGLSection comes after.
  **/
 bool
 RenderThread::makeEngine(EngineEntry& entry,
@@ -2294,17 +2353,6 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         entry.supportChecked = false;
         entry.volumesFound = false;
     }
-    std::optional<StormGLSection> section;
-    enterGLSection(&section);
-    // A Storm engine goes inside the section: its HgiGL garbage is shared with the main thread's.
-    if (rendererChanged && entry.engine) {
-        entry.engine.reset();
-        entry.rendered = false;
-    }
-    const UsdStageRefPtr& stage = entry.stage->getStage();
-    if (!request.camera.IsEmpty() && !HydraRender::renderableCamera(stage, request.camera, error)) {
-        return nullptr;
-    }
     RendererSettings settings = request.settings;
     for (const std::pair<const std::string, VtValue>& setting : rendererSettings(renderer)) {
         settings[setting.first] = setting.second;
@@ -2327,8 +2375,28 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const bool settingsChanged = settings != entry.settings;
     const bool settingsInPlace = settingsChanged && entry.engine && (renderer == kRenderDelegateUtilityId) && onlyUtilityFrameSettingsDiffer(settings, entry.settings);
     const bool aovsChanged = (request.aovs != entry.aovs) || (request.builtInAovs != entry.builtInAovs);
-    if (!entry.engine || (request.headlight != entry.headlight) || (settingsChanged && !settingsInPlace) || budgetChanged || aovsChanged) {
-        if (!makeEngine(entry, request, renderer, settings, cancel, error)) {
+    const bool engineChanges = !entry.engine || rendererChanged || (request.headlight != entry.headlight) || (settingsChanged && !settingsInPlace) || budgetChanged || aovsChanged;
+    // A Storm engine is made and goes inside the StormGLSection, which comes after the lifecycle
+    // section: see EngineLifecycle.h.
+    std::optional<EngineLifecycle::Section> lifecycle;
+    if (_gl && engineChanges) {
+        lifecycle.emplace();
+    }
+    std::optional<StormGLSection> section;
+    enterGLSection(&section);
+    // A Storm engine goes inside the section: its HgiGL garbage is shared with the main thread's.
+    if (rendererChanged && entry.engine) {
+        entry.engine.reset();
+        entry.rendered = false;
+    }
+    const UsdStageRefPtr& stage = entry.stage->getStage();
+    if (!request.camera.IsEmpty() && !HydraRender::renderableCamera(stage, request.camera, error)) {
+        return nullptr;
+    }
+    if (engineChanges) {
+        const bool made = makeEngine(entry, request, renderer, settings, cancel, error);
+        lifecycle.reset();
+        if (!made) {
             return nullptr;
         }
         freshEngine = true;
@@ -2703,7 +2771,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         entry.stopped = cancel && cancel->stopped();
         if (!sessionFailure.empty()) {
             *error = sessionFailure;
-            entry.engine.reset();
+            discardEngine(entry);
             entry.stopped = false;
             entry.rendered = false;
 
@@ -2733,7 +2801,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 if (!entry.stopped && engine->IsStopRendererSupported()) {
                     (void)engine->StopRenderer();
                 }
-                entry.engine.reset();
+                discardEngine(entry);
                 entry.stopped = false;
             }
 
@@ -2792,7 +2860,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     if (!renderFailure.empty()) {
         *error = "The " + entry.rendererName + " render failed: " + renderFailure;
         // Hydra's state after an exception is unknown; the next render makes the engine again.
-        entry.engine.reset();
+        discardEngine(entry);
         entry.rendered = false;
 
         return nullptr;
@@ -3175,7 +3243,7 @@ RenderThread::translucentIds(EngineEntry& entry,
         return true;
     }
     *error = "The " + entry.rendererName + " translucent id pass failed: " + failure;
-    entry.engine.reset();
+    discardEngine(entry);
     entry.rendered = false;
 
     return false;
@@ -5039,36 +5107,42 @@ struct ProgressiveRender::Implementation {
     // Must not throw: it ends the worker. The engine's stage scene index stays subscribed to the
     // stage's notices until it is gone, its destructor does not revoke them and delivery holds no
     // reference to it, so it may only die while no edit of the stage can be under way: the
-    // worker's stage is edited by the worker under engineMutex, and its shared file layers only
-    // by a barrier write, which holds engineMutex through the worker's quiesce.
+    // worker's stage is edited only by the worker, which is here, and its shared file layers only
+    // by a barrier write, which waits for the worker to park, as it does nowhere in here. So the
+    // engine dies after engineMutex is let go: its destructor waits for the engine lifecycle
+    // section, which pick() and a write's quiesce must not wait out behind engineMutex.
     void dropEngine()
     {
-        std::lock_guard<std::mutex> l(engineMutex);
-        if (engine && !rendererStopped && engine->IsStopRendererSupported()) {
-            try {
-                (void)engine->StopRenderer();
-            } catch (...) {
-                qWarning("A render delegate threw while stopping to be released.");
+        EnginePtr dropped;
+        {
+            std::lock_guard<std::mutex> l(engineMutex);
+            if (engine && !rendererStopped && engine->IsStopRendererSupported()) {
+                try {
+                    (void)engine->StopRenderer();
+                } catch (...) {
+                    qWarning("A render delegate threw while stopping to be released.");
+                }
             }
-        }
-        if (engine && paused) {
-            try {
-                (void)engine->ResumeRenderer();
-            } catch (...) {
-                qWarning("A render delegate threw while resuming to be released.");
+            if (engine && paused) {
+                try {
+                    (void)engine->ResumeRenderer();
+                } catch (...) {
+                    qWarning("A render delegate threw while resuming to be released.");
+                }
             }
+            drawFilter = SceneDrawFilter::WeakPtr();
+            headlit = false;
+            engineLightsKnown = false;
+            dropped = std::move(engine);
+            engineRenderer.clear();
+            samplesKey = TfToken();
+            appliedCap = 0;
+            paused = false;
+            rendererStopped = false;
+            engineHasView = false;
+            engineThroughCamera = false;
         }
-        drawFilter = SceneDrawFilter::WeakPtr();
-        headlit = false;
-        engineLightsKnown = false;
-        engine.reset();
-        engineRenderer.clear();
-        samplesKey = TfToken();
-        appliedCap = 0;
-        paused = false;
-        rendererStopped = false;
-        engineHasView = false;
-        engineThroughCamera = false;
+        dropped.reset();
     }
 
     // Under mutex, and again on return. The delegate's render is of before an edit: one that can

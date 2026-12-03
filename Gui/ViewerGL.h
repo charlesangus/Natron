@@ -203,8 +203,7 @@ public:
     virtual void setLastRenderedDeepImage(int textureIndex, unsigned int mipmapLevel, const DeepImagePtr& deepImage) OVERRIDE FINAL;
 #ifdef NATRON_HAVE_GPU
     virtual ViewerHandoffRung handoffRung() const OVERRIDE FINAL;
-    virtual ViewerHandoffResult prepareHandoff(const ProjectColorManagement::DisplayProcessorPtr& processor,
-                                               ViewerHandoffFormat format) OVERRIDE FINAL;
+    virtual ViewerHandoffPrepareFn handoffPreparer() OVERRIDE FINAL;
     virtual ViewerHandoffResult transferDeviceImageToGPU(const GpuDeviceImagePtr& root,
                                                          const TextureRect& roiRounded,
                                                          const RectI& roi,

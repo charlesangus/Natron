@@ -62,8 +62,10 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QSemaphore>
 #include <QString>
 #include <QTemporaryDir>
+#include <QThreadPool>
 
 #include <pxr/base/plug/registry.h>
 #include <pxr/base/tf/diagnosticMgr.h>
@@ -111,6 +113,7 @@
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
+#include "Engine/TLSHolder.h"
 #include "Engine/ViewIdx.h"
 #include "ProjectionTestUtils.h"
 #include "RenderBothWays.h"
@@ -1209,6 +1212,125 @@ TEST_F(USDRenderCyclesTest, UnchangedStageRendersAgainWithoutARestartWait)
     EXPECT_LT(againWall, 1.) << "the unchanged render took " << againWall << " s";
     ASSERT_EQ(pixels * 4, again.rgba.size());
     EXPECT_EQ(0u, differingPixels(later.rgba, again.rgba));
+}
+
+namespace {
+// Keeps count tasks waiting on the global pool for its lifetime, so they count as busy threads.
+class ParkedPoolTasks {
+public:
+    explicit ParkedPoolTasks(int count)
+        : _count(count)
+    {
+        for (int i = 0; i < _count; ++i) {
+            QThreadPool::globalInstance()->start([this]() {
+                _arrived.release();
+                _release.acquire();
+                _finished.release();
+            });
+        }
+        _arrived.acquire(_count);
+    }
+
+    ~ParkedPoolTasks()
+    {
+        _release.release(_count);
+        _finished.acquire(_count);
+    }
+
+    ParkedPoolTasks(const ParkedPoolTasks&) = delete;
+    ParkedPoolTasks& operator=(const ParkedPoolTasks&) = delete;
+
+private:
+    int _count;
+    QSemaphore _arrived;
+    QSemaphore _release;
+    QSemaphore _finished;
+};
+
+class PerEffectThreadsGuard {
+public:
+    PerEffectThreadsGuard()
+        : _saved(0)
+    {
+        int nThreadsToRender = 0;
+        appPTR->getNThreadsSettings(&nThreadsToRender, &_saved);
+    }
+
+    ~PerEffectThreadsGuard()
+    {
+        appPTR->setNThreadsPerEffect(_saved);
+    }
+
+    PerEffectThreadsGuard(const PerEffectThreadsGuard&) = delete;
+    PerEffectThreadsGuard& operator=(const PerEffectThreadsGuard&) = delete;
+
+private:
+    int _saved;
+};
+} // anon namespace
+
+// USDRender asks Cycles for the thread count the preferences give, so the pool's load at the time of
+// a render, or the scheduler's budget for it, does not make its engine again: only a change of the
+// thread preferences does, once. The stage has nothing authored in time, so each time renders anew
+// on the same engine.
+TEST_F(USDRenderCyclesTest, NodeRendersKeepTheirEngineAsThePoolLoadChanges)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::releaseAllCpuEngines();
+    NodePtr node = createGraph();
+    ASSERT_TRUE(bool(node));
+    const auto renderAt = [&node](double time) {
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        appPTR->clearNodeCache();
+        const bool ok = renderNodePlanesDirect(node, time, ViewIdx(0), 0, RectI(0, 0, kSize, kSize), allPlanes(), &planes, &error, false);
+        EXPECT_TRUE(ok) << "at " << time << ": " << error;
+        EXPECT_FALSE(node->hasPersistentMessage()) << "at " << time;
+
+        return ok;
+    };
+    // At least one pool thread stays free for the render's own pool work.
+    const int poolMax = QThreadPool::globalInstance()->maxThreadCount();
+    const int someParked = std::min(2, std::max(0, poolMax - 1));
+    const int mostParked = std::max(0, poolMax - 1);
+
+    const int stable = appPTR->getStableNCPUsForEffect();
+    ASSERT_TRUE(renderAt(1.));
+    EXPECT_EQ(stable, HydraRender::getCyclesThreads());
+    const std::uint64_t builds = HydraRender::getEngineBuildCount();
+    std::uint64_t renders = HydraRender::getEngineRenderCount();
+
+    {
+        ParkedPoolTasks parked(someParked);
+        ASSERT_TRUE(renderAt(2.));
+    }
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "with " << someParked << " pool threads busy";
+    EXPECT_GT(HydraRender::getEngineRenderCount(), renders);
+    renders = HydraRender::getEngineRenderCount();
+
+    {
+        ParkedPoolTasks parked(mostParked);
+        AppTLS::ThreadBudgetScope budget(1);
+        ASSERT_TRUE(renderAt(3.));
+    }
+    EXPECT_EQ(builds, HydraRender::getEngineBuildCount()) << "with " << mostParked << " pool threads busy and a budget of one thread";
+    EXPECT_GT(HydraRender::getEngineRenderCount(), renders);
+    EXPECT_EQ(stable, HydraRender::getCyclesThreads());
+
+    PerEffectThreadsGuard restore;
+    appPTR->setNThreadsPerEffect((stable > 1) ? (stable - 1) : 2);
+    const int changed = appPTR->getStableNCPUsForEffect();
+    ASSERT_NE(stable, changed);
+    ASSERT_TRUE(renderAt(4.));
+    EXPECT_EQ(builds + 1, HydraRender::getEngineBuildCount()) << "the preference change makes the engine again once";
+    EXPECT_EQ(changed, HydraRender::getCyclesThreads());
+    {
+        ParkedPoolTasks parked(someParked);
+        ASSERT_TRUE(renderAt(5.));
+    }
+    EXPECT_EQ(builds + 1, HydraRender::getEngineBuildCount()) << "the engine was made again after the preference change settled";
 }
 
 // Records rgba as the golden case when NATRON_GOLDEN_RECORD_DIR is set, otherwise compares it to the

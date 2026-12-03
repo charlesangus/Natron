@@ -27,7 +27,8 @@ struct LensTablePush
     uint iorOffset;
     uint taskCount;
     uint grid;
-    uint pad;
+    // Whether every row of the grids is traced, for tasks that are not mirror symmetric.
+    uint fullRows;
 };
 [[vk::push_constant]] ConstantBuffer<LensTablePush> pc;
 
@@ -45,7 +46,19 @@ static const uint kTaskWavelength = 0;
 static const uint kTaskU = 1;
 static const uint kTaskHeight = 2;
 static const uint kTaskGrid = 3;
-static const uint kTaskWords = 4;
+// The field direction's frame, as LensGridJob::Task's cosine and sine.
+static const uint kTaskCosine = 4;
+static const uint kTaskSine = 5;
+static const uint kTaskSymmetric = 6;
+// A task that is not symmetric comes with its chief ray: whether there is one, and the solve.
+static const uint kTaskChiefFound = 7;
+static const uint kTaskObjX = 8;
+static const uint kTaskObjY = 9;
+static const uint kTaskFrontX = 10;
+static const uint kTaskFrontY = 11;
+static const uint kTaskChiefX = 12;
+static const uint kTaskChiefY = 13;
+static const uint kTaskWords = 14;
 
 static const uint kSolvedStatus = 0;
 static const uint kSolvedObjX = 1;
@@ -54,7 +67,11 @@ static const uint kSolvedFrontX = 3;
 static const uint kSolvedCentreX = 4;
 static const uint kSolvedHalfX = 5;
 static const uint kSolvedHalfY = 6;
-static const uint kSolvedWords = 8;
+static const uint kSolvedObjY = 7;
+static const uint kSolvedChiefY = 8;
+static const uint kSolvedFrontY = 9;
+static const uint kSolvedCentreY = 10;
+static const uint kSolvedWords = 12;
 
 static const uint kRayStopX = 0;
 static const uint kRayStopY = 1;
@@ -110,8 +127,20 @@ struct SensorHit
     uint blockedHi;
 };
 
-// Channel::trace: the exit ray projected to the sensor plane.
-bool traceToSensor(double3 origin, double3 direction, uint wavelength, out SensorHit hit)
+// A frame turned by (cosine, sine) from the lens's: Channel's.
+struct Turn
+{
+    double cosine;
+    double sine;
+};
+
+bool turned(Turn turn)
+{
+    return turn.sine != 0.0l || turn.cosine != 1.0l;
+}
+
+// Channel::trace: the exit ray projected to the sensor plane, given and returned in turn's frame.
+bool traceToSensor(double3 origin, double3 direction, uint wavelength, Turn turn, out SensorHit hit)
 {
     hit.x = 0.0l;
     hit.y = 0.0l;
@@ -119,7 +148,14 @@ bool traceToSensor(double3 origin, double3 direction, uint wavelength, out Senso
     hit.stopY = 0.0l;
     hit.blockedLo = 0;
     hit.blockedHi = 0;
-    const OpticsTraceResult r = opticsTraceSequential(lens, opticsLens(), origin, direction, wavelength);
+    double3 o = origin;
+    double3 d = direction;
+    if (turned(turn)) {
+        o = double3(turn.cosine * origin.x - turn.sine * origin.y, turn.sine * origin.x + turn.cosine * origin.y, origin.z);
+        d = double3(turn.cosine * direction.x - turn.sine * direction.y, turn.sine * direction.x + turn.cosine * direction.y,
+                    direction.z);
+    }
+    const OpticsTraceResult r = opticsTraceSequential(lens, opticsLens(), o, d, wavelength);
     if (!r.valid || r.direction.z <= 1e-12l) {
         return false;
     }
@@ -130,16 +166,26 @@ bool traceToSensor(double3 origin, double3 direction, uint wavelength, out Senso
     hit.stopY = r.stopY;
     hit.blockedLo = r.blockedLo;
     hit.blockedHi = r.blockedHi;
+    if (turned(turn)) {
+        const double px = hit.x;
+        const double py = hit.y;
+        hit.x = turn.cosine * px + turn.sine * py;
+        hit.y = -turn.sine * px + turn.cosine * py;
+        const double sx = hit.stopX;
+        const double sy = hit.stopY;
+        hit.stopX = turn.cosine * sx + turn.sine * sy;
+        hit.stopY = -turn.sine * sx + turn.cosine * sy;
+    }
     return true;
 }
 
 // Where the ray from (X, 0, zObj) at slope crosses the stop, in mm; false where it does not get
 // through. A ray that gets through updates hit even when the crossing is not finite, as on the CPU.
-bool stopMm(double X, double zObj, double slope, uint wavelength, out double value, inout SensorHit hit)
+bool stopMm(double X, double zObj, double slope, uint wavelength, Turn turn, out double value, inout SensorHit hit)
 {
     value = 0.0l;
     SensorHit h;
-    if (!traceToSensor(double3(X, 0.0l, zObj), sampleNormalised(double3(slope, 0.0l, 1.0l)), wavelength, h)) {
+    if (!traceToSensor(double3(X, 0.0l, zObj), sampleNormalised(double3(slope, 0.0l, 1.0l)), wavelength, turn, h)) {
         return false;
     }
     hit = h;
@@ -149,15 +195,15 @@ bool stopMm(double X, double zObj, double slope, uint wavelength, out double val
 
 // stopMm at slope, retried up to `retries` times with the slope scaled by 0.85 (shrink) or halved
 // towards anchor until a ray gets through.
-bool seekStop(double X, double zObj, uint wavelength, inout double slope, double anchor, int retries, bool shrink,
-              out double value, inout SensorHit hit)
+bool seekStop(double X, double zObj, uint wavelength, Turn turn, inout double slope, double anchor, int retries,
+              bool shrink, out double value, inout SensorHit hit)
 {
     value = 0.0l;
     for (int h = 0; h <= retries; ++h) {
         if (h > 0) {
             slope = shrink ? slope * 0.85l : 0.5l * (anchor + slope);
         }
-        if (stopMm(X, zObj, slope, wavelength, value, hit)) {
+        if (stopMm(X, zObj, slope, wavelength, turn, value, hit)) {
             return true;
         }
     }
@@ -171,7 +217,7 @@ static const int kAimFinal = 3;
 
 // The sampler's chief(): the ray from (X, 0, zObj) through the stop centre, by secant on its slope.
 // Its retries and secant steps run as one loop over phases, so the trace is inlined once.
-bool chief(double X, double zObj, uint wavelength, out double hImg, out double frontX)
+bool chief(double X, double zObj, uint wavelength, Turn turn, out double hImg, out double frontX)
 {
     hImg = 0.0l;
     frontX = 0.0l;
@@ -204,7 +250,7 @@ bool chief(double X, double zObj, uint wavelength, out double hImg, out double f
             retries = 20;
         }
         double f;
-        const bool ok = seekStop(X, zObj, wavelength, slope, anchor, retries, phase == kAimFirst, f, hit);
+        const bool ok = seekStop(X, zObj, wavelength, turn, slope, anchor, retries, phase == kAimFirst, f, hit);
         if (!ok) {
             return false;
         }
@@ -243,6 +289,19 @@ double solvedWord(uint task, uint word)
     return solved[task * kSolvedWords + word];
 }
 
+Turn taskTurn(uint task)
+{
+    Turn turn;
+    turn.cosine = taskWord(task, kTaskCosine);
+    turn.sine = taskWord(task, kTaskSine);
+    return turn;
+}
+
+bool symmetricTask(uint task)
+{
+    return taskWord(task, kTaskSymmetric) != 0.0l;
+}
+
 double objectZ(uint task)
 {
     const double d = header(kHeaderFocusDistance) / (1.0l - taskWord(task, kTaskU));
@@ -272,6 +331,20 @@ void lenstable_chief(uint3 id: SV_DispatchThreadID)
         solved[base + w] = 0.0l;
     }
     solved[base + kSolvedStatus] = kNoChief;
+    if (!symmetricTask(task)) {
+        if (taskWord(task, kTaskChiefFound) == 0.0l) {
+            return;
+        }
+        solved[base + kSolvedObjX] = taskWord(task, kTaskObjX);
+        solved[base + kSolvedObjY] = taskWord(task, kTaskObjY);
+        solved[base + kSolvedFrontX] = taskWord(task, kTaskFrontX);
+        solved[base + kSolvedFrontY] = taskWord(task, kTaskFrontY);
+        solved[base + kSolvedChiefX] = taskWord(task, kTaskChiefX);
+        solved[base + kSolvedChiefY] = taskWord(task, kTaskChiefY);
+        solved[base + kSolvedStatus] = kTraced;
+        return;
+    }
+    const Turn turn = taskTurn(task);
     double X0 = hTarget * d / header(kHeaderFocalLength);
     double X1 = X0 * 1.02l;
     double X2 = 0.0l;
@@ -286,7 +359,7 @@ void lenstable_chief(uint3 id: SV_DispatchThreadID)
         const double X = phase == kSolveFirst ? X0 : (phase == kSolveSecond ? X1 : (phase == kSolveSecant ? X2 : 0.0l));
         double hq;
         double fq;
-        const bool ok = chief(X, zObj, wavelength, hq, fq);
+        const bool ok = chief(X, zObj, wavelength, turn, hq, fq);
         if (phase == kSolveAxis) {
             if (!ok) {
                 return;
@@ -343,21 +416,32 @@ void lenstable_chief(uint3 id: SV_DispatchThreadID)
     solved[base + kSolvedStatus] = kTraced;
 }
 
-// Rows grid / 2 .. grid - 1 of each task's grid, the half the sampler traces; ray k of the
-// dispatch is task k / (rows * grid).
-uint upperRows()
+// Rows grid / 2 .. grid - 1 of each task's grid, the half the sampler traces of a symmetric task,
+// or with fullRows every row; ray k of the dispatch is task k / (rows * grid).
+uint dispatchRows()
 {
-    return pc.grid - pc.grid / 2;
+    return pc.fullRows != 0 ? pc.grid : pc.grid - pc.grid / 2;
+}
+
+uint firstRow()
+{
+    return pc.fullRows != 0 ? 0 : pc.grid / 2;
 }
 
 bool gridRay(uint k, out uint task, out uint gx, out uint gy, out uint slot)
 {
-    const uint perTask = upperRows() * pc.grid;
+    const uint perTask = dispatchRows() * pc.grid;
     task = k / perTask;
     slot = k % perTask;
-    gy = pc.grid / 2 + slot / pc.grid;
+    gy = firstRow() + slot / pc.grid;
     gx = slot % pc.grid;
     return task < pc.taskCount;
+}
+
+// A symmetric task's rows below the axis, which the sampler mirrors rather than traces.
+bool mirroredRow(uint task, uint gy)
+{
+    return symmetricTask(task) && gy < pc.grid / 2;
 }
 
 bool wantsGrid(uint task)
@@ -388,17 +472,22 @@ void lenstable_coarse(uint3 id: SV_DispatchThreadID)
         return;
     }
     coarseHits[id.x] = 0;
-    if (!wantsGrid(task)) {
+    if (!wantsGrid(task) || mirroredRow(task, gy)) {
         return;
     }
     const double gr = 1.6l * header(kHeaderFrontSemi);
     const double X = solvedWord(task, kSolvedObjX);
+    const double Y = solvedWord(task, kSolvedObjY);
     const double zObj = objectZ(task);
     const double fx = gridX(solvedWord(task, kSolvedFrontX), gr, gx);
-    const double fy = gridY(gr, gy);
+    double fy = gridY(gr, gy);
+    if (!symmetricTask(task)) {
+        fy += solvedWord(task, kSolvedFrontY);
+    }
     SensorHit hit;
     const uint wavelength = uint(taskWord(task, kTaskWavelength));
-    if (!traceToSensor(double3(X, 0.0l, zObj), sampleNormalised(double3(fx - X, fy, 0.0l - zObj)), wavelength, hit)) {
+    if (!traceToSensor(double3(X, Y, zObj), sampleNormalised(double3(fx - X, fy - Y, 0.0l - zObj)), wavelength,
+                       taskTurn(task), hit)) {
         return;
     }
     const double reach = header(kHeaderReach);
@@ -417,19 +506,28 @@ void lenstable_bounds(uint3 id: SV_DispatchThreadID)
     }
     const double gr = 1.6l * header(kHeaderFrontSemi);
     const double cx = solvedWord(task, kSolvedFrontX);
-    const uint perTask = upperRows() * pc.grid;
+    const bool symmetric = symmetricTask(task);
+    const double cy = symmetric ? 0.0l : solvedWord(task, kSolvedFrontY);
+    const uint perTask = dispatchRows() * pc.grid;
     double bx0 = 1e30l;
     double bx1 = -1e30l;
-    double by1 = 0.0l;
+    double by0 = 1e30l;
+    double by1 = symmetric ? 0.0l : -1e30l;
     for (uint slot = 0; slot < perTask; ++slot) {
-        if (coarseHits[task * perTask + slot] == 0) {
+        const uint gy = firstRow() + slot / pc.grid;
+        if (mirroredRow(task, gy) || coarseHits[task * perTask + slot] == 0) {
             continue;
         }
         const double fx = gridX(cx, gr, slot % pc.grid);
-        const double fy = gridY(gr, pc.grid / 2 + slot / pc.grid);
+        const double fy = gridY(gr, gy);
         bx0 = opticsMin(bx0, fx);
         bx1 = opticsMax(bx1, fx);
-        by1 = opticsMax(by1, abs(fy));
+        if (symmetric) {
+            by1 = opticsMax(by1, abs(fy));
+        } else {
+            by0 = opticsMin(by0, fy + cy);
+            by1 = opticsMax(by1, fy + cy);
+        }
     }
     const uint base = task * kSolvedWords;
     if (bx1 < bx0) {
@@ -439,7 +537,12 @@ void lenstable_bounds(uint3 id: SV_DispatchThreadID)
     const double cell = 2.0l * gr / double(pc.grid);
     solved[base + kSolvedCentreX] = 0.5l * (bx0 + bx1);
     solved[base + kSolvedHalfX] = 0.5l * (bx1 - bx0) + cell;
-    solved[base + kSolvedHalfY] = by1 + cell;
+    if (symmetric) {
+        solved[base + kSolvedHalfY] = by1 + cell;
+    } else {
+        solved[base + kSolvedCentreY] = 0.5l * (by0 + by1);
+        solved[base + kSolvedHalfY] = 0.5l * (by1 - by0) + cell;
+    }
 }
 
 // One thread a ray of the fine grids' upper halves.
@@ -461,22 +564,27 @@ void lenstable_fine(uint3 id: SV_DispatchThreadID)
     for (uint w = 0; w < kFlagWords; ++w) {
         rayFlags[flag + w] = 0;
     }
-    if (!wantsGrid(task)) {
+    if (!wantsGrid(task) || mirroredRow(task, gy)) {
         return;
     }
     const double X = solvedWord(task, kSolvedObjX);
+    const double Y = solvedWord(task, kSolvedObjY);
     const double zObj = objectZ(task);
     const double fx = gridX(solvedWord(task, kSolvedCentreX), solvedWord(task, kSolvedHalfX), gx);
-    const double fy = gridY(solvedWord(task, kSolvedHalfY), gy);
+    double fy = gridY(solvedWord(task, kSolvedHalfY), gy);
+    if (!symmetricTask(task)) {
+        fy += solvedWord(task, kSolvedCentreY);
+    }
     SensorHit hit;
     const uint wavelength = uint(taskWord(task, kTaskWavelength));
-    if (!traceToSensor(double3(X, 0.0l, zObj), sampleNormalised(double3(fx - X, fy, 0.0l - zObj)), wavelength, hit)) {
+    if (!traceToSensor(double3(X, Y, zObj), sampleNormalised(double3(fx - X, fy - Y, 0.0l - zObj)), wavelength,
+                       taskTurn(task), hit)) {
         return;
     }
     rays[ray + kRayStopX] = hit.stopX;
     rays[ray + kRayStopY] = hit.stopY;
     rays[ray + kRayHitX] = hit.x - solvedWord(task, kSolvedChiefX);
-    rays[ray + kRayHitY] = hit.y;
+    rays[ray + kRayHitY] = hit.y - solvedWord(task, kSolvedChiefY);
     rayFlags[flag + kFlagValid] = 1;
     rayFlags[flag + kFlagBlockedLo] = hit.blockedLo;
     rayFlags[flag + kFlagBlockedHi] = hit.blockedHi;

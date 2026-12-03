@@ -566,10 +566,14 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     traced.maxHaloX = capX;
     traced.maxHaloY = capY;
 
-    const auto build = [&table, &shape, &key, radiusX, radiusY]() {
+    const auto build = [&table, &shape, &key, radiusX, radiusY, coverage]() {
         // Some tens of kilobytes of mesh, too much for a pool thread's stack.
         std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
-        table.lookup(key.u, key.rho, key.channel, lookup.get());
+        if (table.fieldGrid()) {
+            table.lookup(key.u, coverage * key.traced.fieldX, coverage * key.traced.fieldY, key.channel, lookup.get());
+        } else {
+            table.lookup(key.u, key.rho, key.channel, lookup.get());
+        }
         for (double& a : lookup->a) {
             a *= key.stopScale;
         }
@@ -860,7 +864,11 @@ tracedPreviewKernels(const Optics::Prescription& lens,
             if (!colour && (channel != 1)) {
                 continue;
             }
-            table->lookup(1., field, channel, lookup.get());
+            if (table->fieldGrid()) {
+                table->lookup(1., traced.fieldX, traced.fieldY, channel, lookup.get());
+            } else {
+                table->lookup(1., field, channel, lookup.get());
+            }
             for (double& a : lookup->a) {
                 a *= stopScale;
             }

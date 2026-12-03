@@ -188,5 +188,25 @@ namespace Optics {
         return true;
     }
 
+    bool
+    squeeze(const Prescription& lens,
+            double* out,
+            std::string* error,
+            const std::vector<double>& mediumIndex)
+    {
+        ParaxialFacts y, x;
+        if (!paraxialFacts(lens, &y, error, mediumIndex, Meridian::YZ) || !paraxialFacts(lens, &x, error, mediumIndex, Meridian::XZ)) {
+            return false;
+        }
+        if (!(std::fabs(x.effectiveFocalLength) > 1e-12)) {
+            *error = "the lens has no focal length in x";
+
+            return false;
+        }
+        *out = y.effectiveFocalLength / x.effectiveFocalLength;
+
+        return true;
+    }
+
 } // namespace Optics
 } // namespace Natron

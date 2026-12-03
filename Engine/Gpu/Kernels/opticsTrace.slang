@@ -8,12 +8,15 @@
 // A lens is a run of doubles in a buffer. Each surface takes kOpticsSurfaceWords of them from
 // OpticsLens.surfaceOffset on, laid out as the kOpticsSurface* indices say; a surface's asphere
 // coefficients sit at its kOpticsSurfaceCoefStart index, and the index of the medium after surface
-// s at wavelength w at iorOffset + s * wavelengths + w. Cylinders are not traced.
+// s at wavelength w at iorOffset + s * wavelengths + w.
 
 static const uint kOpticsPlane = 0;
 static const uint kOpticsSphere = 1;
 static const uint kOpticsEvenAsphere = 2;
 static const uint kOpticsOddAsphere = 3;
+// Curved in y z only, and in x z only.
+static const uint kOpticsCylinderX = 4;
+static const uint kOpticsCylinderY = 5;
 
 static const uint kOpticsSurfaceKind = 0;
 static const uint kOpticsSurfaceIsStop = 1;
@@ -151,6 +154,41 @@ bool opticsIntersectSphere(double3 position, double3 direction, double centreZ, 
     return false;
 }
 
+// intersectQuadric(): the sphere with x or y masked off, which is a cylinder along that axis.
+bool opticsIntersectCylinder(double3 position, double3 direction, double centreZ, double radius, double maskX,
+                             double maskY, out double3 hit, out double3 normal)
+{
+    hit = position;
+    normal = double3(0.0l, 0.0l, 1.0l);
+    const double3 o = double3(position.x * maskX, position.y * maskY, position.z - centreZ);
+    const double3 d = double3(direction.x * maskX, direction.y * maskY, direction.z);
+    const double a = opticsDot(d, d);
+    if (a < 1e-16l) {
+        return false;
+    }
+    const double b = opticsDot(o, d) / a;
+    const double c = (opticsDot(o, o) - radius * radius) / a;
+    const double disc = b * b - c;
+    if (disc < 0.0l) {
+        return false;
+    }
+    const double root = sqrt(disc);
+    for (int k = 0; k < 2; ++k) {
+        const double t = k == 0 ? -b - root : -b + root;
+        if (t < -kOpticsBehindTolerance) {
+            continue;
+        }
+        const double3 p = position + opticsScale(direction, t);
+        if ((p.z - centreZ) * radius > 0.0l) {
+            continue;
+        }
+        hit = p;
+        normal = opticsFaceAgainst(direction, opticsNormalised(double3(p.x * maskX, p.y * maskY, p.z - centreZ)));
+        return true;
+    }
+    return false;
+}
+
 double opticsAsphereSag(StructuredBuffer<double> lensBuf, OpticsLens lens, uint surface, double r)
 {
     const double c = opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCurvature);
@@ -260,6 +298,12 @@ bool opticsIntersect(StructuredBuffer<double> lensBuf, OpticsLens lens, uint sur
                                     hit, normal);
     }
     const double radius = 1.0l / opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCurvature);
+    if (kind == kOpticsCylinderX || kind == kOpticsCylinderY) {
+        return opticsIntersectCylinder(position, direction,
+                                       opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCentreZ), radius,
+                                       kind == kOpticsCylinderX ? 0.0l : 1.0l, kind == kOpticsCylinderY ? 0.0l : 1.0l,
+                                       hit, normal);
+    }
     return opticsIntersectSphere(position, direction, opticsSurface(lensBuf, lens, surface, kOpticsSurfaceCentreZ),
                                  radius, hit, normal);
 }

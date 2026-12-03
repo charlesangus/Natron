@@ -64,7 +64,7 @@ Cuts the fixed cost of every Python expression evaluation without changing what 
 
 ## Phase 263.3: One GIL per batch (measure first)
 
-- [ ] M263.P3.T1 — Measure GIL handoff under parallel expression evaluation
+- [x] M263.P3.T1 — Measure GIL handoff under parallel expression evaluation
   - files: tools/bench/BASELINE.md
   - approach: After P1 and P2, run the M262 - Expression Benchmark For Large Graphs `exprmixed` topology at N=1000 with `BENCH_RANGE` frames rendered in parallel, on the host with the most cores available, and sample thread states as in the profiling notes (`/proc` states, `tools/bench/node_profile.sh`). Record the share of render-thread time spent waiting on the GIL and the core count. Decide: implement P3.T2 only if that share is at least 15% (a proposal for the user to confirm); otherwise strike P3.T2 and record the numbers as the reason.
   - verify: BASELINE.md has the share, the core count and thread count, and `## Decisions` states the go or no-go.
@@ -78,7 +78,7 @@ Cuts the fixed cost of every Python expression evaluation without changing what 
 
 ## Phase 263.4: Measure
 
-- [ ] M263.P4.T1 — Re-run the expression matrix and record the gain
+- [x] M263.P4.T1 — Re-run the expression matrix and record the gain
   - files: tools/bench/BASELINE.md
   - approach: After one remote or local build of the milestone, run the M262 matrix and append the "after M263" rows next to the baseline. Run the GUI bench at the gate.
   - verify: BASELINE.md shows before and after for every topology and size; `exprchain` N=5000 cold time per evaluation is at least 5x below the baseline's, and the N=5000 to N=100 per-evaluation time ratio is under 3.
@@ -96,3 +96,4 @@ Cuts the fixed cost of every Python expression evaluation without changing what 
 - 2026-12-03 — P1.T1, P1.T2 and P2.T3 in 6de14f32df, gate green (run 47042701847, 1165/1165). Most of P1.T1 (cached function, direct call) and the referenced-names emission already existed from M118; this milestone added the direct `return (<expr>)` path, code-only (pythonCodeMask) sibling detection, and redefining a renamed node's own expression functions (rename inside a deferred-declaration batch does not trigger it). The dependency parse still uses the full text, so dependencies register exactly as before.
 - 2026-12-03 — **Gate re-set (user):** the 2026-11-19 baseline was already flat in N (M118 had removed the per-sibling prelude cost), so 5x at exprchain N=5000 would mean under ~1.65 µs, near one bare CPython call. M263 ships if measurably faster with no regression and every correctness check passes; the remaining speed goal stays with M264 - Expression Result Cache and M265 - Native Expression Evaluator. P4.T1's 5x line is superseded by the gate line.
 - 2026-12-03 — **P3.T1 no-go for P3.T2 (PM, measured):** cloud VM (30 vCPU), after build, exprmixed N=1000 tiny, 274-frame range for 61 s, 118 render threads: /proc shows threads running 1.8% and sleeping 98.2%; eu-stack (96 snapshots) found no thread waiting in a GIL-acquire frame, so the GIL-wait share is 0% of render-thread time and of active time, far below 15%. Caveat: Python frames resolved in only 12 thread-samples, so the classification leans on the near-zero running share, which alone rules out meaningful contention. Run dir `.local/vast/runs/cloud-gpu-20261203T081932Z`. The first before/after matrix (one run per point, 3 frames) showed no measurable change at N=1000/5000 and noise-sized differences at N=100; a 5-repetition rerun is queued before P4.T1 is recorded.
+- 2026-12-03 — **P4.T1 measured, ship as-is (user):** 5 interleaved reps per point, 6 frames, on a 30-vCPU VM (`.local/vast/runs/cloud-gpu-20261203T083441Z`): cold µs/eval after/before 0.99–1.04 for exprchain, 0.86–0.94 for exprfan, 0.87–1.01 for exprmixed; no topology or size regresses; N=5000/N=100 per-evaluation ratio 0.65–0.79. The cost is flat at ~6 µs cold, dominated by the CPython call. The user accepted no regression plus the two correctness fixes (renamed nodes redefine their own expression functions; names only in strings or comments declare no sibling) as the gate; further speed belongs to M264 - Expression Result Cache and M265 - Native Expression Evaluator. Recorded in tools/bench/BASELINE.md (b2f4e466fd). The local GUI bench (`tools/bench/gui/run.sh --xvfb`) was not run: Docker was unreachable from the PM session; the cloud before/after frame times stand in for it (median frame within noise at every point).

@@ -61,6 +61,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/Node.h"
 #include "Engine/NodeCreationStageLog.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
@@ -1166,8 +1167,9 @@ void
 OutputSchedulerThread::onAbortRequested(bool /*keepOldestRender*/)
 {
     // Otherwise the queued tasks of a frame submitted to the RenderScheduler are only dropped as they are popped, and
-    // its future finishes late.
-    abortPendingFrameSteps();
+    // its future finishes late. This runs after the abort is flagged, by when the aborted render may have stopped and
+    // the next one started, whose steps must keep running.
+    abortPendingFrameSteps(true);
 
     /// If the scheduler is asleep waiting for the buffer to be filling up, we post a fake request
     /// that will not be processed anyway because the first thing it does is checking for abort
@@ -1178,11 +1180,16 @@ OutputSchedulerThread::onAbortRequested(bool /*keepOldestRender*/)
 }
 
 void
-OutputSchedulerThread::abortPendingFrameSteps()
+OutputSchedulerThread::abortPendingFrameSteps(bool onlyWhileAborting)
 {
     std::vector<AbortableRenderInfoPtr> pending;
     {
         QMutexLocker l(&_imp->pendingStepsMutex);
+        // The thread clears the abort flag before it takes its next task, and a step registers under this lock, so
+        // while the flag reads set here every step belongs to the render being aborted.
+        if (onlyWhileAborting && !isBeingAborted()) {
+            return;
+        }
         for (std::multimap<U64, AbortableRenderInfoPtr>::const_iterator it = _imp->pendingSteps.begin(); it != _imp->pendingSteps.end(); ++it) {
             if (it->second) {
                 pending.push_back(it->second);
@@ -1567,7 +1574,7 @@ OutputSchedulerThread::stopAdmittedFrames()
 {
     _imp->stoppingAdmittedFrames = true;
     _imp->admissionExhausted = true;
-    abortPendingFrameSteps();
+    abortPendingFrameSteps(false);
     for (;;) {
         runFinishedFrameSteps();
         QMutexLocker l(&_imp->bufMutex);
@@ -3007,6 +3014,7 @@ RenderEngine::renderCurrentFrame(bool enableRenderStats,
                                  bool canAbort)
 {
     assert( QThread::currentThread() == qApp->thread() );
+    utilityProfile::writeStamp("viewer_request");
     RenderEnginePrivate::RefreshRequest r;
     r.enableStats = enableRenderStats;
     r.enableAbort = canAbort;
@@ -3086,9 +3094,10 @@ RenderEngine::abortRenderingInternal(bool keepOldestRender)
         ret |= _imp->currentFrameScheduler->abortThreadedTask(keepOldestRender);
     }
 
-    if ( _imp->scheduler && _imp->scheduler->isWorking() ) {
-        //If any playback active, abort it
-        ret |= _imp->scheduler->abortThreadedTask(keepOldestRender);
+    if (_imp->scheduler) {
+        // A viewer's queued playback is either dropped by abortRenderingNoRestart() first, or meant to restart.
+        const bool isViewer = dynamic_cast<const ViewerRenderEngine*>(this) != NULL;
+        ret |= _imp->scheduler->abortThreadedTaskIfWorking(keepOldestRender, !isViewer);
     }
 
     return ret;
@@ -3097,7 +3106,14 @@ RenderEngine::abortRenderingInternal(bool keepOldestRender)
 bool
 RenderEngine::abortRenderingNoRestart(bool keepOldestRender)
 {
-    if ( abortRenderingInternal(keepOldestRender) ) {
+    // A current-frame request during playback restarts it (renderCurrentFrameInternal()) with a task the scheduler holds
+    // until its abort is processed. Taken before this stop, it would play on after it, unaborted: an abort already
+    // under way is not requested again.
+    bool droppedRestart = false;
+    if (_imp->scheduler && dynamic_cast<ViewerInstance*>(_imp->output.lock().get())) {
+        droppedRestart = _imp->scheduler->dropPendingTasks();
+    }
+    if (abortRenderingInternal(keepOldestRender) || droppedRestart) {
         setPlaybackAutoRestartEnabled(false);
 
         return true;
@@ -3499,6 +3515,7 @@ public:
                                                                boost_adaptbx::floating_point::exception_trapping::invalid |
                                                                boost_adaptbx::floating_point::exception_trapping::overflow);
 #endif
+        utilityProfile::writeStamp("viewer_render_thread");
         ///The viewer always uses the scheduler thread to regulate the output rate, @see ViewerInstance::renderViewer_internal
         ///it calls appendToBuffer by itself
         ViewerInstance::ViewerRenderRetCode stat = ViewerInstance::eViewerRenderRetCodeFail;
@@ -3603,6 +3620,7 @@ public:
                 Q_UNUSED(deviceFrame);
             }
 #endif
+            utilityProfile::writeStamp("viewer_frame_produced");
             _args->scheduler->notifyFrameProduced(ret, _args->stats, _args->request->age, strokeMark);
         } else {
             assert( QThread::currentThread() == qApp->thread() );
@@ -3741,6 +3759,7 @@ ViewerCurrentFrameRequestScheduler::threadLoopOnce(const GenericThreadStartArgsP
         return state;
     }
 
+    utilityProfile::writeStamp("viewer_frame_posted");
     requestExecutionOnMainThread(mtArgs);
 
 #ifdef TRACE_CURRENT_FRAME_SCHEDULER
@@ -3757,8 +3776,32 @@ ViewerCurrentFrameRequestScheduler::executeOnMainThread(const GenericThreadExecO
 
     assert(args);
     if (args) {
+        const utilityProfile::Span timed("viewer_process_frame");
         _imp->processProducedFrame(args->stats, args->frames, args->strokeMark);
     }
+}
+
+int
+ViewerCurrentFrameRequestScheduler::countTilesToShowForTesting(const GenericThreadExecOnMainThreadArgsPtr& args)
+{
+    const ViewerCurrentFrameRequestSchedulerExecOnMT* request = dynamic_cast<const ViewerCurrentFrameRequestSchedulerExecOnMT*>(args.get());
+    if (!request) {
+        return 0;
+    }
+    int count = 0;
+    for (BufferableObjectPtrList::const_iterator it = request->frames.begin(); it != request->frames.end(); ++it) {
+        const UpdateViewerParamsPtr params = std::dynamic_pointer_cast<UpdateViewerParams>(*it);
+        if (!params) {
+            continue;
+        }
+        for (std::list<UpdateViewerParams::CachedTile>::const_iterator tile = params->tiles.begin(); tile != params->tiles.end(); ++tile) {
+            if (tile->ramBuffer) {
+                ++count;
+            }
+        }
+    }
+
+    return count;
 }
 
 void
@@ -3858,10 +3901,15 @@ void
 ViewerCurrentFrameRequestScheduler::renderCurrentFrame(bool enableRenderStats,
                                                        bool canAbort)
 {
+    const utilityProfile::Span timed("viewer_schedule");
     int frame = _imp->viewer->getTimeline()->currentFrame();
     int viewsCount = _imp->viewer->getRenderViewsCount();
     ViewIdx view = viewsCount > 0 ? _imp->viewer->getViewerCurrentView() : ViewIdx(0);
-    U64 viewerHash = _imp->viewer->getHash();
+    U64 viewerHash;
+    {
+        const utilityProfile::Span hashTimed("viewer_hash");
+        viewerHash = _imp->viewer->getHash();
+    }
     ViewerInstance::ViewerRenderRetCode status[2] = {
         ViewerInstance::eViewerRenderRetCodeFail, ViewerInstance::eViewerRenderRetCodeFail
     };
@@ -3900,6 +3948,7 @@ ViewerCurrentFrameRequestScheduler::renderCurrentFrame(bool enableRenderStats,
         bool clearTexture[2] = {false, false};
 
         for (int i = 0; i < 2; ++i) {
+            const utilityProfile::Span argsTimed("viewer_args");
             args[i] = std::make_shared<ViewerArgs>();
             status[i] = _imp->viewer->getRenderViewerArgsAndCheckCache_public( frame, false, view, i, viewerHash, canAbort, rotoPaintNode, stats, args[i].get() );
 
@@ -4015,6 +4064,7 @@ ViewerCurrentFrameRequestScheduler::renderCurrentFrame(bool enableRenderStats,
         RenderCurrentFrameFunctorRunnable task(functorArgs);
         task.run();
     } else {
+        const utilityProfile::Span dispatchTimed("viewer_dispatch");
         // Identify this render request with an age
         ViewerCurrentFrameRequestSchedulerStartArgsPtr request = std::make_shared<ViewerCurrentFrameRequestSchedulerStartArgs>();
         request->age = _imp->ageCounter;

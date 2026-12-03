@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <exception>
@@ -53,6 +54,7 @@
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/Utility/Tracer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
@@ -119,11 +121,16 @@ sameWindow(const WavefrontRect& a,
     return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
 
+// A watched frame's samples are shown no more often than this, as showing them reads the device back.
+const std::chrono::milliseconds kProgressivePublishInterval(50);
+
 // Writes tiles to the buffers bound under the AOV names the shading produces. Any other AOV keeps its
 // clear value.
 class AovFilm : public WavefrontFilm {
 public:
-    explicit AovFilm(const HdRenderPassAovBindingVector& bindings)
+    AovFilm(const HdRenderPassAovBindingVector& bindings,
+            bool progressive)
+        : _progressive(progressive)
     {
         for (const HdRenderPassAovBinding& binding : bindings) {
             UtilityRenderBuffer* buffer = dynamic_cast<UtilityRenderBuffer*>(binding.renderBuffer);
@@ -141,11 +148,44 @@ public:
                 _instanceId.push_back(buffer);
             }
         }
+#ifdef NATRON_HAVE_GPU
+        if (!_depth.empty() || !_primId.empty() || !_instanceId.empty()) {
+            _deviceAovs.reset(new UtilityDeviceAovs);
+            _deviceAovs->setMisses(_depth, _primId, _instanceId);
+        }
+#endif
+    }
+
+    // A frame's first tiles would otherwise fill whole buffers, which can be hundreds of MB, before any stop is seen.
+    virtual bool prepareTiles(const std::atomic<bool>& stop,
+                              int threads) OVERRIDE
+    {
+        for (const std::vector<UtilityRenderBuffer*>* buffers : { &_color, &_depth, &_primId, &_instanceId }) {
+            for (UtilityRenderBuffer* buffer : *buffers) {
+                if (!buffer->ensureHost(stop, threads)) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
     }
 
     // Only the colour is filtered; the other AOVs take the heaviest sample's value.
     virtual void writeTile(const WavefrontTile& tile) OVERRIDE
     {
+        // The buffers were cleared for a frame that may stay on the device; a tile is the first need of their host pixels.
+        if (tile.color) {
+            for (UtilityRenderBuffer* buffer : _color) {
+                buffer->ensureHost();
+            }
+        }
+        for (const std::vector<UtilityRenderBuffer*>* buffers : { &_depth, &_primId, &_instanceId }) {
+            for (UtilityRenderBuffer* buffer : *buffers) {
+                buffer->ensureHost();
+            }
+        }
+
         std::size_t index = 0;
 
         for (int row = 0; row < tile.rect.height; ++row) {
@@ -180,13 +220,61 @@ public:
         return (_color.size() == 1) ? _color.front() : nullptr;
     }
 
+    virtual UtilityDeviceAovs* deviceAovs() const OVERRIDE
+    {
+#ifdef NATRON_HAVE_GPU
+        return _deviceAovs.get();
+#else
+        return nullptr;
+#endif
+    }
+
+    virtual bool showsNextPass() OVERRIDE
+    {
+        // Latched, so that the passDrawn() that follows shows the pass the executor finished for it.
+        _showsNext = _progressive && ((_published == 0) || (std::chrono::steady_clock::now() - _publishedAt >= kProgressivePublishInterval));
+        _showsNextLatched = true;
+
+        return _showsNext;
+    }
+
     virtual void passDrawn() OVERRIDE
     {
-        for (const std::vector<UtilityRenderBuffer*>* buffers : { &_color, &_depth, &_primId, &_instanceId }) {
-            for (UtilityRenderBuffer* buffer : *buffers) {
-                buffer->publishPass();
-            }
+        const bool shows = _showsNextLatched ? _showsNext : showsNextPass();
+
+        _showsNextLatched = false;
+        ++_drawn;
+        if (shows) {
+            publish();
         }
+    }
+
+    virtual void frameDrawn() OVERRIDE
+    {
+        if (_published != _drawn) {
+            publish();
+        }
+    }
+
+    /**
+     * @brief The passes a reader may be shown of done drawn: those published, for a watched frame, whose reader
+     * looks again each time the count changes.
+     **/
+    std::size_t shownPasses(std::size_t done) const
+    {
+        return _progressive ? _published : done;
+    }
+
+    // Before the frame starts over on the host: what the device drew is not shown.
+    void leaveDevice()
+    {
+#ifdef NATRON_HAVE_GPU
+        if (_deviceAovs) {
+            _deviceAovs->drop();
+        }
+#endif
+        _drawn = 0;
+        _published = 0;
     }
 
     virtual WavefrontAovs aovs() const OVERRIDE
@@ -202,10 +290,46 @@ public:
     }
 
 private:
+    void publish()
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::PublishPass);
+
+        for (UtilityRenderBuffer* buffer : _color) {
+            buffer->publishPass();
+        }
+#ifdef NATRON_HAVE_GPU
+        if (_deviceAovs) {
+            std::string error;
+
+            if (!_deviceAovs->publish(_depth, _primId, _instanceId, &error)) {
+                throw std::runtime_error(error);
+            }
+        } else
+#endif
+        {
+            for (const std::vector<UtilityRenderBuffer*>* buffers : { &_depth, &_primId, &_instanceId }) {
+                for (UtilityRenderBuffer* buffer : *buffers) {
+                    buffer->publishPass();
+                }
+            }
+        }
+        _published = _drawn;
+        _publishedAt = std::chrono::steady_clock::now();
+    }
+
     std::vector<UtilityRenderBuffer*> _color;
     std::vector<UtilityRenderBuffer*> _depth;
     std::vector<UtilityRenderBuffer*> _primId;
     std::vector<UtilityRenderBuffer*> _instanceId;
+    const bool _progressive;
+    std::size_t _drawn = 0;
+    std::size_t _published = 0;
+    std::chrono::steady_clock::time_point _publishedAt;
+    bool _showsNext = false;
+    bool _showsNextLatched = false;
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<UtilityDeviceAovs> _deviceAovs;
+#endif
 };
 
 void
@@ -221,14 +345,16 @@ setBuffersConverged(const HdRenderPassAovBindingVector& bindings,
     }
 }
 
+// deferHost leaves the host pixels unfilled until the frame or a reader needs them.
 void
-clearBuffers(const HdRenderPassAovBindingVector& bindings)
+clearBuffers(const HdRenderPassAovBindingVector& bindings,
+             bool deferHost)
 {
     for (const HdRenderPassAovBinding& binding : bindings) {
         UtilityRenderBuffer* buffer = dynamic_cast<UtilityRenderBuffer*>(binding.renderBuffer);
 
         if (buffer) {
-            buffer->clear(binding.clearValue);
+            buffer->clear(binding.clearValue, deferHost);
         }
     }
 }
@@ -387,6 +513,46 @@ mappingSetting(const VtValue& value)
     throw std::runtime_error("The Utility renderer's projection must be " kUtilityProjectionCamera ", " kUtilityProjectionSpherical ", " kUtilityProjectionCylindrical " or " kUtilityProjectionUvUnwrap ", not \"" + projection + "\"");
 }
 
+bool
+rasterSetting(const VtValue& value)
+{
+    const std::string mode = value.IsEmpty() ? std::string(kUtilityRenderModeRay) : deviceSettingText(value);
+
+    if (mode == kUtilityRenderModeRay) {
+        return false;
+    }
+    if (mode == kUtilityRenderModeRaster) {
+        return true;
+    }
+    throw std::runtime_error("The Utility renderer's render mode must be " kUtilityRenderModeRay " or " kUtilityRenderModeRaster ", not \"" + mode + "\"");
+}
+
+const char*
+projectionName(WavefrontMapping mapping)
+{
+    switch (mapping) {
+    case WavefrontMapping::Spherical:
+        return "Spherical";
+    case WavefrontMapping::Cylindrical:
+        return "Cylindrical";
+    case WavefrontMapping::UvUnwrap:
+        return "UV Unwrap";
+    default:
+        return "Camera";
+    }
+}
+
+std::string
+joinedWarnings(const std::string& first,
+               const std::string& second)
+{
+    if (first.empty() || second.empty()) {
+        return first + second;
+    }
+
+    return first + "\n" + second;
+}
+
 WavefrontMotion
 motionSettings(const HdRenderDelegate& delegate)
 {
@@ -466,7 +632,8 @@ UtilityRenderPass::FrameKey::operator==(const FrameKey& other) const
 {
     return device == other.device && maxCutouts == other.maxCutouts && maxRayDepth == other.maxRayDepth && reflectionDepth == other.reflectionDepth
         && refractionDepth == other.refractionDepth && version == other.version && worldToView == other.worldToView && projection == other.projection
-        && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && unwrap == other.unwrap
+        && sameWindow(window, other.window) && sameWindow(display, other.display) && mapping == other.mapping && raster == other.raster
+        && rasterSamples == other.rasterSamples && unwrap == other.unwrap
         && sameSampling(sampling, other.sampling) && motion == other.motion && bindings == other.bindings;
 }
 
@@ -509,6 +676,7 @@ void
 UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
                             const TfTokenVector& renderTags)
 {
+    const utilityProfile::Scope executeTimed(utilityProfile::Stage::PassExecute);
     const HdRenderPassAovBindingVector& bindings = renderPassState->GetAovBindings();
 
     {
@@ -562,6 +730,8 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     frame.display = displayWindow(*renderPassState, frame.window);
     frame.mapping = mappingSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingProjection)));
     frame.sampling = samplingSettings(*GetRenderIndex()->GetRenderDelegate());
+    frame.raster = rasterSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRenderMode)));
+    frame.rasterSamples = std::max(1, intSetting(GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kUtilitySettingRasterSamples)), kWavefrontDefaultRasterSamples));
 
     const UtilityUnwrapTarget unwrap = utilityUnwrapTarget(*GetRenderIndex()->GetRenderDelegate());
 
@@ -589,6 +759,8 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     key.window = frame.window;
     key.display = frame.display;
     key.mapping = frame.mapping;
+    key.raster = frame.raster;
+    key.rasterSamples = frame.rasterSamples;
     key.unwrap = unwrap;
     key.maxCutouts = frame.maxCutouts;
     key.maxRayDepth = frame.maxRayDepth;
@@ -626,13 +798,25 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
         _converged.store(false);
         setBuffersConverged(bindings, false);
     }
-    clearBuffers(bindings);
+    {
+        const utilityProfile::Scope timed(utilityProfile::Stage::Clear);
 
-    const std::size_t samplesWanted = static_cast<std::size_t>(frame.sampling.samplesPerPixel());
+        clearBuffers(bindings, true);
+    }
 
-    _renderParam->setSampleProgress(0, samplesWanted);
+    const std::size_t samplesWanted = static_cast<std::size_t>(frame.raster ? frame.rasterSamples : frame.sampling.samplesPerPixel());
 
-    const std::shared_ptr<const UtilityScene::Snapshot> snapshot = std::make_shared<UtilityScene::Snapshot>(scene->snapshot());
+    const VtValue progressiveValue = GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kRenderDelegateUtilityProgressiveSetting));
+    const bool progressive = progressiveValue.IsHolding<bool>() && progressiveValue.UncheckedGet<bool>();
+
+    _renderParam->beginFrameProgress(samplesWanted, progressive);
+
+    std::shared_ptr<const UtilityScene::Snapshot> snapshot;
+    {
+        const utilityProfile::Scope snapshotTimed(utilityProfile::Stage::SceneSnapshot);
+
+        snapshot = std::make_shared<UtilityScene::Snapshot>(scene->snapshot());
+    }
 
     key.version = snapshot->version;
     _frameKey = key;
@@ -655,22 +839,57 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
     // The thread budget belongs to this thread, not the frame's.
     const int threads = std::max(1, appPTR->getNCPUsAvailableForEffect());
     const HdRenderPassAovBindingVector frameBindings = bindings;
+    const VtValue interactiveValue = GetRenderIndex()->GetRenderDelegate()->GetRenderSetting(TfToken(kRenderDelegateUtilityInteractiveSetting));
+    const bool interactive = interactiveValue.IsHolding<bool>() && interactiveValue.UncheckedGet<bool>();
 
-    (void)_renderParam->startFrame([this, snapshot, frame, motion, frameBindings, threads, device, samplesWanted]() {
+    (void)_renderParam->startFrame([this, snapshot, frame, motion, frameBindings, threads, device, progressive, interactive]() {
         const std::atomic<bool>& cancel = _renderParam->cancelFlag();
         bool finished = false;
         std::string failure;
 
         try {
-            AovFilm film(frameBindings);
-            const auto drawSamples = [&](WavefrontExecutor& executor) {
-                _renderParam->setSampleProgress(0, samplesWanted);
+            AovFilm film(frameBindings, progressive);
+            WavefrontFrame drawn = frame;
 
-                return wavefrontDrawSamples(executor, *snapshot, frame, motion, film, cancel, threads, [this, samplesWanted](std::size_t done) { _renderParam->setSampleProgress(done, samplesWanted); });
+            drawn.interactive = interactive;
+            std::string rasterWarning;
+            // Raster mode runs only on the GPU executor; every other way the frame renders as Ray mode does.
+            const auto drawInRay = [&](const std::string& reason) {
+                if (drawn.raster) {
+                    drawn.raster = false;
+                    rasterWarning = "Render Mode is Raster, but the frame was rendered in Ray mode: " + reason + ".";
+                }
             };
             std::string renderedOn = "CPU";
+            const auto drawSamples = [&](WavefrontExecutor& executor) {
+                const std::size_t wanted = static_cast<std::size_t>(drawn.raster ? drawn.rasterSamples : drawn.sampling.samplesPerPixel());
+                UtilityProfileFrame profile(drawn.raster ? "Raster" : "Ray", renderedOn, drawn.window.width, drawn.window.height, static_cast<int>(wanted));
+
+                _renderParam->setSampleProgress(0, wanted);
+
+                const bool drew = wavefrontDrawSamples(executor, *snapshot, drawn, motion, film, cancel, threads, [this, wanted, &film, progressive](std::size_t done) {
+                    _renderParam->setSampleProgress(film.shownPasses(done), wanted);
+                    // A caller waiting in waitForConverged() for the next pass shown sees it at once.
+                    if (progressive) {
+                        UtilityRenderBuffer::wakeConvergedWaiters();
+                    }
+                });
+
+                if (drew) {
+                    _renderParam->setSampleProgress(film.shownPasses(wanted), wanted);
+                }
+                profile.setFinished(drew && !cancel.load());
+
+                return drew;
+            };
             std::string warning;
             bool onCpu = device == Device::Cpu;
+
+            if (drawn.mapping != WavefrontMapping::Camera) {
+                drawInRay(std::string("the ") + projectionName(drawn.mapping) + " projection renders only in Ray mode");
+            } else if (onCpu) {
+                drawInRay("Device is CPU");
+            }
 
 #ifdef NATRON_HAVE_GPU
             const std::uint64_t budget = (device == Device::Auto) ? utilityGpuBudget() : 0;
@@ -683,8 +902,9 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
                 onCpu = true;
             }
 #endif
+            std::string unavailable;
+
             if (!onCpu) {
-                std::string unavailable;
                 WavefrontGpu* gpu = _renderParam->gpuExecutor(&unavailable);
 
                 if (!gpu) {
@@ -695,11 +915,24 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
                         throw std::runtime_error("The Utility renderer cannot render on the GPU: " + unavailable);
                     }
                     onCpu = !stopped;
+                    if (onCpu) {
+                        warning = "Rendered on the CPU: " + unavailable;
+                    }
                 }
 #ifdef NATRON_HAVE_GPU
                 else {
+                    if (drawn.raster) {
+                        const std::string missing = gpu->missingRasterSupport();
+
+                        if (!missing.empty()) {
+                            drawInRay(missing);
+                        }
+                    }
                     renderedOn = "GPU (" + gpu->deviceName() + ")";
                     finished = drawSamples(*gpu);
+                    if (!finished) {
+                        film.leaveDevice();
+                    }
 
                     const Tracer::Outcome outcome = finished ? Tracer::Outcome() : gpu->status();
                     const bool outOfMemory = outcome.status == Tracer::Status::OutOfMemory;
@@ -726,7 +959,7 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
                         renderedOn = "CPU";
                         onCpu = true;
                         // The GPU's batches that landed before the failure must not show through.
-                        clearBuffers(frameBindings);
+                        clearBuffers(frameBindings, false);
                     } else if (failed) {
                         throw std::runtime_error("The Utility renderer failed on the GPU: " + outcome.message);
                     }
@@ -734,9 +967,17 @@ UtilityRenderPass::_Execute(const HdRenderPassStateSharedPtr& renderPassState,
 #endif
             }
             if (onCpu) {
+                // The device warning already names why the frame is on the CPU.
+                drawInRay("the frame was rendered on the CPU");
                 finished = drawSamples(*_renderParam->executor());
             }
-            _renderParam->setFrameReport(renderedOn, warning);
+            if (onCpu || renderedOn != "CPU") {
+                const std::string why = (device == Device::Cpu) ? std::string("Device is CPU") : !unavailable.empty() ? unavailable
+                                                                                                                      : warning;
+
+                _renderParam->logFrameDevice(renderedOn, onCpu ? why : std::string());
+            }
+            _renderParam->setFrameReport(renderedOn, joinedWarnings(warning, rasterWarning));
         } catch (const std::exception& e) {
             failure = e.what();
             if (failure.empty()) {

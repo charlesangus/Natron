@@ -26,8 +26,12 @@
 #include "USDRender.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <functional>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
@@ -35,10 +39,13 @@
 #include <vector>
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QMetaObject>
+#include <QString>
 #include <QStringList>
 #include <QThread>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -66,10 +73,16 @@
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/PoolParallelFor.h"
+#include "Engine/RenderContext.h"
 #include "Engine/SceneLoadSet.h"
 
 #include <pxr/imaging/hd/tokens.h>
@@ -84,6 +97,25 @@ namespace {
 using AovLayers::depthLayer;
 using AovLayers::normalLayer;
 using AovLayers::primIdLayer;
+
+#ifdef NATRON_HAVE_GPU
+// Placement asks for every frame, so each reason is logged only the first time it keeps a frame on the CPU.
+bool
+refuseGpu(const std::string& reason)
+{
+    static std::mutex mutex;
+    static std::set<std::string> logged;
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        if (!logged.insert(reason).second) {
+            return false;
+        }
+    }
+    qInfo().noquote() << QString::fromLatin1("USDRender renders on the CPU: %1").arg(QString::fromStdString(reason));
+
+    return false;
+}
+#endif
 
 std::string
 primIdKey(std::uint32_t hash)
@@ -158,6 +190,8 @@ USDRender::USDRender(NodePtr node)
     , _primIdTablesMissed()
 {
     _settingsPrimMenuRefresh.setRerun([this]() { return refreshSettingsPrimMenu(); });
+    // Its reads give the main thread what it has a provisional answer for; a render reads its own.
+    _settingsWorker.setDefersWhileRendering(true);
 }
 
 USDRender::~USDRender()
@@ -169,8 +203,24 @@ USDRender::~USDRender()
 }
 
 void
+USDRender::quitBackgroundWork(bool blocking)
+{
+    _settingsPrimMenuRefresh.quit(blocking);
+    _settingsWorker.drain(blocking);
+}
+
+void
 USDRender::purgeCaches()
 {
+    {
+        const std::lock_guard<std::mutex> l(_renderSetupsMutex);
+        _renderSetups.clear();
+    }
+    {
+        std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        _settingsSummariesByContent.clear();
+        _settingsSummariesByScope.clear();
+    }
     HydraRender::release(this);
     clearSpecAovs();
 }
@@ -332,7 +382,8 @@ USDRender::onInputChanged(int inputNo)
 void
 USDRender::onNodeHashChanged(U64 hash)
 {
-    clearSpecAovs();
+    // The spec is not cleared: specKey() moves with the hash unless the settings scope is known
+    // to hold, and a camera edit, which moves the hash only, must find the spec under that scope.
     NativeEffectBase::onNodeHashChanged(hash);
     scheduleSettingsPrimMenuRefresh();
 }
@@ -436,14 +487,321 @@ struct USDRender::ActiveSettings {
     PXR_NS::UsdRenderSettings prim;
     RenderSettingsPrim::StandardAttributes standard;
     std::string renderer;
+    // Set by evaluateSettingsPrimScene(): what scene is evaluated on, and the settings prim's path
+    // when it names one.
+    SceneLoadSetPtr loadSet;
+    PXR_NS::SdfPath settingsPrimPath;
 };
+
+namespace {
+std::atomic<std::uint64_t> gSettingsSummaryReads { 0 };
+std::atomic<std::uint64_t> gSettingsPrimReads { 0 };
+std::atomic<std::uint64_t> gSettingsSummaryEvaluations { 0 };
+std::atomic<std::uint64_t> gSettingsSummaryReuses { 0 };
+std::atomic<std::uint64_t> gSettingsSummaryJoins { 0 };
+std::atomic<bool> gSettingsScopeStoreHookSet { false };
+std::mutex gSettingsScopeStoreHookMutex;
+std::function<void(double)> gSettingsScopeStoreHook;
+
+void
+runSettingsScopeStoreHook(double time)
+{
+    if (!gSettingsScopeStoreHookSet.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::function<void(double)> hook;
+    {
+        const std::lock_guard<std::mutex> l(gSettingsScopeStoreHookMutex);
+        hook = gSettingsScopeStoreHook;
+    }
+    if (hook) {
+        hook(time);
+    }
+}
+
+// A node deactivated or being destroyed has had its worker drained: nothing may be posted for it.
+bool
+isSettingsNodeLive(const NodePtr& node)
+{
+    return node && node->isActivated() && !node->isBeingDestroyed();
+}
+
+std::atomic<std::uint64_t> gSpecAovsComputations { 0 };
+std::atomic<std::uint64_t> gSpecAovsReads { 0 };
+
+// The prim fields through which a prim composes opinions from specs other than those at its own
+// path and its ancestors' in the layer stack.
+const std::vector<PXR_NS::TfToken>&
+arcFields()
+{
+    static const std::vector<PXR_NS::TfToken> fields = {
+        PXR_NS::TfToken("references"),
+        PXR_NS::TfToken("payload"),
+        PXR_NS::TfToken("inheritPaths"),
+        PXR_NS::TfToken("specializes"),
+        PXR_NS::TfToken("variantSetNames"),
+        PXR_NS::TfToken("variantSelection"),
+        PXR_NS::TfToken("variantSetChildren"),
+        PXR_NS::TfToken("clips"),
+        PXR_NS::TfToken("clipSets"),
+        PXR_NS::TfToken("relocates"),
+        PXR_NS::TfToken("layerRelocates"),
+    };
+
+    return fields;
+}
+
+bool
+hasArcField(const PXR_NS::SdfLayerHandle& layer,
+            const PXR_NS::SdfPath& path)
+{
+    for (const PXR_NS::TfToken& field : arcFields()) {
+        if (layer->HasField(path, field)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+enum PrimSpecsEnum {
+    ePrimSpecsNone = 0,
+    ePrimSpecsSome,
+    // An arc, or a sublayer not open, may bring opinions from elsewhere.
+    ePrimSpecsUnknown
+};
+
+// Whether layer, or what it sublayers, has a spec at path or one of its ancestors.
+PrimSpecsEnum
+primSpecsIn(const PXR_NS::SdfLayerHandle& layer,
+            const PXR_NS::SdfPath& path,
+            std::set<const PXR_NS::SdfLayer*>* visited)
+{
+    // Handles are compared through their pointers: TfWeakPtr's operator== recurses under C++20.
+    if (!visited->insert(PXR_NS::get_pointer(layer)).second) {
+        return ePrimSpecsNone;
+    }
+    if (hasArcField(layer, PXR_NS::SdfPath::AbsoluteRootPath())) {
+        return ePrimSpecsUnknown;
+    }
+    PrimSpecsEnum found = ePrimSpecsNone;
+    for (PXR_NS::SdfPath at = path; !at.IsEmpty() && (at != PXR_NS::SdfPath::AbsoluteRootPath()); at = at.GetParentPath()) {
+        if (!layer->HasSpec(at)) {
+            continue;
+        }
+        if (hasArcField(layer, at)) {
+            return ePrimSpecsUnknown;
+        }
+        found = ePrimSpecsSome;
+    }
+    for (const std::string& subLayerPath : layer->GetSubLayerPaths()) {
+        const PXR_NS::SdfLayerHandle subLayer = PXR_NS::SdfLayer::FindRelativeToLayer(layer, subLayerPath);
+        if (!subLayer) {
+            return ePrimSpecsUnknown;
+        }
+        const PrimSpecsEnum below = primSpecsIn(subLayer, path, visited);
+        if (below == ePrimSpecsUnknown) {
+            return ePrimSpecsUnknown;
+        }
+        if (below == ePrimSpecsSome) {
+            found = ePrimSpecsSome;
+        }
+    }
+
+    return found;
+}
+} // anon namespace
+
+std::uint64_t
+USDRender::settingsSummaryReadCount()
+{
+    return gSettingsSummaryReads.load();
+}
+
+std::uint64_t
+USDRender::settingsPrimReadCount()
+{
+    return gSettingsPrimReads.load();
+}
+
+std::uint64_t
+USDRender::settingsSummaryEvaluationCount()
+{
+    return gSettingsSummaryEvaluations.load();
+}
+
+bool
+USDRender::settingsScopeKey(double time,
+                            ViewIdx view,
+                            U64* key) const
+{
+    const NodePtr node = getNode();
+    const NodePtr input = node ? node->getInput(0) : NodePtr();
+    const HashNamespacesConstPtr table = input ? input->getHashNamespaces() : HashNamespacesConstPtr();
+    if (!table || table->settingsScopeUncertain) {
+        return false;
+    }
+    // A context variable may switch what upstream authors, and the digest does not hold its value.
+    const RenderContextReadSetConstPtr reads = input->getUpstreamContextReadSet();
+    if (reads && !reads->empty()) {
+        return false;
+    }
+    ContentHasher h;
+    h.appendU64(table->settingsScope);
+    h.appendBool(table->settingsScopeTimeVarying);
+    if (table->settingsScopeTimeVarying) {
+        h.appendDouble(time);
+    }
+    h.appendI64(view.value());
+    h.appendString(settingsPrimOverride());
+    h.appendString(rendererOverride());
+    AppInstancePtr app = getApp();
+    const ProjectPtr project = app ? app->getProject() : ProjectPtr();
+    h.appendDouble(project ? project->getProjectFrameRate() : 24.);
+    h.appendU64(project ? project->getContentDigest() : 0);
+    *key = h.finalize();
+
+    return true;
+}
+
+bool
+USDRender::findScopedSettingsSummary(U64 key,
+                                     SettingsSummary* summary) const
+{
+    std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+    std::map<U64, SettingsSummary>::const_iterator found = _settingsSummariesByScope.find(key);
+    if (found == _settingsSummariesByScope.end()) {
+        return false;
+    }
+    ++gSettingsSummaryReuses;
+    utilityProfile::count(utilityProfile::Counter::SettingsSummaryReuse);
+    *summary = found->second;
+
+    return true;
+}
+
+std::uint64_t
+USDRender::settingsSummaryReuseCount()
+{
+    return gSettingsSummaryReuses.load();
+}
+
+std::uint64_t
+USDRender::settingsSummaryJoinCount()
+{
+    return gSettingsSummaryJoins.load();
+}
+
+void
+USDRender::setSettingsScopeStoreHookForTesting(const std::function<void(double time)>& hook)
+{
+    const std::lock_guard<std::mutex> l(gSettingsScopeStoreHookMutex);
+    gSettingsScopeStoreHook = hook;
+    gSettingsScopeStoreHookSet.store(bool(hook), std::memory_order_release);
+}
+
+bool
+USDRender::evaluateSettingsPrimScene(double time,
+                                     ViewIdx view,
+                                     ActiveSettings* active,
+                                     std::string* error) const
+{
+    // Only the settings prim is read, as the stage metadata naming the active prim needs no payload.
+    const SceneLoadSetPtr nothing = std::make_shared<const SceneLoadSet>(SceneLoadSet::none());
+    active->loadSet = nothing;
+    active->settingsPrimPath = PXR_NS::SdfPath();
+    if (!evaluateInput(time, view, _settingsNothingContextId, nothing, active, error)) {
+        return false;
+    }
+    std::string primPath = settingsPrimOverride();
+    if (primPath.empty()) {
+        primPath = active->scene.getMetadata().renderSettingsPrimPath;
+    }
+    // The summary reads the prim's own attributes; the camera it targets is for the render to open.
+    if (primPath.empty() || !PXR_NS::SdfPath::IsValidPathString(primPath)) {
+        return true;
+    }
+    const SceneLoadSetPtr primOnly = SceneLoadSet::withPaths(nothing, { primPath });
+    if (!evaluateInput(time, view, _settingsPrimContextId, primOnly, active, error)) {
+        return false;
+    }
+    active->loadSet = primOnly;
+    active->settingsPrimPath = PXR_NS::SdfPath(primPath);
+
+    return true;
+}
+
+U64
+USDRender::settingsPrimDigest(const ActiveSettings& active) const
+{
+    ContentHasher h;
+    for (const ScenePayloadImpl* link = active.scene.getImpl().get(); link; link = link->base.get()) {
+        const SceneLayerEntry& entry = link->top;
+        if (!entry.layer) {
+            continue;
+        }
+        std::set<const PXR_NS::SdfLayer*> visited;
+        const PrimSpecsEnum specs = active.settingsPrimPath.IsEmpty() ? ePrimSpecsNone : primSpecsIn(entry.layer, active.settingsPrimPath, &visited);
+        if (specs == ePrimSpecsUnknown) {
+            return 0;
+        }
+        if (specs == ePrimSpecsSome) {
+            h.appendU64(entry.hash);
+        }
+    }
+    const SceneMetadata& metadata = active.scene.getMetadata();
+    h.appendString(metadata.renderSettingsPrimPath);
+    h.appendDouble(metadata.timeCodesPerSecond);
+    h.appendString(active.settingsPrimPath.GetString());
+    h.appendString(settingsPrimOverride());
+    h.appendString(rendererOverride());
+    AppInstancePtr app = getApp();
+    h.appendDouble((app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.);
+
+    return h.finalize();
+}
+
+bool
+USDRender::evaluateInput(double time,
+                         ViewIdx view,
+                         U64 contextId,
+                         const SceneLoadSetPtr& loadSet,
+                         ActiveSettings* active,
+                         std::string* error) const
+{
+    const SceneNodeAuthoring::EffectReleasedOnMainThread heldInput(getInput(0));
+    const EffectInstancePtr& input = heldInput.get();
+    if (!input) {
+        *error = tr("USDRender needs a scene on its Scene input.").toStdString();
+
+        return false;
+    }
+    const SceneEvaluationContext context = loadSet ? SceneEvaluationContext(contextId, loadSet) : SceneEvaluationContext();
+    active->lease.release();
+    active->stage.Reset();
+    if (input->evaluateScene(EvaluateSceneArgs(time, view, context), &active->scene, error) != eRenderRoIRetCodeOk) {
+        if (error->empty()) {
+            *error = tr("The input scene could not be evaluated.").toStdString();
+        }
+
+        return false;
+    }
+    if (active->scene.isEmpty()) {
+        *error = tr("The input scene is empty: there is no camera to render through.").toStdString();
+
+        return false;
+    }
+
+    return true;
+}
 
 bool
 USDRender::readActiveSettings(double time,
                               ViewIdx view,
                               SettingsLoadEnum load,
                               ActiveSettings* active,
-                              std::string* error) const
+                              std::string* error,
+                              bool sceneEvaluated) const
 {
     auto failWith = [error](const std::string& message) {
         *error = message;
@@ -451,28 +809,8 @@ USDRender::readActiveSettings(double time,
         return false;
     };
 
-    const SceneNodeAuthoring::EffectReleasedOnMainThread heldInput(getInput(0));
-    const EffectInstancePtr& input = heldInput.get();
-    if (!input) {
-        return failWith(tr("USDRender needs a scene on its Scene input.").toStdString());
-    }
-    // The input scene evaluated on loadSet, under id; everything without one.
     auto evaluate = [&](U64 id, const SceneLoadSetPtr& loadSet) {
-        const SceneEvaluationContext context = loadSet ? SceneEvaluationContext(id, loadSet) : SceneEvaluationContext();
-        active->lease.release();
-        active->stage.Reset();
-        if (input->evaluateScene(EvaluateSceneArgs(time, view, context), &active->scene, error) != eRenderRoIRetCodeOk) {
-            if (error->empty()) {
-                *error = tr("The input scene could not be evaluated.").toStdString();
-            }
-
-            return false;
-        }
-        if (active->scene.isEmpty()) {
-            return failWith(tr("The input scene is empty: there is no camera to render through.").toStdString());
-        }
-
-        return true;
+        return evaluateInput(time, view, id, loadSet, active, error);
     };
     auto borrowStage = [active, error](const SceneLoadSetPtr& loadSet) {
         active->lease.release();
@@ -487,25 +825,17 @@ USDRender::readActiveSettings(double time,
     const std::string chosenPrim = settingsPrimOverride();
     if (load == eSettingsLoadEverything) {
         // A render draws the whole scene.
-        if (!evaluate(0, SceneLoadSetPtr()) || !borrowStage(SceneLoadSet::everything())) {
+        if ((!sceneEvaluated && !evaluate(0, SceneLoadSetPtr())) || !borrowStage(SceneLoadSet::everything())) {
+            return false;
+        }
+    } else if (load == eSettingsLoadSettingsPrim) {
+        if ((!sceneEvaluated && !evaluateSettingsPrimScene(time, view, active, error)) || !borrowStage(active->loadSet)) {
             return false;
         }
     } else {
-        // Only the settings prim is read, as the stage metadata naming the active prim needs no payload.
         const SceneLoadSetPtr nothing = std::make_shared<const SceneLoadSet>(SceneLoadSet::none());
-        std::string primPath = chosenPrim;
         if (!evaluate(_settingsNothingContextId, nothing) || !borrowStage(nothing)) {
             return false;
-        }
-        if (primPath.empty() && active->stage->HasAuthoredMetadata(PXR_NS::UsdRenderTokens->renderSettingsPrimPath)) {
-            active->stage->GetMetadata(PXR_NS::UsdRenderTokens->renderSettingsPrimPath, &primPath);
-        }
-        // The summary reads the prim's own attributes; the camera it targets is for the render to open.
-        if ((load == eSettingsLoadSettingsPrim) && !primPath.empty() && PXR_NS::SdfPath::IsValidPathString(primPath)) {
-            const SceneLoadSetPtr primOnly = SceneLoadSet::withPaths(nothing, { primPath });
-            if (!evaluate(_settingsPrimContextId, primOnly) || !borrowStage(primOnly)) {
-                return false;
-            }
         }
     }
     AppInstancePtr app = getApp();
@@ -513,6 +843,7 @@ USDRender::readActiveSettings(double time,
     active->time = PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(active->scene, time, fps));
 
     std::string primError;
+    ++gSettingsPrimReads;
     active->prim = RenderSettingsPrim::activePrim(active->stage, chosenPrim, &primError);
     if (!active->prim && !primError.empty()) {
         return failWith(primError);
@@ -536,15 +867,70 @@ USDRender::readActiveSettings(double time,
     return true;
 } // USDRender::readActiveSettings
 
+bool
+USDRender::borrowRenderStage(double time,
+                             ActiveSettings* active,
+                             std::string* error) const
+{
+    active->lease.release();
+    active->lease = SceneQueryPool::instance().borrow(active->scene, SceneLoadSet::everything(), error);
+    active->stage = active->lease.getStage();
+    if (!active->stage) {
+        if (error->empty()) {
+            *error = tr("USD could not compose the input scene.").toStdString();
+        }
+
+        return false;
+    }
+    AppInstancePtr app = getApp();
+    const double fps = (app && app->getProject()) ? app->getProject()->getProjectFrameRate() : 24.;
+    active->time = PXR_NS::UsdTimeCode(SceneOps::frameToTimeCode(active->scene, time, fps));
+
+    return true;
+}
+
 USDRender::SettingsSummary
 USDRender::summarizeSettings(double time,
                              ViewIdx view,
                              SettingsLoadEnum load) const
 {
+    const utilityProfile::Span timed("settings_summary");
     SettingsSummary summary;
     ActiveSettings active;
 
-    summary.read = readActiveSettings(time, view, load, &active, &summary.error);
+    U64 digest = 0;
+    U64 scopeKey = 0;
+    bool scoped = false;
+    U64 hash = 0;
+    if (load == eSettingsLoadSettingsPrim) {
+        const NodePtr node = getNode();
+        hash = node ? node->getHashValue() : 0;
+        scoped = settingsScopeKey(time, view, &scopeKey);
+        if (scoped && findScopedSettingsSummary(scopeKey, &summary)) {
+            return summary;
+        }
+    }
+    ++gSettingsSummaryEvaluations;
+    utilityProfile::count(utilityProfile::Counter::SettingsSummaryEvaluation);
+    if (load == eSettingsLoadSettingsPrim) {
+        if (!evaluateSettingsPrimScene(time, view, &active, &summary.error)) {
+            return summary;
+        }
+        digest = scoped ? 0 : settingsPrimDigest(active);
+        if (digest) {
+            std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+            std::map<std::tuple<double, int, U64>, SettingsSummary>::const_iterator found = _settingsSummariesByContent.find(std::make_tuple(time, view.value(), digest));
+            if (found != _settingsSummariesByContent.end()) {
+                ++gSettingsSummaryReuses;
+                utilityProfile::count(utilityProfile::Counter::SettingsSummaryReuse);
+
+                return found->second;
+            }
+        }
+    }
+    ++gSettingsSummaryReads;
+    utilityProfile::count(utilityProfile::Counter::SettingsSummaryRead);
+    summary.read = readActiveSettings(time, view, load, &active, &summary.error, load == eSettingsLoadSettingsPrim);
     if (summary.read) {
         summary.error.clear();
         summary.renderer = active.renderer;
@@ -561,6 +947,34 @@ USDRender::summarizeSettings(double time,
             }
         }
     }
+    // A failed read is tried again: what failed it, such as a layer that does not compose, may lie
+    // outside the settings prim.
+    if (digest && summary.read) {
+        std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        if (_settingsSummariesByContent.size() >= kMaxSettingsSummaries) {
+            _settingsSummariesByContent.clear();
+        }
+        _settingsSummariesByContent[std::make_tuple(time, view.value(), digest)] = summary;
+    }
+    if (scoped && summary.read) {
+        runSettingsScopeStoreHook(time);
+        // The graph may have moved while the scene was evaluated: the summary is of the scope
+        // only if neither the scope nor the node did.
+        U64 keyAfter = 0;
+        const NodePtr node = getNode();
+        if (node && (node->getHashValue() == hash) && settingsScopeKey(time, view, &keyAfter) && (keyAfter == scopeKey)) {
+            std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+            if (_settingsSummariesByScope.size() >= kMaxSettingsSummaries) {
+                _settingsSummariesByScope.clear();
+            }
+            _settingsSummariesByScope[scopeKey] = summary;
+        } else {
+            // Any move of the hash during the read is read again under the current hash: otherwise
+            // the scope keeps no summary until an edit evaluates the scene for it, as only the
+            // main thread's readers ask again on their own.
+            rereadSettingsSummary(time, view);
+        }
+    }
 
     return summary;
 }
@@ -573,6 +987,8 @@ USDRender::getSettingsSummary(double time,
     const NodePtr node = getNode();
     const U64 hash = node ? node->getHashValue() : 0;
     const bool mainThread = onMainThread();
+    U64 scopeKey = 0;
+    const bool scoped = settingsScopeKey(time, view, &scopeKey);
     SettingsSummary provisional;
     bool post = false;
     {
@@ -585,6 +1001,22 @@ USDRender::getSettingsSummary(double time,
         std::map<std::pair<double, int>, SettingsSummary>::const_iterator found = _settingsSummaries.find(key);
         if (found != _settingsSummaries.end()) {
             return found->second;
+        }
+    }
+    // Known without evaluating the scene, so the main thread needs no provisional summary.
+    SettingsSummary scopedSummary;
+    if (scoped && findScopedSettingsSummary(scopeKey, &scopedSummary)) {
+        storeSettingsSummary(hash, time, view, scopedSummary);
+
+        return scopedSummary;
+    }
+    {
+        std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        if (hash == _settingsSummariesHash) {
+            std::map<std::pair<double, int>, SettingsSummary>::const_iterator found = _settingsSummaries.find(key);
+            if (found != _settingsSummaries.end()) {
+                return found->second;
+            }
         }
         if (mainThread) {
             std::map<std::pair<double, int>, GivenSettingsSummary>::const_iterator given = _settingsSummariesGiven.find(key);
@@ -608,10 +1040,7 @@ USDRender::getSettingsSummary(double time,
         }
     }
     if (!mainThread) {
-        const SettingsSummary summary = summarizeSettings(time, view, eSettingsLoadSettingsPrim);
-        storeSettingsSummary(hash, time, view, summary);
-
-        return summary;
+        return readSettingsSummary(hash, time, view);
     }
     const_cast<USDRender*>(this)->markOutputMetadataProvisional();
     if (post) {
@@ -669,16 +1098,20 @@ USDRender::postSettingsRead(U64 hash) const
 void
 USDRender::readGivenSettingsSummaries() const
 {
+    // Re-reads asked for during this job go to the next one, which the worker defers while
+    // renders run, rather than being read back to back while the hash keeps moving.
+    std::set<std::pair<double, int>> rereads;
     {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
         _settingsSummariesPosted = false;
+        rereads.swap(_settingsSummariesRereads);
     }
     for (;;) {
         U64 hash = 0;
         bool hasNode = false;
         {
             const NodePtr node = getNode();
-            hasNode = bool(node);
+            hasNode = isSettingsNodeLive(node);
             hash = node ? node->getHashValue() : 0;
         }
         bool found = false;
@@ -698,11 +1131,94 @@ USDRender::readGivenSettingsSummaries() const
                 ++it;
             }
         }
+        if (!found && !rereads.empty()) {
+            key = *rereads.begin();
+            rereads.erase(rereads.begin());
+            found = true;
+        }
         if (!found || !hasNode) {
             return;
         }
-        storeSettingsSummary(hash, key.first, ViewIdx(key.second), summarizeSettings(key.first, ViewIdx(key.second), eSettingsLoadSettingsPrim));
+        (void)readSettingsSummary(hash, key.first, ViewIdx(key.second));
     }
+}
+
+void
+USDRender::rereadSettingsSummary(double time,
+                                 ViewIdx view) const
+{
+    const NodePtr node = getNode();
+    if (!isSettingsNodeLive(node)) {
+        return;
+    }
+    bool post = false;
+    {
+        std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        if (_settingsSummariesRereads.size() >= kMaxSettingsSummaries) {
+            _settingsSummariesRereads.clear();
+        }
+        _settingsSummariesRereads.insert(std::make_pair(time, view.value()));
+        post = !_settingsSummariesPosted;
+        _settingsSummariesPosted = true;
+    }
+    if (post) {
+        postSettingsRead(node->getHashValue());
+    }
+}
+
+USDRender::SettingsSummary
+USDRender::readSettingsSummary(U64 hash,
+                               double time,
+                               ViewIdx view) const
+{
+    // Past this the other read is taken to be held up behind this thread, and the summary is read here.
+    const std::chrono::milliseconds kJoinLimit(5000);
+    const std::tuple<U64, double, int> reading(hash, time, view.value());
+    const std::pair<double, int> key(time, view.value());
+    // The other read may wait on a layer reload, which waits for the read scope this thread holds.
+    const bool mayWait = !SceneWriteBarrier::isReadingOnThisThread();
+    const std::chrono::steady_clock::time_point giveUp = std::chrono::steady_clock::now() + kJoinLimit;
+    bool owns = false;
+    {
+        std::unique_lock<std::mutex> locker(_settingsSummariesMutex);
+        bool waited = false;
+        while (mayWait && _settingsSummariesReading.count(reading) && (std::chrono::steady_clock::now() < giveUp)) {
+            waited = true;
+            _settingsSummaryReadDone.wait_until(locker, giveUp);
+        }
+        if (waited && (hash == _settingsSummariesHash)) {
+            std::map<std::pair<double, int>, SettingsSummary>::const_iterator found = _settingsSummaries.find(key);
+            if (found != _settingsSummaries.end()) {
+                ++gSettingsSummaryJoins;
+                utilityProfile::count(utilityProfile::Counter::SettingsSummaryJoin);
+
+                return found->second;
+            }
+        }
+        owns = _settingsSummariesReading.insert(reading).second;
+    }
+    struct ReadingGuard {
+        const USDRender* render;
+        std::tuple<U64, double, int> reading;
+        bool owns;
+
+        ~ReadingGuard()
+        {
+            if (!owns) {
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> l(render->_settingsSummariesMutex);
+                render->_settingsSummariesReading.erase(reading);
+            }
+            render->_settingsSummaryReadDone.notify_all();
+        }
+    } guard { this, reading, owns };
+
+    const SettingsSummary summary = summarizeSettings(time, view, eSettingsLoadSettingsPrim);
+    storeSettingsSummary(hash, time, view, summary);
+
+    return summary;
 }
 
 void
@@ -713,13 +1229,14 @@ USDRender::storeSettingsSummary(U64 hash,
 {
     const std::pair<double, int> key(time, view.value());
     bool differs = false;
+    const NodePtr node = getNode();
+    const bool nodeAtHash = node && (node->getHashValue() == hash);
     {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
         std::map<std::pair<double, int>, GivenSettingsSummary>::iterator given = _settingsSummariesGiven.find(key);
         const bool givenForHash = (given != _settingsSummariesGiven.end()) && (given->second.hash == hash);
         // A summary of a scene that moved while it was read must not be served under the newer hash.
-        const NodePtr node = getNode();
-        if (!node || (node->getHashValue() != hash) || (hash != _settingsSummariesHash)) {
+        if (!nodeAtHash || (hash != _settingsSummariesHash)) {
             if (givenForHash) {
                 _settingsSummariesGiven.erase(given);
             }
@@ -871,18 +1388,19 @@ USDRender::specAovs(double time,
                     bool* provisionalOut) const
 {
     const FrameKey frame(time, (int)view);
-    const U64 hash = getRenderHash();
-    const HashedFrameKey key(hash, frame);
+    const HashedFrameKey key = specKey(time, view);
     // A render on the main thread, as a background render's, reads it: nothing would refresh it.
     const bool provisional = !active && onMainThread() && !getFrameArgs();
     if (provisionalOut) {
         *provisionalOut = false;
     }
-    U64 generation = 0;
+    const U64 nodeHash = provisional ? getHash() : 0;
+    const U64 generation = _specGeneration.load();
     std::set<std::pair<std::string, std::string>> refused;
     std::shared_ptr<const SpecAovs> given;
     {
         std::lock_guard<std::mutex> l(_specMutex);
+        dropClearedSpecAovs();
         const std::shared_ptr<const SpecAovs>* found = _specAovs.find(key);
         if (found) {
             return *found;
@@ -890,10 +1408,9 @@ USDRender::specAovs(double time,
         if (provisional) {
             given = _lastSpecAovs;
             WantedSpecAovs& wanted = _specAovsWanted[frame];
-            wanted.hash = getHash();
+            wanted.hash = nodeHash;
             wanted.given = given;
         } else {
-            generation = _specGeneration;
             refused = _refusedAovs;
         }
     }
@@ -905,7 +1422,7 @@ USDRender::specAovs(double time,
             _settingsSummariesPosted = true;
         }
         if (post) {
-            postSettingsRead(getHash());
+            postSettingsRead(nodeHash);
         }
         if (provisionalOut) {
             *provisionalOut = true;
@@ -913,8 +1430,11 @@ USDRender::specAovs(double time,
 
         return given;
     }
+    ++gSpecAovsComputations;
     ActiveSettings read;
     if (!active) {
+        ++gSpecAovsReads;
+        utilityProfile::count(utilityProfile::Counter::SpecAovsRead);
         std::string error;
         if (!readActiveSettings(time, view, eSettingsLoadSettingsPrim, &read, &error)) {
             return std::shared_ptr<const SpecAovs>();
@@ -996,9 +1516,10 @@ USDRender::specAovs(double time,
     }
     // A spec of a scene that moved, or of refused AOVs that changed, while it was read must not be
     // served under the newer state.
-    const bool current = (getRenderHash() == hash);
+    const bool current = (specKey(time, view) == key);
     std::lock_guard<std::mutex> l(_specMutex);
-    if (current && (generation == _specGeneration)) {
+    dropClearedSpecAovs();
+    if (current && (generation == _specAovsDroppedAt)) {
         _specAovs.get(key) = spec;
         _lastSpecAovs = spec;
     }
@@ -1006,13 +1527,60 @@ USDRender::specAovs(double time,
     return spec;
 } // USDRender::specAovs
 
+USDRender::HashedFrameKey
+USDRender::specKey(double time,
+                   ViewIdx view) const
+{
+    const FrameKey frame(time, (int)view);
+    const U64 renderHash = getRenderHash();
+    // The live scope speaks for a render only while the node's hash is still the one the render
+    // was started on, and for no context but the empty one.
+    U64 scope = 0;
+    const NodePtr node = getNode();
+    if (node && (node->getHashValue() == renderHash) && settingsScopeKey(time, view, &scope)) {
+        ContentHasher h;
+        h.appendString("settingsScope");
+        h.appendU64(scope);
+
+        return HashedFrameKey(h.finalize(), frame);
+    }
+
+    return HashedFrameKey(renderHash, frame);
+}
+
+std::uint64_t
+USDRender::specAovsComputeCount()
+{
+    return gSpecAovsComputations.load();
+}
+
+std::uint64_t
+USDRender::specAovsReadCount()
+{
+    return gSpecAovsReads.load();
+}
+
+bool
+USDRender::waitForSettingsReads(int timeoutMs) const
+{
+    return _settingsWorker.waitIdle(timeoutMs);
+}
+
 void
 USDRender::clearSpecAovs()
 {
-    std::lock_guard<std::mutex> l(_specMutex);
-
-    _specAovs.clear();
     ++_specGeneration;
+}
+
+void
+USDRender::dropClearedSpecAovs() const
+{
+    const U64 generation = _specGeneration.load();
+
+    if (generation != _specAovsDroppedAt) {
+        _specAovs.clear();
+        _specAovsDroppedAt = generation;
+    }
 }
 
 void
@@ -1379,9 +1947,10 @@ USDRender::deriveOutputMetadata(double time,
     // is never done on the main thread, which is served the table a render or another thread stored
     // and, until one has, an empty provisional answer.
     ImageMetadata metadata;
+    const U64 renderHash = getRenderHash();
     {
         std::lock_guard<std::mutex> l(_specMutex);
-        const ImageMetadata* found = _aovMetadata.find(HashedFrameKey(getRenderHash(), FrameKey(time, (int)view)));
+        const ImageMetadata* found = _aovMetadata.find(HashedFrameKey(renderHash, FrameKey(time, (int)view)));
         if (found) {
             metadata = *found;
         }
@@ -1430,6 +1999,13 @@ struct USDRender::RenderSetup {
     std::string warning;
     // The URIs of the live textures the render reads, at its time.
     std::vector<std::string> liveTextureUris;
+    // What the camera is read again from: its path, empty without one, the aspect ratio and fit of
+    // its frustum, and what else the setup read that a camera-only change must not touch.
+    PXR_NS::SdfPath cameraPath;
+    double cameraAspect = 1.;
+    HydraRender::FitModeEnum fit = HydraRender::eFitModeExpand;
+    PXR_NS::SdfPathVector domes;
+    PXR_NS::SdfPath settingsPrimPath;
     std::shared_ptr<const SpecAovs> spec;
 };
 
@@ -1466,12 +2042,383 @@ fitModeForPolicy(const PXR_NS::TfToken& policy,
 }
 } // anon namespace
 
+namespace {
+std::atomic<std::uint64_t> gRenderSetupReads { 0 };
+std::atomic<std::uint64_t> gRenderSetupReuses { 0 };
+std::atomic<std::uint64_t> gRenderSetupCameraReads { 0 };
+std::atomic<std::uint64_t> gRenderSetupStructureDigests { 0 };
+
+// Whether layer authors nothing but prim specs on camera and its ancestors, none of them in avoid,
+// with no arc or sublayer: *h then gets every field of those specs, their properties' left out.
+bool
+authorsOnlyOnCamera(const PXR_NS::SdfLayerHandle& layer,
+                    const PXR_NS::SdfPath& camera,
+                    const PXR_NS::SdfPathVector& avoid,
+                    ContentHasher* h)
+{
+    static const PXR_NS::TfToken primChildren("primChildren");
+    if (!layer->GetSubLayerPaths().empty()) {
+        return false;
+    }
+    for (PXR_NS::SdfPath at = PXR_NS::SdfPath::AbsoluteRootPath();;) {
+        if (hasArcField(layer, at) || (std::find(avoid.begin(), avoid.end(), at) != avoid.end())) {
+            return false;
+        }
+        h->appendString(at.GetString());
+        for (const PXR_NS::TfToken& field : layer->ListFields(at)) {
+            h->appendString(field.GetString());
+            h->appendU64(layer->GetField(at, field).GetHash());
+        }
+        const PXR_NS::TfTokenVector children = layer->GetFieldAs<PXR_NS::TfTokenVector>(at, primChildren);
+        if (children.empty()) {
+            return true;
+        }
+        if (children.size() != 1) {
+            return false;
+        }
+        const PXR_NS::SdfPath child = at.AppendChild(children.front());
+        if (!camera.HasPrefix(child)) {
+            return false;
+        }
+        at = child;
+    }
+}
+
+// The scene's stack hash with each layer that authors only on setup's camera and its ancestors
+// standing for its prim specs alone: equal for two scenes that differ only in properties of those
+// prims, which the setup reads nothing from but the camera. 0 when the setup has no camera.
+U64
+cameraStructureDigest(const ScenePayload& scene,
+                      const PXR_NS::SdfPath& camera,
+                      const PXR_NS::SdfPathVector& domes,
+                      const PXR_NS::SdfPath& settingsPrim)
+{
+    if (camera.IsEmpty()) {
+        return 0;
+    }
+    ++gRenderSetupStructureDigests;
+    PXR_NS::SdfPathVector avoid = domes;
+    if (!settingsPrim.IsEmpty()) {
+        avoid.push_back(settingsPrim);
+    }
+    ContentHasher h;
+    for (const ScenePayloadImpl* link = scene.getImpl().get(); link; link = link->base.get()) {
+        const SceneLayerEntry& entry = link->top;
+        if (!entry.layer) {
+            continue;
+        }
+        ContentHasher fields;
+        const bool cameraOnly = !entry.deferredProjections && !entry.liveTextures && authorsOnlyOnCamera(entry.layer, camera, avoid, &fields);
+        h.appendBool(cameraOnly);
+        h.appendU64(cameraOnly ? fields.finalize() : entry.hash);
+    }
+    const SceneMetadata& metadata = scene.getMetadata();
+    h.appendI64((std::int64_t)metadata.upAxis);
+    h.appendDouble(metadata.metersPerUnit);
+    h.appendString(metadata.defaultPrim);
+    h.appendDouble(metadata.timeCodesPerSecond);
+    h.appendString(metadata.renderSettingsPrimPath);
+    h.appendString(camera.GetString());
+
+    return h.finalize();
+}
+
+// Past this many, the setup least recently used is dropped: a viewer, its other planes and a Write
+// rendering another frame at once each keep theirs.
+const std::size_t kRenderSetupsKept = 4;
+} // anon namespace
+
+std::uint64_t
+USDRender::renderSetupReadCount()
+{
+    return gRenderSetupReads.load();
+}
+
+std::uint64_t
+USDRender::renderSetupReuseCount()
+{
+    return gRenderSetupReuses.load();
+}
+
+std::uint64_t
+USDRender::renderSetupCameraReadCount()
+{
+    return gRenderSetupCameraReads.load();
+}
+
+std::uint64_t
+USDRender::renderSetupStructureDigestCount()
+{
+    return gRenderSetupStructureDigests.load();
+}
+
+bool
+USDRender::RenderSetupKey::operator==(const RenderSetupKey& other) const
+{
+    return (sceneHash == other.sceneHash) && sameSettings(other);
+}
+
+bool
+USDRender::RenderSetupKey::sameSettings(const RenderSetupKey& other) const
+{
+    return (time == other.time) && (view == other.view) && (level == other.level) && (renderer == other.renderer) && (knobs == other.knobs) && (project == other.project);
+}
+
+bool
+USDRender::renderSetupKey(double time,
+                          ViewIdx view,
+                          unsigned int level,
+                          const ActiveSettings& active,
+                          RenderSetupKey* key) const
+{
+    const NodePtr node = getNode();
+    if (!node) {
+        return false;
+    }
+    // An expression may read what no digest here covers, such as another node's knob.
+    bool hasExpression = false;
+    key->knobs = node->getKnobsContentDigest(&hasExpression);
+    if (hasExpression) {
+        return false;
+    }
+    ContentHasher namespaced;
+    for (const std::pair<const std::string, U64>& digest : node->getKnobsNamespaceDigests()) {
+        namespaced.appendString(digest.first);
+        namespaced.appendU64(digest.second);
+    }
+    namespaced.appendU64(key->knobs);
+    key->knobs = namespaced.finalize();
+    key->sceneHash = active.scene.getStackHash();
+    key->time = time;
+    key->view = view.value();
+    key->level = level;
+    key->renderer = rendererOverride();
+    // Without a settings prim the render takes the project's format, and the frame's time code
+    // follows the project's frame rate.
+    ContentHasher project;
+    AppInstancePtr app = getApp();
+    if (app && app->getProject()) {
+        Format format;
+        app->getProject()->getProjectDefaultFormat(&format);
+        project.appendI64(format.x1);
+        project.appendI64(format.y1);
+        project.appendI64(format.x2);
+        project.appendI64(format.y2);
+        project.appendDouble(format.getPixelAspectRatio());
+        project.appendDouble(app->getProject()->getProjectFrameRate());
+    }
+    key->project = project.finalize();
+
+    return true;
+}
+
+void
+USDRender::prepareLiveTextures(const ActiveSettings& active,
+                               double time,
+                               RenderSetup* setup)
+{
+    // Hydra reads live textures from the store and never renders them: render the frame's first.
+    const LiveTextureSourceList liveTextures = SceneOps::getLiveTextures(active.scene);
+    LiveTextureStore::instance().prepare(liveTextures, time, [this]() { return aborted(); });
+    setup->liveTextureUris.clear();
+    for (const LiveTextureSource& source : liveTextures) {
+        setup->liveTextureUris.push_back(source.getUri(time));
+    }
+}
+
 bool
 USDRender::prepareRender(double time,
                          ViewIdx view,
                          unsigned int level,
+                         bool primIdPlane,
                          RenderSetup* setup,
                          std::string* error)
+{
+    const utilityProfile::Span timed("prepare_render");
+    ActiveSettings active;
+    {
+        const utilityProfile::Span evaluateTimed("prepare_evaluate");
+        if (!evaluateInput(time, view, 0, SceneLoadSetPtr(), &active, error)) {
+            return false;
+        }
+    }
+    RenderSetupKey key;
+    bool keyed;
+    {
+        const utilityProfile::Span keyTimed("setup_key");
+        keyed = renderSetupKey(time, view, level, active, &key);
+    }
+    // Stored only when nothing the key covers moved during the read, so that it is never kept under
+    // a key it was not read for. structure, when not 0, is setup's digest already taken of the scene.
+    auto keep = [&](U64 structure) {
+        const utilityProfile::Span keepTimed("setup_keep");
+        RenderSetupKey after;
+        if (!keyed || !renderSetupKey(time, view, level, active, &after) || !(after == key)) {
+            return;
+        }
+        after.structure = structure ? structure : cameraStructureDigest(active.scene, setup->cameraPath, setup->domes, setup->settingsPrimPath);
+        std::shared_ptr<RenderSetup> kept = std::make_shared<RenderSetup>(*setup);
+        kept->request.aborted = std::function<bool()>();
+        kept->request.scene = ScenePayload();
+        const std::lock_guard<std::mutex> l(_renderSetupsMutex);
+        _renderSetups.remove_if([&after](const KeptRenderSetup& entry) { return entry.first == after; });
+        _renderSetups.emplace_front(after, std::move(kept));
+        while (_renderSetups.size() > kRenderSetupsKept) {
+            _renderSetups.pop_back();
+        }
+    };
+    if (keyed) {
+        std::shared_ptr<const RenderSetup> kept;
+        U64 keptStructure = 0;
+        bool sameScene = false;
+        {
+            const utilityProfile::Span lookupTimed("setup_lookup");
+            std::vector<KeptRenderSetup> others;
+            {
+                const std::lock_guard<std::mutex> l(_renderSetupsMutex);
+                for (std::list<KeptRenderSetup>::iterator it = _renderSetups.begin(); it != _renderSetups.end(); ++it) {
+                    if (it->first == key) {
+                        kept = it->second;
+                        _renderSetups.splice(_renderSetups.begin(), _renderSetups, it);
+                        break;
+                    }
+                    if (it->first.structure && it->first.sameSettings(key)) {
+                        others.push_back(*it);
+                    }
+                }
+            }
+            sameScene = bool(kept);
+            // Setups kept for one camera take the same digest of this scene, so it is walked once for them all.
+            const RenderSetup* digested = nullptr;
+            U64 digest = 0;
+            for (std::size_t i = 0; !kept && (i < others.size()); ++i) {
+                const RenderSetup& other = *others[i].second;
+                if (!digested || (other.cameraPath != digested->cameraPath) || (other.domes != digested->domes) || (other.settingsPrimPath != digested->settingsPrimPath)) {
+                    digest = cameraStructureDigest(active.scene, other.cameraPath, other.domes, other.settingsPrimPath);
+                    digested = &other;
+                }
+                if (digest == others[i].first.structure) {
+                    kept = others[i].second;
+                    keptStructure = digest;
+                }
+            }
+        }
+        // The primId table is stored by a render that reads the stage, which a reused setup does not.
+        ImageMetadata primIds;
+        if (kept && (!primIdPlane || findPrimIdTable(primIdTableHash(), time, view, false, &primIds))) {
+            ++gRenderSetupReuses;
+            utilityProfile::count(utilityProfile::Counter::RenderSetupReuse);
+            *setup = *kept;
+            setup->request.owner = this;
+            setup->request.aborted = [this]() { return aborted(); };
+            setup->request.scene = active.scene;
+            {
+                const utilityProfile::Span texturesTimed("setup_live_textures");
+                prepareLiveTextures(active, time, setup);
+            }
+            if (sameScene) {
+                return true;
+            }
+            const utilityProfile::Span camera("setup_camera");
+            ++gRenderSetupCameraReads;
+            utilityProfile::count(utilityProfile::Counter::RenderSetupCameraRead);
+            bool staged;
+            {
+                // The kept setup's settings hold for this scene, which differs only in the camera's
+                // opinions: the stage is wanted for the camera alone.
+                const utilityProfile::Span stageTimed("setup_camera_stage");
+                staged = borrowRenderStage(time, &active, error);
+            }
+            if (!staged) {
+                return false;
+            }
+            bool cameraRead;
+            {
+                const utilityProfile::Span frustumTimed("setup_camera_frustum");
+                cameraRead = readSetupCamera(&active, setup, error);
+            }
+            if (!cameraRead) {
+                return false;
+            }
+            keep(keptStructure);
+
+            return true;
+        }
+    }
+    ++gRenderSetupReads;
+    utilityProfile::count(utilityProfile::Counter::RenderSetupRead);
+    {
+        const utilityProfile::Span read("setup_read");
+        if (!readRenderSetup(time, view, level, primIdPlane, &active, setup, error)) {
+            return false;
+        }
+    }
+    keep(0);
+
+    return true;
+}
+
+bool
+USDRender::readSetupCamera(ActiveSettings* active,
+                           RenderSetup* setup,
+                           std::string* error) const
+{
+    const PXR_NS::UsdStageRefPtr& stage = active->stage;
+    const PXR_NS::SdfPath& cameraPath = setup->cameraPath;
+    setup->request.time = active->time;
+    setup->request.frustum = PXR_NS::GfFrustum();
+    setup->request.shutterOpen = 0.;
+    setup->request.shutterClose = 0.;
+    setup->request.cameraMotion.clear();
+    if (cameraPath.IsEmpty()) {
+        return true;
+    }
+    const double aspect = setup->cameraAspect;
+    const HydraRender::FitModeEnum fit = setup->fit;
+    if (!HydraRender::cameraFrustum(stage, cameraPath, active->time, aspect, fit, &setup->request.frustum, error)) {
+        return false;
+    }
+    const PXR_NS::UsdGeomCamera camera(stage->GetPrimAtPath(cameraPath));
+    double shutterOpen = 0.;
+    double shutterClose = 0.;
+    (void)camera.GetShutterOpenAttr().Get(&shutterOpen, active->time);
+    (void)camera.GetShutterCloseAttr().Get(&shutterClose, active->time);
+    setup->request.shutterOpen = shutterOpen;
+    setup->request.shutterClose = shutterClose;
+    if (!active->time.IsDefault() && HydraRender::cameraMotionBlur(setup->request)) {
+        // Between these the delegate interpolates the camera, so a few follow a curved move closely.
+        const int kCameraMotionSamples = 9;
+        const PXR_NS::GfVec2d shutter = HydraRender::shutterInterval(setup->request);
+        for (int i = 0; i < kCameraMotionSamples; ++i) {
+            const double t = shutter[0] + (shutter[1] - shutter[0]) * i / (kCameraMotionSamples - 1);
+            PXR_NS::GfFrustum frustum;
+            if (!HydraRender::cameraFrustum(stage, cameraPath, PXR_NS::UsdTimeCode(active->time.GetValue() + t), aspect, fit, &frustum, error)) {
+                return false;
+            }
+            setup->request.cameraMotion.push_back(std::make_pair(t, frustum));
+        }
+        std::vector<std::pair<double, PXR_NS::GfFrustum>>& motion = setup->request.cameraMotion;
+        // The delegate moves the camera it is given by how these differ from the frame's, so the
+        // frame's is among them even when the shutter misses the frame.
+        if ((shutter[0] > 0.) || (shutter[1] < 0.)) {
+            motion.insert((shutter[0] > 0.) ? motion.begin() : motion.end(), std::make_pair(0., setup->request.frustum));
+        }
+        if (std::all_of(motion.begin(), motion.end(), [&motion](const std::pair<double, PXR_NS::GfFrustum>& s) { return s.second == motion.front().second; })) {
+            motion.clear();
+        }
+    }
+
+    return true;
+}
+
+bool
+USDRender::readRenderSetup(double time,
+                           ViewIdx view,
+                           unsigned int level,
+                           bool primIdPlane,
+                           ActiveSettings* activeSettings,
+                           RenderSetup* setup,
+                           std::string* error)
 {
     auto failWith = [error](const std::string& message) {
         *error = message;
@@ -1481,14 +2428,16 @@ USDRender::prepareRender(double time,
 
     // The render draws every prim, and the camera fallback looks through all of them.
     const NodePtr node = getNode();
-    ActiveSettings active;
-    if (!readActiveSettings(time, view, eSettingsLoadEverything, &active, error)) {
+    ActiveSettings& active = *activeSettings;
+    if (!readActiveSettings(time, view, eSettingsLoadEverything, &active, error, true)) {
         return false;
     }
-    // The output's primId table, which the main thread is never given the whole stage to read.
+    // The output's primId table, which the main thread is never given the whole stage to read. Only
+    // a render of the plane it names stores it: it walks every prim, which an interactive colour
+    // render would pay on every edit of the scene for nothing it draws.
     ImageMetadata primIds;
     const U64 primIdHash = primIdTableHash();
-    if (node && !findPrimIdTable(primIdHash, time, view, false, &primIds)) {
+    if (node && primIdPlane && !findPrimIdTable(primIdHash, time, view, false, &primIds)) {
         primIds = primIdTableOf(active.stage, primIdPurposesOf(_renderPurpose, _proxyPurpose, _guidePurpose));
         if (primIdTableHash() == primIdHash) {
             storePrimIdTable(primIdHash, time, view, primIds);
@@ -1497,12 +2446,7 @@ USDRender::prepareRender(double time,
     const PXR_NS::UsdStageRefPtr& stage = active.stage;
     const QString primPath = active.prim ? QString::fromStdString(active.prim.GetPath().GetString()) : QString();
 
-    // Hydra reads live textures from the store and never renders them: render the frame's first.
-    const LiveTextureSourceList liveTextures = SceneOps::getLiveTextures(active.scene);
-    LiveTextureStore::instance().prepare(liveTextures, time, [this]() { return aborted(); });
-    for (const LiveTextureSource& source : liveTextures) {
-        setup->liveTextureUris.push_back(source.getUri(time));
-    }
+    prepareLiveTextures(active, time, setup);
     auto addWarning = [setup](const std::string& warning) {
         setup->warning = setup->warning.empty() ? warning : setup->warning + "\n" + warning;
     };
@@ -1574,6 +2518,7 @@ USDRender::prepareRender(double time,
                        .toStdString());
     }
     setup->request.owner = this;
+    setup->request.view = (int)view;
     setup->request.aborted = [this]() { return aborted(); };
     setup->request.scene = active.scene;
     setup->request.time = active.time;
@@ -1588,6 +2533,10 @@ USDRender::prepareRender(double time,
     setup->request.showProxy = proxyPurposeKnob && proxyPurposeKnob->getValue();
     setup->request.showGuides = guidePurposeKnob && guidePurposeKnob->getValue();
     setup->request.renderer = active.renderer;
+    setup->cameraPath = cameraPath;
+    setup->cameraAspect = (format.width() * par) / format.height();
+    setup->fit = fit;
+    setup->settingsPrimPath = active.prim ? active.prim.GetPath() : PXR_NS::SdfPath();
     if (cameraPath.IsEmpty()) {
         setup->request.frustum = PXR_NS::GfFrustum();
 
@@ -1606,47 +2555,19 @@ USDRender::prepareRender(double time,
     if (setup->spec && !setup->spec->warning.empty()) {
         addWarning(setup->spec->warning);
     }
-    RenderSettingsPrim::addDomeLightCameraVisibility(stage, RenderSettingsPrim::domeLights(stage), active.time, &setup->request.settings);
-    const double aspect = (format.width() * par) / format.height();
-    if (!HydraRender::cameraFrustum(stage, cameraPath, active.time, aspect, fit, &setup->request.frustum, error)) {
-        return false;
-    }
-    const PXR_NS::UsdGeomCamera camera(stage->GetPrimAtPath(cameraPath));
-    double shutterOpen = 0.;
-    double shutterClose = 0.;
-    (void)camera.GetShutterOpenAttr().Get(&shutterOpen, active.time);
-    (void)camera.GetShutterCloseAttr().Get(&shutterClose, active.time);
-    setup->request.shutterOpen = shutterOpen;
-    setup->request.shutterClose = shutterClose;
-    if (!active.time.IsDefault() && HydraRender::cameraMotionBlur(setup->request)) {
-        // Between these the delegate interpolates the camera, so a few follow a curved move closely.
-        const int kCameraMotionSamples = 9;
-        const PXR_NS::GfVec2d shutter = HydraRender::shutterInterval(setup->request);
-        for (int i = 0; i < kCameraMotionSamples; ++i) {
-            const double t = shutter[0] + (shutter[1] - shutter[0]) * i / (kCameraMotionSamples - 1);
-            PXR_NS::GfFrustum frustum;
-            if (!HydraRender::cameraFrustum(stage, cameraPath, PXR_NS::UsdTimeCode(active.time.GetValue() + t), aspect, fit, &frustum, error)) {
-                return false;
-            }
-            setup->request.cameraMotion.push_back(std::make_pair(t, frustum));
-        }
-        std::vector<std::pair<double, PXR_NS::GfFrustum>>& motion = setup->request.cameraMotion;
-        // The delegate moves the camera it is given by how these differ from the frame's, so the
-        // frame's is among them even when the shutter misses the frame.
-        if ((shutter[0] > 0.) || (shutter[1] < 0.)) {
-            motion.insert((shutter[0] > 0.) ? motion.begin() : motion.end(), std::make_pair(0., setup->request.frustum));
-        }
-        if (std::all_of(motion.begin(), motion.end(), [&motion](const std::pair<double, PXR_NS::GfFrustum>& s) { return s.second == motion.front().second; })) {
-            motion.clear();
-        }
-    }
+    setup->domes = RenderSettingsPrim::domeLights(stage);
+    RenderSettingsPrim::addDomeLightCameraVisibility(stage, setup->domes, active.time, &setup->request.settings);
+    setup->request.camera = cameraPath;
+    setup->request.fit = fit;
+    setup->request.pixelAspect = par;
 
-    return true;
-} // USDRender::prepareRender
+    return readSetupCamera(&active, setup, error);
+} // USDRender::readRenderSetup
 
 StatusEnum
 USDRender::render(const RenderActionArgs& args)
 {
+    const utilityProfile::Span timed("usdrender_region");
     auto fail = [this](const std::string& message) {
         setPersistentMessage(eMessageTypeError, message);
 
@@ -1655,7 +2576,11 @@ USDRender::render(const RenderActionArgs& args)
 
     RenderSetup setup;
     std::string error;
-    if (!prepareRender(args.time, args.view, args.mappedScale.toMipmapLevel(), &setup, &error)) {
+    bool primIdPlane = false;
+    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
+        primIdPlane = primIdPlane || (it->second && (it->first.getLayerID() == "primId"));
+    }
+    if (!prepareRender(args.time, args.view, args.mappedScale.toMipmapLevel(), primIdPlane, &setup, &error)) {
         return fail(error);
     }
     HydraRender::Request& request = setup.request;
@@ -1682,7 +2607,22 @@ USDRender::render(const RenderActionArgs& args)
         return std::string();
     };
     request.aborted = [this, noRoom]() { return aborted() || !noRoom().empty(); };
-    request.threads = appPTR->getNCPUsAvailableForEffect();
+    request.interactive = rendersForViewer();
+    // Cycles and MoonRay make their engine again under a new count, so they get the preferences' count
+    // rather than the pool's momentary one; the copy into the planes below follows the pool's load.
+    request.threads = appPTR->getStableNCPUsForEffect();
+    const int copyThreads = appPTR->getNCPUsAvailableForEffect();
+    request.planes = 0;
+    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
+        if (!it->second) {
+            continue;
+        }
+        const std::string& layerID = it->first.getLayerID();
+        request.planes |= it->first.isColorLayer() ? (1u << HydraRender::ePlaneColor) : (layerID == "depth") ? (1u << HydraRender::ePlaneDepth)
+            : (layerID == "primId")                                                                          ? (1u << HydraRender::ePlanePrimId)
+            : (layerID == "normal")                                                                          ? (1u << HydraRender::ePlaneNormal)
+                                                                                                             : 0u;
+    }
 
     HydraRender::Result result;
     const bool rendered = HydraRender::render(request, &result, &error);
@@ -1745,10 +2685,25 @@ USDRender::render(const RenderActionArgs& args)
             continue;
         }
         Image::WriteAccess access(image.get());
-        for (int y = roi.y1; y < roi.y2; ++y) {
+        // The part of the window's rows the render covers, which an RGBA colour plane takes as it is.
+        const int insideX1 = std::max(roi.x1, pixels.x1);
+        const int insideX2 = std::min(roi.x2, pixels.x2);
+        const bool asIs = (plane == ePlaneColor) && (nComps == 4) && (insideX1 < insideX2);
+        parallelForOnGlobalPool(roi.y2 - roi.y1, std::max(1, copyThreads), [&](int r) {
+            const int y = roi.y1 + r;
             float* row = reinterpret_cast<float*>(access.pixelAt(roi.x1, y));
             if (!row) {
-                continue;
+                return;
+            }
+            if (asIs && (y >= pixels.y1) && (y < pixels.y2)) {
+                const std::size_t rowStart = (std::size_t)(y - pixels.y1) * width;
+                std::fill(row, row + (std::size_t)(insideX1 - roi.x1) * 4, 0.f);
+                std::memcpy(row + (std::size_t)(insideX1 - roi.x1) * 4,
+                            result.rgba.data() + (rowStart + (std::size_t)(insideX1 - pixels.x1)) * 4,
+                            (std::size_t)(insideX2 - insideX1) * 4 * sizeof(float));
+                std::fill(row + (std::size_t)(insideX2 - roi.x1) * 4, row + (std::size_t)(roi.x2 - roi.x1) * 4, 0.f);
+
+                return;
             }
             for (int x = roi.x1; x < roi.x2; ++x) {
                 float* out = row + (std::size_t)(x - roi.x1) * (std::size_t)nComps;
@@ -1779,7 +2734,7 @@ USDRender::render(const RenderActionArgs& args)
                     out[c] = value;
                 }
             }
-        }
+        });
     }
     std::string warning = setup.warning;
     const std::string aovWarning = followRenderedAovs(getRenderHash(), args.time, args.view, setup, result);
@@ -1859,6 +2814,10 @@ USDRender::followRenderedAovs(U64 hash,
     }
     if (layersChanged) {
         clearSpecAovs();
+        // A kept setup holds the spec it was read with, which a reuse would render again under the
+        // same key: it would declare the old layers and be found changed on every render after.
+        const std::lock_guard<std::mutex> l(_renderSetupsMutex);
+        _renderSetups.clear();
     }
     // The layers and metadata change under the same hash, and the readers are refreshed on the main thread.
     if (layersChanged || metadataChanged) {
@@ -1894,7 +2853,11 @@ USDRender::showRenderMessages(const std::string& setupWarning,
     } else if (!warning.empty()) {
         showWarning(rendered.empty() ? warning : warning + "\n" + rendered);
     } else if (!rendered.empty()) {
-        setPersistentMessage(eMessageTypeInfo, rendered);
+        // A posted information message only reaches the log in the GUI and leaves the last
+        // render's warning standing; the quiet one replaces it.
+        if (const NodePtr node = getNode()) {
+            node->setQuietInfoMessage(rendered);
+        }
     } else {
         showWarning(warning);
     }
@@ -1940,39 +2903,52 @@ USDRender::canRenderOnGpu(const GpuQuery& query) const
 {
 #ifdef NATRON_HAVE_GPU
     const std::string& layerID = query.plane.getLayerID();
-    if ((query.bitDepth != eImageBitDepthFloat) || (!query.plane.isColorLayer() && (layerID != "depth") && (layerID != "primId"))) {
-        return false;
+    if (query.bitDepth != eImageBitDepthFloat) {
+        return refuseGpu("a frame was asked at a depth other than float");
+    }
+    if (!query.plane.isColorLayer() && (layerID != "depth") && (layerID != "primId")) {
+        return refuseGpu("the " + layerID + " layer has no GPU path");
     }
     std::string renderer;
     std::string error;
     if (!activeRenderer(query.time, query.view, &renderer, &error)) {
         return false;
     }
-    // Natron Utility keeps a GPU frame's colour on the device, where renderGpu() copies it from.
+    // Natron Utility keeps a GPU frame's colour, depth and ids on the device, where renderGpu() copies them from.
     if (renderer == kRenderDelegateUtilityId) {
-        if (!query.plane.isColorLayer() || (utilityDevice(query.time, query.view) == kUtilityDeviceCpu)) {
+        if (utilityDevice(query.time, query.view) == kUtilityDeviceCpu) {
             return false;
         }
         // Asked while the frame is being planned, so it neither waits for the GPU nor recovers a lost one:
         // the render itself does both, and a frame asked before then renders on the CPU.
         GpuContext* context = appPTR ? appPTR->getGpuContext() : nullptr;
         if (!context || context->isInitializing() || !context->isAvailable()) {
-            return false;
+            return refuseGpu("Natron Utility found GPU compute unavailable or still starting");
         }
         const std::shared_ptr<void> hold = context->holdRuntime();
         gpu::GpuRuntime* runtime = hold ? context->runtime() : nullptr;
-        if (!runtime || runtime->isLost() || !WavefrontGpu::missingSupport(*runtime).empty()) {
-            return false;
+        if (!runtime || runtime->isLost()) {
+            return refuseGpu("Natron Utility found no GPU runtime, or a lost one");
+        }
+        const std::string missing = WavefrontGpu::missingSupport(*runtime);
+        if (!missing.empty()) {
+            return refuseGpu("Natron Utility cannot trace rays on the GPU: " + missing);
+        }
+        if (HydraRender::deviceFrameFellBack(this, context->generation(), utilityGpuBudget(), utilityDevice(query.time, query.view))) {
+            return refuseGpu("Natron Utility's last GPU frame fell back to the CPU on this device and budget");
         }
 
-        return !HydraRender::deviceFrameFellBack(this, context->generation(), utilityGpuBudget(), utilityDevice(query.time, query.view));
+        return true;
     }
     // Only Storm renders into GL; the other delegates' host pixels are read back by render().
     if (!RenderDelegates::isStorm(renderer)) {
-        return false;
+        return refuseGpu("the " + renderer + " renderer has no GPU path");
+    }
+    if (HydraHandoff::instance().path() == gpu::GlHandoffPath::Readback) {
+        return refuseGpu("Storm's frames are handed over by readback");
     }
 
-    return HydraHandoff::instance().path() != gpu::GlHandoffPath::Readback;
+    return true;
 #else
     Q_UNUSED(query);
 
@@ -1980,14 +2956,43 @@ USDRender::canRenderOnGpu(const GpuQuery& query) const
 #endif
 }
 
+GpuWeight
+USDRender::gpuWeight(double time,
+                     ViewIdx view,
+                     unsigned int mipmapLevel) const
+{
+    std::string renderer;
+    std::string error;
+    if (activeRenderer(time, view, &renderer, &error) && (renderer == kRenderDelegateUtilityId)) {
+        return GpuWeight::resident();
+    }
+
+    return NativeEffectBase::gpuWeight(time, view, mipmapLevel);
+}
+
+bool
+USDRender::rendersForViewer() const
+{
+    const ParallelRenderArgsPtr args = getFrameArgs();
+
+    if (!args) {
+        return false;
+    }
+
+    const NodePtr root = args->treeRoot;
+
+    return args->isRenderResponseToUserInteraction || (root && root->isEffectViewer());
+}
+
 StatusEnum
 USDRender::renderGpu(const GpuRenderArgs& args)
 {
 #ifdef NATRON_HAVE_GPU
+    const utilityProfile::Span timed("usdrender_region");
     // A failure here leaves no message: the frame renders again on the CPU, which reports it.
     RenderSetup setup;
     std::string error;
-    if (!prepareRender(args.query.time, args.query.view, args.query.mappedScale.toMipmapLevel(), &setup, &error)) {
+    if (!prepareRender(args.query.time, args.query.view, args.query.mappedScale.toMipmapLevel(), args.query.plane.getLayerID() == "primId", &setup, &error)) {
         return eStatusFailed;
     }
     const ImageLayerDesc& plane = args.query.plane;
@@ -2002,9 +3007,17 @@ USDRender::renderGpu(const GpuRenderArgs& args)
     if (setup.request.renderer == kRenderDelegateUtilityId) {
         setup.request.aborted = [this]() { return aborted(); };
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
+        setup.request.interactive = rendersForViewer();
+        if (args.refinement) {
+            setup.request.refine = setup.request.interactive;
+            setup.request.sequence = args.refinement->getRenderSequence();
+        }
         HydraRender::Result info;
         if (!HydraRender::recordDeviceWindow(setup.request, window, args.context, args.output, args.outputRect, &info, &error)) {
             return eStatusFailed;
+        }
+        if (info.partial && args.refinement) {
+            args.refinement->markRefining();
         }
         showRenderMessages(setup.warning, info.warning, info.errors, info.device);
 

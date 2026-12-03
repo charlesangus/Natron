@@ -129,6 +129,7 @@ set(Tests_SOURCES
     KnobDriver_Test.cpp
     KnobLinkGroup_Test.cpp
     KnobNoOpWrite_Test.cpp
+    KnobSetValueAtTime_Test.cpp
     KnobQueuedValueChange_Test.cpp
     LazyHash_Test.cpp
     LinkedNode_Test.cpp
@@ -177,6 +178,7 @@ set(Tests_SOURCES
     MemoryInfo_Test.cpp
     Metadata_Test.cpp
     NativeParity.cpp
+    Native/ColorWarpCompare.cpp
     Native/NativeGolden.cpp
     Native/NativeGpuParity.cpp
     Native/DefocusReference/AnalyticScene.cpp
@@ -235,6 +237,7 @@ set(Tests_SOURCES
     PyKeyTangents_Test.cpp
     PyVectorFollow_Test.cpp
     PyLinks_Test.cpp
+    PyStaleHandles_Test.cpp
     PyPlugExport_Test.cpp
     PyPlugInstantiate_Test.cpp
     PySetExpressionEvaluates_Test.cpp
@@ -277,6 +280,7 @@ set(Tests_SOURCES
     TwoPlaneRender_Test.cpp
     TypedPassthrough_Test.cpp
     UserKnobEdit_Test.cpp
+    ViewerUiContextLoss_Test.cpp
     WeightedInterpolation_Test.cpp
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp
@@ -325,6 +329,10 @@ target_link_libraries(Tests
         lensfun::lensfun
         # The scene tests inspect payloads through USD directly; NatronEngine links it privately.
         ${NATRON_USD_ENGINE_LIBRARIES}
+        # Scene/StormVolumeDefaultMaterial_Test.cpp writes the .vdb files it reads.
+        OpenVDB::openvdb
+        # Its half-float grids need Imath, which the OpenVDB stand-in target does not carry.
+        Imath::Imath
 )
 natron_link_embedded_python(Tests)
 # Ai/OrtTelemetry_Test.cpp defines these to watch the dlopen()ed ONNX Runtime's network calls; an
@@ -409,6 +417,7 @@ set(GuiTests_SOURCES
     DisplayLegendColour_Test.cpp
     EdgeGeometry_Test.cpp
     EdgeNearbyGrab_Test.cpp
+    ExportPreviewModel_Test.cpp
     GeoSpreadsheetModel_Test.cpp
     GlobalModeTargeting_Test.cpp
     GpuOverlayMapping_Test.cpp
@@ -423,6 +432,7 @@ set(GuiTests_SOURCES
     NodeGraphConnect_Test.cpp
     NodeGraphDeleteLinks_Test.cpp
     NodeGraphItemGrid_Test.cpp
+    QtEnumConvertMnemonics_Test.cpp
     NodeGraphKiss_Test.cpp
     NodeGraphPickUp_Test.cpp
     NodeGraphShake_Test.cpp
@@ -451,6 +461,7 @@ set(GuiTests_SOURCES
     ThemedIcon_Test.cpp
     TransformGroupGlobalModeTarget_Test.cpp
     UndoHistory_Test.cpp
+    USDVolumeUndo_Test.cpp
     ValueKnobEditSession_Test.cpp
     ValueKnobGlobalModeTarget_Test.cpp
     ViewerPixelGrid_Test.cpp
@@ -464,7 +475,7 @@ set(GuiTests_SOURCES
 find_package(Qt6 6.8 CONFIG REQUIRED COMPONENTS Test)
 add_executable(GuiTests ${GuiTests_SOURCES})
 # Build their scenes with OpenUSD, whose headers need the full Python API.
-set_source_files_properties(SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
+set_source_files_properties(ExportPreviewModel_Test.cpp SceneDrawBoxes_Test.cpp SceneDrawFilter_Test.cpp SceneGizmo_Test.cpp SceneGraphModel_Test.cpp SceneGuides_Test.cpp SceneSelectionTasks_Test.cpp SceneViewport_Test.cpp PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 target_link_libraries(GuiTests
     PRIVATE
         NatronGui
@@ -474,6 +485,7 @@ target_link_libraries(GuiTests
         Qt::Test
         Python3::Python
         ${NATRON_USD_ENGINE_LIBRARIES}
+        usdVol
 )
 natron_link_embedded_python(GuiTests)
 # TestExitReport.cpp replaces these for the libraries too.

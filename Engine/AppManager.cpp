@@ -168,6 +168,7 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -737,6 +738,9 @@ AppManager::loadFromArgs(const CLArgs& cl)
             std::cerr << geoLayerError << std::endl;
         }
     }
+    // After the plug-in registrations above: the scene index registry discovers its plug-ins once,
+    // when first used.
+    EngineLifecycle::registerAllSceneIndices();
 
     try {
         initPython(); // calls Py_InitializeEx(), which calls setlocale()
@@ -3726,6 +3730,24 @@ AppManager::getNCPUsAvailableForEffect()
     }
 
     return computeNCPUsAvailable(maxThreadsCount, QThreadPool::globalInstance()->activeThreadCount(), runningThreadsCount, nThreadsPerEffect);
+}
+
+int
+AppManager::getStableNCPUsForEffect()
+{
+    int nThreadsToRender, nThreadsPerEffect;
+    getNThreadsSettings(&nThreadsToRender, &nThreadsPerEffect);
+
+    if (nThreadsToRender == -1) {
+        return 1;
+    }
+
+    const int poolMax = getMaxThreadCount();
+    if (nThreadsPerEffect == 0) {
+        nThreadsPerEffect = std::max(1, std::min(poolMax, getHardwareIdealThreadCount()));
+    }
+
+    return computeNCPUsAvailable(poolMax, 0, 0, nThreadsPerEffect);
 }
 
 int

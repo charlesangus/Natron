@@ -282,6 +282,7 @@ UtilityTexturePool::loadImage(const std::string& path,
             }
         }
         image->texels[p] = expand(c, components);
+        image->translucent = image->translucent || image->texels[p][3] < 1.f;
     }
     if (!buildMips(image.get(), stop)) {
         return UtilityTextureImageConstPtr();

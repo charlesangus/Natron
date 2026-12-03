@@ -2431,7 +2431,9 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderCountsItsSamplesToConvergence)
 
 // MoonRay's image refines between whole samples per pixel, and each image its session sends is shown.
 // A cap of 2 renders 4 and counts 1 until the render is complete; light and material samples far
-// over their defaults keep it from completing while its frames go on.
+// over their defaults keep it from completing while its frames go on. Its frame rate is raised so
+// three frames fit well inside the render even on a fast machine; at the default 12 a second they
+// need a quarter of a second, about as long as the render.
 TEST_F(ProgressiveRenderTest, AMoonRayRenderShowsItsImagesBetweenSampleCounts)
 {
     if (!moonRayOrSkip()) {
@@ -2442,6 +2444,7 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderShowsItsImagesBetweenSampleCounts)
     std::map<std::string, PXR_NS::VtValue> settings;
     settings["moonray:sceneVariable:light_samples"] = PXR_NS::VtValue(16);
     settings["moonray:sceneVariable:bsdf_samples"] = PXR_NS::VtValue(16);
+    settings["maxFps"] = PXR_NS::VtValue(120.f);
     ASSERT_TRUE(start(settings, kMoonRayRendererId));
     _render->setMaxSamples(kMaxSamples);
     // Under _signalMutex, as waitUntil reads it.

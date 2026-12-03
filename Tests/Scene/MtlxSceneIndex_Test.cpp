@@ -575,6 +575,42 @@ TEST(MtlxDiagnostics, RemovedMaterialClearsItsLine)
     EXPECT_TRUE(diagnostics->reports().empty());
 }
 
+TEST(MtlxDiagnostics, RecolouredThenRemovedMaterialLeavesNoLine)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kB, mtlxMaterial(kB, constant(0.25f), true));
+    const OCIO_NAMESPACE::ConstConfigRcPtr config = builtinConfig();
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, testBackend(), std::make_shared<const MtlxColour>(config, "ACEScg"));
+    const std::shared_ptr<MtlxDiagnostics> diagnostics = std::make_shared<MtlxDiagnostics>();
+    index->setDiagnosticsSink(diagnostics);
+
+    (void)networkOf(index, kB);
+    ASSERT_EQ(1u, diagnostics->reports().size());
+
+    index->setColour(std::make_shared<const MtlxColour>(config, "Linear Rec.709 (sRGB)"));
+    EXPECT_TRUE(diagnostics->reports().empty());
+
+    remove(scene, kB);
+    EXPECT_TRUE(diagnostics->reports().empty());
+}
+
+TEST(MtlxDiagnostics, DirtyMaterialDropsItsLineUntilItIsTranslatedAgain)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kB, mtlxMaterial(kB, constant(0.25f), true));
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, testBackend(), nullptr);
+    const std::shared_ptr<MtlxDiagnostics> diagnostics = std::make_shared<MtlxDiagnostics>();
+    index->setDiagnosticsSink(diagnostics);
+
+    (void)networkOf(index, kB);
+    ASSERT_EQ(1u, diagnostics->reports().size());
+
+    dirty(scene, kB, HdDataSourceLocatorSet(baseLocator(kB)));
+    EXPECT_TRUE(diagnostics->reports().empty());
+    (void)networkOf(index, kB);
+    EXPECT_EQ(1u, diagnostics->reports().size());
+}
+
 TEST(MtlxDiagnostics, ApproximationGivesAnInfoLineOnly)
 {
     HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();

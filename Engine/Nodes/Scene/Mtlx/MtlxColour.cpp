@@ -29,6 +29,7 @@
 #include <memory>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 NATRON_NAMESPACE_ENTER
 
@@ -59,6 +60,7 @@ MtlxColour::MtlxColour(OCIO_NAMESPACE::ConstConfigRcPtr config, const std::strin
 {
     if (!_config) {
         _error = "no OCIO config";
+        _cacheKey = "no OCIO config";
         return;
     }
     try {
@@ -79,26 +81,31 @@ std::shared_ptr<const MtlxColour>
 MtlxColour::shared(const OCIO_NAMESPACE::ConstConfigRcPtr& config,
                    const std::string& workingSpace)
 {
-    if (!config) {
-        return std::shared_ptr<const MtlxColour>();
-    }
+    struct Cached {
+        // Held, the config cannot be freed and its address taken by another one.
+        OCIO_NAMESPACE::ConstConfigRcPtr config;
+        std::string workingSpace;
+        std::shared_ptr<const MtlxColour> colour;
+    };
+    constexpr std::size_t kKept = 4;
     static std::mutex mutex;
-    // Held, the last config cannot be freed and its address taken by another one.
-    static std::shared_ptr<const MtlxColour> last;
-    static OCIO_NAMESPACE::ConstConfigRcPtr lastConfig;
-    static std::string lastWorkingSpace;
+    static std::vector<Cached> cached;
     std::lock_guard<std::mutex> lock(mutex);
-    if (!last || (lastConfig != config) || (lastWorkingSpace != workingSpace)) {
-        last = std::make_shared<const MtlxColour>(config, workingSpace);
-        lastConfig = config;
-        lastWorkingSpace = workingSpace;
+    for (const Cached& entry : cached) {
+        if ((entry.config == config) && (entry.workingSpace == workingSpace)) {
+            return entry.colour;
+        }
     }
+    if (cached.size() >= kKept) {
+        cached.erase(cached.begin());
+    }
+    cached.push_back(Cached { config, workingSpace, std::make_shared<const MtlxColour>(config, workingSpace) });
 
-    return last;
+    return cached.back().colour;
 }
 
 std::string
-MtlxColour::resolve(const std::string& materialXName) const
+MtlxColour::resolve(const std::string& materialXName, std::string* error) const
 {
     if (!_config || materialXName.empty()) {
         return std::string();
@@ -122,7 +129,10 @@ MtlxColour::resolve(const std::string& materialXName) const
                 }
             }
         }
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        if (error) {
+            *error = e.what();
+        }
     }
     return std::string();
 }
@@ -137,9 +147,10 @@ MtlxColour::toWorking(const std::string& materialXName, float* rgb, std::string*
     if (materialXName.empty()) {
         return true;
     }
-    const std::string source = resolve(materialXName);
+    std::string cause;
+    const std::string source = resolve(materialXName, &cause);
     if (source.empty()) {
-        *error = "colour space '" + materialXName + "' is not in the OCIO config";
+        *error = "colour space '" + materialXName + (cause.empty() ? std::string("' is not in the OCIO config") : "' cannot be looked up in the OCIO config: " + cause);
         return false;
     }
     if (source == _workingSpace) {

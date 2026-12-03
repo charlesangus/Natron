@@ -259,6 +259,40 @@ TEST(MtlxColourTranslator, UnknownSpaceIsUntranslatableWithFallback)
     EXPECT_EQ(1u, rendered.nodes.count("Fallback"));
 }
 
+TEST(MtlxColour, NullConfigGivesAnInvalidSharedColour)
+{
+    const std::shared_ptr<const MtlxColour> none = MtlxColour::shared(OCIO_NAMESPACE::ConstConfigRcPtr(), "ACEScg");
+    ASSERT_TRUE(none.get() != nullptr);
+    EXPECT_FALSE(none->valid());
+    EXPECT_EQ("no OCIO config", none->error());
+    EXPECT_NE(std::string(), none->cacheKey());
+    EXPECT_NE(MtlxColour(builtinConfig(), "ACEScg").cacheKey(), none->cacheKey());
+    EXPECT_EQ(none, MtlxColour::shared(OCIO_NAMESPACE::ConstConfigRcPtr(), "ACEScg"));
+}
+
+TEST(MtlxColourTranslator, TaggedColourWithoutConfigIsAnErrorNamingIt)
+{
+    HdMaterialNetwork2 network = surfaceNetwork("srgb_texture");
+    const MtlxBackend backend = surfaceBackend();
+
+    const MtlxTranslation translation = translateWith(network, backend, MtlxColour::shared(OCIO_NAMESPACE::ConstConfigRcPtr(), "ACEScg"));
+
+    EXPECT_FALSE(translation.translated());
+    ASSERT_EQ(1u, translation.untranslatable.size());
+    EXPECT_EQ(MtlxUntranslatable::Reason::UnknownColourSpace, translation.untranslatable[0].reason);
+    EXPECT_NE(std::string::npos, translation.untranslatable[0].detail.find("no OCIO config"));
+}
+
+TEST(MtlxColourTranslator, UntaggedColourWithoutConfigNeedsNoConversion)
+{
+    HdMaterialNetwork2 network = surfaceNetwork(std::string());
+    const MtlxBackend backend = surfaceBackend();
+
+    const MtlxTranslation translation = translateWith(network, backend, MtlxColour::shared(OCIO_NAMESPACE::ConstConfigRcPtr(), "ACEScg"));
+
+    EXPECT_TRUE(translation.untranslatable.empty());
+}
+
 TEST(MtlxColourTranslator, ImageKeepsItsSpaceAsAnOcioName)
 {
     HdMaterialNetwork2 network = surfaceNetwork(std::string());

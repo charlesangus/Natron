@@ -313,8 +313,8 @@ struct RenderTrace {
  **/
 PXR_NS::GfVec2d shutterInterval(const Request& request) WARN_UNUSED_RETURN;
 
-// The Request::mtlxColour of project: its OCIO config and working space. Null without a project or
-// a config.
+// The Request::mtlxColour of project: its OCIO config and working space. Null without a project; a project
+// with no usable config gives an invalid colour that fails every tagged colour.
 std::shared_ptr<const MtlxColour> mtlxColourOf(const Project* project) WARN_UNUSED_RETURN;
 
 // Whether request's delegate blurs the camera's motion within shutterInterval(request).

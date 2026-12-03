@@ -40,11 +40,13 @@
 #define NATRON_MTLXSCENEINDEX_CPP_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/base/tf/diagnostic.h>
 #include <pxr/base/tf/token.h>
 #include <pxr/imaging/hd/dataSource.h>
 #include <pxr/imaging/hd/dataSourceLocator.h>
 #include <pxr/imaging/hd/dataSourceMaterialNetworkInterface.h>
 #include <pxr/imaging/hd/materialSchema.h>
+#include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/imaging/hd/tokens.h>
 #ifdef NATRON_MTLXSCENEINDEX_CPP_RESTORE_EMIT
@@ -153,7 +155,12 @@ struct MtlxSceneIndexState {
             std::shared_ptr<MtlxDiagnosticsSink> to;
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                to = sink;
+                // An eviction that ran during the translation has already told the sink this
+                // material has no report; a late one would bring it back for good.
+                const auto current = entries.find(path);
+                if ((current != entries.end()) && (current->second == entry)) {
+                    to = sink;
+                }
             }
             if (to) {
                 to->translated(entry->report);
@@ -175,12 +182,10 @@ struct MtlxSceneIndexState {
             HdDataSourceMaterialNetworkInterface network(path, mtlx, prim);
             translation = translator.translateInPlace(&network);
             entry.network = network.Finish();
-        } catch (const std::exception& e) {
+        } catch (...) {
             translation = MtlxTranslation();
-            translation.untranslatable.push_back(MtlxUntranslatable { MtlxUntranslatable::Reason::BadGraph, path.GetString(), std::string(), e.what() });
-            HdDataSourceMaterialNetworkInterface fallback(path, mtlx, prim);
-            MtlxTranslator::write(backend->fallback(), &fallback);
-            entry.network = fallback.Finish();
+            translation.untranslatable.push_back(MtlxUntranslatable { MtlxUntranslatable::Reason::BadGraph, path.GetString(), std::string(), failureText() });
+            entry.network = fallbackNetwork(path, mtlx, prim);
         }
         // A material with no terminal renders the fallback too, and must say so like any other.
         if (!translation.translated() && translation.untranslatable.empty()) {
@@ -193,15 +198,68 @@ struct MtlxSceneIndexState {
         entry.ready.store(true, std::memory_order_release);
     }
 
-    void evict(const std::vector<SdfPath>& paths)
+    static std::string failureText()
+    {
+        try {
+            throw;
+        } catch (const std::exception& e) {
+            return e.what();
+        } catch (...) {
+            return "unknown error";
+        }
+    }
+
+    // The fallback write itself can throw, and call_once would then run the translation again on
+    // every Get; an empty network still completes the entry.
+    HdContainerDataSourceHandle fallbackNetwork(const SdfPath& path,
+                                                const HdContainerDataSourceHandle& mtlx,
+                                                const HdContainerDataSourceHandle& prim) const
+    {
+        try {
+            HdDataSourceMaterialNetworkInterface fallback(path, mtlx, prim);
+            MtlxTranslator::write(backend->fallback(), &fallback);
+
+            return fallback.Finish();
+        } catch (...) {
+            return HdRetainedContainerDataSource::New();
+        }
+    }
+
+    std::shared_ptr<MtlxDiagnosticsSink> currentSink() const
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        return sink;
+    }
+
+    // What the sink has for a material that stops producing a report must go with its entry, whatever
+    // took the entry: a re-translation reports again.
+    void forget(const std::vector<SdfPath>& paths) const
     {
         if (paths.empty()) {
             return;
         }
+        if (const std::shared_ptr<MtlxDiagnosticsSink> to = currentSink()) {
+            for (const SdfPath& path : paths) {
+                to->removed(path);
+            }
+        }
+    }
+
+    std::vector<SdfPath> evict(const std::vector<SdfPath>& paths)
+    {
+        std::vector<SdfPath> evicted;
+        if (paths.empty()) {
+            return evicted;
+        }
         std::lock_guard<std::mutex> lock(mutex);
         for (const SdfPath& path : paths) {
-            entries.erase(path);
+            if (entries.erase(path) != 0) {
+                evicted.push_back(path);
+            }
         }
+
+        return evicted;
     }
 
     std::vector<SdfPath> evictAtOrBelow(const std::unordered_set<SdfPath, SdfPath::Hash>& roots)
@@ -382,6 +440,9 @@ MtlxSceneIndex::registerForRenderers()
                     return input;
                 }
                 EngineScope* const scope = activeScope;
+                if (!scope) {
+                    TF_WARN("MaterialX scene index '%s' built outside an EngineScope: colours are not converted and its diagnostics are not collected", renderInstanceId.c_str());
+                }
                 const MtlxSceneIndexRefPtr index = New(input, std::move(backend), scope ? scope->_colour : nullptr, renderInstanceId);
                 if (scope) {
                     scope->_instanceIds.push_back(renderInstanceId);
@@ -499,6 +560,7 @@ void
 MtlxSceneIndex::setColour(std::shared_ptr<const MtlxColour> colour)
 {
     HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    std::vector<SdfPath> forgotten;
     {
         std::lock_guard<std::mutex> lock(_state->mutex);
         const std::string before = _state->colour ? _state->colour->cacheKey() : std::string();
@@ -509,9 +571,11 @@ MtlxSceneIndex::setColour(std::shared_ptr<const MtlxColour> colour)
         }
         for (const auto& entry : _state->entries) {
             dirtied.emplace_back(entry.first, HdDataSourceLocatorSet(_state->contextLocator));
+            forgotten.push_back(entry.first);
         }
         _state->entries.clear();
     }
+    _state->forget(forgotten);
     if (!dirtied.empty()) {
         _SendPrimsDirtied(dirtied);
     }
@@ -554,7 +618,7 @@ MtlxSceneIndex::_PrimsAdded(const HdSceneIndexBase& /*sender*/,
         for (const HdSceneIndexObserver::AddedPrimEntry& entry : entries) {
             stale.push_back(entry.primPath);
         }
-        _state->evict(stale);
+        _state->forget(_state->evict(stale));
     }
     _SendPrimsAdded(entries);
 }
@@ -568,17 +632,7 @@ MtlxSceneIndex::_PrimsRemoved(const HdSceneIndexBase& /*sender*/,
         for (const HdSceneIndexObserver::RemovedPrimEntry& entry : entries) {
             roots.insert(entry.primPath);
         }
-        const std::vector<SdfPath> evicted = _state->evictAtOrBelow(roots);
-        std::shared_ptr<MtlxDiagnosticsSink> sink;
-        {
-            std::lock_guard<std::mutex> lock(_state->mutex);
-            sink = _state->sink;
-        }
-        if (sink) {
-            for (const SdfPath& path : evicted) {
-                sink->removed(path);
-            }
-        }
+        _state->forget(_state->evictAtOrBelow(roots));
     }
     _SendPrimsRemoved(entries);
 }
@@ -602,7 +656,7 @@ MtlxSceneIndex::_PrimsDirtied(const HdSceneIndexBase& /*sender*/,
             (*extended)[i].dirtyLocators.insert(_state->contextLocator);
         }
     }
-    _state->evict(stale);
+    _state->forget(_state->evict(stale));
     _SendPrimsDirtied(extended ? *extended : entries);
 }
 

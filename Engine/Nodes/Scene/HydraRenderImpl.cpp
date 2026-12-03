@@ -1015,10 +1015,12 @@ newEngine(const UsdImagingGLEngine::Parameters& parameters,
     return engine;
 }
 
-std::string
+const std::string&
 mtlxColourKey(const std::shared_ptr<const MtlxColour>& colour)
 {
-    return colour ? colour->cacheKey() : std::string();
+    static const std::string none;
+
+    return colour ? colour->cacheKey() : none;
 }
 
 // Outside any sync of the engine the indices belong to: a change of colour sends scene notices.
@@ -3798,9 +3800,12 @@ framing(const Request& request)
 std::shared_ptr<const MtlxColour>
 mtlxColourOf(const Project* project)
 {
-    const ProjectColorManagementPtr colour = project ? project->getColorManagement() : ProjectColorManagementPtr();
-    if (!colour) {
+    if (!project) {
         return std::shared_ptr<const MtlxColour>();
+    }
+    const ProjectColorManagementPtr colour = project->getColorManagement();
+    if (!colour) {
+        return MtlxColour::shared(OCIO_NAMESPACE::ConstConfigRcPtr(), std::string());
     }
 
     return MtlxColour::shared(colour->getConfig(), project->getWorkingColorSpace());

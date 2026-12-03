@@ -1,8 +1,10 @@
 # MaterialX
 
-MaterialX materials render in Cycles and MoonRay. Each renderer is given its own
-native nodes: Natron translates the material's MaterialX network when the renderer
-asks for it, and the renderer never sees MaterialX. Storm is not translated. It
+MaterialX materials render in a renderer once it has a translation backend; Cycles
+and MoonRay get theirs in their own milestones, and a renderer without one is not
+translated. A renderer with a backend is given its own native nodes: Natron
+translates the material's MaterialX network when the renderer asks for it, and the
+renderer never sees MaterialX. Storm is not translated. It
 draws MaterialX through USD's own MaterialX support, as authored.
 
 ## Getting a MaterialX material in
@@ -31,7 +33,8 @@ terminal the renderer cannot take makes the material untranslatable.
 
 Translation is per material and on demand, so a scene costs in proportion to the
 materials the renderer asks for. Editing one material re-translates that
-material only; an unchanged network is served from a cache.
+material only. A translation is kept for its prim until that prim is dirtied,
+added again or removed, so a scene that is re-added translates its materials again.
 
 ## Native networks win
 
@@ -50,7 +53,9 @@ material with no MaterialX network is never touched.
   OCIO colour space name, and MaterialX names such as `srgb_texture` map to the
   project config's names.
 - A colour space the project's OCIO config cannot resolve is an error naming
-  it. The material falls back to magenta, as below.
+  it. The material falls back to magenta, as below. A project with no usable OCIO
+  config resolves nothing, so every material that carries a colour space falls
+  back the same way, with "no OCIO config" as the error.
 
 ## Magenta fallback
 

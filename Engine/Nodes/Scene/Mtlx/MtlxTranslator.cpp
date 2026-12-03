@@ -324,6 +324,41 @@ convertValue(const MtlxInputMapping& mapping, MtlxParameter* parameter, std::str
     return true;
 }
 
+// The one place that decides how a nodedef is handled, so translate() and supports() cannot drift.
+struct NodeDefClass {
+    enum class Kind {
+        Emit,
+        Rejected,
+        Graph,
+        NotSupported,
+        NoImplementation
+    };
+
+    Kind kind = Kind::NoImplementation;
+    std::string qualified;
+    MaterialX::NodeGraphPtr graph;
+};
+
+NodeDefClass
+classifyNodeDef(const MtlxBackend& backend, const mx::NodeDefPtr& nodeDef)
+{
+    NodeDefClass result;
+    result.qualified = nodeDef->getQualifiedName(nodeDef->getName());
+    if (backend.mapsDirectly(result.qualified) || backend.isAtomic(result.qualified)) {
+        result.kind = NodeDefClass::Kind::Emit;
+    } else if (backend.rejectsCategory(nodeDef->getNodeString())) {
+        result.kind = NodeDefClass::Kind::Rejected;
+    } else if ((result.graph = MtlxLibrary::graphImplementation(nodeDef))) {
+        result.kind = NodeDefClass::Kind::Graph;
+    } else if (MtlxLibrary::hasImplementation(nodeDef)) {
+        result.kind = NodeDefClass::Kind::NotSupported;
+    } else {
+        result.kind = NodeDefClass::Kind::NoImplementation;
+    }
+
+    return result;
+}
+
 struct Resolved {
     enum class Kind {
         None,
@@ -665,8 +700,9 @@ private:
         }
         entry->nodeDef = nodeDef;
         entry->inProgress = true;
-        const std::string qualified = nodeDef->getQualifiedName(nodeDef->getName());
-        if (_backend.mapsDirectly(qualified) || _backend.isAtomic(qualified)) {
+        const NodeDefClass decision = classifyNodeDef(_backend, nodeDef);
+        const std::string& qualified = decision.qualified;
+        if (decision.kind == NodeDefClass::Kind::Emit) {
             entry->name = uniqueName(nameHint(scope, node));
             _origins[entry->name] = Origin { nodeDef, authoredNode };
             MtlxNode emitted;
@@ -682,10 +718,11 @@ private:
                 }
             }
             _result.nodes[entry->name] = std::move(emitted);
-        } else if (_backend.rejectsCategory(nodeDef->getNodeString())) {
+        } else if (decision.kind == NodeDefClass::Kind::Rejected) {
             report(MtlxUntranslatable::Reason::Rejected, authoredNode, qualified, std::string());
             entry->failed = true;
-        } else if (const mx::NodeGraphPtr graph = MtlxLibrary::graphImplementation(nodeDef)) {
+        } else if (decision.kind == NodeDefClass::Kind::Graph) {
+            const mx::NodeGraphPtr& graph = decision.graph;
             if (scope.depth >= kMaxInlineDepth) {
                 report(MtlxUntranslatable::Reason::BadGraph, authoredNode, qualified, "nodegraphs nest too deeply");
                 entry->failed = true;
@@ -700,7 +737,7 @@ private:
                     entry->inlined->interface[nodeDefInput->getName()] = resolveInput(scope, node, nodeDefInput);
                 }
             }
-        } else if (MtlxLibrary::hasImplementation(nodeDef)) {
+        } else if (decision.kind == NodeDefClass::Kind::NotSupported) {
             report(MtlxUntranslatable::Reason::NotSupported, authoredNode, qualified, std::string());
             entry->failed = true;
         } else {
@@ -781,10 +818,12 @@ private:
                     continue;
                 }
                 if (parameter.type == "filename") {
-                    const std::string name = _colour->resolve(parameter.colorSpace);
+                    std::string error;
+                    const std::string name = _colour->valid() ? _colour->resolve(parameter.colorSpace, &error) : std::string();
                     if (name.empty()) {
                         reportAt(MtlxUntranslatable::Reason::UnknownColourSpace, node.first,
-                                 "input '" + entry.first + "': colour space '" + parameter.colorSpace + "' is not in the OCIO config");
+                                 "input '" + entry.first + "': " + (!_colour->valid() ? _colour->error() : error.empty() ? "colour space '" + parameter.colorSpace + "' is not in the OCIO config"
+                                                                                                                         : error));
                         continue;
                     }
                     parameter.colorSpace = name;
@@ -1030,19 +1069,21 @@ supportOf(const MtlxBackend& backend,
           std::set<std::string>& active,
           int depth)
 {
-    const std::string qualified = nodeDef->getQualifiedName(nodeDef->getName());
-    if (backend.mapsDirectly(qualified) || backend.isAtomic(qualified)) {
+    const NodeDefClass decision = classifyNodeDef(backend, nodeDef);
+    const std::string& qualified = decision.qualified;
+    switch (decision.kind) {
+    case NodeDefClass::Kind::Emit:
         return MtlxSupport { true, std::string() };
-    }
-    if (backend.rejectsCategory(nodeDef->getNodeString())) {
+    case NodeDefClass::Kind::Rejected:
         return MtlxSupport { false, "category '" + nodeDef->getNodeString() + "' is rejected" };
+    case NodeDefClass::Kind::NotSupported:
+        return MtlxSupport { false, "implemented only per shading language, with no mapping" };
+    case NodeDefClass::Kind::NoImplementation:
+        return MtlxSupport { false, "no implementation" };
+    case NodeDefClass::Kind::Graph:
+        break;
     }
-    const mx::NodeGraphPtr graph = MtlxLibrary::graphImplementation(nodeDef);
-    if (!graph) {
-        return MtlxSupport { false,
-                             MtlxLibrary::hasImplementation(nodeDef) ? "implemented only per shading language, with no mapping"
-                                                                     : "no implementation" };
-    }
+    const mx::NodeGraphPtr& graph = decision.graph;
     const auto known = memo.find(qualified);
     if (known != memo.end()) {
         return known->second;

@@ -52,8 +52,9 @@ public:
 
     /**
      * @brief An instance for config and workingSpace, the same one as the last call's when both are
-     * the same, so its converters are made once rather than for every render. Null for a null
-     * config. MT-safe.
+     * the same, so its converters are made once rather than for every render. A null
+     * config gives an invalid instance, which converts nothing and fails every tagged colour with error() == "no OCIO config".
+     * MT-safe.
      **/
     static std::shared_ptr<const MtlxColour> shared(const OCIO_NAMESPACE::ConstConfigRcPtr& config,
                                                     const std::string& workingSpace);
@@ -90,8 +91,9 @@ public:
 
     /**
      * @brief The config's name for a MaterialX colour space, or an empty string when the config has none.
+     * When OCIO throws, the text goes to *error if given.
      **/
-    std::string resolve(const std::string& materialXName) const;
+    std::string resolve(const std::string& materialXName, std::string* error = nullptr) const;
 
     /**
      * @brief Converts rgb, three floats, from the named MaterialX colour space into the working space.

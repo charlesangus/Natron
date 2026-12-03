@@ -10,7 +10,7 @@ struct CryptomatteParams
     uint tileWidth;
     uint filmWidth;
     uint filmHeight;
-    uint slots;
+    uint slotCount;
     uint padding;
 };
 
@@ -18,7 +18,7 @@ struct CryptomatteParams
 [[vk::binding(1, 0)]] StructuredBuffer<float> weights;
 [[vk::binding(2, 0)]] StructuredBuffer<uint> ids;
 // Per pixel, slots pairs of an id and the bits of the weight it has gathered; id 0 is an empty slot.
-[[vk::binding(3, 0)]] RWStructuredBuffer<uint> slots;
+[[vk::binding(3, 0)]] RWStructuredBuffer<uint> slotTable;
 // Per pixel, the weight of every sample of positive weight, misses included, which the ids' weights are coverages of.
 [[vk::binding(4, 0)]] RWStructuredBuffer<float> totals;
 [[vk::push_constant]] ConstantBuffer<CryptomatteParams> params;
@@ -31,38 +31,38 @@ struct CryptomatteParams
  **/
 void gather(uint first, uint id, float weight)
 {
-    uint empty = params.slots;
-    uint lightest = params.slots;
+    uint empty = params.slotCount;
+    uint lightest = params.slotCount;
     float lightestWeight = 0.0;
 
-    for (uint slot = 0; slot < params.slots; ++slot) {
+    for (uint slot = 0; slot < params.slotCount; ++slot) {
         const uint at = first + 2 * slot;
-        const uint held = slots[at];
+        const uint held = slotTable[at];
 
         if (held == id) {
-            slots[at + 1] = asuint(asfloat(slots[at + 1]) + weight);
+            slotTable[at + 1] = asuint(asfloat(slotTable[at + 1]) + weight);
             return;
         }
         if (held == 0) {
-            if (empty == params.slots)
+            if (empty == params.slotCount)
                 empty = slot;
             continue;
         }
 
-        const float heldWeight = asfloat(slots[at + 1]);
+        const float heldWeight = asfloat(slotTable[at + 1]);
 
-        if (lightest == params.slots || heldWeight < lightestWeight) {
+        if (lightest == params.slotCount || heldWeight < lightestWeight) {
             lightest = slot;
             lightestWeight = heldWeight;
         }
     }
 
-    const uint taken = (empty != params.slots) ? empty : ((lightest != params.slots && lightestWeight < weight) ? lightest : params.slots);
+    const uint taken = (empty != params.slotCount) ? empty : ((lightest != params.slotCount && lightestWeight < weight) ? lightest : params.slotCount);
 
-    if (taken == params.slots)
+    if (taken == params.slotCount)
         return;
-    slots[first + 2 * taken] = id;
-    slots[first + 2 * taken + 1] = asuint(weight);
+    slotTable[first + 2 * taken] = id;
+    slotTable[first + 2 * taken + 1] = asuint(weight);
 }
 
 [shader("compute")]
@@ -87,5 +87,5 @@ void utilityCryptomatte(uint3 id : SV_DispatchThreadID)
     totals[pixel] += weight;
     if (hitGeometry[id.x] == kNoHit || ids[id.x] == 0)
         return;
-    gather(pixel * params.slots * 2, ids[id.x], weight);
+    gather(pixel * params.slotCount * 2, ids[id.x], weight);
 }

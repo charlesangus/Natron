@@ -137,7 +137,7 @@ UtilityCryptomatte::UtilityCryptomatte(std::uint32_t depth)
 }
 
 std::uint32_t
-UtilityCryptomatte::slots() const
+UtilityCryptomatte::slotCount() const
 {
     return 2 * _depth;
 }
@@ -155,7 +155,7 @@ UtilityCryptomatte::bind(std::size_t level,
 
     const std::size_t pixels = static_cast<std::size_t>(at.width) * at.height;
 
-    at.slots.assign(pixels * slots() * 2, 0u);
+    at.slotTable.assign(pixels * slotCount() * 2, 0u);
     at.totals.assign(pixels, 0.f);
 }
 
@@ -203,8 +203,8 @@ UtilityCryptomatte::gather(const WavefrontTile& tile)
         params.tileWidth = static_cast<std::uint32_t>(tile.rect.width);
         params.filmWidth = at.width;
         params.filmHeight = at.height;
-        params.slots = slots();
-        runCryptomatteKernel(params, tile.hitGeometry, weights, ids, at.slots.data(), at.totals.data());
+        params.slotCount = slotCount();
+        runCryptomatteKernel(params, tile.hitGeometry, weights, ids, at.slotTable.data(), at.totals.data());
     }
 }
 
@@ -221,10 +221,10 @@ UtilityCryptomatte::ranks(std::size_t level,
     }
 
     const std::size_t pixel = static_cast<std::size_t>(y) * at.width + x;
-    const std::uint32_t* held = at.slots.data() + pixel * slots() * 2;
+    const std::uint32_t* held = at.slotTable.data() + pixel * slotCount() * 2;
     const float total = at.totals[pixel];
 
-    for (std::uint32_t slot = 0; slot < slots(); ++slot) {
+    for (std::uint32_t slot = 0; slot < slotCount(); ++slot) {
         if (held[2 * slot] != 0) {
             ranked.emplace_back(held[2 * slot], slotWeight(held[2 * slot + 1]));
         }
@@ -280,7 +280,7 @@ void
 UtilityCryptomatte::reset()
 {
     for (Level& level : _levels) {
-        std::fill(level.slots.begin(), level.slots.end(), 0u);
+        std::fill(level.slotTable.begin(), level.slotTable.end(), 0u);
         std::fill(level.totals.begin(), level.totals.end(), 0.f);
     }
 }

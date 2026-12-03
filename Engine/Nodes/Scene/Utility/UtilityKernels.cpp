@@ -117,7 +117,7 @@ struct CryptomatteGlobals {
     KernelBuffer hitGeometry;
     KernelBuffer weights;
     KernelBuffer ids;
-    KernelBuffer slots;
+    KernelBuffer slotTable;
     KernelBuffer totals;
     const NATRON_NAMESPACE::KernelCryptomatteParams* params;
 };
@@ -358,7 +358,7 @@ runCryptomatteKernel(const KernelCryptomatteParams& params,
                      const std::uint32_t* hitGeometry,
                      const float* weights,
                      const std::uint32_t* ids,
-                     std::uint32_t* slots,
+                     std::uint32_t* slotTable,
                      float* totals)
 {
     const std::size_t count = params.count;
@@ -373,7 +373,7 @@ runCryptomatteKernel(const KernelCryptomatteParams& params,
         { hitGeometry, count },
         { weights, count },
         { ids, count },
-        { slots, pixels * params.slots * 2 },
+        { slotTable, pixels * params.slotCount * 2 },
         { totals, pixels },
         &params,
     };

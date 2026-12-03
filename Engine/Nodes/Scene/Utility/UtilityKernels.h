@@ -281,7 +281,7 @@ struct KernelCryptomatteParams {
     std::uint32_t tileWidth;
     std::uint32_t filmWidth;
     std::uint32_t filmHeight;
-    std::uint32_t slots;
+    std::uint32_t slotCount;
     std::uint32_t padding;
 };
 
@@ -573,13 +573,13 @@ void runShadeLightsKernel(const KernelShadeLightsParams& params,
 /**
  * @brief Runs the C++ build of Cryptomatte.slang over a tile's params.count samples: each of positive filter
  * weight adds it to its pixel's totals and, when it hit something with a nonzero id, to that id's slot of the pixel's
- * params.slots in slots, as (id, the weight's bits) pairs. MT-safe for tiles that do not overlap.
+ * params.slotCount in slotTable, as (id, the weight's bits) pairs. MT-safe for tiles that do not overlap.
  **/
 void runCryptomatteKernel(const KernelCryptomatteParams& params,
                           const std::uint32_t* hitGeometry,
                           const float* weights,
                           const std::uint32_t* ids,
-                          std::uint32_t* slots,
+                          std::uint32_t* slotTable,
                           float* totals);
 
 NATRON_NAMESPACE_EXIT

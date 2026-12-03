@@ -101,13 +101,13 @@ private:
         std::vector<std::pair<UtilityRenderBuffer*, unsigned int>> layers;
         unsigned int width = 0;
         unsigned int height = 0;
-        // Per pixel, slots() (id, weight bits) pairs, as Kernels/Cryptomatte.slang keeps them.
-        std::vector<std::uint32_t> slots;
+        // Per pixel, slotCount() (id, weight bits) pairs, as Kernels/Cryptomatte.slang keeps them.
+        std::vector<std::uint32_t> slotTable;
         // Per pixel, the weight of all its samples.
         std::vector<float> totals;
     };
 
-    std::uint32_t slots() const;
+    std::uint32_t slotCount() const;
 
     const std::uint32_t _depth;
     std::array<Level, kUtilityCryptomatteLevels> _levels;

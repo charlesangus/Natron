@@ -113,8 +113,9 @@ std::vector<std::string> authoredSurfaceTargets(const NodePtr& result);
  * looked up in map. Each mapped input is authored from its knob, sampled per frame of edit when
  * it is animated; an attribute fed by a texture the map knows becomes a UsdUVTexture reading
  * the texture's file, or the natron:// image of the builder Input in textures that feeds it, and
- * an alpha output on opacity reads the texture's alpha. Any other connection is left out and the
- * knob's value used. A shader the map does not know gives a flat colour and a warning naming it.
+ * an alpha output on opacity reads the texture's alpha. An attribute a shader Parameter feeds
+ * takes the Parameter's value, unless the material refuses that connection
+ * (ShaderAuthoring::parameterFeeds()). Any other connection is left out and the knob's value used. A shader the map does not know gives a flat colour and a warning naming it.
  *
  * Nothing is authored when target's surface terminal is empty. With a null stage only the
  * warnings are gathered. Appends each warning to *warnings once. Returns false with

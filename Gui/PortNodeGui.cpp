@@ -871,8 +871,10 @@ PortNodeGui::createGui()
             }
             _drawnUpstreams[inputNb] = upstream;
         });
-        if (isMissingPlugin()) {
-            // A missing plug-in's outputs are only known from the nodes reading them.
+        const NetworkNode* network = dynamic_cast<const NetworkNode*>(node->getEffectInstance().get());
+        // A missing plug-in's outputs are only known from the nodes reading them; varying outputs
+        // follow the node's knobs.
+        if (isMissingPlugin() || (network && network->hasVaryingOutputs())) {
             QObject::connect(node.get(), &Node::outputsChanged, this, [this]() {
                 refreshPorts();
                 refreshDownstreamPipes();

@@ -46,6 +46,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/Shaders/PreviewTranslation.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/Nodes/Scene/USDMaterialBuilder.h"
 #include "Engine/Project.h"
 
@@ -495,4 +496,53 @@ TEST_F(ShaderPreviewTranslationTest, ANullStageGathersWarningsOnly)
                                                   PXR_NS::SdfPath(kMaterialPath), nullptr, ShaderAuthoring::InputTextures(), &_warnings, &error))
         << error;
     EXPECT_TRUE(hasWarningContaining(_warnings, holdout->getScriptName_mt_safe()));
+}
+
+TEST_F(ShaderPreviewTranslationTest, ThePreviewReadsAParameterFeedingAShader)
+{
+    NodePtr bsdf = create("cycles_principled_bsdf");
+    NodePtr tint = create(PLUGINID_NATRON_SHADERPARAMETER);
+    NodePtr level = create(PLUGINID_NATRON_SHADERPARAMETER);
+    ASSERT_TRUE(_output && bsdf && tint && level && _stage);
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+    KnobChoicePtr tintType = attributeKnob<KnobChoice>(tint, kShaderParameterParamType);
+    KnobColorPtr tintValue = attributeKnob<KnobColor>(tint, kShaderParameterParamColorValue);
+    KnobDoublePtr levelValue = attributeKnob<KnobDouble>(level, kShaderParameterParamFloatValue);
+    ASSERT_TRUE(tintType && tintValue && levelValue);
+    tintType->setValue((int)ShaderParameterType::Color);
+    tintValue->setValue(0.9, ViewSpec::all(), 0);
+    tintValue->setValue(0.2, ViewSpec::all(), 1);
+    tintValue->setValue(0.1, ViewSpec::all(), 2);
+    levelValue->setValue(0.65);
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("base_color"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("roughness"));
+    ASSERT_TRUE(connectShaderPort(tint, bsdf, "base_color"));
+    ASSERT_TRUE(connectShaderPort(level, bsdf, "roughness"));
+
+    ASSERT_TRUE(author(kShaderTargetCycles));
+    EXPECT_EQ(PXR_NS::GfVec3f(0.9f, 0.2f, 0.1f), colorInput("diffuseColor"));
+    EXPECT_FLOAT_EQ(0.65f, floatInput("roughness"));
+}
+
+TEST_F(ShaderPreviewTranslationTest, ThePreviewKeepsTheShadersValueWhereAParameterIsRefused)
+{
+    NodePtr bsdf = create("cycles_principled_bsdf");
+    NodePtr level = create(PLUGINID_NATRON_SHADERPARAMETER);
+    ASSERT_TRUE(_output && bsdf && level && _stage);
+    ASSERT_TRUE(connectShaderPort(bsdf, _output, "cycles_surface"));
+    KnobColorPtr baseColor = attributeKnob<KnobColor>(bsdf, "base_color");
+    KnobDoublePtr levelValue = attributeKnob<KnobDouble>(level, kShaderParameterParamFloatValue);
+    ASSERT_TRUE(baseColor && levelValue);
+    baseColor->setValue(0.8, ViewSpec::all(), 0);
+    baseColor->setValue(0.4, ViewSpec::all(), 1);
+    baseColor->setValue(0.2, ViewSpec::all(), 2);
+    levelValue->setValue(0.65);
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("base_color"));
+    ASSERT_TRUE(shaderEffect(bsdf)->showPort("roughness"));
+    ASSERT_TRUE(connectShaderPort(level, bsdf, "base_color"));
+    ASSERT_TRUE(connectShaderPort(level, bsdf, "roughness"));
+
+    ASSERT_TRUE(author(kShaderTargetCycles));
+    EXPECT_EQ(PXR_NS::GfVec3f(0.8f, 0.4f, 0.2f), colorInput("diffuseColor"));
+    EXPECT_FLOAT_EQ(0.65f, floatInput("roughness"));
 }

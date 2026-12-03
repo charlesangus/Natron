@@ -50,6 +50,7 @@
 #include "Engine/Nodes/Scene/Shaders/ShaderAuthoring.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderManifest.h"
 #include "Engine/Nodes/Scene/Shaders/ShaderOutput.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -317,6 +318,24 @@ knobComponent(const KnobIPtr& knob,
     return 0.;
 }
 
+// The knob attribute's preview value comes from when upstream feeds it: the value of a Parameter,
+// which the renderers read through the material's input, else valueKnob().
+KnobIPtr
+upstreamValueKnob(const NodePtr& upstream,
+                  const NetworkNode& network,
+                  const std::string& attribute)
+{
+    const EffectInstancePtr effect = upstream ? upstream->getEffectInstance() : EffectInstancePtr();
+    const ShaderParameter* parameter = dynamic_cast<const ShaderParameter*>(effect.get());
+    // A Parameter the material does not connect leaves the shader its own value there too.
+    if (!parameter || !ShaderAuthoring::parameterFeeds(upstream, network, attribute)) {
+        return valueKnob(network, attribute);
+    }
+    const KnobIPtr control = parameter->getBuilderControl();
+
+    return control ? control : parameter->getValueKnob();
+}
+
 bool
 isNumeric(const KnobIPtr& knob)
 {
@@ -433,7 +452,7 @@ public:
                     continue;
                 }
             }
-            if (!authorKnob(rule, valueKnob(network, rule.from), scale, errorMessage)) {
+            if (!authorKnob(rule, upstreamValueKnob(upstream, network, rule.from), scale, errorMessage)) {
                 return false;
             }
         }

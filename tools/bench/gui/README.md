@@ -139,6 +139,68 @@ The `tabMenu*` stages are timed by wrapping the Python functions from the bench 
 need no Natron support and only exist while the op's setup has run. `launch`'s time does not
 include the C++ side of `TabMenuBridge::launch`: building the context and calling it.
 
+## Panel build
+
+```
+tools/bench/gui/run.sh --xvfb --preset create --ops open_panel --sizes 0 --stages [--appimage PATH]
+tools/bench/gui/run.sh --host --appimage PATH --preset create --ops open_panel --sizes 0 --stages
+```
+
+`open_panel` runs only when named. For each plug-in of `GUI_BENCH_PANEL_PLUGINS` (default Blur,
+Merge, Grade, Roto, Transform, USDCamera and USDRenderSettings, the last holding the Cycles
+delegate's settings), `GUI_BENCH_PANEL_REPS` times (default 10), a rep creates the node through
+Python, which builds no panel (untimed, checked), closes every panel and selects the node. It then
+invokes `showSelectedNodeSettingsPanel` on the graph and waits for a paint inside the shown
+`NodeSettingsPanel`, settling as the creation ops do. The rep destroys the node afterwards, so every
+open builds a new panel. A plug-in that is not registered is listed in `missing_plugins`.
+
+The record's `panels` holds per plug-in `build_ms` (the open call itself, median and max),
+`paint_ms` (from the open to the settled paint, the figure `budget_ms`, 16, applies to), and with
+`--stages` `stages_ms` (each stage in that span) and `knob_types` (per knob type: rows in the
+panel, the median total over reps and the median per row). `knob_types_ms` pools every row of
+every panel per knob type with its per-row median and 90th percentile. The run's log prints the
+same, each panel's stages and knob types sorted by cost. The record's own `median_ms` mixes the
+plug-ins and is not the figure to read.
+
+| Stage | Span |
+|---|---|
+| `panelBuildKnobs` | Every knob row and the pages' enabledness and current page, in `initializeKnobs`. |
+| `panelKnob:<type>` | One knob row of that type (`KnobDouble`, `KnobChoice`, ...), without a group's children. |
+| `panelKnobInit` | Creating the row's `KnobGui`, inside `panelKnob:<type>`. |
+| `panelKnobLabel` | The row's label. |
+| `panelKnobWidgets` | The row's widgets, `KnobGui::createGUI`. |
+| `panelKnobLayout` | Putting the row in its page's layout. |
+| `panelKnobSecret` | Hiding a secret row. |
+| `panelKnobsInitialized` | `onKnobsInitialized`: the panels and interfaces set up after the rows. |
+| `panelInitRoto` | The Roto panel, inside `panelKnobsInitialized`. |
+| `panelInitTracker` | The Tracker panel. |
+| `panelInitExtra` | The multi-instance interface. |
+| `panelInitPyPlug` | Disabling the interface of a node inside an unedited PyPlug. |
+| `knobToolTip` | Building one row's tooltip text, wherever it is asked for. |
+| `panelDock` | Adding the complete panel to the properties bin and showing it. |
+| `panelDockInsert` | Putting the panel in the properties bin's layout, inside `panelDock`. |
+| `panelDockPolish` | Resolving the style of every widget of the panel before it is shown, inside `panelDock`. |
+| `panelDockShow` | Showing the panel and its rows, inside `panelDock`. |
+| `panelLayout` | One layout pass of the panel. |
+| `panelFirstPaint` | The panel's first paint, from its paint event until the event loop is back: every widget of that frame plus the flush. |
+| `panelBuildTail` | What the panel build runs after the rows and the dock: the viewer interface, curve and dope sheet editors. |
+
+## Panel floor
+
+```
+Natron tools/bench/gui/panel_floor.py
+```
+
+`panel_floor.py` runs without the harness, on a real display or under Xvfb. For each plug-in of
+`PANEL_FLOOR_PLUGINS` (default Blur, Grade, Merge, Transform) it opens the real panel
+`PANEL_FLOOR_REPS` times (default 10), then copies the panel's widget tree into plain Qt widgets
+(each Natron widget as the first standard class it derives from, with its texts, sizes, size
+policies, layouts, dynamic properties and object name) and builds, shows and paints the copy in the
+panel's place, first under the app stylesheet and then with none. It prints the medians, 90th
+percentiles and maxima of each, with the widget counts, and writes them to `PANEL_FLOOR_OUT`
+(default `~/natron-panel-floor.txt`). Natron quits afterwards unless `PANEL_FLOOR_EXIT=0`. The copy
+is made from Python, so its times bound from above what Qt alone needs.
+
 ## The two modes
 
 **`--xvfb`: regressions only.** This runs `build/release/App/Natron`, or `--appimage PATH`, in the
@@ -420,6 +482,70 @@ pass, the interacts of every node drawn over the image:
 The stamps are on `steady_clock` too. The GL queue is finished on both sides of the pass, so the
 duration includes the GPU work the overlays queued, not just the time to issue it; that wait is
 only paid while the variable is set.
+
+## Utility driver
+
+```
+tools/bench/gui/run.sh --host --driver utility --appimage Natron-x86_64.AppImage
+UTILITY_BENCH_EDITS=5 tools/bench/gui/run.sh --xvfb --driver utility    # checks the driver, times nothing useful
+```
+
+Times Natron Utility in Raster mode as the viewer sees it: a USDRender of an emissive projected
+card at 1920x1080, Raster Samples 1 and 16, into Viewer1 with Full Frame on, so every frame is the
+whole image at full resolution. Each edit moves the camera through a USDEditTransform to a position it
+has never held, and is timed from the knob change to the first and the last viewer frame it brings.
+The result is `<UTC>-<host>-<mode>-utility.jsonl`; its directory also holds
+`utility-profile.jsonl` (`NATRON_UTILITY_PROFILE`, whose `viewer_frame` and `hydra_profile`
+records the driver reads back) and `render-profile.jsonl.<pid>` (`NATRON_RENDER_PROFILE`, for the
+USDRender's placement), and `nvidia_smi.csv` when the host has `nvidia-smi` (the GPU's graphics and
+memory clocks and power state every 100 ms). `run.sh` passes every `UTILITY_BENCH_*` variable, `NATRON_GPU` and
+`NATRON_VIEWER_HANDOFF` into the container.
+
+Under Xvfb the viewer has no device hand-off and the device is lavapipe, so the target only means
+something on a hardware GPU with a real X server. Run it on a cloud VM:
+
+```
+V=~/.claude/skills/cloud-gpu/vast.sh
+$V run --upload Natron-x86_64.AppImage --upload tools/bench=tools/bench --upload Tests/gui=Tests/gui -- \
+    'bash tools/bench/gui/run.sh --host --driver utility --appimage "$PWD/Natron-x86_64.AppImage" --out "$PWD/out"'
+```
+
+One `frame` record per timed edit, one `summary` record per pass count. A summary's `headline`
+names what its `median_ms` and `p95_ms` are of: `first_ms` past one pass, the edit to the first
+pass an interactive edit waits for, else `last_ms`, the edit to the frame the viewer settles on;
+`last_median_ms` and `last_p95_ms` always hold `last_ms`'s. `meets_target` and `meets_stretch`
+compare the median with 50 ms and 33 ms. It also carries `first_median_ms`,
+`hydra_median_ms` and `hydra_mean_ms` (per HydraRender call kind and stage, `render.raster`, `device_window.map_aov` and so
+on), `rungs` (the viewer's hand-off rungs), `device_color_edits` (edits whose last frame reached
+the viewer as a device root), `fallback_edits` (a device root drawn from a download instead),
+`downloads` and `pick_readbacks` (counted by the renderer over the timed edits), and `placement`
+(USDRender tasks on the gpu and the cpu), and `segment_median_ms`: from the profile's `stamp` and
+`span` records, each step of an edit (`to_viewer_request`, `to_task_graph_build`, `to_prepare_render`,
+`to_hydra`, `to_viewer_frame`, `to_viewer_paint` and so on, each from the step before) and each span's
+total (`prepare_render_ms`, `task_graph_build_ms`, `settings_summary_ms`, `rod_lookup_ms`,
+`request_pass_ms`, `setup_read_ms`, `setup_camera_ms`, ...), and `segment_spans`: per step, the
+innermost span its end falls inside (`"inside viewer_prepare"`) or `"outside any span"`, which says
+where a step's time went when its name only says where it ended. With `nvidia-smi`, each `frame`
+record has `pstate` (the GPU's power state at the edit's last frame), `pstates` and `gpu_mhz` over
+the edit, and the summary counts the edits per power state in `pstates`.
+
+With `UTILITY_BENCH_DRAG_MS` set (33 for 30 fps), each pass count then drags: an edit every
+`UTILITY_BENCH_DRAG_MS` whatever the viewer shows, `UTILITY_BENCH_DRAG_EDITS` (90) of them, the first
+`UTILITY_BENCH_DRAG_WARMUPS` (15) untimed. A frame is taken to show the last edit made before the
+latest `task_graph_build` span that ended before it, and an edit's `latency_ms` runs to the first
+frame showing it or a later edit. Each timed edit has a `drag_edit` record; the drag's summary
+(`op` ending in `_drag`) has `median_ms` and `p95_ms` of the latency, `fps` (frames a second that
+showed a newer edit), `frame_rate` (every viewer frame) and `unshown_edits`. `UTILITY_BENCH_EDITS=0`
+runs the drag alone.
+
+The run ends with one `NOTE utility raster ...` line per pass count, and one per drag, in
+`results.txt`. Knobs: `UTILITY_BENCH_MODE` (`raster`, or `ray` to sweep Pixel Samples instead of Raster Samples; records carry
+`render_mode` and Ray ops are named `utility_ray_<n>p`), `UTILITY_BENCH_PASSES`, `UTILITY_BENCH_EDITS` (30),
+`UTILITY_BENCH_WARMUPS` (3), `UTILITY_BENCH_QUIET_MS` (400), `UTILITY_BENCH_NUDGE` (`camera` or
+`seed`), `UTILITY_BENCH_SIZE`, `UTILITY_BENCH_DEVICE`, `UTILITY_BENCH_TARGET_MS`,
+`UTILITY_BENCH_STRETCH_MS`, `UTILITY_BENCH_DRAG_MS` (0), `UTILITY_BENCH_DRAG_EDITS`,
+`UTILITY_BENCH_DRAG_WARMUPS`. An edit that brings no viewer frame, a drag none of whose timed edits
+brings one, or a Raster render that falls back to Ray, fails the run.
 
 ## Comparing
 

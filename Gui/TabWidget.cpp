@@ -62,6 +62,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Gui/CurveEditor.h"
 #include "Gui/DopeSheetEditor.h"
 #include "Gui/FloatingWidget.h"
+#include "Gui/GeoSpreadsheetPanel.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/GuiApplicationManager.h"
@@ -448,6 +449,7 @@ TabWidget::createMenu(const QPoint& globalPos)
     menu.addAction( tr("Progress Panel here"), this, SLOT(moveProgressPanelHere()) );
     menu.addAction(tr("Scene Graph here"), this, SLOT(moveSceneGraphHere()));
     menu.addAction(tr("New Scene Graph"), this, SLOT(newSceneGraphHere()));
+    menu.addAction(tr("Geometry Spreadsheet here"), this, SLOT(moveGeoSpreadsheetHere()));
 
     std::map<NATRON_PYTHON_NAMESPACE::PyPanel*, std::string> userPanels = _imp->gui->getPythonPanels();
     if ( !userPanels.empty() ) {
@@ -708,7 +710,8 @@ TabWidget::floatPane(QPoint* position)
         parent = parent->parentWidget();
     }
 
-
+    // Read the size before closing the splitter: the relayout can shrink this pane below its toolbars.
+    const QSize dockedSize = size();
     FloatingWidget* floatingW = new FloatingWidget(_imp->gui, _imp->gui);
     Splitter* parentSplitter = dynamic_cast<Splitter*>( parentWidget() );
     //setParent(0);
@@ -716,8 +719,7 @@ TabWidget::floatPane(QPoint* position)
         closeSplitterAndMoveOtherSplitToParent(parentSplitter);
     }
 
-
-    floatingW->setWidget(this);
+    floatingW->setWidget(this, dockedSize);
 
     if (position) {
         floatingW->move(*position);
@@ -886,6 +888,12 @@ void
 TabWidget::moveSceneGraphHere()
 {
     moveTab(_imp->gui->getSceneGraphPanel(), _imp->gui->getSceneGraphPanel(), this);
+}
+
+void
+TabWidget::moveGeoSpreadsheetHere()
+{
+    moveTab(_imp->gui->getGeoSpreadsheetPanel(), _imp->gui->getGeoSpreadsheetPanel(), this);
 }
 
 void

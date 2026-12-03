@@ -48,6 +48,7 @@
 #include "Engine/Nodes/Scene/MoonRaySettings.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/RenderSettingsPrim.h"
+#include "Engine/Nodes/Scene/UtilitySettings.h"
 
 #include <pxr/base/gf/vec2d.h>
 #include <pxr/base/gf/vec2i.h>
@@ -403,6 +404,25 @@ const char* const kClassifiedOrder[] = {
     "sampling", "denoise", "bounces", "clamping", "lights", "volumes", "pathGuiding", "filtering", "motion", "performance", "logging"
 };
 
+// What a delegate's own setting name does not say: the tooltips of the Storm volume settings, whose
+// descriptors carry only a name. Any other key keeps the name it was declared with.
+std::string
+descriptorTooltip(const std::string& key,
+                  const std::string& declaredName)
+{
+    if (key == "volumeRaymarchingStepSize") {
+        return "How far apart the samples are along a ray through a volume in the viewer. Lower shows finer detail and thin wisps and takes longer; higher is faster and coarser, and can step over thin features.";
+    }
+    if (key == "volumeRaymarchingStepSizeLighting") {
+        return "How far apart the samples are along the rays that light a volume in the viewer. Lower gives smoother, more accurate shading and takes longer; higher is faster and coarser.";
+    }
+    if (key == "volumeMaxTextureMemoryPerField") {
+        return "The most memory, in megabytes, that one volume field may take as a texture in the viewer. A field that needs more is shown at a lower resolution, and the node warns when that happens. A field prim's own textureMemory attribute overrides this for that field. Only the Storm preview is affected: Cycles and MoonRay renders use the full-resolution grids.";
+    }
+
+    return declaredName;
+}
+
 const char*
 classifiedTooltip(const std::string& group)
 {
@@ -576,6 +596,8 @@ RenderSettingsKnobs::curatedFor(const std::string& rendererId)
         return &CyclesSettings::curated();
     } else if (MoonRayAovs::isMoonRay(rendererId)) {
         return &MoonRaySettings::curated();
+    } else if (rendererId == kRenderDelegateUtilityId) {
+        return &UtilitySettings::curated();
     }
 
     return nullptr;
@@ -834,7 +856,7 @@ RenderSettingsKnobs::labelFromScriptName(const std::string& scriptName,
         }
         words.back() += c;
     }
-    static const char* const acronyms[] = { "AA", "AO", "BSDF", "BSSRDF", "FPS", "GI", "GPU", "ID", "MIS", "OIDN", "RDL" };
+    static const char* const acronyms[] = { "AA", "AO", "BSDF", "BSSRDF", "FPS", "GI", "GPU", "ID", "MIS", "OIDN", "RDL", "UDIM", "UV" };
     std::string label;
     for (const std::string& w : words) {
         std::string word = capitalized(w);
@@ -903,6 +925,7 @@ struct RenderSettingsKnobs::Impl {
         std::vector<Choice> choices;
         std::string follows;
         std::vector<EnabledBy> enabledBy;
+        bool hiddenWhenDisabled = false;
         bool inverted = false;
         KnobIWPtr knob;
     };
@@ -1365,6 +1388,7 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         setting.inverted = inverted;
         if (range && disabledReason.empty()) {
             setting.enabledBy = range->enabledBy;
+            setting.hiddenWhenDisabled = range->hiddenWhenDisabled;
         }
         setting.knob = k;
         _imp->byKnob[k.get()] = _imp->settings.size();
@@ -1483,7 +1507,7 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
         first = false;
         for (const Descriptor* d : members->second) {
             std::map<std::string, std::string>::const_iterator off = disabled.find(d->key);
-            addSetting(group, d->key, prefix + capitalized(camelCaseFromKey(d->key, false)), d->name, d->defaultValue, d->defaultValue,
+            addSetting(group, d->key, prefix + capitalized(camelCaseFromKey(d->key, false)), descriptorTooltip(d->key, d->name), d->defaultValue, d->defaultValue,
                        std::vector<Choice>(), std::string(), (off == disabled.end()) ? std::string() : off->second, nullptr);
             handled.insert(d->key);
         }
@@ -1501,9 +1525,20 @@ RenderSettingsKnobs::addRenderer(const std::string& rendererId,
             page->addKnob(other);
         }
         std::map<std::string, std::string>::const_iterator off = disabled.find(d.key);
-        addSetting(other, d.key, prefix + capitalized(camelCaseFromKey(d.key, false)), d.name, d.defaultValue, d.defaultValue,
+        addSetting(other, d.key, prefix + capitalized(camelCaseFromKey(d.key, false)), descriptorTooltip(d.key, d.name), d.defaultValue, d.defaultValue,
                    std::vector<Choice>(), std::string(), (off == disabled.end()) ? std::string() : off->second, nullptr);
         handled.insert(d.key);
+    }
+    // The settings panel shows no tab for a page without knobs.
+    if (page->getChildren().empty()) {
+        KnobStringPtr note = AppManager::createKnob<KnobString>(_imp->holder, std::string());
+        note->setName(prefix + "NoSettings");
+        note->setDefaultValue(pageLabel + " has no settings.");
+        note->setAsLabel();
+        note->setAnimationEnabled(false);
+        note->setEvaluateOnChange(false);
+        note->setIsPersistent(false);
+        page->addKnob(note);
     }
     _imp->renderers.push_back(renderer);
     refreshEnabled();
@@ -1554,7 +1589,11 @@ RenderSettingsKnobs::refreshEnabled()
                 break;
             }
         }
-        k->setAllDimensionsEnabled(enabled);
+        if (s.hiddenWhenDisabled) {
+            k->setSecret(!enabled);
+        } else {
+            k->setAllDimensionsEnabled(enabled);
+        }
     }
 }
 

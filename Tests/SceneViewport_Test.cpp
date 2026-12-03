@@ -69,6 +69,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneDrawStates.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
@@ -516,10 +517,19 @@ protected:
     QImage render()
     {
         bool converged = false;
+        // A delegate's engine going on its worker, after a switch to Storm or a previous test's
+        // refinement, defers the Storm engine's build: those tries drew nothing, so they don't count.
+        const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now() + std::chrono::seconds(120);
 
-        for (int i = 0; i < 4 && !converged; ++i) {
+        for (int i = 0; i < 4 && !converged;) {
             converged = renderFrame();
+            if (!converged && _renderer.isEngineDeferred() && (std::chrono::steady_clock::now() < end)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                continue;
+            }
+            ++i;
         }
+        EXPECT_FALSE(_renderer.isEngineDeferred()) << "the Storm engine was still deferred after 120 s";
         EXPECT_TRUE(converged) << "Storm did not converge";
 
         return _fbo->toImage();
@@ -673,6 +683,8 @@ TEST_F(SceneViewportStorm, PicksAndHighlightsAProjectedCard)
     ASSERT_TRUE(_renderer.setScene(scene, 1., 24., &error)) << error;
     // Unshaded draws display colours and leaves every surface shader out.
     _renderer.setDrawMode(SceneViewportRenderer::eDrawModeShaded);
+    // Auto's headlight would add its diffuse and specular to the plate.
+    _renderer.setLightingMode(SceneViewportRenderer::eLightingModeScene);
 
     const QImage unselected = render();
     const Rgb projected = pixel(unselected, 97, 128);
@@ -1307,8 +1319,9 @@ TEST_F(SceneViewportStorm, DrawModesAndGridChangeTheImage)
     EXPECT_GT(unshadedCount, 2000);
 
     _renderer.setDrawMode(SceneViewportRenderer::eDrawModeShaded);
+    _renderer.setLightingMode(SceneViewportRenderer::eLightingModeScene);
     const QImage shaded = render();
-    // The fixture has no light, and the view adds none: the shaded box is black against the grey.
+    // The fixture has no light, and Scene Lights adds none: the shaded box is black against the grey.
     const Rgb unlit = pixel(shaded, 128, 128);
     EXPECT_TRUE((unlit.r < 40) && (unlit.g < 40) && (unlit.b < 40)) << "shaded box with no light: " << unlit;
     EXPECT_FALSE(isBackground(unlit)) << "shaded box with no light: " << unlit;
@@ -1329,16 +1342,21 @@ TEST_F(SceneViewportStorm, DrawModesAndGridChangeTheImage)
     EXPECT_GT(withGrid, withoutGrid + 100) << "the grid drew nothing";
 }
 
-// The fixture has no light: the shaded box is black under Scene Lights, the default, lit under
-// Headlight and Auto, and black again back under Scene Lights, all with the same engine.
-TEST_F(SceneViewportStorm, TheHeadlightLightsTheShadedSceneOnlyWhenChosen)
+// The fixture has no light: the shaded box is lit under Auto, the default, and under Headlight,
+// and black under Scene Lights, all with the same engine.
+TEST_F(SceneViewportStorm, AutoLightsALightlessShadedSceneAndSceneLightsDoesNot)
 {
     if (_skip) {
         return;
     }
-    EXPECT_EQ(SceneViewportRenderer::eLightingModeScene, _renderer.getLightingMode()) << "the headlight is off by default";
+    EXPECT_EQ(SceneViewportRenderer::eLightingModeAuto, _renderer.getLightingMode()) << "a new view lights with Auto";
     _renderer.setDrawMode(SceneViewportRenderer::eDrawModeShaded);
 
+    const Rgb byDefault = pixel(render(), 128, 128);
+    EXPECT_TRUE(isReddish(byDefault)) << "shaded box with no scene light, default lighting: " << byDefault;
+    EXPECT_FALSE(_renderer.isSceneLit());
+
+    _renderer.setLightingMode(SceneViewportRenderer::eLightingModeScene);
     const Rgb off = pixel(render(), 128, 128);
     EXPECT_TRUE((off.r < 40) && (off.g < 40) && (off.b < 40)) << "shaded box, scene lights: " << off;
     EXPECT_TRUE(_renderer.isSceneLit());
@@ -1380,15 +1398,15 @@ TEST_F(SceneViewportStorm, HandsTheEngineBackForItsHolderToDestroy)
     EXPECT_GT(StormGLSection::getSectionCount(), sections) << "the kept engine is destroyed inside a Storm section";
 }
 
-// The 3D views' lighting is the Viewer 3D Lighting preference: Scene Lights (no headlight) by
-// default, and saved and restored like any other.
-TEST(SceneViewportLighting, ThePreferenceIsSceneLightsByDefaultAndSavesAndLoads)
+// The 3D views' lighting is the Viewer 3D Lighting preference: Auto by default, and saved and
+// restored like any other.
+TEST(SceneViewportLighting, ThePreferenceIsAutoByDefaultAndSavesAndLoads)
 {
     SettingsPtr settings = appPTR->getCurrentSettings();
     ASSERT_TRUE(bool(settings));
     KnobChoicePtr knob = settings->getKnobByNameAndType<KnobChoice>("viewer3DLighting");
     ASSERT_TRUE(bool(knob));
-    EXPECT_EQ((int)Settings::eViewer3DLightingScene, knob->getDefaultValue(0));
+    EXPECT_EQ((int)Settings::eViewer3DLightingAuto, knob->getDefaultValue(0));
     EXPECT_EQ(std::string("Viewer 3D Lighting"), knob->getLabel());
 
     const bool wasSaving = settings->getSaveSettings();
@@ -1739,6 +1757,141 @@ TEST_F(SceneViewportStorm, PaintSkipsWhileTheViewerLockIsHeld)
     EXPECT_NE(SceneViewportRenderer::eRenderStatusBusy, _renderer.renderIfIdle(_fbo->handle(), kSize, kSize));
 }
 
+// Another thread inside an engine lifecycle section, ending a delegate's session say, holds up
+// neither the release of the Storm engine, nor a switch of delegates, nor a paint, frame or pick
+// that owes a new engine: each returns within a frame's budget, the paint leaving the last frame,
+// and the engine is built once the section ends.
+TEST_F(SceneViewportStorm, AHeldEngineLifecycleHoldsUpNoPaint)
+{
+    if (_skip) {
+        return;
+    }
+    const std::string stub = "NatronTestStubRendererPlugin";
+    const double budgetMs = 100.;
+    const auto elapsedMs = [](const std::function<void()>& step) {
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        step();
+
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    };
+    ASSERT_GT(countNonBackground(render()), 0);
+    ASSERT_TRUE(_renderer.hasEngine());
+    const U64 engines = _renderer.getEngineCount();
+    {
+        // Ends by itself well past the budget, so that a step waiting for it fails the test
+        // instead of hanging it.
+        const EngineLifecycle::HoldForTesting hold(3000);
+        _watchdog.setPhase("lifecycle held");
+
+        EXPECT_LT(elapsedMs([this]() { _renderer.releaseStormEngine(); }), budgetMs) << "releasing the engine waited for the section";
+        EXPECT_FALSE(_renderer.hasEngine());
+        EXPECT_TRUE(_renderer.hasRetiredEngines()) << "the engine waits for the section to be destroyed";
+        bool destroyed = true;
+        EXPECT_LT(elapsedMs([this, &destroyed]() { destroyed = _renderer.tryDestroyRetiredEngines(); }), budgetMs) << "destroying the engine waited for the section";
+        EXPECT_FALSE(destroyed);
+        EXPECT_EQ(0u, _renderer.getEngineDeferrals());
+        const auto switchAwayAndBack = [this, &stub]() {
+            setRenderer(stub);
+            setRenderer(kRenderDelegateStormId);
+        };
+        EXPECT_LT(elapsedMs(switchAwayAndBack), budgetMs) << "switching delegates waited for the section";
+        for (int i = 0; i < 5; ++i) {
+            SceneViewportRenderer::RenderStatusEnum status = SceneViewportRenderer::eRenderStatusDone;
+            EXPECT_LT(elapsedMs([this, &status]() { status = _renderer.renderIfIdle(_fbo->handle(), kSize, kSize); }), budgetMs) << "paint " << i << " waited for the section";
+            EXPECT_EQ(SceneViewportRenderer::eRenderStatusBusy, status) << "paint " << i;
+            EXPECT_TRUE(_renderer.isEngineDeferred()) << "paint " << i;
+            EXPECT_FALSE(_renderer.hasEngine()) << "paint " << i;
+            EXPECT_GE(_renderer.getEngineDeferrals(), U64(i + 1)) << "paint " << i;
+        }
+        EXPECT_GE(EngineLifecycle::getTryWaiterCount(), 1) << "the view waits for the section";
+        EXPECT_GT(countNonBackground(_fbo->toImage()), 0) << "the last frame stays";
+        bool busy = false;
+        std::string hit = "none";
+        EXPECT_LT(elapsedMs([this, &busy, &hit]() { hit = _renderer.pick(kSize / 2, kSize / 2, kSize, kSize, &busy); }), budgetMs) << "a pick waited for the section";
+        EXPECT_TRUE(hit.empty()) << hit;
+        EXPECT_TRUE(busy) << "the pick is to be tried again";
+        EXPECT_TRUE(_renderer.needsBackgroundFrame());
+        ASSERT_TRUE(_renderer.prepareBackgroundFrame(kSize, kSize));
+        bool rendered = true;
+        EXPECT_LT(elapsedMs([this, &rendered]() { rendered = _renderer.renderBackgroundFrame(_fbo->handle()); }), budgetMs) << "a background frame waited for the section";
+        EXPECT_FALSE(rendered);
+    }
+    _watchdog.setPhase("lifecycle free");
+    EXPECT_TRUE(_renderer.tryDestroyRetiredEngines());
+    EXPECT_FALSE(_renderer.hasRetiredEngines());
+    EXPECT_GT(countNonBackground(render()), 0) << "the engine is built once the section ends";
+    EXPECT_TRUE(_renderer.hasEngine());
+    EXPECT_FALSE(_renderer.isEngineDeferred());
+    EXPECT_EQ(0u, _renderer.getEngineDeferrals());
+    EXPECT_EQ(0, EngineLifecycle::getTryWaiterCount());
+    EXPECT_EQ(engines + 1, _renderer.getEngineCount());
+}
+
+// A thread inside the process's StormGLSection, drawing a frame of its own say, holds up neither
+// a paint nor a pick nor a release, which the main thread may wait for: each returns at once,
+// busy, and goes through once the section ends.
+TEST_F(SceneViewportStorm, AHeldStormSectionHoldsUpNoPaintOrPick)
+{
+    if (_skip) {
+        return;
+    }
+    const double budgetMs = 100.;
+    const auto elapsedMs = [](const std::function<void()>& step) {
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        step();
+
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    };
+    _renderer.setSelectedPrims({ "/World/Ball" });
+    _renderer.frameSelection();
+    _renderer.setSelectedPrims({});
+    ASSERT_GT(countNonBackground(render()), 0);
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool inside = false;
+    bool done = false;
+    // Lets go by itself well past the budget, so that a step waiting for it fails the test instead
+    // of hanging it.
+    std::thread holder([&]() {
+        const StormGLSection section;
+        std::unique_lock<std::mutex> lock(mutex);
+        inside = true;
+        changed.notify_all();
+        (void)changed.wait_for(lock, std::chrono::seconds(3), [&done]() { return done; });
+    });
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        changed.wait(lock, [&inside]() { return inside; });
+    }
+    _watchdog.setPhase("Storm section held");
+    SceneViewportRenderer::RenderStatusEnum status = SceneViewportRenderer::eRenderStatusDone;
+    EXPECT_LT(elapsedMs([this, &status]() { status = _renderer.renderIfIdle(_fbo->handle(), kSize, kSize); }), budgetMs) << "a paint waited for the section";
+    EXPECT_EQ(SceneViewportRenderer::eRenderStatusBusy, status);
+    EXPECT_TRUE(_renderer.isStormSectionBusy());
+    EXPECT_GT(countNonBackground(_fbo->toImage()), 0) << "the last frame stays";
+    bool busy = false;
+    std::string hit = "none";
+    EXPECT_LT(elapsedMs([this, &busy, &hit]() { hit = _renderer.pick(kSize / 2, kSize / 2, kSize, kSize, &busy); }), budgetMs) << "a pick waited for the section";
+    EXPECT_TRUE(hit.empty()) << hit;
+    EXPECT_TRUE(busy) << "the pick is to be tried again";
+    bool released = true;
+    EXPECT_LT(elapsedMs([this, &released]() { released = _renderer.tryReleaseStormEngine(); }), budgetMs) << "a release waited for the section";
+    EXPECT_FALSE(released);
+    EXPECT_TRUE(_renderer.hasEngine());
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        done = true;
+    }
+    changed.notify_all();
+    holder.join();
+    _watchdog.setPhase("Storm section free");
+    EXPECT_NE(SceneViewportRenderer::eRenderStatusBusy, _renderer.renderIfIdle(_fbo->handle(), kSize, kSize));
+    EXPECT_FALSE(_renderer.isStormSectionBusy());
+    busy = false;
+    EXPECT_EQ(std::string("/World/Ball"), _renderer.pick(kSize / 2, kSize / 2, kSize, kSize, &busy));
+    EXPECT_FALSE(busy);
+}
+
 // A setting that changes Storm's shaders costs a render like a stage change, so the viewer takes it
 // in with a background frame, which leaves nothing for the paint after it to compile.
 TEST_F(SceneViewportStorm, AShaderSettingIsTakenInByABackgroundFrame)
@@ -1755,7 +1908,8 @@ TEST_F(SceneViewportStorm, AShaderSettingIsTakenInByABackgroundFrame)
     _renderer.renderBackgroundFrame(_fbo->handle());
     EXPECT_FALSE(_renderer.needsBackgroundFrame()) << "the frame took the draw mode in";
 
-    _renderer.setLightingMode(SceneViewportRenderer::eLightingModeHeadlight);
+    // The fixture has no light, so Auto already lights it as Headlight would: Scene Lights changes it.
+    _renderer.setLightingMode(SceneViewportRenderer::eLightingModeScene);
     EXPECT_TRUE(_renderer.needsBackgroundFrame());
     ASSERT_TRUE(_renderer.prepareBackgroundFrame(kSize, kSize));
     _renderer.renderBackgroundFrame(_fbo->handle());
@@ -2058,7 +2212,12 @@ TEST_F(SceneViewportStorm, DelegatesOnOneHgiShareAResourceRegistry)
     }
     PXR_NS::UsdImagingGLEngine::Parameters parameters;
     parameters.rendererPluginId = PXR_NS::TfToken(kRenderDelegateStormId);
-    std::unique_ptr<PXR_NS::UsdImagingGLEngine> engine(new PXR_NS::UsdImagingGLEngine(parameters));
+    std::unique_ptr<PXR_NS::UsdImagingGLEngine, EngineLifecycle::Deleter<PXR_NS::UsdImagingGLEngine>> engine;
+    {
+        const EngineLifecycle::Section section;
+
+        engine.reset(new PXR_NS::UsdImagingGLEngine(parameters));
+    }
     PXR_NS::Hgi* hgi = engine->GetHgi();
     ASSERT_TRUE(hgi != nullptr);
 
@@ -2483,8 +2642,8 @@ TEST_F(SceneViewportStorm, ADrawStateChangeReachesTheFilterAndLoadsOnlyWhatItAsk
     queue.edit([](SceneDrawStates* states) { return states->setState("/World", eSceneDrawStateLoadAll); });
     queue.edit([](SceneDrawStates* states) { return states->setState("/World/Block_1", eSceneDrawStateBBox); });
     queue.edit([](SceneDrawStates* states) { return states->setState("/World/Block_2/B_0", eSceneDrawStateHidden); });
-    // Children on the first block's buildings, then BBox: the first load is cancelled before it runs.
-    queue.edit([](SceneDrawStates* states) { return states->setState("/World/Block_0/B_0", eSceneDrawStateChildren); });
+    // Pass Through on the first block's buildings, then BBox: the first load is cancelled before it runs.
+    queue.edit([](SceneDrawStates* states) { return states->setState("/World/Block_0/B_0", eSceneDrawStatePassThrough); });
     queue.edit([](SceneDrawStates* states) { return states->setState("/World/Block_0/B_0", eSceneDrawStateBBox); });
     EXPECT_EQ(posted.count(), std::size_t(0));
     EXPECT_TRUE(_renderer.hasPendingStageLoads());
@@ -2558,7 +2717,12 @@ withRenderedEngine(TestWatchdog& watchdog,
 
     PXR_NS::UsdImagingGLEngine::Parameters parameters;
     parameters.rendererPluginId = PXR_NS::TfToken(kRenderDelegateStormId);
-    std::unique_ptr<SelectionEngine> engine(new SelectionEngine(parameters));
+    std::unique_ptr<SelectionEngine, EngineLifecycle::Deleter<SelectionEngine>> engine;
+    {
+        const EngineLifecycle::Section section;
+
+        engine.reset(new SelectionEngine(parameters));
+    }
     ASSERT_TRUE(engine->GetHgi() != nullptr);
     ASSERT_TRUE(engine->hasSelectionPass());
     {

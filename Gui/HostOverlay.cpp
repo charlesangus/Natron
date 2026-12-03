@@ -592,6 +592,7 @@ class TransformInteract
     KnobDoubleWPtr _skewY;
     KnobChoiceWPtr _skewOrder;
     KnobBoolWPtr _invert;
+    HostOverlayKnobsTransform::FrameGetter _frameGetter;
     DrawStateEnum _drawState;
     MouseStateEnum _mouseState;
     int _modifierStateCtrl;
@@ -621,6 +622,7 @@ public:
         , _skewY()
         , _skewOrder()
         , _invert()
+        , _frameGetter(knobs->getFrameGetter())
         , _drawState(eInActive)
         , _mouseState(eReleased)
         , _modifierStateCtrl(0)
@@ -805,6 +807,29 @@ public:
     virtual bool loseFocus(double time,
                            const RenderScale& renderScale,
                            ViewIdx view) OVERRIDE FINAL;
+
+private:
+    /**
+     * @brief The frame the knobs' transform applies in, and what pen positions and the pixel
+     * scale become in it. False, leaving them as they are, when the frame is the identity.
+     **/
+    bool getFrame(double time, Transform::Matrix3x3* frame) const;
+    static QPointF toFrame(const Transform::Matrix3x3& inverse, const QPointF& p);
+    static OfxPointD pixelScaleInFrame(const Transform::Matrix3x3& frame, const OfxPointD& pscale);
+
+    void drawInFrame(double time,
+                     const OfxPointD& pscale,
+                     const QPointF& lastPenPos,
+                     const OfxRGBColourD& color,
+                     const Transform::Matrix3x3* outerFrame,
+                     const OfxPointD& screenPscale);
+    bool penMotionInFrame(double time,
+                          const OfxPointD& pscale,
+                          const QPointF& lastPenPos,
+                          const QPointF& penPos);
+    bool penDownInFrame(double time,
+                        const OfxPointD& pscale,
+                        const QPointF& penPos);
 };
 
 typedef std::shared_ptr<TransformInteract> TransformInteractPtr;
@@ -2259,7 +2284,21 @@ public:
         , _d(1.)
         , _tx(0.)
         , _ty(0.)
+        , _hasOuter(false)
+        , _outer()
+        , _screenPixelScale(pixelScale)
     {
+    }
+
+    // Maps everything drawn through outer, a projective frame, as glMultMatrix of it ahead of this
+    // frame would. pixelScale given at construction is then the pixel scale within outer, and
+    // screenPixelScale the viewer's.
+    void setOuter(const Transform::Matrix3x3& outer,
+                  const OfxPointD& screenPixelScale)
+    {
+        _hasOuter = true;
+        _outer = outer;
+        _screenPixelScale = screenPixelScale;
     }
 
     void translate(double x,
@@ -2301,7 +2340,8 @@ public:
     void begin(OverlayDrawListPen& pen,
                OverlayDrawListPen::ModeEnum mode) const
     {
-        pen.beginGlyph(mode, _anchor.x, _anchor.y);
+        const OfxPointD anchor = toOuter(_anchor.x, _anchor.y);
+        pen.beginGlyph(mode, anchor.x, anchor.y);
     }
 
     void vertex(OverlayDrawListPen& pen,
@@ -2310,10 +2350,35 @@ public:
     {
         const double cx = _a * x + _c * y + _tx;
         const double cy = _b * x + _d * y + _ty;
-        pen.vertex((cx - _anchor.x) / _pixelScale.x, (cy - _anchor.y) / _pixelScale.y);
+        if (!_hasOuter) {
+            pen.vertex((cx - _anchor.x) / _pixelScale.x, (cy - _anchor.y) / _pixelScale.y);
+
+            return;
+        }
+        const OfxPointD p = toOuter(cx, cy);
+        const OfxPointD anchor = toOuter(_anchor.x, _anchor.y);
+        pen.vertex((p.x - anchor.x) / _screenPixelScale.x, (p.y - anchor.y) / _screenPixelScale.y);
     }
 
 private:
+    OfxPointD toOuter(double x,
+                      double y) const
+    {
+        OfxPointD ret;
+        ret.x = x;
+        ret.y = y;
+        if (!_hasOuter) {
+            return ret;
+        }
+        const Transform::Point3D q = Transform::matApply(_outer, Transform::Point3D(x, y, 1.));
+        if (q.z != 0.) {
+            ret.x = q.x / q.z;
+            ret.y = q.y / q.z;
+        }
+
+        return ret;
+    }
+
     OfxPointD _anchor;
     OfxPointD _pixelScale;
     double _a;
@@ -2322,6 +2387,9 @@ private:
     double _d;
     double _tx;
     double _ty;
+    bool _hasOuter;
+    Transform::Matrix3x3 _outer;
+    OfxPointD _screenPixelScale;
 };
 
 void
@@ -2529,6 +2597,62 @@ TransformInteract::draw(double time,
                         const OfxRGBColourD& color,
                         const QFontMetrics& /*fm*/)
 {
+    Transform::Matrix3x3 frame;
+    if (!getFrame(time, &frame)) {
+        drawInFrame(time, pscale, lastPenPos, color, nullptr, pscale);
+
+        return;
+    }
+    const Transform::Matrix3x3 inverse = Transform::matInverse(frame);
+    drawInFrame(time, pixelScaleInFrame(frame, pscale), toFrame(inverse, lastPenPos), color, &frame, pscale);
+}
+
+bool
+TransformInteract::getFrame(double time,
+                            Transform::Matrix3x3* frame) const
+{
+    if (!_frameGetter || !_frameGetter(time, frame)) {
+        return false;
+    }
+    // A singular frame has no inverse to read pen positions through.
+    const double det = frame->a * frame->e - frame->b * frame->d;
+
+    return std::abs(det) > 1e-12;
+}
+
+QPointF
+TransformInteract::toFrame(const Transform::Matrix3x3& inverse,
+                           const QPointF& p)
+{
+    Transform::Point3D q = Transform::matApply(inverse, Transform::Point3D(p.x(), p.y(), 1.));
+    if (q.z == 0.) {
+        return p;
+    }
+
+    return QPointF(q.x / q.z, q.y / q.z);
+}
+
+OfxPointD
+TransformInteract::pixelScaleInFrame(const Transform::Matrix3x3& frame,
+                                     const OfxPointD& pscale)
+{
+    // Handle sizes are in screen pixels, which the frame's scale would otherwise stretch.
+    const double s = std::sqrt(std::abs(frame.a * frame.e - frame.b * frame.d));
+    OfxPointD ret;
+    ret.x = pscale.x / s;
+    ret.y = pscale.y / s;
+
+    return ret;
+}
+
+void
+TransformInteract::drawInFrame(double time,
+                               const OfxPointD& pscale,
+                               const QPointF& lastPenPos,
+                               const OfxRGBColourD& color,
+                               const Transform::Matrix3x3* outerFrame,
+                               const OfxPointD& screenPscale)
+{
     // do not show interact if knob is secret or not enabled
     // see https://github.com/MrKepzie/Natron/issues/932
     KnobDoublePtr translateKnob = _translate.lock();
@@ -2617,6 +2741,16 @@ TransformInteract::draw(double time,
     signature.appendI64(_drawState);
     signature.appendI64(_modifierStateCtrl);
     signature.appendDouble(flip);
+    signature.appendBool(outerFrame != nullptr);
+    if (outerFrame) {
+        const double entries[9] = { outerFrame->a, outerFrame->b, outerFrame->c, outerFrame->d, outerFrame->e,
+                                    outerFrame->f, outerFrame->g, outerFrame->h, outerFrame->i };
+        for (double entry : entries) {
+            signature.appendDouble(entry);
+        }
+        signature.appendDouble(screenPscale.x);
+        signature.appendDouble(screenPscale.y);
+    }
     OverlayDrawList* list = beginOverlayList(signature);
     if (!list) {
         showOverlayList();
@@ -2629,6 +2763,9 @@ TransformInteract::draw(double time,
     pen.lineWidth(1.5);
 
     GlyphFrame frame(targetCenter, pscale);
+    if (outerFrame) {
+        frame.setOuter(*outerFrame, screenPscale);
+    }
     frame.translate(targetCenter.x, targetCenter.y);
     frame.rotate(rotate);
     drawRotationBar(pen, frame, color, pscale, targetRadius.x, _mouseState == TransformInteract::eDraggingRotationBar || _drawState == TransformInteract::eRotationBarHovered, inverted);
@@ -2980,6 +3117,21 @@ TransformInteract::penMotion(double time,
                              const QPointF &penPosParam,
                              const QPoint & /*penPosViewport*/,
                              double /*pressure*/)
+{
+    Transform::Matrix3x3 frame;
+    if (!getFrame(time, &frame)) {
+        return penMotionInFrame(time, pscale, lastPenPos, penPosParam);
+    }
+    const Transform::Matrix3x3 inverse = Transform::matInverse(frame);
+
+    return penMotionInFrame(time, pixelScaleInFrame(frame, pscale), toFrame(inverse, lastPenPos), toFrame(inverse, penPosParam));
+}
+
+bool
+TransformInteract::penMotionInFrame(double time,
+                                    const OfxPointD& pscale,
+                                    const QPointF& lastPenPos,
+                                    const QPointF& penPosParam)
 {
     // do not show interact if knob is secret or not enabled
     // see https://github.com/MrKepzie/Natron/issues/932
@@ -3652,6 +3804,19 @@ TransformInteract::penDown(double time,
                            const QPointF &penPosParam,
                            const QPoint & /*penPosViewport*/,
                            double /*pressure*/)
+{
+    Transform::Matrix3x3 frame;
+    if (!getFrame(time, &frame)) {
+        return penDownInFrame(time, pscale, penPosParam);
+    }
+
+    return penDownInFrame(time, pixelScaleInFrame(frame, pscale), toFrame(Transform::matInverse(frame), penPosParam));
+}
+
+bool
+TransformInteract::penDownInFrame(double time,
+                                  const OfxPointD& pscale,
+                                  const QPointF& penPosParam)
 {
     // do not show interact if knob is secret or not enabled
     // see https://github.com/MrKepzie/Natron/issues/932

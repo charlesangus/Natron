@@ -1191,19 +1191,30 @@ ViewerHandoffResult
 ViewerHandoff::prepare(const ProjectColorManagement::DisplayProcessorPtr& processor,
                        ViewerHandoffFormat format)
 {
+    return preparer()(processor, format);
+}
+
+ViewerHandoffPrepareFn
+ViewerHandoff::preparer() const
+{
     std::shared_ptr<Device> dev = _imp->currentDevice();
     if (!dev) {
-        return refuse("rung cpu: " + rungReason());
-    }
-    if (dev->runtime->isLost()) {
-        return refuse("device lost");
-    }
-    const gpu::GpuStatus s = dev->process->prepare(processor, pixelFormatOf(format));
-    if (!s) {
-        return refuse("viewer process unavailable: " + s.message);
+        const std::string reason = "rung cpu: " + rungReason();
+
+        return [reason](const ProjectColorManagement::DisplayProcessorPtr&, ViewerHandoffFormat) { return refuse(reason); };
     }
 
-    return accept();
+    return [dev](const ProjectColorManagement::DisplayProcessorPtr& processor, ViewerHandoffFormat format) {
+        if (dev->runtime->isLost()) {
+            return refuse("device lost");
+        }
+        const gpu::GpuStatus s = dev->process->prepare(processor, pixelFormatOf(format));
+        if (!s) {
+            return refuse("viewer process unavailable: " + s.message);
+        }
+
+        return accept();
+    };
 }
 
 ViewerHandoffResult

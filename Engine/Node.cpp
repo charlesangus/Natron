@@ -94,6 +94,7 @@
 #include "Engine/Log.h"
 #include "Engine/Lut.h"
 #include "Engine/MemoryInfo.h" // printAsRAM
+#include "Engine/NodeCreationStageLog.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeGuiI.h"
 #include "Engine/OfxEffectInstance.h"
@@ -661,7 +662,6 @@ Node::setLastPaintStrokeDataNoRotopaint()
         _imp->strokeBitmapCleared = false;
         _imp->duringPaintStrokeCreation = true;
     }
-    _imp->effect->setDuringPaintStrokeCreationThreadLocal(true);
 }
 
 void
@@ -1141,13 +1141,17 @@ digestKnobsDigestEntries(const Entries& entries,
 } // anon namespace
 
 U64
-Node::getKnobsContentDigest(bool* hasExpression) const
+Node::getKnobsContentDigest(bool* hasExpression,
+                            bool* hasLiveOrAnimated) const
 {
     // Read before any knob: an edit made meanwhile invalidates after it lands, so it moves the
     // generation past the one stored here and the next call rebuilds.
     const EffectInstancePtr effect = _imp->effectForWorker();
     if (!effect) {
         *hasExpression = false;
+        if (hasLiveOrAnimated) {
+            *hasLiveOrAnimated = false;
+        }
 
         return 0;
     }
@@ -1160,6 +1164,7 @@ Node::getKnobsContentDigest(bool* hasExpression) const
         entries.clear();
         bool anyExpression = false;
         bool anyLive = false;
+        bool anyAnimated = false;
         // Hashes are recomputed on render threads too, while the main thread may add or remove knobs.
         const KnobsVec knobs = effect->getKnobs_mt_safe();
         for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
@@ -1171,6 +1176,7 @@ Node::getKnobsContentDigest(bool* hasExpression) const
             bool readsOutsideKnob = false;
             knob->getContentHashDependencies(&knobHasExpression, &readsOutsideKnob);
             anyExpression = anyExpression || knobHasExpression;
+            anyAnimated = anyAnimated || knob->hasAnimation();
             Implementation::KnobsDigestEntry entry;
             entry.name = knob->getName();
             entry.hash = 0;
@@ -1191,6 +1197,7 @@ Node::getKnobsContentDigest(bool* hasExpression) const
                   });
         _imp->knobsDigestHasExpression = anyExpression;
         _imp->knobsDigestHasLiveEntries = anyLive;
+        _imp->knobsDigestHasAnimation = anyAnimated;
         _imp->knobsDigestGeneration = generation;
         _imp->knobsDigestValid = true;
         if (!anyLive) {
@@ -1199,6 +1206,9 @@ Node::getKnobsContentDigest(bool* hasExpression) const
     }
 
     *hasExpression = _imp->knobsDigestHasExpression;
+    if (hasLiveOrAnimated) {
+        *hasLiveOrAnimated = _imp->knobsDigestHasLiveEntries || _imp->knobsDigestHasAnimation;
+    }
     if (!_imp->knobsDigestHasLiveEntries) {
         return _imp->knobsDigest;
     }
@@ -1484,7 +1494,10 @@ Node::mergeHashNamespaces(const HashInputs& inputs) const
     std::string path, defaultRenderer;
     bool active = false;
     const bool authors = effect && effect->getHashNamespaceScope(&path, &defaultRenderer, &active);
-    if (!authors && !unsettled) {
+    U64 settingsScope = 0;
+    bool timeVarying = false, scopeUncertain = false;
+    const bool hasScope = computeSettingsScope(inputs, &settingsScope, &timeVarying, &scopeUncertain);
+    if (!authors && !unsettled && !hasScope) {
         return merged ? HashNamespacesConstPtr(merged) : only;
     }
     if (!merged) {
@@ -1493,6 +1506,9 @@ Node::mergeHashNamespaces(const HashInputs& inputs) const
     if (unsettled) {
         merged->unsettle();
     }
+    merged->settingsScope = settingsScope;
+    merged->settingsScopeTimeVarying = timeVarying;
+    merged->settingsScopeUncertain = !hasScope || scopeUncertain;
     if (!authors) {
         return merged;
     }
@@ -1515,6 +1531,128 @@ Node::mergeHashNamespaces(const HashInputs& inputs) const
 
     return merged;
 } // Node::mergeHashNamespaces
+
+bool
+Node::computeSettingsScope(const HashInputs& inputs,
+                           U64* digest,
+                           bool* timeVarying,
+                           bool* uncertain) const
+{
+    *digest = 0;
+    *timeVarying = false;
+    *uncertain = false;
+    const EffectInstancePtr effect = _imp->effectForWorker();
+    if (!effect) {
+        return false;
+    }
+    std::vector<std::pair<int, NodePtr>> sources;
+    for (std::size_t i = 0; i < inputs.bySlot.size(); ++i) {
+        if (inputs.bySlot[i].second) {
+            sources.push_back(inputs.bySlot[i]);
+        }
+    }
+    for (std::size_t i = 0; i < inputs.extraSources.size(); ++i) {
+        if (inputs.extraSources[i]) {
+            sources.push_back(std::make_pair(-1 - (int)i, inputs.extraSources[i]));
+        }
+    }
+    int tables = 0;
+    HashNamespacesConstPtr onlyTable;
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        if (HashNamespacesConstPtr table = sources[i].second->getHashNamespaces()) {
+            ++tables;
+            onlyTable = table;
+        }
+    }
+    if ((tables == 0) && (effect->getOutputDataKind() != eDataKindScene)) {
+        return false;
+    }
+
+    const bool authors = effect->mayAuthorRenderSettingsScope();
+    if (!authors && (tables == 1) && (sources.size() == 1)) {
+        *digest = onlyTable->settingsScope;
+        *timeVarying = onlyTable->settingsScopeTimeVarying;
+        *uncertain = onlyTable->settingsScopeUncertain;
+
+        return true;
+    }
+
+    ContentHasher h;
+    h.appendString(getPluginID());
+    h.appendBool(authors);
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+        const NodePtr& source = sources[i].second;
+        h.appendI64(sources[i].first);
+        if (HashNamespacesConstPtr table = source->getHashNamespaces()) {
+            h.appendBool(true);
+            h.appendU64(table->settingsScope);
+            *timeVarying = *timeVarying || table->settingsScopeTimeVarying;
+            *uncertain = *uncertain || table->settingsScopeUncertain;
+            continue;
+        }
+        h.appendBool(false);
+        // Pixels never become stage opinions; any other kind without a table (raw data,
+        // geometry, a pass-through fed by one) is keyed whole.
+        const EffectInstancePtr sourceEffect = source->getEffectInstance();
+        if (!authors || (sourceEffect && (sourceEffect->getOutputDataKind() == eDataKindImage))) {
+            continue;
+        }
+        h.appendU64(source->getStoredBaseContentHash());
+        *timeVarying = true;
+    }
+    h.appendU64(sources.size());
+    if (!authors) {
+        *digest = h.finalize();
+
+        return true;
+    }
+
+    if (_imp->plugin) {
+        h.appendI64(_imp->plugin->getMajorVersion());
+        h.appendI64(_imp->plugin->getMinorVersion());
+        h.appendU64(_imp->plugin->getBinaryContentStamp());
+    }
+    bool hasExpression = false, liveOrAnimated = false;
+    h.appendU64(getKnobsContentDigest(&hasExpression, &liveOrAnimated));
+    const std::map<std::string, U64> namespaceDigests = getKnobsNamespaceDigests();
+    for (std::map<std::string, U64>::const_iterator it = namespaceDigests.begin(); it != namespaceDigests.end(); ++it) {
+        h.appendString(it->first);
+        h.appendU64(it->second);
+    }
+    effect->appendNodeContentHash(h);
+    *timeVarying = *timeVarying || liveOrAnimated;
+    *uncertain = *uncertain || hasExpression || !inputs.metadataSources.empty();
+
+    int first = 0, last = 0;
+    if (isLifetimeActivated(&first, &last)) {
+        h.appendI64(first);
+        h.appendI64(last);
+        *timeVarying = true;
+    }
+    if (effect->dependsOnProjectFrameRange()) {
+        double rangeFirst = 0., rangeLast = 0.;
+        getApp()->getProject()->getFrameRange(&rangeFirst, &rangeLast);
+        h.appendDouble(rangeFirst);
+        h.appendDouble(rangeLast);
+    }
+    // An enclosing group's disabled state and lifetime apply to the node.
+    NodeCollectionPtr collection = getGroup();
+    while (NodeGroup* enclosingGroup = dynamic_cast<NodeGroup*>(collection.get())) {
+        NodePtr groupNode = enclosingGroup->getNode();
+        if (!groupNode) {
+            break;
+        }
+        bool groupExpression = false, groupLiveOrAnimated = false;
+        h.appendU64(groupNode->getKnobsContentDigest(&groupExpression, &groupLiveOrAnimated));
+        int groupFirst = 0, groupLast = 0;
+        *timeVarying = *timeVarying || groupLiveOrAnimated || groupNode->isLifetimeActivated(&groupFirst, &groupLast);
+        *uncertain = *uncertain || groupExpression;
+        collection = groupNode->getGroup();
+    }
+    *digest = h.finalize();
+
+    return true;
+} // Node::computeSettingsScope
 
 void
 Node::walkLoopBody(const std::vector<NodePtr>& begins,
@@ -2780,16 +2918,17 @@ isRegisteredAdapter(DataKindEnum from,
     return (from == eDataKindDeep) && (to == eDataKindImage);
 }
 
-// Raw and scene reach an image input only at the Viewer, which feeds nothing downstream: it shows
-// raw values as they are for display (RawDisplay) and hands a scene to its 3D view instead of
-// rendering it as an image. They are kept out of the table above so that no other image input,
-// whatever its virtual answers, can take raw without a RawToImage, or a scene at all.
+// Raw, scene and geometry reach an image input only at the Viewer, which feeds nothing downstream:
+// it shows raw values as they are for display (RawDisplay) and hands a scene or geometry to its 3D
+// view instead of rendering it as an image. They are kept out of the table above so that no other
+// image input, whatever its virtual answers, can take raw without a RawToImage, or a scene or
+// geometry at all.
 static bool
 isViewerOnlyAdapter(const EffectInstancePtr& effect,
                     DataKindEnum from,
                     DataKindEnum to)
 {
-    return ((from == eDataKindRaw) || (from == eDataKindScene)) && (to == eDataKindImage) && dynamic_cast<const ViewerInstance*>(effect.get());
+    return ((from == eDataKindRaw) || (from == eDataKindScene) || (from == eDataKindGeometry)) && (to == eDataKindImage) && dynamic_cast<const ViewerInstance*>(effect.get());
 }
 
 static bool
@@ -5047,7 +5186,7 @@ void
 Node::initializeKnobs(bool loadingSerialization)
 {
     ////Only called by the main-thread
-
+    NodeCreationStageLog::Scope stage("initializeKnobs");
 
     _imp->effect->beginChanges();
 
@@ -5283,6 +5422,7 @@ walkDownstreamUntil(const Node* start,
 
 thread_local int removalBatchDepth = 0;
 thread_local std::unordered_set<const Node*> removalBatchOutputWalkVisited;
+thread_local std::unordered_set<const Node*> removalBatchStaleCookWalkVisited;
 
 int pythonDeclarationBatchDepth = 0;
 // Each deactivated node with the name its variable was deleted under, and the script deleting all.
@@ -5336,6 +5476,7 @@ Node::RemovalBatch::~RemovalBatch()
 {
     if (--removalBatchDepth == 0) {
         removalBatchOutputWalkVisited.clear();
+        removalBatchStaleCookWalkVisited.clear();
     }
 }
 
@@ -5530,6 +5671,99 @@ Node::hasOutputNodesConnected(std::list<OutputEffectInstance*>* writers) const
     });
 }
 
+void
+Node::abortCooksStaleAfterEditDownstream()
+{
+    // A paint tree's nodes are read through the paint node, below which its outputs are.
+    NodePtr start = shared_from_this();
+    RotoDrawableItemPtr attachedStroke = getAttachedRotoItem();
+    if (attachedStroke) {
+        RotoCurveContextPtr context = attachedStroke->getContext();
+        NodePtr paintNode = context ? context->getNode() : NodePtr();
+        if (!paintNode) {
+            return;
+        }
+        start = paintNode;
+    }
+    // Only the start is tested, as an edit of a node no render reads applies at once. The walk
+    // does not stop at nodes below it that are not marked rendering: a group's inner nodes may
+    // render unmarked.
+    if (!start->isNodeRendering()) {
+        return;
+    }
+    std::unordered_set<const Node*> visited;
+    // A node an earlier walk of the batch reached already heard of an edit at least as old.
+    walkDownstreamUntil(start.get(), (removalBatchDepth > 0) ? &removalBatchStaleCookWalkVisited : &visited, [](const Node* node) {
+        const EffectInstancePtr effect = node->getEffectInstance();
+        if (effect) {
+            effect->abortCooksStaleAfterEdit();
+        }
+
+        return false;
+    });
+}
+
+namespace {
+void
+abortCooksStaleAfterEditAt(const Node* node)
+{
+    const EffectInstancePtr effect = node->getEffectInstance();
+    if (effect) {
+        effect->abortCooksStaleAfterEdit();
+    }
+}
+
+// Completes a walk that stopped at the stops: what is below them and was not visited hears of the
+// edit too.
+void
+abortCooksStaleAfterEditBelow(const std::vector<const Node*>& stops,
+                              std::unordered_set<const Node*>* visited)
+{
+    std::vector<NodePtr> below;
+    for (const Node* stop : stops) {
+        below.clear();
+        stop->appendOutputsWithGroupRedirection(&below);
+        for (const NodePtr& node : below) {
+            walkDownstreamUntil(node.get(), visited, [](const Node* reached) {
+                abortCooksStaleAfterEditAt(reached);
+
+                return false;
+            });
+        }
+    }
+}
+} // anonymous namespace
+
+bool
+Node::abortCooksStaleAfterEditFindingOutputs(std::list<OutputEffectInstance*>* outputs)
+{
+    if ((removalBatchDepth > 0) || isEffectGroup() || getAttachedRotoItem()) {
+        return false;
+    }
+    const bool rendering = isNodeRendering();
+    std::unordered_set<const Node*> visited;
+    std::vector<const Node*> found;
+    walkDownstreamUntil(this, &visited, [rendering, outputs, &found](const Node* node) {
+        if (rendering) {
+            abortCooksStaleAfterEditAt(node);
+        }
+        OutputEffectInstance* writer = dynamic_cast<OutputEffectInstance*>(node->getEffectInstance().get());
+        if (writer && writer->isOutput() && !dynamic_cast<GroupOutput*>(writer)) {
+            outputs->push_back(writer);
+            found.push_back(node);
+
+            return true;
+        }
+
+        return false;
+    });
+    if (rendering) {
+        abortCooksStaleAfterEditBelow(found, &visited);
+    }
+
+    return true;
+}
+
 bool
 Node::couldReachConnectedViewer() const
 {
@@ -5564,16 +5798,24 @@ Node::abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstre
         return false;
     }
     if (!couldReachConnectedViewer()) {
+        abortCooksStaleAfterEditDownstream();
+
         return true;
     }
 
     // The renders to abort are those of the viewers hasOutputNodesConnected() reaches, which stops
     // at every output node; hasViewersConnected() also goes on past the other output nodes, so
-    // carrying on from them under the same visited set completes it.
+    // carrying on from them under the same visited set completes it. These walks, with the one on
+    // from the viewers, reach every node abortCooksStaleAfterEditDownstream() does.
+    const bool rendering = isNodeRendering();
     std::unordered_set<const Node*> visited;
     std::list<ViewerInstance*> toAbort;
     std::vector<const Node*> otherOutputs;
-    walkDownstreamUntil(this, &visited, [&toAbort, &otherOutputs](const Node* node) {
+    std::vector<const Node*> viewerNodes;
+    walkDownstreamUntil(this, &visited, [rendering, &toAbort, &otherOutputs, &viewerNodes](const Node* node) {
+        if (rendering) {
+            abortCooksStaleAfterEditAt(node);
+        }
         OutputEffectInstance* output = dynamic_cast<OutputEffectInstance*>(node->getEffectInstance().get());
         if (!output || !output->isOutput() || dynamic_cast<GroupOutput*>(output)) {
             return false;
@@ -5581,6 +5823,7 @@ Node::abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstre
         ViewerInstance* viewer = dynamic_cast<ViewerInstance*>(output);
         if (viewer) {
             toAbort.push_back(viewer);
+            viewerNodes.push_back(node);
         } else {
             otherOutputs.push_back(node);
         }
@@ -5593,10 +5836,22 @@ Node::abortViewerRendersForInputEdit(std::list<ViewerInstance*>* viewersDownstre
         below.clear();
         output->appendOutputsWithGroupRedirection(&below);
         for (const NodePtr& node : below) {
-            walkDownstreamUntil(node.get(), &visited, [viewersDownstream](const Node* reached) {
-                return collectViewer(viewersDownstream, reached);
+            walkDownstreamUntil(node.get(), &visited, [rendering, viewersDownstream, &viewerNodes](const Node* reached) {
+                if (rendering) {
+                    abortCooksStaleAfterEditAt(reached);
+                }
+                if (collectViewer(viewersDownstream, reached)) {
+                    viewerNodes.push_back(reached);
+
+                    return true;
+                }
+
+                return false;
             });
         }
+    }
+    if (rendering) {
+        abortCooksStaleAfterEditBelow(viewerNodes, &visited);
     }
 
     for (ViewerInstance* viewer : toAbort) {
@@ -6877,10 +7132,18 @@ Node::domainCategoryFromGrouping(const std::list<std::string>& grouping,
 
         return true;
     }
+    if (major == PLUGIN_GROUP_USD) {
+        *category = eNodeCategoryUsd3D;
+
+        return true;
+    }
+    if (major == PLUGIN_GROUP_GEOMETRY) {
+        *category = eNodeCategoryNative3D;
+
+        return true;
+    }
     if (major == PLUGIN_GROUP_3D) {
-        std::list<std::string>::const_iterator minor = grouping.begin();
-        ++minor;
-        *category = (minor != grouping.end() && PLUGIN_GROUP_3D + std::string("/") + *minor == PLUGIN_GROUP_3D_USD) ? eNodeCategoryUsd3D : eNodeCategoryNative3D;
+        *category = eNodeCategoryNative3D;
 
         return true;
     }
@@ -9694,7 +9957,8 @@ Node::hasAnimatedKnob() const
 }
 
 void
-Node::getAllKnobsKeyframes(std::list<SequenceTime>* keyframes)
+Node::getAllKnobsKeyframes(std::list<SequenceTime>* keyframes,
+                           const std::function<bool(const KnobIPtr&)>& accept)
 {
     assert(keyframes);
     const KnobsVec & knobs = getKnobs();
@@ -9704,6 +9968,9 @@ Node::getAllKnobsKeyframes(std::list<SequenceTime>* keyframes)
             continue;
         }
         if ( !knobs[i]->canAnimate() ) {
+            continue;
+        }
+        if (accept && !accept(knobs[i])) {
             continue;
         }
         int dim = knobs[i]->getDimension();
@@ -9809,7 +10076,8 @@ Node::setNodeIsRenderingInternal(std::list<NodeWPtr>& markedNodes)
         QMutexLocker k(&_imp->nodeIsDequeuingMutex);
         if (QThread::currentThread() != qApp->thread()) {
             while ((_imp->nodeIsDequeuing || (_imp->renderStartsHeldByEdits > 0)) && !aborted()) {
-                _imp->nodeIsDequeuingCond.wait(k.mutex());
+                // Nothing wakes this condition on an abort, so the wait must time out to notice one.
+                _imp->nodeIsDequeuingCond.wait(k.mutex(), 10);
             }
         }
         QMutexLocker nrLocker(&_imp->nodeIsRenderingMutex);
@@ -10057,7 +10325,7 @@ addIdentityNodesRecursively(const Node* caller,
 
 
     if (caller != node) {
-        ParallelRenderArgsPtr inputFrameArgs = node->getEffectInstance()->getParallelRenderArgsTLS();
+        ParallelRenderArgsPtr inputFrameArgs = node->getEffectInstance()->getFrameArgs();
         const FrameViewRequest* request = 0;
         bool isIdentity = false;
         if (inputFrameArgs && inputFrameArgs->request) {

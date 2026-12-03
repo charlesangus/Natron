@@ -26,9 +26,12 @@
 #include "USDMerge.h"
 
 #include <cstddef>
-#include <unordered_set>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
+#include "Engine/ChoiceOption.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -50,41 +53,87 @@ USDMerge::nodeSpec() const
 }
 
 ScenePayload
-USDMerge::mergeStacks(const std::vector<ScenePayload>& inputs)
+USDMerge::mergeStacks(const std::vector<ScenePayload>& inputs,
+                      bool lowerWins)
 {
     // A layer reached through several inputs is a common upstream of them: every layer stacked
     // over it in any input was authored downstream of it, over it. Keeping its weakest position
     // keeps it under all of those, so each input's own order survives the union.
-    std::vector<SceneLayerEntry> merged;
-    std::unordered_set<const PXR_NS::SdfLayer*> seen;
-    const ScenePayload* first = NULL;
+    // A layer is context only if every input reaching it does so through a break: a branch
+    // without one relies on it, so an export must write it.
+    // A region open on an input closes there, so another branch's layers never land in its file.
+    // Below the merge, a USDConfigureLayer gathering the preceding layers reaches into every
+    // input up to that input's own boundary: an entry is sealed unless an input reaching it could
+    // claim it.
+    std::size_t nonEmpty = 0;
+    const ScenePayload* only = NULL;
     for (const ScenePayload& input : inputs) {
-        if (input.isEmpty()) {
+        if (!input.isEmpty()) {
+            ++nonEmpty;
+            only = &input;
+        }
+    }
+    // Gathering below the merge then reaches what it would above it.
+    if (nonEmpty == 1) {
+        return SceneOps::closeAllRegions(*only);
+    }
+
+    std::vector<SceneLayerEntry> merged;
+    std::unordered_map<const PXR_NS::SdfLayer*, std::size_t> seen;
+    ScenePayload first;
+    // Reversed walk makes input 0 the strongest; the weakest-position dedup is unchanged.
+    const std::size_t count = inputs.size();
+    for (std::size_t n = 0; n < count; ++n) {
+        const ScenePayload& rawInput = inputs[lowerWins ? count - 1 - n : n];
+        if (rawInput.isEmpty()) {
             continue;
         }
-        if (!first) {
-            first = &input;
+        const ScenePayload input = SceneOps::closeAllRegions(rawInput);
+        if (first.isEmpty()) {
+            first = input;
         }
-        for (const SceneLayerEntry& entry : SceneOps::getLayers(input)) {
-            if (entry.layer && seen.insert(entry.layer.operator->()).second) {
+        const std::vector<SceneLayerEntry> layers = SceneOps::getLayers(input);
+        std::vector<bool> claimable(layers.size(), false);
+        for (std::size_t i : SceneOps::getPrecedingRun(input)) {
+            claimable[i] = true;
+        }
+        for (std::size_t i = 0; i < layers.size(); ++i) {
+            const SceneLayerEntry& entry = layers[i];
+            if (!entry.layer) {
+                continue;
+            }
+            const std::pair<std::unordered_map<const PXR_NS::SdfLayer*, std::size_t>::iterator, bool> inserted = seen.emplace(entry.layer.operator->(), merged.size());
+            if (inserted.second) {
                 merged.push_back(entry);
+                merged.back().sealed = !claimable[i];
+                merged.back().mergeTop = false;
+                continue;
+            }
+            SceneLayerEntry& kept = merged[inserted.first->second];
+            if (!entry.context) {
+                kept.context = false;
+            }
+            if (claimable[i]) {
+                kept.sealed = false;
             }
         }
     }
-    if (!first) {
+    if (first.isEmpty()) {
         return ScenePayload();
     }
+    merged.back().mergeTop = true;
 
     // Build on the first input's stack when the union starts with it, to share its entries.
     ScenePayload result;
     std::size_t next = 0;
-    const std::vector<SceneLayerEntry> firstLayers = SceneOps::getLayers(*first);
+    const std::vector<SceneLayerEntry> firstLayers = SceneOps::getLayers(first);
     bool isPrefix = firstLayers.size() <= merged.size();
     for (std::size_t i = 0; isPrefix && i < firstLayers.size(); ++i) {
-        isPrefix = (firstLayers[i].layer == merged[i].layer);
+        isPrefix = (firstLayers[i].layer == merged[i].layer) && (firstLayers[i].context == merged[i].context)
+            && (firstLayers[i].sealed == merged[i].sealed) && (firstLayers[i].mergeTop == merged[i].mergeTop);
     }
     if (isPrefix) {
-        result = *first;
+        result = first;
         next = firstLayers.size();
     }
     for (; next < merged.size(); ++next) {
@@ -93,6 +142,29 @@ USDMerge::mergeStacks(const std::vector<ScenePayload>& inputs)
 
     return result;
 } // USDMerge::mergeStacks
+
+void
+USDMerge::initializeKnobs()
+{
+    KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
+
+    KnobChoicePtr order = createKnob<KnobChoice>(tr("Opinion Order"));
+    order->setName(kUSDMergeParamOpinionOrder);
+    order->setHintToolTip(tr("Which inputs win where their opinions conflict, such as two inputs setting the same attribute "
+                             "of the same prim. An opinion that only one input authors always comes through."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("higher", tr("Higher Inputs Win").toStdString(),
+                                       tr("The higher-numbered input's opinion wins.").toStdString()));
+        options.push_back(ChoiceOption("lower", tr("Lower Inputs Win").toStdString(),
+                                       tr("The lower-numbered input's opinion wins.").toStdString()));
+        order->populateChoices(options);
+    }
+    order->setDefaultValue(0);
+    order->setAnimationEnabled(false);
+    page->addKnob(order);
+    _opinionOrder = order;
+}
 
 StatusEnum
 USDMerge::renderScene(const SceneRenderActionArgs& args,
@@ -103,7 +175,8 @@ USDMerge::renderScene(const SceneRenderActionArgs& args,
     for (int i = 0; i < kUSDMergeInputCount; ++i) {
         inputs.push_back(args.getInputScene(i));
     }
-    *outputScene = mergeStacks(inputs);
+    KnobChoicePtr order = _opinionOrder.lock();
+    *outputScene = mergeStacks(inputs, order && order->getValue() == 1);
 
     return eStatusOK;
 }

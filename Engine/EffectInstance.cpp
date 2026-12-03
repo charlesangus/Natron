@@ -31,6 +31,7 @@
 #include <bitset>
 #include <cassert>
 #include <cmath>
+#include <cstdint>
 #include <fstream>
 #include <limits>
 #include <map>
@@ -41,8 +42,10 @@
 #include <unordered_set>
 
 #include <QCoreApplication>
+#include <QDebug>
 #include <QMutex>
 #include <QReadWriteLock>
+#include <QThread>
 #include <QtConcurrentMap> // QtCore on Qt4, QtConcurrent on Qt5
 #include <QtConcurrentRun> // QtCore on Qt4, QtConcurrent on Qt5
 
@@ -54,6 +57,7 @@
 #include "Engine/BlockingBackgroundRender.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/DiskCacheNode.h"
+#include "Engine/FrameArgsOverlay.h"
 #include "Engine/FrameRenderContext.h"
 #include "Engine/GPUContextPool.h"
 #include "Engine/Image.h"
@@ -135,6 +139,9 @@ registerLiveEffect(EffectInstance* effect)
     liveEffects()[effect] = effect;
 }
 
+// Set by markComponentsProvisional() during the getComponentsNeededAndProduced() call the thread
+// is in; one per thread because a node's answer asks the nodes upstream for theirs on the same thread.
+thread_local bool computingProvisionalComponents = false;
 } // anon namespace
 
 EffectInstance::EffectInstance(NodePtr node)
@@ -429,51 +436,6 @@ EffectInstance::isDuringActionThatCanSetValue() const
 
 #endif //DEBUG
 
-void
-EffectInstance::setNodeRequestThreadLocal(const NodeFrameRequestPtr & nodeRequest)
-{
-    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
-
-    if (!tls) {
-        assert(false);
-
-        return;
-    }
-    std::list<ParallelRenderArgsPtr>& argsList = tls->frameArgs;
-    if ( argsList.empty() ) {
-        return;
-    }
-    argsList.back()->request = nodeRequest;
-}
-
-void
-EffectInstance::setParallelRenderArgsTLS(double time,
-                                         ViewIdx view,
-                                         bool isRenderUserInteraction,
-                                         bool isSequential,
-                                         U64 nodeHash,
-                                         const AbortableRenderInfoPtr& abortInfo,
-                                         const NodePtr& treeRoot,
-                                         int visitsCount,
-                                         const NodeFrameRequestPtr& nodeRequest,
-                                         const OSGLContextPtr& glContext,
-                                         int textureIndex,
-                                         const TimeLine* timeline,
-                                         bool isAnalysis,
-                                         bool isDuringPaintStrokeCreation,
-                                         const NodesList& rotoPaintNodes,
-                                         RenderSafetyEnum currentThreadSafety,
-                                         PluginOpenGLRenderSupport currentOpenGLSupport,
-                                         bool draftMode,
-                                         const RenderStatsPtr& stats)
-{
-    EffectTLSDataPtr tls = _imp->tlsData->getOrCreateTLSData();
-    std::list<ParallelRenderArgsPtr>& argsList = tls->frameArgs;
-    ParallelRenderArgsPtr args = createParallelRenderArgs(time, view, isRenderUserInteraction, isSequential, nodeHash, abortInfo, treeRoot, visitsCount, nodeRequest, glContext, textureIndex, timeline, isAnalysis, isDuringPaintStrokeCreation, rotoPaintNodes, currentThreadSafety, currentOpenGLSupport, draftMode, stats);
-
-    argsList.push_back(args);
-}
-
 ParallelRenderArgsPtr
 EffectInstance::createParallelRenderArgs(double time,
                                          ViewIdx view,
@@ -535,80 +497,116 @@ EffectInstance::getTLSHolder() const
 bool
 EffectInstance::getThreadLocalRotoPaintTreeNodes(NodesList* nodes) const
 {
-    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
+    const ParallelRenderArgsPtr args = getFrameArgs();
 
-    if (!tls) {
+    if (!args) {
         return false;
     }
-    if ( tls->frameArgs.empty() ) {
-        return false;
-    }
-    *nodes = tls->frameArgs.back()->rotoPaintNodes;
+    *nodes = args->rotoPaintNodes;
 
     return true;
 }
 
-void
+ParallelRenderArgsPtr
+EffectInstance::copyFrameArgsDuringPaintStroke(bool duringPaintStroke) const
+{
+    const ParallelRenderArgsPtr args = getFrameArgs();
+
+    if (!args) {
+        return ParallelRenderArgsPtr();
+    }
+    ParallelRenderArgsPtr copy = copyFrameArgs(args);
+    copy->isDuringPaintStrokeCreation = duringPaintStroke;
+
+    return copy;
+}
+
+FrameArgsToken
 EffectInstance::setDuringPaintStrokeCreationThreadLocal(bool duringPaintStroke)
 {
-    EffectTLSDataPtr tls = _imp->tlsData->getOrCreateTLSData();
+    ParallelRenderArgsPtr copy = copyFrameArgsDuringPaintStroke(duringPaintStroke);
 
-    tls->frameArgs.back()->isDuringPaintStrokeCreation = duringPaintStroke;
+    if (!copy) {
+        return FrameArgsToken();
+    }
+
+    return FrameArgsToken(this, copy);
 }
 
-void
-EffectInstance::setParallelRenderArgsTLS(const ParallelRenderArgsPtr & args)
+FrameArgsToken::FrameArgsToken()
+    : _chain()
+    , _installed(false)
 {
-    EffectTLSDataPtr tls = _imp->tlsData->getOrCreateTLSData();
-
-    assert( args->abortInfo.lock() );
-    tls->frameArgs.push_back(args);
 }
 
-void
-EffectInstance::invalidateParallelRenderArgsTLS()
+FrameArgsToken::FrameArgsToken(const EffectInstance* effect,
+                               const ParallelRenderArgsPtr& args)
+    : _chain()
+    , _installed(false)
 {
-    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
-
-    if (!tls) {
+    if (!effect || !args) {
         return;
     }
+    _chain = FrameArgsScope(effect->getTLSHolder(), args);
+    _installed = true;
+}
 
-    assert( !tls->frameArgs.empty() );
-    const ParallelRenderArgsPtr& back = tls->frameArgs.back();
-    for (NodesList::iterator it = back->rotoPaintNodes.begin(); it != back->rotoPaintNodes.end(); ++it) {
-        (*it)->getEffectInstance()->invalidateParallelRenderArgsTLS();
+FrameArgsToken::FrameArgsToken(const Pushes& pushes)
+    : _chain()
+    , _installed(false)
+{
+    FrameArgsOverlay::Entries entries;
+
+    entries.reserve(pushes.size());
+    for (Pushes::const_iterator it = pushes.begin(); it != pushes.end(); ++it) {
+        if (it->first && it->second) {
+            entries.push_back(FrameArgsOverlay::Entry(it->first->getTLSHolder(), it->second));
+        }
     }
-    tls->frameArgs.pop_back();
+    _installed = !entries.empty();
+    _chain = FrameArgsScope(std::move(entries));
+}
+
+FrameArgsToken::~FrameArgsToken()
+{
+}
+
+FrameArgsToken::FrameArgsToken(FrameArgsToken&& other) noexcept
+    : _chain(std::move(other._chain))
+    , _installed(other._installed)
+{
+    other._installed = false;
+}
+
+FrameArgsToken&
+FrameArgsToken::operator=(FrameArgsToken&& other) noexcept
+{
+    if (this != &other) {
+        _chain = std::move(other._chain);
+        _installed = other._installed;
+        other._installed = false;
+    }
+
+    return *this;
 }
 
 void
-EffectInstance::popParallelRenderArgsTLS()
+FrameArgsToken::leaveInstalled()
 {
-    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
-
-    assert(tls && !tls->frameArgs.empty());
-    if (tls && !tls->frameArgs.empty()) {
-        tls->frameArgs.pop_back();
-    }
+    _chain.leaveInstalled();
+    _installed = false;
 }
 
 ParallelRenderArgsPtr
-EffectInstance::getParallelRenderArgsTLS() const
+EffectInstance::getFrameArgs() const
 {
-    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
-
-    if ( !tls || tls->frameArgs.empty() ) {
-        return ParallelRenderArgsPtr();
-    }
-
-    return tls->frameArgs.back();
+    return FrameArgsOverlay::lookup(getTLSHolder());
 }
 
 bool
 EffectInstance::isRenderingTLS() const
 {
-    const ParallelRenderArgsPtr args = getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr args = getFrameArgs();
 
     return args && !args->isInstanceChangedAction;
 }
@@ -616,7 +614,7 @@ EffectInstance::isRenderingTLS() const
 bool
 EffectInstance::isRenderingOwnSequence() const
 {
-    const ParallelRenderArgsPtr args = getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr args = getFrameArgs();
 
     // Only an OutputSchedulerThread render roots its frames at the output it drives and flags them
     // sequential; previews, analyses and input fetches root at a node but are never sequential.
@@ -662,6 +660,12 @@ argsRenderHash(const ParallelRenderArgsPtr& args)
 {
     return args->request ? args->request->nodeHash : args->nodeHash;
 }
+
+bool
+hasNoContextKey(const ParallelRenderArgsPtr& args)
+{
+    return args->contextKey == 0;
+}
 } // anonymous namespace
 
 RenderContextPtr
@@ -674,12 +678,9 @@ EffectInstance::getCurrentRenderContext() const
     if (ActionContextScope::current(&acting)) {
         return acting;
     }
-    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
-    if (!tls || tls->frameArgs.empty()) {
-        return RenderContextPtr();
-    }
+    const ParallelRenderArgsPtr args = getFrameArgs();
 
-    return tls->frameArgs.back()->context;
+    return args ? args->context : RenderContextPtr();
 }
 
 U64
@@ -738,9 +739,9 @@ EffectInstance::reserveActionsCacheState()
 U64
 EffectInstance::getRenderHash() const
 {
-    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
+    const ParallelRenderArgsPtr args = getFrameArgs();
 
-    if ( !tls || tls->frameArgs.empty() ) {
+    if (!args) {
         // No frame args: the GUI hash, with the key of the context the actions on this thread
         // answer for folded in, so an input queried under a consumer's context outside a render
         // keys its cached answers apart from the empty context's.
@@ -755,17 +756,14 @@ EffectInstance::getRenderHash() const
         return getHash();
     }
 
-    const ParallelRenderArgsPtr &args = tls->frameArgs.back();
-
     // Asked under a context its installed args do not carry (an input queried by a consumer acting
     // under one), the node answers with its context-free hash with that context's key folded in, as
     // the request pass keys its entry under that context.
     U64 key = 0;
     if (actingUnderOtherKey(this, args, &key)) {
-        for (std::list<ParallelRenderArgsPtr>::const_reverse_iterator it = tls->frameArgs.rbegin(); it != tls->frameArgs.rend(); ++it) {
-            if ((*it)->contextKey == 0) {
-                return mixRenderContextKey(argsRenderHash(*it), key);
-            }
+        const ParallelRenderArgsPtr contextFree = FrameArgsOverlay::lookup(getTLSHolder(), hasNoContextKey);
+        if (contextFree) {
+            return mixRenderContextKey(argsRenderHash(contextFree), key);
         }
     }
 
@@ -825,46 +823,86 @@ EffectInstance::Implementation::aborted(bool isRenderResponseToUserInteraction,
     }
 }
 
+namespace {
+struct InheritedAbort {
+    bool isRenderResponseToUserInteraction = false;
+    AbortableRenderInfoPtr abortInfo;
+    EffectInstancePtr treeRoot;
+};
+
+thread_local InheritedAbort tInheritedAbort;
+} // anonymous namespace
+
+EffectInstance::InheritedAbortScope::InheritedAbortScope(bool isRenderResponseToUserInteraction,
+                                                         const AbortableRenderInfoPtr& abortInfo,
+                                                         const EffectInstancePtr& treeRoot)
+    : _previousUserInteraction(tInheritedAbort.isRenderResponseToUserInteraction)
+    , _previousAbortInfo(tInheritedAbort.abortInfo)
+    , _previousTreeRoot(tInheritedAbort.treeRoot)
+{
+    tInheritedAbort.isRenderResponseToUserInteraction = isRenderResponseToUserInteraction;
+    tInheritedAbort.abortInfo = abortInfo;
+    tInheritedAbort.treeRoot = treeRoot;
+}
+
+EffectInstance::InheritedAbortScope::~InheritedAbortScope()
+{
+    tInheritedAbort.isRenderResponseToUserInteraction = _previousUserInteraction;
+    tInheritedAbort.abortInfo = _previousAbortInfo;
+    tInheritedAbort.treeRoot = _previousTreeRoot;
+}
+
+bool
+EffectInstance::getAbortState(bool* isRenderResponseToUserInteraction,
+                              AbortableRenderInfoPtr* abortInfo,
+                              EffectInstancePtr* treeRoot) const
+{
+    /* If this thread is an AbortableThread, this function will be extremely fast*/
+    AbortableThread* isAbortableThread = dynamic_cast<AbortableThread*>(QThread::currentThread());
+
+    if (isAbortableThread && isAbortableThread->getAbortInfo(isRenderResponseToUserInteraction, abortInfo, treeRoot)) {
+        return true;
+    }
+
+    /**
+       Threads that start a render generally already have the AbortableThread::setAbortInfo function called on them, but
+       threads spawned from the thread pool may not: their info comes from this node's frame args, which
+       is cached on an AbortableThread.
+     **/
+    const ParallelRenderArgsPtr args = getFrameArgs();
+    AbortableRenderInfoPtr argsAbortInfo = args ? args->abortInfo.lock() : AbortableRenderInfoPtr();
+
+    // Frame args a direct evaluation made up on a pool thread know no render, or carry the lent
+    // one: it is answered without being cached on the thread, where it would outlive its scope.
+    if (tInheritedAbort.abortInfo && (!argsAbortInfo || (argsAbortInfo == tInheritedAbort.abortInfo))) {
+        *isRenderResponseToUserInteraction = tInheritedAbort.isRenderResponseToUserInteraction;
+        *abortInfo = tInheritedAbort.abortInfo;
+        *treeRoot = tInheritedAbort.treeRoot;
+
+        return true;
+    }
+    if (!args) {
+        return false;
+    }
+    *isRenderResponseToUserInteraction = args->isRenderResponseToUserInteraction;
+    *abortInfo = argsAbortInfo;
+    *treeRoot = args->treeRoot ? args->treeRoot->getEffectInstance() : EffectInstancePtr();
+    if (isAbortableThread) {
+        isAbortableThread->setAbortInfo(*isRenderResponseToUserInteraction, *abortInfo, *treeRoot);
+    }
+
+    return true;
+}
+
 bool
 EffectInstance::aborted() const
 {
-    QThread* thisThread = QThread::currentThread();
-
-    /* If this thread is an AbortableThread, this function will be extremely fast*/
-    AbortableThread* isAbortableThread = dynamic_cast<AbortableThread*>(thisThread);
-
-    /**
-       The solution here is to store per-render info on the thread that we retrieve.
-       These info contain an atomic integer determining whether this particular render was aborted or not.
-       If this thread does not have abort info yet on it, we retrieve them from the thread-local storage of this node
-       and set it.
-       Threads that start a render generally already have the AbortableThread::setAbortInfo function called on them, but
-       threads spawned from the thread pool may not.
-     **/
-    bool isRenderUserInteraction;
+    bool isRenderUserInteraction = false;
     AbortableRenderInfoPtr abortInfo;
     EffectInstancePtr treeRoot;
 
-
-    if ( !isAbortableThread || !isAbortableThread->getAbortInfo(&isRenderUserInteraction, &abortInfo, &treeRoot) ) {
-        // If this thread is not abortable or we did not set the abort info for this render yet, retrieve them from the TLS of this node.
-        EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
-        if (!tls) {
-            return false;
-        }
-        if ( tls->frameArgs.empty() ) {
-            return false;
-        }
-        const ParallelRenderArgsPtr & args = tls->frameArgs.back();
-        isRenderUserInteraction = args->isRenderResponseToUserInteraction;
-        abortInfo = args->abortInfo.lock();
-        if (args->treeRoot) {
-            treeRoot = args->treeRoot->getEffectInstance();
-        }
-
-        if (isAbortableThread) {
-            isAbortableThread->setAbortInfo(isRenderUserInteraction, abortInfo, treeRoot);
-        }
+    if (!getAbortState(&isRenderUserInteraction, &abortInfo, &treeRoot)) {
+        return false;
     }
 
     // The internal function that given a AbortableRenderInfoPtr determines if a render was aborted or not
@@ -872,6 +910,33 @@ EffectInstance::aborted() const
                                    abortInfo,
                                    treeRoot);
 } // EffectInstance::aborted
+
+void
+adoptThreadAbortState(ParallelRenderArgs* args)
+{
+    AbortableThread* isAbortableThread = dynamic_cast<AbortableThread*>(QThread::currentThread());
+    bool isRenderUserInteraction = false;
+    AbortableRenderInfoPtr abortInfo;
+    EffectInstancePtr treeRoot;
+
+    if (!args || !isAbortableThread || !isAbortableThread->getAbortInfo(&isRenderUserInteraction, &abortInfo, &treeRoot) || !abortInfo) {
+        return;
+    }
+    args->isRenderResponseToUserInteraction = isRenderUserInteraction;
+    args->abortInfo = abortInfo;
+    args->treeRoot = treeRoot ? treeRoot->getNode() : NodePtr();
+}
+
+void
+adoptInheritedAbortState(ParallelRenderArgs* args)
+{
+    if (!args || !tInheritedAbort.abortInfo) {
+        return;
+    }
+    args->isRenderResponseToUserInteraction = tInheritedAbort.isRenderResponseToUserInteraction;
+    args->abortInfo = tInheritedAbort.abortInfo;
+    args->treeRoot = tInheritedAbort.treeRoot ? tInheritedAbort.treeRoot->getNode() : NodePtr();
+}
 
 bool
 EffectInstance::abortIfSuperseded() const
@@ -882,11 +947,11 @@ EffectInstance::abortIfSuperseded() const
     EffectInstancePtr treeRoot;
 
     if (!isAbortableThread || !isAbortableThread->getAbortInfo(&isRenderUserInteraction, &abortInfo, &treeRoot)) {
-        EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
-        if (!tls || tls->frameArgs.empty()) {
+        const ParallelRenderArgsPtr args = getFrameArgs();
+        if (!args) {
             return false;
         }
-        abortInfo = tls->frameArgs.back()->abortInfo.lock();
+        abortInfo = args->abortInfo.lock();
     }
     if (!abortInfo || !abortInfo->canAbort() || !abortInfo->isSuperseded()) {
         return false;
@@ -1343,7 +1408,7 @@ EffectInstance::getThreadLocalRegionsOfInterests(RoIMap & roiMap) const
 OSGLContextPtr
 EffectInstance::getRenderGLContext(const ParallelRenderArgsPtr& frameArgs)
 {
-    if (AppTLS::currentFrameContext()) {
+    if (AppTLS::isRunningScheduledTask()) {
         return appPTR->getGPUContextPool()->getOrCreateContextForCurrentThread();
     }
     if (!frameArgs) {
@@ -1356,13 +1421,7 @@ EffectInstance::getRenderGLContext(const ParallelRenderArgsPtr& frameArgs)
 OSGLContextPtr
 EffectInstance::getThreadLocalOpenGLContext() const
 {
-    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
-
-    if ( !tls || tls->frameArgs.empty() ) {
-        return getRenderGLContext(ParallelRenderArgsPtr());
-    }
-
-    return getRenderGLContext(tls->frameArgs.back());
+    return getRenderGLContext(getFrameArgs());
 }
 
 static bool
@@ -1807,7 +1866,7 @@ EffectInstance::probesRenderContinuationInline(double time,
         return false;
     }
     const NodePtr node = getNode();
-    const ParallelRenderArgsPtr frameArgs = getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
 
     return node && !RenderContinuationHandledScope::isHandled(node.get(), time, view, frameArgs ? frameArgs->contextKey : 0);
 }
@@ -1818,7 +1877,7 @@ EffectInstance::runRenderContinuationInline(double time,
                                             unsigned int mipmapLevel,
                                             const RectI& roi)
 {
-    const ParallelRenderArgsPtr frameArgs = getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
     RenderContinuationArgs probeArgs;
     probeArgs.time = time;
     probeArgs.view = view;
@@ -2027,7 +2086,9 @@ EffectInstance::getImage(int inputNb,
     EffectInstance::InputImagesMap inputImagesThreadLocal;
     OSGLContextPtr glContext;
     AbortableRenderInfoPtr renderInfo;
-    if ( !tls || ( !tls->currentRenderArgs.validArgs && tls->frameArgs.empty() ) ) {
+    const ParallelRenderArgsPtr frameRenderArgs = getFrameArgs();
+    const bool hasRenderArgs = tls && tls->currentRenderArgs.validArgs;
+    if (!hasRenderArgs && !frameRenderArgs) {
         /*
            This is either a huge bug or an unknown thread that called clipGetImage from the OpenFX plug-in.
            Make-up some reasonable arguments
@@ -2036,11 +2097,10 @@ EffectInstance::getImage(int inputNb,
             return ImagePtr();
         }
     } else {
-        assert( tls->currentRenderArgs.validArgs || !tls->frameArgs.empty() );
 
         if (inputEffect) {
             //When analysing we do not compute a request pass so we do not enter this condition
-            ParallelRenderArgsPtr inputFrameArgs = inputEffect->getParallelRenderArgsTLS();
+            ParallelRenderArgsPtr inputFrameArgs = inputEffect->getFrameArgs();
             const FrameViewRequest* request = 0;
             if (inputFrameArgs && inputFrameArgs->request) {
                 request = inputFrameArgs->request->getFrameViewRequest(time, view);
@@ -2052,8 +2112,7 @@ EffectInstance::getImage(int inputNb,
             }
         }
 
-        if ( !tls->frameArgs.empty() ) {
-            const ParallelRenderArgsPtr& frameRenderArgs = tls->frameArgs.back();
+        if (frameRenderArgs) {
             nodeHash = frameRenderArgs->nodeHash;
             duringPaintStroke = frameRenderArgs->isDuringPaintStrokeCreation;
             isAnalysisPass = frameRenderArgs->isAnalysis;
@@ -2066,7 +2125,7 @@ EffectInstance::getImage(int inputNb,
             nodeHash = getHash();
             duringPaintStroke = false;
         }
-        if (tls->currentRenderArgs.validArgs) {
+        if (hasRenderArgs) {
             //This will only be valid for render pass, not analysis
             const RenderArgs& renderArgs = tls->currentRenderArgs;
             if (!roiWasInRequestPass) {
@@ -2091,10 +2150,10 @@ EffectInstance::getImage(int inputNb,
     // and its upstream get them here, for the duration of this fetch only, so renderRoI() does not
     // fall back to pushing args it never pops.
     ParallelRenderArgsSetterPtr inputFrameArgsSetter;
-    if (inputEffect && !useRotoInput && (!tls || !tls->currentRenderArgs.validArgs) && !inputEffect->getParallelRenderArgsTLS()) {
+    if (inputEffect && !useRotoInput && (!tls || !tls->currentRenderArgs.validArgs) && !inputEffect->getFrameArgs()) {
         NodePtr inputNode = inputEffect->getNode();
         if (inputNode) {
-            const bool isRenderUserInteraction = (tls && !tls->frameArgs.empty()) ? tls->frameArgs.back()->isRenderResponseToUserInteraction : true;
+            const bool isRenderUserInteraction = frameRenderArgs ? frameRenderArgs->isRenderResponseToUserInteraction : true;
             if (!renderInfo) {
                 renderInfo = AbortableRenderInfo::create(false, 0);
             }
@@ -2969,6 +3028,18 @@ EffectInstance::getImageFromCacheAndConvertIfNeeded(bool /*useCache*/,
                 continue;
             }
 
+            // Without a bitmap nothing records which pixels were written: such an image holds its whole bounds
+            // and can only serve a request it covers at its own level.
+            if ((*it)->getStorageMode() == eStorageModeRAM && !(*it)->usesBitMap()) {
+                if (candidate._mipmapLevel != mipmapLevel) {
+                    continue;
+                }
+                const RectI needed = boundsParam ? roi.intersect(*boundsParam) : roi;
+                if (!needed.isNull() && !(*it)->getBounds().contains(needed)) {
+                    continue;
+                }
+            }
+
             if (candidate._mipmapLevel == mipmapLevel) {
                 *image = *it;
 
@@ -3598,7 +3669,7 @@ EffectInstance::renderInputImagesForRoI(const FrameViewRequest* request,
 {
     // With transforms the map would name the effects the transforms redirect to rather than the inputs. Without a frame
     // context there is no plan that can have left an input out, and the planned RoI is read as before.
-    const bool asksRenderWindow = renderWindowIsPartOfRoI && AppTLS::currentFrameContext() && (!inputTransforms || inputTransforms->empty());
+    const bool asksRenderWindow = renderWindowIsPartOfRoI && AppTLS::isRunningScheduledTask() && (!inputTransforms || inputTransforms->empty());
     if (!request || asksRenderWindow) {
         getRegionsOfInterest_public(time, renderMappedScale, rod, canonicalRenderWindow, view, inputsRoi);
     }
@@ -3629,7 +3700,7 @@ EffectInstance::Implementation::tiledRenderingFunctor(EffectInstance::Implementa
                                                       QThread* callingThread)
 {
     ///Make the thread-storage live as long as the render action is called if we're in a newly launched thread in eRenderSafetyFullySafeFrame mode
-    AppTLS::SpawnedThreadScope spawnedThreadTLS(callingThread, args.frameContext, args.isolatedJob, AppTLS::eSpawnKindHostFrameThreading);
+    AppTLS::SpawnedThreadScope spawnedThreadTLS(callingThread, args.frameContext, args.frameArgsHead, args.isolatedJob, AppTLS::eSpawnKindHostFrameThreading, args.scheduledTask);
 
     EffectInstance::RenderingFunctorRetEnum ret = tiledRenderingFunctor(specificData,
                                                                         args.renderFullScaleThenDownscale,
@@ -3717,7 +3788,7 @@ EffectInstance::Implementation::tiledRenderingFunctor(const RectToRender& rectTo
 # endif
 
 #ifndef NDEBUG
-    const ParallelRenderArgsPtr& frameArgs = tls->frameArgs.back();
+    const ParallelRenderArgsPtr frameArgs = _publicInterface->getFrameArgs();
 #endif
 
       ///It might have been already rendered now
@@ -3917,6 +3988,34 @@ findInputImageForPlane(const EffectInstance::InputImagesMap& inputImages,
     return found->second.front();
 }
 
+// Input images reach this render in the depth their own node rendered them at, and only a fetch that maps to
+// the clip preferences converts them. The unprocessed-channel copy, the mask/mix and the mipmap upscale read the
+// source in the depth of the image they write, so a source of another depth is converted over rect first.
+static ImagePtr
+inputImageInDepth(const ImagePtr& input,
+                  ImageBitDepthEnum depth,
+                  const RectI& rect)
+{
+    if (!input || (input->getBitDepth() == depth) || (input->getStorageMode() != eStorageModeRAM)) {
+        return input;
+    }
+    RectI window = rect.intersect(input->getBounds());
+    if (window.isNull()) {
+        window = input->getBounds();
+    }
+    ImagePtr converted = std::make_shared<Image>(input->getComponents(),
+                                                 input->getRoD(),
+                                                 window,
+                                                 input->getMipmapLevel(),
+                                                 input->getPixelAspectRatio(),
+                                                 depth,
+                                                 input->getFieldingOrder(),
+                                                 false);
+    input->convertToFormat(window, -1, false, converted.get());
+
+    return converted;
+}
+
 // Reads what a plug-in rendered into an OpenGL texture back into the RAM layer image. The context that holds
 // the texture must be current. glReadPixels() writes RGBA float, so a layer of another depth goes through a
 // float temporary, the same way the CPU path converts its temporary image.
@@ -3955,7 +4054,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
                                               ImageLayersToRender& layers)
 {
     TimeLapsePtr timeRecorder;
-    const ParallelRenderArgsPtr& frameArgs = tls->frameArgs.back();
+    const ParallelRenderArgsPtr frameArgs = _publicInterface->getFrameArgs();
 
     if (frameArgs->stats) {
         timeRecorder = std::make_shared<TimeLapse>();
@@ -4393,7 +4492,10 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
 
                 assert(it->second.fullscaleImage != it->second.downscaleImage && it->second.renderMappedImage == it->second.fullscaleImage);
 
-                ImagePtr mappedOriginalInputImage = originalInputImage;
+                const ImagePtr originalInTmpDepth = (originalInputImage && (originalInputImage->getMipmapLevel() != 0))
+                    ? inputImageInDepth(originalInputImage, it->second.tmpImage->getBitDepth(), originalInputImage->getBounds())
+                    : inputImageInDepth(originalInputImage, it->second.tmpImage->getBitDepth(), renderMappedRectToRender);
+                ImagePtr mappedOriginalInputImage = originalInTmpDepth;
                 const std::bitset<4> tmpProcessChannels = processChannelsForImage(it->first, *it->second.tmpImage, planeProcessChannels);
 
                 if ( originalInputImage && (originalInputImage->getMipmapLevel() != 0) ) {
@@ -4411,7 +4513,7 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
                                                                it->second.tmpImage->getBitDepth(),
                                                                it->second.tmpImage->getFieldingOrder(),
                                                                false);
-                        originalInputImage->upscaleMipmap( downscaledRectToRender, originalInputImage->getMipmapLevel(), 0, tmp.get() );
+                        originalInTmpDepth->upscaleMipmap(downscaledRectToRender, originalInTmpDepth->getMipmapLevel(), 0, tmp.get());
                         mappedOriginalInputImage = tmp;
                     }
                 }
@@ -4496,12 +4598,14 @@ EffectInstance::Implementation::renderHandler(const EffectTLSDataPtr& tls,
                     it->second.downscaleImage->premultiplyByChannel(actionArgs.roi, unPremultDivisorImage.get(), unPremultDivisorChannel, planeProcessChannels, unPremultSkipChannel);
                 }
 
+                const bool readsOriginal = useMaskMix || (!rendersUnprocessed && it->second.downscaleImage->canCallCopyUnProcessedChannels(planeProcessChannels));
+                const ImagePtr originalInOutputDepth = readsOriginal ? inputImageInDepth(originalInputImage, it->second.downscaleImage->getBitDepth(), actionArgs.roi) : originalInputImage;
                 // Mix first: it blends every channel in float and would round a channel copied back from the source.
                 if (useMaskMix) {
-                    it->second.downscaleImage->applyMaskMix(actionArgs.roi, maskImage.get(), originalInputImage.get(), doMask, false, mix);
+                    it->second.downscaleImage->applyMaskMix(actionArgs.roi, maskImage.get(), originalInOutputDepth.get(), doMask, false, mix);
                 }
                 if (!rendersUnprocessed) {
-                    it->second.downscaleImage->copyUnProcessedChannels(actionArgs.roi, planeProcessChannels, originalInputImage);
+                    it->second.downscaleImage->copyUnProcessedChannels(actionArgs.roi, planeProcessChannels, originalInOutputDepth);
                 }
             } // if (renderFullScaleThenDownscale) {
         } // if (it->second.isAllocatedOnTheFly) {
@@ -5104,7 +5208,7 @@ EffectInstance::isOverlayImageRequested() const
 bool
 EffectInstance::isOverlayImageRender() const
 {
-    const ParallelRenderArgsPtr args = getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr args = getFrameArgs();
 
     return args && args->overlayImagePass;
 }
@@ -5112,7 +5216,7 @@ EffectInstance::isOverlayImageRender() const
 bool
 EffectInstance::isOverlayImagePassSuperseded() const
 {
-    const ParallelRenderArgsPtr args = getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr args = getFrameArgs();
 
     return args && args->overlayImagePass && (args->overlayImagePass->generation() != getNode()->getOverlayImageGeneration());
 }
@@ -5124,7 +5228,7 @@ EffectInstance::addOverlayImageTile(const std::string& plane,
                                     unsigned int mipmapLevel,
                                     std::vector<unsigned char>&& values)
 {
-    const ParallelRenderArgsPtr args = getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr args = getFrameArgs();
 
     if (args && args->overlayImagePass) {
         args->overlayImagePass->addTile(plane, tint, bounds, mipmapLevel, std::move(values));
@@ -5189,7 +5293,7 @@ EffectInstance::renderOverlayImages(const OverlayImageRequest& request,
         std::list<ImageLayerDesc> components = overlayImageSourcePlanes(request.time, request.view);
         const bool readsPlanes = !components.empty();
         if (!readsPlanes) {
-            getParallelRenderArgsTLS()->overlayImagePass = pass;
+            getFrameArgs()->overlayImagePass = pass;
             components.push_back(ImageLayerDesc::getRGBAComponents());
         }
 
@@ -5243,7 +5347,7 @@ EffectInstance::renderOverlayImages(const OverlayImageRequest& request,
                 return false;
             }
             if (readsPlanes) {
-                getParallelRenderArgsTLS()->overlayImagePass = pass;
+                getFrameArgs()->overlayImagePass = pass;
                 addOverlayImagesFromPlanes(planes, request.time, request.view, canonicalRoI);
             }
         }
@@ -7071,6 +7175,12 @@ appendPresentLayers(const EffectInstance::ComponentsNeededResults& results,
     mergeLayersList(layers, presentLayers);
 }
 
+void
+EffectInstance::markComponentsProvisional()
+{
+    computingProvisionalComponents = true;
+}
+
 EffectInstance::ComponentsNeededResultsPtr
 EffectInstance::getComponentsNeededAndProducedShared(U64 hash,
                                                      double time,
@@ -7086,8 +7196,13 @@ EffectInstance::getComponentsNeededAndProducedShared(U64 hash,
     const CleanHashSnapshot clean(getNode(), getCurrentRestrictedRenderContext());
     std::shared_ptr<ComponentsNeededResults> results = std::make_shared<ComponentsNeededResults>();
     int passThroughView = 0;
+    const bool outerProvisional = computingProvisionalComponents;
+    computingProvisionalComponents = false;
     computeComponentsNeededAndProduced(time, view, &results->neededComps, &results->passThroughLayers, &results->passThroughTime, &passThroughView,
                                        &results->processChannels, &results->processChannelsPerPlane, &results->passThroughInputNb);
+    const bool provisional = computingProvisionalComponents;
+    // A provisional answer upstream makes the caller's answer, computed from it, provisional too.
+    computingProvisionalComponents = outerProvisional || provisional;
     results->passThroughView = ViewIdx(passThroughView);
 
     // Kept apart, so a getPresentLayers() on a hit builds nothing.
@@ -7095,7 +7210,7 @@ EffectInstance::getComponentsNeededAndProducedShared(U64 hash,
 
     // Computed while this effect's own isIdentity() is choosing its pass-through input, the
     // result used the preferred-input fallback and must not outlive that query.
-    if (!isResolvingLayersPassThrough() && clean.allowsStoreUnder(hash)) {
+    if (!provisional && !isResolvingLayersPassThrough() && clean.allowsStoreUnder(hash)) {
         _imp->actionsCache->setComponentsNeededResults(hash, time, view, results);
     }
 
@@ -7474,10 +7589,10 @@ EffectInstance::updateThreadLocalRenderTime(double time)
 bool
 EffectInstance::isDuringPaintStrokeCreationThreadLocal() const
 {
-    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
+    const ParallelRenderArgsPtr args = getFrameArgs();
 
-    if ( tls && !tls->frameArgs.empty() ) {
-        return tls->frameArgs.back()->isDuringPaintStrokeCreation;
+    if (args) {
+        return args->isDuringPaintStrokeCreation;
     }
 
     return getNode()->isDuringPaintStrokeCreation();
@@ -7696,6 +7811,11 @@ EffectInstance::onKnobValueChanged_public(KnobI* k,
     //Don't call the python callback if the reason is time changed
     if (reason == eValueChangedReasonTimeChanged) {
         return false;
+    }
+
+    KnobButton* isButton = dynamic_cast<KnobButton*>(k);
+    if (isButton && isButton->isUserKnob() && ((reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonNatronGuiEdited)) && (QThread::currentThread() == qApp->thread()) && !(getApp() && getApp()->isReplayingUndo())) {
+        isButton->runScript();
     }
 
     /// If there's a knobChanged Python callback, run it
@@ -8028,8 +8148,12 @@ EffectInstance::abortViewerRendersForEdit()
     if (Node::deferViewerAbortToCascade(getNode())) {
         return;
     }
+    const NodePtr node = getNode();
     std::list<OutputEffectInstance*> outputNodes;
-    getDownstreamOutputs(&outputNodes);
+    if (node && !node->abortCooksStaleAfterEditFindingOutputs(&outputNodes)) {
+        node->abortCooksStaleAfterEditDownstream();
+        getDownstreamOutputs(&outputNodes);
+    }
     for (std::list<OutputEffectInstance*>::const_iterator it = outputNodes.begin(); it != outputNodes.end(); ++it) {
         // Only a viewer reads knob values while the user edits them. Any other render keeps going
         // on the values it started with, as nothing in the GUI can edit while it runs.
@@ -8069,19 +8193,17 @@ EffectInstance::getCurrentTime() const
     if (!app) {
         return 0.;
     }
-    if (!tls) {
-        return app->getTimeLine()->currentFrame();
+    if (tls) {
+        if (!tls->actionTimeView.empty()) {
+            return tls->actionTimeView.back().first;
+        }
+        if (tls->currentRenderArgs.validArgs) {
+            return tls->currentRenderArgs.time;
+        }
     }
-    if (!tls->actionTimeView.empty()) {
-        return tls->actionTimeView.back().first;
-    }
-    if (tls->currentRenderArgs.validArgs) {
-        return tls->currentRenderArgs.time;
-    }
-
-
-    if ( !tls->frameArgs.empty() ) {
-        return tls->frameArgs.back()->time;
+    const ParallelRenderArgsPtr args = getFrameArgs();
+    if (args) {
+        return args->time;
     }
 
     return app->getTimeLine()->currentFrame();
@@ -8092,17 +8214,17 @@ EffectInstance::getCurrentView() const
 {
     EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
 
-    if (!tls) {
-        return ViewIdx(0);
+    if (tls) {
+        if (!tls->actionTimeView.empty()) {
+            return tls->actionTimeView.back().second;
+        }
+        if (tls->currentRenderArgs.validArgs) {
+            return tls->currentRenderArgs.view;
+        }
     }
-    if (!tls->actionTimeView.empty()) {
-        return tls->actionTimeView.back().second;
-    }
-    if (tls->currentRenderArgs.validArgs) {
-        return tls->currentRenderArgs.view;
-    }
-    if ( !tls->frameArgs.empty() ) {
-        return tls->frameArgs.back()->view;
+    const ParallelRenderArgsPtr args = getFrameArgs();
+    if (args) {
+        return args->view;
     }
 
     return ViewIdx(0);
@@ -8124,25 +8246,25 @@ EffectInstance::ActionTimeViewScope::~ActionTimeViewScope()
 SequenceTime
 EffectInstance::getFrameRenderArgsCurrentTime() const
 {
-    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
+    const ParallelRenderArgsPtr args = getFrameArgs();
 
-    if ( !tls || tls->frameArgs.empty() ) {
+    if (!args) {
         return getApp()->getTimeLine()->currentFrame();
     }
 
-    return tls->frameArgs.back()->time;
+    return args->time;
 }
 
 ViewIdx
 EffectInstance::getFrameRenderArgsCurrentView() const
 {
-    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
+    const ParallelRenderArgsPtr args = getFrameArgs();
 
-    if ( !tls || tls->frameArgs.empty() ) {
+    if (!args) {
         return ViewIdx(0);
     }
 
-    return tls->frameArgs.back()->view;
+    return args->view;
 }
 
 #ifdef DEBUG
@@ -8156,6 +8278,24 @@ EffectInstance::checkCanSetValueAndWarn() const
 
 #endif
 
+// A shape counts only when it renders differently at another frame, so a single key on it leaves
+// the output, and every cache keyed on it, shared between frames.
+static bool
+curveContextVariesOverFrames(const RotoCurveContextPtr& context)
+{
+    if (!context) {
+        return false;
+    }
+    const std::list<RotoDrawableItemPtr> items = context->getCurvesByRenderOrder(/*onlyActivated=*/false);
+    for (std::list<RotoDrawableItemPtr>::const_iterator it = items.begin(); it != items.end(); ++it) {
+        if (!(*it)->isFrameInvariant()) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 static bool
 isFrameVaryingOrAnimated_impl(const EffectInstance* node,
                               std::map<const EffectInstance*, bool>& memo)
@@ -8166,7 +8306,7 @@ isFrameVaryingOrAnimated_impl(const EffectInstance* node,
     }
     // Inserted as false before recursing so a node reached again while its inputs are still being walked does not loop.
     std::map<const EffectInstance*, bool>::iterator slot = memo.insert(std::make_pair(node, false)).first;
-    bool ret = const_cast<EffectInstance*>(node)->getTimeInvariantMetadata()->getIsFrameVarying() || node->getHasAnimation() || node->getNode()->getCurveContext();
+    bool ret = const_cast<EffectInstance*>(node)->getTimeInvariantMetadata()->getIsFrameVarying() || node->getHasAnimation() || curveContextVariesOverFrames(node->getNode()->getCurveContext());
     if (!ret) {
         int maxInputs = node->getNInputs();
         for (int i = 0; i < maxInputs; ++i) {
@@ -9252,7 +9392,7 @@ NodeMetadataConstPtr
 EffectInstance::getRenderMetadata(double time,
                                   ViewIdx view) const
 {
-    const ParallelRenderArgsPtr frameArgs = getParallelRenderArgsTLS();
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
     U64 key = 0;
     if (actingUnderOtherKey(this, frameArgs, &key)) {
         // The snapshot is the installed args' context's: under another, the answers are the ones the
@@ -9274,7 +9414,7 @@ EffectInstance::getRenderMetadata(double time,
 NodeMetadataConstPtr
 EffectInstance::getRenderMetadata() const
 {
-    ParallelRenderArgsPtr frameArgs = getParallelRenderArgsTLS();
+    ParallelRenderArgsPtr frameArgs = getFrameArgs();
 
     if (frameArgs) {
         return getRenderMetadata(frameArgs->time, frameArgs->view);

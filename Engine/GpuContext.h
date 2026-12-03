@@ -169,6 +169,12 @@ public:
     std::string deviceName() const;
 
     /**
+     * @brief Why the context is not available: the initialization failure, a session-long turn-off after a timed-out
+     * operation, a failed recovery from a device loss, or the mode being Off. Empty while available or still starting.
+     **/
+    std::string unavailableReason() const;
+
+    /**
      * @brief The current device's maxStorageBufferRange, kept from its creation so that reading it needs no hold on a
      * runtime a device loss recovery may be tearing down. Valid once initialization succeeded.
      **/
@@ -194,12 +200,34 @@ public:
     std::shared_ptr<void> holdRuntime();
 
     /**
+     * @brief The runtime's GpuRuntime::generation(), which a recovery changes; 0 while unavailable. Needs no hold.
+     **/
+    std::uint64_t generation() const;
+
+    /**
      * @brief Recreates the runtime when it was lost and no holdRuntime() token is alive. A failed recreation is not
      * tried again for a few seconds, since every render start asks. A loss caused by a timed-out GPU operation is
      * never recovered: the first call after it logs once that GPU compute is off for the session. Returns whether the
      * runtime is usable.
      **/
     bool recoverIfLost();
+
+    /**
+     * @brief Adds a function every recoverIfLost() of a lost runtime calls first, before it counts the holdRuntime()
+     * tokens, for a holder that keeps the runtime's memory only to reuse it and can let go of it. It may run on any
+     * thread that asks for recovery, so it must not wait for other work: what it cannot drop at once, it drops later,
+     * and a later recoverIfLost() succeeds. Releasers stay for the process.
+     **/
+    typedef std::function<void()> LossReleaser;
+    static void addLossReleaser(const LossReleaser& release);
+
+    /**
+     * @brief Adds a function the destructor calls before it destroys the runtime, for work on threads of its own
+     * that may still use it. It waits, within a bound of its own, for that work to end, and returns false if some
+     * still runs: the runtime then stays for the process instead of going under it. Waiters stay for the process.
+     **/
+    typedef std::function<bool(const gpu::GpuRuntime& runtime)> TeardownWaiter;
+    static void addTeardownWaiter(const TeardownWaiter& wait);
 
     /**
      * @brief Destroys the device buffers the runtime's pool keeps free for reuse. Buffers in use, by a render or a
@@ -220,6 +248,7 @@ private:
 
     void initialize();
     void finish(bool available);
+    void setUnavailableReason(const std::string& reason);
 
     const GpuContextOptions _options;
     const GpuResolvedMode _mode;

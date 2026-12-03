@@ -53,6 +53,12 @@ public:
     }
 
     /**
+     * @brief getInternalCollection() through lockOrRaise(), for a group that had a collection. Returns
+     * null without raising for an Effect that is not a group.
+     **/
+    NodeCollectionPtr getLiveCollection() const;
+
+    /**
      * @brief Get a pointer to a node. The node is identified by its fully qualified name, e.g:
      * Group1.Blur1 if it belongs to the Group1, or just Blur1 if it belongs to the project's root.
      * This function is called recursively on subgroups until a match is found.

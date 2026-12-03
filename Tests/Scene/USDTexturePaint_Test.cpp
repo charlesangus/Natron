@@ -2257,6 +2257,7 @@ TEST_F(USDTexturePaintTest, PaintIdleWaitsForTheDirectPaintAndTheCatchUpOfStroke
     awaitDirectCatchUp(paint, session);
     EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
     EXPECT_TRUE(effect->isPaintIdle());
+    const std::vector<float> previous = tileTexels(renderTile(paint));
 
     const std::shared_ptr<DirectPaintGate> gate = std::make_shared<DirectPaintGate>();
     effect->setDirectPaintHookForTesting(DirectPaintGate::hook(gate));
@@ -2272,13 +2273,28 @@ TEST_F(USDTexturePaintTest, PaintIdleWaitsForTheDirectPaintAndTheCatchUpOfStroke
     pumpFor(200);
     EXPECT_FALSE(effect->isPaintIdle());
     EXPECT_FALSE(paintIdleKnob(paint));
+    EXPECT_FALSE(effect->isDirectSessionPublished(session, time, ViewIdx(0))) << "the third stroke's catch-up was turned away";
 
+    // The held paint reads the session's strokes only once released, so it may paint the third
+    // stroke itself rather than leave it to a second paint: the published strokes are checked,
+    // not how many paints ran.
     gate->released = true;
-    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    bool publishedWhenIdle = false;
+    const std::function<bool()> idleNoted = [&]() {
+        if (!paintIdleKnob(paint)) {
+            return false;
+        }
+        publishedWhenIdle = !effect->isBaking() && effect->isDirectSessionPublished(session, time, ViewIdx(0));
+
+        return true;
+    };
+    EXPECT_TRUE(pumpUntil(idleNoted, 30000));
+    EXPECT_TRUE(publishedWhenIdle) << "idle only once the third stroke is painted too";
     EXPECT_TRUE(effect->isPaintIdle());
-    EXPECT_FALSE(effect->isBaking());
-    EXPECT_TRUE(effect->isDirectSessionPublished(session, time, ViewIdx(0))) << "idle only once the third stroke is painted too";
-    EXPECT_GE(gate->entered.load(), 2);
+    appPTR->clearAllCaches();
+    const quint64 privateReplays = effect->getDirectPrivateReplayCount();
+    EXPECT_GT(countDifferences(previous, tileTexels(renderTile(paint)), 0.f), 0u);
+    EXPECT_EQ(privateReplays, effect->getDirectPrivateReplayCount()) << "the render reads what the baker published";
 
     // A Buffer session's bake.
     RotoLayerPtr buffer = effect->addSession(viewCamera());

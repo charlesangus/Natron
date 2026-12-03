@@ -1,5 +1,11 @@
 ## Pending
 
+### 2026-12-03T10:00:00Z — change-request — hdMoonray image counter in render stats
+- refs: M725
+- from: bosley-executor-2 (M725 - MoonRay Progressive Frame Count review round 1)
+
+Natron publishes a MoonRay pass when hdMoonray's `totalClockTime` moves and then compares colour in place to drop statistics-only messages. Our hdMoonray fork (`build/forks/hdMoonray`) can expose a real image counter instead: store `mFbReceiver->getFbActivityCounter()` (bumped only for image-carrying messages, `ClientReceiverFb.cc:641`) in `ArrasRenderer::messageHandler` next to `mProgress`, add `Renderer::getImageCount()` (0 in NullRenderer), and report `stats["imageCount"]` in `RenderDelegate::GetRenderStats`. Then trigger on it in `HydraRenderImpl.cpp` and remove the colour compare. Note the stats are only filled while the frame is incomplete. Small, E9; needs a fork pin.
+
 ### 2026-12-03T09:30:00Z — change-request
 - refs: none
 - New milestone candidate, "USDRender Provisional Settings Refresh": `USDRender::storeSettingsSummary()` drops a provisional settings summary when the node's hash moves during the settings read (a USDRead's hash is a placeholder until its file is walked), with no refresh, so the output format or other summary-derived state shown before the first read can stay stale until something else invalidates the node. M285 - Utility Renderer AOVs fixed the same pattern for the layer list only (provisional answers recorded per frame, corrected once a spec is cached, at most one refresh). Apply the same record-and-correct approach to the settings summary, with a regression test that queries the summary before the worker read completes. Found by the M285 menu-staleness fix (natron-executor-5).

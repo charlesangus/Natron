@@ -41,9 +41,22 @@
 #include <QString>
 #include <QTemporaryDir>
 
+#ifdef emit
+#define NATRON_MTLXCYCLESBACKEND_TEST_RESTORE_EMIT
+#undef emit
+#endif
+#include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec4f.h>
+#include <pxr/base/tf/token.h>
+#include <pxr/base/vt/value.h>
 #include <pxr/imaging/hd/material.h>
 #include <pxr/imaging/hd/materialNetwork2Interface.h>
+#include <pxr/usd/sdf/path.h>
+#ifdef NATRON_MTLXCYCLESBACKEND_TEST_RESTORE_EMIT
+#undef NATRON_MTLXCYCLESBACKEND_TEST_RESTORE_EMIT
+#define emit
+#endif
 
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"
@@ -69,6 +82,7 @@
 #include "RenderSettingsTestUtils.h"
 
 NATRON_NAMESPACE_USING
+PXR_NAMESPACE_USING_DIRECTIVE
 
 namespace {
 const int kSize = 32;

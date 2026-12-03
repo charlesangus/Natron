@@ -20,13 +20,13 @@ A typed Parameter node (float, int, bool, vector, colour, string) for shader net
 
 ## Phase 716.2: Node
 
-- [ ] M716.P2.T1 — Add the Parameter node with typed value knobs and interface-input authoring
+- [x] M716.P2.T1 — Add the Parameter node with typed value knobs and interface-input authoring
   - files: Engine/Nodes/Scene (shader node family from M351 and M352), node registration, Tests/Scene
   - approach: Register a Parameter node with a type choice and one value knob per type, animatable; on export author `inputs:<name>` on the owning UsdShadeMaterial and connect each wired shader input to it; declare every shader target.
   - verify: gtest: a float Parameter wired into two shader inputs authors one interface input with both connections and keyed time samples.
   - size: L
 
-- [ ] M716.P2.T2 — Add the Show-on-builder-panel toggle through the M352 promotion path
+- [x] M716.P2.T2 — Add the Show-on-builder-panel toggle through the M352 promotion path
   - files: USDMaterialBuilder promotion code from M352.P2.T2, Parameter node knobs, Tests/Scene
   - approach: Reuse the promotion path rather than a second one; the toggle exposes the Parameter on the builder panel and toggling it off removes the promoted control.
   - verify: gtest: toggling on adds the control, editing it changes the Parameter, toggling off removes it.

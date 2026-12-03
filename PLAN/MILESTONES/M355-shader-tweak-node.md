@@ -45,13 +45,13 @@ A `USDShaderTweak` scene node that edits materials already on the stage, such as
 
 ## Phase 355.2: Images
 
-- [ ] M355.P2.T1 — Swap textures for comp images
+- [x] M355.P2.T1 — Swap textures for comp images
   - files: `Engine/Nodes/Scene/USDShaderTweak.{h,cpp}`, `Tests/Scene/USDShaderTweakImage_Test.cpp`
   - approach: Image inputs on the node; a swap row points a texture input (`file`, or a native shader's equivalent) at one of them, authoring `natron://` with a linear colour space where the shader has that setting. Make sure M233 - Live Node Textures' pre-render finds the input.
   - verify: gtest — a `UsdUVTexture`'s file becomes the source's URI and follows its hash; a Storm render shows a Constant's colour on an asset; a native Cycles image texture in a hand-authored layer gets the URI and renders that colour through Cycles.
   - size: M
 
-- [ ] M355.P2.T2 — Check native networks in each renderer
+- [x] M355.P2.T2 — Check native networks in each renderer
   - files: `Tests/Scene/USDShaderTweakRenderers_Test.cpp`, `Engine/Nodes/Scene/docs/USDShaderTweak.md`, one reference crop per renderer (≤256 px, half-float, zip)
   - approach: tweak values and swap images on materials from a builder, rendered through Cycles and MoonRay. Write the docs and icon.
   - verify: gtest — a tweaked `DwaBaseMaterial` and a tweaked Principled BSDF each match their reference crop.

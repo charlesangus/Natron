@@ -193,6 +193,15 @@ const std::chrono::seconds kDelegateStall(30);
 // NATRON_DELEGATE_STARTUP_STALL_S overrides it, in seconds.
 const std::chrono::seconds kDelegateStartupStall(300);
 
+// The same, for a session hdMoonray still reports as waiting for its engine. Arras holds the scene
+// back until every computation of the session is configured, which sets options and reads no
+// scene, so the wait does not grow with the scene: a session waiting longer has a render process
+// stuck before it could start. NATRON_DELEGATE_ENGINE_STALL_S overrides it, in seconds.
+const std::chrono::seconds kDelegateEngineStall(60);
+
+// hdMoonray's renderProgressAnnotation while its Arras session is connected but not ready.
+const char* const kMoonRayWaitingForEngine = "Waiting for engine";
+
 std::chrono::milliseconds
 stallBoundOf(const char* variable,
              std::chrono::milliseconds fallback)
@@ -209,13 +218,31 @@ stallBoundOf(const char* variable,
     return fallback;
 }
 
+// The error notices MoonRay logged, distinct ones in order, one per line; empty if none.
 std::string
-delegateStallError(std::chrono::milliseconds bound)
+loggedErrorsOf(const std::vector<MoonRayAovs::Notice>& notices)
+{
+    std::string errors;
+    std::set<std::string> seen;
+    for (const MoonRayAovs::Notice& notice : notices) {
+        if ((notice.level == MoonRayAovs::Notice::eLevelError) && !notice.text.empty() && seen.insert(notice.text).second) {
+            errors += (errors.empty() ? std::string() : std::string("\n")) + notice.text;
+        }
+    }
+
+    return errors;
+}
+
+std::string
+delegateStallError(std::chrono::milliseconds bound,
+                   bool waitingForEngine,
+                   const std::string& loggedErrors)
 {
     char seconds[32];
     std::snprintf(seconds, sizeof(seconds), "%g", std::chrono::duration<double>(bound).count());
+    const std::string what = waitingForEngine ? std::string("MoonRay's render engine never came ready: its render process sent nothing, and once its session was made again sent nothing for ") + seconds + " s." : std::string("MoonRay's render session stopped answering: its progress held still, and once its session was made again held still for ") + seconds + " s.";
 
-    return std::string("MoonRay's render session stopped answering: its progress held still, and once its session was made again held still for ") + seconds + " s.";
+    return loggedErrors.empty() ? what : what + "\nMoonRay logged:\n" + loggedErrors;
 }
 
 double
@@ -274,6 +301,7 @@ public:
     {
         _known = false;
         _framed = false;
+        _waitingForEngine = false;
     }
 
     bool stalled(const VtDictionary& stats,
@@ -284,7 +312,14 @@ public:
             _stats = stats;
             _since = now;
             _framed = _framed || moonRayProgressed(stats);
-            _bound = _framed ? stallBoundOf("NATRON_DELEGATE_STALL_S", kDelegateStall) : stallBoundOf("NATRON_DELEGATE_STARTUP_STALL_S", kDelegateStartupStall);
+            _waitingForEngine = !_framed && waitingForEngine(stats);
+            if (_framed) {
+                _bound = stallBoundOf("NATRON_DELEGATE_STALL_S", kDelegateStall);
+            } else if (_waitingForEngine) {
+                _bound = stallBoundOf("NATRON_DELEGATE_ENGINE_STALL_S", kDelegateEngineStall);
+            } else {
+                _bound = stallBoundOf("NATRON_DELEGATE_STARTUP_STALL_S", kDelegateStartupStall);
+            }
 
             return false;
         }
@@ -297,9 +332,23 @@ public:
         return _bound;
     }
 
+    // Whether the stats held still are of a session still waiting for its engine.
+    bool waitingForEngine() const
+    {
+        return _waitingForEngine;
+    }
+
+    static bool waitingForEngine(const VtDictionary& stats)
+    {
+        const VtDictionary::const_iterator annotation = stats.find("renderProgressAnnotation");
+
+        return (annotation != stats.end()) && annotation->second.IsHolding<std::string>() && (annotation->second.UncheckedGet<std::string>() == kMoonRayWaitingForEngine);
+    }
+
 private:
     bool _known = false;
     bool _framed = false;
+    bool _waitingForEngine = false;
     VtDictionary _stats;
     std::chrono::steady_clock::time_point _since;
     std::chrono::milliseconds _bound = kDelegateStartupStall;
@@ -724,6 +773,25 @@ rememberDeviceFallback(const void* owner,
 }
 #endif
 std::atomic<std::uint64_t> gMoonRayProgressReads(0);
+std::atomic<bool> gMoonRayEngineNeverReady(false);
+
+// What a render reads of a MoonRay session whose engine never comes ready, when a test asks for
+// one: hdMoonray's stats and convergence while it waits, whatever the session sends meanwhile.
+void
+readAsEngineNeverReady(const std::string& renderer,
+                       VtDictionary* stats,
+                       bool* converged)
+{
+    if (!gMoonRayEngineNeverReady.load() || !MoonRayAovs::isMoonRay(renderer)) {
+        return;
+    }
+    VtDictionary waiting;
+    waiting["renderProgressAnnotation"] = VtValue(std::string(kMoonRayWaitingForEngine));
+    waiting["percentDone"] = VtValue(0.f);
+    waiting["totalClockTime"] = VtValue(0.);
+    *stats = waiting;
+    *converged = false;
+}
 std::atomic<bool> gStormTranslucentIds(true);
 
 typedef std::map<std::string, VtValue> RendererSettings;
@@ -2675,12 +2743,13 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 // delegate's word that it converged is about that render. A cancelled pass can have
                 // synced a texture it gave up on as missing, which the engine would keep: even
                 // converged, it goes.
-                const VtDictionary stats = engine->GetRenderStats();
+                VtDictionary stats = engine->GetRenderStats();
                 if (watchStall && moonRayProgressed(stats)) {
                     ++gMoonRayProgressReads;
                 }
+                bool converged = engine->IsConverged();
+                readAsEngineNeverReady(renderer, &stats, &converged);
                 const bool restartSeen = restartWatch.after(stats, samplesOf(stats, 0));
-                const bool converged = engine->IsConverged();
                 entry.trace.samples = samplesOf(stats, 0);
                 entry.trace.resetsRequested = countOf(stats, "resetsRequested");
                 entry.trace.resetsWritten = countOf(stats, "resetsWritten");
@@ -2714,7 +2783,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     if (stallRemade) {
                         // Handled as a broken session past the loop, once the engine is no longer
                         // attached to the cancel.
-                        sessionFailure = delegateStallError(stall.bound());
+                        sessionFailure = delegateStallError(stall.bound(), stall.waitingForEngine(), log ? loggedErrorsOf(log->notices()) : std::string());
                         break;
                     }
                     if (!remakeEngine()) {
@@ -4596,6 +4665,12 @@ setRenderStatsForTests(const std::string& renderer,
     }
 }
 
+void
+setMoonRayEngineNeverReadyForTests(bool neverReady)
+{
+    gMoonRayEngineNeverReady = neverReady;
+}
+
 bool
 engineAovSettings(const void* owner,
                   const std::string& aov,
@@ -6117,6 +6192,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                     rendered = true;
                     converged = engine->IsConverged();
                     stats = engine->GetRenderStats();
+                    readAsEngineNeverReady(engineRenderer, &stats, &converged);
                     if (MoonRayAovs::isMoonRay(engineRenderer) && moonRayProgressed(stats)) {
                         ++gMoonRayProgressReads;
                     }
@@ -6211,7 +6287,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         if (!converged && MoonRayAovs::isMoonRay(engineRenderer) && sessionStall.stalled(stats, now)) {
             if (sessionStallRemade) {
-                fail(lock, workingRenderer, delegateStallError(sessionStall.bound()), workingEdits);
+                fail(lock, workingRenderer, delegateStallError(sessionStall.bound(), sessionStall.waitingForEngine(), log ? loggedErrorsOf(log->notices()) : std::string()), workingEdits);
                 continue;
             }
             sessionStallRemade = true;

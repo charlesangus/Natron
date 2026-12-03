@@ -364,6 +364,20 @@ namespace {
                 SdfPath* path,
                 std::string* rest)
     {
+        // A scene object's own notice is worded around it, as in ImageMap("/World/Looks/Tex"): ...,
+        // and names it by the prim path hdMoonray gave it.
+        static const std::regex objectNotice("[A-Za-z_][A-Za-z0-9_]*\\(\"(/[^\"]*)\"\\)(:[\\s\\S]*)?");
+        std::smatch object;
+        if (std::regex_match(text, object, objectNotice)) {
+            const SdfPath parsed(object[1].str());
+            if (parsed.IsEmpty() || !parsed.IsAbsolutePath()) {
+                return false;
+            }
+            *path = parsed.GetPrimPath();
+            *rest = object[2].str();
+
+            return !path->IsEmpty();
+        }
         if (text.empty() || (text[0] != '/')) {
             return false;
         }

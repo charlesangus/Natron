@@ -317,6 +317,7 @@ protected:
         TestWatchdog::setPhase("teardown: renderer settings");
         HydraRender::setRendererSettings(kMoonRayRendererId, std::map<std::string, PXR_NS::VtValue>());
         HydraRender::setRenderStatsForTests(kMoonRayRendererId, PXR_NS::VtDictionary());
+        HydraRender::setMoonRayEngineNeverReadyForTests(false);
         TestWatchdog::setPhase("teardown: release cpu engines");
         HydraRender::releaseAllCpuEngines();
         TestWatchdog::setPhase("teardown: release scene queries");
@@ -641,6 +642,85 @@ TEST_F(USDRenderMoonRayTest, ARenderProcessThatStopsAnsweringFailsTheRender)
 
     TestWatchdog::setPhase("stopped render processes exit");
     EXPECT_TRUE(stopper.continueAndReap()) << "a stopped render process outlived its session";
+    HydraRender::release(&owner);
+}
+
+// A MoonRay session whose engine never comes ready fails the render after NATRON_DELEGATE_ENGINE_STALL_S,
+// once its engine was made again, and says so: a render process stuck before it could start sends
+// nothing, so the render must not wait out the startup bound meant for heavy scenes.
+TEST_F(USDRenderMoonRayTest, AnEngineThatNeverComesReadyFailsTheRenderFast)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const int kEngineStallSeconds = 2;
+    // Two sessions' start on a loaded runner, and the engine's remaking.
+    const std::chrono::seconds kSlack(60);
+    const ScopedEnv engineStallBound("NATRON_DELEGATE_ENGINE_STALL_S", std::to_string(kEngineStallSeconds).c_str());
+    const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", "600");
+    const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", "600");
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+
+    HydraRender::setMoonRayEngineNeverReadyForTests(true);
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("render until the engine stall bound");
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    const bool rendered = HydraRender::render(request, &result, &error);
+    const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
+    HydraRender::setMoonRayEngineNeverReadyForTests(false);
+
+    EXPECT_FALSE(rendered) << "the render finished although its engine never came ready";
+    EXPECT_NE(std::string::npos, error.find("never came ready")) << error;
+    EXPECT_GE(seconds, 2. * kEngineStallSeconds);
+    EXPECT_LT(seconds, 2. * kEngineStallSeconds + std::chrono::duration<double>(kSlack).count());
+    HydraRender::release(&owner);
+}
+
+// A render waiting for an engine that never comes ready still ends at once when it is aborted.
+TEST_F(USDRenderMoonRayTest, AnAbortEndsARenderWaitingForItsEngine)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const ScopedEnv engineStallBound("NATRON_DELEGATE_ENGINE_STALL_S", "600");
+    NodePtr reader;
+    NodePtr node = createGraph(kFixture, &reader);
+    ASSERT_TRUE(bool(node));
+    static const int owner = 0;
+    HydraRender::Request request;
+    ASSERT_TRUE(moonRayRequest(reader, &owner, &request));
+
+    typedef std::chrono::steady_clock Clock;
+    const Clock::time_point start = Clock::now();
+    Clock::time_point abortedAt;
+    bool abortSeen = false;
+    request.aborted = [&]() {
+        if (!abortSeen && (Clock::now() - start > std::chrono::milliseconds(500))) {
+            abortSeen = true;
+            abortedAt = Clock::now();
+        }
+
+        return abortSeen;
+    };
+    HydraRender::setMoonRayEngineNeverReadyForTests(true);
+    HydraRender::Result result;
+    std::string error;
+    TestWatchdog::setPhase("render waiting for its engine until abort");
+    const bool rendered = HydraRender::render(request, &result, &error);
+    const Clock::time_point returned = Clock::now();
+    HydraRender::setMoonRayEngineNeverReadyForTests(false);
+
+    EXPECT_FALSE(rendered);
+    ASSERT_TRUE(abortSeen) << "the render ended before it was aborted: " << error;
+    EXPECT_NE(std::string::npos, error.find("cancelled")) << error;
+    EXPECT_LT(std::chrono::duration<double>(returned - abortedAt).count(), 2.5);
     HydraRender::release(&owner);
 }
 

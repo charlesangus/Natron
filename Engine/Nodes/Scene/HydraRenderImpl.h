@@ -516,6 +516,10 @@ bool engineAovSettings(const void* owner,
 void setRenderStatsForTests(const std::string& renderer,
                             const PXR_NS::VtDictionary& stats);
 
+// For tests: every render through hdMoonray reads its session as one whose engine never comes
+// ready, whatever the session does.
+void setMoonRayEngineNeverReadyForTests(bool neverReady);
+
 // Drops owner's stage and engine, whichever delegate it is of, without waiting.
 void release(const void* owner);
 

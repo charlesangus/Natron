@@ -1,8 +1,8 @@
 # LensFlare
 
-LensFlare traces the ghosts of lights through a lens prescription and renders them as emitted light with alpha 0. It is a generator with the usual extent knobs and an optional Ghost Aperture input that feeds the ghost aperture's image layer. There is no Source input: the flare is meant to be composited over a plate downstream.
+LensFlare traces the ghosts of lights through a lens prescription and renders them as emitted light with alpha 0. It is a generator with the usual extent knobs and optional Ghost Aperture and Starburst Aperture inputs that feed those apertures' image layers. There is no Source input: the flare is meant to be composited over a plate downstream.
 
-Its knobs are on four pages: Controls (the extent and the lights), Lens (the lens, sensor size, f-stop and coatings), Raytracing (the trace settings and the debug controls) and Ghost (the ghost aperture, distance, vignette and resolution).
+Its knobs are on five pages: Controls (the extent and the lights), Lens (the lens, sensor size, f-stop and coatings), Raytracing (the trace settings and the debug controls), Ghost (the ghost aperture, distance, vignette and resolution) and Starburst (the starburst aperture and its sampling).
 
 ## Lights
 
@@ -45,6 +45,23 @@ Tracing is cached per light, within a share of the memory the application's cach
 
 Every ghost is shaped by the aperture's image, diffracted over Ghost Distance metres, with Ghost Vignette darkening the rays that reach its edge. The aperture is the shared aperture group under the Ghost page: Size, Blades (64 by default, which is nearly round), Roundness, Rotation and Softness for the shape, plus Grating, Scratches, Dust and Image layers, each with a Strength. The Image layer reads the Ghost Aperture input: connect any image and raise Image Strength to modulate the aperture with it, with Image Black and Image White setting its levels and Image Size its extent. An input with an infinite size is a node error.
 
+## Starburst
+
+Every enabled light also draws a starburst: the far-field diffraction pattern of the lens's aperture, the spikes that radiate from a bright point. Physically the pattern is the squared magnitude of the Fourier transform of the aperture's opening, so it is shaped by the aperture's edges: every straight edge scatters light into a spike perpendicular to it. A polygon with an even number of blades has parallel opposite edges that make the same spike, so it gives as many spikes as it has blades. With an odd number of blades no two edges are parallel, so every edge makes its own spike and its mirror image, and the count is twice the blades: 7 blades give 14 spikes. Dust, scratches, a grating or an image in the aperture add the fine structure and speckle seen in real photographs.
+
+The aperture is the shared aperture group under the Starburst page, with the labels prefixed Starburst Aperture: Size, Blades (6 by default), Roundness, Rotation and Softness for the shape, plus Grating, Scratches, Dust and Image layers. Dust and Scratches have a Parallax that shifts them with the light's position, so the pattern moves as the light does. The Image layer reads the Starburst Aperture input: connect any image and raise Starburst Aperture Image Strength to modulate the aperture with it, with Image Black and Image White setting its levels and Image Size its extent. An input with an infinite size is a node error.
+
+- Starburst Intensity: multiplies the starburst's brightness; 0 turns the starburst off.
+- Starburst Scale: multiplies the starburst's size.
+- Starburst Scale With F Stop: off sizes the starburst as if the lens were at f/2.8; on sizes it by the lens's F Stop. A diffraction pattern grows in proportion to the f-number, so a stopped-down lens gives longer spikes.
+- Starburst Blur: blurs the pattern by jittering each sample inside a disc of this radius in pixels.
+- Starburst Rotation: smears the pattern by turning each sample by a random angle of up to this many degrees either way. Starburst Rotation Weight multiplies those angles.
+- Starburst Vignetting: how softly the starburst fades out where it reaches the edge of its texture; 0 cuts it off, 1 fades the outer quarter of its radius.
+- Starburst Resolution: the resolution of the aperture's mask and of the diffraction pattern computed from it, 256 to 4096. A higher one reaches farther out.
+- Starburst Samples: every pixel averages 2 to the power of this many random wavelengths; more is smoother and slower.
+
+Wavelength scaling: the diffraction pattern of a longer wavelength is the pattern of a shorter one stretched in proportion to the wavelength, so red spikes are longer than blue ones. Each sample draws a random wavelength from the visible band and stretches the pattern by its wavelength over a 560 nm reference; its brightness is divided by the square of that factor so every wavelength carries the same energy. The samples are weighted by the light's illuminant and tint, so the spikes fringe from blue near the centre to red at the tips and add up to the light's colour.
+
 ## Debug
 
 Isolate Ghost renders only the ghost whose number is in Ghost, which shows what a single bounce pair contributes. Wireframe draws the edges of the traced triangles, which shows where the trace is refined and where it stretches.
@@ -55,4 +72,4 @@ The ghost tracer follows realflare by Beat Reichenbach (GPL-3.0-or-later), whose
 
 ## Tests
 
-Golden cases (`Tests/Native/NativeGolden_Test.cpp`, node LensFlare) cover the default lens and light, an off-axis light, Coating Seed 1 and an isolated ghost, rendered at a small size with few wavelengths and divisions. `Tests/gui/m466_lensflare.py` checks the lights and the panel under Xvfb at 1920x1080.
+Golden cases (`Tests/Native/NativeGolden_Test.cpp`, node LensFlare) cover the default lens and light, an off-axis light, Coating Seed 1 and an isolated ghost, and the starburst (6 blades, 7 blades, a dusty and scratched aperture with an off-axis light, and Scale With F Stop at f/11), rendered at a small size with few wavelengths and divisions. `Tests/gui/m466_lensflare.py` checks the lights and the panel under Xvfb at 1920x1080, and `Tests/gui/m468_starburst.py` checks the Starburst page's knobs and the viewer at 6 and 7 blades.

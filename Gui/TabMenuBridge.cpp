@@ -474,10 +474,13 @@ triggerAction(QAction* action)
     if (upstream && graph) {
         // Node creation connects to the graph's selection, so the viewed node stands in for it
         // while the action runs and the user's selection is put back after.
-        const NodesGuiList saved = graph->getSelectedNodes();
+        struct SelectionRestore {
+            NodeGraph* graph;
+            NodesGuiList saved;
+            ~SelectionRestore() { graph->setSelection(saved); }
+        } restore { graph, graph->getSelectedNodes() };
         graph->setSelection(NodesGuiList { upstream });
         triggerActionInGraph(action, graph, g_scenePos);
-        graph->setSelection(saved);
 
         return;
     }

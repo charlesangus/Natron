@@ -183,6 +183,7 @@
 #include "Gui/ActionShortcuts.h"
 #include "Gui/GLContextLoss.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/Gui.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/KnobGui.h"
 #include "Gui/KnobUndoCommand.h"
@@ -9356,7 +9357,8 @@ tabMenuKey(const QWidget* widget,
 {
     for (QWidget* w = widget->parentWidget(); w; w = w->parentWidget()) {
         if (ViewerTab* tab = dynamic_cast<ViewerTab*>(w)) {
-            return tab->isTabMenuKey(k) ? tab : nullptr;
+            // With the pointer over another panel the key belongs to that panel.
+            return (tab->isTabMenuKey(k) && tab->getGui() && (tab->getGui()->getKeyRoutingPanel() == tab)) ? tab : nullptr;
         }
     }
 

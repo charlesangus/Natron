@@ -548,6 +548,7 @@ public:
      * is being edited, otherwise (or when the pointer is over no panel) the click-focus panel.
      */
     PanelWidget* getKeyRoutingPanel() const;
+    PanelWidget* getKeyReleaseRoutingPanel(int key) const;
 
     void setLastKeyPressVisitedClickFocus(bool visited);
     void setLastKeyUpVisitedClickFocus(bool visited);

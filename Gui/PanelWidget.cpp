@@ -170,7 +170,7 @@ PanelWidget::handleUnCaughtKeyUpEvent(QKeyEvent* e)
     if (!_gui) {
         return;
     }
-    _gui->setLastKeyUpVisitedClickFocus(_gui->getCurrentPanelFocus() == this);
+    _gui->setLastKeyUpVisitedClickFocus(_gui->getKeyReleaseRoutingPanel(e->key()) == this);
     TabWidget* parentPane = getParentPane();
     if ( parentPane && parentPane->isFloatingWindowChild() ) {
         //We have to send the event to the Gui object, because it won't receive it as they are part from different windows

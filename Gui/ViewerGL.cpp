@@ -3846,13 +3846,17 @@ ViewerGL::event(QEvent* e)
     if (colorSpaceViewEvent && _imp && _imp->colorSpaceView && _imp->colorSpaceView->event(e)) {
         return true;
     }
-    if ((e->type() == QEvent::ShortcutOverride) && _imp->viewerTab && _imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
+    const bool shortcutOverride = (type == QEvent::ShortcutOverride);
+    const bool claimsKey = shortcutOverride && _imp->viewerTab && _imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e));
+    if (claimsKey) {
         return true;
     }
     // QWidget::event() spends Tab on moving the focus before keyPressEvent() sees it. A Tab an
-    // active interact has bound stays with that interact.
-    if (_imp->viewerTab && ((type == QEvent::ShortcutOverride) || (type == QEvent::KeyPress)) && _imp->viewerTab->isTabMenuKey(static_cast<QKeyEvent*>(e))
-        && !_imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
+    // active interact has bound stays with that interact. With the pointer over another panel the
+    // key belongs to that panel, so it falls through to the normal routing.
+    if (_imp->viewerTab && (shortcutOverride || (type == QEvent::KeyPress)) && _imp->viewerTab->isTabMenuKey(static_cast<QKeyEvent*>(e))
+        && _imp->viewerTab->getGui() && (_imp->viewerTab->getGui()->getKeyRoutingPanel() == _imp->viewerTab)
+        && (shortcutOverride || !_imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e)))) {
         if (type == QEvent::KeyPress) {
             _imp->viewerTab->launchTabMenu();
         }

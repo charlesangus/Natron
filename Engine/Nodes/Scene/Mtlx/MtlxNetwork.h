@@ -29,7 +29,9 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -68,6 +70,10 @@ struct MtlxParameter {
  * value: the authored one, the one its nodegraph gave it, or the nodedef's default. An input left
  * to a default geometric property (texcoord's UV0, a normal in world space) is connected to the
  * node reading that property instead.
+ *
+ * trailing is only filled on the source node an expand hook reads. A value the backend carries as
+ * several native connections (a 4-wide one) has its first in connections and the others, in order,
+ * in trailing under the same input name; an input fed by one connection has no entry.
  **/
 struct MtlxNode {
     std::string nodeDef;
@@ -75,6 +81,12 @@ struct MtlxNode {
     std::string type;
     std::map<std::string, MtlxParameter> parameters;
     std::map<std::string, MtlxConnection> connections;
+    std::map<std::string, std::vector<MtlxConnection>> trailing;
+    // Inputs whose connection is the nodedef's default geometric property, not an authored wire.
+    std::set<std::string> defaulted;
+    // Carries a value only for the expansions that read it through MtlxExpansion::nativeNode (a
+    // constant matrix, which has no native socket). The translator drops it from the result.
+    bool foldedOnly = false;
 };
 
 /**
@@ -84,6 +96,8 @@ struct MtlxNode {
 struct MtlxNetwork {
     std::map<std::string, MtlxNode> nodes;
     std::map<std::string, MtlxConnection> terminals;
+    // Material config values written only where the target does not already set the key.
+    std::map<std::string, PXR_NS::VtValue> defaultConfig;
 };
 
 NATRON_NAMESPACE_EXIT

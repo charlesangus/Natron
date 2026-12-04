@@ -26,11 +26,14 @@
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
 #include <pxr/usd/usdShade/material.h>
+#include <pxr/usd/usdShade/shader.h>
 
 #include "Global/Macros.h"
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
 #include <list>
 #include <string>
@@ -40,7 +43,9 @@
 
 #include <gtest/gtest.h>
 
+#include <QFile>
 #include <QString>
+#include <QTemporaryDir>
 
 #include "BaseTest.h"
 #include "Engine/EffectInstance.h"
@@ -90,6 +95,39 @@ skipWithoutGL()
     std::cout << "[  SKIPPED ] USDReadMtlx: " << error << std::endl;
 
     return true;
+}
+
+bool
+writeFileLater(const std::string& path,
+               const std::string& content,
+               int secondsAhead)
+{
+    {
+        QFile f(QString::fromStdString(path));
+
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            return false;
+        }
+        f.write(content.c_str(), (qint64)content.size());
+    }
+    // A layer reloads only when its file's modification time moved.
+    std::error_code ec;
+    std::filesystem::last_write_time(path, std::filesystem::file_time_type::clock::now() + std::chrono::seconds(secondsAhead), ec);
+
+    return !ec;
+}
+
+std::string
+materialWithBaseColor(const char* color)
+{
+    return std::string("<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n"
+                       "  <open_pbr_surface name=\"Surface\" type=\"surfaceshader\">\n"
+                       "    <input name=\"base_color\" type=\"color3\" value=\"")
+        + color + "\" />\n"
+                  "  </open_pbr_surface>\n"
+                  "  <surfacematerial name=\"OpenPbr\" type=\"material\">\n"
+                  "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
+                  "  </surfacematerial>\n</materialx>\n";
 }
 } // anonymous namespace
 
@@ -204,4 +242,52 @@ TEST_F(USDReadMtlxTest, StormRendersASphereBoundToTheReferencedMaterial)
 
     ASSERT_TRUE(bool(render));
     expectSphereRenders(render);
+}
+
+TEST_F(USDReadMtlxTest, ReloadReadsTheRewrittenMtlxFileUnderAReference)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string mtlx = dir.filePath(QString::fromUtf8("material.mtlx")).toStdString();
+    const std::string scene = dir.filePath(QString::fromUtf8("scene.usda")).toStdString();
+    ASSERT_TRUE(writeFileLater(mtlx, materialWithBaseColor("1, 0, 0"), 1));
+    ASSERT_TRUE(writeFileLater(scene, "#usda 1.0\n\ndef Scope \"MaterialX\" (\n    references = @./material.mtlx@</MaterialX>\n)\n{\n}\n", 1));
+    NodePtr reader = createReader(scene.c_str());
+    ASSERT_TRUE(bool(reader));
+
+    const auto baseColor = [&reader](PXR_NS::GfVec3f* color) {
+        ScenePayload payload;
+        std::string error;
+        if (reader->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &payload, &error) != EffectInstance::eRenderRoIRetCodeOk) {
+            ADD_FAILURE() << error;
+
+            return false;
+        }
+        SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(payload, SceneLoadSet::everything(), &error);
+        if (!lease.isValid() || !lease.getStage()) {
+            ADD_FAILURE() << error;
+
+            return false;
+        }
+        // usdMtlx authors the value on the material's input; the shader's input only connects to it.
+        PXR_NS::UsdShadeMaterial material(lease.getStage()->GetPrimAtPath(PXR_NS::SdfPath(kMaterialPath)));
+        const PXR_NS::UsdShadeInput input = material ? material.GetInput(PXR_NS::TfToken("base_color")) : PXR_NS::UsdShadeInput();
+
+        return bool(input) && input.Get(color);
+    };
+
+    PXR_NS::GfVec3f before(0.f);
+    ASSERT_TRUE(baseColor(&before));
+    EXPECT_FLOAT_EQ(1.f, before[0]);
+    EXPECT_FLOAT_EQ(0.f, before[2]);
+
+    ASSERT_TRUE(writeFileLater(mtlx, materialWithBaseColor("0, 0, 1"), 5));
+    KnobButton* reload = dynamic_cast<KnobButton*>(reader->getKnobByName(kUSDReadParamReload).get());
+    ASSERT_TRUE(reload != NULL);
+    reload->trigger();
+
+    PXR_NS::GfVec3f after(0.f);
+    ASSERT_TRUE(baseColor(&after));
+    EXPECT_FLOAT_EQ(0.f, after[0]);
+    EXPECT_FLOAT_EQ(1.f, after[2]);
 }

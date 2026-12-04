@@ -56,6 +56,13 @@ set(_natron_long_suite_timeouts
     GraphScalingConnectTest 900
     # About 147 s alone; see the serial list above.
     RotoPaintDirectCompositeTest 600
+    # About 330 Cycles cards in the curated sweep, estimated at one to two seconds each; the full
+    # sweep (NATRON_MTLX_PARITY_FULL=1) is about twice that.
+    MtlxParityCyclesTest 1800
+    # Debug: about 50 s alone and past 300 s beside other suites, one Cycles render per family.
+    USDRenderCyclesMtlxMathTest 900
+    # Debug: about 105 s alone.
+    USDRenderCyclesMtlxSurfacesTest 900
 )
 
 set(_natron_long_suites "")
@@ -158,6 +165,18 @@ if(NOT "MtlxParity" IN_LIST NATRON_GTEST_SUITE_TESTS)
 endif()
 set_tests_properties(MtlxParity PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
 
+# The Cycles parity sweep renders a card per case through MaterialX's GLSL reference and Cycles; a build
+# without Cycles skips it, so only a bundled one may require it.
+if(NOT "MtlxParityCyclesTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
+    message(FATAL_ERROR "SuiteProperties.cmake: 'MtlxParityCyclesTest' is not a registered test; "
+                        "update the suite name or it would silently lose its properties.")
+endif()
+if(NATRON_CYCLES_BUNDLED)
+    set_tests_properties(MtlxParityCyclesTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1;NATRON_TEST_REQUIRE_CYCLES=1")
+else()
+    set_tests_properties(MtlxParityCyclesTest PROPERTIES ENVIRONMENT "NATRON_TEST_REQUIRE_GL=1")
+endif()
+
 # The USD read MaterialX suite includes a Storm render that needs a GL context and would otherwise pass by skipping.
 if(NOT "USDReadMtlxTest" IN_LIST NATRON_GTEST_SUITE_TESTS)
     message(FATAL_ERROR "SuiteProperties.cmake: 'USDReadMtlxTest' is not a registered test; "
@@ -183,7 +202,8 @@ endif()
 if(NATRON_CYCLES_BUNDLED)
     foreach(_suite CyclesDelegate USDRenderCyclesMaterialTest USDRenderCyclesInstancerTest USDRenderCyclesTest
             USDRenderCyclesSubdivisionTest USDRenderCyclesLiveTextureTest USDRenderCyclesProjectionTest
-            USDRenderCyclesMotion VolumeRenderCycles USDVolumeMaterialCycles USDRenderCyclesPreviewRefractionTest)
+            USDRenderCyclesMotion VolumeRenderCycles USDVolumeMaterialCycles USDRenderCyclesPreviewRefractionTest
+            USDRenderCyclesMtlxTest)
         if(NOT "${_suite}" IN_LIST NATRON_GTEST_SUITE_TESTS)
             message(FATAL_ERROR "SuiteProperties.cmake: '${_suite}' is not a registered test; "
                                 "update the suite name or it would silently lose its properties.")

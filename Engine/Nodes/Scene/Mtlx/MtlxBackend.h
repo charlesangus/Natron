@@ -32,6 +32,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <vector>
 
 #include "Engine/Nodes/Scene/Mtlx/MtlxNetwork.h"
 
@@ -54,6 +55,32 @@ NATRON_NAMESPACE_ENTER
  * result is added to used.
  **/
 std::string mtlxUniqueName(const std::string& hint, std::set<std::string>& used);
+
+/**
+ * @brief The frame the translation running on this thread was asked for, which an expand hook reads
+ * through current() for the frame and time nodes. Reading it marks the scope as time dependent, so
+ * the caller knows the result goes stale when the frame changes. Scopes nest; outside any, current()
+ * is 1 and marks nothing.
+ **/
+class MtlxFrameScope {
+public:
+    explicit MtlxFrameScope(double frame);
+    ~MtlxFrameScope();
+    MtlxFrameScope(const MtlxFrameScope&) = delete;
+    MtlxFrameScope& operator=(const MtlxFrameScope&) = delete;
+
+    bool timeDependent() const
+    {
+        return _timeDependent;
+    }
+
+    static double current();
+
+private:
+    MtlxFrameScope* _previous;
+    double _frame;
+    bool _timeDependent = false;
+};
 
 /**
  * @brief The node an expand hook replaces, and where it puts the native nodes that replace it.
@@ -85,9 +112,33 @@ public:
 
     void setOutput(const std::string& output, const MtlxConnection& connection);
 
+    /**
+     * @brief Says that one MaterialX output is several native connections, in order, such as the
+     * three-wide part of a color4 and then its fourth component. A downstream expansion reading the
+     * output gets the first in its source connections and the rest in MtlxNode::trailing; a node
+     * mapped without expand, and a terminal, take one connection, so reading a split output there
+     * is untranslatable. ports must not be empty.
+     **/
+    void setSplitOutput(const std::string& output, const std::vector<MtlxConnection>& ports);
+
+    /**
+     * @brief A native node already in the network, such as one an input connection points at. Null
+     * when there is none by that name. Hooks that scale or fold an upstream value read it and add a
+     * modified copy; they never change the original, which other nodes may share.
+     **/
+    const MtlxNode* nativeNode(const std::string& name) const;
+
     const std::map<std::string, MtlxConnection>& outputs() const
     {
         return _outputs;
+    }
+
+    /**
+     * @brief For each split output, the connections after the first.
+     **/
+    const std::map<std::string, std::vector<MtlxConnection>>& trailingOutputs() const
+    {
+        return _trailing;
     }
 
     /**
@@ -100,13 +151,29 @@ public:
         return _error;
     }
 
+    /**
+     * @brief Notes that the native form only approximates this MaterialX input as it is authored, for
+     * an input whose approximation depends on what drives it.
+     **/
+    void approximate(const std::string& input)
+    {
+        _approximated.insert(input);
+    }
+
+    const std::set<std::string>& approximated() const
+    {
+        return _approximated;
+    }
+
 private:
+    std::set<std::string> _approximated;
     std::string _name;
     MtlxNode _source;
     MtlxNetwork& _network;
     std::set<std::string>& _usedNames;
     bool _ownNameUsed = false;
     std::map<std::string, MtlxConnection> _outputs;
+    std::map<std::string, std::vector<MtlxConnection>> _trailing;
     std::string _error;
 };
 
@@ -200,6 +267,17 @@ public:
     void setTerminal(MtlxTerminal terminal, const std::string& name);
     void setFallback(MtlxNetwork network);
 
+    /**
+     * @brief Makes a translated network that has terminal also carry the material config key set
+     * to value, unless the material already sets that key.
+     **/
+    void setTerminalConfig(MtlxTerminal terminal, const std::string& key, const PXR_NS::VtValue& value);
+
+    /**
+     * @brief The config the backend adds for a network that has terminal.
+     **/
+    virtual std::map<std::string, PXR_NS::VtValue> terminalConfig(MtlxTerminal terminal) const;
+
     virtual const MtlxNodeMapping* mapping(const std::string& nodeDef) const;
 
     virtual bool isAtomic(const std::string& nodeDef) const;
@@ -220,6 +298,7 @@ private:
     std::map<std::string, MtlxNodeMapping> _mappings;
     std::set<std::string> _rejected;
     std::map<MtlxTerminal, std::string> _terminals;
+    std::map<MtlxTerminal, std::map<std::string, PXR_NS::VtValue>> _terminalConfig;
     MtlxNetwork _fallback;
 };
 

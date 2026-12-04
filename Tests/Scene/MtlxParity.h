@@ -52,10 +52,11 @@ struct Binding {
     Kind kind = eConstant;
     std::string value;
     float scale = 1.f;
+    float offset = 0.f; // added to every channel after the scale
 
     static Binding constant(const std::string& valueString);
     static Binding position(float scale = 1.f);
-    static Binding texcoord(float scale = 1.f);
+    static Binding texcoord(float scale = 1.f, float offset = 0.f);
 };
 
 /**
@@ -110,6 +111,11 @@ struct Comparison {
     int channel = 0;
     float reference = 0.f;
     float candidate = 0.f;
+    // Every channel of both images at (x, y), the first referenceChannels and candidateChannels of them valid.
+    float referencePixel[4] = { 0.f, 0.f, 0.f, 0.f };
+    float candidatePixel[4] = { 0.f, 0.f, 0.f, 0.f };
+    int referenceChannels = 0;
+    int candidateChannels = 0;
     std::string error;
 };
 

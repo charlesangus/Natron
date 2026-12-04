@@ -56,6 +56,33 @@ mtlxUniqueName(const std::string& hint, std::set<std::string>& used)
     return name;
 }
 
+namespace {
+thread_local MtlxFrameScope* activeFrameScope = nullptr;
+}
+
+MtlxFrameScope::MtlxFrameScope(double frame)
+    : _previous(activeFrameScope)
+    , _frame(frame)
+{
+    activeFrameScope = this;
+}
+
+MtlxFrameScope::~MtlxFrameScope()
+{
+    activeFrameScope = _previous;
+}
+
+double
+MtlxFrameScope::current()
+{
+    if (!activeFrameScope) {
+        return 1.0;
+    }
+    activeFrameScope->_timeDependent = true;
+
+    return activeFrameScope->_frame;
+}
+
 MtlxExpansion::MtlxExpansion(std::string name, MtlxNode source, MtlxNetwork& network, std::set<std::string>& usedNames)
     : _name(std::move(name))
     , _source(std::move(source))
@@ -80,10 +107,32 @@ MtlxExpansion::addNode(const std::string& suffix, MtlxNode node)
     return name;
 }
 
+const MtlxNode*
+MtlxExpansion::nativeNode(const std::string& name) const
+{
+    const auto it = _network.nodes.find(name);
+    return it == _network.nodes.end() ? nullptr : &it->second;
+}
+
 void
 MtlxExpansion::setOutput(const std::string& output, const MtlxConnection& connection)
 {
     _outputs[output] = connection;
+    _trailing.erase(output);
+}
+
+void
+MtlxExpansion::setSplitOutput(const std::string& output, const std::vector<MtlxConnection>& ports)
+{
+    if (ports.empty()) {
+        return;
+    }
+    _outputs[output] = ports.front();
+    if (ports.size() > 1) {
+        _trailing[output].assign(ports.begin() + 1, ports.end());
+    } else {
+        _trailing.erase(output);
+    }
 }
 
 bool
@@ -114,6 +163,19 @@ void
 MtlxBackend::setTerminal(MtlxTerminal terminal, const std::string& name)
 {
     _terminals[terminal] = name;
+}
+
+void
+MtlxBackend::setTerminalConfig(MtlxTerminal terminal, const std::string& key, const PXR_NS::VtValue& value)
+{
+    _terminalConfig[terminal][key] = value;
+}
+
+std::map<std::string, PXR_NS::VtValue>
+MtlxBackend::terminalConfig(MtlxTerminal terminal) const
+{
+    const auto it = _terminalConfig.find(terminal);
+    return it == _terminalConfig.end() ? std::map<std::string, PXR_NS::VtValue>() : it->second;
 }
 
 void

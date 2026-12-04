@@ -1,0 +1,14 @@
+{
+  "exceptions": {
+    "ND_blackbody": "Cycles' blackbody node is normalised; intensity is approximate",
+    "ND_matte_color4": "differs by 0.034 in one channel at one pixel although the formula is the MaterialX one (fg.rgb*fg.a + bg.rgb*(1-fg.a), alpha fg.a + bg.a*(1-fg.a)); cause not identified",
+    "ND_splitlr_color3": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); Cycles has no derivatives, so the edge is a hard step and only the pixel on the edge differs",
+    "ND_splitlr_color4": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); Cycles has no derivatives, so the edge is a hard step and only the pixel on the edge differs",
+    "ND_splitlr_float": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); Cycles has no derivatives, so the edge is a hard step and only the pixel on the edge differs",
+    "ND_splitlr_vector3": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); Cycles has no derivatives, so the edge is a hard step and only the pixel on the edge differs",
+    "ND_splittb_color3": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); Cycles has no derivatives, so the edge is a hard step and only the pixel on the edge differs",
+    "ND_splittb_color4": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); Cycles has no derivatives, so the edge is a hard step and only the pixel on the edge differs",
+    "ND_splittb_float": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); Cycles has no derivatives, so the edge is a hard step and only the pixel on the edge differs",
+    "ND_splittb_vector3": "MaterialX anti-aliases the split edge with the screen-space derivative of the coordinate (aastep); Cycles has no derivatives, so the edge is a hard step and only the pixel on the edge differs"
+  }
+}

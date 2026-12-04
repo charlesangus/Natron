@@ -28,9 +28,11 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -158,7 +160,8 @@ surfacePath(const SdfPath& material)
 HdContainerDataSourceHandle
 mtlxNetwork(const SdfPath& material,
             const HdSampledDataSourceHandle& base,
-            bool missingUpstream = false)
+            bool missingUpstream = false,
+            const char* upstreamNodeDef = "ND_natron_missing_float")
 {
     std::vector<TfToken> names;
     std::vector<HdDataSourceBaseHandle> nodes;
@@ -172,7 +175,7 @@ mtlxNetwork(const SdfPath& material,
         nodes.push_back(HdMaterialNodeSchema::Builder()
                             .SetParameters(HdRetainedContainerDataSource::New())
                             .SetInputConnections(HdRetainedContainerDataSource::New())
-                            .SetNodeIdentifier(token("ND_natron_missing_float"))
+                            .SetNodeIdentifier(token(upstreamNodeDef))
                             .Build());
     }
     const HdDataSourceBaseHandle baseParameter = HdMaterialNodeParameterSchema::Builder().SetValue(base).Build();
@@ -434,6 +437,109 @@ TEST(MtlxSceneIndex, TranslatesMtlxIntoBackendContext)
     ASSERT_EQ(1u, reports.size());
     EXPECT_EQ(kA, reports.front().material);
     EXPECT_TRUE(reports.front().untranslatable.empty());
+}
+
+namespace {
+
+// Names the way usdImaging authors them: relative to the material, nested ones with a slash.
+HdContainerDataSourceHandle
+relativeNetwork(bool missingUpstream)
+{
+    const auto node = [](const char* type, const HdContainerDataSourceHandle& connections) {
+        return HdMaterialNodeSchema::Builder()
+            .SetParameters(HdRetainedContainerDataSource::New())
+            .SetInputConnections(connections)
+            .SetNodeIdentifier(token(type))
+            .Build();
+    };
+    const HdDataSourceBaseHandle upstream = connection("NodeGraphs/Missing");
+    const HdContainerDataSourceHandle connections = missingUpstream
+        ? HdRetainedContainerDataSource::New(TfToken("specular_roughness"), HdRetainedSmallVectorDataSource::New(1, &upstream))
+        : HdRetainedContainerDataSource::New();
+    const TfToken names[] = { TfToken("Surface"), TfToken("NodeGraphs/Missing"), TfToken("NodeGraphs/Unused") };
+    const HdDataSourceBaseHandle nodes[] = {
+        node("ND_standard_surface_surfaceshader", connections),
+        node(missingUpstream ? "ND_natron_missing_float" : "ND_normal_vector3", HdRetainedContainerDataSource::New()),
+        node("ND_normal_vector3", HdRetainedContainerDataSource::New()),
+    };
+    return HdMaterialNetworkSchema::Builder()
+        .SetNodes(HdRetainedContainerDataSource::New(3, names, nodes))
+        .SetTerminals(HdRetainedContainerDataSource::New(TfToken("surface"), connection("Surface")))
+        .Build();
+}
+
+// What the scene delegate emulation hands a renderer: a node per name, keyed by an absolute path,
+// connections and terminals naming nodes that exist.
+void
+expectResolvesAsAbsoluteNodePaths(const HdContainerDataSourceHandle& network)
+{
+    ASSERT_TRUE(network != nullptr);
+    const HdMaterialNetworkSchema schema(network);
+    std::set<SdfPath> paths;
+    const auto asPath = [](const TfToken& name) { return SdfPath::AbsoluteRootPath().AppendChild(name); };
+    const HdMaterialNodeContainerSchema nodes = schema.GetNodes();
+    ASSERT_TRUE(nodes.IsDefined());
+    for (const TfToken& name : nodes.GetNames()) {
+        const SdfPath path = asPath(name);
+        EXPECT_TRUE(!path.IsEmpty() && path.IsAbsolutePath() && path.IsPrimPath()) << "node '" << name << "'";
+        EXPECT_TRUE(paths.insert(path).second) << "duplicate node " << path;
+    }
+    for (const TfToken& name : nodes.GetNames()) {
+        const HdMaterialNodeSchema node = nodes.Get(name);
+        ASSERT_TRUE(node.IsDefined()) << "node '" << name << "' has no data";
+        ASSERT_TRUE(node.GetNodeIdentifier() != nullptr) << "node '" << name << "' has no type";
+        EXPECT_FALSE(node.GetNodeIdentifier()->GetTypedValue(0.f).IsEmpty()) << name;
+        const HdMaterialConnectionVectorContainerSchema inputs = node.GetInputConnections();
+        for (const TfToken& input : inputs.GetNames()) {
+            const HdMaterialConnectionVectorSchema vector = inputs.Get(input);
+            ASSERT_TRUE(vector.IsDefined()) << name << '.' << input;
+            for (std::size_t i = 0; i < vector.GetNumElements(); ++i) {
+                const HdMaterialConnectionSchema c = vector.GetElement(i);
+                ASSERT_TRUE(c.IsDefined() && c.GetUpstreamNodePath() != nullptr);
+                const SdfPath upstream = asPath(c.GetUpstreamNodePath()->GetTypedValue(0.f));
+                EXPECT_EQ(1u, paths.count(upstream)) << name << '.' << input << " <- " << upstream;
+            }
+        }
+        const HdContainerDataSourceHandle parameters = node.GetParameters().GetContainer();
+        if (parameters) {
+            for (const TfToken& parameter : parameters->GetNames()) {
+                EXPECT_TRUE(parameters->Get(parameter) != nullptr) << name << '.' << parameter;
+            }
+        }
+    }
+    const HdMaterialConnectionContainerSchema terminals = schema.GetTerminals();
+    ASSERT_TRUE(terminals.IsDefined());
+    EXPECT_FALSE(terminals.GetNames().empty());
+    for (const TfToken& terminal : terminals.GetNames()) {
+        const HdMaterialConnectionSchema c = terminals.Get(terminal);
+        ASSERT_TRUE(c.IsDefined() && c.GetUpstreamNodePath() != nullptr) << terminal;
+        const SdfPath upstream = asPath(c.GetUpstreamNodePath()->GetTypedValue(0.f));
+        EXPECT_EQ(1u, paths.count(upstream)) << "terminal " << terminal << " <- " << upstream;
+    }
+}
+
+} // namespace
+
+TEST(MtlxSceneIndex, TranslatedNetworkResolvesAsAbsoluteNodePaths)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kA, materialPrim({ { TfToken("mtlx"), relativeNetwork(false) } }));
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, testBackend(), nullptr);
+
+    const HdContainerDataSourceHandle network = networkOf(index, kA);
+    EXPECT_EQ("test_surface", surfaceOf(kA, network).type);
+    expectResolvesAsAbsoluteNodePaths(network);
+}
+
+TEST(MtlxSceneIndex, FallbackNetworkResolvesAsAbsoluteNodePaths)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kB, materialPrim({ { TfToken("mtlx"), relativeNetwork(true) } }));
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, testBackend(), nullptr);
+
+    const HdContainerDataSourceHandle network = networkOf(index, kB);
+    EXPECT_EQ("test_flat", surfaceOf(kB, network).type);
+    expectResolvesAsAbsoluteNodePaths(network);
 }
 
 TEST(MtlxSceneIndex, MaterialWithoutMtlxIsUntouched)
@@ -839,6 +945,79 @@ TEST(MtlxSceneIndex, ColourChangeMissesTheCache)
     EXPECT_TRUE(recorder.dirtiedOn(kA, contextLocator()));
     (void)networkOf(index, kA);
     EXPECT_EQ(2u, index->translationCount());
+}
+
+std::shared_ptr<const MtlxBackend>
+frameBackend()
+{
+    std::shared_ptr<MtlxBackend> backend = std::make_shared<MtlxBackend>(kContext);
+    std::shared_ptr<const MtlxBackend> base = testBackend();
+    MtlxNodeMapping surface;
+    surface.target = "test_surface";
+    surface.direct = true;
+    backend->map("ND_standard_surface_surfaceshader", surface);
+    for (const char* geometry : { "ND_normal_vector3", "ND_tangent_vector3" }) {
+        MtlxNodeMapping node;
+        node.target = geometry;
+        backend->map(geometry, node);
+    }
+    MtlxNodeMapping frame;
+    frame.expand = [](MtlxExpansion& e) {
+        MtlxNode node;
+        node.nodeDef = "test_frame";
+        node.parameters["value"] = MtlxParameter { VtValue(static_cast<float>(MtlxFrameScope::current())), "float", std::string() };
+        const std::string name = e.addNode("", std::move(node));
+        e.setOutput("out", MtlxConnection { name, "out" });
+        return true;
+    };
+    backend->map("ND_frame_float", frame);
+    backend->setTerminal(MtlxTerminal::Surface, "surface");
+    backend->setFallback(base->fallback());
+    return backend;
+}
+
+// The value of the test_frame node a material's translation holds, NaN when it has none.
+float
+frameValueOf(const SdfPath& path,
+             const HdContainerDataSourceHandle& network)
+{
+    HdDataSourceMaterialNetworkInterface read(path, network, HdContainerDataSourceHandle());
+    for (const TfToken& node : read.GetNodeNames()) {
+        if (read.GetNodeType(node) == TfToken("test_frame")) {
+            const VtValue value = read.GetNodeParameterValue(node, TfToken("value"));
+            if (value.IsHolding<float>()) {
+                return value.UncheckedGet<float>();
+            }
+        }
+    }
+    return std::numeric_limits<float>::quiet_NaN();
+}
+
+TEST(MtlxSceneIndex, FrameChangeRetranslatesOnlyMaterialsThatReadTheFrame)
+{
+    HdRetainedSceneIndexRefPtr scene = HdRetainedSceneIndex::New();
+    addMaterial(scene, kA, materialPrim({ { TfToken("mtlx"), mtlxNetwork(kA, constant(0.25f), true, "ND_frame_float") } }));
+    addMaterial(scene, kB, mtlxMaterial(kB, constant(0.5f)));
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(scene, frameBackend(), nullptr);
+    DirtyRecorder recorder;
+    index->AddObserver(HdSceneIndexObserverPtr(&recorder));
+
+    EXPECT_EQ(1.f, frameValueOf(kA, networkOf(index, kA)));
+    const HdContainerDataSourceHandle bBefore = networkOf(index, kB);
+    EXPECT_EQ(2u, index->translationCount());
+
+    index->setFrame(1.0);
+    EXPECT_TRUE(recorder.dirtied.empty());
+
+    index->setFrame(12.0);
+    EXPECT_TRUE(recorder.dirtiedOn(kA, contextLocator()));
+    EXPECT_FALSE(recorder.dirtiedOn(kB, contextLocator()));
+    EXPECT_EQ(12.f, frameValueOf(kA, networkOf(index, kA)));
+    EXPECT_TRUE(networkOf(index, kB) == bBefore);
+    EXPECT_EQ(3u, index->translationCount());
+
+    EXPECT_EQ(12.f, frameValueOf(kA, networkOf(index, kA)));
+    EXPECT_EQ(3u, index->translationCount());
 }
 
 TEST(MtlxSceneIndex, RegistryBuildsAnIndexPerRenderInstance)

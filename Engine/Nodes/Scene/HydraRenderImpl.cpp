@@ -1056,6 +1056,27 @@ recolourMtlx(const std::vector<std::string>& instanceIds,
     }
 }
 
+// The frame the frame and time nodes of a MaterialX material translate to for a render at time.
+double
+mtlxFrameOf(const UsdTimeCode& time)
+{
+    return time.IsNumeric() ? time.GetValue() : 1.0;
+}
+
+// Outside any sync of the engine the indices belong to: a change of frame sends scene notices for
+// the materials that read it.
+void
+retimeMtlx(const std::vector<std::string>& instanceIds,
+           double frame)
+{
+    for (const std::string& id : instanceIds) {
+        const MtlxSceneIndexPtr index = MtlxSceneIndex::find(id);
+        if (MtlxSceneIndex* found = get_pointer(index)) {
+            found->setFrame(frame);
+        }
+    }
+}
+
 std::shared_ptr<MtlxDiagnostics>
 attachMtlxDiagnostics(const std::vector<std::string>& instanceIds)
 {
@@ -2501,6 +2522,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         entry.mtlxKey = colourKey;
         recoloured = !entry.mtlxInstanceIds.empty();
     }
+    retimeMtlx(entry.mtlxInstanceIds, mtlxFrameOf(request.time));
     UsdImagingGLEngine* engine = entry.engine.get();
     const GfMatrix4d view = request.frustum.ComputeViewMatrix();
     const GfMatrix4d projection = request.frustum.ComputeProjectionMatrix();
@@ -5164,6 +5186,7 @@ struct ProgressiveRender::Implementation {
     // colour they convert into.
     std::vector<std::string> engineMtlxIds;
     std::string engineMtlxKey;
+    double engineMtlxFrame = 1.0;
     TfToken depthAov;
     std::string rendererName;
     std::string failedRenderer;
@@ -5306,6 +5329,7 @@ struct ProgressiveRender::Implementation {
             engineRenderer.clear();
             engineMtlxIds.clear();
             engineMtlxKey.clear();
+            engineMtlxFrame = 1.0;
             samplesKey = TfToken();
             appliedCap = 0;
             paused = false;
@@ -5472,6 +5496,7 @@ struct ProgressiveRender::Implementation {
         engineSettings = primSettings;
         engineMtlxIds.swap(mtlxIds);
         engineMtlxKey = mtlxColourKey(colour);
+        engineMtlxFrame = 1.0;
         depthAov = moonRay ? MoonRayAovs::depthAov() : HdAovTokens->depth;
         engineThreads = threads;
         rendererName = name;
@@ -5962,6 +5987,18 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             ++status.engines;
             needRestart = true;
             continue;
+        }
+        if (hasView && !engineMtlxIds.empty() && (mtlxFrameOf(view.time) != engineMtlxFrame)) {
+            // The view change that comes with a new time restarts the render, so this only has to
+            // dirty the materials before that sync.
+            const double wanted = mtlxFrameOf(view.time);
+            lock.unlock();
+            {
+                std::lock_guard<std::mutex> l(engineMutex);
+                retimeMtlx(engineMtlxIds, wanted);
+                engineMtlxFrame = wanted;
+            }
+            lock.lock();
         }
         if (CyclesAovs::isCycles(engineRenderer)) {
             const std::function<int()> threadsFn = threadsOf;

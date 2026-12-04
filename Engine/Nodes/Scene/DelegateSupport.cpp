@@ -414,11 +414,20 @@ warningText(const UsdStageRefPtr& stage,
     std::vector<std::string> noSurface;
     TfTokenVector contexts = support.materialRenderContexts;
     contexts.push_back(UsdShadeTokens->universalRenderContext);
+    const std::vector<std::string> translated = MtlxSceneIndex::registeredRenderers();
+    const bool mtlxTranslated = std::find(translated.begin(), translated.end(), rendererName) != translated.end();
+    const TfTokenVector mtlxContexts { TfToken("mtlx") };
     for (const SdfPath& path : materials) {
         const UsdShadeMaterial material(stage->GetPrimAtPath(path));
         const UsdShadeShader surface = material.ComputeSurfaceSource(contexts);
         const UsdShadeShader volume = material.ComputeVolumeSource(contexts);
         if (!surface && !volume) {
+            // The scene index translates a MaterialX network into the delegate's own context, so a
+            // material authored only for MaterialX is not missing a surface; what it cannot
+            // translate is reported from the translation.
+            if (mtlxTranslated && (material.ComputeSurfaceSource(mtlxContexts) || material.ComputeVolumeSource(mtlxContexts))) {
+                continue;
+            }
             // One with no surface or volume output at all is not authored for another renderer.
             if (!material.GetSurfaceOutputs().empty() || !material.GetVolumeOutputs().empty()) {
                 appendName(&noSurface, path.GetString());

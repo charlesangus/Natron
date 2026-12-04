@@ -45,7 +45,9 @@
 #include <pxr/imaging/hd/dataSource.h>
 #include <pxr/imaging/hd/dataSourceLocator.h>
 #include <pxr/imaging/hd/dataSourceMaterialNetworkInterface.h>
+#include <pxr/imaging/hd/materialNetworkSchema.h>
 #include <pxr/imaging/hd/materialSchema.h>
+#include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/imaging/hd/tokens.h>
@@ -102,16 +104,73 @@ hasName(const TfTokenVector& names,
 {
     return std::find(names.begin(), names.end(), name) != names.end();
 }
+
+// HdDataSourceMaterialNetworkInterface deletes by overlaying a block data source, which Get() hides
+// but GetNames() still lists. Renderers walking the node and terminal names then meet a name with
+// no data, or an authored name that is not a valid prim name, and fail on it.
+HdContainerDataSourceHandle
+withoutDeletedEntries(const HdContainerDataSourceHandle& container)
+{
+    if (!container) {
+        return container;
+    }
+    TfTokenVector names;
+    std::vector<HdDataSourceBaseHandle> values;
+    for (const TfToken& name : container->GetNames()) {
+        HdDataSourceBaseHandle child = container->Get(name);
+        if (!child || HdBlockDataSource::Cast(child)) {
+            continue;
+        }
+        if (const HdContainerDataSourceHandle nested = HdContainerDataSource::Cast(child)) {
+            child = withoutDeletedEntries(nested);
+        }
+        names.push_back(name);
+        values.push_back(child);
+    }
+    return HdRetainedContainerDataSource::New(names.size(), names.data(), values.data());
+}
+
+// The material network interface of this USD version cannot set config, so the backend's terminal
+// config goes in as an overlay under the network, which keeps any key the material authors.
+HdContainerDataSourceHandle
+withDefaultConfig(const HdContainerDataSourceHandle& network,
+                  const std::map<std::string, PXR_NS::VtValue>& defaults)
+{
+    if (!network || defaults.empty()) {
+        return network;
+    }
+    const HdContainerDataSourceHandle authored = HdContainerDataSource::Cast(network->Get(HdMaterialNetworkSchemaTokens->config));
+    TfTokenVector names;
+    std::vector<HdDataSourceBaseHandle> values;
+    for (const auto& entry : defaults) {
+        const TfToken key(entry.first);
+        if (authored && hasName(authored->GetNames(), key)) {
+            continue;
+        }
+        names.push_back(key);
+        values.push_back(HdRetainedSampledDataSource::New(entry.second));
+    }
+    if (names.empty()) {
+        return network;
+    }
+    const HdContainerDataSourceHandle config = HdRetainedContainerDataSource::New(names.size(), names.data(), values.data());
+    const TfToken configName = HdMaterialNetworkSchemaTokens->config;
+    const HdContainerDataSourceHandle added = HdRetainedContainerDataSource::New(configName, config);
+    return HdOverlayContainerDataSource::New(network, added);
+}
 } // anon namespace
 
 struct MtlxSceneIndexState {
     struct Entry {
-        explicit Entry(std::string key)
+        Entry(std::string key, double atFrame)
             : colourKey(std::move(key))
+            , frame(atFrame)
         {
         }
 
         const std::string colourKey;
+        const double frame;
+        std::atomic<bool> timeDependent { false };
         std::once_flag once;
         std::atomic<bool> ready { false };
         HdContainerDataSourceHandle network;
@@ -127,6 +186,7 @@ struct MtlxSceneIndexState {
 
     mutable std::mutex mutex;
     std::shared_ptr<const MtlxColour> colour;
+    double frame = 1.0;
     std::shared_ptr<MtlxDiagnosticsSink> sink;
     std::unordered_map<SdfPath, std::shared_ptr<Entry>, SdfPath::Hash> entries;
 
@@ -141,8 +201,9 @@ struct MtlxSceneIndexState {
             entryColour = colour;
             const std::string key = entryColour ? entryColour->cacheKey() : std::string();
             std::shared_ptr<Entry>& slot = entries[path];
-            if (!slot || (slot->colourKey != key)) {
-                slot = std::make_shared<Entry>(key);
+            // Only a translation that read the frame goes stale with it.
+            if (!slot || (slot->colourKey != key) || (slot->timeDependent.load(std::memory_order_acquire) && (slot->frame != frame))) {
+                slot = std::make_shared<Entry>(key, frame);
             }
             entry = slot;
         }
@@ -171,11 +232,13 @@ struct MtlxSceneIndexState {
                    const std::shared_ptr<const MtlxColour>& withColour)
     {
         const MtlxTranslator translator(*backend, library ? *library : MtlxLibrary::standard(), withColour);
+        const MtlxFrameScope frameScope(entry.frame);
         MtlxTranslation translation;
         try {
             HdDataSourceMaterialNetworkInterface network(path, mtlx, prim);
             translation = translator.translateInPlace(&network);
-            entry.network = network.Finish();
+            entry.network = withoutDeletedEntries(withDefaultConfig(
+                network.Finish(), translator.renderedNetwork(translation).defaultConfig));
         } catch (...) {
             translation = MtlxTranslation();
             translation.untranslatable.push_back(MtlxUntranslatable { MtlxUntranslatable::Reason::BadGraph, path.GetString(), std::string(), failureText() });
@@ -189,6 +252,7 @@ struct MtlxSceneIndexState {
         entry.report.untranslatable = std::move(translation.untranslatable);
         entry.report.approximations = std::move(translation.approximations);
         ++translations;
+        entry.timeDependent.store(frameScope.timeDependent(), std::memory_order_release);
         entry.ready.store(true, std::memory_order_release);
     }
 
@@ -214,7 +278,7 @@ struct MtlxSceneIndexState {
             HdDataSourceMaterialNetworkInterface fallback(path, mtlx, prim);
             MtlxTranslator::write(backend->fallback(), &fallback);
 
-            return fallback.Finish();
+            return withoutDeletedEntries(fallback.Finish());
         } catch (...) {
             return HdContainerDataSourceHandle();
         }
@@ -550,6 +614,39 @@ MtlxSceneIndex::setColour(std::shared_ptr<const MtlxColour> colour)
             _state->forgetLocked(entry.first);
         }
         _state->entries.clear();
+    }
+    if (!dirtied.empty()) {
+        _SendPrimsDirtied(dirtied);
+    }
+}
+
+double
+MtlxSceneIndex::frame() const
+{
+    std::lock_guard<std::mutex> lock(_state->mutex);
+    return _state->frame;
+}
+
+void
+MtlxSceneIndex::setFrame(double frame)
+{
+    HdSceneIndexObserver::DirtiedPrimEntries dirtied;
+    {
+        std::lock_guard<std::mutex> lock(_state->mutex);
+        if (_state->frame == frame) {
+            return;
+        }
+        _state->frame = frame;
+        for (auto it = _state->entries.begin(); it != _state->entries.end();) {
+            const MtlxSceneIndexState::Entry& entry = *it->second;
+            if (entry.timeDependent.load(std::memory_order_acquire) && (entry.frame != frame)) {
+                dirtied.emplace_back(it->first, HdDataSourceLocatorSet(_state->contextLocator));
+                _state->forgetLocked(it->first);
+                it = _state->entries.erase(it);
+            } else {
+                ++it;
+            }
+        }
     }
     if (!dirtied.empty()) {
         _SendPrimsDirtied(dirtied);

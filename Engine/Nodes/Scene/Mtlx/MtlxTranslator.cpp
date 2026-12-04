@@ -25,8 +25,10 @@
 
 #include "MtlxTranslator.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <exception>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -455,6 +457,9 @@ public:
         translation.untranslatable = std::move(_errors);
         if (translation.untranslatable.empty()) {
             translation.network = std::move(_native);
+            for (auto it = translation.network.nodes.begin(); it != translation.network.nodes.end();) {
+                it = it->second.foldedOnly ? translation.network.nodes.erase(it) : std::next(it);
+            }
             translation.approximations = std::move(_approximations);
         }
         return translation;
@@ -713,6 +718,9 @@ private:
                 const Resolved resolved = resolveInput(scope, node, nodeDefInput);
                 if (resolved.kind == Resolved::Kind::Connection) {
                     emitted.connections[nodeDefInput->getName()] = resolved.connection;
+                    if (!node->getInput(nodeDefInput->getName()) && nodeDefInput->hasDefaultGeomPropString()) {
+                        emitted.defaulted.insert(nodeDefInput->getName());
+                    }
                 } else if (resolved.kind == Resolved::Kind::Value) {
                     emitted.parameters[nodeDefInput->getName()] = resolved.parameter;
                 }
@@ -802,6 +810,7 @@ private:
         bool failed = false;
         const MtlxNodeMapping* mapping = nullptr;
         std::map<std::string, MtlxConnection> expandedOutputs;
+        std::map<std::string, std::vector<MtlxConnection>> expandedTrailing;
     };
 
     // A colour authored with no space of its own, its nodegraph's or its document's is taken to be in
@@ -827,6 +836,10 @@ private:
                         continue;
                     }
                     parameter.colorSpace = name;
+                    if (node.second.nodeDef == "cycles_image_texture" && entry.first == "filename") {
+                        // hdCycles reads the space from the node's own colorspace socket, not from the parameter's metadata.
+                        node.second.parameters["colorspace"] = MtlxParameter { VtValue(name), "string", std::string() };
+                    }
                     continue;
                 }
                 if (parameter.type != "color3" && parameter.type != "color4") {
@@ -884,14 +897,30 @@ private:
             reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node, "the renderer takes no " + name + " terminal");
             return;
         }
-        MtlxConnection native;
+        NativeSource native;
         if (nativeConnection(connection, &native)) {
-            _native.terminals[target] = native;
+            if (!native.trailing.empty()) {
+                reportAt(MtlxUntranslatable::Reason::NotSupported, connection.node,
+                         "the " + name + " terminal reads a value of several native connections");
+                return;
+            }
+            _native.terminals[target] = native.connection;
+            for (const auto& config : _backend.terminalConfig(kind)) {
+                _native.defaultConfig.insert(config);
+            }
         }
     }
 
-    bool nativeConnection(const MtlxConnection& connection, MtlxConnection* native)
+    // What a MaterialX connection reads in the native network: a connection plus, for a split output,
+    // the connections after the first.
+    struct NativeSource {
+        MtlxConnection connection;
+        std::vector<MtlxConnection> trailing;
+    };
+
+    bool nativeConnection(const MtlxConnection& connection, NativeSource* native)
     {
+        *native = NativeSource();
         const Mapped& upstream = mapNode(connection.node);
         if (upstream.failed || !upstream.mapping) {
             return false;
@@ -903,11 +932,15 @@ private:
                          "the expansion has no output '" + connection.output + "'");
                 return false;
             }
-            *native = it->second;
+            native->connection = it->second;
+            const auto split = upstream.expandedTrailing.find(connection.output);
+            if (split != upstream.expandedTrailing.end()) {
+                native->trailing = split->second;
+            }
             return true;
         }
         const auto renamed = upstream.mapping->outputs.find(connection.output);
-        *native = MtlxConnection { connection.node, renamed == upstream.mapping->outputs.end() ? connection.output : renamed->second };
+        native->connection = MtlxConnection { connection.node, renamed == upstream.mapping->outputs.end() ? connection.output : renamed->second };
         return true;
     }
 
@@ -948,10 +981,14 @@ private:
         noteApproximations(name, node, mapping);
 
         std::map<std::string, MtlxConnection> upstream;
+        std::map<std::string, std::vector<MtlxConnection>> upstreamTrailing;
         for (const auto& connection : node.connections) {
-            MtlxConnection native;
+            NativeSource native;
             if (nativeConnection(connection.second, &native)) {
-                upstream[connection.first] = native;
+                upstream[connection.first] = native.connection;
+                if (!native.trailing.empty()) {
+                    upstreamTrailing[connection.first] = std::move(native.trailing);
+                }
             } else {
                 mapped.failed = true;
             }
@@ -963,6 +1000,7 @@ private:
         if (mapping.expand) {
             MtlxNode source = node;
             source.connections = std::move(upstream);
+            source.trailing = std::move(upstreamTrailing);
             MtlxExpansion expansion(name, std::move(source), _native, _usedNames);
             if (!mapping.expand(expansion)) {
                 reportAt(MtlxUntranslatable::Reason::NotSupported, name,
@@ -970,7 +1008,11 @@ private:
                 mapped.failed = true;
                 return;
             }
+            for (const std::string& input : expansion.approximated()) {
+                addApproximation(name, node.nodeDef, input);
+            }
             mapped.expandedOutputs = expansion.outputs();
+            mapped.expandedTrailing = expansion.trailingOutputs();
             return;
         }
 
@@ -995,6 +1037,12 @@ private:
         for (const auto& connection : upstream) {
             const MtlxInputMapping* input = inputMapping(mapping, connection.first);
             if (input && input->drop) {
+                continue;
+            }
+            if (upstreamTrailing.count(connection.first)) {
+                reportAt(MtlxUntranslatable::Reason::NotSupported, name,
+                         "input '" + connection.first + "' is connected to a value of several native connections");
+                mapped.failed = true;
                 continue;
             }
             if (input && (input->scale != 1.f || !input->swizzle.empty())) {
@@ -1032,10 +1080,21 @@ private:
                     = nodeDefInput ? toVtValue(nodeDefInput->getValue(), nodeDefInput->getType()) : VtValue();
                 away = defaultValue.IsEmpty() || !(parameter->second.value == defaultValue);
             }
-            const std::string key = origin->second.authoredNode + '\n' + node.nodeDef + '\n' + input.first;
-            if (away && _noted.insert(key).second) {
-                _approximations.push_back(MtlxApproximation { origin->second.authoredNode, node.nodeDef, input.first });
+            if (away) {
+                addApproximation(name, node.nodeDef, input.first);
             }
+        }
+    }
+
+    void addApproximation(const std::string& name, const std::string& nodeDef, const std::string& input)
+    {
+        const auto origin = _origins.find(name);
+        if (origin == _origins.end()) {
+            return;
+        }
+        const std::string key = origin->second.authoredNode + '\n' + nodeDef + '\n' + input;
+        if (_noted.insert(key).second) {
+            _approximations.push_back(MtlxApproximation { origin->second.authoredNode, nodeDef, input });
         }
     }
 

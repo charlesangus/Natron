@@ -118,6 +118,12 @@ the same way.
 **Translated**
 
 - **Surfaces:** `standard_surface`, `open_pbr_surface`, `gltf_pbr`, `UsdPreviewSurface`
+- **Procedurals:** `noise2d`, `noise3d`, `fractal2d`, `fractal3d`, `cellnoise2d`, `cellnoise3d`,
+  `worleynoise2d`, `worleynoise3d`, `unifiednoise2d`, `unifiednoise3d`, `hextiledimage` and
+  `hextilednormalmap`, every type variant including the float-amplitude ones. Cycles' own noise
+  and Voronoi nodes use different algorithms, so these map onto `mx_*` nodes of the Cycles fork
+  that follow MaterialX's noise arithmetic. An unconnected position is MaterialX's object-space
+  position. The hex-tiled nodes read their file as `image` does, so `natron://` textures work.
   and `disney_principled` map to Cycles' Principled BSDF. Other surface shaders are
   built from their parts (the closures below).
 - **Closures:** the BSDF, EDF and VDF nodes the standard library defines that Cycles has a
@@ -159,13 +165,18 @@ to magenta (see Magenta fallback). The list is the one in
 - No Cycles node maps the Chiang and Deon hair models: `ND_chiang_hair_absorption_from_color`, `ND_chiang_hair_bsdf`, `ND_chiang_hair_roughness`, `ND_deon_hair_absorption_from_melanin`.
 - Shader-typed values have no mapping; terminals are routed by the core: `ND_dot_lightshader`, `ND_surfacematerial`, `ND_volumematerial`.
 - String and filename values have no Cycles socket: `ND_UsdPrimvarReader_filename`, `ND_UsdPrimvarReader_string`, `ND_constant_filename`, `ND_constant_string`, `ND_dot_filename`, `ND_dot_string`, `ND_geompropvalueuniform_filename`, `ND_geompropvalueuniform_string`.
-- Procedurals, which come in a later milestone, M444 - Cycles MaterialX Procedurals: `ND_cellnoise2d_float`, `ND_cellnoise3d_float`, `ND_flake2d`, `ND_flake3d`, `ND_fractal2d_color3`, `ND_fractal2d_color3FA`, `ND_fractal2d_color4`, `ND_fractal2d_color4FA`, `ND_fractal2d_float`, `ND_fractal2d_vector2`, `ND_fractal2d_vector2FA`, `ND_fractal2d_vector3`, `ND_fractal2d_vector3FA`, `ND_fractal2d_vector4`, `ND_fractal2d_vector4FA`, `ND_fractal3d_color3`, `ND_fractal3d_color3FA`, `ND_fractal3d_color4`, `ND_fractal3d_color4FA`, `ND_fractal3d_float`, `ND_fractal3d_vector2`, `ND_fractal3d_vector2FA`, `ND_fractal3d_vector3`, `ND_fractal3d_vector3FA`, `ND_fractal3d_vector4`, `ND_fractal3d_vector4FA`, `ND_hextiledimage_color3`, `ND_hextiledimage_color4`, `ND_hextilednormalmap_vector3`, `ND_noise2d_color3`, `ND_noise2d_color3FA`, `ND_noise2d_color4`, `ND_noise2d_color4FA`, `ND_noise2d_float`, `ND_noise2d_vector2`, `ND_noise2d_vector2FA`, `ND_noise2d_vector3`, `ND_noise2d_vector3FA`, `ND_noise2d_vector4`, `ND_noise2d_vector4FA`, `ND_noise3d_color3`, `ND_noise3d_color3FA`, `ND_noise3d_color4`, `ND_noise3d_color4FA`, `ND_noise3d_float`, `ND_noise3d_vector2`, `ND_noise3d_vector2FA`, `ND_noise3d_vector3`, `ND_noise3d_vector3FA`, `ND_noise3d_vector4`, `ND_noise3d_vector4FA`, `ND_randomcolor_float`, `ND_randomcolor_integer`, `ND_randomfloat_float`, `ND_randomfloat_integer`, `ND_unifiednoise2d_float`, `ND_unifiednoise3d_float`, `ND_worleynoise2d_float`, `ND_worleynoise2d_vector2`, `ND_worleynoise2d_vector3`, `ND_worleynoise3d_float`, `ND_worleynoise3d_vector2`, `ND_worleynoise3d_vector3`.
+- Random and flake procedurals have no Cycles node: `ND_flake2d`, `ND_flake3d`, `ND_randomcolor_float`, `ND_randomcolor_integer`, `ND_randomfloat_float`, `ND_randomfloat_integer`.
 
 **Differences that stay.** These differ from MaterialX in a translated material, and are known:
 
 - `ND_blackbody`: Cycles' blackbody node is normalised, so the intensity is approximate.
 - `splitlr` and `splittb`: MaterialX anti-aliases the split edge with a screen-space
   derivative. Cycles has no derivatives, so the edge is a hard step.
+- `hextiledimage` and `hextilednormalmap`: MaterialX takes the screen-space derivative of the
+  tiled coordinate for sampling; Cycles has no derivatives, so the incoming coordinate's
+  derivatives are used. Filtering at tile borders can differ.
+- `unifiednoise2d` and `unifiednoise3d`: the gamma stage of MaterialX's unified noise is omitted
+  (a gamma of 1).
 - `matte` on color4: differs by 0.034 in one channel at one pixel in the parity check,
   although it uses MaterialX's formula; the cause is not identified.
 

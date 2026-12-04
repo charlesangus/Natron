@@ -192,8 +192,8 @@ literalBaseColor(const char* value)
     return std::string("    <input name=\"base_color\" type=\"color3\" value=\"") + value + "\" />\n";
 }
 
-// noise2d has no Cycles mapping yet, so a material using it cannot be translated.
-const char* const kNoiseNode = "  <noise2d name=\"Noise\" type=\"color3\" />\n";
+// randomcolor has no Cycles mapping, so a material using it cannot be translated.
+const char* const kNoiseNode = "  <randomcolor name=\"Noise\" type=\"color3\" />\n";
 const char* const kNoiseAsBaseColor = "    <input name=\"base_color\" type=\"color3\" nodename=\"Noise\" />\n";
 
 std::string
@@ -540,7 +540,7 @@ TEST_F(USDRenderCyclesMtlxTest, UntranslatableMaterialRendersMagentaWithAWarning
     QString message;
     int type = 0;
     render->getPersistentMessage(&message, &type, false);
-    EXPECT_NE(std::string::npos, message.toStdString().find("cannot translate MaterialX node ND_noise2d_")) << message.toStdString();
+    EXPECT_NE(std::string::npos, message.toStdString().find("cannot translate MaterialX node ND_randomcolor_")) << message.toStdString();
 }
 
 class USDRenderCyclesMtlxSurfacesTest

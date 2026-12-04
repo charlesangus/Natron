@@ -138,6 +138,26 @@ WARP_K1 = 0.3
 WARP_K1_NUDGE = 0.02
 WARP_AMOUNT_NUDGE = -0.02
 
+def _fatal(text):
+    """Records an error that ended the driver. Natron's embedded Python does not send a script's
+    stderr to the log, so the text also goes to driver-error.txt and the result file."""
+    out_dir = os.environ.get("NATRON_GUI_TEST_OUT", os.getcwd())
+    try:
+        if not os.path.isdir(out_dir):
+            os.makedirs(out_dir)
+        with open(os.path.join(out_dir, "driver-error.txt"), "a") as f:
+            f.write(text + "\n")
+    except OSError:
+        pass
+    try:
+        with open(os.environ.get("GUI_BENCH_OUT", os.path.join(out_dir, "roto_bench.jsonl")), "a") as f:
+            f.write(json.dumps({"type": "driver_error", "error": text}, sort_keys=True) + "\n")
+    except OSError:
+        pass
+    sys.stderr.write(text + "\n")
+    sys.stderr.flush()
+
+
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
@@ -470,8 +490,8 @@ try:
         v = viewer_node()
         if v.getInput(0) is not None:
             v.disconnectInput(0)
-        if node is not None:
-            gt.require(v.connectInput(0, node), "the Viewer shows %s" % node.getLabel())
+        if node is not None and not v.connectInput(0, node):
+            raise RuntimeError("the Viewer shows %s" % node.getLabel())
         QApplication.processEvents()
 
     def set_format(key):
@@ -1102,6 +1122,16 @@ try:
         node.destroy(False)
         yield ("sleep", SETTLE_MS)
 
+    def record_op_error(op, topology, n, extra):
+        """Records the exception being handled as the op's result, so the run goes on to the next op."""
+        text = traceback.format_exc()
+        record = {"type": "op", "op": op, "kind": "roto", "topology": topology, "n": n, "status": "error",
+                  "error": text}
+        record.update(extra)
+        emit(record)
+        report("RESULT " + json.dumps(record, sort_keys=True))
+        check(False, "%s %s n=%d: error (%s)" % (op, topology, n, text.strip().splitlines()[-1]))
+
     def overlay_passes(t0, t1):
         """The draw probe's records for the overlay passes that started between t0 and t1."""
         return [r for r in read_jsonl(OVERLAY_DRAW_LOG)
@@ -1120,31 +1150,35 @@ try:
 
     def warp_curve_square(ctx, pts, t):
         bez = ctx.createBezier(pts[0][0], pts[0][1], t)
-        gt.require(bez is not None, "createBezier made a curve")
+        if bez is None:
+            raise RuntimeError("createBezier made no curve")
         for p in pts[1:]:
             bez.addControlPoint(p[0], p[1])
         bez.setCurveFinished(True)
         return bez
 
-    def build_warp_chain(mode, roto, x, y):
+    def build_warp_chain(mode, roto, x, y, made):
         """Creates the chain's nodes below roto with their panels closed, so only the Roto draws an
-        overlay. Returns (the node to view, every node made, the knob that nudges the chain)."""
-        made = []
+        overlay, appending each to made as it goes so a failure part way leaves them destroyable.
+        Returns (the node to view, the knob that nudges the chain)."""
+        def need(ok, label, detail=""):
+            if not ok:
+                raise RuntimeError(label + (" (" + detail + ")" if detail else ""))
 
         def make(plugin_id):
             node = app.createNode(plugin_id, -1, None,
                                   {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(False)})
-            gt.require(node is not None, "create " + plugin_id, gt.plugin_problem(plugin_id))
+            need(node is not None, "create " + plugin_id, gt.plugin_problem(plugin_id))
             node.setPosition(x, y + 120 * (len(made) + 1))
             made.append(node)
             return node
 
         def connect(node, index, source):
-            gt.require(node.connectInput(index, source), "%s input %d reads %s" % (node.getScriptName(), index, source.getScriptName()))
+            need(node.connectInput(index, source), "%s input %d reads %s" % (node.getScriptName(), index, source.getScriptName()))
 
         def knob(node, name):
             p = node.getParam(name)
-            gt.require(p is not None, "%s has a parameter %s" % (node.getScriptName(), name))
+            need(p is not None, "%s has a parameter %s" % (node.getScriptName(), name))
             return p
 
         tail = roto
@@ -1159,7 +1193,7 @@ try:
             warp = make("SplineWarp")
             connect(warp, 0, tail)
             ctx, sw = warp.getRotoContext(), warp.getSplineWarp()
-            gt.require(ctx is not None and sw is not None, "the SplineWarp has curves and links")
+            need(ctx is not None and sw is not None, "the SplineWarp has curves and links")
             w, h = (float(v) for v in xy_format_size())
             half = 0.3 * h
             t = app.timelineGetTime()
@@ -1169,7 +1203,7 @@ try:
             dst_pts[2] = (dst_pts[2][0] - 0.15 * half, dst_pts[2][1] - 0.15 * half)
             src = warp_curve_square(ctx, src_pts, t)
             dst = warp_curve_square(ctx, dst_pts, t)
-            gt.require(sw.link(src, dst) is not None, "the SplineWarp links its source and destination curves")
+            need(sw.link(src, dst) is not None, "the SplineWarp links its source and destination curves")
             tail = warp
             if mode == "spline":
                 nudge = (knob(warp, "amount"), 1.0, 1.0 + WARP_AMOUNT_NUDGE)
@@ -1185,7 +1219,7 @@ try:
             tail = stmap
             if mode == "stmap":
                 nudge = (knob(uv, "k1"), WARP_K1, WARP_K1 + WARP_K1_NUDGE)
-        return tail, made, nudge
+        return tail, nudge
 
     def xy_format_size():
         fmt = FORMATS[SHAPE_FORMAT]
@@ -1294,23 +1328,39 @@ try:
             gt.section("overlay-warp-shapes-%d" % count)
             view(None)
             t0 = mono_ms()
-            for cmd in sc.grow(count):
-                yield cmd
+            try:
+                for cmd in sc.grow(count):
+                    yield cmd
+            except Exception:
+                for mode in WARP_MODES:
+                    record_op_error("overlay_warp", "roto-overlay-warp-" + mode, count,
+                                    {"warp": mode, "shapes": count, "phase": "grow"})
+                break
             emit({"type": "setup", "what": "overlay-warp-shapes", "n": count, "points": POINTS,
                   "keys": OVERLAY_KEYS, "build_ms": round(mono_ms() - t0, 3)})
             for mode in WARP_MODES:
-                gt.require(mode in ("none", "lens", "spline", "stmap", "all"), "overlay warp chain %s is known" % mode)
+                made = []
                 t0 = mono_ms()
-                tail, made, nudge = build_warp_chain(mode, node, 0, 400)
-                view(tail)
-                yield ("sleep", RENDER_MS)
-                extra = {"format": FORMATS[SHAPE_FORMAT], "shapes": count, "points": POINTS, "keys": OVERLAY_KEYS,
-                         "warp": mode, "chain_build_ms": round(mono_ms() - t0, 3)}
-                for cmd in run_op("overlay_warp", overlay_warp_op(sc, nudge), "roto-overlay-warp-" + mode, count, extra):
-                    yield cmd
-                view(None)
-                for made_node in made:
-                    made_node.destroy(False)
+                try:
+                    if mode not in ("none", "lens", "spline", "stmap", "all"):
+                        raise RuntimeError("overlay warp chain %s is unknown" % mode)
+                    tail, nudge = build_warp_chain(mode, node, 0, 400, made)
+                    view(tail)
+                    yield ("sleep", RENDER_MS)
+                    extra = {"format": FORMATS[SHAPE_FORMAT], "shapes": count, "points": POINTS,
+                             "keys": OVERLAY_KEYS, "warp": mode, "chain_build_ms": round(mono_ms() - t0, 3)}
+                    for cmd in run_op("overlay_warp", overlay_warp_op(sc, nudge), "roto-overlay-warp-" + mode,
+                                      count, extra):
+                        yield cmd
+                except Exception:
+                    record_op_error("overlay_warp", "roto-overlay-warp-" + mode, count, {"warp": mode, "shapes": count})
+                try:
+                    view(None)
+                    for made_node in made:
+                        made_node.destroy(False)
+                except Exception:
+                    record_op_error("overlay_warp", "roto-overlay-warp-" + mode, count,
+                                    {"warp": mode, "shapes": count, "phase": "cleanup"})
                 yield ("sleep", SETTLE_MS)
         view(None)
         node.destroy(False)
@@ -1435,6 +1485,14 @@ try:
         node.destroy(False)
         yield ("sleep", SETTLE_MS)
 
+    def guarded(op, phase):
+        """Runs a phase's commands; an exception is recorded as op's error and the run goes on."""
+        try:
+            for cmd in phase:
+                yield cmd
+        except Exception:
+            record_op_error(op, "phase", 0, {"phase": "setup"})
+
     def steps():
         # Written before any wait, so a run that never gets going still leaves a record of having started.
         emit(host_record())
@@ -1456,7 +1514,7 @@ try:
         ok = yield ("until", lambda: viewer_gl() is not None, STARTUP_TIMEOUT_S)
         gt.require(ok, "the viewer widget is up")
         if any(selected("stroke_%dpx" % b) for b in BRUSHES) or selected("pen_up"):
-            for cmd in stroke_phase():
+            for cmd in guarded("stroke", stroke_phase()):
                 yield cmd
             if not app.resetProject():
                 raise RuntimeError("resetProject failed")
@@ -1465,28 +1523,28 @@ try:
             gt.require(viewer is not None, "a Viewer node exists after the reset")
             _state["viewer"] = viewer
         if any(selected(k) for k in ("drag_point", "drag_tangent", "drag_feather", "transform_box", "hover")):
-            for cmd in shape_phase():
+            for cmd in guarded("shapes", shape_phase()):
                 yield cmd
         if selected("overlay_draw") or selected("overlay_draw_all"):
             if not OVERLAY_DRAW_LOG:
                 report("NOTE NATRON_OVERLAY_DRAW_LOG is not set; overlay_draw has nothing to measure")
-            for cmd in overlay_shape_phase():
+            for cmd in guarded("overlay_draw", overlay_shape_phase()):
                 yield cmd
         if "overlay_warp" in ONLY_OPS:
             if not OVERLAY_DRAW_LOG:
                 report("NOTE NATRON_OVERLAY_DRAW_LOG is not set; overlay_warp has nothing to measure")
-            for cmd in overlay_warp_phase():
+            for cmd in guarded("overlay_warp", overlay_warp_phase()):
                 yield cmd
         if selected("overlay_draw"):
-            for cmd in overlay_track_phase():
+            for cmd in guarded("overlay_draw", overlay_track_phase()):
                 yield cmd
         _out.close()
 
     gt.run(steps())
 except Exception:
+    _fatal("roto_bench setup error: " + traceback.format_exc())
     try:
         check(False, "setup error: " + traceback.format_exc())
         gt.finish()
     except NameError:
-        traceback.print_exc()
         os._exit(1)

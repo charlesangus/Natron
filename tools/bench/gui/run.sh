@@ -328,6 +328,41 @@ fi
 
 wedged_exit=3
 
+# The drivers import guitest.py and gen_graph.py from the checkout; a copy of the checkout without them
+# fails inside Natron, whose Python errors never reach the log.
+for needed in "$repo/Tests/gui/guitest.py" "$repo/tools/bench/gui/gen_graph.py" "$script"; do
+    if [ ! -f "$needed" ]; then
+        echo "driver error: $needed is missing, so the $driver driver cannot start" >&2
+        finish 2
+    fi
+done
+
+# Prints what the driver recorded as having gone wrong: the error text it wrote beside the result, and
+# every op or driver record carrying an error. Natron's own log does not hold them.
+report_driver_errors() {
+    local err="$NATRON_GUI_TEST_OUT/driver-error.txt"
+    if [ -s "$err" ]; then
+        echo "driver error: the driver stopped with:"
+        cat "$err"
+    fi
+    [ -f "$result" ] || return 0
+    python3 -I - "$result" <<'PY'
+import json
+import sys
+
+for line in open(sys.argv[1]):
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        continue
+    if rec.get("error") and (rec.get("type") == "driver_error" or rec.get("status") == "error"):
+        label = rec.get("op") or rec.get("type")
+        where = " ".join(str(rec[k]) for k in ("topology", "n", "warp") if k in rec)
+        text = str(rec["error"]).strip()
+        print("driver error: %s %s: %s" % (label, where, text.replace("\n", "\n    ")))
+PY
+}
+
 # Calls run_one with the seconds left of the whole run's cap, once per topology and size. A fresh
 # Natron per size keeps one size's project reset from leaving the next size's nodes unclickable.
 # When an op wedges Natron (exit 3, the op recorded as a wedged over_budget) and $restarts allows,
@@ -456,7 +491,11 @@ if [ "$mode" = xvfb ]; then
         flock 9
     fi
     run_one() {
+        local rc
         GUI_TEST_TIMEOUT=$1 "$repo/Tests/gui/run-gui-test.sh" "$script" "$natron"
+        rc=$?
+        report_driver_errors
+        return "$rc"
     }
     run_driver
 fi
@@ -487,8 +526,9 @@ run_one() {
     wait "$natron_pid"
     rc=$?
     wait "$tail_pid" 2> /dev/null
+    report_driver_errors
     if [ "$(stat -c %s "$result" 2> /dev/null || echo 0)" = "$size" ]; then
-        echo "the driver wrote no results; last lines of $log:"
+        echo "the driver wrote no results (no host record, so it stopped before its first step; a Python error in the script is in driver-error.txt if the driver got that far); last lines of $log:"
         tail -n 30 "$log"
     fi
     [ "$rc" -eq 124 ] && echo "wait expired: Natron still running after the ${1} s cap"

@@ -2622,15 +2622,21 @@ pointReflected(const DenseKernel& kernel)
     return out;
 }
 
-// The Double-Gauss's kernel at cell (i, j) of a 400 x 300 format, in front of the focus, for a
-// Draft table baked with terms; group is the colour channel when the table traces colour.
-DenseKernel
-creativeKernel(const Optics::PupilTerms& terms,
-               bool flipInternals,
-               int group,
-               int i,
-               int j)
+// The Double-Gauss's Draft table baked with terms, built once per process for each distinct
+// terms and colour: the tests below share a handful of tables, and a build is the cost.
+std::shared_ptr<const LensTrace::LensTable>
+creativeTable(const Optics::PupilTerms& terms,
+              bool colour)
 {
+    typedef std::pair<Optics::PupilTerms, bool> Key;
+    static std::vector<std::pair<Key, std::shared_ptr<const LensTrace::LensTable>>> built;
+
+    for (const auto& entry : built) {
+        if (entry.first.first == terms && entry.first.second == colour) {
+            return entry.second;
+        }
+    }
+
     Optics::Prescription lens;
     std::string error;
     EXPECT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
@@ -2643,12 +2649,44 @@ creativeKernel(const Optics::PupilTerms& terms,
     p.fNumber = 2.;
     p.focusDistanceMm = 5000.;
     p.fieldRadiusMm = 20.;
-    p.colour = true;
+    p.colour = colour;
     p.quality = LensTrace::LensTableQuality::Draft;
     p.terms = terms;
     std::string buildError;
     const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
     EXPECT_TRUE(table != nullptr) << buildError;
+    if (table) {
+        built.push_back(std::make_pair(Key(terms, colour), table));
+    }
+
+    return table;
+}
+
+// The lobes the lobe tests share: three lobes at angle, so tests on one angle share a table.
+Optics::PupilTerms
+lobedTerms(double angle)
+{
+    Optics::PupilTerms terms;
+    terms.lobes = 0.05;
+    terms.lobeCount = 3.;
+    terms.lobePower = 3.;
+    terms.lobeAngle = angle;
+
+    return terms;
+}
+
+// The Double-Gauss's kernel at cell (i, j) of a 400 x 300 format, in front of the focus, for a
+// Draft table baked with terms; group is the colour channel when the table traces colour, and
+// the table traces only green, as 0, when colour is false (its kernel is the colour table's green).
+DenseKernel
+creativeKernel(const Optics::PupilTerms& terms,
+               bool colour,
+               bool flipInternals,
+               int group,
+               int i,
+               int j)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = creativeTable(terms, colour);
     if (!table) {
         return DenseKernel();
     }
@@ -2675,18 +2713,18 @@ TEST_F(NativeZDefocusTest, CreativeChromaticOffsetsChangeTheRimsOfTheirChannels)
 {
     const int cornerI = 8;
     const Optics::PupilTerms neutral;
-    const DenseKernel red0 = creativeKernel(neutral, false, 0, cornerI, 0);
-    const DenseKernel green0 = creativeKernel(neutral, false, 1, cornerI, 0);
-    const DenseKernel blue0 = creativeKernel(neutral, false, 2, cornerI, 0);
+    const DenseKernel red0 = creativeKernel(neutral, true, false, 0, cornerI, 0);
+    const DenseKernel green0 = creativeKernel(neutral, true, false, 1, cornerI, 0);
+    const DenseKernel blue0 = creativeKernel(neutral, true, false, 2, cornerI, 0);
     ASSERT_FALSE(red0.empty());
     ASSERT_FALSE(green0.empty());
     ASSERT_FALSE(blue0.empty());
 
     Optics::PupilTerms redBlue;
     redBlue.caRedBlue = 0.05;
-    const DenseKernel red = creativeKernel(redBlue, false, 0, cornerI, 0);
-    const DenseKernel green = creativeKernel(redBlue, false, 1, cornerI, 0);
-    const DenseKernel blue = creativeKernel(redBlue, false, 2, cornerI, 0);
+    const DenseKernel red = creativeKernel(redBlue, true, false, 0, cornerI, 0);
+    const DenseKernel green = creativeKernel(redBlue, true, false, 1, cornerI, 0);
+    const DenseKernel blue = creativeKernel(redBlue, true, false, 2, cornerI, 0);
     const double redShift = kernelDistance(red, red0);
     const double blueShift = kernelDistance(blue, blue0);
     EXPECT_GT(redShift, 1e-2) << "red's rim moves with CA Red Blue";
@@ -2696,8 +2734,8 @@ TEST_F(NativeZDefocusTest, CreativeChromaticOffsetsChangeTheRimsOfTheirChannels)
 
     Optics::PupilTerms greenMagenta;
     greenMagenta.caGreenMagenta = 0.05;
-    const DenseKernel greenShifted = creativeKernel(greenMagenta, false, 1, cornerI, 0);
-    const DenseKernel redKept = creativeKernel(greenMagenta, false, 0, cornerI, 0);
+    const DenseKernel greenShifted = creativeKernel(greenMagenta, true, false, 1, cornerI, 0);
+    const DenseKernel redKept = creativeKernel(greenMagenta, true, false, 0, cornerI, 0);
     const double greenShift = kernelDistance(greenShifted, green0);
     EXPECT_GT(greenShift, 1e-2) << "green's rim moves with CA Green Magenta";
     EXPECT_LT(kernelDistance(redKept, red0), 0.25 * greenShift) << "red and blue keep theirs";
@@ -2705,33 +2743,35 @@ TEST_F(NativeZDefocusTest, CreativeChromaticOffsetsChangeTheRimsOfTheirChannels)
 
 TEST_F(NativeZDefocusTest, CreativeLobeAngleRotatesTheLobePattern)
 {
-    const auto lobed = [](double degrees) {
-        Optics::PupilTerms terms;
-        terms.lobes = 0.05;
-        terms.lobeCount = 3.;
-        terms.lobePower = 3.;
-        terms.lobeAngle = degrees * 3.14159265358979323846 / 180.;
+    const double pi = 3.14159265358979323846;
+    const double angle = 0.7;
+    const Optics::PupilTerms base = lobedTerms(angle);
+    const Optics::PupilTerms sixty = lobedTerms(angle + pi / 3.);
+    const Optics::PupilTerms oneTwenty = lobedTerms(angle + 2. * pi / 3.);
 
-        return terms;
-    };
-    const DenseKernel base = creativeKernel(lobed(20.), false, 1, 0, 0);
-    const DenseKernel sixty = creativeKernel(lobed(80.), false, 1, 0, 0);
-    const DenseKernel oneTwenty = creativeKernel(lobed(140.), false, 1, 0, 0);
-    ASSERT_FALSE(base.empty());
+    // The lobes' wavefront term is the same at 120 degrees on, the pattern's period for 3 lobes, and
+    // a lobe where there was a gap at 60 degrees on.
+    double halfTurnSpread = 0.;
+    for (const double r : { 0.5, 1. }) {
+        for (int step = 0; step < 12; ++step) {
+            const double phi = step * pi / 6.;
+            const double dz = base.deltaZ(r, phi, 0.3, 0.1, 1);
+            EXPECT_NEAR(dz, oneTwenty.deltaZ(r, phi, 0.3, 0.1, 1), 1e-12) << "120 degrees is the pattern's period for 3 lobes";
+            halfTurnSpread = std::max(halfTurnSpread, std::fabs(dz - sixty.deltaZ(r, phi, 0.3, 0.1, 1)));
+        }
+    }
+    EXPECT_GT(halfTurnSpread, 1e-2 * base.lobes) << "60 degrees puts a lobe where there was a gap";
 
-    const double halfTurn = kernelDistance(base, sixty);
-    const double fullPeriod = kernelDistance(base, oneTwenty);
-    EXPECT_GT(halfTurn, 5e-2) << "60 degrees puts a lobe where there was a gap";
-    EXPECT_LT(fullPeriod, 0.25 * halfTurn) << "120 degrees is the pattern's period for 3 lobes";
+    const DenseKernel baseKernel = creativeKernel(base, false, false, 0, 0, 0);
+    const DenseKernel sixtyKernel = creativeKernel(sixty, false, false, 0, 0, 0);
+    ASSERT_FALSE(baseKernel.empty());
+    EXPECT_GT(kernelDistance(baseKernel, sixtyKernel), 5e-2) << "the baked kernel turns with Lobe Angle";
 }
 
 TEST_F(NativeZDefocusTest, CreativeLobesFaceTheCentreAtTheCorner)
 {
     const double pi = 3.14159265358979323846;
-    Optics::PupilTerms facing;
-    facing.lobes = 0.05;
-    facing.lobeCount = 3.;
-    facing.lobeAngle = 0.7;
+    Optics::PupilTerms facing = lobedTerms(0.7);
     facing.lobesFaceCenter = true;
     Optics::PupilTerms fixed = facing;
     fixed.lobesFaceCenter = false;
@@ -2750,11 +2790,11 @@ TEST_F(NativeZDefocusTest, CreativeLobesFaceTheCentreAtTheCorner)
         EXPECT_NEAR(half, wanted, 1e-9) << "the angle blends linearly with field radius";
     }
 
-    const DenseKernel cornerFacing = creativeKernel(facing, false, 1, 8, 0);
-    const DenseKernel cornerFixed = creativeKernel(fixed, false, 1, 8, 0);
+    const DenseKernel cornerFacing = creativeKernel(facing, false, false, 0, 8, 0);
+    const DenseKernel cornerFixed = creativeKernel(fixed, false, false, 0, 8, 0);
     ASSERT_FALSE(cornerFacing.empty());
     EXPECT_GT(kernelDistance(cornerFacing, cornerFixed), 5e-2) << "the corner cell's lobes turn";
-    EXPECT_LT(kernelDistance(creativeKernel(facing, false, 1, 0, 0), creativeKernel(fixed, false, 1, 0, 0)), 1e-6) << "the centre cell's do not";
+    EXPECT_LT(kernelDistance(creativeKernel(facing, false, false, 0, 0, 0), creativeKernel(fixed, false, false, 0, 0, 0)), 1e-6) << "the centre cell's do not";
 }
 
 TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
@@ -2801,17 +2841,18 @@ TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
     std::vector<double> image(side * side, 0.);
     double peak = 0.;
     const double cell = kLensCellSize;
+    std::map<std::pair<int, int>, DenseKernel> kernels;
     for (int y = -half; y <= half; ++y) {
         for (int x = -half; x <= half; ++x) {
-            const int i = cells.cellColumn(lightX + x), j = cells.cellRow(lightY + y);
-            const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, 0.95, 40.85, 40.85, 43., 43., 60, 60, 0, i, j);
-            ASSERT_TRUE(bool(runs));
-            double v = 0.;
-            for (const BokehRun& run : *runs) {
-                if (run.dy == y && x >= run.dx0 && x < run.dx0 + run.length) {
-                    v += run.weight;
-                }
+            const std::pair<int, int> cellIndex(cells.cellColumn(lightX + x), cells.cellRow(lightY + y));
+            auto found = kernels.find(cellIndex);
+            if (found == kernels.end()) {
+                const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, 0.95, 40.85, 40.85, 43., 43., 60, 60, 0, cellIndex.first, cellIndex.second);
+                ASSERT_TRUE(bool(runs));
+                found = kernels.insert(std::make_pair(cellIndex, denseKernel(*runs))).first;
             }
+            const auto weight = found->second.find(std::make_pair(x, y));
+            const double v = weight != found->second.end() ? weight->second : 0.;
             image[(y + half) * side + x + half] = v;
             peak = std::max(peak, v);
         }
@@ -2851,8 +2892,8 @@ TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
 TEST_F(NativeZDefocusTest, CreativeFlipInternalsIsTheKernelTurnedHalfAround)
 {
     const Optics::PupilTerms neutral;
-    const DenseKernel plain = creativeKernel(neutral, false, 1, 8, 0);
-    const DenseKernel flipped = creativeKernel(neutral, true, 1, 8, 0);
+    const DenseKernel plain = creativeKernel(neutral, true, false, 1, 8, 0);
+    const DenseKernel flipped = creativeKernel(neutral, true, true, 1, 8, 0);
     ASSERT_FALSE(plain.empty());
     EXPECT_GT(kernelDistance(plain, flipped), 1e-2) << "an off-axis kernel is not symmetric about its centre";
     EXPECT_LT(kernelDistance(pointReflected(plain), flipped), 1e-5);

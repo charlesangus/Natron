@@ -281,3 +281,113 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
               << " of the radius" << std::endl;
 #endif
 }
+
+// Each pupil term on its own, non-zero, on a radial lens, then several together on the anamorphic
+// lens's 2D table: the device's rays must draw the kernels the CPU's rays draw.
+TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    if (!gpu::lensGridsSupported(vk)) {
+        reportNoGpu("the device has no double-precision shaders");
+
+        return;
+    }
+    const Natron::LensTrace::LensGridTracer tracer
+        = [&vk](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
+              std::string error;
+              const bool traced = gpu::traceLensGrids(vk, job, points, &error, cancelled);
+              EXPECT_TRUE(traced) << error;
+
+              return traced;
+          };
+
+    struct Case {
+        const char* name;
+        const char* path;
+        PupilTerms terms;
+    };
+    std::vector<Case> cases;
+    const char* const triplet = NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx";
+    const auto add = [&](const char* name, const char* path, auto&& set) {
+        Case c { name, path, PupilTerms() };
+        set(c.terms);
+        cases.push_back(c);
+    };
+    add("impression", triplet, [](PupilTerms& t) { t.impression = 0.03; t.impressionPower = 2.; });
+    add("coma", triplet, [](PupilTerms& t) { t.coma = 0.05; });
+    add("astigmatism", triplet, [](PupilTerms& t) { t.astigmatism = 0.05; });
+    add("fieldCurvature", triplet, [](PupilTerms& t) { t.fieldCurvature = 0.05; });
+    add("zonalRipple", triplet, [](PupilTerms& t) { t.zonalRipple = 0.03; t.rippleRings = 3.; });
+    add("lobes", triplet, [](PupilTerms& t) { t.lobes = 0.04; t.lobeCount = 3.; t.lobePower = 3.; t.lobeAngle = 0.4; });
+    add("axialColour", triplet, [](PupilTerms& t) { t.caGreenMagenta = 0.05; t.caRedBlue = 0.03; });
+    add("anamorphic", kAnamorphic, [](PupilTerms& t) { t.coma = 0.03; t.astigmatism = 0.03; t.lobes = 0.02; t.caRedBlue = 0.02; });
+
+    for (const Case& c : cases) {
+        Prescription lens;
+        LensFileError fileError;
+        ASSERT_TRUE(loadLensFile(c.path, &lens, &fileError)) << fileError.text();
+        const bool anamorphic = std::string(c.name) == "anamorphic";
+        LensTableParams p;
+        p.quality = LensTableQuality::Draft;
+        p.fNumber = anamorphic ? 8. : 4.;
+        p.fieldRadiusMm = anamorphic ? 4. : 12.;
+        p.colour = false;
+        p.terms = c.terms;
+        std::string error;
+        const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
+        ASSERT_TRUE(cpu != nullptr) << c.name << ": " << error;
+        const std::shared_ptr<const LensTable> gpu = LensTable::build(lens, catalogue(), p, &error, {}, tracer);
+        ASSERT_TRUE(gpu != nullptr) << c.name << ": " << error;
+        ASSERT_TRUE(gpu->gridsFromTracer()) << c.name;
+        EXPECT_EQ(cpu->failedChief(), gpu->failedChief()) << c.name;
+        EXPECT_EQ(cpu->failedSample(), gpu->failedSample()) << c.name;
+        ASSERT_EQ(cpu->profileRings(), gpu->profileRings()) << c.name;
+
+        const double field[] = { 0., 0.5, 1. };
+        double worstIoU = 1., worstRing = 0., worstShift = 0.;
+        for (double u : cpu->uAxis()) {
+            for (double x : field) {
+                for (double y : field) {
+                    if (!anamorphic && y != 0.) {
+                        continue;
+                    }
+                    for (int ch = 0; ch < 3; ++ch) {
+                        TracedKernel a, b;
+                        if (anamorphic) {
+                            cpu->kernel(u, x, y, ch, &a);
+                            gpu->kernel(u, x, y, ch, &b);
+                        } else {
+                            cpu->kernel(u, x, ch, &a);
+                            gpu->kernel(u, x, ch, &b);
+                        }
+                        const std::string where = std::string(c.name) + " u " + std::to_string(u) + " at (" + std::to_string(x) + ", " + std::to_string(y) + ") channel " + std::to_string(ch);
+                        EXPECT_EQ(a.valid, b.valid) << where;
+                        if (!a.valid || !b.valid) {
+                            continue;
+                        }
+                        const double iou = outlineIoU(a, b);
+                        worstIoU = std::min(worstIoU, iou);
+                        EXPECT_GT(iou, kMinIoU) << where;
+                        for (int r = 0; r < cpu->profileRings(); ++r) {
+                            const double d = std::fabs(a.density[r] - b.density[r]);
+                            worstRing = std::max(worstRing, d);
+                            EXPECT_LE(d, kRingTolerance) << where << " ring " << r;
+                        }
+                        const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
+                        worstShift = std::max(worstShift, shift);
+                        EXPECT_LE(shift, kShiftTolerance) << where;
+                    }
+                }
+            }
+        }
+        std::cout << c.name << ": worst IoU " << worstIoU << ", ring " << worstRing << ", shift " << worstShift << " of the radius" << std::endl;
+    }
+#endif
+}

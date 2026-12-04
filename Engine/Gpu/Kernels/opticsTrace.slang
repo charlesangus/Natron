@@ -321,6 +321,74 @@ bool opticsRefract(double3 d, double3 n, double eta, out double3 refracted)
     return true;
 }
 
+// The pupil terms: kOpticsTermWords doubles from some offset of a buffer, in these slots; the GPU twin
+// of Optics::PupilTerms. The transcendental functions run in single precision, the most Vulkan
+// offers; the shift is a few hundredths of a mm, so the rounding is far below a pixel.
+static const uint kOpticsTermImpression = 0;
+static const uint kOpticsTermImpressionPower = 1;
+static const uint kOpticsTermComa = 2;
+static const uint kOpticsTermAstigmatism = 3;
+static const uint kOpticsTermFieldCurvature = 4;
+static const uint kOpticsTermZonalRipple = 5;
+static const uint kOpticsTermRippleRings = 6;
+static const uint kOpticsTermLobes = 7;
+static const uint kOpticsTermLobeCount = 8;
+static const uint kOpticsTermLobePower = 9;
+static const uint kOpticsTermLobeAngle = 10;
+static const uint kOpticsTermCaGreenMagenta = 11;
+static const uint kOpticsTermCaRedBlue = 12;
+static const uint kOpticsTermWords = 13;
+
+// PupilTerms::deltaZAt: the sensor travel for a ray through stop point (stopX, stopY) in stop radii
+// from field position (hx, hy) in frame corners; channel is 0 red, 1 green, 2 blue.
+double opticsPupilDeltaZ(StructuredBuffer<double> buf, uint at, double stopX, double stopY, double hx, double hy,
+                         uint channel)
+{
+    const double r = sqrt(stopX * stopX + stopY * stopY);
+    float phi = r > 1e-6l ? atan2(float(stopY), float(stopX)) : 0.0f;
+    if (hx != 0.0l || hy != 0.0l) {
+        phi -= atan2(float(hy), float(hx));
+    }
+    const float fr = float(r);
+    const double h2 = hx * hx + hy * hy;
+    const double h = sqrt(h2);
+    double dz = 0.0l;
+    const double impression = buf[at + kOpticsTermImpression];
+    if (impression != 0.0l && fr > 0.0f) {
+        dz += impression * double(pow(fr, float(2.0l * buf[at + kOpticsTermImpressionPower])));
+    }
+    const double coma = buf[at + kOpticsTermComa];
+    if (coma != 0.0l) {
+        dz += coma * h * r * double(cos(phi));
+    }
+    const double astigmatism = buf[at + kOpticsTermAstigmatism];
+    if (astigmatism != 0.0l) {
+        const double c = double(cos(phi));
+        dz += astigmatism * h2 * c * c;
+    }
+    const double curvature = buf[at + kOpticsTermFieldCurvature];
+    if (curvature != 0.0l) {
+        dz += curvature * h2;
+    }
+    const double ripple = buf[at + kOpticsTermZonalRipple];
+    if (ripple != 0.0l) {
+        dz += ripple * double(sin(6.28318530717958647692f * float(buf[at + kOpticsTermRippleRings]) * fr * fr));
+    }
+    const double lobes = buf[at + kOpticsTermLobes];
+    if (lobes != 0.0l && fr > 0.0f) {
+        dz += lobes * double(pow(fr, float(buf[at + kOpticsTermLobePower])))
+              * double(cos(float(buf[at + kOpticsTermLobeCount]) * (phi - float(buf[at + kOpticsTermLobeAngle]))));
+    }
+    if (channel == 1) {
+        dz += buf[at + kOpticsTermCaGreenMagenta];
+    } else if (channel == 0) {
+        dz += 0.5l * buf[at + kOpticsTermCaRedBlue];
+    } else {
+        dz -= 0.5l * buf[at + kOpticsTermCaRedBlue];
+    }
+    return dz;
+}
+
 // From position along direction (normalised here) through every surface to the image plane.
 OpticsTraceResult opticsTraceSequential(StructuredBuffer<double> lensBuf, OpticsLens lens, double3 position,
                                         double3 direction, uint wavelength)

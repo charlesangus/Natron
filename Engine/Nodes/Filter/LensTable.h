@@ -55,6 +55,7 @@
 
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/PupilTerms.h"
 
 namespace Natron {
 namespace LensTrace {
@@ -129,6 +130,8 @@ namespace LensTrace {
 
     struct TracedKernel {
         static const int kRings = 8;
+        // The most annuli a table's profile may hold, for a lens with fine zonal ripple.
+        static const int kMaxRings = 32;
         // Vertices per side of a spot mesh, by LensTableQuality.
         static constexpr int kMeshDraft = 25;
         static constexpr int kMeshHigh = 41;
@@ -147,8 +150,11 @@ namespace LensTrace {
         double energy = 1.;
         // False when the fit failed: a plain thin-lens disc.
         bool valid = false;
-        // Density in kRings equal-width annuli of the outline, mean 1 over its area.
-        double density[kRings] = { 1., 1., 1., 1., 1., 1., 1., 1. };
+        // Density in the table's profileRings() equal-width annuli of the outline, mean 1 over its
+        // area; the unused annuli hold 1.
+        double density[kMaxRings];
+
+        TracedKernel() { std::fill(density, density + kMaxRings, 1.); }
         // The same profile as nested copies of the outline: scales and weights.
         std::vector<double> ringScale, ringWeight;
         // Area IoU of the outline above with the traced spot of the same stop and rim outline; 1 when
@@ -175,7 +181,7 @@ namespace LensTrace {
         int nRings;
         const double* ringScale;
         const double* ringWeight;
-        double ringS[TracedKernel::kRings], ringW[TracedKernel::kRings];
+        double ringS[TracedKernel::kMaxRings], ringW[TracedKernel::kMaxRings];
         // Whether mesh holds the spot; when false it is left unset and the fields above draw it.
         bool useMesh = false;
         // Vertices a side of mesh.
@@ -216,6 +222,10 @@ namespace LensTrace {
         bool spotMeshes = true;
         // Bakes the 2D field grid even for a rotationally symmetric lens.
         bool fieldGrid = false;
+        // Creative aberrations: the sensor plane each ray lands on is shifted by the terms' deltaZ.
+        // Terms at 0 bake the same table as without. A colour offset needs per-channel tables, so
+        // it builds them even when colour is false.
+        Optics::PupilTerms terms;
     };
 
     // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see
@@ -268,6 +278,9 @@ namespace LensTrace {
             double frontY = 0.;
             double chiefX = 0.;
             double chiefY = 0.;
+            // Whether the pupil terms shift this task's sensor plane. The field maps are traced
+            // without them.
+            bool pupil = false;
         };
         std::vector<Surface> surfaces;
         int wavelengths = 1;
@@ -280,6 +293,10 @@ namespace LensTrace {
         double focusDistanceMm = 0.;
         double focalLengthMm = 0.;
         double frontSemiDiameter = 0.;
+        // The pupil terms, and the field radius in mm that a task's height divides by to give the
+        // field position in frame corners they take.
+        Optics::PupilTerms terms;
+        double fieldRadiusMm = 1.;
         // The coarse grid's rays that cross the stop within reach stop radii set the fine window.
         double reach = 1.;
         // Rays a side of both grids.
@@ -411,6 +428,9 @@ namespace LensTrace {
         // The thin-lens blur radius on the sensor of a point at infinity, from params()' f-number.
         double thinLensRadiusAtInfinityMm() const { return _rInfMm; }
         bool chromatic() const { return _chromatic; }
+        // Annuli in every kernel's density profile: TracedKernel::kRings, more when zonal ripple's
+        // rings are finer than that many can hold.
+        int profileRings() const { return _rings; }
         const LensTableParams& params() const { return _p; }
         const std::vector<double>& uAxis() const { return _u; }
         const std::vector<double>& rhoAxis() const { return _rho; }
@@ -429,6 +449,7 @@ namespace LensTrace {
         LensTableParams _p;
         double _fNumber = 2.8, _widestF = 1., _bfd = 0., _rInfMm = 0.;
         bool _chromatic = false;
+        int _rings = TracedKernel::kRings;
         int _failChief = 0, _failSample = 0, _failFit = 0;
         bool _gridsFromTracer = false;
         double _absMax = 0., _relEnd = 0.;

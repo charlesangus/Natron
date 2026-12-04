@@ -36,6 +36,7 @@
 #include "Engine/Optics/Coating.h"
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/PupilTerms.h"
 
 namespace Natron {
 namespace Optics {
@@ -133,7 +134,15 @@ namespace Optics {
 
         bool intersect(int surface, const Ray& ray, SurfaceHit* hit) const;
 
-        TraceResult traceSequential(const Ray& ray, int wavelengthIndex) const;
+        // With terms, the ray lands on the image plane shifted by the terms' deltaZ for its stop
+        // crossing, from field position (fieldX, fieldY) in frame corners; channel picks the colour
+        // offset (0 red, 1 green, 2 blue). Null or neutral terms trace the unperturbed system.
+        TraceResult traceSequential(const Ray& ray,
+                                    int wavelengthIndex,
+                                    const PupilTerms* terms = nullptr,
+                                    double fieldX = 0.,
+                                    double fieldY = 0.,
+                                    int channel = 1) const;
         TraceResult traceGhost(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2) const;
 
     private:
@@ -147,7 +156,7 @@ namespace Optics {
         double _imagePlaneZ = 0.;
         bool _useAspheric = true;
 
-        TraceResult trace(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2) const;
+        TraceResult trace(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2, const PupilTerms* terms, double fieldX, double fieldY, int channel) const;
     };
 
 } // namespace Optics

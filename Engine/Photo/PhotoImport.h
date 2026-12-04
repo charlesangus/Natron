@@ -141,11 +141,12 @@ public:
     /// fallbackTime (local time) when captureTime holds no date.
     static std::string expandDateTemplate(const std::string& dateTemplate, const std::string& captureTime, std::time_t fallbackTime);
 
+    /// run() for a caller that already holds an ImportLease on the catalog.
+    PhotoImportResult runLeased(const ProgressCallback& progress);
+
 private:
     friend class PhotoCatalog;
 
-    /// run() for a caller that already holds an ImportLease on the catalog.
-    PhotoImportResult runLeased(const ProgressCallback& progress);
     bool stopRequested() const;
 
     PhotoCatalog& _catalog;

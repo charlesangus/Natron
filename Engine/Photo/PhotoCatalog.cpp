@@ -260,6 +260,16 @@ PhotoCatalog::Statement::columnIsNull(int index) const
     return sqlite3_column_type(_stmt, index) == SQLITE_NULL;
 }
 
+std::string
+PhotoCatalog::Statement::columnBlob(int index) const
+{
+    const void* data = sqlite3_column_blob(_stmt, index);
+    if (!data) {
+        return std::string();
+    }
+    return std::string(static_cast<const char*>(data), static_cast<size_t>(sqlite3_column_bytes(_stmt, index)));
+}
+
 const char*
 PhotoCatalog::extension()
 {
@@ -1018,7 +1028,7 @@ struct Transaction {
     bool open = false;
 };
 
-struct ImageRow {
+struct RescanRow {
     std::int64_t id = 0;
     std::string folder;
     std::string filename;
@@ -1038,10 +1048,22 @@ joinPath(const std::string& folder, const std::string& filename)
 std::string
 PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* result)
 {
+    Lease lease(*this);
+    if (!lease.ok()) {
+        if (result) {
+            *result = RescanResult();
+        }
+        return std::string(kCatalogBusyText);
+    }
+    return rescan(folders, result, lease);
+}
+
+std::string
+PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* result, ImportLease& lease)
+{
     RescanResult local;
     RescanResult& out = result ? *result : local;
     out = RescanResult();
-    Lease lease(*this);
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
     }
@@ -1049,7 +1071,7 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
         return "The photo catalog is not open";
     }
 
-    std::map<std::int64_t, ImageRow> rows;
+    std::map<std::int64_t, RescanRow> rows;
     std::set<std::pair<std::string, std::string>> known;
     std::set<std::pair<std::string, std::string>> onDisk;
     std::map<std::string, std::vector<std::string>> projectFilesByFolder;
@@ -1074,7 +1096,7 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
             select.reset();
             scope.bind(select);
             while (select.step()) {
-                ImageRow row;
+                RescanRow row;
                 row.id = select.columnInt(0);
                 row.folder = select.columnText(1);
                 row.filename = select.columnText(2);
@@ -1117,7 +1139,7 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
             return error;
         }
         for (const auto& entry : rows) {
-            const ImageRow& row = entry.second;
+            const RescanRow& row = entry.second;
             const std::string path = joinPath(row.folder, row.filename);
             // The listing skips hidden entries and unsupported extensions, so only a stat saying the path does not
             // exist proves the file is gone; any other failure leaves the flag as it was.
@@ -1537,6 +1559,14 @@ std::string
 PhotoCatalog::setColumn(ItemKind kind, const std::vector<std::int64_t>& ids, const char* column,
                         const std::function<void(Statement&)>& bindValue, unsigned field)
 {
+    const std::vector<std::int64_t> none;
+    return kind == ItemKind::eImage ? setColumns(ids, none, column, bindValue, field) : setColumns(none, ids, column, bindValue, field);
+}
+
+std::string
+PhotoCatalog::setColumns(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, const char* column,
+                         const std::function<void(Statement&)>& bindValue, unsigned field)
+{
     Lease lease(*this);
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
@@ -1544,41 +1574,52 @@ PhotoCatalog::setColumn(ItemKind kind, const std::vector<std::int64_t>& ids, con
     if (!_db) {
         return "The photo catalog is not open";
     }
-    if (ids.empty()) {
+    if (imageIds.empty() && takeIds.empty()) {
         return std::string();
-    }
-    const char* table = kind == ItemKind::eImage ? "images" : "takes";
-    Statement update(_db, (std::string("UPDATE ") + table + " SET " + column + " = ?1 WHERE id = ?2").c_str());
-    if (!update.ok()) {
-        return "Cannot edit the photo catalog: " + update.error();
     }
     Transaction tx(_db);
     std::string error = tx.begin();
     if (!error.empty()) {
         return error;
     }
-    Change change;
-    change.kind = kind;
-    change.fields = field;
-    change.ids = uniqueIds(ids);
-    for (std::int64_t id : change.ids) {
-        update.reset();
-        bindValue(update);
-        update.bindInt(2, id);
-        update.step();
-        if (!update.error().empty()) {
-            return std::string("Cannot edit ") + kindName(kind) + " " + std::to_string(id) + ": " + update.error();
+    std::vector<Change> changes;
+    const ItemKind kinds[] = { ItemKind::eImage, ItemKind::eTake };
+    for (ItemKind kind : kinds) {
+        const std::vector<std::int64_t>& ids = kind == ItemKind::eImage ? imageIds : takeIds;
+        if (ids.empty()) {
+            continue;
         }
-        if (sqlite3_changes(_db) != 1) {
-            return std::string("No ") + kindName(kind) + " with id " + std::to_string(id);
+        const char* table = kind == ItemKind::eImage ? "images" : "takes";
+        Statement update(_db, (std::string("UPDATE ") + table + " SET " + column + " = ?1 WHERE id = ?2").c_str());
+        if (!update.ok()) {
+            return "Cannot edit the photo catalog: " + update.error();
         }
+        Change change;
+        change.kind = kind;
+        change.fields = field;
+        change.ids = uniqueIds(ids);
+        for (std::int64_t id : change.ids) {
+            update.reset();
+            bindValue(update);
+            update.bindInt(2, id);
+            update.step();
+            if (!update.error().empty()) {
+                return std::string("Cannot edit ") + kindName(kind) + " " + std::to_string(id) + ": " + update.error();
+            }
+            if (sqlite3_changes(_db) != 1) {
+                return std::string("No ") + kindName(kind) + " with id " + std::to_string(id);
+            }
+        }
+        changes.push_back(std::move(change));
     }
     error = tx.commit();
     if (!error.empty()) {
         return error;
     }
     lease.release();
-    notify(change);
+    for (const Change& change : changes) {
+        notify(change);
+    }
     return std::string();
 }
 
@@ -1608,6 +1649,34 @@ PhotoCatalog::setLabel(ItemKind kind, const std::vector<std::int64_t>& ids, Phot
         return "Unknown colour label " + std::to_string(value);
     }
     return setColumn(kind, ids, "label", [value](Statement& s) { s.bindInt(1, value); }, eFieldLabel);
+}
+
+std::string
+PhotoCatalog::setRating(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, int rating)
+{
+    if (rating < 0 || rating > 5) {
+        return "A rating is 0 to 5, not " + std::to_string(rating);
+    }
+    return setColumns(imageIds, takeIds, "rating", [rating](Statement& s) { s.bindInt(1, rating); }, eFieldRating);
+}
+
+std::string
+PhotoCatalog::setPick(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, int pick)
+{
+    if (pick < -1 || pick > 1) {
+        return "A pick is -1 (rejected), 0 or 1 (picked), not " + std::to_string(pick);
+    }
+    return setColumns(imageIds, takeIds, "pick", [pick](Statement& s) { s.bindInt(1, pick); }, eFieldPick);
+}
+
+std::string
+PhotoCatalog::setLabel(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, PhotoColorLabel label)
+{
+    const int value = static_cast<int>(label);
+    if (value < static_cast<int>(PhotoColorLabel::eNone) || value > static_cast<int>(PhotoColorLabel::ePurple)) {
+        return "Unknown colour label " + std::to_string(value);
+    }
+    return setColumns(imageIds, takeIds, "label", [value](Statement& s) { s.bindInt(1, value); }, eFieldLabel);
 }
 
 std::string
@@ -2108,6 +2177,222 @@ PhotoCatalog::invalidateTakeThumbnails(std::int64_t imageId, const std::string& 
     remove.bindText(2, takeName);
     remove.step();
     return remove.error();
+}
+
+namespace {
+
+const char* const kImageRowSelect = "SELECT i.id, i.folder_id, f.path, i.filename, i.capture_time, i.mtime, i.rating, i.pick, i.label, i.missing, i.sidecar_newer, "
+                                    "(SELECT COUNT(*) FROM takes t WHERE t.image_id = i.id) FROM images i JOIN folders f ON f.id = i.folder_id";
+
+PhotoColorLabel
+labelFromColumn(std::int64_t value)
+{
+    return value >= 0 && value <= static_cast<std::int64_t>(PhotoColorLabel::ePurple) ? static_cast<PhotoColorLabel>(value) : PhotoColorLabel::eNone;
+}
+
+std::string
+parentFolderPath(const std::string& path)
+{
+    const std::size_t slash = path.find_last_of('/');
+    return slash == std::string::npos || slash == 0 ? std::string() : path.substr(0, slash);
+}
+
+} // namespace
+
+PhotoCatalog::ImageRow
+PhotoCatalog::readImageRow(const Statement& select)
+{
+    ImageRow row;
+    row.id = select.columnInt(0);
+    row.folderId = select.columnInt(1);
+    row.folder = select.columnText(2);
+    row.filename = select.columnText(3);
+    row.captureTime = select.columnText(4);
+    row.mtime = select.columnInt(5);
+    row.rating = static_cast<int>(select.columnInt(6));
+    row.pick = static_cast<int>(select.columnInt(7));
+    row.label = labelFromColumn(select.columnInt(8));
+    row.missing = select.columnInt(9) != 0;
+    row.sidecarNewer = select.columnInt(10) != 0;
+    row.takeCount = static_cast<int>(select.columnInt(11));
+    return row;
+}
+
+std::string
+PhotoCatalog::listImages(std::int64_t folderId, bool includeSubfolders, std::vector<ImageRow>* rows)
+{
+    rows->clear();
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    std::string sql = kImageRowSelect;
+    if (folderId != 0) {
+        sql += includeSubfolders ? " WHERE f.id = ?1 OR substr(f.path, 1, length((SELECT path FROM folders WHERE id = ?1)) + 1) = (SELECT path FROM folders WHERE id = ?1) || '/'"
+                                 : " WHERE f.id = ?1";
+    }
+    sql += " ORDER BY i.capture_time, i.filename, i.id";
+    Statement select(_db, sql.c_str());
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    if (folderId != 0) {
+        select.bindInt(1, folderId);
+    }
+    while (select.step()) {
+        rows->push_back(readImageRow(select));
+    }
+    if (!select.error().empty()) {
+        rows->clear();
+    }
+    return select.error();
+}
+
+std::string
+PhotoCatalog::imageRow(std::int64_t imageId, ImageRow* row, bool* found)
+{
+    *found = false;
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement select(_db, (std::string(kImageRowSelect) + " WHERE i.id = ?1").c_str());
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindInt(1, imageId);
+    if (select.step()) {
+        *row = readImageRow(select);
+        *found = true;
+    }
+    return select.error();
+}
+
+std::string
+PhotoCatalog::takesOfImage(std::int64_t imageId, std::vector<TakeRow>* takes)
+{
+    takes->clear();
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement select(_db, "SELECT id, image_id, name, latest_version, rating, pick, label FROM takes WHERE image_id = ?1 ORDER BY name, id");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindInt(1, imageId);
+    while (select.step()) {
+        TakeRow take;
+        take.id = select.columnInt(0);
+        take.imageId = select.columnInt(1);
+        take.name = select.columnText(2);
+        take.latestVersion = static_cast<int>(select.columnInt(3));
+        take.rating = static_cast<int>(select.columnInt(4));
+        take.pick = static_cast<int>(select.columnInt(5));
+        take.label = labelFromColumn(select.columnInt(6));
+        takes->push_back(take);
+    }
+    if (!select.error().empty()) {
+        takes->clear();
+    }
+    return select.error();
+}
+
+std::string
+PhotoCatalog::listFolders(std::vector<FolderRow>* folders)
+{
+    folders->clear();
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement select(_db, "SELECT id, path FROM folders ORDER BY path");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    std::map<std::string, std::int64_t> idByPath;
+    while (select.step()) {
+        FolderRow folder;
+        folder.id = select.columnInt(0);
+        folder.path = select.columnText(1);
+        idByPath[folder.path] = folder.id;
+        folders->push_back(folder);
+    }
+    if (!select.error().empty()) {
+        folders->clear();
+        return select.error();
+    }
+    for (FolderRow& folder : *folders) {
+        for (std::string up = parentFolderPath(folder.path); !up.empty(); up = parentFolderPath(up)) {
+            const auto it = idByPath.find(up);
+            if (it != idByPath.end()) {
+                folder.parentId = it->second;
+                break;
+            }
+        }
+    }
+    return std::string();
+}
+
+std::string
+PhotoCatalog::thumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge, ThumbnailData* out, bool* found)
+{
+    *found = false;
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement select(_db, "SELECT source_key, data FROM thumbnails WHERE image_id = ?1 AND take_id = ?2 AND long_edge = ?3");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindInt(1, imageId);
+    select.bindInt(2, takeId);
+    select.bindInt(3, longEdge);
+    if (select.step()) {
+        out->sourceKey = select.columnText(0);
+        out->bytes = select.columnBlob(1);
+        *found = true;
+    }
+    return select.error();
+}
+
+std::string
+PhotoCatalog::storeThumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge, const std::string& sourceKey, const std::string& bytes)
+{
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement store(_db, "INSERT OR REPLACE INTO thumbnails (image_id, take_id, long_edge, source_key, data) VALUES (?1, ?2, ?3, ?4, ?5)");
+    if (!store.ok()) {
+        return "Cannot edit the photo catalog: " + store.error();
+    }
+    store.bindInt(1, imageId);
+    store.bindInt(2, takeId);
+    store.bindInt(3, longEdge);
+    store.bindText(4, sourceKey);
+    store.bindBlob(5, bytes.data(), static_cast<int>(bytes.size()));
+    store.step();
+    return store.error();
 }
 
 NATRON_NAMESPACE_EXIT

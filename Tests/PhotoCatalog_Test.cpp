@@ -849,6 +849,32 @@ TEST_F(PhotoMetadataEditTest, SaveWritesSidecarAndReadTakesExternalEdits)
     EXPECT_EQ(std::vector<std::string>({ std::to_string(PhotoCatalog::modificationTime(PhotoMetadata::sidecarPath(_a))) }), column("SELECT sidecar_mtime_read FROM images" + where));
 }
 
+TEST_F(PhotoMetadataEditTest, MixedImageAndTakeEditIsOneTransaction)
+{
+    execSql("INSERT INTO takes (id, image_id, name) VALUES (1, " + std::to_string(_idA) + ", 'alt')");
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    std::vector<PhotoCatalog::Change> seen;
+    catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+
+    EXPECT_EQ("", catalog.setRating({ _idA, _idB }, { 1 }, 4));
+    ASSERT_EQ(2u, seen.size());
+    EXPECT_EQ(PhotoCatalog::ItemKind::eImage, seen[0].kind);
+    EXPECT_EQ(PhotoCatalog::ItemKind::eTake, seen[1].kind);
+
+    EXPECT_NE("", catalog.setRating({ _idA }, { 1, 99 }, 1));
+    EXPECT_EQ(2u, seen.size());
+
+    EXPECT_EQ("", catalog.setPick({ _idA }, { 1 }, 1));
+    EXPECT_EQ("", catalog.setLabel({ _idA }, { 1 }, PhotoColorLabel::eRed));
+    EXPECT_EQ(6u, seen.size());
+    // The catalog holds an exclusive lock while open, so read back only after closing.
+    catalog.close();
+
+    EXPECT_EQ(std::vector<std::string>({ "4" }), column("SELECT rating FROM takes WHERE id = 1"));
+    EXPECT_EQ(std::vector<std::string>({ "4", "4" }), column("SELECT rating FROM images ORDER BY filename"));
+}
+
 TEST_F(PhotoMetadataEditTest, TakesHaveTheirOwnRatingPickLabelAndSidecar)
 {
     execSql("INSERT INTO takes (id, image_id, name) VALUES (1, " + std::to_string(_idA) + ", 'alt')");
@@ -1100,4 +1126,182 @@ TEST_F(PhotoCatalogPerf, Import10k)
     EXPECT_EQ(10000u, result.added);
     EXPECT_LT(seconds, 60.) << "import took " << seconds << " s";
     EXPECT_EQ(10000, countRows("images"));
+}
+
+namespace {
+
+class PhotoCatalogReadTest : public PhotoCatalogTest {
+protected:
+    void SetUp() override
+    {
+        PhotoCatalogTest::SetUp();
+        ASSERT_EQ("", _catalog.create(_path));
+        PhotoCatalog::ImageWriter writer(_catalog);
+        ASSERT_EQ("", writer.begin());
+        add(writer, "a", "b.jpg");
+        add(writer, "a", "a.jpg");
+        add(writer, "a/sub", "c.jpg");
+        add(writer, "a/subway", "d.jpg");
+        add(writer, "z", "e.jpg");
+        ASSERT_EQ("", writer.commit());
+    }
+
+    void add(PhotoCatalog::ImageWriter& writer, const std::string& folder, const std::string& filename)
+    {
+        PhotoCatalog::ImageRecord record;
+        record.folder = (_dir / folder).string();
+        record.filename = filename;
+        bool inserted = false;
+        ASSERT_EQ("", writer.insert(record, &inserted));
+        ASSERT_TRUE(inserted);
+    }
+
+    std::int64_t folderId(const std::string& relative)
+    {
+        std::vector<PhotoCatalog::FolderRow> folders;
+        EXPECT_EQ("", _catalog.listFolders(&folders));
+        for (const PhotoCatalog::FolderRow& f : folders) {
+            if (f.path == (_dir / relative).string()) {
+                return f.id;
+            }
+        }
+        ADD_FAILURE() << "no folder " << relative;
+        return 0;
+    }
+
+    static std::vector<std::string> names(const std::vector<PhotoCatalog::ImageRow>& rows)
+    {
+        std::vector<std::string> out;
+        for (const PhotoCatalog::ImageRow& r : rows) {
+            out.push_back(r.filename);
+        }
+        return out;
+    }
+
+    PhotoCatalog _catalog;
+};
+
+} // namespace
+
+TEST_F(PhotoCatalogReadTest, ListImagesIsSortedAndFilteredByFolder)
+{
+    std::vector<PhotoCatalog::ImageRow> rows;
+    ASSERT_EQ("", _catalog.listImages(0, true, &rows));
+    EXPECT_EQ((std::vector<std::string> { "a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.jpg" }), names(rows));
+    EXPECT_EQ((_dir / "a").string(), rows[0].folder);
+
+    ASSERT_EQ("", _catalog.listImages(folderId("a"), false, &rows));
+    EXPECT_EQ((std::vector<std::string> { "a.jpg", "b.jpg" }), names(rows));
+
+    ASSERT_EQ("", _catalog.listImages(folderId("a"), true, &rows));
+    EXPECT_EQ((std::vector<std::string> { "a.jpg", "b.jpg", "c.jpg", "d.jpg" }), names(rows)) << "a/subway is not under a/sub";
+
+    ASSERT_EQ("", _catalog.listImages(folderId("a/sub"), true, &rows));
+    EXPECT_EQ((std::vector<std::string> { "c.jpg" }), names(rows));
+}
+
+TEST_F(PhotoCatalogReadTest, RowsCarryEditsAndTakeCounts)
+{
+    std::vector<PhotoCatalog::ImageRow> rows;
+    ASSERT_EQ("", _catalog.listImages(0, true, &rows));
+    const std::int64_t id = rows[0].id;
+    EXPECT_EQ(0, rows[0].rating);
+    EXPECT_EQ(0, rows[0].takeCount);
+
+    ASSERT_EQ("", _catalog.setRating(PhotoCatalog::ItemKind::eImage, { id }, 4));
+    ASSERT_EQ("", _catalog.setPick(PhotoCatalog::ItemKind::eImage, { id }, -1));
+    ASSERT_EQ("", _catalog.setLabel(PhotoCatalog::ItemKind::eImage, { id }, PhotoColorLabel::eBlue));
+    std::int64_t mainTake = 0;
+    std::int64_t bwTake = 0;
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(id, "", 1, &mainTake));
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(id, "bw", 3, &bwTake));
+    ASSERT_EQ("", _catalog.setRating(PhotoCatalog::ItemKind::eTake, { bwTake }, 2));
+
+    PhotoCatalog::ImageRow row;
+    bool found = false;
+    ASSERT_EQ("", _catalog.imageRow(id, &row, &found));
+    ASSERT_TRUE(found);
+    EXPECT_EQ("a.jpg", row.filename);
+    EXPECT_EQ(4, row.rating);
+    EXPECT_EQ(-1, row.pick);
+    EXPECT_EQ(PhotoColorLabel::eBlue, row.label);
+    EXPECT_EQ(2, row.takeCount);
+    EXPECT_FALSE(row.missing);
+
+    ASSERT_EQ("", _catalog.imageRow(99999, &row, &found));
+    EXPECT_FALSE(found);
+
+    std::vector<PhotoCatalog::TakeRow> takes;
+    ASSERT_EQ("", _catalog.takesOfImage(id, &takes));
+    ASSERT_EQ(2u, takes.size());
+    EXPECT_EQ("", takes[0].name);
+    EXPECT_EQ(mainTake, takes[0].id);
+    EXPECT_EQ("bw", takes[1].name);
+    EXPECT_EQ(3, takes[1].latestVersion);
+    EXPECT_EQ(2, takes[1].rating);
+}
+
+TEST_F(PhotoCatalogReadTest, FoldersReportTheirNearestParent)
+{
+    std::vector<PhotoCatalog::FolderRow> folders;
+    ASSERT_EQ("", _catalog.listFolders(&folders));
+    ASSERT_EQ(4u, folders.size());
+    EXPECT_EQ((_dir / "a").string(), folders[0].path);
+    EXPECT_EQ(0, folders[0].parentId);
+    EXPECT_EQ(folders[0].id, folders[1].parentId);
+    EXPECT_EQ(folders[0].id, folders[2].parentId) << "a/subway sits directly under a";
+    EXPECT_EQ(0, folders[3].parentId);
+}
+
+TEST_F(PhotoCatalogReadTest, ThumbnailsStoreReplaceAndReadBack)
+{
+    std::vector<PhotoCatalog::ImageRow> rows;
+    ASSERT_EQ("", _catalog.listImages(0, true, &rows));
+    const std::int64_t id = rows[0].id;
+    PhotoCatalog::ThumbnailData data;
+    bool found = true;
+    ASSERT_EQ("", _catalog.thumbnail(id, 0, 512, &data, &found));
+    EXPECT_FALSE(found);
+
+    const std::string bytes("\0\1\2binary\0", 10);
+    ASSERT_EQ("", _catalog.storeThumbnail(id, 0, 512, "k1", bytes));
+    ASSERT_EQ("", _catalog.thumbnail(id, 0, 512, &data, &found));
+    ASSERT_TRUE(found);
+    EXPECT_EQ("k1", data.sourceKey);
+    EXPECT_EQ(bytes, data.bytes);
+
+    ASSERT_EQ("", _catalog.storeThumbnail(id, 0, 512, "k2", "x"));
+    ASSERT_EQ("", _catalog.thumbnail(id, 0, 512, &data, &found));
+    EXPECT_EQ("k2", data.sourceKey);
+    EXPECT_EQ("x", data.bytes);
+
+    ASSERT_EQ("", _catalog.thumbnail(id, 0, 256, &data, &found));
+    EXPECT_FALSE(found);
+}
+
+TEST_F(PhotoCatalogReadTest, ReadsAreRefusedWhileAnImportHoldsTheCatalog)
+{
+    PhotoCatalog::ImageWriter writer(_catalog);
+    ASSERT_EQ("", writer.error());
+    std::vector<PhotoCatalog::ImageRow> rows;
+    EXPECT_EQ(PhotoCatalog::busyError(), _catalog.listImages(0, true, &rows));
+    std::vector<PhotoCatalog::FolderRow> folders;
+    EXPECT_EQ(PhotoCatalog::busyError(), _catalog.listFolders(&folders));
+    PhotoCatalog::ThumbnailData data;
+    bool found = false;
+    EXPECT_EQ(PhotoCatalog::busyError(), _catalog.thumbnail(1, 0, 512, &data, &found));
+}
+
+TEST_F(PhotoCatalogReadTest, ReservedLeaseLetsARescanRunWhileOtherCallsAreRefused)
+{
+    PhotoCatalog::ImportLease lease(_catalog);
+    ASSERT_TRUE(lease.ok());
+    std::vector<PhotoCatalog::FolderRow> folders;
+    EXPECT_EQ(PhotoCatalog::busyError(), _catalog.listFolders(&folders));
+    EXPECT_EQ(PhotoCatalog::busyError(), _catalog.rescan({ (_dir / "a").string() }));
+
+    PhotoCatalog::RescanResult result;
+    EXPECT_EQ("", _catalog.rescan({ (_dir / "a").string() }, &result, lease));
+    lease.release();
+    EXPECT_EQ("", _catalog.listFolders(&folders));
 }

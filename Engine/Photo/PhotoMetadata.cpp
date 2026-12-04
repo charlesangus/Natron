@@ -33,6 +33,7 @@
 #include <QTransform>
 
 #include <QByteArray>
+#include <QImageReader>
 #include <QSaveFile>
 #include <QString>
 
@@ -973,6 +974,42 @@ PhotoMetadata::embeddedPreview(const std::string& imagePath, int minLongEdge)
     } catch (...) {
         return QImage();
     }
+}
+
+QImage
+PhotoMetadata::previewImage(const std::string& imagePath, int longEdge, bool* fromEmbedded)
+{
+    const auto longSide = [](const QImage& image) { return std::max(image.width(), image.height()); };
+
+    QImage embedded = embeddedPreview(imagePath, longEdge);
+    if (!embedded.isNull() && longSide(embedded) >= longEdge) {
+        if (fromEmbedded) {
+            *fromEmbedded = true;
+        }
+        return embedded;
+    }
+
+    QImage direct;
+    try {
+        QImageReader reader(QString::fromStdString(imagePath));
+        reader.setAutoTransform(true);
+        const QSize size = reader.size();
+        if (size.isValid() && std::max(size.width(), size.height()) > longEdge) {
+            reader.setScaledSize(size.scaled(longEdge, longEdge, Qt::KeepAspectRatio));
+        }
+        direct = reader.read();
+        if (!direct.isNull() && longSide(direct) > longEdge) {
+            direct = direct.scaled(longEdge, longEdge, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+    } catch (...) {
+        direct = QImage();
+    }
+
+    const bool useDirect = !direct.isNull() && (embedded.isNull() || longSide(direct) > longSide(embedded));
+    if (fromEmbedded) {
+        *fromEmbedded = !useDirect;
+    }
+    return useDirect ? direct : embedded;
 }
 
 NATRON_NAMESPACE_EXIT

@@ -66,6 +66,7 @@
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/RenderDialog.h"
@@ -570,6 +571,36 @@ SceneGraphPanel*
 Gui::getSceneGraphPanel() const
 {
     return _imp->_sceneGraphPanel;
+}
+
+PhotoLibraryPanel*
+Gui::getPhotoLibraryPanel() const
+{
+    return _imp->_photoLibraryPanel;
+}
+
+void
+Gui::ensurePhotoLibraryVisible()
+{
+    TabWidget* pane = _imp->_photoLibraryPanel->getParentPane();
+
+    if (!pane) {
+        {
+            QMutexLocker l(&_imp->_viewerTabsMutex);
+            if (!_imp->_viewerTabs.empty()) {
+                pane = _imp->_viewerTabs.front()->getParentPane();
+            }
+        }
+        if (!pane) {
+            QMutexLocker k(&_imp->_panesMutex);
+            if (_imp->_panes.empty()) {
+                return;
+            }
+            pane = _imp->_panes.front();
+        }
+        TabWidget::moveTab(_imp->_photoLibraryPanel, _imp->_photoLibraryPanel, pane);
+    }
+    pane->setCurrentWidget(_imp->_photoLibraryPanel);
 }
 
 GeoSpreadsheetPanel*

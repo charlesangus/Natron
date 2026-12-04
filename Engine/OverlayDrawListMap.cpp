@@ -496,7 +496,6 @@ struct Mapper::State {
         bool provisional = false;
         bool inFlight = false;
         Key inFlightKey;
-        unsigned long long inFlightGeneration = 0;
         unsigned long long inFlightJob = 0;
     };
 
@@ -626,14 +625,16 @@ Mapper::update(const OverlayDrawList& source,
                     continue;
                 }
                 complete = false;
-                const bool requested = entry.inFlight && (entry.inFlightKey == k) && (entry.inFlightGeneration == _state->generation);
+                // A job from an older generation still lands, and lands provisional if its legs were
+                // unsettled, so it is never replaced: a slow prepare would otherwise be restarted by
+                // every overlayMapChanged and its result dropped, and the mapping would never land.
+                const bool requested = entry.inFlight && (entry.inFlightKey == k);
                 if (!requested) {
                     if (!job) {
                         job = _state->nextJob++;
                     }
                     entry.inFlight = true;
                     entry.inFlightKey = k;
-                    entry.inFlightGeneration = _state->generation;
                     entry.inFlightJob = job;
                     todo.push_back(i);
                 }

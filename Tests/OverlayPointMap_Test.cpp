@@ -1739,6 +1739,31 @@ TEST_F(PreparedOverlayMapTest, MapperCachesAndRemapsOnlyTheEditedPrimitive)
     EXPECT_GT(std::abs(primitivePointsOf(edited, 1)[0].x - before[0].x), 1.);
 }
 
+TEST_F(PreparedOverlayMapTest, MapperKeepsAJobAcrossInvalidations)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    OverlayDrawListMap::Mapper::Request request;
+    request.chain = chainOf({ { lens, kLensDistortionInputSource } });
+    request.time = kTime;
+    request.view = ViewIdx(0);
+    request.pixelsPerUnit = 1.;
+
+    OverlayDrawListMap::Mapper mapper;
+    OverlayDrawList list;
+    buildCurves(&list, 0.);
+    mapper.update(list, request);
+    for (int i = 0; i < 20; ++i) {
+        mapper.invalidatePending();
+        mapper.update(list, request);
+    }
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    EXPECT_EQ(3ULL, mapper.mappingCount());
+    mapper.update(list, request);
+    EXPECT_TRUE(mapper.complete());
+}
+
 TEST_F(OverlayPointMapTest, PendingLegsActAsIdentity)
 {
     NodePtr source = dot(40, 30);

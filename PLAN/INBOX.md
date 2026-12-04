@@ -113,3 +113,6 @@ M729 forwards MoonRay render-process error lines to the render node's warning, b
 - from: natron-executor-5
 
 `Tests/Scene/VolumeRender_Test.cpp:677` failed on the F12 - Expression Speed ship gate (run 47295795278, job 144924398625): "blurredTrail < 0.95 × stillTrail", actual 1.007 vs 0.957, after "Error loading OpenVDB file: Unknown error". F12 touches only knob expressions. Same family as the TheStageRateScalesTheVelocity entry above; fix both together (likely a VDB load or engine-freshness race), and make the velocity-blur tests deterministic.
+
+### 2026-12-04T23:55:00Z — observation — bokeh kernel quantisation drops asymmetric tails
+`BokehKernel::quantised` (kTextureLevels = 32) rounds traced and textured kernel weights to multiples of peak/32 and drops tails below about peak/64, to keep run counts 3–17× lower. On asymmetric kernels (Pupil Phase, coma, cat-eye) this keeps only part of the true centroid shift, so fine optical character is lost. Found while testing M475 - Aperture Maps And Front Filter. Worth measuring against the "traced bokeh keeps its accurate character" rule: e.g. error-diffused quantisation, more levels for traced kernels, or a separate low-weight tail pass. For F13 - ZDefocus Rework / M294 - ZDefocus Engine Revisit. (natron-executor-6)

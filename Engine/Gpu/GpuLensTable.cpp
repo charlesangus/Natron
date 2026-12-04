@@ -22,8 +22,8 @@ namespace {
     // Must match lenstable.slang and opticsTrace.slang.
     constexpr uint32_t kHeaderWords = 8;
     constexpr uint32_t kSurfaceWords = 10;
-    constexpr uint32_t kTaskWords = 4;
-    constexpr uint32_t kSolvedWords = 8;
+    constexpr uint32_t kTaskWords = 14;
+    constexpr uint32_t kSolvedWords = 12;
     constexpr uint32_t kRayWords = 4;
     constexpr uint32_t kFlagWords = 3;
 
@@ -55,6 +55,10 @@ namespace {
             return 2;
         case LensGridJob::SurfaceKind::OddAsphere:
             return 3;
+        case LensGridJob::SurfaceKind::CylinderX:
+            return 4;
+        case LensGridJob::SurfaceKind::CylinderY:
+            return 5;
         }
 
         return 0;
@@ -81,7 +85,9 @@ namespace {
             words[base + 1] = s.stop ? 1. : 0.;
             words[base + 2] = s.vertexZ;
             // A plane's centre is at infinity; the kernels never read it.
-            words[base + 3] = s.kind == LensGridJob::SurfaceKind::Sphere ? s.centreZ : 0.;
+            const bool quadric = s.kind == LensGridJob::SurfaceKind::Sphere || s.kind == LensGridJob::SurfaceKind::CylinderX
+                || s.kind == LensGridJob::SurfaceKind::CylinderY;
+            words[base + 3] = quadric ? s.centreZ : 0.;
             words[base + 4] = s.curvature;
             words[base + 5] = s.conic;
             words[base + 6] = s.semiDiameter;
@@ -142,7 +148,9 @@ traceLensGrids(GpuRuntime& runtime,
     uint32_t iorOffset = 0;
     std::vector<double> lensWords = packLens(job, &iorOffset);
     const uint32_t grid = (uint32_t)job.grid;
-    const std::size_t perTask = (std::size_t)(grid - grid / 2) * grid;
+    const bool fullRows = std::any_of(job.tasks.begin(), job.tasks.end(), [](const LensGridJob::Task& t) { return !t.symmetric; });
+    const std::size_t upper = (std::size_t)(grid - grid / 2) * grid;
+    const std::size_t perTask = fullRows ? (std::size_t)grid * grid : upper;
     const std::size_t batch = std::min(kBatchTasks, job.tasks.size());
     if (batch * perTask * kRayWords > std::numeric_limits<uint32_t>::max()) {
         return fail(error, "the grid is too large");
@@ -185,6 +193,16 @@ traceLensGrids(GpuRuntime& runtime,
             taskWords[t * kTaskWords + 1] = task.u;
             taskWords[t * kTaskWords + 2] = task.heightMm;
             taskWords[t * kTaskWords + 3] = task.grid ? 1. : 0.;
+            taskWords[t * kTaskWords + 4] = task.cosine;
+            taskWords[t * kTaskWords + 5] = task.sine;
+            taskWords[t * kTaskWords + 6] = task.symmetric ? 1. : 0.;
+            taskWords[t * kTaskWords + 7] = task.chiefFound ? 1. : 0.;
+            taskWords[t * kTaskWords + 8] = task.objectX;
+            taskWords[t * kTaskWords + 9] = task.objectY;
+            taskWords[t * kTaskWords + 10] = task.frontX;
+            taskWords[t * kTaskWords + 11] = task.frontY;
+            taskWords[t * kTaskWords + 12] = task.chiefX;
+            taskWords[t * kTaskWords + 13] = task.chiefY;
         }
         s = transfer(runtime, taskBuffer.buffer(), taskWords.data(), count * kTaskWords * sizeof(double), true);
         if (!s) {
@@ -205,6 +223,7 @@ traceLensGrids(GpuRuntime& runtime,
         push.iorOffset = iorOffset;
         push.taskCount = (uint32_t)count;
         push.grid = grid;
+        push.fullRows = fullRows ? 1u : 0u;
         const std::initializer_list<const GpuBuffer*> buffers
             = { &lensBuffer.buffer(), &taskBuffer.buffer(), &solvedBuffer.buffer(),
                 &hitBuffer.buffer(), &rayBuffer.buffer(), &flagBuffer.buffer() };
@@ -251,18 +270,24 @@ traceLensGrids(GpuRuntime& runtime,
             pt.centreX = w[4];
             pt.halfX = w[5];
             pt.halfY = w[6];
-            if (pt.status != 0 || !job.tasks[first + t].grid) {
+            pt.objectY = w[7];
+            pt.chiefY = w[8];
+            pt.centreY = w[10];
+            const LensGridJob::Task& task = job.tasks[first + t];
+            if (pt.status != 0 || !task.grid) {
                 continue;
             }
-            pt.stopX.resize(perTask);
-            pt.stopY.resize(perTask);
-            pt.hitX.resize(perTask);
-            pt.hitY.resize(perTask);
-            pt.blocked.resize(perTask);
-            pt.valid.resize(perTask);
-            for (std::size_t k = 0; k < perTask; ++k) {
-                const double* r = &rays[(t * perTask + k) * kRayWords];
-                const uint32_t* f = &flags[(t * perTask + k) * kFlagWords];
+            // A symmetric task keeps the upper half of its rows, wherever the dispatch traced them.
+            const std::size_t kept = task.symmetric ? upper : perTask, skipped = perTask - kept;
+            pt.stopX.resize(kept);
+            pt.stopY.resize(kept);
+            pt.hitX.resize(kept);
+            pt.hitY.resize(kept);
+            pt.blocked.resize(kept);
+            pt.valid.resize(kept);
+            for (std::size_t k = 0; k < kept; ++k) {
+                const double* r = &rays[(t * perTask + skipped + k) * kRayWords];
+                const uint32_t* f = &flags[(t * perTask + skipped + k) * kFlagWords];
                 pt.stopX[k] = r[0];
                 pt.stopY[k] = r[1];
                 pt.hitX[k] = r[2];

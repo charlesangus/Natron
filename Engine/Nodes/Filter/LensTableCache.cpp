@@ -126,6 +126,7 @@ namespace LensTrace {
             append(&key, p.useAspheric);
             append(&key, (int)p.quality);
             append(&key, p.spotMeshes);
+            append(&key, p.fieldGrid);
 
             return key;
         }

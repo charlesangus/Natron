@@ -33,6 +33,11 @@
  * with each channel traced at its own wavelength (axial colour). Field maps at the focus distance
  * hold distortion, breathing, lateral colour and relative illumination.
  *
+ * A lens that is not rotationally symmetric (cylindrical surfaces) can't be described by the field
+ * radius alone, so its table bakes a 2D grid over the field position (x, y) in one quadrant
+ * instead; the lens's mirror symmetry in x and y gives the other three. Each entry's kernel is in
+ * its own field direction's frame like the radial table's.
+ *
  * Coordinates are mm on the optical axis z, with light travelling towards +z. Stop coordinates
  * have the stop radius as unit, x tangential (towards the frame edge) and y sagittal.
  */
@@ -55,8 +60,9 @@ namespace Natron {
 namespace LensTrace {
 
     // The part of the stop that the rays through every rim but the stop's own reach, as a polar
-    // outline about a centre (cx, 0): the ray through stop point (cx + r cos t, r sin t), 0 <= t <= pi,
-    // passes every rim for r below radius(t). Mirror symmetric in y like the bundle. Traced out to
+    // outline about a centre (cx, 0): the ray through stop point (cx + r cos t, +-r sin t), 0 <= t <= pi,
+    // passes every rim for r below radius(t, lower), lower selecting the side of the x axis. The two
+    // sides are equal for a mirror symmetric bundle and differ for an off-axis anamorphic one. Traced out to
     // kReach stop radii from the stop's centre, so the cut reaches past the stop's edge for clip
     // feathering and blends smoothly where a rim comes into the stop; past it, the circle of that
     // radius. A default outline cuts nothing.
@@ -69,17 +75,27 @@ namespace LensTrace {
         bool cuts = false;
         // radius(pi i / (kSamples - 1)).
         float r[kSamples];
+        // The same for the side of the x axis below it, y < 0.
+        float rLow[kSamples];
 
-        RimOutline() { std::fill(r, r + kSamples, (float)kReach); }
+        RimOutline()
+        {
+            std::fill(r, r + kSamples, (float)kReach);
+            std::fill(rLow, rLow + kSamples, (float)kReach);
+        }
 
         // Linear between the samples; t in [0, pi].
-        double radius(double t) const
+        double radius(double t,
+                      bool lower = false) const
         {
             const double f = std::clamp(t, 0., kPi) * ((kSamples - 1) / kPi);
             const int i = std::min(kSamples - 2, (int)f);
+            const float* s = lower ? rLow : r;
 
-            return r[i] + (f - i) * (r[i + 1] - r[i]);
+            return s[i] + (f - i) * (s[i + 1] - s[i]);
         }
+
+        void mirror() { std::swap_ranges(r, r + kSamples, rLow); }
 
         // radius() less the distance from the centre, along the stop point's own direction: positive
         // inside, in stop radii.
@@ -88,18 +104,20 @@ namespace LensTrace {
         {
             const double dx = x - cx, dy = std::fabs(y);
 
-            return radius(std::atan2(dy, dx)) - std::sqrt(dx * dx + dy * dy);
+            return radius(std::atan2(dy, dx), y < 0.) - std::sqrt(dx * dx + dy * dy);
         }
 
         // The smallest radius: every point nearer the centre is inside.
-        double inner() const { return *std::min_element(r, r + kSamples); }
+        double inner() const { return std::min(*std::min_element(r, r + kSamples), *std::min_element(rLow, rLow + kSamples)); }
+
+        double outer() const { return std::max(*std::max_element(r, r + kSamples), *std::max_element(rLow, rLow + kSamples)); }
 
         // Largest rate of change of radius() with t.
         double slope() const
         {
             double m = 0.;
             for (int i = 0; i + 1 < kSamples; ++i) {
-                m = std::max(m, (double)std::fabs(r[i + 1] - r[i]));
+                m = std::max(m, (double)std::max(std::fabs(r[i + 1] - r[i]), std::fabs(rLow[i + 1] - rLow[i])));
             }
 
             return m * ((kSamples - 1) / kPi);
@@ -196,6 +214,8 @@ namespace LensTrace {
         LensTableQuality quality = LensTableQuality::High;
         // False keeps no spot meshes, every entry drawn by its outline.
         bool spotMeshes = true;
+        // Bakes the 2D field grid even for a rotationally symmetric lens.
+        bool fieldGrid = false;
     };
 
     // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see
@@ -209,6 +229,9 @@ namespace LensTrace {
             Sphere,
             EvenAsphere,
             OddAsphere,
+            // Curved in y z only, and in x z only.
+            CylinderX,
+            CylinderY,
         };
         struct Surface {
             SurfaceKind kind = SurfaceKind::Plane;
@@ -228,6 +251,23 @@ namespace LensTrace {
             // Where its chief ray lands on the sensor; 0 is on the axis.
             double heightMm = 0.;
             bool grid = false;
+            // The field direction: rays are traced in a frame turned by (cosine, sine) from the
+            // lens's, so that the height lies along its x axis.
+            double cosine = 1.;
+            double sine = 0.;
+            // False when the bundle is not mirror symmetric about the frame's x axis (an anamorphic
+            // lens off its axes): every row of the grids is traced, and the chief ray is the given
+            // one, which the build solves itself.
+            bool symmetric = true;
+            // For a task that is not symmetric: whether the build found a chief ray, and where it
+            // starts (objectX, objectY), crosses the front vertex plane and lands on the sensor.
+            bool chiefFound = false;
+            double objectX = 0.;
+            double objectY = 0.;
+            double frontX = 0.;
+            double frontY = 0.;
+            double chiefX = 0.;
+            double chiefY = 0.;
         };
         std::vector<Surface> surfaces;
         int wavelengths = 1;
@@ -247,15 +287,19 @@ namespace LensTrace {
         std::vector<Task> tasks;
     };
 
-    // One task's result. Of the fine grid only the upper half is kept, rows grid / 2 to grid - 1 in
-    // order, each grid rays; the sampler mirrors it to the lower half.
+    // One task's result. Of a symmetric task's fine grid only the upper half is kept, rows grid / 2
+    // to grid - 1 in order, each grid rays, and the sampler mirrors it to the lower half; of any
+    // other task's, every row.
     struct LensGridPoint {
         // 0 traced, 1 no chief ray reaches the height, 2 no ray of the coarse grid reaches the stop.
         int status = 1;
         double objectX = 0.;
+        double objectY = 0.;
         double chiefX = 0.;
-        // The fine grid's centre in x and half extents on the front vertex plane.
+        double chiefY = 0.;
+        // The fine grid's centre and half extents on the front vertex plane.
         double centreX = 0.;
+        double centreY = 0.;
         double halfX = 0.;
         double halfY = 0.;
         // Per ray: the stop crossing in stop radii, the sensor hit minus the chief ray's (mm), the
@@ -271,8 +315,8 @@ namespace LensTrace {
 
     class LensTable {
     public:
-        // Null with *error set when the lens cannot be focused or traced, is anamorphic, or
-        // cancelled() returned true. cancelled is polled from the worker threads. gridTracer, when
+        // Null with *error set when the lens cannot be focused or traced, or cancelled() returned
+        // true. cancelled is polled from the worker threads. gridTracer, when
         // given, traces the sampling grids; the build fits and outlines the kernels either way.
         static std::shared_ptr<const LensTable> build(const Optics::Prescription& lens,
                                                       const Optics::GlassCatalogue& catalogue,
@@ -292,6 +336,21 @@ namespace LensTrace {
         // fades in across the table. Where any of the 4 entries has a spot mesh, the meshes blend
         // too, also through focus, an entry without one taking its outline's.
         void lookup(double u, double rho, int channel, KernelLookup* out) const;
+
+        // The same at field position (x, y), normalised like rho, in the frame of its own direction
+        // from the centre (x towards the frame edge), as the radial lookups are. A radial table
+        // looks up the radius; a 2D table folds the position into its quadrant and mirrors the
+        // kernel back.
+        void kernel(double u, double x, double y, int channel, TracedKernel* out) const;
+        void lookup(double u, double x, double y, int channel, KernelLookup* out) const;
+
+        // Whether the lens is not rotationally symmetric, and so gets a 2D field table.
+        static bool anamorphic(const Optics::Prescription& lens);
+        // Whether this table is the 2D grid: fieldAxis() in both x and y rather than rhoAxis().
+        bool fieldGrid() const { return _fieldGrid; }
+        const std::vector<double>& fieldAxis() const { return _field; }
+        // The lens's paraxial squeeze (see Optics::squeeze), 1 for a rotationally symmetric lens.
+        double squeeze() const { return _squeeze; }
 
         // Reference PSF: traces a grid x grid bundle from the object point at (u, rho) and returns
         // where the rays that pass every aperture land on the sensor, relative to the chief ray (mm,
@@ -334,6 +393,10 @@ namespace LensTrace {
         int mapSize() const { return (int)_mapIllum.size(); }
         double mapRhoMax() const { return _mapRhoMax; }
         const std::vector<double>& mapScale(int channel) const { return _mapScale[std::clamp(channel, 0, 2)]; }
+        // The 2D table's same maps along the y axis, where mapScale() is along x: they image with the
+        // lens's y focal length. Empty for a radial table, whose one curve serves both axes.
+        const std::vector<double>& mapScaleY(int channel) const { return _mapScaleY[std::clamp(channel, 0, 2)]; }
+        bool perAxisMaps() const { return !_mapScaleY[1].empty(); }
         const std::vector<double>& mapIllum() const { return _mapIllum; }
         // The light the centre passes at the table's f-number, as a fraction of what the lens's widest
         // stop passes from the same point: mapIllum() is relative to the centre, this is what
@@ -373,21 +436,31 @@ namespace LensTrace {
         size_t _meshBytes = 0;
         int _meshEntries = 0;
         int _meshN = TracedKernel::kMeshHigh;
-        // (channel, u, image height mm, grid, reach in stop radii, PointRays*) -> 0, or 1 / 2 when the
-        // chief ray or the sampling fails.
-        std::function<int(int, double, double, int, double, void*)> _sampler;
+        // (channel, u, image position x and y mm, grid, reach in stop radii, PointRays*) -> 0, or
+        // 1 / 2 when the chief ray or the sampling fails. The rays are in the frame of the
+        // position's direction.
+        std::function<int(int, double, double, double, int, double, void*)> _sampler;
         std::vector<double> _u, _rho;
-        // [channel][u][rho]
+        // [channel][u][rho], or for a 2D table [channel][u][y][x] over _field.
         std::vector<TracedKernel> _k;
+        bool _fieldGrid = false;
+        std::vector<double> _field;
+        size_t _perU = 0;
+        double _squeeze = 1.;
         double _mapRhoMax = 1.;
-        std::vector<double> _mapScale[3], _mapIllum;
+        std::vector<double> _mapScale[3], _mapScaleY[3], _mapIllum;
         double _mapExposure = 1.;
 
         // rho beyond the frame corner held at the last field radius, over the two u rows iu and iu + 1,
         // whose kernel passes light; rho when none does or when rho is within the corner.
         double withinImageCircle(int channel, int iu, double rho) const;
 
-        const TracedKernel& at(int ch, int iu, int ir) const { return _k[((size_t)ch * _u.size() + iu) * _rho.size() + ir]; }
+        const TracedKernel& at(int ch, int iu, int ir) const { return _k[((size_t)ch * _u.size() + iu) * _perU + ir]; }
+        const TracedKernel& at(int ch, int iu, int ix, int iy) const { return at(ch, iu, iy * (int)_field.size() + ix); }
+
+        // Blends n entries with weights w; row[j] is entry j's u row, iu or iu + 1.
+        void blendKernel(int n, const TracedKernel* const* k, const double* w, TracedKernel* out) const;
+        void blendLookup(double u, int n, const TracedKernel* const* k, const double* w, const int* row, KernelLookup* out) const;
     };
 
 } // namespace LensTrace

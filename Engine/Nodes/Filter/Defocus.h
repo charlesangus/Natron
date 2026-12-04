@@ -245,10 +245,11 @@ protected:
                                     std::list<ImageLayerDesc>* layers) OVERRIDE FINAL;
 
 private:
-    /// Reads the traced lens knobs into settings, with the table's geometry for an image of imageWidth x imageHeight.
+    /// Reads the traced lens knobs into settings, with the table's geometry for an image of imageWidth x imageHeight, its pixels pixelAspect wide.
     void readTracedLens(const KnobReader& reader,
                         double imageWidth,
                         double imageHeight,
+                        double pixelAspect,
                         TracedLensSettings* settings) const;
 
     virtual void initializeKnobs() OVERRIDE FINAL;

@@ -50,6 +50,7 @@
 #include "NativeGolden.h"
 #include "NativeParity.h"
 #include "RenderBothWays.h"
+#include "ofxNatron.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
@@ -59,7 +60,9 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/Defocus.h"
+#include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Filter/LensTableCache.h"
+#include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Generator/Noise.h"
@@ -71,6 +74,7 @@
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Trace.h"
+#include "Engine/Optics/ZemaxParser.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
@@ -288,7 +292,7 @@ protected:
     }
 
     void checkCellsBlendWithoutDoubling(bool high);
-    void checkNoCellSeams(bool high);
+    void checkNoCellSeams(bool high, const char* lensFile = nullptr);
 
     // Makes the project format width by height, so that a traced lens spans several cells.
     void setFormat(int width,
@@ -1201,6 +1205,154 @@ TEST_F(NativeZDefocusTest, TracedFilmbackOffsetFocusesAtTheParaxialDistance)
     EXPECT_NEAR(5000., params.traced.table.focusDistanceMm, 50.);
 }
 
+// Anamorphic Plate's Auto takes a pixel aspect of 1 for a desqueezed plate and any other for a
+// squeezed one; the other choices ignore it.
+TEST_F(NativeZDefocusTest, AnamorphicPlateAutoFollowsThePixelAspect)
+{
+    ProjectPtr project = getApp()->getProject();
+    project->setAutoSetProjectFormatEnabled(false);
+
+    const auto desqueezed = [&](double par, const char* plate) {
+        project->setOrAddProjectFormat(Format(0, 0, 64, 48, "nativeZDefocusPlate", par));
+        NodePtr source = makeConstant(kWindow, { 0., 0., 0., 5. });
+        // A Size extent leaves the source at a pixel aspect of 1; only a Format extent carries its own.
+        EXPECT_TRUE(setKnobValue(source, kNativeGeneratorParamExtent, std::string(kNativeGeneratorExtentFormat)));
+        EXPECT_TRUE(setKnobValues(source, kNatronParamFormatPar, { par }));
+        NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+        EXPECT_TRUE(bool(zdefocus));
+        EXPECT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("fromFile")));
+        EXPECT_TRUE(setKnobValue(zdefocus, "lensFile", std::string(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx")));
+        EXPECT_TRUE(setKnobValue(zdefocus, kTracedLensParamAnamorphicPlate, std::string(plate)));
+        const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+        EXPECT_TRUE(effect != nullptr);
+
+        return effect->getParams(kTime, ViewIdx(0)).traced.desqueezed;
+    };
+    EXPECT_FALSE(desqueezed(2., kTracedLensParamAnamorphicPlateAuto));
+    EXPECT_FALSE(desqueezed(1.33, kTracedLensParamAnamorphicPlateAuto));
+    EXPECT_TRUE(desqueezed(1., kTracedLensParamAnamorphicPlateAuto));
+    EXPECT_FALSE(desqueezed(1., kTracedLensParamAnamorphicPlateSqueezed));
+    EXPECT_TRUE(desqueezed(2., kTracedLensParamAnamorphicPlateDesqueezed));
+}
+
+// A desqueezed plate's kernels reach no further than a squeezed plate's, along either axis: the
+// squeeze shortens field positions only.
+TEST_F(NativeZDefocusTest, DesqueezedKernelsReachAsFarAsSqueezedOnes)
+{
+    std::string error;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
+    ASSERT_FALSE(catalogue.glasses().empty()) << error;
+    const auto build = [&](const char* path) {
+        Optics::Prescription lens;
+        Optics::LensFileError fileError;
+        EXPECT_TRUE(Optics::loadLensFile(path, &lens, &fileError)) << fileError.text();
+        LensTrace::LensTableParams p;
+        p.colour = false;
+        p.fNumber = 32.;
+        p.fieldRadiusMm = 4.;
+        p.quality = LensTrace::LensTableQuality::Draft;
+        std::string buildError;
+        std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
+        EXPECT_TRUE(table != nullptr) << buildError;
+
+        return table;
+    };
+    const auto caps = [](const LensTrace::LensTable& table, bool desqueezed, int* capX, int* capY) {
+        TracedLensSettings settings;
+        settings.enabled = true;
+        settings.desqueezed = desqueezed;
+        tracedKernelCaps(&table, settings, -1., 10., 10., 10., 10., 1000., capX, capY);
+    };
+
+    const std::shared_ptr<const LensTrace::LensTable> anamorphic = build(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx");
+    ASSERT_TRUE(anamorphic != nullptr);
+    ASSERT_NEAR(2., anamorphic->squeeze(), 0.02);
+    int squeezedX = 0, squeezedY = 0, desqueezedX = 0, desqueezedY = 0;
+    caps(*anamorphic, false, &squeezedX, &squeezedY);
+    caps(*anamorphic, true, &desqueezedX, &desqueezedY);
+    EXPECT_EQ(squeezedY, desqueezedY);
+    EXPECT_GT(squeezedX, 0);
+    EXPECT_EQ(squeezedX, desqueezedX);
+
+    const std::shared_ptr<const LensTrace::LensTable> symmetric = build(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx");
+    ASSERT_TRUE(symmetric != nullptr);
+    caps(*symmetric, false, &squeezedX, &squeezedY);
+    caps(*symmetric, true, &desqueezedX, &desqueezedY);
+    EXPECT_EQ(squeezedX, desqueezedX);
+    EXPECT_EQ(squeezedY, desqueezedY);
+}
+
+// The 2x anamorphic fixture's kernels are taller than wide on the sensor, and a desqueezed plate
+// keeps that shape: the squeeze only shortens the field position, which on the axis is nothing.
+TEST_F(NativeZDefocusTest, DesqueezedAnamorphicKernelsStayTallerThanWide)
+{
+    std::string error;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
+    ASSERT_FALSE(catalogue.glasses().empty()) << error;
+    Optics::Prescription lens;
+    Optics::LensFileError fileError;
+    ASSERT_TRUE(Optics::loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx", &lens, &fileError)) << fileError.text();
+    LensTrace::LensTableParams p;
+    p.colour = false;
+    p.fNumber = 32.;
+    p.fieldRadiusMm = 4.;
+    p.quality = LensTrace::LensTableQuality::Draft;
+    std::string buildError;
+    std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
+    ASSERT_TRUE(table != nullptr) << buildError;
+    ASSERT_NEAR(2., table->squeeze(), 0.02);
+
+    LensAberrationParams aberration;
+    aberration.perCell = true;
+    aberration.cellSize = kLensCellSize;
+    aberration.coverage = 0.;
+    const LensAberration cells(aberration, RectI(0, 0, 400, 300), 1., 1., 1.);
+    const BokehShapeParams shape {};
+    struct Case {
+        double u;
+        double radius;
+        double infinity;
+        int cap;
+    };
+    // Beyond focus, and a circle of confusion held to Max Size well under the lens's at infinity.
+    const Case cases[] = { { -0.5, 10., 10., 60 }, { 0.875, 30., 34., 160 }, { 0.2, 32., 150., 200 } };
+    for (const Case& c : cases) {
+        const auto extents = [&](bool desqueezed, int* width, int* height) {
+            TracedLensSettings settings;
+            settings.enabled = true;
+            settings.desqueezed = desqueezed;
+            BokehRunCache cache;
+            const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, c.u, c.radius, c.radius, c.infinity, c.infinity, c.cap, c.cap, 1, 0, 0);
+            ASSERT_TRUE(bool(runs));
+            int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+            for (const BokehRun& run : *runs) {
+                if (run.weight <= 0.f) {
+                    continue;
+                }
+                x0 = std::min(x0, (int)run.dx0);
+                x1 = std::max(x1, (int)run.dx0 + (int)run.length - 1);
+                y0 = std::min(y0, (int)run.dy);
+                y1 = std::max(y1, (int)run.dy);
+            }
+            *width = x1 - x0 + 1;
+            *height = y1 - y0 + 1;
+        };
+        int squeezedWidth = 0, squeezedHeight = 0, desqueezedWidth = 0, desqueezedHeight = 0;
+        extents(false, &squeezedWidth, &squeezedHeight);
+        extents(true, &desqueezedWidth, &desqueezedHeight);
+        ASSERT_GT(squeezedWidth, 0) << "u " << c.u;
+        ASSERT_GT(desqueezedWidth, 0) << "u " << c.u;
+        if (c.radius < 0.5 * c.infinity) {
+            // A capped circle of confusion samples the shape at the capped relative defocus.
+            EXPECT_GT(desqueezedHeight, desqueezedWidth) << "u " << c.u;
+        } else {
+            EXPECT_GE(desqueezedHeight, 1.5 * desqueezedWidth) << "u " << c.u;
+        }
+        EXPECT_EQ(squeezedWidth, desqueezedWidth) << "u " << c.u;
+        EXPECT_EQ(squeezedHeight, desqueezedHeight) << "u " << c.u;
+    }
+}
+
 // An Image kernel with no Kernel input leaves the image unchanged and warns.
 TEST_F(NativeZDefocusTest, DisconnectedKernelIsIdentityWithWarning)
 {
@@ -1433,7 +1585,8 @@ TEST_F(NativeZDefocusTest, TracedLensBlendsFineCellsWithoutDoubling)
 // cells meet: the step in luminance across them is no larger than across the lines through cells'
 // centres, give or take half.
 void
-NativeZDefocusTest::checkNoCellSeams(bool high)
+NativeZDefocusTest::checkNoCellSeams(bool high,
+                                     const char* lensFile)
 {
     setFormat(128, 96);
     const RectI window(0, 0, 128, 96);
@@ -1447,6 +1600,11 @@ NativeZDefocusTest::checkNoCellSeams(bool high)
     NodePtr zdefocus = makeZDefocus(noise, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
     ASSERT_TRUE(bool(zdefocus));
     ASSERT_TRUE(setTracedDoubleGauss(zdefocus, high));
+    if (lensFile) {
+        ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("fromFile")));
+        ASSERT_TRUE(setKnobValue(zdefocus, "lensFile", std::string(lensFile)));
+        ASSERT_TRUE(setKnobValue(zdefocus, kTracedLensParamAnamorphicPlate, std::string(kTracedLensParamAnamorphicPlateSqueezed)));
+    }
 
     RenderedPlane traced;
     ASSERT_TRUE(renderRGBA(zdefocus, window, &traced));
@@ -1521,6 +1679,11 @@ TEST_F(NativeZDefocusTest, TracedLensShowsNoCellSeams)
 TEST_F(NativeZDefocusTest, TracedLensShowsNoFineCellSeams)
 {
     checkNoCellSeams(true);
+}
+
+TEST_F(NativeZDefocusTest, AnamorphicLensShowsNoCellSeams)
+{
+    checkNoCellSeams(false, NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx");
 }
 
 // Lens Quality sets the traced lens's cell: 32 pixels at Draft, 16 at High, and the procedural
@@ -1823,6 +1986,45 @@ TEST_F(NativeZDefocusTest, GoldenTracedLens)
             checkGolden(zdefocus, "ZDefocus", "ZDefocus_traced_" + c.name + "_rgba_s05", 1);
         }
     }
+}
+
+// The 2x anamorphic fixture lens on a 3 x 3 grid of points at one depth, on a desqueezed plate,
+// so each point's bokeh shows the 2D field table.
+TEST_F(NativeZDefocusTest, GoldenAnamorphicLens)
+{
+    GpuPlacementOffGuard cpuOnly;
+
+    ProjectPtr project = getApp()->getProject();
+    project->reset(false, true);
+    project->setAutoSetProjectFormatEnabled(true);
+    project->setOrAddProjectFormat(Format(0, 0, kGoldenWidth, kGoldenHeight, "nativeGolden64x48", 1.));
+
+    NodePtr grid = makeConstant(RectI(0, 0, kGoldenWidth, kGoldenHeight), { 0., 0., 0., 0.3 });
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column) {
+            const int x = 8 + column * 24;
+            const int y = 6 + row * 18;
+            NodePtr point = makeConstant(RectI(x, y, x + 2, y + 2), { 4., 4., 4., 0. });
+            setBlackOutside(point, true);
+            NodePtr plus = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
+            ASSERT_TRUE(bool(point) && bool(plus));
+            ASSERT_TRUE(setKnobValue(plus, kNativeMergeParamOperation, std::string("plus")));
+            connectNodes(grid, plus, 0, true);
+            connectNodes(point, plus, 1, true);
+            grid = plus;
+        }
+    }
+
+    NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensModel", std::string("fromFile")));
+    ASSERT_TRUE(setKnobValue(zdefocus, "lensFile", std::string(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx")));
+    ASSERT_TRUE(setKnobValue(zdefocus, kTracedLensParamAnamorphicPlate, std::string(kTracedLensParamAnamorphicPlateDesqueezed)));
+
+    checkGolden(zdefocus, "ZDefocus", "ZDefocus_anamorphic_desqueezed_rgba_s1", 0);
+    EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
 }
 
 // Under Stretch bokeh far larger than the image read only the source and the window, the slice

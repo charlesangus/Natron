@@ -22,6 +22,7 @@
 #include "Engine/Optics/Glass.h"
 #include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/ZemaxParser.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuLensTable.h"
@@ -46,6 +47,7 @@ namespace {
 
 const char* const kArchive = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/lenses.zmx.gz";
 const char* const kGlassJson = NATRON_TESTS_FIXTURES_DIR "/../../Gui/Resources/Optics/glass.json";
+const char* const kAnamorphic = NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx";
 
 const double kMinIoU = 0.98;
 const double kRingTolerance = 1e-3;
@@ -200,5 +202,82 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
                   << " of the radius" << std::endl;
     }
     EXPECT_EQ(9, classics);
+#endif
+}
+
+// The 2D table of an anamorphic lens: cylinders on the device, field directions off the x axis,
+// whole grids for the bundles that are not mirror symmetric and the chief rays the build solves.
+TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    if (!gpu::lensGridsSupported(vk)) {
+        reportNoGpu("the device has no double-precision shaders");
+
+        return;
+    }
+    const Natron::LensTrace::LensGridTracer tracer
+        = [&vk](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
+              std::string error;
+              const bool traced = gpu::traceLensGrids(vk, job, points, &error, cancelled);
+              EXPECT_TRUE(traced) << error;
+
+              return traced;
+          };
+
+    Prescription lens;
+    LensFileError fileError;
+    ASSERT_TRUE(loadLensFile(kAnamorphic, &lens, &fileError)) << fileError.text();
+    LensTableParams p;
+    p.quality = LensTableQuality::Draft;
+    p.fNumber = 8.;
+    p.fieldRadiusMm = 4.;
+    std::string error;
+    const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
+    ASSERT_TRUE(cpu != nullptr) << error;
+    const std::shared_ptr<const LensTable> gpu = LensTable::build(lens, catalogue(), p, &error, {}, tracer);
+    ASSERT_TRUE(gpu != nullptr) << error;
+    ASSERT_TRUE(cpu->fieldGrid());
+    ASSERT_TRUE(gpu->gridsFromTracer());
+    EXPECT_EQ(cpu->failedChief(), gpu->failedChief());
+    EXPECT_EQ(cpu->failedSample(), gpu->failedSample());
+
+    const double field[] = { 0., 0.3, 0.5, 0.75, 1. };
+    double worstIoU = 1., worstRing = 0., worstShift = 0.;
+    for (double u : cpu->uAxis()) {
+        for (double x : field) {
+            for (double y : field) {
+                for (int c = 0; c < 3; ++c) {
+                    TracedKernel a, b;
+                    cpu->kernel(u, x, y, c, &a);
+                    gpu->kernel(u, x, y, c, &b);
+                    const std::string where = "u " + std::to_string(u) + " at (" + std::to_string(x) + ", " + std::to_string(y) + ") channel " + std::to_string(c);
+                    EXPECT_EQ(a.valid, b.valid) << where;
+                    if (!a.valid || !b.valid) {
+                        continue;
+                    }
+                    const double iou = outlineIoU(a, b);
+                    worstIoU = std::min(worstIoU, iou);
+                    EXPECT_GT(iou, kMinIoU) << where;
+                    for (int r = 0; r < TracedKernel::kRings; ++r) {
+                        const double d = std::fabs(a.density[r] - b.density[r]);
+                        worstRing = std::max(worstRing, d);
+                        EXPECT_LE(d, kRingTolerance) << where << " ring " << r;
+                    }
+                    const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
+                    worstShift = std::max(worstShift, shift);
+                    EXPECT_LE(shift, kShiftTolerance) << where;
+                }
+            }
+        }
+    }
+    std::cout << "anamorphic: worst IoU " << worstIoU << ", ring " << worstRing << ", shift " << worstShift
+              << " of the radius" << std::endl;
 #endif
 }

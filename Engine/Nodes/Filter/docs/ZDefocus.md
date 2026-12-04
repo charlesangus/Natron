@@ -53,6 +53,18 @@ sets the bokeh's size; only its shape and the way it changes with depth come fro
   the field position of each cell (32 pixels, 16 at High Lens Quality), so the bokeh is cut and swirled towards the corners as
   the lens's own barrel and stops cut it. The Kernel Type's Disc or Blades shape is the iris, with
   its texture and the aperture knobs.
+- An anamorphic lens, whose horizontal and vertical squeeze differ, is traced over a two-dimensional
+  field: the table holds a grid of field positions over the frame's quadrant rather than a line out
+  from the centre, and each cell's kernel and chief ray are looked up in both x and y. The image
+  stages (distortion, breathing, lateral colour) are likewise traced per axis, so breathing scales
+  x and y by different amounts; vignetting is one falloff curve read at the elliptical field radius. A rotationally symmetric lens keeps the
+  one-dimensional table and renders exactly as before.
+- `anamorphicPlate` says how the source was shot through an anamorphic lens. Squeezed takes the
+  plate as it came off the sensor, squeezed along x. Desqueezed takes a plate already stretched
+  back to the scene's proportions: the kernels keep the shape the lens traces and the field table is read
+  at x divided by the squeeze, treating the film back as the display width. Auto (the default)
+  takes the plate as desqueezed when the project format's pixel aspect ratio is 1 and as squeezed
+  for any other. The knob is shown only for an anamorphic lens.
 - `lensCharacter` blends the traced lens towards an ideal lens with the same iris: at 0 the
   bokeh is the procedural one without its spherical aberration.
 - `lensColour` traces red, green and blue (610, 550 and 465 nm), each colour channel through its
@@ -260,6 +272,7 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `lensColour` | Lens Colour | off | Traced lenses: trace red, green and blue apart rather than green alone |
 | `clampToLens` | Clamp To Lens | off | Traced lenses: an F-Stop wider than the lens opens to also shrinks the blur |
 | `lensQuality` | Lens Quality | High | Traced lenses: High or Draft; High also uses a finer field grid, 16-pixel cells instead of 32, for smoother variation across the frame |
+| `anamorphicPlate` | Anamorphic Plate | Auto | Anamorphic lenses: Auto, Squeezed or Desqueezed; Auto takes a pixel aspect ratio of 1 as desqueezed and any other as squeezed |
 | `lensDistortion` | Lens Distortion | 0 | Traced lenses: how much of the lens's geometric distortion the image takes, 0 to 1 |
 | `lensBreathing` | Lens Breathing | 0, 0 | Traced lenses: the image's growth or shrink as the lens focuses, across and up, -1 to 2 |
 | `lensLateralCA` | Lens Lateral CA | 0 | Traced lenses: the lens's lateral colour, 0 to 1 |

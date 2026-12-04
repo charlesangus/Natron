@@ -971,6 +971,7 @@ discRim(double cx,
     rim.cx = cx;
     rim.cuts = true;
     std::fill(rim.r, rim.r + LensTrace::RimOutline::kSamples, (float)r);
+    std::fill(rim.rLow, rim.rLow + LensTrace::RimOutline::kSamples, (float)r);
 
     return rim;
 }

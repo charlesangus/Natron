@@ -18,7 +18,8 @@ struct GpuLensTablePush {
     uint32_t iorOffset = 0;
     uint32_t taskCount = 0;
     uint32_t grid = 0;
-    uint32_t pad = 0;
+    // Whether every row of the grids is traced, for tasks that are not mirror symmetric.
+    uint32_t fullRows = 0;
 };
 static_assert(sizeof(GpuLensTablePush) == 24);
 

@@ -466,17 +466,11 @@ TEST(LensTrace, ADatabaseAsphericLensBuildsATable)
     EXPECT_NE(aspheric->backFocusMm(), spherical->backFocusMm());
 }
 
-TEST(LensTrace, AnAnamorphicOrStoplessLensIsRefused)
+TEST(LensTrace, AStoplessLensIsRefused)
 {
     Prescription lens = classic("dgauss50");
-    lens.surfaces[0].type = SurfaceType::CylinderX;
-    std::string error;
-    EXPECT_EQ(LensTable::build(lens, catalogue(), LensTableParams(), &error), nullptr);
-    EXPECT_NE(std::string::npos, error.find("anamorphic")) << error;
-
-    lens = classic("dgauss50");
     lens.surfaces[lens.stopIndex()].type = SurfaceType::Standard;
-    error.clear();
+    std::string error;
     EXPECT_EQ(LensTable::build(lens, catalogue(), LensTableParams(), &error), nullptr);
     EXPECT_FALSE(error.empty());
 }

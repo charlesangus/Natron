@@ -149,6 +149,13 @@ protected:
         return setKnobValue(defocus, "lensModel", std::string("database")) && setKnobValue(defocus, "lens", std::string("Classic Designs/dgauss50")) && setKnobValue(defocus, kDefocusParamLensQuality, std::string(high ? kTracedLensParamQualityHigh : kDefocusParamLensQualityDraft));
     }
 
+    // Traces defocus through the lens file at path at Draft quality, with the lens's colour on.
+    bool setTracedLensFile(const NodePtr& defocus,
+                           const char* path)
+    {
+        return setKnobValue(defocus, "lensModel", std::string("fromFile")) && setKnobValue(defocus, "lensFile", std::string(path)) && setKnobValue(defocus, kDefocusParamLensQuality, std::string(kDefocusParamLensQualityDraft)) && setKnobValues(defocus, kTracedLensParamColour, { 1. });
+    }
+
     static Defocus* effectOf(const NodePtr& node)
     {
         return node ? dynamic_cast<Defocus*>(node->getEffectInstance().get()) : NULL;
@@ -420,4 +427,67 @@ TEST_F(NativeDefocusGpuTest, TracedImageStagesMatchTheCpu)
     ASSERT_TRUE(setKnobValues(defocus, kDefocusParamSize, { 6. }));
     ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
     expectParity(defocus, "distortion after the defocus", kLensTolerance);
+}
+
+// An anamorphic lens's per-axis maps: x and y of the source position come from their own axis's
+// traced maps, with the plate squeezed or desqueezed, the amounts separately and together.
+TEST_F(NativeDefocusGpuTest, AnamorphicPerAxisStagesMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 0.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setTracedLensFile(defocus, NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx"));
+
+    for (const char* plate : { kTracedLensParamAnamorphicPlateSqueezed, kTracedLensParamAnamorphicPlateDesqueezed }) {
+        SCOPED_TRACE(plate);
+        const std::string label = std::string(plate) + ", ";
+        ASSERT_TRUE(setKnobValue(defocus, kTracedLensParamAnamorphicPlate, std::string(plate)));
+
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+        expectParity(defocus, label + "distortion", kLensTolerance);
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 0. }));
+
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 1., 1. }));
+        expectParity(defocus, label + "breathing", kLensTolerance);
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 2., 0.5 }));
+        expectParity(defocus, label + "breathing, unequal axes", kLensTolerance);
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 0., 0. }));
+
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 1. }));
+        expectParity(defocus, label + "lateral chromatic aberration", kLensTolerance);
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 0. }));
+
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 1. }));
+        expectParity(defocus, label + "vignetting", kLensTolerance);
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 0. }));
+
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 1., 1. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 1. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 1. }));
+        expectParity(defocus, label + "all stages", kLensTolerance);
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 0. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 0., 0. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 0. }));
+        ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 0. }));
+    }
+}
+
+// A rotationally symmetric lens keeps the radial maps, so the plate choice changes nothing for it
+// and the stages match the CPU as for the database lens.
+TEST_F(NativeDefocusGpuTest, SymmetricLensFileStagesMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 0.);
+    ASSERT_TRUE(bool(source) && bool(defocus));
+    ASSERT_TRUE(setTracedLensFile(defocus, NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx"));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamDistortion, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamBreathing, { 1., 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamLateralCA, { 1. }));
+    ASSERT_TRUE(setKnobValues(defocus, kTracedLensParamVignetting, { 1. }));
+
+    for (const char* plate : { kTracedLensParamAnamorphicPlateSqueezed, kTracedLensParamAnamorphicPlateDesqueezed }) {
+        ASSERT_TRUE(setKnobValue(defocus, kTracedLensParamAnamorphicPlate, std::string(plate)));
+        expectParity(defocus, std::string("symmetric lens, ") + plate, kLensTolerance);
+    }
 }

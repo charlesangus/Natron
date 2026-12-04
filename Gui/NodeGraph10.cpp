@@ -701,7 +701,8 @@ bool
 NodeGraph::portNearbyMouse(const QPoint& viewportPos,
                            NodeGuiPtr* node,
                            int* inputNb,
-                           std::string* outputName)
+                           std::string* outputName,
+                           double* dist2)
 {
     // The same reach hasItemNearbyMouse() gives connectors.
     const double tolerance = Edge::grabRadiusPixels(true);
@@ -739,8 +740,40 @@ NodeGraph::portNearbyMouse(const QPoint& viewportPos,
     *node = nearest->shared_from_this();
     *inputNb = (best.kind == eConnectorKindInput) ? best.inputNb : -1;
     *outputName = (best.kind == eConnectorKindOutput) ? best.outputName : std::string();
+    if (dist2) {
+        *dist2 = best.dist2;
+    }
 
     return true;
+}
+
+bool
+NodeGraph::portPressedAt(const QPoint& viewportPos,
+                         NodeGuiPtr* node,
+                         int* inputNb,
+                         std::string* outputName)
+{
+    double portDist2 = 0.;
+    if (!portNearbyMouse(viewportPos, node, inputNb, outputName, &portDist2)) {
+        return false;
+    }
+    Edge* ownEdge = (*inputNb >= 0) ? (*node)->getInputArrow(*inputNb) : NULL;
+    if ((*inputNb < 0) || (ownEdge && ownEdge->hasSource())) {
+        return true;
+    }
+    // An unconnected input reaches as far as a dangling pipe, past its neighbours' rows, so a
+    // press on the pipe of the port beside it would otherwise start a pipe from it.
+    NodeGui* nearbyNode = NULL;
+    Edge* nearbyEdge = NULL;
+    if ((hasItemNearbyMouse(viewportPos, &nearbyNode, &nearbyEdge) != eNearbyItemNodeEdge) || !nearbyEdge || nearbyEdge->isOutputEdge() || !nearbyEdge->hasSource()) {
+        return true;
+    }
+    const double zoomFactor = transform().mapRect(QRectF(0, 0, 1, 1)).width();
+    assert(zoomFactor != 0);
+    const double pipeDist2 = edgeConnectorDist2(nearbyEdge, mapToScene(viewportPos), Edge::grabRadiusPixels(false) / zoomFactor,
+                                                Edge::grabRadiusPixels(true) / zoomFactor);
+
+    return !(pipeDist2 < portDist2);
 }
 
 void

@@ -575,8 +575,16 @@ private:
     /**
      * @brief The port of a port node nearest viewportPos, within the reach a connector has. For an
      * output, *outputName receives its name and *inputNb -1; for an input, *inputNb its number.
+     * dist2, if given, receives the squared scene distance to the port.
      **/
-    bool portNearbyMouse(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName);
+    bool portNearbyMouse(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName, double* dist2 = NULL);
+
+    /**
+     * @brief The port a press at viewportPos picks a pipe up from, as portNearbyMouse() finds it,
+     * unless it is an unconnected input and a connected pipe passes nearer the press: that pipe is
+     * picked up instead.
+     **/
+    bool portPressedAt(const QPoint& viewportPos, NodeGuiPtr* node, int* inputNb, std::string* outputName);
 
     // The topmost port node whose body holds scenePos, grown by margin on every side; null for none.
     PortNodeGui* portNodeAt(const QPointF& scenePos, double margin = 0.) const;

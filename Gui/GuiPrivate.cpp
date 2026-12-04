@@ -77,6 +77,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/Network/PortTypes.h"
+#include "Engine/Nodes/Scene/Shaders/ShaderParameter.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/Plugin.h"
 #include "Engine/ProcessHandler.h"
@@ -768,11 +769,20 @@ GuiPrivate::addNetworkToolButtons(const std::vector<std::string>& targets,
             }
         }
     }
+    // A Parameter feeds every renderer's network, so it is offered once, beside Input, rather
+    // than under each target's button.
+    const QString parameterID = QString::fromUtf8(PLUGINID_NATRON_SHADERPARAMETER);
+    QAction* parameter = nullptr;
     for (const std::string& target : listed) {
         const QString name = QString::fromStdString(target);
         std::vector<QAction*> ofTarget;
         for (QAction* action : actions) {
-            if (networkActionTargets(action).contains(name)) {
+            if (!networkActionTargets(action).contains(name)) {
+                continue;
+            }
+            if (action->property(kNodesMenuPropPluginID).toString() == parameterID) {
+                parameter = action;
+            } else {
                 ofTarget.push_back(action);
             }
         }
@@ -783,20 +793,21 @@ GuiPrivate::addNetworkToolButtons(const std::vector<std::string>& targets,
         button->setMenu(networkTargetMenu(button, name, ofTarget));
     }
 
-    QMenu* nodesMenu = appPTR->getNodesMenu();
-    if (!nodesMenu) {
-        return;
-    }
     QAction* topLevel = nullptr;
     std::vector<QAction*> utilities;
-    for (const char* pluginID : { PLUGINID_NATRON_BACKDROP, PLUGINID_NATRON_DOT, PLUGINID_NATRON_INPUT }) {
-        QAction* utilityTopLevel = nullptr;
-        if (QAction* utility = findNodesMenuAction(nodesMenu, QString::fromUtf8(pluginID), &utilityTopLevel)) {
-            utilities.push_back(utility);
-            if (!topLevel) {
-                topLevel = utilityTopLevel;
+    if (QMenu* nodesMenu = appPTR->getNodesMenu()) {
+        for (const char* pluginID : { PLUGINID_NATRON_BACKDROP, PLUGINID_NATRON_DOT, PLUGINID_NATRON_INPUT }) {
+            QAction* utilityTopLevel = nullptr;
+            if (QAction* utility = findNodesMenuAction(nodesMenu, QString::fromUtf8(pluginID), &utilityTopLevel)) {
+                utilities.push_back(utility);
+                if (!topLevel) {
+                    topLevel = utilityTopLevel;
+                }
             }
         }
+    }
+    if (parameter) {
+        utilities.push_back(parameter);
     }
     if (utilities.empty()) {
         return;

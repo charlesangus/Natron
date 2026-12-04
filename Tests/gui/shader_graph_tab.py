@@ -1,5 +1,5 @@
 """A GUI test of the tab menu inside a USD Material Builder: Tab lists only the shader nodes of the
-builder's current target, and Backdrop, Dot and Input; Shift+Tab makes the builder's next target current, which
+builder's current target, and Backdrop, Dot, Input and Parameter; Shift+Tab makes the builder's next target current, which
 the menu names; the main graph's Tab offers the builder and no shader. It is driven by
 Tests/gui/run-gui-test.sh (1920x1080), not ctest.
 
@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 STARTUP_TIMEOUT_S = 60.0
 WATCHDOG_S = 280
 SETTLE_MS = 500
-UTILITIES = ("Backdrop", "Dot", "Input")
+UTILITIES = ("Backdrop", "Dot", "Input", "ShaderParameter")
 
 try:
     import faulthandler
@@ -43,7 +43,7 @@ try:
         for utility in UTILITIES:
             check(utility in listed, "%s lists %s" % (label, utility))
         others = sorted(pid for pid in listed if pid not in UTILITIES and pid not in shaders)
-        check(not others, "%s lists only shader nodes, Backdrop, Dot and Input (also %r)" % (label, others[:5]))
+        check(not others, "%s lists only shader nodes, Backdrop, Dot, Input and Parameter (also %r)" % (label, others[:5]))
         wrong = sorted(pid for pid in listed if pid in shaders and target not in shaders[pid])
         check(not wrong, "%s lists no shader without the target %s (got %r)" % (label, target, wrong[:5]))
         missing = sorted(expected - listed)

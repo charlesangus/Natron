@@ -1,6 +1,6 @@
 """A GUI test that the left toolbar follows the active graph: inside a USD Material Builder it has
 one button per target of the builder, each listing that target's shader nodes in one submenu per
-manifest kind, alphabetically, and a button for Backdrop, Dot and Input, and none of the main graph's groupings;
+manifest kind, alphabetically, and a button for Backdrop, Dot, Input and Parameter, and none of the main graph's groupings;
 Shift+Tab in the tab menu changes the tab menu's target only, not the toolbar; back on the main
 graph's tab it has one button per nodes-menu grouping again. It is driven by
 Tests/gui/run-gui-test.sh (1920x1080), not ctest.
@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd
 STARTUP_TIMEOUT_S = 60.0
 WATCHDOG_S = 280
 SETTLE_MS = 500
-UTILITIES = ("Backdrop", "Dot", "Input")
+UTILITIES = ("Backdrop", "Dot", "Input", "ShaderParameter")
 PROP_ID = "natronPluginID"
 PROP_OWNED = "natronPluginOwned"
 PROP_GROUPING = "natronGrouping"
@@ -155,9 +155,9 @@ try:
         for utility in UTILITIES:
             check(ids.count(utility) == 1, "%s offers %s once (%d)" % (label, utility, ids.count(utility)))
         others = sorted(set(pid for pid in ids if pid not in UTILITIES and pid not in shaders))
-        check(not others, "%s offers only shader nodes, Backdrop, Dot and Input (also %r)" % (label, others[:5]))
+        check(not others, "%s offers only shader nodes, Backdrop, Dot, Input and Parameter (also %r)" % (label, others[:5]))
         check(len(toolbox_buttons()) == len(menus) + 1,
-              "%s has the target buttons and one for Backdrop, Dot and Input only (%d buttons)"
+              "%s has the target buttons and one for Backdrop, Dot, Input and Parameter only (%d buttons)"
               % (label, len(toolbox_buttons())))
         main = set(g for g in main_groupings() if g)
         leaked = sorted(g for g in button_groupings() if g in main)

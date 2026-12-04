@@ -1194,7 +1194,7 @@ NodeGraph::mouseMoveEvent(QMouseEvent* e)
             std::string portOutput;
             // A press on a port picks up a pipe rather than the node, so the node's hand would
             // promise the wrong gesture.
-            NearbyItemEnum nearbyItemCode = portNearbyMouse(e->pos(), &portNode, &portInput, &portOutput) ? eNearbyItemNone : hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
+            NearbyItemEnum nearbyItemCode = portPressedAt(e->pos(), &portNode, &portInput, &portOutput) ? eNearbyItemNone : hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
             // Only what a press here would pick up is highlighted: on a Dot's disk that is the Dot,
             // so its ring shows only once the pointer is in the ring's own hit area.
             if (nearbyItemCode == eNearbyItemNodeEdge) {

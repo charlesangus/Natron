@@ -763,7 +763,7 @@ NodeGraph::beginPortPipe(QMouseEvent* e)
     int inputNb = -1;
     std::string outputName;
 
-    if (portNearbyMouse(e->pos(), &node, &inputNb, &outputName)) {
+    if (portPressedAt(e->pos(), &node, &inputNb, &outputName)) {
         Edge* edge = (inputNb >= 0) ? node->getInputArrow(inputNb) : NULL;
         NodeGuiPtr source = edge ? edge->getSource() : NodeGuiPtr();
         if (inputNb < 0) {

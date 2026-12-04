@@ -125,7 +125,8 @@ describeTranslation(const std::string& stagePath,
     HdDataSourceMaterialNetworkInterface read(path, network, HdContainerDataSourceHandle());
     std::ostringstream out;
     for (const TfToken& terminal : read.GetTerminalNames()) {
-        out << "terminal " << terminal << " <- " << read.GetTerminalConnection(terminal).second.upstreamNodeName << '\n';
+        const HdMaterialNetworkInterface::InputConnection upstream = read.GetTerminalConnection(terminal).second;
+        out << "terminal " << terminal << " <- " << upstream.upstreamNodeName << '.' << upstream.upstreamOutputName << '\n';
     }
     for (const TfToken& node : read.GetNodeNames()) {
         out << node << " -> " << read.GetNodeType(node) << '\n';
@@ -1263,8 +1264,25 @@ TEST_F(USDRenderCyclesMtlxVolumeTest, VolumeEdfEmitsIntoTheVolume)
     ASSERT_GT(clearGreen, 0.1f);
     EXPECT_GT(red / green, 1.3f * (clearRed / clearGreen)) << "red/green " << red / green << " against " << clearRed / clearGreen << " without the volume; red " << red << ", green " << green << ", clear red " << clearRed << ", clear green " << clearGreen;
     if (HasFailure()) {
+        const std::string translation = describeTranslation(lastStagePath(), "/MaterialX/Materials/Mat");
+        const float defaultedRed = sphereMean(volumeDocument(std::string(), std::string()), 0);
+        const float defaultedGreen = sphereMean(volumeDocument(std::string(), std::string()), 1);
+        const std::string edfVolume = "    <input name=\"edf\" type=\"EDF\" nodename=\"Edf\" />\n";
+        const std::string strongEdf = "  <uniform_edf name=\"Edf\" type=\"EDF\">\n    <input name=\"color\" type=\"color3\" value=\"40, 0, 0\" />\n  </uniform_edf>\n";
+        const std::string weakEdf = "  <uniform_edf name=\"Edf\" type=\"EDF\">\n    <input name=\"color\" type=\"color3\" value=\"2, 0, 0\" />\n  </uniform_edf>\n";
+        const std::string strongDocument = volumeDocument(strongEdf, edfVolume);
+        const float strongRed = sphereMean(strongDocument, 0);
+        const float strongGreen = sphereMean(strongDocument, 1);
+        const std::string weakDocument = volumeDocument(weakEdf, edfVolume);
+        const float weakRed = sphereMean(weakDocument, 0);
+        const float weakGreen = sphereMean(weakDocument, 1);
+        std::cerr << "diagnostics (red, green): density-weighted (40,0,0) " << red << ", " << green
+                  << "; no volume terminal (default volume) " << defaultedRed << ", " << defaultedGreen
+                  << "; clear volume " << clearRed << ", " << clearGreen
+                  << "; (40,0,0) without density " << strongRed << ", " << strongGreen
+                  << "; (2,0,0) without density " << weakRed << ", " << weakGreen << '\n';
         std::cerr << "translated network of the emitting volume:\n"
-                  << describeTranslation(lastStagePath(), "/MaterialX/Materials/Mat") << std::flush;
+                  << translation << std::flush;
     }
 }
 

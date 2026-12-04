@@ -98,6 +98,7 @@ private:
     };
 
     ViewerTab* findViewerTab() const;
+    ViewerTab* activeOrRecentViewerTab() const;
     std::string build(const Source& source, Slot* slot);
     std::string buildRead(const Source& source, Slot* slot);
     std::string buildTake(const Source& source, Slot* slot);

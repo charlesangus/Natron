@@ -182,6 +182,28 @@ PhotoLoupe::outputHeight(int slot) const
 }
 
 ViewerTab*
+PhotoLoupe::activeOrRecentViewerTab() const
+{
+    ViewerTab* active = _gui->getActiveViewer();
+    if (active && active->getInternalNode()) {
+        return active;
+    }
+    // No Viewer has been focused yet, as right after a script opens the window.
+    for (ViewerTab* tab : _gui->getViewersByRecentFocus()) {
+        if (tab && tab->getInternalNode()) {
+            return tab;
+        }
+    }
+    for (ViewerTab* tab : _gui->getViewersList()) {
+        if (tab && tab->getInternalNode()) {
+            return tab;
+        }
+    }
+
+    return nullptr;
+}
+
+ViewerTab*
 PhotoLoupe::findViewerTab() const
 {
     const NodePtr viewerNode = _viewerNode.lock();
@@ -198,7 +220,7 @@ PhotoLoupe::findViewerTab() const
         return nullptr;
     }
 
-    return _gui->getActiveViewer();
+    return activeOrRecentViewerTab();
 }
 
 int
@@ -366,7 +388,7 @@ PhotoLoupe::show(const std::vector<Source>& sources)
             _count = 0;
             _open = false;
         }
-        tab = _gui->getActiveViewer();
+        tab = activeOrRecentViewerTab();
         if (!tab || !tab->getInternalNode()) {
             return "No Viewer is open to show the photo in";
         }

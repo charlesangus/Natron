@@ -167,7 +167,8 @@ protected:
         ASSERT_TRUE(grade != nullptr);
         KnobColor* multiply = dynamic_cast<KnobColor*>(grade->getKnobByName(kGradeParamMultiply).get());
         ASSERT_TRUE(multiply != nullptr);
-        multiply->setValues(0.5, 0.5, 0.5, 0.5, ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
+        // Alpha stays at 1: a halved alpha would be divided back out when the premultiplied image is written without one.
+        multiply->setValues(0.5, 0.5, 0.5, 1., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
         ASSERT_TRUE(NodeCollection::connectNodes(0, source, grade));
         ASSERT_TRUE(NodeCollection::connectNodes(0, grade, output, true));
         ASSERT_EQ(std::string(), saveTake(opened));

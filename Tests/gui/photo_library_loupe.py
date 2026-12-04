@@ -177,7 +177,7 @@ try:
 
         def expect(cond, label, observed, timeout=15.0):
             ok = yield ("until", settled(cond), timeout)
-            check(ok, "%s (observed %s)" % (label, observed()))
+            check(ok, "%s (observed %s, loupe error %r)" % (label, observed(), prop("natronPhotoLibraryLoupeError")))
 
         def untouched(label):
             check(node_names() == project_nodes, "%s: the project's node list is unchanged (%r)" % (label, node_names()))
@@ -198,10 +198,13 @@ try:
         select([second])
         yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 1, "one tile opens the loupe",
                           lambda: prop("natronPhotoLibraryLoupe"))
+        require(prop("natronPhotoLibraryLoupe") == 1 and len(inputs()) == 1,
+                "the loupe is open on one image (loupe %r, sources %r, error %r)"
+                % (prop("natronPhotoLibraryLoupe"), sources(), prop("natronPhotoLibraryLoupeError")))
         check(len(sources()) == 1 and sources()[0].startswith("read:") and sources()[0].endswith("img_001.jpg"),
               "it is a Read of img_001 (%r)" % sources())
         check(len(inputs()) == 1 and inputs()[0] != 0, "on a free Viewer input, not the project's (%r)" % inputs())
-        check(py_viewer.getAInput() == inputs()[0], "that input is the Viewer's A (%d)" % py_viewer.getAInput())
+        check(py_viewer.getAInput() == (inputs() or [-1])[0], "that input is the Viewer's A (%d)" % py_viewer.getAInput())
         sizes = [str(s) for s in prop("natronPhotoLibraryLoupeSizes")]
         check(sizes == ["160x120"], "it has the image's own size (%r)" % sizes)
         check(py_viewer.getCompositingOperator() != wipe_op, "no wipe with one image")
@@ -214,7 +217,7 @@ try:
         press(Qt.Key_Right)
         yield from expect(lambda: len(sources()) == 1 and sources()[0].endswith("img_002.jpg"),
                           "Right moves the loupe to img_002", sources)
-        check(prop("natronPhotoLibraryLoupe") == 1 and py_viewer.getAInput() == inputs()[0], "still one image, on A")
+        check(prop("natronPhotoLibraryLoupe") == 1 and py_viewer.getAInput() == (inputs() or [-1])[0], "still one image, on A")
         sizes = [str(s) for s in prop("natronPhotoLibraryLoupeSizes")]
         check(sizes == ["200x100"], "img_002 shows at its own size (%r)" % sizes)
         untouched("stepping")
@@ -239,10 +242,10 @@ try:
                           lambda: prop("natronPhotoLibraryLoupe"))
         check(len(sources()) == 1 and sources()[0].startswith("take:") and ".v001.ntpz#" in sources()[0],
               "it shows the take's project file (%r)" % sources())
-        check(sources()[0].split("#")[-1].startswith("RenderOutput"), "through the RenderOutput (%r)" % sources())
+        check(len(sources()) == 1 and sources()[0].split("#")[-1].startswith("RenderOutput"), "through the RenderOutput (%r)" % sources())
         sizes = [str(s) for s in prop("natronPhotoLibraryLoupeSizes")]
         check(sizes == ["96x64"], "at the image's size (%r)" % sizes)
-        check(py_viewer.getAInput() == inputs()[0], "on the Viewer's A")
+        check(py_viewer.getAInput() == (inputs() or [-1])[0], "on the Viewer's A")
         untouched("take")
         press(Qt.Key_Escape)
         yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 0 and py_viewer.getAInput() == previous_a,
@@ -262,10 +265,10 @@ try:
                           lambda: prop("natronPhotoLibraryLoupe"))
         ins = inputs()
         check(len(ins) == 2 and ins[0] != ins[1] and 0 not in ins, "on two free Viewer inputs (%r)" % ins)
-        check(py_viewer.getAInput() == ins[0] and py_viewer.getBInput() == ins[1],
+        check(len(ins) == 2 and py_viewer.getAInput() == ins[0] and py_viewer.getBInput() == ins[1],
               "A and B are the two images (A %d, B %d)" % (py_viewer.getAInput(), py_viewer.getBInput()))
         check(py_viewer.getCompositingOperator() == wipe_op, "the wipe is on")
-        check(sources()[0].endswith("img_001.jpg") and sources()[1].endswith("img_002.jpg"),
+        check(len(sources()) == 2 and sources()[0].endswith("img_001.jpg") and sources()[1].endswith("img_002.jpg"),
               "A is img_001 and B is img_002 (%r)" % sources())
         untouched("two images")
         yield ("sleep", 1500)
@@ -276,7 +279,7 @@ try:
         yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 1, "three tiles go back to one image",
                           lambda: prop("natronPhotoLibraryLoupe"))
         check(py_viewer.getCompositingOperator() != wipe_op, "the wipe is off again")
-        check(py_viewer.getAInput() == inputs()[0], "the one image is on A")
+        check(py_viewer.getAInput() == (inputs() or [-1])[0], "the one image is on A")
         untouched("three tiles")
 
         gt.section("clearing the selection")

@@ -351,6 +351,23 @@ public:
                            int* capY);
 
     /**
+     * @brief The runs of a traced lens's kernel for slice in cell (i, j) of lens and channel group
+     * group, whose thin-lens radii are r: drawn at the slice's shapeCoc() and cut to its tracedCaps().
+     * A capped slice is the true defocus's shape scaled to the cap.
+     **/
+    static BokehRunCache::Runs tracedSliceRuns(const ZDefocusParams& params,
+                                               const PassContext& context,
+                                               const LensTrace::LensTable& table,
+                                               const LensAberration& lens,
+                                               BokehRunCache& cache,
+                                               const ZDefocusSlice& slice,
+                                               const std::pair<double, double>& r,
+                                               int group,
+                                               int i,
+                                               int j,
+                                               const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
+
+    /**
      * @brief Whether the GPU records the passes, before any stages' pass: an output other than
      * Result, or an analytic kernel, or a traced lens with its table, whose halo is within the GPU
      * kernels' cap.

@@ -71,15 +71,7 @@ struct LensCreativeValues {
  *
  * The first knob, Creative Look, is a menu of named looks. Choosing one sets every other knob of
  * the group in one undoable edit, to the values of lookValues(); editing any of them afterwards
- * sets the menu back to Custom and keeps the values. The looks, in mm of sensor travel:
- *
- *  - Swirl Edges: Coma 0.04 and Astigmatism 0.05, a clean centre with stretched, turned highlights
- *    at the edges.
- *  - Soap Bubble: Impression -0.04 with Impression Power 3, bright, harsh rims.
- *  - Creamy: Impression 0.04 with Impression Power 1, soft rims.
- *  - Trefoil: Lobes 0.05 with 3 lobes of power 3, rounded three-cornered discs.
- *  - Onion Rings: Zonal Ripple 0.02 with 4 Ripple Rings.
- *  - Vintage Fringe: CA Green Magenta 0.04 and CA Red Blue 0.02, axial colour fringes.
+ * sets the menu back to Custom and keeps the values. lookValues() is the one list of the looks.
  **/
 class LensCreativeKnobs {
 public:

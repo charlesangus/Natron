@@ -1924,6 +1924,22 @@ BokehRunCache::Runs tracedRuns(const LensTrace::LensTable& table,
 
 } // anon namespace
 
+BokehRunCache::Runs
+ZDefocus::tracedSliceRuns(const ZDefocusParams& params,
+                          const PassContext& context,
+                          const LensTrace::LensTable& table,
+                          const LensAberration& lens,
+                          BokehRunCache& cache,
+                          const ZDefocusSlice& slice,
+                          const std::pair<double, double>& r,
+                          int group,
+                          int i,
+                          int j,
+                          const std::function<bool()>& cancelled)
+{
+    return tracedRuns(table, lens, params, context, cache, tracedCocAtInfinity(params), slice.shapeCoc(), slice.shapeScale, r, group, i, j, cancelled);
+}
+
 /**
  * @brief The passes of renderOp() as the GPU records them over io.domain, the CPU's scratch rect:
  * the boosted source and every pixel's slice; then for each slice from the back, its layer's
@@ -2072,7 +2088,6 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
         }
         std::vector<BokehRunCache::Runs> built(count);
         std::vector<LensCellCentre> centres(traced ? count : 0);
-        const double cocAtInfinity = traced ? tracedCocAtInfinity(params) : 0.;
         int channelBits[4] = { 0, 0, 0, 0 };
         const int nChannels = std::min(nComps, 4);
         for (int c = 0; c < nChannels; ++c) {
@@ -2104,7 +2119,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             radii(params, context, sliceList[k].coc, lens.groupScale(group), &rx, &ry);
             if (traced) {
                 const std::pair<double, double> r(rx, ry);
-                built[(std::size_t)item] = tracedRuns(*table, lens, params, context, *cache, cocAtInfinity, sliceList[k].shapeCoc(), sliceList[k].shapeScale, r, group, i, j);
+                built[(std::size_t)item] = tracedSliceRuns(params, context, *table, lens, *cache, sliceList[k], r, group, i, j);
                 if (built[(std::size_t)item]) {
                     int capX = 0;
                     int capY = 0;
@@ -2763,18 +2778,11 @@ setUpLens(const ZDefocusParams& params,
     }
 
     if (table) {
-        const double cocAtInfinity = tracedCocAtInfinity(params);
-        std::vector<double> cocs;
-        std::vector<double> infinityScales;
-        for (const ZDefocusSlice& slice : sliceList) {
-            cocs.push_back(slice.shapeCoc());
-            infinityScales.push_back(slice.shapeScale);
-        }
-        state->kernel = [table, lens, params, context, cache, cocAtInfinity, cocs, infinityScales, sliceRadii](int k, int group, int i, int j, const std::function<bool()>& cancelled) -> BokehRunCache::Runs {
-            return tracedRuns(*table, *lens, params, context, *cache, cocAtInfinity, cocs[k], infinityScales[k], sliceRadii[k][group], group, i, j, cancelled);
+        state->kernel = [table, lens, params, context, cache, sliceList, sliceRadii](int k, int group, int i, int j, const std::function<bool()>& cancelled) -> BokehRunCache::Runs {
+            return ZDefocus::tracedSliceRuns(params, context, *table, *lens, *cache, sliceList[k], sliceRadii[k][group], group, i, j, cancelled);
         };
-        state->caps = [table, params, context, cocs, infinityScales, sliceRadii](int k, int group, int* capX, int* capY) {
-            ZDefocus::tracedCaps(params, context, table.get(), cocs[k], sliceRadii[k][group].first, sliceRadii[k][group].second, infinityScales[k], capX, capY);
+        state->caps = [table, params, context, sliceList, sliceRadii](int k, int group, int* capX, int* capY) {
+            ZDefocus::tracedCaps(params, context, table.get(), sliceList[k].shapeCoc(), sliceRadii[k][group].first, sliceRadii[k][group].second, sliceList[k].shapeScale, capX, capY);
         };
         state->band.margin = 1;
     } else if (image) {

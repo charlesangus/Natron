@@ -1353,9 +1353,10 @@ TEST_F(NativeZDefocusTest, DesqueezedAnamorphicKernelsStayTallerThanWide)
     }
 }
 
-// A capped slice's kernel is the true defocus's kernel scaled to the cap: its shape, normalised by
-// its radius, is the uncapped kernel's at the same relative defocus, and not the shape of the
-// smaller defocus the capped radius would sit at on its own.
+// A capped slice's kernel is the true defocus's kernel scaled to the cap: built the way the passes
+// build it, from the slice ZDefocus::slices() makes, its shape normalised by its radii is the
+// uncapped kernel's at the same relative defocus, and not that of the smaller defocus the capped
+// radii would sit at on their own.
 TEST_F(NativeZDefocusTest, CappedSliceKernelIsTheTrueShapeScaledToTheCap)
 {
     std::string error;
@@ -1373,46 +1374,85 @@ TEST_F(NativeZDefocusTest, CappedSliceKernelIsTheTrueShapeScaledToTheCap)
     std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
     ASSERT_TRUE(table != nullptr) << buildError;
 
+    NodePtr placeholder = makeZDefocus(NodePtr(), std::string(kNatronColorViewRGBA) + ".R", 0.5, 20.);
+    ASSERT_TRUE(bool(placeholder));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(placeholder->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    PassContext context;
+    context.scale = RenderScale::fromMipmapLevel(0);
+    context.pixelAspectRatio = 1.;
+    ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    params.dof.maxSize = 10.;
+    params.traced.enabled = true;
+    const std::vector<ZDefocusSlice> sliceList = ZDefocus::slices(params, context);
+    const ZDefocusSlice* capped = nullptr;
+    for (const ZDefocusSlice& slice : sliceList) {
+        if (slice.capped && (slice.coc > 0.) && (!capped || (slice.trueCoc > capped->trueCoc))) {
+            capped = &slice;
+        }
+    }
+    ASSERT_TRUE(capped != nullptr);
+    ASSERT_GT(capped->trueCoc, 1.5 * capped->coc);
+
     LensAberrationParams aberration;
     aberration.perCell = true;
     aberration.cellSize = kLensCellSize;
     aberration.coverage = 0.;
     const LensAberration cells(aberration, RectI(0, 0, 400, 300), 1., 1., 1.);
-    const BokehShapeParams shape {};
-    TracedLensSettings settings;
-    settings.enabled = true;
-    const auto extents = [&](double u, double radius, double infinity, double* width, double* height) {
+    const double scale = cells.groupScale(0);
+
+    // The shape of a kernel as the root mean square of its light's offsets over the radii it was drawn at.
+    struct Shape {
+        double x = 0.;
+        double y = 0.;
+    };
+    const auto build = [&](const ZDefocusSlice& slice, const ZDefocusParams& at) {
+        double rx = 0.;
+        double ry = 0.;
+        ZDefocus::radii(at, context, slice.coc, scale, &rx, &ry);
         BokehRunCache cache;
-        const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, u, radius, radius, infinity, infinity, 1000, 1000, 1, 0, 0);
-        ASSERT_TRUE(bool(runs));
-        int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
-        for (const BokehRun& run : *runs) {
-            if (run.weight <= 0.f) {
-                continue;
-            }
-            x0 = std::min(x0, (int)run.dx0);
-            x1 = std::max(x1, (int)run.dx0 + (int)run.length - 1);
-            y0 = std::min(y0, (int)run.dy);
-            y1 = std::max(y1, (int)run.dy);
+        const BokehRunCache::Runs runs = ZDefocus::tracedSliceRuns(at, context, *table, cells, cache, slice, std::make_pair(rx, ry), 0, 0, 0);
+        Shape shape;
+        EXPECT_TRUE(bool(runs));
+        if (!runs) {
+            return shape;
         }
-        *width = x1 - x0 + 1;
-        *height = y1 - y0 + 1;
+        double total = 0., sumX = 0., sumY = 0.;
+        for (const BokehRun& run : *runs) {
+            for (int k = 0; k < run.length; ++k) {
+                const double dx = (run.dx0 + k) / rx;
+                const double dy = run.dy / ry;
+                total += run.weight;
+                sumX += run.weight * dx * dx;
+                sumY += run.weight * dy * dy;
+            }
+        }
+        EXPECT_GT(total, 0.);
+        shape.x = std::sqrt(sumX / total);
+        shape.y = std::sqrt(sumY / total);
+
+        return shape;
     };
 
-    const double u = 0.9;
-    const double infinity = 120.;
-    const double factor = 1. / 3.;
-    double fullWidth = 0., fullHeight = 0., cappedWidth = 0., cappedHeight = 0., smallWidth = 0., smallHeight = 0.;
-    extents(u, u * infinity, infinity, &fullWidth, &fullHeight);
-    extents(u, factor * u * infinity, factor * infinity, &cappedWidth, &cappedHeight);
-    // The capped radius at the relative defocus it would have on its own.
-    extents(factor * u, factor * u * infinity, infinity, &smallWidth, &smallHeight);
-    ASSERT_GT(fullWidth, 0.);
-    ASSERT_GT(cappedWidth, 0.);
-    ASSERT_GT(smallWidth, 0.);
-    EXPECT_NEAR(fullWidth * factor, cappedWidth, 0.1 * fullWidth * factor + 2.);
-    EXPECT_NEAR(fullHeight * factor, cappedHeight, 0.1 * fullHeight * factor + 2.);
-    EXPECT_NEAR(fullHeight / fullWidth, cappedHeight / cappedWidth, 0.1 * fullHeight / fullWidth);
+    // The slice as the passes draw it, then the uncapped slice of the true defocus, and the slice
+    // as it would be were the capped circle its own defocus.
+    ZDefocusParams uncapped = params;
+    uncapped.dof.maxSize = 1000.;
+    ZDefocusSlice truth;
+    truth.coc = capped->trueCoc;
+    ZDefocusSlice ownDefocus = *capped;
+    ownDefocus.capped = false;
+    ownDefocus.shapeScale = 1.;
+    const Shape got = build(*capped, params);
+    const Shape want = build(truth, uncapped);
+    const Shape wrong = build(ownDefocus, params);
+    ASSERT_GT(want.x, 0.);
+    ASSERT_GT(want.y, 0.);
+    const auto distance = [&](const Shape& s) {
+        return std::fabs(s.x - want.x) / want.x + std::fabs(s.y - want.y) / want.y;
+    };
+    EXPECT_LT(distance(got), 0.1) << "x " << got.x << " y " << got.y << " want x " << want.x << " y " << want.y;
+    EXPECT_GT(distance(wrong), 3. * distance(got)) << "x " << wrong.x << " y " << wrong.y;
 }
 
 // Where Max Size binds, a traced lens gets capped slices past the outermost slice of each side,
@@ -2483,6 +2523,16 @@ TEST_F(NativeZDefocusTest, CreativeLooksSetTheirValuesAndEditingSetsCustom)
     const Optics::PupilTerms edited = effect->getParams(kTime, ViewIdx(0)).traced.table.terms;
     EXPECT_EQ(0.01, edited.coma);
     EXPECT_EQ(swirl.astigmatism, edited.astigmatism) << "the other values stay";
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kLensCreativeLook, std::string("swirlEdges")));
+    ASSERT_EQ(1, look->getValue());
+    ASSERT_NE(0., coma->getValue());
+    coma->setValueFromPlugin(0.3, ViewSpec::all(), 0);
+    EXPECT_EQ(1, look->getValue()) << "a plug-in write is not an edit by a person";
+
+    coma->resetToDefaultValue(0);
+    EXPECT_EQ(LensCreativeKnobs::kLookCustom, look->getValue()) << "restoring a knob to its default edits it";
+    EXPECT_EQ(coma->getDefaultValue(0), coma->getValue());
 }
 
 namespace {

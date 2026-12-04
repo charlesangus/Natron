@@ -433,7 +433,10 @@ LensCreativeKnobs::knobChanged(KnobI* k,
         if (knob.get() != k) {
             continue;
         }
-        const bool edited = (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonPluginEdited) || (reason == eValueChangedReasonNatronGuiEdited);
+        // Only edits a person makes count: Python and engine writes arrive as NatronInternalEdited,
+        // PluginEdited is reserved for OpenFX plug-ins, and undo, load, time and slave refreshes
+        // restate values the look already accounts for.
+        const bool edited = (reason == eValueChangedReasonUserEdited) || (reason == eValueChangedReasonNatronGuiEdited) || (reason == eValueChangedReasonRestoreDefault);
         if (!_writingLook && edited && (look->getValue() != kLookCustom)) {
             recordKnobEdit(look);
             _writingLook = true;

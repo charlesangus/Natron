@@ -44,3 +44,4 @@ Carry MoonRay's resolved deep buffer from the out-of-process Arras render into N
 ## Decisions
 
 - 2026-11-16 — **Split from M258 - MoonRay Deep Output (user, inbox and grill).** Transport per `PLAN/DECISIONS/2026-11-16-moonray-deep-over-arras.md`.
+- 2026-12-04 — **hdMoonray renders deep in the OpenEXR 2.0 format unless the user authors `deep_format` (PM).** MoonRay's default OpenDCX format renders an 8x8 subpixel grid without a pixel filter (changing the beauty when deep is bound) and adds each sample once per covered subpixel; Natron drops the DCX masks, so it buys nothing. The streamed resolve also normalises OpenDCX coverage (moonray 42c7518) for when a user does pick it. First end-to-end run: a 1080p frame took 17 bands of 64 rows, 20.66 MiB (1.22 MiB a band).

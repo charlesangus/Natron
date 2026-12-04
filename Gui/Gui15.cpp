@@ -51,6 +51,7 @@
 #include "Engine/ViewIdx.h"
 
 #include "Gui/DockablePanel.h"
+#include "Gui/FloatingWidget.h"
 #include "Gui/GuiAppInstance.h"
 #include "Gui/Histogram.h"
 #include "Gui/Menu.h"
@@ -584,6 +585,15 @@ Gui::showNodeSettingsPanel(const NodeGuiPtr& node)
     if (!panel || !node->isVisible()) {
         return;
     }
+    if (getPropertiesPaneState() == eNotInLayout) {
+        showPanelFloating(node->getSettingPanel());
+        if (!node->wasBeginEditCalled()) {
+            node->beginEditKnobs();
+        }
+        getApp()->redrawAllViewers();
+
+        return;
+    }
     if (!node->isSettingsPanelVisible()) {
         node->setVisibleSettingsPanel(true);
     }
@@ -591,7 +601,24 @@ Gui::showNodeSettingsPanel(const NodeGuiPtr& node)
         node->beginEditKnobs();
     }
     putSettingsPanelFirst(node->getSettingPanel());
+    if (getPropertiesPaneState() == eHiddenTab) {
+        revealPropertiesPane();
+    }
     getApp()->redrawAllViewers();
+}
+
+void
+Gui::showPanelFloating(DockablePanel* panel)
+{
+    if (!panel) {
+        return;
+    }
+    FloatingWidget* floating = panel->isFloating() ? panel->getFloatingWindow() : panel->floatPanel();
+    if (floating) {
+        floating->show();
+        floating->raise();
+        floating->activateWindow();
+    }
 }
 
 void

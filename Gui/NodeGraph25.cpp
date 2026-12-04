@@ -74,6 +74,14 @@ CLANG_DIAG_ON(uninitialized)
 
 NATRON_NAMESPACE_ENTER
 
+static bool
+ensureSettingsPanel(NodeGui* node)
+{
+    node->ensurePanelCreated();
+
+    return node->getSettingPanel() != nullptr;
+}
+
 void
 NodeGraph::showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode)
 {
@@ -85,10 +93,15 @@ NodeGraph::showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode)
         if ( nearbyNode->getSettingPanel() ) {
             nearbyNode->getSettingPanel()->floatPanel();
         }
+    } else if (getGui()->getPropertiesPaneState() == Gui::eNotInLayout && ensureSettingsPanel(nearbyNode)) {
+        getGui()->showPanelFloating(nearbyNode->getSettingPanel());
     } else {
         nearbyNode->setVisibleSettingsPanel(true);
         if ( nearbyNode->getSettingPanel() ) {
             getGui()->putSettingsPanelFirst( nearbyNode->getSettingPanel() );
+            if (getGui()->getPropertiesPaneState() == Gui::eHiddenTab) {
+                getGui()->revealPropertiesPane();
+            }
         } else {
             ViewerInstance* isViewer = nearbyNode->getNode()->isEffectViewer();
             if (isViewer) {

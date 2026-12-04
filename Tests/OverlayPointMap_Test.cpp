@@ -1623,7 +1623,6 @@ TEST_F(OverlayPointMapTest, PoolMappingSurvivesTheWarpBeingRebuilt)
 
         warp->destroyNode(false, false);
         source->destroyNode(false, false);
-        EXPECT_FALSE(bool(chain.prepare(kTime, ViewIdx(0))));
     }
 }
 

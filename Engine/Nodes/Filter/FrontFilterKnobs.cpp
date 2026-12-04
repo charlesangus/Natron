@@ -126,7 +126,7 @@ FrontFilterKnobs::addKnobs(KnobHolder* holder,
     _atStop = atStop;
 
     _parallax = addNumber(holder, group, kFrontFilterParallax, EffectInstance::tr("Front Filter Parallax"),
-                          EffectInstance::tr("How far the patch each position sees moves with its place in the frame, which is how far the filter sits in front of the lens. "
+                          EffectInstance::tr("How far the patch each position sees moves against its place in the frame, which is how far the filter sits in front of the lens: a position on the right sees the filter's left side more as the parallax grows. "
                                              "With Front Filter At Stop off the distance is in front-element diameters; the frame's height is 1. 0 gives every position the same patch."),
                           -DBL_MAX, DBL_MAX, 0., 2., 0.5);
 

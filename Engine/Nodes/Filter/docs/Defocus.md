@@ -218,8 +218,8 @@ unboosted value at the rolloff. Values at or above the rolloff are left as they 
   Each position's bokeh sees the filter through the patch of it that its own rays cross at the front
   element, so dirt, a vignette or a matte box's edge land in the bokeh differently across the frame.
   `frontFilterSize` is the filter's size relative to the front element's clear diameter, and
-  `frontFilterParallax` how far the patch moves with the position in the frame, which is how far the filter sits in
-  front of the lens (0 gives every position the same patch). `frontFilterAtStop` puts the filter at the
+  `frontFilterParallax` how far the patch moves against the position in the frame, which is how far the filter sits in
+  front of the lens (a position on the right sees more of the filter's left side as it grows; 0 gives every position the same patch). `frontFilterAtStop` puts the filter at the
   aperture stop instead, where every position sees the same patch, shaped like the bokeh, with its size relative to the iris.
   `frontFilterShading` says how much of the filter's darkening of the field joins the lens's
   vignetting in the Absolute and Relative Lens Vignetting Modes: 1 is the full falloff and 0 keeps the filter's shape in the bokeh only.
@@ -304,7 +304,7 @@ catalogue disperses as those two numbers give.
 | `frontFilterShape` | Front Filter Shape | Off | Off, Image (the FrontFilter input), Round Filter or Square Mattebox |
 | `frontFilterSize` | Front Filter Size | 1 | The filter's size relative to the front element's clear diameter |
 | `frontFilterAtStop` | Front Filter At Stop | off | The filter sits at the aperture stop instead of on the front element |
-| `frontFilterParallax` | Front Filter Parallax | 0.5 | How far the patch each position sees moves with its place in the frame; 0 the same patch everywhere |
+| `frontFilterParallax` | Front Filter Parallax | 0.5 | How far the patch each position sees moves against its place in the frame, so a right-side position sees more of the filter's left; 0 the same patch everywhere |
 | `frontFilterShading` | Front Filter Shading | 1 | How much of the filter's darkening of the field joins the lens's vignetting, 0 to 1 |
 | `frontFilterMode` | Front Filter Mode | Transmission | Transmission or Pupil Phase |
 | `phaseStrength` | Phase Strength | 0.2 | Pupil Phase: sensor travel in mm for a filter value one unit above or below its mean over the iris |

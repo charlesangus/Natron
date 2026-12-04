@@ -444,8 +444,8 @@ struct ApertureExtras {
         filter = &f;
         c = cosine;
         sn = sine;
-        parallaxX = fieldX * f.parallax;
-        parallaxY = fieldY * f.parallax;
+        parallaxX = -fieldX * f.parallax;
+        parallaxY = -fieldY * f.parallax;
     }
 
     // The filter's transmission where a ray crosses the front element at (hx, hy), or the stop when

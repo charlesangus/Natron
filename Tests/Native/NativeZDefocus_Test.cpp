@@ -490,8 +490,8 @@ TEST_F(NativeZDefocusTest, FrontFilterOffIsBitIdenticalAndImageWithoutInputBehav
     EXPECT_EQ(0u, countDiffering(expected.pixels, off.pixels));
 }
 
-// A right-side cell's patch of the filter moves towards the filter's right as the parallax grows, so
-// the dark left half of the filter leaves its kernel and the left of the kernel regains its light.
+// A right-side cell's patch of the filter moves towards the filter's left as the parallax grows, so
+// the dark left half of the filter covers more of its kernel and the left of the kernel loses light.
 TEST_F(NativeZDefocusTest, FrontFilterParallaxDarkensTheFarSideOfProceduralKernels)
 {
     const int px = 52;
@@ -528,10 +528,10 @@ TEST_F(NativeZDefocusTest, FrontFilterParallaxDarkensTheFarSideOfProceduralKerne
     };
 
     const double none = leftShare(0.);
-    const double some = leftShare(1.);
-    const double lots = leftShare(2.);
-    EXPECT_GT(some, none);
-    EXPECT_GT(lots, some);
+    const double some = leftShare(0.5);
+    const double lots = leftShare(1.);
+    EXPECT_LT(some, none);
+    EXPECT_LT(lots, some);
 }
 
 // A round filter clips the kernels at the corner into cat-eyes and leaves the centre alone.

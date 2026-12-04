@@ -159,7 +159,7 @@ struct BokehApertureMap {
  *
  * A stop point's ray crosses the front element at h, in the element's semi-diameters (the traced
  * lens's own first-surface footprint at that stop point). size is the filter's extent relative to
- * the element's clear diameter, so the filter is read at h / size + field x parallax, in a plane
+ * the element's clear diameter, so the filter is read at h / size - field x parallax, in a plane
  * where [-1, 1] spans the filter's image and the Round Filter's disc has radius 1. With atStop the
  * stop point itself stands in for h.
  **/
@@ -279,7 +279,7 @@ struct BokehShapeParams {
     // Blades kernels; null for none. Two maps are the same when their hashes are.
     std::shared_ptr<const BokehApertureMap> mask;
     int maskChannel = 1;
-    // A procedural kernel's front filter, read at the stop point and shifted by the cell's field position
+    // A procedural kernel's front filter, read at the stop point and shifted against the cell's field position
     // (filterFieldX, filterFieldY) times its parallax. A traced kernel takes it from BokehTracedParams.
     BokehFrontFilter frontFilter;
     double filterFieldX = 0.;

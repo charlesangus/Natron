@@ -769,7 +769,7 @@ future core work has solid ground to build on.
 | M746 | Renderer Selection Test Race | doing | M724 | bosley-executor-2 | E9 | | | [M746-renderer-selection-test-race.md](PLAN/MILESTONES/M746-renderer-selection-test-race.md) |
 | M681 | Photo Metadata Via Exiv2 | done | - | natron-executor-7 | E29 | F45 | | [M681-photo-metadata-via-exiv2.md](PLAN/MILESTONES/M681-photo-metadata-via-exiv2.md) |
 | M682 | Photo Catalog Core | done | M681 | natron-executor-7 | E29 | F45 | | [M682-photo-catalog-core.md](PLAN/MILESTONES/M682-photo-catalog-core.md) |
-| M683 | Render Output Node | doing | - | natron-executor-7 | E29 | F45 | | [M683-render-output-node.md](PLAN/MILESTONES/M683-render-output-node.md) |
+| M683 | Render Output Node | done | - | natron-executor-7 | E29 | F45 | | [M683-render-output-node.md](PLAN/MILESTONES/M683-render-output-node.md) |
 | M684 | Versioned Photo Takes | todo | M682, M683 |  | E29 | F45 | | [M684-versioned-photo-takes.md](PLAN/MILESTONES/M684-versioned-photo-takes.md) |
 | M685 | Library Panel Grid And Culling | todo | M682 |  | E29 | F45 | | [M685-library-panel-grid-and-culling.md](PLAN/MILESTONES/M685-library-panel-grid-and-culling.md) |
 | M686 | Library Thumbnails And Loupe | todo | M684, M685 |  | E29 | F45 | | [M686-library-thumbnails-and-loupe.md](PLAN/MILESTONES/M686-library-thumbnails-and-loupe.md) |

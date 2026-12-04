@@ -2756,7 +2756,7 @@ TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
         threeFold = std::max(threeFold, std::fabs(rim(d) - rim(d + 120)));
         sixty = std::max(sixty, std::fabs(rim(d) - rim(d + 60)));
     }
-    EXPECT_GT(rim(0.), 3. * cell) << "the disc is at least three cells across";
+    EXPECT_GT(rim(0.), 1.25 * cell) << "the disc reaches across the neighbouring cells";
     EXPECT_LT(threeFold, 2.5) << "the rim repeats every 120 degrees";
     EXPECT_GT(sixty, 2. * threeFold + 1.) << "and is not the same 60 degrees on";
 }

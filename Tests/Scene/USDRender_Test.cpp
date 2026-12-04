@@ -1488,6 +1488,10 @@ TEST_F(USDRenderRendererTest, SceneDefaultFallsBackToNatronUtilityThenStorm)
     EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(bare, &error)) << error;
 
     // Fresh nodes, as a node keeps the renderer it resolved from its settings until they change.
+    // Natron Utility is unavailable before they exist and until every worker is idle again: a settings
+    // read the graph posts on its own, as a node is created and connected, resolves the fallback
+    // whenever it runs, and one that ran before the flag was set would be the answer asked for.
+    RenderDelegates::setUtilityUnavailableForFallback(true);
     NodePtr forcedScene = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
     NodePtr forcedUtility = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
     NodePtr forcedReader = createReader(kFixture);
@@ -1495,9 +1499,10 @@ TEST_F(USDRenderRendererTest, SceneDefaultFallsBackToNatronUtilityThenStorm)
     connectNodes(forcedReader, forcedScene, 0, true);
     connectNodes(forcedReader, forcedUtility, 0, true);
     ASSERT_TRUE(selectRenderer(rendererKnob(forcedUtility), kRenderDelegateUtilityId));
-    RenderDelegates::setUtilityUnavailableForFallback(true);
+    settleSceneJobs();
     const std::string unavailable = activeRendererOf(forcedScene, &error);
     const std::string chosen = activeRendererOf(forcedUtility, &error);
+    settleSceneJobs();
     RenderDelegates::setUtilityUnavailableForFallback(false);
     EXPECT_EQ(std::string(kRenderDelegateStormId), unavailable) << error;
     EXPECT_EQ(std::string(kRenderDelegateUtilityId), chosen) << error;

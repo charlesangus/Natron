@@ -2411,7 +2411,11 @@ TEST_F(NativeZDefocusTest, CreativeLooksSetTheirValuesAndEditingSetsCustom)
 
     ASSERT_TRUE(setKnobValue(zdefocus, kLensCreativeLook, std::string("swirlEdges")));
     const Optics::PupilTerms swirl = LensCreativeKnobs::lookValues(1).terms;
-    ASSERT_TRUE(setKnobValues(zdefocus, kLensCreativeComa, { 0.01 }));
+    KnobDoublePtr coma = std::dynamic_pointer_cast<KnobDouble>(zdefocus->getKnobByName(kLensCreativeComa));
+    ASSERT_TRUE(coma != nullptr);
+    coma->setValue(0.5, ViewSpec::all(), 0, eValueChangedReasonNatronInternalEdited, NULL);
+    EXPECT_EQ(1, look->getValue()) << "an undo, redo or project load writes the value without leaving the look";
+    coma->setValue(0.01, ViewSpec::all(), 0, eValueChangedReasonUserEdited, NULL);
     EXPECT_EQ(LensCreativeKnobs::kLookCustom, look->getValue());
     const Optics::PupilTerms edited = effect->getParams(kTime, ViewIdx(0)).traced.table.terms;
     EXPECT_EQ(0.01, edited.coma);

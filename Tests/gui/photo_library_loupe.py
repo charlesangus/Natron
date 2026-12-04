@@ -33,7 +33,7 @@ try:
     import NatronEngine
     import NatronGui
     from PySide6.QtCore import QEvent, QItemSelectionModel, QPointF, Qt, QTimer
-    from PySide6.QtGui import QAction, QColor, QImage, QKeyEvent, QMouseEvent
+    from PySide6.QtGui import QAction, QColor, QGuiApplication, QImage, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QGraphicsView, QListView,
                                    QListWidget, QMenu, QWidget)
 
@@ -107,8 +107,39 @@ try:
         require(ok, "a viewer is up")
         yield ("sleep", SETTLE_MS)
 
+        # The loupe's nodes are created out of the project (Engine/NodeMain.cpp isPartOfProject, skipped by
+        # the save in Engine/ProjectSerializationConvert.cpp and given no node graph item), but they sit in the
+        # project's collection, which getChildren() lists. The file dialog's preview nodes are listed the same way.
         def node_names():
-            return sorted(n.getScriptName() for n in app.getChildren())
+            return sorted(n.getScriptName() for n in app.getChildren()
+                          if not n.getScriptName().startswith("Natron_Photo_Loupe_"))
+
+        def viewer_samples():
+            """Colours on a grid over the first visible viewer, from a screen grab, and its size."""
+            visible = [w for w in gt.widgets_of("ViewerGL") if w.isVisible()]
+            if not visible:
+                return [], None
+            w = visible[0]
+            origin = w.mapToGlobal(w.rect().topLeft())
+            image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+            colours = []
+            for iy in range(1, 10):
+                for ix in range(1, 10):
+                    x = origin.x() + w.width() * ix // 10
+                    y = origin.y() + w.height() * iy // 10
+                    if 0 <= x < image.width() and 0 <= y < image.height():
+                        c = image.pixelColor(x, y)
+                        colours.append((c.red(), c.green(), c.blue()))
+            return colours, (w.width(), w.height())
+
+        def viewer_draws_image():
+            """True when some grid colour differs from the viewer's background (its first grid sample, the
+            margin around a fitted image), wherever the image sits in the view."""
+            colours, _size = viewer_samples()
+            if not colours:
+                return False
+            ground = colours[0]
+            return any(max(abs(a - b) for a, b in zip(c, ground)) > 8 for c in colours)
 
         project_nodes = node_names()
         project_input = viewer.getInput(0).getScriptName()
@@ -209,8 +240,10 @@ try:
         check(sizes == ["160x120"], "it has the image's own size (%r)" % sizes)
         check(py_viewer.getCompositingOperator() != wipe_op, "no wipe with one image")
         untouched("one image")
-        yield ("sleep", 1500)
-        check((gt.viewer_centre_colour() or (0, 0, 0)) != (0, 0, 0), "the Viewer draws the image")
+        ok = yield ("until", settled(viewer_draws_image), 30.0)
+        colours, view_size = viewer_samples()
+        check(ok, "the Viewer draws the image (view %r, %d grid samples, first %r, centre %r, %d distinct)"
+              % (view_size, len(colours), colours[:1], gt.viewer_centre_colour(), len(set(colours))))
         gt.shot("photo-library-loupe.png")
 
         gt.section("stepping with the arrow keys")

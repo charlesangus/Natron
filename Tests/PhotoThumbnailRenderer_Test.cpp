@@ -29,6 +29,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -143,6 +144,47 @@ protected:
         return sum / (double)(image.width() * image.height());
     }
 
+    // One line per node of the open take: plugin, script name, inputs, and a Grade's multiply, so a failed
+    // comparison shows whether the saved graph holds the Grade and where it sits.
+    static std::string describeTake(const AppInstancePtr& app)
+    {
+        NodesList nodes;
+        app->getProject()->getNodes_recursive(nodes, true);
+        std::string out;
+        for (const NodePtr& node : nodes) {
+            out += "[" + node->getPluginID() + " " + node->getScriptName_mt_safe() + " <-";
+            for (int i = 0; i < node->getNInputs(); ++i) {
+                const NodePtr input = node->getInput(i);
+                out += " " + (input ? input->getScriptName_mt_safe() : std::string("none"));
+            }
+            KnobColor* multiply = dynamic_cast<KnobColor*>(node->getKnobByName(kGradeParamMultiply).get());
+            if (multiply) {
+                out += " multiply=";
+                for (int d = 0; d < multiply->getDimension(); ++d) {
+                    out += std::to_string(multiply->getValue(d)) + (d + 1 < multiply->getDimension() ? "," : "");
+                }
+            }
+            out += "] ";
+        }
+
+        return out;
+    }
+
+    static std::string describeLibrary(const Library& library, const std::string& file)
+    {
+        std::string key;
+        std::string error;
+        PhotoThumbnailRenderer::sourceKeyOfFile(file, &key, &error);
+        std::vector<PhotoCatalog::TakeRow> takes;
+        library.catalog->takesOfImage(library.imageId, &takes);
+        std::string out = "take file " + file + " key " + (key.empty() ? error : key) + " catalog takes:";
+        for (const PhotoCatalog::TakeRow& take : takes) {
+            out += " (id " + std::to_string(take.id) + " name '" + take.name + "' latestVersion " + std::to_string(take.latestVersion) + ")";
+        }
+
+        return out;
+    }
+
     // Puts a Grade that halves the image between the take's Read and its RenderOutput and saves the take.
     void halveExposure(const Library& library)
     {
@@ -172,7 +214,10 @@ protected:
         ASSERT_TRUE(NodeCollection::connectNodes(0, source, grade));
         ASSERT_TRUE(NodeCollection::connectNodes(0, grade, output, true));
         ASSERT_EQ(std::string(), saveTake(opened));
+        savedGraph = describeTake(opened);
     }
+
+    std::string savedGraph;
 };
 } // namespace
 
@@ -191,8 +236,10 @@ TEST_F(ThumbnailRendererFixture, RendersTheTakeThroughItsGraphAndCachesIt)
     renderer.setBusyCheck([]() { return false; });
     renderer.setCatalog(library.catalog.get());
 
+    const std::string takeFile = library.image + ".v001.ntpz";
     const Outcome plain = renderOnce(renderer, library.imageId);
     ASSERT_TRUE(plain.ready) << plain.error.toStdString();
+    const std::string plainInfo = describeLibrary(library, takeFile);
     EXPECT_EQ(1, renderer.renderCount());
     const double plainLuma = meanLuma(plain.jpeg);
     EXPECT_GT(plainLuma, 0.);
@@ -210,7 +257,13 @@ TEST_F(ThumbnailRendererFixture, RendersTheTakeThroughItsGraphAndCachesIt)
     EXPECT_EQ(2, renderer.renderCount()) << "a re-saved take renders again";
     const double gradedLuma = meanLuma(graded.jpeg);
     EXPECT_GT(gradedLuma, 0.);
-    EXPECT_LT(gradedLuma, plainLuma - 10.);
+    EXPECT_LT(gradedLuma, plainLuma - 10.)
+        << "source grey is 128; plain luma " << plainLuma << ", graded luma " << gradedLuma
+        << ", render count " << renderer.renderCount()
+        << "\nbefore the Grade: " << plainInfo
+        << "\nafter the Grade:  " << describeLibrary(library, takeFile)
+        << "\ngraph saved with the Grade: " << savedGraph
+        << "\nsame jpeg as plain: " << (graded.jpeg == plain.jpeg ? "yes" : "no");
 
     renderer.setCatalog(nullptr);
     ASSERT_EQ(std::string(), library.catalog->close());

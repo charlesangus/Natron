@@ -23,7 +23,7 @@ Add the diffraction starburst to LensFlare: the Fraunhofer far field of the star
 
 ## Phase 468.1: Starburst
 
-- [ ] M468.P1.T1 — Starburst knobs and far-field texture (CPU)
+- [x] M468.P1.T1 — Starburst knobs and far-field texture (CPU)
   - files: `Engine/Nodes/Generator/LensFlare.{h,cpp}`, `Engine/Nodes/Generator/LensFlareStarburst.{h,cpp}` (new), `Tests/Native/LensFlareStarburst_Test.cpp` (new)
   - approach: Add the Starburst tab knobs and the optional input. Render the `starburstAperture` mask (M465) at `starburstResolution`, take M464's CPU power spectrum with fftshift, and build float mipmaps; cache by aperture parameters (plus the light position when parallax is non-zero).
   - verify: gtest: a 6-blade aperture's spectrum has 6-fold (12 spikes) symmetry within 1% energy per sector; a disc gives the Airy first dark ring at the analytic radius within one texel; identical parameters hit the cache.

@@ -623,6 +623,8 @@ public Q_SLOTS:
     bool saveProjectAs();
     void exportProjectAsGroup();
     void saveAndIncrVersion();
+    void versionUpTake();
+    void saveAsTake();
 
     void autoSave();
 
@@ -680,6 +682,9 @@ public Q_SLOTS:
     void openRecentFile();
 
     void onProjectNameChanged(const QString & filePath, bool modified);
+
+    /// Shows Version Up and Save As Take, and the image, take and version in the window title, while the project is a photo take.
+    void updateTakeUi();
 
     void onNodeNameChanged(const QString & name);
 

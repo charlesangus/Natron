@@ -43,12 +43,15 @@
 #include <QAction>
 #include <QApplication> // qApp
 
+#include <filesystem>
+
 #include "Engine/CLArgs.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/Image.h"
 #include "Engine/Lut.h" // floatToInt
 #include "Engine/Node.h"
 #include "Engine/OutputEffectInstance.h"
+#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/ProcessHandler.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
@@ -235,6 +238,29 @@ Gui::onProjectNameChanged(const QString & filePath,
     setWindowModified(modified);
     // http://doc.qt.io/qt-4.8/qwidget.html#windowFilePath-prop
     setWindowFilePath(filePath.isEmpty() ? QString::fromUtf8(NATRON_PROJECT_UNTITLED) : filePath);
+    updateTakeUi();
+}
+
+void
+Gui::updateTakeUi()
+{
+    if (!_imp->actionVersionUpTake || !_imp->actionSaveAsTake) {
+        return;
+    }
+    TakeName take;
+    const AppInstancePtr app = getApp();
+    const bool isTake = app && app->getCurrentTake(&take);
+    _imp->actionVersionUpTake->setVisible(isTake);
+    _imp->actionVersionUpTake->setEnabled(isTake);
+    _imp->actionSaveAsTake->setVisible(isTake);
+    _imp->actionSaveAsTake->setEnabled(isTake);
+    if (!isTake) {
+        setWindowTitle(QString());
+        return;
+    }
+    const QString image = QString::fromStdString(std::filesystem::path(take.imagePath).filename().string());
+    const QString takeLabel = take.take.empty() ? tr("main") : QString::fromStdString(take.take);
+    setWindowTitle(QString::fromUtf8("%1 - %2 - v%3[*]").arg(image).arg(takeLabel).arg(take.version, 3, 10, QLatin1Char('0')));
 }
 
 void

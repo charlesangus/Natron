@@ -83,9 +83,13 @@ isHidden(const fs::path& path)
 /// Gathers the supported files of the sources as (canonical folder, name) pairs.
 class Collector {
 public:
-    Collector(const std::set<std::string>& extensions, std::vector<std::string>& problems)
+    Collector(const std::set<std::string>& extensions, std::vector<std::string>& problems, std::vector<Source>* projectFiles = nullptr,
+              std::set<std::string>* listedFolders = nullptr, std::vector<std::string>* unlisted = nullptr)
         : _extensions(extensions)
         , _problems(problems)
+        , _projectFiles(projectFiles)
+        , _listedFolders(listedFolders)
+        , _unlisted(unlisted)
     {
     }
 
@@ -101,6 +105,10 @@ public:
             if (!addFile(path)) {
                 _problems.push_back(source + ": not a supported image");
             }
+            return;
+        }
+        if (_listedFolders) {
+            walkListed(path, recursive, source);
             return;
         }
         if (recursive) {
@@ -137,10 +145,58 @@ public:
     }
 
 private:
+    // Unlike the skipping iterators, this knows exactly which directories were listed to the end, so a caller can tell
+    // "no files here" from "could not look".
+    void walkListed(const fs::path& root, bool recursive, const std::string& source)
+    {
+        std::vector<fs::path> pending { root };
+        while (!pending.empty()) {
+            const fs::path dir = pending.back();
+            pending.pop_back();
+            std::error_code ec;
+            std::vector<fs::path> subdirs;
+            fs::directory_iterator it(dir, ec);
+            for (; !ec && it != fs::directory_iterator(); it.increment(ec)) {
+                if (isHidden(it->path())) {
+                    continue;
+                }
+                std::error_code tec;
+                const fs::file_status status = it->symlink_status(tec);
+                if (tec) {
+                    continue;
+                }
+                if (fs::is_directory(status)) {
+                    if (recursive) {
+                        subdirs.push_back(it->path());
+                    }
+                } else if (it->is_regular_file(tec)) {
+                    addFile(it->path());
+                }
+            }
+            if (ec) {
+                const std::string message = dir.string() + ": " + ec.message();
+                if (dir == root) {
+                    _problems.push_back(source + ": " + ec.message());
+                } else {
+                    _unlisted->push_back(message);
+                }
+                continue;
+            }
+            std::error_code cec;
+            const fs::path canonical = fs::canonical(dir, cec);
+            if (!cec) {
+                _listedFolders->insert(canonical.string());
+            }
+            pending.insert(pending.end(), subdirs.begin(), subdirs.end());
+        }
+    }
+
     bool addFile(const fs::path& file)
     {
         const std::string filename = file.filename().string();
-        if (!_extensions.count(lowerExtension(filename))) {
+        const std::string extension = lowerExtension(filename);
+        const bool projectFile = _projectFiles && extension == "ntpz";
+        if (!projectFile && !_extensions.count(extension)) {
             return false;
         }
         const std::string parent = file.parent_path().string();
@@ -154,7 +210,7 @@ private:
             _problems.push_back(file.string() + ": cannot resolve its folder");
             return true;
         }
-        _sources.push_back(Source { it->second, filename });
+        (projectFile ? *_projectFiles : _sources).push_back(Source { it->second, filename });
         return true;
     }
 
@@ -162,6 +218,9 @@ private:
     std::vector<std::string>& _problems;
     std::map<std::string, std::string> _canonicalFolders;
     std::vector<Source> _sources;
+    std::vector<Source>* _projectFiles;
+    std::set<std::string>* _listedFolders;
+    std::vector<std::string>* _unlisted;
 };
 
 /// Copies source into folder under its own name or the first free name with a _N suffix, and
@@ -259,16 +318,25 @@ PhotoImport::supportedExtensions()
 }
 
 std::string
-PhotoImport::listImageFiles(const std::string& folder, bool recursive, std::vector<std::pair<std::string, std::string>>* files)
+PhotoImport::listImageFiles(const std::string& folder, bool recursive, std::vector<std::pair<std::string, std::string>>* files,
+                            std::vector<std::pair<std::string, std::string>>* projectFiles, std::set<std::string>* listedFolders,
+                            std::vector<std::string>* unlisted)
 {
     files->clear();
+    std::vector<Source> projects;
     const std::vector<std::string> extensionList = supportedExtensions();
     const std::set<std::string> extensions(extensionList.begin(), extensionList.end());
     std::vector<std::string> problems;
-    Collector collector(extensions, problems);
+    Collector collector(extensions, problems, projectFiles ? &projects : nullptr, listedFolders, unlisted);
     collector.addSource(folder, recursive);
     for (const Source& source : collector.take()) {
         files->emplace_back(source.folder, source.filename);
+    }
+    if (projectFiles) {
+        projectFiles->clear();
+        for (const Source& source : projects) {
+            projectFiles->emplace_back(source.folder, source.filename);
+        }
     }
     return problems.empty() ? std::string() : problems.front();
 }

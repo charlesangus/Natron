@@ -505,6 +505,16 @@ Gui::createMenuActions()
     _imp->actionSaveAndIncrementVersion = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionSaveAndIncrVersion, kShortcutDescActionSaveAndIncrVersion, this);
     QObject::connect( _imp->actionSaveAndIncrementVersion, SIGNAL(triggered()), this, SLOT(saveAndIncrVersion()) );
 
+    _imp->actionVersionUpTake = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionVersionUpTake, kShortcutDescActionVersionUpTake, this);
+    _imp->actionVersionUpTake->setVisible(false);
+    _imp->actionVersionUpTake->setEnabled(false);
+    QObject::connect(_imp->actionVersionUpTake, SIGNAL(triggered()), this, SLOT(versionUpTake()));
+
+    _imp->actionSaveAsTake = new ActionWithShortcut(kShortcutGroupGlobal, kShortcutIDActionSaveAsTake, kShortcutDescActionSaveAsTake, this);
+    _imp->actionSaveAsTake->setVisible(false);
+    _imp->actionSaveAsTake->setEnabled(false);
+    QObject::connect(_imp->actionSaveAsTake, SIGNAL(triggered()), this, SLOT(saveAsTake()));
+
     // Window shortcuts on this Gui's own windows, like the color trackball action below: with two
     // projects open, two application shortcuts on Ctrl+Z would be ambiguous and neither would
     // fire. registerFloatingWindow() adds them to each floating pane so it undoes its own project.
@@ -738,6 +748,8 @@ Gui::createMenuActions()
     _imp->menuFile->addAction(_imp->actionSave_project);
     _imp->menuFile->addAction(_imp->actionSaveAs_project);
     _imp->menuFile->addAction(_imp->actionSaveAndIncrementVersion);
+    _imp->menuFile->addAction(_imp->actionVersionUpTake);
+    _imp->menuFile->addAction(_imp->actionSaveAsTake);
     _imp->menuFile->addAction(_imp->actionExportAsGroup);
     _imp->menuFile->addSeparator();
     _imp->menuFile->addAction(_imp->actionExit);

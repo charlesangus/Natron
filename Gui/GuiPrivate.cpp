@@ -148,6 +148,8 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , actionSaveAs_project(0)
     , actionExportAsGroup(0)
     , actionSaveAndIncrementVersion(0)
+    , actionVersionUpTake(0)
+    , actionSaveAsTake(0)
     , actionPreferences(0)
     , actionExit(0)
     , actionProject_settings(0)

@@ -29,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -55,7 +56,7 @@ NATRON_NAMESPACE_ENTER
 class PhotoCatalog {
 public:
     /// Bumped whenever the schema changes; a catalog with another version is refused, not migrated.
-    static constexpr int kSchemaVersion = 1;
+    static constexpr int kSchemaVersion = 2;
 
     /// Including the dot.
     static const char* extension();
@@ -161,6 +162,9 @@ public:
         std::size_t markedMissing = 0;
         std::size_t restored = 0; ///< missing images whose file is back
         std::size_t sidecarNewer = 0; ///< images newly flagged sidecar_newer
+        std::size_t takesAdded = 0; ///< take rows created for project files found beside an image
+        std::size_t takesUpdated = 0; ///< take rows whose latest version or latest file's mtime changed
+        std::size_t takesRemoved = 0; ///< take rows whose project files are all gone
         std::vector<std::string> problems; ///< "path: message" for unlistable folders and unreadable files
     };
 
@@ -168,6 +172,10 @@ public:
     /// folder paths, as stored). New supported files are added; images whose file is gone get
     /// missing=1 (rows are never deleted) and lose it when the file returns; an image whose sidecar
     /// is newer than sidecar_mtime_read, or has appeared since none was read, gets sidecar_newer=1.
+    /// The take rows of every present image then follow the project files beside it (listTakes):
+    /// added, set to the highest version found, or removed with their thumbnails when no file is
+    /// left; a changed version or a changed mtime of the latest file also clears the take's
+    /// thumbnails. A folder that could not be listed is left alone, and so are missing images.
     /// Flag updates run in one transaction; new files are then added by an import in place, in
     /// its own transactions. One hold covers both steps, so nothing else may use the catalog
     /// meanwhile.
@@ -197,6 +205,7 @@ public:
         eFieldKeywords = 1u << 5,
         eFieldSidecarState = 1u << 6, ///< sidecar_mtime_read and sidecar_newer
         eFieldLocation = 1u << 7, ///< latitude, longitude and altitude
+        eFieldTakes = 1u << 8, ///< a take was added or its latest version changed; ids are the image's
     };
 
     struct Change {
@@ -254,8 +263,32 @@ public:
     /// with no readable sidecar is a failure and keeps its fields.
     std::string readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult* result = nullptr);
 
+    /// The absolute path of an image's file, empty in *path when the id is unknown.
+    std::string imagePath(std::int64_t imageId, std::string* path);
+
+    /// Records that the named take of an image has files up to latestVersion: adds the row, or
+    /// sets latest_version of the existing one and leaves its rating, pick and label. The main
+    /// take is the row with an empty name. dropThumbnails also clears the take's cached thumbnails in the same
+    /// transaction. Notifies one eImage change of eFieldTakes for the image.
+    /// *takeId, when given, receives the row's id.
+    std::string setTakeLatestVersion(std::int64_t imageId, const std::string& takeName, int latestVersion, std::int64_t* takeId = nullptr, bool dropThumbnails = false);
+
+    /// The id of the image whose file is at path (absolute, in the catalog's canonical folder
+    /// form); 0 in *imageId, and no error, when the catalog does not hold it.
+    std::string imageIdForPath(const std::string& path, std::int64_t* imageId);
+
+    /// Drops the cached thumbnails of a take, so the next request renders from its latest
+    /// version. A take with no row or no thumbnails is not an error.
+    std::string invalidateTakeThumbnails(std::int64_t imageId, const std::string& takeName);
+
 private:
     struct KeywordLinker;
+
+    /// The take step of rescan, under the hold rescan already has: brings the take rows of the
+    /// present images under listedRoots in line with projectFilesByFolder (file names found per
+    /// catalog folder path). Counts into out and appends the ids of the images that changed.
+    std::string syncTakes(const std::vector<std::string>& listedRoots, const std::set<std::string>& listedFolders, const std::map<std::string, std::vector<std::string>>& projectFilesByFolder, RescanResult& out,
+                          std::vector<std::int64_t>* changed);
 
     /// A prepared statement that finalizes itself. The first failure is kept in error().
     class Statement {

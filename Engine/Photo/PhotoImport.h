@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <ctime>
 #include <functional>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
@@ -125,8 +126,13 @@ public:
 
     /// Every supported image in folder (and its subfolders when recursive, hidden entries skipped),
     /// as canonical folder and file name pairs, sorted. Empty on success; otherwise why the folder
-    /// could not be listed.
-    static std::string listImageFiles(const std::string& folder, bool recursive, std::vector<std::pair<std::string, std::string>>* files);
+    /// could not be listed. A non-null projectFiles receives the take project files (".ntpz") met
+    /// on the same walk, as folder and file name pairs, unsorted. A non-null listedFolders (which needs a
+    /// non-null unlisted) receives the canonical folders listed to the end; subfolders that could not be
+    /// listed are described in unlisted instead of being skipped silently.
+    static std::string listImageFiles(const std::string& folder, bool recursive, std::vector<std::pair<std::string, std::string>>* files,
+                                      std::vector<std::pair<std::string, std::string>>* projectFiles = nullptr,
+                                      std::set<std::string>* listedFolders = nullptr, std::vector<std::string>* unlisted = nullptr);
 
     /// An empty string when the template only uses known fields and stays under the destination.
     static std::string checkDateTemplate(const std::string& dateTemplate);

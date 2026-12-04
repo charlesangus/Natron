@@ -1305,6 +1305,7 @@ ZDefocus::initializeKnobs()
     _tracedLensKnobs.setPreviewSettings([this](const KnobReader& reader) { return lensPreview(reader); });
 
     _bokehKnobs.addLensKnobs(this, page);
+    _creativeKnobs.addKnobs(this, page);
     refreshLensKnobs();
 
     KnobDoublePtr thresholdKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Threshold"));
@@ -1458,6 +1459,7 @@ ZDefocus::getParams(double time,
     }
     if ((params.shape.shape != BokehShape::Image) && _tracedLensKnobs.traced(reader)) {
         _tracedLensKnobs.read(reader, &params.traced, pixelAspect);
+        _creativeKnobs.apply(reader, &params.traced);
         LensTrace::LensTableParams& table = params.traced.table;
         if (filmbackOffset) {
             table.focalLengthMm = dof.focalLength;
@@ -1512,6 +1514,7 @@ ZDefocus::lensPreview(const KnobReader& reader) const
     }
     // The node reads its traced lens only under a traced Lens Model; the browser previews one under any.
     _tracedLensKnobs.read(reader, &preview->settings, pixelAspect);
+    _creativeKnobs.apply(reader, &preview->settings);
     tracedTableGeometry(params.dof, diagonal, &preview->settings.table);
 
     return preview;
@@ -3101,6 +3104,7 @@ ZDefocus::onEffectCreated(bool /*mayCreateFileDialog*/,
 void
 ZDefocus::onKnobsLoaded()
 {
+    refreshLensKnobs();
     refreshFilmFormat();
     refreshFocusMethod();
 }
@@ -3145,6 +3149,9 @@ ZDefocus::knobChanged(KnobI* k,
     if ((focusMethod && (k == focusMethod.get())) || (mode && (k == mode.get()))) {
         refreshFocusMethod();
 
+        return true;
+    }
+    if (_creativeKnobs.knobChanged(k, reason)) {
         return true;
     }
     if (_tracedLensKnobs.knobChanged(k)) {
@@ -3277,7 +3284,8 @@ ZDefocus::refreshLensKnobs()
 {
     KnobChoicePtr type = _kernelType.lock();
 
-    _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
+    const bool traced = _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
+    _creativeKnobs.refresh(this, traced);
 }
 
 NATRON_NAMESPACE_EXIT

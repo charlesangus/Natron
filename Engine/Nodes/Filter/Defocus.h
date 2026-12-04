@@ -39,6 +39,7 @@
 #include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/BokehKnobs.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
+#include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
@@ -345,6 +346,7 @@ private:
     TracedLensError _lensError;
 
     BokehKnobs _bokehKnobs;
+    LensCreativeKnobs _creativeKnobs;
     Optics::ApertureKnobs _apertureKnobs;
 
     struct ShapeCache;

@@ -60,6 +60,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/Defocus.h"
+#include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Filter/LensTableCache.h"
 #include "Engine/Nodes/Filter/TracedLens.h"
@@ -2350,4 +2351,68 @@ TEST_F(NativeZDefocusTest, LensCoverageScalesTheFieldRadiusOfTheTracedKernels)
 
     // Coverage 2 at half the field radius reads what coverage 1 does at the full one.
     EXPECT_TRUE(same(corner, runsAt(wide, aberration(2.), 3, 0), 1e-6));
+}
+
+TEST_F(NativeZDefocusTest, CreativeKnobsDefaultToNeutralTerms)
+{
+    NodePtr source = makeConstant(kWindow, { 0., 0., 0., 1. });
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+
+    ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
+    EXPECT_TRUE(params.traced.table.terms.neutral());
+    EXPECT_FALSE(params.traced.flipInternals);
+    EXPECT_FALSE(params.traced.table.colour);
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kLensCreativeCaGreenMagenta, { 0.05 }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kLensCreativeLobes, { 0.02 }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kLensCreativeLobeAngle, { 90. }));
+    ASSERT_TRUE(setKnobValues(zdefocus, kLensCreativeFlipInternals, { 1. }));
+    params = effect->getParams(kTime, ViewIdx(0));
+    EXPECT_EQ(0.05, params.traced.table.terms.caGreenMagenta);
+    EXPECT_EQ(0.02, params.traced.table.terms.lobes);
+    EXPECT_NEAR(1.5707963267948966, params.traced.table.terms.lobeAngle, 1e-12);
+    EXPECT_TRUE(params.traced.flipInternals);
+    EXPECT_TRUE(params.traced.table.colour) << "a colour offset traces each channel";
+}
+
+TEST_F(NativeZDefocusTest, CreativeLooksSetTheirValuesAndEditingSetsCustom)
+{
+    NodePtr source = makeConstant(kWindow, { 0., 0., 0., 1. });
+    NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 5., 0.);
+    ASSERT_TRUE(bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+    const ZDefocus* effect = dynamic_cast<const ZDefocus*>(zdefocus->getEffectInstance().get());
+    ASSERT_TRUE(effect != nullptr);
+    KnobChoicePtr look = std::dynamic_pointer_cast<KnobChoice>(zdefocus->getKnobByName(kLensCreativeLook));
+    ASSERT_TRUE(look != nullptr);
+    ASSERT_EQ(LensCreativeKnobs::lookCount(), (int)look->getEntries_mt_safe().size());
+
+    for (int index = 1; index < LensCreativeKnobs::lookCount(); ++index) {
+        ASSERT_TRUE(setKnobValue(zdefocus, kLensCreativeLook, std::string(LensCreativeKnobs::lookId(index))));
+        const Optics::PupilTerms expected = LensCreativeKnobs::lookValues(index).terms;
+        const Optics::PupilTerms got = effect->getParams(kTime, ViewIdx(0)).traced.table.terms;
+        EXPECT_EQ(expected.impression, got.impression) << LensCreativeKnobs::lookId(index);
+        EXPECT_EQ(expected.impressionPower, got.impressionPower) << LensCreativeKnobs::lookId(index);
+        EXPECT_EQ(expected.coma, got.coma) << LensCreativeKnobs::lookId(index);
+        EXPECT_EQ(expected.astigmatism, got.astigmatism) << LensCreativeKnobs::lookId(index);
+        EXPECT_EQ(expected.zonalRipple, got.zonalRipple) << LensCreativeKnobs::lookId(index);
+        EXPECT_EQ(expected.rippleRings, got.rippleRings) << LensCreativeKnobs::lookId(index);
+        EXPECT_EQ(expected.lobes, got.lobes) << LensCreativeKnobs::lookId(index);
+        EXPECT_EQ(expected.lobeCount, got.lobeCount) << LensCreativeKnobs::lookId(index);
+        EXPECT_EQ(expected.caGreenMagenta, got.caGreenMagenta) << LensCreativeKnobs::lookId(index);
+        EXPECT_EQ(expected.caRedBlue, got.caRedBlue) << LensCreativeKnobs::lookId(index);
+        EXPECT_EQ(index, look->getValue()) << "choosing a look leaves the menu on it";
+    }
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kLensCreativeLook, std::string("swirlEdges")));
+    const Optics::PupilTerms swirl = LensCreativeKnobs::lookValues(1).terms;
+    ASSERT_TRUE(setKnobValues(zdefocus, kLensCreativeComa, { 0.01 }));
+    EXPECT_EQ(LensCreativeKnobs::kLookCustom, look->getValue());
+    const Optics::PupilTerms edited = effect->getParams(kTime, ViewIdx(0)).traced.table.terms;
+    EXPECT_EQ(0.01, edited.coma);
+    EXPECT_EQ(swirl.astigmatism, edited.astigmatism) << "the other values stay";
 }

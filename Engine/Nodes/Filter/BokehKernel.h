@@ -171,6 +171,8 @@ struct BokehTracedParams {
     // so that a caller's halo holds it whatever the lens.
     int maxHaloX = std::numeric_limits<int>::max();
     int maxHaloY = std::numeric_limits<int>::max();
+    // Turns the finished kernel half a turn about its centre, flipping swirl and cat-eye asymmetry.
+    bool flipInternals = false;
 };
 
 /**

@@ -47,6 +47,9 @@ namespace Optics {
         double lobeCount = 3.;
         double lobePower = 3.;
         double lobeAngle = 0.;
+        // Turns lobeAngle towards the direction of the frame centre as the field radius grows: a lobe
+        // points at the centre at the corner, and lobeAngle holds at the centre.
+        bool lobesFaceCenter = false;
         // Green's offset from the red and blue pair, and red's from blue's, split evenly.
         double caGreenMagenta = 0.;
         double caRedBlue = 0.;
@@ -55,7 +58,7 @@ namespace Optics {
         {
             return impression == o.impression && impressionPower == o.impressionPower && coma == o.coma && astigmatism == o.astigmatism
                 && fieldCurvature == o.fieldCurvature && zonalRipple == o.zonalRipple && rippleRings == o.rippleRings && lobes == o.lobes
-                && lobeCount == o.lobeCount && lobePower == o.lobePower && lobeAngle == o.lobeAngle && caGreenMagenta == o.caGreenMagenta
+                && lobeCount == o.lobeCount && lobePower == o.lobePower && lobeAngle == o.lobeAngle && lobesFaceCenter == o.lobesFaceCenter && caGreenMagenta == o.caGreenMagenta
                 && caRedBlue == o.caRedBlue;
         }
         bool operator!=(const PupilTerms& o) const { return !(*this == o); }

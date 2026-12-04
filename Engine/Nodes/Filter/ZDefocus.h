@@ -42,6 +42,7 @@
 #include "Engine/Nodes/Filter/BokehKnobs.h"
 #include "Engine/Nodes/Filter/DepthOfField.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
+#include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
@@ -522,6 +523,7 @@ private:
     KnobDoubleWPtr _highlightRolloff;
     KnobChoiceWPtr _output;
     BokehKnobs _bokehKnobs;
+    LensCreativeKnobs _creativeKnobs;
     Optics::ApertureKnobs _apertureKnobs;
     TracedLensKnobs _tracedLensKnobs;
     TracedLensError _lensError;

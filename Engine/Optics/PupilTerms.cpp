@@ -18,6 +18,7 @@
 
 #include "Engine/Optics/PupilTerms.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace Natron {
@@ -50,7 +51,14 @@ namespace Optics {
             dz += zonalRipple * std::sin(2. * 3.14159265358979323846 * rippleRings * r * r);
         }
         if (lobes != 0.) {
-            dz += lobes * std::pow(r, lobePower) * std::cos(lobeCount * (phi - lobeAngle));
+            double angle = lobeAngle;
+            if (lobesFaceCenter) {
+                const double pi = 3.14159265358979323846;
+                double turn = pi - angle;
+                turn -= 2. * pi * std::floor((turn + pi) / (2. * pi));
+                angle += std::min(h, 1.) * turn;
+            }
+            dz += lobes * std::pow(r, lobePower) * std::cos(lobeCount * (phi - angle));
         }
         if (channel == 1) {
             dz += caGreenMagenta;

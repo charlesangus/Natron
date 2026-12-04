@@ -40,17 +40,11 @@ UTILITY_ID = "HdNatronUtilityRendererPlugin"
 LIT_SUM = 12
 # The 2D card sits between the front cards (view depths 7 and 7.5) and the cube (12).
 CARD_DEPTH = 9.0
-# Fractions (u from the left, v from the top) of the project format, from the camera's projection:
-# focal length 24 and aperture 36 x 20.25 put the front cards at u 0.26..0.55 (red) and 0.46..0.72
-# (blue), v 0.25..0.75, the cube at u 0.11..0.89, v 0.10..0.90 and the Rectangle at u 0.15..0.85,
-# v 0.35..0.65.
-REGIONS = {
-    "cube_only": (0.5, 0.2),
-    "card_over_cube": (0.2, 0.5),
-    "red_front": (0.35, 0.5),
-    "blue_front": (0.64, 0.5),
-    "overlap": (0.5, 0.5),
-}
+# Sample positions are not derived from the camera: locate_regions finds them in the rendered image itself.
+# The cube is the yellow band; the front cards lie between its two visible ends, the red one in the left
+# three fifths and the blue one in the right three fifths of the cards' span (they overlap in the middle
+# fifth: x -2.5..0.5 and -0.5..2.5), at fractions CARD_SPAN of that span.
+CARD_SPAN = {"red_front": 0.2, "overlap": 0.5, "blue_front": 0.8}
 CARD_RECT = (0.15, 0.35, 0.85, 0.65)
 MIN_STEP = 25
 MAX_COMPACT_DIFF = 0.02
@@ -229,8 +223,82 @@ try:
                 count += 1
         return tuple(t / float(count) for t in total) if count else (0.0, 0.0, 0.0)
 
-    def sample_all(image):
-        return dict((name, sample(image, u, v)) for name, (u, v) in REGIONS.items())
+    def sample_at(image, x, y, radius=3):
+        """Mean (r, g, b) of the pixels within radius of the pixel (x, y)."""
+        return sample(image, (x + 0.5) / image.width(), (y + 0.5) / image.height(), radius)
+
+    def sample_all(image, regions):
+        return dict((name, sample_at(image, x, y)) for name, (x, y) in regions.items())
+
+    def rgb(image, x, y):
+        p = image.pixel(x, y)
+        return (p >> 16) & 255, (p >> 8) & 255, p & 255
+
+    def is_yellow(c):
+        return c[0] > 100 and c[1] > 100 and abs(c[0] - c[1]) < 45 and c[2] < min(c[0], c[1]) * 0.6
+
+    def is_green(c):
+        return c[1] > 120 and c[0] < 60 and c[1] > c[2] + 60
+
+    def bbox_of(image, test, min_row, min_col):
+        """(x0, y0, x1, y1) spanned by rows holding min_row matching pixels and columns holding min_col, or None."""
+        rows = [0] * image.height()
+        cols = [0] * image.width()
+        for y in range(image.height()):
+            for x in range(image.width()):
+                if test(rgb(image, x, y)):
+                    rows[y] += 1
+                    cols[x] += 1
+        ys = [y for y, n in enumerate(rows) if n >= min_row]
+        xs = [x for x, n in enumerate(cols) if n >= min_col]
+        return (xs[0], ys[0], xs[-1], ys[-1]) if xs and ys else None
+
+    def run_end(image, y, x, step, test, need=5):
+        """First x from x, moving by step along row y, where need pixels in a row fail test."""
+        misses = 0
+        while 0 <= x < image.width():
+            misses = 0 if test(rgb(image, x, y)) else misses + 1
+            if misses >= need:
+                return x - step * (need - 1)
+            x += step
+        return x - step
+
+    def locate_regions(image):
+        """Sample points (x, y in pixels of image) found from the flat deep render itself: the yellow cube's
+        bounding box, the stretch of the cube's middle row between its two visible ends (where the two cards
+        lie) and fractions of that stretch. Returns (regions, geometry) or None."""
+        box = bbox_of(image, is_yellow, 20, 10)
+        if box is None:
+            return None
+        yx0, yy0, yx1, yy1 = box
+        ym = (yy0 + yy1) // 2
+        cx0 = run_end(image, ym, yx0, 1, is_yellow)
+        cx1 = run_end(image, ym, yx1, -1, is_yellow)
+        if cx1 - cx0 < 40:
+            return None
+        regions = dict((name, (int(round(cx0 + f * (cx1 - cx0))), ym)) for name, f in CARD_SPAN.items())
+        stub = (yx0 + cx0) // 2
+        regions["card_over_cube"] = (stub, ym)
+        regions["cube_only"] = (stub, yy0 + int(0.08 * (yy1 - yy0)))
+        return regions, {"cube": box, "cards_x": (cx0, cx1), "mid_row": ym}
+
+    def locate_green(image, regions, geometry):
+        """The 2D card's bounding box in the merged image (its fully green pixels), and the two regions that
+        depend on it: card_over_cube inside it over the cube's left end, cube_only on the cube above it."""
+        box = bbox_of(image, is_green, 20, 10)
+        if box is None:
+            return None
+        gx0, gy0, gx1, gy1 = box
+        yx0, yy0, yx1, yy1 = geometry["cube"]
+        cx0 = geometry["cards_x"][0]
+        out = dict(regions)
+        stub = (max(yx0, gx0) + cx0) // 2
+        out["card_over_cube"] = (stub, geometry["mid_row"])
+        out["cube_only"] = (stub, (yy0 + gy0) // 2)
+        return out, box
+
+    def where(regions, name):
+        return "at (%d, %d)" % regions[name]
 
     def fmt(c):
         return "(%.0f, %.0f, %.0f)" % c
@@ -272,7 +340,7 @@ try:
 
     def view(viewer, node, filename):
         """Connects the viewer to node, waits for it to settle, saves the viewer's screenshot, and
-        returns (colours at REGIONS, pixels of the format's area), or None."""
+        returns (the format's area image, its pixels), or None."""
         viewer.disconnectInput(0)
         yield ("sleep", 300)
         require(viewer.connectInput(0, node), "connect Viewer1 to %s" % node.getScriptName())
@@ -287,9 +355,7 @@ try:
         path = os.path.join(OUT, filename)
         image.save(path)
         report("SHOT " + path)
-        colours = sample_all(area)
-        report("NOTE %s regions %s" % (filename, dict((k, fmt(c)) for k, c in colours.items())))
-        return colours, pixels(area)
+        return area, pixels(area)
 
     def messages(*nodes):
         out = []
@@ -365,43 +431,56 @@ try:
         problems = messages(render, settings, flat_render)
         check(not any("error" in p.lower() for p in problems), "the deep render and its DeepToImage carry no error (%r)" % problems)
         require(flat is not None, "the deep render is on screen")
-        f, flat_pixels = flat
+        flat_area, flat_pixels = flat
+        located = locate_regions(flat_area)
+        require(located is not None, "the yellow cube and the cards' span are found in the deep render (area %dx%d)"
+                % (flat_area.width(), flat_area.height()))
+        regions, geometry = located
+        report("NOTE located in the %dx%d area: %s, positions %s" % (flat_area.width(), flat_area.height(), geometry, regions))
+        f = sample_all(flat_area, regions)
         report("NOTE deep render alone: %s" % dict((k, fmt(c)) for k, c in f.items()))
         cube = f["cube_only"]
         check(cube[0] > MIN_STEP and cube[1] > MIN_STEP and cube[0] > cube[2] + MIN_STEP and cube[1] > cube[2] + MIN_STEP,
-              "the deep render shows the opaque yellow cube where nothing is in front of it %s" % fmt(cube))
+              "the deep render shows the opaque yellow cube where nothing is in front of it %s %s" % (fmt(cube), where(regions, "cube_only")))
         check(f["red_front"][0] > f["red_front"][2] + MIN_STEP and f["red_front"][0] > cube[0] - MIN_STEP and f["red_front"][1] < cube[1] - MIN_STEP,
-              "the red card over the cube shows red through it, less green than the cube alone %s vs %s" % (fmt(f["red_front"]), fmt(cube)))
+              "the red card over the cube shows red through it, less green than the cube alone %s vs %s %s" % (fmt(f["red_front"]), fmt(cube), where(regions, "red_front")))
         check(f["blue_front"][2] > cube[2] + MIN_STEP and f["blue_front"][0] < cube[0] - MIN_STEP,
-              "the blue card over the cube adds blue and loses red %s vs %s" % (fmt(f["blue_front"]), fmt(cube)))
+              "the blue card over the cube adds blue and loses red %s vs %s %s" % (fmt(f["blue_front"]), fmt(cube), where(regions, "blue_front")))
         check(f["overlap"][2] > cube[2] + MIN_STEP and f["overlap"][0] > f["blue_front"][0] + MIN_STEP // 2,
-              "where the cards overlap both colours show %s" % fmt(f["overlap"]))
+              "where the cards overlap both colours show %s %s" % (fmt(f["overlap"]), where(regions, "overlap")))
 
         section("merge with a 2D card")
         merged = yield from view(viewer, flat_merge, "m286-deep-merge.png")
         problems = messages(merge, from_image, card, flat_merge)
         check(not any("error" in p.lower() for p in problems), "DeepMerge, DeepFromImage and DeepToImage carry no error (%r)" % problems)
         require(merged is not None, "the merged image is on screen")
-        m, _ = merged
+        merged_area, _ = merged
+        found = locate_green(merged_area, regions, geometry)
+        require(found is not None, "the green 2D card is found in the merged image")
+        mregions, green_box = found
+        report("NOTE green card box %s, merge positions %s" % (green_box, mregions))
+        m = sample_all(merged_area, mregions)
+        report("NOTE merged: %s" % dict((k, fmt(c)) for k, c in m.items()))
         green = m["card_over_cube"]
         check(green[1] > 200 and green[0] < MIN_STEP * 2 and green[2] < MIN_STEP * 2,
-              "the card in front of the opaque cube hides it and shows its own green %s" % fmt(green))
+              "the card in front of the opaque cube hides it and shows its own green %s %s" % (fmt(green), where(mregions, "card_over_cube")))
         check(m["cube_only"][0] > MIN_STEP and m["cube_only"][0] > m["cube_only"][2] + MIN_STEP and m["cube_only"][1] > m["cube_only"][2] + MIN_STEP,
-              "outside the card the cube still shows %s" % fmt(m["cube_only"]))
-        check(m["cube_only"][0] > green[0] + MIN_STEP, "cube-only area has more red than the card over the cube")
+              "outside the card the cube still shows %s %s" % (fmt(m["cube_only"]), where(mregions, "cube_only")))
+        check(m["cube_only"][0] > green[0] + MIN_STEP, "cube-only area has more red than the card over the cube %s vs %s %s %s"
+              % (fmt(m["cube_only"]), fmt(green), where(mregions, "cube_only"), where(mregions, "card_over_cube")))
         red = m["red_front"]
         check(red[0] > green[0] + MIN_STEP and red[1] < green[1] - MIN_STEP and red[1] > MIN_STEP,
-              "the red card in front of the 2D card tints it red and still lets green through %s vs %s" % (fmt(red), fmt(green)))
+              "the red card in front of the 2D card tints it red and still lets green through %s vs %s %s" % (fmt(red), fmt(green), where(mregions, "red_front")))
         blue = m["blue_front"]
         check(blue[2] > green[2] + MIN_STEP and blue[1] < green[1] - MIN_STEP and blue[1] > MIN_STEP,
-              "the blue card in front of the 2D card tints it blue and still lets green through %s vs %s" % (fmt(blue), fmt(green)))
+              "the blue card in front of the 2D card tints it blue and still lets green through %s vs %s %s" % (fmt(blue), fmt(green), where(mregions, "blue_front")))
         both = m["overlap"]
         check(both[0] > green[0] + MIN_STEP // 2 and both[2] > green[2] + MIN_STEP // 2,
-              "in the overlap both cards' colours show over the 2D card %s" % fmt(both))
+              "in the overlap both cards' colours show over the 2D card %s %s" % (fmt(both), where(mregions, "overlap")))
         check(both[1] < red[1] and both[1] < blue[1] and both[1] > 0,
-              "in the overlap the 2D card's green is weakest (%.0f vs %.0f and %.0f)" % (both[1], red[1], blue[1]))
+              "in the overlap the 2D card's green is weakest (%.0f vs %.0f and %.0f) %s" % (both[1], red[1], blue[1], where(mregions, "overlap")))
         check(both[2] < blue[2] - 10,
-              "the red card in front of the blue one attenuates the blue behind it (%.0f vs %.0f)" % (both[2], blue[2]))
+              "the red card in front of the blue one attenuates the blue behind it (%.0f vs %.0f) %s" % (both[2], blue[2], where(mregions, "overlap")))
 
         section("compaction")
         compact.getParam("maxSamples").setValue(2)
@@ -412,7 +491,8 @@ try:
         problems = messages(compact, flat_compact)
         check(not any("error" in p.lower() for p in problems), "DeepCompact carries no error (%r)" % problems)
         require(compacted is not None, "the compacted flatten is on screen")
-        c, compact_pixels = compacted
+        compact_area, compact_pixels = compacted
+        c = sample_all(compact_area, regions)
         d = mean_difference(compact_pixels, flat_pixels)
         check(d is not None and d < MAX_COMPACT_DIFF,
               "Max Samples 2 flattens close to the uncompacted render (mean difference %s over lit pixels, wanted < %.2f)"
@@ -420,7 +500,7 @@ try:
         for name in ("overlap", "red_front", "blue_front", "cube_only"):
             worst = max(abs(a - b) for a, b in zip(c[name], f[name]))
             check(worst < MAX_COMPACT_OVERLAP,
-                  "compacted and uncompacted agree in %s (%s vs %s)" % (name, fmt(c[name]), fmt(f[name])))
+                  "compacted and uncompacted agree in %s (%s vs %s) %s" % (name, fmt(c[name]), fmt(f[name]), where(regions, name)))
         info = compact.getParam("info")
         report("NOTE DeepCompact info %r" % (info.get() if info is not None else None))
 

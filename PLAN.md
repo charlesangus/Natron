@@ -772,8 +772,8 @@ future core work has solid ground to build on.
 | M682 | Photo Catalog Core | done | M681 | natron-executor-7 | E29 | F45 | | [M682-photo-catalog-core.md](PLAN/MILESTONES/M682-photo-catalog-core.md) |
 | M683 | Render Output Node | done | - | natron-executor-7 | E29 | F45 | | [M683-render-output-node.md](PLAN/MILESTONES/M683-render-output-node.md) |
 | M684 | Versioned Photo Takes | done | M682, M683 | natron-executor-7 | E29 | F45 | | [M684-versioned-photo-takes.md](PLAN/MILESTONES/M684-versioned-photo-takes.md) |
-| M685 | Library Panel Grid And Culling | doing | M682 | natron-executor-7 | E29 | F45 | | [M685-library-panel-grid-and-culling.md](PLAN/MILESTONES/M685-library-panel-grid-and-culling.md) |
-| M686 | Library Thumbnails And Loupe | todo | M684, M685 |  | E29 | F45 | | [M686-library-thumbnails-and-loupe.md](PLAN/MILESTONES/M686-library-thumbnails-and-loupe.md) |
+| M685 | Library Panel Grid And Culling | done | M682 | natron-executor-7 | E29 | F45 | | [M685-library-panel-grid-and-culling.md](PLAN/MILESTONES/M685-library-panel-grid-and-culling.md) |
+| M686 | Library Thumbnails And Loupe | doing | M684, M685 | natron-executor-7 | E29 | F45 | | [M686-library-thumbnails-and-loupe.md](PLAN/MILESTONES/M686-library-thumbnails-and-loupe.md) |
 | M687 | Library Filters And Collections | todo | M685 |  | E29 | F45 | | [M687-library-filters-and-collections.md](PLAN/MILESTONES/M687-library-filters-and-collections.md) |
 | M688 | Keyword And Metadata Editor | todo | M685 |  | E29 | F45 | | [M688-keyword-and-metadata-editor.md](PLAN/MILESTONES/M688-keyword-and-metadata-editor.md) |
 | M689 | Photo Batch Export Presets | todo | M683, M684, M685 |  | E29 | F45 | | [M689-photo-batch-export-presets.md](PLAN/MILESTONES/M689-photo-batch-export-presets.md) |

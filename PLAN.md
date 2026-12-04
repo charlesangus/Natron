@@ -767,7 +767,7 @@ future core work has solid ground to build on.
 | M730 | Hide Bezier Mode | done | M420 | bosley-executor-2 | E9 | F21 | | [M730-hide-bezier-mode.md](PLAN/MILESTONES/M730-hide-bezier-mode.md) |
 | M731 | Bezier Curve Tool | todo | M730, F21, F40 | | E9 | | | [M731-bezier-curve-tool.md](PLAN/MILESTONES/M731-bezier-curve-tool.md) |
 | M746 | Renderer Selection Test Race | doing | M724 | bosley-executor-2 | E9 | | | [M746-renderer-selection-test-race.md](PLAN/MILESTONES/M746-renderer-selection-test-race.md) |
-| M747 | Provisional AOV Layer Test Race | todo | M285 | | E9 | | | [M747-provisional-aov-layer-test-race.md](PLAN/MILESTONES/M747-provisional-aov-layer-test-race.md) |
+| M747 | Provisional AOV Layer Test Race | doing | M285 | bosley-executor-2 | E9 | | | [M747-provisional-aov-layer-test-race.md](PLAN/MILESTONES/M747-provisional-aov-layer-test-race.md) |
 | M681 | Photo Metadata Via Exiv2 | done | - | natron-executor-7 | E29 | F45 | | [M681-photo-metadata-via-exiv2.md](PLAN/MILESTONES/M681-photo-metadata-via-exiv2.md) |
 | M682 | Photo Catalog Core | done | M681 | natron-executor-7 | E29 | F45 | | [M682-photo-catalog-core.md](PLAN/MILESTONES/M682-photo-catalog-core.md) |
 | M683 | Render Output Node | done | - | natron-executor-7 | E29 | F45 | | [M683-render-output-node.md](PLAN/MILESTONES/M683-render-output-node.md) |

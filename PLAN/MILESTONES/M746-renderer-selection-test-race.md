@@ -12,7 +12,7 @@
 
 ## Phase 746.1: Fix
 
-- [ ] M746.P1.T1 — Make renderer selection deterministic in USDRenderRendererTest
+- [x] M746.P1.T1 — Make renderer selection deterministic in USDRenderRendererTest
   - files: `Tests/Scene/USDRender_Test.cpp` (USDRenderRendererTest, ~1440–1520), `Engine/Nodes/Scene/USDRender.{h,cpp}` (renderer resolution, settings summary from M724), the delegate registry / preference read
   - approach: Trace how the active renderer is resolved (knob → prim → scene default → Natron Utility → Storm) and what M724 changed; find the state that can be stale or leak between tests; fix it.
   - verify: gate with `--repeat-test '^USDRenderRendererTest$':40` and no failures.

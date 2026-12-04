@@ -6,6 +6,7 @@ Checks:
   - with a USDRead (a scene) selected, the tab menu lists USDCube, a scene generator, and still
     leaves out Blur.
 
+Screenshots: m732-<node>-<typed text>.png.
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh):
     NATRON_GUI_TEST_OUT=build/m732-gui/out Tests/gui/run-gui-test.sh Tests/gui/m732_tab_generators.py build/release/App/Natron
 Exit status 0 only if every check passed.
@@ -64,6 +65,7 @@ try:
             QApplication.processEvents()
             model = view.model()
             found[text] = [row_name(str(model.index(r, 0).data())) for r in range(model.rowCount())]
+            gt.shot("m732-%s-%s.png" % (selected.getScriptName(), text))
         QTest.keyClick(popup, Qt.Key_Escape)
         QApplication.processEvents()
         return found

@@ -99,7 +99,7 @@ standardSurfaceTable()
         { "emission", "emission_strength", Kind::Float, Conversion::Direct, "", false },
         { "emission_color", "emission_color", Kind::Colour3, Conversion::Direct, "", false },
         { "opacity", "alpha", Kind::Colour3, Conversion::Computed, "the channels' luminance; a coloured opacity cannot be kept", false },
-        { "thin_walled", "thin_wall", Kind::Float, Conversion::Computed, "as an integer; a per-pixel value keeps the default", true },
+        { "thin_walled", "thin_wall", Kind::Float, Conversion::Computed, "as an integer; a per-pixel value keeps the default", false },
         { "normal", "normal", Kind::Vector3, Conversion::Direct, "", false },
         { "tangent", "tangent", Kind::Vector3, Conversion::Direct, "", false },
     };
@@ -146,7 +146,7 @@ openPbrTable()
         { "emission_luminance", "emission_strength", Kind::Float, Conversion::Direct, "", false },
         { "emission_color", "emission_color", Kind::Colour3, Conversion::Direct, "", false },
         { "geometry_opacity", "alpha", Kind::Float, Conversion::Direct, "", false },
-        { "geometry_thin_walled", "thin_wall", Kind::Float, Conversion::Computed, "as an integer; a per-pixel value keeps the default", true },
+        { "geometry_thin_walled", "thin_wall", Kind::Float, Conversion::Computed, "as an integer; a per-pixel value keeps the default", false },
         { "geometry_normal", "normal", Kind::Vector3, Conversion::Direct, "", false },
         { "geometry_coat_normal", "coat_normal", Kind::Vector3, Conversion::Direct, "", false },
         { "geometry_tangent", "tangent", Kind::Vector3, Conversion::Direct, "", false },
@@ -275,10 +275,12 @@ public:
         mtlxCyclesSet(node, socket, value);
     }
 
-    void setInteger(const char* socket, const Value& value)
+    void setInteger(const char* socket, const char* input, const Value& value)
     {
         if (isConstant(value)) {
             node.parameters[socket] = MtlxParameter { VtValue(value.constant[0] != 0.f ? 1 : 0), "integer", std::string() };
+        } else if (value.valid) {
+            e.approximate(input);
         }
     }
 
@@ -382,8 +384,7 @@ public:
         return result;
     }
 
-    // 1 where value is at or above threshold. The comparison node is strictly greater, hence the
-    // nudge.
+    // 1 where value is at or above threshold: the complement of the strict less-than.
     Value cutout(const char* suffix, const Value& value, const Value& threshold)
     {
         if (!value.valid || !threshold.valid) {
@@ -392,12 +393,9 @@ public:
         if (isConstant(value) && isConstant(threshold)) {
             return constant(value.constant[0] >= threshold.constant[0] ? 1.f : 0.f);
         }
-        const Value nudged = isConstant(threshold) ? constant(threshold.constant[0] - 1e-6f) : math(suffix, "subtract", threshold, constant(1e-6f));
-        return math(suffix, "greater_than", value, nudged);
+        return math(suffix, "subtract", constant(1.f), math(suffix, "less_than", value, threshold));
     }
 
-    // The cutout when threshold is above 0 and value as it is otherwise, for a threshold that is
-    // not fixed.
     Value cutoutOrValue(const char* suffix, const Value& value, const Value& threshold)
     {
         if (!value.valid || !threshold.valid) {
@@ -476,7 +474,7 @@ expandStandardSurface(MtlxExpansion& e)
     b.set("base_color", b.tintedBase(base, b.get("subsurface", Kind::Float), b.get("subsurface_color", Kind::Colour3), b.get("transmission", Kind::Float), b.get("transmission_color", Kind::Colour3)));
     b.set("specular_ior_level", b.scaleFloat("specular_level", b.get("specular", Kind::Float), 0.5f));
     b.set("alpha", b.luminance("opacity_luminance", b.get("opacity", Kind::Colour3)));
-    b.setInteger("thin_wall", b.get("thin_walled", Kind::Float));
+    b.setInteger("thin_wall", "thin_walled", b.get("thin_walled", Kind::Float));
     return b.finish();
 }
 
@@ -490,7 +488,7 @@ expandOpenPbrSurface(MtlxExpansion& e)
     b.set("specular_ior_level", b.scaleFloat("specular_level", b.get("specular_weight", Kind::Float), 0.5f));
     const Value thickness = b.scaleFloat("thin_film_nanometres", b.get("thin_film_thickness", Kind::Float), 1000.f);
     b.set("thin_film_thickness", b.mulFloat("thin_film_weighted", thickness, b.get("thin_film_weight", Kind::Float)));
-    b.setInteger("thin_wall", b.get("geometry_thin_walled", Kind::Float));
+    b.setInteger("thin_wall", "geometry_thin_walled", b.get("geometry_thin_walled", Kind::Float));
     return b.finish();
 }
 

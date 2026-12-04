@@ -439,23 +439,22 @@ expandImage(MtlxExpansion& e)
     return m.finish(v);
 }
 
-// Cycles' normal map node takes the geometry's own normal and tangent with one strength, so it
-// serves a map whose basis inputs are unconnected and whose scale is uniform. Any other map is built
-// from its basis: the decoded vector's components scaled and laid along tangent, bitangent and
-// normal.
+// Cycles' normal map node takes the geometry's own normal and tangent, and its strength blends
+// toward the geometric normal rather than scaling the decoded X and Y, so it serves only a map of
+// unit scale whose basis inputs are unconnected. Any other map is built from its basis: the decoded
+// vector's components scaled and laid along tangent, bitangent and normal. An all-zero input yields
+// the base normal.
 bool
 expandNormalMap(MtlxExpansion& e)
 {
     Math m(e);
     Value colour = m.in("in", Kind::Colour3);
-    Value scale;
     Value scales[2];
     if (!colour.valid) {
         return m.finish(Value());
     }
-    bool uniform = true;
     if (e.source().nodeDef != "ND_normalmap_vector2") {
-        scale = m.in("scale", Kind::Float);
+        const Value scale = m.in("scale", Kind::Float);
         if (!scale.valid) {
             return m.finish(Value());
         }
@@ -469,7 +468,6 @@ expandNormalMap(MtlxExpansion& e)
         if (isConstant(pair)) {
             scales[0] = constant(pair.constant[0]);
             scales[1] = constant(pair.constant[1]);
-            uniform = pair.constant[0] == pair.constant[1];
         } else {
             Value parts[4];
             if (!mtlxCyclesComponents(e, "scale", pair, parts)) {
@@ -477,27 +475,35 @@ expandNormalMap(MtlxExpansion& e)
             }
             scales[0] = parts[0];
             scales[1] = parts[1];
-            uniform = false;
         }
-        scale = scales[0];
     }
     const Value normal = m.in("normal", Kind::Vector3);
     const Value tangent = m.in("tangent", Kind::Vector3);
     const Value bitangent = m.in("bitangent", Kind::Vector3);
     const auto authored = [&](const char* name, const Value& v) { return v.valid && v.connected && e.source().defaulted.count(name) == 0; };
     const bool basis = authored("normal", normal) || authored("tangent", tangent) || authored("bitangent", bitangent);
-    if (uniform && !basis) {
-        MtlxNode node = mtlxCyclesNode("normal_map");
-        mtlxCyclesSetEnum(node, "space", "tangent");
-        mtlxCyclesSet(node, "color", colour);
-        mtlxCyclesSet(node, "strength", scale);
-        return m.finish(mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "", std::move(node), "normal")));
-    }
+    const bool unit = isConstant(scales[0]) && isConstant(scales[1]) && scales[0].constant[0] == 1.f && scales[1].constant[0] == 1.f;
 
     const auto geometry = [&](const char* output) {
         return mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "basis", mtlxCyclesNode("geometry"), output));
     };
     const Value n = normal.valid && normal.connected ? normal : geometry("normal");
+    const auto guarded = [&](const Value& result) {
+        if (isConstant(colour)) {
+            return colour.constant[0] == 0.f && colour.constant[1] == 0.f && colour.constant[2] == 0.f ? n : result;
+        }
+        const Value length = m.vmath("length", "length", Kind::Vector3, colour, Value(), Value(), true);
+        return m.select(Kind::Vector3, n, result, m.fmath("greater_than", "nonzero", length, constant(0.f)));
+    };
+
+    if (unit && !basis) {
+        MtlxNode node = mtlxCyclesNode("normal_map");
+        mtlxCyclesSetEnum(node, "space", "tangent");
+        mtlxCyclesSet(node, "color", colour);
+        mtlxCyclesSet(node, "strength", constant(1.f));
+        return m.finish(guarded(mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "", std::move(node), "normal"))));
+    }
+
     const Value t = tangent.valid && tangent.connected ? tangent : geometry("tangent");
     const Value b = bitangent.valid && bitangent.connected ? bitangent : m.vmath("normalize", "bitangent", Kind::Vector3, m.vmath("cross_product", "cross", Kind::Vector3, n, t));
     const Value two = mtlxCyclesConstant(Kind::Vector3, 2.f, 2.f, 2.f);
@@ -510,7 +516,7 @@ expandNormalMap(MtlxExpansion& e)
     const Value across = m.scale(Kind::Vector3, b, m.fmath("multiply", "bitangent_scaled", parts[1], scales[1]));
     const Value out = m.scale(Kind::Vector3, n, parts[2]);
     const Value sum = m.vmath("add", "sum", Kind::Vector3, m.vmath("add", "tilt", Kind::Vector3, along, across), out);
-    return m.finish(m.vmath("normalize", "unit", Kind::Vector3, sum));
+    return m.finish(guarded(m.vmath("normalize", "unit", Kind::Vector3, sum)));
 }
 
 // MaterialX scales the height by scale; Cycles scales it by distance. The normal input, the shaded

@@ -1046,7 +1046,6 @@ hasColour(const MtlxTranslation& translation,
     return false;
 }
 
-// A shader with one input driven by another node, which feeds the surface terminal.
 MtlxTranslation
 translateDriven(const std::string& shader,
                 const std::map<std::string, VtValue>& values,
@@ -1090,13 +1089,21 @@ const std::map<std::string, VtValue> kNoValues;
 const char* const kTexture = "natron://test";
 } // anon namespace
 
-TEST(MtlxCyclesFidelity, IfEqualIsBuiltFromStrictComparisons)
+TEST(MtlxCyclesFidelity, IfEqualIsBuiltFromStrictComparisonsAndAnOrderedGuard)
 {
     const MtlxTranslation translation = translateChain("ND_add_float", { { "in1", VtValue(1.f) }, { "in2", VtValue(0.f) } }, "ND_ifequal_float", "value1");
     ASSERT_TRUE(translation.translated()) << describe(translation);
-    EXPECT_EQ(0, countMath(translation, "compare"));
+    EXPECT_EQ(1, countMath(translation, "compare"));
     EXPECT_GE(countMath(translation, "less_than"), 1);
     EXPECT_GE(countMath(translation, "greater_than"), 1);
+    for (const MtlxNode* node : nodesOf(translation, "cycles_math")) {
+        if (stringParameterOf(*node, "math_type") == "compare") {
+            const auto epsilon = node->parameters.find("value3");
+            ASSERT_TRUE(epsilon != node->parameters.end());
+            ASSERT_TRUE(epsilon->second.value.IsHolding<float>());
+            EXPECT_EQ(0.f, epsilon->second.value.UncheckedGet<float>());
+        }
+    }
 }
 
 TEST(MtlxCyclesFidelity, ColouredOpacityIsItsLuminanceWhetherLiteralOrConnected)
@@ -1120,6 +1127,9 @@ TEST(MtlxCyclesFidelity, ThinWalledThroughAConstantNodeIsHonouredAndPerPixelIsAp
 {
     const MtlxTranslation folded = translateDriven("ND_standard_surface_surfaceshader", kNoValues, "thin_walled", "ND_constant_boolean", { { "value", VtValue(true) } });
     ASSERT_TRUE(folded.translated()) << describe(folded);
+    for (const MtlxApproximation& approximation : folded.approximations) {
+        EXPECT_NE("thin_walled", approximation.input);
+    }
     const MtlxNode* principled = principledOf(folded);
     ASSERT_TRUE(principled != nullptr);
     const auto thin = principled->parameters.find("thin_wall");
@@ -1150,7 +1160,8 @@ TEST(MtlxCyclesFidelity, ConnectedSpecularWorkflowAndOpacityThresholdAreWiredNot
 
     const MtlxTranslation threshold = translateDriven("ND_UsdPreviewSurface_surfaceshader", kNoValues, "opacityThreshold", "ND_add_float", { { "in1", VtValue(0.25f) }, { "in2", VtValue(0.25f) } });
     ASSERT_TRUE(threshold.translated()) << describe(threshold);
-    EXPECT_GE(countMath(threshold, "greater_than"), 2);
+    EXPECT_GE(countMath(threshold, "less_than"), 1);
+    EXPECT_GE(countMath(threshold, "greater_than"), 1);
     ASSERT_TRUE(principledOf(threshold) != nullptr);
     EXPECT_EQ(1u, principledOf(threshold)->connections.count("alpha"));
 }
@@ -1219,7 +1230,16 @@ TEST(MtlxCyclesFidelity, NormalMapKeepsBothScalesAndTheAuthoredBasis)
 {
     const MtlxTranslation uniform = translate("ND_normalmap_float", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) }, { "scale", VtValue(2.f) } }, "normal");
     ASSERT_TRUE(uniform.translated()) << describe(uniform);
-    EXPECT_EQ(1, countNodes(uniform, "cycles_normal_map"));
+    EXPECT_EQ(0, countNodes(uniform, "cycles_normal_map"));
+    EXPECT_GE(countNodes(uniform, "cycles_geometry"), 1);
+
+    const MtlxTranslation fractional = translate("ND_normalmap_float", { { "in", VtValue(GfVec3f(0.75f, 0.5f, 0.6f)) }, { "scale", VtValue(0.5f) } }, "normal");
+    ASSERT_TRUE(fractional.translated()) << describe(fractional);
+    EXPECT_EQ(0, countNodes(fractional, "cycles_normal_map"));
+
+    const MtlxTranslation unit = translate("ND_normalmap_float", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) }, { "scale", VtValue(1.f) } }, "normal");
+    ASSERT_TRUE(unit.translated()) << describe(unit);
+    EXPECT_EQ(1, countNodes(unit, "cycles_normal_map"));
 
     const MtlxTranslation unequal = translate("ND_normalmap_vector2", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) }, { "scale", VtValue(GfVec2f(1.f, 2.f)) } }, "normal");
     ASSERT_TRUE(unequal.translated()) << describe(unequal);
@@ -1228,7 +1248,11 @@ TEST(MtlxCyclesFidelity, NormalMapKeepsBothScalesAndTheAuthoredBasis)
 
     const MtlxTranslation equalPair = translate("ND_normalmap_vector2", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) }, { "scale", VtValue(GfVec2f(2.f, 2.f)) } }, "normal");
     ASSERT_TRUE(equalPair.translated()) << describe(equalPair);
-    EXPECT_EQ(1, countNodes(equalPair, "cycles_normal_map"));
+    EXPECT_EQ(0, countNodes(equalPair, "cycles_normal_map"));
+
+    const MtlxTranslation unitPair = translate("ND_normalmap_vector2", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) }, { "scale", VtValue(GfVec2f(1.f, 1.f)) } }, "normal");
+    ASSERT_TRUE(unitPair.translated()) << describe(unitPair);
+    EXPECT_EQ(1, countNodes(unitPair, "cycles_normal_map"));
 
     HdMaterialNetwork2 driven = networkOf("ND_normalmap_float", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) } }, "normal");
     HdMaterialNode2 tangent;
@@ -1240,6 +1264,34 @@ TEST(MtlxCyclesFidelity, NormalMapKeepsBothScalesAndTheAuthoredBasis)
     ASSERT_TRUE(basis.translated()) << describe(basis);
     EXPECT_EQ(0, countNodes(basis, "cycles_normal_map"));
     EXPECT_GE(countNodes(basis, "cycles_geometry"), 1);
+}
+
+TEST(MtlxCyclesFidelity, NormalMapOfAnAllZeroInputIsTheBaseNormal)
+{
+    const MtlxTranslation black = translate("ND_normalmap_vector2", { { "in", VtValue(GfVec3f(0.f, 0.f, 0.f)) }, { "scale", VtValue(GfVec2f(1.f, 2.f)) } }, "normal");
+    ASSERT_TRUE(black.translated()) << describe(black);
+    EXPECT_EQ(0, countNodes(black, "cycles_normal_map"));
+    EXPECT_EQ(0, countNodes(black, "cycles_vector_math"));
+    EXPECT_GE(countNodes(black, "cycles_geometry"), 1);
+
+    for (const char* nodeDef : { "ND_normalmap_float", "ND_normalmap_vector2" }) {
+        HdMaterialNetwork2 driven = networkOf(nodeDef, kNoValues, "normal");
+        HdMaterialNode2 source;
+        source.nodeTypeId = TfToken("ND_geompropvalue_color3");
+        source.parameters[TfToken("geomprop")] = VtValue(std::string("flag"));
+        driven.nodes[SdfPath("/Mat/C")] = source;
+        driven.nodes[SdfPath("/Mat/N")].inputConnections[TfToken("in")] = { HdMaterialConnection2 { SdfPath("/Mat/C"), TfToken("out") } };
+        HdMaterialNetwork2Interface drivenInterface(SdfPath("/Mat"), &driven);
+        const MtlxTranslation connected = MtlxTranslator(*mtlxCyclesBackend(), MtlxLibrary::standard()).translate(&drivenInterface);
+        ASSERT_TRUE(connected.translated()) << describe(connected);
+        bool measured = false;
+        for (const MtlxNode* node : nodesOf(connected, "cycles_vector_math")) {
+            measured = measured || stringParameterOf(*node, "math_type") == "length";
+        }
+        EXPECT_TRUE(measured);
+        EXPECT_GE(countMath(connected, "greater_than"), 1);
+        EXPECT_GE(countNodes(connected, "cycles_mix"), 1);
+    }
 }
 
 TEST(MtlxCyclesFidelity, ColouredVdfWeightKeepsEveryChannel)

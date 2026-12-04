@@ -151,7 +151,22 @@ public:
         return _error;
     }
 
+    /**
+     * @brief Notes that the native form only approximates this MaterialX input as it is authored, for
+     * an input whose approximation depends on what drives it.
+     **/
+    void approximate(const std::string& input)
+    {
+        _approximated.insert(input);
+    }
+
+    const std::set<std::string>& approximated() const
+    {
+        return _approximated;
+    }
+
 private:
+    std::set<std::string> _approximated;
     std::string _name;
     MtlxNode _source;
     MtlxNetwork& _network;

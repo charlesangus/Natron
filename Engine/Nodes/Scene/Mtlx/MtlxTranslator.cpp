@@ -1008,6 +1008,9 @@ private:
                 mapped.failed = true;
                 return;
             }
+            for (const std::string& input : expansion.approximated()) {
+                addApproximation(name, node.nodeDef, input);
+            }
             mapped.expandedOutputs = expansion.outputs();
             mapped.expandedTrailing = expansion.trailingOutputs();
             return;
@@ -1077,10 +1080,21 @@ private:
                     = nodeDefInput ? toVtValue(nodeDefInput->getValue(), nodeDefInput->getType()) : VtValue();
                 away = defaultValue.IsEmpty() || !(parameter->second.value == defaultValue);
             }
-            const std::string key = origin->second.authoredNode + '\n' + node.nodeDef + '\n' + input.first;
-            if (away && _noted.insert(key).second) {
-                _approximations.push_back(MtlxApproximation { origin->second.authoredNode, node.nodeDef, input.first });
+            if (away) {
+                addApproximation(name, node.nodeDef, input.first);
             }
+        }
+    }
+
+    void addApproximation(const std::string& name, const std::string& nodeDef, const std::string& input)
+    {
+        const auto origin = _origins.find(name);
+        if (origin == _origins.end()) {
+            return;
+        }
+        const std::string key = origin->second.authoredNode + '\n' + nodeDef + '\n' + input;
+        if (_noted.insert(key).second) {
+            _approximations.push_back(MtlxApproximation { origin->second.authoredNode, nodeDef, input });
         }
     }
 

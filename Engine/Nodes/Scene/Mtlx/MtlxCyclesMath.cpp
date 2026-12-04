@@ -493,8 +493,8 @@ holds(Cmp cmp,
 }
 
 // The comparison is 1 or 0 as a float, which then weighs the two choices. A boolean result is that
-// comparison itself. Equality is neither strict comparison holding, because Cycles' compare node takes
-// an epsilon and MaterialX's equality is exact.
+// comparison itself. Equality is neither strict comparison holding and each operand being equal to
+// itself, which no NaN is; Cycles' compare node takes an epsilon, so it cannot stand in.
 bool
 expandCompare(MtlxExpansion& e,
               Cmp cmp,
@@ -530,6 +530,11 @@ expandCompare(MtlxExpansion& e,
     case Cmp::Equal:
         test = m.fmath("subtract", "equal", constant(1.f),
                        m.fmath("maximum", "unequal", m.fmath("less_than", "below", v1, v2), m.fmath("greater_than", "above", v1, v2)));
+        for (const Value& v : { v1, v2 }) {
+            if (!isConstant(v)) {
+                test = m.fmath("multiply", "ordered", test, m.fmath("compare", "self", v, v, constant(0.f)));
+            }
+        }
         break;
     }
     if (booleanResult) {

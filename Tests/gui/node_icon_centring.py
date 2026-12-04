@@ -5,7 +5,7 @@ Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/node_icon_c
 Asserts:
   - the bounding-box centre of the opaque pixels (alpha > 8) of the Filter toolbar button's icon is within 1 px of the icon rect's centre;
   - the same holds for the Blur entry's icon in the Filter menu;
-  - the Blur icon pixmap and its drawn slot (icon left edge to text start on the menu grab) are at least MIN_MENU_ICON_PX, and the gap between the icon's visible right edge and the start of the text is at most MAX_ICON_TEXT_GAP_PX (measured on a grab of the menu).
+  - the Blur icon pixmap and its drawn slot (icon left edge to text start on the menu grab) are at least MIN_MENU_ICON_PX, and the gap between the icon's visible right edge and the start of the text is at most MAX_ICON_TEXT_GAP_PX (measured on a grab of the menu), and the left margin (menu edge to the icon's visible left edge) differs from that gap by at most MAX_MARGIN_GAP_DIFF_PX.
 
 Shots: node-icon-centring-toolbar.png (the toolbox), node-icon-centring-filter-menu.png (the Filter menu open).
 """
@@ -22,6 +22,7 @@ TOLERANCE_PX = 1.0
 ALPHA_THRESHOLD = 8
 MIN_MENU_ICON_PX = 20
 MAX_ICON_TEXT_GAP_PX = 12
+MAX_MARGIN_GAP_DIFF_PX = 1
 COLOUR_DELTA = 40
 GAP_RUN_PX = 3
 
@@ -159,8 +160,12 @@ try:
         check(gap <= MAX_ICON_TEXT_GAP_PX,
               "the gap between the Blur icon's right edge and its text is at most %d px (%d px)" %
               (MAX_ICON_TEXT_GAP_PX, gap))
-        check(cols[0] - rect.left() <= MAX_ICON_TEXT_GAP_PX,
-              "the Blur icon sits close to the menu's left edge (%d px)" % (cols[0] - rect.left()))
+        left_margin = cols[0] - rect.left()
+        check(left_margin <= MAX_ICON_TEXT_GAP_PX,
+              "the Blur icon sits close to the menu's left edge (%d px)" % left_margin)
+        check(abs(left_margin - gap) <= MAX_MARGIN_GAP_DIFF_PX,
+              "the left margin and the icon-to-text gap differ by at most %d px (margin %d, gap %d)" %
+              (MAX_MARGIN_GAP_DIFF_PX, left_margin, gap))
         menu.close()
         popup = QApplication.activePopupWidget()
         if isinstance(popup, QMenu):

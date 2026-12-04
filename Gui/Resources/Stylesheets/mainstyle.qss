@@ -583,7 +583,7 @@ QMenu[natronNodeMenu="true"] {
     icon-size: 24px;
 }
 QMenu[natronNodeMenu="true"]::item {
-    padding: 3px 24px 3px 4px;
+    padding: 3px 24px 3px 2px;
 }
 QMenu[natronNodeMenu="true"]::icon {
     padding-left: 4px;

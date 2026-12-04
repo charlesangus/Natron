@@ -91,7 +91,7 @@ doubleGauss(double fNumber)
     p.quality = LensTableQuality::Draft;
     p.spotMeshes = false;
     std::shared_ptr<const LensTable> table = LensTable::build(lens, catalogue, p, &error);
-    EXPECT_NE(table, nullptr) << error;
+    EXPECT_TRUE(table != nullptr) << error;
 
     return table;
 }
@@ -239,7 +239,7 @@ TEST(LensStagesGpu, AbsoluteVignettingWithAnApertureTintMatchesTheCpu)
         return;
     }
     const std::shared_ptr<const LensTable> table = doubleGauss(4.);
-    ASSERT_NE(table, nullptr);
+    ASSERT_TRUE(table != nullptr);
     LensStageAmounts a;
     a.vignetting = 1.;
     a.vignettingMode = LensVignettingMode::Absolute;

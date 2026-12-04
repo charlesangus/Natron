@@ -370,12 +370,11 @@ LensAberration::clip(int i,
     return clip;
 }
 
-bool
-    BokehShapeParams
-    LensAberration::cellShape(const BokehShapeParams& shape,
-                              int i,
-                              int j,
-                              int group) const
+BokehShapeParams
+LensAberration::cellShape(const BokehShapeParams& shape,
+                          int i,
+                          int j,
+                          int group) const
 {
     BokehShapeParams cell = shape;
     cell.clip = clip(i, j);

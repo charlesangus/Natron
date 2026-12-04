@@ -187,11 +187,26 @@ const std::chrono::milliseconds kRestartUnseen(2000);
 // NATRON_DELEGATE_STALL_S overrides it, in seconds.
 const std::chrono::seconds kDelegateStall(30);
 
-// The same, for a session that has sent no frame yet. Until its first, its stats can hold still
-// through execComp's start, the scene's load and its render prep, which on a heavy scene and a
-// modest machine take minutes, while a session whose engine never comes ready must still fail.
+// The same, for a session that has sent no frame yet and is neither waiting for its engine nor
+// loading its scene: one whose session is being made, or that holds still in its render prep.
 // NATRON_DELEGATE_STARTUP_STALL_S overrides it, in seconds.
 const std::chrono::seconds kDelegateStartupStall(300);
+
+// The same, for a session hdMoonray still reports as waiting for its engine. Arras holds the scene
+// back until every computation of the session is configured, which sets options and reads no
+// scene, so the wait does not grow with the scene: a session waiting longer has a render process
+// stuck before it could start. NATRON_DELEGATE_ENGINE_STALL_S overrides it, in seconds.
+const std::chrono::seconds kDelegateEngineStall(60);
+
+// hdMoonray's renderProgressAnnotation while its Arras session is connected but not ready.
+const char* const kMoonRayWaitingForEngine = "Waiting for engine";
+
+// hdMoonray's renderProgressAnnotation once it has sent the scene, until its render prep reports.
+// The render process sends nothing while it decodes the scene, which takes as long as the scene is
+// heavy, so no silence then is long enough to call it stuck: the wait is unbounded, and a render
+// that must end sooner is cancelled. A render process that dies is still caught, as Arras reports
+// the session stopped, which changes the annotation.
+const char* const kMoonRayLoadingScene = "Loading scene";
 
 std::chrono::milliseconds
 stallBoundOf(const char* variable,
@@ -209,32 +224,75 @@ stallBoundOf(const char* variable,
     return fallback;
 }
 
+// The error notices MoonRay logged, those of a stalled session then those of log, distinct ones in
+// order, one per line; empty if none.
 std::string
-delegateStallError(std::chrono::milliseconds bound)
+loggedErrorsOf(const std::vector<MoonRayAovs::Notice>& stalledNotices,
+               const MoonRayAovs::LogCapture* log)
+{
+    std::vector<MoonRayAovs::Notice> notices = stalledNotices;
+    if (log) {
+        const std::vector<MoonRayAovs::Notice> current = log->notices();
+        notices.insert(notices.end(), current.begin(), current.end());
+    }
+    std::string errors;
+    std::set<std::string> seen;
+    for (const MoonRayAovs::Notice& notice : notices) {
+        if ((notice.level == MoonRayAovs::Notice::eLevelError) && !notice.text.empty() && seen.insert(notice.text).second) {
+            errors += (errors.empty() ? std::string() : std::string("\n")) + notice.text;
+        }
+    }
+
+    return errors;
+}
+
+std::string
+delegateStallError(std::chrono::milliseconds bound,
+                   bool waitingForEngine,
+                   const std::string& loggedErrors)
 {
     char seconds[32];
     std::snprintf(seconds, sizeof(seconds), "%g", std::chrono::duration<double>(bound).count());
+    const std::string what = waitingForEngine ? std::string("MoonRay's render engine never came ready: its render process sent nothing, and once its session was made again sent nothing for ") + seconds + " s." : std::string("MoonRay's render session stopped answering: its progress held still, and once its session was made again held still for ") + seconds + " s.";
 
-    return std::string("MoonRay's render session stopped answering: its progress held still, and once its session was made again held still for ") + seconds + " s.";
+    return loggedErrors.empty() ? what : what + "\nMoonRay logged:\n" + loggedErrors;
 }
 
-// MoonRay's progress in percent, -1 when its stats carry none. hdMoonray moves it only when an image
-// arrives from the render process, so a new value means a new image.
 double
-moonRayPercentOf(const VtDictionary& stats)
+realStatOf(const VtDictionary& stats,
+           const char* key)
 {
-    const VtDictionary::const_iterator percent = stats.find("percentDone");
-    if (percent == stats.end()) {
+    const VtDictionary::const_iterator value = stats.find(key);
+    if (value == stats.end()) {
         return -1.;
     }
-    if (percent->second.IsHolding<float>()) {
-        return percent->second.UncheckedGet<float>();
+    if (value->second.IsHolding<float>()) {
+        return value->second.UncheckedGet<float>();
     }
-    if (percent->second.IsHolding<double>()) {
-        return percent->second.UncheckedGet<double>();
+    if (value->second.IsHolding<double>()) {
+        return value->second.UncheckedGet<double>();
     }
 
     return -1.;
+}
+
+// MoonRay's progress in percent, -1 when its stats carry none. hdMoonray moves it only when an image
+// arrives from the render process, so a new value means a new image; but not every new image moves
+// it. MoonRay counts camera samples as done once they are queued for shading, and its vectorized
+// engine queues up to a thousand per thread ahead of the shading: on a small image the count can
+// reach the whole frame's while most of it is still being shaded and sent.
+double
+moonRayPercentOf(const VtDictionary& stats)
+{
+    return realStatOf(stats, "percentDone");
+}
+
+// When hdMoonray last took in a message from its render session, in seconds into the render, -1
+// when its stats carry none: it moves with each image, and with each message of statistics alone.
+double
+moonRayArrivalOf(const VtDictionary& stats)
+{
+    return realStatOf(stats, "totalClockTime");
 }
 
 // Whether MoonRay's stats show a frame from its render process: hdMoonray's percentDone stays 0 until
@@ -247,8 +305,9 @@ moonRayProgressed(const VtDictionary& stats)
 
 /**
  * Whether a MoonRay session's progress has held still for its bound: its render stats, read after
- * every pass, the same all along. The wait starts at the first read after a reset, and its bound is
- * the startup one until a read shows a frame, the mid-render one from then on.
+ * every pass, the same all along. The wait starts at the first read after a reset. Until a read
+ * shows a frame its bound is the engine one while hdMoonray waits for its engine, none while it
+ * loads the scene, and the startup one otherwise; the mid-render one from the first frame on.
  **/
 class ProgressStall {
 public:
@@ -256,6 +315,8 @@ public:
     {
         _known = false;
         _framed = false;
+        _waitingForEngine = false;
+        _bounded = true;
     }
 
     bool stalled(const VtDictionary& stats,
@@ -266,12 +327,20 @@ public:
             _stats = stats;
             _since = now;
             _framed = _framed || moonRayProgressed(stats);
-            _bound = _framed ? stallBoundOf("NATRON_DELEGATE_STALL_S", kDelegateStall) : stallBoundOf("NATRON_DELEGATE_STARTUP_STALL_S", kDelegateStartupStall);
+            _waitingForEngine = !_framed && annotated(stats, kMoonRayWaitingForEngine);
+            _bounded = _framed || !annotated(stats, kMoonRayLoadingScene);
+            if (_framed) {
+                _bound = stallBoundOf("NATRON_DELEGATE_STALL_S", kDelegateStall);
+            } else if (_waitingForEngine) {
+                _bound = stallBoundOf("NATRON_DELEGATE_ENGINE_STALL_S", kDelegateEngineStall);
+            } else {
+                _bound = stallBoundOf("NATRON_DELEGATE_STARTUP_STALL_S", kDelegateStartupStall);
+            }
 
             return false;
         }
 
-        return now - _since >= _bound;
+        return _bounded && (now - _since >= _bound);
     }
 
     std::chrono::milliseconds bound() const
@@ -279,9 +348,25 @@ public:
         return _bound;
     }
 
+    // Whether the stats held still are of a session still waiting for its engine.
+    bool waitingForEngine() const
+    {
+        return _waitingForEngine;
+    }
+
+    static bool annotated(const VtDictionary& stats,
+                          const char* status)
+    {
+        const VtDictionary::const_iterator annotation = stats.find("renderProgressAnnotation");
+
+        return (annotation != stats.end()) && annotation->second.IsHolding<std::string>() && (annotation->second.UncheckedGet<std::string>() == status);
+    }
+
 private:
     bool _known = false;
     bool _framed = false;
+    bool _waitingForEngine = false;
+    bool _bounded = true;
     VtDictionary _stats;
     std::chrono::steady_clock::time_point _since;
     std::chrono::milliseconds _bound = kDelegateStartupStall;
@@ -706,6 +791,27 @@ rememberDeviceFallback(const void* owner,
 }
 #endif
 std::atomic<std::uint64_t> gMoonRayProgressReads(0);
+// The status every MoonRay session reads as stuck in, when a test asks for one; null for none.
+std::atomic<const char*> gMoonRayStuckStatus(nullptr);
+
+// What a render reads of a MoonRay session stuck before its first frame, when a test asks for one:
+// hdMoonray's stats and convergence while it waits, whatever the session sends meanwhile.
+void
+readAsStuckForTests(const std::string& renderer,
+                    VtDictionary* stats,
+                    bool* converged)
+{
+    const char* const status = gMoonRayStuckStatus.load();
+    if (!status || !MoonRayAovs::isMoonRay(renderer)) {
+        return;
+    }
+    VtDictionary waiting;
+    waiting["renderProgressAnnotation"] = VtValue(std::string(status));
+    waiting["percentDone"] = VtValue(0.f);
+    waiting["totalClockTime"] = VtValue(0.);
+    *stats = waiting;
+    *converged = false;
+}
 std::atomic<bool> gStormTranslucentIds(true);
 
 typedef std::map<std::string, VtValue> RendererSettings;
@@ -2617,6 +2723,8 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         bool partial = false;
         ProgressStall stall;
         bool stallRemade = false;
+        // What the stalled session logged, which its remaking drops with its log.
+        std::vector<MoonRayAovs::Notice> stalledNotices;
         bool passRan = false;
         {
             std::unique_ptr<RenderCancel::Attachment> attachment(new RenderCancel::Attachment(cancel, engine));
@@ -2657,12 +2765,13 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 // delegate's word that it converged is about that render. A cancelled pass can have
                 // synced a texture it gave up on as missing, which the engine would keep: even
                 // converged, it goes.
-                const VtDictionary stats = engine->GetRenderStats();
+                VtDictionary stats = engine->GetRenderStats();
                 if (watchStall && moonRayProgressed(stats)) {
                     ++gMoonRayProgressReads;
                 }
+                bool converged = engine->IsConverged();
+                readAsStuckForTests(renderer, &stats, &converged);
                 const bool restartSeen = restartWatch.after(stats, samplesOf(stats, 0));
-                const bool converged = engine->IsConverged();
                 entry.trace.samples = samplesOf(stats, 0);
                 entry.trace.resetsRequested = countOf(stats, "resetsRequested");
                 entry.trace.resetsWritten = countOf(stats, "resetsWritten");
@@ -2696,8 +2805,11 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     if (stallRemade) {
                         // Handled as a broken session past the loop, once the engine is no longer
                         // attached to the cancel.
-                        sessionFailure = delegateStallError(stall.bound());
+                        sessionFailure = delegateStallError(stall.bound(), stall.waitingForEngine(), loggedErrorsOf(stalledNotices, log.get()));
                         break;
+                    }
+                    if (log) {
+                        stalledNotices = log->notices();
                     }
                     if (!remakeEngine()) {
                         return nullptr;
@@ -4588,6 +4700,18 @@ setRenderStatsForTests(const std::string& renderer,
     }
 }
 
+void
+setMoonRayEngineNeverReadyForTests(bool neverReady)
+{
+    gMoonRayStuckStatus = neverReady ? kMoonRayWaitingForEngine : nullptr;
+}
+
+void
+setMoonRaySceneLoadingForTests(bool loading)
+{
+    gMoonRayStuckStatus = loading ? kMoonRayLoadingScene : nullptr;
+}
+
 bool
 engineAovSettings(const void* owner,
                   const std::string& aov,
@@ -4827,6 +4951,38 @@ ProgressiveRender::View::operator==(const View& other) const
 }
 
 namespace {
+    // Pixels [first, first + count) of a mapped colour AOV as a Frame's rgba holds them.
+    void
+    colourHalvesOf(const MappedAov& color,
+                   std::size_t first,
+                   std::size_t count,
+                   GfHalf* to)
+    {
+        if (color.format() == HdFormatFloat16Vec4) {
+            std::memcpy(to, color.pixel(first), count * 4 * sizeof(GfHalf));
+
+            return;
+        }
+        if (color.format() == HdFormatFloat32Vec4) {
+            toSaturatedHalves(reinterpret_cast<const float*>(color.pixel(first)), to, count * 4);
+
+            return;
+        }
+        const HdFormat componentFormat = HdGetComponentFormat(color.format());
+        const std::size_t components = HdGetComponentCount(color.format());
+        const std::size_t componentSize = HdDataSizeOfFormat(componentFormat);
+        for (std::size_t i = 0; i < count; ++i) {
+            const unsigned char* at = color.pixel(first + i);
+            float c[4] = { 0.f, 0.f, 0.f, 1.f };
+            for (std::size_t k = 0; (k < components) && (k < 4); ++k) {
+                c[k] = componentToFloat(componentFormat, at + k * componentSize);
+            }
+            for (int k = 0; k < 4; ++k) {
+                to[i * 4 + k] = saturatedHalf(c[k]);
+            }
+        }
+    }
+
     // How often the worker reads a refining delegate's progress, and publishes its pixels if they
     // gained samples.
     const std::chrono::milliseconds kRefinePoll(50);
@@ -5347,26 +5503,8 @@ struct ProgressiveRender::Implementation {
             if (!color.valid()) {
                 return false;
             }
-            const HdFormat componentFormat = HdGetComponentFormat(color.format());
-            const std::size_t components = HdGetComponentCount(color.format());
-            const std::size_t componentSize = HdDataSizeOfFormat(componentFormat);
             out->rgba.resize(pixels * 4);
-            if (color.format() == HdFormatFloat16Vec4) {
-                std::memcpy(out->rgba.data(), color.pixel(0), pixels * 4 * sizeof(GfHalf));
-            } else if (color.format() == HdFormatFloat32Vec4) {
-                toSaturatedHalves(reinterpret_cast<const float*>(color.pixel(0)), out->rgba.data(), pixels * 4);
-            } else {
-                for (std::size_t i = 0; i < pixels; ++i) {
-                    const unsigned char* at = color.pixel(i);
-                    float c[4] = { 0.f, 0.f, 0.f, 1.f };
-                    for (std::size_t k = 0; (k < components) && (k < 4); ++k) {
-                        c[k] = componentToFloat(componentFormat, at + k * componentSize);
-                    }
-                    for (int k = 0; k < 4; ++k) {
-                        out->rgba[i * 4 + k] = saturatedHalf(c[k]);
-                    }
-                }
-            }
+            colourHalvesOf(color, 0, pixels, out->rgba.data());
         }
         {
             MappedAov depth(engine.get(), rendererName, width, height, depthAov, error);
@@ -5404,6 +5542,40 @@ struct ProgressiveRender::Implementation {
 
         return true;
     } // readFrame
+
+    // Whether the engine's colour AOV holds shown's colour exactly, read without converting the
+    // depth or allocating a frame: chunk by chunk, stopping at the first that differs. False when
+    // it cannot tell, so the caller reads the whole frame. Under engineMutex, as the mapped buffer
+    // is the engine's.
+    bool sameColour(const View& v,
+                    const Frame& shown)
+    {
+        const std::size_t pixels = (std::size_t)v.width * (std::size_t)v.height;
+        if ((shown.width != v.width) || (shown.height != v.height) || (shown.rgba.size() != pixels * 4)) {
+            return false;
+        }
+#ifdef NATRON_HAVE_GPU
+        if (shown.deviceColor) {
+            return false;
+        }
+#endif
+        std::string error;
+        MappedAov color(engine.get(), rendererName, v.width, v.height, HdAovTokens->color, &error);
+        if (!color.valid()) {
+            return false;
+        }
+        const std::size_t kChunkPixels = 2048;
+        GfHalf halves[kChunkPixels * 4];
+        for (std::size_t first = 0; first < pixels; first += kChunkPixels) {
+            const std::size_t count = std::min(kChunkPixels, pixels - first);
+            colourHalvesOf(color, first, count, halves);
+            if (std::memcmp(halves, shown.rgba.data() + first * 4, count * 4 * sizeof(GfHalf)) != 0) {
+                return false;
+            }
+        }
+
+        return true;
+    } // sameColour
 
     // Asks CyclesThreads for what threads gives when it changed since the worker last asked. Without
     // mutex: the count's change notifies this.
@@ -5660,8 +5832,10 @@ void
 ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
 {
     int lastSamples = -1;
-    // MoonRay's image refines between whole samples per pixel: a move of its progress is a new one.
+    // MoonRay's image refines between whole samples per pixel: a move of its progress, or a message
+    // from its session that brings other pixels, is a new one.
     double lastProgress = -1.;
+    double lastArrival = -1.;
     std::size_t lastUtilitySamples = 0;
     RestartWatch restartWatch;
     bool lastConverged = false;
@@ -5675,6 +5849,8 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
     // render's end, a second silence fails it.
     ProgressStall sessionStall;
     bool sessionStallRemade = false;
+    // What the stalled session logged, which its engine's dropping drops with its log.
+    std::vector<MoonRayAovs::Notice> stalledNotices;
     bool done = false;
     bool needRestart = true;
     // The engine is being made again for the same render: the frame shown stays until the new one.
@@ -5719,6 +5895,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                 }
                 failedRenderer.clear();
                 sessionStallRemade = false;
+                stalledNotices.clear();
             }
             if (renderer != failedRenderer) {
                 status.error.clear();
@@ -5771,6 +5948,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             keepFrame = false;
             lastSamples = -1;
             lastProgress = -1.;
+            lastArrival = -1.;
             lastUtilitySamples = 0;
             lastConverged = false;
             engineRendered = false;
@@ -5888,6 +6066,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
             pending = false;
             needRestart = true;
             sessionStallRemade = false;
+            stalledNotices.clear();
         }
         if (needRestart) {
             needRestart = false;
@@ -6059,6 +6238,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
                     rendered = true;
                     converged = engine->IsConverged();
                     stats = engine->GetRenderStats();
+                    readAsStuckForTests(engineRenderer, &stats, &converged);
                     if (MoonRayAovs::isMoonRay(engineRenderer) && moonRayProgressed(stats)) {
                         ++gMoonRayProgressReads;
                     }
@@ -6072,6 +6252,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         const bool moonRay = MoonRayAovs::isMoonRay(engineRenderer);
         const int samples = moonRay ? moonRaySamplesOf(stats, cap, rendered, converged, lastSamples) : samplesOf(stats, cap);
         const double progress = moonRay ? moonRayPercentOf(stats) : -1.;
+        const double arrival = moonRay ? moonRayArrivalOf(stats) : -1.;
         lock.lock();
         engineRendered = engineRendered || rendered;
         if (hasStage && !lightingMoved) {
@@ -6153,10 +6334,11 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         if (!converged && MoonRayAovs::isMoonRay(engineRenderer) && sessionStall.stalled(stats, now)) {
             if (sessionStallRemade) {
-                fail(lock, workingRenderer, delegateStallError(sessionStall.bound()), workingEdits);
+                fail(lock, workingRenderer, delegateStallError(sessionStall.bound(), sessionStall.waitingForEngine(), loggedErrorsOf(stalledNotices, log.get())), workingEdits);
                 continue;
             }
             sessionStallRemade = true;
+            stalledNotices = log ? log->notices() : std::vector<MoonRayAovs::Notice>();
             const bool lit = headlit;
             lock.unlock();
             dropEngine();
@@ -6172,6 +6354,8 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         lastSamples = samples;
         lastProgress = progress;
+        const bool arrived = arrival != lastArrival;
+        lastArrival = arrival;
         lastConverged = converged;
         status.samples = samples;
         status.maxSamples = cap;
@@ -6187,7 +6371,12 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         const std::size_t utilitySamples = (utilityStat != stats.end() && utilityStat->second.IsHolding<std::size_t>()) ? utilityStat->second.UncheckedGet<std::size_t>() : 0;
         const bool samplesLanded = (utilitySamples > 0) && (utilitySamples != lastUtilitySamples);
         lastUtilitySamples = utilitySamples;
-        bool publish = restartSeen && (samples != 0) && (wholeFrames ? (finished || samplesLanded) : (changed || finished || (samples < 0) || !frame || (frame->restart != restartIndex)));
+        const bool shows = changed || finished || (samples < 0) || !frame || (frame->restart != restartIndex);
+        const bool moonRayArrived = moonRay && arrived;
+        bool publish = restartSeen && (samples != 0) && (wholeFrames ? (finished || samplesLanded) : (shows || moonRayArrived));
+        // hdMoonray's session also sends messages of statistics alone, which leave its buffers as
+        // they were: what only such a message may have brought is published if its colour moved.
+        const std::shared_ptr<const Frame> unlessSameAs = (publish && !wholeFrames && !shows && moonRayArrived) ? frame : std::shared_ptr<const Frame>();
         if (publish && parkPoint(lock)) {
             // What the pass rendered may be of the layers before the write.
             done = false;
@@ -6195,10 +6384,14 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         }
         if (publish) {
             lock.unlock();
-            read.reset(new Frame);
             {
                 std::lock_guard<std::mutex> l(engineMutex);
-                publish = engine && readFrame(v, read.get(), &error);
+                if (engine && unlessSameAs && sameColour(v, *unlessSameAs)) {
+                    publish = false;
+                } else {
+                    read.reset(new Frame);
+                    publish = engine && readFrame(v, read.get(), &error);
+                }
             }
             lock.lock();
             if (quit) {
@@ -6224,6 +6417,7 @@ ProgressiveRender::Implementation::refine(std::unique_lock<std::mutex>& lock)
         done = finished && publish;
         if (done) {
             sessionStallRemade = false;
+            stalledNotices.clear();
         }
         status.converged = done;
         if (publish && listener) {

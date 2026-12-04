@@ -402,6 +402,29 @@ namespace {
                 SdfPath* path,
                 std::string* rest)
     {
+        // A scene object's own notice is worded around it, as in ImageMap("/World/Looks/Tex"): ...,
+        // and names it by the path hdMoonray gave it.
+        const std::string open = "(\"/";
+        const size_t name = text.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_");
+        if ((name != std::string::npos) && (name > 0) && !std::isdigit((unsigned char)text[0]) && (text.compare(name, open.size(), open) == 0)) {
+            const size_t start = name + 2;
+            const size_t close = text.find("\")", start);
+            if ((close == std::string::npos) || (text.find('"', start) != close)) {
+                return false;
+            }
+            const size_t after = close + 2;
+            if ((after < text.size()) && (text[after] != ':')) {
+                return false;
+            }
+            const SdfPath parsed(text.substr(start, close - start));
+            if (parsed.IsEmpty() || !parsed.IsAbsolutePath()) {
+                return false;
+            }
+            *path = parsed.GetPrimPath();
+            *rest = (parsed.IsPropertyPath() ? "." + parsed.GetName() : std::string()) + text.substr(after);
+
+            return !path->IsEmpty();
+        }
         if (text.empty() || (text[0] != '/')) {
             return false;
         }
@@ -444,8 +467,13 @@ namespace {
             return std::string();
         }
         const size_t last = rest.find_last_not_of(" \t\r\n");
+        std::string message = rest.substr(first, last - first + 1);
+        // MoonRay's logger prefixes a line it has repeated with its count, which would make the
+        // warning differ from one render to the next.
+        static const std::regex repeated("^\\([0-9]+ times\\)[ \t]*");
+        message = std::regex_replace(message, repeated, "");
 
-        return rest.substr(first, last - first + 1);
+        return message;
     }
 
     // The nearest prim at or above path on stage.

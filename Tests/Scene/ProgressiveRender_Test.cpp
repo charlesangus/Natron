@@ -459,6 +459,7 @@ protected:
     virtual void TearDown() OVERRIDE
     {
         _watchdog.setPhase("teardown");
+        HydraRender::setMoonRayEngineNeverReadyForTests(false);
         ProgressiveRender::setPassHook(std::function<void()>());
         ProgressiveRender::setSnapshotHook(std::function<void()>());
         hold(false);
@@ -2452,9 +2453,10 @@ TEST_F(ProgressiveRenderTest, AMoonRayRenderCountsItsSamplesToConvergence)
 
 // MoonRay's image refines between whole samples per pixel, and each image its session sends is shown.
 // A cap of 2 renders 4 and counts 1 until the render is complete; light and material samples far
-// over their defaults keep it from completing while its frames go on. Its frame rate is raised so
-// three frames fit well inside the render even on a fast machine; at the default 12 a second they
-// need a quarter of a second, about as long as the render.
+// over their defaults keep it from completing while its frames go on. On this small image MoonRay's
+// progress reaches the whole frame's while most of the shading is still to come, so the images of
+// that stretch are told apart by their arrival, not their progress. A higher frame rate sends one
+// for nearly every pass of the worker.
 TEST_F(ProgressiveRenderTest, AMoonRayRenderShowsItsImagesBetweenSampleCounts)
 {
     if (!moonRayOrSkip()) {
@@ -2577,6 +2579,27 @@ TEST_F(ProgressiveRenderTest, AMoonRaySessionThatStopsAnsweringIsMadeAgainOnceTh
     EXPECT_EQ(4u, stopper.stopNoMore().size());
     _watchdog.setPhase("stopped render processes exit");
     EXPECT_TRUE(stopper.continueAndReap()) << "a stopped render process outlived its session";
+}
+
+// A MoonRay session whose engine never comes ready is made again once after the engine bound, and
+// when the next one never comes ready either the render fails and says so, without waiting out the
+// startup bound meant for heavy scenes.
+TEST_F(ProgressiveRenderTest, AMoonRayEngineThatNeverComesReadyIsMadeAgainOnceThenFails)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const ScopedEnv engineStallBound("NATRON_DELEGATE_ENGINE_STALL_S", "2");
+    const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", "600");
+    const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", "600");
+    HydraRender::setMoonRayEngineNeverReadyForTests(true);
+    ASSERT_TRUE(start(std::map<std::string, PXR_NS::VtValue>(), kMoonRayRendererId));
+
+    ASSERT_TRUE(waitUntil([this]() { return !_render->getStatus().error.empty(); }, "the render's failure"));
+    const ProgressiveRender::Status status = _render->getStatus();
+    EXPECT_NE(std::string::npos, status.error.find("never came ready")) << status.error;
+    EXPECT_EQ(1u, status.stallRemakes);
+    EXPECT_FALSE(status.converged);
 }
 
 // A pass waiting on a texture export stops waiting when a change makes its engine again, and the

@@ -274,6 +274,17 @@ TEST(MoonRayAovs, KeepsMoonRaysTextForEachPrimOnce)
     EXPECT_EQ(std::string("MoonRay could not render these prims as authored: /World/Ground (unknown Rprim type foo), /World/Ground (another problem)"), warning);
 }
 
+TEST(MoonRayAovs, DropsMoonRaysRepeatCountFromTheReason)
+{
+    const PXR_NS::UsdStageRefPtr stage = lightStage();
+    std::vector<MoonRayAovs::Notice> notices;
+    notices.push_back(notice(MoonRayAovs::Notice::eLevelError, "/World/Ground: (3 times) unknown Rprim type foo"));
+    notices.push_back(notice(MoonRayAovs::Notice::eLevelError, "/World/Ground: unknown Rprim type foo"));
+
+    const std::string warning = MoonRayAovs::warningText(stage, std::vector<MoonRayAovs::Light>(), notices);
+    EXPECT_EQ(std::string("MoonRay could not render these prims as authored: /World/Ground (unknown Rprim type foo)"), warning);
+}
+
 TEST(MoonRayAovs, DropsOnlyTheFrameHoldPrimvarNoticesThatAreNotTranslated)
 {
     const PXR_NS::UsdStageRefPtr stage = lightStage();
@@ -312,6 +323,20 @@ TEST(MoonRayAovs, NamesTheTextureFilesNotThePrimsTheyShade)
     const std::string warning = MoonRayAovs::warningText(stage, std::vector<MoonRayAovs::Light>(), notices);
     EXPECT_EQ(std::string("MoonRay could not read these texture files: /tex/a.jpg, /tex/b.png, /tex/c.png"), warning);
     EXPECT_TRUE(MoonRayAovs::errorText(stage, notices).empty());
+}
+
+// A scene object's own notice, as the render process forwards it, is of the prim it is named after.
+TEST(MoonRayAovs, NamesThePrimASceneObjectsNoticeIsWordedAround)
+{
+    const PXR_NS::UsdStageRefPtr stage = lightStage();
+    std::vector<MoonRayAovs::Notice> notices;
+    notices.push_back(notice(MoonRayAovs::Notice::eLevelError, "UsdUVTexture(\"/World/Looks/Red/Surface.rgb\"): FATAL: failed to open texture file \"\" ()"));
+    notices.push_back(notice(MoonRayAovs::Notice::eLevelError, "Bad(\"no path\"): not a prim"));
+
+    const std::string warning = MoonRayAovs::warningText(stage, std::vector<MoonRayAovs::Light>(), notices);
+    EXPECT_NE(std::string::npos, warning.find("materials")) << warning;
+    EXPECT_NE(std::string::npos, warning.find("/World/Looks/Red/Surface")) << warning;
+    EXPECT_EQ(std::string("Bad(\"no path\"): not a prim"), MoonRayAovs::errorText(stage, notices));
 }
 
 TEST(MoonRayAovs, NothingToSayForACleanRender)

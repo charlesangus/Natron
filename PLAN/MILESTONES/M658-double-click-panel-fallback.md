@@ -33,7 +33,7 @@ Code (origin/main, 2026-11-29):
 
 ## Phase 658.1: Fallback
 
-- [ ] M658.P1.T1 — Properties pane visibility helper
+- [x] M658.P1.T1 — Properties pane visibility helper
   - files: `Gui/Gui.h`, `Gui/Gui40.cpp`
   - approach: add `Gui::PropertiesPaneStateEnum getPropertiesPaneState()`, returning
     `eShown | eHiddenTab | eNotInLayout`. Find the pane's parent `TabWidget` (`dynamic_cast` up the parent
@@ -45,7 +45,7 @@ Code (origin/main, 2026-11-29):
     the Properties tab is closed (not in layout). This uses `GuiApp` layout calls or a test-only invoke.
   - size: M
 
-- [ ] M658.P1.T2 — Double-click uses the fallback
+- [x] M658.P1.T2 — Double-click uses the fallback
   - files: `Gui/NodeGraph25.cpp` (`showNodePanel`), `Gui/Gui15.cpp` (`showNodeSettingsPanel`)
   - approach: on the non-Ctrl path, branch on `getPropertiesPaneState()`. `eShown` keeps today's
     behaviour. `eHiddenTab` keeps today's behaviour and then calls `revealPropertiesPane()`.

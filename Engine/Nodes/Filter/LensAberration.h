@@ -76,6 +76,9 @@ struct LensAberrationParams {
     // perChannel every colour channel is a group of its own whatever its scale.
     bool perCell = false;
     bool perChannel = false;
+    // The channels that are not colour, the alpha among them, form a group of their own, as a kernel
+    // that differs from every colour channel's does.
+    bool otherGroup = false;
     // The side of a cell of the grid, in full-resolution pixels.
     double cellSize = kLensCellSize;
     // Multiplies the field position of every cell before the cat-eye and a traced lens read it; 0
@@ -108,13 +111,13 @@ struct LensAberrationParams {
 
     bool isActive() const
     {
-        return hasCatEye() || hasChromatic() || perCell || perChannel;
+        return hasCatEye() || hasChromatic() || perCell || perChannel || otherGroup;
     }
 
     bool operator==(const LensAberrationParams& o) const
     {
         return (catEye == o.catEye) && (catEyeStart == o.catEyeStart) && (catEyeOrientation == o.catEyeOrientation) && (chromaticAberration == o.chromaticAberration)
-            && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset) && (perCell == o.perCell) && (perChannel == o.perChannel) && (cellSize == o.cellSize)
+            && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset) && (perCell == o.perCell) && (perChannel == o.perChannel) && (otherGroup == o.otherGroup) && (cellSize == o.cellSize)
             && (coverage == o.coverage);
     }
 
@@ -221,7 +224,7 @@ public:
     /// The largest channel scale.
     double maxScale() const WARN_UNUSED_RETURN;
 
-    /// The number of groups, 1 to 3, and the group of channel bit c and its scale.
+    /// The number of groups, 1 to 4, and the group of channel bit c and its scale.
     int groupCount() const
     {
         return _nGroups;
@@ -310,7 +313,8 @@ private:
     CatEyeOrientation _orientation = CatEyeOrientation::Radial;
     double _scales[3] = { 1., 1., 1. };
     int _groupOfChannel[3] = { 0, 0, 0 };
-    double _groupScales[3] = { 1., 1., 1. };
+    int _groupOfOther = 0;
+    double _groupScales[4] = { 1., 1., 1., 1. };
     int _nGroups = 1;
     // The format's centre in full-resolution pixels, its canonical half-diagonal, and the scale.
     double _cellSize = kLensCellSize;

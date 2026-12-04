@@ -96,6 +96,11 @@ namespace LensTrace {
             }
         }
         _vignetting = a.vignetting;
+        if (a.vignettingMode == LensVignettingMode::Absolute) {
+            for (int c = 0; c < 3; ++c) {
+                _tint[c] = std::isfinite(a.apertureTint[c]) ? std::max(0., a.apertureTint[c]) : 1.;
+            }
+        }
         _spread = std::max(0., a.vignettingSpread);
 
         // The frame's corner is at radius 1, so the maximum is over the quarter disc. The squared
@@ -181,7 +186,8 @@ namespace LensTrace {
     }
 
     double
-    LensStages::illumination(double rho) const
+    LensStages::illumination(double rho,
+                             int channel) const
     {
         if (!_vignettes) {
             return 1.;
@@ -190,7 +196,9 @@ namespace LensTrace {
         const double r = std::min(std::max(1., _coverage), _coverage * std::max(0., rho));
         const double eff = _spread > 0. ? std::pow(r, 1. / (1. + _spread)) : r;
 
-        return 1. + _vignetting * (sample(_curve, _rhoMax, eff) - 1.);
+        const double gain = 1. + _vignetting * (sample(_curve, _rhoMax, eff) - 1.);
+
+        return ((channel >= 0) && (channel < 3)) ? gain * (1. + _vignetting * (_tint[channel] - 1.)) : gain;
     }
 
     std::vector<double>

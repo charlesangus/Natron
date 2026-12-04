@@ -504,6 +504,123 @@ TEST_F(NativeDefocusTest, DisconnectedKernelIsIdentityWithWarning)
     EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
 }
 
+// The Aperture input's map is the kernel's transmission: a white one changes nothing, a red one
+// passes red alone, a black one blocks all the light, and the Rotation turns it.
+TEST_F(NativeDefocusTest, ApertureMapShapesTheKernel)
+{
+    const int cx = 32;
+    const int cy = 24;
+    NodePtr point = makeBoxOverBlack(RectI(cx, cy, cx + 1, cy + 1), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(point));
+    const BokehKernel disc = BokehKernel::shaped(BokehShapeParams(), 7.5, 7.5);
+
+    // Nothing connected is the plain disc.
+    NodePtr plain = makeDefocus(point, NodePtr(), 15.);
+    ASSERT_TRUE(bool(plain));
+    expectPointSpreadsInto(plain, cx, cy, disc);
+
+    // A white map, fitted to contain the iris, passes all the light.
+    NodePtr white = makeConstant(RectI(0, 0, 16, 16), { 1., 1., 1., 1. });
+    NodePtr whiteDefocus = makeDefocus(point, NodePtr(), 15.);
+    ASSERT_TRUE(bool(white) && bool(whiteDefocus));
+    connectNodes(white, whiteDefocus, kDefocusInputAperture, true);
+    expectPointSpreadsInto(whiteDefocus, cx, cy, disc);
+
+    // A red-only map gives the red channel the disc and the others nothing.
+    NodePtr red = makeConstant(RectI(0, 0, 16, 16), { 1., 0., 0., 1. });
+    NodePtr redDefocus = makeDefocus(point, NodePtr(), 15.);
+    ASSERT_TRUE(bool(red) && bool(redDefocus));
+    connectNodes(red, redDefocus, kDefocusInputAperture, true);
+    RenderedPlane redPlane;
+    ASSERT_TRUE(renderRGBA(redDefocus, kWindow, &redPlane));
+    double worstRed = 0.;
+    double worstAlpha = 0.;
+    double mostOther = 0.;
+    for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+        for (int x = kWindow.x1; x < kWindow.x2; ++x) {
+            worstRed = std::max(worstRed, std::fabs((double)pixelAt(redPlane, x, y, 0) - disc.at(x - cx, y - cy)));
+            worstAlpha = std::max(worstAlpha, std::fabs((double)pixelAt(redPlane, x, y, 3) - disc.at(x - cx, y - cy)));
+            mostOther = std::max(mostOther, std::max(std::fabs((double)pixelAt(redPlane, x, y, 1)), std::fabs((double)pixelAt(redPlane, x, y, 2))));
+        }
+    }
+    EXPECT_LE(worstRed, 1e-6);
+    EXPECT_LE(worstAlpha, 1e-6);
+    EXPECT_EQ(0., mostOther);
+}
+
+// A black map blocks all the light: the output is the source, with an error.
+TEST_F(NativeDefocusTest, BlackApertureMapIsIdentityWithError)
+{
+    NodePtr source = makeParitySource();
+    NodePtr black = makeConstant(RectI(0, 0, 16, 16), { 0., 0., 0., 1. });
+    NodePtr defocus = makeDefocus(source, NodePtr(), 10.);
+    ASSERT_TRUE(bool(source) && bool(black) && bool(defocus));
+    connectNodes(black, defocus, kDefocusInputAperture, true);
+
+    RenderedPlane expected, actual;
+    ASSERT_TRUE(renderRGBA(source, kWindow, &expected));
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &actual));
+    EXPECT_EQ(0u, countDiffering(expected.pixels, actual.pixels));
+    EXPECT_EQ(QString::fromUtf8(Defocus::apertureBlocksAllMessage().c_str()), persistentMessage(defocus));
+}
+
+// The Rotation turns the map with the blades: a wide slot at 90 degrees is the same slot on its side.
+TEST_F(NativeDefocusTest, RotationTurnsTheApertureMap)
+{
+    const int cx = 32;
+    const int cy = 24;
+    NodePtr point = makeBoxOverBlack(RectI(cx, cy, cx + 1, cy + 1), { 1., 1., 1., 1. });
+    NodePtr slot = makeConstant(RectI(0, 0, 16, 8), { 1., 1., 1., 1. });
+    NodePtr upright = makeDefocus(point, NodePtr(), 20.);
+    NodePtr turned = makeDefocus(point, NodePtr(), 20.);
+    ASSERT_TRUE(bool(point) && bool(slot) && bool(upright) && bool(turned));
+    connectNodes(slot, upright, kDefocusInputAperture, true);
+    connectNodes(slot, turned, kDefocusInputAperture, true);
+    ASSERT_TRUE(setKnobValues(turned, kDefocusParamRotation, { 90. }));
+
+    RenderedPlane a, b;
+    ASSERT_TRUE(renderRGBA(upright, kWindow, &a));
+    ASSERT_TRUE(renderRGBA(turned, kWindow, &b));
+    double transposed = 0.;
+    double moved = 0.;
+    for (int dy = -9; dy <= 9; ++dy) {
+        for (int dx = -9; dx <= 9; ++dx) {
+            const double v = pixelAt(a, cx + dx, cy + dy, 1);
+            transposed = std::max(transposed, std::fabs((double)pixelAt(b, cx + dy, cy + dx, 1) - v));
+            moved = std::max(moved, std::fabs((double)pixelAt(b, cx + dx, cy + dy, 1) - v));
+        }
+    }
+    EXPECT_LE(transposed, 1e-5);
+    EXPECT_GT(moved, 1e-3);
+}
+
+// A changed map is another kernel in the cache, an identical one the same.
+TEST_F(NativeDefocusTest, ApertureMapIsPartOfTheCacheKey)
+{
+    const int n = 8;
+    std::vector<float> pixels((std::size_t)n * n * 3);
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+        pixels[i] = 0.2f + 0.05f * (float)(i % 13);
+    }
+    const Optics::ApertureParams p;
+    const std::shared_ptr<const BokehApertureMap> first = BokehApertureMap::make(p, pixels.data(), n, n, 3);
+    const std::shared_ptr<const BokehApertureMap> same = BokehApertureMap::make(p, pixels.data(), n, n, 3);
+    pixels[5] += 0.4f;
+    const std::shared_ptr<const BokehApertureMap> changed = BokehApertureMap::make(p, pixels.data(), n, n, 3);
+    ASSERT_TRUE(bool(first) && bool(same) && bool(changed));
+
+    BokehRunCache cache;
+    BokehShapeParams shape;
+    shape.mask = first;
+    const BokehRunCache::Runs a = cache.runs(shape, 7.5, 7.5);
+    shape.mask = same;
+    const BokehRunCache::Runs b = cache.runs(shape, 7.5, 7.5);
+    shape.mask = changed;
+    const BokehRunCache::Runs c = cache.runs(shape, 7.5, 7.5);
+    EXPECT_EQ(a.get(), b.get());
+    EXPECT_NE(a.get(), c.get());
+}
+
 // A pixel does not depend on the window it is rendered in: sub-windows match the full render.
 TEST_F(NativeDefocusTest, RegionIndependence)
 {

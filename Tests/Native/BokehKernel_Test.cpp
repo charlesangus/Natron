@@ -1416,3 +1416,143 @@ TEST(BokehKernel, ApertureDustMarksTheKernel)
         }
     }
 }
+
+namespace {
+
+// An L of white, the left four columns and the bottom four rows of a 16 x 16 RGB image with rows
+// from the bottom, in channel only, or in all three when channel is negative.
+std::vector<float>
+lImage(int channel)
+{
+    const int n = 16;
+    std::vector<float> img((std::size_t)n * n * 3, 0.f);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            if ((x < 4) || (y < 4)) {
+                for (int c = 0; c < 3; ++c) {
+                    if ((channel < 0) || (c == channel)) {
+                        img[((std::size_t)y * n + x) * 3 + c] = 1.f;
+                    }
+                }
+            }
+        }
+    }
+
+    return img;
+}
+
+// The direction, counter-clockwise from +x with y up, of the weight-averaged position of kernel.
+double
+centroidAngle(const BokehKernel& kernel)
+{
+    double sx = 0.;
+    double sy = 0.;
+    for (int dy = -25; dy <= 25; ++dy) {
+        for (int dx = -25; dx <= 25; ++dx) {
+            const double w = kernel.at(dx, dy);
+            sx += w * dx;
+            sy += w * dy;
+        }
+    }
+
+    return std::atan2(sy, sx) * 180. / M_PI;
+}
+
+// The angle, in degrees and modulo 360 / n, of the vertices of an n-bladed kernel: the phase of its n-th angular harmonic over n.
+double
+vertexAngle(const BokehKernel& kernel,
+            int n)
+{
+    double re = 0.;
+    double im = 0.;
+    for (int dy = -25; dy <= 25; ++dy) {
+        for (int dx = -25; dx <= 25; ++dx) {
+            const double w = kernel.at(dx, dy);
+            const double r = std::hypot((double)dx, (double)dy);
+            const double phi = std::atan2((double)dy, (double)dx);
+            re += w * r * r * r * std::cos(n * phi);
+            im += w * r * r * r * std::sin(n * phi);
+        }
+    }
+
+    return std::atan2(im, re) * 180. / M_PI / n;
+}
+
+// The difference of two angles, in degrees, wrapped to [-period / 2, period / 2).
+double
+angleDifference(double a,
+                double b,
+                double period)
+{
+    double d = std::fmod(a - b, period);
+    if (d >= period / 2.) {
+        d -= period;
+    } else if (d < -period / 2.) {
+        d += period;
+    }
+
+    return d;
+}
+
+} // anonymous namespace
+
+// A positive Rotation turns the blades and the aperture map the same way, counter-clockwise with y up.
+TEST(BokehKernel, RotationTurnsBladesAndApertureMapTheSameWay)
+{
+    const std::vector<float> img = lImage(-1);
+    const double angle = 10.;
+
+    BokehShapeParams poly;
+    poly.shape = BokehShape::Blades;
+    poly.blades = 5;
+    const double bladesBefore = vertexAngle(BokehKernel::shaped(poly, 20., 20.), 5);
+    poly.rotation = angle;
+    const double bladesTurn = angleDifference(vertexAngle(BokehKernel::shaped(poly, 20., 20.), 5), bladesBefore, 72.);
+
+    BokehShapeParams masked;
+    Optics::ApertureParams p;
+    masked.mask = BokehApertureMap::make(p, img.data(), 16, 16, 3);
+    ASSERT_TRUE(masked.mask != nullptr);
+    const double mapBefore = centroidAngle(BokehKernel::shaped(masked, 20., 20.));
+    p.imageRotation = angle;
+    masked.mask = BokehApertureMap::make(p, img.data(), 16, 16, 3);
+    ASSERT_TRUE(masked.mask != nullptr);
+    const double mapTurn = angleDifference(centroidAngle(BokehKernel::shaped(masked, 20., 20.)), mapBefore, 360.);
+
+    EXPECT_NEAR(angle, bladesTurn, 0.5);
+    EXPECT_NEAR(angle, mapTurn, 0.5);
+}
+
+// The channels that are not colour read the mean of the colour channels' transmission: a map that
+// passes red alone gives them the red kernel, and a blocked map blocks the mean only with every channel.
+TEST(BokehKernel, ApertureMapMeanIsTheNonColourKernel)
+{
+    const std::vector<float> img = lImage(0);
+    const Optics::ApertureParams p;
+    const std::shared_ptr<const BokehApertureMap> map = BokehApertureMap::make(p, img.data(), 16, 16, 3);
+    ASSERT_TRUE(map != nullptr);
+    EXPECT_FALSE(map->blocked[0]);
+    EXPECT_TRUE(map->blocked[1]);
+    EXPECT_TRUE(map->blocked[2]);
+    EXPECT_FALSE(map->blocked[3]);
+    EXPECT_FALSE(map->blocksAll());
+
+    BokehShapeParams red;
+    red.mask = map;
+    red.maskChannel = 0;
+    BokehShapeParams mean = red;
+    mean.maskChannel = 3;
+    const BokehKernel redKernel = BokehKernel::shaped(red, 12., 12.);
+    const BokehKernel meanKernel = BokehKernel::shaped(mean, 12., 12.);
+    EXPECT_NEAR(1., kernelSum(meanKernel), 1e-5);
+    double worst = 0.;
+    double most = 0.;
+    for (int dy = -14; dy <= 14; ++dy) {
+        for (int dx = -14; dx <= 14; ++dx) {
+            worst = std::max(worst, std::fabs((double)meanKernel.at(dx, dy) - redKernel.at(dx, dy)));
+            most = std::max(most, (double)meanKernel.at(dx, dy));
+        }
+    }
+    EXPECT_LE(worst, 1e-6);
+    EXPECT_GT(most, 0.);
+}

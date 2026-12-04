@@ -31,7 +31,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <memory>
 #include <vector>
 
 #include "Engine/Optics/Aperture.h"
@@ -77,21 +79,31 @@ struct BokehClip {
 };
 
 /**
- * @brief The aperture model's grating, scratches and dust, over the circumscribed circle of a Disc or
- * Blades shape: a and b match when both have none or every value of them matches. The model's own
- * size, shape, image and parallax play no part.
+ * @brief Whether a draws any grating, scratches, dust or iris over the circumscribed circle of a Disc
+ * or Blades shape.
+ **/
+inline bool
+bokehApertureHasLayers(const Optics::ApertureParams& a)
+{
+    return (a.gratingStrength > 0.) || (a.scratchesStrength > 0.) || (a.dustStrength > 0.) || (a.irisSize < 1.) || (a.irisSoftness > 0.);
+}
+
+/**
+ * @brief The aperture model's grating, scratches, dust and iris, over the circumscribed circle of a
+ * Disc or Blades shape: a and b match when both have none or every value of them matches. The model's
+ * own size, shape, image and parallax play no part.
  **/
 inline bool
 bokehApertureExtrasEqual(const Optics::ApertureParams& a,
                          const Optics::ApertureParams& b)
 {
-    const bool aNone = !(a.gratingStrength > 0.) && !(a.scratchesStrength > 0.) && !(a.dustStrength > 0.);
-    const bool bNone = !(b.gratingStrength > 0.) && !(b.scratchesStrength > 0.) && !(b.dustStrength > 0.);
+    const bool aNone = !bokehApertureHasLayers(a);
+    const bool bNone = !bokehApertureHasLayers(b);
     if (aNone || bNone) {
         return aNone == bNone;
     }
 
-    return (a.gratingStrength == b.gratingStrength) && (a.gratingDensity == b.gratingDensity)
+    return (a.irisSize == b.irisSize) && (a.irisSoftness == b.irisSoftness) && (a.gratingStrength == b.gratingStrength) && (a.gratingDensity == b.gratingDensity)
         && (a.gratingLength == b.gratingLength) && (a.gratingWidth == b.gratingWidth)
         && (a.gratingSoftness == b.gratingSoftness) && (a.scratchesStrength == b.scratchesStrength)
         && (a.scratchesDensity == b.scratchesDensity) && (a.scratchesLength == b.scratchesLength)
@@ -100,6 +112,44 @@ bokehApertureExtrasEqual(const Optics::ApertureParams& a,
         && (a.scratchesSoftness == b.scratchesSoftness) && (a.dustStrength == b.dustStrength)
         && (a.dustDensity == b.dustDensity) && (a.dustRadius == b.dustRadius) && (a.dustSoftness == b.dustSoftness);
 }
+
+/**
+ * @brief An aperture map's transmission, red, green and blue, over the circumscribed circle of a Disc
+ * or Blades shape: kSize x kSize floats a channel over [-1, 1] on both axes, +y up, the first row at -1.
+ * The map is fitted by its longer side and rotated as the aperture model's image layer does it, and
+ * reads 0 past its edge.
+ **/
+struct BokehApertureMap {
+    static constexpr int kSize = 256;
+
+    // Red, green, blue, and their mean, which the channels that are not colour read.
+    std::vector<float> planes[4];
+    // Whether a channel passes no light anywhere inside the unit circle.
+    bool blocked[4] = { false, false, false, false };
+    // Whether a channel passes all the light wherever a shape's kernel reads it, so that it changes no kernel.
+    bool open[4] = { false, false, false, false };
+    // The mean transmission of a channel over the unit circle.
+    double mean[4] = { 1., 1., 1., 1. };
+    // Of the planes, which is what tells two maps apart: with the fit and rotation, they are all it holds.
+    uint64_t hash = 0;
+
+    /**
+     * @brief The map of the width x height pixels of image, channels (1 or 3) floats each, rows from
+     * the bottom, under p's imageFit and imageRotation. Its first channel is every channel's when it
+     * has one. Null for an empty image.
+     **/
+    static std::shared_ptr<const BokehApertureMap> make(const Optics::ApertureParams& p,
+                                                        const float* image,
+                                                        int width,
+                                                        int height,
+                                                        int channels,
+                                                        int maxThreads = 1) WARN_UNUSED_RETURN;
+
+    bool blocksAll() const
+    {
+        return blocked[0] && blocked[1] && blocked[2];
+    }
+};
 
 struct BokehShapeParams {
     BokehShape shape = BokehShape::Disc;
@@ -127,10 +177,25 @@ struct BokehShapeParams {
     // The grating, scratches and dust of Disc and Blades kernels, as bokehApertureExtrasEqual()
     // reads them; with none the kernel is exactly the shape's.
     Optics::ApertureParams aperture;
+    // An aperture map, whose maskChannel (0 red, 1 green, 2 blue, 3 their mean) transmission multiplies Disc and
+    // Blades kernels; null for none. Two maps are the same when their hashes are.
+    std::shared_ptr<const BokehApertureMap> mask;
+    int maskChannel = 1;
+
+    /// The map as maskChannel's kernel sees it: null when there is none or it passes all the light.
+    const BokehApertureMap* activeMask() const
+    {
+        const int c = std::min(3, std::max(0, maskChannel));
+
+        return (mask && !mask->open[c]) ? mask.get() : nullptr;
+    }
 
     bool operator==(const BokehShapeParams& o) const
     {
-        return (shape == o.shape) && (blades == o.blades) && (rotation == o.rotation) && (roundness == o.roundness)
+        const BokehApertureMap* a = activeMask();
+        const BokehApertureMap* b = o.activeMask();
+
+        return (shape == o.shape) && ((a ? a->hash : 0) == (b ? b->hash : 0)) && (!a || (maskChannel == o.maskChannel)) && (blades == o.blades) && (rotation == o.rotation) && (roundness == o.roundness)
             && (clip == o.clip) && (innerSize == o.innerSize) && (innerFeather == o.innerFeather)
             && (innerBrightness == o.innerBrightness) && (catadioptric == o.catadioptric)
             && (catadioptricSize == o.catadioptricSize) && (sphericalAberration == o.sphericalAberration)
@@ -192,6 +257,9 @@ public:
     /// The single tap that leaves an image unchanged.
     BokehKernel();
 
+    /// A kernel that passes no light: every weight 0, so that its channel gathers nothing.
+    static BokehKernel lightless() WARN_UNUSED_RETURN;
+
     /**
      * @brief How far a kernel of radius radius, in pixels, reaches: the largest offset whose pixel
      * the shape can cover. 0 below half a pixel.
@@ -228,7 +296,7 @@ public:
     /// Whether shape's texture or aperture extras make the weights of shaped() vary inside the shape.
     static bool isTextured(const BokehShapeParams& shape) WARN_UNUSED_RETURN;
 
-    /// Whether a Disc or Blades shape has any aperture grating, scratches or dust.
+    /// Whether a Disc or Blades shape has any aperture grating, scratches, dust, iris or map.
     static bool hasApertureExtras(const BokehShapeParams& shape) WARN_UNUSED_RETURN;
 
     /**

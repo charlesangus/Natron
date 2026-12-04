@@ -26,7 +26,10 @@
 #include "BokehKernel.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstdint>
+#include <memory>
 #include <utility>
 
 #include "Engine/Nodes/Filter/LensTable.h"
@@ -405,21 +408,37 @@ shapeWeights(const ShapeTest& test,
     return true;
 } // shapeWeights
 
-// The aperture's grating, scratches and dust as a transmission over the shape's circumscribed
-// circle, the unit disc: size x size samples over [-1, 1], y up. Empty when it has none.
+// The aperture's grating, scratches, dust and iris as a transmission over the shape's circumscribed
+// circle, the unit disc: size x size samples over [-1, 1], y up; times the aperture map's channel,
+// where there is one. Empty when it has neither.
 struct ApertureExtras {
     Optics::ApertureFrame frame;
     std::vector<float> transmission;
+    const BokehApertureMap* map = nullptr;
+    int channel = 1;
 
     bool active() const
     {
-        return !transmission.empty();
+        return !transmission.empty() || map;
     }
 
     double at(double qx,
               double qy) const
     {
-        return Optics::sampleApertureAtStop(transmission.data(), frame, std::min(1., std::max(-1., qx)), std::min(1., std::max(-1., qy)));
+        const double x = std::min(1., std::max(-1., qx));
+        const double y = std::min(1., std::max(-1., qy));
+        double v = 1.;
+        if (!transmission.empty()) {
+            v = Optics::sampleApertureAtStop(transmission.data(), frame, x, y);
+        }
+        if (map && (v > 0.)) {
+            Optics::ApertureFrame mapFrame;
+            mapFrame.width = BokehApertureMap::kSize;
+            mapFrame.height = BokehApertureMap::kSize;
+            v *= Optics::sampleApertureAtStop(map->planes[channel].data(), mapFrame, x, y);
+        }
+
+        return v;
     }
 };
 
@@ -432,7 +451,11 @@ makeApertureExtras(const BokehShapeParams& shape,
 {
     ApertureExtras extras;
 
-    if (!BokehKernel::hasApertureExtras(shape)) {
+    if (shape.activeMask() && (shape.shape != BokehShape::Image)) {
+        extras.map = shape.mask.get();
+        extras.channel = std::clamp(shape.maskChannel, 0, 3);
+    }
+    if (!bokehApertureHasLayers(shape.aperture) || (shape.shape == BokehShape::Image)) {
         return extras;
     }
     // The model's own shape, a disc of the iris's circumscribed circle, is divided out again, so
@@ -448,6 +471,8 @@ makeApertureExtras(const BokehShapeParams& shape,
     clear.gratingStrength = 0.;
     clear.scratchesStrength = 0.;
     clear.dustStrength = 0.;
+    clear.irisSize = 1.;
+    clear.irisSoftness = 0.;
     extras.frame.width = size;
     extras.frame.height = size;
     const std::size_t n = (std::size_t)size * size;
@@ -456,6 +481,8 @@ makeApertureExtras(const BokehShapeParams& shape,
     const Optics::ApertureImage noImage;
     if (!Optics::rasteriseApertureRows(Optics::buildApertureTables(p, extras.frame, 0, 0), noImage, 0, size, masked.data(), (std::size_t)size)
         || !Optics::rasteriseApertureRows(Optics::buildApertureTables(clear, extras.frame, 0, 0), noImage, 0, size, open.data(), (std::size_t)size)) {
+        extras.transmission.clear();
+
         return extras;
     }
     extras.transmission.resize(n);
@@ -1074,6 +1101,92 @@ BokehKernel::BokehKernel()
 {
 }
 
+std::shared_ptr<const BokehApertureMap>
+BokehApertureMap::make(const Optics::ApertureParams& p,
+                       const float* image,
+                       int width,
+                       int height,
+                       int channels,
+                       int maxThreads)
+{
+    Optics::ApertureImage source;
+    source.pixels = image;
+    source.width = width;
+    source.height = height;
+    source.channels = channels;
+    if (source.empty()) {
+        return std::shared_ptr<const BokehApertureMap>();
+    }
+    // Only the map: a polygon whose inscribed circle is past the mask's corners as the shape, so that
+    // nothing but the image multiplies the mask. The map's square spans the mask when its fit is 1.
+    Optics::ApertureParams q;
+    q.sizeX = 4.;
+    q.sizeY = 4.;
+    q.roundness = 0.;
+    q.imageStrength = 1.;
+    q.imageSizeX = 1.;
+    q.imageSizeY = 1.;
+    q.imageBlack = 0.;
+    q.imageWhite = 1.;
+    q.imageFit = p.imageFit;
+    q.imageRotation = p.imageRotation;
+    q.imageFitLongerSide = true;
+    Optics::ApertureFrame frame;
+    frame.width = kSize;
+    frame.height = kSize;
+    const std::size_t n = (std::size_t)kSize * kSize;
+    std::vector<float> rgb(3 * n, 0.f);
+    if (!Optics::rasteriseApertureRgb(q, frame, source, rgb.data(), maxThreads)) {
+        return std::shared_ptr<const BokehApertureMap>();
+    }
+    std::shared_ptr<BokehApertureMap> map = std::make_shared<BokehApertureMap>();
+    for (int c = 0; c < 4; ++c) {
+        map->planes[c].resize(n);
+    }
+    double sum[4] = { 0., 0., 0., 0. };
+    std::size_t inside = 0;
+    uint64_t hash = 1469598103934665603ull;
+    for (int y = 0; y < kSize; ++y) {
+        const double fy = -1. + 2. * (y + 0.5) / kSize;
+        for (int x = 0; x < kSize; ++x) {
+            const double fx = -1. + 2. * (x + 0.5) / kSize;
+            const bool in = (fx * fx + fy * fy <= 1.);
+            inside += in ? 1 : 0;
+            const std::size_t i = (std::size_t)y * kSize + x;
+            for (int c = 0; c < 3; ++c) {
+                const float v = std::min(1.f, std::max(0.f, rgb[3 * i + c]));
+                map->planes[c][i] = v;
+                sum[c] += in ? v : 0.;
+                hash = (hash ^ std::bit_cast<uint32_t>(v)) * 1099511628211ull;
+            }
+            const float m = (map->planes[0][i] + map->planes[1][i] + map->planes[2][i]) / 3.f;
+            map->planes[3][i] = m;
+            sum[3] += in ? m : 0.;
+        }
+    }
+    for (int c = 0; c < 4; ++c) {
+        map->blocked[c] = !(sum[c] > 0.);
+        // From the image itself: the rasteriser fades the outermost half texel to black, and a map that is not square leaves the rest of the square black.
+        const int ch = std::min(std::min(c, 2), channels - 1);
+        bool white = (width == height);
+        for (std::size_t k = (std::size_t)ch; k < (std::size_t)width * height * channels && white; k += channels) {
+            white = (image[k] >= 1.f);
+        }
+        map->open[c] = white;
+        map->mean[c] = (inside > 0) ? sum[c] / (double)inside : 1.;
+    }
+    map->open[3] = map->open[0] && map->open[1] && map->open[2];
+    map->hash = hash;
+
+    return map;
+}
+
+BokehKernel
+BokehKernel::lightless()
+{
+    return BokehKernel(1, 1, std::vector<float>(9, 0.f));
+}
+
 BokehKernel::BokehKernel(int haloX,
                          int haloY,
                          std::vector<float> weights)
@@ -1148,6 +1261,9 @@ BokehKernel::shaped(const BokehShapeParams& shape,
     if (isIdentityRadius(radiusX, radiusY)) {
         return BokehKernel();
     }
+    if ((shape.shape != BokehShape::Image) && shape.mask && shape.mask->blocked[std::clamp(shape.maskChannel, 0, 3)]) {
+        return lightless();
+    }
     // A radius under half a pixel on one axis only reads as half a pixel, so that the shape still
     // covers a row or column of sample points.
     const double rx = clampRadius(radiusX);
@@ -1202,9 +1318,8 @@ BokehKernel::hasApertureExtras(const BokehShapeParams& shape)
     if (shape.shape == BokehShape::Image) {
         return false;
     }
-    const Optics::ApertureParams& a = shape.aperture;
 
-    return (a.gratingStrength > 0.) || (a.scratchesStrength > 0.) || (a.dustStrength > 0.);
+    return bokehApertureHasLayers(shape.aperture) || (shape.activeMask() != nullptr);
 }
 
 BokehKernel
@@ -1253,6 +1368,9 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
 {
     if (clipped) {
         *clipped = 0.;
+    }
+    if ((iris.shape != BokehShape::Image) && iris.mask && iris.mask->blocked[std::clamp(iris.maskChannel, 0, 3)]) {
+        return lightless();
     }
     BokehShapeParams plain = iris;
     plain.clip = BokehClip();

@@ -54,15 +54,17 @@ bitsOf(double value)
 
 // The aperture extras that shape a kernel, all 0 when there are none, as bokehApertureExtrasEqual()
 // tells them apart.
-std::array<uint64_t, 16>
+std::array<uint64_t, 20>
 apertureBits(const BokehShapeParams& s)
 {
-    std::array<uint64_t, 16> bits = {};
+    std::array<uint64_t, 20> bits = {};
     if (!BokehKernel::hasApertureExtras(s)) {
         return bits;
     }
     const Optics::ApertureParams& a = s.aperture;
-    const double values[16] = {
+    const double values[18] = {
+        a.irisSize,
+        a.irisSoftness,
         a.gratingStrength,
         a.gratingDensity,
         a.gratingLength,
@@ -80,9 +82,12 @@ apertureBits(const BokehShapeParams& s)
         a.dustRadius,
         a.dustSoftness,
     };
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < 18; ++i) {
         bits[i] = bitsOf(values[i]);
     }
+    const BokehApertureMap* map = s.activeMask();
+    bits[18] = map ? map->hash : 0;
+    bits[19] = map ? (uint64_t)(s.maskChannel + 1) : 0;
 
     return bits;
 }
@@ -152,6 +157,11 @@ LensAberration::LensAberration(const LensAberrationParams& params,
         }
         _groupOfChannel[c] = g;
     }
+    _groupOfOther = _groupOfChannel[1];
+    if (params.otherGroup) {
+        _groupOfOther = _nGroups;
+        _groupScales[_nGroups++] = _scales[1];
+    }
 }
 
 double
@@ -169,7 +179,7 @@ LensAberration::maxScale() const
 int
 LensAberration::groupOf(int c) const
 {
-    return _groupOfChannel[((c >= 0) && (c < 3)) ? c : 1];
+    return ((c >= 0) && (c < 3)) ? _groupOfChannel[c] : _groupOfOther;
 }
 
 unsigned

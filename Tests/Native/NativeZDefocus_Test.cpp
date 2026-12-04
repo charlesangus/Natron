@@ -413,6 +413,40 @@ TEST_F(NativeZDefocusTest, ConstantDepthMatchesDefocus)
     EXPECT_LE(worst, 1e-5);
 }
 
+// The Aperture input: a white map leaves the defocus as it is, a black one blocks all the light.
+TEST_F(NativeZDefocusTest, ApertureMapShapesTheKernelAndBlackBlocksAll)
+{
+    NodePtr background = makeConstant(kWindow, { 0., 0.2, 0.7, 1. });
+    NodePtr source = makeBoxOver(background, RectI(30, 20, 33, 23), { 4., 3., 0.1, 1. });
+    ASSERT_TRUE(bool(source));
+    const std::string depth = std::string(kNatronColorViewRGBA) + ".A";
+    NodePtr plain = makeZDefocus(source, depth, 0., 20.);
+    NodePtr white = makeZDefocus(source, depth, 0., 20.);
+    NodePtr blocked = makeZDefocus(source, depth, 0., 20.);
+    NodePtr whiteMap = makeConstant(RectI(0, 0, 16, 16), { 1., 1., 1., 1. });
+    NodePtr blackMap = makeConstant(RectI(0, 0, 16, 16), { 0., 0., 0., 1. });
+    ASSERT_TRUE(bool(plain) && bool(white) && bool(blocked) && bool(whiteMap) && bool(blackMap));
+    for (const NodePtr& node : { plain, white, blocked }) {
+        ASSERT_TRUE(setKnobValues(node, kZDefocusParamMaxSize, { 12. }));
+    }
+    connectNodes(whiteMap, white, kZDefocusInputAperture, true);
+    connectNodes(blackMap, blocked, kZDefocusInputAperture, true);
+
+    RenderedPlane expected, actual, identity, passed;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &expected));
+    ASSERT_TRUE(renderRGBA(white, kWindow, &actual));
+    double worst = 0.;
+    for (std::size_t i = 0; i < expected.pixels.size(); ++i) {
+        worst = std::max(worst, std::fabs((double)actual.pixels[i] - expected.pixels[i]) / std::max(1., (double)std::fabs(expected.pixels[i])));
+    }
+    EXPECT_LE(worst, 1e-5);
+
+    ASSERT_TRUE(renderRGBA(source, kWindow, &identity));
+    ASSERT_TRUE(renderRGBA(blocked, kWindow, &passed));
+    EXPECT_EQ(0u, countDiffering(identity.pixels, passed.pixels));
+    EXPECT_EQ(QString::fromUtf8(Defocus::apertureBlocksAllMessage().c_str()), persistentMessage(blocked));
+}
+
 // A sharp red foreground over a far, blurred background: no red spreads outside the foreground,
 // which stays sharp, while a far green feature does spread.
 TEST_F(NativeZDefocusTest, SharpForegroundDoesNotHalo)

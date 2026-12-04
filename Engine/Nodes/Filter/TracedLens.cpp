@@ -43,6 +43,7 @@
 
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Image.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/BokehKnobs.h"
@@ -585,7 +586,7 @@ BokehRunCache::Runs
 tracedKernelRuns(const LensTrace::LensTable& table,
                  const TracedLensSettings& settings,
                  const LensAberration& lens,
-                 const BokehShapeParams& shape,
+                 const BokehShapeParams& mapShape,
                  BokehRunCache& cache,
                  double u,
                  double radiusX,
@@ -606,9 +607,12 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     lens.cellPosition(i, j, &px, &py);
     px /= desqueeze;
 
+    BokehShapeParams shape = mapShape;
+    shape.maskChannel = std::clamp(group, 0, 3);
+
     BokehRunCache::TracedKey key;
     key.table = table.serial();
-    key.channel = table.params().colour ? std::clamp(group, 0, 2) : 1;
+    key.channel = (table.params().colour && (group < 3)) ? std::max(0, group) : 1;
     key.u = u;
     const double coverage = lens.coverage();
     key.rho = std::min(std::max(1., coverage), coverage * std::hypot(px, py));
@@ -735,7 +739,7 @@ stagePassWorker(const std::shared_ptr<const StagePassState>& state)
             }
             if (colour && stages.vignettes()) {
                 for (int i = 0; i < n; ++i) {
-                    dst[x1 + i] *= (float)stages.illumination(rho[i]);
+                    dst[x1 + i] *= (float)stages.illumination(rho[i], bit);
                 }
             }
         };
@@ -945,5 +949,70 @@ tracedPreviewKernels(const Optics::Prescription& lens,
 
     return true;
 } // tracedPreviewKernels
+
+namespace {
+
+std::shared_ptr<const BokehApertureMap>
+apertureMapOfImage(const ImagePtr& image,
+                   const RectI& frame,
+                   const Optics::ApertureParams& p)
+{
+    if (!image || (frame.width() <= 0) || (frame.height() <= 0)) {
+        return std::shared_ptr<const BokehApertureMap>();
+    }
+
+    const int nComps = (int)image->getComponentsCount();
+    const int channels = (nComps >= 3) ? 3 : 1;
+    const int width = frame.width();
+    const int height = frame.height();
+    const std::size_t row = (std::size_t)width * channels;
+    std::vector<float> pixels(row * (std::size_t)height, 0.f);
+    std::vector<float> line((std::size_t)width, 0.f);
+    const RectI bounds = image->getBounds();
+    Image::ReadAccess access(image.get());
+    for (int y = 0; y < height; ++y) {
+        for (int c = 0; c < channels; ++c) {
+            PassExec::readChannelRow(image.get(), &access, bounds, nComps, c, frame.x1, frame.y1 + y, width, 0.f, line.data());
+            for (int x = 0; x < width; ++x) {
+                pixels[(std::size_t)y * row + (std::size_t)x * channels + c] = line[(std::size_t)x];
+            }
+        }
+    }
+
+    return BokehApertureMap::make(p, pixels.data(), width, height, channels, 1);
+}
+
+} // anonymous namespace
+
+StatusEnum
+readApertureMap(EffectInstance& effect,
+                int inputNb,
+                double time,
+                ViewIdx view,
+                const Optics::ApertureParams& p,
+                std::shared_ptr<const BokehApertureMap>* map)
+{
+    map->reset();
+    EffectInstancePtr input = effect.getInput(inputNb);
+    if (!input) {
+        return eStatusOK;
+    }
+    RectD rod;
+    bool isProjectFormat = false;
+    if (input->getRegionOfDefinition_public(input->getRenderHash(), time, RenderScale::identity, view, &rod, &isProjectFormat) != eStatusOK) {
+        return eStatusOK;
+    }
+    RectI frame;
+    ImagePtr image = effect.getImage(inputNb, time, RenderScale::identity, view, &rod, NULL, true /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &frame);
+    if (!image) {
+        return eStatusOK;
+    }
+    if (!PassExec::isFloatImage(image)) {
+        return eStatusFailed;
+    }
+    *map = apertureMapOfImage(image, frame, p);
+
+    return eStatusOK;
+}
 
 NATRON_NAMESPACE_EXIT

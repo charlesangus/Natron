@@ -114,6 +114,7 @@
 #define kZDefocusInputSource 0
 #define kZDefocusInputMask 1
 #define kZDefocusInputKernel 2
+#define kZDefocusInputAperture 3
 
 NATRON_NAMESPACE_ENTER
 
@@ -139,6 +140,8 @@ struct ZDefocusParams {
     TracedLensSettings traced;
     BokehHighlight highlight;
     ZDefocusOutput output = ZDefocusOutput::Result;
+    /// Whether an Aperture is connected and the kernel is not an image: its map, read at render time, is the shape's mask.
+    bool apertureMap = false;
 
     /// Whether the output is the defocus; every other output is computed per pixel.
     bool gathers() const

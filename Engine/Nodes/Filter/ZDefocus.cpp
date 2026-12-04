@@ -81,6 +81,7 @@ constexpr InputSpec kZDefocusInputs[] = {
     InputSpec { .label = "Source" },
     InputSpec { .label = "Mask", .role = InputRole::Mask, .optional = true },
     InputSpec { .label = "Kernel", .role = InputRole::Aux, .optional = true },
+    InputSpec { .label = "Aperture", .role = InputRole::Aux, .optional = true },
 };
 
 constexpr NodeSpec kZDefocusNodeSpec = {
@@ -950,6 +951,8 @@ ZDefocus::getInputHint(int inputNb) const
         return tr("The mask the defocused result is mixed with the source through.").toStdString();
     case kZDefocusInputKernel:
         return tr("The Kernel: with the Image kernel type, the bokeh's shape, its Kernel Channel over its region of definition.").toStdString();
+    case kZDefocusInputAperture:
+        return tr("The Aperture: an image whose red, green and blue are the light the aperture passes, fitted into the iris by its Map Fit and turned with the Rotation.").toStdString();
     }
 
     return std::string();
@@ -1299,6 +1302,9 @@ ZDefocus::initializeKnobs()
     apertureOptions.shape = false;
     apertureOptions.parallax = false;
     apertureOptions.image = false;
+    apertureOptions.iris = true;
+    apertureOptions.map = true;
+    apertureOptions.mapRotation = false;
     _apertureKnobs = Optics::ApertureKnobs::create(this, page, "aperture", "Aperture", apertureOptions);
 
     _tracedLensKnobs.create(this, page, _apertureKnobs);
@@ -1478,6 +1484,13 @@ ZDefocus::getParams(double time,
         params.lens.perCell = true;
         params.lens.perChannel = table.colour;
         params.lens.cellSize = (table.quality == LensTrace::LensTableQuality::Draft) ? kLensCellSize : kLensFineCellSize;
+    }
+    params.apertureMap = (params.shape.shape != BokehShape::Image) && (bool)getInput(kZDefocusInputAperture);
+    if (params.apertureMap) {
+        // The map passes each channel its own light, so each channel gets kernels of its own.
+        params.lens.perChannel = true;
+        params.lens.otherGroup = true;
+        params.shape.aperture.imageRotation = params.shape.rotation;
     }
     params.highlight.threshold = (float)std::max(0., reader.value(_highlightThreshold));
     params.highlight.gain = (float)std::max(1., reader.value(_highlightGain));
@@ -1885,7 +1898,8 @@ ZDefocus::fitsGpu(const ZDefocusParams& params,
     if (!params.gathers()) {
         return true;
     }
-    if ((params.shape.shape == BokehShape::Image) || (params.traced.enabled && !table)) {
+    // The map is read on the CPU, at render time, and the recorded kernels do not hold it.
+    if ((params.shape.shape == BokehShape::Image) || params.apertureMap || (params.traced.enabled && !table)) {
         return false;
     }
     const std::vector<ZDefocusSlice> sliceList = slices(params, context);
@@ -2129,6 +2143,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             } else {
                 BokehShapeParams clipped = shape;
                 clipped.clip = lens.clip(i, j);
+                clipped.maskChannel = std::clamp(group, 0, 3);
                 built[(std::size_t)item] = cache ? cache->runs(clipped, rx, ry) : std::make_shared<const std::vector<BokehRun>>(BokehKernel::gatherKernel(clipped, rx, ry).runs());
             }
             tally.add(k, built[(std::size_t)item]);
@@ -2470,7 +2485,7 @@ ZDefocus::readsGpuInput(int inputNb,
                         double /*time*/,
                         ViewIdx /*view*/) const
 {
-    return inputNb != kZDefocusInputKernel;
+    return (inputNb != kZDefocusInputKernel) && (inputNb != kZDefocusInputAperture);
 }
 
 GpuWeight
@@ -2797,6 +2812,7 @@ setUpLens(const ZDefocusParams& params,
         state->kernel = [cache, shape, lens, sliceRadii](int k, int group, int i, int j, const std::function<bool()>&) -> BokehRunCache::Runs {
             BokehShapeParams clipped = shape;
             clipped.clip = lens->clip(i, j);
+            clipped.maskChannel = std::clamp(group, 0, 3);
             const std::pair<double, double>& r = sliceRadii[k][group];
 
             return cache->runs(clipped, r.first, r.second);
@@ -2839,7 +2855,7 @@ ZDefocus::renderOp(const RenderActionArgs& args,
     if (full.empty()) {
         return runPassesCpu(*this, plan, args, full);
     }
-    const ZDefocusParams params = getParams(args.time, args.view);
+    ZDefocusParams params = getParams(args.time, args.view);
     const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
     ZDefocusStatePtr state = std::make_shared<ZDefocusState>();
     std::vector<ZDefocusSlice> sliceList;
@@ -2860,6 +2876,22 @@ ZDefocus::renderOp(const RenderActionArgs& args,
         }
     } else if (params.lens.isActive()) {
         sliceList = slices(params, context);
+        if (params.apertureMap) {
+            const StatusEnum status = readApertureMap(*this, kZDefocusInputAperture, args.time, args.view, params.shape.aperture, &params.shape.mask);
+            if (status != eStatusOK) {
+                return status;
+            }
+            if (params.shape.mask && params.shape.mask->blocksAll()) {
+                _lensError.set(getNode(), Defocus::apertureBlocksAllMessage());
+
+                return runPassesCpu(*this, plan, args, PassList());
+            }
+            if (params.shape.mask) {
+                for (int c = 0; c < 3; ++c) {
+                    params.traced.stages.apertureTint[c] = params.shape.mask->mean[c];
+                }
+            }
+        }
         std::shared_ptr<const DefocusKernelImage> image;
         if (params.shape.shape == BokehShape::Image) {
             const StatusEnum status = readLensKernelImage(args, &image);
@@ -3069,6 +3101,24 @@ ZDefocus::getRegionsOfInterest(double time,
 {
     StagedImageEffect::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
 
+    EffectInstancePtr aperture = getInput(kZDefocusInputAperture);
+    if (aperture) {
+        // The whole Aperture, whatever the window; the other outputs never read it.
+        RectD apertureRod;
+        bool apertureFormat = false;
+        if (!gathersAt(time, view) || (aperture->getRegionOfDefinition_public(aperture->getRenderHash(), time, scale, view, &apertureRod, &apertureFormat) != eStatusOK)) {
+            if (aperture != getInput(kZDefocusInputSource)) {
+                ret->erase(aperture);
+            }
+        } else {
+            RoIMap::iterator at = ret->find(aperture);
+            if (at != ret->end()) {
+                at->second.merge(apertureRod);
+            } else {
+                ret->insert(std::make_pair(aperture, apertureRod));
+            }
+        }
+    }
     EffectInstancePtr input = getInput(kZDefocusInputKernel);
     if (!input) {
         return;

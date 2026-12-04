@@ -88,6 +88,7 @@
 #define kDefocusInputSource 0
 #define kDefocusInputMask 1
 #define kDefocusInputKernel 2
+#define kDefocusInputAperture 3
 
 NATRON_NAMESPACE_ENTER
 
@@ -104,6 +105,8 @@ struct DefocusParams {
     // when unknown.
     double cocAtInfinity = 0.;
     TracedLensSettings traced;
+    /// Whether an Aperture is connected and the kernel is not an image: its map, read at render time, is the shape's mask.
+    bool apertureMap = false;
 };
 
 /// An Image kernel's channel, width x height floats.
@@ -219,6 +222,8 @@ public:
      **/
     static std::string kernelNotConnectedMessage() WARN_UNUSED_RETURN;
     static std::string kernelEmptyMessage() WARN_UNUSED_RETURN;
+    /// The error an Aperture map that passes no light in any channel posts.
+    static std::string apertureBlocksAllMessage() WARN_UNUSED_RETURN;
 
     // The Kernel input is never read on the GPU.
     virtual bool readsGpuInput(int inputNb,

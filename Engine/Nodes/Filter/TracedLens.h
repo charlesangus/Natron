@@ -383,6 +383,18 @@ bool tracedPreviewKernels(const Optics::Prescription& lens,
                           std::vector<std::array<BokehKernel, 3>>* kernels,
                           std::string* error);
 
+/**
+ * @brief The aperture map of effect's input inputNb at time, under p's fit and rotation: its red,
+ * green and blue (or its one channel) over its whole region of definition at full scale, whatever
+ * the render's. *map is null when the input has no image. eStatusFailed when the image is not float.
+ **/
+StatusEnum readApertureMap(EffectInstance& effect,
+                           int inputNb,
+                           double time,
+                           ViewIdx view,
+                           const Optics::ApertureParams& p,
+                           std::shared_ptr<const BokehApertureMap>* map) WARN_UNUSED_RETURN;
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Nodes_Filter_TracedLens_h

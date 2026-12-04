@@ -251,7 +251,7 @@ ApertureKnobs::create(KnobHolder* holder,
         k._mapFit = b.number(map, "MapFit", "Map Fit",
                              tr("How large the map is. At 1 the map's square just contains the iris circle; a map that is not square is fitted by its longer side and centred."),
                              kPositive, defaults.imageFit);
-        if (!options.rotation) {
+        if (!options.rotation && options.mapRotation) {
             const Range range = { -kUnbounded, kUnbounded, 0., 360. };
             k._mapRotation = b.number(map, "Rotation", "Rotation", tr("The map's rotation, in degrees."), range, defaults.imageRotation);
         }

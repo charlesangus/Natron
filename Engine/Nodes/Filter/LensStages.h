@@ -66,6 +66,9 @@ namespace LensTrace {
         // The plate is already desqueezed by the table's squeeze (see LensTable::squeeze()): field
         // positions are read along x that much closer to the centre, as on the lens's sensor.
         bool desqueezed = false;
+        // The aperture map's mean transmission per colour channel, which Absolute vignetting takes from
+        // the light along with the traced loss; 1 for an open aperture.
+        double apertureTint[3] = { 1., 1., 1. };
     };
 
     class LensStages {
@@ -105,7 +108,9 @@ namespace LensTrace {
         double breathingScaleX() const { return _breathing[0]; }
         double breathingScaleY() const { return _breathing[1]; }
         // Colour gain at a pixel's field radius rho, read at the coverage's multiple of it.
-        double illumination(double rho) const;
+        // channel, 0 red, 1 green, 2 blue, also takes the aperture's tint; any other channel does not.
+        double illumination(double rho,
+                            int channel = -1) const;
         // The farthest any source position lies from its output position, over the frame. Past the
         // frame the displacement keeps growing, so the stages' pass holds it to this.
         double maxDisplacement() const { return _maxDisplacement; }
@@ -134,6 +139,7 @@ namespace LensTrace {
         double _desqueeze = 1.;
         std::vector<double> _curve;
         double _vignetting = 0., _spread = 0., _coverage = 1.;
+        double _tint[3] = { 1., 1., 1. };
         double _maxDisplacement = 0.;
     };
 

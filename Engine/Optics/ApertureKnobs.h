@@ -58,6 +58,9 @@ struct ApertureKnobOptions {
     // A Map group with the map's fit, and its rotation when the Shape group's is omitted (the two
     // would share a script name): a caller that fits an aperture map by its longer side.
     bool map = false;
+    // The Map group's rotation, when the Shape group's is omitted. Off for a caller that has a rotation
+    // knob of its own to turn the map with.
+    bool mapRotation = true;
 };
 
 /**

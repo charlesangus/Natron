@@ -131,6 +131,14 @@ void abortAllFetches(bool wait);
 // True while a fetch owned by effect or rendering it runs.
 bool hasFetches(const EffectInstance* effect);
 
+// True while a fetch of the app's nodes runs, whichever node of its graph it renders through.
+bool hasAppFetches(const AppInstance* app);
+
+// While an app has a node in teardown, fetch() starts nothing for it and gives eUnmappable.
+// Calls pair; they nest.
+void beginAppTeardown(const AppInstance* app);
+void endAppTeardown(const AppInstance* app);
+
 // Blocks until no fetch is running; false on timeout.
 bool waitForFetches(int timeoutMs);
 

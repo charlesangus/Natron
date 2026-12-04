@@ -3876,7 +3876,7 @@ Node::areAllProcessingThreadsQuit() const
         return false;
     }
 
-    if (OverlayMapFetch::hasFetches(_imp->effect.get())) {
+    if (OverlayMapFetch::hasAppFetches(_imp->effect->getApp().get())) {
         return false;
     }
 
@@ -5960,7 +5960,7 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         GraphEditRecorder::onNodeDeactivating(this);
     }
     _imp->effect->quitBackgroundWork(true);
-    OverlayMapFetch::abortFetches(_imp->effect.get(), false);
+    OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), false);
     //first tell the gui to clear any persistent message linked to this node
     clearPersistentMessage(false);
 

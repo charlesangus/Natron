@@ -118,6 +118,7 @@ namespace {
         std::map<Key, Entry> entries;
         std::map<SlotKey, Slot> slots;
         U64 clock = 0;
+        std::map<const AppInstance*, int> teardowns;
     };
 
     Cache&
@@ -535,6 +536,11 @@ fetch(const EffectInstancePtr& owner,
     JobPtr launch;
     {
         std::lock_guard<std::mutex> lock(c.mutex);
+        if (c.teardowns.find(app.get()) != c.teardowns.end()) {
+            *result = OverlayPointMap::eUnmappable;
+
+            return MapImageConstPtr();
+        }
         std::map<Key, Entry>::iterator found = c.entries.find(key);
         if (found != c.entries.end()) {
             Entry& entry = found->second;
@@ -647,6 +653,43 @@ hasFetches(const EffectInstance* effect)
     }
 
     return false;
+}
+
+bool
+hasAppFetches(const AppInstance* app)
+{
+    Cache& c = cache();
+    std::lock_guard<std::mutex> lock(c.mutex);
+
+    for (std::map<SlotKey, Slot>::const_iterator it = c.slots.begin(); it != c.slots.end(); ++it) {
+        const JobPtr& running = it->second.running;
+        if (running && (running->app == app)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void
+beginAppTeardown(const AppInstance* app)
+{
+    Cache& c = cache();
+    std::lock_guard<std::mutex> lock(c.mutex);
+
+    ++c.teardowns[app];
+}
+
+void
+endAppTeardown(const AppInstance* app)
+{
+    Cache& c = cache();
+    std::lock_guard<std::mutex> lock(c.mutex);
+    std::map<const AppInstance*, int>::iterator found = c.teardowns.find(app);
+
+    if ((found != c.teardowns.end()) && (--found->second <= 0)) {
+        c.teardowns.erase(found);
+    }
 }
 
 bool

@@ -1232,6 +1232,40 @@ TEST_F(OverlayPointMapTest, ProjectResetAbortsAFetchInFlight)
     QObject::disconnect(connection);
 }
 
+TEST_F(OverlayPointMapTest, DestroyingAnUpstreamNodeAbortsAFetchRenderingThroughIt)
+{
+    NodePtr field = createNodeAtMajor(getApp(), kTestPluginIDOverlayBlocking, -1);
+    NodePtr source = dot(40, 30);
+    NodePtr idistort = node(PLUGINID_NATRON_IDISTORT, PLUGIN_MAJOR_NATRON_IDISTORT, source, kIDistortInputSource);
+    NodePtr relay = node(PLUGINID_NATRON_IDISTORT, PLUGIN_MAJOR_NATRON_IDISTORT, field, kIDistortInputSource);
+    ASSERT_TRUE(field && source && idistort && relay);
+    connectNodes(relay, idistort, kIDistortInputUV, true);
+
+    blockingRenderStarted = false;
+    blockingRenderAborted = false;
+    OverlayMapFetch::Channel channel;
+    channel.layer = ImageLayerDesc::getRGBAComponents();
+    channel.index = 0;
+    OverlayPointMap::Result result = OverlayPointMap::eMapped;
+    const std::vector<OverlayMapFetch::Channel> channels(1, channel);
+    EXPECT_FALSE(bool(OverlayMapFetch::fetch(idistort->getEffectInstance(), kIDistortInputUV, kTime, ViewIdx(0), channels, &result)));
+    EXPECT_EQ(OverlayPointMap::ePending, result);
+    const std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kFetchTimeoutMs);
+    while (!blockingRenderStarted && (std::chrono::steady_clock::now() < deadline)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(blockingRenderStarted.load());
+    EXPECT_TRUE(OverlayMapFetch::hasAppFetches(getApp().get()));
+
+    // The fetch renders the field through the relay, so the field is neither its owner nor its direct input.
+    const std::chrono::steady_clock::time_point destroyStart = std::chrono::steady_clock::now();
+    field->destroyNode(true, false);
+    EXPECT_LT(std::chrono::steady_clock::now() - destroyStart, kBlockingRenderLimit);
+    EXPECT_TRUE(blockingRenderAborted.load());
+    EXPECT_FALSE(OverlayMapFetch::hasAppFetches(getApp().get()));
+    EXPECT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
+}
+
 TEST_F(OverlayPointMapTest, ITransformIsAMatrixUntilAMapIsConnected)
 {
     NodePtr source = dot(40, 30);

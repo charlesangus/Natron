@@ -609,6 +609,7 @@ tracedKernelRuns(const LensTrace::LensTable& table,
 
     BokehShapeParams shape = mapShape;
     shape.maskChannel = std::clamp(group, 0, 3);
+    shape.frontFilter = BokehFrontFilter();
 
     BokehRunCache::TracedKey key;
     key.table = table.serial();
@@ -628,6 +629,7 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     traced.maxHaloX = capX;
     traced.maxHaloY = capY;
     traced.flipInternals = settings.flipInternals;
+    traced.frontFilter = settings.frontFilter;
 
     const auto build = [&table, &shape, &key, radiusX, radiusY, coverage]() {
         // Some tens of kilobytes of mesh, too much for a pool thread's stack.
@@ -1011,6 +1013,94 @@ readApertureMap(EffectInstance& effect,
         return eStatusFailed;
     }
     *map = apertureMapOfImage(image, frame, p);
+
+    return eStatusOK;
+}
+
+StatusEnum
+readFrontFilterImage(EffectInstance& effect,
+                     int inputNb,
+                     double time,
+                     ViewIdx view,
+                     BokehFrontFilter* filter,
+                     bool* blocksAll)
+{
+    *blocksAll = false;
+    filter->image.reset();
+    filter->imageWidth = 0;
+    filter->imageHeight = 0;
+    filter->imageHash = 0;
+    EffectInstancePtr input = effect.getInput(inputNb);
+    if (!input) {
+        return eStatusOK;
+    }
+    RectD rod;
+    bool isProjectFormat = false;
+    if (input->getRegionOfDefinition_public(input->getRenderHash(), time, RenderScale::identity, view, &rod, &isProjectFormat) != eStatusOK) {
+        return eStatusOK;
+    }
+    RectI frame;
+    ImagePtr image = effect.getImage(inputNb, time, RenderScale::identity, view, &rod, NULL, true /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &frame);
+    if (!image || (frame.width() <= 0) || (frame.height() <= 0)) {
+        return eStatusOK;
+    }
+    if (!PassExec::isFloatImage(image)) {
+        return eStatusFailed;
+    }
+
+    const int nComps = (int)image->getComponentsCount();
+    const int channels = (nComps >= 3) ? 3 : 1;
+    const int width = frame.width();
+    const int height = frame.height();
+    std::vector<float> sum((std::size_t)width * (std::size_t)height, 0.f);
+    std::vector<float> line((std::size_t)width, 0.f);
+    const RectI bounds = image->getBounds();
+    Image::ReadAccess access(image.get());
+    for (int c = 0; c < channels; ++c) {
+        for (int y = 0; y < height; ++y) {
+            PassExec::readChannelRow(image.get(), &access, bounds, nComps, c, frame.x1, frame.y1 + y, width, 0.f, line.data());
+            float* out = sum.data() + (std::size_t)y * width;
+            for (int x = 0; x < width; ++x) {
+                out[x] += line[(std::size_t)x];
+            }
+        }
+    }
+    const float norm = 1.f / (float)channels;
+
+    const int size = BokehApertureMap::kSize;
+    const double longer = (double)std::max(width, height);
+    std::vector<float> plane((std::size_t)size * size, 1.f);
+    double total = 0.;
+    for (int j = 0; j < size; ++j) {
+        const double py = ((j + 0.5) / size - 0.5) * longer + 0.5 * height;
+        for (int i = 0; i < size; ++i) {
+            const double px = ((i + 0.5) / size - 0.5) * longer + 0.5 * width;
+            if ((px < 0.) || (px >= width) || (py < 0.) || (py >= height)) {
+                total += 1.;
+                continue;
+            }
+            const double fx = std::max(0., px - 0.5);
+            const double fy = std::max(0., py - 0.5);
+            const int x0 = std::min((int)fx, width - 1);
+            const int y0 = std::min((int)fy, height - 1);
+            const int x1 = std::min(x0 + 1, width - 1);
+            const int y1 = std::min(y0 + 1, height - 1);
+            const double tx = fx - x0;
+            const double ty = fy - y0;
+            const auto at = [&](int x, int y) { return (double)sum[(std::size_t)y * width + x] * norm; };
+            const double v = (1. - ty) * ((1. - tx) * at(x0, y0) + tx * at(x1, y0)) + ty * ((1. - tx) * at(x0, y1) + tx * at(x1, y1));
+            const float t = std::isfinite(v) ? (float)std::min(1., std::max(0., v)) : 0.f;
+            plane[(std::size_t)j * size + i] = t;
+            total += t;
+        }
+    }
+    if (!(total > 0.)) {
+        *blocksAll = true;
+    }
+    filter->image = std::make_shared<const std::vector<float>>(std::move(plane));
+    filter->imageWidth = size;
+    filter->imageHeight = size;
+    filter->imageHash = BokehRunCache::imageHash(filter->image->data(), size, size);
 
     return eStatusOK;
 }

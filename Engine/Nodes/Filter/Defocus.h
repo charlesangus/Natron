@@ -38,6 +38,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/BokehKnobs.h"
+#include "Engine/Nodes/Filter/FrontFilterKnobs.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
 #include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensTable.h"
@@ -89,6 +90,7 @@
 #define kDefocusInputMask 1
 #define kDefocusInputKernel 2
 #define kDefocusInputAperture 3
+#define kDefocusInputFrontFilter 4
 
 NATRON_NAMESPACE_ENTER
 
@@ -107,6 +109,8 @@ struct DefocusParams {
     TracedLensSettings traced;
     /// Whether an Aperture is connected and the kernel is not an image: its map, read at render time, is the shape's mask.
     bool apertureMap = false;
+    /// Whether a front filter reads the FrontFilter input: its image, read at render time, is the filter's.
+    bool frontFilterImage = false;
 };
 
 /// An Image kernel's channel, width x height floats.
@@ -224,6 +228,8 @@ public:
     static std::string kernelEmptyMessage() WARN_UNUSED_RETURN;
     /// The error an Aperture map that passes no light in any channel posts.
     static std::string apertureBlocksAllMessage() WARN_UNUSED_RETURN;
+    /// The error a front filter image that passes no light in any channel posts.
+    static std::string frontFilterBlocksAllMessage() WARN_UNUSED_RETURN;
 
     // The Kernel input is never read on the GPU.
     virtual bool readsGpuInput(int inputNb,
@@ -352,6 +358,7 @@ private:
 
     BokehKnobs _bokehKnobs;
     LensCreativeKnobs _creativeKnobs;
+    FrontFilterKnobs _frontFilterKnobs;
     Optics::ApertureKnobs _apertureKnobs;
 
     struct ShapeCache;

@@ -494,6 +494,9 @@ makeApertureExtras(const BokehShapeParams& shape,
         extras.map = shape.mask.get();
         extras.channel = std::clamp(shape.maskChannel, 0, 3);
     }
+    if (shape.shape != BokehShape::Image) {
+        extras.setFilter(shape.frontFilter, shape.filterFieldX, shape.filterFieldY, 1., 0.);
+    }
     if (!bokehApertureHasLayers(shape.aperture) || (shape.shape == BokehShape::Image)) {
         return extras;
     }
@@ -1391,7 +1394,7 @@ BokehKernel::hasApertureExtras(const BokehShapeParams& shape)
         return false;
     }
 
-    return bokehApertureHasLayers(shape.aperture) || (shape.activeMask() != nullptr);
+    return bokehApertureHasLayers(shape.aperture) || (shape.activeMask() != nullptr) || shape.frontFilter.active();
 }
 
 BokehKernel
@@ -1449,8 +1452,13 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
     plain.sphericalAberration = 0.;
     const double ch = clamp01(traced.character, 1.);
     if (ch <= 0.) {
+        plain.frontFilter = traced.frontFilter;
+        plain.filterFieldX = traced.fieldX;
+        plain.filterFieldY = traced.fieldY;
+
         return gatherKernel(plain, radiusX, radiusY);
     }
+    plain.frontFilter = BokehFrontFilter();
     if (!std::isfinite(radiusX) || !std::isfinite(radiusY)) {
         return BokehKernel();
     }

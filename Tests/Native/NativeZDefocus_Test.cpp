@@ -61,7 +61,9 @@
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/Defocus.h"
+#include "Engine/Nodes/Filter/FrontFilterKnobs.h"
 #include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Filter/LensTableCache.h"
@@ -314,6 +316,23 @@ protected:
     {
         return setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)) && setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)) && setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }) && setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }) && setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }) && setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(high ? kZDefocusParamLensQualityHigh : kZDefocusParamLensQualityDraft)) && setKnobValue(zdefocus, "lensModel", std::string("database")) && setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50"));
     }
+
+    // A lens-model node over points 0.3 m away, about 8 pixels across, with the front filter knobs untouched.
+    NodePtr makeFrontFilterNode(const NodePtr& source)
+    {
+        NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+        if (!zdefocus) {
+            return zdefocus;
+        }
+        setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance));
+        setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens));
+        setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. });
+        setKnobValues(zdefocus, kZDefocusParamFStop, { 2. });
+        setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. });
+        setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft));
+
+        return zdefocus;
+    }
 };
 
 // Every pixel at the focal plane leaves the image unchanged bit for bit, through the layered
@@ -445,6 +464,154 @@ TEST_F(NativeZDefocusTest, ApertureMapShapesTheKernelAndBlackBlocksAll)
     ASSERT_TRUE(renderRGBA(blocked, kWindow, &passed));
     EXPECT_EQ(0u, countDiffering(identity.pixels, passed.pixels));
     EXPECT_EQ(QString::fromUtf8(Defocus::apertureBlocksAllMessage().c_str()), persistentMessage(blocked));
+}
+
+TEST_F(NativeZDefocusTest, FrontFilterOffIsBitIdenticalAndImageWithoutInputBehavesAsOff)
+{
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr points = makeBoxOver(black, RectI(52, 24, 53, 25), { 1., 1., 1., 0.3 });
+    NodePtr plain = makeFrontFilterNode(points);
+    NodePtr imageNoInput = makeFrontFilterNode(points);
+    ASSERT_TRUE(bool(plain) && bool(imageNoInput));
+    ASSERT_TRUE(setKnobValue(imageNoInput, kFrontFilterShape, std::string("image")));
+
+    RenderedPlane expected, actual;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &expected));
+    ASSERT_TRUE(renderRGBA(imageNoInput, kWindow, &actual));
+    EXPECT_EQ(0u, countDiffering(expected.pixels, actual.pixels));
+
+    // Off ignores a connected input.
+    NodePtr filter = makeConstant(kWindow, { 0.3, 0.3, 0.3, 1. });
+    NodePtr offConnected = makeFrontFilterNode(points);
+    ASSERT_TRUE(bool(filter) && bool(offConnected));
+    connectNodes(filter, offConnected, kZDefocusInputFrontFilter, true);
+    RenderedPlane off;
+    ASSERT_TRUE(renderRGBA(offConnected, kWindow, &off));
+    EXPECT_EQ(0u, countDiffering(expected.pixels, off.pixels));
+}
+
+// The left half of a right-side kernel loses more of its light as the parallax moves the patch.
+TEST_F(NativeZDefocusTest, FrontFilterParallaxDarkensTheFarSideOfProceduralKernels)
+{
+    const int px = 52;
+    const int py = 24;
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr points = makeBoxOver(black, RectI(px, py, px + 1, py + 1), { 1., 1., 1., 0.3 });
+    NodePtr clear = makeConstant(kWindow, { 1., 1., 1., 1. });
+    NodePtr filter = makeBoxOver(clear, RectI(0, 0, kWindow.x2 / 2, kWindow.y2), { 0.05, 0.05, 0.05, 1. });
+    ASSERT_TRUE(bool(points) && bool(filter));
+
+    // The share of the kernel's light that lands left of the point.
+    const auto leftShare = [&](double parallax) {
+        NodePtr zdefocus = makeFrontFilterNode(points);
+        EXPECT_TRUE(bool(zdefocus));
+        EXPECT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("image")));
+        EXPECT_TRUE(setKnobValues(zdefocus, kFrontFilterParallax, { parallax }));
+        connectNodes(filter, zdefocus, kZDefocusInputFrontFilter, true);
+        RenderedPlane plane;
+        EXPECT_TRUE(renderRGBA(zdefocus, kWindow, &plane));
+        double left = 0.;
+        double total = 0.;
+        for (int y = py - 8; y <= py + 8; ++y) {
+            for (int x = px - 8; x <= px + 8; ++x) {
+                const double v = pixelAt(plane, x, y, 0);
+                total += v;
+                if (x < px) {
+                    left += v;
+                }
+            }
+        }
+        EXPECT_GT(total, 0.);
+
+        return (total > 0.) ? left / total : 0.;
+    };
+
+    const double none = leftShare(0.);
+    const double some = leftShare(1.);
+    const double lots = leftShare(2.);
+    EXPECT_LT(some, none);
+    EXPECT_LT(lots, some);
+}
+
+// A round filter clips the kernels at the corner into cat-eyes and leaves the centre alone.
+TEST_F(NativeZDefocusTest, FrontFilterRoundClipsCornerKernelsOfATracedLens)
+{
+    const int centreX = 32;
+    const int centreY = 24;
+    const int cornerX = 52;
+    const int cornerY = 38;
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr centre = makeBoxOver(black, RectI(centreX, centreY, centreX + 1, centreY + 1), { 1., 1., 1., 0.3 });
+    NodePtr points = makeBoxOver(centre, RectI(cornerX, cornerY, cornerX + 1, cornerY + 1), { 1., 1., 1., 0.3 });
+    NodePtr off = makeFrontFilterNode(points);
+    NodePtr round = makeFrontFilterNode(points);
+    ASSERT_TRUE(bool(off) && bool(round));
+    ASSERT_TRUE(setTracedDoubleGauss(off));
+    ASSERT_TRUE(setTracedDoubleGauss(round));
+    ASSERT_TRUE(setKnobValue(round, kFrontFilterShape, std::string("round")));
+    ASSERT_TRUE(setKnobValues(round, kFrontFilterSize, { 0.5 }));
+    ASSERT_TRUE(setKnobValues(round, kFrontFilterParallax, { 1. }));
+
+    RenderedPlane a, b;
+    ASSERT_TRUE(renderRGBA(off, kWindow, &a));
+    ASSERT_TRUE(renderRGBA(round, kWindow, &b));
+
+    const auto sum = [](const RenderedPlane& plane, int cx, int cy) {
+        double total = 0.;
+        for (int dy = -8; dy <= 8; ++dy) {
+            for (int dx = -8; dx <= 8; ++dx) {
+                const double v = pixelAt(plane, cx + dx, cy + dy, 0);
+                EXPECT_TRUE(std::isfinite(v));
+                total += v;
+            }
+        }
+
+        return total;
+    };
+    double centreDifference = 0.;
+    for (int dy = -8; dy <= 8; ++dy) {
+        for (int dx = -8; dx <= 8; ++dx) {
+            centreDifference = std::max(centreDifference, std::fabs((double)pixelAt(a, centreX + dx, centreY + dy, 0) - pixelAt(b, centreX + dx, centreY + dy, 0)));
+        }
+    }
+    EXPECT_LT(centreDifference, 1e-4) << "the centre kernel is inside the filter";
+    EXPECT_GT(sum(a, cornerX, cornerY), 0.);
+    EXPECT_LT(sum(b, cornerX, cornerY), 0.95 * sum(a, cornerX, cornerY)) << "the corner kernel is clipped";
+}
+
+TEST_F(NativeZDefocusTest, FrontFilterIsPartOfTheCacheKey)
+{
+    BokehRunCache cache;
+    BokehShapeParams shape;
+    const BokehRunCache::Runs plain = cache.runs(shape, 7.5, 7.5);
+    shape.frontFilter.shape = BokehFrontFilter::Shape::Round;
+    shape.frontFilter.size = 0.8;
+    const BokehRunCache::Runs round = cache.runs(shape, 7.5, 7.5);
+    const BokehRunCache::Runs roundAgain = cache.runs(shape, 7.5, 7.5);
+    shape.frontFilter.size = 0.6;
+    const BokehRunCache::Runs smaller = cache.runs(shape, 7.5, 7.5);
+    shape.filterFieldX = 0.5;
+    const BokehRunCache::Runs moved = cache.runs(shape, 7.5, 7.5);
+    EXPECT_NE(plain.get(), round.get());
+    EXPECT_EQ(round.get(), roundAgain.get());
+    EXPECT_NE(round.get(), smaller.get());
+    EXPECT_NE(smaller.get(), moved.get());
+}
+
+TEST_F(NativeZDefocusTest, FrontFilterBlackBlocksAllAndOnlyImagesLeaveTheGpu)
+{
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr points = makeBoxOver(black, RectI(52, 24, 53, 25), { 1., 1., 1., 0.3 });
+    NodePtr blocked = makeFrontFilterNode(points);
+    NodePtr dark = makeConstant(kWindow, { 0., 0., 0., 1. });
+    ASSERT_TRUE(bool(blocked) && bool(dark));
+    ASSERT_TRUE(setKnobValue(blocked, kFrontFilterShape, std::string("image")));
+    connectNodes(dark, blocked, kZDefocusInputFrontFilter, true);
+    RenderedPlane identity, passed;
+    ASSERT_TRUE(renderRGBA(points, kWindow, &identity));
+    ASSERT_TRUE(renderRGBA(blocked, kWindow, &passed));
+    EXPECT_EQ(0u, countDiffering(identity.pixels, passed.pixels));
+    EXPECT_EQ(QString::fromUtf8(Defocus::frontFilterBlocksAllMessage().c_str()), persistentMessage(blocked));
 }
 
 // A sharp red foreground over a far, blurred background: no red spreads outside the foreground,

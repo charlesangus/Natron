@@ -272,6 +272,9 @@ public:
     /// The second aperture of cell (i, j); no clip at the format's centre or without the cat-eye.
     BokehClip clip(int i, int j) const WARN_UNUSED_RETURN;
 
+    /// shape as cell (i, j) of channel group group draws it: its second aperture, the map's channel, and the position its front filter is shifted by.
+    BokehShapeParams cellShape(const BokehShapeParams& shape, int i, int j, int group) const WARN_UNUSED_RETURN;
+
     /// The grid row of pixel row y: 0 without the cat-eye.
     int rowOf(int y) const
     {

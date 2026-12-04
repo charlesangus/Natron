@@ -71,6 +71,7 @@ constexpr InputSpec kDefocusInputs[] = {
     InputSpec { .label = "Mask", .role = InputRole::Mask, .optional = true },
     InputSpec { .label = "Kernel", .role = InputRole::Aux, .optional = true },
     InputSpec { .label = "Aperture", .role = InputRole::Aux, .optional = true },
+    InputSpec { .label = "FrontFilter", .role = InputRole::Aux, .optional = true },
 };
 
 constexpr NodeSpec kDefocusNodeSpec = {
@@ -645,6 +646,8 @@ Defocus::getInputHint(int inputNb) const
         return tr("The Kernel: with the Image kernel type, the bokeh's shape, its Kernel Channel over its region of definition.").toStdString();
     case kDefocusInputAperture:
         return tr("The Aperture: an image whose red, green and blue are the light the aperture passes, fitted into the iris by its Map Fit and turned with the Rotation.").toStdString();
+    case kDefocusInputFrontFilter:
+        return tr("The Front Filter: with the Image front filter shape, a filter, dirt or a matte box in front of the lens, its transmission over its region of definition.").toStdString();
     }
 
     return std::string();
@@ -783,6 +786,7 @@ Defocus::initializeKnobs()
 
     _bokehKnobs.addLensKnobs(this, page);
     _creativeKnobs.addKnobs(this, page);
+    _frontFilterKnobs.addKnobs(this, page);
 
     KnobDoublePtr thresholdKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Threshold"));
     thresholdKnob->setName(kDefocusParamHighlightThreshold);
@@ -997,7 +1001,11 @@ Defocus::getParams(double time,
         params.inFront = (reader.value(_focusSide) == kFocusSideInFront);
         params.cocAtInfinity = params.size / clampedKnob(reader.value(_relativeDefocus), 0.01, 100., 1.);
     }
+    const FrontFilterValues frontFilter = _frontFilterKnobs.read(reader);
+    const bool frontFilterConnected = (bool)getInput(kDefocusInputFrontFilter);
     if (!sizeFromLens && !traced) {
+        params.frontFilterImage = FrontFilterKnobs::apply(frontFilter, frontFilterConnected, &params.shape, &params.lens, &params.traced);
+
         return params;
     }
 
@@ -1043,6 +1051,7 @@ Defocus::getParams(double time,
         params.lens.otherGroup = params.apertureMap;
         params.lens.cellSize = (table.quality == LensTrace::LensTableQuality::Draft) ? kLensCellSize : kLensFineCellSize;
     }
+    params.frontFilterImage = FrontFilterKnobs::apply(frontFilter, frontFilterConnected, &params.shape, &params.lens, &params.traced);
 
     return params;
 }
@@ -1313,7 +1322,7 @@ Defocus::fitsGpu(const DefocusParams& params,
 {
 #ifdef NATRON_HAVE_GPU
     // The map is read on the CPU, at render time, and the recorded kernels do not hold it.
-    if ((params.shape.shape == BokehShape::Image) || params.apertureMap || (params.traced.enabled && !table)) {
+    if ((params.shape.shape == BokehShape::Image) || params.apertureMap || params.frontFilterImage || (params.traced.enabled && !table)) {
         return false;
     }
     for (const Pass& pass : passes.passes) {
@@ -1439,9 +1448,7 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
                 kernels.centres[k] = lensCellCentre(*kernels.runs[k], capX, capY);
             }
         } else {
-            BokehShapeParams clipped = shape;
-            clipped.clip = lens.clip(i, j);
-            clipped.maskChannel = std::clamp(group, 0, 3);
+            const BokehShapeParams clipped = lens.cellShape(shape, i, j, group);
             kernels.runs[k] = cache ? cache->runs(clipped, r.first, r.second) : std::make_shared<const std::vector<BokehRun>>(BokehKernel::gatherKernel(clipped, r.first, r.second).runs());
         }
         tally.add(0, kernels.runs[k]);
@@ -1505,6 +1512,12 @@ std::string
 Defocus::apertureBlocksAllMessage()
 {
     return tr("The aperture blocks all light: the image is passed through.").toStdString();
+}
+
+std::string
+Defocus::frontFilterBlocksAllMessage()
+{
+    return tr("The front filter blocks all light: the image is passed through.").toStdString();
 }
 
 bool
@@ -1597,7 +1610,7 @@ Defocus::readsGpuInput(int inputNb,
                        double /*time*/,
                        ViewIdx /*view*/) const
 {
-    return (inputNb != kDefocusInputKernel) && (inputNb != kDefocusInputAperture);
+    return (inputNb != kDefocusInputKernel) && (inputNb != kDefocusInputAperture) && (inputNb != kDefocusInputFrontFilter);
 }
 
 GpuWeight
@@ -1755,6 +1768,20 @@ Defocus::renderOp(const RenderActionArgs& args,
             }
         }
     }
+    if (params.frontFilterImage) {
+        BokehFrontFilter image;
+        bool blocksAll = false;
+        const StatusEnum status = readFrontFilterImage(*this, kDefocusInputFrontFilter, args.time, args.view, &image, &blocksAll);
+        if (status != eStatusOK) {
+            return status;
+        }
+        if (blocksAll) {
+            _lensError.set(getNode(), Defocus::frontFilterBlocksAllMessage());
+
+            return runPassesCpu(*this, plan, args, PassList());
+        }
+        FrontFilterKnobs::setImage(image, &params.shape, &params.traced);
+    }
     std::shared_ptr<const LensTrace::LensTable> table;
     if (params.traced.enabled) {
         std::string error;
@@ -1843,9 +1870,7 @@ Defocus::renderOp(const RenderActionArgs& args,
     } else {
         const BokehShapeParams shape = params.shape;
         build = [cache, shape, groupRadii, lens](int group, int i, int j, const std::function<bool()>&) -> BokehRunCache::Runs {
-            BokehShapeParams clipped = shape;
-            clipped.clip = lens.clip(i, j);
-            clipped.maskChannel = std::clamp(group, 0, 3);
+            const BokehShapeParams clipped = lens.cellShape(shape, i, j, group);
 
             return cache->runs(clipped, groupRadii[group].first, groupRadii[group].second);
         };
@@ -1864,17 +1889,19 @@ Defocus::getRegionsOfInterest(double time,
 {
     StagedImageEffect::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
 
-    EffectInstancePtr aperture = getInput(kDefocusInputAperture);
-    if (aperture) {
-        // The whole Aperture, whatever the window.
-        RectD apertureRod;
-        bool apertureFormat = false;
-        if (aperture->getRegionOfDefinition_public(aperture->getRenderHash(), time, scale, view, &apertureRod, &apertureFormat) == eStatusOK) {
-            RoIMap::iterator at = ret->find(aperture);
-            if (at != ret->end()) {
-                at->second.merge(apertureRod);
-            } else {
-                ret->insert(std::make_pair(aperture, apertureRod));
+    for (const int imageInput : { kDefocusInputAperture, kDefocusInputFrontFilter }) {
+        EffectInstancePtr aperture = getInput(imageInput);
+        if (aperture) {
+            // The whole Aperture or FrontFilter, whatever the window.
+            RectD apertureRod;
+            bool apertureFormat = false;
+            if (aperture->getRegionOfDefinition_public(aperture->getRenderHash(), time, scale, view, &apertureRod, &apertureFormat) == eStatusOK) {
+                RoIMap::iterator at = ret->find(aperture);
+                if (at != ret->end()) {
+                    at->second.merge(apertureRod);
+                } else {
+                    ret->insert(std::make_pair(aperture, apertureRod));
+                }
             }
         }
     }
@@ -1949,6 +1976,11 @@ Defocus::knobChanged(KnobI* k,
             width->setValue(formats[(std::size_t)index].widthMm);
         }
         refreshFilmFormat();
+
+        return true;
+    }
+    if (_frontFilterKnobs.knobChanged(k)) {
+        refreshLensKnobs();
 
         return true;
     }
@@ -2029,6 +2061,7 @@ Defocus::refreshLensKnobs()
 
     const bool traced = _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
     _creativeKnobs.refresh(this, traced);
+    _frontFilterKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
 }
 
 void

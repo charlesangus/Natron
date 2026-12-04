@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -151,67 +153,6 @@ struct BokehApertureMap {
     }
 };
 
-struct BokehShapeParams {
-    BokehShape shape = BokehShape::Disc;
-    // Blades only: the aperture's blade count (3 or more), its rotation in degrees counter-clockwise
-    // (at 0 a corner points up), and its roundness, 0 for straight blades and 1 for the disc.
-    int blades = 6;
-    double rotation = 0.;
-    double roundness = 0.;
-    // Clips Disc, Blades and Image kernels alike; a clip that leaves nothing is ignored.
-    BokehClip clip;
-    // The textures of Disc and Blades kernels, as fractions of the shape's radius. The inner
-    // polygon, the shape scaled by innerSize, has brightness innerBrightness against the rim's 1;
-    // innerFeather blends the two outward above 0.5 (to the rim at 1) and inward below it (from
-    // the centre at 0). A catadioptric lens has a round hole of catadioptricSize. Spherical
-    // aberration in [-1, 1] brightens the centre when negative and the rim when positive.
-    // filterShape dissolves from a Gaussian at 0 to the flat shape at 1. The defaults leave the
-    // kernel flat.
-    double innerSize = 0.8;
-    double innerFeather = 1.;
-    double innerBrightness = 1.;
-    bool catadioptric = false;
-    double catadioptricSize = 0.3;
-    double sphericalAberration = 0.;
-    double filterShape = 1.;
-    // The grating, scratches and dust of Disc and Blades kernels, as bokehApertureExtrasEqual()
-    // reads them; with none the kernel is exactly the shape's.
-    Optics::ApertureParams aperture;
-    // An aperture map, whose maskChannel (0 red, 1 green, 2 blue, 3 their mean) transmission multiplies Disc and
-    // Blades kernels; null for none. Two maps are the same when their hashes are.
-    std::shared_ptr<const BokehApertureMap> mask;
-    int maskChannel = 1;
-
-    /// The map as maskChannel's kernel sees it: null when there is none or it passes all the light.
-    const BokehApertureMap* activeMask() const
-    {
-        const int c = std::min(3, std::max(0, maskChannel));
-
-        return (mask && !mask->open[c]) ? mask.get() : nullptr;
-    }
-
-    bool operator==(const BokehShapeParams& o) const
-    {
-        const BokehApertureMap* a = activeMask();
-        const BokehApertureMap* b = o.activeMask();
-
-        return (shape == o.shape) && ((a ? a->hash : 0) == (b ? b->hash : 0)) && (!a || (maskChannel == o.maskChannel)) && (blades == o.blades) && (rotation == o.rotation) && (roundness == o.roundness)
-            && (clip == o.clip) && (innerSize == o.innerSize) && (innerFeather == o.innerFeather)
-            && (innerBrightness == o.innerBrightness) && (catadioptric == o.catadioptric)
-            && (catadioptricSize == o.catadioptricSize) && (sphericalAberration == o.sphericalAberration)
-            && (filterShape == o.filterShape) && bokehApertureExtrasEqual(aperture, o.aperture);
-    }
-
-    bool operator!=(const BokehShapeParams& o) const
-    {
-        return !(*this == o);
-    }
-};
-
-namespace LensTrace {
-struct KernelLookup;
-}
-
 /**
  * @brief A filter in front of the lens, read as a transmission at a point of the front element (or of
  * the stop). Off leaves every kernel as it was.
@@ -242,6 +183,25 @@ struct BokehFrontFilter {
     std::shared_ptr<const std::vector<float>> image;
     int imageWidth = 0;
     int imageHeight = 0;
+    // BokehRunCache::imageHash() of the image, which with the size is what tells two images apart.
+    uint64_t imageHash = 0;
+
+    // What a cache key holds of the filter, all 0 when it is not active: the shape, its numbers and the image's hash.
+    std::array<uint64_t, 6> keyBits() const
+    {
+        std::array<uint64_t, 6> bits = {};
+        if (!active()) {
+            return bits;
+        }
+        bits[0] = (uint64_t)shape + 1;
+        bits[1] = std::bit_cast<uint64_t>(size);
+        bits[2] = atStop ? 1u : 0u;
+        bits[3] = std::bit_cast<uint64_t>(parallax);
+        bits[4] = std::bit_cast<uint64_t>(softness);
+        bits[5] = (shape == Shape::Image) ? (imageHash ^ ((uint64_t)imageWidth << 32) ^ (uint64_t)imageHeight) : 0;
+
+        return bits;
+    }
 
     bool active() const
     {
@@ -288,6 +248,73 @@ struct BokehFrontFilter {
         return 1.;
     }
 };
+
+struct BokehShapeParams {
+    BokehShape shape = BokehShape::Disc;
+    // Blades only: the aperture's blade count (3 or more), its rotation in degrees counter-clockwise
+    // (at 0 a corner points up), and its roundness, 0 for straight blades and 1 for the disc.
+    int blades = 6;
+    double rotation = 0.;
+    double roundness = 0.;
+    // Clips Disc, Blades and Image kernels alike; a clip that leaves nothing is ignored.
+    BokehClip clip;
+    // The textures of Disc and Blades kernels, as fractions of the shape's radius. The inner
+    // polygon, the shape scaled by innerSize, has brightness innerBrightness against the rim's 1;
+    // innerFeather blends the two outward above 0.5 (to the rim at 1) and inward below it (from
+    // the centre at 0). A catadioptric lens has a round hole of catadioptricSize. Spherical
+    // aberration in [-1, 1] brightens the centre when negative and the rim when positive.
+    // filterShape dissolves from a Gaussian at 0 to the flat shape at 1. The defaults leave the
+    // kernel flat.
+    double innerSize = 0.8;
+    double innerFeather = 1.;
+    double innerBrightness = 1.;
+    bool catadioptric = false;
+    double catadioptricSize = 0.3;
+    double sphericalAberration = 0.;
+    double filterShape = 1.;
+    // The grating, scratches and dust of Disc and Blades kernels, as bokehApertureExtrasEqual()
+    // reads them; with none the kernel is exactly the shape's.
+    Optics::ApertureParams aperture;
+    // An aperture map, whose maskChannel (0 red, 1 green, 2 blue, 3 their mean) transmission multiplies Disc and
+    // Blades kernels; null for none. Two maps are the same when their hashes are.
+    std::shared_ptr<const BokehApertureMap> mask;
+    int maskChannel = 1;
+    // A procedural kernel's front filter, read at the stop point and shifted by the cell's field position
+    // (filterFieldX, filterFieldY) times its parallax. A traced kernel takes it from BokehTracedParams.
+    BokehFrontFilter frontFilter;
+    double filterFieldX = 0.;
+    double filterFieldY = 0.;
+
+    /// The map as maskChannel's kernel sees it: null when there is none or it passes all the light.
+    const BokehApertureMap* activeMask() const
+    {
+        const int c = std::min(3, std::max(0, maskChannel));
+
+        return (mask && !mask->open[c]) ? mask.get() : nullptr;
+    }
+
+    bool operator==(const BokehShapeParams& o) const
+    {
+        const BokehApertureMap* a = activeMask();
+        const BokehApertureMap* b = o.activeMask();
+
+        return (shape == o.shape) && ((a ? a->hash : 0) == (b ? b->hash : 0)) && (!a || (maskChannel == o.maskChannel)) && (blades == o.blades) && (rotation == o.rotation) && (roundness == o.roundness)
+            && (clip == o.clip) && (innerSize == o.innerSize) && (innerFeather == o.innerFeather)
+            && (innerBrightness == o.innerBrightness) && (catadioptric == o.catadioptric)
+            && (catadioptricSize == o.catadioptricSize) && (sphericalAberration == o.sphericalAberration)
+            && (filterShape == o.filterShape) && bokehApertureExtrasEqual(aperture, o.aperture) && (frontFilter.keyBits() == o.frontFilter.keyBits())
+            && (!frontFilter.active() || ((filterFieldX == o.filterFieldX) && (filterFieldY == o.filterFieldY)));
+    }
+
+    bool operator!=(const BokehShapeParams& o) const
+    {
+        return !(*this == o);
+    }
+};
+
+namespace LensTrace {
+struct KernelLookup;
+}
 
 /**
  * @brief Where a traced lens's kernel sits and how strongly the lens shapes it.

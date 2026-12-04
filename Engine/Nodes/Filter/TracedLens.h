@@ -95,6 +95,8 @@ struct TracedLensSettings {
     bool flipInternals = false;
     // The image stages' amounts, applied after the defocus.
     LensTrace::LensStageAmounts stages;
+    // The filter in front of the lens, weighting each stop point of every kernel; its Image's pixels are read at render time.
+    BokehFrontFilter frontFilter;
 };
 
 /**
@@ -394,6 +396,21 @@ StatusEnum readApertureMap(EffectInstance& effect,
                            ViewIdx view,
                            const Optics::ApertureParams& p,
                            std::shared_ptr<const BokehApertureMap>* map) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The front filter image of effect's input inputNb at time: the input's whole region of
+ * definition at full scale, whatever the render's, as one transmission (the mean of its colour
+ * channels, clamped to 0..1) per pixel of a BokehApertureMap::kSize square, its longer side fitted
+ * and centred, clear outside the image. Sets filter's image, size and hash; leaves it without an
+ * image when the input has none. eStatusFailed when the image is not float. *blocksAll is set when
+ * the image passes no light.
+ **/
+StatusEnum readFrontFilterImage(EffectInstance& effect,
+                                int inputNb,
+                                double time,
+                                ViewIdx view,
+                                BokehFrontFilter* filter,
+                                bool* blocksAll) WARN_UNUSED_RETURN;
 
 NATRON_NAMESPACE_EXIT
 

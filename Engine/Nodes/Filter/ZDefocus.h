@@ -41,6 +41,7 @@
 #include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/BokehKnobs.h"
 #include "Engine/Nodes/Filter/DepthOfField.h"
+#include "Engine/Nodes/Filter/FrontFilterKnobs.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
 #include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensTable.h"
@@ -115,6 +116,7 @@
 #define kZDefocusInputMask 1
 #define kZDefocusInputKernel 2
 #define kZDefocusInputAperture 3
+#define kZDefocusInputFrontFilter 4
 
 NATRON_NAMESPACE_ENTER
 
@@ -142,6 +144,8 @@ struct ZDefocusParams {
     ZDefocusOutput output = ZDefocusOutput::Result;
     /// Whether an Aperture is connected and the kernel is not an image: its map, read at render time, is the shape's mask.
     bool apertureMap = false;
+    /// Whether a front filter reads the FrontFilter input: its image, read at render time, is the filter's.
+    bool frontFilterImage = false;
 
     /// Whether the output is the defocus; every other output is computed per pixel.
     bool gathers() const
@@ -544,6 +548,7 @@ private:
     KnobChoiceWPtr _output;
     BokehKnobs _bokehKnobs;
     LensCreativeKnobs _creativeKnobs;
+    FrontFilterKnobs _frontFilterKnobs;
     Optics::ApertureKnobs _apertureKnobs;
     TracedLensKnobs _tracedLensKnobs;
     TracedLensError _lensError;

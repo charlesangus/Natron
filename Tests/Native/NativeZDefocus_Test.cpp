@@ -1363,13 +1363,17 @@ TEST_F(NativeZDefocusTest, CappedSliceKernelIsTheTrueShapeScaledToTheCap)
     const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
     ASSERT_FALSE(catalogue.glasses().empty()) << error;
     Optics::Prescription lens;
-    Optics::LensFileError fileError;
-    ASSERT_TRUE(Optics::loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx", &lens, &fileError)) << fileError.text();
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    // Coma and impression make the shape depend strongly on the defocus, and flip it across focus.
     LensTrace::LensTableParams p;
+    p.focalLengthMm = 50.;
+    p.fNumber = 1.4;
+    p.focusDistanceMm = 400.;
+    p.fieldRadiusMm = 21.6;
     p.colour = false;
-    p.fNumber = 32.;
-    p.fieldRadiusMm = 4.;
     p.quality = LensTrace::LensTableQuality::Draft;
+    p.terms.coma = -0.8;
+    p.terms.impression = 0.8;
     std::string buildError;
     std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
     ASSERT_TRUE(table != nullptr) << buildError;
@@ -1382,54 +1386,76 @@ TEST_F(NativeZDefocusTest, CappedSliceKernelIsTheTrueShapeScaledToTheCap)
     context.scale = RenderScale::fromMipmapLevel(0);
     context.pixelAspectRatio = 1.;
     ZDefocusParams params = effect->getParams(kTime, ViewIdx(0));
-    params.dof.maxSize = 10.;
+    const double cocAtInfinity = DepthOfField(params.dof).uncappedCoc(0.);
+    ASSERT_TRUE(std::isfinite(cocAtInfinity));
+    ASSERT_GT(cocAtInfinity, 0.);
+    params.dof.maxSize = cocAtInfinity / 4.;
     params.traced.enabled = true;
     const std::vector<ZDefocusSlice> sliceList = ZDefocus::slices(params, context);
     const ZDefocusSlice* capped = nullptr;
     for (const ZDefocusSlice& slice : sliceList) {
-        if (slice.capped && (slice.coc > 0.) && (!capped || (slice.trueCoc > capped->trueCoc))) {
+        if (slice.capped && (slice.coc < 0.) && (!capped || (slice.trueCoc < capped->trueCoc))) {
             capped = &slice;
         }
     }
     ASSERT_TRUE(capped != nullptr);
-    ASSERT_GT(capped->trueCoc, 1.5 * capped->coc);
+    ASSERT_LT(capped->trueCoc, 3. * capped->coc);
 
     LensAberrationParams aberration;
     aberration.perCell = true;
     aberration.cellSize = kLensCellSize;
-    aberration.coverage = 0.;
+    aberration.coverage = 1.;
     const LensAberration cells(aberration, RectI(0, 0, 400, 300), 1., 1., 1.);
     const double scale = cells.groupScale(0);
+    // A cell about halfway to the frame's corner, along x.
+    const int cellI = 4;
 
-    // The shape of a kernel as the root mean square of its light's offsets over the radii it was drawn at.
+    // The shape of a kernel as the distribution of its light along each axis, over the radii it
+    // was drawn at; each pixel's light is spread over the pixel's width, so that a kernel drawn at
+    // a small radius is not told apart from a large one by its coarser pixels alone.
+    constexpr int bins = 80;
+    constexpr double binWidth = 0.05;
     struct Shape {
-        double x = 0.;
-        double y = 0.;
+        std::vector<double> x = std::vector<double>(bins, 0.);
+        std::vector<double> y = std::vector<double>(bins, 0.);
+    };
+    const auto spread = [&](std::vector<double>& histogram, double lo, double hi, double weight) {
+        for (int b = 0; b < bins; ++b) {
+            const double binLo = (b - bins / 2) * binWidth;
+            const double binHi = binLo + binWidth;
+            const double overlap = std::min(hi, (b == bins - 1) ? hi : binHi) - std::max(lo, (b == 0) ? lo : binLo);
+            if (overlap > 0.) {
+                histogram[b] += weight * overlap / (hi - lo);
+            }
+        }
     };
     const auto build = [&](const ZDefocusSlice& slice, const ZDefocusParams& at) {
         double rx = 0.;
         double ry = 0.;
         ZDefocus::radii(at, context, slice.coc, scale, &rx, &ry);
         BokehRunCache cache;
-        const BokehRunCache::Runs runs = ZDefocus::tracedSliceRuns(at, context, *table, cells, cache, slice, std::make_pair(rx, ry), 0, 0, 0);
+        const BokehRunCache::Runs runs = ZDefocus::tracedSliceRuns(at, context, *table, cells, cache, slice, std::make_pair(rx, ry), 0, cellI, 0);
         Shape shape;
         EXPECT_TRUE(bool(runs));
         if (!runs) {
             return shape;
         }
-        double total = 0., sumX = 0., sumY = 0.;
+        double total = 0.;
         for (const BokehRun& run : *runs) {
             for (int k = 0; k < run.length; ++k) {
-                const double dx = (run.dx0 + k) / rx;
-                const double dy = run.dy / ry;
+                const double x = run.dx0 + k;
                 total += run.weight;
-                sumX += run.weight * dx * dx;
-                sumY += run.weight * dy * dy;
+                spread(shape.x, (x - 0.5) / rx, (x + 0.5) / rx, run.weight);
+                spread(shape.y, (run.dy - 0.5) / ry, (run.dy + 0.5) / ry, run.weight);
             }
         }
         EXPECT_GT(total, 0.);
-        shape.x = std::sqrt(sumX / total);
-        shape.y = std::sqrt(sumY / total);
+        for (double& v : shape.x) {
+            v /= total;
+        }
+        for (double& v : shape.y) {
+            v /= total;
+        }
 
         return shape;
     };
@@ -1446,13 +1472,24 @@ TEST_F(NativeZDefocusTest, CappedSliceKernelIsTheTrueShapeScaledToTheCap)
     const Shape got = build(*capped, params);
     const Shape want = build(truth, uncapped);
     const Shape wrong = build(ownDefocus, params);
-    ASSERT_GT(want.x, 0.);
-    ASSERT_GT(want.y, 0.);
+    // The distance between two shapes: the area between their cumulative distributions along each
+    // axis, in radii.
     const auto distance = [&](const Shape& s) {
-        return std::fabs(s.x - want.x) / want.x + std::fabs(s.y - want.y) / want.y;
+        double sum = 0.;
+        double cumulativeS = 0., cumulativeWant = 0.;
+        double cumulativeSY = 0., cumulativeWantY = 0.;
+        for (int b = 0; b < bins; ++b) {
+            cumulativeS += s.x[b];
+            cumulativeWant += want.x[b];
+            cumulativeSY += s.y[b];
+            cumulativeWantY += want.y[b];
+            sum += (std::fabs(cumulativeS - cumulativeWant) + std::fabs(cumulativeSY - cumulativeWantY)) * binWidth;
+        }
+
+        return sum;
     };
-    EXPECT_LT(distance(got), 0.1) << "x " << got.x << " y " << got.y << " want x " << want.x << " y " << want.y;
-    EXPECT_GT(distance(wrong), 3. * distance(got)) << "x " << wrong.x << " y " << wrong.y;
+    EXPECT_GT(distance(wrong), 0.2) << "got " << distance(got) << " wrong " << distance(wrong);
+    EXPECT_LT(distance(got), 0.25 * distance(wrong)) << "got " << distance(got) << " wrong " << distance(wrong);
 }
 
 // Where Max Size binds, a traced lens gets capped slices past the outermost slice of each side,

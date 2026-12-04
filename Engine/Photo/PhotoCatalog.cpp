@@ -1028,7 +1028,7 @@ struct Transaction {
     bool open = false;
 };
 
-struct ImageRow {
+struct RescanRow {
     std::int64_t id = 0;
     std::string folder;
     std::string filename;
@@ -1059,7 +1059,7 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
         return "The photo catalog is not open";
     }
 
-    std::map<std::int64_t, ImageRow> rows;
+    std::map<std::int64_t, RescanRow> rows;
     std::set<std::pair<std::string, std::string>> known;
     std::set<std::pair<std::string, std::string>> onDisk;
     std::map<std::string, std::vector<std::string>> projectFilesByFolder;
@@ -1084,7 +1084,7 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
             select.reset();
             scope.bind(select);
             while (select.step()) {
-                ImageRow row;
+                RescanRow row;
                 row.id = select.columnInt(0);
                 row.folder = select.columnText(1);
                 row.filename = select.columnText(2);
@@ -1127,7 +1127,7 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
             return error;
         }
         for (const auto& entry : rows) {
-            const ImageRow& row = entry.second;
+            const RescanRow& row = entry.second;
             const std::string path = joinPath(row.folder, row.filename);
             // The listing skips hidden entries and unsupported extensions, so only a stat saying the path does not
             // exist proves the file is gone; any other failure leaves the flag as it was.

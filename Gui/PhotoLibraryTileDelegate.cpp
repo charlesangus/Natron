@@ -28,6 +28,7 @@
 #include <cmath>
 
 #include <QtGui/QColor>
+#include <QtGui/QFontMetrics>
 #include <QtGui/QPainter>
 #include <QtGui/QPixmap>
 #include <QtGui/QPolygonF>

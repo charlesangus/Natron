@@ -48,7 +48,7 @@
 #include "Engine/Nodes/Scene/MaterialBakeMaps.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneRaster.h"
-#include "Engine/Nodes/Scene/USDLayerMaterial.h"
+#include "Engine/Nodes/Scene/USDLayerTexturePaint.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/PoolParallelFor.h"
 #include "Engine/RectI.h"
@@ -879,7 +879,7 @@ namespace {
             _warnings.insert(warning);
         }
 
-        // The premultiplied paint a USDLayerMaterial layer texture holds.
+        // The premultiplied paint a USDLayerTexturePaint layer texture holds.
         bool layerTexture(const PXR_NS::UsdShadeShader& shader,
                           TextureOutput* out)
         {
@@ -1061,12 +1061,12 @@ namespace {
         return material ? material.ComputeSurfaceSource() : PXR_NS::UsdShadeShader();
     }
 
-    // How many USDLayerMaterial layers material stacks over its original, 0 for none.
+    // How many USDLayerTexturePaint layers material stacks over its original, 0 for none.
     int
     layerDepth(const PXR_NS::UsdShadeMaterial& material)
     {
         int depth = 0;
-        const PXR_NS::UsdAttribute attribute = material ? material.GetPrim().GetAttribute(PXR_NS::TfToken(kUSDLayerMaterialAttrLayerDepth)) : PXR_NS::UsdAttribute();
+        const PXR_NS::UsdAttribute attribute = material ? material.GetPrim().GetAttribute(PXR_NS::TfToken(kUSDLayerTexturePaintAttrLayerDepth)) : PXR_NS::UsdAttribute();
 
         if (attribute) {
             (void)attribute.Get(&depth);
@@ -1081,7 +1081,7 @@ namespace {
                 int k,
                 const std::string& input)
     {
-        const std::string name = std::string(kUSDLayerMaterialTexturePrefix) + std::to_string(k) + "_" + input;
+        const std::string name = std::string(kUSDLayerTexturePaintTexturePrefix) + std::to_string(k) + "_" + input;
 
         return PXR_NS::UsdShadeShader(material.GetPrim().GetChild(PXR_NS::TfToken(name)));
     }
@@ -1173,7 +1173,7 @@ namespace {
                 sources.push_back(source);
             }
 
-            // Each source's USDLayerMaterial paint, bottom layer first, as the layered surfaces lay it.
+            // Each source's USDLayerTexturePaint paint, bottom layer first, as the layered surfaces lay it.
             std::vector<std::vector<TextureOutput>> layers(sources.size());
             if (preview || projection) {
                 const PXR_NS::UsdShadeMaterial material = boundMaterial(prim);

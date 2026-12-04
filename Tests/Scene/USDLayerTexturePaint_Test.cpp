@@ -53,7 +53,7 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDCard.h"
-#include "Engine/Nodes/Scene/USDLayerMaterial.h"
+#include "Engine/Nodes/Scene/USDLayerTexturePaint.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDTexturePaint.h"
@@ -352,7 +352,7 @@ expectTexel(const Texel& texel,
 }
 } // anonymous namespace
 
-class USDLayerMaterialTest
+class USDLayerTexturePaintTest
     : public BaseTest {
 protected:
     virtual void TearDown() OVERRIDE
@@ -443,27 +443,27 @@ protected:
         return node;
     }
 
-    // A USDLayerMaterial over scene matching pattern, with paint on its Paint input.
+    // A USDLayerTexturePaint over scene matching pattern, with paint on its Paint input.
     NodePtr layer(const NodePtr& scene,
                   const char* pattern,
                   const NodePtr& paint)
     {
-        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERMATERIAL));
+        NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERTEXTUREPAINT));
 
         EXPECT_TRUE(bool(node));
         if (!node) {
             return node;
         }
-        KnobStringPtr knob = getKnob<KnobString>(node, kUSDLayerMaterialParamPrimPattern);
+        KnobStringPtr knob = getKnob<KnobString>(node, kUSDLayerTexturePaintParamPrimPattern);
         EXPECT_TRUE(bool(knob));
         if (knob) {
             knob->setValue(pattern);
         }
         if (scene) {
-            EXPECT_TRUE(node->connectInput(scene, kUSDLayerMaterialInputScene));
+            EXPECT_TRUE(node->connectInput(scene, kUSDLayerTexturePaintInputScene));
         }
         if (paint) {
-            EXPECT_TRUE(node->connectInput(paint, kUSDLayerMaterialInputPaint));
+            EXPECT_TRUE(node->connectInput(paint, kUSDLayerTexturePaintInputPaint));
         }
 
         return node;
@@ -473,7 +473,7 @@ protected:
                          const std::string& input,
                          const std::string& id)
     {
-        KnobChoicePtr knob = getKnob<KnobChoice>(node, input + kUSDLayerMaterialParamLayerSuffix);
+        KnobChoicePtr knob = getKnob<KnobChoice>(node, input + kUSDLayerTexturePaintParamLayerSuffix);
 
         ASSERT_TRUE(bool(knob)) << input;
         knob->setValueFromID(id, 0);
@@ -506,7 +506,7 @@ protected:
     QTemporaryDir _dir;
 };
 
-TEST_F(USDLayerMaterialTest, ThePlaneItsPurposeNamesLiesOverThatInputAndAMenuOverridesIt)
+TEST_F(USDLayerTexturePaintTest, ThePlaneItsPurposeNamesLiesOverThatInputAndAMenuOverridesIt)
 {
     NodePtr reader = asset();
     NodePtr paint = withPurpose(constant(0., 0.5, 0., 0.5), "roughness");
@@ -515,14 +515,14 @@ TEST_F(USDLayerMaterialTest, ThePlaneItsPurposeNamesLiesOverThatInputAndAMenuOve
 
     PXR_NS::UsdStageRefPtr stage = compose(node);
     ASSERT_TRUE(bool(stage));
-    const std::string surface = "/World/Looks/Shared_layered/" kUSDLayerMaterialSurfaceName;
+    const std::string surface = "/World/Looks/Shared_layered/" kUSDLayerTexturePaintSurfaceName;
     EXPECT_EQ("/World/Looks/Shared_layered/Layer1_roughness.rgba", sourceOf(stage, surface, "roughnessPaint"));
     EXPECT_EQ("", sourceOf(stage, surface, "diffuseColorPaint"));
     const std::string file = textureFile(stage, "/World/Looks/Shared_layered/Layer1_roughness");
     EXPECT_NE(std::string::npos, file.find("/rgba")) << file;
     EXPECT_NE(std::string::npos, file.find("premultiplied=1")) << file;
 
-    setLayer(node, "roughness", kUSDLayerMaterialLayerNone);
+    setLayer(node, "roughness", kUSDLayerTexturePaintLayerNone);
     setLayer(node, "emissiveColor", "rgba");
     stage = compose(node);
     ASSERT_TRUE(bool(stage));
@@ -531,7 +531,7 @@ TEST_F(USDLayerMaterialTest, ThePlaneItsPurposeNamesLiesOverThatInputAndAMenuOve
     EXPECT_FALSE(bool(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Looks/Shared_layered/Layer1_roughness"))));
 }
 
-TEST_F(USDLayerMaterialTest, AnUnmatchedPrimKeepsTheMaterialItShares)
+TEST_F(USDLayerTexturePaintTest, AnUnmatchedPrimKeepsTheMaterialItShares)
 {
     NodePtr reader = asset();
     NodePtr paint = constant(0., 0.5, 0., 0.5);
@@ -548,13 +548,13 @@ TEST_F(USDLayerMaterialTest, AnUnmatchedPrimKeepsTheMaterialItShares)
     ASSERT_TRUE(bool(layered));
     EXPECT_EQ(PXR_NS::SdfPath("/World/Looks/Shared"), layered.GetBaseMaterialPath());
     int depth = 0;
-    EXPECT_TRUE(layered.GetPrim().GetAttribute(PXR_NS::TfToken(kUSDLayerMaterialAttrLayerDepth)).Get(&depth));
+    EXPECT_TRUE(layered.GetPrim().GetAttribute(PXR_NS::TfToken(kUSDLayerTexturePaintAttrLayerDepth)).Get(&depth));
     EXPECT_EQ(1, depth);
     // The universal surface stays the original's, which other renderers read.
     EXPECT_EQ(PXR_NS::SdfPath("/World/Looks/Shared_layered/Surface"), layered.ComputeSurfaceSource().GetPath());
-    EXPECT_EQ(PXR_NS::SdfPath("/World/Looks/Shared_layered/" kUSDLayerMaterialSurfaceName),
+    EXPECT_EQ(PXR_NS::SdfPath("/World/Looks/Shared_layered/" kUSDLayerTexturePaintSurfaceName),
               layered.ComputeSurfaceSource({ PXR_NS::TfToken("glslfx") }).GetPath());
-    const PXR_NS::UsdShadeShader terminal(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Looks/Shared_layered/" kUSDLayerMaterialSurfaceName)));
+    const PXR_NS::UsdShadeShader terminal(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Looks/Shared_layered/" kUSDLayerTexturePaintSurfaceName)));
     ASSERT_TRUE(bool(terminal));
     PXR_NS::GfVec3f diffuse(0.f);
     EXPECT_TRUE(terminal.GetInput(PXR_NS::TfToken("diffuseColor")).Get(&diffuse));
@@ -563,10 +563,10 @@ TEST_F(USDLayerMaterialTest, AnUnmatchedPrimKeepsTheMaterialItShares)
     const PXR_NS::UsdShadeMaterial original(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Looks/Shared")));
     ASSERT_TRUE(bool(original));
     EXPECT_FALSE(bool(original.GetSurfaceOutput(PXR_NS::TfToken("glslfx"))));
-    EXPECT_FALSE(bool(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Looks/Shared/" kUSDLayerMaterialSurfaceName))));
+    EXPECT_FALSE(bool(stage->GetPrimAtPath(PXR_NS::SdfPath("/World/Looks/Shared/" kUSDLayerTexturePaintSurfaceName))));
 }
 
-TEST_F(USDLayerMaterialTest, MaterialXAndUnboundPrimsWarnAndKeepTheirMaterial)
+TEST_F(USDLayerTexturePaintTest, MaterialXAndUnboundPrimsWarnAndKeepTheirMaterial)
 {
     NodePtr reader = asset();
     NodePtr paint = constant(0., 0.5, 0., 0.5);
@@ -589,7 +589,7 @@ TEST_F(USDLayerMaterialTest, MaterialXAndUnboundPrimsWarnAndKeepTheirMaterial)
 }
 
 // Storm reads a MaterialX surface before the universal one, so a material with both stays as it is.
-TEST_F(USDLayerMaterialTest, AMaterialWithAMaterialXSurfaceBesideAPreviewSurfaceWarns)
+TEST_F(USDLayerTexturePaintTest, AMaterialWithAMaterialXSurfaceBesideAPreviewSurfaceWarns)
 {
     NodePtr reader = asset(kDualAndSubset);
     NodePtr paint = constant(0., 0.5, 0., 0.5);
@@ -608,7 +608,7 @@ TEST_F(USDLayerMaterialTest, AMaterialWithAMaterialXSurfaceBesideAPreviewSurface
     EXPECT_TRUE(message.contains(QString::fromUtf8("/World/Dual"))) << message.toStdString();
 }
 
-TEST_F(USDLayerMaterialTest, AGprimWhoseSubsetsAreBoundIsNotReportedUnbound)
+TEST_F(USDLayerTexturePaintTest, AGprimWhoseSubsetsAreBoundIsNotReportedUnbound)
 {
     NodePtr reader = asset(kDualAndSubset);
     NodePtr paint = constant(0., 0.5, 0., 0.5);
@@ -625,7 +625,7 @@ TEST_F(USDLayerMaterialTest, AGprimWhoseSubsetsAreBoundIsNotReportedUnbound)
     EXPECT_FALSE(message.contains(QString::fromUtf8("no bound material"))) << message.toStdString();
 }
 
-TEST_F(USDLayerMaterialTest, ADisabledPaintInputWithNothingToPassThroughWarns)
+TEST_F(USDLayerTexturePaintTest, ADisabledPaintInputWithNothingToPassThroughWarns)
 {
     NodePtr reader = asset();
     NodePtr paint = constant(0., 0.5, 0., 0.5);
@@ -643,7 +643,7 @@ TEST_F(USDLayerMaterialTest, ADisabledPaintInputWithNothingToPassThroughWarns)
     EXPECT_TRUE(message.contains(QString::fromUtf8("The Paint input gives no image"))) << message.toStdString();
 }
 
-TEST_F(USDLayerMaterialTest, AProjectedCardLaysThePaintOverItsPlate)
+TEST_F(USDLayerTexturePaintTest, AProjectedCardLaysThePaintOverItsPlate)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -678,7 +678,7 @@ TEST_F(USDLayerMaterialTest, AProjectedCardLaysThePaintOverItsPlate)
     setLayer(node, "diffuseColor", "rgba");
     PXR_NS::UsdStageRefPtr stage = compose(node);
     ASSERT_TRUE(bool(stage));
-    const std::string layered = original + kUSDLayerMaterialPathSuffix;
+    const std::string layered = original + kUSDLayerTexturePaintPathSuffix;
     EXPECT_EQ(layered, boundMaterial(stage, mesh));
     const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath(layered)));
     ASSERT_TRUE(bool(material));
@@ -696,7 +696,7 @@ TEST_F(USDLayerMaterialTest, AProjectedCardLaysThePaintOverItsPlate)
     }
 }
 
-TEST_F(USDLayerMaterialTest, BakeInputsDownstreamLaysThePaintOverTheMaterial)
+TEST_F(USDLayerTexturePaintTest, BakeInputsDownstreamLaysThePaintOverTheMaterial)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -706,7 +706,7 @@ TEST_F(USDLayerMaterialTest, BakeInputsDownstreamLaysThePaintOverTheMaterial)
     ASSERT_TRUE(reader && paint && node);
     setLayer(node, "diffuseColor", "rgba");
     setLayer(node, "roughness", "rgba");
-    getKnob<KnobDouble>(node, kUSDLayerMaterialParamMix)->setValue(0.5);
+    getKnob<KnobDouble>(node, kUSDLayerTexturePaintParamMix)->setValue(0.5);
 
     // At mix 0.5 the paint is (0, 0.25, 0, 0.25): red * 0.75 + paint, and roughness 0.5 * 0.75 + 0.
     const std::string base = bakeInputs(node, dir);
@@ -717,7 +717,7 @@ TEST_F(USDLayerMaterialTest, BakeInputsDownstreamLaysThePaintOverTheMaterial)
     expectTexel(bakedTexelAt(roughness, 0.5, 0.5), 0.375f, 0.375f, 0.375f, 1.f, "the layered roughness");
 }
 
-TEST_F(USDLayerMaterialTest, StackedLayersWarnAndBakeInOrder)
+TEST_F(USDLayerTexturePaintTest, StackedLayersWarnAndBakeInOrder)
 {
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
@@ -737,9 +737,9 @@ TEST_F(USDLayerMaterialTest, StackedLayersWarnAndBakeInOrder)
     const PXR_NS::UsdShadeMaterial material(stage->GetPrimAtPath(PXR_NS::SdfPath(layered)));
     ASSERT_TRUE(bool(material));
     int depth = 0;
-    EXPECT_TRUE(material.GetPrim().GetAttribute(PXR_NS::TfToken(kUSDLayerMaterialAttrLayerDepth)).Get(&depth));
+    EXPECT_TRUE(material.GetPrim().GetAttribute(PXR_NS::TfToken(kUSDLayerTexturePaintAttrLayerDepth)).Get(&depth));
     EXPECT_EQ(2, depth);
-    EXPECT_EQ(layered + "/Layer2_diffuseColor.rgba", sourceOf(stage, layered + "/" kUSDLayerMaterialSurfaceName, "diffuseColorPaint"));
+    EXPECT_EQ(layered + "/Layer2_diffuseColor.rgba", sourceOf(stage, layered + "/" kUSDLayerTexturePaintSurfaceName, "diffuseColorPaint"));
     EXPECT_TRUE(bool(stage->GetPrimAtPath(PXR_NS::SdfPath(layered + "/Layer1_diffuseColor"))));
     int type = 0;
     const QString message = getMessage(second, &type);
@@ -751,16 +751,16 @@ TEST_F(USDLayerMaterialTest, StackedLayersWarnAndBakeInOrder)
     expectTexel(bakedTexelAt(base, 0.5, 0.5), 0.25f, 0.25f, 0.5f, 1.f, "both layers");
 }
 
-TEST_F(USDLayerMaterialTest, KnobsSurviveSaveAndLoad)
+TEST_F(USDLayerTexturePaintTest, KnobsSurviveSaveAndLoad)
 {
     NodePtr reader = asset();
     NodePtr paint = constant(0., 0.5, 0., 0.5);
     NodePtr node = layer(reader, "/World/A", paint);
     ASSERT_TRUE(reader && paint && node);
     setLayer(node, "emissiveColor", "rgba");
-    setLayer(node, "roughness", kUSDLayerMaterialLayerNone);
-    getKnob<KnobChoice>(node, kUSDLayerMaterialParamMaterialPurpose)->setValueFromID("preview", 0);
-    getKnob<KnobDouble>(node, kUSDLayerMaterialParamMix)->setValue(0.25);
+    setLayer(node, "roughness", kUSDLayerTexturePaintLayerNone);
+    getKnob<KnobChoice>(node, kUSDLayerTexturePaintParamMaterialPurpose)->setValueFromID("preview", 0);
+    getKnob<KnobDouble>(node, kUSDLayerTexturePaintParamMix)->setValue(0.25);
     const std::string name = node->getFullyQualifiedName();
 
     ProjectPtr project = getApp()->getProject();
@@ -778,10 +778,10 @@ TEST_F(USDLayerMaterialTest, KnobsSurviveSaveAndLoad)
 
     NodePtr loaded = project->getNodeByName(name);
     ASSERT_TRUE(bool(loaded));
-    EXPECT_EQ("/World/A", getKnob<KnobString>(loaded, kUSDLayerMaterialParamPrimPattern)->getValue());
-    EXPECT_EQ("preview", getKnob<KnobChoice>(loaded, kUSDLayerMaterialParamMaterialPurpose)->getActiveEntry().id);
-    EXPECT_DOUBLE_EQ(0.25, getKnob<KnobDouble>(loaded, kUSDLayerMaterialParamMix)->getValue());
-    EXPECT_EQ("rgba", getKnob<KnobChoice>(loaded, std::string("emissiveColor") + kUSDLayerMaterialParamLayerSuffix)->getActiveEntry().id);
-    EXPECT_EQ(kUSDLayerMaterialLayerNone, getKnob<KnobChoice>(loaded, std::string("roughness") + kUSDLayerMaterialParamLayerSuffix)->getActiveEntry().id);
-    EXPECT_EQ(kUSDLayerMaterialLayerFromMetadata, getKnob<KnobChoice>(loaded, std::string("diffuseColor") + kUSDLayerMaterialParamLayerSuffix)->getActiveEntry().id);
+    EXPECT_EQ("/World/A", getKnob<KnobString>(loaded, kUSDLayerTexturePaintParamPrimPattern)->getValue());
+    EXPECT_EQ("preview", getKnob<KnobChoice>(loaded, kUSDLayerTexturePaintParamMaterialPurpose)->getActiveEntry().id);
+    EXPECT_DOUBLE_EQ(0.25, getKnob<KnobDouble>(loaded, kUSDLayerTexturePaintParamMix)->getValue());
+    EXPECT_EQ("rgba", getKnob<KnobChoice>(loaded, std::string("emissiveColor") + kUSDLayerTexturePaintParamLayerSuffix)->getActiveEntry().id);
+    EXPECT_EQ(kUSDLayerTexturePaintLayerNone, getKnob<KnobChoice>(loaded, std::string("roughness") + kUSDLayerTexturePaintParamLayerSuffix)->getActiveEntry().id);
+    EXPECT_EQ(kUSDLayerTexturePaintLayerFromMetadata, getKnob<KnobChoice>(loaded, std::string("diffuseColor") + kUSDLayerTexturePaintParamLayerSuffix)->getActiveEntry().id);
 }

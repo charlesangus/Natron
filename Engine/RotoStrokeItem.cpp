@@ -26,10 +26,11 @@
 #include "RotoStrokeItem.h"
 
 #include <algorithm> // min, max
-#include <sstream>
-#include <locale>
-#include <limits>
 #include <cassert>
+#include <iterator>
+#include <limits>
+#include <locale>
+#include <sstream>
 #include <stdexcept>
 
 #include <QLineF>
@@ -817,8 +818,9 @@ RotoStrokeItem::getYControlPoints() const
 void
 RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
                                double time,
-                               std::list<std::list<std::pair<Point, double> > >* strokes,
-                               RectD* bbox) const
+                               std::list<std::list<std::pair<Point, double>>>* strokes,
+                               RectD* bbox,
+                               bool settledOnly) const
 {
     double brushSize = getBrushSizeKnob()->getValueAtTime(time) / 2.;
     bool pressureAffectsSize = getPressureSizeKnob()->getValueAtTime(time);
@@ -836,6 +838,17 @@ RotoStrokeItem::evaluateStroke(unsigned int mipmapLevel,
             pSet = it->pressureCurve->getKeyFrames_mt_safe();
         }
         assert( xSet.size() == ySet.size() && xSet.size() == pSet.size() );
+        if (settledOnly && (it + 1 == _imp->strokes.end())) {
+            if (xSet.empty() || (xSet.size() != ySet.size()) || (xSet.size() != pSet.size())) {
+                continue;
+            }
+            xSet.erase(std::prev(xSet.end()));
+            ySet.erase(std::prev(ySet.end()));
+            pSet.erase(std::prev(pSet.end()));
+            if (xSet.empty()) {
+                continue;
+            }
+        }
 
         std::list<std::pair<Point, double> > points;
         RectD strokeBbox;

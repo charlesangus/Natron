@@ -13,7 +13,7 @@ The output defaults to `texture-painting.ntpz` beside the script, or `$NATRON_EX
 `textures/` beside the saved project (`[Project]/textures/...`).
 
 Strokes cannot be created from Python, so this project opens unpainted. `Tests/gui/f11_texture_painting_example.py` is the
-variant that paints a first session through the Viewer with synthetic mouse events, bakes it and saves; the
+variant that paints a first session through the Viewer with synthetic mouse events, waits for it to land and saves; the
 GUI gate runs it with `Tests/gui/run-gui-test.sh Tests/gui/f11_texture_painting_example.py` and
 screenshots the graph and the 3D view (`example-graph-and-3d.png` in `$NATRON_GUI_TEST_OUT`).
 
@@ -43,11 +43,11 @@ screenshots the graph and the 3D view (`example-graph-and-3d.png` in `$NATRON_GU
 1. Open the project. The Viewer shows the sphere in 3D with the checker. If it shows the image instead,
    press the 3D button at the left of the Viewer's first toolbar row.
 2. Double-click `USDTexturePaint1` ("Paint") to open its panel. While it is open, the 3D view paints into it.
-3. Pick a brush in the Viewer's toolbar (Solid is the default) and drag across the sphere. The stroke
-   shows over the view at once.
+3. Pick a brush in the Viewer's toolbar (Solid is the default) and drag across the sphere. With the
+   default Paint Model, Direct, the stroke lands in the sphere's texture as you paint.
 4. Orbit with the Viewer 3D Navigation preset's tumble (Ctrl+left drag with the Nuke-style preset; the
-   Preferences' Viewer 3D Navigation chooses). Closing the session bakes it into the texture, and the
-   stroke stays on the sphere as the view turns. Paint again from the new angle.
+   Preferences' Viewer 3D Navigation chooses). The stroke stays on the sphere as the view turns. Paint
+   again from the new angle.
 5. Click Bake Output in Paint's panel. The tile files are written under `textures/` beside the project;
    Baked Output reports what was written. Undo from the Edit menu takes the bake back.
 6. Click Render on `USDBakeTextures1` to bake the base material to `textures/bake/`.

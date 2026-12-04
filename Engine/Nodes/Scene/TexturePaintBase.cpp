@@ -543,11 +543,13 @@ TexturePaintBase::initializeKnobs()
 
     KnobChoicePtr paintModel = createKnob<KnobChoice>(tr("Paint Model"));
     paintModel->setName(kTexturePaintParamPaintModel);
-    paintModel->setHintToolTip(tr("How the strokes of a new session reach the texture. A session keeps the "
+    paintModel->setHintToolTip(tr("How the strokes of a new session reach the texture: Direct, the default, lays "
+                                  "every dab straight in the texels as it is painted; Buffer paints through the "
+                                  "session camera and projects when the session closes. A session keeps the "
                                   "model it was started under; changing it closes the open session.")
                                    .toStdString());
     paintModel->populateChoices(paintModelOptions());
-    paintModel->setDefaultValue((int)ePaintModelBuffer);
+    paintModel->setDefaultValue((int)ePaintModelDirect);
     paintModel->setAnimationEnabled(false);
     page->addKnob(paintModel);
     _paintModel = paintModel;
@@ -763,7 +765,7 @@ TexturePaintBase::onCurveLayerCreated(const RotoLayerPtr& layer)
     KnobChoicePtr paintModel = makeSessionKnob<KnobChoice>(layer, kTexturePaintSessionParamPaintModel, tr("Paint Model"), 1,
                                                            tr("How the session's strokes reach the texture."));
     paintModel->populateChoices(paintModelOptions());
-    paintModel->setDefaultValue((int)ePaintModelBuffer);
+    paintModel->setDefaultValue((int)ePaintModelDirect);
 } // TexturePaintBase::onCurveLayerCreated
 
 void
@@ -3874,13 +3876,22 @@ struct USDTexturePaintDirect {
         std::string throughWarning;
         // The stroke being painted, which lays only what it gained since; it holds the journal until settled.
         std::unique_ptr<TexelSplat::LiveStroke> live;
+        // Whether only the settled part of the live stroke is laid, its last segment waiting for the pen.
+        bool partial = false;
     };
 
     // The painted pages as they were for the strokes whose hash is strokes; what renders read.
     struct Published {
         U64 strokes = 0;
+        // False while the stroke being drawn lacks its last segment.
+        bool complete = true;
         TexelPages::Painted pages;
         std::vector<std::string> warnings;
+
+        bool holds(U64 hash) const
+        {
+            return complete && (strokes == hash);
+        }
     };
 
     U64 key = 0;
@@ -3957,7 +3968,7 @@ struct USDTexturePaintDirect {
     {
         const std::chrono::steady_clock::time_point until = std::chrono::steady_clock::now() + wait;
         std::unique_lock<std::mutex> lock(publishMutex);
-        while (!published || (published->strokes != strokes)) {
+        while (!published || !published->holds(strokes)) {
             if ((cancelled && cancelled()) || (std::chrono::steady_clock::now() >= until)) {
                 break;
             }
@@ -4026,26 +4037,22 @@ layPublished(const USDTexturePaintDirect::Published& published,
     return true;
 }
 
-// The texels of plane 0 whose pages differ between two publishes, bounded by tile.
-std::map<int, RectI>
+/**
+ * The texels of plane 0 whose pages differ between two publishes, by tile: a rectangle for each
+ * run of changed pages along a row of pages, so that a stroke across a tile patches only what it
+ * crossed rather than the box around it.
+ **/
+std::map<int, std::vector<RectI>>
 changedTexels(const TexelPages::Painted& before,
               const TexelPages::Painted& after,
               int size)
 {
-    std::map<int, RectI> changed;
-    const auto add = [&changed, size](const TexelPages::PageKey& key) {
-        const int x1 = key.px * TexelPages::kPageSize;
-        const int y1 = key.py * TexelPages::kPageSize;
-        if ((key.plane != 0) || (x1 >= size) || (y1 >= size)) {
+    std::set<TexelPages::PageKey> keys;
+    const auto add = [&keys, size](const TexelPages::PageKey& key) {
+        if ((key.plane != 0) || (key.px * TexelPages::kPageSize >= size) || (key.py * TexelPages::kPageSize >= size)) {
             return;
         }
-        const RectI texels(x1, y1, std::min(size, x1 + TexelPages::kPageSize), std::min(size, y1 + TexelPages::kPageSize));
-        const std::map<int, RectI>::iterator found = changed.find(key.tile);
-        if (found == changed.end()) {
-            changed[key.tile] = texels;
-        } else {
-            found->second.merge(texels);
-        }
+        keys.insert(key);
     };
     const auto addRow = [&add](const std::shared_ptr<const TexelPages::PageRow>& row) {
         if (!row) {
@@ -4090,14 +4097,61 @@ changedTexels(const TexelPages::Painted& before,
         }
     }
 
+    // PageKey orders by tile, then row, then column, so a run's pages come one after the other.
+    std::map<int, std::vector<RectI>> changed;
+    const TexelPages::PageKey* runStart = nullptr;
+    const TexelPages::PageKey* runEnd = nullptr;
+    const auto close = [&changed, &runStart, &runEnd, size]() {
+        if (!runStart) {
+            return;
+        }
+        const int y1 = runStart->py * TexelPages::kPageSize;
+        changed[runStart->tile].push_back(RectI(runStart->px * TexelPages::kPageSize, y1, std::min(size, (runEnd->px + 1) * TexelPages::kPageSize), std::min(size, y1 + TexelPages::kPageSize)));
+        runStart = nullptr;
+    };
+    for (const TexelPages::PageKey& key : keys) {
+        if (runStart && ((key.tile != runEnd->tile) || (key.py != runEnd->py) || (key.px != runEnd->px + 1))) {
+            close();
+        }
+        if (!runStart) {
+            runStart = &key;
+        }
+        runEnd = &key;
+    }
+    close();
+
     return changed;
 } // changedTexels
 
-// What item paints at time, as the buffer model's stroke render reads it. False when it draws nothing.
+// The published page at key, null when the publish holds none there.
+TexelPages::PagePtr
+publishedPage(const USDTexturePaintDirect::Published& published,
+              const TexelPages::PageKey& key)
+{
+    if (!published.pages) {
+        return TexelPages::PagePtr();
+    }
+    TexelPages::PageKey rowKey = key;
+    rowKey.px = 0;
+    const TexelPages::PaintedRows::const_iterator row = published.pages->find(rowKey);
+    if ((row == published.pages->end()) || !row->second) {
+        return TexelPages::PagePtr();
+    }
+    const TexelPages::PageRow::const_iterator page = row->second->find(key);
+
+    return (page == row->second->end()) ? TexelPages::PagePtr() : page->second;
+}
+
+/**
+ * What item paints at time, as the buffer model's stroke render reads it. False when it draws
+ * nothing. With settledOnly, only the part of a stroke still being drawn that no further point
+ * reshapes, so that the live stroke's dabs only ever grow.
+ **/
 bool
 directStrokeOf(const RotoDrawableItem& item,
                double time,
                const bool channels[4],
+               bool settledOnly,
                TexelSplat::Stroke* stroke)
 {
     const RotoStrokeItem* strokeItem = dynamic_cast<const RotoStrokeItem*>(&item);
@@ -4105,7 +4159,7 @@ directStrokeOf(const RotoDrawableItem& item,
     if (!strokeItem || !RotoStrokeDabs::readBrushParams(&item, time, 0, &stroke->brush)) {
         return false;
     }
-    strokeItem->evaluateStroke(0, time, &stroke->points);
+    strokeItem->evaluateStroke(0, time, &stroke->points, nullptr, settledOnly);
     if (stroke->points.empty()) {
         return false;
     }
@@ -4647,6 +4701,7 @@ TexturePaintBase::paintDirect(USDTexturePaintDirect& direct,
     }
     std::shared_ptr<USDTexturePaintDirect::Published> published = std::make_shared<USDTexturePaintDirect::Published>();
     published->strokes = strokes;
+    published->complete = direct.laid.empty() || !direct.laid.back().partial;
     if (direct.pages) {
         published->pages = direct.pages->sharePainted();
     }
@@ -4673,17 +4728,18 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
     if (!direct.pages) {
         return true;
     }
-    const auto settle = [](USDTexturePaintDirect::Laid& entry) {
+    const auto settle = [this](USDTexturePaintDirect::Laid& entry) {
         if (!entry.live) {
             return;
         }
+        _directLiveRestarts += (quint64)entry.live->restarts();
         entry.journal = std::make_shared<DirectJournal>(entry.live->takeJournal());
         entry.live.reset();
         DirectJournal::account(entry.journal);
     };
 
     std::size_t prefix = 0;
-    while ((prefix < direct.laid.size()) && (prefix < items.size()) && (direct.laid[prefix].item == items[prefix].get()) && !direct.laid[prefix].weak.expired() && (direct.laid[prefix].hash == hashes[prefix])) {
+    while ((prefix < direct.laid.size()) && (prefix < items.size()) && (direct.laid[prefix].item == items[prefix].get()) && !direct.laid[prefix].weak.expired() && !direct.laid[prefix].partial && (direct.laid[prefix].hash == hashes[prefix])) {
         ++prefix;
     }
     // The stroke being painted carries on from what it laid, whatever changed in it.
@@ -4742,8 +4798,9 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             direct.laid.push_back(std::move(entry));
         }
         USDTexturePaintDirect::Laid& entry = direct.laid.back();
+        const bool settledOnly = keepLive && (i + 1 == items.size());
         TexelSplat::Stroke stroke;
-        if (directStrokeOf(*items[i], direct.time, channels, &stroke)) {
+        if (directStrokeOf(*items[i], direct.time, channels, settledOnly, &stroke)) {
             if (!setDirectPaintThrough(direct, *items[i], cancelled, &stroke, &entry.throughWarning, error)) {
                 return false;
             }
@@ -4784,6 +4841,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             }
         } else {
             // It draws nothing now: what it laid before comes off.
+            _directLiveRestarts += (quint64)entry.live->restarts();
             std::vector<TexelPages::Snapshot> journal = entry.live->takeJournal();
             if (!direct.pages->restore(journal, error)) {
                 return false;
@@ -4792,6 +4850,7 @@ TexturePaintBase::reconcileDirectPaint(USDTexturePaintDirect& direct,
             entry.throughWarning.clear();
         }
         entry.hash = hashes[i];
+        entry.partial = settledOnly;
         if (!keepLive || (i + 1 < items.size())) {
             settle(entry);
         }
@@ -4833,7 +4892,7 @@ TexturePaintBase::layDirectPaint(const RotoLayerPtr& session,
         const U64 strokes = getDirectStrokes(session, &items, &hashes);
         const bool painting = _directPainting.load() == session.get();
         published = direct->getPublished();
-        if (!published || (!painting && (published->strokes != strokes))) {
+        if (!published || (!painting && !published->holds(strokes))) {
             // The baker paints only the sessions' own texels, those of no subset, and catches up
             // only from texels it published; a background app may run no event loop to hand it
             // the request.
@@ -4853,7 +4912,7 @@ TexturePaintBase::layDirectPaint(const RotoLayerPtr& session,
 
                         return false;
                     }
-                    apart = !published || (published->strokes != strokes);
+                    apart = !published || !published->holds(strokes);
                 }
             }
             if (apart) {
@@ -4862,7 +4921,7 @@ TexturePaintBase::layDirectPaint(const RotoLayerPtr& session,
                 std::lock_guard<std::mutex> replayLock(direct->replayMutex);
                 U64 generation = 0;
                 published = direct->getPublished(&generation);
-                if (!published || (published->strokes != strokes)) {
+                if (!published || !published->holds(strokes)) {
                     USDTexturePaintDirect alone;
                     alone.key = direct->key;
                     alone.session = direct->session;
@@ -5162,7 +5221,7 @@ TexturePaintBase::patchFrozenTextures(USDTexturePaintDirect& direct)
     if (!after || !direct.plane.isColorLayer()) {
         return;
     }
-    const std::map<int, RectI> changed = changedTexels(before, after->pages, direct.size);
+    const std::map<int, std::vector<RectI>> changed = changedTexels(before, after->pages, direct.size);
     if (changed.empty()) {
         return;
     }
@@ -5171,40 +5230,45 @@ TexturePaintBase::patchFrozenTextures(USDTexturePaintDirect& direct)
     const int size = direct.size;
     USDTexturePaintDirect* const owner = &direct;
     const std::string colour = ImageLayerDesc::getRGBAComponents().getLayerID();
-    // As render() lays a Direct session over the tile under it.
+    /*
+     * As render() lays a Direct session over the tile under it. A painted page holds that tile
+     * wherever no paint went, so only the texels around the painted pages that the texture's fill
+     * reads come from the tile under the session: from the pages of below, which keep it in memory
+     * once read, the tile files being half floats as the pages are.
+     */
     const LiveTextureStore::PatchRender render = [owner, after, size, colour](int tile, const std::string& layer, const RectI& rect, std::vector<float>* rgba) -> bool {
         if (!layer.empty() && (layer != colour)) {
             return false;
-        }
-        std::string path;
-        {
-            std::lock_guard<std::mutex> lock(owner->belowMutex);
-            const std::map<int, std::string>::const_iterator found = owner->belowPaths.find(tile);
-            if (found == owner->belowPaths.end()) {
-                return false;
-            }
-            path = found->second;
         }
         rgba->assign((std::size_t)rect.width() * (std::size_t)rect.height() * 4, 0.f);
         const RectI texels = rect.intersect(RectI(0, 0, size, size));
         if (texels.isNull()) {
             return true;
         }
-        std::vector<float> read;
+        const int page = TexelPages::kPageSize;
+        TexelPages::PageData data;
         std::string error;
-        if (!USDTexturePaintCache::readTile(path, texels, &read, &error) || !layPublished(*after, size, tile, texels, &read, &error)) {
-            return false;
-        }
-        const std::size_t width = (std::size_t)texels.width() * 4;
-        for (int y = texels.y1; y < texels.y2; ++y) {
-            const float* from = read.data() + (std::size_t)(y - texels.y1) * width;
-            std::copy(from, from + width, rgba->data() + ((std::size_t)(y - rect.y1) * (std::size_t)rect.width() + (std::size_t)(texels.x1 - rect.x1)) * 4);
+        for (int py = texels.y1 / page; py * page < texels.y2; ++py) {
+            for (int px = texels.x1 / page; px * page < texels.x2; ++px) {
+                const TexelPages::PageKey key = TexelPages::pageOf(tile, 0, px * page, py * page);
+                const TexelPages::PagePtr painted = publishedPage(*after, key);
+                if (painted ? !TexelPages::readPage(painted, &data, &error) : (!owner->below || !owner->below->read(key, &data, &error))) {
+                    return false;
+                }
+                const RectI overlap = texels.intersect(RectI(px * page, py * page, (px + 1) * page, (py + 1) * page));
+                for (int y = overlap.y1; y < overlap.y2; ++y) {
+                    const float* from = data.rgba.data() + ((std::size_t)(y - py * page) * (std::size_t)page + (std::size_t)(overlap.x1 - px * page)) * 4;
+                    std::copy(from, from + (std::size_t)overlap.width() * 4, rgba->data() + ((std::size_t)(y - rect.y1) * (std::size_t)rect.width() + (std::size_t)(overlap.x1 - rect.x1)) * 4);
+                }
+            }
         }
 
         return true;
     };
-    for (const std::pair<const int, RectI>& tile : changed) {
-        (void)LiveTextureStore::instance().patchFrozen(node, direct.time, tile.first, tile.first == untiledTile, tile.second, render);
+    for (const std::pair<const int, std::vector<RectI>>& tile : changed) {
+        for (const RectI& rect : tile.second) {
+            (void)LiveTextureStore::instance().patchFrozen(node, direct.time, tile.first, tile.first == untiledTile, rect, render);
+        }
     }
 } // TexturePaintBase::patchFrozenTextures
 
@@ -5375,7 +5439,7 @@ TexturePaintBase::isDirectSessionPublished(const RotoLayerPtr& session,
         if ((direct->key == key) && (direct->session == session.get())) {
             const std::shared_ptr<const USDTexturePaintDirect::Published> published = direct->getPublished();
 
-            return published && (published->strokes == strokes);
+            return published && published->holds(strokes);
         }
     }
 
@@ -5386,6 +5450,25 @@ quint64
 TexturePaintBase::getDirectPrivateReplayCount() const
 {
     return _directPrivateReplays.load();
+}
+
+bool
+TexturePaintBase::isDirectSessionPatchedLive(const RotoLayerPtr& session,
+                                             double time,
+                                             ViewIdx view) const
+{
+    if (!session || !_strokeFrozen.load() || (getSessionPaintModel(session) != ePaintModelDirect)) {
+        return false;
+    }
+
+    // As patchFrozenTextures(), which patches only colour.
+    return getPaintedPlane(getTextureTime(time), view).isColorLayer();
+}
+
+quint64
+TexturePaintBase::getDirectLiveRestartCount() const
+{
+    return _directLiveRestarts.load();
 }
 
 FramesNeededMap
@@ -6819,6 +6902,348 @@ TexturePaintBase::layStrokesOverBase(std::vector<float>& base,
 
     return true;
 }
+
+struct TexturePaintBase::SessionBufferStrokes {
+    struct Item {
+        RotoDrawableItemWPtr item;
+        U64 live = 0;
+        U64 geometry = 0;
+        bool stroke = false;
+        bool local = false;
+        double halfSize = 0.;
+        // In canonical coordinates, as evaluateStroke() gives them at level 0.
+        std::list<std::list<std::pair<Point, double>>> points;
+    };
+    std::vector<Item> items;
+};
+
+namespace {
+typedef std::list<std::pair<Point, double>> StrokePoints;
+
+/**
+ * Whether a change to stroke can only change pixels its brush reaches: then what it changed is
+ * bounded by the points that changed.
+ **/
+bool
+paintsOnlyUnderItsBrush(const RotoStrokeItem& stroke,
+                        double time)
+{
+    // A write-on shows a share of the points, which a new point moves all along the stroke.
+    const KnobDoublePtr portion = stroke.getBrushVisiblePortionKnob();
+    if (portion && ((portion->getValueAtTime(time, 0) > 0.) || (portion->getValueAtTime(time, 1) < 1.))) {
+        return false;
+    }
+    switch (stroke.getBrushType()) {
+    case eRotoStrokeTypeSolid: {
+        // A solid brush's merge has no mask: away from the brush it merges transparent black,
+        // which only these operators leave as what is under it.
+        const int op = stroke.getCompositingOperator();
+
+        return (op == (int)eMergeOver) || (op == (int)eMergePlus) || (op == (int)eMergeScreen);
+    }
+    case eRotoStrokeTypeSmear:
+        // Each dab moves what the dab before it left, which a render of part of the buffer may
+        // not reach.
+        return false;
+    default:
+        // Merged through the brush's own mask.
+        return true;
+    }
+}
+
+void
+mergeReach(const StrokePoints& points,
+           std::size_t first,
+           double halfSize,
+           RectD* box,
+           bool* any)
+{
+    std::size_t index = 0;
+
+    for (StrokePoints::const_iterator it = points.begin(); it != points.end(); ++it, ++index) {
+        if (index < first) {
+            continue;
+        }
+        // Pressure never grows a dab past the brush size, unless it reads above 1.
+        const double reach = halfSize * std::max(1., it->second);
+        const RectD dab(it->first.x - reach, it->first.y - reach, it->first.x + reach, it->first.y + reach);
+        if (*any) {
+            box->merge(dab);
+        } else {
+            *box = dab;
+            *any = true;
+        }
+    }
+}
+
+/**
+ * Merges into *box what a brush of halfSize reaches of the points that differ between before
+ * and after, each from the point before the first that differs: the segment into a moved point
+ * moves with it, and the dabs after it are spaced from there.
+ **/
+void
+mergeChangedReach(const std::list<StrokePoints>& before,
+                  const std::list<StrokePoints>& after,
+                  double halfSize,
+                  RectD* box,
+                  bool* any)
+{
+    std::list<StrokePoints>::const_iterator b = before.begin();
+    std::list<StrokePoints>::const_iterator a = after.begin();
+
+    while ((b != before.end()) || (a != after.end())) {
+        const StrokePoints* old = (b != before.end()) ? &*b : NULL;
+        const StrokePoints* now = (a != after.end()) ? &*a : NULL;
+        std::size_t first = 0;
+        bool same = false;
+        if (old && now) {
+            StrokePoints::const_iterator ib = old->begin();
+            StrokePoints::const_iterator ia = now->begin();
+            while ((ib != old->end()) && (ia != now->end()) && (ib->first.x == ia->first.x) && (ib->first.y == ia->first.y) && (ib->second == ia->second)) {
+                ++ib;
+                ++ia;
+                ++first;
+            }
+            same = (ib == old->end()) && (ia == now->end());
+            first = (first > 0) ? first - 1 : 0;
+        }
+        if (!same) {
+            if (old) {
+                mergeReach(*old, first, halfSize, box, any);
+            }
+            if (now) {
+                mergeReach(*now, first, halfSize, box, any);
+            }
+        }
+        if (b != before.end()) {
+            ++b;
+        }
+        if (a != after.end()) {
+            ++a;
+        }
+    }
+}
+} // anon namespace
+
+bool
+TexturePaintBase::updateSessionBufferFrom(const NodePtr& viewNode,
+                                          const RotoLayerPtr& session,
+                                          const ImageLayerDesc& plane,
+                                          double time,
+                                          ViewIdx view,
+                                          SessionBufferCache* cache,
+                                          std::string* error,
+                                          const AbortableRenderInfoPtr& abortInfo)
+{
+    syncStrokeLifetimes();
+    SceneRaster::ExplicitCamera camera;
+    (void)getSessionCamera(session, &camera);
+    const unsigned int level = USDTexturePaintView::bufferMipmapLevel(getBufferResolution());
+    const RectI pixels = USDTexturePaintView::paintSpaceBounds(camera.aspect).toPixelEnclosing(level, 1.);
+
+    KnobLayerSelect* layerKnob = dynamic_cast<KnobLayerSelect*>(getNode()->getLayerKnob().get());
+    const std::string target = layerKnob ? layerKnob->getLayer() : std::string(kNatronColorLayerID);
+    const bool painted = (ImageLayerDesc::isColorLayer(target) && plane.isColorLayer()) || (target == plane.getLayerID());
+    bool selected[4] = { true, true, true, true };
+    const std::vector<std::string> channels = layerKnob ? layerKnob->getChannels() : std::vector<std::string>();
+    if (!channels.empty()) {
+        const std::vector<std::string>& names = plane.getChannels();
+        for (int c = 0; c < 4; ++c) {
+            const bool exists = (std::size_t)c < names.size();
+            selected[c] = exists && (std::find(channels.begin(), channels.end(), names[(std::size_t)c]) != channels.end());
+        }
+    }
+
+    // The same items, in the same order, renderSessionBufferFrom() takes the top and bottom of.
+    std::vector<RotoDrawableItemPtr> items;
+    if (painted) {
+        RotoCurveContextPtr context = getNode()->getCurveContext();
+        const std::list<RotoDrawableItemPtr> ordered = context ? context->getCurvesByRenderOrder(false) : std::list<RotoDrawableItemPtr>();
+        for (const RotoDrawableItemPtr& item : ordered) {
+            if (item && (getSessionOf(*item) == session) && item->getMergeNode()) {
+                items.push_back(item);
+            }
+        }
+    }
+    const NodePtr top = items.empty() ? NodePtr() : items.back()->getMergeNode();
+    const NodePtr bottom = items.empty() ? NodePtr() : items.front()->getMergeNode();
+    const bool alone = bottom && !bottom->getInput(0);
+
+    ContentHasher keyHash;
+    keyHash.appendU64((U64)(std::uintptr_t)viewNode.get());
+    keyHash.appendU64(viewNode ? viewNode->getContentHash() : 0);
+    keyHash.appendU64((U64)getBakeGeneration());
+    keyHash.appendI64((std::int64_t)getTextureMode());
+    keyHash.appendI64(pixels.x1);
+    keyHash.appendI64(pixels.y1);
+    keyHash.appendI64(pixels.x2);
+    keyHash.appendI64(pixels.y2);
+    keyHash.appendI64((std::int64_t)level);
+    keyHash.appendString(plane.getLayerID());
+    keyHash.appendI64((std::int64_t)plane.getNumComponents());
+    keyHash.appendDouble(time);
+    keyHash.appendI64((int)view);
+    keyHash.appendString(target);
+    for (int c = 0; c < 4; ++c) {
+        keyHash.appendBool(selected[c]);
+    }
+    keyHash.appendBool(painted);
+    keyHash.appendBool(bool(top));
+    keyHash.appendBool(alone);
+    const U64 key = keyHash.finalize();
+
+    const std::shared_ptr<SessionBufferStrokes> previous = (cache->valid && (cache->key == key)) ? cache->strokes : std::shared_ptr<SessionBufferStrokes>();
+    std::shared_ptr<SessionBufferStrokes> next = std::make_shared<SessionBufferStrokes>();
+    bool full = !previous;
+    RectD box;
+    bool any = false;
+    std::size_t matched = 0;
+    for (const RotoDrawableItemPtr& item : items) {
+        SessionBufferStrokes::Item entry;
+        entry.item = item;
+        // Read before the points, so that a point appended meanwhile moves the next update's.
+        entry.geometry = item->getGeometryGeneration();
+        entry.live = item->getLiveContentHash();
+        const RotoStrokeItem* stroke = dynamic_cast<const RotoStrokeItem*>(item.get());
+        entry.stroke = stroke != NULL;
+        if (stroke) {
+            entry.local = paintsOnlyUnderItsBrush(*stroke, time);
+            entry.halfSize = stroke->getBrushSizeKnob()->getValueAtTime(time) / 2.;
+        }
+        const SessionBufferStrokes::Item* old = NULL;
+        if (previous && (matched < previous->items.size()) && (previous->items[matched].item.lock() == item)) {
+            old = &previous->items[matched];
+            ++matched;
+        }
+        if (old && (old->geometry == entry.geometry)) {
+            entry.points = old->points;
+        } else if (stroke) {
+            stroke->evaluateStroke(0, time, &entry.points);
+        }
+        if (!old) {
+            // An item merged in below others changes what they lay over, but only where it paints.
+            full = full || !entry.local;
+            for (const StrokePoints& points : entry.points) {
+                mergeReach(points, 0, entry.halfSize, &box, &any);
+            }
+        } else if ((old->live != entry.live) || (old->stroke != entry.stroke)) {
+            full = true;
+        } else if (old->geometry != entry.geometry) {
+            full = full || !entry.local;
+            if (!full) {
+                mergeChangedReach(old->points, entry.points, entry.halfSize, &box, &any);
+            }
+        }
+        next->items.push_back(std::move(entry));
+    }
+    // An item taken out, or one moved in the order, changes the strokes over it everywhere.
+    if (previous && (matched != previous->items.size())) {
+        full = true;
+    }
+
+    if (full) {
+        SessionBuffer buffer;
+        if (!renderSessionBufferFrom(viewNode, session, plane, time, view, &buffer, error, abortInfo)) {
+            return false;
+        }
+        cache->buffer = std::move(buffer);
+        cache->dirty = RectI(0, 0, cache->buffer.width, cache->buffer.height);
+        cache->full = true;
+        cache->valid = true;
+        cache->key = key;
+        cache->strokes = next;
+
+        return true;
+    }
+
+    RectI rect;
+    if (any) {
+        // Room for the brush's antialiased edge.
+        const double margin = 2. * (double)(1 << level);
+        const RectD grown(box.x1 - margin, box.y1 - margin, box.x2 + margin, box.y2 + margin);
+        rect = grown.toPixelEnclosing(level, 1.).intersect(pixels);
+    }
+    if (rect.isNull()) {
+        cache->dirty = RectI();
+        cache->full = false;
+        cache->strokes = next;
+
+        return true;
+    }
+
+    ++_sessionRenders;
+    RectI rendered;
+    std::vector<float> base;
+    ImagePtr baseImage;
+    const bool baseOk = renderNodeImageIfAny(viewNode, time, view, level, rect, plane, &baseImage, &rendered, abortInfo);
+    if (!readPlane(baseOk, baseImage, rect, rendered, abortInfo, &base, error)) {
+        return false;
+    }
+    baseImage.reset();
+    if (abortInfo && abortInfo->isAborted()) {
+        error->clear();
+
+        return false;
+    }
+    ImagePtr strokesImage;
+    const bool strokesOk = renderNodeImageIfAny(top, time, view, level, rect, plane, &strokesImage, &rendered, abortInfo);
+    const bool strokesEmpty = strokesOk && !strokesImage;
+    std::vector<float> strokes;
+    if (!strokesEmpty && !readPlane(strokesOk, strokesImage, rect, rendered, abortInfo, &strokes, error)) {
+        return false;
+    }
+    strokesImage.reset();
+    if (!strokesEmpty && (strokes.size() != base.size())) {
+        *error = tr("The session's strokes rendered %1 values where its view rendered %2.").arg((qulonglong)strokes.size()).arg((qulonglong)base.size()).toStdString();
+
+        return false;
+    }
+
+    // As renderSessionBufferFrom() and layStrokesOverBase() lay the whole buffer, over rect.
+    SessionBuffer& buffer = cache->buffer;
+    const std::size_t width = (std::size_t)buffer.width;
+    const std::size_t rectWidth = (std::size_t)rect.width();
+    for (int y = rect.y1; y < rect.y2; ++y) {
+        for (int x = rect.x1; x < rect.x2; ++x) {
+            const std::size_t i = (std::size_t)(y - pixels.y1) * width + (std::size_t)(x - pixels.x1);
+            const std::size_t r = (std::size_t)(y - rect.y1) * rectWidth + (std::size_t)(x - rect.x1);
+            const float* under = base.data() + r * 4;
+            float* out = buffer.rgba.data() + i * 4;
+            buffer.touched[i] = 0;
+            if (strokesEmpty) {
+                if (alone) {
+                    std::fill_n(buffer.paint.data() + i * 4, 4, 0.f);
+                }
+                std::copy_n(under, 4, out);
+                continue;
+            }
+            float over[4];
+            std::copy_n(strokes.data() + r * 4, 4, over);
+            if (alone) {
+                std::copy_n(over, 4, buffer.paint.data() + i * 4);
+                const float uncovered = 1.f - over[3];
+                for (int c = 0; c < 4; ++c) {
+                    over[c] += under[c] * uncovered;
+                }
+            }
+            for (int c = 0; c < 4; ++c) {
+                if (!selected[c]) {
+                    out[c] = under[c];
+                } else {
+                    out[c] = over[c];
+                    if (over[c] != under[c]) {
+                        buffer.touched[i] = 1;
+                    }
+                }
+            }
+        }
+    }
+    cache->dirty = RectI(rect.x1 - pixels.x1, rect.y1 - pixels.y1, rect.x2 - pixels.x1, rect.y2 - pixels.y1);
+    cache->full = false;
+    cache->strokes = next;
+
+    return true;
+} // TexturePaintBase::updateSessionBufferFrom
 
 std::list<RotoLayerPtr>
 TexturePaintBase::getSessions() const

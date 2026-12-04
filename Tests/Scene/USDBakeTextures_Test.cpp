@@ -54,7 +54,7 @@
 #include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDBakeTextures.h"
-#include "Engine/Nodes/Scene/USDLayerMaterial.h"
+#include "Engine/Nodes/Scene/USDLayerTexturePaint.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/ViewIdx.h"
 
@@ -533,7 +533,7 @@ TEST_F(USDBakeTexturesTest, AnAbortStopsTheBakeWithoutAnError)
     EXPECT_TRUE(QFileInfo::exists(out.filePath(QString::fromUtf8("bake.1001.0001.exr"))));
 }
 
-// Paint that a USDLayerMaterial lays from a natron:// UDIM set, as a USDTexturePaint's is, bakes
+// Paint that a USDLayerTexturePaint lays from a natron:// UDIM set, as a USDTexturePaint's is, bakes
 // over the material on the tile it covers, and the material shows through where it has no paint.
 TEST_F(USDBakeTexturesTest, LayeredUdimPaintBakesOverTheMaterial)
 {
@@ -546,7 +546,7 @@ TEST_F(USDBakeTexturesTest, LayeredUdimPaintBakesOverTheMaterial)
 
     NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
     NodePtr tiles = createNode(QString::fromUtf8(PLUGINID_NATRON_METADATAMODIFY));
-    NodePtr layer = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERMATERIAL));
+    NodePtr layer = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERTEXTUREPAINT));
     ASSERT_NE(constant, nullptr);
     ASSERT_NE(tiles, nullptr);
     ASSERT_NE(layer, nullptr);
@@ -563,11 +563,11 @@ TEST_F(USDBakeTexturesTest, LayeredUdimPaintBakesOverTheMaterial)
     getKnob<KnobChoice>(tiles, "type1")->setValue((int)MetadataModify::eValueTypeString);
     getKnob<KnobString>(tiles, "stringValue1")->setValue(std::string("1001"));
 
-    getKnob<KnobString>(layer, kUSDLayerMaterialParamPrimPattern)->setValue(std::string("/World/Quads"));
-    KnobChoice* diffuseLayer = getKnob<KnobChoice>(layer, "diffuseColor" kUSDLayerMaterialParamLayerSuffix);
+    getKnob<KnobString>(layer, kUSDLayerTexturePaintParamPrimPattern)->setValue(std::string("/World/Quads"));
+    KnobChoice* diffuseLayer = getKnob<KnobChoice>(layer, "diffuseColor" kUSDLayerTexturePaintParamLayerSuffix);
     ASSERT_TRUE(diffuseLayer != NULL);
-    ASSERT_TRUE(layer->connectInput(reader, kUSDLayerMaterialInputScene));
-    ASSERT_TRUE(layer->connectInput(tiles, kUSDLayerMaterialInputPaint));
+    ASSERT_TRUE(layer->connectInput(reader, kUSDLayerTexturePaintInputScene));
+    ASSERT_TRUE(layer->connectInput(tiles, kUSDLayerTexturePaintInputPaint));
     diffuseLayer->setValueFromID("rgba", 0);
     baker->disconnectInput(0);
     ASSERT_TRUE(baker->connectInput(layer, 0));

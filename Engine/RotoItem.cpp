@@ -573,6 +573,16 @@ RotoItem::getGeometryGeneration() const
     return _imp->contentGeneration.load(std::memory_order_acquire);
 }
 
+U64
+RotoItem::getLiveContentHash() const
+{
+    ContentHasher h;
+
+    appendLiveContentHash(h);
+
+    return h.finalize();
+}
+
 void
 RotoItem::invalidateContentHash()
 {

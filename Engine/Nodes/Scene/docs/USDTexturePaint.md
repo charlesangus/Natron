@@ -21,13 +21,14 @@ painted, whatever their models.
 
 A session reaches the texture through one of two paint models:
 
+- Direct (the default): every dab lands straight in the texels of the meshes
+  under it while it is painted, so the texture updates live as the pen moves and
+  there is nothing to project when the session closes. Dabs only land on
+  surfaces the camera sees, and wrap across UV seams and onto every UDIM tile
+  they reach.
 - Buffer: strokes are drawn into a paint buffer through the session's camera,
   then projected into the tiles with occlusion when the session closes, so a
   stroke only lands on the surfaces the camera sees.
-- Direct: every dab lands straight in the texels of the meshes under it while
-  it is painted, so the texture updates live as the pen moves and there is
-  nothing to project when the session closes. Dabs only land on surfaces the
-  camera sees, and wrap across UV seams and onto every UDIM tile they reach.
 
 Controls:
 
@@ -47,8 +48,8 @@ Controls:
   centre, measured on the mesh, so a dab keeps its size on a surface seen at a
   grazing angle. View paints exactly what the dab's disc covers on screen. Each
   session keeps the footprint it was started under.
-- Paint Model: how the strokes of a new session reach the texture, Buffer
-  (the default) or Direct, as described above. Each session keeps the model it
+- Paint Model: how the strokes of a new session reach the texture, Direct
+  (the default) or Buffer, as described above. Each session keeps the model it
   was started under; changing it closes the open session.
 - Output Mode: Over Base (the default) paints over the look of the meshes and
   outputs the painted texture. Paint Only paints over transparent black: every

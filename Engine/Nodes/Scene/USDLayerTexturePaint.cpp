@@ -23,7 +23,7 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
-#include "USDLayerMaterial.h"
+#include "USDLayerTexturePaint.h"
 
 #include <algorithm>
 #include <list>
@@ -156,7 +156,7 @@ getShaderFile()
     SceneCaches::registerLiveTextures(nullptr);
     const PXR_NS::PlugPluginPtr plugin = PXR_NS::PlugRegistry::GetInstance().GetPluginWithName("natronLiveTexture");
 
-    return plugin ? plugin->FindPluginResource(kUSDLayerMaterialShaderFile, true) : std::string();
+    return plugin ? plugin->FindPluginResource(kUSDLayerTexturePaintShaderFile, true) : std::string();
 }
 
 bool
@@ -285,7 +285,7 @@ std::string
 textureName(int depth,
             const std::string& input)
 {
-    return std::string(kUSDLayerMaterialTexturePrefix) + std::to_string(depth) + "_" + input;
+    return std::string(kUSDLayerTexturePaintTexturePrefix) + std::to_string(depth) + "_" + input;
 }
 
 // Authors material's layer in stage, its textures showing recorded.
@@ -306,7 +306,7 @@ authorMaterial(const PXR_NS::UsdStageRefPtr& stage,
         return false;
     }
     material.SetBaseMaterialPath(layered.original);
-    const PXR_NS::UsdAttribute depth = material.GetPrim().CreateAttribute(PXR_NS::TfToken(kUSDLayerMaterialAttrLayerDepth), PXR_NS::SdfValueTypeNames->Int, true, PXR_NS::SdfVariabilityUniform);
+    const PXR_NS::UsdAttribute depth = material.GetPrim().CreateAttribute(PXR_NS::TfToken(kUSDLayerTexturePaintAttrLayerDepth), PXR_NS::SdfValueTypeNames->Int, true, PXR_NS::SdfVariabilityUniform);
     if (!depth || !depth.Set(layered.depth)) {
         *error = EffectInstance::tr("USD could not author the layered material %1.").arg(pathString).toStdString();
 
@@ -352,7 +352,7 @@ authorMaterial(const PXR_NS::UsdStageRefPtr& stage,
         }
     }
 
-    const PXR_NS::SdfPath readerPath = layered.layered.AppendChild(PXR_NS::TfToken(std::string(kUSDLayerMaterialTexturePrefix) + std::to_string(layered.depth) + "_STReader"));
+    const PXR_NS::SdfPath readerPath = layered.layered.AppendChild(PXR_NS::TfToken(std::string(kUSDLayerTexturePaintTexturePrefix) + std::to_string(layered.depth) + "_STReader"));
     PXR_NS::UsdShadeShader reader = PXR_NS::UsdShadeShader::Define(stage, readerPath);
     const PXR_NS::UsdShadeInput varname = reader ? reader.CreateInput(PXR_NS::TfToken("varname"), PXR_NS::SdfValueTypeNames->String) : PXR_NS::UsdShadeInput();
     const PXR_NS::UsdShadeOutput readerOutput = reader ? reader.CreateOutput(PXR_NS::TfToken("result"), PXR_NS::SdfValueTypeNames->Float2) : PXR_NS::UsdShadeOutput();
@@ -464,23 +464,23 @@ describePrims(const std::vector<std::string>& prims)
 }
 } // anonymous namespace
 
-USDLayerMaterial::USDLayerMaterial(NodePtr node)
+USDLayerTexturePaint::USDLayerTexturePaint(NodePtr node)
     : NativeEffectBase(node)
 {
 }
 
-USDLayerMaterial::~USDLayerMaterial()
+USDLayerTexturePaint::~USDLayerTexturePaint()
 {
 }
 
 const NodeSpec*
-USDLayerMaterial::nodeSpec() const
+USDLayerTexturePaint::nodeSpec() const
 {
     return staticNodeSpec<kNodeSpec>();
 }
 
 const std::vector<std::string>&
-USDLayerMaterial::getMixableInputs()
+USDLayerTexturePaint::getMixableInputs()
 {
     static const std::vector<std::string> inputs = {
         "diffuseColor",
@@ -499,16 +499,16 @@ USDLayerMaterial::getMixableInputs()
 }
 
 void
-USDLayerMaterial::initializeKnobs()
+USDLayerTexturePaint::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls"));
 
-    _primPattern.create(this, page, kUSDLayerMaterialParamPrimPattern, tr("Prim Pattern"),
+    _primPattern.create(this, page, kUSDLayerTexturePaintParamPrimPattern, tr("Prim Pattern"),
                         tr("The prims whose materials the paint lies over, with the geometry under them. Prims left out "
                            "keep the original material, even where they share it."));
 
     KnobChoicePtr purpose = createKnob<KnobChoice>(tr("Material Purpose"));
-    purpose->setName(kUSDLayerMaterialParamMaterialPurpose);
+    purpose->setName(kUSDLayerTexturePaintParamMaterialPurpose);
     purpose->setHintToolTip(tr("Which binding's material the paint lies over, and which renders the binding to the layered "
                                "material is for."));
     {
@@ -527,7 +527,7 @@ USDLayerMaterial::initializeKnobs()
     _materialPurpose = purpose;
 
     KnobDoublePtr mix = createKnob<KnobDouble>(tr("Mix"), 1);
-    mix->setName(kUSDLayerMaterialParamMix);
+    mix->setName(kUSDLayerTexturePaintParamMix);
     mix->setHintToolTip(tr("How much of the paint lies over the material: 1 as painted, 0 none. It scales the paint and its "
                            "alpha together."));
     mix->setMinimum(0.);
@@ -553,60 +553,60 @@ USDLayerMaterial::initializeKnobs()
             }
         }
         KnobChoicePtr layer = createKnob<KnobChoice>(tr("%1 Layer").arg(label));
-        layer->setName(input + kUSDLayerMaterialParamLayerSuffix);
+        layer->setName(input + kUSDLayerTexturePaintParamLayerSuffix);
         layer->setHintToolTip(tr("The plane of the Paint input that lies over %1. From Metadata takes the plane whose "
                                  "USDTexturePaint purpose is %1; None leaves the input as it is.")
                                   .arg(inputName));
         std::vector<ChoiceOption> options;
-        options.push_back(ChoiceOption(kUSDLayerMaterialLayerFromMetadata, tr("From Metadata").toStdString(), ""));
-        options.push_back(ChoiceOption(kUSDLayerMaterialLayerNone, tr("None").toStdString(), ""));
+        options.push_back(ChoiceOption(kUSDLayerTexturePaintLayerFromMetadata, tr("From Metadata").toStdString(), ""));
+        options.push_back(ChoiceOption(kUSDLayerTexturePaintLayerNone, tr("None").toStdString(), ""));
         layer->populateChoices(options);
         // A plane the Paint input lacks for now stays chosen, by its name.
         layer->setMatchesExactID(true);
-        layer->setDefaultValueFromID(kUSDLayerMaterialLayerFromMetadata);
+        layer->setDefaultValueFromID(kUSDLayerTexturePaintLayerFromMetadata);
         layer->setAnimationEnabled(false);
         page->addKnob(layer);
         _layers.push_back(layer);
     }
 
     SceneNodeAuthoring::createDeletedTextureSourcesKnob(this, page);
-} // USDLayerMaterial::initializeKnobs
+} // USDLayerTexturePaint::initializeKnobs
 
 void
-USDLayerMaterial::onInputChanged(int inputNo)
+USDLayerTexturePaint::onInputChanged(int inputNo)
 {
     NativeEffectBase::onInputChanged(inputNo);
     SceneNodeAuthoring::forgetDeletedTextureSourceIfConnected(*this, inputNo);
-    if (inputNo == kUSDLayerMaterialInputPaint) {
+    if (inputNo == kUSDLayerTexturePaintInputPaint) {
         refreshLayerMenus();
     }
 }
 
 void
-USDLayerMaterial::onInputSourceDeleted(int inputNo,
-                                       const std::string& sourceName)
+USDLayerTexturePaint::onInputSourceDeleted(int inputNo,
+                                           const std::string& sourceName)
 {
     SceneNodeAuthoring::recordDeletedTextureSource(*this, inputNo, sourceName);
 }
 
 void
-USDLayerMaterial::onCurrentFrameMetadataChanged(const NodeMetadata& metadata)
+USDLayerTexturePaint::onCurrentFrameMetadataChanged(const NodeMetadata& metadata)
 {
     NativeEffectBase::onCurrentFrameMetadataChanged(metadata);
     refreshLayerMenus();
 }
 
 void
-USDLayerMaterial::refreshLayerMenus()
+USDLayerTexturePaint::refreshLayerMenus()
 {
     std::list<ImageLayerDesc> planes;
 
-    if (getInput(kUSDLayerMaterialInputPaint)) {
-        getPresentLayers(getCurrentTime(), ViewIdx(0), kUSDLayerMaterialInputPaint, &planes);
+    if (getInput(kUSDLayerTexturePaintInputPaint)) {
+        getPresentLayers(getCurrentTime(), ViewIdx(0), kUSDLayerTexturePaintInputPaint, &planes);
     }
     std::vector<ChoiceOption> options;
-    options.push_back(ChoiceOption(kUSDLayerMaterialLayerFromMetadata, tr("From Metadata").toStdString(), ""));
-    options.push_back(ChoiceOption(kUSDLayerMaterialLayerNone, tr("None").toStdString(), ""));
+    options.push_back(ChoiceOption(kUSDLayerTexturePaintLayerFromMetadata, tr("From Metadata").toStdString(), ""));
+    options.push_back(ChoiceOption(kUSDLayerTexturePaintLayerNone, tr("None").toStdString(), ""));
     for (const ImageLayerDesc& plane : planes) {
         options.push_back(ChoiceOption(plane.getLayerID(), plane.getLayerID(), ""));
     }
@@ -628,8 +628,8 @@ USDLayerMaterial::refreshLayerMenus()
 }
 
 std::string
-USDLayerMaterial::getInputPlane(const std::string& input,
-                                double time) const
+USDLayerTexturePaint::getInputPlane(const std::string& input,
+                                    double time) const
 {
     const std::vector<std::string>& inputs = getMixableInputs();
     const std::vector<std::string>::const_iterator found = std::find(inputs.begin(), inputs.end(), input);
@@ -637,14 +637,14 @@ USDLayerMaterial::getInputPlane(const std::string& input,
         return std::string();
     }
     KnobChoicePtr layer = _layers[(std::size_t)(found - inputs.begin())].lock();
-    const std::string id = layer ? layer->getActiveEntry().id : std::string(kUSDLayerMaterialLayerFromMetadata);
-    if (id.empty() || (id == kUSDLayerMaterialLayerNone)) {
+    const std::string id = layer ? layer->getActiveEntry().id : std::string(kUSDLayerTexturePaintLayerFromMetadata);
+    if (id.empty() || (id == kUSDLayerTexturePaintLayerNone)) {
         return std::string();
     }
-    if (id != kUSDLayerMaterialLayerFromMetadata) {
+    if (id != kUSDLayerTexturePaintLayerFromMetadata) {
         return id;
     }
-    const EffectInstancePtr paint = getInput(kUSDLayerMaterialInputPaint);
+    const EffectInstancePtr paint = getInput(kUSDLayerTexturePaintInputPaint);
     if (!paint) {
         return std::string();
     }
@@ -663,11 +663,11 @@ USDLayerMaterial::getInputPlane(const std::string& input,
 }
 
 StatusEnum
-USDLayerMaterial::renderScene(const SceneRenderActionArgs& args,
-                              ScenePayload* outputScene,
-                              std::string* errorMessage)
+USDLayerTexturePaint::renderScene(const SceneRenderActionArgs& args,
+                                  ScenePayload* outputScene,
+                                  std::string* errorMessage)
 {
-    const ScenePayload upstream = args.getInputScene(kUSDLayerMaterialInputScene);
+    const ScenePayload upstream = args.getInputScene(kUSDLayerTexturePaintInputScene);
     const std::string pattern = _primPattern.getExpression();
     KnobChoicePtr purposeKnob = _materialPurpose.lock();
     KnobDoublePtr mix = _mix.lock();
@@ -696,7 +696,7 @@ USDLayerMaterial::renderScene(const SceneRenderActionArgs& args,
         if (plan.planes.find(plane) == plan.planes.end()) {
             LiveTextureSource live;
             std::string udimError;
-            if (!SceneNodeAuthoring::getLiveTextureSource(*this, kUSDLayerMaterialInputPaint, plane, &live, &udimError)) {
+            if (!SceneNodeAuthoring::getLiveTextureSource(*this, kUSDLayerTexturePaintInputPaint, plane, &live, &udimError)) {
                 noPaintImage = true;
                 continue;
             }
@@ -712,12 +712,12 @@ USDLayerMaterial::renderScene(const SceneRenderActionArgs& args,
     }
     if (plan.inputPlanes.empty()) {
         *outputScene = upstream;
-        if (getInput(kUSDLayerMaterialInputPaint) && noPaintImage) {
+        if (getInput(kUSDLayerTexturePaintInputPaint) && noPaintImage) {
             setPersistentMessage(eMessageTypeWarning,
                                  tr("The Paint input gives no image: it is disabled with no input to pass through. The scene "
                                     "is passed through unchanged.")
                                      .toStdString());
-        } else if (getInput(kUSDLayerMaterialInputPaint)) {
+        } else if (getInput(kUSDLayerTexturePaintInputPaint)) {
             setPersistentMessage(eMessageTypeWarning,
                                  tr("No plane of the Paint input lies over any input: its metadata names no purpose and no Layer "
                                     "menu picks a plane. The scene is passed through unchanged.")
@@ -805,7 +805,7 @@ USDLayerMaterial::renderScene(const SceneRenderActionArgs& args,
         std::vector<std::string> plateless;
         std::map<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>, std::size_t> rootBindings;
         std::map<PXR_NS::SdfPath, std::vector<PXR_NS::TfToken>> rootExisting;
-        const std::string nodeName = getNode() ? getNode()->getFullyQualifiedName() : std::string("USDLayerMaterial");
+        const std::string nodeName = getNode() ? getNode()->getFullyQualifiedName() : std::string("USDLayerTexturePaint");
         for (const Target& target : targets) {
             if (target.material.IsEmpty()) {
                 // An unbound gprim excludes exactly its bound subsets, which are layered.
@@ -821,11 +821,11 @@ USDLayerMaterial::renderScene(const SceneRenderActionArgs& args,
                 const PXR_NS::UsdShadeShader surface = material.ComputeSurfaceSource();
                 const bool inside = surface && surface.GetPath().HasPrefix(target.material);
                 int depth = 0;
-                const PXR_NS::UsdAttribute depthAttribute = material.GetPrim().GetAttribute(PXR_NS::TfToken(kUSDLayerMaterialAttrLayerDepth));
+                const PXR_NS::UsdAttribute depthAttribute = material.GetPrim().GetAttribute(PXR_NS::TfToken(kUSDLayerTexturePaintAttrLayerDepth));
                 if (depthAttribute) {
                     depthAttribute.Get(&depth);
                 }
-                const PXR_NS::SdfPath layeredTerminal = target.material.AppendChild(PXR_NS::TfToken(kUSDLayerMaterialSurfaceName));
+                const PXR_NS::SdfPath layeredTerminal = target.material.AppendChild(PXR_NS::TfToken(kUSDLayerTexturePaintSurfaceName));
                 const bool layeredBefore = (depth > 0) && stage->GetPrimAtPath(layeredTerminal);
                 LayeredMaterial layered;
                 layered.original = target.material;
@@ -868,7 +868,7 @@ USDLayerMaterial::renderScene(const SceneRenderActionArgs& args,
                 }
                 if (usable) {
                     const PXR_NS::SdfPath parent = target.material.GetParentPath();
-                    const std::string base = target.material.GetName() + kUSDLayerMaterialPathSuffix;
+                    const std::string base = target.material.GetName() + kUSDLayerTexturePaintPathSuffix;
                     PXR_NS::SdfPath candidate = parent.AppendChild(PXR_NS::TfToken(base));
                     for (int n = 2; stage->GetPrimAtPath(candidate) || usedPaths.count(candidate); ++n) {
                         candidate = parent.AppendChild(PXR_NS::TfToken(base + std::to_string(n)));
@@ -878,7 +878,7 @@ USDLayerMaterial::renderScene(const SceneRenderActionArgs& args,
                     if (layered.backend == eBackendProjection) {
                         layered.terminal = surface.GetPath().ReplacePrefix(target.material, candidate);
                     } else {
-                        layered.terminal = candidate.AppendChild(PXR_NS::TfToken(kUSDLayerMaterialSurfaceName));
+                        layered.terminal = candidate.AppendChild(PXR_NS::TfToken(kUSDLayerTexturePaintSurfaceName));
                         if (layered.depth == 1) {
                             std::vector<std::string> names = getMixableInputs();
                             names.insert(names.end(), std::begin(kCopiedInputs), std::end(kCopiedInputs));
@@ -972,7 +972,7 @@ USDLayerMaterial::renderScene(const SceneRenderActionArgs& args,
             plan.shaderFile = getShaderFile();
             if (plan.shaderFile.empty()) {
                 *errorMessage = tr("The layered surface shader %1 is missing from this installation (Resources/usd/natronLiveTexture).")
-                                    .arg(QString::fromUtf8(kUSDLayerMaterialShaderFile))
+                                    .arg(QString::fromUtf8(kUSDLayerTexturePaintShaderFile))
                                     .toStdString();
                 setPersistentMessage(eMessageTypeError, *errorMessage);
 
@@ -1051,6 +1051,6 @@ USDLayerMaterial::renderScene(const SceneRenderActionArgs& args,
     }
 
     return eStatusOK;
-} // USDLayerMaterial::renderScene
+} // USDLayerTexturePaint::renderScene
 
 NATRON_NAMESPACE_EXIT

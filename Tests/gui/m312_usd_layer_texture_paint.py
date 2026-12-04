@@ -1,9 +1,9 @@
-"""Paint laid live over a UsdPreviewSurface material by USDLayerMaterial, seen in the Viewer's 3D view.
+"""Paint laid live over a UsdPreviewSurface material by USDLayerTexturePaint, seen in the Viewer's 3D view.
 
 Graph: USDRead(m312-layer-material-quad.usda) into USDAssignMaterial, which binds a blue USDPreviewSurface
-to /World/Quad. USDAssignMaterial feeds the Scene input of USDLayerMaterial and a USDTexturePaint in Paint
-Only mode, which feeds its Paint input. Viewer1 shows USDLayerMaterial. USDTexturePaint's panel is open, so the
-view paints into it. Its colour plane carries the diffuseColor purpose, which USDLayerMaterial's Diffuse
+to /World/Quad. USDAssignMaterial feeds the Scene input of USDLayerTexturePaint and a USDTexturePaint in Paint
+Only mode, which feeds its Paint input. Viewer1 shows USDLayerTexturePaint. USDTexturePaint's panel is open, so the
+view paints into it. Its colour plane carries the diffuseColor purpose, which USDLayerTexturePaint's Diffuse
 Color Layer (From Metadata) takes. A plain left drag paints a pure red Solid stroke. A Ctrl+left drag
 tumbles the camera, which closes the session and queues its bake. Once the node's hidden bakeGeneration
 knob counts it and the unbaked overlay is gone, the quad shows red where the stroke is, through the
@@ -79,7 +79,8 @@ try:
     surface = create("USDPreviewSurface")
     assign = create("USDAssignMaterial")
     paint = create("USDTexturePaint")
-    layered = create("USDLayerMaterial")
+    paint.getParam("paintModel").setValue(0)
+    layered = create("USDLayerTexturePaint")
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
@@ -179,9 +180,9 @@ try:
         require(assign.connectInput(0, usd), "connect USDAssignMaterial's Scene input to the USDRead")
         require(assign.connectInput(1, surface), "connect USDAssignMaterial's Material input to the USDPreviewSurface")
         require(paint.connectInput(0, assign), "connect USDTexturePaint to USDAssignMaterial")
-        require(layered.connectInput(0, assign), "connect USDLayerMaterial's Scene input to USDAssignMaterial")
-        require(layered.connectInput(1, paint), "connect USDLayerMaterial's Paint input to USDTexturePaint")
-        require(viewer.connectInput(0, layered), "connect the Viewer to USDLayerMaterial")
+        require(layered.connectInput(0, assign), "connect USDLayerTexturePaint's Scene input to USDAssignMaterial")
+        require(layered.connectInput(1, paint), "connect USDLayerTexturePaint's Paint input to USDTexturePaint")
+        require(viewer.connectInput(0, layered), "connect the Viewer to USDLayerTexturePaint")
         assign.getParam("primPattern").setValue("/World/Quad")
         layered.getParam("primPattern").setValue("/World/Quad")
         diffuse = surface.getParam("diffuseColor")

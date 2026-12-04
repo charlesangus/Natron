@@ -17,8 +17,8 @@
  * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
  * ***** END LICENSE BLOCK ***** */
 
-#ifndef Engine_Nodes_Scene_USDLayerMaterial_h
-#define Engine_Nodes_Scene_USDLayerMaterial_h
+#ifndef Engine_Nodes_Scene_USDLayerTexturePaint_h
+#define Engine_Nodes_Scene_USDLayerTexturePaint_h
 
 // ***** BEGIN PYTHON BLOCK *****
 // from <https://docs.python.org/3/c-api/intro.html#include-files>:
@@ -35,30 +35,30 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/PrimSelector.h"
 
-#define PLUGINID_NATRON_USDLAYERMATERIAL "USDLayerMaterial"
+#define PLUGINID_NATRON_USDLAYERTEXTUREPAINT "USDLayerTexturePaint"
 
-#define kUSDLayerMaterialParamPrimPattern "primPattern"
-#define kUSDLayerMaterialParamMaterialPurpose "materialPurpose"
-#define kUSDLayerMaterialParamMix "mix"
+#define kUSDLayerTexturePaintParamPrimPattern "primPattern"
+#define kUSDLayerTexturePaintParamMaterialPurpose "materialPurpose"
+#define kUSDLayerTexturePaintParamMix "mix"
 // Each mixable input's knob is named <input>Layer, such as diffuseColorLayer.
-#define kUSDLayerMaterialParamLayerSuffix "Layer"
+#define kUSDLayerTexturePaintParamLayerSuffix "Layer"
 
 // The entries of an <input>Layer menu besides the Paint input's planes, which are listed by ID.
-#define kUSDLayerMaterialLayerFromMetadata "fromMetadata"
-#define kUSDLayerMaterialLayerNone "none"
+#define kUSDLayerTexturePaintLayerFromMetadata "fromMetadata"
+#define kUSDLayerTexturePaintLayerNone "none"
 
 // The specialized material is a sibling of the original named <original><suffix>.
-#define kUSDLayerMaterialPathSuffix "_layered"
+#define kUSDLayerTexturePaintPathSuffix "_layered"
 // On a layered material: how many layers it stacks over the original.
-#define kUSDLayerMaterialAttrLayerDepth "natron:layerDepth"
+#define kUSDLayerTexturePaintAttrLayerDepth "natron:layerDepth"
 // The texture of layer <k> (from 1) over input <input> is the shader Layer<k>_<input> under the material.
-#define kUSDLayerMaterialTexturePrefix "Layer"
+#define kUSDLayerTexturePaintTexturePrefix "Layer"
 // The layered terminal of a layered UsdPreviewSurface material.
-#define kUSDLayerMaterialSurfaceName "NatronLayeredSurface"
-#define kUSDLayerMaterialShaderFile "natronLayeredPreviewSurface.glslfx"
+#define kUSDLayerTexturePaintSurfaceName "NatronLayeredSurface"
+#define kUSDLayerTexturePaintShaderFile "natronLayeredPreviewSurface.glslfx"
 
-#define kUSDLayerMaterialInputScene 0
-#define kUSDLayerMaterialInputPaint 1
+#define kUSDLayerTexturePaintInputScene 0
+#define kUSDLayerTexturePaintInputPaint 1
 
 NATRON_NAMESPACE_ENTER
 
@@ -78,7 +78,7 @@ NATRON_NAMESPACE_ENTER
  * Which plane of the Paint input lies over which input comes from the purposes USDTexturePaint
  * writes in its metadata, or from each input's <input>Layer menu.
  **/
-class USDLayerMaterial
+class USDLayerTexturePaint
     : public NativeEffectBase {
 public:
     static constexpr InputSpec kInputs[] = {
@@ -87,9 +87,9 @@ public:
     };
 
     static constexpr NodeSpec kNodeSpec = {
-        .id = PLUGINID_NATRON_USDLAYERMATERIAL,
-        .label = "USDLayerMaterial",
-        .description = "Lay paint over the materials of the prims a pattern matches, live, without baking. Connect "
+        .id = PLUGINID_NATRON_USDLAYERTEXTUREPAINT,
+        .label = "USDLayerTexturePaint",
+        .description = "Layer texture paint over the materials of the prims a pattern matches, live, without baking. Connect "
                        "the scene to the Scene input and the paint, such as a USDTexturePaint in Paint Only mode, to "
                        "the Paint input: each material input takes the plane its purpose names, or the one its Layer "
                        "menu picks, mixed over the original by the paint's alpha. Works on UsdPreviewSurface and "
@@ -104,12 +104,12 @@ public:
 
     static EffectInstance* BuildEffect(NodePtr node)
     {
-        return new USDLayerMaterial(node);
+        return new USDLayerTexturePaint(node);
     }
 
-    explicit USDLayerMaterial(NodePtr node);
+    explicit USDLayerTexturePaint(NodePtr node);
 
-    virtual ~USDLayerMaterial();
+    virtual ~USDLayerTexturePaint();
 
     // The UsdPreviewSurface inputs paint can lie over, in menu order.
     static const std::vector<std::string>& getMixableInputs();
@@ -145,4 +145,4 @@ private:
 
 NATRON_NAMESPACE_EXIT
 
-#endif // Engine_Nodes_Scene_USDLayerMaterial_h
+#endif // Engine_Nodes_Scene_USDLayerTexturePaint_h

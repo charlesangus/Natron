@@ -657,6 +657,22 @@ protected:
         BaseTest::TearDown();
     }
 
+    // Texture paint nodes start in the Buffer model, which these tests assume unless they set Direct.
+    NodePtr createNode(const QString& pluginID,
+                       int majorVersion = -1,
+                       int minorVersion = -1)
+    {
+        NodePtr node = BaseTest::createNode(pluginID, majorVersion, minorVersion);
+        if (node && ((pluginID == QString::fromUtf8(PLUGINID_NATRON_GEOTEXTUREPAINT)) || (pluginID == QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT)))) {
+            KnobChoicePtr model = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(kTexturePaintParamPaintModel));
+            if (model) {
+                model->setValueFromID("buffer", 0);
+            }
+        }
+
+        return node;
+    }
+
     /**
      * A GeoTexturePaint over the test quads with layout, with one session through viewCamera()
      * and small tiles. Null after a gtest failure.

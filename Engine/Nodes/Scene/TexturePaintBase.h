@@ -49,6 +49,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Scene/PaintThrough.h"
+#include "Engine/RectI.h"
 
 // Free of USD: NativeRegistryAll.inc includes every node header, and so this one, into translation
 // units that keep Py_LIMITED_API, which USD's headers cannot be compiled under.
@@ -349,8 +350,19 @@ public:
      **/
     bool isDirectSessionPublished(const RotoLayerPtr& session, double time, ViewIdx view) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief Whether the textures renderers hold show the Direct session's paint as it is laid:
+     * between freezeStroke() and its commit, what the baker publishes of a colour plane is
+     * patched into them, so an overlay of the session would only hide that and flicker as the
+     * baker catches up. Main thread.
+     **/
+    bool isDirectSessionPatchedLive(const RotoLayerPtr& session, double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
     // How many times a render found a Direct session's published texels stale and painted its own.
     quint64 getDirectPrivateReplayCount() const WARN_UNUSED_RETURN;
+
+    // How many times a stroke being painted was laid again from its start, counted as it settles.
+    quint64 getDirectLiveRestartCount() const WARN_UNUSED_RETURN;
 
     // The scene input is read by the node itself, not pulled as an image.
     virtual FramesNeededMap getFramesNeeded(double time, ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -475,6 +487,50 @@ public:
                                  double time,
                                  ViewIdx view,
                                  SessionBuffer* buffer,
+                                 std::string* error,
+                                 const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr());
+
+    // The strokes a SessionBufferCache was last brought up to; defined where it is used.
+    struct SessionBufferStrokes;
+
+    /**
+     * @brief A session's buffer kept from one updateSessionBufferFrom() to the next, with what
+     * it was rendered from. Only one thread may use it at a time.
+     **/
+    struct SessionBufferCache {
+        SessionBuffer buffer;
+        /**
+         * The pixels of buffer the last update rewrote, from its bottom-left corner: the whole
+         * buffer when full is set, null when it changed nothing.
+         **/
+        RectI dirty;
+        bool full = false;
+        // Set once buffer holds a render; reset() makes the next update render it all again.
+        bool valid = false;
+        U64 key = 0;
+        std::shared_ptr<SessionBufferStrokes> strokes;
+
+        void reset()
+        {
+            valid = false;
+            strokes.reset();
+        }
+    };
+
+    /**
+     * @brief Brings cache->buffer up to what renderSessionBufferFrom() gives now. While the
+     * view, buffer size, plane, frame, Layer knob, session wiring and the knobs of the strokes
+     * already rendered are unchanged, only the pixels new strokes and the new points of strokes
+     * reach are rendered again, through the same trees, and laid into the buffer; otherwise it
+     * renders all of it. cache->dirty and cache->full say what changed. On failure or abort the
+     * cache is left as it was. Any thread.
+     **/
+    bool updateSessionBufferFrom(const NodePtr& viewNode,
+                                 const RotoLayerPtr& session,
+                                 const ImageLayerDesc& plane,
+                                 double time,
+                                 ViewIdx view,
+                                 SessionBufferCache* cache,
                                  std::string* error,
                                  const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr());
 
@@ -1369,6 +1425,7 @@ private:
     std::list<std::shared_ptr<USDTexturePaintDirect>> _directPaints;
     std::atomic<quint64> _directReplays { 0 };
     std::atomic<quint64> _directPrivateReplays { 0 };
+    std::atomic<quint64> _directLiveRestarts { 0 };
     // The baker's thread, the one writer of the Direct sessions' texels; set before its first bake.
     std::atomic<const QThread*> _bakerThread { nullptr };
     // The Direct session requestDirectPaint() is painting, whose published texels renders take as they are.

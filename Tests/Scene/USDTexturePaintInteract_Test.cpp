@@ -142,6 +142,11 @@ protected:
         BaseTest::SetUp();
         getApp()->getProject()->reset(false, true);
         _node = createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+        // The Buffer model, which these tests assume unless they set Direct.
+        const KnobChoicePtr paintModel = _node ? std::dynamic_pointer_cast<KnobChoice>(_node->getKnobByName(kUSDTexturePaintParamPaintModel)) : KnobChoicePtr();
+        if (paintModel) {
+            paintModel->setValueFromID("buffer", 0);
+        }
         _effect = _node ? dynamic_cast<USDTexturePaint*>(_node->getEffectInstance().get()) : nullptr;
         if (_effect) {
             pickTool(_effect->getPaintInteract()->brushAction.lock());

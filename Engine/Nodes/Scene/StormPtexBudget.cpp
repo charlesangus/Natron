@@ -31,6 +31,9 @@
 #include <algorithm>
 #include <cstddef>
 #include <memory>
+#include <numeric>
+#include <utility>
+#include <vector>
 
 #include <pxr/base/tf/token.h>
 #include <pxr/base/vt/value.h>
@@ -43,7 +46,6 @@
 #include <pxr/imaging/hdSt/textureIdentifier.h>
 #include <pxr/imaging/hdSt/textureObject.h>
 #include <pxr/imaging/hdSt/udimTextureObject.h>
-#include <pxr/imaging/hgi/blitCmds.h>
 #include <pxr/imaging/hgi/hgi.h>
 #include <pxr/imaging/hgi/texture.h>
 #include <pxr/imaging/hgi/tokens.h>
@@ -74,36 +76,163 @@ private:
     HdStRenderDelegate _delegate;
 };
 
-// GL state the uploads set, given back as found: Storm and the viewer set it for themselves.
-class UnpackState {
+// GL state the uploads and mip readbacks set, given back as found: Storm and the viewer set it for themselves.
+class PixelStoreState {
 public:
-    UnpackState()
+    PixelStoreState()
     {
         for (std::size_t i = 0; i < kCount; ++i) {
             glGetIntegerv(kNames[i], &_values[i]);
         }
-        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &_buffer);
+        glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &_unpackBuffer);
+        glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &_packBuffer);
         glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-        for (std::size_t i = 1; i < kCount; ++i) {
-            glPixelStorei(kNames[i], 0);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+        for (std::size_t i = 0; i < kCount; ++i) {
+            glPixelStorei(kNames[i], ((kNames[i] == GL_UNPACK_ALIGNMENT) || (kNames[i] == GL_PACK_ALIGNMENT)) ? 4 : 0);
         }
     }
 
-    ~UnpackState()
+    ~PixelStoreState()
     {
         for (std::size_t i = 0; i < kCount; ++i) {
             glPixelStorei(kNames[i], _values[i]);
         }
-        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)_buffer);
+        glBindBuffer(GL_PIXEL_UNPACK_BUFFER, (GLuint)_unpackBuffer);
+        glBindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)_packBuffer);
     }
 
 private:
-    static const std::size_t kCount = 6;
-    static constexpr GLenum kNames[kCount] = { GL_UNPACK_ALIGNMENT, GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS, GL_UNPACK_IMAGE_HEIGHT, GL_UNPACK_SKIP_IMAGES };
+    static const std::size_t kCount = 12;
+    static constexpr GLenum kNames[kCount] = { GL_UNPACK_ALIGNMENT, GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS, GL_UNPACK_SKIP_PIXELS, GL_UNPACK_IMAGE_HEIGHT, GL_UNPACK_SKIP_IMAGES,
+                                               GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_ROWS, GL_PACK_SKIP_PIXELS, GL_PACK_IMAGE_HEIGHT, GL_PACK_SKIP_IMAGES };
     GLint _values[kCount] = {};
-    GLint _buffer = 0;
+    GLint _unpackBuffer = 0;
+    GLint _packBuffer = 0;
 };
+
+// Texels a patch rewrote in one level of a texture, rows as GL holds them; texels is empty when not kept.
+struct MipRegion {
+    RectI rect;
+    std::vector<float> texels;
+};
+
+// The regions patched into one image of a texture with mip levels, which its levels below must follow.
+struct MipTarget {
+    HgiTextureHandle texture;
+    GLuint id = 0;
+    bool layered = false;
+    int layer = 0;
+    int width = 0;
+    int height = 0;
+    int levels = 1;
+    std::vector<MipRegion> regions;
+};
+
+void
+writeLevel(const MipTarget& target,
+           int level,
+           const RectI& rect,
+           const float* texels)
+{
+    if (target.layered) {
+        glTextureSubImage3D(target.id, level, rect.x1, rect.y1, target.layer, rect.width(), rect.height(), 1, GL_RGBA, GL_FLOAT, texels);
+    } else {
+        glTextureSubImage2D(target.id, level, rect.x1, rect.y1, rect.width(), rect.height(), GL_RGBA, GL_FLOAT, texels);
+    }
+}
+
+/**
+ * Rebuilds the levels below level 0 of target where its regions changed, each level a 2x2 box
+ * of the one above as GenerateMipMaps() makes it, instead of regenerating every level of every
+ * layer: a 4K float texture's chain is hundreds of MiB, rebuilt for each few dabs. A region whose
+ * rectangle is not on even texels, or that meets another, reads the level above back from the GPU,
+ * as its texels alone do not hold every 2x2 box it touches.
+ **/
+void
+rebuildMipRegions(MipTarget& target)
+{
+    std::vector<MipRegion> regions;
+    regions.swap(target.regions);
+    for (int level = 1; (level < target.levels) && !regions.empty(); ++level) {
+        const int sourceWidth = std::max(1, target.width >> (level - 1));
+        const int sourceHeight = std::max(1, target.height >> (level - 1));
+        const int width = std::max(1, target.width >> level);
+        const int height = std::max(1, target.height >> level);
+        std::vector<RectI> aligned(regions.size());
+        for (std::size_t i = 0; i < regions.size(); ++i) {
+            const RectI& rect = regions[i].rect;
+            aligned[i] = RectI(rect.x1 - (rect.x1 & 1), rect.y1 - (rect.y1 & 1), std::min(sourceWidth, rect.x2 + (rect.x2 & 1)), std::min(sourceHeight, rect.y2 + (rect.y2 & 1)));
+        }
+        // Regions whose boxes meet are rebuilt together, from what the level above holds after all of them.
+        std::vector<std::size_t> cluster(regions.size());
+        std::iota(cluster.begin(), cluster.end(), std::size_t(0));
+        const auto root = [&cluster](std::size_t i) {
+            while (cluster[i] != i) {
+                i = cluster[i] = cluster[cluster[i]];
+            }
+
+            return i;
+        };
+        for (std::size_t i = 0; i < regions.size(); ++i) {
+            for (std::size_t j = i + 1; j < regions.size(); ++j) {
+                if (aligned[i].intersects(aligned[j])) {
+                    cluster[root(j)] = root(i);
+                }
+            }
+        }
+
+        std::vector<MipRegion> next;
+        std::vector<float> read;
+        for (std::size_t i = 0; i < regions.size(); ++i) {
+            if (root(i) != i) {
+                continue;
+            }
+            RectI source = aligned[i];
+            std::size_t members = 0;
+            for (std::size_t j = 0; j < regions.size(); ++j) {
+                if (root(j) == i) {
+                    source.merge(aligned[j]);
+                    ++members;
+                }
+            }
+            const float* from = nullptr;
+            if ((members == 1) && (regions[i].rect == source) && !regions[i].texels.empty()) {
+                from = regions[i].texels.data();
+            } else {
+                read.resize(std::size_t(source.width()) * std::size_t(source.height()) * 4);
+                glGetTextureSubImage(target.id, level - 1, source.x1, source.y1, target.layered ? target.layer : 0, source.width(), source.height(), 1, GL_RGBA, GL_FLOAT, GLsizei(read.size() * sizeof(float)), read.data());
+                from = read.data();
+            }
+            MipRegion region;
+            region.rect = RectI(source.x1 / 2, source.y1 / 2, std::min(width, (source.x2 + 1) / 2), std::min(height, (source.y2 + 1) / 2));
+            if (region.rect.isNull()) {
+                continue;
+            }
+            const std::size_t sourceRow = std::size_t(source.width()) * 4;
+            region.texels.resize(std::size_t(region.rect.width()) * std::size_t(region.rect.height()) * 4);
+            float* to = region.texels.data();
+            for (int y = region.rect.y1; y < region.rect.y2; ++y) {
+                const int y0 = 2 * y - source.y1;
+                const int y1 = std::min(2 * y + 1, source.y2 - 1) - source.y1;
+                for (int x = region.rect.x1; x < region.rect.x2; ++x, to += 4) {
+                    const int x0 = 2 * x - source.x1;
+                    const int x1 = std::min(2 * x + 1, source.x2 - 1) - source.x1;
+                    const float* a = from + std::size_t(y0) * sourceRow + std::size_t(x0) * 4;
+                    const float* b = from + std::size_t(y0) * sourceRow + std::size_t(x1) * 4;
+                    const float* c = from + std::size_t(y1) * sourceRow + std::size_t(x0) * 4;
+                    const float* d = from + std::size_t(y1) * sourceRow + std::size_t(x1) * 4;
+                    for (int k = 0; k < 4; ++k) {
+                        to[k] = 0.25f * (a[k] + b[k] + c[k] + d[k]);
+                    }
+                }
+            }
+            writeLevel(target, level, region.rect, region.texels.data());
+            next.push_back(std::move(region));
+        }
+        regions.swap(next);
+    }
+} // rebuildMipRegions
 
 HgiTextureHandle
 heldTexture(const HdStTextureObjectSharedPtr& object,
@@ -147,8 +276,8 @@ uploadLiveTexturePatches(Hgi* hgi,
         return;
     }
     std::unique_ptr<EngineRegistry> engine;
-    std::unique_ptr<UnpackState> unpack;
-    std::vector<HgiTextureHandle> written;
+    std::unique_ptr<PixelStoreState> pixelStore;
+    std::vector<MipTarget> mipTargets;
     std::vector<float> texels;
 
     for (const LiveTexturePatch& patch : patches) {
@@ -206,28 +335,39 @@ uploadLiveTexturePatches(Hgi* hgi,
                 }
             }
             const GLint y = flip ? (patch.height - rect.y2) : rect.y1;
-            if (!unpack) {
-                unpack.reset(new UnpackState);
+            if (!pixelStore) {
+                pixelStore.reset(new PixelStoreState);
             }
-            if (identifier.udim) {
-                glTextureSubImage3D(glTexture->GetTextureId(), 0, rect.x1, y, patch.layer, rect.width(), rect.height(), 1, GL_RGBA, GL_FLOAT, texels.data());
-            } else {
-                glTextureSubImage2D(glTexture->GetTextureId(), 0, rect.x1, y, rect.width(), rect.height(), GL_RGBA, GL_FLOAT, texels.data());
+            MipTarget image;
+            image.texture = texture;
+            image.id = glTexture->GetTextureId();
+            image.layered = identifier.udim;
+            image.layer = identifier.udim ? patch.layer : 0;
+            image.width = patch.width;
+            image.height = patch.height;
+            image.levels = int(desc.mipLevels);
+            const RectI written(rect.x1, y, rect.x2, y + rect.height());
+            writeLevel(image, 0, written, texels.data());
+            if (image.levels <= 1) {
+                continue;
             }
-            if ((desc.mipLevels > 1) && (std::find(written.begin(), written.end(), texture) == written.end())) {
-                written.push_back(texture);
+            std::vector<MipTarget>::iterator target = std::find_if(mipTargets.begin(), mipTargets.end(), [&image](const MipTarget& other) {
+                return (other.texture == image.texture) && (other.layer == image.layer);
+            });
+            if (target == mipTargets.end()) {
+                mipTargets.push_back(image);
+                target = mipTargets.end() - 1;
             }
+            MipRegion region;
+            region.rect = written;
+            region.texels = texels;
+            target->regions.push_back(std::move(region));
         }
     }
-    unpack.reset();
-    if (written.empty()) {
-        return;
+    // After every patch, so that a region read back from the level above holds all of them.
+    for (MipTarget& target : mipTargets) {
+        rebuildMipRegions(target);
     }
-    HgiBlitCmdsUniquePtr blit = hgi->CreateBlitCmds();
-    for (const HgiTextureHandle& texture : written) {
-        blit->GenerateMipMaps(texture);
-    }
-    hgi->SubmitCmds(blit.get());
 } // uploadLiveTexturePatches
 
 NATRON_NAMESPACE_EXIT

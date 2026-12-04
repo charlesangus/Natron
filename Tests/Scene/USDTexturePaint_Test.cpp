@@ -98,7 +98,7 @@
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Scene/USDCard.h"
 #include "Engine/Nodes/Scene/USDCube.h"
-#include "Engine/Nodes/Scene/USDLayerMaterial.h"
+#include "Engine/Nodes/Scene/USDLayerTexturePaint.h"
 #include "Engine/Nodes/Scene/USDPreviewSurface.h"
 #include "Engine/Nodes/Scene/USDProject3D.h"
 #include "Engine/Nodes/Scene/USDRead.h"
@@ -365,6 +365,22 @@ protected:
     {
         SceneQueryPool::instance().releaseIdle();
         BaseTest::TearDown();
+    }
+
+    // A USDTexturePaint starts in the Buffer model, which these tests assume unless they set Direct.
+    NodePtr createNode(const QString& pluginID,
+                       int majorVersion = -1,
+                       int minorVersion = -1)
+    {
+        NodePtr node = BaseTest::createNode(pluginID, majorVersion, minorVersion);
+        if (node && (pluginID == QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT))) {
+            KnobChoicePtr model = getKnob<KnobChoice>(node, kUSDTexturePaintParamPaintModel);
+            if (model) {
+                model->setValueFromID("buffer", 0);
+            }
+        }
+
+        return node;
     }
 
     /**
@@ -1275,12 +1291,12 @@ TEST_F(USDTexturePaintTest, EveryCoveredTileIsDeclaredAndServedThroughUdimTile)
         ASSERT_TRUE(bool(fallback));
         expectColor(texelAt(fallback, 0.5, 0.5), 1.f, 0.f, 0.f, 1.f, "Output Tile with no udim.tile");
 
-        NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERMATERIAL));
+        NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERTEXTUREPAINT));
         ASSERT_TRUE(bool(material));
-        ASSERT_TRUE(material->connectInput(paint, kUSDLayerMaterialInputPaint));
+        ASSERT_TRUE(material->connectInput(paint, kUSDLayerTexturePaintInputPaint));
         LiveTextureSource source;
         std::string udimError;
-        ASSERT_TRUE(SceneNodeAuthoring::getLiveTextureSource(*material->getEffectInstance(), kUSDLayerMaterialInputPaint, "rgba", &source, &udimError));
+        ASSERT_TRUE(SceneNodeAuthoring::getLiveTextureSource(*material->getEffectInstance(), kUSDLayerTexturePaintInputPaint, "rgba", &source, &udimError));
         EXPECT_TRUE(udimError.empty()) << udimError;
         EXPECT_EQ(std::vector<int>({ 1001, 1002 }), source.tiles);
 
@@ -2094,6 +2110,48 @@ TEST_F(USDTexturePaintTest, DirectPenStrokesPaintTheTileWithoutASessionBake)
     EXPECT_GT(effect->getBakeGeneration(), generation) << "the painted texels land as a new texture version";
     EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u);
     EXPECT_FALSE(effect->isSessionBakePending(session));
+}
+
+TEST_F(USDTexturePaintTest, NewNodesAndSessionsPaintDirect)
+{
+    NodePtr paint = BaseTest::createNode(QString::fromUtf8(PLUGINID_NATRON_USDTEXTUREPAINT));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    ASSERT_TRUE(effect != nullptr);
+    EXPECT_EQ(USDTexturePaint::ePaintModelDirect, effect->getPaintModel());
+    const RotoLayerPtr session = effect->addSession(viewCamera());
+    ASSERT_TRUE(bool(session));
+    EXPECT_EQ(USDTexturePaint::ePaintModelDirect, USDTexturePaint::getSessionPaintModel(session));
+}
+
+// While the pen is down, the last segment is left out of what is laid, as the next point reshapes it.
+TEST_F(USDTexturePaintTest, DirectPenStrokeLaidBetweenPointsNeverRestarts)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
+    pickBrush(effect);
+    const std::vector<float> before = tileTexels(renderTile(paint));
+    const quint64 restarts = effect->getDirectLiveRestartCount();
+
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    ASSERT_TRUE(view != nullptr);
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time));
+    EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking(); }, 30000));
+    for (int i = 1; i <= 6; ++i) {
+        EXPECT_TRUE(view->penMotion(kRedU + 0.01 * i, 0.5 + ((i % 2) ? 0.01 : -0.01), 1., 1. + i));
+        EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking(); }, 30000));
+    }
+    EXPECT_TRUE(view->penUp());
+    EXPECT_TRUE(pumpUntil([&]() { return !effect->isBaking() && !effect->getPaintInteract()->isPaintStrokePending(); }, 30000));
+
+    EXPECT_EQ(restarts, effect->getDirectLiveRestartCount()) << "each lay continued the dabs the last one laid";
+    EXPECT_GT(countDifferences(before, tileTexels(renderTile(paint)), 0.f), 0u);
 }
 
 TEST_F(USDTexturePaintTest, UndoingADirectStrokeIsExactFromTheJournalAndFromAReplay)
@@ -3008,6 +3066,252 @@ TEST_F(USDTexturePaintTest, AnAbortedSessionRenderFailsWithoutAnError)
     error.clear();
     EXPECT_TRUE(effect->renderSessionBufferFrom(viewNode, session, ImageLayerDesc::getRGBAComponents(), 1., ViewIdx(0), &live, &error, AbortableRenderInfo::create(true, 0))) << error;
     EXPECT_FALSE(live.rgba.empty());
+}
+
+namespace {
+// A stroke still being drawn: its first two points across (u, v), the pen not yet lifted.
+RotoStrokeItemPtr
+beginLiveStroke(const NodePtr& paint,
+                const RotoLayerPtr& session,
+                RotoStrokeType type,
+                const std::string& name,
+                double u,
+                double v)
+{
+    RotoContextPtr context = paint->getRotoContext();
+    RotoStrokeItemPtr stroke(new RotoStrokeItem(type, context, name, RotoLayerPtr()));
+
+    stroke->createNodes();
+    context->addItem(session, 0, stroke, RotoItem::eSelectionReasonOther);
+    KnobChoicePtr lifeTime = std::dynamic_pointer_cast<KnobChoice>(stroke->getKnobByName("lifeTime"));
+    if (lifeTime) {
+        lifeTime->setValue(0);
+    }
+    stroke->getBrushSizeKnob()->setValue(200.);
+    stroke->getBrushHardnessKnob()->setValue(1.);
+    double x = 0.;
+    double y = 0.;
+    USDTexturePaintView::viewToPaintSpace(viewCamera().aspect, u, v, &x, &y);
+    stroke->appendPoint(true, RotoPoint(x, y, 1., 1.));
+    stroke->appendPoint(false, RotoPoint(x + 8., y + 2., 0.8, 2.));
+    context->refreshRotoPaintTree();
+
+    return stroke;
+}
+
+// Appends the pen's next point at (u, v).
+void
+movePen(const RotoStrokeItemPtr& stroke,
+        double u,
+        double v,
+        double pressure,
+        double timestamp)
+{
+    double x = 0.;
+    double y = 0.;
+
+    USDTexturePaintView::viewToPaintSpace(viewCamera().aspect, u, v, &x, &y);
+    stroke->appendPoint(false, RotoPoint(x, y, pressure, timestamp));
+}
+
+void
+expectSameBuffer(const USDTexturePaint::SessionBuffer& incremental,
+                 const USDTexturePaint::SessionBuffer& whole)
+{
+    ASSERT_EQ(whole.width, incremental.width);
+    ASSERT_EQ(whole.height, incremental.height);
+    ASSERT_EQ(whole.rgba.size(), incremental.rgba.size());
+    ASSERT_EQ(whole.touched.size(), incremental.touched.size());
+    ASSERT_EQ(whole.paint.size(), incremental.paint.size());
+    EXPECT_EQ(whole.alone, incremental.alone);
+    std::size_t rgbaOff = 0;
+    for (std::size_t i = 0; i < whole.rgba.size(); ++i) {
+        if (std::fabs(whole.rgba[i] - incremental.rgba[i]) > 1e-4f) {
+            ++rgbaOff;
+        }
+    }
+    EXPECT_EQ(0u, rgbaOff) << "rgba values off the full render";
+    std::size_t touchedOff = 0;
+    for (std::size_t i = 0; i < whole.touched.size(); ++i) {
+        if (whole.touched[i] != incremental.touched[i]) {
+            ++touchedOff;
+        }
+    }
+    EXPECT_EQ(0u, touchedOff) << "touched pixels off the full render";
+    std::size_t paintOff = 0;
+    for (std::size_t i = 0; i < whole.paint.size(); ++i) {
+        if (std::fabs(whole.paint[i] - incremental.paint[i]) > 1e-4f) {
+            ++paintOff;
+        }
+    }
+    EXPECT_EQ(0u, paintOff) << "paint values off the full render";
+}
+} // anonymous namespace
+
+TEST_F(USDTexturePaintTest, IncrementalSessionBufferMatchesAFullRenderOfTheSameStrokes)
+{
+    // A solid brush paints alone; a clone of the foreground reads the view under it.
+    for (int kind = 0; kind < 2; ++kind) {
+        SCOPED_TRACE(kind == 0 ? "solid" : "foreground clone");
+        QTemporaryDir dir;
+        ASSERT_TRUE(dir.isValid());
+        RotoLayerPtr session;
+        NodePtr paint = createPaintedQuads(dir, &session);
+        ASSERT_TRUE(bool(paint));
+        USDTexturePaint* effect = getUSDTexturePaint(paint);
+        const RotoStrokeType type = (kind == 0) ? eRotoStrokeTypeSolid : eRotoStrokeTypeClone;
+        // A clone at p shows the view at p - translate: blue over red.
+        double redX = 0., blueX = 0., y = 0.;
+        USDTexturePaintView::viewToPaintSpace(viewCamera().aspect, kRedU, 0.5, &redX, &y);
+        USDTexturePaintView::viewToPaintSpace(viewCamera().aspect, kBlueU, 0.5, &blueX, &y);
+        RotoStrokeItemPtr first = beginLiveStroke(paint, session, type, "first", 0.25, 0.5);
+        if (kind == 0) {
+            setColor(first, 0., 1., 0.);
+        } else {
+            first->getBrushSourceTypeKnob()->setValue(0);
+            first->getBrushCloneTranslateKnob()->setValue(redX - blueX, ViewSpec::all(), 0);
+            paint->getRotoContext()->refreshRotoPaintTree();
+        }
+        NodePtr viewNode = effect->getSessionView(session);
+        ASSERT_TRUE(bool(viewNode));
+        const ImageLayerDesc plane = ImageLayerDesc::getRGBAComponents();
+
+        USDTexturePaint::SessionBufferCache cache;
+        std::string error;
+        ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+        EXPECT_TRUE(cache.full) << "the first update renders it all";
+        EXPECT_EQ(kind == 0, cache.buffer.alone);
+
+        for (int i = 0; i < 8; ++i) {
+            movePen(first, 0.27 + 0.02 * i, 0.5 + ((i % 2) ? 0.005 : -0.005), 0.5 + 0.05 * i, 3. + i);
+            ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+            EXPECT_FALSE(cache.full) << "point " << i;
+            EXPECT_FALSE(cache.dirty.isNull()) << "point " << i;
+        }
+        // Lifting the pen resets the transform centre, a knob, so that update may render it all.
+        first->setStrokeFinished();
+        ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+
+        RotoStrokeItemPtr second = beginLiveStroke(paint, session, type, "second", 0.6, 0.6);
+        if (kind == 0) {
+            setColor(second, 1., 0., 1.);
+        } else {
+            second->getBrushSourceTypeKnob()->setValue(0);
+            second->getBrushCloneTranslateKnob()->setValue(redX - blueX, ViewSpec::all(), 0);
+            paint->getRotoContext()->refreshRotoPaintTree();
+        }
+        movePen(second, 0.62, 0.58, 1., 3.);
+        ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+        EXPECT_FALSE(cache.full) << "a new stroke";
+
+        USDTexturePaint::SessionBuffer whole;
+        ASSERT_TRUE(effect->renderSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &whole, &error)) << error;
+        expectSameBuffer(cache.buffer, whole);
+        EXPECT_TRUE(pixelAt(whole, 0.3, 0.5).touched) << "the strokes painted";
+    }
+}
+
+TEST_F(USDTexturePaintTest, AnUpdateAfterOneNewDabRendersOnlyThatDabsPixels)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    RotoStrokeItemPtr stroke = beginLiveStroke(paint, session, eRotoStrokeTypeSolid, "live", 0.2, 0.5);
+    setColor(stroke, 0., 1., 0.);
+    NodePtr viewNode = effect->getSessionView(session);
+    ASSERT_TRUE(bool(viewNode));
+    const ImageLayerDesc plane = ImageLayerDesc::getRGBAComponents();
+    USDTexturePaint::SessionBufferCache cache;
+    std::string error;
+    for (int i = 0; i < 4; ++i) {
+        movePen(stroke, 0.22 + 0.02 * i, 0.5, 1., 3. + i);
+    }
+    ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+    const int renders = effect->getSessionRenderCount();
+    const std::vector<float> before = cache.buffer.rgba;
+
+    const double u = 0.32;
+    const double v = 0.5;
+    movePen(stroke, u, v, 1., 10.);
+    ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+    ASSERT_FALSE(cache.full);
+    ASSERT_FALSE(cache.dirty.isNull());
+    EXPECT_EQ(renders + 1, effect->getSessionRenderCount());
+
+    const int width = cache.buffer.width;
+    const int height = cache.buffer.height;
+    const double pixelsPerUnit = width / USDTexturePaintView::paintSpaceBounds(viewCamera().aspect).width();
+    const int radius = (int)std::floor(100. * pixelsPerUnit);
+    const int x = (int)(u * width);
+    const int y = (int)(v * height);
+    // The new dab, all of it.
+    EXPECT_TRUE(cache.dirty.contains(RectI(x - radius, y - radius, x + radius, y + radius).intersect(RectI(0, 0, width, height))));
+    // The new point moves the curve back to the point before it, whose segment and brush are all
+    // that is rendered again.
+    const int segment = (int)std::ceil(0.02 * width);
+    EXPECT_LE(cache.dirty.width(), 4 * segment + 2 * radius + 12);
+    EXPECT_LE(cache.dirty.height(), 2 * radius + 12);
+    EXPECT_FALSE(cache.dirty.contains(x - 6 * segment, y)) << "the start of the stroke is not rendered again";
+
+    std::size_t changedOutside = 0;
+    for (int py = 0; py < height; ++py) {
+        for (int px = 0; px < width; ++px) {
+            if (cache.dirty.contains(px, py)) {
+                continue;
+            }
+            const std::size_t i = ((std::size_t)py * (std::size_t)width + (std::size_t)px) * 4;
+            for (int c = 0; c < 4; ++c) {
+                if (cache.buffer.rgba[i + (std::size_t)c] != before[i + (std::size_t)c]) {
+                    ++changedOutside;
+                }
+            }
+        }
+    }
+    EXPECT_EQ(0u, changedOutside);
+}
+
+TEST_F(USDTexturePaintTest, IncrementalSessionBufferRendersAllAgainAfterAnUndoOrABrushChange)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    RotoStrokeItemPtr first = beginLiveStroke(paint, session, eRotoStrokeTypeSolid, "first", 0.25, 0.5);
+    setColor(first, 0., 1., 0.);
+    first->setStrokeFinished();
+    NodePtr viewNode = effect->getSessionView(session);
+    ASSERT_TRUE(bool(viewNode));
+    const ImageLayerDesc plane = ImageLayerDesc::getRGBAComponents();
+    USDTexturePaint::SessionBufferCache cache;
+    std::string error;
+    ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+
+    RotoStrokeItemPtr second = beginLiveStroke(paint, session, eRotoStrokeTypeSolid, "second", 0.6, 0.5);
+    setColor(second, 1., 0., 0.);
+    ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+    EXPECT_FALSE(cache.full);
+
+    first->getBrushSizeKnob()->setValue(60.);
+    ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+    EXPECT_TRUE(cache.full) << "a brush change of a stroke already rendered";
+
+    paint->getRotoContext()->removeItem(second);
+    paint->getRotoContext()->refreshRotoPaintTree();
+    ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+    EXPECT_TRUE(cache.full) << "a stroke undone";
+    USDTexturePaint::SessionBuffer whole;
+    ASSERT_TRUE(effect->renderSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &whole, &error)) << error;
+    expectSameBuffer(cache.buffer, whole);
+    EXPECT_FALSE(pixelAt(cache.buffer, 0.6, 0.5).touched);
+
+    ASSERT_TRUE(effect->updateSessionBufferFrom(viewNode, session, plane, 1., ViewIdx(0), &cache, &error)) << error;
+    EXPECT_FALSE(cache.full);
+    EXPECT_TRUE(cache.dirty.isNull()) << "nothing changed";
 }
 
 TEST_F(USDTexturePaintTest, AnimatedBakeOutputWritesAFilePerFrame)
@@ -6216,14 +6520,14 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeKeepsItsTextureAddressUntilPenUp)
     pickBrush(effect);
     EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
 
-    NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERMATERIAL));
+    NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERTEXTUREPAINT));
     ASSERT_TRUE(bool(material));
-    ASSERT_TRUE(material->connectInput(paint, kUSDLayerMaterialInputPaint));
+    ASSERT_TRUE(material->connectInput(paint, kUSDLayerTexturePaintInputPaint));
     const double time = paint->getRotoContext()->getTimelineCurrentTime();
     const auto readSource = [&](LiveTextureSource* source) {
         std::string error;
 
-        return SceneNodeAuthoring::getLiveTextureSource(*material->getEffectInstance(), kUSDLayerMaterialInputPaint, "rgba", source, &error);
+        return SceneNodeAuthoring::getLiveTextureSource(*material->getEffectInstance(), kUSDLayerTexturePaintInputPaint, "rgba", source, &error);
     };
     LiveTextureSource before;
     ASSERT_TRUE(readSource(&before));

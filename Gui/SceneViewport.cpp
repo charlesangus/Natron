@@ -31,6 +31,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <fstream>
 #include <iterator>
@@ -10916,6 +10917,8 @@ struct SceneViewport::Implementation {
         RotoLayerWPtr session;
         QImage image;
         SceneRaster::ExplicitCamera camera;
+        // What image was converted from, which the next refresh updates only where strokes changed.
+        std::shared_ptr<TexturePaintBase::SessionBufferCache> cache;
     };
     std::vector<PaintOverlay> paintOverlays;
     // One session of a refresh: rendered on the worker when render is set, else, or when the
@@ -10927,7 +10930,13 @@ struct SceneViewport::Implementation {
         bool hasFallback = false;
         PaintOverlay fallback;
         SceneRaster::ExplicitCamera camera;
+        std::shared_ptr<TexturePaintBase::SessionBufferCache> cache;
+        // The whole overlay, when the render rewrote all of it.
         QImage image;
+        // Else the part of it that changed, its top-left corner at patchAt; unchanged when nothing did.
+        QImage patch;
+        QPoint patchAt;
+        bool unchanged = false;
     };
     // What the preview of a paint-through input is rendered from: requests alike give the same image.
     struct ThroughRequest {
@@ -11090,12 +11099,55 @@ struct SceneViewport::Implementation {
                 overlay.session = entry.session;
                 overlay.camera = entry.camera;
                 overlay.image = std::move(entry.image);
+                overlay.cache = entry.cache;
+                overlays.push_back(std::move(overlay));
+            } else if (entry.render && entry.hasFallback && (!entry.patch.isNull() || entry.unchanged)) {
+                PaintOverlay overlay = takeOverlay(&entry);
+                overlay.camera = entry.camera;
+                if (!entry.patch.isNull() && !pastePatch(entry.patch, entry.patchAt, &overlay.image)) {
+                    // The image no longer matches the buffer it was converted from.
+                    if (overlay.cache) {
+                        overlay.cache->reset();
+                    }
+                }
                 overlays.push_back(std::move(overlay));
             } else if (entry.hasFallback) {
                 overlays.push_back(std::move(entry.fallback));
             }
         }
         paintOverlays.swap(overlays);
+    }
+    /**
+     * The overlay entry falls back to, its image taken from paintOverlays rather than shared with
+     * it, so that pasting a patch into it writes in place instead of copying it all first.
+     **/
+    PaintOverlay takeOverlay(PaintJobEntry* entry)
+    {
+        PaintOverlay overlay = std::move(entry->fallback);
+        const RotoLayerPtr session = overlay.session.lock();
+        for (PaintOverlay& shown : paintOverlays) {
+            if (session && (shown.session.lock() == session) && (shown.image.cacheKey() == overlay.image.cacheKey())) {
+                overlay.image = QImage();
+                overlay.image.swap(shown.image);
+                break;
+            }
+        }
+
+        return overlay;
+    }
+    static bool pastePatch(const QImage& patch,
+                           const QPoint& at,
+                           QImage* image)
+    {
+        if ((image->format() != patch.format()) || !image->rect().contains(QRect(at, patch.size()))) {
+            return false;
+        }
+        const int bytes = patch.width() * 4;
+        for (int y = 0; y < patch.height(); ++y) {
+            std::memcpy(image->scanLine(at.y() + y) + (std::size_t)at.x() * 4, patch.constScanLine(y), (std::size_t)bytes);
+        }
+
+        return true;
     }
     // At most one refresh renders at a time; those asked for meanwhile coalesce into one that runs when it ends,
     // from the state then. A running render is only aborted when the painted node changes or the viewport closes:
@@ -12452,6 +12504,13 @@ SceneViewport::SceneViewport(QWidget* parent)
         if (_imp->paintJobEpoch == _imp->paintEpoch) {
             _imp->applyPaintJob(&job);
             update();
+        } else {
+            // The overlays these caches were converted into are gone.
+            for (Implementation::PaintJobEntry& entry : job.sessions) {
+                if (entry.cache) {
+                    entry.cache->reset();
+                }
+            }
         }
         if (_imp->paintJobAgain) {
             _imp->paintJobAgain = false;
@@ -17431,19 +17490,24 @@ releaseOnMainThread(std::shared_ptr<void> held)
     QMetaObject::invokeMethod(app, [held = std::move(held)]() mutable { held.reset(); }, Qt::QueuedConnection);
 }
 
+// The overlay of buffer over area, a rectangle of the image's rows counted top-down.
 QImage
-overlayImage(const TexturePaintBase::SessionBuffer& buffer)
+overlayImage(const TexturePaintBase::SessionBuffer& buffer,
+             const QRect& area)
 {
-    QImage image(buffer.width, buffer.height, QImage::Format_ARGB32_Premultiplied);
     const bool consistent = (buffer.width > 0) && (buffer.height > 0) && (buffer.rgba.size() == (std::size_t)buffer.width * buffer.height * 4) && (buffer.touched.size() == (std::size_t)buffer.width * buffer.height);
-    if (!consistent || image.isNull()) {
+    if (!consistent || area.isEmpty() || !QRect(0, 0, buffer.width, buffer.height).contains(area)) {
         return QImage();
     }
-    for (int y = 0; y < buffer.height; ++y) {
+    QImage image(area.width(), area.height(), QImage::Format_ARGB32_Premultiplied);
+    if (image.isNull()) {
+        return QImage();
+    }
+    for (int y = 0; y < area.height(); ++y) {
         // Buffers are bottom-up.
-        const std::size_t row = (std::size_t)(buffer.height - 1 - y) * buffer.width;
+        const std::size_t row = (std::size_t)(buffer.height - 1 - (area.y() + y)) * buffer.width + (std::size_t)area.x();
         QRgb* out = reinterpret_cast<QRgb*>(image.scanLine(y));
-        for (int x = 0; x < buffer.width; ++x) {
+        for (int x = 0; x < area.width(); ++x) {
             const std::size_t i = row + x;
             if (!buffer.touched[i]) {
                 out[x] = 0;
@@ -17631,8 +17695,10 @@ SceneViewport::refreshPaintOverlays()
     const std::list<ImageLayerDesc> planes = effect->getOutputPlanes(time, view);
     const RotoLayerPtr current = effect->getViewInteract()->getCurrentSession();
     std::vector<RotoLayerPtr> wanted;
-    // A Direct session's strokes are in the texture once their pages are published: only what is not yet is overlaid.
-    const bool directShown = current && (TexturePaintBase::getSessionPaintModel(current) == TexturePaintBase::ePaintModelDirect) && effect->isDirectSessionPublished(current, time, view);
+    // A Direct session's strokes are in the texture once their pages are published: only what is
+    // not yet is overlaid. During a pen stroke the pages are patched into the texture as they are
+    // laid, so the overlay never shows: the baker always trails the pen by a few points.
+    const bool directShown = current && (TexturePaintBase::getSessionPaintModel(current) == TexturePaintBase::ePaintModelDirect) && (effect->isDirectSessionPatchedLive(current, time, view) || effect->isDirectSessionPublished(current, time, view));
     if (current && !TexturePaintBase::isSessionFrozen(current) && !directShown) {
         wanted.push_back(current);
     }
@@ -17657,6 +17723,10 @@ SceneViewport::refreshPaintOverlays()
         if (entry.hasFallback && (session != current)) {
             job.sessions.push_back(std::move(entry));
             continue;
+        }
+        entry.cache = entry.hasFallback ? entry.fallback.cache : std::shared_ptr<TexturePaintBase::SessionBufferCache>();
+        if (!entry.cache) {
+            entry.cache = std::make_shared<TexturePaintBase::SessionBufferCache>();
         }
         if (!planes.empty() && TexturePaintBase::getSessionCamera(session, &entry.camera)) {
             entry.viewNode = effect->getSessionView(session);
@@ -17707,7 +17777,6 @@ SceneViewport::refreshPaintOverlays()
             if (!entry.render || abortInfo->isAborted()) {
                 continue;
             }
-            TexturePaintBase::SessionBuffer buffer;
             std::string error;
             bool ok = false;
             {
@@ -17718,14 +17787,29 @@ SceneViewport::refreshPaintOverlays()
                 RotoLayerPtr session = entry.session.lock();
                 EffectInstancePtr effect = paintNode ? paintNode->getEffectInstance() : EffectInstancePtr();
                 TexturePaintBase* texturePaint = dynamic_cast<TexturePaintBase*>(effect.get());
-                ok = texturePaint && viewNode && session && texturePaint->renderSessionBufferFrom(viewNode, session, plane, time, view, &buffer, &error, abortInfo);
+                ok = texturePaint && viewNode && session && texturePaint->updateSessionBufferFrom(viewNode, session, plane, time, view, entry.cache.get(), &error, abortInfo);
                 releaseOnMainThread(std::move(session));
                 releaseOnMainThread(std::move(effect));
                 releaseOnMainThread(std::move(viewNode));
                 releaseOnMainThread(std::move(paintNode));
             }
-            if (ok) {
-                entry.image = overlayImage(buffer);
+            if (!ok) {
+                continue;
+            }
+            const TexturePaintBase::SessionBufferCache& cache = *entry.cache;
+            if (cache.full) {
+                entry.image = overlayImage(cache.buffer, QRect(0, 0, cache.buffer.width, cache.buffer.height));
+            } else if (cache.dirty.isNull()) {
+                entry.unchanged = true;
+            } else {
+                // The buffer is bottom-up, the image top-down.
+                const QRect rows(cache.dirty.x1, cache.buffer.height - cache.dirty.y2, cache.dirty.width(), cache.dirty.height());
+                entry.patch = overlayImage(cache.buffer, rows);
+                entry.patchAt = rows.topLeft();
+            }
+            // An overlay that could not be converted falls back to one behind the buffer.
+            if (!entry.unchanged && entry.image.isNull() && entry.patch.isNull()) {
+                entry.cache->reset();
             }
         }
         if (job.renderThrough) {

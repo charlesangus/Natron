@@ -1,4 +1,4 @@
-# USDLayerMaterial
+# USDLayerTexturePaint
 
 Lays paint over the materials already bound to the prims of its Scene input that
 Prim Pattern names, live, without baking. Connect the paint to the Paint input,

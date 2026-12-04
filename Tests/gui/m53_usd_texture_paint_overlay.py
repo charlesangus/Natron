@@ -42,6 +42,8 @@ try:
     usd.getParam("filename").setValue(scene_path)
     paint = app.createNode("USDTexturePaint")
     require(paint is not None, "create USDTexturePaint", plugin_problem("USDTexturePaint"))
+    # Buffer, whose unbaked strokes are overlaid until the session's bake lands: what this checks.
+    paint.getParam("paintModel").setValue(0)
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")

@@ -1,10 +1,10 @@
-"""GUI variant of make_example.py: builds the example, paints a first session, bakes, saves and screenshots.
+"""GUI variant of make_example.py: builds the example, paints a first session, saves and screenshots.
 
     Tests/gui/run-gui-test.sh Tests/gui/f11_texture_painting_example.py
 
 After make_example.build(), the script opens Paint's panel, paints a red stroke across the sphere with the
-mouse (strokes cannot be created from Python), tumbles the view with Ctrl+left, which closes the session
-and bakes it, saves, triggers Bake Output, saves again the project to $NATRON_EXAMPLE_OUT (default
+mouse (strokes cannot be created from Python) in the default Direct paint model, so the strokes land in
+the texture as they are painted, tumbles the view with Ctrl+left, which closes the session, saves, triggers Bake Output, saves again the project to $NATRON_EXAMPLE_OUT (default
 $NATRON_GUI_TEST_OUT/texture-painting/texture-painting.ntpz) and writes example-graph-and-3d.png to
 $NATRON_GUI_TEST_OUT. Mouse events go to the SceneViewport, as in Tests/gui/m53_usd_texture_paint.py.
 """
@@ -109,7 +109,7 @@ try:
         section("Orbit")
         drag(v, centre, QPoint(120, 40), Qt.ControlModifier)
         ok = yield ("until", lambda: bake_generation() > generation and paint_idle(), BAKE_TIMEOUT_S)
-        check(ok, "the session's bake landed")
+        check(ok, "the session's strokes landed in the texture")
 
         section("Bake Output")
         require(bool(app.saveProjectAs(out_path)), "save the project first, so [Project] in the bake paths resolves")

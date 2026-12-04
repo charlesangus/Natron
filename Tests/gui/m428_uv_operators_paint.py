@@ -70,6 +70,8 @@ try:
     require(to_usd is not None, "create GeoToUSD", plugin_problem("GeoToUSD"))
     paint = app.createNode("USDTexturePaint")
     require(paint is not None, "create USDTexturePaint", plugin_problem("USDTexturePaint"))
+    # Buffer, whose unbaked strokes are overlaid until the session's bake lands: what this checks.
+    paint.getParam("paintModel").setValue(0)
     paint.getParam("tileResolution").setValue(TILE_1K)
     viewer = app.getNode("Viewer1")
     if viewer is None:

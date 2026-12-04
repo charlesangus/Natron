@@ -41,6 +41,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <QThreadPool>
 
 #include "BaseTest.h"
 #include "NativeParity.h"
@@ -85,6 +86,7 @@
 #include "Engine/OverlayPointMap.h"
 #include "Engine/OverlayTextureGrid.h"
 #include "Engine/Plugin.h"
+#include "Engine/PoolParallelFor.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
@@ -1566,6 +1568,62 @@ TEST_F(PreparedOverlayMapTest, ConcurrentPrepareBuildsEachLegOnce)
     EXPECT_TRUE(got[0]->settled());
     for (int t = 1; t < kThreads; ++t) {
         EXPECT_EQ(got[0].get(), got[t].get()) << "thread " << t;
+    }
+}
+
+// Every point of a chain mapped on the global pool, some far outside the warp's field.
+static std::vector<Point>
+mapOnPool(const OverlayPointMap::PreparedOverlayMapChainConstPtr& prepared,
+          const std::vector<Point>& points,
+          std::vector<int>* usable)
+{
+    std::vector<Point> out(points.size());
+
+    usable->assign(points.size(), 0);
+    parallelForOnGlobalPool((int)points.size(), QThreadPool::globalInstance()->maxThreadCount(), [&](int i) {
+        Point q = points[i];
+        std::vector<Point> seeds;
+        const OverlayPointMap::Result r = prepared->mapPoint(points[i], &q, &seeds);
+
+        out[i] = q;
+        (*usable)[i] = OverlayPointMap::isUsable(r) ? 1 : 0;
+    });
+
+    return out;
+}
+
+// The pool threads keep a solved tile of a warp's out-of-field inverse between calls; a graph
+// torn down and built again must not meet a tile of the old one.
+TEST_F(OverlayPointMapTest, PoolMappingSurvivesTheWarpBeingRebuilt)
+{
+    std::vector<Point> points;
+    for (int i = 0; i < 400; ++i) {
+        points.push_back(pt(-300. + 3. * (i % 40), -200. + 4. * (i / 40)));
+    }
+    points.push_back(pt(48.5, 38.5));
+
+    std::vector<std::vector<Point>> results;
+    for (int round = 0; round < 3; ++round) {
+        NodePtr source = dot(48, 38);
+        NodePtr warp = node(PLUGINID_NATRON_SPLINEWARP, PLUGIN_MAJOR_NATRON_SPLINEWARP, source, kSplineWarpInputSource);
+        ASSERT_TRUE(source && warp);
+        ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamBoundaryBBox, { 0. }));
+        ASSERT_TRUE(bool(SplineWarpTestCurves::linkQuad(SplineWarpTestCurves::contextOf(warp), 40., 30., 16., 30., 0.)));
+        OverlayPointMap::OverlayMapChain chain;
+        chain.append(warp->getEffectInstance(), kSplineWarpInputSource, OverlayPointMap::eDirectionForward);
+        const OverlayPointMap::PreparedOverlayMapChainConstPtr prepared = chain.prepare(kTime, ViewIdx(0));
+        ASSERT_TRUE(bool(prepared));
+
+        std::vector<int> usable;
+        results.push_back(mapOnPool(prepared, points, &usable));
+        const std::vector<Point>& first = results.front();
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            EXPECT_LE(dist(first[i], results.back()[i]), 1e-9) << "round " << round << " point " << i;
+        }
+
+        warp->destroyNode(false, false);
+        source->destroyNode(false, false);
+        EXPECT_FALSE(bool(chain.prepare(kTime, ViewIdx(0))));
     }
 }
 

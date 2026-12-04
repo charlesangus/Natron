@@ -3930,6 +3930,9 @@ Node::quitAnyProcessing_blocking(bool allowThreadsToRestart)
     if (_imp->effect) {
         _imp->effect->quitBackgroundWork(true);
         OverlayMapFetch::abortFetches(_imp->effect.get(), true);
+        // A fetch renders everything upstream of its input, so it reaches this node without being
+        // owned by it or reading it directly; none may still run on the graph while a node leaves it.
+        OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), true);
     }
 
     {

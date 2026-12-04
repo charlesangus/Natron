@@ -57,3 +57,4 @@ Code: project save/load `Engine/Project.h` (`loadProject` ~134, `saveProject` ~2
 - 2026-11-30 — Separate versioned sidecar projects with optional take names, explicit Version Up (user).
 - 2026-12-03 — The main take gets a `takes` row with an empty name, so its latest version and thumbnail key are tracked like a named take's.
 - 2026-12-04 — Background app instances after the first get their own `appN` Python namespace (the scratch instance that builds a take from a template clashed with the open project's node names). Gate green (run 47276187896), take-menu GUI script 20/20; File menu screenshot sent to the user.
+- 2026-12-04 — Done: PR #528 merged into feature/f45-photo-library (13b4029fd7) after two Codex rounds (9 findings fixed); gate r2a green (1192/1192, photo_take_menu.py 20/20).

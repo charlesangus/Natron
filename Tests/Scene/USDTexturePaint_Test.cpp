@@ -6317,3 +6317,160 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeKeepsItsTextureAddressUntilPenUp)
     EXPECT_EQ(after.contentHash, settled.contentHash) << "the address changes once";
     EXPECT_EQ(landed, landings->getValue());
 }
+
+namespace {
+// Writes a kSmallTile square texture at path whose red and blue alternate texel by texel, with no
+// green: detail no buffer as coarse as the tile can carry.
+void
+writeCheckerTexture(const std::string& path)
+{
+    OIIO::ImageSpec spec(kSmallTile, kSmallTile, 3, OIIO::TypeDesc::HALF);
+    std::vector<float> pixels;
+    for (int y = 0; y < kSmallTile; ++y) {
+        for (int x = 0; x < kSmallTile; ++x) {
+            const bool odd = ((x + y) % 2) != 0;
+            pixels.insert(pixels.end(), { odd ? 1.f : 0.25f, 0.f, odd ? 0.125f : 0.75f });
+        }
+    }
+    OIIO::ImageOutput::unique_ptr out = OIIO::ImageOutput::create(path);
+    ASSERT_TRUE(bool(out));
+    ASSERT_TRUE(out->open(path, spec)) << out->geterror();
+    ASSERT_TRUE(out->write_image(OIIO::TypeDesc::FLOAT, pixels.data())) << out->geterror();
+    ASSERT_TRUE(out->close()) << out->geterror();
+}
+} // anonymous namespace
+
+TEST_F(USDTexturePaintTest, PaintAloneIsPremultipliedAndOverTheViewMatchesTheBuffer)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+
+    USDTexturePaint::SessionBuffer view;
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &view));
+    RotoStrokeItemPtr solid = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "solid", kRedU, 0.5);
+    setColor(solid, 0.25, 1., 0.5);
+    solid->getBrushHardnessKnob()->setValue(0.);
+
+    USDTexturePaint::SessionBuffer buffer;
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &buffer));
+    EXPECT_TRUE(buffer.alone);
+    ASSERT_EQ(buffer.rgba.size(), buffer.paint.size());
+    ASSERT_EQ(view.rgba.size(), buffer.rgba.size());
+    std::size_t soft = 0;
+    std::size_t unpremultiplied = 0;
+    std::size_t offOver = 0;
+    for (std::size_t i = 0; i < buffer.touched.size(); ++i) {
+        const float* p = &buffer.paint[i * 4];
+        if ((p[3] > 0.05f) && (p[3] < 0.95f)) {
+            ++soft;
+        }
+        for (int c = 0; c < 3; ++c) {
+            if (p[c] > p[3] + 1e-5f) {
+                ++unpremultiplied;
+            }
+        }
+        for (int c = 0; c < 4; ++c) {
+            const float over = p[c] + view.rgba[i * 4 + (std::size_t)c] * (1.f - p[3]);
+            if (std::abs(over - buffer.rgba[i * 4 + (std::size_t)c]) > 1e-5f) {
+                ++offOver;
+            }
+        }
+    }
+    EXPECT_GT(soft, 0u) << "a soft brush leaves partial coverage";
+    EXPECT_EQ(0u, unpremultiplied);
+    EXPECT_EQ(0u, offOver) << "the buffer is the paint over the view";
+
+    // A blur reads the view under it, so the session paints over its view again.
+    addBrushStroke(paint, session, eRotoStrokeTypeBlur, "blur", kBlueU, 0.5);
+    ASSERT_TRUE(render(paint, session, ImageLayerDesc::getRGBAComponents(), &buffer));
+    EXPECT_FALSE(buffer.alone);
+    EXPECT_TRUE(buffer.paint.empty());
+    EXPECT_TRUE(pixelAt(buffer, kRedU, 0.5).touched);
+}
+
+TEST_F(USDTexturePaintTest, FirstStrokeLaysOverTheTextureAtItsOwnResolution)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    writeCheckerTexture((dir.path() + QString::fromUtf8("/tex.exr")).toStdString());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedScene(dir, kTexturedQuad, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    const std::vector<float> before = tileTexels(renderTile(paint));
+
+    // Green over a texture without green: the texel's green is the coverage it got.
+    RotoStrokeItemPtr solid = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "solid", 0.5, 0.5);
+    setColor(solid, 0., 1., 0.);
+    solid->getBrushHardnessKnob()->setValue(0.);
+    const std::vector<float> after = tileTexels(renderTile(paint));
+    ASSERT_EQ((std::size_t)kSmallTile * kSmallTile * 4, before.size());
+    ASSERT_EQ(before.size(), after.size());
+
+    std::size_t outside = 0;
+    std::size_t soft = 0;
+    std::size_t changedOutside = 0;
+    std::size_t offOver = 0;
+    for (std::size_t i = 0; i < before.size(); i += 4) {
+        const float* b = &before[i];
+        const float* a = &after[i];
+        const float coverage = a[1];
+        if (coverage == 0.f) {
+            ++outside;
+            if ((a[0] != b[0]) || (a[1] != b[1]) || (a[2] != b[2]) || (a[3] != b[3])) {
+                ++changedOutside;
+            }
+            continue;
+        }
+        if ((coverage > 0.05f) && (coverage < 0.95f)) {
+            ++soft;
+        }
+        // The tiles are half floats.
+        if ((std::abs(a[0] - b[0] * (1.f - coverage)) > 3e-3f) || (std::abs(a[2] - b[2] * (1.f - coverage)) > 3e-3f) || (std::abs(a[3] - (coverage + b[3] * (1.f - coverage))) > 3e-3f)) {
+            ++offOver;
+        }
+    }
+    EXPECT_GT(outside, 0u);
+    EXPECT_GT(soft, 0u) << "a soft brush leaves partial coverage";
+    EXPECT_EQ(0u, changedOutside) << "texels the stroke does not cover keep their values";
+    EXPECT_EQ(0u, offOver) << "covered texels are the paint over the texture, texel by texel";
+}
+
+TEST_F(USDTexturePaintTest, PaintOnlyStrokesStayPremultipliedWhereTheyOverlap)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(dir, &session);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    setPaintOnly(paint, true);
+    RotoStrokeItemPtr green = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "green", kRedU, 0.5);
+    setColor(green, 0., 1., 0.);
+    green->getBrushHardnessKnob()->setValue(0.);
+    RotoStrokeItemPtr white = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "white", kRedU + 0.05, 0.5);
+    setColor(white, 1., 1., 1.);
+    white->getBrushHardnessKnob()->setValue(0.);
+
+    const std::vector<float> texels = tileTexels(renderTile(paint));
+    ASSERT_EQ((std::size_t)kSmallTile * kSmallTile * 4, texels.size());
+    std::size_t soft = 0;
+    std::size_t unpremultiplied = 0;
+    for (std::size_t i = 0; i < texels.size(); i += 4) {
+        const float* t = &texels[i];
+        if ((t[3] > 0.05f) && (t[3] < 0.95f)) {
+            ++soft;
+        }
+        for (int c = 0; c < 3; ++c) {
+            // The tiles are half floats.
+            if (t[c] > t[3] + 1e-3f) {
+                ++unpremultiplied;
+            }
+        }
+    }
+    EXPECT_GT(soft, 0u) << "soft brushes leave partial coverage";
+    EXPECT_EQ(0u, unpremultiplied);
+}

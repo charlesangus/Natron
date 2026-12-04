@@ -444,6 +444,7 @@ TexturePaintBase::TexturePaintBase(NodePtr node)
     , _bakeOwnerId(USDTexturePaintFileQueue::newId())
     , _pendingBakeOutputs(std::make_shared<std::atomic<int>>(0))
     , _cameraMenuRefreshPending(false)
+    , _viewsSyncPending(false)
 {
     // paintThroughInputs() is not the derived node's while it is being constructed.
     for (int i = 0; i < kMaxPaintThroughInputs; ++i) {
@@ -3382,8 +3383,12 @@ TexturePaintBase::buildTiles(double time,
     }
     const bool paintOnly = getOutputMode() == eOutputModePaintOnly;
     std::string baseWarning;
-    if (!paintOnly && getBakedOutputPath(kTexturePaintPurposeDiffuseColor, tile, time).empty() && !prepareBase(tile, time, view, cancelled, &baseWarning, error)) {
-        return false;
+    if (!paintOnly && getBakedOutputPath(kTexturePaintPurposeDiffuseColor, tile, time).empty()) {
+        if (!prepareBase(tile, time, view, cancelled, &baseWarning, error)) {
+            return false;
+        }
+        // The views were set up before this first wrote the base they show.
+        scheduleSessionViewsSync();
     }
 
     // A base file deleted or unreadable since the bake is an error rather than the constant
@@ -5583,7 +5588,65 @@ TexturePaintBase::getPaintTreeSourceFor(const RotoDrawableItem& item) const
 {
     RotoLayerPtr session = getSessionOf(item);
 
-    return session ? findSessionView(session.get()) : NodePtr();
+    // Strokes merged over nothing are the paint by itself, which then lands over the texture at
+    // its own resolution rather than replacing it with the view resampled to the buffer's.
+    if (!session || sessionPaintsAlone(*session)) {
+        return NodePtr();
+    }
+
+    return findSessionView(session.get());
+}
+
+namespace {
+void
+collectStrokes(const RotoLayer& layer,
+               std::vector<RotoStrokeItemPtr>* strokes)
+{
+    for (const RotoItemPtr& item : layer.getItems_mt_safe()) {
+        if (const RotoLayerPtr child = std::dynamic_pointer_cast<RotoLayer>(item)) {
+            collectStrokes(*child, strokes);
+        } else if (const RotoStrokeItemPtr stroke = std::dynamic_pointer_cast<RotoStrokeItem>(item)) {
+            strokes->push_back(stroke);
+        }
+    }
+}
+} // anon namespace
+
+bool
+TexturePaintBase::sessionPaintsAlone(const RotoLayer& session) const
+{
+    const NodePtr node = getNode();
+    KnobLayerSelect* layerKnob = node ? dynamic_cast<KnobLayerSelect*>(node->getLayerKnob().get()) : 0;
+    const std::string target = layerKnob ? layerKnob->getLayer() : std::string(kNatronColorLayerID);
+    // Only the colour plane is sure to carry the alpha that says how much of the texture is covered.
+    if (!ImageLayerDesc::isColorLayer(target)) {
+        return false;
+    }
+    std::vector<RotoStrokeItemPtr> strokes;
+    collectStrokes(session, &strokes);
+    for (const RotoStrokeItemPtr& stroke : strokes) {
+        switch (stroke->getBrushType()) {
+        case eRotoStrokeTypeBlur:
+        case eRotoStrokeTypeSharpen:
+        case eRotoStrokeTypeSmear:
+        case eRotoStrokeTypeDodge:
+        case eRotoStrokeTypeBurn:
+            return false;
+        case eRotoStrokeTypeClone:
+        case eRotoStrokeTypeReveal: {
+            // "foreground" clones what lies under the stroke, the view included.
+            const KnobChoicePtr source = stroke->getBrushSourceTypeKnob();
+            if (source && (source->getValue() == 0)) {
+                return false;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+
+    return true;
 }
 
 NodePtr
@@ -5592,7 +5655,9 @@ TexturePaintBase::getPaintTreeRevealSource(const RotoDrawableItem& item,
 {
     // "background" is the session's own view of the base texture.
     if (sourceEntry == 1) {
-        return getPaintTreeSourceFor(item);
+        const RotoLayerPtr session = getSessionOf(item);
+
+        return session ? findSessionView(session.get()) : NodePtr();
     }
     const RotoLayerPtr session = getSessionOf(item);
     const int inputNb = sourceEntryToInput(sourceEntry);
@@ -5967,6 +6032,17 @@ TexturePaintBase::onNodeHashChanged(U64 hash)
 }
 
 void
+TexturePaintBase::scheduleSessionViewsSync()
+{
+    if (_viewsSyncPending.exchange(true)) {
+        return;
+    }
+    QMetaObject::invokeMethod(this, [this]() {
+        _viewsSyncPending = false;
+        syncSessionViews(); }, Qt::QueuedConnection);
+}
+
+void
 TexturePaintBase::scheduleCameraMenuRefresh()
 {
     if (_cameraMenuRefreshPending.exchange(true)) {
@@ -6051,6 +6127,12 @@ TexturePaintBase::knobChanged(KnobI* k,
               })
               != viewKnobs.end())) {
         syncSessionViews();
+    }
+    // Whether a session's strokes start from its view depends on the plane they paint.
+    if (k && (k == getNode()->getLayerKnob().get())) {
+        if (const RotoContextPtr context = getNode()->getRotoContext()) {
+            context->refreshRotoPaintTree();
+        }
     }
     for (int i = 0; k && (i < paintThroughInputs().second); ++i) {
         const PaintThrough::Knobs& through = _paintThrough[i];
@@ -6607,6 +6689,9 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
 
     buffer->width = pixels.width();
     buffer->height = pixels.height();
+    buffer->alone = false;
+    buffer->paint.clear();
+    std::fill_n(buffer->channels, 4, true);
 
     RectI rendered;
     std::vector<float> base;
@@ -6622,17 +6707,25 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
     const std::string target = layerKnob ? layerKnob->getLayer() : std::string(kNatronColorLayerID);
     const bool painted = (ImageLayerDesc::isColorLayer(target) && plane.isColorLayer()) || (target == plane.getLayerID());
 
-    // The top of the session's strokes is the merge of its last item in render order.
+    // The top of the session's strokes is the merge of its last item in render order, the bottom
+    // that of its first.
     NodePtr top;
+    NodePtr bottom;
     if (painted) {
         RotoCurveContextPtr context = getNode()->getCurveContext();
         const std::list<RotoDrawableItemPtr> items = context ? context->getCurvesByRenderOrder(false) : std::list<RotoDrawableItemPtr>();
         for (const RotoDrawableItemPtr& item : items) {
             if (item && (getSessionOf(*item) == session) && item->getMergeNode()) {
                 top = item->getMergeNode();
+                if (!bottom) {
+                    bottom = top;
+                }
             }
         }
     }
+    // Read from the tree as it is wired rather than from sessionPaintsAlone(), so that a render
+    // racing a rewiring still tells what it rendered.
+    const bool alone = bottom && !bottom->getInput(0);
     if (!top) {
         buffer->rgba.swap(base);
 
@@ -6645,8 +6738,8 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
     }
     ImagePtr strokesImage;
     const bool strokesOk = renderNodeImageIfAny(top, time, view, level, pixels, plane, &strokesImage, &rendered, abortInfo);
-    // The strokes are merged over the view, so a render with nothing in it means nothing was
-    // drawn rather than paint of transparent black over the whole texture.
+    // The strokes are merged over the view or over nothing, so a render with nothing in it means
+    // nothing was drawn rather than paint of transparent black over the whole texture.
     const bool strokesEmpty = strokesOk && !strokesImage;
     std::vector<float> strokes;
     if (!strokesEmpty && !readPlane(strokesOk, strokesImage, pixels, rendered, abortInfo, &strokes, error)) {
@@ -6661,6 +6754,30 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
         for (int c = 0; c < 4; ++c) {
             const bool exists = (std::size_t)c < names.size();
             selected[c] = exists && (std::find(channels.begin(), channels.end(), names[(std::size_t)c]) != channels.end());
+        }
+    }
+    std::copy_n(selected, 4, buffer->channels);
+    buffer->alone = alone;
+    buffer->paint.clear();
+    if (alone) {
+        if (strokesEmpty) {
+            buffer->paint.assign(count * 4, 0.f);
+        } else {
+            if (strokes.size() != base.size()) {
+                *error = tr("The session's strokes rendered %1 values where its view rendered %2.").arg((qulonglong)strokes.size()).arg((qulonglong)base.size()).toStdString();
+
+                return false;
+            }
+            buffer->paint = strokes;
+            // What the same strokes merged over the view would have rendered.
+            for (std::size_t i = 0; i < count; ++i) {
+                float* out = strokes.data() + i * 4;
+                const float* under = base.data() + i * 4;
+                const float uncovered = 1.f - out[3];
+                for (int c = 0; c < 4; ++c) {
+                    out[c] += under[c] * uncovered;
+                }
+            }
         }
     }
 

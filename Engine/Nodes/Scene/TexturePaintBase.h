@@ -426,13 +426,30 @@ public:
         std::vector<float> rgba;
         // 1 where the strokes changed the view; paint of exactly the view's value reads as 0.
         std::vector<std::uint8_t> touched;
+        /**
+         * Set when the strokes read nothing of the view (see sessionPaintsAlone()): paint then
+         * holds them by themselves, premultiplied, their alpha the coverage, which lays over any
+         * texture as rgba * (1 - alpha) + paint on the selected channels. rgba is still that over
+         * the view. Unset, paint is empty and only rgba where touched says what the strokes did.
+         **/
+        bool alone = false;
+        std::vector<float> paint;
+        bool channels[4] = { true, true, true, true };
     };
+
+    /**
+     * @brief Whether session's strokes paint the colour plane and none reads the view under them
+     * (a blur, smear, sharpen, dodge or burn does), so that its paint tree starts from transparent
+     * black rather than from the view and its buffer holds the paint by itself.
+     **/
+    bool sessionPaintsAlone(const RotoLayer& session) const WARN_UNUSED_RETURN;
 
     // The size renderSessionBuffer() gives session's buffer at the current Buffer Resolution.
     void getSessionBufferSize(const RotoLayerPtr& session, int* width, int* height) const;
 
     /**
-     * @brief Renders session's strokes over its view into *buffer, for plane. The strokes paint
+     * @brief Renders session's strokes over its view into *buffer, for plane, and for a session
+     * that paints alone the strokes by themselves as well. The strokes paint
      * the Layer knob's plane, and of it only the channels the knob selects; any other plane, or
      * channel, is the view's, untouched. Independent of the node's own output. Main thread: the
      * session's view is created on first use. False with *error set when it cannot be rendered.
@@ -1096,6 +1113,9 @@ private:
 
     void scheduleCameraMenuRefresh();
 
+    // Calls syncSessionViews() on the main thread, once for any number of calls before it runs.
+    void scheduleSessionViewsSync();
+
     void applyPaintThroughCameraMenu(int inputNb,
                                      const std::shared_ptr<SceneMenuJob>& job);
 
@@ -1325,6 +1345,7 @@ private:
     KnobDoubleWPtr _previewOpacity;
     SceneMenuRefresh _cameraMenuRefresh[kMaxPaintThroughInputs];
     std::atomic<bool> _cameraMenuRefreshPending;
+    std::atomic<bool> _viewsSyncPending;
     RotoPaintInteractPtr _paintInteract;
     std::unique_ptr<USDTexturePaintInteract> _viewInteract;
     std::atomic<int> _sessionRenders;

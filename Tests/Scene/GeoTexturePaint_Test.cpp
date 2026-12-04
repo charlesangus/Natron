@@ -1469,3 +1469,54 @@ TEST_F(GeoTexturePaintParity, AnimatedMode)
         expectSameTiles(frame);
     }
 }
+
+TEST_F(GeoTexturePaintTest, BufferStrokeLaysOverTheBaseByItsCoverage)
+{
+    GeoTexturePaintTestQuadsLayout layout;
+    layout.cd = true;
+    NodePtr quads;
+    RotoLayerPtr session;
+    NodePtr paint = createPaintedQuads(layout, &quads, &session);
+    ASSERT_TRUE(bool(paint));
+    const std::vector<float> before = tileTexels(renderTile(paint));
+
+    // Green over Cd, which has none: the texel's green is the coverage it got.
+    RotoStrokeItemPtr solid = addBrushStroke(paint, session, eRotoStrokeTypeSolid, "green", 1. / 3., 0.5);
+    setColor(solid, 0., 1., 0.);
+    solid->getBrushHardnessKnob()->setValue(0.);
+    const std::vector<float> after = tileTexels(renderTile(paint));
+    ASSERT_EQ((std::size_t)kSmallTile * kSmallTile * 4, before.size());
+    ASSERT_EQ(before.size(), after.size());
+
+    std::size_t outside = 0;
+    std::size_t soft = 0;
+    std::size_t changedOutside = 0;
+    std::size_t offOver = 0;
+    for (std::size_t i = 0; i < before.size(); i += 4) {
+        const float* b = &before[i];
+        const float* a = &after[i];
+        const float coverage = a[1];
+        if (coverage == 0.f) {
+            ++outside;
+            if ((a[0] != b[0]) || (a[1] != b[1]) || (a[2] != b[2]) || (a[3] != b[3])) {
+                ++changedOutside;
+            }
+            continue;
+        }
+        // Texels off the quads hold seam gutter, which copies its neighbours.
+        if (b[3] != 1.f) {
+            continue;
+        }
+        if ((coverage > 0.05f) && (coverage < 0.95f)) {
+            ++soft;
+        }
+        // The tiles are half floats.
+        if ((std::abs(a[0] - b[0] * (1.f - coverage)) > 3e-3f) || (std::abs(a[2] - b[2] * (1.f - coverage)) > 3e-3f) || (std::abs(a[3] - 1.f) > 1e-3f)) {
+            ++offOver;
+        }
+    }
+    EXPECT_GT(outside, 0u);
+    EXPECT_GT(soft, 0u) << "a soft brush leaves partial coverage";
+    EXPECT_EQ(0u, changedOutside) << "texels the stroke does not cover keep their values";
+    EXPECT_EQ(0u, offOver) << "covered texels are the paint over the base, not its view resampled";
+}

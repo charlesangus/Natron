@@ -86,6 +86,19 @@ public:
     // Adds a point to the open stroke, in the coordinates penDown() takes. False when none is open.
     bool penMotion(double u, double v, double pressure, double timestamp);
 
+    /**
+     * @brief Chooses the clone source at normalized view coordinates (u, v), as penDown() takes
+     * them. The next stroke's start is then cloned from there, and later strokes keep that offset.
+     * False, with nothing chosen, unless the selected tool is Clone or Reveal and no stroke is open.
+     **/
+    bool setCloneSource(double u, double v);
+
+    // The clone source setCloneSource() chose that no stroke has used yet.
+    bool getPendingCloneSource(double* u, double* v) const WARN_UNUSED_RETURN;
+
+    // The offset from a stroke's point to the point it clones from, in paint-space units.
+    bool getCloneOffset(double* x, double* y) const WARN_UNUSED_RETURN;
+
     // Ends the open stroke and pushes its undo step, which may wait for the previous stroke's render.
     bool penUp();
 

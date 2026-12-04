@@ -17776,6 +17776,41 @@ SceneViewport::drawPaintOverlays(QPainter& painter,
     }
     setProperty("natronScenePaintBrushRing", ring);
 
+    QVariantList cloneSource;
+    if (paint && poseKnown && isPaintBrushTool(paint->selectedTool)) {
+        USDTexturePaintInteract* view = effect->getViewInteract();
+        // Paint space spans the view with the camera's aspect, so one logical pixel is the same number of units in x and y.
+        const double unitsPerPixel = USDTexturePaintView::paintSpaceBounds(pose.aspect).width() / std::max(1, width());
+        double u = 0.;
+        double v = 0.;
+        double offsetX = 0.;
+        double offsetY = 0.;
+        QPointF centre;
+        bool show = false;
+        if (view->getPendingCloneSource(&u, &v)) {
+            centre = QPointF(u * width(), (1. - v) * height());
+            show = true;
+        } else if (_imp->cursorInside && view->getCloneOffset(&offsetX, &offsetY) && (unitsPerPixel > 0.)) {
+            centre = _imp->cursorPos + QPointF(offsetX / unitsPerPixel, -offsetY / unitsPerPixel);
+            show = true;
+        }
+        if (show) {
+            const double radius = std::max(1., paint->sizeSpinbox.lock()->getValue() / 2. / devicePixelRatio());
+            painter.save();
+            painter.setRenderHint(QPainter::Antialiasing);
+            painter.setBrush(Qt::NoBrush);
+            for (int pass = 0; pass < 2; ++pass) {
+                painter.setPen(pass ? QPen(QColor(120, 220, 255, 230), 1.) : QPen(QColor(0, 0, 0, 200), 3.));
+                painter.drawEllipse(centre, radius, radius);
+                painter.drawLine(QPointF(centre.x() - radius, centre.y()), QPointF(centre.x() + radius, centre.y()));
+                painter.drawLine(QPointF(centre.x(), centre.y() - radius), QPointF(centre.x(), centre.y() + radius));
+            }
+            painter.restore();
+            cloneSource = QVariantList { centre.x(), centre.y(), radius };
+        }
+    }
+    setProperty("natronScenePaintCloneSource", cloneSource);
+
     const bool baking = effect && effect->isShowingBakeProgress();
     setProperty("natronScenePaintBakeFraction", baking ? _imp->bakeFraction : -1.);
     if (baking) {
@@ -18012,6 +18047,22 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
             if (!navigationBinding
                 && _imp->attribPaint->press(_imp->attribPaintView(this), e->position(), 1., paintTimestamp(e), _imp->frame, e->button(), e->modifiers(), false, _imp->attribPaintDisplayed())) {
                 clearGesture();
+                e->accept();
+
+                return;
+            }
+        }
+    }
+    // Ctrl+click chooses the clone source while a Clone or Reveal brush is selected: the paint node
+    // is offered the press before navigation, which binds Ctrl+drag by default.
+    if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::ControlModifier) && !_imp->spaceHeld) {
+        NodePtr cloneNode;
+        if (TexturePaintBase* cloneEffect = _imp->getPaintNode(&cloneNode)) {
+            const double u = e->position().x() / std::max(1, width());
+            const double v = 1. - e->position().y() / std::max(1, height());
+            if (cloneEffect->getViewInteract()->setCloneSource(u, v)) {
+                clearGesture();
+                update();
                 e->accept();
 
                 return;

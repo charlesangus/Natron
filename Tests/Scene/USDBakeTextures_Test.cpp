@@ -48,9 +48,13 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Metadata/ImageMetadata.h"
+#include "Engine/Nodes/Metadata/MetadataModify.h"
 #include "Engine/Nodes/Scene/MaterialBake.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/USDBakeTextures.h"
+#include "Engine/Nodes/Scene/USDLayerMaterial.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/ViewIdx.h"
 
@@ -527,4 +531,53 @@ TEST_F(USDBakeTexturesTest, AnAbortStopsTheBakeWithoutAnError)
     EXPECT_EQ(eStatusOK, status);
     EXPECT_TRUE(errorOf(baker).isEmpty()) << errorOf(baker).toStdString();
     EXPECT_TRUE(QFileInfo::exists(out.filePath(QString::fromUtf8("bake.1001.0001.exr"))));
+}
+
+// Paint that a USDLayerMaterial lays from a natron:// UDIM set, as a USDTexturePaint's is, bakes
+// over the material on the tile it covers, and the material shows through where it has no paint.
+TEST_F(USDBakeTexturesTest, LayeredUdimPaintBakesOverTheMaterial)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    NodePtr baker = createBaker(dir);
+    ASSERT_NE(baker, nullptr);
+    NodePtr reader = baker->getInput(0);
+    ASSERT_NE(reader, nullptr);
+
+    NodePtr constant = createNode(QString::fromUtf8(PLUGINID_NATRON_CONSTANT));
+    NodePtr tiles = createNode(QString::fromUtf8(PLUGINID_NATRON_METADATAMODIFY));
+    NodePtr layer = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERMATERIAL));
+    ASSERT_NE(constant, nullptr);
+    ASSERT_NE(tiles, nullptr);
+    ASSERT_NE(layer, nullptr);
+
+    KnobColor* color = getKnob<KnobColor>(constant, kConstantParamColor);
+    ASSERT_TRUE(color != NULL);
+    const double paint[4] = { 0.5, 0., 0., 0.5 };
+    for (int c = 0; c < 4; ++c) {
+        color->setValue(paint[c], ViewSpec::all(), c);
+    }
+    ASSERT_TRUE(tiles->connectInput(constant, 0));
+    getKnob<KnobChoice>(tiles, "operation1")->setValue((int)MetadataModify::eOperationSet);
+    getKnob<KnobString>(tiles, "key1")->setValue(std::string(kNatronMetadataKeyUdimTiles));
+    getKnob<KnobChoice>(tiles, "type1")->setValue((int)MetadataModify::eValueTypeString);
+    getKnob<KnobString>(tiles, "stringValue1")->setValue(std::string("1001"));
+
+    getKnob<KnobString>(layer, kUSDLayerMaterialParamPrimPattern)->setValue(std::string("/World/Quads"));
+    KnobChoice* diffuseLayer = getKnob<KnobChoice>(layer, "diffuseColor" kUSDLayerMaterialParamLayerSuffix);
+    ASSERT_TRUE(diffuseLayer != NULL);
+    ASSERT_TRUE(layer->connectInput(reader, kUSDLayerMaterialInputScene));
+    ASSERT_TRUE(layer->connectInput(tiles, kUSDLayerMaterialInputPaint));
+    diffuseLayer->setValueFromID("rgba", 0);
+    baker->disconnectInput(0);
+    ASSERT_TRUE(baker->connectInput(layer, 0));
+
+    ASSERT_EQ(eStatusOK, bakeOffMainThread(baker, 1, 1)) << errorOf(baker).toStdString();
+    EXPECT_TRUE(errorOf(baker).isEmpty()) << errorOf(baker).toStdString();
+
+    // Premultiplied paint over the diffuse colour: paint + (0.2, 0.4, 0.6) * (1 - 0.5).
+    const QDir out(dir.filePath(QString::fromUtf8("out")));
+    expectCentre(out.filePath(QString::fromUtf8("bake.1001.0001.exr")), 0.6f, 0.2f, 0.3f);
+    expectCentre(out.filePath(QString::fromUtf8("bake.1002.0001.exr")), 0.2f, 0.4f, 0.6f);
+    expectCentre(out.filePath(QString::fromUtf8("bake_roughness.1001.0001.exr")), 0.3f, 0.3f, 0.3f);
 }

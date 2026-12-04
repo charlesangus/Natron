@@ -47,6 +47,8 @@ The controls and what they do are the ones on the USDTexturePaint page: Tile Res
 
 The brush's **Source** menu reads "background" as the base texture under the strokes, and "background2" to "background10" as the Bg2 to Bg10 inputs. The Paint Through page has a group per input, named Bg2 to Bg10, with Mode, Translate, Rotate, Scale, Camera, Camera Path and Fit Mode, and the node's Preview Opacity, all as on the USDTexturePaint page. In Camera mode the camera is picked from the cameras of the Camera input. With no Camera input connected, or a Camera Path that does not resolve, the node warns and that input reveals transparent black.
 
+To set where Clone (or Reveal) reads from in the 3D view, Ctrl+click the point to clone from while the brush is selected; Ctrl+drag keeps orbiting the view when any other tool is selected. A ring and cross mark that point. The next stroke then starts cloning from it, and later strokes keep the same offset from the brush, shown as the ring that follows the cursor. Reset Clone Offset in the Viewer toolbar clears the offset.
+
 ## Animated geometry
 
 Texture Mode decides which frame of the geometry the texture is built against.

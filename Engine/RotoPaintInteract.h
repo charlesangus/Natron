@@ -391,6 +391,11 @@ public:
     // clears it, and the pen-down only ages the curves.
     bool strokeBeginEvaluates = true;
 
+    // A clone source a 3D view's click chose, as normalized view coordinates, waiting for the next
+    // stroke, which turns it into cloneOffset from where it begins. Reset Clone Offset drops it.
+    bool hasPendingCloneSource = false;
+    std::pair<double, double> pendingCloneSource = std::make_pair(0., 0.);
+
 private:
     /**
      * @brief A stroke as the overlay draws it until its render catches up: dabs placed, sized and shaded by the stroke

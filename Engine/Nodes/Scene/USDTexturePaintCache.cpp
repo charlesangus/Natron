@@ -348,26 +348,56 @@ composeTile(const TileArgs& args,
             return false;
         }
         const std::size_t texels = (std::size_t)std::max(0, buffer.width) * (std::size_t)std::max(0, buffer.height);
-        if ((texels == 0) || (buffer.rgba.size() != texels * 4) || (buffer.touched.size() != texels)) {
+        if ((texels == 0) || (buffer.rgba.size() != texels * 4) || (buffer.touched.size() != texels) || (buffer.alone && (buffer.paint.size() != texels * 4))) {
             return fail(error, "A session's paint buffer is malformed.");
         }
-        if (std::find(buffer.touched.begin(), buffer.touched.end(), (std::uint8_t)1) == buffer.touched.end()) {
-            continue;
-        }
-
-        // The buffer holds the view under its strokes too; only what the strokes changed lands.
         std::vector<float> mask(texels, 0.f);
-        for (std::size_t j = 0; j < texels; ++j) {
-            if (buffer.touched[j]) {
-                mask[j] = 1.f;
-            } else {
-                std::fill_n(buffer.rgba.begin() + (std::ptrdiff_t)(j * 4), 4, 0.f);
+        const std::vector<float>* paint = &buffer.rgba;
+        if (buffer.alone) {
+            // The paint by itself lays over the texture by its coverage, so that the texture
+            // outside the strokes and under their soft edges stays at its own resolution.
+            std::vector<float>().swap(buffer.rgba);
+            std::vector<std::uint8_t>().swap(buffer.touched);
+            bool any = false;
+            for (std::size_t j = 0; j < texels; ++j) {
+                const float* p = buffer.paint.data() + j * 4;
+                mask[j] = std::min(1.f, std::max(0.f, p[3]));
+                any = any || (p[0] != 0.f) || (p[1] != 0.f) || (p[2] != 0.f) || (p[3] != 0.f);
+            }
+            if (!any) {
+                continue;
+            }
+            paint = &buffer.paint;
+        } else {
+            if (std::find(buffer.touched.begin(), buffer.touched.end(), (std::uint8_t)1) == buffer.touched.end()) {
+                continue;
+            }
+            // The buffer holds the view under its strokes too; only what the strokes changed lands.
+            for (std::size_t j = 0; j < texels; ++j) {
+                if (buffer.touched[j]) {
+                    mask[j] = 1.f;
+                } else {
+                    std::fill_n(buffer.rgba.begin() + (std::ptrdiff_t)(j * 4), 4, 0.f);
+                }
+            }
+            std::vector<std::uint8_t>().swap(buffer.touched);
+        }
+        // A channel the Layer knob leaves out keeps the tile's value under the paint.
+        std::vector<int> kept;
+        for (int c = 0; buffer.alone && (c < 4); ++c) {
+            if (!buffer.channels[c]) {
+                kept.push_back(c);
             }
         }
-        std::vector<std::uint8_t>().swap(buffer.touched);
+        std::vector<float> keptValues(kept.size() * count);
+        for (std::size_t k = 0; k < kept.size(); ++k) {
+            for (std::size_t i = 0; i < count; ++i) {
+                keptValues[k * count + i] = (*rgba)[i * 4 + (std::size_t)kept[k]];
+            }
+        }
 
         TextureProjection::SourceImage source;
-        source.rgba = buffer.rgba.data();
+        source.rgba = paint->data();
         source.width = buffer.width;
         source.height = buffer.height;
         source.pixelAspect = 1.;
@@ -387,6 +417,11 @@ composeTile(const TileArgs& args,
         const bool projected = (args.source || args.stage) ? TextureProjection::projectOver(*meshSource, source, mask.data(), project, rgba->data(), error) : TextureProjection::projectOver(args.stage, source, mask.data(), project, meshes, rgba->data(), error);
         if (!projected) {
             return false;
+        }
+        for (std::size_t k = 0; k < kept.size(); ++k) {
+            for (std::size_t i = 0; i < count; ++i) {
+                (*rgba)[i * 4 + (std::size_t)kept[k]] = keptValues[k * count + i];
+            }
         }
     }
 

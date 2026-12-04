@@ -137,6 +137,12 @@ paintThroughSourceFor(const TexturePaintBase& node,
 }
 
 bool
+usesCloneOffset(int tool)
+{
+    return (tool == eRotoToolClone) || (tool == eRotoToolReveal);
+}
+
+bool
 isBrushTool(RotoToolEnum tool)
 {
     switch (tool) {
@@ -293,6 +299,13 @@ USDTexturePaintInteract::penDown(const SceneRaster::ExplicitCamera& camera,
     double x = 0.;
     double y = 0.;
     toPaintSpace(u, v, &x, &y);
+    if (paint->hasPendingCloneSource && usesCloneOffset(paint->selectedTool)) {
+        double sourceX = 0.;
+        double sourceY = 0.;
+        toPaintSpace(paint->pendingCloneSource.first, paint->pendingCloneSource.second, &sourceX, &sourceY);
+        paint->cloneOffset = std::make_pair(sourceX - x, sourceY - y);
+    }
+    paint->hasPendingCloneSource = false;
     // The stroke's paint lands as it is painted, and the whole stroke once at pen-up.
     paint->strokeBeginEvaluates = false;
     const bool begun = paint->beginPaintStroke(session, QPointF(x, y), pressure, time, timestamp, brushSizeScale(viewWidth, viewHeight), paintThroughSourceFor(*_node, paint, camera.aspect, time));
@@ -311,6 +324,48 @@ USDTexturePaintInteract::penDown(const SceneRaster::ExplicitCamera& camera,
 
     return true;
 } // USDTexturePaintInteract::penDown
+
+bool
+USDTexturePaintInteract::setCloneSource(double u,
+                                        double v)
+{
+    const RotoPaintInteractPtr paint = _node->getPaintInteract();
+    if (_penDown || !paint || !usesCloneOffset(paint->selectedTool)) {
+        return false;
+    }
+    paint->hasPendingCloneSource = true;
+    paint->pendingCloneSource = std::make_pair(u, v);
+
+    return true;
+}
+
+bool
+USDTexturePaintInteract::getPendingCloneSource(double* u,
+                                               double* v) const
+{
+    const RotoPaintInteractPtr paint = _node->getPaintInteract();
+    if (!paint || !paint->hasPendingCloneSource || !usesCloneOffset(paint->selectedTool)) {
+        return false;
+    }
+    *u = paint->pendingCloneSource.first;
+    *v = paint->pendingCloneSource.second;
+
+    return true;
+}
+
+bool
+USDTexturePaintInteract::getCloneOffset(double* x,
+                                        double* y) const
+{
+    const RotoPaintInteractPtr paint = _node->getPaintInteract();
+    if (!paint || !usesCloneOffset(paint->selectedTool) || ((paint->cloneOffset.first == 0.) && (paint->cloneOffset.second == 0.))) {
+        return false;
+    }
+    *x = paint->cloneOffset.first;
+    *y = paint->cloneOffset.second;
+
+    return true;
+}
 
 bool
 USDTexturePaintInteract::penMotion(double u,

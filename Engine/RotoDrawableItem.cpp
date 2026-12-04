@@ -585,6 +585,10 @@ RotoDrawableItem::rotoKnobChanged(const KnobIPtr& knob,
 #endif
     else if (knob == _imp->sourceColor) {
         refreshNodesConnections();
+        // A host may start the whole tree elsewhere when a stroke clones what lies under it.
+        if (const RotoCurveContextPtr context = getContext()) {
+            context->onStructureChanged();
+        }
     } else if (knob == _imp->effectStrength) {
         double strength = _imp->effectStrength->getValue();
         switch (type) {

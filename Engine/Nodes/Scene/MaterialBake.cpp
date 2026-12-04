@@ -360,7 +360,38 @@ namespace {
         return sum;
     } // sampleBilinear
 
-    // The tiles of a <UDIM> file texture, read on first use from any thread.
+    bool
+    isLiveUri(const std::string& path)
+    {
+        const std::string scheme = std::string(kLiveTextureScheme) + "://";
+
+        return path.compare(0, scheme.size(), scheme) == 0;
+    }
+
+    // The image a rendered natron:// texture holds, read in place unless it must be linearized.
+    ImageDataConstPtr
+    liveImage(const LiveTextureBufferConstPtr& buffer,
+              ColorSpaceEnum colorSpace)
+    {
+        std::shared_ptr<ImageData> image = std::make_shared<ImageData>();
+
+        image->width = buffer->getWidth();
+        image->height = buffer->getHeight();
+        if (colorSpace == eColorSpaceSRGB) {
+            image->rgba.reserve((std::size_t)image->width * (std::size_t)image->height * 4);
+            for (int y = 0; y < image->height; ++y) {
+                const float* row = buffer->getRow(y);
+                image->rgba.insert(image->rgba.end(), row, row + (std::size_t)image->width * 4);
+            }
+            linearize(&image->rgba);
+        } else {
+            image->live = buffer;
+        }
+
+        return image;
+    }
+
+    // The tiles of a <UDIM> texture, files or a natron:// set, read on first use from any thread.
     struct UdimImages {
         std::string pattern;
         ColorSpaceEnum colorSpace = eColorSpaceAuto;
@@ -379,6 +410,22 @@ namespace {
             ImageDataConstPtr& slot = images[tile];
             std::string path = pattern;
             path.replace(path.find(kUdimToken), std::string(kUdimToken).size(), std::to_string(tile));
+            // A natron:// set's tiles live in the store under the set's URI with the tile for the
+            // token, as LiveTextureSource::getTileUri() names them; they are never files.
+            if (isLiveUri(pattern)) {
+                const LiveTextureBufferConstPtr buffer = LiveTextureStore::instance().find(path);
+                if (buffer) {
+                    slot = liveImage(buffer, colorSpace);
+                } else {
+                    const std::vector<int> failed = LiveTextureStore::instance().getFailedTiles(pattern);
+                    if (std::find(failed.begin(), failed.end(), tile) != failed.end()) {
+                        const std::string reason = LiveTextureStore::instance().getFailure(pattern);
+                        warnings.insert(path + " is not rendered" + (reason.empty() ? std::string() : ": " + reason) + ". Its texture's fallback stands in for it.");
+                    }
+                }
+
+                return slot;
+            }
             std::error_code ec;
             // A UDIM set leaves out the tiles it has nothing for: those read as the fallback.
             if (!std::filesystem::exists(path, ec)) {
@@ -706,14 +753,6 @@ namespace {
         return id;
     }
 
-    bool
-    isLiveUri(const std::string& path)
-    {
-        const std::string scheme = std::string(kLiveTextureScheme) + "://";
-
-        return path.compare(0, scheme.size(), scheme) == 0;
-    }
-
     // The input's file path, anchored to the layer that authored it when relative: USD resolves no
     // path holding <UDIM>, and a relative one means relative to that layer.
     std::string
@@ -911,20 +950,7 @@ namespace {
                     const std::string reason = LiveTextureStore::instance().getFailure(path);
                     _warnings.insert(path + " is not rendered" + (reason.empty() ? std::string() : ": " + reason) + ". The fallback of " + shader.GetPath().GetString() + " stands in for it.");
                 } else {
-                    std::shared_ptr<ImageData> image = std::make_shared<ImageData>();
-                    image->width = buffer->getWidth();
-                    image->height = buffer->getHeight();
-                    if (colorSpace == eColorSpaceSRGB) {
-                        image->rgba.reserve((std::size_t)image->width * (std::size_t)image->height * 4);
-                        for (int y = 0; y < image->height; ++y) {
-                            const float* row = buffer->getRow(y);
-                            image->rgba.insert(image->rgba.end(), row, row + (std::size_t)image->width * 4);
-                        }
-                        linearize(&image->rgba);
-                    } else {
-                        image->live = buffer;
-                    }
-                    texture->image = image;
+                    texture->image = liveImage(buffer, colorSpace);
                 }
             } else {
                 std::shared_ptr<ImageData> image = std::make_shared<ImageData>();

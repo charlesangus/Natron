@@ -632,6 +632,7 @@ RotoPaintInteract::onKnobChanged(KnobI* k,
     } else if (k == resetCloneOffsetButton.lock().get()) {
         onBreakMultiStrokeTriggered();
         cloneOffset.first = cloneOffset.second = 0;
+        hasPendingCloneSource = false;
     } else {
         return false;
     }

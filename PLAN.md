@@ -547,8 +547,8 @@ future core work has solid ground to build on.
 | M440 | MaterialX Translation Core | done | M439 | natron-executor-7 | E9 | F26 | | [M440-materialx-translation-core.md](PLAN/MILESTONES/M440-materialx-translation-core.md) |
 | M441 | MoonRay MaterialX Shaders Build | todo | - |  | E9 | F26 | | [M441-moonray-materialx-shaders-build.md](PLAN/MILESTONES/M441-moonray-materialx-shaders-build.md) |
 | M442 | MoonRay MaterialX Backend | todo | M440, M441 |  | E9 | F26 | | [M442-moonray-materialx-backend.md](PLAN/MILESTONES/M442-moonray-materialx-backend.md) |
-| M443 | Cycles MaterialX Backend | doing | M440 | natron-executor-7 | E9 | F26 | | [M443-cycles-materialx-backend.md](PLAN/MILESTONES/M443-cycles-materialx-backend.md) |
-| M444 | Cycles MaterialX Procedurals | todo | M443 |  | E9 | F26 | | [M444-cycles-materialx-procedurals.md](PLAN/MILESTONES/M444-cycles-materialx-procedurals.md) |
+| M443 | Cycles MaterialX Backend | done | M440 | natron-executor-7 | E9 | F26 | | [M443-cycles-materialx-backend.md](PLAN/MILESTONES/M443-cycles-materialx-backend.md) |
+| M444 | Cycles MaterialX Procedurals | doing | M443 | natron-executor-7 | E9 | F26 | | [M444-cycles-materialx-procedurals.md](PLAN/MILESTONES/M444-cycles-materialx-procedurals.md) |
 | M445 | USDOpenPBR Node | todo | M442, M443, M447 |  | E9 | F26 | | [M445-usdopenpbr-node.md](PLAN/MILESTONES/M445-usdopenpbr-node.md) |
 | M446 | MaterialX Builder Nodes | todo | M352, M440, M442, M443, M444 |  | E9 |  | | [M446-materialx-builder-nodes.md](PLAN/MILESTONES/M446-materialx-builder-nodes.md) |
 | M447 | USDPreviewSurface Rename | done | - | | E9 |  | | [M447-usdpreviewsurface-rename.md](PLAN/MILESTONES/M447-usdpreviewsurface-rename.md) |

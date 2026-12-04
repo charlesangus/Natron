@@ -298,6 +298,8 @@ struct RenderTrace {
     std::int64_t resetsRequested = -1;
     std::int64_t resetsWritten = -1;
     std::int64_t resetsConverged = -1;
+    // The bytes Cycles' deep buffers hold while it renders.
+    std::int64_t deepBytes = -1;
     bool converged = false;
 };
 
@@ -344,6 +346,9 @@ struct Result {
     // The layout version of the deep buffer the delegate handed out when it is not
     // HydraDeepBuffer::kLayoutVersion, which leaves `deep` invalid; 0 otherwise.
     std::uint32_t deepLayoutVersion = 0;
+    // 4 per pixel: Cycles' front-to-back composite of `deep`'s samples before their compaction, the
+    // pixels of its deep AOV; empty for another delegate.
+    std::vector<float> deepFlat;
     // The dictionary the delegate's render stats hold for an AOV under "aovMetadata:<aov>", by AOV.
     std::map<PXR_NS::TfToken, PXR_NS::VtDictionary> aovMetadata;
     // The device the delegate says it rendered on; empty for a delegate that does not say.

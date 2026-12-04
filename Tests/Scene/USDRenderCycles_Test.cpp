@@ -94,6 +94,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/CyclesSettings.h"
 #include "Engine/Nodes/Scene/DelegateSupport.h"
+#include "Engine/Nodes/Scene/HydraDeepBuffer.h"
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/LiveTextureSharedMemory.h"
 #include "Engine/Nodes/Scene/LiveTextureStore.h"
@@ -3622,7 +3623,205 @@ protected:
     {
         return image.getSampleTable().getCount(pixelIndex(kDeepCentre, kDeepCentre));
     }
+
+    /**
+     * Renders sceneText through /World/Cam, size x size, with Cycles at 64 samples, its denoiser off
+     * and settings added, asking for its deep AOV besides colour (the opacity only channels when
+     * opacityOnly). Whether the render succeeded; the deep AOV may still have failed.
+     **/
+    bool renderDeepResult(const std::string& sceneText,
+                          int size,
+                          const std::map<std::string, PXR_NS::VtValue>& settings,
+                          bool opacityOnly,
+                          HydraRender::Result* result)
+    {
+        QTemporaryDir tmp;
+        if (!tmp.isValid()) {
+            ADD_FAILURE() << "no temporary directory";
+
+            return false;
+        }
+        const std::string path = (tmp.path() + QString::fromUtf8("/deep.usda")).toStdString();
+        {
+            std::ofstream file(path.c_str());
+            file << sceneText;
+            if (!file) {
+                ADD_FAILURE() << "cannot write " << path;
+
+                return false;
+            }
+        }
+        std::map<std::string, PXR_NS::VtValue> all = fixedSampling(64);
+        all["cycles:integrator:use_denoise"] = PXR_NS::VtValue(false);
+        for (const std::pair<const std::string, PXR_NS::VtValue>& setting : settings) {
+            all[setting.first] = setting.second;
+        }
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, all);
+        NodePtr reader;
+        NodePtr node = createGraph(&reader, path.c_str());
+        if (!node) {
+            return false;
+        }
+        static const int owner = 0;
+        HydraRender::Request request;
+        if (!cyclesRequest(reader, &owner, &request)) {
+            return false;
+        }
+        request.width = size;
+        request.height = size;
+        HydraRender::Aov deepAov;
+        deepAov.name = CyclesAovs::deepAov();
+        if (opacityOnly) {
+            deepAov.settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
+        }
+        request.aovs.push_back(deepAov);
+        std::string error;
+        const bool ok = HydraRender::render(request, result, &error);
+        EXPECT_TRUE(ok) << error;
+        HydraRender::release(&owner);
+
+        return ok;
+    }
+
+    // The index of channel name in deep's channels, -1 when it has none.
+    static int deepChannel(const HydraDeepBuffer& deep,
+                           const std::string& name)
+    {
+        for (std::size_t c = 0; c < deep.channelNames.size(); ++c) {
+            if (deep.channelNames[c] == name) {
+                return (int)c;
+            }
+        }
+
+        return -1;
+    }
+
+    // The front-to-back composite of pixel's samples in deep: R, G, B and A, or A alone when deep
+    // holds no colour.
+    static std::array<double, 4> flattenDeep(const HydraDeepBuffer& deep,
+                                             std::size_t pixel)
+    {
+        std::array<double, 4> out = { 0., 0., 0., 0. };
+        const int channels[4] = { deepChannel(deep, "R"), deepChannel(deep, "G"), deepChannel(deep, "B"), deepChannel(deep, "A") };
+        const int z = deepChannel(deep, "Z");
+        const std::uint64_t offset = deep.samples->offsets[pixel];
+        const std::uint32_t count = deep.samples->sampleCounts[pixel];
+        std::vector<std::uint64_t> order;
+        for (std::uint32_t s = 0; s < count; ++s) {
+            order.push_back(offset + s);
+        }
+        std::stable_sort(order.begin(), order.end(), [&deep, z](std::uint64_t a, std::uint64_t b) {
+            return deep.samples->channels[z][a] < deep.samples->channels[z][b];
+        });
+        for (const std::uint64_t i : order) {
+            const double transmitted = 1. - out[3];
+            for (int c = 0; c < 4; ++c) {
+                if (channels[c] >= 0) {
+                    out[c] += transmitted * deep.samples->channels[channels[c]][i];
+                }
+            }
+        }
+
+        return out;
+    }
+
+    // The largest difference of a channel between the flattened deep and the colour over the frame.
+    static double flattenError(const HydraRender::Result& result,
+                               bool alphaOnly)
+    {
+        double worst = 0.;
+        const std::size_t pixels = (std::size_t)result.deep.width * result.deep.height;
+        for (std::size_t p = 0; p < pixels; ++p) {
+            const std::array<double, 4> flat = flattenDeep(result.deep, p);
+            for (int c = alphaOnly ? 3 : 0; c < 4; ++c) {
+                worst = std::max(worst, std::abs(flat[c] - (double)result.rgba[p * 4 + c]));
+            }
+        }
+
+        return worst;
+    }
 };
+
+namespace {
+// count cards of opacity, presence, step apart in depth with the first at z = 3, covering the centre
+// of /World/Cam's view, each a colour of its own; Cycles' grey world lights them.
+std::string
+stackedCardsScene(int count,
+                  double opacity,
+                  double step)
+{
+    std::string text = "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n    def Scope \"Looks\"\n    {\n";
+    for (int i = 0; i < count; ++i) {
+        const std::string name = "Look" + std::to_string(i);
+        const double r = 0.1 + 0.8 * (double)(i % 3) / 2.;
+        const double g = 0.1 + 0.8 * (double)((i / 3) % 3) / 2.;
+        const double b = 0.1 + 0.8 * (double)(i % 2);
+        text += "        def Material \"" + name + "\"\n        {\n"
+                                                   "            token outputs:surface.connect = </World/Looks/"
+            + name + "/Surface.outputs:surface>\n"
+                     "            def Shader \"Surface\"\n            {\n"
+                     "                uniform token info:id = \"UsdPreviewSurface\"\n"
+                     "                color3f inputs:diffuseColor = ("
+            + std::to_string(r) + ", " + std::to_string(g) + ", " + std::to_string(b) + ")\n"
+                                                                                        "                float inputs:opacity = "
+            + std::to_string(opacity) + "\n"
+                                        "                token inputs:opacityMode = \"presence\"\n"
+                                        "                token outputs:surface\n            }\n        }\n";
+    }
+    text += "    }\n";
+    for (int i = 0; i < count; ++i) {
+        const std::string z = std::to_string(3. - step * i);
+        text += "    def Mesh \"Card" + std::to_string(i) + "\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                                            "        int[] faceVertexCounts = [4]\n        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                                            "        point3f[] points = [(-1, -1, "
+            + z + "), (1, -1, " + z + "), (1, 1, " + z + "), (-1, 1, " + z + ")]\n"
+                                                                             "        uniform token subdivisionScheme = \"none\"\n        uniform bool doubleSided = 1\n"
+                                                                             "        rel material:binding = </World/Looks/Look"
+            + std::to_string(i) + ">\n    }\n";
+    }
+    text += "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
+            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+
+    return text;
+}
+
+// Two half-transparent cards a unit apart in depth that overlap over the middle of /World/Cam's
+// view, the front one reaching further left and the back one further right.
+std::string
+overlappingCardsScene()
+{
+    std::string text = "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n"
+                       "    def Material \"Look\"\n    {\n"
+                       "        token outputs:surface.connect = </World/Look/Surface.outputs:surface>\n"
+                       "        def Shader \"Surface\"\n        {\n"
+                       "            uniform token info:id = \"UsdPreviewSurface\"\n"
+                       "            color3f inputs:diffuseColor = (0.5, 0.5, 0.5)\n"
+                       "            float inputs:opacity = 0.5\n"
+                       "            token inputs:opacityMode = \"presence\"\n"
+                       "            token outputs:surface\n        }\n    }\n";
+    const struct {
+        const char* name;
+        const char* left;
+        const char* right;
+        const char* z;
+    } cards[] = { { "Front", "-1.5", "0.5", "1" }, { "Back", "-0.5", "1.5", "0" } };
+    for (const auto& card : cards) {
+        const std::string l = card.left;
+        const std::string r = card.right;
+        const std::string z = card.z;
+        text += std::string("    def Mesh \"") + card.name + "\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                                             "        int[] faceVertexCounts = [4]\n        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                                             "        point3f[] points = [("
+            + l + ", -1, " + z + "), (" + r + ", -1, " + z + "), (" + r + ", 1, " + z + "), (" + l + ", 1, " + z + ")]\n"
+                                                                                                                   "        uniform token subdivisionScheme = \"none\"\n        uniform bool doubleSided = 1\n"
+                                                                                                                   "        rel material:binding = </World/Look>\n    }\n";
+    }
+    text += "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
+            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+
+    return text;
+}
+} // anon namespace
 
 // Cycles' deep output holds colour, alpha and both depths, a sample for each card and the sphere.
 TEST_F(USDRenderCyclesDeepTest, DeepOutputHasColourAlphaAndDepths)
@@ -3674,4 +3873,350 @@ TEST_F(USDRenderCyclesDeepTest, DeepMaxSamplesCapsEveryPixel)
         EXPECT_LE(counts[i], 2u) << "pixel " << (i % kSize) << "," << (i / kSize);
     }
     EXPECT_EQ(2u, centreCount(*capped));
+}
+
+// At Cycles' default Deep Working Samples, 16, the deep buffers of a 256x256 frame hold 16 slots of
+// 32 bytes a pixel and its sample count.
+TEST_F(USDRenderCyclesDeepTest, DeepBuffersAreBoundedByTheWorkingSamples)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    const int size = 256;
+    HydraRender::Result result;
+    ASSERT_TRUE(renderDeepResult(deepCardsScene(), size, std::map<std::string, PXR_NS::VtValue>(), false, &result));
+    ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
+    const std::int64_t pixels = (std::int64_t)size * size;
+    EXPECT_GT(result.trace.deepBytes, 0);
+    EXPECT_LE(result.trace.deepBytes, pixels * (16 * 32 + (std::int64_t)sizeof(std::uint32_t)));
+}
+
+// Forty cards over a pixel, more than its 16 working samples, still flatten to the colour: a path
+// past the last free slot joins the nearest one, its light and coverage with it.
+TEST_F(USDRenderCyclesDeepTest, FortyCardsFlattenToTheColour)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::Result result;
+    ASSERT_TRUE(renderDeepResult(stackedCardsScene(40, 0.05, 0.2), kSize, std::map<std::string, PXR_NS::VtValue>(), false, &result));
+    ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
+    ASSERT_EQ((std::size_t)kSize * kSize * 4, result.rgba.size());
+    EXPECT_GT(result.deep.samples->sampleCounts[pixelIndex(kDeepCentre, kDeepCentre)], 8u);
+    EXPECT_LE(flattenError(result, false), 1e-3);
+}
+
+// Deep buffers that cannot be allocated leave the flat render and fail the deep AOV with the reason.
+TEST_F(USDRenderCyclesDeepTest, DeepBuffersThatDoNotFitFailTheDeepAov)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    std::map<std::string, PXR_NS::VtValue> settings;
+    settings["cycles:film:deep_max_samples"] = PXR_NS::VtValue(1 << 30);
+    HydraRender::Result result;
+    ASSERT_TRUE(renderDeepResult(deepCardsScene(), kSize, settings, false, &result));
+    EXPECT_FALSE(result.deep.valid());
+    EXPECT_NE(std::string::npos, result.deepFailure.find("Cycles could not render deep samples")) << result.deepFailure;
+    EXPECT_EQ(0, result.trace.deepBytes);
+}
+
+// With the denoiser off, the flattened deep output is the colour pass, and the deep AOV's own
+// pixels are that flatten.
+TEST_F(USDRenderCyclesDeepTest, DeepFlattensToTheColourAndItsPixelsAreTheFlatten)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::Result result;
+    ASSERT_TRUE(renderDeepResult(deepCardsScene(), kSize, std::map<std::string, PXR_NS::VtValue>(), false, &result));
+    ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    ASSERT_EQ(pixels * 4, result.rgba.size());
+    EXPECT_LE(flattenError(result, false), 1e-3);
+
+    ASSERT_EQ(pixels * 4, result.deepFlat.size());
+    std::size_t covered = 0;
+    double worst = 0.;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const std::array<double, 4> flat = flattenDeep(result.deep, p);
+        covered += (result.deepFlat[p * 4 + 3] > 0.f) ? 1 : 0;
+        for (int c = 0; c < 4; ++c) {
+            worst = std::max(worst, std::abs(flat[c] - (double)result.deepFlat[p * 4 + c]));
+        }
+    }
+    EXPECT_GT(covered, pixels / 8);
+    EXPECT_LE(worst, 1e-4);
+}
+
+// Where two cards overlap, the deep output gives a sample for each, with the primId the flat primId
+// gives that card where it is alone.
+TEST_F(USDRenderCyclesDeepTest, OverlappingCardsGiveTheirOwnPrimIds)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::Result result;
+    ASSERT_TRUE(renderDeepResult(overlappingCardsScene(), kSize, std::map<std::string, PXR_NS::VtValue>(), false, &result));
+    ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
+    const int primId = deepChannel(result.deep, "primId.id");
+    ASSERT_GE(primId, 0);
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    ASSERT_EQ(pixels, result.primId.size());
+
+    std::set<std::uint32_t> flatIds;
+    for (float value : result.primId) {
+        if (bitsOf(value) != 0u) {
+            flatIds.insert(bitsOf(value));
+        }
+    }
+    ASSERT_EQ(2u, flatIds.size());
+
+    std::size_t alone = 0;
+    std::size_t overlapping = 0;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const std::uint64_t offset = result.deep.samples->offsets[p];
+        const std::uint32_t count = result.deep.samples->sampleCounts[p];
+        std::set<std::uint32_t> deepIds;
+        for (std::uint32_t s = 0; s < count; ++s) {
+            deepIds.insert(bitsOf(result.deep.samples->channels[(std::size_t)primId][offset + s]));
+        }
+        const int x = (int)(p % kSize);
+        const int y = (int)(p / kSize);
+        bool interior = (x > 0) && (y > 0) && (x < kSize - 1) && (y < kSize - 1) && (bitsOf(result.primId[p]) != 0u);
+        for (int d = 0; interior && (d < 4); ++d) {
+            const std::size_t q = (std::size_t)((y + (d == 2) - (d == 3)) * kSize + x + (d == 0) - (d == 1));
+            interior = bitsOf(result.primId[q]) == bitsOf(result.primId[p]);
+        }
+        if ((count == 1) && interior) {
+            EXPECT_EQ(bitsOf(result.primId[p]), *deepIds.begin()) << "pixel " << p;
+            alone += 1;
+        } else if (count == 2) {
+            EXPECT_EQ(flatIds, deepIds) << "pixel " << p;
+            overlapping += 1;
+        }
+    }
+    EXPECT_GT(alone, pixels / 16);
+    EXPECT_GT(overlapping, pixels / 16);
+}
+
+// Opacity Only hands out Z, ZBack and A alone, from a smaller slab, with the alpha Full has.
+TEST_F(USDRenderCyclesDeepTest, OpacityOnlyKeepsTheAlphaOfFullInLessMemory)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::Result full;
+    ASSERT_TRUE(renderDeepResult(deepCardsScene(), kSize, std::map<std::string, PXR_NS::VtValue>(), false, &full));
+    ASSERT_TRUE(full.deep.valid()) << full.deepFailure;
+    HydraRender::Result opacity;
+    ASSERT_TRUE(renderDeepResult(deepCardsScene(), kSize, std::map<std::string, PXR_NS::VtValue>(), true, &opacity));
+    ASSERT_TRUE(opacity.deep.valid()) << opacity.deepFailure;
+
+    EXPECT_EQ((std::set<std::string> { "A", "Z", "ZBack" }), std::set<std::string>(opacity.deep.channelNames.begin(), opacity.deep.channelNames.end()));
+    EXPECT_EQ(opacity.deep.channelNames.size(), (std::size_t)3);
+
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    std::size_t covered = 0;
+    double worst = 0.;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const double fullAlpha = flattenDeep(full.deep, p)[3];
+        covered += (fullAlpha > 0.) ? 1 : 0;
+        worst = std::max(worst, std::abs(flattenDeep(opacity.deep, p)[3] - fullAlpha));
+    }
+    EXPECT_GT(covered, pixels / 8);
+    EXPECT_LE(worst, 1e-4);
+
+    EXPECT_GT(opacity.trace.deepBytes, 0);
+    EXPECT_LT(opacity.trace.deepBytes, full.trace.deepBytes);
+}
+
+namespace {
+// An absorbing, emitting fog of density 0.5 (it scatters nothing, so lighting plays no part) filling
+// a box over the whole of /World/Cam's view from z = 1 back to z = back, a homogeneous volume.
+std::string
+fogBoxScene(double back)
+{
+    const std::string middle = std::to_string((1. + back) / 2.);
+    const std::string half = std::to_string((1. - back) / 2.);
+
+    return "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n"
+           "    def Material \"Fog\"\n    {\n"
+           "        token outputs:cycles:volume.connect = </World/Fog/Volume.outputs:volume>\n"
+           "        def Shader \"Volume\"\n        {\n"
+           "            uniform token info:id = \"cycles_principled_volume\"\n"
+           "            float inputs:density = 0.5\n"
+           "            color3f inputs:color = (0, 0, 0)\n"
+           "            color3f inputs:absorption_color = (0, 0, 0)\n"
+           "            float inputs:emission_strength = 1\n"
+           "            color3f inputs:emission_color = (1, 0.5, 0.25)\n"
+           "            token outputs:volume\n        }\n    }\n"
+           "    def Cube \"Box\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+           "        double size = 2\n"
+           "        double3 xformOp:translate = (0, 0, "
+        + middle + ")\n"
+                   "        float3 xformOp:scale = (4, 4, "
+        + half + ")\n"
+                 "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:scale\"]\n"
+                 "        rel material:binding = </World/Fog>\n    }\n"
+                 "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
+                 "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+}
+
+// volume-sphere.0001.vdb's density, a sphere of radius 0.5 at x = -0.625 on the z = 0 plane, seen
+// from z = 10.
+std::string
+vdbFogScene()
+{
+    return "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n"
+           "    def Volume \"Smoke\"\n    {\n"
+           "        rel field:density = </World/Smoke/density>\n"
+           "        def OpenVDBAsset \"density\"\n        {\n"
+           "            asset filePath = @" NATRON_TESTS_FIXTURES_DIR "/volume-sphere.0001.vdb@\n"
+           "            token fieldName = \"density\"\n        }\n    }\n"
+           "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
+           "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+}
+
+// The renderer settings that leave the background out of the colour and of the deep samples.
+std::map<std::string, PXR_NS::VtValue>
+transparentFilm()
+{
+    std::map<std::string, PXR_NS::VtValue> settings;
+    settings["cycles:background:transparent"] = PXR_NS::VtValue(true);
+
+    return settings;
+}
+
+// The volume samples of pixel in deep: its samples whose ZBack lies behind their Z, as Z, ZBack.
+std::vector<std::pair<float, float>>
+volumeSamples(const HydraDeepBuffer& deep,
+              int zChannel,
+              int zBackChannel,
+              std::size_t pixel)
+{
+    std::vector<std::pair<float, float>> out;
+    const std::uint64_t offset = deep.samples->offsets[pixel];
+    for (std::uint32_t s = 0; s < deep.samples->sampleCounts[pixel]; ++s) {
+        const float z = deep.samples->channels[zChannel][offset + s];
+        const float zBack = deep.samples->channels[zBackChannel][offset + s];
+        if (zBack > z + 1e-3f) {
+            out.push_back(std::make_pair(z, zBack));
+        }
+    }
+
+    return out;
+}
+} // anon namespace
+
+// A fog box is one sample a pixel, from where the camera ray enters it to where it leaves, that
+// flattens to the colour.
+TEST_F(USDRenderCyclesDeepTest, AFogBoxIsASegmentFromItsEntryToItsExit)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::Result result;
+    ASSERT_TRUE(renderDeepResult(fogBoxScene(-1.), kSize, transparentFilm(), false, &result));
+    ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
+    const int z = deepChannel(result.deep, "Z");
+    const int zBack = deepChannel(result.deep, "ZBack");
+    ASSERT_TRUE(z >= 0 && zBack >= 0);
+
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const std::vector<std::pair<float, float>> segments = volumeSamples(result.deep, z, zBack, p);
+        ASSERT_EQ((std::size_t)1, segments.size()) << "pixel " << p;
+        EXPECT_NEAR(9., segments[0].first, 1e-2) << "pixel " << p;
+        EXPECT_NEAR(11., segments[0].second, 1e-2) << "pixel " << p;
+        EXPECT_NEAR(1. - std::exp(-1.), flattenDeep(result.deep, p)[3], 1e-3) << "pixel " << p;
+    }
+    EXPECT_LE(flattenError(result, false), 1e-3);
+}
+
+// A VDB fog gives segment samples where the camera sees its sphere, within the sphere's depths.
+TEST_F(USDRenderCyclesDeepTest, AVdbFogGivesSegments)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::Result result;
+    ASSERT_TRUE(renderDeepResult(vdbFogScene(), kSize, transparentFilm(), false, &result));
+    ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
+    const int z = deepChannel(result.deep, "Z");
+    const int zBack = deepChannel(result.deep, "ZBack");
+    ASSERT_TRUE(z >= 0 && zBack >= 0);
+
+    int withSegments = 0;
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        const std::vector<std::pair<float, float>> segments = volumeSamples(result.deep, z, zBack, p);
+        withSegments += segments.empty() ? 0 : 1;
+        for (const std::pair<float, float>& segment : segments) {
+            EXPECT_GE(segment.first, 9.3f) << "pixel " << p;
+            EXPECT_LE(segment.second, 10.7f) << "pixel " << p;
+        }
+    }
+    EXPECT_GT(withSegments, 10);
+}
+
+// An opaque card at z = 0 holding out the fog box, as DeepMerge's Holdout does (the OpenEXR split of
+// a volume sample: the part in front of the card keeps 1 - (1 - alpha)^fraction of its alpha and its
+// colour in the same ratio), gives what Cycles renders of the box cut at the card.
+TEST_F(USDRenderCyclesDeepTest, AFogHeldOutByACardMatchesTheFogInFrontOfIt)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    HydraRender::Result deep;
+    ASSERT_TRUE(renderDeepResult(fogBoxScene(-1.), kSize, transparentFilm(), false, &deep));
+    ASSERT_TRUE(deep.deep.valid()) << deep.deepFailure;
+    HydraRender::Result cut;
+    ASSERT_TRUE(renderDeepResult(fogBoxScene(0.), kSize, transparentFilm(), false, &cut));
+    const int z = deepChannel(deep.deep, "Z");
+    const int zBack = deepChannel(deep.deep, "ZBack");
+    const int channels[4] = { deepChannel(deep.deep, "R"), deepChannel(deep.deep, "G"), deepChannel(deep.deep, "B"), deepChannel(deep.deep, "A") };
+    ASSERT_TRUE(z >= 0 && zBack >= 0 && channels[0] >= 0 && channels[3] >= 0);
+    const double cardDepth = 10.;
+
+    const std::size_t pixels = (std::size_t)kSize * kSize;
+    double worst = 0.;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        std::vector<std::array<double, 6>> samples;
+        const std::uint64_t offset = deep.deep.samples->offsets[p];
+        for (std::uint32_t s = 0; s < deep.deep.samples->sampleCounts[p]; ++s) {
+            std::array<double, 6> sample;
+            sample[0] = deep.deep.samples->channels[z][offset + s];
+            sample[1] = deep.deep.samples->channels[zBack][offset + s];
+            for (int c = 0; c < 4; ++c) {
+                sample[2 + c] = deep.deep.samples->channels[channels[c]][offset + s];
+            }
+            samples.push_back(sample);
+        }
+        std::sort(samples.begin(), samples.end());
+        std::array<double, 4> held = { 0., 0., 0., 0. };
+        for (std::array<double, 6>& sample : samples) {
+            if (sample[0] >= cardDepth) {
+                continue;
+            }
+            if (sample[1] > cardDepth) {
+                const double alpha = sample[5];
+                const double fraction = (cardDepth - sample[0]) / (sample[1] - sample[0]);
+                const double kept = (alpha >= 1.) ? 1. : 1. - std::pow(1. - alpha, fraction);
+                const double scale = (alpha > 0.) ? kept / alpha : fraction;
+                for (int c = 0; c < 4; ++c) {
+                    sample[2 + c] *= scale;
+                }
+            }
+            const double transmitted = 1. - held[3];
+            for (int c = 0; c < 4; ++c) {
+                held[c] += transmitted * sample[2 + c];
+            }
+        }
+        for (int c = 0; c < 4; ++c) {
+            worst = std::max(worst, std::abs(held[c] - (double)cut.rgba[p * 4 + c]));
+        }
+    }
+    EXPECT_GT(cut.rgba[(pixels / 2) * 4 + 3], 0.3f);
+    EXPECT_LE(worst, 2e-3);
 }

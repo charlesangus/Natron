@@ -22,6 +22,8 @@
 
 #include "Global/Macros.h"
 
+#include "Engine/EngineFwd.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -79,9 +81,37 @@ extern const char* const kPhotoTemplateImagePlaceholder;
 std::string createTake(const std::string& imagePath, const std::string& takeName, const std::string& templatePath, TakeName* created = nullptr);
 
 /// As above for a catalog image, starting from the Photo Default Template preference, and then
-/// records a named take's row with latest_version 1. The file stays on disk when the catalog
+/// records the take's row (the main take's has an empty name) with latest_version 1. The file stays on disk when the catalog
 /// refuses the row (a rescan finds it).
 std::string createTake(PhotoCatalog& catalog, std::int64_t imageId, const std::string& takeName, TakeName* created = nullptr);
+
+/// Whether path is a take's project file for an image that exists beside it: the file name must
+/// parse (TakeName::parse) against the files of its folder, longest image name first. Reads the
+/// folder only when the name already ends in a version and ".ntpz".
+bool parseTakeProjectFile(const std::string& path, TakeName* take);
+
+/// Opens the latest version of a take of imagePath as the current project through
+/// AppInstance::loadProject, so the usual prompt for a modified project applies, and marks the
+/// opened instance (app itself, or the new window the GUI opens) as that take; the catalog app
+/// holds goes with it. An empty take is the main take. *opened receives the instance, null on
+/// failure. Call from the main thread.
+std::string openTake(const AppInstancePtr& app, const std::string& imagePath, const std::string& take, AppInstancePtr* opened = nullptr);
+
+/// Writes the open take's project to its current version file, then records it (recordTakeSaved).
+std::string saveTake(const AppInstancePtr& app);
+
+/// Writes the open take's project to the next version number that has no file, skipping numbers
+/// that exist, makes that version current and records it. *saved receives the new name.
+std::string versionUpTake(const AppInstancePtr& app, TakeName* saved = nullptr);
+
+/// Starts the named take of the open take's image at version 1 from the open project, which then
+/// becomes that take. takeName must be a valid take name and the take must not exist yet.
+std::string saveAsTake(const AppInstancePtr& app, const std::string& takeName, TakeName* saved = nullptr);
+
+/// Keeps the catalog app holds in step with a save of take: sets the take's latest_version to the
+/// highest version on disk (at least take.version) and clears its thumbnails. Does nothing, and
+/// succeeds, when app holds no open catalog or the catalog does not hold the image.
+std::string recordTakeSaved(const AppInstancePtr& app, const TakeName& take);
 
 NATRON_NAMESPACE_EXIT
 

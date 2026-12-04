@@ -30,6 +30,7 @@
 #include <atomic>
 #include <cassert>
 #include <cstring> // strlen
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <list>
@@ -88,6 +89,7 @@ CLANG_DIAG_ON(unknown-pragmas)
 #include "Engine/Nodes/Merge/Switch.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
 #include "Engine/OutputSchedulerThread.h"
+#include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Plugin.h"
 #include "Engine/ProcessHandler.h"
 #include "Engine/Project.h"
@@ -269,6 +271,9 @@ public:
     std::map<std::string, KnobIWPtr> pythonProjectParams;
 
     bool quitRequested = false; //< quit() or quitNow() has been called, main thread only
+
+    std::unique_ptr<TakeName> currentTake;
+    std::shared_ptr<PhotoCatalog> photoCatalog;
 
     AppInstancePrivate(int appID,
                        AppInstance* app)
@@ -2931,6 +2936,44 @@ AppInstance::loadProject(const std::string& filename)
     project->resetProject();
 
     return AppInstancePtr();
+}
+
+bool
+AppInstance::getCurrentTake(TakeName* take) const
+{
+    const ProjectPtr project = getProject();
+    if (!project) {
+        return false;
+    }
+    const std::string file = (project->getProjectPath() + project->getProjectFilename()).toStdString();
+    if (file.empty()) {
+        return false;
+    }
+    if (_imp->currentTake && std::filesystem::path(_imp->currentTake->format()).lexically_normal() == std::filesystem::path(file).lexically_normal()) {
+        *take = *_imp->currentTake;
+
+        return true;
+    }
+
+    return parseTakeProjectFile(file, take);
+}
+
+void
+AppInstance::setCurrentTake(const TakeName& take)
+{
+    _imp->currentTake.reset(new TakeName(take));
+}
+
+std::shared_ptr<PhotoCatalog>
+AppInstance::getPhotoCatalog() const
+{
+    return _imp->photoCatalog;
+}
+
+void
+AppInstance::setPhotoCatalog(const std::shared_ptr<PhotoCatalog>& catalog)
+{
+    _imp->photoCatalog = catalog;
 }
 
 ///Close the current project but keep the window

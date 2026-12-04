@@ -53,6 +53,8 @@
 NATRON_NAMESPACE_ENTER
 
 struct AppInstancePrivate;
+struct TakeName;
+class PhotoCatalog;
 
 /**
  * @brief The Natron build that saved the project being loaded, -1 and empty strings for what
@@ -628,6 +630,21 @@ public:
     virtual bool save(const std::string& filename);
     virtual bool saveAs(const std::string& filename);
     virtual AppInstancePtr loadProject(const std::string& filename);
+
+    /**
+     * @brief Whether the open project is a photo take: the one openTake() or a take save set, as long as it
+     * still names the project's file, or else whatever the project's file name and the image beside it
+     * say (see parseTakeProjectFile()). Main thread only.
+     **/
+    bool getCurrentTake(TakeName* take) const;
+    void setCurrentTake(const TakeName& take);
+
+    /**
+     * @brief The open photo catalog that take saves keep in step, null when none is open. The Library
+     * panel sets it. Main thread only.
+     **/
+    std::shared_ptr<PhotoCatalog> getPhotoCatalog() const;
+    void setPhotoCatalog(const std::shared_ptr<PhotoCatalog>& catalog);
 
     ///Close the current project but keep the window
     virtual bool resetProject();

@@ -1804,9 +1804,6 @@ PhotoCatalog::setTakeLatestVersion(std::int64_t imageId, const std::string& take
     if (takeId) {
         *takeId = 0;
     }
-    if (takeName.empty()) {
-        return std::string();
-    }
     if (latestVersion < 0) {
         return "A take version cannot be negative";
     }
@@ -1848,6 +1845,53 @@ PhotoCatalog::setTakeLatestVersion(std::int64_t imageId, const std::string& take
     lease.release();
     notify(change);
     return std::string();
+}
+
+std::string
+PhotoCatalog::imageIdForPath(const std::string& path, std::int64_t* imageId)
+{
+    *imageId = 0;
+    const std::size_t slash = path.find_last_of('/');
+    if (slash == std::string::npos) {
+        return std::string();
+    }
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement select(_db, "SELECT i.id FROM images i JOIN folders f ON f.id = i.folder_id WHERE f.path = ?1 AND i.filename = ?2");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindText(1, path.substr(0, slash));
+    select.bindText(2, path.substr(slash + 1));
+    if (select.step()) {
+        *imageId = select.columnInt(0);
+    }
+    return select.error();
+}
+
+std::string
+PhotoCatalog::invalidateTakeThumbnails(std::int64_t imageId, const std::string& takeName)
+{
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement remove(_db, "DELETE FROM thumbnails WHERE image_id = ?1 AND take_id IN (SELECT id FROM takes WHERE image_id = ?1 AND name = ?2)");
+    if (!remove.ok()) {
+        return "Cannot edit the photo catalog: " + remove.error();
+    }
+    remove.bindInt(1, imageId);
+    remove.bindText(2, takeName);
+    remove.step();
+    return remove.error();
 }
 
 NATRON_NAMESPACE_EXIT

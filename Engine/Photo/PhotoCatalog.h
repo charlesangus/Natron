@@ -260,9 +260,17 @@ public:
 
     /// Records that the named take of an image has files up to latestVersion: adds the row, or
     /// sets latest_version of the existing one and leaves its rating, pick and label. The main
-    /// take (an empty name) has no row. Notifies an eImage change of eFieldTakes for the image.
+    /// take is the row with an empty name. Notifies an eImage change of eFieldTakes for the image.
     /// *takeId, when given, receives the row's id.
     std::string setTakeLatestVersion(std::int64_t imageId, const std::string& takeName, int latestVersion, std::int64_t* takeId = nullptr);
+
+    /// The id of the image whose file is at path (absolute, in the catalog's canonical folder
+    /// form); 0 in *imageId, and no error, when the catalog does not hold it.
+    std::string imageIdForPath(const std::string& path, std::int64_t* imageId);
+
+    /// Drops the cached thumbnails of a take, so the next request renders from its latest
+    /// version. A take with no row or no thumbnails is not an error.
+    std::string invalidateTakeThumbnails(std::int64_t imageId, const std::string& takeName);
 
 private:
     struct KeywordLinker;

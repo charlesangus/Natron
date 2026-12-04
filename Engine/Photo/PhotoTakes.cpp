@@ -408,4 +408,173 @@ createTake(PhotoCatalog& catalog, std::int64_t imageId, const std::string& takeN
     return catalog.setTakeLatestVersion(imageId, takeName, 1);
 }
 
+bool
+parseTakeProjectFile(const std::string& path, TakeName* take)
+{
+    namespace fs = std::filesystem;
+    TakeName shape;
+    if (!TakeName::parse(path, std::vector<std::string>(), &shape)) {
+        return false;
+    }
+    const fs::path dir = fs::path(path).parent_path();
+    std::vector<std::string> names;
+    std::error_code ec;
+    for (fs::directory_iterator it(dir.empty() ? fs::path(".") : dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code fec;
+        const std::string name = it->path().filename().string();
+        if (it->is_regular_file(fec) && (name.size() < 5 || name.compare(name.size() - 5, 5, kProjectExtension) != 0)) {
+            names.push_back(name);
+        }
+    }
+    if (names.empty()) {
+        return false;
+    }
+    return TakeName::parse(path, names, take);
+}
+
+namespace {
+std::string
+recordedPathOf(const std::string& imagePath)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path image(imagePath);
+    const fs::path dir = fs::weakly_canonical(image.parent_path(), ec);
+    return ec ? imagePath : (dir / image.filename()).string();
+}
+
+int
+latestOnDisk(const TakeName& take)
+{
+    int latest = take.version;
+    for (const TakeVersions& tv : listTakes(take.imagePath)) {
+        if (tv.take == take.take && !tv.versions.empty()) {
+            latest = std::max(latest, tv.versions.back());
+        }
+    }
+    return latest;
+}
+
+std::string
+writeTake(const AppInstancePtr& app, const TakeName& name)
+{
+    namespace fs = std::filesystem;
+    const fs::path file(name.format());
+    const std::string dir = file.parent_path().string() + "/";
+    QString savedPath;
+    std::error_code ec;
+    if (!app->getProject()->saveProject(QString::fromStdString(dir), QString::fromStdString(file.filename().string()), &savedPath) || !fs::exists(file, ec)) {
+        return "Cannot save " + file.string();
+    }
+    app->setCurrentTake(name);
+
+    return recordTakeSaved(app, name);
+}
+} // namespace
+
+std::string
+recordTakeSaved(const AppInstancePtr& app, const TakeName& take)
+{
+    const std::shared_ptr<PhotoCatalog> catalog = app->getPhotoCatalog();
+    if (!catalog || !catalog->isOpen()) {
+        return std::string();
+    }
+    std::int64_t imageId = 0;
+    std::string error = catalog->imageIdForPath(recordedPathOf(take.imagePath), &imageId);
+    if (!error.empty() || imageId == 0) {
+        return error;
+    }
+    error = catalog->setTakeLatestVersion(imageId, take.take, latestOnDisk(take));
+    if (!error.empty()) {
+        return error;
+    }
+    return catalog->invalidateTakeThumbnails(imageId, take.take);
+}
+
+std::string
+openTake(const AppInstancePtr& app, const std::string& imagePath, const std::string& take, AppInstancePtr* opened)
+{
+    namespace fs = std::filesystem;
+    if (opened) {
+        opened->reset();
+    }
+    std::error_code ec;
+    TakeName name;
+    name.imagePath = fs::absolute(fs::path(imagePath), ec).string();
+    name.take = take;
+    for (const TakeVersions& tv : listTakes(name.imagePath)) {
+        if (tv.take == take && !tv.versions.empty()) {
+            name.version = tv.versions.back();
+        }
+    }
+    if (name.version < 1) {
+        return std::string(take.empty() ? "The image" : "The take") + " has no project beside " + imagePath;
+    }
+    const AppInstancePtr result = app->loadProject(name.format());
+    if (!result) {
+        return "Cannot open " + name.format();
+    }
+    result->setCurrentTake(name);
+    if (result != app) {
+        result->setPhotoCatalog(app->getPhotoCatalog());
+    }
+    if (opened) {
+        *opened = result;
+    }
+    return std::string();
+}
+
+std::string
+saveTake(const AppInstancePtr& app)
+{
+    TakeName name;
+    if (!app->getCurrentTake(&name)) {
+        return "The open project is not a photo take";
+    }
+    return writeTake(app, name);
+}
+
+std::string
+versionUpTake(const AppInstancePtr& app, TakeName* saved)
+{
+    namespace fs = std::filesystem;
+    TakeName name;
+    if (!app->getCurrentTake(&name)) {
+        return "The open project is not a photo take";
+    }
+    std::error_code ec;
+    do {
+        ++name.version;
+    } while (fs::exists(name.format(), ec));
+    const std::string error = writeTake(app, name);
+    if (error.empty() && saved) {
+        *saved = name;
+    }
+    return error;
+}
+
+std::string
+saveAsTake(const AppInstancePtr& app, const std::string& takeName, TakeName* saved)
+{
+    TakeName name;
+    if (!app->getCurrentTake(&name)) {
+        return "The open project is not a photo take";
+    }
+    if (!TakeName::isValidTakeName(takeName)) {
+        return "\"" + takeName + "\" is not a take name: use letters, digits, _ and -, and not v followed by digits";
+    }
+    for (const TakeVersions& tv : listTakes(name.imagePath)) {
+        if (tv.take == takeName) {
+            return "The take \"" + takeName + "\" already exists";
+        }
+    }
+    name.take = takeName;
+    name.version = 1;
+    const std::string error = writeTake(app, name);
+    if (error.empty() && saved) {
+        *saved = name;
+    }
+    return error;
+}
+
 NATRON_NAMESPACE_EXIT

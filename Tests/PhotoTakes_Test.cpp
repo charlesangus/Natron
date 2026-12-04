@@ -36,6 +36,8 @@
 #include <QString>
 #include <QTemporaryDir>
 
+#include <sqlite3.h>
+
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
@@ -46,6 +48,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/Photo/PhotoCatalog.h"
 #include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Project.h"
 
@@ -114,6 +117,39 @@ protected:
     static std::string readerFile(const NodePtr& node)
     {
         return dynamic_cast<KnobFile*>(node->getKnobByName(kOfxImageEffectFileParamName).get())->getValue();
+    }
+
+    static void sqlExec(const std::string& path, const std::string& sql)
+    {
+        sqlite3* db = nullptr;
+        ASSERT_EQ(SQLITE_OK, sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READWRITE, nullptr));
+        EXPECT_EQ(SQLITE_OK, sqlite3_exec(db, sql.c_str(), nullptr, nullptr, nullptr));
+        sqlite3_close(db);
+    }
+
+    static std::vector<std::string> sqlRows(const std::string& path, const std::string& sql)
+    {
+        std::vector<std::string> rows;
+        sqlite3* db = nullptr;
+        if (sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
+            return rows;
+        }
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
+            const int columns = sqlite3_column_count(stmt);
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                std::string row;
+                for (int c = 0; c < columns; ++c) {
+                    const unsigned char* text = sqlite3_column_text(stmt, c);
+                    row += (c ? "|" : "") + std::string(text ? reinterpret_cast<const char*>(text) : "");
+                }
+                rows.push_back(row);
+            }
+        }
+        sqlite3_finalize(stmt);
+        sqlite3_close(db);
+
+        return rows;
     }
 
     std::string writeImage(const QTemporaryDir& dir) const
@@ -320,4 +356,117 @@ TEST_F(TakeFixture, CreateTakeFromTemplateRepointsThePlaceholderRead)
     ASSERT_EQ(1u, outputs.size());
     EXPECT_EQ(std::string("web"), dynamic_cast<KnobString*>(outputs.front()->getKnobByName("purpose").get())->getValue());
     EXPECT_EQ(0u, nodesOf(PLUGINID_NATRON_VIEWER).size());
+}
+
+TEST_F(TakeFixture, OpenVersionUpAndSaveAsTake)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+    ASSERT_EQ(std::string(), createTake(image, "", std::string()));
+
+    TakeName current;
+    EXPECT_FALSE(getApp()->getCurrentTake(&current));
+
+    AppInstancePtr opened;
+    ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
+    ASSERT_TRUE(opened);
+    ASSERT_TRUE(opened->getCurrentTake(&current));
+    EXPECT_EQ("", current.take);
+    EXPECT_EQ(1, current.version);
+
+    TakeName saved;
+    ASSERT_EQ(std::string(), versionUpTake(opened, &saved));
+    EXPECT_EQ(image + ".v002.ntpz", saved.format());
+    EXPECT_TRUE(std::filesystem::exists(image + ".v002.ntpz"));
+    ASSERT_TRUE(opened->getCurrentTake(&current));
+    EXPECT_EQ(2, current.version);
+
+    touch(image + ".v003.ntpz");
+    ASSERT_EQ(std::string(), versionUpTake(opened, &saved));
+    EXPECT_EQ(4, saved.version);
+    EXPECT_TRUE(std::filesystem::exists(image + ".v004.ntpz"));
+
+    EXPECT_NE(std::string(), saveAsTake(opened, "v002"));
+    EXPECT_NE(std::string(), saveAsTake(opened, ""));
+    ASSERT_EQ(std::string(), saveAsTake(opened, "bw", &saved));
+    EXPECT_EQ(image + ".bw.v001.ntpz", saved.format());
+    EXPECT_TRUE(std::filesystem::exists(image + ".bw.v001.ntpz"));
+    ASSERT_TRUE(opened->getCurrentTake(&current));
+    EXPECT_EQ("bw", current.take);
+    EXPECT_EQ(1, current.version);
+    EXPECT_NE(std::string(), saveAsTake(opened, "bw"));
+
+    ASSERT_EQ(std::string(), saveTake(opened));
+    EXPECT_FALSE(std::filesystem::exists(image + ".bw.v002.ntpz"));
+
+    AppInstancePtr reopened;
+    ASSERT_EQ(std::string(), openTake(getApp(), image, "", &reopened));
+    ASSERT_TRUE(reopened->getCurrentTake(&current));
+    EXPECT_EQ(4, current.version);
+}
+
+TEST_F(TakeFixture, TakeIsRecognisedFromItsFileNameAndImage)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = dir.path().toStdString() + "/a.b.png";
+    QImage pixels(8, 8, QImage::Format_RGB32);
+    pixels.save(QString::fromStdString(image));
+    ASSERT_EQ(std::string(), createTake(image, "bw", std::string()));
+
+    ASSERT_TRUE(getApp()->loadProject(image + ".bw.v001.ntpz"));
+    TakeName current;
+    ASSERT_TRUE(getApp()->getCurrentTake(&current));
+    EXPECT_EQ(image, current.imagePath);
+    EXPECT_EQ("bw", current.take);
+    EXPECT_EQ(1, current.version);
+
+    TakeName parsed;
+    EXPECT_FALSE(parseTakeProjectFile(dir.path().toStdString() + "/none.png.v001.ntpz", &parsed));
+}
+
+TEST_F(TakeFixture, TakeSavesKeepTheCatalogInStep)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+    const std::string folder = std::filesystem::canonical(dir.path().toStdString()).string();
+    const std::string catalogPath = folder + "/lib" + PhotoCatalog::extension();
+
+    std::shared_ptr<PhotoCatalog> catalog(new PhotoCatalog);
+    ASSERT_EQ(std::string(), catalog->create(catalogPath));
+    {
+        PhotoCatalog::ImageWriter writer(*catalog);
+        ASSERT_EQ(std::string(), writer.error());
+        PhotoCatalog::ImageRecord record;
+        record.folder = folder;
+        record.filename = "IMG_0001.png";
+        bool inserted = false;
+        ASSERT_EQ(std::string(), writer.begin());
+        ASSERT_EQ(std::string(), writer.insert(record, &inserted));
+        ASSERT_EQ(std::string(), writer.commit());
+        ASSERT_TRUE(inserted);
+    }
+    std::int64_t imageId = 0;
+    ASSERT_EQ(std::string(), catalog->imageIdForPath(folder + "/IMG_0001.png", &imageId));
+    ASSERT_TRUE(imageId != 0);
+
+    ASSERT_EQ(std::string(), createTake(*catalog, imageId, "", nullptr));
+    ASSERT_EQ(std::string(), catalog->close());
+    sqlExec(catalogPath, "INSERT INTO thumbnails (image_id, take_id, long_edge, data) SELECT image_id, id, 256, x'00' FROM takes WHERE name = ''");
+    ASSERT_EQ(std::string(), catalog->open(catalogPath));
+    EXPECT_EQ(std::string(), catalog->setTakeLatestVersion(imageId, "", 1));
+
+    AppInstancePtr opened;
+    getApp()->setPhotoCatalog(catalog);
+    ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
+    TakeName saved;
+    ASSERT_EQ(std::string(), versionUpTake(opened, &saved));
+    ASSERT_EQ(std::string(), saveAsTake(opened, "bw", &saved));
+    ASSERT_EQ(std::string(), catalog->close());
+
+    EXPECT_EQ(std::vector<std::string>({ "|2", "bw|1" }), sqlRows(catalogPath, "SELECT name, latest_version FROM takes ORDER BY name"));
+    EXPECT_EQ(std::vector<std::string>({ "0" }), sqlRows(catalogPath, "SELECT count(*) FROM thumbnails"));
+    getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
 }

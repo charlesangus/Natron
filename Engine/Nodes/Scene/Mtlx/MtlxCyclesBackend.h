@@ -126,6 +126,13 @@ MtlxCyclesValue mtlxCyclesConnected(MtlxCyclesKind kind, const MtlxConnection& c
 MtlxCyclesValue mtlxCyclesInput(const MtlxExpansion& expansion, const std::string& input, MtlxCyclesKind kind);
 
 /**
+ * @brief value, or the constant it reads as when it is connected to a constant node. A nodegraph
+ * that routes a control through a constant node then folds like a literal. 4-wide values are
+ * returned as given.
+ **/
+MtlxCyclesValue mtlxCyclesFolded(const MtlxExpansion& expansion, const MtlxCyclesValue& value);
+
+/**
  * @brief A native node of Cycles node type type (without the "cycles_" prefix).
  **/
 MtlxNode mtlxCyclesNode(const std::string& type);

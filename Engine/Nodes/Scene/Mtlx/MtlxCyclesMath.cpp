@@ -493,7 +493,8 @@ holds(Cmp cmp,
 }
 
 // The comparison is 1 or 0 as a float, which then weighs the two choices. A boolean result is that
-// comparison itself. Cycles' compare treats values within FLT_EPSILON as equal.
+// comparison itself. Equality is neither strict comparison holding, because Cycles' compare node takes
+// an epsilon and MaterialX's equality is exact.
 bool
 expandCompare(MtlxExpansion& e,
               Cmp cmp,
@@ -527,7 +528,8 @@ expandCompare(MtlxExpansion& e,
         picksFirstWhenTrue = false;
         break;
     case Cmp::Equal:
-        test = m.fmath("compare", "test", v1, v2, constant(0.f));
+        test = m.fmath("subtract", "equal", constant(1.f),
+                       m.fmath("maximum", "unequal", m.fmath("less_than", "below", v1, v2), m.fmath("greater_than", "above", v1, v2)));
         break;
     }
     if (booleanResult) {

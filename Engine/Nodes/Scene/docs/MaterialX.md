@@ -195,6 +195,19 @@ approximation note (see Approximations).
 - *disney_principled*: `clearcoat` (a different lobe), `clearcoatGloss` (one minus it),
   `subsurface` (a diffuse blend there, a scattering model in Cycles) and
   `subsurfaceDistance`.
+- *standard_surface* and *open_pbr_surface*: `thin_walled` and `geometry_thin_walled` when
+  driven per pixel.
+- *image*: `layer` (Cycles reads the first layer), `framerange`, `frameoffset` and
+  `frameendaction` (the file is read as one still frame).
+- *burley_diffuse_bsdf*: `roughness` (Cycles' rough diffuse is Oren-Nayar).
+
+A `thin_walled` input (`geometry_thin_walled` on open_pbr_surface) is a fixed switch in the
+Principled BSDF. A constant, or a constant node, is honoured; a per-pixel value keeps the
+default and gets the approximation note. The other control inputs of the surface shaders
+(`useSpecularWorkflow`, `opacityThreshold`, `alpha_mode`, `alpha_cutoff`) may be connected.
+
+The parity check over the translated nodes (`MtlxParityCyclesTest`) runs a curated sweep by
+default. Set `NATRON_MTLX_PARITY_FULL=1` to run every variant; that takes about twice as long.
 
 ### MoonRay
 

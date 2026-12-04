@@ -98,8 +98,8 @@ standardSurfaceTable()
         { "thin_film_IOR", "thin_film_ior", Kind::Float, Conversion::Direct, "", false },
         { "emission", "emission_strength", Kind::Float, Conversion::Direct, "", false },
         { "emission_color", "emission_color", Kind::Colour3, Conversion::Direct, "", false },
-        { "opacity", "alpha", Kind::Colour3, Conversion::Computed, "the channels' average; a coloured opacity cannot be kept", false },
-        { "thin_walled", "thin_wall", Kind::Float, Conversion::Computed, "as an integer", false },
+        { "opacity", "alpha", Kind::Colour3, Conversion::Computed, "the channels' luminance; a coloured opacity cannot be kept", false },
+        { "thin_walled", "thin_wall", Kind::Float, Conversion::Computed, "as an integer; a per-pixel value keeps the default", true },
         { "normal", "normal", Kind::Vector3, Conversion::Direct, "", false },
         { "tangent", "tangent", Kind::Vector3, Conversion::Direct, "", false },
     };
@@ -146,7 +146,7 @@ openPbrTable()
         { "emission_luminance", "emission_strength", Kind::Float, Conversion::Direct, "", false },
         { "emission_color", "emission_color", Kind::Colour3, Conversion::Direct, "", false },
         { "geometry_opacity", "alpha", Kind::Float, Conversion::Direct, "", false },
-        { "geometry_thin_walled", "thin_wall", Kind::Float, Conversion::Computed, "as an integer", false },
+        { "geometry_thin_walled", "thin_wall", Kind::Float, Conversion::Computed, "as an integer; a per-pixel value keeps the default", true },
         { "geometry_normal", "normal", Kind::Vector3, Conversion::Direct, "", false },
         { "geometry_coat_normal", "coat_normal", Kind::Vector3, Conversion::Direct, "", false },
         { "geometry_tangent", "tangent", Kind::Vector3, Conversion::Direct, "", false },
@@ -267,7 +267,7 @@ public:
 
     Value get(const char* input, Kind kind) const
     {
-        return mtlxCyclesInput(e, input, kind);
+        return mtlxCyclesFolded(e, mtlxCyclesInput(e, input, kind));
     }
 
     void set(const char* socket, const Value& value)
@@ -384,15 +384,51 @@ public:
 
     // 1 where value is at or above threshold. The comparison node is strictly greater, hence the
     // nudge.
-    Value cutout(const char* suffix, const Value& value, float threshold)
+    Value cutout(const char* suffix, const Value& value, const Value& threshold)
     {
-        if (!value.valid) {
+        if (!value.valid || !threshold.valid) {
             return Value();
         }
-        if (isConstant(value)) {
-            return constant(value.constant[0] >= threshold ? 1.f : 0.f);
+        if (isConstant(value) && isConstant(threshold)) {
+            return constant(value.constant[0] >= threshold.constant[0] ? 1.f : 0.f);
         }
-        return math(suffix, "greater_than", value, constant(threshold - 1e-6f));
+        const Value nudged = isConstant(threshold) ? constant(threshold.constant[0] - 1e-6f) : math(suffix, "subtract", threshold, constant(1e-6f));
+        return math(suffix, "greater_than", value, nudged);
+    }
+
+    // The cutout when threshold is above 0 and value as it is otherwise, for a threshold that is
+    // not fixed.
+    Value cutoutOrValue(const char* suffix, const Value& value, const Value& threshold)
+    {
+        if (!value.valid || !threshold.valid) {
+            return value;
+        }
+        if (isConstant(threshold)) {
+            return threshold.constant[0] > 0.f ? cutout(suffix, value, threshold) : value;
+        }
+        const Value cut = cutout(suffix, value, threshold);
+        const Value active = math(suffix, "greater_than", threshold, constant(0.f));
+        return math(suffix, "multiply_add", active, math(suffix, "subtract", cut, value), value);
+    }
+
+    // The alpha a glTF alpha mode gives: 0 opaque, 1 the cutout at cutoff, 2 alpha itself.
+    Value alphaForMode(const Value& mode, const Value& alpha, const Value& cutoff)
+    {
+        if (!mode.valid || !alpha.valid) {
+            return Value();
+        }
+        if (isConstant(mode)) {
+            if (mode.constant[0] == 1.f) {
+                return cutout("alpha_cutout", alpha, cutoff);
+            }
+            return mode.constant[0] == 2.f ? alpha : constant(1.f);
+        }
+        const Value cut = cutout("alpha_cutout", alpha, cutoff);
+        const Value blend = math("alpha_blend", "compare", mode, constant(2.f), constant(0.5f));
+        const Value mask = math("alpha_mask", "compare", mode, constant(1.f), constant(0.5f));
+        const Value opaque = math("alpha_opaque", "compare", mode, constant(0.f), constant(0.5f));
+        const Value masked = cut.valid ? math("alpha_masked", "multiply_add", mask, cut, opaque) : opaque;
+        return math("alpha_mode", "multiply_add", blend, alpha, masked);
     }
 
     Value luminance(const char* suffix, const Value& c)
@@ -401,7 +437,7 @@ public:
             return Value();
         }
         if (isConstant(c)) {
-            return constant((c.constant[0] + c.constant[1] + c.constant[2]) / 3.f);
+            return constant(0.2126f * c.constant[0] + 0.7152f * c.constant[1] + 0.0722f * c.constant[2]);
         }
         MtlxNode bw = mtlxCyclesNode("rgb_to_bw");
         mtlxCyclesSet(bw, "color", c);
@@ -418,12 +454,15 @@ public:
     MtlxNode node;
 
 private:
-    Value math(const char* suffix, const char* type, const Value& a, const Value& b)
+    Value math(const char* suffix, const char* type, const Value& a, const Value& b, const Value& c = Value())
     {
         MtlxNode m = mtlxCyclesNode("math");
         mtlxCyclesSetEnum(m, "math_type", type);
         mtlxCyclesSet(m, "value1", a);
         mtlxCyclesSet(m, "value2", b);
+        if (c.valid) {
+            mtlxCyclesSet(m, "value3", c);
+        }
         return mtlxCyclesConnected(Kind::Float, mtlxCyclesEmit(e, suffix, std::move(m), "value"));
     }
 };
@@ -436,7 +475,7 @@ expandStandardSurface(MtlxExpansion& e)
     const Value base = b.scaleColour("base_weighted", b.get("base_color", Kind::Colour3), b.get("base", Kind::Float));
     b.set("base_color", b.tintedBase(base, b.get("subsurface", Kind::Float), b.get("subsurface_color", Kind::Colour3), b.get("transmission", Kind::Float), b.get("transmission_color", Kind::Colour3)));
     b.set("specular_ior_level", b.scaleFloat("specular_level", b.get("specular", Kind::Float), 0.5f));
-    b.set("alpha", b.luminance("opacity_average", b.get("opacity", Kind::Colour3)));
+    b.set("alpha", b.luminance("opacity_luminance", b.get("opacity", Kind::Colour3)));
     b.setInteger("thin_wall", b.get("thin_walled", Kind::Float));
     return b.finish();
 }
@@ -496,16 +535,15 @@ expandUsdPreviewSurface(MtlxExpansion& e)
     if (isConstant(workflow) && workflow.constant[0] != 0.f) {
         b.set("metallic", constant(0.f));
         b.set("specular_tint", b.get("specularColor", Kind::Colour3));
+    } else if (workflow.valid && workflow.connected) {
+        b.set("metallic", b.mulFloat("metallic_workflow", b.get("metallic", Kind::Float), b.oneMinus("workflow_off", workflow)));
+        b.set("specular_tint", b.mixColour("specular_workflow", colour(1.f, 1.f, 1.f), b.get("specularColor", Kind::Colour3), workflow));
     } else {
         b.set("metallic", b.get("metallic", Kind::Float));
     }
     const Value opacity = b.get("opacity", Kind::Float);
     const Value threshold = b.get("opacityThreshold", Kind::Float);
-    if (isConstant(threshold) && threshold.constant[0] > 0.f) {
-        b.set("alpha", b.cutout("opacity_cutout", opacity, threshold.constant[0]));
-    } else {
-        b.set("alpha", opacity);
-    }
+    b.set("alpha", b.cutoutOrValue("opacity_cutout", opacity, threshold));
     return usdNormal(b) && b.finish();
 }
 
@@ -519,11 +557,7 @@ expandGltfPbr(MtlxExpansion& e)
     const Value mode = b.get("alpha_mode", Kind::Float);
     const Value alpha = b.get("alpha", Kind::Float);
     const Value cutoff = b.get("alpha_cutoff", Kind::Float);
-    if (isConstant(mode) && mode.constant[0] == 1.f && isConstant(cutoff)) {
-        b.set("alpha", b.cutout("alpha_cutout", alpha, cutoff.constant[0]));
-    } else if (isConstant(mode) && mode.constant[0] == 2.f) {
-        b.set("alpha", alpha);
-    }
+    b.set("alpha", b.alphaForMode(mode, alpha, cutoff));
 
     b.set("thin_film_thickness", b.mulFloat("iridescence_thickness", b.get("iridescence_thickness", Kind::Float), b.get("iridescence", Kind::Float)));
 

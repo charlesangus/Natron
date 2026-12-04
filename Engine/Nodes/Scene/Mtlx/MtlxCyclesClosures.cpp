@@ -55,6 +55,8 @@ namespace {
 using Kind = MtlxCyclesKind;
 using Value = MtlxCyclesValue;
 
+Value oneMinus(MtlxExpansion& e, const Value& c);
+
 // A closure in the native network; absent when the MaterialX input was left unconnected.
 struct Closure {
     bool present = false;
@@ -158,30 +160,9 @@ public:
         return value.empty() ? std::string(fallback) : value;
     }
 
-    // A connection to a constant node reads as the constant, so the arithmetic folds through
-    // constants a nodegraph routed through a constant node.
     Value resolve(const Value& v) const
     {
-        if (!v.valid || !v.connected || v.kind == Kind::Vector4 || v.kind == Kind::Colour4) {
-            return v;
-        }
-        const MtlxNode* node = e.nativeNode(v.connection.node);
-        if (!node || !node->connections.empty()) {
-            return v;
-        }
-        const auto it = node->parameters.find("value");
-        if (it == node->parameters.end()) {
-            return v;
-        }
-        const VtValue& x = it->second.value;
-        if (node->nodeDef == "cycles_value" && v.kind == Kind::Float && x.IsHolding<float>()) {
-            return constant(x.UncheckedGet<float>());
-        }
-        if (node->nodeDef == "cycles_color" && v.kind != Kind::Float && x.IsHolding<GfVec3f>()) {
-            const GfVec3f& c = x.UncheckedGet<GfVec3f>();
-            return mtlxCyclesConstant(v.kind, c[0], c[1], c[2]);
-        }
-        return v;
+        return mtlxCyclesFolded(e, v);
     }
 
     Closure closureInput(const char* input) const
@@ -215,8 +196,6 @@ public:
         e.setOutput(output, c.connection);
         return true;
     }
-
-    // Float arithmetic
 
     Value mul(const Value& a, const Value& b)
     {
@@ -268,8 +247,6 @@ public:
         }
         return emitMath("sqrt", a, constant(0.f));
     }
-
-    // Colour arithmetic
 
     // A colour times a float or colour weight. A float goes through the vector scale since the math
     // node is float only.
@@ -350,8 +327,6 @@ public:
         mtlxCyclesSet(node, "color", asKind(c, Kind::Colour3));
         return mtlxCyclesConnected(Kind::Float, mtlxCyclesEmit(e, "luminance", std::move(node), "val"));
     }
-
-    // Closures
 
     // The closure scaled by weight in [0, 1]: a mix with nothing.
     Closure weighted(const Closure& c, const Value& weight)
@@ -510,18 +485,22 @@ private:
         return mtlxCyclesConnected(Kind::Float, mtlxCyclesEmit(e, type, std::move(node), "value"));
     }
 
-    bool scaleColourSocket(MtlxNode& node, const char* socket, const Value& w, float fallback)
+    Value currentColour(const MtlxNode& node, const char* socket, float fallback) const
     {
-        Value current;
         const auto connection = node.connections.find(socket);
         float c[3];
         if (connection != node.connections.end()) {
-            current = mtlxCyclesConnected(Kind::Colour3, connection->second);
-        } else if (holdsColour(node, socket, c)) {
-            current = colour(c[0], c[1], c[2]);
-        } else {
-            current = colour(fallback, fallback, fallback);
+            return mtlxCyclesConnected(Kind::Colour3, connection->second);
         }
+        if (holdsColour(node, socket, c)) {
+            return colour(c[0], c[1], c[2]);
+        }
+        return colour(fallback, fallback, fallback);
+    }
+
+    bool scaleColourSocket(MtlxNode& node, const char* socket, const Value& w, float fallback)
+    {
+        const Value current = currentColour(node, socket, fallback);
         const Value scaled = mulColour(current, w);
         if (!scaled.valid) {
             return false;
@@ -552,20 +531,14 @@ private:
             return true;
         }
         bool ok = false;
-        if (def == "cycles_absorption_volume" || def == "cycles_scatter_volume") {
-            const auto connection = copy.connections.find("density");
-            Value density = constant(1.f);
-            if (connection != copy.connections.end()) {
-                density = mtlxCyclesConnected(Kind::Float, connection->second);
-            } else {
-                const auto parameter = copy.parameters.find("density");
-                if (parameter != copy.parameters.end() && parameter->second.value.IsHolding<float>()) {
-                    density = constant(parameter->second.value.UncheckedGet<float>());
-                }
-            }
-            const Value scaled = mul(density, luminance(w));
-            if (scaled.valid) {
-                mtlxCyclesSet(copy, "density", scaled);
+        if (def == "cycles_scatter_volume") {
+            ok = scaleColourSocket(copy, "color", w, 0.8f);
+        } else if (def == "cycles_absorption_volume") {
+            // The absorption coefficient is density times one minus the colour, so a channel weight
+            // scales that complement.
+            const Value removed = mulColour(oneMinus(e, currentColour(copy, "color", 0.8f)), w);
+            if (removed.valid) {
+                mtlxCyclesSet(copy, "color", oneMinus(e, removed));
                 ok = true;
             }
         } else if (def == "cycles_diffuse_bsdf" || def == "cycles_translucent_bsdf" || def == "cycles_sheen_bsdf" || def == "cycles_glass_bsdf" || def == "cycles_refraction_bsdf" || def == "cycles_glossy_bsdf" || def == "cycles_subsurface_scattering" || def == "cycles_transparent_bsdf") {
@@ -580,8 +553,6 @@ private:
         return true;
     }
 };
-
-// BSDFs
 
 Closure
 diffuse(Builder& b, const char* type, bool withRoughness)
@@ -761,8 +732,6 @@ expandGeneralizedSchlick(MtlxExpansion& e)
     return b.finish(b.weighted(b.emitClosure("bsdf", std::move(node), "BSDF"), b.in("weight", Kind::Float)));
 }
 
-// Closure combinators
-
 bool
 expandMixBsdf(MtlxExpansion& e)
 {
@@ -876,8 +845,6 @@ expandGeneralizedSchlickEdf(MtlxExpansion& e)
     const Value factor = b.mixColour(b.in("color0", Kind::Colour3), b.in("color90", Kind::Colour3), t);
     return mtlxCyclesOutput(e, "out", b.mulColour(base, factor));
 }
-
-// Shader constructors
 
 // The closure plus the emission an EDF input carries.
 Closure
@@ -1099,8 +1066,6 @@ expandDisplacementVector(MtlxExpansion& e)
     return true;
 }
 
-// Helper nodes the bxdf nodegraphs use
-
 // Alpha as Cycles' microfacet models take it, which is what the BSDF roughness inputs carry.
 bool
 expandRoughnessAnisotropy(MtlxExpansion& e)
@@ -1186,7 +1151,7 @@ mapMtlxCyclesClosures(MtlxBackend& backend)
 {
     // Cycles' diffuse roughness is Oren-Nayar, so a Burley roughness is only close to it.
     mapClosure(backend, "ND_oren_nayar_diffuse_bsdf", expandDiffuse, { "energy_compensation" });
-    mapClosure(backend, "ND_burley_diffuse_bsdf", expandDiffuse, {});
+    mapClosure(backend, "ND_burley_diffuse_bsdf", expandDiffuse, { "roughness" });
     mapClosure(backend, "ND_translucent_bsdf", expandTranslucent);
     mapClosure(backend, "ND_dielectric_bsdf", expandDielectric, { "retroreflective" });
     mapClosure(backend, "ND_conductor_bsdf", expandConductor, { "retroreflective" });

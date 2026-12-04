@@ -307,6 +307,31 @@ mtlxCyclesInput(const MtlxExpansion& expansion, const std::string& input, MtlxCy
     return mtlxCyclesConstant(kind, c[0], c[1], c[2], c[3]);
 }
 
+MtlxCyclesValue
+mtlxCyclesFolded(const MtlxExpansion& expansion, const MtlxCyclesValue& v)
+{
+    if (!v.valid || !v.connected || isFourWide(v.kind)) {
+        return v;
+    }
+    const MtlxNode* node = expansion.nativeNode(v.connection.node);
+    if (!node || !node->connections.empty()) {
+        return v;
+    }
+    const auto it = node->parameters.find("value");
+    if (it == node->parameters.end()) {
+        return v;
+    }
+    const VtValue& x = it->second.value;
+    if (node->nodeDef == "cycles_value" && v.kind == MtlxCyclesKind::Float && x.IsHolding<float>()) {
+        return mtlxCyclesConstant(v.kind, x.UncheckedGet<float>());
+    }
+    if (node->nodeDef == "cycles_color" && v.kind != MtlxCyclesKind::Float && x.IsHolding<GfVec3f>()) {
+        const GfVec3f& c = x.UncheckedGet<GfVec3f>();
+        return mtlxCyclesConstant(v.kind, c[0], c[1], c[2]);
+    }
+    return v;
+}
+
 MtlxNode
 mtlxCyclesNode(const std::string& type)
 {

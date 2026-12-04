@@ -25,6 +25,7 @@
 
 #include "MtlxCyclesGeometry.h"
 
+#include <initializer_list>
 #include <string>
 #include <utility>
 
@@ -360,9 +361,11 @@ expandImage(MtlxExpansion& e)
     const std::string ua = stringInput(e, "uaddressmode", "periodic");
     const std::string va = stringInput(e, "vaddressmode", "periodic");
     std::string extension = extensionOf(ua);
-    if (ua != va) {
+    Value outside;
+    if (ua != va || ua == "constant") {
         // The extension serves both axes, so the axis that disagrees is wrapped before the lookup.
-        // A constant mode needs the black extension; with none the extension clamps.
+        // A constant axis is read through the black extension and replaced by the default input
+        // wherever its coordinate leaves 0..1; with no constant axis the extension clamps.
         extension = (ua == "constant" || va == "constant") ? "black" : "clamp";
         Value parts[4];
         if (!mtlxCyclesComponents(e, "uv", uv, parts)) {
@@ -370,14 +373,23 @@ expandImage(MtlxExpansion& e)
         }
         const char* const modes[2] = { ua.c_str(), va.c_str() };
         const char* const suffixes[2] = { "wrap_u", "wrap_v" };
+        bool wrapped = false;
         for (int i = 0; i < 2; ++i) {
             const std::string mode = modes[i];
-            if (mode == "constant" || (mode == "clamp" && extension == "clamp")) {
+            if (mode == "constant") {
+                const Value axisOutside = m.fmath("maximum", suffixes[i], m.fmath("less_than", suffixes[i], parts[i], constant(0.f)), m.fmath("greater_than", suffixes[i], parts[i], constant(1.f)));
+                outside = outside.valid ? m.fmath("maximum", "outside", outside, axisOutside) : axisOutside;
+                continue;
+            }
+            if (mode == "clamp" && extension == "clamp") {
                 continue;
             }
             parts[i] = wrapAxis(m, suffixes[i], mode, parts[i]);
+            wrapped = true;
         }
-        uv = mtlxCyclesCombine(e, "uv", Kind::Vector2, parts);
+        if (wrapped) {
+            uv = mtlxCyclesCombine(e, "uv", Kind::Vector2, parts);
+        }
     }
 
     const std::string filter = stringInput(e, "filtertype", "linear");
@@ -416,32 +428,88 @@ expandImage(MtlxExpansion& e)
         break;
     }
     }
+    if (outside.valid) {
+        const Value fallback = m.in("default", kind);
+        if (!fallback.valid) {
+            return m.finish(Value());
+        }
+        const Value sampled = v;
+        v = m.lanes(kind, [&](Kind k, auto pick) { return m.select(k, pick(sampled), pick(fallback), outside); });
+    }
     return m.finish(v);
 }
 
-// Cycles' normal map node takes the geometry's own normal and tangent, so the normal, tangent and
-// bitangent inputs are not read. A vector2 scale is taken from its first component.
+// Cycles' normal map node takes the geometry's own normal and tangent with one strength, so it
+// serves a map whose basis inputs are unconnected and whose scale is uniform. Any other map is built
+// from its basis: the decoded vector's components scaled and laid along tangent, bitangent and
+// normal.
 bool
 expandNormalMap(MtlxExpansion& e)
 {
     Math m(e);
     Value colour = m.in("in", Kind::Colour3);
-    Value scale = m.in("scale", Kind::Float);
+    Value scale;
+    Value scales[2];
     if (!colour.valid) {
         return m.finish(Value());
     }
-    if (!scale.valid) {
+    bool uniform = true;
+    if (e.source().nodeDef != "ND_normalmap_vector2") {
+        scale = m.in("scale", Kind::Float);
+        if (!scale.valid) {
+            return m.finish(Value());
+        }
+        scales[0] = scale;
+        scales[1] = scale;
+    } else {
         const Value pair = m.in("scale", Kind::Vector2);
         if (!pair.valid) {
             return m.finish(Value());
         }
-        scale = mtlxCyclesComponent(e, "scale", pair, 0);
+        if (isConstant(pair)) {
+            scales[0] = constant(pair.constant[0]);
+            scales[1] = constant(pair.constant[1]);
+            uniform = pair.constant[0] == pair.constant[1];
+        } else {
+            Value parts[4];
+            if (!mtlxCyclesComponents(e, "scale", pair, parts)) {
+                return false;
+            }
+            scales[0] = parts[0];
+            scales[1] = parts[1];
+            uniform = false;
+        }
+        scale = scales[0];
     }
-    MtlxNode node = mtlxCyclesNode("normal_map");
-    mtlxCyclesSetEnum(node, "space", "tangent");
-    mtlxCyclesSet(node, "color", colour);
-    mtlxCyclesSet(node, "strength", scale);
-    return m.finish(mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "", std::move(node), "normal")));
+    const Value normal = m.in("normal", Kind::Vector3);
+    const Value tangent = m.in("tangent", Kind::Vector3);
+    const Value bitangent = m.in("bitangent", Kind::Vector3);
+    const bool basis = (normal.valid && normal.connected) || (tangent.valid && tangent.connected) || (bitangent.valid && bitangent.connected);
+    if (uniform && !basis) {
+        MtlxNode node = mtlxCyclesNode("normal_map");
+        mtlxCyclesSetEnum(node, "space", "tangent");
+        mtlxCyclesSet(node, "color", colour);
+        mtlxCyclesSet(node, "strength", scale);
+        return m.finish(mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "", std::move(node), "normal")));
+    }
+
+    const auto geometry = [&](const char* output) {
+        return mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "basis", mtlxCyclesNode("geometry"), output));
+    };
+    const Value n = normal.valid && normal.connected ? normal : geometry("normal");
+    const Value t = tangent.valid && tangent.connected ? tangent : geometry("tangent");
+    const Value b = bitangent.valid && bitangent.connected ? bitangent : m.vmath("normalize", "bitangent", Kind::Vector3, m.vmath("cross_product", "cross", Kind::Vector3, n, t));
+    const Value two = mtlxCyclesConstant(Kind::Vector3, 2.f, 2.f, 2.f);
+    const Value decoded = m.vmath("multiply_add", "decoded", Kind::Vector3, colour, two, mtlxCyclesConstant(Kind::Vector3, -1.f, -1.f, -1.f));
+    Value parts[4];
+    if (!mtlxCyclesComponents(e, "decoded", decoded, parts)) {
+        return false;
+    }
+    const Value along = m.scale(Kind::Vector3, t, m.fmath("multiply", "tangent_scaled", parts[0], scales[0]));
+    const Value across = m.scale(Kind::Vector3, b, m.fmath("multiply", "bitangent_scaled", parts[1], scales[1]));
+    const Value out = m.scale(Kind::Vector3, n, parts[2]);
+    const Value sum = m.vmath("add", "sum", Kind::Vector3, m.vmath("add", "tilt", Kind::Vector3, along, across), out);
+    return m.finish(m.vmath("normalize", "unit", Kind::Vector3, sum));
 }
 
 // MaterialX scales the height by scale; Cycles scales it by distance. The normal input, the shaded
@@ -488,11 +556,15 @@ void
 mapExpand(MtlxBackend& backend,
           const char* nodeDef,
           bool (*expand)(MtlxExpansion&),
-          bool direct = false)
+          bool direct = false,
+          std::initializer_list<const char*> approximate = {})
 {
     MtlxNodeMapping mapping;
     mapping.expand = expand;
     mapping.direct = direct;
+    for (const char* input : approximate) {
+        mapping.inputs[input].approximate = true;
+    }
     backend.map(nodeDef, mapping);
 }
 } // anon namespace
@@ -513,7 +585,7 @@ mapMtlxCyclesGeometry(MtlxBackend& backend)
         mapExpand(backend, (std::string("ND_geomcolor_") + type).c_str(), expandGeomColor);
     }
     for (const char* type : { "float", "color3", "color4", "vector2", "vector3", "vector4" }) {
-        mapExpand(backend, (std::string("ND_image_") + type).c_str(), expandImage);
+        mapExpand(backend, (std::string("ND_image_") + type).c_str(), expandImage, false, { "layer", "framerange", "frameoffset", "frameendaction" });
     }
     mapExpand(backend, "ND_normalmap_float", expandNormalMap);
     mapExpand(backend, "ND_normalmap_vector2", expandNormalMap);

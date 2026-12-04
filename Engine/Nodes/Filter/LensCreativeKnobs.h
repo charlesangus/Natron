@@ -28,6 +28,8 @@
 
 #include "Global/Macros.h"
 
+#include "Global/Enums.h"
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Optics/PupilTerms.h"
 

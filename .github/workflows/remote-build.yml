@@ -148,8 +148,8 @@ jobs:
       CCACHE_COMPILERCHECK: content
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
-      # Links run one at a time because two concurrent full-debug-info links exceed the 16 GB runner.
-      NATRON_LINK_JOBS: 1
+      # Debug links are large enough that several at once, beside the compiles, exhaust the runner's memory. Release links go one at a time too: the release Tests executable ran out of memory with two concurrent links.
+      NATRON_LINK_JOBS: ${{ (inputs.preset == 'debug' || inputs.preset == 'release') && '1' || '' }}
     outputs:
       tree: ${{ steps.upload_tree.outcome }}
 

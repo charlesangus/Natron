@@ -28,6 +28,7 @@ ALL_SECTIONS = ("knobs", "looks", "user-edit")
 PLUGIN_CHECKER = "CheckerBoard"
 PLUGIN_MERGE = "Merge"
 PLUGIN_RAMP = "Ramp"
+PLUGIN_RECTANGLE = "Rectangle"
 PLUGIN_SHUFFLE_COPY = "ShuffleCopy"
 PLUGIN_VIEWER = "Viewer"
 PLUGIN_ZDEFOCUS = "ZDefocus"
@@ -45,11 +46,19 @@ PIXEL_DIFF_MIN = 12
 DEPTH_M = 8.0
 FOCUS_M = 1.0
 MAX_SIZE = 24.0
-# The look screenshots: a sparse 5x3 grid of small highlights, each blurred to about LOOK_MAX_SIZE pixels.
+# The look screenshots: a sparse 5x3 grid of square highlights on black, each defocused into a disc about
+# 92 pixels across. The circle of confusion is f^2 / N / (1 - f / s) * (1 / s - 1 / d) * W / film back in pixels
+# (50 mm, f/1.4, focus s = 0.4 m, depth d = 8 m, W = 640 px, 36 mm film back): 2040.8 * 2.375 / 1000 mm = 4.85 mm
+# = 86 pixels, under Max Size, which is a diameter, so the discs are uncapped. A highlight of LOOK_LIGHT_SIZE
+# pixels at LOOK_LIGHT_VALUE spreads to a mean of about 0.75 over the disc: the rim and the interior stay visible.
 LOOK_LIGHTS_X = 5
 LOOK_LIGHTS_Y = 3
-LOOK_LIGHT_WIDTH = 6.0
-LOOK_MAX_SIZE = 60.0
+LOOK_LIGHT_SIZE = 10.0
+LOOK_LIGHT_VALUE = 50.0
+LOOK_FOCUS_M = 0.4
+LOOK_FOCAL_LENGTH = 50.0
+LOOK_F_STOP = 1.4
+LOOK_MAX_SIZE = 100.0
 LOOK_CHANGED_FRACTION_MIN = 0.002
 
 CREATIVE_KNOBS = ("creativeLook", "impression", "impressionPower", "coma", "astigmatism", "fieldCurvature",
@@ -163,7 +172,7 @@ try:
         param(plate, "bbox").set("2")
         return plate, [plate, ramp]
 
-    def make_lights(line_width, lights_x=LIGHTS_X, lights_y=LIGHTS_Y):
+    def frame_size():
         probe = create(PLUGIN_CHECKER, -400, 0)
         try:
             rod = probe.getRegionOfDefinition(1, 0)
@@ -173,6 +182,10 @@ try:
         if not (w > 0 and h > 0):
             w, h = float(FORMAT_SIZE[0]), float(FORMAT_SIZE[1])
         probe.destroy(False)
+        return w, h
+
+    def make_lights(line_width, lights_x=LIGHTS_X, lights_y=LIGHTS_Y):
+        w, h = frame_size()
         rows = line_checker(-200, 0, 4.0 * w, h / lights_y, line_width)
         columns = line_checker(0, 0, w / lights_x, 4.0 * h, line_width)
         lights = create(PLUGIN_MERGE, -100, 150)
@@ -181,6 +194,34 @@ try:
         connect(lights, 1, rows)
         plate, plate_nodes = make_plate(lights, w, h)
         return plate, plate_nodes + [lights, columns, rows]
+
+    def make_look_lights():
+        """A grid of square highlights on pure black: one Rectangle per highlight, joined by Max merges."""
+        w, h = frame_size()
+        nodes = []
+        merged = None
+        for j in range(LOOK_LIGHTS_Y):
+            for i in range(LOOK_LIGHTS_X):
+                cx = (i + 0.5) * w / LOOK_LIGHTS_X
+                cy = (j + 0.5) * h / LOOK_LIGHTS_Y
+                light = create(PLUGIN_RECTANGLE, -300 + 60 * i, -200 + 60 * j)
+                param(light, "bottomLeft").set(cx - LOOK_LIGHT_SIZE / 2.0, cy - LOOK_LIGHT_SIZE / 2.0)
+                param(light, "size").set(LOOK_LIGHT_SIZE, LOOK_LIGHT_SIZE)
+                param(light, "softness").set(0.0)
+                param(light, "color1").set(LOOK_LIGHT_VALUE, LOOK_LIGHT_VALUE, LOOK_LIGHT_VALUE, 1.0)
+                param(light, "color0").set(0.0, 0.0, 0.0, 1.0)
+                nodes.append(light)
+                if merged is None:
+                    merged = light
+                    continue
+                union = create(PLUGIN_MERGE, -300 + 60 * i, -100 + 60 * j)
+                set_choice(union, "operation", "max")
+                connect(union, 0, merged)
+                connect(union, 1, light)
+                nodes.append(union)
+                merged = union
+        plate, plate_nodes = make_plate(merged, w, h)
+        return plate, plate_nodes + nodes
 
     def viewer_node():
         v = app.getNode("Viewer1")
@@ -347,18 +388,19 @@ try:
     def setup(look_view=False):
         """The lights, a ZDefocus in Lens mode with the Double-Gauss, and the viewer."""
         viewer = viewer_node()
-        lights, nodes = make_lights(LOOK_LIGHT_WIDTH, LOOK_LIGHTS_X, LOOK_LIGHTS_Y) if look_view else make_lights(LIGHT_WIDTH)
+        lights, nodes = make_look_lights() if look_view else make_lights(LIGHT_WIDTH)
         node = create(PLUGIN_ZDEFOCUS, 0, 450)
         connect(node, 0, lights)
         param(node, "depth").set("rgba.A")
         set_choice(node, "depthUnits", "distance")
-        param(node, "focalPlane").set(FOCUS_M)
+        param(node, "focalPlane").set(LOOK_FOCUS_M if look_view else FOCUS_M)
         param(node, "maxSize").set(LOOK_MAX_SIZE if look_view else MAX_SIZE)
         set_choice(node, "mode", "lens")
         set_choice(node, "lensModel", "database")
         param(node, "lens").set(LENS_ID)
         check(param(node, "lens").get() == LENS_ID, "the lens is " + LENS_ID)
-        param(node, "fStop").set(2.0)
+        param(node, "focalLength").set(LOOK_FOCAL_LENGTH)
+        param(node, "fStop").set(LOOK_F_STOP if look_view else 2.0)
         set_choice(node, "lensQuality", "draft")
         yield ("sleep", 200)
         return viewer, node, [node] + nodes

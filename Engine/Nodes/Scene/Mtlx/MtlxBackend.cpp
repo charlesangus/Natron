@@ -166,6 +166,19 @@ MtlxBackend::setTerminal(MtlxTerminal terminal, const std::string& name)
 }
 
 void
+MtlxBackend::setTerminalConfig(MtlxTerminal terminal, const std::string& key, const PXR_NS::VtValue& value)
+{
+    _terminalConfig[terminal][key] = value;
+}
+
+std::map<std::string, PXR_NS::VtValue>
+MtlxBackend::terminalConfig(MtlxTerminal terminal) const
+{
+    const auto it = _terminalConfig.find(terminal);
+    return it == _terminalConfig.end() ? std::map<std::string, PXR_NS::VtValue>() : it->second;
+}
+
+void
 MtlxBackend::setFallback(MtlxNetwork network)
 {
     _fallback = std::move(network);

@@ -90,6 +90,8 @@ struct MtlxNode {
 struct MtlxNetwork {
     std::map<std::string, MtlxNode> nodes;
     std::map<std::string, MtlxConnection> terminals;
+    // Material config values written only where the target does not already set the key.
+    std::map<std::string, PXR_NS::VtValue> defaultConfig;
 };
 
 NATRON_NAMESPACE_EXIT

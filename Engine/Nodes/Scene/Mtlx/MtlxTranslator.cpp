@@ -25,6 +25,7 @@
 
 #include "MtlxTranslator.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <exception>
 #include <map>
@@ -897,6 +898,9 @@ private:
                 return;
             }
             _native.terminals[target] = native.connection;
+            for (const auto& config : _backend.terminalConfig(kind)) {
+                _native.defaultConfig.insert(config);
+            }
         }
     }
 

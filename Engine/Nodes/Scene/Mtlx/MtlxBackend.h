@@ -252,6 +252,17 @@ public:
     void setTerminal(MtlxTerminal terminal, const std::string& name);
     void setFallback(MtlxNetwork network);
 
+    /**
+     * @brief Makes a translated network that has terminal also carry the material config key set
+     * to value, unless the material already sets that key.
+     **/
+    void setTerminalConfig(MtlxTerminal terminal, const std::string& key, const PXR_NS::VtValue& value);
+
+    /**
+     * @brief The config the backend adds for a network that has terminal.
+     **/
+    virtual std::map<std::string, PXR_NS::VtValue> terminalConfig(MtlxTerminal terminal) const;
+
     virtual const MtlxNodeMapping* mapping(const std::string& nodeDef) const;
 
     virtual bool isAtomic(const std::string& nodeDef) const;
@@ -272,6 +283,7 @@ private:
     std::map<std::string, MtlxNodeMapping> _mappings;
     std::set<std::string> _rejected;
     std::map<MtlxTerminal, std::string> _terminals;
+    std::map<MtlxTerminal, std::map<std::string, PXR_NS::VtValue>> _terminalConfig;
     MtlxNetwork _fallback;
 };
 

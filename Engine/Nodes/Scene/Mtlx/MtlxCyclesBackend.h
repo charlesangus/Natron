@@ -50,9 +50,11 @@ extern const char kMtlxCyclesContext[];
 /**
  * @brief A new backend that translates MaterialX into native Cycles nodes: every node id is
  * "cycles_" followed by a Cycles node type, which hdCycles builds as that node. Socket and output
- * names are Cycles' own (case-insensitive in hdCycles).
+ * names are Cycles' own (case-insensitive in hdCycles). A material with a displacement terminal
+ * gets the cycles:displacement_method config displacementMethod (bump, true or both) unless it
+ * already sets one; true moves the geometry of a subdivided mesh, bump only tilts the shading.
  **/
-std::shared_ptr<const MtlxBackend> mtlxCyclesBackend();
+std::shared_ptr<const MtlxBackend> mtlxCyclesBackend(const std::string& displacementMethod = "true");
 
 /**
  * @brief mtlxCyclesBackend() without the direct surface shader entries, so every surface is inlined

@@ -503,7 +503,8 @@ mtlxCyclesOutput(MtlxExpansion& expansion, const std::string& output, const Mtlx
 
 namespace {
 std::shared_ptr<const MtlxBackend>
-buildCyclesBackend(bool directSurfaces)
+buildCyclesBackend(bool directSurfaces,
+                   const std::string& displacementMethod)
 {
     std::shared_ptr<MtlxBackend> backend = std::make_shared<MtlxBackend>(kMtlxCyclesContext);
     mapConstants(*backend);
@@ -517,6 +518,7 @@ buildCyclesBackend(bool directSurfaces)
     }
     backend->setTerminal(MtlxTerminal::Surface, "surface");
     backend->setTerminal(MtlxTerminal::Displacement, "displacement");
+    backend->setTerminalConfig(MtlxTerminal::Displacement, "cycles:displacement_method", VtValue(TfToken(displacementMethod)));
     backend->setTerminal(MtlxTerminal::Volume, "volume");
 
     // Magenta lit by nothing but itself: emission carries the colour and the specular lobe is off, so
@@ -530,15 +532,15 @@ buildCyclesBackend(bool directSurfaces)
 } // anon namespace
 
 std::shared_ptr<const MtlxBackend>
-mtlxCyclesBackend()
+mtlxCyclesBackend(const std::string& displacementMethod)
 {
-    return buildCyclesBackend(true);
+    return buildCyclesBackend(true, displacementMethod);
 }
 
 std::shared_ptr<const MtlxBackend>
 mtlxCyclesInliningBackend()
 {
-    return buildCyclesBackend(false);
+    return buildCyclesBackend(false, "true");
 }
 
 void

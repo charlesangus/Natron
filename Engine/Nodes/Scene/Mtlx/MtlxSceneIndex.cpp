@@ -45,7 +45,9 @@
 #include <pxr/imaging/hd/dataSource.h>
 #include <pxr/imaging/hd/dataSourceLocator.h>
 #include <pxr/imaging/hd/dataSourceMaterialNetworkInterface.h>
+#include <pxr/imaging/hd/materialNetworkSchema.h>
 #include <pxr/imaging/hd/materialSchema.h>
+#include <pxr/imaging/hd/overlayContainerDataSource.h>
 #include <pxr/imaging/hd/retainedDataSource.h>
 #include <pxr/imaging/hd/sceneIndexPluginRegistry.h>
 #include <pxr/imaging/hd/tokens.h>
@@ -127,6 +129,35 @@ withoutDeletedEntries(const HdContainerDataSourceHandle& container)
     }
     return HdRetainedContainerDataSource::New(names.size(), names.data(), values.data());
 }
+
+// The material network interface of this USD version cannot set config, so the backend's terminal
+// config goes in as an overlay under the network, which keeps any key the material authors.
+HdContainerDataSourceHandle
+withDefaultConfig(const HdContainerDataSourceHandle& network,
+                  const std::map<std::string, PXR_NS::VtValue>& defaults)
+{
+    if (!network || defaults.empty()) {
+        return network;
+    }
+    const HdContainerDataSourceHandle authored = HdContainerDataSource::Cast(network->Get(HdMaterialNetworkSchemaTokens->config));
+    TfTokenVector names;
+    std::vector<HdDataSourceBaseHandle> values;
+    for (const auto& entry : defaults) {
+        const TfToken key(entry.first);
+        if (authored && hasName(authored->GetNames(), key)) {
+            continue;
+        }
+        names.push_back(key);
+        values.push_back(HdRetainedSampledDataSource::New(entry.second));
+    }
+    if (names.empty()) {
+        return network;
+    }
+    const HdContainerDataSourceHandle config = HdRetainedContainerDataSource::New(names.size(), names.data(), values.data());
+    const TfToken configName = HdMaterialNetworkSchemaTokens->config;
+    const HdContainerDataSourceHandle added = HdRetainedContainerDataSource::New(configName, config);
+    return HdOverlayContainerDataSource::New(network, added);
+}
 } // anon namespace
 
 struct MtlxSceneIndexState {
@@ -206,7 +237,8 @@ struct MtlxSceneIndexState {
         try {
             HdDataSourceMaterialNetworkInterface network(path, mtlx, prim);
             translation = translator.translateInPlace(&network);
-            entry.network = withoutDeletedEntries(network.Finish());
+            entry.network = withoutDeletedEntries(withDefaultConfig(
+                network.Finish(), translator.renderedNetwork(translation).defaultConfig));
         } catch (...) {
             translation = MtlxTranslation();
             translation.untranslatable.push_back(MtlxUntranslatable { MtlxUntranslatable::Reason::BadGraph, path.GetString(), std::string(), failureText() });

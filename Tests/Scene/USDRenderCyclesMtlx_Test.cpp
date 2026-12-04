@@ -862,14 +862,15 @@ TEST_F(USDRenderCyclesMtlxGeometryTest, AWorldPositionDrivesColourOnAMovedObject
 }
 
 // A plane lit by a low dome and a raking distant light, so a tilt of its shading normal moves its
-// brightness. Cycles' displacement method is left at its default, which is bump: hdCycles never sets
-// it on the shader, and true displacement would also need the mesh subdivided to be diced.
+// brightness. The backend is registered with bump, as the plane is not subdivided and true
+// displacement would leave it flat.
 class USDRenderCyclesMtlxDisplacementTest
     : public USDRenderCyclesMtlxGeometryTest {
 protected:
     virtual void SetUp() OVERRIDE
     {
         USDRenderCyclesMtlxGeometryTest::SetUp();
+        registerDisplacementMethod("bump");
         std::string stage = planeStage("(0, 0, 0)");
         const std::string dome = "inputs:intensity = 1\n";
         stage.replace(stage.find(dome), dome.size(), "inputs:intensity = 0.1\n");
@@ -878,6 +879,17 @@ protected:
                      "    def DistantLight \"Sun\"\n    {\n        float inputs:intensity = 3\n        float inputs:angle = 0\n"
                      "        double3 xformOp:rotateXYZ = (0, 60, 0)\n        uniform token[] xformOpOrder = [\"xformOp:rotateXYZ\"]\n    }\n");
         _stageText = stage;
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        registerDisplacementMethod("true");
+        USDRenderCyclesMtlxGeometryTest::TearDown();
+    }
+
+    static void registerDisplacementMethod(const std::string& method)
+    {
+        MtlxSceneIndex::registerBackend(kMtlxCyclesRenderer, [method]() { return mtlxCyclesBackend(method); });
     }
 
     // The material with a displacement shader of the given scale and type, or without one when scale
@@ -1077,4 +1089,75 @@ TEST_F(USDRenderCyclesMtlxVolumeTest, VolumeEdfEmitsIntoTheVolume)
     const float green = sphereMean(document, 1);
     ASSERT_GT(clearGreen, 0.1f);
     EXPECT_GT(red / green, 1.3f * (clearRed / clearGreen)) << "red/green " << red / green << " against " << clearRed / clearGreen << " without the volume";
+}
+
+// A subdivided plane, diced finely, in front of the camera with a constant height displacement of
+// one unit toward it.
+class USDRenderCyclesMtlxTrueDisplacementTest
+    : public USDRenderCyclesMtlxDisplacementTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderCyclesMtlxDisplacementTest::SetUp();
+        std::string stage = planeStage("(0, 0, 0)");
+        const std::string none = "\"none\"";
+        stage.replace(stage.find(none), none.size(), "\"catmullClark\"");
+        _stageText = stage;
+        std::map<std::string, PXR_NS::VtValue> settings = CyclesTestUtils::fixedSampling(16);
+        settings["natron:subdivisionSurfaces"] = PXR_NS::VtValue(true);
+        settings["natron:dicingRate"] = PXR_NS::VtValue(1.f);
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, settings);
+    }
+
+    static std::string raisedDocument()
+    {
+        return "<?xml version=\"1.0\"?>\n<materialx version=\"1.39\" colorspace=\"lin_rec709\">\n"
+               "  <displacement name=\"Disp\" type=\"displacementshader\">\n"
+               "    <input name=\"displacement\" type=\"float\" value=\"1\" />\n"
+               "    <input name=\"scale\" type=\"float\" value=\"1\" />\n"
+               "  </displacement>\n"
+               "  <standard_surface name=\"Surface\" type=\"surfaceshader\">\n"
+               "    <input name=\"base\" type=\"float\" value=\"0.8\" />\n"
+               "  </standard_surface>\n"
+               "  <surfacematerial name=\"Mat\" type=\"material\">\n"
+               "    <input name=\"surfaceshader\" type=\"surfaceshader\" nodename=\"Surface\" />\n"
+               "    <input name=\"displacementshader\" type=\"displacementshader\" nodename=\"Disp\" />\n"
+               "  </surfacematerial>\n</materialx>\n";
+    }
+
+    // The pixels the plane covers, by alpha; -1 after a gtest failure.
+    int coverage(const std::string& document)
+    {
+        std::vector<float> rgba;
+        NodePtr render;
+        if (!renderMaterial(document, &rgba, &render)) {
+            return -1;
+        }
+        int covered = 0;
+        for (std::size_t i = 3; i < rgba.size(); i += 4) {
+            if (rgba[i] > 0.5f) {
+                ++covered;
+            }
+        }
+
+        return covered;
+    }
+};
+
+// The plane is 4 units wide at 6 units from the lens, so lifting it one unit toward the camera
+// scales its footprint by (6 / 5)^2: true displacement moves the diced geometry and widens the
+// silhouette, where bump leaves it as the undisplaced plane.
+TEST_F(USDRenderCyclesMtlxTrueDisplacementTest, TrueDisplacementMovesTheSilhouetteWhereBumpDoesNot)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    registerDisplacementMethod("bump");
+    const int bump = coverage(raisedDocument());
+    const int flat = coverage(displacementDocument(nullptr, false));
+    registerDisplacementMethod("true");
+    const int raised = coverage(raisedDocument());
+    ASSERT_GT(flat, 100);
+    EXPECT_NEAR(flat, bump, 0.03f * flat) << "bump must leave the geometry where it was";
+    EXPECT_GT(raised, 1.25f * flat) << "true displacement covered " << raised << " pixels against " << flat << " flat";
 }

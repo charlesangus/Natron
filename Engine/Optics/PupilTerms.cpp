@@ -78,16 +78,48 @@ namespace Optics {
         height = h;
         hash = imageHash;
         deviation = 0.;
+        mean = 0.;
         if (!image || w <= 0 || h <= 0 || image->size() < (std::size_t)w * (std::size_t)h) {
             image.reset();
             width = height = 0;
 
             return;
         }
+        const std::vector<float>& m = *image;
+        const double scale = std::max(size, 1e-6);
+        double sum = 0.;
+        std::size_t count = 0;
+        for (int j = 0; j < h; ++j) {
+            const double y = scale * (h > 1 ? 2. * j / (h - 1) - 1. : 0.);
+            for (int i = 0; i < w; ++i) {
+                const double x = scale * (w > 1 ? 2. * i / (w - 1) - 1. : 0.);
+                const double v = m[(std::size_t)j * w + i];
+                if (x * x + y * y <= 1. && std::isfinite(v)) {
+                    sum += v;
+                    ++count;
+                }
+            }
+        }
+        if (count == 0) {
+            for (int j = 0; j < h; ++j) {
+                for (int i = 0; i < w; ++i) {
+                    const double v = m[(std::size_t)j * w + i];
+                    if (std::isfinite(v)) {
+                        sum += v;
+                        ++count;
+                    }
+                }
+            }
+        }
+        mean = count ? sum / (double)count : 0.;
         const std::size_t n = (std::size_t)w * (std::size_t)h;
         for (std::size_t i = 0; i < n; ++i) {
-            const double d = std::fabs((double)(*image)[i] - 0.5);
+            const double d = std::fabs((double)m[i] - mean);
             deviation = std::max(deviation, std::isfinite(d) ? d : 0.);
+        }
+        // A flat map is the sum's rounding away from its own mean.
+        if (deviation < 1e-6) {
+            deviation = 0.;
         }
     }
 
@@ -96,7 +128,7 @@ namespace Optics {
                        double y) const
     {
         if (!image || width <= 0 || height <= 0) {
-            return 0.5;
+            return mean;
         }
         const double scale = 1. / std::max(size, 1e-6);
         const double u = std::min(1., std::max(0., 0.5 * (x * scale + 1.))) * (width - 1);

@@ -152,7 +152,7 @@ FrontFilterKnobs::addKnobs(KnobHolder* holder,
     _mode = mode;
 
     _phaseStrength = addNumber(holder, group, kFrontFilterPhaseStrength, EffectInstance::tr("Phase Strength"),
-                               EffectInstance::tr("Pupil Phase only: the sensor travel, in mm, at the iris edge for a filter ramp from black to white. The sign flips the direction."),
+                               EffectInstance::tr("Pupil Phase only: the sensor travel, in mm, of a ray where the filter is one whole unit above or below its average over the iris. A ramp from black to white travels half of it at the iris edge, and a flat filter travels none. The sign flips the direction."),
                                -DBL_MAX, DBL_MAX, -1., 1., 0.2);
 }
 

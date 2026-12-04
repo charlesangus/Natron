@@ -33,8 +33,8 @@
 namespace Natron {
 namespace Optics {
 
-    // A sampled term: an image over the stop whose value, less one half, times strength is the sensor
-    // travel in mm of a ray crossing the stop there. The stop point is read in the lens's frame, so the
+    // A sampled term: an image over the stop whose value, less its mean over the stop's disc, times
+    // strength is the sensor travel in mm of a ray crossing the stop there; a flat image moves nothing. The stop point is read in the lens's frame, so the
     // image is fixed to the sensor like the lobes are; the image spans the stop's diameter at size 1
     // (its square [-1, 1]), read bilinearly and clamped at its edge, width x height values in 0..1,
     // row-major, y up.
@@ -46,24 +46,27 @@ namespace Optics {
         int width = 0;
         int height = 0;
         std::shared_ptr<const std::vector<float>> image;
-        // The largest |value - 1/2| over the image: bounds the travel at strength / 2 to strength.
+        // The mean of the image over the stop's disc, on the image's own grid, taken at setImage():
+        // size must be set before it.
+        double mean = 0.;
+        // The largest |value - mean| over the image: bounds the travel at strength times it.
         double deviation = 0.;
 
         // Gives the term its image; width x height values at least.
         void setImage(std::shared_ptr<const std::vector<float>> values, int w, int h, uint64_t imageHash);
 
-        // Whether the term moves any ray: a strength, an image, and a value other than 1/2 in it.
+        // Whether the term moves any ray: a strength, an image, and a value other than the mean in it.
         bool active() const { return strength != 0. && image && width > 0 && height > 0 && deviation > 0.; }
 
         // The image at stop point (x, y) in stop radii, 0..1.
         double sample(double x, double y) const;
 
         // Sensor travel in mm for a ray crossing the stop at (x, y) in stop radii.
-        double deltaZ(double x, double y) const { return strength * (sample(x, y) - 0.5); }
+        double deltaZ(double x, double y) const { return strength * (sample(x, y) - mean); }
 
         bool operator==(const PupilPhase& o) const
         {
-            return strength == o.strength && size == o.size && hash == o.hash && width == o.width && height == o.height && deviation == o.deviation;
+            return strength == o.strength && size == o.size && hash == o.hash && mean == o.mean && width == o.width && height == o.height && deviation == o.deviation;
         }
     };
 

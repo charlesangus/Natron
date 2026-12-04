@@ -2908,6 +2908,122 @@ creativeKernel(const Optics::PupilTerms& terms,
     return runs ? denseKernel(*runs) : DenseKernel();
 }
 
+// The terms of a pupil phase image of 256 x 256 pixels rising left to right from 0 to 1, or flat at level.
+Optics::PupilTerms
+phaseTerms(double strength,
+           bool ramp,
+           float level)
+{
+    const int n = 256;
+    std::shared_ptr<std::vector<float>> image = std::make_shared<std::vector<float>>((std::size_t)n * n, level);
+    if (ramp) {
+        for (int y = 0; y < n; ++y) {
+            for (int x = 0; x < n; ++x) {
+                (*image)[(std::size_t)y * n + x] = (float)x / (float)(n - 1);
+            }
+        }
+    }
+    Optics::PupilTerms terms;
+    terms.phase.strength = strength;
+    terms.phase.setImage(image, n, n, ramp ? 11 : 12);
+
+    return terms;
+}
+
+double
+kernelWeight(const DenseKernel& kernel)
+{
+    double total = 0.;
+    for (const auto& entry : kernel) {
+        total += entry.second;
+    }
+
+    return total;
+}
+
+// The kernel's centroid in pixels.
+std::pair<double, double>
+kernelCentroid(const DenseKernel& kernel)
+{
+    double w = 0., x = 0., y = 0.;
+    for (const auto& entry : kernel) {
+        w += entry.second;
+        x += entry.second * entry.first.first;
+        y += entry.second * entry.first.second;
+    }
+
+    return w > 0. ? std::make_pair(x / w, y / w) : std::make_pair(0., 0.);
+}
+
+// How far, in mm, a pupil phase image moves the mean landing of the rays of a point 5000 / 1.5 mm
+// from the lens that cross the stop, found by tracing each ray twice through the table's own lens
+// and sensor: once on the sensor plane and once with the plane moved by the image's travel at the
+// ray's stop crossing. Nothing of the table's slope meshes is used.
+bool
+tracedPhaseShiftMm(const LensTrace::LensTable& table,
+                   const Optics::PupilTerms& terms,
+                   double* shiftX,
+                   double* shiftY)
+{
+    const LensTrace::LensTableParams& p = table.params();
+    Optics::Prescription design;
+    std::string error;
+    if (!Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &design, &error)) {
+        return false;
+    }
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    std::vector<double> green;
+    {
+        const Optics::TraceSystem media(design, catalogue, p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
+        for (std::size_t i = 0; i < design.surfaces.size(); ++i) {
+            green.push_back(media.ior((int)i, 0));
+        }
+    }
+    Optics::ParaxialFacts facts;
+    const int stop = design.stopIndex();
+    if ((stop < 0) || !Optics::paraxialFacts(design, &facts, &error, green)) {
+        return false;
+    }
+    const double stopRadius = std::min(p.focalLengthMm / (2. * p.fNumber) * design.surfaces[stop].semiDiameter / facts.entrancePupilSemiDiameter, design.surfaces[stop].semiDiameter);
+    design.surfaces[stop].semiDiameter = stopRadius;
+    const double lastZ = design.layout().back().vertexZ;
+    Optics::TraceSystem system(design, catalogue, p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
+    system.setImagePlaneZ(lastZ + table.backFocusMm());
+
+    const double objectZ = facts.entrancePupilZ - p.focusDistanceMm / 1.5;
+    const double reach = 1.25 * p.focalLengthMm / (2. * p.fNumber);
+    const double toPupil = facts.entrancePupilZ - objectZ;
+    const int grid = 120;
+    double sx = 0., sy = 0.;
+    int count = 0;
+    for (int gy = 0; gy < grid; ++gy) {
+        for (int gx = 0; gx < grid; ++gx) {
+            const double fx = reach * (2. * (gx + 0.5) / grid - 1.);
+            const double fy = reach * (2. * (gy + 0.5) / grid - 1.);
+            const double length = std::sqrt(fx * fx + fy * fy + toPupil * toPupil);
+            Optics::Ray ray;
+            ray.position = Optics::Vec3 { 0., 0., objectZ };
+            ray.direction = Optics::Vec3 { fx / length, fy / length, toPupil / length };
+            const Optics::TraceResult plain = system.traceSequential(ray, 0);
+            const Optics::TraceResult moved = system.traceSequential(ray, 0, &terms, 0., 0., 1);
+            if (!plain.valid || !moved.valid || (plain.vignettedBy != 0) || (plain.stopX * plain.stopX + plain.stopY * plain.stopY > 1.)) {
+                continue;
+            }
+            sx += moved.ray.position.x - plain.ray.position.x;
+            sy += moved.ray.position.y - plain.ray.position.y;
+            ++count;
+        }
+    }
+    if (count == 0) {
+        return false;
+    }
+    *shiftX = sx / count;
+    *shiftY = sy / count;
+
+    return true;
+}
+
 } // namespace
 
 TEST_F(NativeZDefocusTest, CreativeChromaticOffsetsChangeTheRimsOfTheirChannels)
@@ -3098,4 +3214,94 @@ TEST_F(NativeZDefocusTest, CreativeFlipInternalsIsTheKernelTurnedHalfAround)
     ASSERT_FALSE(plain.empty());
     EXPECT_GT(kernelDistance(plain, flipped), 1e-2) << "an off-axis kernel is not symmetric about its centre";
     EXPECT_LT(kernelDistance(pointReflected(plain), flipped), 1e-5);
+}
+
+TEST_F(NativeZDefocusTest, PupilPhaseKernelsKeepAllTheirLight)
+{
+    const Optics::PupilTerms terms = phaseTerms(0.5, true, 0.f);
+    for (const std::pair<int, int>& cell : { std::make_pair(0, 0), std::make_pair(4, 3), std::make_pair(8, 0), std::make_pair(8, 6) }) {
+        const DenseKernel kernel = creativeKernel(terms, false, false, 0, cell.first, cell.second);
+        ASSERT_FALSE(kernel.empty());
+        EXPECT_NEAR(1., kernelWeight(kernel), 1e-6) << "cell " << cell.first << ", " << cell.second;
+    }
+}
+
+TEST_F(NativeZDefocusTest, FlatPupilPhaseKernelIsTheKernelOfNoPhase)
+{
+    const DenseKernel none = creativeKernel(Optics::PupilTerms(), false, false, 0, 4, 3);
+    ASSERT_FALSE(none.empty());
+    for (const float level : { 0.2f, 0.9f }) {
+        const DenseKernel flat = creativeKernel(phaseTerms(1., false, level), false, false, 0, 4, 3);
+        EXPECT_EQ(0., kernelDistance(none, flat)) << "level " << level;
+    }
+}
+
+// The kernel's mesh is shifted by the table's recorded ray slopes; the prediction here traces the
+// rays again with the sensor plane moved by the same image, and agrees with the mesh's own mean to a
+// few percent (the table scales the prescription to the focal length, the trace here does not). The
+// kernel is weighted by the light's density rather than evenly, and drawn to pixels, so it is held
+// to 15% of the shift and a tenth of a pixel.
+TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheKernelByTheTracedLandings)
+{
+    const Optics::PupilTerms terms = phaseTerms(1., true, 0.f);
+    const std::shared_ptr<const LensTrace::LensTable> phased = creativeTable(terms, false);
+    ASSERT_TRUE(phased != nullptr);
+    double shiftX = 0., shiftY = 0.;
+    ASSERT_TRUE(tracedPhaseShiftMm(*phased, terms, &shiftX, &shiftY));
+    const double pixelsPerMm = 16. / phased->thinLensRadiusAtInfinityMm();
+    const double expectedX = shiftX * pixelsPerMm;
+    const double expectedY = shiftY * pixelsPerMm;
+    EXPECT_LT(expectedX, -1.) << "a rising ramp moves the light towards -x";
+
+    const std::pair<double, double> none = kernelCentroid(creativeKernel(Optics::PupilTerms(), false, false, 0, 0, 0));
+    const std::pair<double, double> ramp = kernelCentroid(creativeKernel(terms, false, false, 0, 0, 0));
+    EXPECT_NEAR(expectedX, ramp.first - none.first, 0.15 * std::fabs(expectedX) + 0.1);
+    EXPECT_NEAR(expectedY, ramp.second - none.second, 0.1);
+}
+
+TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheRenderedHighlight)
+{
+    const int px = 32;
+    const int py = 24;
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr points = makeBoxOver(black, RectI(px, py, px + 1, py + 1), { 1., 1., 1., 0.3 });
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+    ASSERT_TRUE(bool(points) && bool(ramp));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint0, { (double)kWindow.x1, 0. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint1, { (double)kWindow.x2, 0. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamColor0, { 0., 0., 0., 1. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamColor1, { 1., 1., 1., 1. }));
+    NodePtr off = makeFrontFilterNode(points);
+    NodePtr phase = makeFrontFilterNode(points);
+    ASSERT_TRUE(bool(off) && bool(phase));
+    ASSERT_TRUE(setTracedDoubleGauss(off));
+    ASSERT_TRUE(setTracedDoubleGauss(phase));
+    ASSERT_TRUE(setKnobValue(phase, kFrontFilterShape, std::string("image")));
+    ASSERT_TRUE(setKnobValue(phase, kFrontFilterMode, std::string("pupilPhase")));
+    ASSERT_TRUE(setKnobValues(phase, kFrontFilterPhaseStrength, { 1. }));
+    connectNodes(ramp, phase, kZDefocusInputFrontFilter, true);
+
+    RenderedPlane a, b;
+    ASSERT_TRUE(renderRGBA(off, kWindow, &a));
+    ASSERT_TRUE(renderRGBA(phase, kWindow, &b));
+    EXPECT_TRUE(persistentMessage(phase).isEmpty()) << persistentMessage(phase).toStdString();
+    const auto moments = [&](const RenderedPlane& plane, double* total, double* centroid) {
+        double w = 0., x = 0.;
+        for (int y = py - 14; y <= py + 14; ++y) {
+            for (int dx = -14; dx <= 14; ++dx) {
+                const double v = pixelAt(plane, px + dx, y, 0);
+                EXPECT_TRUE(std::isfinite(v));
+                w += v;
+                x += v * dx;
+            }
+        }
+        *total = w;
+        *centroid = w > 0. ? x / w : 0.;
+    };
+    double totalOff = 0., centreOff = 0., totalPhase = 0., centrePhase = 0.;
+    moments(a, &totalOff, &centreOff);
+    moments(b, &totalPhase, &centrePhase);
+    EXPECT_GT(totalOff, 0.);
+    EXPECT_NEAR(totalOff, totalPhase, 1e-2 * totalOff) << "the phase darkens nothing";
+    EXPECT_LT(centrePhase, centreOff - 0.2) << "the rising ramp moves the light towards -x";
 }

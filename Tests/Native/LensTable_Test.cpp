@@ -476,19 +476,41 @@ TEST(LensTable, FlatPupilPhaseMapBakesTheTableOfNoPhase)
 {
     const Prescription lens = load(kTriplet);
     std::shared_ptr<const LensTable> a = build(lens, tripletParams());
-    std::shared_ptr<const LensTable> b = build(lens, phaseParams(constantImage(256, 0.5f), 0.4));
     ASSERT_TRUE(a != nullptr);
-    ASSERT_TRUE(b != nullptr);
-    for (double u : { -3., -0.5, 0.5 }) {
-        for (double rho : { 0., 0.6, 1. }) {
-            const auto x = lookupAt(*a, u, rho, 0.3);
-            const auto y = lookupAt(*b, u, rho, 0.3);
-            ASSERT_EQ(x->useMesh, y->useMesh);
-            EXPECT_FALSE(y->useSlope);
-            ASSERT_EQ(x->meshSize, y->meshSize);
-            EXPECT_TRUE(std::memcmp(x->mesh, y->mesh, sizeof(float) * 2 * x->meshSize * x->meshSize) == 0);
+    for (float level : { 0.2f, 0.5f, 0.9f }) {
+        std::shared_ptr<const LensTable> b = build(lens, phaseParams(constantImage(256, level), 0.4));
+        ASSERT_TRUE(b != nullptr);
+        EXPECT_FALSE(b->params().terms.phase.active());
+        for (double u : { -3., -0.5, 0.5 }) {
+            for (double rho : { 0., 0.6, 1. }) {
+                const auto x = lookupAt(*a, u, rho, 0.3);
+                const auto y = lookupAt(*b, u, rho, 0.3);
+                ASSERT_EQ(x->useMesh, y->useMesh);
+                EXPECT_FALSE(y->useSlope);
+                ASSERT_EQ(x->meshSize, y->meshSize);
+                EXPECT_TRUE(std::memcmp(x->mesh, y->mesh, sizeof(float) * 2 * x->meshSize * x->meshSize) == 0);
+            }
         }
     }
+}
+
+TEST(LensTable, PupilPhaseMeanIsTakenOverTheStopDisc)
+{
+    const int n = 101;
+    std::shared_ptr<std::vector<float>> image = std::make_shared<std::vector<float>>((size_t)n * n, 0.9f);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const double px = 2. * x / (n - 1) - 1., py = 2. * y / (n - 1) - 1.;
+            if (px * px + py * py > 1.) {
+                (*image)[(size_t)y * n + x] = 0.f;
+            }
+        }
+    }
+    Natron::Optics::PupilPhase phase;
+    phase.strength = 0.3;
+    phase.setImage(image, n, n, 3);
+    EXPECT_NEAR(phase.mean, 0.9, 1e-6);
+    EXPECT_NEAR(phase.deltaZ(0., 0.), 0., 1e-6);
 }
 
 // The landing is linear in the sensor travel, so a left-to-right ramp moves the vertices of the left

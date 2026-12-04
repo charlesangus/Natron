@@ -13,7 +13,7 @@ The GeoFileFormat reader validates `vdbGrid` references (M634 - VDB Grids In Geo
 
 ## Phase 705.1: Fix
 
-- [ ] M705.P1.T1 — Validate packed-detail references on read
+- [x] M705.P1.T1 — Validate packed-detail references on read
   - files: the GeoFileFormat reader (`grep -rn checkGridRefs Engine`), `kGeoPackedDetailAttr` definition and users, the M634 corruption tests (`grep -rln checkGridRefs\|GeoFileError Tests`)
   - approach: Mirror `checkGridRefs` for packed-detail references, called at the same point in the read. Error text names the record and what's wrong.
   - verify: new tests write a valid file with packed details, corrupt the reference (out of range, wrong type, missing table) and expect `GeoFileError`; the valid file still round-trips.

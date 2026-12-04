@@ -712,7 +712,7 @@ future core work has solid ground to build on.
 | M702 | Utility Renderer Stop Latency | done | M697 | bosley-executor-2 | E14 | | | [M702-utility-renderer-stop-latency.md](PLAN/MILESTONES/M702-utility-renderer-stop-latency.md) |
 | M703 | Writer Cancel Before Start | done | M698 | bosley-executor-2 | E14 | | | [M703-writer-cancel-before-start.md](PLAN/MILESTONES/M703-writer-cancel-before-start.md) |
 | M704 | Stale Python Node Handles | done | - | bosley-executor-2 | E14 | | | [M704-python-stale-node-handles.md](PLAN/MILESTONES/M704-python-stale-node-handles.md) |
-| M705 | Packed-Detail Reference Validation | doing | M634 | bosley-executor-2 | E22 | | | [M705-packed-detail-reference-validation.md](PLAN/MILESTONES/M705-packed-detail-reference-validation.md) |
+| M705 | Packed-Detail Reference Validation | done | M634 | bosley-executor-2 | E22 | | | [M705-packed-detail-reference-validation.md](PLAN/MILESTONES/M705-packed-detail-reference-validation.md) |
 | M706 | Volume Motion Blur Test Determinism | done | - | bosley-executor-2 | E14 | | | [M706-volume-motion-blur-test-determinism.md](PLAN/MILESTONES/M706-volume-motion-blur-test-determinism.md) |
 | M707 | Floated Viewer Overlay Capture | done | - | bosley-executor-2 | E10 | | | [M707-floated-viewer-overlay-capture.md](PLAN/MILESTONES/M707-floated-viewer-overlay-capture.md) |
 | M708 | Viewer Renders Without UI Context | done | - | bosley-executor-2 | E14 | | | [M708-viewer-renders-without-ui-context.md](PLAN/MILESTONES/M708-viewer-renders-without-ui-context.md) |

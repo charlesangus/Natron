@@ -563,8 +563,10 @@ try:
               "the red card over the cube shows red through it, less green than the cube alone %s vs %s %s" % (fmt(f["red_front"]), fmt(cube), where(regions, "red_front")))
         check(f["blue_front"][2] > cube[2] + MIN_STEP and f["blue_front"][0] < cube[0] - MIN_STEP,
               "the blue card over the cube adds blue and loses red %s vs %s %s" % (fmt(f["blue_front"]), fmt(cube), where(regions, "blue_front")))
-        check(f["overlap"][2] > cube[2] + MIN_STEP and f["overlap"][0] > f["blue_front"][0] + MIN_STEP // 2,
-              "where the cards overlap both colours show %s %s" % (fmt(f["overlap"]), where(regions, "overlap")))
+        check(f["overlap"][2] > f["red_front"][2] + MIN_STEP and f["overlap"][0] > f["blue_front"][0] + MIN_STEP,
+              "where the cards overlap blue exceeds the red-card-only blue and red exceeds the blue-card-only red: overlap %s %s, red card only %s %s, blue card only %s %s"
+              % (fmt(f["overlap"]), where(regions, "overlap"), fmt(f["red_front"]), where(regions, "red_front"),
+                 fmt(f["blue_front"]), where(regions, "blue_front")))
 
         section("merge with a 2D card")
         yield from view(viewer, flat_merge, "m286-deep-merge.png")
@@ -589,11 +591,17 @@ try:
         check(m["cube_only"][0] > green[0] + MIN_STEP, "cube-only area has more red than the card over the cube %s vs %s %s %s"
               % (fmt(m["cube_only"]), fmt(green), where(mregions, "cube_only"), where(mregions, "card_over_cube")))
         red = m["red_front"]
-        check(red[0] > green[0] + MIN_STEP and red[1] < green[1] - MIN_STEP and red[1] > MIN_STEP,
-              "the red card in front of the 2D card tints it red and still lets green through %s vs %s %s" % (fmt(red), fmt(green), where(mregions, "red_front")))
+        over_red = f["red_front"]
+        over_blue = f["blue_front"]
+        check(red[0] > green[0] + MIN_STEP and red[1] >= green[1] / 2.0 and max(abs(a - b) for a, b in zip(red, over_red)) > MIN_STEP,
+              "the red card in front of the 2D card tints it red, still lets green through and differs from the red card over the cube: "
+              "tinted %s %s, reference green %s %s, red card over the cube %s %s"
+              % (fmt(red), where(mregions, "red_front"), fmt(green), where(mregions, "card_over_cube"), fmt(over_red), where(regions, "red_front")))
         blue = m["blue_front"]
-        check(blue[2] > green[2] + MIN_STEP and blue[1] < green[1] - MIN_STEP and blue[1] > MIN_STEP,
-              "the blue card in front of the 2D card tints it blue and still lets green through %s vs %s %s" % (fmt(blue), fmt(green), where(mregions, "blue_front")))
+        check(blue[2] > green[2] + MIN_STEP and blue[1] >= green[1] / 2.0 and max(abs(a - b) for a, b in zip(blue, over_blue)) > MIN_STEP,
+              "the blue card in front of the 2D card tints it blue, still lets green through and differs from the blue card over the cube: "
+              "tinted %s %s, reference green %s %s, blue card over the cube %s %s"
+              % (fmt(blue), where(mregions, "blue_front"), fmt(green), where(mregions, "card_over_cube"), fmt(over_blue), where(regions, "blue_front")))
         both = m["overlap"]
         check(both[0] > green[0] + MIN_STEP // 2 and both[2] > green[2] + MIN_STEP // 2,
               "in the overlap both cards' colours show over the 2D card %s %s" % (fmt(both), where(mregions, "overlap")))

@@ -315,12 +315,14 @@ public:
     void getDeepGroupColor(float *r, float *g, float *b) const;
     void getNative3DGroupColor(float* r, float* g, float* b) const;
     void getUsd3DGroupColor(float* r, float* g, float* b) const;
+    void getVDBGroupColor(float* r, float* g, float* b) const;
 
     void getNodeCategoryColor(NodeCategoryEnum category, float* r, float* g, float* b) const;
 
     void getEdgeDeepColor(float* r, float* g, float* b) const;
     void getEdgeSceneColor(float* r, float* g, float* b) const;
     void getEdgeRawColor(float* r, float* g, float* b) const;
+    void getEdgeVDBColor(float* r, float* g, float* b) const;
 
     /**
      * @brief The colour an edge should tint itself with for the given data kind, if any. Returns
@@ -328,6 +330,12 @@ public:
      * untinted (the edge keeps its own default colour), leaving r/g/b untouched.
      **/
     bool getEdgeKindColor(DataKindEnum kind, float* r, float* g, float* b) const;
+
+    /**
+     * @brief Like getEdgeKindColor(), but a source node category with an edge colour of its own
+     * (VDB) wins over the data kind it outputs.
+     **/
+    bool getEdgeColor(DataKindEnum kind, NodeCategoryEnum sourceCategory, float* r, float* g, float* b) const;
 
     /**
      * @brief The colour of the node graph lines between knobs that share a link group, the dashed lines
@@ -933,9 +941,11 @@ private:
     KnobColorPtr _defaultDeepGroupColor;
     KnobColorPtr _defaultNative3DGroupColor;
     KnobColorPtr _defaultUsd3DGroupColor;
+    KnobColorPtr _defaultVDBGroupColor;
     KnobColorPtr _edgeDeepColor;
     KnobColorPtr _edgeSceneColor;
     KnobColorPtr _edgeRawColor;
+    KnobColorPtr _edgeVDBColor;
     KnobColorPtr _linkLineColor;
     KnobColorPtr _expressionLineColor;
     std::vector<ChoiceOption> _knownHostNames;

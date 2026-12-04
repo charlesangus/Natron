@@ -227,7 +227,7 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
 
     _displayOptions = SceneBar::makeIconButton(this, "sceneDisplayOptions", "lucide/settings.svg", false);
     _displayOptions->setToolTip(tr("Display Options: the category of geometry the markers are set for, the marker sizes, "
-                                   "and where each marker is drawn."));
+                                   "where each marker is drawn, and how finely SDFs are shown as surfaces."));
     _displayOptions->setPopupMode(QToolButton::InstantPopup);
     QMenu* optionsMenu = new QMenu(_displayOptions);
     optionsMenu->setObjectName(QString::fromUtf8("sceneDisplayOptionsMenu"));
@@ -292,6 +292,24 @@ SceneDisplayBar::SceneDisplayBar(QWidget* parent)
     form->addRow(tr("Label Size"), _labelSize);
     QObject::connect(_labelSize, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
         editSettings([value](ViewerMarkerSettings& settings) { settings.labelSize = value; });
+    });
+
+    _sdfAdaptivity = new QDoubleSpinBox(options);
+    _sdfAdaptivity->setObjectName(QString::fromUtf8(kViewerParamSdfAdaptivity));
+    _sdfAdaptivity->setDecimals(2);
+    _sdfAdaptivity->setRange(0., 1.);
+    _sdfAdaptivity->setSingleStep(0.05);
+    _sdfAdaptivity->setValue(kGeoVDBDisplayAdaptivity);
+    _sdfAdaptivity->setKeyboardTracking(false);
+    _sdfAdaptivity->setToolTip(tr("How far the isosurface an SDF is shown as merges polygons where the surface is flat, "
+                                  "from 0, every voxel's polygons, to 1, the fewest. Grids of more than ten million active "
+                                  "voxels are shown at least at 0.3. The same for every marker category. Only the view shows "
+                                  "SDFs as surfaces: a render shows the volume, so use VDBConvert to polygons to render the surface."));
+    _sdfAdaptivity->setMaximumWidth(TO_DPIX(160));
+    form->addRow(tr("SDF Adaptivity"), _sdfAdaptivity);
+    QObject::connect(_sdfAdaptivity, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double value) {
+        _options.sdfAdaptivity = value;
+        edited();
     });
 
     QLabel* visibilityTitle = new QLabel(tr("Visibility"), options);
@@ -443,6 +461,12 @@ SceneDisplayBar::showOptions()
     {
         const QSignalBlocker blocker(_labelSize);
         _labelSize->setValue(settings.labelSize);
+    }
+    {
+        const QSignalBlocker blocker(_sdfAdaptivity);
+        if (_sdfAdaptivity->value() != _options.sdfAdaptivity) {
+            _sdfAdaptivity->setValue(_options.sdfAdaptivity);
+        }
     }
     for (int m = 0; m < eViewerMarkerCount; ++m) {
         const QSignalBlocker blocker(_visibilities[m]);

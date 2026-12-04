@@ -52,7 +52,8 @@ class SceneViewport;
 
 /**
  * @brief The 3D view's right bar: draw mode, purposes, lighting and grid, then a toggle per
- * geometry marker and a popup for the marker sizes, visibility modes and category. Each geometry
+ * geometry marker and a popup for the marker sizes, visibility modes and category, and the SDF
+ * adaptivity, which all categories share. Each geometry
  * control is named after the Displayed category's viewer knob it shows. The markers shown are the
  * edited category's, and editing a category that takes the Displayed settings first gives it a
  * copy of them. The view's display actions and the bar's geometry toggle actions are the ones the
@@ -107,6 +108,7 @@ private:
     QCheckBox* _useDisplayed;
     std::array<QDoubleSpinBox*, eViewerMarkerSizeLabel> _sizes;
     QSpinBox* _labelSize;
+    QDoubleSpinBox* _sdfAdaptivity;
     std::array<QComboBox*, eViewerMarkerCount> _visibilities;
     QToolButton* _groupList;
     std::function<void(bool)> _groupListCallback;

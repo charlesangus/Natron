@@ -34,6 +34,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,7 @@
 
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
@@ -70,6 +72,9 @@ const char* const kEdgeMarkersName = "EdgeMarkers";
 const char* const kFalloffPointsName = "FalloffPoints";
 // The prim of a marker guide holding the selected components' share, when their settings differ.
 const char* const kSelectedSuffix = "Selected";
+const char* const kSdfPendingName = "SdfPendingBounds";
+// The volume guide's colour, so a box waiting for its isosurface looks like any volume's.
+const GfVec3f kSdfPendingColour(0.95f, 0.9f, 0.55f);
 const GfVec3f kSelectionColour(1.f, 0.8f, 0.1f);
 const GfVec3f kNoFalloffColour(0.1f, 0.25f, 1.f);
 // Subdued, so that the hulls, the highlights and the selection all read over it.
@@ -1075,6 +1080,14 @@ collectExtraGuides(const GeoDetail& detail,
 
                             return;
                         }
+                        if (type == eGeoPrimitiveVDB) {
+                            const GeoBounds bounds = geoVDBBounds(detail, primitive);
+                            if (!(bounds == GeoBounds())) {
+                                addBox(&out.edges, bounds);
+                            }
+
+                            return;
+                        }
                         const GeoVertexRange vertices = detail.primitiveVertices(primitive);
                         const GeoOffset edges = (type == eGeoPrimitivePolygon) ? vertices.count : vertices.count - 1;
                         for (GeoOffset i = 0; i < edges; ++i) {
@@ -1653,6 +1666,127 @@ labelKey(LabelKindEnum kind,
     return key;
 }
 
+// A volume shown as the isosurface of its level sets.
+struct SdfSurface {
+    SdfPath path;
+    // One per level set, in primitive order, once every one is meshed; empty before.
+    std::vector<GeoVDBDisplayMeshConstPtr> meshes;
+    bool ready = true;
+    GeoBounds bounds;
+};
+
+// The volumes of @p converts shown as isosurfaces at @p adaptivity, and the meshes they lack. A
+// fog volume among a volume's grids keeps it a volume: that is the grid a volume is drawn from.
+void
+collectSdfSurfaces(const std::vector<std::shared_ptr<const GeoUsdConvert>>& converts,
+                   double adaptivity,
+                   GeoVDBDisplayMesher& mesher,
+                   std::vector<SdfSurface>* surfaces,
+                   std::vector<GeoVDBDisplayMesher::Request>* requests)
+{
+    for (const std::shared_ptr<const GeoUsdConvert>& convert : converts) {
+        const GeoDetail& detail = *convert->detail();
+        for (std::size_t partition = 0; partition < convert->partitionCount(); ++partition) {
+            if (convert->partitionKind(partition) != eGeoUsdPrimVolume) {
+                continue;
+            }
+            std::vector<std::pair<GeoOffset, GeoVDBGridConstPtr>> levelSets;
+            bool fog = false;
+            for (std::size_t offset : convert->partitionPrimitives(partition)) {
+                const GeoVDBGridConstPtr& grid = geoVDB(detail, GeoOffset(offset));
+                if (!grid || !grid->grid()) {
+                    continue;
+                }
+                if (geoVDBIsFogVolume(*grid->grid())) {
+                    fog = true;
+                    break;
+                }
+                if (geoVDBDisplaysAsSurface(*grid->grid())) {
+                    levelSets.emplace_back(GeoOffset(offset), grid);
+                }
+            }
+            if (fog || levelSets.empty()) {
+                continue;
+            }
+            SdfSurface surface;
+            surface.path = convert->partitionPath(partition);
+            bool hasBounds = false;
+            for (const std::pair<GeoOffset, GeoVDBGridConstPtr>& levelSet : levelSets) {
+                const double a = geoVDBDisplayAdaptivity(*levelSet.second->grid(), adaptivity);
+                if (GeoVDBDisplayMeshConstPtr mesh = mesher.find(*levelSet.second, a)) {
+                    surface.meshes.push_back(std::move(mesh));
+                } else {
+                    surface.ready = false;
+                    requests->push_back(GeoVDBDisplayMesher::Request { levelSet.second, a });
+                }
+                const GeoBounds b = geoVDBBounds(detail, levelSet.first);
+                if (!(b == GeoBounds())) {
+                    surface.bounds = hasBounds ? geoUnionBounds(surface.bounds, b) : b;
+                    hasBounds = true;
+                }
+            }
+            if (!surface.ready) {
+                surface.meshes.clear();
+            }
+            surfaces->push_back(std::move(surface));
+        }
+    }
+}
+
+void
+authorSurface(const SdfPrimSpecHandle& prim,
+              const std::vector<GeoVDBDisplayMeshConstPtr>& meshes)
+{
+    VtVec3fArray points, normals;
+    VtIntArray counts, indices;
+    GfRange3f extent;
+    for (const GeoVDBDisplayMeshConstPtr& mesh : meshes) {
+        const int base = int(points.size());
+        const std::size_t pointCount = mesh->points.size() / 3;
+        for (std::size_t i = 0; i < pointCount; ++i) {
+            const GfVec3f p(mesh->points[i * 3], mesh->points[i * 3 + 1], mesh->points[i * 3 + 2]);
+            points.push_back(p);
+            extent.UnionWith(p);
+            normals.push_back(GfVec3f(mesh->normals[i * 3], mesh->normals[i * 3 + 1], mesh->normals[i * 3 + 2]));
+        }
+        counts.insert(counts.end(), mesh->faceVertexCounts.begin(), mesh->faceVertexCounts.end());
+        for (int index : mesh->faceVertexIndices) {
+            indices.push_back(base + index);
+        }
+    }
+    VtVec3fArray bounds(2, GfVec3f(0.f));
+    if (!extent.IsEmpty()) {
+        bounds[0] = extent.GetMin();
+        bounds[1] = extent.GetMax();
+    }
+    setAttribute(prim, "subdivisionScheme", SdfValueTypeNames->Token, VtValue(TfToken("none")), SdfVariabilityUniform);
+    setAttribute(prim, "points", SdfValueTypeNames->Point3fArray, VtValue(points));
+    setAttribute(prim, "normals", SdfValueTypeNames->Normal3fArray, VtValue(normals));
+    setAttribute(prim, "faceVertexCounts", SdfValueTypeNames->IntArray, VtValue(counts));
+    setAttribute(prim, "faceVertexIndices", SdfValueTypeNames->IntArray, VtValue(indices));
+    setAttribute(prim, "extent", SdfValueTypeNames->Float3Array, VtValue(bounds));
+}
+
+// Removes the over at @p path and the ancestors it leaves empty.
+void
+removeSurface(const SdfLayerHandle& layer,
+              const SdfPath& path)
+{
+    SdfPrimSpecHandle prim = layer->GetPrimAtPath(path);
+    while (prim && (prim != layer->GetPseudoRoot())) {
+        const SdfPrimSpecHandle parent = prim->GetRealNameParent();
+        if (!parent) {
+            break;
+        }
+        parent->RemoveNameChild(prim);
+        if ((parent == layer->GetPseudoRoot()) || (parent->GetSpecifier() != SdfSpecifierOver) || !parent->GetNameChildren().empty()
+            || !parent->GetProperties().empty() || !parent->GetTypeName().IsEmpty()) {
+            break;
+        }
+        prim = parent;
+    }
+}
+
 } // namespace
 
 namespace {
@@ -1741,6 +1875,16 @@ struct GeoDisplay::Implementation {
     bool widthsValid = false;
     float markerWidth = 0.f;
     float lineWidth = 0.f;
+    // The meshes each volume shown as an isosurface was last authored with, empty while it waits
+    // for its first: what the over at each path holds.
+    std::map<SdfPath, std::vector<GeoVDBDisplayMeshConstPtr>> authoredSurfaces;
+    // The mesher's landed count the surfaces were last collected at.
+    std::atomic<U64> surfacesLanded { 0 };
+    std::atomic<int> sdfSurfaces { 0 };
+    std::atomic<int> sdfPending { 0 };
+
+    // Last, so its thread stops before anything its listener reaches goes.
+    GeoVDBDisplayMesher mesher;
 
     bool nearPointerOwed() const
     {
@@ -1793,6 +1937,9 @@ GeoDisplay::stagedPayload(const ScenePayload& payload)
             _imp->selectedPoints.clear();
             _imp->labels = LabelSets();
             _imp->guideSummary.clear();
+            _imp->mesher.request(std::vector<GeoVDBDisplayMesher::Request>());
+            _imp->sdfSurfaces = 0;
+            _imp->sdfPending = 0;
         }
 
         return payload;
@@ -1853,6 +2000,9 @@ GeoDisplay::hasPendingEdits() const
             || (_imp->falloffVersion != _imp->authoredFalloffVersion) || _imp->nearPointerOwed()) {
             return true;
         }
+    }
+    if ((_imp->sdfPending > 0) && (_imp->mesher.getLandedCount() != _imp->surfacesLanded)) {
+        return true;
     }
     const std::vector<std::string> identifiers = GeoViewerLayer::findLayers(_imp->stagedSource);
     std::size_t detail = 0;
@@ -1997,12 +2147,17 @@ GeoDisplay::editStage(SceneStage& stage,
     const bool selectionOwed = detailsChanged || (componentVersion != _imp->authoredComponentVersion);
     const bool falloffOwed = (detailsChanged && !falloff.empty()) || (falloffVersion != _imp->authoredFalloffVersion);
     const bool edgeMarkersOwed = detailsChanged || (markAllEdges != _imp->authoredEdgeMarkers);
+    // Read before the meshes are looked up, so one landing after that brings another edit.
+    const U64 landed = _imp->mesher.getLandedCount();
+    const bool surfacesOwed = detailsChanged || (options.sdfAdaptivity != _imp->authoredOptions.sdfAdaptivity)
+        || ((_imp->sdfPending > 0) && (landed != _imp->surfacesLanded));
     const bool optionsChanged = !(options == _imp->authoredOptions);
     _imp->authoredOptions = options;
     _imp->authoredComponentVersion = componentVersion;
     _imp->authoredFalloffVersion = falloffVersion;
     _imp->authoredPointerVersion = pointerVersion;
-    if (!anyGuideOwed && !anyLabelOwed && !highlightOwed && !selectionOwed && !falloffOwed && !edgeMarkersOwed && !convertsChanged && !optionsChanged) {
+    if (!anyGuideOwed && !anyLabelOwed && !highlightOwed && !selectionOwed && !falloffOwed && !edgeMarkersOwed && !convertsChanged && !optionsChanged
+        && !surfacesOwed) {
         return edited;
     }
 
@@ -2014,12 +2169,26 @@ GeoDisplay::editStage(SceneStage& stage,
     if (falloffOwed && (converts.size() == 1)) {
         collectFalloffGuide(*converts.front()->detail(), falloff, &falloffPoints, &falloffColours);
     }
+    std::vector<SdfSurface> surfaces;
+    VtVec3fArray sdfPendingBounds;
+    if (surfacesOwed) {
+        std::vector<GeoVDBDisplayMesher::Request> requests;
+        collectSdfSurfaces(converts, options.sdfAdaptivity, _imp->mesher, &surfaces, &requests);
+        // Also with none, which drops the meshing of what is no longer viewed.
+        _imp->mesher.request(requests);
+        for (const SdfSurface& surface : surfaces) {
+            if (!surface.ready && !(surface.bounds == GeoBounds())) {
+                addBox(&sdfPendingBounds, surface.bounds);
+            }
+        }
+    }
     if (detailsChanged) {
         _imp->widthsValid = false;
         _imp->guideAnchors.clear();
     }
     // The bounds only size guides: playing a frame with none draws no pass over its points.
-    const bool anyGuide = anyGuideShown || !options.highlightGroups.empty() || packed || !componentSelection.empty() || !falloffPoints.empty();
+    const bool anyGuide = anyGuideShown || !options.highlightGroups.empty() || packed || !componentSelection.empty() || !falloffPoints.empty()
+        || !sdfPendingBounds.empty();
     if (!_imp->widthsValid && anyGuide) {
         GeoBounds bounds;
         bool hasBounds = false;
@@ -2049,6 +2218,7 @@ GeoDisplay::editStage(SceneStage& stage,
     const float markerWidth = _imp->markerWidth;
     const float lineWidth = _imp->lineWidth;
     ctx.backfaceOffset = markerWidth * 0.25;
+    bool surfacesRenderChanged = false;
 
     std::array<bool, eGuideCount> guideBuilt;
     GuideBuckets fullBuilt {};
@@ -2259,7 +2429,62 @@ GeoDisplay::editStage(SceneStage& stage,
                     removeGuide(root, kFalloffPointsName);
                 }
             }
+            const float pendingLine = viewerMarkerLineWidth(displayed, lineWidth, false);
+            if (surfacesOwed) {
+                if (!sdfPendingBounds.empty()) {
+                    authorGuide(layer, root, kSdfPendingName, true, sdfPendingBounds, pendingLine, kSdfPendingColour);
+                    authored(kSdfPendingName, int(sdfPendingBounds.size() / 2), pendingLine);
+                } else {
+                    removed(root, kSdfPendingName);
+                }
+            } else {
+                resized(root, kSdfPendingName, pendingLine);
+            }
         }
+        if (surfacesOwed) {
+            const TfToken meshType("Mesh");
+            std::set<SdfPath> shown;
+            int ready = 0, pending = 0;
+            for (const SdfSurface& surface : surfaces) {
+                shown.insert(surface.path);
+                SdfPrimSpecHandle prim = SdfCreatePrimInLayer(layer, surface.path);
+                if (!prim) {
+                    continue;
+                }
+                // The type is the strongest opinion's: the over makes the volume a mesh here.
+                if (prim->GetTypeName() != meshType) {
+                    prim->SetTypeName(meshType);
+                }
+                const auto entry = _imp->authoredSurfaces.emplace(surface.path, std::vector<GeoVDBDisplayMeshConstPtr>());
+                surfacesRenderChanged = surfacesRenderChanged || entry.second;
+                // A volume waiting for new meshes keeps showing the ones it has.
+                if (surface.ready && (entry.first->second != surface.meshes)) {
+                    authorSurface(prim, surface.meshes);
+                    entry.first->second = surface.meshes;
+                    surfacesRenderChanged = true;
+                }
+                if (surface.ready) {
+                    ++ready;
+                } else {
+                    ++pending;
+                }
+            }
+            for (auto it = _imp->authoredSurfaces.begin(); it != _imp->authoredSurfaces.end();) {
+                if (shown.count(it->first)) {
+                    ++it;
+                    continue;
+                }
+                removeSurface(layer, it->first);
+                it = _imp->authoredSurfaces.erase(it);
+                surfacesRenderChanged = true;
+            }
+            _imp->surfacesLanded = landed;
+            _imp->sdfSurfaces = ready;
+            _imp->sdfPending = pending;
+        }
+    }
+    if (surfacesRenderChanged && renderChanged) {
+        *renderChanged = true;
     }
     _imp->authored = true;
     _imp->authoredEdgeMarkers = markAllEdges;
@@ -2436,6 +2661,24 @@ GeoDisplay::hasGeometry() const
     std::lock_guard<std::mutex> lock(_imp->mutex);
 
     return !_imp->converts.empty();
+}
+
+int
+GeoDisplay::getSdfSurfaceCount() const
+{
+    return _imp->sdfSurfaces;
+}
+
+int
+GeoDisplay::getSdfPendingCount() const
+{
+    return _imp->sdfPending;
+}
+
+void
+GeoDisplay::setMeshListener(const std::function<void()>& listener)
+{
+    _imp->mesher.setListener(listener);
 }
 
 bool

@@ -200,6 +200,7 @@ natron/track-current-key.svg | Natron custom ("track-current-key", one keyframe 
 natron/track-range.svg | Natron custom ("track-range", play triangle with a closing bracket) | GPL-2.0-or-later
 natron/transform-combined.svg | Natron custom ("transform-combined", ring around a solid centre box with up and right arrows and a scale box on a diagonal arm) | GPL-2.0-or-later
 natron/transform-space.svg | Natron custom ("transform-space", three axis arrows from one corner) | GPL-2.0-or-later
+natron/vdb.svg | Natron custom ("vdb", solid cloud breaking into voxel squares underneath, Lucide-grid) | GPL-2.0-or-later
 natron/vertex-markers.svg | Natron custom ("vertex-markers", triangle with dots inset at its corners) | GPL-2.0-or-later
 natron/vertex-numbers.svg | Natron custom ("vertex-numbers", triangle with numbers at its corners) | GPL-2.0-or-later
 natron/view-orthographic.svg | Natron custom ("view-orthographic", movie camera with three parallel lines ahead of its lens) | GPL-2.0-or-later

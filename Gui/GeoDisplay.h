@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -37,6 +38,7 @@
 
 #include <QString>
 
+#include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/ViewerMarkers.h"
 #include "Gui/SceneStageEditor.h"
@@ -57,6 +59,8 @@ struct GeoHighlightGroup {
 struct GeoDisplayOptions {
     ViewerMarkerOptions markers;
     std::vector<GeoHighlightGroup> highlightGroups;
+    // How far the isosurface an SDF is shown as merges polygons on flat parts, 0 to 1.
+    double sdfAdaptivity = kGeoVDBDisplayAdaptivity;
 
     bool operator==(const GeoDisplayOptions&) const = default;
 };
@@ -97,6 +101,13 @@ struct GeoGuideSummary {
  * Each element takes the marker settings of its category: Selected for the selected components,
  * Displayed for the rest. When the two differ, a guide is split into a prim for each, so that each
  * is drawn at its own size.
+ *
+ * In the same layer, a volume whose grids include a level set and no fog volume is shown as the
+ * zero isosurface of its level sets: an over of the volume's prim retypes it as a mesh, so it is
+ * lit, shaded and picked as the VDB primitives it was made from. The view alone shows it so; a
+ * render of the stage gets the volume. Isosurfaces are meshed off the syncing thread and cached
+ * by grid content and adaptivity; until a volume's are ready, its bounding box is drawn as a
+ * guide, over the isosurface shown before if there was one.
  *
  * The stage editing runs in the view's syncs; the options, labels and picks are for the main
  * thread.
@@ -169,6 +180,16 @@ public:
 
     // Whether any geometry has been synced since the view last showed none.
     bool hasGeometry() const;
+
+    // The volumes the last sync showed as an isosurface, and those still waiting for theirs.
+    int getSdfSurfaceCount() const;
+    int getSdfPendingCount() const;
+
+    /**
+     * @brief Called on a meshing thread when an isosurface is ready, which the next editStage()
+     * authors. Clearing it waits for a call in progress.
+     **/
+    void setMeshListener(const std::function<void()>& listener);
 
     // The primitives the prim at @p primPath of the geometry last synced was made from.
     bool pickPrimitives(const std::string& primPath,

@@ -519,8 +519,13 @@ GeoFileCache::outputFilePattern()
 bool
 GeoFileCache::rendersFramesInOrder() const
 {
+    return inputsNeedOrderedFrames(getNode());
+}
+
+bool
+GeoFileCache::inputsNeedOrderedFrames(const NodePtr& node)
+{
     std::set<const Node*> visited;
-    const NodePtr node = getNode();
     if (!node) {
         return false;
     }

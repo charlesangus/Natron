@@ -97,8 +97,18 @@ set(Tests_SOURCES
     GeoSubdivide_Test.cpp
     GeoTransform_Test.cpp
     GeoUVProject_Test.cpp
+    GeoVDB_Test.cpp
+    GeoVDBConvert_Test.cpp
+    VDBConvert_Test.cpp
+    VDBFrom_Test.cpp
+    VDBRead_Test.cpp
+    VDBRename_Test.cpp
+    VDBSdfOps_Test.cpp
+    VDBWrite_Test.cpp
+    GeoVDBDisplayMesh_Test.cpp
     GeoWrangleParams_Test.cpp
     GeoWrangle_Test.cpp
+    VolumeWrangle_Test.cpp
     GLScheduler_Test.cpp
     KnobChangeGLContext_Test.cpp
     GlobalModeKind_Test.cpp

@@ -143,6 +143,7 @@ const char* const kViewerToolbarKnobNames[] = {
     kViewerParamFractionPercent,
     kViewerParamBudgetBoxes,
     kViewerParamMapSiblingOverlays,
+    kViewerParamSdfAdaptivity,
 };
 
 bool
@@ -1049,6 +1050,7 @@ ViewerTab::ViewerTab(const std::list<NodeGuiPtr> & existingNodesContext,
                 _imp->viewerNode->setMarkerOptions(options.markers);
             }
             _imp->setViewerValue<int>(kViewerParamMarkerCategory, int(category));
+            _imp->setViewerValue<double>(kViewerParamSdfAdaptivity, options.sdfAdaptivity);
         });
         refreshSceneRenderFromKnobs();
     });
@@ -2036,7 +2038,8 @@ ViewerTab::refreshFromViewerKnob(const std::string& name)
     } else if ((name == kViewerParamInPoint) || (name == kViewerParamOutPoint)) {
         refreshFrameRangeFromKnobs();
         abortViewersAndRefresh();
-    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || isMarkerKnob(name)) {
+    } else if ((name == kViewerParamMaxSamples) || (name == kViewerParamRefinementPaused) || (name == kViewerParamRenderEverything) || isMarkerKnob(name)
+               || (name == kViewerParamSdfAdaptivity)) {
         refreshSceneRenderFromKnobs();
     } else if (name == kViewerParamApplyCameraExposure) {
         refreshCameraExposureControls();
@@ -2174,6 +2177,7 @@ ViewerTab::refreshSceneRenderFromKnobs()
     if (_imp->groupList) {
         geoOptions.highlightGroups = _imp->groupList->highlightGroups();
     }
+    geoOptions.sdfAdaptivity = _imp->viewerValue<double>(kViewerParamSdfAdaptivity, geoOptions.sdfAdaptivity);
     _imp->sceneDisplayBar->setOptions(geoOptions, _imp->viewerNode ? _imp->viewerNode->getMarkerCategory() : eViewerMarkerCategoryDisplayed);
 
     {

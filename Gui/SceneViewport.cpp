@@ -17609,14 +17609,15 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
 
         return;
     }
-    if (ViewerTab* tab = tabMenuKey(this, e)) {
-        tab->launchTabMenu();
+    if (matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, e->modifiers(), e->key())) {
+        createFromSelection(getSelection());
         e->accept();
 
         return;
     }
-    if (matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, e->modifiers(), e->key())) {
-        createFromSelection(getSelection());
+    // Only reached when Create Node from Selection is not on this key.
+    if (ViewerTab* tab = tabMenuKey(this, e)) {
+        tab->launchTabMenu();
         e->accept();
 
         return;

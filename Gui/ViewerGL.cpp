@@ -3849,8 +3849,10 @@ ViewerGL::event(QEvent* e)
     if ((e->type() == QEvent::ShortcutOverride) && _imp->viewerTab && _imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
         return true;
     }
-    // QWidget::event() spends Tab on moving the focus before keyPressEvent() sees it.
-    if (_imp->viewerTab && ((type == QEvent::ShortcutOverride) || (type == QEvent::KeyPress)) && _imp->viewerTab->isTabMenuKey(static_cast<QKeyEvent*>(e))) {
+    // QWidget::event() spends Tab on moving the focus before keyPressEvent() sees it. A Tab an
+    // active interact has bound stays with that interact.
+    if (_imp->viewerTab && ((type == QEvent::ShortcutOverride) || (type == QEvent::KeyPress)) && _imp->viewerTab->isTabMenuKey(static_cast<QKeyEvent*>(e))
+        && !_imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
         if (type == QEvent::KeyPress) {
             _imp->viewerTab->launchTabMenu();
         }

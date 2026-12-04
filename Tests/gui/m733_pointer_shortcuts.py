@@ -83,9 +83,8 @@ try:
         return None
 
     def steps():
-        ok = yield ("until", lambda: first_visible("NodeGraph") is not None and viewer_gl() is not None,
-                    STARTUP_TIMEOUT_S)
-        gt.require(ok, "the node graph and the viewer are up")
+        ok = yield ("until", lambda: first_visible("NodeGraph") is not None, STARTUP_TIMEOUT_S)
+        gt.require(ok, "the node graph is up")
         win = main_window()
         gt.require(win is not None, "found the main window")
         win.activateWindow()
@@ -93,7 +92,11 @@ try:
         ok = yield ("until", lambda: win.isActiveWindow(), 10.0)
         gt.require(ok, "the main window is active", "an inactive window drops shortcuts and graph clicks")
 
+        # The viewer widget only exists once a Viewer node does.
         viewer = host.getNode("Viewer1") or host.createNode("Viewer")
+        gt.require(viewer is not None, "create Viewer")
+        ok = yield ("until", lambda: viewer_gl() is not None, STARTUP_TIMEOUT_S)
+        gt.require(ok, "the viewer is up")
         source = host.createNode("Constant")
         gt.require(source is not None, "create Constant", gt.plugin_problem("Constant"))
         viewer.connectInput(0, source)

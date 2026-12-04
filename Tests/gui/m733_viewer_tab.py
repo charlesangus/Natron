@@ -10,8 +10,7 @@ viewer, with no click, and Tab is sent to it; "Grade" is chosen from the menu.
   - Viewer Tab Menu Target = Graph Selection: the Grade connects to the selected CheckerBoard;
   - Viewer Tab Menu Target = Viewed Node: the Grade connects to the Blur the viewer shows, and the
     graph's selection is still the CheckerBoard.
-The same pair is then run in the 3D view, with a USDRead viewed and a second USDRead selected, and
-"USDMerge" chosen.
+The 3D view keeps its own Tab binding, Create Node from Selection, and is not covered here.
 
 Keys are synthetic QKeyEvents sent to the viewer widget under the pointer.
 """
@@ -111,8 +110,8 @@ try:
         return next(n for n in host.getChildren() if n.getScriptName() not in before)
 
     def steps():
-        ok = yield ("until", lambda: first_visible("NodeGraph") is not None and gt.viewer_up(), STARTUP_TIMEOUT_S)
-        gt.require(ok, "the node graph and the viewer are up")
+        ok = yield ("until", lambda: first_visible("NodeGraph") is not None, STARTUP_TIMEOUT_S)
+        gt.require(ok, "the node graph is up")
         win = main_window()
         gt.require(win is not None, "found the main window")
         win.activateWindow()
@@ -121,7 +120,11 @@ try:
         gt.require(ok, "the main window is active", "an inactive window drops shortcuts and graph clicks")
         gt.close_all_panels()
 
+        # The viewer widget only exists once a Viewer node does.
         viewer = host.getNode("Viewer1") or host.createNode("Viewer")
+        gt.require(viewer is not None, "create Viewer")
+        ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
+        gt.require(ok, "the viewer is up")
         source = host.createNode("CheckerBoard")
         gt.require(source is not None, "create CheckerBoard", gt.plugin_problem("CheckerBoard"))
         blur = host.createNode("Blur")
@@ -155,43 +158,6 @@ try:
                       "the graph's selection is still the CheckerBoard (got %r)" % selected_names())
             gt.shot("m733-viewer-tab-created-2d-%s.png" % name)
             grade.destroy()
-            yield ("sleep", SETTLE_MS)
-
-        # ---- 3D view ------------------------------------------------------------------------
-        scene_path = os.path.join(gt.FIXTURES, "scene-reference.usda")
-        gt.require(os.path.isfile(scene_path), "fixture exists: " + scene_path)
-        viewed = host.createNode("USDRead")
-        other = host.createNode("USDRead")
-        gt.require(viewed is not None and other is not None, "create USDRead", gt.plugin_problem("USDRead"))
-        for node, x in ((viewed, 300), (other, 500)):
-            node.getParam("filename").setValue(scene_path)
-            node.setPosition(x, 0)
-        gt.require(viewer.connectInput(0, viewed), "connect the Viewer to the viewed USDRead")
-
-        def scene_up():
-            v = first_visible("SceneViewport")
-            return v is not None and bool(v.property("natronSceneSynced"))
-
-        ok = yield ("until", scene_up, 40.0)
-        gt.require(ok, "the 3D view shows the viewed USDRead")
-
-        for value, name in ((TARGET_SELECTION, "graph-selection"), (TARGET_VIEWED, "viewed-node")):
-            gt.section("3d-" + name)
-            target.setValue(value)
-            host.clearSelection()
-            host.selectNode(other, False)
-            yield ("sleep", SETTLE_MS)
-            merge = yield from create_through_menu(first_visible("SceneViewport"), "USDMerge", "3d-" + name,
-                                                   "m733-viewer-tab-menu-3d-%s.png" % name)
-            if merge is None:
-                continue
-            expected = other.getScriptName() if value == TARGET_SELECTION else viewed.getScriptName()
-            check(input_name(merge) == expected,
-                  "the USDMerge connects to %s (got %r)" % (expected, input_name(merge)))
-            if value == TARGET_VIEWED:
-                check(selected_names() == [other.getScriptName()],
-                      "the graph's selection is still the second USDRead (got %r)" % selected_names())
-            merge.destroy()
             yield ("sleep", SETTLE_MS)
 
         target.setValue(TARGET_SELECTION)

@@ -12,6 +12,7 @@ struct EdgeFillKitConstants
 {
     float threshold;
     float lo;
+    float hi;
     float softness;
     float lumaR;
     float lumaG;
@@ -116,7 +117,7 @@ void edgefillkit_weight(uint3 tid : SV_DispatchThreadID)
     const EdgeFillKitConstants k = constBuf[0];
     const float raw = fromSource ? sourceAlpha(x, y) : matteValue(k, x, y);
     const float v = edgeFillOrient(params.matte, raw);
-    weightBuf[i] = ((params.flags & kFlagRamp) != 0u) ? edgeFillSolidWeight(v, k.threshold, k.lo, k.softness) : v;
+    weightBuf[i] = ((params.flags & kFlagRamp) != 0u) ? edgeFillSolidWeight(v, k.threshold, k.lo, k.hi, k.softness) : v;
 }
 
 // The solid weights of the eroded matte values, in place.
@@ -128,7 +129,7 @@ void edgefillkit_ramp(uint3 tid : SV_DispatchThreadID)
         return;
     const uint i = tid.y * params.winWidth + tid.x;
     const EdgeFillKitConstants k = constBuf[0];
-    weightBuf[i] = edgeFillSolidWeight(weightBuf[i], k.threshold, k.lo, k.softness);
+    weightBuf[i] = edgeFillSolidWeight(weightBuf[i], k.threshold, k.lo, k.hi, k.softness);
 }
 
 // The edge mask, alpha * (1 - w), into every channel of the output.

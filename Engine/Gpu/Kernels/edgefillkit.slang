@@ -61,16 +61,19 @@ float edgeFillOrient(uint matte, float v)
     return v;
 }
 
-// EdgeFillKit::solidWeight(): 0 below lo = threshold - softness / 2, 1 above lo + softness, linear
-// between; with a softness of 0 a step that gives 1 at the threshold.
-float edgeFillSolidWeight(float value, float threshold, float lo, float softness)
+// EdgeFillKit::solidWeight(): 0 up to lo = threshold - softness / 2, 1 from hi = threshold +
+// softness / 2, linear between; with a softness of 0 a step that gives 1 at the threshold. The ends
+// are compared first so that a value at or beyond one gives exactly 0 or 1.
+float edgeFillSolidWeight(float value, float threshold, float lo, float hi, float softness)
 {
     if (!(softness > 0.0))
         return (value >= threshold) ? 1.0 : 0.0;
+    if (!(value > lo))
+        return 0.0;
+    if (value >= hi)
+        return 1.0;
     precise float d = value - lo;
     precise float t = d / softness;
-    if (!(t > 0.0))
-        return 0.0;
     return (t >= 1.0) ? 1.0 : t;
 }
 

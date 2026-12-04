@@ -58,6 +58,13 @@ namespace EdgePushFill {
 const float kSeamSpread = 0.25f;
 
 /**
+ * @brief The floats a pixel of each GPU ping-pong buffer holds: four for a colour and its
+ * distance, then four for the low parts of its running totals. Each buffer must fit the device's
+ * largest scratch buffer.
+ **/
+const int kGpuBufferFloats = 8;
+
+/**
  * @brief The spread the node renders with, kSeamSpread unless setSeamSpread() changed it. For
  * tests only: 0 gives the exact nearest seed's colour, unblurred. The fill cache key includes the
  * spread, so a change takes effect on the next render.
@@ -192,7 +199,7 @@ struct EdgePushOp {
      * through. A gather whose halo exceeds any extent follows, so that the GPU reads the source over
      * the whole fill extent, where its recorder computes the weights, the nearest-edge fill and the
      * composite (Kernels/edgepush.slang). The GPU takes the colour planes only, no erosion beyond
-     * EdgeFillKit::kGpuMaxErodeRadius, and no fill extent whose fill buffers, four floats a pixel,
+     * EdgeFillKit::kGpuMaxErodeRadius, and no fill extent whose fill buffers, EdgePushFill::kGpuBufferFloats floats a pixel,
      * exceeds the device's largest scratch buffer or 32-bit indices; those render on the CPU.
      **/
     PassList passes(const Params& params,

@@ -397,10 +397,6 @@ const uint32_t kGpuFlagFill = 4;
 // search, up to twice the square of a side, fit below that side; a larger extent renders on the CPU.
 const int kGpuMaxSide = 32767;
 
-// The floats a pixel of each ping-pong buffer holds: four for a colour and its distance, then four
-// for the low parts of its running totals.
-const int kGpuBufferFloats = 2 * kNPlanes;
-
 // Every kernel of Kernels/edgepush.slang binds these, in this order.
 struct EdgePushGpuBuffers {
     const gpu::GpuBuffer* source = nullptr;
@@ -493,7 +489,7 @@ recordEdgePushGpu(const PassGpuIO& io,
     }
 
     const uint64_t pixels = (uint64_t)extent.width() * (uint64_t)extent.height();
-    if ((pixels * kGpuBufferFloats > UINT32_MAX) || (extent.width() > kGpuMaxSide) || (extent.height() > kGpuMaxSide)) {
+    if ((pixels * EdgePushFill::kGpuBufferFloats > UINT32_MAX) || (extent.width() > kGpuMaxSide) || (extent.height() > kGpuMaxSide)) {
         return eStatusFailed;
     }
     gpu::GpuBuffer* weights = nullptr;
@@ -508,7 +504,7 @@ recordEdgePushGpu(const PassGpuIO& io,
 
     gpu::GpuBuffer* buffers[2] = { nullptr, nullptr };
     for (gpu::GpuBuffer*& buffer : buffers) {
-        if (!ctx.scratch((VkDeviceSize)pixels * kGpuBufferFloats * sizeof(float), buffer) || !buffer) {
+        if (!ctx.scratch((VkDeviceSize)pixels * EdgePushFill::kGpuBufferFloats * sizeof(float), buffer) || !buffer) {
             return eStatusFailed;
         }
     }
@@ -688,7 +684,7 @@ EdgePushOp::passes(const Params& params,
         EffectInstance* effect = const_cast<EffectInstance*>(dynamic_cast<const EffectInstance*>(node));
         RectI extent;
 
-        return effect && EdgeFillKit::fillExtentPixels(*effect, query.time, query.view, query.mappedScale, &extent) && (extent.width() <= kGpuMaxSide) && (extent.height() <= kGpuMaxSide) && wholeFrameFitsGpu(extent, kGpuBufferFloats, query.maxScratchBytes);
+        return effect && EdgeFillKit::fillExtentPixels(*effect, query.time, query.view, query.mappedScale, &extent) && (extent.width() <= kGpuMaxSide) && (extent.height() <= kGpuMaxSide) && wholeFrameFitsGpu(extent, EdgePushFill::kGpuBufferFloats, query.maxScratchBytes);
     };
     const EdgeFillParams fill = params.fill;
     const float seamSpread = EdgePushFill::seamSpread();

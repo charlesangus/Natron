@@ -297,12 +297,18 @@ solidWeight(float value,
         return (value >= (float)threshold) ? 1.f : 0.f;
     }
     const float lo = (float)(threshold - softness * 0.5);
-    const float d = value - lo;
-    const float t = d / softnessF;
+    const float hi = (float)(threshold + softness * 0.5);
 
-    if (!(t > 0.f)) {
+    // The ends are compared first, so that a value at or beyond one gives exactly 0 or 1 whatever
+    // the rounding of the ramp between them.
+    if (!(value > lo)) {
         return 0.f;
     }
+    if (value >= hi) {
+        return 1.f;
+    }
+    const float d = value - lo;
+    const float t = d / softnessF;
 
     return (t >= 1.f) ? 1.f : t;
 }
@@ -825,6 +831,7 @@ namespace {
     struct EdgeFillKitGpuConstants {
         float threshold;
         float lo;
+        float hi;
         float softness;
         float lumaR;
         float lumaG;
@@ -837,7 +844,7 @@ namespace {
         uint32_t matStride;
         uint32_t matChannels;
     };
-    static_assert(sizeof(EdgeFillKitGpuConstants) == 52);
+    static_assert(sizeof(EdgeFillKitGpuConstants) == 56);
 
     // Mirrors MorphParams in Kernels/ierodedilate.slang, as IErodeDilate.cpp's
     // IErodeDilateGpuParams does.
@@ -1052,6 +1059,7 @@ recordWeightsGpu(gpu::GpuRecordContext& ctx,
     EdgeFillKitGpuConstants k {};
     k.threshold = (float)params.threshold;
     k.lo = (float)(params.threshold - params.softness * 0.5);
+    k.hi = (float)(params.threshold + params.softness * 0.5);
     k.softness = (float)params.softness;
     k.lumaR = (float)luma[0];
     k.lumaG = (float)luma[1];

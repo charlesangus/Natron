@@ -241,8 +241,8 @@ TEST_F(NativeEdgePushGpuTest, EligibilityFollowsTheErosionAndThePlane)
     EXPECT_FALSE(effect->canRenderOnGpu(mask)) << "the edge mask's plane";
 }
 
-// The fill buffers hold four floats a pixel of the whole fill extent; an extent whose buffers the
-// device cannot bind renders on the CPU.
+// Each fill buffer holds EdgePushFill::kGpuBufferFloats floats a pixel of the whole fill extent;
+// an extent whose buffers the device cannot bind renders on the CPU.
 TEST_F(NativeEdgePushGpuTest, ExtentPastTheScratchLimitRendersOnTheCpu)
 {
 #ifdef NATRON_HAVE_GPU
@@ -256,12 +256,12 @@ TEST_F(NativeEdgePushGpuTest, ExtentPastTheScratchLimitRendersOnTheCpu)
     ASSERT_TRUE(effect != NULL);
 
     GpuQuery query = colourQuery();
-    query.maxScratchBytes = (uint64_t)kSourceExtent.area() * 4 * sizeof(float);
+    query.maxScratchBytes = (uint64_t)kSourceExtent.area() * EdgePushFill::kGpuBufferFloats * sizeof(float);
     ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoD)));
     EXPECT_EQ(supported, effect->canRenderOnGpu(query)) << "the source's extent fits";
     query.maxScratchBytes -= sizeof(float);
     EXPECT_FALSE(effect->canRenderOnGpu(query)) << "the source's extent, one float short";
-    query.maxScratchBytes = (uint64_t)kSourceExtent.area() * 4 * sizeof(float);
+    query.maxScratchBytes = (uint64_t)kSourceExtent.area() * EdgePushFill::kGpuBufferFloats * sizeof(float);
     ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
     EXPECT_FALSE(effect->canRenderOnGpu(query)) << "the extent joined by the format";
     query.maxScratchBytes = UINT64_MAX;

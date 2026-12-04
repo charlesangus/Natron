@@ -26,7 +26,7 @@ Code: panels register through `Gui::registerTab` (`Gui/Gui.h` ~244, `Gui/Registe
 ## Phase 685.1: Model and grid
 
 - [ ] M685.P1.T1 — Catalog grid model with lazy embedded thumbnails
-  - files: Gui/PhotoLibraryModel.h, Gui/PhotoLibraryModel.cpp (new), Gui/CMakeLists.txt, Tests/gui/photo_library_model.py or a Gui gtest
+  - files: Engine/Photo/PhotoCatalog.h, Engine/Photo/PhotoCatalog.cpp (read API), Gui/PhotoLibraryModel.h, Gui/PhotoLibraryModel.cpp (new), Gui/CMakeLists.txt, a GuiTests gtest
   - approach: A `QAbstractListModel` over the catalog's current image list (one row per image, or per take when its stack is expanded) with roles for the tile fields. Thumbnails load on demand for visible rows on a worker pool: first from the catalog's `thumbnails` table, else `PhotoMetadata::embeddedPreview` at 512 px, stored back into the table. Subscribes to catalog change notifications and emits row changes.
   - verify: test: a catalog of 1,000 synthetic images populates in <1 s; requesting 50 visible thumbnails loads only those; a rating change emits one dataChanged.
   - size: L
@@ -54,3 +54,4 @@ Code: panels register through `Gui::registerTab` (`Gui/Gui.h` ~244, `Gui/Registe
 ## Decisions
 
 - 2026-11-30 — Dockable panel, takes stacked under their image with their own ratings and labels (user).
+- 2026-12-04 — M682's catalog has no read API (no listing, folder list or thumbnail read/store) and is a single exclusive connection used by one thread at a time. T1 adds the read API to `PhotoCatalog`: a bulk image list with takes and a folder filter, the folder list, and thumbnail read/store. All catalog calls stay on the GUI thread; workers only decode preview files.

@@ -183,8 +183,8 @@ OverlayDrawProbe::notePass(double startMs,
     }
     for (std::size_t i = 0; i < jobs.size(); ++i) {
         const JobRecord& j = jobs[i];
-        std::fprintf(_log, "%s{\"id\": %llu, \"start_ms\": %.3f, \"end_ms\": %.3f, \"prepare_ms\": %.3f, \"map_ms\": %.3f, \"prims\": %d, \"points\": %llu, \"outcome\": \"%s\", \"settled\": %d, \"chain_cached\": %d, \"legs\": [",
-                     i ? ", " : "", j.id, j.startMs, j.endMs, j.prepareMs, j.mapMs, j.prims, j.points, j.outcome, j.settled ? 1 : 0, j.prepare.chainCached ? 1 : 0);
+        std::fprintf(_log, "%s{\"id\": %llu, \"start_ms\": %.3f, \"end_ms\": %.3f, \"prepare_ms\": %.3f, \"map_ms\": %.3f, \"prims\": %d, \"points\": %llu, \"evals\": %llu, \"outcome\": \"%s\", \"settled\": %d, \"chain_cached\": %d, \"legs\": [",
+                     i ? ", " : "", j.id, j.startMs, j.endMs, j.prepareMs, j.mapMs, j.prims, j.points, j.evals, j.outcome, j.settled ? 1 : 0, j.prepare.chainCached ? 1 : 0);
         for (std::size_t k = 0; k < j.prepare.legs.size(); ++k) {
             const OverlayPointMap::PrepareStats::LegStat& l = j.prepare.legs[k];
             std::fprintf(_log, "%s{\"node\": \"%s\", \"kind\": \"%s\", \"fresh\": %d, \"settled\": %d, \"ms\": %.3f}",

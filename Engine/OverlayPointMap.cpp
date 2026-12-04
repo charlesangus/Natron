@@ -43,6 +43,11 @@ namespace OverlayPointMap {
 namespace {
     const int kMaxSubdivisionDepth = 8;
     const int kMaxLineSearchHalvings = 10;
+    // A segment with a leg change inside is bisected until its source length is this fraction of
+    // the tolerance, which places the break to well within it.
+    const double kBreakResolution = 0.25;
+
+    thread_local unsigned long long s_threadEvaluations = 0;
 
     bool
     isFinite(const Point& p)
@@ -231,6 +236,13 @@ namespace {
             }
             const bool aOk = isUsable(a.result);
             const bool bOk = isUsable(b.result);
+            // Where only the break between mapped and unmapped is left to find, depth 8 would spend
+            // 16 evaluations, each a failed inverse, on resolving it far below the tolerance.
+            if ((!aOk || !bOk) && (distance(a.source, b.source) <= _tolerance * kBreakResolution)) {
+                emit(b);
+
+                return;
+            }
             const Point seed = aOk ? a.mapped : (bOk ? b.mapped : midpoint(a.source, b.source));
             const Sample m = sample(midpoint(a.source, b.source), seed);
             const bool mOk = isUsable(m.result);
@@ -683,6 +695,7 @@ PreparedOverlayMapChain::mapPoint(const Point& in,
     bool pending = false;
     bool mapped = false;
 
+    ++s_threadEvaluations;
     if (seeds && (seeds->size() != _steps.size())) {
         seeds->assign(_steps.size(), in);
     }
@@ -732,8 +745,9 @@ PreparedOverlayMapChain::mapPolyline(const std::vector<Point>& points,
     // Samples arrive in nearly curve order, so each leg's last answer is a close seed for the next
     // sample's numeric inverse.
     std::vector<Point> seeds;
+    std::vector<Point> trial;
     const SeededPointFn fn = [&](const Point& in, const Point& /*seed*/, Point* out) {
-        std::vector<Point> trial = seeds;
+        trial = seeds;
         const Result result = mapPoint(in, out, &trial, pendingLegs);
         if (isUsable(result)) {
             seeds.swap(trial);
@@ -743,6 +757,12 @@ PreparedOverlayMapChain::mapPolyline(const std::vector<Point>& points,
     };
 
     return OverlayPointMap::mapPolyline(fn, points, closed, tolerancePx, viewportScale, runs);
+}
+
+unsigned long long
+threadEvaluations()
+{
+    return s_threadEvaluations;
 }
 
 bool

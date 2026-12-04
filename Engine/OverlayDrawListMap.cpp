@@ -140,11 +140,12 @@ namespace {
                 bool* pending)
     {
         std::vector<Point> seeds;
+        std::vector<Point> trial;
         std::vector<ListPoint> run;
 
         for (std::size_t i = 0; i < points.size(); ++i) {
             Point out = points[i];
-            std::vector<Point> trial = seeds;
+            trial = seeds;
             const OverlayPointMap::Result result = chain.mapPoint(points[i], &out, &trial, pending);
             if (OverlayPointMap::isUsable(result) && isFinite(out)) {
                 seeds.swap(trial);
@@ -692,6 +693,7 @@ Mapper::update(const OverlayDrawList& source,
             }
             const std::size_t count = hashes.size();
             std::vector<MappedGeometryConstPtr> results(count);
+            std::atomic<unsigned long long> evals(0);
             OverlayPointMap::PreparedOverlayMapChainConstPtr prepared;
             if (state->epoch.load() == epoch) {
                 prepared = req.chain.prepare(req.time, req.view, probing ? &record.prepare : 0);
@@ -709,12 +711,15 @@ Mapper::update(const OverlayDrawList& source,
                     if (state->epoch.load() != epoch) {
                         return;
                     }
+                    const unsigned long long before = OverlayPointMap::threadEvaluations();
                     results[i] = mapGeometry(*prepared, *work, work->primitives()[i], req.tolerancePx, req.pixelsPerUnit);
+                    evals.fetch_add(OverlayPointMap::threadEvaluations() - before);
                     state->mappings.fetch_add(1);
                 });
             }
             if (probing && prepared) {
                 record.mapMs = OverlayDrawProbe::nowMs() - mapStartMs;
+                record.evals = evals.load();
             }
             bool landed = false;
             bool abandoned = false;

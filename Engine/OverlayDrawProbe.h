@@ -51,7 +51,7 @@ NATRON_NAMESPACE_ENTER
  * A pass also has jobs_started and jobs_landed, running totals of the Mapper's remap jobs, and a
  * jobs array with one entry per job that finished since the last pass: id, start_ms, end_ms,
  * prepare_ms, map_ms (wall time of the mapping, 0 when it did not run), prims, points (source
- * points handed to the job), outcome (landed, abandoned or dropped), settled, chain_cached and
+ * points handed to the job), evals (chain point evaluations the mapping made), outcome (landed, abandoned or dropped), settled, chain_cached and
  * legs, one {node, kind, fresh, settled, ms} per leg: fresh says the leg was prepared by this
  * job rather than taken from the cache, kind is map, field or per_point (a SplineWarp leg that
  * solves its few pixels per point), and ms is the leg's prepare time.
@@ -86,6 +86,7 @@ public:
         double mapMs = 0.;
         int prims = 0;
         unsigned long long points = 0;
+        unsigned long long evals = 0;
         const char* outcome = "dropped";
         bool settled = true;
         OverlayPointMap::PrepareStats prepare;

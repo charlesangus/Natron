@@ -26,6 +26,7 @@
 #include "SplineWarp.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bitset>
 #include <cassert>
 #include <cmath>
@@ -1618,9 +1619,23 @@ SplineWarp::prepareOverlayMap(double time,
                           : std::make_shared<const SplineWarpField>(*warp.map, warp.samples->boundaries, window, scaleX, 1., fieldResolution);
     }
 
-    return OverlayPointMap::makePreparedLeg([warp, field, scaleX, fieldResolution, options](OverlayPointMap::Direction direction,
-                                                                                            const Point& in,
-                                                                                            Point* out) {
+    static std::atomic<unsigned long long> s_legIds(0);
+    const unsigned long long legId = ++s_legIds;
+
+    return OverlayPointMap::makePreparedLeg([warp, field, scaleX, fieldResolution, options, legId](OverlayPointMap::Direction direction,
+                                                                                                   const Point& in,
+                                                                                                   Point* out) {
+        // A point outside the field solves a tile around it, kept by this thread for the next
+        // points: a numeric inverse and a curve's neighbours land in the same tile, and solving a
+        // few pixels per call costs a field construction each.
+        struct Tile {
+            unsigned long long leg = 0;
+            int x = 0;
+            int y = 0;
+            SplineWarpFieldConstPtr field;
+        };
+        static thread_local Tile tile;
+        const int kTileSize = 16;
         const OverlayPointMap::PointFn toSource = [&](const Point& p, Point* source) {
             const double px = p.x * scaleX;
             if (!(std::fabs(px) < 1e9) || !(std::fabs(p.y) < 1e9)) {
@@ -1631,10 +1646,18 @@ SplineWarp::prepareOverlayMap(double time,
             const RectI window(x - 1, y - 1, x + 2, y + 2);
             if (field && field->getWindow().contains(window)) {
                 *source = field->getSource(p.x, p.y);
-            } else if (warp.mesh) {
-                *source = SplineWarpField(*warp.mesh, warp.samples->boundaries, window, scaleX, 1., fieldResolution).getSource(p.x, p.y);
             } else {
-                *source = SplineWarpField(*warp.map, warp.samples->boundaries, window, scaleX, 1., fieldResolution).getSource(p.x, p.y);
+                const int tx = (int)std::floor((double)x / kTileSize);
+                const int ty = (int)std::floor((double)y / kTileSize);
+                if (!tile.field || (tile.leg != legId) || (tile.x != tx) || (tile.y != ty)) {
+                    const RectI tileWindow(tx * kTileSize - 1, ty * kTileSize - 1, (tx + 1) * kTileSize + 2, (ty + 1) * kTileSize + 2);
+                    tile.field = warp.mesh ? std::make_shared<const SplineWarpField>(*warp.mesh, warp.samples->boundaries, tileWindow, scaleX, 1., fieldResolution)
+                                           : std::make_shared<const SplineWarpField>(*warp.map, warp.samples->boundaries, tileWindow, scaleX, 1., fieldResolution);
+                    tile.leg = legId;
+                    tile.x = tx;
+                    tile.y = ty;
+                }
+                *source = tile.field->getSource(p.x, p.y);
             }
 
             return OverlayPointMap::eMapped;

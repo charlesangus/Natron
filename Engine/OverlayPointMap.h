@@ -100,6 +100,12 @@ struct InvertOptions {
 };
 
 /**
+ * @brief The number of chain point evaluations (PreparedOverlayMapChain::mapPoint calls) this
+ * thread has made; a caller reads it before and after its work on one thread for the difference.
+ **/
+unsigned long long threadEvaluations();
+
+/**
  * @brief Finds p with fn(p) = target by damped Newton with a central-difference Jacobian, starting
  * at seed. Pending if fn is pending, unmappable when no attempt converges.
  **/

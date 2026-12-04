@@ -6255,7 +6255,20 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeKeepsItsTextureAddressUntilPenUp)
 
         return heard.size();
     };
-    const quint64 generation = effect->getBakeGeneration();
+    // The landed bakes; the baker's own count also takes each paint the stroke lays.
+    const KnobIntPtr landings = getKnob<KnobInt>(paint, kUSDTexturePaintParamBakeGeneration);
+    ASSERT_TRUE(bool(landings));
+    const int generation = landings->getValue();
+    // A UDIM texture is held per tile, under the tile's URI.
+    std::vector<std::string> heldUris;
+    if (before.isUdim()) {
+        for (int tile : before.getTiles(time)) {
+            heldUris.push_back(before.getTileUri(time, tile));
+        }
+    } else {
+        heldUris.push_back(uri);
+    }
+    ASSERT_FALSE(heldUris.empty());
 
     USDTexturePaintInteract* view = effect->getViewInteract();
     ASSERT_TRUE(view != nullptr);
@@ -6274,8 +6287,10 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeKeepsItsTextureAddressUntilPenUp)
         ASSERT_TRUE(readSource(&during));
         EXPECT_EQ(before.contentHash, during.contentHash) << "landing " << landing;
         EXPECT_EQ(uri, during.getUri(time)) << "landing " << landing;
-        EXPECT_EQ(generation, effect->getBakeGeneration()) << "landing " << landing;
-        EXPECT_TRUE(LiveTextureStore::instance().contains(uri)) << "landing " << landing;
+        EXPECT_EQ(generation, landings->getValue()) << "landing " << landing;
+        for (const std::string& held : heldUris) {
+            EXPECT_TRUE(LiveTextureStore::instance().contains(held)) << "landing " << landing << ": " << held;
+        }
     }
     {
         std::lock_guard<std::mutex> lock(heardMutex);
@@ -6294,11 +6309,11 @@ TEST_F(USDTexturePaintTest, ADirectPenStrokeKeepsItsTextureAddressUntilPenUp)
     ASSERT_TRUE(readSource(&after));
     EXPECT_NE(before.contentHash, after.contentHash) << "pen-up moves the texture to a new address";
     EXPECT_NE(uri, after.getUri(time));
-    EXPECT_GT(effect->getBakeGeneration(), generation);
-    const quint64 landed = effect->getBakeGeneration();
+    EXPECT_GT(landings->getValue(), generation);
+    const int landed = landings->getValue();
     pumpFor(500);
     LiveTextureSource settled;
     ASSERT_TRUE(readSource(&settled));
     EXPECT_EQ(after.contentHash, settled.contentHash) << "the address changes once";
-    EXPECT_EQ(landed, effect->getBakeGeneration());
+    EXPECT_EQ(landed, landings->getValue());
 }

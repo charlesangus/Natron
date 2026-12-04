@@ -262,6 +262,9 @@ USDTexturePaintInteract::penDown(const SceneRaster::ExplicitCamera& camera,
         return false;
     }
 
+    // Before anything changes the node's hash, a new session included: the textures keep the
+    // address renderers loaded.
+    const bool froze = _node->freezeStroke();
     RotoLayerPtr session = _session.lock();
     if (session) {
         SceneRaster::ExplicitCamera sessionCamera;
@@ -275,6 +278,10 @@ USDTexturePaintInteract::penDown(const SceneRaster::ExplicitCamera& camera,
     if (!session) {
         session = _node->addSession(camera);
         if (!session) {
+            if (froze) {
+                _node->abandonStroke();
+            }
+
             return false;
         }
         _session = session;
@@ -286,8 +293,6 @@ USDTexturePaintInteract::penDown(const SceneRaster::ExplicitCamera& camera,
     double x = 0.;
     double y = 0.;
     toPaintSpace(u, v, &x, &y);
-    // Before the stroke changes the node's hash: the textures keep the address renderers loaded.
-    const bool froze = _node->freezeStroke();
     // The stroke's paint lands as it is painted, and the whole stroke once at pen-up.
     paint->strokeBeginEvaluates = false;
     const bool begun = paint->beginPaintStroke(session, QPointF(x, y), pressure, time, timestamp, brushSizeScale(viewWidth, viewHeight), paintThroughSourceFor(*_node, paint, camera.aspect, time));

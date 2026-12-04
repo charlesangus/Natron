@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <cstddef>
+#include <string>
+#include <vector>
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
@@ -61,6 +63,18 @@ const std::size_t kStormPtexMemoryRequest = 512 * 1024 * 1024;
  * applies this limit to textures no handle has an opinion on.
  **/
 void applyStormPtexBudget(PXR_NS::Hgi* hgi);
+
+struct LiveTexturePatch;
+
+/**
+ * @brief Writes the texels of patches into the textures the materials of renderInstanceId's Storm
+ * engine hold for them, so a stroke shows before its texture is read again. A texture held by no
+ * material yet, of other dimensions or of another format is left for that read. Needs the
+ * engine's GL context current, between its renders.
+ **/
+void uploadLiveTexturePatches(PXR_NS::Hgi* hgi,
+                              const std::string& renderInstanceId,
+                              const std::vector<LiveTexturePatch>& patches);
 
 NATRON_NAMESPACE_EXIT
 

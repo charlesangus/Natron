@@ -60,8 +60,8 @@ NATRON_NAMESPACE_ENTER
 constexpr float kLiveTextureMissingColour[4] = { 1.f, 0.f, 1.f, 1.f };
 
 /**
- * @brief One rendered live texture, immutable once stored: width x height RGBA float pixels, rows
- * bottom-up as Natron renders them, after a small header, as LiveTextureFile.h lays them out. The colour is not premultiplied, as USD
+ * @brief One rendered live texture, immutable once stored but for LiveTextureStore::patchFrozen():
+ * width x height RGBA float pixels, rows bottom-up as Natron renders them, after a small header, as LiveTextureFile.h lays them out. The colour is not premultiplied, as USD
  * textures are not: where an RGBA image's alpha is 0, within kTransparentFillBand texels of one
  * with an alpha, the colour is that of the nearest texels with an alpha, so filtering across its
  * edges blends in no black; farther out it is as rendered. A source delivered premultiplied
@@ -250,6 +250,45 @@ private:
 typedef std::vector<LiveTextureSource> LiveTextureSourceList;
 
 /**
+ * @brief What a stored texture was rendered from, which LiveTextureStore::patchFrozen() matches
+ * a painted rectangle against. node is compared, never dereferenced.
+ **/
+struct LiveTextureOrigin {
+    const Node* node = nullptr;
+    U64 contentHash = 0;
+    std::string layer;
+    bool premultiplied = false;
+    // The frame of the source's image the texture shows, which only a varying source's depends on.
+    bool varying = false;
+    double frame = 0.;
+    // 0 for a single texture.
+    int tile = 0;
+    // The pixels of the source's image the texture holds, as LiveTextureWindow::window.
+    RectI window;
+    // For a UDIM tile, the set's URI and tiles.
+    std::string setUri;
+    std::vector<int> setTiles;
+};
+
+/**
+ * @brief Texels LiveTextureStore::patchFrozen() rewrote in a stored texture, for a renderer that
+ * holds the texture to rewrite them too.
+ **/
+struct LiveTexturePatch {
+    // The URI a material names: a single texture's, or a UDIM set's holding kLiveTextureUdimToken.
+    std::string uri;
+    // For a UDIM set, the tile's index among the set's tiles up to kLastUsdUdimTile, which is
+    // where Storm puts it in its texture array; -1 for a single texture.
+    int layer = -1;
+    int width = 0;
+    int height = 0;
+    // In the texture's pixels, from its bottom-left.
+    RectI rect;
+    // rect's texels as the texture holds them: RGBA, rows bottom-up.
+    std::shared_ptr<const std::vector<float>> rgba;
+};
+
+/**
  * @brief The rendered live textures by URI, which the natron:// resolver serves. Filled only by
  * renders (prepare()), never by the resolver, and bounded by a byte budget that drops the least
  * recently used, except the textures of a prepare() under way and of the last one finished, which
@@ -369,6 +408,56 @@ public:
      **/
     std::map<int, std::size_t> getRenderCounts() const;
 
+    // insert(), recording what the texture was rendered from, as prepare() does.
+    void insert(const std::string& uri,
+                const LiveTextureBufferConstPtr& buffer,
+                const LiveTextureOrigin& origin);
+
+    /**
+     * @brief While a stroke is painted, the textures of node keep the address they had when it
+     * began, contentHash, so that no renderer reloads a whole texture for each dab: patchFrozen()
+     * rewrites what the dabs changed in place. A node already frozen keeps its first hash.
+     **/
+    void freeze(const Node* node,
+                U64 contentHash);
+
+    // False when node is not frozen.
+    bool getFrozen(const Node* node,
+                   U64* contentHash) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Ends freeze(). The node's hash must then differ from every one it had while frozen,
+     * as the patched textures, left for renderers still reading them, show what the strokes
+     * painted rather than what their URIs name.
+     **/
+    void thaw(const Node* node);
+
+    /**
+     * @brief Called with rect, in the pixels of the source's image (of tile for a UDIM tile), and
+     * a layer as LiveTextureSource::layer names it: fills rgba with rect's RGBA texels,
+     * premultiplied as Natron renders them, rows bottom-up. False when it cannot.
+     **/
+    typedef std::function<bool(int tile, const std::string& layer, const RectI& rect, std::vector<float>* rgba)> PatchRender;
+
+    /**
+     * @brief Rewrites, in every stored texture of node's frozen hash showing tile at frame, and
+     * with untiled in its single textures too, the texels rect changed: the rectangle itself and the kTransparentFillBand texels
+     * around it whose fill reads it, from render's texels over a band twice as wide. Textures in
+     * shared memory are left alone. Tells the patch listeners, then returns, what it rewrote.
+     **/
+    std::vector<LiveTexturePatch> patchFrozen(const Node* node,
+                                              double frame,
+                                              int tile,
+                                              bool untiled,
+                                              const RectI& rect,
+                                              const PatchRender& render);
+
+    typedef std::function<void(const std::vector<LiveTexturePatch>&)> PatchListener;
+
+    // listener is called on the thread that patches, never after removePatchListener() returns.
+    int addPatchListener(const PatchListener& listener);
+    void removePatchListener(int id);
+
 private:
     LiveTextureStore();
 
@@ -379,12 +468,14 @@ private:
         bool fallback = false;
         // Whom to warn if a delegate's export fails, long after prepare() returned.
         std::vector<NodeWPtr> consumers;
+        LiveTextureOrigin origin;
     };
 
     void evictLocked();
     void insertLocked(const std::string& uri,
                       const LiveTextureBufferConstPtr& buffer,
-                      bool fallback);
+                      bool fallback,
+                      const LiveTextureOrigin& origin = LiveTextureOrigin());
     void eraseLocked(std::map<std::string, Entry>::iterator entry);
     void setFailureLocked(const std::string& uri,
                           const std::string& failure,
@@ -421,6 +512,16 @@ private:
     std::map<U64, std::weak_ptr<const LiveTextureBuffer>> _tiles;
     std::size_t _byteSize = 0;
     std::size_t _byteBudget;
+    struct Frozen {
+        U64 contentHash = 0;
+        // What patchFrozen() rewrote, owned by this URI alone.
+        std::set<LiveTextureBufferConstPtr> patched;
+    };
+    std::map<const Node*, Frozen> _frozen;
+    // Held while patchFrozen() writes and while listeners are added or removed.
+    mutable std::mutex _patchMutex;
+    std::map<int, PatchListener> _patchListeners;
+    int _nextPatchListener = 1;
 };
 
 NATRON_NAMESPACE_EXIT

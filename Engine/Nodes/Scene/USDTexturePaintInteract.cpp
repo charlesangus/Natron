@@ -286,7 +286,17 @@ USDTexturePaintInteract::penDown(const SceneRaster::ExplicitCamera& camera,
     double x = 0.;
     double y = 0.;
     toPaintSpace(u, v, &x, &y);
-    if (!paint->beginPaintStroke(session, QPointF(x, y), pressure, time, timestamp, brushSizeScale(viewWidth, viewHeight), paintThroughSourceFor(*_node, paint, camera.aspect, time))) {
+    // Before the stroke changes the node's hash: the textures keep the address renderers loaded.
+    const bool froze = _node->freezeStroke();
+    // The stroke's paint lands as it is painted, and the whole stroke once at pen-up.
+    paint->strokeBeginEvaluates = false;
+    const bool begun = paint->beginPaintStroke(session, QPointF(x, y), pressure, time, timestamp, brushSizeScale(viewWidth, viewHeight), paintThroughSourceFor(*_node, paint, camera.aspect, time));
+    paint->strokeBeginEvaluates = true;
+    if (!begun) {
+        if (froze) {
+            _node->abandonStroke();
+        }
+
         return false;
     }
     _penDown = true;
@@ -325,10 +335,15 @@ USDTexturePaintInteract::penUp()
         return false;
     }
     _penDown = false;
+    const RotoLayerPtr session = _session.lock();
+    // A Direct stroke lands with its last paint; a Buffer one with the render its end evaluates.
+    if (!session || (TexturePaintBase::getSessionPaintModel(session) != TexturePaintBase::ePaintModelDirect)) {
+        _node->commitStroke(false);
+    }
     if (const RotoPaintInteractPtr paint = _node->getPaintInteract()) {
         (void)paint->finishPaintStroke();
     }
-    _node->requestDirectPaint(_session.lock(), _strokeTime, ViewIdx(0), true);
+    _node->requestDirectPaint(session, _strokeTime, ViewIdx(0), true);
 
     return true;
 }

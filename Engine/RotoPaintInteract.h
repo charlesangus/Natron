@@ -387,6 +387,10 @@ public:
         return paintStrokeOpen || mustDeferPenEvents();
     }
 
+    // Whether a stroke's pen-down evaluates the node. A host that lands the stroke's paint itself
+    // clears it, and the pen-down only ages the curves.
+    bool strokeBeginEvaluates = true;
+
 private:
     /**
      * @brief A stroke as the overlay draws it until its render catches up: dabs placed, sized and shaded by the stroke

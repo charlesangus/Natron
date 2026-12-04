@@ -67,6 +67,8 @@ class QWheelEvent;
 
 NATRON_NAMESPACE_ENTER
 
+struct LiveTexturePatch;
+
 namespace EngineLifecycle {
 class TryWaiter;
 }
@@ -263,6 +265,12 @@ public:
      * run. Cleared by the owner before it is destroyed.
      **/
     void setLoadsWakeCallback(const std::function<void()>& callback);
+
+    /**
+     * @brief Queues, from any thread, texels a stroke rewrote in live textures, for the next frame
+     * to write into the textures its Storm engine holds. True when a Storm engine reads any of them.
+     **/
+    bool queueLiveTexturePatches(const std::vector<LiveTexturePatch>& patches);
 
     // The shown stage's edit count, without the lock: 0 before the first sync.
     U64 getStageEditCount() const;

@@ -2817,6 +2817,11 @@ getOwnLiveTextureSource(const EffectInstance& sourceEffect,
             readDeclaredTiles(input, source->getSourceFrame(time), &source->tiles, udimError);
         }
     }
+    // A texture being painted keeps its URI until the stroke ends: the store patches it in place.
+    U64 frozenHash;
+    if (LiveTextureStore::instance().getFrozen(node.get(), &frozenHash)) {
+        source->contentHash = frozenHash;
+    }
 
     return true;
 }

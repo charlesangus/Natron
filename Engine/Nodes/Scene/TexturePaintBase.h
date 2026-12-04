@@ -294,6 +294,28 @@ public:
      **/
     void releaseDirectPaintThrough(const RotoLayerPtr& session, double time, ViewIdx view);
 
+    /**
+     * @brief Keeps the live textures renderers read of this node at the address they have now
+     * until commitStroke(), so that a pen stroke reloads no whole texture: what Direct paint lays
+     * meanwhile is patched into them where it changed. Called before the stroke begins; a node
+     * already frozen stays as it is, and false is returned. Main thread.
+     **/
+    bool freezeStroke();
+
+    /**
+     * @brief Ends freezeStroke(): the node's hash moves on from every one it had while frozen and,
+     * with land, the paint lands and the node is evaluated. Main thread.
+     **/
+    void commitStroke(bool land);
+
+    // Ends freezeStroke() for a stroke that began nothing, leaving the hash as it is. Main thread.
+    void abandonStroke();
+
+    bool isStrokeFrozen() const WARN_UNUSED_RETURN
+    {
+        return _strokeFrozen.load();
+    }
+
     // Drops the page journal of every Direct session, so that what an undo takes off is replayed.
     void clearDirectJournalsForTesting();
 
@@ -837,6 +859,9 @@ protected:
     // Also has the baker catch the Direct sessions up with an edit of their strokes.
     virtual void evaluate(bool isSignificant, bool refreshMetadatas) OVERRIDE FINAL;
 
+    // The strokes committed since the node was created: see commitStroke().
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE;
+
     // Creates the knobs that pick the meshes, first on page.
     virtual void initializeSourceKnobs(const KnobPagePtr& page) = 0;
 
@@ -1216,6 +1241,13 @@ private:
     // Queues the request requestDirectPaint() recorded on the baker. Main thread.
     void enqueueDirectPaint();
     void pollPaintIdle();
+    // isPaintIdle() but for a frozen stroke. Main thread.
+    bool isPaintWorkIdle() const WARN_UNUSED_RETURN;
+    /**
+     * @brief Patches the textures freezeStroke() holds with what direct's publishes changed since
+     * the last patch, or since the freeze. The baker.
+     **/
+    void patchFrozenTextures(USDTexturePaintDirect& direct);
     // Drops the paint-through inputs and samplers of every texel set of session. The baker.
     void dropDirectPaintThrough(const RotoLayerPtr& session);
     // Lands the paint now when final, else once 100 ms passed since the last landing. Main thread.
@@ -1342,6 +1374,14 @@ private:
     bool _directQueued = false;
     bool _directLandQueued = false;
     std::chrono::steady_clock::time_point _directLanded;
+    // Between freezeStroke() and its commit, the node the store holds frozen, which the
+    // destructor thaws when quitBackgroundWork() did not.
+    std::atomic<bool> _strokeFrozen { false };
+    std::atomic<const Node*> _frozenNode { nullptr };
+    // Bumped by each freezeStroke(), so that a Direct paint knows where its patches start.
+    std::atomic<quint64> _strokeFreezes { 0 };
+    // Bumped by each commit, in the node's hash.
+    std::atomic<quint64> _strokeCommits { 0 };
 };
 
 NATRON_NAMESPACE_EXIT

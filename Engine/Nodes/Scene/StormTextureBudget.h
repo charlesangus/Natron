@@ -118,6 +118,28 @@ Streamed streamTextures(const std::string& renderInstanceId,
 bool texturesPending(const std::string& renderInstanceId);
 
 GpuTextureBudget& budget();
+
+/**
+ * @brief What Storm builds the HdStTextureIdentifier of a natron:// live texture from, as a
+ * material it was handed reads it: the texture object it holds is the one under that identifier.
+ **/
+struct LiveTextureIdentifier {
+    std::string filePath;
+    bool udim = false;
+    bool flipVertically = false;
+    bool premultiplyAlpha = false;
+    std::string sourceColorSpace;
+
+    bool operator==(const LiveTextureIdentifier& other) const
+    {
+        return (filePath == other.filePath) && (udim == other.udim) && (flipVertically == other.flipVertically) && (premultiplyAlpha == other.premultiplyAlpha) && (sourceColorSpace == other.sourceColorSpace);
+    }
+};
+
+// The identifiers the materials Storm was last handed read filePath under, in the engine of
+// renderInstanceId, or in any engine for an empty one.
+std::vector<LiveTextureIdentifier> getLiveTextureIdentifiers(const std::string& renderInstanceId,
+                                                             const std::string& filePath);
 } // namespace StormTextureBudget
 
 NATRON_NAMESPACE_EXIT

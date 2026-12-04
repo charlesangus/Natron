@@ -6168,7 +6168,7 @@ TEST_F(USDTexturePaintTest, CheckerboardCubeShowsThePaintOverTheCheckerboardAfte
     useSmallTiles(paint);
 
     // The unit cube's front face fills a quarter of viewCamera()'s height; the dab covers the
-    // middle of it, which is the middle of the face's st, shared by all six faces.
+    // middle of it, which is the middle of the +Z face's cell in the 3 x 2 st atlas.
     RotoLayerPtr session = effect->addSession(viewCamera());
     ASSERT_TRUE(bool(session));
     setColor(addBrushStroke(paint, session, eRotoStrokeTypeSolid, "dab", 0.5, 0.5), 0., 1., 0.);
@@ -6185,12 +6185,12 @@ TEST_F(USDTexturePaintTest, CheckerboardCubeShowsThePaintOverTheCheckerboardAfte
 
     ImagePtr tile = renderTile(paint);
     ASSERT_TRUE(bool(tile));
-    expectColor(texelAt(tile, 0.5, 0.5), 0.f, 1.f, 0.f, 1.f, "under the stroke");
+    expectColor(texelAt(tile, 0.5, 0.75), 0.f, 1.f, 0.f, 1.f, "under the stroke");
 
-    // Away from the stroke the checkerboard shows, not the grey of a mesh without a constant colour.
+    // Away from the stroke, still inside the +Z cell, the checkerboard shows, not the grey of a mesh without a constant colour.
     std::vector<BufferPixel> away;
     for (int k = 0; k <= 25; ++k) {
-        away.push_back(texelAt(tile, 0.05 + 0.01 * k, 0.1));
+        away.push_back(texelAt(tile, (1. + 0.05 + 0.01 * k) / 3., 0.5 + 0.1 / 2.));
     }
     bool varies = false;
     for (const BufferPixel& pixel : away) {
@@ -6201,4 +6201,104 @@ TEST_F(USDTexturePaintTest, CheckerboardCubeShowsThePaintOverTheCheckerboardAfte
         }
     }
     EXPECT_TRUE(varies) << "the checkerboard's squares";
+}
+
+TEST_F(USDTexturePaintTest, ADirectPenStrokeKeepsItsTextureAddressUntilPenUp)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    RotoLayerPtr unused;
+    NodePtr paint = createPaintedQuads(dir, &unused);
+    ASSERT_TRUE(bool(paint));
+    useSmallTiles(paint);
+    USDTexturePaint* effect = getUSDTexturePaint(paint);
+    setPaintModel(paint, USDTexturePaint::ePaintModelDirect);
+    pickBrush(effect);
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+
+    NodePtr material = createNode(QString::fromUtf8(PLUGINID_NATRON_USDLAYERMATERIAL));
+    ASSERT_TRUE(bool(material));
+    ASSERT_TRUE(material->connectInput(paint, kUSDLayerMaterialInputPaint));
+    const double time = paint->getRotoContext()->getTimelineCurrentTime();
+    const auto readSource = [&](LiveTextureSource* source) {
+        std::string error;
+
+        return SceneNodeAuthoring::getLiveTextureSource(*material->getEffectInstance(), kUSDLayerMaterialInputPaint, "rgba", source, &error);
+    };
+    LiveTextureSource before;
+    ASSERT_TRUE(readSource(&before));
+    const std::string uri = before.getUri(time);
+
+    // The store holds the texture as a viewer's prepare() leaves it, for the stroke to patch.
+    std::atomic<bool> prepared(false);
+    std::atomic<int> failed(-1);
+    std::thread preparer([&]() {
+        failed = LiveTextureStore::instance().prepare(LiveTextureSourceList(1, before), time);
+        prepared = true;
+    });
+    EXPECT_TRUE(pumpUntil([&]() { return prepared.load(); }, 60000));
+    preparer.join();
+    ASSERT_EQ(0, failed.load());
+
+    std::mutex heardMutex;
+    std::vector<LiveTexturePatch> heard;
+    // Removed on any return: the store outlives this test's locals.
+    struct Listening {
+        int id;
+        ~Listening() { LiveTextureStore::instance().removePatchListener(id); }
+    } listening { LiveTextureStore::instance().addPatchListener([&](const std::vector<LiveTexturePatch>& patches) {
+        std::lock_guard<std::mutex> lock(heardMutex);
+        heard.insert(heard.end(), patches.begin(), patches.end());
+    }) };
+    const auto heardCount = [&]() {
+        std::lock_guard<std::mutex> lock(heardMutex);
+
+        return heard.size();
+    };
+    const quint64 generation = effect->getBakeGeneration();
+
+    USDTexturePaintInteract* view = effect->getViewInteract();
+    ASSERT_TRUE(view != nullptr);
+    ASSERT_TRUE(view->penDown(viewCamera(), 1500, 1000, kRedU, 0.5, 1., 1., time));
+    EXPECT_TRUE(effect->isStrokeFrozen());
+    double u = kRedU;
+    double motionTime = 2.;
+    for (int landing = 0; landing < 3; ++landing) {
+        const std::size_t heardBefore = heardCount();
+        u += 0.02;
+        EXPECT_TRUE(view->penMotion(u, 0.5, 1., motionTime));
+        motionTime += 1.;
+        EXPECT_TRUE(pumpUntil([&]() { return heardCount() > heardBefore; }, 30000)) << "landing " << landing << " patches the held texture";
+
+        LiveTextureSource during;
+        ASSERT_TRUE(readSource(&during));
+        EXPECT_EQ(before.contentHash, during.contentHash) << "landing " << landing;
+        EXPECT_EQ(uri, during.getUri(time)) << "landing " << landing;
+        EXPECT_EQ(generation, effect->getBakeGeneration()) << "landing " << landing;
+        EXPECT_TRUE(LiveTextureStore::instance().contains(uri)) << "landing " << landing;
+    }
+    {
+        std::lock_guard<std::mutex> lock(heardMutex);
+        for (const LiveTexturePatch& patch : heard) {
+            EXPECT_EQ(uri, patch.uri);
+            EXPECT_EQ(before.isUdim(), patch.layer >= 0);
+            EXPECT_TRUE(bool(patch.rgba));
+        }
+    }
+
+    EXPECT_TRUE(view->penUp());
+    EXPECT_TRUE(pumpUntil([&]() { return paintIdleKnob(paint); }, 30000));
+    EXPECT_FALSE(effect->isStrokeFrozen());
+
+    LiveTextureSource after;
+    ASSERT_TRUE(readSource(&after));
+    EXPECT_NE(before.contentHash, after.contentHash) << "pen-up moves the texture to a new address";
+    EXPECT_NE(uri, after.getUri(time));
+    EXPECT_GT(effect->getBakeGeneration(), generation);
+    const quint64 landed = effect->getBakeGeneration();
+    pumpFor(500);
+    LiveTextureSource settled;
+    ASSERT_TRUE(readSource(&settled));
+    EXPECT_EQ(after.contentHash, settled.contentHash) << "the address changes once";
+    EXPECT_EQ(landed, effect->getBakeGeneration());
 }

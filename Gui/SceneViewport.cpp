@@ -1207,6 +1207,10 @@ struct SceneViewportRenderer::Implementation {
     // Set by the render thread after a render, read by the main thread to ask for the frames that
     // bring the held textures in.
     std::atomic<bool> texturesOwed { false };
+    // Texels for the engine's held live textures, queued by a stroke's thread for the next frame.
+    std::mutex livePatchesMutex;
+    std::vector<LiveTexturePatch> livePatches;
+    std::atomic<bool> livePatchesOwed { false };
     // The passes the last Storm frame ran, and whether the fill was complete when it began.
     std::atomic<int> lastFramePasses { 0 };
     std::atomic<bool> lastFrameFillComplete { false };
@@ -2557,6 +2561,21 @@ struct SceneViewportRenderer::Implementation {
         }
         texturesStreamedAt = std::chrono::steady_clock::now();
         texturesStreamedBytes = StormTextureBudget::streamTextures(engineInstanceId, pace).bytes;
+        uploadLivePatches();
+    }
+
+    // Needs stageMutex and a current GL context, between renders.
+    void uploadLivePatches()
+    {
+        std::vector<LiveTexturePatch> patches;
+        {
+            std::lock_guard<std::mutex> lock(livePatchesMutex);
+            patches.swap(livePatches);
+            livePatchesOwed = false;
+        }
+        if (!patches.empty() && engine && RenderDelegates::isStorm(rendererId)) {
+            uploadLiveTexturePatches(engine->GetHgi(), engineInstanceId, patches);
+        }
     }
 
     // After the renders of a frame that streamed textures: what they and the frame cost sizes the
@@ -3196,7 +3215,7 @@ struct SceneViewportRenderer::Implementation {
             && (frame.editCount == sceneStage->getEditCount())
             && (frame.loadEditCount == sceneStage->getLoadEditCount())
             && (frame.previewGeneration == sceneStage->getPreviewGeneration())
-            && (frame.selection == selectionApplied);
+            && (frame.selection == selectionApplied) && !livePatchesOwed;
     }
 
     // Needs stageMutex, after the renders of a frame of this view.
@@ -3240,7 +3259,7 @@ struct SceneViewportRenderer::Implementation {
             && (aovs.editCount == sceneStage->getEditCount()) && (aovs.loadEditCount == sceneStage->getLoadEditCount())
             && (aovs.previewGeneration == sceneStage->getPreviewGeneration())
             && (aovs.drawApplied == drawApplied) && (drawApplied == drawPosted)
-            && !texturesOwed && !drawFilling && !drawRevealing;
+            && !texturesOwed && !livePatchesOwed && !drawFilling && !drawRevealing;
     }
 
     // Needs the GL context current.
@@ -5960,6 +5979,26 @@ SceneViewportRenderer::setReadEndedCallback(const std::function<void()>& callbac
     _imp->readEnded = callback;
 }
 
+bool
+SceneViewportRenderer::queueLiveTexturePatches(const std::vector<LiveTexturePatch>& patches)
+{
+    std::vector<LiveTexturePatch> held;
+    for (const LiveTexturePatch& patch : patches) {
+        // Any engine's: the render thread owns which is this one's, and the frame looks again.
+        if (!StormTextureBudget::getLiveTextureIdentifiers(std::string(), patch.uri).empty()) {
+            held.push_back(patch);
+        }
+    }
+    if (held.empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(_imp->livePatchesMutex);
+    _imp->livePatches.insert(_imp->livePatches.end(), held.begin(), held.end());
+    _imp->livePatchesOwed = true;
+
+    return true;
+}
+
 void
 SceneViewportRenderer::setLoadsWakeCallback(const std::function<void()>& callback)
 {
@@ -6073,7 +6112,7 @@ SceneViewportRenderer::needsStageFrame() const
     return !_imp->engineHeld || (_imp->absorbedEditCount != _imp->stageEditCount) || (_imp->absorbedLoadEditCount != _imp->stageLoadEditCount)
         || (_imp->absorbedParamsKey != Implementation::paramsKey(_imp->currentRenderParams()))
         || (_imp->drawAbsorbed != _imp->drawPosted) || ((_imp->drawRevealing || _imp->drawFilling) && _imp->drawRevealStepDue && !_imp->yieldsToCamera()) || _imp->texturesOwed
-        || _imp->budgetOwed();
+        || _imp->livePatchesOwed || _imp->budgetOwed();
 }
 
 void
@@ -11257,6 +11296,8 @@ struct SceneViewport::Implementation {
     // the mutex its destructor takes: a QPointer is no guard across threads.
     std::mutex viewMutex;
     SceneViewport* openView = nullptr;
+    // LiveTextureStore's listener id for the texels strokes rewrite.
+    int livePatchListener = 0;
 
     template <typename Fn>
     void postToView(Fn&& fn)
@@ -12490,6 +12531,12 @@ SceneViewport::SceneViewport(QWidget* parent)
     _imp->renderJobPosted = [this]() { refreshPaintHold(); };
     // Queued: these run on the render thread, under the loop's mutex.
     _imp->renderLoopIdle = [this, imp = _imp.get()]() { imp->postToView([this]() { refreshPaintHold(); }); };
+    // Runs on a stroke's thread; a frame held back is asked for by a paint.
+    _imp->livePatchListener = LiveTextureStore::instance().addPatchListener([this, imp = _imp.get()](const std::vector<LiveTexturePatch>& patches) {
+        if (imp->renderer.queueLiveTexturePatches(patches)) {
+            imp->postToView([this]() { update(); });
+        }
+    });
     _imp->renderLoopSignalled = [this, imp = _imp.get()](GLsync fence) {
         imp->postToView([this, fence]() {
             _imp->signalledFence = fence;
@@ -12739,6 +12786,7 @@ SceneViewport::~SceneViewport()
     for (const QPointer<SceneStaleCueOverlay>& edge : _imp->staleCueEdges) {
         delete edge.data();
     }
+    LiveTextureStore::instance().removePatchListener(_imp->livePatchListener);
     _imp->closeView();
     _imp->drawStates.reset();
     _imp->renderer.setRefineListener(std::function<void()>());

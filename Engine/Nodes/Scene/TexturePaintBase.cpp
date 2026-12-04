@@ -453,6 +453,10 @@ TexturePaintBase::TexturePaintBase(NodePtr node)
 
 TexturePaintBase::~TexturePaintBase()
 {
+    // The store compares the node's address, which a later node may take.
+    if (const Node* frozen = _frozenNode.exchange(nullptr)) {
+        LiveTextureStore::instance().thaw(frozen);
+    }
     USDTexturePaintBaker::retire(std::move(_baker));
     USDTexturePaintFileQueue::forgetOwner(_bakeOwnerId);
 
@@ -3909,6 +3913,10 @@ struct USDTexturePaintDirect {
     std::shared_ptr<const Published> published;
     // Bumped by each publish, so that a render's replay does not replace a newer one.
     U64 publishes = 0;
+    // The pages the frozen textures were last patched from, and the freeze they were patched
+    // under: TexturePaintBase::patchFrozenTextures().
+    TexelPages::Painted patchedFrom;
+    quint64 patchedFreeze = 0;
     // Renders that found the published pages stale replay the strokes one at a time.
     std::mutex replayMutex;
 
@@ -4012,6 +4020,73 @@ layPublished(const USDTexturePaintDirect::Published& published,
 
     return true;
 }
+
+// The texels of plane 0 whose pages differ between two publishes, bounded by tile.
+std::map<int, RectI>
+changedTexels(const TexelPages::Painted& before,
+              const TexelPages::Painted& after,
+              int size)
+{
+    std::map<int, RectI> changed;
+    const auto add = [&changed, size](const TexelPages::PageKey& key) {
+        const int x1 = key.px * TexelPages::kPageSize;
+        const int y1 = key.py * TexelPages::kPageSize;
+        if ((key.plane != 0) || (x1 >= size) || (y1 >= size)) {
+            return;
+        }
+        const RectI texels(x1, y1, std::min(size, x1 + TexelPages::kPageSize), std::min(size, y1 + TexelPages::kPageSize));
+        const std::map<int, RectI>::iterator found = changed.find(key.tile);
+        if (found == changed.end()) {
+            changed[key.tile] = texels;
+        } else {
+            found->second.merge(texels);
+        }
+    };
+    const auto addRow = [&add](const std::shared_ptr<const TexelPages::PageRow>& row) {
+        if (!row) {
+            return;
+        }
+        for (const std::pair<const TexelPages::PageKey, TexelPages::PagePtr>& page : *row) {
+            add(page.first);
+        }
+    };
+    const TexelPages::PaintedRows none;
+    const TexelPages::PaintedRows& from = before ? *before : none;
+    const TexelPages::PaintedRows& to = after ? *after : none;
+
+    for (const std::pair<const TexelPages::PageKey, std::shared_ptr<const TexelPages::PageRow>>& row : to) {
+        const TexelPages::PaintedRows::const_iterator old = from.find(row.first);
+        if ((old == from.end()) || !old->second || !row.second) {
+            addRow(row.second);
+            if (old != from.end()) {
+                addRow(old->second);
+            }
+            continue;
+        }
+        // Rows and pages are shared until written, so what no paint wrote is the same pointer.
+        if (old->second == row.second) {
+            continue;
+        }
+        for (const std::pair<const TexelPages::PageKey, TexelPages::PagePtr>& page : *row.second) {
+            const TexelPages::PageRow::const_iterator was = old->second->find(page.first);
+            if ((was == old->second->end()) || (was->second != page.second)) {
+                add(page.first);
+            }
+        }
+        for (const std::pair<const TexelPages::PageKey, TexelPages::PagePtr>& page : *old->second) {
+            if (row.second->find(page.first) == row.second->end()) {
+                add(page.first);
+            }
+        }
+    }
+    for (const std::pair<const TexelPages::PageKey, std::shared_ptr<const TexelPages::PageRow>>& row : from) {
+        if (to.find(row.first) == to.end()) {
+            addRow(row.second);
+        }
+    }
+
+    return changed;
+} // changedTexels
 
 // What item paints at time, as the buffer model's stroke render reads it. False when it draws nothing.
 bool
@@ -4971,6 +5046,7 @@ TexturePaintBase::enqueueDirectPaint()
         if (!self->paintDirect(*direct, layer, nullptr, !final, cancelled, nullptr, failure.get())) {
             return false;
         }
+        self->patchFrozenTextures(*direct);
         if (const RotoLayerPtr closed = release.lock()) {
             self->dropDirectPaintThrough(closed);
         }
@@ -5016,6 +5092,14 @@ TexturePaintBase::enqueueDirectPaint()
 void
 TexturePaintBase::landDirectPaint(bool final)
 {
+    // A frozen stroke lands once, as it ends: until then its paint is patched into the textures.
+    if (_strokeFrozen.load()) {
+        if (final && !_directPenDown.load()) {
+            commitStroke(true);
+        }
+
+        return;
+    }
     const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
     const std::chrono::steady_clock::duration since = now - _directLanded;
 
@@ -5037,9 +5121,151 @@ TexturePaintBase::landDirectPaint(bool final)
             return;
         }
         self->_directLandQueued = false;
+        if (self->_strokeFrozen.load()) {
+            return;
+        }
         self->_directLanded = std::chrono::steady_clock::now();
         self->landBake(true);
     });
+}
+
+void
+TexturePaintBase::patchFrozenTextures(USDTexturePaintDirect& direct)
+{
+    const Node* const node = _frozenNode.load();
+
+    if (!node || !_strokeFrozen.load()) {
+        return;
+    }
+    const quint64 freezes = _strokeFreezes.load();
+    TexelPages::Painted before;
+    std::shared_ptr<const USDTexturePaintDirect::Published> after;
+    {
+        std::lock_guard<std::mutex> lock(direct.publishMutex);
+        // A session first painted under this freeze was in no texture before it.
+        if (direct.patchedFreeze != freezes) {
+            direct.patchedFrom.reset();
+            direct.patchedFreeze = freezes;
+        }
+        before = direct.patchedFrom;
+        after = direct.published;
+        if (after) {
+            direct.patchedFrom = after->pages;
+        }
+    }
+    // Only colour is patched; any other painted plane shows once the stroke lands.
+    if (!after || !direct.plane.isColorLayer()) {
+        return;
+    }
+    const std::map<int, RectI> changed = changedTexels(before, after->pages, direct.size);
+    if (changed.empty()) {
+        return;
+    }
+    const KnobIntPtr outputTile = _outputTile.lock();
+    const int untiledTile = outputTile ? outputTile->getValue() : 1001;
+    const int size = direct.size;
+    USDTexturePaintDirect* const owner = &direct;
+    const std::string colour = ImageLayerDesc::getRGBAComponents().getLayerID();
+    // As render() lays a Direct session over the tile under it.
+    const LiveTextureStore::PatchRender render = [owner, after, size, colour](int tile, const std::string& layer, const RectI& rect, std::vector<float>* rgba) -> bool {
+        if (!layer.empty() && (layer != colour)) {
+            return false;
+        }
+        std::string path;
+        {
+            std::lock_guard<std::mutex> lock(owner->belowMutex);
+            const std::map<int, std::string>::const_iterator found = owner->belowPaths.find(tile);
+            if (found == owner->belowPaths.end()) {
+                return false;
+            }
+            path = found->second;
+        }
+        rgba->assign((std::size_t)rect.width() * (std::size_t)rect.height() * 4, 0.f);
+        const RectI texels = rect.intersect(RectI(0, 0, size, size));
+        if (texels.isNull()) {
+            return true;
+        }
+        std::vector<float> read;
+        std::string error;
+        if (!USDTexturePaintCache::readTile(path, texels, &read, &error) || !layPublished(*after, size, tile, texels, &read, &error)) {
+            return false;
+        }
+        const std::size_t width = (std::size_t)texels.width() * 4;
+        for (int y = texels.y1; y < texels.y2; ++y) {
+            const float* from = read.data() + (std::size_t)(y - texels.y1) * width;
+            std::copy(from, from + width, rgba->data() + ((std::size_t)(y - rect.y1) * (std::size_t)rect.width() + (std::size_t)(texels.x1 - rect.x1)) * 4);
+        }
+
+        return true;
+    };
+    for (const std::pair<const int, RectI>& tile : changed) {
+        (void)LiveTextureStore::instance().patchFrozen(node, direct.time, tile.first, tile.first == untiledTile, tile.second, render);
+    }
+} // TexturePaintBase::patchFrozenTextures
+
+bool
+TexturePaintBase::freezeStroke()
+{
+    const NodePtr node = getNode();
+
+    if (!node || _strokeFrozen.load()) {
+        return false;
+    }
+    LiveTextureStore::instance().freeze(node.get(), getHash());
+    _frozenNode = node.get();
+    const quint64 freezes = ++_strokeFreezes;
+    {
+        std::lock_guard<std::mutex> lock(_directMutex);
+        for (const std::shared_ptr<USDTexturePaintDirect>& direct : _directPaints) {
+            std::lock_guard<std::mutex> published(direct->publishMutex);
+            direct->patchedFrom = direct->published ? direct->published->pages : TexelPages::Painted();
+            direct->patchedFreeze = freezes;
+        }
+    }
+    _strokeFrozen = true;
+    notePaintBusy();
+
+    return true;
+}
+
+void
+TexturePaintBase::commitStroke(bool land)
+{
+    if (!_strokeFrozen.exchange(false)) {
+        return;
+    }
+    LiveTextureStore::instance().thaw(_frozenNode.exchange(nullptr));
+    ++_strokeCommits;
+    if (const NodePtr node = getNode()) {
+        node->markHashDirty();
+    }
+    if (land) {
+        _directLanded = std::chrono::steady_clock::now();
+        const KnobIntPtr generation = _bakeGeneration.lock();
+        const int landed = generation ? generation->getValue() : 0;
+        landBake(true);
+        // A knob left as it was evaluates nothing, and the new hash must reach the renderers.
+        if (!generation || (generation->getValue() == landed)) {
+            incrHashAndEvaluate(true, false);
+        }
+    }
+    notePaintBusy();
+}
+
+void
+TexturePaintBase::abandonStroke()
+{
+    if (!_strokeFrozen.exchange(false)) {
+        return;
+    }
+    LiveTextureStore::instance().thaw(_frozenNode.exchange(nullptr));
+    notePaintBusy();
+}
+
+void
+TexturePaintBase::appendNodeContentHash(ContentHasher& h) const
+{
+    h.appendU64(_strokeCommits.load());
 }
 
 void
@@ -5671,6 +5897,13 @@ TexturePaintBase::syncSessionViews()
 void
 TexturePaintBase::quitBackgroundWork(bool /*blocking*/)
 {
+    if (_strokeFrozen.exchange(false)) {
+        LiveTextureStore::instance().thaw(_frozenNode.exchange(nullptr));
+        ++_strokeCommits;
+        if (const NodePtr node = getNode()) {
+            node->markHashDirty();
+        }
+    }
     std::list<std::shared_ptr<USDTexturePaintDirect>> paints;
     {
         std::lock_guard<std::mutex> lock(_directMutex);
@@ -5921,6 +6154,12 @@ TexturePaintBase::getBakeGeneration() const
 bool
 TexturePaintBase::isPaintIdle() const
 {
+    return !_strokeFrozen.load() && isPaintWorkIdle();
+}
+
+bool
+TexturePaintBase::isPaintWorkIdle() const
+{
     if (_paintInteract && _paintInteract->isPaintStrokePending()) {
         return false;
     }
@@ -5964,6 +6203,10 @@ TexturePaintBase::pollPaintIdle()
         return;
     }
     if (!isPaintIdle()) {
+        // A frozen stroke whose last paint failed, or that laid none, lands once nothing is left.
+        if (_strokeFrozen.load() && !_directPenDown.load() && isPaintWorkIdle()) {
+            commitStroke(true);
+        }
         notePaintBusy();
 
         return;

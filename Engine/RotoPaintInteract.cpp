@@ -1611,7 +1611,11 @@ RotoPaintInteract::beginStroke(const QPointF& pos,
         }
     }
 
-    context->evaluateChange();
+    if (strokeBeginEvaluates) {
+        context->evaluateChange();
+    } else {
+        context->incrementAge();
+    }
 } // RotoPaintInteract::beginStroke
 
 bool

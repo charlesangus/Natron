@@ -7,8 +7,7 @@ prims that are not meshes are ignored). All the matched meshes share the one
 texture set, laid out by the UV Primvar (`st` by default): tile 1001 covers 0
 to 1 in u and v, each tile further in u adds 1 and each row up in v adds 10.
 Their UV layouts should not overlap, and neither should the faces of one mesh:
-faces that share texels (the six faces of a USDCube all cover the whole of tile
-1001) show the same paint, and a stroke lands where the session's camera sees
+faces that share texels (a mesh whose faces all reuse the same 0 to 1 square) show the same paint, and a stroke lands where the session's camera sees
 it. The node warns, naming the meshes, when either happens.
 
 GeoTexturePaint is the sibling that paints the polygons of a geometry input, with no GeoToUSD hop.

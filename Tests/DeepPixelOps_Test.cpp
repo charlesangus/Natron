@@ -511,3 +511,52 @@ TEST(DeepPixelOpsTest, TidyReusesScratchAndWorkspaceWithoutReallocating)
     EXPECT_EQ(orderCapacity, work.order.capacity());
     EXPECT_EQ(boundaryCapacity, work.boundaries.capacity());
 }
+
+TEST(DeepPixelOpsTest, HoldOutCutsVolumeAtMattePointAndAttenuatesBehindIt)
+{
+    TestPixel a;
+    a.addSample(0.f, 10.f, 0.5f, 0.8f);
+    a.addPointSample(-1.f, 0.25f, 0.4f);
+    TestPixel matte;
+    matte.addPointSample(5.f, 0.6f, 0.1f);
+    DeepHoldoutMatte holdout;
+
+    DeepPixelOps::prepareHoldoutMatte(matte.view(), &holdout);
+    ASSERT_EQ(1u, holdout.boundaries.size());
+    EXPECT_EQ(5.f, holdout.boundaries[0]);
+
+    const int count = DeepPixelOps::heldOutSampleCount(a.view(), holdout);
+    ASSERT_EQ(3, count);
+
+    DeepPixelScratch out;
+    out.reset(kNumChannels, kAlpha);
+    out.setSampleCount(count);
+    DeepPixelOps::holdOutSamples(a.view(), &holdout, out.view());
+
+    const float halfAlpha = 1.f - std::sqrt(0.5f);
+    EXPECT_FLOAT_EQ(0.f, out.z()[0]);
+    EXPECT_FLOAT_EQ(5.f, out.zback()[0]);
+    EXPECT_NEAR(halfAlpha, out.channel(kAlpha)[0], 1e-6f);
+    EXPECT_NEAR(halfAlpha * 0.8f, out.channel(kColor)[0], 1e-6f);
+    EXPECT_FLOAT_EQ(5.f, out.z()[1]);
+    EXPECT_FLOAT_EQ(10.f, out.zback()[1]);
+    EXPECT_NEAR(halfAlpha * 0.4f, out.channel(kAlpha)[1], 1e-6f);
+    EXPECT_NEAR(halfAlpha * 0.4f * 0.8f, out.channel(kColor)[1], 1e-6f);
+    EXPECT_FLOAT_EQ(-1.f, out.z()[2]);
+    EXPECT_FLOAT_EQ(0.25f, out.channel(kAlpha)[2]);
+    EXPECT_FLOAT_EQ(0.1f, out.channel(kColor)[2]);
+}
+
+TEST(DeepPixelOpsTest, HoldoutTransmittanceHalvesCoincidentAndAttenuatesStraddledFront)
+{
+    TestPixel matte;
+    matte.addSample(0.f, 4.f, 0.75f, 1.f);
+    DeepHoldoutMatte holdout;
+
+    DeepPixelOps::prepareHoldoutMatte(matte.view(), &holdout);
+
+    EXPECT_FLOAT_EQ(1.f, DeepPixelOps::holdoutTransmittance(-2.f, -1.f, &holdout));
+    EXPECT_FLOAT_EQ(0.25f, DeepPixelOps::holdoutTransmittance(4.f, 6.f, &holdout));
+    EXPECT_FLOAT_EQ(1.f - 0.5f * 0.75f, DeepPixelOps::holdoutTransmittance(0.f, 4.f, &holdout));
+    EXPECT_NEAR(std::sqrt(0.25f), DeepPixelOps::holdoutTransmittance(2.f, 2.f, &holdout), 1e-6f);
+}

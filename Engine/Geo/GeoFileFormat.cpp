@@ -1405,6 +1405,37 @@ checkGridRefs(const GeoDetail& d,
     });
 }
 
+// geoPackedDetail() and finish() trust every packed geometry primitive to hold a table index + 1; 0 would make
+// geoPackedDetail() throw later.
+void
+checkPackedDetailRefs(const GeoDetail& d,
+                      std::size_t detailCount,
+                      const Cursor& errors,
+                      const std::string& section)
+{
+    const GeoAttribute* refs = d.findAttribute(eGeoAttribClassPrimitive, kGeoPackedDetailAttr);
+    const bool typed = refs && refs->storage() == eGeoStorageInt32 && refs->tupleSize() == 1 && !refs->isArray();
+    if (refs && !typed && detailCount > 0) {
+        throw GeoFileError(errors.error(section, std::string("the ") + kGeoPackedDetailAttr + " attribute is not a single int32"));
+    }
+    d.primitiveMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        if (d.primitiveType(offset) != eGeoPrimitivePackedGeometry) {
+            return;
+        }
+        const std::string prim = "packed geometry primitive " + std::to_string(offset);
+        if (!refs) {
+            throw GeoFileError(errors.error(section, prim + " has no " + kGeoPackedDetailAttr + " attribute"));
+        }
+        if (!typed) {
+            throw GeoFileError(errors.error(section, std::string("the ") + kGeoPackedDetailAttr + " attribute is not a single int32"));
+        }
+        const std::int32_t ref = refs->get<std::int32_t>(std::size_t(offset));
+        if (ref < 1 || std::size_t(ref) > detailCount) {
+            throw GeoFileError(errors.error(section, prim + " has " + kGeoPackedDetailAttr + " reference " + std::to_string(ref) + " (1-based) but the embedded detail table has " + std::to_string(detailCount) + " entries"));
+        }
+    });
+}
+
 GeoDetail
 buildDetail(const ParsedDetail& pd,
             const std::vector<GeoDetailConstPtr>& records,
@@ -1487,6 +1518,8 @@ buildDetail(const ParsedDetail& pd,
             }
         }
 
+        section = pd.primitiveTypes.section;
+        checkPackedDetailRefs(b.detail(), pd.sharedIds.size(), errors, section);
         section = pd.gridSection;
         checkGridRefs(b.detail(), pd.grids.size(), errors, section);
 

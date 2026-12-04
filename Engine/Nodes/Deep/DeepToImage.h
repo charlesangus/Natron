@@ -73,9 +73,10 @@ public:
                        "selected, and a selected channel the deep data lacks reads as 0. The colour "
                        "plane holds only the colour channels selected: rgb gives an image without "
                        "alpha. This is where a deep stream's depth information is discarded.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_UTILITY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-to-image.svg",
         .isWriter = false,
         .outputKind = eDataKindImage,
         .inputs = kDeepToImageInputs,

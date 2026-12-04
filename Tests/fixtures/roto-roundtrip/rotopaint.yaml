@@ -3,6 +3,8 @@ formatVersion: 1
 knobs:
   projectPaths: "<Name>Project</Name><Value>@TMP@</Value>"
 layers:
+  P: {channels: ["x", "y", "z"], origin: 1}
+  deepMatte: {channels: ["alpha"], origin: 1}
   depth: {channels: ["Z"], origin: 1}
   normal: {channels: ["x", "y", "z"], origin: 1}
   primId: {channels: ["id"], origin: 1}

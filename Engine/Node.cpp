@@ -32,6 +32,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <locale>
 #include <map>
@@ -9427,7 +9428,18 @@ Node::listLayersForKnob(const KnobIPtr& knob,
             inputNb = -1;
         }
     }
+    const std::size_t inputLayerCount = layers->size();
     appendInputStreamLayers(_imp->effect, inputNb, inputTime, inputView, layers);
+    for (std::list<ImageLayerDesc>::const_iterator extra = found->second.extraLayers.begin(); extra != found->second.extraLayers.end(); ++extra) {
+        std::list<ImageLayerDesc>::const_iterator listed = layers->begin();
+        std::advance(listed, inputLayerCount);
+        while ((listed != layers->end()) && (listed->getLayerID() != extra->getLayerID())) {
+            ++listed;
+        }
+        if (listed == layers->end()) {
+            layers->push_back(*extra);
+        }
+    }
 } // Node::listLayersForKnob
 
 void
@@ -9614,6 +9626,21 @@ Node::setLayerKnobInput(const KnobIPtr& knob,
         return;
     }
     found->second.inputNb = inputNb;
+    Q_EMIT layerListRefreshed();
+}
+
+void
+Node::addLayerKnobExtraLayer(const KnobIPtr& knob,
+                             const ImageLayerDesc& layer)
+{
+    if (!knob) {
+        return;
+    }
+    std::map<const KnobI*, LayerKnobSource>::iterator found = _imp->layerKnobSources.find(knob.get());
+    if (found == _imp->layerKnobSources.end()) {
+        return;
+    }
+    found->second.extraLayers.push_back(layer);
     Q_EMIT layerListRefreshed();
 }
 

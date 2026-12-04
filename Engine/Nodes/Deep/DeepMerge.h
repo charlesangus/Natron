@@ -57,6 +57,11 @@ inline constexpr InputSpec kDeepMergeInputs[] = {
  * rules -- A's sample is cut at B's boundaries, the part of B in front of a piece attenuates it
  * in full and the part coincident with it by half -- which is what makes the result agree with
  * combining A and B and dropping B's colour. B's own colour never reaches the output.
+ *
+ * Holdout Output picks what holdout hands on: the held-out deep samples, the same samples
+ * flattened into a flat image the way DeepToImage flattens them, or only the alpha of that flat
+ * image. The two flat choices make this an image node, which is why the output kind follows the
+ * knobs rather than staying the declared deep kind.
  **/
 class DeepMerge
     : public NativeEffectBase {
@@ -67,10 +72,12 @@ public:
         .description = "Merge two deep inputs. Combine puts both inputs' samples into one "
                        "deep pixel, sorted front-to-back and left untidied; Holdout keeps A's "
                        "samples, each attenuated by the transparency B accumulates in front of "
-                       "it, and drops B's colour.",
-        .grouping = PLUGIN_GROUP_DEEP,
+                       "it, and drops B's colour. Holdout Output hands the held-out samples on "
+                       "as deep data, flattened into an image, or as the alpha of that image alone.",
+        .grouping = PLUGIN_GROUP_DEEP_MERGE,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-merge.svg",
         .isWriter = false,
         .outputKind = eDataKindDeep,
         .inputs = kDeepMergeInputs,
@@ -81,6 +88,12 @@ public:
         eOperationHoldout
     };
 
+    enum HoldoutOutputEnum {
+        eHoldoutOutputDeep = 0,
+        eHoldoutOutputFlattened,
+        eHoldoutOutputMatte
+    };
+
     static EffectInstance* BuildEffect(NodePtr node)
     {
         return new DeepMerge(node);
@@ -89,13 +102,43 @@ public:
     explicit DeepMerge(NodePtr node)
         : NativeEffectBase(node)
         , _operation()
+        , _holdoutOutput()
+        , _outputsFlatImageKnown(false)
     {
     }
+
+    virtual DataKindEnum getOutputDataKind() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool isMultiPlanar() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool producesMetadataLayerImplicitly() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual EffectInstance::PassThroughEnum isPassThroughForNonRenderedLayers() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual bool supportsTiles() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return true;
     }
+
+    // The host reads this once, when the node is created, so it cannot follow Holdout Output.
+    // The flat outputs need it: every render() call pulls both deep inputs over its own window,
+    // and splitting one frame's window across threads would have each re-render them in turn.
+    // The deep output never consults it.
+    virtual RenderSafetyEnum renderThreadSafety() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return eRenderSafetyFullySafe;
+    }
+
+    virtual void addAcceptedComponents(int inputNb, std::list<ImageLayerDesc>* comps) OVERRIDE FINAL;
+    virtual void addSupportedBitDepth(std::list<ImageBitDepthEnum>* depths) const OVERRIDE FINAL;
+
+    virtual FramesNeededMap getFramesNeeded(double time, ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void getRegionsOfInterest(double time,
+                                      const RenderScale& scale,
+                                      const RectD& outputRoD,
+                                      const RectD& renderWindow,
+                                      ViewIdx view,
+                                      RoIMap* ret) OVERRIDE FINAL;
 
     virtual StatusEnum getRegionOfDefinition(U64 hash,
                                              double time,
@@ -112,9 +155,46 @@ private:
 
     virtual void initializeKnobs() OVERRIDE FINAL;
 
+    virtual bool knobChanged(KnobI* k,
+                             ValueChangedReasonEnum reason,
+                             ViewSpec view,
+                             double time,
+                             bool originatedFromMainThread) OVERRIDE FINAL;
+
+    virtual void onKnobsLoaded() OVERRIDE FINAL;
+
+    virtual StatusEnum getPreferredMetadataAt(double time,
+                                              ViewIdx view,
+                                              NodeMetadata& metadata) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual void getComponentsNeededAndProduced(double time,
+                                                ViewIdx view,
+                                                EffectInstance::ComponentsNeededMap* comps,
+                                                double* passThroughTime,
+                                                int* passThroughView,
+                                                int* passThroughInputNb) OVERRIDE FINAL;
+
     virtual StatusEnum renderDeep(const DeepRenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual StatusEnum render(const RenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     OperationEnum getOperation() const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Holdout Output's choice when the operation is Holdout, the deep output otherwise.
+     **/
+    HoldoutOutputEnum getHoldoutOutput() const WARN_UNUSED_RETURN;
+
+    bool outputsFlatImage() const WARN_UNUSED_RETURN
+    {
+        return getHoldoutOutput() != eHoldoutOutputDeep;
+    }
+
+    void refreshHoldoutOutputState();
+
+    StatusEnum pullDeepInput(const RenderActionArgs& args,
+                             int inputNb,
+                             DeepImagePtr* image) WARN_UNUSED_RETURN;
 
     StatusEnum renderCombine(const DeepRenderActionArgs& args,
                              const DeepImagePtr& a,
@@ -122,9 +202,14 @@ private:
 
     StatusEnum renderHoldout(const DeepRenderActionArgs& args,
                              const DeepImagePtr& a,
-                             const DeepImagePtr& b) WARN_UNUSED_RETURN;
+                             const DeepImagePtr& b,
+                             bool alphaOnly) WARN_UNUSED_RETURN;
 
     KnobChoiceWPtr _operation;
+    KnobChoiceWPtr _holdoutOutput;
+
+    // The output kind the graph was last told about, set and read on the main thread only.
+    bool _outputsFlatImageKnown;
 };
 
 NATRON_NAMESPACE_EXIT

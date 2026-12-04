@@ -101,9 +101,10 @@ private:
                        "unchanged. The colour views rgba, rgb and alpha share one colour plane: adding rgb to an "
                        "alpha-only stream adds R, G and B at zero. Deep alpha is part of every sample, so adding "
                        "alpha changes nothing.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_CHANNEL,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-add-layers.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepAddLayersInputs,
     };

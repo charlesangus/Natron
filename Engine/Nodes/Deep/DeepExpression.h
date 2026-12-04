@@ -109,9 +109,10 @@ private:
                        "lerp, step, smoothstep, sin, cos, tan and atan2. A channel whose "
                        "expression is empty is passed through. Writing a colour channel the input "
                        "lacks creates it; a layer the input lacks at a frame is an error there.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_COLOR,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-expression.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepExpressionInputs,
     };

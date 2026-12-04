@@ -51,7 +51,7 @@ class RenderCancellation;
 
 namespace EdgePushFill {
 /**
- * @brief The solid weights and the push-pull fill of the extent, the work every window of a frame
+ * @brief The solid weights and the nearest-edge fill of the extent, the work every window of a frame
  * shares. source holds the red, green, blue and alpha planes of the source over extent, one after
  * the other, each extent.width() x extent.height() floats from the bottom row. result gets the
  * weights, then the filled red, green and blue, in the same layout.
@@ -92,11 +92,12 @@ inline constexpr InputSpec kEdgePushInputs[] = {
  *
  * The source's straight colour is its colour, divided by its alpha where that exceeds
  * kAlphaEpsilon with sourcePremultiplied. EdgeFillKit gives each pixel a solid weight w from the
- * matte. The fill is a push-pull over the whole fill extent: a pyramid of (straight colour * w, w)
- * halved by the [1 3 3 1] / 8 kernel until a level has no pixel of zero weight, or is one pixel.
- * Coming back up, each level is merged over the bicubic upsampling of the coarser one
- * (a + b * (1 - alpha a)) and the result normalised, so the colour reaches every pixel however
- * far it is from the matte.
+ * matte. The seeds are the solid pixels (w > 0) that are, or have among their eight neighbours, a
+ * pixel of less than full weight: the boundary of the solid region. Every pixel of the whole fill
+ * extent takes the straight colour of its nearest seed, found by jump flooding, and the result is
+ * smoothed by a binomial of radius 4, so the colour reaches every pixel however far it is from the
+ * matte, only blending with another where the nearest edges of two colours meet. Nothing inside
+ * the solid region feeds the fill.
  * The output colour is w * straight + (1 - w) * fill, straight, or with premultiplyOutput
  * multiplied by the source's alpha; the output alpha is always the source's. With nothing solid
  * the fill is black.
@@ -115,9 +116,9 @@ struct EdgePushOp {
         .label = "EdgePush",
         .description = "Fill the area a matte leaves clear with the colour of the nearest solid pixels. This fills the transparent areas of a keyed plate with the colour of the nearest edge, so that later filtering and despill do not pull in black.\n"
                        "\n"
-                       "The stages are: the Matte picks each pixel's matte value; Erode shrinks or grows it; Threshold and Softness turn it into a solid weight; the push-pull fill replaces the colour of the pixels that are not solid; the result is composited over the source by the solid weight; the edge mask is written to the Edge Mask Layer.\n"
+                       "The stages are: the Matte picks each pixel's matte value; Erode shrinks or grows it; Threshold and Softness turn it into a solid weight; the edge fill replaces the colour of the pixels that are not solid; the result is composited over the source by the solid weight; the edge mask is written to the Edge Mask Layer.\n"
                        "\n"
-                       "The solid pixels are chosen by the Matte (default Source Alpha): the source's alpha (or its inverse), the luminance or alpha (or the inverse) of the optional Matte input, or none, which makes every pixel solid. A pixel whose matte value is at least the Threshold (default 1, the opaque core) is solid; Softness (default 0, a hard step) ramps from clear to solid across a range centred on the Threshold, and Erode (default 0) shrinks (or, negative, grows) the solid region first. The colour of the solid pixels is kept; every other pixel is filled from the solid pixels nearby, however far they are, with a smooth blend between them. A Matte option with no Matte connected has no solid pixels, and with no solid pixels the fill is black.\n"
+                       "The solid pixels are chosen by the Matte (default Source Alpha): the source's alpha (or its inverse), the luminance or alpha (or the inverse) of the optional Matte input, or none, which makes every pixel solid. A pixel whose matte value is at least the Threshold (default 1, the opaque core) is solid; Softness (default 0, a hard step) ramps from clear to solid across a range centred on the Threshold, and Erode (default 0) shrinks (or, negative, grows) the solid region first. The colour of the solid pixels is kept; every other pixel takes the colour of the nearest solid edge pixel, however far it is, and colours blend only where edges of different colour meet. A Matte option with no Matte connected has no solid pixels, and with no solid pixels the fill is black.\n"
                        "\n"
                        "Fill Extent sets the region filled, which is the output's region: Source RoD (default), or Source RoD And Format, which adds the project format; there the colour and alpha past the source are 0 before the fill. The whole region is read and filled once for each frame, whatever part of it is rendered.\n"
                        "\n"
@@ -158,9 +159,9 @@ struct EdgePushOp {
      * @brief One point pass writing the output rows from the source and the whole extent's fill,
      * which renderOp() takes from the node's WholeFrameCache; without a fill the source passes
      * through. A gather whose halo exceeds any extent follows, so that the GPU reads the source over
-     * the whole fill extent, where its recorder computes the weights, the push-pull and the
+     * the whole fill extent, where its recorder computes the weights, the nearest-edge fill and the
      * composite (Kernels/edgepush.slang). The GPU takes the colour planes only, no erosion beyond
-     * EdgeFillKit::kGpuMaxErodeRadius, and no fill extent whose pyramid base, four floats a pixel,
+     * EdgeFillKit::kGpuMaxErodeRadius, and no fill extent whose fill buffers, four floats a pixel,
      * exceeds the device's largest scratch buffer or 32-bit indices; those render on the CPU.
      **/
     PassList passes(const Params& params,

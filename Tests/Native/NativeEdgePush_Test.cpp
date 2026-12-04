@@ -130,7 +130,7 @@ at(const RenderedPlane& plane,
 }
 
 // A source for EdgePushFill::compute() over extent: smooth colour, opaque only in a few discs and a
-// soft ramp, so that most pixels are filled and the pyramid runs many levels.
+// soft ramp, so that most pixels are filled and far from the solid ones.
 std::vector<float>
 fillSource(const RectI& extent)
 {
@@ -391,6 +391,35 @@ TEST_F(NativeEdgePushTest, FarPixelTakesTheEdgeColour)
     for (int c = 0; c < 3; ++c) {
         EXPECT_NEAR(kColour[c], at(out, x, y, c), 1e-4) << "channel " << c;
     }
+}
+
+// Far from a box whose left half is red and right half blue, each side keeps its own edge colour
+// rather than drifting to the average of the two.
+TEST_F(NativeEdgePushTest, FarPixelsKeepTheirOwnSideColour)
+{
+    resetProject();
+    const int distance = 500;
+    const RectI red(distance + 20, 14, distance + 32, 34);
+    const RectI blue(distance + 32, 14, distance + 44, 34);
+    const RectI wide(0, 0, distance + 44 + distance + 20, kHeight);
+    NodePtr redOnBlack = makeOver(makeConstant({ 0., 0., 0., 0. }, &wide), makeConstant({ 1., 0., 0., 1. }, &red));
+    ASSERT_TRUE(bool(redOnBlack));
+    NodePtr source = makeOver(redOnBlack, makeConstant({ 0., 0., 1., 1. }, &blue));
+    ASSERT_TRUE(bool(source));
+    NodePtr node = makeEdgePush(source);
+    ASSERT_TRUE(bool(node));
+    ASSERT_EQ(wide, pixelRoD(node));
+
+    const int y = (red.y1 + red.y2) / 2;
+    const int redSide = red.x1 - distance;
+    const int blueSide = blue.x2 - 1 + distance;
+    RenderedPlane out;
+    ASSERT_TRUE(renderRGBA(node, RectI(redSide - 4, y - 4, redSide + 4, y + 4), &out));
+    EXPECT_NEAR(1.f, at(out, redSide, y, 0), 1e-3);
+    EXPECT_NEAR(0.f, at(out, redSide, y, 2), 1e-3);
+    ASSERT_TRUE(renderRGBA(node, RectI(blueSide - 4, y - 4, blueSide + 4, y + 4), &out));
+    EXPECT_NEAR(0.f, at(out, blueSide, y, 0), 1e-3);
+    EXPECT_NEAR(1.f, at(out, blueSide, y, 2), 1e-3);
 }
 
 // With no solid pixel, here eroded away, the replaced colour is black, never NaN, and the render

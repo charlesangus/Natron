@@ -10,9 +10,12 @@ in black. The output alpha is always the input's.
 2. **Erode.** Erode shrinks the matte before the threshold; negative values grow it.
 3. **Threshold and softness weight.** The solid weight `w` ramps from 0 to 1 across
    [Threshold - Softness / 2, Threshold + Softness / 2]. With Softness 0 it is a step at Threshold.
-4. **Push-pull fill.** The straight colour times `w`, with `w` as its weight, goes down a pyramid of
-   halved levels and back up, each level merged over the smoother one below it. The colour reaches
-   every pixel of the fill extent, however far it is from a solid pixel; there is no reach limit.
+4. **Edge fill.** The seeds are the solid pixels (`w > 0`) that are, or touch, a pixel of less than
+   full weight: the boundary of the solid region. Every pixel of the fill extent takes the straight
+   colour of its nearest seed, found by jump flooding, so the colour pushed out is the nearest
+   edge's own, however far the pixel is from the matte; there is no reach limit and nothing inside
+   the solid region feeds the fill. The result is then smoothed lightly (a binomial of radius 4),
+   so colours blend only where the nearest edges of two different colours meet.
 5. **Composite.** The output colour is `w * straight source + (1 - w) * fill`, so there is no hard
    line at the threshold. The straight source is the input's colour, unpremultiplied first when
    Source Premultiplied is on. With Premultiply Output on it is then multiplied by the input's alpha.
@@ -65,7 +68,7 @@ Tolerance:
 
 | Node (ID) | Class | Test constant | Notes |
 |---|---|---|---|
-| EdgePush (EdgePush) | resampling | `kTolerance` | GPU against CPU, push-pull pyramid; the edge mask plane renders on the CPU |
+| EdgePush (EdgePush) | resampling | `kTolerance` | GPU against CPU, jump-flood nearest-edge fill; the edge mask plane renders on the CPU |
 
 The CPU properties are in `Tests/Native/NativeEdgePush_Test.cpp` and `Tests/Native/NativeEdgeFillKit_Test.cpp`;
 the GPU parity is in `Tests/Native/NativeEdgePushGpu_Test.cpp`.

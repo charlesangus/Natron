@@ -27,9 +27,9 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <list>
@@ -46,7 +46,6 @@
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
-#include "Engine/Nodes/Filter/BloomKernels.h"
 #include "Engine/Nodes/Filter/EdgeFillKit.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/WholeFrame.h"
@@ -55,7 +54,6 @@
 #include "Engine/RectD.h"
 
 #ifdef NATRON_HAVE_GPU
-#include <cstdint>
 #include <initializer_list>
 #include <span>
 
@@ -70,290 +68,9 @@ namespace {
 const int kNPlanes = 4;
 const int kAlphaPlane = 3;
 
-// A level halves its axes until one pixel is left, which no int extent takes this many levels for.
-const int kMaxLevels = 40;
-
 // Each result holds four floats a pixel, the size of the whole RGBA extent, so fewer are kept than
 // WholeFrameCache's default sized for one plane; two still cover a viewer and a second render.
 const std::size_t kFillCacheCapacity = 2;
-
-// One level of the pyramid: three colour planes, premultiplied by the weight, and the weight.
-struct Level {
-    int width = 0;
-    int height = 0;
-    std::vector<float> planes[kNPlanes];
-
-    void resize(int w,
-                int h)
-    {
-        width = w;
-        height = h;
-        for (std::vector<float>& plane : planes) {
-            plane.assign((std::size_t)w * h, 0.f);
-        }
-    }
-};
-
-int
-halved(int n)
-{
-    return (n > 1) ? ((n + 1) / 2) : 1;
-}
-
-// Sample j of a line of n halved: samples 2j - 1 to 2j + 2, zero past its ends, under the
-// [1 3 3 1] / 8 kernel; a line of one sample is kept as it is.
-float
-downSample(const float* in,
-           std::ptrdiff_t stride,
-           int n,
-           int j)
-{
-    if (n <= 1) {
-        return in[0];
-    }
-    float v = 0.f;
-    for (int t = 0; t < 4; ++t) {
-        const int k = 2 * j - 1 + t;
-        if ((k >= 0) && (k < n)) {
-            v += BloomKernels::kDown[t] * in[k * stride];
-        }
-    }
-
-    return v;
-}
-
-// The rows are halved first, then the columns of the halved rows, each output row by one thread.
-bool
-downsample(const Level& in,
-           Level* out,
-           int nThreads,
-           RenderCancellation& cancel)
-{
-    const int w = halved(in.width);
-    const int h = halved(in.height);
-    std::vector<float> rows((std::size_t)w * in.height);
-
-    out->resize(w, h);
-    for (int p = 0; p < kNPlanes; ++p) {
-        const float* src = in.planes[p].data();
-        if (!EdgeFillKit::forEachRow(in.height, (std::size_t)in.width, nThreads, cancel, [&](int y) {
-                const float* line = src + (std::size_t)y * in.width;
-                float* dst = rows.data() + (std::size_t)y * w;
-                for (int x = 0; x < w; ++x) {
-                    dst[x] = downSample(line, 1, in.width, x);
-                }
-            })) {
-            return false;
-        }
-        float* dst = out->planes[p].data();
-        if (!EdgeFillKit::forEachRow(h, (std::size_t)w * 4, nThreads, cancel, [&](int j) {
-                float* line = dst + (std::size_t)j * w;
-                for (int x = 0; x < w; ++x) {
-                    line[x] = downSample(rows.data() + x, w, in.height, j);
-                }
-            })) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-// The taps of each of the n samples of a line upsampled from a line of m by factor, their indices
-// held to [0, m).
-std::vector<BloomKernels::Taps>
-upLineTaps(int n,
-           int m)
-{
-    const int factor = (n > 1) ? 2 : 1;
-    std::vector<BloomKernels::Taps> taps((std::size_t)n);
-
-    for (int x = 0; x < n; ++x) {
-        BloomKernels::Taps t = BloomKernels::upTaps(factor, x);
-        if (t.n == 1) {
-            t.i0 = std::min(std::max(t.i0, 0), m - 1);
-        }
-        taps[(std::size_t)x] = t;
-    }
-
-    return taps;
-}
-
-float
-upSample(const BloomKernels::Taps& t,
-         const float* in,
-         std::ptrdiff_t stride,
-         int m)
-{
-    if (t.n == 1) {
-        return in[t.i0 * stride];
-    }
-    float v = 0.f;
-    for (int k = 0; k < t.n; ++k) {
-        const int i = std::min(std::max(t.i0 + k, 0), m - 1);
-        v += t.w[k] * in[i * stride];
-    }
-
-    return v;
-}
-
-// coarse upsampled bicubically to width by height, the size of the level coarse was halved from:
-// the rows first, then the columns of the upsampled rows, each output row by one thread.
-bool
-upsample(const Level& coarse,
-         int width,
-         int height,
-         Level* out,
-         int nThreads,
-         RenderCancellation& cancel)
-{
-    const std::vector<BloomKernels::Taps> tapsX = upLineTaps(width, coarse.width);
-    const std::vector<BloomKernels::Taps> tapsY = upLineTaps(height, coarse.height);
-    std::vector<float> rows((std::size_t)width * coarse.height);
-
-    out->resize(width, height);
-    for (int p = 0; p < kNPlanes; ++p) {
-        const float* src = coarse.planes[p].data();
-        if (!EdgeFillKit::forEachRow(coarse.height, (std::size_t)width * 4, nThreads, cancel, [&](int y) {
-                const float* line = src + (std::size_t)y * coarse.width;
-                float* dst = rows.data() + (std::size_t)y * width;
-                for (int x = 0; x < width; ++x) {
-                    dst[x] = upSample(tapsX[(std::size_t)x], line, 1, coarse.width);
-                }
-            })) {
-            return false;
-        }
-        float* dst = out->planes[p].data();
-        if (!EdgeFillKit::forEachRow(height, (std::size_t)width * 4, nThreads, cancel, [&](int y) {
-                const BloomKernels::Taps& t = tapsY[(std::size_t)y];
-                float* line = dst + (std::size_t)y * width;
-                for (int x = 0; x < width; ++x) {
-                    line[x] = upSample(t, rows.data() + x, width, coarse.height);
-                }
-            })) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-// Whether level has a pixel of no weight; false, as when it has none, once cancel is set.
-bool
-hasEmptyPixel(const Level& level,
-              int nThreads,
-              RenderCancellation& cancel)
-{
-    const float* w = level.planes[kAlphaPlane].data();
-    std::atomic<bool> found(false);
-
-    if (!EdgeFillKit::forEachRow(level.height, (std::size_t)level.width, nThreads, cancel, [&](int y) {
-            if (found.load(std::memory_order_relaxed)) {
-                return;
-            }
-            const float* line = w + (std::size_t)y * level.width;
-            if (std::any_of(line, line + level.width, [](float v) { return !(v > 0.f); })) {
-                found.store(true, std::memory_order_relaxed);
-            }
-        })) {
-        return false;
-    }
-
-    return found.load();
-}
-
-// The colour planes of level divided by its weight, zero where that is not positive.
-bool
-normalise(Level* level,
-          int nThreads,
-          RenderCancellation& cancel)
-{
-    const int width = level->width;
-
-    return EdgeFillKit::forEachRow(level->height, (std::size_t)width * kNPlanes, nThreads, cancel, [&](int y) {
-        float* w = level->planes[kAlphaPlane].data();
-        const std::size_t end = (std::size_t)(y + 1) * width;
-        for (std::size_t i = (std::size_t)y * width; i < end; ++i) {
-            const bool solid = (w[i] > 0.f);
-            for (int p = 0; p < kAlphaPlane; ++p) {
-                float& c = level->planes[p][i];
-                c = solid ? (c / w[i]) : 0.f;
-            }
-            w[i] = solid ? 1.f : 0.f;
-        }
-    });
-}
-
-// The push-pull fill of base, whose colour is premultiplied by its weight, in its colour planes.
-// Each value is computed by one thread in a fixed order, so the same base always gives the same
-// fill whatever nThreads.
-bool
-pushPull(Level&& base,
-         std::vector<float> fill[3],
-         int nThreads,
-         RenderCancellation& cancel)
-{
-    std::vector<Level> levels;
-
-    levels.push_back(std::move(base));
-    while (((int)levels.size() < kMaxLevels) && ((levels.back().width > 1) || (levels.back().height > 1))) {
-        if (levels.size() > 1) {
-            const bool empty = hasEmptyPixel(levels.back(), nThreads, cancel);
-            if (cancel.check()) {
-                return false;
-            }
-            if (!empty) {
-                break;
-            }
-        }
-        Level next;
-        if (!downsample(levels.back(), &next, nThreads, cancel)) {
-            return false;
-        }
-        levels.push_back(std::move(next));
-    }
-
-    Level merged = std::move(levels.back());
-    if (!normalise(&merged, nThreads, cancel)) {
-        return false;
-    }
-    for (std::size_t k = levels.size() - 1; k-- > 1;) {
-        Level& level = levels[k];
-        Level up;
-        if (!upsample(merged, level.width, level.height, &up, nThreads, cancel)) {
-            return false;
-        }
-        const int width = level.width;
-        if (!EdgeFillKit::forEachRow(level.height, (std::size_t)width * kNPlanes, nThreads, cancel, [&](int y) {
-                const std::vector<float>& w = level.planes[kAlphaPlane];
-                const std::size_t end = (std::size_t)(y + 1) * width;
-                for (std::size_t i = (std::size_t)y * width; i < end; ++i) {
-                    const float t = 1.f - w[i];
-                    for (int p = 0; p < kNPlanes; ++p) {
-                        level.planes[p][i] += up.planes[p][i] * t;
-                    }
-                }
-            })) {
-            return false;
-        }
-        merged = std::move(level);
-    }
-    if (levels.size() > 1) {
-        Level up;
-        if (!upsample(merged, levels[0].width, levels[0].height, &up, nThreads, cancel)) {
-            return false;
-        }
-        merged = std::move(up);
-        if (!normalise(&merged, nThreads, cancel)) {
-            return false;
-        }
-    }
-    for (int p = 0; p < kAlphaPlane; ++p) {
-        fill[p] = std::move(merged.planes[p]);
-    }
-
-    return true;
-} // pushPull
 
 float
 straightColour(float colour,
@@ -362,6 +79,229 @@ straightColour(float colour,
 {
     return (sourcePremultiplied && (alpha > EdgePush::kAlphaEpsilon)) ? (colour / alpha) : colour;
 }
+
+// A pixel's nearest seed, as the index of the seed within the extent; kNoSeed with none yet.
+const uint32_t kNoSeed = 0xFFFFFFFFu;
+
+// The taps of the smoothing of the fill, a binomial of radius 4 whose weights are exact in float.
+const int kSmoothRadius = 4;
+const float kSmooth[2 * kSmoothRadius + 1] = { 1.f / 256.f, 8.f / 256.f, 28.f / 256.f, 56.f / 256.f, 70.f / 256.f, 56.f / 256.f, 28.f / 256.f, 8.f / 256.f, 1.f / 256.f };
+
+// Whether the pixel at index i, in the row at x of width by height, is a seed: it has weight, and it
+// or one of its eight neighbours within the extent has less than full weight. The seeds are the
+// solid pixels at the boundary of the solid region, so nothing inside it feeds the fill.
+bool
+isSeed(const std::vector<float>& weights,
+       int width,
+       int height,
+       int x,
+       int y)
+{
+    if (!(weights[(std::size_t)y * width + x] > 0.f)) {
+        return false;
+    }
+    for (int j = std::max(y - 1, 0); j <= std::min(y + 1, height - 1); ++j) {
+        for (int i = std::max(x - 1, 0); i <= std::min(x + 1, width - 1); ++i) {
+            if (weights[(std::size_t)j * width + i] < 1.f) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+// Of the seeds a and b, the one nearer to (x, y), the lower index when equally near; kNoSeed is
+// the farthest. The squared distance wraps in 32 bits as the device's does.
+uint32_t
+nearerSeed(uint32_t a,
+           uint32_t b,
+           int width,
+           int x,
+           int y)
+{
+    if (a == kNoSeed) {
+        return b;
+    }
+    if (b == kNoSeed) {
+        return a;
+    }
+    const auto distance = [&](uint32_t s) {
+        const uint32_t dx = (uint32_t)(int)((int)(s % (uint32_t)width) - x);
+        const uint32_t dy = (uint32_t)(int)((int)(s / (uint32_t)width) - y);
+
+        return (uint32_t)(dx * dx + dy * dy);
+    };
+    const uint32_t da = distance(a);
+    const uint32_t db = distance(b);
+
+    return ((db < da) || ((db == da) && (b < a))) ? b : a;
+}
+
+// The steps of the jump flood: halving from the largest power of two below the larger side to 1,
+// then 1 again.
+std::vector<int>
+jumpSteps(int width,
+          int height)
+{
+    int step = 1;
+    std::vector<int> steps;
+
+    while (step < std::max(width, height)) {
+        step *= 2;
+    }
+    for (step /= 2; step >= 1; step /= 2) {
+        steps.push_back(step);
+    }
+    steps.push_back(1);
+
+    return steps;
+}
+
+// The nearest seed of every pixel, found by jump flooding: a pass for each of jumpSteps(), each
+// pixel taking the nearest of the seeds held by itself and its eight neighbours at the step. Each
+// pass reads one array and writes the other, so a pixel's seed never depends on the order or the
+// threads. Pixels with no seed anywhere stay kNoSeed.
+bool
+nearestSeeds(const std::vector<float>& weights,
+             int width,
+             int height,
+             std::vector<uint32_t>* seeds,
+             int nThreads,
+             RenderCancellation& cancel)
+{
+    const std::size_t n = (std::size_t)width * height;
+    std::vector<uint32_t> next(n, kNoSeed);
+
+    seeds->assign(n, kNoSeed);
+    if (!EdgeFillKit::forEachRow(height, (std::size_t)width, nThreads, cancel, [&](int y) {
+            for (int x = 0; x < width; ++x) {
+                if (isSeed(weights, width, height, x, y)) {
+                    (*seeds)[(std::size_t)y * width + x] = (uint32_t)((std::size_t)y * width + x);
+                }
+            }
+        })) {
+        return false;
+    }
+    const std::vector<int> steps = jumpSteps(width, height);
+
+    for (const int s : steps) {
+        if (!EdgeFillKit::forEachRow(height, (std::size_t)width * 9, nThreads, cancel, [&](int y) {
+                for (int x = 0; x < width; ++x) {
+                    uint32_t best = kNoSeed;
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const long long sx = (long long)x + (long long)dx * s;
+                            const long long sy = (long long)y + (long long)dy * s;
+                            if ((sx < 0) || (sy < 0) || (sx >= width) || (sy >= height)) {
+                                continue;
+                            }
+                            best = nearerSeed(best, (*seeds)[(std::size_t)sy * width + sx], width, x, y);
+                        }
+                    }
+                    next[(std::size_t)y * width + x] = best;
+                }
+            })) {
+            return false;
+        }
+        seeds->swap(next);
+    }
+
+    return true;
+}
+
+// Sample j of a line of n smoothed by kSmooth, the line held at its ends past them.
+float
+smoothSample(const float* in,
+             std::ptrdiff_t stride,
+             int n,
+             int j)
+{
+    float v = 0.f;
+
+    for (int t = 0; t < 2 * kSmoothRadius + 1; ++t) {
+        const int k = std::min(std::max(j + t - kSmoothRadius, 0), n - 1);
+        v += kSmooth[t] * in[k * stride];
+    }
+
+    return v;
+}
+
+// plane smoothed along its rows, then along the columns of the result, each output row by one thread.
+bool
+smoothPlane(std::vector<float>* plane,
+            int width,
+            int height,
+            int nThreads,
+            RenderCancellation& cancel)
+{
+    std::vector<float> rows((std::size_t)width * height);
+
+    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * (2 * kSmoothRadius + 1), nThreads, cancel, [&](int y) {
+            const float* line = plane->data() + (std::size_t)y * width;
+            float* dst = rows.data() + (std::size_t)y * width;
+            for (int x = 0; x < width; ++x) {
+                dst[x] = smoothSample(line, 1, width, x);
+            }
+        })) {
+        return false;
+    }
+
+    return EdgeFillKit::forEachRow(height, (std::size_t)width * (2 * kSmoothRadius + 1), nThreads, cancel, [&](int y) {
+        float* line = plane->data() + (std::size_t)y * width;
+        for (int x = 0; x < width; ++x) {
+            line[x] = smoothSample(rows.data() + x, width, height, y);
+        }
+    });
+}
+
+// The fill: every pixel takes the straight colour of its nearest seed, the solid pixel at the
+// boundary of the solid region, and the result is smoothed lightly, so that a colour reaches
+// however far a pixel is from the matte and only blends with another where the two meet. Each
+// value is computed by one thread in a fixed order, so the same weights always give the same fill
+// whatever nThreads. With no seed the fill is black.
+bool
+nearestEdgeFill(const std::vector<float>& weights,
+                const float* source,
+                bool sourcePremultiplied,
+                int width,
+                int height,
+                std::vector<float> fill[3],
+                int nThreads,
+                RenderCancellation& cancel)
+{
+    const std::size_t n = (std::size_t)width * height;
+    const float* alpha = source + (std::size_t)kAlphaPlane * n;
+    std::vector<uint32_t> seeds;
+
+    if (!nearestSeeds(weights, width, height, &seeds, nThreads, cancel)) {
+        return false;
+    }
+    for (int p = 0; p < kAlphaPlane; ++p) {
+        fill[p].assign(n, 0.f);
+    }
+    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * kAlphaPlane, nThreads, cancel, [&](int y) {
+            const std::size_t end = (std::size_t)(y + 1) * width;
+            for (std::size_t i = (std::size_t)y * width; i < end; ++i) {
+                const uint32_t s = seeds[i];
+                if (s == kNoSeed) {
+                    continue;
+                }
+                for (int p = 0; p < kAlphaPlane; ++p) {
+                    fill[p][i] = straightColour(source[(std::size_t)p * n + s], alpha[s], sourcePremultiplied);
+                }
+            }
+        })) {
+        return false;
+    }
+    for (int p = 0; p < kAlphaPlane; ++p) {
+        if (!smoothPlane(&fill[p], width, height, nThreads, cancel)) {
+            return false;
+        }
+    }
+
+    return true;
+} // nearestEdgeFill
 
 // The output rows: w * straight + (1 - w) * fill, times the source's alpha with premultiplyOutput;
 // the source's alpha is kept. fill is the whole extent's (EdgePushFill::compute()); without it, or
@@ -451,8 +391,8 @@ struct EdgePushGpuParams {
     uint32_t inHeight = 0;
     uint32_t outWidth = 0;
     uint32_t outHeight = 0;
-    uint32_t level = 0;
-    uint32_t lastLevel = 0;
+    uint32_t step = 0;
+    uint32_t pad0 = 0;
     uint32_t flags = 0;
     int32_t srcX1 = 0;
     int32_t srcY1 = 0;
@@ -474,7 +414,6 @@ static_assert(sizeof(EdgePushGpuParams) == 96);
 const uint32_t kGpuFlagSourcePremultiplied = 1;
 const uint32_t kGpuFlagPremultiplyOutput = 2;
 const uint32_t kGpuFlagFill = 4;
-const uint32_t kGpuFlagDirect = 8;
 
 // Every kernel of Kernels/edgepush.slang binds these, in this order.
 struct EdgePushGpuBuffers {
@@ -501,8 +440,8 @@ dispatchEdgePush(gpu::GpuRecordContext& ctx,
 }
 
 // Records renderOp()'s colour output into io.filtered over io.output: EdgeFillKit's weights over
-// the whole extent, io.domain, which the pass list's halo makes it; the push-pull, its levels kept
-// on the device; and the composite with the source. With fewer than the four channels processed,
+// the whole extent, io.domain, which the pass list's halo makes it; the nearest-edge fill, kept on
+// the device; and the composite with the source. With fewer than the four channels processed,
 // or no output within the extent, the source passes through, as the CPU passes leave it.
 StatusEnum
 recordEdgePushGpu(const PassGpuIO& io,
@@ -545,18 +484,8 @@ recordEdgePushGpu(const PassGpuIO& io,
     p.outX1 = io.output.x1;
     p.outY1 = io.output.y1;
 
-    // The level sizes, halved down to one pixel as pushPull() halves them at most.
-    std::vector<std::pair<int, int>> sizes;
-    if (fills) {
-        sizes.push_back(std::make_pair(extent.width(), extent.height()));
-        while (((int)sizes.size() < kMaxLevels) && ((sizes.back().first > 1) || (sizes.back().second > 1))) {
-            sizes.push_back(std::make_pair(halved(sizes.back().first), halved(sizes.back().second)));
-        }
-    }
-    const int lastLevel = fills ? (int)sizes.size() - 1 : 0;
-
     gpu::GpuBuffer* flags = nullptr;
-    const std::vector<uint32_t> noFlags((std::size_t)lastLevel + 1, 0u);
+    const std::vector<uint32_t> noFlags(1, 0u);
     if (!ctx.scratch((VkDeviceSize)noFlags.size() * sizeof(uint32_t), flags) || !flags || !ctx.updateBuffer(*flags, 0, std::as_bytes(std::span<const uint32_t>(noFlags.data(), noFlags.size())))) {
         return eStatusFailed;
     }
@@ -588,108 +517,55 @@ recordEdgePushGpu(const PassGpuIO& io,
     }
     ctx.computeBarrier();
 
-    std::vector<gpu::GpuBuffer*> levels(sizes.size(), nullptr);
-    uint64_t tempPixels = 1;
-    for (std::size_t k = 0; k < sizes.size(); ++k) {
-        const uint64_t levelPixels = (uint64_t)sizes[k].first * (uint64_t)sizes[k].second;
-        if (!ctx.scratch((VkDeviceSize)levelPixels * kNPlanes * sizeof(float), levels[k]) || !levels[k]) {
+    gpu::GpuBuffer* buffers[2] = { nullptr, nullptr };
+    for (gpu::GpuBuffer*& buffer : buffers) {
+        if (!ctx.scratch((VkDeviceSize)pixels * kNPlanes * sizeof(float), buffer) || !buffer) {
             return eStatusFailed;
         }
-        if (k + 1 < sizes.size()) {
-            tempPixels = std::max(tempPixels, (uint64_t)halved(sizes[k].first) * (uint64_t)sizes[k].second);
-            tempPixels = std::max(tempPixels, (uint64_t)sizes[k].first * (uint64_t)sizes[k + 1].second);
-        }
-    }
-    gpu::GpuBuffer* temp = nullptr;
-    if (!ctx.scratch((VkDeviceSize)tempPixels * kNPlanes * sizeof(float), temp) || !temp) {
-        return eStatusFailed;
     }
 
-    p.lastLevel = (uint32_t)lastLevel;
+    p.inWidth = p.extWidth;
+    p.inHeight = p.extHeight;
+    p.outWidth = p.extWidth;
+    p.outHeight = p.extHeight;
     b.weights = weights;
-    b.out = levels[0];
+
+    // Each step reads the buffer the last one wrote: the seeds, the jump flood's passes, then the
+    // colours, and their smoothing; cur is the one the next step reads.
+    int cur = 0;
+    const auto step = [&](gpu::GpuKernelId kernel, uint32_t jump) {
+        EdgePushGpuParams q = p;
+        q.step = jump;
+        b.in = buffers[cur];
+        b.out = buffers[1 - cur];
+        if (!dispatchEdgePush(ctx, kernel, b, q, p.extWidth, p.extHeight)) {
+            return false;
+        }
+        ctx.computeBarrier();
+        cur = 1 - cur;
+
+        return true;
+    };
+
+    b.out = buffers[0];
     if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_base, b, p, p.extWidth, p.extHeight)) {
         return eStatusFailed;
     }
     ctx.computeBarrier();
-
-    for (int k = 0; k < lastLevel; ++k) {
-        const std::pair<int, int>& from = sizes[(std::size_t)k];
-        const std::pair<int, int>& to = sizes[(std::size_t)k + 1];
-        EdgePushGpuParams rows = p;
-        rows.inWidth = (uint32_t)from.first;
-        rows.inHeight = (uint32_t)from.second;
-        rows.outWidth = (uint32_t)to.first;
-        rows.outHeight = (uint32_t)from.second;
-        b.in = levels[(std::size_t)k];
-        b.out = temp;
-        if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_down_rows, b, rows, rows.outWidth, rows.outHeight)) {
+    for (const int jump : jumpSteps(extent.width(), extent.height())) {
+        if (!step(gpu::GpuKernelId::edgepush_jump, (uint32_t)jump)) {
             return eStatusFailed;
         }
-        ctx.computeBarrier();
-        EdgePushGpuParams cols = p;
-        cols.inWidth = (uint32_t)to.first;
-        cols.inHeight = (uint32_t)from.second;
-        cols.outWidth = (uint32_t)to.first;
-        cols.outHeight = (uint32_t)to.second;
-        cols.level = (uint32_t)k + 1;
-        b.in = temp;
-        b.out = levels[(std::size_t)k + 1];
-        if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_down_cols, b, cols, cols.outWidth, cols.outHeight)) {
-            return eStatusFailed;
-        }
-        ctx.computeBarrier();
     }
-
-    // Level k + 1 upsampled to level k's width, into temp; for k from lastLevel - 1 down to 1 then
-    // merged into level k, and for k = 0 left for the composite. The kernels skip the levels past
-    // the one the CPU stops halving at.
-    for (int k = lastLevel - 1; k >= 0; --k) {
-        const std::pair<int, int>& fine = sizes[(std::size_t)k];
-        const std::pair<int, int>& coarse = sizes[(std::size_t)k + 1];
-        EdgePushGpuParams rows = p;
-        rows.inWidth = (uint32_t)coarse.first;
-        rows.inHeight = (uint32_t)coarse.second;
-        rows.outWidth = (uint32_t)fine.first;
-        rows.outHeight = (uint32_t)coarse.second;
-        rows.level = (uint32_t)k + 1;
-        b.in = levels[(std::size_t)k + 1];
-        b.out = temp;
-        if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_up_rows, b, rows, rows.outWidth, rows.outHeight)) {
-            return eStatusFailed;
-        }
-        ctx.computeBarrier();
-        if (k == 0) {
-            break;
-        }
-        EdgePushGpuParams merge = p;
-        merge.inWidth = (uint32_t)fine.first;
-        merge.inHeight = (uint32_t)coarse.second;
-        merge.outWidth = (uint32_t)fine.first;
-        merge.outHeight = (uint32_t)fine.second;
-        merge.level = (uint32_t)k;
-        b.in = temp;
-        b.out = levels[(std::size_t)k];
-        if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_up_merge, b, merge, merge.outWidth, merge.outHeight)) {
-            return eStatusFailed;
-        }
-        ctx.computeBarrier();
+    if (!step(gpu::GpuKernelId::edgepush_resolve, 0) || !step(gpu::GpuKernelId::edgepush_smooth_rows, 0) || !step(gpu::GpuKernelId::edgepush_smooth_cols, 0)) {
+        return eStatusFailed;
     }
 
     EdgePushGpuParams composite = p;
     composite.flags |= kGpuFlagFill;
-    if (lastLevel == 0) {
-        composite.flags |= kGpuFlagDirect;
-        composite.inWidth = (uint32_t)sizes[0].first;
-        composite.inHeight = (uint32_t)sizes[0].second;
-        b.in = levels[0];
-    } else {
-        composite.inWidth = (uint32_t)sizes[0].first;
-        composite.inHeight = (uint32_t)sizes[1].second;
-        b.in = temp;
-    }
     composite.outWidth = (uint32_t)io.output.width();
     composite.outHeight = (uint32_t)io.output.height();
+    b.in = buffers[cur];
     b.out = io.filtered.buffer;
 
     return dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_composite, b, composite, composite.outWidth, composite.outHeight) ? eStatusOK : eStatusFailed;
@@ -735,22 +611,8 @@ EdgePushFill::compute(const EdgeFillParams& params,
         return false;
     }
 
-    Level base;
-    base.resize(width, height);
-    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * kNPlanes, nThreads, cancel, [&](int y) {
-            const std::size_t end = (std::size_t)(y + 1) * width;
-            for (std::size_t i = (std::size_t)y * width; i < end; ++i) {
-                const float w = weights[i];
-                for (int p = 0; p < kAlphaPlane; ++p) {
-                    base.planes[p][i] = (w > 0.f) ? (straightColour(source[(std::size_t)p * n + i], alpha[i], params.sourcePremultiplied) * w) : 0.f;
-                }
-                base.planes[kAlphaPlane][i] = std::max(w, 0.f);
-            }
-        })) {
-        return false;
-    }
     std::vector<float> fill[3];
-    if (!pushPull(std::move(base), fill, nThreads, cancel)) {
+    if (!nearestEdgeFill(weights, source, params.sourcePremultiplied, width, height, fill, nThreads, cancel)) {
         return false;
     }
 
@@ -815,7 +677,7 @@ EdgePushOp::passes(const Params& params,
     const bool erodes = EdgeFillKit::canErodeOnGpu(erodeX, erodeY);
     const KnobHolder* node = holder;
     // The edge mask is computed from the source's colour planes, which a query for its own plane
-    // does not read. The pyramid's base, four floats a pixel of the whole fill extent, is the
+    // does not read. Each seed or colour buffer, four floats a pixel of the whole fill extent, is the
     // largest buffer the recorder allocates; an extent the device cannot bind renders on the CPU.
     list.gpuAccepts = [erodes, node](const GpuQuery& query) {
         if (!erodes || !query.plane.isColorLayer()) {

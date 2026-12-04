@@ -237,7 +237,7 @@ TEST_F(NativeEdgePushGpuTest, EligibilityFollowsTheErosionAndThePlane)
     EXPECT_FALSE(effect->canRenderOnGpu(mask)) << "the edge mask's plane";
 }
 
-// The pyramid's base holds four floats a pixel of the whole fill extent; an extent whose base the
+// The fill buffers hold four floats a pixel of the whole fill extent; an extent whose buffers the
 // device cannot bind renders on the CPU.
 TEST_F(NativeEdgePushGpuTest, ExtentPastTheScratchLimitRendersOnTheCpu)
 {

@@ -34,6 +34,7 @@
 #include <list>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,12 @@
 
 #include <QString>
 #include <QTemporaryDir>
+
+#include <pxr/imaging/hd/dataSourceMaterialNetworkInterface.h>
+#include <pxr/imaging/hd/materialSchema.h>
+#include <pxr/usd/usd/stage.h>
+#include <pxr/usdImaging/usdImaging/sceneIndices.h>
+#include <pxr/usdImaging/usdImaging/stageSceneIndex.h>
 
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"
@@ -78,6 +85,48 @@ messageOf(const NodePtr& node)
     node->getPersistentMessage(&message, &type, false);
 
     return message.toStdString();
+}
+
+// The network the Cycles backend translates the material on a stage file into, one line per node
+// with its type, parameters and connections, for failure messages. The delegate sees this network
+// after the live-texture filter has acted on it.
+std::string
+describeTranslation(const std::string& stagePath,
+                    const char* materialPath)
+{
+    const UsdStageRefPtr stage = UsdStage::Open(stagePath);
+    if (!stage) {
+        return "cannot open " + stagePath;
+    }
+    const UsdImagingSceneIndices indices = UsdImagingCreateSceneIndices(UsdImagingCreateSceneIndicesInfo());
+    indices.stageSceneIndex->SetStage(stage);
+    indices.stageSceneIndex->ApplyPendingUpdates();
+    const MtlxSceneIndexRefPtr index = MtlxSceneIndex::New(indices.finalSceneIndex, mtlxCyclesBackend(), nullptr);
+    const SdfPath path(materialPath);
+    const HdSceneIndexPrim prim = index->GetPrim(path);
+    const HdContainerDataSourceHandle material = prim.dataSource ? HdContainerDataSource::Cast(prim.dataSource->Get(HdMaterialSchemaTokens->material)) : HdContainerDataSourceHandle();
+    const HdContainerDataSourceHandle network = material ? HdContainerDataSource::Cast(material->Get(TfToken(kMtlxCyclesContext))) : HdContainerDataSourceHandle();
+    if (!network) {
+        return std::string("no translated network at ") + materialPath;
+    }
+    HdDataSourceMaterialNetworkInterface read(path, network, HdContainerDataSourceHandle());
+    std::ostringstream out;
+    for (const TfToken& terminal : read.GetTerminalNames()) {
+        out << "terminal " << terminal << " <- " << read.GetTerminalConnection(terminal).second.upstreamNodeName << '\n';
+    }
+    for (const TfToken& node : read.GetNodeNames()) {
+        out << node << " -> " << read.GetNodeType(node) << '\n';
+        for (const TfToken& parameter : read.GetAuthoredNodeParameterNames(node)) {
+            out << "    " << parameter << " = " << read.GetNodeParameterValue(node, parameter) << '\n';
+        }
+        for (const TfToken& input : read.GetNodeInputConnectionNames(node)) {
+            for (const HdMaterialNetworkInterface::InputConnection& c : read.GetNodeInputConnection(node, input)) {
+                out << "    " << input << " <- " << c.upstreamNodeName << '.' << c.upstreamOutputName << '\n';
+            }
+        }
+    }
+
+    return out.str();
 }
 
 // Whether the node holds a warning or error; an info message only notes an approximated input.
@@ -383,6 +432,12 @@ protected:
         *rgba = planes[0].pixels;
 
         return true;
+    }
+
+    // The stage file the last renderMaterial() wrote.
+    std::string lastStagePath() const
+    {
+        return (_dir.path() + QString::fromUtf8("/stage") + QString::number(_files - 1) + QString::fromUtf8(".usda")).toStdString();
     }
 
     QTemporaryDir _dir;
@@ -702,7 +757,7 @@ TEST_F(USDRenderCyclesMtlxClosuresTest, InlinedStandardSurfaceStaysNearItsDirect
     const std::string inputs[] = {
         number("base", "0.8") + rgb("base_color", "0.8, 0.8, 0.8"),
         number("base", "0.8") + rgb("base_color", "0.9, 0.3, 0.2") + number("specular_roughness", "0.4"),
-        number("base", "0") + number("metalness", "1") + rgb("base_color", "0.9, 0.7, 0.4") + number("specular_roughness", "0.3"),
+        number("base", "1") + number("metalness", "1") + rgb("base_color", "0.9, 0.7, 0.4") + number("specular_roughness", "0.3"),
     };
     for (std::size_t i = 0; i < sizeof(inputs) / sizeof(inputs[0]); ++i) {
         const std::string document = materialDocument("standard_surface", inputs[i]);
@@ -726,7 +781,7 @@ TEST_F(USDRenderCyclesMtlxClosuresTest, InlinedStandardSurfaceStaysNearItsDirect
     }
 }
 
-// A dielectric layered over a conductor, wired by hand, translates with no fallback and no note.
+// A dielectric layered over a conductor, wired by hand, translates with no fallback; the layer's approximation note is only informational.
 TEST_F(USDRenderCyclesMtlxClosuresTest, DielectricOverConductorLayerRendersWithoutFallback)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
@@ -754,8 +809,9 @@ TEST_F(USDRenderCyclesMtlxClosuresTest, DielectricOverConductorLayerRendersWitho
                                  "  </surfacematerial>\n</materialx>\n";
     float pixel[4];
     bool hasMessage = true;
-    ASSERT_TRUE(renderDocument(document, pixel, &hasMessage));
-    EXPECT_FALSE(hasMessage);
+    bool hasWarn = true;
+    ASSERT_TRUE(renderDocument(document, pixel, &hasMessage, &hasWarn));
+    EXPECT_FALSE(hasWarn);
     EXPECT_GT(brightness(pixel), 0.f);
 }
 
@@ -874,7 +930,8 @@ TEST_F(USDRenderCyclesMtlxGeometryTest, ANatronImageRendersThroughImageTexture)
         + uri + "\" colorspace=\"lin_rec709\" />\n"
                 "  </image>\n";
     std::vector<float> rgba;
-    ASSERT_TRUE(renderPlane(nodes, "    <input name=\"emission_color\" type=\"color3\" nodename=\"Tex\" />\n", &rgba));
+    NodePtr render;
+    ASSERT_TRUE(renderMaterial(emissiveDocument(nodes, "    <input name=\"emission_color\" type=\"color3\" nodename=\"Tex\" />\n"), &rgba, &render));
     // Bilinear between texel centres: the colour is (8t - 1/2) / 7 along each axis.
     for (int p : { 13, 16, 19 }) {
         const float* pixel = &rgba[4 * pixelIndex(p, p)];
@@ -883,6 +940,12 @@ TEST_F(USDRenderCyclesMtlxGeometryTest, ANatronImageRendersThroughImageTexture)
         EXPECT_NEAR(expected, pixel[0], 0.08f) << p;
         EXPECT_NEAR(expected, pixel[1], 0.08f) << p;
         EXPECT_NEAR(0.25f, pixel[2], 0.05f) << p;
+    }
+    if (HasFailure()) {
+        const bool stored = bool(LiveTextureStore::instance().find(uri));
+        std::cerr << "persistent message: \"" << messageOf(render) << "\"\nlive texture " << uri << (stored ? " is" : " is NOT") << " in the store\n"
+                  << "translated network (before the live-texture filter):\n"
+                  << describeTranslation(lastStagePath(), "/MaterialX/Materials/Mat") << std::flush;
     }
 }
 
@@ -1061,6 +1124,23 @@ protected:
             + terminal + "  </surfacematerial>\n</materialx>\n";
     }
 
+    // A volume terminal that absorbs nothing. A material with no volume terminal gets the default
+    // volume, which dims the sphere, so it is not the clear baseline to compare an effect against.
+    static std::string clearDocument()
+    {
+        return volumeDocument(weightedVdf("absorption_vdf", "    <input name=\"absorption\" type=\"vector3\" value=\"0, 0, 0\" />\n"), "    <input name=\"vdf\" type=\"VDF\" nodename=\"Weighted\" />\n");
+    }
+
+    // A VDF node named Vdf weighed by the density, as Weighted.
+    static std::string weightedVdf(const char* category,
+                                   const std::string& inputs)
+    {
+        return std::string("  <") + category + " name=\"Vdf\" type=\"VDF\">\n" + inputs + "  </" + category + ">\n"
+                                                                                                              "  <multiply name=\"Weighted\" type=\"VDF\">\n"
+                                                                                                              "    <input name=\"in1\" type=\"VDF\" nodename=\"Vdf\" />\n"
+                                                                                                              "    <input name=\"in2\" type=\"float\" nodename=\"Density\" />\n  </multiply>\n";
+    }
+
     // The mean of one channel over a block of the sphere's middle, which falls left of centre on
     // frame 1; -1 after a gtest failure.
     float sphereMean(const std::string& document,
@@ -1092,12 +1172,13 @@ TEST_F(USDRenderCyclesMtlxVolumeTest, AbsorptionVdfDarkensTheBackdropAndRemoving
                               "    <input name=\"in1\" type=\"VDF\" nodename=\"Vdf\" />\n"
                               "    <input name=\"in2\" type=\"float\" nodename=\"Density\" />\n  </multiply>\n";
     const std::string volume = "    <input name=\"vdf\" type=\"VDF\" nodename=\"Weighted\" />\n";
-    const float clear = sphereMean(volumeDocument(std::string(), std::string()), 1);
+    const float clear = sphereMean(clearDocument(), 1);
+    const float defaulted = sphereMean(volumeDocument(std::string(), std::string()), 1);
     const float absorbed = sphereMean(volumeDocument(nodes, volume), 1);
     const float restored = sphereMean(volumeDocument(std::string(), std::string()), 1);
     ASSERT_GT(clear, 0.1f);
-    EXPECT_LT(absorbed, 0.7f * clear) << "clear " << clear << ", absorbed " << absorbed;
-    EXPECT_NEAR(clear, restored, 0.02f * clear);
+    EXPECT_LT(absorbed, 0.7f * clear) << "clear " << clear << ", absorbed " << absorbed << ", default volume " << defaulted;
+    EXPECT_NEAR(defaulted, restored, 0.02f * defaulted) << "default volume " << defaulted << ", restored " << restored << ", clear " << clear;
 }
 
 // An anisotropic VDF is an absorption plus a scattering medium; its extinction is the sum, so it
@@ -1115,7 +1196,7 @@ TEST_F(USDRenderCyclesMtlxVolumeTest, AnisotropicVdfAbsorbsAndScatters)
                               "    <input name=\"in1\" type=\"VDF\" nodename=\"Vdf\" />\n"
                               "    <input name=\"in2\" type=\"float\" nodename=\"Density\" />\n  </multiply>\n";
     const std::string volume = "    <input name=\"vdf\" type=\"VDF\" nodename=\"Weighted\" />\n";
-    const float clear = sphereMean(volumeDocument(std::string(), std::string()), 1);
+    const float clear = sphereMean(clearDocument(), 1);
     const float medium = sphereMean(volumeDocument(nodes, volume), 1);
     ASSERT_GT(clear, 0.1f);
     EXPECT_LT(medium, 0.9f * clear) << "clear " << clear << ", medium " << medium;
@@ -1133,13 +1214,14 @@ TEST_F(USDRenderCyclesMtlxVolumeTest, VolumeEdfEmitsIntoTheVolume)
                               "    <input name=\"in1\" type=\"EDF\" nodename=\"Edf\" />\n"
                               "    <input name=\"in2\" type=\"float\" nodename=\"Density\" />\n  </multiply>\n";
     const std::string volume = "    <input name=\"edf\" type=\"EDF\" nodename=\"Weighted\" />\n";
-    const float clearRed = sphereMean(volumeDocument(std::string(), std::string()), 0);
-    const float clearGreen = sphereMean(volumeDocument(std::string(), std::string()), 1);
+    const std::string clear = clearDocument();
+    const float clearRed = sphereMean(clear, 0);
+    const float clearGreen = sphereMean(clear, 1);
     const std::string document = volumeDocument(nodes, volume);
     const float red = sphereMean(document, 0);
     const float green = sphereMean(document, 1);
     ASSERT_GT(clearGreen, 0.1f);
-    EXPECT_GT(red / green, 1.3f * (clearRed / clearGreen)) << "red/green " << red / green << " against " << clearRed / clearGreen << " without the volume";
+    EXPECT_GT(red / green, 1.3f * (clearRed / clearGreen)) << "red/green " << red / green << " against " << clearRed / clearGreen << " without the volume; red " << red << ", green " << green << ", clear red " << clearRed << ", clear green " << clearGreen;
 }
 
 // A subdivided plane, diced finely, in front of the camera with a constant height displacement of

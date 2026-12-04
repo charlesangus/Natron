@@ -34,6 +34,8 @@
 #include <utility>
 #include <vector>
 
+#include <QtCore/QDebug>
+
 #ifdef emit
 #define NATRON_LIVETEXTURESCENEINDEX_RESTORE_EMIT
 #undef emit
@@ -324,6 +326,16 @@ filterNetwork(HdMaterialNetworkInterface* network,
                 network->SetNodeParameterValue(node, alphaType, VtValue(channelPacked));
             }
         } else {
+            const LiveTextureStore& store = LiveTextureStore::instance();
+            std::string reason = store.getFailure(uri);
+            if (reason.empty()) {
+                reason = store.getNoRoom(uri);
+            }
+            if (reason.empty()) {
+                reason = store.contains(uri) ? "its image could not be exported to shared memory" : "no such image is in the store";
+            }
+            qWarning().noquote() << "Live texture" << QString::fromStdString(uri) << "read by node" << QString::fromStdString(node.GetString()) << "of material"
+                                 << QString::fromStdString(network->GetMaterialPrimPath().GetString()) << "is missing, so the missing colour is used:" << QString::fromStdString(reason);
             replaceWithMissingColour(network, node);
         }
     }

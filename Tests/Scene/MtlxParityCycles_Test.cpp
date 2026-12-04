@@ -365,7 +365,14 @@ protected:
         MtlxParity::Tolerances tolerances;
         tolerances.fallback = kTolerance;
         const MtlxParity::Comparison comparison = MtlxParity::compareThroughUSDRender(evaluator(), getApp(), parityCase, kRenderDelegateCyclesId, tolerances);
-        const std::string result = comparison.ok ? std::string() : MtlxParity::describe(comparison);
+        std::string result = comparison.ok ? std::string() : MtlxParity::describe(comparison);
+        if (!comparison.ok) {
+            result += "; inputs:";
+            for (const auto& input : parityCase.inputs) {
+                const MtlxParity::Binding& binding = input.second;
+                result += " " + input.first + "=" + (binding.kind == MtlxParity::Binding::eConstant ? binding.value : std::string(binding.kind == MtlxParity::Binding::ePosition ? "position" : "texcoord") + " * " + std::to_string(binding.scale) + " + " + std::to_string(binding.offset));
+            }
+        }
         HydraRender::releaseAllCpuEngines();
         getApp()->getProject()->reset(false, true);
 

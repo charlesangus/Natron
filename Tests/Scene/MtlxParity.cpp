@@ -37,6 +37,7 @@
 #define emit
 #endif
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <exception>
@@ -376,6 +377,18 @@ describe(const Comparison& comparison)
     }
     std::ostringstream stream;
     stream << "largest difference " << comparison.maxAbsDiff << " at (" << comparison.x << ", " << comparison.y << ") channel " << comparison.channel << ": reference " << comparison.reference << ", candidate " << comparison.candidate;
+    const struct {
+        const char* name;
+        const float* values;
+        int count;
+    } pixels[] = { { "reference", comparison.referencePixel, comparison.referenceChannels }, { "candidate", comparison.candidatePixel, comparison.candidateChannels } };
+    for (const auto& pixel : pixels) {
+        stream << "; " << pixel.name << " pixel (";
+        for (int c = 0; c < pixel.count; ++c) {
+            stream << (c ? ", " : "") << pixel.values[c];
+        }
+        stream << ")";
+    }
 
     return stream.str();
 }
@@ -425,6 +438,14 @@ compareImages(const Image& reference,
                 }
             }
         }
+    }
+    result.referenceChannels = std::min(reference.channels, 4);
+    result.candidateChannels = std::min(candidate.channels, 4);
+    for (int c = 0; c < result.referenceChannels; ++c) {
+        result.referencePixel[c] = reference.at(result.x, result.y, c);
+    }
+    for (int c = 0; c < result.candidateChannels; ++c) {
+        result.candidatePixel[c] = candidate.at(result.x, result.y, c);
     }
     result.ok = (result.maxAbsDiff <= tolerance);
 

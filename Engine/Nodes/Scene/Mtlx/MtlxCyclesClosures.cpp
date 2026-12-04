@@ -552,7 +552,23 @@ private:
             return true;
         }
         bool ok = false;
-        if (def == "cycles_diffuse_bsdf" || def == "cycles_translucent_bsdf" || def == "cycles_sheen_bsdf" || def == "cycles_glass_bsdf" || def == "cycles_refraction_bsdf" || def == "cycles_glossy_bsdf" || def == "cycles_subsurface_scattering" || def == "cycles_transparent_bsdf") {
+        if (def == "cycles_absorption_volume" || def == "cycles_scatter_volume") {
+            const auto connection = copy.connections.find("density");
+            Value density = constant(1.f);
+            if (connection != copy.connections.end()) {
+                density = mtlxCyclesConnected(Kind::Float, connection->second);
+            } else {
+                const auto parameter = copy.parameters.find("density");
+                if (parameter != copy.parameters.end() && parameter->second.value.IsHolding<float>()) {
+                    density = constant(parameter->second.value.UncheckedGet<float>());
+                }
+            }
+            const Value scaled = mul(density, luminance(w));
+            if (scaled.valid) {
+                mtlxCyclesSet(copy, "density", scaled);
+                ok = true;
+            }
+        } else if (def == "cycles_diffuse_bsdf" || def == "cycles_translucent_bsdf" || def == "cycles_sheen_bsdf" || def == "cycles_glass_bsdf" || def == "cycles_refraction_bsdf" || def == "cycles_glossy_bsdf" || def == "cycles_subsurface_scattering" || def == "cycles_transparent_bsdf") {
             ok = scaleColourSocket(copy, "color", w, 0.8f);
         } else if (def == "cycles_principled_bsdf") {
             ok = scaleColourSocket(copy, "base_color", w, 0.8f) && scaleColourSocket(copy, "specular_tint", w, 1.f);

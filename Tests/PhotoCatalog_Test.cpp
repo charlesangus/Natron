@@ -565,6 +565,60 @@ TEST_F(PhotoImportTest, RescanFlagsMissingRestoresAndSidecarChanges)
     EXPECT_EQ(std::vector<std::string>({ "a.jpg" }), column("SELECT filename FROM images WHERE sidecar_newer = 1"));
 }
 
+TEST_F(PhotoImportTest, RescanFollowsTakeFilesOnDisk)
+{
+    const std::string a = makeJpeg("src/a.jpg");
+    makeJpeg("src/a.jpg.png");
+    PhotoImportOptions options;
+    options.sources = { (_dir / "src").string() };
+    ASSERT_EQ("", runImport(options).error);
+    const std::string src = std::filesystem::canonical(_dir / "src").string();
+    const std::string dir = src + "/";
+    auto touch = [](const std::string& path) { std::ofstream(path, std::ios::binary) << "x"; };
+    const char* takesSql = "SELECT i.filename || '/' || t.name || ':' || t.latest_version FROM takes t JOIN images i ON i.id = t.image_id ORDER BY i.filename, t.name";
+
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    PhotoCatalog::RescanResult result;
+    ASSERT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(0u, result.takesAdded);
+
+    touch(dir + "a.jpg.v001.ntpz");
+    touch(dir + "a.jpg.v002.ntpz");
+    touch(dir + "a.jpg.alt.v001.ntpz");
+    touch(dir + "a.jpg.png.v005.ntpz");
+    ASSERT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(3u, result.takesAdded);
+    EXPECT_EQ(0u, result.takesUpdated);
+    EXPECT_EQ(0u, result.takesRemoved);
+    catalog.close();
+    EXPECT_EQ(std::vector<std::string>({ "a.jpg/:2", "a.jpg/alt:1", "a.jpg.png/:5" }), column(takesSql));
+
+    ASSERT_EQ("", catalog.open(_path));
+    ASSERT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(0u, result.takesAdded + result.takesUpdated + result.takesRemoved);
+
+    std::filesystem::remove(dir + "a.jpg.v002.ntpz");
+    ASSERT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(1u, result.takesUpdated);
+    catalog.close();
+    EXPECT_EQ(std::vector<std::string>({ "a.jpg/:1", "a.jpg/alt:1", "a.jpg.png/:5" }), column(takesSql));
+
+    ASSERT_EQ("", catalog.open(_path));
+    std::filesystem::last_write_time(dir + "a.jpg.v001.ntpz", std::filesystem::file_time_type::clock::now() + std::chrono::seconds(7));
+    ASSERT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(1u, result.takesUpdated);
+    ASSERT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(0u, result.takesUpdated);
+
+    std::filesystem::remove(dir + "a.jpg.v001.ntpz");
+    std::filesystem::remove(dir + "a.jpg.alt.v001.ntpz");
+    ASSERT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(2u, result.takesRemoved);
+    catalog.close();
+    EXPECT_EQ(std::vector<std::string>({ "a.jpg.png/:5" }), column(takesSql));
+}
+
 TEST_F(PhotoImportTest, RelocateFolderFollowsAMovedTreeIncludingSubfolders)
 {
     makeJpeg("old/a.jpg");

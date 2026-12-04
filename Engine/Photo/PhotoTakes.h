@@ -25,6 +25,7 @@
 #include "Engine/EngineFwd.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -58,7 +59,14 @@ struct TakeName {
 struct TakeVersions {
     std::string take; ///< empty for the main take
     std::vector<int> versions; ///< ascending
+    std::string latestFile; ///< file name, without directory, of the highest version as found on disk
 };
+
+/// Groups the file names of one folder by the image they are project files of, each image's
+/// takes ordered as listTakes orders them. A name belongs to the longest image name in
+/// imageNames it parses against; names that fit none are ignored. Reads nothing, so it is safe
+/// to call from the catalog without an application.
+std::map<std::string, std::vector<TakeVersions>> groupTakeFiles(const std::vector<std::string>& fileNames, const std::vector<std::string>& imageNames);
 
 /// The takes that have project files beside imagePath, the main take first and then by name,
 /// each with the versions found. Files that do not parse for this image are ignored. An

@@ -29,6 +29,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <map>
+#include <set>
 #include <system_error>
 
 #include <QString>
@@ -194,41 +195,73 @@ TakeName::parse(const std::string& path, const std::vector<std::string>& knownIm
     return true;
 }
 
+std::map<std::string, std::vector<TakeVersions>>
+groupTakeFiles(const std::vector<std::string>& fileNames, const std::vector<std::string>& imageNames)
+{
+    const std::set<std::string> images(imageNames.begin(), imageNames.end());
+    struct Found {
+        std::vector<int> versions;
+        std::string latestFile;
+        int latestVersion = 0;
+    };
+    std::map<std::string, std::map<std::string, Found>> byImage;
+    for (const std::string& file : fileNames) {
+        // Longest image name first, as TakeName::parse prefers; only a '.' can end an image name.
+        for (std::size_t dot = file.rfind('.'); dot != std::string::npos && dot > 0; dot = file.rfind('.', dot - 1)) {
+            const std::string image = file.substr(0, dot);
+            if (!images.count(image)) {
+                continue;
+            }
+            TakeName parsed;
+            if (TakeName::parse(file, std::vector<std::string>(1, image), &parsed)) {
+                Found& found = byImage[image][parsed.take];
+                found.versions.push_back(parsed.version);
+                if (parsed.version > found.latestVersion) {
+                    found.latestVersion = parsed.version;
+                    found.latestFile = file;
+                }
+                break;
+            }
+        }
+    }
+    std::map<std::string, std::vector<TakeVersions>> result;
+    for (std::map<std::string, std::map<std::string, Found>>::iterator img = byImage.begin(); img != byImage.end(); ++img) {
+        std::vector<TakeVersions>& takes = result[img->first];
+        for (std::map<std::string, Found>::iterator it = img->second.begin(); it != img->second.end(); ++it) {
+            std::sort(it->second.versions.begin(), it->second.versions.end());
+            it->second.versions.erase(std::unique(it->second.versions.begin(), it->second.versions.end()), it->second.versions.end());
+            TakeVersions tv;
+            tv.take = it->first;
+            tv.versions = it->second.versions;
+            tv.latestFile = it->second.latestFile;
+            takes.push_back(tv);
+        }
+    }
+    return result;
+}
+
 std::vector<TakeVersions>
 listTakes(const std::string& imagePath)
 {
     namespace fs = std::filesystem;
-    std::vector<TakeVersions> result;
     const fs::path image(imagePath);
     const std::string imageName = image.filename().string();
     if (imageName.empty()) {
-        return result;
+        return std::vector<TakeVersions>();
     }
     fs::path dir = image.parent_path();
     if (dir.empty()) {
         dir = ".";
     }
-    std::map<std::string, std::vector<int>> byTake;
+    std::vector<std::string> files;
     std::error_code ec;
     for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         std::error_code fec;
-        if (!it->is_regular_file(fec)) {
-            continue;
-        }
-        TakeName parsed;
-        if (TakeName::parse(it->path().filename().string(), std::vector<std::string>(1, imageName), &parsed)) {
-            byTake[parsed.take].push_back(parsed.version);
+        if (it->is_regular_file(fec)) {
+            files.push_back(it->path().filename().string());
         }
     }
-    for (std::map<std::string, std::vector<int>>::iterator it = byTake.begin(); it != byTake.end(); ++it) {
-        std::sort(it->second.begin(), it->second.end());
-        it->second.erase(std::unique(it->second.begin(), it->second.end()), it->second.end());
-        TakeVersions tv;
-        tv.take = it->first;
-        tv.versions = it->second;
-        result.push_back(tv);
-    }
-    return result;
+    return groupTakeFiles(files, std::vector<std::string>(1, imageName))[imageName];
 }
 
 namespace {

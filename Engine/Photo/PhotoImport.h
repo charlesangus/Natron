@@ -125,8 +125,10 @@ public:
 
     /// Every supported image in folder (and its subfolders when recursive, hidden entries skipped),
     /// as canonical folder and file name pairs, sorted. Empty on success; otherwise why the folder
-    /// could not be listed.
-    static std::string listImageFiles(const std::string& folder, bool recursive, std::vector<std::pair<std::string, std::string>>* files);
+    /// could not be listed. A non-null projectFiles receives the take project files (".ntpz") met
+    /// on the same walk, as folder and file name pairs, unsorted.
+    static std::string listImageFiles(const std::string& folder, bool recursive, std::vector<std::pair<std::string, std::string>>* files,
+                                      std::vector<std::pair<std::string, std::string>>* projectFiles = nullptr);
 
     /// An empty string when the template only uses known fields and stays under the destination.
     static std::string checkDateTemplate(const std::string& dateTemplate);

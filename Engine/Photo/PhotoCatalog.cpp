@@ -38,6 +38,7 @@
 
 #include "Engine/Photo/PhotoImport.h"
 #include "Engine/Photo/PhotoMetadata.h"
+#include "Engine/Photo/PhotoTakes.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -107,6 +108,7 @@ CREATE TABLE takes (
     image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     latest_version INTEGER NOT NULL DEFAULT 0,
+    latest_mtime INTEGER NOT NULL DEFAULT 0,
     rating INTEGER NOT NULL DEFAULT 0,
     pick INTEGER NOT NULL DEFAULT 0,
     label INTEGER NOT NULL DEFAULT 0,
@@ -1050,6 +1052,8 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
     std::map<std::int64_t, ImageRow> rows;
     std::set<std::pair<std::string, std::string>> known;
     std::set<std::pair<std::string, std::string>> onDisk;
+    std::map<std::string, std::vector<std::string>> projectFilesByFolder;
+    std::vector<std::string> listedRoots;
     {
         Statement select(_db, (std::string("SELECT i.id, f.path, i.filename, i.missing, i.sidecar_mtime_read, i.sidecar_newer "
                                            "FROM images i JOIN folders f ON f.id = i.folder_id WHERE ")
@@ -1084,9 +1088,15 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
             }
 
             std::vector<std::pair<std::string, std::string>> files;
-            const std::string error = PhotoImport::listImageFiles(scope.path, true, &files);
+            std::vector<std::pair<std::string, std::string>> projectFiles;
+            const std::string error = PhotoImport::listImageFiles(scope.path, true, &files, &projectFiles);
             if (!error.empty()) {
                 out.problems.push_back(error);
+            } else {
+                listedRoots.push_back(scope.path);
+                for (const auto& project : projectFiles) {
+                    projectFilesByFolder[project.first].push_back(project.second);
+                }
             }
             onDisk.insert(files.begin(), files.end());
         }
@@ -1154,14 +1164,180 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
             options.sources.push_back(joinPath(file.first, file.second));
         }
     }
-    if (options.sources.empty()) {
-        return std::string();
+    std::string importError;
+    if (!options.sources.empty()) {
+        PhotoImport import(*this, options);
+        const PhotoImportResult imported = import.runLeased(PhotoImport::ProgressCallback());
+        out.added = imported.added;
+        out.problems.insert(out.problems.end(), imported.problems.begin(), imported.problems.end());
+        importError = imported.error;
     }
-    PhotoImport import(*this, options);
-    const PhotoImportResult imported = import.runLeased(PhotoImport::ProgressCallback());
-    out.added = imported.added;
-    out.problems.insert(out.problems.end(), imported.problems.begin(), imported.problems.end());
-    return imported.error;
+
+    std::vector<std::int64_t> takeChanged;
+    const std::string takeError = syncTakes(listedRoots, projectFilesByFolder, out, &takeChanged);
+    if (!takeChanged.empty()) {
+        Change change;
+        change.kind = ItemKind::eImage;
+        change.ids = takeChanged;
+        change.fields = eFieldTakes;
+        lease.release();
+        notify(change);
+    }
+    return importError.empty() ? takeError : importError;
+}
+
+std::string
+PhotoCatalog::syncTakes(const std::vector<std::string>& listedRoots, const std::map<std::string, std::vector<std::string>>& projectFilesByFolder, RescanResult& out,
+                        std::vector<std::int64_t>* changed)
+{
+    struct ImageInfo {
+        std::int64_t id;
+        std::string folder;
+        std::string filename;
+        bool missing;
+    };
+    std::vector<ImageInfo> images;
+    {
+        Statement select(_db, (std::string("SELECT i.id, f.path, i.filename, i.missing FROM images i JOIN folders f ON f.id = i.folder_id WHERE ") + kInScope).c_str());
+        if (!select.ok()) {
+            return "Cannot scan the takes: " + select.error();
+        }
+        std::set<std::int64_t> seen;
+        for (const std::string& root : listedRoots) {
+            select.reset();
+            Scope(root).bind(select);
+            while (select.step()) {
+                ImageInfo info;
+                info.id = select.columnInt(0);
+                info.folder = select.columnText(1);
+                info.filename = select.columnText(2);
+                info.missing = select.columnInt(3) != 0;
+                if (seen.insert(info.id).second) {
+                    images.push_back(std::move(info));
+                }
+            }
+            if (!select.error().empty()) {
+                return "Cannot scan the takes: " + select.error();
+            }
+        }
+    }
+
+    std::map<std::string, std::vector<std::string>> namesByFolder;
+    for (const ImageInfo& info : images) {
+        namesByFolder[info.folder].push_back(info.filename);
+    }
+    std::map<std::string, std::map<std::string, std::vector<TakeVersions>>> grouped;
+    for (const auto& folder : projectFilesByFolder) {
+        const auto names = namesByFolder.find(folder.first);
+        if (names != namesByFolder.end()) {
+            grouped[folder.first] = groupTakeFiles(folder.second, names->second);
+        }
+    }
+
+    Statement selectTakes(_db, "SELECT id, name, latest_version, latest_mtime FROM takes WHERE image_id = ?1");
+    Statement insert(_db, "INSERT INTO takes (image_id, name, latest_version, latest_mtime) VALUES (?1, ?2, ?3, ?4)");
+    Statement update(_db, "UPDATE takes SET latest_version = ?1, latest_mtime = ?2 WHERE id = ?3");
+    Statement remove(_db, "DELETE FROM takes WHERE id = ?1");
+    Statement dropThumbnails(_db, "DELETE FROM thumbnails WHERE image_id = ?1 AND take_id = ?2");
+    for (const Statement* statement : { &selectTakes, &insert, &update, &remove, &dropThumbnails }) {
+        if (!statement->ok()) {
+            return "Cannot scan the takes: " + statement->error();
+        }
+    }
+    struct Existing {
+        std::int64_t id;
+        std::string name;
+        std::int64_t latestVersion;
+        std::int64_t latestMtime;
+    };
+    const std::vector<TakeVersions> noTakes;
+
+    Transaction tx(_db);
+    std::string error = tx.begin();
+    if (!error.empty()) {
+        return error;
+    }
+    for (const ImageInfo& info : images) {
+        if (info.missing) {
+            continue;
+        }
+        std::vector<Existing> existing;
+        selectTakes.reset();
+        selectTakes.bindInt(1, info.id);
+        while (selectTakes.step()) {
+            existing.push_back(Existing { selectTakes.columnInt(0), selectTakes.columnText(1), selectTakes.columnInt(2), selectTakes.columnInt(3) });
+        }
+        if (!selectTakes.error().empty()) {
+            return "Cannot scan the takes: " + selectTakes.error();
+        }
+
+        const std::vector<TakeVersions>* onDisk = &noTakes;
+        const auto folder = grouped.find(info.folder);
+        if (folder != grouped.end()) {
+            const auto image = folder->second.find(info.filename);
+            if (image != folder->second.end()) {
+                onDisk = &image->second;
+            }
+        }
+
+        bool imageChanged = false;
+        std::set<std::string> found;
+        for (const TakeVersions& take : *onDisk) {
+            found.insert(take.take);
+            const std::int64_t latest = take.versions.back();
+            const std::int64_t mtime = modificationTime(joinPath(info.folder, take.latestFile));
+            const auto row = std::find_if(existing.begin(), existing.end(), [&](const Existing& e) { return e.name == take.take; });
+            if (row == existing.end()) {
+                insert.reset();
+                insert.bindInt(1, info.id);
+                insert.bindText(2, take.take);
+                insert.bindInt(3, latest);
+                insert.bindInt(4, mtime);
+                insert.step();
+                if (!insert.error().empty()) {
+                    return "Cannot record take \"" + take.take + "\" of " + joinPath(info.folder, info.filename) + ": " + insert.error();
+                }
+                ++out.takesAdded;
+                imageChanged = true;
+            } else if (row->latestVersion != latest || row->latestMtime != mtime) {
+                update.reset();
+                update.bindInt(1, latest);
+                update.bindInt(2, mtime);
+                update.bindInt(3, row->id);
+                update.step();
+                dropThumbnails.reset();
+                dropThumbnails.bindInt(1, info.id);
+                dropThumbnails.bindInt(2, row->id);
+                dropThumbnails.step();
+                if (!update.error().empty() || !dropThumbnails.error().empty()) {
+                    return "Cannot update take \"" + take.take + "\" of " + joinPath(info.folder, info.filename) + ": " + (update.error().empty() ? dropThumbnails.error() : update.error());
+                }
+                ++out.takesUpdated;
+                imageChanged = true;
+            }
+        }
+        for (const Existing& row : existing) {
+            if (found.count(row.name)) {
+                continue;
+            }
+            dropThumbnails.reset();
+            dropThumbnails.bindInt(1, info.id);
+            dropThumbnails.bindInt(2, row.id);
+            dropThumbnails.step();
+            remove.reset();
+            remove.bindInt(1, row.id);
+            remove.step();
+            if (!dropThumbnails.error().empty() || !remove.error().empty()) {
+                return "Cannot remove take \"" + row.name + "\" of " + joinPath(info.folder, info.filename) + ": " + (remove.error().empty() ? dropThumbnails.error() : remove.error());
+            }
+            ++out.takesRemoved;
+            imageChanged = true;
+        }
+        if (imageChanged) {
+            changed->push_back(info.id);
+        }
+    }
+    return tx.commit();
 }
 
 std::string

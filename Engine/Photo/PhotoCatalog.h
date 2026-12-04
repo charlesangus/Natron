@@ -161,6 +161,9 @@ public:
         std::size_t markedMissing = 0;
         std::size_t restored = 0; ///< missing images whose file is back
         std::size_t sidecarNewer = 0; ///< images newly flagged sidecar_newer
+        std::size_t takesAdded = 0; ///< take rows created for project files found beside an image
+        std::size_t takesUpdated = 0; ///< take rows whose latest version or latest file's mtime changed
+        std::size_t takesRemoved = 0; ///< take rows whose project files are all gone
         std::vector<std::string> problems; ///< "path: message" for unlistable folders and unreadable files
     };
 
@@ -168,6 +171,10 @@ public:
     /// folder paths, as stored). New supported files are added; images whose file is gone get
     /// missing=1 (rows are never deleted) and lose it when the file returns; an image whose sidecar
     /// is newer than sidecar_mtime_read, or has appeared since none was read, gets sidecar_newer=1.
+    /// The take rows of every present image then follow the project files beside it (listTakes):
+    /// added, set to the highest version found, or removed with their thumbnails when no file is
+    /// left; a changed version or a changed mtime of the latest file also clears the take's
+    /// thumbnails. A folder that could not be listed is left alone, and so are missing images.
     /// Flag updates run in one transaction; new files are then added by an import in place, in
     /// its own transactions. One hold covers both steps, so nothing else may use the catalog
     /// meanwhile.
@@ -274,6 +281,12 @@ public:
 
 private:
     struct KeywordLinker;
+
+    /// The take step of rescan, under the hold rescan already has: brings the take rows of the
+    /// present images under listedRoots in line with projectFilesByFolder (file names found per
+    /// catalog folder path). Counts into out and appends the ids of the images that changed.
+    std::string syncTakes(const std::vector<std::string>& listedRoots, const std::map<std::string, std::vector<std::string>>& projectFilesByFolder, RescanResult& out,
+                          std::vector<std::int64_t>* changed);
 
     /// A prepared statement that finalizes itself. The first failure is kept in error().
     class Statement {

@@ -543,6 +543,12 @@ public:
     static bool isFocusStealingPossible();
     PanelWidget* getCurrentPanelFocus() const;
 
+    /*
+     * @brief The panel that key presses are routed to: the one under the mouse pointer while no text field
+     * is being edited, otherwise (or when the pointer is over no panel) the click-focus panel.
+     */
+    PanelWidget* getKeyRoutingPanel() const;
+
     void setLastKeyPressVisitedClickFocus(bool visited);
     void setLastKeyUpVisitedClickFocus(bool visited);
 

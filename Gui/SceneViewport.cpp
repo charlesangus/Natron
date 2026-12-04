@@ -199,6 +199,7 @@
 #include "Gui/SceneTransformWidget.h"
 #include "Gui/SelectionEngine.h"
 #include "Gui/UndoHistory.h"
+#include "Gui/ViewerTab.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -17698,6 +17699,21 @@ SceneViewport::keyReleaseEvent(QKeyEvent* e)
         return;
     }
     e->ignore();
+}
+
+void
+SceneViewport::enterEvent(QEnterEvent* e)
+{
+    // The tab does not get its own enter event when the pointer comes in from one of its child
+    // widgets, so claim the hover focus from here as well.
+    for (QWidget* w = parentWidget(); w; w = w->parentWidget()) {
+        ViewerTab* tab = dynamic_cast<ViewerTab*>(w);
+        if (tab) {
+            tab->enterEventBase();
+            break;
+        }
+    }
+    QOpenGLWidget::enterEvent(e);
 }
 
 void

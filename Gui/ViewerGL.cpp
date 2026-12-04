@@ -3827,6 +3827,9 @@ ViewerGL::enterEvent(QEnterEvent* e)
     assert( qApp && qApp->thread() == QThread::currentThread() );
     _imp->infoViewer[0]->showMouseInfo();
     _imp->infoViewer[1]->showMouseInfo();
+    // The enter event of the tab is not repeated when the pointer comes in from one of its own
+    // child widgets, so the hover focus has to be claimed here as well.
+    _imp->viewerTab->enterEventBase();
     QOpenGLWidget::enterEvent(e);
 }
 

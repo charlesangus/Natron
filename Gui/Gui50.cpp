@@ -499,6 +499,22 @@ Gui::handleNativeKeys(int key,
     return key;
 } // Gui::handleNativeKeys
 
+PanelWidget*
+Gui::getKeyRoutingPanel() const
+{
+    if (isFocusStealingPossible()) {
+        // Unlike isPaneChild, the widget under the pointer may itself be the panel.
+        for (QWidget* w = qApp->widgetAt(QCursor::pos()); w; w = w->parentWidget()) {
+            PanelWidget* pw = dynamic_cast<PanelWidget*>(w);
+            if (pw) {
+                return pw;
+            }
+        }
+    }
+
+    return _imp->currentPanelFocus;
+}
+
 void
 Gui::keyPressEvent(QKeyEvent* e)
 {
@@ -508,6 +524,7 @@ Gui::keyPressEvent(QKeyEvent* e)
     }
 
     QWidget* w = qApp->widgetAt( QCursor::pos() );
+    PanelWidget* routingPanel = getKeyRoutingPanel();
     Qt::Key key = (Qt::Key)Gui::handleNativeKeys( e->key(), e->nativeScanCode(), e->nativeVirtualKey() );
     Qt::KeyboardModifiers modifiers = e->modifiers();
 
@@ -522,7 +539,7 @@ Gui::keyPressEvent(QKeyEvent* e)
     } else if (isKeybind(kShortcutGroupNodegraph, kShortcutIDActionGraphPaste, modifiers, key)) {
         // The graph can hold the click focus without the keyboard focus (e.g. after a popup window
         // closes), in which case it never saw this key press: offer it the paste first.
-        NodeGraph* focusedGraph = dynamic_cast<NodeGraph*>(_imp->currentPanelFocus);
+        NodeGraph* focusedGraph = dynamic_cast<NodeGraph*>(routingPanel);
         if (focusedGraph && focusedGraph->pasteNodeClipBoards()) {
             return;
         }
@@ -648,7 +665,7 @@ Gui::keyPressEvent(QKeyEvent* e)
             const std::list<ViewerTab*>& viewers = getViewersList();
             bool viewerTabHasFocus = false;
             for (std::list<ViewerTab*>::const_iterator it = viewers.begin(); it != viewers.end(); ++it) {
-                if ( (*it)->hasFocus() || (_imp->currentPanelFocus == *it) ) {
+                if ((*it)->hasFocus() || (routingPanel == *it)) {
                     viewerTabHasFocus = true;
                     break;
                 }
@@ -664,11 +681,11 @@ Gui::keyPressEvent(QKeyEvent* e)
             }
         }
 
-        if (_imp->currentPanelFocus && !_imp->keyPressEventHasVisitedFocusWidget) {
+        if (routingPanel && !_imp->keyPressEventHasVisitedFocusWidget) {
             //Increment a recursion counter because the handler of the focus widget might toss it back to us
             ++_imp->currentPanelFocusEventRecursion;
-            //If a panel as the click focus, try to send the event to it
-            QWidget* curFocusWidget = _imp->currentPanelFocus->getWidget();
+            // Send the event to the panel under the pointer, or to the click focus panel when there is none
+            QWidget* curFocusWidget = routingPanel->getWidget();
             assert(curFocusWidget);
             QKeyEvent* ev = new QKeyEvent(QEvent::KeyPress, key, modifiers);
             qApp->notify(curFocusWidget, ev);

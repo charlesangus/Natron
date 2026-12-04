@@ -87,6 +87,7 @@ Gui::setupUi()
     _imp->undoHistory = new UndoHistory(this);
     _imp->undoHistory->setUndoLimit(appPTR->getCurrentSettings()->getMaximumUndoSteps());
 
+    _imp->createPhotoLibraryPanelGui();
     createMenuActions();
 
     /*CENTRAL AREA*/

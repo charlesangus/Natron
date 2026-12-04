@@ -365,6 +365,12 @@ public:
 
     GeoSpreadsheetPanel* getGeoSpreadsheetPanel() const;
 
+    // The Library panel, "photoLibrary", which closing only hides.
+    PhotoLibraryPanel* getPhotoLibraryPanel() const;
+
+    // Shows the Library panel in the pane of the first viewer, or the first pane when there is none.
+    void ensurePhotoLibraryVisible();
+
     // A further Scene Graph panel following the active viewer, not yet in a pane. scriptName, a
     // layout's sceneGraph<N> with N >= 2, is used when no tab has it; otherwise the lowest free N is.
     SceneGraphPanel* addNewSceneGraphPanel(const std::string& scriptName = std::string());

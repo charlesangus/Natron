@@ -101,6 +101,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/NodeGraph.h"
 #include "Gui/NodeGui.h"
 #include "Gui/NodeSettingsPanel.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/PreferencesPanel.h"
 #include "Gui/ProgressPanel.h"
 #include "Gui/ProjectGui.h"
@@ -206,6 +207,7 @@ GuiPrivate::GuiPrivate(const GuiAppInstancePtr& app,
     , _progressPanel(0)
     , _sceneGraphPanel(0)
     , _geoSpreadsheetPanel(0)
+    , _photoLibraryPanel(0)
     , _dopeSheetEditor(0)
     , _toolBox(0)
     , _propertiesBin(0)
@@ -458,6 +460,16 @@ GuiPrivate::createSceneGraphPanelGui()
     _sceneGraphPanel->setLabel(tr("Scene Graph").toStdString());
     _sceneGraphPanel->setVisible(false);
     _gui->registerTab(_sceneGraphPanel, _sceneGraphPanel);
+}
+
+void
+GuiPrivate::createPhotoLibraryPanelGui()
+{
+    _photoLibraryPanel = new PhotoLibraryPanel(_gui);
+    _photoLibraryPanel->setScriptName("photoLibrary");
+    _photoLibraryPanel->setLabel(tr("Library").toStdString());
+    _photoLibraryPanel->setVisible(false);
+    _gui->registerTab(_photoLibraryPanel, _photoLibraryPanel);
 }
 
 void

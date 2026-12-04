@@ -204,6 +204,7 @@ class PreferencesPanel;
 class ProgressPanel;
 class SceneGraphPanel;
 class GeoSpreadsheetPanel;
+class PhotoLibraryPanel;
 class ProgressTaskInfo;
 class ProjectGui;
 class PropertiesBinWrapper;

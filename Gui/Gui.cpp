@@ -59,6 +59,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Gui/KnobGuiColor.h"
 #include "Gui/Menu.h"
 #include "Gui/NodeGraph.h"
+#include "Gui/PhotoLibraryPanel.h"
 #include "Gui/ProjectGui.h"
 #include "Gui/RenderStatsDialog.h"
 #include "Gui/ThemedIcon.h"
@@ -743,6 +744,8 @@ Gui::createMenuActions()
     }
 
     _imp->menuFile->addAction(_imp->actionReload_project);
+    _imp->menuFile->addSeparator();
+    _imp->_photoLibraryPanel->populateFileMenu(_imp->menuFile);
     _imp->menuFile->addSeparator();
     _imp->menuFile->addAction(_imp->actionClose_project);
     _imp->menuFile->addAction(_imp->actionSave_project);

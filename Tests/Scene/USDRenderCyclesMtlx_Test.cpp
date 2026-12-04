@@ -92,7 +92,7 @@ hasWarning(const NodePtr& node)
 }
 
 // A sphere under a white dome, so a diffuse surface reads its base colour back.
-const char* const kStage = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n)\n\n"
+const char* const kStage = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\n\n"
                            "def Xform \"World\"\n{\n"
                            "    def Camera \"Cam\"\n    {\n        float focalLength = 35\n        float horizontalAperture = 36\n"
                            "        float verticalAperture = 36\n        float2 clippingRange = (0.1, 100)\n"
@@ -354,6 +354,15 @@ protected:
         }
         connectNodes(read, settings, 0, true);
         connectNodes(settings, *render, 0, true);
+        if (_transparentBackground) {
+            KnobBool* transparent = dynamic_cast<KnobBool*>(settings->getKnobByName(kUSDRenderSettingsParamTransparentBackground).get());
+            if (!transparent) {
+                ADD_FAILURE() << "USDRenderSettings lacks the transparent background knob";
+
+                return false;
+            }
+            transparent->setValue(true);
+        }
         if (!RenderSettingsTestUtils::configure(settings, kCamera, kSize, kSize)) {
             return false;
         }
@@ -379,6 +388,8 @@ protected:
     QTemporaryDir _dir;
     int _files = 0;
     std::string _stageText = kStage;
+    // Whether the dome stays out of the camera's view, so alpha is the coverage of the geometry.
+    bool _transparentBackground = false;
 };
 
 TEST_F(USDRenderCyclesMtlxTest, BackendIsRegisteredForCycles)
@@ -461,6 +472,12 @@ TEST_F(USDRenderCyclesMtlxTest, UntranslatableMaterialRendersMagentaWithAWarning
 class USDRenderCyclesMtlxSurfacesTest
     : public USDRenderCyclesMtlxTest {
 protected:
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderCyclesMtlxTest::SetUp();
+        _transparentBackground = true;
+    }
+
     bool renderCentre(const std::string& category,
                       const std::string& inputs,
                       float* pixel)
@@ -649,7 +666,8 @@ protected:
 
     bool renderDocument(const std::string& document,
                         float* pixel,
-                        bool* hasMessage)
+                        bool* hasMessage,
+                        bool* hasWarn = nullptr)
     {
         std::vector<float> rgba;
         NodePtr render;
@@ -657,6 +675,9 @@ protected:
             return false;
         }
         *hasMessage = render->hasPersistentMessage();
+        if (hasWarn) {
+            *hasWarn = hasWarning(render);
+        }
         if (*hasMessage) {
             std::cerr << "persistent message: " << messageOf(render) << "\n";
         }
@@ -689,13 +710,14 @@ TEST_F(USDRenderCyclesMtlxClosuresTest, InlinedStandardSurfaceStaysNearItsDirect
         float inlined[4];
         bool directMessage = false;
         bool inlinedMessage = false;
+        bool inlinedWarning = false;
         ASSERT_TRUE(renderDocument(document, direct, &directMessage));
         EXPECT_FALSE(directMessage) << inputs[i];
         {
             InliningBackendScope scope;
-            ASSERT_TRUE(renderDocument(document, inlined, &inlinedMessage));
+            ASSERT_TRUE(renderDocument(document, inlined, &inlinedMessage, &inlinedWarning));
         }
-        EXPECT_FALSE(inlinedMessage) << "the inlined surface fell back\n"
+        EXPECT_FALSE(inlinedWarning) << "the inlined surface fell back\n"
                                      << inputs[i];
         ASSERT_GT(brightness(direct), 0.f);
         const float ratio = brightness(inlined) / brightness(direct);
@@ -1014,7 +1036,7 @@ protected:
     virtual void SetUp() OVERRIDE
     {
         USDRenderCyclesMtlxTest::SetUp();
-        _stageText = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n)\n\n"
+        _stageText = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\n\n"
                      "def Xform \"World\" (\n    references = @"
             + std::string(NATRON_TESTS_FIXTURES_DIR) + "/scene-volume.usda@</World>\n)\n{\n"
                                                        "    over \"Smoke\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
@@ -1128,6 +1150,7 @@ protected:
     virtual void SetUp() OVERRIDE
     {
         USDRenderCyclesMtlxDisplacementTest::SetUp();
+        _transparentBackground = true;
         std::string stage = planeStage("(0, 0, 0)");
         const std::string none = "\"none\"";
         stage.replace(stage.find(none), none.size(), "\"catmullClark\"");

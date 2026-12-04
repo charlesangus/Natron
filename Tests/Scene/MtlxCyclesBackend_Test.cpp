@@ -89,7 +89,7 @@ namespace {
 const int kSize = 32;
 const char* const kCamera = "/World/Cam";
 
-const char* const kStage = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n)\n\n"
+const char* const kStage = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 1\n    upAxis = \"Y\"\n)\n\n"
                            "def Xform \"World\"\n{\n"
                            "    def Camera \"Cam\"\n    {\n        float focalLength = 35\n        float horizontalAperture = 36\n"
                            "        float verticalAperture = 36\n        float2 clippingRange = (0.1, 100)\n"
@@ -239,17 +239,18 @@ families()
           "float",
           { 0.75f, 0.75f, 0.75f },
           false },
+        // MaterialX rotates a positive amount clockwise, as its reference implementation does.
         { "rotate2d vector2",
           constantNode("V", "vector2", "1, 0") + "  <rotate2d name=\"Turned\" type=\"vector2\">\n" + link("in", "vector2", "V") + attr("amount", "float", "90") + "  </rotate2d>\n"
               + "  <dotproduct name=\"N\" type=\"float\">\n" + link("in1", "vector2", "Turned") + attr("in2", "vector2", "0.25, 0.5") + "  </dotproduct>\n",
           "float",
-          { 0.5f, 0.5f, 0.5f },
+          { -0.5f, -0.5f, -0.5f },
           false },
         { "rotate3d vector3",
           constantNode("V", "vector3", "1, 0, 0") + "  <rotate3d name=\"Turned\" type=\"vector3\">\n" + link("in", "vector3", "V") + attr("amount", "float", "90") + attr("axis", "vector3", "0, 0, 1") + "  </rotate3d>\n"
               + "  <dotproduct name=\"N\" type=\"float\">\n" + link("in1", "vector3", "Turned") + attr("in2", "vector3", "0.25, 0.5, 0.75") + "  </dotproduct>\n",
           "float",
-          { 0.5f, 0.5f, 0.5f },
+          { -0.5f, -0.5f, -0.5f },
           false },
         { "transformmatrix vector3 with M4",
           constantNode("V", "vector3", "0.25, 0.5, 0.75") + "  <transformmatrix name=\"Moved\" type=\"vector3\">\n" + link("in", "vector3", "V") + attr("mat", "matrix44", kMatrixIdentityShift) + "  </transformmatrix>\n"

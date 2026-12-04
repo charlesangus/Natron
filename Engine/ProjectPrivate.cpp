@@ -166,7 +166,6 @@ ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
         Node::invalidateAllHashes("project formats changed");
 
         formatKnob->populateChoices(entries);
-        autoSetProjectFormat = false;
 
         // Layers must exist before any node knob (referencing a layer by ID) is restored.
         layers.reset(new LayerRegistry());
@@ -298,7 +297,6 @@ ProjectPrivate::restoreFromSerializedData(qint64 creationDate,
     _publicInterface->emitProjectLayersChangedSignal();
 
     QDateTime time = QDateTime::currentDateTime();
-    autoSetProjectFormat = false;
     hasProjectBeenSavedByUser = true;
     setProjectFilename(name.toStdString());
     setProjectPath(path.toStdString());

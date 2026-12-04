@@ -647,12 +647,7 @@ Project::loadProjectInternal(const QString& path,
         throw std::runtime_error(e.what());
     }
 
-    const bool restored = restoreFromBundle(*bundle, path, name, filePath, isAutoSave, isUntitledAutosave, true, true, mustSave);
-    // An opened project keeps its format whatever Read is made in it, also when it is then hosted
-    // in a live session.
-    _imp->formatEdited->setValue(true);
-
-    return restored;
+    return restoreFromBundle(*bundle, path, name, filePath, isAutoSave, isUntitledAutosave, true, true, mustSave);
 } // Project::loadProjectInternal
 
 bool
@@ -715,7 +710,6 @@ Project::restoreFromBundle(const Serialization::ProjectBundleReader& bundle,
 
     _imp->natronVersion->setValue( generateUserFriendlyNatronVersionName() );
     if (isAutoSave) {
-        _imp->autoSetProjectFormat = false;
         if (!isUntitledAutosave) {
             QString projectFilename = QString::fromUtf8( _imp->getProjectFilename().c_str() );
             int found = projectFilename.lastIndexOf( QString::fromUtf8(".autosave") );
@@ -790,12 +784,6 @@ Project::loadProjectFromBundleBytes(std::span<const std::byte> bytes,
             // A live session's copy loads from bytes, and an edit made while loading is not
             // recorded, so it would never reach the other peers.
             loadedOk = restoreFromBundle(*bundle, path, name, QString(), false, false, false, false, &mustSave);
-            {
-                // The copy's Format Edited, as the host's project has it, says whether a Read
-                // made here sets the project format.
-                QMutexLocker f(&_imp->formatMutex);
-                _imp->autoSetProjectFormat = appPTR->getCurrentSettings()->isAutoProjectFormatEnabled();
-            }
             QMutexLocker k(&_imp->projectLock);
             _imp->loadedFromFolder = false;
             // Without a path, saving the copy under name alone would write into the working
@@ -3398,8 +3386,9 @@ Project::onKnobValueChanged(KnobI* knob,
         shouldAutoSave = true;
     } else if ( knob == _imp->formatKnob.get() ) {
         int index = _imp->formatKnob->getValue();
-        // A replayed edit brings the flag as an operation of its own.
-        if (!GraphEditRecorder::isSuppressed() && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh)) {
+        // A replayed edit brings the flag as an operation of its own, and a loading project the
+        // flag it saved.
+        if (!GraphEditRecorder::isSuppressed() && !isLoadingProject() && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh)) {
             const bool atDefault = (index == _imp->formatKnob->getDefaultValue(0));
             _imp->formatEdited->setValue((reason != eValueChangedReasonRestoreDefault) || !atDefault);
         }
@@ -3987,8 +3976,9 @@ Project::setOrAddProjectFormat(const Format & frmt,
     {
         QMutexLocker l(&_imp->formatMutex);
 
+        // Whether this process may set the format from a Read, and whether the project's format
+        // still follows its first Read, which every live session peer shares.
         if (_imp->autoSetProjectFormat && !_imp->formatEdited->getValue()) {
-            _imp->autoSetProjectFormat = false;
             _imp->formatEdited->setValue(true);
             dispW = frmt;
 

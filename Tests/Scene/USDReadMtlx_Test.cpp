@@ -269,9 +269,9 @@ TEST_F(USDReadMtlxTest, ReloadReadsTheRewrittenMtlxFileUnderAReference)
 
             return false;
         }
+        // usdMtlx authors the value on the material's input; the shader's input only connects to it.
         PXR_NS::UsdShadeMaterial material(lease.getStage()->GetPrimAtPath(PXR_NS::SdfPath(kMaterialPath)));
-        const PXR_NS::UsdShadeShader surface = material ? material.ComputeSurfaceSource(PXR_NS::TfToken("mtlx")) : PXR_NS::UsdShadeShader();
-        const PXR_NS::UsdShadeInput input = surface ? surface.GetInput(PXR_NS::TfToken("base_color")) : PXR_NS::UsdShadeInput();
+        const PXR_NS::UsdShadeInput input = material ? material.GetInput(PXR_NS::TfToken("base_color")) : PXR_NS::UsdShadeInput();
 
         return bool(input) && input.Get(color);
     };

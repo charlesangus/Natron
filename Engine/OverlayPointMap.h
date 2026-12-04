@@ -357,7 +357,7 @@ private:
             int view = -1;
             PreparedLegConstPtr leg;
         };
-        std::vector<LegSlot> slots;
+        std::vector<LegSlot> legSlots;
         // Per orientation: as appended, and inverted.
         PreparedOverlayMapChainConstPtr chains[2];
     };

@@ -939,8 +939,8 @@ OverlayMapChain::prepare(double time,
         PrepareStats::LegStat legStat;
         {
             std::lock_guard<std::mutex> lock(cache.mutex);
-            if ((cache.slots.size() == n) && cache.slots[a].leg && (cache.slots[a].hash == legHash) && (cache.slots[a].time == times[a]) && (cache.slots[a].view == (int)view)) {
-                legs[a] = cache.slots[a].leg;
+            if ((cache.legSlots.size() == n) && cache.legSlots[a].leg && (cache.legSlots[a].hash == legHash) && (cache.legSlots[a].time == times[a]) && (cache.legSlots[a].view == (int)view)) {
+                legs[a] = cache.legSlots[a].leg;
             }
         }
         if (!legs[a]) {
@@ -953,13 +953,13 @@ OverlayMapChain::prepare(double time,
             }
             if (legs[a] && legs[a]->settled()) {
                 std::lock_guard<std::mutex> lock(cache.mutex);
-                if (cache.slots.size() != n) {
-                    cache.slots.assign(n, PreparedCache::LegSlot());
+                if (cache.legSlots.size() != n) {
+                    cache.legSlots.assign(n, PreparedCache::LegSlot());
                 }
-                cache.slots[a].hash = legHash;
-                cache.slots[a].time = times[a];
-                cache.slots[a].view = (int)view;
-                cache.slots[a].leg = legs[a];
+                cache.legSlots[a].hash = legHash;
+                cache.legSlots[a].time = times[a];
+                cache.legSlots[a].view = (int)view;
+                cache.legSlots[a].leg = legs[a];
             }
         }
         if (stats) {

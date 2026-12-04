@@ -31,13 +31,13 @@ M255 - Delegate Output Spikes (P2.T1, `spike/m255/REPORT-P2T1-cycles-deep.md` at
 
 ## Phase 257.1: Transport
 
-- [ ] M257.P1.T1 — Land the deep hand-off against M286's header
+- [x] M257.P1.T1 — Land the deep hand-off against M286's header
   - files: charlesangus/cycles (`src/integrator/path_trace.cpp`, `src/hydra/output_driver.cpp`, `src/hydra/session.{h,cpp}`, `src/hydra/render_delegate.cpp`, vendored `HydraDeepBuffer.h`), `Engine/Nodes/Scene/HydraDeepBuffer.h` (layout version), `tools/ci/local/Dockerfile`, `tools/ci/local/build-cycles.sh`
   - approach: needs M286.P2.T2's header. Port `spike/m255/deep/cycles-deep.patch` with the header vendored byte-identical. Add a `kLayoutVersion` checked host-side; a mismatch is a node error. Bump the pin, publish the image and recreate natron-dev.
   - verify: the M255 P2.T1 probe on the new image returns the buffer with the matching version; the colour AOV is unchanged.
   - size: L
 
-- [ ] M257.P1.T2 — USDRender deep on Cycles
+- [x] M257.P1.T2 — USDRender deep on Cycles
   - files: `Engine/Nodes/Scene/CyclesAovs.{h,cpp}`, `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Tests/Scene/USDRenderCycles_Test.cpp`
   - approach: needs M286.P2.T3. Bind `cycles:deep`; set `deep_merge_threshold` from USDRender's Merge Distance; run the host `DeepCompaction` on the result (user, 2026-11-16: compaction controls apply to every delegate).
   - verify: gtest: cards and a sphere give a DeepImage with R G B A Z ZBack; Max Samples 2 caps every pixel.

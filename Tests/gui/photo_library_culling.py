@@ -135,6 +135,21 @@ try:
         first = row_of("img_000.jpg")
         check(first >= 0 and model.rowCount() == IMAGE_COUNT, "one stack tile and no take tiles while collapsed")
 
+        def settled(cond):
+            def safe():
+                try:
+                    return bool(cond())
+                except Exception:
+                    return False
+            return safe
+
+        def expect(cond, label, observed, timeout=10.0):
+            ok = yield ("until", settled(cond), timeout)
+            check(ok, "%s (observed %s)" % (label, observed()))
+
+        def ratings(rs):
+            return [value(r, RATING) for r in rs]
+
         gt.section("culling the selection")
         names = ["img_001.jpg", "img_002.jpg", "img_003.jpg"]
         rows = [row_of(n) for n in names]
@@ -142,48 +157,61 @@ try:
         require(min(rows) >= 0 and other >= 0, "the tiles are listed")
         select(rows)
         press(Qt.Key_4)
-        check([value(r, RATING) for r in rows] == [4, 4, 4], "4 rates the three selected tiles 4")
-        check(value(other, RATING) == 0 and value(first, RATING) == 0, "unselected tiles keep their rating")
+        yield from expect(lambda: ratings(rows) == [4, 4, 4], "4 rates the three selected tiles 4", lambda: ratings(rows))
+        check(value(other, RATING) == 0 and value(first, RATING) == 0,
+              "unselected tiles keep their rating (other %r, first %r)" % (value(other, RATING), value(first, RATING)))
         press(Qt.Key_X)
-        check([value(r, PICK) for r in rows] == [-1, -1, -1], "X rejects them")
+        yield from expect(lambda: [value(r, PICK) for r in rows] == [-1, -1, -1], "X rejects them", lambda: [value(r, PICK) for r in rows])
         press(Qt.Key_P)
-        check([value(r, PICK) for r in rows] == [1, 1, 1], "P picks them")
+        yield from expect(lambda: [value(r, PICK) for r in rows] == [1, 1, 1], "P picks them", lambda: [value(r, PICK) for r in rows])
         press(Qt.Key_U)
-        check([value(r, PICK) for r in rows] == [0, 0, 0], "U clears the pick")
+        yield from expect(lambda: [value(r, PICK) for r in rows] == [0, 0, 0], "U clears the pick", lambda: [value(r, PICK) for r in rows])
         press(Qt.Key_7)
-        check([value(r, LABEL) for r in rows] == [YELLOW] * 3 and value(other, LABEL) == 0, "7 sets the yellow label")
+        yield from expect(lambda: [value(r, LABEL) for r in rows] == [YELLOW] * 3, "7 sets the yellow label", lambda: [value(r, LABEL) for r in rows])
+        check(value(other, LABEL) == 0, "7 leaves the unselected tile unlabelled (%r)" % value(other, LABEL))
         press(Qt.Key_0)
-        check([value(r, RATING) for r in rows] == [0, 0, 0], "0 clears the rating")
+        yield from expect(lambda: ratings(rows) == [0, 0, 0], "0 clears the rating", lambda: ratings(rows))
 
         gt.section("auto-advance")
         select([other])
         press(Qt.Key_3)
-        check(value(other, RATING) == 3 and view.currentIndex().row() == other, "off: the current tile stays")
+        yield from expect(lambda: value(other, RATING) == 3, "3 rates the tile", lambda: value(other, RATING))
+        yield ("sleep", SETTLE_MS)
+        check(view.currentIndex().row() == other,
+              "off: the current tile stays (current %d, expected %d)" % (view.currentIndex().row(), other))
         auto.setChecked(True)
         select([other])
         press(Qt.Key_2)
-        check(value(other, RATING) == 2 and view.currentIndex().row() == other + 1,
-              "on: the current tile moves to the next (%d)" % view.currentIndex().row())
+        yield from expect(lambda: value(other, RATING) == 2 and view.currentIndex().row() == other + 1,
+                          "on: the current tile moves to the next (%d)" % (other + 1),
+                          lambda: "rating %r, current %d" % (value(other, RATING), view.currentIndex().row()))
         auto.setChecked(False)
 
         gt.section("take stacks")
         select([first])
         press(Qt.Key_Space)
-        check(model.rowCount() == IMAGE_COUNT + 2, "Space expands the stack to two take tiles (%d rows)" % model.rowCount())
+        yield from expect(lambda: model.rowCount() == IMAGE_COUNT + 2, "Space expands the stack to two take tiles",
+                          lambda: "%d rows" % model.rowCount())
         bw_row = first + 2
         check(value(first + 1, TAKE_ID) >= 0 and value(bw_row, TAKE_ID) >= 0, "the take tiles follow the image tile")
-        check(value(first + 1, TAKE_NAME) == "main" and value(bw_row, TAKE_NAME) == "bw", "they are named main and bw")
+        check(value(first + 1, TAKE_NAME) == "main" and value(bw_row, TAKE_NAME) == "bw",
+              "they are named main and bw (%r, %r)" % (value(first + 1, TAKE_NAME), value(bw_row, TAKE_NAME)))
         select([bw_row])
         press(Qt.Key_5)
-        check(value(bw_row, RATING) == 5, "5 rates the bw take")
-        check(value(first + 1, RATING) == 0 and value(first, RATING) == 0, "the main take and the image keep their rating")
+        yield from expect(lambda: value(bw_row, RATING) == 5, "5 rates the bw take", lambda: value(bw_row, RATING))
+        check(value(first + 1, RATING) == 0 and value(first, RATING) == 0,
+              "the main take and the image keep their rating (main %r, image %r)" % (value(first + 1, RATING), value(first, RATING)))
         press(Qt.Key_8)
-        check(value(bw_row, LABEL) == 3 and value(first, LABEL) == 0, "8 labels the take green, not the image")
+        yield from expect(lambda: value(bw_row, LABEL) == 3, "8 labels the take green",
+                          lambda: "take %r" % value(bw_row, LABEL))
+        yield ("sleep", SETTLE_MS)
+        check(value(first, LABEL) == 0, "8 does not label the image (%r)" % value(first, LABEL))
         yield ("sleep", 1500)
         gt.shot("photo-library-culling.png")
         select([bw_row])
         press(Qt.Key_Space)
-        check(model.rowCount() == IMAGE_COUNT, "Space on a take tile collapses the stack")
+        yield from expect(lambda: model.rowCount() == IMAGE_COUNT, "Space on a take tile collapses the stack",
+                          lambda: "%d rows" % model.rowCount())
 
         rect = view.visualRect(model.index(first, 0))
         badge = QPointF(rect.left() + rect.width() - 21, rect.top() + 17)
@@ -192,10 +220,12 @@ try:
                                 Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)
             QApplication.sendEvent(view.viewport(), event)
         click(badge)
-        check(model.rowCount() == IMAGE_COUNT + 2, "clicking the take badge expands the stack")
-        check(value(first + 2, RATING) == 5, "the bw take is still rated 5")
+        yield from expect(lambda: model.rowCount() == IMAGE_COUNT + 2, "clicking the take badge expands the stack",
+                          lambda: "%d rows" % model.rowCount())
+        check(value(first + 2, RATING) == 5, "the bw take is still rated 5 (%r)" % value(first + 2, RATING))
         click(badge)
-        check(model.rowCount() == IMAGE_COUNT, "clicking the badge again collapses it")
+        yield from expect(lambda: model.rowCount() == IMAGE_COUNT, "clicking the badge again collapses it",
+                          lambda: "%d rows" % model.rowCount())
 
         faulthandler.cancel_dump_traceback_later()
 

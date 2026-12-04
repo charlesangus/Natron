@@ -1,2 +1,4 @@
 
 - **Flaky test (natron-executor-5, 2026-12-04):** `ProgressiveRenderTest.AMoonRaySessionThatStopsAnsweringIsMadeAgainOnceThenFails` timed out in M257's gate (run 47404683003: "the first session's remaking did not happen in 120 s", restarts 1, stallRemakes 0) on a change that doesn't touch MoonRay; it passed in M461's gate on the same day. Needs a look at the stall-remake timing.
+
+- **Slow CPU render abort through a warp chain (natron-executor-5, 2026-12-04, from M435 - Overlays Deform Through Warps' GUI bench):** with Roto → LensDistortion → SplineWarp → STMap → Viewer at 30 shapes, a lens k1 edit made while a viewer render ran waited ~6 s for that CPU render to abort before the edit took effect (`.local/vast/runs/cloud-gpu-20261204T203640Z`, all-30 section: knob change at probe pass 617, first remap job at pass 846). Violates "renders cancel fast"; needs its own milestone (find which of the three warps doesn't check abort).

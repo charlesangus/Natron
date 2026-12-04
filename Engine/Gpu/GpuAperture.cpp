@@ -21,8 +21,10 @@ namespace {
     static_assert(optics::kApertureScratchesStrength == 19 && optics::kApertureScratchesSin == 27);
     static_assert(optics::kApertureDustStrength == 28 && optics::kApertureDustBound == 34);
     static_assert(optics::kApertureImageStrength == 35 && optics::kApertureImageWhite == 43);
-    static_assert(optics::kApertureBladeOffset == 44 && optics::kApertureDustOffset == 47);
-    static_assert(optics::kApertureHeaderWords == 48);
+    static_assert(optics::kApertureImageChannels == 44 && optics::kApertureImageRotationSin == 46);
+    static_assert(optics::kApertureIrisOuter == 47 && optics::kApertureIrisSoftInverse == 51);
+    static_assert(optics::kApertureBladeOffset == 52 && optics::kApertureDustOffset == 55);
+    static_assert(optics::kApertureHeaderWords == 56);
     static_assert(optics::kApertureBladeWords == 2 && optics::kApertureGratingWords == 4);
     static_assert(optics::kApertureScratchWords == 6 && optics::kApertureDustWords == 2);
     static_assert(optics::kApertureSamples == 8);
@@ -57,17 +59,28 @@ recordAperture(GpuRecordContext& ctx, std::span<const uint32_t> tables, const Gp
     if (!dest.buffer || !*dest.buffer) {
         return invalid("the destination has no buffer");
     }
-    if (dest.strideFloats < width) {
+    if (dest.channels != 1 && dest.channels != 3) {
+        return invalid("the destination has neither one channel nor three");
+    }
+    if (dest.strideFloats < uint64_t(width) * dest.channels) {
         return invalid("the destination stride is shorter than a row");
     }
-    const uint64_t endFloats = dest.offsetFloats + uint64_t(height - 1) * dest.strideFloats + width;
+    const uint64_t endFloats = dest.offsetFloats + uint64_t(height - 1) * dest.strideFloats + uint64_t(width) * dest.channels;
     if (endFloats > UINT32_MAX) {
         return invalid("the destination exceeds 32-bit indexing");
     }
     if (endFloats * sizeof(float) > dest.buffer->size()) {
         return invalid("the destination overruns its buffer");
     }
-    const uint64_t imageFloats = uint64_t(tables[optics::kApertureImageWidth]) * tables[optics::kApertureImageHeight];
+    const uint64_t imagePixels = uint64_t(tables[optics::kApertureImageWidth]) * tables[optics::kApertureImageHeight];
+    const uint32_t imageChannels = tables[optics::kApertureImageChannels];
+    if (imagePixels > 0 && imageChannels != 1 && imageChannels != 3) {
+        return invalid("the image layer has neither one channel nor three");
+    }
+    if (imagePixels > 0 && imageChannels > dest.channels) {
+        return invalid("a three-channel image layer needs a three-channel destination");
+    }
+    const uint64_t imageFloats = imagePixels * imageChannels;
     if (imageFloats > 0) {
         if (!image || !*image) {
             return invalid("the tables have an image layer but no image was given");
@@ -101,6 +114,7 @@ recordAperture(GpuRecordContext& ctx, std::span<const uint32_t> tables, const Gp
     GpuAperturePush push = {};
     push.dstOffset = (uint32_t)dest.offsetFloats;
     push.dstStride = dest.strideFloats;
+    push.dstChannels = dest.channels;
     return ctx.dispatch(GpuKernelId::aperture, { tableBuffer, imageBuffer, dest.buffer }, push, { width, height, 1 });
 }
 

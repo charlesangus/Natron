@@ -68,6 +68,8 @@ struct ParityCase {
     bool image;
     double tolerance = kTolerance;
     std::size_t maxPixelsOffByASample = 0;
+    int imageChannels = 1;
+    int outChannels = 1;
 };
 
 std::vector<ParityCase>
@@ -145,17 +147,88 @@ parityCases()
         c.params.imageWhite = 0.8;
         cases.push_back(c);
     }
+    {
+        ParityCase c { "iris size", ApertureParams(), false };
+        c.params.blades = 128;
+        c.params.sizeX = 1.;
+        c.params.sizeY = 1.;
+        c.params.irisSize = 0.6;
+        cases.push_back(c);
+    }
+    {
+        ParityCase c { "iris softness", ApertureParams(), false };
+        c.params.blades = 128;
+        c.params.sizeX = 1.;
+        c.params.sizeY = 1.;
+        c.params.irisSize = 0.9;
+        c.params.irisSoftness = 0.4;
+        cases.push_back(c);
+    }
+    {
+        ParityCase c { "iris softness at the rim", ApertureParams(), false };
+        c.params.sizeX = 1.;
+        c.params.sizeY = 1.;
+        c.params.softness = 0.3;
+        c.params.irisSoftness = 0.25;
+        cases.push_back(c);
+    }
+    {
+        ParityCase c { "rotated and fitted image", ApertureParams(), true };
+        c.params.softness = 0.3;
+        c.params.imageStrength = 0.9;
+        c.params.imageSizeX = 1.;
+        c.params.imageSizeY = 1.;
+        c.params.imageFit = 0.8;
+        c.params.imageRotation = 33.;
+        cases.push_back(c);
+    }
+    {
+        ParityCase c { "image fitted by its longer side", ApertureParams(), true };
+        c.params.softness = 0.3;
+        c.params.imageStrength = 0.9;
+        c.params.imageSizeX = 1.;
+        c.params.imageFitLongerSide = true;
+        c.params.imageRotation = -20.;
+        c.params.irisSize = 0.85;
+        c.params.irisSoftness = 0.2;
+        cases.push_back(c);
+    }
+    {
+        ParityCase c { "rgb image", ApertureParams(), true };
+        c.params.softness = 0.3;
+        c.params.imageStrength = 0.9;
+        c.params.imageSizeX = 0.9;
+        c.params.imageSizeY = 0.9;
+        c.params.imageBlack = 0.1;
+        c.params.imageWhite = 0.8;
+        c.params.imageRotation = 17.;
+        c.imageChannels = 3;
+        c.outChannels = 3;
+        cases.push_back(c);
+    }
+    {
+        ParityCase c { "rgb out of a single-channel image", ApertureParams(), true };
+        c.params.softness = 0.3;
+        c.params.imageStrength = 0.9;
+        c.params.imageSizeX = 0.9;
+        c.params.imageSizeY = 0.9;
+        c.params.irisSize = 0.7;
+        c.outChannels = 3;
+        cases.push_back(c);
+    }
 
     return cases;
 }
 
 std::vector<float>
-testImage()
+testImage(int channels = 1)
 {
-    std::vector<float> pixels((std::size_t)kImageSize * kImageSize);
+    std::vector<float> pixels((std::size_t)kImageSize * kImageSize * channels);
     for (int y = 0; y < kImageSize; ++y) {
         for (int x = 0; x < kImageSize; ++x) {
-            pixels[(std::size_t)y * kImageSize + x] = (float)((x * 7 + y * 3) % 11) / 10.f;
+            for (int c = 0; c < channels; ++c) {
+                pixels[((std::size_t)y * kImageSize + x) * channels + c] = (float)((x * (7 + 2 * c) + y * (3 + c)) % 11) / 10.f;
+            }
         }
     }
 
@@ -186,10 +259,11 @@ bool
 rasteriseGpu(GpuParityRuntime& runtime,
              const std::vector<uint32_t>& tables,
              std::vector<float>* image,
+             int channels,
              std::vector<float>* out)
 {
     gpu::GpuRuntime& vk = runtime.runtime();
-    const std::size_t outFloats = (std::size_t)kWidth * kHeight;
+    const std::size_t outFloats = (std::size_t)kWidth * kHeight * channels;
     std::vector<float> result(outFloats, -1.f);
     gpu::GpuBuffer* dst = runtime.buffer(0, outFloats);
     gpu::GpuBuffer* imageBuffer = image ? runtime.buffer(1, image->size()) : nullptr;
@@ -211,7 +285,8 @@ rasteriseGpu(GpuParityRuntime& runtime,
     }
     gpu::GpuApertureView view;
     view.buffer = dst;
-    view.strideFloats = kWidth;
+    view.strideFloats = kWidth * channels;
+    view.channels = channels;
     const gpu::GpuStatus recorded = gpu::recordAperture(*context, tables, imageBuffer, view);
     EXPECT_TRUE(bool(recorded)) << recorded.message;
     if (!recorded) {
@@ -241,25 +316,36 @@ TEST(OpticsApertureGpu, MatchesTheCpu)
     if (!createRuntime(runtime)) {
         return;
     }
-    std::vector<float> pixels = testImage();
+    const std::vector<float> pixels1 = testImage(1);
+    const std::vector<float> pixels3 = testImage(3);
     ApertureFrame frame;
     frame.width = kWidth;
     frame.height = kHeight;
     frame.lightX = 0.37;
     frame.lightY = -0.21;
     for (const ParityCase& c : parityCases()) {
+        std::vector<float> pixels = c.imageChannels == 3 ? pixels3 : pixels1;
+        if (c.name == "image fitted by its longer side") {
+            // A 24 x 12 image: the other cases' rows, cut in half.
+            pixels.assign(pixels1.begin(), pixels1.begin() + (std::size_t)kImageSize * (kImageSize / 2));
+        }
         ApertureImage image;
         if (c.image) {
             image.pixels = pixels.data();
             image.width = kImageSize;
-            image.height = kImageSize;
+            image.height = c.name == "image fitted by its longer side" ? kImageSize / 2 : kImageSize;
+            image.channels = c.imageChannels;
         }
-        const std::vector<uint32_t> tables = buildApertureTables(c.params, frame, image.width, image.height);
-        std::vector<float> cpu((std::size_t)kWidth * kHeight, -1.f);
-        ASSERT_TRUE(rasteriseApertureRows(tables, image, 0, kHeight, cpu.data(), kWidth)) << c.name;
+        const std::vector<uint32_t> tables = buildApertureTables(c.params, frame, image.width, image.height, image.channels);
+        std::vector<float> cpu((std::size_t)kWidth * kHeight * c.outChannels, -1.f);
+        if (c.outChannels == 3) {
+            ASSERT_TRUE(rasteriseApertureRowsRgb(tables, image, 0, kHeight, cpu.data(), (std::size_t)kWidth * 3)) << c.name;
+        } else {
+            ASSERT_TRUE(rasteriseApertureRows(tables, image, 0, kHeight, cpu.data(), kWidth)) << c.name;
+        }
 
         std::vector<float> gpu;
-        ASSERT_TRUE(rasteriseGpu(*runtime, tables, c.image ? &pixels : nullptr, &gpu)) << c.name;
+        ASSERT_TRUE(rasteriseGpu(*runtime, tables, c.image ? &pixels : nullptr, c.outChannels, &gpu)) << c.name;
         ASSERT_EQ(cpu.size(), gpu.size());
         double worst = 0.;
         std::size_t worstIndex = 0;
@@ -277,7 +363,7 @@ TEST(OpticsApertureGpu, MatchesTheCpu)
             sum += cpu[i];
         }
         EXPECT_LE(beyond, c.maxPixelsOffByASample) << c.name;
-        EXPECT_LE(worst, c.tolerance) << c.name << ": pixel (" << worstIndex % kWidth << ", " << worstIndex / kWidth << ") cpu "
+        EXPECT_LE(worst, c.tolerance) << c.name << ": pixel (" << (worstIndex / c.outChannels) % kWidth << ", " << (worstIndex / c.outChannels) / kWidth << ") cpu "
                                       << cpu[worstIndex] << " gpu " << gpu[worstIndex];
         // A mask of all zeros or ones would match without testing the layers.
         EXPECT_GT(sum, cpu.size() * 0.05) << c.name;

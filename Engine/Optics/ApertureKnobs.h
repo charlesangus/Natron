@@ -52,11 +52,17 @@ struct ApertureKnobOptions {
     bool parallax = true;
     // The Image group, for a caller with no aperture image.
     bool image = true;
+    // An Iris group with the iris size and softness, which are named irisSize and irisSoftness whatever
+    // the prefix. Off for a caller that does not draw an iris.
+    bool iris = false;
+    // A Map group with the map's fit, and its rotation when the Shape group's is omitted (the two
+    // would share a script name): a caller that fits an aperture map by its longer side.
+    bool map = false;
 };
 
 /**
  * @brief The aperture controls as knobs, in a Shape group (open) and Grating, Scratches, Dust and
- * Image groups (closed). Script names are the prefix followed by the control's name (prefix "aperture"
+ * Image groups (closed), then optionally Iris and Map groups (closed). Script names are the prefix followed by the control's name (prefix "aperture"
  * gives apertureSize, apertureGratingStrength, ...), labels labelPrefix followed by the readable name.
  **/
 class ApertureKnobs {
@@ -101,6 +107,11 @@ private:
     KnobDoubleWPtr _imageSize;
     KnobDoubleWPtr _imageBlack;
     KnobDoubleWPtr _imageWhite;
+
+    KnobDoubleWPtr _irisSize;
+    KnobDoubleWPtr _irisSoftness;
+    KnobDoubleWPtr _mapFit;
+    KnobDoubleWPtr _mapRotation;
 };
 
 } // namespace Optics

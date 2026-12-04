@@ -259,20 +259,22 @@ namespace {
     float
     imageTexel(const ApertureImage& image,
                int x,
-               int y)
+               int y,
+               int channel)
     {
         if (x < 0 || y < 0 || x >= image.width || y >= image.height) {
             return 0.f;
         }
 
-        return image.pixels[(std::size_t)y * image.width + x];
+        return image.pixels[((std::size_t)y * image.width + x) * image.channels + channel];
     }
 
     float
     imageIntensity(const Reader& t,
                    const ApertureImage& image,
                    float nx,
-                   float ny)
+                   float ny,
+                   int channel)
     {
         const float w = (float)image.width;
         const float h = (float)image.height;
@@ -286,10 +288,10 @@ namespace {
         const float fy = ty - y0;
         const int ix = (int)x0;
         const int iy = (int)y0;
-        const float a = imageTexel(image, ix, iy);
-        const float b = imageTexel(image, ix + 1, iy);
-        const float c = imageTexel(image, ix, iy + 1);
-        const float d = imageTexel(image, ix + 1, iy + 1);
+        const float a = imageTexel(image, ix, iy, channel);
+        const float b = imageTexel(image, ix + 1, iy, channel);
+        const float c = imageTexel(image, ix, iy + 1, channel);
+        const float d = imageTexel(image, ix + 1, iy + 1, channel);
         const float r0 = a + (b - a) * fx;
         const float r1 = c + (d - c) * fx;
         float v = r0 + (r1 - r0) * fy;
@@ -302,6 +304,31 @@ namespace {
         const float lost = t.f(kApertureImageStrength) * (1.f - v);
 
         return 1.f - std::min(std::max(lost, 0.f), 1.f);
+    }
+
+    float
+    irisIntensity(const Reader& t,
+                  float nx,
+                  float ny)
+    {
+        const float nxx = nx * nx;
+        const float nyy = ny * ny;
+        const float r = std::sqrt(nxx + nyy);
+        float v = 1.f;
+        if (t.u(kApertureIrisOuter) != 0u) {
+            v = coverage(r, t.f(kApertureIrisEdge), t.f(kApertureIrisInvSpan));
+        }
+        const float softInverse = t.f(kApertureIrisSoftInverse);
+        if (softInverse > 0.f) {
+            const float inside = t.f(kApertureIrisRadius) - r;
+            float f = inside * softInverse;
+            f = std::min(std::max(f, 0.f), 1.f);
+            const float ff = f * f;
+            const float s = 3.f - 2.f * f;
+            v = v * (ff * s);
+        }
+
+        return v;
     }
 
     void
@@ -335,7 +362,8 @@ namespace {
                    const ApertureImage& image,
                    int x,
                    int y,
-                   float* out)
+                   float* out,
+                   int outChannels)
     {
         const float ndcScaleX = t.f(kApertureNdcScaleX);
         const float ndcScaleY = t.f(kApertureNdcScaleY);
@@ -491,20 +519,51 @@ namespace {
             applyLayer(dustStrength, sums, values);
         }
 
-        if (t.f(kApertureImageStrength) > 0.f && t.u(kApertureImageWidth) > 0u && !image.empty()) {
+        const bool irisOn = t.u(kApertureIrisOuter) != 0u || t.f(kApertureIrisSoftInverse) > 0.f;
+        if (irisOn) {
             for (int sy = 0; sy < kApertureSamples; ++sy) {
                 for (int sx = 0; sx < kApertureSamples; ++sx) {
                     const int s = sy * kApertureSamples + sx;
-                    values[s] = values[s] * imageIntensity(t, image, nx[sx], ny[sy]);
+                    values[s] = values[s] * irisIntensity(t, nx[sx], ny[sy]);
                 }
             }
         }
 
-        float total = 0.f;
-        for (int s = 0; s < kSamplesPerPixel; ++s) {
-            total = total + values[s];
+        float totals[3] = { 0.f, 0.f, 0.f };
+        int imageChannels = 0;
+        if (t.f(kApertureImageStrength) > 0.f && t.u(kApertureImageWidth) > 0u && !image.empty()) {
+            imageChannels = image.channels;
+            const float rotCos = t.f(kApertureImageRotationCos);
+            const float rotSin = t.f(kApertureImageRotationSin);
+            const bool rotated = rotSin != 0.f || rotCos != 1.f;
+            for (int sy = 0; sy < kApertureSamples; ++sy) {
+                for (int sx = 0; sx < kApertureSamples; ++sx) {
+                    const int s = sy * kApertureSamples + sx;
+                    float ix = nx[sx];
+                    float iy = ny[sy];
+                    if (rotated) {
+                        const float a = rotCos * nx[sx];
+                        const float b = rotSin * ny[sy];
+                        const float c = rotSin * nx[sx];
+                        const float d = rotCos * ny[sy];
+                        ix = a + b;
+                        iy = d - c;
+                    }
+                    for (int c = 0; c < imageChannels; ++c) {
+                        totals[c] = totals[c] + values[s] * imageIntensity(t, image, ix, iy, c);
+                    }
+                }
+            }
+        } else {
+            for (int s = 0; s < kSamplesPerPixel; ++s) {
+                totals[0] = totals[0] + values[s];
+            }
         }
-        *out = total * (1.f / (float)kSamplesPerPixel);
+
+        for (int c = 0; c < outChannels; ++c) {
+            const float total = imageChannels == 3 ? totals[c] : totals[0];
+            out[c] = total * (1.f / (float)kSamplesPerPixel);
+        }
     }
 } // anonymous namespace
 
@@ -512,7 +571,8 @@ std::vector<uint32_t>
 buildApertureTables(const ApertureParams& p,
                     const ApertureFrame& frame,
                     int imageWidth,
-                    int imageHeight)
+                    int imageHeight,
+                    int imageChannels)
 {
     if (frame.width <= 0 || frame.height <= 0) {
         return std::vector<uint32_t>();
@@ -521,7 +581,7 @@ buildApertureTables(const ApertureParams& p,
     const uint32_t gratingCount = p.gratingStrength > 0. ? layerCount(p.gratingDensity, kApertureMaxGratingBars) : 0u;
     const uint32_t scratchesCount = p.scratchesStrength > 0. ? layerCount(p.scratchesDensity, kApertureMaxScratches) : 0u;
     const uint32_t dustCount = p.dustStrength > 0. ? layerCount(p.dustDensity, kApertureMaxDust) : 0u;
-    const bool hasImage = p.imageStrength > 0. && imageWidth > 0 && imageHeight > 0;
+    const bool hasImage = p.imageStrength > 0. && imageWidth > 0 && imageHeight > 0 && (imageChannels == 1 || imageChannels == 3);
 
     const uint32_t bladeOffset = kApertureHeaderWords;
     const uint32_t gratingOffset = bladeOffset + blades * kApertureBladeWords;
@@ -639,8 +699,17 @@ buildApertureTables(const ApertureParams& p,
     }
 
     if (hasImage) {
-        const double invX = 1. / std::max(finiteOr(p.imageSizeX, 0.), 1e-8);
-        const double invY = 1. / std::max(finiteOr(p.imageSizeY, 0.), 1e-8);
+        const double fit = std::max(finiteOr(p.imageFit, 1.), 0.);
+        double sizeX = finiteOr(p.imageSizeX, 0.) * fit;
+        double sizeY = finiteOr(p.imageSizeY, 0.) * fit;
+        if (p.imageFitLongerSide) {
+            const double longer = (double)std::max(imageWidth, imageHeight);
+            sizeY = sizeX * (imageHeight / longer);
+            sizeX = sizeX * (imageWidth / longer);
+        }
+        const double invX = 1. / std::max(sizeX, 1e-8);
+        const double invY = 1. / std::max(sizeY, 1e-8);
+        const double rotation = finiteOr(p.imageRotation, 0.) * kPi / 180.;
         w.setFloat(kApertureImageStrength, finiteOr(p.imageStrength, 0.));
         w.setUint(kApertureImageWidth, (uint32_t)imageWidth);
         w.setUint(kApertureImageHeight, (uint32_t)imageHeight);
@@ -650,6 +719,27 @@ buildApertureTables(const ApertureParams& p,
         w.setFloat(kApertureImageBiasY, 0.5 * imageHeight - 0.5);
         w.setFloat(kApertureImageBlack, finiteOr(p.imageBlack, 0.));
         w.setFloat(kApertureImageWhite, finiteOr(p.imageWhite, 1.));
+        w.setUint(kApertureImageChannels, (uint32_t)imageChannels);
+        w.setFloat(kApertureImageRotationCos, std::cos(rotation));
+        w.setFloat(kApertureImageRotationSin, std::sin(rotation));
+    }
+
+    {
+        const double size = finiteOr(p.irisSize, 1.);
+        const double softness = std::clamp(finiteOr(p.irisSoftness, 0.), 0., 1.);
+        const bool outer = size < 1.;
+        const double radius = std::max(size, 0.);
+        // The edge ramps over one output pixel; a disc no wider than that ramp is a hard step.
+        const double halfRamp = 1. / std::min(frame.width, frame.height);
+        const Edge edge = radius > halfRamp ? makeEdge(radius, halfRamp) : Edge { (float)radius, 0.f };
+        const double softSpan = softness * radius;
+        const double softInverse = softSpan > 0. ? 1. / softSpan : 0.;
+        const bool softOn = softness > 0. && softInverse <= std::numeric_limits<float>::max() && softInverse > 0.;
+        w.setUint(kApertureIrisOuter, outer ? 1u : 0u);
+        w.setFloat(kApertureIrisRadius, radius);
+        w.setFloat(kApertureIrisEdge, edge.edge);
+        w.setFloat(kApertureIrisInvSpan, edge.invSpan);
+        w.setFloat(kApertureIrisSoftInverse, softOn ? softInverse : 0.);
     }
 
     w.setUint(kApertureBladeOffset, bladeOffset);
@@ -660,6 +750,81 @@ buildApertureTables(const ApertureParams& p,
     return words;
 } // buildApertureTables
 
+namespace {
+    bool
+    rasteriseRows(const std::vector<uint32_t>& tables,
+                  const ApertureImage& image,
+                  int y1,
+                  int y2,
+                  float* out,
+                  std::size_t outStride,
+                  int outChannels)
+    {
+        if (tables.empty()) {
+            return true;
+        }
+        if (!apertureTablesValid(tables.data(), tables.size())) {
+            return false;
+        }
+        const Reader t(tables.data());
+        const int width = (int)t.u(kApertureWidth);
+        const int height = (int)t.u(kApertureHeight);
+        const uint32_t imageWidth = t.u(kApertureImageWidth);
+        const uint32_t imageHeight = t.u(kApertureImageHeight);
+        const uint32_t imageChannels = t.u(kApertureImageChannels);
+        const bool hasImageLayer = (uint64_t)imageWidth * imageHeight > 0;
+        if (hasImageLayer && (image.empty() || (uint32_t)image.width != imageWidth || (uint32_t)image.height != imageHeight || (uint32_t)image.channels != imageChannels)) {
+            return false;
+        }
+        if (hasImageLayer && imageChannels > (uint32_t)outChannels && imageChannels != 1u) {
+            return false;
+        }
+        const ApertureImage used = hasImageLayer ? image : ApertureImage();
+        for (int y = std::max(y1, 0); y < std::min(y2, height); ++y) {
+            float* row = out + (std::size_t)(y - y1) * outStride;
+            for (int x = 0; x < width; ++x) {
+                rasterisePixel(t, used, x, y, row + (std::size_t)x * outChannels, outChannels);
+            }
+        }
+
+        return true;
+    }
+
+    bool
+    rasteriseAll(const ApertureParams& params,
+                 const ApertureFrame& frame,
+                 const ApertureImage& image,
+                 float* out,
+                 int outChannels,
+                 int maxThreads,
+                 const std::function<bool()>& aborted)
+    {
+        if (frame.width <= 0 || frame.height <= 0) {
+            return true;
+        }
+        const bool hasImage = !image.empty();
+        const std::vector<uint32_t> tables = buildApertureTables(params, frame, hasImage ? image.width : 0, hasImage ? image.height : 0, hasImage ? image.channels : 1);
+        const std::size_t stride = (std::size_t)frame.width * outChannels;
+        std::atomic<bool> stopped(false);
+        std::atomic<bool> refused(false);
+        parallelForOnGlobalPool(frame.height, maxThreads, [&](int y) {
+            if (stopped.load(std::memory_order_relaxed)) {
+                return;
+            }
+            if (aborted && aborted()) {
+                stopped.store(true, std::memory_order_relaxed);
+
+                return;
+            }
+            if (!rasteriseRows(tables, image, y, y + 1, out + (std::size_t)y * stride, stride, outChannels)) {
+                refused.store(true, std::memory_order_relaxed);
+            }
+        });
+
+        return !stopped.load() && !refused.load();
+    }
+} // anonymous namespace
+
 bool
 rasteriseApertureRows(const std::vector<uint32_t>& tables,
                       const ApertureImage& image,
@@ -668,30 +833,18 @@ rasteriseApertureRows(const std::vector<uint32_t>& tables,
                       float* out,
                       std::size_t outStride)
 {
-    if (tables.empty()) {
-        return true;
-    }
-    if (!apertureTablesValid(tables.data(), tables.size())) {
-        return false;
-    }
-    const Reader t(tables.data());
-    const int width = (int)t.u(kApertureWidth);
-    const int height = (int)t.u(kApertureHeight);
-    const uint32_t imageWidth = t.u(kApertureImageWidth);
-    const uint32_t imageHeight = t.u(kApertureImageHeight);
-    const bool hasImageLayer = (uint64_t)imageWidth * imageHeight > 0;
-    if (hasImageLayer && (image.empty() || (uint32_t)image.width != imageWidth || (uint32_t)image.height != imageHeight)) {
-        return false;
-    }
-    const ApertureImage used = hasImageLayer ? image : ApertureImage();
-    for (int y = std::max(y1, 0); y < std::min(y2, height); ++y) {
-        float* row = out + (std::size_t)(y - y1) * outStride;
-        for (int x = 0; x < width; ++x) {
-            rasterisePixel(t, used, x, y, row + x);
-        }
-    }
+    return rasteriseRows(tables, image, y1, y2, out, outStride, 1);
+}
 
-    return true;
+bool
+rasteriseApertureRowsRgb(const std::vector<uint32_t>& tables,
+                         const ApertureImage& image,
+                         int y1,
+                         int y2,
+                         float* out,
+                         std::size_t outStride)
+{
+    return rasteriseRows(tables, image, y1, y2, out, outStride, 3);
 }
 
 bool
@@ -702,24 +855,18 @@ rasteriseAperture(const ApertureParams& params,
                   int maxThreads,
                   const std::function<bool()>& aborted)
 {
-    if (frame.width <= 0 || frame.height <= 0) {
-        return true;
-    }
-    const std::vector<uint32_t> tables = buildApertureTables(params, frame, image.empty() ? 0 : image.width, image.empty() ? 0 : image.height);
-    std::atomic<bool> stopped(false);
-    parallelForOnGlobalPool(frame.height, maxThreads, [&](int y) {
-        if (stopped.load(std::memory_order_relaxed)) {
-            return;
-        }
-        if (aborted && aborted()) {
-            stopped.store(true, std::memory_order_relaxed);
+    return rasteriseAll(params, frame, image, out, 1, maxThreads, aborted);
+}
 
-            return;
-        }
-        rasteriseApertureRows(tables, image, y, y + 1, out + (std::size_t)y * frame.width, (std::size_t)frame.width);
-    });
-
-    return !stopped.load();
+bool
+rasteriseApertureRgb(const ApertureParams& params,
+                     const ApertureFrame& frame,
+                     const ApertureImage& image,
+                     float* out,
+                     int maxThreads,
+                     const std::function<bool()>& aborted)
+{
+    return rasteriseAll(params, frame, image, out, 3, maxThreads, aborted);
 }
 
 float

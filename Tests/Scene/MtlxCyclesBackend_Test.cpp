@@ -272,7 +272,8 @@ families()
 
 HdMaterialNetwork2
 networkOf(const std::string& nodeDef,
-          const std::map<std::string, VtValue>& values)
+          const std::map<std::string, VtValue>& values,
+          const std::string& surfaceInput = "emission")
 {
     HdMaterialNetwork2 network;
     HdMaterialNode2 surface;
@@ -288,7 +289,7 @@ networkOf(const std::string& nodeDef,
     if (definition && !definition->getActiveOutputs().empty()) {
         output = definition->getActiveOutputs().front()->getName();
     }
-    surface.inputConnections[TfToken("emission")] = { HdMaterialConnection2 { SdfPath("/Mat/N"), TfToken(output) } };
+    surface.inputConnections[TfToken(surfaceInput)] = { HdMaterialConnection2 { SdfPath("/Mat/N"), TfToken(output) } };
     network.nodes[SdfPath("/Mat/Surface")] = surface;
     network.terminals[TfToken("surface")] = HdMaterialConnection2 { SdfPath("/Mat/Surface"), TfToken("out") };
 
@@ -297,9 +298,10 @@ networkOf(const std::string& nodeDef,
 
 MtlxTranslation
 translate(const std::string& nodeDef,
-          const std::map<std::string, VtValue>& values)
+          const std::map<std::string, VtValue>& values,
+          const std::string& surfaceInput = "emission")
 {
-    HdMaterialNetwork2 network = networkOf(nodeDef, values);
+    HdMaterialNetwork2 network = networkOf(nodeDef, values, surfaceInput);
     HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
 
     return MtlxTranslator(*mtlxCyclesBackend(), MtlxLibrary::standard()).translate(&networkInterface);
@@ -1215,22 +1217,29 @@ TEST(MtlxCyclesFidelity, BurleyRoughnessIsReportedAsAnApproximation)
 
 TEST(MtlxCyclesFidelity, NormalMapKeepsBothScalesAndTheAuthoredBasis)
 {
-    const MtlxTranslation uniform = translate("ND_normalmap_float", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) }, { "scale", VtValue(2.f) } });
+    const MtlxTranslation uniform = translate("ND_normalmap_float", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) }, { "scale", VtValue(2.f) } }, "normal");
     ASSERT_TRUE(uniform.translated()) << describe(uniform);
     EXPECT_EQ(1, countNodes(uniform, "cycles_normal_map"));
 
-    const MtlxTranslation unequal = translate("ND_normalmap_vector2", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) }, { "scale", VtValue(GfVec2f(1.f, 2.f)) } });
+    const MtlxTranslation unequal = translate("ND_normalmap_vector2", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) }, { "scale", VtValue(GfVec2f(1.f, 2.f)) } }, "normal");
     ASSERT_TRUE(unequal.translated()) << describe(unequal);
     EXPECT_EQ(0, countNodes(unequal, "cycles_normal_map"));
     EXPECT_GE(countNodes(unequal, "cycles_geometry"), 1);
 
-    const MtlxTranslation equalPair = translate("ND_normalmap_vector2", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) }, { "scale", VtValue(GfVec2f(2.f, 2.f)) } });
+    const MtlxTranslation equalPair = translate("ND_normalmap_vector2", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) }, { "scale", VtValue(GfVec2f(2.f, 2.f)) } }, "normal");
     ASSERT_TRUE(equalPair.translated()) << describe(equalPair);
     EXPECT_EQ(1, countNodes(equalPair, "cycles_normal_map"));
 
-    const MtlxTranslation basis = translateDriven("ND_normalmap_float", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) } }, "tangent", "ND_tangent_vector3", kNoValues);
+    HdMaterialNetwork2 driven = networkOf("ND_normalmap_float", { { "in", VtValue(GfVec3f(0.5f, 0.5f, 1.f)) } }, "normal");
+    HdMaterialNode2 tangent;
+    tangent.nodeTypeId = TfToken("ND_tangent_vector3");
+    driven.nodes[SdfPath("/Mat/A")] = tangent;
+    driven.nodes[SdfPath("/Mat/N")].inputConnections[TfToken("tangent")] = { HdMaterialConnection2 { SdfPath("/Mat/A"), TfToken("out") } };
+    HdMaterialNetwork2Interface drivenInterface(SdfPath("/Mat"), &driven);
+    const MtlxTranslation basis = MtlxTranslator(*mtlxCyclesBackend(), MtlxLibrary::standard()).translate(&drivenInterface);
     ASSERT_TRUE(basis.translated()) << describe(basis);
     EXPECT_EQ(0, countNodes(basis, "cycles_normal_map"));
+    EXPECT_GE(countNodes(basis, "cycles_geometry"), 1);
 }
 
 TEST(MtlxCyclesFidelity, ColouredVdfWeightKeepsEveryChannel)

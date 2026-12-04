@@ -29,7 +29,7 @@ Add the diffraction starburst to LensFlare: the Fraunhofer far field of the star
   - verify: gtest: a 6-blade aperture's spectrum has 6-fold (12 spikes) symmetry within 1% energy per sector; a disc gives the Airy first dark ring at the analytic radius within one texel; identical parameters hit the cache.
   - size: M
 
-- [ ] M468.P1.T2 — Spectral sampler and compositing (CPU)
+- [x] M468.P1.T2 — Spectral sampler and compositing (CPU)
   - files: `Engine/Nodes/Generator/LensFlareStarburst.{h,cpp}`, `Engine/Nodes/Generator/LensFlare.cpp`, `Tests/Native/LensFlareStarburst_Test.cpp`
   - approach: Port `starburst.frag`: per pixel, 2^`starburstSamples` samples from a PCG hash of the pixel and sample index; wavelength uniform in 390–730 nm; position (pixel − light) mapped to texture space by the derived radius × `starburstScale`, jittered in a disc by `starburstBlur`, scaled by λ/560, rotated by a random angle within ±`starburstRotation` weighted by `starburstRotationWeight`; trilinear mip lookup; × vignette × the wavelength's working-space colour (M462) × (560/λ)²; averaged, × intensity, illuminant and tint; added to the ghosts. Multi-threaded by rows.
   - verify: gtest: the result is deterministic; doubling `starburstScale` doubles the first-ring radius within one pixel; `starburstRotation` 0 with blur 0 gives a symmetric pattern about the light; total energy scales linearly with intensity.
@@ -52,3 +52,4 @@ Add the diffraction starburst to LensFlare: the Fraunhofer far field of the star
 ## Decisions
 
 - 2026-11-16 — **Derived sizes, realflare look (user):** no hidden ×10 or /100 factors; defaults tuned to match realflare's default project.
+- 2026-12-04 — **An even blade count gives as many spikes as blades (PM, from implementation).** The far field of an even n-gon is centrosymmetric, so 6 blades give 6 spikes; odd n gives 2n. Tests check six 60° sectors within 0.01 of the energy fraction (square-grid anisotropy is ~2% relative).

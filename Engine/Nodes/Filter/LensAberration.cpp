@@ -88,11 +88,11 @@ apertureBits(const BokehShapeParams& s)
 }
 
 // A traced kernel's key besides its iris and radii, all 0 for any other kernel.
-std::array<uint64_t, 14>
+std::array<uint64_t, 15>
 tracedBits(bool traced,
            const BokehRunCache::TracedKey& k)
 {
-    std::array<uint64_t, 14> bits = {};
+    std::array<uint64_t, 15> bits = {};
     if (!traced) {
         return bits;
     }
@@ -110,7 +110,8 @@ tracedBits(bool traced,
              bitsOf(t.radiusAtInfinityX),
              bitsOf(t.radiusAtInfinityY),
              (uint64_t)(int64_t)t.maxHaloX,
-             (uint64_t)(int64_t)t.maxHaloY };
+             (uint64_t)(int64_t)t.maxHaloY,
+             t.flipInternals ? 1u : 0u };
 
     return bits;
 }

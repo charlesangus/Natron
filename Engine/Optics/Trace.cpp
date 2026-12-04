@@ -396,9 +396,13 @@ namespace Optics {
 
     TraceResult
     TraceSystem::traceSequential(const Ray& ray,
-                                 int wavelengthIndex) const
+                                 int wavelengthIndex,
+                                 const PupilTerms* terms,
+                                 double fieldX,
+                                 double fieldY,
+                                 int channel) const
     {
-        return trace(ray, wavelengthIndex, -1, -1);
+        return trace(ray, wavelengthIndex, -1, -1, terms, fieldX, fieldY, channel);
     }
 
     TraceResult
@@ -407,14 +411,18 @@ namespace Optics {
                             int bounce1,
                             int bounce2) const
     {
-        return trace(ray, wavelengthIndex, bounce1, bounce2);
+        return trace(ray, wavelengthIndex, bounce1, bounce2, nullptr, 0., 0., 1);
     }
 
     TraceResult
     TraceSystem::trace(const Ray& start,
                        int wavelengthIndex,
                        int bounce1,
-                       int bounce2) const
+                       int bounce2,
+                       const PupilTerms* terms,
+                       double fieldX,
+                       double fieldY,
+                       int channel) const
     {
         TraceResult result;
         Ray ray = start;
@@ -461,7 +469,11 @@ namespace Optics {
             return result;
         }
         SurfaceHit image;
-        if (!intersectPlane(ray, _imagePlaneZ, &image)) {
+        double planeZ = _imagePlaneZ;
+        if (terms != nullptr && !terms->neutral()) {
+            planeZ += terms->deltaZAt(result.stopX, result.stopY, fieldX, fieldY, channel);
+        }
+        if (!intersectPlane(ray, planeZ, &image)) {
             return result;
         }
         result.ray.position = image.position;

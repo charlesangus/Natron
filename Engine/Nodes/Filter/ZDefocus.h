@@ -42,6 +42,7 @@
 #include "Engine/Nodes/Filter/BokehKnobs.h"
 #include "Engine/Nodes/Filter/DepthOfField.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
+#include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Filter/TracedLens.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
@@ -190,11 +191,24 @@ enum class ZDefocusCocClass : uint32_t {
 /**
  * @brief One depth slice at a render's scale: its signed circle of confusion in canonical pixels,
  * as DepthOfField::coc() gives it, and its kernel's radii in pixels.
+ *
+ * A capped slice stands for the depths whose circle of confusion is past Max Size: its coc and
+ * radii are the cap's, but a traced lens draws its shape at the relative defocus of trueCoc, the
+ * uncapped circle it stands for, scaled down by shapeScale to the cap.
  **/
 struct ZDefocusSlice {
     double coc = 0.;
     double radiusX = 0.;
     double radiusY = 0.;
+    bool capped = false;
+    double trueCoc = 0.;
+    double shapeScale = 1.;
+
+    /// The circle of confusion a pixel is placed among the slices by and the lens shape is looked up at.
+    double shapeCoc() const WARN_UNUSED_RETURN
+    {
+        return capped ? trueCoc : coc;
+    }
 };
 
 class ZDefocus
@@ -240,17 +254,25 @@ public:
                       double* radiusX,
                       double* radiusY);
 
+    /// How many capped slices a traced lens gets in front of and behind its in-focus one.
+    static constexpr int kCappedSlicesFront = 4;
+    static constexpr int kCappedSlicesBehind = 3;
+
     /**
      * @brief The slices, nearest first, at context's scale: one in focus and the others spread
      * evenly over the circles of confusion in front of it and behind it, in proportion to those
-     * ranges. Empty when no slice blurs at this scale.
+     * ranges. Empty when no slice blurs at this scale. A traced lens whose Max Size caps some
+     * depths' circles adds kCappedSlicesFront and kCappedSlicesBehind capped slices past the
+     * outermost one of each side, spread in relative defocus up to its extreme, so that capped
+     * blurs keep the shape of their true defocus.
      **/
     static std::vector<ZDefocusSlice> slices(const ZDefocusParams& params,
                                              const PassContext& context) WARN_UNUSED_RETURN;
 
     /**
-     * @brief The signed circle of confusion of a pixel at context's scale: dof's, or 0 when its
-     * kernel would leave the pixel unchanged.
+     * @brief The signed circle of confusion of a pixel at context's scale, before Max Size, which
+     * places the pixel among the slices; or 0 when its kernel, at Max Size, would leave the pixel
+     * unchanged.
      **/
     static float pixelCoc(const ZDefocusParams& params,
                           const PassContext& context,
@@ -283,7 +305,7 @@ public:
 
     /**
      * @brief The slice of slices, nearest first, a pixel's gather weighs most, from its
-     * pixelCoc(); 0 when there are no slices.
+     * pixelCoc() placed among the slices' shapeCoc(); 0 when there are no slices.
      **/
     static int sliceOf(const std::vector<ZDefocusSlice>& slices,
                        float coc) WARN_UNUSED_RETURN;
@@ -313,7 +335,8 @@ public:
 
     /**
      * @brief The largest offsets of a traced lens's kernel for a slice of signed circle of
-     * confusion coc and thin-lens radii radiusX and radiusY: where table's reach() puts all but
+     * confusion coc and thin-lens radii radiusX and radiusY, whose radii at infinity are scaled by
+     * infinityScale: where table's reach() puts all but
      * LensTable::kReachTail of the kernel's light. Without a table, the most any table's can be,
      * so that a region found before the lens is traced holds every kernel.
      **/
@@ -323,8 +346,26 @@ public:
                            double coc,
                            double radiusX,
                            double radiusY,
+                           double infinityScale,
                            int* capX,
                            int* capY);
+
+    /**
+     * @brief The runs of a traced lens's kernel for slice in cell (i, j) of lens and channel group
+     * group, whose thin-lens radii are r: drawn at the slice's shapeCoc() and cut to its tracedCaps().
+     * A capped slice is the true defocus's shape scaled to the cap.
+     **/
+    static BokehRunCache::Runs tracedSliceRuns(const ZDefocusParams& params,
+                                               const PassContext& context,
+                                               const LensTrace::LensTable& table,
+                                               const LensAberration& lens,
+                                               BokehRunCache& cache,
+                                               const ZDefocusSlice& slice,
+                                               const std::pair<double, double>& r,
+                                               int group,
+                                               int i,
+                                               int j,
+                                               const std::function<bool()>& cancelled = {}) WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether the GPU records the passes, before any stages' pass: an output other than
@@ -499,6 +540,7 @@ private:
     KnobDoubleWPtr _highlightRolloff;
     KnobChoiceWPtr _output;
     BokehKnobs _bokehKnobs;
+    LensCreativeKnobs _creativeKnobs;
     Optics::ApertureKnobs _apertureKnobs;
     TracedLensKnobs _tracedLensKnobs;
     TracedLensError _lensError;

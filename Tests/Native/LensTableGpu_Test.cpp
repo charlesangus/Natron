@@ -31,6 +31,7 @@
 
 NATRON_NAMESPACE_USING
 using namespace Natron::Optics;
+using Natron::LensTrace::KernelLookup;
 using Natron::LensTrace::LensGridJob;
 using Natron::LensTrace::LensGridPoint;
 using Natron::LensTrace::LensTable;
@@ -53,7 +54,11 @@ const double kMinIoU = 0.98;
 const double kRingTolerance = 1e-3;
 // Of the kernel's radius.
 const double kShiftTolerance = 0.01;
+// Of the larger mesh's extent: a ray on an edge moves the vertices around it by a fraction of a cell.
+const double kLobeMeshTolerance = 0.02;
 const int kIoUGrid = 160;
+// Rays a side of the bake's grid (LensTable.cpp kCoarseGrid).
+const int kBakeGrid = 56;
 
 LensDatabase&
 database()
@@ -122,6 +127,48 @@ outlineIoU(const TracedKernel& a,
     return either ? (double)both / either : 1.;
 }
 
+// A ray within float error of an annulus edge can legitimately land in the neighbouring annulus,
+// so the ring profiles may differ by what one ray is worth there. The profile is the ray count per
+// annulus area, smoothed over the neighbouring annuli 1-2-1 and normalised to mean 1, so one ray
+// crossing between annuli changes annulus b by up to 1 / (passing rays) times the taps' weights over
+// each annulus's area. The passing rays are estimated as the energy times the bake grid's rays
+// inside a stop-sized disc, which is the most the grid can hold, so the allowance is a lower bound.
+double
+oneRayWeight(const TracedKernel& k, int ring, int rings, double* passing)
+{
+    const auto area = [rings](int b) { return ((b + 1.) * (b + 1.) - (double)b * b) / ((double)rings * rings); };
+    const double n = std::max(1., k.energy * 0.25 * 3.14159265358979323846 * kBakeGrid * kBakeGrid);
+    *passing = n;
+    double w = 0.5 / area(ring);
+    if (ring > 0) {
+        w += 0.25 / area(ring - 1);
+    }
+    if (ring + 1 < rings) {
+        w += 0.25 / area(ring + 1);
+    }
+
+    return w / n;
+}
+
+// The mesh vertices of two lookups, as a share of the larger mesh's extent. A vertex that is not
+// a number in either lookup is the lookup's own gap and is left out.
+double
+meshDifference(const KernelLookup& a,
+               const KernelLookup& b)
+{
+    double worst = 0., extent = 1e-12;
+    const int n = 2 * a.meshSize * a.meshSize;
+    for (int i = 0; i < n; ++i) {
+        if (std::isnan(a.mesh[i]) || std::isnan(b.mesh[i])) {
+            continue;
+        }
+        extent = std::max(extent, (double)std::fabs(a.mesh[i]));
+        worst = std::max(worst, (double)std::fabs(a.mesh[i] - b.mesh[i]));
+    }
+
+    return worst / extent;
+}
+
 } // namespace
 
 TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
@@ -188,8 +235,10 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
                     EXPECT_GT(iou, kMinIoU) << where;
                     for (int r = 0; r < TracedKernel::kRings; ++r) {
                         const double d = std::fabs(a.density[r] - b.density[r]);
+                        double passing = 0.;
+                        const double allowed = std::max(kRingTolerance, oneRayWeight(a, r, cpu->profileRings(), &passing));
                         worstRing = std::max(worstRing, d);
-                        EXPECT_LE(d, kRingTolerance) << where << " ring " << r;
+                        EXPECT_LE(d, allowed) << where << " ring " << r << " (about " << passing << " rays, one is worth " << allowed << ")";
                     }
                     const double radius = columnRadius(a);
                     const double shift = std::fabs(a.shift - b.shift) / std::max(radius, 1e-12);
@@ -267,8 +316,10 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
                     EXPECT_GT(iou, kMinIoU) << where;
                     for (int r = 0; r < TracedKernel::kRings; ++r) {
                         const double d = std::fabs(a.density[r] - b.density[r]);
+                        double passing = 0.;
+                        const double allowed = std::max(kRingTolerance, oneRayWeight(a, r, cpu->profileRings(), &passing));
                         worstRing = std::max(worstRing, d);
-                        EXPECT_LE(d, kRingTolerance) << where << " ring " << r;
+                        EXPECT_LE(d, allowed) << where << " ring " << r << " (about " << passing << " rays, one is worth " << allowed << ")";
                     }
                     const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
                     worstShift = std::max(worstShift, shift);
@@ -279,5 +330,150 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
     }
     std::cout << "anamorphic: worst IoU " << worstIoU << ", ring " << worstRing << ", shift " << worstShift
               << " of the radius" << std::endl;
+#endif
+}
+
+// Each pupil term on its own, non-zero, on a radial lens, then several together on the anamorphic
+// lens's 2D table: the device's rays must draw the kernels the CPU's rays draw.
+TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    if (!gpu::lensGridsSupported(vk)) {
+        reportNoGpu("the device has no double-precision shaders");
+
+        return;
+    }
+    const Natron::LensTrace::LensGridTracer tracer
+        = [&vk](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
+              std::string error;
+              const bool traced = gpu::traceLensGrids(vk, job, points, &error, cancelled);
+              EXPECT_TRUE(traced) << error;
+
+              return traced;
+          };
+
+    struct Case {
+        const char* name;
+        const char* path;
+        PupilTerms terms;
+    };
+    std::vector<Case> cases;
+    const char* const triplet = NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx";
+    const auto add = [&](const char* name, const char* path, auto&& set) {
+        Case c { name, path, PupilTerms() };
+        set(c.terms);
+        cases.push_back(c);
+    };
+    add("impression", triplet, [](PupilTerms& t) { t.impression = 0.03; t.impressionPower = 2.; });
+    add("coma", triplet, [](PupilTerms& t) { t.coma = 0.05; });
+    add("astigmatism", triplet, [](PupilTerms& t) { t.astigmatism = 0.05; });
+    add("fieldCurvature", triplet, [](PupilTerms& t) { t.fieldCurvature = 0.05; });
+    add("zonalRipple", triplet, [](PupilTerms& t) { t.zonalRipple = 0.03; t.rippleRings = 3.; });
+    add("lobes", triplet, [](PupilTerms& t) { t.lobes = 0.04; t.lobeCount = 3.; t.lobePower = 3.; t.lobeAngle = 0.4; });
+    add("axialColour", triplet, [](PupilTerms& t) { t.caGreenMagenta = 0.05; t.caRedBlue = 0.03; });
+    add("anamorphic", kAnamorphic, [](PupilTerms& t) { t.coma = 0.03; t.astigmatism = 0.03; t.lobes = 0.02; t.caRedBlue = 0.02; });
+
+    for (const Case& c : cases) {
+        Prescription lens;
+        LensFileError fileError;
+        ASSERT_TRUE(loadLensFile(c.path, &lens, &fileError)) << fileError.text();
+        const bool anamorphic = std::string(c.name) == "anamorphic";
+        LensTableParams p;
+        p.quality = LensTableQuality::Draft;
+        p.fNumber = anamorphic ? 8. : 4.;
+        p.fieldRadiusMm = anamorphic ? 4. : 12.;
+        p.colour = false;
+        p.terms = c.terms;
+        std::string error;
+        const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
+        ASSERT_TRUE(cpu != nullptr) << c.name << ": " << error;
+        const std::shared_ptr<const LensTable> gpu = LensTable::build(lens, catalogue(), p, &error, {}, tracer);
+        ASSERT_TRUE(gpu != nullptr) << c.name << ": " << error;
+        ASSERT_TRUE(gpu->gridsFromTracer()) << c.name;
+        EXPECT_EQ(cpu->failedChief(), gpu->failedChief()) << c.name;
+        EXPECT_EQ(cpu->failedSample(), gpu->failedSample()) << c.name;
+        ASSERT_EQ(cpu->profileRings(), gpu->profileRings()) << c.name;
+
+        const double field[] = { 0., 0.5, 1. };
+        double worstIoU = 1., worstRing = 0., worstShift = 0.;
+        for (double u : cpu->uAxis()) {
+            for (double x : field) {
+                for (double y : field) {
+                    if (!anamorphic && y != 0.) {
+                        continue;
+                    }
+                    for (int ch = 0; ch < 3; ++ch) {
+                        TracedKernel a, b;
+                        if (anamorphic) {
+                            cpu->kernel(u, x, y, ch, &a);
+                            gpu->kernel(u, x, y, ch, &b);
+                        } else {
+                            cpu->kernel(u, x, ch, &a);
+                            gpu->kernel(u, x, ch, &b);
+                        }
+                        const std::string where = std::string(c.name) + " u " + std::to_string(u) + " at (" + std::to_string(x) + ", " + std::to_string(y) + ") channel " + std::to_string(ch);
+                        EXPECT_EQ(a.valid, b.valid) << where;
+                        if (!a.valid || !b.valid) {
+                            continue;
+                        }
+                        const double iou = outlineIoU(a, b);
+                        worstIoU = std::min(worstIoU, iou);
+                        EXPECT_GT(iou, kMinIoU) << where;
+                        for (int r = 0; r < cpu->profileRings(); ++r) {
+                            const double d = std::fabs(a.density[r] - b.density[r]);
+                            double passing = 0.;
+                            const double allowed = std::max(kRingTolerance, oneRayWeight(a, r, cpu->profileRings(), &passing));
+                            worstRing = std::max(worstRing, d);
+                            EXPECT_LE(d, allowed) << where << " ring " << r << " (about " << passing << " rays, one is worth " << allowed << ")";
+                        }
+                        const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
+                        worstShift = std::max(worstShift, shift);
+                        EXPECT_LE(shift, kShiftTolerance) << where;
+                    }
+                }
+            }
+        }
+        std::cout << c.name << ": worst IoU " << worstIoU << ", ring " << worstRing << ", shift " << worstShift << " of the radius" << std::endl;
+
+        if (c.terms.lobes != 0.) {
+            // The lobes' tables are baked from the device's rays too, and a lookup mixes them by the
+            // cell's field angle, so the mixed lookups have to agree at several angles.
+            const double angles[] = { 0., 0.7, 2.1 };
+            const double rhos[] = { 0.5, 1. };
+            double worstMesh = 0., worstLobeShift = 0.;
+            for (double u : cpu->uAxis()) {
+                for (double rho : rhos) {
+                    for (double angle : angles) {
+                        for (int ch = 0; ch < 3; ++ch) {
+                            std::unique_ptr<KernelLookup> a(new KernelLookup()), b(new KernelLookup());
+                            cpu->lookupAtAngle(u, rho, ch, angle, a.get());
+                            gpu->lookupAtAngle(u, rho, ch, angle, b.get());
+                            const std::string where = std::string(c.name) + " lookupAtAngle u " + std::to_string(u) + " rho " + std::to_string(rho) + " angle " + std::to_string(angle) + " channel " + std::to_string(ch);
+                            ASSERT_EQ(a->useMesh, b->useMesh) << where;
+                            if (!a->useMesh) {
+                                continue;
+                            }
+                            ASSERT_EQ(a->meshSize, b->meshSize) << where;
+                            const double mesh = meshDifference(*a, *b);
+                            worstMesh = std::max(worstMesh, mesh);
+                            EXPECT_LE(mesh, kLobeMeshTolerance) << where;
+                            const double radius = std::max(std::hypot(a->a[0], a->a[2]), std::hypot(a->a[1], a->a[3]));
+                            const double shift = std::fabs(a->shift - b->shift) / std::max(radius, 1e-12);
+                            worstLobeShift = std::max(worstLobeShift, shift);
+                            EXPECT_LE(shift, kShiftTolerance) << where;
+                        }
+                    }
+                }
+            }
+            std::cout << c.name << ": lookupAtAngle worst mesh " << worstMesh << " of its extent, shift " << worstLobeShift << " of the radius" << std::endl;
+        }
+    }
 #endif
 }

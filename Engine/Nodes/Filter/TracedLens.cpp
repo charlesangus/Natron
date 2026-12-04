@@ -294,7 +294,7 @@ TracedLensKnobs::read(const KnobReader& reader,
     stages.desqueezed = settings->desqueezed;
 }
 
-void
+bool
 TracedLensKnobs::refresh(KnobHolder* holder,
                          bool imageKernel) const
 {
@@ -330,6 +330,8 @@ TracedLensKnobs::refresh(KnobHolder* holder,
                               kBokehParamSphericalAberration }) {
         enable(name, !traced);
     }
+
+    return traced;
 }
 
 bool
@@ -621,6 +623,7 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     traced.radiusAtInfinityY = stopScale * infY;
     traced.maxHaloX = capX;
     traced.maxHaloY = capY;
+    traced.flipInternals = settings.flipInternals;
 
     const auto build = [&table, &shape, &key, radiusX, radiusY, coverage]() {
         // Some tens of kilobytes of mesh, too much for a pool thread's stack.
@@ -628,7 +631,7 @@ tracedKernelRuns(const LensTrace::LensTable& table,
         if (table.fieldGrid()) {
             table.lookup(key.u, coverage * key.traced.fieldX, coverage * key.traced.fieldY, key.channel, lookup.get());
         } else {
-            table.lookup(key.u, key.rho, key.channel, lookup.get());
+            table.lookupAtAngle(key.u, key.rho, key.channel, std::atan2(key.traced.fieldY, key.traced.fieldX), lookup.get());
         }
         for (double& a : lookup->a) {
             a *= key.stopScale;
@@ -916,6 +919,7 @@ tracedPreviewKernels(const Optics::Prescription& lens,
         traced.radiusAtInfinityY = stopScale * radiusY;
         traced.maxHaloX = maxHalo;
         traced.maxHaloY = maxHalo;
+        traced.flipInternals = preview.settings.flipInternals;
         std::array<BokehKernel, 3> rgb;
         for (int channel = 0; channel < 3; ++channel) {
             if (!colour && (channel != 1)) {
@@ -924,7 +928,7 @@ tracedPreviewKernels(const Optics::Prescription& lens,
             if (table->fieldGrid()) {
                 table->lookup(1., traced.fieldX, traced.fieldY, channel, lookup.get());
             } else {
-                table->lookup(1., field, channel, lookup.get());
+                table->lookupAtAngle(1., field, channel, std::atan2(traced.fieldY, traced.fieldX), lookup.get());
             }
             for (double& a : lookup->a) {
                 a *= stopScale;

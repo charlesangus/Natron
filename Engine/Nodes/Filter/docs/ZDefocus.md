@@ -92,6 +92,76 @@ is fixed. The table is traced while the render waits, and an aborted render stop
 soon after. The passes reserve twice each slice's radius for the traced kernels, which the table
 cannot tell before it is traced; a kernel reaching further may differ at render tile edges.
 
+**Creative aberrations.** With a traced lens the Creative group on the Bokeh page adds aberrations
+the lens does not have, as terms of its pupil. Each term shifts the sensor plane a ray lands on,
+and is measured in millimetres of sensor travel: a few tenths of a millimetre match the
+aberrations of a fast lens (longitudinal spherical aberration of 0.2 to 1 mm, an astigmatic focus
+split of 0.3 to 1 mm at the corner, axial colour of 0.1 to 0.5 mm) and show on strongly blurred
+backgrounds, while a few hundredths change a large bokeh by less than a pixel. A term moves a
+ray's landing point by its value times the ray's slope, about 1 / (2 f-stop), so its size
+relative to the bokeh radius is the value divided by the sensor travel of the blur, the circle of
+confusion in mm times the f-stop: the same term is strongest on small blurs and fast lenses. Because the shift is tied to the focus, every term changes sign across the focal plane, so
+the effect in front of the focus is the mirror of the effect behind it, and it grows with the
+bokeh. At the focal plane a term leaves a small blur of its own, the in-focus residual, in
+proportion to its size in millimetres: its value divided by twice the f-stop, in mm on the sensor,
+which is 0.2 mm for 0.6 mm at f/1.4. Keep terms small where the subject must stay sharp. All
+terms at 0, the default, leave the bokeh exactly as the lens traces it. The terms and the Creative
+Look apply to a traced lens only; the group is disabled under Procedural and the Image kernel.
+
+- `impression` (Impression), in mm, with `impressionPower` (Impression Power, 1 to 8, default 1):
+  a spherical-style term growing as the pupil radius to that power. One sign gives creamy rims
+  behind the focus and bright, harsh rims in front of it, the other the reverse. A low power
+  reshapes the whole disc, a high one only the rim.
+- `coma` (Coma), in mm at the corner: highlights grow a tail pointing away from the centre, the
+  tail growing from nothing on axis. The sign sets the tail's direction.
+- `astigmatism` (Astigmatism), in mm at the corner: the focus along the radius moves by this
+  much while the focus across it stays, so highlights stretch across the radius on one side of the
+  focus and along it on the other, and stay round at the centre.
+- `fieldCurvature` (Field Curvature), in mm at the corner: the focus moves with the distance from
+  the centre. One sign softens the corners, the other the centre.
+- `zonalRipple` (Zonal Ripple), in mm, with `rippleRings` (Ripple Rings, 1 to 12, default 3):
+  rings inside the bokeh, like the layers of an onion, that flip across the focus.
+- `lobes` (Lobes), in mm at the iris edge, with `lobeCount` (Lobe Count, 3 to 8, default 3),
+  `lobePower` (Lobe Power, 1 to 8, default 3) and `lobeAngle` (Lobe Angle, degrees, default 0):
+  rounded many-cornered discs that flip through the focus. A high power keeps the corners at the
+  rim. The lobes sit at the same angle on every highlight in the frame: `lobeAngle` turns
+  them counterclockwise as the image is shown, 0 to the right; at 0 a highlight with three lobes
+  has a corner pointing right and a flat side facing left, behind the focus plane. With an even
+  count the corners swap with the flat sides in front of the focus plane, as they do on a real lens. `lobesFaceCenter` turns the angle
+  towards the frame's centre as the distance from it grows, from `lobeAngle` at the centre to, at
+  the corner, a three-lobed highlight with a corner pointing at the centre and a flat side
+  facing away from it. Lobes bake three spot tables instead of one, so a lens with lobes takes several times
+  as long to trace and about three times the memory.
+- `caGreenMagenta` (CA Green Magenta), in mm: axial colour, green's focus offset from the red and
+  blue pair. Rims turn green on one side of the focus and magenta on the other.
+- `caRedBlue` (CA Red Blue), in mm: red's focus offset from blue's. A colour offset traces red,
+  green and blue apart, as `lensColour` does.
+- `flipInternals` (Flip Internals), off by default: turns each kernel half a turn about its
+  centre, which flips the direction of swirl, coma and cat-eye asymmetry without changing the
+  rest of the bokeh.
+
+`creativeLook` (Creative Look) sets every knob of the group in one undoable step, to these values
+(mm; a term not named is 0, Impression Power 1, Lobe Count 3, Lobe Power 3, Ripple Rings 3 and Flip
+Internals off):
+
+| Look | Values | What it gives |
+| --- | --- | --- |
+| Custom | the knobs as set | the menu after any edit of a knob of the group |
+| Swirl Edges | Coma 0.6, Astigmatism 0.8 | a clean centre, with stretched, turned highlights at the edges |
+| Soap Bubble | Impression -0.6, Impression Power 3 | bright, harsh rims |
+| Creamy | Impression 0.8, Impression Power 1 | soft rims |
+| Trefoil | Lobes 0.8, Lobe Count 3, Lobe Power 3 | rounded three-cornered discs |
+| Onion Rings | Zonal Ripple 0.1, Ripple Rings 4 | rings inside the bokeh that flip across the focus |
+| Vintage Fringe | CA Green Magenta 0.5, CA Red Blue 0.25 | axial colour fringes that change sides across the focus |
+
+Editing any knob of the group afterwards sets the menu back to Custom and keeps the values, so a
+look is a starting point. An undo, redo or project load writes the values without leaving the look.
+
+Max Size keeps the true lens shape: a bokeh larger than `maxSize` is not cut off or cropped. The
+slices past the cap are traced at the true size of the defocus, with every creative term at its
+true strength, and scaled down to the cap, in a few extra slices on each side of the focus. The
+capped bokeh therefore keeps the swirl, rims, lobes and rings the lens would draw, only smaller.
+
 **Lens camera and focus controls.** All but Size Scale, Film Format, Focus Method and Filmback
 Offset apply in every mode; those four act in Lens mode only.
 
@@ -240,7 +310,7 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `focalPlane` | Focal Plane | 1 | The depth in focus, in the Depth Units after the Depth Gain and Depth Bias; disabled under the Filmback Offset method |
 | `depthOfField` | Depth Of Field | 0 | Manual: the width of the sharp slice of depths around the focal plane, at least 0 |
 | `size` | Size | 10 | Manual: the bokeh's diameter infinitely far behind the depth of field, 0 to 500 |
-| `maxSize` | Max Size | 50 | The largest bokeh diameter whatever the depth, 0 to 500; the slices spread over the diameters up to it |
+| `maxSize` | Max Size | 50 | The largest bokeh diameter whatever the depth, 0 to 500; the slices spread over the diameters up to it. A traced lens keeps the shape of the true defocus past it, scaled down to it, in a few extra slices on each side |
 | `nearGain` | Near Gain | 1 | Multiplies the blur in front of the focal plane before Max Size caps it, 0 to 2; 0 leaves the foreground sharp |
 | `farGain` | Far Gain | 1 | Multiplies the blur behind the focal plane before Max Size caps it, 0 to 2; 0 leaves the background sharp |
 | `focalLength` | Focal Length | 50 | Lens: millimetres, 1 to 5000 |
@@ -278,6 +348,22 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `lensLateralCA` | Lens Lateral CA | 0 | Traced lenses: the lens's lateral colour, 0 to 1 |
 | `lensVignetting` | Lens Vignetting | 0 | Traced lenses: the lens's falloff towards the corners on the colour, not the alpha, 0 to 1 |
 | `lensVignettingSpread` | Lens Vignetting Spread | 0 | Traced lenses: pulls the falloff in towards the centre, 0 to 4 |
+| `creativeLook` | Creative Look | Custom | Traced lenses: sets the Creative group to a named look; editing a knob of the group sets Custom |
+| `impression` | Impression | 0 | Traced lenses: rim brightness term, mm of sensor travel; one sign gives creamy rims behind the focus, the other harsh ones |
+| `impressionPower` | Impression Power | 1 | Traced lenses: how Impression grows towards the rim, 1 to 8 |
+| `coma` | Coma | 0 | Traced lenses: tail away from the centre, mm at the corner |
+| `astigmatism` | Astigmatism | 0 | Traced lenses: focus split across and along the radius, mm at the corner |
+| `fieldCurvature` | Field Curvature | 0 | Traced lenses: focus moving with the distance from the centre, mm at the corner |
+| `zonalRipple` | Zonal Ripple | 0 | Traced lenses: rings inside the bokeh, mm |
+| `rippleRings` | Ripple Rings | 3 | Traced lenses: how many rings Zonal Ripple makes, 1 to 12 |
+| `lobes` | Lobes | 0 | Traced lenses: many-cornered discs, mm at the iris edge |
+| `lobeCount` | Lobe Count | 3 | Traced lenses: how many corners Lobes makes, 3 to 8 |
+| `lobePower` | Lobe Power | 3 | Traced lenses: how Lobes grows towards the rim, 1 to 8 |
+| `lobeAngle` | Lobe Angle | 0 | Traced lenses: turns the lobes in the image, degrees counterclockwise, 0 to the right |
+| `lobesFaceCenter` | Lobes Face Center | off | Traced lenses: turns the lobes' angle towards the frame's centre with the distance from it |
+| `caGreenMagenta` | CA Green Magenta | 0 | Traced lenses: axial colour, green's focus offset from red and blue, mm |
+| `caRedBlue` | CA Red Blue | 0 | Traced lenses: axial colour, red's focus offset from blue's, mm |
+| `flipInternals` | Flip Internals | off | Traced lenses: turns each kernel half a turn about its centre |
 | `lensVignettingMode` | Lens Vignetting Mode | Relative | Traced lenses: Relative or Absolute (with the light the iris and stopping down remove) |
 | `lensCoverage` | Lens Coverage | 1 | Lens Aberrations: scales each position's distance from the centre before the traced lens, cat-eye and vignetting read it, 0 to 2 |
 | `highlightThreshold` | Highlight Threshold | 1 | Values above it are highlights |

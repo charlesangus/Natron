@@ -22,9 +22,12 @@
 #include <Python.h>
 // ***** END PYTHON BLOCK *****
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
 
@@ -203,4 +206,134 @@ TEST(LensTable, MirroredLookupsMirrorTheKernel)
             EXPECT_DOUBLE_EQ(r.shift, k.shift);
         }
     }
+}
+
+namespace {
+
+LensTableParams
+tripletParams()
+{
+    LensTableParams p = draft();
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+
+    return p;
+}
+
+} // namespace
+
+TEST(LensTable, NeutralPupilTermsBakeTheSameTable)
+{
+    const Prescription lens = load(kTriplet);
+    const LensTableParams p = tripletParams();
+    LensTableParams q = p;
+    q.terms.impressionPower = 5.;
+    q.terms.rippleRings = 9.;
+    q.terms.lobeCount = 6.;
+    q.terms.lobePower = 2.;
+    q.terms.lobeAngle = 1.;
+    std::shared_ptr<const LensTable> a = build(lens, p);
+    std::shared_ptr<const LensTable> b = build(lens, q);
+    ASSERT_TRUE(a != nullptr);
+    ASSERT_TRUE(b != nullptr);
+    EXPECT_EQ(a->profileRings(), (int)TracedKernel::kRings);
+    EXPECT_EQ(b->profileRings(), a->profileRings());
+    for (double u : { -3., -0.5, 0.5, 0.9 }) {
+        for (double rho : { 0., 0.6, 1. }) {
+            TracedKernel x, y;
+            a->kernel(u, rho, 1, &x);
+            b->kernel(u, rho, 1, &y);
+            ASSERT_TRUE(x.valid && y.valid);
+            for (int i = 0; i < 4; ++i) {
+                EXPECT_EQ(x.a[i], y.a[i]);
+            }
+            EXPECT_EQ(x.shift, y.shift);
+            EXPECT_EQ(x.energy, y.energy);
+            EXPECT_EQ(x.centroid, y.centroid);
+            for (int r = 0; r < TracedKernel::kMaxRings; ++r) {
+                EXPECT_EQ(x.density[r], y.density[r]);
+            }
+            ASSERT_EQ(x.mesh.size(), y.mesh.size());
+            EXPECT_TRUE(x.mesh.empty() || std::memcmp(x.mesh.data(), y.mesh.data(), x.mesh.size() * sizeof(float)) == 0);
+        }
+    }
+}
+
+TEST(LensTable, FieldCurvatureShiftsTheOffAxisSpotOnly)
+{
+    const Prescription lens = load(kTriplet);
+    const LensTableParams p = tripletParams();
+    LensTableParams q = p;
+    q.terms.fieldCurvature = 0.05;
+    std::shared_ptr<const LensTable> a = build(lens, p);
+    std::shared_ptr<const LensTable> b = build(lens, q);
+    ASSERT_TRUE(a != nullptr);
+    ASSERT_TRUE(b != nullptr);
+    std::vector<double> ax, ay, bx, by;
+    ASSERT_TRUE(a->tracePoint(0.5, 0., 1, 16, &ax, &ay));
+    ASSERT_TRUE(b->tracePoint(0.5, 0., 1, 16, &bx, &by));
+    EXPECT_TRUE(ax == bx && ay == by);
+    ASSERT_TRUE(a->tracePoint(0.5, 1., 1, 16, &ax, &ay));
+    ASSERT_TRUE(b->tracePoint(0.5, 1., 1, 16, &bx, &by));
+    ASSERT_EQ(ax.size(), bx.size());
+    double moved = 0.;
+    for (size_t i = 0; i < ax.size(); ++i) {
+        moved = std::max(moved, std::fabs(ax[i] - bx[i]) + std::fabs(ay[i] - by[i]));
+    }
+    EXPECT_GT(moved, 1e-6);
+}
+
+TEST(LensTable, ColourOffsetsBuildPerChannelTables)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    std::shared_ptr<const LensTable> plain = build(lens, p);
+    ASSERT_TRUE(plain != nullptr);
+    EXPECT_FALSE(plain->chromatic());
+    p.terms.caGreenMagenta = 0.05;
+    std::shared_ptr<const LensTable> coloured = build(lens, p);
+    ASSERT_TRUE(coloured != nullptr);
+    EXPECT_TRUE(coloured->chromatic());
+}
+
+// A ripple of amplitude z and one of -z differ by twice the part of the profile the ripple makes,
+// which cancels the lens's own aberration. Each ray's path is moved by the same amount on both
+// sides of focus, but the rays cross over there, so the rings it makes are in opposite phase.
+TEST(LensTable, ZonalRippleRingProfileFlipsAcrossFocus)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = tripletParams();
+    p.fNumber = 16.;
+    p.terms.rippleRings = 3.;
+    std::vector<double> made[2];
+    for (int side = 0; side < 2; ++side) {
+        const double u = side == 0 ? -0.5 : 0.5;
+        std::vector<double> profile[2];
+        for (int sign = 0; sign < 2; ++sign) {
+            p.terms.zonalRipple = sign == 0 ? -0.03 : 0.03;
+            std::shared_ptr<const LensTable> table = build(lens, p);
+            ASSERT_TRUE(table != nullptr);
+            const int n = table->profileRings();
+            EXPECT_GT(n, (int)TracedKernel::kRings);
+            EXPECT_TRUE(n <= (int)TracedKernel::kMaxRings);
+            TracedKernel k;
+            table->kernel(u, 0., 1, &k);
+            ASSERT_TRUE(k.valid);
+            profile[sign].assign(k.density, k.density + n);
+        }
+        ASSERT_EQ(profile[0].size(), profile[1].size());
+        for (size_t b = 0; b < profile[0].size(); ++b) {
+            made[side].push_back(profile[1][b] - profile[0][b]);
+        }
+    }
+    ASSERT_EQ(made[0].size(), made[1].size());
+    double dot = 0., fn = 0., bn = 0.;
+    for (size_t b = 0; b < made[0].size(); ++b) {
+        dot += made[0][b] * made[1][b];
+        fn += made[0][b] * made[0][b];
+        bn += made[1][b] * made[1][b];
+    }
+    ASSERT_GT(fn, 0.);
+    ASSERT_GT(bn, 0.);
+    EXPECT_TRUE(dot / std::sqrt(fn * bn) < -0.3) << dot / std::sqrt(fn * bn);
 }

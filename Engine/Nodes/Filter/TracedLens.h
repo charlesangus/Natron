@@ -91,6 +91,8 @@ struct TracedLensSettings {
     // Feathers the rims' cut over this fraction of the kernel's radius; 0 cuts it hard.
     double clipSoftness = 0.;
     bool clampToLens = false;
+    // Turns each traced kernel half a turn about its centre.
+    bool flipInternals = false;
     // The image stages' amounts, applied after the defocus.
     LensTrace::LensStageAmounts stages;
 };
@@ -122,9 +124,10 @@ public:
 
     /**
      * @brief Enables the knobs that apply under the Lens Model and, with imageKernel, none of
-     * them; with a traced lens, disables the procedural aberrations it replaces.
+     * them; with a traced lens, disables the procedural aberrations it replaces. Returns whether
+     * the lens is traced.
      **/
-    void refresh(KnobHolder* holder,
+    bool refresh(KnobHolder* holder,
                  bool imageKernel) const;
 
     /// Lets the lens browser's previews read the node's settings; see TracedLensPreview.

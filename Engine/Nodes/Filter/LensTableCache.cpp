@@ -127,6 +127,13 @@ namespace LensTrace {
             append(&key, (int)p.quality);
             append(&key, p.spotMeshes);
             append(&key, p.fieldGrid);
+            if (!p.terms.neutral()) {
+                const Optics::PupilTerms& t = p.terms;
+                for (double v : { t.impression, t.impressionPower, t.coma, t.astigmatism, t.fieldCurvature, t.zonalRipple, t.rippleRings, t.lobes, t.lobeCount,
+                                  t.lobePower, t.lobeAngle, t.lobesFaceCenter ? 1. : 0., t.caGreenMagenta, t.caRedBlue }) {
+                    append(&key, v);
+                }
+            }
 
             return key;
         }

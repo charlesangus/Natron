@@ -40,7 +40,10 @@ static const uint kHeaderFocusDistance = 4;
 static const uint kHeaderFocalLength = 5;
 static const uint kHeaderFrontSemi = 6;
 static const uint kHeaderReach = 7;
-static const uint kHeaderWords = 8;
+// The field radius in mm, then the pupil terms as opticsTrace.slang's kOpticsTerm* slots lay them out.
+static const uint kHeaderFieldRadius = 8;
+static const uint kHeaderTerms = 9;
+static const uint kHeaderWords = 9 + kOpticsTermWords;
 
 static const uint kTaskWavelength = 0;
 static const uint kTaskU = 1;
@@ -58,7 +61,12 @@ static const uint kTaskFrontX = 10;
 static const uint kTaskFrontY = 11;
 static const uint kTaskChiefX = 12;
 static const uint kTaskChiefY = 13;
-static const uint kTaskWords = 14;
+// Whether the pupil terms shift this task's sensor plane.
+static const uint kTaskPupil = 14;
+// The colour channel of the pupil terms, which is not the wavelength index when the table is not in
+// colour.
+static const uint kTaskChannel = 15;
+static const uint kTaskWords = 16;
 
 static const uint kSolvedStatus = 0;
 static const uint kSolvedObjX = 1;
@@ -132,6 +140,11 @@ struct Turn
 {
     double cosine;
     double sine;
+    // Channel's pupil terms: whether they apply, the field radius in frame corners and the colour
+    // channel.
+    bool pupil;
+    double field;
+    uint channel;
 };
 
 bool turned(Turn turn)
@@ -159,11 +172,21 @@ bool traceToSensor(double3 origin, double3 direction, uint wavelength, Turn turn
     if (!r.valid || r.direction.z <= 1e-12l) {
         return false;
     }
-    const double t = (header(kHeaderSensorZ) - r.position.z) / r.direction.z;
-    hit.x = r.position.x + t * r.direction.x;
-    hit.y = r.position.y + t * r.direction.y;
     hit.stopX = r.stopX;
     hit.stopY = r.stopY;
+    if (turned(turn)) {
+        const double sx = hit.stopX;
+        const double sy = hit.stopY;
+        hit.stopX = turn.cosine * sx + turn.sine * sy;
+        hit.stopY = -turn.sine * sx + turn.cosine * sy;
+    }
+    double z = header(kHeaderSensorZ);
+    if (turn.pupil) {
+        z = z + opticsPupilDeltaZ(lens, kHeaderTerms, hit.stopX, hit.stopY, turn.field, 0.0l, turn.channel);
+    }
+    const double t = (z - r.position.z) / r.direction.z;
+    hit.x = r.position.x + t * r.direction.x;
+    hit.y = r.position.y + t * r.direction.y;
     hit.blockedLo = r.blockedLo;
     hit.blockedHi = r.blockedHi;
     if (turned(turn)) {
@@ -171,10 +194,6 @@ bool traceToSensor(double3 origin, double3 direction, uint wavelength, Turn turn
         const double py = hit.y;
         hit.x = turn.cosine * px + turn.sine * py;
         hit.y = -turn.sine * px + turn.cosine * py;
-        const double sx = hit.stopX;
-        const double sy = hit.stopY;
-        hit.stopX = turn.cosine * sx + turn.sine * sy;
-        hit.stopY = -turn.sine * sx + turn.cosine * sy;
     }
     return true;
 }
@@ -294,6 +313,9 @@ Turn taskTurn(uint task)
     Turn turn;
     turn.cosine = taskWord(task, kTaskCosine);
     turn.sine = taskWord(task, kTaskSine);
+    turn.pupil = taskWord(task, kTaskPupil) != 0.0l;
+    turn.field = taskWord(task, kTaskHeight) / header(kHeaderFieldRadius);
+    turn.channel = uint(taskWord(task, kTaskChannel));
     return turn;
 }
 

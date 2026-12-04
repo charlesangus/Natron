@@ -776,6 +776,7 @@ Defocus::initializeKnobs()
     _relativeDefocus = relativeKnob;
 
     _bokehKnobs.addLensKnobs(this, page);
+    _creativeKnobs.addKnobs(this, page);
 
     KnobDoublePtr thresholdKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Threshold"));
     thresholdKnob->setName(kDefocusParamHighlightThreshold);
@@ -1060,6 +1061,7 @@ Defocus::readTracedLens(const KnobReader& reader,
                         TracedLensSettings* settings) const
 {
     _tracedLensKnobs.read(reader, settings, pixelAspect);
+    _creativeKnobs.apply(reader, settings);
     LensTrace::LensTableParams& table = settings->table;
     table.focalLengthMm = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
     table.fNumber = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
@@ -1856,6 +1858,7 @@ Defocus::onEffectCreated(bool /*mayCreateFileDialog*/,
 void
 Defocus::onKnobsLoaded()
 {
+    refreshLensKnobs();
     refreshSizeKnobs();
     refreshFilmFormat();
     refreshFocusMethod();
@@ -1869,7 +1872,7 @@ Defocus::onInputChanged(int /*inputNo*/)
 
 bool
 Defocus::knobChanged(KnobI* k,
-                     ValueChangedReasonEnum /*reason*/,
+                     ValueChangedReasonEnum reason,
                      ViewSpec /*view*/,
                      double /*time*/,
                      bool /*originatedFromMainThread*/)
@@ -1894,6 +1897,9 @@ Defocus::knobChanged(KnobI* k,
         }
         refreshFilmFormat();
 
+        return true;
+    }
+    if (_creativeKnobs.knobChanged(k, reason)) {
         return true;
     }
     if (_tracedLensKnobs.knobChanged(k)) {
@@ -1968,7 +1974,8 @@ Defocus::refreshLensKnobs()
 {
     KnobChoicePtr type = _kernelType.lock();
 
-    _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
+    const bool traced = _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
+    _creativeKnobs.refresh(this, traced);
 }
 
 void

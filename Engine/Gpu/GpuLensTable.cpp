@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <span>
@@ -20,9 +21,9 @@ namespace {
     using Natron::LensTrace::LensGridPoint;
 
     // Must match lenstable.slang and opticsTrace.slang.
-    constexpr uint32_t kHeaderWords = 8;
+    constexpr uint32_t kHeaderWords = 22;
     constexpr uint32_t kSurfaceWords = 10;
-    constexpr uint32_t kTaskWords = 14;
+    constexpr uint32_t kTaskWords = 16;
     constexpr uint32_t kSolvedWords = 12;
     constexpr uint32_t kRayWords = 4;
     constexpr uint32_t kFlagWords = 3;
@@ -78,6 +79,11 @@ namespace {
         words[5] = job.focalLengthMm;
         words[6] = job.frontSemiDiameter;
         words[7] = job.reach;
+        const Natron::Optics::PupilTerms& t = job.terms;
+        const double terms[] = { job.fieldRadiusMm, t.impression, t.impressionPower, t.coma, t.astigmatism, t.fieldCurvature, t.zonalRipple,
+                                 t.rippleRings, t.lobes, t.lobeCount, t.lobePower, t.lobeAngle + 3.14159265358979323846, t.caGreenMagenta, t.caRedBlue };
+        static_assert(sizeof(terms) / sizeof(double) == kHeaderWords - 8, "the header's terms follow lenstable.slang's kHeader slots");
+        std::copy(std::begin(terms), std::end(terms), words.begin() + 8);
         for (std::size_t i = 0; i < job.surfaces.size(); ++i) {
             const LensGridJob::Surface& s = job.surfaces[i];
             const std::size_t base = kHeaderWords + i * kSurfaceWords;
@@ -203,6 +209,8 @@ traceLensGrids(GpuRuntime& runtime,
             taskWords[t * kTaskWords + 11] = task.frontY;
             taskWords[t * kTaskWords + 12] = task.chiefX;
             taskWords[t * kTaskWords + 13] = task.chiefY;
+            taskWords[t * kTaskWords + 14] = task.pupil ? 1. : 0.;
+            taskWords[t * kTaskWords + 15] = task.channel;
         }
         s = transfer(runtime, taskBuffer.buffer(), taskWords.data(), count * kTaskWords * sizeof(double), true);
         if (!s) {

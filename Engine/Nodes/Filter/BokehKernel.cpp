@@ -1345,6 +1345,9 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         if (!filled) {
             return BokehKernel();
         }
+        if (traced.flipInternals) {
+            std::reverse(weights.begin(), weights.end());
+        }
         BokehKernel kernel(hx, hy, std::move(weights));
         if (!kernel.normalise()) {
             return BokehKernel();
@@ -1476,6 +1479,9 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
             kept += w;
         }
         *clipped = full > 0. ? std::max(0., 1. - kept / full) : 0.;
+    }
+    if (traced.flipInternals) {
+        std::reverse(weights.begin(), weights.end());
     }
     BokehKernel kernel(cropX, cropY, std::move(weights));
     if (!kernel.normalise()) {

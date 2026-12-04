@@ -27,7 +27,7 @@ STEP_MS = 60
 SCALE_TOLERANCE = 1e-6
 
 try:
-    from PySide6.QtCore import QEvent, Qt
+    from PySide6.QtCore import QEvent, QMetaObject, Qt
     from PySide6.QtGui import QCursor, QKeyEvent
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QLineEdit, QMainWindow
@@ -72,15 +72,34 @@ try:
         QApplication.sendEvent(target, QKeyEvent(QEvent.KeyRelease, key, modifiers, text))
         QApplication.processEvents()
 
-    def text_field():
-        """A plain, editable text field of a node's properties panel."""
-        for w in gt.widgets_of("LineEdit"):
+    _held = []
+
+    def text_field(node):
+        """The name field in the head of node's visible settings panel: a plain, editable text field."""
+        label = node.getLabel()
+        for panel in gt.widgets_of("NodeSettingsPanel"):
             try:
-                if isinstance(w, QLineEdit) and w.isVisible() and w.isEnabled() and not w.isReadOnly():
-                    return w
+                if not panel.isVisible():
+                    continue
+                for w in panel.findChildren(QLineEdit):
+                    if w.isVisible() and w.isEnabled() and not w.isReadOnly() and w.text() == label:
+                        _held.append(panel)
+                        return w
             except RuntimeError:
                 continue
         return None
+
+    def open_panel(node):
+        """Opens node's settings panel; showSelectedNodeSettingsPanel needs it to be the only selection."""
+        gt.close_all_panels()
+        QApplication.processEvents()
+        host.clearSelection()
+        host.selectNode(node, True)
+        QApplication.processEvents()
+        view = first_visible("NodeGraph")
+        if view is not None:
+            QMetaObject.invokeMethod(view, "showSelectedNodeSettingsPanel")
+        QApplication.processEvents()
 
     def steps():
         ok = yield ("until", lambda: first_visible("NodeGraph") is not None, STARTUP_TIMEOUT_S)
@@ -157,11 +176,12 @@ try:
         blur = host.createNode("Blur")
         gt.require(blur is not None, "create Blur", gt.plugin_problem("Blur"))
         yield ("sleep", SETTLE_MS)
+        open_panel(blur)
         field = None
 
         def field_up():
             nonlocal field
-            field = text_field()
+            field = text_field(blur)
             return field is not None
 
         ok = yield ("until", field_up, 10.0)

@@ -26,12 +26,12 @@ Code: project save/load `Engine/Project.h` (`loadProject` ~134, `saveProject` ~2
 
 ## Phase 684.1: Naming and creation
 
-- [ ] M684.P1.T1 — Parse and format take file names
+- [x] M684.P1.T1 — Parse and format take file names
   - files: Engine/Photo/PhotoTakes.h, Engine/Photo/PhotoTakes.cpp (new), Engine/CMakeLists.txt, Tests/PhotoTakes_Test.cpp (new)
   - approach: `TakeName { imagePath; take (empty = main); version }` with `format()` and `parse(path, knownImageNames)`, plus `listTakes(imagePath)` globbing `<image>.*v[0-9]*.ntpz` and grouping into takes with their versions.
   - verify: gtest: round-trips for main and named takes, three-digit and longer versions, dotted image names; invalid take names rejected; listTakes groups a folder of mixed files correctly.
   - size: M
-- [ ] M684.P1.T2 — Create a take from the default template
+- [x] M684.P1.T2 — Create a take from the default template
   - files: Engine/Photo/PhotoTakes.h, Engine/Photo/PhotoTakes.cpp, Engine/Settings.h, Engine/Settings.cpp (preference `photoDefaultTemplate`), Tests/PhotoTakes_Test.cpp
   - approach: `createTake(image, takeName)` loads the template (or builds the built-in default), points its Read nodes whose file is the template's placeholder (or its single Read) at the image, saves `<image>.[take.]v001.ntpz`, and adds the `takes` row.
   - verify: gtest: with no template set, the new take file loads with a Read on the image and a RenderOutput; with a template set, its nodes are present and its Read re-pointed.
@@ -39,12 +39,12 @@ Code: project save/load `Engine/Project.h` (`loadProject` ~134, `saveProject` ~2
 
 ## Phase 684.2: Open and version
 
-- [ ] M684.P2.T1 — Open a take as the project; Save, Version Up and Save As Take
+- [x] M684.P2.T1 — Open a take as the project; Save, Version Up and Save As Take
   - files: Engine/Photo/PhotoTakes.cpp, Engine/AppInstance.h, Engine/AppInstance.cpp, Gui/Gui.cpp or the File menu code, Gui/GuiAppInstance.cpp, Tests/PhotoTakes_Test.cpp
   - approach: `openTake(image, take)` opens the latest version through the existing close-and-load path (so the save prompt for a modified project is the normal one). While the open project is a take, the File menu shows Version Up and Save As Take; Save writes the current version. Each save updates the catalog's `takes.latest_version` and invalidates that take's thumbnail key (consumed by M686). The window title shows image, take and version.
   - verify: gtest at Engine level: open → version up → file v002 exists and is current; save as take `bw` → `bw.v001`; catalog rows match. A GUI script under Xvfb exercises the menu actions.
   - size: L
-- [ ] M684.P2.T2 — Rescan discovers takes on disk
+- [x] M684.P2.T2 — Rescan discovers takes on disk
   - files: Engine/Photo/PhotoCatalog.cpp, Engine/Photo/PhotoTakes.cpp, Tests/PhotoCatalog_Test.cpp
   - approach: Extend M682's `rescan` to run `listTakes` per image and add, update or remove `takes` rows from what is on disk (a take whose files are all gone is removed; its rating stays in the catalog only while it exists).
   - verify: gtest: create v001 and v002 outside the catalog → rescan shows latest v002; delete v002 → latest v001; delete all → the take row is gone.
@@ -56,3 +56,4 @@ Code: project save/load `Engine/Project.h` (`loadProject` ~134, `saveProject` ~2
 
 - 2026-11-30 — Separate versioned sidecar projects with optional take names, explicit Version Up (user).
 - 2026-12-03 — The main take gets a `takes` row with an empty name, so its latest version and thumbnail key are tracked like a named take's.
+- 2026-12-04 — Background app instances after the first get their own `appN` Python namespace (the scratch instance that builds a take from a template clashed with the open project's node names). Gate green (run 47276187896), take-menu GUI script 20/20; File menu screenshot sent to the user.

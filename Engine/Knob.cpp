@@ -4424,18 +4424,17 @@ skipBlanks(const std::string& str,
 }
 
 // Whether expression gives one value at every time given that every knob it reads does: its code
-// names only numbers, operators, a few pure functions and value reads, written
-// <owner>.<knob>.get() or <owner>.<knob>.getValue(<dimension>), of the knobs knobNames and the
-// nodes ownerNames. Anything else, a call or name outside these, may read the time or have side
-// effects, and makes it dependent.
+// names only numbers, operators, keywords and value reads, written <owner>.<knob>.get() or
+// <owner>.<knob>.getValue(<dimension>), of the knobs knobNames and the nodes ownerNames. Anything
+// else makes it dependent, including every call of a bare name: expressions resolve those from
+// __main__ on each call, where a user may rebind or make them stateful.
 static bool
 isExpressionCodeTimeIndependent(const std::string& expression,
                                 bool hasRet,
                                 const std::set<std::string>& knobNames,
                                 const std::set<std::string>& ownerNames)
 {
-    static const std::set<std::string> kPureNames = {
-        "abs", "min", "max", "pow", "sqrt", "sin", "cos",
+    static const std::set<std::string> kKeywordNames = {
         "and", "or", "not", "if", "else", "True", "False", "None"
     };
     static const std::set<std::string> kComponentNames = { "x", "y", "z", "w", "r", "g", "b", "a" };
@@ -4557,7 +4556,7 @@ isExpressionCodeTimeIndependent(const std::string& expression,
                 if ((i < end) && ((expression[i] == '\'') || (expression[i] == '"')) && (chain[0].size() <= 2) && (chain[0].find_first_not_of("rRbBuU") == std::string::npos)) {
                     continue;
                 }
-                if (kPureNames.count(chain[0]) == 0) {
+                if (kKeywordNames.count(chain[0]) == 0) {
                     return false;
                 }
                 continue;
@@ -6690,7 +6689,6 @@ KnobHelper::cloneExpressions(KnobI* other,
                 bool hasRet = other->isExpressionUsingRetVariable(i);
                 if ( !expr.empty() ) {
                     setExpression(i, expr, hasRet, false);
-                    cloneExpressionsResults(other, i, i);
                 }
             }
         } else {
@@ -6703,7 +6701,6 @@ KnobHelper::cloneExpressions(KnobI* other,
             bool hasRet = other->isExpressionUsingRetVariable(otherDimension);
             if ( !expr.empty() ) {
                 setExpression(dimension, expr, hasRet, false);
-                cloneExpressionsResults(other, dimension, otherDimension);
             }
         }
     } catch (...) {
@@ -6728,7 +6725,6 @@ KnobHelper::cloneExpressionsAndCheckIfChanged(KnobI* other,
                 bool hasRet = other->isExpressionUsingRetVariable(i);
                 if ( !expr.empty() && ( (expr != _imp->expressions[i].originalExpression) || (hasRet != _imp->expressions[i].hasRet) ) ) {
                     setExpression(i, expr, hasRet, false);
-                    cloneExpressionsResults(other, i, otherDimension);
                     ret = true;
                 }
             }

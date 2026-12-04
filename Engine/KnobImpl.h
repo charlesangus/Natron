@@ -3007,52 +3007,6 @@ Knob<T>::cloneValuesAndCheckIfChanged(KnobI* other,
     return false;
 }
 
-template <typename T>
-void
-Knob<T>::cloneExpressionsResults(KnobI* other,
-                                 int dimension,
-                                 int otherDimension)
-{
-    assert( (dimension == otherDimension) || (dimension != -1) );
-    Knob<T>* otherKnob = dynamic_cast<Knob<T>* >(other);
-
-    //Only clone expr results of the same type
-    if (!otherKnob) {
-        return;
-    }
-    if (dimension == -1) {
-        int dimMin = std::min( getDimension(), other->getDimension() );
-        for (int i = 0; i < dimMin; ++i) {
-            cloneDimensionExpressionResults(otherKnob, i, i);
-        }
-    } else {
-        if (otherDimension == -1) {
-            otherDimension = dimension;
-        }
-        cloneDimensionExpressionResults(otherKnob, dimension, otherDimension);
-    }
-}
-
-template <typename T>
-void
-Knob<T>::cloneDimensionExpressionResults(Knob<T>* other,
-                                         int dimension,
-                                         int otherDimension)
-{
-    FrameValueMap results;
-    ContextValueMap contextResults;
-    // Results of another expression are not this one's; a clone is classified from its own text.
-    if (getExpression(dimension) == other->getExpression(otherDimension)) {
-        other->getExpressionResults(otherDimension, results);
-        other->getExpressionContextResults(otherDimension, contextResults);
-    }
-    QWriteLocker k(&_exprResMutex);
-    _exprRes[dimension] = results;
-    _exprCtxRes[dimension] = contextResults;
-    ++_exprResGenerations[dimension];
-    _exprTimeIndependence[dimension] = kExprTimeIndependenceUnknown;
-}
-
 template<typename T>
 void
 Knob<T>::clone(KnobI* other,

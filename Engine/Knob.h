@@ -2732,10 +2732,6 @@ protected:
     void cloneExpressions(KnobI* other, int dimension = -1, int otherDimension = -1);
     bool cloneExpressionsAndCheckIfChanged(KnobI* other, int dimension = -1, int otherDimension = -1);
 
-    virtual void cloneExpressionsResults(KnobI* /*other*/,
-                                         int /*dimension = -1*/,
-                                         int /*otherDimension = -1*/) {}
-
     void cloneOneCurve(KnobI* other, int offset, const RangeD* range, int dimension, int otherDimension);
     bool cloneOneCurveAndCheckIfChanged(KnobI* other, bool updateGui, int dimension, int otherDimension);
 
@@ -3132,22 +3128,6 @@ public:
     T getDisplayMinimum(int dimension = 0) const;
     T getDisplayMaximum(int dimension = 0) const;
 
-    void getExpressionResults(int dim,
-                              FrameValueMap& map)
-    {
-        QReadLocker k(&_exprResMutex);
-
-        map = _exprRes[dim];
-    }
-
-    void getExpressionContextResults(int dim,
-                                     ContextValueMap& map)
-    {
-        QReadLocker k(&_exprResMutex);
-
-        map = _exprCtxRes[dim];
-    }
-
     T getValueFromMasterAt(double time, ViewSpec view, int dimension, KnobI* master);
     T getValueFromMaster(ViewSpec view, int dimension, KnobI* master, bool clamp);
 
@@ -3192,8 +3172,6 @@ private:
     void cloneValues(KnobI* other, int dimension, int otherDimension);
 
     bool cloneValuesAndCheckIfChanged(KnobI* other, int dimension, int otherDimension);
-
-    virtual void cloneExpressionsResults(KnobI* other, int dimension = -1, int otherDimension = -1) OVERRIDE FINAL;
 
     void valueToVariant(const T & v, Variant* vari);
 
@@ -3253,8 +3231,6 @@ private:
      **/
     void storeExpressionResult(int dimension, double time, ViewIdx view, bool byContext, U64 contextKey,
                                const T& value, U64 generation, bool timeIndependent);
-
-    void cloneDimensionExpressionResults(Knob<T>* other, int dimension, int otherDimension);
 
     // _exprResMutex held.
     bool findExpressionResultLocked(int dimension, double time, ViewIdx view, bool byContext, U64 contextKey,

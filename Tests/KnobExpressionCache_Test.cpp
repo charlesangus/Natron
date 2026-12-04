@@ -150,7 +150,7 @@ TEST_F(KnobExpressionCacheTest, ClassifiesTimeIndependence)
 
     EXPECT_TRUE(classify("2*3"));
     EXPECT_TRUE(classify("thisNode.mix.get()*2"));
-    EXPECT_TRUE(classify("min(abs(-thisNode.mix.getValue(0)), 3) + sqrt(4.) * 1e-3"));
+    EXPECT_TRUE(classify("-thisNode.mix.getValue(0) * 1e-3 + 2 * 3"));
     NodePtr other = createNamedNode(getApp(), kGradePluginID, "Other");
     ASSERT_TRUE(other != nullptr);
     EXPECT_TRUE(classify("Other.mix.get() if thisNode.mix.get() > 0 else 1"));
@@ -158,6 +158,8 @@ TEST_F(KnobExpressionCacheTest, ClassifiesTimeIndependence)
     EXPECT_FALSE(classify("frame*2"));
     EXPECT_FALSE(classify("time*2"));
     EXPECT_FALSE(classify("random()"));
+    EXPECT_FALSE(classify("min(1, 2)"));
+    EXPECT_FALSE(classify("sqrt(4.)"));
     EXPECT_FALSE(classify("view + 1"));
     EXPECT_FALSE(classify("thisNode.mix.getValueAtTime(1)"));
     EXPECT_FALSE(classify("int(thisNode.metadata('exr/tag', 1) or 0)"));
@@ -179,6 +181,43 @@ TEST_F(KnobExpressionCacheTest, ClassifiesTimeIndependence)
 
     offset->clearExpression(0, true);
     EXPECT_FALSE(offset->isExpressionTimeIndependent(0));
+}
+
+// A call of a bare name resolves from __main__ on every read, so rebinding it changes the value
+// at times the cache would otherwise answer for.
+TEST_F(KnobExpressionCacheTest, GlobalFunctionCallIsTimeDependent)
+{
+    makeHolder(0.25);
+    run("def expressionCacheTestFn(x):\n    return 3.\n");
+    ASSERT_NO_THROW(offset->setExpression(0, "expressionCacheTestFn(1)", false, true));
+    EXPECT_FALSE(offset->isExpressionTimeIndependent(0));
+    EXPECT_DOUBLE_EQ(3., readAt(offset, 1.));
+
+    run("expressionCacheTestFn = lambda x: 7.");
+    EXPECT_DOUBLE_EQ(7., readAt(offset, 2.));
+}
+
+// A clone evaluates under its own holder: the source's kept result, which names its own node's
+// knobs, never answers for it.
+TEST_F(KnobExpressionCacheTest, CloneDoesNotCopyKeptResults)
+{
+    makeHolder(0.25);
+    NodePtr other = createNamedNode(getApp(), kGradePluginID, "Destination");
+    ASSERT_TRUE(other != nullptr);
+    KnobDoubleBasePtr otherOffset = doubleKnob(other, "offset");
+    KnobDoubleBasePtr otherMix = doubleKnob(other, "mix");
+    ASSERT_TRUE(otherOffset != nullptr);
+    ASSERT_TRUE(otherMix != nullptr);
+    otherMix->setValue(0.75, ViewSpec::all(), 0);
+
+    ASSERT_NO_THROW(offset->setExpression(0, "thisNode.mix.get() * 2", false, true));
+    ASSERT_TRUE(offset->isExpressionTimeIndependent(0));
+    EXPECT_DOUBLE_EQ(0.5, readAt(offset, 1.));
+
+    otherOffset->clone(static_cast<KnobI*>(offset.get()));
+    EXPECT_DOUBLE_EQ(1.5, readAt(otherOffset, 1.));
+    EXPECT_DOUBLE_EQ(1.5, readAt(otherOffset, 9.));
+    EXPECT_DOUBLE_EQ(0.5, readAt(offset, 9.));
 }
 
 // A knob read that already reads something else, here an expression of its own, is not static.

@@ -28,10 +28,13 @@ state into every member (`adoptLinkGroupState` Knob.cpp:5968-6016).
 - An expression classified time-independent (`Expr::timeIndependent`, set by
   `refreshExpressionTimeIndependence`) keeps its one result per view under a fixed key that no
   read time can equal, so every frame is served by it. The classification holds when the code
-  reads only numbers, a few pure functions and the values of knobs of other nodes or its own node
-  that are not animated, have no expression and read nothing outside themselves. It is redone
+  reads only numbers, operators, keywords and the values of knobs of other nodes or its own node
+  that are not animated, have no expression and read nothing outside themselves. Any call of a bare name, builtin or user
+  function alike, makes it dependent, since expressions resolve those from `__main__` on each call. It is redone
   when the expression is set and before the results of a knob's listeners are cleared after a
   value change, so a knob read becoming animated makes the next read evaluate per time.
+- Cloning a knob copies its expression text and never its results or classification: names such
+  as `thisNode` bind to the holder, so the destination evaluates and classifies on its own.
 - A lookup takes `_exprResMutex` shared; a clear, a store or a classification takes it exclusive.
   It is a leaf lock: nothing is acquired and no expression runs while it is held, and the
   evaluation runs between the lookup and the store with the generation read at the lookup.

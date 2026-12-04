@@ -21,6 +21,10 @@
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
 set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoRenderTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h TestOfxPluginPath.h TestRetiredOfxIds.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h)
+list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
+list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
+list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
+list(APPEND Tests_HEADERS DeepTestSamples.h)
 set(Tests_SOURCES
     google-test/src/gtest-all.cc
     google-mock/src/gmock-all.cc
@@ -49,18 +53,28 @@ set(Tests_SOURCES
     DataKindGroup_Test.cpp
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
+    DeepBlur_Test.cpp
     DeepChannelNodes_Test.cpp
+    DeepChannelMerge_Test.cpp
+    DeepColorNodes_Test.cpp
     DeepExpressionEvaluator_Test.cpp
     DeepCompaction_Test.cpp
     DeepFlatten_Test.cpp
+    DeepHueMatrixLookup_Test.cpp
+    DeepHoldoutOutputs_Test.cpp
     DeepImage_Test.cpp
     DeepImageCache_Test.cpp
+    DeepInfo_Test.cpp
     DeepLayers_Test.cpp
+    DeepMattesAndNoise_Test.cpp
     DeepNodes_Test.cpp
     DeepPipeline_Test.cpp
     DeepPixelOps_Test.cpp
     DeepReadWrite_Test.cpp
     DeepRenderPipeline_Test.cpp
+    DeepSample_Test.cpp
+    DeepTransform_Test.cpp
+    DeepWorldSampleTools_Test.cpp
     DefaultChannelSet_Test.cpp
     ExpressionFrameVarying_Test.cpp
     FileSystemModel_Test.cpp
@@ -138,6 +152,9 @@ set(Tests_SOURCES
     KnobShuffleMap_Test.cpp
     KnobContentHash_Test.cpp
     KnobDriver_Test.cpp
+    KnobExpressionCache_Test.cpp
+    KnobExpressionCall_Test.cpp
+    KnobExpressionSiblings_Test.cpp
     KnobLinkGroup_Test.cpp
     KnobNoOpWrite_Test.cpp
     KnobSetValueAtTime_Test.cpp
@@ -418,6 +435,7 @@ set(GuiTests_SOURCES
     ComboBox_Test.cpp
     CurveTangentJoin_Test.cpp
     CurveWeightedTangent_Test.cpp
+    DeepMenuIcons_Test.cpp
     DisplayLegendColour_Test.cpp
     EdgeGeometry_Test.cpp
     EdgeNearbyGrab_Test.cpp

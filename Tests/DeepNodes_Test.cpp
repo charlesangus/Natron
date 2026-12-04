@@ -799,13 +799,14 @@ TEST_F(DeepNodesTest, AllThreeNodesAreRegisteredAndInstantiable)
     EXPECT_TRUE(fromImage->getEffectInstance()->isInputOptional(1));
     EXPECT_EQ("Z", fromImage->getEffectInstance()->getInputLabel(1));
 
-    // All three sit in the same menu as DeepRead and DeepWrite.
     NodePtr nodes[3] = { merge, toImage, fromImage };
+    const char* const submenus[3] = { "Merge", "Utility", "Utility" };
     for (int i = 0; i < 3; ++i) {
         std::list<std::string> grouping;
         nodes[i]->getEffectInstance()->getPluginGrouping(&grouping);
-        ASSERT_EQ((std::size_t)1, grouping.size());
+        ASSERT_EQ((std::size_t)2, grouping.size());
         EXPECT_EQ(PLUGIN_GROUP_DEEP, grouping.front());
+        EXPECT_EQ(submenus[i], grouping.back());
     }
 
     // The kinds they declare are what decides which edges the graph accepts.
@@ -1359,8 +1360,9 @@ TEST_F(DeepNodesTest, DeepRecolorGivesSamplesTheColourImagesColourAndSharesWhatI
     {
         std::list<std::string> grouping;
         recolor->getEffectInstance()->getPluginGrouping(&grouping);
-        ASSERT_EQ((std::size_t)1, grouping.size());
+        ASSERT_EQ((std::size_t)2, grouping.size());
         EXPECT_EQ(PLUGIN_GROUP_DEEP, grouping.front());
+        EXPECT_EQ("Color", grouping.back());
     }
     EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, recolor->canConnectInput(color, 0));
     EXPECT_EQ(Node::eCanConnectInput_incompatibleDataKind, recolor->canConnectInput(source, 1));
@@ -1597,8 +1599,9 @@ TEST_F(DeepNodesTest, DeepCropIsRegisteredAndInstantiable)
 
     std::list<std::string> grouping;
     crop->getEffectInstance()->getPluginGrouping(&grouping);
-    ASSERT_EQ((std::size_t)1, grouping.size());
+    ASSERT_EQ((std::size_t)2, grouping.size());
     EXPECT_EQ(PLUGIN_GROUP_DEEP, grouping.front());
+    EXPECT_EQ("Transform", grouping.back());
 
     NodePtr imageSource = createImageSource(0);
     ASSERT_TRUE(imageSource != NULL);
@@ -1882,8 +1885,9 @@ TEST_F(DeepNodesTest, DeepReformatIsRegisteredAndInstantiable)
 
     std::list<std::string> grouping;
     reformat->getEffectInstance()->getPluginGrouping(&grouping);
-    ASSERT_EQ((std::size_t)1, grouping.size());
+    ASSERT_EQ((std::size_t)2, grouping.size());
     EXPECT_EQ(PLUGIN_GROUP_DEEP, grouping.front());
+    EXPECT_EQ("Transform", grouping.back());
 
     NodePtr imageSource = createImageSource(0);
     ASSERT_TRUE(imageSource != NULL);
@@ -2186,8 +2190,9 @@ TEST_F(DeepNodesTest, DeepExpressionIsRegisteredAndInstantiable)
 
     std::list<std::string> grouping;
     expression->getEffectInstance()->getPluginGrouping(&grouping);
-    ASSERT_EQ((std::size_t)1, grouping.size());
+    ASSERT_EQ((std::size_t)2, grouping.size());
     EXPECT_EQ(PLUGIN_GROUP_DEEP, grouping.front());
+    EXPECT_EQ("Color", grouping.back());
 
     static const char* const knobNames[] = { "expression0", "expression1", "expression2", "expression3", "expressionZ", "expressionZBack" };
     static const char* const knobLabels[] = { "R", "G", "B", "A", "Z", "ZBack" };

@@ -1385,7 +1385,7 @@ public:
     void disconnect(const QString& dst);
 
     /**
-     * @brief dst's effective source (the node's Shuffle::getEffectiveSource), in the same
+     * @brief dst's effective source (ShuffleMapHolder::getEffectiveSource), in the same
      * syntax connect() takes: by channel name, or by index when the source slot has no channel
      * of that index (e.g. "in2.#3" once in2 is None). Never an empty string. Raises ValueError
      * when dst does not resolve.

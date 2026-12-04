@@ -463,7 +463,7 @@ future core work has solid ground to build on.
 | M472 | GPU Raster Pipelines | done | - | | E5 |  | | [M472-gpu-raster-pipelines.md](PLAN/MILESTONES/M472-gpu-raster-pipelines.md) |
 | M466 | LensFlare Ghost Tracing | done | M462, M463, M464, M465 | | E24 | F31 | | [M466-lensflare-ghost-tracing.md](PLAN/MILESTONES/M466-lensflare-ghost-tracing.md) |
 | M467 | LensFlare GPU Ghosts | todo | M466, M472 |  | E24 | F31 | | [M467-lensflare-gpu-ghosts.md](PLAN/MILESTONES/M467-lensflare-gpu-ghosts.md) |
-| M468 | LensFlare Starburst | todo | M464, M465, M466 |  | E24 | F31 | | [M468-lensflare-starburst.md](PLAN/MILESTONES/M468-lensflare-starburst.md) |
+| M468 | LensFlare Starburst | doing | M464, M465, M466 | natron-executor-6 | E24 | F31 | | [M468-lensflare-starburst.md](PLAN/MILESTONES/M468-lensflare-starburst.md) |
 | M469 | LensFlare Layers And Diagram | todo | M466, M468 |  | E24 | F31 | | [M469-lensflare-layers-and-diagram.md](PLAN/MILESTONES/M469-lensflare-layers-and-diagram.md) |
 | M470 | LensFlare From USD Lights | todo | M466, M468 |  | E24 | F31 | | [M470-lensflare-from-usd-lights.md](PLAN/MILESTONES/M470-lensflare-from-usd-lights.md) |
 | M471 | Lens Browser Previews | todo | M463, M466, M467, M468 |  | E24 | F31 | | [M471-lens-browser-previews.md](PLAN/MILESTONES/M471-lens-browser-previews.md) |
@@ -739,7 +739,7 @@ future core work has solid ground to build on.
 | M655 | Geometry Submenus And Node Icons | todo | M520 |  | E10 | F44 | | [M655-geometry-submenus-and-node-icons.md](PLAN/MILESTONES/M655-geometry-submenus-and-node-icons.md) |
 | M656 | Toolbar Context Modes | todo | M655 |  | E10 | F44 | | [M656-toolbar-context-modes.md](PLAN/MILESTONES/M656-toolbar-context-modes.md) |
 | M657 | Node Graph Creation Flow | done | - | | E10 | F44 | | [M657-node-graph-creation-flow.md](PLAN/MILESTONES/M657-node-graph-creation-flow.md) |
-| M658 | Double-Click Panel Fallback | todo | - |  | E10 | F44 | | [M658-double-click-panel-fallback.md](PLAN/MILESTONES/M658-double-click-panel-fallback.md) |
+| M658 | Double-Click Panel Fallback | doing | - | natron-executor-6 | E10 | F44 | | [M658-double-click-panel-fallback.md](PLAN/MILESTONES/M658-double-click-panel-fallback.md) |
 | M659 | Look-Through Navigation Handoff | todo | - |  | E28 | F44 | | [M659-look-through-navigation-handoff.md](PLAN/MILESTONES/M659-look-through-navigation-handoff.md) |
 | M660 | Scene Graph Unfold One Level | todo | - |  | E9 | F44 | | [M660-scene-graph-unfold-one-level.md](PLAN/MILESTONES/M660-scene-graph-unfold-one-level.md) |
 | M661 | Forced Geometry Draw States | todo | M481 |  | E9 | F44 | | [M661-forced-geometry-draw-states.md](PLAN/MILESTONES/M661-forced-geometry-draw-states.md) |

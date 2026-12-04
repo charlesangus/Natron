@@ -36,6 +36,7 @@
 #include <functional>
 #include <limits>
 #include <list>
+#include <map>
 #include <memory>
 #include <new>
 #include <string>
@@ -2415,4 +2416,196 @@ TEST_F(NativeZDefocusTest, CreativeLooksSetTheirValuesAndEditingSetsCustom)
     const Optics::PupilTerms edited = effect->getParams(kTime, ViewIdx(0)).traced.table.terms;
     EXPECT_EQ(0.01, edited.coma);
     EXPECT_EQ(swirl.astigmatism, edited.astigmatism) << "the other values stay";
+}
+
+namespace {
+
+// A kernel as pixel weights, keyed by offset from its centre.
+typedef std::map<std::pair<int, int>, double> DenseKernel;
+
+DenseKernel
+denseKernel(const std::vector<BokehRun>& runs)
+{
+    DenseKernel dense;
+
+    for (const BokehRun& run : runs) {
+        for (int k = 0; k < run.length; ++k) {
+            dense[std::make_pair(run.dx0 + k, run.dy)] += run.weight;
+        }
+    }
+
+    return dense;
+}
+
+double
+kernelDistance(const DenseKernel& a,
+               const DenseKernel& b)
+{
+    double sum = 0.;
+
+    for (const auto& entry : a) {
+        const auto found = b.find(entry.first);
+        sum += std::fabs(entry.second - (found != b.end() ? found->second : 0.));
+    }
+    for (const auto& entry : b) {
+        if (a.find(entry.first) == a.end()) {
+            sum += entry.second;
+        }
+    }
+
+    return sum;
+}
+
+DenseKernel
+pointReflected(const DenseKernel& kernel)
+{
+    DenseKernel out;
+
+    for (const auto& entry : kernel) {
+        out[std::make_pair(-entry.first.first, -entry.first.second)] = entry.second;
+    }
+
+    return out;
+}
+
+// The Double-Gauss's kernel at cell (i, j) of a 400 x 300 format, in front of the focus, for a
+// Draft table baked with terms; group is the colour channel when the table traces colour.
+DenseKernel
+creativeKernel(const Optics::PupilTerms& terms,
+               bool flipInternals,
+               int group,
+               int i,
+               int j)
+{
+    Optics::Prescription lens;
+    std::string error;
+    EXPECT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    EXPECT_FALSE(catalogue.glasses().empty()) << catalogueError;
+
+    LensTrace::LensTableParams p;
+    p.focalLengthMm = 50.;
+    p.fNumber = 2.;
+    p.focusDistanceMm = 5000.;
+    p.fieldRadiusMm = 20.;
+    p.colour = true;
+    p.quality = LensTrace::LensTableQuality::Draft;
+    p.terms = terms;
+    std::string buildError;
+    const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
+    EXPECT_TRUE(table != nullptr) << buildError;
+    if (!table) {
+        return DenseKernel();
+    }
+
+    LensAberrationParams params;
+    params.perCell = true;
+    params.cellSize = kLensCellSize;
+    params.coverage = 1.;
+    const RectI format(0, 0, 400, 300);
+    const LensAberration cells(params, format, 1., 1., 1.);
+    TracedLensSettings settings {};
+    settings.flipInternals = flipInternals;
+    const BokehShapeParams shape {};
+    BokehRunCache cache;
+    const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, -0.5, 8., 8., 16., 16., 40, 40, group, i, j);
+    EXPECT_TRUE(bool(runs));
+
+    return runs ? denseKernel(*runs) : DenseKernel();
+}
+
+} // namespace
+
+TEST_F(NativeZDefocusTest, CreativeChromaticOffsetsChangeTheRimsOfTheirChannels)
+{
+    const int cornerI = 8;
+    const Optics::PupilTerms neutral;
+    const DenseKernel red0 = creativeKernel(neutral, false, 0, cornerI, 0);
+    const DenseKernel green0 = creativeKernel(neutral, false, 1, cornerI, 0);
+    const DenseKernel blue0 = creativeKernel(neutral, false, 2, cornerI, 0);
+    ASSERT_FALSE(red0.empty());
+    ASSERT_FALSE(green0.empty());
+    ASSERT_FALSE(blue0.empty());
+
+    Optics::PupilTerms redBlue;
+    redBlue.caRedBlue = 0.05;
+    const DenseKernel red = creativeKernel(redBlue, false, 0, cornerI, 0);
+    const DenseKernel green = creativeKernel(redBlue, false, 1, cornerI, 0);
+    const DenseKernel blue = creativeKernel(redBlue, false, 2, cornerI, 0);
+    const double redShift = kernelDistance(red, red0);
+    const double blueShift = kernelDistance(blue, blue0);
+    EXPECT_GT(redShift, 1e-2) << "red's rim moves with CA Red Blue";
+    EXPECT_GT(blueShift, 1e-2) << "blue's rim moves the other way";
+    EXPECT_GT(kernelDistance(red, blue), kernelDistance(red0, blue0) + 1e-2) << "the red and blue outlines differ more than the lens's own colour makes them";
+    EXPECT_LT(kernelDistance(green, green0), 0.25 * std::min(redShift, blueShift)) << "green keeps its rim";
+
+    Optics::PupilTerms greenMagenta;
+    greenMagenta.caGreenMagenta = 0.05;
+    const DenseKernel greenShifted = creativeKernel(greenMagenta, false, 1, cornerI, 0);
+    const DenseKernel redKept = creativeKernel(greenMagenta, false, 0, cornerI, 0);
+    const double greenShift = kernelDistance(greenShifted, green0);
+    EXPECT_GT(greenShift, 1e-2) << "green's rim moves with CA Green Magenta";
+    EXPECT_LT(kernelDistance(redKept, red0), 0.25 * greenShift) << "red and blue keep theirs";
+}
+
+TEST_F(NativeZDefocusTest, CreativeLobeAngleRotatesTheLobePattern)
+{
+    const auto lobed = [](double degrees) {
+        Optics::PupilTerms terms;
+        terms.lobes = 0.05;
+        terms.lobeCount = 3.;
+        terms.lobePower = 3.;
+        terms.lobeAngle = degrees * 3.14159265358979323846 / 180.;
+
+        return terms;
+    };
+    const DenseKernel base = creativeKernel(lobed(20.), false, 1, 0, 0);
+    const DenseKernel sixty = creativeKernel(lobed(80.), false, 1, 0, 0);
+    const DenseKernel oneTwenty = creativeKernel(lobed(140.), false, 1, 0, 0);
+    ASSERT_FALSE(base.empty());
+
+    const double halfTurn = kernelDistance(base, sixty);
+    const double fullPeriod = kernelDistance(base, oneTwenty);
+    EXPECT_GT(halfTurn, 5e-2) << "60 degrees puts a lobe where there was a gap";
+    EXPECT_LT(fullPeriod, 0.25 * halfTurn) << "120 degrees is the pattern's period for 3 lobes";
+}
+
+TEST_F(NativeZDefocusTest, CreativeLobesFaceTheCentreAtTheCorner)
+{
+    const double pi = 3.14159265358979323846;
+    Optics::PupilTerms facing;
+    facing.lobes = 0.05;
+    facing.lobeAngle = 0.7;
+    facing.lobesFaceCenter = true;
+    Optics::PupilTerms toCentre = facing;
+    toCentre.lobesFaceCenter = false;
+    toCentre.lobeAngle = pi;
+    Optics::PupilTerms unfaced = facing;
+    unfaced.lobesFaceCenter = false;
+
+    for (const double r : { 0.3, 0.7, 1. }) {
+        for (const double phi : { 0., 1., 2.5, -2. }) {
+            EXPECT_NEAR(toCentre.deltaZ(r, phi, 1., 0., 1), facing.deltaZ(r, phi, 1., 0., 1), 1e-12) << "at the corner a lobe points at the centre, whatever Lobe Angle is";
+            EXPECT_EQ(unfaced.deltaZ(r, phi, 0., 0., 1), facing.deltaZ(r, phi, 0., 0., 1)) << "Lobe Angle holds at the centre";
+        }
+    }
+
+    const DenseKernel cornerFacing = creativeKernel(facing, false, 1, 8, 0);
+    Optics::PupilTerms fixed = facing;
+    fixed.lobesFaceCenter = false;
+    const DenseKernel cornerFixed = creativeKernel(fixed, false, 1, 8, 0);
+    ASSERT_FALSE(cornerFacing.empty());
+    EXPECT_GT(kernelDistance(cornerFacing, cornerFixed), 5e-2) << "the corner cell's lobes turn";
+    EXPECT_LT(kernelDistance(creativeKernel(facing, false, 1, 0, 0), creativeKernel(fixed, false, 1, 0, 0)), 1e-6) << "the centre cell's do not";
+}
+
+TEST_F(NativeZDefocusTest, CreativeFlipInternalsIsTheKernelTurnedHalfAround)
+{
+    const Optics::PupilTerms neutral;
+    const DenseKernel plain = creativeKernel(neutral, false, 1, 8, 0);
+    const DenseKernel flipped = creativeKernel(neutral, true, 1, 8, 0);
+    ASSERT_FALSE(plain.empty());
+    EXPECT_GT(kernelDistance(plain, flipped), 1e-2) << "an off-axis kernel is not symmetric about its centre";
+    EXPECT_LT(kernelDistance(pointReflected(plain), flipped), 1e-5);
 }

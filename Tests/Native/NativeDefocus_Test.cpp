@@ -53,6 +53,7 @@
 #include "Engine/Nodes/Filter/Defocus.h"
 #include "Engine/Nodes/Filter/DepthOfField.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
+#include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensStages.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Filter/TracedLens.h"
@@ -1454,4 +1455,52 @@ TEST(BokehHighlightShape, ShapedBoostIsMonotoneAndInvertible)
             }
         }
     }
+}
+
+TEST_F(NativeDefocusTest, CreativeKnobsDefaultToNeutralTerms)
+{
+    NodePtr point = makeBoxOverBlack(RectI(32, 24, 33, 25), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(point));
+    NodePtr defocus = makeTracedDefocus(point, 12., "Classic Designs/dgauss50");
+    ASSERT_TRUE(bool(defocus));
+
+    DefocusParams params = paramsOf(defocus);
+    EXPECT_TRUE(params.traced.table.terms.neutral());
+    EXPECT_FALSE(params.traced.flipInternals);
+    EXPECT_FALSE(params.traced.table.colour);
+
+    ASSERT_TRUE(setKnobValues(defocus, kLensCreativeCaRedBlue, { 0.03 }));
+    ASSERT_TRUE(setKnobValues(defocus, kLensCreativeLobes, { 0.02 }));
+    ASSERT_TRUE(setKnobValues(defocus, kLensCreativeFlipInternals, { 1. }));
+    params = paramsOf(defocus);
+    EXPECT_EQ(0.03, params.traced.table.terms.caRedBlue);
+    EXPECT_EQ(0.02, params.traced.table.terms.lobes);
+    EXPECT_TRUE(params.traced.flipInternals);
+    EXPECT_TRUE(params.traced.table.colour) << "a colour offset traces each channel";
+}
+
+TEST_F(NativeDefocusTest, CreativeTermChangesTheTracedOutput)
+{
+    const int cx = 32;
+    const int cy = 24;
+    NodePtr point = makeBoxOverBlack(RectI(cx, cy, cx + 1, cy + 1), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(point));
+    NodePtr defocus = makeTracedDefocus(point, 12., "Classic Designs/dgauss50");
+    ASSERT_TRUE(bool(defocus));
+
+    RenderedPlane neutral;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &neutral));
+    EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
+    EXPECT_LT(pixelAt(neutral, cx, cy, 0), 0.5f) << "the point is defocused";
+
+    ASSERT_TRUE(setKnobValues(defocus, kLensCreativeImpression, { 0.05 }));
+    RenderedPlane creative;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &creative));
+    EXPECT_TRUE(persistentMessage(defocus).isEmpty()) << persistentMessage(defocus).toStdString();
+    EXPECT_GT(neighbourhoodDifference(neutral, cx, cy, creative, cx, cy, 7), 1e-3);
+
+    ASSERT_TRUE(setKnobValues(defocus, kLensCreativeImpression, { 0. }));
+    RenderedPlane back;
+    ASSERT_TRUE(renderRGBA(defocus, kWindow, &back));
+    EXPECT_LT(neighbourhoodDifference(neutral, cx, cy, back, cx, cy, 7), 1e-6) << "zero impression is neutral again";
 }

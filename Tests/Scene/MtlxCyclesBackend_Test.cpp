@@ -184,6 +184,8 @@ families()
         { "clamp", op("clamp", "float", attr("in", "float", "1.5") + attr("low", "float", "0") + attr("high", "float", "0.8")), "float", { 0.8f, 0.8f, 0.8f }, false },
         { "invert", op("invert", "float", attr("in", "float", "0.25")), "float", { 0.75f, 0.75f, 0.75f }, false },
         { "smoothstep", op("smoothstep", "float", attr("in", "float", "0.25") + attr("low", "float", "0") + attr("high", "float", "1")), "float", { 0.15625f, 0.15625f, 0.15625f }, false },
+        { "smoothstep inverted range below", op("smoothstep", "float", attr("in", "float", "0.25") + attr("low", "float", "0.6") + attr("high", "float", "0.3")), "float", { 0.f, 0.f, 0.f }, false },
+        { "smoothstep inverted range above", op("smoothstep", "float", attr("in", "float", "0.45") + attr("low", "float", "0.6") + attr("high", "float", "0.3")), "float", { 1.f, 1.f, 1.f }, false },
         { "add color3", op("add", "color3", attr("in1", "color3", "0.1, 0.2, 0.3") + attr("in2", "color3", "0.2, 0.2, 0.2")), "color3", { 0.3f, 0.4f, 0.5f }, true },
         { "multiply color3 by float", op("multiply", "color3", attr("in1", "color3", "0.2, 0.4, 0.6") + attr("in2", "float", "0.5")), "color3", { 0.1f, 0.2f, 0.3f }, true },
         { "modulo color3", op("modulo", "color3", attr("in1", "color3", "1.3, -0.2, 0.7") + attr("in2", "float", "0.5")), "color3", { 0.3f, 0.3f, 0.2f }, true },

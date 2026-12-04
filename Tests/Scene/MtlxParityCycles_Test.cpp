@@ -282,6 +282,14 @@ defaultCase(const ParityVariant& variant,
     parityCase.output = output;
     parityCase.grid.width = kGridSize;
     parityCase.grid.height = kGridSize;
+    const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().document()->getNodeDef(variant.nodeDef);
+    for (const MaterialX::InputPtr& input : nodeDef ? nodeDef->getActiveInputs() : std::vector<MaterialX::InputPtr>()) {
+        if (input->hasColorSpace()) {
+            // The reference reads a default as written, while the translator converts one tagged with a space into
+            // the working space, so a nonlinear node such as artistic_ior would differ before any mapping runs.
+            parityCase.inputs[input->getName()] = MtlxParity::Binding::constant(input->getValueString());
+        }
+    }
     if (variant.category == "normalize") {
         // The default is the zero vector, which has no direction to normalize.
         parityCase.inputs["in"] = MtlxParity::Binding::constant(nonDefaultValue(variant.type, 0));
@@ -336,7 +344,10 @@ protected:
     virtual void SetUp() OVERRIDE
     {
         BaseTest::SetUp();
-        HydraRender::setRendererSettings(kRenderDelegateCyclesId, CyclesTestUtils::fixedSampling(16));
+        std::map<std::string, PXR_NS::VtValue> settings = CyclesTestUtils::fixedSampling(1);
+        // The reference evaluates at pixel centres, so the film filter must not spread or jitter the sample.
+        settings["cycles:film:filter_width"] = PXR_NS::VtValue(1e-3f);
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, settings);
     }
 
     virtual void TearDown() OVERRIDE

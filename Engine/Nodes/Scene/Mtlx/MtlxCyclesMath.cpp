@@ -216,7 +216,11 @@ expandSmoothstep(MtlxExpansion& e)
     const Value ratio = m.fmath("divide", "ratio", m.fmath("subtract", "offset", x, low), m.fmath("subtract", "width", high, low));
     const Value t = m.fclamp(ratio, constant(0.f), constant(1.f));
     const Value falloff = m.fmath("multiply_add", "falloff", t, constant(-2.f), constant(3.f));
-    return m.finish(m.fmath("multiply", "smooth", m.fmath("multiply", "square", t, t), falloff));
+    const Value curve = m.fmath("multiply", "smooth", m.fmath("multiply", "square", t, t), falloff);
+    // MaterialX tests the high edge first, so an inverted range is a step at high rather than a reversed curve.
+    const Value ordered = m.fmath("greater_than", "ordered", high, low);
+    const Value step = m.fmath("subtract", "step", constant(1.f), m.fmath("less_than", "below", x, high));
+    return m.finish(m.select(Kind::Float, step, curve, ordered));
 }
 
 bool

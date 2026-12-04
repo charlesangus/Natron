@@ -109,6 +109,29 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
 
 ## Controls
 
+- Output (`outputKind`): Image, the default, or Deep.
+  - Image is the flat render, with the layers described above.
+  - Deep outputs every surface a camera ray meets as the samples of a deep
+    image, so that the render can be merged in depth with other deep images or
+    flattened with DeepToImage. The output has R, G, B and A, premultiplied by
+    the sample's alpha, and one layer for each AOV the prim's RenderVars declare,
+    named as the flat layer is (`N.X`, `primId.id`). A layer's channels are
+    per-sample values, and an id is the one of the contributor that covered most
+    of the sample. A layer the renderer gives no deep values for is 0.
+  - Only Natron Utility renders deep data. With another renderer chosen, the
+    node is an error that names it.
+  - Deep output takes the same camera, resolution and renderer settings as the
+    flat one; Natron Utility's deep merge settings choose how its samples are
+    merged.
+- Deep Content (`deepContent`): Full, the default, or Opacity Only. Shown when
+  Output is Deep.
+  - Full has the colour, alpha and AOV layers described under Output.
+  - Opacity Only has the alpha and the depth of each sample (A, Z and ZBack)
+    and no colour or AOV layer. It is what a holdout or a deep merge of the
+    render's coverage needs, and Natron Utility then keeps no colour or AOV
+    values in its per-pixel bins, so the frame takes less memory. The alpha is
+    the same as Full's. A renderer that gives more than that has the rest
+    dropped.
 - Settings Prim (`settingsPrim`): the RenderSettings prim to render with.
   - Stage Default, the default, uses the prim the stage's
     `renderSettingsPrimPath` names: the last USDRenderSettings upstream with

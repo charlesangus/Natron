@@ -40,6 +40,7 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/Nodes/Scene/HydraDeepBuffer.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
 #include "Engine/Nodes/Scene/SceneDrawFilter.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
@@ -334,6 +335,11 @@ struct Result {
     std::vector<AovPlane> aovs;
     // The request's aovs it gave no buffer for.
     std::vector<PXR_NS::TfToken> rejectedAovs;
+    // The per-sample buffer the delegate's "deep" AOV resource holds, invalid when the request did
+    // not ask for the "deep" AOV or the delegate gave none. That AOV is not in `aovs`.
+    HydraDeepBuffer deep;
+    // Why `deep` is invalid when the request asked for the "deep" AOV; empty otherwise.
+    std::string deepFailure;
     // The dictionary the delegate's render stats hold for an AOV under "aovMetadata:<aov>", by AOV.
     std::map<PXR_NS::TfToken, PXR_NS::VtDictionary> aovMetadata;
     // The device the delegate says it rendered on; empty for a delegate that does not say.

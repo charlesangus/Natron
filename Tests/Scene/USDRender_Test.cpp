@@ -66,8 +66,12 @@
 #include "FlatExrReader.h"
 #include "Gpu/GpuTestSelector.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/DeepFlatten.h"
+#include "Engine/DeepImage.h"
+#include "Engine/DeepLayers.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GpuContext.h"
 #include "Engine/ImageLayerDesc.h"
@@ -75,6 +79,9 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Deep/DeepFromImage.h"
+#include "Engine/Nodes/Deep/DeepMerge.h"
+#include "Engine/Nodes/Deep/DeepToImage.h"
 #include "Engine/Nodes/IO/NativeRead.h"
 #include "Engine/Nodes/Metadata/ImageMetadata.h"
 #include "Engine/Nodes/Scene/AovLayers.h"
@@ -97,10 +104,15 @@
 #include "Engine/Nodes/Scene/USDSetAttribute.h"
 #include "Engine/Nodes/Scene/USDSphere.h"
 #include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
+#include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
+#include "Engine/Nodes/Scene/Utility/UtilityRenderPass.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
 #include "Engine/OutputEffectInstance.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
+#include "Engine/RenderStats.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 #include "RenderBothWays.h"
 #include "RenderSettingsTestUtils.h"
@@ -3289,6 +3301,400 @@ decodeRank(const std::map<std::string, std::string>& manifest,
     return false;
 }
 } // anon namespace
+
+namespace {
+// Boxes seen by /World/Cam, which the settings node frames; each at 9.5 units from it.
+std::string
+deepCubeScene(bool right)
+{
+    std::string text = "#usda 1.0\n\ndef Xform \"World\"\n{\n"
+                       "    def Cube \"Left\"\n    {\n        double size = 1\n"
+                       "        double3 xformOp:translate = (-0.8, 0, 0)\n        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n";
+    if (right) {
+        text += "    def Cube \"Right\"\n    {\n        double size = 1\n"
+                "        double3 xformOp:translate = (0.8, 0, 0)\n        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n";
+    }
+    text += "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+
+    return text;
+}
+} // anon namespace
+
+class USDRenderDeepTest
+    : public USDRenderAovTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderAovTest::SetUp();
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, { { kUtilitySettingPixelSamples, PXR_NS::VtValue(1) }, { kUtilitySettingMaxRayDepth, PXR_NS::VtValue(0) } });
+    }
+
+    virtual void TearDown() OVERRIDE
+    {
+        HydraRender::setRendererSettings(kRenderDelegateUtilityId, {});
+        USDRenderAovTest::TearDown();
+    }
+
+    // A USDRender of scene under renderer, lit by its headlight, whose Output is deep when deep is set.
+    NodePtr createLitRender(const std::string& scene,
+                            const char* renderer,
+                            bool deep)
+    {
+        NodePtr node = createRender(scene.c_str());
+        if (!node) {
+            return NodePtr();
+        }
+        KnobBool* headlight = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamHeadlight).get());
+        KnobChoice* outputKind = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDRenderParamOutputKind).get());
+        if (!headlight || !outputKind || !selectRenderer(rendererKnob(node), renderer)) {
+            ADD_FAILURE() << "USDRender lacks the Headlight or Output knob, or the renderer";
+
+            return NodePtr();
+        }
+        headlight->setValue(true);
+        if (deep) {
+            outputKind->setValueFromID("deep", 0);
+            EXPECT_EQ(eDataKindDeep, node->getEffectiveOutputDataKind());
+        }
+
+        return node;
+    }
+
+    NodePtr createAfter(const char* pluginID,
+                        const NodePtr& input,
+                        int inputNb = 0)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+        if (!node) {
+            ADD_FAILURE() << pluginID << " is not registered";
+
+            return NodePtr();
+        }
+        connectNodes(input, node, inputNb, true);
+
+        return node;
+    }
+
+    // The RGBA of node's frame 1, empty with a gtest failure when it cannot be rendered.
+    bool renderRgba(const NodePtr& node,
+                    RenderedPlane* plane)
+    {
+        std::list<ImageLayerDesc> layers;
+        layers.push_back(ImageLayerDesc::getRGBAComponents());
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        const bool ok = renderNodePlanesDirect(node, 1., ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), layers, &planes, &error);
+        EXPECT_TRUE(ok) << error;
+        if (!ok || planes.empty() || (planes[0].channels.size() != 4)) {
+            return false;
+        }
+        *plane = planes[0];
+
+        return true;
+    }
+
+    // node's deep data over the frame, rendered as the scheduler does.
+    bool renderDeepImage(const NodePtr& node,
+                         DeepImagePtr* image)
+    {
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        ParallelRenderArgsSetter frameRenderArgs(1., ViewIdx(0), true, false, abortInfo, node, 0, getApp()->getTimeLine().get(), NodePtr(), false, false, RenderStatsPtr());
+        EffectInstance::RenderDeepRoIArgs args(1., RenderScale::identity, 0, ViewIdx(0), false, RectI(0, 0, kWidth, kHeight), RectD(), 0, 1.);
+        const bool ok = node->getEffectInstance()->renderDeepRoI(args, image) == EffectInstance::eRenderRoIRetCodeOk;
+
+        QString message;
+        int messageType = 0;
+        if (!ok && node->hasPersistentMessage()) {
+            node->getPersistentMessage(&message, &messageType, false);
+        }
+        EXPECT_TRUE(ok) << message.toStdString();
+
+        return ok && (*image != nullptr);
+    }
+
+    // The coverage of pixel (x, y) of image: its samples' alphas composited front to back.
+    static float flattenedAlpha(const DeepImage& image,
+                                int x,
+                                int y)
+    {
+        std::vector<std::string> names;
+        std::vector<DeepSample> samples;
+
+        if (!DeepFlatten::getSamplesAtPixel(image, x, y, &names, &samples)) {
+            return 0.f;
+        }
+        const std::size_t alphaIndex = std::find(names.begin(), names.end(), "A") - names.begin();
+        float transparency = 1.f;
+
+        for (const DeepSample& sample : samples) {
+            transparency *= 1.f - sample.channels[alphaIndex];
+        }
+
+        return 1.f - transparency;
+    }
+
+    // A deep USDRender of the two boxes whose Deep Content is opacity when opacityOnly.
+    NodePtr createDeepRender(const std::string& path,
+                             bool opacityOnly)
+    {
+        NodePtr node = createLitRender(path, kRenderDelegateUtilityId, true);
+        if (!node) {
+            return NodePtr();
+        }
+        KnobChoice* content = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDRenderParamDeepContent).get());
+        if (!content) {
+            ADD_FAILURE() << "USDRender lacks the Deep Content knob";
+
+            return NodePtr();
+        }
+        content->setValueFromID(opacityOnly ? "opacity" : "full", 0);
+
+        return node;
+    }
+};
+
+// A deep render flattened with DeepToImage is the flat render.
+TEST_F(USDRenderDeepTest, DeepOutputFlattensToTheFlatRender)
+{
+    const std::string scene = deepCubeScene(true);
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeScene(tmp, "deep-cubes.usda", scene);
+    ASSERT_FALSE(path.empty());
+    NodePtr flat = createLitRender(path, kRenderDelegateUtilityId, false);
+    NodePtr deep = createLitRender(path, kRenderDelegateUtilityId, true);
+    ASSERT_TRUE(flat && deep);
+    NodePtr toImage = createAfter(PLUGINID_NATRON_DEEPTOIMAGE, deep);
+    ASSERT_TRUE(bool(toImage));
+
+    RenderedPlane expected;
+    RenderedPlane actual;
+    ASSERT_TRUE(renderRgba(flat, &expected));
+    ASSERT_TRUE(renderRgba(toImage, &actual));
+    ASSERT_EQ(expected.pixels.size(), actual.pixels.size());
+    int covered = 0;
+    for (std::size_t i = 0; i < expected.pixels.size(); ++i) {
+        EXPECT_NEAR(expected.pixels[i], actual.pixels[i], 2e-3f) << "value " << i;
+        covered += (i % 4 == 3) && (expected.pixels[i] > 0.5f);
+    }
+    EXPECT_GT(covered, 0) << "the flat render shows no surface";
+}
+
+// A deep render held out by a card in front of one box loses that box and keeps the other.
+TEST_F(USDRenderDeepTest, DeepOutputIsHeldOutByADeepFromImageCard)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string both = writeScene(tmp, "both.usda", deepCubeScene(true));
+    const std::string leftOnly = writeScene(tmp, "left.usda", deepCubeScene(false));
+    ASSERT_FALSE(both.empty() || leftOnly.empty());
+    NodePtr deep = createLitRender(both, kRenderDelegateUtilityId, true);
+    NodePtr flat = createLitRender(both, kRenderDelegateUtilityId, false);
+    NodePtr cardImage = createLitRender(leftOnly, kRenderDelegateUtilityId, false);
+    ASSERT_TRUE(deep && flat && cardImage);
+    NodePtr card = createAfter(PLUGINID_NATRON_DEEPFROMIMAGE, cardImage);
+    ASSERT_TRUE(bool(card));
+    KnobDouble* depth = dynamic_cast<KnobDouble*>(card->getKnobByName("depth").get());
+    ASSERT_TRUE(depth != nullptr);
+    depth->setValue(1.);
+    NodePtr merge = createAfter(PLUGINID_NATRON_DEEPMERGE, deep, 0);
+    ASSERT_TRUE(bool(merge));
+    connectNodes(card, merge, 1, true);
+    KnobChoice* operation = dynamic_cast<KnobChoice*>(merge->getKnobByName("operation").get());
+    ASSERT_TRUE(operation != nullptr);
+    operation->setValueFromID("holdout", 0);
+    NodePtr toImage = createAfter(PLUGINID_NATRON_DEEPTOIMAGE, merge);
+    ASSERT_TRUE(bool(toImage));
+
+    RenderedPlane scene;
+    RenderedPlane cardPlane;
+    RenderedPlane held;
+    ASSERT_TRUE(renderRgba(flat, &scene));
+    ASSERT_TRUE(renderRgba(cardImage, &cardPlane));
+    ASSERT_TRUE(renderRgba(toImage, &held));
+    ASSERT_EQ(scene.pixels.size(), held.pixels.size());
+    ASSERT_EQ(scene.pixels.size(), cardPlane.pixels.size());
+    int gone = 0;
+    int kept = 0;
+    for (std::size_t p = 0; p < scene.pixels.size() / 4; ++p) {
+        const float cardAlpha = cardPlane.pixels[p * 4 + 3];
+        for (int c = 0; c < 4; ++c) {
+            EXPECT_NEAR(scene.pixels[p * 4 + (std::size_t)c] * (1.f - cardAlpha), held.pixels[p * 4 + (std::size_t)c], 2e-3f) << "pixel " << p << " channel " << c;
+        }
+        const float alpha = scene.pixels[p * 4 + 3];
+        gone += (alpha > 0.5f) && (cardAlpha > 0.5f);
+        kept += (alpha > 0.5f) && (cardAlpha < 0.5f);
+    }
+    EXPECT_GT(gone, 0) << "the card holds out nothing";
+    EXPECT_GT(kept, 0) << "the card holds out the whole render";
+}
+
+// Opacity Only gives exactly A, Z and ZBack, and the same coverage as Full.
+TEST_F(USDRenderDeepTest, OpacityOnlyHasOnlyAlphaAndDepthAndTheCoverageOfFull)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeScene(tmp, "deep-cubes.usda", deepCubeScene(true));
+    ASSERT_FALSE(path.empty());
+    NodePtr full = createDeepRender(path, false);
+    NodePtr opacity = createDeepRender(path, true);
+    ASSERT_TRUE(full && opacity);
+
+    DeepImagePtr fullImage;
+    DeepImagePtr opacityImage;
+    ASSERT_TRUE(renderDeepImage(full, &fullImage));
+    ASSERT_TRUE(renderDeepImage(opacity, &opacityImage));
+
+    std::set<std::string> names;
+    for (const std::pair<const std::string, DeepChannelBuffer>& channel : opacityImage->getChannels()) {
+        names.insert(channel.first);
+    }
+    EXPECT_EQ((std::set<std::string> { "A", "Z", "ZBack" }), names);
+    EXPECT_TRUE(fullImage->hasChannel("R") && fullImage->hasChannel("B"));
+
+    int covered = 0;
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const float expected = flattenedAlpha(*fullImage, x, y);
+
+            EXPECT_NEAR(expected, flattenedAlpha(*opacityImage, x, y), 1e-4f) << "pixel " << x << "," << y;
+            covered += expected > 0.5f;
+        }
+    }
+    EXPECT_GT(covered, 0) << "the render shows no surface";
+}
+
+// The bins of an opacity-only deep frame leave out the colour's floats: with no AOV bound, a bin is its base floats alone.
+TEST_F(USDRenderDeepTest, OpacityOnlyBinsHoldNoColourFloats)
+{
+    WavefrontAovs flat;
+    UtilityDeepSettings fullSettings;
+    UtilityDeepSettings opacitySettings;
+    opacitySettings.opacityOnly = true;
+    UtilityDeepBuffer fullBuffer(PXR_NS::SdfPath("/aov_deep_full"));
+    UtilityDeepBuffer opacityBuffer(PXR_NS::SdfPath("/aov_deep_opacity"));
+
+    ASSERT_TRUE(fullBuffer.Allocate(PXR_NS::GfVec3i(16, 16, 1), PXR_NS::HdFormatFloat32Vec4, false));
+    ASSERT_TRUE(opacityBuffer.Allocate(PXR_NS::GfVec3i(16, 16, 1), PXR_NS::HdFormatFloat32Vec4, false));
+    UtilityDeepFilm fullFilm(fullBuffer, flat, std::string(), fullSettings);
+    UtilityDeepFilm opacityFilm(opacityBuffer, flat, std::string(), opacitySettings);
+
+    const std::size_t slotCount = fullSettings.workingSamples;
+
+    EXPECT_EQ(std::size_t(kKernelDeepHeaderFloats) + slotCount * (kKernelDeepBaseFloats + kKernelDeepColorFloats), fullBuffer.binFloatsPerPixel());
+    EXPECT_EQ(std::size_t(kKernelDeepHeaderFloats) + slotCount * kKernelDeepBaseFloats, opacityBuffer.binFloatsPerPixel());
+    EXPECT_TRUE(fullFilm.aovs().has(UtilityAov::Color));
+    EXPECT_FALSE(opacityFilm.aovs().has(UtilityAov::Color));
+}
+
+// A RenderVar naming an AOV every render has, normal or primId, gives the deep output its channels.
+TEST_F(USDRenderDeepTest, BuiltInRenderVarsGiveDeepLayers)
+{
+    const std::string scene = deepCubeScene(true) + R"(
+def Scope "Render"
+{
+    def RenderSettings "rendersettings"
+    {
+        rel products = </Render/product>
+    }
+
+    def RenderProduct "product"
+    {
+        rel orderedVars = [</Render/product/normal>, </Render/product/primId>]
+
+        def RenderVar "normal"
+        {
+            uniform string sourceName = "normal"
+        }
+
+        def RenderVar "primId"
+        {
+            uniform string sourceName = "primId"
+        }
+    }
+}
+)";
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeScene(tmp, "deep-builtins.usda", scene);
+    ASSERT_FALSE(path.empty());
+    NodePtr node = createDeepRender(path, false);
+    ASSERT_TRUE(bool(node));
+
+    DeepImagePtr image;
+    ASSERT_TRUE(renderDeepImage(node, &image));
+    EXPECT_TRUE(image->hasChannel(DeepLayers::channelName(AovLayers::primIdLayer(), 0)));
+    EXPECT_TRUE(image->hasChannel(DeepLayers::channelName(AovLayers::normalLayer(), 0)));
+    EXPECT_TRUE(image->hasChannel(DeepLayers::channelName(AovLayers::normalLayer(), 2)));
+}
+
+// A deep merge holdout by a card gives the same coverage with the opacity-only render as with the full one.
+TEST_F(USDRenderDeepTest, OpacityOnlyIsHeldOutLikeFull)
+{
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string both = writeScene(tmp, "both.usda", deepCubeScene(true));
+    const std::string leftOnly = writeScene(tmp, "left.usda", deepCubeScene(false));
+    ASSERT_FALSE(both.empty() || leftOnly.empty());
+    NodePtr cardImage = createLitRender(leftOnly, kRenderDelegateUtilityId, false);
+    ASSERT_TRUE(bool(cardImage));
+    NodePtr card = createAfter(PLUGINID_NATRON_DEEPFROMIMAGE, cardImage);
+    ASSERT_TRUE(bool(card));
+    KnobDouble* depth = dynamic_cast<KnobDouble*>(card->getKnobByName("depth").get());
+    ASSERT_TRUE(depth != nullptr);
+    depth->setValue(1.);
+
+    DeepImagePtr held[2];
+    for (int i = 0; i < 2; ++i) {
+        NodePtr deep = createDeepRender(both, i == 1);
+        ASSERT_TRUE(bool(deep));
+        NodePtr merge = createAfter(PLUGINID_NATRON_DEEPMERGE, deep, 0);
+        ASSERT_TRUE(bool(merge));
+        connectNodes(card, merge, 1, true);
+        KnobChoice* operation = dynamic_cast<KnobChoice*>(merge->getKnobByName("operation").get());
+        ASSERT_TRUE(operation != nullptr);
+        operation->setValueFromID("holdout", 0);
+        ASSERT_TRUE(renderDeepImage(merge, &held[i]));
+    }
+    int kept = 0;
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const float full = flattenedAlpha(*held[0], x, y);
+
+            EXPECT_NEAR(full, flattenedAlpha(*held[1], x, y), 1e-4f) << "pixel " << x << "," << y;
+            kept += full > 0.5f;
+        }
+    }
+    EXPECT_GT(kept, 0) << "the holdout removes the whole render";
+}
+
+// A renderer with no deep output is the node's error, naming it.
+TEST_F(USDRenderDeepTest, ARendererWithoutDeepOutputIsAnErrorNamingIt)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeScene(tmp, "deep-cubes.usda", deepCubeScene(true));
+    ASSERT_FALSE(path.empty());
+    NodePtr deep = createLitRender(path, kRenderDelegateStormId, true);
+    ASSERT_TRUE(bool(deep));
+    NodePtr toImage = createAfter(PLUGINID_NATRON_DEEPTOIMAGE, deep);
+    ASSERT_TRUE(bool(toImage));
+
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    renderNodePlanesDirect(toImage, 1., ViewIdx(0), 0, RectI(0, 0, kWidth, kHeight), layers, &planes, &error);
+    ASSERT_TRUE(deep->hasPersistentMessage());
+    QString message;
+    int type = 0;
+    deep->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Storm"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("deep"))) << message.toStdString();
+}
 
 TEST_F(USDRenderAovTest, UtilityAovsGiveTheirLayersAndAWriteCarriesTheCryptomatteHeader)
 {

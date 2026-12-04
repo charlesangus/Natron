@@ -170,6 +170,11 @@ public:
     // The batches since the executor was made recorded into the submission of the batches before them.
     std::size_t batchesJoined() const;
 
+    // The device bytes a ray of a batch of frame takes in the film's AOVs and deep bins, which sizes the batches of a
+    // frame that does not fit the device's memory at once.
+    std::uint64_t batchBytesPerRay(const WavefrontFrame& frame,
+                                   const WavefrontFilm& film) const;
+
 private:
     struct Implementation;
     std::unique_ptr<Implementation> _imp;

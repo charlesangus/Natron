@@ -49,3 +49,4 @@ Add the diffraction starburst to LensFlare: the Fraunhofer far field of the star
 - 2026-11-16 — **Derived sizes, realflare look (user):** no hidden ×10 or /100 factors; defaults tuned to match realflare's default project.
 - 2026-12-04 — **An even blade count gives as many spikes as blades (PM, from implementation).** The far field of an even n-gon is centrosymmetric, so 6 blades give 6 spikes; odd n gives 2n. Tests check six 60° sectors within 0.01 of the energy fraction (square-grid anisotropy is ~2% relative).
 - 2026-12-04 — **Starburst GPU moved to M467 (PM).** M468.P1.T3 adds into M467 - LensFlare GPU Ghosts's flare image and host path, which do not exist yet; it is now M467.P3.T2. M468 ships the starburst on the CPU.
+- 2026-12-04 — **Default starburst visible (user).** Raise the default Starburst Intensity so a default flare shows a clear star; the value is shown in screenshots before it is settled.

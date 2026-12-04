@@ -59,3 +59,4 @@ Code (origin/main, 2026-11-29):
 
 **Verification gate:** the build passes, and `Tests/gui/properties_pane_state.py` plus the existing
 node-graph GUI scripts pass under Xvfb.
+- 2026-12-04 — **The floating panel opens beside the node (user).** Right of the double-click if it fits on that screen, otherwise left; clamped to the screen, never over the viewer or at a fixed spot.

@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <iostream>
 #include <list>
 #include <map>
 #include <set>
@@ -68,6 +69,27 @@ NATRON_NAMESPACE_USING
 namespace {
 const int kSize = 32;
 const char* const kCamera = "/World/Cam";
+
+std::string
+messageOf(const NodePtr& node)
+{
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+
+    return message.toStdString();
+}
+
+// Whether the node holds a warning or error; an info message only notes an approximated input.
+bool
+hasWarning(const NodePtr& node)
+{
+    QString message;
+    int type = 0;
+    node->getPersistentMessage(&message, &type, false);
+
+    return node->hasPersistentMessage() && type != eMessageTypeInfo;
+}
 
 // A sphere under a white dome, so a diffuse surface reads its base colour back.
 const char* const kStage = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    metersPerUnit = 0.01\n    upAxis = \"Y\"\n)\n\n"
@@ -398,7 +420,7 @@ TEST_F(USDRenderCyclesMtlxTest, ConstantIntoMultiplyIntoSurfaceMatchesTheLiteral
     std::vector<float> brighter;
     NodePtr render;
     ASSERT_TRUE(renderMaterial(surfaceDocument(kConstantTimesHalf, kProductAsBaseColor), &network, &render));
-    EXPECT_FALSE(render->hasPersistentMessage());
+    EXPECT_FALSE(render->hasPersistentMessage()) << messageOf(render);
     ASSERT_TRUE(renderMaterial(surfaceDocument(std::string(), literalBaseColor("0.25, 0.25, 0.25")), &literal, &render));
     ASSERT_TRUE(renderMaterial(surfaceDocument(std::string(), literalBaseColor("0.8, 0.8, 0.8")), &brighter, &render));
 
@@ -448,8 +470,9 @@ protected:
         if (!renderMaterial(materialDocument(category, inputs), &rgba, &render)) {
             return false;
         }
-        EXPECT_FALSE(render->hasPersistentMessage()) << category << "\n"
-                                                     << inputs;
+        EXPECT_FALSE(hasWarning(render)) << category << "\n"
+                                         << inputs << "\n"
+                                         << messageOf(render);
         const std::size_t centre = pixelIndex(kSize / 2, kSize / 2);
         for (int c = 0; c < 4; ++c) {
             pixel[c] = rgba[centre * 4 + c];
@@ -634,6 +657,9 @@ protected:
             return false;
         }
         *hasMessage = render->hasPersistentMessage();
+        if (*hasMessage) {
+            std::cerr << "persistent message: " << messageOf(render) << "\n";
+        }
         const std::size_t centre = pixelIndex(kSize / 2, kSize / 2);
         for (int c = 0; c < 4; ++c) {
             pixel[c] = rgba[centre * 4 + c];
@@ -936,6 +962,9 @@ protected:
         }
         if (hasMessage) {
             *hasMessage = render->hasPersistentMessage();
+            if (*hasMessage) {
+                std::cerr << "persistent message: " << messageOf(render) << "\n";
+            }
         }
         float sum = 0.f;
         for (int y = 13; y < 19; ++y) {

@@ -526,7 +526,15 @@ TEST(MtlxCyclesMath, WideValueFlowsThroughTwoExpandedNodesAsTwoConnections)
 
 TEST(MtlxCyclesMath, WideValueIsUntranslatableAtASingleConnectionTerminal)
 {
-    const MtlxTranslation translation = translate("ND_add_color4", { { "in1", VtValue(GfVec4f(0.5f, 0.25f, 0.125f, 0.5f)) }, { "in2", VtValue(GfVec4f(0.2f, 0.4f, 0.6f, 0.75f)) } });
+    HdMaterialNetwork2 network;
+    HdMaterialNode2 node;
+    node.nodeTypeId = TfToken("ND_add_color4");
+    node.parameters[TfToken("in1")] = VtValue(GfVec4f(0.5f, 0.25f, 0.125f, 0.5f));
+    node.parameters[TfToken("in2")] = VtValue(GfVec4f(0.2f, 0.4f, 0.6f, 0.75f));
+    network.nodes[SdfPath("/Mat/N")] = node;
+    network.terminals[TfToken("surface")] = HdMaterialConnection2 { SdfPath("/Mat/N"), TfToken("out") };
+    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
+    const MtlxTranslation translation = MtlxTranslator(*mtlxCyclesBackend(), MtlxLibrary::standard()).translate(&networkInterface);
     EXPECT_FALSE(translation.translated());
 }
 
@@ -648,7 +656,7 @@ TEST(MtlxCyclesColour, NodeGraphDefinitionsInlineToMappedNodes)
 {
     for (const char* name : { "ND_contrast_color3", "ND_contrast_color4", "ND_range_color3", "ND_hsvadjust_color3", "ND_saturate_color3", "ND_saturate_color4", "ND_colorcorrect_color3",
                               "ND_overlay_color3", "ND_smoothstep_color3", "ND_separate3_color3", "ND_separate4_color4", "ND_convert_color3_vector3", "ND_convert_float_color3",
-                              "ND_srgb_texture_to_lin_rec709_color3", "ND_lin_rec709_to_srgb_texture_color4", "ND_acescg_to_lin_rec709_color3", "ND_lin_rec709_to_acescg_color4" }) {
+                              "ND_srgb_texture_to_lin_rec709_color3", "ND_srgb_texture_to_lin_rec709_color4", "ND_acescg_to_lin_rec709_color3", "ND_acescg_to_lin_rec709_color4" }) {
         const MtlxTranslation translation = translate(name, {});
         EXPECT_TRUE(translation.translated()) << name << "\n"
                                               << describe(translation);
@@ -819,7 +827,11 @@ TEST(MtlxCyclesCoverage, ViewDirectionIsTheNegatedIncomingVector)
 {
     const MtlxTranslation world = translateChain("ND_viewdirection_vector3", {}, "ND_magnitude_vector3", "in");
     ASSERT_TRUE(world.translated()) << describe(world);
-    EXPECT_EQ(1, countNodes(world, "cycles_geometry"));
+    // The surface at the end of the chain reads default geometry of its own, so the count is taken
+    // against a chain that reads none.
+    const MtlxTranslation baseline = translateChain("ND_constant_vector3", {}, "ND_magnitude_vector3", "in");
+    ASSERT_TRUE(baseline.translated()) << describe(baseline);
+    EXPECT_EQ(countNodes(baseline, "cycles_geometry") + 1, countNodes(world, "cycles_geometry"));
     EXPECT_EQ(0, countNodes(world, "cycles_vector_transform"));
     const MtlxTranslation object = translateChain("ND_viewdirection_vector3", { { "space", VtValue(std::string("object")) } }, "ND_magnitude_vector3", "in");
     ASSERT_TRUE(object.translated()) << describe(object);

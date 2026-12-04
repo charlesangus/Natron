@@ -52,6 +52,7 @@
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -349,6 +350,8 @@ availableAovs(const std::string& rendererId)
         return published.empty() ? MoonRayAovs::catalogue() : published;
     } else if (RenderDelegates::isStorm(rendererId)) {
         return stormAovs();
+    } else if (rendererId == kRenderDelegateUtilityId) {
+        return utilityAovChecklistNames();
     }
 
     return std::vector<std::string>();

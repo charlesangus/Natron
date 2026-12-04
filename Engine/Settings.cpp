@@ -1501,6 +1501,19 @@ Settings::initializeKnobsViewers()
                                                 "undo step."));
     _viewersTab->addKnob(_viewer3DTransformTarget);
 
+    _viewerTabMenuTarget = AppManager::createKnob<KnobChoice>(this, tr("Viewer Tab Menu Target"));
+    _viewerTabMenuTarget->setName("viewerTabMenuTarget");
+    {
+        std::vector<ChoiceOption> entries;
+        entries.push_back(ChoiceOption("graphSelection", "Graph Selection", tr("Filters by, and connects to, the selection of the node graph the viewer is in, as Tab does in the node graph.").toStdString()));
+        entries.push_back(ChoiceOption("viewedNode", "Viewed Node", tr("Filters by, and connects to, the node the viewer shows. The selection of the node graph is left alone. "
+                                                                       "A viewer showing nothing behaves as Graph Selection.")
+                                                                        .toStdString()));
+        _viewerTabMenuTarget->populateChoices(entries);
+    }
+    _viewerTabMenuTarget->setHintToolTip(tr("What the Tab key over a viewer's image opens the node-creation menu for. The node is created in the node graph that holds the viewer."));
+    _viewersTab->addKnob(_viewerTabMenuTarget);
+
     _viewer3DLighting = AppManager::createKnob<KnobChoice>(this, tr("Viewer 3D Lighting"));
     _viewer3DLighting->setName("viewer3DLighting");
     {
@@ -2120,6 +2133,7 @@ Settings::setDefaultValues()
     _viewer3DFractionPercent->setDefaultValue(25.);
     _viewer3DBudgetBoxes->setDefaultValue((int)ViewerInstance::eBudgetBoxesBoxWire);
     _viewer3DTransformTarget->setDefaultValue((int)eViewer3DTransformTargetOwner);
+    _viewerTabMenuTarget->setDefaultValue((int)eViewerTabMenuTargetGraphSelection);
     _viewer3DLighting->setDefaultValue((int)eViewer3DLightingAuto);
     _sceneStandInMode->setDefaultValue((int)eSceneStandInModeInteraction);
     _sceneStandInBudget->setDefaultValue(33);
@@ -3116,6 +3130,12 @@ Settings::Viewer3DTransformTargetEnum
 Settings::getViewer3DTransformTarget() const
 {
     return (Viewer3DTransformTargetEnum)_viewer3DTransformTarget->getValue();
+}
+
+Settings::ViewerTabMenuTargetEnum
+Settings::getViewerTabMenuTarget() const
+{
+    return (ViewerTabMenuTargetEnum)_viewerTabMenuTarget->getValue();
 }
 
 bool

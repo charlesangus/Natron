@@ -60,6 +60,8 @@ NATRON_NAMESPACE_ENTER
 namespace {
 QPointer<NodeGraph> g_target;
 QPointF g_scenePos;
+// The node a launch for a viewer filters by and connects to in place of the graph's selection.
+NodeGuiWPtr g_upstream;
 // The filtered launch's context, until the menu's choice is triggered, the menu closes without
 // one, or the next launch.
 std::shared_ptr<TabMenuBridge::LaunchContext> g_context;
@@ -257,6 +259,20 @@ openMenu(NodeGraph* graph,
     return callAdapter("launch", args, app, kwargs);
 }
 
+// Where in graph's scene a node created now lands: at the cursor, or at the middle of the view
+// when the cursor is elsewhere, as it is for a launch from a viewer.
+QPointF
+launchScenePos(NodeGraph* graph)
+{
+    const QWidget* vp = graph->viewport();
+    const QPoint local = vp ? vp->mapFromGlobal(QCursor::pos()) : QPoint();
+    if (vp && !vp->rect().contains(local)) {
+        return graph->mapToScene(vp->rect().center());
+    }
+
+    return graph->mapToScene(graph->mapFromGlobal(QCursor::pos()));
+}
+
 // The kind every selected node outputs, false when the selection is empty, mixed, or holds a node
 // whose output kind is polymorphic or not yet resolved.
 bool
@@ -444,6 +460,8 @@ triggerAction(QAction* action)
     // One choice per launch, and a nested trigger from inside the action is a plain one.
     std::shared_ptr<LaunchContext> context;
     context.swap(g_context);
+    NodeGuiPtr upstream = g_upstream.lock();
+    g_upstream.reset();
     if (!action) {
         return;
     }
@@ -452,7 +470,18 @@ triggerAction(QAction* action)
 
         return;
     }
-    triggerActionInGraph(action, g_target.data(), g_scenePos);
+    NodeGraph* graph = g_target.data();
+    if (upstream && graph) {
+        // Node creation connects to the graph's selection, so the viewed node stands in for it
+        // while the action runs and the user's selection is put back after.
+        const NodesGuiList saved = graph->getSelectedNodes();
+        graph->setSelection(NodesGuiList { upstream });
+        triggerActionInGraph(action, graph, g_scenePos);
+        graph->setSelection(saved);
+
+        return;
+    }
+    triggerActionInGraph(action, graph, g_scenePos);
 }
 
 void
@@ -471,13 +500,43 @@ launch(NodeGraph* graph)
     }
 
     g_target = graph;
-    g_scenePos = graph->mapToScene(graph->mapFromGlobal(QCursor::pos()));
+    g_scenePos = launchScenePos(graph);
     g_context.reset();
+    g_upstream.reset();
     MenuFilter filter;
     if (selectedOutputKind(graph, &filter.kind)) {
         filter.kindKey = "selectedKind";
     }
     openMenu(graph, filter);
+}
+
+void
+launch(NodeGraph* graph,
+       const NodeGuiPtr& upstream)
+{
+    NodePtr node = upstream ? upstream->getNode() : NodePtr();
+    if (!node) {
+        launch(graph);
+
+        return;
+    }
+    if (!graph || !graph->getGui() || !graph->getGui()->getApp()) {
+        return;
+    }
+
+    g_target = graph;
+    g_scenePos = launchScenePos(graph);
+    g_context.reset();
+    g_upstream = upstream;
+    MenuFilter filter;
+    bool ambiguous = false;
+    filter.kind = node->getEffectiveOutputDataKind(&ambiguous);
+    if (!ambiguous && (filter.kind != eDataKindPolymorphic)) {
+        filter.kindKey = "selectedKind";
+    }
+    if (!openMenu(graph, filter)) {
+        g_upstream.reset();
+    }
 }
 
 bool
@@ -489,7 +548,8 @@ launch(NodeGraph* graph,
     }
 
     g_target = graph;
-    g_scenePos = graph->mapToScene(graph->mapFromGlobal(QCursor::pos()));
+    g_scenePos = launchScenePos(graph);
+    g_upstream.reset();
     g_context = std::make_shared<LaunchContext>(context);
     MenuFilter filter;
     filter.kindKey = "inputKind";

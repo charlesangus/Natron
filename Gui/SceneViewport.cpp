@@ -9349,6 +9349,20 @@ defaultKeyBinding(const char* actionID)
     return nullptr;
 }
 
+// The tab holding widget when k is the key that opens the node-creation menu, else null.
+ViewerTab*
+tabMenuKey(const QWidget* widget,
+           const QKeyEvent* k)
+{
+    for (QWidget* w = widget->parentWidget(); w; w = w->parentWidget()) {
+        if (ViewerTab* tab = dynamic_cast<ViewerTab*>(w)) {
+            return tab->isTabMenuKey(k) ? tab : nullptr;
+        }
+    }
+
+    return nullptr;
+}
+
 bool
 matchesKeyBinding(const char* actionID,
                   Qt::KeyboardModifiers modifiers,
@@ -17491,7 +17505,7 @@ SceneViewport::event(QEvent* e)
             || (drawModeForKey(k->modifiers(), k->key()) >= 0) || matchesKeyBinding(kShortcutIDActionViewer3DShowGrid, k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DShowGuides, k->modifiers(), k->key()) || isTransformKey(k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DSetSelectionOnNode, k->modifiers(), k->key())
-            || matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key()) || drawKeyFor(k->modifiers(), k->key())
+            || matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key()) || tabMenuKey(this, k) || drawKeyFor(k->modifiers(), k->key())
             || (pickwalkForKey(k->modifiers(), k->key()) >= 0)
             || (_imp->geometryContext && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0) || (geoSelectionActionForKey(k->modifiers(), k->key()) >= 0)))
             || matchesKeyBinding(kShortcutIDActionViewer3DReselect, k->modifiers(), k->key())
@@ -17505,7 +17519,7 @@ SceneViewport::event(QEvent* e)
     // QWidget::event() spends Tab on moving the focus before keyPressEvent() sees it.
     if (e->type() == QEvent::KeyPress) {
         QKeyEvent* k = static_cast<QKeyEvent*>(e);
-        if (matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key())) {
+        if (matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key()) || tabMenuKey(this, k)) {
             keyPressEvent(k);
 
             return true;
@@ -17591,6 +17605,12 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
         if (_imp->selectionActions.setOnNode) {
             _imp->selectionActions.setOnNode(getSelection());
         }
+        e->accept();
+
+        return;
+    }
+    if (ViewerTab* tab = tabMenuKey(this, e)) {
+        tab->launchTabMenu();
         e->accept();
 
         return;

@@ -3849,6 +3849,15 @@ ViewerGL::event(QEvent* e)
     if ((e->type() == QEvent::ShortcutOverride) && _imp->viewerTab && _imp->viewerTab->claimShortcutOverride(static_cast<QKeyEvent*>(e))) {
         return true;
     }
+    // QWidget::event() spends Tab on moving the focus before keyPressEvent() sees it.
+    if (_imp->viewerTab && ((type == QEvent::ShortcutOverride) || (type == QEvent::KeyPress)) && _imp->viewerTab->isTabMenuKey(static_cast<QKeyEvent*>(e))) {
+        if (type == QEvent::KeyPress) {
+            _imp->viewerTab->launchTabMenu();
+        }
+        e->accept();
+
+        return true;
+    }
     if (e->type() == QEvent::ToolTip) {
         // The deep sample list lives in the info bar label's tooltip, which can never be
         // hovered while probing: pop the same list up over the pixel being probed instead.

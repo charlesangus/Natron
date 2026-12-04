@@ -96,6 +96,14 @@ void triggerActionInGraph(QAction* action, NodeGraph* graph, const QPointF& scen
 void launch(NodeGraph* graph);
 
 /**
+ * @brief As launch(graph), with upstream standing in for the selection: the menu lists the node
+ * types that take what upstream outputs, and the node the choice creates connects to upstream. The
+ * selection of graph is the same after the choice as before it. A null upstream is launch(graph).
+ * A node created with no cursor over graph lands at the middle of its view.
+ **/
+void launch(NodeGraph* graph, const NodeGuiPtr& upstream);
+
+/**
  * @brief Opens the tab menu filtered by context over graph. The action chosen is triggered as one
  * undo step, with nothing selected in graph so that the node it creates connects to nothing by
  * itself; context.created is then called with that node. The selection ends as after any tab menu

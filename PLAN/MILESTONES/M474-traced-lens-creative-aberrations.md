@@ -62,6 +62,12 @@ Deps: M292 - Traced Lens Bokeh (`LensTable`, the GPU bake, `LensTableCache`).
   - verify: tests: zero terms give the M292 table exactly; zonal ripple's ring profile has opposite phase in front of and behind focus; CPU and GPU tables agree per M292's `LensTableGpu_Test` bounds for each term at a non-zero value.
   - size: L
 
+- [ ] M474.P1.T3 — Max Size keeps the true lens shape
+  - files: `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Nodes/Filter/Defocus.cpp`, `Engine/Nodes/Filter/TracedLens.{h,cpp}`, `Engine/Nodes/Filter/DepthOfField.{h,cpp}`, GPU kernels that compute the relative defocus, `Tests/Native/NativeZDefocus_Test.cpp`, `Tests/Native/NativeDefocus_Test.cpp`
+  - approach: today the CoC is capped by Max Size before the relative defocus u = coc / cocAtInfinity is computed, so a capped blur samples the shape of a smaller defocus. Compute u from the uncapped CoC, look the kernel up there, then scale the kernel radii uniformly down to the cap. Same on CPU and GPU. Uncapped pixels are bit-identical; capped ones change.
+  - verify: a kernel-runs test with a CoC well above Max Size gives the same normalised shape (aspect, rim, cat-eye) as the uncapped kernel, scaled to the cap; the anamorphic 2x fixture stays >= 1.5x taller than wide when capped (tighten the capped case of `DesqueezedAnamorphicKernelsStayTallerThanWide`); goldens with capped blurs re-recorded.
+  - size: M
+
 ## Phase 474.2: Knobs and looks
 
 - [ ] M474.P2.T1 — Creative knobs on ZDefocus and Defocus
@@ -91,3 +97,5 @@ Deps: M292 - Traced Lens Bokeh (`LensTable`, the GPU bake, `LensTableCache`).
 - 2026-11-16 — **Pupil terms, physically tied to focus (user, /cat-plan grill):** rather than re-enabling M133's procedural knobs on traced lenses.
 - 2026-11-16 — **A Look knob (user):** the user first chose node presets, then a Look knob once told presets are only `.nps` Load/Save.
 - 2026-11-16 — **Terms in the shared optics library, wired into LensFlare too (user):** the LensFlare wiring is M480 - LensFlare Creative Aberrations, which waits for F31 - Lens Flares, so neither Feature waits on the other.
+
+- 2026-12-04 — **Max Size keeps the accurate lens character (user):** when Max Size caps the CoC, the traced kernel shape is looked up at the true relative defocus and only scaled down to the cap; capped blurs keep their far-out-of-focus character (anamorphic ovals stay oval). This changes capped traced-lens renders for every lens; goldens are re-recorded. Task M474.P1.T3.

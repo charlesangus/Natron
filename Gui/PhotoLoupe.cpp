@@ -44,6 +44,7 @@
 #include "Engine/Node.h"
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
@@ -262,6 +263,12 @@ PhotoLoupe::buildRead(const Source& source,
 
         return "Cannot read " + source.imagePath;
     }
+    // The Viewer repeats a Stretch image's edge pixels over the whole view once it no longer clips to the
+    // project, so the loupe asks for black outside to draw the picture's own rectangle and nothing else.
+    KnobBool* blackOutside = dynamic_cast<KnobBool*>(read->getKnobByName(kBlackOutsideParam).get());
+    if (blackOutside) {
+        blackOutside->setValue(true);
+    }
     fileKnob->setValue(source.imagePath);
     slot->root = read;
     slot->description = "read:" + source.imagePath;
@@ -404,6 +411,16 @@ PhotoLoupe::show(const std::vector<Source>& sources)
         _previousOperator = static_cast<int>(tab->getCompositingOperator());
         _previousClip = tab->isClippedToProject();
         _previousAutoFormat = project->isAutoSetProjectFormatEnabled();
+        KnobDouble* wipeCenter = dynamic_cast<KnobDouble*>(viewerNode->getKnobByName(kViewerParamWipeCenter).get());
+        KnobDouble* wipeAmount = dynamic_cast<KnobDouble*>(viewerNode->getKnobByName(kViewerParamWipeAmount).get());
+        KnobDouble* wipeAngle = dynamic_cast<KnobDouble*>(viewerNode->getKnobByName(kViewerParamWipeAngle).get());
+        _hasPreviousWipe = wipeCenter && wipeAmount && wipeAngle;
+        if (_hasPreviousWipe) {
+            _previousWipeX = wipeCenter->getValue(0);
+            _previousWipeY = wipeCenter->getValue(1);
+            _previousWipeAmount = wipeAmount->getValue();
+            _previousWipeAngle = wipeAngle->getValue();
+        }
         project->setAutoSetProjectFormatEnabled(false);
         tab->setClipToProject(false);
         _open = true;
@@ -459,8 +476,15 @@ PhotoLoupe::show(const std::vector<Source>& sources)
     if (_count == 2) {
         tab->setInputB(_slots[1].viewerInput);
         tab->setCompositingOperator(eViewerCompositingOperatorWipeUnder);
+        // The wipe handle starts at the centre of the project's format, which the pictures need not touch:
+        // put it in the middle of both, upright, with B fully shown past the line.
+        RectD rodA, rodB;
+        if (rodOf(_gui, _slots[0].root, &rodA) && rodOf(_gui, _slots[1].root, &rodB)) {
+            rodA.merge(rodB);
+            tab->commitWipeControls(QPointF((rodA.x1 + rodA.x2) / 2., (rodA.y1 + rodA.y2) / 2.), 1., 0.);
+        }
     } else {
-        tab->setInputB(_slots[0].viewerInput);
+        // B is left as the user had it; with no wipe it is not drawn.
         tab->setCompositingOperator(eViewerCompositingOperatorNone);
     }
     TabWidget* viewerPane = tab->getParentPane();
@@ -497,6 +521,9 @@ PhotoLoupe::close()
     }
     if (_previousB >= 0) {
         tab->setInputB(_previousB);
+    }
+    if (_hasPreviousWipe) {
+        tab->commitWipeControls(QPointF(_previousWipeX, _previousWipeY), _previousWipeAmount, _previousWipeAngle);
     }
     tab->setCompositingOperator(static_cast<ViewerCompositingOperatorEnum>(_previousOperator));
     if (tab->getInternalNode()) {

@@ -115,6 +115,11 @@ private:
     int _previousOperator = 0;
     bool _previousClip = false;
     bool _previousAutoFormat = false;
+    double _previousWipeX = 0.;
+    double _previousWipeY = 0.;
+    double _previousWipeAmount = 1.;
+    double _previousWipeAngle = 0.;
+    bool _hasPreviousWipe = false;
     int _serial = 0;
 };
 

@@ -66,9 +66,11 @@ PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
     _placeholder.fill(QColor(48, 48, 48));
     connect(&_renderer, &PhotoThumbnailRenderer::thumbnailReady, this, [this](qlonglong imageId, qlonglong requestedTakeId, qlonglong, const QByteArray& jpeg) {
         onRenderedBytes(imageId, requestedTakeId, jpeg);
+        setProperty("natronPhotoLibraryRendered", _renderer.renderCount());
     });
     connect(&_renderer, &PhotoThumbnailRenderer::thumbnailFailed, this, [this](qlonglong imageId, qlonglong requestedTakeId, const QString& error) {
         onRenderFailed(imageId, requestedTakeId, error);
+        setProperty("natronPhotoLibraryRenderFailed", property("natronPhotoLibraryRenderFailed").toInt() + 1);
     });
 }
 

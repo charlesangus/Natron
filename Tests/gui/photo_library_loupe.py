@@ -132,6 +132,24 @@ try:
                         colours.append((c.red(), c.green(), c.blue()))
             return colours, (w.width(), w.height())
 
+        def viewer_pixel(fx, fy):
+            """The colour of the screen grab at fraction (fx, fy) of the first visible viewer, or None."""
+            visible = [w for w in gt.widgets_of("ViewerGL") if w.isVisible()]
+            if not visible:
+                return None
+            w = visible[0]
+            origin = w.mapToGlobal(w.rect().topLeft())
+            image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
+            x = origin.x() + int(w.width() * fx)
+            y = origin.y() + int(w.height() * fy)
+            if not (0 <= x < image.width() and 0 <= y < image.height()):
+                return None
+            c = image.pixelColor(x, y)
+            return (c.red(), c.green(), c.blue())
+
+        def near(a, b, tolerance=12):
+            return a is not None and b is not None and max(abs(p - q) for p, q in zip(a, b)) <= tolerance
+
         def viewer_draws_image():
             """True when some grid colour differs from the viewer's background (its first grid sample, the
             margin around a fitted image), wherever the image sits in the view."""
@@ -248,6 +266,11 @@ try:
         gl_state = [(w.isVisible(), w.width(), w.height()) for w in gt.widgets_of("ViewerGL")]
         check(ok, "the Viewer draws the image (ViewerGL widgets %r, view %r, %d grid samples, first %r, centre %r, %d distinct)"
               % (gl_state, view_size, len(colours), colours[:1], gt.viewer_centre_colour(), len(set(colours))))
+        image_a = viewer_pixel(0.5, 0.5)
+        outside = [viewer_pixel(0.03, 0.5), viewer_pixel(0.97, 0.5), viewer_pixel(0.5, 0.03), viewer_pixel(0.5, 0.97)]
+        check(image_a is not None and all(o is not None and not near(o, image_a) for o in outside),
+              "the viewer outside the image is not the image's colour (image %r, outside left/right/top/bottom %r)"
+              % (image_a, outside))
         gt.shot("photo-library-loupe.png")
 
         gt.section("stepping with the arrow keys")
@@ -257,6 +280,9 @@ try:
         check(prop("natronPhotoLibraryLoupe") == 1 and py_viewer.getAInput() == (inputs() or [-1])[0], "still one image, on A")
         sizes = [str(s) for s in prop("natronPhotoLibraryLoupeSizes")]
         check(sizes == ["200x100"], "img_002 shows at its own size (%r)" % sizes)
+        ok = yield ("until", settled(lambda: not near(viewer_pixel(0.5, 0.5), image_a)), 30.0)
+        image_b = viewer_pixel(0.5, 0.5)
+        check(ok and image_b is not None, "img_002 draws in a colour of its own (img_001 %r, img_002 %r)" % (image_a, image_b))
         untouched("stepping")
 
         gt.section("Esc")
@@ -309,6 +335,13 @@ try:
               "A is img_001 and B is img_002 (%r)" % sources())
         untouched("two images")
         yield ("sleep", 1500)
+        compare_colours, compare_size = viewer_samples()
+        check(any(near(c, image_a) for c in compare_colours),
+              "the compare shows img_001's colour %r (view %r, %d samples, %d distinct: %r)"
+              % (image_a, compare_size, len(compare_colours), len(set(compare_colours)), sorted(set(compare_colours))[:8]))
+        check(any(near(c, image_b) for c in compare_colours),
+              "the compare shows img_002's colour %r (view %r, %d samples, %d distinct: %r)"
+              % (image_b, compare_size, len(compare_colours), len(set(compare_colours)), sorted(set(compare_colours))[:8]))
         gt.shot("photo-library-compare.png")
 
         gt.section("a third selection")

@@ -6,3 +6,13 @@
 
 - USDCube gets a 3×2 UV atlas so each face paints on its own (user: "Yes, update the cube uvs").
 - USDTexturePaint performance: keep the live texture stable during a stroke (user chose this one). Per-tile projection cache and a smaller default tile were not chosen.
+
+## 2026-12-04 — F11 UAT round 3 findings (user)
+
+- First USDTexturePaint stroke had hard grey edges (premult), gone after baking; GeoTexturePaint Buffer mode the same; Output=paint shows strokes unpremultiplied.
+- "Paint over bg" must bake the stroke and composite it over the untouched background at texture resolution; the bg must not go through the buffer (blocky from afar).
+- Clone offset can't be set in 3D: Ctrl-drag orbits.
+- Performance still an issue; study Blender's texture paint for techniques.
+- USDBakeTextures after USDLayerMaterial bakes only the input texture, not the paint.
+- Rename USDLayerMaterial: it layers paint over a material, not a layered material; user suggested USDLayerTexturePaint or similar.
+- Streaky flicker while painting, as if the stroke's RoD lags the stroke.

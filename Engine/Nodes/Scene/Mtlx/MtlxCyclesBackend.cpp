@@ -137,6 +137,11 @@ mapConstants(MtlxBackend& backend)
         const char* nodeDef;
         MtlxCyclesKind kind;
     } expanded[] = {
+        // A Cycles value or colour node's own socket cannot be connected, so a constant fed by a
+        // connection has to be expanded rather than mapped onto one.
+        { "ND_constant_float", MtlxCyclesKind::Float },
+        { "ND_constant_color3", MtlxCyclesKind::Colour3 },
+        { "ND_constant_vector3", MtlxCyclesKind::Vector3 },
         { "ND_constant_integer", MtlxCyclesKind::Float },
         { "ND_constant_boolean", MtlxCyclesKind::Float },
         { "ND_constant_vector2", MtlxCyclesKind::Vector2 },
@@ -149,17 +154,6 @@ mapConstants(MtlxBackend& backend)
         mapping.expand = [kind](MtlxExpansion& e) { return expandConstant(e, kind); };
         backend.map(row.nodeDef, std::move(mapping));
     }
-
-    MtlxNodeMapping value;
-    value.target = "cycles_value";
-    value.outputs["out"] = "value";
-    backend.map("ND_constant_float", value);
-
-    MtlxNodeMapping colour;
-    colour.target = "cycles_color";
-    colour.outputs["out"] = "color";
-    backend.map("ND_constant_color3", colour);
-    backend.map("ND_constant_vector3", colour);
 }
 
 // Cycles' blackbody colour is normalised, so the intensity of a MaterialX blackbody is approximate.

@@ -231,7 +231,10 @@ expandGradient(MtlxExpansion& e,
     } else {
         factor = m.fclamp(axis, constant(0.f), constant(1.f));
     }
-    return m.finish(m.lanes(kind, [&](Kind k, auto pick) { return m.select(k, pick(first), pick(second), factor); }));
+    // The first value is the one at the low end of a horizontal gradient and at the high end of a vertical one.
+    const Value& low = horizontal ? first : second;
+    const Value& high = horizontal ? second : first;
+    return m.finish(m.lanes(kind, [&](Kind k, auto pick) { return m.select(k, pick(low), pick(high), factor); }));
 }
 
 // An empty attribute is Cycles' standard UV map, which hdCycles fills from the first

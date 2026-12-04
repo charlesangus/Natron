@@ -52,10 +52,11 @@ struct Binding {
     Kind kind = eConstant;
     std::string value;
     float scale = 1.f;
+    float offset = 0.f; // added to every channel after the scale
 
     static Binding constant(const std::string& valueString);
     static Binding position(float scale = 1.f);
-    static Binding texcoord(float scale = 1.f);
+    static Binding texcoord(float scale = 1.f, float offset = 0.f);
 };
 
 /**

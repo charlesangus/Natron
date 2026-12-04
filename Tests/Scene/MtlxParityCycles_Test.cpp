@@ -256,8 +256,15 @@ nonDefaultCase(const ParityVariant& variant,
     int index = 0;
     for (const MaterialX::InputPtr& input : nodeDef->getActiveInputs()) {
         const std::string& type = input->getType();
-        if (!varied && isVaryingType(type)) {
+        if (input->getDefaultGeomPropString() == "UV0") {
+            // The reference reads the geometry's UV for such an input whatever value it is given, so
+            // both sides are handed the same stream explicitly.
             parityCase->inputs[input->getName()] = MtlxParity::Binding::texcoord();
+            varied = true;
+        } else if (!varied && isVaryingType(type)) {
+            // Kept inside (0.2, 0.8) like the constants: a pixel averages several samples, so an input
+            // that reaches 0 or 1 makes ln, burn and dodge average a pole.
+            parityCase->inputs[input->getName()] = MtlxParity::Binding::texcoord(0.6f, 0.2f);
             varied = true;
         } else {
             parityCase->inputs[input->getName()] = MtlxParity::Binding::constant(nonDefaultValue(type, index));
@@ -275,6 +282,10 @@ defaultCase(const ParityVariant& variant,
     parityCase.output = output;
     parityCase.grid.width = kGridSize;
     parityCase.grid.height = kGridSize;
+    if (variant.category == "normalize") {
+        // The default is the zero vector, which has no direction to normalize.
+        parityCase.inputs["in"] = MtlxParity::Binding::constant(nonDefaultValue(variant.type, 0));
+    }
 
     return parityCase;
 }

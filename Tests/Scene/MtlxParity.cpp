@@ -120,6 +120,15 @@ namespace {
         return 0;
     }
 
+    std::string
+    formatFloat(float value)
+    {
+        std::ostringstream stream;
+        stream << std::setprecision(9) << value;
+
+        return stream.str();
+    }
+
     mx::NodePtr
     convertNode(const mx::NodeGraphPtr& graph,
                 const mx::NodePtr& from,
@@ -128,8 +137,13 @@ namespace {
                 const std::string& toType,
                 const std::string& name)
     {
-        mx::NodePtr convert = graph->addNode("convert", name, toType);
+        // MaterialX has no convert from a multi-channel type to float, only extract.
+        const bool extract = (toType == "float") && (channelsOf(fromType) > 1);
+        mx::NodePtr convert = graph->addNode(extract ? "extract" : "convert", name, toType);
         mx::InputPtr in = convert->addInput("in", fromType);
+        if (extract) {
+            convert->setInputValue("index", 0);
+        }
         in->setConnectedNode(from);
         if (!fromOutput.empty()) {
             in->setOutputString(fromOutput);
@@ -145,6 +159,11 @@ namespace {
     {
         std::vector<std::string> path;
         if (from == to) {
+            return path;
+        }
+        if ((to == "float") && (channelsOf(from) > 1)) {
+            path.push_back(to);
+
             return path;
         }
         if (((from == "integer") || (from == "boolean")) && (to != "float")) {
@@ -204,7 +223,19 @@ namespace {
             stream = scaled;
         }
 
-        return convertChain(graph, stream, std::string(), type, inputType, prefix);
+        mx::NodePtr converted = convertChain(graph, stream, std::string(), type, inputType, prefix);
+        if (binding.offset != 0.f) {
+            std::string offset;
+            for (int c = 0; c < channelsOf(inputType); ++c) {
+                offset += (c ? ", " : "") + formatFloat(binding.offset);
+            }
+            mx::NodePtr shifted = graph->addNode("add", prefix + "_offset", inputType);
+            shifted->setConnectedNode("in1", converted);
+            shifted->addInput("in2", inputType)->setValueString(offset);
+            converted = shifted;
+        }
+
+        return converted;
     }
 
     struct BuiltCase {
@@ -304,15 +335,6 @@ namespace {
 
         return true;
     }
-
-    std::string
-    formatFloat(float value)
-    {
-        std::ostringstream stream;
-        stream << std::setprecision(9) << value;
-
-        return stream.str();
-    }
 } // anonymous namespace
 
 Binding
@@ -336,11 +358,12 @@ Binding::position(float scale)
 }
 
 Binding
-Binding::texcoord(float scale)
+Binding::texcoord(float scale, float offset)
 {
     Binding binding;
     binding.kind = eTexcoord;
     binding.scale = scale;
+    binding.offset = offset;
 
     return binding;
 }

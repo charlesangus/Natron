@@ -12,7 +12,7 @@
 
 ## Phase 747.1: Fix
 
-- [ ] M747.P1.T1 — Make the provisional-layer correction deterministic
+- [x] M747.P1.T1 — Make the provisional-layer correction deterministic
   - files: `Tests/Scene/USDRender_Test.cpp` (USDRenderAovTest), `Engine/Nodes/Scene/USDRender.{h,cpp}` (provisional layer answer, settings-summary job, layer refresh)
   - approach: Trace the provisional layer answer → settings read → layer refresh path; find what can skip or delay the refresh; fix it.
   - verify: gate with `--repeat-test '^USDRenderAovTest$':40` and no failures.

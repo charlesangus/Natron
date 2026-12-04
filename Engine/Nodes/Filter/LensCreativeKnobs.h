@@ -84,7 +84,7 @@ struct LensCreativeValues {
 class LensCreativeKnobs {
 public:
     /// The index of Custom, the first entry.
-    static const int kLookCustom = 0;
+    static constexpr int kLookCustom = 0;
 
     /// How many entries the Creative Look menu has, Custom included.
     static int lookCount() WARN_UNUSED_RETURN;

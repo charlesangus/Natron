@@ -484,7 +484,8 @@ expandNormalMap(MtlxExpansion& e)
     const Value normal = m.in("normal", Kind::Vector3);
     const Value tangent = m.in("tangent", Kind::Vector3);
     const Value bitangent = m.in("bitangent", Kind::Vector3);
-    const bool basis = (normal.valid && normal.connected) || (tangent.valid && tangent.connected) || (bitangent.valid && bitangent.connected);
+    const auto authored = [&](const char* name, const Value& v) { return v.valid && v.connected && e.source().defaulted.count(name) == 0; };
+    const bool basis = authored("normal", normal) || authored("tangent", tangent) || authored("bitangent", bitangent);
     if (uniform && !basis) {
         MtlxNode node = mtlxCyclesNode("normal_map");
         mtlxCyclesSetEnum(node, "space", "tangent");

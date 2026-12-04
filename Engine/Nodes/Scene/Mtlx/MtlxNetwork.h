@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -81,6 +82,8 @@ struct MtlxNode {
     std::map<std::string, MtlxParameter> parameters;
     std::map<std::string, MtlxConnection> connections;
     std::map<std::string, std::vector<MtlxConnection>> trailing;
+    // Inputs whose connection is the nodedef's default geometric property, not an authored wire.
+    std::set<std::string> defaulted;
     // Carries a value only for the expansions that read it through MtlxExpansion::nativeNode (a
     // constant matrix, which has no native socket). The translator drops it from the result.
     bool foldedOnly = false;

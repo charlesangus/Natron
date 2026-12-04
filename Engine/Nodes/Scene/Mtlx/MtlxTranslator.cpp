@@ -718,6 +718,9 @@ private:
                 const Resolved resolved = resolveInput(scope, node, nodeDefInput);
                 if (resolved.kind == Resolved::Kind::Connection) {
                     emitted.connections[nodeDefInput->getName()] = resolved.connection;
+                    if (!node->getInput(nodeDefInput->getName()) && nodeDefInput->hasDefaultGeomPropString()) {
+                        emitted.defaulted.insert(nodeDefInput->getName());
+                    }
                 } else if (resolved.kind == Resolved::Kind::Value) {
                     emitted.parameters[nodeDefInput->getName()] = resolved.parameter;
                 }

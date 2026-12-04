@@ -344,62 +344,63 @@ def _ask_window_manager_keep_above(window_id):
     return "requested" if sent else "XSendEvent failed"
 
 
-class ModalAnswerer:
-    """Answers modal dialogs that block inside exec() and fails on any it was not told about.
+def run_modal(trigger, object_name, fill=None, accept=True, timeout_s=15.0):
+    """Generator (use with `yield from`): runs trigger() from a timer so its modal exec() does not block
+    the step generator, waits for the active modal widget named object_name, fills and accepts (or
+    rejects) it, then waits for trigger() to return. On timeout or error the modal is closed so the
+    script cannot hang. trigger is a callable or a QAction (its trigger() is called).
+    Returns the dialog's result as True when it was driven to the end."""
+    state = {}
+    call = trigger if callable(trigger) else trigger.trigger
 
-    expect(object_name, fill) queues one answer. A repeating timer looks at the active modal widget
-    (falling back to every visible modal QDialog) and matches on objectName only, so no PySide type
-    identity is involved. A matched dialog is filled, accepted, and forced shut with done() if accept()
-    left it open. An unexpected modal dialog is recorded as a failure and closed, so a stray error or
-    confirmation popup fails the script instead of hanging it until the watchdog.
-    """
-
-    def __init__(self, interval_ms=100):
-        self._expected = {}
-        self._timer = QTimer()
-        self._timer.setInterval(interval_ms)
-        self._timer.timeout.connect(self._tick)
-        self._timer.start()
-
-    def expect(self, object_name, fill=None):
-        self._expected[object_name] = fill
-
-    def _modal_dialog(self):
-        w = QApplication.activeModalWidget()
-        if w is not None and w.isVisible():
-            return w
-        for w in QApplication.topLevelWidgets():
-            if isinstance(w, QDialog) and w.isVisible() and w.isModal():
-                return w
-        return None
-
-    def _tick(self):
+    def opener():
         try:
-            w = self._modal_dialog()
-            if w is None:
-                return
-            name = w.objectName()
-            what = "%s %r %r" % (w.metaObject().className(), name, w.windowTitle())
-            if name not in self._expected:
-                check(False, "unexpected modal dialog: " + what)
-                w.done(QDialog.Rejected)
-                return
-            fill = self._expected.pop(name)
-            report("NOTE answering modal dialog " + what)
-            if fill is not None:
-                fill(w)
-            w.accept()
-            if w.isVisible():
-                report("NOTE accept() left the dialog open; calling done(Accepted)")
-                w.done(QDialog.Accepted)
+            call()
         except Exception:
-            check(False, "modal dialog answer failed: " + traceback.format_exc())
-            w = QApplication.activeModalWidget()
-            if w is not None:
-                w.done(QDialog.Rejected)
+            state["error"] = traceback.format_exc()
+        finally:
+            state["returned"] = True
 
-    def unanswered(self):
-        return sorted(self._expected)
+    def modal():
+        w = QApplication.activeModalWidget()
+        return w if w is not None and w.isVisible() else None
+
+    def named():
+        w = modal()
+        return w if w is not None and w.objectName() == object_name else None
+
+    def close_stray():
+        w = modal()
+        if w is not None:
+            w.done(QDialog.Rejected)
+
+    QTimer.singleShot(0, opener)
+    ok = yield ("until", lambda: named() is not None or state.get("returned", False), timeout_s)
+    dialog = named()
+    if dialog is None:
+        w = modal()
+        what = "none" if w is None else "%s %r" % (class_name(w), w.objectName())
+        check(False, "modal dialog %r opens (active modal: %s)" % (object_name, what))
+        close_stray()
+        yield ("until", lambda: state.get("returned", False), timeout_s)
+        return False
+    try:
+        if fill is not None:
+            fill(dialog)
+        if accept:
+            dialog.accept()
+            if dialog.isVisible():
+                dialog.done(QDialog.Accepted)
+        else:
+            dialog.reject()
+    except Exception:
+        check(False, "modal dialog %r fill failed: %s" % (object_name, traceback.format_exc()))
+        close_stray()
+    ok = yield ("until", lambda: state.get("returned", False), timeout_s)
+    check(ok, "modal dialog %r closes and its trigger returns" % object_name)
+    if "error" in state:
+        check(False, "modal trigger raised: " + state["error"])
+    return ok
 
 
 def fill_file_dialog(path):

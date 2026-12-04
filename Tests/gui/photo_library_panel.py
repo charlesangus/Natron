@@ -53,11 +53,6 @@ try:
                 return a
         return None
 
-    modal = gt.ModalAnswerer()
-
-    def answer_dialog(object_name, fill):
-        modal.expect(object_name, fill)
-
     def write_images(folder, count):
         os.makedirs(folder, exist_ok=True)
         for i in range(count):
@@ -101,8 +96,7 @@ try:
               "the panel offers New and Open Catalog buttons")
 
         gt.section("new catalog")
-        answer_dialog("PhotoCatalogDialog", gt.fill_file_dialog(catalog_path))
-        actions["New Catalog..."].trigger()
+        yield from gt.run_modal(actions["New Catalog..."], "PhotoCatalogDialog", gt.fill_file_dialog(catalog_path))
         yield ("sleep", SETTLE_MS)
         check(os.path.exists(catalog_path), "the catalog file was created")
         check(panel.property("natronPhotoLibraryCatalog") == catalog_path, "the panel reports the catalog")
@@ -113,8 +107,7 @@ try:
         gt.section("import")
         def pick_sources(dialog):
             dialog.findChild(QListWidget, "photoImportSources").addItem(photos)
-        answer_dialog("PhotoImportDialog", pick_sources)
-        actions["Import Photos..."].trigger()
+        yield from gt.run_modal(actions["Import Photos..."], "PhotoImportDialog", pick_sources)
         ok = yield ("until", lambda: panel.property("natronPhotoLibraryRows") == IMAGE_COUNT
                     and not panel.property("natronPhotoLibraryBusy"), 60.0)
         view = panel.findChild(QListView, "photoLibraryView")

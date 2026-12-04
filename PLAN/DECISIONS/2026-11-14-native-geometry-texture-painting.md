@@ -16,3 +16,4 @@
 - USDBakeTextures after USDLayerMaterial bakes only the input texture, not the paint.
 - Rename USDLayerMaterial: it layers paint over a material, not a layered material; user suggested USDLayerTexturePaint or similar.
 - Streaky flicker while painting, as if the stroke's RoD lags the stroke.
+- Performance follow-up (user, 2026-12-04, after the Blender study): do both — make Direct the default paint model AND rework Buffer to draw only new dabs into a persistent buffer. Also fix the Direct overlay toggling, stroke restarts from Catmull-Rom tail changes, full mip regen per patch, and per-patch disk reads.

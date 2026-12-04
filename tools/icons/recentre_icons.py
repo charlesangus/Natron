@@ -20,6 +20,17 @@ except ImportError:
 
 ALPHA_THRESHOLD = 8
 
+# Icons whose artwork is off-centre on purpose (edge-anchored shapes, overshooting crop marks, a mirror axis
+# that must stay on the canvas centre); both rewrite and --check leave them as drawn.
+SKIP_ICONS = frozenset({
+    "Crop.png",
+    "EdgeDetect.png",
+    "EdgeExtend.png",
+    "ErodeDilate.png",
+    "IErodeDilate.png",
+    "Mirror.png",
+})
+
 
 def alpha_of(img):
     plane = getattr(img, "decoded_alpha", None)
@@ -90,7 +101,7 @@ def load(path):
 
 
 def pngs(directory):
-    return sorted(Path(directory).glob("*.png"))
+    return sorted(p for p in Path(directory).glob("*.png") if p.name not in SKIP_ICONS)
 
 
 CHANNELS = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}
@@ -198,7 +209,7 @@ def run_rewrite(directory):
 
 
 def run_contact(out, directory, names):
-    files = [Path(directory) / (n if n.endswith(".png") else n + ".png") for n in names] if names else pngs(directory)
+    files = [Path(directory) / (n if n.endswith(".png") else n + ".png") for n in names] if names else sorted(Path(directory).glob("*.png"))
     icons = [load(p) for p in files]
     cell = max(max(i.size) for i in icons) + 16
     label_h = 14

@@ -596,7 +596,6 @@ GuiPrivate::addToolButton(QAction* groupingMenuAction)
 
     const QSize toolButtonSize( TO_DPIX(NATRON_TOOL_BUTTON_SIZE), TO_DPIY(NATRON_TOOL_BUTTON_SIZE) );
     button->setFixedSize(toolButtonSize);
-    button->setIconSize(QSize(TO_DPIX(NATRON_TOOL_BUTTON_ICON_SIZE), TO_DPIY(NATRON_TOOL_BUTTON_ICON_SIZE)));
     button->setPopupMode(QToolButton::InstantPopup);
     const QString label = groupingMenuAction->property(kNodesMenuPropGrouping).toString();
     button->setToolTip(NATRON_NAMESPACE::convertFromPlainText(label.trimmed(), NATRON_NAMESPACE::WhiteSpaceNormal));

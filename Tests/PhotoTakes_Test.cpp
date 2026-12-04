@@ -38,6 +38,8 @@
 
 #include <sqlite3.h>
 
+#include <ofxImageEffect.h>
+
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
@@ -300,7 +302,7 @@ TEST_F(TakeFixture, CreateTakeWithoutTemplateBuildsReadRenderOutputViewer)
     EXPECT_EQ(image + ".v001.ntpz", created.format());
     ASSERT_TRUE(std::filesystem::exists(created.format()));
 
-    ASSERT_TRUE(getApp()->loadProject(created.format()));
+    ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
     const NodesList reads = readers();
     ASSERT_EQ(1u, reads.size());
     EXPECT_EQ(image, readerFile(reads.front()));
@@ -348,7 +350,7 @@ TEST_F(TakeFixture, CreateTakeFromTemplateRepointsThePlaceholderRead)
     ASSERT_EQ(std::string(), createTake(image, "bw", dir.path().toStdString() + "/template.ntpz", &created));
     EXPECT_EQ(image + ".bw.v001.ntpz", created.format());
 
-    ASSERT_TRUE(getApp()->loadProject(created.format()));
+    ASSERT_TRUE(getApp()->loadProject(created.format()) != nullptr);
     const NodesList reads = readers();
     ASSERT_EQ(1u, reads.size());
     EXPECT_EQ(image, readerFile(reads.front()));
@@ -370,7 +372,7 @@ TEST_F(TakeFixture, OpenVersionUpAndSaveAsTake)
 
     AppInstancePtr opened;
     ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
-    ASSERT_TRUE(opened);
+    ASSERT_TRUE(opened != nullptr);
     ASSERT_TRUE(opened->getCurrentTake(&current));
     EXPECT_EQ("", current.take);
     EXPECT_EQ(1, current.version);
@@ -415,7 +417,7 @@ TEST_F(TakeFixture, TakeIsRecognisedFromItsFileNameAndImage)
     pixels.save(QString::fromStdString(image));
     ASSERT_EQ(std::string(), createTake(image, "bw", std::string()));
 
-    ASSERT_TRUE(getApp()->loadProject(image + ".bw.v001.ntpz"));
+    ASSERT_TRUE(getApp()->loadProject(image + ".bw.v001.ntpz") != nullptr);
     TakeName current;
     ASSERT_TRUE(getApp()->getCurrentTake(&current));
     EXPECT_EQ(image, current.imagePath);

@@ -1775,4 +1775,79 @@ PhotoCatalog::readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t
     return std::string();
 }
 
+std::string
+PhotoCatalog::imagePath(std::int64_t imageId, std::string* path)
+{
+    path->clear();
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement select(_db, "SELECT f.path, i.filename FROM images i JOIN folders f ON f.id = i.folder_id WHERE i.id = ?");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindInt(1, imageId);
+    if (!select.step()) {
+        return select.error().empty() ? "No image with id " + std::to_string(imageId) : select.error();
+    }
+    *path = joinPath(select.columnText(0), select.columnText(1));
+    return std::string();
+}
+
+std::string
+PhotoCatalog::setTakeLatestVersion(std::int64_t imageId, const std::string& takeName, int latestVersion, std::int64_t* takeId)
+{
+    if (takeId) {
+        *takeId = 0;
+    }
+    if (takeName.empty()) {
+        return std::string();
+    }
+    if (latestVersion < 0) {
+        return "A take version cannot be negative";
+    }
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return "The photo catalog is not open";
+    }
+    Statement upsert(_db, "INSERT INTO takes (image_id, name, latest_version) VALUES (?1, ?2, ?3) "
+                          "ON CONFLICT(image_id, name) DO UPDATE SET latest_version = excluded.latest_version");
+    if (!upsert.ok()) {
+        return "Cannot edit the photo catalog: " + upsert.error();
+    }
+    upsert.bindInt(1, imageId);
+    upsert.bindText(2, takeName);
+    upsert.bindInt(3, latestVersion);
+    upsert.step();
+    if (!upsert.error().empty()) {
+        return "Cannot record take \"" + takeName + "\" of image " + std::to_string(imageId) + ": " + upsert.error();
+    }
+    Statement select(_db, "SELECT id FROM takes WHERE image_id = ?1 AND name = ?2");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindInt(1, imageId);
+    select.bindText(2, takeName);
+    if (!select.step()) {
+        return select.error().empty() ? "Cannot record take \"" + takeName + "\" of image " + std::to_string(imageId) : select.error();
+    }
+    if (takeId) {
+        *takeId = select.columnInt(0);
+    }
+    Change change;
+    change.kind = ItemKind::eImage;
+    change.ids.push_back(imageId);
+    change.fields = eFieldTakes;
+    lease.release();
+    notify(change);
+    return std::string();
+}
+
 NATRON_NAMESPACE_EXIT

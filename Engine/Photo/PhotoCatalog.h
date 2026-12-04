@@ -197,6 +197,7 @@ public:
         eFieldKeywords = 1u << 5,
         eFieldSidecarState = 1u << 6, ///< sidecar_mtime_read and sidecar_newer
         eFieldLocation = 1u << 7, ///< latitude, longitude and altitude
+        eFieldTakes = 1u << 8, ///< a take was added or its latest version changed; ids are the image's
     };
 
     struct Change {
@@ -253,6 +254,15 @@ public:
     /// by the sidecar's), records the sidecar's mtime as read and clears sidecar_newer. An id
     /// with no readable sidecar is a failure and keeps its fields.
     std::string readMetadataFromFile(ItemKind kind, const std::vector<std::int64_t>& ids, SidecarResult* result = nullptr);
+
+    /// The absolute path of an image's file, empty in *path when the id is unknown.
+    std::string imagePath(std::int64_t imageId, std::string* path);
+
+    /// Records that the named take of an image has files up to latestVersion: adds the row, or
+    /// sets latest_version of the existing one and leaves its rating, pick and label. The main
+    /// take (an empty name) has no row. Notifies an eImage change of eFieldTakes for the image.
+    /// *takeId, when given, receives the row's id.
+    std::string setTakeLatestVersion(std::int64_t imageId, const std::string& takeName, int latestVersion, std::int64_t* takeId = nullptr);
 
 private:
     struct KeywordLinker;

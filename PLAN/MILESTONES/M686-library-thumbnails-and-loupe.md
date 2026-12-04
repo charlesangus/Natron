@@ -45,3 +45,4 @@ Code: the file dialog's hidden preview viewer (`Gui/SequenceFileDialog.h`: `crea
 ## Decisions
 
 - 2026-11-30 — Embedded previews until edited, then rendered; loupe and compare drive the main Viewer (user).
+- 2026-12-04 — Take thumbnails render in a hidden NatronRenderer child process, not in-process: loading and tearing down a take must run on the GUI thread and stalled it up to 1.9 s. The child starts only when thumbnails are queued and exits when idle or when the catalog closes; the Library costs no resources or performance unless it is in use (user).

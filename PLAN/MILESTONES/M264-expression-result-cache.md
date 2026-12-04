@@ -51,7 +51,7 @@ Makes an expression's evaluated value cost nothing after its first evaluation wh
 
 ## Phase 264.3: Measure
 
-- [ ] M264.P3.T1 — Re-run the expression matrix and record warm and cold gains
+- [x] M264.P3.T1 — Re-run the expression matrix and record warm and cold gains
   - files: tools/bench/BASELINE.md
   - approach: After one build, run the M262 - Expression Benchmark For Large Graphs matrix and append the "after M264" rows. Compare the `exprmixed` N=5000 cold first-frame expression time with the threshold recorded in M262's Decisions and write the comparison, plus the per-kind split, into this milestone's `## Decisions` so the user can decide on M265 - Native Expression Evaluator. Run the GUI bench.
   - verify: BASELINE.md has before and after rows for every topology and size; the Decisions entry states the figure, the threshold and whether the threshold is met.

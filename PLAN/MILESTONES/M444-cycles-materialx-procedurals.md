@@ -56,3 +56,5 @@ Match MaterialX's procedurals exactly in Cycles by adding new SVM nodes to our C
   - size: M
 
 **Verification gate:** release gate green per `.local/build-mode` on the rebuilt image; the fork's procedural unit tests pass; `MtlxParityCycles_Test` and `MtlxCoverage_Test` pass. The user's sign-off is collected at the UAT of F26 - MaterialX Rendering.
+- 2026-12-04 — Fork work branches from M443's pinned fork branch: `natron/m444-mx-procedurals` off `natron/m443-displacement-method` (cd4c83ec35), not `natron/deep-5.2`.
+- 2026-12-04 — The fork's gtests are built OFF in the image (`build-cycles.sh -DWITH_GTESTS=OFF`) and this host has no Docker, so P1's "fork unit test" checks move to Natron-side gtests that render each node through Cycles at fixed points and compare with the MaterialX 1.39.5 reference; P1.T1–T3 are verified together after the P1.T4 pin.

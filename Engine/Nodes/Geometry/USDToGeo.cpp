@@ -388,25 +388,16 @@ struct PrimSpace {
     PXR_NS::GfMatrix4d rootXform { 1. };
 };
 
-// @p frameWorld takes the detail's space to world: in Component space, the frame's world
-// transform without @p correction, the stage's up-axis and units correction, which the detail
-// keeps. @p atFrame is set when the prim is the frame's own prim.
+// @p atFrame is set when the prim is the frame's own prim, whose space the detail's then is.
 PrimSpace
 primSpace(USDToGeoSpaceEnum space,
           const PXR_NS::GfMatrix4d& frameWorld,
-          const PXR_NS::GfMatrix4d& correction,
           bool atFrame,
           const PXR_NS::GfMatrix4d& world)
 {
     PrimSpace out;
-    if (space == eUSDToGeoSpaceLocal) {
+    if (space == eUSDToGeoSpaceLocal || (space == eUSDToGeoSpaceComponent && atFrame)) {
         out.rootXform = world;
-
-        return out;
-    }
-    if ((space == eUSDToGeoSpaceComponent) && atFrame) {
-        out.usdXform = correction;
-        out.rootXform = frameWorld;
 
         return out;
     }
@@ -587,7 +578,6 @@ struct PackedContext {
     std::vector<PackedRecord>& records;
     USDToGeoSpaceEnum space;
     PXR_NS::GfMatrix4d frameWorld;
-    PXR_NS::GfMatrix4d correction;
     PXR_NS::SdfPath frame;
     // The root of the prims appended next.
     std::string rootPath;
@@ -600,7 +590,7 @@ appendPacked(PackedContext& c,
              const PXR_NS::GfMatrix4d& worldUsd,
              bool active)
 {
-    const PrimSpace primSpaceOf = primSpace(c.space, c.frameWorld, c.correction, source.GetPath() == c.frame, worldUsd);
+    const PrimSpace primSpaceOf = primSpace(c.space, c.frameWorld, source.GetPath() == c.frame, worldUsd);
     const GeoMatrix4 world = geoMatrixFromUsd(primSpaceOf.usdXform);
     const GeoBounds bounds = geoBoundsFromRange(c.bboxes.ComputeUntransformedBound(source).ComputeAlignedRange());
     std::array<double, 3> local = { 0., 0., 0. };
@@ -1011,14 +1001,12 @@ USDToGeo::initializeKnobs()
                                        tr("The transform of each selected prim and of its ancestors is removed, so a "
                                           "selected component sits at the origin; the transforms beneath it are baked "
                                           "in, so it looks assembled. Several selected prims share the frame of their "
-                                          "nearest common ancestor, so they keep their placement. The up-axis and units correction "
-                                          "USDRead adds is kept, so the component is in the project's up axis and units.")
+                                          "nearest common ancestor, so they keep their placement. USDRead's up-axis and units correction "
+                                          "is removed with them, so the component is in the scene file's own up axis and units.")
                                            .toStdString()));
         options.push_back(ChoiceOption("world", tr("World").toStdString(), tr("Every transform is baked in.").toStdString()));
         options.push_back(ChoiceOption("local", tr("Local").toStdString(),
-                                       tr("No transform is baked in: each prim's geometry stays in its own space, in the scene "
-                                          "file's up axis and units.")
-                                           .toStdString()));
+                                       tr("No transform is baked in: each prim's geometry stays in its own space.").toStdString()));
         space->populateChoices(options);
     }
     space->setDefaultValue((int)eUSDToGeoSpaceComponent);
@@ -1370,27 +1358,16 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
         PXR_NS::UsdGeomXformCache xforms(time);
         std::vector<std::string> readPrims;
         PXR_NS::GfMatrix4d frameWorld(1.);
-        PXR_NS::GfMatrix4d correction(1.);
         if (space == eUSDToGeoSpaceComponent && !roots.frame.IsEmpty() && roots.frame != PXR_NS::SdfPath::AbsoluteRootPath()) {
             const PXR_NS::UsdPrim framePrim = stage->GetPrimAtPath(roots.frame);
             frameWorld = xforms.GetLocalToWorldTransform(framePrim);
-            // The frame's world transform ends with the correction a reader authored to bring the
-            // stage to the project's up axis and units; leaving it out of the frame keeps it in
-            // the detail.
-            const PXR_NS::GfMatrix4d stageCorrection = SceneOps::getMetricsCorrectionMatrix(framePrim, time);
-            double det = 0.;
-            const PXR_NS::GfMatrix4d inverse = stageCorrection.GetInverse(&det);
-            if (std::abs(det) >= 1e-12) {
-                correction = stageCorrection;
-                frameWorld = inverse * frameWorld;
-            }
         }
 
         if (!unpack) {
             PXR_NS::UsdGeomBBoxCache bboxes(time, purposes, true);
             std::vector<PackedRecord> records;
             std::vector<GeoOffset> dropped;
-            PackedContext context { builder, xforms, bboxes, time, pivotLocation, records, space, frameWorld, correction, roots.frame, std::string() };
+            PackedContext context { builder, xforms, bboxes, time, pivotLocation, records, space, frameWorld, roots.frame, std::string() };
             if (pointInstances && promoteIfDifferent) {
                 std::vector<std::map<std::string, PXR_NS::VtValue>> perInstancer;
                 for (const PXR_NS::UsdPrim& prim : prims) {
@@ -1434,7 +1411,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
                 if (!isReadableUnpacked(prim)) {
                     continue;
                 }
-                const PrimSpace primSpaceOf = primSpace(space, frameWorld, correction, prim.GetPath() == roots.frame, xforms.GetLocalToWorldTransform(prim));
+                const PrimSpace primSpaceOf = primSpace(space, frameWorld, prim.GetPath() == roots.frame, xforms.GetLocalToWorldTransform(prim));
                 const bool bake = space != eUSDToGeoSpaceLocal;
                 if (std::optional<std::map<std::string, PXR_NS::VtValue>> constants = geoUsdReadConstants(prim, time, bake ? &primSpaceOf.usdXform : nullptr, readOptions)) {
                     perPrim.push_back(std::move(*constants));
@@ -1456,7 +1433,7 @@ USDToGeo::renderGeometry(const GeoRenderActionArgs& args,
                 continue;
             }
             varying = varying || unpackedMightVary(prim, readOptions.importInheritedPrimvars);
-            const PrimSpace primSpaceOf = primSpace(space, frameWorld, correction, prim.GetPath() == roots.frame, xforms.GetLocalToWorldTransform(prim));
+            const PrimSpace primSpaceOf = primSpace(space, frameWorld, prim.GetPath() == roots.frame, xforms.GetLocalToWorldTransform(prim));
             readOptions.rootPath = rootPaths[i];
             readOptions.rootXform = &primSpaceOf.rootXform;
             std::string readError;

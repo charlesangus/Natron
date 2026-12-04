@@ -33,9 +33,9 @@ Only the outermost prim of the chosen sort is taken below a matched prim, never 
 
 **Space** sets which transforms are baked into the geometry, packed or unpacked:
 
-- **Component** (the default): the transform of each selected prim and of its ancestors is removed, so a selected component sits at the origin. The transforms beneath it, the prim's own included, are baked in, so the component looks assembled. Several selected prims share the frame of their nearest common ancestor, so they keep their placement relative to each other and do not overlap. A selected prim nested under another selected prim reads in the outer one's frame. When the selected prim is itself a mesh, points or curves, its points stay in its own space. The up-axis and units correction USDRead adds with Match Up Axis or Match Units (the `upAxisCorrection` and `unitsCorrection` ops on the scene's topmost prims) is kept, so the component sits at the origin in the project's up axis and units.
-- **World**: every transform is baked in, so the geometry sits where the scene draws it, the up-axis and units correction included.
-- **Local**: no transform is baked in. Each prim's points stay in its own space, in the scene file's own up axis and units.
+- **Component** (the default): the transform of each selected prim and of its ancestors is removed, so a selected component sits at the origin. The transforms beneath it, the prim's own included, are baked in, so the component looks assembled. Several selected prims share the frame of their nearest common ancestor, so they keep their placement relative to each other and do not overlap. A selected prim nested under another selected prim reads in the outer one's frame. When the selected prim is itself a mesh, points or curves, its points stay in its own space. The up-axis and units correction USDRead adds with Match Up Axis or Match Units sits above the component, so it is removed too: the component is in the scene file's own up axis and units.
+- **World**: every transform is baked in, so the geometry sits where the scene draws it.
+- **Local**: no transform is baked in. Each prim's points stay in its own space.
 
 Whatever the space, each primitive records what was baked into it, so GeoToUSD can put it back:
 

@@ -1180,6 +1180,54 @@ detailRoots(const GeoDetail& d)
     return out;
 }
 
+// The prims the read recorded as being in the scene it read (source paths, read roots, the
+// listed read prims, packed USD paths), with all their ancestors.
+std::set<SdfPath>
+recordedScenePrims(const GeoDetail& d,
+                   const std::vector<std::string>& readPrims)
+{
+    std::set<SdfPath> out;
+    const auto add = [&out](std::string_view text) {
+        if (text.empty() || !SdfPath::IsValidPathString(std::string(text))) {
+            return;
+        }
+        const SdfPath path { std::string(text) };
+        if (!path.IsAbsolutePath() || !path.IsPrimPath()) {
+            return;
+        }
+        for (SdfPath at = path; !at.IsEmpty() && (at != SdfPath::AbsoluteRootPath()); at = at.GetParentPath()) {
+            if (!out.insert(at).second) {
+                break;
+            }
+        }
+    };
+    for (const GeoAttribClassEnum cls : { eGeoAttribClassPrimitive, eGeoAttribClassPoint }) {
+        for (const char* name : { kGeoUsdSourcePathAttr, kGeoUsdRootPathAttr }) {
+            const GeoAttribute* a = d.findAttribute(cls, name);
+            if (!a || (a->storage() != eGeoStorageString) || (a->tupleSize() != 1) || a->isArray()) {
+                continue;
+            }
+            std::set<std::int32_t> seen;
+            forEachLive(cls == eGeoAttribClassPrimitive ? d.primitiveMap() : d.pointMap(), [&](GeoOffset off) {
+                const std::int32_t index = a->get<std::int32_t>(std::size_t(off));
+                if ((index > 0) && seen.insert(index).second) {
+                    add(a->getString(std::size_t(off)));
+                }
+            });
+        }
+    }
+    forEachLive(d.primitiveMap(), [&](GeoOffset off) {
+        if (d.primitiveType(off) == eGeoPrimitivePackedUSD) {
+            add(geoPackedUSDPath(d, off));
+        }
+    });
+    for (const std::string& text : readPrims) {
+        add(text);
+    }
+
+    return out;
+}
+
 // Whether two transforms differ by no more than rounding.
 bool
 sameTransform(const GfMatrix4d& a,
@@ -1584,6 +1632,14 @@ GeoUsdConvert::build(bool nested)
     }
 
     const DetailRoots roots = nested ? DetailRoots() : detailRoots(d);
+    if (!nested && editsInPlace() && !_options.inputScene) {
+        std::vector<std::string> listed;
+        const GeoAttribute* read = d.findAttribute(eGeoAttribClassDetail, kGeoUsdReadPrimsAttr);
+        if (read && (read->storage() == eGeoStorageString) && read->isArray() && (d.elementOffsetSize(eGeoAttribClassDetail) > 0)) {
+            read->getStringArray(0, listed);
+        }
+        _recordedPrims = recordedScenePrims(d, listed);
+    }
     const std::vector<const GeoAttribute*> primitivePathAttributes = pathAttributes(d, eGeoAttribClassPrimitive, _options.pathAttributes, &_warnings);
     PathResolver primitivePath(primitivePathAttributes, _options.rootPath, _options.prefixAbsolutePaths, roots.relativeBase);
     PathResolver volumePath(volumePathAttributes(primitivePathAttributes), _options.rootPath, _options.prefixAbsolutePaths, roots.relativeBase);
@@ -1789,7 +1845,7 @@ GeoUsdConvert::build(bool nested)
         }
         const GfMatrix4d frame = adjustedFrame(framePath);
         GfMatrix4d detailToWorld(1.);
-        if (_options.placeAtSource && _options.adjustTransformsForInputHierarchy) {
+        if (placesUnsourced()) {
             roots.frameFor(framePath, &detailToWorld);
         }
         for (std::size_t off : p->primitives) {
@@ -1908,10 +1964,13 @@ GeoUsdConvert::build(bool nested)
         }
         p->sameTypeOnInput = input && input->typeName == (p->kind == eGeoUsdPrimTyped ? p->primType : kindTypeName(p->kind));
         p->namesSource = namesItsSource(*p);
-        p->editsSource = (_options.mode == eGeoUsdModeEditSourcePrims) && p->onInput && isGprim(p->kind) && p->namesSource;
+        // Without an input scene, the prim the geometry was read from is taken to be in the scene
+        // the result is composed over.
+        const bool sourceHeld = p->onInput || (!nested && editsInPlace() && !_options.inputScene);
+        p->editsSource = (_options.mode == eGeoUsdModeEditSourcePrims) && sourceHeld && isGprim(p->kind) && p->namesSource;
         p->overlay = p->editsSource || overlaid(p->kind);
         p->transformOnly = p->overlay && !p->editsSource && (_options.otherPrimitives == eGeoUsdOtherOverlayTransforms);
-        if (p->overlay && !p->onInput) {
+        if (p->overlay && !p->onInput && !(p->editsSource && !_options.inputScene)) {
             _overlaysWithoutPrim.push_back(p->path);
         }
     }
@@ -1923,11 +1982,12 @@ GeoUsdConvert::build(bool nested)
         p->world = placesOwnSource(*p) ? sourceWorld(*p) : frameOf(p->path);
         GfMatrix4d detailToWorld(1.);
         p->frameRoot = roots.frameFor(p->path, &detailToWorld);
-        if (_options.placeAtSource && _options.adjustTransformsForInputHierarchy) {
+        if (placesUnsourced()) {
             p->detailToWorld = detailToWorld;
             p->unsourcedToPrim = relativeTo(detailToWorld, p->world);
         }
-        if (nested) {
+        // Written as it is, geometry without a source has no frame to report.
+        if (nested || editsInPlace()) {
             continue;
         }
         bool unsourced = false;
@@ -1968,7 +2028,7 @@ GeoUsdConvert::build(bool nested)
             }
         }
         if (underRoot) {
-            ensurePrim(_options.rootPath, definedUnderRoot ? parentSpecifier(SdfSpecifierDef) : SdfSpecifierOver, TfToken());
+            ensurePrim(_options.rootPath, definedUnderRoot ? parentSpecifier(SdfSpecifierDef, _options.rootPath) : SdfSpecifierOver, TfToken());
         }
     }
 
@@ -2096,7 +2156,25 @@ GeoUsdConvert::placesOwnSource(const Partition& p) const
 {
     const bool gprim = (p.kind == eGeoUsdPrimMesh) || (p.kind == eGeoUsdPrimCurves) || (p.kind == eGeoUsdPrimPoints) || (p.kind == eGeoUsdPrimVolume);
 
-    return _options.placeAtSource && !_options.inputScene && gprim && p.namesSource;
+    return _options.placeAtSource && (_options.mode == eGeoUsdModeCreatePrims) && !_options.inputScene && gprim && p.namesSource;
+}
+
+bool
+GeoUsdConvert::editsInPlace() const
+{
+    return _options.placeAtSource && (_options.mode == eGeoUsdModeEditSourcePrims);
+}
+
+bool
+GeoUsdConvert::placesUnsourced() const
+{
+    return _options.placeAtSource && _options.adjustTransformsForInputHierarchy && (_options.mode == eGeoUsdModeCreatePrims);
+}
+
+bool
+GeoUsdConvert::inSourceScene(const SdfPath& path) const
+{
+    return _options.inputScene ? (inputPrim(path) != nullptr) : (_recordedPrims.count(path) != 0);
 }
 
 GfMatrix4d
@@ -2144,7 +2222,8 @@ GeoUsdConvert::deactivateRemoved(const std::vector<std::string>& readPrims)
         }
     }
     for (const SdfPath& path : listed) {
-        if (kept.count(path) || !inputPrim(path)) {
+        // Without an input scene, the read's own list says the prim is in the scene.
+        if (kept.count(path) || !(inputPrim(path) || (editsInPlace() && !_options.inputScene))) {
             continue;
         }
         // Geometry written at or beneath the prim needs it active.
@@ -2194,10 +2273,15 @@ geoUsdRangeMatrixTransforms(const std::vector<const GeoUsdConvert*>& converts)
 }
 
 SdfSpecifier
-GeoUsdConvert::parentSpecifier(SdfSpecifier childSpecifier) const
+GeoUsdConvert::parentSpecifier(SdfSpecifier childSpecifier,
+                               const SdfPath& parent) const
 {
     // An over's ancestors stay overs, so that an over brings nothing into the scene by itself.
     if ((childSpecifier != SdfSpecifierDef) || _options.defineOnlyLeafPrimitives) {
+        return SdfSpecifierOver;
+    }
+    // Editing in place, the scene's own prims take its opinions, transforms and types included.
+    if (editsInPlace() && inSourceScene(parent)) {
         return SdfSpecifierOver;
     }
 
@@ -2226,7 +2310,7 @@ GeoUsdConvert::ensurePrim(const SdfPath& path,
                     e.set(SdfFieldKeys->TypeName, VtValue(type));
                 }
                 if (path != _topPath) {
-                    ensurePrim(path.GetParentPath(), parentSpecifier(SdfSpecifierDef), TfToken());
+                    ensurePrim(path.GetParentPath(), parentSpecifier(SdfSpecifierDef, path.GetParentPath()), TfToken());
                 }
             }
             if (!typeName.IsEmpty()) {
@@ -2237,7 +2321,7 @@ GeoUsdConvert::ensurePrim(const SdfPath& path,
         return e;
     }
     const SdfPath parent = path.GetParentPath();
-    SpecEntry& parentEntry = ensurePrim(parent, parentSpecifier(specifier), TfToken());
+    SpecEntry& parentEntry = ensurePrim(parent, parentSpecifier(specifier, parent), TfToken());
     parentEntry.primChildren.push_back(path.GetNameToken());
 
     SpecEntry e;
@@ -3513,13 +3597,13 @@ GeoUsdConvert::frameOf(const SdfPath& path) const
 GfMatrix4d
 GeoUsdConvert::adjustedFrame(const SdfPath& path) const
 {
-    return (_options.placeAtSource && _options.adjustTransformsForInputHierarchy) ? frameOf(path) : GfMatrix4d(1.);
+    return placesUnsourced() ? frameOf(path) : GfMatrix4d(1.);
 }
 
 GfMatrix4d
 GeoUsdConvert::localParent(const Partition& p) const
 {
-    if (!_options.placeAtSource || !_options.adjustTransformsForInputHierarchy) {
+    if (!placesUnsourced()) {
         return GfMatrix4d(1.);
     }
     if (const GeoUsdInputPrim* input = inputPrim(p.path)) {
@@ -3577,7 +3661,12 @@ GeoUsdConvert::toPrimSpace(const Partition& p,
     if (namesSource(source, off, p.path)) {
         return relativeTo(GfMatrix4d(1.), recordedMatrix(d, cls, kGeoUsdXformAttr, off));
     }
-    // Geometry moved off its source prim keeps its place in the world.
+    // Geometry moved off its source prim keeps its place in the world, which takes the input's
+    // prims to know; editing in place without them, it is written as it is, like new geometry.
+    if (editsInPlace() && !_options.inputScene) {
+        return GfMatrix4d(1.);
+    }
+
     return relativeTo(recordedMatrix(d, cls, kGeoUsdRootXformAttr, off), p.world);
 }
 
@@ -3628,8 +3717,9 @@ GeoUsdConvert::addPartitionSpecs(std::size_t index)
     }
     if (p.overlay) {
         specifier = SdfSpecifierOver;
-        // An over of the same type leaves the input's type alone.
-        if (p.sameTypeOnInput) {
+        // An over of the same type leaves the input's type alone, as does one of a source prim
+        // the input does not tell the type of.
+        if (p.sameTypeOnInput || (p.editsSource && !p.onInput)) {
             typeName = TfToken();
         }
     }

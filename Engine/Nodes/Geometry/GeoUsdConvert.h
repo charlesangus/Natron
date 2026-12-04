@@ -153,8 +153,8 @@ enum GeoUsdOtherPrimitivesEnum {
 
 /** @brief What happens to geometry that names the prim it was read from (kGeoUsdSourcePathAttr). */
 enum GeoUsdModeEnum {
-    // Geometry at its source prim's path, where the input scene holds that prim, is an over of it,
-    // whatever options.otherPrimitives says.
+    // Geometry at its source prim's path, where the input scene holds that prim or there is no
+    // input scene, is an over of it, whatever options.otherPrimitives says.
     eGeoUsdModeEditSourcePrims = 0,
     // Every partition is a def or an over by options.otherPrimitives.
     eGeoUsdModeCreatePrims,
@@ -291,10 +291,10 @@ struct GeoUsdConvertOptions {
     // empty for typeless prims.
     PXR_NS::TfToken parentPrimitiveType { "Xform" };
     GeoUsdKindAuthoringEnum kindAuthoring = eGeoUsdKindNone;
-    // With placeAtSource, values in the detail's space that do not go back to their source prim
-    // (geometry without kGeoUsdSourcePathAttr, packed transforms) are written relative to the
-    // input's prims above them, so the composed result lands where the detail puts it; otherwise
-    // they are written as they are.
+    // With placeAtSource in eGeoUsdModeCreatePrims, values in the detail's space that do not go
+    // back to their source prim (geometry without kGeoUsdSourcePathAttr, packed transforms) are
+    // written relative to the input's prims above them, so the composed result lands where the
+    // detail puts it; otherwise they are written as they are.
     bool adjustTransformsForInputHierarchy = true;
     // Transforms are authored as XformCommonAPI translate, rotateXYZ and scale ops rather than
     // one matrix op; a transform that shears, which those ops cannot hold, stays a matrix.
@@ -308,7 +308,8 @@ struct GeoUsdConvertOptions {
     // time-sampled range writes, so that every frame writes them.
     std::vector<PXR_NS::SdfPath> keptValues;
     // With mode eGeoUsdModeEditSourcePrims, the prims kGeoUsdReadPrimsAttr lists that no geometry
-    // still comes back to are deactivated.
+    // still comes back to are deactivated: those the input holds, or with placeAtSource and no
+    // input scene, all of them.
     bool deactivateRemovedPrimitives = true;
     // Meshes get the catmullClark subdivision scheme instead of none. With subdivisionGroup set,
     // only polygons in a primitive group it matches (a geoNameMatchesPattern() pattern) do, and
@@ -439,21 +440,29 @@ GeoUsdInputSceneConstPtr geoUsdCaptureInputScene(const PXR_NS::UsdStageRefPtr& s
  * warning. Each primitive (each point of a points prim) is carried into its prim's space on its
  * own: geometry whose kGeoUsdSourcePathAttr is the prim's path by the inverse of its
  * kGeoUsdXformAttr, which undoes what the read baked in; geometry moved to another path by its
- * kGeoUsdRootXformAttr into world space and then relative to the world transform the prim gets;
- * geometry without a source, with options.adjustTransformsForInputHierarchy, from the frame of
- * the read root its path lies under (world space under none) relative to that world transform,
- * and unchanged without it (newGeometryPlacements()). Packed geometry without a source follows
- * the same frames. Normal attributes follow by the inverse transpose, vector attributes by the
- * matrix.
+ * kGeoUsdRootXformAttr into world space and then relative to the world transform the prim gets
+ * (unchanged in eGeoUsdModeEditSourcePrims without an input scene, which does not tell that
+ * transform); geometry without a source, in eGeoUsdModeCreatePrims with
+ * options.adjustTransformsForInputHierarchy, from the frame of the read root its path lies under
+ * (world space under none) relative to that world transform (newGeometryPlacements()), and
+ * unchanged otherwise, so that in eGeoUsdModeEditSourcePrims it picks up the transforms of the
+ * prims it is composed under. Packed geometry without a source follows the same frames. Normal
+ * attributes follow by the inverse transpose, vector attributes by the matrix.
  * With options.mode eGeoUsdModeEditSourcePrims, a mesh, curves or points partition holding
- * geometry read from the prim at its path is an over of that prim when the input holds it, and
- * the prims kGeoUsdReadPrimsAttr lists that no geometry goes back to are deactivated
- * (options.deactivateRemovedPrimitives). Without an input scene, such a partition carries its
- * source's world transform as one matrix op.
+ * geometry read from the prim at its path is an over of that prim, and the prims
+ * kGeoUsdReadPrimsAttr lists that no geometry goes back to are deactivated
+ * (options.deactivateRemovedPrimitives); both when the input holds the prim, or whatever the prim
+ * without an input scene, the result then being meant to compose over the scene the geometry was
+ * read from. In eGeoUsdModeCreatePrims without an input scene, such a partition is defined and
+ * carries its source's world transform as one matrix op.
  *
  * Meshes, curves and points are defs, or overs by options.otherPrimitives; intermediate prims
  * are defs of options.parentPrimitiveType where the input lacks them, typeless defs where it holds
- * them, and overs above overs or with options.defineOnlyLeafPrimitives. options.kindAuthoring
+ * them, and overs above overs or with options.defineOnlyLeafPrimitives. With options.placeAtSource
+ * in eGeoUsdModeEditSourcePrims, the intermediate prims the input holds, or without an input
+ * scene those the detail records reading from (source paths, read roots, the read prims list,
+ * packed USD paths, and their ancestors), are overs with no type or transform, so the scene keeps
+ * its own opinions on them. options.kindAuthoring
  * sets kinds on the intermediate prims defined where the input lacks them. A partition of the
  * input's type at a prim the input holds carries only the values that differ from the input's:
  * points, normals and other vectors when some element is further from the input's than 16 * FLT_EPSILON times
@@ -554,7 +563,8 @@ public:
 
     /**
      * @brief The prims of geometry carrying no kGeoUsdSourcePathAttr, each with the root it is
-     * placed in the frame of; an empty root means world space.
+     * placed in the frame of; an empty root means world space. Empty when geometry is edited in
+     * place (eGeoUsdModeEditSourcePrims with placeAtSource), where such geometry is written as it is.
      **/
     const std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>>& newGeometryPlacements() const
     {
@@ -664,9 +674,19 @@ private:
     // Whether options.keptValues lists the property.
     bool forcedValue(const PXR_NS::SdfPath& primPath,
                      const PXR_NS::TfToken& name) const;
-    // Whether the partition's own prim is defined, without an input to compose over, at the source
-    // prim its geometry was read from: it then carries that prim's world transform itself.
+    // Whether the partition's own prim is defined, in eGeoUsdModeCreatePrims without an input to
+    // compose over, at the source prim its geometry was read from: it then carries that prim's
+    // world transform itself.
     bool placesOwnSource(const Partition& partition) const;
+    // Whether geometry goes back into the scene it was read from as overs (placeAtSource in
+    // eGeoUsdModeEditSourcePrims), the scene's prims keeping their own opinions.
+    bool editsInPlace() const;
+    // Whether geometry without a source is carried from its read root's frame relative to the
+    // input's prims (eGeoUsdModeCreatePrims with adjustTransformsForInputHierarchy).
+    bool placesUnsourced() const;
+    // Whether the scene the result is composed over holds the prim: the input scene's when there is
+    // one, else what the detail recorded about the scene it was read from.
+    bool inSourceScene(const PXR_NS::SdfPath& path) const;
     // The world transform of the first element that goes back to the prim it was read from,
     // its kGeoUsdXformAttr times its kGeoUsdRootXformAttr.
     PXR_NS::GfMatrix4d sourceWorld(const Partition& partition) const;
@@ -704,7 +724,8 @@ private:
     PXR_NS::GfMatrix4d toPrimSpace(const Partition& partition,
                                    GeoAttribClassEnum cls,
                                    std::size_t offset) const;
-    PXR_NS::SdfSpecifier parentSpecifier(PXR_NS::SdfSpecifier childSpecifier) const;
+    PXR_NS::SdfSpecifier parentSpecifier(PXR_NS::SdfSpecifier childSpecifier,
+                                         const PXR_NS::SdfPath& parent) const;
     void authorKinds();
     void finishSpecs();
     const SpecEntry* findEntry(const PXR_NS::SdfPath& path) const;
@@ -730,6 +751,7 @@ private:
     std::vector<PXR_NS::SdfPath> _keptValues;
     std::vector<std::pair<PXR_NS::SdfPath, PXR_NS::SdfPath>> _placements;
     std::vector<PXR_NS::SdfPath> _deactivated;
+    std::set<PXR_NS::SdfPath> _recordedPrims;
     std::vector<std::string> _volumeNotes;
     std::vector<std::string> _volumeWriteFailures;
     std::vector<std::unique_ptr<Partition>> _partitions;

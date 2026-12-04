@@ -192,6 +192,10 @@ missingSources(const GeoUsdDetailPaths& paths,
                const GeoUsdInputSceneConstPtr& scene)
 {
     std::vector<std::string> missing;
+    // Without a Scene input, sources edited in place are overridden wherever the result is composed.
+    if (!scene && options.placeAtSource && (options.mode == eGeoUsdModeEditSourcePrims)) {
+        return missing;
+    }
     for (const PXR_NS::SdfPath& path : paths.sourcePaths) {
         if (!scene || !scene->find(path)) {
             missing.push_back(path.GetString());
@@ -411,11 +415,18 @@ GeoToUSD::initializeKnobs()
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption("editSourcePrims", tr("Edit Source Prims").toStdString(),
-                                       tr("An over of the prim each was read from, when the Scene input holds it, "
-                                          "holding only what was edited. Other Primitives applies to the rest.")
+                                       tr("An over of the prim each was read from, holding only what was edited when "
+                                          "the Scene input holds that prim. The prims above are plain overs, so the "
+                                          "scene keeps its own transforms for them; with no Scene input, the result is "
+                                          "meant to be composed over the scene the geometry was read from. Geometry not "
+                                          "read from USD is written as it is, and is placed by the prims it lands under. "
+                                          "Other Primitives applies to the rest.")
                                            .toStdString()));
         options.push_back(ChoiceOption("createPrims", tr("Create Prims").toStdString(),
-                                       tr("Other Primitives applies to all of them.").toStdString()));
+                                       tr("Other Primitives applies to all of them. With no Scene input, each carries "
+                                          "the world transform of the prim it was read from, so the result stands on "
+                                          "its own.")
+                                           .toStdString()));
         mode->populateChoices(options);
     }
     mode->setDefaultValue(0);
@@ -427,7 +438,8 @@ GeoToUSD::initializeKnobs()
     deactivateRemoved->setName(kGeoToUSDParamDeactivateRemovedPrimitives);
     deactivateRemoved->setHintToolTip(tr("Deactivates each prim USDToGeo read that no geometry goes back to any more: "
                                          "geometry deleted after the read, or all of it moved to other paths. Only in "
-                                         "Edit Source Prims mode, and only for prims the Scene input holds.")
+                                         "Edit Source Prims mode, and only for prims the Scene input holds; with no Scene "
+                                         "input, for every prim read.")
                                           .toStdString());
     deactivateRemoved->setDefaultValue(true);
     deactivateRemoved->setAnimationEnabled(false);
@@ -561,10 +573,11 @@ GeoToUSD::initializeKnobs()
 
     KnobBoolPtr adjust = createKnob<KnobBool>(tr("Adjust Transforms For Input Hierarchy"));
     adjust->setName(kGeoToUSDParamAdjustTransformsForInputHierarchy);
-    adjust->setHintToolTip(tr("On, geometry keeps its world position under the Scene input's transformed prims: "
-                              "their world transform is undone in the points and transforms written. Geometry "
-                              "back at the prim USDToGeo read it from always goes back into that prim's space. "
-                              "Off, other geometry is written as it is, and moves with the prims above it.")
+    adjust->setHintToolTip(tr("Create Prims mode only. On, geometry keeps its world position under the Scene "
+                              "input's transformed prims: their world transform is undone in the points and "
+                              "transforms written. Geometry back at the prim USDToGeo read it from always goes "
+                              "back into that prim's space. Off, other geometry is written as it is, and moves "
+                              "with the prims above it, as it always does in Edit Source Prims mode.")
                                .toStdString());
     adjust->setDefaultValue(true);
     adjust->setAnimationEnabled(false);
@@ -947,7 +960,7 @@ GeoToUSD::updateKnobsEnabled()
     enable(_mode, !reference);
     const KnobChoicePtr mode = _mode.lock();
     enable(_deactivateRemovedPrimitives, !reference && (!mode || mode->getValue() == 0));
-    enable(_adjustTransformsForInputHierarchy, !reference);
+    enable(_adjustTransformsForInputHierarchy, !reference && mode && (mode->getValue() == 1));
     enable(_authorTimeSamples, copy);
     const KnobBoolPtr missingWidths = _setMissingWidths.lock();
     enable(_defaultPointWidth, !missingWidths || missingWidths->getValue());
@@ -1133,8 +1146,12 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
     }
 
     settings->reference = boolValue(node->_loadAsReference, false);
-    // A referenced layer is converted on its own, so nothing above the prefix moves it.
+    // A referenced layer is converted on its own, so nothing above the prefix moves it, and it
+    // defines what it holds rather than overriding prims that are not in it.
     options.adjustTransformsForInputHierarchy = !settings->reference && boolValue(node->_adjustTransformsForInputHierarchy, true);
+    if (settings->reference) {
+        options.mode = eGeoUsdModeCreatePrims;
+    }
     settings->copy = !settings->reference && (choiceValue(node->_layerStyle, (int)eLayerStyleSublayer) == (int)eLayerStyleCopyIntoNodeLayer);
     settings->authorTimeSamples = choiceValue(node->_authorTimeSamples, (int)eAuthorTimeSamplesIfTimeDependent);
     settings->timeSamples = settings->copy && (settings->authorTimeSamples == (int)eAuthorTimeSamplesIfNotExcluded);

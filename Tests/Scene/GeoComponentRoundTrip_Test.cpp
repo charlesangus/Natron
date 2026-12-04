@@ -8,6 +8,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <span>
@@ -39,7 +40,6 @@
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
-#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneStage.h"
@@ -454,6 +454,28 @@ protected:
         connectNodes(scene, node, kGeoToUSDInputScene, true);
 
         return node;
+    }
+
+    // GeoToUSD(geometry) with no Scene input, in its default Edit Source Prims mode.
+    NodePtr toUsdAlone(const NodePtr& geometry)
+    {
+        NodePtr node = add(PLUGINID_NATRON_GEOTOUSD);
+        if (!node) {
+            return NodePtr();
+        }
+        connectNodes(geometry, node, kGeoToUSDInputGeometry, true);
+
+        return node;
+    }
+
+    // The set's file with @p layer sublayered over it.
+    PXR_NS::UsdStageRefPtr composedOverScene(const PXR_NS::SdfLayerRefPtr& layer) const
+    {
+        const PXR_NS::SdfLayerRefPtr root = PXR_NS::SdfLayer::CreateAnonymous("composed.usda");
+        root->InsertSubLayerPath(layer->GetIdentifier());
+        root->InsertSubLayerPath(_scenePath);
+
+        return PXR_NS::UsdStage::Open(root);
     }
 
     // GeoWrangle(geometry) running @p snippet over primitives.
@@ -1101,6 +1123,169 @@ TEST_F(GeoComponentRoundTripTest, CreatePrimsWithoutASceneDefinesTheSourcesInPla
     }
 }
 
+namespace {
+// Every prim spec in @p layer.
+std::vector<PXR_NS::SdfPath>
+primSpecPaths(const PXR_NS::SdfLayerRefPtr& layer)
+{
+    std::vector<PXR_NS::SdfPath> paths;
+    layer->Traverse(PXR_NS::SdfPath::AbsoluteRootPath(), [&paths](const PXR_NS::SdfPath& path) {
+        if (path.IsPrimPath() && !path.IsAbsoluteRootPath()) {
+            paths.push_back(path);
+        }
+    });
+
+    return paths;
+}
+
+bool
+authorsXformOps(const PXR_NS::SdfPrimSpecHandle& spec)
+{
+    for (const PXR_NS::SdfAttributeSpecHandle& attribute : spec->GetAttributes()) {
+        if (attribute->GetName().rfind("xformOp", 0) == 0) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+const char* const kNewMesh = "/set/chair/new";
+} // anonymous namespace
+
+TEST_F(GeoComponentRoundTripTest, EditSourcePrimsWithoutASceneWritesOnlyOvers)
+{
+    const NodePtr toGeo = chain("/set/chair");
+    ASSERT_TRUE(toGeo != nullptr);
+    const NodePtr lifted = translated(toGeo, PXR_NS::GfVec3d(0., 1., 0.));
+    ASSERT_TRUE(lifted != nullptr);
+    const NodePtr toUSD = toUsdAlone(lifted);
+    ASSERT_TRUE(toUSD != nullptr);
+
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    const std::vector<PXR_NS::SdfPath> written = primSpecPaths(geo);
+    for (const char* path : { "/set", "/set/chair", "/set/chair/seat", "/set/chair/seat/mesh" }) {
+        EXPECT_TRUE(std::find(written.begin(), written.end(), PXR_NS::SdfPath(path)) != written.end()) << path;
+    }
+    for (const PXR_NS::SdfPath& path : written) {
+        const PXR_NS::SdfPrimSpecHandle spec = geo->GetPrimAtPath(path);
+        ASSERT_TRUE(bool(spec)) << path;
+        EXPECT_EQ(PXR_NS::SdfSpecifierOver, spec->GetSpecifier()) << path;
+        EXPECT_TRUE(spec->GetTypeName().IsEmpty()) << path;
+        EXPECT_FALSE(authorsXformOps(spec)) << path;
+    }
+    const PXR_NS::SdfPrimSpecHandle mesh = geo->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat/mesh"));
+    ASSERT_TRUE(bool(mesh));
+    EXPECT_TRUE(mesh->GetAttributes().get(PXR_NS::UsdGeomTokens->points));
+}
+
+// GeoToUSD with no Scene input, given the chair lifted in its component space and merged with a
+// sphere on an absolute path under the chair.
+class GeoComponentNewGeometryTest
+    : public GeoComponentRoundTripTest {
+protected:
+    NodePtr editedChairWithNewMesh(GeoDetailConstPtr* sphereDetail)
+    {
+        const NodePtr toGeo = chain("/set/chair");
+        EXPECT_TRUE(toGeo != nullptr);
+        const NodePtr lifted = toGeo ? translated(toGeo, PXR_NS::GfVec3d(0., 1., 0.)) : NodePtr();
+        const NodePtr shape = add(PLUGINID_NATRON_GEOPRIMITIVE);
+        if (!lifted || !shape) {
+            return NodePtr();
+        }
+        if (KnobChoice* type = knob<KnobChoice>(shape, kGeoPrimitiveParamType)) {
+            type->setValueFromID("sphere", 0);
+        }
+        const NodePtr sphere = wrangled(shape, std::string("s@path = \"") + kNewMesh + "\";");
+        const NodePtr merge = sphere ? merged(lifted, sphere) : NodePtr();
+        if (!merge) {
+            return NodePtr();
+        }
+        *sphereDetail = evaluate(sphere);
+
+        return toUsdAlone(merge);
+    }
+};
+
+TEST_F(GeoComponentNewGeometryTest, NewGeometryUnderTheComponentIsWrittenAsIs)
+{
+    GeoDetailConstPtr sphereDetail;
+    const NodePtr toUSD = editedChairWithNewMesh(&sphereDetail);
+    ASSERT_TRUE(toUSD != nullptr);
+    ASSERT_TRUE(sphereDetail != nullptr);
+    std::vector<PXR_NS::GfVec3d> asIs;
+    for (GeoIndex i = 0; i < sphereDetail->pointCount(); ++i) {
+        const std::array<double, 3> p = pointAt(*sphereDetail, i);
+        asIs.push_back(PXR_NS::GfVec3d(p[0], p[1], p[2]));
+    }
+
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    const PXR_NS::SdfPrimSpecHandle spec = geo->GetPrimAtPath(PXR_NS::SdfPath(kNewMesh));
+    ASSERT_TRUE(bool(spec));
+    EXPECT_EQ(PXR_NS::SdfSpecifierDef, spec->GetSpecifier());
+    EXPECT_EQ(PXR_NS::TfToken("Mesh"), spec->GetTypeName());
+    EXPECT_FALSE(authorsXformOps(spec));
+    EXPECT_TRUE(spec->GetAttributes().get(PXR_NS::UsdGeomTokens->points));
+    const PXR_NS::UsdStageRefPtr alone = PXR_NS::UsdStage::Open(geo);
+    ASSERT_TRUE(alone);
+    PXR_NS::VtVec3fArray stored;
+    ASSERT_TRUE(PXR_NS::UsdGeomPointBased(alone->GetPrimAtPath(PXR_NS::SdfPath(kNewMesh))).GetPointsAttr().Get(&stored, PXR_NS::UsdTimeCode(1.)));
+    std::vector<PXR_NS::GfVec3d> local;
+    for (const PXR_NS::GfVec3f& p : stored) {
+        local.push_back(PXR_NS::GfVec3d(p));
+    }
+    expectSamePointSet(asIs, local, 1e-5);
+
+    for (const char* path : { "/set", "/set/chair" }) {
+        const PXR_NS::SdfPrimSpecHandle ancestor = geo->GetPrimAtPath(PXR_NS::SdfPath(path));
+        ASSERT_TRUE(bool(ancestor)) << path;
+        EXPECT_EQ(PXR_NS::SdfSpecifierOver, ancestor->GetSpecifier()) << path;
+        EXPECT_TRUE(ancestor->GetTypeName().IsEmpty()) << path;
+        EXPECT_FALSE(authorsXformOps(ancestor)) << path;
+    }
+}
+
+TEST_F(GeoComponentNewGeometryTest, TheLayerOverTheSceneHoldsTheEditAndTheNewGeometry)
+{
+    GeoDetailConstPtr sphereDetail;
+    const NodePtr toUSD = editedChairWithNewMesh(&sphereDetail);
+    ASSERT_TRUE(toUSD != nullptr);
+    ASSERT_TRUE(sphereDetail != nullptr);
+
+    const ScenePayload result = evaluateScene(toUSD);
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(bool(geo));
+    const PXR_NS::UsdStageRefPtr composed = composedOverScene(geo);
+    ASSERT_TRUE(composed);
+
+    const PXR_NS::GfMatrix4d rootWorld = worldOf("/set/chair");
+    const PXR_NS::GfMatrix4d primToRoot = worldOf("/set/chair/seat/mesh") * rootWorld.GetInverse();
+    std::vector<PXR_NS::GfVec3d> chair;
+    for (const std::array<double, 3>& corner : kQuad) {
+        chair.push_back(rootWorld.Transform(transformed(corner, primToRoot) + PXR_NS::GfVec3d(0., 1., 0.)));
+    }
+    const PXR_NS::UsdPrim mesh = composed->GetPrimAtPath(PXR_NS::SdfPath("/set/chair/seat/mesh"));
+    ASSERT_TRUE(mesh.IsValid());
+    EXPECT_TRUE(mesh.IsA<PXR_NS::UsdGeomMesh>());
+    expectPointsNear(chair, worldPoints(composed, "/set/chair/seat/mesh", 1.), 1e-4);
+    for (const char* path : { "/set", "/set/chair", "/set/chair/seat" }) {
+        expectMatrixNear(worldOf(path), PXR_NS::UsdGeomXformable(composed->GetPrimAtPath(PXR_NS::SdfPath(path))).ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(1.)), 1e-9);
+    }
+
+    std::vector<PXR_NS::GfVec3d> sphere;
+    for (GeoIndex i = 0; i < sphereDetail->pointCount(); ++i) {
+        sphere.push_back(transformed(pointAt(*sphereDetail, i), rootWorld));
+    }
+    const PXR_NS::UsdPrim added = composed->GetPrimAtPath(PXR_NS::SdfPath(kNewMesh));
+    ASSERT_TRUE(added.IsValid());
+    EXPECT_TRUE(added.IsA<PXR_NS::UsdGeomMesh>());
+    expectSamePointSet(sphere, worldPoints(composed, kNewMesh, 1.), 1e-4);
+}
+
 class GeoComponentMetricsTest
     : public GeoComponentRoundTripTest {
 protected:
@@ -1153,10 +1338,11 @@ namespace {
 const char* const kChair = "/Kitchen_set/props/chair";
 const char* const kChairMesh = "/Kitchen_set/props/chair/mesh";
 const char* const kChair2Mesh = "/Kitchen_set/props/chair2/mesh";
-const PXR_NS::GfVec3d kComponentPoints[4] = { PXR_NS::GfVec3d(0., 0.1, 0.), PXR_NS::GfVec3d(0.1, 0.1, 0.), PXR_NS::GfVec3d(0.1, 0.6, 0.), PXR_NS::GfVec3d(0., 0.6, 0.) };
+// The chair's mesh at frame 1 in the chair's frame, in the file's Z-up centimetres.
+const PXR_NS::GfVec3d kComponentPoints[4] = { PXR_NS::GfVec3d(0., 0., 10.), PXR_NS::GfVec3d(10., 0., 10.), PXR_NS::GfVec3d(10., 0., 60.), PXR_NS::GfVec3d(0., 0., 60.) };
 } // anonymous namespace
 
-TEST_F(GeoComponentMetricsTest, TheComponentIsInTheProjectsUpAxisAndUnitsAtTheOrigin)
+TEST_F(GeoComponentMetricsTest, TheComponentIsInTheFilesUpAxisAndUnitsAtTheOrigin)
 {
     NodePtr reader;
     const NodePtr toGeo = correctedChain(kChair, &reader);
@@ -1172,16 +1358,15 @@ TEST_F(GeoComponentMetricsTest, TheComponentIsInTheProjectsUpAxisAndUnitsAtTheOr
     SceneQueryPool::Lease lease;
     const PXR_NS::UsdStageRefPtr corrected = stageOf(source, &lease);
     ASSERT_TRUE(corrected);
-    expectMatrixNear(correction(), SceneOps::getMetricsCorrectionMatrix(corrected->GetPrimAtPath(PXR_NS::SdfPath(kChair)), PXR_NS::UsdTimeCode(1.)), 1e-12);
-    expectMatrixNear(PXR_NS::GfMatrix4d(1.), SceneOps::getMetricsCorrectionMatrix(_stage->GetPrimAtPath(PXR_NS::SdfPath(kChair)), PXR_NS::UsdTimeCode(1.)), 1e-12);
-
     const PXR_NS::GfMatrix4d xform = matrixAt(*detail, kGeoUsdXformAttr, 0);
     const PXR_NS::GfMatrix4d rootXform = matrixAt(*detail, kGeoUsdRootXformAttr, 0);
     expectMatrixNear(worldIn(corrected, kChairMesh), xform * rootXform, 1e-9);
-    expectMatrixNear(correction().GetInverse() * worldIn(corrected, kChair), rootXform, 1e-9);
+    expectMatrixNear(worldIn(corrected, kChair), rootXform, 1e-9);
+    expectMatrixNear(worldOf(kChair) * correction(), rootXform, 1e-9);
+    expectMatrixNear(worldOf(kChairMesh) * worldOf(kChair).GetInverse(), xform, 1e-9);
 }
 
-TEST_F(GeoComponentMetricsTest, SeveralRootsAtAnAnimatedFrameKeepTheCorrection)
+TEST_F(GeoComponentMetricsTest, SeveralRootsAtAnAnimatedFrameAreInFileSpace)
 {
     NodePtr reader;
     const NodePtr toGeo = correctedChain("/Kitchen_set/props/chair /Kitchen_set/props/chair2", &reader);
@@ -1195,8 +1380,9 @@ TEST_F(GeoComponentMetricsTest, SeveralRootsAtAnAnimatedFrameKeepTheCorrection)
     SceneQueryPool::Lease lease;
     const PXR_NS::UsdStageRefPtr corrected = stageOf(source, &lease);
     ASSERT_TRUE(corrected);
-    const PXR_NS::GfMatrix4d rootXform = correction().GetInverse() * worldIn(corrected, "/Kitchen_set/props", time);
+    const PXR_NS::GfMatrix4d rootXform = worldIn(corrected, "/Kitchen_set/props", time);
     std::vector<PXR_NS::GfVec3d> expected;
+    std::vector<PXR_NS::GfVec3d> inFile;
     for (GeoOffset primitive = 0; primitive < 2; ++primitive) {
         const std::string mesh = stringAt(*detail, kGeoUsdSourcePathAttr, primitive);
         EXPECT_TRUE((mesh == kChairMesh) || (mesh == kChair2Mesh)) << mesh;
@@ -1204,16 +1390,22 @@ TEST_F(GeoComponentMetricsTest, SeveralRootsAtAnAnimatedFrameKeepTheCorrection)
         expectMatrixNear(rootXform, matrixAt(*detail, kGeoUsdRootXformAttr, primitive), 1e-9);
         const std::vector<PXR_NS::GfVec3d> world = worldPoints(corrected, mesh.c_str(), time);
         expected.insert(expected.end(), world.begin(), world.end());
+        const std::vector<PXR_NS::GfVec3d> file = worldPoints(_stage, mesh.c_str(), time);
+        inFile.insert(inFile.end(), file.begin(), file.end());
     }
+    std::vector<PXR_NS::GfVec3d> component;
     std::vector<PXR_NS::GfVec3d> placed;
     for (GeoIndex i = 0; i < detail->pointCount(); ++i) {
         const std::array<double, 3> p = pointAt(*detail, i);
+        component.push_back(PXR_NS::GfVec3d(p[0], p[1], p[2]));
         placed.push_back(rootXform.Transform(PXR_NS::GfVec3d(p[0], p[1], p[2])));
     }
     expectSamePointSet(expected, placed, 1e-5);
+    // /Kitchen_set and /Kitchen_set/props carry no transform, so the component is the file's own world.
+    expectSamePointSet(inFile, component, 1e-4);
 }
 
-TEST_F(GeoComponentMetricsTest, APackedReadKeepsTheCorrection)
+TEST_F(GeoComponentMetricsTest, APackedReadIsInFileSpace)
 {
     NodePtr reader;
     const NodePtr toGeo = correctedChain(kChair, &reader);
@@ -1229,10 +1421,10 @@ TEST_F(GeoComponentMetricsTest, APackedReadKeepsTheCorrection)
     const PXR_NS::UsdStageRefPtr corrected = stageOf(source, &lease);
     ASSERT_TRUE(corrected);
     const PXR_NS::GfMatrix4d xform = matrixAt(*detail, kGeoUsdXformAttr, 0);
-    expectMatrixNear(worldIn(corrected, kChairMesh) * worldIn(corrected, kChair).GetInverse() * correction(), xform, 1e-9);
-    expectMatrixNear(correction().GetInverse() * worldIn(corrected, kChair), matrixAt(*detail, kGeoUsdRootXformAttr, 0), 1e-9);
+    expectMatrixNear(worldIn(corrected, kChairMesh) * worldIn(corrected, kChair).GetInverse(), xform, 1e-9);
+    expectMatrixNear(worldIn(corrected, kChair), matrixAt(*detail, kGeoUsdRootXformAttr, 0), 1e-9);
     const GeoOffset pivot = detail->topology().vertexPoint(detail->topology().primitiveVertices(0).start);
-    expectNear(PXR_NS::GfVec3d(0., 0.1, 0.), detail->pointPosition(pivot));
+    expectNear(PXR_NS::GfVec3d(0., 0., 10.), detail->pointPosition(pivot));
 }
 
 TEST_F(GeoComponentMetricsTest, AnUneditedRoundTripWritesNothing)
@@ -1269,7 +1461,8 @@ TEST_F(GeoComponentMetricsTest, AnEditGoesBackExactly)
     NodePtr reader;
     const NodePtr toGeo = correctedChain(kChair, &reader);
     ASSERT_TRUE(toGeo && reader);
-    const PXR_NS::GfVec3d lift(0., 0.1, 0.);
+    // 10 cm up the file's Z axis.
+    const PXR_NS::GfVec3d lift(0., 0., 10.);
     const NodePtr lifted = translated(toGeo, lift);
     ASSERT_TRUE(lifted != nullptr);
     const NodePtr toUSD = toUsd(lifted, reader);
@@ -1285,19 +1478,18 @@ TEST_F(GeoComponentMetricsTest, AnEditGoesBackExactly)
     const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
     ASSERT_TRUE(before && after);
 
-    // The chair turns about the file's Z axis, the project's Y axis, so a lift along Y stays one.
+    // The chair turns about the file's Z axis, the project's Y axis, so the lift is 0.1 m up Y.
     const PXR_NS::GfMatrix4d rootXform = matrixAt(*detail, kGeoUsdRootXformAttr, 0);
     const std::vector<PXR_NS::GfVec3d> sourceWorld = worldPoints(before, kChairMesh, 1.);
     std::vector<PXR_NS::GfVec3d> expected;
     std::vector<PXR_NS::GfVec3d> raised;
     for (std::size_t i = 0; i < 4; ++i) {
         expected.push_back(rootXform.Transform(kComponentPoints[i] + lift));
-        raised.push_back(sourceWorld[i] + lift);
+        raised.push_back(sourceWorld[i] + PXR_NS::GfVec3d(0., 0.1, 0.));
     }
     expectPointsNear(expected, raised, 1e-6);
     expectSamePointSet(expected, worldPoints(after, kChairMesh, 1.), 1e-5);
 
-    // Written back in the file's own centimetres and up axis: 10 cm higher along Z.
     const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
     ASSERT_TRUE(geo);
     const PXR_NS::SdfPrimSpecHandle spec = geo->GetPrimAtPath(PXR_NS::SdfPath(kChairMesh));

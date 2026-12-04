@@ -619,7 +619,12 @@ Gui::showPanelFloating(DockablePanel* panel)
     }
     FloatingWidget* floating = panel->openFloating();
     if (floating) {
-        floating->show();
+        if (floating->isMinimized()) {
+            floating->setWindowState(floating->windowState() & ~Qt::WindowMinimized);
+            floating->showNormal();
+        } else {
+            floating->show();
+        }
         floating->raise();
         floating->activateWindow();
     }

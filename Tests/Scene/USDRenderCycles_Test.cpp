@@ -1563,7 +1563,17 @@ nudgeCyclesKnob(KnobI* k)
     return true;
 }
 
-// The script name of each declared key's knob. Saved projects and scripts name these knobs, so a
+// The deep compaction settings Natron applies to what Cycles' deep AOV hands out: Cycles neither
+// declares nor reports them.
+const std::set<std::string>&
+cyclesHostDeepKeys()
+{
+    static const std::set<std::string> keys = { kCyclesDeepMaxSamplesKey, kCyclesDeepAlphaCullKey, kCyclesDeepOcclusionCutoffKey };
+
+    return keys;
+}
+
+// The script name of each curated key's knob. Saved projects and scripts name these knobs, so a
 // layout must not rename one.
 const std::map<std::string, std::string>&
 cyclesScriptNames()
@@ -1809,12 +1819,33 @@ TEST_F(USDRenderCyclesTest, MenusStartOnTheDeclaredDefault)
         { "natron:adaptiveSpace", { "pixel", "object" } },
     };
 
+    const DeepCompaction::Settings compactionDefaults;
+    const std::map<std::string, PXR_NS::VtValue> hostDefaults = {
+        { kCyclesDeepMaxSamplesKey, PXR_NS::VtValue(compactionDefaults.maxSamples) },
+        { kCyclesDeepAlphaCullKey, PXR_NS::VtValue(compactionDefaults.alphaCull) },
+        { kCyclesDeepOcclusionCutoffKey, PXR_NS::VtValue(compactionDefaults.occlusionCutoff) },
+    };
+
     for (const RenderSettingsKnobs::CuratedSetting& c : CyclesSettings::curated().settings) {
+        KnobIPtr k = settings->knob(kRenderDelegateCyclesId, c.key);
+        ASSERT_TRUE(bool(k)) << c.key;
+        if (cyclesHostDeepKeys().count(c.key)) {
+            EXPECT_EQ(0u, declared.count(c.key)) << c.key;
+            ASSERT_EQ(1u, hostDefaults.count(c.key)) << c.key;
+            EXPECT_EQ(hostDefaults.at(c.key), c.defaultValue) << c.key;
+            continue;
+        }
         ASSERT_EQ(1u, declared.count(c.key)) << c.key;
         const PXR_NS::VtValue& declaredDefault = declared[c.key];
         EXPECT_EQ(declaredDefault.GetTypeName(), c.defaultValue.GetTypeName()) << c.key;
-        KnobIPtr k = settings->knob(kRenderDelegateCyclesId, c.key);
-        ASSERT_TRUE(bool(k)) << c.key;
+        if (c.engineDefault) {
+            // Cycles' own merge threshold, 0.001, splits a curved surface into several samples a
+            // pixel, so Natron sends the compaction's Merge Distance to every engine.
+            EXPECT_EQ(std::string(kCyclesDeepMergeDistanceKey), c.key);
+            EXPECT_EQ(PXR_NS::VtValue(0.001f), declaredDefault);
+            EXPECT_EQ(PXR_NS::VtValue(compactionDefaults.mergeDistance), c.defaultValue);
+            continue;
+        }
         if (c.choices.empty()) {
             if (!c.overrideDefault) {
                 EXPECT_EQ(declaredDefault, c.defaultValue) << c.key;
@@ -1939,8 +1970,17 @@ TEST_F(USDRenderCyclesTest, CuratedKnobsReachTheDelegate)
     RenderSettingsKnobs::Values sent = settings->values(kRenderDelegateCyclesId);
     for (const std::string& key : nudged) {
         ASSERT_EQ(1u, sent.count(key)) << key << " is not sent";
+        if (cyclesHostDeepKeys().count(key)) {
+            continue;
+        }
         EXPECT_EQ(sent[key], cyclesReported(node, key)) << key << " sent " << RenderSettingsKnobs::valueText(sent[key]);
     }
+    // The compaction settings reach the host's compaction of the deep AOV instead.
+    const DeepCompaction::Settings compaction = CyclesAovs::deepCompaction(sent);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.maxSamples), sent[kCyclesDeepMaxSamplesKey]);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.alphaCull), sent[kCyclesDeepAlphaCullKey]);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.occlusionCutoff), sent[kCyclesDeepOcclusionCutoffKey]);
+    EXPECT_EQ(PXR_NS::VtValue(compaction.mergeDistance), sent[kCyclesDeepMergeDistanceKey]);
 
     KnobBool* useDenoise = dynamic_cast<KnobBool*>(settings->knob(kRenderDelegateCyclesId, denoise).get());
     ASSERT_TRUE(useDenoise != nullptr);
@@ -1979,7 +2019,15 @@ TEST_F(USDRenderCyclesTest, EveryDeclaredSettingHasAKnob)
         reached[reach.first] = reach.second;
     }
     EXPECT_EQ(std::set<std::string>({ "cycles:film:display_pass", "cycles:film:show_active_pixels", "cycles:film:use_sample_count" }), setByNatron);
-    EXPECT_EQ(cyclesScriptNames(), reached);
+    std::map<std::string, std::string> declaredNames = cyclesScriptNames();
+    for (const std::string& key : cyclesHostDeepKeys()) {
+        ASSERT_EQ(1u, declaredNames.count(key)) << key;
+        KnobIPtr k = settings->knob(kRenderDelegateCyclesId, key);
+        ASSERT_TRUE(bool(k)) << key;
+        EXPECT_EQ(declaredNames[key], k->getName()) << key;
+        declaredNames.erase(key);
+    }
+    EXPECT_EQ(declaredNames, reached);
 }
 
 namespace {
@@ -3464,7 +3512,9 @@ TEST_F(USDRenderCyclesProjectionTest, AHalfAlphaPlateBlendsOverTheBackground)
 
 namespace {
 // Three half-transparent cards, a unit apart in depth, in front of an opaque sphere, all over the
-// centre of /World/Cam's view; Cycles shows no background in a scene without a dome light.
+// centre of /World/Cam's view; Cycles shows no background in a scene without a dome light. The
+// cards' opacity is presence: in the default mode, Cycles refracts through a card of opacity below
+// one, so a camera ray ends at the first card and the deep output holds one sample there.
 std::string
 deepCardsScene()
 {
@@ -3485,6 +3535,7 @@ deepCardsScene()
                      "                color3f inputs:diffuseColor = "
             + card.colour + "\n"
                             "                float inputs:opacity = 0.5\n"
+                            "                token inputs:opacityMode = \"presence\"\n"
                             "                token outputs:surface\n            }\n        }\n";
     }
     text += "    }\n";
@@ -3513,6 +3564,14 @@ const int kDeepCentre = kSize / 2;
 class USDRenderCyclesDeepTest
     : public USDRenderCyclesTest {
 protected:
+    // A camera path reaches the sphere through all three cards one time in eight, so 16 paths a
+    // pixel miss it about one time in eight.
+    virtual void SetUp() OVERRIDE
+    {
+        USDRenderCyclesTest::SetUp();
+        HydraRender::setRendererSettings(kRenderDelegateCyclesId, fixedSampling(64));
+    }
+
     // A USDRender of deepCardsScene() with Cycles whose Output is deep, null after a gtest failure.
     NodePtr createDeepRender(const QTemporaryDir& tmp)
     {

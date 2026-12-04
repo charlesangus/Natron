@@ -1,11 +1,5 @@
 ## Pending
 
-### 2026-12-03T20:00:00Z — change-request — Flaky USDRenderRendererTest renderer selection
-- refs: M724
-- from: bosley-executor-2 (seen twice on 2026-12-03, both passing on rerun)
-
-`USDRenderRendererTest` picks the wrong renderer intermittently: M725's PR CI run 47087314999 failed `TheRendererKnobBeatsThePrimWhichBeatsStorm` (got `HdStormRendererPlugin`, expected the test stub) and M705's gate failed `SceneDefaultFallsBackToNatronUtilityThenStorm` (`Tests/Scene/USDRender_Test.cpp:1502`, got `HdNatronUtilityRendererPlugin`, expected Storm). Neither milestone touched renderer selection; both appeared after M724 - USDRender Settings Summary Race landed on main. Likely a race between the settings-summary/renderer resolution and the test's read (a stale or not-yet-refreshed active renderer). Find and fix the cause; don't loosen the checks. Small, E9.
-
 ### 2026-12-03T23:30:00Z — change-request
 - refs: none
 - Flaky test on main (priority, affects every gate): `USDRenderRendererTest.SceneDefaultFallsBackToNatronUtilityThenStorm` (Tests/Scene/USDRender_Test.cpp ~:1502, added by M285 - Utility Renderer AOVs, PR #513) fails under parallel ctest load — with Natron Utility forced unavailable it still reads `HdNatronUtilityRendererPlugin` — and passes on the serial rerun (seen in M286's gate run 47212644685). Likely the forced-unavailable flag (`RenderDelegates::setUtilityUnavailableForFallback`) races the node's cached settings summary or a settings-worker read, so the resolved renderer is read before/after the toggle lands. Fix the test to settle the settings worker after toggling (or read the fallback directly), and check the production path re-resolves when availability changes. Found by natron-executor-5.

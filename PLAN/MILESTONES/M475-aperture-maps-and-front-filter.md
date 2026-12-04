@@ -44,6 +44,12 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
   - verify: tests: a disconnected input is bit-identical; a white map with Disc equals the Disc kernel within 1e-6; a red-only map gives a red-only kernel; apertureRotation 90 rotates the kernel; an all-black map gives the node error and identity output.
   - size: L
 
+- [ ] M475.P1.T3 — Aperture map on the GPU
+  - files: `Engine/Gpu/GpuLensTable.cpp`, `Engine/Gpu/Kernels/opticsTrace.slang`, `Engine/Gpu/Kernels/lensstages.slang`, `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Nodes/Filter/Defocus.cpp`, `Tests/Native/LensTableGpu_Test.cpp`, `Tests/Native/NativeZDefocusGpu_Test.cpp`
+  - approach: P1.T2 runs a connected map on the CPU only (`fitsGpu` is false). Upload the RGB stop mask and apply per-ray, per-channel transmission in the GPU bake, plus the Absolute-vignetting tint in the GPU stages, so a connected map stays on the GPU.
+  - verify: tests: GPU and CPU agree within the existing lens-table tolerances with an RGB map; a connected map no longer falls back to the CPU.
+  - size: M
+
 ## Phase 475.2: Front filter
 
 - [ ] M475.P2.T1 — Front-element footprints in the bake
@@ -78,3 +84,5 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
 
 - 2026-11-16 — **All of it, traced exactly (user, /cat-plan grill):** RGB aperture maps, iris size and softness, the front filter at real front-element footprints, the built-in shapes and Pupil Phase.
 - 2026-11-16 — **A new Aperture input (user):** the Kernel input keeps its meaning; Kernel Type = Image bypasses the lens.
+- 2026-12-04 — **Alpha spreads with the mean of the colour kernels (PM).** Alpha is coverage, so a red-only map keeps alpha, shaped like the red kernel. One `rotation` knob turns the blades and the map together.
+- 2026-12-04 — **GPU aperture map is its own task (PM).** P1.T2 shipped the map on the CPU with a GPU fallback; P1.T3 brings it to the GPU, as the Scope requires.

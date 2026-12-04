@@ -44,6 +44,8 @@
 
 #include "Global/Macros.h"
 
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
+
 #ifdef NATRON_HAVE_GPU
 namespace gpu {
 class GpuBuffer;
@@ -152,6 +154,47 @@ enum class UtilityPickAov {
     InstanceId
 };
 
+constexpr std::size_t kUtilityPickAovCount = 3;
+
+constexpr UtilityAov
+utilityAovOfPick(UtilityPickAov aov)
+{
+    return (aov == UtilityPickAov::Depth) ? UtilityAov::Depth : ((aov == UtilityPickAov::PrimId) ? UtilityAov::PrimId : UtilityAov::InstanceId);
+}
+
+/**
+ * @brief Which word planes of a frame's picks hold what, for each pixel of the window: the heaviest sample's weight,
+ * whether it hit, then a plane for each pick AOV the frame binds. Kernels/FilmPick.slang writes them so.
+ **/
+struct UtilityPickLayout {
+    static constexpr std::uint32_t kNoPlane = 0xFFFFFFFFu;
+    static constexpr std::uint32_t kWeightPlane = 0;
+    static constexpr std::uint32_t kHitPlane = 1;
+
+    std::uint32_t planes = 0;
+    // Indexed by UtilityPickAov; kNoPlane for an AOV the picks do not keep.
+    std::array<std::uint32_t, kUtilityPickAovCount> plane { kNoPlane, kNoPlane, kNoPlane };
+
+    // The picks of the frame's pick AOVs among mask; none at all without one. The prim ids bring the instance ids
+    // along, since resolving a prim id to a path needs its instance.
+    static UtilityPickLayout of(UtilityAovMask mask);
+
+    bool empty() const { return planes == 0; }
+
+    bool has(UtilityPickAov aov) const { return plane[static_cast<std::size_t>(aov)] != kNoPlane; }
+
+    bool has(UtilityAov aov) const
+    {
+        for (std::size_t index = 0; index < kUtilityPickAovCount; ++index) {
+            if (utilityAovOfPick(static_cast<UtilityPickAov>(index)) == aov) {
+                return plane[index] != kNoPlane;
+            }
+        }
+
+        return false;
+    }
+};
+
 #ifdef NATRON_HAVE_GPU
 class UtilityDeviceIds;
 
@@ -230,16 +273,21 @@ private:
  **/
 class UtilityDeviceAovs {
 public:
+    // Keeps depth, prim ids and instance ids.
     UtilityDeviceAovs();
+    // Keeps the AOVs of layout, which must not be empty.
+    explicit UtilityDeviceAovs(const UtilityPickLayout& layout);
     ~UtilityDeviceAovs();
 
     UtilityDeviceAovs(const UtilityDeviceAovs&) = delete;
     UtilityDeviceAovs& operator=(const UtilityDeviceAovs&) = delete;
 
+    const UtilityPickLayout& layout() const;
+
     // Whether a window of width x height pixels fits the one binding of context's device the picks take.
-    static bool fits(const gpu::GpuRecordContext& context,
-                     int width,
-                     int height);
+    bool fits(const gpu::GpuRecordContext& context,
+              int width,
+              int height) const;
 
     /**
      * @brief Starts a pass over the window from (x, y). The frame's first pass over a window writes every pixel's
@@ -277,7 +325,8 @@ public:
 
     /**
      * @brief What a miss leaves in each AOV: the clear value of the first of its buffers, when that is one 32-bit
-     * component; zero otherwise. Before the frame's first pass.
+     * component; zero otherwise. Before the frame's first pass. The buffers of an AOV the layout does not keep are
+     * ignored.
      **/
     void setMisses(const std::vector<UtilityRenderBuffer*>& depth,
                    const std::vector<UtilityRenderBuffer*>& primId,
@@ -286,8 +335,8 @@ public:
     /**
      * @brief Hands every buffer its AOV of the picks as the passes so far left them, without copying or submitting
      * anything: the next pass writes picks of its own. Each buffer reads back only its own AOV, on the first Map()
-     * that asks for it. Without a pass drawn the buffers publish their host pixels instead. False with *error set
-     * when the device cannot.
+     * that asks for it. Without a pass drawn, or for an AOV the layout does not keep, the buffers publish their host
+     * pixels instead. False with *error set when the device cannot.
      **/
     bool publish(const std::vector<UtilityRenderBuffer*>& depth,
                  const std::vector<UtilityRenderBuffer*>& primId,

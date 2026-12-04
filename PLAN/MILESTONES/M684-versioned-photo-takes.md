@@ -55,3 +55,4 @@ Code: project save/load `Engine/Project.h` (`loadProject` ~134, `saveProject` ~2
 ## Decisions
 
 - 2026-11-30 — Separate versioned sidecar projects with optional take names, explicit Version Up (user).
+- 2026-12-03 — The main take gets a `takes` row with an empty name, so its latest version and thumbnail key are tracked like a named take's.

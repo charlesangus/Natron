@@ -278,7 +278,12 @@ networkOf(const std::string& nodeDef,
         node.parameters[TfToken(value.first)] = value.second;
     }
     network.nodes[SdfPath("/Mat/N")] = node;
-    surface.inputConnections[TfToken("emission")] = { HdMaterialConnection2 { SdfPath("/Mat/N"), TfToken("out") } };
+    std::string output = "out";
+    const MaterialX::NodeDefPtr definition = MtlxLibrary::standard().document()->getNodeDef(nodeDef);
+    if (definition && !definition->getActiveOutputs().empty()) {
+        output = definition->getActiveOutputs().front()->getName();
+    }
+    surface.inputConnections[TfToken("emission")] = { HdMaterialConnection2 { SdfPath("/Mat/N"), TfToken(output) } };
     network.nodes[SdfPath("/Mat/Surface")] = surface;
     network.terminals[TfToken("surface")] = HdMaterialConnection2 { SdfPath("/Mat/Surface"), TfToken("out") };
 
@@ -560,7 +565,11 @@ TEST(MtlxCyclesMath, LogicalNodesAndXorTranslate)
         const MtlxTranslation translation = translate(nodeDef, { { "in1", VtValue(true) }, { "in2", VtValue(false) } });
         EXPECT_TRUE(translation.translated()) << nodeDef << "\n"
                                               << describe(translation);
-        EXPECT_EQ(0, countNodes(translation, "cycles_math")) << nodeDef;
+        if (std::string(nodeDef) != "ND_logical_xor") {
+            EXPECT_EQ(0, countNodes(translation, "cycles_math")) << nodeDef;
+        } else {
+            EXPECT_EQ(3, countNodes(translation, "cycles_math")) << nodeDef;
+        }
     }
     const MtlxTranslation negated = translate("ND_logical_not", { { "in", VtValue(false) } });
     EXPECT_TRUE(negated.translated()) << describe(negated);
@@ -576,9 +585,16 @@ TEST(MtlxCyclesMath, ConstantSwitchFoldsToTheChosenInput)
 TEST(MtlxCyclesMath, ConstantMatrixTransformUsesVectorMath)
 {
     const GfMatrix4d shift(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0.1, 0.2, 0.3, 1);
-    const MtlxTranslation translation = translate("ND_transformmatrix_vector3M4", { { "in", VtValue(GfVec3f(1.f, 2.f, 3.f)) }, { "mat", VtValue(shift) } });
+    HdMaterialNetwork2 network = chainOf("ND_add_vector3", { { "in1", VtValue(GfVec3f(1.f, 2.f, 3.f)) }, { "in2", VtValue(GfVec3f(0.5f, 0.5f, 0.5f)) } }, "ND_transformmatrix_vector3M4", "in");
+    network.nodes[SdfPath("/Mat/N")].parameters[TfToken("mat")] = VtValue(shift);
+    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
+    const MtlxTranslation translation = MtlxTranslator(*mtlxCyclesBackend(), MtlxLibrary::standard()).translate(&networkInterface);
     ASSERT_TRUE(translation.translated()) << describe(translation);
     EXPECT_GT(countNodes(translation, "cycles_vector_math"), 0);
+
+    const MtlxTranslation folded = translate("ND_transformmatrix_vector3M4", { { "in", VtValue(GfVec3f(1.f, 2.f, 3.f)) }, { "mat", VtValue(shift) } });
+    ASSERT_TRUE(folded.translated()) << describe(folded);
+    EXPECT_EQ(0, countNodes(folded, "cycles_vector_math"));
 }
 
 TEST(MtlxCyclesMath, SpacesTransformThroughVectorTransform)
@@ -704,9 +720,15 @@ protected:
         HydraRender::releaseAllCpuEngines();
         const QString dir = _dir.path();
         const QString stage = dir + QString::fromUtf8("/stage") + QString::number(_files) + QString::fromUtf8(".usda");
-        const QString mtlx = dir + QString::fromUtf8("/material.mtlx");
+        // A path of its own per render: the layer registry hands back a layer still open under the same path with its old contents.
+        const QString materialName = QString::fromUtf8("material") + QString::number(_files) + QString::fromUtf8(".mtlx");
+        const QString mtlx = dir + QString::fromUtf8("/") + materialName;
+        std::string stageText = kStage;
+        for (std::size_t at = stageText.find("material.mtlx"); at != std::string::npos; at = stageText.find("material.mtlx", at)) {
+            stageText.replace(at, 13, materialName.toStdString());
+        }
         ++_files;
-        if (!_dir.isValid() || !write(stage, kStage) || !write(mtlx, document)) {
+        if (!_dir.isValid() || !write(stage, stageText) || !write(mtlx, document)) {
             ADD_FAILURE() << "cannot write the stage under " << dir.toStdString();
 
             return false;

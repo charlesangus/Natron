@@ -590,7 +590,7 @@ enumerate()
         const std::string category = nodeDef->getNodeString();
         const std::string type = nodeDef->getType();
         const bool shader = type.size() >= 6 && type.compare(type.size() - 6, 6, "shader") == 0;
-        if (!families().count(category) || shader || !nodeDef->getNamespace().empty() || MtlxLibrary::graphImplementation(nodeDef)) {
+        if (!families().count(category) || shader || !nodeDef->getNamespace().empty() || MtlxLibrary::graphImplementation(nodeDef) || type == "BSDF" || type == "EDF" || type == "VDF") {
             continue;
         }
         Entry entry;

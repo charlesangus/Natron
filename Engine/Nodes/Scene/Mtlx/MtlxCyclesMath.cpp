@@ -782,7 +782,8 @@ enumerate()
     std::vector<Entry> entries;
     for (const MaterialX::NodeDefPtr& nodeDef : MtlxLibrary::standard().document()->getNodeDefs()) {
         const std::string category = nodeDef->getNodeString();
-        if (!families().count(category) || !nodeDef->getNamespace().empty()) {
+        const std::string type = nodeDef->getType();
+        if (!families().count(category) || !nodeDef->getNamespace().empty() || type == "BSDF" || type == "EDF" || type == "VDF") {
             continue;
         }
         if (category != "switch" && MtlxLibrary::graphImplementation(nodeDef)) {

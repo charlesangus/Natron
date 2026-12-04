@@ -230,10 +230,10 @@ mtlxCyclesInput(const MtlxExpansion& expansion, const std::string& input, MtlxCy
     const MtlxNode& source = expansion.source();
     const auto connection = source.connections.find(input);
     if (connection != source.connections.end()) {
-        if (!isFourWide(kind)) {
-            return mtlxCyclesConnected(kind, connection->second);
-        }
         const auto trailing = source.trailing.find(input);
+        if (!isFourWide(kind)) {
+            return trailing == source.trailing.end() ? mtlxCyclesConnected(kind, connection->second) : MtlxCyclesValue();
+        }
         if (trailing == source.trailing.end() || trailing->second.size() != 1) {
             return MtlxCyclesValue();
         }

@@ -210,7 +210,7 @@ public:
             MtlxNode zero = mtlxCyclesNode("emission");
             zero.parameters["color"] = colourParameter(0.f, 0.f, 0.f);
             mtlxCyclesSetFloat(zero, "strength", 0.f);
-            c = emitClosure("empty", std::move(zero), "emission");
+            c = emitClosure("empty", std::move(zero), "Emission");
         }
         e.setOutput(output, c.connection);
         return true;
@@ -363,7 +363,7 @@ public:
         MtlxNode node = mtlxCyclesNode("mix_closure");
         mtlxCyclesSet(node, "fac", w);
         node.connections["closure2"] = c.connection;
-        return emitClosure("weighted", std::move(node), "closure");
+        return emitClosure("weighted", std::move(node), "Closure");
     }
 
     // fac of bg toward fg.
@@ -389,7 +389,7 @@ public:
         if (fg.present) {
             node.connections["closure2"] = fg.connection;
         }
-        return emitClosure("mix", std::move(node), "closure");
+        return emitClosure("mix", std::move(node), "Closure");
     }
 
     Closure addClosures(const Closure& a, const Closure& b)
@@ -400,7 +400,7 @@ public:
         MtlxNode node = mtlxCyclesNode("add_closure");
         node.connections["closure1"] = a.connection;
         node.connections["closure2"] = b.connection;
-        return emitClosure("add", std::move(node), "closure");
+        return emitClosure("add", std::move(node), "Closure");
     }
 
     // c times weight, a float or a colour. A colour weight cannot be a mix, so the nodes the closure
@@ -615,7 +615,7 @@ expandSubsurface(MtlxExpansion& e)
     mtlxCyclesSetFloat(node, "scale", 1.f);
     mtlxCyclesSet(node, "color", b.in("color", Kind::Colour3));
     mtlxCyclesSet(node, "radius", asKind(b.in("radius", Kind::Colour3), Kind::Vector3));
-    mtlxCyclesSet(node, "anisotropy", b.in("anisotropy", Kind::Float));
+    mtlxCyclesSet(node, "subsurface_anisotropy", b.in("anisotropy", Kind::Float));
     b.setNormal(node);
     return b.finish(b.weighted(b.emitClosure("bsdf", std::move(node), "BSSRDF"), b.in("weight", Kind::Float)));
 }
@@ -874,7 +874,7 @@ withEmission(Builder& b, const Closure& closure)
     MtlxNode emission = mtlxCyclesNode("emission");
     mtlxCyclesSet(emission, "color", edf);
     mtlxCyclesSetFloat(emission, "strength", 1.f);
-    return b.addClosures(closure, b.emitClosure("emission", std::move(emission), "emission"));
+    return b.addClosures(closure, b.emitClosure("emission", std::move(emission), "Emission"));
 }
 
 bool
@@ -944,7 +944,7 @@ absorptionVolume(Builder& b, const Value& coefficient)
     MtlxNode node = mtlxCyclesNode("absorption_volume");
     mtlxCyclesSet(node, "color", oneMinus(b.e, normalized));
     mtlxCyclesSetFloat(node, "density", density);
-    return b.emitClosure("absorption", std::move(node), "volume");
+    return b.emitClosure("absorption", std::move(node), "Volume");
 }
 
 Closure
@@ -959,7 +959,7 @@ scatterVolume(Builder& b, const Value& coefficient, const Value& anisotropy)
     mtlxCyclesSet(node, "color", normalized);
     mtlxCyclesSetFloat(node, "density", density);
     mtlxCyclesSet(node, "anisotropy", anisotropy);
-    return b.emitClosure("scatter", std::move(node), "volume");
+    return b.emitClosure("scatter", std::move(node), "Volume");
 }
 
 bool
@@ -995,7 +995,7 @@ expandDisplacementFloat(MtlxExpansion& e)
     mtlxCyclesSet(node, "height", b.in("displacement", Kind::Float));
     mtlxCyclesSetFloat(node, "midlevel", 0.f);
     mtlxCyclesSet(node, "scale", b.in("scale", Kind::Float));
-    e.setOutput("out", mtlxCyclesEmit(e, "displacement", std::move(node), "displacement"));
+    e.setOutput("out", mtlxCyclesEmit(e, "displacement", std::move(node), "Displacement"));
     return true;
 }
 
@@ -1008,7 +1008,7 @@ expandDisplacementVector(MtlxExpansion& e)
     mtlxCyclesSetFloat(node, "midlevel", 0.f);
     mtlxCyclesSet(node, "scale", b.in("scale", Kind::Float));
     mtlxCyclesSetEnum(node, "space", "tangent");
-    e.setOutput("out", mtlxCyclesEmit(e, "displacement", std::move(node), "displacement"));
+    e.setOutput("out", mtlxCyclesEmit(e, "displacement", std::move(node), "Displacement"));
     return true;
 }
 

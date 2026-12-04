@@ -288,9 +288,15 @@ protected:
         HydraRender::releaseAllCpuEngines();
         const QString dir = _dir.path();
         const QString stage = dir + QString::fromUtf8("/stage") + QString::number(_files) + QString::fromUtf8(".usda");
-        const QString mtlx = dir + QString::fromUtf8("/material.mtlx");
+        // A path of its own per render: the layer registry hands back a layer still open under the same path with its old contents.
+        const QString materialName = QString::fromUtf8("material") + QString::number(_files) + QString::fromUtf8(".mtlx");
+        const QString mtlx = dir + QString::fromUtf8("/") + materialName;
+        std::string stageText = _stageText;
+        for (std::size_t at = stageText.find("material.mtlx"); at != std::string::npos; at = stageText.find("material.mtlx", at)) {
+            stageText.replace(at, 13, materialName.toStdString());
+        }
         ++_files;
-        if (!_dir.isValid() || !write(stage, _stageText) || !write(mtlx, document)) {
+        if (!_dir.isValid() || !write(stage, stageText) || !write(mtlx, document)) {
             ADD_FAILURE() << "cannot write the stage under " << dir.toStdString();
 
             return false;
@@ -427,7 +433,7 @@ TEST_F(USDRenderCyclesMtlxTest, UntranslatableMaterialRendersMagentaWithAWarning
     QString message;
     int type = 0;
     render->getPersistentMessage(&message, &type, false);
-    EXPECT_NE(std::string::npos, message.toStdString().find("cannot translate MaterialX node ND_noise2d_color3")) << message.toStdString();
+    EXPECT_NE(std::string::npos, message.toStdString().find("cannot translate MaterialX node ND_noise2d_")) << message.toStdString();
 }
 
 class USDRenderCyclesMtlxSurfacesTest

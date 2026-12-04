@@ -84,7 +84,7 @@ Deps: M292 - Traced Lens Bokeh (`LensTable`, the GPU bake, `LensTableCache`).
 
 ## Phase 474.3: Docs and GUI
 
-- [ ] M474.P3.T1 — Goldens, docs and GUI check
+- [x] M474.P3.T1 — Goldens, docs and GUI check
   - files: `Tests/Native/goldens/ZDefocus/` (creative goldens), `Engine/Nodes/Filter/docs/ZDefocus.md`, `Engine/Nodes/Filter/docs/Defocus.md`, `Tests/gui/m474_creative.py` (new)
   - approach: Goldens on a point-highlight grid with a depth ramp through Double-Gauss: impression ±, coma, astigmatism, zonal ripple and lobes, as ≤256 px half-float crops. The docs explain each term in mm of sensor travel, the in-focus residual and each look. Never name other products. The GUI script under Xvfb renders each look, plus each term in front of and behind focus, and screenshots each as its own file.
   - verify: `ctest -R "NativeZDefocus|NativeDefocus|Optics"` passes; the GUI script passes, and its screenshots are collected for F13 - ZDefocus Rework's UAT.

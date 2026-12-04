@@ -735,7 +735,7 @@ future core work has solid ground to build on.
 | M651 | MoonRay Live Volume Refresh | done | M648 | | E9 | F1 | | [M651-moonray-live-volume-refresh.md](PLAN/MILESTONES/M651-moonray-live-volume-refresh.md) |
 | M652 | Cycles Shutter Dirtying Without Emulation | done | M648 | | E9 | F1 | | [M652-cycles-shutter-dirtying-without-emulation.md](PLAN/MILESTONES/M652-cycles-shutter-dirtying-without-emulation.md) |
 | M653 | Pipe Label Placement | todo | M521 |  | E10 |  | | [M653-pipe-label-placement.md](PLAN/MILESTONES/M653-pipe-label-placement.md) |
-| M654 | Centred Node Icons | doing | - | natron-executor-6 | E10 | F44 | response | [M654-centred-node-icons.md](PLAN/MILESTONES/M654-centred-node-icons.md) |
+| M654 | Centred Node Icons | doing | - | natron-executor-6 | E10 | F44 | | [M654-centred-node-icons.md](PLAN/MILESTONES/M654-centred-node-icons.md) |
 | M655 | Geometry Submenus And Node Icons | todo | M520 |  | E10 | F44 | | [M655-geometry-submenus-and-node-icons.md](PLAN/MILESTONES/M655-geometry-submenus-and-node-icons.md) |
 | M656 | Toolbar Context Modes | todo | M655 |  | E10 | F44 | | [M656-toolbar-context-modes.md](PLAN/MILESTONES/M656-toolbar-context-modes.md) |
 | M657 | Node Graph Creation Flow | done | - | | E10 | F44 | | [M657-node-graph-creation-flow.md](PLAN/MILESTONES/M657-node-graph-creation-flow.md) |
@@ -904,7 +904,6 @@ future core work has solid ground to build on.
 - **M238 - EdgePush And Edge Fill Kit (natron-executor-6, 2026-12-03):** approve the EdgePush screenshots (default, matte alpha, erode, edge mask, panel; sent in chat; PR #511)? The gate is green; review round 1 fixes are in progress.
 
 
-- **M654 - Centred Node Icons (natron-executor-6, 2026-12-03):** approve the toolbar and Filter menu screenshots of the re-centred icons (sent in chat; PR #500)? The gate is green and PR CI is running; merge into F44 - UI Polish Batch III waits on this.
 
 - **Engine TLS race (found in M402, 2026-11-22):** `makeInheritedTLSData` (`Engine/TLSHolderImpl.h:70`, HostFrameThreading path via `inheritFromSpawner`/`getTLSData`) copies a live spawner thread's `frameArgs` list without a lock while the spawner may push/pop entries (`ContextFrameArgsScope::install`, `Engine/ParallelRenderArgs.cpp:1862`), a use-after-free that segfaulted M402's 100k-iteration loop. M402 fixed its own path (helpers no longer inherit); any other `SpawnedThreadScope` user whose spawner keeps cooking is exposed, and it may explain unexplained render-thread crashes/flakes. File an E14 milestone to make the inheritance safe (lock, or snapshot at spawn time)?
 

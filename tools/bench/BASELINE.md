@@ -1226,6 +1226,89 @@ No topology or size regresses. `exprfan` and `exprmixed` cold medians per evalua
 
 The per-evaluation cost was already flat in N before M263 (N=5000 over N=100 is 0.66-0.72 before): the per-sibling prelude cost had been removed earlier. M263's direct-return and code-only sibling changes therefore leave the cost at about 6 us cold and 1.3-2 us warm per evaluation, dominated by the CPython call itself.
 
+## Expression evaluation after M264 - Expression Result Cache (2026-12-03)
+
+Machine: cloud VM, 30 vCPU AMD EPYC 7532, 98 GB RAM, RTX 3090, `NatronRenderer -b` with `QT_QPA_PLATFORM=offscreen`. Core count is 30 on every row; the evaluations are timed from one Python thread. This VM differs from the M263 run's VM, so compare the ratios within this run, not the absolute values across sections.
+
+Before is the release AppImage of `feature/f12-expression-speed` at `56c39973fc` (with M263 - Expression Interpreter Overhead); after is M264 at `ed2e92417e`. The two builds ran interleaved per point (sha256 of each AppImage in `appimages.sha256`). Run directory: `.local/vast/runs/cloud-gpu-20261203T235110Z/` (`out/results-expr-before.jsonl`, `out/results-expr-after.jsonl`, `out/host-cpus.txt`, `host.txt`).
+
+Command (per topo and size, 5 repetitions per point and build, 6 frames, `tiny`, no range):
+
+```
+BENCH_TOPO=<topo> BENCH_N=<n> BENCH_RES=tiny BENCH_FRAMES=6 BENCH_RANGE=0 BENCH_NAMED=1 NatronRenderer -b tools/bench/graph_bench.py
+```
+
+Cold and warm are microseconds per `getValueAtTime` on one expression knob, as in the 2026-11-19 section. Each cell is the median over the 5 repetitions, with the (min-max) over the repetitions in brackets. Ratio is after median over before median. Frame is the median over repetitions of each repetition's median frame wall time. `exprmixed` is the only topology with time-independent constant expressions.
+
+Cold:
+
+| topo | N | cold before (us/eval) | cold after (us/eval) | after/before |
+|---|---|---|---|---|
+| exprchain | 100 | 15.08 (14.69-16.01) | 15.99 (15.76-16.49) | 1.06 |
+| exprchain | 1000 | 11.49 (11.38-12.07) | 11.65 (10.48-12.07) | 1.01 |
+| exprchain | 5000 | 12.90 (12.61-14.62) | 13.47 (12.66-14.45) | 1.04 |
+| exprfan | 100 | 15.10 (14.12-15.22) | 15.37 (8.79-15.51) | 1.02 |
+| exprfan | 1000 | 11.48 (10.93-11.81) | 11.46 (7.94-11.61) | 1.00 |
+| exprfan | 5000 | 12.99 (12.30-13.51) | 13.41 (12.97-13.94) | 1.03 |
+| exprmixed | 100 | 13.92 (13.66-15.46) | 12.20 (11.86-12.55) | 0.88 |
+| exprmixed | 1000 | 10.29 (9.96-10.66) | 9.34 (7.71-9.43) | 0.91 |
+| exprmixed | 5000 | 11.73 (11.44-13.61) | 10.87 (10.56-11.14) | 0.93 |
+
+Warm:
+
+| topo | N | warm before (us/eval) | warm after (us/eval) | after/before |
+|---|---|---|---|---|
+| exprchain | 100 | 3.21 (3.10-3.32) | 3.21 (3.09-3.46) | 1.00 |
+| exprchain | 1000 | 2.23 (2.16-2.37) | 2.21 (2.12-2.43) | 0.99 |
+| exprchain | 5000 | 4.63 (4.53-4.76) | 4.80 (4.66-4.92) | 1.04 |
+| exprfan | 100 | 3.21 (3.15-3.26) | 3.25 (1.43-3.40) | 1.01 |
+| exprfan | 1000 | 2.29 (2.09-2.59) | 2.12 (1.56-2.22) | 0.93 |
+| exprfan | 5000 | 4.56 (4.49-4.73) | 4.68 (4.57-4.86) | 1.02 |
+| exprmixed | 100 | 3.21 (3.15-3.33) | 3.24 (3.16-3.33) | 1.01 |
+| exprmixed | 1000 | 2.28 (2.18-2.42) | 2.37 (1.89-2.43) | 1.04 |
+| exprmixed | 5000 | 4.62 (4.40-5.01) | 4.54 (4.45-4.61) | 0.98 |
+
+Frame time and first-frame expression time:
+
+| topo | N | frame before (s) | frame after (s) | cold first-frame expression time after (ms) |
+|---|---|---|---|---|
+| exprchain | 100 | 0.0731 | 0.0736 | 1.6 |
+| exprchain | 1000 | 1.1924 | 1.1943 | 11.7 |
+| exprchain | 5000 | 28.5642 | 28.9581 | 67.4 |
+| exprfan | 100 | 0.0662 | 0.0663 | 1.5 |
+| exprfan | 1000 | 0.4740 | 0.4840 | 11.5 |
+| exprfan | 5000 | 3.3764 | 3.3845 | 67.0 |
+| exprmixed | 100 | 0.0573 | 0.0582 | 1.2 |
+| exprmixed | 1000 | 0.4857 | 0.4769 | 9.3 |
+| exprmixed | 5000 | 3.1738 | 3.2231 | 54.4 |
+
+`exprmixed` cold by expression kind (`expr_by_kind`, us/eval, median with (min-max)):
+
+| N | kind | before | after | after/before |
+|---|---|---|---|---|
+| 100 | constant | 12.01 (11.56-13.28) | 4.08 (3.54-4.46) | 0.34 |
+| 100 | frame | 12.58 (11.95-13.95) | 12.88 (12.56-13.32) | 1.02 |
+| 100 | sibling | 15.75 (15.22-17.09) | 15.73 (15.20-16.31) | 1.00 |
+| 100 | clamp | 16.09 (15.47-17.51) | 16.51 (15.71-16.70) | 1.03 |
+| 1000 | constant | 8.64 (8.39-8.94) | 2.90 (2.40-2.96) | 0.34 |
+| 1000 | frame | 9.22 (8.85-9.63) | 9.75 (8.01-9.88) | 1.06 |
+| 1000 | sibling | 11.49 (11.24-11.92) | 12.16 (10.10-12.24) | 1.06 |
+| 1000 | clamp | 11.84 (11.35-12.26) | 12.54 (10.35-12.64) | 1.06 |
+| 5000 | constant | 9.96 (9.69-11.56) | 4.37 (4.24-4.45) | 0.44 |
+| 5000 | frame | 11.16 (10.85-12.73) | 11.77 (11.43-12.05) | 1.05 |
+| 5000 | sibling | 12.81 (12.54-14.76) | 13.37 (13.06-13.84) | 1.04 |
+| 5000 | clamp | 12.95 (12.65-15.40) | 13.93 (13.50-14.23) | 1.08 |
+
+### M262 go/no-go figure
+
+Cold `exprmixed` N=5000 first-frame expression time after M264 is 54.4 ms (median of 5; `expr_cold_ms_per_frame`), against the proposed 100 ms threshold for skipping M265 - Native Expression Evaluator. It is below the threshold, but the user chose to keep M265 - Native Expression Evaluator anyway (decision recorded 2026-12-03).
+
+### Conclusion
+
+`exprmixed`, the only topology with time-independent constant expressions, is 7-12% lower cold per evaluation (ratio 0.88-0.93 across N=100, 1000 and 5000). The whole gain is the constant kind, which drops to 0.34-0.44 of its previous cost (4.08, 2.90 and 4.37 us); the frame, sibling and clamp kinds are unchanged within the repetition ranges (ratios 1.00-1.08, with ranges overlapping), because their results depend on the frame or on other knobs and so are still evaluated on the first read of a frame.
+
+Warm is unchanged (ratios 0.93-1.04 for every topology and size), because the time-keyed cache already served repeated same-frame reads before M264. `exprchain` and `exprfan` are within run-to-run noise (cold ratios 1.00-1.06, warm 0.93-1.04); the repetition ranges overlap. No topology regresses beyond noise, and frame times differ by at most 3% (28.56 s against 28.96 s for `exprchain` N=5000 is +1.4%; the largest, `exprfan` N=1000, is +2.1%).
+
 ## Roto render (2026-11-21, 48f1f34a7)
 
 M299 - Roto Render Performance baseline, `tools/bench/roto_render_bench.sh` with its default matrix (12 frames per scenario, 8-frame checkerboard plate, uncompressed EXR Write), on a Vast.ai VM: AMD EPYC 7C13, 30 vCPUs, 49 GB RAM, RTX 4090 (driver 580.95.05). Build: the release AppImage of 48f1f34a7 (sha256 f1bf90d1…2d1824d), run dir `.local/vast/runs/cloud-gpu-20261121T005440Z`. The records are `baselines/roto-render.jsonl`, the unprofiled pass; a second pass with `BENCH_ROTO_PROFILE=1` gave the stage profile below.

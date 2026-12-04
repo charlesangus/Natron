@@ -50,7 +50,7 @@ Deps: M292 - Traced Lens Bokeh (`LensTable`, the GPU bake, `LensTableCache`).
 
 ## Phase 474.1: Pupil terms
 
-- [ ] M474.P1.T1 — Pupil terms in the CPU tracer
+- [x] M474.P1.T1 — Pupil terms in the CPU tracer
   - files: `Engine/Optics/PupilTerms.{h,cpp}` (new), `Engine/Optics/Trace.{h,cpp}`, `Tests/Native/OpticsPupilTerms_Test.cpp` (new)
   - approach: `PupilTerms` holds the Scope's term amounts. `deltaZ(r, φ, hx, hy, channel)` evaluates their sum. `traceSequential` takes an optional `PupilTerms` plus field coordinates, records the ray's normalised stop position (it already tracks it), and intersects the image plane at z_image + Δz in place of z_image. Per-channel CA adds its offset by wavelength band. No Natron or Qt types.
   - verify: gtest: zero terms are bit-identical to unperturbed traces; field curvature 0.05 mm moves the best focus at h = 1 by 0.05 mm within 1%; coma's spot centroid shift grows linearly with h and flips with sign; astigmatism 0.05 splits the tangential and sagittal foci by 0.05 mm within 2%; lobes m = 3 gives a spot with 3-fold symmetry.

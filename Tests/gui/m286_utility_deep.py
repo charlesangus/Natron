@@ -10,7 +10,7 @@ render as A and the card as B (Combine), and DeepToImage feeds Viewer1. In a 192
 script:
   - checks the USDRender renders deep with no error: the DeepToImage of the render alone shows the cube
     and both cards on screen (m286-deep-flat.png), and none of the nodes carries an error message;
-  - shows the merged result (m286-deep-merge.png) and samples the viewer in named regions: where the
+  - shows the merged result (m286-deep-merge.png) and samples its rendered image in named regions: where the
     green card lies in front of the cube the cube is gone (green, not yellow); a cube-only area outside
     the card still shows the cube; where a semi-transparent card lies in front of the green card, that
     card's colour shows through over the green, less green than the card alone; in the overlap of both
@@ -18,11 +18,17 @@ script:
   - inserts a DeepCompact (Max Samples 2) after the render and checks its flattened result
     (m286-deep-compact.png) stays close to the uncompacted flatten, over the whole format area and in
     the three-sample overlap.
-The relations are between colours sampled on screen, not exact values. The graph and the screenshots
-are written to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check
+The colours are sampled from the nodes' own output, not from the viewer: a Write renders each flatten
+to an EXR (Raw colourspace, frame 1), oiiotool dumps its pixels, and every sample position is in that
+image's pixel space (found by colour in the same image). The viewer screenshots are only kept for the
+user. The 2D card's green in the merge is compared with the same Rectangle flattened through
+DeepFromImage and DeepToImage alone, so no absolute brightness is assumed. The relations are between
+sampled colours, not exact values. The graph, the EXRs and the screenshots are written to $NATRON_GUI_TEST_OUT (default build/gui-test-out/). Exit status 0 only if every check
 passed.
 """
 import os
+import re
+import subprocess
 import sys
 import time
 import traceback
@@ -33,6 +39,7 @@ POLL_TIMEOUT_S = 30.0
 RENDER_TIMEOUT_S = 120.0
 FORMAT_W = 480
 FORMAT_H = 270
+FRAME = 1
 STEADY_S = 0.75
 SETTLE_MS = 700
 SAMPLES = 4
@@ -40,7 +47,8 @@ UTILITY_ID = "HdNatronUtilityRendererPlugin"
 LIT_SUM = 12
 # The 2D card sits between the front cards (view depths 7 and 7.5) and the cube (12).
 CARD_DEPTH = 9.0
-# Sample positions are not derived from the camera: locate_regions finds them in the rendered image itself.
+# Sample positions are not derived from the camera: locate_regions finds them in the rendered image itself
+# (the EXR of the flat deep render, in its pixel space; every other sampled image has the same format).
 # The cube is the yellow band; the front cards lie between its two visible ends, the red one in the left
 # three fifths and the blue one in the right three fifths of the cards' span (they overlap in the middle
 # fifth: x -2.5..0.5 and -0.5..2.5), at fractions CARD_SPAN of that span.
@@ -201,6 +209,45 @@ try:
         origin = v.mapToGlobal(v.rect().topLeft())
         return QGuiApplication.primaryScreen().grabWindow(0).toImage().copy(origin.x() + x0, origin.y() + y0, w, h)
 
+    class Img(object):
+        """An image read from an EXR, with the QImage calls the samplers use: width(), height(), and pixel(x, y)
+        as packed 0xRRGGBB of the sRGB-encoded value, rows top to bottom as in the file."""
+
+        def __init__(self, w, h, packed):
+            self.w, self.h, self.packed = w, h, packed
+
+        def width(self):
+            return self.w
+
+        def height(self):
+            return self.h
+
+        def pixel(self, x, y):
+            return self.packed[y * self.w + x]
+
+    def encode(v):
+        v = min(max(v, 0.0), 1.0)
+        v = 12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
+        return int(round(v * 255))
+
+    def read_exr(path):
+        """The EXR's R, G, B as an Img of the project format's size (pixels outside the data window are black),
+        or None if oiiotool fails."""
+        try:
+            out = subprocess.run(["oiiotool", path, "--ch", "R,G,B", "--dumpdata"], capture_output=True, text=True,
+                                 timeout=120).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        packed = [0] * (FORMAT_W * FORMAT_H)
+        seen = 0
+        for m in re.finditer(r"^\s*(\d+), (\d+):\s+(\S+)\s+(\S+)\s+(\S+)", out, re.M):
+            x, y = int(m.group(1)), int(m.group(2))
+            if 0 <= x < FORMAT_W and 0 <= y < FORMAT_H:
+                r, g, b = (encode(float(m.group(i))) for i in (3, 4, 5))
+                packed[y * FORMAT_W + x] = (r << 16) | (g << 8) | b
+                seen += 1
+        return Img(FORMAT_W, FORMAT_H, packed) if seen else None
+
     def pixels(image, step=2):
         """(r, g, b) of every step-th pixel, rows top to bottom."""
         out = []
@@ -339,8 +386,8 @@ try:
         return settled
 
     def view(viewer, node, filename):
-        """Connects the viewer to node, waits for it to settle, saves the viewer's screenshot, and
-        returns (the format's area image, its pixels), or None."""
+        """Connects the viewer to node, waits for it to settle and saves the viewer's screenshot (kept for the
+        user, never sampled)."""
         viewer.disconnectInput(0)
         yield ("sleep", 300)
         require(viewer.connectInput(0, node), "connect Viewer1 to %s" % node.getScriptName())
@@ -348,14 +395,27 @@ try:
         require(ok, "the viewer is up")
         ok = yield ("until", steady_viewer(), RENDER_TIMEOUT_S)
         check(ok, "the viewer settles on a lit image of %s" % node.getScriptName())
-        image, area = viewer_crop(), format_crop()
-        if image is None or area is None:
-            check(False, "the viewer and its format area are on screen for %s" % node.getScriptName())
-            return None
+        image = viewer_crop()
+        if image is None:
+            check(False, "the viewer is on screen for %s" % node.getScriptName())
+            return
         path = os.path.join(OUT, filename)
         image.save(path)
         report("SHOT " + path)
-        return area, pixels(area)
+
+    def render_image(node, name):
+        """Renders node's frame FRAME to OUT/name.exr through the Write and returns it as an Img."""
+        path = os.path.join(OUT, name + ".exr")
+        if os.path.exists(path):
+            os.remove(path)
+        write.disconnectInput(0)
+        require(write.connectInput(0, node), "connect the Write to %s" % node.getScriptName())
+        write.getParam("filename").setValue(path)
+        app.renderBlocking(write, FRAME, FRAME)
+        require(os.path.isfile(path), "the Write wrote " + path, "; ".join(messages(node, write)))
+        image = read_exr(path)
+        require(image is not None, "oiiotool reads the pixels of " + path)
+        return image
 
     def messages(*nodes):
         out = []
@@ -378,8 +438,17 @@ try:
     merge = make("DeepMerge", 150, 300)
     flat_merge = make("DeepToImage", 150, 400)
     flat_render = make("DeepToImage", -150, 300)
+    ref_flat = make("DeepToImage", 450, 300)
     compact = make("DeepCompact", -150, 250)
     flat_compact = make("DeepToImage", -300, 350)
+    write = app.createWriter(os.path.join(OUT, "m286-flat.exr"))
+    require(write is not None, "create a Write")
+    write.setPosition(600, 300)
+    colourspace = write.getParam("colorspace")
+    if colourspace is not None:
+        names = [str(o) for o in colourspace.getOptions()]
+        if "Raw" in names:
+            colourspace.setValue(names.index("Raw"))
     viewer = app.getNode("Viewer1")
     if viewer is None:
         viewer = app.createNode("Viewer")
@@ -425,13 +494,14 @@ try:
         require(merge.connectInput(1, from_image), "connect DeepMerge's B to DeepFromImage")
         require(choose(merge.getParam("operation"), "combine"), "DeepMerge's Operation lists Combine")
         require(flat_merge.connectInput(0, merge), "connect a DeepToImage to DeepMerge")
+        require(ref_flat.connectInput(0, from_image), "connect a reference DeepToImage to DeepFromImage alone")
         yield ("sleep", SETTLE_MS)
 
-        flat = yield from view(viewer, flat_render, "m286-deep-flat.png")
+        yield from view(viewer, flat_render, "m286-deep-flat.png")
         problems = messages(render, settings, flat_render)
         check(not any("error" in p.lower() for p in problems), "the deep render and its DeepToImage carry no error (%r)" % problems)
-        require(flat is not None, "the deep render is on screen")
-        flat_area, flat_pixels = flat
+        flat_area = render_image(flat_render, "m286-flat-render")
+        flat_pixels = pixels(flat_area)
         located = locate_regions(flat_area)
         require(located is not None, "the yellow cube and the cards' span are found in the deep render (area %dx%d)"
                 % (flat_area.width(), flat_area.height()))
@@ -450,11 +520,11 @@ try:
               "where the cards overlap both colours show %s %s" % (fmt(f["overlap"]), where(regions, "overlap")))
 
         section("merge with a 2D card")
-        merged = yield from view(viewer, flat_merge, "m286-deep-merge.png")
+        yield from view(viewer, flat_merge, "m286-deep-merge.png")
         problems = messages(merge, from_image, card, flat_merge)
         check(not any("error" in p.lower() for p in problems), "DeepMerge, DeepFromImage and DeepToImage carry no error (%r)" % problems)
-        require(merged is not None, "the merged image is on screen")
-        merged_area, _ = merged
+        merged_area = render_image(flat_merge, "m286-flat-merge")
+        reference = render_image(ref_flat, "m286-flat-card")
         found = locate_green(merged_area, regions, geometry)
         require(found is not None, "the green 2D card is found in the merged image")
         mregions, green_box = found
@@ -462,8 +532,11 @@ try:
         m = sample_all(merged_area, mregions)
         report("NOTE merged: %s" % dict((k, fmt(c)) for k, c in m.items()))
         green = m["card_over_cube"]
-        check(green[1] > 200 and green[0] < MIN_STEP * 2 and green[2] < MIN_STEP * 2,
-              "the card in front of the opaque cube hides it and shows its own green %s %s" % (fmt(green), where(mregions, "card_over_cube")))
+        card_alone = sample_at(reference, *mregions["card_over_cube"])
+        report("NOTE the 2D card alone, flattened, at the same position: %s" % fmt(card_alone))
+        check(is_green(card_alone) and max(abs(a - b) for a, b in zip(green, card_alone)) < MIN_STEP,
+              "the card in front of the opaque cube hides it and shows its own colour %s, as the card alone %s %s"
+              % (fmt(green), fmt(card_alone), where(mregions, "card_over_cube")))
         check(m["cube_only"][0] > MIN_STEP and m["cube_only"][0] > m["cube_only"][2] + MIN_STEP and m["cube_only"][1] > m["cube_only"][2] + MIN_STEP,
               "outside the card the cube still shows %s %s" % (fmt(m["cube_only"]), where(mregions, "cube_only")))
         check(m["cube_only"][0] > green[0] + MIN_STEP, "cube-only area has more red than the card over the cube %s vs %s %s %s"
@@ -487,11 +560,11 @@ try:
         compact.getParam("mergeDistance").setValue(0.0)
         require(compact.connectInput(0, render), "connect DeepCompact to the deep USDRender")
         require(flat_compact.connectInput(0, compact), "connect a DeepToImage to DeepCompact")
-        compacted = yield from view(viewer, flat_compact, "m286-deep-compact.png")
+        yield from view(viewer, flat_compact, "m286-deep-compact.png")
         problems = messages(compact, flat_compact)
         check(not any("error" in p.lower() for p in problems), "DeepCompact carries no error (%r)" % problems)
-        require(compacted is not None, "the compacted flatten is on screen")
-        compact_area, compact_pixels = compacted
+        compact_area = render_image(flat_compact, "m286-flat-compact")
+        compact_pixels = pixels(compact_area)
         c = sample_all(compact_area, regions)
         d = mean_difference(compact_pixels, flat_pixels)
         check(d is not None and d < MAX_COMPACT_DIFF,

@@ -40,7 +40,18 @@ NodeGraphRectItem::NodeGraphRectItem(QGraphicsItem* parent,
     , _hasInsetBorder(false)
     , _insetBorderColor()
     , _insetBorderWidth(0.)
+    , _plainFill(false)
 {
+}
+
+void
+NodeGraphRectItem::setPlainFill(bool plainFill)
+{
+    if (_plainFill == plainFill) {
+        return;
+    }
+    _plainFill = plainFill;
+    update();
 }
 
 void
@@ -69,9 +80,18 @@ NodeGraphRectItem::clearInsetBorder()
 void
 NodeGraphRectItem::paint(QPainter *painter, const QStyleOptionGraphicsItem* /*option*/, QWidget* /*widget*/)
 {
-    painter->setPen(pen());
-    painter->setBrush(brush());
-    painter->drawRoundedRect(rect(), _cornerRadiusPx, _cornerRadiusPx);
+    if (_plainFill) {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, false);
+        painter->setPen(Qt::NoPen);
+        painter->setBrush(brush());
+        painter->drawRoundedRect(rect(), _cornerRadiusPx, _cornerRadiusPx);
+        painter->restore();
+    } else {
+        painter->setPen(pen());
+        painter->setBrush(brush());
+        painter->drawRoundedRect(rect(), _cornerRadiusPx, _cornerRadiusPx);
+    }
 
     if (!_hasInsetBorder || _insetBorderWidth <= 0.) {
         return;

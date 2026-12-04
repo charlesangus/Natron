@@ -43,14 +43,17 @@ NATRON_NAMESPACE_ENTER
  *
  * Storm draws an unbound volume with its fallback volume shader, which has no emission and a low
  * albedo, so it is close to black and all but invisible on the viewer's dark background. This
- * filter binds each such volume to one Natron material, getMaterialPath(), that the filter itself
- * holds: natronVolume.glslfx, the shader USDVolumeMaterial gives Storm, with a 0.8 grey colour,
- * density 1 and no emission, lit as any other Storm volume material is. Its field reader reads
- * the field binding getFieldAlias(), which the filter adds to each such volume aimed at the field
- * chooseField() picks, so one material serves every volume whatever its fields are named. Both
- * the material and the bindings exist only in Storm's render index: the stage, USDWrite and the
- * other renderers never see them. A volume none of whose fields chooseField() takes keeps
- * Storm's fallback; so does one whose only fields are level sets.
+ * filter binds each such volume to one of two Natron materials that the filter itself holds, both
+ * natronVolume.glslfx, the shader USDVolumeMaterial gives Storm, with a 0.8 grey colour and
+ * density 1, lit as any other Storm volume material is. getMaterialPath() has no emission.
+ * getEmissionMaterialPath() also glows, strength 1, coloured through USDVolumeMaterial's default
+ * fire ramp by the field it emits from; a volume is bound to it when chooseEmissionField() finds
+ * one. The field readers read the field bindings getFieldAlias() and getEmissionFieldAlias(),
+ * which the filter adds to each such volume aimed at the fields chosen, so the materials serve
+ * every volume whatever its fields are named. The materials and the bindings exist only in
+ * Storm's render index: the stage, USDWrite and the other renderers never see them. A volume none
+ * of whose fields chooseField() takes keeps Storm's fallback; so does one whose only fields are
+ * level sets.
  **/
 namespace StormVolumeDefaultMaterial {
 struct Field {
@@ -73,9 +76,22 @@ struct Field {
  **/
 PXR_NS::TfToken chooseField(const std::vector<Field>& fields);
 
+/**
+ * Returns the name of the field the emission material glows by, empty for none: the first field,
+ * by priority of name, named emission, flames, fire, heat or temperature, ignoring case, that is
+ * neither densityField, the field chooseField() picked, nor a level set, and whose data type is a
+ * scalar floating-point one or not authored. Among fields of one name, the first in fields.
+ **/
+PXR_NS::TfToken chooseEmissionField(const std::vector<Field>& fields,
+                                    const PXR_NS::TfToken& densityField);
+
 const PXR_NS::SdfPath& getMaterialPath();
 
+const PXR_NS::SdfPath& getEmissionMaterialPath();
+
 const PXR_NS::TfToken& getFieldAlias();
+
+const PXR_NS::TfToken& getEmissionFieldAlias();
 
 // Puts the filter on every Storm render index made from now on. Once per process; MT-safe.
 void registerForStorm();

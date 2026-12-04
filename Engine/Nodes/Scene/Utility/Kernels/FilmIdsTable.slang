@@ -1,10 +1,9 @@
 module FilmIdsTable;
 
-// The planes of Kernels/FilmPick.slang's picks that the ids read.
+// UtilityPickLayout in UtilityRenderBuffer.h mirrors these: the hit plane of Kernels/FilmPick.slang's picks, and
+// the plane index of an AOV the picks do not keep. The other planes' indices come in the push constants.
 public static const uint kPickHitPlane = 1;
-public static const uint kPickDepthPlane = 2;
-public static const uint kPickPrimIdPlane = 3;
-public static const uint kPickInstanceIdPlane = 4;
+public static const uint kPickNoPlane = 0xFFFFFFFFu;
 
 // kIdCapacity and kIdSlots in UtilityRenderBuffer.cpp mirror these. The id table is one buffer of words: the
 // entries taken, the pairs that found no room, and the pixels whose pair it does not hold; then kIdSlots slots

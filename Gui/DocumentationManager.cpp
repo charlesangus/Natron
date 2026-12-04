@@ -81,6 +81,7 @@ DocumentationManager::DocumentationManager(QObject *parent)
     (void)QT_TR_NOOP(PLUGIN_GROUP_USD_RENDER);
     (void)QT_TR_NOOP(PLUGIN_GROUP_USD_IO);
     (void)QT_TR_NOOP(PLUGIN_GROUP_GEOMETRY);
+    (void)QT_TR_NOOP(PLUGIN_GROUP_VDB);
     (void)QT_TR_NOOP(PLUGIN_GROUP_DEEP);
     (void)QT_TR_NOOP(PLUGIN_GROUP_METADATA);
     (void)QT_TR_NOOP(PLUGIN_GROUP_LOOP);

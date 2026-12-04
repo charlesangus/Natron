@@ -141,7 +141,10 @@ def _accepts_info(info, context):
     # A script's action declares no inputs, which must not read as a source
     # node's empty list: nothing says it cannot use the selection.
     if selected and has_plugin:
-        if selected not in input_kinds and _ANY_KIND not in input_kinds:
+        # A generator takes no input and so cannot reject the selection; it
+        # stays listed. A mask-only node has a first input, so it does not
+        # reach this and is still filtered by kind.
+        if input_kind and selected not in input_kinds and _ANY_KIND not in input_kinds:
             return False
     if context.get('needsPrimPathKnob') and not has_prim_knob:
         return False
@@ -152,7 +155,9 @@ def _accepts(action, context):
     """Whether the node type of `action` fits a launch `context`: its first
     input takes context['inputKind'], one of its inputs other than masks
     takes context['selectedKind'], and it declares a prim path knob when
-    context['needsPrimPathKnob'] says so. An action with no plug-in behind
+    context['needsPrimPathKnob'] says so. A generator, a plug-in node with no
+    input at all, is also accepted for context['selectedKind'] (only that one;
+    context['inputKind'] and the prim path knob still filter it). An action with no plug-in behind
     it passes context['selectedKind'] as a menu command does."""
     return _accepts_info(_filter_info(action), context)
 

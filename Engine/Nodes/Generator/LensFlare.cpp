@@ -64,6 +64,7 @@
 #include "Engine/Nodes/Generator/LensFlareGhostImage.h"
 #include "Engine/Nodes/Generator/LensFlareGhosts.h"
 #include "Engine/Nodes/Generator/LensFlareRaster.h"
+#include "Engine/Nodes/Generator/LensFlareStarburst.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/PixelKernel.h"
 #include "Engine/Nodes/Image/StagePlan.h"
@@ -463,6 +464,36 @@ LensFlareOp::createKnobs(KnobHolder* holder,
         ghostResolution = addChoice(holder, ghostPage, kLensFlareParamGhostResolution, "Ghost Resolution",
                                     "The resolution in pixels of the ghost aperture's image.", options, 2);
     }
+
+    const KnobPagePtr starburstPage = addPage(holder, "Starburst");
+    starburstAperture = Optics::ApertureKnobs::create(holder, starburstPage, kLensFlareStarburstAperturePrefix, "Starburst Aperture");
+    starburstScaleWithFStop = addBool(holder, starburstPage, kLensFlareParamStarburstScaleWithFStop, "Starburst Scale With F Stop",
+                                      "Sizes the starburst by the lens's F Stop. Off sizes it as if the lens were at f/2.8.", false);
+    starburstScale = addDouble(holder, starburstPage, kLensFlareParamStarburstScale, "Starburst Scale",
+                               "Multiplies the starburst's size.", 0.01, 10., 1.);
+    starburstIntensity = addDouble(holder, starburstPage, kLensFlareParamStarburstIntensity, "Starburst Intensity",
+                                   "Multiplies the starburst's brightness; 0 turns the starburst off.", 0., 10., 1.);
+    starburstBlur = addDouble(holder, starburstPage, kLensFlareParamStarburstBlur, "Starburst Blur",
+                              "Blurs the starburst: the radius in pixels of the disc each sample is jittered in.", 0., 20., 0.);
+    starburstRotation = addDouble(holder, starburstPage, kLensFlareParamStarburstRotation, "Starburst Rotation",
+                                  "Smears the starburst by turning each sample by a random angle of up to this many degrees either way.", 0., 180., 0.);
+    starburstRotation->setMaximum(180.);
+    starburstRotationWeight = addDouble(holder, starburstPage, kLensFlareParamStarburstRotationWeight, "Starburst Rotation Weight",
+                                        "Multiplies the angles Starburst Rotation turns the samples by.", 0., 2., 1.);
+    starburstRotationWeight->setMaximum(2.);
+    starburstVignetting = addDouble(holder, starburstPage, kLensFlareParamStarburstVignetting, "Starburst Vignetting",
+                                    "How softly the starburst fades out where it reaches the edge of its texture: 0 cuts it off, 1 fades the outer quarter of its radius.", 0., 1., 1.);
+    {
+        std::vector<ChoiceOption> options;
+        for (const char* size : { "256", "512", "1024", "2048", "4096" }) {
+            options.push_back(ChoiceOption(size, size, ""));
+        }
+        starburstResolution = addChoice(holder, starburstPage, kLensFlareParamStarburstResolution, "Starburst Resolution",
+                                        "The resolution in pixels of the starburst aperture's mask, and of the diffraction pattern computed from it; a higher one reaches farther out.", options, kLensFlareDefaultStarburstResolutionIndex);
+    }
+    starburstSamples = addInt(holder, starburstPage, kLensFlareParamStarburstSamples, "Starburst Samples",
+                              "Every pixel of the starburst averages 2 to the power of this many random wavelengths; more is smoother and slower.", 0, kLensFlareMaxStarburstSamples, kLensFlareDefaultStarburstSamples);
+    starburstSamples->setMaximum(kLensFlareMaxStarburstSamples);
     refillCoatings(true);
 } // LensFlareOp::createKnobs
 
@@ -487,6 +518,15 @@ LensFlareOp::bake(const KnobReader& reader) const
     params.ghostDistance = reader.valueOr(ghostDistance, 2.);
     params.ghostVignette = reader.valueOr(ghostVignette, 0.1);
     params.ghostResolution = 256 << reader.valueOr(ghostResolution, 2);
+    params.starburstScaleWithFStop = reader.valueOr(starburstScaleWithFStop, false);
+    params.starburstScale = reader.valueOr(starburstScale, 1.);
+    params.starburstIntensity = reader.valueOr(starburstIntensity, 1.);
+    params.starburstBlur = reader.valueOr(starburstBlur, 0.);
+    params.starburstRotation = reader.valueOr(starburstRotation, 0.);
+    params.starburstRotationWeight = reader.valueOr(starburstRotationWeight, 1.);
+    params.starburstVignetting = reader.valueOr(starburstVignetting, 1.);
+    params.starburstResolution = 256 << std::clamp(reader.valueOr(starburstResolution, kLensFlareDefaultStarburstResolutionIndex), 0, 4);
+    params.starburstSamples = std::clamp(reader.valueOr(starburstSamples, kLensFlareDefaultStarburstSamples), 0, kLensFlareMaxStarburstSamples);
 
     return params;
 }
@@ -1312,9 +1352,9 @@ lensErrorMessage(const std::string& error)
 }
 
 std::string
-infiniteApertureMessage()
+infiniteApertureMessage(const char* input)
 {
-    return tr("The Ghost Aperture input has an infinite size; an image must have a finite size.");
+    return tr("The ") + tr(input) + tr(" input has an infinite size; an image must have a finite size.");
 }
 
 std::string
@@ -1366,6 +1406,7 @@ LensFlare::purgeCaches()
     Base::purgeCaches();
     _traceCache->clear();
     LensFlareGhostImage::sharedCache().clear();
+    LensFlareStarburst::sharedCache().clear();
 }
 
 void
@@ -1378,21 +1419,23 @@ LensFlare::getRegionsOfInterest(double time,
 {
     Base::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
 
-    EffectInstancePtr input = getInput(kLensFlareInputGhostAperture);
-    if (!input || wholeFrameSourceIsInfinite(*this, kLensFlareInputGhostAperture, time, view)) {
-        return;
-    }
-    // The ghost image is the whole input, whatever the window.
-    RectD rod;
-    bool isProjectFormat = false;
-    if (input->getRegionOfDefinition_public(input->getRenderHash(), time, scale, view, &rod, &isProjectFormat) != eStatusOK) {
-        return;
-    }
-    RoIMap::iterator found = ret->find(input);
-    if (found != ret->end()) {
-        found->second.merge(rod);
-    } else {
-        ret->insert(std::make_pair(input, rod));
+    for (const int index : { kLensFlareInputGhostAperture, kLensFlareInputStarburstAperture }) {
+        EffectInstancePtr input = getInput(index);
+        if (!input || wholeFrameSourceIsInfinite(*this, index, time, view)) {
+            continue;
+        }
+        // An aperture image is the whole input, whatever the window.
+        RectD rod;
+        bool isProjectFormat = false;
+        if (input->getRegionOfDefinition_public(input->getRenderHash(), time, scale, view, &rod, &isProjectFormat) != eStatusOK) {
+            continue;
+        }
+        RoIMap::iterator found = ret->find(input);
+        if (found != ret->end()) {
+            found->second.merge(rod);
+        } else {
+            ret->insert(std::make_pair(input, rod));
+        }
     }
 }
 
@@ -1504,14 +1547,22 @@ LensFlare::drawFlare(const RenderActionArgs& args,
         return true;
     }
     const Optics::ApertureParams aperture = flare.ghostAperture.params(reader);
+    const Optics::ApertureParams starburstApertureParams = flare.starburstAperture.params(reader);
     const EffectInstancePtr connectedAperture = getInput(kLensFlareInputGhostAperture);
     if (connectedAperture && wholeFrameSourceIsInfinite(*this, kLensFlareInputGhostAperture, args.time, args.view)) {
-        setRenderError(infiniteApertureMessage());
+        setRenderError(infiniteApertureMessage("Ghost Aperture"));
+
+        return true;
+    }
+    const EffectInstancePtr connectedStarburst = getInput(kLensFlareInputStarburstAperture);
+    if (connectedStarburst && wholeFrameSourceIsInfinite(*this, kLensFlareInputStarburstAperture, args.time, args.view)) {
+        setRenderError(infiniteApertureMessage("Starburst Aperture"));
 
         return true;
     }
     setRenderError(std::string());
     const EffectInstancePtr apertureInput = (aperture.imageStrength > 0.) ? connectedAperture : EffectInstancePtr();
+    const EffectInstancePtr starburstInput = (starburstApertureParams.imageStrength > 0.) ? connectedStarburst : EffectInstancePtr();
     if (lights.empty()) {
         return true;
     }
@@ -1559,10 +1610,17 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     ghostSettings.distance = params.ghostDistance;
     ghostSettings.vignette = params.ghostVignette;
     std::vector<float> apertureLayer;
-    LensFlareGhostImage::ImageLoader loadAperture;
-    if (apertureInput) {
+    // Makes the loader that reads input index's image into layer, and the key that stands for the
+    // image in cache keys.
+    const auto prepareImage = [&](int index,
+                                  const EffectInstancePtr& input,
+                                  std::vector<float>* layer,
+                                  std::uint64_t* imageKey) -> std::function<bool(Optics::ApertureImage*)> {
+        if (!input) {
+            return std::function<bool(Optics::ApertureImage*)>();
+        }
         std::vector<std::uint64_t> inputKey;
-        inputKey.push_back(apertureInput->getRenderHash());
+        inputKey.push_back(input->getRenderHash());
         appendKey(&inputKey, args.time);
         inputKey.push_back((std::uint64_t)(int)args.view);
         appendKey(&inputKey, args.mappedScale.toOfxPointD().x);
@@ -1571,10 +1629,11 @@ LensFlare::drawFlare(const RenderActionArgs& args,
         for (const std::uint64_t v : inputKey) {
             h = (h ^ v) * 1099511628211ull;
         }
-        ghostSettings.imageKey = h | 1;
-        loadAperture = [&](Optics::ApertureImage* out) -> bool {
+        *imageKey = h | 1;
+
+        return [&, index, layer](Optics::ApertureImage* out) -> bool {
             RectI imageRoi;
-            const ImagePtr image = getImage(kLensFlareInputGhostAperture, args.time, args.mappedScale, args.view, NULL, NULL, true /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &imageRoi);
+            const ImagePtr image = getImage(index, args.time, args.mappedScale, args.view, NULL, NULL, true /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &imageRoi);
             if (aborted()) {
                 return false;
             }
@@ -1587,18 +1646,19 @@ LensFlare::drawFlare(const RenderActionArgs& args,
             if ((imageWidth == 0) || (imageHeight == 0)) {
                 return true;
             }
-            apertureLayer.resize((std::size_t)imageWidth * imageHeight);
+            layer->resize((std::size_t)imageWidth * imageHeight);
             Image::ReadAccess access(image.get());
             for (int y = 0; y < imageHeight; ++y) {
-                PassExec::readChannelRow(image.get(), &access, bounds, (int)image->getComponentsCount(), 0, bounds.x1, bounds.y1 + y, imageWidth, 0.f, &apertureLayer[(std::size_t)y * imageWidth]);
+                PassExec::readChannelRow(image.get(), &access, bounds, (int)image->getComponentsCount(), 0, bounds.x1, bounds.y1 + y, imageWidth, 0.f, &(*layer)[(std::size_t)y * imageWidth]);
             }
-            out->pixels = apertureLayer.data();
+            out->pixels = layer->data();
             out->width = imageWidth;
             out->height = imageHeight;
 
             return true;
         };
-    }
+    };
+    const LensFlareGhostImage::ImageLoader loadAperture = prepareImage(kLensFlareInputGhostAperture, apertureInput, &apertureLayer, &ghostSettings.imageKey);
     const std::shared_ptr<const std::vector<float>> ghostPixels = LensFlareGhostImage::sharedCache().get(ghostSettings, nThreads, aborted, loadAperture);
     if (aborted()) {
         return false;
@@ -1641,6 +1701,23 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     triangles.minArea = params.minArea;
     triangles.minSliver = params.minSliver;
 
+    LensFlareStarburst::Settings starburstSettings;
+    starburstSettings.aperture = starburstApertureParams;
+    starburstSettings.resolution = params.starburstResolution;
+    std::vector<float> starburstLayer;
+    const LensFlareStarburst::ImageLoader loadStarburst = prepareImage(kLensFlareInputStarburstAperture, starburstInput, &starburstLayer, &starburstSettings.imageKey);
+    LensFlareStarburst::Sampler starburstSampler;
+    starburstSampler.sampleBits = params.starburstSamples;
+    starburstSampler.scale = params.starburstScale;
+    starburstSampler.blur = params.starburstBlur;
+    starburstSampler.rotation = params.starburstRotation;
+    starburstSampler.rotationWeight = params.starburstRotationWeight;
+    starburstSampler.vignetting = params.starburstVignetting;
+    starburstSampler.fNumber = params.starburstScaleWithFStop ? params.fStop : LensFlareStarburst::kDefaultFNumber;
+    const double formatWidth = film.x2 - film.x1;
+    const double formatHeight = film.y2 - film.y1;
+    const bool starburstOn = (params.starburstIntensity > 0.) && (formatWidth > 0.) && (formatHeight > 0.) && (params.sensorWidth > 0.) && (raster.renderScale > 0.) && (par > 0.);
+
     for (const LightValues& light : lights) {
         const Optics::Vec3 direction = LensFlareGhosts::lightDirection(light.x, light.y, film, params.sensorWidth, facts.effectiveFocalLength);
         LensFlareTraceCache::Key key = baseKey;
@@ -1679,6 +1756,30 @@ LensFlare::drawFlare(const RenderActionArgs& args,
             continue;
         }
         if (!LensFlareRaster::rasteriseGhosts(traced->meshes, ghostImage, colours, raster, nThreads, aborted, rgb)) {
+            return false;
+        }
+
+        if (!starburstOn) {
+            continue;
+        }
+        starburstSettings.lightX = 2. * (light.x - film.x1) / formatWidth - 1.;
+        starburstSettings.lightY = 2. * (light.y - film.y1) / formatHeight - 1.;
+        const std::shared_ptr<const LensFlareStarburst::Texture> starburst = LensFlareStarburst::sharedCache().get(starburstSettings, nThreads, aborted, loadStarburst);
+        if (aborted()) {
+            return false;
+        }
+        std::vector<Optics::Rgb> table;
+        if (!starburst || !LensFlareStarburst::spectrumTable(light.illuminant, xyzToWorking, Optics::SpectralWhite::Physical, light.tint, light.intensity * params.starburstIntensity, &table)) {
+            continue;
+        }
+        LensFlareStarburst::Layout layout;
+        layout.window = raster.window;
+        layout.lightX = raster.renderScale * light.x / par;
+        layout.lightY = raster.renderScale * light.y;
+        layout.mmPerPixelY = params.sensorWidth / (raster.renderScale * formatWidth);
+        layout.mmPerPixelX = layout.mmPerPixelY * par;
+        layout.renderScale = raster.renderScale;
+        if (!LensFlareStarburst::rasteriseStarburst(*starburst, table, starburstSampler, layout, nThreads, aborted, rgb)) {
             return false;
         }
     }

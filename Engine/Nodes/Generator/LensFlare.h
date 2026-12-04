@@ -46,6 +46,7 @@
 #define PLUGIN_MAJOR_NATRON_LENSFLARE 1
 
 #define kLensFlareInputGhostAperture 0
+#define kLensFlareInputStarburstAperture 1
 
 #define kLensFlareParamAddLight "addLight"
 #define kLensFlareParamLights "lights"
@@ -88,9 +89,23 @@
 #define kLensFlareParamGhostVignette "ghostVignette"
 #define kLensFlareParamGhostResolution "ghostResolution"
 
+#define kLensFlareStarburstAperturePrefix "starburstAperture"
+#define kLensFlareParamStarburstScaleWithFStop "starburstScaleWithFStop"
+#define kLensFlareParamStarburstScale "starburstScale"
+#define kLensFlareParamStarburstIntensity "starburstIntensity"
+#define kLensFlareParamStarburstBlur "starburstBlur"
+#define kLensFlareParamStarburstRotation "starburstRotation"
+#define kLensFlareParamStarburstRotationWeight "starburstRotationWeight"
+#define kLensFlareParamStarburstVignetting "starburstVignetting"
+#define kLensFlareParamStarburstResolution "starburstResolution"
+#define kLensFlareParamStarburstSamples "starburstSamples"
+
 #define kLensFlareDefaultLens "Nikon/Nikon AF Zoom-Nikkor 28-85mm f3.5-4.5"
 #define kLensFlareDefaultGhostBlades 64
 #define kLensFlareDefaultGhostResolution 1024
+#define kLensFlareDefaultStarburstResolutionIndex 2
+#define kLensFlareDefaultStarburstSamples 7
+#define kLensFlareMaxStarburstSamples 12
 
 NATRON_NAMESPACE_ENTER
 
@@ -98,12 +113,13 @@ struct LensFlareLightSnapshot;
 
 inline constexpr InputSpec kLensFlareInputs[] = {
     InputSpec { .label = "Ghost Aperture", .role = InputRole::Aux, .optional = true },
+    InputSpec { .label = "Starburst Aperture", .role = InputRole::Aux, .optional = true },
 };
 
 /**
  * @brief LensFlare: ghosts of lights traced through a lens prescription, emitted as light with
- * alpha 0. It has no Source input; the optional Ghost Aperture input feeds the ghost aperture's
- * image layer.
+ * alpha 0, plus the diffraction starburst of each light. It has no Source input; the optional Ghost
+ * Aperture and Starburst Aperture inputs feed those apertures' image layers.
  *
  * Each light is a numbered group of knobs, light<N> holding light<N>Enabled, light<N>Position,
  * light<N>Intensity, light<N>Illuminant, light<N>Tint and the removeLight<N> button. Add Light
@@ -135,6 +151,15 @@ struct LensFlareOp {
         double ghostDistance;
         double ghostVignette;
         int ghostResolution;
+        bool starburstScaleWithFStop;
+        double starburstScale;
+        double starburstIntensity;
+        double starburstBlur;
+        double starburstRotation;
+        double starburstRotationWeight;
+        double starburstVignetting;
+        int starburstResolution;
+        int starburstSamples;
     };
 
     static constexpr NodeSpec kNodeSpec = {
@@ -226,6 +251,7 @@ struct LensFlareOp {
 
     Optics::LensKnobs lensKnobs;
     Optics::ApertureKnobs ghostAperture;
+    Optics::ApertureKnobs starburstAperture;
     KnobDoubleWPtr sensorSize;
     KnobDoubleWPtr fStop;
     KnobIntWPtr wavelengths;
@@ -242,6 +268,15 @@ struct LensFlareOp {
     KnobDoubleWPtr ghostDistance;
     KnobDoubleWPtr ghostVignette;
     KnobChoiceWPtr ghostResolution;
+    KnobBoolWPtr starburstScaleWithFStop;
+    KnobDoubleWPtr starburstScale;
+    KnobDoubleWPtr starburstIntensity;
+    KnobDoubleWPtr starburstBlur;
+    KnobDoubleWPtr starburstRotation;
+    KnobDoubleWPtr starburstRotationWeight;
+    KnobDoubleWPtr starburstVignetting;
+    KnobChoiceWPtr starburstResolution;
+    KnobIntWPtr starburstSamples;
     KnobIntWPtr coatingSeed;
     KnobButtonWPtr randomizeCoatings;
     KnobDoubleWPtr coatingWavelengthRange;

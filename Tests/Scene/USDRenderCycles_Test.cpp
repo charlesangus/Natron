@@ -74,8 +74,10 @@
 #include "BaseTest.h"
 #include "CyclesTestUtils.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
+#include "Engine/DeepImage.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
@@ -111,9 +113,11 @@
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/USDRenderSettings.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/TLSHolder.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 #include "ProjectionTestUtils.h"
 #include "RenderBothWays.h"
@@ -1650,6 +1654,12 @@ cyclesScriptNames()
         { "cycles:film:mist_falloff", "cyclesMistFalloff" },
         { "cycles:film:mist_start", "cyclesMistStart" },
         { "cycles:film:pass_alpha_threshold", "cyclesPassAlphaThreshold" },
+        { "cycles:film:deep_merge_threshold", "cyclesDeepMergeDistance" },
+        { "natron:deepMaxSamples", "cyclesDeepMaxSamples" },
+        { "natron:deepAlphaCull", "cyclesDeepAlphaCull" },
+        { "natron:deepOcclusionCutoff", "cyclesDeepOcclusionCutoff" },
+        { "cycles:film:deep_max_samples", "cyclesDeepWorkingSamples" },
+        { "cycles:film:deep_peel", "cyclesDeepPeel" },
         { "cycles:film:use_approximate_shadow_catcher", "cyclesUseApproximateShadowCatcher" },
         { "cycles:sample_offset", "cyclesSampleOffset" },
         { "cycles:samples", "cyclesSamples" },
@@ -1684,6 +1694,7 @@ cyclesLayout()
         { "cyclesLightContributions", "cycles", false, { "cyclesUseDirectLight", "cyclesUseIndirectLight", "cyclesUseDiffuse", "cyclesUseGlossy", "cyclesUseTransmission", "cyclesUseEmission" } },
         { "cyclesFilm", "cycles", false, { "cyclesExposure", "cyclesFilterType", "cyclesFilterWidth", "cyclesTransparent", "cyclesTransparentGlass", "cyclesTransparentRoughnessThreshold", "cyclesUseApproximateShadowCatcher" } },
         { "cyclesPasses", "cycles", false, { "cyclesMistStart", "cyclesMistDepth", "cyclesMistFalloff", "cyclesCryptomattePasses", "cyclesCryptomatteDepth", "cyclesPassAlphaThreshold" } },
+        { "cyclesDeep", "cycles", false, { "cyclesDeepMergeDistance", "cyclesDeepMaxSamples", "cyclesDeepAlphaCull", "cyclesDeepOcclusionCutoff", "cyclesDeepWorkingSamples", "cyclesDeepPeel" } },
         { "cyclesWorld", "cycles", false, { "cyclesUseShader", "cyclesVisibility", "cyclesLightgroup" } },
         { "cyclesAdvanced", "cycles", false, { "cyclesSamplingPattern", "cyclesScramblingDistance", "cyclesAaSamples", "cyclesMinBounce", "cyclesTransparentMinBounce", "cyclesMotionBlur", "cyclesUsePixelJitter", "cyclesUseCustomPixelJitterSample", "cyclesCustomPixelJitterSample", "cyclesSampleSubset" } },
         { "cyclesSampleSubset", "cyclesAdvanced", false, { "cyclesSampleOffset", "cyclesUseSampleSubset", "cyclesSampleSubsetOffset", "cyclesSampleSubsetLength" } },
@@ -3449,4 +3460,159 @@ TEST_F(USDRenderCyclesProjectionTest, AHalfAlphaPlateBlendsOverTheBackground)
         return;
     }
     expectAHalfAlphaPlateOverTheBackground();
+}
+
+namespace {
+// Three half-transparent cards, a unit apart in depth, in front of an opaque sphere, all over the
+// centre of /World/Cam's view; Cycles shows no background in a scene without a dome light.
+std::string
+deepCardsScene()
+{
+    std::string text = "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n";
+    const struct {
+        const char* name;
+        int z;
+        const char* colour;
+    } cards[] = { { "Red", 3, "(0.9, 0.1, 0.1)" }, { "Green", 2, "(0.1, 0.9, 0.1)" }, { "Blue", 1, "(0.1, 0.1, 0.9)" } };
+    text += "    def Scope \"Looks\"\n    {\n";
+    for (const auto& card : cards) {
+        const std::string name = card.name;
+        text += "        def Material \"" + name + "\"\n        {\n"
+                                                   "            token outputs:surface.connect = </World/Looks/"
+            + name + "/Surface.outputs:surface>\n"
+                     "            def Shader \"Surface\"\n            {\n"
+                     "                uniform token info:id = \"UsdPreviewSurface\"\n"
+                     "                color3f inputs:diffuseColor = "
+            + card.colour + "\n"
+                            "                float inputs:opacity = 0.5\n"
+                            "                token outputs:surface\n            }\n        }\n";
+    }
+    text += "    }\n";
+    for (const auto& card : cards) {
+        const std::string name = card.name;
+        const std::string z = std::to_string(card.z);
+        text += "    def Mesh \"Card" + name + "\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                                               "        int[] faceVertexCounts = [4]\n        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                                               "        point3f[] points = [(-1, -1, "
+            + z + "), (1, -1, " + z + "), (1, 1, " + z + "), (-1, 1, " + z + ")]\n"
+                                                                             "        uniform token subdivisionScheme = \"none\"\n        uniform bool doubleSided = 1\n"
+                                                                             "        rel material:binding = </World/Looks/"
+            + name + ">\n    }\n";
+    }
+    text += "    def Sphere \"Ball\"\n    {\n        double radius = 1.5\n"
+            "        double3 xformOp:translate = (0, 0, -1)\n        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n"
+            "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
+            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+
+    return text;
+}
+
+const int kDeepCentre = kSize / 2;
+} // anon namespace
+
+class USDRenderCyclesDeepTest
+    : public USDRenderCyclesTest {
+protected:
+    // A USDRender of deepCardsScene() with Cycles whose Output is deep, null after a gtest failure.
+    NodePtr createDeepRender(const QTemporaryDir& tmp)
+    {
+        const std::string path = (tmp.path() + QString::fromUtf8("/deep-cards.usda")).toStdString();
+        {
+            std::ofstream file(path.c_str());
+            file << deepCardsScene();
+            if (!file) {
+                ADD_FAILURE() << "cannot write " << path;
+
+                return NodePtr();
+            }
+        }
+        NodePtr node = createGraph(nullptr, path.c_str());
+        if (!node) {
+            return NodePtr();
+        }
+        KnobChoice* outputKind = knob<KnobChoice>(node, kUSDRenderParamOutputKind);
+        if (!outputKind) {
+            return NodePtr();
+        }
+        outputKind->setValueFromID("deep", 0);
+        EXPECT_EQ(eDataKindDeep, node->getEffectiveOutputDataKind());
+
+        return node;
+    }
+
+    // node's deep data over the frame, rendered as the scheduler does.
+    bool renderDeepImage(const NodePtr& node,
+                         DeepImagePtr* image)
+    {
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        ParallelRenderArgsSetter frameRenderArgs(1., ViewIdx(0), true, false, abortInfo, node, 0, getApp()->getTimeLine().get(), NodePtr(), false, false, RenderStatsPtr());
+        EffectInstance::RenderDeepRoIArgs args(1., RenderScale::identity, 0, ViewIdx(0), false, RectI(0, 0, kSize, kSize), RectD(), 0, 1.);
+        const bool ok = node->getEffectInstance()->renderDeepRoI(args, image) == EffectInstance::eRenderRoIRetCodeOk;
+
+        QString message;
+        int messageType = 0;
+        if (!ok && node->hasPersistentMessage()) {
+            node->getPersistentMessage(&message, &messageType, false);
+        }
+        EXPECT_TRUE(ok) << message.toStdString();
+
+        return ok && (*image != nullptr);
+    }
+
+    static U32 centreCount(const DeepImage& image)
+    {
+        return image.getSampleTable().getCount(pixelIndex(kDeepCentre, kDeepCentre));
+    }
+};
+
+// Cycles' deep output holds colour, alpha and both depths, a sample for each card and the sphere.
+TEST_F(USDRenderCyclesDeepTest, DeepOutputHasColourAlphaAndDepths)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createDeepRender(tmp);
+    ASSERT_TRUE(bool(node));
+    DeepImagePtr image;
+    ASSERT_TRUE(renderDeepImage(node, &image));
+
+    std::set<std::string> names;
+    for (const std::pair<const std::string, DeepChannelBuffer>& channel : image->getChannels()) {
+        names.insert(channel.first);
+    }
+    EXPECT_EQ((std::set<std::string> { "R", "G", "B", "A", "Z", "ZBack" }), names);
+    EXPECT_GE(centreCount(*image), 4u);
+}
+
+// Deep Max Samples 2 leaves no pixel with more than two samples, where the same render without it has more.
+TEST_F(USDRenderCyclesDeepTest, DeepMaxSamplesCapsEveryPixel)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createDeepRender(tmp);
+    ASSERT_TRUE(bool(node));
+    DeepImagePtr uncapped;
+    ASSERT_TRUE(renderDeepImage(node, &uncapped));
+    EXPECT_GT(centreCount(*uncapped), 2u);
+
+    const RenderSettingsKnobs* settings = cyclesSettingsOf(node);
+    ASSERT_TRUE(settings != nullptr);
+    KnobInt* maxSamples = dynamic_cast<KnobInt*>(settings->knob(kRenderDelegateCyclesId, kCyclesDeepMaxSamplesKey).get());
+    ASSERT_TRUE(maxSamples != nullptr);
+    maxSamples->setValue(2);
+    appPTR->clearAllCaches();
+    DeepImagePtr capped;
+    ASSERT_TRUE(renderDeepImage(node, &capped));
+
+    const std::vector<U32>& counts = capped->getSampleTable().getCounts();
+    ASSERT_EQ((std::size_t)kSize * (std::size_t)kSize, counts.size());
+    for (std::size_t i = 0; i < counts.size(); ++i) {
+        EXPECT_LE(counts[i], 2u) << "pixel " << (i % kSize) << "," << (i / kSize);
+    }
+    EXPECT_EQ(2u, centreCount(*capped));
 }

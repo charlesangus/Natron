@@ -412,22 +412,24 @@ protected:
         EXPECT_EQ(expectedHeight, info.height) << mode;
     }
 
-    // Attaches to one web output with \p overrides, which must fail with a message naming the output.
+    // Attaches to one output (unique purpose per call) with \p overrides, which must fail with a message naming the output.
     void expectRejected(const std::string& outputTemplate,
                         const RenderOutputOverrides& overrides)
     {
+        static int rejectCounter = 0;
+        const std::string purpose = "reject" + std::to_string(++rejectCounter);
         NodePtr generator = createNode(_generatorPluginID);
         NodePtr output = createNode(QString::fromUtf8(PLUGINID_NATRON_RENDEROUTPUT));
         NodeDestroyGuard destroyGenerator(generator);
         NodeDestroyGuard destroyOutput(output);
         ASSERT_TRUE(generator && output);
-        ASSERT_TRUE(markOutput(output, generator, "web"));
+        ASSERT_TRUE(markOutput(output, generator, purpose));
         if (!outputTemplate.empty()) {
             dynamic_cast<KnobBool*>(output->getKnobByName(kRenderOutputParamUseOutputSettings).get())->setValue(true);
             dynamic_cast<KnobString*>(output->getKnobByName(kRenderOutputParamFileNameTemplate).get())->setValue(outputTemplate);
         }
 
-        RenderOutputAttachResult result = attachOutputs(getApp()->getProject(), std::vector<std::string>(), overrides);
+        RenderOutputAttachResult result = attachOutputs(getApp()->getProject(), std::vector<std::string> { purpose }, overrides);
         EXPECT_FALSE(result.ok());
         EXPECT_TRUE(result.writers.empty());
         EXPECT_NE(std::string::npos, result.error.find(output->getFullyQualifiedName())) << result.error;

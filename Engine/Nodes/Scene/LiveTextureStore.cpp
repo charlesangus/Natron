@@ -1563,20 +1563,24 @@ LiveTextureStore::insert(const std::string& uri,
 
 void
 LiveTextureStore::freeze(const Node* node,
-                         U64 contentHash)
+                         U64 contentHash,
+                         bool varying)
 {
     if (!node) {
         return;
     }
     std::lock_guard<std::mutex> lock(_mutex);
     if (_frozen.find(node) == _frozen.end()) {
-        _frozen[node].contentHash = contentHash;
+        Frozen& frozen = _frozen[node];
+        frozen.contentHash = contentHash;
+        frozen.varying = varying;
     }
 }
 
 bool
 LiveTextureStore::getFrozen(const Node* node,
-                            U64* contentHash) const
+                            U64* contentHash,
+                            bool* varying) const
 {
     std::lock_guard<std::mutex> lock(_mutex);
     const std::map<const Node*, Frozen>::const_iterator found = _frozen.find(node);
@@ -1584,6 +1588,9 @@ LiveTextureStore::getFrozen(const Node* node,
         return false;
     }
     *contentHash = found->second.contentHash;
+    if (varying) {
+        *varying = found->second.varying;
+    }
 
     return true;
 }

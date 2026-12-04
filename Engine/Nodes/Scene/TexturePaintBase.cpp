@@ -5211,7 +5211,7 @@ TexturePaintBase::freezeStroke()
     if (!node || _strokeFrozen.load()) {
         return false;
     }
-    LiveTextureStore::instance().freeze(node.get(), getHash());
+    LiveTextureStore::instance().freeze(node.get(), getHash(), isFrameVaryingOrAnimated_Recursive());
     _frozenNode = node.get();
     const quint64 freezes = ++_strokeFreezes;
     {

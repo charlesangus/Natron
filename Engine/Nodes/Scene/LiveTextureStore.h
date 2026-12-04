@@ -416,14 +416,18 @@ public:
     /**
      * @brief While a stroke is painted, the textures of node keep the address they had when it
      * began, contentHash, so that no renderer reloads a whole texture for each dab: patchFrozen()
-     * rewrites what the dabs changed in place. A node already frozen keeps its first hash.
+     * rewrites what the dabs changed in place. varying is whether the node varied over frames
+     * then: a stroke's own items may make it vary, which would move the address too. A node
+     * already frozen keeps what it was first frozen with.
      **/
     void freeze(const Node* node,
-                U64 contentHash);
+                U64 contentHash,
+                bool varying = false);
 
     // False when node is not frozen.
     bool getFrozen(const Node* node,
-                   U64* contentHash) const WARN_UNUSED_RETURN;
+                   U64* contentHash,
+                   bool* varying = nullptr) const WARN_UNUSED_RETURN;
 
     /**
      * @brief Ends freeze(). The node's hash must then differ from every one it had while frozen,
@@ -514,6 +518,7 @@ private:
     std::size_t _byteBudget;
     struct Frozen {
         U64 contentHash = 0;
+        bool varying = false;
         // What patchFrozen() rewrote, owned by this URI alone.
         std::set<LiveTextureBufferConstPtr> patched;
     };

@@ -2802,6 +2802,14 @@ getOwnLiveTextureSource(const EffectInstance& sourceEffect,
     source->layer = layer;
     source->contentHash = input->getHash();
     source->varying = input->isFrameVaryingOrAnimated_Recursive();
+    // A texture being painted keeps its URI until the stroke ends: the store patches it in place.
+    // Both enter the URI, and a new stroke can make the node vary over frames.
+    U64 frozenHash;
+    bool frozenVarying = false;
+    if (LiveTextureStore::instance().getFrozen(node.get(), &frozenHash, &frozenVarying)) {
+        source->contentHash = frozenHash;
+        source->varying = frozenVarying;
+    }
     const AppInstancePtr app = consumer.getApp();
     if (app && app->getProject()) {
         app->getProject()->getFrameRange(&source->firstFrame, &source->lastFrame);
@@ -2816,11 +2824,6 @@ getOwnLiveTextureSource(const EffectInstance& sourceEffect,
         } else {
             readDeclaredTiles(input, source->getSourceFrame(time), &source->tiles, udimError);
         }
-    }
-    // A texture being painted keeps its URI until the stroke ends: the store patches it in place.
-    U64 frozenHash;
-    if (LiveTextureStore::instance().getFrozen(node.get(), &frozenHash)) {
-        source->contentHash = frozenHash;
     }
 
     return true;

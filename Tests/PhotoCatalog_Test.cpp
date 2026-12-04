@@ -861,17 +861,18 @@ TEST_F(PhotoMetadataEditTest, MixedImageAndTakeEditIsOneTransaction)
     ASSERT_EQ(2u, seen.size());
     EXPECT_EQ(PhotoCatalog::ItemKind::eImage, seen[0].kind);
     EXPECT_EQ(PhotoCatalog::ItemKind::eTake, seen[1].kind);
-    EXPECT_EQ(std::vector<std::string>({ "4" }), column("SELECT rating FROM takes WHERE id = 1"));
 
     EXPECT_NE("", catalog.setRating({ _idA }, { 1, 99 }, 1));
     EXPECT_EQ(2u, seen.size());
-    EXPECT_EQ(std::vector<std::string>({ "4", "4" }), column("SELECT rating FROM images ORDER BY filename"));
-    EXPECT_EQ(std::vector<std::string>({ "4" }), column("SELECT rating FROM takes WHERE id = 1"));
 
     EXPECT_EQ("", catalog.setPick({ _idA }, { 1 }, 1));
     EXPECT_EQ("", catalog.setLabel({ _idA }, { 1 }, PhotoColorLabel::eRed));
     EXPECT_EQ(6u, seen.size());
+    // The catalog holds an exclusive lock while open, so read back only after closing.
     catalog.close();
+
+    EXPECT_EQ(std::vector<std::string>({ "4" }), column("SELECT rating FROM takes WHERE id = 1"));
+    EXPECT_EQ(std::vector<std::string>({ "4", "4" }), column("SELECT rating FROM images ORDER BY filename"));
 }
 
 TEST_F(PhotoMetadataEditTest, TakesHaveTheirOwnRatingPickLabelAndSidecar)

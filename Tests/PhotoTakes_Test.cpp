@@ -414,7 +414,8 @@ TEST_F(TakeFixture, SavingANewVersionNeverReplacesAFileThatAppearedMeanwhile)
     QTemporaryDir dir;
     ASSERT_TRUE(dir.isValid());
     const std::string image = writeImage(dir);
-    ASSERT_EQ(std::string(), createTake(image, "", std::string()));
+    TakeName first;
+    ASSERT_EQ(std::string(), createTake(image, "", std::string(), &first));
     EXPECT_NE(std::string(), createTake(image, "", std::string()));
 
     const std::string target = image + ".v002.ntpz";
@@ -425,8 +426,9 @@ TEST_F(TakeFixture, SavingANewVersionNeverReplacesAFileThatAppearedMeanwhile)
     EXPECT_TRUE(exists);
     EXPECT_EQ(1u, std::filesystem::file_size(target));
 
-    AppInstancePtr opened;
-    ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
+    const AppInstancePtr opened = getApp()->loadProject(first.format());
+    ASSERT_TRUE(opened != nullptr);
+    opened->setCurrentTake(first);
     TakeName next;
     ASSERT_EQ(std::string(), versionUpTake(opened, &next));
     EXPECT_EQ(3, next.version);

@@ -237,7 +237,8 @@ missingOutput(const GfVec4f& colour,
 
 void
 replaceWithMissingColour(HdMaterialNetworkInterface* network,
-                         const TfToken& texture)
+                         const TfToken& texture,
+                         bool cycles)
 {
     // A colour has no value meaning "unperturbed" for a normal, so with the texture gone it keeps
     // the geometry's. An authored fallback on the texture loses to the colour: it signals an error.
@@ -278,7 +279,21 @@ replaceWithMissingColour(HdMaterialNetworkInterface* network,
             network->DeleteTerminal(terminal);
         }
     }
-    network->DeleteNode(texture);
+    if (!cycles) {
+        network->DeleteNode(texture);
+
+        return;
+    }
+    // A deleted node stays among the names hdCycles iterates, with no type to create it from: it
+    // reports an error for each. An unconnected value node is one it creates and ignores.
+    static const TfToken valueType("cycles_value");
+    for (const TfToken& input : network->GetNodeInputConnectionNames(texture)) {
+        network->DeleteNodeInputConnection(texture, input);
+    }
+    for (const TfToken& parameter : network->GetNodeParameterNames(texture)) {
+        network->DeleteNodeParameter(texture, parameter);
+    }
+    network->SetNodeType(texture, valueType);
 } // replaceWithMissingColour
 
 void
@@ -336,7 +351,7 @@ filterNetwork(HdMaterialNetworkInterface* network,
             }
             qWarning().noquote() << "Live texture" << QString::fromStdString(uri) << "read by node" << QString::fromStdString(node.GetString()) << "of material"
                                  << QString::fromStdString(network->GetMaterialPrimPath().GetString()) << "is missing, so the missing colour is used:" << QString::fromStdString(reason);
-            replaceWithMissingColour(network, node);
+            replaceWithMissingColour(network, node, cycles);
         }
     }
 }

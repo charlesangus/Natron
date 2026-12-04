@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <list>
 #include <map>
@@ -366,7 +367,8 @@ protected:
     // node is kept in *render for its messages. False after a gtest failure.
     bool renderMaterial(const std::string& document,
                         std::vector<float>* rgba,
-                        NodePtr* render)
+                        NodePtr* render,
+                        const std::function<void()>& beforeRender = std::function<void()>())
     {
         HydraRender::releaseAllCpuEngines();
         const QString dir = _dir.path();
@@ -431,6 +433,9 @@ protected:
         layers.push_back(ImageLayerDesc::getRGBAComponents());
         std::vector<RenderedPlane> planes;
         std::string error;
+        if (beforeRender) {
+            beforeRender();
+        }
         if (!renderNodePlanesDirect(*render, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error)) {
             ADD_FAILURE() << error;
 
@@ -936,14 +941,13 @@ TEST_F(USDRenderCyclesMtlxGeometryTest, ANatronImageRendersThroughImageTexture)
         }
     }
     const std::string uri = LiveTextureSource::makeUri("Tex", "rgba", 0x5eedULL);
-    LiveTextureStore::instance().insert(uri, buffer);
     const std::string nodes = "  <image name=\"Tex\" type=\"color3\">\n"
                               "    <input name=\"file\" type=\"filename\" value=\""
         + uri + "\" colorspace=\"lin_rec709\" />\n"
                 "  </image>\n";
     std::vector<float> rgba;
     NodePtr render;
-    ASSERT_TRUE(renderMaterial(emissiveDocument(nodes, "    <input name=\"emission_color\" type=\"color3\" nodename=\"Tex\" />\n"), &rgba, &render));
+    ASSERT_TRUE(renderMaterial(emissiveDocument(nodes, "    <input name=\"emission_color\" type=\"color3\" nodename=\"Tex\" />\n"), &rgba, &render, [&uri, &buffer]() { LiveTextureStore::instance().insert(uri, buffer); }));
     // Bilinear between texel centres: the colour is (8t - 1/2) / 7 along each axis.
     for (int p : { 13, 16, 19 }) {
         const float* pixel = &rgba[4 * pixelIndex(p, p)];
@@ -958,6 +962,28 @@ TEST_F(USDRenderCyclesMtlxGeometryTest, ANatronImageRendersThroughImageTexture)
         std::cerr << "persistent message: \"" << messageOf(render) << "\"\nlive texture " << uri << (stored ? " is" : " is NOT") << " in the store\n"
                   << "translated network (before the live-texture filter):\n"
                   << describeTranslation(lastStagePath(), "/MaterialX/Materials/Mat") << std::flush;
+    }
+}
+
+TEST_F(USDRenderCyclesMtlxGeometryTest, AMissingNatronImageRendersTheMissingColour)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string uri = LiveTextureSource::makeUri("Gone", "rgba", 0x5eedULL);
+    const std::string nodes = "  <image name=\"Tex\" type=\"color3\">\n"
+                              "    <input name=\"file\" type=\"filename\" value=\""
+        + uri + "\" colorspace=\"lin_rec709\" />\n"
+                "  </image>\n";
+    std::vector<float> rgba;
+    NodePtr render;
+    ASSERT_TRUE(renderMaterial(emissiveDocument(nodes, "    <input name=\"emission_color\" type=\"color3\" nodename=\"Tex\" />\n"), &rgba, &render));
+    EXPECT_FALSE(render->hasPersistentMessage()) << messageOf(render);
+    for (int p : { 13, 16, 19 }) {
+        const float* pixel = &rgba[4 * pixelIndex(p, p)];
+        EXPECT_NEAR(kLiveTextureMissingColour[0], pixel[0], 0.05f) << p;
+        EXPECT_NEAR(kLiveTextureMissingColour[1], pixel[1], 0.05f) << p;
+        EXPECT_NEAR(kLiveTextureMissingColour[2], pixel[2], 0.05f) << p;
     }
 }
 
@@ -1234,6 +1260,10 @@ TEST_F(USDRenderCyclesMtlxVolumeTest, VolumeEdfEmitsIntoTheVolume)
     const float green = sphereMean(document, 1);
     ASSERT_GT(clearGreen, 0.1f);
     EXPECT_GT(red / green, 1.3f * (clearRed / clearGreen)) << "red/green " << red / green << " against " << clearRed / clearGreen << " without the volume; red " << red << ", green " << green << ", clear red " << clearRed << ", clear green " << clearGreen;
+    if (HasFailure()) {
+        std::cerr << "translated network of the emitting volume:\n"
+                  << describeTranslation(lastStagePath(), "/MaterialX/Materials/Mat") << std::flush;
+    }
 }
 
 // A subdivided plane, diced finely, in front of the camera with a constant height displacement of

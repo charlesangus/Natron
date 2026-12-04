@@ -169,6 +169,49 @@ join(const std::vector<std::string>& lines)
     return text;
 }
 
+std::string
+jsonString(const std::string& text)
+{
+    std::string quoted = "\"";
+    for (const char c : text) {
+        if (c == '"' || c == '\\') {
+            quoted += '\\';
+        }
+        quoted += c;
+    }
+
+    return quoted + '"';
+}
+
+// What to paste into the list's "unsupported" object and which names to delete from it, so a run
+// that fails on a stale list says the whole fix at once.
+std::string
+listFix(const Unsupported& known,
+        const Unsupported& actual)
+{
+    std::string add;
+    std::string remove;
+    for (const auto& entry : actual) {
+        if (known.count(entry.first) == 0) {
+            add += "    " + jsonString(entry.first) + ": " + jsonString(entry.second) + ",\n";
+        }
+    }
+    for (const auto& entry : known) {
+        if (actual.count(entry.first) == 0) {
+            remove += "    " + jsonString(entry.first) + '\n';
+        }
+    }
+    std::string fix;
+    if (!add.empty()) {
+        fix += "entries to add to \"unsupported\":\n" + add;
+    }
+    if (!remove.empty()) {
+        fix += "entries to remove from \"unsupported\":\n" + remove;
+    }
+
+    return fix;
+}
+
 void
 checkBackend(const MtlxBackend& backend,
              const std::string& list)
@@ -181,7 +224,7 @@ checkBackend(const MtlxBackend& backend,
     EXPECT_FALSE(supported.empty());
     const std::vector<std::string> failures = compare(known, actual);
     EXPECT_TRUE(failures.empty()) << "backend " << backend.context() << " (" << list << "):\n"
-                                  << join(failures);
+                                  << join(failures) << listFix(known, actual);
 }
 
 } // namespace

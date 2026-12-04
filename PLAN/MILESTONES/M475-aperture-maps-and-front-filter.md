@@ -58,7 +58,7 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
   - verify: tests: a constant filter changes nothing; a dark-ringed round filter clips corner kernels into cat-eyes while the centre kernel is unchanged; parallax 0 gives every cell the same patch; a square mattebox gives square-clipped corner kernels; CPU and GPU bakes agree.
   - size: L
 
-- [ ] M475.P2.T2 — Front Filter input and knobs
+- [x] M475.P2.T2 — Front Filter input and knobs
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/Defocus.{h,cpp}`, `Engine/Nodes/Filter/BokehKernel.{h,cpp}`, `Tests/Native/NativeZDefocus_Test.cpp`
   - approach: Add the optional `FrontFilter` input and the Scope's knobs in a "Front Filter" group. Shapes override a connected input. Procedural lenses shift the filter patch by the cell position × parallax and multiply it into the kernel. Hash the filter into the cache key.
   - verify: tests: Off is bit-identical; Image with a disconnected input behaves as Off; a procedural render with a dark-left filter darkens the left of right-side kernels more as parallax grows.

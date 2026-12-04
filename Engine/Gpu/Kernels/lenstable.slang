@@ -63,7 +63,10 @@ static const uint kTaskChiefX = 12;
 static const uint kTaskChiefY = 13;
 // Whether the pupil terms shift this task's sensor plane.
 static const uint kTaskPupil = 14;
-static const uint kTaskWords = 15;
+// The colour channel of the pupil terms, which is not the wavelength index when the table is not in
+// colour.
+static const uint kTaskChannel = 15;
+static const uint kTaskWords = 16;
 
 static const uint kSolvedStatus = 0;
 static const uint kSolvedObjX = 1;
@@ -312,7 +315,7 @@ Turn taskTurn(uint task)
     turn.sine = taskWord(task, kTaskSine);
     turn.pupil = taskWord(task, kTaskPupil) != 0.0l;
     turn.field = taskWord(task, kTaskHeight) / header(kHeaderFieldRadius);
-    turn.channel = uint(taskWord(task, kTaskWavelength));
+    turn.channel = uint(taskWord(task, kTaskChannel));
     return turn;
 }
 

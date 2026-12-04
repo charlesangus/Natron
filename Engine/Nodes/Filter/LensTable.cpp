@@ -2093,6 +2093,7 @@ namespace LensTrace {
                         if (!tab->_fieldGrid) {
                             LensGridJob::Task t { chCopy[c].wavelength, tab->_u[iu], tab->_rho[ir] * p.fieldRadiusMm, true };
                             t.pupil = !p.terms.neutral();
+                            t.channel = c;
                             job.tasks.push_back(t);
                             continue;
                         }
@@ -2104,6 +2105,7 @@ namespace LensTrace {
                         }
                         t.symmetric = !aniso || hx == 0. || hy == 0.;
                         t.pupil = !p.terms.neutral();
+                        t.channel = c;
                         if (!t.symmetric) {
                             given.push_back(Given { job.tasks.size(), c, hx, hy });
                         }

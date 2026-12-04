@@ -281,6 +281,9 @@ namespace LensTrace {
             // Whether the pupil terms shift this task's sensor plane. The field maps are traced
             // without them.
             bool pupil = false;
+            // The colour channel whose pupil terms apply: 0 red, 1 green, 2 blue. It is not the
+            // wavelength, which is 0 for every channel of a table that is not in colour.
+            int channel = 1;
         };
         std::vector<Surface> surfaces;
         int wavelengths = 1;

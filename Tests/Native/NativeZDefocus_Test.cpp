@@ -1314,8 +1314,9 @@ TEST_F(NativeZDefocusTest, DesqueezedAnamorphicKernelsStayTallerThanWide)
         double infinity;
         int cap;
     };
-    // Beyond focus, and a circle of confusion held to Max Size well under the lens's at infinity.
-    const Case cases[] = { { -0.5, 10., 10., 60 }, { 0.875, 30., 34., 160 }, { 0.2, 32., 150., 200 } };
+    // Beyond focus, and a capped slice: its true relative defocus 0.9 with the radii scaled down to
+    // a Max Size of 32, the radius at infinity scaled with them.
+    const Case cases[] = { { -0.5, 10., 10., 60 }, { 0.875, 30., 34., 160 }, { 0.9, 32., 32. / 0.9, 200 } };
     for (const Case& c : cases) {
         const auto extents = [&](bool desqueezed, int* width, int* height) {
             TracedLensSettings settings;
@@ -1342,14 +1343,161 @@ TEST_F(NativeZDefocusTest, DesqueezedAnamorphicKernelsStayTallerThanWide)
         extents(true, &desqueezedWidth, &desqueezedHeight);
         ASSERT_GT(squeezedWidth, 0) << "u " << c.u;
         ASSERT_GT(desqueezedWidth, 0) << "u " << c.u;
-        if (c.radius < 0.5 * c.infinity) {
-            // A capped circle of confusion samples the shape at the capped relative defocus.
-            EXPECT_GT(desqueezedHeight, desqueezedWidth) << "u " << c.u;
-        } else {
-            EXPECT_GE(desqueezedHeight, 1.5 * desqueezedWidth) << "u " << c.u;
-        }
+        EXPECT_GE(desqueezedHeight, 1.5 * desqueezedWidth) << "u " << c.u;
         EXPECT_EQ(squeezedWidth, desqueezedWidth) << "u " << c.u;
         EXPECT_EQ(squeezedHeight, desqueezedHeight) << "u " << c.u;
+    }
+}
+
+// A capped slice's kernel is the true defocus's kernel scaled to the cap: its shape, normalised by
+// its radius, is the uncapped kernel's at the same relative defocus, and not the shape of the
+// smaller defocus the capped radius would sit at on its own.
+TEST_F(NativeZDefocusTest, CappedSliceKernelIsTheTrueShapeScaledToTheCap)
+{
+    std::string error;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
+    ASSERT_FALSE(catalogue.glasses().empty()) << error;
+    Optics::Prescription lens;
+    Optics::LensFileError fileError;
+    ASSERT_TRUE(Optics::loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx", &lens, &fileError)) << fileError.text();
+    LensTrace::LensTableParams p;
+    p.colour = false;
+    p.fNumber = 32.;
+    p.fieldRadiusMm = 4.;
+    p.quality = LensTrace::LensTableQuality::Draft;
+    std::string buildError;
+    std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
+    ASSERT_TRUE(table != nullptr) << buildError;
+
+    LensAberrationParams aberration;
+    aberration.perCell = true;
+    aberration.cellSize = kLensCellSize;
+    aberration.coverage = 0.;
+    const LensAberration cells(aberration, RectI(0, 0, 400, 300), 1., 1., 1.);
+    const BokehShapeParams shape {};
+    TracedLensSettings settings;
+    settings.enabled = true;
+    const auto extents = [&](double u, double radius, double infinity, double* width, double* height) {
+        BokehRunCache cache;
+        const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, u, radius, radius, infinity, infinity, 1000, 1000, 1, 0, 0);
+        ASSERT_TRUE(bool(runs));
+        int x0 = 0, x1 = 0, y0 = 0, y1 = 0;
+        for (const BokehRun& run : *runs) {
+            if (run.weight <= 0.f) {
+                continue;
+            }
+            x0 = std::min(x0, (int)run.dx0);
+            x1 = std::max(x1, (int)run.dx0 + (int)run.length - 1);
+            y0 = std::min(y0, (int)run.dy);
+            y1 = std::max(y1, (int)run.dy);
+        }
+        *width = x1 - x0 + 1;
+        *height = y1 - y0 + 1;
+    };
+
+    const double u = 0.9;
+    const double infinity = 120.;
+    const double factor = 1. / 3.;
+    double fullWidth = 0., fullHeight = 0., cappedWidth = 0., cappedHeight = 0., smallWidth = 0., smallHeight = 0.;
+    extents(u, u * infinity, infinity, &fullWidth, &fullHeight);
+    extents(u, factor * u * infinity, factor * infinity, &cappedWidth, &cappedHeight);
+    // The capped radius at the relative defocus it would have on its own.
+    extents(factor * u, factor * u * infinity, infinity, &smallWidth, &smallHeight);
+    ASSERT_GT(fullWidth, 0.);
+    ASSERT_GT(cappedWidth, 0.);
+    ASSERT_GT(smallWidth, 0.);
+    EXPECT_NEAR(fullWidth * factor, cappedWidth, 0.1 * fullWidth * factor + 2.);
+    EXPECT_NEAR(fullHeight * factor, cappedHeight, 0.1 * fullHeight * factor + 2.);
+    EXPECT_NEAR(fullHeight / fullWidth, cappedHeight / cappedWidth, 0.1 * fullHeight / fullWidth);
+}
+
+// Where Max Size binds, a traced lens gets capped slices past the outermost slice of each side,
+// all at the cap's radii but at true circles of confusion spread to the table's end; without a
+// traced lens, or on a side whose circles never reach the cap, the slice list is the plain one,
+// and a pixel within the cap maps to the same slice as before.
+TEST_F(NativeZDefocusTest, CappedSlicesCarryTheTrueDefocusPastMaxSize)
+{
+    const double focalPlane = 0.5;
+    const double size = 20.;
+    NodePtr placeholder = makeZDefocus(NodePtr(), std::string(kNatronColorViewRGBA) + ".R", focalPlane, size);
+    ASSERT_TRUE(bool(placeholder));
+    ZDefocus* effect = dynamic_cast<ZDefocus*>(placeholder->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    PassContext context;
+    context.scale = RenderScale::fromMipmapLevel(0);
+    context.pixelAspectRatio = 1.;
+    const auto coc = [&](const DepthOfField& dof, double target) {
+        // In inverse distance with no depth of field, coc = Size (focalPlane - depth) / focalPlane.
+        const float depth = (float)(focalPlane - target * focalPlane / size);
+        EXPECT_NEAR(target, dof.uncappedCoc(depth), 1e-3);
+
+        return depth;
+    };
+
+    // Max Size 10 under the 20 at infinity: the cap binds behind, and in front at any distance.
+    ZDefocusParams plain = effect->getParams(kTime, ViewIdx(0));
+    plain.dof.maxSize = 10.;
+    ZDefocusParams traced = plain;
+    traced.traced.enabled = true;
+    const std::vector<ZDefocusSlice> plainList = ZDefocus::slices(plain, context);
+    const std::vector<ZDefocusSlice> tracedList = ZDefocus::slices(traced, context);
+    for (const ZDefocusSlice& slice : plainList) {
+        EXPECT_FALSE(slice.capped);
+    }
+
+    std::vector<ZDefocusSlice> ordinary;
+    int front = 0, behind = 0;
+    for (const ZDefocusSlice& slice : tracedList) {
+        if (!slice.capped) {
+            ordinary.push_back(slice);
+            continue;
+        }
+        EXPECT_DOUBLE_EQ(10., std::abs(slice.coc));
+        EXPECT_GT(std::abs(slice.trueCoc), 10.);
+        EXPECT_EQ(slice.trueCoc < 0., slice.coc < 0.);
+        EXPECT_NEAR(10., slice.shapeScale * std::abs(slice.trueCoc), 1e-9);
+        if (slice.coc < 0.) {
+            ++front;
+        } else {
+            ++behind;
+        }
+    }
+    EXPECT_EQ(ZDefocus::kCappedSlicesFront, front);
+    EXPECT_EQ(ZDefocus::kCappedSlicesBehind, behind);
+    ASSERT_EQ(plainList.size(), ordinary.size());
+    for (std::size_t k = 0; k < plainList.size(); ++k) {
+        EXPECT_EQ(plainList[k].coc, ordinary[k].coc);
+        EXPECT_EQ(plainList[k].radiusX, ordinary[k].radiusX);
+        EXPECT_EQ(plainList[k].radiusY, ordinary[k].radiusY);
+    }
+    ASSERT_EQ(plainList.size() + (std::size_t)(front + behind), tracedList.size());
+    // Spread in true defocus up to the point at infinity behind and the table's end in front.
+    EXPECT_NEAR(20., tracedList.back().trueCoc, 1e-9);
+    EXPECT_NEAR(-80., tracedList.front().trueCoc, 1e-9);
+    for (std::size_t k = 1; k < tracedList.size(); ++k) {
+        EXPECT_LT(tracedList[k - 1].shapeCoc(), tracedList[k].shapeCoc()) << "slice " << k;
+    }
+
+    // A pixel within the cap lands where it did, and one past it on the capped slice of its true defocus.
+    const DepthOfField dof(traced.dof);
+    const int offset = front;
+    for (double target : { -9., -4., -0.5, 0., 0.5, 4., 9.9 }) {
+        const float depth = coc(dof, target);
+        const float cocValue = ZDefocus::pixelCoc(traced, context, dof, depth);
+        EXPECT_EQ(ZDefocus::pixelCoc(plain, context, dof, depth), cocValue) << target;
+        EXPECT_EQ(ZDefocus::sliceOf(plainList, ZDefocus::pixelCoc(plain, context, dof, depth)) + offset, ZDefocus::sliceOf(tracedList, cocValue)) << target;
+    }
+    const std::size_t lastOrdinary = (std::size_t)offset + plainList.size() - 1;
+    const int past = ZDefocus::sliceOf(tracedList, ZDefocus::pixelCoc(traced, context, dof, coc(dof, 14.)));
+    EXPECT_TRUE(tracedList[(std::size_t)past].capped);
+    EXPECT_GT((std::size_t)past, lastOrdinary);
+    EXPECT_NEAR(14., tracedList[(std::size_t)past].trueCoc, 20. / 3.);
+    EXPECT_EQ((int)tracedList.size() - 1, ZDefocus::sliceOf(tracedList, ZDefocus::pixelCoc(traced, context, dof, coc(dof, 20.))));
+
+    // A cap above the circle at infinity leaves the behind side plain.
+    traced.dof.maxSize = 30.;
+    for (const ZDefocusSlice& slice : ZDefocus::slices(traced, context)) {
+        EXPECT_FALSE(slice.capped && (slice.coc > 0.));
     }
 }
 

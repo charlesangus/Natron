@@ -128,6 +128,8 @@ outputOf(int option)
 const double kMaxSize = 500.;
 // A defensive bound on either radius, in pixels, past what the knobs reach at any aspect ratio.
 const double kMaxRadius = 2048.;
+// The relative defocus in front of focus where a traced lens table ends.
+const double kTracedFrontReach = 4.;
 const int kMaxLayers = 64;
 const int kKernelTypeDisc = 0;
 const int kKernelTypeBlades = 1;
@@ -1053,7 +1055,8 @@ ZDefocus::initializeKnobs()
     KnobDoublePtr maxSizeKnob = AppManager::createKnob<KnobDouble>(this, tr("Max Size"));
     maxSizeKnob->setName(kZDefocusParamMaxSize);
     maxSizeKnob->setHintToolTip(tr("The largest diameter of the bokeh, in pixel units, whatever the depth. The depths are sliced over the "
-                                   "diameters up to it, so a smaller one gives the Layers finer steps."));
+                                   "diameters up to it, so a smaller one gives the Layers finer steps. A traced lens's bokeh past it keeps its true shape and is only "
+                                   "scaled down to it."));
     maxSizeKnob->setSpatial(true);
     maxSizeKnob->setMinimum(0.);
     maxSizeKnob->setMaximum(kMaxSize);
@@ -1602,6 +1605,37 @@ ZDefocus::slices(const ZDefocusParams& params,
         result.push_back(slice);
     }
 
+    // The capped slices: where Max Size binds, a traced kernel is still drawn at the relative
+    // defocus the depth truly has and only its size is cut to the cap. Beyond the table's range
+    // (-4 in front, 1 behind, the point at infinity) the shape no longer changes.
+    const double cap = dof.maxSize();
+    const double cocAtInfinity = dof.uncappedCoc(0.);
+    if (params.traced.enabled && params.gathers() && (cap > 0.) && std::isfinite(cocAtInfinity) && (cocAtInfinity > 0.)) {
+        const double uCap = cap / cocAtInfinity;
+        const auto cappedSlice = [&](double sign, double u) {
+            ZDefocusSlice slice;
+            slice.coc = sign * cap;
+            radii(params, context, slice.coc, &slice.radiusX, &slice.radiusY);
+            slice.capped = true;
+            slice.trueCoc = u * cocAtInfinity;
+            slice.shapeScale = cap / std::abs(slice.trueCoc);
+
+            return slice;
+        };
+        if ((nFront > 0) && (uCap < kTracedFrontReach)) {
+            std::vector<ZDefocusSlice> front;
+            for (int i = kCappedSlicesFront; i >= 1; --i) {
+                front.push_back(cappedSlice(-1., -(uCap + (kTracedFrontReach - uCap) * i / kCappedSlicesFront)));
+            }
+            result.insert(result.begin(), front.begin(), front.end());
+        }
+        if ((nBack > 0) && (uCap < 1.)) {
+            for (int i = 1; i <= kCappedSlicesBehind; ++i) {
+                result.push_back(cappedSlice(1., uCap + (1. - uCap) * i / kCappedSlicesBehind));
+            }
+        }
+    }
+
     return result;
 } // ZDefocus::slices
 
@@ -1616,8 +1650,12 @@ ZDefocus::pixelCoc(const ZDefocusParams& params,
     double ry = 0.;
 
     radii(params, context, coc, params.lens.maxScale(), &rx, &ry);
+    if (BokehKernel::isIdentityRadius(rx, ry)) {
+        return 0.f;
+    }
 
-    return BokehKernel::isIdentityRadius(rx, ry) ? 0.f : (float)coc;
+    // Past Max Size the uncapped circle places the pixel among the capped slices; it is the coc itself below.
+    return (float)std::clamp(dof.uncappedCoc(depth), -(double)FLT_MAX, (double)FLT_MAX);
 }
 
 uint32_t
@@ -1715,7 +1753,7 @@ ZDefocus::sliceOf(const std::vector<ZDefocusSlice>& slices,
 {
     // The tent of renderOp() between the slice at or below coc and the next one.
     int k = 0;
-    while ((k < (int)slices.size()) && (slices[k].coc <= coc)) {
+    while ((k < (int)slices.size()) && (slices[k].shapeCoc() <= coc)) {
         ++k;
     }
     if (k == 0) {
@@ -1725,7 +1763,7 @@ ZDefocus::sliceOf(const std::vector<ZDefocusSlice>& slices,
         return (int)slices.size() - 1;
     }
     --k;
-    const double t = (coc - slices[k].coc) / (slices[k + 1].coc - slices[k].coc);
+    const double t = (coc - slices[k].shapeCoc()) / (slices[k + 1].shapeCoc() - slices[k].shapeCoc());
 
     return (t > 0.5) ? k + 1 : k;
 }
@@ -1786,6 +1824,7 @@ ZDefocus::tracedCaps(const ZDefocusParams& params,
                      double coc,
                      double radiusX,
                      double radiusY,
+                     double infinityScale,
                      int* capX,
                      int* capY)
 {
@@ -1793,6 +1832,8 @@ ZDefocus::tracedCaps(const ZDefocusParams& params,
     double infX = 0.;
     double infY = 0.;
     tracedRadiiAtInfinity(cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+    infX *= infinityScale;
+    infY *= infinityScale;
     tracedKernelCaps(table, params.traced, tracedRelativeDefocus(cocAtInfinity, coc), radiusX, radiusY, infX, infY, kMaxRadius, capX, capY);
 }
 
@@ -1826,7 +1867,7 @@ ZDefocus::halo(const ZDefocusParams& params,
         }
         int capX = 0;
         int capY = 0;
-        tracedCaps(params, context, table, slice.coc, rx, ry, &capX, &capY);
+        tracedCaps(params, context, table, slice.shapeCoc(), rx, ry, slice.shapeScale, &capX, &capY);
         *haloX = std::max(*haloX, capX);
         *haloY = std::max(*haloY, capY);
     }
@@ -1871,6 +1912,7 @@ BokehRunCache::Runs tracedRuns(const LensTrace::LensTable& table,
                                BokehRunCache& cache,
                                double cocAtInfinity,
                                double coc,
+                               double infinityScale,
                                const std::pair<double, double>& r,
                                int group,
                                int i,
@@ -1990,7 +2032,7 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
     meta[kGpuMetaCellColumns] = 1;
     meta[kGpuMetaCellRows] = 1;
     for (const ZDefocusSlice& slice : sliceList) {
-        meta.push_back(floatBits(slice.coc));
+        meta.push_back(floatBits(slice.shapeCoc()));
     }
     if ((params.output == ZDefocusOutput::BlurRadius) || (params.output == ZDefocusOutput::Slices)) {
         // The CPU's own classes, which the kernel looks up rather than re-deriving them in float.
@@ -2059,11 +2101,11 @@ ZDefocus::recordPassesGpu(const PassGpuIO& io,
             radii(params, context, sliceList[k].coc, lens.groupScale(group), &rx, &ry);
             if (traced) {
                 const std::pair<double, double> r(rx, ry);
-                built[(std::size_t)item] = tracedRuns(*table, lens, params, context, *cache, cocAtInfinity, sliceList[k].coc, r, group, i, j);
+                built[(std::size_t)item] = tracedRuns(*table, lens, params, context, *cache, cocAtInfinity, sliceList[k].shapeCoc(), sliceList[k].shapeScale, r, group, i, j);
                 if (built[(std::size_t)item]) {
                     int capX = 0;
                     int capY = 0;
-                    tracedCaps(params, context, table.get(), sliceList[k].coc, rx, ry, &capX, &capY);
+                    tracedCaps(params, context, table.get(), sliceList[k].shapeCoc(), rx, ry, sliceList[k].shapeScale, &capX, &capY);
                     centres[(std::size_t)item] = lensCellCentre(*built[(std::size_t)item], capX, capY);
                 }
             } else {
@@ -2644,7 +2686,7 @@ ZDefocus::readLensKernelImage(const RenderActionArgs& args,
 
 namespace {
 
-/// The kernel of a traced lens for a slice of signed circle of confusion coc and thin-lens radii r.
+/// The kernel of a traced lens for a slice of signed circle of confusion coc and thin-lens radii r, whose radii at infinity are scaled by infinityScale.
 BokehRunCache::Runs
 tracedRuns(const LensTrace::LensTable& table,
            const LensAberration& lens,
@@ -2653,6 +2695,7 @@ tracedRuns(const LensTrace::LensTable& table,
            BokehRunCache& cache,
            double cocAtInfinity,
            double coc,
+           double infinityScale,
            const std::pair<double, double>& r,
            int group,
            int i,
@@ -2662,9 +2705,11 @@ tracedRuns(const LensTrace::LensTable& table,
     double infX = 0.;
     double infY = 0.;
     tracedRadiiAtInfinity(cocAtInfinity, params.aspectRatio, context, &infX, &infY);
+    infX *= infinityScale;
+    infY *= infinityScale;
     int capX = 0;
     int capY = 0;
-    ZDefocus::tracedCaps(params, context, &table, coc, r.first, r.second, &capX, &capY);
+    ZDefocus::tracedCaps(params, context, &table, coc, r.first, r.second, infinityScale, &capX, &capY);
 
     return tracedKernelRuns(table, params.traced, lens, params.shape, cache, tracedRelativeDefocus(cocAtInfinity, coc), r.first, r.second, infX, infY, capX, capY, group, i, j, cancelled);
 }
@@ -2717,14 +2762,16 @@ setUpLens(const ZDefocusParams& params,
     if (table) {
         const double cocAtInfinity = tracedCocAtInfinity(params);
         std::vector<double> cocs;
+        std::vector<double> infinityScales;
         for (const ZDefocusSlice& slice : sliceList) {
-            cocs.push_back(slice.coc);
+            cocs.push_back(slice.shapeCoc());
+            infinityScales.push_back(slice.shapeScale);
         }
-        state->kernel = [table, lens, params, context, cache, cocAtInfinity, cocs, sliceRadii](int k, int group, int i, int j, const std::function<bool()>& cancelled) -> BokehRunCache::Runs {
-            return tracedRuns(*table, *lens, params, context, *cache, cocAtInfinity, cocs[k], sliceRadii[k][group], group, i, j, cancelled);
+        state->kernel = [table, lens, params, context, cache, cocAtInfinity, cocs, infinityScales, sliceRadii](int k, int group, int i, int j, const std::function<bool()>& cancelled) -> BokehRunCache::Runs {
+            return tracedRuns(*table, *lens, params, context, *cache, cocAtInfinity, cocs[k], infinityScales[k], sliceRadii[k][group], group, i, j, cancelled);
         };
-        state->caps = [table, params, context, cocs, sliceRadii](int k, int group, int* capX, int* capY) {
-            ZDefocus::tracedCaps(params, context, table.get(), cocs[k], sliceRadii[k][group].first, sliceRadii[k][group].second, capX, capY);
+        state->caps = [table, params, context, cocs, infinityScales, sliceRadii](int k, int group, int* capX, int* capY) {
+            ZDefocus::tracedCaps(params, context, table.get(), cocs[k], sliceRadii[k][group].first, sliceRadii[k][group].second, infinityScales[k], capX, capY);
         };
         state->band.margin = 1;
     } else if (image) {
@@ -2903,7 +2950,7 @@ ZDefocus::renderOp(const RenderActionArgs& args,
     std::vector<unsigned char> used(sliceList.size(), 0);
     std::vector<double> centres;
     for (const ZDefocusSlice& slice : sliceList) {
-        centres.push_back(slice.coc);
+        centres.push_back(slice.shapeCoc());
     }
 
     const DepthOfField dof(params.dof);

@@ -626,3 +626,16 @@ TEST_F(NativeZDefocusGpuTest, TracedDoubleGaussMatchesTheCpu)
     ASSERT_TRUE(setKnobValues(zdefocus, kTracedLensParamDistortion, { 1. }));
     expectParity(zdefocus, "traced, high, distortion");
 }
+
+// A Max Size that binds adds capped slices, kernels drawn at the true defocus and scaled to the
+// cap, and the GPU places each pixel among them as the CPU does.
+TEST_F(NativeZDefocusGpuTest, TracedCappedSlicesMatchTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    ASSERT_TRUE(bool(source) && bool(zdefocus));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 2. }));
+
+    expectParity(zdefocus, "traced, draft, Max Size 2");
+}

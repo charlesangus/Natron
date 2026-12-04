@@ -240,7 +240,7 @@ user moves it; restoring a project or undoing a Focal Plane edit does not refocu
 | `focalPlane` | Focal Plane | 1 | The depth in focus, in the Depth Units after the Depth Gain and Depth Bias; disabled under the Filmback Offset method |
 | `depthOfField` | Depth Of Field | 0 | Manual: the width of the sharp slice of depths around the focal plane, at least 0 |
 | `size` | Size | 10 | Manual: the bokeh's diameter infinitely far behind the depth of field, 0 to 500 |
-| `maxSize` | Max Size | 50 | The largest bokeh diameter whatever the depth, 0 to 500; the slices spread over the diameters up to it |
+| `maxSize` | Max Size | 50 | The largest bokeh diameter whatever the depth, 0 to 500; the slices spread over the diameters up to it. A traced lens keeps the shape of the true defocus past it, scaled down to it, in a few extra slices on each side |
 | `nearGain` | Near Gain | 1 | Multiplies the blur in front of the focal plane before Max Size caps it, 0 to 2; 0 leaves the foreground sharp |
 | `farGain` | Far Gain | 1 | Multiplies the blur behind the focal plane before Max Size caps it, 0 to 2; 0 leaves the background sharp |
 | `focalLength` | Focal Length | 50 | Lens: millimetres, 1 to 5000 |

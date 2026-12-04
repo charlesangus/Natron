@@ -245,15 +245,19 @@ float circleOfConfusion(float raw)
 }
 
 // ZDefocus::pixelCoc(): a kernel of the largest channel's scale that leaves the pixel unchanged is
-// no blur.
+// no blur. Past Max Size the uncapped circle is returned, which places the pixel among the capped
+// slices; it is the capped one otherwise.
 float pixelCircleOfConfusion(float raw)
 {
-    const float coc = circleOfConfusion(raw);
+    const float uncapped = uncappedCircleOfConfusion(raw);
+    const float maxSize = metaFloat(kMetaMaxSize);
+    const float coc = clamp(uncapped, -maxSize, maxSize);
     const float cocScale = metaFloat(kMetaCocScale);
-    const float size = (cocScale == 1.0) ? abs(coc) : min(abs(coc) * cocScale, max(0.0, metaFloat(kMetaMaxSize)));
+    const float size = (cocScale == 1.0) ? abs(coc) : min(abs(coc) * cocScale, max(0.0, maxSize));
     if (!(size * metaFloat(kMetaSnapX) >= 0.5) && !(size * metaFloat(kMetaSnapY) >= 0.5))
         return 0.0;
-    return coc;
+    const float largest = 3.4028234e38;
+    return clamp(uncapped, -largest, largest);
 }
 
 // The source at (x, y), read past its pixels by its edge mode.

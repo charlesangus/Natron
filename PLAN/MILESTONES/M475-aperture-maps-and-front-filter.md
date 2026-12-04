@@ -32,7 +32,7 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
 
 ## Phase 475.1: Aperture map
 
-- [ ] M475.P1.T1 — RGB image layer, iris size and map fit in the aperture model
+- [x] M475.P1.T1 — RGB image layer, iris size and map fit in the aperture model
   - files: `Engine/Optics/Aperture.{h,cpp}`, `Engine/Optics/ApertureKnobs.{h,cpp}`, `Engine/Gpu/Kernels/aperture.slang`, `Engine/Gpu/GpuAperture.{h,cpp}`, `Tests/Native/OpticsAperture_Test.cpp`, `Tests/Native/OpticsApertureGpu_Test.cpp`
   - approach: Add an RGB variant of the image layer that returns three masks (each layer multiplies per channel). Add `irisSize` (a smoothstep-edged disc of that radius fraction, multiplied in) and map fit and rotation, defaulting to today's output. Keep the single-channel API as is for LensFlare.
   - verify: gtest: defaults are bit-identical to M465's masks; a red-only image gives zero green and blue masks; irisSize 0.5 halves the disc radius within one pixel at 512²; GPU parity within 1e-5.

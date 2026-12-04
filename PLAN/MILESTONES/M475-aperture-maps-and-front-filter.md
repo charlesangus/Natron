@@ -38,7 +38,7 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
   - verify: gtest: defaults are bit-identical to M465's masks; a red-only image gives zero green and blue masks; irisSize 0.5 halves the disc radius within one pixel at 512²; GPU parity within 1e-5.
   - size: M
 
-- [ ] M475.P1.T2 — Aperture input on ZDefocus and Defocus
+- [x] M475.P1.T2 — Aperture input on ZDefocus and Defocus
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/Defocus.{h,cpp}`, `Engine/Nodes/Filter/LensTable.{h,cpp}`, `Engine/Nodes/Filter/LensTableCache.{h,cpp}`, `Engine/Nodes/Filter/BokehKernel.{h,cpp}`, `Tests/Native/NativeZDefocus_Test.cpp`, `Tests/Native/NativeDefocus_Test.cpp`
   - approach: Add the optional `Aperture` input and the Scope's aperture knobs. Fetch the map at the bake resolution, build the RGB mask through M475.P1.T1, and pass it to the bake as per-ray, per-channel transmission at the stop. Procedural lenses rasterise the mask as the kernel (intersected with blades for Blades). Normalise each channel's kernel to unit sum. Add the map hash to the cache key.
   - verify: tests: a disconnected input is bit-identical; a white map with Disc equals the Disc kernel within 1e-6; a red-only map gives a red-only kernel; apertureRotation 90 rotates the kernel; an all-black map gives the node error and identity output.

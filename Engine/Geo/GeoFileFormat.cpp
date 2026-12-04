@@ -50,6 +50,7 @@
 #define XXH_INLINE_ALL
 #include "xxhash.h"
 
+#include "Engine/Geo/GeoDictJson.h"
 #include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoVDB.h"
@@ -115,6 +116,7 @@ visitStorage(GeoStorageEnum storage,
 {
     switch (storage) {
     case eGeoStorageInt32:
+    case eGeoStorageDict:
     case eGeoStorageString:
         f(std::int32_t());
         return;
@@ -501,6 +503,17 @@ writeAttribute(Sink& sink,
         sink.u64(table.size());
         for (std::size_t i = 1; i < table.size(); ++i) {
             sink.string(table.at(std::int32_t(i)));
+        }
+    }
+    if (a.storage() == eGeoStorageDict) {
+        const GeoDictTable& table = a.dictTable();
+        sink.u64(table.size());
+        for (std::size_t i = 1; i < table.size(); ++i) {
+            try {
+                sink.string(geoDictToJson(*table.at(std::int32_t(i))));
+            } catch (const std::invalid_argument& e) {
+                throw GeoFileError(std::string("Cannot write geometry: dict attribute '") + a.name() + "': " + e.what());
+            }
         }
     }
     if (a.isArray()) {
@@ -934,6 +947,7 @@ struct ParsedAttribute {
     GeoAttributeDesc desc;
     std::vector<unsigned char> defaultValue;
     std::vector<std::string> strings;
+    std::vector<std::string> dicts;
     ParsedColumn values;
     ParsedColumn lengths;
     ParsedColumn pool;
@@ -1029,7 +1043,7 @@ parseDetail(Cursor& c,
             const std::uint8_t tuple = c.u8();
             const std::uint8_t typeInfo = c.u8();
             const std::uint8_t isArray = c.u8();
-            if (storage > eGeoStorageString || tuple < 1 || tuple > GeoAttribute::kMaxTupleSize || typeInfo > eGeoTypeInfoQuaternion || isArray > 1) {
+            if (storage > eGeoStorageDict || tuple < 1 || tuple > GeoAttribute::kMaxTupleSize || typeInfo > eGeoTypeInfoTextureCoord || isArray > 1) {
                 c.fail("bad attribute description");
             }
             a.desc.storage = GeoStorageEnum(storage);
@@ -1055,6 +1069,15 @@ parseDetail(Cursor& c,
                 }
                 for (std::uint64_t s = 1; s < strings; ++s) {
                     a.strings.push_back(c.string());
+                }
+            }
+            if (a.desc.storage == eGeoStorageDict) {
+                const std::uint64_t dicts = c.count(8);
+                if (dicts == 0) {
+                    c.fail("empty dict table");
+                }
+                for (std::uint64_t s = 1; s < dicts; ++s) {
+                    a.dicts.push_back(c.string());
                 }
             }
             if (a.desc.isArray) {
@@ -1187,8 +1210,13 @@ fillValues(GeoAttribute& a,
            const Cursor& errors)
 {
     const std::size_t tuple = std::size_t(a.tupleSize());
-    const bool strings = a.storage() == eGeoStorageString;
-    const std::size_t tableSize = strings ? a.stringTable().size() : 0;
+    const bool strings = a.storage() == eGeoStorageString || a.storage() == eGeoStorageDict;
+    std::size_t tableSize = 0;
+    if (a.storage() == eGeoStorageString) {
+        tableSize = a.stringTable().size();
+    } else if (a.storage() == eGeoStorageDict) {
+        tableSize = a.dictTable().size();
+    }
     std::vector<std::size_t> dense;
     for (std::size_t pi = 0; pi < col.pages.size(); ++pi) {
         const ParsedPage& page = col.pages[pi];
@@ -1232,7 +1260,7 @@ buildAttribute(const ParsedAttribute& pa,
         GeoAttribute a(pa.desc, 0);
         visitStorage(pa.desc.storage, [&](auto zero) {
             using T = decltype(zero);
-            if (pa.desc.isArray || pa.desc.storage == eGeoStorageString) {
+            if (pa.desc.isArray || pa.desc.storage == eGeoStorageString || pa.desc.storage == eGeoStorageDict) {
                 return;
             }
             std::array<T, GeoAttribute::kMaxTupleSize> def;
@@ -1242,6 +1270,17 @@ buildAttribute(const ParsedAttribute& pa,
         for (std::size_t i = 0; i < pa.strings.size(); ++i) {
             if (a.internString(pa.strings[i]) != std::int32_t(i + 1)) {
                 throw GeoFileError(errors.error(section, "repeated string in the string table"));
+            }
+        }
+        for (std::size_t i = 0; i < pa.dicts.size(); ++i) {
+            GeoDictConstPtr dict;
+            try {
+                dict = geoDictFromJson(pa.dicts[i]);
+            } catch (const GeoDictJsonError& e) {
+                throw GeoFileError(errors.error(section, std::string("bad dict in the dict table: ") + e.what()));
+            }
+            if (a.internDict(dict) != std::int32_t(i + 1)) {
+                throw GeoFileError(errors.error(section, "repeated dict in the dict table"));
             }
         }
         a.resize(classSize);

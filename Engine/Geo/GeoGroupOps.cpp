@@ -45,13 +45,6 @@ liveOnly(const GeoElementMask& mask,
     return out;
 }
 
-void
-sortUnique(std::vector<GeoEdge>& edges)
-{
-    std::sort(edges.begin(), edges.end());
-    edges.erase(std::unique(edges.begin(), edges.end()), edges.end());
-}
-
 bool
 edgeIn(const std::vector<GeoEdge>& sorted,
        const GeoEdge& edge)
@@ -76,7 +69,7 @@ detailEdges(const GeoDetail& detail)
     geoForEachEdge(detail, [&](const GeoEdge& edge, GeoOffset /*prim*/) {
         edges.push_back(edge);
     });
-    sortUnique(edges);
+    geoSortUnique(edges);
 
     return edges;
 }
@@ -92,7 +85,7 @@ liveEdgesOf(const GeoDetail& detail,
             out.push_back(e);
         }
     }
-    sortUnique(out);
+    geoSortUnique(out);
 
     return out;
 }
@@ -165,7 +158,7 @@ public:
                 }
             }
         }
-        sortUnique(out);
+        geoSortUnique(out);
     }
 
 private:
@@ -281,7 +274,7 @@ geoPromoteEdgesToPrimitives(const GeoDetail& detail,
                             std::span<const GeoEdge> edges)
 {
     std::vector<GeoEdge> sorted(edges.begin(), edges.end());
-    sortUnique(sorted);
+    geoSortUnique(sorted);
     GeoElementMask out(std::size_t(detail.primitiveMap().offsetSize()), 0);
     geoForEachEdge(detail, [&](const GeoEdge& edge, GeoOffset prim) {
         if (edgeIn(sorted, edge)) {
@@ -320,7 +313,7 @@ geoPromotePrimitivesToEdges(const GeoDetail& detail,
             appendPrimitiveEdges(detail, prim, out);
         }
     });
-    sortUnique(out);
+    geoSortUnique(out);
 
     return out;
 }
@@ -368,7 +361,7 @@ geoExpandEdges(const GeoDetail& detail,
                 next.push_back(e);
             }
         }
-        sortUnique(next);
+        geoSortUnique(next);
         cur = std::move(next);
     }
 

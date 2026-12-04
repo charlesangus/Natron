@@ -31,6 +31,7 @@
 #include <limits>
 #include <map>
 #include <new>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -38,11 +39,14 @@
 #include <utility>
 #include <vector>
 
+#include "Engine/Geo/GeoDict.h"
 #include "Engine/Geo/GeoOpUtils.h"
 
 NATRON_NAMESPACE_ENTER
 
 namespace {
+
+std::string takePythonErrorText();
 
 enum ArrayKindEnum {
     eArrayKindInt32 = 0,
@@ -124,6 +128,7 @@ kindOfStorage(GeoStorageEnum storage)
     case eGeoStorageFloat64:
         return eArrayKindFloat64;
     case eGeoStorageInt32:
+    case eGeoStorageDict:
     case eGeoStorageString:
         return eArrayKindInt32;
     }
@@ -163,6 +168,8 @@ storageName(GeoStorageEnum storage)
         return "float64";
     case eGeoStorageString:
         return "string";
+    case eGeoStorageDict:
+        return "dict";
     }
 
     return "";
@@ -186,6 +193,8 @@ typeInfoName(GeoTypeInfoEnum typeInfo)
         return "matrix";
     case eGeoTypeInfoQuaternion:
         return "quaternion";
+    case eGeoTypeInfoTextureCoord:
+        return "texcoord";
     }
 
     return "none";
@@ -465,6 +474,269 @@ bool
 isNonStringSequence(PyObject* o)
 {
     return PySequence_Check(o) && !PyUnicode_Check(o) && !PyBytes_Check(o) && !PyByteArray_Check(o);
+}
+
+PyObject* dictToPy(const GeoDict& dict);
+bool pyToDict(PyObject* o, GeoDictConstPtr* out);
+
+template <typename Container, typename Make>
+PyObject*
+listOf(const Container& items,
+       Make make)
+{
+    PyObject* list = PyList_New(Py_ssize_t(items.size()));
+    if (!list) {
+        return nullptr;
+    }
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        PyObject* item = make(items[i]);
+        if (!item) {
+            Py_DECREF(list);
+
+            return nullptr;
+        }
+        PyList_SET_ITEM(list, Py_ssize_t(i), item);
+    }
+
+    return list;
+}
+
+PyObject*
+dictValueToPy(const GeoDictValue& v)
+{
+    switch (v.type()) {
+    case eGeoDictValueTypeInt:
+        return PyLong_FromLongLong(v.asInt());
+    case eGeoDictValueTypeFloat:
+        return PyFloat_FromDouble(v.asFloat());
+    case eGeoDictValueTypeString:
+        return stringToPy(v.asString());
+    case eGeoDictValueTypeIntArray:
+        return listOf(v.asIntArray(), [](std::int64_t x) { return PyLong_FromLongLong(x); });
+    case eGeoDictValueTypeFloatArray:
+        return listOf(v.asFloatArray(), [](double x) { return PyFloat_FromDouble(x); });
+    case eGeoDictValueTypeStringArray:
+        return listOf(v.asStringArray(), [](const std::string& x) { return stringToPy(x); });
+    case eGeoDictValueTypeDict:
+        return dictToPy(*v.asDict());
+    case eGeoDictValueTypeDictArray:
+        return listOf(v.asDictArray(), [](const GeoDictConstPtr& x) { return dictToPy(*x); });
+    }
+
+    return nullptr;
+}
+
+PyObject*
+dictToPy(const GeoDict& dict)
+{
+    PyObject* out = PyDict_New();
+    if (!out) {
+        return nullptr;
+    }
+    for (const GeoDict::Entry& e : dict.entries()) {
+        PyObject* key = stringToPy(e.first);
+        PyObject* value = key ? dictValueToPy(e.second) : nullptr;
+        const bool ok = value && PyDict_SetItem(out, key, value) == 0;
+        Py_XDECREF(key);
+        Py_XDECREF(value);
+        if (!ok) {
+            Py_DECREF(out);
+
+            return nullptr;
+        }
+    }
+
+    return out;
+}
+
+bool
+isIntLike(PyObject* o)
+{
+    return PyLong_Check(o) || (!PyFloat_Check(o) && PyIndex_Check(o));
+}
+
+bool
+int64Of(PyObject* o,
+        std::int64_t* out)
+{
+    int overflow = 0;
+    const long long v = PyLong_AsLongLongAndOverflow(o, &overflow);
+    if (v == -1 && PyErr_Occurred()) {
+        return false;
+    }
+    if (overflow) {
+        PyErr_SetString(PyExc_OverflowError, "a dict integer must fit in 64 bits");
+
+        return false;
+    }
+    *out = std::int64_t(v);
+
+    return true;
+}
+
+bool
+listToDictValue(PyObject* o,
+                GeoDictValue* out)
+{
+    PyObject* fast = PySequence_Fast(o, "expected a sequence");
+    if (!fast) {
+        return false;
+    }
+    const Py_ssize_t n = PySequence_Fast_GET_SIZE(fast);
+    bool allInt = true;
+    bool allNumber = true;
+    bool allString = true;
+    bool allDict = true;
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        PyObject* item = PySequence_Fast_GET_ITEM(fast, i);
+        const bool isInt = isIntLike(item);
+        const bool isNumber = isInt || PyFloat_Check(item);
+        allInt = allInt && isInt;
+        allNumber = allNumber && isNumber;
+        allString = allString && PyUnicode_Check(item);
+        allDict = allDict && PyDict_Check(item);
+    }
+    bool ok = true;
+    if (n == 0 || allInt) {
+        std::vector<std::int64_t> v(std::size_t(n), 0);
+        for (Py_ssize_t i = 0; ok && i < n; ++i) {
+            ok = int64Of(PySequence_Fast_GET_ITEM(fast, i), &v[std::size_t(i)]);
+        }
+        if (ok) {
+            *out = GeoDictValue(std::move(v));
+        }
+    } else if (allNumber) {
+        std::vector<double> v(std::size_t(n), 0.);
+        for (Py_ssize_t i = 0; ok && i < n; ++i) {
+            v[std::size_t(i)] = PyFloat_AsDouble(PySequence_Fast_GET_ITEM(fast, i));
+            ok = !(v[std::size_t(i)] == -1. && PyErr_Occurred());
+        }
+        if (ok) {
+            *out = GeoDictValue(std::move(v));
+        }
+    } else if (allString) {
+        std::vector<std::string> v;
+        v.reserve(std::size_t(n));
+        for (Py_ssize_t i = 0; ok && i < n; ++i) {
+            std::string_view s;
+            ok = utf8Of(PySequence_Fast_GET_ITEM(fast, i), &s);
+            if (ok) {
+                v.emplace_back(s);
+            }
+        }
+        if (ok) {
+            *out = GeoDictValue(std::move(v));
+        }
+    } else if (allDict) {
+        std::vector<GeoDictConstPtr> v;
+        v.reserve(std::size_t(n));
+        for (Py_ssize_t i = 0; ok && i < n; ++i) {
+            GeoDictConstPtr d;
+            ok = pyToDict(PySequence_Fast_GET_ITEM(fast, i), &d);
+            if (ok) {
+                v.push_back(std::move(d));
+            }
+        }
+        if (ok) {
+            *out = GeoDictValue(std::move(v));
+        }
+    } else {
+        PyErr_SetString(PyExc_TypeError, "a list in a dict must hold only ints and floats, only strs, or only dicts");
+        ok = false;
+    }
+    Py_DECREF(fast);
+
+    return ok;
+}
+
+bool
+pyToDictValue(PyObject* o,
+              GeoDictValue* out)
+{
+    if (PyUnicode_Check(o)) {
+        std::string_view s;
+        if (!utf8Of(o, &s)) {
+            return false;
+        }
+        *out = GeoDictValue(s);
+
+        return true;
+    }
+    if (PyFloat_Check(o)) {
+        *out = GeoDictValue(PyFloat_AS_DOUBLE(o));
+
+        return true;
+    }
+    if (isIntLike(o)) {
+        std::int64_t v = 0;
+        if (!int64Of(o, &v)) {
+            return false;
+        }
+        *out = GeoDictValue(v);
+
+        return true;
+    }
+    if (PyDict_Check(o)) {
+        GeoDictConstPtr d;
+        if (!pyToDict(o, &d)) {
+            return false;
+        }
+        *out = GeoDictValue(std::move(d));
+
+        return true;
+    }
+    if (PyList_Check(o) || PyTuple_Check(o)) {
+        return listToDictValue(o, out);
+    }
+    PyErr_Format(PyExc_TypeError, "a dict attribute cannot hold a value of type %s", Py_TYPE(o)->tp_name);
+
+    return false;
+}
+
+/** @brief Raises and returns false when @p o is not a dict of supported values with str keys. */
+bool
+pyToDict(PyObject* o,
+         GeoDictConstPtr* out)
+{
+    if (!PyDict_Check(o)) {
+        PyErr_Format(PyExc_TypeError, "a dict attribute takes dict values, not %s", Py_TYPE(o)->tp_name);
+
+        return false;
+    }
+    if (Py_EnterRecursiveCall(" while converting a dict")) {
+        return false;
+    }
+    std::vector<GeoDict::Entry> entries;
+    entries.reserve(std::size_t(PyDict_Size(o)));
+    bool ok = true;
+    Py_ssize_t pos = 0;
+    PyObject* k = nullptr;
+    PyObject* v = nullptr;
+    while (ok && PyDict_Next(o, &pos, &k, &v)) {
+        std::string_view key;
+        GeoDictValue value;
+        if (!PyUnicode_Check(k)) {
+            PyErr_Format(PyExc_TypeError, "dict keys must be str, not %s", Py_TYPE(k)->tp_name);
+            ok = false;
+        } else if (!utf8Of(k, &key) || !pyToDictValue(v, &value)) {
+            ok = false;
+        } else {
+            entries.emplace_back(std::string(key), std::move(value));
+        }
+    }
+    Py_LeaveRecursiveCall();
+    if (!ok) {
+        return false;
+    }
+    try {
+        *out = GeoDict::make(std::move(entries));
+    } catch (const std::exception& e) {
+        PyErr_SetString(PyExc_ValueError, e.what());
+
+        return false;
+    }
+
+    return true;
 }
 
 PyObject*
@@ -820,20 +1092,53 @@ fillArray(ArrayData& dst,
     return ok;
 }
 
+/** @brief What a string or dict attribute holds per component, for the list builders below. */
+struct ListItemKind {
+    bool (*accepts)(PyObject*);
+    // A new reference to an independent copy, used when one value fills every element.
+    PyObject* (*copy)(PyObject*);
+    const char* attribute;
+    const char* value;
+    const char* plural;
+};
+
+PyObject*
+incref(PyObject* o)
+{
+    Py_INCREF(o);
+
+    return o;
+}
+
+PyObject*
+copyDict(PyObject* o)
+{
+    GeoDictConstPtr dict;
+    if (!pyToDict(o, &dict)) {
+        return nullptr;
+    }
+
+    return dictToPy(*dict);
+}
+
+const ListItemKind kStringItems = { [](PyObject* o) { return bool(PyUnicode_Check(o)); }, incref, "string", "str", "strings" };
+const ListItemKind kDictItems = { [](PyObject* o) { return bool(PyDict_Check(o)); }, copyDict, "dict", "dict", "dicts" };
+
 /**
- * @brief A new list of @p count strings (tuple size 1) or tuples of @p tupleSize strings, from
- * one string (every element), a sequence of count elements, or for a single element a flat
- * sequence of tupleSize strings. Raises and returns nullptr otherwise.
+ * @brief A new list of @p count items (tuple size 1) or tuples of @p tupleSize items, from one
+ * item (every element), a sequence of count elements, or for a single element a flat sequence of
+ * tupleSize items. Raises and returns nullptr otherwise.
  **/
 PyObject*
-stringListFrom(PyObject* value,
-               Py_ssize_t count,
-               int tupleSize)
+itemListFrom(const ListItemKind& kind,
+             PyObject* value,
+             Py_ssize_t count,
+             int tupleSize)
 {
-    auto element = [tupleSize](PyObject* item) -> PyObject* {
+    auto element = [&kind, tupleSize](PyObject* item) -> PyObject* {
         if (tupleSize == 1) {
-            if (!PyUnicode_Check(item)) {
-                PyErr_Format(PyExc_TypeError, "a string attribute takes str values, not %s", Py_TYPE(item)->tp_name);
+            if (!kind.accepts(item)) {
+                PyErr_Format(PyExc_TypeError, "a %s attribute takes %s values, not %s", kind.attribute, kind.value, Py_TYPE(item)->tp_name);
 
                 return nullptr;
             }
@@ -842,7 +1147,7 @@ stringListFrom(PyObject* value,
             return item;
         }
         if (!isNonStringSequence(item)) {
-            PyErr_Format(PyExc_TypeError, "expected a sequence of %d strings", tupleSize);
+            PyErr_Format(PyExc_TypeError, "expected a sequence of %d %s", tupleSize, kind.plural);
 
             return nullptr;
         }
@@ -851,14 +1156,14 @@ stringListFrom(PyObject* value,
             return nullptr;
         }
         if (PyTuple_GET_SIZE(tuple) != tupleSize) {
-            PyErr_Format(PyExc_ValueError, "expected %d strings, got %zd", tupleSize, PyTuple_GET_SIZE(tuple));
+            PyErr_Format(PyExc_ValueError, "expected %d %s, got %zd", tupleSize, kind.plural, PyTuple_GET_SIZE(tuple));
             Py_DECREF(tuple);
 
             return nullptr;
         }
         for (int c = 0; c < tupleSize; ++c) {
-            if (!PyUnicode_Check(PyTuple_GET_ITEM(tuple, c))) {
-                PyErr_SetString(PyExc_TypeError, "a string attribute takes str values");
+            if (!kind.accepts(PyTuple_GET_ITEM(tuple, c))) {
+                PyErr_Format(PyExc_TypeError, "a %s attribute takes %s values", kind.attribute, kind.value);
                 Py_DECREF(tuple);
 
                 return nullptr;
@@ -872,17 +1177,20 @@ stringListFrom(PyObject* value,
     if (!list) {
         return nullptr;
     }
-    if (PyUnicode_Check(value)) {
+    if (kind.accepts(value)) {
         for (Py_ssize_t i = 0; i < count; ++i) {
             PyObject* item = nullptr;
             if (tupleSize == 1) {
-                Py_INCREF(value);
-                item = value;
+                item = kind.copy(value);
             } else {
                 item = PyTuple_New(tupleSize);
                 for (int c = 0; item && c < tupleSize; ++c) {
-                    Py_INCREF(value);
-                    PyTuple_SET_ITEM(item, c, value);
+                    PyObject* one = kind.copy(value);
+                    if (!one) {
+                        Py_CLEAR(item);
+                        break;
+                    }
+                    PyTuple_SET_ITEM(item, c, one);
                 }
             }
             if (!item) {
@@ -896,7 +1204,7 @@ stringListFrom(PyObject* value,
         return list;
     }
     if (!isNonStringSequence(value)) {
-        PyErr_Format(PyExc_TypeError, "a string attribute takes str values, not %s", Py_TYPE(value)->tp_name);
+        PyErr_Format(PyExc_TypeError, "a %s attribute takes %s values, not %s", kind.attribute, kind.value, Py_TYPE(value)->tp_name);
         Py_DECREF(list);
 
         return nullptr;
@@ -908,7 +1216,7 @@ stringListFrom(PyObject* value,
         return nullptr;
     }
     const Py_ssize_t length = PySequence_Fast_GET_SIZE(fast);
-    if (count == 1 && tupleSize > 1 && length == tupleSize && PyUnicode_Check(PySequence_Fast_GET_ITEM(fast, 0))) {
+    if (count == 1 && tupleSize > 1 && length == tupleSize && kind.accepts(PySequence_Fast_GET_ITEM(fast, 0))) {
         PyObject* item = element(fast);
         Py_DECREF(fast);
         if (!item) {
@@ -942,9 +1250,76 @@ stringListFrom(PyObject* value,
     return list;
 }
 
+PyObject*
+stringListFrom(PyObject* value,
+               Py_ssize_t count,
+               int tupleSize)
+{
+    return itemListFrom(kStringItems, value, count, tupleSize);
+}
+
+PyObject*
+dictListFrom(PyObject* value,
+             Py_ssize_t count,
+             int tupleSize)
+{
+    return itemListFrom(kDictItems, value, count, tupleSize);
+}
+
+/**
+ * @brief A new list of @p count lists of dicts, one per element of a dict array attribute.
+ * Raises and returns nullptr otherwise.
+ **/
+PyObject*
+dictArrayListFrom(PyObject* value,
+                  Py_ssize_t count)
+{
+    if (!isNonStringSequence(value)) {
+        PyErr_Format(PyExc_TypeError, "a dict array attribute takes a list of dict lists, not %s", Py_TYPE(value)->tp_name);
+
+        return nullptr;
+    }
+    PyObject* fast = PySequence_Fast(value, "expected a sequence");
+    if (!fast) {
+        return nullptr;
+    }
+    const Py_ssize_t length = PySequence_Fast_GET_SIZE(fast);
+    if (length != count) {
+        PyErr_Format(PyExc_ValueError, "expected %zd values, got %zd", count, length);
+        Py_DECREF(fast);
+
+        return nullptr;
+    }
+    PyObject* list = PyList_New(count);
+    for (Py_ssize_t i = 0; list && i < count; ++i) {
+        PyObject* item = PySequence_Fast_GET_ITEM(fast, i);
+        PyObject* inner = nullptr;
+        if (!isNonStringSequence(item)) {
+            PyErr_Format(PyExc_TypeError, "each element of a dict array attribute takes a list of dicts, not %s", Py_TYPE(item)->tp_name);
+        } else {
+            inner = PySequence_List(item);
+        }
+        for (Py_ssize_t k = 0; inner && k < PyList_GET_SIZE(inner); ++k) {
+            if (!PyDict_Check(PyList_GET_ITEM(inner, k))) {
+                PyErr_Format(PyExc_TypeError, "a dict array attribute takes dict values, not %s", Py_TYPE(PyList_GET_ITEM(inner, k))->tp_name);
+                Py_CLEAR(inner);
+            }
+        }
+        if (!inner) {
+            Py_CLEAR(list);
+            break;
+        }
+        PyList_SET_ITEM(list, i, inner);
+    }
+    Py_DECREF(fast);
+
+    return list;
+}
+
 /** @brief What a value assigned to an absent attribute creates. */
 struct NewAttribute {
     bool isString = false;
+    bool isDict = false;
     ArrayKindEnum kind = eArrayKindFloat32;
     int tupleSize = 1;
 };
@@ -978,6 +1353,11 @@ inferNewAttribute(PyObject* value,
 
     if (PyUnicode_Check(value)) {
         out->isString = true;
+
+        return true;
+    }
+    if (PyDict_Check(value)) {
+        out->isDict = true;
 
         return true;
     }
@@ -1051,6 +1431,9 @@ inferNewAttribute(PyObject* value,
         bool allInts = true;
         if (PyUnicode_Check(first)) {
             out->isString = true;
+            ok = tupleSizeOf(length, 1, length, &out->tupleSize);
+        } else if (PyDict_Check(first)) {
+            out->isDict = true;
             ok = tupleSizeOf(length, 1, length, &out->tupleSize);
         } else if (isNonStringSequence(first)) {
             const Py_ssize_t perElement = PySequence_Size(first);
@@ -1187,6 +1570,8 @@ primitiveTypeName(GeoPrimitiveTypeEnum type)
         return "packed_geometry";
     case eGeoPrimitivePackedUSD:
         return "packed_usd";
+    case eGeoPrimitiveBezierCurve:
+        return "bezier_curve";
     case eGeoPrimitiveVDB:
         return "vdb";
     }
@@ -1244,8 +1629,12 @@ struct GeoPySession::Impl {
     GeoIndex counts[kGeoAttribClassCount] = {};
     std::vector<std::size_t> offsets[3];
     bool offsetsReady[3] = { false, false, false };
-    // Owned references: an array for numeric attributes and groups, a list for strings.
+    // Owned references: an array for numeric attributes and groups, a list for strings and dicts.
     std::map<Key, PyObject*> values;
+    // Dict attributes the script assigned; the rest are written back only when an element was replaced.
+    std::set<Key> assignedDicts;
+    // Owned tuples of the elements each dict list held when read, a dict array's element as a tuple of its dicts.
+    std::map<Key, PyObject*> dictSnapshots;
 
     std::vector<double> newPositions;
     std::vector<PrimBatch> newPrims;
@@ -1382,6 +1771,74 @@ struct GeoPySession::Impl {
         return list;
     }
 
+    PyObject* readDicts(const GeoAttribute& a,
+                        int cls)
+    {
+        const Py_ssize_t n = Py_ssize_t(counts[cls]);
+        const int t = a.tupleSize();
+        PyObject* list = PyList_New(n);
+        if (!list) {
+            return nullptr;
+        }
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            const std::size_t offset = offsetOf(cls, i);
+            PyObject* item = nullptr;
+            if (a.isArray()) {
+                std::vector<GeoDictConstPtr> dicts;
+                a.getDictArray(offset, dicts);
+                item = listOf(dicts, [](const GeoDictConstPtr& d) { return dictToPy(*d); });
+            } else if (t == 1) {
+                item = dictToPy(*a.getDict(offset, 0));
+            } else {
+                item = PyTuple_New(t);
+                for (int c = 0; item && c < t; ++c) {
+                    PyObject* d = dictToPy(*a.getDict(offset, c));
+                    if (!d) {
+                        Py_CLEAR(item);
+                        break;
+                    }
+                    PyTuple_SET_ITEM(item, c, d);
+                }
+            }
+            if (!item) {
+                Py_DECREF(list);
+
+                return nullptr;
+            }
+            PyList_SET_ITEM(list, i, item);
+        }
+
+        return list;
+    }
+
+    bool snapshotDicts(const Key& key,
+                       const GeoAttribute& a,
+                       PyObject* list)
+    {
+        const Py_ssize_t n = PyList_GET_SIZE(list);
+        PyObject* snapshot = PyTuple_New(n);
+        if (!snapshot) {
+            return false;
+        }
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            PyObject* item = PyList_GET_ITEM(list, i);
+            PyObject* entry = a.isArray() ? PyList_AsTuple(item) : item;
+            if (!entry) {
+                Py_DECREF(snapshot);
+
+                return false;
+            }
+            if (!a.isArray()) {
+                Py_INCREF(entry);
+            }
+            PyTuple_SET_ITEM(snapshot, i, entry);
+        }
+        dropDictSnapshot(key);
+        dictSnapshots.emplace(key, snapshot);
+
+        return true;
+    }
+
     PyObject* getAttribute(int cls,
                            const std::string& name)
     {
@@ -1397,7 +1854,7 @@ struct GeoPySession::Impl {
 
             return nullptr;
         }
-        if (a->isArray()) {
+        if (a->isArray() && a->storage() != eGeoStorageDict) {
             PyErr_Format(PyExc_TypeError, "\"%s\" is an array attribute, which scripts cannot read", name.c_str());
 
             return nullptr;
@@ -1405,6 +1862,11 @@ struct GeoPySession::Impl {
         PyObject* value = nullptr;
         if (a->storage() == eGeoStorageString) {
             value = readStrings(*a, cls);
+        } else if (a->storage() == eGeoStorageDict) {
+            value = readDicts(*a, cls);
+            if (value && !snapshotDicts(key, *a, value)) {
+                Py_CLEAR(value);
+            }
         } else {
             std::unique_ptr<ArrayData> d(new ArrayData);
             d->allocate(kindOfStorage(a->storage()), Py_ssize_t(counts[cls]), a->tupleSize());
@@ -1421,6 +1883,7 @@ struct GeoPySession::Impl {
             case eGeoStorageFloat64:
                 readDense<double>(*a, cls, *d);
                 break;
+            case eGeoStorageDict:
             case eGeoStorageString:
                 break;
             }
@@ -1474,6 +1937,48 @@ struct GeoPySession::Impl {
         return true;
     }
 
+    /** @brief Raises and returns false when a dict of @p list cannot be stored. */
+    static bool validateDictList(PyObject* list)
+    {
+        GeoDictConstPtr scratch;
+        for (Py_ssize_t i = 0; i < PyList_GET_SIZE(list); ++i) {
+            PyObject* item = PyList_GET_ITEM(list, i);
+            if (PyTuple_Check(item)) {
+                for (Py_ssize_t c = 0; c < PyTuple_GET_SIZE(item); ++c) {
+                    if (!pyToDict(PyTuple_GET_ITEM(item, c), &scratch)) {
+                        return false;
+                    }
+                }
+            } else if (PyList_Check(item)) {
+                for (Py_ssize_t c = 0; c < PyList_GET_SIZE(item); ++c) {
+                    if (!pyToDict(PyList_GET_ITEM(item, c), &scratch)) {
+                        return false;
+                    }
+                }
+            } else if (!pyToDict(item, &scratch)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    bool assignDicts(const Key& key,
+                     const GeoAttribute& a,
+                     PyObject* value)
+    {
+        const Py_ssize_t n = Py_ssize_t(counts[key.cls]);
+        PyObject* list = a.isArray() ? dictArrayListFrom(value, n) : dictListFrom(value, n, a.tupleSize());
+        if (!list || !validateDictList(list)) {
+            Py_XDECREF(list);
+
+            return false;
+        }
+        assignedDicts.insert(key);
+
+        return cacheStrings(key, list);
+    }
+
     bool setAttribute(int cls,
                       const std::string& name,
                       PyObject* value)
@@ -1482,10 +1987,13 @@ struct GeoPySession::Impl {
         const Py_ssize_t n = Py_ssize_t(counts[cls]);
         const GeoAttribute* a = detail().findAttribute(GeoAttribClassEnum(cls), name);
         if (a) {
-            if (a->isArray()) {
+            if (a->isArray() && a->storage() != eGeoStorageDict) {
                 PyErr_Format(PyExc_TypeError, "\"%s\" is an array attribute, which scripts cannot write", name.c_str());
 
                 return false;
+            }
+            if (a->storage() == eGeoStorageDict) {
+                return assignDicts(key, *a, value);
             }
             if (a->storage() == eGeoStorageString) {
                 PyObject* list = stringListFrom(value, n, a->tupleSize());
@@ -1507,9 +2015,22 @@ struct GeoPySession::Impl {
         }
         GeoAttributeDesc desc;
         desc.name = name;
-        desc.storage = spec.isString ? eGeoStorageString : storageOfKind(spec.kind);
+        const bool indexed = spec.isString || spec.isDict;
+        desc.storage = spec.isDict ? eGeoStorageDict : (spec.isString ? eGeoStorageString : storageOfKind(spec.kind));
         desc.tupleSize = spec.tupleSize;
-        desc.typeInfo = spec.isString ? eGeoTypeInfoNone : typeInfoForName(name, spec.tupleSize);
+        desc.typeInfo = indexed ? eGeoTypeInfoNone : typeInfoForName(name, spec.tupleSize);
+        if (spec.isDict) {
+            PyObject* list = dictListFrom(value, n, spec.tupleSize);
+            if (!list || !validateDictList(list)) {
+                Py_XDECREF(list);
+
+                return false;
+            }
+            builder->addAttribute(GeoAttribClassEnum(cls), desc);
+            assignedDicts.insert(key);
+
+            return cacheStrings(key, list);
+        }
         if (spec.isString) {
             PyObject* list = stringListFrom(value, n, spec.tupleSize);
             if (!list) {
@@ -1538,6 +2059,8 @@ struct GeoPySession::Impl {
             return false;
         }
         dropValue(Key { eValueAttribute, cls, name });
+        assignedDicts.erase(Key { eValueAttribute, cls, name });
+        dropDictSnapshot(Key { eValueAttribute, cls, name });
 
         return true;
     }
@@ -1656,6 +2179,136 @@ struct GeoPySession::Impl {
         return true;
     }
 
+    /**
+     * @brief Whether a script replaced, added or removed an element of a dict list it only read.
+     * Editing a dict in place is not a change: that needs the attribute assigned.
+     **/
+    bool dictItemsReplaced(const Key& key,
+                           bool isArray,
+                           PyObject* list) const
+    {
+        const std::map<Key, PyObject*>::const_iterator found = dictSnapshots.find(key);
+        if (found == dictSnapshots.end()) {
+            return false;
+        }
+        PyObject* snapshot = found->second;
+        const Py_ssize_t n = PyTuple_GET_SIZE(snapshot);
+        if (PyList_GET_SIZE(list) != n) {
+            return true;
+        }
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            PyObject* item = PyList_GET_ITEM(list, i);
+            PyObject* before = PyTuple_GET_ITEM(snapshot, i);
+            if (!isArray) {
+                if (item != before) {
+                    return true;
+                }
+                continue;
+            }
+            if (!PyList_Check(item) || PyList_GET_SIZE(item) != PyTuple_GET_SIZE(before)) {
+                return true;
+            }
+            for (Py_ssize_t k = 0; k < PyTuple_GET_SIZE(before); ++k) {
+                if (PyList_GET_ITEM(item, k) != PyTuple_GET_ITEM(before, k)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    void dropDictSnapshot(const Key& key)
+    {
+        const std::map<Key, PyObject*>::iterator found = dictSnapshots.find(key);
+        if (found != dictSnapshots.end()) {
+            PyObject* old = found->second;
+            dictSnapshots.erase(found);
+            Py_DECREF(old);
+        }
+    }
+
+    bool commitDicts(int cls,
+                     const std::string& name,
+                     PyObject* list,
+                     std::string* error)
+    {
+        GeoAttribute* a = builder->attributeForWriting(GeoAttribClassEnum(cls), name);
+        if (!a) {
+            return true;
+        }
+        const Py_ssize_t n = Py_ssize_t(counts[cls]);
+        const int t = a->tupleSize();
+        const std::string where = std::string("geo.") + className(cls) + "[\"" + name + "\"]";
+        if (PyList_GET_SIZE(list) != n) {
+            *error = where + " holds " + std::to_string(PyList_GET_SIZE(list)) + " values at the end of the script, expected " + std::to_string(n);
+
+            return false;
+        }
+        auto convert = [&](PyObject* item, Py_ssize_t i, GeoDictConstPtr* out) {
+            if (pyToDict(item, out)) {
+                return true;
+            }
+            *error = where + "[" + std::to_string(i) + "]: " + takePythonErrorText();
+
+            return false;
+        };
+        if (a->isArray()) {
+            for (Py_ssize_t i = 0; i < n; ++i) {
+                PyObject* inner = PyList_GET_ITEM(list, i);
+                std::vector<GeoDictConstPtr> dicts;
+                for (Py_ssize_t k = 0; PyList_Check(inner) && k < PyList_GET_SIZE(inner); ++k) {
+                    GeoDictConstPtr d;
+                    if (!convert(PyList_GET_ITEM(inner, k), i, &d)) {
+                        return false;
+                    }
+                    dicts.push_back(std::move(d));
+                }
+                if (!PyList_Check(inner)) {
+                    *error = where + "[" + std::to_string(i) + "] is not a list of dicts";
+
+                    return false;
+                }
+                try {
+                    a->setDictArray(offsetOf(cls, i), std::span<const GeoDictConstPtr>(dicts));
+                } catch (const std::invalid_argument& e) {
+                    *error = where + "[" + std::to_string(i) + "]: " + e.what();
+
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        std::vector<std::int32_t> indices(std::size_t(n) * std::size_t(t));
+        for (Py_ssize_t i = 0; i < n; ++i) {
+            PyObject* item = PyList_GET_ITEM(list, i);
+            for (int c = 0; c < t; ++c) {
+                PyObject* d = item;
+                if (t > 1) {
+                    if (!PyTuple_Check(item) || PyTuple_GET_SIZE(item) != t) {
+                        *error = where + "[" + std::to_string(i) + "] is not a tuple of " + std::to_string(t) + " dicts";
+
+                        return false;
+                    }
+                    d = PyTuple_GET_ITEM(item, c);
+                }
+                GeoDictConstPtr dict;
+                if (!convert(d, i, &dict)) {
+                    return false;
+                }
+                std::int32_t index = a->dictTable().find(*dict);
+                if (index < 0) {
+                    index = a->internDict(dict);
+                }
+                indices[std::size_t(i) * std::size_t(t) + std::size_t(c)] = index;
+            }
+        }
+        writeDense<std::int32_t>(*a, cls, std::span<const std::int32_t>(indices));
+
+        return true;
+    }
+
     bool commitArray(int cls,
                      const std::string& name,
                      const ArrayData& d)
@@ -1678,6 +2331,7 @@ struct GeoPySession::Impl {
         case eGeoStorageFloat64:
             writeDense<double>(*a, cls, std::span<const double>(d.as<double>(), n));
             break;
+        case eGeoStorageDict:
         case eGeoStorageString:
             break;
         }
@@ -1723,6 +2377,14 @@ struct GeoPySession::Impl {
                     commitGroup(key.cls, key.name, arrayData(entry.second));
                 }
             } else if (PyList_Check(entry.second)) {
+                const GeoAttribute* current = detail().findAttribute(GeoAttribClassEnum(key.cls), key.name);
+                if (current && current->storage() == eGeoStorageDict) {
+                    const bool changed = assignedDicts.count(key) || dictItemsReplaced(key, current->isArray(), entry.second);
+                    if (changed && !commitDicts(key.cls, key.name, entry.second, error)) {
+                        return false;
+                    }
+                    continue;
+                }
                 if (!commitStrings(key.cls, key.name, entry.second, error)) {
                     return false;
                 }
@@ -2877,6 +3539,11 @@ GeoPySession::~GeoPySession()
     std::map<Impl::Key, PyObject*> values;
     values.swap(s.values);
     for (std::pair<const Impl::Key, PyObject*>& entry : values) {
+        Py_DECREF(entry.second);
+    }
+    std::map<Impl::Key, PyObject*> snapshots;
+    snapshots.swap(s.dictSnapshots);
+    for (std::pair<const Impl::Key, PyObject*>& entry : snapshots) {
         Py_DECREF(entry.second);
     }
 }

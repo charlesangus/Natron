@@ -59,17 +59,18 @@ try:
         return None
 
     def write_catalog_images(photos):
-        """Writes one 1x1 PNG and hard-links it IMAGE_COUNT times; returns the number of files."""
+        """Writes a 1x1 PNG per folder and hard-links it into that folder; returns the number of files."""
         os.makedirs(photos, exist_ok=True)
-        master = os.path.join(photos, "master.png")
-        image = QImage(1, 1, QImage.Format_RGB32)
-        image.fill(0x808080)
-        if not image.save(master, "PNG"):
-            with open(master, "wb") as f:
-                f.write(PNG_1X1)
-        # master.png itself lives outside the imported folders
         per_folder = IMAGE_COUNT // FOLDER_COUNT
         for d in range(FOLDER_COUNT):
+            # the masters live outside the imported folders
+            master = os.path.join(photos, "master_%03d.png" % d)
+            if not os.path.exists(master):
+                image = QImage(1, 1, QImage.Format_RGB32)
+                image.fill(0x808080)
+                if not image.save(master, "PNG"):
+                    with open(master, "wb") as f:
+                        f.write(PNG_1X1)
             folder = os.path.join(photos, "set_%03d" % d)
             os.makedirs(folder, exist_ok=True)
             for i in range(per_folder):
@@ -90,7 +91,7 @@ try:
         t0 = time.time()
         count = write_catalog_images(photos)
         gt.report("NOTE write %d hard links: %.1f s" % (count, time.time() - t0))
-        # master.png sits in the source root; import only the set_* folders
+        # the masters sit in the source root; import only the set_* folders
         catalog_path = os.path.join(root, "library.ntcat")
         if os.path.exists(catalog_path):
             os.remove(catalog_path)

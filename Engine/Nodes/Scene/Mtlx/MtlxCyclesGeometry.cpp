@@ -179,6 +179,61 @@ expandBitangent(MtlxExpansion& e)
     return expandSpatial(e, Spatial::Bitangent);
 }
 
+// MaterialX's view direction runs from the camera to the surface and Cycles' incoming vector the
+// other way, so it is negated.
+bool
+expandViewDirection(MtlxExpansion& e)
+{
+    Math m(e);
+    std::string space = stringInput(e, "space", "world");
+    if (space == "model") {
+        space = "object";
+    }
+    if (space != "object" && space != "world") {
+        return e.fail("unknown space '" + space + "'");
+    }
+    Value v = mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "incoming", mtlxCyclesNode("geometry"), "incoming"));
+    v = m.scale(Kind::Vector3, v, constant(-1.f));
+    if (space == "object") {
+        MtlxNode transform = mtlxCyclesNode("vector_transform");
+        mtlxCyclesSetEnum(transform, "transform_type", "vector");
+        mtlxCyclesSetEnum(transform, "convert_from", "world");
+        mtlxCyclesSetEnum(transform, "convert_to", "object");
+        mtlxCyclesSet(transform, "vector", v);
+        v = mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "object", std::move(transform), "vector"));
+    }
+    return m.finish(v);
+}
+
+// A ramp mixes its two values by the texture coordinate along one axis; a split picks one of them
+// by which side of center the coordinate is on.
+bool
+expandGradient(MtlxExpansion& e,
+               bool horizontal,
+               bool split,
+               Kind kind)
+{
+    Math m(e);
+    const Value first = m.in(horizontal ? "valuel" : "valuet", kind);
+    const Value second = m.in(horizontal ? "valuer" : "valueb", kind);
+    const Value uv = m.in("texcoord", Kind::Vector2);
+    if (!first.valid || !second.valid || !uv.valid) {
+        return m.finish(Value());
+    }
+    const Value axis = mtlxCyclesComponent(e, "uv", uv, horizontal ? 0 : 1);
+    Value factor;
+    if (split) {
+        const Value center = m.in("center", Kind::Float);
+        if (!center.valid) {
+            return m.finish(Value());
+        }
+        factor = m.fmath("greater_than", "side", axis, center);
+    } else {
+        factor = m.fclamp(axis, constant(0.f), constant(1.f));
+    }
+    return m.finish(m.lanes(kind, [&](Kind k, auto pick) { return m.select(k, pick(first), pick(second), factor); }));
+}
+
 // An empty attribute is Cycles' standard UV map, which hdCycles fills from the first
 // texture-coordinate primvar; a later set has no name the translation knows.
 bool
@@ -460,6 +515,19 @@ mapMtlxCyclesGeometry(MtlxBackend& backend)
     mapExpand(backend, "ND_normalmap_float", expandNormalMap);
     mapExpand(backend, "ND_normalmap_vector2", expandNormalMap);
     mapExpand(backend, "ND_bump_vector3", expandBump, true);
+    mapExpand(backend, "ND_viewdirection_vector3", expandViewDirection);
+    for (const char* family : { "ramplr", "ramptb", "splitlr", "splittb" }) {
+        const std::string name = family;
+        const bool horizontal = name.back() == 'r';
+        const bool split = name.compare(0, 5, "split") == 0;
+        for (const char* type : { "float", "color3", "color4", "vector2", "vector3", "vector4" }) {
+            Kind kind;
+            kindOfType(type, &kind);
+            MtlxNodeMapping mapping;
+            mapping.expand = [horizontal, split, kind](MtlxExpansion& e) { return expandGradient(e, horizontal, split, kind); };
+            backend.map("ND_" + name + "_" + type, std::move(mapping));
+        }
+    }
     mapExpand(backend, "ND_frame_float", expandFrame);
     mapExpand(backend, "ND_time_float", expandTime);
 }

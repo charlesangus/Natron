@@ -46,6 +46,7 @@
 #undef emit
 #endif
 #include <pxr/base/gf/matrix4d.h>
+#include <pxr/base/gf/vec2f.h>
 #include <pxr/base/gf/vec3f.h>
 #include <pxr/base/gf/vec4f.h>
 #include <pxr/base/tf/token.h>
@@ -685,6 +686,165 @@ TEST(MtlxCyclesColour, AdjustmentNodesUseDotProductAndHsvNodes)
     const MtlxTranslation hsv = translateChain("ND_add_color3", colour, "ND_hsvtorgb_color3", "in");
     ASSERT_TRUE(hsv.translated()) << describe(hsv);
     EXPECT_EQ(1, countNodes(hsv, "cycles_combine_color"));
+}
+
+namespace {
+// The node under test as the material's surface terminal.
+MtlxTranslation
+translateSurface(const std::string& nodeDef,
+                 const std::map<std::string, VtValue>& values)
+{
+    HdMaterialNetwork2 network;
+    HdMaterialNode2 node;
+    node.nodeTypeId = TfToken(nodeDef);
+    for (const auto& value : values) {
+        node.parameters[TfToken(value.first)] = value.second;
+    }
+    network.nodes[SdfPath("/Mat/N")] = node;
+    network.terminals[TfToken("surface")] = HdMaterialConnection2 { SdfPath("/Mat/N"), TfToken("out") };
+    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
+
+    return MtlxTranslator(*mtlxCyclesBackend(), MtlxLibrary::standard()).translate(&networkInterface);
+}
+
+// A node of any output width, read back through a node of its own type that takes it whole or, for
+// a 4-wide result, through an extract that reads both native connections.
+MtlxTranslation
+translateReadBack(const std::string& nodeDef,
+                  const std::string& type,
+                  const std::map<std::string, VtValue>& values)
+{
+    if (type == "color4" || type == "vector4") {
+        return translateChain(nodeDef, values, "ND_extract_" + type, "in");
+    }
+
+    return translate(nodeDef, values);
+}
+} // anon namespace
+
+TEST(MtlxCyclesCoverage, UnlitSurfaceIsAnEmissionClosure)
+{
+    const MtlxTranslation plain = translateSurface("ND_surface_unlit", { { "emission_color", VtValue(GfVec3f(0.2f, 0.4f, 0.6f)) } });
+    ASSERT_TRUE(plain.translated()) << describe(plain);
+    EXPECT_EQ(1, countNodes(plain, "cycles_emission"));
+    EXPECT_EQ(0, countNodes(plain, "cycles_mix_closure"));
+    EXPECT_EQ(0, countNodes(plain, "cycles_principled_bsdf"));
+
+    const MtlxTranslation faded = translateSurface("ND_surface_unlit", { { "opacity", VtValue(0.5f) }, { "transmission", VtValue(0.25f) } });
+    ASSERT_TRUE(faded.translated()) << describe(faded);
+    EXPECT_EQ(1, countNodes(faded, "cycles_emission"));
+    EXPECT_EQ(2, countNodes(faded, "cycles_transparent_bsdf"));
+    EXPECT_EQ(2, countNodes(faded, "cycles_mix_closure"));
+}
+
+TEST(MtlxCyclesCoverage, ShaderMixesAndPassThroughsTranslate)
+{
+    for (const char* name : { "ND_mix_surfaceshader", "ND_mix_volumeshader", "ND_dot_surfaceshader", "ND_dot_volumeshader" }) {
+        const MtlxTranslation translation = translateSurface(name, {});
+        EXPECT_TRUE(translation.translated()) << name << "\n"
+                                              << describe(translation);
+    }
+    HdMaterialNetwork2 network;
+    HdMaterialNode2 first;
+    first.nodeTypeId = TfToken("ND_surface_unlit");
+    HdMaterialNode2 second;
+    second.nodeTypeId = TfToken("ND_surface_unlit");
+    second.parameters[TfToken("emission_color")] = VtValue(GfVec3f(1.f, 0.f, 0.f));
+    HdMaterialNode2 mix;
+    mix.nodeTypeId = TfToken("ND_mix_surfaceshader");
+    mix.parameters[TfToken("mix")] = VtValue(0.5f);
+    mix.inputConnections[TfToken("bg")] = { HdMaterialConnection2 { SdfPath("/Mat/A"), TfToken("out") } };
+    mix.inputConnections[TfToken("fg")] = { HdMaterialConnection2 { SdfPath("/Mat/B"), TfToken("out") } };
+    network.nodes[SdfPath("/Mat/A")] = first;
+    network.nodes[SdfPath("/Mat/B")] = second;
+    network.nodes[SdfPath("/Mat/N")] = mix;
+    network.terminals[TfToken("surface")] = HdMaterialConnection2 { SdfPath("/Mat/N"), TfToken("out") };
+    HdMaterialNetwork2Interface networkInterface(SdfPath("/Mat"), &network);
+    const MtlxTranslation mixed = MtlxTranslator(*mtlxCyclesBackend(), MtlxLibrary::standard()).translate(&networkInterface);
+    ASSERT_TRUE(mixed.translated()) << describe(mixed);
+    EXPECT_EQ(2, countNodes(mixed, "cycles_emission"));
+    EXPECT_EQ(1, countNodes(mixed, "cycles_mix_closure"));
+}
+
+TEST(MtlxCyclesCoverage, BlurIsRejectedAndBlackbodyMapsToTheNativeNode)
+{
+    const MtlxTranslation blur = translate("ND_blur_float", { { "in", VtValue(0.5f) } });
+    EXPECT_FALSE(blur.translated());
+
+    const MtlxTranslation blackbody = translateChain("ND_blackbody", { { "temperature", VtValue(3000.f) } }, "ND_extract_color3", "in");
+    ASSERT_TRUE(blackbody.translated()) << describe(blackbody);
+    EXPECT_EQ(1, countNodes(blackbody, "cycles_blackbody"));
+}
+
+TEST(MtlxCyclesCoverage, ConstantsOfEveryTypeBecomeValueAndColourNodes)
+{
+    const MtlxTranslation integer = translate("ND_constant_integer", { { "value", VtValue(3) } });
+    ASSERT_TRUE(integer.translated()) << describe(integer);
+    EXPECT_GE(countNodes(integer, "cycles_value"), 1);
+    const MtlxTranslation boolean = translate("ND_constant_boolean", { { "value", VtValue(true) } });
+    ASSERT_TRUE(boolean.translated()) << describe(boolean);
+    EXPECT_GE(countNodes(boolean, "cycles_value"), 1);
+    const MtlxTranslation vector2 = translate("ND_constant_vector2", { { "value", VtValue(GfVec2f(0.25f, 0.5f)) } });
+    ASSERT_TRUE(vector2.translated()) << describe(vector2);
+    EXPECT_GE(countNodes(vector2, "cycles_color"), 1);
+    for (const char* type : { "vector4", "color4" }) {
+        const std::string name = std::string("ND_constant_") + type;
+        const MtlxTranslation wide = translateReadBack(name, type, { { "value", VtValue(GfVec4f(0.1f, 0.2f, 0.3f, 0.4f)) } });
+        ASSERT_TRUE(wide.translated()) << name << "\n"
+                                       << describe(wide);
+        EXPECT_GE(countNodes(wide, "cycles_color"), 1) << name;
+    }
+}
+
+TEST(MtlxCyclesCoverage, RampsAndSplitsReadTheTextureCoordinate)
+{
+    for (const char* family : { "ramplr", "ramptb", "splitlr", "splittb" }) {
+        for (const char* type : { "float", "color3", "color4", "vector2", "vector3", "vector4" }) {
+            const std::string name = std::string("ND_") + family + "_" + type;
+            const MtlxTranslation translation = translateReadBack(name, type, {});
+            ASSERT_TRUE(translation.translated()) << name << "\n"
+                                                  << describe(translation);
+            EXPECT_GE(countNodes(translation, "cycles_uvmap"), 1) << name;
+            EXPECT_GE(countNodes(translation, "cycles_separate_xyz"), 1) << name;
+        }
+    }
+    const MtlxTranslation ramp = translate("ND_ramplr_color3", {});
+    ASSERT_TRUE(ramp.translated()) << describe(ramp);
+    EXPECT_GE(countNodes(ramp, "cycles_mix"), 1);
+    const MtlxTranslation split = translate("ND_splitlr_float", {});
+    ASSERT_TRUE(split.translated()) << describe(split);
+}
+
+TEST(MtlxCyclesCoverage, ViewDirectionIsTheNegatedIncomingVector)
+{
+    const MtlxTranslation world = translateChain("ND_viewdirection_vector3", {}, "ND_magnitude_vector3", "in");
+    ASSERT_TRUE(world.translated()) << describe(world);
+    EXPECT_EQ(1, countNodes(world, "cycles_geometry"));
+    EXPECT_EQ(0, countNodes(world, "cycles_vector_transform"));
+    const MtlxTranslation object = translateChain("ND_viewdirection_vector3", { { "space", VtValue(std::string("object")) } }, "ND_magnitude_vector3", "in");
+    ASSERT_TRUE(object.translated()) << describe(object);
+    EXPECT_EQ(1, countNodes(object, "cycles_vector_transform"));
+    const MtlxTranslation gooch = translateSurface("ND_gooch_shade", {});
+    EXPECT_TRUE(gooch.translated()) << describe(gooch);
+}
+
+TEST(MtlxCyclesCoverage, ConstantMatrixNodesFeedTheColourTransformsAndLeaveNoNode)
+{
+    for (const char* name : { "ND_acescg_to_lin_rec709_color3", "ND_lin_displayp3_to_lin_rec709_color4", "ND_adobergb_to_lin_rec709_color3", "ND_g22_ap1_to_lin_rec709_color4" }) {
+        const std::string type = std::string(name).back() == '4' ? "color4" : "color3";
+        const MtlxTranslation translation = translateReadBack(name, type, {});
+        ASSERT_TRUE(translation.translated()) << name << "\n"
+                                              << describe(translation);
+        EXPECT_EQ(0, countNodes(translation, "cycles_matrix_constant")) << name;
+        for (const auto& node : translation.network.nodes) {
+            EXPECT_FALSE(node.second.foldedOnly) << name;
+        }
+    }
+    const std::shared_ptr<const MtlxBackend> backend = mtlxCyclesBackend();
+    for (const char* name : { "ND_constant_matrix33", "ND_constant_matrix44" }) {
+        EXPECT_TRUE(backend->mapping(name) != nullptr) << name;
+    }
+    EXPECT_TRUE(backend->mapping("ND_determinant_matrix33") == nullptr);
 }
 
 class USDRenderCyclesMtlxMathTest

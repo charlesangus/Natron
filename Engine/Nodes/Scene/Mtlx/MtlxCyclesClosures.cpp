@@ -891,6 +891,77 @@ expandSurface(MtlxExpansion& e)
     return b.finish(result);
 }
 
+// MaterialX's unlit surface: the emission colour times its weight, mixed toward a transparent
+// closure tinted by transmission_color as transmission rises, and toward clear as opacity falls.
+bool
+expandSurfaceUnlit(MtlxExpansion& e)
+{
+    Builder b(e);
+    const Value emission = b.in("emission", Kind::Float);
+    const Value emissionColour = b.in("emission_color", Kind::Colour3);
+    const Value transmission = b.in("transmission", Kind::Float);
+    const Value transmissionColour = b.in("transmission_color", Kind::Colour3);
+    const Value opacity = b.in("opacity", Kind::Float);
+    if (!emission.valid || !emissionColour.valid || !transmission.valid || !transmissionColour.valid || !opacity.valid) {
+        return e.fail("an input of the unlit surface has no value of the expected type");
+    }
+    MtlxNode glow = mtlxCyclesNode("emission");
+    mtlxCyclesSet(glow, "color", b.mulColour(emissionColour, emission));
+    mtlxCyclesSetFloat(glow, "strength", 1.f);
+    Closure result = b.emitClosure("emission", std::move(glow), "Emission");
+
+    if (!isConstant(transmission) || transmission.constant[0] > 0.f) {
+        MtlxNode tint = mtlxCyclesNode("transparent_bsdf");
+        mtlxCyclesSet(tint, "color", transmissionColour);
+        result = b.mixClosures(result, b.emitClosure("transmitted", std::move(tint), "BSDF"), transmission);
+    }
+    if (!(isConstant(opacity) && opacity.constant[0] >= 1.f)) {
+        MtlxNode clear = mtlxCyclesNode("transparent_bsdf");
+        clear.parameters["color"] = colourParameter(1.f, 1.f, 1.f);
+        result = b.mixClosures(b.emitClosure("transparent", std::move(clear), "BSDF"), result, opacity);
+    }
+    return b.finish(result);
+}
+
+// A shader-typed value passed through unchanged; an unconnected one is a closure that adds nothing.
+bool
+expandDotClosure(MtlxExpansion& e)
+{
+    Builder b(e);
+    return b.finish(b.closureInput("in"));
+}
+
+bool
+expandDotDisplacement(MtlxExpansion& e)
+{
+    const auto input = e.source().connections.find("in");
+    if (input == e.source().connections.end()) {
+        return e.fail("the displacement to pass through is not connected");
+    }
+    e.setOutput("out", input->second);
+    return true;
+}
+
+// Displacement is a vector in Cycles, so two of them blend like colours.
+bool
+expandMixDisplacement(MtlxExpansion& e)
+{
+    Builder b(e);
+    const Value bg = mtlxCyclesInput(e, "bg", Kind::Vector3);
+    const Value fg = mtlxCyclesInput(e, "fg", Kind::Vector3);
+    if (!bg.connected && !fg.connected) {
+        return e.fail("the displacements to mix are not connected");
+    }
+    const Value none = colour(0.f, 0.f, 0.f);
+    MtlxNode node = mtlxCyclesNode("mix");
+    mtlxCyclesSetEnum(node, "mix_type", "mix");
+    mtlxCyclesSet(node, "fac", b.in("mix", Kind::Float));
+    mtlxCyclesSet(node, "color1", bg.connected ? asKind(bg, Kind::Colour3) : none);
+    mtlxCyclesSet(node, "color2", fg.connected ? asKind(fg, Kind::Colour3) : none);
+    e.setOutput("out", mtlxCyclesEmit(e, "mixed", std::move(node), "color"));
+    return true;
+}
+
 // Volumes. Cycles' absorption and scatter volumes take a colour and a density that multiply into the
 // coefficient, so a constant coefficient splits into its largest channel as the density and the
 // rest as the colour; a connected one keeps density 1 and is clamped by what a colour can hold.
@@ -1121,6 +1192,13 @@ mapMtlxCyclesClosures(MtlxBackend& backend)
     mapClosure(backend, "ND_multiply_edfC", expandMultiplyEdfColour);
 
     mapClosure(backend, "ND_surface", expandSurface, { "thin_walled" });
+    mapClosure(backend, "ND_surface_unlit", expandSurfaceUnlit);
+    mapClosure(backend, "ND_mix_surfaceshader", expandMixBsdf);
+    mapClosure(backend, "ND_mix_volumeshader", expandMixBsdf);
+    mapClosure(backend, "ND_mix_displacementshader", expandMixDisplacement);
+    mapClosure(backend, "ND_dot_surfaceshader", expandDotClosure);
+    mapClosure(backend, "ND_dot_volumeshader", expandDotClosure);
+    mapClosure(backend, "ND_dot_displacementshader", expandDotDisplacement);
 
     mapClosure(backend, "ND_absorption_vdf", expandAbsorptionVdf);
     mapClosure(backend, "ND_anisotropic_vdf", expandAnisotropicVdf);

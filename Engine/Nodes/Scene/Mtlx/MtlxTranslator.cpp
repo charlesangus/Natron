@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <exception>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <set>
@@ -456,6 +457,9 @@ public:
         translation.untranslatable = std::move(_errors);
         if (translation.untranslatable.empty()) {
             translation.network = std::move(_native);
+            for (auto it = translation.network.nodes.begin(); it != translation.network.nodes.end();) {
+                it = it->second.foldedOnly ? translation.network.nodes.erase(it) : std::next(it);
+            }
             translation.approximations = std::move(_approximations);
         }
         return translation;

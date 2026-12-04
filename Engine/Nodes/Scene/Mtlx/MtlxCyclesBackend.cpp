@@ -124,9 +124,32 @@ principled(const GfVec3f& base, const GfVec3f& emission, float emissionStrength)
     return node;
 }
 
+bool
+expandConstant(MtlxExpansion& e, MtlxCyclesKind kind)
+{
+    return mtlxCyclesOutput(e, "out", mtlxCyclesInput(e, "value", kind));
+}
+
 void
 mapConstants(MtlxBackend& backend)
 {
+    const struct {
+        const char* nodeDef;
+        MtlxCyclesKind kind;
+    } expanded[] = {
+        { "ND_constant_integer", MtlxCyclesKind::Float },
+        { "ND_constant_boolean", MtlxCyclesKind::Float },
+        { "ND_constant_vector2", MtlxCyclesKind::Vector2 },
+        { "ND_constant_vector4", MtlxCyclesKind::Vector4 },
+        { "ND_constant_color4", MtlxCyclesKind::Colour4 },
+    };
+    for (const auto& row : expanded) {
+        MtlxNodeMapping mapping;
+        const MtlxCyclesKind kind = row.kind;
+        mapping.expand = [kind](MtlxExpansion& e) { return expandConstant(e, kind); };
+        backend.map(row.nodeDef, std::move(mapping));
+    }
+
     MtlxNodeMapping value;
     value.target = "cycles_value";
     value.outputs["out"] = "value";
@@ -137,6 +160,18 @@ mapConstants(MtlxBackend& backend)
     colour.outputs["out"] = "color";
     backend.map("ND_constant_color3", colour);
     backend.map("ND_constant_vector3", colour);
+}
+
+// Cycles' blackbody colour is normalised, so the intensity of a MaterialX blackbody is approximate.
+void
+mapBlackbody(MtlxBackend& backend)
+{
+    MtlxNodeMapping blackbody;
+    blackbody.target = "cycles_blackbody";
+    blackbody.inputs["temperature"] = renamed("temperature");
+    blackbody.inputs["temperature"].approximate = true;
+    blackbody.outputs["out"] = "color";
+    backend.map("ND_blackbody", blackbody);
 }
 
 void
@@ -509,10 +544,13 @@ buildCyclesBackend(bool directSurfaces,
     std::shared_ptr<MtlxBackend> backend = std::make_shared<MtlxBackend>(kMtlxCyclesContext);
     mapConstants(*backend);
     mapMultiplies(*backend);
+    mapBlackbody(*backend);
     mapMtlxCyclesMath(*backend);
     mapMtlxCyclesColour(*backend);
     mapMtlxCyclesGeometry(*backend);
     mapMtlxCyclesClosures(*backend);
+    // The blur nodegraphs reduce to their input, which would translate as a silent no-op.
+    backend->reject("blur");
     if (directSurfaces) {
         mapMtlxCyclesSurfaces(*backend);
     }

@@ -357,14 +357,25 @@ expandTransformSpace(MtlxExpansion& e,
     return m.finish(mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "transform", std::move(node), "vector")));
 }
 
+// A matrix is a constant on the node itself or on the constant matrix node it is connected to.
 bool
-readMatrix(const MtlxNode& source,
+readMatrix(const MtlxExpansion& e,
            const char* input,
            int dim,
            double out[4][4])
 {
-    const auto found = source.parameters.find(input);
-    if (source.connections.count(input) || found == source.parameters.end()) {
+    const MtlxNode& source = e.source();
+    const MtlxNode* holder = &source;
+    const auto connection = source.connections.find(input);
+    if (connection != source.connections.end()) {
+        holder = e.nativeNode(connection->second.node);
+        if (!holder || !holder->foldedOnly) {
+            return false;
+        }
+    }
+    const char* const name = connection != source.connections.end() ? "value" : input;
+    const auto found = holder->parameters.find(name);
+    if (found == holder->parameters.end()) {
         return false;
     }
     const VtValue& value = found->second.value;
@@ -401,7 +412,7 @@ expandTransformMatrix(MtlxExpansion& e,
     Math m(e);
     const Kind kind = width == 2 ? Kind::Vector2 : Kind::Vector3;
     double mat[4][4];
-    if (!readMatrix(e.source(), "mat", dim, mat)) {
+    if (!readMatrix(e, "mat", dim, mat)) {
         return e.fail("the matrix is connected or not a constant; a matrix has no native form");
     }
     const Value v = m.in("in", width == 4 ? Kind::Vector4 : kind);
@@ -776,6 +787,22 @@ buildExpansion(const Signature& s,
     return nullptr;
 }
 
+// A matrix has no native socket, so the constant stays on a node that only the transforms reading it
+// look at and that does not reach the result.
+bool
+expandConstantMatrix(MtlxExpansion& e)
+{
+    const auto found = e.source().parameters.find("value");
+    if (found == e.source().parameters.end()) {
+        return e.fail("the constant matrix has no value");
+    }
+    MtlxNode carrier = mtlxCyclesNode("matrix_constant");
+    carrier.foldedOnly = true;
+    carrier.parameters["value"] = found->second;
+    e.setOutput("out", mtlxCyclesEmit(e, "", std::move(carrier), "out"));
+    return true;
+}
+
 std::vector<Entry>
 enumerate()
 {
@@ -819,6 +846,11 @@ enumerate()
 void
 mapMtlxCyclesMath(MtlxBackend& backend)
 {
+    for (const char* name : { "ND_constant_matrix33", "ND_constant_matrix44" }) {
+        MtlxNodeMapping constantMatrix;
+        constantMatrix.expand = expandConstantMatrix;
+        backend.map(name, std::move(constantMatrix));
+    }
     for (Entry& entry : enumerate()) {
         if (!entry.expand || backend.mapping(entry.name)) {
             continue;

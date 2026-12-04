@@ -26,11 +26,15 @@
 #include "Global/Macros.h"
 
 #include <cstdio>
+#include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
+
+#include <QCoreApplication>
 
 #include "BaseTest.h"
 
@@ -295,6 +299,39 @@ TEST_F(GraphOpApplyTest, SetInputRenameAndNodeUi)
     clear.color.emplace(std::nullopt);
     expectAllApplied(apply({ clear }));
     EXPECT_FALSE(blur->hasUserColor());
+}
+
+// While a node renders its input edits are queued. An operation undoing a queued one must undo
+// it, or the input becomes the queued one once the render ends while the peer that sent both
+// keeps the first.
+TEST_F(GraphOpApplyTest, SetInputUndoingAQueuedEditLeavesTheInputAsItWas)
+{
+    NodePtr a = createIn(PLUGINID_NATRON_CONSTANT, project());
+    NodePtr b = createIn(PLUGINID_NATRON_CONSTANT, project());
+    NodePtr blur = createIn(PLUGINID_NATRON_BLUR, project());
+    ASSERT_NE(a, nullptr);
+    ASSERT_NE(b, nullptr);
+    ASSERT_NE(blur, nullptr);
+    ASSERT_TRUE(blur->connectInput(a, 0));
+    const std::string label = blur->getInputLabel(0);
+
+    std::unique_ptr<RenderingFlagSetter> rendering(new RenderingFlagSetter(blur));
+    expectAllApplied(apply({ SetInputOp { blur->getNodeId(), label, b->getNodeId() } }));
+    EXPECT_EQ(blur->getRealInput(0), a) << "the edit is queued while the node renders";
+    EXPECT_EQ(blur->getRealGuiInput(0), b);
+    std::map<std::string, std::string> names;
+    blur->getInputNames(names);
+    EXPECT_EQ(names[label], b->getScriptName()) << "the project is saved with the queued input";
+
+    expectAllApplied(apply({ SetInputOp { blur->getNodeId(), label, a->getNodeId() } }));
+    EXPECT_EQ(blur->getRealGuiInput(0), a);
+
+    // Ended off the main thread, as render threads end it, so the dequeue is posted.
+    std::thread worker([&rendering]() { rendering.reset(); });
+    worker.join();
+    QCoreApplication::processEvents();
+    EXPECT_EQ(blur->getRealInput(0), a);
+    EXPECT_EQ(blur->getRealGuiInput(0), a);
 }
 
 TEST_F(GraphOpApplyTest, ApplyingTheDiffBackRestoresTheSnapshot)

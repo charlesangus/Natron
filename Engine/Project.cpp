@@ -647,7 +647,12 @@ Project::loadProjectInternal(const QString& path,
         throw std::runtime_error(e.what());
     }
 
-    return restoreFromBundle(*bundle, path, name, filePath, isAutoSave, isUntitledAutosave, true, true, mustSave);
+    const bool restored = restoreFromBundle(*bundle, path, name, filePath, isAutoSave, isUntitledAutosave, true, true, mustSave);
+    // An opened project keeps its format whatever Read is made in it, also when it is then hosted
+    // in a live session.
+    _imp->formatEdited->setValue(true);
+
+    return restored;
 } // Project::loadProjectInternal
 
 bool
@@ -785,6 +790,12 @@ Project::loadProjectFromBundleBytes(std::span<const std::byte> bytes,
             // A live session's copy loads from bytes, and an edit made while loading is not
             // recorded, so it would never reach the other peers.
             loadedOk = restoreFromBundle(*bundle, path, name, QString(), false, false, false, false, &mustSave);
+            {
+                // The copy's Format Edited, as the host's project has it, says whether a Read
+                // made here sets the project format.
+                QMutexLocker f(&_imp->formatMutex);
+                _imp->autoSetProjectFormat = appPTR->getCurrentSettings()->isAutoProjectFormatEnabled();
+            }
             QMutexLocker k(&_imp->projectLock);
             _imp->loadedFromFolder = false;
             // Without a path, saving the copy under name alone would write into the working
@@ -2019,6 +2030,16 @@ Project::initializeKnobs()
     _imp->addFormatKnob = AppManager::createKnob<KnobButton>( this, tr("New Format...") );
     _imp->addFormatKnob->setName("newFormat");
     page->addKnob(_imp->addFormatKnob);
+
+    // Part of the project rather than of one process, so that in a live session the first Read
+    // made by anyone sets the format, and no Read after it.
+    _imp->formatEdited = AppManager::createKnob<KnobBool>(this, tr("Format Edited"));
+    _imp->formatEdited->setName("formatEdited");
+    _imp->formatEdited->setDefaultValue(false);
+    _imp->formatEdited->setAnimationEnabled(false);
+    _imp->formatEdited->setSecretByDefault(true);
+    _imp->formatEdited->setEvaluateOnChange(false);
+    page->addKnob(_imp->formatEdited);
 
     _imp->previewMode = AppManager::createKnob<KnobBool>( this, tr("Auto Previews") );
     _imp->previewMode->setName("autoPreviews");
@@ -3377,6 +3398,11 @@ Project::onKnobValueChanged(KnobI* knob,
         shouldAutoSave = true;
     } else if ( knob == _imp->formatKnob.get() ) {
         int index = _imp->formatKnob->getValue();
+        // A replayed edit brings the flag as an operation of its own.
+        if (!GraphEditRecorder::isSuppressed() && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh)) {
+            const bool atDefault = (index == _imp->formatKnob->getDefaultValue(0));
+            _imp->formatEdited->setValue((reason != eValueChangedReasonRestoreDefault) || !atDefault);
+        }
         Format frmt;
         bool found = _imp->findFormat(index, &frmt);
         NodesList nodes;
@@ -3943,6 +3969,9 @@ Project::setAutoSetProjectFormatEnabled(bool enabled)
     QMutexLocker l(&_imp->formatMutex);
 
     _imp->autoSetProjectFormat = enabled;
+    if (enabled) {
+        _imp->formatEdited->setValue(false);
+    }
 }
 
 void
@@ -3958,8 +3987,9 @@ Project::setOrAddProjectFormat(const Format & frmt,
     {
         QMutexLocker l(&_imp->formatMutex);
 
-        if (_imp->autoSetProjectFormat) {
+        if (_imp->autoSetProjectFormat && !_imp->formatEdited->getValue()) {
             _imp->autoSetProjectFormat = false;
+            _imp->formatEdited->setValue(true);
             dispW = frmt;
 
             Format df = appPTR->findExistingFormat( dispW.width(), dispW.height(), dispW.getPixelAspectRatio() );

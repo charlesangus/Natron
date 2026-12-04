@@ -336,7 +336,10 @@ private:
         if (inputNb < 0) {
             return OpResult::invalid(node->getScriptName() + " has no input \"" + op.inputLabel + "\"");
         }
-        const NodePtr previous = node->getRealInput(inputNb);
+        // While the node renders an input edit is queued: only the gui input changes until the
+        // render ends, when it replaces the input. Comparing with the input would take an edit
+        // undoing a queued one for no change, and the dequeue would then apply the queued one.
+        const NodePtr previous = node->getRealGuiInput(inputNb);
         // The edit that recorded this operation changed the input where it was made, which set
         // the input's mask switch there. Here the input may already be as the operation says,
         // under a switch a node serialization restored for other inputs.

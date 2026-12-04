@@ -225,6 +225,26 @@ projectDataOp(const Project& project)
     return op;
 }
 
+// A knob's value even at its default: a peer applying no value resets the knob to its own
+// default, which may differ, as one taken from the project format, the frame range or the input's
+// region of definition when the knob was made, or from preferences.
+std::optional<Serialization::KnobSerialization>
+knobValue(KnobI& knob,
+          bool alwaysSaved)
+{
+    Serialization::KnobSerialization value;
+    bool saved;
+    {
+        AllKnobValuesSerializationScope allValues;
+        saved = knob.toSerialization(&value);
+    }
+    if (!saved && !alwaysSaved) {
+        return std::nullopt;
+    }
+
+    return value;
+}
+
 // What the project document holds for knob: Project::toSerialization's rule.
 std::optional<Serialization::KnobSerialization>
 projectKnobValue(KnobI& knob)
@@ -233,13 +253,8 @@ projectKnobValue(KnobI& knob)
     for (int d = 0; !saved && d < knob.getDimension(); ++d) {
         saved = (bool)knob.getLinkGroup(d);
     }
-    if (!saved && !knob.hasModificationsForSerialization()) {
-        return std::nullopt;
-    }
-    Serialization::KnobSerialization value;
-    knob.toSerialization(&value);
 
-    return value;
+    return knobValue(knob, saved);
 }
 
 } // anon namespace
@@ -367,10 +382,7 @@ struct GraphEditRecorder::Implementation {
             Serialization::SetKnobOp op;
             op.nodeId = node->getNodeId();
             op.knobName = knob->getName();
-            Serialization::KnobSerialization value;
-            if (knob->toSerialization(&value)) {
-                op.value = value;
-            }
+            op.value = knobValue(*knob, false);
 
             return Serialization::GraphOp(op);
         }
@@ -472,7 +484,11 @@ struct GraphEditRecorder::Implementation {
                 NodePtr parent = mainInstance ? mainInstance : enclosingGroupNode(*node);
                 create.parentId = parent ? parent->getNodeId() : std::string();
                 create.node = std::make_shared<Serialization::NodeSerialization>();
-                node->toSerialization(create.node.get());
+                {
+                    // As for a knob set, the peer making the node gives its knobs defaults of its own.
+                    AllKnobValuesSerializationScope allValues;
+                    node->toSerialization(create.node.get());
+                }
                 ops.push_back(Serialization::GraphOp(create));
             }
             for (const NodePtr& node : noted) {

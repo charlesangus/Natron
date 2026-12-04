@@ -54,7 +54,9 @@
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/Format.h"
 #include "Engine/GraphEditRecorder.h"
 #include "Engine/Knob.h"
 #include "Engine/KnobTypes.h"
@@ -67,6 +69,7 @@
 #include "Engine/Nodes/Filter/Blur.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Project.h"
+#include "Engine/Settings.h"
 
 #include "Serialization/Session/SessionProtocol.h"
 
@@ -466,6 +469,69 @@ TEST_F(LiveSessionProjectTest, LoadingFromBytesEqualsLoadingTheFile)
     // Without a path, the copy has no file of its own to save to.
     EXPECT_FALSE(_app->getProject()->hasProjectBeenSavedByUser());
     EXPECT_TRUE(_app->getProject()->getProjectPath().isEmpty());
+}
+
+namespace {
+bool
+formatEdited(const ProjectPtr& project)
+{
+    KnobBoolPtr edited = std::dynamic_pointer_cast<KnobBool>(project->getKnobByName("formatEdited"));
+
+    return edited && edited->getValue();
+}
+
+std::string
+projectFormatSize(const ProjectPtr& project)
+{
+    Format format;
+    project->getProjectDefaultFormat(&format);
+
+    return std::to_string(format.width()) + "x" + std::to_string(format.height());
+}
+} // namespace
+
+// A joiner's copy loads from bytes: its first Read sets the project format as the host's would,
+// unless a Read or a user already set the host's.
+TEST_F(LiveSessionProjectTest, ACopyFromBytesSetsTheFormatFromItsFirstReadUnlessTheHostsWasSet)
+{
+    ASSERT_TRUE(appPTR->getCurrentSettings()->isAutoProjectFormatEnabled());
+    ProjectPtr project = _app->getProject();
+    buildComp();
+    ASSERT_FALSE(formatEdited(project));
+    const std::vector<std::byte> unset = LiveSession::projectBundleBytes(project);
+    QString error;
+    ASSERT_TRUE(project->loadProjectFromBundleBytes(unset, QString(), QString::fromUtf8("live-session.ntpz"), &error)) << error.toStdString();
+    EXPECT_FALSE(formatEdited(project));
+
+    project->setOrAddProjectFormat(Format(0, 0, 123, 45, "firstRead", 1.));
+    EXPECT_EQ(projectFormatSize(project), "123x45");
+    EXPECT_TRUE(formatEdited(project));
+    project->setOrAddProjectFormat(Format(0, 0, 77, 33, "secondRead", 1.));
+    EXPECT_EQ(projectFormatSize(project), "123x45");
+
+    const std::vector<std::byte> set = LiveSession::projectBundleBytes(project);
+    ASSERT_TRUE(project->loadProjectFromBundleBytes(set, QString(), QString::fromUtf8("live-session.ntpz"), &error)) << error.toStdString();
+    EXPECT_TRUE(formatEdited(project));
+    project->setOrAddProjectFormat(Format(0, 0, 61, 29, "copysFirstRead", 1.));
+    EXPECT_EQ(projectFormatSize(project), "123x45");
+}
+
+// An opened project keeps its format, also for the joiners of a session it is hosted in.
+TEST_F(LiveSessionProjectTest, AnOpenedProjectKeepsItsFormatForItsCopies)
+{
+    ProjectPtr project = _app->getProject();
+    buildComp();
+    const std::string before = projectFormatSize(project);
+    const QString filePath = saveComp();
+    ASSERT_NE(_app->loadProject(filePath.toStdString()), nullptr);
+    project = _app->getProject();
+    EXPECT_TRUE(formatEdited(project));
+
+    const std::vector<std::byte> hosted = LiveSession::projectBundleBytes(project);
+    QString error;
+    ASSERT_TRUE(project->loadProjectFromBundleBytes(hosted, QString(), QString::fromUtf8("live-session.ntpz"), &error)) << error.toStdString();
+    project->setOrAddProjectFormat(Format(0, 0, 123, 45, "firstRead", 1.));
+    EXPECT_EQ(projectFormatSize(project), before);
 }
 
 TEST_F(LiveSessionProjectTest, AClientSaveSavesTheHostFile)

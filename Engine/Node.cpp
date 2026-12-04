@@ -387,6 +387,7 @@ Node::Node(const AppInstancePtr& app,
     if (plugin && plugin->getPluginID().startsWith(QLatin1String("com.FXHOME.HitFilm"))) {
         _imp->requiresGLFinishBeforeRender = true;
     }
+    _imp->setsProjectFormatFromReads = !GraphEditRecorder::isSuppressed();
 }
 
 bool
@@ -399,6 +400,12 @@ bool
 Node::isPartOfProject() const
 {
     return _imp->isPartOfProject;
+}
+
+bool
+Node::setsProjectFormatFromReads() const
+{
+    return _imp->isPartOfProject && _imp->setsProjectFormatFromReads;
 }
 
 void
@@ -8711,6 +8718,10 @@ void
 Node::onFileNameParameterChanged(KnobI* fileKnob)
 {
     if (_imp->effect->isReader()) {
+        // Every peer renders the reader, and formats added in a different order on each would
+        // number the project's formats differently: only where the file was set does a render
+        // add or set the project format, which is recorded for the others.
+        _imp->setsProjectFormatFromReads = !GraphEditRecorder::isSuppressed();
         // Replaying an edit, as a live session does another peer's, must not set the range again:
         // where the edit was made, setting it was recorded too. A reader out of the project, such
         // as a file dialog's preview, is no Read of the project.

@@ -268,6 +268,62 @@ TEST_F(GraphEditRecorderTest, CreateGivesOneCreateNodeWithTheNodeId)
     EXPECT_EQ(create->node->pluginID, std::string(PLUGINID_NATRON_BLUR));
 }
 
+// A peer applying an op without a value would give the knob its own default, which can differ
+// from this one when it comes from the project format or the node's input.
+TEST_F(GraphEditRecorderTest, CreateCarriesKnobsAtTheirDefault)
+{
+    startRecording();
+    NodePtr blur = createIn(PLUGINID_NATRON_BLUR, project());
+    ASSERT_NE(blur, nullptr);
+
+    const std::vector<GraphOp> ops = take();
+    ASSERT_EQ(ops.size(), 1u);
+    const CreateNodeOp* create = std::get_if<CreateNodeOp>(&ops.front());
+    ASSERT_NE(create, nullptr);
+    ASSERT_NE(create->node, nullptr);
+    bool carriesSize = false;
+    for (const KnobSerialization& knob : create->node->knobs) {
+        carriesSize = carriesSize || knob.name == kBlurParamSize;
+    }
+    EXPECT_TRUE(carriesSize);
+}
+
+TEST_F(GraphEditRecorderTest, ResetToDefaultCarriesTheValue)
+{
+    NodePtr blur = createIn(PLUGINID_NATRON_BLUR, project());
+    ASSERT_NE(blur, nullptr);
+    KnobDoublePtr size = blurSize(blur);
+    size->setValue(5., ViewSpec::all(), 0);
+    size->setValue(5., ViewSpec::all(), 1);
+    startRecording();
+
+    size->resetToDefaultValue(0);
+    size->resetToDefaultValue(1);
+    const std::vector<GraphOp> ops = take();
+    expectOneKnobOp(ops, blur, kBlurParamSize);
+    ASSERT_EQ(ops.size(), 1u);
+    const SetKnobOp& op = std::get<SetKnobOp>(ops.front());
+    ASSERT_TRUE(op.value.has_value());
+    EXPECT_EQ(op.value->name, std::string(kBlurParamSize));
+}
+
+// Every peer renders a reader; only the peer that made it adds its format to the project, and the
+// others get that format as a recorded edit, so all number the project's formats alike.
+TEST_F(GraphEditRecorderTest, OnlyNodesMadeHereSetTheProjectFormatFromReads)
+{
+    NodePtr local = createIn(PLUGINID_NATRON_BLUR, project());
+    ASSERT_NE(local, nullptr);
+    EXPECT_TRUE(local->setsProjectFormatFromReads());
+
+    NodePtr replayed;
+    {
+        GraphEditRecorder::Suppress suppress;
+        replayed = createIn(PLUGINID_NATRON_BLUR, project());
+    }
+    ASSERT_NE(replayed, nullptr);
+    EXPECT_FALSE(replayed->setsProjectFormatFromReads());
+}
+
 TEST_F(GraphEditRecorderTest, CreateInsideAGroupNamesTheGroup)
 {
     NodePtr group = createIn(PLUGINID_NATRON_GROUP, project());

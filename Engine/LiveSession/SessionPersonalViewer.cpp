@@ -190,7 +190,7 @@ namespace {
         if (wiring) {
             const int nInputs = std::min(wiring->getNInputs(), viewer->getNInputs());
             for (int i = 0; i < nInputs; ++i) {
-                if (NodePtr source = wiring->getRealInput(i)) {
+                if (NodePtr source = wiring->getRealGuiInput(i)) {
                     viewer->connectInput(source, i);
                 }
             }

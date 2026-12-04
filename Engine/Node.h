@@ -179,6 +179,8 @@ public:
      **/
     bool isPartOfProject() const;
 
+    bool setsProjectFormatFromReads() const;
+
     const Plugin* getPlugin() const;
 
     /**

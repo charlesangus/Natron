@@ -126,6 +126,7 @@ public:
     KnobIntPtr frameRange;
     KnobBoolPtr lockFrameRange;
     KnobBoolPtr frameRangeEdited;
+    KnobBoolPtr formatEdited;
     KnobStringPtr natronVersion;
     KnobStringPtr originalAuthorName, lastAuthorName;
     KnobStringPtr projectCreationDate;

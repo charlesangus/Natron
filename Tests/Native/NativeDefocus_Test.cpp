@@ -543,8 +543,16 @@ TEST_F(NativeDefocusTest, ApertureMapShapesTheKernel)
             mostOther = std::max(mostOther, std::max(std::fabs((double)pixelAt(redPlane, x, y, 1)), std::fabs((double)pixelAt(redPlane, x, y, 2))));
         }
     }
+    // The red kernel is the open map's plain disc; alpha reads the mean, a textured kernel, which is
+    // rounded to levels of 1/kTextureLevels of its peak.
+    double peak = 0.;
+    for (int dy = -9; dy <= 9; ++dy) {
+        for (int dx = -9; dx <= 9; ++dx) {
+            peak = std::max(peak, (double)disc.at(dx, dy));
+        }
+    }
     EXPECT_LE(worstRed, 1e-6);
-    EXPECT_LE(worstAlpha, 1e-6);
+    EXPECT_LE(worstAlpha, peak / BokehKernel::kTextureLevels);
     EXPECT_EQ(0., mostOther);
 }
 

@@ -1070,13 +1070,13 @@ readFrontFilterImage(EffectInstance& effect,
     const int size = BokehApertureMap::kSize;
     const double longer = (double)std::max(width, height);
     std::vector<float> plane((std::size_t)size * size, 1.f);
+    // What the image itself passes: the clear surround of a smaller or non-square image does not count.
     double total = 0.;
     for (int j = 0; j < size; ++j) {
         const double py = ((j + 0.5) / size - 0.5) * longer + 0.5 * height;
         for (int i = 0; i < size; ++i) {
             const double px = ((i + 0.5) / size - 0.5) * longer + 0.5 * width;
             if ((px < 0.) || (px >= width) || (py < 0.) || (py >= height)) {
-                total += 1.;
                 continue;
             }
             const double fx = std::max(0., px - 0.5);

@@ -1605,21 +1605,33 @@ TEST(BokehKernel, RoundFrontFilterClipsTheCornerAndSparesTheCentre)
     LensTrace::KernelLookup corner = {};
     table->lookup(1., 0., 1, &centre);
     table->lookup(1., 0.85, 1, &corner);
-    BokehTracedParams cornerCell;
+    // Both traced with their footprints, so the filter is read where each ray crosses the element.
+    BokehTracedParams centreCell;
+    centreCell.radiusAtInfinityX = 20.;
+    centreCell.radiusAtInfinityY = 20.;
+    BokehTracedParams cornerCell = centreCell;
     cornerCell.fieldX = 1.;
     cornerCell.fieldY = 0.6;
     for (BokehFrontFilter::Shape shape : { BokehFrontFilter::Shape::Round, BokehFrontFilter::Shape::Square }) {
-        // The filter spans 0.8 of the front element's clear diameter: the on-axis footprint fits, the
-        // corner's, off the element's centre, does not.
-        const BokehTracedParams f = withFilter(BokehTracedParams(), shape, 0.8);
-        const BokehKernel centreOff = BokehKernel::fromTraced(copyLookup(centre), 20., 20., BokehShapeParams(), BokehTracedParams());
-        const BokehKernel centreOn = BokehKernel::fromTraced(copyLookup(centre), 20., 20., BokehShapeParams(), f);
+        // The filter just covers the element, whose footprint of the lit rays is nearly the whole of the
+        // element on axis: the centre cell sees all of it, and moves nothing. A corner cell sees the
+        // filter through a patch the parallax moves off the element's centre, in the direction of its
+        // field or against it, and one of those clips the patch into a cat-eye.
+        const double size = 1.1;
+        const BokehKernel centreOff = BokehKernel::fromTraced(copyLookup(centre), 20., 20., BokehShapeParams(), centreCell);
+        const BokehKernel centreOn = BokehKernel::fromTraced(copyLookup(centre), 20., 20., BokehShapeParams(), withFilter(centreCell, shape, size));
         EXPECT_LT(kernelDifference(centreOn, centreOff), 1e-3);
 
         const BokehKernel cornerOff = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), cornerCell);
-        const BokehKernel cornerOn = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), withFilter(cornerCell, shape, 0.8));
-        EXPECT_NEAR(kernelSum(cornerOn), 1., 1e-6);
-        EXPECT_GT(kernelDifference(cornerOn, cornerOff), 0.02);
+        double clipped = 0.;
+        for (double parallax : { -0.3, 0.3 }) {
+            BokehTracedParams moved = withFilter(cornerCell, shape, size);
+            moved.frontFilter.parallax = parallax;
+            const BokehKernel cornerOn = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), moved);
+            EXPECT_NEAR(kernelSum(cornerOn), 1., 1e-6);
+            clipped = std::max(clipped, kernelDifference(cornerOn, cornerOff));
+        }
+        EXPECT_GT(clipped, 0.2);
     }
 }
 

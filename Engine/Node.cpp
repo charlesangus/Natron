@@ -5372,8 +5372,8 @@ Node::hasEffectAttached() const
 EffectInstancePtr
 Node::getEffectInstance() const
 {
-    ///Thread safe as it never changes
-    return _imp->effect;
+    // Destroying the node swaps the effect out under this mutex while render threads read it.
+    return _imp->effectForWorker();
 }
 
 namespace {

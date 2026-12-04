@@ -2064,6 +2064,9 @@ RenderScheduler::probeRenderContinuation(const FramePtr& frame,
     const FrameGraph::Task& task = frame->graph.tasks[taskIndex];
     const FrameGraph::Task& probedTask = frame->graph.tasks[probedIndex];
     const EffectInstancePtr effect = probedTask.key.node->getEffectInstance();
+    if (!effect) {
+        return ProbeOutcome::Failed;
+    }
     AppTLS::FrameContextScope scope(frame->context.get(), budget, runnablePriorityOf(frame->priority), true);
     EffectInstance::RenderContinuation probed;
     bool hasContinuation = false;

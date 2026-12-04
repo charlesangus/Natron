@@ -59,6 +59,10 @@ set(_natron_long_suite_timeouts
     # About 330 Cycles cards in the curated sweep, estimated at one to two seconds each; the full
     # sweep (NATRON_MTLX_PARITY_FULL=1) is about twice that.
     MtlxParityCyclesTest 1800
+    # Debug: about 50 s alone and past 300 s beside other suites, one Cycles render per family.
+    USDRenderCyclesMtlxMathTest 900
+    # Debug: about 105 s alone.
+    USDRenderCyclesMtlxSurfacesTest 900
 )
 
 set(_natron_long_suites "")

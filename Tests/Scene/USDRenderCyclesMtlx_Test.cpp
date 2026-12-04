@@ -368,7 +368,8 @@ protected:
     bool renderMaterial(const std::string& document,
                         std::vector<float>* rgba,
                         NodePtr* render,
-                        const std::function<void()>& beforeRender = std::function<void()>())
+                        const std::function<void()>& beforeRender = std::function<void()>(),
+                        bool keepCaches = false)
     {
         HydraRender::releaseAllCpuEngines();
         const QString dir = _dir.path();
@@ -436,7 +437,7 @@ protected:
         if (beforeRender) {
             beforeRender();
         }
-        if (!renderNodePlanesDirect(*render, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error)) {
+        if (!renderNodePlanesDirect(*render, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error, !keepCaches)) {
             ADD_FAILURE() << error;
 
             return false;
@@ -928,6 +929,7 @@ TEST_F(USDRenderCyclesMtlxGeometryTest, ANatronImageRendersThroughImageTexture)
     if (!CyclesTestUtils::cyclesOrSkip()) {
         return;
     }
+    // Caches are kept through the render: bypassing them empties the live texture store first.
     const int size = 8;
     std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(size, size);
     ASSERT_TRUE(bool(buffer));
@@ -947,7 +949,7 @@ TEST_F(USDRenderCyclesMtlxGeometryTest, ANatronImageRendersThroughImageTexture)
                 "  </image>\n";
     std::vector<float> rgba;
     NodePtr render;
-    ASSERT_TRUE(renderMaterial(emissiveDocument(nodes, "    <input name=\"emission_color\" type=\"color3\" nodename=\"Tex\" />\n"), &rgba, &render, [&uri, &buffer]() { LiveTextureStore::instance().insert(uri, buffer); }));
+    ASSERT_TRUE(renderMaterial(emissiveDocument(nodes, "    <input name=\"emission_color\" type=\"color3\" nodename=\"Tex\" />\n"), &rgba, &render, [&uri, &buffer]() { LiveTextureStore::instance().insert(uri, buffer); }, true /*keepCaches*/));
     // Bilinear between texel centres: the colour is (8t - 1/2) / 7 along each axis.
     for (int p : { 13, 16, 19 }) {
         const float* pixel = &rgba[4 * pixelIndex(p, p)];

@@ -39,6 +39,7 @@
 
 #include "NativeParity.h"
 
+#include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/CheckerBoard.h"
 #include "Engine/Nodes/Generator/Radial.h"
@@ -46,6 +47,8 @@
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/RectI.h"
+#include "Engine/RenderScale.h"
+#include "Engine/ViewIdx.h"
 
 // A miniature of the GUI scene that pushes a source's colours out of a Radial matte read as its alpha,
 // and a brute-force EdgePush to judge the node against.
@@ -209,6 +212,60 @@ brute(const RectI& extent,
             (*checkable)[i] = uniform;
         }
     }
+}
+
+// The pixels the node outputs: its region of definition. Pixels of the format outside it are 0, which
+// the reference does not model, so every render and the reference cover exactly this rectangle, and the
+// source must have the same one.
+inline RectI
+nodeExtent(const NodePtr& node,
+           const NodePtr& source,
+           double time)
+{
+    const auto pixelRoD = [time](const NodePtr& n) {
+        EffectInstancePtr effect = n->getEffectInstance();
+        RectD rod;
+        const StatusEnum stat = effect->getRegionOfDefinition(effect->getRenderHash(), time, RenderScale::identity, ViewIdx(0), &rod);
+        EXPECT_NE(eStatusFailed, stat);
+
+        return rod.toPixelEnclosing(0, 1.);
+    };
+    const RectI extent = pixelRoD(node);
+    EXPECT_EQ(pixelRoD(source), extent);
+
+    return extent;
+}
+
+struct Comparison {
+    std::size_t compared = 0;
+    std::size_t mismatches = 0;
+    std::vector<std::string> firstMismatches;
+};
+
+// Compares `actual` with `expected` at the pixels `checkable` selects, to within 1e-4.
+inline Comparison
+compare(const RectI& extent,
+        const std::vector<float>& expected,
+        const std::vector<char>& checkable,
+        const std::vector<float>& actual)
+{
+    Comparison result;
+    for (std::size_t i = 0; i < checkable.size(); ++i) {
+        if (!checkable[i]) {
+            continue;
+        }
+        ++result.compared;
+        for (int c = 0; c < 4; ++c) {
+            if (std::fabs(expected[i * 4 + c] - actual[i * 4 + c]) > 1e-4f) {
+                if (++result.mismatches <= 8) {
+                    result.firstMismatches.push_back("pixel (" + std::to_string(extent.x1 + (int)(i % extent.width())) + "," + std::to_string(extent.y1 + (int)(i / extent.width())) + ") channel " + std::to_string(c) + ": expected " + std::to_string(expected[i * 4 + c]) + ", got " + std::to_string(actual[i * 4 + c]));
+                }
+                break;
+            }
+        }
+    }
+
+    return result;
 }
 
 } // namespace EdgePushReference

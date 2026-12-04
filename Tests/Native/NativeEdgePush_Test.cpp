@@ -529,8 +529,7 @@ TEST_F(NativeEdgePushTest, MatteAlphaMatchesBruteForceNearestSeed)
     connectNodes(scene.matte, node, kEdgePushInputMatte, true);
     ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
 
-    const RectI extent = pixelRoD(node);
-    ASSERT_EQ(pixelRoD(scene.source), extent);
+    const RectI extent = EdgePushReference::nodeExtent(node, scene.source, kTime);
     RenderedPlane source, matte, out;
     ASSERT_TRUE(renderRGBA(scene.source, extent, &source));
     ASSERT_TRUE(renderRGBA(scene.matte, extent, &matte));
@@ -542,9 +541,7 @@ TEST_F(NativeEdgePushTest, MatteAlphaMatchesBruteForceNearestSeed)
     const std::size_t n = (std::size_t)extent.area();
     std::size_t solid = 0;
     std::size_t outside = 0;
-    std::size_t compared = 0;
     std::size_t farCompared = 0;
-    std::size_t mismatches = 0;
     const int width = extent.width();
     std::vector<int> solidAt;
     for (std::size_t i = 0; i < n; ++i) {
@@ -560,7 +557,6 @@ TEST_F(NativeEdgePushTest, MatteAlphaMatchesBruteForceNearestSeed)
         if (!checkable[i]) {
             continue;
         }
-        ++compared;
         if (!isSolid) {
             bool far = true;
             for (const int s : solidAt) {
@@ -573,21 +569,18 @@ TEST_F(NativeEdgePushTest, MatteAlphaMatchesBruteForceNearestSeed)
             }
             farCompared += far ? 1 : 0;
         }
-        for (int c = 0; c < 4; ++c) {
-            if (std::fabs(expected[i * 4 + c] - out.pixels[i * 4 + c]) > 1e-4f) {
-                if (++mismatches <= 8) {
-                    ADD_FAILURE() << "pixel (" << (extent.x1 + (int)(i % extent.width())) << "," << (extent.y1 + (int)(i / extent.width())) << ") channel " << c << ": expected " << expected[i * 4 + c] << ", got " << out.pixels[i * 4 + c] << (isSolid ? " (solid)" : " (pushed)");
-                }
-                break;
-            }
-        }
     }
+    const EdgePushReference::Comparison comparison = EdgePushReference::compare(extent, expected, checkable, out.pixels);
+    for (const std::string& message : comparison.firstMismatches) {
+        ADD_FAILURE() << message;
+    }
+    const std::size_t mismatches = comparison.mismatches;
     EXPECT_GT(solid, (std::size_t)100) << "the matte holds pixels";
     EXPECT_GT(outside, (std::size_t)1000) << "the matte leaves pixels to fill";
     // A pixel is unchecked wherever the nearest seed's colour changes within the seam blur's reach,
     // which the checker's 8-pixel squares make it do around most of the matte, so only a share of the
     // pixels outside is checked; require a tenth, and some of those far from the matte.
-    EXPECT_GT(compared, solid + outside / 10) << "pixels outside the matte are checked";
+    EXPECT_GT(comparison.compared, solid + outside / 10) << "pixels outside the matte are checked";
     EXPECT_GT(farCompared, (std::size_t)50) << "pixels at least 16 pixels from the matte are checked";
     EXPECT_EQ((std::size_t)0, mismatches);
 }

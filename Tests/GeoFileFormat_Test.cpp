@@ -704,7 +704,8 @@ TEST(GeoFileFormat, PackedDetailReferenceOutOfRangeFails)
         const std::vector<unsigned char> bytes = geoFileEncode(b.finish());
         expectFileError(bytes, "detail record");
         expectFileError(bytes, "packed geometry primitive");
-        expectFileError(bytes, "(1-based) but the embedded detail table has 1 entries");
+        expectFileError(bytes, ("packedDetail reference " + std::to_string(bad) + " (1-based)").c_str());
+        expectFileError(bytes, "but the embedded detail table has 0 entries");
     }
 }
 

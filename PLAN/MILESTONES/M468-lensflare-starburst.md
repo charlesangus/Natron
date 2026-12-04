@@ -36,7 +36,7 @@ Add the diffraction starburst to LensFlare: the Fraunhofer far field of the star
   - size: M
 
 
-- [ ] M468.P1.T4 — Starburst goldens and docs
+- [x] M468.P1.T4 — Starburst goldens and docs
   - files: `Tests/Native/goldens/LensFlare/` (starburst crops), `Engine/Nodes/Generator/docs/LensFlare.md`, `docs/lensflare/controls-audit.md`
   - approach: Goldens for the default starburst, a dusty aperture with parallax, and scale with f-stop on. Document the starburst controls; fill the audit's starburst rows.
   - verify: `ctest -R "LensFlareStarburst|NativeLensFlare"` passes; the audit has no MISSING starburst rows.

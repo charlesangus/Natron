@@ -773,8 +773,9 @@ UtilityRenderDelegate::CreateBprim(const TfToken& typeId,
                                    const SdfPath& bprimId)
 {
     if (typeId == HdPrimTypeTokens->renderBuffer) {
-        // Hydra's task controller names the buffer of an AOV "aov_<name>".
-        if (bprimId.GetName() == "aov_deep") {
+        // The task controller names the buffer of an AOV "aov_<name>", and its scene-index form names it "<name>".
+        const std::string& bufferName = bprimId.GetName();
+        if ((bufferName == "aov_deep") || (bufferName == "deep")) {
             return new UtilityDeepBuffer(bprimId);
         }
 

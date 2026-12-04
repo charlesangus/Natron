@@ -315,6 +315,26 @@ UtilityDeepBuffer::frameDrawn()
     _ready = !_storage.empty();
 }
 
+std::string
+UtilityDeepBuffer::describeState() const
+{
+    const std::lock_guard<std::mutex> l(_mutex);
+
+    resolveLocked();
+    if (_resolved) {
+        return std::string();
+    }
+    const std::string size = std::to_string(_width) + "x" + std::to_string(_height);
+    if (!_bins.data) {
+        return "the deep buffer (" + size + ") was never given a frame to draw into";
+    }
+    if (!_ready) {
+        return "the deep buffer (" + size + ") was never marked drawn, or was cleared or restarted after the draw";
+    }
+
+    return "the deep buffer (" + size + ") was drawn but resolved to no samples";
+}
+
 std::size_t
 UtilityDeepBuffer::binFloatsPerPixel() const
 {

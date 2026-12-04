@@ -143,6 +143,9 @@ public:
     // The frame has drawn all its fragments: Resolve() may build the samples.
     void frameDrawn();
 
+    // Why GetResource() has nothing, or "" when it has the samples; for the error of a deep frame that gave none.
+    std::string describeState() const;
+
     // The floats of each pixel of the bins: what a reader that counts the bins' memory has to know.
     std::size_t binFloatsPerPixel() const;
 

@@ -3019,7 +3019,12 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
             }
         }
 
-        return fail(tr("%1 does not render deep data; choose a renderer that does or set Output to Image.").arg(QString::fromStdString(rendererName)).toStdString());
+        QString message = tr("%1 does not render deep data; choose a renderer that does or set Output to Image.").arg(QString::fromStdString(rendererName));
+        if (!result.deepFailure.empty()) {
+            message += QString::fromUtf8(" (") + QString::fromStdString(result.deepFailure) + QString::fromUtf8(")");
+        }
+
+        return fail(message.toStdString());
     }
 
     std::vector<std::pair<std::string, std::string>> plan;

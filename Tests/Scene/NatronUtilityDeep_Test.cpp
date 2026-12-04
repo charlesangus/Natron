@@ -225,7 +225,7 @@ protected:
         }
         _registry.reset(new gpu::GpuKernelRegistry(*_device));
         _pool.reset(new gpu::GpuBufferPool(*_device));
-        _gpu.reset(new WavefrontGpu(*_registry, *_pool));
+        _gpu.reset(new WavefrontGpu(*_registry, *_pool, std::make_shared<int>(0)));
         _available = true;
 #else
         std::printf("[  SKIPPED ] Natron was built without the Vulkan backend, so there is no GPU executor\n");

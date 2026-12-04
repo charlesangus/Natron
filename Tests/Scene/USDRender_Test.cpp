@@ -3401,7 +3401,12 @@ protected:
         EffectInstance::RenderDeepRoIArgs args(1., RenderScale::identity, 0, ViewIdx(0), false, RectI(0, 0, kWidth, kHeight), RectD(), 0, 1.);
         const bool ok = node->getEffectInstance()->renderDeepRoI(args, image) == EffectInstance::eRenderRoIRetCodeOk;
 
-        EXPECT_TRUE(ok);
+        QString message;
+        int messageType = 0;
+        if (!ok && node->hasPersistentMessage()) {
+            node->getPersistentMessage(&message, &messageType, false);
+        }
+        EXPECT_TRUE(ok) << message.toStdString();
 
         return ok && (*image != nullptr);
     }

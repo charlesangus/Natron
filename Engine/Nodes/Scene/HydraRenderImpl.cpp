@@ -44,6 +44,7 @@
 #include <optional>
 #include <set>
 #include <thread>
+#include <typeinfo>
 #include <unordered_map>
 #include <utility>
 
@@ -118,6 +119,7 @@
 #include "Engine/Nodes/Scene/StormIdPass.h"
 #include "Engine/Nodes/Scene/StormPtexBindingFilter.h"
 #include "Engine/Nodes/Scene/StormPtexBudget.h"
+#include "Engine/Nodes/Scene/Utility/UtilityDeepBuffer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/AppManager.h"
@@ -2120,27 +2122,45 @@ saturatedHalvesF16c(const float* from,
 
 const TfToken kDeepAovName("deep");
 
-// Copies into *deep the HydraDeepBuffer the delegate's resource for AOV name holds; false when the
-// delegate has no such buffer, or its resource is not a valid HydraDeepBuffer.
+// Copies into *deep the HydraDeepBuffer the delegate's resource for AOV name holds; false, with *why
+// saying which step failed, when the delegate has no such buffer, its buffer is not a deep buffer,
+// or its resource is not a valid HydraDeepBuffer.
 bool
 readDeepResource(const EngineEntry& entry,
                  const TfToken& name,
-                 HydraDeepBuffer* deep)
+                 HydraDeepBuffer* deep,
+                 std::string* why)
 {
     if (std::find(entry.refusedAovs.begin(), entry.refusedAovs.end(), name) != entry.refusedAovs.end()) {
+        *why = "the engine refused the AOV";
+
         return false;
     }
     HdRenderBuffer* buffer = entry.engine->GetAovRenderBuffer(name);
     if (!buffer) {
+        *why = "no render buffer is bound for the AOV";
+
         return false;
     }
     buffer->Resolve();
     const VtValue resource = buffer->GetResource(false);
     if (!resource.IsHolding<HydraDeepBuffer>()) {
+        const UtilityDeepBuffer* utilityDeep = dynamic_cast<const UtilityDeepBuffer*>(buffer);
+        if (utilityDeep) {
+            *why = utilityDeep->describeState();
+        } else {
+            *why = std::string("the render buffer bound for the AOV is a ") + typeid(*buffer).name() + ", not a deep buffer (id " + buffer->GetId().GetString() + ")";
+        }
+        if (why->empty()) {
+            *why = "the deep buffer gave no resource";
+        }
+
         return false;
     }
     const HydraDeepBuffer& held = resource.UncheckedGet<HydraDeepBuffer>();
     if (!held.valid()) {
+        *why = "the deep buffer's resource is not a valid layout (" + std::to_string(held.width) + "x" + std::to_string(held.height) + ", " + std::to_string(held.channelNames.size()) + " channels)";
+
         return false;
     }
     *deep = held;
@@ -2164,9 +2184,10 @@ readAovs(const EngineEntry& entry,
     result->rejectedAovs.clear();
     result->aovMetadata.clear();
     result->deep = HydraDeepBuffer();
+    result->deepFailure.clear();
     for (const HydraRender::Aov& aov : entry.aovs) {
         if (aov.name == kDeepAovName) {
-            if (!readDeepResource(entry, aov.name, &result->deep)) {
+            if (!readDeepResource(entry, aov.name, &result->deep, &result->deepFailure)) {
                 result->rejectedAovs.push_back(aov.name);
             }
             continue;

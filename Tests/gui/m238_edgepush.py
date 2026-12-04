@@ -23,7 +23,8 @@ RENDER_TIMEOUT_S = 120.0
 NO_RENDER_GRACE_S = 4.0
 STABLE_S = 1.0
 GRAB_INTERVAL_S = 0.3
-BOX_SIZE = 120.0
+BOX_SIZE = 60.0
+MATTE_SEMI_AXES = (270.0, 150.0)
 BOX_COLOURS = (
     (0.9, 0.1, 0.1, 1.0), (0.1, 0.8, 0.2, 1.0), (0.1, 0.2, 0.9, 1.0), (0.95, 0.85, 0.1, 1.0),
 )
@@ -119,7 +120,8 @@ try:
         return w, h
 
     def boxed_shape(plugin, name, x, y, frame, fraction, softness):
-        """A shape of the given fraction of the frame, centred: opaque white inside, alpha 0 outside."""
+        """A centred shape, opaque white inside and alpha 0 outside. fraction is a share of the frame, or a
+        (semi-axis x, semi-axis y) tuple in pixels."""
         node = make_node(plugin, name, x, y)
         extent = node.getParam("extent")
         require(extent is not None, name + " has an extent knob")
@@ -127,8 +129,9 @@ try:
         require("size" in options, "%s's extent menu has a Size entry (%r)" % (name, options))
         extent.setValue(options.index("size"))
         w, h = frame
-        set_pair(node, "bottomLeft", w * (1 - fraction) / 2, h * (1 - fraction) / 2)
-        set_pair(node, "size", w * fraction, h * fraction)
+        width, height = (2 * fraction[0], 2 * fraction[1]) if isinstance(fraction, tuple) else (w * fraction, h * fraction)
+        set_pair(node, "bottomLeft", (w - width) / 2, (h - height) / 2)
+        set_pair(node, "size", width, height)
         node.getParam("color0").set(0.0, 0.0, 0.0, 0.0)
         node.getParam("color1").set(1.0, 1.0, 1.0, 1.0)
         node.getParam("softness").setValue(softness)
@@ -230,7 +233,7 @@ try:
 
         frame = frame_size()
         source = make_source(frame)
-        matte = boxed_shape("Radial", "the matte Radial", 200, 0, frame, 0.3, 0.0)
+        matte = boxed_shape("Radial", "the matte Radial", 200, 0, frame, MATTE_SEMI_AXES, 0.0)
         node = make_node("EdgePush", "EdgePush", 0, 150)
         require(node.connectInput(0, source), "connect the source to EdgePush")
         require(node.connectInput(MATTE_INPUT, matte), "connect the matte to EdgePush's Matte input")

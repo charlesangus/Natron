@@ -259,14 +259,12 @@ struct ViewerGL::Implementation
     // The placement the overlay being drawn goes through when a leg of it is non-linear.
     struct OverlayMapping {
         bool active = false;
-        OverlayPointMap::OverlayMapChain chain;
-        double time = 0.;
-        ViewIdx view;
+        // The chain, its hash, the time and view, and the screen pixels per canonical unit through
+        // the projection and the modelview below. Made once per node: a GL state query or a chain
+        // hash per list would cost the pass in proportion to the lists drawn.
+        OverlayDrawListMap::Mapper::Request request;
         const Node* node = nullptr;
         GLdouble modelview[16];
-        // Screen pixels per canonical unit, through the projection and the modelview above. Read
-        // once per node: a GL state query per list can stall the driver's command thread.
-        double pixelsPerUnit = 1.;
     };
     OverlayMapping overlayMapping;
     // One mapper per draw list drawn mapped, dropped with the list's renderer.
@@ -277,10 +275,6 @@ struct ViewerGL::Implementation
     std::map<const OverlayDrawList*, OverlayMapperEntry> overlayMappers;
     std::set<const OverlayDrawList*> overlayMappersDrawn;
     bool overlayMappingPending = false;
-    // The pass's time in Mapper::update so far, and whether a mapper left landed mappings for a
-    // later pass to keep within it.
-    double overlayMapSpentMs = 0.;
-    bool overlayMapDeferred = false;
     // Set only while the overlay draw probe runs: the pass's time in Mapper::update (-1 when no mapper ran)
     // and whether any mapped copy still lacks a mapping.
     double overlayMapMs = -1.;

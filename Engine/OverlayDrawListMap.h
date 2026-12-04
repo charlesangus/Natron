@@ -122,11 +122,15 @@ void mapList(const OverlayPointMap::PreparedOverlayMapChain& chain,
 
 /**
  * @brief Keeps one draw list's mapped copy for a viewer. Mapping runs on the global thread pool,
- * never on the thread calling update(), which only looks results up and assembles the copy. Each
- * primitive's mapping is cached by its geometry and by (chain hash, time, view, zoom bucket), so a
- * list rebuilt after one shape changed maps only that shape again, and identical geometry maps
- * once. Until a primitive's mapping lands, the copy holds its last mapping under any key, or the
- * last mapping of the primitive at the same index, or leaves it out.
+ * never on the thread calling update(). Each primitive's mapping is cached by its geometry and by
+ * (chain hash, time, view, zoom bucket), so a list rebuilt after one shape changed maps only that
+ * shape again, and identical geometry maps once. Until a primitive's mapping lands, the copy holds
+ * its last mapping under any key, or the last mapping of the primitive at the same index, or leaves
+ * it out.
+ *
+ * Once every primitive of the list has its mapping for the current key, the job that completed it
+ * assembles the copy, and update() takes it as it is. update() assembles the copy itself only when
+ * the source was rebuilt, so a new key or a landing costs it the same however long the list is.
  *
  * update() and the queries are called from one thread; the mapping runs on others. A mapper may be
  * destroyed with mappings running: they finish and their results are dropped.
@@ -135,14 +139,13 @@ class Mapper {
 public:
     struct Request {
         OverlayPointMap::OverlayMapChain chain;
+        // chain.hash() when not 0, for a caller drawing many lists through one chain.
+        U64 chainHash = 0;
         double time = 0.;
         ViewIdx view;
         // Screen pixels per canonical unit of the viewed space.
         double pixelsPerUnit = 1.;
         double tolerancePx = kDefaultTolerancePx;
-        // A copy whose only news is mappings that landed may be left as it is, for a caller over
-        // its time for the pass; deferred() then says to update again soon.
-        bool mayDefer = false;
     };
 
     Mapper();
@@ -181,12 +184,6 @@ public:
         return _complete;
     }
 
-    // The last update() left landed mappings out of the copy, as its request allowed.
-    bool deferred() const
-    {
-        return _deferred;
-    }
-
     /**
      * @brief The maps of pending legs may have arrived, as a node's overlayMapChanged says: mappings
      * made through a pending leg are made again at the next update().
@@ -199,10 +196,16 @@ public:
     // How many primitives have been mapped, for tests.
     unsigned long long mappingCount() const;
 
-    // How many times the mapped copy was assembled again, for tests.
+    // How many times update() assembled the mapped copy on the calling thread, for tests.
     unsigned long long assemblyCount() const
     {
         return _assemblies;
+    }
+
+    // How many copies assembled by a job update() took, for tests.
+    unsigned long long takenCount() const
+    {
+        return _taken;
     }
 
     /**
@@ -233,6 +236,16 @@ private:
         }
     };
 
+    typedef std::vector<MappedGeometryConstPtr> UsedList;
+    typedef std::shared_ptr<const UsedList> UsedListConstPtr;
+    typedef std::vector<std::pair<OverlayDrawList::Point, OverlayDrawList::Point>> AnchorList;
+
+    struct Job;
+
+    void startResolveJob(const OverlayDrawList& source, const Request& request);
+
+    void shareBuild(const OverlayDrawList& source);
+
     std::shared_ptr<State> _state;
     OverlayDrawList _mapped;
     unsigned long long _hashedBuildId = 0;
@@ -240,25 +253,26 @@ private:
     std::vector<bool> _zoomDependent;
     bool _hasKey = false;
     Key _lastKey;
-    unsigned long long _assembledBuildId = 0;
     // What the copy was last assembled from: per source primitive, a hash of everything it draws
     // but its mapping, and the mapping used.
     std::vector<U64> _contentHashes;
     std::vector<U64> _assembledContent;
-    // The mapper's state counter when the copy last matched the source and the key, so that an
-    // update with nothing new returns without visiting a primitive.
+    // The mapper's state counter when update() last looked at the state, so that an update with
+    // nothing new returns without visiting a primitive.
     unsigned long long _seenChanges = 0;
     bool _upToDate = false;
     unsigned long long _assemblies = 0;
-    std::vector<MappedGeometryConstPtr> _used;
+    unsigned long long _taken = 0;
+    UsedListConstPtr _used;
     std::vector<OverlayDrawList::PrimitiveTypeEnum> _usedTypes;
     // Each anchor of the copy, mapped then source.
-    std::vector<std::pair<OverlayDrawList::Point, OverlayDrawList::Point>> _anchors;
+    AnchorList _anchors;
     bool _pending = false;
     bool _complete = true;
-    bool _deferred = false;
-    // The source as of its current build, which jobs map from.
+    // The source as of its current build, which jobs map from, with its primitives' hashes.
     std::shared_ptr<const OverlayDrawList> _snapshot;
+    std::shared_ptr<const std::vector<U64>> _sharedHashes;
+    std::shared_ptr<const std::vector<bool>> _sharedZoomDependent;
 };
 } // namespace OverlayDrawListMap
 

@@ -1278,6 +1278,7 @@ try:
         hover sweep and over unchanged redraws, and the unchanged redraw's frame time. The first mapping
         is waited for before the first rep, and nudge's knob is changed and restored after the last."""
         gl = sc.gl
+        last_mark = {}
 
         def repaint_until_landed(deadline_s, passes_out=None, remap=False):
             """Repaints, letting the pool and the event loop run, until a pass after the call began
@@ -1287,6 +1288,7 @@ try:
             change that has not reached the mapping yet is not taken for one that landed. Returns
             (landed, ms from the call to the first complete pass, whether an incomplete pass was seen)."""
             mark = overlay_mark()
+            last_mark["ms"] = mark[1]
             end = time.monotonic() + deadline_s
             seen_incomplete = False
             while time.monotonic() < end:
@@ -1359,6 +1361,17 @@ try:
                 rec["overlay_warp_remap_landed"] = bool(ok)
                 rec["overlay_warp_remap_saw_incomplete"] = bool(saw)
                 rec["overlay_warp_remap_land_ms"] = round(land, 3)
+                # The land time also holds the wait for the knob change to reach the chain's hash (a
+                # change made while the viewer renders is applied when the render ends) and the jobs'
+                # compute; these split it so that only what follows the last job is the mapper's own.
+                remap_jobs = [j for r in remap for j in r.get("jobs", [])]
+                if remap_jobs:
+                    first_start = min(j["start_ms"] for j in remap_jobs) - last_mark["ms"]
+                    last_end = max(j["end_ms"] for j in remap_jobs) - last_mark["ms"]
+                    rec["overlay_warp_remap_first_job_ms"] = round(first_start, 3)
+                    rec["overlay_warp_remap_jobs_end_ms"] = round(last_end, 3)
+                    if ok:
+                        rec["overlay_warp_remap_after_jobs_ms"] = round(land - last_end, 3)
                 rec["overlay_warp_remap_probe_passes"] = len(remap)
                 rec["overlay_warp_remap_unmapped_passes"] = sum(1 for r in remap if "map_ms" not in r)
                 spread(rec, "overlay_warp_remap_map", map_values(remap))

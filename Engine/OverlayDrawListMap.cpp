@@ -36,7 +36,6 @@
 #include <unordered_set>
 
 #include <QThreadPool>
-#include <QtConcurrentRun> // QtCore on Qt4, QtConcurrent on Qt5
 
 #include "Engine/OverlayDrawProbe.h"
 #include "Engine/PoolParallelFor.h"
@@ -489,6 +488,89 @@ mapList(const OverlayPointMap::PreparedOverlayMapChain& chain,
     }
 }
 
+namespace {
+    // Jobs started from the thread calling update() are handed to the pool from a pool thread, in
+    // one batch: hundreds of mappers starting a job each in one pass would otherwise cost that
+    // thread more than the pass's whole overlay budget.
+    struct JobQueue {
+        std::mutex mutex;
+        std::vector<std::function<void()>> jobs;
+        bool draining = false;
+    };
+
+    JobQueue&
+    jobQueue()
+    {
+        static JobQueue queue;
+
+        return queue;
+    }
+
+    void
+    startOnPool(std::function<void()>&& job)
+    {
+        JobQueue& queue = jobQueue();
+        {
+            std::lock_guard<std::mutex> lock(queue.mutex);
+            queue.jobs.push_back(std::move(job));
+            if (queue.draining) {
+                return;
+            }
+            queue.draining = true;
+        }
+        QThreadPool::globalInstance()->start([]() {
+            JobQueue& q = jobQueue();
+            for (;;) {
+                std::vector<std::function<void()>> batch;
+                {
+                    std::lock_guard<std::mutex> lock(q.mutex);
+                    if (q.jobs.empty()) {
+                        q.draining = false;
+
+                        return;
+                    }
+                    batch.swap(q.jobs);
+                }
+                for (std::function<void()>& j : batch) {
+                    QThreadPool::globalInstance()->start(std::move(j));
+                }
+            }
+        });
+    }
+
+    void
+    assemble(const OverlayDrawList& source,
+             const std::vector<MappedGeometryConstPtr>& used,
+             OverlayDrawList* out,
+             std::vector<std::pair<ListPoint, ListPoint>>* anchors)
+    {
+        out->clear();
+        anchors->clear();
+        const std::vector<Primitive>& primitives = source.primitives();
+        const std::vector<ListPoint>& points = source.points();
+        for (std::size_t i = 0; (i < primitives.size()) && (i < used.size()); ++i) {
+            if (!used[i]) {
+                continue;
+            }
+            const Primitive& p = primitives[i];
+            const MappedGeometry& g = *used[i];
+            if (!appendMapped(source, p, g, out) || g.runs.empty()) {
+                continue;
+            }
+            const bool anchored = (p.type == OverlayDrawList::ePrimitiveTypePoints) || (p.type == OverlayDrawList::ePrimitiveTypeHandle) || (p.type == OverlayDrawList::ePrimitiveTypeAnchoredShape);
+            if (!anchored) {
+                continue;
+            }
+            for (std::size_t j = 0; (j < g.runs[0].size()) && (j < g.sourceIndices.size()); ++j) {
+                // A fallback mapped from an earlier version of this primitive may have more points.
+                if (g.sourceIndices[j] < p.count) {
+                    anchors->push_back(std::make_pair(g.runs[0][j], points[p.first + g.sourceIndices[j]]));
+                }
+            }
+        }
+    }
+} // anon namespace
+
 struct Mapper::State {
     struct Entry {
         Key key;
@@ -501,6 +583,21 @@ struct Mapper::State {
         unsigned long long inFlightJob = 0;
     };
 
+    // A copy a job assembled once every primitive of its build had its mapping for its key.
+    struct Published {
+        unsigned long long serial = 0;
+        unsigned long long buildId = 0;
+        Key key;
+        unsigned long long generation = 0;
+        // The copy update() shows is already made of these mappings, so none was assembled.
+        bool same = false;
+        bool pending = false;
+        OverlayDrawList list;
+        AnchorList anchors;
+        UsedListConstPtr used;
+        std::vector<OverlayDrawList::PrimitiveTypeEnum> types;
+    };
+
     std::mutex mutex;
     std::unordered_map<U64, Entry> entries;
     unsigned long long generation = 0;
@@ -509,11 +606,24 @@ struct Mapper::State {
     std::condition_variable idle;
     std::atomic<unsigned long long> epoch { 0 };
     std::atomic<unsigned long long> mappings { 0 };
-    // Moves whenever a result lands or is dropped and whenever pending legs are invalidated: the
-    // only things besides the source and the key that change what update() would do.
+    // Moves whenever a result lands or is dropped, a copy is published and pending legs are
+    // invalidated: the only things besides the source and the key that change what update() would do.
     std::atomic<unsigned long long> changes { 0 };
+    unsigned long long publishSerial = 0;
+    std::unique_ptr<Published> published;
+    // What the copy update() shows was made of.
+    UsedListConstPtr shown;
     std::mutex callbackMutex;
     std::function<void()> callback;
+
+    // Under mutex.
+    bool exact(const Entry& entry,
+               const Key& key) const
+    {
+        const bool unsettled = entry.geometry && (entry.geometry->pending || entry.provisional);
+
+        return entry.geometry && (entry.key == key) && (!unsettled || (entry.generation == generation));
+    }
 
     void notifyLanded()
     {
@@ -523,6 +633,214 @@ struct Mapper::State {
         }
     }
 };
+
+struct Mapper::Job {
+    std::shared_ptr<State> state;
+    std::shared_ptr<const OverlayDrawList> work;
+    std::shared_ptr<const std::vector<U64>> hashes;
+    std::shared_ptr<const std::vector<bool>> zoomDependent;
+    Request request;
+    Key key;
+    unsigned long long epoch = 0;
+    // Claimed by update(); a resolving job claims what is missing itself.
+    std::vector<std::size_t> todo;
+    bool resolve = false;
+    unsigned long long id = 0;
+    unsigned long long generation = 0;
+
+    const Key& keyOf(std::size_t i,
+                     const Key& anyZoom) const
+    {
+        return (*zoomDependent)[i] ? key : anyZoom;
+    }
+
+    void claim();
+    void map(bool* landed, bool* abandoned);
+    bool publish(bool* raced);
+    void run();
+};
+
+void
+Mapper::Job::claim()
+{
+    Key anyZoom = key;
+
+    anyZoom.zoom = kAnyZoom;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->epoch.load() != epoch) {
+        return;
+    }
+    generation = state->generation;
+    for (std::size_t i = 0; i < hashes->size(); ++i) {
+        const Key& k = keyOf(i, anyZoom);
+        State::Entry& entry = state->entries[(*hashes)[i]];
+        // A job from an older generation still lands, and lands provisional if its legs were
+        // unsettled, so it is never replaced: a slow prepare would otherwise be restarted by every
+        // overlayMapChanged and its result dropped, and the mapping would never land.
+        if (state->exact(entry, k) || (entry.inFlight && (entry.inFlightKey == k))) {
+            continue;
+        }
+        if (!id) {
+            id = state->nextJob++;
+        }
+        entry.inFlight = true;
+        entry.inFlightKey = k;
+        entry.inFlightJob = id;
+        todo.push_back(i);
+    }
+}
+
+void
+Mapper::Job::map(bool* landed,
+                 bool* abandoned)
+{
+    const bool probing = OverlayDrawProbe::jobsEnabled();
+    OverlayDrawProbe::JobRecord record;
+
+    if (probing) {
+        record.id = id;
+        record.startMs = OverlayDrawProbe::nowMs();
+        record.prims = (int)todo.size();
+        for (std::size_t i : todo) {
+            record.points += (unsigned long long)work->primitives()[i].count;
+        }
+    }
+    Key anyZoom = key;
+    anyZoom.zoom = kAnyZoom;
+    const std::size_t count = todo.size();
+    std::vector<MappedGeometryConstPtr> results(count);
+    std::atomic<unsigned long long> evals(0);
+    OverlayPointMap::PreparedOverlayMapChainConstPtr prepared;
+    if (state->epoch.load() == epoch) {
+        prepared = request.chain.prepare(request.time, request.view, probing ? &record.prepare : 0);
+    }
+    double mapStartMs = 0.;
+    if (probing) {
+        mapStartMs = OverlayDrawProbe::nowMs();
+        record.prepareMs = mapStartMs - record.startMs;
+    }
+    // A leg still waiting on its image moves no point yet; its results are drawn but are made again
+    // once the node says its map arrived.
+    const bool settled = !prepared || prepared->settled();
+    if (prepared) {
+        parallelForOnGlobalPool((int)count, QThreadPool::globalInstance()->maxThreadCount(), [&](int i) {
+            if (state->epoch.load() != epoch) {
+                return;
+            }
+            const unsigned long long before = OverlayPointMap::threadEvaluations();
+            results[i] = mapGeometry(*prepared, *work, work->primitives()[todo[i]], request.tolerancePx, request.pixelsPerUnit);
+            evals.fetch_add(OverlayPointMap::threadEvaluations() - before);
+            state->mappings.fetch_add(1);
+        });
+    }
+    if (probing && prepared) {
+        record.mapMs = OverlayDrawProbe::nowMs() - mapStartMs;
+        record.evals = evals.load();
+    }
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        const bool current = (state->epoch.load() == epoch);
+        for (std::size_t i = 0; i < count; ++i) {
+            std::unordered_map<U64, State::Entry>::iterator it = state->entries.find((*hashes)[todo[i]]);
+            if ((it == state->entries.end()) || !it->second.inFlight || (it->second.inFlightJob != id)) {
+                continue;
+            }
+            it->second.inFlight = false;
+            if (current && results[i]) {
+                it->second.key = keyOf(todo[i], anyZoom);
+                it->second.geometry = results[i];
+                it->second.generation = generation;
+                it->second.provisional = !settled;
+                *landed = true;
+            } else if (!current) {
+                *abandoned = true;
+            }
+        }
+        state->changes.fetch_add(1);
+    }
+    if (probing) {
+        record.endMs = OverlayDrawProbe::nowMs();
+        record.settled = settled;
+        record.outcome = *landed ? "landed" : (*abandoned ? "abandoned" : "dropped");
+        OverlayDrawProbe::noteJob(record);
+    }
+} // Mapper::Job::map
+
+bool
+Mapper::Job::publish(bool* raced)
+{
+    const std::size_t n = hashes->size();
+    Key anyZoom = key;
+
+    anyZoom.zoom = kAnyZoom;
+    std::unique_ptr<State::Published> copy(new State::Published);
+    std::shared_ptr<UsedList> used = std::make_shared<UsedList>(n);
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->epoch.load() != epoch) {
+            return false;
+        }
+        copy->generation = state->generation;
+        for (std::size_t i = 0; i < n; ++i) {
+            std::unordered_map<U64, State::Entry>::const_iterator it = state->entries.find((*hashes)[i]);
+            if ((it == state->entries.end()) || !state->exact(it->second, keyOf(i, anyZoom))) {
+                return false;
+            }
+            (*used)[i] = it->second.geometry;
+            copy->pending = copy->pending || it->second.geometry->pending || it->second.provisional;
+        }
+        copy->same = state->shown && (*state->shown == *used);
+    }
+    copy->buildId = work->buildId();
+    copy->key = key;
+    copy->used = used;
+    if (!copy->same) {
+        assemble(*work, *used, &copy->list, &copy->anchors);
+        copy->types.reserve(n);
+        for (const Primitive& p : work->primitives()) {
+            copy->types.push_back(p.type);
+        }
+    }
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if ((state->epoch.load() != epoch) || (copy->pending && (copy->generation != state->generation))) {
+        // What made it stale may have been seen by update() while this ran, and so not asked for.
+        *raced = true;
+        state->changes.fetch_add(1);
+
+        return false;
+    }
+    copy->serial = ++state->publishSerial;
+    state->published = std::move(copy);
+    state->changes.fetch_add(1);
+
+    return true;
+} // Mapper::Job::publish
+
+void
+Mapper::Job::run()
+{
+    if (resolve) {
+        claim();
+        if (!todo.empty()) {
+            OverlayDrawProbe::noteJobStarted();
+        }
+    }
+    bool landed = false;
+    bool abandoned = false;
+    if (!todo.empty()) {
+        map(&landed, &abandoned);
+    }
+    bool raced = false;
+    const bool published = publish(&raced);
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        --state->running;
+    }
+    state->idle.notify_all();
+    if (landed || abandoned || published || raced) {
+        state->notifyLanded();
+    }
+}
 
 Mapper::Mapper()
     : _state(std::make_shared<State>())
@@ -566,6 +884,40 @@ Mapper::mappingCount() const
     return _state->mappings.load();
 }
 
+void
+Mapper::shareBuild(const OverlayDrawList& source)
+{
+    // One copy per build serves every key, so a change of chain, time or zoom copies nothing.
+    if (!_snapshot) {
+        _snapshot = std::make_shared<const OverlayDrawList>(source);
+    }
+    if (!_sharedHashes) {
+        _sharedHashes = std::make_shared<const std::vector<U64>>(_hashes);
+        _sharedZoomDependent = std::make_shared<const std::vector<bool>>(_zoomDependent);
+    }
+}
+
+void
+Mapper::startResolveJob(const OverlayDrawList& source,
+                        const Request& request)
+{
+    shareBuild(source);
+    std::shared_ptr<Job> job = std::make_shared<Job>();
+    job->state = _state;
+    job->work = _snapshot;
+    job->hashes = _sharedHashes;
+    job->zoomDependent = _sharedZoomDependent;
+    job->request = request;
+    job->key = _lastKey;
+    job->epoch = _state->epoch.load();
+    job->resolve = true;
+    {
+        std::lock_guard<std::mutex> lock(_state->mutex);
+        ++_state->running;
+    }
+    startOnPool([job]() { job->run(); });
+}
+
 const OverlayDrawList&
 Mapper::update(const OverlayDrawList& source,
                const Request& request)
@@ -587,10 +939,12 @@ Mapper::update(const OverlayDrawList& source,
             _contentHashes[i] = mixHash(_hashes[i], appearanceHash(source, primitives[i]));
         }
         _snapshot.reset();
+        _sharedHashes.reset();
+        _sharedZoomDependent.reset();
     }
 
     Key key;
-    key.chainHash = request.chain.hash();
+    key.chainHash = request.chainHash ? request.chainHash : request.chain.hash();
     key.time = request.time;
     key.view = (int)request.view;
     key.zoom = OverlayDrawList::zoomBucket((request.pixelsPerUnit > 0.) ? 1. / request.pixelsPerUnit : 1.);
@@ -601,23 +955,57 @@ Mapper::update(const OverlayDrawList& source,
         _lastKey = key;
         _hasKey = true;
     }
-    // Nothing a pass reads has moved since the copy was last made, so its cost must not grow with
-    // the number of primitives.
-    const bool onlyLandings = !rebuilt && !keyChanged && _upToDate && (source.buildId() == _assembledBuildId);
-    _deferred = false;
-    if (onlyLandings && (_state->changes.load() == _seenChanges)) {
-        return _mapped;
-    }
-    if (onlyLandings && request.mayDefer) {
-        _deferred = true;
-        _complete = false;
+
+    // The source is the one the copy was made from: what can change is the key and what the jobs
+    // did, and the jobs assemble the copy, so the cost here must not grow with the list.
+    if (!rebuilt && _upToDate && key.chainHash) {
+        if (!keyChanged && (_state->changes.load() == _seenChanges)) {
+            return _mapped;
+        }
+        // Invalidating pending legs changes nothing in a copy that has none.
+        if (!keyChanged && _complete && !_pending) {
+            _seenChanges = _state->changes.load();
+
+            return _mapped;
+        }
+        bool start = keyChanged;
+        {
+            std::lock_guard<std::mutex> lock(_state->mutex);
+            State::Published* copy = _state->published.get();
+            const bool usable = copy && (copy->buildId == _hashedBuildId) && (copy->key == key) && (!copy->pending || (copy->generation == _state->generation)) && (!copy->same || (_used && (*_used == *copy->used)));
+            if (usable) {
+                if (!copy->same) {
+                    _mapped = std::move(copy->list);
+                    _anchors.swap(copy->anchors);
+                    _usedTypes.swap(copy->types);
+                    _used = copy->used;
+                    _assembledContent = _contentHashes;
+                    _state->shown = _used;
+                    ++_taken;
+                }
+                _pending = copy->pending;
+                _complete = true;
+                _state->published.reset();
+                _seenChanges = _state->changes.load();
+
+                return _mapped;
+            }
+            // A job still running publishes or reports when it ends.
+            start = start || (_state->running == 0);
+            _seenChanges = _state->changes.load();
+        }
+        _complete = _complete && !_pending && !keyChanged;
+        if (start) {
+            startResolveJob(source, request);
+        }
 
         return _mapped;
     }
+
     Key anyZoom = key;
     anyZoom.zoom = kAnyZoom;
 
-    std::vector<MappedGeometryConstPtr> used(n);
+    UsedList used(n);
     std::vector<std::size_t> todo;
     bool complete = true;
     unsigned long long job = 0;
@@ -632,17 +1020,13 @@ Mapper::update(const OverlayDrawList& source,
             for (std::size_t i = 0; i < n; ++i) {
                 const Key& k = _zoomDependent[i] ? key : anyZoom;
                 State::Entry& entry = _state->entries[_hashes[i]];
-                const bool unsettled = entry.geometry && (entry.geometry->pending || entry.provisional);
-                const bool exact = entry.geometry && (entry.key == k) && (!unsettled || (entry.generation == _state->generation));
-                if (exact) {
+                if (_state->exact(entry, k)) {
                     used[i] = entry.geometry;
                     provisional = provisional || entry.provisional;
                     continue;
                 }
                 complete = false;
-                // A job from an older generation still lands, and lands provisional if its legs were
-                // unsettled, so it is never replaced: a slow prepare would otherwise be restarted by
-                // every overlayMapChanged and its result dropped, and the mapping would never land.
+                // As in Job::claim, a job in flight for the key is left to land.
                 const bool requested = entry.inFlight && (entry.inFlightKey == k);
                 if (!requested) {
                     if (!job) {
@@ -656,8 +1040,8 @@ Mapper::update(const OverlayDrawList& source,
                 if (entry.geometry) {
                     used[i] = entry.geometry;
                     provisional = provisional || entry.provisional;
-                } else if ((i < _used.size()) && _used[i] && (i < _usedTypes.size()) && (_usedTypes[i] == primitives[i].type)) {
-                    used[i] = _used[i];
+                } else if (_used && (i < _used->size()) && (*_used)[i] && (i < _usedTypes.size()) && (_usedTypes[i] == primitives[i].type)) {
+                    used[i] = (*_used)[i];
                 }
             }
         }
@@ -677,100 +1061,21 @@ Mapper::update(const OverlayDrawList& source,
     }
 
     if (!todo.empty()) {
-        // Jobs map a copy, since the source is rebuilt on this thread while they run. One copy
-        // per build serves every key, so a change of chain, time or zoom copies nothing.
-        if (!_snapshot) {
-            _snapshot = std::make_shared<const OverlayDrawList>(source);
-        }
-        const std::shared_ptr<const OverlayDrawList> work = _snapshot;
-        std::vector<U64> hashes;
-        std::vector<Key> keys;
-        hashes.reserve(todo.size());
-        keys.reserve(todo.size());
-        for (std::size_t i : todo) {
-            hashes.push_back(_hashes[i]);
-            keys.push_back(_zoomDependent[i] ? key : anyZoom);
-        }
-        const std::shared_ptr<State> state = _state;
-        const unsigned long long epoch = state->epoch.load();
-        const Request req = request;
+        // Jobs map a copy, since the source is rebuilt on this thread while they run.
+        shareBuild(source);
+        std::shared_ptr<Job> work = std::make_shared<Job>();
+        work->state = _state;
+        work->work = _snapshot;
+        work->hashes = _sharedHashes;
+        work->zoomDependent = _sharedZoomDependent;
+        work->request = request;
+        work->key = key;
+        work->epoch = _state->epoch.load();
+        work->todo.swap(todo);
+        work->id = job;
+        work->generation = generation;
         OverlayDrawProbe::noteJobStarted();
-        (void)QtConcurrent::run([state, work, todo, hashes, keys, req, epoch, job, generation]() {
-            const bool probing = OverlayDrawProbe::jobsEnabled();
-            OverlayDrawProbe::JobRecord record;
-            if (probing) {
-                record.id = job;
-                record.startMs = OverlayDrawProbe::nowMs();
-                record.prims = (int)todo.size();
-                for (std::size_t i : todo) {
-                    record.points += (unsigned long long)work->primitives()[i].count;
-                }
-            }
-            const std::size_t count = hashes.size();
-            std::vector<MappedGeometryConstPtr> results(count);
-            std::atomic<unsigned long long> evals(0);
-            OverlayPointMap::PreparedOverlayMapChainConstPtr prepared;
-            if (state->epoch.load() == epoch) {
-                prepared = req.chain.prepare(req.time, req.view, probing ? &record.prepare : 0);
-            }
-            double mapStartMs = 0.;
-            if (probing) {
-                mapStartMs = OverlayDrawProbe::nowMs();
-                record.prepareMs = mapStartMs - record.startMs;
-            }
-            // A leg still waiting on its image moves no point yet; its results are drawn but are
-            // made again once the node says its map arrived.
-            const bool settled = !prepared || prepared->settled();
-            if (prepared) {
-                parallelForOnGlobalPool((int)count, QThreadPool::globalInstance()->maxThreadCount(), [&](int i) {
-                    if (state->epoch.load() != epoch) {
-                        return;
-                    }
-                    const unsigned long long before = OverlayPointMap::threadEvaluations();
-                    results[i] = mapGeometry(*prepared, *work, work->primitives()[todo[i]], req.tolerancePx, req.pixelsPerUnit);
-                    evals.fetch_add(OverlayPointMap::threadEvaluations() - before);
-                    state->mappings.fetch_add(1);
-                });
-            }
-            if (probing && prepared) {
-                record.mapMs = OverlayDrawProbe::nowMs() - mapStartMs;
-                record.evals = evals.load();
-            }
-            bool landed = false;
-            bool abandoned = false;
-            {
-                std::lock_guard<std::mutex> lock(state->mutex);
-                const bool current = (state->epoch.load() == epoch);
-                for (std::size_t i = 0; i < count; ++i) {
-                    std::unordered_map<U64, State::Entry>::iterator it = state->entries.find(hashes[i]);
-                    if ((it == state->entries.end()) || !it->second.inFlight || (it->second.inFlightJob != job)) {
-                        continue;
-                    }
-                    it->second.inFlight = false;
-                    if (current && results[i]) {
-                        it->second.key = keys[i];
-                        it->second.geometry = results[i];
-                        it->second.generation = generation;
-                        it->second.provisional = !settled;
-                        landed = true;
-                    } else if (!current) {
-                        abandoned = true;
-                    }
-                }
-                state->changes.fetch_add(1);
-                --state->running;
-            }
-            state->idle.notify_all();
-            if (probing) {
-                record.endMs = OverlayDrawProbe::nowMs();
-                record.settled = settled;
-                record.outcome = landed ? "landed" : (abandoned ? "abandoned" : "dropped");
-                OverlayDrawProbe::noteJob(record);
-            }
-            if (landed || abandoned) {
-                state->notifyLanded();
-            }
-        });
+        startOnPool([work]() { work->run(); });
     }
 
     std::vector<OverlayDrawList::PrimitiveTypeEnum> types(n);
@@ -786,40 +1091,19 @@ Mapper::update(const OverlayDrawList& source,
     _seenChanges = seenChanges;
     _upToDate = true;
 
-    // Same primitives, drawn the same, from the same mappings: the copy only follows the source's id.
-    if ((used == _used) && (_contentHashes == _assembledContent) && (types == _usedTypes) && !_mapped.primitives().empty()) {
-        _assembledBuildId = source.buildId();
-
+    // Same primitives, drawn the same, from the same mappings: the copy stays as it is.
+    if (_used && (used == *_used) && (_contentHashes == _assembledContent) && (types == _usedTypes) && !_mapped.primitives().empty()) {
         return _mapped;
     }
     ++_assemblies;
-    _mapped.clear();
-    _anchors.clear();
-    const std::vector<ListPoint>& points = source.points();
-    for (std::size_t i = 0; i < n; ++i) {
-        if (!used[i]) {
-            continue;
-        }
-        const Primitive& p = primitives[i];
-        const MappedGeometry& g = *used[i];
-        if (!appendMapped(source, p, g, &_mapped) || g.runs.empty()) {
-            continue;
-        }
-        const bool anchors = (p.type == OverlayDrawList::ePrimitiveTypePoints) || (p.type == OverlayDrawList::ePrimitiveTypeHandle) || (p.type == OverlayDrawList::ePrimitiveTypeAnchoredShape);
-        if (!anchors) {
-            continue;
-        }
-        for (std::size_t j = 0; (j < g.runs[0].size()) && (j < g.sourceIndices.size()); ++j) {
-            // A fallback mapped from an earlier version of this primitive may have more points.
-            if (g.sourceIndices[j] < p.count) {
-                _anchors.push_back(std::make_pair(g.runs[0][j], points[p.first + g.sourceIndices[j]]));
-            }
-        }
-    }
-    _used.swap(used);
+    _used = std::make_shared<const UsedList>(std::move(used));
+    assemble(source, *_used, &_mapped, &_anchors);
     _usedTypes.swap(types);
     _assembledContent = _contentHashes;
-    _assembledBuildId = source.buildId();
+    {
+        std::lock_guard<std::mutex> lock(_state->mutex);
+        _state->shown = _used;
+    }
 
     return _mapped;
 } // Mapper::update

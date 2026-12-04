@@ -32,6 +32,7 @@
 #include <functional>
 #include <list>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -1871,45 +1872,71 @@ TEST_F(PreparedOverlayMapTest, MapperCachesAndRemapsOnlyTheEditedPrimitive)
     EXPECT_GT(std::abs(primitivePointsOf(edited, 1)[0].x - before[0].x), 1.);
 }
 
-TEST_F(PreparedOverlayMapTest, MapperDefersLandedMappingsOnlyWhenAllowed)
+TEST_F(PreparedOverlayMapTest, MapperTakesLandedCopiesWithoutAssemblingThem)
 {
     build();
     ASSERT_TRUE(source && lens && warp && stmap);
 
     OverlayDrawListMap::Mapper::Request request;
     request.chain = chainOf({ { lens, kLensDistortionInputSource } });
+    request.chainHash = request.chain.hash();
     request.time = kTime;
     request.view = ViewIdx(0);
     request.pixelsPerUnit = 1.;
 
-    OverlayDrawListMap::Mapper mapper;
-    OverlayDrawList list;
-    buildCurves(&list, 0.);
-    mapper.update(list, request);
-    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
-    mapper.update(list, request);
-    ASSERT_TRUE(mapper.complete());
+    const int kLists = 8;
+    std::vector<std::unique_ptr<OverlayDrawListMap::Mapper>> mappers;
+    std::vector<OverlayDrawList> lists(kLists);
+    for (int m = 0; m < kLists; ++m) {
+        buildCurves(&lists[m], 2. * m);
+        mappers.emplace_back(new OverlayDrawListMap::Mapper());
+        mappers[m]->update(lists[m], request);
+    }
+    for (int m = 0; m < kLists; ++m) {
+        ASSERT_TRUE(mappers[m]->waitForIdle(kFetchTimeoutMs));
+        mappers[m]->update(lists[m], request);
+        ASSERT_TRUE(mappers[m]->complete());
+    }
 
-    // A new key is never deferred: its mappings start at once.
+    // A new key leaves every copy as it was until its mappings land, then one update each takes
+    // the copy its job assembled.
     request.time = kTime + 1.;
-    request.mayDefer = true;
-    mapper.update(list, request);
-    EXPECT_FALSE(mapper.deferred());
-    EXPECT_FALSE(mapper.complete());
-    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
-    EXPECT_EQ(6ULL, mapper.mappingCount());
+    std::vector<unsigned long long> assemblies(kLists);
+    std::vector<unsigned long long> builds(kLists);
+    for (int m = 0; m < kLists; ++m) {
+        assemblies[m] = mappers[m]->assemblyCount();
+        builds[m] = mappers[m]->update(lists[m], request).buildId();
+        EXPECT_FALSE(mappers[m]->complete());
+    }
+    for (int m = 0; m < kLists; ++m) {
+        ASSERT_TRUE(mappers[m]->waitForIdle(kFetchTimeoutMs));
+    }
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr prepared = request.chain.prepare(request.time, ViewIdx(0));
+    ASSERT_TRUE(bool(prepared));
+    for (int m = 0; m < kLists; ++m) {
+        const unsigned long long taken = mappers[m]->takenCount();
+        const OverlayDrawList& mapped = mappers[m]->update(lists[m], request);
+        EXPECT_TRUE(mappers[m]->complete());
+        EXPECT_EQ(assemblies[m], mappers[m]->assemblyCount());
+        EXPECT_EQ(taken + 1, mappers[m]->takenCount());
+        EXPECT_NE(builds[m], mapped.buildId());
+        EXPECT_EQ(6ULL, mappers[m]->mappingCount());
+        OverlayDrawList expected;
+        OverlayDrawListMap::mapList(*prepared, lists[m], request.tolerancePx, request.pixelsPerUnit, &expected, 0);
+        ASSERT_EQ(expected.primitives().size(), mapped.primitives().size());
+        for (std::size_t i = 0; i < expected.primitives().size(); ++i) {
+            expectSamePoints(primitivePointsOf(expected, i), primitivePointsOf(mapped, i), "taken copy");
+        }
+    }
 
-    // What landed waits while the caller is over its time, and is taken at the next update allowed.
-    mapper.update(list, request);
-    EXPECT_TRUE(mapper.deferred());
-    EXPECT_FALSE(mapper.complete());
-    const unsigned long long assemblies = mapper.assemblyCount();
-    request.mayDefer = false;
-    mapper.update(list, request);
-    EXPECT_FALSE(mapper.deferred());
-    EXPECT_TRUE(mapper.complete());
-    EXPECT_GT(mapper.assemblyCount(), assemblies);
-    EXPECT_EQ(6ULL, mapper.mappingCount());
+    // The hash the request carries is the one the cache is keyed by.
+    request.chainHash = request.chain.hash() + 1;
+    mappers[0]->update(lists[0], request);
+    EXPECT_FALSE(mappers[0]->complete());
+    ASSERT_TRUE(mappers[0]->waitForIdle(kFetchTimeoutMs));
+    mappers[0]->update(lists[0], request);
+    EXPECT_TRUE(mappers[0]->complete());
+    EXPECT_EQ(9ULL, mappers[0]->mappingCount());
 }
 
 TEST_F(PreparedOverlayMapTest, MapperKeepsAJobAcrossInvalidations)

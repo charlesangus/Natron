@@ -17,7 +17,7 @@ import traceback
 import NatronEngine
 from PySide6.QtCore import QTimer
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QDialog, QLineEdit
 
 ROOT = os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd())
 OUT = os.environ.get("NATRON_GUI_TEST_OUT", os.path.join(ROOT, "build", "gui-test-out"))
@@ -342,6 +342,74 @@ def _ask_window_manager_keep_above(window_id):
     sent = x11.XSendEvent(dpy, x11.XDefaultRootWindow(dpy), 0, substructure_notify_and_redirect, ctypes.byref(ev))
     x11.XFlush(dpy)
     return "requested" if sent else "XSendEvent failed"
+
+
+class ModalAnswerer:
+    """Answers modal dialogs that block inside exec() and fails on any it was not told about.
+
+    expect(object_name, fill) queues one answer. A repeating timer looks at the active modal widget
+    (falling back to every visible modal QDialog) and matches on objectName only, so no PySide type
+    identity is involved. A matched dialog is filled, accepted, and forced shut with done() if accept()
+    left it open. An unexpected modal dialog is recorded as a failure and closed, so a stray error or
+    confirmation popup fails the script instead of hanging it until the watchdog.
+    """
+
+    def __init__(self, interval_ms=100):
+        self._expected = {}
+        self._timer = QTimer()
+        self._timer.setInterval(interval_ms)
+        self._timer.timeout.connect(self._tick)
+        self._timer.start()
+
+    def expect(self, object_name, fill=None):
+        self._expected[object_name] = fill
+
+    def _modal_dialog(self):
+        w = QApplication.activeModalWidget()
+        if w is not None and w.isVisible():
+            return w
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QDialog) and w.isVisible() and w.isModal():
+                return w
+        return None
+
+    def _tick(self):
+        try:
+            w = self._modal_dialog()
+            if w is None:
+                return
+            name = w.objectName()
+            what = "%s %r %r" % (w.metaObject().className(), name, w.windowTitle())
+            if name not in self._expected:
+                check(False, "unexpected modal dialog: " + what)
+                w.done(QDialog.Rejected)
+                return
+            fill = self._expected.pop(name)
+            report("NOTE answering modal dialog " + what)
+            if fill is not None:
+                fill(w)
+            w.accept()
+            if w.isVisible():
+                report("NOTE accept() left the dialog open; calling done(Accepted)")
+                w.done(QDialog.Accepted)
+        except Exception:
+            check(False, "modal dialog answer failed: " + traceback.format_exc())
+            w = QApplication.activeModalWidget()
+            if w is not None:
+                w.done(QDialog.Rejected)
+
+    def unanswered(self):
+        return sorted(self._expected)
+
+
+def fill_file_dialog(path):
+    """A fill for a non-native QFileDialog: selects path and types it into the file name edit."""
+    def fill(dialog):
+        dialog.selectFile(path)
+        edit = dialog.findChild(QLineEdit, "fileNameEdit")
+        if edit is not None:
+            edit.setText(path)
+    return fill
 
 
 def run(gen):

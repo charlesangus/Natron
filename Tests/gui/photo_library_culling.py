@@ -55,15 +55,10 @@ try:
                 return a
         return None
 
-    def answer_dialog(dialog_type, object_name, fill):
-        def find():
-            for w in QApplication.topLevelWidgets():
-                if isinstance(w, dialog_type) and w.isVisible() and w.objectName() == object_name:
-                    fill(w)
-                    w.accept()
-                    return
-            QTimer.singleShot(100, find)
-        QTimer.singleShot(300, find)
+    modal = gt.ModalAnswerer()
+
+    def answer_dialog(object_name, fill):
+        modal.expect(object_name, fill)
 
     def write_images(folder, count):
         os.makedirs(folder, exist_ok=True)
@@ -97,12 +92,12 @@ try:
         import_photos = action_named(gui, "Import Photos...")
         require(new_catalog is not None and import_photos is not None, "the File menu has the catalog actions")
 
-        answer_dialog(QFileDialog, "PhotoCatalogDialog", lambda d: d.selectFile(catalog_path))
+        answer_dialog("PhotoCatalogDialog", gt.fill_file_dialog(catalog_path))
         new_catalog.trigger()
         yield ("sleep", SETTLE_MS)
         require(panel.property("natronPhotoLibraryCatalog") == catalog_path, "the catalog is open")
 
-        answer_dialog(QDialog, "PhotoImportDialog",
+        answer_dialog("PhotoImportDialog",
                       lambda d: d.findChild(QListWidget, "photoImportSources").addItem(photos))
         import_photos.trigger()
         ok = yield ("until", lambda: panel.property("natronPhotoLibraryRows") == IMAGE_COUNT

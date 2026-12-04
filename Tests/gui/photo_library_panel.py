@@ -53,15 +53,10 @@ try:
                 return a
         return None
 
-    def answer_dialog(dialog_type, object_name, fill):
-        def find():
-            for w in QApplication.topLevelWidgets():
-                if isinstance(w, dialog_type) and w.isVisible() and w.objectName() == object_name:
-                    fill(w)
-                    w.accept()
-                    return
-            QTimer.singleShot(100, find)
-        QTimer.singleShot(300, find)
+    modal = gt.ModalAnswerer()
+
+    def answer_dialog(object_name, fill):
+        modal.expect(object_name, fill)
 
     def write_images(folder, count):
         os.makedirs(folder, exist_ok=True)
@@ -106,9 +101,7 @@ try:
               "the panel offers New and Open Catalog buttons")
 
         gt.section("new catalog")
-        def pick_catalog(dialog):
-            dialog.selectFile(catalog_path)
-        answer_dialog(QFileDialog, "PhotoCatalogDialog", pick_catalog)
+        answer_dialog("PhotoCatalogDialog", gt.fill_file_dialog(catalog_path))
         actions["New Catalog..."].trigger()
         yield ("sleep", SETTLE_MS)
         check(os.path.exists(catalog_path), "the catalog file was created")
@@ -120,7 +113,7 @@ try:
         gt.section("import")
         def pick_sources(dialog):
             dialog.findChild(QListWidget, "photoImportSources").addItem(photos)
-        answer_dialog(QDialog, "PhotoImportDialog", pick_sources)
+        answer_dialog("PhotoImportDialog", pick_sources)
         actions["Import Photos..."].trigger()
         ok = yield ("until", lambda: panel.property("natronPhotoLibraryRows") == IMAGE_COUNT
                     and not panel.property("natronPhotoLibraryBusy"), 60.0)

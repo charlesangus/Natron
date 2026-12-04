@@ -557,7 +557,7 @@ Knob<T>::findExpressionResult(int dimension,
 
     // Classified after the generation was taken: a change to a knob it reads made afterwards
     // moves the generation, and then neither this classification nor the result is kept.
-    *timeIndependent = refreshExpressionTimeIndependence(dimension);
+    *timeIndependent = computeExpressionTimeIndependence(dimension);
     QWriteLocker k(&_exprResMutex);
     if (_exprResGenerations[dimension] != *generation) {
         return false;
@@ -565,6 +565,31 @@ Knob<T>::findExpressionResult(int dimension,
     _exprTimeIndependence[dimension] = *timeIndependent ? 1 : 0;
 
     return *timeIndependent && findExpressionResultLocked(dimension, timeIndependentResultTime(), view, byContext, contextKey, value);
+}
+
+template <typename T>
+bool
+Knob<T>::isExpressionTimeIndependent(int dimension) const
+{
+    if ((dimension < 0) || (dimension >= getDimension())) {
+        return false;
+    }
+    U64 generation;
+    {
+        QReadLocker k(&_exprResMutex);
+        const signed char classified = _exprTimeIndependence[dimension];
+        if (classified != kExprTimeIndependenceUnknown) {
+            return classified == 1;
+        }
+        generation = _exprResGenerations[dimension];
+    }
+    const bool independent = computeExpressionTimeIndependence(dimension);
+    QWriteLocker k(&_exprResMutex);
+    if (_exprResGenerations[dimension] == generation) {
+        _exprTimeIndependence[dimension] = independent ? 1 : 0;
+    }
+
+    return independent;
 }
 
 template <typename T>
@@ -2998,26 +3023,34 @@ Knob<T>::cloneExpressionsResults(KnobI* other,
     if (dimension == -1) {
         int dimMin = std::min( getDimension(), other->getDimension() );
         for (int i = 0; i < dimMin; ++i) {
-            FrameValueMap results;
-            ContextValueMap contextResults;
-            otherKnob->getExpressionResults(i, results);
-            otherKnob->getExpressionContextResults(i, contextResults);
-            QWriteLocker k(&_exprResMutex);
-            _exprRes[i] = results;
-            _exprCtxRes[i] = contextResults;
+            cloneDimensionExpressionResults(otherKnob, i, i);
         }
     } else {
         if (otherDimension == -1) {
             otherDimension = dimension;
         }
-        FrameValueMap results;
-        ContextValueMap contextResults;
-        otherKnob->getExpressionResults(otherDimension, results);
-        otherKnob->getExpressionContextResults(otherDimension, contextResults);
-        QWriteLocker k(&_exprResMutex);
-        _exprRes[dimension] = results;
-        _exprCtxRes[dimension] = contextResults;
+        cloneDimensionExpressionResults(otherKnob, dimension, otherDimension);
     }
+}
+
+template <typename T>
+void
+Knob<T>::cloneDimensionExpressionResults(Knob<T>* other,
+                                         int dimension,
+                                         int otherDimension)
+{
+    FrameValueMap results;
+    ContextValueMap contextResults;
+    // Results of another expression are not this one's; a clone is classified from its own text.
+    if (getExpression(dimension) == other->getExpression(otherDimension)) {
+        other->getExpressionResults(otherDimension, results);
+        other->getExpressionContextResults(otherDimension, contextResults);
+    }
+    QWriteLocker k(&_exprResMutex);
+    _exprRes[dimension] = results;
+    _exprCtxRes[dimension] = contextResults;
+    ++_exprResGenerations[dimension];
+    _exprTimeIndependence[dimension] = kExprTimeIndependenceUnknown;
 }
 
 template<typename T>

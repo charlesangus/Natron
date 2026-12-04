@@ -9,9 +9,9 @@ State recorded on branch `milestone/m242-cache-invalidation-audit`. "Fixed by M2
 
 | Cache | Owner | Lifetime |
 | --- | --- | --- |
-| `_exprRes` (expression results by time and view) | `Knob<T>` Knob.h:2859 | Until `clearExpressionsResults` (Knob.h:2753-2760) |
+| `_exprRes` (expression results by time and view) | `Knob<T>::_exprRes` | Until `clearExpressionsResults` or `onExpressionReplaced` |
 | `_exprCtxRes` (results by time, view and context key) | `Knob<T>` beside `_exprRes` | As `_exprRes` |
-| `_exprResGenerations` | Knob.h:2863 | Moved by every clear and by replacing the expression; guards stores |
+| `Knob<T>::_exprResGenerations` | `Knob<T>` | Moved by every clear and by replacing the expression; guards stores |
 | `_exprTimeIndependence` | beside `_exprRes` | Reset to unclassified by every clear and by replacing the expression |
 | `_exprResMutex` | `Knob<T>` | Reader-writer lock over the three above and the result maps |
 | Metadata reader registry | `Node::addMetadataReader` Node.cpp:1750, `getMetadataReaders` :1790 | Until `removeMetadataReader` (Knob.cpp:3773) |

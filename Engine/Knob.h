@@ -2048,17 +2048,17 @@ public:
     virtual bool isExpressionUsingRetVariable(int dimension = 0) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
-     * @brief Whether the expression of dimension gives the same value at every time, as last
-     * classified: when it was set, or when a knob it reads last changed. False without an
+     * @brief Whether the expression of dimension gives the same value at every time, classified
+     * on first use after the expression was set or the results were cleared. False without an
      * expression, and whenever the expression could read anything that varies in time.
      **/
-    bool isExpressionTimeIndependent(int dimension) const WARN_UNUSED_RETURN;
+    virtual bool isExpressionTimeIndependent(int dimension) const WARN_UNUSED_RETURN { return false; }
 
     /**
-     * @brief Classifies the expression of dimension again from its text and the knobs it reads,
-     * keeps the result for isExpressionTimeIndependent() and returns it.
+     * @brief Classifies the expression of dimension from its text and the knobs it reads, without
+     * keeping the result: the owner of the kept classification stores it.
      **/
-    bool refreshExpressionTimeIndependence(int dimension);
+    bool computeExpressionTimeIndependence(int dimension) const;
 
     virtual bool getExpressionDependencies(int dimension, std::list<std::pair<KnobIWPtr, int> >& dependencies) const OVERRIDE FINAL;
     virtual void addMetadataDependency(int dimension, const NodePtr& node) OVERRIDE FINAL;
@@ -3223,13 +3223,17 @@ protected:
         noteExpressionResultsCleared();
         QWriteLocker k(&_exprResMutex);
 
+        _exprRes[dimension].clear();
+        _exprCtxRes[dimension].clear();
         ++_exprResGenerations[dimension];
         _exprTimeIndependence[dimension] = kExprTimeIndependenceUnknown;
     }
 
+public:
+    virtual bool isExpressionTimeIndependent(int dimension) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 private:
-    // The time a time-independent expression's one result is kept at: no read is at it, so no
-    // result kept for a time is taken for it, nor it for one.
+    // Negative infinity, which no read time equals, so the shared result never collides with a per-time one.
     static double timeIndependentResultTime()
     {
         return -std::numeric_limits<double>::infinity();
@@ -3250,11 +3254,12 @@ private:
     void storeExpressionResult(int dimension, double time, ViewIdx view, bool byContext, U64 contextKey,
                                const T& value, U64 generation, bool timeIndependent);
 
+    void cloneDimensionExpressionResults(Knob<T>* other, int dimension, int otherDimension);
+
     // _exprResMutex held.
     bool findExpressionResultLocked(int dimension, double time, ViewIdx view, bool byContext, U64 contextKey,
                                     T* value) const;
 
-public:
 public:
     /// This static publicly-available function is useful to evaluate simple python expressions that evaluate to a double, int or string value.
     /// The expression must put its result in the Python variable named "ret"

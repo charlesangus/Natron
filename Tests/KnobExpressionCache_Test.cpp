@@ -221,13 +221,17 @@ TEST_F(KnobExpressionCacheTest, TimeIndependentExpressionEvaluatesOnce)
         EXPECT_EQ(1u, now.evaluations - before.evaluations) << now.deltaSince(before);
     }
 
-    // Counted from the edit: the refresh of the knob's listeners may read it first.
-    before = ExpressionCounters();
+    // The value read after the edit is the new one, so the kept result was dropped.
     mix->setValue(0.75, ViewSpec::all(), 0);
     EXPECT_DOUBLE_EQ(1.5, readAtView(offset, 42., 0));
+    // The edit's own work, such as the refresh of the knob's listeners, may have evaluated the
+    // expression already: the next read is counted from a clear.
+    static_cast<KnobI*>(offset.get())->clearExpressionsResults(0);
+    before = ExpressionCounters();
+    EXPECT_DOUBLE_EQ(1.5, readAtView(offset, 43., 0));
     {
         const ExpressionCounters now;
-        EXPECT_LE(1u, now.evaluations - before.evaluations) << now.deltaSince(before);
+        EXPECT_EQ(1u, now.evaluations - before.evaluations) << now.deltaSince(before);
     }
     before = ExpressionCounters();
     for (int frame = 1; frame <= 100; ++frame) {
@@ -247,15 +251,98 @@ TEST_F(KnobExpressionCacheTest, TimeIndependentExpressionEvaluatesOnce)
     EXPECT_DOUBLE_EQ(0.75, readAtView(offset, 6., 0));
 }
 
+// A kept result never answers for another expression, whether it was kept for a time or for all.
+TEST_F(KnobExpressionCacheTest, ReplacingAnExpressionDropsItsResults)
+{
+    makeHolder(0.25);
+    ASSERT_NO_THROW(offset->setExpression(0, "2*3", false, true));
+    ASSERT_TRUE(offset->isExpressionTimeIndependent(0));
+    EXPECT_DOUBLE_EQ(6., readAt(offset, 5.));
+    ASSERT_NO_THROW(offset->setExpression(0, "2*4", false, true));
+    EXPECT_DOUBLE_EQ(8., readAt(offset, 5.));
+    EXPECT_DOUBLE_EQ(8., readAt(offset, 6.));
+
+    ASSERT_NO_THROW(offset->setExpression(0, "frame*2", false, true));
+    ASSERT_FALSE(offset->isExpressionTimeIndependent(0));
+    EXPECT_DOUBLE_EQ(10., readAt(offset, 5.));
+    ASSERT_NO_THROW(offset->setExpression(0, "frame*3", false, true));
+    EXPECT_DOUBLE_EQ(15., readAt(offset, 5.));
+
+    // A time-dependent result kept for a time does not answer once the new expression is static.
+    ASSERT_NO_THROW(offset->setExpression(0, "2*3", false, true));
+    EXPECT_DOUBLE_EQ(6., readAt(offset, 5.));
+}
+
+// A knob read that stops being animated makes the expression time-independent again.
+TEST_F(KnobExpressionCacheTest, RemovingAnimationRestoresTimeIndependence)
+{
+    makeHolder(0.25);
+    ASSERT_NO_THROW(offset->setExpression(0, "thisNode.mix.get() * 2", false, true));
+    ASSERT_TRUE(offset->isExpressionTimeIndependent(0));
+    mix->setValueAtTime(1., 0.25, ViewSpec::all(), 0);
+    mix->setValueAtTime(11., 0.5, ViewSpec::all(), 0);
+    EXPECT_FALSE(offset->isExpressionTimeIndependent(0));
+    EXPECT_DOUBLE_EQ(0.5, readAt(offset, 1.));
+
+    mix->removeAnimation(ViewSpec::all(), 0);
+    mix->setValue(0.4, ViewSpec::all(), 0);
+    EXPECT_TRUE(offset->isExpressionTimeIndependent(0));
+    static_cast<KnobI*>(offset.get())->clearExpressionsResults(0);
+
+    const ExpressionCounters before;
+    for (int frame = 1; frame <= 50; ++frame) {
+        EXPECT_DOUBLE_EQ(0.8, readAt(offset, frame));
+    }
+    const ExpressionCounters now;
+    EXPECT_EQ(1u, now.evaluations - before.evaluations) << now.deltaSince(before);
+}
+
+// Reads of a kept result from many threads are all served by the one evaluation.
+TEST_F(KnobExpressionCacheTest, ConcurrentReadsAreServedFromTheCache)
+{
+    makeHolder(0.25);
+    ASSERT_NO_THROW(offset->setExpression(0, "thisNode.mix.get() * 2", false, true));
+    ASSERT_TRUE(offset->isExpressionTimeIndependent(0));
+    static_cast<KnobI*>(offset.get())->clearExpressionsResults(0);
+    ASSERT_DOUBLE_EQ(0.5, readAtView(offset, 1., 0));
+
+    const int kReaders = 8;
+    const int kReads = 100000;
+    std::atomic<int> wrong { 0 };
+    const KnobDoubleBasePtr knob = offset;
+    const ExpressionCounters before;
+    {
+        PythonUnlockedWhileWaiting unlocked;
+        std::vector<std::thread> readers;
+        for (int t = 0; t < kReaders; ++t) {
+            readers.emplace_back([&, t]() {
+                for (int i = 0; i < kReads; ++i) {
+                    if (readAtView(knob, (double)((i + t) % 100), 0) != 0.5) {
+                        ++wrong;
+                    }
+                }
+            });
+        }
+        for (std::thread& reader : readers) {
+            reader.join();
+        }
+    }
+    const ExpressionCounters now;
+    EXPECT_EQ(0, wrong.load());
+    EXPECT_EQ(0u, now.evaluations - before.evaluations) << now.deltaSince(before);
+}
+
 // Reads of a kept result from many threads all see it while another thread clears and fills it.
 TEST_F(KnobExpressionCacheTest, ConcurrentReadsWithAClearer)
 {
     makeHolder(0.25);
     ASSERT_NO_THROW(offset->setExpression(0, "thisNode.mix.get() * 2", false, true));
+    ASSERT_TRUE(offset->isExpressionTimeIndependent(0));
     ASSERT_DOUBLE_EQ(0.5, readAtView(offset, 1., 0));
 
     const int kReaders = 8;
     const int kReads = 100000;
+    const ExpressionCounters before;
     std::atomic<int> wrong { 0 };
     std::atomic<int> readersLeft { kReaders };
     std::atomic<int> clears { 0 };
@@ -289,6 +376,9 @@ TEST_F(KnobExpressionCacheTest, ConcurrentReadsWithAClearer)
         }
         clearer.join();
     }
+    const ExpressionCounters now;
     EXPECT_EQ(0, wrong.load());
     EXPECT_GT(clears.load(), 0);
+    // Each clear lets every thread that misses before the next store evaluate once.
+    EXPECT_LE(now.evaluations - before.evaluations, (U64)(clears.load() + 1) * (kReaders + 1)) << now.deltaSince(before);
 }

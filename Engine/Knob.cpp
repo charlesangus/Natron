@@ -457,10 +457,6 @@ struct Expr
     std::string originalExpression; //< the one input by the user
     std::string exprInvalid;
     bool hasRet;
-    // Whether the expression gives one value at every time (see
-    // KnobHelper::isExpressionTimeIndependent()).
-    bool timeIndependent;
-
     ///The list of pair<knob, dimension> dpendencies for an expression
     std::list<std::pair<KnobIWPtr, int> > dependencies;
 
@@ -491,7 +487,6 @@ struct Expr
         , originalExpression()
         , exprInvalid()
         , hasRet(false)
-        , timeIndependent(false)
         , function(0)
         , functionGeneration(0)
     {
@@ -4270,7 +4265,6 @@ KnobHelper::setExpressionInternal(int dimension,
         }
     }
 
-    refreshExpressionTimeIndependence(dimension);
     onExpressionReplaced(dimension);
 
     //Notify the expr. has changed
@@ -4630,18 +4624,7 @@ isKnobValueTimeIndependent(const KnobIPtr& knob)
 }
 
 bool
-KnobHelper::isExpressionTimeIndependent(int dimension) const
-{
-    if ((dimension < 0) || (dimension >= _imp->dimension)) {
-        return false;
-    }
-    QMutexLocker k(&_imp->expressionMutex);
-
-    return _imp->expressions[dimension].timeIndependent;
-}
-
-bool
-KnobHelper::refreshExpressionTimeIndependence(int dimension)
+KnobHelper::computeExpressionTimeIndependence(int dimension) const
 {
     if ((dimension < 0) || (dimension >= _imp->dimension)) {
         return false;
@@ -4675,18 +4658,9 @@ KnobHelper::refreshExpressionTimeIndependence(int dimension)
             ownerNames.insert(owner->getScriptName_mt_safe());
         }
     }
-    independent = independent && isExpressionCodeTimeIndependent(expression, hasRet, knobNames, ownerNames);
 
-    {
-        QMutexLocker k(&_imp->expressionMutex);
-        Expr& e = _imp->expressions[dimension];
-        if (e.originalExpression == expression) {
-            e.timeIndependent = independent;
-        }
-    }
-
-    return independent;
-} // KnobHelper::refreshExpressionTimeIndependence
+    return independent && isExpressionCodeTimeIndependent(expression, hasRet, knobNames, ownerNames);
+} // KnobHelper::computeExpressionTimeIndependence
 
 bool
 KnobHelper::getExpressionDependencies(int dimension,
@@ -4733,7 +4707,7 @@ KnobHelper::addMetadataDependency(int dimension,
         }
         dependencies.push_back(node);
     }
-    gExpressionMetadataDependencies.fetch_add(1);
+    gExpressionMetadataDependencies.fetch_add(1, std::memory_order_relaxed);
     moveHashedMetadataSourcesGeneration();
     // A render-hashed knob's own node drops its expression results on every hash change, which is
     // whenever its metadata can change but for Node::onMetadataChangedUnderSameHash(), which looks
@@ -4758,7 +4732,7 @@ KnobHelper::getHashedMetadataSourcesGeneration()
 void
 KnobHelper::moveHashedMetadataSourcesGeneration()
 {
-    gHashedMetadataSourcesGeneration.fetch_add(1);
+    gHashedMetadataSourcesGeneration.fetch_add(1, std::memory_order_relaxed);
 }
 
 void
@@ -4805,7 +4779,7 @@ KnobHelper::restoreExpressionFunctions()
 void
 KnobHelper::moveExpressionFunctionsGeneration()
 {
-    gExpressionFunctionsGeneration.fetch_add(1);
+    gExpressionFunctionsGeneration.fetch_add(1, std::memory_order_relaxed);
 }
 
 U64
@@ -4847,18 +4821,21 @@ KnobHelper::getExpressionResultClears()
 void
 KnobHelper::noteExpressionResultStoreDropped(bool byBindings)
 {
-    (byBindings ? gExpressionResultStoresDroppedByBindings : gExpressionResultStoresDroppedByGeneration).fetch_add(1);
+    (byBindings ? gExpressionResultStoresDroppedByBindings : gExpressionResultStoresDroppedByGeneration).fetch_add(1, std::memory_order_relaxed);
 }
 
 void
 KnobHelper::noteExpressionResultsCleared()
 {
-    gExpressionResultClears.fetch_add(1);
+    gExpressionResultClears.fetch_add(1, std::memory_order_relaxed);
 }
 
 void
 KnobHelper::settleHolderHash() const
 {
+    if (Node::isHashComputeInProgress()) {
+        return;
+    }
     const EffectInstance* effect = dynamic_cast<const EffectInstance*>(getHolder());
     if (effect) {
         (void)effect->getHash();
@@ -5154,7 +5131,6 @@ KnobHelper::clearExpression(int dimension,
         _imp->expressions[dimension].exprInvalid.clear();
         _imp->expressions[dimension].metadataCycle.clear();
         _imp->expressions[dimension].missingNodes.clear();
-        _imp->expressions[dimension].timeIndependent = false;
         std::swap(function, _imp->expressions[dimension].function);
         _imp->expressions[dimension].functionGeneration = 0;
     }
@@ -5257,7 +5233,7 @@ KnobHelper::executeExpression(double time,
                               PyObject** ret,
                               std::string* error) const
 {
-    gExpressionEvaluations.fetch_add(1);
+    gExpressionEvaluations.fetch_add(1, std::memory_order_relaxed);
     std::string expr;
     PyObject* function = 0;
     bool resolve = false;
@@ -5293,7 +5269,7 @@ KnobHelper::executeExpression(double time,
 
     if (resolve) {
         function = resolveExpressionFunction(expr);
-        gExpressionFunctionsResolved.fetch_add(1);
+        gExpressionFunctionsResolved.fetch_add(1, std::memory_order_relaxed);
         Py_XINCREF(function);
         functionRef.reset(function);
         PyObject* previous = function;
@@ -5338,7 +5314,7 @@ KnobHelper::executeExpression(double time,
         return true;
     }
 
-    gExpressionScriptsRun.fetch_add(1);
+    gExpressionScriptsRun.fetch_add(1, std::memory_order_relaxed);
     std::stringstream ss;
 
     ss << expr << '(' << time << ", " << view << ")\n";
@@ -6653,13 +6629,9 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
         return;
     }
 
-    // A knob read may have become animated or stopped being: classified before the results are
-    // cleared, so a result computed after the clear is stored as classified now.
+    // The clear resets each classification: the next read classifies against the knobs' current animation.
     for (std::size_t r = 1; r < refreshes.size(); ++r) {
         for (int i = 0; i < refreshes[r].helper->getDimension(); ++i) {
-            if (!refreshes[r].helper->getExpression(i).empty()) {
-                refreshes[r].helper->refreshExpressionTimeIndependence(i);
-            }
             refreshes[r].helper->clearExpressionsResults(i);
         }
     }

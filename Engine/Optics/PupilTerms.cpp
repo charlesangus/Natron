@@ -67,6 +67,52 @@ namespace Optics {
         return dz;
     }
 
+    void
+    PupilPhase::setImage(std::shared_ptr<const std::vector<float>> values,
+                         int w,
+                         int h,
+                         uint64_t imageHash)
+    {
+        image = std::move(values);
+        width = w;
+        height = h;
+        hash = imageHash;
+        deviation = 0.;
+        if (!image || w <= 0 || h <= 0 || image->size() < (std::size_t)w * (std::size_t)h) {
+            image.reset();
+            width = height = 0;
+
+            return;
+        }
+        const std::size_t n = (std::size_t)w * (std::size_t)h;
+        for (std::size_t i = 0; i < n; ++i) {
+            const double d = std::fabs((double)(*image)[i] - 0.5);
+            deviation = std::max(deviation, std::isfinite(d) ? d : 0.);
+        }
+    }
+
+    double
+    PupilPhase::sample(double x,
+                       double y) const
+    {
+        if (!image || width <= 0 || height <= 0) {
+            return 0.5;
+        }
+        const double scale = 1. / std::max(size, 1e-6);
+        const double u = std::min(1., std::max(0., 0.5 * (x * scale + 1.))) * (width - 1);
+        const double v = std::min(1., std::max(0., 0.5 * (y * scale + 1.))) * (height - 1);
+        const int i = std::min((int)u, std::max(0, width - 2));
+        const int j = std::min((int)v, std::max(0, height - 2));
+        const double fu = width > 1 ? u - i : 0.;
+        const double fv = height > 1 ? v - j : 0.;
+        const int i1 = std::min(i + 1, width - 1);
+        const int j1 = std::min(j + 1, height - 1);
+        const std::vector<float>& m = *image;
+        const auto px = [&](int ix, int iy) { return (double)m[(std::size_t)iy * width + ix]; };
+
+        return (1. - fv) * ((1. - fu) * px(i, j) + fu * px(i1, j)) + fv * ((1. - fu) * px(i, j1) + fu * px(i1, j1));
+    }
+
     double
     PupilTerms::lobeAngleAt(double fieldAngle,
                             double h) const
@@ -95,7 +141,12 @@ namespace Optics {
             phi -= std::atan2(hy, hx);
         }
 
-        return deltaZ(r, phi, hx, hy, channel);
+        double dz = deltaZ(r, phi, hx, hy, channel);
+        if (phase.active()) {
+            dz += phase.deltaZ(stopX, stopY);
+        }
+
+        return dz;
     }
 
 } // namespace Optics

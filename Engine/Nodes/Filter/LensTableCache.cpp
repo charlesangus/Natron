@@ -137,6 +137,14 @@ namespace LensTrace {
                     append(&key, v);
                 }
             }
+            if (p.terms.phase.active()) {
+                const Optics::PupilPhase& phase = p.terms.phase;
+                append(&key, phase.strength);
+                append(&key, phase.size);
+                append(&key, phase.hash);
+                append(&key, phase.width);
+                append(&key, phase.height);
+            }
 
             return key;
         }

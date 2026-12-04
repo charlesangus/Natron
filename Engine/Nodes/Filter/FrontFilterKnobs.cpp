@@ -179,9 +179,21 @@ FrontFilterKnobs::apply(const FrontFilterValues& values,
                         LensAberrationParams* lens,
                         TracedLensSettings* traced)
 {
-    if ((shape->shape == BokehShape::Image) || (values.shape == FrontFilterValues::eShapeOff) || (values.mode != FrontFilterValues::eModeTransmission)
-        || ((values.shape == FrontFilterValues::eShapeImage) && !connected)) {
+    traced->pupilPhase = false;
+    if ((shape->shape == BokehShape::Image) || (values.shape == FrontFilterValues::eShapeOff) || ((values.shape == FrontFilterValues::eShapeImage) && !connected)) {
         return false;
+    }
+    if (values.mode == FrontFilterValues::eModePupilPhase) {
+        // Only a traced lens has a pupil to bend, and only an image has values to bend it by.
+        if (!traced->enabled || (values.shape != FrontFilterValues::eShapeImage)) {
+            return false;
+        }
+        traced->pupilPhase = true;
+        traced->table.terms.phase = Optics::PupilPhase();
+        traced->table.terms.phase.strength = values.phaseStrength;
+        traced->table.terms.phase.size = values.size;
+
+        return true;
     }
     BokehFrontFilter filter;
     filter.size = values.size;
@@ -220,6 +232,11 @@ FrontFilterKnobs::setImage(const BokehFrontFilter& filter,
                            BokehShapeParams* shape,
                            TracedLensSettings* traced)
 {
+    if (traced->pupilPhase) {
+        traced->table.terms.phase.setImage(filter.image, filter.imageWidth, filter.imageHeight, filter.imageHash ^ ((uint64_t)filter.imageWidth << 32) ^ (uint64_t)filter.imageHeight);
+
+        return;
+    }
     const auto copy = [&filter](BokehFrontFilter* to) {
         to->image = filter.image;
         to->imageWidth = filter.imageWidth;
@@ -236,18 +253,22 @@ FrontFilterKnobs::setImage(const BokehFrontFilter& filter,
 
 void
 FrontFilterKnobs::refresh(KnobHolder* holder,
-                          bool imageKernel) const
+                          bool imageKernel,
+                          bool tracedLens) const
 {
-    for (const char* name : { kFrontFilterShape, kFrontFilterSize, kFrontFilterAtStop, kFrontFilterParallax, kFrontFilterShading, kFrontFilterMode }) {
+    for (const char* name : { kFrontFilterShape, kFrontFilterSize, kFrontFilterAtStop, kFrontFilterParallax, kFrontFilterShading }) {
         KnobIPtr knob = holder->getKnobByName(name);
         if (knob) {
             knob->setAllDimensionsEnabled(!imageKernel);
         }
     }
-    KnobIPtr strength = holder->getKnobByName(kFrontFilterPhaseStrength);
     KnobChoicePtr mode = _mode.lock();
+    if (mode) {
+        mode->setAllDimensionsEnabled(!imageKernel && tracedLens);
+    }
+    KnobIPtr strength = holder->getKnobByName(kFrontFilterPhaseStrength);
     if (strength) {
-        strength->setAllDimensionsEnabled(!imageKernel && mode && (mode->getValue() == FrontFilterValues::eModePupilPhase));
+        strength->setAllDimensionsEnabled(!imageKernel && tracedLens && mode && (mode->getValue() == FrontFilterValues::eModePupilPhase));
     }
 }
 

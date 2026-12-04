@@ -26,8 +26,46 @@
  * field direction; h is the field radius, 1 at the frame corner.
  */
 
+#include <cstdint>
+#include <memory>
+#include <vector>
+
 namespace Natron {
 namespace Optics {
+
+    // A sampled term: an image over the stop whose value, less one half, times strength is the sensor
+    // travel in mm of a ray crossing the stop there. The stop point is read in the lens's frame, so the
+    // image is fixed to the sensor like the lobes are; the image spans the stop's diameter at size 1
+    // (its square [-1, 1]), read bilinearly and clamped at its edge, width x height values in 0..1,
+    // row-major, y up.
+    struct PupilPhase {
+        double strength = 0.;
+        double size = 1.;
+        // Identifies the image in a cache key.
+        uint64_t hash = 0;
+        int width = 0;
+        int height = 0;
+        std::shared_ptr<const std::vector<float>> image;
+        // The largest |value - 1/2| over the image: bounds the travel at strength / 2 to strength.
+        double deviation = 0.;
+
+        // Gives the term its image; width x height values at least.
+        void setImage(std::shared_ptr<const std::vector<float>> values, int w, int h, uint64_t imageHash);
+
+        // Whether the term moves any ray: a strength, an image, and a value other than 1/2 in it.
+        bool active() const { return strength != 0. && image && width > 0 && height > 0 && deviation > 0.; }
+
+        // The image at stop point (x, y) in stop radii, 0..1.
+        double sample(double x, double y) const;
+
+        // Sensor travel in mm for a ray crossing the stop at (x, y) in stop radii.
+        double deltaZ(double x, double y) const { return strength * (sample(x, y) - 0.5); }
+
+        bool operator==(const PupilPhase& o) const
+        {
+            return strength == o.strength && size == o.size && hash == o.hash && width == o.width && height == o.height && deviation == o.deviation;
+        }
+    };
 
     struct PupilTerms {
         // a r^(2p).
@@ -56,13 +94,15 @@ namespace Optics {
         // Green's offset from the red and blue pair, and red's from blue's, split evenly.
         double caGreenMagenta = 0.;
         double caRedBlue = 0.;
+        // The image term. deltaZAt() includes it; deltaZ() does not, as it has no stop position.
+        PupilPhase phase;
 
         bool operator==(const PupilTerms& o) const
         {
             return impression == o.impression && impressionPower == o.impressionPower && coma == o.coma && astigmatism == o.astigmatism
                 && fieldCurvature == o.fieldCurvature && zonalRipple == o.zonalRipple && rippleRings == o.rippleRings && lobes == o.lobes
                 && lobeCount == o.lobeCount && lobePower == o.lobePower && lobeAngle == o.lobeAngle && lobesFaceCenter == o.lobesFaceCenter && caGreenMagenta == o.caGreenMagenta
-                && caRedBlue == o.caRedBlue;
+                && caRedBlue == o.caRedBlue && phase == o.phase;
         }
         bool operator!=(const PupilTerms& o) const { return !(*this == o); }
 
@@ -70,7 +110,7 @@ namespace Optics {
         bool neutral() const
         {
             return impression == 0. && coma == 0. && astigmatism == 0. && fieldCurvature == 0. && zonalRipple == 0. && lobes == 0.
-                && caGreenMagenta == 0. && caRedBlue == 0.;
+                && caGreenMagenta == 0. && caRedBlue == 0. && !phase.active();
         }
 
         // Whether a channel's focus offset differs from the others'.
@@ -85,8 +125,9 @@ namespace Optics {
         // 0 red, 1 green, 2 blue.
         double deltaZ(double r, double phi, double hx, double hy, int channel) const;
 
-        // The same from the stop crossing (stopX, stopY) in stop radii: phi is measured from the
-        // direction of (hx, hy), from +x at the centre, and a crossing at the stop's centre has phi 0.
+        // The same from the stop crossing (stopX, stopY) in stop radii, in the lens's frame: phi is
+        // measured from the direction of (hx, hy), from +x at the centre, and a crossing at the stop's
+        // centre has phi 0. The phase term reads the image at (stopX, stopY) as given.
         double deltaZAt(double stopX, double stopY, double hx, double hy, int channel) const;
     };
 

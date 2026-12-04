@@ -101,6 +101,9 @@ namespace LensTrace {
             bool pupil = false;
             double field = 0.;
             int index = 1;
+            // Returns the ray's direction at the sensor, dx / dz and dy / dz, as the landing: how far
+            // the landing moves for each mm the sensor plane moves along the axis.
+            bool slope = false;
 
             bool turned() const { return sine != 0. || cosine != 1.; }
 
@@ -133,7 +136,8 @@ namespace LensTrace {
                 // The stop crossing is in the frame whose x is the field direction.
                 const double z = pupil ? sensorZ + terms.deltaZAt(hit->stopX, hit->stopY, field, 0., index) : sensorZ;
                 const double t = (z - r.ray.position.z) / r.ray.direction.z;
-                hit->position = Vec3 { r.ray.position.x + t * r.ray.direction.x, r.ray.position.y + t * r.ray.direction.y, sensorZ };
+                hit->position = slope ? Vec3 { r.ray.direction.x / r.ray.direction.z, r.ray.direction.y / r.ray.direction.z, sensorZ }
+                                      : Vec3 { r.ray.position.x + t * r.ray.direction.x, r.ray.position.y + t * r.ray.direction.y, sensorZ };
                 hit->blocked = r.vignettedBy;
                 if (turned()) {
                     const Vec3 p = hit->position;
@@ -2074,13 +2078,22 @@ namespace LensTrace {
                 return;
             }
             if (p.spotMeshes) {
-                std::vector<float> mesh, footprint;
+                std::vector<float> mesh, footprint, slope;
                 traceMesh(pr, k.rim, meshN, &mesh, p.frontFootprint ? &footprint : nullptr);
+                if (p.phaseSlopes) {
+                    // The same aims, returning each ray's direction at the sensor as its landing.
+                    PointRays directions = pr;
+                    directions.channel.slope = true;
+                    directions.chiefX = 0.;
+                    directions.chiefY = 0.;
+                    traceMesh(directions, k.rim, meshN, &slope);
+                }
                 bool draws = false;
                 k.agreement = meshAgreement(k, rInfMm * u, mesh, meshN, &draws);
                 if (draws) {
                     k.mesh.swap(mesh);
                     k.footprint.swap(footprint);
+                    k.slope.swap(slope);
                 }
             }
         };
@@ -2336,7 +2349,7 @@ namespace LensTrace {
             }
         }
         {
-            std::vector<std::vector<float>> extended(tab->_k.size()), extendedFeet(tab->_k.size());
+            std::vector<std::vector<float>> extended(tab->_k.size()), extendedFeet(tab->_k.size()), extendedSlope(tab->_k.size());
             std::atomic<size_t> nextEntry(0);
             const auto extend = [&]() {
                 for (size_t e = nextEntry++; e < tab->_k.size(); e = nextEntry++) {
@@ -2369,6 +2382,10 @@ namespace LensTrace {
                     extended[e] = k.mesh;
                     extendedFeet[e] = k.footprint;
                     extendMesh(&extended[e], meshN, k.rim, lit, k.footprint.empty() ? nullptr : &extendedFeet[e]);
+                    if (!k.slope.empty()) {
+                        extendedSlope[e] = k.slope;
+                        extendMesh(&extendedSlope[e], meshN, k.rim, lit);
+                    }
                 }
             };
             std::vector<std::thread> extendPool;
@@ -2382,6 +2399,9 @@ namespace LensTrace {
                 if (!tab->_k[e].mesh.empty()) {
                     tab->_k[e].mesh.swap(extended[e]);
                     tab->_k[e].footprint.swap(extendedFeet[e]);
+                    if (!extendedSlope[e].empty()) {
+                        tab->_k[e].slope.swap(extendedSlope[e]);
+                    }
                 }
             }
         }
@@ -2416,7 +2436,7 @@ namespace LensTrace {
         }
         for (const TracedKernel& k : tab->_k) {
             if (!k.mesh.empty()) {
-                tab->_meshBytes += (k.mesh.size() + k.footprint.size()) * sizeof(float);
+                tab->_meshBytes += (k.mesh.size() + k.footprint.size() + k.slope.size()) * sizeof(float);
                 ++tab->_meshEntries;
             }
         }
@@ -2546,6 +2566,33 @@ namespace LensTrace {
                      const std::function<bool()>& cancelled,
                      const LensGridTracer& gridTracer)
     {
+        // The phase image is not baked: the table keeps each mesh vertex's slope instead, and a
+        // lookup moves the mesh by the image in the sensor's frame, which a table of field
+        // directions' own frames could not hold for an arbitrary image.
+        const Optics::PupilPhase phase = params.terms.phase;
+        LensTableParams baked = params;
+        baked.terms.phase = Optics::PupilPhase();
+        baked.phaseSlopes = phase.active() && params.spotMeshes;
+        std::shared_ptr<LensTable> built = buildWithLobes(lens, catalogue, baked, error, cancelled, gridTracer);
+        if (built && phase.active()) {
+            built->_p.terms.phase = phase;
+            built->_p.phaseSlopes = baked.phaseSlopes;
+            if (baked.phaseSlopes) {
+                built->widenReachForPhase();
+            }
+        }
+
+        return built;
+    }
+
+    std::shared_ptr<LensTable>
+    LensTable::buildWithLobes(const Optics::Prescription& lens,
+                              const Optics::GlassCatalogue& catalogue,
+                              const LensTableParams& params,
+                              std::string* error,
+                              const std::function<bool()>& cancelled,
+                              const LensGridTracer& gridTracer)
+    {
         const Optics::PupilTerms& terms = params.terms;
         if (!(terms.lobes != 0.)) {
             return buildTable(lens, catalogue, params, error, cancelled, gridTracer);
@@ -2564,6 +2611,7 @@ namespace LensTrace {
         std::shared_ptr<const LensTable> pattern[2];
         for (int i = 0; i < 2; ++i) {
             LensTableParams q = params;
+            q.phaseSlopes = false;
             q.terms.lobeAngle = i == 0 ? 0. : 0.5 * 3.14159265358979323846 / terms.lobeCount;
             q.terms.lobesFaceCenter = false;
             pattern[i] = buildTable(lens, catalogue, q, error, cancelled, gridTracer);
@@ -2640,6 +2688,33 @@ namespace LensTrace {
         }
 
         return tab;
+    }
+
+    void
+    LensTable::widenReachForPhase()
+    {
+        const Optics::PupilPhase& phase = _p.terms.phase;
+        double largest = 0.;
+        for (const TracedKernel& k : _k) {
+            for (const float v : k.slope) {
+                if (std::isfinite(v)) {
+                    largest = std::max(largest, (double)std::fabs(v));
+                }
+            }
+        }
+        if (!(_rInfMm > 0.) || !(largest > 0.)) {
+            return;
+        }
+        // A vertex moves by the image's travel at its stop point times its slope, less the chief ray's:
+        // at most twice the largest travel times the largest slope component, along each axis. The
+        // shift is in mm whatever u is, so past the table's ends it adds to the relative reach as its
+        // share of the nearest row's thin-lens radius.
+        const double extra = 2. * std::fabs(phase.strength) * phase.deviation * largest * std::sqrt(2.) / _rInfMm;
+        _absMax += extra;
+        const double endU = std::min(std::fabs(_u.front()), std::fabs(_u.back()));
+        if (endU > 0.) {
+            _relEnd += extra / endU;
+        }
     }
 
     double
@@ -2750,6 +2825,15 @@ namespace LensTrace {
                             out->footprint[2 * v + 1] = (float)(s * q[0] + c * q[1]);
                         } else {
                             out->footprint[2 * v] = out->footprint[2 * v + 1] = std::numeric_limits<float>::quiet_NaN();
+                        }
+                    }
+                    if (!e.slope.empty()) {
+                        double q[2];
+                        if (meshAtPresent(e.slope, meshN, c * x + s * y, -s * x + c * y, q)) {
+                            out->slope[2 * v] = (float)(c * q[0] - s * q[1]);
+                            out->slope[2 * v + 1] = (float)(s * q[0] + c * q[1]);
+                        } else {
+                            out->slope[2 * v] = out->slope[2 * v + 1] = std::numeric_limits<float>::quiet_NaN();
                         }
                     }
                 }
@@ -2870,6 +2954,9 @@ namespace LensTrace {
             if (!out->footprint.empty()) {
                 mirrorMesh(out->footprint.data(), _meshN);
             }
+            if (!out->slope.empty()) {
+                mirrorMesh(out->slope.data(), _meshN);
+            }
         }
     }
 
@@ -2911,6 +2998,7 @@ namespace LensTrace {
         r.agreement = k[best]->agreement;
         r.mesh = k[best]->mesh;
         r.footprint = k[best]->footprint;
+        r.slope = k[best]->slope;
         *out = r;
     }
 
@@ -2935,14 +3023,14 @@ namespace LensTrace {
             return;
         }
         lookupPlain(u, x, y, channel, out);
-        if (!_lobeCos) {
-            return;
+        if (_lobeCos) {
+            std::unique_ptr<KernelLookup> cosine(new KernelLookup());
+            std::unique_ptr<KernelLookup> sine(new KernelLookup());
+            _lobeCos->lookupPlain(u, x, y, channel, cosine.get());
+            _lobeSin->lookupPlain(u, x, y, channel, sine.get());
+            addLobes(std::hypot(x, y), std::atan2(y, x), (x < 0.) != (y < 0.), *cosine, *sine, out);
         }
-        std::unique_ptr<KernelLookup> cosine(new KernelLookup());
-        std::unique_ptr<KernelLookup> sine(new KernelLookup());
-        _lobeCos->lookupPlain(u, x, y, channel, cosine.get());
-        _lobeSin->lookupPlain(u, x, y, channel, sine.get());
-        addLobes(std::hypot(x, y), std::atan2(y, x), (x < 0.) != (y < 0.), *cosine, *sine, out);
+        addPhase(std::atan2(y, x), out);
     }
 
     void
@@ -2957,14 +3045,52 @@ namespace LensTrace {
             return;
         }
         lookupPlain(u, rho, channel, out);
-        if (!_lobeCos) {
+        if (_lobeCos) {
+            std::unique_ptr<KernelLookup> cosine(new KernelLookup());
+            std::unique_ptr<KernelLookup> sine(new KernelLookup());
+            _lobeCos->lookupPlain(u, rho, channel, cosine.get());
+            _lobeSin->lookupPlain(u, rho, channel, sine.get());
+            addLobes(rho, fieldAngle, false, *cosine, *sine, out);
+        }
+        addPhase(fieldAngle, out);
+    }
+
+    void
+    LensTable::addPhase(double fieldAngle,
+                        KernelLookup* out) const
+    {
+        const Optics::PupilPhase& phase = _p.terms.phase;
+        if (!phase.active() || !out->useMesh || !out->useSlope || !(_rInfMm > 0.)) {
             return;
         }
-        std::unique_ptr<KernelLookup> cosine(new KernelLookup());
-        std::unique_ptr<KernelLookup> sine(new KernelLookup());
-        _lobeCos->lookupPlain(u, rho, channel, cosine.get());
-        _lobeSin->lookupPlain(u, rho, channel, sine.get());
-        addLobes(rho, fieldAngle, false, *cosine, *sine, out);
+        const int n = out->meshSize;
+        const int centre = (n / 2) * n + n / 2;
+        // The chief ray, through the stop's centre, moves too: the kernel is placed relative to
+        // where it lands.
+        const float k0x = out->slope[2 * centre], k0y = out->slope[2 * centre + 1];
+        const double z0 = phase.deltaZ(0., 0.);
+        const double c0x = (std::isnan(k0x) || std::isnan(k0y)) ? 0. : z0 * k0x;
+        const double c0y = (std::isnan(k0x) || std::isnan(k0y)) ? 0. : z0 * k0y;
+        const double c = std::cos(fieldAngle), s = std::sin(fieldAngle);
+        const double step = 2. / (n - 1);
+        const double toRInf = 1. / _rInfMm;
+        for (int j = 0; j < n; ++j) {
+            for (int i = 0; i < n; ++i) {
+                const int v = j * n + i;
+                if (std::isnan(out->mesh[2 * v]) || std::isnan(out->slope[2 * v])) {
+                    continue;
+                }
+                const double x = -1. + i * step, y = -1. + j * step;
+                const double z = phase.deltaZ(c * x - s * y, s * x + c * y);
+                const double dx = z * out->slope[2 * v] - c0x, dy = z * out->slope[2 * v + 1] - c0y;
+                if (dx != 0.) {
+                    out->mesh[2 * v] = (float)(out->mesh[2 * v] + dx * toRInf);
+                }
+                if (dy != 0.) {
+                    out->mesh[2 * v + 1] = (float)(out->mesh[2 * v + 1] + dy * toRInf);
+                }
+            }
+        }
     }
 
     void
@@ -3108,6 +3234,9 @@ namespace LensTrace {
             if (out->useFootprint) {
                 mirrorMesh(out->footprint, out->meshSize);
             }
+            if (out->useSlope) {
+                mirrorMesh(out->slope, out->meshSize);
+            }
         }
     }
 
@@ -3191,12 +3320,15 @@ namespace LensTrace {
 
         out->useMesh = false;
         out->useFootprint = false;
+        out->useSlope = false;
         for (int j = 0; j < n; ++j) {
             out->useMesh = out->useMesh || (w[j] > 0. && !k[j]->mesh.empty());
             out->useFootprint = out->useFootprint || (w[j] > 0. && !k[j]->footprint.empty());
+            out->useSlope = out->useSlope || (w[j] > 0. && !k[j]->slope.empty());
         }
         if (!out->useMesh) {
             out->useFootprint = false;
+            out->useSlope = false;
 
             return;
         }
@@ -3248,6 +3380,19 @@ namespace LensTrace {
                     }
                     out->footprint[2 * v] = fw > 0. ? (float)(fx / fw) : std::numeric_limits<float>::quiet_NaN();
                     out->footprint[2 * v + 1] = fw > 0. ? (float)(fy / fw) : std::numeric_limits<float>::quiet_NaN();
+                }
+                if (out->useSlope) {
+                    double kw = 0., kx = 0., ky = 0.;
+                    for (int j = 0; j < n; ++j) {
+                        if (!(w[j] > 0.) || k[j]->slope.empty() || std::isnan(k[j]->slope[2 * v])) {
+                            continue;
+                        }
+                        kw += w[j];
+                        kx += w[j] * k[j]->slope[2 * v];
+                        ky += w[j] * k[j]->slope[2 * v + 1];
+                    }
+                    out->slope[2 * v] = kw > 0. ? (float)(kx / kw) : std::numeric_limits<float>::quiet_NaN();
+                    out->slope[2 * v + 1] = kw > 0. ? (float)(ky / kw) : std::numeric_limits<float>::quiet_NaN();
                 }
             }
         }

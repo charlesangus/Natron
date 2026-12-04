@@ -97,6 +97,9 @@ struct TracedLensSettings {
     LensTrace::LensStageAmounts stages;
     // The filter in front of the lens, weighting each stop point of every kernel; its Image's pixels are read at render time.
     BokehFrontFilter frontFilter;
+    // The Front Filter's image is the lens table's pupil phase (table.terms.phase) rather than a
+    // transmission: it darkens nothing and sets no front filter.
+    bool pupilPhase = false;
 };
 
 /**

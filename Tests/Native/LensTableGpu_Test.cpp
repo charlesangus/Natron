@@ -497,3 +497,73 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
     }
 #endif
 }
+
+// The pupil phase is applied to the meshes at lookup, over the slope meshes the bake traces on the
+// CPU, so a table baked from the device's grids has to move its vertices as the CPU table does.
+TEST(LensTableGpu, PupilPhaseMatchesTheCpuBake)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    if (!gpu::lensGridsSupported(vk)) {
+        reportNoGpu("the device has no double-precision shaders");
+
+        return;
+    }
+    const Natron::LensTrace::LensGridTracer tracer
+        = [&vk](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
+              std::string error;
+              const bool traced = gpu::traceLensGrids(vk, job, points, &error, cancelled);
+              EXPECT_TRUE(traced) << error;
+
+              return traced;
+          };
+    Prescription lens;
+    LensFileError fileError;
+    ASSERT_TRUE(loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx", &lens, &fileError)) << fileError.text();
+    const int size = 256;
+    std::shared_ptr<std::vector<float>> ramp = std::make_shared<std::vector<float>>((size_t)size * size);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            (*ramp)[(size_t)y * size + x] = (float)x / (float)(size - 1);
+        }
+    }
+    LensTableParams p;
+    p.quality = LensTableQuality::Draft;
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+    p.colour = false;
+    p.terms.phase.strength = 0.3;
+    p.terms.phase.setImage(ramp, size, size, 5);
+    std::string error;
+    const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
+    ASSERT_TRUE(cpu != nullptr) << error;
+    const std::shared_ptr<const LensTable> gpu = LensTable::build(lens, catalogue(), p, &error, {}, tracer);
+    ASSERT_TRUE(gpu != nullptr) << error;
+    ASSERT_TRUE(gpu->gridsFromTracer());
+    double worst = 0.;
+    for (double u : cpu->uAxis()) {
+        for (double rho : { 0.5, 1. }) {
+            for (double angle : { 0., 0.7, 2.1 }) {
+                std::unique_ptr<KernelLookup> a(new KernelLookup()), b(new KernelLookup());
+                cpu->lookupAtAngle(u, rho, 1, angle, a.get());
+                gpu->lookupAtAngle(u, rho, 1, angle, b.get());
+                ASSERT_EQ(a->useMesh, b->useMesh);
+                if (!a->useMesh) {
+                    continue;
+                }
+                ASSERT_EQ(a->meshSize, b->meshSize);
+                const double mesh = meshDifference(*a, *b);
+                worst = std::max(worst, mesh);
+                EXPECT_LE(mesh, kLobeMeshTolerance) << "u " << u << " rho " << rho << " angle " << angle;
+            }
+        }
+    }
+    std::cout << "pupil phase: worst mesh " << worst << " of its extent" << std::endl;
+#endif
+}

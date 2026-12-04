@@ -422,3 +422,119 @@ TEST(LensTable, FrontFootprintStaysOnTheElementAndMovesOffAxis)
         EXPECT_LT(widest, 4.);
     }
 }
+
+namespace {
+
+std::shared_ptr<const std::vector<float>>
+rampImage(int n)
+{
+    std::shared_ptr<std::vector<float>> v = std::make_shared<std::vector<float>>((size_t)n * n);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            (*v)[(size_t)y * n + x] = (float)x / (float)(n - 1);
+        }
+    }
+
+    return v;
+}
+
+std::shared_ptr<const std::vector<float>>
+constantImage(int n,
+              float value)
+{
+    return std::make_shared<std::vector<float>>((size_t)n * n, value);
+}
+
+LensTableParams
+phaseParams(const std::shared_ptr<const std::vector<float>>& image,
+            double strength)
+{
+    LensTableParams p = draft();
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+    p.terms.phase.strength = strength;
+    p.terms.phase.setImage(image, 256, 256, 77);
+
+    return p;
+}
+
+std::unique_ptr<Natron::LensTrace::KernelLookup>
+lookupAt(const LensTable& table,
+         double u,
+         double rho,
+         double angle)
+{
+    std::unique_ptr<Natron::LensTrace::KernelLookup> out(new Natron::LensTrace::KernelLookup());
+    table.lookupAtAngle(u, rho, 1, angle, out.get());
+
+    return out;
+}
+
+} // namespace
+
+TEST(LensTable, FlatPupilPhaseMapBakesTheTableOfNoPhase)
+{
+    const Prescription lens = load(kTriplet);
+    std::shared_ptr<const LensTable> a = build(lens, tripletParams());
+    std::shared_ptr<const LensTable> b = build(lens, phaseParams(constantImage(256, 0.5f), 0.4));
+    ASSERT_TRUE(a != nullptr);
+    ASSERT_TRUE(b != nullptr);
+    for (double u : { -3., -0.5, 0.5 }) {
+        for (double rho : { 0., 0.6, 1. }) {
+            const auto x = lookupAt(*a, u, rho, 0.3);
+            const auto y = lookupAt(*b, u, rho, 0.3);
+            ASSERT_EQ(x->useMesh, y->useMesh);
+            EXPECT_FALSE(y->useSlope);
+            ASSERT_EQ(x->meshSize, y->meshSize);
+            EXPECT_TRUE(std::memcmp(x->mesh, y->mesh, sizeof(float) * 2 * x->meshSize * x->meshSize) == 0);
+        }
+    }
+}
+
+// The landing is linear in the sensor travel, so a left-to-right ramp moves the vertices of the left
+// and right of the stop opposite ways, by an amount that scales with the strength, and leaves the
+// chief ray's vertex where the chief ray lands.
+TEST(LensTable, PupilPhaseRampMovesTheMeshLinearlyWithStrength)
+{
+    const Prescription lens = load(kTriplet);
+    std::shared_ptr<const LensTable> base = build(lens, tripletParams());
+    std::shared_ptr<const LensTable> one = build(lens, phaseParams(rampImage(256), 0.2));
+    std::shared_ptr<const LensTable> two = build(lens, phaseParams(rampImage(256), 0.4));
+    ASSERT_TRUE(base != nullptr);
+    ASSERT_TRUE(one != nullptr);
+    ASSERT_TRUE(two != nullptr);
+    for (double angle : { 0., 0.7 }) {
+        const auto b = lookupAt(*base, 0.5, 0.5, angle);
+        const auto p1 = lookupAt(*one, 0.5, 0.5, angle);
+        const auto p2 = lookupAt(*two, 0.5, 0.5, angle);
+        ASSERT_TRUE(b->useMesh && p1->useMesh && p2->useMesh);
+        const int n = b->meshSize;
+        const int mid = n / 2;
+        double centre = 0., left = 0., right = 0., biggest = 0.;
+        for (int k = 0; k < 2; ++k) {
+            const size_t i = 2 * ((size_t)mid * n + mid) + k;
+            centre += std::fabs(p1->mesh[i] - b->mesh[i]);
+        }
+        for (int j = 0; j < n; ++j) {
+            for (int i = 0; i < n; ++i) {
+                const size_t v = 2 * ((size_t)j * n + i);
+                if (!std::isfinite(b->mesh[v]) || !std::isfinite(p1->mesh[v]) || !std::isfinite(p2->mesh[v])) {
+                    continue;
+                }
+                const double d1 = std::hypot(p1->mesh[v] - b->mesh[v], p1->mesh[v + 1] - b->mesh[v + 1]);
+                const double d2 = std::hypot(p2->mesh[v] - b->mesh[v], p2->mesh[v + 1] - b->mesh[v + 1]);
+                EXPECT_NEAR(d2, 2. * d1, 1e-4 * std::max(1., d2));
+                biggest = std::max(biggest, d1);
+                if ((j == mid) && (i == 0)) {
+                    left = d1;
+                }
+                if ((j == mid) && (i == n - 1)) {
+                    right = d1;
+                }
+            }
+        }
+        EXPECT_LT(centre, 1e-5);
+        EXPECT_GT(biggest, 1e-6);
+        EXPECT_GT(left + right, 1e-6);
+    }
+}

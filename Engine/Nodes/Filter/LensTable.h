@@ -172,6 +172,12 @@ namespace LensTrace {
         // then y, laid out like mesh and missing exactly where it is): the footprint a front filter is
         // read at. Empty unless the table was built with LensTableParams::frontFootprint.
         std::vector<float> footprint;
+        // How far each mesh vertex's landing moves, in mm, for each mm the sensor plane moves along the
+        // axis (x then y, laid out like mesh and missing exactly where it is, and in the same
+        // frame): the ray's direction at the sensor. A pupil phase image shifts the plane by its own
+        // amount at each stop point, so the landings move by that much times this. Empty unless the
+        // table was built with a phase.
+        std::vector<float> slope;
     };
 
     // Everything interpolated between the 4 nearest table entries, with no allocation, for per-sample
@@ -199,6 +205,10 @@ namespace LensTrace {
         // 2 meshSize^2 values set.
         bool useFootprint = false;
         float footprint[2 * TracedKernel::kMeshMax * TracedKernel::kMeshMax];
+        // Whether slope holds the blended TracedKernel::slope of the entries, vertex for vertex with
+        // mesh, once the table's pupil phase has moved the mesh by it.
+        bool useSlope = false;
+        float slope[2 * TracedKernel::kMeshMax * TracedKernel::kMeshMax];
     };
 
     // How finely a table samples the traced spots. Draft takes less memory and builds faster.
@@ -237,7 +247,13 @@ namespace LensTrace {
         // Creative aberrations: the sensor plane each ray lands on is shifted by the terms' deltaZ.
         // Terms at 0 bake the same table as without. A colour offset needs per-channel tables, so
         // it builds them even when colour is false.
+        // The terms' phase image is not traced: build() bakes the table without it, with each mesh
+        // vertex's slope, and a lookup moves the mesh by the image as the cell's field direction turns
+        // it (see LensTable::lookupAtAngle). The terms keep it, so the table's key does.
         Optics::PupilTerms terms;
+        // Also keeps, per spot mesh vertex, the ray's direction at the sensor (TracedKernel::slope).
+        // build() sets it from terms.phase; leave it false.
+        bool phaseSlopes = false;
     };
 
     // The bulk of a build's tracing, for a tracer other than the build's own threads (the GPU's, see
@@ -382,6 +398,9 @@ namespace LensTrace {
         // so its kernels turn with the cell's direction: they come from the field direction's own
         // frame like every lookup, and the lobes are placed in that frame here. The lookups above
         // leave the lobes at fieldAngle 0. The same for a 2D table at (rho cos, rho sin).
+        // A table with a pupil phase image moves each mesh vertex by the image at its stop point, read
+        // in the sensor's frame, the same way; every lookup of such a table does so, at the field
+        // direction the lookup gives.
         void lookupAtAngle(double u, double rho, int channel, double fieldAngle, KernelLookup* out) const;
 
         // Whether the lens is not rotationally symmetric, and so gets a 2D field table.
@@ -475,9 +494,20 @@ namespace LensTrace {
                                                      std::string* error,
                                                      const std::function<bool()>& cancelled,
                                                      const LensGridTracer& gridTracer);
+        // build() for params without a phase image: the plain table, or with lobes it and the lobe tables.
+        static std::shared_ptr<LensTable> buildWithLobes(const Optics::Prescription& lens,
+                                                         const Optics::GlassCatalogue& catalogue,
+                                                         const LensTableParams& p,
+                                                         std::string* error,
+                                                         const std::function<bool()>& cancelled,
+                                                         const LensGridTracer& gridTracer);
+        // Adds the most the phase image can move a landing to absMax() and relEnd().
+        void widenReachForPhase();
         // The lookups of this table alone, without the lobes.
         void lookupPlain(double u, double rho, int channel, KernelLookup* out) const;
         void lookupPlain(double u, double x, double y, int channel, KernelLookup* out) const;
+        // Moves the mesh of a lookup at field direction fieldAngle by the pupil phase image.
+        void addPhase(double fieldAngle, KernelLookup* out) const;
         // Adds the lobes to a plain lookup at field position (rho, fieldAngle), given the same lookup
         // from the two lobe tables: the lobe terms are linear in the sensor plane's shift, so a lobe
         // pattern at any orientation is the plain spot plus cos(m psi) times the cosine pattern's

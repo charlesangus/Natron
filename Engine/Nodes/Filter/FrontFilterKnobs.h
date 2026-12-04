@@ -85,8 +85,10 @@ public:
      * @brief Writes the filter the values describe into the settings of a kernel: for a traced lens (*traced
      * enabled) into traced->frontFilter and its stages, and the table's front footprints unless the filter is
      * at the stop; for a procedural one into shape, whose cells then each read the filter at their own position,
-     * so that lens is made per cell. Writes nothing for an Image kernel, for the Off shape, for Pupil Phase (which
-     * does not darken) and for the Image shape without a connected input. Returns whether the filter's image is
+     * so that lens is made per cell. Pupil Phase with a connected Image on a traced lens sets traced->pupilPhase and the
+     * phase term of the table (strength and size, its image from setImage()) and no filter, as it darkens nothing; any
+     * other Pupil Phase, a procedural lens's included, writes nothing. Writes nothing for an Image kernel, for the Off
+     * shape and for the Image shape without a connected input. Returns whether the filter's image is
      * to be read from the input at render time, where traced's and shape's filters take it.
      **/
     static bool apply(const FrontFilterValues& values,
@@ -100,8 +102,8 @@ public:
                          BokehShapeParams* shape,
                          TracedLensSettings* traced);
 
-    /// Enables the knobs with a kernel that is not an Image, and Phase Strength in the Pupil Phase mode.
-    void refresh(KnobHolder* holder, bool imageKernel) const;
+    /// Enables the knobs with a kernel that is not an Image, Mode with a traced lens, and Phase Strength in the Pupil Phase mode.
+    void refresh(KnobHolder* holder, bool imageKernel, bool tracedLens) const;
 
     /// True when k is one of the group's knobs.
     bool knobChanged(KnobI* k) const WARN_UNUSED_RETURN;

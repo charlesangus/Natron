@@ -1775,7 +1775,7 @@ Defocus::renderOp(const RenderActionArgs& args,
         if (status != eStatusOK) {
             return status;
         }
-        if (blocksAll) {
+        if (blocksAll && !params.traced.pupilPhase) {
             _lensError.set(getNode(), Defocus::frontFilterBlocksAllMessage());
 
             return runPassesCpu(*this, plan, args, PassList());
@@ -2061,7 +2061,7 @@ Defocus::refreshLensKnobs()
 
     const bool traced = _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
     _creativeKnobs.refresh(this, traced);
-    _frontFilterKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
+    _frontFilterKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image), traced);
 }
 
 void

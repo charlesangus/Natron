@@ -477,10 +477,14 @@ LensFlareOp::createKnobs(KnobHolder* holder,
                               "Blurs the starburst: the radius in pixels of the disc each sample is jittered in.", 0., 20., 0.);
     starburstRotation = addDouble(holder, starburstPage, kLensFlareParamStarburstRotation, "Starburst Rotation",
                                   "Smears the starburst by turning each sample by a random angle of up to this many degrees either way.", 0., 180., 0.);
-    starburstRotation->setMaximum(180.);
+    if (KnobDoublePtr rotation = starburstRotation.lock()) {
+        rotation->setMaximum(180.);
+    }
     starburstRotationWeight = addDouble(holder, starburstPage, kLensFlareParamStarburstRotationWeight, "Starburst Rotation Weight",
                                         "Multiplies the angles Starburst Rotation turns the samples by.", 0., 2., 1.);
-    starburstRotationWeight->setMaximum(2.);
+    if (KnobDoublePtr rotationWeight = starburstRotationWeight.lock()) {
+        rotationWeight->setMaximum(2.);
+    }
     starburstVignetting = addDouble(holder, starburstPage, kLensFlareParamStarburstVignetting, "Starburst Vignetting",
                                     "How softly the starburst fades out where it reaches the edge of its texture: 0 cuts it off, 1 fades the outer quarter of its radius.", 0., 1., 1.);
     {
@@ -493,7 +497,9 @@ LensFlareOp::createKnobs(KnobHolder* holder,
     }
     starburstSamples = addInt(holder, starburstPage, kLensFlareParamStarburstSamples, "Starburst Samples",
                               "Every pixel of the starburst averages 2 to the power of this many random wavelengths; more is smoother and slower.", 0, kLensFlareMaxStarburstSamples, kLensFlareDefaultStarburstSamples);
-    starburstSamples->setMaximum(kLensFlareMaxStarburstSamples);
+    if (KnobIntPtr samples = starburstSamples.lock()) {
+        samples->setMaximum(kLensFlareMaxStarburstSamples);
+    }
     refillCoatings(true);
 } // LensFlareOp::createKnobs
 

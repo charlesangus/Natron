@@ -247,6 +247,7 @@ try:
         first = row_of("img_000.jpg")
         second = row_of("img_001.jpg")
         third = row_of("img_002.jpg")
+        before_loupe = viewer_pixel(0.5, 0.5)
         select([second])
         yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 1, "one tile opens the loupe",
                           lambda: prop("natronPhotoLibraryLoupe"))
@@ -261,16 +262,18 @@ try:
         check(sizes == ["160x120"], "it has the image's own size (%r)" % sizes)
         check(py_viewer.getCompositingOperator() != wipe_op, "no wipe with one image")
         untouched("one image")
-        ok = yield ("until", settled(viewer_draws_image), 30.0)
+        ok = yield ("until", settled(lambda: viewer_draws_image() and not near(viewer_pixel(0.5, 0.5), before_loupe)), 30.0)
+        yield ("sleep", SETTLE_MS)
         colours, view_size = viewer_samples()
         gl_state = [(w.isVisible(), w.width(), w.height()) for w in gt.widgets_of("ViewerGL")]
         check(ok, "the Viewer draws the image (ViewerGL widgets %r, view %r, %d grid samples, first %r, centre %r, %d distinct)"
               % (gl_state, view_size, len(colours), colours[:1], gt.viewer_centre_colour(), len(set(colours))))
         image_a = viewer_pixel(0.5, 0.5)
-        outside = [viewer_pixel(0.03, 0.5), viewer_pixel(0.97, 0.5), viewer_pixel(0.5, 0.03), viewer_pixel(0.5, 0.97)]
-        check(image_a is not None and all(o is not None and not near(o, image_a) for o in outside),
-              "the viewer outside the image is not the image's colour (image %r, outside left/right/top/bottom %r)"
-              % (image_a, outside))
+        # The Viewer's fit leaves a 2% margin around the image, so the top and bottom samples sit inside it.
+        outside = [viewer_pixel(0.03, 0.5), viewer_pixel(0.97, 0.5), viewer_pixel(0.5, 0.01), viewer_pixel(0.5, 0.99)]
+        check(image_a is not None and not near(image_a, before_loupe) and all(o is not None and not near(o, image_a) for o in outside),
+              "the viewer shows img_001 and outside it is not the image's colour (before %r, image %r, outside left/right/top/bottom %r)"
+              % (before_loupe, image_a, outside))
         gt.shot("photo-library-loupe.png")
 
         gt.section("stepping with the arrow keys")

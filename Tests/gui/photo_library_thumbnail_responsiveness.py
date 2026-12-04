@@ -36,6 +36,8 @@ SCROLL_STEP_PX = 60
 MAX_GAP_MS = 100.0
 SETTLED_RENDERS = 12
 SETTLE_TIMEOUT_S = 90.0
+RESCAN_TIMEOUT_S = 120.0
+TAKE_COUNT_ROLE = 0x0100 + 1 + 10
 
 try:
     import NatronGui
@@ -129,6 +131,21 @@ try:
         view = panel.findChild(QListView, "photoLibraryView")
         require(view is not None, "the grid exists")
         model = view.model()
+
+        # Import records the images only; the take files beside them are found by a rescan.
+        gt.section("rescan finds the takes")
+        rescan = action_named(gui, "Rescan")
+        require(rescan is not None, "the File menu has Rescan")
+
+        def takes_found():
+            return sum(1 for r in range(model.rowCount()) if (model.data(model.index(r, 0), TAKE_COUNT_ROLE) or 0) > 0)
+
+        rescan.trigger()
+        ok = yield ("until", lambda: takes_found() == IMAGE_COUNT and not panel.property("natronPhotoLibraryBusy"),
+                    RESCAN_TIMEOUT_S)
+        require(ok, "every image has a take after the rescan (%d of %d)" % (takes_found(), IMAGE_COUNT))
+
+        gt.section("scroll while rendering")
         view.window().activateWindow()
         view.setFocus()
         bar = view.verticalScrollBar()
@@ -140,7 +157,6 @@ try:
         def failed():
             return int(model.property("natronPhotoLibraryRenderFailed") or 0)
 
-        gt.section("scroll while rendering")
         rendered_before = rendered()
         check(rendered_before < IMAGE_COUNT, "renders are still pending when the scroll starts (%d rendered)" % rendered_before)
         gaps = []

@@ -1277,7 +1277,7 @@ TEST(MtlxCyclesFidelity, NormalMapOfAnAllZeroInputIsTheBaseNormal)
     for (const char* nodeDef : { "ND_normalmap_float", "ND_normalmap_vector2" }) {
         HdMaterialNetwork2 driven = networkOf(nodeDef, kNoValues, "normal");
         HdMaterialNode2 source;
-        source.nodeTypeId = TfToken("ND_geompropvalue_color3");
+        source.nodeTypeId = TfToken("ND_geompropvalue_vector3");
         source.parameters[TfToken("geomprop")] = VtValue(std::string("flag"));
         driven.nodes[SdfPath("/Mat/C")] = source;
         driven.nodes[SdfPath("/Mat/N")].inputConnections[TfToken("in")] = { HdMaterialConnection2 { SdfPath("/Mat/C"), TfToken("out") } };

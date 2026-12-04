@@ -488,9 +488,12 @@ expandNormalMap(MtlxExpansion& e)
         return mtlxCyclesConnected(Kind::Vector3, mtlxCyclesEmit(e, "basis", mtlxCyclesNode("geometry"), output));
     };
     const Value n = normal.valid && normal.connected ? normal : geometry("normal");
+    if (isConstant(colour) && colour.constant[0] == 0.f && colour.constant[1] == 0.f && colour.constant[2] == 0.f) {
+        return m.finish(n);
+    }
     const auto guarded = [&](const Value& result) {
         if (isConstant(colour)) {
-            return colour.constant[0] == 0.f && colour.constant[1] == 0.f && colour.constant[2] == 0.f ? n : result;
+            return result;
         }
         const Value length = m.vmath("length", "length", Kind::Vector3, colour, Value(), Value(), true);
         return m.select(Kind::Vector3, n, result, m.fmath("greater_than", "nonzero", length, constant(0.f)));

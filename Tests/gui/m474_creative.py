@@ -45,6 +45,11 @@ PIXEL_DIFF_MIN = 12
 DEPTH_M = 8.0
 FOCUS_M = 1.0
 MAX_SIZE = 24.0
+# The look screenshots: a sparse 5x3 grid of small highlights, each blurred to about LOOK_MAX_SIZE pixels.
+LOOK_LIGHTS_X = 5
+LOOK_LIGHTS_Y = 3
+LOOK_LIGHT_WIDTH = 6.0
+LOOK_MAX_SIZE = 60.0
 LOOK_CHANGED_FRACTION_MIN = 0.002
 
 CREATIVE_KNOBS = ("creativeLook", "impression", "impressionPower", "coma", "astigmatism", "fieldCurvature",
@@ -158,7 +163,7 @@ try:
         param(plate, "bbox").set("2")
         return plate, [plate, ramp]
 
-    def make_lights(line_width):
+    def make_lights(line_width, lights_x=LIGHTS_X, lights_y=LIGHTS_Y):
         probe = create(PLUGIN_CHECKER, -400, 0)
         try:
             rod = probe.getRegionOfDefinition(1, 0)
@@ -168,8 +173,8 @@ try:
         if not (w > 0 and h > 0):
             w, h = float(FORMAT_SIZE[0]), float(FORMAT_SIZE[1])
         probe.destroy(False)
-        rows = line_checker(-200, 0, 4.0 * w, h / LIGHTS_Y, line_width)
-        columns = line_checker(0, 0, w / LIGHTS_X, 4.0 * h, line_width)
+        rows = line_checker(-200, 0, 4.0 * w, h / lights_y, line_width)
+        columns = line_checker(0, 0, w / lights_x, 4.0 * h, line_width)
         lights = create(PLUGIN_MERGE, -100, 150)
         set_choice(lights, "operation", "multiply")
         connect(lights, 0, columns)
@@ -339,16 +344,16 @@ try:
             report("NOTE %s's settings panel did not open (attempt %d)" % (node.getScriptName(), attempt + 1))
         return False
 
-    def setup():
+    def setup(look_view=False):
         """The lights, a ZDefocus in Lens mode with the Double-Gauss, and the viewer."""
         viewer = viewer_node()
-        lights, nodes = make_lights(LIGHT_WIDTH)
+        lights, nodes = make_lights(LOOK_LIGHT_WIDTH, LOOK_LIGHTS_X, LOOK_LIGHTS_Y) if look_view else make_lights(LIGHT_WIDTH)
         node = create(PLUGIN_ZDEFOCUS, 0, 450)
         connect(node, 0, lights)
         param(node, "depth").set("rgba.A")
         set_choice(node, "depthUnits", "distance")
         param(node, "focalPlane").set(FOCUS_M)
-        param(node, "maxSize").set(MAX_SIZE)
+        param(node, "maxSize").set(LOOK_MAX_SIZE if look_view else MAX_SIZE)
         set_choice(node, "mode", "lens")
         set_choice(node, "lensModel", "database")
         param(node, "lens").set(LENS_ID)
@@ -394,16 +399,17 @@ try:
             check(enabled(node, name) is True, "%s is enabled for a traced lens" % name)
         check(param(node, "creativeLook").get() == 0, "Creative Look starts on Custom")
         values_match(node, {}, "the defaults")
-        set_choice(node, "mode", "manual")
+        set_choice(node, "lensModel", "procedural")
         for name in CREATIVE_KNOBS:
             check(enabled(node, name) is False, "%s is disabled without a traced lens" % name)
-        set_choice(node, "mode", "lens")
-        check(enabled(node, "coma") is True, "Coma is enabled again in Lens mode")
+        set_choice(node, "lensModel", "database")
+        for name in CREATIVE_KNOBS:
+            check(enabled(node, name) is True, "%s is enabled again with the traced lens" % name)
         yield from teardown(viewer, nodes)
 
     def section_looks():
         gt.section("looks")
-        viewer, node, nodes = yield from setup()
+        viewer, node, nodes = yield from setup(look_view=True)
         param(node, "creative").setOpened(True)
         yield from show(viewer, node)
         neutral = viewer_grab()
@@ -414,6 +420,8 @@ try:
             values_match(node, values, "the look " + look_id)
             ok, rendered = yield from wait_finished(before, "the look " + look_id, need_render=True)
             check(rendered, "choosing %s starts a viewer render" % look_id)
+            frame_all()
+            yield ("sleep", SETTLE_MS)
             img = viewer_grab()
             gt.shot("m474-look-%s.png" % look_id)
             moved, total = changed_pixels(neutral, img)

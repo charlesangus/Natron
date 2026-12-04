@@ -64,7 +64,7 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
   - verify: tests: Off is bit-identical; Image with a disconnected input behaves as Off; a procedural render with a dark-left filter darkens the left of right-side kernels more as parallax grows.
   - size: M
 
-- [ ] M475.P2.T3 — Pupil Phase mode
+- [x] M475.P2.T3 — Pupil Phase mode
   - files: `Engine/Optics/PupilTerms.{h,cpp}`, `Engine/Nodes/Filter/LensTable.{h,cpp}`, `Engine/Gpu/Kernels/opticsTrace.slang`, `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Nodes/Filter/Defocus.cpp`, `Tests/Native/LensTable_Test.cpp`
   - approach: In Pupil Phase mode the filter adds Δz = phaseStrength × (map − 0.5) at each ray's stop position (a sampled term added to M474's `PupilTerms`) and contributes no transmission or darkening. Traced lenses only; disabled for Procedural.
   - verify: tests: a constant map is bit-identical to Transmission with the filter Off; a left-to-right ramp shifts the kernel's centroid by the amount the tracer predicts; kernel sums stay 1 within 1e-6; CPU and GPU agree.

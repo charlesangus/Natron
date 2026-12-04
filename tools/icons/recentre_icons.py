@@ -31,6 +31,13 @@ SKIP_ICONS = frozenset({
     "Mirror.png",
 })
 
+# Icons whose artwork is a subject above a full-width strip. The strip fills the canvas, so the whole
+# bounding box is centred while the subject sits to one side; the subject is centred on its own as well.
+SUBJECT_OVER_STRIP = frozenset({
+    "IBlur.png",
+})
+STRIP_WIDTH_FRACTION = 0.8
+
 
 def alpha_of(img):
     plane = getattr(img, "decoded_alpha", None)
@@ -56,6 +63,47 @@ def off_centre(img):
     if m is None:
         return 0, 0
     return abs(m[0] - m[2]) / 2, abs(m[1] - m[3]) / 2
+
+
+def strip_top(img):
+    """First row of the full-width strip at the bottom of the content, or None."""
+    box = content_box(img)
+    if box is None:
+        return None
+    px = alpha_of(img).load()
+    w = img.width
+    top = None
+    for y in range(box[3] - 1, box[1] - 1, -1):
+        n = sum(1 for x in range(w) if px[x, y] > ALPHA_THRESHOLD)
+        if n >= STRIP_WIDTH_FRACTION * w:
+            top = y
+        elif top is not None:
+            break
+    return top
+
+
+def subject_box(img):
+    """Bounding box of the content above the strip, or None when the icon has no strip."""
+    top = strip_top(img)
+    if top is None or top == 0:
+        return None
+    return content_box(img.crop((0, 0, img.width, top)))
+
+
+def centre_subject(img):
+    """Shift the part above the strip horizontally so its bounding box is centred; the strip stays put."""
+    box = subject_box(img)
+    fill = blank_value(img)
+    if box is None or fill is None:
+        return img
+    top = strip_top(img)
+    shift = (img.width - (box[2] - box[0])) // 2 - box[0]
+    if shift == 0:
+        return img
+    out = img.copy()
+    out.paste(Image.new(img.mode, (img.width, top), fill), (0, 0))
+    out.paste(img.crop((box[0], 0, box[2], top)), (box[0] + shift, 0))
+    return out
 
 
 def blank_value(img):
@@ -181,12 +229,34 @@ def png_off_centre(path):
     return abs(cols[0] - (w - 1 - cols[-1])) / 2, abs(ys[0] - (h - 1 - ys[-1])) / 2
 
 
+def png_subject_off_centre(path):
+    """Horizontal offset of the content above a full-width bottom strip, from the stdlib decoder."""
+    w, h, rows = png_alpha_plane(path)
+    widths = [sum(1 for v in r if v > ALPHA_THRESHOLD) for r in rows]
+    used = [y for y, n in enumerate(widths) if n]
+    if not used:
+        return 0
+    top = None
+    for y in range(used[-1], used[0] - 1, -1):
+        if widths[y] >= STRIP_WIDTH_FRACTION * w:
+            top = y
+        elif top is not None:
+            break
+    if not top:
+        return 0
+    cols = [x for x in range(w) if any(rows[y][x] > ALPHA_THRESHOLD for y in range(top))]
+    return abs(cols[0] - (w - 1 - cols[-1])) / 2 if cols else 0
+
+
 def run_check(directory):
     bad = 0
     for p in pngs(directory):
         dx, dy = png_off_centre(p)
         if dx > 1 or dy > 1:
             print(f"{p.name}: off-centre by {dx:g} px horizontally, {dy:g} px vertically")
+            bad += 1
+        elif p.name in SUBJECT_OVER_STRIP and png_subject_off_centre(p) > 1:
+            print(f"{p.name}: subject above the strip is off-centre by {png_subject_off_centre(p):g} px horizontally")
             bad += 1
     return 1 if bad else 0
 
@@ -196,12 +266,16 @@ def run_rewrite(directory):
     for p in pngs(directory):
         img = load(p)
         dx, dy = off_centre(img)
-        if dx <= 1 and dy <= 1:
+        wants_subject = p.name in SUBJECT_OVER_STRIP and subject_box(img) is not None and abs(
+            (subject_box(img)[0] + subject_box(img)[2]) / 2 - img.width / 2) > 1
+        if dx <= 1 and dy <= 1 and not wants_subject:
             continue
-        out = recentre(img)
+        out = recentre(img) if (dx > 1 or dy > 1) else img
         if out is None:
             print(f"{p.name}: cannot recentre this PNG layout")
             continue
+        if wants_subject:
+            out = centre_subject(out)
         out.save(p, optimize=True)
         changed += 1
     print(f"rewrote {changed} icon(s)")

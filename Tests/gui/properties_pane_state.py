@@ -23,6 +23,7 @@ WATCHDOG_S = 200
 
 BLUR_ID = "Blur"
 PROPERTIES_LABEL = "Properties"
+GRAPH_LABEL = "Node Graph"
 PROPERTIES_TAB = "properties"
 OTHER_TAB = "curveEditor"
 
@@ -102,6 +103,7 @@ try:
 
     def double_click(node):
         graph = root_graph()
+        require(graph is not None, "a visible node graph to double-click in")
         x, y = node.getPosition()
         w, h = node.getSize()
         graph.resetTransform()
@@ -110,6 +112,14 @@ try:
         pos = graph.mapFromScene(QPointF(x + w / 2.0, y + h / 2.0))
         QTest.mouseDClick(graph.viewport(), Qt.LeftButton, Qt.NoModifier, pos)
         QApplication.processEvents()
+
+    def show_graph():
+        for name in [w.objectName() for w in gt.widgets_of("TabWidget")]:
+            pane = app.getTabWidget(name)
+            if pane is not None and GRAPH_LABEL in tab_labels(pane):
+                pane.setCurrentIndex(tab_labels(pane).index(GRAPH_LABEL))
+        ok = yield ("until", lambda: root_graph() is not None, POLL_TIMEOUT_S)
+        require(ok, "the node graph is visible")
 
     def reset_panels():
         gt.close_all_panels()
@@ -157,6 +167,7 @@ try:
         if other_home is not None:
             app.moveTab(OTHER_TAB, app.getTabWidget(other_home))
         yield ("sleep", SETTLE_MS)
+        yield from show_graph()
 
         gt.section("not in the layout")
         yield from reset_panels()
@@ -165,6 +176,7 @@ try:
         pane = None
         yield ("sleep", SETTLE_MS)
         check(properties_pane_name() is None, "not in layout: the Properties tab is in no pane")
+        yield from show_graph()
         yield from activate_main()
         double_click(node)
         ok = yield ("until", lambda: floating_blur_panel() is not None, POLL_TIMEOUT_S)

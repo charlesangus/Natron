@@ -53,6 +53,8 @@
 #include "Engine/ViewerInstance.h"
 #include "Gui/Gui.h"
 #include "Gui/GuiAppInstance.h"
+#include "Gui/PhotoLibraryPanel.h"
+#include "Gui/TabWidget.h"
 #include "Gui/ViewerTab.h"
 #include "Serialization/Bundle/ProjectBundle.h"
 #include "Serialization/NodeSerialization.h"
@@ -460,6 +462,11 @@ PhotoLoupe::show(const std::vector<Source>& sources)
     } else {
         tab->setInputB(_slots[0].viewerInput);
         tab->setCompositingOperator(eViewerCompositingOperatorNone);
+    }
+    TabWidget* viewerPane = tab->getParentPane();
+    PhotoLibraryPanel* library = _gui->getPhotoLibraryPanel();
+    if (viewerPane && (!library || library->getParentPane() != viewerPane)) {
+        viewerPane->setCurrentWidget(tab);
     }
     tab->getInternalNode()->renderCurrentFrame(true);
 

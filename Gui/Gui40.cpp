@@ -585,18 +585,37 @@ Gui::ensurePhotoLibraryVisible()
     TabWidget* pane = _imp->_photoLibraryPanel->getParentPane();
 
     if (!pane) {
+        // The loupe drives the Viewer, so the grid goes beside it: the node graph's pane first, then
+        // any pane without a Viewer, and the Viewer's own pane only when it is the sole pane.
+        std::list<TabWidget*> viewerPanes;
         {
             QMutexLocker l(&_imp->_viewerTabsMutex);
-            if (!_imp->_viewerTabs.empty()) {
-                pane = _imp->_viewerTabs.front()->getParentPane();
+            for (ViewerTab* viewer : _imp->_viewerTabs) {
+                if (viewer->getParentPane()) {
+                    viewerPanes.push_back(viewer->getParentPane());
+                }
             }
+        }
+        const auto holdsViewer = [&viewerPanes](TabWidget* candidate) {
+            return std::find(viewerPanes.begin(), viewerPanes.end(), candidate) != viewerPanes.end();
+        };
+        if (_imp->_nodeGraphArea) {
+            pane = _imp->_nodeGraphArea->getParentPane();
         }
         if (!pane) {
             QMutexLocker k(&_imp->_panesMutex);
-            if (_imp->_panes.empty()) {
-                return;
+            for (TabWidget* candidate : _imp->_panes) {
+                if (!holdsViewer(candidate)) {
+                    pane = candidate;
+                    break;
+                }
             }
-            pane = _imp->_panes.front();
+            if (!pane && !_imp->_panes.empty()) {
+                pane = viewerPanes.empty() ? _imp->_panes.front() : viewerPanes.front();
+            }
+        }
+        if (!pane) {
+            return;
         }
         TabWidget::moveTab(_imp->_photoLibraryPanel, _imp->_photoLibraryPanel, pane);
     }

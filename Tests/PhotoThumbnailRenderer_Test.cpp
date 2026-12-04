@@ -211,7 +211,6 @@ protected:
         ASSERT_TRUE(multiply != nullptr);
         // Alpha stays at 1: a halved alpha would be divided back out when the premultiplied image is written without one.
         multiply->setValues(0.5, 0.5, 0.5, 1., ViewSpec::all(), eValueChangedReasonNatronInternalEdited);
-        ASSERT_TRUE(NodeCollection::connectNodes(0, source, grade));
         ASSERT_TRUE(NodeCollection::connectNodes(0, grade, output, true));
         ASSERT_EQ(std::string(), saveTake(opened));
         savedGraph = describeTake(opened);

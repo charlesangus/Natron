@@ -166,6 +166,9 @@ try:
 
         view = panel.findChild(QListView, "photoLibraryView")
         require(view is not None, "the grid exists")
+        check(panel.isVisible() and any(w.isVisible() for w in gt.widgets_of("ViewerGL")),
+              "the Library panel and a Viewer are visible at once (panel %r, ViewerGL %r)"
+              % (panel.isVisible(), [w.isVisible() for w in gt.widgets_of("ViewerGL")]))
         model = view.model()
         view.window().activateWindow()
         view.setFocus()
@@ -242,8 +245,9 @@ try:
         untouched("one image")
         ok = yield ("until", settled(viewer_draws_image), 30.0)
         colours, view_size = viewer_samples()
-        check(ok, "the Viewer draws the image (view %r, %d grid samples, first %r, centre %r, %d distinct)"
-              % (view_size, len(colours), colours[:1], gt.viewer_centre_colour(), len(set(colours))))
+        gl_state = [(w.isVisible(), w.width(), w.height()) for w in gt.widgets_of("ViewerGL")]
+        check(ok, "the Viewer draws the image (ViewerGL widgets %r, view %r, %d grid samples, first %r, centre %r, %d distinct)"
+              % (gl_state, view_size, len(colours), colours[:1], gt.viewer_centre_colour(), len(set(colours))))
         gt.shot("photo-library-loupe.png")
 
         gt.section("stepping with the arrow keys")

@@ -35,11 +35,6 @@ Add the diffraction starburst to LensFlare: the Fraunhofer far field of the star
   - verify: gtest: the result is deterministic; doubling `starburstScale` doubles the first-ring radius within one pixel; `starburstRotation` 0 with blur 0 gives a symmetric pattern about the light; total energy scales linearly with intensity.
   - size: M
 
-- [ ] M468.P1.T3 — Starburst on the GPU
-  - files: `Engine/Gpu/Kernels/lensflare_starburst.slang` (new), `Engine/Gpu/Kernels/lensflare_starburst.cmake` (new), `Engine/Gpu/GpuLensFlare.{h,cpp}`, `Tests/Native/NativeLensFlareGpu_Test.cpp`
-  - approach: M465's GPU aperture → M464's GPU FFT → power spectrum and fftshift → mip chain, resident and cached; the sampler as one compute pass with the same PCG hash and maths, adding into M467's flare image. Follow the existing `.cmake` registration pattern.
-  - verify: parity with P1.T2 within 1e-3 of the peak at 2K with 7 sample bits, on RADV and llvmpipe.
-  - size: M
 
 - [ ] M468.P1.T4 — Starburst goldens and docs
   - files: `Tests/Native/goldens/LensFlare/` (starburst crops), `Engine/Nodes/Generator/docs/LensFlare.md`, `docs/lensflare/controls-audit.md`
@@ -53,3 +48,4 @@ Add the diffraction starburst to LensFlare: the Fraunhofer far field of the star
 
 - 2026-11-16 — **Derived sizes, realflare look (user):** no hidden ×10 or /100 factors; defaults tuned to match realflare's default project.
 - 2026-12-04 — **An even blade count gives as many spikes as blades (PM, from implementation).** The far field of an even n-gon is centrosymmetric, so 6 blades give 6 spikes; odd n gives 2n. Tests check six 60° sectors within 0.01 of the energy fraction (square-grid anisotropy is ~2% relative).
+- 2026-12-04 — **Starburst GPU moved to M467 (PM).** M468.P1.T3 adds into M467 - LensFlare GPU Ghosts's flare image and host path, which do not exist yet; it is now M467.P3.T2. M468 ships the starburst on the CPU.

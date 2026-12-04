@@ -190,6 +190,12 @@ public:
     // How many primitives have been mapped, for tests.
     unsigned long long mappingCount() const;
 
+    // How many times the mapped copy was assembled again, for tests.
+    unsigned long long assemblyCount() const
+    {
+        return _assemblies;
+    }
+
     /**
      * @brief The source position of the point, handle or anchored-shape anchor of the copy nearest
      * (x, y) in the viewed space, within *radiusPx screen pixels, where a screen pixel is pixelScaleX
@@ -226,6 +232,15 @@ private:
     bool _hasKey = false;
     Key _lastKey;
     unsigned long long _assembledBuildId = 0;
+    // What the copy was last assembled from: per source primitive, a hash of everything it draws
+    // but its mapping, and the mapping used.
+    std::vector<U64> _contentHashes;
+    std::vector<U64> _assembledContent;
+    // The mapper's state counter when the copy last matched the source and the key, so that an
+    // update with nothing new returns without visiting a primitive.
+    unsigned long long _seenChanges = 0;
+    bool _upToDate = false;
+    unsigned long long _assemblies = 0;
     std::vector<MappedGeometryConstPtr> _used;
     std::vector<OverlayDrawList::PrimitiveTypeEnum> _usedTypes;
     // Each anchor of the copy, mapped then source.

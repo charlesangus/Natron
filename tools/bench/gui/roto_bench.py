@@ -563,6 +563,7 @@ try:
         events_per_rep = 0
         status, error = "ok", None
         deadline = time.monotonic() + OP_TIMEOUT_S
+        state_start = viewer_render_state()
         try:
             if "setup" in op:
                 for cmd in steps_of(op["setup"](st)):
@@ -644,6 +645,11 @@ try:
             record["overlay_p95_ms"] = round(p95(st["overlay"]), 3)
         if error:
             record["error"] = error
+        state_end = viewer_render_state()
+        for key, value in state_start.items():
+            record["viewer_%s_start" % key] = value
+        for key, value in state_end.items():
+            record["viewer_%s_end" % key] = value
         record.update(extra)
         record.update(st.get("record", {}))
         emit(record)
@@ -1137,6 +1143,24 @@ try:
         return [r for r in read_jsonl(OVERLAY_DRAW_LOG)
                 if r.get("start_ms") is not None and t0 <= r["start_ms"] <= t1]
 
+    def overlay_mark():
+        """The probe log's record count and the clock now, for overlay_passes_since."""
+        return len(read_jsonl(OVERLAY_DRAW_LOG)), mono_ms()
+
+    def overlay_passes_since(mark):
+        """Every probe record written after mark, whatever started it."""
+        count, t0 = mark
+        return [r for r in read_jsonl(OVERLAY_DRAW_LOG)[count:]
+                if r.get("start_ms") is not None and r["start_ms"] >= t0]
+
+    def viewer_render_state():
+        """The viewer's stale flag and its stale transition count, where a viewer is visible."""
+        gl = viewer_gl()
+        if gl is None:
+            return {}
+        return {"stale": bool(gl.property("natronViewerStale")),
+                "stale_transitions": int(gl.property("natronViewerStaleTransitions"))}
+
     def map_values(passes):
         """The GUI-thread mapping time of each pass; a pass with no mapper in it (the matrix path) mapped for 0."""
         return [float(r.get("map_ms", 0.0)) for r in passes]
@@ -1232,22 +1256,26 @@ try:
         gl = sc.gl
 
         def repaint_until_landed(deadline_s, passes_out=None):
-            """Repaints, letting the pool and the event loop run, until a pass reports every mapping landed."""
+            """Repaints, letting the pool and the event loop run, until a pass after the call began
+            reports every mapping landed. Every probe record since the call began counts, those of
+            paints the event loop made while this slept as well as of its own repaints. Returns
+            (landed, ms from the call to the first complete pass, whether an incomplete pass was seen)."""
+            mark = overlay_mark()
             end = time.monotonic() + deadline_s
-            t0 = mono_ms()
             seen_incomplete = False
             while time.monotonic() < end:
-                p0 = mono_ms()
                 gl.repaint()
-                passes = overlay_passes(p0, mono_ms())
-                if passes_out is not None:
-                    passes_out.extend(passes)
-                if passes and any(r.get("map_incomplete") for r in passes):
-                    seen_incomplete = True
-                if passes and not any(r.get("map_incomplete") for r in passes):
-                    return True, mono_ms() - t0, seen_incomplete
+                passes = overlay_passes_since(mark)
+                seen_incomplete = any(r.get("map_incomplete") for r in passes)
+                for r in passes:
+                    if not r.get("map_incomplete"):
+                        if passes_out is not None:
+                            passes_out.extend(passes)
+                        return True, r["start_ms"] - mark[1], seen_incomplete
                 yield ("sleep", 10)
-            return False, mono_ms() - t0, seen_incomplete
+            if passes_out is not None:
+                passes_out.extend(overlay_passes_since(mark))
+            return False, mono_ms() - mark[1], seen_incomplete
 
         def setup(st):
             if not OVERLAY_DRAW_LOG:
@@ -1294,13 +1322,14 @@ try:
             st["headline"].extend(hover + cached)
             if nudge is not None and "land" in st:
                 knob, base, moved = nudge
-                n0 = mono_ms()
                 knob.set(moved)
                 remap = []
-                ok, _, saw = yield from repaint_until_landed(WARP_LAND_TIMEOUT_S, remap)
+                ok, land, saw = yield from repaint_until_landed(WARP_LAND_TIMEOUT_S, remap)
                 rec["overlay_warp_remap_landed"] = bool(ok)
                 rec["overlay_warp_remap_saw_incomplete"] = bool(saw)
-                rec["overlay_warp_remap_land_ms"] = round(mono_ms() - n0, 3)
+                rec["overlay_warp_remap_land_ms"] = round(land, 3)
+                rec["overlay_warp_remap_probe_passes"] = len(remap)
+                rec["overlay_warp_remap_unmapped_passes"] = sum(1 for r in remap if "map_ms" not in r)
                 spread(rec, "overlay_warp_remap_map", map_values(remap))
                 knob.set(base)
                 yield from repaint_until_landed(WARP_LAND_TIMEOUT_S)

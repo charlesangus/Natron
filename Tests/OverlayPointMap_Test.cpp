@@ -1801,6 +1801,168 @@ TEST_F(OverlayPointMapTest, PendingLegsActAsIdentity)
     EXPECT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
 }
 
+TEST_F(PreparedOverlayMapTest, MapperRemapsAfterTheChainHashChanges)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    OverlayDrawListMap::Mapper::Request request;
+    request.chain = chainOf({ { lens, kLensDistortionInputSource } });
+    request.time = kTime;
+    request.view = ViewIdx(0);
+    request.pixelsPerUnit = 1.;
+
+    std::atomic<int> landed(0);
+    OverlayDrawListMap::Mapper mapper;
+    mapper.setLandedCallback([&landed]() { landed.fetch_add(1); });
+    OverlayDrawList list;
+    buildCurves(&list, 0.);
+    mapper.update(list, request);
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    mapper.update(list, request);
+    ASSERT_TRUE(mapper.complete());
+    ASSERT_EQ(3ULL, mapper.mappingCount());
+    const std::vector<OverlayDrawList::Point> before = primitivePointsOf(mapper.mapped(), 1);
+
+    const U64 hashBefore = request.chain.hash();
+    ASSERT_TRUE(setKnobValues(lens, kLensDistortionParamPFC3, { 0.2 }));
+    ASSERT_NE(hashBefore, request.chain.hash());
+
+    // The same list under the new hash is mapped again, and the copy follows without any other change.
+    mapper.update(list, request);
+    EXPECT_FALSE(mapper.complete());
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    const OverlayDrawList& remapped = mapper.update(list, request);
+    EXPECT_TRUE(mapper.complete());
+    EXPECT_EQ(6ULL, mapper.mappingCount());
+
+    const OverlayPointMap::PreparedOverlayMapChainConstPtr prepared = request.chain.prepare(kTime, ViewIdx(0));
+    ASSERT_TRUE(bool(prepared));
+    OverlayDrawList expected;
+    OverlayDrawListMap::mapList(*prepared, list, request.tolerancePx, request.pixelsPerUnit, &expected, 0);
+    ASSERT_EQ(expected.primitives().size(), remapped.primitives().size());
+    for (std::size_t i = 0; i < expected.primitives().size(); ++i) {
+        expectSamePoints(primitivePointsOf(expected, i), primitivePointsOf(remapped, i), "after the knob change");
+    }
+    const std::vector<OverlayDrawList::Point> after = primitivePointsOf(remapped, 1);
+    ASSERT_FALSE(after.empty());
+    EXPECT_GT(std::abs(after[0].x - before[0].x) + std::abs(after[0].y - before[0].y), 1e-6);
+
+    // Every landing asks the viewer for a redraw.
+    for (int i = 0; (i < 500) && (landed.load() < 2); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_GE(landed.load(), 2);
+}
+
+TEST_F(PreparedOverlayMapTest, MapperDoesNotAssembleAgainWhenNothingChanged)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    OverlayDrawListMap::Mapper::Request request;
+    request.chain = chainOf({ { lens, kLensDistortionInputSource } });
+    request.time = kTime;
+    request.view = ViewIdx(0);
+    request.pixelsPerUnit = 1.;
+
+    OverlayDrawListMap::Mapper mapper;
+    OverlayDrawList list;
+    buildCurves(&list, 0.);
+    mapper.update(list, request);
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    const unsigned long long buildId = mapper.update(list, request).buildId();
+    ASSERT_TRUE(mapper.complete());
+    const unsigned long long assembled = mapper.assemblyCount();
+    const unsigned long long mappings = mapper.mappingCount();
+    ASSERT_GT(assembled, 0ULL);
+
+    for (int i = 0; i < 50; ++i) {
+        EXPECT_EQ(buildId, mapper.update(list, request).buildId());
+    }
+    EXPECT_EQ(assembled, mapper.assemblyCount());
+
+    // A list rebuilt with the same content keeps the copy that was assembled from it.
+    buildCurves(&list, 0.);
+    EXPECT_EQ(buildId, mapper.update(list, request).buildId());
+    EXPECT_EQ(assembled, mapper.assemblyCount());
+    EXPECT_EQ(mappings, mapper.mappingCount());
+    EXPECT_TRUE(mapper.complete());
+
+    // An edit assembles once its mapping lands, and no more after that.
+    buildCurves(&list, 5.);
+    mapper.update(list, request);
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    mapper.update(list, request);
+    EXPECT_TRUE(mapper.complete());
+    const unsigned long long edited = mapper.assemblyCount();
+    EXPECT_GT(edited, assembled);
+    for (int i = 0; i < 20; ++i) {
+        mapper.update(list, request);
+    }
+    EXPECT_EQ(edited, mapper.assemblyCount());
+}
+
+TEST_F(OverlayPointMapTest, MapperDrawsThroughAnUnsettledLegAndMapsAgainWhenItSettles)
+{
+    NodePtr source = dot(40, 30);
+    NodePtr lens = node(PLUGINID_NATRON_LENSDISTORTION, PLUGIN_MAJOR_NATRON_LENSDISTORTION, source, kLensDistortionInputSource);
+    NodePtr uv = createNodeAtMajor(getApp(), kTestPluginIDOverlayUV, -1);
+    NodePtr stmap = node(PLUGINID_NATRON_STMAP, PLUGIN_MAJOR_NATRON_STMAP);
+    ASSERT_TRUE(source && lens && uv && stmap);
+    ASSERT_TRUE(setKnobValue(lens, kLensDistortionParamModel, std::string(kLensDistortionModelPFBarrel)));
+    ASSERT_TRUE(setKnobValues(lens, kLensDistortionParamPFC3, { 0.1 }));
+    connectNodes(uv, stmap, kSTMapInputUV, true);
+    connectNodes(lens, stmap, kSTMapInputSource, true);
+    ASSERT_TRUE(setChannelSelect(stmap, kSTMapParamChannelU, "rgba.R"));
+    ASSERT_TRUE(setChannelSelect(stmap, kSTMapParamChannelV, "rgba.G"));
+
+    OverlayDrawListMap::Mapper::Request request;
+    request.chain.append(lens->getEffectInstance(), kLensDistortionInputSource, OverlayPointMap::eDirectionForward);
+    request.chain.append(stmap->getEffectInstance(), kSTMapInputSource, OverlayPointMap::eDirectionForward);
+    request.time = kTime;
+    request.view = ViewIdx(0);
+    request.pixelsPerUnit = 1.;
+
+    OverlayDrawList list;
+    list.addPoint(35., 25.);
+    list.addPolyline({ listPoint(30., 20.), listPoint(50., 22.), listPoint(60., 40.) }, false);
+
+    OverlayDrawListMap::Mapper mapper;
+    mapper.update(list, request);
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    const OverlayDrawList& provisional = mapper.update(list, request);
+
+    // Whatever the legs that are ready map is drawn, not held back until the last leg is ready.
+    EXPECT_EQ((std::size_t)2, provisional.primitives().size());
+    const bool wasPending = mapper.pending();
+    const unsigned long long mappings = mapper.mappingCount();
+
+    // Asking again before the node says its map arrived neither maps nor loops.
+    for (int i = 0; i < 10; ++i) {
+        mapper.update(list, request);
+    }
+    EXPECT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    EXPECT_EQ(mappings, mapper.mappingCount());
+
+    ASSERT_TRUE(OverlayMapFetch::waitForFetches(kFetchTimeoutMs));
+    mapper.invalidatePending();
+    mapper.update(list, request);
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    const OverlayDrawList& settled = mapper.update(list, request);
+    EXPECT_EQ((std::size_t)2, settled.primitives().size());
+    EXPECT_FALSE(mapper.pending());
+    EXPECT_TRUE(mapper.complete());
+    if (wasPending) {
+        EXPECT_GT(mapper.mappingCount(), mappings);
+    }
+    const unsigned long long after = mapper.mappingCount();
+    for (int i = 0; i < 10; ++i) {
+        mapper.update(list, request);
+    }
+    EXPECT_EQ(after, mapper.mappingCount());
+}
+
 TEST_F(PreparedOverlayMapTest, PenMapsBackLegByLeg)
 {
     build();

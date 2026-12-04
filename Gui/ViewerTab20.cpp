@@ -42,6 +42,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/OfxEffectInstance.h"
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Transform.h"
@@ -129,6 +130,33 @@ ViewerTab::drawOverlays(double time,
             continue;
         }
         const OverlayPathResult placement = _imp->resolveOverlay(time, view, *it);
+        if (OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance()) {
+            OverlayDrawProbe::OverlayRecord record;
+            record.node = (*it)->getScriptName_mt_safe();
+            switch (placement.relation) {
+            case OverlayPathRelation::eDownstream:
+                record.relation = "downstream";
+                break;
+            case OverlayPathRelation::eUpstream:
+                record.relation = "upstream";
+                break;
+            case OverlayPathRelation::eSibling:
+                record.relation = "sibling";
+                break;
+            case OverlayPathRelation::eUnrelated:
+                record.relation = "unrelated";
+                break;
+            }
+            record.visible = placement.visible;
+            record.path = !placement.visible ? "failed" : (placement.chain.empty() ? "matrix" : "chain");
+            record.legs = (int)placement.chain.legs().size();
+            for (const OverlayPointMap::Leg& leg : placement.chain.legs()) {
+                if (!leg.effect.lock()) {
+                    ++record.legsGone;
+                }
+            }
+            drawProbe->noteOverlay(record);
+        }
         if (!placement.visible) {
             continue;
         }

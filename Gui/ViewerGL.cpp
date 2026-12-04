@@ -384,6 +384,7 @@ ViewerGL::paintGL()
         return;
     }
     glCheckError();
+    _imp->paintStartMs = OverlayDrawProbe::instance() ? OverlayDrawProbe::nowMs() : -1.;
 
 #ifdef NATRON_HAVE_GPU
     if (_imp->handoff) {
@@ -912,7 +913,7 @@ ViewerGL::drawOverlay(unsigned int mipmapLevel)
         releaseUndrawnOverlayRenderers();
         if (drawProbe) {
             glFinish();
-            drawProbe->notePass(drawStartMs, OverlayDrawProbe::nowMs(), _imp->overlayMapMs, _imp->overlayMapIncomplete);
+            drawProbe->notePass(drawStartMs, OverlayDrawProbe::nowMs(), _imp->overlayMapMs, _imp->overlayMapIncomplete, _imp->paintStartMs);
         }
         if (_imp->overlayMappingPending) {
             const QFont& f = font();
@@ -4686,6 +4687,7 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
     const double updateStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
     const OverlayDrawList& mapped = mapper->update(list, request);
     if (drawProbe) {
+        drawProbe->noteMapperState("draw_list", mapper->pending(), mapper->complete());
         _imp->overlayMapMs = std::max(_imp->overlayMapMs, 0.) + (OverlayDrawProbe::nowMs() - updateStartMs);
         _imp->overlayMapIncomplete = _imp->overlayMapIncomplete || !mapper->complete() || mapper->pending();
     }
@@ -4798,6 +4800,9 @@ ViewerGL::drawOverlayThroughTexture(const OverlayPointMap::OverlayMapChain& chai
     request.height = height;
     request.pixelsPerUnit = overlayPixelsPerUnit(projection, modelview, viewport);
     const OverlayTextureGrid::GridConstPtr grid = entry.mapper->update(request);
+    if (OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance()) {
+        drawProbe->noteMapperState("texture", false, entry.mapper->complete());
+    }
     if (!entry.mapper->complete()) {
         _imp->overlayMappingPending = true;
     }

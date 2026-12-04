@@ -88,18 +88,67 @@ OverlayDrawProbe::~OverlayDrawProbe()
 }
 
 void
+OverlayDrawProbe::noteOverlay(const OverlayRecord& record)
+{
+    _overlays.push_back(record);
+}
+
+void
+OverlayDrawProbe::noteMapperState(const char* mapper,
+                                  bool pending,
+                                  bool complete)
+{
+    if (_overlays.empty()) {
+        return;
+    }
+    OverlayRecord& record = _overlays.back();
+    record.mapper = mapper;
+    record.pending = record.pending || pending;
+    record.complete = record.complete && complete;
+}
+
+namespace {
+// Script names are identifiers, so quotes and backslashes only need guarding against odd input.
+std::string
+jsonEscaped(const std::string& in)
+{
+    std::string out;
+    for (char c : in) {
+        if ((c == '"') || (c == '\\')) {
+            out += '\\';
+        }
+        if (static_cast<unsigned char>(c) >= 0x20) {
+            out += c;
+        }
+    }
+
+    return out;
+}
+}
+
+void
 OverlayDrawProbe::notePass(double startMs,
                            double endMs,
                            double mapMs,
-                           bool mapIncomplete)
+                           bool mapIncomplete,
+                           double paintStartMs)
 {
+    std::fprintf(_log, "{\"start_ms\": %.3f, \"end_ms\": %.3f, \"duration_ms\": %.4f", startMs, endMs, endMs - startMs);
     if (mapMs >= 0.) {
-        std::fprintf(_log, "{\"start_ms\": %.3f, \"end_ms\": %.3f, \"duration_ms\": %.4f, \"map_ms\": %.4f, \"map_incomplete\": %d}\n",
-                     startMs, endMs, endMs - startMs, mapMs, mapIncomplete ? 1 : 0);
-    } else {
-        std::fprintf(_log, "{\"start_ms\": %.3f, \"end_ms\": %.3f, \"duration_ms\": %.4f}\n", startMs, endMs, endMs - startMs);
+        std::fprintf(_log, ", \"map_ms\": %.4f, \"map_incomplete\": %d", mapMs, mapIncomplete ? 1 : 0);
     }
+    if (paintStartMs >= 0.) {
+        std::fprintf(_log, ", \"paint_ms\": %.4f, \"image_ms\": %.4f", endMs - paintStartMs, startMs - paintStartMs);
+    }
+    std::fprintf(_log, ", \"overlays\": [");
+    for (std::size_t i = 0; i < _overlays.size(); ++i) {
+        const OverlayRecord& o = _overlays[i];
+        std::fprintf(_log, "%s{\"node\": \"%s\", \"relation\": \"%s\", \"visible\": %d, \"path\": \"%s\", \"legs\": %d, \"legs_gone\": %d, \"mapper\": \"%s\", \"pending\": %d, \"complete\": %d}",
+                     i ? ", " : "", jsonEscaped(o.node).c_str(), o.relation, o.visible ? 1 : 0, o.path, o.legs, o.legsGone, o.mapper, o.pending ? 1 : 0, o.complete ? 1 : 0);
+    }
+    std::fprintf(_log, "]}\n");
     std::fflush(_log);
+    _overlays.clear();
 }
 
 NATRON_NAMESPACE_EXIT

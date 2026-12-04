@@ -182,6 +182,48 @@ namespace {
 
     // Stands for the zoom in the key of a primitive whose mapping does not depend on it.
     const int kAnyZoom = std::numeric_limits<int>::min();
+
+    // Everything appendMapped copies from primitive but its mapped points: colour, width, handle,
+    // text, dashes, arrowheads, glyphs and the like. With geometryHash it identifies the copy.
+    U64
+    appearanceHash(const OverlayDrawList& list,
+                   const Primitive& p)
+    {
+        U64 h = mixHash((U64)0, (double)p.color.r);
+
+        h = mixHash(h, (double)p.color.g);
+        h = mixHash(h, (double)p.color.b);
+        h = mixHash(h, (double)p.color.a);
+        h = mixHash(h, (U64)(p.color.nodeColor ? 1 : 0));
+        h = mixHash(h, (double)p.width);
+        h = mixHash(h, (U64)p.glyphCount);
+        h = mixHash(h, (U64)(p.handleId + 1));
+        h = mixHash(h, (U64)p.handleShape);
+        h = mixHash(h, (U64)std::hash<std::string>()(p.text));
+        h = mixHash(h, p.textOffsetX);
+        h = mixHash(h, p.textOffsetY);
+        h = mixHash(h, p.dashOn);
+        h = mixHash(h, p.dashOff);
+        h = mixHash(h, (U64)p.arrow);
+        h = mixHash(h, (U64)(p.arrowFilled ? 1 : 0));
+        h = mixHash(h, p.arrowLength);
+        h = mixHash(h, p.arrowWidth);
+        h = mixHash(h, (U64)p.anchoredShape);
+        h = mixHash(h, (U64)p.glyphMode);
+        h = mixHash(h, p.sizeX);
+        h = mixHash(h, p.sizeY);
+        h = mixHash(h, p.arcStart);
+        h = mixHash(h, p.arcSpan);
+        h = mixHash(h, (U64)(p.layer + 1));
+        h = mixHash(h, (U64)((p.shadow ? 1 : 0) | (p.smooth ? 2 : 0)));
+        const std::vector<ListPoint>& glyphs = list.glyphPoints();
+        for (std::size_t i = 0; i < p.glyphCount; ++i) {
+            h = mixHash(h, glyphs[p.glyphFirst + i].x);
+            h = mixHash(h, glyphs[p.glyphFirst + i].y);
+        }
+
+        return h;
+    }
 } // anon namespace
 
 U64
@@ -362,10 +404,12 @@ appendMapped(const OverlayDrawList& list,
     if (geometry.runs.empty()) {
         return 0;
     }
-    const std::vector<ListPoint>& allGlyphs = list.glyphPoints();
-    const std::vector<ListPoint> glyphs(allGlyphs.begin() + primitive.glyphFirst,
-                                        allGlyphs.begin() + primitive.glyphFirst + primitive.glyphCount);
     const std::vector<ListPoint> noGlyphs;
+    std::vector<ListPoint> glyphs;
+    if (primitive.glyphCount) {
+        const std::vector<ListPoint>& allGlyphs = list.glyphPoints();
+        glyphs.assign(allGlyphs.begin() + primitive.glyphFirst, allGlyphs.begin() + primitive.glyphFirst + primitive.glyphCount);
+    }
     std::size_t added = 0;
 
     switch (primitive.type) {
@@ -448,6 +492,8 @@ struct Mapper::State {
         Key key;
         MappedGeometryConstPtr geometry;
         unsigned long long generation = 0;
+        // Made through a leg that was not settled, so made again once its map arrives.
+        bool provisional = false;
         bool inFlight = false;
         Key inFlightKey;
         unsigned long long inFlightGeneration = 0;
@@ -462,6 +508,9 @@ struct Mapper::State {
     std::condition_variable idle;
     std::atomic<unsigned long long> epoch { 0 };
     std::atomic<unsigned long long> mappings { 0 };
+    // Moves whenever a result lands or is dropped and whenever pending legs are invalidated: the
+    // only things besides the source and the key that change what update() would do.
+    std::atomic<unsigned long long> changes { 0 };
     std::mutex callbackMutex;
     std::function<void()> callback;
 
@@ -499,6 +548,7 @@ Mapper::invalidatePending()
 {
     std::lock_guard<std::mutex> lock(_state->mutex);
     ++_state->generation;
+    _state->changes.fetch_add(1);
 }
 
 bool
@@ -538,11 +588,17 @@ Mapper::update(const OverlayDrawList& source,
     key.time = request.time;
     key.view = (int)request.view;
     key.zoom = OverlayDrawList::zoomBucket((request.pixelsPerUnit > 0.) ? 1. / request.pixelsPerUnit : 1.);
-    if (!_hasKey || !(key == _lastKey)) {
+    const bool keyChanged = !_hasKey || !(key == _lastKey);
+    if (keyChanged) {
         // Nothing will draw what is still being mapped for the previous key.
         _state->epoch.fetch_add(1);
         _lastKey = key;
         _hasKey = true;
+    }
+    // Nothing a pass reads has moved since the copy was last made, so its cost must not grow with
+    // the number of primitives.
+    if (!rebuilt && !keyChanged && _upToDate && (source.buildId() == _assembledBuildId) && (_state->changes.load() == _seenChanges)) {
+        return _mapped;
     }
     Key anyZoom = key;
     anyZoom.zoom = kAnyZoom;
@@ -552,16 +608,21 @@ Mapper::update(const OverlayDrawList& source,
     bool complete = true;
     unsigned long long job = 0;
     unsigned long long generation = 0;
+    unsigned long long seenChanges = 0;
+    bool provisional = false;
     {
         std::lock_guard<std::mutex> lock(_state->mutex);
         generation = _state->generation;
+        seenChanges = _state->changes.load();
         if (key.chainHash) {
             for (std::size_t i = 0; i < n; ++i) {
                 const Key& k = _zoomDependent[i] ? key : anyZoom;
                 State::Entry& entry = _state->entries[_hashes[i]];
-                const bool exact = entry.geometry && (entry.key == k) && (!entry.geometry->pending || (entry.generation == _state->generation));
+                const bool unsettled = entry.geometry && (entry.geometry->pending || entry.provisional);
+                const bool exact = entry.geometry && (entry.key == k) && (!unsettled || (entry.generation == _state->generation));
                 if (exact) {
                     used[i] = entry.geometry;
+                    provisional = provisional || entry.provisional;
                     continue;
                 }
                 complete = false;
@@ -578,6 +639,7 @@ Mapper::update(const OverlayDrawList& source,
                 }
                 if (entry.geometry) {
                     used[i] = entry.geometry;
+                    provisional = provisional || entry.provisional;
                 } else if ((i < _used.size()) && _used[i] && (i < _usedTypes.size()) && (_usedTypes[i] == primitives[i].type)) {
                     used[i] = _used[i];
                 }
@@ -623,6 +685,9 @@ Mapper::update(const OverlayDrawList& source,
             if (state->epoch.load() == epoch) {
                 prepared = req.chain.prepare(req.time, req.view);
             }
+            // A leg still waiting on its image moves no point yet; its results are drawn but are
+            // made again once the node says its map arrived.
+            const bool settled = !prepared || prepared->settled();
             if (prepared) {
                 parallelForOnGlobalPool((int)count, QThreadPool::globalInstance()->maxThreadCount(), [&](int i) {
                     if (state->epoch.load() != epoch) {
@@ -633,6 +698,7 @@ Mapper::update(const OverlayDrawList& source,
                 });
             }
             bool landed = false;
+            bool abandoned = false;
             {
                 std::lock_guard<std::mutex> lock(state->mutex);
                 const bool current = (state->epoch.load() == epoch);
@@ -646,13 +712,17 @@ Mapper::update(const OverlayDrawList& source,
                         it->second.key = keys[i];
                         it->second.geometry = results[i];
                         it->second.generation = generation;
+                        it->second.provisional = !settled;
                         landed = true;
+                    } else if (!current) {
+                        abandoned = true;
                     }
                 }
+                state->changes.fetch_add(1);
                 --state->running;
             }
             state->idle.notify_all();
-            if (landed) {
+            if (landed || abandoned) {
                 state->notifyLanded();
             }
         });
@@ -666,12 +736,24 @@ Mapper::update(const OverlayDrawList& source,
             pending = true;
         }
     }
-    _pending = pending;
+    _pending = pending || provisional;
     _complete = complete;
+    _seenChanges = seenChanges;
+    _upToDate = true;
 
-    if ((source.buildId() == _assembledBuildId) && (used == _used)) {
+    if (_contentHashes.size() != n) {
+        _contentHashes.resize(n);
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        _contentHashes[i] = mixHash(_hashes[i], appearanceHash(source, primitives[i]));
+    }
+    // Same primitives, drawn the same, from the same mappings: the copy only follows the source's id.
+    if ((used == _used) && (_contentHashes == _assembledContent) && (types == _usedTypes) && !_mapped.primitives().empty()) {
+        _assembledBuildId = source.buildId();
+
         return _mapped;
     }
+    ++_assemblies;
     _mapped.clear();
     _anchors.clear();
     const std::vector<ListPoint>& points = source.points();
@@ -697,6 +779,7 @@ Mapper::update(const OverlayDrawList& source,
     }
     _used.swap(used);
     _usedTypes.swap(types);
+    _assembledContent = _contentHashes;
     _assembledBuildId = source.buildId();
 
     return _mapped;

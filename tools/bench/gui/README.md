@@ -534,7 +534,7 @@ When `NATRON_OVERLAY_DRAW_LOG` names a file, every viewer paint appends one line
 pass, the interacts of every node drawn over the image:
 
 ```
-{"start_ms": ..., "end_ms": ..., "duration_ms": ...}
+{"start_ms": ..., "end_ms": ..., "duration_ms": ..., "paint_ms": ..., "image_ms": ..., "overlays": [...]}
 ```
 
 A pass that drew overlays through a warp chain (the mapped copy of the draw list) also carries
@@ -548,6 +548,30 @@ threads), and `map_incomplete`, 1 when a mapped copy still lacked a mapping at t
 Passes that mapped no overlay (the matrix path) have neither field. The stamps are on `steady_clock` too. The GL queue is finished on both sides of the pass, so the
 duration includes the GPU work the overlays queued, not just the time to issue it; that wait is
 only paid while the variable is set.
+
+Every pass also carries the paint split and one entry per overlay node the viewer considered:
+
+- `paint_ms`: the viewer's `paintGL` from its start to the end of the pass; `image_ms`: its start to the
+  start of the pass (the image textures, the wipe and ROI drawing, and the GL queue draining), so
+  `paint_ms - image_ms` is the overlay pass itself.
+- `overlays[]`, in draw order, each with `node` (script name), `relation` (`downstream`, `upstream`,
+  `sibling` or `unrelated`, as the overlay path resolved), `visible` (0 when the overlay cannot be placed
+  at this frame, and then it is not drawn), `path` (`matrix` when every leg composes to a matrix, `chain`
+  when a leg is non-linear, `failed` when the overlay is not visible), `legs` (legs in the chain, 0 for
+  `matrix`), `legs_gone` (legs whose node no longer exists), `mapper` (`draw_list` or `texture` for the
+  mapper that drew it, `none` when none ran for it, as for a chain-less overlay or one skipped by an
+  early return), `pending` (1 when a mapper reported a leg still pending) and `complete` (0 when the
+  mapped copy or grid lacks a mapping). A `chain` overlay with `mapper` `none` was never drawn through a
+  mapper.
+
+The bench also records, per op, `viewer_stale_start`, `viewer_stale_end` (the viewer's stale flag: a render
+is queued or running for what it shows, a failed render counting as shown) and
+`viewer_stale_transitions_start`, `viewer_stale_transitions_end`, from the `natronViewerStale` and
+`natronViewerStaleTransitions` properties of the visible viewer. Landing of the first mapping and of a
+remap is decided from every probe record written since the wait began, not only those of the bench's own
+`repaint()` calls; the land time is the start of the first such pass reporting `map_incomplete` 0.
+`overlay_warp_remap_probe_passes` counts the records scanned and `overlay_warp_remap_unmapped_passes` those
+with no `map_ms`.
 
 ## Utility driver
 

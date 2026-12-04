@@ -278,6 +278,8 @@ struct ViewerGL::Implementation
     // and whether any mapped copy still lacks a mapping.
     double overlayMapMs = -1.;
     bool overlayMapIncomplete = false;
+    // Set only while the overlay draw probe runs: when the current paint began, -1 otherwise.
+    double paintStartMs = -1.;
     // One texture and grid per raw-GL overlay drawn through a non-linear chain. The texture is
     // never larger than the viewport it was made for.
     struct OverlayTextureEntry {

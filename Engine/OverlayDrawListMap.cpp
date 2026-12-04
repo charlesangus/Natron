@@ -582,6 +582,11 @@ Mapper::update(const OverlayDrawList& source,
             _zoomDependent[i] = dependsOnZoom(primitives[i]);
         }
         _hashedBuildId = source.buildId();
+        _contentHashes.resize(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            _contentHashes[i] = mixHash(_hashes[i], appearanceHash(source, primitives[i]));
+        }
+        _snapshot.reset();
     }
 
     Key key;
@@ -598,7 +603,15 @@ Mapper::update(const OverlayDrawList& source,
     }
     // Nothing a pass reads has moved since the copy was last made, so its cost must not grow with
     // the number of primitives.
-    if (!rebuilt && !keyChanged && _upToDate && (source.buildId() == _assembledBuildId) && (_state->changes.load() == _seenChanges)) {
+    const bool onlyLandings = !rebuilt && !keyChanged && _upToDate && (source.buildId() == _assembledBuildId);
+    _deferred = false;
+    if (onlyLandings && (_state->changes.load() == _seenChanges)) {
+        return _mapped;
+    }
+    if (onlyLandings && request.mayDefer) {
+        _deferred = true;
+        _complete = false;
+
         return _mapped;
     }
     Key anyZoom = key;
@@ -664,17 +677,17 @@ Mapper::update(const OverlayDrawList& source,
     }
 
     if (!todo.empty()) {
-        // The job maps a copy, since the source is rebuilt on this thread while it runs.
-        std::shared_ptr<OverlayDrawList> work = std::make_shared<OverlayDrawList>();
+        // Jobs map a copy, since the source is rebuilt on this thread while they run. One copy
+        // per build serves every key, so a change of chain, time or zoom copies nothing.
+        if (!_snapshot) {
+            _snapshot = std::make_shared<const OverlayDrawList>(source);
+        }
+        const std::shared_ptr<const OverlayDrawList> work = _snapshot;
         std::vector<U64> hashes;
         std::vector<Key> keys;
         hashes.reserve(todo.size());
         keys.reserve(todo.size());
-        const std::vector<ListPoint>& points = source.points();
         for (std::size_t i : todo) {
-            const Primitive& p = primitives[i];
-            const std::vector<ListPoint> copy(points.begin() + p.first, points.begin() + p.first + p.count);
-            work->addCopy(p, copy, std::vector<ListPoint>());
             hashes.push_back(_hashes[i]);
             keys.push_back(_zoomDependent[i] ? key : anyZoom);
         }
@@ -682,14 +695,16 @@ Mapper::update(const OverlayDrawList& source,
         const unsigned long long epoch = state->epoch.load();
         const Request req = request;
         OverlayDrawProbe::noteJobStarted();
-        (void)QtConcurrent::run([state, work, hashes, keys, req, epoch, job, generation]() {
+        (void)QtConcurrent::run([state, work, todo, hashes, keys, req, epoch, job, generation]() {
             const bool probing = OverlayDrawProbe::jobsEnabled();
             OverlayDrawProbe::JobRecord record;
             if (probing) {
                 record.id = job;
                 record.startMs = OverlayDrawProbe::nowMs();
-                record.prims = (int)work->primitives().size();
-                record.points = (unsigned long long)work->points().size();
+                record.prims = (int)todo.size();
+                for (std::size_t i : todo) {
+                    record.points += (unsigned long long)work->primitives()[i].count;
+                }
             }
             const std::size_t count = hashes.size();
             std::vector<MappedGeometryConstPtr> results(count);
@@ -712,7 +727,7 @@ Mapper::update(const OverlayDrawList& source,
                         return;
                     }
                     const unsigned long long before = OverlayPointMap::threadEvaluations();
-                    results[i] = mapGeometry(*prepared, *work, work->primitives()[i], req.tolerancePx, req.pixelsPerUnit);
+                    results[i] = mapGeometry(*prepared, *work, work->primitives()[todo[i]], req.tolerancePx, req.pixelsPerUnit);
                     evals.fetch_add(OverlayPointMap::threadEvaluations() - before);
                     state->mappings.fetch_add(1);
                 });
@@ -771,12 +786,6 @@ Mapper::update(const OverlayDrawList& source,
     _seenChanges = seenChanges;
     _upToDate = true;
 
-    if (_contentHashes.size() != n) {
-        _contentHashes.resize(n);
-    }
-    for (std::size_t i = 0; i < n; ++i) {
-        _contentHashes[i] = mixHash(_hashes[i], appearanceHash(source, primitives[i]));
-    }
     // Same primitives, drawn the same, from the same mappings: the copy only follows the source's id.
     if ((used == _used) && (_contentHashes == _assembledContent) && (types == _usedTypes) && !_mapped.primitives().empty()) {
         _assembledBuildId = source.buildId();

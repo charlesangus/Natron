@@ -121,6 +121,8 @@ std::vector<Point> sampleGrid(const RectD& region, double step);
  * @brief Maps a polyline through fn into runs of mapped points, subdividing each segment until the
  * mapped midpoint lies within tolerancePx of the mapped chord, to a depth of 8. viewportScale is
  * screen pixels per canonical unit of the mapped space. A run ends at an unmappable sample.
+ * Vertices that a chord through their neighbours passes within a sixteenth of the tolerance are
+ * not sampled, so a finely tessellated curve costs what its shape needs.
  * seededFn receives the previous sample's mapped point as a seed for numeric inverses.
  **/
 typedef std::function<Result(const Point& in, const Point& seed, Point* out)> SeededPointFn;

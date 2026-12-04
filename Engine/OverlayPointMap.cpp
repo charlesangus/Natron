@@ -46,6 +46,10 @@ namespace {
     // A segment with a leg change inside is bisected until its source length is this fraction of
     // the tolerance, which places the break to well within it.
     const double kBreakResolution = 0.25;
+    // A curve tessellated for drawing has many times the vertices its mapping needs. Vertices a
+    // chord passes within this fraction of the tolerance are not sampled: the subdivision still
+    // bends each chord to the map, and the drawn shape moves by at most that fraction.
+    const double kSourceSimplifyFraction = 1. / 16.;
 
     thread_local unsigned long long s_threadEvaluations = 0;
 
@@ -72,6 +76,91 @@ namespace {
         m.y = 0.5 * (a.y + b.y);
 
         return m;
+    }
+
+    double
+    segmentDistance(const Point& p,
+                    const Point& a,
+                    const Point& b)
+    {
+        const double vx = b.x - a.x;
+        const double vy = b.y - a.y;
+        const double len2 = vx * vx + vy * vy;
+        double t = (len2 > 0.) ? ((p.x - a.x) * vx + (p.y - a.y) * vy) / len2 : 0.;
+
+        t = std::max(0., std::min(1., t));
+        Point q;
+        q.x = a.x + t * vx;
+        q.y = a.y + t * vy;
+
+        return distance(p, q);
+    }
+
+    // The vertices of points that a chord through the others would miss by more than epsilon
+    // (Douglas-Peucker), ends kept; a closed one also keeps the vertex farthest from its first so
+    // it never folds to a segment. Points with a non-finite vertex come back whole.
+    std::vector<Point>
+    simplifyPolyline(const std::vector<Point>& points,
+                     bool closed,
+                     double epsilon)
+    {
+        const std::size_t n = points.size();
+
+        if ((n < 3) || !(epsilon > 0.)) {
+            return points;
+        }
+        for (const Point& p : points) {
+            if (!isFinite(p)) {
+                return points;
+            }
+        }
+        std::vector<char> keep(n, 0);
+        keep[0] = 1;
+        keep[n - 1] = 1;
+        std::vector<std::pair<std::size_t, std::size_t>> spans;
+        std::size_t far = n - 1;
+        if (closed) {
+            double farthest = -1.;
+            for (std::size_t i = 1; i < n; ++i) {
+                const double d = distance(points[i], points[0]);
+                if (d > farthest) {
+                    farthest = d;
+                    far = i;
+                }
+            }
+            keep[far] = 1;
+        }
+        spans.push_back(std::make_pair((std::size_t)0, far));
+        if (far < n - 1) {
+            spans.push_back(std::make_pair(far, n - 1));
+        }
+        while (!spans.empty()) {
+            const std::size_t lo = spans.back().first;
+            const std::size_t hi = spans.back().second;
+            spans.pop_back();
+            double worst = -1.;
+            std::size_t at = lo;
+            for (std::size_t i = lo + 1; i < hi; ++i) {
+                const double d = segmentDistance(points[i], points[lo], points[hi]);
+                if (d > worst) {
+                    worst = d;
+                    at = i;
+                }
+            }
+            if ((at > lo) && (worst > epsilon)) {
+                keep[at] = 1;
+                spans.push_back(std::make_pair(lo, at));
+                spans.push_back(std::make_pair(at, hi));
+            }
+        }
+        std::vector<Point> kept;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (keep[i]) {
+                kept.push_back(points[i]);
+            }
+        }
+
+        return kept;
     }
 
     Result
@@ -377,18 +466,19 @@ sampleGrid(const RectD& region,
 
 Result
 mapPolyline(const SeededPointFn& fn,
-            const std::vector<Point>& points,
+            const std::vector<Point>& source,
             bool closed,
             double tolerancePx,
             double viewportScale,
             std::vector<std::vector<Point>>* runs)
 {
     runs->clear();
-    if (points.empty()) {
+    if (source.empty()) {
         return eUnmappable;
     }
     const double scale = (viewportScale > 0.) ? viewportScale : 1.;
     const double tolerance = std::max(tolerancePx, 1e-6) / scale;
+    const std::vector<Point> points = simplifyPolyline(source, closed, tolerance * kSourceSimplifyFraction);
     PolylineBuilder builder(fn, tolerance, runs);
     Sample previous = builder.sample(points[0], points[0]);
     const Sample first = previous;

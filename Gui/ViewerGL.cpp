@@ -899,6 +899,8 @@ ViewerGL::drawOverlay(unsigned int mipmapLevel)
         _imp->overlayMappersDrawn.clear();
         _imp->overlayTexturesDrawn.clear();
         _imp->overlayMappingPending = false;
+        _imp->overlayMapSpentMs = 0.;
+        _imp->overlayMapDeferred = false;
         _imp->overlayMapMs = -1.;
         _imp->overlayMapIncomplete = false;
         OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
@@ -914,6 +916,9 @@ ViewerGL::drawOverlay(unsigned int mipmapLevel)
         if (drawProbe) {
             glFinish();
             drawProbe->notePass(drawStartMs, OverlayDrawProbe::nowMs(), _imp->overlayMapMs, _imp->overlayMapIncomplete, _imp->paintStartMs);
+        }
+        if (_imp->overlayMapDeferred) {
+            QMetaObject::invokeMethod(this, "update", Qt::QueuedConnection);
         }
         if (_imp->overlayMappingPending) {
             const QFont& f = font();
@@ -4670,25 +4675,25 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
     }
     _imp->overlayMappersDrawn.insert(&list);
 
-    // Screen pixels per canonical unit of the viewed space, through the projection and the modelview
-    // the mapped copy draws with.
-    GLdouble projection[16];
-    GLint viewport[4];
-    glGetDoublev(GL_PROJECTION_MATRIX, projection);
-    glGetIntegerv(GL_VIEWPORT, viewport);
-    const double pixelsPerUnit = overlayPixelsPerUnit(projection, _imp->overlayMapping.modelview, viewport);
+    const double pixelsPerUnit = _imp->overlayMapping.pixelsPerUnit;
 
     OverlayDrawListMap::Mapper::Request request;
     request.chain = _imp->overlayMapping.chain;
     request.time = _imp->overlayMapping.time;
     request.view = _imp->overlayMapping.view;
     request.pixelsPerUnit = pixelsPerUnit;
+    // Landed mappings of many lists are folded in over several passes rather than stalling one.
+    const double kOverlayMapBudgetMs = 1.5;
+    request.mayDefer = _imp->overlayMapSpentMs > kOverlayMapBudgetMs;
     OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
-    const double updateStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const double updateStartMs = OverlayDrawProbe::nowMs();
     const OverlayDrawList& mapped = mapper->update(list, request);
+    const double updateMs = OverlayDrawProbe::nowMs() - updateStartMs;
+    _imp->overlayMapSpentMs += updateMs;
+    _imp->overlayMapDeferred = _imp->overlayMapDeferred || mapper->deferred();
     if (drawProbe) {
         drawProbe->noteMapperState("draw_list", mapper->pending(), mapper->complete());
-        _imp->overlayMapMs = std::max(_imp->overlayMapMs, 0.) + (OverlayDrawProbe::nowMs() - updateStartMs);
+        _imp->overlayMapMs = std::max(_imp->overlayMapMs, 0.) + updateMs;
         _imp->overlayMapIncomplete = _imp->overlayMapIncomplete || !mapper->complete() || mapper->pending();
     }
     if (mapper->pending()) {
@@ -4721,6 +4726,11 @@ ViewerGL::setOverlayMapping(const OverlayPointMap::OverlayMapChain& chain,
     _imp->overlayMapping.time = time;
     _imp->overlayMapping.view = view;
     glGetDoublev(GL_MODELVIEW_MATRIX, _imp->overlayMapping.modelview);
+    GLdouble projection[16];
+    GLint viewport[4];
+    glGetDoublev(GL_PROJECTION_MATRIX, projection);
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    _imp->overlayMapping.pixelsPerUnit = overlayPixelsPerUnit(projection, _imp->overlayMapping.modelview, viewport);
     connectOverlayMapChanged(chain);
 }
 

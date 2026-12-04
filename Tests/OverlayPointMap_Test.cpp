@@ -861,6 +861,47 @@ TEST_F(OverlayPointMapTest, UnmappableMidpointSplitsThePolyline)
     EXPECT_EQ(200., runs[1].back().x);
 }
 
+TEST_F(OverlayPointMapTest, DenseCurveIsSampledOnlyAsFinelyAsItsShapeNeeds)
+{
+    int calls = 0;
+    const OverlayPointMap::SeededPointFn fn = [&calls](const Point& p, const Point& /*seed*/, Point* out) {
+        ++calls;
+        *out = barrel(p);
+
+        return OverlayPointMap::eMapped;
+    };
+    const int kVertices = 2000;
+    const double kPi = std::acos(-1.);
+    std::vector<Point> circle;
+    for (int i = 0; i < kVertices; ++i) {
+        const double a = 2. * kPi * i / kVertices;
+        circle.push_back(pt(64. + 40. * std::cos(a), 48. + 40. * std::sin(a)));
+    }
+    const double tolerancePx = 0.5;
+    const double viewportScale = 4.;
+    std::vector<std::vector<Point>> runs;
+    ASSERT_EQ(OverlayPointMap::eMapped, OverlayPointMap::mapPolyline(fn, circle, true, tolerancePx, viewportScale, &runs));
+    ASSERT_EQ((std::size_t)1, runs.size());
+    EXPECT_LT(calls, kVertices / 2);
+    const std::vector<Point>& run = runs[0];
+    double worst = 0.;
+    for (const Point& p : circle) {
+        const Point mapped = barrel(p);
+        double nearest = 1e300;
+        for (std::size_t k = 0; k + 1 < run.size(); ++k) {
+            nearest = std::min(nearest, segmentDistance(mapped, run[k], run[k + 1]));
+        }
+        worst = std::max(worst, nearest);
+    }
+    EXPECT_LE(worst * viewportScale, 2. * tolerancePx);
+
+    // A closed curve far below the tolerance still draws as an outline, not a segment.
+    const std::vector<Point> speck = { pt(10., 10.), pt(10.01, 10.), pt(10.01, 10.01), pt(10., 10.01) };
+    ASSERT_EQ(OverlayPointMap::eMapped, OverlayPointMap::mapPolyline(fn, speck, true, 4., 1., &runs));
+    ASSERT_EQ((std::size_t)1, runs.size());
+    EXPECT_GE(runs[0].size(), (std::size_t)4);
+}
+
 TEST_F(OverlayPointMapTest, LensDistortionDotAndRoundTrip)
 {
     NodePtr source = dot(40, 30);
@@ -1828,6 +1869,47 @@ TEST_F(PreparedOverlayMapTest, MapperCachesAndRemapsOnlyTheEditedPrimitive)
         expectSamePoints(primitivePointsOf(expected, i), primitivePointsOf(edited, i), "after the edit");
     }
     EXPECT_GT(std::abs(primitivePointsOf(edited, 1)[0].x - before[0].x), 1.);
+}
+
+TEST_F(PreparedOverlayMapTest, MapperDefersLandedMappingsOnlyWhenAllowed)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    OverlayDrawListMap::Mapper::Request request;
+    request.chain = chainOf({ { lens, kLensDistortionInputSource } });
+    request.time = kTime;
+    request.view = ViewIdx(0);
+    request.pixelsPerUnit = 1.;
+
+    OverlayDrawListMap::Mapper mapper;
+    OverlayDrawList list;
+    buildCurves(&list, 0.);
+    mapper.update(list, request);
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    mapper.update(list, request);
+    ASSERT_TRUE(mapper.complete());
+
+    // A new key is never deferred: its mappings start at once.
+    request.time = kTime + 1.;
+    request.mayDefer = true;
+    mapper.update(list, request);
+    EXPECT_FALSE(mapper.deferred());
+    EXPECT_FALSE(mapper.complete());
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    EXPECT_EQ(6ULL, mapper.mappingCount());
+
+    // What landed waits while the caller is over its time, and is taken at the next update allowed.
+    mapper.update(list, request);
+    EXPECT_TRUE(mapper.deferred());
+    EXPECT_FALSE(mapper.complete());
+    const unsigned long long assemblies = mapper.assemblyCount();
+    request.mayDefer = false;
+    mapper.update(list, request);
+    EXPECT_FALSE(mapper.deferred());
+    EXPECT_TRUE(mapper.complete());
+    EXPECT_GT(mapper.assemblyCount(), assemblies);
+    EXPECT_EQ(6ULL, mapper.mappingCount());
 }
 
 TEST_F(PreparedOverlayMapTest, MapperKeepsAJobAcrossInvalidations)

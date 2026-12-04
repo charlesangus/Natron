@@ -1279,10 +1279,12 @@ try:
         is waited for before the first rep, and nudge's knob is changed and restored after the last."""
         gl = sc.gl
 
-        def repaint_until_landed(deadline_s, passes_out=None):
+        def repaint_until_landed(deadline_s, passes_out=None, remap=False):
             """Repaints, letting the pool and the event loop run, until a pass after the call began
             reports every mapping landed. Every probe record since the call began counts, those of
-            paints the event loop made while this slept as well as of its own repaints. Returns
+            paints the event loop made while this slept as well as of its own repaints. With remap,
+            only a complete pass after one that started mapping jobs or was incomplete counts, so a
+            change that has not reached the mapping yet is not taken for one that landed. Returns
             (landed, ms from the call to the first complete pass, whether an incomplete pass was seen)."""
             mark = overlay_mark()
             end = time.monotonic() + deadline_s
@@ -1291,8 +1293,10 @@ try:
                 gl.repaint()
                 passes = overlay_passes_since(mark)
                 seen_incomplete = any(r.get("map_incomplete") for r in passes)
+                started = not remap
                 for r in passes:
-                    if not r.get("map_incomplete"):
+                    started = started or bool(r.get("map_incomplete")) or bool(r.get("jobs"))
+                    if started and not r.get("map_incomplete"):
                         if passes_out is not None:
                             passes_out.extend(passes)
                         return True, r["start_ms"] - mark[1], seen_incomplete
@@ -1351,7 +1355,7 @@ try:
                 knob, base, moved = nudge
                 knob.set(moved)
                 remap = []
-                ok, land, saw = yield from repaint_until_landed(WARP_LAND_TIMEOUT_S, remap)
+                ok, land, saw = yield from repaint_until_landed(WARP_LAND_TIMEOUT_S, remap, remap=True)
                 rec["overlay_warp_remap_landed"] = bool(ok)
                 rec["overlay_warp_remap_saw_incomplete"] = bool(saw)
                 rec["overlay_warp_remap_land_ms"] = round(land, 3)

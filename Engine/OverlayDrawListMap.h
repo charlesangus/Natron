@@ -140,6 +140,9 @@ public:
         // Screen pixels per canonical unit of the viewed space.
         double pixelsPerUnit = 1.;
         double tolerancePx = kDefaultTolerancePx;
+        // A copy whose only news is mappings that landed may be left as it is, for a caller over
+        // its time for the pass; deferred() then says to update again soon.
+        bool mayDefer = false;
     };
 
     Mapper();
@@ -176,6 +179,12 @@ public:
     bool complete() const
     {
         return _complete;
+    }
+
+    // The last update() left landed mappings out of the copy, as its request allowed.
+    bool deferred() const
+    {
+        return _deferred;
     }
 
     /**
@@ -247,6 +256,9 @@ private:
     std::vector<std::pair<OverlayDrawList::Point, OverlayDrawList::Point>> _anchors;
     bool _pending = false;
     bool _complete = true;
+    bool _deferred = false;
+    // The source as of its current build, which jobs map from.
+    std::shared_ptr<const OverlayDrawList> _snapshot;
 };
 } // namespace OverlayDrawListMap
 

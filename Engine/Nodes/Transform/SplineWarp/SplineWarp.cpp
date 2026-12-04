@@ -36,7 +36,9 @@
 #include <limits>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "Engine/AppInstance.h"
@@ -1621,13 +1623,18 @@ SplineWarp::prepareOverlayMap(double time,
 
     static std::atomic<unsigned long long> s_legIds(0);
     const unsigned long long legId = ++s_legIds;
+    // A point outside the field solves a tile around it, shared by every thread mapping through
+    // this leg: a numeric inverse's difference stencil straddles tile edges and the curves of
+    // many shapes cross the same tiles, so a tile per thread is rebuilt over and over.
+    struct TileCache {
+        std::mutex mutex;
+        std::unordered_map<std::uint64_t, SplineWarpFieldConstPtr> tiles;
+    };
+    const std::shared_ptr<TileCache> tiles = std::make_shared<TileCache>();
 
-    return OverlayPointMap::makePreparedLeg([warp, field, scaleX, fieldResolution, options, legId](OverlayPointMap::Direction direction,
-                                                                                                   const Point& in,
-                                                                                                   Point* out) {
-        // A point outside the field solves a tile around it, kept by this thread for the next
-        // points: a numeric inverse and a curve's neighbours land in the same tile, and solving a
-        // few pixels per call costs a field construction each.
+    return OverlayPointMap::makePreparedLeg([warp, field, scaleX, fieldResolution, options, legId, tiles](OverlayPointMap::Direction direction,
+                                                                                                          const Point& in,
+                                                                                                          Point* out) {
         struct Tile {
             unsigned long long leg = 0;
             int x = 0;
@@ -1636,6 +1643,8 @@ SplineWarp::prepareOverlayMap(double time,
         };
         static thread_local Tile tile;
         const int kTileSize = 16;
+        // Bounds the memory of curves drawn far outside the field.
+        const std::size_t kMaxTiles = 1024;
         const OverlayPointMap::PointFn toSource = [&](const Point& p, Point* source) {
             const double px = p.x * scaleX;
             if (!(std::fabs(px) < 1e9) || !(std::fabs(p.y) < 1e9)) {
@@ -1650,9 +1659,26 @@ SplineWarp::prepareOverlayMap(double time,
                 const int tx = (int)std::floor((double)x / kTileSize);
                 const int ty = (int)std::floor((double)y / kTileSize);
                 if (!tile.field || (tile.leg != legId) || (tile.x != tx) || (tile.y != ty)) {
-                    const RectI tileWindow(tx * kTileSize - 1, ty * kTileSize - 1, (tx + 1) * kTileSize + 2, (ty + 1) * kTileSize + 2);
-                    tile.field = warp.mesh ? std::make_shared<const SplineWarpField>(*warp.mesh, warp.samples->boundaries, tileWindow, scaleX, 1., fieldResolution)
-                                           : std::make_shared<const SplineWarpField>(*warp.map, warp.samples->boundaries, tileWindow, scaleX, 1., fieldResolution);
+                    const std::uint64_t key = ((std::uint64_t)(std::uint32_t)tx << 32) | (std::uint64_t)(std::uint32_t)ty;
+                    SplineWarpFieldConstPtr found;
+                    {
+                        std::lock_guard<std::mutex> lock(tiles->mutex);
+                        const auto it = tiles->tiles.find(key);
+                        if (it != tiles->tiles.end()) {
+                            found = it->second;
+                        }
+                    }
+                    if (!found) {
+                        const RectI tileWindow(tx * kTileSize - 1, ty * kTileSize - 1, (tx + 1) * kTileSize + 2, (ty + 1) * kTileSize + 2);
+                        found = warp.mesh ? std::make_shared<const SplineWarpField>(*warp.mesh, warp.samples->boundaries, tileWindow, scaleX, 1., fieldResolution)
+                                          : std::make_shared<const SplineWarpField>(*warp.map, warp.samples->boundaries, tileWindow, scaleX, 1., fieldResolution);
+                        std::lock_guard<std::mutex> lock(tiles->mutex);
+                        if (tiles->tiles.size() >= kMaxTiles) {
+                            tiles->tiles.clear();
+                        }
+                        tiles->tiles.emplace(key, found);
+                    }
+                    tile.field = found;
                     tile.leg = legId;
                     tile.x = tx;
                     tile.y = ty;

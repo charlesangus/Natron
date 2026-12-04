@@ -208,7 +208,7 @@ UtilityDeepFilm::UtilityDeepFilm(UtilityDeepBuffer& buffer,
     , _aovs(settings.opacityOnly ? WavefrontAovs() : flatAovs)
 {
     _aovs.mask &= ~(utilityAovBit(UtilityAov::CryptoObject) | utilityAovBit(UtilityAov::CryptoMaterial) | utilityAovBit(UtilityAov::CryptoAsset));
-    _aovs.set(UtilityAov::Color, true);
+    _aovs.set(UtilityAov::Color, !settings.opacityOnly);
     _aovs.set(UtilityAov::Deep, true);
     _bins = _buffer.beginFrame(_aovs, primvarName, settings);
 }

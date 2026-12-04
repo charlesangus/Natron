@@ -2077,8 +2077,9 @@ WavefrontGpu::Implementation::batchBytesPerRay(const WavefrontFrame& frame,
     const std::uint64_t lobes = wavefrontSplitsLighting(aovs) ? kKernelShadowLobeWords * sizeof(std::uint32_t) : 0;
 
     if (deep) {
-        // Each pixel's bins, the ids after the AOVs, and the colour of the bounce being recorded.
-        bytes += deep->pixelFloats() * f + 2 * f + 4 * f;
+        // Each pixel's bins three times over, as the device buffer and the host-visible upload and download staging
+        // the batch holds at once, then the ids after the AOVs and the colour of the bounce being recorded.
+        bytes += 3 * deep->pixelFloats() * f + 2 * f + 4 * f;
     }
     if (holes) {
         bytes += resolve;
@@ -2878,6 +2879,7 @@ WavefrontGpu::Implementation::renderBatch(const WavefrontFrame& frame,
         deepParams.binAovs = wavefrontDeepAovs(wanted);
         deepParams.closestAovs = wavefrontDeepClosestAovs(wanted);
         deepParams.binAovFloats = deepBins->aovFloats;
+        deepParams.colorFloats = deepBins->colorFloats;
         deepParams.accumulate = 1u;
 
         const std::array<gpu::GpuBinding, 12> bindings = {

@@ -2159,7 +2159,7 @@ readDeepResource(const EngineEntry& entry,
     }
     const HydraDeepBuffer& held = resource.UncheckedGet<HydraDeepBuffer>();
     if (!held.valid()) {
-        *why = "the deep buffer's resource is not a valid layout (" + std::to_string(held.width) + "x" + std::to_string(held.height) + ", " + std::to_string(held.channelNames.size()) + " channels)";
+        *why = "the deep buffer's resource is not a valid layout (" + std::to_string(held.width) + "x" + std::to_string(held.height) + ", " + std::to_string(held.channelNames.size()) + " channels): " + held.invalidReason();
 
         return false;
     }

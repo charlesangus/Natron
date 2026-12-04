@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -77,10 +78,52 @@ struct HydraDeepBuffer {
     std::vector<std::string> channelNames;
     std::shared_ptr<const HydraDeepSamples> samples;
 
+    // Why the buffer cannot be read, or "" when every pixel's samples lie inside every channel; checked before any
+    // accessor is used, as the arrays come from a delegate.
+    std::string invalidReason() const
+    {
+        if (!samples) {
+            return "it holds no samples";
+        }
+        if (layoutVersion != kLayoutVersion) {
+            return "its layout version is " + std::to_string(layoutVersion) + ", not " + std::to_string(kLayoutVersion);
+        }
+
+        const std::uint64_t pixels = std::uint64_t(width) * height;
+
+        if (samples->sampleCounts.size() != pixels) {
+            return "it has " + std::to_string(samples->sampleCounts.size()) + " sample counts for " + std::to_string(pixels) + " pixels";
+        }
+        if (samples->offsets.size() != pixels) {
+            return "it has " + std::to_string(samples->offsets.size()) + " offsets for " + std::to_string(pixels) + " pixels";
+        }
+        if (samples->channels.size() != channelNames.size()) {
+            return "it has " + std::to_string(samples->channels.size()) + " channel arrays for " + std::to_string(channelNames.size()) + " channel names";
+        }
+
+        std::uint64_t end = 0;
+
+        for (std::uint64_t i = 0; i < pixels; ++i) {
+            const std::uint64_t offset = samples->offsets[i];
+            const std::uint64_t count = samples->sampleCounts[i];
+
+            if (offset > UINT64_MAX - count) {
+                return "the samples of pixel " + std::to_string(i) + " overflow their offset";
+            }
+            end = std::max(end, offset + count);
+        }
+        for (std::size_t c = 0; c < samples->channels.size(); ++c) {
+            if (samples->channels[c].size() < end) {
+                return "channel " + channelNames[c] + " holds " + std::to_string(samples->channels[c].size()) + " samples, fewer than the " + std::to_string(end) + " its pixels reach";
+            }
+        }
+
+        return std::string();
+    }
+
     bool valid() const
     {
-        return samples && (layoutVersion == kLayoutVersion) && (samples->sampleCounts.size() == std::size_t(width) * height)
-            && (samples->channels.size() == channelNames.size());
+        return invalidReason().empty();
     }
 
     // The index of the channel named name in channelNames, or -1.

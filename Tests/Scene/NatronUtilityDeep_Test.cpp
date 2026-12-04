@@ -120,6 +120,11 @@ public:
         return _bins;
     }
 
+    void setMergeDistance(float distance)
+    {
+        _bins.mergeDistance = distance;
+    }
+
     virtual const WavefrontDeepBins* deepBins() const OVERRIDE
     {
         return &_bins;
@@ -155,16 +160,15 @@ public:
         return _bins.bin(x, y, bin)[kKernelDeepColor] / _bins.pixel(x, y)[kKernelDeepPixelWeight];
     }
 
-    // The weighted mean of component of aov over the fragments of the bin, for an AOV that adds weighted.
-    float aovMean(std::uint32_t x,
-                  std::uint32_t y,
-                  std::uint32_t bin,
-                  UtilityAov aov,
-                  std::uint32_t component) const
+    // component of aov in the bin as a deep sample holds it: summed over the fragments premultiplied by their alpha,
+    // as the colour is, per the pixel's weight.
+    float aovSum(std::uint32_t x,
+                 std::uint32_t y,
+                 std::uint32_t bin,
+                 UtilityAov aov,
+                 std::uint32_t component) const
     {
-        const float* at = _bins.bin(x, y, bin);
-
-        return at[kKernelDeepBinFloats + aovOffset(aov) + component] / at[kKernelDeepWeightSum];
+        return _bins.bin(x, y, bin)[_bins.baseFloats() + aovOffset(aov) + component] / _bins.pixel(x, y)[kKernelDeepPixelWeight];
     }
 
     // An id AOV of the bin, which the bin keeps as the bits of an int.
@@ -175,7 +179,7 @@ public:
     {
         std::int32_t value = 0;
 
-        std::memcpy(&value, _bins.bin(x, y, bin) + kKernelDeepBinFloats + aovOffset(aov), sizeof(value));
+        std::memcpy(&value, _bins.bin(x, y, bin) + _bins.baseFloats() + aovOffset(aov), sizeof(value));
 
         return value;
     }
@@ -495,6 +499,127 @@ TEST_P(NatronUtilityDeep, OverflowMergesTheClosestPair)
             // The two merged fragments of one ray cover the pixel as one 50% card behind another does.
             EXPECT_NEAR(0.75, film.alpha(x, y, 0), kTolerance);
             EXPECT_NEAR(0.5, film.alpha(x, y, 1), kTolerance);
+            // Their red composites the same way: 0.5 plus 0.5 behind a half-covered pixel, not 1.
+            EXPECT_NEAR(0.75, film.red(x, y, 0), kTolerance);
+            EXPECT_NEAR(0.5, film.red(x, y, 1), kTolerance);
+        }
+    }
+}
+
+TEST_P(NatronUtilityDeep, TwoFragmentsOfOneSampleInOneBinCompositeTheirColour)
+{
+    if (!available()) {
+        return;
+    }
+    addCard("A", 0., 0.5f);
+    addCard("B", -0.5, 0.5f);
+
+    DeepFilm film(32);
+
+    film.setMergeDistance(1.f);
+    render(film);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            ASSERT_EQ(1u, film.used(x, y)) << x << ", " << y;
+            EXPECT_NEAR(0.75, film.alpha(x, y, 0), kTolerance);
+            EXPECT_NEAR(0.75, film.red(x, y, 0), kTolerance);
+        }
+    }
+}
+
+TEST_P(NatronUtilityDeep, ADataAovOfAMergedPairIsPremultipliedByTheirAlphas)
+{
+    if (!available()) {
+        return;
+    }
+    addCard("A", 0., 0.5f);
+    addCard("B", -0.5, 0.5f);
+    addCard("C", -10., 0.5f);
+    addCard("D", -20., 0.5f);
+
+    WavefrontAovs aovs = defaultAovs();
+
+    aovs.set(UtilityAov::N, true);
+
+    DeepFilm film(3, aovs);
+
+    render(film);
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            ASSERT_EQ(3u, film.used(x, y)) << x << ", " << y;
+            EXPECT_NEAR(0.75, std::fabs(film.aovSum(x, y, 0, UtilityAov::N, 2)), kTolerance);
+            EXPECT_NEAR(0.5, std::fabs(film.aovSum(x, y, 1, UtilityAov::N, 2)), kTolerance);
+        }
+    }
+}
+
+TEST_P(NatronUtilityDeep, TheFilmTakesTheMergeDistanceAndColourLayoutOfItsSettings)
+{
+    if (!available()) {
+        return;
+    }
+
+    UtilityDeepSettings settings;
+
+    settings.compaction.mergeDistance = 0.37f;
+
+    UtilityDeepSettings opacity = settings;
+
+    opacity.opacityOnly = true;
+
+    UtilityDeepBuffer fullBuffer(SdfPath("/aov_deep_full"));
+    UtilityDeepBuffer opacityBuffer(SdfPath("/aov_deep_opacity"));
+
+    ASSERT_TRUE(fullBuffer.Allocate(GfVec3i(kSize, kSize, 1), HdFormatFloat32Vec4, false));
+    ASSERT_TRUE(opacityBuffer.Allocate(GfVec3i(kSize, kSize, 1), HdFormatFloat32Vec4, false));
+
+    UtilityDeepFilm full(fullBuffer, defaultAovs(), std::string(), settings);
+    UtilityDeepFilm opacityFilm(opacityBuffer, defaultAovs(), std::string(), opacity);
+    const WavefrontDeepBins* fullBins = full.deepBins();
+    const WavefrontDeepBins* opacityBins = opacityFilm.deepBins();
+
+    ASSERT_TRUE(fullBins != NULL && opacityBins != NULL);
+    EXPECT_NEAR(0.37, fullBins->mergeDistance, 1e-6);
+    EXPECT_NEAR(0.37, opacityBins->mergeDistance, 1e-6);
+    EXPECT_EQ(kKernelDeepColorFloats, fullBins->colorFloats);
+    EXPECT_EQ(0u, opacityBins->colorFloats);
+    EXPECT_EQ(std::size_t(kKernelDeepBaseFloats), opacityBins->baseFloats());
+}
+
+TEST_P(NatronUtilityDeep, AnOpacityOnlyFrameResolvesToAlphaAndDepthAlone)
+{
+    if (!available()) {
+        return;
+    }
+    addCard("A", 0., 0.5f);
+    addCard("B", -5., 0.5f);
+
+    UtilityDeepSettings settings;
+
+    settings.compaction.mergeDistance = 0.f;
+    settings.opacityOnly = true;
+
+    UtilityDeepBuffer buffer(SdfPath("/aov_deep"));
+
+    ASSERT_TRUE(buffer.Allocate(GfVec3i(kSize, kSize, 1), HdFormatFloat32Vec4, false));
+
+    UtilityDeepFilm film(buffer, wavefrontBaseAovs(), std::string(), settings);
+
+    drawFilm(film);
+
+    const VtValue resource = buffer.GetResource(false);
+
+    ASSERT_TRUE(resource.IsHolding<HydraDeepBuffer>());
+
+    const HydraDeepBuffer deep = resource.UncheckedGet<HydraDeepBuffer>();
+
+    ASSERT_TRUE(deep.valid());
+    EXPECT_TRUE(deep.opacityOnly());
+    for (std::uint32_t y = 0; y < kSize; ++y) {
+        for (std::uint32_t x = 0; x < kSize; ++x) {
+            ASSERT_EQ(2u, deep.sampleCount(x, y)) << x << ", " << y;
+            EXPECT_NEAR(0.5, deep.channel(deep.channelIndex("A"), x, y)[0], kTolerance);
+            EXPECT_NEAR(0.5, deep.channel(deep.channelIndex("A"), x, y)[1], kTolerance);
         }
     }
 }
@@ -518,9 +643,10 @@ TEST_P(NatronUtilityDeep, EverySampleCarriesTheBoundNormalAndPrimId)
         for (std::uint32_t x = 0; x < kSize; ++x) {
             ASSERT_EQ(2u, film.used(x, y)) << x << ", " << y;
             for (std::uint32_t bin = 0; bin < 2; ++bin) {
-                EXPECT_NEAR(0., film.aovMean(x, y, bin, UtilityAov::N, 0), kTolerance);
-                EXPECT_NEAR(0., film.aovMean(x, y, bin, UtilityAov::N, 1), kTolerance);
-                EXPECT_NEAR(1., std::fabs(film.aovMean(x, y, bin, UtilityAov::N, 2)), kTolerance);
+                EXPECT_NEAR(0., film.aovSum(x, y, bin, UtilityAov::N, 0), kTolerance);
+                EXPECT_NEAR(0., film.aovSum(x, y, bin, UtilityAov::N, 1), kTolerance);
+                // Premultiplied by the card's alpha, as the colour is.
+                EXPECT_NEAR(0.5, std::fabs(film.aovSum(x, y, bin, UtilityAov::N, 2)), kTolerance);
                 EXPECT_EQ(static_cast<std::int32_t>(bin) + 1, film.id(x, y, bin, UtilityAov::PrimId));
             }
         }
@@ -565,8 +691,8 @@ TEST_P(NatronUtilityDeep, WithNoAovsBoundABinIsItsBaseFloats)
     DeepFilm film(32, aovs);
 
     EXPECT_EQ(0u, wavefrontDeepAovFloats(aovs));
-    EXPECT_EQ(static_cast<std::size_t>(kKernelDeepBinFloats), film.bins().binFloats());
-    EXPECT_EQ(kKernelDeepHeaderFloats + 32 * static_cast<std::size_t>(kKernelDeepBinFloats), film.bins().pixelFloats());
+    EXPECT_EQ(static_cast<std::size_t>(kKernelDeepBaseFloats + kKernelDeepColorFloats), film.bins().binFloats());
+    EXPECT_EQ(kKernelDeepHeaderFloats + 32 * static_cast<std::size_t>(kKernelDeepBaseFloats + kKernelDeepColorFloats), film.bins().pixelFloats());
     render(film);
     for (std::uint32_t y = 0; y < kSize; ++y) {
         for (std::uint32_t x = 0; x < kSize; ++x) {
@@ -606,7 +732,7 @@ TEST_P(NatronUtilityDeep, GpuBinsMatchTheCpusOnTheTwoCardScene)
                 EXPECT_NEAR(cpuFilm.alpha(x, y, bin), gpuFilm.alpha(x, y, bin), kTolerance);
                 EXPECT_NEAR(cpuFilm.red(x, y, bin), gpuFilm.red(x, y, bin), kTolerance);
                 for (std::uint32_t component = 0; component < 3; ++component) {
-                    EXPECT_NEAR(cpuFilm.aovMean(x, y, bin, UtilityAov::N, component), gpuFilm.aovMean(x, y, bin, UtilityAov::N, component), kTolerance);
+                    EXPECT_NEAR(cpuFilm.aovSum(x, y, bin, UtilityAov::N, component), gpuFilm.aovSum(x, y, bin, UtilityAov::N, component), kTolerance);
                 }
                 EXPECT_EQ(cpuFilm.id(x, y, bin, UtilityAov::PrimId), gpuFilm.id(x, y, bin, UtilityAov::PrimId));
             }
@@ -630,7 +756,8 @@ TEST_P(NatronUtilityDeep, DeepBinsTakeTheirBytesOutOfTheGpusBatches)
     const std::uint64_t withBins = gpuExecutor()->batchBytesPerRay(frame, deepFilm);
     const std::uint64_t without = gpuExecutor()->batchBytesPerRay(frame, flatFilm);
 
-    EXPECT_GE(withBins, without + deepFilm.bins().pixelFloats() * sizeof(float));
+    // The device buffer and the upload and download staging each hold a copy of the bins.
+    EXPECT_GE(withBins, without + 3 * deepFilm.bins().pixelFloats() * sizeof(float));
 
     DeepFilm fewer(4);
 
@@ -757,4 +884,54 @@ TEST_P(NatronUtilityDeep, BindingDeepBesideColourLeavesTheColourUnchanged)
     }
 }
 
+// Without the Vulkan backend there is no GPU executor to run the Gpu cases on, and the bundled gtest cannot record a
+// skip, so they are not registered rather than passing with nothing run.
+#ifdef NATRON_HAVE_GPU
 INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityDeep, ::testing::Values(Backend::Cpu, Backend::Gpu));
+#else
+INSTANTIATE_TEST_CASE_P(Backends, NatronUtilityDeep, ::testing::Values(Backend::Cpu));
+#endif
+
+TEST(HydraDeepBufferValidity, RejectsOffsetsAndChannelsThatDoNotCoverTheSamples)
+{
+    const auto make = [](std::uint32_t countA, std::uint32_t countB, std::size_t samplesPerChannel) {
+        HydraDeepBuffer deep;
+        std::shared_ptr<HydraDeepSamples> samples(new HydraDeepSamples);
+
+        deep.width = 2;
+        deep.height = 1;
+        deep.channelNames = { "Z", "ZBack", "A" };
+        samples->sampleCounts = { countA, countB };
+        samples->offsets = { 0, countA };
+        samples->channels.assign(3, std::vector<float>(samplesPerChannel, 0.f));
+        deep.samples = samples;
+
+        return deep;
+    };
+
+    EXPECT_TRUE(make(2, 1, 3).valid());
+    EXPECT_EQ(std::string(), make(2, 1, 3).invalidReason());
+    EXPECT_FALSE(make(2, 1, 2).valid());
+    EXPECT_FALSE(make(2, 1, 2).invalidReason().empty());
+
+    HydraDeepBuffer noOffsets = make(2, 1, 3);
+    std::shared_ptr<HydraDeepSamples> trimmed(new HydraDeepSamples(*noOffsets.samples));
+
+    trimmed->offsets.clear();
+    noOffsets.samples = trimmed;
+    EXPECT_FALSE(noOffsets.valid());
+
+    HydraDeepBuffer pastEnd = make(2, 1, 3);
+    std::shared_ptr<HydraDeepSamples> moved(new HydraDeepSamples(*pastEnd.samples));
+
+    moved->offsets[1] = 100;
+    pastEnd.samples = moved;
+    EXPECT_FALSE(pastEnd.valid());
+
+    HydraDeepBuffer overflow = make(2, 1, 3);
+    std::shared_ptr<HydraDeepSamples> wrapped(new HydraDeepSamples(*overflow.samples));
+
+    wrapped->offsets[1] = UINT64_MAX;
+    overflow.samples = wrapped;
+    EXPECT_FALSE(overflow.valid());
+}

@@ -2919,21 +2919,43 @@ USDRender::deepChannelPlan(const SpecAovs* spec,
     for (const char* name : { "R", "G", "B", "A" }) {
         plan->push_back(std::make_pair(std::string(name), std::string(name)));
     }
-    for (std::size_t i = 0; spec && spec->error.empty() && (i < spec->aovs.size()); ++i) {
-        const SpecAovs::Entry& entry = spec->aovs[i];
-        if (!entry.declared) {
-            continue;
-        }
+    const auto addLayer = [plan](const PXR_NS::TfToken& aovName, const ImageLayerDesc& layer) {
         // The delegate names the deep channels of an AOV after the layer it gives the AOV itself.
-        const std::string ownPrefix = entry.layer.getLayerID() + ".";
-        const std::string deepPrefix = AovLayers::layerName(entry.aov.name.GetString(), "") + ".";
-        for (int c = 0; c < entry.layer.getNumComponents(); ++c) {
-            const std::string destination = DeepLayers::channelName(entry.layer, c);
+        const std::string ownPrefix = layer.getLayerID() + ".";
+        const std::string deepPrefix = AovLayers::layerName(aovName.GetString(), "") + ".";
+        for (int c = 0; c < layer.getNumComponents(); ++c) {
+            const std::string destination = DeepLayers::channelName(layer, c);
             if (destination.empty()) {
+                continue;
+            }
+            bool present = false;
+            for (const std::pair<std::string, std::string>& have : *plan) {
+                present = present || (have.first == destination);
+            }
+            if (present) {
                 continue;
             }
             const std::string source = (destination.compare(0, ownPrefix.size(), ownPrefix) == 0) ? deepPrefix + destination.substr(ownPrefix.size()) : destination;
             plan->push_back(std::make_pair(destination, source));
+        }
+    };
+    for (std::size_t i = 0; spec && spec->error.empty() && (i < spec->aovs.size()); ++i) {
+        const SpecAovs::Entry& entry = spec->aovs[i];
+        if (entry.declared) {
+            addLayer(entry.aov.name, entry.layer);
+        }
+    }
+    // The AOVs every render has are not in aovs; colour and depth are the plan's own channels already.
+    for (std::size_t i = 0; spec && spec->error.empty() && (i < spec->builtInAovs.size()); ++i) {
+        const PXR_NS::TfToken& aovName = spec->builtInAovs[i].name;
+        const std::map<PXR_NS::TfToken, std::string>::const_iterator layerId = spec->builtInLayers.find(aovName);
+        if (layerId == spec->builtInLayers.end()) {
+            continue;
+        }
+        if (layerId->second == primIdLayer().getLayerID()) {
+            addLayer(aovName, primIdLayer());
+        } else if (layerId->second == normalLayer().getLayerID()) {
+            addLayer(aovName, normalLayer());
         }
     }
 }

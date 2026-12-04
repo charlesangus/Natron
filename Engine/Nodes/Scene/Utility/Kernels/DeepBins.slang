@@ -3,14 +3,14 @@ import AovData;
 
 // KernelDeepBinsParams in UtilityKernels.h mirrors this: count rays of a bounce's batch, whose pixels lie in a
 // tile tileWidth pixels wide at (tileX, tileY) of a film filmWidth by filmHeight pixels, each of which keeps
-// slotCount bins of kBinFloats + binAovFloats floats. continues: whether the batch's shading queued continuations in nextRays and nextPaths.
+// slotCount bins of binBase() + binAovFloats floats. continues: whether the batch's shading queued continuations in nextRays and nextPaths.
 // sampleTag: one more than the index of the pixel sample the batch belongs to. mergeDistance: how far apart, in
 // view depth, two fragments may lie and still share a bin. aovs, lightGroups, ids, aovRays: what ShadeSurface's
 // aovOut holds for each of aovRays camera rays, in its layout. binAovs: the AOVs a bin carries, binAovFloats
-// floats after its kBinFloats, laid out as aovStart() does for one ray with binAovs as the mask, then three floats
+// floats after its binBase(), laid out as aovStart() does for one ray with binAovs as the mask, then three floats
 // per light group. closestAovs: the bits of those whose value a merged bin takes from its heavier contributor.
 // accumulate: nonzero for a batch whose slots are its pixels, where colorTotal holds each pixel's colour and a
-// later bounce's colorOut is added to it here.
+// later bounce's colorOut is added to it here. colorFloats: 3, or 0 when the bins keep no colour (opacity only).
 struct DeepBinsParams
 {
     uint count;
@@ -32,6 +32,7 @@ struct DeepBinsParams
     uint closestAovs;
     uint binAovFloats;
     uint accumulate;
+    uint colorFloats;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<float> rays;
@@ -47,7 +48,7 @@ struct DeepBinsParams
 [[vk::binding(7, 0)]] StructuredBuffer<float> weights;
 // The frame's camera: its first three rows take a world position to view space.
 [[vk::binding(8, 0)]] StructuredBuffer<float4> cameraRows;
-// Per film pixel, kHeaderFloats floats then slotCount bins of kBinFloats. Counts and tags are floats too, which
+// Per film pixel, kHeaderFloats floats then slotCount bins of binFloats(). Counts and tags are floats too, which
 // holds them exactly up to 2^24 and keeps every access an arithmetic one.
 [[vk::binding(9, 0)]] RWStructuredBuffer<float> bins;
 // The AOVs of the camera ray at each pixel of the tile: the hit the bounce shaded, and what each bounce added to the
@@ -60,21 +61,27 @@ struct DeepBinsParams
 // The header: the weight of every sample of the pixel, misses included, which the bins' weights are shares of, and
 // the number of bins in use, kept in front-to-back order of their mean depth.
 static const uint kHeaderFloats = 2;
-// A bin: the sums over its fragments of weight times depth and of weight; of weight times each premultiplied colour
-// channel and times alpha; the tag of the last pixel sample to add to it and the alpha that sample has given it. Then
-// the AOVs: a weighted sum, as the colour is, for every one that is not in closestAovs, and for those the value of
-// the fragment that covered most of the bin, which a bin's alpha sum tells.
-static const uint kBinFloats = 8;
+// A bin: the sums over its fragments of weight times depth and of weight and alpha; the tag of the last pixel sample
+// to add to it and the alpha that sample has given it; then weight times each premultiplied colour channel, which an
+// opacity-only frame leaves out (colorFloats is 0). Then the AOVs: a weighted sum for every one that is not in
+// closestAovs, premultiplied by the fragment's alpha unless it is a lighting AOV, which comes premultiplied like the
+// colour; for those in closestAovs the value of the fragment that covered most of the bin.
+static const uint kBaseFloats = 5;
 static const uint kZSum = 0;
 static const uint kWeightSum = 1;
-static const uint kColor = 2;
-static const uint kAlpha = 5;
-static const uint kTag = 6;
-static const uint kSampleAlpha = 7;
+static const uint kAlpha = 2;
+static const uint kTag = 3;
+static const uint kSampleAlpha = 4;
+static const uint kColor = 5;
+
+uint binBase()
+{
+    return kBaseFloats + params.colorFloats;
+}
 
 uint binFloats()
 {
-    return kBinFloats + params.binAovFloats;
+    return binBase() + params.binAovFloats;
 }
 
 uint binAt(uint pixelStart, uint slot)
@@ -91,6 +98,24 @@ void copyBin(uint to, uint from)
 {
     for (uint i = 0; i < binFloats(); ++i)
         bins[to + i] = bins[from + i];
+}
+
+void setColour(uint at, float3 value)
+{
+    if (params.colorFloats == 0)
+        return;
+    bins[at + kColor] = value.x;
+    bins[at + kColor + 1] = value.y;
+    bins[at + kColor + 2] = value.z;
+}
+
+void addColour(uint at, float3 value, float scale)
+{
+    if (params.colorFloats == 0)
+        return;
+    bins[at + kColor] += scale * value.x;
+    bins[at + kColor + 1] += scale * value.y;
+    bins[at + kColor + 2] += scale * value.z;
 }
 
 // Where in aovOut the floats of a bin AOV of the camera ray at pixel are.
@@ -113,18 +138,23 @@ uint lightGroupSource(uint group, uint pixel)
 
 uint lightGroupTarget(uint at, uint group)
 {
-    return at + kBinFloats + aovStart(params.binAovs, 32, 1) + 3 * group;
+    return at + binBase() + aovStart(params.binAovs, 32, 1) + 3 * group;
 }
 
-// Starts the AOVs of the bin at at with those the camera ray at pixel has found, as a fragment of weight.
-void startAovs(uint at, uint pixel, float weight)
+// Lighting AOVs and light groups carry the colour's premultiplication already; a data AOV needs the alpha's.
+float aovShare(uint aov, float colourShare, float alphaShare)
+{
+    return ((kLightingAovs >> aov) & 1u) != 0u ? colourShare : alphaShare;
+}
+
+void startAovs(uint at, uint pixel, float colourShare, float alphaShare)
 {
     for (uint aov = 0; aov < 32; ++aov) {
         if (!aovWanted(params.binAovs, aov))
             continue;
 
         const uint components = aovComponents(aov);
-        const uint to = at + kBinFloats + aovStart(params.binAovs, aov, 1);
+        const uint to = at + binBase() + aovStart(params.binAovs, aov, 1);
         const uint from = sourceOf(aov, pixel);
 
         for (uint c = 0; c < components; ++c) {
@@ -132,62 +162,61 @@ void startAovs(uint at, uint pixel, float weight)
             if (aovWanted(params.closestAovs, aov))
                 bins[to + c] = aovOut[from + c];
             else
-                bins[to + c] = weight * aovOut[from + c];
+                bins[to + c] = aovShare(aov, colourShare, alphaShare) * aovOut[from + c];
         }
     }
     for (uint group = 0; group < params.lightGroups; ++group) {
         for (uint c = 0; c < 3; ++c)
-            bins[lightGroupTarget(at, group) + c] = weight * aovOut[lightGroupSource(group, pixel) + c];
+            bins[lightGroupTarget(at, group) + c] = colourShare * aovOut[lightGroupSource(group, pixel) + c];
     }
 }
 
-// Adds to the AOVs of the bin at at those the camera ray at pixel has found, as a fragment of weight: its value
-// where it covers more than the bin does, if the AOV keeps one.
-void addAovs(uint at, uint pixel, float weight, bool heavier)
+// heavier: the fragment covers more than the bin does, so the AOVs that keep one value take the fragment's.
+void addAovs(uint at, uint pixel, float colourShare, float alphaShare, bool heavier)
 {
     for (uint aov = 0; aov < 32; ++aov) {
         if (!aovWanted(params.binAovs, aov))
             continue;
 
         const uint components = aovComponents(aov);
-        const uint to = at + kBinFloats + aovStart(params.binAovs, aov, 1);
+        const uint to = at + binBase() + aovStart(params.binAovs, aov, 1);
         const uint from = sourceOf(aov, pixel);
         const bool closest = aovWanted(params.closestAovs, aov);
 
         for (uint c = 0; c < components; ++c) {
             if (!closest)
-                bins[to + c] += weight * aovOut[from + c];
+                bins[to + c] += aovShare(aov, colourShare, alphaShare) * aovOut[from + c];
             else if (heavier)
                 bins[to + c] = aovOut[from + c];
         }
     }
     for (uint group = 0; group < params.lightGroups; ++group) {
         for (uint c = 0; c < 3; ++c)
-            bins[lightGroupTarget(at, group) + c] += weight * aovOut[lightGroupSource(group, pixel) + c];
+            bins[lightGroupTarget(at, group) + c] += colourShare * aovOut[lightGroupSource(group, pixel) + c];
     }
 }
 
-// Merges the AOVs of the bin at back into those of the one at front.
-void mergeAovs(uint front, uint back, bool heavier)
+// keep scales what the back bin adds to the summed AOVs, as it does to its colour.
+void mergeAovs(uint front, uint back, bool heavier, float keep)
 {
     for (uint aov = 0; aov < 32; ++aov) {
         if (!aovWanted(params.binAovs, aov))
             continue;
 
         const uint components = aovComponents(aov);
-        const uint offset = kBinFloats + aovStart(params.binAovs, aov, 1);
+        const uint offset = binBase() + aovStart(params.binAovs, aov, 1);
         const bool closest = aovWanted(params.closestAovs, aov);
 
         for (uint c = 0; c < components; ++c) {
             if (!closest)
-                bins[front + offset + c] += bins[back + offset + c];
+                bins[front + offset + c] += keep * bins[back + offset + c];
             else if (heavier)
                 bins[front + offset + c] = bins[back + offset + c];
         }
     }
     for (uint group = 0; group < params.lightGroups; ++group) {
         for (uint c = 0; c < 3; ++c)
-            bins[lightGroupTarget(front, group) + c] += bins[lightGroupTarget(back, group) + c];
+            bins[lightGroupTarget(front, group) + c] += keep * bins[lightGroupTarget(back, group) + c];
     }
 }
 
@@ -199,7 +228,7 @@ void takeLighting(uint at, uint pixel, float weight, bool keep)
         if (!aovWanted(params.binAovs, aov))
             continue;
 
-        const uint to = at + kBinFloats + aovStart(params.binAovs, aov, 1);
+        const uint to = at + binBase() + aovStart(params.binAovs, aov, 1);
         const uint from = sourceOf(aov, pixel);
 
         for (uint c = 0; c < 3; ++c) {
@@ -221,68 +250,66 @@ void startBin(uint at, uint pixel, float z, float3 color, float alpha, float wei
 {
     bins[at + kZSum] = weight * z;
     bins[at + kWeightSum] = weight;
-    bins[at + kColor] = weight * color.x;
-    bins[at + kColor + 1] = weight * color.y;
-    bins[at + kColor + 2] = weight * color.z;
     bins[at + kAlpha] = weight * alpha;
     bins[at + kTag] = tag;
     bins[at + kSampleAlpha] = alpha;
-    startAovs(at, pixel, weight);
+    setColour(at, weight * color);
+    startAovs(at, pixel, weight, weight * alpha);
 }
 
-/**
- * @brief Adds a fragment to a bin. Colour adds, as a merged deep sample's does. Alpha adds too, unless the bin already
- * holds a fragment of the same pixel sample, which it composites over, so that a ray's alpha is never more than one.
- * The AOVs add weighted, but for the ones that keep a value, which the fragment takes when it covers more than the bin.
- **/
+// Within one pixel sample the fragments are in front-to-back order of arrival, so a fragment landing in a bin that
+// holds the sample already is composited behind it: alpha, colour and the premultiplied AOVs all take the
+// transmittance of what is in front, which keeps the bin flattening like the fragments did. Across samples the
+// bin's sums are plain weighted additions.
 void mergeFragment(uint at, uint pixel, float z, float3 color, float alpha, float weight, float tag)
 {
-    float added = alpha;
+    float transmittance = 1.0;
 
     if (bins[at + kTag] == tag) {
-        added = alpha * (1.0 - bins[at + kSampleAlpha]);
-        bins[at + kSampleAlpha] += added;
+        transmittance = 1.0 - bins[at + kSampleAlpha];
+        bins[at + kSampleAlpha] += alpha * transmittance;
     } else {
         bins[at + kTag] = tag;
         bins[at + kSampleAlpha] = alpha;
     }
-    addAovs(at, pixel, weight, weight * added > bins[at + kAlpha]);
+
+    const float added = alpha * transmittance;
+
+    addAovs(at, pixel, weight * transmittance, weight * added, weight * added > bins[at + kAlpha]);
     bins[at + kZSum] += weight * z;
     bins[at + kWeightSum] += weight;
-    bins[at + kColor] += weight * color.x;
-    bins[at + kColor + 1] += weight * color.y;
-    bins[at + kColor + 2] += weight * color.z;
+    addColour(at, color, weight * transmittance);
     bins[at + kAlpha] += weight * added;
 }
 
-/**
- * @brief Merges the bin at back into the one at front, nearer the camera. Where both hold the pixel sample now
- * being added, which weighs weight, its two alphas composite rather than add.
- **/
+// Where both bins hold the pixel sample now being added, the back one's share of it lies behind the front one's
+// and loses the front's alpha of it. The bins keep no per-sample parts, so that share is taken as proportional to
+// the back bin's alpha, which is exact when the sample is all the back bin holds.
 void mergeBins(uint front, uint back, float tag, float weight)
 {
-    mergeAovs(front, back, bins[back + kAlpha] > bins[front + kAlpha]);
-
     const bool frontNow = bins[front + kTag] == tag;
     const bool backNow = bins[back + kTag] == tag;
-    float alpha = bins[front + kAlpha] + bins[back + kAlpha];
+    float keep = 1.0;
 
     if (frontNow && backNow) {
         const float a = bins[front + kSampleAlpha];
         const float b = bins[back + kSampleAlpha];
 
-        alpha -= weight * a * b;
+        if (bins[back + kAlpha] > 0.0)
+            keep = 1.0 - a * min(1.0, weight * b / bins[back + kAlpha]);
         bins[front + kSampleAlpha] = a + b * (1.0 - a);
     } else if (backNow) {
         bins[front + kTag] = tag;
         bins[front + kSampleAlpha] = bins[back + kSampleAlpha];
     }
+    mergeAovs(front, back, bins[back + kAlpha] > bins[front + kAlpha], keep);
     bins[front + kZSum] += bins[back + kZSum];
     bins[front + kWeightSum] += bins[back + kWeightSum];
-    bins[front + kColor] += bins[back + kColor];
-    bins[front + kColor + 1] += bins[back + kColor + 1];
-    bins[front + kColor + 2] += bins[back + kColor + 2];
-    bins[front + kAlpha] = alpha;
+    if (params.colorFloats != 0) {
+        for (uint c = 0; c < 3; ++c)
+            bins[front + kColor + c] += keep * bins[back + kColor + c];
+    }
+    bins[front + kAlpha] += keep * bins[back + kAlpha];
 }
 
 /**
@@ -367,14 +394,11 @@ uint insertFragment(uint pixelStart, uint pixel, float z, float3 color, float al
     return place;
 }
 
-// Adds a ray's further light to the bin of the fragment its path ended in, and the lighting AOVs it found with it.
-// Light does not cover more of the pixel.
+// Light does not cover more of the pixel, so only the colour and lighting AOVs grow.
 void addToBin(uint at, uint pixel, float3 value, float weight)
 {
     takeLighting(at, pixel, weight, true);
-    bins[at + kColor] += weight * value.x;
-    bins[at + kColor + 1] += weight * value.y;
-    bins[at + kColor + 2] += weight * value.z;
+    addColour(at, value, weight);
 }
 
 /**

@@ -421,7 +421,7 @@ runDeepBinsKernel(const KernelDeepBinsParams& params,
 
     KernelVarying varying = varyingFor(count);
     const std::size_t pixels = static_cast<std::size_t>(params.filmWidth) * params.filmHeight;
-    const std::size_t pixelFloats = kKernelDeepHeaderFloats + static_cast<std::size_t>(params.slotCount) * (kKernelDeepBinFloats + params.binAovFloats);
+    const std::size_t pixelFloats = kKernelDeepHeaderFloats + static_cast<std::size_t>(params.slotCount) * (kKernelDeepBaseFloats + params.colorFloats + params.binAovFloats);
     DeepBinsGlobals globals {
         { rays, count * kKernelRayArrays },
         { hitSurface, count * 3 },

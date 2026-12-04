@@ -296,17 +296,19 @@ struct KernelCryptomatteParams {
     std::uint32_t padding;
 };
 
-// kHeaderFloats and kBinFloats in Kernels/DeepBins.slang: the floats of a pixel's deep header and the base floats of
-// each of its bins, which the floats of the bound AOVs follow, laid out as aovStart() in Kernels/AovData.slang does
-// for one ray: the AOVs of KernelDeepBinsParams::binAovs, then three floats for each light group.
+// kHeaderFloats and kBaseFloats in Kernels/DeepBins.slang: the floats of a pixel's deep header and the base floats of
+// each of its bins, then the colour's three unless the bins are opacity-only, which the floats of the bound AOVs
+// follow, laid out as aovStart() in Kernels/AovData.slang does for one ray: the AOVs of
+// KernelDeepBinsParams::binAovs, then three floats for each light group.
 const std::uint32_t kKernelDeepHeaderFloats = 2;
-const std::uint32_t kKernelDeepBinFloats = 8;
-// Where a bin keeps the sum of its fragments' weight times depth, their weight, weight times colour (three floats)
-// and weight times alpha, and where a pixel's header keeps the weight of all its samples and its bins in use.
+const std::uint32_t kKernelDeepBaseFloats = 5;
+const std::uint32_t kKernelDeepColorFloats = 3;
+// Where a bin keeps the sum of its fragments' weight times depth, their weight and weight times alpha, then the
+// colour's weight times each channel, and where a pixel's header keeps the weight of all its samples and its bins in use.
 const std::uint32_t kKernelDeepZSum = 0;
 const std::uint32_t kKernelDeepWeightSum = 1;
-const std::uint32_t kKernelDeepColor = 2;
-const std::uint32_t kKernelDeepAlpha = 5;
+const std::uint32_t kKernelDeepAlpha = 2;
+const std::uint32_t kKernelDeepColor = 5;
 const std::uint32_t kKernelDeepPixelWeight = 0;
 const std::uint32_t kKernelDeepBinsUsed = 1;
 
@@ -330,7 +332,7 @@ struct KernelDeepBinsParams {
     std::uint32_t ids;
     std::uint32_t aovRays;
     // The AOVs each bin carries: those of aovs but the Cryptomatte ones, and the id bits when ids is set. Its floats
-    // follow the bin's kKernelDeepBinFloats, binAovFloats of them with the light groups. closestAovs: of those,
+    // follow the bin's base floats, binAovFloats of them with the light groups. closestAovs: of those,
     // the ones whose value a merged bin takes from its heavier contributor rather than adding weighted.
     std::uint32_t binAovs;
     std::uint32_t closestAovs;
@@ -338,6 +340,8 @@ struct KernelDeepBinsParams {
     // Nonzero when the batch's slots are its pixels and colorTotal, which the CPU entry point leaves unbound,
     // takes each later bounce's colour, so that a bounce's colour is its own for the fragments.
     std::uint32_t accumulate;
+    // The floats of colour each bin keeps: kKernelDeepColorFloats, or 0 for an opacity-only frame.
+    std::uint32_t colorFloats;
 };
 
 // Mirrors ResolveParams in Kernels/ResolveHits.slang.
@@ -640,7 +644,7 @@ void runCryptomatteKernel(const KernelCryptomatteParams& params,
 /**
  * @brief Runs the C++ build of DeepBins.slang over the params.count rays of one bounce of a deep frame, after the
  * bounce was shaded: records each camera ray's hit as a fragment in the bins of its pixel, bins being
- * params.slotCount bins of kKernelDeepBinFloats + params.binAovFloats floats behind a kKernelDeepHeaderFloats header for every pixel of
+ * params.slotCount bins of kKernelDeepBaseFloats + params.colorFloats + params.binAovFloats floats behind a kKernelDeepHeaderFloats header for every pixel of
  * the film. nextPaths is read and written when params.continues is set. aovOut is the shading's, of aovOutFloats
  * floats, whose lighting AOVs and light groups the kernel takes into the bins and clears. MT-safe for tiles that do
  * not overlap.

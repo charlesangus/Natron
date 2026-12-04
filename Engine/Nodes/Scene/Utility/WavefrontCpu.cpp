@@ -301,6 +301,7 @@ renderTile(const WavefrontFrame& frame,
         deepParams.binAovs = wavefrontDeepAovs(wanted);
         deepParams.closestAovs = wavefrontDeepClosestAovs(wanted);
         deepParams.binAovFloats = deepBins->aovFloats;
+        deepParams.colorFloats = deepBins->colorFloats;
         runDeepBinsKernel(deepParams, rayArrays, surface, ids, colorOut, reinterpret_cast<const std::uint32_t*>(paths), nextRays.data(),
                           reinterpret_cast<std::uint32_t*>(nextPaths.data()), weights.data(), cameraRows.data(), deepBins->data, aovOut.data(), aovOut.size());
     };

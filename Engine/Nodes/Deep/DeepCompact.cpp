@@ -32,6 +32,9 @@
 #include <string>
 #include <vector>
 
+#include <QMetaObject>
+#include <QString>
+
 #include "Engine/DeepImage.h"
 #include "Engine/DeepPixelOps.h"
 #include "Engine/KnobTypes.h"
@@ -253,9 +256,15 @@ DeepCompact::renderDeep(const DeepRenderActionArgs& args)
             }
         } }, true);
 
-    KnobStringPtr info = _info.lock();
-    if (info && (status == eStatusOK)) {
-        info->setValue(tr("Last render: %1 samples in, %2 out.").arg((qulonglong)samplesIn.load()).arg((qulonglong)samplesOut.load()).toStdString());
+    // Tiles render on several threads and a knob's value change notifies the GUI, so the update goes to the main thread.
+    const KnobStringWPtr infoKnob = _info;
+    if (status == eStatusOK) {
+        const QString text = tr("Last render: %1 samples in, %2 out.").arg((qulonglong)samplesIn.load()).arg((qulonglong)samplesOut.load());
+        QMetaObject::invokeMethod(this, [infoKnob, text]() {
+            const KnobStringPtr info = infoKnob.lock();
+            if (info) {
+                info->setValue(text.toStdString());
+            } }, Qt::QueuedConnection);
     }
 
     return status;

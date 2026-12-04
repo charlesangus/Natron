@@ -291,6 +291,8 @@ UtilityDeepBuffer::beginFrame(const WavefrontAovs& aovs,
     _bins.height = _height;
     _bins.slotCount = std::max<std::uint32_t>(1, settings.workingSamples);
     _bins.aovFloats = wavefrontDeepAovFloats(aovs);
+    _bins.mergeDistance = settings.compaction.mergeDistance;
+    _bins.colorFloats = settings.opacityOnly ? 0u : kKernelDeepColorFloats;
     _storage.assign(std::size_t(_width) * _height * _bins.pixelFloats(), 0.f);
     _bins.data = _storage.data();
 
@@ -350,8 +352,6 @@ UtilityDeepBuffer::resolveLocked() const
         return;
     }
 
-    // The base bin keeps its colour floats in either case, so the bin layout stays one; an opacity-only frame just does
-    // not read them out.
     const std::size_t colourChannels = _settings.opacityOnly ? 0 : 3;
     std::vector<std::string> names = HydraDeepBuffer::opacityChannelNames();
 
@@ -412,7 +412,7 @@ UtilityDeepBuffer::resolveLocked() const
                     continue;
                 }
 
-                const float* aovData = bin + kKernelDeepBinFloats;
+                const float* aovData = bin + _bins.baseFloats();
                 const float alpha = bin[kKernelDeepAlpha] / pixelWeight;
                 const std::size_t k = static_cast<std::size_t>(count);
 
@@ -432,7 +432,7 @@ UtilityDeepBuffer::resolveLocked() const
 
                         switch (aov.kind) {
                         case UtilityDeepAovChannels::eMean:
-                            value = raw / weight * alpha;
+                            value = raw / pixelWeight;
                             break;
                         case UtilityDeepAovChannels::eClosest:
                             value = raw * alpha;

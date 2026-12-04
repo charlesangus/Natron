@@ -71,6 +71,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/DeepFlatten.h"
 #include "Engine/DeepImage.h"
+#include "Engine/DeepLayers.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/GpuContext.h"
 #include "Engine/ImageLayerDesc.h"
@@ -3563,11 +3564,10 @@ TEST_F(USDRenderDeepTest, OpacityOnlyHasOnlyAlphaAndDepthAndTheCoverageOfFull)
     EXPECT_GT(covered, 0) << "the render shows no surface";
 }
 
-// The bins of an opacity-only deep frame are smaller than a full one's with an AOV bound.
-TEST_F(USDRenderDeepTest, OpacityOnlyBinsAreSmallerThanFullWithAnAovBound)
+// The bins of an opacity-only deep frame leave out the colour's floats: with no AOV bound, a bin is its base floats alone.
+TEST_F(USDRenderDeepTest, OpacityOnlyBinsHoldNoColourFloats)
 {
     WavefrontAovs flat;
-    flat.set(UtilityAov::N, true);
     UtilityDeepSettings fullSettings;
     UtilityDeepSettings opacitySettings;
     opacitySettings.opacityOnly = true;
@@ -3579,9 +3579,53 @@ TEST_F(USDRenderDeepTest, OpacityOnlyBinsAreSmallerThanFullWithAnAovBound)
     UtilityDeepFilm fullFilm(fullBuffer, flat, std::string(), fullSettings);
     UtilityDeepFilm opacityFilm(opacityBuffer, flat, std::string(), opacitySettings);
 
-    EXPECT_GT(fullBuffer.binFloatsPerPixel(), 0u);
-    EXPECT_GT(opacityBuffer.binFloatsPerPixel(), 0u);
-    EXPECT_LT(opacityBuffer.binFloatsPerPixel(), fullBuffer.binFloatsPerPixel());
+    const std::size_t slots = fullSettings.workingSamples;
+
+    EXPECT_EQ(std::size_t(kKernelDeepHeaderFloats) + slots * (kKernelDeepBaseFloats + kKernelDeepColorFloats), fullBuffer.binFloatsPerPixel());
+    EXPECT_EQ(std::size_t(kKernelDeepHeaderFloats) + slots * kKernelDeepBaseFloats, opacityBuffer.binFloatsPerPixel());
+    EXPECT_TRUE(fullFilm.aovs().has(UtilityAov::Color));
+    EXPECT_FALSE(opacityFilm.aovs().has(UtilityAov::Color));
+}
+
+// A RenderVar naming an AOV every render has, normal or primId, gives the deep output its channels.
+TEST_F(USDRenderDeepTest, BuiltInRenderVarsGiveDeepLayers)
+{
+    const std::string scene = deepCubeScene(true) + R"(
+def Scope "Render"
+{
+    def RenderSettings "rendersettings"
+    {
+        rel products = </Render/product>
+    }
+
+    def RenderProduct "product"
+    {
+        rel orderedVars = [</Render/product/normal>, </Render/product/primId>]
+
+        def RenderVar "normal"
+        {
+            uniform string sourceName = "normal"
+        }
+
+        def RenderVar "primId"
+        {
+            uniform string sourceName = "primId"
+        }
+    }
+}
+)";
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const std::string path = writeScene(tmp, "deep-builtins.usda", scene);
+    ASSERT_FALSE(path.empty());
+    NodePtr node = createDeepRender(path, false);
+    ASSERT_TRUE(bool(node));
+
+    DeepImagePtr image;
+    ASSERT_TRUE(renderDeepImage(node, &image));
+    EXPECT_TRUE(image->hasChannel(DeepLayers::channelName(AovLayers::primIdLayer(), 0)));
+    EXPECT_TRUE(image->hasChannel(DeepLayers::channelName(AovLayers::normalLayer(), 0)));
+    EXPECT_TRUE(image->hasChannel(DeepLayers::channelName(AovLayers::normalLayer(), 2)));
 }
 
 // A deep merge holdout by a card gives the same coverage with the opacity-only render as with the full one.

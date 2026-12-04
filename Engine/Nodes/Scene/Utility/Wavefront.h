@@ -393,7 +393,7 @@ wavefrontDeepClosestAovs(const WavefrontAovs& aovs)
 
 /**
  * @brief Where an executor accumulates a deep frame's fragments: for each pixel of a width by height film,
- * kKernelDeepHeaderFloats floats, then slotCount bins of kKernelDeepBinFloats + aovFloats floats, laid out as
+ * kKernelDeepHeaderFloats floats, then slotCount bins of kKernelDeepBaseFloats + colorFloats + aovFloats floats, laid out as
  * Kernels/DeepBins.slang describes. data holds every pixel's, zeroed before the frame's first pass, and stays
  * the film's; the executor adds to it with each pass's samples, MT-safe for tiles that do not overlap.
  **/
@@ -406,10 +406,18 @@ struct WavefrontDeepBins {
     std::uint32_t aovFloats = 0;
     // How far apart, in view depth, two fragments may lie and still share a bin.
     float mergeDistance = 0.001f;
+    // The floats of colour each bin keeps: kKernelDeepColorFloats, or 0 for bins that hold opacity only.
+    std::uint32_t colorFloats = kKernelDeepColorFloats;
+
+    // Where a bin's AOV floats start.
+    std::size_t baseFloats() const
+    {
+        return kKernelDeepBaseFloats + std::size_t(colorFloats);
+    }
 
     std::size_t binFloats() const
     {
-        return kKernelDeepBinFloats + std::size_t(aovFloats);
+        return baseFloats() + std::size_t(aovFloats);
     }
 
     std::size_t pixelFloats() const

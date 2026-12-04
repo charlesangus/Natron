@@ -136,7 +136,7 @@ fi
 # SEEXPR_REF: wdas/SeExpr, branch v1-2.11, not v2/v3 -- openfx-io's
 # SeNoise.cpp targets the v1-2.11 header layout. Not forked.
 OPENFX_IO_REPO="https://github.com/charlesangus/openfx-io.git"
-OPENFX_IO_REF="21da5a41cb56600297a9c6277daf6337f2a17f64"
+OPENFX_IO_REF="02ae4e30bc942641ecec469f6da43462f248ac82"
 SEEXPR_REPO="https://github.com/wdas/SeExpr.git"
 SEEXPR_REF="a5f02bb03199630759b0b94a64f37ce56c08675a"
 
@@ -182,7 +182,7 @@ SEEXPR_REF="a5f02bb03199630759b0b94a64f37ce56c08675a"
 # it depends on OIIO/OCIO/SeExpr, so it configures and links clean against
 # this container with no other source changes needed.
 OPENFX_MISC_REPO="https://github.com/charlesangus/openfx-misc.git"
-OPENFX_MISC_REF="eb4cb39ce25d2e8527469d056bedcda9ffbee216"
+OPENFX_MISC_REF="3ee7ebe46a3645ae46a66514250601a626c48449"
 
 # LCMS2_REF: mm2/Little-CMS at the lcms2.16 tag. Built from source even
 # though the image already ships /usr/local/lib/liblcms2.so.2.0.19 with a
@@ -234,7 +234,7 @@ IMAGEMAGICK_REF="b2dd67b1681e23d0e0b9769d81bed23f05129e2a"
 # thread limit fixed while they run, so renders with different OpenMP
 # settings cannot change it under one another's per-thread arrays.
 OPENFX_ARENA_REPO="https://github.com/charlesangus/openfx-arena.git"
-OPENFX_ARENA_REF="88e6bc92ba81afa832ce98acc25521ebded02a74"
+OPENFX_ARENA_REF="0458da8b58d29e760dd4571bd1ce7a08c0e54f9c"
 
 # RAWSPEED_REF: darktable-org/rawspeed at the commit darktable's release
 # below pins as its src/external/rawspeed submodule, so the decoder and the
@@ -267,15 +267,20 @@ DARKTABLE_MASTER_REF="fee19b421fdbf1bddd74307b68499943394993b6"
 LENSFUN_REPO="https://github.com/lensfun/lensfun.git"
 LENSFUN_REF="052c3ec6380aaa172caa6d7ea3a5eaafe0b052da"
 
-# ONNXRUNTIME_VERSION: microsoft/onnxruntime's official Linux x64 CPU release,
-# downloaded prebuilt and checked against the sha256 below. Natron never links
-# it: Engine/Ai includes onnxruntime_c_api.h and dlopen()s the library at run
-# time, so the bundled CPU build and a GPU build the user installs later are
-# interchangeable. Its newest glibc symbol is GLIBC_2.28 and its newest
-# libstdc++ symbol GLIBCXX_3.4.22, both within the EL9 baseline.
+# ONNXRUNTIME_VERSION: the ONNX Runtime CPU library, taken from the prebuilt
+# PyPI wheel (cp312 manylinux_2_28 x86_64; only the shared libraries inside it
+# are used, never Python) at its immutable files.pythonhosted.org URL and
+# checked against the sha256 below. The C API headers are vendored in
+# libs/onnxruntime/<version>/include with the upstream MIT LICENSE, since the
+# wheel ships none. Natron never links the library: Engine/Ai includes
+# onnxruntime_c_api.h and dlopen()s it at run time, so the bundled CPU build
+# and a GPU build the user installs later are interchangeable. The wheel's
+# newest glibc symbol is within the manylinux_2_28 baseline, which the EL9
+# baseline satisfies.
 ONNXRUNTIME_VERSION="1.31.1"
-ONNXRUNTIME_SHA256="c849e36a1ef3e22d4ff217b9d1ce4a3cf5b9467b975610913ae959ad5b16bdc9"
-ONNXRUNTIME_URL="https://github.com/microsoft/onnxruntime/releases/download/v${ONNXRUNTIME_VERSION}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
+ONNXRUNTIME_SHA256="1f3dea47f2f0e5117c2404cea7d21fd253ae7836a3bf167a501cdfbb2600d536"
+ONNXRUNTIME_URL="https://files.pythonhosted.org/packages/eb/27/c6a823bac55b2977bea2027c3ec9393a2c1002cb9a09eb40354563e02730/onnxruntime-${ONNXRUNTIME_VERSION}-cp312-cp312-manylinux_2_28_x86_64.whl"
+ONNXRUNTIME_VENDORED="${REPO_ROOT}/libs/onnxruntime/${ONNXRUNTIME_VERSION}"
 
 PLUGINS_TARGET="${ASSETS_DIR}/Plugins"
 PLUGINS_SRC_DIR="${ASSETS_DIR}/plugin-src"
@@ -894,7 +899,7 @@ CONFIG
 fi
 
 # ---------------------------------------------------------------------------
-# ONNX Runtime (the official CPU release, unpacked as published)
+# ONNX Runtime (CPU libraries from the PyPI wheel, vendored C API headers)
 # ---------------------------------------------------------------------------
 ONNXRUNTIME_LIB="${ONNXRUNTIME_PREFIX}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}"
 ONNXRUNTIME_HEADER="${ONNXRUNTIME_PREFIX}/include/onnxruntime_c_api.h"
@@ -906,25 +911,39 @@ if [ -f "${ONNXRUNTIME_STAMP}" ] && [ "$(cat "${ONNXRUNTIME_STAMP}")" = "${ONNXR
 else
     echo "[onnxruntime] downloading ONNX Runtime ${ONNXRUNTIME_VERSION}..."
     ONNXRUNTIME_STAGE="${ONNXRUNTIME_PREFIX}.partial"
-    ONNXRUNTIME_TARBALL="${ASSETS_DIR}/onnxruntime-linux-x64-${ONNXRUNTIME_VERSION}.tgz"
-    rm -rf "${ONNXRUNTIME_STAGE}"
-    curl -fsSL --retry 3 -o "${ONNXRUNTIME_TARBALL}" "${ONNXRUNTIME_URL}"
-    if ! echo "${ONNXRUNTIME_SHA256}  ${ONNXRUNTIME_TARBALL}" | sha256sum -c --quiet -; then
+    ONNXRUNTIME_UNZIP="${ONNXRUNTIME_PREFIX}.wheel"
+    ONNXRUNTIME_WHEEL="${ASSETS_DIR}/onnxruntime-${ONNXRUNTIME_VERSION}.whl"
+    rm -rf "${ONNXRUNTIME_STAGE}" "${ONNXRUNTIME_UNZIP}"
+    curl -fsSL --retry 3 -o "${ONNXRUNTIME_WHEEL}" "${ONNXRUNTIME_URL}"
+    if ! echo "${ONNXRUNTIME_SHA256}  ${ONNXRUNTIME_WHEEL}" | sha256sum -c --quiet -; then
         echo "[onnxruntime] ERROR: ${ONNXRUNTIME_URL} does not match the pinned sha256" >&2
-        rm -f "${ONNXRUNTIME_TARBALL}"
+        rm -f "${ONNXRUNTIME_WHEEL}"
         exit 1
     fi
-    mkdir -p "${ONNXRUNTIME_STAGE}"
-    tar -xzf "${ONNXRUNTIME_TARBALL}" -C "${ONNXRUNTIME_STAGE}" --strip-components=1
-    rm -f "${ONNXRUNTIME_TARBALL}"
-    for f in "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.${ONNXRUNTIME_VERSION}" \
-        "${ONNXRUNTIME_STAGE}/include/onnxruntime_c_api.h" \
-        "${ONNXRUNTIME_STAGE}/LICENSE" "${ONNXRUNTIME_STAGE}/ThirdPartyNotices.txt"; do
+    mkdir -p "${ONNXRUNTIME_UNZIP}" "${ONNXRUNTIME_STAGE}/lib"
+    python3 -I -m zipfile -e "${ONNXRUNTIME_WHEEL}" "${ONNXRUNTIME_UNZIP}"
+    rm -f "${ONNXRUNTIME_WHEEL}"
+    WHEEL_CAPI="${ONNXRUNTIME_UNZIP}/onnxruntime/capi"
+    for f in "${WHEEL_CAPI}/libonnxruntime.so.${ONNXRUNTIME_VERSION}" \
+        "${WHEEL_CAPI}/libonnxruntime_providers_shared.so" \
+        "${ONNXRUNTIME_UNZIP}/onnxruntime/ThirdPartyNotices.txt" \
+        "${ONNXRUNTIME_VENDORED}/include/onnxruntime_c_api.h" \
+        "${ONNXRUNTIME_VENDORED}/LICENSE"; do
         if [ ! -f "${f}" ]; then
-            echo "[onnxruntime] ERROR: the release archive has no ${f#"${ONNXRUNTIME_STAGE}"/}" >&2
+            echo "[onnxruntime] ERROR: missing ${f}" >&2
             exit 1
         fi
     done
+    cp "${WHEEL_CAPI}/libonnxruntime.so.${ONNXRUNTIME_VERSION}" \
+        "${WHEEL_CAPI}/libonnxruntime_providers_shared.so" "${ONNXRUNTIME_STAGE}/lib/"
+    chmod 755 "${ONNXRUNTIME_STAGE}"/lib/*.so*
+    ln -s "libonnxruntime.so.${ONNXRUNTIME_VERSION}" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so.1"
+    ln -s "libonnxruntime.so.1" "${ONNXRUNTIME_STAGE}/lib/libonnxruntime.so"
+    cp -r "${ONNXRUNTIME_VENDORED}/include" "${ONNXRUNTIME_STAGE}/include"
+    cp "${ONNXRUNTIME_VENDORED}/LICENSE" "${ONNXRUNTIME_STAGE}/LICENSE"
+    cp "${ONNXRUNTIME_UNZIP}/onnxruntime/ThirdPartyNotices.txt" "${ONNXRUNTIME_STAGE}/ThirdPartyNotices.txt"
+    echo "${ONNXRUNTIME_VERSION}" > "${ONNXRUNTIME_STAGE}/VERSION_NUMBER"
+    rm -rf "${ONNXRUNTIME_UNZIP}"
     echo "${ONNXRUNTIME_WANT}" > "${ONNXRUNTIME_STAGE}/.natron-onnxruntime-pin"
     rm -rf "${ONNXRUNTIME_PREFIX}"
     mv "${ONNXRUNTIME_STAGE}" "${ONNXRUNTIME_PREFIX}"

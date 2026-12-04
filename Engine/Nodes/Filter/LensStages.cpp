@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 namespace Natron {
 namespace LensTrace {
@@ -93,6 +94,28 @@ namespace LensTrace {
         if (a.vignettingMode == LensVignettingMode::Absolute) {
             for (double& g : _curve) {
                 g *= table.mapExposure();
+            }
+        }
+        // The filter's mean transmission at each field radius of the curve's knots, read where the
+        // lens focuses, along +x: it multiplies the curve, so the vignetting amount, the spread and the
+        // coverage act on it as on the lens's own falloff. Relative mode holds the centre at the
+        // source exposure.
+        const double shading = std::isfinite(a.frontFilterShading) ? std::clamp(a.frontFilterShading, 0., 1.) : 1.;
+        if (_vignettes && (shading > 0.) && a.frontFilter.active() && (a.frontFilter.atStop || table.params().frontFootprint) && (_curve.size() == (size_t)n)) {
+            std::unique_ptr<KernelLookup> lookup(new KernelLookup());
+            std::vector<double> mean(n, 1.);
+            for (int i = 0; i < n; ++i) {
+                const double rho = i * _rhoMax / (n - 1);
+                if (table.fieldGrid()) {
+                    table.lookup(0., rho, 0., 1, lookup.get());
+                } else {
+                    table.lookup(0., rho, 1, lookup.get());
+                }
+                mean[i] = BokehKernel::frontFilterMean(*lookup, a.frontFilter, rho, 0.);
+            }
+            const double reference = (a.vignettingMode == LensVignettingMode::Relative) && (mean[0] > 1e-9) ? mean[0] : 1.;
+            for (int i = 0; i < n; ++i) {
+                _curve[i] *= 1. + shading * (mean[i] / reference - 1.);
             }
         }
         _vignetting = a.vignetting;

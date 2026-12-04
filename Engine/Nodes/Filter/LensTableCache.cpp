@@ -126,6 +126,9 @@ namespace LensTrace {
             append(&key, p.useAspheric);
             append(&key, (int)p.quality);
             append(&key, p.spotMeshes);
+            if (p.frontFootprint) {
+                append(&key, p.frontFootprint);
+            }
             append(&key, p.fieldGrid);
             if (!p.terms.neutral()) {
                 const Optics::PupilTerms& t = p.terms;

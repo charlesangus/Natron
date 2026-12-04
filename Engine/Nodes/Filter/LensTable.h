@@ -142,10 +142,6 @@ namespace LensTrace {
         double a[4] = { 1., 0., 0., 1. };
         // Centre offset along the tangential axis, relative like a.
         double shift = 0.;
-        // Where a stop point's ray crosses the first surface, in that surface's semi-diameters, by
-        // least squares over the rays that get through: (centre x, centre y, then the matrix
-        // row by row) of (x', y') = centre + M (x, y). A front filter is read here.
-        double front[6] = { 0., 0., 0., 0., 0., 0. };
         // Centre of the clipped, profiled outline, in stop coordinates along x.
         double centroid = 0.;
         // What the other rims cut out of the stop.
@@ -172,6 +168,10 @@ namespace LensTrace {
         // the two, so the spot's edge lands where its rays do. NaN where no ray reaches, or the
         // vertex's cells all lie outside the stop.
         std::vector<float> mesh;
+        // Where each mesh vertex's ray crosses the first surface, in that surface's semi-diameters (x
+        // then y, laid out like mesh and missing exactly where it is): the footprint a front filter is
+        // read at. Empty unless the table was built with LensTableParams::frontFootprint.
+        std::vector<float> footprint;
     };
 
     // Everything interpolated between the 4 nearest table entries, with no allocation, for per-sample
@@ -179,8 +179,6 @@ namespace LensTrace {
     struct KernelLookup {
         double a[4];
         double shift;
-        // As TracedKernel::front, blended and turned with the entry's frame.
-        double front[6];
         double centroid;
         double energy;
         RimOutline rim;
@@ -196,6 +194,11 @@ namespace LensTrace {
         // multiplies by the radius at infinity it computed; it holds the lens's own blur at focus,
         // where the thin-lens radius is 0. Only the first 2 meshSize^2 values are set.
         float mesh[2 * TracedKernel::kMeshMax * TracedKernel::kMeshMax];
+        // Whether footprint holds the blended TracedKernel::footprint of the entries: where a stop
+        // point's ray crosses the front element, vertex for vertex with mesh. Only then are the first
+        // 2 meshSize^2 values set.
+        bool useFootprint = false;
+        float footprint[2 * TracedKernel::kMeshMax * TracedKernel::kMeshMax];
     };
 
     // How finely a table samples the traced spots. Draft takes less memory and builds faster.
@@ -226,6 +229,9 @@ namespace LensTrace {
         LensTableQuality quality = LensTableQuality::High;
         // False keeps no spot meshes, every entry drawn by its outline.
         bool spotMeshes = true;
+        // Also keeps, per spot mesh vertex, where its ray crosses the front element (a front filter
+        // reads it there). Off bakes and stores exactly what it did without.
+        bool frontFootprint = false;
         // Bakes the 2D field grid even for a rotationally symmetric lens.
         bool fieldGrid = false;
         // Creative aberrations: the sensor plane each ray lands on is shifted by the terms' deltaZ.

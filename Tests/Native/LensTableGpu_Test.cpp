@@ -210,6 +210,7 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
         LensTableParams p;
         p.focalLengthMm = info.focalLength;
         p.quality = LensTableQuality::Draft;
+        p.frontFootprint = true;
 
         const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
         ASSERT_TRUE(cpu != nullptr) << info.id << ": " << error;
@@ -246,9 +247,13 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
                     const double shift = std::fabs(a.shift - b.shift) / std::max(radius, 1e-12);
                     worstShift = std::max(worstShift, shift);
                     EXPECT_LE(shift, kShiftTolerance) << where;
-                    // The front-element footprint comes from the same rays, so the GPU's hits must agree.
-                    for (int f = 0; f < 6; ++f) {
-                        EXPECT_NEAR(a.front[f], b.front[f], kFrontTolerance) << where << " front " << f;
+                    // Each mesh vertex's front-element footprint is aimed from the grids' rays, so the
+                    // GPU's grids must give the same one wherever both have it.
+                    ASSERT_EQ(a.footprint.size(), b.footprint.size()) << where;
+                    for (size_t f = 0; f < a.footprint.size(); ++f) {
+                        if (std::isfinite(a.footprint[f]) && std::isfinite(b.footprint[f])) {
+                            EXPECT_NEAR(a.footprint[f], b.footprint[f], kFrontTolerance) << where << " footprint " << f;
+                        }
                     }
                 }
             }
@@ -293,6 +298,7 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
     p.quality = LensTableQuality::Draft;
     p.fNumber = 8.;
     p.fieldRadiusMm = 4.;
+    p.frontFootprint = true;
     std::string error;
     const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
     ASSERT_TRUE(cpu != nullptr) << error;
@@ -330,9 +336,13 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
                     const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
                     worstShift = std::max(worstShift, shift);
                     EXPECT_LE(shift, kShiftTolerance) << where;
-                    // The front-element footprint comes from the same rays, so the GPU's hits must agree.
-                    for (int f = 0; f < 6; ++f) {
-                        EXPECT_NEAR(a.front[f], b.front[f], kFrontTolerance) << where << " front " << f;
+                    // Each mesh vertex's front-element footprint is aimed from the grids' rays, so the
+                    // GPU's grids must give the same one wherever both have it.
+                    ASSERT_EQ(a.footprint.size(), b.footprint.size()) << where;
+                    for (size_t f = 0; f < a.footprint.size(); ++f) {
+                        if (std::isfinite(a.footprint[f]) && std::isfinite(b.footprint[f])) {
+                            EXPECT_NEAR(a.footprint[f], b.footprint[f], kFrontTolerance) << where << " footprint " << f;
+                        }
                     }
                 }
             }

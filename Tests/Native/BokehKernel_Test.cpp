@@ -905,6 +905,7 @@ doubleGauss()
         EXPECT_TRUE(Optics::builtinLens("dgauss50", &lens));
         LensTrace::LensTableParams p;
         p.fNumber = 2.;
+        p.frontFootprint = true;
         std::shared_ptr<const LensTrace::LensTable> built = LensTrace::LensTable::build(lens, catalogue, p, &error);
         EXPECT_NE(built, nullptr) << error;
 
@@ -1608,15 +1609,69 @@ TEST(BokehKernel, RoundFrontFilterClipsTheCornerAndSparesTheCentre)
     cornerCell.fieldX = 1.;
     cornerCell.fieldY = 0.6;
     for (BokehFrontFilter::Shape shape : { BokehFrontFilter::Shape::Round, BokehFrontFilter::Shape::Square }) {
-        // The filter spans 0.8 of the front element: the on-axis footprint fits, the corner's does not.
-        const BokehTracedParams f = withFilter(BokehTracedParams(), shape, 1.25);
+        // The filter spans 0.8 of the front element's clear diameter: the on-axis footprint fits, the
+        // corner's, off the element's centre, does not.
+        const BokehTracedParams f = withFilter(BokehTracedParams(), shape, 0.8);
         const BokehKernel centreOff = BokehKernel::fromTraced(copyLookup(centre), 20., 20., BokehShapeParams(), BokehTracedParams());
         const BokehKernel centreOn = BokehKernel::fromTraced(copyLookup(centre), 20., 20., BokehShapeParams(), f);
         EXPECT_LT(kernelDifference(centreOn, centreOff), 1e-3);
 
         const BokehKernel cornerOff = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), cornerCell);
-        const BokehKernel cornerOn = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), withFilter(cornerCell, shape, 1.25));
+        const BokehKernel cornerOn = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), withFilter(cornerCell, shape, 0.8));
         EXPECT_NEAR(kernelSum(cornerOn), 1., 1e-6);
         EXPECT_GT(kernelDifference(cornerOn, cornerOff), 0.02);
     }
+}
+
+// The filter is read at each ray's hit on the front element, and the patch of it a cell sees moves
+// with the cell's field position only through the parallax.
+TEST(BokehKernel, FrontFilterParallaxOfZeroGivesEveryCellTheSamePatch)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+
+    LensTrace::KernelLookup corner = {};
+    table->lookup(1., 0.85, 1, &corner);
+    ASSERT_TRUE(corner.useFootprint);
+    BokehTracedParams traced;
+    traced.frontFilter.shape = BokehFrontFilter::Shape::Image;
+    traced.frontFilter.imageWidth = 2;
+    traced.frontFilter.imageHeight = 2;
+    traced.frontFilter.image = std::make_shared<const std::vector<float>>(std::vector<float> { 0.1f, 1.f, 0.1f, 1.f });
+    traced.frontFilter.size = 1.2;
+
+    // Two cells in the same direction at different field radii, given the same lookup.
+    BokehTracedParams nearCell = traced;
+    nearCell.fieldX = 0.4;
+    nearCell.fieldY = 0.3;
+    BokehTracedParams farCell = traced;
+    farCell.fieldX = 0.8;
+    farCell.fieldY = 0.6;
+    const BokehKernel a = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), nearCell);
+    const BokehKernel b = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), farCell);
+    EXPECT_LT(kernelDifference(a, b), 1e-6);
+
+    nearCell.frontFilter.parallax = 0.5;
+    farCell.frontFilter.parallax = 0.5;
+    const BokehKernel c = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), nearCell);
+    const BokehKernel d = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), farCell);
+    EXPECT_GT(kernelDifference(c, d), 1e-4);
+}
+
+// A filter that does not exist costs the kernel nothing, with or without the footprint in the lookup.
+TEST(BokehKernel, FrontFilterOffIsBitIdenticalWithOrWithoutTheFootprint)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+
+    LensTrace::KernelLookup corner = {};
+    table->lookup(1., 0.85, 1, &corner);
+    BokehTracedParams traced;
+    traced.fieldX = 1.;
+    traced.fieldY = 0.6;
+    const BokehKernel with = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), traced);
+    LensTrace::KernelLookup stripped = copyLookup(corner);
+    stripped.useFootprint = false;
+    const BokehKernel without = BokehKernel::fromTraced(stripped, 20., 20., BokehShapeParams(), traced);
+    EXPECT_EQ(kernelDifference(with, without), 0.);
 }

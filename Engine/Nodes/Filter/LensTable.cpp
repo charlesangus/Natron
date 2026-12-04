@@ -276,7 +276,8 @@ namespace LensTrace {
                    double fy,
                    double s[2],
                    double h[2],
-                   std::uint64_t* blocked = nullptr)
+                   std::uint64_t* blocked = nullptr,
+                   double q[2] = nullptr)
         {
             SensorHit hit;
             if (!pr.channel.trace(pr.origin, normalised(Vec3 { fx - pr.origin.x, fy - pr.origin.y, 0. - pr.origin.z }), &hit)) {
@@ -286,6 +287,10 @@ namespace LensTrace {
             s[1] = hit.stopY;
             h[0] = hit.position.x - pr.chiefX;
             h[1] = hit.position.y - pr.chiefY;
+            if (q) {
+                q[0] = hit.frontX;
+                q[1] = hit.frontY;
+            }
             if (blocked) {
                 *blocked = hit.blocked;
             }
@@ -296,7 +301,8 @@ namespace LensTrace {
         // Broyden on the front-plane point f until its ray crosses the stop at (tx, ty); h is where that
         // ray lands. J0, d(stop)/d(front) row by row, is the grid's local estimate, so most aims take
         // one or two rays; without one, and wherever it stops converging, J is by finite differences.
-        // A step whose ray fails is halved. *blocked gets the rims the final ray misses.
+        // A step whose ray fails is halved. *blocked gets the rims the final ray misses and q the
+        // first-surface crossing of the final ray.
         bool
         aimAtStop(const PointRays& pr,
                   double tx,
@@ -304,13 +310,15 @@ namespace LensTrace {
                   const double J0[4],
                   double f[2],
                   double h[2],
-                  std::uint64_t* blocked = nullptr)
+                  std::uint64_t* blocked = nullptr,
+                  double q[2] = nullptr)
         {
             // A thousandth of a stop radius: a fiftieth of the finest mesh's step.
             const double tol = 1e-3;
             double s[2];
             std::uint64_t blk = 0;
-            if (!traceFront(pr, f[0], f[1], s, h, &blk)) {
+            double front[2] = { 0., 0. };
+            if (!traceFront(pr, f[0], f[1], s, h, &blk, front)) {
                 return false;
             }
             double J[4];
@@ -346,6 +354,10 @@ namespace LensTrace {
                     if (blocked) {
                         *blocked = blk;
                     }
+                    if (q) {
+                        q[0] = front[0];
+                        q[1] = front[1];
+                    }
 
                     return true;
                 }
@@ -365,7 +377,8 @@ namespace LensTrace {
                 for (int b = 0; b < 8 && !moved; ++b) {
                     double s2[2], h2[2];
                     std::uint64_t b2 = 0;
-                    if (traceFront(pr, f[0] + dx, f[1] + dy, s2, h2, &b2)) {
+                    double q2[2];
+                    if (traceFront(pr, f[0] + dx, f[1] + dy, s2, h2, &b2, q2)) {
                         const double ds[2] = { s2[0] - s[0], s2[1] - s[1] };
                         const double n2 = dx * dx + dy * dy;
                         if (n2 > 0.) {
@@ -381,6 +394,8 @@ namespace LensTrace {
                         s[1] = s2[1];
                         h[0] = h2[0];
                         h[1] = h2[1];
+                        front[0] = q2[0];
+                        front[1] = q2[1];
                         blk = b2;
                         moved = true;
                     } else {
@@ -669,12 +684,16 @@ namespace LensTrace {
         traceMesh(const PointRays& pr,
                   const RimOutline& rim,
                   int meshN,
-                  std::vector<float>* mesh)
+                  std::vector<float>* mesh,
+                  std::vector<float>* footprint = nullptr)
         {
             const double meshStep = 2. / (meshN - 1);
             const double nan = std::numeric_limits<double>::quiet_NaN();
             const int nV = meshN * meshN;
             mesh->assign(2 * nV, std::numeric_limits<float>::quiet_NaN());
+            if (footprint) {
+                footprint->assign(2 * nV, std::numeric_limits<float>::quiet_NaN());
+            }
             std::vector<double> guess(2 * nV, nan), front(2 * nV, nan), jac(4 * nV, nan);
             const int G = pr.grid;
             for (int gy = 0; gy + 1 < G; ++gy) {
@@ -757,7 +776,7 @@ namespace LensTrace {
             // A symmetric spot is mirror symmetric in y like the rays, so only rows from the middle up
             // are aimed and the rows below copy them.
             const int half = pr.symmetric ? (meshN - 1) / 2 : 0;
-            const auto mirror = [&](std::vector<float>* values, std::vector<double>* fronts) {
+            const auto mirror = [&](std::vector<float>* values, std::vector<double>* fronts, std::vector<float>* feet) {
                 if (!pr.symmetric) {
                     return;
                 }
@@ -766,6 +785,10 @@ namespace LensTrace {
                         const int v = j * meshN + i, w = (meshN - 1 - j) * meshN + i;
                         (*values)[2 * v] = (*values)[2 * w];
                         (*values)[2 * v + 1] = -(*values)[2 * w + 1];
+                        if (feet) {
+                            (*feet)[2 * v] = (*feet)[2 * w];
+                            (*feet)[2 * v + 1] = -(*feet)[2 * w + 1];
+                        }
                         if (fronts) {
                             (*fronts)[2 * v] = (*fronts)[2 * w];
                             (*fronts)[2 * v + 1] = -(*fronts)[2 * w + 1];
@@ -797,16 +820,20 @@ namespace LensTrace {
                         f[0] = guess[2 * v];
                         f[1] = guess[2 * v + 1];
                     }
-                    double h[2];
-                    if (aimAtStop(pr, tgt[2 * v], tgt[2 * v + 1], jacobian(v), f, h)) {
+                    double h[2], q[2];
+                    if (aimAtStop(pr, tgt[2 * v], tgt[2 * v + 1], jacobian(v), f, h, nullptr, q)) {
                         front[2 * v] = f[0];
                         front[2 * v + 1] = f[1];
                         (*mesh)[2 * v] = (float)h[0];
                         (*mesh)[2 * v + 1] = (float)h[1];
+                        if (footprint) {
+                            (*footprint)[2 * v] = (float)q[0];
+                            (*footprint)[2 * v + 1] = (float)q[1];
+                        }
                     }
                 }
             }
-            mirror(mesh, &front);
+            mirror(mesh, &front, footprint);
             std::vector<unsigned char> tried(nV, 0);
             for (int sweep = 0; sweep < 3; ++sweep) {
                 bool grew = false;
@@ -821,18 +848,22 @@ namespace LensTrace {
                             continue;
                         }
                         tried[v] = 1;
-                        double f[2] = { front[2 * n], front[2 * n + 1] }, h[2];
-                        if (aimAtStop(pr, tgt[2 * v], tgt[2 * v + 1], jacobian(n), f, h)) {
+                        double f[2] = { front[2 * n], front[2 * n + 1] }, h[2], q[2];
+                        if (aimAtStop(pr, tgt[2 * v], tgt[2 * v + 1], jacobian(n), f, h, nullptr, q)) {
                             front[2 * v] = f[0];
                             front[2 * v + 1] = f[1];
                             (*mesh)[2 * v] = (float)h[0];
                             (*mesh)[2 * v + 1] = (float)h[1];
+                            if (footprint) {
+                                (*footprint)[2 * v] = (float)q[0];
+                                (*footprint)[2 * v + 1] = (float)q[1];
+                            }
                             grew = true;
                         }
                         break;
                     }
                 }
-                mirror(mesh, &front);
+                mirror(mesh, &front, footprint);
                 if (!grew) {
                     break;
                 }
@@ -845,6 +876,10 @@ namespace LensTrace {
             // cannot be traced, as past a heavy vignetting cut, is set all the same: left missing, its
             // cells would drop out whole and the spot's edge would step along the mesh.
             std::vector<float> rimmed(*mesh);
+            std::vector<float> rimmedFeet;
+            if (footprint) {
+                rimmedFeet = *footprint;
+            }
             for (int v = half * meshN; v < nV; ++v) {
                 const int i = v % meshN, j = v / meshN;
                 const double vx = -1. + i * meshStep, vy = -1. + j * meshStep;
@@ -852,7 +887,7 @@ namespace LensTrace {
                     continue;
                 }
                 const int nb[4] = { i > 0 ? v - 1 : -1, i + 1 < meshN ? v + 1 : -1, j > 0 ? v - meshN : -1, j + 1 < meshN ? v + meshN : -1 };
-                double sum[2] = { 0., 0. };
+                double sum[2] = { 0., 0. }, feet[2] = { 0., 0. };
                 int n = 0;
                 for (const int m : nb) {
                     if (m < 0 || std::isnan(front[2 * m])) {
@@ -879,23 +914,34 @@ namespace LensTrace {
                     if (!(t > 1e-3)) {
                         continue;
                     }
-                    double f[2] = { front[2 * m], front[2 * m + 1] }, h[2];
-                    if (!aimAtStop(pr, mx + t * dx, my + t * dy, jacobian(m), f, h)) {
+                    double f[2] = { front[2 * m], front[2 * m + 1] }, h[2], q[2];
+                    if (!aimAtStop(pr, mx + t * dx, my + t * dy, jacobian(m), f, h, nullptr, q)) {
                         continue;
                     }
                     for (int c = 0; c < 2; ++c) {
                         const double a = (*mesh)[2 * m + c];
                         sum[c] += a + (h[c] - a) / t;
+                        if (footprint) {
+                            const double b = (*footprint)[2 * m + c];
+                            feet[c] += b + (q[c] - b) / t;
+                        }
                     }
                     ++n;
                 }
                 if (n > 0) {
                     rimmed[2 * v] = (float)(sum[0] / n);
                     rimmed[2 * v + 1] = (float)(sum[1] / n);
+                    if (footprint) {
+                        rimmedFeet[2 * v] = (float)(feet[0] / n);
+                        rimmedFeet[2 * v + 1] = (float)(feet[1] / n);
+                    }
                 }
             }
-            mirror(&rimmed, nullptr);
+            mirror(&rimmed, nullptr, footprint ? &rimmedFeet : nullptr);
             mesh->swap(rimmed);
+            if (footprint) {
+                footprint->swap(rimmedFeet);
+            }
         }
 
         // Continues a spot mesh past its own cut, one ring of vertices at a time, each the mean of its
@@ -908,7 +954,8 @@ namespace LensTrace {
         extendMesh(std::vector<float>* mesh,
                    int meshN,
                    const RimOutline& own,
-                   const std::vector<const RimOutline*>& lit)
+                   const std::vector<const RimOutline*>& lit,
+                   std::vector<float>* feet = nullptr)
         {
             const double meshStep = 2. / (meshN - 1);
             const double reach = 1. + std::sqrt(2.) * meshStep;
@@ -943,6 +990,10 @@ namespace LensTrace {
             }
             const int dir[4][2] = { { -1, 0 }, { 1, 0 }, { 0, -1 }, { 0, 1 } };
             std::vector<float> grown(*mesh);
+            std::vector<float> grownFeet;
+            if (feet) {
+                grownFeet = *feet;
+            }
             for (bool grew = true; grew;) {
                 grew = false;
                 for (int v = 0; v < nV; ++v) {
@@ -950,7 +1001,7 @@ namespace LensTrace {
                         continue;
                     }
                     const int i = v % meshN, j = v / meshN;
-                    double sum[2] = { 0., 0. };
+                    double sum[2] = { 0., 0. }, sumFeet[2] = { 0., 0. };
                     int n = 0;
                     for (const auto& d : dir) {
                         const int i1 = i + d[0], j1 = j + d[1], i2 = i + 2 * d[0], j2 = j + 2 * d[1];
@@ -961,17 +1012,28 @@ namespace LensTrace {
                         const bool far = (i2 >= 0) && (i2 < meshN) && (j2 >= 0) && (j2 < meshN) && !std::isnan((*mesh)[2 * (j2 * meshN + i2)]);
                         for (int c = 0; c < 2; ++c) {
                             sum[c] += far ? 2. * near[c] - (*mesh)[2 * (j2 * meshN + i2) + c] : near[c];
+                            if (feet) {
+                                const float nearFoot = (*feet)[2 * (j1 * meshN + i1) + c];
+                                sumFeet[c] += far ? 2. * nearFoot - (*feet)[2 * (j2 * meshN + i2) + c] : nearFoot;
+                            }
                         }
                         ++n;
                     }
                     if (n > 0) {
                         grown[2 * v] = (float)(sum[0] / n);
                         grown[2 * v + 1] = (float)(sum[1] / n);
+                        if (feet) {
+                            grownFeet[2 * v] = (float)(sumFeet[0] / n);
+                            grownFeet[2 * v + 1] = (float)(sumFeet[1] / n);
+                        }
                         open[v] = 0;
                         grew = true;
                     }
                 }
                 *mesh = grown;
+                if (feet) {
+                    *feet = grownFeet;
+                }
             }
         }
 
@@ -1210,7 +1272,7 @@ namespace LensTrace {
 
         // 1. Affine map stop -> sensor by least squares over the rays that get through. A ray a rim
         // blocks is traced on regardless and lands anywhere, so it stays out of the fit.
-        double S[3][3] = { { 0 } }, Bx[3] = { 0 }, By[3] = { 0 }, Qx[3] = { 0 }, Qy[3] = { 0 };
+        double S[3][3] = { { 0 } }, Bx[3] = { 0 }, By[3] = { 0 };
         int nIn = 0, nFit = 0;
         for (size_t i = 0; i < sx.size(); ++i) {
             if (!valid[i] || sx[i] * sx[i] + sy[i] * sy[i] > 1.) {
@@ -1227,8 +1289,6 @@ namespace LensTrace {
                 }
                 Bx[a] += f[a] * hx[i];
                 By[a] += f[a] * hy[i];
-                Qx[a] += f[a] * pr.qx[i];
-                Qy[a] += f[a] * pr.qy[i];
             }
             ++nFit;
         }
@@ -1281,17 +1341,6 @@ namespace LensTrace {
             return;
         }
         const double inv[4] = { A[3] / det, -A[1] / det, -A[2] / det, A[0] / det };
-
-        // The same fit for where the rays cross the front element: a front filter is read there.
-        double fqx[3], fqy[3];
-        solve3(S, Qx, fqx);
-        solve3(S, Qy, fqy);
-        k->front[0] = fqx[2];
-        k->front[1] = fqy[2];
-        k->front[2] = fqx[0];
-        k->front[3] = fqx[1];
-        k->front[4] = fqy[0];
-        k->front[5] = fqy[1];
 
         // 2. Radial profile: where the passing rays land in the affine frame, where q = 1 is the stop
         // rim under a perfect lens. Spherical aberration bunches them at the rim on one side of focus.
@@ -2025,12 +2074,13 @@ namespace LensTrace {
                 return;
             }
             if (p.spotMeshes) {
-                std::vector<float> mesh;
-                traceMesh(pr, k.rim, meshN, &mesh);
+                std::vector<float> mesh, footprint;
+                traceMesh(pr, k.rim, meshN, &mesh, p.frontFootprint ? &footprint : nullptr);
                 bool draws = false;
                 k.agreement = meshAgreement(k, rInfMm * u, mesh, meshN, &draws);
                 if (draws) {
                     k.mesh.swap(mesh);
+                    k.footprint.swap(footprint);
                 }
             }
         };
@@ -2286,7 +2336,7 @@ namespace LensTrace {
             }
         }
         {
-            std::vector<std::vector<float>> extended(tab->_k.size());
+            std::vector<std::vector<float>> extended(tab->_k.size()), extendedFeet(tab->_k.size());
             std::atomic<size_t> nextEntry(0);
             const auto extend = [&]() {
                 for (size_t e = nextEntry++; e < tab->_k.size(); e = nextEntry++) {
@@ -2317,7 +2367,8 @@ namespace LensTrace {
                         }
                     }
                     extended[e] = k.mesh;
-                    extendMesh(&extended[e], meshN, k.rim, lit);
+                    extendedFeet[e] = k.footprint;
+                    extendMesh(&extended[e], meshN, k.rim, lit, k.footprint.empty() ? nullptr : &extendedFeet[e]);
                 }
             };
             std::vector<std::thread> extendPool;
@@ -2330,6 +2381,7 @@ namespace LensTrace {
             for (size_t e = 0; e < tab->_k.size(); ++e) {
                 if (!tab->_k[e].mesh.empty()) {
                     tab->_k[e].mesh.swap(extended[e]);
+                    tab->_k[e].footprint.swap(extendedFeet[e]);
                 }
             }
         }
@@ -2364,7 +2416,7 @@ namespace LensTrace {
         }
         for (const TracedKernel& k : tab->_k) {
             if (!k.mesh.empty()) {
-                tab->_meshBytes += k.mesh.size() * sizeof(float);
+                tab->_meshBytes += (k.mesh.size() + k.footprint.size()) * sizeof(float);
                 ++tab->_meshEntries;
             }
         }
@@ -2676,17 +2728,6 @@ namespace LensTrace {
             out->a[1] = r00 * s + r01 * c;
             out->a[2] = r10 * c - r11 * s;
             out->a[3] = r10 * s + r11 * c;
-            {
-                const double* f = e.front;
-                const double g00 = c * f[2] - s * f[4], g01 = c * f[3] - s * f[5];
-                const double g10 = s * f[2] + c * f[4], g11 = s * f[3] + c * f[5];
-                out->front[0] = c * f[0] - s * f[1];
-                out->front[1] = s * f[0] + c * f[1];
-                out->front[2] = g00 * c - g01 * s;
-                out->front[3] = g00 * s + g01 * c;
-                out->front[4] = g10 * c - g11 * s;
-                out->front[5] = g10 * s + g11 * c;
-            }
             if (e.mesh.empty()) {
                 return;
             }
@@ -2702,6 +2743,15 @@ namespace LensTrace {
                     }
                     out->mesh[2 * v] = (float)(c * h[0] - s * h[1]);
                     out->mesh[2 * v + 1] = (float)(s * h[0] + c * h[1]);
+                    if (!e.footprint.empty()) {
+                        double q[2];
+                        if (meshAtPresent(e.footprint, meshN, c * x + s * y, -s * x + c * y, q)) {
+                            out->footprint[2 * v] = (float)(c * q[0] - s * q[1]);
+                            out->footprint[2 * v + 1] = (float)(s * q[0] + c * q[1]);
+                        } else {
+                            out->footprint[2 * v] = out->footprint[2 * v + 1] = std::numeric_limits<float>::quiet_NaN();
+                        }
+                    }
                 }
             }
         }
@@ -2813,12 +2863,12 @@ namespace LensTrace {
         if ((x < 0.) != (y < 0.)) {
             out->a[1] = -out->a[1];
             out->a[2] = -out->a[2];
-            out->front[1] = -out->front[1];
-            out->front[3] = -out->front[3];
-            out->front[4] = -out->front[4];
             out->rim.mirror();
             if (!out->mesh.empty()) {
                 mirrorMesh(out->mesh.data(), _meshN);
+            }
+            if (!out->footprint.empty()) {
+                mirrorMesh(out->footprint.data(), _meshN);
             }
         }
     }
@@ -2836,13 +2886,9 @@ namespace LensTrace {
         r.shift = 0.;
         r.energy = 0.;
         r.centroid = 0.;
-        std::fill(r.front, r.front + 6, 0.);
         for (int j = 0; j < n; ++j) {
             for (int i = 0; i < 4; ++i) {
                 r.a[i] += w[j] * k[j]->a[i];
-            }
-            for (int i = 0; i < 6; ++i) {
-                r.front[i] += w[j] * k[j]->front[i];
             }
             r.shift += w[j] * k[j]->shift;
             r.energy += w[j] * k[j]->energy;
@@ -2864,6 +2910,7 @@ namespace LensTrace {
         r.valid = k[best]->valid;
         r.agreement = k[best]->agreement;
         r.mesh = k[best]->mesh;
+        r.footprint = k[best]->footprint;
         *out = r;
     }
 
@@ -2963,6 +3010,15 @@ namespace LensTrace {
             }
             out->mesh[i] = (float)(base + wc * (cosine.mesh[i] - base) + ws * (sine.mesh[i] - base));
         }
+        if (out->useFootprint && cosine.useFootprint && sine.useFootprint) {
+            for (int i = 0; i < n; ++i) {
+                const float base = out->footprint[i];
+                if (std::isnan(base) || std::isnan(cosine.footprint[i]) || std::isnan(sine.footprint[i])) {
+                    continue;
+                }
+                out->footprint[i] = (float)(base + wc * (cosine.footprint[i] - base) + ws * (sine.footprint[i] - base));
+            }
+        }
     }
 
     void
@@ -3045,12 +3101,12 @@ namespace LensTrace {
         if ((x < 0.) != (y < 0.)) {
             out->a[1] = -out->a[1];
             out->a[2] = -out->a[2];
-            out->front[1] = -out->front[1];
-            out->front[3] = -out->front[3];
-            out->front[4] = -out->front[4];
             out->rim.mirror();
             if (out->useMesh) {
                 mirrorMesh(out->mesh, out->meshSize);
+            }
+            if (out->useFootprint) {
+                mirrorMesh(out->footprint, out->meshSize);
             }
         }
     }
@@ -3088,13 +3144,6 @@ namespace LensTrace {
                 b += w[j] * k[j]->shift * uu[j];
             }
             out->shift = b / uq;
-        }
-        for (int i = 0; i < 6; ++i) {
-            double b = 0.;
-            for (int j = 0; j < n; ++j) {
-                b += w[j] * k[j]->front[i];
-            }
-            out->front[i] = b;
         }
         out->energy = w[0] * k[0]->energy;
         out->centroid = w[0] * k[0]->centroid;
@@ -3141,10 +3190,14 @@ namespace LensTrace {
         }
 
         out->useMesh = false;
+        out->useFootprint = false;
         for (int j = 0; j < n; ++j) {
             out->useMesh = out->useMesh || (w[j] > 0. && !k[j]->mesh.empty());
+            out->useFootprint = out->useFootprint || (w[j] > 0. && !k[j]->footprint.empty());
         }
         if (!out->useMesh) {
+            out->useFootprint = false;
+
             return;
         }
         // Absolute sensor offsets blend, as the map does above. An entry without a mesh gives its
@@ -3183,6 +3236,19 @@ namespace LensTrace {
                 const double toRInf = 1. / (sw * _rInfMm);
                 out->mesh[2 * v] = sw > 0. ? (float)(hx * toRInf) : std::numeric_limits<float>::quiet_NaN();
                 out->mesh[2 * v + 1] = sw > 0. ? (float)(hy * toRInf) : std::numeric_limits<float>::quiet_NaN();
+                if (out->useFootprint) {
+                    double fw = 0., fx = 0., fy = 0.;
+                    for (int j = 0; j < n; ++j) {
+                        if (!(w[j] > 0.) || k[j]->footprint.empty() || std::isnan(k[j]->footprint[2 * v])) {
+                            continue;
+                        }
+                        fw += w[j];
+                        fx += w[j] * k[j]->footprint[2 * v];
+                        fy += w[j] * k[j]->footprint[2 * v + 1];
+                    }
+                    out->footprint[2 * v] = fw > 0. ? (float)(fx / fw) : std::numeric_limits<float>::quiet_NaN();
+                    out->footprint[2 * v + 1] = fw > 0. ? (float)(fy / fw) : std::numeric_limits<float>::quiet_NaN();
+                }
             }
         }
     }

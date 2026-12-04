@@ -36,6 +36,7 @@
 #include <cmath>
 #include <vector>
 
+#include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 
 namespace Natron {
@@ -69,6 +70,12 @@ namespace LensTrace {
         // The aperture map's mean transmission per colour channel, which Absolute vignetting takes from
         // the light along with the traced loss; 1 for an open aperture.
         double apertureTint[3] = { 1., 1., 1. };
+        // A filter in front of the lens. In the physical vignetting modes the mean of its transmission
+        // over each field position's rays joins the illumination, scaled by frontFilterShading: 1 the
+        // full falloff, 0 the filter's shape alone. Needs a table built with
+        // LensTableParams::frontFootprint unless the filter sits at the stop.
+        BokehFrontFilter frontFilter;
+        double frontFilterShading = 1.;
     };
 
     class LensStages {

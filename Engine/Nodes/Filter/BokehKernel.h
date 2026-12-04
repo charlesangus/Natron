@@ -217,9 +217,10 @@ struct KernelLookup;
  * the stop). Off leaves every kernel as it was.
  *
  * A stop point's ray crosses the front element at h, in the element's semi-diameters (the traced
- * lens's own first-surface footprint); the filter is read at h x size + field x parallax, in a
- * plane where [-1, 1] spans the filter's image and the Round Filter's disc has radius 1. With
- * atStop the stop point itself stands in for h.
+ * lens's own first-surface footprint at that stop point). size is the filter's extent relative to
+ * the element's clear diameter, so the filter is read at h / size + field x parallax, in a plane
+ * where [-1, 1] spans the filter's image and the Round Filter's disc has radius 1. With atStop the
+ * stop point itself stands in for h.
  **/
 struct BokehFrontFilter {
     enum class Shape {
@@ -414,6 +415,18 @@ public:
                                   const BokehShapeParams& iris,
                                   const BokehTracedParams& traced,
                                   double* clipped = nullptr) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The mean transmission of filter over the rays of the stop that a lookup at field
+     * position (fieldX, fieldY) passes: the stop's mesh vertices inside the stop and the rims' cut,
+     * each read where its ray crosses the front element (the lookup's footprint) or, with the filter
+     * at the stop, at the stop point. 1 when the filter is Off, or when the lookup holds no
+     * footprint and the filter is not at the stop.
+     **/
+    static double frontFilterMean(const LensTrace::KernelLookup& lens,
+                                  const BokehFrontFilter& filter,
+                                  double fieldX,
+                                  double fieldY) WARN_UNUSED_RETURN;
 
     /**
      * @brief The halo, on an axis of thin-lens radius radius in pixels, that holds fromTraced()'s

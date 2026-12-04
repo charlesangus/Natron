@@ -182,6 +182,7 @@ TEST(LensTable, MirroredLookupsMirrorTheKernel)
     LensTableParams p = draft();
     p.fNumber = 8.;
     p.fieldRadiusMm = 4.;
+    p.frontFootprint = true;
     std::shared_ptr<const LensTable> table = build(lens, p);
     ASSERT_TRUE(table != nullptr);
 
@@ -200,12 +201,21 @@ TEST(LensTable, MirroredLookupsMirrorTheKernel)
             EXPECT_DOUBLE_EQ(m.a[3], k.a[3]);
             EXPECT_DOUBLE_EQ(m.shift, k.shift);
             EXPECT_DOUBLE_EQ(m.energy, k.energy);
-            EXPECT_DOUBLE_EQ(m.front[0], k.front[0]);
-            EXPECT_DOUBLE_EQ(m.front[1], -k.front[1]);
-            EXPECT_DOUBLE_EQ(m.front[2], k.front[2]);
-            EXPECT_DOUBLE_EQ(m.front[3], -k.front[3]);
-            EXPECT_DOUBLE_EQ(m.front[4], -k.front[4]);
-            EXPECT_DOUBLE_EQ(m.front[5], k.front[5]);
+            ASSERT_EQ(m.footprint.size(), k.footprint.size());
+            ASSERT_FALSE(k.footprint.empty());
+            const int n = table->meshSize();
+            for (int j = 0; j < n; ++j) {
+                for (int i = 0; i < n; ++i) {
+                    const size_t from = 2 * ((size_t)j * n + i);
+                    const size_t to = 2 * ((size_t)(n - 1 - j) * n + i);
+                    if (std::isfinite(k.footprint[from])) {
+                        EXPECT_FLOAT_EQ(m.footprint[to], k.footprint[from]);
+                        EXPECT_FLOAT_EQ(m.footprint[to + 1], -k.footprint[from + 1]);
+                    } else {
+                        EXPECT_FALSE(std::isfinite(m.footprint[to]));
+                    }
+                }
+            }
             for (int i = 0; i < 4; ++i) {
                 EXPECT_DOUBLE_EQ(r.a[i], k.a[i]);
             }
@@ -344,14 +354,21 @@ TEST(LensTable, ZonalRippleRingProfileFlipsAcrossFocus)
     EXPECT_TRUE(dot / std::sqrt(fn * bn) < -0.3) << dot / std::sqrt(fn * bn);
 }
 
-// A stop point's ray crosses the front element inside it, and the footprint of an off-axis bundle
-// moves off the element's centre.
+// A stop point's ray crosses the front element inside it, the footprint of an off-axis bundle
+// moves off the element's centre, and a table built without it keeps none.
 TEST(LensTable, FrontFootprintStaysOnTheElementAndMovesOffAxis)
 {
     const Prescription lens = load(kTriplet);
     LensTableParams p = draft();
     p.fNumber = 4.;
     p.fieldRadiusMm = 12.;
+    std::shared_ptr<const LensTable> plain = build(lens, p);
+    ASSERT_TRUE(plain != nullptr);
+    TracedKernel none;
+    plain->kernel(1., 1., 1, &none);
+    EXPECT_TRUE(none.footprint.empty());
+
+    p.frontFootprint = true;
     std::shared_ptr<const LensTable> table = build(lens, p);
     ASSERT_TRUE(table != nullptr);
 
@@ -359,14 +376,49 @@ TEST(LensTable, FrontFootprintStaysOnTheElementAndMovesOffAxis)
     table->kernel(1., 0., 1, &onAxis);
     table->kernel(1., 1., 1, &corner);
     ASSERT_TRUE(onAxis.valid && corner.valid);
-    EXPECT_NEAR(onAxis.front[0], 0., 0.05);
-    EXPECT_NEAR(onAxis.front[1], 0., 0.05);
-    EXPECT_GT(std::fabs(onAxis.front[2]) + std::fabs(onAxis.front[5]), 0.01);
+    const int n = table->meshSize();
+    ASSERT_EQ(onAxis.footprint.size(), (size_t)2 * n * n);
+    ASSERT_EQ(corner.footprint.size(), (size_t)2 * n * n);
+
+    const auto centre = [n](const TracedKernel& k, double* cx, double* cy) {
+        double sx = 0., sy = 0.;
+        int count = 0;
+        for (int v = 0; v < n * n; ++v) {
+            const double x = -1. + 2. * (v % n) / (n - 1);
+            const double y = -1. + 2. * (v / n) / (n - 1);
+            if (x * x + y * y <= 0.25 && std::isfinite(k.footprint[2 * v])) {
+                sx += k.footprint[2 * v];
+                sy += k.footprint[2 * v + 1];
+                ++count;
+            }
+        }
+        *cx = sx / std::max(count, 1);
+        *cy = sy / std::max(count, 1);
+    };
+    double ox, oy, cx, cy;
+    centre(onAxis, &ox, &oy);
+    centre(corner, &cx, &cy);
+    EXPECT_NEAR(ox, 0., 0.05);
+    EXPECT_NEAR(oy, 0., 0.05);
+    EXPECT_GT(std::hypot(cx, cy), std::hypot(ox, oy));
+
+    // The footprint varies across the stop (the stop's rim is wider than its centre on the element),
+    // and a stop point's ray crosses the element no farther out than its semi-diameter unless another
+    // element cuts it.
     for (const TracedKernel* k : { &onAxis, &corner }) {
-        // The rim of the stop, from its centre, lands inside the front element's semi-diameter
-        // wherever no other element cuts the bundle.
-        const double r = std::hypot(k->front[0], k->front[1]) + std::hypot(k->front[2], k->front[3]) + std::hypot(k->front[4], k->front[5]);
-        EXPECT_LT(r, 4.);
+        int inside = 0;
+        double widest = 0.;
+        for (int v = 0; v < n * n; ++v) {
+            const double x = -1. + 2. * (v % n) / (n - 1);
+            const double y = -1. + 2. * (v / n) / (n - 1);
+            if (x * x + y * y > 1. || !std::isfinite(k->footprint[2 * v])) {
+                continue;
+            }
+            ++inside;
+            widest = std::max(widest, std::hypot((double)k->footprint[2 * v], (double)k->footprint[2 * v + 1]));
+        }
+        EXPECT_GT(inside, n);
+        EXPECT_GT(widest, 0.05);
+        EXPECT_LT(widest, 4.);
     }
-    EXPECT_GT(std::hypot(corner.front[0], corner.front[1]), std::hypot(onAxis.front[0], onAxis.front[1]));
 }

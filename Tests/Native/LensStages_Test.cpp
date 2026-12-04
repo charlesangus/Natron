@@ -81,6 +81,31 @@ doubleGauss(double fNumber)
     return table;
 }
 
+// The same lens with its spot meshes and the front-element footprint of each, which a front filter's
+// shading reads.
+std::shared_ptr<const LensTable>
+doubleGaussWithFootprint()
+{
+    static std::shared_ptr<const LensTable> table;
+    if (table) {
+        return table;
+    }
+    static LensDatabase db(kArchive);
+    static GlassCatalogue catalogue;
+    std::string error;
+    EXPECT_TRUE(catalogue.load(kGlassJson, &error)) << error;
+    Prescription lens;
+    EXPECT_TRUE(db.prescription(std::string(kClassicDesignsVendor) + "/dgauss50", &lens, &error)) << error;
+    LensTableParams p;
+    p.fNumber = 2.;
+    p.quality = LensTableQuality::Draft;
+    p.frontFootprint = true;
+    table = LensTable::build(lens, catalogue, p, &error);
+    EXPECT_NE(table, nullptr) << error;
+
+    return table;
+}
+
 const char* const kTriplet = NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx";
 const char* const kAnamorphic = NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx";
 
@@ -354,4 +379,62 @@ TEST(LensStages, ADesqueezedPlateReadsFieldPositionsShortenedAlongX)
     EXPECT_NEAR(table->squeeze(), desqueezed.desqueeze(), 1e-12);
     EXPECT_NEAR(std::hypot(0.8 / table->squeeze(), 0.3), desqueezed.fieldRadius(0.8, 0.3), 1e-12);
     EXPECT_NEAR(std::hypot(0.8, 0.3), squeezed.fieldRadius(0.8, 0.3), 1e-12);
+}
+
+namespace {
+
+LensStageAmounts
+filtered(LensVignettingMode mode,
+         double shading)
+{
+    LensStageAmounts a;
+    a.vignetting = 1.;
+    a.vignettingMode = mode;
+    a.frontFilter.shape = Natron::BokehFrontFilter::Shape::Round;
+    a.frontFilter.size = 0.6;
+    a.frontFilter.softness = 0.1;
+    a.frontFilterShading = shading;
+
+    return a;
+}
+
+} // namespace
+
+TEST(LensStages, FrontFilterShadingOfZeroOrNoFilterChangesNothing)
+{
+    const std::shared_ptr<const LensTable> table = doubleGaussWithFootprint();
+    ASSERT_NE(table, nullptr);
+    for (LensVignettingMode mode : { LensVignettingMode::Relative, LensVignettingMode::Absolute }) {
+        LensStageAmounts none = filtered(mode, 1.);
+        none.frontFilter.shape = Natron::BokehFrontFilter::Shape::Off;
+        const LensStages off(*table, none);
+        const LensStages unshaded(*table, filtered(mode, 0.));
+        LensStageAmounts bare = filtered(mode, 1.);
+        bare.frontFilter = Natron::BokehFrontFilter();
+        const LensStages plain(*table, bare);
+        for (double rho : { 0., 0.4, 0.8, 1. }) {
+            EXPECT_EQ(plain.illumination(rho, 1), off.illumination(rho, 1));
+            EXPECT_EQ(plain.illumination(rho, 1), unshaded.illumination(rho, 1));
+        }
+    }
+}
+
+TEST(LensStages, FrontFilterShadingFollowsTheFilterAcrossTheField)
+{
+    const std::shared_ptr<const LensTable> table = doubleGaussWithFootprint();
+    ASSERT_NE(table, nullptr);
+    const LensStages shape(*table, filtered(LensVignettingMode::Relative, 0.));
+    const LensStages full(*table, filtered(LensVignettingMode::Relative, 1.));
+    const LensStages half(*table, filtered(LensVignettingMode::Relative, 0.5));
+    // Relative holds the centre at the source exposure however dark the filter is there.
+    EXPECT_NEAR(1., full.illumination(0., 1), 1e-9);
+    // Off axis the filter takes more of the bundle, so its mean transmission falls below the centre's.
+    EXPECT_LT(full.illumination(1., 1), shape.illumination(1., 1) - 1e-3);
+    const double mid = 0.5 * (full.illumination(1., 1) + shape.illumination(1., 1));
+    EXPECT_NEAR(mid, half.illumination(1., 1), 1e-9);
+
+    // Absolute keeps the filter's own darkening at the centre.
+    const LensStages absShape(*table, filtered(LensVignettingMode::Absolute, 0.));
+    const LensStages absFull(*table, filtered(LensVignettingMode::Absolute, 1.));
+    EXPECT_LT(absFull.illumination(0., 1), absShape.illumination(0., 1) - 1e-3);
 }

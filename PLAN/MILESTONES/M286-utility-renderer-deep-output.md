@@ -71,19 +71,19 @@ controls, trimmed to four) at render time, and the same library ships as a stand
   - verify: gtest — a bound `N` and `primId` appear on every sample of the two-card scene, and a merged sample keeps the higher-coverage id.
   - size: L
 
-- [ ] M286.P2.T2 — Deep render buffer and final compaction
+- [x] M286.P2.T2 — Deep render buffer and final compaction
   - files: `Engine/Nodes/Scene/HydraDeepBuffer.h` (new, delegate-neutral handle with a layout version, sample counts, offsets, named channels), `Engine/Nodes/Scene/Utility/UtilityDeepBuffer.{h,cpp}` (new), `Engine/Nodes/Scene/Utility/UtilityAovs.{h,cpp}` (register `deep`), `Engine/Nodes/Scene/Utility/UtilityRenderPass.{h,cpp}` (`UtilityAovFilm` deep sink), `Engine/Nodes/Scene/Utility/UtilityRenderDelegate.cpp`, `Tests/Scene/NatronUtilityDeep_Test.cpp`
   - approach: depends on P1.T1, P2.T1 and P2.T6. A `deep` AOV is served by an `HdRenderBuffer` subclass whose `Resolve()` sorts bins front-to-back and runs `DeepCompaction` with the four delegate settings, and `GetResource` returns the `HydraDeepBuffer` wrapped in a `VtValue` (the delegate-neutral handle every delegate will return, per M257/M258).
   - verify: gtest — the resolved buffer's flatten equals the flat `color` render within 1e-4 with compaction off; Max Samples 2 caps every pixel.
   - size: L
 
-- [ ] M286.P2.T3 — USDRender deep output
+- [x] M286.P2.T3 — USDRender deep output
   - files: `Engine/Nodes/Scene/USDRender.{h,cpp}` (polymorphic output kind via `resolveOutputDataKind`, `renderDeep`), `Engine/Nodes/Scene/HydraRenderImpl.{h,cpp}` (deep field on Request/Result; read `GetResource` into `HydraDeepBuffer`), `Engine/Nodes/Scene/docs/USDRender.md`, `Tests/Scene/USDRender_Test.cpp`
   - approach: depends on P2.T2. An output-kind knob makes USDRender produce deep; `renderDeep` requests the `deep` AOV plus the selected per-sample AOVs, converts the `HydraDeepBuffer` to a `DeepImage` with layers named as the flat AOVs. A delegate that returns no deep resource gives a node error naming it. Confirm first whether `Node.cpp:2900`'s deep-to-image edge conversion makes a second-output design unnecessary.
   - verify: gtest — USDRender (Natron Utility, deep) then DeepToImage equals the flat USDRender within tolerance; DeepMerge with a DeepFromImage card holds out correctly; Storm with deep requested gives the named error.
   - size: L
 
-- [ ] M286.P2.T4 — Deep opacity output
+- [x] M286.P2.T4 — Deep opacity output
   - files: `Engine/Nodes/Scene/USDRender.{h,cpp}`, `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Engine/Nodes/Scene/HydraDeepBuffer.h`, `Engine/Nodes/Scene/Utility/UtilityDeepBuffer.cpp`, `Engine/Nodes/Scene/Utility/UtilityRenderPass.cpp`, `Engine/Nodes/Scene/docs/USDRender.md`, `Tests/Scene/USDRender_Test.cpp`
   - approach: unchanged in intent: `deepContent` ("Deep Content": Full / Opacity Only). Opacity Only requests `deep` with an opacity-only channel set recorded in `HydraDeepBuffer` (alpha, Z, ZBack); the bins allocate no colour or AOV slots because P2.T6's slot count comes from the AOV mask, so this task passes an empty mask. A delegate that ignores the flag still works: the host drops the extra channels at conversion. Expose the per-pixel bin float count on `UtilityDeepBuffer` so the test can compare allocations.
   - verify: gtest — Opacity Only gives a `DeepImage` with exactly alpha/Z/ZBack, flattened alpha equals Full's within 1e-4, bin floats per pixel are lower than Full's; DeepMerge holdout with the opacity-only render matches Full's.

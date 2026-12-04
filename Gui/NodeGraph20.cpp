@@ -361,8 +361,7 @@ NodeGraph::checkForSpliceHint()
         }
 
         NodePtr destNode = destGui->getNode();
-        // A Viewer pipe only shows a node, so it is never a place to insert one.
-        if (!destNode || destNode->isEffectViewer()) {
+        if (!destNode) {
             continue;
         }
         EffectInstancePtr destEffect = destNode->getEffectInstance();

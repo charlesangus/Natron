@@ -26,6 +26,7 @@
 #include "UtilityRenderDelegate.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -46,6 +47,7 @@
 #include <pxr/imaging/hd/tokens.h>
 
 #include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 #include "Engine/Nodes/Scene/Utility/UtilityInstancer.h"
 #include "Engine/Nodes/Scene/Utility/UtilityLight.h"
 #include "Engine/Nodes/Scene/Utility/UtilityMaterial.h"
@@ -414,6 +416,38 @@ UtilityRenderParam::frameReport(std::string* device,
 }
 
 void
+UtilityRenderParam::setAovPrimvar(const TfToken& name)
+{
+    const std::lock_guard<std::mutex> l(_aovPrimvarMutex);
+
+    _aovPrimvar = name;
+}
+
+TfToken
+UtilityRenderParam::aovPrimvar() const
+{
+    const std::lock_guard<std::mutex> l(_aovPrimvarMutex);
+
+    return _aovPrimvar;
+}
+
+void
+UtilityRenderParam::setCryptomatteAovs(const TfTokenVector& names)
+{
+    const std::lock_guard<std::mutex> l(_aovPrimvarMutex);
+
+    _cryptomatteAovs = names;
+}
+
+TfTokenVector
+UtilityRenderParam::cryptomatteAovs() const
+{
+    const std::lock_guard<std::mutex> l(_aovPrimvarMutex);
+
+    return _cryptomatteAovs;
+}
+
+void
 UtilityRenderParam::setSampleProgress(std::size_t done,
                                       std::size_t wanted)
 {
@@ -771,17 +805,7 @@ UtilityRenderDelegate::CommitResources(HdChangeTracker* /*tracker*/)
 HdAovDescriptor
 UtilityRenderDelegate::GetDefaultAovDescriptor(const TfToken& name) const
 {
-    if (name == HdAovTokens->color) {
-        return HdAovDescriptor(HdFormatFloat32Vec4, false, VtValue(GfVec4f(0.f)));
-    }
-    if (name == HdAovTokens->depth) {
-        return HdAovDescriptor(HdFormatFloat32, false, VtValue(1.f));
-    }
-    if (name == HdAovTokens->primId || name == HdAovTokens->instanceId) {
-        return HdAovDescriptor(HdFormatInt32, false, VtValue(-1));
-    }
-
-    return HdAovDescriptor();
+    return utilityAovDescriptor(name);
 }
 
 bool
@@ -876,6 +900,8 @@ UtilityRenderDelegate::GetRenderSettingDescriptors() const
         HdRenderSettingDescriptor { "Camera Motion Blur", TfToken(kUtilitySettingCameraMotionBlur), VtValue(true) },
         HdRenderSettingDescriptor { "Transform Motion Blur", TfToken(kUtilitySettingTransformMotionBlur), VtValue(true) },
         HdRenderSettingDescriptor { "Deformation Motion Blur", TfToken(kUtilitySettingDeformationMotionBlur), VtValue(true) },
+        HdRenderSettingDescriptor { "Motion Vector Mode", TfToken(kUtilitySettingMotionVectorMode), VtValue(TfToken(kUtilityMotionVectorsPixelsPerFrame)) },
+        HdRenderSettingDescriptor { "Cryptomatte Depth", TfToken(kUtilitySettingCryptomatteDepth), VtValue(static_cast<int>(kWavefrontDefaultCryptomatteDepth)) },
         HdRenderSettingDescriptor { "Subdivision Level", TfToken(kUtilitySettingSubdivLevel), VtValue(UtilitySubdivRefinement::kDefaultLevel) },
         HdRenderSettingDescriptor { "Max Subdivided Triangles", TfToken(kUtilitySettingMaxSubdivTriangles), VtValue(static_cast<int>(UtilitySubdivRefinement::kDefaultMaxTriangles)) },
         HdRenderSettingDescriptor { "Projection", TfToken(kUtilitySettingProjection), VtValue(TfToken(kUtilityProjectionCamera)) },
@@ -938,6 +964,26 @@ UtilityRenderDelegate::GetRenderStats() const
         motionWarning = "The topology of " + motionWarning + " changes within the shutter, so they do not deform there.";
     }
     dictionary[kUtilityStatMotionWarning] = VtValue(motionWarning);
+
+    const TfTokenVector cryptomatteAovs = _renderParam->cryptomatteAovs();
+
+    if (!cryptomatteAovs.empty()) {
+        const std::array<std::set<std::string>, kUtilityCryptomatteLevels> names = _scene->cryptomatteNames();
+        std::array<VtDictionary, kUtilityCryptomatteLevels> metadata;
+
+        for (const TfToken& name : cryptomatteAovs) {
+            UtilityAov aov = UtilityAov::Color;
+            std::size_t level = 0;
+
+            if (!utilityAovFind(name, &aov) || !utilityCryptomatteLevel(aov, &level)) {
+                continue;
+            }
+            if (metadata[level].empty()) {
+                metadata[level] = utilityCryptomatteMetadata(utilityAovInfo(aov).name, names[level]);
+            }
+            dictionary["aovMetadata:" + name.GetString()] = VtValue(metadata[level]);
+        }
+    }
 
     return dictionary;
 }

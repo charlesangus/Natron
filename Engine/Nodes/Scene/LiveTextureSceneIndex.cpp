@@ -290,7 +290,7 @@ replaceWithMissingColour(HdMaterialNetworkInterface* network,
     for (const TfToken& input : network->GetNodeInputConnectionNames(texture)) {
         network->DeleteNodeInputConnection(texture, input);
     }
-    for (const TfToken& parameter : network->GetNodeParameterNames(texture)) {
+    for (const TfToken& parameter : network->GetAuthoredNodeParameterNames(texture)) {
         network->DeleteNodeParameter(texture, parameter);
     }
     network->SetNodeType(texture, valueType);

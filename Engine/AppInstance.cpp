@@ -2847,7 +2847,7 @@ AppInstance::execOnProjectCreatedCallback()
 bool
 AppInstance::rebindsAppVariable() const
 {
-    return !appPTR->isBackground();
+    return !isBackground();
 }
 
 std::string

@@ -51,7 +51,7 @@
 #include <fcntl.h> // open
 #include <pwd.h> //for getpwuid
 #include <signal.h> // kill
-#include <sys/stat.h> // umask
+#include <sys/stat.h> // fchmod
 #include <sys/syscall.h> // SYS_renameat2
 #include <unistd.h> // link, fsync
 
@@ -1234,6 +1234,29 @@ publishWithoutReplacing(const QByteArray& tmpPath,
     }
 }
 
+// umask() can only be read by setting it, which would race with file creation on other threads.
+mode_t
+currentUmask()
+{
+    mode_t mask = 022;
+    QFile status(QString::fromLatin1("/proc/self/status"));
+    if (status.open(QIODevice::ReadOnly)) {
+        const QList<QByteArray> lines = status.readAll().split('\n');
+        for (int i = 0; i < lines.size(); ++i) {
+            if (lines[i].startsWith("Umask:")) {
+                bool ok = false;
+                const uint value = lines[i].mid(6).trimmed().toUInt(&ok, 8);
+                if (ok) {
+                    mask = value & 0777;
+                }
+                break;
+            }
+        }
+    }
+
+    return mask;
+}
+
 void
 writeNewProjectFile(const QString& filePath,
                     const std::function<void(Serialization::ZipOutput&)>& writeArchive)
@@ -1258,9 +1281,9 @@ writeNewProjectFile(const QString& filePath,
         }
     } cleanup { fd, tmpPath, published };
 
-    const mode_t mask = ::umask(0);
-    ::umask(mask);
-    ::fchmod(fd, 0666 & ~mask);
+    if (::fchmod(fd, 0666 & ~currentUmask()) != 0) {
+        throw std::runtime_error(Project::tr("Failed to set permissions on %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
     FdOutput output(fd);
     writeArchive(output);
     if (::fsync(fd) != 0) {

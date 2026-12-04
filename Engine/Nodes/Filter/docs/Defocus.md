@@ -201,6 +201,44 @@ becomes `a·c / (a + c)` with the cap `c = (r - v)² / (4 (r - t))`, so boosted 
 rolloff, keep their order (the defocus can undo the boost exactly) and taper smoothly to the
 unboosted value at the rolloff. Values at or above the rolloff are left as they are. Gamma 1 and rolloff 0 are the plain linear boost.
 
+**Aperture map and front filter.** Two optional inputs shape the light the lens passes.
+
+- **Aperture** is an image laid over the iris, the way a cut-out or a coloured gel sits in the stop.
+  Its red, green and blue channels are the transmission of each colour, so a coloured map gives
+  each colour its own bokeh; a white map changes nothing and a black one stops all the light. The
+  map's square just contains the iris circle at `apertureMapFit` 1 (a map that is not square is fitted by
+  its longer side and centred); a larger fit shows less of the map and a smaller one more.
+  `irisSize` closes a circular iris in, as a fraction of the glass's radius, and `irisSoftness`
+  fades the transmission inward from its edge, as a fraction of the iris's radius. `rotation` turns the blades and the map together.
+  With no map connected the Iris knobs still apply.
+- **FrontFilter** is a filter, dirt or a matte box in front of the lens. With `frontFilterShape` Image
+  the input's transmission (the mean of its colour channels; white lets light through) is what the filter
+  passes; Round Filter (a clear disc with a soft ring) and Square Mattebox (a clear square) are built
+  in and ignore the input, and Off leaves the bokeh as it is. Image without a connected input is Off.
+  Each position's bokeh sees the filter through the patch of it that its own rays cross at the front
+  element, so dirt, a vignette or a matte box's edge land in the bokeh differently across the frame.
+  `frontFilterSize` is the filter's size relative to the front element's clear diameter, and
+  `frontFilterParallax` how far the patch moves with the position in the frame, which is how far the filter sits in
+  front of the lens (0 gives every position the same patch). `frontFilterAtStop` puts the filter at the
+  aperture stop instead, where every position sees the same patch, shaped like the bokeh, with its size relative to the iris.
+  `frontFilterShading` says how much of the filter's darkening of the field joins the lens's
+  vignetting in the Absolute and Relative Lens Vignetting Modes: 1 is the full falloff and 0 keeps the filter's shape in the bokeh only.
+- **Pupil Phase.** `frontFilterMode` Pupil Phase, with a traced lens and the Image shape, reads the
+  filter as a surface that bends light instead of darkening it. A ray's sensor travel is
+  `phaseStrength` (mm) times the filter's value minus its mean over the iris, so a flat filter bends
+  nothing, whatever its level, and only the variation moves the light: a black to white ramp
+  travels half of `phaseStrength` at the iris edge. The sign flips the direction. Every
+  kernel keeps all its light. With any other lens or shape Pupil Phase changes nothing.
+- **Kernel Type.** Kernel Type Image bypasses the lens, so the Aperture and FrontFilter inputs and
+  their knobs are not used with it; the Kernel input is the bokeh.
+- **Alpha** follows the mean of the three colour transmissions: alpha is coverage, so a
+  red-only map keeps the alpha, shaped like the red kernel.
+- **The all-black error.** An Aperture map that blocks all the light, or a front filter that does, passes
+  the image through unchanged and the node reports an error saying so.
+- **Where it renders.** An Aperture map or an Image front filter that is connected renders on the CPU,
+  as a larger bokeh does; Round Filter and Square Mattebox stay on the GPU. With the inputs disconnected
+  and the shape Off the result is the one without these knobs.
+
 **Which knobs apply.** Under Procedural the traced-lens knobs (`lensCharacter`, `lensColour`,
 `lensClipSoftness`, `clampToLens`, `lensQuality`, `glassVendor`, `abbeOffset`, `useAspheric` and
 the image stages) are disabled. Under Database or From File the procedural aberrations named
@@ -258,8 +296,18 @@ catalogue disperses as those two numbers give.
 | `aspectRatio` | Aspect Ratio | 1 | The bokeh's width over its height; 0.1 to 10 |
 | `kernelType` | Kernel Type | Disc | Disc, Blades (`blades`) or Image (`image`) |
 | `blades` | Blades | 6 | Blades kernel: number of blades, 3 to 16 |
-| `rotation` | Rotation | 0 | Blades kernel: degrees counter-clockwise; at 0 a corner points up |
+| `rotation` | Rotation | 0 | Blades kernel and aperture map: degrees counter-clockwise; at 0 a corner points up |
 | `roundness` | Roundness | 0 | Blades kernel: 0 straight blades to 1 the disc |
+| `apertureMapFit` | Aperture Map Fit | 1 | Aperture map: how large the map is; at 1 its square just contains the iris circle |
+| `irisSize` | Iris Size | 1 | The iris's radius as a fraction of the glass's; below 1 a circular iris closes in |
+| `irisSoftness` | Iris Softness | 0 | Fades transmission inward from the iris's edge, as a fraction of its radius |
+| `frontFilterShape` | Front Filter Shape | Off | Off, Image (the FrontFilter input), Round Filter or Square Mattebox |
+| `frontFilterSize` | Front Filter Size | 1 | The filter's size relative to the front element's clear diameter |
+| `frontFilterAtStop` | Front Filter At Stop | off | The filter sits at the aperture stop instead of on the front element |
+| `frontFilterParallax` | Front Filter Parallax | 0.5 | How far the patch each position sees moves with its place in the frame; 0 the same patch everywhere |
+| `frontFilterShading` | Front Filter Shading | 1 | How much of the filter's darkening of the field joins the lens's vignetting, 0 to 1 |
+| `frontFilterMode` | Front Filter Mode | Transmission | Transmission or Pupil Phase |
+| `phaseStrength` | Phase Strength | 0.2 | Pupil Phase: sensor travel in mm for a filter value one unit above or below its mean over the iris |
 | `kernelChannel` | Kernel Channel | `rgba.A` | Image kernel: the Kernel input's channel that holds the bokeh; a channel it lacks, or None, reads 0 |
 | `catEye` | Cat Eye | 0 | Lens Aberrations, procedural lens: the second aperture's offset at the corners, in bokeh radii, 0 to 1.5 |
 | `catEyeStart` | Cat Eye Start | 0 | Lens Aberrations, procedural lens: how far from the centre the cat-eye begins, 0 at the centre to 1 at the corners; inside it the bokeh stays whole, and the offset grows from 0 there to Cat Eye at the corners |
@@ -317,7 +365,7 @@ catalogue disperses as those two numbers give.
 | `edgeMode` | Edge Mode | Input | What the bokeh reads beyond the image: the Source's own mode (Input), black (Black) or its edge pixels (Stretch) |
 
 The standard channel, mask, mix and unprocessed-channel knobs follow. The inputs are Source, an
-optional Mask and an optional Kernel. Every layer of the source is defocused.
+optional Mask, an optional Kernel, an optional Aperture and an optional FrontFilter. Every layer of the source is defocused.
 
 Notes:
 

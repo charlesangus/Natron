@@ -1269,7 +1269,7 @@ ZDefocus::initializeKnobs()
     KnobDoublePtr rotationKnob = AppManager::createKnob<KnobDouble>(this, tr("Rotation"));
     rotationKnob->setName(kZDefocusParamRotation);
     rotationKnob->setValueRole(eValueRoleRotate);
-    rotationKnob->setHintToolTip(tr("Blades kernel only: the aperture's rotation in degrees, counter-clockwise. At 0 a corner points up."));
+    rotationKnob->setHintToolTip(tr("Turns the iris blades and the Aperture map together, in degrees, counter-clockwise. At 0 a corner points up."));
     rotationKnob->setDisplayMinimum(-180.);
     rotationKnob->setDisplayMaximum(180.);
     rotationKnob->setDefaultValue(0.);

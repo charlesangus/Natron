@@ -2479,6 +2479,118 @@ TEST_F(NativeZDefocusTest, GoldenCreativeTerms)
     }
 }
 
+// The aperture map and the front filter through the 50 mm Double-Gauss at Draft quality, on the grid
+// of point highlights of GoldenCreativeTerms: an RGB map, a dirt image on the front element, the
+// built-in Round Filter and Square Mattebox, and Pupil Phase with a ramp.
+TEST_F(NativeZDefocusTest, GoldenApertureAndFrontFilter)
+{
+    GpuPlacementOffGuard cpuOnly;
+
+    enum class Setup { ApertureMap,
+                       DirtFilter,
+                       Round,
+                       Square,
+                       PupilPhaseRamp };
+    struct Case {
+        std::string name;
+        Setup setup;
+    };
+    const Case cases[] = {
+        { "rgbApertureMap", Setup::ApertureMap },
+        { "dirtFilter", Setup::DirtFilter },
+        { "roundFilter", Setup::Round },
+        { "squareMattebox", Setup::Square },
+        { "pupilPhaseRamp", Setup::PupilPhaseRamp },
+    };
+
+    for (const Case& c : cases) {
+        SCOPED_TRACE(c.name);
+        ProjectPtr project = getApp()->getProject();
+        project->reset(false, true);
+        project->setAutoSetProjectFormatEnabled(true);
+        project->setOrAddProjectFormat(Format(0, 0, kGoldenWidth, kGoldenHeight, "nativeGolden64x48", 1.));
+
+        NodePtr grid = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+        ASSERT_TRUE(bool(grid));
+        ASSERT_TRUE(setKnobValues(grid, kRampParamPoint0, { 0., 0. }));
+        ASSERT_TRUE(setKnobValues(grid, kRampParamPoint1, { 0., (double)kGoldenHeight }));
+        ASSERT_TRUE(setKnobValues(grid, kRampParamColor0, { 0., 0., 0., 5. }));
+        ASSERT_TRUE(setKnobValues(grid, kRampParamColor1, { 0., 0., 0., 40. }));
+        for (int row = 0; row < 3; ++row) {
+            for (int column = 0; column < 3; ++column) {
+                const int x = 8 + column * 24;
+                const int y = 6 + row * 18;
+                NodePtr point = makeConstant(RectI(x, y, x + 2, y + 2), { 4., 4., 4., 0. });
+                setBlackOutside(point, true);
+                NodePtr plus = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
+                ASSERT_TRUE(bool(point) && bool(plus));
+                ASSERT_TRUE(setKnobValue(plus, kNativeMergeParamOperation, std::string("plus")));
+                connectNodes(grid, plus, 0, true);
+                connectNodes(point, plus, 1, true);
+                grid = plus;
+            }
+        }
+
+        NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+        ASSERT_TRUE(bool(zdefocus));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
+        ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+
+        switch (c.setup) {
+        case Setup::ApertureMap: {
+            // Red on the left, blue on the right and a green square in the middle.
+            NodePtr map = makeConstant(RectI(0, 0, 32, 32), { 1., 0.2, 0.2, 1. });
+            map = makeBoxOver(map, RectI(16, 0, 32, 32), { 0.2, 0.2, 1., 1. });
+            map = makeBoxOver(map, RectI(10, 10, 22, 22), { 0.2, 1., 0.2, 1. });
+            ASSERT_TRUE(bool(map));
+            connectNodes(map, zdefocus, kZDefocusInputAperture, true);
+            break;
+        }
+        case Setup::DirtFilter: {
+            // Clear glass with a few smudges of different density and size.
+            NodePtr dirt = makeConstant(RectI(0, 0, 48, 48), { 1., 1., 1., 1. });
+            const struct {
+                int x, y, size;
+                double value;
+            } blobs[] = { { 6, 8, 9, 0.3 }, { 30, 12, 7, 0.5 }, { 18, 28, 10, 0.2 }, { 36, 34, 6, 0.6 }, { 8, 38, 5, 0.4 } };
+            for (const auto& blob : blobs) {
+                dirt = makeBoxOver(dirt, RectI(blob.x, blob.y, blob.x + blob.size, blob.y + blob.size), { blob.value, blob.value, blob.value, 1. });
+            }
+            ASSERT_TRUE(bool(dirt));
+            ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("image")));
+            connectNodes(dirt, zdefocus, kZDefocusInputFrontFilter, true);
+            break;
+        }
+        case Setup::Round:
+            ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("round")));
+            ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterSize, { 0.5 }));
+            ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterParallax, { 1. }));
+            break;
+        case Setup::Square:
+            ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("square")));
+            ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterSize, { 0.5 }));
+            ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterParallax, { 1. }));
+            break;
+        case Setup::PupilPhaseRamp: {
+            NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+            ASSERT_TRUE(bool(ramp));
+            ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint0, { 0., 0. }));
+            ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint1, { (double)kGoldenWidth, 0. }));
+            ASSERT_TRUE(setKnobValues(ramp, kRampParamColor0, { 0., 0., 0., 1. }));
+            ASSERT_TRUE(setKnobValues(ramp, kRampParamColor1, { 1., 1., 1., 1. }));
+            ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("image")));
+            ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterMode, std::string("pupilPhase")));
+            ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterPhaseStrength, { 1. }));
+            connectNodes(ramp, zdefocus, kZDefocusInputFrontFilter, true);
+            break;
+        }
+        }
+
+        checkGolden(zdefocus, "ZDefocus", "ZDefocus_apertureFilter_" + c.name + "_rgba_s1", 0);
+        EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    }
+}
+
 // The 2x anamorphic fixture lens on a 3 x 3 grid of points at one depth, on a desqueezed plate,
 // so each point's bokeh shows the 2D field table.
 TEST_F(NativeZDefocusTest, GoldenAnamorphicLens)

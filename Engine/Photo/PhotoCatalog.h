@@ -181,6 +181,10 @@ public:
     /// meanwhile.
     std::string rescan(const std::vector<std::string>& folders, RescanResult* result = nullptr);
 
+    /// rescan() for a caller that reserved the catalog beforehand; the lease is released before
+    /// the change notification.
+    std::string rescan(const std::vector<std::string>& folders, RescanResult* result, ImportLease& lease);
+
     /// Re-points oldPath and its subfolders in the catalog to newPath, for a folder moved or
     /// renamed on disk, and clears missing on their images. Refused, changing nothing, unless
     /// every image row of every affected folder (missing or not) has a file of the same name in

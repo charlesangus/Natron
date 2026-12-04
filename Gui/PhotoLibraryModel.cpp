@@ -635,7 +635,9 @@ PhotoLibraryModel::onDecoded(std::int64_t imageId, std::uint64_t generation, con
     } else {
         if (_catalog) {
             const std::string error = _catalog->storeThumbnail(imageId, 0, kThumbnailLongEdge, sourceKey.toStdString(), std::string(jpeg.constData(), static_cast<size_t>(jpeg.size())));
-            if (!error.empty() && error != PhotoCatalog::busyError()) {
+            if (error.empty()) {
+                _cacheUnusable.remove(imageId);
+            } else if (error != PhotoCatalog::busyError()) {
                 _lastError = QString::fromStdString(error);
             }
         }

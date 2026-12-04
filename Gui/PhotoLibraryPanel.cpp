@@ -320,7 +320,8 @@ struct PhotoLibraryPanel::Implementation {
     void showError(const QString& text);
     bool askCatalogPath(bool create, QString* path);
     void rememberCatalog(const QString& path);
-    void startJob(const QString& label, bool cancellable, const std::function<JobResult(const std::shared_ptr<JobShared>&)>& work);
+    using JobWork = std::function<JobResult(const std::shared_ptr<JobShared>&, PhotoCatalog::ImportLease&)>;
+    void startJob(const QString& label, bool cancellable, const JobWork& work);
     void finishJob();
     void pollJob();
     void selection(std::vector<std::int64_t>* imageIds, std::vector<std::int64_t>* takeIds) const;
@@ -811,8 +812,15 @@ PhotoLibraryPanel::Implementation::runSidecar(bool write)
 }
 
 void
-PhotoLibraryPanel::Implementation::startJob(const QString& label, bool cancellable, const std::function<JobResult(const std::shared_ptr<JobShared>&)>& work)
+PhotoLibraryPanel::Implementation::startJob(const QString& label, bool cancellable, const JobWork& work)
 {
+    // Reserved here, before the worker is queued, so a GUI-thread catalog call cannot slip in first.
+    std::shared_ptr<PhotoCatalog::ImportLease> lease = std::make_shared<PhotoCatalog::ImportLease>(*catalog);
+    if (!lease->ok()) {
+        showError(fromStd(PhotoCatalog::busyError()));
+
+        return;
+    }
     shared = std::make_shared<JobShared>();
     shared->text = label;
     progress->setRange(0, 0);
@@ -821,7 +829,12 @@ PhotoLibraryPanel::Implementation::startJob(const QString& label, bool cancellab
     cancel->setVisible(cancellable);
     showMessage(label);
     std::shared_ptr<JobShared> job = shared;
-    watcher->setFuture(QtConcurrent::run([work, job]() { return work(job); }));
+    watcher->setFuture(QtConcurrent::run([work, job, lease]() {
+        const JobResult result = work(job, *lease);
+        lease->release();
+
+        return result;
+    }));
     pollTimer->start();
     updateState();
 }
@@ -978,9 +991,9 @@ PhotoLibraryPanel::importPhotos()
     }
     const PhotoImportOptions options = dialog.options();
     PhotoCatalog* catalog = _imp->catalog.get();
-    _imp->startJob(tr("Importing photos..."), true, [catalog, options](const std::shared_ptr<JobShared>& shared) {
+    _imp->startJob(tr("Importing photos..."), true, [catalog, options](const std::shared_ptr<JobShared>& shared, PhotoCatalog::ImportLease&) {
         PhotoImport importer(*catalog, options);
-        const PhotoImportResult result = importer.run([&shared](const PhotoImportProgress& progress) {
+        const PhotoImportResult result = importer.runLeased([&shared](const PhotoImportProgress& progress) {
             std::lock_guard<std::mutex> lock(shared->mutex);
             shared->done = progress.done;
             shared->total = progress.total;
@@ -1015,10 +1028,10 @@ PhotoLibraryPanel::rescan()
         }
     }
     PhotoCatalog* catalog = _imp->catalog.get();
-    _imp->startJob(tr("Rescanning..."), false, [catalog, roots](const std::shared_ptr<JobShared>&) {
+    _imp->startJob(tr("Rescanning..."), false, [catalog, roots](const std::shared_ptr<JobShared>&, PhotoCatalog::ImportLease& lease) {
         PhotoCatalog::RescanResult result;
         JobResult out;
-        out.error = fromStd(catalog->rescan(roots, &result));
+        out.error = fromStd(catalog->rescan(roots, &result, lease));
         out.summary = QObject::tr("Rescan: %1 added, %2 missing, %3 restored, %4 with a newer sidecar")
                           .arg(result.added)
                           .arg(result.markedMissing)

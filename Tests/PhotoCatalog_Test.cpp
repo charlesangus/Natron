@@ -1291,3 +1291,17 @@ TEST_F(PhotoCatalogReadTest, ReadsAreRefusedWhileAnImportHoldsTheCatalog)
     bool found = false;
     EXPECT_EQ(PhotoCatalog::busyError(), _catalog.thumbnail(1, 0, 512, &data, &found));
 }
+
+TEST_F(PhotoCatalogReadTest, ReservedLeaseLetsARescanRunWhileOtherCallsAreRefused)
+{
+    PhotoCatalog::ImportLease lease(_catalog);
+    ASSERT_TRUE(lease.ok());
+    std::vector<PhotoCatalog::FolderRow> folders;
+    EXPECT_EQ(PhotoCatalog::busyError(), _catalog.listFolders(&folders));
+    EXPECT_EQ(PhotoCatalog::busyError(), _catalog.rescan({ (_dir / "a").string() }));
+
+    PhotoCatalog::RescanResult result;
+    EXPECT_EQ("", _catalog.rescan({ (_dir / "a").string() }, &result, lease));
+    lease.release();
+    EXPECT_EQ("", _catalog.listFolders(&folders));
+}

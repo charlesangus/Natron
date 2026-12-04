@@ -1048,10 +1048,22 @@ joinPath(const std::string& folder, const std::string& filename)
 std::string
 PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* result)
 {
+    Lease lease(*this);
+    if (!lease.ok()) {
+        if (result) {
+            *result = RescanResult();
+        }
+        return std::string(kCatalogBusyText);
+    }
+    return rescan(folders, result, lease);
+}
+
+std::string
+PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* result, ImportLease& lease)
+{
     RescanResult local;
     RescanResult& out = result ? *result : local;
     out = RescanResult();
-    Lease lease(*this);
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
     }

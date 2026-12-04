@@ -3579,10 +3579,10 @@ TEST_F(USDRenderDeepTest, OpacityOnlyBinsHoldNoColourFloats)
     UtilityDeepFilm fullFilm(fullBuffer, flat, std::string(), fullSettings);
     UtilityDeepFilm opacityFilm(opacityBuffer, flat, std::string(), opacitySettings);
 
-    const std::size_t slots = fullSettings.workingSamples;
+    const std::size_t slotCount = fullSettings.workingSamples;
 
-    EXPECT_EQ(std::size_t(kKernelDeepHeaderFloats) + slots * (kKernelDeepBaseFloats + kKernelDeepColorFloats), fullBuffer.binFloatsPerPixel());
-    EXPECT_EQ(std::size_t(kKernelDeepHeaderFloats) + slots * kKernelDeepBaseFloats, opacityBuffer.binFloatsPerPixel());
+    EXPECT_EQ(std::size_t(kKernelDeepHeaderFloats) + slotCount * (kKernelDeepBaseFloats + kKernelDeepColorFloats), fullBuffer.binFloatsPerPixel());
+    EXPECT_EQ(std::size_t(kKernelDeepHeaderFloats) + slotCount * kKernelDeepBaseFloats, opacityBuffer.binFloatsPerPixel());
     EXPECT_TRUE(fullFilm.aovs().has(UtilityAov::Color));
     EXPECT_FALSE(opacityFilm.aovs().has(UtilityAov::Color));
 }

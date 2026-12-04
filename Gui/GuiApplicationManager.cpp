@@ -1482,7 +1482,7 @@ makePluginGroupIcons(const PluginGroupNode& node,
     const QString iconPath = node.getIconPath().isEmpty() ? usdSubmenuIconPath(node) : node.getIconPath();
 
     if (!iconPath.isEmpty() && QFile::exists(iconPath)) {
-        int menuSize = TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
+        int menuSize = TO_DPIX(NATRON_TOOL_BUTTON_ICON_SIZE);
         int toolButtonSize = !node.hasParent() ? TO_DPIX(NATRON_TOOL_BUTTON_ICON_SIZE) : TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
         if (ThemedIcon::isSvgPath(iconPath)) {
             // A built-in plugin (e.g. RotoPaint) pointed at a vendored glyph gets the
@@ -2012,6 +2012,7 @@ GuiApplicationManagerPrivate::populateNodesMenuGroup(QMenu* parent,
         QIcon menuIcon, toolButtonIcon;
         makePluginGroupIcons(group, &menuIcon, &toolButtonIcon);
         menu = new Menu(parent);
+        menu->setProperty(kNodesMenuPropNodeMenu, true);
         // "/" would nest a submenu in a grouping string, so the I/O segment is spelled IO and only its title shows the slash.
         const bool isUsdIo = group.getLabel() == QString::fromUtf8("IO") && group.hasParent() && !group.getParent()->hasParent() && group.getParent()->getLabel() == QString::fromUtf8(PLUGIN_GROUP_USD);
         menu->setTitle(escapedMenuText(isUsdIo ? QString::fromUtf8("I/O") : group.getLabel()));
@@ -2138,6 +2139,7 @@ GuiApplicationManager::rebuildNodesMenu()
     if (!_imp->nodesMenu) {
         _imp->nodesMenu = new Menu(NULL);
         _imp->nodesMenu->setObjectName(QString::fromUtf8(kNodesMenuObjectName));
+        _imp->nodesMenu->setProperty(kNodesMenuPropNodeMenu, true);
         // As in the node graph, colours follow saved settings rather than settingChanged(), so a
         // discarded Preferences edit never shows.
         QObject::connect(getCurrentSettings().get(), &Settings::settingsSaved, this, [this]() {

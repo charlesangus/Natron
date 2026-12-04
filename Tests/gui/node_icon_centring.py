@@ -4,7 +4,8 @@ Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/node_icon_c
 
 Asserts:
   - the bounding-box centre of the opaque pixels (alpha > 8) of the Filter toolbar button's icon is within 1 px of the icon rect's centre;
-  - the same holds for the Blur entry's icon in the Filter menu.
+  - the same holds for the Blur entry's icon in the Filter menu;
+  - the Blur icon is drawn at least MIN_MENU_ICON_PX wide and tall in the open Filter menu, and the gap between the icon's visible right edge and the start of the text is at most MAX_ICON_TEXT_GAP_PX (measured on a grab of the menu).
 
 Shots: node-icon-centring-toolbar.png (the toolbox), node-icon-centring-filter-menu.png (the Filter menu open).
 """
@@ -19,6 +20,10 @@ SETTLE_MS = 500
 WATCHDOG_S = 120
 TOLERANCE_PX = 1.0
 ALPHA_THRESHOLD = 8
+MIN_MENU_ICON_PX = 20
+MAX_ICON_TEXT_GAP_PX = 12
+COLOUR_DELTA = 40
+GAP_RUN_PX = 3
 
 PROP_OWNED = "natronPluginOwned"
 PROP_GROUPING = "natronGrouping"
@@ -82,6 +87,20 @@ try:
                   "%s icon bounding-box centre is within %g px of the icon rect centre (offset %.2f, %.2f)" %
                   (label, TOLERANCE_PX, off[0], off[1]))
 
+    def row_columns(image, rect):
+        # Columns of the row holding something other than the menu background (sampled at the row's right edge).
+        bg = image.pixelColor(rect.right() - 2, rect.center().y())
+        cols = []
+        for x in range(rect.left() + 1, rect.right() - 1):
+            hit = False
+            for y in range(rect.top() + 2, rect.bottom() - 1):
+                c = image.pixelColor(x, y)
+                if (abs(c.red() - bg.red()) + abs(c.green() - bg.green()) + abs(c.blue() - bg.blue())) > COLOUR_DELTA:
+                    hit = True
+                    break
+            cols.append(hit)
+        return [rect.left() + 1 + i for i, h in enumerate(cols) if h]
+
     def steps():
         ok = yield ("until", graph_up, STARTUP_TIMEOUT_S)
         require(ok, "the main window and its node graph are up")
@@ -113,6 +132,32 @@ try:
         yield ("sleep", SETTLE_MS)
         check(menu.isVisible(), "the Filter menu opens from its button")
         gt.shot("node-icon-centring-filter-menu.png")
+
+        gt.section("Blur icon size and gap in the open menu")
+        sizes = blur.icon().availableSizes()
+        drawn = max([sz.width() for sz in sizes] or [0])
+        check(drawn >= MIN_MENU_ICON_PX and menu_icon_size >= MIN_MENU_ICON_PX,
+              "the Blur menu icon is drawn at least %d px (pixmap %d, style icon size %d)" %
+              (MIN_MENU_ICON_PX, drawn, menu_icon_size))
+        image = menu.grab().toImage()
+        image.save(os.path.join(gt.OUT, "node-icon-centring-filter-menu-grab.png"))
+        rect = menu.actionGeometry(blur)
+        cols = row_columns(image, rect)
+        require(len(cols) > 0, "the Blur row has visible content")
+        icon_right = cols[0]
+        text_start = None
+        for prev, cur in zip(cols, cols[1:]):
+            icon_right = prev
+            if cur - prev > GAP_RUN_PX:
+                text_start = cur
+                break
+        require(text_start is not None, "the Blur row has an icon followed by text")
+        gap = text_start - icon_right - 1
+        check(gap <= MAX_ICON_TEXT_GAP_PX,
+              "the gap between the Blur icon's right edge and its text is at most %d px (%d px)" %
+              (MAX_ICON_TEXT_GAP_PX, gap))
+        check(cols[0] - rect.left() <= MAX_ICON_TEXT_GAP_PX,
+              "the Blur icon sits close to the menu's left edge (%d px)" % (cols[0] - rect.left()))
         menu.close()
         popup = QApplication.activePopupWidget()
         if isinstance(popup, QMenu):

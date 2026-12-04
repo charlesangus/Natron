@@ -2680,7 +2680,7 @@ AppInstance::declareCurrentAppVariable_Python()
     std::stringstream ss;
 
     ss << "app" << _imp->_appID + 1 << " = " << NATRON_ENGINE_PYTHON_MODULE_NAME << ".natron.getInstance(" << _imp->_appID << ") \n";
-    if (appPTR->isBackground()) {
+    if (appPTR->isBackground() && _imp->_appID == 0) {
         ss << "app = app1\n";
     }
     std::string script = ss.str();
@@ -2847,7 +2847,7 @@ AppInstance::execOnProjectCreatedCallback()
 std::string
 AppInstance::getAppIDString() const
 {
-    if ( appPTR->isBackground() ) {
+    if (appPTR->isBackground() && (getAppID() == 0)) {
         return "app";
     } else {
         QString appID =  QString( QString::fromUtf8("app%1") ).arg(getAppID() + 1);

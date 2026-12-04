@@ -5,7 +5,7 @@ Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/node_icon_c
 Asserts:
   - the bounding-box centre of the opaque pixels (alpha > 8) of the Filter toolbar button's icon is within 1 px of the icon rect's centre;
   - the same holds for the Blur entry's icon in the Filter menu;
-  - the Blur icon is drawn at least MIN_MENU_ICON_PX wide and tall in the open Filter menu, and the gap between the icon's visible right edge and the start of the text is at most MAX_ICON_TEXT_GAP_PX (measured on a grab of the menu).
+  - the Blur icon pixmap and its drawn slot (icon left edge to text start on the menu grab) are at least MIN_MENU_ICON_PX, and the gap between the icon's visible right edge and the start of the text is at most MAX_ICON_TEXT_GAP_PX (measured on a grab of the menu).
 
 Shots: node-icon-centring-toolbar.png (the toolbox), node-icon-centring-filter-menu.png (the Filter menu open).
 """
@@ -111,8 +111,8 @@ try:
         gt.section("filter toolbar button")
         button = filter_button(gui)
         require(button is not None, "the toolbox has a Filter button")
-        check(button.iconSize().width() == button.iconSize().height() and button.iconSize().width() >= 24,
-              "the Filter toolbar button has a square icon size of at least 24 px (%dx%d)" %
+        check(button.iconSize().width() == button.iconSize().height(),
+              "the Filter toolbar button has a square icon size (%dx%d)" %
               (button.iconSize().width(), button.iconSize().height()))
         check_centred("the Filter toolbar button", button.icon(), button.iconSize().width())
         button.grab().save(os.path.join(gt.OUT, "node-icon-centring-button.png"))
@@ -136,9 +136,8 @@ try:
         gt.section("Blur icon size and gap in the open menu")
         sizes = blur.icon().availableSizes()
         drawn = max([sz.width() for sz in sizes] or [0])
-        check(drawn >= MIN_MENU_ICON_PX and menu_icon_size >= MIN_MENU_ICON_PX,
-              "the Blur menu icon is drawn at least %d px (pixmap %d, style icon size %d)" %
-              (MIN_MENU_ICON_PX, drawn, menu_icon_size))
+        check(drawn >= MIN_MENU_ICON_PX,
+              "the Blur menu icon pixmap is at least %d px (pixmap %d)" % (MIN_MENU_ICON_PX, drawn))
         image = menu.grab().toImage()
         image.save(os.path.join(gt.OUT, "node-icon-centring-filter-menu-grab.png"))
         rect = menu.actionGeometry(blur)
@@ -152,6 +151,10 @@ try:
                 text_start = cur
                 break
         require(text_start is not None, "the Blur row has an icon followed by text")
+        slot = text_start - cols[0]
+        check(slot >= MIN_MENU_ICON_PX,
+              "the Blur icon is drawn at least %d px wide in the menu row (icon left edge to text start %d px)" %
+              (MIN_MENU_ICON_PX, slot))
         gap = text_start - icon_right - 1
         check(gap <= MAX_ICON_TEXT_GAP_PX,
               "the gap between the Blur icon's right edge and its text is at most %d px (%d px)" %

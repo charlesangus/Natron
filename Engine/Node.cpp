@@ -995,6 +995,12 @@ Node::getStoredBaseContentHash() const
 }
 
 bool
+Node::isHashComputeInProgress()
+{
+    return hashComputeDepth > 0;
+}
+
+bool
 Node::getHashValueIfUpToDate(U64* hash) const
 {
     if (hashComputeDepth == 0) {

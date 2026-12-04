@@ -131,6 +131,10 @@ std::atomic<U64> gHashedMetadataSourcesGeneration { 1 };
 std::atomic<U64> gExpressionFunctionsGeneration { 1 };
 std::atomic<U64> gExpressionFunctionsResolved { 0 };
 std::atomic<U64> gExpressionScriptsRun { 0 };
+std::atomic<U64> gExpressionEvaluations { 0 };
+std::atomic<U64> gExpressionResultStoresDroppedByGeneration { 0 };
+std::atomic<U64> gExpressionResultStoresDroppedByBindings { 0 };
+std::atomic<U64> gExpressionResultClears { 0 };
 } // anon namespace
 
 using std::make_pair; using std::pair;
@@ -453,7 +457,6 @@ struct Expr
     std::string originalExpression; //< the one input by the user
     std::string exprInvalid;
     bool hasRet;
-
     ///The list of pair<knob, dimension> dpendencies for an expression
     std::list<std::pair<KnobIWPtr, int> > dependencies;
 
@@ -4262,6 +4265,7 @@ KnobHelper::setExpressionInternal(int dimension,
         }
     }
 
+    onExpressionReplaced(dimension);
 
     //Notify the expr. has changed
     expressionChanged(dimension);
@@ -4388,6 +4392,276 @@ KnobHelper::isExpressionUsingRetVariable(int dimension) const
     return _imp->expressions[dimension].hasRet;
 }
 
+// The end of the identifier starting at begin in str, all of it code.
+static std::size_t
+identifierEnd(const std::string& str,
+              const std::vector<bool>& code,
+              std::size_t begin,
+              std::size_t end)
+{
+    std::size_t i = begin;
+
+    while ((i < end) && code[i] && isIdentifierCharacter(str[i])) {
+        ++i;
+    }
+
+    return i;
+}
+
+static std::size_t
+skipBlanks(const std::string& str,
+           const std::vector<bool>& code,
+           std::size_t begin,
+           std::size_t end)
+{
+    std::size_t i = begin;
+
+    while ((i < end) && code[i] && std::isblank((unsigned char)str[i])) {
+        ++i;
+    }
+
+    return i;
+}
+
+// Whether expression gives one value at every time given that every knob it reads does: its code
+// names only numbers, operators, a few pure functions and value reads, written
+// <owner>.<knob>.get() or <owner>.<knob>.getValue(<dimension>), of the knobs knobNames and the
+// nodes ownerNames. Anything else, a call or name outside these, may read the time or have side
+// effects, and makes it dependent.
+static bool
+isExpressionCodeTimeIndependent(const std::string& expression,
+                                bool hasRet,
+                                const std::set<std::string>& knobNames,
+                                const std::set<std::string>& ownerNames)
+{
+    static const std::set<std::string> kPureNames = {
+        "abs", "min", "max", "pow", "sqrt", "sin", "cos",
+        "and", "or", "not", "if", "else", "True", "False", "None"
+    };
+    static const std::set<std::string> kComponentNames = { "x", "y", "z", "w", "r", "g", "b", "a" };
+    static const std::string kPunctuation("+-*/%()[],<>=!&|^~");
+
+    const std::vector<bool> code = pythonCodeMask(expression);
+    std::size_t begin = 0;
+    std::size_t end = expression.size();
+
+    if (hasRet) {
+        // One statement, on one line: ret = <expression>.
+        std::size_t statementBegin = std::string::npos;
+        std::size_t lineBegin = 0;
+        while (lineBegin < expression.size()) {
+            std::size_t lineEnd = expression.find('\n', lineBegin);
+            if (lineEnd == std::string::npos) {
+                lineEnd = expression.size();
+            }
+            for (std::size_t i = lineBegin; i < lineEnd; ++i) {
+                if (code[i] && !std::isspace((unsigned char)expression[i])) {
+                    if (statementBegin != std::string::npos) {
+                        return false;
+                    }
+                    statementBegin = i;
+                    end = lineEnd;
+                    break;
+                }
+            }
+            lineBegin = lineEnd + 1;
+        }
+        if (statementBegin == std::string::npos) {
+            return false;
+        }
+        const std::size_t nameEnd = identifierEnd(expression, code, statementBegin, end);
+        if (expression.compare(statementBegin, nameEnd - statementBegin, "ret") != 0) {
+            return false;
+        }
+        const std::size_t equal = skipBlanks(expression, code, nameEnd, end);
+        if ((equal >= end) || (expression[equal] != '=') || ((equal + 1 < end) && (expression[equal + 1] == '='))) {
+            return false;
+        }
+        begin = equal + 1;
+    }
+
+    // Whether the last token closed a value read, whose components may be named.
+    bool afterRead = false;
+    std::size_t i = begin;
+    while (i < end) {
+        const char c = expression[i];
+        if (!code[i]) {
+            while ((i < end) && !code[i]) {
+                ++i;
+            }
+            afterRead = false;
+            continue;
+        }
+        if (std::isspace((unsigned char)c)) {
+            ++i;
+            continue;
+        }
+        if (std::isdigit((unsigned char)c) || ((c == '.') && (i + 1 < end) && std::isdigit((unsigned char)expression[i + 1]))) {
+            while ((i < end) && (std::isdigit((unsigned char)expression[i]) || (expression[i] == '.'))) {
+                ++i;
+            }
+            if ((i < end) && ((expression[i] == 'e') || (expression[i] == 'E'))) {
+                ++i;
+                if ((i < end) && ((expression[i] == '+') || (expression[i] == '-'))) {
+                    ++i;
+                }
+                while ((i < end) && std::isdigit((unsigned char)expression[i])) {
+                    ++i;
+                }
+            }
+            if ((i < end) && ((expression[i] == 'j') || (expression[i] == 'J'))) {
+                ++i;
+            }
+            // An attribute of a number, as in 1..__class__, reaches past arithmetic.
+            if ((i < end) && code[i] && (isIdentifierCharacter(expression[i]) || (expression[i] == '.'))) {
+                return false;
+            }
+            afterRead = false;
+            continue;
+        }
+        if (c == '.') {
+            if (!afterRead) {
+                return false;
+            }
+            const std::size_t nameEnd = identifierEnd(expression, code, i + 1, end);
+            if (kComponentNames.count(expression.substr(i + 1, nameEnd - i - 1)) == 0) {
+                return false;
+            }
+            i = nameEnd;
+            if ((i < end) && code[i] && ((expression[i] == '(') || (expression[i] == '.'))) {
+                return false;
+            }
+            afterRead = false;
+            continue;
+        }
+        if (std::isalpha((unsigned char)c) || (c == '_')) {
+            std::vector<std::string> chain;
+            std::size_t j = i;
+            for (;;) {
+                const std::size_t nameEnd = identifierEnd(expression, code, j, end);
+                if (nameEnd == j) {
+                    return false;
+                }
+                chain.push_back(expression.substr(j, nameEnd - j));
+                j = nameEnd;
+                if ((j < end) && code[j] && (expression[j] == '.')) {
+                    ++j;
+                    continue;
+                }
+                break;
+            }
+            i = j;
+            afterRead = false;
+            if (chain.size() == 1) {
+                // The prefix of a string literal other than an f-string, whose fields are code.
+                if ((i < end) && ((expression[i] == '\'') || (expression[i] == '"')) && (chain[0].size() <= 2) && (chain[0].find_first_not_of("rRbBuU") == std::string::npos)) {
+                    continue;
+                }
+                if (kPureNames.count(chain[0]) == 0) {
+                    return false;
+                }
+                continue;
+            }
+            if ((chain.size() != 3) || ((chain[2] != "get") && (chain[2] != "getValue"))) {
+                return false;
+            }
+            if ((chain[0] != "thisNode") && (chain[0] != "thisGroup") && (ownerNames.count(chain[0]) == 0)) {
+                return false;
+            }
+            if (knobNames.count(chain[1]) == 0) {
+                return false;
+            }
+            i = skipBlanks(expression, code, i, end);
+            if ((i >= end) || (expression[i] != '(')) {
+                return false;
+            }
+            i = skipBlanks(expression, code, i + 1, end);
+            if (chain[2] == "getValue") {
+                while ((i < end) && code[i] && std::isdigit((unsigned char)expression[i])) {
+                    ++i;
+                }
+                i = skipBlanks(expression, code, i, end);
+            }
+            if ((i >= end) || !code[i] || (expression[i] != ')')) {
+                return false;
+            }
+            ++i;
+            afterRead = true;
+            continue;
+        }
+        if (kPunctuation.find(c) == std::string::npos) {
+            return false;
+        }
+        afterRead = false;
+        ++i;
+    }
+
+    return true;
+} // isExpressionCodeTimeIndependent
+
+// Whether knob reads the same value at every time: nothing animates it or makes it read anything
+// but itself.
+static bool
+isKnobValueTimeIndependent(const KnobIPtr& knob)
+{
+    KnobHelper* helper = dynamic_cast<KnobHelper*>(knob.get());
+    if (!helper || helper->hasDrivers()) {
+        return false;
+    }
+    bool hasExpression;
+    bool readsOutsideKnob;
+    helper->getContentHashDependencies(&hasExpression, &readsOutsideKnob);
+    if (hasExpression || readsOutsideKnob) {
+        return false;
+    }
+    for (int i = 0; i < helper->getDimension(); ++i) {
+        if (helper->isAnimated(i, ViewSpec::all())) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+KnobHelper::computeExpressionTimeIndependence(int dimension) const
+{
+    if ((dimension < 0) || (dimension >= _imp->dimension)) {
+        return false;
+    }
+    std::string expression;
+    bool hasRet;
+    bool usable;
+    std::list<std::pair<KnobIWPtr, int>> dependencies;
+    {
+        QMutexLocker k(&_imp->expressionMutex);
+        const Expr& e = _imp->expressions[dimension];
+        expression = e.originalExpression;
+        hasRet = e.hasRet;
+        usable = !expression.empty() && e.exprInvalid.empty() && e.metadataCycle.empty() && e.metadataDependencies.empty() && e.missingNodes.empty();
+        dependencies = e.dependencies;
+    }
+
+    // Each knob is looked at with none of this knob's locks held.
+    bool independent = usable;
+    std::set<std::string> knobNames;
+    std::set<std::string> ownerNames;
+    for (std::list<std::pair<KnobIWPtr, int>>::const_iterator it = dependencies.begin(); independent && (it != dependencies.end()); ++it) {
+        const KnobIPtr knob = it->first.lock();
+        if (!knob || (knob.get() == this) || !isKnobValueTimeIndependent(knob)) {
+            independent = false;
+            break;
+        }
+        knobNames.insert(knob->getName());
+        EffectInstance* owner = dynamic_cast<EffectInstance*>(knob->getHolder());
+        if (owner) {
+            ownerNames.insert(owner->getScriptName_mt_safe());
+        }
+    }
+
+    return independent && isExpressionCodeTimeIndependent(expression, hasRet, knobNames, ownerNames);
+} // KnobHelper::computeExpressionTimeIndependence
+
 bool
 KnobHelper::getExpressionDependencies(int dimension,
                                       std::list<std::pair<KnobIWPtr, int> >& dependencies) const
@@ -4433,7 +4707,7 @@ KnobHelper::addMetadataDependency(int dimension,
         }
         dependencies.push_back(node);
     }
-    gExpressionMetadataDependencies.fetch_add(1);
+    gExpressionMetadataDependencies.fetch_add(1, std::memory_order_relaxed);
     moveHashedMetadataSourcesGeneration();
     // A render-hashed knob's own node drops its expression results on every hash change, which is
     // whenever its metadata can change but for Node::onMetadataChangedUnderSameHash(), which looks
@@ -4458,7 +4732,7 @@ KnobHelper::getHashedMetadataSourcesGeneration()
 void
 KnobHelper::moveHashedMetadataSourcesGeneration()
 {
-    gHashedMetadataSourcesGeneration.fetch_add(1);
+    gHashedMetadataSourcesGeneration.fetch_add(1, std::memory_order_relaxed);
 }
 
 void
@@ -4505,7 +4779,7 @@ KnobHelper::restoreExpressionFunctions()
 void
 KnobHelper::moveExpressionFunctionsGeneration()
 {
-    gExpressionFunctionsGeneration.fetch_add(1);
+    gExpressionFunctionsGeneration.fetch_add(1, std::memory_order_relaxed);
 }
 
 U64
@@ -4518,6 +4792,54 @@ U64
 KnobHelper::getExpressionScriptsRunCount()
 {
     return gExpressionScriptsRun.load();
+}
+
+U64
+KnobHelper::getExpressionEvaluationCount()
+{
+    return gExpressionEvaluations.load();
+}
+
+U64
+KnobHelper::getExpressionResultStoresDroppedByGeneration()
+{
+    return gExpressionResultStoresDroppedByGeneration.load();
+}
+
+U64
+KnobHelper::getExpressionResultStoresDroppedByBindings()
+{
+    return gExpressionResultStoresDroppedByBindings.load();
+}
+
+U64
+KnobHelper::getExpressionResultClears()
+{
+    return gExpressionResultClears.load();
+}
+
+void
+KnobHelper::noteExpressionResultStoreDropped(bool byBindings)
+{
+    (byBindings ? gExpressionResultStoresDroppedByBindings : gExpressionResultStoresDroppedByGeneration).fetch_add(1, std::memory_order_relaxed);
+}
+
+void
+KnobHelper::noteExpressionResultsCleared()
+{
+    gExpressionResultClears.fetch_add(1, std::memory_order_relaxed);
+}
+
+void
+KnobHelper::settleHolderHash() const
+{
+    if (Node::isHashComputeInProgress()) {
+        return;
+    }
+    const EffectInstance* effect = dynamic_cast<const EffectInstance*>(getHolder());
+    if (effect) {
+        (void)effect->getHash();
+    }
 }
 
 void
@@ -4816,6 +5138,7 @@ KnobHelper::clearExpression(int dimension,
     removeExpressionDependencies(dimension, NULL);
     if (hadExpression) {
         moveHashedMetadataSourcesGeneration();
+        onExpressionReplaced(dimension);
     }
 
     if (clearResults) {
@@ -4910,6 +5233,7 @@ KnobHelper::executeExpression(double time,
                               PyObject** ret,
                               std::string* error) const
 {
+    gExpressionEvaluations.fetch_add(1, std::memory_order_relaxed);
     std::string expr;
     PyObject* function = 0;
     bool resolve = false;
@@ -4945,7 +5269,7 @@ KnobHelper::executeExpression(double time,
 
     if (resolve) {
         function = resolveExpressionFunction(expr);
-        gExpressionFunctionsResolved.fetch_add(1);
+        gExpressionFunctionsResolved.fetch_add(1, std::memory_order_relaxed);
         Py_XINCREF(function);
         functionRef.reset(function);
         PyObject* previous = function;
@@ -4990,7 +5314,7 @@ KnobHelper::executeExpression(double time,
         return true;
     }
 
-    gExpressionScriptsRun.fetch_add(1);
+    gExpressionScriptsRun.fetch_add(1, std::memory_order_relaxed);
     std::stringstream ss;
 
     ss << expr << '(' << time << ", " << view << ")\n";
@@ -6305,6 +6629,7 @@ KnobHelper::refreshListenersAfterValueChange(ViewSpec view,
         return;
     }
 
+    // The clear resets each classification: the next read classifies against the knobs' current animation.
     for (std::size_t r = 1; r < refreshes.size(); ++r) {
         for (int i = 0; i < refreshes[r].helper->getDimension(); ++i) {
             refreshes[r].helper->clearExpressionsResults(i);

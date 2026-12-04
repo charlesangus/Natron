@@ -393,6 +393,12 @@ public:
     bool getHashValueIfUpToDate(U64* hash) const;
 
     /**
+     * @brief Whether this thread is inside a hash computation, where a hash read gets the stored
+     * hash and never recomputes.
+     **/
+    static bool isHashComputeInProgress();
+
+    /**
      * @brief A count that moves whenever the hash is marked dirty, by an edit of this node or of
      * anything it folds in, after applying the marks queued so far. A result derived from what
      * the hash covers may be stored under the hash only if this count, read before the hash,

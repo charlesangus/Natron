@@ -173,7 +173,7 @@ nonDefaultValue(const std::string& type,
     return text.str();
 }
 
-struct Variant {
+struct ParityVariant {
     std::string nodeDef;
     std::string category;
     std::string type;
@@ -182,17 +182,17 @@ struct Variant {
 
 // Atomic nodes the backend maps itself, whose every input and output a card can carry. A node
 // with several outputs is run once per output.
-std::vector<Variant>
+std::vector<ParityVariant>
 translatedAtomics(const MtlxBackend& backend)
 {
-    std::vector<Variant> variants;
+    std::vector<ParityVariant> variants;
     for (const MaterialX::NodeDefPtr& nodeDef : MtlxLibrary::standard().document()->getNodeDefs()) {
         const std::string name = nodeDef->getQualifiedName(nodeDef->getName());
         const std::string category = nodeDef->getNodeString();
         if (isContextNode(category) || !(backend.isAtomic(name) || backend.mapsDirectly(name))) {
             continue;
         }
-        Variant variant;
+        ParityVariant variant;
         variant.nodeDef = name;
         variant.category = category;
         variant.type = nodeDef->getType();
@@ -209,21 +209,21 @@ translatedAtomics(const MtlxBackend& backend)
             variants.push_back(std::move(variant));
         }
     }
-    std::sort(variants.begin(), variants.end(), [](const Variant& a, const Variant& b) { return a.nodeDef < b.nodeDef; });
+    std::sort(variants.begin(), variants.end(), [](const ParityVariant& a, const ParityVariant& b) { return a.nodeDef < b.nodeDef; });
 
     return variants;
 }
 
 // The curated sweep: per family, the first variant of each of float, vector3, color3 and color4
 // that it has, or its first variant when it has none of them.
-std::vector<Variant>
-curated(const std::vector<Variant>& all)
+std::vector<ParityVariant>
+curated(const std::vector<ParityVariant>& all)
 {
-    std::map<std::string, std::map<std::string, const Variant*>> byFamily;
-    for (const Variant& variant : all) {
+    std::map<std::string, std::map<std::string, const ParityVariant*>> byFamily;
+    for (const ParityVariant& variant : all) {
         byFamily[variant.category].emplace(variant.type, &variant);
     }
-    std::vector<Variant> chosen;
+    std::vector<ParityVariant> chosen;
     for (const auto& family : byFamily) {
         bool any = false;
         for (const char* type : { "float", "vector3", "color3", "color4" }) {
@@ -243,7 +243,7 @@ curated(const std::vector<Variant>& all)
 
 // The first value input varies over the card as a texcoord; the others are fixed.
 void
-nonDefaultCase(const Variant& variant,
+nonDefaultCase(const ParityVariant& variant,
                const std::string& output,
                MtlxParity::Case* parityCase)
 {
@@ -267,7 +267,7 @@ nonDefaultCase(const Variant& variant,
 }
 
 MtlxParity::Case
-defaultCase(const Variant& variant,
+defaultCase(const ParityVariant& variant,
             const std::string& output)
 {
     MtlxParity::Case parityCase;
@@ -376,14 +376,14 @@ TEST_F(MtlxParityCyclesTest, EveryTranslatedAtomicNodeMatchesItsReferenceOrIsAnA
     Exceptions accepted;
     ASSERT_TRUE(loadExceptions(&accepted)) << "cannot read " << exceptionsPath();
 
-    const std::vector<Variant> all = translatedAtomics(*backend);
+    const std::vector<ParityVariant> all = translatedAtomics(*backend);
     ASSERT_FALSE(all.empty());
-    const std::vector<Variant> variants = fullSweep() ? all : curated(all);
+    const std::vector<ParityVariant> variants = fullSweep() ? all : curated(all);
 
     std::map<std::string, std::string> failures;
     std::set<std::string> ran;
     int cases = 0;
-    for (const Variant& variant : variants) {
+    for (const ParityVariant& variant : variants) {
         ran.insert(variant.nodeDef);
         for (const std::string& output : variant.outputs) {
             MtlxParity::Case nonDefault;

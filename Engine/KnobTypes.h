@@ -369,6 +369,29 @@ public:
 
     virtual bool useHostOverlayHandle() const OVERRIDE { return getHasHostOverlayHandle(); }
 
+    /**
+     * @brief Gives a two-dimensional knob a viewer picker button: while it is on, a point pick in a
+     * viewer sets the knob to the canonical position picked, as a user edit. Call before the knob's
+     * GUI is created.
+     **/
+    void setPositionPicker(bool picker)
+    {
+        _positionPicker = picker;
+    }
+
+    bool isPositionPicker() const
+    {
+        return _positionPicker;
+    }
+
+    /**
+     * @brief Turns the knob's viewer picker button on or off in its GUI.
+     **/
+    void setPositionPickingEnabled(bool enabled)
+    {
+        Q_EMIT positionPickingEnabled(enabled);
+    }
+
     void setAsRectangle()
     {
         if (getDimension() == 4) {
@@ -528,6 +551,8 @@ Q_SIGNALS:
 
     void matrixVisibleExtentChanged();
 
+    void positionPickingEnabled(bool);
+
 private:
 
     virtual bool computeValuesHaveModifications(int dimension,
@@ -574,6 +599,7 @@ private:
     ///This SHOULD NOT bet set for old deprecated < OpenFX 1.2 normalized parameters.
     bool _defaultValuesAreNormalized;
     bool _hasHostOverlayHandle;
+    bool _positionPicker;
     static const std::string _typeNameStr;
 };
 

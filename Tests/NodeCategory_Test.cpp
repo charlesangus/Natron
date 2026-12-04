@@ -245,6 +245,10 @@ TEST(NodeCategoryDomain, SplitGroupingResolvesDomainCategories)
     grouping.push_back(PLUGIN_GROUP_DEEP);
     ASSERT_TRUE(Node::domainCategoryFromGrouping(grouping, &category));
     EXPECT_EQ(eNodeCategoryDeep, category);
+
+    grouping.push_back("Color");
+    ASSERT_TRUE(Node::domainCategoryFromGrouping(grouping, &category));
+    EXPECT_EQ(eNodeCategoryDeep, category);
 }
 
 TEST(NodeCategoryDomain, GeometryGroupingIsNative3D)

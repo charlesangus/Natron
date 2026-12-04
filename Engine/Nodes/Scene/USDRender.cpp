@@ -1685,6 +1685,9 @@ USDRender::readWantedSpecAovs() const
     // Every frame is read whatever hash it was asked under: a hash moved by the read's own
     // evaluation of the input, as a reader's first walk of its file moves it, has no edit behind
     // it that would make the main thread ask again.
+    // A spec read while the hash or the cache generation moved is returned but not stored, so the
+    // readers' provisional layers stay uncorrected: the frame is asked for again in a later job.
+    std::set<FrameKey> unstored;
     for (;;) {
         FrameKey frame;
         bool found = false;
@@ -1697,12 +1700,35 @@ USDRender::readWantedSpecAovs() const
             }
         }
         if (!found || !getNode()) {
-            return;
+            break;
         }
         const ViewIdx view(frame.second);
         if (specAovs(frame.first, view, nullptr)) {
-            settleGivenSpecLayers(frame, specKey(frame.first, view));
+            const HashedFrameKey key = specKey(frame.first, view);
+            settleGivenSpecLayers(frame, key);
+            std::lock_guard<std::mutex> l(_specMutex);
+            dropClearedSpecAovs();
+            if (!_specAovs.find(key) && _specLayersGiven.count(frame)) {
+                unstored.insert(frame);
+            }
         }
+    }
+    const NodePtr node = getNode();
+    if (unstored.empty() || !node) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> l(_specMutex);
+        _specAovsWanted.insert(unstored.begin(), unstored.end());
+    }
+    bool post = false;
+    {
+        std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        post = !_settingsSummariesPosted;
+        _settingsSummariesPosted = true;
+    }
+    if (post) {
+        postSettingsRead(node->getHashValue());
     }
 } // USDRender::readWantedSpecAovs
 

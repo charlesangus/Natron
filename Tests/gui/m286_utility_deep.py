@@ -28,6 +28,7 @@ passed.
 """
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -230,23 +231,69 @@ try:
         v = 12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055
         return int(round(v * 255))
 
-    def read_exr(path):
-        """The EXR's R, G, B as an Img of the project format's size (pixels outside the data window are black),
-        or None if oiiotool fails."""
+    read_log = []
+
+    def run_oiio(args):
+        """Runs oiiotool; returns stdout, or None after logging the return code and the first stderr lines."""
         try:
-            out = subprocess.run(["oiiotool", path, "--ch", "R,G,B", "--dumpdata"], capture_output=True, text=True,
-                                 timeout=120).stdout
-        except (OSError, subprocess.SubprocessError):
+            res = subprocess.run(["oiiotool"] + args, capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.SubprocessError) as exc:
+            read_log.append("oiiotool %s raised %r" % (" ".join(args[1:]), exc))
             return None
+        if res.returncode != 0:
+            read_log.append("oiiotool %s rc=%d stderr=%s" % (" ".join(args[1:3]), res.returncode,
+                                                             " | ".join((res.stderr or "").splitlines()[:5])))
+            return None
+        return res.stdout
+
+    def pack(rgb_rows):
+        """rgb_rows: iterable of (x, y, r, g, b) floats, y top to bottom."""
         packed = [0] * (FORMAT_W * FORMAT_H)
         seen = 0
-        for m in re.finditer(r"^\s*(\d+), (\d+):\s+(\S+)\s+(\S+)\s+(\S+)", out, re.M):
-            x, y = int(m.group(1)), int(m.group(2))
+        for x, y, r, g, b in rgb_rows:
             if 0 <= x < FORMAT_W and 0 <= y < FORMAT_H:
-                r, g, b = (encode(float(m.group(i))) for i in (3, 4, 5))
-                packed[y * FORMAT_W + x] = (r << 16) | (g << 8) | b
+                packed[y * FORMAT_W + x] = (encode(r) << 16) | (encode(g) << 8) | encode(b)
                 seen += 1
         return Img(FORMAT_W, FORMAT_H, packed) if seen else None
+
+    def read_pfm(path):
+        tmp = path + ".rgb.pfm"
+        if run_oiio([path, "--ch", "R,G,B", "-d", "float", "-o", tmp]) is None:
+            return None
+        try:
+            with open(tmp, "rb") as f:
+                data = f.read()
+            parts = data.split(None, 4)
+            if parts[0] != b"PF":
+                read_log.append("pfm: bad magic %r" % parts[0][:8])
+                return None
+            w, h, scale = int(parts[1]), int(parts[2]), float(parts[3])
+            body = data[len(data) - w * h * 12:]
+            vals = struct.unpack(("<" if scale < 0 else ">") + "%df" % (w * h * 3), body)
+        except (OSError, ValueError, IndexError, struct.error) as exc:
+            read_log.append("pfm parse failed: %r" % (exc,))
+            return None
+        return pack((x, h - 1 - row, vals[i], vals[i + 1], vals[i + 2])
+                    for row in range(h) for x in range(w) for i in (3 * (row * w + x),))
+
+    def read_dumpdata(path):
+        out = run_oiio([path, "--ch", "R,G,B", "--dumpdata"])
+        if out is None:
+            return None
+        num = r"([-+0-9.eEinfa]+)"
+        rx = re.compile(r"\(?\s*(\d+)\s*,\s*(\d+)\s*\)?\s*:?\s*" + num + r"[\s,]+" + num + r"[\s,]+" + num)
+        rows = [(int(m.group(1)), int(m.group(2)), float(m.group(3)), float(m.group(4)), float(m.group(5)))
+                for m in rx.finditer(out)]
+        image = pack(rows)
+        if image is None:
+            read_log.append("dumpdata: no pixels parsed from %r" % out[:200])
+        return image
+
+    def read_exr(path):
+        """The EXR's R, G, B as an Img of the project format's size (pixels outside the data window are black),
+        or None if oiiotool fails (reasons in read_log)."""
+        del read_log[:]
+        return read_pfm(path) or read_dumpdata(path)
 
     def pixels(image, step=2):
         """(r, g, b) of every step-th pixel, rows top to bottom."""
@@ -414,7 +461,7 @@ try:
         app.renderBlocking(write, FRAME, FRAME)
         require(os.path.isfile(path), "the Write wrote " + path, "; ".join(messages(node, write)))
         image = read_exr(path)
-        require(image is not None, "oiiotool reads the pixels of " + path)
+        require(image is not None, "oiiotool reads the pixels of " + path, "; ".join(read_log))
         return image
 
     def messages(*nodes):

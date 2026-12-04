@@ -91,6 +91,14 @@ PhotoLibraryTileDelegate::PhotoLibraryTileDelegate(QObject* parent)
 {
 }
 
+QRectF
+PhotoLibraryTileDelegate::takeBadgeRect(const QRect& itemRect) const
+{
+    const QRectF tile = QRectF(itemRect).adjusted(kMargin / 2, kMargin / 2, -kMargin / 2, -kMargin / 2);
+    const QRectF square(tile.left() + 3, tile.top() + 3, tile.width() - 6, tile.width() - 6);
+    return QRectF(square.right() - 3 - 24, square.top() + 3, 24, 16);
+}
+
 QSize
 PhotoLibraryTileDelegate::sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const
 {
@@ -172,7 +180,7 @@ PhotoLibraryTileDelegate::paint(QPainter* painter, const QStyleOptionViewItem& o
     qreal badgeRight = square.right() - 3;
     const int takeCount = index.data(PhotoLibraryModel::TakeCountRole).toInt();
     if (!isTake && takeCount > 0) {
-        drawBadge(painter, QRectF(badgeRight - 24, square.top() + 3, 24, 16), QColor(60, 110, 180), QString::number(takeCount));
+        drawBadge(painter, takeBadgeRect(option.rect), QColor(60, 110, 180), QString::number(takeCount));
         badgeRight -= 28;
     }
     if (index.data(PhotoLibraryModel::SidecarNewerRole).toBool()) {

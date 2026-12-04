@@ -58,8 +58,16 @@ class PhotoLibraryModel;
  * Metadata from File (these two act on the selected tiles). Recent catalogs are the
  * photoRecentCatalogs setting and the last one, photoLastCatalog, reopens when the Gui starts.
  *
+ * Culling works on the selected tiles while the grid has focus, so the node graph's keys are
+ * untouched: 0-5 rate, P picks, X rejects, U clears the pick, 6-9 set the red, yellow, green and
+ * blue label (purple and "no label" are in the grid's context menu), Space expands or collapses the
+ * current image's take stack (so does a click on its take badge), and the arrows, Home and End move
+ * as the list view does. A take tile edits the take, an image tile the image; each kind goes through
+ * one catalog call over all its ids. With the "Auto-advance" box checked, the current tile moves to
+ * the next one after each edit.
+ *
  * Scripts find its widgets by object name: photoLibraryPanel, photoLibraryView, photoLibraryFolders,
- * photoLibraryTileSize, photoLibraryProgress, photoLibraryCancel, photoLibraryStatus,
+ * photoLibraryTileSize, photoLibraryAutoAdvance, photoLibraryProgress, photoLibraryCancel, photoLibraryStatus,
  * photoLibraryNewButton and photoLibraryOpenButton; the dialogs by PhotoCatalogDialog,
  * PhotoFolderDialog and PhotoImportDialog (widgets photoImportSources, photoImportRecursive,
  * photoImportMode, photoImportDestination and photoImportTemplate). It mirrors its state into the
@@ -108,6 +116,7 @@ protected:
     void keyPressEvent(QKeyEvent* e) override;
     void keyReleaseEvent(QKeyEvent* e) override;
     void mousePressEvent(QMouseEvent* e) override;
+    bool eventFilter(QObject* watched, QEvent* e) override;
 
 private:
     struct Implementation;

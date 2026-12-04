@@ -41,6 +41,8 @@
 #include <QtCore/QSettings>
 #include <QtCore/QTimer>
 #include <QtGui/QAction>
+#include <QtGui/QKeyEvent>
+#include <QtGui/QMouseEvent>
 #include <QtGui/QStandardItemModel>
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QComboBox>
@@ -260,6 +262,7 @@ struct PhotoLibraryPanel::Implementation {
     QTreeView* folders;
     QStandardItemModel* folderModel;
     QSlider* tileSize;
+    QCheckBox* autoAdvance;
     QProgressBar* progress;
     QPushButton* cancel;
     QLabel* status;
@@ -289,6 +292,7 @@ struct PhotoLibraryPanel::Implementation {
         , folders(nullptr)
         , folderModel(nullptr)
         , tileSize(nullptr)
+        , autoAdvance(nullptr)
         , progress(nullptr)
         , cancel(nullptr)
         , status(nullptr)
@@ -321,6 +325,16 @@ struct PhotoLibraryPanel::Implementation {
     void pollJob();
     void selection(std::vector<std::int64_t>* imageIds, std::vector<std::int64_t>* takeIds) const;
     void runSidecar(bool write);
+    enum CullField {
+        eCullRating,
+        eCullPick,
+        eCullLabel,
+    };
+
+    bool handleKey(const QKeyEvent* e);
+    void cull(CullField field, int value);
+    void toggleStack(const QModelIndex& index);
+    void showContextMenu(const QPoint& pos);
 };
 
 void
@@ -377,6 +391,10 @@ PhotoLibraryPanel::Implementation::buildUi()
     view->setSelectionMode(QAbstractItemView::ExtendedSelection);
     view->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     view->setSpacing(0);
+    view->setContextMenuPolicy(Qt::CustomContextMenu);
+    view->installEventFilter(panel);
+    view->viewport()->installEventFilter(panel);
+    QObject::connect(view, &QWidget::customContextMenuRequested, panel, [this](const QPoint& pos) { showContextMenu(pos); });
 
     splitter->addWidget(folders);
     splitter->addWidget(view);
@@ -405,6 +423,10 @@ PhotoLibraryPanel::Implementation::buildUi()
     bar->addWidget(status, 1);
     bar->addWidget(progress);
     bar->addWidget(cancel);
+    autoAdvance = new QCheckBox(tr("Auto-advance"), panel);
+    autoAdvance->setObjectName(QStringLiteral("photoLibraryAutoAdvance"));
+    autoAdvance->setToolTip(tr("After a rating, pick or label, move to the next tile."));
+    bar->addWidget(autoAdvance);
     bar->addWidget(sizeLabel);
     bar->addWidget(tileSize);
     outer->addLayout(bar);
@@ -632,6 +654,115 @@ PhotoLibraryPanel::Implementation::selection(std::vector<std::int64_t>* imageIds
     }
     imageIds->assign(images.begin(), images.end());
     takeIds->assign(takes.begin(), takes.end());
+}
+
+void
+PhotoLibraryPanel::Implementation::cull(CullField field, int value)
+{
+    std::vector<std::int64_t> imageIds;
+    std::vector<std::int64_t> takeIds;
+    selection(&imageIds, &takeIds);
+    if (!catalog || busy() || (imageIds.empty() && takeIds.empty())) {
+        return;
+    }
+    const QModelIndex current = view->currentIndex();
+    const std::pair<PhotoCatalog::ItemKind, const std::vector<std::int64_t>*> kinds[] = {
+        { PhotoCatalog::ItemKind::eImage, &imageIds },
+        { PhotoCatalog::ItemKind::eTake, &takeIds },
+    };
+    for (const auto& kind : kinds) {
+        std::string error;
+        switch (field) {
+        case eCullRating:
+            error = catalog->setRating(kind.first, *kind.second, value);
+            break;
+        case eCullPick:
+            error = catalog->setPick(kind.first, *kind.second, value);
+            break;
+        case eCullLabel:
+            error = catalog->setLabel(kind.first, *kind.second, static_cast<PhotoColorLabel>(value));
+            break;
+        }
+        if (!error.empty()) {
+            showError(fromStd(error));
+            return;
+        }
+    }
+    if (autoAdvance->isChecked() && current.isValid() && current.row() + 1 < model->rowCount()) {
+        const QModelIndex next = model->index(current.row() + 1);
+        view->selectionModel()->setCurrentIndex(next, QItemSelectionModel::ClearAndSelect);
+        view->scrollTo(next);
+    }
+}
+
+void
+PhotoLibraryPanel::Implementation::toggleStack(const QModelIndex& index)
+{
+    if (!index.isValid() || index.data(PhotoLibraryModel::TakeCountRole).toInt() <= 0) {
+        return;
+    }
+    const std::int64_t imageId = index.data(PhotoLibraryModel::ImageIdRole).toLongLong();
+    const bool expand = !model->isStackExpanded(imageId);
+    model->setStackExpanded(imageId, expand);
+    const int row = model->rowOfImage(imageId);
+    if (row >= 0) {
+        view->selectionModel()->setCurrentIndex(model->index(row), expand ? QItemSelectionModel::NoUpdate : QItemSelectionModel::ClearAndSelect);
+    }
+}
+
+bool
+PhotoLibraryPanel::Implementation::handleKey(const QKeyEvent* e)
+{
+    if (!catalog || (e->modifiers() & ~Qt::KeypadModifier) != Qt::NoModifier) {
+        return false;
+    }
+    const int key = e->key();
+    if (key >= Qt::Key_0 && key <= Qt::Key_5) {
+        cull(eCullRating, key - Qt::Key_0);
+    } else if (key >= Qt::Key_6 && key <= Qt::Key_9) {
+        cull(eCullLabel, static_cast<int>(PhotoColorLabel::eRed) + (key - Qt::Key_6));
+    } else if (key == Qt::Key_P) {
+        cull(eCullPick, 1);
+    } else if (key == Qt::Key_X) {
+        cull(eCullPick, -1);
+    } else if (key == Qt::Key_U) {
+        cull(eCullPick, 0);
+    } else if (key == Qt::Key_Space) {
+        toggleStack(view->currentIndex());
+    } else {
+        return false;
+    }
+
+    return true;
+}
+
+void
+PhotoLibraryPanel::Implementation::showContextMenu(const QPoint& pos)
+{
+    if (!catalog || !view->selectionModel()->hasSelection()) {
+        return;
+    }
+    QMenu menu(view);
+    menu.setObjectName(QStringLiteral("photoLibraryContextMenu"));
+    QMenu* rating = menu.addMenu(tr("Rating"));
+    for (int i = 0; i <= 5; ++i) {
+        rating->addAction(i == 0 ? tr("No Rating") : tr("%1 Stars").arg(i), panel, [this, i]() { cull(eCullRating, i); });
+    }
+    menu.addAction(tr("Pick"), panel, [this]() { cull(eCullPick, 1); });
+    menu.addAction(tr("Reject"), panel, [this]() { cull(eCullPick, -1); });
+    menu.addAction(tr("Unflag"), panel, [this]() { cull(eCullPick, 0); });
+    QMenu* label = menu.addMenu(tr("Colour Label"));
+    const char* names[] = { "No Label", "Red", "Yellow", "Green", "Blue", "Purple" };
+    for (int i = 0; i <= static_cast<int>(PhotoColorLabel::ePurple); ++i) {
+        label->addAction(tr(names[i]), panel, [this, i]() { cull(eCullLabel, i); });
+    }
+    const QModelIndex under = view->indexAt(pos);
+    if (under.isValid() && under.data(PhotoLibraryModel::TakeCountRole).toInt() > 0) {
+        menu.addSeparator();
+        const bool expanded = model->isStackExpanded(under.data(PhotoLibraryModel::ImageIdRole).toLongLong());
+        menu.addAction(expanded ? tr("Collapse Takes") : tr("Expand Takes"), panel, [this, under]() { toggleStack(under); });
+    }
+    menu.exec(view->viewport()->mapToGlobal(pos));
 }
 
 void
@@ -980,6 +1111,41 @@ PhotoLibraryPanel::keyReleaseEvent(QKeyEvent* e)
 {
     handleUnCaughtKeyUpEvent(e);
     QWidget::keyReleaseEvent(e);
+}
+
+bool
+PhotoLibraryPanel::eventFilter(QObject* watched, QEvent* e)
+{
+    if (watched == _imp->view) {
+        const QEvent::Type type = e->type();
+        if (type == QEvent::ShortcutOverride || type == QEvent::KeyPress) {
+            QKeyEvent* key = static_cast<QKeyEvent*>(e);
+            const bool ours = (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier && _imp->catalog
+                && ((key->key() >= Qt::Key_0 && key->key() <= Qt::Key_9) || key->key() == Qt::Key_P || key->key() == Qt::Key_X || key->key() == Qt::Key_U || key->key() == Qt::Key_Space);
+            if (ours && type == QEvent::ShortcutOverride) {
+                e->accept();
+                return true;
+            }
+            if (ours && type == QEvent::KeyPress && !key->isAutoRepeat()) {
+                return _imp->handleKey(key);
+            }
+            if (ours) {
+                return true;
+            }
+        }
+    } else if (watched == _imp->view->viewport() && e->type() == QEvent::MouseButtonPress) {
+        const QMouseEvent* mouse = static_cast<QMouseEvent*>(e);
+        if (mouse->button() == Qt::LeftButton) {
+            const QModelIndex index = _imp->view->indexAt(mouse->position().toPoint());
+            if (index.isValid() && index.data(PhotoLibraryModel::TakeIdRole).toLongLong() < 0 && index.data(PhotoLibraryModel::TakeCountRole).toInt() > 0
+                && _imp->delegate->takeBadgeRect(_imp->view->visualRect(index)).contains(mouse->position())) {
+                _imp->toggleStack(index);
+                return true;
+            }
+        }
+    }
+
+    return QWidget::eventFilter(watched, e);
 }
 
 void

@@ -721,7 +721,7 @@ future core work has solid ground to build on.
 | M711 | MoonRay Progressive Test Timing | done | - | bosley-executor-2 | E14 | | | [M711-moonray-progressive-test-timing.md](PLAN/MILESTONES/M711-moonray-progressive-test-timing.md) |
 | M640 | USDToGeo Primvar Promotion | done | M611 | natron-executor-4 | E9 | F42 | | [M640-usdtogeo-primvar-promotion.md](PLAN/MILESTONES/M640-usdtogeo-primvar-promotion.md) |
 | M728 | Component USD Round Trip | done | M640 | natron-executor-4 | E9 | F42 | | [M728-component-usd-round-trip.md](PLAN/MILESTONES/M728-component-usd-round-trip.md) |
-| M729 | MoonRay Render Hang Fails Fast | doing | - | bosley-executor | E14 | F2 | | [M729-moonray-render-hang-fails-fast.md](PLAN/MILESTONES/M729-moonray-render-hang-fails-fast.md) |
+| M729 | MoonRay Render Hang Fails Fast | done | - | | E14 | F2 | | [M729-moonray-render-hang-fails-fast.md](PLAN/MILESTONES/M729-moonray-render-hang-fails-fast.md) |
 | M641 | Quiet Info Messages | todo | M418 |  | E14 |  | | [M641-quiet-info-messages.md](PLAN/MILESTONES/M641-quiet-info-messages.md) |
 | M642 | Pause At Loop Wrap | todo | - |  | E10 |  | | [M642-pause-at-loop-wrap.md](PLAN/MILESTONES/M642-pause-at-loop-wrap.md) |
 | M643 | AdjustBBox Zero Pixels Fix | todo | - |  | E3 |  | | [M643-adjustbbox-zero-pixels-fix.md](PLAN/MILESTONES/M643-adjustbbox-zero-pixels-fix.md) |

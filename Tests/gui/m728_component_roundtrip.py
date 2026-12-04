@@ -8,8 +8,10 @@ input). Viewer1 shows the USDToGeo. Stages are read by flattening a node to a .u
 USDWrite and opening it with pxr, at frame 1.
 
 Checks:
- 1. the 3D view publishes bounds equal to the seat mesh in the chair's frame, near the origin
-    and far from its world position: the chair's and the set's transforms are not baked in;
+ 1. the 3D view draws the seat mesh in the chair's frame, near the origin and far from its world
+    position: the world bounds of the viewer's stage (natronSceneFramedBounds, after framing it)
+    are the component's, so the chair's and the set's transforms are neither baked in nor put
+    back by the view;
  2. with no edit, the GeoToUSD's stage matches the input: the same prims, /set and /set/chair
     keep their ops, and the mesh keeps its points and world points;
  3. after a translate edit, /set and /set/chair keep their ops, the mesh is still a Mesh, and its
@@ -80,6 +82,7 @@ COMPONENT_BOUNDS = (2.0, 0.0, 0.0, 4.0, 3.0, 0.0)
 
 try:
     from pxr import Gf, Usd, UsdGeom
+    from PySide6.QtCore import QMetaObject
     from PySide6.QtWidgets import QApplication, QWidget
 
     from guitest import OUT, check, finish, plugin_problem, report, require, run, shot, viewer_up
@@ -162,9 +165,9 @@ try:
                     return v
         return None
 
-    def bounds():
+    def drawn_bounds():
         v = view()
-        value = v.property("natronGeoBounds") if v is not None else None
+        value = v.property("natronSceneFramedBounds") if v is not None else None
         if not value or len(value) != 6:
             return None
         return [float(x) for x in value]
@@ -198,16 +201,17 @@ try:
         report("NOTE timeline frame %r" % app.timelineGetTime())
         ok = yield ("until", scene_drawn, POLL_TIMEOUT_S)
         require(ok, "the 3D view shows the chair (%r)" % (view().property("natronSceneError") if view() else None,))
-        view().setProperty("natronGeoPublishBounds", True)
-        view().update()
-        ok = yield ("until", lambda: bounds() is not None, POLL_TIMEOUT_S)
-        require(ok, "the 3D view publishes the bounds of the geometry it shows")
+        view().setProperty("natronSceneFramedBounds", None)
+        QMetaObject.invokeMethod(view(), "frameScene")
+        ok = yield ("until", lambda: drawn_bounds() is not None, POLL_TIMEOUT_S)
+        require(ok, "the 3D view publishes the bounds of the stage it draws")
+        yield ("until", scene_drawn, POLL_TIMEOUT_S)
         yield ("sleep", SETTLE_MS)
-        shown = bounds()
+        shown = drawn_bounds()
         check(near(shown, COMPONENT_BOUNDS, TOLERANCE),
-              "the chair sits at the origin in its own frame: bounds %r, expected %r" % (shown, COMPONENT_BOUNDS))
+              "the chair is drawn at the origin in its own frame: stage bounds %r, expected %r" % (shown, COMPONENT_BOUNDS))
         world_low = [min(p[i] for p in before_world) for i in range(3)]
-        check(not near(shown[:3], world_low, 1.0), "the bounds are not the chair's world bounds (%r)" % (world_low,))
+        check(not near(shown[:3], world_low, 1.0), "the drawn bounds are not the chair's world bounds (%r)" % (world_low,))
         shot("m728_component.png")
 
         translate.set(0.0, 0.0, 0.0)

@@ -82,6 +82,7 @@ optionsIn(const QTemporaryDir& dir)
 {
     GeoUsdConvertOptions options;
     options.volumeDirectory = dir.path().toStdString();
+    options.placeAtSource = true;
 
     return options;
 }

@@ -526,6 +526,7 @@ TEST(GeoToUSDAttributes, NoneTopologyWarnsWhenTheInputsTopologyDiffers)
 
     GeoUsdConvertOptions options;
     options.otherPrimitives = eGeoUsdOtherOverlay;
+    options.placeAtSource = true;
     options.inputScene = geoUsdCaptureInputScene(stage, UsdTimeCode::Default(), std::vector<SdfPath> { kMesh }, std::vector<SdfPath>());
     options.topology = eGeoUsdTopologyNone;
     const GeoUsdConvert dropped(detail, options);
@@ -711,6 +712,7 @@ TEST(GeoToUSDAttributes, MissingMaterialTargetBindsAndWarns)
 
     GeoUsdConvertOptions options;
     options.pathAttributes = { "path" };
+    options.placeAtSource = true;
     options.inputScene = geoUsdCaptureInputScene(stage, UsdTimeCode::Default(), std::vector<SdfPath>(), std::vector<SdfPath>(), std::vector<SdfPath> { SdfPath("/mats/missing") });
     const GeoUsdConvert convert(twoQuadsWithMaterials("/mats/missing", "/mats/missing"), options);
     SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("missing.usda");
@@ -744,6 +746,7 @@ TEST(GeoToUSDAttributes, NonMaterialTargetCopiesItsBinding)
 
     GeoUsdConvertOptions options;
     options.pathAttributes = { "path" };
+    options.placeAtSource = true;
     options.inputScene = geoUsdCaptureInputScene(stage, UsdTimeCode::Default(), std::vector<SdfPath>(), std::vector<SdfPath>(), std::vector<SdfPath> { SdfPath("/donor") });
     const GeoUsdConvert convert(twoQuadsWithMaterials("/donor", "/donor"), options);
     SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("copied.usda");
@@ -797,6 +800,7 @@ authoredOverBoundSubset(const char* first,
 
     GeoUsdConvertOptions options;
     options.pathAttributes = { "path" };
+    options.placeAtSource = true;
     options.inputScene = geoUsdCaptureInputScene(stage, UsdTimeCode::Default(), std::vector<SdfPath> { kMesh }, std::vector<SdfPath>(), std::vector<SdfPath> { SdfPath("/mats/wood"), SdfPath("/mats/metal") });
     const GeoUsdConvert convert(twoQuadsWithMaterials(first, second, nullptr, nullptr, "/geo/mesh_0"), options);
     SdfLayerRefPtr layer = SdfLayer::CreateAnonymous("rebound.usda");
@@ -1088,6 +1092,7 @@ TEST(GeoToUSDAttributes, PolygonsAsSubdivisionKeepsTheInputsOtherScheme)
         GeoUsdConvertOptions options;
         options.otherPrimitives = eGeoUsdOtherOverlay;
         options.polygonsAsSubdivision = true;
+        options.placeAtSource = true;
         options.inputScene = geoUsdCaptureInputScene(stage, UsdTimeCode::Default(), std::vector<SdfPath> { kMesh }, std::vector<SdfPath>());
         const SdfLayerRefPtr layer = authoredBy(GeoUsdConvert(quadAt(0., "/geo/mesh_0"), options));
         if (std::string(scheme) == "loop") {

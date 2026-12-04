@@ -1000,6 +1000,7 @@ GeoToUSD::Implementation::readSettings(GeoToUSD* node,
     }
     GeoUsdConvertOptions& options = settings->options;
     options.rootPath = rootPath;
+    options.placeAtSource = true;
 
     const KnobStringPtr group = node->_group.lock();
     if (group) {

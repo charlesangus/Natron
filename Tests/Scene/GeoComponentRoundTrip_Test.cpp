@@ -32,13 +32,17 @@
 #include "Engine/Nodes/Geometry/GeoDelete.h"
 #include "Engine/Nodes/Geometry/GeoMerge.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoToUSD.h"
 #include "Engine/Nodes/Geometry/GeoTransform.h"
 #include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/Geometry/USDToGeo.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
 #include "Engine/Nodes/Scene/ScenePayloadImpl.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/SceneStage.h"
 #include "Engine/Nodes/Scene/USDRead.h"
 #include "Engine/Project.h"
 #include "Engine/ViewIdx.h"
@@ -144,6 +148,53 @@ const char* const kSetScene = "#usda 1.0\n"
                               "            int[] faceVertexCounts = []\n"
                               "            int[] faceVertexIndices = []\n"
                               "            point3f[] points = []\n"
+                              "        }\n"
+                              "    }\n"
+                              "}\n";
+
+// A Z-up set in centimetres, read into a Y-up project in metres with both corrections on.
+const char* const kZUpScene = "#usda 1.0\n"
+                              "(\n"
+                              "    metersPerUnit = 0.01\n"
+                              "    upAxis = \"Z\"\n"
+                              ")\n"
+                              "\n"
+                              "def Xform \"Kitchen_set\"\n"
+                              "{\n"
+                              "    def Xform \"props\"\n"
+                              "    {\n"
+                              "        def Xform \"chair\"\n"
+                              "        {\n"
+                              "            double3 xformOp:translate = (100, 200, 0)\n"
+                              "            float xformOp:rotateZ = 30\n"
+                              "            uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateZ\"]\n"
+                              "\n"
+                              "            def Mesh \"mesh\"\n"
+                              "            {\n"
+                              "                double3 xformOp:translate.timeSamples = {\n"
+                              "                    1: (0, 0, 10),\n"
+                              "                    10: (0, 0, 20),\n"
+                              "                }\n"
+                              "                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                              "                int[] faceVertexCounts = [4]\n"
+                              "                int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                              "                point3f[] points = [(0, 0, 0), (10, 0, 0), (10, 0, 50), (0, 0, 50)]\n"
+                              "            }\n"
+                              "        }\n"
+                              "\n"
+                              "        def Xform \"chair2\"\n"
+                              "        {\n"
+                              "            double3 xformOp:translate = (300, 0, 0)\n"
+                              "            uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                              "\n"
+                              "            def Mesh \"mesh\"\n"
+                              "            {\n"
+                              "                double3 xformOp:translate = (0, 0, 10)\n"
+                              "                uniform token[] xformOpOrder = [\"xformOp:translate\"]\n"
+                              "                int[] faceVertexCounts = [4]\n"
+                              "                int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                              "                point3f[] points = [(0, 0, 0), (10, 0, 0), (10, 0, 50), (0, 0, 50)]\n"
+                              "            }\n"
                               "        }\n"
                               "    }\n"
                               "}\n";
@@ -294,11 +345,11 @@ protected:
         BaseTest::SetUp();
         KnobDouble* metersPerUnit = dynamic_cast<KnobDouble*>(getApp()->getProject()->getKnobByName("metersPerUnit").get());
         ASSERT_TRUE(metersPerUnit != NULL);
-        metersPerUnit->setValue(0.01);
+        metersPerUnit->setValue(projectMetersPerUnit());
         _scenePath = _dir.path().toStdString() + "/set.usda";
         QFile f(QString::fromStdString(_scenePath));
         ASSERT_TRUE(f.open(QIODevice::WriteOnly | QIODevice::Truncate));
-        f.write(kSetScene);
+        f.write(sceneText());
         f.close();
         _stage = PXR_NS::UsdStage::Open(_scenePath);
         ASSERT_TRUE(static_cast<bool>(_stage));
@@ -316,6 +367,16 @@ protected:
         SceneQueryPool::instance().releaseIdle();
 
         BaseTest::TearDown();
+    }
+
+    virtual const char* sceneText() const
+    {
+        return kSetScene;
+    }
+
+    virtual double projectMetersPerUnit() const
+    {
+        return 0.01;
     }
 
     // USDRead(the set) -> USDToGeo(pattern, Gprims traversal, unpacked, Component space).
@@ -1038,4 +1099,243 @@ TEST_F(GeoComponentRoundTripTest, CreatePrimsWithoutASceneDefinesTheSourcesInPla
         ASSERT_TRUE(ancestor.IsValid()) << path;
         EXPECT_TRUE(ancestor.IsA<PXR_NS::UsdGeomXform>()) << path;
     }
+}
+
+class GeoComponentMetricsTest
+    : public GeoComponentRoundTripTest {
+protected:
+    virtual void SetUp() OVERRIDE
+    {
+        GeoComponentRoundTripTest::SetUp();
+        KnobChoice* upAxis = dynamic_cast<KnobChoice*>(getApp()->getProject()->getKnobByName("upAxis").get());
+        ASSERT_TRUE(upAxis != NULL);
+        upAxis->setValue(0);
+    }
+
+    virtual const char* sceneText() const OVERRIDE
+    {
+        return kZUpScene;
+    }
+
+    virtual double projectMetersPerUnit() const OVERRIDE
+    {
+        return 1.;
+    }
+
+    // chain() with the reader matching the project's up axis and units.
+    NodePtr correctedChain(const std::string& pattern,
+                           NodePtr* readerOut)
+    {
+        const NodePtr toGeo = chain(pattern, readerOut);
+        if (toGeo && *readerOut) {
+            setBool(*readerOut, kUSDReadParamMatchUpAxis, true);
+            setBool(*readerOut, kUSDReadParamMatchUnits, true);
+        }
+
+        return toGeo;
+    }
+
+    // What the reader's corrections amount to: centimetres to metres, then Z up to Y up.
+    static PXR_NS::GfMatrix4d correction()
+    {
+        return PXR_NS::GfMatrix4d(1.).SetScale(0.01) * PXR_NS::GfMatrix4d(1.).SetRotate(PXR_NS::GfRotation(PXR_NS::GfVec3d::XAxis(), -90.));
+    }
+
+    static PXR_NS::GfMatrix4d worldIn(const PXR_NS::UsdStageRefPtr& stage,
+                                      const char* path,
+                                      double time = 1.)
+    {
+        return PXR_NS::UsdGeomXformable(stage->GetPrimAtPath(PXR_NS::SdfPath(path))).ComputeLocalToWorldTransform(PXR_NS::UsdTimeCode(time));
+    }
+};
+
+namespace {
+const char* const kChair = "/Kitchen_set/props/chair";
+const char* const kChairMesh = "/Kitchen_set/props/chair/mesh";
+const char* const kChair2Mesh = "/Kitchen_set/props/chair2/mesh";
+const PXR_NS::GfVec3d kComponentPoints[4] = { PXR_NS::GfVec3d(0., 0.1, 0.), PXR_NS::GfVec3d(0.1, 0.1, 0.), PXR_NS::GfVec3d(0.1, 0.6, 0.), PXR_NS::GfVec3d(0., 0.6, 0.) };
+} // anonymous namespace
+
+TEST_F(GeoComponentMetricsTest, TheComponentIsInTheProjectsUpAxisAndUnitsAtTheOrigin)
+{
+    NodePtr reader;
+    const NodePtr toGeo = correctedChain(kChair, &reader);
+    ASSERT_TRUE(toGeo && reader);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    ASSERT_EQ(detail->pointCount(), GeoIndex(4));
+    for (GeoIndex i = 0; i < 4; ++i) {
+        expectNear(kComponentPoints[i], pointAt(*detail, i));
+    }
+
+    const ScenePayload source = evaluateScene(reader);
+    SceneQueryPool::Lease lease;
+    const PXR_NS::UsdStageRefPtr corrected = stageOf(source, &lease);
+    ASSERT_TRUE(corrected);
+    expectMatrixNear(correction(), SceneOps::getMetricsCorrectionMatrix(corrected->GetPrimAtPath(PXR_NS::SdfPath(kChair)), PXR_NS::UsdTimeCode(1.)), 1e-12);
+    expectMatrixNear(PXR_NS::GfMatrix4d(1.), SceneOps::getMetricsCorrectionMatrix(_stage->GetPrimAtPath(PXR_NS::SdfPath(kChair)), PXR_NS::UsdTimeCode(1.)), 1e-12);
+
+    const PXR_NS::GfMatrix4d xform = matrixAt(*detail, kGeoUsdXformAttr, 0);
+    const PXR_NS::GfMatrix4d rootXform = matrixAt(*detail, kGeoUsdRootXformAttr, 0);
+    expectMatrixNear(worldIn(corrected, kChairMesh), xform * rootXform, 1e-9);
+    expectMatrixNear(correction().GetInverse() * worldIn(corrected, kChair), rootXform, 1e-9);
+}
+
+TEST_F(GeoComponentMetricsTest, SeveralRootsAtAnAnimatedFrameKeepTheCorrection)
+{
+    NodePtr reader;
+    const NodePtr toGeo = correctedChain("/Kitchen_set/props/chair /Kitchen_set/props/chair2", &reader);
+    ASSERT_TRUE(toGeo && reader);
+    const double time = 10.;
+    const GeoDetailConstPtr detail = evaluate(toGeo, time);
+    ASSERT_TRUE(detail != nullptr);
+    ASSERT_EQ(detail->primitiveCount(), GeoIndex(2));
+
+    const ScenePayload source = evaluateScene(reader, time);
+    SceneQueryPool::Lease lease;
+    const PXR_NS::UsdStageRefPtr corrected = stageOf(source, &lease);
+    ASSERT_TRUE(corrected);
+    const PXR_NS::GfMatrix4d rootXform = correction().GetInverse() * worldIn(corrected, "/Kitchen_set/props", time);
+    std::vector<PXR_NS::GfVec3d> expected;
+    for (GeoOffset primitive = 0; primitive < 2; ++primitive) {
+        const std::string mesh = stringAt(*detail, kGeoUsdSourcePathAttr, primitive);
+        EXPECT_TRUE((mesh == kChairMesh) || (mesh == kChair2Mesh)) << mesh;
+        expectMatrixNear(worldIn(corrected, mesh.c_str(), time), matrixAt(*detail, kGeoUsdXformAttr, primitive) * matrixAt(*detail, kGeoUsdRootXformAttr, primitive), 1e-9);
+        expectMatrixNear(rootXform, matrixAt(*detail, kGeoUsdRootXformAttr, primitive), 1e-9);
+        const std::vector<PXR_NS::GfVec3d> world = worldPoints(corrected, mesh.c_str(), time);
+        expected.insert(expected.end(), world.begin(), world.end());
+    }
+    std::vector<PXR_NS::GfVec3d> placed;
+    for (GeoIndex i = 0; i < detail->pointCount(); ++i) {
+        const std::array<double, 3> p = pointAt(*detail, i);
+        placed.push_back(rootXform.Transform(PXR_NS::GfVec3d(p[0], p[1], p[2])));
+    }
+    expectSamePointSet(expected, placed, 1e-5);
+}
+
+TEST_F(GeoComponentMetricsTest, APackedReadKeepsTheCorrection)
+{
+    NodePtr reader;
+    const NodePtr toGeo = correctedChain(kChair, &reader);
+    ASSERT_TRUE(toGeo && reader);
+    setBool(toGeo, kUSDToGeoParamUnpack, false);
+    setChoice(toGeo, kUSDToGeoParamPivotLocation, (int)eUSDToGeoPivotLocationOrigin);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+    ASSERT_EQ(detail->primitiveCount(), GeoIndex(1));
+
+    const ScenePayload source = evaluateScene(reader);
+    SceneQueryPool::Lease lease;
+    const PXR_NS::UsdStageRefPtr corrected = stageOf(source, &lease);
+    ASSERT_TRUE(corrected);
+    const PXR_NS::GfMatrix4d xform = matrixAt(*detail, kGeoUsdXformAttr, 0);
+    expectMatrixNear(worldIn(corrected, kChairMesh) * worldIn(corrected, kChair).GetInverse() * correction(), xform, 1e-9);
+    expectMatrixNear(correction().GetInverse() * worldIn(corrected, kChair), matrixAt(*detail, kGeoUsdRootXformAttr, 0), 1e-9);
+    const GeoOffset pivot = detail->topology().vertexPoint(detail->topology().primitiveVertices(0).start);
+    expectNear(PXR_NS::GfVec3d(0., 0.1, 0.), detail->pointPosition(pivot));
+}
+
+TEST_F(GeoComponentMetricsTest, AnUneditedRoundTripWritesNothing)
+{
+    NodePtr reader;
+    const NodePtr toGeo = correctedChain("/Kitchen_set/props/chair /Kitchen_set/props/chair2", &reader);
+    ASSERT_TRUE(toGeo && reader);
+    const NodePtr toUSD = toUsd(toGeo, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+
+    for (const double time : { 1., 10. }) {
+        const ScenePayload source = evaluateScene(reader, time);
+        const ScenePayload result = evaluateScene(toUSD, time);
+        SceneQueryPool::Lease sourceLease;
+        SceneQueryPool::Lease resultLease;
+        const PXR_NS::UsdStageRefPtr before = stageOf(source, &sourceLease);
+        const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+        ASSERT_TRUE(before && after);
+        EXPECT_EQ(flattenedPrims(before), flattenedPrims(after)) << "frame " << time;
+
+        const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+        ASSERT_TRUE(bool(geo)) << "frame " << time;
+        for (const char* mesh : { kChairMesh, kChair2Mesh }) {
+            if (const PXR_NS::SdfPrimSpecHandle spec = geo->GetPrimAtPath(PXR_NS::SdfPath(mesh))) {
+                EXPECT_FALSE(spec->GetAttributes().get(PXR_NS::UsdGeomTokens->points)) << mesh << " frame " << time;
+                EXPECT_FALSE(spec->GetAttributes().get(PXR_NS::UsdGeomTokens->extent)) << mesh << " frame " << time;
+            }
+        }
+    }
+}
+
+TEST_F(GeoComponentMetricsTest, AnEditGoesBackExactly)
+{
+    NodePtr reader;
+    const NodePtr toGeo = correctedChain(kChair, &reader);
+    ASSERT_TRUE(toGeo && reader);
+    const PXR_NS::GfVec3d lift(0., 0.1, 0.);
+    const NodePtr lifted = translated(toGeo, lift);
+    ASSERT_TRUE(lifted != nullptr);
+    const NodePtr toUSD = toUsd(lifted, reader);
+    ASSERT_TRUE(toUSD != nullptr);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+
+    const ScenePayload source = evaluateScene(reader);
+    const ScenePayload result = evaluateScene(toUSD);
+    SceneQueryPool::Lease sourceLease;
+    SceneQueryPool::Lease resultLease;
+    const PXR_NS::UsdStageRefPtr before = stageOf(source, &sourceLease);
+    const PXR_NS::UsdStageRefPtr after = stageOf(result, &resultLease);
+    ASSERT_TRUE(before && after);
+
+    // The chair turns about the file's Z axis, the project's Y axis, so a lift along Y stays one.
+    const PXR_NS::GfMatrix4d rootXform = matrixAt(*detail, kGeoUsdRootXformAttr, 0);
+    const std::vector<PXR_NS::GfVec3d> sourceWorld = worldPoints(before, kChairMesh, 1.);
+    std::vector<PXR_NS::GfVec3d> expected;
+    std::vector<PXR_NS::GfVec3d> raised;
+    for (std::size_t i = 0; i < 4; ++i) {
+        expected.push_back(rootXform.Transform(kComponentPoints[i] + lift));
+        raised.push_back(sourceWorld[i] + lift);
+    }
+    expectPointsNear(expected, raised, 1e-6);
+    expectSamePointSet(expected, worldPoints(after, kChairMesh, 1.), 1e-5);
+
+    // Written back in the file's own centimetres and up axis: 10 cm higher along Z.
+    const PXR_NS::SdfLayerRefPtr geo = geometryLayer(result);
+    ASSERT_TRUE(geo);
+    const PXR_NS::SdfPrimSpecHandle spec = geo->GetPrimAtPath(PXR_NS::SdfPath(kChairMesh));
+    ASSERT_TRUE(spec);
+    EXPECT_TRUE(spec->GetAttributes().get(PXR_NS::UsdGeomTokens->points));
+    PXR_NS::VtVec3fArray written;
+    ASSERT_TRUE(PXR_NS::UsdGeomPointBased(after->GetPrimAtPath(PXR_NS::SdfPath(kChairMesh))).GetPointsAttr().Get(&written, PXR_NS::UsdTimeCode(1.)));
+    std::vector<PXR_NS::GfVec3d> local;
+    for (const PXR_NS::GfVec3f& p : written) {
+        local.push_back(PXR_NS::GfVec3d(p));
+    }
+    const std::vector<PXR_NS::GfVec3d> raisedLocal = { PXR_NS::GfVec3d(0., 0., 10.), PXR_NS::GfVec3d(10., 0., 10.), PXR_NS::GfVec3d(10., 0., 60.), PXR_NS::GfVec3d(0., 0., 60.) };
+    expectSamePointSet(raisedLocal, local, 1e-3);
+}
+
+TEST_F(GeoComponentMetricsTest, TheViewerDrawsTheComponentWhereItIs)
+{
+    std::string error;
+    ASSERT_TRUE(GeoLayers::registerPlugin(&error)) << error;
+    NodePtr reader;
+    const NodePtr toGeo = correctedChain(kChair, &reader);
+    ASSERT_TRUE(toGeo && reader);
+    const GeoDetailConstPtr detail = evaluate(toGeo);
+    ASSERT_TRUE(detail != nullptr);
+
+    GeoViewerLayer viewer("component-metrics-test");
+    ScenePayload payload;
+    ASSERT_TRUE(viewer.serve(detail, &payload, &error)) << error;
+    SceneStage stage;
+    stage.sync(payload);
+    const PXR_NS::UsdStageRefPtr& usd = stage.getStage();
+    ASSERT_TRUE(usd);
+    std::vector<PXR_NS::GfVec3d> drawn;
+    for (const PXR_NS::UsdPrim& prim : usd->Traverse()) {
+        if (prim.IsA<PXR_NS::UsdGeomMesh>()) {
+            const std::vector<PXR_NS::GfVec3d> world = worldPoints(usd, prim.GetPath().GetText(), 1.);
+            drawn.insert(drawn.end(), world.begin(), world.end());
+        }
+    }
+    expectSamePointSet(std::vector<PXR_NS::GfVec3d>(std::begin(kComponentPoints), std::end(kComponentPoints)), drawn, 1e-6);
 }

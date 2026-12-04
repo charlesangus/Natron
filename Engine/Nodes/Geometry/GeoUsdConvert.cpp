@@ -1274,7 +1274,7 @@ ensureVolumeFilesOf(const GeoDetail& source,
         volumes[it->second].push_back(std::size_t(off));
         // As GeoUsdConvert::toPrimSpace() for a primitive going back to its own source prim;
         // the other cases depend on the output's hierarchy and are taken as already in prim space.
-        const GfMatrix4d toPrim = namesSource(sourcePath, std::size_t(off), path) ? relativeTo(GfMatrix4d(1.), recordedMatrix(d, eGeoAttribClassPrimitive, kGeoUsdXformAttr, std::size_t(off))) : GfMatrix4d(1.);
+        const GfMatrix4d toPrim = (options.placeAtSource && namesSource(sourcePath, std::size_t(off), path)) ? relativeTo(GfMatrix4d(1.), recordedMatrix(d, eGeoAttribClassPrimitive, kGeoUsdXformAttr, std::size_t(off))) : GfMatrix4d(1.);
         volumeGrids[it->second].push_back(volumeGridInPrimSpace(d, std::size_t(off), toPrim));
     });
     if (!volumes.empty() && directory->empty()) {
@@ -1789,7 +1789,7 @@ GeoUsdConvert::build(bool nested)
         }
         const GfMatrix4d frame = adjustedFrame(framePath);
         GfMatrix4d detailToWorld(1.);
-        if (_options.adjustTransformsForInputHierarchy) {
+        if (_options.placeAtSource && _options.adjustTransformsForInputHierarchy) {
             roots.frameFor(framePath, &detailToWorld);
         }
         for (std::size_t off : p->primitives) {
@@ -1923,7 +1923,7 @@ GeoUsdConvert::build(bool nested)
         p->world = placesOwnSource(*p) ? sourceWorld(*p) : frameOf(p->path);
         GfMatrix4d detailToWorld(1.);
         p->frameRoot = roots.frameFor(p->path, &detailToWorld);
-        if (_options.adjustTransformsForInputHierarchy) {
+        if (_options.placeAtSource && _options.adjustTransformsForInputHierarchy) {
             p->detailToWorld = detailToWorld;
             p->unsourcedToPrim = relativeTo(detailToWorld, p->world);
         }
@@ -2096,7 +2096,7 @@ GeoUsdConvert::placesOwnSource(const Partition& p) const
 {
     const bool gprim = (p.kind == eGeoUsdPrimMesh) || (p.kind == eGeoUsdPrimCurves) || (p.kind == eGeoUsdPrimPoints) || (p.kind == eGeoUsdPrimVolume);
 
-    return !_options.inputScene && gprim && p.namesSource;
+    return _options.placeAtSource && !_options.inputScene && gprim && p.namesSource;
 }
 
 GfMatrix4d
@@ -3513,13 +3513,13 @@ GeoUsdConvert::frameOf(const SdfPath& path) const
 GfMatrix4d
 GeoUsdConvert::adjustedFrame(const SdfPath& path) const
 {
-    return _options.adjustTransformsForInputHierarchy ? frameOf(path) : GfMatrix4d(1.);
+    return (_options.placeAtSource && _options.adjustTransformsForInputHierarchy) ? frameOf(path) : GfMatrix4d(1.);
 }
 
 GfMatrix4d
 GeoUsdConvert::localParent(const Partition& p) const
 {
-    if (!_options.adjustTransformsForInputHierarchy) {
+    if (!_options.placeAtSource || !_options.adjustTransformsForInputHierarchy) {
         return GfMatrix4d(1.);
     }
     if (const GeoUsdInputPrim* input = inputPrim(p.path)) {
@@ -3566,6 +3566,9 @@ GeoUsdConvert::toPrimSpace(const Partition& p,
                            GeoAttribClassEnum cls,
                            std::size_t off) const
 {
+    if (!_options.placeAtSource) {
+        return GfMatrix4d(1.);
+    }
     const GeoDetail& d = *_detail;
     const GeoAttribute* source = usdSourceAttribute(d, cls);
     if (!source || (source->get<std::int32_t>(off) <= 0)) {
@@ -3992,7 +3995,7 @@ GeoUsdConvert::computeSignature(const Partition& p) const
         }
     }
     // The options that change what a partition writes without changing its path or data.
-    h.append(U64(p.overlay) | (U64(p.transformOnly) << 1) | (U64(p.readFromUsd) << 2) | (U64(_options.adjustTransformsForInputHierarchy) << 3) | (U64(p.editsSource) << 4));
+    h.append(U64(p.overlay) | (U64(p.transformOnly) << 1) | (U64(p.readFromUsd) << 2) | (U64(_options.adjustTransformsForInputHierarchy) << 3) | (U64(p.editsSource) << 4) | (U64(_options.placeAtSource) << 5));
     h.append(U64(_options.packedUsdPrimitives));
     h.append(U64(_options.topology));
     h.append(U64(_options.bindMaterials));

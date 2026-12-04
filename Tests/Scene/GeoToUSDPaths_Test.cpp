@@ -155,6 +155,7 @@ prefixed(const char* prefix)
 {
     GeoUsdConvertOptions options;
     options.rootPath = PXR_NS::SdfPath(prefix);
+    options.placeAtSource = true;
 
     return options;
 }

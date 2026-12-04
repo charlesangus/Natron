@@ -277,6 +277,12 @@ struct GeoUsdConvertOptions {
     GeoUsdPackedModeEnum packedMode = eGeoUsdPackedPointInstancer;
     GeoUsdModeEnum mode = eGeoUsdModeEditSourcePrims;
     GeoUsdOtherPrimitivesEnum otherPrimitives = eGeoUsdOtherDefine;
+    // Off, every prim shows the detail's positions exactly as they are: kGeoUsdXformAttr and
+    // kGeoUsdRootXformAttr are ignored and nothing is placed relative to the input's prims, so
+    // adjustTransformsForInputHierarchy has no effect. Only a conversion that writes geometry back
+    // into a scene turns it on, putting geometry read from USD back where it was read from; one
+    // that shows a detail leaves it off.
+    bool placeAtSource = false;
     // When set, the intermediate prims a conversion creates are overs, so that its leaf prims
     // only show where the input already holds their ancestors.
     bool defineOnlyLeafPrimitives = false;
@@ -285,10 +291,10 @@ struct GeoUsdConvertOptions {
     // empty for typeless prims.
     PXR_NS::TfToken parentPrimitiveType { "Xform" };
     GeoUsdKindAuthoringEnum kindAuthoring = eGeoUsdKindNone;
-    // When set, values in the detail's space that do not go back to their source prim (geometry
-    // without kGeoUsdSourcePathAttr, packed transforms) are written relative to the input's prims
-    // above them, so the composed result lands where the detail puts it; otherwise they are
-    // written as they are.
+    // With placeAtSource, values in the detail's space that do not go back to their source prim
+    // (geometry without kGeoUsdSourcePathAttr, packed transforms) are written relative to the
+    // input's prims above them, so the composed result lands where the detail puts it; otherwise
+    // they are written as they are.
     bool adjustTransformsForInputHierarchy = true;
     // Transforms are authored as XformCommonAPI translate, rotateXYZ and scale ops rather than
     // one matrix op; a transform that shears, which those ops cannot hold, stays a matrix.

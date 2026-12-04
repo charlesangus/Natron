@@ -820,6 +820,17 @@ std::size_t authorMetricsCorrection(const PXR_NS::SdfLayerRefPtr& layer,
                                     const SceneMetricsCorrection& correction);
 
 /**
+ * @brief The up-axis and units correction authorMetricsCorrection gives the prims at and above
+ * @p prim, as a row-vector matrix at @p time: the leading *:upAxisCorrection and
+ * *:unitsCorrection ops of the nearest ancestor-or-self that is a topmost xformable or resets the
+ * xform stack, composed in op order. Identity when that prim carries none, or there is no such
+ * prim. Every world transform at or below that prim is then W * correction, W being what the
+ * world transform would be without it.
+ **/
+PXR_NS::GfMatrix4d getMetricsCorrectionMatrix(const PXR_NS::UsdPrim& prim,
+                                              PXR_NS::UsdTimeCode time);
+
+/**
  * @brief Records the node that authored the layers of payload, its top layer alone when topOnly,
  * for authoringNodeOf(). Holds neither the layers nor the node; a layer re-recorded keeps its
  * latest owner. MT-safe.

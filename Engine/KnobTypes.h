@@ -1683,6 +1683,11 @@ public:
         return true;
     }
 
+    virtual bool useAddRemoveButtons() const
+    {
+        return true;
+    }
+
 private:
 
 
@@ -1844,6 +1849,85 @@ public:
     }
 
     virtual bool useEditButton() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
+    static const std::string& typeNameStatic() WARN_UNUSED_RETURN;
+
+private:
+    virtual const std::string& typeName() const OVERRIDE FINAL
+    {
+        return typeNameStatic();
+    }
+
+    static const std::string _typeNameStr;
+};
+
+/**
+ * @brief The coatings of a lens's surfaces: one row per coatable surface, with the surface's
+ * number (counted from 1), the wavelength in nm its coating is a quarter wave thick for and the
+ * coating's refractive index. Only the last two columns are editable, and the user cannot add or
+ * delete rows.
+ **/
+class KnobCoatings
+    : public KnobTable {
+    Q_DECLARE_TR_FUNCTIONS(KnobCoatings)
+
+public:
+    enum ColumnEnum {
+        eColumnSurface = 0,
+        eColumnWavelength,
+        eColumnIor,
+        eColumnCount
+    };
+
+    static KnobHelper* BuildKnob(KnobHolder* holder,
+                                 const std::string& label,
+                                 int dimension,
+                                 bool declaredByPlugin = true)
+    {
+        return new KnobCoatings(holder, label, dimension, declaredByPlugin);
+    }
+
+    KnobCoatings(KnobHolder* holder,
+                 const std::string& description,
+                 int dimension,
+                 bool declaredByPlugin)
+        : KnobTable(holder, description, dimension, declaredByPlugin)
+    {
+    }
+
+    virtual ~KnobCoatings()
+    {
+    }
+
+    virtual int getColumnsCount() const OVERRIDE FINAL
+    {
+        return eColumnCount;
+    }
+
+    virtual std::string getColumnLabel(int col) const OVERRIDE FINAL;
+    virtual std::string getColumnTag(int col) const OVERRIDE FINAL;
+
+    virtual bool isCellEnabled(int /*row*/,
+                               int /*col*/,
+                               const QStringList& /*values*/) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    virtual bool isColumnEditable(int col) OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return col != eColumnSurface;
+    }
+
+    virtual bool useEditButton() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
+    virtual bool useAddRemoveButtons() const OVERRIDE FINAL
     {
         return false;
     }

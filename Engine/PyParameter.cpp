@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -3363,6 +3364,95 @@ RenderVarsParam::removeRow(int index)
         return;
     }
     knob->removeRow(index);
+}
+
+////////////////////CoatingsParam
+
+CoatingsParam::CoatingsParam(const KnobCoatingsPtr& knob)
+    : StringParamBase(std::dynamic_pointer_cast<KnobStringBase>(knob))
+    , _tKnob(knob)
+{
+}
+
+CoatingsParam::~CoatingsParam()
+{
+}
+
+void
+CoatingsParam::getTable(std::list<std::vector<std::string>>* table) const
+{
+    KnobCoatingsPtr knob = lockOrRaise(_tKnob, "parameter");
+
+    if (!knob) {
+        return;
+    }
+    try {
+        knob->getTable(table);
+    } catch (const std::exception& e) {
+        PyErr_SetString(PyExc_ValueError, e.what());
+    }
+}
+
+static bool
+isCoatingNumber(const std::string& cell)
+{
+    const char* begin = cell.c_str();
+    char* end = nullptr;
+    const double value = std::strtod(begin, &end);
+
+    return end != begin && *end == '\0' && std::isfinite(value);
+}
+
+void
+CoatingsParam::setTable(const std::list<std::vector<std::string>>& table)
+{
+    KnobCoatingsPtr knob = lockOrRaise(_tKnob, "parameter");
+
+    if (!knob) {
+        return;
+    }
+    std::list<std::vector<std::string>> current;
+    try {
+        knob->getTable(&current);
+    } catch (const std::exception& e) {
+        PyErr_SetString(PyExc_ValueError, e.what());
+
+        return;
+    }
+    if (table.size() != current.size()) {
+        const std::string message = "The lens has " + std::to_string(current.size()) + " coatable surfaces, not " + std::to_string(table.size()) + ".";
+        PyErr_SetString(PyExc_ValueError, message.c_str());
+
+        return;
+    }
+    std::list<std::vector<std::string>>::const_iterator was = current.begin();
+    for (std::list<std::vector<std::string>>::const_iterator it = table.begin(); it != table.end(); ++it, ++was) {
+        if (it->size() != (std::size_t)KnobCoatings::eColumnCount) {
+            const std::string message = "A Coatings row needs 3 cells (surface, wavelength, ior), not " + std::to_string(it->size()) + ".";
+            PyErr_SetString(PyExc_ValueError, message.c_str());
+
+            return;
+        }
+        if ((was->size() > (std::size_t)KnobCoatings::eColumnSurface) && ((*it)[KnobCoatings::eColumnSurface] != (*was)[KnobCoatings::eColumnSurface])) {
+            const std::string message = "Row " + std::to_string(std::distance(table.begin(), it)) + " is surface " + (*was)[KnobCoatings::eColumnSurface] + ", not " + (*it)[KnobCoatings::eColumnSurface] + ".";
+            PyErr_SetString(PyExc_ValueError, message.c_str());
+
+            return;
+        }
+        if (!isCoatingNumber((*it)[KnobCoatings::eColumnWavelength]) || !isCoatingNumber((*it)[KnobCoatings::eColumnIor])) {
+            const std::string message = "The wavelength and ior of surface " + (*it)[KnobCoatings::eColumnSurface] + " must be numbers.";
+            PyErr_SetString(PyExc_ValueError, message.c_str());
+
+            return;
+        }
+    }
+    if (!checkIsEditable()) {
+        return;
+    }
+    if (!recordEdit(getInternalKnob())) {
+        return;
+    }
+    knob->setTable(table);
 }
 
 ////////////////////ChannelSetParam

@@ -3621,6 +3621,13 @@ public:
 
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& /*serialization*/) { }
 
+    /**
+     * @brief Called before a preset or pasted node settings are applied to this existing effect,
+     * before its knobs are reset, to create or delete the knobs it makes at run time so that the
+     * serialization's values have knobs to be restored into.
+     **/
+    virtual void onPresetAboutToBeApplied(const Serialization::NodeSerialization& /*serialization*/) { }
+
     virtual void onKnobsLoaded() {}
 
     /**

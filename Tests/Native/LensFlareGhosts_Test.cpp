@@ -1,0 +1,727 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <climits>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <numbers>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "Engine/Nodes/Generator/LensFlareGhostImage.h"
+#include "Engine/Nodes/Generator/LensFlareGhosts.h"
+#include "Engine/Optics/Aperture.h"
+#include "Engine/Optics/Glass.h"
+#include "Engine/Optics/Prescription.h"
+#include "Engine/Optics/Spectral.h"
+#include "Engine/Optics/Trace.h"
+
+using namespace Natron::LensFlareGhosts;
+using Natron::Optics::GlassCatalogue;
+using Natron::Optics::Prescription;
+using Natron::Optics::TraceResult;
+using Natron::Optics::TraceSystem;
+using Natron::Optics::Vec3;
+
+namespace {
+
+const GlassCatalogue kNoCatalogue;
+
+Prescription
+lens(const char* id)
+{
+    Prescription p;
+    if (!Natron::Optics::builtinLens(id, &p)) {
+        ADD_FAILURE() << "no built-in lens " << id;
+    }
+
+    return p;
+}
+
+// A light two thirds of the way from the centre to the top-right corner of a full-frame 3:2 film.
+Vec3
+offAxis(double focalLength)
+{
+    const FilmFormat format { 0., 0., 1920., 1280. };
+
+    return lightDirection(1600., 1067., format, 36., focalLength);
+}
+
+std::vector<GhostGrid>
+preprocess(const TraceSystem& system,
+           const Vec3& direction,
+           const PreprocessSettings& settings)
+{
+    std::vector<GhostGrid> grids;
+    EXPECT_TRUE(preprocessGhosts(system, 0, direction, settings, 4, std::function<bool()>(), &grids));
+
+    return grids;
+}
+
+} // namespace
+
+TEST(LensFlareGhosts, DiscMeshCountsMatchTheFormulas)
+{
+    for (int d = 1; d <= 12; ++d) {
+        EXPECT_EQ(DiscMesh::vertexCount(d), 1 + 3 * d * (d + 1));
+        EXPECT_EQ(DiscMesh::triangleCount(d), 6 * d * d);
+        const std::vector<Vec2> vertices = DiscMesh::vertices(2., d);
+        const std::vector<std::array<int, 3>> triangles = DiscMesh::triangles(d);
+        ASSERT_EQ((int)vertices.size(), DiscMesh::vertexCount(d));
+        ASSERT_EQ((int)triangles.size(), DiscMesh::triangleCount(d));
+
+        std::set<int> used;
+        for (const std::array<int, 3>& t : triangles) {
+            for (int v : t) {
+                ASSERT_GE(v, 0);
+                ASSERT_LT(v, DiscMesh::vertexCount(d));
+                used.insert(v);
+            }
+            const Vec2& a = vertices[t[0]];
+            const Vec2& b = vertices[t[1]];
+            const Vec2& c = vertices[t[2]];
+            const double cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            EXPECT_LT(cross, 0.) << "every triangle winds the same way and none is degenerate";
+        }
+        EXPECT_EQ((int)used.size(), DiscMesh::vertexCount(d));
+
+        const std::vector<std::array<int, 6>> neighbours = DiscMesh::neighbours(d);
+        ASSERT_EQ((int)neighbours.size(), DiscMesh::vertexCount(d));
+        int references = 0;
+        for (const std::array<int, 6>& n : neighbours) {
+            for (int face : n) {
+                if (face >= 0) {
+                    ++references;
+                    EXPECT_LT(face, DiscMesh::triangleCount(d));
+                }
+            }
+        }
+        EXPECT_EQ(references, 3 * DiscMesh::triangleCount(d));
+        EXPECT_EQ(std::count(neighbours[0].begin(), neighbours[0].end(), -1), 0);
+        EXPECT_NEAR(DiscMesh::triangleArea(2., d), std::numbers::pi * 4. / (6. * d * d), 1e-12);
+    }
+}
+
+TEST(LensFlareGhosts, DiscMeshCountsDoNotOverflowPastTheMaximumDivisions)
+{
+    const std::int64_t d = 20000;
+    EXPECT_EQ(DiscMesh::vertexCount((int)d), 1 + 3 * d * (d + 1));
+    EXPECT_EQ(DiscMesh::triangleCount((int)d), 6 * d * d);
+    EXPECT_LE(3 * DiscMesh::triangleCount(Natron::LensFlareGhosts::kMaxDivisions), (std::int64_t)INT_MAX);
+}
+
+TEST(LensFlareGhosts, DiscMeshOuterRingSpansTheRadius)
+{
+    const std::vector<Vec2> vertices = DiscMesh::vertices(3., 4);
+    EXPECT_EQ(vertices[0].x, 0.);
+    EXPECT_EQ(vertices[0].y, 0.);
+    for (int i = (int)DiscMesh::vertexCount(3); i < (int)DiscMesh::vertexCount(4); ++i) {
+        EXPECT_NEAR(std::hypot(vertices[i].x, vertices[i].y), 3., 1e-12);
+    }
+    EXPECT_EQ(DiscMesh::vertexIndex(-1, 5), 0);
+    EXPECT_EQ(DiscMesh::vertexIndex(1, 12), DiscMesh::vertexIndex(1, 0));
+}
+
+TEST(LensFlareGhosts, LightDirectionFollowsTheFilmAndFocalLength)
+{
+    const FilmFormat format { 0., 0., 1920., 1080. };
+    const Vec3 centre = lightDirection(960., 540., format, 36., 50.);
+    EXPECT_NEAR(centre.x, 0., 1e-12);
+    EXPECT_NEAR(centre.y, 0., 1e-12);
+    EXPECT_NEAR(centre.z, 1., 1e-12);
+
+    const Vec3 right = lightDirection(1920., 540., format, 36., 50.);
+    EXPECT_NEAR(std::atan2(right.x, right.z), std::atan(18. / 50.), 1e-12);
+    EXPECT_NEAR(right.y, 0., 1e-12);
+
+    // The film's height follows the format, not a fixed sensor height.
+    const Vec3 top = lightDirection(960., 1080., format, 36., 50.);
+    EXPECT_NEAR(std::atan2(top.y, top.z), std::atan(36. * 1080. / 1920. / 2. / 50.), 1e-12);
+
+    const Vec3 outside = lightDirection(-1920., 540., format, 36., 50.);
+    EXPECT_NEAR(std::atan2(outside.x, outside.z), -std::atan(3. * 18. / 50.), 1e-12);
+
+    const Vec2 azimuth = lightAzimuth(lightDirection(1920., 1080., format, 36., 50.));
+    EXPECT_NEAR(azimuth.x, 18. / std::hypot(18., 10.125), 1e-12);
+    EXPECT_NEAR(azimuth.y, 10.125 / std::hypot(18., 10.125), 1e-12);
+    EXPECT_EQ(lightAzimuth(centre).x, 1.);
+    EXPECT_EQ(lightAzimuth(centre).y, 0.);
+}
+
+TEST(LensFlareGhosts, OnAxisLightCentresEveryGrid)
+{
+    const Prescription p = lens("dgauss50");
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
+    PreprocessSettings settings;
+    settings.cullPercentage = 0.;
+    const std::vector<GhostGrid> grids = preprocess(system, Vec3 { 0., 0., 1. }, settings);
+    ASSERT_FALSE(grids.empty());
+    for (const GhostGrid& g : grids) {
+        EXPECT_NEAR(g.centre.x, 0., 1e-6) << g.ghostIndex;
+        EXPECT_NEAR(g.centre.y, 0., 1e-6) << g.ghostIndex;
+        EXPECT_GT(g.radius, 0.);
+        EXPECT_LE(g.radius, p.surfaces[0].semiDiameter);
+    }
+}
+
+TEST(LensFlareGhosts, CullPercentageKeepsHalfOfTheLitGhosts)
+{
+    const Prescription p = lens("dgauss50");
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
+    const Vec3 direction = offAxis(50.);
+    PreprocessSettings settings;
+    settings.cullPercentage = 0.;
+    const std::vector<GhostGrid> all = preprocess(system, direction, settings);
+    ASSERT_GE(all.size(), 4u);
+    EXPECT_LE(all.size(), Natron::Optics::enumerateGhosts(p).size());
+    for (const GhostGrid& g : all) {
+        EXPECT_GT(g.meanIntensity, kBlackGhostIntensity);
+    }
+
+    settings.cullPercentage = 0.5;
+    const std::vector<GhostGrid> half = preprocess(system, direction, settings);
+    EXPECT_EQ(half.size(), (all.size() + 1) / 2);
+    double dimmestKept = 1e300;
+    for (const GhostGrid& g : half) {
+        dimmestKept = std::min(dimmestKept, g.meanIntensity);
+    }
+    for (const GhostGrid& g : all) {
+        const bool kept = std::any_of(half.begin(), half.end(), [&](const GhostGrid& h) { return h.ghostIndex == g.ghostIndex; });
+        EXPECT_EQ(kept, g.meanIntensity >= dimmestKept) << g.ghostIndex;
+    }
+
+    settings.cullPercentage = 1.;
+    EXPECT_TRUE(preprocess(system, direction, settings).empty());
+}
+
+TEST(LensFlareGhosts, MoreDistortedGhostsGetMoreDivisions)
+{
+    const Prescription p = lens("dgauss50");
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
+    PreprocessSettings settings;
+    settings.cullPercentage = 0.;
+    settings.minDivisions = 8;
+    settings.maxDivisions = 40;
+    std::vector<GhostGrid> grids = preprocess(system, offAxis(50.), settings);
+    ASSERT_GE(grids.size(), 2u);
+    std::sort(grids.begin(), grids.end(), [](const GhostGrid& a, const GhostGrid& b) { return a.areaVariation < b.areaVariation; });
+    ASSERT_LT(grids.front().areaVariation, grids.back().areaVariation);
+    EXPECT_EQ(grids.front().divisions, 8);
+    EXPECT_EQ(grids.back().divisions, 40);
+    for (size_t i = 1; i < grids.size(); ++i) {
+        EXPECT_GE(grids[i].divisions, grids[i - 1].divisions) << grids[i].ghostIndex;
+    }
+}
+
+TEST(LensFlareGhosts, GridCoversEveryValidRay)
+{
+    for (const char* id : { "dgauss50", "tessar50", "planar50" }) {
+        const Prescription p = lens(id);
+        const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
+        const Vec3 direction = offAxis(50.);
+        PreprocessSettings settings;
+        settings.cullPercentage = 0.;
+        const std::vector<GhostGrid> grids = preprocess(system, direction, settings);
+        ASSERT_FALSE(grids.empty()) << id;
+        const std::vector<Natron::Optics::GhostPath> paths = Natron::Optics::enumerateGhosts(p);
+        bool shrunk = false;
+        for (const GhostGrid& g : grids) {
+            ASSERT_LT(g.ghostIndex, (int)paths.size());
+            EXPECT_TRUE(g.path == paths[g.ghostIndex]);
+            const GhostGrid start = initialGrid(p, g.path, g.ghostIndex, direction);
+            const std::vector<TraceResult> rays = traceGrid(system, start, direction, 0);
+            const std::vector<char> inside = raysInsideGhost(rays, settings.fStop);
+            const std::vector<Vec2> local = DiscMesh::vertices(start.radius, start.divisions);
+            int covered = 0;
+            for (size_t i = 0; i < local.size(); ++i) {
+                if (!inside[i]) {
+                    continue;
+                }
+                const Vec2 q = start.position(local[i]);
+                EXPECT_LE(std::hypot(q.x - g.centre.x, q.y - g.centre.y), g.radius + 1e-9) << id << " ghost " << g.ghostIndex;
+                ++covered;
+            }
+            EXPECT_GT(covered, 0) << id << " ghost " << g.ghostIndex;
+            shrunk = shrunk || g.radius < start.radius;
+        }
+        EXPECT_TRUE(shrunk) << id;
+    }
+}
+
+TEST(LensFlareGhosts, IsolateKeepsOneGhost)
+{
+    const Prescription p = lens("dgauss50");
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
+    PreprocessSettings settings;
+    settings.cullPercentage = 0.;
+    const std::vector<GhostGrid> all = preprocess(system, offAxis(50.), settings);
+    ASSERT_FALSE(all.empty());
+    settings.isolateGhost = all.back().ghostIndex;
+    settings.cullPercentage = 1.;
+    const std::vector<GhostGrid> one = preprocess(system, offAxis(50.), settings);
+    ASSERT_EQ(one.size(), 1u);
+    EXPECT_EQ(one[0].ghostIndex, settings.isolateGhost);
+    EXPECT_EQ(one[0].divisions, settings.minDivisions);
+}
+
+TEST(LensFlareGhosts, AbortReturnsNoGhosts)
+{
+    const Prescription p = lens("dgauss50");
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., { kPreprocessWavelengthNm });
+    std::vector<GhostGrid> grids(3);
+    EXPECT_FALSE(preprocessGhosts(system, 0, offAxis(50.), PreprocessSettings(), 4, [] { return true; }, &grids));
+    EXPECT_TRUE(grids.empty());
+}
+
+namespace {
+
+GhostGrid
+testGrid(int divisions)
+{
+    GhostGrid grid;
+    grid.divisions = divisions;
+    grid.radius = 1.;
+    grid.ghostIndex = 7;
+
+    return grid;
+}
+
+// The grid's own vertices scaled, as a trace of a perfect image.
+std::vector<TraceResult>
+scaledTrace(const GhostGrid& grid, double scale)
+{
+    const std::vector<Vec2> local = DiscMesh::vertices(grid.radius, grid.divisions);
+    std::vector<TraceResult> rays(local.size());
+    for (size_t i = 0; i < local.size(); ++i) {
+        rays[i].valid = true;
+        rays[i].ray.position = Vec3 { local[i].x * scale, local[i].y * scale, 0. };
+        rays[i].rrel = 0.5;
+    }
+
+    return rays;
+}
+
+TriangleSettings
+settingsWith(double minArea, double minSliver)
+{
+    TriangleSettings s;
+    s.minArea = minArea;
+    s.minSliver = minSliver;
+
+    return s;
+}
+
+} // namespace
+
+TEST(LensFlareGhosts, UndistortedTrianglesHaveIntensityAboutOne)
+{
+    const GhostGrid grid = testGrid(4);
+    const GhostMesh mesh = buildGhostMesh(grid, { scaledTrace(grid, 1.) }, settingsWith(0.01, 0.5));
+    EXPECT_EQ(mesh.ghostIndex, 7);
+    EXPECT_EQ((std::int64_t)mesh.indices.size(), 3 * DiscMesh::triangleCount(4));
+    ASSERT_EQ(mesh.wavelengths.size(), 1u);
+    ASSERT_EQ((int)mesh.wavelengths[0].intensity.size(), DiscMesh::vertexCount(4));
+    for (float i : mesh.wavelengths[0].intensity) {
+        EXPECT_GT(i, 0.8f);
+        EXPECT_LT(i, 1.3f);
+    }
+
+    const double original = DiscMesh::triangleArea(1., 4);
+    const std::vector<Vec2> v = DiscMesh::vertices(1., 4);
+    const std::vector<std::array<int, 3>> triangles = DiscMesh::triangles(4);
+    const std::array<int, 3>& t = triangles[0];
+    const double base = triangleIntensity(v[t[0]], v[t[1]], v[t[2]], original, settingsWith(1e-6, 0.));
+    const Vec2 a { 2. * v[t[0]].x, 2. * v[t[0]].y };
+    const Vec2 b { 2. * v[t[1]].x, 2. * v[t[1]].y };
+    const Vec2 c { 2. * v[t[2]].x, 2. * v[t[2]].y };
+    EXPECT_NEAR(triangleIntensity(a, b, c, original, settingsWith(1e-6, 0.)), base / 4., 1e-9);
+}
+
+TEST(LensFlareGhosts, CollapsingTriangleIsFlooredByMinArea)
+{
+    const Vec2 a { 0., 0. };
+    const Vec2 b { 1., 0. };
+    const Vec2 flat { 0.5, 0. };
+    EXPECT_NEAR(triangleIntensity(a, b, flat, 2., settingsWith(0.01, 0.)), 100., 1e-9);
+    EXPECT_NEAR(triangleIntensity(a, b, flat, 2., settingsWith(0.5, 0.)), 2., 1e-9);
+    EXPECT_EQ(triangleIntensity(a, b, flat, 0., settingsWith(0.01, 0.)), 0.);
+}
+
+TEST(LensFlareGhosts, MinSliverOneRemovesSlivers)
+{
+    const Vec2 a { 0., 0. };
+    const Vec2 b { 1., 0. };
+    const Vec2 sliver { 0.5, 0.02 };
+    const Vec2 equilateral { 0.5, std::sqrt(3.) / 2. };
+    EXPECT_GT(triangleIntensity(a, b, sliver, 0.01, settingsWith(0.01, 0.)), 0.);
+    EXPECT_EQ(triangleIntensity(a, b, sliver, 0.01, settingsWith(0.01, 1.)), 0.);
+    EXPECT_NEAR(triangleIntensity(a, b, equilateral, 0.433, settingsWith(0.01, 1.)), 0.433 / (std::sqrt(3.) / 4.), 1e-9);
+}
+
+TEST(LensFlareGhosts, FullyVignettedGhostHasNoTriangles)
+{
+    const GhostGrid grid = testGrid(3);
+    std::vector<TraceResult> rays = scaledTrace(grid, 1.);
+    for (TraceResult& r : rays) {
+        r.rrel = 2.;
+    }
+    const GhostMesh mesh = buildGhostMesh(grid, { rays, rays }, TriangleSettings());
+    EXPECT_TRUE(mesh.indices.empty());
+    EXPECT_TRUE(mesh.wavelengths.empty());
+}
+
+TEST(LensFlareGhosts, TriangleSurvivesWhileAnyWavelengthIsInsideTheHousing)
+{
+    const GhostGrid grid = testGrid(3);
+    std::vector<TraceResult> inside = scaledTrace(grid, 1.);
+    std::vector<TraceResult> outside = inside;
+    for (TraceResult& r : outside) {
+        r.rrel = 2.;
+    }
+    const GhostMesh mesh = buildGhostMesh(grid, { outside, inside }, TriangleSettings());
+    EXPECT_EQ((std::int64_t)mesh.indices.size(), 3 * DiscMesh::triangleCount(3));
+    EXPECT_EQ(mesh.wavelengths.size(), 2u);
+}
+
+TEST(LensFlareGhosts, InvalidRaysDropTheirTrianglesAndVertexIntensityAveragesTheRest)
+{
+    const GhostGrid grid = testGrid(3);
+    std::vector<TraceResult> rays = scaledTrace(grid, 1.);
+    const int broken = DiscMesh::vertexIndex(0, 0);
+    rays[broken].valid = false;
+    const GhostMesh mesh = buildGhostMesh(grid, { rays }, settingsWith(0.01, 0.));
+    const std::vector<std::array<int, 6>> neighbours = DiscMesh::neighbours(3);
+    const int dropped = (int)std::count_if(neighbours[broken].begin(), neighbours[broken].end(), [](int f) { return f >= 0; });
+    ASSERT_GT(dropped, 0);
+    EXPECT_EQ((std::int64_t)mesh.indices.size(), 3 * (DiscMesh::triangleCount(3) - dropped));
+    for (size_t i = 0; i < mesh.indices.size(); ++i) {
+        EXPECT_NE(mesh.indices[i], broken);
+    }
+
+    const std::vector<Vec2> v = DiscMesh::vertices(1., 3);
+    const std::vector<std::array<int, 3>> triangles = DiscMesh::triangles(3);
+    const double original = DiscMesh::triangleArea(1., 3);
+    double sum = 0.;
+    int n = 0;
+    for (int face : neighbours[0]) {
+        const std::array<int, 3>& t = triangles[face];
+        if (t[0] == broken || t[1] == broken || t[2] == broken) {
+            continue;
+        }
+        sum += triangleIntensity(v[t[0]], v[t[1]], v[t[2]], original, settingsWith(0.01, 0.));
+        ++n;
+    }
+    ASSERT_GT(n, 0);
+    EXPECT_NEAR(mesh.wavelengths[0].intensity[0], sum / n, 1e-5);
+}
+
+TEST(LensFlareGhosts, MeshCarriesPositionsReflectanceAndStop)
+{
+    const GhostGrid grid = testGrid(2);
+    std::vector<TraceResult> rays = scaledTrace(grid, 3.);
+    for (size_t i = 0; i < rays.size(); ++i) {
+        rays[i].reflectance = 0.25;
+        rays[i].stopX = 0.1 * (double)i;
+        rays[i].stopY = -0.5;
+    }
+    const GhostMesh mesh = buildGhostMesh(grid, { rays }, settingsWith(0.01, 0.));
+    ASSERT_EQ(mesh.wavelengths.size(), 1u);
+    const GhostWavelengthMesh& w = mesh.wavelengths[0];
+    const std::vector<Vec2> v = DiscMesh::vertices(1., 2);
+    for (size_t i = 0; i < v.size(); ++i) {
+        EXPECT_NEAR(w.position[i].x, 3. * v[i].x, 1e-12);
+        EXPECT_NEAR(w.position[i].y, 3. * v[i].y, 1e-12);
+        EXPECT_FLOAT_EQ(w.reflectance[i], 0.25f);
+        EXPECT_NEAR(w.stop[i].x, 0.1 * (double)i, 1e-6);
+        EXPECT_FLOAT_EQ(w.stop[i].y, -0.5f);
+    }
+}
+
+TEST(LensFlareGhosts, TraceGhostMeshesTracesEveryWavelength)
+{
+    const Prescription p = lens("dgauss50");
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., Natron::Optics::sampleWavelengths(3));
+    const Vec3 direction = offAxis(50.);
+    PreprocessSettings preprocessSettings;
+    preprocessSettings.cullPercentage = 0.;
+    const std::vector<GhostGrid> grids = preprocess(system, direction, preprocessSettings);
+    ASSERT_FALSE(grids.empty());
+
+    std::vector<GhostMesh> meshes;
+    ASSERT_TRUE(traceGhostMeshes(system, grids, direction, TriangleSettings(), 4, std::function<bool()>(), &meshes));
+    ASSERT_EQ(meshes.size(), grids.size());
+    int lit = 0;
+    for (size_t i = 0; i < grids.size(); ++i) {
+        EXPECT_EQ(meshes[i].ghostIndex, grids[i].ghostIndex);
+        if (!meshes[i].indices.empty()) {
+            ++lit;
+            EXPECT_EQ(meshes[i].wavelengths.size(), 3u);
+        }
+    }
+    EXPECT_GT(lit, 0);
+
+    EXPECT_FALSE(traceGhostMeshes(system, grids, direction, TriangleSettings(), 4, [] { return true; }, &meshes));
+    EXPECT_TRUE(meshes.empty());
+}
+
+namespace {
+
+namespace GhostImage = Natron::LensFlareGhostImage;
+
+GhostImage::Settings
+ghostImageSettings(int resolution, double distance)
+{
+    GhostImage::Settings s;
+    s.resolution = resolution;
+    s.distance = distance;
+    s.vignette = 0.;
+
+    return s;
+}
+
+std::vector<float>
+apertureMask(const GhostImage::Settings& s)
+{
+    std::vector<float> mask((size_t)s.resolution * s.resolution);
+    Natron::Optics::ApertureFrame frame;
+    frame.width = s.resolution;
+    frame.height = s.resolution;
+    EXPECT_TRUE(Natron::Optics::rasteriseAperture(s.aperture, frame, s.image, mask.data(), 2, std::function<bool()>()));
+
+    return mask;
+}
+
+// The share of the image's energy where the aperture is closed.
+double
+energyOutside(const std::vector<float>& image, const std::vector<float>& mask)
+{
+    double outside = 0., total = 0.;
+    for (size_t i = 0; i < image.size(); ++i) {
+        total += image[i];
+        if (mask[i] < 1e-3f) {
+            outside += image[i];
+        }
+    }
+
+    return total > 0. ? outside / total : 0.;
+}
+
+} // namespace
+
+TEST(LensFlareGhostImage, ZeroDistanceReturnsTheAperture)
+{
+    const GhostImage::Settings s = ghostImageSettings(128, 0.);
+    const std::vector<float> mask = apertureMask(s);
+    std::vector<float> image;
+    ASSERT_TRUE(GhostImage::renderGhostImage(s, 2, std::function<bool()>(), &image));
+    ASSERT_EQ(image.size(), mask.size());
+
+    float maximum = 0.f;
+    for (const float v : mask) {
+        maximum = std::max(maximum, v * v);
+    }
+    ASSERT_GT(maximum, 0.f);
+    float worst = 0.f;
+    for (size_t i = 0; i < mask.size(); ++i) {
+        worst = std::max(worst, std::fabs(image[i] - mask[i] * mask[i] / maximum));
+    }
+    EXPECT_LT(worst, 1e-4f);
+}
+
+TEST(LensFlareGhostImage, DistanceAddsRingingOutsideTheAperture)
+{
+    const GhostImage::Settings near = ghostImageSettings(256, 0.);
+    const std::vector<float> mask = apertureMask(near);
+    std::vector<float> flat, far;
+    ASSERT_TRUE(GhostImage::renderGhostImage(near, 2, std::function<bool()>(), &flat));
+    ASSERT_TRUE(GhostImage::renderGhostImage(ghostImageSettings(256, 2.), 2, std::function<bool()>(), &far));
+
+    const double before = energyOutside(flat, mask);
+    const double after = energyOutside(far, mask);
+    EXPECT_LT(before, 1e-4);
+    EXPECT_GT(after, before + 1e-3);
+    float maximum = 0.f;
+    for (const float v : far) {
+        maximum = std::max(maximum, v);
+    }
+    EXPECT_FLOAT_EQ(maximum, 1.f);
+}
+
+TEST(LensFlareGhostImage, VignetteFadesTheEdge)
+{
+    GhostImage::Settings s = ghostImageSettings(64, 0.);
+    s.aperture.sizeX = 1.;
+    s.aperture.sizeY = 1.;
+    s.aperture.blades = 64;
+    std::vector<float> plain, faded;
+    ASSERT_TRUE(GhostImage::renderGhostImage(s, 2, std::function<bool()>(), &plain));
+    s.vignette = 0.5;
+    ASSERT_TRUE(GhostImage::renderGhostImage(s, 2, std::function<bool()>(), &faded));
+    EXPECT_FLOAT_EQ(faded[32 * 64 + 32], plain[32 * 64 + 32]);
+    EXPECT_FLOAT_EQ(faded[32 * 64], 0.f);
+    EXPECT_FLOAT_EQ(faded[1], 0.f);
+}
+
+TEST(LensFlareGhostImage, IdenticalSettingsHitTheCache)
+{
+    GhostImage::Cache cache(2);
+    const GhostImage::Settings s = ghostImageSettings(64, 1.);
+    const auto first = cache.get(s, 2, std::function<bool()>());
+    ASSERT_TRUE(first != nullptr);
+    EXPECT_EQ(cache.misses(), 1u);
+    EXPECT_EQ(cache.hits(), 0u);
+
+    const auto second = cache.get(s, 2, std::function<bool()>());
+    EXPECT_TRUE(second == first);
+    EXPECT_EQ(cache.misses(), 1u);
+    EXPECT_EQ(cache.hits(), 1u);
+
+    GhostImage::Settings other = s;
+    other.distance = 1.5;
+    EXPECT_TRUE(cache.get(other, 2, std::function<bool()>()) != second);
+    EXPECT_EQ(cache.misses(), 2u);
+    other = s;
+    other.aperture.blades = 5;
+    ASSERT_TRUE(cache.get(other, 2, std::function<bool()>()) != nullptr);
+    EXPECT_EQ(cache.misses(), 3u);
+    EXPECT_EQ(cache.size(), 2u);
+
+    // The least recently used entry, the first, was dropped.
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>()) != nullptr);
+    EXPECT_EQ(cache.misses(), 4u);
+}
+
+TEST(LensFlareGhostImage, ImageLayerContentIsPartOfTheKey)
+{
+    GhostImage::Cache cache(4);
+    std::vector<float> pixels(16, 1.f);
+    GhostImage::Settings s = ghostImageSettings(64, 0.);
+    s.aperture.imageStrength = 1.;
+    s.image.pixels = pixels.data();
+    s.image.width = 4;
+    s.image.height = 4;
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>()) != nullptr);
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>()) != nullptr);
+    EXPECT_EQ(cache.hits(), 1u);
+
+    pixels[5] = 0.f;
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>()) != nullptr);
+    EXPECT_EQ(cache.misses(), 2u);
+}
+
+TEST(LensFlareGhostImage, AbortedRendersAreNotCached)
+{
+    GhostImage::Cache cache(2);
+    EXPECT_TRUE(cache.get(ghostImageSettings(64, 1.), 2, [] { return true; }) == nullptr);
+    EXPECT_EQ(cache.size(), 0u);
+}
+
+TEST(LensFlareGhostImage, TheImageKeyLoadsTheLayerOnlyOnAMiss)
+{
+    GhostImage::Cache cache(4);
+    std::vector<float> pixels(16, 1.f);
+    GhostImage::Settings s = ghostImageSettings(64, 0.);
+    s.aperture.imageStrength = 1.;
+    s.imageKey = 7;
+    int loads = 0;
+    const GhostImage::ImageLoader load = [&](Natron::Optics::ApertureImage* image) {
+        ++loads;
+        image->pixels = pixels.data();
+        image->width = 4;
+        image->height = 4;
+
+        return true;
+    };
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>(), load) != nullptr);
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>(), load) != nullptr);
+    EXPECT_EQ(loads, 1);
+    EXPECT_EQ(cache.hits(), 1u);
+
+    s.imageKey = 9;
+    ASSERT_TRUE(cache.get(s, 2, std::function<bool()>(), load) != nullptr);
+    EXPECT_EQ(loads, 2);
+    EXPECT_EQ(cache.misses(), 2u);
+}
+
+TEST(LensFlareGhostImage, ConcurrentCallersRenderAnImageOnce)
+{
+    GhostImage::Cache cache(4);
+    const GhostImage::Settings s = ghostImageSettings(256, 1.);
+    std::vector<std::shared_ptr<const std::vector<float>>> results(4);
+    std::vector<std::thread> threads;
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        threads.emplace_back([&, i]() { results[i] = cache.get(s, 1, std::function<bool()>()); });
+    }
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    EXPECT_EQ(cache.misses(), 1u);
+    for (const auto& r : results) {
+        ASSERT_TRUE(r != nullptr);
+        EXPECT_TRUE(r == results[0]);
+    }
+}
+
+TEST(LensFlareGhostImage, AWaitingCallerHonoursItsOwnAbort)
+{
+    GhostImage::Cache cache(4);
+    const GhostImage::Settings s = ghostImageSettings(64, 1.);
+    std::atomic<bool> loading(false);
+    std::atomic<bool> release(false);
+    const GhostImage::ImageLoader slowLoad = [&](Natron::Optics::ApertureImage*) {
+        loading = true;
+        while (!release) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+
+        return true;
+    };
+    std::shared_ptr<const std::vector<float>> first;
+    std::thread renderer([&]() { first = cache.get(s, 1, std::function<bool()>(), slowLoad); });
+    while (!loading) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    EXPECT_TRUE(cache.get(s, 1, [] { return true; }) == nullptr);
+    release = true;
+    renderer.join();
+    ASSERT_TRUE(first != nullptr);
+    EXPECT_TRUE(cache.get(s, 1, std::function<bool()>()) == first);
+}
+
+TEST(LensFlareGhostImage, StopScaleIsTheFStop)
+{
+    EXPECT_DOUBLE_EQ(GhostImage::stopScale(2.8), 2.8);
+    EXPECT_DOUBLE_EQ(GhostImage::stopScale(0.), 1.);
+    Natron::LensFlareRaster::RasterSettings settings;
+    GhostImage::applyStopScale(settings, 4.);
+    EXPECT_DOUBLE_EQ(settings.stopScale, 4.);
+}

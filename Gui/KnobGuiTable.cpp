@@ -283,6 +283,10 @@ KnobGuiTable::createWidget(QHBoxLayout* layout)
     if ( !knob->useEditButton() ) {
         _imp->editPathButton->hide();
     }
+    if (!knob->useAddRemoveButtons()) {
+        _imp->addPathButton->hide();
+        _imp->removePathButton->hide();
+    }
 
     layout->addWidget(_imp->mainContainer);
 } // KnobGuiTable::createWidget
@@ -815,6 +819,23 @@ KnobGuiRenderVars::addNewUserEntry(QStringList& row)
     row << QString::fromUtf8("st") << QString::fromUtf8("primvar") << QString() << QString();
 
     return true;
+}
+
+KnobGuiCoatings::KnobGuiCoatings(KnobIPtr knob,
+                                 KnobGuiContainerI* container)
+    : KnobGuiTable(knob, container)
+{
+    _knob = std::dynamic_pointer_cast<KnobCoatings>(knob);
+}
+
+KnobGuiCoatings::~KnobGuiCoatings()
+{
+}
+
+KnobIPtr
+KnobGuiCoatings::getKnob() const
+{
+    return _knob.lock();
 }
 
 NATRON_NAMESPACE_EXIT

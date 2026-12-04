@@ -1,0 +1,345 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Generator_LensFlare_h
+#define Engine_Nodes_Generator_LensFlare_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Nodes/Image/NativeGenerator.h"
+#include "Engine/Optics/ApertureKnobs.h"
+#include "Engine/Optics/Coating.h"
+#include "Engine/Optics/LensKnobs.h"
+#include "Serialization/SerializationFwd.h"
+
+#define PLUGINID_NATRON_LENSFLARE "LensFlare"
+#define PLUGIN_MAJOR_NATRON_LENSFLARE 1
+
+#define kLensFlareInputGhostAperture 0
+
+#define kLensFlareParamAddLight "addLight"
+#define kLensFlareParamLights "lights"
+#define kLensFlareParamLightPrefix "light"
+#define kLensFlareParamRemoveLightPrefix "removeLight"
+#define kLensFlareLightEnabledSuffix "Enabled"
+#define kLensFlareLightPositionSuffix "Position"
+#define kLensFlareLightIntensitySuffix "Intensity"
+#define kLensFlareLightIlluminantSuffix "Illuminant"
+#define kLensFlareLightTintSuffix "Tint"
+#define kLensFlareDefaultIlluminant "D65"
+
+#define kLensFlareParamSensorSize "sensorSize"
+#define kLensFlareParamFStop "fStop"
+
+#define kLensFlareParamCoatingSeed "coatingSeed"
+#define kLensFlareParamRandomizeCoatings "randomizeCoatings"
+#define kLensFlareParamCoatingWavelengthRange "coatingWavelengthRange"
+#define kLensFlareParamCoatingIorRange "coatingIorRange"
+#define kLensFlareParamCoatings "coatings"
+#define kLensFlareParamCoatingSource "coatingSource"
+
+#define kLensFlareParamWavelengths "wavelengths"
+#define kLensFlareParamSubWavelengths "subWavelengths"
+#define kLensFlareParamMinDivisions "minDivisions"
+#define kLensFlareParamMaxDivisions "maxDivisions"
+#define kLensFlareParamMinArea "minArea"
+#define kLensFlareParamMinSliver "minSliver"
+#define kLensFlareParamCullPercentage "cullPercentage"
+#define kLensFlareParamSupersampling "supersampling"
+#define kLensFlareSupersamplingNone "none"
+#define kLensFlareSupersampling2x "2x"
+
+#define kLensFlareParamIsolateGhost "isolateGhost"
+#define kLensFlareParamGhost "ghost"
+#define kLensFlareParamWireframe "wireframe"
+
+#define kLensFlareGhostAperturePrefix "ghostAperture"
+#define kLensFlareParamGhostDistance "ghostDistance"
+#define kLensFlareParamGhostVignette "ghostVignette"
+#define kLensFlareParamGhostResolution "ghostResolution"
+
+#define kLensFlareDefaultLens "Nikon/Nikon AF Zoom-Nikkor 28-85mm f3.5-4.5"
+#define kLensFlareDefaultGhostBlades 64
+#define kLensFlareDefaultGhostResolution 1024
+
+NATRON_NAMESPACE_ENTER
+
+struct LensFlareLightSnapshot;
+
+inline constexpr InputSpec kLensFlareInputs[] = {
+    InputSpec { .label = "Ghost Aperture", .role = InputRole::Aux, .optional = true },
+};
+
+/**
+ * @brief LensFlare: ghosts of lights traced through a lens prescription, emitted as light with
+ * alpha 0. It has no Source input; the optional Ghost Aperture input feeds the ghost aperture's
+ * image layer.
+ *
+ * Each light is a numbered group of knobs, light<N> holding light<N>Enabled, light<N>Position,
+ * light<N>Intensity, light<N>Illuminant, light<N>Tint and the removeLight<N> button. Add Light
+ * creates the group numbered one past the highest, and a light keeps its number for its whole
+ * life: removing light 2 of 3 leaves lights 1 and 3. The hidden lights knob lists the live
+ * numbers, such as "1 3"; it is what a project saves, and loading creates the groups it lists
+ * before the knob values are restored into them.
+ *
+ * The coatings table lists one row per coatable surface of the lens. It is filled from the seed
+ * and the two ranges when the lens, the seed or a range changes and by Randomize Coatings, and
+ * keeps what the user edits until then; loading a project restores the saved table. The hidden
+ * coatingSource knob holds what the table was last filled for.
+ **/
+struct LensFlareOp {
+    struct Params {
+        double sensorWidth;
+        double fStop;
+        int wavelengths;
+        int subWavelengths;
+        int minDivisions;
+        int maxDivisions;
+        double minArea;
+        double minSliver;
+        double cullPercentage;
+        bool supersample;
+        bool isolateGhost;
+        int ghost;
+        bool wireframe;
+        double ghostDistance;
+        double ghostVignette;
+        int ghostResolution;
+    };
+
+    static constexpr NodeSpec kNodeSpec = {
+        .id = PLUGINID_NATRON_LENSFLARE,
+        .label = "LensFlare",
+        .description = "Traces the ghosts of lights through a lens and renders them as emitted light with alpha 0.",
+        .grouping = PLUGIN_GROUP_IMAGE,
+        .majorVersion = PLUGIN_MAJOR_NATRON_LENSFLARE,
+        .minorVersion = 0,
+        .inputs = kLensFlareInputs,
+    };
+
+    static constexpr ImagePipelineSpec kPipeline = {
+        .stages = {},
+        .layers = LayerPolicy::targetSelect(),
+        .op = OpKind::Point,
+    };
+
+    void createKnobs(KnobHolder* holder,
+                     const KnobPagePtr& page);
+
+    Params bake(const KnobReader& reader) const;
+
+    bool isIdentity(const Params& params) const;
+
+    void row(const Params& params,
+             const RowIO& io) const;
+
+    GpuOpRef gpu(const Params& params) const;
+
+    bool knobChanged(KnobI* k);
+
+    /**
+     * @brief Creates the light groups serialization's lights knob lists and deletes the others,
+     * so that the values it holds have knobs to be restored into.
+     **/
+    void onKnobsAboutToBeLoaded(KnobHolder* knobHolder,
+                                const Serialization::NodeSerialization& serialization);
+
+    /**
+     * @brief The same for a preset or pasted settings applied to the existing node; the panel and
+     * the Python attributes follow the new groups.
+     **/
+    void onPresetAboutToBeApplied(KnobHolder* knobHolder,
+                                  const Serialization::NodeSerialization& serialization);
+
+    struct LightKnobs {
+        int number = 0;
+        KnobGroupWPtr group;
+        KnobBoolWPtr enabled;
+        KnobDoubleWPtr position;
+        KnobDoubleWPtr intensity;
+        KnobChoiceWPtr illuminant;
+        KnobColorWPtr tint;
+        KnobButtonWPtr remove;
+    };
+
+    /**
+     * @brief The script name of light number's knob with suffix, such as light2Position; the
+     * light's group with an empty suffix.
+     **/
+    static std::string lightKnobName(int number,
+                                     const char* suffix);
+
+    /**
+     * @brief The live lights, in increasing number.
+     **/
+    std::vector<LightKnobs> lights() const;
+
+    std::vector<int> lightNumbers() const;
+
+    /**
+     * @brief Creates a light numbered one past the highest, as one undoable edit. Returns its
+     * number, 0 on failure.
+     **/
+    int addLight();
+
+    /**
+     * @brief Deletes light number, animated or not, as one undoable edit that brings it back
+     * with its values, animation and expressions.
+     **/
+    bool removeLight(int number);
+
+    /**
+     * @brief The coatings the table holds, one per surface of a lens with surfaceCount surfaces:
+     * a surface without a row, or with a row that does not parse, has none.
+     **/
+    std::vector<Optics::Coating> coatings(std::size_t surfaceCount) const;
+
+    Optics::LensKnobs lensKnobs;
+    Optics::ApertureKnobs ghostAperture;
+    KnobDoubleWPtr sensorSize;
+    KnobDoubleWPtr fStop;
+    KnobIntWPtr wavelengths;
+    KnobIntWPtr subWavelengths;
+    KnobIntWPtr minDivisions;
+    KnobIntWPtr maxDivisions;
+    KnobDoubleWPtr minArea;
+    KnobDoubleWPtr minSliver;
+    KnobDoubleWPtr cullPercentage;
+    KnobChoiceWPtr supersampling;
+    KnobBoolWPtr isolateGhost;
+    KnobIntWPtr ghost;
+    KnobBoolWPtr wireframe;
+    KnobDoubleWPtr ghostDistance;
+    KnobDoubleWPtr ghostVignette;
+    KnobChoiceWPtr ghostResolution;
+    KnobIntWPtr coatingSeed;
+    KnobButtonWPtr randomizeCoatings;
+    KnobDoubleWPtr coatingWavelengthRange;
+    KnobDoubleWPtr coatingIorRange;
+    KnobCoatingsWPtr coatingTable;
+    KnobStringWPtr coatingSource;
+
+private:
+    friend class LensFlareLightsCommand;
+
+    bool createLight(int number);
+    bool deleteLight(int number);
+    LensFlareLightSnapshot captureLight(int number) const;
+    void restoreLight(const LensFlareLightSnapshot& snapshot);
+    void recordLightsEdit(const std::vector<LensFlareLightSnapshot>& removed,
+                          const std::vector<LensFlareLightSnapshot>& added,
+                          const std::string& text);
+    void writeLightList();
+    void lightsChanged();
+    std::string savedLightList(const Serialization::NodeSerialization& serialization) const;
+    bool syncLights(const std::vector<int>& wanted);
+    // Makes the groups follow the lights knob after it was set other than by Add or Remove Light.
+    void reconcileLights();
+    bool isCoatingTrigger(KnobI* k) const;
+    std::string coatingSourceText() const;
+    void refillCoatings(bool asDefault = false);
+    void randomizeCoatingSeed();
+
+    KnobHolder* effectHolder = nullptr;
+    KnobPageWPtr lightPage;
+    KnobButtonWPtr addLightButton;
+    KnobStringWPtr lightList;
+    mutable std::mutex lightsMutex;
+    std::vector<LightKnobs> lightGroups;
+    bool panelRefreshPending = false;
+};
+
+static_assert(PointOp<LensFlareOp>);
+
+class LensFlareTraceCache;
+
+/**
+ * @brief The LensFlare node: a GeneratorNode over LensFlareOp whose render traces every enabled
+ * light's ghosts through the lens and rasterises them into the render window. The traces of recent
+ * lights are kept, keyed by everything they depend on, so a render that only changes how the
+ * ghosts are drawn (intensity, colour, the ghost aperture, the window) does not trace again.
+ **/
+class LensFlare
+    : public GeneratorNode<LensFlareOp> {
+    typedef GeneratorNode<LensFlareOp> Base;
+
+public:
+    static EffectInstance* BuildEffect(NodePtr node)
+    {
+        return new LensFlare(node);
+    }
+
+    explicit LensFlare(NodePtr node);
+
+    virtual ~LensFlare();
+
+    /**
+     * @brief How many light traces every LensFlare in the process has computed rather than found
+     * in its cache.
+     **/
+    static std::uint64_t traceCount();
+
+    virtual void appendNodeContentHash(ContentHasher& h) const OVERRIDE;
+
+    virtual void purgeCaches() OVERRIDE;
+
+protected:
+    virtual void getRegionsOfInterest(double time,
+                                      const RenderScale& scale,
+                                      const RectD& outputRoD,
+                                      const RectD& renderWindow,
+                                      ViewIdx view,
+                                      RoIMap* ret) OVERRIDE;
+
+    virtual StatusEnum renderOp(const RenderActionArgs& args,
+                                const StagePlan& plan) OVERRIDE WARN_UNUSED_RETURN;
+
+private:
+    /**
+     * @brief Adds the flare over args.roi into rgb, interleaved RGB from the window's bottom row.
+     * False once aborted returns true.
+     **/
+    bool drawFlare(const RenderActionArgs& args,
+                   const std::function<bool()>& aborted,
+                   float* rgb);
+
+    void setRenderError(const std::string& message);
+
+    std::unique_ptr<LensFlareTraceCache> _traceCache;
+    std::mutex _renderErrorMutex;
+    std::string _renderError;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Generator_LensFlare_h

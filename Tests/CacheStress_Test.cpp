@@ -946,6 +946,7 @@ TEST_F(CacheStressTest, NonHashedKnobSweep)
         if (!node->getEffectInstance() || (node->getEffectInstance()->getOutputDataKind() != eDataKindImage)) {
             continue;
         }
+        HashSweep::applyBaseState(node);
         if (node->getNInputs() > 0) {
             node->connectInput(g.nodes[source], 0);
         }

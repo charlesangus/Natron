@@ -44,6 +44,7 @@
 #include "Engine/KnobFile.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Plugin.h"
 #include "Engine/Project.h"
 #include "Engine/ProjectColorManagement.h"
@@ -307,6 +308,47 @@ makeValueEdit(Knob<T>* knob,
     edit->what = valueString(original) + " -> " + valueString(target);
 }
 
+struct BaseKnobValue {
+    const char* knobName;
+    int value;
+};
+
+// Plugins whose default render is too costly to repeat for every edit of a sweep under a debug
+// build. Each is rendered from the cheapest state of the listed integer or choice knobs, and
+// every edit is still applied on top of it.
+inline const std::vector<BaseKnobValue>*
+baseStateFor(const std::string& pluginID)
+{
+    static const BaseKnobValue lensFlare[] = {
+        { "ghostResolution", 0 },
+        { "wavelengths", 1 },
+        { "minDivisions", 1 },
+        { "maxDivisions", 1 },
+        { "supersampling", 0 },
+    };
+    static const std::vector<BaseKnobValue> lensFlareState(lensFlare, lensFlare + sizeof(lensFlare) / sizeof(lensFlare[0]));
+    if (pluginID == "LensFlare") {
+        return &lensFlareState;
+    }
+
+    return nullptr;
+}
+
+inline void
+applyBaseState(const NodePtr& node)
+{
+    const std::vector<BaseKnobValue>* state = baseStateFor(node->getPluginID());
+    if (!state) {
+        return;
+    }
+    for (std::size_t i = 0; i < state->size(); ++i) {
+        const KnobIPtr knob = node->getKnobByName((*state)[i].knobName);
+        if (KnobIntBase* intKnob = dynamic_cast<KnobIntBase*>(knob.get())) {
+            setStatic<int>(intKnob, (*state)[i].value, 0);
+        }
+    }
+}
+
 inline bool
 isOCIOColorSpaceKnob(const std::string& name)
 {
@@ -448,7 +490,12 @@ makeEdit(const KnobIPtr& knob,
             return "choice with fewer than two entries";
         }
         const int original = choice->getValue(dimension, ViewSpec::current(), false);
-        const int target = ((original >= 0) && (original < nEntries)) ? (original + 1) % nEntries : 0;
+        int target = ((original >= 0) && (original < nEntries)) ? (original + 1) % nEntries : 0;
+        // LensFlare's ghost image costs four times as much per step of resolution, and a debug
+        // build cannot afford the larger sizes once per edit: step down instead.
+        if ((knob->getName() == "ghostResolution") && (original > 0) && (original < nEntries)) {
+            target = original - 1;
+        }
         makeValueEdit<int>(choice, dimension, original, target, edit);
 
         return std::string();

@@ -28,11 +28,14 @@
 
 #include "Global/Macros.h"
 
+#include <concepts>
+
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/RectD.h"
+#include "Serialization/SerializationFwd.h"
 
 #define kNativeGeneratorSourceInputLabel "Source"
 
@@ -191,12 +194,17 @@ generatorDefaultExtent()
  * holds a NativeGenerator and answers from it the region of definition, preferred metadata,
  * output metadata and frame range. Its knobs are the generator's, then the op's, on one
  * "Controls" page. An op with a `const NativeGenerator* generator` member gets it pointed at the
- * node's, so that bake() can read the region of definition and pixel aspect ratio.
+ * node's, so that bake() can read the region of definition and pixel aspect ratio. An op with a
+ * `bool knobChanged(KnobI*)` member sees the knob changes the generator does not handle. An op
+ * with an `onKnobsAboutToBeLoaded(KnobHolder*, const Serialization::NodeSerialization&)` member
+ * is given a saved node before its knob values are restored, to create the knobs it made at
+ * run time; an `onPresetAboutToBeApplied` member of the same signature is given a preset or pasted
+ * settings before they are applied to the existing node. A generator has no Source input but may have optional Aux inputs.
  **/
 template <typename OP, const NodeSpec& SPEC = OP::kNodeSpec>
 class GeneratorNode
     : public ImageNode<OP, SPEC, OP::kPipeline> {
-    static_assert(SPEC.inputs.empty(), "a generator has no input");
+    static_assert(nodeSpecSourceInput(SPEC) < 0, "a generator has no Source input");
     static_assert(OP::kPipeline.stages.empty(), "a generator has no source for its stages to blend against");
 
     typedef ImageNode<OP, SPEC, OP::kPipeline> Base;
@@ -244,6 +252,11 @@ public:
         return _generator;
     }
 
+    const OP& generatorOp() const
+    {
+        return this->op();
+    }
+
 protected:
     virtual void initializeKnobs() OVERRIDE
     {
@@ -260,7 +273,29 @@ protected:
                              double time,
                              bool /*originatedFromMainThread*/) OVERRIDE FINAL WARN_UNUSED_RETURN
     {
-        return _generator.knobChanged(k, reason, time);
+        const bool handled = _generator.knobChanged(k, reason, time);
+
+        if constexpr (requires(OP& o, KnobI* knob) { { o.knobChanged(knob) } -> std::convertible_to<bool>; }) {
+            return this->op().knobChanged(k) || handled;
+        } else {
+            return handled;
+        }
+    }
+
+    virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL
+    {
+        if constexpr (requires(OP& o, KnobHolder* h, const Serialization::NodeSerialization& s) { o.onKnobsAboutToBeLoaded(h, s); }) {
+            if (serialization) {
+                this->op().onKnobsAboutToBeLoaded(static_cast<KnobHolder*>(this), *serialization);
+            }
+        }
+    }
+
+    virtual void onPresetAboutToBeApplied(const Serialization::NodeSerialization& serialization) OVERRIDE FINAL
+    {
+        if constexpr (requires(OP& o, KnobHolder* h, const Serialization::NodeSerialization& s) { o.onPresetAboutToBeApplied(h, s); }) {
+            this->op().onPresetAboutToBeApplied(static_cast<KnobHolder*>(this), serialization);
+        }
     }
 
     virtual void onKnobsLoaded() OVERRIDE FINAL

@@ -3239,6 +3239,51 @@ KnobRenderVars::getColumnTag(int col) const
     }
 }
 
+const std::string KnobCoatings::_typeNameStr("Coatings");
+const std::string&
+KnobCoatings::typeNameStatic()
+{
+    return _typeNameStr;
+}
+
+std::string
+KnobCoatings::getColumnLabel(int col) const
+{
+    switch (col) {
+    case eColumnSurface:
+
+        return tr("Surface").toStdString();
+    case eColumnWavelength:
+
+        return tr("Wavelength").toStdString();
+    case eColumnIor:
+
+        return tr("IOR").toStdString();
+    default:
+
+        return std::string();
+    }
+}
+
+std::string
+KnobCoatings::getColumnTag(int col) const
+{
+    switch (col) {
+    case eColumnSurface:
+
+        return "Surface";
+    case eColumnWavelength:
+
+        return "Wavelength";
+    case eColumnIor:
+
+        return "Ior";
+    default:
+
+        return std::string();
+    }
+}
+
 const std::string KnobLayers::_typeNameStr("Layers");
 const std::string&
 KnobLayers::typeNameStatic()

@@ -62,7 +62,7 @@ Deps: M292 - Traced Lens Bokeh (`LensTable`, the GPU bake, `LensTableCache`).
   - verify: tests: zero terms give the M292 table exactly; zonal ripple's ring profile has opposite phase in front of and behind focus; CPU and GPU tables agree per M292's `LensTableGpu_Test` bounds for each term at a non-zero value.
   - size: L
 
-- [ ] M474.P1.T3 — Max Size keeps the true lens shape
+- [x] M474.P1.T3 — Max Size keeps the true lens shape
   - files: `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Nodes/Filter/Defocus.cpp`, `Engine/Nodes/Filter/TracedLens.{h,cpp}`, `Engine/Nodes/Filter/DepthOfField.{h,cpp}`, GPU kernels that compute the relative defocus, `Tests/Native/NativeZDefocus_Test.cpp`, `Tests/Native/NativeDefocus_Test.cpp`
   - approach: today the CoC is capped by Max Size before the relative defocus u = coc / cocAtInfinity is computed, so a capped blur samples the shape of a smaller defocus. Compute u from the uncapped CoC, look the kernel up there, then scale the kernel radii uniformly down to the cap. Same on CPU and GPU. Uncapped pixels are bit-identical; capped ones change.
   - verify: a kernel-runs test with a CoC well above Max Size gives the same normalised shape (aspect, rim, cat-eye) as the uncapped kernel, scaled to the cap; the anamorphic 2x fixture stays >= 1.5x taller than wide when capped (tighten the capped case of `DesqueezedAnamorphicKernelsStayTallerThanWide`); goldens with capped blurs re-recorded.

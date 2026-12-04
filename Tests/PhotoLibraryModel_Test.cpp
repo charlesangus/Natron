@@ -204,6 +204,48 @@ TEST_F(PhotoLibraryModelTest, StoredThumbnailsLoadWithoutDecoding)
     EXPECT_EQ(0, second.decodeCount());
 }
 
+TEST_F(PhotoLibraryModelTest, UndecodableStoredThumbnailFallsBackToTheFile)
+{
+    std::vector<PhotoCatalog::ImageRow> rows;
+    ASSERT_EQ("", _catalog.listImages(0, true, &rows));
+    {
+        PhotoLibraryModel first;
+        first.setCatalog(&_catalog);
+        first.data(first.index(0), Qt::DecorationRole);
+        ASSERT_TRUE(waitFor([&] { return first.loadedThumbnailCount() == 1; }));
+    }
+    PhotoCatalog::ThumbnailData stored;
+    bool found = false;
+    ASSERT_EQ("", _catalog.thumbnail(rows[0].id, 0, PhotoLibraryModel::kThumbnailLongEdge, &stored, &found));
+    ASSERT_TRUE(found);
+    ASSERT_EQ("", _catalog.storeThumbnail(rows[0].id, 0, PhotoLibraryModel::kThumbnailLongEdge, stored.sourceKey, "not an image"));
+
+    PhotoLibraryModel second;
+    second.setCatalog(&_catalog);
+    second.data(second.index(0), Qt::DecorationRole);
+    ASSERT_TRUE(waitFor([&] { return second.loadedThumbnailCount() == 1; }));
+    EXPECT_EQ(1, second.decodeCount());
+    EXPECT_EQ(160, second.data(second.index(0), Qt::DecorationRole).value<QPixmap>().width());
+}
+
+TEST_F(PhotoLibraryModelTest, ThumbnailsWaitWhileTheCatalogIsBusyWithoutAnError)
+{
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    {
+        PhotoCatalog::ImportLease lease(_catalog);
+        ASSERT_TRUE(lease.ok());
+        model.data(model.index(0), Qt::DecorationRole);
+        QTest::qWait(100);
+        EXPECT_EQ(0, model.loadedThumbnailCount());
+        EXPECT_EQ(0, model.decodeCount());
+        EXPECT_EQ("", model.lastError().toStdString());
+    }
+    model.refresh();
+    model.data(model.index(0), Qt::DecorationRole);
+    ASSERT_TRUE(waitFor([&] { return model.loadedThumbnailCount() == 1; }));
+}
+
 TEST_F(PhotoLibraryModelTest, ImagesWithoutAnEmbeddedPreviewAreDecodedDirectly)
 {
     const int jpegRow = kWithPreview + 10;

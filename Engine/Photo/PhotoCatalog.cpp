@@ -1547,6 +1547,14 @@ std::string
 PhotoCatalog::setColumn(ItemKind kind, const std::vector<std::int64_t>& ids, const char* column,
                         const std::function<void(Statement&)>& bindValue, unsigned field)
 {
+    const std::vector<std::int64_t> none;
+    return kind == ItemKind::eImage ? setColumns(ids, none, column, bindValue, field) : setColumns(none, ids, column, bindValue, field);
+}
+
+std::string
+PhotoCatalog::setColumns(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, const char* column,
+                         const std::function<void(Statement&)>& bindValue, unsigned field)
+{
     Lease lease(*this);
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
@@ -1554,41 +1562,52 @@ PhotoCatalog::setColumn(ItemKind kind, const std::vector<std::int64_t>& ids, con
     if (!_db) {
         return "The photo catalog is not open";
     }
-    if (ids.empty()) {
+    if (imageIds.empty() && takeIds.empty()) {
         return std::string();
-    }
-    const char* table = kind == ItemKind::eImage ? "images" : "takes";
-    Statement update(_db, (std::string("UPDATE ") + table + " SET " + column + " = ?1 WHERE id = ?2").c_str());
-    if (!update.ok()) {
-        return "Cannot edit the photo catalog: " + update.error();
     }
     Transaction tx(_db);
     std::string error = tx.begin();
     if (!error.empty()) {
         return error;
     }
-    Change change;
-    change.kind = kind;
-    change.fields = field;
-    change.ids = uniqueIds(ids);
-    for (std::int64_t id : change.ids) {
-        update.reset();
-        bindValue(update);
-        update.bindInt(2, id);
-        update.step();
-        if (!update.error().empty()) {
-            return std::string("Cannot edit ") + kindName(kind) + " " + std::to_string(id) + ": " + update.error();
+    std::vector<Change> changes;
+    const ItemKind kinds[] = { ItemKind::eImage, ItemKind::eTake };
+    for (ItemKind kind : kinds) {
+        const std::vector<std::int64_t>& ids = kind == ItemKind::eImage ? imageIds : takeIds;
+        if (ids.empty()) {
+            continue;
         }
-        if (sqlite3_changes(_db) != 1) {
-            return std::string("No ") + kindName(kind) + " with id " + std::to_string(id);
+        const char* table = kind == ItemKind::eImage ? "images" : "takes";
+        Statement update(_db, (std::string("UPDATE ") + table + " SET " + column + " = ?1 WHERE id = ?2").c_str());
+        if (!update.ok()) {
+            return "Cannot edit the photo catalog: " + update.error();
         }
+        Change change;
+        change.kind = kind;
+        change.fields = field;
+        change.ids = uniqueIds(ids);
+        for (std::int64_t id : change.ids) {
+            update.reset();
+            bindValue(update);
+            update.bindInt(2, id);
+            update.step();
+            if (!update.error().empty()) {
+                return std::string("Cannot edit ") + kindName(kind) + " " + std::to_string(id) + ": " + update.error();
+            }
+            if (sqlite3_changes(_db) != 1) {
+                return std::string("No ") + kindName(kind) + " with id " + std::to_string(id);
+            }
+        }
+        changes.push_back(std::move(change));
     }
     error = tx.commit();
     if (!error.empty()) {
         return error;
     }
     lease.release();
-    notify(change);
+    for (const Change& change : changes) {
+        notify(change);
+    }
     return std::string();
 }
 
@@ -1618,6 +1637,34 @@ PhotoCatalog::setLabel(ItemKind kind, const std::vector<std::int64_t>& ids, Phot
         return "Unknown colour label " + std::to_string(value);
     }
     return setColumn(kind, ids, "label", [value](Statement& s) { s.bindInt(1, value); }, eFieldLabel);
+}
+
+std::string
+PhotoCatalog::setRating(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, int rating)
+{
+    if (rating < 0 || rating > 5) {
+        return "A rating is 0 to 5, not " + std::to_string(rating);
+    }
+    return setColumns(imageIds, takeIds, "rating", [rating](Statement& s) { s.bindInt(1, rating); }, eFieldRating);
+}
+
+std::string
+PhotoCatalog::setPick(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, int pick)
+{
+    if (pick < -1 || pick > 1) {
+        return "A pick is -1 (rejected), 0 or 1 (picked), not " + std::to_string(pick);
+    }
+    return setColumns(imageIds, takeIds, "pick", [pick](Statement& s) { s.bindInt(1, pick); }, eFieldPick);
+}
+
+std::string
+PhotoCatalog::setLabel(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, PhotoColorLabel label)
+{
+    const int value = static_cast<int>(label);
+    if (value < static_cast<int>(PhotoColorLabel::eNone) || value > static_cast<int>(PhotoColorLabel::ePurple)) {
+        return "Unknown colour label " + std::to_string(value);
+    }
+    return setColumns(imageIds, takeIds, "label", [value](Statement& s) { s.bindInt(1, value); }, eFieldLabel);
 }
 
 std::string

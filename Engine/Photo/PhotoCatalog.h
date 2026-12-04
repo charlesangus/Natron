@@ -233,6 +233,12 @@ public:
     std::string setRating(ItemKind kind, const std::vector<std::int64_t>& ids, int rating);
     std::string setPick(ItemKind kind, const std::vector<std::int64_t>& ids, int pick);
     std::string setLabel(ItemKind kind, const std::vector<std::int64_t>& ids, PhotoColorLabel label);
+
+    /// The same edit on images and takes in one transaction: if any id fails, neither kind
+    /// changes. One notification per kind, after the commit.
+    std::string setRating(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, int rating);
+    std::string setPick(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, int pick);
+    std::string setLabel(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, PhotoColorLabel label);
     std::string setTitle(const std::vector<std::int64_t>& imageIds, const std::string& title);
     std::string setCaption(const std::vector<std::int64_t>& imageIds, const std::string& caption);
 
@@ -405,6 +411,8 @@ private:
 
     std::string setColumn(ItemKind kind, const std::vector<std::int64_t>& ids, const char* column,
                           const std::function<void(Statement&)>& bindValue, unsigned field);
+    std::string setColumns(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, const char* column,
+                           const std::function<void(Statement&)>& bindValue, unsigned field);
     std::string editKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths, int mode);
     void notify(const Change& change);
 

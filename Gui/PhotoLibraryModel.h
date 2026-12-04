@@ -45,7 +45,7 @@ NATRON_NAMESPACE_ENTER
 /**
  * @brief The open catalog's images as a list: one row per image, followed by one row per take
  * while the image's stack is expanded. Everything here, and every catalog call it makes, runs on
- * the GUI thread; the only work on other threads is decoding preview files.
+ * the GUI thread; the only work on other threads is decoding preview files and stored thumbnails.
  *
  * Thumbnails load lazily: asking for the decoration of a row without one returns a placeholder and
  * queues a load, newest request first. A load reads the catalog's thumbnail table, and on a miss
@@ -144,6 +144,7 @@ private:
     void scheduleThumbnailQueue() const;
     void thumbnailReady(std::int64_t imageId, const QPixmap& pixmap);
     void onDecoded(std::int64_t imageId, std::uint64_t generation, const QImage& image, const QByteArray& jpeg, const QString& sourceKey);
+    void onCachedDecoded(std::int64_t imageId, std::uint64_t generation, const QImage& image);
     void emitThumbnailChanged(std::int64_t imageId);
     void rememberThumbnail(std::int64_t imageId, const QPixmap& pixmap);
     static QString sourceKeyFor(std::int64_t mtime, bool embedded = true);
@@ -169,6 +170,7 @@ private:
     mutable QSet<std::int64_t> _requested;
     QSet<std::int64_t> _inFlight;
     QSet<std::int64_t> _failed;
+    QSet<std::int64_t> _cacheUnusable;
     mutable bool _queueScheduled = false;
     mutable int _requestedCount = 0;
     int _loadedCount = 0;

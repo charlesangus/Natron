@@ -154,14 +154,12 @@ try:
         gt.report("NOTE scroll fps: %.1f, worst frame ms: %.1f, rows: %d" % (fps, worst * 1000.0, rows))
         check(fps > MIN_FPS, "scrolling stays above %.0f fps (%.1f)" % (MIN_FPS, fps))
 
-        requested = getattr(model, "requestedThumbnailCount", None)
-        loaded = getattr(model, "loadedThumbnailCount", None)
-        if callable(requested) and callable(loaded):
-            r, l = requested(), loaded()
-            gt.report("NOTE thumbnails requested: %d, loaded: %d" % (r, l))
-            check(r < rows // 10, "thumbnails are requested for visible rows only (%d of %d)" % (r, rows))
-        else:
-            gt.report("NOTE thumbnail counters are not reachable from Python; skipped")
+        yield ("sleep", 1500)
+        r = panel.property("natronPhotoLibraryThumbsRequested")
+        l = panel.property("natronPhotoLibraryThumbsLoaded")
+        require(r is not None and l is not None, "the panel exposes its thumbnail counters")
+        gt.report("NOTE thumbnails requested: %d, loaded: %d" % (r, l))
+        check(r < rows // 10, "thumbnails are requested for visible rows only (%d of %d)" % (r, rows))
 
         faulthandler.cancel_dump_traceback_later()
 

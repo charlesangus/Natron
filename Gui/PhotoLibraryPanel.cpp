@@ -320,7 +320,7 @@ struct PhotoLibraryPanel::Implementation {
     void showError(const QString& text);
     bool askCatalogPath(bool create, QString* path);
     void rememberCatalog(const QString& path);
-    void startJob(const QString& label, const std::function<JobResult(const std::shared_ptr<JobShared>&)>& work);
+    void startJob(const QString& label, bool cancellable, const std::function<JobResult(const std::shared_ptr<JobShared>&)>& work);
     void finishJob();
     void pollJob();
     void selection(std::vector<std::int64_t>* imageIds, std::vector<std::int64_t>* takeIds) const;
@@ -456,6 +456,10 @@ PhotoLibraryPanel::Implementation::buildUi()
     QObject::connect(model, &QAbstractItemModel::rowsInserted, panel, onRowsChanged);
     QObject::connect(model, &QAbstractItemModel::rowsRemoved, panel, onRowsChanged);
     QObject::connect(model, &QAbstractItemModel::modelReset, panel, onRowsChanged);
+    QObject::connect(model, &QAbstractItemModel::dataChanged, panel, [this]() {
+        panel->setProperty("natronPhotoLibraryThumbsRequested", model->requestedThumbnailCount());
+        panel->setProperty("natronPhotoLibraryThumbsLoaded", model->loadedThumbnailCount());
+    });
 
     pollTimer = new QTimer(panel);
     pollTimer->setInterval(100);
@@ -613,6 +617,8 @@ PhotoLibraryPanel::Implementation::updateState()
     panel->setProperty("natronPhotoLibraryCatalog", catalog ? fromStd(catalog->path()) : QString());
     panel->setProperty("natronPhotoLibraryRows", model->rowCount());
     panel->setProperty("natronPhotoLibraryBusy", !idle);
+    panel->setProperty("natronPhotoLibraryThumbsRequested", model->requestedThumbnailCount());
+    panel->setProperty("natronPhotoLibraryThumbsLoaded", model->loadedThumbnailCount());
     if (open && idle && message.isEmpty()) {
         status->setText(tr("%1 items").arg(model->rowCount()));
     }
@@ -666,27 +672,21 @@ PhotoLibraryPanel::Implementation::cull(CullField field, int value)
         return;
     }
     const QModelIndex current = view->currentIndex();
-    const std::pair<PhotoCatalog::ItemKind, const std::vector<std::int64_t>*> kinds[] = {
-        { PhotoCatalog::ItemKind::eImage, &imageIds },
-        { PhotoCatalog::ItemKind::eTake, &takeIds },
-    };
-    for (const auto& kind : kinds) {
-        std::string error;
-        switch (field) {
-        case eCullRating:
-            error = catalog->setRating(kind.first, *kind.second, value);
-            break;
-        case eCullPick:
-            error = catalog->setPick(kind.first, *kind.second, value);
-            break;
-        case eCullLabel:
-            error = catalog->setLabel(kind.first, *kind.second, static_cast<PhotoColorLabel>(value));
-            break;
-        }
-        if (!error.empty()) {
-            showError(fromStd(error));
-            return;
-        }
+    std::string error;
+    switch (field) {
+    case eCullRating:
+        error = catalog->setRating(imageIds, takeIds, value);
+        break;
+    case eCullPick:
+        error = catalog->setPick(imageIds, takeIds, value);
+        break;
+    case eCullLabel:
+        error = catalog->setLabel(imageIds, takeIds, static_cast<PhotoColorLabel>(value));
+        break;
+    }
+    if (!error.empty()) {
+        showError(fromStd(error));
+        return;
     }
     if (autoAdvance->isChecked() && current.isValid() && current.row() + 1 < model->rowCount()) {
         const QModelIndex next = model->index(current.row() + 1);
@@ -811,14 +811,14 @@ PhotoLibraryPanel::Implementation::runSidecar(bool write)
 }
 
 void
-PhotoLibraryPanel::Implementation::startJob(const QString& label, const std::function<JobResult(const std::shared_ptr<JobShared>&)>& work)
+PhotoLibraryPanel::Implementation::startJob(const QString& label, bool cancellable, const std::function<JobResult(const std::shared_ptr<JobShared>&)>& work)
 {
     shared = std::make_shared<JobShared>();
     shared->text = label;
     progress->setRange(0, 0);
     progress->setVisible(true);
     cancel->setEnabled(true);
-    cancel->setVisible(true);
+    cancel->setVisible(cancellable);
     showMessage(label);
     std::shared_ptr<JobShared> job = shared;
     watcher->setFuture(QtConcurrent::run([work, job]() { return work(job); }));
@@ -978,7 +978,7 @@ PhotoLibraryPanel::importPhotos()
     }
     const PhotoImportOptions options = dialog.options();
     PhotoCatalog* catalog = _imp->catalog.get();
-    _imp->startJob(tr("Importing photos..."), [catalog, options](const std::shared_ptr<JobShared>& shared) {
+    _imp->startJob(tr("Importing photos..."), true, [catalog, options](const std::shared_ptr<JobShared>& shared) {
         PhotoImport importer(*catalog, options);
         const PhotoImportResult result = importer.run([&shared](const PhotoImportProgress& progress) {
             std::lock_guard<std::mutex> lock(shared->mutex);
@@ -1015,7 +1015,7 @@ PhotoLibraryPanel::rescan()
         }
     }
     PhotoCatalog* catalog = _imp->catalog.get();
-    _imp->startJob(tr("Rescanning..."), [catalog, roots](const std::shared_ptr<JobShared>&) {
+    _imp->startJob(tr("Rescanning..."), false, [catalog, roots](const std::shared_ptr<JobShared>&) {
         PhotoCatalog::RescanResult result;
         JobResult out;
         out.error = fromStd(catalog->rescan(roots, &result));

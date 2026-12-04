@@ -849,6 +849,31 @@ TEST_F(PhotoMetadataEditTest, SaveWritesSidecarAndReadTakesExternalEdits)
     EXPECT_EQ(std::vector<std::string>({ std::to_string(PhotoCatalog::modificationTime(PhotoMetadata::sidecarPath(_a))) }), column("SELECT sidecar_mtime_read FROM images" + where));
 }
 
+TEST_F(PhotoMetadataEditTest, MixedImageAndTakeEditIsOneTransaction)
+{
+    execSql("INSERT INTO takes (id, image_id, name) VALUES (1, " + std::to_string(_idA) + ", 'alt')");
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    std::vector<PhotoCatalog::Change> seen;
+    catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+
+    EXPECT_EQ("", catalog.setRating({ _idA, _idB }, { 1 }, 4));
+    ASSERT_EQ(2u, seen.size());
+    EXPECT_EQ(PhotoCatalog::ItemKind::eImage, seen[0].kind);
+    EXPECT_EQ(PhotoCatalog::ItemKind::eTake, seen[1].kind);
+    EXPECT_EQ(std::vector<std::string>({ "4" }), column("SELECT rating FROM takes WHERE id = 1"));
+
+    EXPECT_NE("", catalog.setRating({ _idA }, { 1, 99 }, 1));
+    EXPECT_EQ(2u, seen.size());
+    EXPECT_EQ(std::vector<std::string>({ "4", "4" }), column("SELECT rating FROM images ORDER BY filename"));
+    EXPECT_EQ(std::vector<std::string>({ "4" }), column("SELECT rating FROM takes WHERE id = 1"));
+
+    EXPECT_EQ("", catalog.setPick({ _idA }, { 1 }, 1));
+    EXPECT_EQ("", catalog.setLabel({ _idA }, { 1 }, PhotoColorLabel::eRed));
+    EXPECT_EQ(6u, seen.size());
+    catalog.close();
+}
+
 TEST_F(PhotoMetadataEditTest, TakesHaveTheirOwnRatingPickLabelAndSidecar)
 {
     execSql("INSERT INTO takes (id, image_id, name) VALUES (1, " + std::to_string(_idA) + ", 'alt')");

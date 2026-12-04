@@ -46,33 +46,18 @@ class PhotoCatalog;
 class PhotoLibraryModel;
 
 /**
- * @brief The photo library: a thumbnail grid (PhotoLibraryModel, drawn by PhotoLibraryTileDelegate)
- * over the open catalog, a folder tree beside it that filters the grid to a folder and its
- * subfolders, and a thumbnail size slider. With no catalog open it offers New Catalog and Open
- * Catalog. The panel owns the catalog, and every catalog call runs on the GUI thread except an
- * import or a rescan, which run on a worker holding the catalog while a progress bar and a Cancel
- * button show; the folder tree is disabled meanwhile and the grid is refreshed when the work ends.
+ * @brief The photo library panel. It owns the catalog.
  *
- * The File menu's catalog actions (populateFileMenu) live here: New Catalog, Open Catalog, Open
- * Recent Catalog, Import Photos, Rescan, Find Missing Folder, Save Metadata to File and Read
- * Metadata from File (these two act on the selected tiles). Recent catalogs are the
- * photoRecentCatalogs setting and the last one, photoLastCatalog, reopens when the Gui starts.
+ * An import or a rescan runs on a worker while the panel's own catalog calls (folder tree, culling,
+ * metadata actions) are disabled. This is safe because the catalog refuses every other call with
+ * busyError() while an import or rescan holds it (the connection is opened with SQLite's
+ * serialized mode), and the model, the only GUI-thread reader left running, treats that refusal as
+ * "try later" and is refreshed when the job ends. Neither job notifies from the GUI thread, so
+ * refresh() after the job is what updates the grid.
  *
- * Culling works on the selected tiles while the grid has focus, so the node graph's keys are
- * untouched: 0-5 rate, P picks, X rejects, U clears the pick, 6-9 set the red, yellow, green and
- * blue label (purple and "no label" are in the grid's context menu), Space expands or collapses the
- * current image's take stack (so does a click on its take badge), and the arrows, Home and End move
- * as the list view does. A take tile edits the take, an image tile the image; each kind goes through
- * one catalog call over all its ids. With the "Auto-advance" box checked, the current tile moves to
- * the next one after each edit.
- *
- * Scripts find its widgets by object name: photoLibraryPanel, photoLibraryView, photoLibraryFolders,
- * photoLibraryTileSize, photoLibraryAutoAdvance, photoLibraryProgress, photoLibraryCancel, photoLibraryStatus,
- * photoLibraryNewButton and photoLibraryOpenButton; the dialogs by PhotoCatalogDialog,
- * PhotoFolderDialog and PhotoImportDialog (widgets photoImportSources, photoImportRecursive,
- * photoImportMode, photoImportDestination and photoImportTemplate). It mirrors its state into the
- * natronPhotoLibraryCatalog (path, empty when none), natronPhotoLibraryRows, natronPhotoLibraryBusy
- * and natronPhotoLibraryMessage (the last job's summary or error) properties.
+ * Scripts read its state from the natronPhotoLibraryCatalog, natronPhotoLibraryRows,
+ * natronPhotoLibraryBusy, natronPhotoLibraryMessage, natronPhotoLibraryThumbsRequested and
+ * natronPhotoLibraryThumbsLoaded properties.
  **/
 class PhotoLibraryPanel
     : public QWidget,

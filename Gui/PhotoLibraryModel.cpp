@@ -97,6 +97,7 @@ PhotoLibraryModel::setCatalog(PhotoCatalog* catalog)
     _requested.clear();
     _inFlight.clear();
     _failed.clear();
+    _cacheUnusable.clear();
     if (_catalog) {
         QPointer<PhotoLibraryModel> self(this);
         _subscription = _catalog->subscribe([self](const PhotoCatalog::Change& change) {
@@ -186,6 +187,8 @@ void
 PhotoLibraryModel::load()
 {
     beginResetModel();
+    _queue.clear();
+    _requested.clear();
     _rows.clear();
     _folders.clear();
     _folderIndexByPath.clear();
@@ -506,16 +509,50 @@ PhotoLibraryModel::processThumbnailQueue()
         const Row& row = _rows[rowIndex];
         const QString key = sourceKeyFor(row.mtime, true);
         const QString imageKey = sourceKeyFor(row.mtime, false);
-        if (_catalog) {
+        if (_catalog && !_cacheUnusable.contains(imageId)) {
             PhotoCatalog::ThumbnailData stored;
             bool found = false;
             ++catalogHits;
-            if (_catalog->thumbnail(imageId, 0, kThumbnailLongEdge, &stored, &found).empty() && found && (QString::fromStdString(stored.sourceKey) == key || QString::fromStdString(stored.sourceKey) == imageKey)) {
-                QImage image;
-                if (image.loadFromData(reinterpret_cast<const uchar*>(stored.bytes.data()), static_cast<int>(stored.bytes.size()))) {
-                    thumbnailReady(imageId, QPixmap::fromImage(image));
-                    continue;
-                }
+            const std::string readError = _catalog->thumbnail(imageId, 0, kThumbnailLongEdge, &stored, &found);
+            if (readError == PhotoCatalog::busyError()) {
+                // An import or rescan holds the catalog; the owner's refresh() after it requeues.
+                _requested.insert(imageId);
+                _queue.push_back(imageId);
+                break;
+            }
+            if (readError.empty() && found && (QString::fromStdString(stored.sourceKey) == key || QString::fromStdString(stored.sourceKey) == imageKey)) {
+                class CachedDecodeTask : public QRunnable {
+                public:
+                    CachedDecodeTask(PhotoLibraryModel* model, std::int64_t imageId, std::uint64_t generation, std::string bytes)
+                        : _model(model)
+                        , _imageId(imageId)
+                        , _generation(generation)
+                        , _bytes(std::move(bytes))
+                    {
+                    }
+
+                    void run() override
+                    {
+                        QImage image;
+                        if (!image.loadFromData(reinterpret_cast<const uchar*>(_bytes.data()), static_cast<int>(_bytes.size()))) {
+                            image = QImage();
+                        }
+                        PhotoLibraryModel* model = _model;
+                        const std::int64_t imageId = _imageId;
+                        const std::uint64_t generation = _generation;
+                        QMetaObject::invokeMethod(model, [model, imageId, generation, image]() { model->onCachedDecoded(imageId, generation, image); }, Qt::QueuedConnection);
+                    }
+
+                private:
+                    PhotoLibraryModel* _model;
+                    std::int64_t _imageId;
+                    std::uint64_t _generation;
+                    std::string _bytes;
+                };
+
+                _inFlight.insert(imageId);
+                _pool->start(new CachedDecodeTask(this, imageId, _generation, std::move(stored.bytes)));
+                continue;
             }
         }
         if (row.missing) {
@@ -571,6 +608,22 @@ PhotoLibraryModel::processThumbnailQueue()
 }
 
 void
+PhotoLibraryModel::onCachedDecoded(std::int64_t imageId, std::uint64_t generation, const QImage& image)
+{
+    if (generation != _generation) {
+        return;
+    }
+    _inFlight.remove(imageId);
+    if (image.isNull()) {
+        _cacheUnusable.insert(imageId);
+        queueThumbnail(imageId);
+    } else {
+        thumbnailReady(imageId, QPixmap::fromImage(image));
+    }
+    scheduleThumbnailQueue();
+}
+
+void
 PhotoLibraryModel::onDecoded(std::int64_t imageId, std::uint64_t generation, const QImage& image, const QByteArray& jpeg, const QString& sourceKey)
 {
     if (generation != _generation) {
@@ -582,7 +635,7 @@ PhotoLibraryModel::onDecoded(std::int64_t imageId, std::uint64_t generation, con
     } else {
         if (_catalog) {
             const std::string error = _catalog->storeThumbnail(imageId, 0, kThumbnailLongEdge, sourceKey.toStdString(), std::string(jpeg.constData(), static_cast<size_t>(jpeg.size())));
-            if (!error.empty()) {
+            if (!error.empty() && error != PhotoCatalog::busyError()) {
                 _lastError = QString::fromStdString(error);
             }
         }

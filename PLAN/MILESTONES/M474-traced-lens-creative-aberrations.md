@@ -56,7 +56,7 @@ Deps: M292 - Traced Lens Bokeh (`LensTable`, the GPU bake, `LensTableCache`).
   - verify: gtest: zero terms are bit-identical to unperturbed traces; field curvature 0.05 mm moves the best focus at h = 1 by 0.05 mm within 1%; coma's spot centroid shift grows linearly with h and flips with sign; astigmatism 0.05 splits the tangential and sagittal foci by 0.05 mm within 2%; lobes m = 3 gives a spot with 3-fold symmetry.
   - size: L
 
-- [ ] M474.P1.T2 — Pupil terms in the bokeh table and GPU bake
+- [x] M474.P1.T2 — Pupil terms in the bokeh table and GPU bake
   - files: `Engine/Nodes/Filter/LensTable.{h,cpp}`, `Engine/Nodes/Filter/LensTableCache.{h,cpp}`, `Engine/Gpu/Kernels/opticsTrace.slang`, `Engine/Gpu/Kernels/lenstable.slang`, `Engine/Gpu/GpuLensTable.{h,cpp}`, `Tests/Native/LensTable_Test.cpp`, `Tests/Native/LensTableGpu_Test.cpp`
   - approach: Pass `PupilTerms` into the CPU and GPU bakes; add them to the cache key. The table's per-(u, ρ, channel) kernel fields capture the perturbed footprints, with no new kernel field types. If zonal ripple's rings are finer than the 8-ring profile can hold, raise the profile's ring count when `zonalRipple` ≠ 0, and record the count chosen.
   - verify: tests: zero terms give the M292 table exactly; zonal ripple's ring profile has opposite phase in front of and behind focus; CPU and GPU tables agree per M292's `LensTableGpu_Test` bounds for each term at a non-zero value.

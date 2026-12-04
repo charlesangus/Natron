@@ -92,3 +92,4 @@ M255 - Delegate Output Spikes (P2.T1, `spike/m255/REPORT-P2T1-cycles-deep.md` at
 - 2026-11-16 — **M255 P2.T1 findings folded in (inbox):** the five problems above are this milestone's to fix.
 - 2026-11-16 — **Elaborated from M255 - Delegate Output Spikes' drafts (inbox):** compaction controls apply to every delegate; volume segments carry colour and alpha; deep is never denoised and that is documented (user, M255 P2.T3 decisions 6–8).
 - 2026-11-16 — **Deep Working Samples defaults to 16, gate reports memory only (user, grill).**
+- 2026-12-04 — **Refracting previews give one deep sample (PM, from the P1 gate).** A UsdPreviewSurface with opacity < 1 and the default opacity mode renders as refracting glass in the fork (since 529a126c7), and the deep kernel records only first-bounce hits, so it yields one sample per pixel; `opacityMode = "presence"` gives alpha-transparent layered samples. Correct behaviour; P3.T1's docs must say it.

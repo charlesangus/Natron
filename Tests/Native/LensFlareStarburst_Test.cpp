@@ -451,6 +451,22 @@ TEST(LensFlareStarburstSampler, EnergyScalesLinearlyWithIntensity)
     EXPECT_NEAR(three / one, 3., 1e-4);
 }
 
+TEST(LensFlareStarburstSampler, StarburstCarriesTheLightsWholeIntensity)
+{
+    const Starburst::Texture t = texture(discSettings(256, 0.3));
+    const Starburst::Sampler sampler = exactSampler(6);
+    const Starburst::Layout layout = layoutFor(256, 1.);
+    const Rendered r = render(t, whiteTable(), sampler, layout);
+    double green = 0.;
+    for (int y = 0; y < r.height; ++y) {
+        for (int x = 0; x < r.width; ++x) {
+            green += r.green(x, y);
+        }
+    }
+    EXPECT_GT(green, 0.9);
+    EXPECT_LT(green, 1.02);
+}
+
 TEST(LensFlareStarburstSampler, SpectrumTableScalesWithIntensityAndTint)
 {
     std::vector<Optics::Rgb> one;

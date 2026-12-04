@@ -89,6 +89,9 @@ struct Texture {
     std::vector<std::vector<float>> levels;
     // The largest value of level 0, the zero frequency's for any aperture that only transmits.
     float peak = 0.f;
+    // The sum of level 0: the energy the pattern spreads over the sensor, which the sampler
+    // divides by so that one light's starburst carries the light's whole intensity.
+    double total = 0.;
 };
 
 // Fills out from settings. False, with out untouched, when aborted returns true or the settings are
@@ -197,7 +200,7 @@ bool spectrumTable(const std::string& illuminant,
 // row y1 first. Every pixel averages 2^sampleBits samples, each drawn from the PCG hash of the
 // pixel and the sample's index: a wavelength uniform over the band, a position jittered in a disc
 // by blur, a rotation, and a trilinear lookup in the texture at the mip level of the pixel's
-// footprint. A sample adds texture / peak x vignette x (reference / wavelength)^2 x the wavelength's
+// footprint. A sample adds texture / total x the pixel's area in texels x vignette x (reference / wavelength)^2 x the wavelength's
 // colour from table. Rows run on up to maxThreads threads of the global pool; once aborted returns
 // true the function returns false with rgb partly drawn. table must have kSpectrumEntries entries.
 bool rasteriseStarburst(const Texture& texture,

@@ -29,6 +29,7 @@
 #include <chrono>
 #include <cmath>
 #include <numbers>
+#include <numeric>
 
 #include "Engine/Fft/Fft.h"
 #include "Engine/Nodes/Generator/LensFlareGhostImage.h"
@@ -208,6 +209,7 @@ renderTexture(const Settings& settings,
     spectrum = std::vector<Fft::Complex>();
     Fft::fftshift(texture.levels[0].data(), n, n);
     texture.peak = *std::max_element(texture.levels[0].begin(), texture.levels[0].end());
+    texture.total = std::accumulate(texture.levels[0].begin(), texture.levels[0].end(), 0.);
     for (int size = n / 2; size >= 1; size /= 2) {
         if (isAborted()) {
             return false;
@@ -396,7 +398,7 @@ rasteriseStarburst(const Texture& texture,
 {
     const int width = layout.window.width();
     const int height = layout.window.height();
-    if (width <= 0 || height <= 0 || !rgb || texture.size < 2 || texture.levels.empty() || !(texture.peak > 0.f)
+    if (width <= 0 || height <= 0 || !rgb || texture.size < 2 || texture.levels.empty() || !(texture.total > 0.)
         || (int)table.size() != kSpectrumEntries || !(layout.mmPerPixelX > 0.) || !(layout.mmPerPixelY > 0.)
         || !(sampler.scale > 0.) || !(sampler.fNumber > 0.)) {
         return !(aborted && aborted());
@@ -416,7 +418,9 @@ rasteriseStarburst(const Texture& texture,
     // The farthest a pixel can be from the light, in texels at the reference wavelength, before
     // every sample misses the texture: the longest wavelength has the largest pattern.
     const float reach = half * widest + blurPixels * std::max(invTexelX, invTexelY);
-    const float invPeak = 1.f / texture.peak;
+    // A pixel collects the energy of the invTexelX x invTexelY texels it covers, so the pattern's
+    // energy per pixel is the texture's mean over the pixel times that area over the total.
+    const float energyScale = (float)((double)invTexelX * invTexelY / texture.total);
     const float twoPi = (float)(2. * std::numbers::pi);
     const float lightX = (float)layout.lightX;
     const float lightY = (float)layout.lightY;
@@ -469,7 +473,7 @@ rasteriseStarburst(const Texture& texture,
                     continue;
                 }
                 const float lod = std::log2(std::max(footprint * stretch, 1.f));
-                const float value = trilinear(texture, tx + half, ty + half, lod) * invPeak * fade * stretch * stretch;
+                const float value = trilinear(texture, tx + half, ty + half, lod) * energyScale * fade * stretch * stretch;
                 for (int k = 0; k < 3; ++k) {
                     sum[k] += value * tableColour(table, nm, k);
                 }

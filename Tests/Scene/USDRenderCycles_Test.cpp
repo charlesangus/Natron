@@ -3892,14 +3892,17 @@ TEST_F(USDRenderCyclesDeepTest, DeepBuffersAreBoundedByTheWorkingSamples)
 }
 
 // Forty cards over a pixel, more than its 16 working samples, still flatten to the colour: a path
-// past the last free slot joins the nearest one, its light and coverage with it.
+// past the last free slot joins the nearest one, its light and coverage with it. The transparent
+// bounce limit is raised so camera rays reach all forty cards, not just the first eight.
 TEST_F(USDRenderCyclesDeepTest, FortyCardsFlattenToTheColour)
 {
     if (!cyclesOrSkip()) {
         return;
     }
+    std::map<std::string, PXR_NS::VtValue> settings;
+    settings["cycles:integrator:transparent_max_bounce"] = PXR_NS::VtValue(64);
     HydraRender::Result result;
-    ASSERT_TRUE(renderDeepResult(stackedCardsScene(40, 0.05, 0.2), kSize, std::map<std::string, PXR_NS::VtValue>(), false, &result));
+    ASSERT_TRUE(renderDeepResult(stackedCardsScene(40, 0.05, 0.2), kSize, settings, false, &result));
     ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
     ASSERT_EQ((std::size_t)kSize * kSize * 4, result.rgba.size());
     EXPECT_GT(result.deep.samples->sampleCounts[pixelIndex(kDeepCentre, kDeepCentre)], 8u);
@@ -4042,7 +4045,7 @@ fogBoxScene(double back)
 
     return "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n"
            "    def Material \"Fog\"\n    {\n"
-           "        token outputs:cycles:volume.connect = </World/Fog/Volume.outputs:volume>\n"
+           "        token outputs:cycles:volume.connect = </World/Fog/Volume.outputs:Volume>\n"
            "        def Shader \"Volume\"\n        {\n"
            "            uniform token info:id = \"cycles_principled_volume\"\n"
            "            float inputs:density = 0.5\n"
@@ -4050,7 +4053,7 @@ fogBoxScene(double back)
            "            color3f inputs:absorption_color = (0, 0, 0)\n"
            "            float inputs:emission_strength = 1\n"
            "            color3f inputs:emission_color = (1, 0.5, 0.25)\n"
-           "            token outputs:volume\n        }\n    }\n"
+           "            token outputs:Volume\n        }\n    }\n"
            "    def Cube \"Box\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
            "        double size = 2\n"
            "        double3 xformOp:translate = (0, 0, "
@@ -4147,8 +4150,25 @@ TEST_F(USDRenderCyclesDeepTest, AVdbFogGivesSegments)
     const int zBack = deepChannel(result.deep, "ZBack");
     ASSERT_TRUE(z >= 0 && zBack >= 0);
 
-    int withSegments = 0;
+    // Separates "the VDB never rendered" from "it rendered but wrote no deep segments": the flat
+    // alpha of this same render is checked first, at the sphere's centre (x = -0.625, column 22 of
+    // the middle row at 15.27 pixels a unit).
     const std::size_t pixels = (std::size_t)kSize * kSize;
+    ASSERT_EQ(pixels * 4, result.rgba.size());
+    float maxAlpha = 0.f;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        maxAlpha = std::max(maxAlpha, result.rgba[p * 4 + 3]);
+    }
+    std::uint64_t totalSamples = 0;
+    for (std::size_t p = 0; p < pixels; ++p) {
+        totalSamples += result.deep.samples->sampleCounts[p];
+    }
+    std::cout << "AVdbFogGivesSegments: max flat alpha " << maxAlpha << ", total deep samples " << totalSamples << std::endl;
+    const float centreAlpha = result.rgba[pixelIndex(22, kSize / 2) * 4 + 3];
+    ASSERT_GT(centreAlpha, 0.f) << "the VDB volume did not render: flat alpha at the sphere's centre is " << centreAlpha
+                                << ", max flat alpha " << maxAlpha << ", total deep samples " << totalSamples;
+
+    int withSegments = 0;
     for (std::size_t p = 0; p < pixels; ++p) {
         const std::vector<std::pair<float, float>> segments = volumeSamples(result.deep, z, zBack, p);
         withSegments += segments.empty() ? 0 : 1;
@@ -4157,7 +4177,8 @@ TEST_F(USDRenderCyclesDeepTest, AVdbFogGivesSegments)
             EXPECT_LE(segment.second, 10.7f) << "pixel " << p;
         }
     }
-    EXPECT_GT(withSegments, 10);
+    EXPECT_GT(withSegments, 10) << "the volume rendered (flat alpha " << centreAlpha << " at its centre, max " << maxAlpha
+                                << ") but " << totalSamples << " deep samples in all hold " << withSegments << " pixels of segments";
 }
 
 // An opaque card at z = 0 holding out the fog box, as DeepMerge's Holdout does (the OpenEXR split of

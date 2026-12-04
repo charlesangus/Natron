@@ -86,3 +86,4 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
 - 2026-11-16 — **A new Aperture input (user):** the Kernel input keeps its meaning; Kernel Type = Image bypasses the lens.
 - 2026-12-04 — **Alpha spreads with the mean of the colour kernels (PM).** Alpha is coverage, so a red-only map keeps alpha, shaped like the red kernel. One `rotation` knob turns the blades and the map together.
 - 2026-12-04 — **GPU aperture map is its own task (PM).** P1.T2 shipped the map on the CPU with a GPU fallback; P1.T3 brings it to the GPU, as the Scope requires.
+- 2026-12-04 — **Pupil Phase removes the map's pupil mean (PM).** Δz = phaseStrength × (map − mean over the pupil), so any flat map is a no-op as the Edge cases require and only the variation bends light; map − 0.5 would turn a flat map into a refocus.

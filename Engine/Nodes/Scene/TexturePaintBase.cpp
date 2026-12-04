@@ -69,6 +69,7 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
 #include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
@@ -105,6 +106,7 @@
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
 #include "Engine/RenderContext.h"
+#include "Engine/RenderScale.h"
 #include "Engine/RotoContext.h"
 #include "Engine/RotoContextPrivate.h"
 #include "Engine/RotoCurveContext.h"
@@ -6731,6 +6733,40 @@ readPlane(bool ok,
 
     return true;
 }
+
+/**
+ * As renderNodeImageIfAny() for top, the merge of a session's last stroke, with nothing over
+ * pixels (true and a null image) where no stroke draws.
+ **/
+bool
+renderStrokesIfAny(const NodePtr& top,
+                   double time,
+                   ViewIdx view,
+                   unsigned int level,
+                   const RectI& pixels,
+                   const ImageLayerDesc& plane,
+                   ImagePtr* image,
+                   RectI* rendered,
+                   const AbortableRenderInfoPtr& abortInfo)
+{
+    if (renderNodeImageIfAny(top, time, view, level, pixels, plane, image, rendered, abortInfo)) {
+        return true;
+    }
+    if (abortInfo && abortInfo->isAborted()) {
+        return false;
+    }
+    // Strokes merged over nothing, none of them drawing (inactive on the frame, or revealing an
+    // input that is not connected), have no region, which the engine reports as a failed region
+    // rather than as an empty render. A render failing with a region still fails.
+    const EffectInstancePtr effect = top ? top->getEffectInstance() : EffectInstancePtr();
+    RectD rod;
+    if (!effect || (effect->getRegionOfDefinition_public(effect->getRenderHash(), time, RenderScale::fromMipmapLevel(level), view, &rod, NULL) != eStatusFailed)) {
+        return false;
+    }
+    image->reset();
+
+    return true;
+}
 } // anon namespace
 
 bool
@@ -6820,7 +6856,7 @@ TexturePaintBase::renderSessionBufferFrom(const NodePtr& viewNode,
         return false;
     }
     ImagePtr strokesImage;
-    const bool strokesOk = renderNodeImageIfAny(top, time, view, level, pixels, plane, &strokesImage, &rendered, abortInfo);
+    const bool strokesOk = renderStrokesIfAny(top, time, view, level, pixels, plane, &strokesImage, &rendered, abortInfo);
     // The strokes are merged over the view or over nothing, so a render with nothing in it means
     // nothing was drawn rather than paint of transparent black over the whole texture.
     const bool strokesEmpty = strokesOk && !strokesImage;
@@ -7069,28 +7105,35 @@ TexturePaintBase::updateSessionBufferFrom(const NodePtr& viewNode,
     const NodePtr bottom = items.empty() ? NodePtr() : items.front()->getMergeNode();
     const bool alone = bottom && !bottom->getInput(0);
 
-    ContentHasher keyHash;
-    keyHash.appendU64((U64)(std::uintptr_t)viewNode.get());
-    keyHash.appendU64(viewNode ? viewNode->getContentHash() : 0);
-    keyHash.appendU64((U64)getBakeGeneration());
-    keyHash.appendI64((std::int64_t)getTextureMode());
-    keyHash.appendI64(pixels.x1);
-    keyHash.appendI64(pixels.y1);
-    keyHash.appendI64(pixels.x2);
-    keyHash.appendI64(pixels.y2);
-    keyHash.appendI64((std::int64_t)level);
-    keyHash.appendString(plane.getLayerID());
-    keyHash.appendI64((std::int64_t)plane.getNumComponents());
-    keyHash.appendDouble(time);
-    keyHash.appendI64((int)view);
-    keyHash.appendString(target);
-    for (int c = 0; c < 4; ++c) {
-        keyHash.appendBool(selected[c]);
-    }
-    keyHash.appendBool(painted);
-    keyHash.appendBool(bool(top));
-    keyHash.appendBool(alone);
-    const U64 key = keyHash.finalize();
+    const auto keyOf = [&](U64 viewContent,
+                           U64 bakes) {
+        ContentHasher keyHash;
+        keyHash.appendU64((U64)(std::uintptr_t)viewNode.get());
+        keyHash.appendU64(viewContent);
+        keyHash.appendU64(bakes);
+        keyHash.appendI64((std::int64_t)getTextureMode());
+        keyHash.appendI64(pixels.x1);
+        keyHash.appendI64(pixels.y1);
+        keyHash.appendI64(pixels.x2);
+        keyHash.appendI64(pixels.y2);
+        keyHash.appendI64((std::int64_t)level);
+        keyHash.appendString(plane.getLayerID());
+        keyHash.appendI64((std::int64_t)plane.getNumComponents());
+        keyHash.appendDouble(time);
+        keyHash.appendI64((int)view);
+        keyHash.appendString(target);
+        for (int c = 0; c < 4; ++c) {
+            keyHash.appendBool(selected[c]);
+        }
+        keyHash.appendBool(painted);
+        keyHash.appendBool(bool(top));
+        keyHash.appendBool(alone);
+
+        return keyHash.finalize();
+    };
+    U64 viewHash = viewNode ? viewNode->getContentHash() : 0;
+    U64 bakeGeneration = (U64)getBakeGeneration();
+    U64 key = keyOf(viewHash, bakeGeneration);
 
     const std::shared_ptr<SessionBufferStrokes> previous = (cache->valid && (cache->key == key)) ? cache->strokes : std::shared_ptr<SessionBufferStrokes>();
     std::shared_ptr<SessionBufferStrokes> next = std::make_shared<SessionBufferStrokes>();
@@ -7143,8 +7186,37 @@ TexturePaintBase::updateSessionBufferFrom(const NodePtr& viewNode,
 
     if (full) {
         SessionBuffer buffer;
-        if (!renderSessionBufferFrom(viewNode, session, plane, time, view, &buffer, error, abortInfo)) {
-            return false;
+        for (int pass = 0;; ++pass) {
+            buffer = SessionBuffer();
+            if (!renderSessionBufferFrom(viewNode, session, plane, time, view, &buffer, error, abortInfo)) {
+                return false;
+            }
+            if (pass > 0) {
+                break;
+            }
+            // A render can move what it is keyed on: the first render of a scene has its reader
+            // walk the files, which moves the view's hash. Kept under the key taken before, the
+            // buffer would be rendered all again by the next update, so it is rendered once more
+            // under the key that holds now.
+            const U64 viewHashAfter = viewNode ? viewNode->getContentHash() : 0;
+            const U64 bakeGenerationAfter = (U64)getBakeGeneration();
+            bool moved = (viewHashAfter != viewHash) || (bakeGenerationAfter != bakeGeneration);
+            std::vector<U64> livesAfter;
+            livesAfter.reserve(next->items.size());
+            for (const SessionBufferStrokes::Item& entry : next->items) {
+                const RotoDrawableItemPtr item = entry.item.lock();
+                livesAfter.push_back(item ? item->getLiveContentHash() : entry.live);
+                moved = moved || (livesAfter.back() != entry.live);
+            }
+            if (!moved) {
+                break;
+            }
+            viewHash = viewHashAfter;
+            bakeGeneration = bakeGenerationAfter;
+            key = keyOf(viewHash, bakeGeneration);
+            for (std::size_t i = 0; i < livesAfter.size(); ++i) {
+                next->items[i].live = livesAfter[i];
+            }
         }
         cache->buffer = std::move(buffer);
         cache->dirty = RectI(0, 0, cache->buffer.width, cache->buffer.height);
@@ -7186,7 +7258,7 @@ TexturePaintBase::updateSessionBufferFrom(const NodePtr& viewNode,
         return false;
     }
     ImagePtr strokesImage;
-    const bool strokesOk = renderNodeImageIfAny(top, time, view, level, rect, plane, &strokesImage, &rendered, abortInfo);
+    const bool strokesOk = renderStrokesIfAny(top, time, view, level, rect, plane, &strokesImage, &rendered, abortInfo);
     const bool strokesEmpty = strokesOk && !strokesImage;
     std::vector<float> strokes;
     if (!strokesEmpty && !readPlane(strokesOk, strokesImage, rect, rendered, abortInfo, &strokes, error)) {

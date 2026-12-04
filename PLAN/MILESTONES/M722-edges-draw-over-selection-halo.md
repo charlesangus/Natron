@@ -27,3 +27,4 @@ In the node graph, pipes and their arrow nubs draw under a selected node's highl
 
 **Verification gate:** the new script and the existing node graph GUI scripts pass in a remote gate with `--gui`; screenshots shared before sign-off; PR CI green.
 - 2026-12-03 (PM, from the implementer) — The halo is a sibling of its node at z 14 (pipes 15, bodies 20), kept in step through `itemChange` (position, transform, opacity, visibility, scene membership) and deleted with the node; low-detail drawing paints halos before pipes. Side effects: the halo now sits under every node, and a click in its 5 px ring no longer hits the node. Dots keep their own `ellipseIndicator` (still a Dot child, so over pipes) — not in this brief.
+- 2026-12-04 (user) — Approved the node, backdrop and low-detail screenshots.

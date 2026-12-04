@@ -41,6 +41,7 @@
 
 #include "Engine/EffectInstance.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Filter/EdgePush.h"
 #include "Engine/Nodes/Generator/CheckerBoard.h"
 #include "Engine/Nodes/Generator/Radial.h"
 #include "Engine/Nodes/Generator/Rectangle.h"
@@ -51,7 +52,7 @@
 #include "Engine/ViewIdx.h"
 
 // A miniature of the GUI scene that pushes a source's colours out of a Radial matte read as its alpha,
-// and a brute-force EdgePush to judge the node against.
+// and a brute-force EdgePush without the seam blur to judge the node against.
 namespace EdgePushReference {
 
 NATRON_NAMESPACE_USING
@@ -118,32 +119,33 @@ makeMatteAlphaScene(const CreateNodeFn& create,
     return scene;
 }
 
-// The seam blur of EdgePush reaches kSeamSpread times a pixel's distance to its seed.
-const float kSeamSpread = 0.25f;
-
-// What EdgePush gives for pixels of extent whose colours are RGBA floats, interleaved, bottom row
-// first: `source` and `matte`, a matte read as its alpha with Threshold 1 and no Softness or Erode.
-//
-// A pixel is solid when the matte's alpha is at least 1; a seed is a solid pixel with one of its
-// eight neighbours in the extent not solid. A pixel not solid takes the source's colour at its
-// nearest seed, the lower index on a tie; a solid pixel keeps its own. `expected` is that image;
-// `checkable` is 1 where the node's result must equal it: solid pixels, and the pixels whose whole
-// neighbourhood within reach of the seam blur takes one seed colour, so that the blur changes
-// nothing.
-inline void
-brute(const RectI& extent,
-      const std::vector<float>& source,
-      const std::vector<float>& matte,
-      std::vector<float>* expected,
-      std::vector<char>* checkable)
-{
-    const int w = extent.width();
-    const int h = extent.height();
-    const std::size_t n = (std::size_t)w * h;
-    std::vector<char> solid(n);
-    for (std::size_t i = 0; i < n; ++i) {
-        solid[i] = matte[i * 4 + 3] >= 1.f;
+// Renders EdgePush with no seam blur for as long as it lives, so that a pixel outside the matte has
+// exactly the colour of its nearest seed.
+class NoSeamBlur {
+public:
+    NoSeamBlur()
+        : _previous(EdgePushFill::seamSpread())
+    {
+        EdgePushFill::setSeamSpread(0.f);
     }
+
+    ~NoSeamBlur()
+    {
+        EdgePushFill::setSeamSpread(_previous);
+    }
+
+private:
+    float _previous;
+};
+
+// The nearest seed of every pixel of w x h by brute force over every seed, the lowest index when
+// equally near, or -1 with no seed. A seed is a solid pixel with one of its eight neighbours in the
+// extent not solid.
+inline std::vector<int>
+bruteNearestSeeds(int w,
+                  int h,
+                  const std::vector<char>& solid)
+{
     std::vector<int> seeds;
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
@@ -161,57 +163,66 @@ brute(const RectI& extent,
             }
         }
     }
-
-    std::vector<float> fill(n * 3, 0.f);
-    std::vector<float> distance(n, 0.f);
+    std::vector<int> nearest((std::size_t)w * h, -1);
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             long best = -1;
-            int bestSeed = -1;
             for (int s : seeds) {
                 const long dx = s % w - x;
                 const long dy = s / w - y;
                 const long d = dx * dx + dy * dy;
                 if ((best < 0) || (d < best)) {
                     best = d;
-                    bestSeed = s;
-                }
-            }
-            const std::size_t i = (std::size_t)y * w + x;
-            if (bestSeed >= 0) {
-                distance[i] = std::sqrt((float)best);
-                for (int c = 0; c < 3; ++c) {
-                    fill[i * 3 + c] = source[(std::size_t)bestSeed * 4 + c];
+                    nearest[(std::size_t)y * w + x] = s;
                 }
             }
         }
     }
 
+    return nearest;
+}
+
+// What EdgePush gives, with NoSeamBlur, for pixels of extent whose colours are RGBA floats,
+// interleaved, bottom row first: `source`, and `solid`, 1 where the pixel is solid. A solid pixel
+// keeps its colour; any other takes the source's colour at its nearest seed, black with none. The
+// alpha is the source's.
+inline void
+bruteFromSolid(const RectI& extent,
+               const std::vector<float>& source,
+               const std::vector<char>& solid,
+               std::vector<float>* expected)
+{
+    const int w = extent.width();
+    const int h = extent.height();
+    const std::size_t n = (std::size_t)w * h;
+    const std::vector<int> nearest = bruteNearestSeeds(w, h, solid);
+
     expected->assign(n * 4, 0.f);
-    checkable->assign(n, 0);
-    for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            const std::size_t i = (std::size_t)y * w + x;
-            for (int c = 0; c < 4; ++c) {
-                (*expected)[i * 4 + c] = ((c == 3) || solid[i]) ? source[i * 4 + c] : fill[i * 3 + c];
+    for (std::size_t i = 0; i < n; ++i) {
+        for (int c = 0; c < 4; ++c) {
+            float v = 0.f;
+            if ((c == 3) || solid[i]) {
+                v = source[i * 4 + c];
+            } else if (nearest[i] >= 0) {
+                v = source[(std::size_t)nearest[i] * 4 + c];
             }
-            if (solid[i]) {
-                (*checkable)[i] = 1;
-                continue;
-            }
-            const int r = (int)std::ceil(kSeamSpread * distance[i]) + 2;
-            bool uniform = true;
-            for (int j = std::max(y - r, 0); uniform && (j <= std::min(y + r, h - 1)); ++j) {
-                for (int k = std::max(x - r, 0); uniform && (k <= std::min(x + r, w - 1)); ++k) {
-                    const std::size_t o = (std::size_t)j * w + k;
-                    for (int c = 0; c < 3; ++c) {
-                        uniform = uniform && (std::fabs(fill[o * 3 + c] - fill[i * 3 + c]) < 1e-6f);
-                    }
-                }
-            }
-            (*checkable)[i] = uniform;
+            (*expected)[i * 4 + c] = v;
         }
     }
+}
+
+// bruteFromSolid() for a matte read as its alpha with Threshold 1 and no Softness or Erode.
+inline void
+brute(const RectI& extent,
+      const std::vector<float>& source,
+      const std::vector<float>& matte,
+      std::vector<float>* expected)
+{
+    std::vector<char> solid((std::size_t)extent.area());
+    for (std::size_t i = 0; i < solid.size(); ++i) {
+        solid[i] = matte[i * 4 + 3] >= 1.f;
+    }
+    bruteFromSolid(extent, source, solid, expected);
 }
 
 // The pixels the node outputs: its region of definition. Pixels of the format outside it are 0, which
@@ -242,18 +253,14 @@ struct Comparison {
     std::vector<std::string> firstMismatches;
 };
 
-// Compares `actual` with `expected` at the pixels `checkable` selects, to within 1e-4.
+// Compares `actual` with `expected` at every pixel, to within 1e-4.
 inline Comparison
 compare(const RectI& extent,
         const std::vector<float>& expected,
-        const std::vector<char>& checkable,
         const std::vector<float>& actual)
 {
     Comparison result;
-    for (std::size_t i = 0; i < checkable.size(); ++i) {
-        if (!checkable[i]) {
-            continue;
-        }
+    for (std::size_t i = 0; i < expected.size() / 4; ++i) {
         ++result.compared;
         for (int c = 0; c < 4; ++c) {
             if (std::fabs(expected[i * 4 + c] - actual[i * 4 + c]) > 1e-4f) {

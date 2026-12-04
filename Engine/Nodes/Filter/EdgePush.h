@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstdint>
 #include <list>
 #include <optional>
 #include <vector>
@@ -51,6 +52,34 @@ class RenderCancellation;
 
 namespace EdgePushFill {
 /**
+ * @brief The seam blur's spread: a pixel at distance d from its seed averages over a box of
+ * half-width spread * d. Mirrored in Kernels/edgepush.slang.
+ **/
+const float kSeamSpread = 0.25f;
+
+/**
+ * @brief The spread the node renders with, kSeamSpread unless setSeamSpread() changed it. For
+ * tests only: 0 gives the exact nearest seed's colour, unblurred. The fill cache key includes the
+ * spread, so a change takes effect on the next render.
+ **/
+float seamSpread();
+void setSeamSpread(float spread);
+
+/**
+ * @brief The nearest seed of every pixel of a width x height extent, as the seed's index
+ * y * width + x, or 0xFFFFFFFF with no seed anywhere. A seed is a pixel of positive weight that,
+ * or one of whose eight neighbours within the extent, has less than full weight. The nearest is
+ * exact by Euclidean distance, the lowest index when two are equally near. Rows are split between
+ * nThreads threads; returns false if cancel was set, seeds unspecified.
+ **/
+bool nearestSeeds(const std::vector<float>& weights,
+                  int width,
+                  int height,
+                  std::vector<uint32_t>* seeds,
+                  int nThreads,
+                  RenderCancellation& cancel) WARN_UNUSED_RETURN;
+
+/**
  * @brief The solid weights and the nearest-edge fill of the extent, the work every window of a frame
  * shares. source holds the red, green, blue and alpha planes of the source over extent, one after
  * the other, each extent.width() x extent.height() floats from the bottom row. result gets the
@@ -70,7 +99,8 @@ bool compute(const EdgeFillParams& params,
              double erodeY,
              int nThreads,
              RenderCancellation& cancel,
-             std::vector<float>* result) WARN_UNUSED_RETURN;
+             std::vector<float>* result,
+             float seamSpread = kSeamSpread) WARN_UNUSED_RETURN;
 } // namespace EdgePushFill
 
 /**
@@ -94,7 +124,7 @@ inline constexpr InputSpec kEdgePushInputs[] = {
  * kAlphaEpsilon with sourcePremultiplied. EdgeFillKit gives each pixel a solid weight w from the
  * matte. The seeds are the solid pixels (w > 0) that are, or have among their eight neighbours, a
  * pixel of less than full weight: the boundary of the solid region. Every pixel of the whole fill
- * extent takes the straight colour of its nearest seed, found by jump flooding, and the result is
+ * extent takes the straight colour of its nearest seed, found exactly, and the result is
  * blurred by a box whose half-width is a quarter of the pixel's distance to its seed, so the
  * colour reaches every pixel however far it is from the matte, and a seam where the nearest edges
  * of two colours meet is crisp close to the matte and softer the further out it lies. Nothing inside

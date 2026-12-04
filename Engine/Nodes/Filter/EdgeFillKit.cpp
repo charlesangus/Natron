@@ -252,15 +252,19 @@ EdgeFillMatte::fromImage(const ImagePtr& image,
 {
     std::shared_ptr<EdgeFillMatte> result = std::make_shared<EdgeFillMatte>();
 
-    if (!image || !PassExec::isFloatImage(image)) {
+    if (image && !PassExec::isFloatImage(image)) {
         return result;
     }
+    // From here the input is connected: where it has no pixels it reads 0.
+    result->connected = true;
     RectI valid;
-    if (!PassExec::intersectRects(image->getBounds(), window, &valid)) {
+    if (!image || !PassExec::intersectRects(image->getBounds(), window, &valid)) {
         return result;
     }
     const int nComps = (int)image->getComponentsCount();
     if ((nComps < 1) || (nComps > 4)) {
+        result->connected = false;
+
         return result;
     }
     const std::size_t rowFloats = (std::size_t)valid.width() * (std::size_t)nComps;
@@ -285,17 +289,22 @@ solidWeight(float value,
             double threshold,
             double softness)
 {
-    if (softness <= 0.) {
+    // Every operation in float, in the order of edgeFillSolidWeight() in Kernels/edgefillkit.slang, so
+    // that a value lands on the same side of 0 and 1 on the device.
+    const float softnessF = (float)softness;
+
+    if (!(softnessF > 0.f)) {
         return (value >= (float)threshold) ? 1.f : 0.f;
     }
-    const double lo = threshold - softness * 0.5;
-    const double t = ((double)value - lo) / softness;
+    const float lo = (float)(threshold - softness * 0.5);
+    const float d = value - lo;
+    const float t = d / softnessF;
 
-    if (!(t > 0.)) {
+    if (!(t > 0.f)) {
         return 0.f;
     }
 
-    return (t >= 1.) ? 1.f : (float)t;
+    return (t >= 1.f) ? 1.f : t;
 }
 
 void
@@ -346,7 +355,14 @@ namespace {
                 return px[0];
             }
 
-            return (float)(luma[0] * px[0] + luma[1] * px[1] + luma[2] * px[2]);
+            // Float products summed left to right, as edgeFillMattePixelValue() in
+            // Kernels/edgefillkit.slang does.
+            const float r = (float)luma[0] * px[0];
+            const float g = (float)luma[1] * px[1];
+            const float b = (float)luma[2] * px[2];
+            const float sum = r + g;
+
+            return sum + b;
         }
         if (matte.nComps == 4) {
             return px[3];
@@ -392,7 +408,7 @@ namespace {
             return false;
         }
 
-        return !edgeFillMatteReadsInput(params.matte) || (matte && !matte->empty());
+        return !edgeFillMatteReadsInput(params.matte) || (matte && (matte->connected || !matte->empty()));
     }
 } // anonymous namespace
 
@@ -1010,7 +1026,8 @@ recordWeightsGpu(gpu::GpuRecordContext& ctx,
                  const GpuImageView& matte,
                  const gpu::GpuBuffer& weights,
                  double erodeX,
-                 double erodeY)
+                 double erodeY,
+                 bool matteConnected)
 {
     const int width = window.width();
     const int height = window.height();
@@ -1022,9 +1039,11 @@ recordWeightsGpu(gpu::GpuRecordContext& ctx,
     if (pixels > UINT32_MAX) {
         return false;
     }
-    // As EdgeFillMatte::fromImage(): more than four components is an empty matte.
+    // As EdgeFillMatte::fromImage(): more than four components is an empty matte, and a connected
+    // Matte with no pixels reads 0 everywhere.
     const bool matteRead = edgeFillMatteReadsInput(params.matte) && gpuViewHasPixels(matte) && (matte.nComps <= 4);
-    const bool hasValues = (params.matte != eEdgeFillMatteNone) && (!edgeFillMatteReadsInput(params.matte) || matteRead);
+    const bool matteZero = edgeFillMatteReadsInput(params.matte) && matteConnected && !gpuViewHasPixels(matte);
+    const bool hasValues = (params.matte != eEdgeFillMatteNone) && (!edgeFillMatteReadsInput(params.matte) || matteRead || matteZero);
     const bool erode = ((erodeX != 0.) || (erodeY != 0.)) && hasValues;
     if (erode && !canErodeOnGpu(erodeX, erodeY)) {
         return false;
@@ -1044,7 +1063,7 @@ recordWeightsGpu(gpu::GpuRecordContext& ctx,
     p.winWidth = (uint32_t)width;
     p.winHeight = (uint32_t)height;
     p.matte = (uint32_t)params.matte;
-    p.flags = (erode ? 0u : kGpuFlagRamp) | (matteRead ? kGpuFlagMatteRead : 0u);
+    p.flags = (erode ? 0u : kGpuFlagRamp) | ((matteRead || matteZero) ? kGpuFlagMatteRead : 0u);
     if (!setGpuSource(source, alphaComp, &p)) {
         return false;
     }

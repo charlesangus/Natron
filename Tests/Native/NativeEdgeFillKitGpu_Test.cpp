@@ -166,7 +166,7 @@ paramsFor(EdgeFillMatteEnum matte,
     return params;
 }
 
-// The CPU kit's weights over kWindow; nComps 0 is no Matte.
+// The CPU kit's weights over kWindow; nComps 0 is no Matte, and -1 a connected one with no pixels.
 std::vector<float>
 cpuWeights(const EdgeFillParams& params,
            int matteComps,
@@ -180,8 +180,9 @@ cpuWeights(const EdgeFillParams& params,
         matte.nComps = matteComps;
         matte.pixels = matteComponents(matteComps);
     }
+    matte.connected = matteComps != 0;
     std::vector<float> w;
-    EdgeFillKit::computeWeights(params, kLuma, kWindow, fixture().windowAlpha.data(), (matteComps > 0) ? &matte : nullptr, &w, erodeX, erodeY);
+    EdgeFillKit::computeWeights(params, kLuma, kWindow, fixture().windowAlpha.data(), (matteComps != 0) ? &matte : nullptr, &w, erodeX, erodeY);
 
     return w;
 }
@@ -257,7 +258,8 @@ sourceView(gpu::GpuBuffer* buffer)
     return view;
 }
 
-// recordWeightsGpu() over kWindow into out; nComps 0 is no Matte. False after a failed
+// recordWeightsGpu() over kWindow into out; nComps 0 is no Matte, and -1 a connected one with no
+// pixels. False after a failed
 // expectation.
 bool
 gpuWeights(GpuParityRuntime& runtime,
@@ -290,7 +292,7 @@ gpuWeights(GpuParityRuntime& runtime,
     if (!created) {
         return false;
     }
-    const bool recorded = EdgeFillKit::recordWeightsGpu(*context, params, kLuma, kWindow, sourceView(source), 3, matte, *weights, erodeX, erodeY);
+    const bool recorded = EdgeFillKit::recordWeightsGpu(*context, params, kLuma, kWindow, sourceView(source), 3, matte, *weights, erodeX, erodeY, matteComps != 0);
     EXPECT_TRUE(recorded);
     if (!recorded || !submit(context)) {
         return false;
@@ -406,6 +408,35 @@ TEST(NativeEdgeFillKitGpu, DisconnectedMatteIsEmpty)
             const std::size_t solid = (std::size_t)std::count_if(gpu.begin(), gpu.end(), [](float w) { return w != 0.f; });
             EXPECT_EQ(0u, solid) << caseName(params, 0, erode.x, erode.y);
             expectWeightsParity(*runtime, params, 0, erode.x, erode.y);
+        }
+    }
+#endif
+}
+
+// A connected Matte with no pixels over the window reads 0 everywhere: nothing is solid, and with
+// an inverted option everything is, eroded or not, as on the CPU.
+TEST(NativeEdgeFillKitGpu, ConnectedMatteWithNoPixelsReadsZero)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    for (EdgeFillMatteEnum option : { eEdgeFillMatteLuminance, eEdgeFillMatteInvertedLuminance, eEdgeFillMatteAlpha, eEdgeFillMatteInvertedAlpha }) {
+        const bool inverted = (option == eEdgeFillMatteInvertedLuminance) || (option == eEdgeFillMatteInvertedAlpha);
+        for (const ErodeCase& erode : kErodes) {
+            const EdgeFillParams params = paramsFor(option, 0.5, 0.2);
+            std::vector<float> gpu;
+            ASSERT_TRUE(gpuWeights(*runtime, params, -1, erode.x, erode.y, &gpu));
+            const std::size_t solid = (std::size_t)std::count_if(gpu.begin(), gpu.end(), [](float w) { return w != 0.f; });
+            if (!inverted) {
+                EXPECT_EQ(0u, solid) << caseName(params, -1, erode.x, erode.y);
+            } else if (erode.x == 0. && erode.y == 0.) {
+                EXPECT_EQ(gpu.size(), solid) << caseName(params, -1, erode.x, erode.y);
+            }
+            expectWeightsParity(*runtime, params, -1, erode.x, erode.y);
         }
     }
 #endif

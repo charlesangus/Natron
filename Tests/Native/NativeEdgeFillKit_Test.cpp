@@ -203,6 +203,58 @@ TEST(NativeEdgeFillKitMath, MatteOutsideItsBoundsIsClear)
     expectWeights(weights(paramsFor(eEdgeFillMatteInvertedAlpha, 0.5, 0.), matte.get()), { 1.f, 1.f, 0.f, 1.f });
 }
 
+// A connected Matte whose pixels miss the window reads 0 everywhere, so an inverted option reads 1.
+TEST(NativeEdgeFillKitMath, ConnectedMatteWithNoPixelsReadsZero)
+{
+    EdgeFillMatte disjoint;
+    disjoint.connected = true;
+
+    for (EdgeFillMatteEnum option : { eEdgeFillMatteLuminance, eEdgeFillMatteAlpha }) {
+        expectWeights(weights(paramsFor(option, 0.5, 0.), &disjoint), { 0.f, 0.f, 0.f, 0.f });
+    }
+    for (EdgeFillMatteEnum option : { eEdgeFillMatteInvertedLuminance, eEdgeFillMatteInvertedAlpha }) {
+        expectWeights(weights(paramsFor(option, 0.5, 0.), &disjoint), { 1.f, 1.f, 1.f, 1.f });
+    }
+
+    const std::shared_ptr<EdgeFillMatte> none = EdgeFillMatte::fromImage(ImagePtr(), kWindow);
+    ASSERT_TRUE(none != nullptr);
+    EXPECT_TRUE(none->connected);
+    EXPECT_TRUE(none->empty());
+    expectWeights(weights(paramsFor(eEdgeFillMatteInvertedAlpha, 0.5, 0.), none.get()), { 1.f, 1.f, 1.f, 1.f });
+}
+
+// The luminance is summed in float, left to right, with float coefficients: a Matte pixel whose
+// luminance is exactly the threshold is solid, wherever a double sum would round to the other side.
+TEST(NativeEdgeFillKitMath, LuminanceThresholdIsExactInFloat)
+{
+    const double luma[3] = { 0.2126, 0.7152, 0.0722 };
+    int differing = 0;
+
+    for (int i = 0; i < 4000; ++i) {
+        const float px[3] = { (float)(i % 61) / 61.f, (float)((i * 7) % 67) / 67.f, (float)((i * 13) % 71) / 71.f };
+        const float r = (float)luma[0] * px[0];
+        const float g = (float)luma[1] * px[1];
+        const float b = (float)luma[2] * px[2];
+        const float expected = (r + g) + b;
+        if (expected != (float)(luma[0] * px[0] + luma[1] * px[1] + luma[2] * px[2])) {
+            ++differing;
+        }
+        EdgeFillMatte matte;
+        matte.bounds = RectI(0, 0, 1, 1);
+        matte.nComps = 3;
+        matte.pixels = { px[0], px[1], px[2] };
+        std::vector<float> w;
+        EdgeFillKit::computeWeights(paramsFor(eEdgeFillMatteLuminance, expected, 0.), luma, RectI(0, 0, 1, 1), kAlpha, &matte, &w);
+        ASSERT_EQ((std::size_t)1, w.size());
+        EXPECT_EQ(1.f, w[0]) << "pixel " << i;
+        if (expected > 0.f) {
+            EdgeFillKit::computeWeights(paramsFor(eEdgeFillMatteLuminance, std::nextafter(expected, 2.f), 0.), luma, RectI(0, 0, 1, 1), kAlpha, &matte, &w);
+            EXPECT_EQ(0.f, w[0]) << "pixel " << i;
+        }
+    }
+    EXPECT_GT(differing, 0) << "no pixel where the double sum rounds differently";
+}
+
 TEST(NativeEdgeFillKitMath, DisconnectedMatteIsEmpty)
 {
     const EdgeFillMatte empty;

@@ -195,6 +195,10 @@ struct EdgeFillMatte {
     RectI bounds;
     int nComps = 0;
     std::vector<float> pixels;
+    // Whether the input is connected: with it, a matte with no pixels over the window reads 0
+    // everywhere, so that an inverted option reads 1; without it, and with no pixels, there is no
+    // matte, and the options that read it give no solid pixel.
+    bool connected = false;
 
     bool empty() const WARN_UNUSED_RETURN
     {
@@ -203,7 +207,8 @@ struct EdgeFillMatte {
 
     /**
      * @brief The matte's pixels of image over window: its bounds cut to window. An image that is
-     * not float or has no pixels in window gives an empty matte.
+     * not float or has more than four components gives an empty matte that is not connected; one
+     * connected with no pixels in window, or none at all, gives an empty one that is.
      **/
     static std::shared_ptr<EdgeFillMatte> fromImage(const ImagePtr& image,
                                                     const RectI& window) WARN_UNUSED_RETURN;
@@ -422,11 +427,13 @@ bool canErodeOnGpu(double erodeX,
  *
  * source is the source image, whose alpha is component alphaComp, none (0) when that is negative;
  * pixels outside source.bounds have an alpha of 0. matte is the Matte input's image; one with no
- * buffer, or no pixels, is an empty matte. Its components are read as EdgeFillMatte's are, and its
+ * buffer, or no pixels, is an empty matte, which with matteConnected reads 0 everywhere and
+ * otherwise gives no solid pixel. Its components are read as EdgeFillMatte's are, and its
  * pixels outside matte.bounds are 0. The erosion runs through ierodedilate.slang's kernels over
  * window, as computeWeights() clips it to the window.
  *
- * The weights match the CPU's to a few ulps, the luminance and the ramp being computed in float.
+ * The weights match the CPU's exactly, the luminance and the ramp being computed in float in the
+ * same order on both.
  * False, with nothing usable recorded, when a radius exceeds kGpuMaxErodeRadius, a buffer exceeds
  * the kernels' 32-bit indices, or the context refuses a scratch buffer or a dispatch.
  **/
@@ -439,7 +446,8 @@ bool recordWeightsGpu(gpu::GpuRecordContext& ctx,
                       const GpuImageView& matte,
                       const gpu::GpuBuffer& weights,
                       double erodeX,
-                      double erodeY) WARN_UNUSED_RETURN;
+                      double erodeY,
+                      bool matteConnected = false) WARN_UNUSED_RETURN;
 
 /**
  * @brief Records into ctx the edge mask, alpha * (1 - w), into every channel of dst over output:

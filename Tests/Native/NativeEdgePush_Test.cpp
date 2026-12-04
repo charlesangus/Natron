@@ -31,6 +31,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <functional>
 #include <list>
@@ -513,8 +514,8 @@ TEST_F(NativeEdgePushTest, SeamSoftensWithDistance)
 }
 
 // The Matte input read as alpha, on a coloured checker keyed into a soft rectangle and a hard Radial
-// matte: wherever the seam blur cannot reach, a pixel outside the matte is the source's colour at its
-// nearest seed, found by brute force, and a pixel inside is the source's.
+// matte, with no seam blur: every pixel is exactly the source's colour at its nearest seed, found by
+// brute force, or the source's own where solid, boundaries between seeds' regions included.
 TEST_F(NativeEdgePushTest, MatteAlphaMatchesBruteForceNearestSeed)
 {
     resetProject();
@@ -529,6 +530,7 @@ TEST_F(NativeEdgePushTest, MatteAlphaMatchesBruteForceNearestSeed)
     connectNodes(scene.matte, node, kEdgePushInputMatte, true);
     ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
 
+    EdgePushReference::NoSeamBlur noBlur;
     const RectI extent = EdgePushReference::nodeExtent(node, scene.source, kTime);
     RenderedPlane source, matte, out;
     ASSERT_TRUE(renderRGBA(scene.source, extent, &source));
@@ -536,53 +538,79 @@ TEST_F(NativeEdgePushTest, MatteAlphaMatchesBruteForceNearestSeed)
     ASSERT_TRUE(renderRGBA(node, extent, &out));
 
     std::vector<float> expected;
-    std::vector<char> checkable;
-    EdgePushReference::brute(extent, source.pixels, matte.pixels, &expected, &checkable);
-    const std::size_t n = (std::size_t)extent.area();
+    EdgePushReference::brute(extent, source.pixels, matte.pixels, &expected);
     std::size_t solid = 0;
-    std::size_t outside = 0;
-    std::size_t farCompared = 0;
-    const int width = extent.width();
-    std::vector<int> solidAt;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (matte.pixels[i * 4 + 3] >= 1.f) {
-            solidAt.push_back((int)i);
-        }
+    for (std::size_t i = 0; i < (std::size_t)extent.area(); ++i) {
+        solid += (matte.pixels[i * 4 + 3] >= 1.f) ? 1 : 0;
     }
-    const long kFarSquared = 16 * 16;
-    for (std::size_t i = 0; i < n; ++i) {
-        const bool isSolid = matte.pixels[i * 4 + 3] >= 1.f;
-        solid += isSolid ? 1 : 0;
-        outside += isSolid ? 0 : 1;
-        if (!checkable[i]) {
-            continue;
-        }
-        if (!isSolid) {
-            bool far = true;
-            for (const int s : solidAt) {
-                const long dx = s % width - (long)(i % width);
-                const long dy = s / width - (long)(i / width);
-                if (dx * dx + dy * dy < kFarSquared) {
-                    far = false;
-                    break;
-                }
-            }
-            farCompared += far ? 1 : 0;
-        }
-    }
-    const EdgePushReference::Comparison comparison = EdgePushReference::compare(extent, expected, checkable, out.pixels);
+    const EdgePushReference::Comparison comparison = EdgePushReference::compare(extent, expected, out.pixels);
     for (const std::string& message : comparison.firstMismatches) {
         ADD_FAILURE() << message;
     }
-    const std::size_t mismatches = comparison.mismatches;
     EXPECT_GT(solid, (std::size_t)100) << "the matte holds pixels";
-    EXPECT_GT(outside, (std::size_t)1000) << "the matte leaves pixels to fill";
-    // A pixel is unchecked wherever the nearest seed's colour changes within the seam blur's reach,
-    // which the checker's 8-pixel squares make it do around most of the matte, so only a share of the
-    // pixels outside is checked; require a tenth, and some of those far from the matte.
-    EXPECT_GT(comparison.compared, solid + outside / 10) << "pixels outside the matte are checked";
-    EXPECT_GT(farCompared, (std::size_t)50) << "pixels at least 16 pixels from the matte are checked";
-    EXPECT_EQ((std::size_t)0, mismatches);
+    EXPECT_GT((std::size_t)extent.area() - solid, (std::size_t)1000) << "the matte leaves pixels to fill";
+    EXPECT_EQ((std::size_t)extent.area(), comparison.compared);
+    EXPECT_EQ((std::size_t)0, comparison.mismatches);
+}
+
+// The exact nearest-seed transform against brute force over random seed sets, in extents of every
+// shape, with the lower index winning ties, and the case where an approximate flood picks the wrong
+// seed: seeds (5,7) and (1,3) in 8 x 8, where pixel (7,2) is nearest to (5,7).
+TEST(NativeEdgePushNearestSeeds, MatchesBruteForce)
+{
+    const auto check = [](int w, int h, const std::vector<int>& seedIndices) {
+        std::vector<float> weights((std::size_t)w * h, 0.f);
+        for (int s : seedIndices) {
+            weights[(std::size_t)s] = 0.5f;
+        }
+        std::vector<uint32_t> nearest;
+        RenderCancellation never([]() { return false; });
+        EXPECT_TRUE(EdgePushFill::nearestSeeds(weights, w, h, &nearest, 1, never));
+        std::vector<int> expected((std::size_t)w * h, -1);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                long best = -1;
+                for (int s : seedIndices) {
+                    const long dx = s % w - x;
+                    const long dy = s / w - y;
+                    const long d = dx * dx + dy * dy;
+                    if ((best < 0) || (d < best) || ((d == best) && (s < expected[(std::size_t)y * w + x]))) {
+                        best = d;
+                        expected[(std::size_t)y * w + x] = s;
+                    }
+                }
+            }
+        }
+        int bad = 0;
+        for (std::size_t i = 0; i < expected.size(); ++i) {
+            const uint32_t want = (expected[i] < 0) ? 0xFFFFFFFFu : (uint32_t)expected[i];
+            bad += (nearest[i] != want) ? 1 : 0;
+        }
+        return bad;
+    };
+
+    EXPECT_EQ(0, check(8, 8, { 7 * 8 + 5, 3 * 8 + 1 }));
+    unsigned state = 12345u;
+    const auto next = [&state](unsigned n) {
+        state = state * 1664525u + 1013904223u;
+        return (state >> 8) % n;
+    };
+    int badCases = 0;
+    for (int t = 0; t < 400; ++t) {
+        const int w = 1 + (int)next(40);
+        const int h = 1 + (int)next(40);
+        std::vector<int> seeds;
+        const int count = 1 + (int)next(12);
+        for (int k = 0; k < count; ++k) {
+            const int s = (int)next((unsigned)(w * h));
+            if (std::find(seeds.begin(), seeds.end(), s) == seeds.end()) {
+                seeds.push_back(s);
+            }
+        }
+        std::sort(seeds.begin(), seeds.end());
+        badCases += (check(w, h, seeds) != 0) ? 1 : 0;
+    }
+    EXPECT_EQ(0, badCases);
 }
 
 // With no solid pixel, here eroded away, the replaced colour is black, never NaN, and the render

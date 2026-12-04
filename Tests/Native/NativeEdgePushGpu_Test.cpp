@@ -398,9 +398,9 @@ TEST_F(NativeEdgePushGpuTest, MatchesTheCpuWithAnEdgeMaskLayer)
     }
 }
 
-// The scene of the CPU brute-force test, a Radial matte read as alpha over a checker: the pixels the
-// seam blur cannot reach are the source's colour at the nearest seed, as the brute-force reference
-// has it.
+// The scene of the CPU brute-force test, a Radial matte read as alpha over a checker, with no seam
+// blur: every pixel, on the CPU and on the GPU, is the source's colour at the nearest seed, as the
+// brute-force reference has it.
 TEST_F(NativeEdgePushGpuTest, MatteAlphaMatchesBruteForceNearestSeed)
 {
     getApp()->getProject()->setOrAddProjectFormat(Format(0, 0, EdgePushReference::kWidth, EdgePushReference::kHeight, "nativeEdgePushGpu96x64", 1.));
@@ -412,6 +412,7 @@ TEST_F(NativeEdgePushGpuTest, MatteAlphaMatchesBruteForceNearestSeed)
     ASSERT_TRUE(bool(node));
     ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
 
+    EdgePushReference::NoSeamBlur noBlur;
     const RectI extent = EdgePushReference::nodeExtent(node, scene.source, kTime);
     std::vector<RenderedPlane> planes;
     std::string error;
@@ -421,8 +422,7 @@ TEST_F(NativeEdgePushGpuTest, MatteAlphaMatchesBruteForceNearestSeed)
     ASSERT_TRUE(renderNodePlanesDirect(scene.matte, kTime, ViewIdx(0), 0, extent, rgba, &planes, &error)) << error;
     const std::vector<float> matte = planes[0].pixels;
     std::vector<float> expected;
-    std::vector<char> checkable;
-    EdgePushReference::brute(extent, source, matte, &expected, &checkable);
+    EdgePushReference::brute(extent, source, matte, &expected);
 
     std::vector<NodePtr> graph = scene.nodes;
     graph.push_back(node);
@@ -434,11 +434,15 @@ TEST_F(NativeEdgePushGpuTest, MatteAlphaMatchesBruteForceNearestSeed)
     EXPECT_EQ(1u, result.gpuTasksPerNode.count(node->getScriptName_mt_safe())) << "the region fell back to the CPU";
     ASSERT_EQ(expected.size(), result.gpu.size());
     ASSERT_EQ(expected.size(), result.cpu.size());
-    const EdgePushReference::Comparison gpu = EdgePushReference::compare(extent, expected, checkable, result.gpu);
-    const EdgePushReference::Comparison cpu = EdgePushReference::compare(extent, expected, checkable, result.cpu);
+    const EdgePushReference::Comparison gpu = EdgePushReference::compare(extent, expected, result.gpu);
+    const EdgePushReference::Comparison cpu = EdgePushReference::compare(extent, expected, result.cpu);
     for (const std::string& message : gpu.firstMismatches) {
         ADD_FAILURE() << "gpu " << message;
     }
-    EXPECT_GT(gpu.compared, (std::size_t)1000);
-    EXPECT_EQ((std::size_t)0, gpu.mismatches) << "the CPU render has " << cpu.mismatches;
+    for (const std::string& message : cpu.firstMismatches) {
+        ADD_FAILURE() << "cpu " << message;
+    }
+    EXPECT_EQ((std::size_t)extent.area(), gpu.compared);
+    EXPECT_EQ((std::size_t)0, gpu.mismatches);
+    EXPECT_EQ((std::size_t)0, cpu.mismatches);
 }

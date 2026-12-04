@@ -1,14 +1,18 @@
 // EdgePush's fill (Engine/Nodes/Filter/EdgePush.cpp), recorded by its pass list's GPU recorder over
 // the whole fill extent, after EdgeFillKit's weights: the seeds, the solid pixels at the boundary
-// of the solid region; the nearest seed of every pixel, by jump flooding; that seed's straight
-// colour and its distance; a blur of the colour by a box whose half-width grows with that distance;
-// and the composite of the fill with the source.
+// of the solid region; the exact nearest seed of every pixel, from the nearest seed within each
+// column and then the lower envelope of those along each row (EdgePushMath.h); that seed's
+// straight colour and its distance; a blur of the colour by a box whose half-width grows with that
+// distance; and the composite of the fill with the source.
 //
-// Every buffer is tightly packed, four floats a pixel from its bottom row: a seed is held as its
-// x and y within the extent, -1 for none, and a colour as red, green and blue with, from the
-// resolve on, the distance to its seed in the fourth. The blur runs its rows then its columns, as
-// the CPU does, each a scan of the line's running totals and then a box read from them; the arithmetic is `precise` so that no product
-// and sum fuse where the CPU rounds both.
+// The seed and scan kernels run one thread a line. Every buffer is tightly packed, four floats a
+// pixel from its bottom row: a seed is held as its x and y within the extent, -1 for none, and a
+// colour as red, green and blue with, from the resolve on, the distance to its seed in the fourth.
+// The running totals of a colour are kept to double-float precision: their high parts in the first
+// buffer's layout and their low parts, three floats a pixel in four, after it. The blur runs its
+// rows then its columns, as the CPU does, each a scan of the line's totals and then a box read from
+// them; the arithmetic is `precise` so that nothing is reassociated or fused where the CPU rounds
+// each operation.
 //
 // EdgePushParams mirrors EdgePushGpuParams in Engine/Nodes/Filter/EdgePush.cpp.
 
@@ -24,8 +28,9 @@ struct EdgePushParams
     uint inHeight;
     uint outWidth;
     uint outHeight;
-    // jump: the distance between the pixels a pixel looks at.
-    uint step;
+    // The blur's box has half-width seamSpread times the pixel's distance to its seed
+    // (EdgePushFill::kSeamSpread).
+    float seamSpread;
     uint pad0;
     // kFlag*.
     uint flags;
@@ -67,10 +72,6 @@ static const uint kFlagFill = 4;
 
 // EdgePush::kAlphaEpsilon.
 static const float kAlphaEpsilon = 1e-6;
-
-// The box of the blur has half-width kSeamSpread times the pixel's distance to its seed
-// (kSeamSpread in Engine/Nodes/Filter/EdgePush.cpp).
-static const float kSeamSpread = 0.25;
 
 float4 readIn(uint x, uint y)
 {
@@ -114,58 +115,105 @@ bool isSeed(int x, int y)
     return false;
 }
 
-// Each pixel's own position if it is a seed, -1 otherwise.
+// The nearest seed within each column, as its y, -1 for none, the lower one when two are equally
+// near; the second component is scratch. One thread a column, from the weights.
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgepush_base(uint3 tid : SV_DispatchThreadID)
+void edgepush_seed_cols(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x >= params.extWidth || tid.y >= params.extHeight)
+    if (tid.x >= params.extWidth || tid.y != 0u)
         return;
-    float4 v = float4(-1.0, -1.0, 0.0, 0.0);
-    if (isSeed(int(tid.x), int(tid.y)))
-        v = float4(float(tid.x), float(tid.y), 0.0, 0.0);
-    writeOut(tid.y * params.extWidth + tid.x, v);
+    const uint x = tid.x;
+    int last = -1;
+    for (uint y = 0u; y < params.extHeight; ++y) {
+        const bool seed = isSeed(int(x), int(y));
+        if (seed)
+            last = int(y);
+        writeOut(y * params.extWidth + x, float4(float(last), seed ? 1.0 : 0.0, 0.0, 0.0));
+    }
+    int next = -1;
+    for (int y = int(params.extHeight) - 1; y >= 0; --y) {
+        const uint i = uint(y) * params.extWidth + x;
+        if (outBuf[i * 4u + 1u] != 0.0)
+            next = y;
+        const int lower = int(outBuf[i * 4u]);
+        int nearest = lower;
+        if (lower < 0)
+            nearest = next;
+        else if (next >= 0 && (next - y) < (y - lower))
+            nearest = next;
+        outBuf[i * 4u] = float(nearest);
+    }
 }
 
-// One pass of the jump flood: each pixel takes the nearest, the lowest index when equally near, of
-// the seeds at itself and its eight neighbours step pixels away. The squared distance wraps in 32
-// bits as the CPU's does.
+// The exact nearest seed of every pixel of a row, as its x and y, -1 for none: the lower envelope
+// of the squared distances of the columns' candidates, as EdgePushMath::nearestInRow() takes it.
+// The stack of the envelope is held in the third and fourth components of the row's pixels,
+// the candidate's x and the first x it is nearest from, which the results, written to the first
+// two, leave alone. One thread a row.
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgepush_jump(uint3 tid : SV_DispatchThreadID)
+void edgepush_seed_rows(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x >= params.extWidth || tid.y >= params.extHeight)
+    if (tid.x != 0u || tid.y >= params.extHeight)
         return;
-    const int x = int(tid.x);
-    const int y = int(tid.y);
-    const int step = int(params.step);
-    bool have = false;
-    int bx = -1;
-    int by = -1;
-    uint bd = 0u;
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            const int nx = x + dx * step;
-            const int ny = y + dy * step;
-            if (nx < 0 || ny < 0 || nx >= int(params.extWidth) || ny >= int(params.extHeight))
-                continue;
-            const float4 c = readIn(uint(nx), uint(ny));
-            if (c.x < 0.0)
-                continue;
-            const int px = int(c.x);
-            const int py = int(c.y);
-            const uint ddx = uint(px - x);
-            const uint ddy = uint(py - y);
-            const uint d = ddx * ddx + ddy * ddy;
-            if (!have || d < bd || (d == bd && (py < by || (py == by && px < bx)))) {
-                have = true;
-                bx = px;
-                by = py;
-                bd = d;
+    const uint y = tid.y;
+    const int width = int(params.extWidth);
+    const uint rowBase = y * params.extWidth;
+    int n = 0;
+    for (int q = 0; q < width; ++q) {
+        const int ys = int(readIn(uint(q), y).x);
+        if (ys < 0)
+            continue;
+        const int gq = ys - int(y);
+        const int aq = q * q + gq * gq;
+        while (true) {
+            if (n == 0) {
+                outBuf[rowBase * 4u + 2u] = float(q);
+                outBuf[rowBase * 4u + 3u] = 0.0;
+                n = 1;
+                break;
             }
+            const uint top = (rowBase + uint(n - 1)) * 4u;
+            const int v = int(outBuf[top + 2u]);
+            const int start = int(outBuf[top + 3u]);
+            const int yv = int(readIn(uint(v), y).x);
+            const int gv = yv - int(y);
+            const int av = v * v + gv * gv;
+            const int d = aq - av;
+            const int c = 2 * (q - v);
+            int fl = d / c;
+            if ((d % c) < 0)
+                fl -= 1;
+            const bool equalAtFloor = (d - fl * c) == 0;
+            const int first = (equalAtFloor && ys < yv) ? fl : (fl + 1);
+            if (first <= start) {
+                n -= 1;
+                continue;
+            }
+            if (first < width) {
+                const uint at = (rowBase + uint(n)) * 4u;
+                outBuf[at + 2u] = float(q);
+                outBuf[at + 3u] = float(first);
+                n += 1;
+            }
+            break;
         }
     }
-    writeOut(tid.y * params.extWidth + tid.x, have ? float4(float(bx), float(by), 0.0, 0.0) : float4(-1.0, -1.0, 0.0, 0.0));
+    int k = 0;
+    for (int x = 0; x < width; ++x) {
+        const uint i = rowBase + uint(x);
+        if (n == 0) {
+            outBuf[i * 4u] = -1.0;
+            outBuf[i * 4u + 1u] = -1.0;
+            continue;
+        }
+        while (k + 1 < n && int(outBuf[(rowBase + uint(k + 1)) * 4u + 3u]) <= x)
+            k += 1;
+        const int sx = int(outBuf[(rowBase + uint(k)) * 4u + 2u]);
+        outBuf[i * 4u] = float(sx);
+        outBuf[i * 4u + 1u] = readIn(uint(sx), y).x;
+    }
 }
 
 // The straight colour of each pixel's seed, black with none, and the distance to it.
@@ -184,25 +232,64 @@ void edgepush_resolve(uint3 tid : SV_DispatchThreadID)
         v.x = straightColour(sourceValue(sx, sy, 0u), a);
         v.y = straightColour(sourceValue(sx, sy, 1u), a);
         v.z = straightColour(sourceValue(sx, sy, 2u), a);
-        const uint ddx = uint(int(c.x)) - tid.x;
-        const uint ddy = uint(int(c.y)) - tid.y;
+        const int ddx = int(c.x) - int(tid.x);
+        const int ddy = int(c.y) - int(tid.y);
         v.w = sqrt(float(ddx * ddx + ddy * ddy));
     }
     writeOut(tid.y * params.extWidth + tid.x, v);
 }
 
+// The low parts of the running totals, three floats a pixel in four, after the high parts.
+uint loIndex(uint x, uint y)
+{
+    return (params.extWidth * params.extHeight + y * params.extWidth + x) * 4u;
+}
+
+float3 readLo(uint x, uint y)
+{
+    const uint i = loIndex(x, y);
+    return float3(inBuf[i], inBuf[i + 1u], inBuf[i + 2u]);
+}
+
 // Running totals of the colour along a line, one thread a line: rows, with the thread at y, or
-// columns, with the thread at x. The distance is carried.
+// columns, with the thread at x. Each total is a high and a low part, EdgePushMath's
+// CompensatedSum. The distance is carried.
 void scanLine(uint line, bool alongX)
 {
     const uint n = alongX ? params.extWidth : params.extHeight;
-    precise float3 total = float3(0.0, 0.0, 0.0);
+    precise float3 hi = float3(0.0, 0.0, 0.0);
+    precise float3 lo = float3(0.0, 0.0, 0.0);
+    precise float3 carry = float3(0.0, 0.0, 0.0);
     for (uint k = 0u; k < n; ++k) {
         const uint x = alongX ? k : line;
         const uint y = alongX ? line : k;
         const float4 c = readIn(x, y);
-        total = total + c.xyz;
-        writeOut(y * params.extWidth + x, float4(total, c.w));
+        const float3 v = c.xyz;
+        precise float3 t = hi + v;
+        precise float3 bx = t - hi;
+        precise float3 tb = t - bx;
+        precise float3 a1 = hi - tb;
+        precise float3 a2 = v - bx;
+        precise float3 e = a1 + a2;
+        precise float3 l = lo + e;
+        precise float3 bl = l - lo;
+        precise float3 lb = l - bl;
+        precise float3 b1 = lo - lb;
+        precise float3 b2 = e - bl;
+        precise float3 e2 = b1 + b2;
+        carry = carry + e2;
+        precise float3 h = t + l;
+        precise float3 ht = h - t;
+        precise float3 r = l - ht;
+        hi = h;
+        lo = r;
+        precise float3 stored = lo + carry;
+        writeOut(y * params.extWidth + x, float4(hi, c.w));
+        const uint j = loIndex(x, y);
+        outBuf[j] = stored.x;
+        outBuf[j + 1u] = stored.y;
+        outBuf[j + 2u] = stored.z;
+        outBuf[j + 3u] = 0.0;
     }
 }
 
@@ -224,17 +311,25 @@ void edgepush_scan_cols(uint3 tid : SV_DispatchThreadID)
     scanLine(tid.x, false);
 }
 
-// The mean of the totals read at line positions a to b of the line through (x, y).
+// The mean of the values at line positions a to b of the line through (x, y), from their totals:
+// the difference of the high parts plus the difference of the low parts.
 float3 windowMean(uint x, uint y, bool alongX, int j, int radius)
 {
     const int n = int(alongX ? params.extWidth : params.extHeight);
     const int a = max(j - radius, 0);
     const int b = min(j + radius, n - 1);
-    const float3 hi = alongX ? readIn(uint(b), y).xyz : readIn(x, uint(b)).xyz;
-    float3 lo = float3(0.0, 0.0, 0.0);
-    if (a > 0)
-        lo = alongX ? readIn(uint(a - 1), y).xyz : readIn(x, uint(a - 1)).xyz;
-    return (hi - lo) / float(b - a + 1);
+    const float3 hiUpto = alongX ? readIn(uint(b), y).xyz : readIn(x, uint(b)).xyz;
+    const float3 loUpto = alongX ? readLo(uint(b), y) : readLo(x, uint(b));
+    float3 hiBelow = float3(0.0, 0.0, 0.0);
+    float3 loBelow = float3(0.0, 0.0, 0.0);
+    if (a > 0) {
+        hiBelow = alongX ? readIn(uint(a - 1), y).xyz : readIn(x, uint(a - 1)).xyz;
+        loBelow = alongX ? readLo(uint(a - 1), y) : readLo(x, uint(a - 1));
+    }
+    precise float3 hiDiff = hiUpto - hiBelow;
+    precise float3 loDiff = loUpto - loBelow;
+    precise float3 sum = hiDiff + loDiff;
+    return sum / float(b - a + 1);
 }
 
 // The blur at (x, y) along x or along y, from the running totals.
@@ -243,7 +338,7 @@ float4 spread(uint x, uint y, bool alongX)
     const int n = int(alongX ? params.extWidth : params.extHeight);
     const int j = int(alongX ? x : y);
     const float dist = readIn(x, y).w;
-    const float r = min(kSeamSpread * dist, float(n));
+    const float r = min(params.seamSpread * dist, float(n));
     const int whole = int(r);
     const float fraction = r - float(whole);
     const float3 narrow = windowMean(x, y, alongX, j, whole);

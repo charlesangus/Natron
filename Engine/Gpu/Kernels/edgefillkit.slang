@@ -3,9 +3,8 @@
 // no shader parameters, so a fill node's kernel imports it without taking on bindings; the kit's
 // own entries are in edgefillkit_stages.slang.
 //
-// The CPU sums the luminance and ramps the weight in double, the device in float, so the two agree
-// to a few ulps rather than bit for bit, and a value within those ulps of a step's threshold may
-// land on the other side.
+// The CPU sums the luminance and ramps the weight in float, in the order written here, so that a
+// value lands on the same side of a threshold on both.
 
 // EdgeFillMatteEnum in Engine/Nodes/Filter/EdgeFillKit.h.
 static const uint kEdgeFillMatteNone = 0;

@@ -1,5 +1,5 @@
-slang_add_kernel(edgepush_base Kernels/edgepush.slang ENTRY edgepush_base REGISTRY NatronGpu)
-slang_add_kernel(edgepush_jump Kernels/edgepush.slang ENTRY edgepush_jump REGISTRY NatronGpu)
+slang_add_kernel(edgepush_seed_cols Kernels/edgepush.slang ENTRY edgepush_seed_cols REGISTRY NatronGpu)
+slang_add_kernel(edgepush_seed_rows Kernels/edgepush.slang ENTRY edgepush_seed_rows REGISTRY NatronGpu)
 slang_add_kernel(edgepush_resolve Kernels/edgepush.slang ENTRY edgepush_resolve REGISTRY NatronGpu)
 slang_add_kernel(edgepush_scan_rows Kernels/edgepush.slang ENTRY edgepush_scan_rows REGISTRY NatronGpu)
 slang_add_kernel(edgepush_spread_rows Kernels/edgepush.slang ENTRY edgepush_spread_rows REGISTRY NatronGpu)

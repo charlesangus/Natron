@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -47,6 +48,7 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/EdgeFillKit.h"
+#include "Engine/Nodes/Filter/EdgePushMath.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
 #include "Engine/Nodes/Image/WholeFrame.h"
 #include "Engine/Nodes/KnobReader.h"
@@ -80,13 +82,13 @@ straightColour(float colour,
     return (sourcePremultiplied && (alpha > EdgePush::kAlphaEpsilon)) ? (colour / alpha) : colour;
 }
 
-// A pixel's nearest seed, as the index of the seed within the extent; kNoSeed with none yet.
-const uint32_t kNoSeed = 0xFFFFFFFFu;
+using EdgePushMath::kNoSeed;
 
-// How fast the blend between two pushed colours widens with a pixel's distance to its seed: a pixel
-// at distance d averages over a box of half-width kSeamSpread * d, so a seam is crisp at the edge
-// and about d / 2 wide at distance d. Mirrored in Kernels/edgepush.slang.
-const float kSeamSpread = 0.25f;
+// The seam blur's default spread, how fast the blend between two pushed colours widens with a
+// pixel's distance to its seed: a pixel at distance d averages over a box of half-width
+// spread * d, so a seam is crisp at the edge and about d / 2 wide at distance d with the default.
+// Mirrored in Kernels/edgepush.slang.
+std::atomic<float> gSeamSpread(EdgePushFill::kSeamSpread);
 
 // Whether the pixel at index i, in the row at x of width by height, is a seed: it has weight, and it
 // or one of its eight neighbours within the extent has less than full weight. The seeds are the
@@ -112,131 +114,67 @@ isSeed(const std::vector<float>& weights,
     return false;
 }
 
-// Of the seeds a and b, the one nearer to (x, y), the lower index when equally near; kNoSeed is
-// the farthest. The squared distance wraps in 32 bits as the device's does.
-uint32_t
-nearerSeed(uint32_t a,
-           uint32_t b,
-           int width,
-           int x,
-           int y)
-{
-    if (a == kNoSeed) {
-        return b;
-    }
-    if (b == kNoSeed) {
-        return a;
-    }
-    const auto distance = [&](uint32_t s) {
-        const uint32_t dx = (uint32_t)(int)((int)(s % (uint32_t)width) - x);
-        const uint32_t dy = (uint32_t)(int)((int)(s / (uint32_t)width) - y);
+} // anonymous namespace
 
-        return (uint32_t)(dx * dx + dy * dy);
-    };
-    const uint32_t da = distance(a);
-    const uint32_t db = distance(b);
-
-    return ((db < da) || ((db == da) && (b < a))) ? b : a;
-}
-
-// The steps of the jump flood: halving from the largest power of two below the larger side to 1,
-// then 1 again.
-std::vector<int>
-jumpSteps(int width,
-          int height)
-{
-    int step = 1;
-    std::vector<int> steps;
-
-    while (step < std::max(width, height)) {
-        step *= 2;
-    }
-    for (step /= 2; step >= 1; step /= 2) {
-        steps.push_back(step);
-    }
-    steps.push_back(1);
-
-    return steps;
-}
-
-// The nearest seed of every pixel, found by jump flooding: a pass for each of jumpSteps(), each
-// pixel taking the nearest of the seeds held by itself and its eight neighbours at the step. Each
-// pass reads one array and writes the other, so a pixel's seed never depends on the order or the
-// threads. Pixels with no seed anywhere stay kNoSeed.
 bool
-nearestSeeds(const std::vector<float>& weights,
-             int width,
-             int height,
-             std::vector<uint32_t>* seeds,
-             int nThreads,
-             RenderCancellation& cancel)
+EdgePushFill::nearestSeeds(const std::vector<float>& weights,
+                           int width,
+                           int height,
+                           std::vector<uint32_t>* seeds,
+                           int nThreads,
+                           RenderCancellation& cancel)
 {
     const std::size_t n = (std::size_t)width * height;
-    std::vector<uint32_t> next(n, kNoSeed);
+    std::vector<int> columnY(n);
 
     seeds->assign(n, kNoSeed);
-    if (!EdgeFillKit::forEachRow(height, (std::size_t)width, nThreads, cancel, [&](int y) {
-            for (int x = 0; x < width; ++x) {
-                if (isSeed(weights, width, height, x, y)) {
-                    (*seeds)[(std::size_t)y * width + x] = (uint32_t)((std::size_t)y * width + x);
-                }
+    if (!EdgeFillKit::forEachRow(width, (std::size_t)height * 10, nThreads, cancel, [&](int x) {
+            std::vector<int> nearest(height);
+            std::vector<char> flags(height);
+            EdgePushMath::nearestInColumn(height, [&](int y) { return isSeed(weights, width, height, x, y); }, nearest.data(), flags.data());
+            for (int y = 0; y < height; ++y) {
+                columnY[(std::size_t)y * width + x] = nearest[y];
             }
         })) {
         return false;
     }
-    const std::vector<int> steps = jumpSteps(width, height);
 
-    for (const int s : steps) {
-        if (!EdgeFillKit::forEachRow(height, (std::size_t)width * 9, nThreads, cancel, [&](int y) {
-                for (int x = 0; x < width; ++x) {
-                    uint32_t best = kNoSeed;
-                    for (int dy = -1; dy <= 1; ++dy) {
-                        for (int dx = -1; dx <= 1; ++dx) {
-                            const long long sx = (long long)x + (long long)dx * s;
-                            const long long sy = (long long)y + (long long)dy * s;
-                            if ((sx < 0) || (sy < 0) || (sx >= width) || (sy >= height)) {
-                                continue;
-                            }
-                            best = nearerSeed(best, (*seeds)[(std::size_t)sy * width + sx], width, x, y);
-                        }
-                    }
-                    next[(std::size_t)y * width + x] = best;
-                }
-            })) {
-            return false;
-        }
-        seeds->swap(next);
-    }
-
-    return true;
+    return EdgeFillKit::forEachRow(height, (std::size_t)width * 4, nThreads, cancel, [&](int y) {
+        std::vector<int> stackX(width);
+        std::vector<int> stackStart(width);
+        EdgePushMath::nearestInRow(width, y, columnY.data() + (std::size_t)y * width, stackX.data(), stackStart.data(), seeds->data() + (std::size_t)y * width);
+    });
 }
+
+namespace {
 
 // The mean of the line over [j - radius, j + radius] cut to [0, n - 1], from sums, the running
 // totals of the line: sums[k] is the total of the values 0 to k.
 float
-windowMean(const float* sums,
+windowMean(const EdgePushMath::CompensatedTotal* sums,
            int n,
            int j,
            int radius)
 {
     const int a = std::max(j - radius, 0);
     const int b = std::min(j + radius, n - 1);
-    const float below = (a > 0) ? sums[a - 1] : 0.f;
+    const EdgePushMath::CompensatedTotal below = (a > 0) ? sums[a - 1] : EdgePushMath::CompensatedTotal();
 
-    return (sums[b] - below) / (float)(b - a + 1);
+    return EdgePushMath::windowSum(sums[b], below) / (float)(b - a + 1);
 }
 
 // Sample j of a line of n from its running totals: the mean over a box of half-width
-// kSeamSpread * distance, a whole width and the next blended by the fraction, so that the width
-// grows smoothly with the distance. The totals are floats, so a sample near the end of a long line
-// is exact to about the line's total times 1e-7.
+// spread * distance, a whole width and the next blended by the fraction, so that the width
+// grows smoothly with the distance. The totals are kept to more than float precision, so a window's
+// mean is exact to float epsilon of its own values however long the line.
 float
-spreadSample(const float* sums,
+spreadSample(const EdgePushMath::CompensatedTotal* sums,
              int n,
              int j,
-             float distance)
+             float distance,
+             float spread)
 {
-    const float r = std::min(kSeamSpread * distance, (float)n);
+    const float r = std::min(spread * distance, (float)n);
     const int whole = (int)r;
     const float fraction = r - (float)whole;
     const float narrow = windowMean(sums, n, j, whole);
@@ -248,13 +186,14 @@ spreadSample(const float* sums,
 }
 
 // plane blurred along its rows, then along the columns of the result, by a box whose half-width at
-// each pixel is kSeamSpread times its distance, taken from distances, in O(1) a pixel from the
+// each pixel is spread times its distance, taken from distances, in O(1) a pixel from the
 // running totals of each line. Each line is one thread's, summed in order.
 bool
 spreadPlane(std::vector<float>* plane,
             const std::vector<float>& distances,
             int width,
             int height,
+            float spread,
             int nThreads,
             RenderCancellation& cancel)
 {
@@ -264,28 +203,26 @@ spreadPlane(std::vector<float>* plane,
             const float* line = plane->data() + (std::size_t)y * width;
             const float* dist = distances.data() + (std::size_t)y * width;
             float* dst = rows.data() + (std::size_t)y * width;
-            std::vector<float> sums(width);
-            float total = 0.f;
+            std::vector<EdgePushMath::CompensatedTotal> sums(width);
+            EdgePushMath::CompensatedSum total;
             for (int x = 0; x < width; ++x) {
-                total = total + line[x];
-                sums[x] = total;
+                sums[x] = total.add(line[x]);
             }
             for (int x = 0; x < width; ++x) {
-                dst[x] = spreadSample(sums.data(), width, x, dist[x]);
+                dst[x] = spreadSample(sums.data(), width, x, dist[x], spread);
             }
         })) {
         return false;
     }
 
     return EdgeFillKit::forEachRow(width, (std::size_t)height * 8, nThreads, cancel, [&](int x) {
-        std::vector<float> sums(height);
-        float total = 0.f;
+        std::vector<EdgePushMath::CompensatedTotal> sums(height);
+        EdgePushMath::CompensatedSum total;
         for (int y = 0; y < height; ++y) {
-            total = total + rows[(std::size_t)y * width + x];
-            sums[y] = total;
+            sums[y] = total.add(rows[(std::size_t)y * width + x]);
         }
         for (int y = 0; y < height; ++y) {
-            (*plane)[(std::size_t)y * width + x] = spreadSample(sums.data(), height, y, distances[(std::size_t)y * width + x]);
+            (*plane)[(std::size_t)y * width + x] = spreadSample(sums.data(), height, y, distances[(std::size_t)y * width + x], spread);
         }
     });
 }
@@ -293,7 +230,7 @@ spreadPlane(std::vector<float>* plane,
 // The fill: every pixel takes the straight colour of its nearest seed, the solid pixel at the
 // boundary of the solid region, and the result is blurred by a box that widens with the pixel's
 // distance to its seed, so that a colour reaches however far a pixel is from the matte, a seam
-// between two is crisp at the edge and softer the further out it lies. Each
+// between two is crisp at the edge and softer the further out it lies. The nearest seed is exact, the lowest index when two are equally near. Each
 // value is computed by one thread in a fixed order, so the same weights always give the same fill
 // whatever nThreads. With no seed the fill is black.
 bool
@@ -302,6 +239,7 @@ nearestEdgeFill(const std::vector<float>& weights,
                 bool sourcePremultiplied,
                 int width,
                 int height,
+                float spread,
                 std::vector<float> fill[3],
                 int nThreads,
                 RenderCancellation& cancel)
@@ -310,7 +248,7 @@ nearestEdgeFill(const std::vector<float>& weights,
     const float* alpha = source + (std::size_t)kAlphaPlane * n;
     std::vector<uint32_t> seeds;
 
-    if (!nearestSeeds(weights, width, height, &seeds, nThreads, cancel)) {
+    if (!EdgePushFill::nearestSeeds(weights, width, height, &seeds, nThreads, cancel)) {
         return false;
     }
     for (int p = 0; p < kAlphaPlane; ++p) {
@@ -324,9 +262,9 @@ nearestEdgeFill(const std::vector<float>& weights,
                 if (s == kNoSeed) {
                     continue;
                 }
-                const uint32_t dx = (uint32_t)(int)((int)(s % (uint32_t)width) - (int)(i % (std::size_t)width));
-                const uint32_t dy = (uint32_t)(int)((int)(s / (uint32_t)width) - y);
-                distances[i] = std::sqrt((float)(uint32_t)(dx * dx + dy * dy));
+                const int64_t dx = (int64_t)(s % (uint32_t)width) - (int64_t)(i % (std::size_t)width);
+                const int64_t dy = (int64_t)(s / (uint32_t)width) - y;
+                distances[i] = std::sqrt((float)(dx * dx + dy * dy));
                 for (int p = 0; p < kAlphaPlane; ++p) {
                     fill[p][i] = straightColour(source[(std::size_t)p * n + s], alpha[s], sourcePremultiplied);
                 }
@@ -335,7 +273,7 @@ nearestEdgeFill(const std::vector<float>& weights,
         return false;
     }
     for (int p = 0; p < kAlphaPlane; ++p) {
-        if (!spreadPlane(&fill[p], distances, width, height, nThreads, cancel)) {
+        if (!spreadPlane(&fill[p], distances, width, height, spread, nThreads, cancel)) {
             return false;
         }
     }
@@ -431,7 +369,7 @@ struct EdgePushGpuParams {
     uint32_t inHeight = 0;
     uint32_t outWidth = 0;
     uint32_t outHeight = 0;
-    uint32_t step = 0;
+    float seamSpread = 0.f;
     uint32_t pad0 = 0;
     uint32_t flags = 0;
     int32_t srcX1 = 0;
@@ -454,6 +392,14 @@ static_assert(sizeof(EdgePushGpuParams) == 96);
 const uint32_t kGpuFlagSourcePremultiplied = 1;
 const uint32_t kGpuFlagPremultiplyOutput = 2;
 const uint32_t kGpuFlagFill = 4;
+
+// The device's integer arithmetic is 32 bits: the squared distances of the exact nearest-seed
+// search, up to twice the square of a side, fit below that side; a larger extent renders on the CPU.
+const int kGpuMaxSide = 32767;
+
+// The floats a pixel of each ping-pong buffer holds: four for a colour and its distance, then four
+// for the low parts of its running totals.
+const int kGpuBufferFloats = 2 * kNPlanes;
 
 // Every kernel of Kernels/edgepush.slang binds these, in this order.
 struct EdgePushGpuBuffers {
@@ -488,7 +434,9 @@ recordEdgePushGpu(const PassGpuIO& io,
                   const EdgeFillParams& fill,
                   const std::array<double, 3>& luma,
                   double erodeX,
-                  double erodeY)
+                  double erodeY,
+                  float seamSpread,
+                  bool matteConnected)
 {
     gpu::GpuRecordContext& ctx = io.context;
     const RectI& extent = io.domain;
@@ -496,6 +444,7 @@ recordEdgePushGpu(const PassGpuIO& io,
     const bool fills = (io.nComps == kNPlanes) && io.channels.all() && !PassExec::isEmptyRect(extent) && PassExec::intersectRects(io.output, extent, &overlap) && !PassExec::isEmptyRect(overlap);
 
     EdgePushGpuParams p;
+    p.seamSpread = seamSpread;
     p.flags = (fill.sourcePremultiplied ? kGpuFlagSourcePremultiplied : 0u) | (fill.premultiplyOutput ? kGpuFlagPremultiplyOutput : 0u);
     p.extX1 = extent.x1;
     p.extY1 = extent.y1;
@@ -544,7 +493,7 @@ recordEdgePushGpu(const PassGpuIO& io,
     }
 
     const uint64_t pixels = (uint64_t)extent.width() * (uint64_t)extent.height();
-    if (pixels * kNPlanes > UINT32_MAX) {
+    if ((pixels * kGpuBufferFloats > UINT32_MAX) || (extent.width() > kGpuMaxSide) || (extent.height() > kGpuMaxSide)) {
         return eStatusFailed;
     }
     gpu::GpuBuffer* weights = nullptr;
@@ -552,14 +501,14 @@ recordEdgePushGpu(const PassGpuIO& io,
         return eStatusFailed;
     }
     const GpuImageView matte = (kEdgePushInputMatte < (int)io.inputs.size()) ? io.inputs[kEdgePushInputMatte] : GpuImageView();
-    if (!EdgeFillKit::recordWeightsGpu(ctx, fill, luma.data(), extent, io.source, kAlphaPlane, matte, *weights, erodeX, erodeY)) {
+    if (!EdgeFillKit::recordWeightsGpu(ctx, fill, luma.data(), extent, io.source, kAlphaPlane, matte, *weights, erodeX, erodeY, matteConnected)) {
         return eStatusFailed;
     }
     ctx.computeBarrier();
 
     gpu::GpuBuffer* buffers[2] = { nullptr, nullptr };
     for (gpu::GpuBuffer*& buffer : buffers) {
-        if (!ctx.scratch((VkDeviceSize)pixels * kNPlanes * sizeof(float), buffer) || !buffer) {
+        if (!ctx.scratch((VkDeviceSize)pixels * kGpuBufferFloats * sizeof(float), buffer) || !buffer) {
             return eStatusFailed;
         }
     }
@@ -570,38 +519,12 @@ recordEdgePushGpu(const PassGpuIO& io,
     p.outHeight = p.extHeight;
     b.weights = weights;
 
-    // Each step reads the buffer the last one wrote: the seeds, the jump flood's passes, then the
-    // colours with their distances, and their blur; cur is the one the next step reads.
+    // Each step reads the buffer the last one wrote: the seeds of each column, the nearest seed of
+    // each pixel, then the colours with their distances, and their running totals and blur; cur is
+    // the one the next step reads. The seed and scan steps run one thread a line, so they dispatch
+    // a single row or column of threads.
     int cur = 0;
-    const auto step = [&](gpu::GpuKernelId kernel, uint32_t jump) {
-        EdgePushGpuParams q = p;
-        q.step = jump;
-        b.in = buffers[cur];
-        b.out = buffers[1 - cur];
-        if (!dispatchEdgePush(ctx, kernel, b, q, p.extWidth, p.extHeight)) {
-            return false;
-        }
-        ctx.computeBarrier();
-        cur = 1 - cur;
-
-        return true;
-    };
-
-    b.out = buffers[0];
-    if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_base, b, p, p.extWidth, p.extHeight)) {
-        return eStatusFailed;
-    }
-    ctx.computeBarrier();
-    for (const int jump : jumpSteps(extent.width(), extent.height())) {
-        if (!step(gpu::GpuKernelId::edgepush_jump, (uint32_t)jump)) {
-            return eStatusFailed;
-        }
-    }
-    if (!step(gpu::GpuKernelId::edgepush_resolve, 0)) {
-        return eStatusFailed;
-    }
-    // The scans run one thread a line, so they dispatch a single column or row of threads.
-    const auto scan = [&](gpu::GpuKernelId kernel, uint32_t width, uint32_t height) {
+    const auto step = [&](gpu::GpuKernelId kernel, uint32_t width, uint32_t height) {
         b.in = buffers[cur];
         b.out = buffers[1 - cur];
         if (!dispatchEdgePush(ctx, kernel, b, p, width, height)) {
@@ -612,7 +535,17 @@ recordEdgePushGpu(const PassGpuIO& io,
 
         return true;
     };
-    if (!scan(gpu::GpuKernelId::edgepush_scan_rows, 1, p.extHeight) || !step(gpu::GpuKernelId::edgepush_spread_rows, 0) || !scan(gpu::GpuKernelId::edgepush_scan_cols, p.extWidth, 1) || !step(gpu::GpuKernelId::edgepush_spread_cols, 0)) {
+
+    b.in = flags;
+    b.out = buffers[0];
+    if (!dispatchEdgePush(ctx, gpu::GpuKernelId::edgepush_seed_cols, b, p, p.extWidth, 1)) {
+        return eStatusFailed;
+    }
+    ctx.computeBarrier();
+    if (!step(gpu::GpuKernelId::edgepush_seed_rows, 1, p.extHeight) || !step(gpu::GpuKernelId::edgepush_resolve, p.extWidth, p.extHeight)) {
+        return eStatusFailed;
+    }
+    if (!step(gpu::GpuKernelId::edgepush_scan_rows, 1, p.extHeight) || !step(gpu::GpuKernelId::edgepush_spread_rows, p.extWidth, p.extHeight) || !step(gpu::GpuKernelId::edgepush_scan_cols, p.extWidth, 1) || !step(gpu::GpuKernelId::edgepush_spread_cols, p.extWidth, p.extHeight)) {
         return eStatusFailed;
     }
 
@@ -639,6 +572,18 @@ exactKey(double v)
 
 } // anonymous namespace
 
+float
+EdgePushFill::seamSpread()
+{
+    return gSeamSpread.load();
+}
+
+void
+EdgePushFill::setSeamSpread(float spread)
+{
+    gSeamSpread.store(spread);
+}
+
 bool
 EdgePushFill::compute(const EdgeFillParams& params,
                       const double luma[3],
@@ -649,7 +594,8 @@ EdgePushFill::compute(const EdgeFillParams& params,
                       double erodeY,
                       int nThreads,
                       RenderCancellation& cancel,
-                      std::vector<float>* result)
+                      std::vector<float>* result,
+                      float seamSpread)
 {
     const int width = extent.width();
     const int height = extent.height();
@@ -667,7 +613,7 @@ EdgePushFill::compute(const EdgeFillParams& params,
     }
 
     std::vector<float> fill[3];
-    if (!nearestEdgeFill(weights, source, params.sourcePremultiplied, width, height, fill, nThreads, cancel)) {
+    if (!nearestEdgeFill(weights, source, params.sourcePremultiplied, width, height, seamSpread, fill, nThreads, cancel)) {
         return false;
     }
 
@@ -732,7 +678,7 @@ EdgePushOp::passes(const Params& params,
     const bool erodes = EdgeFillKit::canErodeOnGpu(erodeX, erodeY);
     const KnobHolder* node = holder;
     // The edge mask is computed from the source's colour planes, which a query for its own plane
-    // does not read. Each seed or colour buffer, four floats a pixel of the whole fill extent, is the
+    // does not read. Each seed or colour buffer, eight floats a pixel of the whole fill extent, is the
     // largest buffer the recorder allocates; an extent the device cannot bind renders on the CPU.
     list.gpuAccepts = [erodes, node](const GpuQuery& query) {
         if (!erodes || !query.plane.isColorLayer()) {
@@ -742,11 +688,15 @@ EdgePushOp::passes(const Params& params,
         EffectInstance* effect = const_cast<EffectInstance*>(dynamic_cast<const EffectInstance*>(node));
         RectI extent;
 
-        return effect && EdgeFillKit::fillExtentPixels(*effect, query.time, query.view, query.mappedScale, &extent) && wholeFrameFitsGpu(extent, kNPlanes, query.maxScratchBytes);
+        return effect && EdgeFillKit::fillExtentPixels(*effect, query.time, query.view, query.mappedScale, &extent) && (extent.width() <= kGpuMaxSide) && (extent.height() <= kGpuMaxSide) && wholeFrameFitsGpu(extent, kGpuBufferFloats, query.maxScratchBytes);
     };
     const EdgeFillParams fill = params.fill;
-    list.gpu = [fill, luma, erodeX, erodeY](const PassGpuIO& io) {
-        return recordEdgePushGpu(io, fill, luma, erodeX, erodeY);
+    const float seamSpread = EdgePushFill::seamSpread();
+    // Whether the Matte input is connected, which a view with no pixels cannot tell from a missing one.
+    const EffectInstance* matteEffect = dynamic_cast<const EffectInstance*>(node);
+    const bool matteConnected = matteEffect && (matteEffect->getInput(kEdgePushInputMatte) != nullptr);
+    list.gpu = [fill, luma, erodeX, erodeY, seamSpread, matteConnected](const PassGpuIO& io) {
+        return recordEdgePushGpu(io, fill, luma, erodeX, erodeY, seamSpread, matteConnected);
     };
 #else
     Q_UNUSED(context);
@@ -926,7 +876,8 @@ EdgePush::renderOp(const RenderActionArgs& args,
     for (double l : luma) {
         extra += exactKey(l);
     }
-    extra += exactKey(erodeX) + exactKey(erodeY);
+    const float seamSpread = EdgePushFill::seamSpread();
+    extra += exactKey(erodeX) + exactKey(erodeY) + exactKey(seamSpread);
     const std::string key = wholeFrameKey(*this, sourceInput, args.time, args.view, args.mappedScale, extent, hasSource ? sourceLayer.getLayerID() : std::string(), kNPlanes, extra);
 
     RenderCancellation cancel(this);
@@ -979,10 +930,10 @@ EdgePush::renderOp(const RenderActionArgs& args,
         }
 
         const EdgeFillParams fill = params.fill;
-        return [source, matte, fill, luma, extent, erodeX, erodeY](const WholeFrameCache::Cancelled& jobCancelled) -> WholeFrameCache::Result {
+        return [source, matte, fill, luma, extent, erodeX, erodeY, seamSpread](const WholeFrameCache::Cancelled& jobCancelled) -> WholeFrameCache::Result {
             RenderCancellation jobCancel(jobCancelled);
             std::shared_ptr<std::vector<float>> result = std::make_shared<std::vector<float>>();
-            if (!EdgePushFill::compute(fill, luma.data(), matte.get(), extent, source->data(), erodeX, erodeY, wholeFrameJobThreads(), jobCancel, result.get())) {
+            if (!EdgePushFill::compute(fill, luma.data(), matte.get(), extent, source->data(), erodeX, erodeY, wholeFrameJobThreads(), jobCancel, result.get(), seamSpread)) {
                 return WholeFrameCache::Result();
             }
 

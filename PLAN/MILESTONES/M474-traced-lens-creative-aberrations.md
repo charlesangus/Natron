@@ -70,7 +70,7 @@ Deps: M292 - Traced Lens Bokeh (`LensTable`, the GPU bake, `LensTableCache`).
 
 ## Phase 474.2: Knobs and looks
 
-- [ ] M474.P2.T1 — Creative knobs on ZDefocus and Defocus
+- [x] M474.P2.T1 — Creative knobs on ZDefocus and Defocus
   - files: `Engine/Nodes/Filter/LensCreativeKnobs.{h,cpp}` (new), `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/Defocus.{h,cpp}`, `Engine/Nodes/Filter/BokehKernel.{h,cpp}` (flipInternals), `Tests/Native/NativeZDefocus_Test.cpp`, `Tests/Native/NativeDefocus_Test.cpp`
   - approach: A helper like `BokehKnobs` adds the Scope's knobs in a "Creative" group on the Bokeh tab, enabled only with a traced lens, and reads them into `PupilTerms`. `lobesFaceCenter` resolves θ per cell from the cell's canonical position. `flipInternals` rotates the rasterised kernel 180° in `BokehKernel::fromTraced`. Per cell, the nodes pass the terms through `LensTableCache`.
   - verify: tests: all terms at 0 are bit-identical to M292's goldens; CA green/magenta 0.05 gives a green-dominant rim behind focus and a magenta one in front; lobes 3 with face-centre on rotates between two corner cells by their angle difference; flipInternals mirrors an off-axis Petzval kernel through its centre.

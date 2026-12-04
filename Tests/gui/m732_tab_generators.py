@@ -23,8 +23,9 @@ POLL_TIMEOUT_S = 20.0
 try:
     import NatronEngine
     from PySide6.QtCore import Qt
+    from PySide6.QtGui import QCursor
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QLineEdit, QListView
+    from PySide6.QtWidgets import QApplication, QLineEdit, QListView, QMainWindow
 
     import guitest as gt
     from guitest import check, report, require
@@ -32,6 +33,12 @@ try:
     def root_graph():
         graphs = [w for w in gt.widgets_of("NodeGraph") if w.isVisible()]
         return graphs[0] if graphs else None
+
+    def main_window():
+        for w in QApplication.topLevelWidgets():
+            if isinstance(w, QMainWindow) and w.isVisible():
+                return w
+        return None
 
     def create(plugin_id, x, y):
         node = app.createNode(plugin_id)
@@ -51,7 +58,19 @@ try:
         """Opens the tab menu with `selected` selected and returns {text: names listed for it}."""
         select_only(selected)
         graph = root_graph()
+        win = main_window()
+        if win is not None:
+            win.activateWindow()
+            win.raise_()
+            win = None
+            ok = yield ("until", lambda: main_window() is not None and main_window().isActiveWindow(), 10.0)
+            if not check(ok, "the main window is active"):
+                return None
         graph.setFocus()
+        viewport = graph.viewport()
+        if not viewport.rect().contains(viewport.mapFromGlobal(QCursor.pos())):
+            QCursor.setPos(viewport.mapToGlobal(viewport.rect().center()))
+        QApplication.processEvents()
         QTest.keyClick(graph, Qt.Key_Tab)
         ok = yield ("until", lambda: any(d.isVisible() for d in gt.widgets_of("TabTabTabWidget")), POLL_TIMEOUT_S)
         if not check(ok, "Tab on the graph with %s selected opens the tab menu" % selected.getScriptName()):

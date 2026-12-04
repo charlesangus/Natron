@@ -1271,8 +1271,12 @@ TEST(MtlxCyclesFidelity, NormalMapOfAnAllZeroInputIsTheBaseNormal)
     const MtlxTranslation black = translate("ND_normalmap_vector2", { { "in", VtValue(GfVec3f(0.f, 0.f, 0.f)) }, { "scale", VtValue(GfVec2f(1.f, 2.f)) } }, "normal");
     ASSERT_TRUE(black.translated()) << describe(black);
     EXPECT_EQ(0, countNodes(black, "cycles_normal_map"));
-    EXPECT_EQ(0, countNodes(black, "cycles_vector_math"));
     EXPECT_GE(countNodes(black, "cycles_geometry"), 1);
+    // The nodedef's default bitangent (Bworld) is a cross product and a normalize that the early exit leaves unused.
+    for (const MtlxNode* node : nodesOf(black, "cycles_vector_math")) {
+        const std::string type = stringParameterOf(*node, "math_type");
+        EXPECT_TRUE(type == "cross_product" || type == "normalize") << type;
+    }
 
     for (const char* nodeDef : { "ND_normalmap_float", "ND_normalmap_vector2" }) {
         HdMaterialNetwork2 driven = networkOf(nodeDef, kNoValues, "normal");

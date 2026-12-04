@@ -326,6 +326,7 @@ list(APPEND Tests_SOURCES ${Tests_SCENE_SOURCES})
 # They include OpenUSD's headers, which need the full Python API (see Engine/CMakeLists.txt).
 set_source_files_properties(${Tests_SCENE_SOURCES} PROPERTIES COMPILE_OPTIONS -UPy_LIMITED_API)
 add_executable(Tests ${Tests_HEADERS} ${Tests_SOURCES})
+add_dependencies(Tests NatronRenderer)
 target_link_libraries(Tests
     PRIVATE
         NatronEngine

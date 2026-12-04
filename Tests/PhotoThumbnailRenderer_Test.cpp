@@ -306,3 +306,50 @@ TEST_F(ThumbnailRendererFixture, ATakeThatCannotLoadReportsItsErrorOncePerConten
     EXPECT_EQ(0, renderer.renderCount());
     renderer.setCatalog(nullptr);
 }
+
+TEST_F(ThumbnailRendererFixture, NoWorkerExistsUntilAThumbnailIsQueuedAndNoneAfterTheIdleTimeout)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setIdleTimeoutMs(1500);
+    renderer.setCatalog(library.catalog.get());
+
+    {
+        QEventLoop loop;
+        QTimer::singleShot(300, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    EXPECT_FALSE(renderer.workerRunning());
+    EXPECT_EQ(0, renderer.workerStartCount());
+
+    const Outcome rendered = renderOnce(renderer, library.imageId);
+    ASSERT_TRUE(rendered.ready) << rendered.error.toStdString();
+    EXPECT_EQ(1, renderer.workerStartCount());
+    EXPECT_TRUE(renderer.workerRunning());
+
+    QEventLoop loop;
+    QTimer poll;
+    QTimer giveUp;
+    giveUp.setSingleShot(true);
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&]() {
+        if (!renderer.workerRunning()) {
+            loop.quit();
+        }
+    });
+    QObject::connect(&giveUp, &QTimer::timeout, &loop, &QEventLoop::quit);
+    poll.start(50);
+    giveUp.start(30000);
+    loop.exec();
+    EXPECT_FALSE(renderer.workerRunning()) << "the worker ends after the idle timeout";
+    EXPECT_EQ(1, renderer.workerStartCount());
+
+    renderer.setCatalog(nullptr);
+}

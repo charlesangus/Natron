@@ -36,10 +36,12 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <QtCore/QByteArray>
 #include <QtCore/QObject>
 #include <QtCore/QString>
+#include <QtCore/QTemporaryDir>
 #include <QtCore/QTimer>
 
 #include "Engine/EngineFwd.h"
@@ -49,21 +51,27 @@ NATRON_NAMESPACE_ENTER
 class PhotoCatalog;
 
 /**
- * @brief Renders the take of a catalog image through its graph, one at a time in the background,
- * and keeps the result in the catalog's thumbnail table.
+ * @brief Renders the take of a catalog image through its graph in a hidden NatronRenderer child
+ * process and keeps the result in the catalog's thumbnail table.
  *
  * A request names an image and a take (kDefaultTake: the image's main take, else its first). The
  * renderer reads the take's latest project file, derives the cache key "take:<sha1 of the file>"
  * and, when the catalog holds a thumbnail stored under that key, answers from it. Otherwise it
- * loads the file into a scratch app instance and renders the thumbnail output (the RenderOutput
- * whose purpose is "thumbnail", else the first RenderOutput by name, else the input of the first
- * Viewer) once at kLongEdge, and stores the JPEG under the take. A take that cannot be rendered
- * is reported once per file content; it is retried when the file changes.
+ * sends the file to the child, which loads it into a scratch app instance and renders the
+ * thumbnail output (the RenderOutput whose purpose is "thumbnail", else the first RenderOutput by
+ * name, else the input of the first Viewer) once at kLongEdge, and stores the JPEG under the
+ * take. A take that cannot be rendered is reported once per file content; it is retried when the
+ * file changes.
  *
- * Everything but the blocking render runs on the owner's thread, which is also the only thread
- * that may use the catalog. A catalog that is busy (an import holds it) defers the request. The
- * render waits while a viewer of any open project is rendering, and setCatalog() aborts the
- * render in flight and drops the queue.
+ * Nothing runs while nothing is queued: the child is started by the first take that needs a
+ * render and ends after an idle timeout, when the catalog changes, or with the renderer. A child
+ * that dies mid-render fails the take it was rendering and is replaced by the next request.
+ *
+ * Everything here runs on the owner's thread, which is also the only thread that may use the
+ * catalog; it only ever does a few lookups per event-loop turn. Hashing a take file runs on a
+ * pool thread, and the result is remembered per file, size and modification time. A catalog that
+ * is busy (an import holds it) defers the request or the store. Renders wait while a viewer of
+ * any open project is rendering.
  **/
 class PhotoThumbnailRenderer : public QObject {
     Q_OBJECT
@@ -71,12 +79,13 @@ class PhotoThumbnailRenderer : public QObject {
 public:
     static constexpr int kLongEdge = 512;
     static constexpr std::int64_t kDefaultTake = -1;
+    static constexpr int kDefaultIdleTimeoutMs = 20000;
 
     explicit PhotoThumbnailRenderer(QObject* parent = nullptr);
     ~PhotoThumbnailRenderer() override;
 
-    /// Switches to another catalog (or none): aborts the render in flight, forgets the queue and
-    /// recorded errors. The catalog must outlive the renderer or be detached first.
+    /// Switches to another catalog (or none): ends the child, forgets the queue and recorded
+    /// errors. The catalog must outlive the renderer or be detached first.
     void setCatalog(PhotoCatalog* catalog);
 
     /// Queues a request; one already queued or running for the same image and take is kept.
@@ -86,11 +95,25 @@ public:
     /// Replaces the check that holds renders back while the user's viewer is rendering.
     void setBusyCheck(std::function<bool()> check);
 
+    /// How long the child lives with an empty queue before it ends.
+    void setIdleTimeoutMs(int ms) { _idleMs = ms; }
+
+    /// The NatronRenderer to start; by default the one beside the running executable or in the
+    /// build tree's Renderer folder.
+    void setWorkerExecutable(const QString& path) { _executable = path; }
+
     /// The cache key of a take file, "take:" followed by the SHA-1 of its content. False, with
     /// *error set, when the file cannot be read.
     static bool sourceKeyOfFile(const std::string& file, std::string* key, std::string* error);
 
+    /// Renders that finished with an image.
     int renderCount() const { return _renderCount; }
+
+    /// Whether a child process, running or starting, exists.
+    bool workerRunning() const { return _worker != nullptr; }
+
+    /// How many children were started.
+    int workerStartCount() const { return _workerStarts; }
 
 Q_SIGNALS:
     /// A rendered thumbnail, from the catalog or just rendered. requestedTakeId is the take as
@@ -101,6 +124,13 @@ Q_SIGNALS:
     void thumbnailFailed(qlonglong imageId, qlonglong requestedTakeId, const QString& error);
 
 private:
+    enum Stage {
+        eIdle,
+        eHashing,
+        eWaitingForWorker,
+        eRendering
+    };
+
     struct Request {
         std::int64_t imageId = 0;
         std::int64_t takeId = kDefaultTake;
@@ -117,24 +147,68 @@ private:
         std::string message;
     };
 
-    class Job;
+    struct KeyEntry {
+        std::int64_t mtime = 0;
+        std::int64_t size = 0;
+        std::string key;
+    };
+
+    struct PendingStore {
+        std::int64_t imageId = 0;
+        std::int64_t takeId = 0;
+        std::string key;
+        std::string jpeg;
+    };
+
+    struct Worker;
 
     void pump();
     void schedulePump(int delayMs);
-    std::string resolve(const Request& request, Resolved* out);
-    void onJobFinished(std::uint64_t generation);
-    void abortActive();
+    bool serveNext();
+    bool proceed();
+    std::string locate(const Request& request, Resolved* out);
+    void onKeyComputed(std::uint64_t generation, const std::string& file, std::int64_t mtime, std::int64_t size, const std::string& key, const std::string& error);
+    void requeue(const Request& request);
+    void deliver(const Resolved& resolved, const std::string& jpeg);
+    void failActive(const std::string& message, bool remember);
+    void finishActive();
+    void flushStores();
+
+    void dispatch();
+    QString resolveExecutable() const;
+    bool startWorker();
+    void retireWorker(bool kill);
+    void sendJob();
+    void onWorkerConnection(std::uint64_t serial);
+    void onWorkerData(std::uint64_t serial);
+    void onWorkerGone(std::uint64_t serial, const QString& reason);
+    void onJobResult(bool ok, const std::string& message);
+    void onIdle();
+    void onWatchdog();
 
     PhotoCatalog* _catalog = nullptr;
     std::uint64_t _generation = 0;
     std::deque<Request> _queue;
     std::set<std::pair<std::int64_t, std::int64_t>> _queued;
-    std::unique_ptr<Job> _active;
+    Stage _stage = eIdle;
     Request _activeRequest;
     Resolved _activeResolved;
     std::map<std::int64_t, KnownError> _errors;
+    std::map<std::string, KeyEntry> _keys;
+    std::vector<PendingStore> _pendingStores;
     std::function<bool()> _busyCheck;
-    QTimer _timer;
+    QTimer _pumpTimer;
+    QTimer _idleTimer;
+    QTimer _watchdogTimer;
+    int _idleMs = kDefaultIdleTimeoutMs;
+    QString _executable;
+
+    std::unique_ptr<Worker> _worker;
+    std::unique_ptr<QTemporaryDir> _outputDir;
+    std::uint64_t _workerSerial = 0;
+    std::uint64_t _jobId = 0;
+    std::string _jobOutput;
+    int _workerStarts = 0;
     int _renderCount = 0;
 };
 

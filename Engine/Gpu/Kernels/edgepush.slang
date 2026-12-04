@@ -1,11 +1,13 @@
 // EdgePush's fill (Engine/Nodes/Filter/EdgePush.cpp), recorded by its pass list's GPU recorder over
 // the whole fill extent, after EdgeFillKit's weights: the seeds, the solid pixels at the boundary
 // of the solid region; the nearest seed of every pixel, by jump flooding; that seed's straight
-// colour; a light smoothing of the colour; and the composite of the fill with the source.
+// colour and its distance; a blur of the colour by a box whose half-width grows with that distance;
+// and the composite of the fill with the source.
 //
 // Every buffer is tightly packed, four floats a pixel from its bottom row: a seed is held as its
-// x and y within the extent, -1 for none, and a colour as red, green and blue. The smoothing runs
-// its rows then its columns, as the CPU does, and the arithmetic is `precise` so that no product
+// x and y within the extent, -1 for none, and a colour as red, green and blue with, from the
+// resolve on, the distance to its seed in the fourth. The blur runs its rows then its columns, as
+// the CPU does, each a scan of the line's running totals and then a box read from them; the arithmetic is `precise` so that no product
 // and sum fuse where the CPU rounds both.
 //
 // EdgePushParams mirrors EdgePushGpuParams in Engine/Nodes/Filter/EdgePush.cpp.
@@ -66,9 +68,9 @@ static const uint kFlagFill = 4;
 // EdgePush::kAlphaEpsilon.
 static const float kAlphaEpsilon = 1e-6;
 
-// The taps of the smoothing: a binomial of radius 4, whose weights are exact in float.
-static const int kSmoothRadius = 4;
-static const float kSmooth[9] = { 1.0 / 256.0, 8.0 / 256.0, 28.0 / 256.0, 56.0 / 256.0, 70.0 / 256.0, 56.0 / 256.0, 28.0 / 256.0, 8.0 / 256.0, 1.0 / 256.0 };
+// The box of the blur has half-width kSeamSpread times the pixel's distance to its seed
+// (kSeamSpread in Engine/Nodes/Filter/EdgePush.cpp).
+static const float kSeamSpread = 0.25;
 
 float4 readIn(uint x, uint y)
 {
@@ -166,7 +168,7 @@ void edgepush_jump(uint3 tid : SV_DispatchThreadID)
     writeOut(tid.y * params.extWidth + tid.x, have ? float4(float(bx), float(by), 0.0, 0.0) : float4(-1.0, -1.0, 0.0, 0.0));
 }
 
-// The straight colour of each pixel's seed, black with none.
+// The straight colour of each pixel's seed, black with none, and the distance to it.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void edgepush_resolve(uint3 tid : SV_DispatchThreadID)
@@ -182,40 +184,92 @@ void edgepush_resolve(uint3 tid : SV_DispatchThreadID)
         v.x = straightColour(sourceValue(sx, sy, 0u), a);
         v.y = straightColour(sourceValue(sx, sy, 1u), a);
         v.z = straightColour(sourceValue(sx, sy, 2u), a);
+        const uint ddx = uint(int(c.x)) - tid.x;
+        const uint ddy = uint(int(c.y)) - tid.y;
+        v.w = sqrt(float(ddx * ddx + ddy * ddy));
     }
     writeOut(tid.y * params.extWidth + tid.x, v);
 }
 
-// The smoothing of the colour at (x, y) along x or along y, the line held at its ends.
-float4 smoothed(uint x, uint y, bool alongX)
+// Running totals of the colour along a line, one thread a line: rows, with the thread at y, or
+// columns, with the thread at x. The distance is carried.
+void scanLine(uint line, bool alongX)
+{
+    const uint n = alongX ? params.extWidth : params.extHeight;
+    precise float3 total = float3(0.0, 0.0, 0.0);
+    for (uint k = 0u; k < n; ++k) {
+        const uint x = alongX ? k : line;
+        const uint y = alongX ? line : k;
+        const float4 c = readIn(x, y);
+        total = total + c.xyz;
+        writeOut(y * params.extWidth + x, float4(total, c.w));
+    }
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void edgepush_scan_rows(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x != 0u || tid.y >= params.extHeight)
+        return;
+    scanLine(tid.y, true);
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void edgepush_scan_cols(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= params.extWidth || tid.y != 0u)
+        return;
+    scanLine(tid.x, false);
+}
+
+// The mean of the totals read at line positions a to b of the line through (x, y).
+float3 windowMean(uint x, uint y, bool alongX, int j, int radius)
+{
+    const int n = int(alongX ? params.extWidth : params.extHeight);
+    const int a = max(j - radius, 0);
+    const int b = min(j + radius, n - 1);
+    const float3 hi = alongX ? readIn(uint(b), y).xyz : readIn(x, uint(b)).xyz;
+    float3 lo = float3(0.0, 0.0, 0.0);
+    if (a > 0)
+        lo = alongX ? readIn(uint(a - 1), y).xyz : readIn(x, uint(a - 1)).xyz;
+    return (hi - lo) / float(b - a + 1);
+}
+
+// The blur at (x, y) along x or along y, from the running totals.
+float4 spread(uint x, uint y, bool alongX)
 {
     const int n = int(alongX ? params.extWidth : params.extHeight);
     const int j = int(alongX ? x : y);
-    precise float4 v = float4(0.0, 0.0, 0.0, 0.0);
-    for (int t = 0; t < 2 * kSmoothRadius + 1; ++t) {
-        const int k = clamp(j + t - kSmoothRadius, 0, n - 1);
-        precise float4 term = kSmooth[t] * (alongX ? readIn(uint(k), y) : readIn(x, uint(k)));
-        v = v + term;
-    }
-    return v;
+    const float dist = readIn(x, y).w;
+    const float r = min(kSeamSpread * dist, float(n));
+    const int whole = int(r);
+    const float fraction = r - float(whole);
+    const float3 narrow = windowMean(x, y, alongX, j, whole);
+    const float3 wide = windowMean(x, y, alongX, j, whole + 1);
+    precise float3 kept = narrow * (1.0 - fraction);
+    precise float3 added = wide * fraction;
+    precise float3 v = kept + added;
+    return float4(v, dist);
 }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgepush_smooth_rows(uint3 tid : SV_DispatchThreadID)
+void edgepush_spread_rows(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= params.extWidth || tid.y >= params.extHeight)
         return;
-    writeOut(tid.y * params.extWidth + tid.x, smoothed(tid.x, tid.y, true));
+    writeOut(tid.y * params.extWidth + tid.x, spread(tid.x, tid.y, true));
 }
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgepush_smooth_cols(uint3 tid : SV_DispatchThreadID)
+void edgepush_spread_cols(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= params.extWidth || tid.y >= params.extHeight)
         return;
-    writeOut(tid.y * params.extWidth + tid.x, smoothed(tid.x, tid.y, false));
+    writeOut(tid.y * params.extWidth + tid.x, spread(tid.x, tid.y, false));
 }
 
 // The output rect: within the extent with kFlagFill, w * straight + (1 - w) * fill, the straight

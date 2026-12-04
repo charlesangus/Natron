@@ -83,9 +83,10 @@ straightColour(float colour,
 // A pixel's nearest seed, as the index of the seed within the extent; kNoSeed with none yet.
 const uint32_t kNoSeed = 0xFFFFFFFFu;
 
-// The taps of the smoothing of the fill, a binomial of radius 4 whose weights are exact in float.
-const int kSmoothRadius = 4;
-const float kSmooth[2 * kSmoothRadius + 1] = { 1.f / 256.f, 8.f / 256.f, 28.f / 256.f, 56.f / 256.f, 70.f / 256.f, 56.f / 256.f, 28.f / 256.f, 8.f / 256.f, 1.f / 256.f };
+// How fast the blend between two pushed colours widens with a pixel's distance to its seed: a pixel
+// at distance d averages over a box of half-width kSeamSpread * d, so a seam is crisp at the edge
+// and about d / 2 wide at distance d. Mirrored in Kernels/edgepush.slang.
+const float kSeamSpread = 0.25f;
 
 // Whether the pixel at index i, in the row at x of width by height, is a seed: it has weight, and it
 // or one of its eight neighbours within the extent has less than full weight. The seeds are the
@@ -210,26 +211,48 @@ nearestSeeds(const std::vector<float>& weights,
     return true;
 }
 
-// Sample j of a line of n smoothed by kSmooth, the line held at its ends past them.
+// The mean of the line over [j - radius, j + radius] cut to [0, n - 1], from sums, the running
+// totals of the line: sums[k] is the total of the values 0 to k.
 float
-smoothSample(const float* in,
-             std::ptrdiff_t stride,
-             int n,
-             int j)
+windowMean(const float* sums,
+           int n,
+           int j,
+           int radius)
 {
-    float v = 0.f;
+    const int a = std::max(j - radius, 0);
+    const int b = std::min(j + radius, n - 1);
+    const float below = (a > 0) ? sums[a - 1] : 0.f;
 
-    for (int t = 0; t < 2 * kSmoothRadius + 1; ++t) {
-        const int k = std::min(std::max(j + t - kSmoothRadius, 0), n - 1);
-        v += kSmooth[t] * in[k * stride];
-    }
-
-    return v;
+    return (sums[b] - below) / (float)(b - a + 1);
 }
 
-// plane smoothed along its rows, then along the columns of the result, each output row by one thread.
+// Sample j of a line of n from its running totals: the mean over a box of half-width
+// kSeamSpread * distance, a whole width and the next blended by the fraction, so that the width
+// grows smoothly with the distance. The totals are floats, so a sample near the end of a long line
+// is exact to about the line's total times 1e-7.
+float
+spreadSample(const float* sums,
+             int n,
+             int j,
+             float distance)
+{
+    const float r = std::min(kSeamSpread * distance, (float)n);
+    const int whole = (int)r;
+    const float fraction = r - (float)whole;
+    const float narrow = windowMean(sums, n, j, whole);
+    const float wide = windowMean(sums, n, j, whole + 1);
+    float kept = narrow * (1.f - fraction);
+    const float added = wide * fraction;
+
+    return kept + added;
+}
+
+// plane blurred along its rows, then along the columns of the result, by a box whose half-width at
+// each pixel is kSeamSpread times its distance, taken from distances, in O(1) a pixel from the
+// running totals of each line. Each line is one thread's, summed in order.
 bool
-smoothPlane(std::vector<float>* plane,
+spreadPlane(std::vector<float>* plane,
+            const std::vector<float>& distances,
             int width,
             int height,
             int nThreads,
@@ -237,27 +260,40 @@ smoothPlane(std::vector<float>* plane,
 {
     std::vector<float> rows((std::size_t)width * height);
 
-    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * (2 * kSmoothRadius + 1), nThreads, cancel, [&](int y) {
+    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * 8, nThreads, cancel, [&](int y) {
             const float* line = plane->data() + (std::size_t)y * width;
+            const float* dist = distances.data() + (std::size_t)y * width;
             float* dst = rows.data() + (std::size_t)y * width;
+            std::vector<float> sums(width);
+            float total = 0.f;
             for (int x = 0; x < width; ++x) {
-                dst[x] = smoothSample(line, 1, width, x);
+                total = total + line[x];
+                sums[x] = total;
+            }
+            for (int x = 0; x < width; ++x) {
+                dst[x] = spreadSample(sums.data(), width, x, dist[x]);
             }
         })) {
         return false;
     }
 
-    return EdgeFillKit::forEachRow(height, (std::size_t)width * (2 * kSmoothRadius + 1), nThreads, cancel, [&](int y) {
-        float* line = plane->data() + (std::size_t)y * width;
-        for (int x = 0; x < width; ++x) {
-            line[x] = smoothSample(rows.data() + x, width, height, y);
+    return EdgeFillKit::forEachRow(width, (std::size_t)height * 8, nThreads, cancel, [&](int x) {
+        std::vector<float> sums(height);
+        float total = 0.f;
+        for (int y = 0; y < height; ++y) {
+            total = total + rows[(std::size_t)y * width + x];
+            sums[y] = total;
+        }
+        for (int y = 0; y < height; ++y) {
+            (*plane)[(std::size_t)y * width + x] = spreadSample(sums.data(), height, y, distances[(std::size_t)y * width + x]);
         }
     });
 }
 
 // The fill: every pixel takes the straight colour of its nearest seed, the solid pixel at the
-// boundary of the solid region, and the result is smoothed lightly, so that a colour reaches
-// however far a pixel is from the matte and only blends with another where the two meet. Each
+// boundary of the solid region, and the result is blurred by a box that widens with the pixel's
+// distance to its seed, so that a colour reaches however far a pixel is from the matte, a seam
+// between two is crisp at the edge and softer the further out it lies. Each
 // value is computed by one thread in a fixed order, so the same weights always give the same fill
 // whatever nThreads. With no seed the fill is black.
 bool
@@ -280,6 +316,7 @@ nearestEdgeFill(const std::vector<float>& weights,
     for (int p = 0; p < kAlphaPlane; ++p) {
         fill[p].assign(n, 0.f);
     }
+    std::vector<float> distances(n, 0.f);
     if (!EdgeFillKit::forEachRow(height, (std::size_t)width * kAlphaPlane, nThreads, cancel, [&](int y) {
             const std::size_t end = (std::size_t)(y + 1) * width;
             for (std::size_t i = (std::size_t)y * width; i < end; ++i) {
@@ -287,6 +324,9 @@ nearestEdgeFill(const std::vector<float>& weights,
                 if (s == kNoSeed) {
                     continue;
                 }
+                const uint32_t dx = (uint32_t)(int)((int)(s % (uint32_t)width) - (int)(i % (std::size_t)width));
+                const uint32_t dy = (uint32_t)(int)((int)(s / (uint32_t)width) - y);
+                distances[i] = std::sqrt((float)(uint32_t)(dx * dx + dy * dy));
                 for (int p = 0; p < kAlphaPlane; ++p) {
                     fill[p][i] = straightColour(source[(std::size_t)p * n + s], alpha[s], sourcePremultiplied);
                 }
@@ -295,7 +335,7 @@ nearestEdgeFill(const std::vector<float>& weights,
         return false;
     }
     for (int p = 0; p < kAlphaPlane; ++p) {
-        if (!smoothPlane(&fill[p], width, height, nThreads, cancel)) {
+        if (!spreadPlane(&fill[p], distances, width, height, nThreads, cancel)) {
             return false;
         }
     }
@@ -531,7 +571,7 @@ recordEdgePushGpu(const PassGpuIO& io,
     b.weights = weights;
 
     // Each step reads the buffer the last one wrote: the seeds, the jump flood's passes, then the
-    // colours, and their smoothing; cur is the one the next step reads.
+    // colours with their distances, and their blur; cur is the one the next step reads.
     int cur = 0;
     const auto step = [&](gpu::GpuKernelId kernel, uint32_t jump) {
         EdgePushGpuParams q = p;
@@ -557,7 +597,22 @@ recordEdgePushGpu(const PassGpuIO& io,
             return eStatusFailed;
         }
     }
-    if (!step(gpu::GpuKernelId::edgepush_resolve, 0) || !step(gpu::GpuKernelId::edgepush_smooth_rows, 0) || !step(gpu::GpuKernelId::edgepush_smooth_cols, 0)) {
+    if (!step(gpu::GpuKernelId::edgepush_resolve, 0)) {
+        return eStatusFailed;
+    }
+    // The scans run one thread a line, so they dispatch a single column or row of threads.
+    const auto scan = [&](gpu::GpuKernelId kernel, uint32_t width, uint32_t height) {
+        b.in = buffers[cur];
+        b.out = buffers[1 - cur];
+        if (!dispatchEdgePush(ctx, kernel, b, p, width, height)) {
+            return false;
+        }
+        ctx.computeBarrier();
+        cur = 1 - cur;
+
+        return true;
+    };
+    if (!scan(gpu::GpuKernelId::edgepush_scan_rows, 1, p.extHeight) || !step(gpu::GpuKernelId::edgepush_spread_rows, 0) || !scan(gpu::GpuKernelId::edgepush_scan_cols, p.extWidth, 1) || !step(gpu::GpuKernelId::edgepush_spread_cols, 0)) {
         return eStatusFailed;
     }
 

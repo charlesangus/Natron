@@ -24,8 +24,10 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <list>
 #include <string>
 #include <vector>
 
@@ -34,8 +36,10 @@
 #include <QString>
 
 #include "BaseTest.h"
+#include "EdgePushReference.h"
 #include "Native/NativeGpuParity.h"
 #include "NativeParity.h"
+#include "RenderBothWays.h"
 
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
@@ -392,4 +396,59 @@ TEST_F(NativeEdgePushGpuTest, MatchesTheCpuWithAnEdgeMaskLayer)
     if (diff.mismatches) {
         ADD_FAILURE() << describeGpuMismatch(result, std::vector<float>(), kTolerance);
     }
+}
+
+// The scene of the CPU brute-force test, a Radial matte read as alpha over a checker: the pixels the
+// seam blur cannot reach are the source's colour at the nearest seed, as the brute-force reference
+// has it.
+TEST_F(NativeEdgePushGpuTest, MatteAlphaMatchesBruteForceNearestSeed)
+{
+    getApp()->getProject()->setOrAddProjectFormat(Format(0, 0, EdgePushReference::kWidth, EdgePushReference::kHeight, "nativeEdgePushGpu96x64", 1.));
+    const EdgePushReference::Scene scene = EdgePushReference::makeMatteAlphaScene(
+        [this](const char* id, int major) { return createNode(QString::fromUtf8(id), major); },
+        [this](const NodePtr& from, const NodePtr& to, int input) { connectNodes(from, to, input, true); });
+    ASSERT_TRUE(bool(scene.source) && bool(scene.matte));
+    NodePtr node = makeNode(scene.source, scene.matte);
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
+
+    const RectI extent(0, 0, EdgePushReference::kWidth, EdgePushReference::kHeight);
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    const std::list<ImageLayerDesc> rgba(1, ImageLayerDesc::getRGBAComponents());
+    ASSERT_TRUE(renderNodePlanesDirect(scene.source, kTime, ViewIdx(0), 0, extent, rgba, &planes, &error)) << error;
+    const std::vector<float> source = planes[0].pixels;
+    ASSERT_TRUE(renderNodePlanesDirect(scene.matte, kTime, ViewIdx(0), 0, extent, rgba, &planes, &error)) << error;
+    const std::vector<float> matte = planes[0].pixels;
+    std::vector<float> expected;
+    std::vector<char> checkable;
+    EdgePushReference::brute(extent, source, matte, &expected, &checkable);
+
+    std::vector<NodePtr> graph = scene.nodes;
+    graph.push_back(node);
+    const EndToEndResult result = renderEndToEnd(graph, node, extent, kTime);
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(node->getScriptName_mt_safe())) << "the region fell back to the CPU";
+    ASSERT_EQ(expected.size(), result.gpu.size());
+    std::size_t compared = 0;
+    std::size_t mismatches = 0;
+    for (std::size_t i = 0; i < checkable.size(); ++i) {
+        if (!checkable[i]) {
+            continue;
+        }
+        ++compared;
+        for (int c = 0; c < 4; ++c) {
+            if (std::fabs(expected[i * 4 + c] - result.gpu[i * 4 + c]) > 1e-4f) {
+                if (++mismatches <= 8) {
+                    ADD_FAILURE() << "pixel (" << (i % extent.width()) << "," << (i / extent.width()) << ") channel " << c << ": expected " << expected[i * 4 + c] << ", got " << result.gpu[i * 4 + c];
+                }
+                break;
+            }
+        }
+    }
+    EXPECT_GT(compared, (std::size_t)1000);
+    EXPECT_EQ((std::size_t)0, mismatches);
 }

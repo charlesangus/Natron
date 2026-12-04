@@ -95,8 +95,9 @@ inline constexpr InputSpec kEdgePushInputs[] = {
  * matte. The seeds are the solid pixels (w > 0) that are, or have among their eight neighbours, a
  * pixel of less than full weight: the boundary of the solid region. Every pixel of the whole fill
  * extent takes the straight colour of its nearest seed, found by jump flooding, and the result is
- * smoothed by a binomial of radius 4, so the colour reaches every pixel however far it is from the
- * matte, only blending with another where the nearest edges of two colours meet. Nothing inside
+ * blurred by a box whose half-width is a quarter of the pixel's distance to its seed, so the
+ * colour reaches every pixel however far it is from the matte, and a seam where the nearest edges
+ * of two colours meet is crisp close to the matte and softer the further out it lies. Nothing inside
  * the solid region feeds the fill.
  * The output colour is w * straight + (1 - w) * fill, straight, or with premultiplyOutput
  * multiplied by the source's alpha; the output alpha is always the source's. With nothing solid

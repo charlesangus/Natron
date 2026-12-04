@@ -5,7 +5,9 @@ renders and the node reports no error. The properties panel, opened at its natur
 without a scrollbar, with every knob label on screen. Screenshots go to
 $NATRON_GUI_TEST_OUT/shots/, one file each: edgepush_panel.png, and the viewer for the default,
 matte_alpha, erode_pos, erode_neg, softness, format_extent and edge_mask states as
-edgepush_viewer_<state>.png.
+edgepush_viewer_<state>.png. For matte_alpha the viewer is also pointed at the source alone and at
+the matte's alpha alone, saved as edgepush_viewer_matte_alpha_source.png and
+edgepush_viewer_matte_alpha_matte.png, so that the result can be judged against its inputs.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m238_edgepush.py <Natron.AppImage>
 """
@@ -26,6 +28,8 @@ BOX_COLOURS = (
     (0.9, 0.1, 0.1, 1.0), (0.1, 0.8, 0.2, 1.0), (0.1, 0.2, 0.9, 1.0), (0.95, 0.85, 0.1, 1.0),
 )
 MATTE_INPUT = 2
+CHANNELS_RGB = 1
+CHANNELS_ALPHA = 5
 MATTE_OPTIONS = (
     "none", "sourceAlpha", "sourceInvertedAlpha", "matteLuminance", "matteInvertedLuminance",
     "matteAlpha", "matteInvertedAlpha",
@@ -262,6 +266,16 @@ try:
             ok = yield ("until", render_finished(transitions_before, need_render), RENDER_TIMEOUT_S)
             check(ok, "the viewer render for %s finishes (stale %r)" % (label, viewer_flag("natronViewerStale")))
 
+        viewer_channels = viewer.getParam("displayChannels")
+        require(viewer_channels is not None, "the Viewer has a displayChannels knob")
+
+        def input_shot(state, shown, channels):
+            before = stale_transitions()
+            require(viewer.connectInput(0, shown), "connect the Viewer to " + state)
+            viewer_channels.set(channels)
+            yield from settle(state, before, True)
+            viewer_shot(state)
+
         def state_ok(label):
             check(not gt.viewer_messages(), "%s: the viewer shows no message, got %r" % (label, gt.viewer_messages()))
             check(gt.viewer_centre_colour() is not None, "%s: the viewer is up" % label)
@@ -277,6 +291,12 @@ try:
             state_ok("Matte " + option)
             if option == "matteAlpha":
                 viewer_shot("matte_alpha")
+                yield from input_shot("matte_alpha_source", source, CHANNELS_RGB)
+                yield from input_shot("matte_alpha_matte", matte, CHANNELS_ALPHA)
+                before = stale_transitions()
+                require(viewer.connectInput(0, node), "connect the Viewer back to EdgePush")
+                viewer_channels.set(CHANNELS_RGB)
+                yield from settle("Matte matteAlpha again", before, True)
         before = stale_transitions()
         matte_knob.set("sourceAlpha")
         yield from settle("Matte sourceAlpha", before)

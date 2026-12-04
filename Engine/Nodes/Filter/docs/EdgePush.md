@@ -14,8 +14,9 @@ in black. The output alpha is always the input's.
    full weight: the boundary of the solid region. Every pixel of the fill extent takes the straight
    colour of its nearest seed, found by jump flooding, so the colour pushed out is the nearest
    edge's own, however far the pixel is from the matte; there is no reach limit and nothing inside
-   the solid region feeds the fill. The result is then smoothed lightly (a binomial of radius 4),
-   so colours blend only where the nearest edges of two different colours meet.
+   the solid region feeds the fill. The result is then blurred by a box whose half-width is a
+   quarter of the pixel's distance to its seed, so where the nearest edges of two different colours
+   meet the seam is crisp close to the matte and wider, about half the distance, the further out it lies.
 5. **Composite.** The output colour is `w * straight source + (1 - w) * fill`, so there is no hard
    line at the threshold. The straight source is the input's colour, unpremultiplied first when
    Source Premultiplied is on. With Premultiply Output on it is then multiplied by the input's alpha.

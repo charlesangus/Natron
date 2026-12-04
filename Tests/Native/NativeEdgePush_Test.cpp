@@ -43,6 +43,7 @@
 #include <QString>
 
 #include "BaseTest.h"
+#include "EdgePushReference.h"
 #include "NativeParity.h"
 #include "NativePluginIdentity.h"
 #include "RenderBothWays.h"
@@ -420,6 +421,150 @@ TEST_F(NativeEdgePushTest, FarPixelsKeepTheirOwnSideColour)
     ASSERT_TRUE(renderRGBA(node, RectI(blueSide - 4, y - 4, blueSide + 4, y + 4), &out));
     EXPECT_NEAR(0.f, at(out, blueSide, y, 0), 1e-3);
     EXPECT_NEAR(1.f, at(out, blueSide, y, 2), 1e-3);
+}
+
+// A 2x2 grid of distinct opaque colours: a pixel well outside each cell, in line with the cell's
+// middle and away from the seams, takes that cell's colour, on every side.
+TEST_F(NativeEdgePushTest, EachRegionPushesItsOwnColour)
+{
+    resetProject();
+    const int cell = 60;
+    const int x0 = 170;
+    const int y0 = 170;
+    const RectI wide(0, 0, 460, 460);
+    const double colours[4][3] = { { 1., 0., 0. }, { 0., 1., 0. }, { 0., 0., 1. }, { 1., 1., 0. } };
+    NodePtr source = makeConstant({ 0., 0., 0., 0. }, &wide);
+    RectI cells[4];
+    for (int i = 0; i < 4; ++i) {
+        cells[i] = RectI(x0 + (i % 2) * cell, y0 + (i / 2) * cell, x0 + (i % 2 + 1) * cell, y0 + (i / 2 + 1) * cell);
+        const RectI box = cells[i];
+        source = makeOver(source, makeConstant({ colours[i][0], colours[i][1], colours[i][2], 1. }, &box));
+        ASSERT_TRUE(bool(source));
+    }
+    NodePtr node = makeEdgePush(source);
+    ASSERT_TRUE(bool(node));
+    ASSERT_EQ(wide, pixelRoD(node));
+    RenderedPlane out;
+    ASSERT_TRUE(renderRGBA(node, wide, &out));
+
+    const int away = 40;
+    for (int i = 0; i < 4; ++i) {
+        const RectI& c = cells[i];
+        const int mx = (c.x1 + c.x2) / 2;
+        const int my = (c.y1 + c.y2) / 2;
+        // The side of each cell that faces the outside of the grid.
+        const int outX = ((i % 2) == 0) ? (c.x1 - away) : (c.x2 - 1 + away);
+        const int outY = ((i / 2) == 0) ? (c.y1 - away) : (c.y2 - 1 + away);
+        const int points[2][2] = { { outX, my }, { mx, outY } };
+        for (const auto& pt : points) {
+            for (int ch = 0; ch < 3; ++ch) {
+                EXPECT_NEAR(colours[i][ch], at(out, pt[0], pt[1], ch), 1e-3) << "cell " << i << " at (" << pt[0] << "," << pt[1] << ") channel " << ch;
+            }
+        }
+    }
+}
+
+// Two colours meet along a vertical line above a box: close to the box the transition between them
+// is a pixel or two, far from it the transition is many pixels wide and still centred on the line,
+// and well clear of the line each side keeps its colour.
+TEST_F(NativeEdgePushTest, SeamSoftensWithDistance)
+{
+    resetProject();
+    const RectI wide(0, 0, 1200, 600);
+    const RectI red(560, 0, 600, 20);
+    const RectI blue(600, 0, 640, 20);
+    NodePtr redOnBlack = makeOver(makeConstant({ 0., 0., 0., 0. }, &wide), makeConstant({ 1., 0., 0., 1. }, &red));
+    ASSERT_TRUE(bool(redOnBlack));
+    NodePtr source = makeOver(redOnBlack, makeConstant({ 0., 0., 1., 1. }, &blue));
+    ASSERT_TRUE(bool(source));
+    NodePtr node = makeEdgePush(source);
+    ASSERT_TRUE(bool(node));
+    ASSERT_EQ(wide, pixelRoD(node));
+    RenderedPlane out;
+    ASSERT_TRUE(renderRGBA(node, wide, &out));
+
+    const auto transitionWidth = [&](int y) {
+        int count = 0;
+        for (int x = 300; x < 900; ++x) {
+            const float r = at(out, x, y, 0);
+            if (r > 0.1f && r < 0.9f) {
+                ++count;
+            }
+        }
+
+        return count;
+    };
+    const int nearY = red.y2 - 1 + 4;
+    const int farY = red.y2 - 1 + 400;
+    const int nearWidth = transitionWidth(nearY);
+    const int farWidth = transitionWidth(farY);
+
+    EXPECT_LE(nearWidth, 8);
+    EXPECT_GE(farWidth, 60);
+    EXPECT_GE(farWidth, 4 * nearWidth);
+    EXPECT_GT(at(out, 590, nearY, 0), 0.99f);
+    EXPECT_LT(at(out, 610, nearY, 0), 0.01f);
+    EXPECT_GT(at(out, 599, farY, 0), 0.4f);
+    EXPECT_LT(at(out, 599, farY, 0), 0.6f);
+    EXPECT_GT(at(out, 600, farY, 0), 0.4f);
+    EXPECT_LT(at(out, 600, farY, 0), 0.6f);
+    EXPECT_NEAR(1.f, at(out, 450, farY, 0), 1e-3);
+    EXPECT_NEAR(1.f, at(out, 750, farY, 2), 1e-3);
+}
+
+// The Matte input read as alpha, on a coloured checker keyed into a soft rectangle and a hard Radial
+// matte: wherever the seam blur cannot reach, a pixel outside the matte is the source's colour at its
+// nearest seed, found by brute force, and a pixel inside is the source's.
+TEST_F(NativeEdgePushTest, MatteAlphaMatchesBruteForceNearestSeed)
+{
+    resetProject();
+    ProjectPtr project = getApp()->getProject();
+    project->setOrAddProjectFormat(Format(0, 0, EdgePushReference::kWidth, EdgePushReference::kHeight, "nativeEdgePush96x64", 1.));
+    const EdgePushReference::Scene scene = EdgePushReference::makeMatteAlphaScene(
+        [this](const char* id, int major) { return createNode(QString::fromUtf8(id), major); },
+        [this](const NodePtr& from, const NodePtr& to, int input) { connectNodes(from, to, input, true); });
+    ASSERT_TRUE(bool(scene.source) && bool(scene.matte));
+    NodePtr node = makeEdgePush(scene.source);
+    ASSERT_TRUE(bool(node));
+    connectNodes(scene.matte, node, kEdgePushInputMatte, true);
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteAlpha)));
+
+    const RectI extent = pixelRoD(node);
+    ASSERT_EQ(pixelRoD(scene.source), extent);
+    RenderedPlane source, matte, out;
+    ASSERT_TRUE(renderRGBA(scene.source, extent, &source));
+    ASSERT_TRUE(renderRGBA(scene.matte, extent, &matte));
+    ASSERT_TRUE(renderRGBA(node, extent, &out));
+
+    std::vector<float> expected;
+    std::vector<char> checkable;
+    EdgePushReference::brute(extent, source.pixels, matte.pixels, &expected, &checkable);
+    const std::size_t n = (std::size_t)extent.area();
+    std::size_t solid = 0;
+    std::size_t outside = 0;
+    std::size_t compared = 0;
+    std::size_t mismatches = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const bool isSolid = matte.pixels[i * 4 + 3] >= 1.f;
+        solid += isSolid ? 1 : 0;
+        outside += isSolid ? 0 : 1;
+        if (!checkable[i]) {
+            continue;
+        }
+        ++compared;
+        for (int c = 0; c < 4; ++c) {
+            if (std::fabs(expected[i * 4 + c] - out.pixels[i * 4 + c]) > 1e-4f) {
+                if (++mismatches <= 8) {
+                    ADD_FAILURE() << "pixel (" << (extent.x1 + (int)(i % extent.width())) << "," << (extent.y1 + (int)(i / extent.width())) << ") channel " << c << ": expected " << expected[i * 4 + c] << ", got " << out.pixels[i * 4 + c] << (isSolid ? " (solid)" : " (pushed)");
+                }
+                break;
+            }
+        }
+    }
+    EXPECT_GT(solid, (std::size_t)100) << "the matte holds pixels";
+    EXPECT_GT(outside, (std::size_t)1000) << "the matte leaves pixels to fill";
+    EXPECT_GT(compared, solid + outside / 3) << "most pixels outside the matte are checked";
+    EXPECT_EQ((std::size_t)0, mismatches);
 }
 
 // With no solid pixel, here eroded away, the replaced colour is black, never NaN, and the render

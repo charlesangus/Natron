@@ -1,0 +1,478 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "PhotoLoupe.h"
+
+#include <algorithm>
+#include <exception>
+#include <list>
+#include <map>
+#include <memory>
+
+#include <ofxImageEffect.h>
+
+#include "Global/Enums.h"
+
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/CreateNodeArgs.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeGroup.h"
+#include "Engine/Nodes/IO/RenderOutput.h"
+#include "Engine/Photo/PhotoTakes.h"
+#include "Engine/Project.h"
+#include "Engine/RectD.h"
+#include "Engine/RenderScale.h"
+#include "Engine/TimeLine.h"
+#include "Engine/ViewIdx.h"
+#include "Engine/ViewerInstance.h"
+#include "Gui/Gui.h"
+#include "Gui/GuiAppInstance.h"
+#include "Gui/ViewerTab.h"
+#include "Serialization/Bundle/ProjectBundle.h"
+#include "Serialization/NodeSerialization.h"
+#include "Serialization/ProjectSerialization.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+constexpr const char* kThumbnailPurpose = "thumbnail";
+constexpr const char* kLoupeNamePrefix = "Natron_Photo_Loupe_";
+
+bool
+sameSource(const PhotoLoupe::Source& a,
+           const PhotoLoupe::Source& b)
+{
+    return a.imagePath == b.imagePath && a.isTake == b.isTake && a.takeName == b.takeName;
+}
+
+std::string
+stringValue(const NodePtr& node,
+            const char* name)
+{
+    KnobString* knob = dynamic_cast<KnobString*>(node->getKnobByName(name).get());
+
+    return knob ? knob->getValue() : std::string();
+}
+
+bool
+rodOf(Gui* gui,
+      const NodePtr& root,
+      RectD* rod)
+{
+    if (!root || !root->getEffectInstance()) {
+        return false;
+    }
+    bool isProjectFormat = false;
+    const double time = gui->getApp()->getTimeLine()->currentFrame();
+
+    return root->getEffectInstance()->getRegionOfDefinition_public(root->getHashValue(), time, RenderScale::identity, ViewIdx(0), rod, &isProjectFormat) == eStatusOK;
+}
+
+/// The node of group that feeds the take's picture, null when the take has none.
+NodePtr
+pickOutput(const NodeGroupPtr& group,
+           const std::string& viewerFeedName)
+{
+    NodePtr thumbnail;
+    NodePtr first;
+    const NodesList nodes = group->getNodes();
+    for (const NodePtr& node : nodes) {
+        if (!node || !node->isActivated() || (node->getPluginID() != PLUGINID_NATRON_RENDEROUTPUT)) {
+            continue;
+        }
+        if (!first || node->getScriptName_mt_safe() < first->getScriptName_mt_safe()) {
+            first = node;
+        }
+        if (stringValue(node, kRenderOutputParamPurpose) == kThumbnailPurpose
+            && (!thumbnail || node->getScriptName_mt_safe() < thumbnail->getScriptName_mt_safe())) {
+            thumbnail = node;
+        }
+    }
+    if (thumbnail) {
+        return thumbnail;
+    }
+    if (first) {
+        return first;
+    }
+
+    return viewerFeedName.empty() ? NodePtr() : group->getNodeByName(viewerFeedName);
+}
+} // namespace
+
+PhotoLoupe::PhotoLoupe(Gui* gui)
+    : _gui(gui)
+{
+}
+
+PhotoLoupe::~PhotoLoupe()
+{
+    close();
+}
+
+bool
+PhotoLoupe::isOpen() const
+{
+    return _open;
+}
+
+int
+PhotoLoupe::count() const
+{
+    return _count;
+}
+
+std::string
+PhotoLoupe::description(int slot) const
+{
+    return (slot >= 0 && slot < _count) ? _slots[slot].description : std::string();
+}
+
+int
+PhotoLoupe::viewerInput(int slot) const
+{
+    return (slot >= 0 && slot < _count) ? _slots[slot].viewerInput : -1;
+}
+
+NodePtr
+PhotoLoupe::container(int slot) const
+{
+    return (slot >= 0 && slot < _count) ? _slots[slot].root : NodePtr();
+}
+
+int
+PhotoLoupe::outputWidth(int slot) const
+{
+    RectD rod;
+
+    return rodOf(_gui, container(slot), &rod) ? static_cast<int>(rod.width()) : 0;
+}
+
+int
+PhotoLoupe::outputHeight(int slot) const
+{
+    RectD rod;
+
+    return rodOf(_gui, container(slot), &rod) ? static_cast<int>(rod.height()) : 0;
+}
+
+ViewerTab*
+PhotoLoupe::findViewerTab() const
+{
+    const NodePtr viewerNode = _viewerNode.lock();
+    if (_open) {
+        if (!viewerNode) {
+            return nullptr;
+        }
+        for (ViewerTab* tab : _gui->getViewersList()) {
+            if (tab->getInternalNode() && tab->getInternalNode()->getNode() == viewerNode) {
+                return tab;
+            }
+        }
+
+        return nullptr;
+    }
+
+    return _gui->getActiveViewer();
+}
+
+int
+PhotoLoupe::freeViewerInput(const NodePtr& viewerNode,
+                            int skip) const
+{
+    const int n = viewerNode->getNInputs();
+    for (int i = 0; i < n; ++i) {
+        if (i != skip && !viewerNode->getInput(i)) {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+std::string
+PhotoLoupe::buildRead(const Source& source,
+                      Slot* slot)
+{
+    std::string pluginID = appPTR->getReaderPluginIDForFile(source.imagePath, _gui->getApp()->getProject());
+    if (pluginID.empty()) {
+        pluginID = PLUGINID_NATRON_READ;
+    }
+    CreateNodeArgs args(pluginID, NodeCollectionPtr());
+    args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+    args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+    args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+    args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, kLoupeNamePrefix + std::to_string(++_serial));
+    NodePtr read = _gui->getApp()->createNode(args);
+    if (!read) {
+        return "Cannot read " + source.imagePath;
+    }
+    KnobFile* fileKnob = dynamic_cast<KnobFile*>(read->getKnobByName(kOfxImageEffectFileParamName).get());
+    if (!fileKnob) {
+        read->destroyNode(true, false);
+
+        return "Cannot read " + source.imagePath;
+    }
+    fileKnob->setValue(source.imagePath);
+    slot->root = read;
+    slot->description = "read:" + source.imagePath;
+
+    return std::string();
+}
+
+std::string
+PhotoLoupe::buildTake(const Source& source,
+                      Slot* slot)
+{
+    std::string file;
+    for (const TakeVersions& takeVersions : listTakes(source.imagePath)) {
+        if (takeVersions.take == source.takeName && !takeVersions.versions.empty()) {
+            TakeName name;
+            name.imagePath = source.imagePath;
+            name.take = source.takeName;
+            name.version = takeVersions.versions.back();
+            file = name.format();
+        }
+    }
+    if (file.empty()) {
+        return "The take has no project file beside " + source.imagePath;
+    }
+
+    Serialization::ProjectSerialization project;
+    try {
+        Serialization::ProjectBundleReader reader(file);
+        project = reader.readProject();
+
+        std::list<Serialization::NodeSerializationPtr> nodes;
+        std::string viewerFeedName;
+        for (const Serialization::NodeSerializationPtr& node : project.nodes.nodes) {
+            if (node->pluginID == PLUGINID_NATRON_VIEWER) {
+                if (viewerFeedName.empty() && !node->inputs.empty()) {
+                    viewerFeedName = node->inputs.begin()->second;
+                }
+            } else {
+                nodes.push_back(node);
+            }
+        }
+
+        CreateNodeArgs args(PLUGINID_NATRON_GROUP, NodeCollectionPtr());
+        args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+        args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+        args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+        args.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+        args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, kLoupeNamePrefix + std::to_string(++_serial));
+        NodePtr groupNode = _gui->getApp()->createNode(args);
+        NodeGroupPtr group = groupNode ? std::dynamic_pointer_cast<NodeGroup>(groupNode->getEffectInstance()) : NodeGroupPtr();
+        if (!group) {
+            return "Cannot open the take " + file;
+        }
+
+        std::map<std::string, bool> moduleUpdatesProcessed;
+        NodeCollection::restoreFromSerialization(nodes, group, true, &moduleUpdatesProcessed);
+
+        const NodePtr target = pickOutput(group, viewerFeedName);
+        std::string error;
+        if (!target) {
+            error = "The take " + file + " has no RenderOutput and its Viewer shows nothing";
+        } else {
+            CreateNodeArgs outArgs(PLUGINID_NATRON_OUTPUT, group);
+            outArgs.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
+            outArgs.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+            outArgs.setProperty<bool>(kCreateNodeArgsPropAutoConnect, false);
+            outArgs.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
+            outArgs.setProperty<bool>(kCreateNodeArgsPropSettingsOpened, false);
+            outArgs.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
+            NodePtr output = _gui->getApp()->createNode(outArgs);
+            if (!output || !output->connectInput(target, 0)) {
+                error = "Cannot show the take " + file;
+            }
+        }
+        if (!error.empty()) {
+            groupNode->destroyNode(true, false);
+
+            return error;
+        }
+        slot->root = groupNode;
+        slot->description = "take:" + file + "#" + target->getScriptName_mt_safe();
+    } catch (const std::exception& e) {
+        return "Cannot open the take " + file + ": " + e.what();
+    }
+
+    return std::string();
+}
+
+std::string
+PhotoLoupe::build(const Source& source,
+                  Slot* slot)
+{
+    slot->source = source;
+
+    return source.isTake ? buildTake(source, slot) : buildRead(source, slot);
+}
+
+void
+PhotoLoupe::release(Slot* slot,
+                    const NodePtr& viewerNode)
+{
+    if (slot->root) {
+        if (viewerNode && viewerNode->isActivated() && slot->viewerInput >= 0 && viewerNode->getInput(slot->viewerInput) == slot->root) {
+            viewerNode->disconnectInput(slot->viewerInput);
+        }
+        slot->root->destroyNode(true, false);
+    }
+    *slot = Slot();
+}
+
+std::string
+PhotoLoupe::show(const std::vector<Source>& sources)
+{
+    if (sources.empty() || sources.size() > 2) {
+        close();
+
+        return std::string();
+    }
+    ViewerTab* tab = findViewerTab();
+    if (!tab || !tab->getInternalNode()) {
+        if (_open) {
+            NodePtr gone;
+            for (Slot& slot : _slots) {
+                release(&slot, gone);
+            }
+            _count = 0;
+            _open = false;
+        }
+        tab = _gui->getActiveViewer();
+        if (!tab || !tab->getInternalNode()) {
+            return "No Viewer is open to show the photo in";
+        }
+    }
+    const NodePtr viewerNode = tab->getInternalNode()->getNode();
+    const ProjectPtr project = _gui->getApp()->getProject();
+
+    if (!_open) {
+        _viewerNode = viewerNode;
+        tab->getActiveInputs(&_previousA, &_previousB);
+        _previousOperator = static_cast<int>(tab->getCompositingOperator());
+        _previousClip = tab->isClippedToProject();
+        _previousAutoFormat = project->isAutoSetProjectFormatEnabled();
+        project->setAutoSetProjectFormatEnabled(false);
+        tab->setClipToProject(false);
+        _open = true;
+    }
+
+    std::string firstError;
+    const int wanted = static_cast<int>(sources.size());
+    for (int i = 0; i < wanted; ++i) {
+        Slot& slot = _slots[i];
+        if (slot.root && sameSource(slot.source, sources[i])) {
+            continue;
+        }
+        Slot fresh;
+        std::string error = build(sources[i], &fresh);
+        if (error.empty()) {
+            int input = slot.viewerInput;
+            if (input < 0) {
+                input = freeViewerInput(viewerNode, _slots[1 - i].viewerInput);
+            }
+            if (input < 0) {
+                fresh.root->destroyNode(true, false);
+                error = "Every input of the Viewer is in use";
+            } else {
+                release(&slot, viewerNode);
+                if (!viewerNode->connectInput(fresh.root, input)) {
+                    fresh.root->destroyNode(true, false);
+                    error = "Cannot connect the photo to the Viewer";
+                } else {
+                    fresh.viewerInput = input;
+                    slot = fresh;
+                }
+            }
+        }
+        if (!error.empty() && firstError.empty()) {
+            firstError = error;
+        }
+    }
+    for (int i = wanted; i < 2; ++i) {
+        release(&_slots[i], viewerNode);
+    }
+
+    _count = 0;
+    while (_count < wanted && _slots[_count].root) {
+        ++_count;
+    }
+    if (_count == 0) {
+        close();
+
+        return firstError;
+    }
+
+    tab->setInputA(_slots[0].viewerInput);
+    if (_count == 2) {
+        tab->setInputB(_slots[1].viewerInput);
+        tab->setCompositingOperator(eViewerCompositingOperatorWipeUnder);
+    } else {
+        tab->setInputB(_slots[0].viewerInput);
+        tab->setCompositingOperator(eViewerCompositingOperatorNone);
+    }
+    tab->getInternalNode()->renderCurrentFrame(true);
+
+    return firstError;
+}
+
+void
+PhotoLoupe::close()
+{
+    if (!_open) {
+        return;
+    }
+    const NodePtr viewerNode = _viewerNode.lock();
+    ViewerTab* tab = findViewerTab();
+    _open = false;
+    for (Slot& slot : _slots) {
+        release(&slot, viewerNode);
+    }
+    _count = 0;
+
+    _gui->getApp()->getProject()->setAutoSetProjectFormatEnabled(_previousAutoFormat);
+    if (!tab) {
+        return;
+    }
+    tab->setClipToProject(_previousClip);
+    if (_previousA >= 0) {
+        tab->setInputA(_previousA);
+    }
+    if (_previousB >= 0) {
+        tab->setInputB(_previousB);
+    }
+    tab->setCompositingOperator(static_cast<ViewerCompositingOperatorEnum>(_previousOperator));
+    if (tab->getInternalNode()) {
+        tab->getInternalNode()->renderCurrentFrame(true);
+    }
+}
+
+NATRON_NAMESPACE_EXIT

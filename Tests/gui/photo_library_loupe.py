@@ -1,0 +1,299 @@
+"""Checks the Library panel's loupe and compare in the main Viewer.
+
+Usage, from the repository root: Tests/gui/run-gui-test.sh Tests/gui/photo_library_loupe.py
+
+Asserts, on a catalog of 3 imported images where the first also has the take main:
+  - selecting one tile puts a hidden Read of that image on a free Viewer input, made input A, at the
+    image's own size, and the project's node list does not change;
+  - Right steps to the next image while the loupe is shown;
+  - Esc closes the loupe: the Viewer's A input and the project's own input are as they were;
+  - selecting the main take shows the take's project (a hidden group fed by its thumbnail RenderOutput);
+  - selecting two tiles makes them the Viewer's A and B inputs with the wipe on; a third selection
+    goes back to one image; Esc then restores the Viewer.
+
+Shots: photo-library-loupe.png (one image), photo-library-compare.png (two images in the wipe).
+"""
+import os
+import sys
+import traceback
+
+sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
+
+STARTUP_TIMEOUT_S = 60.0
+SETTLE_MS = 500
+WATCHDOG_S = 150
+IMAGE_COUNT = 3
+IMAGE_SIZES = [(96, 64), (160, 120), (200, 100)]
+
+ROLE_BASE = 0x0100 + 1
+IMAGE_ID, TAKE_ID, FILE_NAME, _PATH, _THUMB, RATING, PICK, LABEL, _MISSING, _SIDECAR, TAKE_COUNT, TAKE_NAME = range(ROLE_BASE, ROLE_BASE + 12)
+YELLOW = 2
+
+try:
+    import NatronEngine
+    import NatronGui
+    from PySide6.QtCore import QEvent, QItemSelectionModel, QPointF, Qt, QTimer
+    from PySide6.QtGui import QAction, QColor, QImage, QKeyEvent, QMouseEvent
+    from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QGraphicsView, QListView,
+                                   QListWidget, QMenu, QWidget)
+
+    import guitest as gt
+    from guitest import check, report, require
+
+    import faulthandler
+    _watchdog_file = open(os.path.join(gt.OUT, "watchdog.txt"), "w")
+    faulthandler.dump_traceback_later(WATCHDOG_S, exit=True, file=_watchdog_file)
+
+    def gui_widgets():
+        return [w for w in gt.widgets_of("Gui") if w.isVisible()]
+
+    def graph_up():
+        guis = gui_widgets()
+        return bool(guis) and any(gt.class_name(g) == "NodeGraph" and g.isVisible()
+                                  for g in guis[0].findChildren(QGraphicsView))
+
+    def action_named(gui, text):
+        for a in gui.findChildren(QAction):
+            if a.text().replace("&", "") == text:
+                return a
+        return None
+
+    def write_images(folder, count):
+        os.makedirs(folder, exist_ok=True)
+        for i in range(count):
+            name = os.path.join(folder, "img_%03d.jpg" % i)
+            if os.path.exists(name):
+                continue
+            width, height = IMAGE_SIZES[i]
+            image = QImage(width, height, QImage.Format_RGB32)
+            image.fill(QColor.fromHsv((i * 17) % 360, 160, 220))
+            require(image.save(name, "JPEG"), "write " + name)
+
+    def steps():
+        ok = yield ("until", graph_up, STARTUP_TIMEOUT_S)
+        require(ok, "the main window and its node graph are up")
+        gui = gui_widgets()[0]
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
+
+        root = os.path.join(gt.OUT, "photo_library_loupe")
+        photos = os.path.join(root, "photos")
+        write_images(photos, IMAGE_COUNT)
+        for take_file in ("img_000.jpg.v001.ntpz",):
+            if os.path.exists(os.path.join(photos, take_file)):
+                os.remove(os.path.join(photos, take_file))
+        catalog_path = os.path.join(root, "library.ntcat")
+        if os.path.exists(catalog_path):
+            os.remove(catalog_path)
+
+        gt.section("the project and the take file")
+        viewer = app.getNode("Viewer1")
+        if viewer is None:
+            viewer = app.createNode("Viewer")
+        require(viewer is not None, "the project has a Viewer")
+        read = app.createReader(os.path.join(photos, "img_000.jpg"))
+        require(read is not None, "create the take's Read")
+        output = app.createNode("RenderOutput")
+        require(output is not None, "create a RenderOutput", gt.plugin_problem("RenderOutput"))
+        purpose = output.getParam("purpose")
+        require(purpose is not None, "the RenderOutput has a purpose")
+        purpose.set("thumbnail")
+        require(output.connectInput(0, read) and viewer.connectInput(0, output), "wire Read, RenderOutput and Viewer")
+        take_path = os.path.join(photos, "img_000.jpg.v001.ntpz")
+        require(app.saveProjectAs(take_path), "save the project as the take file")
+        py_viewer = app.getViewer(viewer.getScriptName())
+        require(py_viewer is not None, "the Viewer has a Python viewer")
+        ok = yield ("until", gt.viewer_up, STARTUP_TIMEOUT_S)
+        require(ok, "a viewer is up")
+        yield ("sleep", SETTLE_MS)
+
+        def node_names():
+            return sorted(n.getScriptName() for n in app.getChildren())
+
+        project_nodes = node_names()
+        project_input = viewer.getInput(0).getScriptName()
+        previous_a = py_viewer.getAInput()
+        previous_op = py_viewer.getCompositingOperator()
+        wipe_op = NatronEngine.Natron.ViewerCompositingOperatorEnum.eViewerCompositingOperatorWipeUnder
+        check(previous_op != wipe_op, "the wipe is off before the loupe opens")
+
+        panel = gui.findChild(QWidget, "photoLibraryPanel")
+        require(panel is not None, "the Library panel exists")
+        new_catalog = action_named(gui, "New Catalog...")
+        import_photos = action_named(gui, "Import Photos...")
+        require(new_catalog is not None and import_photos is not None, "the File menu has the catalog actions")
+
+        yield from gt.run_modal(new_catalog, "PhotoCatalogDialog", gt.fill_file_dialog(catalog_path))
+        yield ("sleep", SETTLE_MS)
+        require(panel.property("natronPhotoLibraryCatalog") == catalog_path, "the catalog is open")
+
+        yield from gt.run_modal(import_photos, "PhotoImportDialog",
+                                lambda d: d.findChild(QListWidget, "photoImportSources").addItem(photos))
+        ok = yield ("until", lambda: panel.property("natronPhotoLibraryRows") == IMAGE_COUNT
+                    and not panel.property("natronPhotoLibraryBusy"), 60.0)
+        require(ok, "the grid reaches %d rows" % IMAGE_COUNT)
+
+        view = panel.findChild(QListView, "photoLibraryView")
+        require(view is not None, "the grid exists")
+        model = view.model()
+        view.window().activateWindow()
+        view.setFocus()
+
+        def row_of(name, take=-1):
+            for r in range(model.rowCount()):
+                i = model.index(r, 0)
+                if model.data(i, FILE_NAME) == name and model.data(i, TAKE_ID) == take:
+                    return r
+            return -1
+
+        def select(rows):
+            sel = view.selectionModel()
+            sel.clearSelection()
+            for r in rows:
+                sel.select(model.index(r, 0), QItemSelectionModel.Select)
+            sel.setCurrentIndex(model.index(rows[0], 0), QItemSelectionModel.NoUpdate)
+
+        def press(key):
+            view.setFocus()
+            QApplication.sendEvent(view, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier))
+            QApplication.sendEvent(view, QKeyEvent(QEvent.KeyRelease, key, Qt.NoModifier))
+
+        def prop(name):
+            return panel.property(name)
+
+        def sources():
+            return [str(s) for s in (prop("natronPhotoLibraryLoupeSources") or [])]
+
+        def inputs():
+            return [int(i) for i in (prop("natronPhotoLibraryLoupeInputs") or [])]
+
+        def settled(cond):
+            def safe():
+                try:
+                    return bool(cond())
+                except Exception:
+                    return False
+            return safe
+
+        def expect(cond, label, observed, timeout=15.0):
+            ok = yield ("until", settled(cond), timeout)
+            check(ok, "%s (observed %s)" % (label, observed()))
+
+        def untouched(label):
+            check(node_names() == project_nodes, "%s: the project's node list is unchanged (%r)" % (label, node_names()))
+            check(viewer.getInput(0) is not None and viewer.getInput(0).getScriptName() == project_input,
+                  "%s: the project's own Viewer input is still %s" % (label, project_input))
+
+        gt.section("rescan finds the take")
+        action_named(gui, "Rescan").trigger()
+        ok = yield ("until", lambda: model.data(model.index(row_of("img_000.jpg"), 0), TAKE_COUNT) == 1
+                    and not prop("natronPhotoLibraryBusy"), 60.0)
+        require(ok, "img_000 has one take")
+        check(prop("natronPhotoLibraryLoupe") == 0, "the loupe is closed before anything is selected")
+
+        gt.section("one image")
+        first = row_of("img_000.jpg")
+        second = row_of("img_001.jpg")
+        third = row_of("img_002.jpg")
+        select([second])
+        yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 1, "one tile opens the loupe",
+                          lambda: prop("natronPhotoLibraryLoupe"))
+        check(len(sources()) == 1 and sources()[0].startswith("read:") and sources()[0].endswith("img_001.jpg"),
+              "it is a Read of img_001 (%r)" % sources())
+        check(len(inputs()) == 1 and inputs()[0] != 0, "on a free Viewer input, not the project's (%r)" % inputs())
+        check(py_viewer.getAInput() == inputs()[0], "that input is the Viewer's A (%d)" % py_viewer.getAInput())
+        sizes = [str(s) for s in prop("natronPhotoLibraryLoupeSizes")]
+        check(sizes == ["160x120"], "it has the image's own size (%r)" % sizes)
+        check(py_viewer.getCompositingOperator() != wipe_op, "no wipe with one image")
+        untouched("one image")
+        yield ("sleep", 1500)
+        check((gt.viewer_centre_colour() or (0, 0, 0)) != (0, 0, 0), "the Viewer draws the image")
+        gt.shot("photo-library-loupe.png")
+
+        gt.section("stepping with the arrow keys")
+        press(Qt.Key_Right)
+        yield from expect(lambda: len(sources()) == 1 and sources()[0].endswith("img_002.jpg"),
+                          "Right moves the loupe to img_002", sources)
+        check(prop("natronPhotoLibraryLoupe") == 1 and py_viewer.getAInput() == inputs()[0], "still one image, on A")
+        sizes = [str(s) for s in prop("natronPhotoLibraryLoupeSizes")]
+        check(sizes == ["200x100"], "img_002 shows at its own size (%r)" % sizes)
+        untouched("stepping")
+
+        gt.section("Esc")
+        press(Qt.Key_Escape)
+        yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 0 and py_viewer.getAInput() == previous_a,
+                          "Esc closes the loupe and A is back",
+                          lambda: "loupe %r, A %d" % (prop("natronPhotoLibraryLoupe"), py_viewer.getAInput()))
+        check(not view.selectionModel().hasSelection(), "Esc clears the selection")
+        check(py_viewer.getCompositingOperator() == previous_op, "the wipe setting is back")
+        untouched("Esc")
+
+        gt.section("a take")
+        select([first])
+        press(Qt.Key_Space)
+        yield from expect(lambda: model.rowCount() == IMAGE_COUNT + 1, "Space expands the stack", lambda: model.rowCount())
+        take_row = row_of("img_000.jpg", model.data(model.index(first + 1, 0), TAKE_ID))
+        require(take_row >= 0, "the take tile is listed")
+        select([take_row])
+        yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 1, "the take tile opens the loupe",
+                          lambda: prop("natronPhotoLibraryLoupe"))
+        check(len(sources()) == 1 and sources()[0].startswith("take:") and ".v001.ntpz#" in sources()[0],
+              "it shows the take's project file (%r)" % sources())
+        check(sources()[0].split("#")[-1].startswith("RenderOutput"), "through the RenderOutput (%r)" % sources())
+        sizes = [str(s) for s in prop("natronPhotoLibraryLoupeSizes")]
+        check(sizes == ["96x64"], "at the image's size (%r)" % sizes)
+        check(py_viewer.getAInput() == inputs()[0], "on the Viewer's A")
+        untouched("take")
+        press(Qt.Key_Escape)
+        yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 0 and py_viewer.getAInput() == previous_a,
+                          "Esc closes the take loupe", lambda: prop("natronPhotoLibraryLoupe"))
+        select([take_row])
+        press(Qt.Key_Space)
+        yield from expect(lambda: model.rowCount() == IMAGE_COUNT, "the stack collapses", lambda: model.rowCount())
+        press(Qt.Key_Escape)
+        yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 0, "the loupe is closed", lambda: prop("natronPhotoLibraryLoupe"))
+        first = row_of("img_000.jpg")
+        second = row_of("img_001.jpg")
+        third = row_of("img_002.jpg")
+
+        gt.section("two images")
+        select([second, third])
+        yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 2, "two tiles open the compare",
+                          lambda: prop("natronPhotoLibraryLoupe"))
+        ins = inputs()
+        check(len(ins) == 2 and ins[0] != ins[1] and 0 not in ins, "on two free Viewer inputs (%r)" % ins)
+        check(py_viewer.getAInput() == ins[0] and py_viewer.getBInput() == ins[1],
+              "A and B are the two images (A %d, B %d)" % (py_viewer.getAInput(), py_viewer.getBInput()))
+        check(py_viewer.getCompositingOperator() == wipe_op, "the wipe is on")
+        check(sources()[0].endswith("img_001.jpg") and sources()[1].endswith("img_002.jpg"),
+              "A is img_001 and B is img_002 (%r)" % sources())
+        untouched("two images")
+        yield ("sleep", 1500)
+        gt.shot("photo-library-compare.png")
+
+        gt.section("a third selection")
+        select([first, second, third])
+        yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 1, "three tiles go back to one image",
+                          lambda: prop("natronPhotoLibraryLoupe"))
+        check(py_viewer.getCompositingOperator() != wipe_op, "the wipe is off again")
+        check(py_viewer.getAInput() == inputs()[0], "the one image is on A")
+        untouched("three tiles")
+
+        gt.section("clearing the selection")
+        view.clearSelection()
+        yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 0 and py_viewer.getAInput() == previous_a,
+                          "an empty selection restores the Viewer",
+                          lambda: "loupe %r, A %d" % (prop("natronPhotoLibraryLoupe"), py_viewer.getAInput()))
+        check(py_viewer.getCompositingOperator() == previous_op, "the wipe setting is back")
+        untouched("cleared")
+
+        faulthandler.cancel_dump_traceback_later()
+
+    gt.run(steps())
+except Exception:
+    try:
+        gt.report("FAIL script error: " + traceback.format_exc())
+        gt.finish()
+    except Exception:
+        traceback.print_exc()
+        os._exit(1)

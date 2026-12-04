@@ -205,6 +205,7 @@ set(Tests_SOURCES
     PhotoMetadata_Test.cpp
     PhotoCatalog_Test.cpp
     PhotoTakes_Test.cpp
+    PhotoThumbnailRenderer_Test.cpp
     Ai/OrtLoader_Test.cpp
     Ai/OrtTelemetry_Test.cpp
     Ai/InferenceSession_Test.cpp

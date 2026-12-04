@@ -46,6 +46,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/Nodes/IO/RenderOutput.h"
 #include "Engine/Photo/PhotoCatalog.h"
+#include "Engine/Photo/PhotoScratchApp.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 
@@ -265,41 +266,6 @@ listTakes(const std::string& imagePath)
 }
 
 namespace {
-// An app instance with a project of its own, discarded on destruction. The user's instances
-// are never touched, apart from the top-level marker that creating an instance moves.
-class ScratchApp {
-public:
-    ScratchApp()
-    {
-        const AppInstancePtr top = appPTR->getTopLevelInstance();
-        _previousTopLevel = top ? top->getAppID() : -1;
-        _app = appPTR->newBackgroundInstance(CLArgs(), true);
-    }
-
-    ~ScratchApp()
-    {
-        if (!_app) {
-            return;
-        }
-        const int id = _app->getAppID();
-        _app->getProject()->reset(false, true);
-        _app.reset();
-        appPTR->removeInstance(id);
-        if (_previousTopLevel != -1 && appPTR->getAppInstance(_previousTopLevel)) {
-            appPTR->setAsTopLevelInstance(_previousTopLevel);
-        }
-    }
-
-    ScratchApp(const ScratchApp&) = delete;
-    ScratchApp& operator=(const ScratchApp&) = delete;
-
-    const AppInstancePtr& app() const { return _app; }
-
-private:
-    AppInstancePtr _app;
-    int _previousTopLevel = -1;
-};
-
 std::string
 readFileName(const NodePtr& node, KnobFile** knob)
 {
@@ -396,7 +362,7 @@ createTake(const std::string& imagePath, const std::string& takeName, const std:
         target = open.source;
     }
 
-    ScratchApp scratch;
+    PhotoScratchApp scratch;
     if (!scratch.app()) {
         return "Cannot create a project for the take";
     }

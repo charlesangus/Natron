@@ -57,7 +57,12 @@ class PhotoLibraryModel;
  *
  * Scripts read its state from the natronPhotoLibraryCatalog, natronPhotoLibraryRows,
  * natronPhotoLibraryBusy, natronPhotoLibraryMessage, natronPhotoLibraryThumbsRequested and
- * natronPhotoLibraryThumbsLoaded properties.
+ * natronPhotoLibraryThumbsLoaded properties, and the Viewer loupe's from natronPhotoLibraryLoupe
+ * (photos shown, 0 when closed), natronPhotoLibraryLoupeSources, natronPhotoLibraryLoupeInputs
+ * (the Viewer inputs they are on), natronPhotoLibraryLoupeSizes and natronPhotoLibraryLoupeError.
+ *
+ * Selecting one tile shows it in the active Viewer, two tiles compare in its A/B wipe, and Esc or
+ * an empty selection puts the Viewer back (see PhotoLoupe).
  **/
 class PhotoLibraryPanel
     : public QWidget,

@@ -39,7 +39,9 @@
 #include <QtCore/QFileInfo>
 #include <QtCore/QFutureWatcher>
 #include <QtCore/QSettings>
+#include <QtCore/QStringList>
 #include <QtCore/QTimer>
+#include <QtCore/QVariant>
 #include <QtGui/QAction>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QMouseEvent>
@@ -71,6 +73,7 @@
 #include "Gui/Gui.h"
 #include "Gui/PhotoLibraryModel.h"
 #include "Gui/PhotoLibraryTileDelegate.h"
+#include "Gui/PhotoLoupe.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -281,6 +284,8 @@ struct PhotoLibraryPanel::Implementation {
     QTimer* pollTimer;
     QString message;
     std::int64_t selectedFolder = 0;
+    std::unique_ptr<PhotoLoupe> loupe;
+    QTimer* loupeTimer = nullptr;
 
     Implementation(PhotoLibraryPanel* p, Gui* g)
         : panel(p)
@@ -336,6 +341,9 @@ struct PhotoLibraryPanel::Implementation {
     void cull(CullField field, int value);
     void toggleStack(const QModelIndex& index);
     void showContextMenu(const QPoint& pos);
+    void refreshLoupe();
+    void closeLoupe();
+    void publishLoupe(const QString& error);
 };
 
 void
@@ -452,7 +460,10 @@ PhotoLibraryPanel::Implementation::buildUi()
         model->setFolderFilter(selectedFolder, true);
         updateState();
     });
-    QObject::connect(view->selectionModel(), &QItemSelectionModel::selectionChanged, panel, [this]() { updateState(); });
+    QObject::connect(view->selectionModel(), &QItemSelectionModel::selectionChanged, panel, [this]() {
+        updateState();
+        loupeTimer->start();
+    });
     auto onRowsChanged = [this]() { updateState(); };
     QObject::connect(model, &QAbstractItemModel::rowsInserted, panel, onRowsChanged);
     QObject::connect(model, &QAbstractItemModel::rowsRemoved, panel, onRowsChanged);
@@ -461,6 +472,13 @@ PhotoLibraryPanel::Implementation::buildUi()
         panel->setProperty("natronPhotoLibraryThumbsRequested", model->requestedThumbnailCount());
         panel->setProperty("natronPhotoLibraryThumbsLoaded", model->loadedThumbnailCount());
     });
+
+    loupe.reset(new PhotoLoupe(gui));
+    loupeTimer = new QTimer(panel);
+    loupeTimer->setSingleShot(true);
+    loupeTimer->setInterval(40);
+    QObject::connect(loupeTimer, &QTimer::timeout, panel, [this]() { refreshLoupe(); });
+    publishLoupe(QString());
 
     pollTimer = new QTimer(panel);
     pollTimer->setInterval(100);
@@ -738,6 +756,77 @@ PhotoLibraryPanel::Implementation::handleKey(const QKeyEvent* e)
 }
 
 void
+PhotoLibraryPanel::Implementation::publishLoupe(const QString& error)
+{
+    QStringList sources;
+    QVariantList inputs;
+    QStringList sizes;
+    for (int i = 0; i < loupe->count(); ++i) {
+        sources << fromStd(loupe->description(i));
+        inputs << loupe->viewerInput(i);
+        sizes << QStringLiteral("%1x%2").arg(loupe->outputWidth(i)).arg(loupe->outputHeight(i));
+    }
+    panel->setProperty("natronPhotoLibraryLoupe", loupe->count());
+    panel->setProperty("natronPhotoLibraryLoupeSources", sources);
+    panel->setProperty("natronPhotoLibraryLoupeInputs", inputs);
+    panel->setProperty("natronPhotoLibraryLoupeSizes", sizes);
+    panel->setProperty("natronPhotoLibraryLoupeError", error);
+    if (!error.isEmpty()) {
+        showMessage(error);
+    }
+}
+
+void
+PhotoLibraryPanel::Implementation::closeLoupe()
+{
+    loupeTimer->stop();
+    loupe->close();
+    publishLoupe(QString());
+}
+
+void
+PhotoLibraryPanel::Implementation::refreshLoupe()
+{
+    QModelIndexList indexes = view->selectionModel()->selectedIndexes();
+    if (!catalog || indexes.isEmpty()) {
+        closeLoupe();
+
+        return;
+    }
+    std::sort(indexes.begin(), indexes.end(), [](const QModelIndex& a, const QModelIndex& b) { return a.row() < b.row(); });
+    if (indexes.size() > 2) {
+        const QModelIndex current = view->currentIndex();
+        const QModelIndex shown = view->selectionModel()->isSelected(current) ? current : indexes.front();
+        indexes = QModelIndexList { shown };
+    }
+
+    std::vector<PhotoLoupe::Source> sources;
+    QString error;
+    for (const QModelIndex& index : indexes) {
+        if (index.data(PhotoLibraryModel::MissingRole).toBool()) {
+            error = tr("%1 is missing").arg(index.data(PhotoLibraryModel::FileNameRole).toString());
+            continue;
+        }
+        PhotoLoupe::Source source;
+        source.imagePath = index.data(PhotoLibraryModel::PathRole).toString().toStdString();
+        if (index.data(PhotoLibraryModel::TakeIdRole).toLongLong() >= 0) {
+            source.isTake = true;
+            const QString name = index.data(PhotoLibraryModel::TakeNameRole).toString();
+            source.takeName = (name == QLatin1String("main")) ? std::string() : name.toStdString();
+        }
+        sources.push_back(source);
+    }
+    if (sources.empty()) {
+        loupe->close();
+        publishLoupe(error);
+
+        return;
+    }
+    const std::string shownError = loupe->show(sources);
+    publishLoupe(shownError.empty() ? error : fromStd(shownError));
+}
+
+void
 PhotoLibraryPanel::Implementation::showContextMenu(const QPoint& pos)
 {
     if (!catalog || !view->selectionModel()->hasSelection()) {
@@ -891,6 +980,7 @@ PhotoLibraryPanel::PhotoLibraryPanel(Gui* gui)
 
 PhotoLibraryPanel::~PhotoLibraryPanel()
 {
+    _imp->loupe->close();
     if (_imp->shared) {
         _imp->shared->cancel.store(true);
     }
@@ -928,6 +1018,7 @@ PhotoLibraryPanel::openCatalogFile(const QString& path, bool create)
     if (!error.empty()) {
         return error;
     }
+    _imp->closeLoupe();
     _imp->model->setCatalog(nullptr);
     _imp->catalog = std::move(next);
     _imp->selectedFolder = 0;
@@ -1133,6 +1224,16 @@ PhotoLibraryPanel::eventFilter(QObject* watched, QEvent* e)
         const QEvent::Type type = e->type();
         if (type == QEvent::ShortcutOverride || type == QEvent::KeyPress) {
             QKeyEvent* key = static_cast<QKeyEvent*>(e);
+            if (key->key() == Qt::Key_Escape && key->modifiers() == Qt::NoModifier && _imp->loupe->isOpen()) {
+                if (type == QEvent::KeyPress) {
+                    _imp->view->clearSelection();
+                    _imp->closeLoupe();
+                } else {
+                    e->accept();
+                }
+
+                return true;
+            }
             const bool ours = (key->modifiers() & ~Qt::KeypadModifier) == Qt::NoModifier && _imp->catalog
                 && ((key->key() >= Qt::Key_0 && key->key() <= Qt::Key_9) || key->key() == Qt::Key_P || key->key() == Qt::Key_X || key->key() == Qt::Key_U || key->key() == Qt::Key_Space);
             if (ours && type == QEvent::ShortcutOverride) {

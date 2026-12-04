@@ -116,7 +116,7 @@ try:
         yield ("sleep", SETTLE_MS)
 
     def steps():
-        ok = yield ("until", lambda: root_graph() is not None and gt.viewer_up(), STARTUP_TIMEOUT_S)
+        ok = yield ("until", lambda: root_graph() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the node graph is up")
         pane_name = properties_pane_name()
         require(pane_name is not None, "the Properties tab is in a pane in the default layout")

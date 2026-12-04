@@ -4,11 +4,12 @@ Graph: LensFlare -> Viewer.
 
 Checks:
  1. The Starburst page's knobs exist, and every label is the readable form of its script name.
- 2. A bright highlight off the centre of the frame draws a starburst in the viewer at 100% zoom: a lit core
+ 2. The default LensFlare draws a lit star at the centre of the frame.
+ 3. A bright highlight off the centre of the frame draws a starburst in the viewer at 100% zoom: a lit core
    with 6 spikes at 6 blades and 14 at 7 blades, counted on a ring around the core, and the two differ.
 
-Screenshots (one file each, in $NATRON_GUI_TEST_OUT): m468_starburst_6_blades.png and
-m468_starburst_7_blades.png (viewer crops).
+Screenshots (one file each, in $NATRON_GUI_TEST_OUT): m468_starburst_defaults.png (full defaults: default light
+and default starburst), m468_starburst_6_blades.png and m468_starburst_7_blades.png (viewer crops).
 
 Run through Tests/gui/run-gui-test.sh at 1920x1080:
     NATRON_GUI_TEST_OUT=build/m468-gui Tests/gui/run-gui-test.sh Tests/gui/m468_starburst.py <AppImage>
@@ -176,6 +177,23 @@ try:
             require(p is not None, "LensFlare has a %s parameter" % name)
             p.setValue(value)
 
+        for name in STARBURST_KNOBS:
+            p = node.getParam(name)
+            check(p is not None, "the Starburst page has a %s knob" % name)
+            if p is not None:
+                check(p.getLabel() == readable(name),
+                      "%s is labelled by its script name (got %r)" % (name, p.getLabel()))
+
+        ok = yield ("until", gt.viewer_up, POLL_TIMEOUT_S)
+        require(ok, "the viewer is up")
+
+        set_zoom("100%")
+        yield ("sleep", SETTLE_MS)
+        defaults = grab_viewer()
+        check(defaults is not None and lit_samples(defaults) >= LIT_SAMPLES_MIN,
+              "the default LensFlare draws a lit star at the centre of the frame")
+        save_image(defaults, "m468_starburst_defaults")
+
         light = node.getParam("light1Position")
         require(light is not None, "the first light's Position knob exists")
         light.setValue(LIGHT_X, 0)
@@ -184,22 +202,11 @@ try:
         require(intensity is not None, "the first light's Intensity knob exists")
         intensity.setValue(LIGHT_INTENSITY)
 
-        for name in STARBURST_KNOBS:
-            p = node.getParam(name)
-            check(p is not None, "the Starburst page has a %s knob" % name)
-            if p is not None:
-                check(p.getLabel() == readable(name),
-                      "%s is labelled by its script name (got %r)" % (name, p.getLabel()))
-
         for name, value in (("starburstIntensity", STARBURST_INTENSITY), ("starburstSamples", 4)):
             p = node.getParam(name)
             if p is not None:
                 p.setValue(value)
 
-        ok = yield ("until", gt.viewer_up, POLL_TIMEOUT_S)
-        require(ok, "the viewer is up")
-
-        set_zoom("100%")
         shots = []
         for blades in (6, 7):
             p = node.getParam("starburstApertureBlades")

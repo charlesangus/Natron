@@ -121,6 +121,8 @@ addPage(KnobHolder* holder,
     return AppManager::createKnob<KnobPage>(holder, tr(label));
 }
 
+constexpr double kStarburstIntensityDefault = 5000.;
+
 KnobDoublePtr
 addDouble(KnobHolder* holder,
           const KnobPagePtr& page,
@@ -472,7 +474,7 @@ LensFlareOp::createKnobs(KnobHolder* holder,
     starburstScale = addDouble(holder, starburstPage, kLensFlareParamStarburstScale, "Starburst Scale",
                                "Multiplies the starburst's size.", 0.01, 10., 1.);
     starburstIntensity = addDouble(holder, starburstPage, kLensFlareParamStarburstIntensity, "Starburst Intensity",
-                                   "Multiplies the starburst's brightness; 0 turns the starburst off.", 0., 10., 1.);
+                                   "Multiplies the starburst's brightness; 0 turns the starburst off. The default of 5000 makes the spikes of a light at the default Intensity show clearly, because the starburst spreads the light's whole intensity over the diffraction pattern and nearly all of it falls in the pixel under the light.", 0., 20000., kStarburstIntensityDefault);
     starburstBlur = addDouble(holder, starburstPage, kLensFlareParamStarburstBlur, "Starburst Blur",
                               "Blurs the starburst: the radius in pixels of the disc each sample is jittered in.", 0., 20., 0.);
     starburstRotation = addDouble(holder, starburstPage, kLensFlareParamStarburstRotation, "Starburst Rotation",
@@ -526,7 +528,7 @@ LensFlareOp::bake(const KnobReader& reader) const
     params.ghostResolution = 256 << reader.valueOr(ghostResolution, 2);
     params.starburstScaleWithFStop = reader.valueOr(starburstScaleWithFStop, false);
     params.starburstScale = reader.valueOr(starburstScale, 1.);
-    params.starburstIntensity = reader.valueOr(starburstIntensity, 1.);
+    params.starburstIntensity = reader.valueOr(starburstIntensity, kStarburstIntensityDefault);
     params.starburstBlur = reader.valueOr(starburstBlur, 0.);
     params.starburstRotation = reader.valueOr(starburstRotation, 0.);
     params.starburstRotationWeight = reader.valueOr(starburstRotationWeight, 1.);

@@ -129,7 +129,7 @@ The starburst has its own aperture form with the same fields as above, under the
 | realflare field | Our knob | Our default | realflare default | Owner or decision |
 |---|---|---|---|---|
 | `starburst.aperture.*` (every field of the aperture form) | `starburstAperture<Name>` (Size, Blades, Roundness, Rotation, Softness, Grating*, Scratches*, Dust*, Image*) and the Starburst Aperture input | same defaults as the ghost aperture form, with 6 blades | same form defaults | Ported: M468 - LensFlare Starburst; the image file becomes the Starburst Aperture input |
-| `starburst.diffraction.intensity` | `starburstIntensity` | 1 | 1 | Ported: M468 - LensFlare Starburst; 0 turns the starburst off |
+| `starburst.diffraction.intensity` | `starburstIntensity` | 5000 | 1 | Ported: M468 - LensFlare Starburst; 0 turns the starburst off; the default is raised because the star carries the light's whole intensity and would otherwise be invisible at light Intensity 1 |
 | `starburst.diffraction.blur` | `starburstBlur` | 0 | 0 | Ported: M468 - LensFlare Starburst; a jitter radius in pixels |
 | `starburst.diffraction.rotation` | `starburstRotation` | 0 | 0 | Ported: M468 - LensFlare Starburst; degrees, up to 180 |
 | `starburst.diffraction.rotation_weight` | `starburstRotationWeight` | 1 | 1 | Ported: M468 - LensFlare Starburst; 0 to 2 |

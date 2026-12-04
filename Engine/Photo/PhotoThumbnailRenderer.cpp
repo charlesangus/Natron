@@ -50,6 +50,7 @@
 #include "Engine/Photo/PhotoTakes.h"
 #include "Engine/Photo/RenderOutputAttach.h"
 #include "Engine/Project.h"
+#include "Engine/TLSHolder.h"
 
 NATRON_NAMESPACE_ENTER
 

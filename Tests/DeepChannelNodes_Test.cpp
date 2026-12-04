@@ -507,8 +507,9 @@ TEST_F(DeepChannelNodesTest, DeepRemoveLayersIsRegisteredAsADeepNode)
     {
         std::list<std::string> grouping;
         effect->getPluginGrouping(&grouping);
-        ASSERT_EQ((std::size_t)1, grouping.size());
+        ASSERT_EQ((std::size_t)2, grouping.size());
         EXPECT_EQ(PLUGIN_GROUP_DEEP, grouping.front());
+        EXPECT_EQ("Channel", grouping.back());
     }
 
     KnobChannelSetPtr channels = channelsKnob(remove);
@@ -698,8 +699,9 @@ TEST_F(DeepChannelNodesTest, DeepAddLayersIsRegisteredAsADeepNodeSelectingNothin
     {
         std::list<std::string> grouping;
         effect->getPluginGrouping(&grouping);
-        ASSERT_EQ((std::size_t)1, grouping.size());
+        ASSERT_EQ((std::size_t)2, grouping.size());
         EXPECT_EQ(PLUGIN_GROUP_DEEP, grouping.front());
+        EXPECT_EQ("Channel", grouping.back());
     }
 
     EXPECT_FALSE(layers->getWithChannelButtons());

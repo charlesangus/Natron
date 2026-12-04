@@ -32,6 +32,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <locale>
 #include <map>
@@ -992,6 +993,12 @@ Node::getStoredBaseContentHash() const
     QReadLocker l(&_imp->contentHashMutex);
 
     return _imp->baseContentHash;
+}
+
+bool
+Node::isHashComputeInProgress()
+{
+    return hashComputeDepth > 0;
 }
 
 bool
@@ -6394,6 +6401,39 @@ Node::releaseStashedPythonObject()
 }
 
 void
+Node::redefineKnobsExpressionFunctions()
+{
+    const EffectInstancePtr effect = getEffectInstance();
+    if (!effect) {
+        return;
+    }
+    const KnobsVec& knobs = getKnobs();
+    effect->beginChanges();
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        for (int d = 0; d < (*it)->getDimension(); ++d) {
+            const std::string expression = (*it)->getExpression(d);
+            if (expression.empty()) {
+                continue;
+            }
+            try {
+                (*it)->restoreExpression(d, expression, (*it)->isExpressionUsingRetVariable(d));
+            } catch (const std::exception& e) {
+                qDebug() << e.what();
+            }
+        }
+    }
+    effect->endChanges();
+
+    const NodeGroupPtr group = std::dynamic_pointer_cast<NodeGroup>(effect);
+    if (group) {
+        const NodesList children = group->getNodes();
+        for (NodesList::const_iterator it = children.begin(); it != children.end(); ++it) {
+            (*it)->redefineKnobsExpressionFunctions();
+        }
+    }
+}
+
+void
 Node::restoreKnobsExpressionFunctions()
 {
     const KnobsVec& knobs = getKnobs();
@@ -9427,7 +9467,18 @@ Node::listLayersForKnob(const KnobIPtr& knob,
             inputNb = -1;
         }
     }
+    const std::size_t inputLayerCount = layers->size();
     appendInputStreamLayers(_imp->effect, inputNb, inputTime, inputView, layers);
+    for (std::list<ImageLayerDesc>::const_iterator extra = found->second.extraLayers.begin(); extra != found->second.extraLayers.end(); ++extra) {
+        std::list<ImageLayerDesc>::const_iterator listed = layers->begin();
+        std::advance(listed, inputLayerCount);
+        while ((listed != layers->end()) && (listed->getLayerID() != extra->getLayerID())) {
+            ++listed;
+        }
+        if (listed == layers->end()) {
+            layers->push_back(*extra);
+        }
+    }
 } // Node::listLayersForKnob
 
 void
@@ -9614,6 +9665,21 @@ Node::setLayerKnobInput(const KnobIPtr& knob,
         return;
     }
     found->second.inputNb = inputNb;
+    Q_EMIT layerListRefreshed();
+}
+
+void
+Node::addLayerKnobExtraLayer(const KnobIPtr& knob,
+                             const ImageLayerDesc& layer)
+{
+    if (!knob) {
+        return;
+    }
+    std::map<const KnobI*, LayerKnobSource>::iterator found = _imp->layerKnobSources.find(knob.get());
+    if (found == _imp->layerKnobSources.end()) {
+        return;
+    }
+    found->second.extraLayers.push_back(layer);
     Q_EMIT layerListRefreshed();
 }
 

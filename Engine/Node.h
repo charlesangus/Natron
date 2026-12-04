@@ -393,6 +393,12 @@ public:
     bool getHashValueIfUpToDate(U64* hash) const;
 
     /**
+     * @brief Whether this thread is inside a hash computation, where a hash read gets the stored
+     * hash and never recomputes.
+     **/
+    static bool isHashComputeInProgress();
+
+    /**
      * @brief A count that moves whenever the hash is marked dirty, by an edit of this node or of
      * anything it folds in, after applying the marks queued so far. A result derived from what
      * the hash covers may be stored under the hash only if this count, read before the hash,
@@ -2443,6 +2449,14 @@ public:
     void setLayerKnobInput(const KnobIPtr& knob, int inputNb);
 
     /**
+     * @brief Makes an already-declared input-bound layer/channel knob list layer after its
+     * input's layers, unless the input already has a layer of that ID: a layer the effect can
+     * read that the stream does not present as one, such as a deep stream's depths. No-op on a
+     * knob never declared.
+     **/
+    void addLayerKnobExtraLayer(const KnobIPtr& knob, const ImageLayerDesc& layer);
+
+    /**
      * @brief Marks an already-declared layer/channel knob as following a container node's
      * layer selection (as retargetLayerKnob() does for the layer knob), so
      * getReferencedLayerIDs() does not count it as a separate reference to the registry.
@@ -2919,6 +2933,12 @@ private:
     std::string makeNodeVariableDeletionScript(const std::string& nodeName);
 
     void restoreKnobsExpressionFunctions();
+
+    /**
+     * @brief Defines again the expression functions of this node's knobs and, for a group, of
+     * every node inside it, which name the node by the path it had when they were defined.
+     **/
+    void redefineKnobsExpressionFunctions();
 
     /**
      * @brief Leaves deleting this node's Python variable to the end of the PythonDeclarationBatch.

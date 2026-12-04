@@ -71,6 +71,12 @@ Render MaterialX materials in Cycles, in `USDRender` and the progressive viewer,
   - verify: gtest — a displaced plane and a VDB with an `mtlx` volume each match their reference crop; removing the terminal removes the effect.
   - size: M
 
+- [ ] M443.P1.T8 — True displacement in hdCycles
+  - files: the Cycles fork (`charlesangus/cycles` `natron/deep-5.2`) `src/hydra/material.cpp`, `tools/ci/local/Dockerfile` (`NATRON_CYCLES_COMMIT`), `Engine/Nodes/Scene/Mtlx/MtlxCyclesBackend.cpp`, `Tests/Scene/USDRenderCyclesMtlx_Test.cpp`
+  - approach: hdCycles routes the displacement terminal and supports subdivision (scheme, refine level, `cycles:dicing_rate`) but never sets the shader's `displacement_method`, so Cycles always uses bump. Read a per-material displacement method (`bump`, `true`, `both`) from the material network (a `cycles:displacement_method` value on the material, following how hdCycles reads other per-material settings) and set it on the shader. The MaterialX backend writes `true` when the material has a displacement terminal, unless the material sets one. Push the fork change and bump `NATRON_CYCLES_COMMIT`.
+  - verify: gtest — a subdivided plane with a MaterialX height displacement changes its silhouette (geometry moves) against the same plane with bump; a native Cycles material with `cycles:displacement_method` `bump` stays bump.
+  - size: L
+
 ## Phase 443.2: Proof
 
 - [ ] M443.P2.T1 — Coverage list and pattern parity
@@ -90,3 +96,4 @@ Render MaterialX materials in Cycles, in `USDRender` and the progressive viewer,
 ## Decisions
 
 - 2026-12-03 — Freshness check at claim: no Cycles fork change. M439's reviewed note and M440's `MtlxSceneIndex` synthesize the `cycles` context, so T1 registers the backend only.
+- 2026-12-03 — True displacement belongs in M443 (user): hdCycles gets a per-material displacement method (T8), so MaterialX displacement moves geometry on subdivided meshes instead of only bumping.

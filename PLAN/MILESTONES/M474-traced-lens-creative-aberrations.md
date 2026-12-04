@@ -76,7 +76,7 @@ Deps: M292 - Traced Lens Bokeh (`LensTable`, the GPU bake, `LensTableCache`).
   - verify: tests: all terms at 0 are bit-identical to M292's goldens; CA green/magenta 0.05 gives a green-dominant rim behind focus and a magenta one in front; lobes 3 with face-centre on rotates between two corner cells by their angle difference; flipInternals mirrors an off-axis Petzval kernel through its centre.
   - size: L
 
-- [ ] M474.P2.T2 — Look menu
+- [x] M474.P2.T2 — Look menu
   - files: `Engine/Nodes/Filter/LensCreativeKnobs.{h,cpp}`, `Tests/Native/NativeZDefocus_Test.cpp`
   - approach: `creativeLook` (choice) at the top of the Creative group. Each look is a table of knob values, documented in the header comment. On a user change, set the values in one undo group. A change to any creative knob that isn't from the look sets the choice back to Custom (guard with a flag while the look writes).
   - verify: tests: each look sets its table's values; editing `coma` afterwards shows Custom and keeps the other values; undo restores the previous values in one step.
@@ -100,3 +100,4 @@ Deps: M292 - Traced Lens Bokeh (`LensTable`, the GPU bake, `LensTableCache`).
 
 - 2026-12-04 — **Max Size keeps the accurate lens character (user):** when Max Size caps the CoC, the traced kernel shape is looked up at the true relative defocus and only scaled down to the cap; capped blurs keep their far-out-of-focus character (anamorphic ovals stay oval). This changes capped traced-lens renders for every lens; goldens are re-recorded. Task M474.P1.T3.
 - 2026-12-04 — **Max Size via capped slices (PM, under the user decision above):** ZDefocus slices cannot carry per-pixel shapes, so where Max Size binds a few extra capped slices sit at the cap radius, each with a different true relative defocus; capped pixels map by their uncapped CoC. Uncapped pixels and renders where the cap never binds stay bit-identical. Rejected: one extreme-shape outer slice (shape jump, alters near-cap pixels) and per-pixel shapes.
+- 2026-12-04 — **Lobes face the centre via a pupil-term flag (PM):** the table is baked per field radius and rotated at lookup, so a per-cell angle cannot live in the node; `PupilTerms::lobesFaceCenter` resolves the lobe angle from the field radius inside the trace (CPU and GPU). Look values are implementer picks, to be judged at F13 UAT.

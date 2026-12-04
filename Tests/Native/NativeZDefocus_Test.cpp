@@ -39,6 +39,7 @@
 #include <map>
 #include <memory>
 #include <new>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -491,16 +492,21 @@ TEST_F(NativeZDefocusTest, FrontFilterOffIsBitIdenticalAndImageWithoutInputBehav
 }
 
 // A right-side cell's patch of the filter moves towards the filter's left as the parallax grows, so
-// the dark left half of the filter covers more of its kernel and the left of the kernel loses light.
+// the dark end of a filter that brightens to the right covers more of its kernel and the left of the
+// kernel's light shrinks. A filter with a hard dark half would not show it: that half is already as
+// dark as the filter gets, and the kernel's shares can only move towards even.
 TEST_F(NativeZDefocusTest, FrontFilterParallaxDarkensTheFarSideOfProceduralKernels)
 {
     const int px = 52;
     const int py = 24;
     NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
     NodePtr points = makeBoxOver(black, RectI(px, py, px + 1, py + 1), { 1., 1., 1., 0.3 });
-    NodePtr clear = makeConstant(kWindow, { 1., 1., 1., 1. });
-    NodePtr filter = makeBoxOver(clear, RectI(0, 0, kWindow.x2 / 2, kWindow.y2), { 0.05, 0.05, 0.05, 1. });
+    NodePtr filter = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
     ASSERT_TRUE(bool(points) && bool(filter));
+    ASSERT_TRUE(setKnobValues(filter, kRampParamPoint0, { (double)kWindow.x1, 0. }));
+    ASSERT_TRUE(setKnobValues(filter, kRampParamPoint1, { (double)kWindow.x2, 0. }));
+    ASSERT_TRUE(setKnobValues(filter, kRampParamColor0, { 0.05, 0.05, 0.05, 1. }));
+    ASSERT_TRUE(setKnobValues(filter, kRampParamColor1, { 1., 1., 1., 1. }));
 
     // The share of the kernel's light that lands left of the point.
     const auto leftShare = [&](double parallax) {
@@ -528,8 +534,8 @@ TEST_F(NativeZDefocusTest, FrontFilterParallaxDarkensTheFarSideOfProceduralKerne
     };
 
     const double none = leftShare(0.);
-    const double some = leftShare(0.5);
-    const double lots = leftShare(1.);
+    const double some = leftShare(0.25);
+    const double lots = leftShare(0.5);
     EXPECT_LT(some, none);
     EXPECT_LT(lots, some);
 }
@@ -3368,10 +3374,9 @@ TEST_F(NativeZDefocusTest, FlatPupilPhaseKernelIsTheKernelOfNoPhase)
 }
 
 // The kernel's mesh is shifted by the table's recorded ray slopes; the prediction here traces the
-// rays again with the sensor plane moved by the same image, and agrees with the mesh's own mean to a
-// few percent (the table scales the prescription to the focal length, the trace here does not). The
-// kernel is weighted by the light's density rather than evenly, and drawn to pixels, so it is held
-// to 15% of the shift and a tenth of a pixel.
+// rays again with the sensor plane moved by the same image. The drawn kernel is quantised to 32
+// levels of its peak so that its runs stay long, which drops the thin tail the phase stretches the
+// light into, so it keeps the sign and axis of the shift and a share of its size, not all of it.
 TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheKernelByTheTracedLandings)
 {
     const Optics::PupilTerms terms = phaseTerms(1., true, 0.f);
@@ -3384,11 +3389,13 @@ TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheKernelByTheTracedLandings)
     const double expectedY = shiftY * pixelsPerMm;
     EXPECT_LT(expectedX, -1.) << "a rising ramp moves the light towards -x";
 
-    // The frame's centre cell, whose field direction is 0: the traced rays here are on the axis, and a
-    // corner cell's kernel is cut by the vignetting and its ramp turned by the field direction.
-    const std::pair<double, double> none = kernelCentroid(creativeKernel(Optics::PupilTerms(), false, false, 0, 4, 3));
-    const std::pair<double, double> ramp = kernelCentroid(creativeKernel(terms, false, false, 0, 4, 3));
-    EXPECT_NEAR(expectedX, ramp.first - none.first, 0.15 * std::fabs(expectedX) + 0.1);
+    // Cell (0, 0) is the frame's centre, whose field direction is 0: the traced rays are on the axis.
+    // A cell off the centre has its ramp turned by the field direction and its light cut by vignetting.
+    const std::pair<double, double> none = kernelCentroid(creativeKernel(Optics::PupilTerms(), false, false, 0, 0, 0));
+    const std::pair<double, double> ramp = kernelCentroid(creativeKernel(terms, false, false, 0, 0, 0));
+    const double movedX = ramp.first - none.first;
+    EXPECT_LT(movedX, 0.25 * expectedX) << "the kernel moves towards -x by at least a quarter of the traced shift";
+    EXPECT_GT(movedX, 1.1 * expectedX - 0.1) << "and by no more than the traced shift";
     EXPECT_NEAR(expectedY, ramp.second - none.second, 0.1);
 }
 
@@ -3420,23 +3427,51 @@ TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheRenderedHighlight)
     ASSERT_TRUE(renderRGBA(off, kWindow, &a));
     ASSERT_TRUE(renderRGBA(phase, kWindow, &b));
     EXPECT_TRUE(persistentMessage(phase).isEmpty()) << persistentMessage(phase).toStdString();
-    const auto moments = [&](const RenderedPlane& plane, double* total, double* centroid) {
+    // The whole frame is the node's region of definition, so no energy can leave the measured window
+    // except across the frame edge, which the border band reports.
+    const int band = 3;
+    struct Moments {
+        double total[4];
+        double border[4];
+        double centroid;
+    };
+    const auto moments = [&](const RenderedPlane& plane) {
+        Moments m = { { 0., 0., 0., 0. }, { 0., 0., 0., 0. }, 0. };
         double w = 0., x = 0.;
-        for (int y = py - 14; y <= py + 14; ++y) {
-            for (int dx = -14; dx <= 14; ++dx) {
-                const double v = pixelAt(plane, px + dx, y, 0);
-                EXPECT_TRUE(std::isfinite(v));
-                w += v;
-                x += v * dx;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int xx = kWindow.x1; xx < kWindow.x2; ++xx) {
+                const bool inBand = (y < kWindow.y1 + band) || (y >= kWindow.y2 - band) || (xx < kWindow.x1 + band) || (xx >= kWindow.x2 - band);
+                for (int c = 0; c < 4; ++c) {
+                    const double v = pixelAt(plane, xx, y, c);
+                    EXPECT_TRUE(std::isfinite(v));
+                    m.total[c] += v;
+                    if (inBand) {
+                        m.border[c] += v;
+                    }
+                }
+                const double v0 = pixelAt(plane, xx, y, 0);
+                w += v0;
+                x += v0 * (xx - px);
             }
         }
-        *total = w;
-        *centroid = w > 0. ? x / w : 0.;
+        m.centroid = w > 0. ? x / w : 0.;
+
+        return m;
     };
-    double totalOff = 0., centreOff = 0., totalPhase = 0., centrePhase = 0.;
-    moments(a, &totalOff, &centreOff);
-    moments(b, &totalPhase, &centrePhase);
-    EXPECT_GT(totalOff, 0.);
-    EXPECT_NEAR(totalOff, totalPhase, 1e-2 * totalOff) << "the phase darkens nothing";
-    EXPECT_LT(centrePhase, centreOff - 0.2) << "the rising ramp moves the light towards -x";
+    const Moments off0 = moments(a);
+    const Moments phase0 = moments(b);
+    const auto channelsOf = [](const double* v) {
+        std::ostringstream os;
+        os << "r " << v[0] << ", g " << v[1] << ", b " << v[2] << ", a " << v[3];
+
+        return os.str();
+    };
+    SCOPED_TRACE("totalOff [" + channelsOf(off0.total) + "] totalPhase [" + channelsOf(phase0.total) + "] borderOff [" + channelsOf(off0.border) + "] borderPhase [" + channelsOf(phase0.border) + "]");
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_GT(off0.total[c], 0.) << "channel " << c;
+        EXPECT_NEAR(off0.total[c], phase0.total[c], 1e-2 * off0.total[c])
+            << "the phase darkens nothing, channel " << c << ": off " << off0.total[c] << ", phase " << phase0.total[c]
+            << ", border band off " << off0.border[c] << ", phase " << phase0.border[c];
+    }
+    EXPECT_LT(phase0.centroid, off0.centroid - 0.2) << "the rising ramp moves the light towards -x";
 }

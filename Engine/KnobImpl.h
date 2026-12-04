@@ -439,7 +439,7 @@ Knob<T>::evaluateExpression(double time,
     randomSeed( time, hashFunction(dimension) );
     bool exprOk;
     {
-        ExpressionReadRecorder reads(this);
+        ExpressionReadRecorder reads(this, dimension, view);
         exprOk = executeExpression(time, view, dimension, &ret, error);
         registerExpressionReads(dimension, reads.getReads(), true);
     }
@@ -466,7 +466,7 @@ Knob<T>::evaluateExpression_pod(double time,
     randomSeed( time, hashFunction(dimension) );
     bool exprOk;
     {
-        ExpressionReadRecorder reads(this);
+        ExpressionReadRecorder reads(this, dimension, view);
         exprOk = executeExpression(time, view, dimension, &ret, error);
         registerExpressionReads(dimension, reads.getReads(), true);
     }
@@ -497,10 +497,9 @@ Knob<T>::getValueFromExpression(double time,
                                 T* ret)
 {
     ///Prevent recursive call of the expression
-    if (getExpressionRecursionLevel() > 0) {
+    if (isExpressionEvaluating(dimension, view)) {
         return false;
     }
-
 
     ///Check first if a value was already computed:
 
@@ -536,7 +535,7 @@ Knob<T>::getValueFromExpression(double time,
 
     bool exprWasValid = isExpressionValid(dimension, 0);
     {
-        EXPR_RECURSION_LEVEL();
+        const ExprEvaluation_RAII evaluation(this, dimension, view);
         std::string error;
         bool exprOk = evaluateExpression(time, view,  dimension, ret, &error);
         if (!exprOk) {
@@ -579,14 +578,13 @@ KnobStringBase::getValueFromExpression_pod(double time,
 {
     ///Prevent recursive call of the expression
 
-
-    if (getExpressionRecursionLevel() > 0) {
+    if (isExpressionEvaluating(dimension, view)) {
         return false;
     }
 
     bool exprWasValid = isExpressionValid(dimension, 0);
     {
-        EXPR_RECURSION_LEVEL();
+        const ExprEvaluation_RAII evaluation(this, dimension, view);
         std::string error;
         bool exprOk = evaluateExpression_pod(time, view,  dimension, ret, &error);
         if (!exprOk) {
@@ -613,8 +611,7 @@ Knob<T>::getValueFromExpression_pod(double time,
 {
     ///Prevent recursive call of the expression
 
-
-    if (getExpressionRecursionLevel() > 0) {
+    if (isExpressionEvaluating(dimension, view)) {
         return false;
     }
 
@@ -650,7 +647,7 @@ Knob<T>::getValueFromExpression_pod(double time,
 
     bool exprWasValid = isExpressionValid(dimension, 0);
     {
-        EXPR_RECURSION_LEVEL();
+        const ExprEvaluation_RAII evaluation(this, dimension, view);
         std::string error;
         bool exprOk = evaluateExpression_pod(time, view, dimension, ret, &error);
         if (!exprOk) {
@@ -768,7 +765,7 @@ Knob<T>::getValue(int dimension,
                   bool clamp)
 {
     assert( !view.isAll() );
-    ExpressionReadRecorder::record(this, dimension);
+    ExpressionReadRecorder::record(this, dimension, view);
     bool useGuiValues = QThread::currentThread() == qApp->thread();
 
 #ifdef DEBUG
@@ -964,7 +961,7 @@ Knob<T>::getValueAtTime(double time,
                         bool byPassMaster)
 {
     assert( !view.isAll() );
-    ExpressionReadRecorder::record(this, dimension);
+    ExpressionReadRecorder::record(this, dimension, view);
     if  ( ( dimension >= (int)_values.size() ) || (dimension < 0) ) {
         return T();
     }
@@ -1630,7 +1627,10 @@ Knob<T>::setValueAtTime(double time,
     if ( (dimension < 0) || ( dimension >= (int)_values.size() ) ) {
         return eValueChangedReturnCodeNothingChanged;
     }
-    assert(newKey);
+    KeyFrame localKey;
+    if (!newKey) {
+        newKey = &localKey;
+    }
     if ((reason == eValueChangedReasonPluginEdited) && PluginEditsDeferral::refuse()) {
         return eValueChangedReturnCodeNothingChanged;
     }

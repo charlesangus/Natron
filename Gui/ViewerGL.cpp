@@ -1941,18 +1941,14 @@ ViewerGL::handoffRung() const
     return _imp->handoff ? _imp->handoff->rung() : ViewerHandoffRung::Cpu;
 }
 
-ViewerHandoffResult
-ViewerGL::prepareHandoff(const ProjectColorManagement::DisplayProcessorPtr& processor,
-                         ViewerHandoffFormat format)
+ViewerHandoffPrepareFn
+ViewerGL::handoffPreparer()
 {
     if (!_imp->handoff) {
-        ViewerHandoffResult refused;
-        refused.reason = "rung cpu";
-
-        return refused;
+        return OpenGLViewerI::handoffPreparer();
     }
 
-    return _imp->handoff->prepare(processor, format);
+    return _imp->handoff->preparer();
 }
 
 void
@@ -1966,7 +1962,7 @@ ViewerGL::prepareHandoffAhead()
     }
     const ImageBitDepthEnum depth = getBitDepth();
 
-    // The format and processor ViewerInstance hands prepareHandoff() for its frames.
+    // The format and processor ViewerInstance hands handoffPreparer()'s function for its frames.
     const ViewerHandoffFormat processFormat = (depth == eImageBitDepthFloat) ? ViewerHandoffFormat::Rgba32F : ViewerHandoffFormat::Bgra8;
     std::string key;
     ViewerHandoffProcessorFn processor;

@@ -94,23 +94,55 @@ const char* const kWrongGridName = "over \"World\"\n"
                                    "        }\n"
                                    "    }\n"
                                    "}\n";
-// The temperature grid, 1 at the sphere's centre and 0 at its surface, as an emission field. It
-// takes the density field's time-sampled paths by reference, as they are anchored to the scene's
-// layer and not to this one.
-const char* const kEmission = "over \"World\"\n"
-                              "{\n"
-                              "    over \"Smoke\"\n"
-                              "    {\n"
-                              "        rel field:emission = </World/Smoke/emission>\n"
-                              "\n"
-                              "        def OpenVDBAsset \"emission\" (\n"
-                              "            prepend references = </World/Smoke/density>\n"
-                              "        )\n"
-                              "        {\n"
-                              "            token fieldName = \"temperature\"\n"
-                              "        }\n"
-                              "    }\n"
-                              "}\n";
+// An emission field reading grid of the density field's file: temperature, a float grid 1 at the
+// sphere's centre and 0 at its surface, or velocity, a vec3s one. It takes the density field's
+// time-sampled paths by reference, as they are anchored to the scene's layer and not to this one.
+// With material, the volume is bound to a MoonRay BaseVolume of an orange emission colour, as
+// USDVolumeMaterial authors it.
+std::string
+emissionOverride(const std::string& grid,
+                 bool material)
+{
+    std::string text = "over \"World\"\n"
+                       "{\n";
+    text += material ? "    over \"Smoke\" (\n"
+                       "        prepend apiSchemas = [\"MaterialBindingAPI\"]\n"
+                       "    )\n"
+                       "    {\n"
+                       "        rel material:binding = </World/Looks/Fire>\n"
+                     : "    over \"Smoke\"\n"
+                       "    {\n";
+    text += "        rel field:emission = </World/Smoke/emission>\n"
+            "\n"
+            "        def OpenVDBAsset \"emission\" (\n"
+            "            prepend references = </World/Smoke/density>\n"
+            "        )\n"
+            "        {\n"
+            "            token fieldName = \""
+        + grid + "\"\n"
+                 "        }\n"
+                 "    }\n";
+    if (material) {
+        text += "\n"
+                "    over \"Looks\"\n"
+                "    {\n"
+                "        def Material \"Fire\"\n"
+                "        {\n"
+                "            token outputs:moonray:volume.connect = </World/Looks/Fire/Volume.outputs:volume>\n"
+                "\n"
+                "            def Shader \"Volume\"\n"
+                "            {\n"
+                "                uniform token info:id = \"BaseVolume\"\n"
+                "                color3f inputs:emission_color = (1, 0.45, 0.1)\n"
+                "                float inputs:emission_intensity = 5\n"
+                "                token outputs:volume\n"
+                "            }\n"
+                "        }\n"
+                "    }\n";
+    }
+
+    return text + "}\n";
+}
 const char* const kSurfaceOnlyMaterial = "over \"World\"\n"
                                          "{\n"
                                          "    over \"Smoke\" (\n"
@@ -627,23 +659,6 @@ expectASurfaceOnlyMaterialKeepsTheDefaultVolume(const std::string& renderer)
     EXPECT_GT(rightOf(bound), 0.9f * rightOf(card)) << renderer << ": right " << rightOf(bound) << ", card " << rightOf(card) << traceOf(bound);
 }
 
-// An emission field bound to the volume changes the sphere's side against the same volume
-// without one, and leaves the other side to the card.
-void
-expectAnEmissionFieldChangesTheVolume(const std::string& renderer)
-{
-    const RendererSettings settings(renderer);
-    Render plain;
-    ASSERT_TRUE(renderScene(renderer, 1., std::string(), &plain));
-    Render emissive;
-    ASSERT_TRUE(renderScene(renderer, 1., kEmission, &emissive));
-    EXPECT_FALSE(hasVolumeWarning(emissive)) << emissive.warning;
-    expectNoFailedGet(renderer, emissive);
-    ASSERT_GT(rightOf(plain), 0.1f) << renderer << " does not draw the card";
-    EXPECT_GT(std::fabs(leftOf(emissive) - leftOf(plain)), 0.02f * rightOf(plain)) << renderer << ": emissive left " << leftOf(emissive) << ", plain left " << leftOf(plain) << traceOf(emissive);
-    EXPECT_GT(rightOf(emissive), 0.9f * rightOf(plain)) << renderer << ": emissive right " << rightOf(emissive) << ", plain right " << rightOf(plain);
-}
-
 // With the shutter open a quarter frame either side of frame 1, the velocity field blurs the
 // sphere along its motion, into the card right of where it sits at the frame. still and open are
 // the overrides of the render with a closed shutter and of the one with it open.
@@ -812,12 +827,45 @@ TEST(VolumeRenderMoonRay, AWrongGridNameDrawsNothing)
     expectAWrongGridNameDrawsNothing(kMoonRayRendererId);
 }
 
-TEST(VolumeRenderMoonRay, AnEmissionFieldChangesTheVolume)
+// MoonRay fails a whole volume over an emission grid that is not RGB, so the field is left out:
+// the volume renders as without it, with its own material or the default, and the render says so.
+TEST(VolumeRenderMoonRay, AScalarEmissionFieldIsLeftOutAndTheVolumeStillRenders)
 {
     if (!moonRayOrSkip()) {
         return;
     }
-    expectAnEmissionFieldChangesTheVolume(kMoonRayRendererId);
+    const RendererSettings settings(kMoonRayRendererId);
+    Render card;
+    ASSERT_TRUE(renderScene(kMoonRayRendererId, 1., kMeshOnly, &card));
+    ASSERT_GT(leftOf(card), 0.1f) << "MoonRay does not draw the card";
+    for (const bool material : { false, true }) {
+        Render scalar;
+        ASSERT_TRUE(renderScene(kMoonRayRendererId, 1., emissionOverride("temperature", material), &scalar));
+        expectNoFailedGet(kMoonRayRendererId, scalar);
+        EXPECT_LT(leftOf(scalar), 0.6f * leftOf(card)) << "material " << material << ": left " << leftOf(scalar) << ", card " << leftOf(card) << traceOf(scalar);
+        EXPECT_GT(rightOf(scalar), 0.9f * rightOf(card)) << "material " << material << ": right " << rightOf(scalar) << ", card " << rightOf(card);
+        EXPECT_NE(std::string::npos, scalar.warning.find("renders volumes without the fields whose grid type it cannot use (density needs float, emission needs vec3s): /World/Smoke (emission): temperature is float")) << scalar.warning;
+    }
+}
+
+// An RGB emission grid glows, through the default material as through one of the artist's.
+TEST(VolumeRenderMoonRay, AnRgbEmissionFieldGlows)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const RendererSettings settings(kMoonRayRendererId);
+    Render plain;
+    ASSERT_TRUE(renderScene(kMoonRayRendererId, 1., std::string(), &plain));
+    ASSERT_GT(rightOf(plain), 0.1f) << "MoonRay does not draw the card";
+    for (const bool material : { false, true }) {
+        Render glowing;
+        ASSERT_TRUE(renderScene(kMoonRayRendererId, 1., emissionOverride("velocity", material), &glowing));
+        EXPECT_FALSE(hasVolumeWarning(glowing)) << glowing.warning;
+        expectNoFailedGet(kMoonRayRendererId, glowing);
+        EXPECT_GT(leftOf(glowing), leftOf(plain) + 0.02f * rightOf(plain)) << "material " << material << ": glowing left " << leftOf(glowing) << ", plain left " << leftOf(plain) << traceOf(glowing);
+        EXPECT_GT(rightOf(glowing), 0.9f * rightOf(plain)) << "material " << material << ": glowing right " << rightOf(glowing) << ", plain right " << rightOf(plain);
+    }
 }
 
 // MoonRay blurs the density only as far as the velocity grid reaches, so this renders the sphere

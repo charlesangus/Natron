@@ -215,3 +215,4 @@ natron/smooth-s.svg | Natron custom ("smooth-s", a stroked letter S) | GPL-2.0-o
 natron/track-all-keys.svg | Natron custom ("track-all-keys", two keyframe diamonds in front of play triangles) | GPL-2.0-or-later
 natron/track-current-key.svg | Natron custom ("track-current-key", one keyframe diamond in front of play triangles) | GPL-2.0-or-later
 natron/track-range.svg | Natron custom ("track-range", play triangle with a closing bracket) | GPL-2.0-or-later
+natron/vdb.svg | Natron custom ("vdb", solid cloud breaking into voxel squares underneath, Lucide-grid) | GPL-2.0-or-later

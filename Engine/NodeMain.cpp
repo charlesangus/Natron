@@ -888,7 +888,7 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
         if (!allProcessingQuit) {
             quitAnyProcessing_blocking(false);
         }
-        doDestroyNodeInternalEnd(false);
+        doDestroyNodeInternalEnd(autoReconnect);
     } else if (!_imp->renderWatcher) {
         NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );
         NodesList nodesToWatch;

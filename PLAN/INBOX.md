@@ -107,3 +107,9 @@ On the user's laptop (Intel UHD 620, Mesa 25.2.8, Ubuntu 24.04) Storm draws volu
 - from: bosley-executor (split out of M729 - MoonRay Render Hang Fails Fast)
 
 M729 forwards MoonRay render-process error lines to the render node's warning, but only errors logged during render prep arrive in time. Shading errors counted while rendering (e.g. `UsdUVTexture(...): (3056 times) unknown oiio sample failure` for a file that exists but isn't an image) are logged by MoonRay only in `RenderContext::stopFrame()` → `reportShadingLogs()`, which mcrt_computation calls after sending the FINISHED frame (`RenderContextDriver_onIdle.cc` ~160-167); the forwarder ships the line with the next heartbeat, after Natron has stopped reading (`HydraRenderImpl.cpp` ~2780 converged, ~2969 warning built). Options: (A) mcrt_computation logs the frame's shading errors before the final frame is sent (MoonRay's own stopFrame then prints them again on stderr; avoiding that needs a moonray fork change, a third pin); (B) hdMoonray reports when the post-finish message arrived and Natron waits for it after convergence. No Natron-only fix without timing. Also decide whether such an error on a texture shader is reported under "could not read these texture files" with the file path, or in the materials form with the shader path.
+
+### 2026-12-04T09:00:00Z — change-request — VolumeRenderCycles.VelocityBlursTheVolume is intermittent too
+- refs: M648, F22, F12
+- from: natron-executor-5
+
+`Tests/Scene/VolumeRender_Test.cpp:677` failed on the F12 - Expression Speed ship gate (run 47295795278, job 144924398625): "blurredTrail < 0.95 × stillTrail", actual 1.007 vs 0.957, after "Error loading OpenVDB file: Unknown error". F12 touches only knob expressions. Same family as the TheStageRateScalesTheVelocity entry above; fix both together (likely a VDB load or engine-freshness race), and make the velocity-blur tests deterministic.

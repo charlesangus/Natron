@@ -1,0 +1,622 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "PhotoLibraryModel.h"
+
+#include <algorithm>
+#include <map>
+#include <utility>
+
+#include <QtCore/QBuffer>
+#include <QtCore/QMetaObject>
+#include <QtCore/QPointer>
+#include <QtCore/QRunnable>
+#include <QtCore/QThread>
+#include <QtCore/QTimer>
+#include <QtGui/QColor>
+
+#include "Engine/Photo/PhotoMetadata.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+
+constexpr int kMaxQueuedThumbnails = 512;
+constexpr int kMaxCachedThumbnails = 4096;
+constexpr int kCatalogHitsPerTick = 32;
+
+constexpr unsigned kDisplayedFields = PhotoCatalog::eFieldRating | PhotoCatalog::eFieldPick | PhotoCatalog::eFieldLabel | PhotoCatalog::eFieldSidecarState | PhotoCatalog::eFieldTakes;
+
+QString
+joinPath(const QString& folder, const QString& fileName)
+{
+    return folder.endsWith(QLatin1Char('/')) ? folder + fileName : folder + QLatin1Char('/') + fileName;
+}
+
+} // namespace
+
+PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
+    : QAbstractListModel(parent)
+    , _pool(new QThreadPool)
+{
+    _pool->setMaxThreadCount(std::max(1, std::min(4, QThread::idealThreadCount() / 2)));
+    _placeholder = QPixmap(64, 64);
+    _placeholder.fill(QColor(48, 48, 48));
+}
+
+PhotoLibraryModel::~PhotoLibraryModel()
+{
+    if (_catalog && _subscription) {
+        _catalog->unsubscribe(_subscription);
+    }
+    _pool->clear();
+    _pool->waitForDone();
+}
+
+QString
+PhotoLibraryModel::sourceKeyFor(std::int64_t mtime)
+{
+    return QStringLiteral("embedded:") + QString::number(mtime);
+}
+
+void
+PhotoLibraryModel::setCatalog(PhotoCatalog* catalog)
+{
+    if (_catalog && _subscription) {
+        _catalog->unsubscribe(_subscription);
+    }
+    _subscription = 0;
+    _catalog = catalog;
+    ++_generation;
+    _expanded.clear();
+    _thumbnails.clear();
+    _thumbnailOrder.clear();
+    _queue.clear();
+    _requested.clear();
+    _inFlight.clear();
+    _failed.clear();
+    if (_catalog) {
+        QPointer<PhotoLibraryModel> self(this);
+        _subscription = _catalog->subscribe([self](const PhotoCatalog::Change& change) {
+            if (!self) {
+                return;
+            }
+            QMetaObject::invokeMethod(self.data(), [self, change]() {
+                if (self) {
+                    self->applyChange(change);
+                } }, Qt::QueuedConnection);
+        });
+    }
+    load();
+}
+
+void
+PhotoLibraryModel::setFolderFilter(std::int64_t folderId, bool includeSubfolders)
+{
+    if (folderId == _folderFilter && includeSubfolders == _includeSubfolders) {
+        return;
+    }
+    _folderFilter = folderId;
+    _includeSubfolders = includeSubfolders;
+    load();
+}
+
+void
+PhotoLibraryModel::refresh()
+{
+    load();
+}
+
+PhotoLibraryModel::Row
+PhotoLibraryModel::makeImageRow(const PhotoCatalog::ImageRow& image)
+{
+    Row row;
+    row.imageId = image.id;
+    const QString folder = QString::fromStdString(image.folder);
+    auto it = _folderIndexByPath.find(folder);
+    if (it == _folderIndexByPath.end()) {
+        it = _folderIndexByPath.insert(folder, _folders.size());
+        _folders.push_back(folder);
+    }
+    row.folderIndex = it.value();
+    row.fileName = QString::fromStdString(image.filename);
+    row.mtime = image.mtime;
+    row.rating = image.rating;
+    row.pick = image.pick;
+    row.label = static_cast<int>(image.label);
+    row.takeCount = image.takeCount;
+    row.missing = image.missing;
+    row.sidecarNewer = image.sidecarNewer;
+    return row;
+}
+
+PhotoLibraryModel::Row
+PhotoLibraryModel::makeTakeRow(const Row& image, const PhotoCatalog::TakeRow& take) const
+{
+    Row row = image;
+    row.takeId = take.id;
+    row.takeName = take.name.empty() ? QStringLiteral("main") : QString::fromStdString(take.name);
+    row.rating = take.rating;
+    row.pick = take.pick;
+    row.label = static_cast<int>(take.label);
+    row.sidecarNewer = false;
+    return row;
+}
+
+std::vector<PhotoLibraryModel::Row>
+PhotoLibraryModel::takeRowsOf(const Row& image)
+{
+    std::vector<Row> rows;
+    std::vector<PhotoCatalog::TakeRow> takes;
+    const std::string error = _catalog ? _catalog->takesOfImage(image.imageId, &takes) : std::string();
+    if (!error.empty()) {
+        _lastError = QString::fromStdString(error);
+        return rows;
+    }
+    rows.reserve(takes.size());
+    for (const PhotoCatalog::TakeRow& take : takes) {
+        rows.push_back(makeTakeRow(image, take));
+    }
+    return rows;
+}
+
+void
+PhotoLibraryModel::load()
+{
+    beginResetModel();
+    _rows.clear();
+    _folders.clear();
+    _folderIndexByPath.clear();
+    _lastError.clear();
+    if (_catalog) {
+        std::vector<PhotoCatalog::ImageRow> images;
+        const std::string error = _catalog->listImages(_folderFilter, _includeSubfolders, &images);
+        if (!error.empty()) {
+            _lastError = QString::fromStdString(error);
+        } else {
+            _rows.reserve(images.size());
+            for (const PhotoCatalog::ImageRow& image : images) {
+                _rows.push_back(makeImageRow(image));
+                if (image.takeCount > 0 && _expanded.contains(image.id)) {
+                    const Row imageRow = _rows.back();
+                    for (const Row& take : takeRowsOf(imageRow)) {
+                        _rows.push_back(take);
+                    }
+                }
+            }
+        }
+    }
+    rebuildIndex();
+    endResetModel();
+}
+
+void
+PhotoLibraryModel::rebuildIndex()
+{
+    _imageRows.clear();
+    _takeRows.clear();
+    _imageRows.reserve(static_cast<int>(_rows.size()));
+    for (int i = 0; i < static_cast<int>(_rows.size()); ++i) {
+        if (_rows[i].takeId < 0) {
+            _imageRows.insert(_rows[i].imageId, i);
+        } else {
+            _takeRows.insert(_rows[i].takeId, i);
+        }
+    }
+}
+
+int
+PhotoLibraryModel::rowOfImage(std::int64_t imageId) const
+{
+    return _imageRows.value(imageId, -1);
+}
+
+int
+PhotoLibraryModel::rowOfTake(std::int64_t takeId) const
+{
+    return _takeRows.value(takeId, -1);
+}
+
+int
+PhotoLibraryModel::takeRowCountAfter(int imageRow) const
+{
+    int n = 0;
+    while (imageRow + 1 + n < static_cast<int>(_rows.size()) && _rows[imageRow + 1 + n].takeId >= 0) {
+        ++n;
+    }
+    return n;
+}
+
+void
+PhotoLibraryModel::insertTakeRows(int imageRow)
+{
+    const std::vector<Row> takes = takeRowsOf(_rows[imageRow]);
+    if (takes.empty()) {
+        return;
+    }
+    beginInsertRows(QModelIndex(), imageRow + 1, imageRow + static_cast<int>(takes.size()));
+    _rows.insert(_rows.begin() + imageRow + 1, takes.begin(), takes.end());
+    rebuildIndex();
+    endInsertRows();
+}
+
+void
+PhotoLibraryModel::removeTakeRows(int imageRow)
+{
+    const int n = takeRowCountAfter(imageRow);
+    if (n == 0) {
+        return;
+    }
+    beginRemoveRows(QModelIndex(), imageRow + 1, imageRow + n);
+    _rows.erase(_rows.begin() + imageRow + 1, _rows.begin() + imageRow + 1 + n);
+    rebuildIndex();
+    endRemoveRows();
+}
+
+void
+PhotoLibraryModel::setStackExpanded(std::int64_t imageId, bool expanded)
+{
+    const int row = rowOfImage(imageId);
+    if (row < 0 || expanded == _expanded.contains(imageId)) {
+        return;
+    }
+    if (expanded) {
+        if (_rows[row].takeCount <= 0) {
+            return;
+        }
+        _expanded.insert(imageId);
+        insertTakeRows(row);
+    } else {
+        _expanded.remove(imageId);
+        removeTakeRows(row);
+    }
+}
+
+void
+PhotoLibraryModel::syncStack(std::int64_t imageId)
+{
+    const int row = rowOfImage(imageId);
+    if (row < 0 || !_expanded.contains(imageId)) {
+        return;
+    }
+    removeTakeRows(row);
+    if (_rows[row].takeCount > 0) {
+        insertTakeRows(row);
+    } else {
+        _expanded.remove(imageId);
+    }
+}
+
+void
+PhotoLibraryModel::applyChange(const PhotoCatalog::Change& change)
+{
+    if (!_catalog || !(change.fields & kDisplayedFields)) {
+        return;
+    }
+    QVector<int> roles;
+    if (change.fields & PhotoCatalog::eFieldRating) {
+        roles << RatingRole;
+    }
+    if (change.fields & PhotoCatalog::eFieldPick) {
+        roles << PickRole;
+    }
+    if (change.fields & PhotoCatalog::eFieldLabel) {
+        roles << LabelRole;
+    }
+    if (change.fields & PhotoCatalog::eFieldSidecarState) {
+        roles << SidecarNewerRole;
+    }
+    if (change.fields & PhotoCatalog::eFieldTakes) {
+        roles << TakeCountRole;
+    }
+
+    if (change.kind == PhotoCatalog::ItemKind::eImage) {
+        for (std::int64_t id : change.ids) {
+            const int row = rowOfImage(id);
+            if (row < 0) {
+                continue;
+            }
+            PhotoCatalog::ImageRow fresh;
+            bool found = false;
+            const std::string error = _catalog->imageRow(id, &fresh, &found);
+            if (!error.empty() || !found) {
+                _lastError = QString::fromStdString(error);
+                continue;
+            }
+            Row updated = makeImageRow(fresh);
+            updated.folderIndex = _rows[row].folderIndex;
+            _rows[row] = updated;
+            if (change.fields & PhotoCatalog::eFieldTakes) {
+                syncStack(id);
+            }
+            const QModelIndex index = this->index(row);
+            Q_EMIT dataChanged(index, index, roles);
+        }
+        return;
+    }
+
+    std::map<std::int64_t, std::vector<PhotoCatalog::TakeRow>> takesByImage;
+    for (std::int64_t id : change.ids) {
+        const int row = rowOfTake(id);
+        if (row < 0) {
+            continue;
+        }
+        const std::int64_t imageId = _rows[row].imageId;
+        auto it = takesByImage.find(imageId);
+        if (it == takesByImage.end()) {
+            it = takesByImage.emplace(imageId, std::vector<PhotoCatalog::TakeRow>()).first;
+            const std::string error = _catalog->takesOfImage(imageId, &it->second);
+            if (!error.empty()) {
+                _lastError = QString::fromStdString(error);
+            }
+        }
+        for (const PhotoCatalog::TakeRow& take : it->second) {
+            if (take.id == id) {
+                Row& target = _rows[row];
+                target.rating = take.rating;
+                target.pick = take.pick;
+                target.label = static_cast<int>(take.label);
+                const QModelIndex index = this->index(row);
+                Q_EMIT dataChanged(index, index, roles);
+                break;
+            }
+        }
+    }
+}
+
+int
+PhotoLibraryModel::rowCount(const QModelIndex& parent) const
+{
+    return parent.isValid() ? 0 : static_cast<int>(_rows.size());
+}
+
+QHash<int, QByteArray>
+PhotoLibraryModel::roleNames() const
+{
+    QHash<int, QByteArray> names = QAbstractListModel::roleNames();
+    names[ImageIdRole] = "imageId";
+    names[TakeIdRole] = "takeId";
+    names[FileNameRole] = "fileName";
+    names[PathRole] = "path";
+    names[ThumbnailRole] = "thumbnail";
+    names[RatingRole] = "rating";
+    names[PickRole] = "pick";
+    names[LabelRole] = "label";
+    names[MissingRole] = "missing";
+    names[SidecarNewerRole] = "sidecarNewer";
+    names[TakeCountRole] = "takeCount";
+    names[TakeNameRole] = "takeName";
+    return names;
+}
+
+QVariant
+PhotoLibraryModel::data(const QModelIndex& index, int role) const
+{
+    if (!index.isValid() || index.row() < 0 || index.row() >= static_cast<int>(_rows.size())) {
+        return QVariant();
+    }
+    const Row& row = _rows[index.row()];
+    switch (role) {
+    case Qt::DisplayRole:
+    case FileNameRole:
+        return row.fileName;
+    case Qt::ToolTipRole:
+    case PathRole:
+        return joinPath(_folders[row.folderIndex], row.fileName);
+    case Qt::DecorationRole:
+    case ThumbnailRole: {
+        const auto it = _thumbnails.constFind(row.imageId);
+        if (it != _thumbnails.constEnd()) {
+            return *it;
+        }
+        queueThumbnail(row.imageId);
+        return _placeholder;
+    }
+    case ImageIdRole:
+        return QVariant::fromValue<qlonglong>(row.imageId);
+    case TakeIdRole:
+        return QVariant::fromValue<qlonglong>(row.takeId);
+    case RatingRole:
+        return row.rating;
+    case PickRole:
+        return row.pick;
+    case LabelRole:
+        return row.label;
+    case MissingRole:
+        return row.missing;
+    case SidecarNewerRole:
+        return row.sidecarNewer;
+    case TakeCountRole:
+        return row.takeCount;
+    case TakeNameRole:
+        return row.takeName;
+    default:
+        return QVariant();
+    }
+}
+
+void
+PhotoLibraryModel::queueThumbnail(std::int64_t imageId) const
+{
+    if (_failed.contains(imageId) || _requested.contains(imageId) || _inFlight.contains(imageId)) {
+        return;
+    }
+    _requested.insert(imageId);
+    ++_requestedCount;
+    _queue.push_back(imageId);
+    if (static_cast<int>(_queue.size()) > kMaxQueuedThumbnails) {
+        _requested.remove(_queue.front());
+        _queue.pop_front();
+    }
+    scheduleThumbnailQueue();
+}
+
+void
+PhotoLibraryModel::scheduleThumbnailQueue() const
+{
+    if (_queueScheduled) {
+        return;
+    }
+    _queueScheduled = true;
+    QTimer::singleShot(0, mutableThis(), [this]() {
+        _queueScheduled = false;
+        mutableThis()->processThumbnailQueue();
+    });
+}
+
+void
+PhotoLibraryModel::processThumbnailQueue()
+{
+    const int maxInFlight = _pool->maxThreadCount() * 2;
+    int catalogHits = 0;
+    while (!_queue.empty() && static_cast<int>(_inFlight.size()) < maxInFlight) {
+        if (catalogHits >= kCatalogHitsPerTick) {
+            scheduleThumbnailQueue();
+            break;
+        }
+        const std::int64_t imageId = _queue.back();
+        _queue.pop_back();
+        _requested.remove(imageId);
+        const int rowIndex = rowOfImage(imageId);
+        if (rowIndex < 0 || _thumbnails.contains(imageId)) {
+            continue;
+        }
+        const Row& row = _rows[rowIndex];
+        const QString key = sourceKeyFor(row.mtime);
+        if (_catalog) {
+            PhotoCatalog::ThumbnailData stored;
+            bool found = false;
+            ++catalogHits;
+            if (_catalog->thumbnail(imageId, 0, kThumbnailLongEdge, &stored, &found).empty() && found && QString::fromStdString(stored.sourceKey) == key) {
+                QImage image;
+                if (image.loadFromData(reinterpret_cast<const uchar*>(stored.bytes.data()), static_cast<int>(stored.bytes.size()))) {
+                    thumbnailReady(imageId, QPixmap::fromImage(image));
+                    continue;
+                }
+            }
+        }
+        if (row.missing) {
+            _failed.insert(imageId);
+            continue;
+        }
+
+        class DecodeTask : public QRunnable {
+        public:
+            DecodeTask(PhotoLibraryModel* model, std::int64_t imageId, std::uint64_t generation, std::string path, QString key)
+                : _model(model)
+                , _imageId(imageId)
+                , _generation(generation)
+                , _path(std::move(path))
+                , _key(std::move(key))
+            {
+            }
+
+            void run() override
+            {
+                QImage image = PhotoMetadata::embeddedPreview(_path, kThumbnailLongEdge);
+                QByteArray jpeg;
+                if (!image.isNull()) {
+                    if (std::max(image.width(), image.height()) > kThumbnailLongEdge) {
+                        image = image.scaled(kThumbnailLongEdge, kThumbnailLongEdge, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                    }
+                    QBuffer buffer(&jpeg);
+                    buffer.open(QIODevice::WriteOnly);
+                    if (!image.save(&buffer, "JPEG", 90)) {
+                        jpeg.clear();
+                    }
+                }
+                PhotoLibraryModel* model = _model;
+                const std::int64_t imageId = _imageId;
+                const std::uint64_t generation = _generation;
+                const QString key = _key;
+                QMetaObject::invokeMethod(model, [model, imageId, generation, image, jpeg, key]() { model->onDecoded(imageId, generation, image, jpeg, key); }, Qt::QueuedConnection);
+            }
+
+        private:
+            PhotoLibraryModel* _model;
+            std::int64_t _imageId;
+            std::uint64_t _generation;
+            std::string _path;
+            QString _key;
+        };
+
+        _inFlight.insert(imageId);
+        ++_decodeCount;
+        _pool->start(new DecodeTask(this, imageId, _generation, joinPath(_folders[row.folderIndex], row.fileName).toStdString(), key));
+    }
+}
+
+void
+PhotoLibraryModel::onDecoded(std::int64_t imageId, std::uint64_t generation, const QImage& image, const QByteArray& jpeg, const QString& sourceKey)
+{
+    if (generation != _generation) {
+        return;
+    }
+    _inFlight.remove(imageId);
+    if (image.isNull() || jpeg.isEmpty()) {
+        _failed.insert(imageId);
+    } else {
+        if (_catalog) {
+            const std::string error = _catalog->storeThumbnail(imageId, 0, kThumbnailLongEdge, sourceKey.toStdString(), std::string(jpeg.constData(), static_cast<size_t>(jpeg.size())));
+            if (!error.empty()) {
+                _lastError = QString::fromStdString(error);
+            }
+        }
+        thumbnailReady(imageId, QPixmap::fromImage(image));
+    }
+    scheduleThumbnailQueue();
+}
+
+void
+PhotoLibraryModel::thumbnailReady(std::int64_t imageId, const QPixmap& pixmap)
+{
+    rememberThumbnail(imageId, pixmap);
+    ++_loadedCount;
+    emitThumbnailChanged(imageId);
+}
+
+void
+PhotoLibraryModel::rememberThumbnail(std::int64_t imageId, const QPixmap& pixmap)
+{
+    _thumbnails.insert(imageId, pixmap);
+    _thumbnailOrder.push_back(imageId);
+    while (static_cast<int>(_thumbnailOrder.size()) > kMaxCachedThumbnails) {
+        _thumbnails.remove(_thumbnailOrder.front());
+        _thumbnailOrder.pop_front();
+    }
+}
+
+void
+PhotoLibraryModel::emitThumbnailChanged(std::int64_t imageId)
+{
+    const int row = rowOfImage(imageId);
+    if (row < 0) {
+        return;
+    }
+    const QVector<int> roles = { Qt::DecorationRole, ThumbnailRole };
+    Q_EMIT dataChanged(index(row), index(row + takeRowCountAfter(row)), roles);
+}
+
+NATRON_NAMESPACE_EXIT

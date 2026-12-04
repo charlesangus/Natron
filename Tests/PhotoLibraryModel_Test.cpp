@@ -1,0 +1,298 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QBuffer>
+#include <QByteArray>
+#include <QImage>
+#include <QSignalSpy>
+#include <QTest>
+
+#include <exiv2/exiv2.hpp>
+#include <unistd.h>
+
+#include "Engine/Photo/PhotoCatalog.h"
+#include "Gui/PhotoLibraryModel.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+constexpr int kImages = 1000;
+constexpr int kWithPreview = 50;
+
+QByteArray
+jpegBytes(int w, int h)
+{
+    QImage img(w, h, QImage::Format_RGB32);
+    img.fill(Qt::blue);
+    QByteArray data;
+    QBuffer buffer(&data);
+    buffer.open(QIODevice::WriteOnly);
+    img.save(&buffer, "JPEG", 90);
+    return data;
+}
+
+class PhotoLibraryModelTest : public ::testing::Test {
+protected:
+    void SetUp() override
+    {
+        std::string tmpl = (std::filesystem::temp_directory_path() / "natron_photolib_XXXXXX").string();
+        ASSERT_TRUE(mkdtemp(&tmpl[0]) != nullptr);
+        _dir = tmpl;
+        _lib = _dir / "lib";
+        std::filesystem::create_directories(_lib);
+        ASSERT_EQ("", _catalog.create((_dir / "lib.ntcat").string()));
+
+        PhotoCatalog::ImageWriter writer(_catalog);
+        ASSERT_EQ("", writer.begin());
+        for (int i = 0; i < kImages; ++i) {
+            PhotoCatalog::ImageRecord record;
+            record.folder = _lib.string();
+            record.filename = name(i);
+            bool inserted = false;
+            ASSERT_EQ("", writer.insert(record, &inserted));
+        }
+        PhotoCatalog::ImageRecord other;
+        other.folder = (_dir / "other").string();
+        other.filename = "o.jpg";
+        bool inserted = false;
+        ASSERT_EQ("", writer.insert(other, &inserted));
+        ASSERT_EQ("", writer.commit());
+
+        for (int i = 0; i < kWithPreview; ++i) {
+            writeJpegWithPreview((_lib / name(i)).string());
+        }
+    }
+
+    void TearDown() override
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(_dir, ec);
+    }
+
+    static std::string name(int i)
+    {
+        char buf[32];
+        std::snprintf(buf, sizeof(buf), "img%04d.jpg", i);
+        return buf;
+    }
+
+    static void writeJpegWithPreview(const std::string& path)
+    {
+        const QByteArray main = jpegBytes(8, 6);
+        {
+            std::ofstream out(path, std::ios::binary);
+            out.write(main.constData(), main.size());
+        }
+        const QByteArray thumb = jpegBytes(160, 90);
+        Exiv2::Image::UniquePtr image = Exiv2::ImageFactory::open(path);
+        image->readMetadata();
+        Exiv2::ExifThumb exifThumb(image->exifData());
+        exifThumb.setJpegThumbnail(reinterpret_cast<const Exiv2::byte*>(thumb.constData()), static_cast<size_t>(thumb.size()));
+        image->writeMetadata();
+    }
+
+    static bool waitFor(const std::function<bool()>& done, int timeoutMs = 20000)
+    {
+        for (int waited = 0; waited < timeoutMs && !done(); waited += 10) {
+            QTest::qWait(10);
+        }
+        return done();
+    }
+
+    std::filesystem::path _dir;
+    std::filesystem::path _lib;
+    PhotoCatalog _catalog;
+};
+
+} // namespace
+
+TEST_F(PhotoLibraryModelTest, ThousandRowsPopulateUnderOneSecond)
+{
+    PhotoLibraryModel model;
+    const auto start = std::chrono::steady_clock::now();
+    model.setCatalog(&_catalog);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    EXPECT_EQ(kImages + 1, model.rowCount());
+    EXPECT_LT(seconds, 1.) << "populate took " << seconds << " s";
+    EXPECT_EQ("", model.lastError().toStdString());
+    EXPECT_EQ(QString::fromStdString(name(0)), model.data(model.index(0), PhotoLibraryModel::FileNameRole).toString());
+    EXPECT_EQ(QString::fromStdString((_lib / name(0)).string()), model.data(model.index(0), PhotoLibraryModel::PathRole).toString());
+    EXPECT_EQ(0, model.requestedThumbnailCount());
+}
+
+TEST_F(PhotoLibraryModelTest, OnlyRequestedRowsLoadTheirThumbnails)
+{
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    for (int i = 0; i < kWithPreview; ++i) {
+        const QVariant placeholder = model.data(model.index(i), Qt::DecorationRole);
+        EXPECT_TRUE(placeholder.canConvert<QPixmap>());
+    }
+    ASSERT_TRUE(waitFor([&] { return model.loadedThumbnailCount() == kWithPreview; })) << model.loadedThumbnailCount();
+    QTest::qWait(100);
+    EXPECT_EQ(kWithPreview, model.requestedThumbnailCount());
+    EXPECT_EQ(kWithPreview, model.decodeCount());
+    EXPECT_EQ(kWithPreview, model.loadedThumbnailCount());
+
+    PhotoCatalog::ThumbnailData stored;
+    bool found = false;
+    std::vector<PhotoCatalog::ImageRow> rows;
+    ASSERT_EQ("", _catalog.listImages(0, true, &rows));
+    ASSERT_EQ("", _catalog.thumbnail(rows[0].id, 0, PhotoLibraryModel::kThumbnailLongEdge, &stored, &found));
+    EXPECT_TRUE(found);
+    ASSERT_EQ("", _catalog.thumbnail(rows[kWithPreview].id, 0, PhotoLibraryModel::kThumbnailLongEdge, &stored, &found));
+    EXPECT_FALSE(found);
+
+    const QPixmap loaded = model.data(model.index(0), Qt::DecorationRole).value<QPixmap>();
+    EXPECT_EQ(160, loaded.width());
+    EXPECT_EQ(kWithPreview, model.requestedThumbnailCount()) << "a loaded row asks for nothing more";
+}
+
+TEST_F(PhotoLibraryModelTest, StoredThumbnailsLoadWithoutDecoding)
+{
+    {
+        PhotoLibraryModel first;
+        first.setCatalog(&_catalog);
+        for (int i = 0; i < 5; ++i) {
+            first.data(first.index(i), Qt::DecorationRole);
+        }
+        ASSERT_TRUE(waitFor([&] { return first.loadedThumbnailCount() == 5; }));
+    }
+    PhotoLibraryModel second;
+    second.setCatalog(&_catalog);
+    for (int i = 0; i < 5; ++i) {
+        second.data(second.index(i), Qt::DecorationRole);
+    }
+    ASSERT_TRUE(waitFor([&] { return second.loadedThumbnailCount() == 5; }));
+    EXPECT_EQ(0, second.decodeCount());
+}
+
+TEST_F(PhotoLibraryModelTest, AnImageWithoutAFileStaysAPlaceholder)
+{
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    const int row = kWithPreview + 3;
+    model.data(model.index(row), Qt::DecorationRole);
+    ASSERT_TRUE(waitFor([&] { return model.decodeCount() == 1; }));
+    QTest::qWait(100);
+    EXPECT_EQ(0, model.loadedThumbnailCount());
+    model.data(model.index(row), Qt::DecorationRole);
+    QTest::qWait(50);
+    EXPECT_EQ(1, model.requestedThumbnailCount()) << "a failed decode is not retried";
+}
+
+TEST_F(PhotoLibraryModelTest, RatingChangeEmitsOneDataChanged)
+{
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    const int row = 7;
+    const std::int64_t id = model.data(model.index(row), PhotoLibraryModel::ImageIdRole).toLongLong();
+
+    QSignalSpy spy(&model, &QAbstractItemModel::dataChanged);
+    ASSERT_EQ("", _catalog.setRating(PhotoCatalog::ItemKind::eImage, { id }, 3));
+    ASSERT_TRUE(spy.wait(2000));
+    QTest::qWait(50);
+    ASSERT_EQ(1, spy.count());
+    EXPECT_EQ(row, spy.at(0).at(0).value<QModelIndex>().row());
+    EXPECT_EQ(row, spy.at(0).at(1).value<QModelIndex>().row());
+    EXPECT_EQ(3, model.data(model.index(row), PhotoLibraryModel::RatingRole).toInt());
+
+    spy.clear();
+    ASSERT_EQ("", _catalog.setPick(PhotoCatalog::ItemKind::eImage, { id }, -1));
+    ASSERT_TRUE(spy.wait(2000));
+    EXPECT_EQ(-1, model.data(model.index(row), PhotoLibraryModel::PickRole).toInt());
+}
+
+TEST_F(PhotoLibraryModelTest, StacksExpandIntoTakeRowsWithTheirOwnRatings)
+{
+    std::vector<PhotoCatalog::ImageRow> rows;
+    ASSERT_EQ("", _catalog.listImages(0, true, &rows));
+    const std::int64_t id = rows[2].id;
+    std::int64_t mainTake = 0;
+    std::int64_t bwTake = 0;
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(id, "", 1, &mainTake));
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(id, "bw", 2, &bwTake));
+
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    EXPECT_EQ(2, model.data(model.index(2), PhotoLibraryModel::TakeCountRole).toInt());
+    EXPECT_EQ(-1, model.data(model.index(2), PhotoLibraryModel::TakeIdRole).toLongLong());
+
+    QSignalSpy inserted(&model, &QAbstractItemModel::rowsInserted);
+    model.setStackExpanded(id, true);
+    ASSERT_EQ(1, inserted.count());
+    EXPECT_EQ(kImages + 3, model.rowCount());
+    EXPECT_EQ(5, model.rowOfImage(rows[3].id));
+    EXPECT_EQ(4, model.rowOfTake(bwTake));
+    EXPECT_EQ(QStringLiteral("main"), model.data(model.index(3), PhotoLibraryModel::TakeNameRole).toString());
+    EXPECT_EQ(QStringLiteral("bw"), model.data(model.index(4), PhotoLibraryModel::TakeNameRole).toString());
+
+    QSignalSpy spy(&model, &QAbstractItemModel::dataChanged);
+    ASSERT_EQ("", _catalog.setRating(PhotoCatalog::ItemKind::eTake, { bwTake }, 4));
+    ASSERT_TRUE(spy.wait(2000));
+    QTest::qWait(50);
+    ASSERT_EQ(1, spy.count());
+    EXPECT_EQ(4, spy.at(0).at(0).value<QModelIndex>().row());
+    EXPECT_EQ(4, model.data(model.index(4), PhotoLibraryModel::RatingRole).toInt());
+    EXPECT_EQ(0, model.data(model.index(3), PhotoLibraryModel::RatingRole).toInt());
+    EXPECT_EQ(0, model.data(model.index(2), PhotoLibraryModel::RatingRole).toInt());
+
+    model.setStackExpanded(id, false);
+    EXPECT_EQ(kImages + 1, model.rowCount());
+    EXPECT_EQ(-1, model.rowOfTake(bwTake));
+}
+
+TEST_F(PhotoLibraryModelTest, FolderFilterNarrowsTheRows)
+{
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    std::vector<PhotoCatalog::FolderRow> folders;
+    ASSERT_EQ("", _catalog.listFolders(&folders));
+    std::int64_t otherId = 0;
+    for (const PhotoCatalog::FolderRow& f : folders) {
+        if (f.path == (_dir / "other").string()) {
+            otherId = f.id;
+        }
+    }
+    ASSERT_NE(0, otherId);
+    model.setFolderFilter(otherId, false);
+    EXPECT_EQ(1, model.rowCount());
+    model.setFolderFilter(0, true);
+    EXPECT_EQ(kImages + 1, model.rowCount());
+}

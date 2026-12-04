@@ -1,0 +1,181 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Gui_PhotoLibraryModel_h
+#define Gui_PhotoLibraryModel_h
+
+#include "Global/Macros.h"
+
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <QtCore/QAbstractListModel>
+#include <QtCore/QByteArray>
+#include <QtCore/QHash>
+#include <QtCore/QSet>
+#include <QtCore/QString>
+#include <QtCore/QStringList>
+#include <QtCore/QThreadPool>
+#include <QtGui/QImage>
+#include <QtGui/QPixmap>
+
+#include "Engine/Photo/PhotoCatalog.h"
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief The open catalog's images as a list: one row per image, followed by one row per take
+ * while the image's stack is expanded. Everything here, and every catalog call it makes, runs on
+ * the GUI thread; the only work on other threads is decoding preview files.
+ *
+ * Thumbnails load lazily: asking for the decoration of a row without one returns a placeholder and
+ * queues a load, newest request first. A load reads the catalog's thumbnail table, and on a miss
+ * decodes the file's embedded preview on a small worker pool and stores the result back. A take
+ * row shows its image's thumbnail until rendered take thumbnails exist.
+ *
+ * The catalog must outlive the model, or be detached with setCatalog(nullptr) first. The model
+ * follows the catalog's change notifications for rating, pick, label, sidecar state and takes;
+ * imports and rescans do not notify, so the owner calls refresh() when they finish.
+ **/
+class PhotoLibraryModel : public QAbstractListModel {
+    Q_OBJECT
+
+public:
+    enum Role {
+        ImageIdRole = Qt::UserRole + 1,
+        TakeIdRole, ///< -1 on an image row
+        FileNameRole,
+        PathRole,
+        ThumbnailRole, ///< the QPixmap DecorationRole returns, with the same laziness
+        RatingRole,
+        PickRole, ///< 1 picked, -1 rejected, 0 neither
+        LabelRole, ///< a PhotoColorLabel value
+        MissingRole,
+        SidecarNewerRole,
+        TakeCountRole, ///< takes of the image, on image and take rows alike
+        TakeNameRole, ///< "main" for the take with an empty name; empty on an image row
+    };
+
+    static constexpr int kThumbnailLongEdge = 512;
+
+    explicit PhotoLibraryModel(QObject* parent = nullptr);
+    ~PhotoLibraryModel() override;
+
+    /// Switches to another catalog (or none) and reloads. Stack expansion is forgotten.
+    void setCatalog(PhotoCatalog* catalog);
+    PhotoCatalog* catalog() const { return _catalog; }
+
+    /// Folder 0 shows the whole catalog.
+    void setFolderFilter(std::int64_t folderId, bool includeSubfolders);
+
+    /// Reloads the listing from the catalog (a model reset). Expanded stacks stay expanded.
+    void refresh();
+
+    /// Shows or hides the take rows of an image that has takes; no effect on any other image.
+    void setStackExpanded(std::int64_t imageId, bool expanded);
+    bool isStackExpanded(std::int64_t imageId) const { return _expanded.contains(imageId); }
+
+    /// -1 when the image is not listed.
+    int rowOfImage(std::int64_t imageId) const;
+    /// -1 when the take is not shown (its stack is collapsed or its image is not listed).
+    int rowOfTake(std::int64_t takeId) const;
+
+    /// The message of the last failed catalog read, empty when it succeeded.
+    const QString& lastError() const { return _lastError; }
+
+    /// Test hooks: thumbnails asked for and accepted, thumbnails that arrived (from the catalog
+    /// table or a decode), and decodes started.
+    int requestedThumbnailCount() const { return _requestedCount; }
+    int loadedThumbnailCount() const { return _loadedCount; }
+    int decodeCount() const { return _decodeCount; }
+
+    int rowCount(const QModelIndex& parent = QModelIndex()) const override;
+    QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+private:
+    struct Row {
+        std::int64_t imageId = 0;
+        std::int64_t takeId = -1;
+        int folderIndex = 0;
+        QString fileName;
+        QString takeName;
+        std::int64_t mtime = 0;
+        int rating = 0;
+        int pick = 0;
+        int label = 0;
+        int takeCount = 0;
+        bool missing = false;
+        bool sidecarNewer = false;
+    };
+
+    void load();
+    Row makeImageRow(const PhotoCatalog::ImageRow& image);
+    Row makeTakeRow(const Row& image, const PhotoCatalog::TakeRow& take) const;
+    std::vector<Row> takeRowsOf(const Row& image);
+    void rebuildIndex();
+    void insertTakeRows(int imageRow);
+    void removeTakeRows(int imageRow);
+    void syncStack(std::int64_t imageId);
+    int takeRowCountAfter(int imageRow) const;
+    void applyChange(const PhotoCatalog::Change& change);
+    void queueThumbnail(std::int64_t imageId) const;
+    PhotoLibraryModel* mutableThis() const { return const_cast<PhotoLibraryModel*>(this); }
+    void processThumbnailQueue();
+    void scheduleThumbnailQueue() const;
+    void thumbnailReady(std::int64_t imageId, const QPixmap& pixmap);
+    void onDecoded(std::int64_t imageId, std::uint64_t generation, const QImage& image, const QByteArray& jpeg, const QString& sourceKey);
+    void emitThumbnailChanged(std::int64_t imageId);
+    void rememberThumbnail(std::int64_t imageId, const QPixmap& pixmap);
+    static QString sourceKeyFor(std::int64_t mtime);
+
+    PhotoCatalog* _catalog = nullptr;
+    std::uint64_t _subscription = 0;
+    std::uint64_t _generation = 0;
+    std::int64_t _folderFilter = 0;
+    bool _includeSubfolders = true;
+    QString _lastError;
+
+    std::vector<Row> _rows;
+    QStringList _folders;
+    QHash<QString, int> _folderIndexByPath;
+    QHash<std::int64_t, int> _imageRows;
+    QHash<std::int64_t, int> _takeRows;
+    QSet<std::int64_t> _expanded;
+
+    QPixmap _placeholder;
+    mutable QHash<std::int64_t, QPixmap> _thumbnails;
+    std::deque<std::int64_t> _thumbnailOrder;
+    mutable std::deque<std::int64_t> _queue;
+    mutable QSet<std::int64_t> _requested;
+    QSet<std::int64_t> _inFlight;
+    QSet<std::int64_t> _failed;
+    mutable bool _queueScheduled = false;
+    mutable int _requestedCount = 0;
+    int _loadedCount = 0;
+    int _decodeCount = 0;
+    std::unique_ptr<QThreadPool> _pool;
+};
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Gui_PhotoLibraryModel_h

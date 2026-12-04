@@ -281,6 +281,69 @@ public:
     /// version. A take with no row or no thumbnails is not an error.
     std::string invalidateTakeThumbnails(std::int64_t imageId, const std::string& takeName);
 
+    /// Read API. Like every other call these are for one thread at a time (the GUI thread), and
+    /// they return the busy error while an import holds the catalog. They never notify.
+
+    /// The lightweight row the library grid shows for an image.
+    struct ImageRow {
+        std::int64_t id = 0;
+        std::int64_t folderId = 0;
+        std::string folder; ///< absolute, canonical directory
+        std::string filename;
+        std::string captureTime; ///< as stored; empty when unknown
+        std::int64_t mtime = 0;
+        int rating = 0;
+        int pick = 0; ///< 1 picked, -1 rejected, 0 neither
+        PhotoColorLabel label = PhotoColorLabel::eNone;
+        bool missing = false;
+        bool sidecarNewer = false;
+        int takeCount = 0; ///< take rows of the image, the main take (empty name) included
+    };
+
+    struct TakeRow {
+        std::int64_t id = 0;
+        std::int64_t imageId = 0;
+        std::string name; ///< empty for the main take
+        int latestVersion = 0;
+        int rating = 0;
+        int pick = 0;
+        PhotoColorLabel label = PhotoColorLabel::eNone;
+    };
+
+    struct FolderRow {
+        std::int64_t id = 0;
+        std::string path;
+        std::int64_t parentId = 0; ///< the nearest catalog folder that contains this one; 0 for a root
+    };
+
+    /// Every image in one query, ordered by capture time, then file name, then id (images with no
+    /// capture time first). folderId 0 lists the whole catalog; otherwise only that folder, and
+    /// its subfolders (the catalog folders whose path lies under it) when includeSubfolders.
+    std::string listImages(std::int64_t folderId, bool includeSubfolders, std::vector<ImageRow>* rows);
+
+    /// One image's row; *found is false, and no error, for an unknown id.
+    std::string imageRow(std::int64_t imageId, ImageRow* row, bool* found);
+
+    /// The takes of an image, ordered by name (the main take first).
+    std::string takesOfImage(std::int64_t imageId, std::vector<TakeRow>* takes);
+
+    /// Every catalog folder, ordered by path.
+    std::string listFolders(std::vector<FolderRow>* folders);
+
+    /// An encoded thumbnail as stored; the catalog does not interpret the bytes.
+    struct ThumbnailData {
+        std::string sourceKey; ///< what the caller recorded in storeThumbnail
+        std::string bytes;
+    };
+
+    /// The thumbnail of an image (takeId 0) or of a take at a long edge; *found is false, and no
+    /// error, when none is stored.
+    std::string thumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge, ThumbnailData* out, bool* found);
+
+    /// Stores or replaces a thumbnail. sourceKey identifies what it was made from, so a reader can
+    /// tell when it is stale.
+    std::string storeThumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge, const std::string& sourceKey, const std::string& bytes);
+
 private:
     struct KeywordLinker;
 
@@ -318,6 +381,7 @@ private:
         double columnDouble(int index) const;
         std::string columnText(int index) const;
         bool columnIsNull(int index) const;
+        std::string columnBlob(int index) const;
 
     private:
         sqlite3* _db;
@@ -326,6 +390,9 @@ private:
     };
 
     using Lease = ImportLease;
+
+    /// Reads the columns of kImageRowSelect.
+    static ImageRow readImageRow(const Statement& select);
 
     void closeConnection();
 

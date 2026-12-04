@@ -438,6 +438,7 @@ set(GuiTests_SOURCES
     KnobGuiString_Test.cpp
     KnobGuiTrapezoid_Test.cpp
     KnobUndoHash_Test.cpp
+    PhotoLibraryModel_Test.cpp
     LayerChannelRow_Test.cpp
     NearestMemberLines_Test.cpp
     NodeGraphConnect_Test.cpp
@@ -495,6 +496,7 @@ target_link_libraries(GuiTests
         Qt::Widgets
         Qt::Test
         Python3::Python
+        Exiv2::exiv2lib
         ${NATRON_USD_ENGINE_LIBRARIES}
         usdVol
 )

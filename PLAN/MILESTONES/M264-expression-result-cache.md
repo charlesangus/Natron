@@ -21,6 +21,9 @@ Makes an expression's evaluated value cost nothing after its first evaluation wh
 **Assumptions:**
 - `KnobHelperPrivate::parseListenersFromExpression` (Engine/Knob.cpp:2917) already registers every knob an expression reads as a listener, so the existing clear-on-change path reaches every dependent.
 
+**Decisions:**
+- Redefining a Python function an expression calls does not refresh cached results (user, 2026-12-04): F12 - Expression Speed UAT step 6 kept the old value after `def myf` was rebound; not a workflow to support, accepted as is.
+
 ## Phase 264.1: Key and classify
 
 - [x] M264.P1.T1 — Key the expression result cache on view as well as time

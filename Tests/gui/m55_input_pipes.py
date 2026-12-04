@@ -20,8 +20,9 @@ show up as a plain QGraphicsLineItem at zValue() == 15, but in this environment 
 raises "Internal C++ object (QGraphicsScene) already deleted" on every call, for every NodeGraph
 -- a PySide/shiboken wrapper-identity problem that reproduces on a bare two-node graph. So a
 connected pipe is tested by zooming/centring the view on the two nodes, grabbing the viewport,
-and sampling points along the straight line between the two node boxes' centres (the portion
-inside either box is skipped); enough of that line is non-background colour (differs from a
+and sampling points along the straight line a pipe follows, from the middle of the source box's
+bottom edge (where the default Nub output style starts every pipe) to the destination box's centre
+(the portion inside either box is skipped); enough of that line is non-background colour (differs from a
 corner pixel by more than a small tolerance) only when a pipe is actually drawn. A node's
 *unconnected* stub (case (e)'s Mask input, which has no second node to anchor a two-point line
 search on) is instead tested by counting non-background pixels in a thin strip just past one side
@@ -245,11 +246,10 @@ try:
     # ---- pixel probes -----------------------------------------------------------------------
 
     def pixel_differs(img, px, py, bg, radius=1):
-        """Whether any pixel within radius of (px, py) differs from bg. Edge::initLine anchors a
-        connected line at the destination box's boundary but at the *source* box's centre (see
-        the module docstring), so the straight line between the two boxes' centres is only an
-        approximation of the real drawn segment; sampling a small neighbourhood rather than the
-        exact point absorbs that drift (and ordinary anti-aliasing) without weakening the probe
+        """Whether any pixel within radius of (px, py) differs from bg. The line pipe_ends() gives
+        is only an approximation of the real drawn segment (sub-pixel rounding of the box
+        geometry and the view transform); sampling a small neighbourhood rather than the exact
+        point absorbs that drift (and ordinary anti-aliasing) without weakening the probe
         against a genuinely missing pipe -- a disconnected control still reads 0 hits at radius 1
         (checked empirically against this binary)."""
         for ddx in range(-radius, radius + 1):
@@ -262,10 +262,19 @@ try:
                         return True
         return False
 
+    def pipe_ends(source, dest):
+        """The scene points a pipe from source to dest is drawn between: the middle of source's
+        bottom edge, where the Nub output style starts every pipe of a non-Dot node, and dest's
+        centre, which Edge::initLine aims the pipe at before clipping it to dest's box. A line
+        from source's centre instead misses a pipe heading sideways by up to half a box height."""
+        sx, sy, sw, sh = box(source)
+        dx, dy, dw, dh = box(dest)
+        return sx + sw / 2.0, sy + sh, dx + dw / 2.0, dy + dh / 2.0
+
     def pipe_state(graph, source, dest):
-        """"present" when enough points sampled along the straight line between source's and
-        dest's box centres (skipping the segments inside either box) are not background-coloured;
-        "missing" otherwise. See the module docstring for why this samples pixels at all."""
+        """"present" when enough points sampled along the line pipe_ends() gives (skipping the
+        segments inside either box) are not background-coloured; "missing" otherwise. See the
+        module docstring for why this samples pixels at all."""
         if graph is None:
             return "no graph"
         frame(graph, [source, dest])
@@ -273,8 +282,7 @@ try:
         bg = img.pixelColor(2, 2)
         sx, sy, sw, sh = box(source)
         dx, dy, dw, dh = box(dest)
-        scx, scy = sx + sw / 2.0, sy + sh / 2.0
-        dcx, dcy = dx + dw / 2.0, dy + dh / 2.0
+        scx, scy, dcx, dcy = pipe_ends(source, dest)
         hits = 0
         total = 0
         steps_n = 60
@@ -364,8 +372,8 @@ try:
         return ok
 
     def pipe_hue(graph, source, dest):
-        """Hue (degrees), saturation and value of the most saturated pixel along the line between
-        two nodes' centres, or None when no pixel stands out from the background. The pipe is
+        """Hue (degrees), saturation and value of the most saturated pixel along the line
+        pipe_ends() gives, or None when no pixel stands out from the background. The pipe is
         sampled at its drawn colour, so only the most saturated pixel is trusted: anti-aliased
         edges blend towards the background and keep the hue but lose saturation, and the grey
         pipe label drawn over the middle of the pipe is the strongest pixel by contrast but has
@@ -375,8 +383,7 @@ try:
         bg = img.pixelColor(2, 2)
         sx, sy, sw, sh = box(source)
         dx, dy, dw, dh = box(dest)
-        scx, scy = sx + sw / 2.0, sy + sh / 2.0
-        dcx, dcy = dx + dw / 2.0, dy + dh / 2.0
+        scx, scy, dcx, dcy = pipe_ends(source, dest)
         best = None
         for i in range(1, 60):
             t = i / 60.0

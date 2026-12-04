@@ -310,6 +310,9 @@ public:
     // Creates the panel if needed, so might be expensive.
     void ensurePanelCreated(bool minimized = false, bool hideUnmodified = false);
 
+    // Builds a missing panel already floating, so registering it as open never evicts a docked panel.
+    void ensurePanelCreatedFloating();
+
     // NodeGraph::schedulePanelBuild()'s build: skipped once the node is deleted or undone. The panel
     // is built hidden in one pass and docked once complete.
     void buildDeferredPanel();
@@ -998,6 +1001,7 @@ private:
 
     //True when the settings panel has been  created
     bool _panelCreated;
+    bool _floatPanelOnBuild;
     // Set from the panel's build until its viewer interface, installed after the panel's first frame, is.
     bool _panelViewerStepPending = false;
     mutable QMutex _currentColorMutex; //< protects _currentColor, _hasUserColor and _userColor

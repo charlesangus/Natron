@@ -579,7 +579,11 @@ Gui::showNodeSettingsPanel(const NodeGuiPtr& node)
     if (!node) {
         return;
     }
-    node->ensurePanelCreated();
+    if (getPropertiesPaneState() == eNotInLayout) {
+        node->ensurePanelCreatedFloating();
+    } else {
+        node->ensurePanelCreated();
+    }
     const NodeGuiPtr multiInstance = node->getParentMultiInstance();
     DockablePanel* panel = multiInstance ? multiInstance->getSettingPanel() : node->getSettingPanel();
     if (!panel || !node->isVisible()) {
@@ -613,7 +617,7 @@ Gui::showPanelFloating(DockablePanel* panel)
     if (!panel) {
         return;
     }
-    FloatingWidget* floating = panel->isFloating() ? panel->getFloatingWindow() : panel->floatPanel();
+    FloatingWidget* floating = panel->openFloating();
     if (floating) {
         floating->show();
         floating->raise();
@@ -682,7 +686,7 @@ Gui::addVisibleDockablePanel(DockablePanel* panel)
 
     assert(panel);
     int maxPanels = appPTR->getCurrentSettings()->getMaxPanelsOpened();
-    while ( (nbDockedPanels >= maxPanels) && (maxPanels != 0) ) {
+    while (!panel->isFloating() && (nbDockedPanels >= maxPanels) && (maxPanels != 0)) {
         DockablePanel* first = 0;
         {
             QMutexLocker k(&_imp->openedPanelsMutex);
@@ -712,7 +716,6 @@ Gui::addVisibleDockablePanel(DockablePanel* panel)
             }
         }
     }
-
 
     if (found) {
         putSettingsPanelFirst(panel);

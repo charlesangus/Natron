@@ -6,7 +6,9 @@ For each state of the Properties pane, a double-click on a Blur node in the node
   - shown: open the panel in the pane, with the Properties tab current;
   - hidden tab (another tab in front of it in the same pane): bring the Properties tab to the front;
   - not in the layout (the Properties tab closed): open the panel in a floating window, leave the
-    Properties tab closed, and keep the panel floating on a second double-click.
+    Properties tab closed, and bring a minimised floating window back, shown and active, on a second
+    double-click; with the open-panel limit reached by docked panels, a never-opened node's panel
+    floats and closes no other panel.
 The state of the pane is read from the tab widget (current tab label, tab count) and the panel's
 ancestors, as the C++ state is not scriptable. Shots: shown.png, hidden-tab.png, not-in-layout.png.
 """
@@ -26,6 +28,7 @@ PROPERTIES_LABEL = "Properties"
 GRAPH_LABEL = "Node Graph"
 PROPERTIES_TAB = "properties"
 OTHER_TAB = "curveEditor"
+MAX_PANELS_PARAM = "maxPanels"
 
 try:
     import faulthandler
@@ -86,6 +89,16 @@ try:
             except RuntimeError:
                 continue
         return None
+
+    def open_panel_count():
+        count = 0
+        for w in gt.widgets_of("NodeSettingsPanel"):
+            try:
+                if not w.isHidden():
+                    count += 1
+            except RuntimeError:
+                continue
+        return count
 
     def floating_blur_panel():
         panel = blur_panel()
@@ -184,16 +197,58 @@ try:
         check(properties_pane_name() is None, "not in layout: the Properties tab is not re-created")
         first = floating_blur_panel()
         gt.shot("not-in-layout.png")
+        first.showMinimized()
+        ok = yield ("until", lambda: first.isMinimized(), POLL_TIMEOUT_S)
+        require(ok, "not in layout: the floating window can be minimised")
         yield from activate_main()
+        check(first.isMinimized(), "not in layout: the minimised window stays minimised until double-clicked")
         double_click(node)
-        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: not first.isMinimized() and first.isVisible(), POLL_TIMEOUT_S)
+        check(ok, "not in layout: a second double-click restores the minimised floating window")
+        ok = yield ("until", lambda: first.isActiveWindow(), POLL_TIMEOUT_S)
+        check(ok, "not in layout: a second double-click activates the floating window")
         second = floating_blur_panel()
         check(second is not None, "not in layout: a second double-click keeps the panel floating")
-        check(second is not None and first is not None and second == first,
+        check(second is not None and second == first,
               "not in layout: the second double-click reuses the same floating window")
         first = second = None
 
         yield from reset_panels()
+        app.moveTab(PROPERTIES_TAB, app.getTabWidget(pane_name))
+        yield ("sleep", SETTLE_MS)
+
+        gt.section("not in the layout, panel limit reached")
+        limit_param = NatronGui.natron.getSettings().getParam(MAX_PANELS_PARAM)
+        previous_limit = limit_param.get()
+        limit_param.set(2)
+        limit_param = None
+        docked = [app.createNode(BLUR_ID), app.createNode(BLUR_ID)]
+        fresh = app.createNode(BLUR_ID)
+        for i, n in enumerate(docked + [fresh]):
+            n.setPosition(200 + 250 * (i + 1), 200)
+        yield from reset_panels()
+        yield from activate_main()
+        for n in docked:
+            double_click(n)
+            yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: open_panel_count() == 2, POLL_TIMEOUT_S)
+        check(ok, "limit: two docked panels are open")
+        pane = app.getTabWidget(pane_name)
+        pane.closeTab(tab_labels(pane).index(PROPERTIES_LABEL))
+        pane = None
+        yield ("sleep", SETTLE_MS)
+        check(properties_pane_name() is None, "limit: the Properties tab is in no pane")
+        yield from show_graph()
+        yield from activate_main()
+        double_click(fresh)
+        ok = yield ("until", lambda: floating_blur_panel() is not None, POLL_TIMEOUT_S)
+        check(ok, "limit: double-click floats the panel of a never-opened node")
+        check(open_panel_count() == 3, "limit: no other open panel was closed")
+        check(properties_pane_name() is None, "limit: the Properties tab is not re-created")
+        docked = fresh = None
+
+        yield from reset_panels()
+        NatronGui.natron.getSettings().getParam(MAX_PANELS_PARAM).set(previous_limit)
         app.moveTab(PROPERTIES_TAB, app.getTabWidget(pane_name))
         yield ("sleep", SETTLE_MS)
         faulthandler.cancel_dump_traceback_later()

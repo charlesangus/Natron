@@ -77,7 +77,7 @@ NATRON_NAMESPACE_ENTER
 static bool
 ensureSettingsPanel(NodeGui* node)
 {
-    node->ensurePanelCreated();
+    node->ensurePanelCreatedFloating();
 
     return node->getSettingPanel() != nullptr;
 }

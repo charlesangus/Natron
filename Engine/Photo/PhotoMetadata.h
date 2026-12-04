@@ -117,6 +117,13 @@ struct PhotoMetadata {
     /// none is), decoded and rotated upright by the EXIF orientation. Never throws; null when
     /// the file has no preview or anything fails.
     static QImage embeddedPreview(const std::string& imagePath, int minLongEdge);
+
+    /// An upright image for imagePath whose long edge is at most longEdge: the embedded preview
+    /// when it is at least longEdge long, otherwise the larger of the embedded preview and the
+    /// image itself decoded at reduced size through Qt (formats Qt cannot read, such as raws, keep
+    /// their preview). *fromEmbedded tells which one was returned. Never throws; null when
+    /// neither exists.
+    static QImage previewImage(const std::string& imagePath, int longEdge, bool* fromEmbedded = nullptr);
 };
 
 NATRON_NAMESPACE_EXIT

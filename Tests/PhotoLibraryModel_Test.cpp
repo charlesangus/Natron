@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -201,6 +202,37 @@ TEST_F(PhotoLibraryModelTest, StoredThumbnailsLoadWithoutDecoding)
     }
     ASSERT_TRUE(waitFor([&] { return second.loadedThumbnailCount() == 5; }));
     EXPECT_EQ(0, second.decodeCount());
+}
+
+TEST_F(PhotoLibraryModelTest, ImagesWithoutAnEmbeddedPreviewAreDecodedDirectly)
+{
+    const int jpegRow = kWithPreview + 10;
+    const int pngRow = kWithPreview + 11;
+    QImage big(2000, 1500, QImage::Format_RGB32);
+    big.fill(Qt::red);
+    ASSERT_TRUE(big.save(QString::fromStdString((_lib / name(jpegRow)).string()), "JPEG", 90));
+    ASSERT_TRUE(big.scaled(300, 200).save(QString::fromStdString((_lib / name(pngRow)).string()), "PNG"));
+
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    model.data(model.index(jpegRow), Qt::DecorationRole);
+    model.data(model.index(pngRow), Qt::DecorationRole);
+    ASSERT_TRUE(waitFor([&] { return model.loadedThumbnailCount() == 2; })) << model.loadedThumbnailCount();
+
+    const QPixmap jpeg = model.data(model.index(jpegRow), Qt::DecorationRole).value<QPixmap>();
+    EXPECT_FALSE(jpeg.isNull());
+    EXPECT_EQ(PhotoLibraryModel::kThumbnailLongEdge, std::max(jpeg.width(), jpeg.height()));
+    const QPixmap png = model.data(model.index(pngRow), Qt::DecorationRole).value<QPixmap>();
+    EXPECT_EQ(300, png.width());
+    EXPECT_EQ(200, png.height());
+
+    std::vector<PhotoCatalog::ImageRow> rows;
+    ASSERT_EQ("", _catalog.listImages(0, true, &rows));
+    PhotoCatalog::ThumbnailData stored;
+    bool found = false;
+    ASSERT_EQ("", _catalog.thumbnail(rows[jpegRow].id, 0, PhotoLibraryModel::kThumbnailLongEdge, &stored, &found));
+    ASSERT_TRUE(found);
+    EXPECT_EQ(0u, stored.sourceKey.rfind("image:", 0));
 }
 
 TEST_F(PhotoLibraryModelTest, AnImageWithoutAFileStaysAPlaceholder)

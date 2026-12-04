@@ -146,7 +146,7 @@ private:
     void onDecoded(std::int64_t imageId, std::uint64_t generation, const QImage& image, const QByteArray& jpeg, const QString& sourceKey);
     void emitThumbnailChanged(std::int64_t imageId);
     void rememberThumbnail(std::int64_t imageId, const QPixmap& pixmap);
-    static QString sourceKeyFor(std::int64_t mtime);
+    static QString sourceKeyFor(std::int64_t mtime, bool embedded = true);
 
     PhotoCatalog* _catalog = nullptr;
     std::uint64_t _subscription = 0;

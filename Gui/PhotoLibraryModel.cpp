@@ -76,9 +76,9 @@ PhotoLibraryModel::~PhotoLibraryModel()
 }
 
 QString
-PhotoLibraryModel::sourceKeyFor(std::int64_t mtime)
+PhotoLibraryModel::sourceKeyFor(std::int64_t mtime, bool embedded)
 {
-    return QStringLiteral("embedded:") + QString::number(mtime);
+    return (embedded ? QStringLiteral("embedded:") : QStringLiteral("image:")) + QString::number(mtime);
 }
 
 void
@@ -504,12 +504,13 @@ PhotoLibraryModel::processThumbnailQueue()
             continue;
         }
         const Row& row = _rows[rowIndex];
-        const QString key = sourceKeyFor(row.mtime);
+        const QString key = sourceKeyFor(row.mtime, true);
+        const QString imageKey = sourceKeyFor(row.mtime, false);
         if (_catalog) {
             PhotoCatalog::ThumbnailData stored;
             bool found = false;
             ++catalogHits;
-            if (_catalog->thumbnail(imageId, 0, kThumbnailLongEdge, &stored, &found).empty() && found && QString::fromStdString(stored.sourceKey) == key) {
+            if (_catalog->thumbnail(imageId, 0, kThumbnailLongEdge, &stored, &found).empty() && found && (QString::fromStdString(stored.sourceKey) == key || QString::fromStdString(stored.sourceKey) == imageKey)) {
                 QImage image;
                 if (image.loadFromData(reinterpret_cast<const uchar*>(stored.bytes.data()), static_cast<int>(stored.bytes.size()))) {
                     thumbnailReady(imageId, QPixmap::fromImage(image));
@@ -524,18 +525,19 @@ PhotoLibraryModel::processThumbnailQueue()
 
         class DecodeTask : public QRunnable {
         public:
-            DecodeTask(PhotoLibraryModel* model, std::int64_t imageId, std::uint64_t generation, std::string path, QString key)
+            DecodeTask(PhotoLibraryModel* model, std::int64_t imageId, std::uint64_t generation, std::string path, std::int64_t mtime)
                 : _model(model)
                 , _imageId(imageId)
                 , _generation(generation)
                 , _path(std::move(path))
-                , _key(std::move(key))
+                , _mtime(mtime)
             {
             }
 
             void run() override
             {
-                QImage image = PhotoMetadata::embeddedPreview(_path, kThumbnailLongEdge);
+                bool fromEmbedded = true;
+                QImage image = PhotoMetadata::previewImage(_path, kThumbnailLongEdge, &fromEmbedded);
                 QByteArray jpeg;
                 if (!image.isNull()) {
                     if (std::max(image.width(), image.height()) > kThumbnailLongEdge) {
@@ -550,7 +552,7 @@ PhotoLibraryModel::processThumbnailQueue()
                 PhotoLibraryModel* model = _model;
                 const std::int64_t imageId = _imageId;
                 const std::uint64_t generation = _generation;
-                const QString key = _key;
+                const QString key = sourceKeyFor(_mtime, fromEmbedded);
                 QMetaObject::invokeMethod(model, [model, imageId, generation, image, jpeg, key]() { model->onDecoded(imageId, generation, image, jpeg, key); }, Qt::QueuedConnection);
             }
 
@@ -559,12 +561,12 @@ PhotoLibraryModel::processThumbnailQueue()
             std::int64_t _imageId;
             std::uint64_t _generation;
             std::string _path;
-            QString _key;
+            std::int64_t _mtime;
         };
 
         _inFlight.insert(imageId);
         ++_decodeCount;
-        _pool->start(new DecodeTask(this, imageId, _generation, joinPath(_folders[row.folderIndex], row.fileName).toStdString(), key));
+        _pool->start(new DecodeTask(this, imageId, _generation, joinPath(_folders[row.folderIndex], row.fileName).toStdString(), row.mtime));
     }
 }
 

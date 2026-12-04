@@ -1359,6 +1359,7 @@ class USDRenderRendererTest
 protected:
     virtual void TearDown() OVERRIDE
     {
+        RenderDelegates::setUtilityUnavailableForFallback(false);
         getApp()->getProject()->reset(false, true);
         USDRenderNodeTest::TearDown();
     }
@@ -1442,6 +1443,7 @@ TEST_F(USDRenderRendererTest, TheRendererKnobBeatsThePrimWhichBeatsTheFallback)
     ASSERT_TRUE(bare && reader);
     connectNodes(reader, bare, 0, true);
     std::string error;
+    settleSceneJobs();
     EXPECT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(bare, &error)) << error;
 
     // The prim names the stub.
@@ -1452,20 +1454,24 @@ TEST_F(USDRenderRendererTest, TheRendererKnobBeatsThePrimWhichBeatsTheFallback)
     ASSERT_TRUE(defaultRenderer);
     (void)defaultRenderer->setValueFromID(kStubRendererId, 0);
     ASSERT_EQ(std::string(kStubRendererId), defaultRenderer->getActiveEntry().id);
+    settleSceneJobs();
     EXPECT_EQ(std::string(kStubRendererId), activeRendererOf(node, &error)) << error;
 
     // The Renderer knob beats the prim.
     KnobChoice* renderer = rendererKnob(node);
     ASSERT_TRUE(renderer);
     ASSERT_TRUE(selectRenderer(renderer, kRenderDelegateStormId));
+    settleSceneJobs();
     EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(node, &error)) << error;
     ASSERT_TRUE(selectRenderer(renderer, kRenderDelegateSceneDefaultId));
+    settleSceneJobs();
     EXPECT_EQ(std::string(kStubRendererId), activeRendererOf(node, &error)) << error;
 
     // A prim that is not active is not used: Natron Utility.
     KnobBool* makeActive = dynamic_cast<KnobBool*>(settings->getKnobByName(kUSDRenderSettingsParamMakeActive).get());
     ASSERT_TRUE(makeActive);
     makeActive->setValue(false);
+    settleSceneJobs();
     EXPECT_EQ(std::string(kRenderDelegateUtilityId), activeRendererOf(node, &error)) << error;
 }
 
@@ -1488,9 +1494,7 @@ TEST_F(USDRenderRendererTest, SceneDefaultFallsBackToNatronUtilityThenStorm)
     EXPECT_EQ(std::string(kRenderDelegateStormId), activeRendererOf(bare, &error)) << error;
 
     // Fresh nodes, as a node keeps the renderer it resolved from its settings until they change.
-    // Natron Utility is unavailable before they exist and until every worker is idle again: a settings
-    // read the graph posts on its own, as a node is created and connected, resolves the fallback
-    // whenever it runs, and one that ran before the flag was set would be the answer asked for.
+    // Set the flag before any node that could post a settings read; settle before reading.
     RenderDelegates::setUtilityUnavailableForFallback(true);
     NodePtr forcedScene = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));
     NodePtr forcedUtility = createNode(QString::fromUtf8(PLUGINID_NATRON_USDRENDER));

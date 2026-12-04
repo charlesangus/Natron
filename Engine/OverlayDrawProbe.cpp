@@ -26,6 +26,7 @@
 #include "OverlayDrawProbe.h"
 
 #include <chrono>
+#include <cstring>
 
 #include <QDebug>
 #include <QFile>
@@ -33,6 +34,11 @@
 NATRON_NAMESPACE_ENTER
 
 OverlayDrawProbe* OverlayDrawProbe::s_instance = nullptr;
+std::atomic<bool> OverlayDrawProbe::s_jobsEnabled { false };
+std::atomic<unsigned long long> OverlayDrawProbe::s_jobsStarted { 0 };
+std::atomic<unsigned long long> OverlayDrawProbe::s_jobsLanded { 0 };
+std::mutex OverlayDrawProbe::s_jobsMutex;
+std::vector<OverlayDrawProbe::JobRecord> OverlayDrawProbe::s_jobs;
 
 double
 OverlayDrawProbe::nowMs()
@@ -64,6 +70,7 @@ OverlayDrawProbe::start(const QString& logPath)
         return false;
     }
     s_instance = new OverlayDrawProbe(log);
+    s_jobsEnabled.store(true);
 
     return true;
 }
@@ -72,6 +79,7 @@ void
 OverlayDrawProbe::stop()
 {
     OverlayDrawProbe* probe = s_instance;
+    s_jobsEnabled.store(false);
     s_instance = nullptr;
 
     delete probe;
@@ -85,6 +93,27 @@ OverlayDrawProbe::OverlayDrawProbe(std::FILE* log)
 OverlayDrawProbe::~OverlayDrawProbe()
 {
     std::fclose(_log);
+}
+
+void
+OverlayDrawProbe::noteJobStarted()
+{
+    if (jobsEnabled()) {
+        s_jobsStarted.fetch_add(1);
+    }
+}
+
+void
+OverlayDrawProbe::noteJob(const JobRecord& record)
+{
+    if (!jobsEnabled()) {
+        return;
+    }
+    if (std::strcmp(record.outcome, "landed") == 0) {
+        s_jobsLanded.fetch_add(1);
+    }
+    std::lock_guard<std::mutex> lock(s_jobsMutex);
+    s_jobs.push_back(record);
 }
 
 void
@@ -145,6 +174,23 @@ OverlayDrawProbe::notePass(double startMs,
         const OverlayRecord& o = _overlays[i];
         std::fprintf(_log, "%s{\"node\": \"%s\", \"relation\": \"%s\", \"visible\": %d, \"path\": \"%s\", \"legs\": %d, \"legs_gone\": %d, \"mapper\": \"%s\", \"pending\": %d, \"complete\": %d}",
                      i ? ", " : "", jsonEscaped(o.node).c_str(), o.relation, o.visible ? 1 : 0, o.path, o.legs, o.legsGone, o.mapper, o.pending ? 1 : 0, o.complete ? 1 : 0);
+    }
+    std::fprintf(_log, "], \"jobs_started\": %llu, \"jobs_landed\": %llu, \"jobs\": [", s_jobsStarted.load(), s_jobsLanded.load());
+    std::vector<JobRecord> jobs;
+    {
+        std::lock_guard<std::mutex> lock(s_jobsMutex);
+        jobs.swap(s_jobs);
+    }
+    for (std::size_t i = 0; i < jobs.size(); ++i) {
+        const JobRecord& j = jobs[i];
+        std::fprintf(_log, "%s{\"id\": %llu, \"start_ms\": %.3f, \"end_ms\": %.3f, \"prepare_ms\": %.3f, \"map_ms\": %.3f, \"prims\": %d, \"points\": %llu, \"outcome\": \"%s\", \"settled\": %d, \"chain_cached\": %d, \"legs\": [",
+                     i ? ", " : "", j.id, j.startMs, j.endMs, j.prepareMs, j.mapMs, j.prims, j.points, j.outcome, j.settled ? 1 : 0, j.prepare.chainCached ? 1 : 0);
+        for (std::size_t k = 0; k < j.prepare.legs.size(); ++k) {
+            const OverlayPointMap::PrepareStats::LegStat& l = j.prepare.legs[k];
+            std::fprintf(_log, "%s{\"node\": \"%s\", \"kind\": \"%s\", \"fresh\": %d, \"settled\": %d, \"ms\": %.3f}",
+                         k ? ", " : "", jsonEscaped(l.node).c_str(), l.kind, l.fresh ? 1 : 0, l.settled ? 1 : 0, l.ms);
+        }
+        std::fprintf(_log, "]}");
     }
     std::fprintf(_log, "]}\n");
     std::fflush(_log);

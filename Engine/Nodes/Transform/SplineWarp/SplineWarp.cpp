@@ -1644,7 +1644,8 @@ SplineWarp::prepareOverlayMap(double time,
         }
 
         return OverlayPointMap::invertNumerically(toSource, in, *out, out, options);
-    });
+    },
+                                            true, field ? "field" : "per_point");
 } // SplineWarp::prepareOverlayMap
 
 OverlayPointMap::Kind

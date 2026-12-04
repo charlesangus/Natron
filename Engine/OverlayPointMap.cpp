@@ -27,12 +27,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <limits>
 
 #include "Engine/EffectInstance.h"
+#include "Engine/Node.h"
 #include "Engine/Transform.h"
 
 NATRON_NAMESPACE_ENTER
@@ -532,9 +534,11 @@ namespace {
         : public PreparedLeg {
     public:
         FunctionLeg(const LegFn& fn,
-                    bool settled)
+                    bool settled,
+                    const char* kind)
             : _fn(fn)
             , _settled(settled)
+            , _kind(kind)
         {
         }
 
@@ -550,9 +554,15 @@ namespace {
             return _settled;
         }
 
+        virtual const char* kind() const OVERRIDE FINAL
+        {
+            return _kind;
+        }
+
     private:
         const LegFn _fn;
         const bool _settled;
+        const char* const _kind;
     };
 
     class IdentityLeg
@@ -603,9 +613,10 @@ namespace {
 
 PreparedLegConstPtr
 makePreparedLeg(const LegFn& fn,
-                bool settled)
+                bool settled,
+                const char* kind)
 {
-    return std::make_shared<FunctionLeg>(fn, settled);
+    return std::make_shared<FunctionLeg>(fn, settled, kind);
 }
 
 PreparedLegConstPtr
@@ -845,8 +856,13 @@ OverlayMapChain::hash() const
 
 PreparedOverlayMapChainConstPtr
 OverlayMapChain::prepare(double time,
-                         ViewIdx view) const
+                         ViewIdx view,
+                         PrepareStats* stats) const
 {
+    const std::chrono::steady_clock::time_point started = stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+    const auto elapsedMs = [](const std::chrono::steady_clock::time_point& since) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
+    };
     const std::size_t n = _legs.size();
     const int orientation = _inverted ? 1 : 0;
     const U64 hash = appendedHash();
@@ -888,13 +904,24 @@ OverlayMapChain::prepare(double time,
         return cache.chains[orientation];
     };
 
+    const auto finish = [&](bool chainCached) {
+        if (stats) {
+            stats->chainCached = chainCached;
+            stats->totalMs = elapsedMs(started);
+        }
+    };
+
     PreparedOverlayMapChainConstPtr ret = cached();
     if (ret) {
+        finish(true);
+
         return ret;
     }
     std::lock_guard<std::mutex> preparing(cache.prepareMutex);
     ret = cached();
     if (ret) {
+        finish(true);
+
         return ret;
     }
     std::vector<PreparedLegConstPtr> legs(n);
@@ -904,10 +931,46 @@ OverlayMapChain::prepare(double time,
         if (!effect) {
             return PreparedOverlayMapChainConstPtr();
         }
-        legs[a] = effect->prepareOverlayMap_public(times[a], view, leg.inputNb);
-        preparedLegs.fetch_add(1);
+        // The direction is left out: the prepared leg serves both, as chains and their inverses share it.
+        U64 legHash = mixHash((U64)0, (U64)(std::uintptr_t)effect.get());
+        legHash = mixHash(legHash, effect->getHash());
+        legHash = mixHash(legHash, (U64)(leg.inputNb + 1));
+        legHash = mixHash(legHash, times[a]);
+        PrepareStats::LegStat legStat;
+        {
+            std::lock_guard<std::mutex> lock(cache.mutex);
+            if ((cache.slots.size() == n) && cache.slots[a].leg && (cache.slots[a].hash == legHash) && (cache.slots[a].time == times[a]) && (cache.slots[a].view == (int)view)) {
+                legs[a] = cache.slots[a].leg;
+            }
+        }
+        if (!legs[a]) {
+            const std::chrono::steady_clock::time_point legStarted = stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
+            legs[a] = effect->prepareOverlayMap_public(times[a], view, leg.inputNb);
+            preparedLegs.fetch_add(1);
+            legStat.fresh = true;
+            if (stats) {
+                legStat.ms = elapsedMs(legStarted);
+            }
+            if (legs[a] && legs[a]->settled()) {
+                std::lock_guard<std::mutex> lock(cache.mutex);
+                if (cache.slots.size() != n) {
+                    cache.slots.assign(n, PreparedCache::LegSlot());
+                }
+                cache.slots[a].hash = legHash;
+                cache.slots[a].time = times[a];
+                cache.slots[a].view = (int)view;
+                cache.slots[a].leg = legs[a];
+            }
+        }
+        if (stats) {
+            legStat.node = effect->getNode() ? effect->getNode()->getScriptName_mt_safe() : std::string();
+            legStat.kind = legs[a] ? legs[a]->kind() : "none";
+            legStat.settled = !legs[a] || legs[a]->settled();
+            stats->legs.push_back(legStat);
+        }
     }
     ret = chainOf(legs);
+    finish(false);
     if (ret->settled()) {
         std::lock_guard<std::mutex> lock(cache.mutex);
         cache.hash = hash;

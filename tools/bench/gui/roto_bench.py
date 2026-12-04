@@ -1249,6 +1249,30 @@ try:
         fmt = FORMATS[SHAPE_FORMAT]
         return {"2K_DCP": (2048, 1080), "UHD_4K": (3840, 2160)}[fmt]
 
+    def job_summary(prefix, passes):
+        """The Mapper jobs the probe logged in passes, as flat record fields: how many finished and how,
+        the wall time of their prepare and mapping, and per leg node how often it was prepared fresh (the
+        cache missed), its prepare time, and whether a leg ran per point."""
+        jobs = [j for r in passes for j in r.get("jobs", [])]
+        out = {prefix + "_jobs": len(jobs)}
+        for outcome in ("landed", "abandoned", "dropped"):
+            out[prefix + "_jobs_" + outcome] = sum(1 for j in jobs if j.get("outcome") == outcome)
+        out[prefix + "_jobs_unsettled"] = sum(1 for j in jobs if not j.get("settled", True))
+        out[prefix + "_jobs_prepare_ms"] = round(sum(j.get("prepare_ms", 0.0) for j in jobs), 3)
+        out[prefix + "_jobs_map_ms"] = round(sum(j.get("map_ms", 0.0) for j in jobs), 3)
+        out[prefix + "_jobs_map_max_ms"] = round(max([j.get("map_ms", 0.0) for j in jobs] or [0.0]), 3)
+        out[prefix + "_jobs_points"] = sum(j.get("points", 0) for j in jobs)
+        per_node = {}
+        for j in jobs:
+            for leg in j.get("legs", []):
+                acc = per_node.setdefault(leg.get("node", ""), {"fresh": 0, "ms": 0.0, "per_point": 0})
+                acc["fresh"] += 1 if leg.get("fresh") else 0
+                acc["ms"] += leg.get("ms", 0.0)
+                acc["per_point"] += 1 if leg.get("kind") == "per_point" else 0
+        out[prefix + "_legs"] = {n: {"fresh": a["fresh"], "ms": round(a["ms"], 3), "per_point": a["per_point"]}
+                                 for n, a in per_node.items()}
+        return out
+
     def overlay_warp_op(sc, nudge):
         """Every shape and point selected; times the overlay passes' mapping on the GUI thread over a
         hover sweep and over unchanged redraws, and the unchanged redraw's frame time. The first mapping
@@ -1285,8 +1309,10 @@ try:
             select_all_points(gl)
             select_all_points(gl)
             yield ("sleep", SETTLE_MS)
-            ok, land_ms, _ = yield from repaint_until_landed(WARP_LAND_TIMEOUT_S)
+            land_passes = []
+            ok, land_ms, _ = yield from repaint_until_landed(WARP_LAND_TIMEOUT_S, land_passes)
             st["land"] = (ok, land_ms)
+            st["land_passes"] = land_passes
             if not ok:
                 raise RuntimeError("the first overlay mapping did not land within %g s" % WARP_LAND_TIMEOUT_S)
 
@@ -1312,6 +1338,7 @@ try:
 
         def teardown(st):
             rec = {"overlay_warp_land_ms": round(st["land"][1], 3) if "land" in st else None}
+            rec.update(job_summary("overlay_warp_land", st.get("land_passes", [])))
             cached_passes = st.get("cached", [])
             hover, cached = map_values(st.get("hover", [])), map_values(cached_passes)
             spread(rec, "overlay_warp_map_hover", hover)
@@ -1331,6 +1358,7 @@ try:
                 rec["overlay_warp_remap_probe_passes"] = len(remap)
                 rec["overlay_warp_remap_unmapped_passes"] = sum(1 for r in remap if "map_ms" not in r)
                 spread(rec, "overlay_warp_remap_map", map_values(remap))
+                rec.update(job_summary("overlay_warp_remap", remap))
                 knob.set(base)
                 yield from repaint_until_landed(WARP_LAND_TIMEOUT_S)
             st["record"] = rec

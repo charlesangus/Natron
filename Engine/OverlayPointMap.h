@@ -31,6 +31,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
@@ -176,6 +177,12 @@ public:
     {
         return true;
     }
+
+    // How the leg maps, for the overlay probe: "map" unless the node says otherwise.
+    virtual const char* kind() const
+    {
+        return "map";
+    }
 };
 
 typedef std::shared_ptr<const PreparedLeg> PreparedLegConstPtr;
@@ -186,7 +193,7 @@ typedef std::function<Result(Direction direction, const Point& in, Point* out)> 
  * @brief A leg mapping through fn, which owns everything it reads and is safe to call from several
  * threads at once.
  **/
-PreparedLegConstPtr makePreparedLeg(const LegFn& fn, bool settled = true);
+PreparedLegConstPtr makePreparedLeg(const LegFn& fn, bool settled = true, const char* kind = "map");
 
 // A leg moving no point: every mapping is eIdentity.
 PreparedLegConstPtr identityLeg();
@@ -255,6 +262,24 @@ private:
 
 typedef std::shared_ptr<const PreparedOverlayMapChain> PreparedOverlayMapChainConstPtr;
 
+// What one prepare() did, for the overlay probe.
+struct PrepareStats {
+    struct LegStat {
+        std::string node;
+        // The leg's PreparedLeg::kind().
+        const char* kind = "map";
+        // False when the leg came from the cache.
+        bool fresh = false;
+        bool settled = true;
+        double ms = 0.;
+    };
+
+    // True when the whole chain came from the cache.
+    bool chainCached = false;
+    double totalMs = 0.;
+    std::vector<LegStat> legs;
+};
+
 /**
  * @brief The legs between an overlay's node and the viewed node, applied in order. A forward chain
  * lists the nodes from upstream to downstream; an inverse chain lists them downstream first.
@@ -290,9 +315,11 @@ public:
     /**
      * @brief The legs prepared for time and view, kept while the hash and every leg's time stay
      * the same, and shared with the chains copied from this one. The first caller prepares them on
-     * its thread while any other waits for them. Null when a node is gone.
+     * its thread while any other waits for them. A settled leg is also kept on its own, by its
+     * node's hash, input and time, while the chain holds an unsettled one. Null when a node is
+     * gone. stats, when given, says what was prepared and how long it took.
      **/
-    PreparedOverlayMapChainConstPtr prepare(double time, ViewIdx view) const;
+    PreparedOverlayMapChainConstPtr prepare(double time, ViewIdx view, PrepareStats* stats = 0) const;
 
     /**
      * @brief Folds in through every leg. A pending leg passes the point through unchanged so the
@@ -322,6 +349,15 @@ private:
         std::vector<double> times;
         ViewIdx view;
         std::vector<PreparedLegConstPtr> legs;
+        // Settled legs by position in appended order, kept when another leg is still unsettled so
+        // that a leg waiting on its image does not make the others be prepared again.
+        struct LegSlot {
+            U64 hash = 0;
+            double time = 0.;
+            int view = -1;
+            PreparedLegConstPtr leg;
+        };
+        std::vector<LegSlot> slots;
         // Per orientation: as appended, and inverted.
         PreparedOverlayMapChainConstPtr chains[2];
     };

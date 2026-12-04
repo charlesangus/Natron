@@ -38,6 +38,7 @@
 #include <QThreadPool>
 #include <QtConcurrentRun> // QtCore on Qt4, QtConcurrent on Qt5
 
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/PoolParallelFor.h"
 
 NATRON_NAMESPACE_ENTER
@@ -679,12 +680,26 @@ Mapper::update(const OverlayDrawList& source,
         const std::shared_ptr<State> state = _state;
         const unsigned long long epoch = state->epoch.load();
         const Request req = request;
+        OverlayDrawProbe::noteJobStarted();
         (void)QtConcurrent::run([state, work, hashes, keys, req, epoch, job, generation]() {
+            const bool probing = OverlayDrawProbe::jobsEnabled();
+            OverlayDrawProbe::JobRecord record;
+            if (probing) {
+                record.id = job;
+                record.startMs = OverlayDrawProbe::nowMs();
+                record.prims = (int)work->primitives().size();
+                record.points = (unsigned long long)work->points().size();
+            }
             const std::size_t count = hashes.size();
             std::vector<MappedGeometryConstPtr> results(count);
             OverlayPointMap::PreparedOverlayMapChainConstPtr prepared;
             if (state->epoch.load() == epoch) {
-                prepared = req.chain.prepare(req.time, req.view);
+                prepared = req.chain.prepare(req.time, req.view, probing ? &record.prepare : 0);
+            }
+            double mapStartMs = 0.;
+            if (probing) {
+                mapStartMs = OverlayDrawProbe::nowMs();
+                record.prepareMs = mapStartMs - record.startMs;
             }
             // A leg still waiting on its image moves no point yet; its results are drawn but are
             // made again once the node says its map arrived.
@@ -697,6 +712,9 @@ Mapper::update(const OverlayDrawList& source,
                     results[i] = mapGeometry(*prepared, *work, work->primitives()[i], req.tolerancePx, req.pixelsPerUnit);
                     state->mappings.fetch_add(1);
                 });
+            }
+            if (probing && prepared) {
+                record.mapMs = OverlayDrawProbe::nowMs() - mapStartMs;
             }
             bool landed = false;
             bool abandoned = false;
@@ -723,6 +741,12 @@ Mapper::update(const OverlayDrawList& source,
                 --state->running;
             }
             state->idle.notify_all();
+            if (probing) {
+                record.endMs = OverlayDrawProbe::nowMs();
+                record.settled = settled;
+                record.outcome = landed ? "landed" : (abandoned ? "abandoned" : "dropped");
+                OverlayDrawProbe::noteJob(record);
+            }
             if (landed || abandoned) {
                 state->notifyLanded();
             }

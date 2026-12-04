@@ -419,7 +419,7 @@ TEST(MoonRayDeepFrame, FlattensToTheColourAndKeepsEverySurface)
     ASSERT_TRUE(renderDeep(size, size, 1u << HydraRender::ePlaneColor, &result, &seconds));
     const HydraDeepBuffer& deep = result.deep;
 
-    EXPECT_EQ(HydraDeepBuffer::kLayoutVersion, deep.layoutVersion);
+    EXPECT_EQ(std::uint32_t(HydraDeepBuffer::kLayoutVersion), deep.layoutVersion);
     ASSERT_EQ((std::uint32_t)size, deep.width);
     ASSERT_EQ((std::uint32_t)size, deep.height);
     EXPECT_FALSE(deep.opacityOnly());

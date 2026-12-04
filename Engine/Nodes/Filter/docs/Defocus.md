@@ -74,11 +74,17 @@ through unchanged until the lens is fixed.
 
 **Creative aberrations.** With a traced lens the Creative group on the Bokeh page adds aberrations
 the lens does not have, as terms of its pupil. Each term shifts the sensor plane a ray lands on,
-and is measured in millimetres of sensor travel: a few hundredths of a millimetre is the useful
-range. Because the shift is tied to the focus, every term changes sign across the focal plane, so
+and is measured in millimetres of sensor travel: a few tenths of a millimetre match the
+aberrations of a fast lens (longitudinal spherical aberration of 0.2 to 1 mm, an astigmatic focus
+split of 0.3 to 1 mm at the corner, axial colour of 0.1 to 0.5 mm) and show on strongly blurred
+backgrounds, while a few hundredths change a large bokeh by less than a pixel. A term moves a
+ray's landing point by its value times the ray's slope, about 1 / (2 f-stop), so its size
+relative to the bokeh radius is the value divided by the sensor travel of the blur, the circle of
+confusion in mm times the f-stop: the same term is strongest on small blurs and fast lenses. Because the shift is tied to the focus, every term changes sign across the focal plane, so
 the effect in front of the focus is the mirror of the effect behind it, and it grows with the
 bokeh. At the focal plane a term leaves a small blur of its own, the in-focus residual, in
-proportion to its size in millimetres; keep terms small where the subject must stay sharp. All
+proportion to its size in millimetres: its value divided by twice the f-stop, in mm on the sensor,
+which is 0.2 mm for 0.6 mm at f/1.4. Keep terms small where the subject must stay sharp. All
 terms at 0, the default, leave the bokeh exactly as the lens traces it. The terms and the Creative
 Look apply to a traced lens only; the group is disabled under Procedural and the Image kernel.
 
@@ -88,8 +94,9 @@ Look apply to a traced lens only; the group is disabled under Procedural and the
   reshapes the whole disc, a high one only the rim.
 - `coma` (Coma), in mm at the corner: highlights grow a tail pointing away from the centre, the
   tail growing from nothing on axis. The sign sets the tail's direction.
-- `astigmatism` (Astigmatism), in mm at the corner: the focus splits across and along the radius,
-  stretching highlights tangentially on one side of the focus and radially on the other.
+- `astigmatism` (Astigmatism), in mm at the corner: the focus along the radius moves by this
+  much while the focus across it stays, so highlights stretch across the radius on one side of the
+  focus and along it on the other, and stay round at the centre.
 - `fieldCurvature` (Field Curvature), in mm at the corner: the focus moves with the distance from
   the centre. One sign softens the corners, the other the centre.
 - `zonalRipple` (Zonal Ripple), in mm, with `rippleRings` (Ripple Rings, 1 to 12, default 3):
@@ -115,12 +122,12 @@ Internals off):
 | Look | Values | What it gives |
 | --- | --- | --- |
 | Custom | the knobs as set | the menu after any edit of a knob of the group |
-| Swirl Edges | Coma 0.04, Astigmatism 0.05 | a clean centre, with stretched, turned highlights at the edges |
-| Soap Bubble | Impression -0.04, Impression Power 3 | bright, harsh rims |
-| Creamy | Impression 0.04, Impression Power 1 | soft rims |
-| Trefoil | Lobes 0.05, Lobe Count 3, Lobe Power 3 | rounded three-cornered discs |
-| Onion Rings | Zonal Ripple 0.02, Ripple Rings 4 | rings inside the bokeh that flip across the focus |
-| Vintage Fringe | CA Green Magenta 0.04, CA Red Blue 0.02 | axial colour fringes that change sides across the focus |
+| Swirl Edges | Coma 0.6, Astigmatism 0.8 | a clean centre, with stretched, turned highlights at the edges |
+| Soap Bubble | Impression -0.6, Impression Power 3 | bright, harsh rims |
+| Creamy | Impression 0.8, Impression Power 1 | soft rims |
+| Trefoil | Lobes 0.8, Lobe Count 3, Lobe Power 3 | rounded three-cornered discs |
+| Onion Rings | Zonal Ripple 0.1, Ripple Rings 4 | rings inside the bokeh that flip across the focus |
+| Vintage Fringe | CA Green Magenta 0.5, CA Red Blue 0.25 | axial colour fringes that change sides across the focus |
 
 Editing any knob of the group afterwards sets the menu back to Custom and keeps the values, so a
 look is a starting point. An undo, redo or project load writes the values without leaving the look.

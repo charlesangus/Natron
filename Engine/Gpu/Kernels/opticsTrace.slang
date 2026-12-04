@@ -323,7 +323,7 @@ bool opticsRefract(double3 d, double3 n, double eta, out double3 refracted)
 
 // The pupil terms: kOpticsTermWords doubles from some offset of a buffer, in these slots; the GPU twin
 // of Optics::PupilTerms. The transcendental functions run in single precision, the most Vulkan
-// offers; the shift is a few hundredths of a mm, so the rounding is far below a pixel.
+// offers; the shift is at most a millimetre or two, so the rounding is far below a pixel.
 static const uint kOpticsTermImpression = 0;
 static const uint kOpticsTermImpressionPower = 1;
 static const uint kOpticsTermComa = 2;

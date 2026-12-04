@@ -54,8 +54,8 @@ LensCreativeValues
 swirlEdges()
 {
     LensCreativeValues v;
-    v.terms.coma = 0.04;
-    v.terms.astigmatism = 0.05;
+    v.terms.coma = 0.6;
+    v.terms.astigmatism = 0.8;
 
     return v;
 }
@@ -64,7 +64,7 @@ LensCreativeValues
 soapBubble()
 {
     LensCreativeValues v;
-    v.terms.impression = -0.04;
+    v.terms.impression = -0.6;
     v.terms.impressionPower = 3.;
 
     return v;
@@ -74,7 +74,7 @@ LensCreativeValues
 creamy()
 {
     LensCreativeValues v;
-    v.terms.impression = 0.04;
+    v.terms.impression = 0.8;
 
     return v;
 }
@@ -83,7 +83,7 @@ LensCreativeValues
 trefoil()
 {
     LensCreativeValues v;
-    v.terms.lobes = 0.05;
+    v.terms.lobes = 0.8;
     v.terms.lobeCount = 3.;
     v.terms.lobePower = 3.;
 
@@ -94,7 +94,7 @@ LensCreativeValues
 onionRings()
 {
     LensCreativeValues v;
-    v.terms.zonalRipple = 0.02;
+    v.terms.zonalRipple = 0.1;
     v.terms.rippleRings = 4.;
 
     return v;
@@ -104,8 +104,8 @@ LensCreativeValues
 vintageFringe()
 {
     LensCreativeValues v;
-    v.terms.caGreenMagenta = 0.04;
-    v.terms.caRedBlue = 0.02;
+    v.terms.caGreenMagenta = 0.5;
+    v.terms.caRedBlue = 0.25;
 
     return v;
 }
@@ -166,7 +166,7 @@ addMillimetres(KnobHolder* holder,
                const QString& label,
                const QString& hint)
 {
-    return addTerm(holder, group, name, label, hint, -0.1, 0.1, -DBL_MAX, DBL_MAX, 0.);
+    return addTerm(holder, group, name, label, hint, -1., 1., -DBL_MAX, DBL_MAX, 0.);
 }
 
 KnobIntPtr
@@ -238,8 +238,9 @@ LensCreativeKnobs::addKnobs(KnobHolder* holder,
     group->setName(kLensCreativeGroup);
     group->setHintToolTip(EffectInstance::tr("Traced lenses: creative aberrations as terms of the lens's pupil. Each one shifts the sensor "
                                              "plane the rays land on, in millimetres of sensor travel, so it is tied to the focus, changes "
-                                             "sign across it and scales with the bokeh. A few hundredths of a millimetre is the useful "
-                                             "range; at the focal plane a term leaves a small blur of its own.")
+                                             "sign across it and scales with the bokeh. A few tenths of a millimetre match the aberrations of a "
+                                             "fast lens and show on strongly blurred backgrounds; at the focal plane a term leaves a small blur "
+                                             "of its own, about the term divided by twice the f-stop in mm on the sensor.")
                               .toStdString());
     group->setDefaultValue(false);
     page->addKnob(group);
@@ -270,7 +271,7 @@ LensCreativeKnobs::addKnobs(KnobHolder* holder,
     _coma = addMillimetres(holder, group, kLensCreativeComa, EffectInstance::tr("Coma"),
                            EffectInstance::tr("Highlights grow a tail away from the centre, in mm at the corner; the sign sets the tail's direction."));
     _astigmatism = addMillimetres(holder, group, kLensCreativeAstigmatism, EffectInstance::tr("Astigmatism"),
-                                  EffectInstance::tr("Splits the focus across and along the radius, in mm at the corner."));
+                                  EffectInstance::tr("Splits the focus along and across the radius, in mm at the corner: the focus along the radius moves by this much and the focus across it stays."));
     _fieldCurvature = addMillimetres(holder, group, kLensCreativeFieldCurvature, EffectInstance::tr("Field Curvature"),
                                      EffectInstance::tr("Moves the focus with the distance from the centre, in mm at the corner: one sign gives soft corners, the other a soft centre."));
     _zonalRipple = addMillimetres(holder, group, kLensCreativeZonalRipple, EffectInstance::tr("Zonal Ripple"),

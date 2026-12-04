@@ -69,12 +69,12 @@ NEUTRAL = {"impression": 0.0, "impressionPower": 1.0, "coma": 0.0, "astigmatism"
            "lobeAngle": 0.0, "lobesFaceCenter": False, "caGreenMagenta": 0.0, "caRedBlue": 0.0,
            "flipInternals": False}
 LOOKS = (
-    ("swirlEdges", {"coma": 0.04, "astigmatism": 0.05}),
-    ("soapBubble", {"impression": -0.04, "impressionPower": 3.0}),
-    ("creamy", {"impression": 0.04, "impressionPower": 1.0}),
-    ("trefoil", {"lobes": 0.05, "lobeCount": 3, "lobePower": 3.0}),
-    ("onionRings", {"zonalRipple": 0.02, "rippleRings": 4}),
-    ("vintageFringe", {"caGreenMagenta": 0.04, "caRedBlue": 0.02}),
+    ("swirlEdges", {"coma": 0.6, "astigmatism": 0.8}),
+    ("soapBubble", {"impression": -0.6, "impressionPower": 3.0}),
+    ("creamy", {"impression": 0.8, "impressionPower": 1.0}),
+    ("trefoil", {"lobes": 0.8, "lobeCount": 3, "lobePower": 3.0}),
+    ("onionRings", {"zonalRipple": 0.1, "rippleRings": 4}),
+    ("vintageFringe", {"caGreenMagenta": 0.5, "caRedBlue": 0.25}),
 )
 EDITED_KNOB = "coma"
 EDITED_TOOLTIP = "tail away from the centre"
@@ -517,7 +517,7 @@ try:
         check(abs(param(node, EDITED_KNOB).get() - EDITED_VALUE) < VALUE_TOLERANCE,
               "the edit set Coma to %s (%r)" % (EDITED_VALUE, param(node, EDITED_KNOB).get()))
         check(param(node, "creativeLook").get() == 0, "a user edit sets Creative Look to Custom (%r)" % (param(node, "creativeLook").get(),))
-        check(abs(param(node, "astigmatism").get() - 0.05) < VALUE_TOLERANCE, "the other values of the look stay")
+        check(abs(param(node, "astigmatism").get() - 0.8) < VALUE_TOLERANCE, "the other values of the look stay")
         gt.shot("m474-user-edit.png")
         gt.close_all_panels()
         yield from teardown(viewer, nodes)

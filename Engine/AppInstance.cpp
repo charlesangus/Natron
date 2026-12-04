@@ -2829,7 +2829,7 @@ AppInstance::execOnProjectCreatedCallback()
     }
     std::string appID = getAppIDString();
     std::string script;
-    if (appID != "app") {
+    if (appID != "app" && rebindsAppVariable()) {
         script = script + "app = " + appID;
     }
     script = script + "\n" + cb + "(" + appID + ")\n";
@@ -2843,6 +2843,12 @@ AppInstance::execOnProjectCreatedCallback()
         }
     }
 } // AppInstance::execOnProjectCreatedCallback
+
+bool
+AppInstance::rebindsAppVariable() const
+{
+    return !appPTR->isBackground();
+}
 
 std::string
 AppInstance::getAppIDString() const

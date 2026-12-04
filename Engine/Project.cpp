@@ -51,7 +51,13 @@
 #include <fcntl.h> // open
 #include <pwd.h> //for getpwuid
 #include <signal.h> // kill
+#include <sys/stat.h> // umask
+#include <sys/syscall.h> // SYS_renameat2
 #include <unistd.h> // link, fsync
+
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1 << 0)
+#endif
 #endif
 
 #include <QCoreApplication>
@@ -749,12 +755,26 @@ Project::saveProject(const QString & path,
 }
 
 bool
-Project::saveProject_imp(const QString & path,
-                         const QString & name,
+Project::saveNewProject(const QString& path,
+                        const QString& name,
+                        QString* newFilePath,
+                        bool* exists)
+{
+    return saveProject_imp(path, name, false, true, newFilePath, true, exists);
+}
+
+bool
+Project::saveProject_imp(const QString& path,
+                         const QString& name,
                          bool autoS,
                          bool updateProjectProperties,
-                         QString* newFilePath)
+                         QString* newFilePath,
+                         bool noReplace,
+                         bool* exists)
 {
+    if (exists) {
+        *exists = false;
+    }
     {
         QMutexLocker l(&_imp->isLoadingProjectMutex);
         if (_imp->isLoadingProject) {
@@ -838,7 +858,7 @@ Project::saveProject_imp(const QString & path,
             //We are saving, do not autosave.
             _imp->autoSaveTimer->stop();
 
-            ret = saveProjectInternal(path, name, false, updateProjectProperties);
+            ret = saveProjectInternal(path, name, false, updateProjectProperties, noReplace);
 
             ///We just saved, remove the last auto-save which is now obsolete
             removeLastAutosave();
@@ -853,7 +873,12 @@ Project::saveProject_imp(const QString & path,
             ret = saveProjectInternal(path, name, true, updateProjectProperties);
         }
         saved = true;
-    } catch (const std::exception & e) {
+    } catch (const FileExistsError& e) {
+        error = e.what();
+        if (exists) {
+            *exists = true;
+        }
+    } catch (const std::exception& e) {
         error = e.what();
         if (autoS) {
             qDebug() << "Save failure: " << e.what();
@@ -870,7 +895,7 @@ Project::saveProject_imp(const QString & path,
 
     // Shown once this save no longer counts as running: a save the dialog's event loop lets in,
     // such as a render's, would otherwise be refused as re-entering it.
-    if (!saved && !autoS) {
+    if (!saved && !autoS && !(exists && *exists)) {
         Dialogs::errorDialog(tr("Save").toStdString(), error);
     }
 
@@ -990,10 +1015,11 @@ Project::rotateBackups(const QString& filePath,
 }
 
 QString
-Project::saveProjectInternal(const QString & path,
-                             const QString & name,
+Project::saveProjectInternal(const QString& path,
+                             const QString& name,
                              bool autoSave,
-                             bool updateProjectProperties)
+                             bool updateProjectProperties,
+                             bool noReplace)
 {
     bool isRenderSave = name.contains( QString::fromUtf8("RENDER_SAVE") );
     QDateTime time = QDateTime::currentDateTime();
@@ -1076,7 +1102,7 @@ Project::saveProjectInternal(const QString & path,
             if (autoSave) {
                 return;
             }
-            rotateBackups(filePath, appPTR->getCurrentSettings()->saveVersions()); });
+            rotateBackups(filePath, appPTR->getCurrentSettings()->saveVersions()); }, noReplace);
     } catch (const Serialization::YamlError& e) {
         if (!autoSave && updateProjectProperties) {
             _imp->autoSetProjectDirectory(oldProjectPath);
@@ -1152,28 +1178,127 @@ private:
 
 NATRON_NAMESPACE_ANONYMOUS_EXIT
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+class FdOutput
+    : public Serialization::ZipOutput {
+public:
+    explicit FdOutput(int fd)
+        : _fd(fd)
+    {
+    }
+
+    void write(const void* data,
+               std::size_t size) override
+    {
+        const char* bytes = static_cast<const char*>(data);
+        while (size > 0) {
+            const ssize_t written = ::write(_fd, bytes, size);
+            if (written < 0 && errno == EINTR) {
+                continue;
+            }
+            if (written <= 0) {
+                throw std::runtime_error(Project::tr("Failed to write the project file: %1").arg(qt_error_string(errno)).toStdString());
+            }
+            bytes += written;
+            size -= (std::size_t)written;
+        }
+    }
+
+private:
+    int _fd;
+};
+
+// Publishes tmpPath as filePath only when nothing is there, so a file that appeared since the caller looked is never
+// replaced. Hard links cover file systems that reject renameat2 flags.
+void
+publishWithoutReplacing(const QByteArray& tmpPath,
+                        const QByteArray& filePath,
+                        const QString& displayName)
+{
+    int err = 0;
+    if (::syscall(SYS_renameat2, AT_FDCWD, tmpPath.constData(), AT_FDCWD, filePath.constData(), RENAME_NOREPLACE) != 0) {
+        err = errno;
+        if (err == EINVAL || err == ENOSYS || err == ENOTSUP) {
+            err = (::link(tmpPath.constData(), filePath.constData()) == 0) ? 0 : errno;
+            if (err == 0) {
+                ::unlink(tmpPath.constData());
+            }
+        }
+    }
+    if (err == EEXIST) {
+        throw Project::FileExistsError(Project::tr("%1 already exists").arg(displayName).toStdString());
+    }
+    if (err != 0) {
+        throw std::runtime_error(Project::tr("Failed to save to %1: %2").arg(displayName).arg(qt_error_string(err)).toStdString());
+    }
+}
+
+void
+writeNewProjectFile(const QString& filePath,
+                    const std::function<void(Serialization::ZipOutput&)>& writeArchive)
+{
+    const QByteArray target = QFile::encodeName(filePath);
+    QByteArray tmpPath = QFile::encodeName(QFileInfo(filePath).absolutePath()) + "/.natron-new-XXXXXX";
+    const int fd = ::mkostemp(tmpPath.data(), O_CLOEXEC);
+    if (fd == -1) {
+        throw std::runtime_error(Project::tr("Failed to open file %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    bool published = false;
+    struct Cleanup {
+        int fd;
+        const QByteArray& tmpPath;
+        const bool& published;
+        ~Cleanup()
+        {
+            ::close(fd);
+            if (!published) {
+                ::unlink(tmpPath.constData());
+            }
+        }
+    } cleanup { fd, tmpPath, published };
+
+    const mode_t mask = ::umask(0);
+    ::umask(mask);
+    ::fchmod(fd, 0666 & ~mask);
+    FdOutput output(fd);
+    writeArchive(output);
+    if (::fsync(fd) != 0) {
+        throw std::runtime_error(Project::tr("Failed to write %1: %2").arg(filePath).arg(qt_error_string(errno)).toStdString());
+    }
+    publishWithoutReplacing(tmpPath, target, filePath);
+    published = true;
+}
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 void
 Project::writeProjectFileAtomically(const QString& filePath,
                                     const std::function<void(Serialization::ZipOutput&)>& writeArchive,
-                                    const std::function<void()>& beforeReplace)
+                                    const std::function<void()>& beforeReplace,
+                                    bool noReplace)
 {
-    // QSaveFile writes next to filePath, syncs, then renames over it, so the file at filePath is
-    // always either the previous complete project or the new one. Destroyed without commit(), it
-    // removes what it wrote.
-    QSaveFile file(filePath);
-    if (!file.open(QIODevice::WriteOnly)) {
-        throw std::runtime_error(tr("Failed to open file %1: %2").arg(filePath).arg(file.errorString()).toStdString());
-    }
-    SaveFileOutput output(&file);
-    writeArchive(output);
-    if (!file.flush()) {
-        throw std::runtime_error(tr("Failed to write %1: %2").arg(filePath).arg(file.errorString()).toStdString());
-    }
-    if (beforeReplace) {
-        beforeReplace();
-    }
-    if (!file.commit()) {
-        throw std::runtime_error(tr("Failed to save to %1: %2").arg(filePath).arg(file.errorString()).toStdString());
+    if (noReplace) {
+        writeNewProjectFile(filePath, writeArchive);
+    } else {
+        // QSaveFile writes next to filePath, syncs, then renames over it, so the file at filePath is
+        // always either the previous complete project or the new one. Destroyed without commit(), it
+        // removes what it wrote.
+        QSaveFile file(filePath);
+        if (!file.open(QIODevice::WriteOnly)) {
+            throw std::runtime_error(tr("Failed to open file %1: %2").arg(filePath).arg(file.errorString()).toStdString());
+        }
+        SaveFileOutput output(&file);
+        writeArchive(output);
+        if (!file.flush()) {
+            throw std::runtime_error(tr("Failed to write %1: %2").arg(filePath).arg(file.errorString()).toStdString());
+        }
+        if (beforeReplace) {
+            beforeReplace();
+        }
+        if (!file.commit()) {
+            throw std::runtime_error(tr("Failed to save to %1: %2").arg(filePath).arg(file.errorString()).toStdString());
+        }
     }
     // The rename that committed the file is only durable once its directory is synced; until
     // then a power cut can bring back the previous file, or no file at all for a first save.

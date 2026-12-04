@@ -181,9 +181,19 @@ public:
      * or the file system fails, filePath is left as it was and std::runtime_error is thrown
      * (or whatever writeArchive threw).
      **/
+    struct FileExistsError
+        : public std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
+
+    /**
+     * With noReplace the file is published only if filePath does not exist at that moment, and
+     * FileExistsError is thrown when it does (or appears meanwhile); beforeReplace is not run.
+     **/
     static void writeProjectFileAtomically(const QString& filePath,
                                            const std::function<void(Serialization::ZipOutput&)>& writeArchive,
-                                           const std::function<void()>& beforeReplace = std::function<void()>());
+                                           const std::function<void()>& beforeReplace = std::function<void()>(),
+                                           bool noReplace = false);
 
     /**
      * @brief Makes room for a save over filePath that keeps saveVersions versions: drops the
@@ -201,6 +211,13 @@ public:
     bool saveProject(const QString & path, const QString & name, QString* newFilePath);
 
     /**
+     * @brief Like saveProject() for a file that must not exist yet: never overwrites. When path + name
+     * exists, or is created by someone else during the save, nothing is written, *exists is set,
+     * no error dialog is shown and false is returned.
+     **/
+    bool saveNewProject(const QString& path, const QString& name, QString* newFilePath, bool* exists);
+
+    /**
      * @brief Saves the project. A periodic auto-save that finds another save running is skipped.
      * Any other save (by the user, a script, before closing or for a render process) that finds
      * a save running in another thread waits for it and then runs, so it is never dropped; on the
@@ -208,7 +225,7 @@ public:
      * still use the main thread or the Python lock. The caller must not hold the Python lock.
      * Returns false when the save failed or was skipped.
      **/
-    bool saveProject_imp(const QString & path, const QString & name, bool autoSave, bool updateProjectProperties, QString* newFilePath = 0);
+    bool saveProject_imp(const QString& path, const QString& name, bool autoSave, bool updateProjectProperties, QString* newFilePath = 0, bool noReplace = false, bool* exists = 0);
 
     /**
      * @brief True while a saveProject_imp() call on the main thread is waiting for another save
@@ -877,7 +894,7 @@ private:
     bool loadProjectInternal(const QString& path, const QString& name, const QString& source,
                              bool isAutoSave, bool isUntitledAutosave, bool* mustSave);
 
-    QString saveProjectInternal(const QString & path, const QString & name, bool autosave, bool updateProjectProperties);
+    QString saveProjectInternal(const QString& path, const QString& name, bool autosave, bool updateProjectProperties, bool noReplace = false);
 
     void reportLoadWarnings();
 

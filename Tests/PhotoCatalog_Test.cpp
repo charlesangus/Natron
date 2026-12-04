@@ -216,6 +216,23 @@ TEST_F(PhotoCatalogTest, OtherSchemaVersionIsRefused)
     EXPECT_FALSE(catalog.isOpen());
 }
 
+TEST_F(PhotoCatalogTest, PreTakeSchemaVersionIsRefused)
+{
+    {
+        PhotoCatalog catalog;
+        ASSERT_EQ("", catalog.create(_path));
+    }
+    sqlite3* db = nullptr;
+    ASSERT_EQ(SQLITE_OK, sqlite3_open(_path.c_str(), &db));
+    ASSERT_EQ(SQLITE_OK, sqlite3_exec(db, "UPDATE meta SET schema_version = 1", nullptr, nullptr, nullptr));
+    sqlite3_close(db);
+
+    PhotoCatalog catalog;
+    const std::string error = catalog.open(_path);
+    EXPECT_NE(std::string::npos, error.find("schema version 1")) << error;
+    EXPECT_FALSE(catalog.isOpen());
+}
+
 TEST_F(PhotoCatalogTest, NonCatalogFileIsRefused)
 {
     sqlite3* db = nullptr;
@@ -617,6 +634,37 @@ TEST_F(PhotoImportTest, RescanFollowsTakeFilesOnDisk)
     EXPECT_EQ(2u, result.takesRemoved);
     catalog.close();
     EXPECT_EQ(std::vector<std::string>({ "a.jpg.png/:5" }), column(takesSql));
+}
+
+TEST_F(PhotoImportTest, RescanKeepsTakesOfAFolderItCouldNotList)
+{
+    if (geteuid() == 0) {
+        return;
+    }
+    makeJpeg("src/a.jpg");
+    makeJpeg("src/sub/b.jpg");
+    PhotoImportOptions options;
+    options.sources = { (_dir / "src").string() };
+    ASSERT_EQ("", runImport(options).error);
+    const std::string src = std::filesystem::canonical(_dir / "src").string();
+    std::ofstream(src + "/sub/b.jpg.v001.ntpz", std::ios::binary) << "x";
+    std::ofstream(src + "/a.jpg.v001.ntpz", std::ios::binary) << "x";
+
+    PhotoCatalog catalog;
+    ASSERT_EQ("", catalog.open(_path));
+    PhotoCatalog::RescanResult result;
+    ASSERT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(2u, result.takesAdded);
+
+    ASSERT_EQ(0, chmod((src + "/sub").c_str(), 0));
+    std::filesystem::remove(src + "/a.jpg.v001.ntpz");
+    result = PhotoCatalog::RescanResult();
+    EXPECT_EQ("", catalog.rescan({ src }, &result));
+    EXPECT_EQ(0, chmod((src + "/sub").c_str(), 0700));
+    EXPECT_EQ(1u, result.takesRemoved);
+    EXPECT_FALSE(result.problems.empty());
+    catalog.close();
+    EXPECT_EQ(std::vector<std::string>({ "b.jpg" }), column("SELECT i.filename FROM takes t JOIN images i ON i.id = t.image_id"));
 }
 
 TEST_F(PhotoImportTest, RelocateFolderFollowsAMovedTreeIncludingSubfolders)

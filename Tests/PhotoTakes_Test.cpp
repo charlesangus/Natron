@@ -43,6 +43,7 @@
 #include "BaseTest.h"
 
 #include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobFile.h"
@@ -406,6 +407,45 @@ TEST_F(TakeFixture, OpenVersionUpAndSaveAsTake)
     ASSERT_EQ(std::string(), openTake(getApp(), image, "", &reopened));
     ASSERT_TRUE(reopened->getCurrentTake(&current));
     EXPECT_EQ(4, current.version);
+}
+
+TEST_F(TakeFixture, SavingANewVersionNeverReplacesAFileThatAppearedMeanwhile)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+    ASSERT_EQ(std::string(), createTake(image, "", std::string()));
+    EXPECT_NE(std::string(), createTake(image, "", std::string()));
+
+    const std::string target = image + ".v002.ntpz";
+    touch(target);
+    QString saved;
+    bool exists = false;
+    EXPECT_FALSE(getApp()->getProject()->saveNewProject(QString::fromStdString(dir.path().toStdString() + "/"), QString::fromStdString(std::filesystem::path(target).filename().string()), &saved, &exists));
+    EXPECT_TRUE(exists);
+    EXPECT_EQ(1u, std::filesystem::file_size(target));
+
+    AppInstancePtr opened;
+    ASSERT_EQ(std::string(), openTake(getApp(), image, "", &opened));
+    TakeName next;
+    ASSERT_EQ(std::string(), versionUpTake(opened, &next));
+    EXPECT_EQ(3, next.version);
+    EXPECT_EQ(1u, std::filesystem::file_size(target));
+}
+
+TEST_F(TakeFixture, ScratchInstanceLeavesTheAppVariableAlone)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    const std::string image = writeImage(dir);
+    std::string error;
+    const std::string probe = "appBefore = ('app' in globals()) and app.getAppID()\n";
+    ASSERT_TRUE(NATRON_PYTHON_NAMESPACE::interpretPythonScript(probe, &error, 0)) << error;
+
+    ASSERT_EQ(std::string(), createTake(image, "", std::string()));
+
+    const std::string check = "assert (('app' in globals()) and app.getAppID()) == appBefore\n";
+    EXPECT_TRUE(NATRON_PYTHON_NAMESPACE::interpretPythonScript(check, &error, 0)) << error;
 }
 
 TEST_F(TakeFixture, TakeIsRecognisedFromItsFileNameAndImage)

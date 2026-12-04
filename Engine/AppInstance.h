@@ -595,6 +595,10 @@ public:
     virtual void showStatusMessage(const QString& /*message*/) { }
 
     std::string getAppIDString() const;
+
+    /// Whether callbacks of this instance should rebind the global `app` to it first. Headless, `app` stays the
+    /// first instance, so a scratch or secondary instance never leaves it pointing at itself.
+    bool rebindsAppVariable() const;
     const std::list<NodePtr>& getNodesBeingCreated() const;
     virtual bool isDraftRenderEnabled() const { return false; }
 

@@ -98,10 +98,10 @@ std::string createTake(PhotoCatalog& catalog, std::int64_t imageId, const std::s
 /// folder only when the name already ends in a version and ".ntpz".
 bool parseTakeProjectFile(const std::string& path, TakeName* take);
 
-/// Opens the latest version of a take of imagePath as the current project through
-/// AppInstance::loadProject, so the usual prompt for a modified project applies, and marks the
-/// opened instance (app itself, or the new window the GUI opens) as that take; the catalog app
-/// holds goes with it. An empty take is the main take. *opened receives the instance, null on
+/// Opens the latest version of a take of imagePath as the current project of app: it closes the
+/// open project through AppInstance::resetProject, so the usual prompt for a modified project
+/// applies and Cancel leaves everything as it was, then loads the take into the same window and
+/// marks it as that take; the catalog app holds goes with it. An empty take is the main take. *opened receives the instance, null on
 /// failure. Call from the main thread.
 std::string openTake(const AppInstancePtr& app, const std::string& imagePath, const std::string& take, AppInstancePtr* opened = nullptr);
 

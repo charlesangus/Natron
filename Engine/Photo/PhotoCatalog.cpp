@@ -1054,6 +1054,7 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
     std::set<std::pair<std::string, std::string>> onDisk;
     std::map<std::string, std::vector<std::string>> projectFilesByFolder;
     std::vector<std::string> listedRoots;
+    std::set<std::string> listedFolders;
     {
         Statement select(_db, (std::string("SELECT i.id, f.path, i.filename, i.missing, i.sidecar_mtime_read, i.sidecar_newer "
                                            "FROM images i JOIN folders f ON f.id = i.folder_id WHERE ")
@@ -1089,7 +1090,9 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
 
             std::vector<std::pair<std::string, std::string>> files;
             std::vector<std::pair<std::string, std::string>> projectFiles;
-            const std::string error = PhotoImport::listImageFiles(scope.path, true, &files, &projectFiles);
+            std::vector<std::string> unlisted;
+            const std::string error = PhotoImport::listImageFiles(scope.path, true, &files, &projectFiles, &listedFolders, &unlisted);
+            out.problems.insert(out.problems.end(), unlisted.begin(), unlisted.end());
             if (!error.empty()) {
                 out.problems.push_back(error);
             } else {
@@ -1174,8 +1177,8 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
     }
 
     std::vector<std::int64_t> takeChanged;
-    const std::string takeError = syncTakes(listedRoots, projectFilesByFolder, out, &takeChanged);
-    if (!takeChanged.empty()) {
+    const std::string takeError = syncTakes(listedRoots, listedFolders, projectFilesByFolder, out, &takeChanged);
+    if (takeError.empty() && !takeChanged.empty()) {
         Change change;
         change.kind = ItemKind::eImage;
         change.ids = takeChanged;
@@ -1187,7 +1190,7 @@ PhotoCatalog::rescan(const std::vector<std::string>& folders, RescanResult* resu
 }
 
 std::string
-PhotoCatalog::syncTakes(const std::vector<std::string>& listedRoots, const std::map<std::string, std::vector<std::string>>& projectFilesByFolder, RescanResult& out,
+PhotoCatalog::syncTakes(const std::vector<std::string>& listedRoots, const std::set<std::string>& listedFolders, const std::map<std::string, std::vector<std::string>>& projectFilesByFolder, RescanResult& out,
                         std::vector<std::int64_t>* changed)
 {
     struct ImageInfo {
@@ -1210,6 +1213,9 @@ PhotoCatalog::syncTakes(const std::vector<std::string>& listedRoots, const std::
                 ImageInfo info;
                 info.id = select.columnInt(0);
                 info.folder = select.columnText(1);
+                if (!listedFolders.count(info.folder)) {
+                    continue;
+                }
                 info.filename = select.columnText(2);
                 info.missing = select.columnInt(3) != 0;
                 if (seen.insert(info.id).second) {
@@ -1251,6 +1257,10 @@ PhotoCatalog::syncTakes(const std::vector<std::string>& listedRoots, const std::
         std::int64_t latestMtime;
     };
     const std::vector<TakeVersions> noTakes;
+    int added = 0;
+    int updated = 0;
+    int removed = 0;
+    std::vector<std::int64_t> staged;
 
     Transaction tx(_db);
     std::string error = tx.begin();
@@ -1297,7 +1307,7 @@ PhotoCatalog::syncTakes(const std::vector<std::string>& listedRoots, const std::
                 if (!insert.error().empty()) {
                     return "Cannot record take \"" + take.take + "\" of " + joinPath(info.folder, info.filename) + ": " + insert.error();
                 }
-                ++out.takesAdded;
+                ++added;
                 imageChanged = true;
             } else if (row->latestVersion != latest || row->latestMtime != mtime) {
                 update.reset();
@@ -1312,7 +1322,7 @@ PhotoCatalog::syncTakes(const std::vector<std::string>& listedRoots, const std::
                 if (!update.error().empty() || !dropThumbnails.error().empty()) {
                     return "Cannot update take \"" + take.take + "\" of " + joinPath(info.folder, info.filename) + ": " + (update.error().empty() ? dropThumbnails.error() : update.error());
                 }
-                ++out.takesUpdated;
+                ++updated;
                 imageChanged = true;
             }
         }
@@ -1330,14 +1340,22 @@ PhotoCatalog::syncTakes(const std::vector<std::string>& listedRoots, const std::
             if (!dropThumbnails.error().empty() || !remove.error().empty()) {
                 return "Cannot remove take \"" + row.name + "\" of " + joinPath(info.folder, info.filename) + ": " + (remove.error().empty() ? dropThumbnails.error() : remove.error());
             }
-            ++out.takesRemoved;
+            ++removed;
             imageChanged = true;
         }
         if (imageChanged) {
-            changed->push_back(info.id);
+            staged.push_back(info.id);
         }
     }
-    return tx.commit();
+    error = tx.commit();
+    if (!error.empty()) {
+        return error;
+    }
+    out.takesAdded += added;
+    out.takesUpdated += updated;
+    out.takesRemoved += removed;
+    changed->insert(changed->end(), staged.begin(), staged.end());
+    return std::string();
 }
 
 std::string
@@ -1975,7 +1993,7 @@ PhotoCatalog::imagePath(std::int64_t imageId, std::string* path)
 }
 
 std::string
-PhotoCatalog::setTakeLatestVersion(std::int64_t imageId, const std::string& takeName, int latestVersion, std::int64_t* takeId)
+PhotoCatalog::setTakeLatestVersion(std::int64_t imageId, const std::string& takeName, int latestVersion, std::int64_t* takeId, bool dropThumbnails)
 {
     if (takeId) {
         *takeId = 0;
@@ -1995,6 +2013,11 @@ PhotoCatalog::setTakeLatestVersion(std::int64_t imageId, const std::string& take
     if (!upsert.ok()) {
         return "Cannot edit the photo catalog: " + upsert.error();
     }
+    Transaction tx(_db);
+    std::string txError = tx.begin();
+    if (!txError.empty()) {
+        return txError;
+    }
     upsert.bindInt(1, imageId);
     upsert.bindText(2, takeName);
     upsert.bindInt(3, latestVersion);
@@ -2011,8 +2034,25 @@ PhotoCatalog::setTakeLatestVersion(std::int64_t imageId, const std::string& take
     if (!select.step()) {
         return select.error().empty() ? "Cannot record take \"" + takeName + "\" of image " + std::to_string(imageId) : select.error();
     }
+    const std::int64_t id = select.columnInt(0);
+    if (dropThumbnails) {
+        Statement remove(_db, "DELETE FROM thumbnails WHERE image_id = ?1 AND take_id = ?2");
+        if (!remove.ok()) {
+            return "Cannot edit the photo catalog: " + remove.error();
+        }
+        remove.bindInt(1, imageId);
+        remove.bindInt(2, id);
+        remove.step();
+        if (!remove.error().empty()) {
+            return remove.error();
+        }
+    }
+    txError = tx.commit();
+    if (!txError.empty()) {
+        return txError;
+    }
     if (takeId) {
-        *takeId = select.columnInt(0);
+        *takeId = id;
     }
     Change change;
     change.kind = ItemKind::eImage;

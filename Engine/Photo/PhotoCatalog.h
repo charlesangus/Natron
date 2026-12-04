@@ -29,6 +29,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -55,7 +56,7 @@ NATRON_NAMESPACE_ENTER
 class PhotoCatalog {
 public:
     /// Bumped whenever the schema changes; a catalog with another version is refused, not migrated.
-    static constexpr int kSchemaVersion = 1;
+    static constexpr int kSchemaVersion = 2;
 
     /// Including the dot.
     static const char* extension();
@@ -267,9 +268,10 @@ public:
 
     /// Records that the named take of an image has files up to latestVersion: adds the row, or
     /// sets latest_version of the existing one and leaves its rating, pick and label. The main
-    /// take is the row with an empty name. Notifies an eImage change of eFieldTakes for the image.
+    /// take is the row with an empty name. dropThumbnails also clears the take's cached thumbnails in the same
+    /// transaction. Notifies one eImage change of eFieldTakes for the image.
     /// *takeId, when given, receives the row's id.
-    std::string setTakeLatestVersion(std::int64_t imageId, const std::string& takeName, int latestVersion, std::int64_t* takeId = nullptr);
+    std::string setTakeLatestVersion(std::int64_t imageId, const std::string& takeName, int latestVersion, std::int64_t* takeId = nullptr, bool dropThumbnails = false);
 
     /// The id of the image whose file is at path (absolute, in the catalog's canonical folder
     /// form); 0 in *imageId, and no error, when the catalog does not hold it.
@@ -285,7 +287,7 @@ private:
     /// The take step of rescan, under the hold rescan already has: brings the take rows of the
     /// present images under listedRoots in line with projectFilesByFolder (file names found per
     /// catalog folder path). Counts into out and appends the ids of the images that changed.
-    std::string syncTakes(const std::vector<std::string>& listedRoots, const std::map<std::string, std::vector<std::string>>& projectFilesByFolder, RescanResult& out,
+    std::string syncTakes(const std::vector<std::string>& listedRoots, const std::set<std::string>& listedFolders, const std::map<std::string, std::vector<std::string>>& projectFilesByFolder, RescanResult& out,
                           std::vector<std::int64_t>* changed);
 
     /// A prepared statement that finalizes itself. The first failure is kept in error().

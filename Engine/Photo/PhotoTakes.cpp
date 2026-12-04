@@ -417,8 +417,9 @@ createTake(const std::string& imagePath, const std::string& takeName, const std:
     const fs::path filePath(file);
     QString savedPath;
     const QString dir = QString::fromStdString(filePath.parent_path().string() + "/");
-    if (!project->saveProject(dir, QString::fromStdString(filePath.filename().string()), &savedPath) || !fs::exists(filePath, ec)) {
-        return "Cannot save " + file;
+    bool exists = false;
+    if (!project->saveNewProject(dir, QString::fromStdString(filePath.filename().string()), &savedPath, &exists) || !fs::exists(filePath, ec)) {
+        return exists ? std::string(takeName.empty() ? "The image" : "The take") + " already has a project: " + file : "Cannot save " + file;
     }
     if (created) {
         *created = name;
@@ -488,15 +489,27 @@ latestOnDisk(const TakeName& take)
     return latest;
 }
 
+// A new version or take is published without replacing: *exists reports a file that was already there, or appeared
+// during the save, so the caller can pick another number or refuse.
 std::string
-writeTake(const AppInstancePtr& app, const TakeName& name)
+writeTake(const AppInstancePtr& app, const TakeName& name, bool* exists = nullptr)
 {
     namespace fs = std::filesystem;
     const fs::path file(name.format());
     const std::string dir = file.parent_path().string() + "/";
     QString savedPath;
     std::error_code ec;
-    if (!app->getProject()->saveProject(QString::fromStdString(dir), QString::fromStdString(file.filename().string()), &savedPath) || !fs::exists(file, ec)) {
+    bool taken = false;
+    const QString qdir = QString::fromStdString(dir);
+    const QString qname = QString::fromStdString(file.filename().string());
+    const bool saved = exists ? app->getProject()->saveNewProject(qdir, qname, &savedPath, &taken) : app->getProject()->saveProject(qdir, qname, &savedPath);
+    if (exists) {
+        *exists = taken;
+    }
+    if (taken) {
+        return "Cannot save " + file.string() + ": it already exists";
+    }
+    if (!saved || !fs::exists(file, ec)) {
         return "Cannot save " + file.string();
     }
     app->setCurrentTake(name);
@@ -517,11 +530,7 @@ recordTakeSaved(const AppInstancePtr& app, const TakeName& take)
     if (!error.empty() || imageId == 0) {
         return error;
     }
-    error = catalog->setTakeLatestVersion(imageId, take.take, latestOnDisk(take));
-    if (!error.empty()) {
-        return error;
-    }
-    return catalog->invalidateTakeThumbnails(imageId, take.take);
+    return catalog->setTakeLatestVersion(imageId, take.take, latestOnDisk(take), nullptr, true);
 }
 
 std::string
@@ -542,6 +551,11 @@ openTake(const AppInstancePtr& app, const std::string& imagePath, const std::str
     }
     if (name.version < 1) {
         return std::string(take.empty() ? "The image" : "The take") + " has no project beside " + imagePath;
+    }
+    // Closing first keeps the take in this window: the GUI loadProject opens another window for a non-empty project,
+    // and resetProject is where a modified project asks to be saved and can be cancelled.
+    if (!app->resetProject()) {
+        return "Opening the take was cancelled";
     }
     const AppInstancePtr result = app->loadProject(name.format());
     if (!result) {
@@ -575,15 +589,19 @@ versionUpTake(const AppInstancePtr& app, TakeName* saved)
     if (!app->getCurrentTake(&name)) {
         return "The open project is not a photo take";
     }
-    std::error_code ec;
-    do {
+    name.version = latestOnDisk(name);
+    for (;;) {
         ++name.version;
-    } while (fs::exists(name.format(), ec));
-    const std::string error = writeTake(app, name);
-    if (error.empty() && saved) {
-        *saved = name;
+        bool exists = false;
+        const std::string error = writeTake(app, name, &exists);
+        if (exists) {
+            continue;
+        }
+        if (error.empty() && saved) {
+            *saved = name;
+        }
+        return error;
     }
-    return error;
 }
 
 std::string
@@ -603,7 +621,11 @@ saveAsTake(const AppInstancePtr& app, const std::string& takeName, TakeName* sav
     }
     name.take = takeName;
     name.version = 1;
-    const std::string error = writeTake(app, name);
+    bool exists = false;
+    std::string error = writeTake(app, name, &exists);
+    if (exists) {
+        error = "The take \"" + takeName + "\" already exists";
+    }
     if (error.empty() && saved) {
         *saved = name;
     }

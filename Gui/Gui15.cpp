@@ -38,6 +38,9 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCursor>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTimer>
@@ -612,13 +615,41 @@ Gui::showNodeSettingsPanel(const NodeGuiPtr& node)
 }
 
 void
-Gui::showPanelFloating(DockablePanel* panel)
+Gui::showPanelFloating(DockablePanel* panel,
+                       const QPoint& anchorGlobalPos)
 {
     if (!panel) {
         return;
     }
     FloatingWidget* floating = panel->openFloating();
     if (floating) {
+        const bool alreadyShowing = floating->isVisible() && !floating->isMinimized();
+        if (!alreadyShowing) {
+            const QPoint anchor = anchorGlobalPos.isNull() ? QCursor::pos() : anchorGlobalPos;
+            QScreen* screen = QGuiApplication::screenAt(anchor);
+            if (!screen) {
+                screen = QGuiApplication::primaryScreen();
+            }
+            if (screen) {
+                const QRect avail = screen->availableGeometry();
+                const int gap = 24;
+                // The frame is only known once the window has been shown; until then borrow the main window's.
+                QSize frame(0, 0);
+                if (floating->isVisible()) {
+                    frame = floating->frameGeometry().size() - floating->geometry().size();
+                } else if (isVisible()) {
+                    frame = frameGeometry().size() - geometry().size();
+                }
+                const QSize outer = floating->size() + frame;
+                int x = anchor.x() + gap;
+                if (x + outer.width() > avail.right() + 1) {
+                    x = anchor.x() - gap - outer.width();
+                }
+                x = std::max(avail.left(), std::min(x, avail.right() + 1 - outer.width()));
+                int y = std::max(avail.top(), std::min(anchor.y(), avail.bottom() + 1 - outer.height()));
+                floating->move(x + frame.width() / 2, y + frame.height() - frame.width() / 2);
+            }
+        }
         if (floating->isMinimized()) {
             floating->setWindowState(floating->windowState() & ~Qt::WindowMinimized);
             floating->showNormal();

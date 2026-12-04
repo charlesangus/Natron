@@ -505,7 +505,7 @@ private:
     // the graph has keyboard focus.
     bool isNodeCreationShortcutTarget() const;
 
-    void showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode);
+    void showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode, const QPoint& globalPos = QPoint());
 
     void checkForSpliceHint();
 

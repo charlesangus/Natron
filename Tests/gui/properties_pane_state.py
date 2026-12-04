@@ -34,8 +34,9 @@ try:
     import faulthandler
 
     import NatronGui
-    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtTest import QTest
+    from PySide6.QtGui import QGuiApplication
     from PySide6.QtWidgets import QApplication, QMainWindow
 
     import guitest as gt
@@ -114,17 +115,40 @@ try:
         ok = yield ("until", lambda: main_window() is not None and main_window().isActiveWindow(), 10.0)
         require(ok, "the main window is active")
 
-    def double_click(node):
+    def double_click(node, recenter=True):
         graph = root_graph()
         require(graph is not None, "a visible node graph to double-click in")
         x, y = node.getPosition()
         w, h = node.getSize()
-        graph.resetTransform()
-        graph.centerOn(x + w / 2.0, y + h / 2.0)
+        if recenter:
+            graph.resetTransform()
+            graph.centerOn(x + w / 2.0, y + h / 2.0)
         QApplication.processEvents()
         pos = graph.mapFromScene(QPointF(x + w / 2.0, y + h / 2.0))
         QTest.mouseDClick(graph.viewport(), Qt.LeftButton, Qt.NoModifier, pos)
         QApplication.processEvents()
+        return graph.viewport().mapToGlobal(pos)
+
+    def screen_rect(point):
+        screen = QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
+        return screen.availableGeometry()
+
+    def check_placed_beside(window, click, label, expect_left=None):
+        frame = window.frameGeometry()
+        avail = screen_rect(click)
+        fits_right = click.x() + frame.width() <= avail.right() + 1
+        placed_right = frame.left() > click.x()
+        placed_left = frame.right() < click.x()
+        if fits_right:
+            check(placed_right, label + ": the window sits right of the double-click point")
+        else:
+            check(placed_left, label + ": the window sits left of the double-click point near the right screen edge")
+        if expect_left is not None:
+            check(placed_left == expect_left, label + ": the window is on the expected side")
+        check(not frame.contains(click), label + ": the window does not cover the double-click point")
+        check(avail.contains(frame), label + ": the window is within the screen")
+        check(abs(frame.top() - click.y()) <= 2 or frame.top() == avail.top() or frame.bottom() == avail.bottom(),
+              label + ": the window is aligned vertically with the click or clamped to the screen")
 
     def show_graph():
         for name in [w.objectName() for w in gt.widgets_of("TabWidget")]:
@@ -191,18 +215,20 @@ try:
         check(properties_pane_name() is None, "not in layout: the Properties tab is in no pane")
         yield from show_graph()
         yield from activate_main()
-        double_click(node)
+        click = double_click(node)
         ok = yield ("until", lambda: floating_blur_panel() is not None, POLL_TIMEOUT_S)
         check(ok, "not in layout: double-click floats Blur's panel")
         check(properties_pane_name() is None, "not in layout: the Properties tab is not re-created")
         first = floating_blur_panel()
+        yield ("sleep", SETTLE_MS)
+        check_placed_beside(first, click, "not in layout")
         gt.shot("not-in-layout.png")
         first.showMinimized()
         ok = yield ("until", lambda: first.isMinimized(), POLL_TIMEOUT_S)
         require(ok, "not in layout: the floating window can be minimised")
         yield from activate_main()
         check(first.isMinimized(), "not in layout: the minimised window stays minimised until double-clicked")
-        double_click(node)
+        double_click(node, recenter=False)
         ok = yield ("until", lambda: not first.isMinimized() and first.isVisible(), POLL_TIMEOUT_S)
         check(ok, "not in layout: a second double-click restores the minimised floating window")
         ok = yield ("until", lambda: first.isActiveWindow(), POLL_TIMEOUT_S)
@@ -211,7 +237,32 @@ try:
         check(second is not None, "not in layout: a second double-click keeps the panel floating")
         check(second is not None and second == first,
               "not in layout: the second double-click reuses the same floating window")
+        if second is not None:
+            check_placed_beside(second, click, "not in layout, restored")
         first = second = None
+
+        gt.section("not in the layout, node near the right screen edge")
+        yield from reset_panels()
+        yield from show_graph()
+        yield from activate_main()
+        edge_node = app.createNode(BLUR_ID)
+        graph = root_graph()
+        viewport = graph.viewport()
+        edge_scene = graph.mapToScene(QPoint(viewport.width() - 60, viewport.height() // 2))
+        edge_node.setPosition(edge_scene.x() - 40, edge_scene.y() - 20)
+        graph = viewport = None
+        yield ("sleep", SETTLE_MS)
+        edge_click = double_click(edge_node, recenter=False)
+        ok = yield ("until", lambda: floating_blur_panel() is not None, POLL_TIMEOUT_S)
+        check(ok, "right edge: double-click floats Blur's panel")
+        edge_window = floating_blur_panel()
+        yield ("sleep", SETTLE_MS)
+        if edge_window is not None:
+            check_placed_beside(edge_window, edge_click, "right edge")
+            edge_avail = screen_rect(edge_click)
+            check(edge_click.x() + edge_window.frameGeometry().width() > edge_avail.right() + 1,
+                  "right edge: the node is close enough to the screen edge that the window cannot fit on the right")
+        edge_window = edge_node = None
 
         yield from reset_panels()
         app.moveTab(PROPERTIES_TAB, app.getTabWidget(pane_name))

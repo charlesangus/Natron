@@ -579,7 +579,7 @@ NodeGraph::mouseReleaseEvent(QMouseEvent* e)
                 NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
 
                 if (nearbyItemCode == eNearbyItemNode || nearbyItemCode == eNearbyItemBackdropFrame) {
-                    showNodePanel(false, modCASIsShift(e), nearbyNode);
+                    showNodePanel(false, modCASIsShift(e), nearbyNode, e->globalPos());
                 }
             }
         } else if (!_imp->_selection.empty()) {

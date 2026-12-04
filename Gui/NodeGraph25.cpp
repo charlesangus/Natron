@@ -83,7 +83,7 @@ ensureSettingsPanel(NodeGui* node)
 }
 
 void
-NodeGraph::showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode)
+NodeGraph::showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode, const QPoint& globalPos)
 {
     if (!nearbyNode) {
         return;
@@ -94,7 +94,7 @@ NodeGraph::showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode)
             nearbyNode->getSettingPanel()->floatPanel();
         }
     } else if (getGui()->getPropertiesPaneState() == Gui::eNotInLayout && ensureSettingsPanel(nearbyNode)) {
-        getGui()->showPanelFloating(nearbyNode->getSettingPanel());
+        getGui()->showPanelFloating(nearbyNode->getSettingPanel(), globalPos);
     } else {
         nearbyNode->setVisibleSettingsPanel(true);
         if ( nearbyNode->getSettingPanel() ) {
@@ -195,7 +195,7 @@ NodeGraph::mouseDoubleClickEvent(QMouseEvent* e)
     NearbyItemEnum nearbyItemCode = hasItemNearbyMouse(e->pos(), &nearbyNode, &nearbyEdge);
 
     if (nearbyItemCode == eNearbyItemNode || nearbyItemCode == eNearbyItemBackdropFrame) {
-        showNodePanel(modCASIsControl(e), modCASIsShift(e), nearbyNode);
+        showNodePanel(modCASIsControl(e), modCASIsShift(e), nearbyNode, e->globalPos());
     }
 } // NodeGraph::mouseDoubleClickEvent
 

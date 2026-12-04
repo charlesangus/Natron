@@ -335,10 +335,9 @@ static const uint kOpticsTermLobes = 7;
 static const uint kOpticsTermLobeCount = 8;
 static const uint kOpticsTermLobePower = 9;
 static const uint kOpticsTermLobeAngle = 10;
-static const uint kOpticsTermLobeFaceCenter = 11;
-static const uint kOpticsTermCaGreenMagenta = 12;
-static const uint kOpticsTermCaRedBlue = 13;
-static const uint kOpticsTermWords = 14;
+static const uint kOpticsTermCaGreenMagenta = 11;
+static const uint kOpticsTermCaRedBlue = 12;
+static const uint kOpticsTermWords = 13;
 
 // x^e for an integer e up to 64 by squaring in double; any other exponent goes through float pow.
 double opticsPupilPow(double x, double e)
@@ -441,12 +440,7 @@ double opticsPupilDeltaZ(StructuredBuffer<double> buf, uint at, double stopX, do
     const double lobes = buf[at + kOpticsTermLobes];
     if (lobes != 0.0l && r > 0.0l) {
         const double count = buf[at + kOpticsTermLobeCount];
-        double angle = buf[at + kOpticsTermLobeAngle];
-        if (buf[at + kOpticsTermLobeFaceCenter] != 0.0l) {
-            double turn = 3.14159265358979323846l - angle;
-            turn -= 6.28318530717958647692l * double(floor(float((turn + 3.14159265358979323846l) / 6.28318530717958647692l)));
-            angle += (h < 1.0l ? h : 1.0l) * turn;
-        }
+        const double angle = buf[at + kOpticsTermLobeAngle];
         double cn, sn;
         double lobeCos;
         if (opticsPupilMultiple(count, cosPhi, sinPhi, cn, sn)) {

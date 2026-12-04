@@ -252,6 +252,23 @@ TEST(OpticsPupilTerms, ThreeLobesGiveThreeFoldSymmetry)
     EXPECT_GT(largest, 1e-6);
 }
 
+TEST(OpticsPupilTerms, LobePatternIsHalfATurnFromTheLobeAngle)
+{
+    const double pi = std::numbers::pi;
+    PupilTerms odd;
+    odd.lobes = 0.05;
+    odd.lobeCount = 3.;
+    odd.lobePower = 3.;
+    odd.lobeAngle = 0.4;
+    const double peak = 0.05 * std::pow(0.6, 3.);
+    EXPECT_NEAR(odd.deltaZ(0.6, odd.lobeAngle + pi, 0., 0., 1), peak, 1e-12) << "an odd count peaks on the far side of Lobe Angle";
+    EXPECT_NEAR(odd.deltaZ(0.6, odd.lobeAngle, 0., 0., 1), -peak, 1e-12);
+    PupilTerms even = odd;
+    even.lobeCount = 4.;
+    EXPECT_NEAR(even.deltaZ(0.6, even.lobeAngle, 0., 0., 1), peak, 1e-12) << "an even count is unchanged by the half turn";
+    EXPECT_NEAR(even.deltaZ(0.6, even.lobeAngle + pi, 0., 0., 1), peak, 1e-12);
+}
+
 TEST(OpticsPupilTerms, DeltaZEvaluatesEachTerm)
 {
     PupilTerms t;

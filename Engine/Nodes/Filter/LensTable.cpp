@@ -55,6 +55,14 @@ namespace LensTrace {
             return Vec3 { v.x / l, v.y / l, v.z / l };
         }
 
+        // Whether the lobes are not mirror symmetric about the field axis, so a bundle's lower half
+        // can't be had from its upper.
+        bool
+        oddPattern(const Optics::PupilTerms& t)
+        {
+            return t.lobes != 0. && std::fabs(std::sin(t.lobeCount * t.lobeAngle)) > 1e-9;
+        }
+
         // Of the 2x2 matrix a, row-major: the square root of a a^T's larger eigenvalue.
         double
         largestSingularValue(const double* a)
@@ -1368,13 +1376,13 @@ namespace LensTrace {
         k->shift = bx / rThinMm;
     }
 
-    std::shared_ptr<const LensTable>
-    LensTable::build(const Optics::Prescription& lens,
-                     const Optics::GlassCatalogue& catalogue,
-                     const LensTableParams& params,
-                     std::string* error,
-                     const std::function<bool()>& cancelled,
-                     const LensGridTracer& gridTracer)
+    std::shared_ptr<LensTable>
+    LensTable::buildTable(const Optics::Prescription& lens,
+                          const Optics::GlassCatalogue& catalogue,
+                          const LensTableParams& params,
+                          std::string* error,
+                          const std::function<bool()>& cancelled,
+                          const LensGridTracer& gridTracer)
     {
         LensTableParams p = params;
         if (p.terms.chromatic()) {
@@ -1384,7 +1392,7 @@ namespace LensTrace {
             if (error) {
                 *error = m;
             }
-            return std::shared_ptr<const LensTable>();
+            return std::shared_ptr<LensTable>();
         };
         if (lens.surfaces.size() < 2) {
             return fail("the lens has no surfaces");
@@ -1616,7 +1624,7 @@ namespace LensTrace {
             }
             // Off its axes an anamorphic lens bends the chief ray out of the plane through the axis,
             // and the bundle loses its mirror symmetry.
-            const bool symmetric = !aniso || hx == 0. || hy == 0.;
+            const bool symmetric = (!aniso || hx == 0. || hy == 0.) && !oddPattern(terms);
             const double d = S / (1. - u);
             const double zObj = zEP - d;
             // Solves the object height by secant, aiming each chief ray at the stop centre by secant
@@ -2094,6 +2102,10 @@ namespace LensTrace {
                             LensGridJob::Task t { chCopy[c].wavelength, tab->_u[iu], tab->_rho[ir] * p.fieldRadiusMm, true };
                             t.pupil = !p.terms.neutral();
                             t.channel = c;
+                            if (oddPattern(p.terms)) {
+                                t.symmetric = false;
+                                given.push_back(Given { job.tasks.size(), c, t.heightMm, 0. });
+                            }
                             job.tasks.push_back(t);
                             continue;
                         }
@@ -2103,7 +2115,7 @@ namespace LensTrace {
                             t.cosine = hx / t.heightMm;
                             t.sine = hy / t.heightMm;
                         }
-                        t.symmetric = !aniso || hx == 0. || hy == 0.;
+                        t.symmetric = (!aniso || hx == 0. || hy == 0.) && !oddPattern(p.terms);
                         t.pupil = !p.terms.neutral();
                         t.channel = c;
                         if (!t.symmetric) {
@@ -2441,6 +2453,110 @@ namespace LensTrace {
         return tab;
     }
 
+    std::shared_ptr<const LensTable>
+    LensTable::build(const Optics::Prescription& lens,
+                     const Optics::GlassCatalogue& catalogue,
+                     const LensTableParams& params,
+                     std::string* error,
+                     const std::function<bool()>& cancelled,
+                     const LensGridTracer& gridTracer)
+    {
+        const Optics::PupilTerms& terms = params.terms;
+        if (!(terms.lobes != 0.)) {
+            return buildTable(lens, catalogue, params, error, cancelled, gridTracer);
+        }
+        // The lobes sit at a fixed angle on the sensor, so the angle in a cell's own frame depends on
+        // the cell's direction, which the table's radial entries don't have. The plain table, the
+        // lobes' cosine and their sine are baked once and a lookup mixes them per cell.
+        LensTableParams plainParams = params;
+        plainParams.terms.lobes = 0.;
+        plainParams.terms.lobeAngle = 0.;
+        plainParams.terms.lobesFaceCenter = false;
+        std::shared_ptr<LensTable> tab = buildTable(lens, catalogue, plainParams, error, cancelled, gridTracer);
+        if (!tab) {
+            return nullptr;
+        }
+        std::shared_ptr<const LensTable> pattern[2];
+        for (int i = 0; i < 2; ++i) {
+            LensTableParams q = params;
+            q.terms.lobeAngle = i == 0 ? 0. : 0.5 * 3.14159265358979323846 / terms.lobeCount;
+            q.terms.lobesFaceCenter = false;
+            pattern[i] = buildTable(lens, catalogue, q, error, cancelled, gridTracer);
+            if (!pattern[i]) {
+                return nullptr;
+            }
+            if (pattern[i]->_k.size() != tab->_k.size() || pattern[i]->_meshN != tab->_meshN || pattern[i]->_u != tab->_u) {
+                if (error) {
+                    *error = "The lobe tables do not match the plain table.";
+                }
+
+                return nullptr;
+            }
+        }
+        tab->_lobeCos = pattern[0];
+        tab->_lobeSin = pattern[1];
+        tab->_p.terms = terms;
+        tab->_meshBytes += pattern[0]->_meshBytes + pattern[1]->_meshBytes;
+        tab->_meshEntries += pattern[0]->_meshEntries + pattern[1]->_meshEntries;
+
+        // The kernels' reach over every lobe orientation. A lookup lands a stop point at the plain
+        // landing plus cos(m psi) times the cosine offset plus sin(m psi) times the sine offset, so
+        // its distance from the centre is at most |plain| + hypot(|cosine offset|, |sine offset|),
+        // whatever psi and however the field direction's frame turns the mesh. A mesh holding that
+        // bound at each vertex, as a distance along x, has every landing at least as far as any
+        // orientation's, so its reach (see buildTable) bounds them all.
+        const size_t nU = tab->_u.size();
+        const size_t nR = tab->_perU;
+        const double tailShare = tab->_fieldGrid ? 0.125 : 0.25;
+        std::vector<double> entryReach(tab->_k.size(), 0.);
+        std::atomic<size_t> nextEntry(0);
+        const auto reachOf = [&]() {
+            for (size_t e = nextEntry++; e < tab->_k.size(); e = nextEntry++) {
+                const TracedKernel& k0 = tab->_k[e];
+                const std::vector<float>& mc = pattern[0]->_k[e].mesh;
+                const std::vector<float>& ms = pattern[1]->_k[e].mesh;
+                if (k0.mesh.empty() || mc.size() != k0.mesh.size() || ms.size() != k0.mesh.size() || !(tab->_rInfMm > 0.)) {
+                    continue;
+                }
+                TracedKernel bound = k0;
+                for (size_t v = 0; v + 1 < k0.mesh.size(); v += 2) {
+                    const double px = k0.mesh[v], py = k0.mesh[v + 1];
+                    if (std::isnan(px) || std::isnan(py)) {
+                        continue;
+                    }
+                    const bool hasCos = !std::isnan(mc[v]) && !std::isnan(mc[v + 1]);
+                    const bool hasSin = !std::isnan(ms[v]) && !std::isnan(ms[v + 1]);
+                    const double c = hasCos ? std::hypot(mc[v] - px, mc[v + 1] - py) : 0.;
+                    const double s = hasSin ? std::hypot(ms[v] - px, ms[v + 1] - py) : 0.;
+                    bound.mesh[v] = (float)(std::hypot(px, py) + std::hypot(c, s));
+                    bound.mesh[v + 1] = 0.f;
+                }
+                entryReach[e] = meshEnergyReach(bound, tab->_meshN, tailShare * kReachTail) / tab->_rInfMm;
+            }
+        };
+        const int nT = std::clamp((int)std::thread::hardware_concurrency(), 1, 16);
+        std::vector<std::thread> pool;
+        for (int t = 0; t < nT; ++t) {
+            pool.emplace_back(reachOf);
+        }
+        for (std::thread& t : pool) {
+            t.join();
+        }
+        for (size_t e = 0; e < tab->_k.size(); ++e) {
+            const size_t iu = (e / nR) % nU;
+            const double reach = entryReach[e];
+            if (!std::isfinite(reach)) {
+                continue;
+            }
+            tab->_absMax = std::max(tab->_absMax, reach);
+            if ((iu == 0) || (iu + 1 == nU)) {
+                tab->_relEnd = std::max(tab->_relEnd, reach / std::fabs(tab->_u[iu]));
+            }
+        }
+
+        return tab;
+    }
+
     double
     LensTable::withinImageCircle(int channel,
                                  int iu,
@@ -2706,8 +2822,106 @@ namespace LensTrace {
                       int channel,
                       KernelLookup* out) const
     {
+        lookupAtAngle(u, rho, channel, 0., out);
+    }
+
+    void
+    LensTable::lookup(double u,
+                      double x,
+                      double y,
+                      int channel,
+                      KernelLookup* out) const
+    {
+        if (!_fieldGrid) {
+            lookupAtAngle(u, std::hypot(x, y), channel, std::atan2(y, x), out);
+            return;
+        }
+        lookupPlain(u, x, y, channel, out);
+        if (!_lobeCos) {
+            return;
+        }
+        std::unique_ptr<KernelLookup> cosine(new KernelLookup());
+        std::unique_ptr<KernelLookup> sine(new KernelLookup());
+        _lobeCos->lookupPlain(u, x, y, channel, cosine.get());
+        _lobeSin->lookupPlain(u, x, y, channel, sine.get());
+        addLobes(std::hypot(x, y), std::atan2(y, x), (x < 0.) != (y < 0.), *cosine, *sine, out);
+    }
+
+    void
+    LensTable::lookupAtAngle(double u,
+                             double rho,
+                             int channel,
+                             double fieldAngle,
+                             KernelLookup* out) const
+    {
         if (_fieldGrid) {
-            lookup(u, rho, 0., channel, out);
+            lookup(u, rho * std::cos(fieldAngle), rho * std::sin(fieldAngle), channel, out);
+            return;
+        }
+        lookupPlain(u, rho, channel, out);
+        if (!_lobeCos) {
+            return;
+        }
+        std::unique_ptr<KernelLookup> cosine(new KernelLookup());
+        std::unique_ptr<KernelLookup> sine(new KernelLookup());
+        _lobeCos->lookupPlain(u, rho, channel, cosine.get());
+        _lobeSin->lookupPlain(u, rho, channel, sine.get());
+        addLobes(rho, fieldAngle, false, *cosine, *sine, out);
+    }
+
+    void
+    LensTable::addLobes(double rho,
+                        double fieldAngle,
+                        bool mirrored,
+                        const KernelLookup& cosine,
+                        const KernelLookup& sine,
+                        KernelLookup* out) const
+    {
+        if (!out->useMesh || !cosine.useMesh || !sine.useMesh) {
+            return;
+        }
+        const double m = _p.terms.lobeCount;
+        const double psi = _p.terms.lobeAngleAt(fieldAngle, std::min(rho, 1.)) - fieldAngle;
+        const double wc = std::cos(m * psi);
+        const double ws = mirrored ? -std::sin(m * psi) : std::sin(m * psi);
+        // The fitted terms (the polynomial, the shift, the ring profile) average the spot over its
+        // angle, so they do not turn with the pattern. They come from the two lobed bakes, each
+        // weighted by how close the pattern is to it, so the pattern's own radial profile is kept.
+        if (cosine.nRings == sine.nRings && cosine.nRings == out->nRings) {
+            const double cw = wc * wc;
+            const double sw = 1. - cw;
+            const auto mix = [cw, sw](double c, double s) { return cw * c + sw * s; };
+            for (int i = 0; i < 4; ++i) {
+                out->a[i] = mix(cosine.a[i], sine.a[i]);
+            }
+            out->shift = mix(cosine.shift, sine.shift);
+            out->centroid = mix(cosine.centroid, sine.centroid);
+            out->energy = mix(cosine.energy, sine.energy);
+            for (int i = 0; i < out->nRings; ++i) {
+                out->ringS[i] = mix(cosine.ringScale[i], sine.ringScale[i]);
+                out->ringW[i] = mix(cosine.ringWeight[i], sine.ringWeight[i]);
+            }
+            out->ringScale = out->ringS;
+            out->ringWeight = out->ringW;
+        }
+        const int n = 2 * out->meshSize * out->meshSize;
+        for (int i = 0; i < n; ++i) {
+            const float base = out->mesh[i];
+            if (std::isnan(base) || std::isnan(cosine.mesh[i]) || std::isnan(sine.mesh[i])) {
+                continue;
+            }
+            out->mesh[i] = (float)(base + wc * (cosine.mesh[i] - base) + ws * (sine.mesh[i] - base));
+        }
+    }
+
+    void
+    LensTable::lookupPlain(double u,
+                           double rho,
+                           int channel,
+                           KernelLookup* out) const
+    {
+        if (_fieldGrid) {
+            lookupPlain(u, rho, 0., channel, out);
             return;
         }
         channel = std::clamp(channel, 0, 2);
@@ -2732,14 +2946,14 @@ namespace LensTrace {
     }
 
     void
-    LensTable::lookup(double u,
-                      double x,
-                      double y,
-                      int channel,
-                      KernelLookup* out) const
+    LensTable::lookupPlain(double u,
+                           double x,
+                           double y,
+                           int channel,
+                           KernelLookup* out) const
     {
         if (!_fieldGrid) {
-            lookup(u, std::hypot(x, y), channel, out);
+            lookupPlain(u, std::hypot(x, y), channel, out);
             return;
         }
         channel = std::clamp(channel, 0, 2);

@@ -364,6 +364,13 @@ namespace LensTrace {
         void kernel(double u, double x, double y, int channel, TracedKernel* out) const;
         void lookup(double u, double x, double y, int channel, KernelLookup* out) const;
 
+        // lookup() for a cell whose direction from the frame centre is fieldAngle (radians, +x
+        // towards the frame edge, +y up). A table with lobes holds them fixed in the sensor's frame,
+        // so its kernels turn with the cell's direction: they come from the field direction's own
+        // frame like every lookup, and the lobes are placed in that frame here. The lookups above
+        // leave the lobes at fieldAngle 0. The same for a 2D table at (rho cos, rho sin).
+        void lookupAtAngle(double u, double rho, int channel, double fieldAngle, KernelLookup* out) const;
+
         // Whether the lens is not rotationally symmetric, and so gets a 2D field table.
         static bool anamorphic(const Optics::Prescription& lens);
         // Whether this table is the 2D grid: fieldAxis() in both x and y rather than rhoAxis().
@@ -448,6 +455,26 @@ namespace LensTrace {
 
     private:
         friend struct LensTableBuilder;
+
+        static std::shared_ptr<LensTable> buildTable(const Optics::Prescription& lens,
+                                                     const Optics::GlassCatalogue& catalogue,
+                                                     const LensTableParams& p,
+                                                     std::string* error,
+                                                     const std::function<bool()>& cancelled,
+                                                     const LensGridTracer& gridTracer);
+        // The lookups of this table alone, without the lobes.
+        void lookupPlain(double u, double rho, int channel, KernelLookup* out) const;
+        void lookupPlain(double u, double x, double y, int channel, KernelLookup* out) const;
+        // Adds the lobes to a plain lookup at field position (rho, fieldAngle), given the same lookup
+        // from the two lobe tables: the lobe terms are linear in the sensor plane's shift, so a lobe
+        // pattern at any orientation is the plain spot plus cos(m psi) times the cosine pattern's
+        // offset from it and sin(m psi) times the sine pattern's, psi being the pattern's angle in
+        // the cell's own frame. mirrored is for a lookup whose kernel was mirrored across its x axis.
+        void addLobes(double rho, double fieldAngle, bool mirrored, const KernelLookup& cosine, const KernelLookup& sine, KernelLookup* out) const;
+        // Set when the params' terms have lobes: tables built with the lobe pattern at angle 0 and at
+        // a quarter of a period, in the field direction's frame, and every other term as the plain
+        // table. The plain table's own bake has no lobes.
+        std::shared_ptr<const LensTable> _lobeCos, _lobeSin;
 
         LensTableParams _p;
         double _fNumber = 2.8, _widestF = 1., _bfd = 0., _rInfMm = 0.;

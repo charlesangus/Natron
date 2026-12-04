@@ -2643,28 +2643,122 @@ TEST_F(NativeZDefocusTest, CreativeLobesFaceTheCentreAtTheCorner)
     const double pi = 3.14159265358979323846;
     Optics::PupilTerms facing;
     facing.lobes = 0.05;
+    facing.lobeCount = 3.;
     facing.lobeAngle = 0.7;
     facing.lobesFaceCenter = true;
-    Optics::PupilTerms toCentre = facing;
-    toCentre.lobesFaceCenter = false;
-    toCentre.lobeAngle = pi;
-    Optics::PupilTerms unfaced = facing;
-    unfaced.lobesFaceCenter = false;
+    Optics::PupilTerms fixed = facing;
+    fixed.lobesFaceCenter = false;
 
-    for (const double r : { 0.3, 0.7, 1. }) {
-        for (const double phi : { 0., 1., 2.5, -2. }) {
-            EXPECT_NEAR(toCentre.deltaZ(r, phi, 1., 0., 1), facing.deltaZ(r, phi, 1., 0., 1), 1e-12) << "at the corner a lobe points at the centre, whatever Lobe Angle is";
-            EXPECT_EQ(unfaced.deltaZ(r, phi, 0., 0., 1), facing.deltaZ(r, phi, 0., 0., 1)) << "Lobe Angle holds at the centre";
-        }
+    const double period = 2. * pi / 3.;
+    for (const double field : { 0., 1., 2.5, -2., pi }) {
+        const double centre = facing.lobeAngleAt(field, 0.);
+        EXPECT_NEAR(centre, facing.lobeAngle, 1e-12) << "Lobe Angle holds at the centre";
+        EXPECT_EQ(fixed.lobeAngleAt(field, 1.), fixed.lobeAngle) << "with Lobes Face Center off the angle never turns";
+        // At the corner a lobe points back at the centre, whatever Lobe Angle is, up to a period.
+        const double corner = facing.lobeAngleAt(field, 1.);
+        const double turns = (corner - (field + pi)) / period;
+        EXPECT_NEAR(turns, std::round(turns), 1e-9) << "at the corner a lobe points at the centre";
+        const double half = facing.lobeAngleAt(field, 0.5);
+        const double wanted = 0.5 * (centre + corner);
+        EXPECT_NEAR(half, wanted, 1e-9) << "the angle blends linearly with field radius";
     }
 
     const DenseKernel cornerFacing = creativeKernel(facing, false, 1, 8, 0);
-    Optics::PupilTerms fixed = facing;
-    fixed.lobesFaceCenter = false;
     const DenseKernel cornerFixed = creativeKernel(fixed, false, 1, 8, 0);
     ASSERT_FALSE(cornerFacing.empty());
     EXPECT_GT(kernelDistance(cornerFacing, cornerFixed), 5e-2) << "the corner cell's lobes turn";
     EXPECT_LT(kernelDistance(creativeKernel(facing, false, 1, 0, 0), creativeKernel(fixed, false, 1, 0, 0)), 1e-6) << "the centre cell's do not";
+}
+
+TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
+{
+    const double pi = 3.14159265358979323846;
+    Optics::Prescription lens;
+    std::string error;
+    ASSERT_TRUE(Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    ASSERT_FALSE(catalogue.glasses().empty()) << catalogueError;
+
+    LensTrace::LensTableParams p;
+    p.focalLengthMm = 50.;
+    p.fNumber = 1.4;
+    p.focusDistanceMm = 400.;
+    p.fieldRadiusMm = 21.6;
+    p.colour = false;
+    p.quality = LensTrace::LensTableQuality::Draft;
+    p.terms.lobes = 0.8;
+    p.terms.lobeCount = 3.;
+    p.terms.lobePower = 3.;
+    std::string buildError;
+    const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
+    ASSERT_TRUE(table != nullptr) << buildError;
+
+    LensAberrationParams params;
+    params.perCell = true;
+    params.cellSize = kLensCellSize;
+    params.coverage = 1.;
+    const RectI format(0, 0, 641, 361);
+    const LensAberration cells(params, format, 1., 1., 1.);
+    TracedLensSettings settings {};
+    const BokehShapeParams shape {};
+    BokehRunCache cache;
+
+    // The light is the pixel at the centre of the frame: the format is odd-sized so that the centre
+    // cell's own centre is that pixel's. A pixel (x, y) from the light is gathered through the kernel
+    // of the cell the renderer puts that pixel in, and reads the kernel at the offset (x, y).
+    const int half = 70, side = 2 * half + 1;
+    const int lightX = 320, lightY = 180;
+    ASSERT_EQ(0, cells.cellColumn(lightX));
+    ASSERT_EQ(0, cells.cellRow(lightY));
+    std::vector<double> image(side * side, 0.);
+    double peak = 0.;
+    const double cell = kLensCellSize;
+    for (int y = -half; y <= half; ++y) {
+        for (int x = -half; x <= half; ++x) {
+            const int i = cells.cellColumn(lightX + x), j = cells.cellRow(lightY + y);
+            const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, 0.95, 40.85, 40.85, 43., 43., 60, 60, 0, i, j);
+            ASSERT_TRUE(bool(runs));
+            double v = 0.;
+            for (const BokehRun& run : *runs) {
+                if (run.dy == y && x >= run.dx0 && x < run.dx0 + run.length) {
+                    v += run.weight;
+                }
+            }
+            image[(y + half) * side + x + half] = v;
+            peak = std::max(peak, v);
+        }
+    }
+    ASSERT_GT(peak, 0.);
+
+    const auto at = [&](double x, double y) {
+        const int ix = (int)std::floor(x), iy = (int)std::floor(y);
+        const double fx = x - ix, fy = y - iy;
+        const auto g = [&](int a, int b) {
+            a += half;
+            b += half;
+            return (a < 0 || b < 0 || a >= side || b >= side) ? 0. : image[b * side + a];
+        };
+        return (1. - fy) * ((1. - fx) * g(ix, iy) + fx * g(ix + 1, iy)) + fy * ((1. - fx) * g(ix, iy + 1) + fx * g(ix + 1, iy + 1));
+    };
+    const auto rim = [&](double degrees) {
+        const double a = degrees * pi / 180.;
+        double last = 0.;
+        for (double r = 0.; r < half - 1; r += 0.1) {
+            if (at(r * std::cos(a), r * std::sin(a)) > 0.1 * peak) {
+                last = r;
+            }
+        }
+        return last;
+    };
+    double threeFold = 0., sixty = 0.;
+    for (int d = 0; d < 360; d += 5) {
+        threeFold = std::max(threeFold, std::fabs(rim(d) - rim(d + 120)));
+        sixty = std::max(sixty, std::fabs(rim(d) - rim(d + 60)));
+    }
+    EXPECT_GT(rim(0.), 3. * cell) << "the disc is at least three cells across";
+    EXPECT_LT(threeFold, 2.5) << "the rim repeats every 120 degrees";
+    EXPECT_GT(sixty, 2. * threeFold + 1.) << "and is not the same 60 degrees on";
 }
 
 TEST_F(NativeZDefocusTest, CreativeFlipInternalsIsTheKernelTurnedHalfAround)

@@ -31,6 +31,7 @@
 
 NATRON_NAMESPACE_USING
 using namespace Natron::Optics;
+using Natron::LensTrace::KernelLookup;
 using Natron::LensTrace::LensGridJob;
 using Natron::LensTrace::LensGridPoint;
 using Natron::LensTrace::LensTable;
@@ -53,6 +54,8 @@ const double kMinIoU = 0.98;
 const double kRingTolerance = 1e-3;
 // Of the kernel's radius.
 const double kShiftTolerance = 0.01;
+// Of the larger mesh's extent: a ray on an edge moves the vertices around it by a fraction of a cell.
+const double kLobeMeshTolerance = 0.02;
 const int kIoUGrid = 160;
 // Rays a side of the bake's grid (LensTable.cpp kCoarseGrid).
 const int kBakeGrid = 56;
@@ -145,6 +148,25 @@ oneRayWeight(const TracedKernel& k, int ring, int rings, double* passing)
     }
 
     return w / n;
+}
+
+// The mesh vertices of two lookups, as a share of the larger mesh's extent. A vertex that is not
+// a number in either lookup is the lookup's own gap and is left out.
+double
+meshDifference(const KernelLookup& a,
+               const KernelLookup& b)
+{
+    double worst = 0., extent = 1e-12;
+    const int n = 2 * a.meshSize * a.meshSize;
+    for (int i = 0; i < n; ++i) {
+        if (std::isnan(a.mesh[i]) || std::isnan(b.mesh[i])) {
+            continue;
+        }
+        extent = std::max(extent, (double)std::fabs(a.mesh[i]));
+        worst = std::max(worst, (double)std::fabs(a.mesh[i] - b.mesh[i]));
+    }
+
+    return worst / extent;
 }
 
 } // namespace
@@ -419,6 +441,39 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
             }
         }
         std::cout << c.name << ": worst IoU " << worstIoU << ", ring " << worstRing << ", shift " << worstShift << " of the radius" << std::endl;
+
+        if (c.terms.lobes != 0.) {
+            // The lobes' tables are baked from the device's rays too, and a lookup mixes them by the
+            // cell's field angle, so the mixed lookups have to agree at several angles.
+            const double angles[] = { 0., 0.7, 2.1 };
+            const double rhos[] = { 0.5, 1. };
+            double worstMesh = 0., worstLobeShift = 0.;
+            for (double u : cpu->uAxis()) {
+                for (double rho : rhos) {
+                    for (double angle : angles) {
+                        for (int ch = 0; ch < 3; ++ch) {
+                            std::unique_ptr<KernelLookup> a(new KernelLookup()), b(new KernelLookup());
+                            cpu->lookupAtAngle(u, rho, ch, angle, a.get());
+                            gpu->lookupAtAngle(u, rho, ch, angle, b.get());
+                            const std::string where = std::string(c.name) + " lookupAtAngle u " + std::to_string(u) + " rho " + std::to_string(rho) + " angle " + std::to_string(angle) + " channel " + std::to_string(ch);
+                            ASSERT_EQ(a->useMesh, b->useMesh) << where;
+                            if (!a->useMesh) {
+                                continue;
+                            }
+                            ASSERT_EQ(a->meshSize, b->meshSize) << where;
+                            const double mesh = meshDifference(*a, *b);
+                            worstMesh = std::max(worstMesh, mesh);
+                            EXPECT_LE(mesh, kLobeMeshTolerance) << where;
+                            const double radius = std::max(std::hypot(a->a[0], a->a[2]), std::hypot(a->a[1], a->a[3]));
+                            const double shift = std::fabs(a->shift - b->shift) / std::max(radius, 1e-12);
+                            worstLobeShift = std::max(worstLobeShift, shift);
+                            EXPECT_LE(shift, kShiftTolerance) << where;
+                        }
+                    }
+                }
+            }
+            std::cout << c.name << ": lookupAtAngle worst mesh " << worstMesh << " of its extent, shift " << worstLobeShift << " of the radius" << std::endl;
+        }
     }
 #endif
 }

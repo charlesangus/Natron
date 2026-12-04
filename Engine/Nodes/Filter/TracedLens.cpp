@@ -631,7 +631,7 @@ tracedKernelRuns(const LensTrace::LensTable& table,
         if (table.fieldGrid()) {
             table.lookup(key.u, coverage * key.traced.fieldX, coverage * key.traced.fieldY, key.channel, lookup.get());
         } else {
-            table.lookup(key.u, key.rho, key.channel, lookup.get());
+            table.lookupAtAngle(key.u, key.rho, key.channel, std::atan2(key.traced.fieldY, key.traced.fieldX), lookup.get());
         }
         for (double& a : lookup->a) {
             a *= key.stopScale;
@@ -928,7 +928,7 @@ tracedPreviewKernels(const Optics::Prescription& lens,
             if (table->fieldGrid()) {
                 table->lookup(1., traced.fieldX, traced.fieldY, channel, lookup.get());
             } else {
-                table->lookup(1., field, channel, lookup.get());
+                table->lookupAtAngle(1., field, channel, std::atan2(traced.fieldY, traced.fieldX), lookup.get());
             }
             for (double& a : lookup->a) {
                 a *= stopScale;

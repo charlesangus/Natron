@@ -42,13 +42,16 @@ namespace Optics {
         // z sin(2 pi n r^2).
         double zonalRipple = 0.;
         double rippleRings = 3.;
-        // l r^q cos(m (phi - theta)), theta in radians.
+        // l r^q cos(m (phi - theta - pi)), theta in radians: theta is the direction of a visible
+        // corner behind focus. deltaZ() takes phi, and so theta, from the field direction;
+        // lobeAngleAt() gives the sensor-frame theta the lobes are meant to have.
         double lobes = 0.;
         double lobeCount = 3.;
         double lobePower = 3.;
         double lobeAngle = 0.;
-        // Turns lobeAngle towards the direction of the frame centre as the field radius grows: a lobe
-        // points at the centre at the corner, and lobeAngle holds at the centre.
+        // Turns the sensor-frame lobeAngle by the shortest turn that points a lobe at the frame
+        // centre, by the field radius: lobeAngle holds at the centre, a lobe points at the centre at
+        // the corner. It acts in lobeAngleAt(), not in deltaZ().
         bool lobesFaceCenter = false;
         // Green's offset from the red and blue pair, and red's from blue's, split evenly.
         double caGreenMagenta = 0.;
@@ -72,6 +75,11 @@ namespace Optics {
 
         // Whether a channel's focus offset differs from the others'.
         bool chromatic() const { return caGreenMagenta != 0. || caRedBlue != 0.; }
+
+        // The lobes' angle in the sensor's frame (radians, from +x) at the field position of direction
+        // fieldAngle and radius h (1 at the frame corner): lobeAngle, turned towards the direction of
+        // the frame centre when lobesFaceCenter is set.
+        double lobeAngleAt(double fieldAngle, double h) const;
 
         // Sensor travel in mm for a ray through pupil (r, phi) from field position (hx, hy); channel is
         // 0 red, 1 green, 2 blue.

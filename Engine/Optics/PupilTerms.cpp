@@ -51,14 +51,10 @@ namespace Optics {
             dz += zonalRipple * std::sin(2. * 3.14159265358979323846 * rippleRings * r * r);
         }
         if (lobes != 0.) {
-            double angle = lobeAngle;
-            if (lobesFaceCenter) {
-                const double pi = 3.14159265358979323846;
-                double turn = pi - angle;
-                turn -= 2. * pi * std::floor((turn + pi) / (2. * pi));
-                angle += std::min(h, 1.) * turn;
-            }
-            dz += lobes * std::pow(r, lobePower) * std::cos(lobeCount * (phi - angle));
+            // The wavefront's high lobes are the pupil's far side; the half turn puts the visible
+            // corners of a defocused highlight behind focus at lobeAngle. For odd counts it is a
+            // sign flip, for even counts it changes nothing.
+            dz += lobes * std::pow(r, lobePower) * std::cos(lobeCount * (phi - lobeAngle - 3.14159265358979323846));
         }
         if (channel == 1) {
             dz += caGreenMagenta;
@@ -69,6 +65,21 @@ namespace Optics {
         }
 
         return dz;
+    }
+
+    double
+    PupilTerms::lobeAngleAt(double fieldAngle,
+                            double h) const
+    {
+        if (!lobesFaceCenter || !(lobeCount > 0.)) {
+            return lobeAngle;
+        }
+        const double pi = 3.14159265358979323846;
+        const double period = 2. * pi / lobeCount;
+        double turn = fieldAngle + pi - lobeAngle;
+        turn -= period * std::floor(turn / period + 0.5);
+
+        return lobeAngle + std::clamp(h, 0., 1.) * turn;
     }
 
     double

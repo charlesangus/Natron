@@ -104,9 +104,14 @@ Look apply to a traced lens only; the group is disabled under Procedural and the
 - `lobes` (Lobes), in mm at the iris edge, with `lobeCount` (Lobe Count, 3 to 8, default 3),
   `lobePower` (Lobe Power, 1 to 8, default 3) and `lobeAngle` (Lobe Angle, degrees, default 0):
   rounded many-cornered discs that flip through the focus. A high power keeps the corners at the
-  rim. `lobeAngle` turns them from the direction away from the centre, and `lobesFaceCenter` turns
-  them towards the frame's centre as the distance from it grows, from `lobeAngle` at the centre
-  to one lobe pointing at the centre at the corner.
+  rim. The lobes sit at the same angle on every highlight in the frame: `lobeAngle` turns
+  them counterclockwise as the image is shown, 0 to the right; at 0 a highlight with three lobes
+  has a corner pointing right and a flat side facing left, behind the focus plane. With an even
+  count the corners swap with the flat sides in front of the focus plane, as they do on a real lens. `lobesFaceCenter` turns the angle
+  towards the frame's centre as the distance from it grows, from `lobeAngle` at the centre to, at
+  the corner, a three-lobed highlight with a corner pointing at the centre and a flat side
+  facing away from it. Lobes bake three spot tables instead of one, so a lens with lobes takes several times
+  as long to trace and about three times the memory.
 - `caGreenMagenta` (CA Green Magenta), in mm: axial colour, green's focus offset from the red and
   blue pair. Rims turn green on one side of the focus and magenta on the other.
 - `caRedBlue` (CA Red Blue), in mm: red's focus offset from blue's. A colour offset traces red,
@@ -286,8 +291,8 @@ catalogue disperses as those two numbers give.
 | `lobes` | Lobes | 0 | Traced lenses: many-cornered discs, mm at the iris edge |
 | `lobeCount` | Lobe Count | 3 | Traced lenses: how many corners Lobes makes, 3 to 8 |
 | `lobePower` | Lobe Power | 3 | Traced lenses: how Lobes grows towards the rim, 1 to 8 |
-| `lobeAngle` | Lobe Angle | 0 | Traced lenses: turns the lobes, degrees from the direction away from the centre |
-| `lobesFaceCenter` | Lobes Face Center | off | Traced lenses: turns the lobes towards the frame's centre with the distance from it |
+| `lobeAngle` | Lobe Angle | 0 | Traced lenses: turns the lobes in the image, degrees counterclockwise, 0 to the right |
+| `lobesFaceCenter` | Lobes Face Center | off | Traced lenses: turns the lobes' angle towards the frame's centre with the distance from it |
 | `caGreenMagenta` | CA Green Magenta | 0 | Traced lenses: axial colour, green's focus offset from red and blue, mm |
 | `caRedBlue` | CA Red Blue | 0 | Traced lenses: axial colour, red's focus offset from blue's, mm |
 | `flipInternals` | Flip Internals | off | Traced lenses: turns each kernel half a turn about its centre |

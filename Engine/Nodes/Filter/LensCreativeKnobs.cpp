@@ -285,10 +285,10 @@ LensCreativeKnobs::addKnobs(KnobHolder* holder,
     _lobePower = addTerm(holder, group, kLensCreativeLobePower, EffectInstance::tr("Lobe Power"),
                          EffectInstance::tr("How Lobes grows towards the rim: high keeps the corners at the rim."), 1., 8., 1., 8., 3.);
     _lobeAngle = addTerm(holder, group, kLensCreativeLobeAngle, EffectInstance::tr("Lobe Angle"),
-                         EffectInstance::tr("Turns the lobes, in degrees from the direction away from the centre."), -180., 180., -DBL_MAX, DBL_MAX, 0.);
+                         EffectInstance::tr("Turns the lobes in the image, in degrees counterclockwise as the image is shown, 0 to the right. Every highlight in the frame is turned alike. At 0, behind the focus plane, a highlight with three lobes has a corner pointing right and a flat side facing left. With an even count the corners swap with the flat sides in front of the focus plane."), -180., 180., -DBL_MAX, DBL_MAX, 0.);
     _lobesFaceCenter = addToggle(holder, group, kLensCreativeLobesFaceCenter, EffectInstance::tr("Lobes Face Center"),
-                                 EffectInstance::tr("Turns the lobes towards the frame's centre as the distance from it grows, from Lobe Angle at the "
-                                                    "centre to one lobe pointing at the centre at the corner."));
+                                 EffectInstance::tr("Turns the lobes' angle towards the frame's centre as the distance from it grows, from Lobe Angle at the "
+                                                    "centre to, at the corner, a highlight with three lobes having a corner pointing at the centre and a flat side facing away from it."));
     _caGreenMagenta = addMillimetres(holder, group, kLensCreativeCaGreenMagenta, EffectInstance::tr("CA Green Magenta"),
                                      EffectInstance::tr("Axial colour: green's focus offset from the red and blue pair, in mm. Rims turn green on one side of the focus and magenta on the other."));
     _caRedBlue = addMillimetres(holder, group, kLensCreativeCaRedBlue, EffectInstance::tr("CA Red Blue"),

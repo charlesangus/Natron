@@ -21,7 +21,7 @@ namespace {
     using Natron::LensTrace::LensGridPoint;
 
     // Must match lenstable.slang and opticsTrace.slang.
-    constexpr uint32_t kHeaderWords = 23;
+    constexpr uint32_t kHeaderWords = 22;
     constexpr uint32_t kSurfaceWords = 10;
     constexpr uint32_t kTaskWords = 16;
     constexpr uint32_t kSolvedWords = 12;
@@ -81,7 +81,7 @@ namespace {
         words[7] = job.reach;
         const Natron::Optics::PupilTerms& t = job.terms;
         const double terms[] = { job.fieldRadiusMm, t.impression, t.impressionPower, t.coma, t.astigmatism, t.fieldCurvature, t.zonalRipple,
-                                 t.rippleRings, t.lobes, t.lobeCount, t.lobePower, t.lobeAngle, t.lobesFaceCenter ? 1. : 0., t.caGreenMagenta, t.caRedBlue };
+                                 t.rippleRings, t.lobes, t.lobeCount, t.lobePower, t.lobeAngle + 3.14159265358979323846, t.caGreenMagenta, t.caRedBlue };
         static_assert(sizeof(terms) / sizeof(double) == kHeaderWords - 8, "the header's terms follow lenstable.slang's kHeader slots");
         std::copy(std::begin(terms), std::end(terms), words.begin() + 8);
         for (std::size_t i = 0; i < job.surfaces.size(); ++i) {

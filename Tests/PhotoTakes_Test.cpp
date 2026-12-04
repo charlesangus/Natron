@@ -440,12 +440,12 @@ TEST_F(TakeFixture, ScratchInstanceLeavesTheAppVariableAlone)
     const std::string image = writeImage(dir);
     std::string error;
     const std::string probe = "appBefore = ('app' in globals()) and app.getAppID()\n";
-    ASSERT_TRUE(NATRON_PYTHON_NAMESPACE::interpretPythonScript(probe, &error, 0)) << error;
+    ASSERT_TRUE(interpretPythonScript(probe, &error, 0)) << error;
 
     ASSERT_EQ(std::string(), createTake(image, "", std::string()));
 
     const std::string check = "assert (('app' in globals()) and app.getAppID()) == appBefore\n";
-    EXPECT_TRUE(NATRON_PYTHON_NAMESPACE::interpretPythonScript(check, &error, 0)) << error;
+    EXPECT_TRUE(interpretPythonScript(check, &error, 0)) << error;
 }
 
 TEST_F(TakeFixture, TakeIsRecognisedFromItsFileNameAndImage)

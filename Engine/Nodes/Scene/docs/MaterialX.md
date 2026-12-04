@@ -111,7 +111,90 @@ added.
 
 ### Cycles
 
-Coverage is listed here as the Cycles backend is added.
+Cycles materials are translated to Cycles shader nodes, built by the Cycles delegate
+as they are. A material renders in the viewer's Cycles renderer and in USDRender
+the same way.
+
+**Translated**
+
+- **Surfaces:** `standard_surface`, `open_pbr_surface`, `gltf_pbr`, `UsdPreviewSurface`
+  and `disney_principled` map to Cycles' Principled BSDF. Other surface shaders are
+  built from their parts (the closures below).
+- **Closures:** the BSDF, EDF and VDF nodes the standard library defines that Cycles has a
+  node for: diffuse (Burley, Oren-Nayar, translucent), dielectric, conductor, generalized
+  Schlick, sheen, subsurface, layering, mixing and adding, scaling by a weight or colour,
+  uniform emission, absorption and anisotropic volumes, and `surface`, `surface_unlit`,
+  `volume` and `displacement`.
+- **Maths and logic:** arithmetic, rounding, trigonometry, clamp and smoothstep, vector
+  operations, 2D and 3D rotation, transforms by a constant matrix, comparisons, `switch`,
+  and `and`, `or` and `not`.
+- **Colour:** extract, combine, convert, mix, remap, luminance, RGB and HSV conversion,
+  premultiply, the blend operators (burn, dodge, screen, difference, plus, minus, over,
+  in, out, mask, matte, inside, outside) and `blackbody`.
+- **Geometry and textures:** position, normal, tangent, bitangent, texcoord, view direction,
+  `geompropvalue`, `geomcolor`, `image`, `normalmap`, `bump`,
+  ramps and splits, `frame` and `time`.
+- **Nodegraph implementations:** a node the library implements as a nodegraph is expanded
+  into the nodes above, so the nodes of the standard library not listed under
+  Not translated work wherever their parts do.
+
+**True displacement.** A material with a displacement terminal gets the per-material
+displacement method `true`, unless the material sets `cycles:displacement_method`
+itself. On a subdivided mesh that moves the geometry; on a mesh that is not subdivided
+Cycles has nothing to move, and the displacement only tilts the shading as a bump does. A
+`displacement` node is a height about a midlevel of 0, as MaterialX has no midlevel.
+
+**Not translated.** These nodes have no Cycles mapping, so a material using one falls back
+to magenta (see Magenta fallback). The list is the one in
+`Tests/fixtures/mtlx/coverage-cycles.json`.
+
+- Cycles has no convolution in shaders: `ND_blur_color3`, `ND_blur_color4`, `ND_blur_float`, `ND_blur_vector2`, `ND_blur_vector3`, `ND_blur_vector4`, `ND_heighttonormal_vector3`.
+- OSL-only closure; Cycles takes no OSL shader nodes from MaterialX: `ND_osl_set_ci`.
+- Builds a material node; shader-typed values have no mapping and terminals are routed by the core: `ND_lama_surface`.
+- Built on ND_layer_vdf: no Cycles node layers volume closures: `ND_lama_dielectric`, `ND_lama_generalized_schlick`.
+- Light shaders are not material nodes; Hydra lights are separate prims: `ND_directional_light`, `ND_light`, `ND_point_light`, `ND_spot_light`.
+- Matrices have no Cycles socket: `ND_add_matrix33`, `ND_add_matrix33FA`, `ND_add_matrix44`, `ND_add_matrix44FA`, `ND_creatematrix_vector3_matrix33`, `ND_creatematrix_vector3_matrix44`, `ND_creatematrix_vector4_matrix44`, `ND_determinant_matrix33`, `ND_determinant_matrix44`, `ND_divide_matrix33`, `ND_divide_matrix44`, `ND_dot_matrix33`, `ND_dot_matrix44`, `ND_extract_matrix33`, `ND_extract_matrix44`, `ND_ifequal_matrix33`, `ND_ifequal_matrix33B`, `ND_ifequal_matrix33I`, `ND_ifequal_matrix44`, `ND_ifequal_matrix44B`, `ND_ifequal_matrix44I`, `ND_ifgreater_matrix33`, `ND_ifgreater_matrix33I`, `ND_ifgreater_matrix44`, `ND_ifgreater_matrix44I`, `ND_ifgreatereq_matrix33`, `ND_ifgreatereq_matrix33I`, `ND_ifgreatereq_matrix44`, `ND_ifgreatereq_matrix44I`, `ND_invertmatrix_matrix33`, `ND_invertmatrix_matrix44`, `ND_multiply_matrix33`, `ND_multiply_matrix44`, `ND_subtract_matrix33`, `ND_subtract_matrix33FA`, `ND_subtract_matrix44`, `ND_subtract_matrix44FA`, `ND_switch_matrix33`, `ND_switch_matrix33I`, `ND_switch_matrix44`, `ND_switch_matrix44I`, `ND_transpose_matrix33`, `ND_transpose_matrix44`.
+- No Cycles emission node takes a cone or measured distribution: `ND_conical_edf`, `ND_measured_edf`.
+- No Cycles node layers volume closures: `ND_layer_vdf`.
+- No Cycles node maps the Chiang and Deon hair models: `ND_chiang_hair_absorption_from_color`, `ND_chiang_hair_bsdf`, `ND_chiang_hair_roughness`, `ND_deon_hair_absorption_from_melanin`.
+- Shader-typed values have no mapping; terminals are routed by the core: `ND_dot_lightshader`, `ND_surfacematerial`, `ND_volumematerial`.
+- String and filename values have no Cycles socket: `ND_UsdPrimvarReader_filename`, `ND_UsdPrimvarReader_string`, `ND_constant_filename`, `ND_constant_string`, `ND_dot_filename`, `ND_dot_string`, `ND_geompropvalueuniform_filename`, `ND_geompropvalueuniform_string`.
+- Procedurals, which come in a later milestone, M444 - Cycles MaterialX Procedurals: `ND_cellnoise2d_float`, `ND_cellnoise3d_float`, `ND_flake2d`, `ND_flake3d`, `ND_fractal2d_color3`, `ND_fractal2d_color3FA`, `ND_fractal2d_color4`, `ND_fractal2d_color4FA`, `ND_fractal2d_float`, `ND_fractal2d_vector2`, `ND_fractal2d_vector2FA`, `ND_fractal2d_vector3`, `ND_fractal2d_vector3FA`, `ND_fractal2d_vector4`, `ND_fractal2d_vector4FA`, `ND_fractal3d_color3`, `ND_fractal3d_color3FA`, `ND_fractal3d_color4`, `ND_fractal3d_color4FA`, `ND_fractal3d_float`, `ND_fractal3d_vector2`, `ND_fractal3d_vector2FA`, `ND_fractal3d_vector3`, `ND_fractal3d_vector3FA`, `ND_fractal3d_vector4`, `ND_fractal3d_vector4FA`, `ND_hextiledimage_color3`, `ND_hextiledimage_color4`, `ND_hextilednormalmap_vector3`, `ND_noise2d_color3`, `ND_noise2d_color3FA`, `ND_noise2d_color4`, `ND_noise2d_color4FA`, `ND_noise2d_float`, `ND_noise2d_vector2`, `ND_noise2d_vector2FA`, `ND_noise2d_vector3`, `ND_noise2d_vector3FA`, `ND_noise2d_vector4`, `ND_noise2d_vector4FA`, `ND_noise3d_color3`, `ND_noise3d_color3FA`, `ND_noise3d_color4`, `ND_noise3d_color4FA`, `ND_noise3d_float`, `ND_noise3d_vector2`, `ND_noise3d_vector2FA`, `ND_noise3d_vector3`, `ND_noise3d_vector3FA`, `ND_noise3d_vector4`, `ND_noise3d_vector4FA`, `ND_randomcolor_float`, `ND_randomcolor_integer`, `ND_randomfloat_float`, `ND_randomfloat_integer`, `ND_unifiednoise2d_float`, `ND_unifiednoise3d_float`, `ND_worleynoise2d_float`, `ND_worleynoise2d_vector2`, `ND_worleynoise2d_vector3`, `ND_worleynoise3d_float`, `ND_worleynoise3d_vector2`, `ND_worleynoise3d_vector3`.
+
+**Differences that stay.** These differ from MaterialX in a translated material, and are known:
+
+- `ND_blackbody`: Cycles' blackbody node is normalised, so the intensity is approximate.
+- `splitlr` and `splittb`: MaterialX anti-aliases the split edge with a screen-space
+  derivative. Cycles has no derivatives, so the edge is a hard step.
+- `matte` on color4: differs by 0.034 in one channel at one pixel in the parity check,
+  although it uses MaterialX's formula; the cause is not identified.
+
+**Approximated inputs.** Every input below is read by Cycles' Principled BSDF in some
+other way than the surface shader defines it. Set away from its default it gets the
+approximation note (see Approximations).
+
+- *standard_surface*: `transmission_color`, `subsurface_color` (Cycles tints with
+  `base_color`, so it is mixed toward these by the weight); `transmission_depth`,
+  `transmission_scatter`, `transmission_scatter_anisotropy` (no volume absorption or
+  scattering in the Principled BSDF); `transmission_dispersion`,
+  `transmission_extra_roughness`, `coat_anisotropy`, `coat_rotation` (dropped);
+  `coat_affect_color`, `coat_affect_roughness` (Cycles darkens and saturates under the coat
+  by its own model).
+- *open_pbr_surface*: the transmission and subsurface colour, depth, scatter and dispersion
+  inputs as for standard_surface; `specular_roughness_anisotropy` (a different stretch
+  curve); `fuzz_weight`, `fuzz_color`, `fuzz_roughness` (modelled as sheen);
+  `coat_roughness_anisotropy`, `coat_darkening` and `geometry_coat_tangent` (dropped);
+  `thin_film_weight` (scales the thickness, which only approximates a partial film).
+- *UsdPreviewSurface*: `useSpecularWorkflow` and `specularColor` (the workflow turns
+  metallic off and the colour tints the IOR-derived reflectance instead of setting it);
+  `opacityMode`, `displacement` and `occlusion` (dropped; displacement is a separate
+  terminal and Cycles computes its own occlusion).
+- *gltf_pbr*: `occlusion`, `thickness`, `attenuation_distance`, `attenuation_color` and
+  `dispersion` (dropped); `iridescence` (scales the thin film thickness); `sheen_color`
+  (glTF's sheen model differs).
+- *disney_principled*: `clearcoat` (a different lobe), `clearcoatGloss` (one minus it),
+  `subsurface` (a diffuse blend there, a scattering model in Cycles) and
+  `subsurfaceDistance`.
 
 ### MoonRay
 

@@ -142,6 +142,10 @@ namespace LensTrace {
         double a[4] = { 1., 0., 0., 1. };
         // Centre offset along the tangential axis, relative like a.
         double shift = 0.;
+        // Where a stop point's ray crosses the first surface, in that surface's semi-diameters, by
+        // least squares over the rays that get through: (centre x, centre y, then the matrix
+        // row by row) of (x', y') = centre + M (x, y). A front filter is read here.
+        double front[6] = { 0., 0., 0., 0., 0., 0. };
         // Centre of the clipped, profiled outline, in stop coordinates along x.
         double centroid = 0.;
         // What the other rims cut out of the stop.
@@ -175,6 +179,8 @@ namespace LensTrace {
     struct KernelLookup {
         double a[4];
         double shift;
+        // As TracedKernel::front, blended and turned with the entry's frame.
+        double front[6];
         double centroid;
         double energy;
         RimOutline rim;
@@ -323,8 +329,9 @@ namespace LensTrace {
         double halfX = 0.;
         double halfY = 0.;
         // Per ray: the stop crossing in stop radii, the sensor hit minus the chief ray's (mm), the
-        // surfaces whose rims it crossed outside, and whether it got through at all.
-        std::vector<double> stopX, stopY, hitX, hitY;
+        // surfaces whose rims it crossed outside, and whether it got through at all, and where it
+        // crossed the first surface in that surface's semi-diameters.
+        std::vector<double> stopX, stopY, hitX, hitY, frontX, frontY;
         std::vector<std::uint64_t> blocked;
         std::vector<unsigned char> valid;
     };

@@ -79,6 +79,9 @@ namespace LensTrace {
             // Stop crossing in stop radii.
             double stopX = 0.;
             double stopY = 0.;
+            // First-surface crossing in that surface's semi-diameters.
+            double frontX = 0.;
+            double frontY = 0.;
             std::uint64_t blocked = 0;
         };
 
@@ -117,7 +120,12 @@ namespace LensTrace {
                 }
                 hit->stopX = r.stopX;
                 hit->stopY = r.stopY;
+                hit->frontX = r.frontX;
+                hit->frontY = r.frontY;
                 if (turned()) {
+                    const double fx = hit->frontX, fy = hit->frontY;
+                    hit->frontX = cosine * fx + sine * fy;
+                    hit->frontY = -sine * fx + cosine * fy;
                     const double sx = hit->stopX, sy = hit->stopY;
                     hit->stopX = cosine * sx + sine * sy;
                     hit->stopY = -sine * sx + cosine * sy;
@@ -148,6 +156,8 @@ namespace LensTrace {
             // Stop position in stop radii; sensor hit minus the chief ray's hit (mm); where the ray
             // crosses the front vertex plane (mm).
             std::vector<double> sx, sy, hx, hy, fx, fy;
+            // Where the ray crosses the first surface, in that surface's semi-diameters.
+            std::vector<double> qx, qy;
             std::vector<std::uint64_t> blk;
             std::vector<unsigned char> val;
             // The object point: height (mm) and distance from the entrance pupil.
@@ -171,7 +181,7 @@ namespace LensTrace {
         // One ray of a grid: where it crosses the stop (stop radii), where it lands relative to the
         // chief ray (mm) and the rims it crosses outside.
         struct GridRay {
-            double sx = 0., sy = 0., hx = 0., hy = 0.;
+            double sx = 0., sy = 0., hx = 0., hy = 0., qx = 0., qy = 0.;
             std::uint64_t blk = 0;
         };
 
@@ -202,6 +212,8 @@ namespace LensTrace {
             out.hy.assign(n * n, 0.);
             out.fx.assign(n * n, 0.);
             out.fy.assign(n * n, 0.);
+            out.qx.assign(n * n, 0.);
+            out.qy.assign(n * n, 0.);
             out.blk.assign(n * n, 0);
             out.val.assign(n * n, 0);
             out.cellX = 2. * hx / n;
@@ -229,6 +241,8 @@ namespace LensTrace {
                         out.sy[i] = r.sy;
                         out.hx[i] = r.hx;
                         out.hy[i] = r.hy;
+                        out.qx[i] = r.qx;
+                        out.qy[i] = r.qy;
                         out.blk[i] = r.blk;
                         if (r.blk == 0 && r.sx * r.sx + r.sy * r.sy <= 1.) {
                             const double rx = fx - X, ry = full ? fy - Y : fy, rz = 0. - zObj;
@@ -247,6 +261,8 @@ namespace LensTrace {
                     out.sy[m] = -out.sy[i];
                     out.hx[m] = out.hx[i];
                     out.hy[m] = -out.hy[i];
+                    out.qx[m] = out.qx[i];
+                    out.qy[m] = -out.qy[i];
                     out.blk[m] = out.blk[i];
                 }
             }
@@ -1194,7 +1210,7 @@ namespace LensTrace {
 
         // 1. Affine map stop -> sensor by least squares over the rays that get through. A ray a rim
         // blocks is traced on regardless and lands anywhere, so it stays out of the fit.
-        double S[3][3] = { { 0 } }, Bx[3] = { 0 }, By[3] = { 0 };
+        double S[3][3] = { { 0 } }, Bx[3] = { 0 }, By[3] = { 0 }, Qx[3] = { 0 }, Qy[3] = { 0 };
         int nIn = 0, nFit = 0;
         for (size_t i = 0; i < sx.size(); ++i) {
             if (!valid[i] || sx[i] * sx[i] + sy[i] * sy[i] > 1.) {
@@ -1211,6 +1227,8 @@ namespace LensTrace {
                 }
                 Bx[a] += f[a] * hx[i];
                 By[a] += f[a] * hy[i];
+                Qx[a] += f[a] * pr.qx[i];
+                Qy[a] += f[a] * pr.qy[i];
             }
             ++nFit;
         }
@@ -1263,6 +1281,17 @@ namespace LensTrace {
             return;
         }
         const double inv[4] = { A[3] / det, -A[1] / det, -A[2] / det, A[0] / det };
+
+        // The same fit for where the rays cross the front element: a front filter is read there.
+        double fqx[3], fqy[3];
+        solve3(S, Qx, fqx);
+        solve3(S, Qy, fqy);
+        k->front[0] = fqx[2];
+        k->front[1] = fqy[2];
+        k->front[2] = fqx[0];
+        k->front[3] = fqx[1];
+        k->front[4] = fqy[0];
+        k->front[5] = fqy[1];
 
         // 2. Radial profile: where the passing rays land in the affine frame, where q = 1 is the stop
         // rim under a perfect lens. Spherical aberration bunches them at the rim on one side of focus.
@@ -1879,6 +1908,8 @@ namespace LensTrace {
                     r->sy = hit.stopY;
                     r->hx = hit.position.x - hc;
                     r->hy = hit.position.y - hcY;
+                    r->qx = hit.frontX;
+                    r->qy = hit.frontY;
                     r->blk = hit.blocked;
 
                     return true;
@@ -1959,6 +1990,8 @@ namespace LensTrace {
                 r->sy = pt.stopY[k];
                 r->hx = pt.hitX[k];
                 r->hy = pt.hitY[k];
+                r->qx = pt.frontX[k];
+                r->qy = pt.frontY[k];
                 r->blk = pt.blocked[k];
 
                 return true;
@@ -2156,7 +2189,7 @@ namespace LensTrace {
             const auto complete = [&](const LensGridPoint& pt, const LensGridJob::Task& t) {
                 const size_t rays = t.symmetric ? upper : every;
                 return pt.status != 0 || !t.grid
-                    || (pt.stopX.size() == rays && pt.stopY.size() == rays && pt.hitX.size() == rays && pt.hitY.size() == rays
+                    || (pt.stopX.size() == rays && pt.stopY.size() == rays && pt.hitX.size() == rays && pt.hitY.size() == rays && pt.frontX.size() == rays && pt.frontY.size() == rays
                         && pt.blocked.size() == rays && pt.valid.size() == rays);
             };
             if (cancelled && cancelled()) {
@@ -2643,6 +2676,17 @@ namespace LensTrace {
             out->a[1] = r00 * s + r01 * c;
             out->a[2] = r10 * c - r11 * s;
             out->a[3] = r10 * s + r11 * c;
+            {
+                const double* f = e.front;
+                const double g00 = c * f[2] - s * f[4], g01 = c * f[3] - s * f[5];
+                const double g10 = s * f[2] + c * f[4], g11 = s * f[3] + c * f[5];
+                out->front[0] = c * f[0] - s * f[1];
+                out->front[1] = s * f[0] + c * f[1];
+                out->front[2] = g00 * c - g01 * s;
+                out->front[3] = g00 * s + g01 * c;
+                out->front[4] = g10 * c - g11 * s;
+                out->front[5] = g10 * s + g11 * c;
+            }
             if (e.mesh.empty()) {
                 return;
             }
@@ -2769,6 +2813,9 @@ namespace LensTrace {
         if ((x < 0.) != (y < 0.)) {
             out->a[1] = -out->a[1];
             out->a[2] = -out->a[2];
+            out->front[1] = -out->front[1];
+            out->front[3] = -out->front[3];
+            out->front[4] = -out->front[4];
             out->rim.mirror();
             if (!out->mesh.empty()) {
                 mirrorMesh(out->mesh.data(), _meshN);
@@ -2789,9 +2836,13 @@ namespace LensTrace {
         r.shift = 0.;
         r.energy = 0.;
         r.centroid = 0.;
+        std::fill(r.front, r.front + 6, 0.);
         for (int j = 0; j < n; ++j) {
             for (int i = 0; i < 4; ++i) {
                 r.a[i] += w[j] * k[j]->a[i];
+            }
+            for (int i = 0; i < 6; ++i) {
+                r.front[i] += w[j] * k[j]->front[i];
             }
             r.shift += w[j] * k[j]->shift;
             r.energy += w[j] * k[j]->energy;
@@ -2994,6 +3045,9 @@ namespace LensTrace {
         if ((x < 0.) != (y < 0.)) {
             out->a[1] = -out->a[1];
             out->a[2] = -out->a[2];
+            out->front[1] = -out->front[1];
+            out->front[3] = -out->front[3];
+            out->front[4] = -out->front[4];
             out->rim.mirror();
             if (out->useMesh) {
                 mirrorMesh(out->mesh, out->meshSize);
@@ -3034,6 +3088,13 @@ namespace LensTrace {
                 b += w[j] * k[j]->shift * uu[j];
             }
             out->shift = b / uq;
+        }
+        for (int i = 0; i < 6; ++i) {
+            double b = 0.;
+            for (int j = 0; j < n; ++j) {
+                b += w[j] * k[j]->front[i];
+            }
+            out->front[i] = b;
         }
         out->energy = w[0] * k[0]->energy;
         out->centroid = w[0] * k[0]->centroid;

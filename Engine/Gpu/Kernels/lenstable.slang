@@ -85,7 +85,9 @@ static const uint kRayStopX = 0;
 static const uint kRayStopY = 1;
 static const uint kRayHitX = 2;
 static const uint kRayHitY = 3;
-static const uint kRayWords = 4;
+static const uint kRayFrontX = 4;
+static const uint kRayFrontY = 5;
+static const uint kRayWords = 6;
 
 static const uint kFlagValid = 0;
 static const uint kFlagBlockedLo = 1;
@@ -131,6 +133,8 @@ struct SensorHit
     double y;
     double stopX;
     double stopY;
+    double frontX;
+    double frontY;
     uint blockedLo;
     uint blockedHi;
 };
@@ -159,6 +163,8 @@ bool traceToSensor(double3 origin, double3 direction, uint wavelength, Turn turn
     hit.y = 0.0l;
     hit.stopX = 0.0l;
     hit.stopY = 0.0l;
+    hit.frontX = 0.0l;
+    hit.frontY = 0.0l;
     hit.blockedLo = 0;
     hit.blockedHi = 0;
     double3 o = origin;
@@ -187,9 +193,15 @@ bool traceToSensor(double3 origin, double3 direction, uint wavelength, Turn turn
     const double t = (z - r.position.z) / r.direction.z;
     hit.x = r.position.x + t * r.direction.x;
     hit.y = r.position.y + t * r.direction.y;
+    hit.frontX = r.frontX;
+    hit.frontY = r.frontY;
     hit.blockedLo = r.blockedLo;
     hit.blockedHi = r.blockedHi;
     if (turned(turn)) {
+        const double fx = hit.frontX;
+        const double fy = hit.frontY;
+        hit.frontX = turn.cosine * fx + turn.sine * fy;
+        hit.frontY = -turn.sine * fx + turn.cosine * fy;
         const double px = hit.x;
         const double py = hit.y;
         hit.x = turn.cosine * px + turn.sine * py;
@@ -245,6 +257,8 @@ bool chief(double X, double zObj, uint wavelength, Turn turn, out double hImg, o
     hit.y = 0.0l;
     hit.stopX = 0.0l;
     hit.stopY = 0.0l;
+    hit.frontX = 0.0l;
+    hit.frontY = 0.0l;
     hit.blockedLo = 0;
     hit.blockedHi = 0;
     double s0 = -X / (header(kHeaderPupilZ) - zObj);
@@ -607,6 +621,8 @@ void lenstable_fine(uint3 id: SV_DispatchThreadID)
     rays[ray + kRayStopY] = hit.stopY;
     rays[ray + kRayHitX] = hit.x - solvedWord(task, kSolvedChiefX);
     rays[ray + kRayHitY] = hit.y - solvedWord(task, kSolvedChiefY);
+    rays[ray + kRayFrontX] = hit.frontX;
+    rays[ray + kRayFrontY] = hit.frontY;
     rayFlags[flag + kFlagValid] = 1;
     rayFlags[flag + kFlagBlockedLo] = hit.blockedLo;
     rayFlags[flag + kFlagBlockedHi] = hit.blockedHi;

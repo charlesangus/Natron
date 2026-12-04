@@ -213,6 +213,82 @@ struct KernelLookup;
 }
 
 /**
+ * @brief A filter in front of the lens, read as a transmission at a point of the front element (or of
+ * the stop). Off leaves every kernel as it was.
+ *
+ * A stop point's ray crosses the front element at h, in the element's semi-diameters (the traced
+ * lens's own first-surface footprint); the filter is read at h x size + field x parallax, in a
+ * plane where [-1, 1] spans the filter's image and the Round Filter's disc has radius 1. With
+ * atStop the stop point itself stands in for h.
+ **/
+struct BokehFrontFilter {
+    enum class Shape {
+        Off,
+        // image, read bilinearly: imageWidth x imageHeight transmissions in 0..1, row-major, y up.
+        Image,
+        // A clear disc of radius 1 with a soft ring over its outer softness, dark outside.
+        Round,
+        // A clear square of half-width 1 with the same soft edge.
+        Square,
+    };
+
+    Shape shape = Shape::Off;
+    double size = 1.;
+    bool atStop = false;
+    double parallax = 0.;
+    // The edge's width, as a fraction of the shape's radius.
+    double softness = 0.;
+    std::shared_ptr<const std::vector<float>> image;
+    int imageWidth = 0;
+    int imageHeight = 0;
+
+    bool active() const
+    {
+        return (shape == Shape::Round) || (shape == Shape::Square)
+            || ((shape == Shape::Image) && image && (imageWidth > 0) && (imageHeight > 0)
+                && (image->size() >= (std::size_t)imageWidth * (std::size_t)imageHeight));
+    }
+
+    // The transmission at filter-plane point (x, y), 0..1.
+    double at(double x,
+              double y) const
+    {
+        const auto edge = [this](double d) {
+            if (!(softness > 0.)) {
+                return d <= 1. ? 1. : 0.;
+            }
+            const double t = std::min(1., std::max(0., (1. - d) / softness));
+
+            return t * t * (3. - 2. * t);
+        };
+        switch (shape) {
+        case Shape::Round:
+            return edge(std::hypot(x, y));
+        case Shape::Square:
+            return edge(std::max(std::abs(x), std::abs(y)));
+        case Shape::Image: {
+            const double u = std::min(1., std::max(0., 0.5 * (x + 1.))) * (imageWidth - 1);
+            const double v = std::min(1., std::max(0., 0.5 * (y + 1.))) * (imageHeight - 1);
+            const int i = std::min((int)u, std::max(0, imageWidth - 2));
+            const int j = std::min((int)v, std::max(0, imageHeight - 2));
+            const double fu = imageWidth > 1 ? u - i : 0.;
+            const double fv = imageHeight > 1 ? v - j : 0.;
+            const int i1 = std::min(i + 1, imageWidth - 1);
+            const int j1 = std::min(j + 1, imageHeight - 1);
+            const std::vector<float>& m = *image;
+            const auto px = [&](int ix, int iy) { return (double)m[(std::size_t)iy * imageWidth + ix]; };
+
+            return (1. - fv) * ((1. - fu) * px(i, j) + fu * px(i1, j)) + fv * ((1. - fu) * px(i, j1) + fu * px(i1, j1));
+        }
+        case Shape::Off:
+            break;
+        }
+
+        return 1.;
+    }
+};
+
+/**
  * @brief Where a traced lens's kernel sits and how strongly the lens shapes it.
  **/
 struct BokehTracedParams {
@@ -238,6 +314,8 @@ struct BokehTracedParams {
     int maxHaloY = std::numeric_limits<int>::max();
     // Turns the finished kernel half a turn about its centre, flipping swirl and cat-eye asymmetry.
     bool flipInternals = false;
+    // The filter in front of the lens; weights each stop point of the kernel by its transmission.
+    BokehFrontFilter frontFilter;
 };
 
 /**

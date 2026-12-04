@@ -50,6 +50,9 @@ struct OpticsTraceResult
     // Where the ray crossed the stop, in stop semi-diameters.
     double stopX;
     double stopY;
+    // Where the ray crossed the first surface, in that surface's semi-diameters.
+    double frontX;
+    double frontY;
     // Bit i of the 64-bit mask, low word then high: the ray crossed surface i outside its
     // semi-diameter.
     uint blockedLo;
@@ -471,6 +474,8 @@ OpticsTraceResult opticsTraceSequential(StructuredBuffer<double> lensBuf, Optics
     result.direction = direction;
     result.stopX = 0.0l;
     result.stopY = 0.0l;
+    result.frontX = 0.0l;
+    result.frontY = 0.0l;
     result.blockedLo = 0;
     result.blockedHi = 0;
     double3 pos = position;
@@ -483,6 +488,11 @@ OpticsTraceResult opticsTraceSequential(StructuredBuffer<double> lensBuf, Optics
         }
         pos = hit;
         const double semi = opticsSurface(lensBuf, lens, i, kOpticsSurfaceSemi);
+        if (i == 0) {
+            const double front = semi > 0.0l ? semi : 1.0l;
+            result.frontX = hit.x / front;
+            result.frontY = hit.y / front;
+        }
         if (opticsSurface(lensBuf, lens, i, kOpticsSurfaceIsStop) != 0.0l) {
             const double h = semi > 0.0l ? semi : 1.0l;
             result.stopX = hit.x / h;

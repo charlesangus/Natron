@@ -80,8 +80,11 @@ struct LensStagesGpuParams {
     float maxDisplacement;
     float coverage;
     float desqueeze;
+    float tintR;
+    float tintG;
+    float tintB;
 };
-static_assert(sizeof(LensStagesGpuParams) == 116);
+static_assert(sizeof(LensStagesGpuParams) == 128);
 static_assert(sizeof(LensStagesGpuParams) <= 128);
 static_assert(offsetof(LensStagesGpuParams, centreX) == 64);
 
@@ -218,6 +221,9 @@ recordTracedStagesGpu(const PassGpuIO& io,
     p.maxDisplacement = (float)tracedStageMaxDisplacement(&stages);
     p.coverage = (float)stages.coverage();
     p.desqueeze = (float)stages.desqueeze();
+    p.tintR = (float)stages.tintGain(0);
+    p.tintG = (float)stages.tintGain(1);
+    p.tintB = (float)stages.tintGain(2);
 
     return ctx.dispatch(gpu::GpuKernelId::lensstages_main, { sourceBuffer, knotBuffer, io.filtered.buffer }, p, { p.outWidth, p.outHeight, 1 }) ? eStatusOK : eStatusFailed;
 } // recordTracedStagesGpu

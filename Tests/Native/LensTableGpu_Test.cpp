@@ -54,6 +54,8 @@ const double kMinIoU = 0.98;
 const double kRingTolerance = 1e-3;
 // Of the kernel's radius.
 const double kShiftTolerance = 0.01;
+// In front-element semi-diameters.
+const double kFrontTolerance = 0.02;
 // Of the larger mesh's extent: a ray on an edge moves the vertices around it by a fraction of a cell.
 const double kLobeMeshTolerance = 0.02;
 const int kIoUGrid = 160;
@@ -244,6 +246,10 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
                     const double shift = std::fabs(a.shift - b.shift) / std::max(radius, 1e-12);
                     worstShift = std::max(worstShift, shift);
                     EXPECT_LE(shift, kShiftTolerance) << where;
+                    // The front-element footprint comes from the same rays, so the GPU's hits must agree.
+                    for (int f = 0; f < 6; ++f) {
+                        EXPECT_NEAR(a.front[f], b.front[f], kFrontTolerance) << where << " front " << f;
+                    }
                 }
             }
         }
@@ -324,6 +330,10 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
                     const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
                     worstShift = std::max(worstShift, shift);
                     EXPECT_LE(shift, kShiftTolerance) << where;
+                    // The front-element footprint comes from the same rays, so the GPU's hits must agree.
+                    for (int f = 0; f < 6; ++f) {
+                        EXPECT_NEAR(a.front[f], b.front[f], kFrontTolerance) << where << " front " << f;
+                    }
                 }
             }
         }

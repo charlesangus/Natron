@@ -1556,3 +1556,67 @@ TEST(BokehKernel, ApertureMapMeanIsTheNonColourKernel)
     EXPECT_LE(worst, 1e-6);
     EXPECT_GT(most, 0.);
 }
+
+namespace {
+
+BokehTracedParams
+withFilter(BokehTracedParams traced,
+           BokehFrontFilter::Shape shape,
+           double size)
+{
+    traced.frontFilter.shape = shape;
+    traced.frontFilter.size = size;
+    traced.frontFilter.softness = 0.05;
+
+    return traced;
+}
+
+} // namespace
+
+TEST(BokehKernel, ConstantFrontFilterChangesNothing)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+
+    LensTrace::KernelLookup corner = {};
+    table->lookup(1., 0.85, 1, &corner);
+    BokehTracedParams traced;
+    traced.fieldX = 1.;
+    traced.fieldY = 0.6;
+    const BokehKernel off = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), traced);
+
+    BokehTracedParams filtered = traced;
+    filtered.frontFilter.shape = BokehFrontFilter::Shape::Image;
+    filtered.frontFilter.imageWidth = 2;
+    filtered.frontFilter.imageHeight = 2;
+    filtered.frontFilter.image = std::make_shared<const std::vector<float>>(4, 0.5f);
+    const BokehKernel constant = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), filtered);
+    EXPECT_NEAR(kernelSum(constant), 1., 1e-6);
+    EXPECT_LT(kernelDifference(constant, off), 1e-5);
+}
+
+TEST(BokehKernel, RoundFrontFilterClipsTheCornerAndSparesTheCentre)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+
+    LensTrace::KernelLookup centre = {};
+    LensTrace::KernelLookup corner = {};
+    table->lookup(1., 0., 1, &centre);
+    table->lookup(1., 0.85, 1, &corner);
+    BokehTracedParams cornerCell;
+    cornerCell.fieldX = 1.;
+    cornerCell.fieldY = 0.6;
+    for (BokehFrontFilter::Shape shape : { BokehFrontFilter::Shape::Round, BokehFrontFilter::Shape::Square }) {
+        // The filter spans 0.8 of the front element: the on-axis footprint fits, the corner's does not.
+        const BokehTracedParams f = withFilter(BokehTracedParams(), shape, 1.25);
+        const BokehKernel centreOff = BokehKernel::fromTraced(copyLookup(centre), 20., 20., BokehShapeParams(), BokehTracedParams());
+        const BokehKernel centreOn = BokehKernel::fromTraced(copyLookup(centre), 20., 20., BokehShapeParams(), f);
+        EXPECT_LT(kernelDifference(centreOn, centreOff), 1e-3);
+
+        const BokehKernel cornerOff = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), cornerCell);
+        const BokehKernel cornerOn = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), withFilter(cornerCell, shape, 1.25));
+        EXPECT_NEAR(kernelSum(cornerOn), 1., 1e-6);
+        EXPECT_GT(kernelDifference(cornerOn, cornerOff), 0.02);
+    }
+}

@@ -416,10 +416,52 @@ struct ApertureExtras {
     std::vector<float> transmission;
     const BokehApertureMap* map = nullptr;
     int channel = 1;
+    // The front filter, where the kernel is traced: a stop point's ray crosses the front element at
+    // front[0..1] + front[2..5] s (the lookup's frame), which (c, sn) turns into the image's.
+    const BokehFrontFilter* filter = nullptr;
+    double front[6] = { 0., 0., 0., 0., 0., 0. };
+    double c = 1.;
+    double sn = 0.;
+    double parallaxX = 0.;
+    double parallaxY = 0.;
 
     bool active() const
     {
-        return !transmission.empty() || map;
+        return !transmission.empty() || map || filter;
+    }
+
+    void setFilter(const BokehFrontFilter& f,
+                   const double lensFront[6],
+                   double fieldX,
+                   double fieldY,
+                   double cosine,
+                   double sine)
+    {
+        if (!f.active()) {
+            return;
+        }
+        filter = &f;
+        std::copy(lensFront, lensFront + 6, front);
+        c = cosine;
+        sn = sine;
+        parallaxX = fieldX * f.parallax;
+        parallaxY = fieldY * f.parallax;
+    }
+
+    // The filter's transmission for the stop point (sx, sy).
+    double frontAt(double sx,
+                   double sy) const
+    {
+        double hx = sx;
+        double hy = sy;
+        if (!filter->atStop) {
+            hx = front[0] + front[2] * sx + front[3] * sy;
+            hy = front[1] + front[4] * sx + front[5] * sy;
+        }
+        const double ix = c * hx - sn * hy;
+        const double iy = sn * hx + c * hy;
+
+        return filter->at(ix * filter->size + parallaxX, iy * filter->size + parallaxY);
     }
 
     double at(double qx,
@@ -509,7 +551,10 @@ applyApertureExtras(const ApertureExtras& extras,
                     int hx,
                     int hy,
                     ToQ toQ,
-                    std::vector<float>* weights)
+                    std::vector<float>* weights,
+                    double o = 1.,
+                    double c = 1.,
+                    double sn = 0.)
 {
     const int w = 2 * hx + 1;
     std::vector<float> scaled(*weights);
@@ -524,7 +569,12 @@ applyApertureExtras(const ApertureExtras& extras,
             double qx;
             double qy;
             toQ(dx, dy, &qx, &qy);
-            v = (float)(v * extras.at(qx, qy));
+            double t = extras.at(qx, qy);
+            if (extras.filter && (t > 0.)) {
+                // The stop point whose ray lands on iris point q: q = o R s.
+                t *= extras.frontAt(o * (c * qx + sn * qy), o * (-sn * qx + c * qy));
+            }
+            v = (float)(v * t);
             sum += v;
         }
     }
@@ -890,6 +940,9 @@ meshWeights(const ShapeTest& test,
         }
         if (extras && (v > 0.)) {
             v *= extras->at(qx, qy);
+            if (extras->filter) {
+                v *= extras->frontAt(sx, sy);
+            }
         }
 
         return v;
@@ -1447,7 +1500,8 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         addClips(&k);
         const ShapeTest test = makeShapeTest(plain);
         const Texture tex = makeTexture(plain);
-        const ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(fullX, fullY));
+        ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(fullX, fullY));
+        extras.setFilter(traced.frontFilter, lens.front, traced.fieldX, traced.fieldY, c, s);
         const ApertureExtras* ex = extras.active() ? &extras : nullptr;
         std::vector<float> weights;
         bool filled = meshWeights(test, k, true, tex, ex, vx, vy, o, c, s, hx, hy, &weights, clipped);
@@ -1574,7 +1628,8 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
     if (!filled) {
         return BokehKernel();
     }
-    const ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(hx, hy));
+    ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(hx, hy));
+    extras.setFilter(traced.frontFilter, lens.front, traced.fieldX, traced.fieldY, c, s);
     if (extras.active()) {
         const auto toQ = [&k](int dx, int dy, double* qx, double* qy) {
             const double px = dx - k.offX;
@@ -1582,7 +1637,7 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
             *qx = k.inv[0] * px + k.inv[1] * py;
             *qy = k.inv[2] * px + k.inv[3] * py;
         };
-        applyApertureExtras(extras, hx, hy, toQ, &weights);
+        applyApertureExtras(extras, hx, hy, toQ, &weights, o, c, s);
     }
     double full = 0.;
     for (const float w : weights) {

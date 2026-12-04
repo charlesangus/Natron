@@ -51,6 +51,10 @@ struct LensStagesParams
     float maxDisplacement;
     float coverage;
     float desqueeze;
+    // LensStages::tintGain() per colour channel: the aperture's tint scaled by the vignetting amount.
+    float tintR;
+    float tintG;
+    float tintB;
 };
 [[vk::push_constant]] ConstantBuffer<LensStagesParams> params;
 
@@ -76,6 +80,11 @@ float illumination(float rho)
     const float r = min(max(1.0, params.coverage), params.coverage * max(0.0, rho));
     const float eff = params.spread > 0.0 ? pow(r, 1.0 / (1.0 + params.spread)) : r;
     return knots(3, eff);
+}
+
+float tintGain(uint colour)
+{
+    return colour == 0u ? params.tintR : (colour == 1u ? params.tintG : params.tintB);
 }
 
 ResampleSource stageSource()
@@ -148,11 +157,13 @@ void lensstages_main(uint3 tid : SV_DispatchThreadID)
         sampled[1] = v;
         sampled[2] = v;
     }
-    const float gain = ((params.flags & kVignettes) != 0u) ? illumination(rho) : 1.0;
+    const bool vignettes = (params.flags & kVignettes) != 0u;
+    const float gain = vignettes ? illumination(rho) : 1.0;
     for (uint c = 0; c < n && c < 4; ++c) {
-        float v = sampled[(params.channelMaps >> (2 * c)) & 3u][c];
-        if ((params.channelMaps & (1u << (8 + c))) != 0u)
-            v *= gain;
+        const uint map = (params.channelMaps >> (2 * c)) & 3u;
+        float v = sampled[map][c];
+        if (vignettes && (params.channelMaps & (1u << (8 + c))) != 0u)
+            v *= gain * tintGain(map);
         outBuf[dst + c] = v;
     }
 }

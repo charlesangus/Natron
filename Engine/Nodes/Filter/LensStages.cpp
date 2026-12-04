@@ -198,7 +198,13 @@ namespace LensTrace {
 
         const double gain = 1. + _vignetting * (sample(_curve, _rhoMax, eff) - 1.);
 
-        return ((channel >= 0) && (channel < 3)) ? gain * (1. + _vignetting * (_tint[channel] - 1.)) : gain;
+        return ((channel >= 0) && (channel < 3)) ? gain * tintGain(channel) : gain;
+    }
+
+    double
+    LensStages::tintGain(int channel) const
+    {
+        return ((channel >= 0) && (channel < 3)) ? 1. + _vignetting * (_tint[channel] - 1.) : 1.;
     }
 
     std::vector<double>

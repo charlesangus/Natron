@@ -200,6 +200,12 @@ TEST(LensTable, MirroredLookupsMirrorTheKernel)
             EXPECT_DOUBLE_EQ(m.a[3], k.a[3]);
             EXPECT_DOUBLE_EQ(m.shift, k.shift);
             EXPECT_DOUBLE_EQ(m.energy, k.energy);
+            EXPECT_DOUBLE_EQ(m.front[0], k.front[0]);
+            EXPECT_DOUBLE_EQ(m.front[1], -k.front[1]);
+            EXPECT_DOUBLE_EQ(m.front[2], k.front[2]);
+            EXPECT_DOUBLE_EQ(m.front[3], -k.front[3]);
+            EXPECT_DOUBLE_EQ(m.front[4], -k.front[4]);
+            EXPECT_DOUBLE_EQ(m.front[5], k.front[5]);
             for (int i = 0; i < 4; ++i) {
                 EXPECT_DOUBLE_EQ(r.a[i], k.a[i]);
             }
@@ -336,4 +342,31 @@ TEST(LensTable, ZonalRippleRingProfileFlipsAcrossFocus)
     ASSERT_GT(fn, 0.);
     ASSERT_GT(bn, 0.);
     EXPECT_TRUE(dot / std::sqrt(fn * bn) < -0.3) << dot / std::sqrt(fn * bn);
+}
+
+// A stop point's ray crosses the front element inside it, and the footprint of an off-axis bundle
+// moves off the element's centre.
+TEST(LensTable, FrontFootprintStaysOnTheElementAndMovesOffAxis)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = draft();
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+    std::shared_ptr<const LensTable> table = build(lens, p);
+    ASSERT_TRUE(table != nullptr);
+
+    TracedKernel onAxis, corner;
+    table->kernel(1., 0., 1, &onAxis);
+    table->kernel(1., 1., 1, &corner);
+    ASSERT_TRUE(onAxis.valid && corner.valid);
+    EXPECT_NEAR(onAxis.front[0], 0., 0.05);
+    EXPECT_NEAR(onAxis.front[1], 0., 0.05);
+    EXPECT_GT(std::fabs(onAxis.front[2]) + std::fabs(onAxis.front[5]), 0.01);
+    for (const TracedKernel* k : { &onAxis, &corner }) {
+        // The rim of the stop, from its centre, lands inside the front element's semi-diameter
+        // wherever no other element cuts the bundle.
+        const double r = std::hypot(k->front[0], k->front[1]) + std::hypot(k->front[2], k->front[3]) + std::hypot(k->front[4], k->front[5]);
+        EXPECT_LT(r, 4.);
+    }
+    EXPECT_GT(std::hypot(corner.front[0], corner.front[1]), std::hypot(onAxis.front[0], onAxis.front[1]));
 }

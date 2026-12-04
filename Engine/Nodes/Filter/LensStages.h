@@ -111,6 +111,8 @@ namespace LensTrace {
         // channel, 0 red, 1 green, 2 blue, also takes the aperture's tint; any other channel does not.
         double illumination(double rho,
                             int channel = -1) const;
+        // The factor illumination() applies for a colour channel's aperture tint, whatever the radius.
+        double tintGain(int channel) const;
         // The farthest any source position lies from its output position, over the frame. Past the
         // frame the displacement keeps growing, so the stages' pass holds it to this.
         double maxDisplacement() const { return _maxDisplacement; }

@@ -433,8 +433,14 @@ TEST_F(NativeEdgePushGpuTest, MatteAlphaMatchesBruteForceNearestSeed)
     ASSERT_TRUE(result.ok) << result.error;
     EXPECT_EQ(1u, result.gpuTasksPerNode.count(node->getScriptName_mt_safe())) << "the region fell back to the CPU";
     ASSERT_EQ(expected.size(), result.gpu.size());
+    ASSERT_EQ(expected.size(), result.cpu.size());
     std::size_t compared = 0;
     std::size_t mismatches = 0;
+    std::size_t cpuAlsoWrong = 0;
+    int x1 = extent.width();
+    int x2 = -1;
+    int y1 = extent.height();
+    int y2 = -1;
     for (std::size_t i = 0; i < checkable.size(); ++i) {
         if (!checkable[i]) {
             continue;
@@ -442,13 +448,20 @@ TEST_F(NativeEdgePushGpuTest, MatteAlphaMatchesBruteForceNearestSeed)
         ++compared;
         for (int c = 0; c < 4; ++c) {
             if (std::fabs(expected[i * 4 + c] - result.gpu[i * 4 + c]) > 1e-4f) {
+                const int px = (int)(i % extent.width());
+                const int py = (int)(i / extent.width());
+                x1 = std::min(x1, px);
+                x2 = std::max(x2, px);
+                y1 = std::min(y1, py);
+                y2 = std::max(y2, py);
+                cpuAlsoWrong += (std::fabs(expected[i * 4 + c] - result.cpu[i * 4 + c]) > 1e-4f) ? 1 : 0;
                 if (++mismatches <= 8) {
-                    ADD_FAILURE() << "pixel (" << (i % extent.width()) << "," << (i / extent.width()) << ") channel " << c << ": expected " << expected[i * 4 + c] << ", got " << result.gpu[i * 4 + c];
+                    ADD_FAILURE() << "pixel (" << px << "," << py << ") channel " << c << ": expected " << expected[i * 4 + c] << ", gpu " << result.gpu[i * 4 + c] << ", cpu " << result.cpu[i * 4 + c];
                 }
                 break;
             }
         }
     }
     EXPECT_GT(compared, (std::size_t)1000);
-    EXPECT_EQ((std::size_t)0, mismatches);
+    EXPECT_EQ((std::size_t)0, mismatches) << "mismatches span x " << x1 << ".." << x2 << ", y " << y1 << ".." << y2 << "; the CPU is also wrong at " << cpuAlsoWrong;
 }

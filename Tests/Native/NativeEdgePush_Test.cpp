@@ -543,7 +543,16 @@ TEST_F(NativeEdgePushTest, MatteAlphaMatchesBruteForceNearestSeed)
     std::size_t solid = 0;
     std::size_t outside = 0;
     std::size_t compared = 0;
+    std::size_t farCompared = 0;
     std::size_t mismatches = 0;
+    const int width = extent.width();
+    std::vector<int> solidAt;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (matte.pixels[i * 4 + 3] >= 1.f) {
+            solidAt.push_back((int)i);
+        }
+    }
+    const long kFarSquared = 16 * 16;
     for (std::size_t i = 0; i < n; ++i) {
         const bool isSolid = matte.pixels[i * 4 + 3] >= 1.f;
         solid += isSolid ? 1 : 0;
@@ -552,6 +561,18 @@ TEST_F(NativeEdgePushTest, MatteAlphaMatchesBruteForceNearestSeed)
             continue;
         }
         ++compared;
+        if (!isSolid) {
+            bool far = true;
+            for (const int s : solidAt) {
+                const long dx = s % width - (long)(i % width);
+                const long dy = s / width - (long)(i / width);
+                if (dx * dx + dy * dy < kFarSquared) {
+                    far = false;
+                    break;
+                }
+            }
+            farCompared += far ? 1 : 0;
+        }
         for (int c = 0; c < 4; ++c) {
             if (std::fabs(expected[i * 4 + c] - out.pixels[i * 4 + c]) > 1e-4f) {
                 if (++mismatches <= 8) {
@@ -563,7 +584,11 @@ TEST_F(NativeEdgePushTest, MatteAlphaMatchesBruteForceNearestSeed)
     }
     EXPECT_GT(solid, (std::size_t)100) << "the matte holds pixels";
     EXPECT_GT(outside, (std::size_t)1000) << "the matte leaves pixels to fill";
-    EXPECT_GT(compared, solid + outside / 3) << "most pixels outside the matte are checked";
+    // A pixel is unchecked wherever the nearest seed's colour changes within the seam blur's reach,
+    // which the checker's 8-pixel squares make it do around most of the matte, so only a share of the
+    // pixels outside is checked; require a tenth, and some of those far from the matte.
+    EXPECT_GT(compared, solid + outside / 10) << "pixels outside the matte are checked";
+    EXPECT_GT(farCompared, (std::size_t)50) << "pixels at least 16 pixels from the matte are checked";
     EXPECT_EQ((std::size_t)0, mismatches);
 }
 

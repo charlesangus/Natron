@@ -269,10 +269,15 @@ try:
         viewer_channels = viewer.getParam("displayChannels")
         require(viewer_channels is not None, "the Viewer has a displayChannels knob")
 
+        def connect_viewer(shown, message):
+            viewer.disconnectInput(0)
+            require(viewer.connectInput(0, shown), message)
+
         def input_shot(state, shown, channels):
             before = stale_transitions()
-            require(viewer.connectInput(0, shown), "connect the Viewer to " + state)
+            connect_viewer(shown, "connect the Viewer to " + state)
             viewer_channels.set(channels)
+            check(viewer_channels.getValue() == channels, "%s: the viewer shows display channels %d, got %r" % (state, channels, viewer_channels.getValue()))
             yield from settle(state, before, True)
             viewer_shot(state)
 
@@ -294,7 +299,7 @@ try:
                 yield from input_shot("matte_alpha_source", source, CHANNELS_RGB)
                 yield from input_shot("matte_alpha_matte", matte, CHANNELS_ALPHA)
                 before = stale_transitions()
-                require(viewer.connectInput(0, node), "connect the Viewer back to EdgePush")
+                connect_viewer(node, "connect the Viewer back to EdgePush")
                 viewer_channels.set(CHANNELS_RGB)
                 yield from settle("Matte matteAlpha again", before, True)
         before = stale_transitions()

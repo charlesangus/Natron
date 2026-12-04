@@ -157,8 +157,9 @@ def _accepts(action, context):
     takes context['selectedKind'], and it declares a prim path knob when
     context['needsPrimPathKnob'] says so. A generator, a plug-in node with no
     input at all, is also accepted for context['selectedKind'] (only that one;
-    context['inputKind'] and the prim path knob still filter it). An action with no plug-in behind
-    it passes context['selectedKind'] as a menu command does."""
+    context['inputKind'] and the prim path knob still filter it). An action
+    with no plug-in behind it passes context['selectedKind'] as a menu command
+    does."""
     return _accepts_info(_filter_info(action), context)
 
 

@@ -59,13 +59,13 @@ try:
         select_only(selected)
         graph = root_graph()
         win = main_window()
-        if win is not None:
-            win.activateWindow()
-            win.raise_()
-            win = None
-            ok = yield ("until", lambda: main_window() is not None and main_window().isActiveWindow(), 10.0)
-            if not check(ok, "the main window is active"):
-                return None
+        if not check(win is not None, "the main window exists before Tab is sent for %s" % selected.getScriptName()):
+            return None
+        win.activateWindow()
+        win.raise_()
+        ok = yield ("until", lambda: main_window() is not None and main_window().isActiveWindow(), 10.0)
+        if not check(ok, "the main window is active"):
+            return None
         graph.setFocus()
         viewport = graph.viewport()
         if not viewport.rect().contains(viewport.mapFromGlobal(QCursor.pos())):
@@ -87,6 +87,9 @@ try:
             gt.shot("m732-%s-%s.png" % (selected.getScriptName(), text))
         QTest.keyClick(popup, Qt.Key_Escape)
         QApplication.processEvents()
+        ok = yield ("until", lambda: not any(d.isVisible() for d in gt.widgets_of("TabTabTabWidget")), POLL_TIMEOUT_S)
+        if not check(ok, "Escape closes the tab menu for %s" % selected.getScriptName()):
+            return None
         return found
 
     def steps():

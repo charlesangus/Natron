@@ -52,7 +52,7 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
 
 ## Phase 475.2: Front filter
 
-- [ ] M475.P2.T1 — Front-element footprints in the bake
+- [x] M475.P2.T1 — Front-element footprints in the bake
   - files: `Engine/Optics/Trace.{h,cpp}`, `Engine/Nodes/Filter/LensTable.{h,cpp}`, `Engine/Gpu/Kernels/opticsTrace.slang`, `Engine/Gpu/Kernels/lenstable.slang`, `Tests/Native/LensTable_Test.cpp`
   - approach: The tracer optionally returns each ray's first-surface hit, normalised by that surface's clear semi-diameter. The bake weights each ray by the filter sampled at (hit × size + field × parallax), or at the stop position with At Stop on. Round Filter and Square Mattebox are analytic: a clear disc with a soft ring, and a clear square. In the physical vignetting modes, mean transmission feeds illumination, scaled by shading.
   - verify: tests: a constant filter changes nothing; a dark-ringed round filter clips corner kernels into cat-eyes while the centre kernel is unchanged; parallax 0 gives every cell the same patch; a square mattebox gives square-clipped corner kernels; CPU and GPU bakes agree.

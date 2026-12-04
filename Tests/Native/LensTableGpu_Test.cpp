@@ -54,6 +54,8 @@ const double kRingTolerance = 1e-3;
 // Of the kernel's radius.
 const double kShiftTolerance = 0.01;
 const int kIoUGrid = 160;
+// Rays a side of the bake's grid (LensTable.cpp kCoarseGrid).
+const int kBakeGrid = 56;
 
 LensDatabase&
 database()
@@ -122,6 +124,29 @@ outlineIoU(const TracedKernel& a,
     return either ? (double)both / either : 1.;
 }
 
+// A ray within float error of an annulus edge can legitimately land in the neighbouring annulus,
+// so the ring profiles may differ by what one ray is worth there. The profile is the ray count per
+// annulus area, smoothed over the neighbouring annuli 1-2-1 and normalised to mean 1, so one ray
+// crossing between annuli changes annulus b by up to 1 / (passing rays) times the taps' weights over
+// each annulus's area. The passing rays are estimated as the energy times the bake grid's rays
+// inside a stop-sized disc, which is the most the grid can hold, so the allowance is a lower bound.
+double
+oneRayWeight(const TracedKernel& k, int ring, int rings, double* passing)
+{
+    const auto area = [rings](int b) { return ((b + 1.) * (b + 1.) - (double)b * b) / ((double)rings * rings); };
+    const double n = std::max(1., k.energy * 0.25 * 3.14159265358979323846 * kBakeGrid * kBakeGrid);
+    *passing = n;
+    double w = 0.5 / area(ring);
+    if (ring > 0) {
+        w += 0.25 / area(ring - 1);
+    }
+    if (ring + 1 < rings) {
+        w += 0.25 / area(ring + 1);
+    }
+
+    return w / n;
+}
+
 } // namespace
 
 TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
@@ -188,8 +213,10 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
                     EXPECT_GT(iou, kMinIoU) << where;
                     for (int r = 0; r < TracedKernel::kRings; ++r) {
                         const double d = std::fabs(a.density[r] - b.density[r]);
+                        double passing = 0.;
+                        const double allowed = std::max(kRingTolerance, oneRayWeight(a, r, cpu->profileRings(), &passing));
                         worstRing = std::max(worstRing, d);
-                        EXPECT_LE(d, kRingTolerance) << where << " ring " << r;
+                        EXPECT_LE(d, allowed) << where << " ring " << r << " (about " << passing << " rays, one is worth " << allowed << ")";
                     }
                     const double radius = columnRadius(a);
                     const double shift = std::fabs(a.shift - b.shift) / std::max(radius, 1e-12);
@@ -267,8 +294,10 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
                     EXPECT_GT(iou, kMinIoU) << where;
                     for (int r = 0; r < TracedKernel::kRings; ++r) {
                         const double d = std::fabs(a.density[r] - b.density[r]);
+                        double passing = 0.;
+                        const double allowed = std::max(kRingTolerance, oneRayWeight(a, r, cpu->profileRings(), &passing));
                         worstRing = std::max(worstRing, d);
-                        EXPECT_LE(d, kRingTolerance) << where << " ring " << r;
+                        EXPECT_LE(d, allowed) << where << " ring " << r << " (about " << passing << " rays, one is worth " << allowed << ")";
                     }
                     const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
                     worstShift = std::max(worstShift, shift);
@@ -377,8 +406,10 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
                         EXPECT_GT(iou, kMinIoU) << where;
                         for (int r = 0; r < cpu->profileRings(); ++r) {
                             const double d = std::fabs(a.density[r] - b.density[r]);
+                            double passing = 0.;
+                            const double allowed = std::max(kRingTolerance, oneRayWeight(a, r, cpu->profileRings(), &passing));
                             worstRing = std::max(worstRing, d);
-                            EXPECT_LE(d, kRingTolerance) << where << " ring " << r;
+                            EXPECT_LE(d, allowed) << where << " ring " << r << " (about " << passing << " rays, one is worth " << allowed << ")";
                         }
                         const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
                         worstShift = std::max(worstShift, shift);

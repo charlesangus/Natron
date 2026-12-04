@@ -339,32 +339,95 @@ static const uint kOpticsTermCaGreenMagenta = 11;
 static const uint kOpticsTermCaRedBlue = 12;
 static const uint kOpticsTermWords = 13;
 
+// x^e for an integer e up to 64 by squaring in double; any other exponent goes through float pow.
+double opticsPupilPow(double x, double e)
+{
+    if (e >= 0.0l && e <= 64.0l) {
+        uint n = uint(e);
+        if (double(n) == e) {
+            double result = 1.0l;
+            double base = x;
+            while (n != 0u) {
+                if ((n & 1u) != 0u) {
+                    result *= base;
+                }
+                base *= base;
+                n >>= 1u;
+            }
+            return result;
+        }
+    }
+    return double(pow(float(x), float(e)));
+}
+
+// cos and sin of n times the angle whose cosine and sine are (c, s), by repeated rotation, for
+// an integer n up to 64; false for any other n, which needs the angle itself.
+bool opticsPupilMultiple(double n, double c, double s, out double cn, out double sn)
+{
+    cn = 1.0l;
+    sn = 0.0l;
+    n = abs(n);
+    if (n > 64.0l) {
+        return false;
+    }
+    uint k = uint(n);
+    if (double(k) != n) {
+        return false;
+    }
+    for (uint i = 0u; i < k; ++i) {
+        const double nc = cn * c - sn * s;
+        sn = sn * c + cn * s;
+        cn = nc;
+    }
+    return true;
+}
+
+// sin(2 pi t) with the turns folded to a quarter wave first, so the float sine sees at most pi / 2.
+double opticsPupilSinTurns(double t)
+{
+    double f = t - double(int(t));
+    if (f > 0.5l) {
+        f -= 1.0l;
+    } else if (f < -0.5l) {
+        f += 1.0l;
+    }
+    if (f > 0.25l) {
+        f = 0.5l - f;
+    } else if (f < -0.25l) {
+        f = -0.5l - f;
+    }
+    return double(sin(6.28318530717958647692f * float(f)));
+}
+
 // PupilTerms::deltaZAt: the sensor travel for a ray through stop point (stopX, stopY) in stop radii
-// from field position (hx, hy) in frame corners; channel is 0 red, 1 green, 2 blue.
+// from field position (hx, hy) in frame corners; channel is 0 red, 1 green, 2 blue. The angle
+// between the two directions is only ever needed as cosines and sines of its multiples, which the
+// unit vectors give by rotation, so no double-precision arctangent is needed.
 double opticsPupilDeltaZ(StructuredBuffer<double> buf, uint at, double stopX, double stopY, double hx, double hy,
                          uint channel)
 {
     const double r = sqrt(stopX * stopX + stopY * stopY);
-    float phi = r > 1e-6l ? atan2(float(stopY), float(stopX)) : 0.0f;
-    if (hx != 0.0l || hy != 0.0l) {
-        phi -= atan2(float(hy), float(hx));
-    }
-    const float fr = float(r);
+    const double cx = r > 1e-6l ? stopX / r : 1.0l;
+    const double sy = r > 1e-6l ? stopY / r : 0.0l;
     const double h2 = hx * hx + hy * hy;
     const double h = sqrt(h2);
+    const bool onAxis = hx == 0.0l && hy == 0.0l;
+    const double fx = onAxis ? 1.0l : hx / h;
+    const double fy = onAxis ? 0.0l : hy / h;
+    const double cosPhi = cx * fx + sy * fy;
+    const double sinPhi = sy * fx - cx * fy;
     double dz = 0.0l;
     const double impression = buf[at + kOpticsTermImpression];
-    if (impression != 0.0l && fr > 0.0f) {
-        dz += impression * double(pow(fr, float(2.0l * buf[at + kOpticsTermImpressionPower])));
+    if (impression != 0.0l && r > 0.0l) {
+        dz += impression * opticsPupilPow(r, 2.0l * buf[at + kOpticsTermImpressionPower]);
     }
     const double coma = buf[at + kOpticsTermComa];
     if (coma != 0.0l) {
-        dz += coma * h * r * double(cos(phi));
+        dz += coma * h * r * cosPhi;
     }
     const double astigmatism = buf[at + kOpticsTermAstigmatism];
     if (astigmatism != 0.0l) {
-        const double c = double(cos(phi));
-        dz += astigmatism * h2 * c * c;
+        dz += astigmatism * h2 * cosPhi * cosPhi;
     }
     const double curvature = buf[at + kOpticsTermFieldCurvature];
     if (curvature != 0.0l) {
@@ -372,12 +435,21 @@ double opticsPupilDeltaZ(StructuredBuffer<double> buf, uint at, double stopX, do
     }
     const double ripple = buf[at + kOpticsTermZonalRipple];
     if (ripple != 0.0l) {
-        dz += ripple * double(sin(6.28318530717958647692f * float(buf[at + kOpticsTermRippleRings]) * fr * fr));
+        dz += ripple * opticsPupilSinTurns(buf[at + kOpticsTermRippleRings] * r * r);
     }
     const double lobes = buf[at + kOpticsTermLobes];
-    if (lobes != 0.0l && fr > 0.0f) {
-        dz += lobes * double(pow(fr, float(buf[at + kOpticsTermLobePower])))
-              * double(cos(float(buf[at + kOpticsTermLobeCount]) * (phi - float(buf[at + kOpticsTermLobeAngle]))));
+    if (lobes != 0.0l && r > 0.0l) {
+        const double count = buf[at + kOpticsTermLobeCount];
+        const double angle = buf[at + kOpticsTermLobeAngle];
+        double cn, sn;
+        double lobeCos;
+        if (opticsPupilMultiple(count, cosPhi, sinPhi, cn, sn)) {
+            const float turn = float(count * angle);
+            lobeCos = cn * double(cos(turn)) + sn * double(sin(turn));
+        } else {
+            lobeCos = double(cos(float(count) * (float(atan2(float(sinPhi), float(cosPhi))) - float(angle))));
+        }
+        dz += lobes * opticsPupilPow(r, buf[at + kOpticsTermLobePower]) * lobeCos;
     }
     if (channel == 1) {
         dz += buf[at + kOpticsTermCaGreenMagenta];

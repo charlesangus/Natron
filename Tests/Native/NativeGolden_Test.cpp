@@ -67,6 +67,7 @@
 #include "Engine/Nodes/Filter/EdgeClamp.h"
 #include "Engine/Nodes/Filter/EdgeDetect.h"
 #include "Engine/Nodes/Filter/EdgePush.h"
+#include "Engine/Nodes/Filter/EdgeSmear.h"
 #include "Engine/Nodes/Filter/ErodeDilate.h"
 #include "Engine/Nodes/Filter/Glow.h"
 #include "Engine/Nodes/Filter/Sharpen.h"
@@ -851,6 +852,24 @@ TEST_F(NativeGoldenTest, EdgePush)
     }));
     v.push_back(filterMaskMix(keep));
     GoldenNodeSpec spec = filterSpec("EdgePush", PLUGINID_NATRON_EDGEPUSH, PLUGIN_MAJOR_NATRON_EDGEPUSH);
+    spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    run(spec, v);
+}
+
+TEST_F(NativeGoldenTest, EdgeSmear)
+{
+    const Apply keep = [](const GoldenGraph&) { return true; };
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("erode", [](const GoldenGraph& g) { return num(g, kEdgeFillParamErode, { 2. }); }));
+    v.push_back(variant("filter", [](const GoldenGraph& g) {
+        return choice(g, kResamplerParamFilterType, "lanczos4") && num(g, kResamplerParamFilterClamp, { 1. });
+    }));
+    v.push_back(variant("matte", [](const GoldenGraph& g) {
+        return choice(g, kEdgeFillParamMatte, kEdgeFillMatteAlpha) && num(g, kEdgeFillParamThreshold, { 0.5 });
+    }));
+    v.push_back(filterMaskMix(keep));
+    GoldenNodeSpec spec = filterSpec("EdgeSmear", PLUGINID_NATRON_EDGESMEAR, PLUGIN_MAJOR_NATRON_EDGESMEAR);
     spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
     run(spec, v);
 }

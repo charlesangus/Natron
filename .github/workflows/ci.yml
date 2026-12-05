@@ -85,7 +85,8 @@ jobs:
       CCACHE_MAXSIZE: 3G
       # One compile per vCPU of the hosted runner; build.sh's default of 3 suits the dev machine.
       NATRON_BUILD_JOBS: 4
-      # Several debug links at once, beside the compiles, exhaust the runner's memory and get it killed.
+      # Split DWARF and mold (NATRON_DEBUG_LINK_LOW_MEMORY in CMakeLists.txt) cut the debug Tests
+      # link from ~14 GB peak to ~6.5 GB; one link at a time keeps it clear of the compiles running beside it.
       NATRON_LINK_JOBS: 1
 
     steps:
@@ -205,7 +206,8 @@ jobs:
         run: tools/ci/local/build.sh debug --no-ccache-stats
 
       # A tar because artifacts drop the executable bit. Object files and static archives are
-      # only build inputs.
+      # only build inputs. The .dwo files must ship: with -gsplit-dwarf they hold the debug
+      # info the Test job's crash backtraces resolve through.
       - name: Pack build tree for the ctest legs
         run: |
           tar -cf build-tree.tar --exclude='*.o' --exclude='*.a' build/debug

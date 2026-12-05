@@ -34,6 +34,7 @@
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoParticles.h"
+#include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/RenderContext.h"
 
 NATRON_NAMESPACE_ENTER

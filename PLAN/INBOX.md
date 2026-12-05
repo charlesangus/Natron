@@ -1,10 +1,6 @@
 ## Pending
 
 
-### 2026-12-05T19:30:00Z — change-request
-- refs: M625
-- New milestone in F41 - Native Geometry Scene Index (E9), "Native Geometry Viewer Volumes". User decision 2026-12-05: volumes are served natively, not staged. Since the M624 cutover, while GeoSceneIndex serves under Storm, VDB fog volumes are drawn nowhere: `GeoDisplay::stagedPayload` closes the geometry layer, so no `UsdVolVolume` is staged, and GeoSceneIndex has no volume case in `servedKind` (`Engine/.../GeoSceneIndex.cpp` ~116). Volume guides (`SceneGuides`) and picking (`pickVolume`) read only staged `UsdVolVolume` prims, so they break too. `Tests/gui/f22_sdf_display.py` "fog volume stays a volume" fails on F41. Goal: GeoSceneIndex serves Hydra Volume prims plus OpenVDBAsset field prims that point at the VDB files GeoUsdConvert already writes, with transforms and field names matching the staged path; volume guides and volume picking come from the scene index (the M625 guide overlay plus an `HdPrimOriginSchema` with the volume path, as d20db17fa9 does for isosurfaces). Research Storm's volume field data sources (pxr hdSt/usdImaging volume adapters, Houdini/Solaris) before designing. Verify: `f22_sdf_display` passes in full under Storm, and `m417_vdb_primitive`/`m418_vdb_conversion`/`m419_vdb_sdf_ops` pass. Deps: M625. Size: L.
-
 ### 2026-12-05T20:40:00Z — change-request
 - refs: M771
 - Flaky test: `VolumeRenderCycles.TheStageRateScalesTheVelocity` failed in PR CI's debug Test job (run 47539258279, job 145796690528, PR #557, AI-only change) and passed on ctest's in-job retry. `Tests/Scene/VolumeRender_Test.cpp:699`: `darkened24 > 0.05*stillTrail` got 4.7e-05 vs 0.050 — the plugin log says "the 24 a second shutter does not blur, still 1.007 (fresh engine, watched, 18 passes, 0 remakes, 16 samples, resets requested 2 written 2 converged 2)", i.e. the motion-blurred frame rendered as if the stage-rate/shutter change had not reached the engine (a reset race between the rate edit and convergence?). Reproduce with `--repeat-test VolumeRenderCycles:30` on the debug preset and fix the race or the test's wait condition.

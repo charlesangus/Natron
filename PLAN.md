@@ -860,6 +860,7 @@ future core work has solid ground to build on.
 | M799 | 3D Viewer Camera Gates | todo | - |  | E30 |  | | [M799-3d-viewer-camera-gates.md](PLAN/MILESTONES/M799-3d-viewer-camera-gates.md) |
 | M800 | Shader Network File Knobs | todo | M352 |  | E9 |  |  | [M800-shader-network-file-knobs.md](PLAN/MILESTONES/M800-shader-network-file-knobs.md) |
 | M801 | Shader Network OCIO Colour Knobs | todo | M352 |  | E9 |  |  | [M801-shader-network-ocio-colour-knobs.md](PLAN/MILESTONES/M801-shader-network-ocio-colour-knobs.md) |
+| M802 | Native Geometry Viewer Volumes | todo | M625 |  | E9 | F41 |  | [M802-native-geometry-viewer-volumes.md](PLAN/MILESTONES/M802-native-geometry-viewer-volumes.md) |
 
 # Epics
 

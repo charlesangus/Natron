@@ -433,6 +433,8 @@ public:
 
     QSize getSize() const;
 
+    int getDefaultWidth() const;
+
     // The laid-out body size that resize() takes: no outline pen.
     virtual QRectF bodyRect() const;
 

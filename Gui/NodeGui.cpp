@@ -1025,6 +1025,16 @@ NodeGui::createPanel(QVBoxLayout* container,
     return panel;
 }
 
+int
+NodeGui::getDefaultWidth() const
+{
+    int w, h;
+
+    getInitialSize(&w, &h);
+
+    return w;
+}
+
 void
 NodeGui::getSizeWithPreview(int *w,
                             int *h) const

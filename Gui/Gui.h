@@ -409,7 +409,7 @@ public:
     // Shows the panel in a floating window, raising it; a panel that already floats stays floating.
     // A window that is not already showing is placed beside anchorGlobalPos (the cursor when null),
     // right of it when that fits on the screen holding it, left otherwise, and kept on that screen.
-    void showPanelFloating(DockablePanel* panel, const QPoint& anchorGlobalPos = QPoint(), bool forcePlacement = false);
+    void showPanelFloating(DockablePanel* panel, const QPoint& anchorGlobalPos = QPoint(), bool forcePlacement = false, const QRect& avoidGlobalRect = QRect());
     const RegisteredTabs & getRegisteredTabs() const;
 
     void updateLastSequenceOpenedPath(const QString & path);

@@ -129,32 +129,52 @@ try:
         QApplication.processEvents()
         return graph.viewport().mapToGlobal(pos)
 
-    PLACEMENT_GAP = 24
+    NODE_MARGIN = 8
 
     def screen_rect(point):
         screen = QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
         return screen.availableGeometry()
 
-    def check_placed_beside(window, click, label, expect_left=None):
+    def node_extent(node):
+        graph = root_graph()
+        viewport = graph.viewport()
+        x, y = node.getPosition()
+        w, h = node.getSize()
+        mid = x + w / 2.0
+        half = w / 2.0
+        left = viewport.mapToGlobal(graph.mapFromScene(QPointF(mid - half, y))).x()
+        right = viewport.mapToGlobal(graph.mapFromScene(QPointF(mid + half, y))).x()
+        return left, right
+
+    def check_placed_beside(window, node, click, label, expect_left=None):
         frame = window.frameGeometry()
         avail = screen_rect(click)
-        fits_right = click.x() + frame.width() <= avail.right() + 1
-        placed_right = frame.left() > click.x()
-        placed_left = frame.right() < click.x()
+        node_left, node_right = node_extent(node)
+        fits_right = node_right + NODE_MARGIN + frame.width() <= avail.right() + 1
+        placed_left = frame.right() < node_left
         if fits_right:
-            left_gap = frame.left() - click.x()
-            check(abs(left_gap - PLACEMENT_GAP) <= 2 or frame.left() == avail.left(),
-                  label + ": the window starts one gap right of the double-click point"
-                  " (frame left %d, click x %d, gap %d)" % (frame.left(), click.x(), left_gap))
-            check(placed_right, label + ": the window sits right of the double-click point")
+            right_gap = frame.left() - node_right
+            check(abs(right_gap - NODE_MARGIN) <= 2 or frame.left() == avail.left(),
+                  label + ": the window's left edge is clear of the node's right edge by the margin"
+                  " (frame left %d, node right %d, gap %d, expected %d)"
+                  % (frame.left(), node_right, right_gap, NODE_MARGIN))
         else:
-            check(placed_left, label + ": the window sits left of the double-click point near the right screen edge")
+            left_gap = node_left - (frame.left() + frame.width())
+            check(placed_left, label + ": the window sits left of the node near the right screen edge"
+                  " (frame %d..%d, node left %d)" % (frame.left(), frame.right(), node_left))
+            check(abs(left_gap - NODE_MARGIN) <= 2 or frame.right() == avail.right(),
+                  label + ": the window's right edge is clear of the node's left edge by the margin"
+                  " (frame right %d, node left %d, gap %d, expected %d)"
+                  % (frame.left() + frame.width(), node_left, left_gap, NODE_MARGIN))
         if expect_left is not None:
-            check(placed_left == expect_left, label + ": the window is on the expected side")
+            check(placed_left == expect_left, label + ": the window is on the expected side"
+                  " (placed left %s, expected left %s)" % (placed_left, expect_left))
         check(not frame.contains(click), label + ": the window does not cover the double-click point")
-        check(avail.contains(frame), label + ": the window is within the screen")
+        check(avail.contains(frame), label + ": the window is within the screen"
+              " (frame %d,%d %dx%d)" % (frame.left(), frame.top(), frame.width(), frame.height()))
         check(abs(frame.top() - click.y()) <= 2 or frame.top() == avail.top() or frame.bottom() == avail.bottom(),
-              label + ": the window is aligned vertically with the click or clamped to the screen")
+              label + ": the window is aligned vertically with the click or clamped to the screen"
+              " (frame top %d, click y %d)" % (frame.top(), click.y()))
 
     def show_graph():
         for name in [w.objectName() for w in gt.widgets_of("TabWidget")]:
@@ -227,7 +247,7 @@ try:
         check(properties_pane_name() is None, "not in layout: the Properties tab is not re-created")
         first = floating_blur_panel()
         yield ("sleep", SETTLE_MS)
-        check_placed_beside(first, click, "not in layout")
+        check_placed_beside(first, node, click, "not in layout")
         gt.shot("not-in-layout.png")
         first.showMinimized()
         ok = yield ("until", lambda: first.isMinimized(), POLL_TIMEOUT_S)
@@ -244,7 +264,7 @@ try:
         check(second is not None and second == first,
               "not in layout: the second double-click reuses the same floating window")
         if second is not None:
-            check_placed_beside(second, click, "not in layout, restored")
+            check_placed_beside(second, node, click, "not in layout, restored")
         first = second = None
 
         gt.section("not in the layout, node near the right screen edge")
@@ -276,16 +296,13 @@ try:
         edge_window = floating_blur_panel()
         yield ("sleep", SETTLE_MS)
         if edge_window is not None:
-            check_placed_beside(edge_window, edge_click, "right edge")
+            check_placed_beside(edge_window, edge_node, edge_click, "right edge", expect_left=True)
             edge_avail = screen_rect(edge_click)
-            check(edge_click.x() + edge_window.frameGeometry().width() > edge_avail.right() + 1,
-                  "right edge: the node is close enough to the screen edge that the window cannot fit on the right")
-            edge_frame = edge_window.frameGeometry()
-            frame_right = edge_frame.left() + edge_frame.width()
-            right_gap = edge_click.x() - frame_right
-            check(abs(right_gap - PLACEMENT_GAP) <= 2,
-                  "right edge: the window's right edge is one gap left of the double-click point"
-                  " (frame right %d, click x %d, gap %d)" % (frame_right, edge_click.x(), right_gap))
+            edge_right = node_extent(edge_node)[1]
+            check(edge_right + NODE_MARGIN + edge_window.frameGeometry().width() > edge_avail.right() + 1,
+                  "right edge: the node is close enough to the screen edge that the window cannot fit on the right"
+                  " (node right %d, window width %d, screen right %d)"
+                  % (edge_right, edge_window.frameGeometry().width(), edge_avail.right()))
         edge_window = edge_node = None
         main.move(original_pos)
         ok = yield ("until", lambda: main.pos() == original_pos, POLL_TIMEOUT_S)

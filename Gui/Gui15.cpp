@@ -622,7 +622,8 @@ Gui::showNodeSettingsPanel(const NodeGuiPtr& node)
 void
 Gui::showPanelFloating(DockablePanel* panel,
                        const QPoint& anchorGlobalPos,
-                       bool forcePlacement)
+                       bool forcePlacement,
+                       const QRect& avoidGlobalRect)
 {
     if (!panel) {
         return;
@@ -642,6 +643,7 @@ Gui::showPanelFloating(DockablePanel* panel,
             if (screen) {
                 const QRect avail = screen->availableGeometry();
                 const int gap = 24;
+                const int nodeMargin = 8;
                 // The frame is only known once the window has been shown; until then borrow the main window's.
                 QSize frame(0, 0);
                 if (floating->isVisible()) {
@@ -655,9 +657,11 @@ Gui::showPanelFloating(DockablePanel* panel,
                 }
                 QSize outer = floating->size() + frame;
                 outer = outer.boundedTo(avail.size());
-                int x = anchor.x() + gap;
+                const bool beside = !avoidGlobalRect.isNull();
+                const int rightStart = beside ? avoidGlobalRect.right() + 1 + nodeMargin : anchor.x() + gap;
+                int x = rightStart;
                 if (x + outer.width() > avail.right() + 1) {
-                    x = anchor.x() - gap - outer.width();
+                    x = (beside ? avoidGlobalRect.left() - nodeMargin : anchor.x() - gap) - outer.width();
                 }
                 x = std::max(avail.left(), std::min(x, avail.right() + 1 - outer.width()));
                 int y = std::max(avail.top(), std::min(anchor.y(), avail.bottom() + 1 - outer.height()));

@@ -1,0 +1,75 @@
+# M805 - ncnn Upscale Denoise Re-exports
+
+Gets the upscale and denoise models that failed ncnn conversion in M770 - Inference Engine Spike onto ncnn Vulkan: RealPLKSR x2 and x4 (one 5D `tile` before DepthToSpace), BSRGAN x2 (pnnx OOM-killed at 49 GB in shape inference), and NAFNet (converts, but ncnn output is wrong: CPU about 100% off, Vulkan NaN). It rewrites the 5D tile as a 4D channel tile, converts BSRGAN x2 with a way around the memory blow-up, and finds the miscompiled NAFNet op with a per-blob comparison before fixing the export or reporting upstream. The user decided on 2026-12-05 ("plan re-exports now") to do this before M774 - Remove ONNX Runtime. Member of F49 - ncnn Inference Switch (E16 - AI Tools); published by M806 - ncnn Flow Model Re-export.
+
+## Scope
+
+**In:**
+- ONNX re-exports (graph surgery or re-export from source) for RealPLKSR x2/x4 and, if the NAFNet fix is an export change, NAFNet.
+- BSRGAN x2 conversion: smaller trace sizes first, a larger-RAM VM if that is not enough, a split of the graph as the last resort.
+- A per-blob comparison tool for ncnn against ORT, and the NAFNet diagnosis and fix (or an upstream report drafted for the user).
+- Conversion and parity on a cloud VM (ncnn Vulkan fp32, OpenVINO) against today's models on ORT CPU; staged packages and a manifest fragment.
+
+**Out:**
+- Publishing and the manifest switch: M806 - ncnn Flow Model Re-export.
+- SAM 2.1 / SegNext: M804 - ncnn Segmentation Re-exports. SEA-RAFT: M806 - ncnn Flow Model Re-export.
+- Filing an issue upstream on pnnx or ncnn: the draft goes to the user, who decides.
+- Changes to the neural denoise or upscale nodes: these models keep their input and output names and layouts, so no engine code changes are expected.
+
+**Edge cases:**
+- BSRGAN x2 and x4 share the package `upscale-bsrgan`; `ncnn-models-1` holds only x4. The new package holds both and replaces the old one at publish (M806 - ncnn Flow Model Re-export).
+- RealPLKSR x2 tiles by 4 and x4 by 16 (`(1,1,4|16,1,1)`); the replacement must reproduce the channel order DepthToSpace expects.
+- NAFNet may be a pnnx miscompile, an ncnn kernel bug, or a bad op mapping; the diagnosis task states which, with the blob where outputs first diverge.
+- ncnn fp16: NAFNet and the upscalers use the parity filter's per-model `fp16` verdict, as in `ncnn-models-1`.
+- Each re-export keeps ORT and OpenVINO parity with today's model and passes `tools/ai/bench-inference.py`'s parity filter.
+
+**Assumptions:**
+- Depends on M804 - ncnn Segmentation Re-exports for the bench's `--reference-manifest` option and the `file://` manifest support in `convert-ncnn-models.py`; M805's board row has Deps M770, M772, M804.
+- The 5D tile feeds DepthToSpace with a layout that a channel-axis `Concat` of copies reproduces exactly; T1 confirms from the graph and if not, re-exports from source.
+- BSRGAN x2's blow-up comes from the trace sizes (`--tile-sizes 256,512` on a model whose shape inference fans out) rather than from the weights; T3 tests that first. If a 128 GB-class VM is needed, `VAST_MIN_RAM_GB=128` (a "128 GB" offer shows about 98 GB inside) is allowed for that run only.
+- Re-exported ONNX files ship in the package beside the ncnn files for OpenVINO, as in M804 - ncnn Segmentation Re-exports.
+
+## Phase 805.1: RealPLKSR
+
+- [ ] M805.P1.T1 — Replace the 5D tile with a 4D channel tile
+  - files: `tools/ai/reexport-upscale.py` (new), `tools/ai/reexport/` (shared helpers if M804 - ncnn Segmentation Re-exports has landed them)
+  - approach: download `upscale-realplksr` by sha256 into a new empty directory, load both ONNX files with `onnx`, print the subgraph around each `Tile` (the Reshape in, the repeats `(1,1,4|16,1,1)`, the Reshape out, DepthToSpace). Rewrite it as a `Concat` along the channel axis of N copies of the 4D input so the ordering equals the original `Tile`'s, remove the dead reshapes, and check no tensor above rank 4 remains. If the layout cannot be matched exactly, re-export from the model's source instead and say so in `## Decisions`. Run with `python3 -I`; the ORT comparison runs on the VM.
+  - verify: on a VM, the rewritten x2 and x4 models match the originals on ORT CPU at max rel error at most 1e-6 on a seeded input and a `Tests/fixtures/` crop, and the rank check passes.
+  - size: M
+
+## Phase 805.2: BSRGAN x2
+
+- [ ] M805.P2.T1 — Convert BSRGAN x2 without the OOM
+  - files: `tools/ai/convert-ncnn-models.py` (invoked; edit only if a flag is missing), `tools/ai/reexport-upscale.py` (the split fallback)
+  - approach: on a VM, run the conversion of `upscale-bsrgan` x2 with `--tile-sizes 64,128` (smaller trace and `inputshape2`), watching RSS through the script's `failure_context`. If pnnx still exceeds RAM, rerun on a VM with `VAST_MIN_RAM_GB=128` (record price and run time). If it still fails, split the ONNX at a block boundary into two models and chain them in the node, which is an engine change: stop and put that to the user instead of starting it. One VM at a time; `down` it afterwards and check `orphans`.
+  - verify: `convert-report.json` shows `upscale-bsrgan` x2 converted and peak pnnx RSS is recorded; the ncnn x2 output matches ORT CPU on the bench's parity filter on ncnn Vulkan fp32; the recorded route (smaller trace, bigger VM or split) is in `## Decisions`.
+  - size: L
+
+## Phase 805.3: NAFNet
+
+- [ ] M805.P3.T1 — Find the miscompiled NAFNet op with a per-blob comparison
+  - files: `tools/ai/ncnn-blob-compare.py` (new, general: any model)
+  - approach: take `denoise-nafnet`'s ONNX; with the `onnx` package add each intermediate tensor as a graph output (in chunks if ORT rejects hundreds of outputs), run ORT CPU, then run the ncnn conversion's blobs through `ncnn.Extractor` by name (pnnx keeps the mapping in the `.pnnx.param`) on CPU and on Vulkan fp32, and print the first blob in topological order whose relative error exceeds 1e-3, with its op type and neighbours. Run on a VM; the model is 108 MB and the NAFNet input is small, so one VM session covers it.
+  - verify: the script finds the first diverging blob for NAFNet on ncnn CPU and on Vulkan; run on `denoise-nind` (known good) it reports no divergence.
+  - size: L
+
+- [ ] M805.P3.T2 — Fix the NAFNet export or draft the upstream report
+  - files: `tools/ai/reexport-upscale.py` (NAFNet rewrite), `tools/ai/ncnn-blob-compare.py`
+  - approach: from T1's culprit, rewrite that op in the ONNX with an equivalent the converter handles (for example a decomposed LayerNorm2d or Chunk/SimpleGate, a `Mul`/`Add` form of the channel-attention pool) and rerun the blob comparison. If the cause is an ncnn or pnnx bug no rewrite avoids, write the minimal repro (a few-op ONNX, the two outputs) to `.local/tmp/ncnn-reexports/nafnet-upstream-report.md` and send it to the user for the filing decision; NAFNet then stays on OpenVINO and this task closes with that recorded.
+  - verify: either NAFNet on ncnn CPU and Vulkan fp32 matches ORT CPU at max rel error at most 1e-4 on the seeded input, or the repro reproduces the wrong output standalone and the report is with the user.
+  - size: L
+
+## Phase 805.4: Convert and measure
+
+- [ ] M805.P4.T1 — Convert, bench and stage the upscale and denoise packages
+  - files: `tools/ai/convert-ncnn-models.py`, `tools/ai/bench-inference.py` (run), `tools/ai/ncnn-reexport-upscale-denoise-fragment.json` (new, committed), `~/.claude/skills/cloud-gpu/vast.sh` (run)
+  - approach: pack the re-exported ONNX (RealPLKSR x2/x4, BSRGAN x2 and x4, NAFNet as T2 left it) as `.dtmodel` packages with fixed timestamps and a `reexport-manifest.json`; on one VM run `convert-ncnn-models.py --manifest reexport-manifest.json`, then `bench-inference.py --manifest reexport-manifest.json --reference-manifest Engine/Ai/data/ai_models.json` for ncnn Vulkan fp32/fp16 and OpenVINO. Stage passing packages (ncnn and re-exported ONNX) under `.local/tmp/ncnn-reexports/upscale-denoise/` and write the fragment as in M804 - ncnn Segmentation Re-exports. Re-run once to confirm byte-identical packages. If NAFNet stays unfixed it is left out of the fragment and the reason is recorded.
+  - verify: bench report shows every included model within `NODE_MAX_TOL` 3e-2 and `NODE_MEAN_TOL` 2e-3 on ncnn Vulkan fp32 and OpenVINO; the rerun's sha256s equal the first run's; `orphans` shows nothing rented.
+  - size: L
+
+**Verification gate:** RealPLKSR x2/x4 and BSRGAN x2 convert and pass the parity filter on ncnn Vulkan fp32 and OpenVINO on a cloud VM; NAFNet either passes it or has a recorded, user-visible upstream report; packages and fragment are staged for M806 - ncnn Flow Model Re-export to publish; no app build is needed (tools only), PR CI's lint passes.
+
+## Decisions
+
+- 2026-12-05 — Re-exports are planned now, before M774 - Remove ONNX Runtime (user: "plan re-exports now").
+- 2026-12-05 — Publishing happens once, in M806 - ncnn Flow Model Re-export, not per milestone.

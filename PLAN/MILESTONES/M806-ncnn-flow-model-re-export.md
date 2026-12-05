@@ -1,0 +1,73 @@
+# M806 - ncnn Flow Model Re-export
+
+Re-exports SEA-RAFT M so ncnn Vulkan can run it, then publishes every re-exported package from M804 - ncnn Segmentation Re-exports, M805 - ncnn Upscale Denoise Re-exports and this milestone as one `ncnn-models-N` release. M770 - Inference Engine Spike found pnnx segfaults on the ONNX `Loop` that `tools/ai/export-flow-model.py` wraps around the refinement step. This milestone exports the step unrolled at fixed iteration counts instead, and changes the optical-flow node to pick the variant that matches its Quality setting. A fixed count trades the run-time `iterations` input for model size and file count, so the cost is measured against ORT. The user decided on 2026-12-05 ("plan re-exports now") to do this before M774 - Remove ONNX Runtime. Member of F49 - ncnn Inference Switch (E16 - AI Tools).
+
+## Scope
+
+**In:**
+- `tools/ai/export-flow-model.py`: an unrolled export at fixed counts (the node uses 2, 4 and 8 for Fast, Medium and Fine, `neuralIterationsForQuality` in `Engine/Flow/FlowEstimate.cpp`).
+- The host change that opens the model file matching the Quality knob (`Engine/Nodes/Time/VectorGenerator.cpp`, the `OpticalFlow` caller path).
+- Conversion on a cloud VM; parity against today's looped model at the same count on ORT CPU; speed and size measured; the trade-off reported.
+- Publishing: one `ncnn-models-N` release on `charlesangus/natron-models` with every staged re-exported package from the three milestones, and pointing `Engine/Ai/data/ai_models.json` at it.
+
+**Out:**
+- Anything about the Loop-based model on ORT: it goes with M774 - Remove ONNX Runtime.
+- A host-driven refinement loop (encoder, step and upsampler as three ncnn models with the loop in C++): not built; named as the alternative if the measurements say unrolling is too big or slow.
+- The OpenVINO backend: M773 - OpenVINO CPU Backend (it reads the unrolled ONNX published here).
+
+**Edge cases:**
+- Unrolling copies the step's weights per iteration unless the converter shares them; T1 measures the `.ncnn.bin` size per count. If three variants exceed a size the user would accept in the download (the Loop model is 74 MB), the choices are fewer variants (4 and 8, mapping Fast to 4) or the host loop; that goes to the user, not decided here.
+- Parity at the same count must hold: an unrolled count-K model is mathematically the K-iteration Loop model.
+- Odd iteration counts (the node only uses 2, 4, 8) are unsupported by the new model; the host maps Quality to a variant and never passes a free count.
+- The `iterations` input disappears from the new model; `checkSession` in `Engine/Ai/OpticalFlow.cpp` already allows a model without it.
+- Frame size stays dynamic (multiples of 8); the unrolled model is converted with two trace sizes as the other dynamic-shape models are.
+
+**Assumptions:**
+- Depends on M804 - ncnn Segmentation Re-exports (bench `--reference-manifest`, `file://` manifests, the packaging helpers) and M805 - ncnn Upscale Denoise Re-exports (its staged packages are published here); board row Deps M770, M772, M804, M805. Publishing is done once, here, so the three milestones do not race over a release tag or the manifest. The other two say so in their Assumptions.
+- The next free tag is `ncnn-models-2` unless someone published since; T3 checks the existing releases first.
+- `Engine/Ai/data/ai_models.json` is switched to ncnn packages by M772 - ncnn Inference Backend with a manifest fragment (`sourceId`, `fp16` flags); this milestone merges its fragments the same way, whatever mechanism M772 landed.
+- Re-exported ONNX files are published beside the ncnn packages for OpenVINO (M773 - OpenVINO CPU Backend wires them).
+
+## Phase 806.1: Unrolled export
+
+- [ ] M806.P1.T1 — Export SEA-RAFT with the refinement step unrolled
+  - files: `tools/ai/export-flow-model.py` (`join` ~260-315, `main` ~393, `config_json` ~76)
+  - approach: add `--unroll <K>` which, instead of the ONNX `Loop`, emits K copies of the step subgraph chained from the encoder output (use the existing `rename_graph` to give each copy its own prefix; keep initializer names shared where onnx allows, so the ONNX file does not grow K-fold), drops the `iterations` input, and writes `config.json` with the supported counts. The default (no flag) output stays the Loop model until M774 - Remove ONNX Runtime. Package the 2, 4 and 8 variants as `model_i2.onnx`, `model_i4.onnx`, `model_i8.onnx` in one package with fixed timestamps (byte-identical rerun). The export runs on a VM (it needs the SEA-RAFT checkout and torch).
+  - verify: on a VM, each variant under ORT CPU matches the Loop model run with `iterations=K` at max rel error at most 1e-5 on a seeded pair and the 1024x576 shifted pair `--verify` already builds; the script's byte-identical rerun check passes.
+  - size: L
+
+- [ ] M806.P1.T2 — Convert and measure the trade-off against ORT
+  - files: `tools/ai/convert-ncnn-models.py`, `tools/ai/bench-inference.py` (run), `tools/ai/ncnn-reexport-flow-fragment.json` (new, committed)
+  - approach: on one VM convert the three variants (SEA-RAFT is the model pnnx segfaulted on, so first try the smallest variant, K=2) and run the bench with `--reference-manifest` pointing at the Loop model; for the reference runs feed `iterations=K`. For each K record: pnnx peak RSS, `.ncnn.bin` and `.onnx` sizes, ncnn Vulkan fp32/fp16 and OpenVINO parity against the Loop model, and median runtime against ORT CPU running the Loop model at the same K. Also measure end-flow-point error of K=2 and K=4 against K=8 on the shifted pair so the quality step between settings is visible. Write the table into `## Decisions` and send it to the user (SendUserFile) with the recommendation; set `Needs: response` if variants must be dropped.
+  - verify: all three variants convert and pass the parity filter (or a failing variant is named with its op); the table is in this file; the fragment lists the passing variants.
+  - size: L
+
+## Phase 806.2: Host
+
+- [ ] M806.P2.T1 — Open the model file that matches the Quality knob
+  - files: `Engine/Nodes/Time/VectorGenerator.cpp` (~615-628 resolve, ~771 quality read, ~1069-1090 session open, `neuralSession` ~643), `Engine/Flow/FlowEstimate.cpp` (`neuralIterationsForQuality` ~273, `solveNeuralBothWays` ~187), `Engine/Ai/OpticalFlow.h` (the `iterations` doc), `Tests/Ai/OpticalFlow_Test.cpp`, `tools/ai/make-test-models.py` (flow fixture)
+  - approach: the package lists its variant files in order; pick the file for the count `neuralIterationsForQuality(quality)` returns (the manifest/`config.json` carries the counts), open that session (the session cache keys on path, so switching Quality swaps sessions without reloading the same one twice). Models that still have the `iterations` input keep working as today, so an unrolled model is the only caller of the new selection. The session open stays off the render thread's critical path and aborts as now. Update the flow test fixture to a two-variant fixture and add a test that Fast and Fine open different files.
+  - verify: syntax-check the touched TUs; the new `OpticalFlow_Test` case runs in the phase's batch build.
+  - size: M
+
+## Phase 806.3: Publish all re-exports
+
+- [ ] M806.P3.T1 — Publish the re-exported packages as one release
+  - files: release `ncnn-models-N` on `charlesangus/natron-models` (assets only); the staged packages under `.local/tmp/ncnn-reexports/` from M804 - ncnn Segmentation Re-exports, M805 - ncnn Upscale Denoise Re-exports and this milestone; the three `tools/ai/ncnn-reexport-*-fragment.json` files
+  - approach: list existing releases (`gh release list -R charlesangus/natron-models`) to pick N and `git fetch` the plan branch first (another host may have published). If a staged package is missing, reconvert it on a VM (conversion is byte-identical); do not publish anything not in a fragment. `gh release create` then `gh release upload` the ncnn `.dtmodel` and re-exported ONNX `.dtmodel` assets, `upscale-bsrgan.ncnn` replacing `ncnn-models-1`'s x4-only package in the manifest (the old tag stays in place). Rewrite each fragment's `url` to the new tag; the sha256 and size come from the uploaded files.
+  - verify: `curl -sIL` of every asset URL returns 200; `sha256sum` of each downloaded asset equals the fragment's value; `gh release view` lists exactly the staged files.
+  - size: M
+
+- [ ] M806.P3.T2 — Point the model manifest at the new packages
+  - files: `Engine/Ai/data/ai_models.json`, `tools/ai/update-manifest.py` (the `NATRON_MODELS` list and ncnn fragment handling as M772 - ncnn Inference Backend left them), `Tests/Ai/ModelRegistry_Test.cpp`
+  - approach: merge the three fragments the way M772 merged `ncnn-manifest-fragment.json`: add entries for SAM 2.1 tiny/small/base+, SegNext, RealPLKSR x2/x4, BSRGAN x2, NAFNet (if it passed), SEA-RAFT, with the fragment's `fp16`/`fp16Storage` values, the unrolled flow's variant files, and the SAM/SegNext `prompt_points` attribute coming from the package `config.json`. Add the required manifest check that every entry's package has a resolvable ncnn file set. Regenerate rather than hand-edit if `update-manifest.py` supports it.
+  - verify: `python3 -I tools/ai/update-manifest.py` reproduces the committed manifest; the `ModelRegistry_Test` case listing models by task shows each re-exported model with an ncnn package; syntax-check of the test TU.
+  - size: M
+
+**Verification gate:** the unrolled SEA-RAFT variants convert and pass the parity filter on a cloud VM with the speed/size/quality table delivered to the user; the optical-flow and registry tests pass in one batch build; all three milestones' packages download from the new release with matching sha256, and `ai_models.json` points at them; PR CI green.
+
+## Decisions
+
+- 2026-12-05 — Re-exports are planned now, before M774 - Remove ONNX Runtime (user: "plan re-exports now").
+- 2026-12-05 — The publish step for M804 - ncnn Segmentation Re-exports, M805 - ncnn Upscale Denoise Re-exports and this milestone lives here, once, so one release tag and one manifest edit cover all three.
+- 2026-12-05 — The Loop becomes fixed unrolled counts (2, 4, 8, matching Fast, Medium, Fine); the quality/speed cost is measured against ORT in M806.P1.T2 before the choice is final.

@@ -389,6 +389,7 @@ protected:
         }
         ASSERT_FALSE(outcome.timedOut) << stage << " did not return within " << kGuard.count() << " s of the abort";
         ASSERT_FALSE(outcome.finishedFirst) << stage << " finished before every abort sent to it";
+        std::cout << "[unaborted] " << stage << ' ' << unabortedMs << std::endl;
         std::cout << "[latency] " << stage << ' ' << outcome.latencyMs << std::endl;
         EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, outcome.code) << stage;
         EXPECT_LT(outcome.latencyMs, kMaxLatencyMs) << stage << " took " << outcome.latencyMs << " ms to return after the abort (unaborted render "

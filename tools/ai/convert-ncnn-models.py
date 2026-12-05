@@ -30,7 +30,9 @@ import hashlib
 import importlib.metadata
 import json
 import os
+import resource
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -101,8 +103,9 @@ def unpack(archive, dest_dir):
             parts = info.filename.replace("\\", "/").split("/")
             if ".." in parts or info.filename.startswith("/"):
                 raise RuntimeError("unsafe member name " + info.filename)
-            mode = info.external_attr >> 16
-            if mode and not stat.S_ISREG(mode):
+            # Writers that store only permission bits leave the file type 0, which means a regular file.
+            kind = stat.S_IFMT(info.external_attr >> 16)
+            if kind and kind != stat.S_IFREG:
                 raise RuntimeError("non-regular member " + info.filename)
             name = parts[-1]
             if name in {p.name for p in files}:
@@ -188,6 +191,7 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
         info["inputshape2"] = shape_arg(inputs, shapes2)
     info["command"] = cmd[1:]
     shutil.copyfile(onnx_path, work / onnx_path.name)
+    rss_before = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
     try:
         proc = subprocess.run(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               timeout=timeout, env={"PATH": os.environ.get("PATH", ""), "HOME": str(work)})
@@ -202,6 +206,7 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
     binf = work / (stem + ".ncnn.bin")
     if code != 0 or not param.is_file() or not binf.is_file():
         info["logTail"] = log.splitlines()[-LOG_TAIL_LINES:]
+        info.update(failure_context(code, rss_before))
         return False, info, []
     bad = unsupported_ops(param)
     if bad:
@@ -213,13 +218,37 @@ def run_pnnx(pnnx, onnx_path, inputs, tiles, weights_fp16, timeout, work):
     return True, info, [param, binf]
 
 
+def failure_context(code, rss_before):
+    """Why a pnnx run died: signal name, its peak RSS and the kernel log tail (an OOM kill shows there)."""
+    ctx = {}
+    if isinstance(code, int) and code < 0:
+        try:
+            ctx["pnnxSignal"] = signal.Signals(-code).name
+        except ValueError:
+            ctx["pnnxSignal"] = "signal %d" % -code
+    # RUSAGE_CHILDREN holds the largest peak of any child waited for so far, so it only names this
+    # child's peak when it grew; otherwise this child's peak is at most the earlier maximum.
+    rss_after = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    if rss_after > rss_before:
+        ctx["pnnxPeakRssMiB"] = round(rss_after / 1024.0, 1)
+    else:
+        ctx["pnnxPeakRssAtMostMiB"] = round(rss_before / 1024.0, 1)
+    try:
+        dm = subprocess.run(["dmesg"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10)
+        if dm.returncode == 0:
+            ctx["dmesgTail"] = dm.stdout.decode("utf-8", "replace").splitlines()[-20:]
+    except Exception:
+        pass
+    return ctx
+
+
 def write_zip(path, package, files):
     path.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for f in sorted(files, key=lambda p: p.name):
             zi = zipfile.ZipInfo(package + "/" + f.name, ZIP_DATE)
             zi.compress_type = zipfile.ZIP_DEFLATED
-            zi.external_attr = 0o644 << 16
+            zi.external_attr = (stat.S_IFREG | 0o644) << 16
             z.writestr(zi, f.read_bytes(), compresslevel=6)
 
 

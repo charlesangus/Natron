@@ -38,6 +38,7 @@
 #include <QtCore/QDir>
 #include <QtCore/QFileInfo>
 #include <QtCore/QFutureWatcher>
+#include <QtCore/QItemSelectionModel>
 #include <QtCore/QMetaObject>
 #include <QtCore/QMimeData>
 #include <QtCore/QPointer>
@@ -387,6 +388,12 @@ struct PhotoLibraryPanel::Implementation {
     std::int64_t selectedFolder = 0;
     std::unique_ptr<PhotoLoupe> loupe;
     QTimer* loupeTimer = nullptr;
+    // A model reset drops the view's selection, so a reload after a job or a relocation would
+    // leave the pane and keyword tree showing nothing; these carry the tiles across the reset.
+    std::vector<std::int64_t> heldImages;
+    std::vector<std::int64_t> heldTakes;
+    std::int64_t heldCurrentImage = -1;
+    std::int64_t heldCurrentTake = -1;
 
     Implementation(PhotoLibraryPanel* p, Gui* g)
         : panel(p)
@@ -454,6 +461,8 @@ struct PhotoLibraryPanel::Implementation {
     void pollJob();
     void selection(std::vector<std::int64_t>* imageIds, std::vector<std::int64_t>* takeIds) const;
     void showSelectionMetadata();
+    void holdSelection();
+    void restoreSelection();
     /// The tile metadata is copied from: the current tile when it is selected, else the first
     /// selected one. False when nothing is selected.
     bool sourceTile(PhotoCatalog::ItemKind* kind, std::int64_t* id, QString* name) const;
@@ -684,7 +693,11 @@ PhotoLibraryPanel::Implementation::buildUi()
     };
     QObject::connect(model, &QAbstractItemModel::rowsInserted, panel, onRowsChanged);
     QObject::connect(model, &QAbstractItemModel::rowsRemoved, panel, onRowsChanged);
-    QObject::connect(model, &QAbstractItemModel::modelReset, panel, onRowsChanged);
+    QObject::connect(model, &QAbstractItemModel::modelAboutToBeReset, panel, [this]() { holdSelection(); });
+    QObject::connect(model, &QAbstractItemModel::modelReset, panel, [this, onRowsChanged]() {
+        restoreSelection();
+        onRowsChanged();
+    });
     QObject::connect(model, &QAbstractItemModel::dataChanged, panel, [this]() {
         panel->setProperty("natronPhotoLibraryThumbsRequested", model->requestedThumbnailCount());
         panel->setProperty("natronPhotoLibraryThumbsLoaded", model->loadedThumbnailCount());
@@ -1439,6 +1452,61 @@ PhotoLibraryPanel::Implementation::showSelectionMetadata()
     std::vector<std::int64_t> takeIds;
     selection(&imageIds, &takeIds);
     metadata->setSelection(imageIds, takeIds);
+}
+
+void
+PhotoLibraryPanel::Implementation::holdSelection()
+{
+    selection(&heldImages, &heldTakes);
+    const QModelIndex current = view->currentIndex();
+    heldCurrentImage = current.isValid() ? current.data(PhotoLibraryModel::ImageIdRole).toLongLong() : -1;
+    heldCurrentTake = current.isValid() ? current.data(PhotoLibraryModel::TakeIdRole).toLongLong() : -1;
+}
+
+void
+PhotoLibraryPanel::Implementation::restoreSelection()
+{
+    std::vector<int> rows;
+    for (std::int64_t id : heldImages) {
+        const int row = model->rowOfImage(id);
+        if (row >= 0) {
+            rows.push_back(row);
+        }
+    }
+    for (std::int64_t id : heldTakes) {
+        const int row = model->rowOfTake(id);
+        if (row >= 0) {
+            rows.push_back(row);
+        }
+    }
+    int current = -1;
+    if (heldCurrentTake >= 0) {
+        current = model->rowOfTake(heldCurrentTake);
+    } else if (heldCurrentImage >= 0) {
+        current = model->rowOfImage(heldCurrentImage);
+    }
+    heldImages.clear();
+    heldTakes.clear();
+    heldCurrentImage = -1;
+    heldCurrentTake = -1;
+    std::sort(rows.begin(), rows.end());
+    rows.erase(std::unique(rows.begin(), rows.end()), rows.end());
+    // One selection of contiguous ranges, so thousands of tiles change it once, not once each.
+    QItemSelection kept;
+    for (std::size_t first = 0; first < rows.size();) {
+        std::size_t last = first;
+        while (last + 1 < rows.size() && rows[last + 1] == rows[last] + 1) {
+            ++last;
+        }
+        kept.select(model->index(rows[first]), model->index(rows[last]));
+        first = last + 1;
+    }
+    if (current >= 0) {
+        view->selectionModel()->setCurrentIndex(model->index(current), QItemSelectionModel::NoUpdate);
+    }
+    if (!kept.isEmpty()) {
+        view->selectionModel()->select(kept, QItemSelectionModel::Select);
+    }
 }
 
 bool

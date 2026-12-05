@@ -31,12 +31,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
-#include <limits>
 #include <map>
 #include <memory>
 #include <span>
 #include <string>
-#include <variant>
 #include <vector>
 
 #include <QtCore/QString>
@@ -46,6 +44,7 @@
 #include "Engine/ContentHasher.h"
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/GeoParticleBirth.h"
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/Geo/GeoSampler.h"
 #include "Engine/KnobTypes.h"
@@ -65,40 +64,7 @@ constexpr std::uint64_t kDimensionLife = 1;
 constexpr std::uint64_t kDimensionVelocity = 2;
 constexpr std::uint64_t kDimensionPlacement = 5;
 
-std::uint64_t
-mix64(std::uint64_t z)
-{
-    z += 0x9E3779B97F4A7C15ull;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-
-    return z ^ (z >> 31);
-}
-
-// Counter-based, so a particle's numbers depend on its place among those born and not on the
-// order or the thread they are drawn in.
-class BirthRandom {
-public:
-    BirthRandom(int seed,
-                std::int64_t frame,
-                int substep,
-                std::uint64_t emitter)
-        : _base(mix64(mix64(mix64(mix64((std::uint64_t)(std::int64_t)seed) ^ (std::uint64_t)frame) ^ (std::uint64_t)(std::int64_t)substep) ^ emitter))
-    {
-    }
-
-    // Uniform in [0, 1).
-    double operator()(std::uint64_t particle,
-                      std::uint64_t dimension) const
-    {
-        const std::uint64_t h = mix64(mix64(_base ^ mix64(particle)) + dimension);
-
-        return (double)(h >> 11) * (1. / 9007199254740992.);
-    }
-
-private:
-    std::uint64_t _base;
-};
+typedef GeoParticleRandom BirthRandom;
 
 struct SourceAttribute {
     const GeoAttribute* attribute = nullptr;
@@ -454,35 +420,6 @@ fillAll(GeoDetailBuilder& particles,
     }
 }
 
-GeoAttribute&
-detailAttribute(GeoDetailBuilder& particles,
-                const std::string& name,
-                GeoStorageEnum storage)
-{
-    return geoConformAttribute(particles, eGeoAttribClassDetail, scalarDesc(name.c_str(), storage));
-}
-
-std::int64_t
-nextIdOf(const GeoDetail& particles)
-{
-    if (const GeoAttribute* next = particles.findAttribute(eGeoAttribClassDetail, kPopSourceDetailNextId)) {
-        if (geoIsNumeric(*next)) {
-            double value[GeoAttribute::kMaxTupleSize];
-            geoReadNumeric(*next, 0, std::span<double>(value, (std::size_t)next->tupleSize()));
-
-            return (std::int64_t)value[0];
-        }
-    }
-    std::int64_t next = 0;
-    if (const GeoAttribute* id = particles.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrId)) {
-        particles.pointMap().forEachLive([&](GeoIndex,
-                                             GeoOffset point) {
-            next = std::max(next, (std::int64_t)id->get<std::int32_t>((std::size_t)point) + 1);
-        });
-    }
-
-    return next;
-}
 } // anonymous namespace
 
 bool
@@ -500,37 +437,15 @@ popSourceBirth(GeoDetailBuilder& particles,
 
     out = PopSourceResult();
     try {
-        GeoParticles::prepare(particles);
+        GeoParticleBirth::prepare(particles);
     } catch (const std::exception& e) {
         error = std::string("PopSource: ") + e.what();
 
         return false;
     }
-    // The particles already in the stream were never given a life: they must not die of age now.
-    if (!particles.detail().findAttribute(eGeoAttribClassPoint, kGeoParticleAttrLife)) {
-        particles.addAttribute(eGeoAttribClassPoint, scalarDesc(kGeoParticleAttrLife, eGeoStorageFloat32));
-        fillAll(particles, kGeoParticleAttrLife, std::numeric_limits<float>::infinity());
-    }
 
-    // The fraction of a particle left over is carried to the next substep, so that the count
-    // over the simulation is the rate times its length whatever the substeps.
     double carry = 0.;
-    if (const GeoAttribute* c = particles.detail().findAttribute(eGeoAttribClassDetail, step.carryAttribute)) {
-        if (geoIsNumeric(*c)) {
-            double value[GeoAttribute::kMaxTupleSize];
-            geoReadNumeric(*c, 0, std::span<double>(value, (std::size_t)c->tupleSize()));
-            carry = std::isfinite(value[0]) ? value[0] : 0.;
-        }
-    }
-    const double expected = carry + std::max(0., params.birthRate) * std::max(0., step.seconds);
-    // The tolerance keeps a sum of rounded per-substep fractions that should be whole from
-    // falling just short of it.
-    const double whole = std::floor(expected + 1e-9 * std::max(1., expected));
-    GeoIndex count = (GeoIndex)whole;
-    carry = expected - whole;
-    if (step.substep == 0) {
-        count += (GeoIndex)std::max(0, params.impulseCount);
-    }
+    const GeoIndex count = GeoParticleBirth::count(particles.detail(), step, params.birthRate, params.impulseCount, &carry);
 
     const PopSourceEmissionEnum emission = params.emission;
     GeoElementMask selected;
@@ -597,16 +512,11 @@ popSourceBirth(GeoDetailBuilder& particles,
         return a.second == kGeoParticleAttrMass;
     });
 
-    const std::int64_t nextId = nextIdOf(particles.detail());
+    const std::int64_t nextId = GeoParticleBirth::nextId(particles.detail());
     const GeoOffset first = (born > 0) ? particles.appendPoints(born) : 0;
 
-    GeoAttribute* id = particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrId);
-    GeoAttribute* age = particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrAge);
-    GeoAttribute* life = particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrLife);
+    const GeoParticleBirth::Writer writer(particles, !massInherited);
     GeoAttribute* velocity = particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrVelocity);
-    GeoAttribute* force = particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrForce);
-    GeoAttribute* dead = particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrDead);
-    GeoAttribute* mass = massInherited ? nullptr : particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrMass);
     std::vector<GeoAttribute*> destinations;
     destinations.reserve(inherited.size());
     for (const auto& [attribute, name] : inherited) {
@@ -620,16 +530,7 @@ popSourceBirth(GeoDetailBuilder& particles,
         const std::uint64_t n = (std::uint64_t)i;
 
         particles.setPointPosition(point, placement.p[0], placement.p[1], placement.p[2]);
-        if (id) {
-            id->set<std::int32_t>(offset, (std::int32_t)(nextId + i));
-        }
-        if (age) {
-            age->set<float>(offset, 0.f);
-        }
-        if (life) {
-            const double l = params.life + params.lifeVariance * (2. * random(n, kDimensionLife) - 1.);
-            life->set<float>(offset, (float)std::max(0., l));
-        }
+        writer.write(offset, nextId + i, GeoParticleBirth::lifeOf(params.life, params.lifeVariance, random(n, kDimensionLife)));
         if (velocity) {
             double v[3];
             for (int c = 0; c < 3; ++c) {
@@ -651,19 +552,6 @@ popSourceBirth(GeoDetailBuilder& particles,
             const float vf[3] = { (float)v[0], (float)v[1], (float)v[2] };
             velocity->setTuple<float>(offset, std::span<const float>(vf, 3));
         }
-        if (force) {
-            const float zero[3] = { 0.f, 0.f, 0.f };
-            force->setTuple<float>(offset, std::span<const float>(zero, 3));
-        }
-        if (dead && geoIsNumeric(*dead)) {
-            const double zero[GeoAttribute::kMaxTupleSize] = {};
-            geoWriteNumeric(*dead, offset, std::span<const double>(zero, (std::size_t)dead->tupleSize()));
-        }
-        if (mass && geoIsNumeric(*mass)) {
-            double one[GeoAttribute::kMaxTupleSize];
-            std::fill(one, one + mass->tupleSize(), 1.);
-            geoWriteNumeric(*mass, offset, std::span<const double>(one, (std::size_t)mass->tupleSize()));
-        }
         for (std::size_t a = 0; a < inherited.size(); ++a) {
             if (!destinations[a]) {
                 continue;
@@ -676,8 +564,7 @@ popSourceBirth(GeoDetailBuilder& particles,
         }
     }
 
-    detailAttribute(particles, step.carryAttribute, eGeoStorageFloat64).set<double>(0, carry);
-    detailAttribute(particles, kPopSourceDetailNextId, eGeoStorageInt32).set<std::int32_t>(0, (std::int32_t)(nextId + born));
+    GeoParticleBirth::finish(particles, step, carry, nextId + born);
     out.born = born;
 
     return true;
@@ -1002,9 +889,7 @@ PopSource::getExtraContextReads() const
 {
     RenderContextReadSet reads;
 
-    reads.add(RenderContextName::loop("frame"));
-    reads.add(RenderContextName::loop("substep"));
-    reads.add(RenderContextName::loop("dt"));
+    GeoParticleBirth::addContextReads(&reads);
 
     return reads;
 }
@@ -1045,36 +930,8 @@ PopSource::renderGeometry(const GeoRenderActionArgs& args,
     }
 
     // Outside a particle solver a step is a frame, the frame at the time rendered.
-    PopSourceStep step;
-    double frames = 1.;
-    step.frame = (std::int64_t)before;
-    if (const RenderContextPtr context = getCurrentRenderContext()) {
-        if (const RenderContextValue* value = context->find(RenderContextName::loop("frame"))) {
-            if (const std::int64_t* frame = std::get_if<std::int64_t>(value)) {
-                step.frame = *frame;
-            }
-        }
-        if (const RenderContextValue* value = context->find(RenderContextName::loop("substep"))) {
-            if (const std::int64_t* substep = std::get_if<std::int64_t>(value)) {
-                step.substep = (int)*substep;
-            }
-        }
-        if (const RenderContextValue* value = context->find(RenderContextName::loop("dt"))) {
-            if (const double* dt = std::get_if<double>(value)) {
-                frames = *dt;
-            }
-        }
-    }
-    const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
-    step.seconds = (fps > 0.) ? frames / fps : 0.;
-    const std::string name = getFullyQualifiedName();
-    // FNV-1a: stable across runs and standard libraries, unlike std::hash.
-    std::uint64_t emitter = 0xcbf29ce484222325ull;
-    for (unsigned char c : name) {
-        emitter = (emitter ^ c) * 0x100000001b3ull;
-    }
-    step.emitter = emitter;
-    step.carryAttribute = kPopSourceDetailCarryPrefix + geoEncodeAttribName(name);
+    const RenderContextPtr context = getCurrentRenderContext();
+    const PopSourceStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., context.get());
 
     PopSourceResult result;
     const GeoBuildFunc birth = [&](GeoDetailBuilder& particles,

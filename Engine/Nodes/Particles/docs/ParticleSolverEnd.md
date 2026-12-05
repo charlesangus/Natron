@@ -42,6 +42,11 @@ All are point attributes.
     and orbits and springs stay stable.
   - **Constant Acceleration**: `P += v * dt + a * dt * dt / 2`, then `v += a * dt`. Exact under a constant
     force.
+- **Space** chooses where the particles move:
+  - **3D**, the default: anywhere in space.
+  - **2D**: in the z = 0 plane, for particles on an image, whose x and y are then the image's
+    canonical coordinates (pixels, x scaled by the pixel aspect ratio). The z of `force` is
+    ignored, and every substep sets the z of `P` and `v` to 0 after moving the particles.
 
 The result does not depend on the number of threads.
 

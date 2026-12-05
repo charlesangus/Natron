@@ -60,6 +60,14 @@ ParticleSolverEnd::getIntegrator() const
     return integrator ? (GeoParticleIntegratorEnum)integrator->getValue() : eGeoParticleIntegratorSymplecticEuler;
 }
 
+GeoParticleSpaceEnum
+ParticleSolverEnd::getSpace() const
+{
+    KnobChoicePtr space = _space.lock();
+
+    return (space && (space->getValue() == (int)eGeoParticleSpace2D)) ? eGeoParticleSpace2D : eGeoParticleSpace3D;
+}
+
 void
 ParticleSolverEnd::initializeSolverKnobs(const KnobPagePtr& page)
 {
@@ -88,6 +96,24 @@ ParticleSolverEnd::initializeSolverKnobs(const KnobPagePtr& page)
     integrator->setDefaultValue((int)eGeoParticleIntegratorSymplecticEuler);
     page->addKnob(integrator);
     _integrator = integrator;
+
+    KnobChoicePtr space = createKnob<KnobChoice>(tr("Space").toStdString());
+    space->setName(kParticleSolverEndParamSpace);
+    space->setAnimationEnabled(false);
+    space->setHintToolTip(tr("Where the particles move.").toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("3d", tr("3D").toStdString(),
+                                       tr("Anywhere in space.").toStdString()));
+        options.push_back(ChoiceOption("2d", tr("2D").toStdString(),
+                                       tr("In the z = 0 plane, as on an image in its canonical coordinates: the z of "
+                                          "force is ignored, and each substep sets the z of P and v to 0.")
+                                           .toStdString()));
+        space->populateChoices(options);
+    }
+    space->setDefaultValue((int)eGeoParticleSpace3D);
+    page->addKnob(space);
+    _space = space;
 }
 
 StatusEnum
@@ -103,7 +129,7 @@ ParticleSolverEnd::finishSubstep(const GeoDetailConstPtr& bodyOutput,
     try {
         GeoDetailBuilder builder(*bodyOutput);
         geoSdfCollideEndStep(builder);
-        GeoParticles::step(builder, getIntegrator(), dt);
+        GeoParticles::step(builder, getIntegrator(), dt, getSpace() == eGeoParticleSpace2D);
         *result = std::make_shared<const GeoDetail>(builder.finish());
     } catch (const std::exception& e) {
         if (errorMessage) {

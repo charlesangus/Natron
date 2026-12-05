@@ -33,6 +33,7 @@
 #include <string>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoParticleBirth.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 
@@ -51,11 +52,8 @@
 #define kPopSourceParamInheritVelocity "inheritVelocity"
 #define kPopSourceParamInheritAttributes "inheritAttributes"
 
-// Internal detail attributes of the particles, which the "__" prefix keeps out of USD exports.
-// The id the next particle born takes, so no id is reused.
-#define kPopSourceDetailNextId "__nextid"
-// Prefix of the one holding an emitter's fractional birth count.
-#define kPopSourceDetailCarryPrefix "__birthcarry_"
+#define kPopSourceDetailNextId kGeoParticleDetailNextId
+#define kPopSourceDetailCarryPrefix kGeoParticleDetailCarryPrefix
 
 NATRON_NAMESPACE_ENTER
 
@@ -84,17 +82,7 @@ struct PopSourceParams {
     std::string inheritAttributes = "Cd";
 };
 
-/** @brief The substep particles are born in. */
-struct PopSourceStep {
-    std::int64_t frame = 0;
-    int substep = 0;
-    // The substep's length in seconds.
-    double seconds = 0.;
-    // Tells emitters apart in the random streams.
-    std::uint64_t emitter = 0;
-    // The detail attribute holding the fractional birth count carried to the next substep.
-    std::string carryAttribute = kPopSourceDetailCarryPrefix "0";
-};
+typedef GeoParticleBirthStep PopSourceStep;
 
 struct PopSourceResult {
     GeoIndex born = 0;
@@ -106,10 +94,10 @@ struct PopSourceResult {
  * @brief Appends to particles the particles born over one substep from source. Births are
  * birthRate times the substep's seconds plus what the substep before left over, which is kept
  * in the detail attribute step.carryAttribute, so the count over many substeps is exact; plus
- * impulseCount on substep 0. Each new particle gets a unique id from the detail attribute
- * kPopSourceDetailNextId (or one past the largest id), age 0, life with its variance, v from
- * the initial velocity, its variance and the source's v times inheritVelocity, and the source
- * attributes inheritAttributes names, interpolated where it is born; mass and pscale as float.
+ * impulseCount on substep 0 (see GeoParticleBirth). Each new particle gets a unique id from the
+ * detail attribute kPopSourceDetailNextId (or one past the largest id), age 0, life with its
+ * variance, v from the initial velocity, its variance and the source's v times inheritVelocity,
+ * and the source attributes inheritAttributes names, interpolated where it is born; mass and pscale as float.
  * Random numbers depend only on (seed, frame, substep, emitter) and the particle's place among
  * those born. The particles already there get neutral values in every attribute this adds:
  * life +infinity, mass 1 and zero otherwise.

@@ -204,6 +204,42 @@ integrateAs(GeoDetailBuilder& builder,
     });
 }
 
+template <typename T>
+void
+flattenAs(GeoDetailBuilder& builder)
+{
+    GeoAttribute& position = builder.positionForWriting();
+    position.makePageTableUnique();
+    GeoAttribute* velocity = writablePointAttribute(builder, kGeoParticleAttrVelocity);
+    const GeoIndexMap& map = builder.detail().pointMap();
+
+    forEachPointPage(builder, [&](std::size_t page) {
+        T* p = position.pageForWriting<T>(page);
+        float* v = velocity ? velocity->pageForWriting<float>(page) : nullptr;
+        forEachLiveInPage(map, page, [&](std::size_t i, GeoIndex) {
+            p[3 * i + 2] = (T)0;
+            if (v) {
+                v[3 * i + 2] = 0.f;
+            }
+        });
+    });
+}
+
+void
+clearForceZ(GeoDetailBuilder& builder)
+{
+    GeoAttribute* force = writablePointAttribute(builder, kGeoParticleAttrForce);
+    const GeoIndexMap& map = builder.detail().pointMap();
+
+    if (!force) {
+        return;
+    }
+    forEachPointPage(builder, [&](std::size_t page) {
+        float* f = force->pageForWriting<float>(page);
+        forEachLiveInPage(map, page, [&](std::size_t i, GeoIndex) { f[3 * i + 2] = 0.f; });
+    });
+}
+
 } // anonymous namespace
 
 namespace GeoParticles {
@@ -347,12 +383,30 @@ clearForce(GeoDetailBuilder& builder)
 }
 
 void
+flatten(GeoDetailBuilder& builder)
+{
+    checkTypes(builder);
+    if (builder.detail().pointPrecision64()) {
+        flattenAs<double>(builder);
+    } else {
+        flattenAs<float>(builder);
+    }
+}
+
+void
 step(GeoDetailBuilder& builder,
      GeoParticleIntegratorEnum integrator,
-     float dt)
+     float dt,
+     bool planar)
 {
     prepare(builder);
+    if (planar) {
+        clearForceZ(builder);
+    }
     integrate(builder, integrator, dt);
+    if (planar) {
+        flatten(builder);
+    }
     advanceAge(builder, dt);
     markDead(builder);
     removeDead(builder);

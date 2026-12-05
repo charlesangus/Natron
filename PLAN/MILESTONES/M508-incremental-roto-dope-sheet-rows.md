@@ -49,22 +49,22 @@ Adding, removing or renaming one Roto item rebuilds the Dope Sheet rows of every
   - verify: phase build. `m508_roto_dope_sheet_rows.py` passes in full, including the scaling assertion, and the P2.T1 scripts pass.
   - size: M
 
-- [ ] M508.P2.T4 — Create item knob rows lazily
+- [x] M508.P2.T4 — Create item knob rows lazily
   - files: `Gui/DopeSheet.cpp`, `Gui/DopeSheet.h`, `Gui/DopeSheetHierarchyView.cpp`
   - approach: `createItemRows` keeps only the item row and its Shape or Painted Frame row up front. A knob row (with its dimension rows) is created through `addKnobRows` and registered when the knob gains its first key (`keyFrameSet`, already connected), and removed and unregistered when it loses its last (`animationRemoved`). Rows that are shown today stay shown; only never-keyed knob rows, which are hidden today, are no longer built.
   - verify: phase build; `m508_roto_dope_sheet_rows.py` row checks and the P2.T1 scripts pass.
   - size: L
-- [ ] M508.P2.T5 — Targeted visibility and layout on keys and inserts
+- [x] M508.P2.T5 — Targeted visibility and layout on keys and inserts
   - files: `Gui/DopeSheetHierarchyView.cpp`, `Gui/DopeSheetHierarchyView.h`, `Gui/DopeSheet.cpp`
   - approach: `onKeyframeSetOrRemoved` re-checks only the changed knob's item row and keeps a per-`DSNode` count of shown item rows so the node row's state is O(1). Every `setHidden` call fires only on a real change. `expandBranches` runs under a `QSignalBlocker` after the visibility check, followed by one redraw. `syncItemRows` gets a fast path for one item inserted at the index `itemInserted` passes.
   - verify: phase build; same scripts as P2.T4.
   - size: M
-- [ ] M508.P2.T6 — Paint only the Dope Sheet rows in the viewport
+- [x] M508.P2.T6 — Paint only the Dope Sheet rows in the viewport
   - files: `Gui/DopeSheetView.cpp`, `Gui/DopeSheetView.h`
   - approach: `drawRows` and `drawKeyframes` walk only the rows inside the viewport (first via `indexAt`, then `itemBelow`, looked up through the row index), instead of the whole knob-row map. Summary key times per node and item row come from a per-row cache updated on that knob's key change. Nothing changes in how rows or keys look.
   - verify: phase build; same scripts as P2.T4, screenshots unchanged.
   - size: L
-- [ ] M508.P2.T7 — Assert on the Dope Sheet's own share of the add cost
+- [x] M508.P2.T7 — Assert on the Dope Sheet's own share of the add cost
   - files: `Tests/gui/m508_roto_dope_sheet_rows.py`
   - approach: run the 200 adds twice, once with the Dope Sheet tab in front and once with the Node Graph tab in front (fresh Roto node each time), and assert that the Dope Sheet's per-add cost (front minus hidden) for the last 20 adds is at most 2x the first 20, with a small absolute floor so noise near zero cannot fail it. Keep printing both raw series, and print the delete-50 time.
   - verify: phase build; the script passes in full.

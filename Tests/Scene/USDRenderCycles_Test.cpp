@@ -407,12 +407,13 @@ protected:
     }
 
     /**
-     * A Request for the fixture's scene as reader gives it, through its camera, kSize x kSize,
-     * with Cycles. False after a gtest failure.
+     * A Request for the fixture's scene as reader gives it, through its camera's frustum conformed
+     * by fit, kSize x kSize, with Cycles. False after a gtest failure.
      **/
     static bool cyclesRequest(const NodePtr& reader,
                               const void* owner,
-                              HydraRender::Request* request)
+                              HydraRender::Request* request,
+                              HydraRender::FitModeEnum fit = HydraRender::eFitModeFill)
     {
         std::string error;
         if (reader->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &request->scene, &error) != EffectInstance::eRenderRoIRetCodeOk) {
@@ -427,7 +428,7 @@ protected:
             return false;
         }
         request->time = PXR_NS::UsdTimeCode(1.);
-        if (!HydraRender::cameraFrustum(lease.getStage(), PXR_NS::SdfPath(kCamera), request->time, 1., HydraRender::eFitModeFill, &request->frustum, &error)) {
+        if (!HydraRender::cameraFrustum(lease.getStage(), PXR_NS::SdfPath(kCamera), request->time, 1., fit, &request->frustum, &error)) {
             ADD_FAILURE() << error;
 
             return false;
@@ -3628,13 +3629,16 @@ protected:
     /**
      * Renders sceneText through /World/Cam, size x size, with Cycles at 64 samples, its denoiser off
      * and settings added, asking for its deep AOV besides colour (the opacity only channels when
-     * opacityOnly). Whether the render succeeded; the deep AOV may still have failed.
+     * opacityOnly) when withDeep. A free camera filling the frame, or /World/Cam itself expanded to
+     * it when throughCamera. Whether the render succeeded; the deep AOV may still have failed.
      **/
     bool renderDeepResult(const std::string& sceneText,
                           int size,
                           const std::map<std::string, PXR_NS::VtValue>& settings,
                           bool opacityOnly,
-                          HydraRender::Result* result)
+                          HydraRender::Result* result,
+                          bool withDeep = true,
+                          bool throughCamera = false)
     {
         QTemporaryDir tmp;
         if (!tmp.isValid()) {
@@ -3665,17 +3669,24 @@ protected:
         }
         static const int owner = 0;
         HydraRender::Request request;
-        if (!cyclesRequest(reader, &owner, &request)) {
+        if (!cyclesRequest(reader, &owner, &request, throughCamera ? HydraRender::eFitModeExpand : HydraRender::eFitModeFill)) {
             return false;
+        }
+        if (throughCamera) {
+            request.camera = PXR_NS::SdfPath(kCamera);
+            request.fit = HydraRender::eFitModeExpand;
+            request.pixelAspect = 1.;
         }
         request.width = size;
         request.height = size;
-        HydraRender::Aov deepAov;
-        deepAov.name = CyclesAovs::deepAov();
-        if (opacityOnly) {
-            deepAov.settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
+        if (withDeep) {
+            HydraRender::Aov deepAov;
+            deepAov.name = CyclesAovs::deepAov();
+            if (opacityOnly) {
+                deepAov.settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
+            }
+            request.aovs.push_back(deepAov);
         }
-        request.aovs.push_back(deepAov);
         std::string error;
         const bool ok = HydraRender::render(request, result, &error);
         EXPECT_TRUE(ok) << error;
@@ -4236,6 +4247,65 @@ TEST_F(USDRenderCyclesDeepTest, AVdbFogGivesSegments)
     }
     EXPECT_GT(withSegments, 10) << "the volume rendered (flat alpha " << centreAlpha << " at its centre, max " << maxAlpha
                                 << ") but " << totalSamples << " deep samples in all hold " << withSegments << " pixels of segments";
+}
+
+// One line a variant of AVdbFogGivesSegments' render: its max flat alpha over the frame and, with the
+// deep AOV, its deep sample count.
+TEST_F(USDRenderCyclesDeepTest, VdbFogDiagnostics)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    std::string authored = vdbFogScene();
+    const std::string header = "(\n    upAxis = \"Y\"\n)";
+    const std::size_t at = authored.find(header);
+    ASSERT_NE(std::string::npos, at);
+    authored.replace(at, header.size(),
+                     "(\n    defaultPrim = \"World\"\n    endTimeCode = 2\n    metersPerUnit = 1\n"
+                     "    startTimeCode = 1\n    timeCodesPerSecond = 24\n    upAxis = \"Y\"\n)");
+
+    struct Variant {
+        const char* name;
+        std::string scene;
+        bool withDeep;
+        bool throughCamera;
+    };
+    const Variant variants[] = {
+        { "(a) as AVdbFogGivesSegments", vdbFogScene(), true, false },
+        { "(b) no deep AOV", vdbFogScene(), false, false },
+        { "(c) no deep AOV, camera + Expand", vdbFogScene(), false, true },
+        { "(d) deep AOV, camera + Expand", vdbFogScene(), true, true },
+        { "(e) authored stage, as (a)", authored, true, false },
+    };
+    for (const Variant& variant : variants) {
+        try {
+            HydraRender::Result result;
+            const bool ok = renderDeepResult(variant.scene, kSize, transparentFilm(), false, &result, variant.withDeep, variant.throughCamera);
+            float maxAlpha = 0.f;
+            const std::size_t pixels = result.rgba.size() / 4;
+            for (std::size_t p = 0; p < pixels; ++p) {
+                maxAlpha = std::max(maxAlpha, result.rgba[p * 4 + 3]);
+            }
+            std::cout << "VdbFogDiagnostics " << variant.name << ": rendered " << ok << ", " << pixels << " pixels, max flat alpha " << maxAlpha;
+            if (variant.withDeep) {
+                if (result.deep.valid()) {
+                    std::uint64_t totalSamples = 0;
+                    for (std::size_t p = 0; p < (std::size_t)kSize * kSize; ++p) {
+                        totalSamples += result.deep.samples->sampleCounts[p];
+                    }
+                    std::cout << ", total deep samples " << totalSamples;
+                } else {
+                    std::cout << ", deep invalid: " << result.deepFailure;
+                }
+            }
+            std::cout << "; warning: " << result.warning << "; errors: " << result.errors << std::endl;
+        } catch (const std::exception& e) {
+            std::cout << "VdbFogDiagnostics " << variant.name << ": threw " << e.what() << std::endl;
+        } catch (...) {
+            std::cout << "VdbFogDiagnostics " << variant.name << ": threw an unknown exception" << std::endl;
+        }
+    }
+    EXPECT_TRUE(true);
 }
 
 // An opaque card at z = 0 holding out the fog box, as DeepMerge's Holdout does (the OpenEXR split of

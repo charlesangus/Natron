@@ -35,4 +35,7 @@ Member of F45 - Photo Library. A metadata side panel for the selection: read-onl
   - size: M
 
 **Verification gate:** PhotoCatalog_Test passes in ctest; the metadata GUI scripts pass under Xvfb (remote gate with `--gui`); screenshots collected for the F45 - Photo Library UAT; PR CI green against the F45 branch.
+
+## Decisions
+
 - 2026-12-05 — **Paste/Sync keywords replace the target's keyword set** (implementer, needs F45 UAT confirmation); the dialog says so. Keyword rename/move/merge also rewrite smart-collection filter paths so those collections keep matching. Code: 2cdbfc91a0 on milestone/m688-keyword-and-metadata-editor.

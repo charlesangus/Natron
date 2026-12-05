@@ -149,7 +149,12 @@ struct CompensatedTotal {
 
 class CompensatedSum {
 public:
-    // Adds x and returns the total, each operation rounded to float and in this order.
+    // Adds x and returns the total, each operation rounded to float and in this order. The first
+    // two steps are full TwoSums, which are exact whatever the magnitudes. The last, which folds
+    // the low part into the high one, is a FastTwoSum: exact only while the high part's magnitude
+    // is at least the low part's, as it is once a line's total has grown past the values added, so a
+    // total that cancels to near zero can lose a little below float epsilon of the line's largest
+    // total.
     CompensatedTotal add(float x)
     {
         const float t = _hi + x;

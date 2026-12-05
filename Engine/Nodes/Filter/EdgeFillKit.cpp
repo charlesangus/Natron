@@ -300,7 +300,8 @@ solidWeight(float value,
     const float hi = (float)(threshold + softness * 0.5);
 
     // The ends are compared first, so that a value at or beyond one gives exactly 0 or 1 whatever
-    // the rounding of the ramp between them.
+    // the rounding of the ramp between them, and the ramp stays below 1 so that a weight of 1 means
+    // exactly value >= hi.
     if (!(value > lo)) {
         return 0.f;
     }
@@ -310,7 +311,7 @@ solidWeight(float value,
     const float d = value - lo;
     const float t = d / softnessF;
 
-    return (t >= 1.f) ? 1.f : t;
+    return std::min(t, 0x1.fffffep-1f);
 }
 
 void

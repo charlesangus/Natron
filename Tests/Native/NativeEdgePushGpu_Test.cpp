@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <list>
 #include <string>
 #include <vector>
@@ -172,10 +173,13 @@ protected:
     std::vector<float> expectParity(const std::vector<NodePtr>& graph,
                                     const NodePtr& node,
                                     const RectI& window,
-                                    const std::string& name)
+                                    const std::string& name,
+                                    const ParityTolerance& tolerance = kTolerance)
     {
         const EndToEndResult result = renderEndToEnd(graph, node, window, kTime);
         if (result.skipped) {
+            std::printf("[  SKIPPED ] %s: no GPU device, the GPU frame was not compared\n", name.c_str());
+
             return std::vector<float>();
         }
         EXPECT_TRUE(result.ok) << name << ": " << result.error;
@@ -190,10 +194,10 @@ protected:
         if (result.cpu.size() != result.gpu.size()) {
             return std::vector<float>();
         }
-        const ImageDiff diff = compareImages(result.cpu, result.gpu, kTolerance);
+        const ImageDiff diff = compareImages(result.cpu, result.gpu, tolerance);
         EXPECT_GT(diff.compared, 0u) << name;
         if (diff.mismatches) {
-            ADD_FAILURE() << name << ": " << describeGpuMismatch(result, std::vector<float>(), kTolerance);
+            ADD_FAILURE() << name << ": " << describeGpuMismatch(result, std::vector<float>(), tolerance);
         }
 
         return result.gpu;
@@ -331,6 +335,39 @@ TEST_F(NativeEdgePushGpuTest, MatchesTheCpuWithErosionAndSoftness)
     }
 }
 
+// A fill extent 8192 pixels wide, so that a row's running totals are long: with a wide spread the
+// blur reads windows of thousands of pixels from them, and a total that dropped precision would
+// show well above the tolerance whatever the driver. The extent is the 64 x 48 source joined by an
+// 8192 x 4 format, 8192 x 48, the shortest the parity source allows.
+TEST_F(NativeEdgePushGpuTest, WideExtentKeepsTheRunningTotalsPrecise)
+{
+    class Spread {
+    public:
+        Spread()
+            : _previous(EdgePushFill::seamSpread())
+        {
+            EdgePushFill::setSeamSpread(1.f);
+        }
+
+        ~Spread() { EdgePushFill::setSeamSpread(_previous); }
+
+    private:
+        float _previous;
+    };
+
+    const int wide = 8192;
+    getApp()->getProject()->setOrAddProjectFormat(Format(0, 0, wide, 4, "nativeEdgePushGpu8192x4", 1.));
+    NodePtr source = makeSource(0, 0, true);
+    NodePtr node = makeNode(source, NodePtr());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamMatte, std::string(kEdgeFillMatteSourceAlpha)));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
+
+    const Spread spread;
+    const RectI window(0, 0, wide, kParitySourceHeight);
+    (void)expectParity({ source, node }, node, window, "8192 wide", ParityTolerance::make(1e-6, 1e-5));
+}
+
 // A window inside the extent gives the same pixels as the whole frame, the fill being the whole
 // extent's.
 TEST_F(NativeEdgePushGpuTest, TileMatchesTheWholeFrame)
@@ -384,6 +421,8 @@ TEST_F(NativeEdgePushGpuTest, MatchesTheCpuWithAnEdgeMaskLayer)
 
     const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ source, node, grade }), grade, kFormatExtent, kTime);
     if (result.skipped) {
+        std::printf("[  SKIPPED ] edge mask layer: no GPU device, the GPU frame was not compared\n");
+
         return;
     }
     ASSERT_TRUE(result.ok) << result.error;
@@ -428,6 +467,8 @@ TEST_F(NativeEdgePushGpuTest, MatteAlphaMatchesBruteForceNearestSeed)
     graph.push_back(node);
     const EndToEndResult result = renderEndToEnd(graph, node, extent, kTime);
     if (result.skipped) {
+        std::printf("[  SKIPPED ] brute-force nearest seed: no GPU device, the GPU frame was not compared\n");
+
         return;
     }
     ASSERT_TRUE(result.ok) << result.error;

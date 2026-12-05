@@ -142,6 +142,16 @@ TEST(NativeEdgeFillKitMath, SolidWeightRampsAcrossTheSoftness)
     EXPECT_EQ(0.f, EdgeFillKit::solidWeight(-1.f, 0.5, 0.4));
 }
 
+TEST(NativeEdgeFillKitMath, SolidWeightIsBelowOneJustUnderTheUpperEnd)
+{
+    const float hi = (float)(0.5 + 0.4 * 0.5);
+    const float below = std::nextafter(hi, 0.f);
+    const float w = EdgeFillKit::solidWeight(below, 0.5, 0.4);
+    EXPECT_LT(w, 1.f);
+    EXPECT_GT(w, 0.99f);
+    EXPECT_EQ(1.f, EdgeFillKit::solidWeight(hi, 0.5, 0.4));
+}
+
 TEST(NativeEdgeFillKitMath, SoftnessZeroAndRampDiffer)
 {
     const std::vector<float> step = weights(paramsFor(eEdgeFillMatteSourceAlpha, 0.5, 0.), nullptr);

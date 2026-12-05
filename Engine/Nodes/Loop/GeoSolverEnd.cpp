@@ -174,7 +174,7 @@ GeoSolverEnd::initializeKnobs()
     startFrame->setName(kGeoSolverEndParamStartFrame);
     startFrame->setAnimationEnabled(false);
     startFrame->setHintToolTip(tr("The frame the simulation starts at. Up to it the output is the input of the Prev Frame "
-                                  "GeoSolverBegin; the frame after is its first solved frame.")
+                                  "solver begin node; the frame after is its first solved frame.")
                                    .toStdString());
     startFrame->setDefaultValue(1);
     page->addKnob(startFrame);
@@ -844,7 +844,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         }
     }
     if (!startBegin) {
-        return fail(tr("no GeoSolverBegin of this solver is set to Prev Frame: there is nothing to start the simulation from.").toStdString(), errorMessage);
+        return fail(tr("no begin node of this solver is set to Prev Frame: there is nothing to start the simulation from.").toStdString(), errorMessage);
     }
     const EffectInstancePtr source = startBegin->getInput(0);
     // Failed, or eStatusOK with *detail set; an abort posts no error.

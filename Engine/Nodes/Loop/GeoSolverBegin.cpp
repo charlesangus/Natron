@@ -207,7 +207,7 @@ GeoSolverBegin::renderGeometry(const GeoRenderActionArgs& args,
     const RenderContextPtr context = getCurrentRenderContext();
 
     if (!end) {
-        postMessage(eMessageTypeWarning, getScriptName_mt_safe() + ": " + tr("no GeoSolverEnd closes this solver, or several do.").toStdString());
+        postMessage(eMessageTypeWarning, getScriptName_mt_safe() + ": " + tr("no end node closes this solver, or several do.").toStdString());
     } else {
         postMessage(eMessageTypeInfo, std::string());
     }

@@ -367,6 +367,12 @@ protected:
         return true;
     }
 
+    bool render(ShaderRender* out,
+                double frame)
+    {
+        return render(out, nullptr, frame);
+    }
+
     static bool selectEntry(KnobChoice* knob,
                             const std::string& id)
     {

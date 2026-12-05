@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -124,7 +125,7 @@ inline constexpr NodeSpec kCardProject25DNodeSpec = {
                    "projects from a camera of the Render input's scene, by default the Render camera itself held at "
                    "Projection Frame: freeze a frame, then see it through the moving camera.\n"
                    "Without lens maps, plate to card to render camera is an exact homography, which concatenates with "
-                   "the transforms around it. The optional Undistort map takes the lens distortion out of the Source "
+                   "the transforms around it while the card covers the whole output. The optional Undistort map takes the lens distortion out of the Source "
                    "before projection and the optional Redistort map puts it back into the result. With only one of "
                    "them connected, the other direction is its numerical inverse, which assumes both cameras share "
                    "one lens.\n"
@@ -341,8 +342,9 @@ private:
 
     /**
      * @brief The homography, when no lens map is connected, motion blur is off, the Source is read
-     * at the render time and the card shows. The card's edges and the cameras' w are not carried
-     * by a matrix, so downstream of a concatenation the plate is not cut to the card.
+     * at the render time and every output pixel lies on the card in front of both cameras. A
+     * matrix carries neither the card's edges, the Outside mode nor the cameras' w, so with any
+     * part of the output off the card the node renders itself rather than concatenate.
      **/
     virtual bool getCanTransform() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -352,6 +354,17 @@ private:
                                     ViewIdx view,
                                     EffectInstancePtr* inputToTransform,
                                     Transform::Matrix3x3* transform) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The homography under getTransform()'s conditions, however much of the output the
+     * card covers: an overlay point off the card still has a place under the matrix.
+     **/
+    virtual StatusEnum getOverlayTransform(double time,
+                                           const RenderScale& renderScale,
+                                           bool draftRender,
+                                           ViewIdx view,
+                                           EffectInstancePtr* inputToTransform,
+                                           Transform::Matrix3x3* transform) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief The Source leg follows the render: undistort, the card's homography, then redistort,
@@ -464,6 +477,15 @@ private:
 
     bool anyMapConnected() const WARN_UNUSED_RETURN;
 
+    // The Source-to-output pixel matrix, eStatusReplyDefault when none applies; with
+    // wholeOutputOnCard, also when an output pixel falls off the card or behind a camera.
+    StatusEnum cardHomography(double time,
+                              const RenderScale& renderScale,
+                              ViewIdx view,
+                              bool wholeOutputOnCard,
+                              EffectInstancePtr* inputToTransform,
+                              Transform::Matrix3x3* transform) WARN_UNUSED_RETURN;
+
     bool resolveMapChannels(int inputNb, double time, ViewIdx view, ImageLayerDesc* layerU, int* channelU, ImageLayerDesc* layerV, int* channelV) WARN_UNUSED_RETURN;
 
     // False when inputNb is not connected or has no grid.
@@ -472,8 +494,9 @@ private:
     // The map of inputNb as given, null when it is not connected or cannot be read.
     MapFieldConstPtr readMap(int inputNb, double time, ViewIdx view, const RenderScale& scale, StatusEnum* status);
 
-    // The numerical inverse of field, cached while field is unchanged.
-    MapFieldConstPtr invertedMap(const MapFieldConstPtr& field);
+    // The numerical inverse of field into *inverted, cached by field's key; eStatusFailed, with
+    // nothing cached, when the render is aborted while it is solved.
+    StatusEnum invertedMap(const MapFieldConstPtr& field, MapFieldConstPtr* inverted) WARN_UNUSED_RETURN;
 
     // The region of the Source a render of window reads, as getRegionsOfInterest() asks for it.
     enum SourceRegionEnum {
@@ -531,8 +554,11 @@ private:
     // The pen state of a gizmo drag; main thread only.
     bool _overlayControl = false;
     CardDrag _drag;
-    U64 _inverseKey = 0;
-    MapFieldConstPtr _inverse;
+    // Most recently used first.
+    std::list<MapFieldConstPtr> _inverses;
+    // The keys a render is solving now, and the signal each solve ends with.
+    std::vector<U64> _inverseSolving;
+    std::condition_variable _inverseReady;
     mutable std::mutex _gizmoMutex;
     // The key of the camera last evaluated, and that camera, null when it did not resolve.
     U64 _gizmoKey = 0;

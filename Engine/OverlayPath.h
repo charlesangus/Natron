@@ -61,8 +61,10 @@ enum class OverlayPathRelation {
  * point, as a Transform scale of 0 does), and then it is neither drawn nor sent events. held is
  * true when the viewer reads the overlay node through a hold, on the held frame as on any other:
  * the overlay is then the one the render reads at every viewer frame, so it is edited at time
- * rather than locked as other retimes are. An overlay node downstream of a hold, as seen from a
- * viewer upstream of it, keeps the viewer's time and is not held.
+ * rather than locked as other retimes are. It is false when a retime between the hold and the
+ * overlay node holds it at a fractional frame, and for a sibling overlay, whose branch the viewer
+ * never reads. An overlay node downstream of a hold, as seen from a viewer upstream of it, keeps
+ * the viewer's time and is not held.
  * chain is the same path leg by leg, each leg mapping at its own node's time, when a leg of it is
  * non-linear; it is then the map from the overlay node's space to the viewed node's, and matrix
  * holds only what the legs' matrices compose to. Empty when every leg is a matrix.

@@ -1034,10 +1034,11 @@ ViewerTab::notifyOverlaysKeyDown_internal(const NodePtr& node,
         assert(effect);
         effect->setCurrentViewportForOverlays_public(_imp->viewer);
 
+        // A shortcut's button, such as Roto's add keyframe, edits at the held frame too.
+        HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
         bool didSmthing = checkNodeViewerContextShortcuts(node, qKey, mods);
 
         if (!didSmthing) {
-            HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
             didSmthing = effect->onOverlayKeyDown_public(time, renderScale, view, k, km);
         }
         if (didSmthing) {
@@ -1177,10 +1178,11 @@ ViewerTab::notifyOverlaysKeyRepeat_internal(const NodePtr& node,
         assert(effect);
         effect->setCurrentViewportForOverlays_public(_imp->viewer);
 
+        // A shortcut's button, such as Roto's add keyframe, edits at the held frame too.
+        HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
         bool didSmthing = checkNodeViewerContextShortcuts(node, qKey, mods);
 
         if (!didSmthing) {
-            HeldOverlayTimeScope heldTime(effect.get(), held, time, view);
             didSmthing = effect->onOverlayKeyRepeat_public(time, renderScale, view, k, km);
         }
         if (didSmthing) {

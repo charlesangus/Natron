@@ -556,6 +556,34 @@ TEST_F(CardProject25DTest, HoldSourceReadsTheHeldFrame)
     EXPECT_LE(maxDifference(current, plane), 1e-4);
 }
 
+TEST_F(CardProject25DTest, OnlyACardCoveringTheOutputOffersItsHomographyToConcatenate)
+{
+    NodePtr source;
+    NodePtr camera;
+    NodePtr card;
+    makeSetup(&source, &camera, &card);
+    CardProject25D* effect = effectOf(card);
+    ASSERT_TRUE(effect != NULL);
+
+    EffectInstancePtr input;
+    Transform::Matrix3x3 matrix;
+    EXPECT_EQ(eStatusOK, effect->getTransform_public(1., RenderScale::identity, false, ViewIdx(0), &input, &matrix));
+    EXPECT_TRUE(input == source->getEffectInstance());
+
+    // Half the frame: the rest of the output is Outside, which a concatenated matrix would fill
+    // with the stretched Source.
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamUniformScale, { 0.5 }));
+    input.reset();
+    EXPECT_EQ(eStatusReplyDefault, effect->getTransform_public(1., RenderScale::identity, false, ViewIdx(0), &input, &matrix));
+    EXPECT_EQ(eStatusOK, effect->getOverlayTransform_public(1., RenderScale::identity, true, ViewIdx(0), &input, &matrix));
+
+    // Filling the frame again, but turned away from the camera and culled.
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamUniformScale, { 1. }));
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamRotate, { 0., 180., 0. }));
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamBackFaceCull, { 1. }));
+    EXPECT_EQ(eStatusReplyDefault, effect->getTransform_public(1., RenderScale::identity, false, ViewIdx(0), &input, &matrix));
+}
+
 TEST_F(CardProject25DTest, MotionBlurOfAStaticSetupChangesNothing)
 {
     NodePtr source;
@@ -900,6 +928,27 @@ TEST_F(CardProject25DGizmoTest, DragsTranslateRotateAndScale)
     c1.y = cy + 2. * (c0.y - cy);
     drag(effect, c0, { c1 });
     EXPECT_NEAR(2. * startScale, uniformScale->getValueAtTime(1., 0), 1e-9);
+
+    effect->setCurrentViewportForOverlays_public(NULL);
+}
+
+TEST_F(CardProject25DGizmoTest, ALostReleaseEndsTheDragGesture)
+{
+    NodePtr source;
+    NodePtr camera;
+    NodePtr card;
+    makeSetup(&source, &camera, &card);
+    const EffectInstancePtr effect = card->getEffectInstance();
+    CardGizmoViewport viewport;
+    effect->setCurrentViewportForOverlays_public(&viewport);
+
+    const Point x0 = handle(effect, kGizmoAxisX);
+    ASSERT_TRUE(effect->onOverlayPenDown_public(1., RenderScale::identity, ViewIdx(0), QPointF(x0.x, x0.y), QPointF(x0.x, x0.y), 1., 0., ePenTypeLMB));
+    EXPECT_NE(0u, effect->getUndoGestureKey());
+
+    // The viewer ends the step on every release, whichever overlay the release reached.
+    EffectInstance::closeOverlayEditStep();
+    EXPECT_EQ(0u, effect->getUndoGestureKey());
 
     effect->setCurrentViewportForOverlays_public(NULL);
 }

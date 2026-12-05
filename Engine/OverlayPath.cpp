@@ -530,6 +530,15 @@ resolvedOverlayNode(const NodePtr& overlayNode)
     return target;
 }
 
+// A retime between a hold and the overlay can hold it at a fractional frame, where an edit would
+// key between frames; that one keeps the retime lock.
+static bool
+editableHold(bool held,
+             double time)
+{
+    return held && (time == std::floor(time));
+}
+
 OverlayPathResult
 resolveResolvedOverlayPath(EffectInstance* viewed,
                            EffectInstance* targetEffect,
@@ -556,7 +565,7 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
             result.matrix = matrix;
             result.chain = chainOf(legs, view);
             result.time = targetTime;
-            result.held = held;
+            result.held = editableHold(held, targetTime);
 
             return result;
         }
@@ -580,7 +589,7 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
         result.chain = chainOf(legs, view);
         result.time = targetTime;
         result.visible = visible;
-        result.held = held;
+        result.held = editableHold(held, targetTime);
 
         return result;
     }
@@ -622,10 +631,12 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
     OverlayPathResolver::pathTo(viewed, ancestor, &fromViewed);
 
     bool visible = true;
-    bool held = false;
+    // A hold the viewer reads the shared ancestor through does not hold this overlay: the render
+    // never reads its branch, so it keeps the retime lock.
+    bool viewerSideHeld = false;
     double ancestorTime = time;
     std::vector<PathLeg> toViewedLegs;
-    const Transform::Matrix3x3 toViewed = resolver.composeForward(fromViewed, time, &ancestorTime, &visible, &held, &toViewedLegs);
+    const Transform::Matrix3x3 toViewed = resolver.composeForward(fromViewed, time, &ancestorTime, &visible, &viewerSideHeld, &toViewedLegs);
     double overlayTime = ancestorTime;
     std::vector<PathLeg> legs;
     const Transform::Matrix3x3 fromAncestor = resolver.composeBackward(fromOverlay, ancestorTime, &overlayTime, &visible, &legs);
@@ -635,7 +646,6 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
         result.matrix = Transform::Matrix3x3();
         result.time = overlayTime;
         result.visible = false;
-        result.held = held;
 
         return result;
     }
@@ -643,7 +653,6 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
     result.chain = chainOf(legs, view);
     result.time = overlayTime;
     result.visible = visible;
-    result.held = held;
 
     return result;
 } // resolveResolvedOverlayPath

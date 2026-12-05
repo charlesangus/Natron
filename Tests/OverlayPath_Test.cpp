@@ -44,6 +44,7 @@
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Nodes/Time/FrameHold.h"
 #include "Engine/Nodes/Time/TimeOffset.h"
+#include "Engine/Nodes/Time/TimeRounding.h"
 #include "Engine/Nodes/Transform/LensDistortion.h"
 #include "Engine/Nodes/Transform/Transform.h"
 #include "Engine/OverlayPath.h"
@@ -393,6 +394,48 @@ TEST_F(OverlayPathTest, RotoThroughAFrameHoldWorksAtTheHeldFrame)
         EXPECT_DOUBLE_EQ(10., rotoNode->getEffectInstance()->getCurrentTime());
     }
     EXPECT_EQ(20, context->getTimelineCurrentTime());
+}
+
+TEST_F(OverlayPathTest, ARetimeHoldingAFractionalFrameKeepsTheLock)
+{
+    NodePtr read = constant();
+    NodePtr rotoNode = roto(read);
+    NodePtr offset = createOver(PLUGINID_NATRON_TIMEOFFSET, PLUGIN_MAJOR_NATRON_TIMEOFFSET, rotoNode);
+    NodePtr hold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, offset);
+    NodePtr viewer = viewerOf(hold);
+    ASSERT_TRUE(rotoNode && offset && hold && viewer);
+    setDouble(hold, kFrameHoldParamFirstFrame, 10., 0);
+
+    setDouble(offset, kTimeOffsetParamTimeOffset, 2., 0);
+    const OverlayPathResult whole = resolve(viewer, rotoNode, 20.);
+    EXPECT_TRUE(whole.visible);
+    EXPECT_TRUE(whole.held);
+    EXPECT_DOUBLE_EQ(8., whole.time);
+
+    KnobChoicePtr rounding = std::dynamic_pointer_cast<KnobChoice>(offset->getKnobByName(kTimeOffsetParamRoundingMode));
+    ASSERT_TRUE(bool(rounding));
+    rounding->setValue((int)TimeRounding::eFractional);
+    setDouble(offset, kTimeOffsetParamTimeOffset, -0.5, 0);
+    const OverlayPathResult fractional = resolve(viewer, rotoNode, 20.);
+    EXPECT_TRUE(fractional.visible);
+    EXPECT_FALSE(fractional.held);
+    EXPECT_DOUBLE_EQ(10.5, fractional.time);
+}
+
+TEST_F(OverlayPathTest, ASiblingOfAHeldBranchIsNotHeld)
+{
+    NodePtr read = constant();
+    NodePtr left = translate(read, 10.);
+    NodePtr rotoNode = roto(left);
+    NodePtr hold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, read);
+    NodePtr viewer = viewerOf(hold);
+    ASSERT_TRUE(left && rotoNode && hold && viewer);
+    setDouble(hold, kFrameHoldParamFirstFrame, 10., 0);
+
+    const OverlayPathResult sibling = resolve(viewer, rotoNode, 20.);
+    EXPECT_EQ(OverlayPathRelation::eSibling, sibling.relation);
+    EXPECT_DOUBLE_EQ(10., sibling.time);
+    EXPECT_FALSE(sibling.held);
 }
 
 TEST_F(OverlayPathTest, DisabledTransformIsIdentity)

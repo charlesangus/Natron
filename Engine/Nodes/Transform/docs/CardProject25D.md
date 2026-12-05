@@ -1,16 +1,8 @@
 # CardProject25D
 
-Tolerance:
-
-| Node (ID) | Class | Test constant | Notes |
-|---|---|---|---|
-| CardProject25D | resampling | `ParityTolerance::resampling()` | CPU against GPU, with and without lens maps and motion blur |
-
-The render tests compare against an analytic projection to 1e-4.
-
 CardProject25D projects the Source image from a camera onto a flat card in world space and renders the card through the Render camera. A typical use is a patch on a moving shot: freeze a frame of the plate, project it onto a card, and see it through the moving camera so it stays stuck to the scene.
 
-The node evaluates no renderer. Without lens maps, plate to card to render camera is an exact homography, so it is fast on the CPU and the GPU, and it concatenates with the transforms around it.
+The node evaluates no renderer. Without lens maps, plate to card to render camera is an exact homography, so it is fast on the CPU and the GPU, and when the card covers the whole output it concatenates with the transforms around it.
 
 ## Inputs
 
@@ -97,7 +89,7 @@ The samples are spread evenly across the shutter, one at the middle of each equa
 
 ## Transforms and overlays
 
-When no lens map is connected, motion blur is off and the Source is read at the current frame, the node offers its homography to the nodes around it. Transforms above and below it then concatenate into a single resample.
+When no lens map is connected, motion blur is off, the Source is read at the current frame and the card covers every output pixel in front of both cameras, the node offers its homography to the nodes around it. Transforms above and below it then concatenate into a single resample. A matrix cannot cut the plate to the card, so a card that leaves part of the output Outside, or a culled card, is rendered by the node itself.
 
 Overlays of upstream nodes, such as Roto shapes or Tracker points, are drawn and edited through the node. The viewer maps them through the inverse Undistort map, the projection and the Redistort map. While a lens map is still being fetched, the viewer shows its "Overlay mapping pending" cue.
 
@@ -115,3 +107,11 @@ Dragging an axis handle moves the card along that axis, and Ctrl-dragging it tur
 The node renders on the GPU in full floating point, with the same results as the CPU within the resampling parity tolerance, including the two-map lens path and motion blur. It falls back to the CPU in two cases:
 - When only one lens map is connected, because the inverse map is solved on the CPU from the map's pixels.
 - When Hold Source reads the Source at a frame the GPU render was not given.
+
+Tolerance:
+
+| Node (ID) | Class | Test constant | Notes |
+|---|---|---|---|
+| CardProject25D | resampling | `ParityTolerance::resampling()` | CPU against GPU, with and without lens maps and motion blur |
+
+The render tests compare against an analytic projection to 1e-4.

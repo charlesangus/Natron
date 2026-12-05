@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -1263,25 +1264,77 @@ CardProject25D::readMap(int inputNb,
             }
         }
     }
+    // What the field is made of, not its values: hashing every pixel would cost a pass over the
+    // whole map on every render.
+    const EffectInstancePtr input = getInput(inputNb);
     U64 key = 1469598103934665603ULL;
-    key = hashBytes(key, &width, sizeof(width));
-    key = hashBytes(key, &height, sizeof(height));
-    key = hashBytes(key, field->d.data(), field->d.size() * sizeof(float));
+    const U64 inputHash = input ? input->getRenderHash() : 0;
+    key = hashBytes(key, &inputHash, sizeof(inputHash));
+    key = hashBytes(key, &inputNb, sizeof(inputNb));
+    key = hashBytes(key, &time, sizeof(time));
+    const int viewIndex = (int)view;
+    key = hashBytes(key, &viewIndex, sizeof(viewIndex));
+    const OfxPointD s = scale.toOfxPointD();
+    key = hashBytes(key, &s.x, sizeof(s.x));
+    key = hashBytes(key, &s.y, sizeof(s.y));
+    const int bounds[8] = { format.x1, format.y1, format.x2, format.y2, window.x1, window.y1, window.x2, window.y2 };
+    key = hashBytes(key, bounds, sizeof(bounds));
+    const unsigned char offsetsFlag = offsets ? 1 : 0;
+    key = hashBytes(key, &offsetsFlag, sizeof(offsetsFlag));
+    key = hashBytes(key, offset, 2 * sizeof(double));
+    key = hashBytes(key, gain, 2 * sizeof(double));
+    for (int c = 0; c < 2; ++c) {
+        key = hashBytes(key, &channels[c], sizeof(channels[c]));
+        const std::string& layerID = layers[c].getLayerID();
+        key = hashBytes(key, layerID.data(), layerID.size() + 1);
+    }
     field->key = key;
 
     return field;
 } // CardProject25D::readMap
 
-CardProject25D::MapFieldConstPtr
-CardProject25D::invertedMap(const MapFieldConstPtr& field)
+namespace {
+// A few keys, so concurrent renders of an animated map at different frames do not evict each
+// other's inverse.
+constexpr std::size_t kInverseCacheSize = 4;
+}
+
+StatusEnum
+CardProject25D::invertedMap(const MapFieldConstPtr& field,
+                            MapFieldConstPtr* inverted)
 {
+    inverted->reset();
     if (!field) {
-        return MapFieldConstPtr();
+        return eStatusOK;
     }
-    std::lock_guard<std::mutex> lock(_inverseMutex);
-    if (_inverse && (_inverseKey == field->key)) {
-        return _inverse;
+    // One render solves a key while the others needing it wait, each giving up on its own abort;
+    // the solve runs without the lock, so renders needing another key never wait on it.
+    {
+        std::unique_lock<std::mutex> lock(_inverseMutex);
+        for (;;) {
+            for (std::list<MapFieldConstPtr>::iterator it = _inverses.begin(); it != _inverses.end(); ++it) {
+                if ((*it)->key == field->key) {
+                    *inverted = *it;
+                    _inverses.splice(_inverses.begin(), _inverses, it);
+
+                    return eStatusOK;
+                }
+            }
+            if (std::find(_inverseSolving.begin(), _inverseSolving.end(), field->key) == _inverseSolving.end()) {
+                _inverseSolving.push_back(field->key);
+                break;
+            }
+            _inverseReady.wait_for(lock, std::chrono::milliseconds(10));
+            // aborted() may take locks of its own.
+            lock.unlock();
+            const bool abortedWaiting = aborted();
+            lock.lock();
+            if (abortedWaiting) {
+                return eStatusFailed;
+            }
+        }
     }
+
     const int width = field->width;
     const int height = field->height;
     std::shared_ptr<CardProject25DMapField> inverse = std::make_shared<CardProject25DMapField>();
@@ -1306,30 +1359,61 @@ CardProject25D::invertedMap(const MapFieldConstPtr& field)
     options.tolerance = 1e-3;
     options.seedRegion = RectD(0., 0., width, height);
     options.seedStep = std::max(1., std::max(width, height) / 16.);
-    for (int j = 0; j < height; ++j) {
-        for (int i = 0; i < width; ++i) {
-            Point target;
-            target.x = i + 0.5;
-            target.y = j + 0.5;
-            Point seed = target;
-            double dx = 0.;
-            double dy = 0.;
-            if (field->lookup(target.x / width, target.y / height, &dx, &dy)) {
-                seed.x = target.x - dx * width;
-                seed.y = target.y - dy * height;
+    const auto endSolving = [this, &field]() {
+        {
+            std::lock_guard<std::mutex> lock(_inverseMutex);
+            _inverseSolving.erase(std::find(_inverseSolving.begin(), _inverseSolving.end(), field->key));
+        }
+        _inverseReady.notify_all();
+    };
+    RenderCancellation cancel(this);
+    try {
+        PassExec::forEachLineChunk(height, (std::size_t)width, appPTR->getNCPUsAvailableForEffect(), cancel, [&](int first, int end) {
+            for (int j = first; j < end; ++j) {
+                if (cancel.check()) {
+                    return;
+                }
+                for (int i = 0; i < width; ++i) {
+                    Point target;
+                    target.x = i + 0.5;
+                    target.y = j + 0.5;
+                    Point seed = target;
+                    double dx = 0.;
+                    double dy = 0.;
+                    if (field->lookup(target.x / width, target.y / height, &dx, &dy)) {
+                        seed.x = target.x - dx * width;
+                        seed.y = target.y - dy * height;
+                    }
+                    Point found;
+                    if (!OverlayPointMap::isUsable(OverlayPointMap::invertNumerically(forward, target, seed, &found, options))) {
+                        continue;
+                    }
+                    inverse->d[((std::size_t)j * width + i) * 2] = (float)((found.x - target.x) / width);
+                    inverse->d[((std::size_t)j * width + i) * 2 + 1] = (float)((found.y - target.y) / height);
+                }
             }
-            Point found;
-            if (!OverlayPointMap::isUsable(OverlayPointMap::invertNumerically(forward, target, seed, &found, options))) {
-                continue;
-            }
-            inverse->d[((std::size_t)j * width + i) * 2] = (float)((found.x - target.x) / width);
-            inverse->d[((std::size_t)j * width + i) * 2 + 1] = (float)((found.y - target.y) / height);
+        });
+    } catch (...) {
+        endSolving();
+        throw;
+    }
+    // A partial inverse is never cached; a waiting render that was not aborted solves it anew.
+    if (cancel.check()) {
+        endSolving();
+
+        return eStatusFailed;
+    }
+    {
+        std::lock_guard<std::mutex> lock(_inverseMutex);
+        _inverses.push_front(inverse);
+        while (_inverses.size() > kInverseCacheSize) {
+            _inverses.pop_back();
         }
     }
-    _inverse = inverse;
-    _inverseKey = field->key;
+    endSolving();
+    *inverted = inverse;
 
-    return _inverse;
+    return eStatusOK;
 } // CardProject25D::invertedMap
 
 CardProject25D::SourceRegionEnum
@@ -1564,6 +1648,28 @@ CardProject25D::getTransform(double time,
                              EffectInstancePtr* inputToTransform,
                              Transform::Matrix3x3* transform)
 {
+    return cardHomography(time, renderScale, view, true, inputToTransform, transform);
+}
+
+StatusEnum
+CardProject25D::getOverlayTransform(double time,
+                                    const RenderScale& renderScale,
+                                    bool /*draftRender*/,
+                                    ViewIdx view,
+                                    EffectInstancePtr* inputToTransform,
+                                    Transform::Matrix3x3* transform)
+{
+    return cardHomography(time, renderScale, view, false, inputToTransform, transform);
+}
+
+StatusEnum
+CardProject25D::cardHomography(double time,
+                               const RenderScale& renderScale,
+                               ViewIdx view,
+                               bool wholeOutputOnCard,
+                               EffectInstancePtr* inputToTransform,
+                               Transform::Matrix3x3* transform)
+{
     EffectInstancePtr input = getInput(kCardProject25DInputSource);
     if (!input || anyMapConnected() || (route(time, view).kind != Route::Kind::None) || (sourceTime(time, view) != time)) {
         return eStatusReplyDefault;
@@ -1579,7 +1685,27 @@ CardProject25D::getTransform(double time,
     if (!getFrames(time, view, &frames) || !buildSamples(time, view, settings, frames, &samples, &error) || (samples.size() != 1) || !samples[0].valid) {
         return eStatusReplyDefault;
     }
+    // A bare homography knows nothing of the card's edges, the Outside mode or the w <= 0
+    // rejection, so it stands in for the render only when every output pixel centre lies on the
+    // card in front of both cameras. The card's visible region is convex, so the four corner
+    // pixel centres decide; testing centres rather than the format's edges keeps a card that
+    // exactly fills the frame from failing on rounding.
     const OfxPointD s = renderScale.toOfxPointD();
+    if (wholeOutputOnCard) {
+        const RectI pixels = frames.output.toPixelEnclosing(renderScale, frames.outputPar);
+        if (pixels.isNull()) {
+            return eStatusReplyDefault;
+        }
+        const double cornerX[4] = { pixels.x1 + 0.5, pixels.x2 - 0.5, pixels.x1 + 0.5, pixels.x2 - 0.5 };
+        const double cornerY[4] = { pixels.y1 + 0.5, pixels.y1 + 0.5, pixels.y2 - 0.5, pixels.y2 - 0.5 };
+        for (int c = 0; c < 4; ++c) {
+            double sx = 0.;
+            double sy = 0.;
+            if (!CardProjectMath::outputToSource(samples[0], cornerX[c] * frames.outputPar / s.x, cornerY[c] / s.y, &sx, &sy)) {
+                return eStatusReplyDefault;
+            }
+        }
+    }
     *transform = TransformMath::toEngineMatrix(TransformMath::forwardToPixel(samples[0].forward, frames.sourcePar, frames.outputPar, s.x, s.y));
     *inputToTransform = input;
 
@@ -2200,9 +2326,12 @@ CardProject25D::renderOp(const RenderActionArgs& args,
         return status;
     }
     if (undistort && !redistort) {
-        redistort = invertedMap(undistort);
+        status = invertedMap(undistort, &redistort);
     } else if (redistort && !undistort) {
-        undistort = invertedMap(redistort);
+        status = invertedMap(redistort, &undistort);
+    }
+    if (status != eStatusOK) {
+        return status;
     }
     clearPersistentMessage(false);
 

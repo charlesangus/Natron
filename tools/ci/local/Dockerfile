@@ -8,8 +8,8 @@
 # Everything the build needs (bar one documented exception below) is already
 # present in aswf/ci-vfxall:2027-clang21.1. This file adds the Cycles Hydra
 # render delegate, MoonRay and its Hydra render delegate, the Mesa relink,
-# the Slang and glslang toolchains and ccache's HTTPS storage helper, so no
-# build downloads them.
+# the Slang and glslang toolchains, ccache's HTTPS storage helper and the mold
+# linker, so no build downloads them.
 #
 # Why ci-vfxall and not ci-baseqt (which this used through M7): ci-baseqt
 # ships Qt/PySide and the base libraries but no OpenColorIO, OpenImageIO, or
@@ -218,3 +218,23 @@ ENV GLSLANG_ROOT=/opt/glslang
 # the jobs on the bare ASWF image also run, and dev-image-tag.sh hashes it.
 COPY install-git-lfs.sh /tmp/install-git-lfs.sh
 RUN /tmp/install-git-lfs.sh && rm -f /tmp/install-git-lfs.sh
+
+# --- mold: the debug build's linker ---------------------------------------
+# CMakeLists.txt links Debug builds with mold and -gsplit-dwarf when ld.mold is
+# on PATH (NATRON_DEBUG_LINK_LOW_MEMORY); without it they fall back to lld or
+# GNU ld, whose debug Tests link peaks near the 16 GB runner's limit. The same
+# release tools/ci/local/measure-link-memory.sh fetches. GCC's -fuse-ld=mold
+# runs ld.mold from PATH.
+ARG NATRON_MOLD_VERSION=3.0.0
+ARG NATRON_MOLD_SHA256=6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189
+ARG NATRON_MOLD_URL=https://github.com/rui314/mold/releases/download/v${NATRON_MOLD_VERSION}/mold-${NATRON_MOLD_VERSION}-x86_64-linux.tar.gz
+RUN set -eu; \
+    tarball=/tmp/mold.tar.gz; \
+    wget -q -O "$tarball" "$NATRON_MOLD_URL"; \
+    echo "${NATRON_MOLD_SHA256}  ${tarball}" | sha256sum -c -; \
+    mkdir -p /opt/mold; \
+    tar -xzf "$tarball" -C /opt/mold --strip-components=1; \
+    rm -f "$tarball"; \
+    ln -sfn /opt/mold/bin/mold /usr/local/bin/mold; \
+    ln -sfn /opt/mold/bin/ld.mold /usr/local/bin/ld.mold; \
+    test "$(ld.mold --version | cut -d' ' -f2)" = "$NATRON_MOLD_VERSION"

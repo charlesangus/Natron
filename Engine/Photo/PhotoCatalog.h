@@ -90,6 +90,10 @@ public:
     /// True once the destructor has started; a running import stops at its next file.
     bool shuttingDown() const { return _shuttingDown.load(); }
 
+    /// Wakes calls under a PreemptibleReads that are waiting for the catalog, so one whose cancel
+    /// flag was set before this call gives up now instead of when the holder lets go.
+    void wakePreemptibleReads();
+
     /// Claims the catalog for one operation; ok() is false when another holds it. An import holds
     /// one for its whole run.
     class ImportLease {
@@ -110,9 +114,10 @@ public:
     /// While one lives, the catalog calls its thread makes give way to every other thread: a call
     /// elsewhere that needs the catalog interrupts the running read and goes ahead instead of
     /// being refused, and the interrupted call returns an error. Meant for reads on a worker
-    /// that a GUI-thread call must never wait for. A call that finds the catalog held by anyone
-    /// else waits a short while for it, then returns the busy error as usual. cancel, when given,
-    /// interrupts the same way once it is set. One per thread at a time.
+    /// that a GUI-thread call must never wait for. A call that finds the catalog held by another
+    /// PreemptibleReads waits until it is free; held by anyone else, it waits a short while, then
+    /// returns the busy error as usual. cancel, when given, interrupts the same way once it is set,
+    /// and ends a wait once wakePreemptibleReads() is called. One per thread at a time.
     class PreemptibleReads {
     public:
         explicit PreemptibleReads(PhotoCatalog& catalog, const std::atomic<bool>* cancel = nullptr);
@@ -580,7 +585,7 @@ private:
     /// Takes the catalog for an ImportLease; *preemptible tells whether it was taken under the
     /// calling thread's PreemptibleReads.
     bool acquireLease(bool* preemptible);
-    /// Takes the catalog for a call made under reads, waiting briefly while another holds it.
+    /// Takes the catalog for a call made under reads, waiting while another holds it.
     bool acquirePreemptible(PreemptibleReads& reads);
     /// Takes the catalog from a PreemptibleReads holder, interrupting its read; false when the
     /// catalog is held by anyone else.

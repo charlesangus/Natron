@@ -51,6 +51,9 @@ constexpr int kMaxCachedThumbnails = 4096;
 constexpr int kCatalogHitsPerTick = 32;
 constexpr int kLoadRetryMs = 250;
 
+// Keeps a cancelled load's wait to a fraction of a millisecond.
+constexpr std::size_t kRowsPerCancelCheck = 4096;
+
 constexpr unsigned kDisplayedFields = PhotoCatalog::eFieldRating | PhotoCatalog::eFieldPick | PhotoCatalog::eFieldLabel | PhotoCatalog::eFieldSidecarState | PhotoCatalog::eFieldTakes;
 
 QString
@@ -259,6 +262,7 @@ PhotoLibraryModel::load()
     if (_loadWatcher) {
         // One worker at a time: the running one is told to stop, and its finish starts this one.
         _loadCancel->store(true);
+        _catalog->wakePreemptibleReads();
         _loadQueued = true;
         return;
     }
@@ -290,6 +294,7 @@ PhotoLibraryModel::stopLoad()
     _loadQueued = false;
     if (_loadWatcher) {
         _loadCancel->store(true);
+        _catalog->wakePreemptibleReads();
         // Cancelled, the worker's query is interrupted within a few thousand SQLite steps.
         _loadWatcher->waitForFinished();
         _loadWatcher->disconnect(this);
@@ -297,6 +302,18 @@ PhotoLibraryModel::stopLoad()
         _loadWatcher = nullptr;
     }
     setLoading(false);
+}
+
+void
+PhotoLibraryModel::holdThumbnailReads(bool held)
+{
+    if (held == _thumbnailReadsHeld) {
+        return;
+    }
+    _thumbnailReadsHeld = held;
+    if (!held) {
+        scheduleThumbnailQueue();
+    }
 }
 
 void
@@ -315,6 +332,7 @@ PhotoLibraryModel::runLoad(PhotoCatalog* catalog, const PhotoFilter& filter, con
 {
     LoadResultPtr result = std::make_shared<LoadResult>();
     result->generation = generation;
+    result->expanded = expanded;
     PhotoCatalog::PreemptibleReads reads(*catalog, cancel.get());
     std::vector<PhotoCatalog::ImageRow> images;
     PhotoCatalog::QueryInfo info;
@@ -333,7 +351,15 @@ PhotoLibraryModel::runLoad(PhotoCatalog* catalog, const PhotoFilter& filter, con
         result->collections.insert(id);
     }
     result->rows.reserve(images.size());
+    std::size_t sinceCancelCheck = 0;
     for (const PhotoCatalog::ImageRow& image : images) {
+        if (++sinceCancelCheck == kRowsPerCancelCheck) {
+            sinceCancelCheck = 0;
+            if (cancel->load()) {
+                result->interrupted = true;
+                return result;
+            }
+        }
         result->rows.push_back(imageRowFrom(image, &result->folders, &result->folderIndexByPath));
         if (image.takeCount <= 0 || !expanded.contains(image.id)) {
             continue;
@@ -371,9 +397,8 @@ PhotoLibraryModel::finishLoad(QFutureWatcher<LoadResultPtr>* watcher)
         return;
     }
     if (result->error == PhotoCatalog::busyError()) {
-        setLoading(false);
+        // Still loading: the rows shown are stale until the retry lands.
         _loadRetryTimer.start();
-        scheduleThumbnailQueue();
         return;
     }
     applyLoad(*result);
@@ -398,6 +423,7 @@ PhotoLibraryModel::applyLoad(LoadResult& result)
         _unknownKeywords.clear();
     }
     rebuildIndex();
+    reconcileStacks(result.expanded);
     endResetModel();
     setLoading(false);
     // Edits that landed while the worker ran may be missing from its rows.
@@ -470,6 +496,40 @@ PhotoLibraryModel::removeTakeRows(int imageRow)
     _rows.erase(_rows.begin() + imageRow + 1, _rows.begin() + imageRow + 1 + n);
     rebuildIndex();
     endRemoveRows();
+}
+
+void
+PhotoLibraryModel::reconcileStacks(const QSet<std::int64_t>& loadedExpanded)
+{
+    // Stacks toggled while the worker ran: its rows follow the set it was handed.
+    std::vector<std::int64_t> toggled;
+    for (std::int64_t id : loadedExpanded) {
+        if (!_expanded.contains(id)) {
+            toggled.push_back(id);
+        }
+    }
+    for (std::int64_t id : _expanded) {
+        if (!loadedExpanded.contains(id)) {
+            toggled.push_back(id);
+        }
+    }
+    for (std::int64_t id : toggled) {
+        const int row = rowOfImage(id);
+        if (row < 0) {
+            continue;
+        }
+        const int shown = takeRowCountAfter(row);
+        _rows.erase(_rows.begin() + row + 1, _rows.begin() + row + 1 + shown);
+        if (_expanded.contains(id)) {
+            if (_rows[row].takeCount > 0) {
+                const std::vector<Row> takes = takeRowsOf(_rows[row]);
+                _rows.insert(_rows.begin() + row + 1, takes.begin(), takes.end());
+            } else {
+                _expanded.remove(id);
+            }
+        }
+        rebuildIndex();
+    }
 }
 
 void
@@ -828,9 +888,10 @@ PhotoLibraryModel::processThumbnailQueue()
         const Row& row = _rows[rowIndex];
         const QString key = sourceKeyFor(row.mtime, true);
         const QString imageKey = sourceKeyFor(row.mtime, false);
-        if (_catalog && _loading) {
+        if (_catalog && (_loading || _thumbnailReadsHeld)) {
             // Reading the catalog now would interrupt the listing query, and the reset that
-            // follows it drops this queue anyway.
+            // follows it drops this queue anyway. The owner's background reads restart the
+            // same way, so they hold this back too.
             _requested.insert(imageId);
             _queue.push_back(imageId);
             break;

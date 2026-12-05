@@ -364,13 +364,25 @@ bool
 PhotoCatalog::acquirePreemptible(PreemptibleReads& reads)
 {
     std::unique_lock<std::mutex> lock(_leaseMutex);
-    const auto deadline = std::chrono::steady_clock::now() + kPreemptibleWait;
+    bool timed = false;
+    std::chrono::steady_clock::time_point deadline;
     // A thread waiting to preempt goes first, or a worker issuing call after call could keep
     // taking the catalog back before the waiter wakes.
     while (_leaseWaiters > 0 || _busy.exchange(true)) {
         if ((reads._cancel && reads._cancel->load()) || _shuttingDown.load()) {
             reads._interrupted = true;
             return false;
+        }
+        // Another worker's reads are background work too, and the busy error is meant for an
+        // import: wait them out, with only cancel and shutdown ending the wait.
+        if (_leaseWaiters == 0 && _preemptibleHeld.load()) {
+            timed = false;
+            _leaseReleased.wait(lock);
+            continue;
+        }
+        if (!timed) {
+            timed = true;
+            deadline = std::chrono::steady_clock::now() + kPreemptibleWait;
         }
         if (_leaseReleased.wait_until(lock, deadline) == std::cv_status::timeout && (_leaseWaiters > 0 || _busy.load())) {
             return false;
@@ -384,6 +396,16 @@ PhotoCatalog::acquirePreemptible(PreemptibleReads& reads)
         sqlite3_progress_handler(_db, kProgressSteps, &PhotoCatalog::progressCallback, this);
     }
     return true;
+}
+
+void
+PhotoCatalog::wakePreemptibleReads()
+{
+    {
+        // Taken so a reader that has just checked its cancel flag is already waiting when notified.
+        std::lock_guard<std::mutex> lock(_leaseMutex);
+    }
+    _leaseReleased.notify_all();
 }
 
 bool
@@ -440,6 +462,7 @@ PhotoCatalog::progressCallback(void* catalog)
 PhotoCatalog::~PhotoCatalog()
 {
     _shuttingDown = true;
+    wakePreemptibleReads();
     // A running import sees shuttingDown() and ends; the connection must outlive its worker.
     while (_busy.exchange(true)) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));

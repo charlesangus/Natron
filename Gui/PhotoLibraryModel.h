@@ -123,8 +123,13 @@ public:
     /// A load is waiting for the catalog to be released.
     bool loadPending() const { return _loadRetryTimer.isActive(); }
 
-    /// A load is running or queued behind one; the rows are the previous load's until loaded().
+    /// A load is running, queued behind one or waiting to retry; the rows are the previous
+    /// load's until loaded().
     bool isLoading() const { return _loading; }
+
+    /// While held, thumbnail loads leave the catalog alone, as they do during a load, so the
+    /// owner's own background reads are not interrupted by them over and over.
+    void holdThumbnailReads(bool held);
 
     /// Shows or hides the take rows of an image that has takes; no effect on any other image.
     void setStackExpanded(std::int64_t imageId, bool expanded);
@@ -184,6 +189,7 @@ private:
 
     struct LoadResult {
         std::uint64_t generation = 0;
+        QSet<std::int64_t> expanded;
         bool interrupted = false;
         std::string error;
         std::string takesError;
@@ -199,6 +205,7 @@ private:
     void startLoad();
     void finishLoad(QFutureWatcher<LoadResultPtr>* watcher);
     void applyLoad(LoadResult& result);
+    void reconcileStacks(const QSet<std::int64_t>& loadedExpanded);
     void stopLoad();
     void setLoading(bool loading);
     static LoadResultPtr runLoad(PhotoCatalog* catalog, const PhotoFilter& filter, const PhotoCatalog::QueryScope& scope,
@@ -246,6 +253,7 @@ private:
     std::shared_ptr<std::atomic<bool>> _loadCancel;
     bool _loadQueued = false;
     bool _loading = false;
+    bool _thumbnailReadsHeld = false;
     std::vector<PhotoCatalog::Change> _changesDuringLoad;
     QString _lastError;
 

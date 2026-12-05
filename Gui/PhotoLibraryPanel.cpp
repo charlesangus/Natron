@@ -923,6 +923,7 @@ PhotoLibraryPanel::Implementation::refreshSidebar()
     if (sidebarWatcher) {
         // Its lists may predate the edit that asked for this refresh: stop it and read again.
         sidebarCancel->store(true);
+        catalog->wakePreemptibleReads();
         sidebarQueued = true;
         return;
     }
@@ -930,6 +931,7 @@ PhotoLibraryPanel::Implementation::refreshSidebar()
     sidebarCancel = std::make_shared<std::atomic<bool>>(false);
     QFutureWatcher<SidebarListsPtr>* watcher = new QFutureWatcher<SidebarListsPtr>(panel);
     sidebarWatcher = watcher;
+    model->holdThumbnailReads(true);
     QObject::connect(watcher, &QFutureWatcher<SidebarListsPtr>::finished, panel, [this, watcher]() { finishSidebar(watcher); });
     watcher->setFuture(QtConcurrent::run(sidebarPool.get(), &readSidebarLists, catalog.get(), sidebarCancel));
 }
@@ -941,11 +943,15 @@ PhotoLibraryPanel::Implementation::stopSidebar()
     sidebarQueued = false;
     if (sidebarWatcher) {
         sidebarCancel->store(true);
+        if (catalog) {
+            catalog->wakePreemptibleReads();
+        }
         sidebarWatcher->waitForFinished();
         sidebarWatcher->disconnect(panel);
         sidebarWatcher->deleteLater();
         sidebarWatcher = nullptr;
     }
+    model->holdThumbnailReads(false);
 }
 
 void
@@ -956,6 +962,7 @@ PhotoLibraryPanel::Implementation::finishSidebar(QFutureWatcher<SidebarListsPtr>
         return;
     }
     sidebarWatcher = nullptr;
+    model->holdThumbnailReads(false);
     const SidebarListsPtr lists = finished->result();
     if (sidebarQueued || lists->interrupted) {
         refreshSidebar();

@@ -26,13 +26,16 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -440,4 +443,80 @@ TEST_F(PhotoLibraryModelTest, OnlyChangesToTheShownCollectionReloadIt)
     ASSERT_TRUE(waitFor([&] { return resets.count() > 0; }));
     ASSERT_TRUE(settled(model));
     EXPECT_EQ(2, model.rowCount());
+}
+
+TEST_F(PhotoLibraryModelTest, StacksToggledDuringALoadKeepTheirState)
+{
+    std::vector<PhotoCatalog::ImageRow> rows;
+    ASSERT_EQ("", _catalog.listImages(0, true, &rows));
+    const std::int64_t collapsing = rows[2].id;
+    const std::int64_t expanding = rows[5].id;
+    std::int64_t collapsingTake = 0;
+    std::int64_t expandingTake = 0;
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(collapsing, "bw", 1, &collapsingTake));
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(expanding, "bw", 1, &expandingTake));
+
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
+    model.setStackExpanded(collapsing, true);
+    ASSERT_NE(-1, model.rowOfTake(collapsingTake));
+
+    // The load is handed the expanded set as it starts, and its rows cannot land before control
+    // returns to the event loop.
+    model.refresh();
+    ASSERT_TRUE(model.isLoading());
+    model.setStackExpanded(collapsing, false);
+    model.setStackExpanded(expanding, true);
+    ASSERT_TRUE(settled(model));
+
+    EXPECT_FALSE(model.isStackExpanded(collapsing));
+    EXPECT_EQ(-1, model.rowOfTake(collapsingTake));
+    EXPECT_TRUE(model.isStackExpanded(expanding));
+    EXPECT_EQ(model.rowOfImage(expanding) + 1, model.rowOfTake(expandingTake));
+    EXPECT_EQ(kImages + 2, model.rowCount());
+}
+
+TEST_F(PhotoLibraryModelTest, ALoadWaitingToRetryStillReportsLoading)
+{
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
+    {
+        PhotoCatalog::ImportLease lease(_catalog);
+        ASSERT_TRUE(lease.ok());
+        model.refresh();
+        ASSERT_TRUE(waitFor([&] { return model.loadPending(); }));
+        EXPECT_TRUE(model.isLoading());
+    }
+    ASSERT_TRUE(settled(model));
+    EXPECT_FALSE(model.loadPending());
+    EXPECT_EQ(kImages + 1, model.rowCount());
+}
+
+TEST_F(PhotoLibraryModelTest, DetachingWakesALoadWaitingForAnotherWorkerRead)
+{
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
+
+    std::promise<void> holding;
+    std::promise<void> detached;
+    std::shared_future<void> detachedFuture = detached.get_future().share();
+    std::atomic<bool> otherGaveUp { false };
+    std::thread other([this, &holding, detachedFuture, &otherGaveUp] {
+        PhotoCatalog::PreemptibleReads reads(_catalog);
+        PhotoCatalog::ImportLease lease(_catalog);
+        holding.set_value();
+        otherGaveUp = detachedFuture.wait_for(std::chrono::seconds(10)) != std::future_status::ready;
+    });
+    holding.get_future().wait();
+    model.refresh();
+    ASSERT_TRUE(model.isLoading());
+    model.setCatalog(nullptr);
+    detached.set_value();
+    other.join();
+    EXPECT_FALSE(otherGaveUp.load());
+    EXPECT_FALSE(model.isLoading());
+    EXPECT_EQ(0, model.rowCount());
 }

@@ -32,6 +32,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <map>
 #include <string>
 #include <thread>
@@ -1621,6 +1622,65 @@ TEST_F(PhotoCollectionTest, ACancelledWorkerReadGivesUpOnABusyCatalog)
         interrupted = reads.interrupted();
     });
     worker.join();
+    EXPECT_EQ(PhotoCatalog::busyError(), error);
+    EXPECT_TRUE(interrupted);
+}
+
+TEST_F(PhotoCollectionTest, AWorkerReadWaitsOutAnotherWorkerReadInsteadOfReportingBusy)
+{
+    std::promise<void> holding;
+    std::thread other([this, &holding] {
+        PhotoCatalog::PreemptibleReads reads(_catalog);
+        PhotoCatalog::ImportLease lease(_catalog);
+        holding.set_value();
+        // Held well past the wait a read allows any holder that is not another worker read.
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    });
+    holding.get_future().wait();
+    std::string error = "not run";
+    bool interrupted = true;
+    std::thread worker([this, &error, &interrupted] {
+        PhotoCatalog::PreemptibleReads reads(_catalog);
+        std::vector<PhotoCatalog::KeywordRow> keywords;
+        error = _catalog.listKeywords(&keywords);
+        interrupted = reads.interrupted();
+    });
+    worker.join();
+    other.join();
+    EXPECT_EQ("", error);
+    EXPECT_FALSE(interrupted);
+}
+
+TEST_F(PhotoCollectionTest, CancelEndsAWorkerReadWaitingForAnotherWorkerRead)
+{
+    std::promise<void> holding;
+    std::promise<void> workerDone;
+    std::shared_future<void> workerDoneFuture = workerDone.get_future().share();
+    std::atomic<bool> otherGaveUp { false };
+    std::thread other([this, &holding, workerDoneFuture, &otherGaveUp] {
+        PhotoCatalog::PreemptibleReads reads(_catalog);
+        PhotoCatalog::ImportLease lease(_catalog);
+        holding.set_value();
+        otherGaveUp = workerDoneFuture.wait_for(std::chrono::seconds(10)) != std::future_status::ready;
+    });
+    holding.get_future().wait();
+    std::atomic<bool> cancel { false };
+    std::string error;
+    bool interrupted = false;
+    std::thread worker([this, &cancel, &error, &interrupted, &workerDone] {
+        PhotoCatalog::PreemptibleReads reads(_catalog, &cancel);
+        std::vector<PhotoCatalog::KeywordRow> keywords;
+        error = _catalog.listKeywords(&keywords);
+        interrupted = reads.interrupted();
+        workerDone.set_value();
+    });
+    // Gives the worker time to start waiting; it gives up the same way if it has not.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    cancel = true;
+    _catalog.wakePreemptibleReads();
+    worker.join();
+    other.join();
+    EXPECT_FALSE(otherGaveUp.load());
     EXPECT_EQ(PhotoCatalog::busyError(), error);
     EXPECT_TRUE(interrupted);
 }

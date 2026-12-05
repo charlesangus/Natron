@@ -44,12 +44,12 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 542.2: Sourcing and forces
 
-- [ ] M542.P2.T1 — Sourcing tab
+- [x] M542.P2.T1 — Sourcing tab
   - files: `Engine/Geo/Pyro/PyroSource.{h,cpp}`, `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Tests/Native/PyroSourcing_Test.cpp`
   - approach: A Source Volumes list knob; each entry converts its named input grid into tiles (M540 - Sparse Tile Field Core) and applies its operation to the target field in rank order, scaled by weights and dt when Use Timestep is on; Pull uses acceleration, deceleration and direction strengths on vectors; activation and the source range gate it per frame.
   - verify: `PyroSourcing_Test`: each operation gives its expected value on a constant field; Pull converges velocity toward the source; a source range of 1–5 sources nothing at frame 6; Cycle Length repeats the range.
   - size: M
-- [ ] M542.P2.T2 — Buoyancy, Wind and External Forces
+- [x] M542.P2.T2 — Buoyancy, Wind and External Forces
   - files: `Engine/Geo/Pyro/PyroForces.{h,cpp}`, `Engine/Gpu/Kernels/pyro_forces.slang`, `Engine/Gpu/Kernels/pyro_forces.cmake`, `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Tests/Native/PyroForces_Test.cpp`
   - approach: Buoyancy from temperature against ambient and reference temperatures, density-weighted gravity through a ramp, terminal-velocity clamp; wind as a background velocity pull; scaled and absolute force fields from named input volumes. CPU and Slang forms.
   - verify: `PyroForces_Test`: hot cells accelerate along −gravity at the buoyancy scale; terminal velocity caps speed; an absolute force field adds a·dt independent of density; GPU matches CPU within 1e-4 relative.
@@ -80,3 +80,5 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - 2026-12-05 — **Minimal GPU source cycling over Limit Source Range moves to M542.P2.T1**, where the Sourcing knobs land. M542.P1.T2 is otherwise done.
 - 2026-12-05 — Known limits after phase 1: in GPU mode, sourcing/resize/forces run on the CPU copy (a CPU↔GPU copy per substep unless bounds are static with no hooks); a mid-solve GPU failure fails the frame rather than retrying on CPU. GPU-vs-CPU and buoyancy-rise tests run on PyroStep directly until the Forces tab exists.
 - 2026-12-05 — Phase 1 gate g1 green on ad72c924dd (full ctest, 1267/1267, PyroSolverTest and PyroStep pass).
+- 2026-12-05 — **Phase 2 defaults where the spec is silent (implementer; confirm at F35 UAT):** source entries apply in list order (Source Rank); default entries are density Maximum, temperature Maximum, vel Pull (Acceleration 1, Deceleration 0; strength 1 closes 1−1/e of the gap per 1/24 s); temperature is normalised (0 = Ambient Temp, 1 = Reference Temp, default 590 K); Terminal Velocity 0 means no limit and caps only the density-weighted gravity; wind pulls at rate 1/s and air outside the active tiles moves with the wind; source-created fields are output but not advected; Source Instances place copies at unused input points (P, orient, pivot), overlaps adding. Minimal GPU forces Limit Source Range on and caches each source frame once (animated entry knobs ignored). Code: 3379dbf662.
+- 2026-12-05 — Watch: a density-only input gets no lift and logs one "no volume named temperature" info message with the default entries; the P4 GUI smoke script needs a temperature source. GPU mode with wind or force volumes copies the field to the host each substep.

@@ -69,7 +69,7 @@ OFX overlays, which draw raw GL, get a fallback: they are rendered to an offscre
   - verify: gtest — mapping through prepared legs equals the current per-point path within 1e-6 px for lens, spline, stmap and all three chained; a knob change invalidates the prepared map (new chain hash); mapping from several threads at once gives identical results; the bench quick mode still passes.
   - size: L
 
-- [ ] M435.P1.T2 — Deform draw-list primitives
+- [x] M435.P1.T2 — Deform draw-list primitives
   - files: the viewport draw-list drawer (`Gui/ViewerGL*.cpp`, `drawOverlayDrawList`), `Gui/ViewerTab20.cpp` (`drawOverlays`), `Engine/OverlayDrawList.{h,cpp}` (mapped-copy helper)
   - approach:
     - P0.T1 chose the CPU per-vertex baseline (see `PLAN/DESIGN/2026-11-14-overlay-warp-approaches.md`): map through the P1.T4 prepared legs, threaded on the pool and off the GUI thread, cached per primitive by (list version, chain hash, time, zoom bucket), so editing one shape remaps only it; until a remap lands, draw the last good result (or a coarser tolerance), never stall the GUI thread.
@@ -80,7 +80,7 @@ OFX overlays, which draw raw GL, get a fallback: they are rendered to an offscre
   - verify: syntax-check; under Xvfb, a Roto square upstream of a LensDistortion (k1 = 0.1) draws with bowed edges matching the rendered matte (screenshot shared with the user).
   - size: M
 
-- [ ] M435.P1.T3 — Pen and key events through the chain
+- [x] M435.P1.T3 — Pen and key events through the chain
   - files: `Gui/ViewerTab20.cpp` (pen and key handlers), `Engine/EffectInstance.cpp` (`onOverlayDrawListPen*` pixel-scale input), `Engine/RotoCurveInteract.cpp`, `TrackerNodeInteract.cpp`, `SplineWarpInteract.cpp`, `Gui/HostOverlay.cpp` (wherever pixel scale for tolerance is read)
   - approach:
     - Inverse-map the pen position leg by leg (`OverlayMapChain::inverted()` through the P1.T4 prepared legs), seeded from the handle under the pen or the last pen preimage; never Newton through the forward chain (P0.T1: up to 0.5 s per event and 17–19% failures on STMap).
@@ -103,7 +103,7 @@ OFX overlays, which draw raw GL, get a fallback: they are rendered to an offscre
 
 ## Phase 435.2: OFX fallback
 
-- [ ] M435.P2.T1 — Texture-warp fallback for OFX overlays
+- [x] M435.P2.T1 — Texture-warp fallback for OFX overlays
   - files: `Gui/ViewerTab20.cpp`, `Gui/ViewerGL*.cpp` (an FBO render of the OFX overlay and a warped-grid draw), `Engine/OfxOverlayInteract.cpp` (read-only unless the viewport hook needs it)
   - approach:
     - When an OFX overlay's chain is non-linear, bind an FBO the size of the viewport and draw the overlay with the matrix part of the chain. Then draw the FBO texture on a 32×32 grid (refined where `mapPolyline` would subdivide) whose vertices are forward-mapped.
@@ -114,7 +114,7 @@ OFX overlays, which draw raw GL, get a fallback: they are rendered to an offscre
 
 ## Phase 435.3: Tests
 
-- [ ] M435.P3.T1 — GUI test: overlays through warps
+- [x] M435.P3.T1 — GUI test: overlays through warps
   - files: `Tests/gui/m435_overlays_through_warps.py`
   - approach:
     - Read → Roto (one square Bezier) → LensDistortion (k1 = 0.1) → viewer, Roto panel open.
@@ -150,3 +150,4 @@ OFX overlays, which draw raw GL, get a fallback: they are rendered to an offscre
 - 2026-12-04 — **P1.T6 GUI run after curve simplification and shared SplineWarp tiles (134437d0bb, `.local/vast/runs/cloud-gpu-20261204T203640Z`).** Remap compute fell 10–60x (all three warps at 500 shapes: job map sum 31.8 s → 0.5 s); GUI-thread mapping during a remap 15–33 → 2–9 ms/pass at 500 (budget 2); cached warped redraw at 500 is 84–124 ms vs 95 no-warp (lens within budget; SplineWarp, STMap and all three +12–30%). Landing latency regressed: 0.8–5.5 s at 500 and 7 s for all three at 30 shapes, far above compute, most likely from deferring landed results across ~100 ms passes. Being fixed.
 - 2026-12-04 — **P1.T6 GUI run 3 (cb3767e0b1, `.local/vast/runs/cloud-gpu-20261204T225908Z`).** Landing is now close to compute: at 500 shapes lens 151 ms, STMap 386, SplineWarp 676, all three 742 (the mapper adds ≤ 170 ms after the last job). Cached warped redraw at 500 is 98–106 ms vs 124 no-warp (budget met). Steady GUI-thread mapping ≤ 0.3 ms (met). Still over: GUI-thread mapping during a remap 2–18 ms/pass at 500 (budget 2), SplineWarp jobs end ~550 ms after a nudge even at 30 shapes, lens landing 151 vs 50. The all-three 30-shape case waits ~3.8 s for a viewer render to abort (filed in the inbox, not this milestone's mapper).
 - 2026-12-04 — **P1.T6 final GUI run and budget (user accepted the measured numbers).** 05b2bdc57d, `.local/vast/runs/cloud-gpu-20261205T021616Z`, 15/15 sections. At 500 shapes: remap catch-up lens 126 ms, STMap 336, SplineWarp 375, all three 461 (from 0.8–5.5 s); warped cached redraw p95 78–89 ms vs 100 no-warp (budget met); steady GUI-thread mapping ≤ 0.32 ms; GUI-thread mapping during a remap 2–5 ms/pass (≤ 1 ms at 100 shapes). The recorded budget is these numbers. The floor under every catch-up is the plain 500-shape Roto overlay redraw (~100 ms, with stalls even without a warp); the user asked for a follow-up in F25: M766 - Roto Overlay Draw Speed.
+- 2026-12-04 — **Screenshots approved (user)** from 05b2bdc57d (lens, SplineWarp, STMap before/after drag; OFX CornerPin through lens). All tasks done.

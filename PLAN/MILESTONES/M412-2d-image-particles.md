@@ -49,17 +49,17 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 412.2: Rendering
 
-- [ ] M412.P2.T1 — `ParticleRender` CPU splatter
+- [x] M412.P2.T1 — `ParticleRender` CPU splatter
   - files: `Engine/Nodes/Particles/ParticleRender.{h,cpp,reg.inc}`, `Tests/Native/ParticleRender_Test.cpp`
   - approach: An image node with a geometry input; bins particles to tiles covering the RoI, splats disc or gaussian footprints of `pscale` pixels with `Cd`/`Alpha`, or a sprite image rotated by `angle`; additive or over (over sorted by `id` for stability, which is unique and never reused). Motion blur splats N sub-samples along `v` over the shutter.
   - verify: `ParticleRender_Test`: one particle renders a disc of the right radius and colour; two overlapping particles in additive sum, in over composite; motion blur spreads energy along `v` with constant total.
   - size: L
-- [ ] M412.P2.T2 — `ParticleRender` GPU path
+- [x] M412.P2.T2 — `ParticleRender` GPU path
   - files: `Engine/Nodes/Particles/ParticleRender.{h,cpp}`, `Engine/Gpu/Kernels/particlerender.slang`, `Engine/Gpu/Kernels/particlerender.cmake`, `Tests/Native/ParticleRender_Test.cpp`
   - approach: The GPU form of the M412.P2.T1 splatter, as a `.slang`/`.cmake` pair following the existing kernels (for example `aperture.{slang,cmake}`), with the same tile binning, footprints, blending and motion blur.
   - verify: `ParticleRender_Test`: GPU matches CPU within tolerance on the disc, additive, over and motion-blur cases.
   - size: L
-- [ ] M412.P2.T3 — Camera projection for 3D particles
+- [x] M412.P2.T3 — Camera projection for 3D particles
   - files: `Engine/Nodes/Particles/ParticleRender.{h,cpp}`, `Tests/Native/ParticleRender_Test.cpp`
   - approach: With a Scene camera connected, project `P` with `GeoCameraProjection::worldToFrame` (passing the `ScenePayload`, camera path, frame, fps, aspect and fit mode), scale `pscale` by perspective, depth-sort for over, and cull behind the camera.
   - verify: `ParticleRender_Test`: a particle at the camera's look-at point renders at frame centre; doubling distance halves its radius; particles behind the camera don't render.
@@ -67,7 +67,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 412.3: Proof
 
-- [ ] M412.P3.T1 — GUI check and docs
+- [x] M412.P3.T1 — GUI check and docs
   - files: `Tests/gui/m412_image_particles.py`, `Engine/Nodes/Particles/docs/PopSourceImage.md`, `Engine/Nodes/Particles/docs/ParticleRender.md`
   - approach: Sparks emitted from a Text node's alpha, blown by `GeoWrangle` forces (or M406's wind and curl noise if M406 has landed), rendered with motion blur over a plate; and the same 3D fountain from M405 - Particle Solver Core rendered through a camera.
   - verify: the script passes under Xvfb; screenshots sent with SendUserFile for the Feature's UAT.

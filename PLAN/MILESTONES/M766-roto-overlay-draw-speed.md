@@ -50,6 +50,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   - Profiled on the cloud VM with the bench's probe fields, not `profile_ops.sh` in natron-dev: llvmpipe would have distorted the GL share the split is about, and Docker was down after a host reboot. `RotoOverlayDrawSpeed_Test` passed in the gate (20.4 s) but remote ctest keeps only failing tests' output, so its printed medians were not captured; P2.T2 records before/after from local runs.
 - 2026-12-05 — **Selection on the no-warp path:** it never remaps (mapping exists only for a non-empty chain). On the pass where the selection changes it rebuilds and re-uploads every run after the first changed shape, because run caches match by position (`OverlayDrawListPen.h` ~242) and selection splits runs. Unchanged redraws rebuild nothing. Filed to the inbox as follow-up rather than fixed here.
 - 2026-12-05 — **Phase 2 replanned from the breakdown:** P2.T1 struck (2%); P2.T2 kept (27%); P2.T4 (probe fields for the rest of the pass) and P2.T5 (cache the selected-points box) added for (d).
+- 2026-12-05 — **P2.T4 landed unbuilt (22d68e23f7, milestone/m766-roto-overlay-draw-speed).** Docker is down after a host reboot, so phase 2 is verified by one remote gate after P2.T5; the new fields are read in the P3 bench.
 
 ## Phase 766.1: Measure
 
@@ -113,7 +114,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
     - `RotoOverlayDrawSpeed_Test`'s unchanged-redraw median drops by at least the share P1.T2 attributed to (a), within 20%. Record before and after.
   - size: L
 
-- [ ] M766.P2.T4 — Probe the selected-points box, the tools overlay and the host overlay
+- [x] M766.P2.T4 — Probe the selected-points box, the tools overlay and the host overlay
   - files: `Engine/OverlayDrawProbe.{h,cpp}`, `Engine/RotoCurveInteract.cpp`, `Engine/EffectInstance.cpp`, `tools/bench/gui/roto_bench.py`, `tools/bench/gui/README.md`
   - approach:
     - Add three probe pass fields, gathered only when `OverlayDrawProbe::instance()` is set, following `noteWalk` (`RotoCurveInteract.cpp` ~3868): `bbox_ms` around the `computeSelectedCpsBBOX()` call in `RotoCurveInteract::drawOverlay` (~3890); `tools_ms` for the rest of `RotoCurveInteract::drawOverlay` (~3883–3909) minus the renderer time spent inside it; `host_ms` around the host overlay draw in `EffectInstance.cpp` (~5088–5090).

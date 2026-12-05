@@ -112,7 +112,8 @@ try:
         yield from gt.run_modal(import_photos, "PhotoImportDialog",
                                 lambda d: d.findChild(QListWidget, "photoImportSources").addItem(photos))
         ok = yield ("until", lambda: panel.property("natronPhotoLibraryRows") == IMAGE_COUNT
-                    and not panel.property("natronPhotoLibraryBusy"), 60.0)
+                    and not panel.property("natronPhotoLibraryBusy")
+                    and not panel.property("natronPhotoLibraryLoading"), 60.0)
         require(ok, "the grid reaches %d rows" % IMAGE_COUNT)
 
         view = hold(panel.findChild(QListView, "photoLibraryView"))
@@ -162,7 +163,8 @@ try:
             return model.data(model.index(r, 0), RATING) if r >= 0 else None
 
         def expect(cond, label, observed, timeout=POLL_TIMEOUT_S):
-            ok = yield ("until", settled(cond), timeout)
+            # The grid loads off the GUI thread: a row count is only final once no load runs.
+            ok = yield ("until", settled(lambda: not panel.property("natronPhotoLibraryLoading") and cond()), timeout)
             check(ok, "%s (observed %s)" % (label, observed()))
             return ok
 

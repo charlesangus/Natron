@@ -116,7 +116,8 @@ try:
         t0 = time.time()
         yield from gt.run_modal(import_photos, "PhotoImportDialog", add_sources, timeout_s=60.0)
         ok = yield ("until", lambda: panel.property("natronPhotoLibraryRows") == count
-                    and not panel.property("natronPhotoLibraryBusy"), IMPORT_TIMEOUT_S)
+                    and not panel.property("natronPhotoLibraryBusy")
+                    and not panel.property("natronPhotoLibraryLoading"), IMPORT_TIMEOUT_S)
         gt.report("NOTE import %d images: %.1f s" % (count, time.time() - t0))
         require(ok, "the grid reaches %d rows (%r)" % (count, panel.property("natronPhotoLibraryRows")))
 

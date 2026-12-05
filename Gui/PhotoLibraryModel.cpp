@@ -29,6 +29,7 @@
 #include <map>
 #include <utility>
 
+#include <QtConcurrent/QtConcurrentRun>
 #include <QtCore/QBuffer>
 #include <QtCore/QDataStream>
 #include <QtCore/QIODevice>
@@ -63,8 +64,10 @@ joinPath(const QString& folder, const QString& fileName)
 PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
     : QAbstractListModel(parent)
     , _pool(new QThreadPool)
+    , _loadPool(new QThreadPool)
 {
     _pool->setMaxThreadCount(std::max(1, std::min(4, QThread::idealThreadCount() / 2)));
+    _loadPool->setMaxThreadCount(1);
     _placeholder = QPixmap(64, 64);
     _placeholder.fill(QColor(48, 48, 48));
     connect(&_renderer, &PhotoThumbnailRenderer::thumbnailReady, this, [this](qlonglong imageId, qlonglong requestedTakeId, qlonglong, const QByteArray& jpeg) {
@@ -88,6 +91,7 @@ PhotoLibraryModel::~PhotoLibraryModel()
     if (_catalog && _subscription) {
         _catalog->unsubscribe(_subscription);
     }
+    stopLoad();
     _pool->clear();
     _pool->waitForDone();
 }
@@ -105,6 +109,9 @@ PhotoLibraryModel::setCatalog(PhotoCatalog* catalog)
         _catalog->unsubscribe(_subscription);
     }
     _subscription = 0;
+    // The worker reads the old catalog, which may be destroyed as soon as this returns.
+    stopLoad();
+    _changesDuringLoad.clear();
     _catalog = catalog;
     ++_generation;
     _expanded.clear();
@@ -121,6 +128,17 @@ PhotoLibraryModel::setCatalog(PhotoCatalog* catalog)
     _retryableRenderErrors.clear();
     _renderRetryTimer.stop();
     _renderer.setCatalog(catalog);
+    if (!_rows.empty()) {
+        // The rows name the previous catalog's images; none may reach the new one.
+        beginResetModel();
+        _rows.clear();
+        _folders.clear();
+        _folderIndexByPath.clear();
+        _unknownKeywords.clear();
+        _scopeCollections.clear();
+        rebuildIndex();
+        endResetModel();
+    }
     if (_catalog) {
         QPointer<PhotoLibraryModel> self(this);
         _subscription = _catalog->subscribe([self](const PhotoCatalog::Change& change) {
@@ -175,15 +193,15 @@ PhotoLibraryModel::refresh()
 }
 
 PhotoLibraryModel::Row
-PhotoLibraryModel::makeImageRow(const PhotoCatalog::ImageRow& image)
+PhotoLibraryModel::imageRowFrom(const PhotoCatalog::ImageRow& image, QStringList* folders, QHash<QString, int>* folderIndexByPath)
 {
     Row row;
     row.imageId = image.id;
     const QString folder = QString::fromStdString(image.folder);
-    auto it = _folderIndexByPath.find(folder);
-    if (it == _folderIndexByPath.end()) {
-        it = _folderIndexByPath.insert(folder, _folders.size());
-        _folders.push_back(folder);
+    auto it = folderIndexByPath->find(folder);
+    if (it == folderIndexByPath->end()) {
+        it = folderIndexByPath->insert(folder, folders->size());
+        folders->push_back(folder);
     }
     row.folderIndex = it.value();
     row.fileName = QString::fromStdString(image.filename);
@@ -198,7 +216,13 @@ PhotoLibraryModel::makeImageRow(const PhotoCatalog::ImageRow& image)
 }
 
 PhotoLibraryModel::Row
-PhotoLibraryModel::makeTakeRow(const Row& image, const PhotoCatalog::TakeRow& take) const
+PhotoLibraryModel::makeImageRow(const PhotoCatalog::ImageRow& image)
+{
+    return imageRowFrom(image, &_folders, &_folderIndexByPath);
+}
+
+PhotoLibraryModel::Row
+PhotoLibraryModel::makeTakeRow(const Row& image, const PhotoCatalog::TakeRow& take)
 {
     Row row = image;
     row.takeId = take.id;
@@ -231,45 +255,157 @@ void
 PhotoLibraryModel::load()
 {
     _loadRetryTimer.stop();
+    ++_loadGeneration;
+    if (_loadWatcher) {
+        // One worker at a time: the running one is told to stop, and its finish starts this one.
+        _loadCancel->store(true);
+        _loadQueued = true;
+        return;
+    }
+    startLoad();
+}
+
+void
+PhotoLibraryModel::startLoad()
+{
+    _loadQueued = false;
+    if (!_catalog) {
+        LoadResult empty;
+        empty.generation = _loadGeneration;
+        applyLoad(empty);
+        return;
+    }
+    setLoading(true);
+    _loadCancel = std::make_shared<std::atomic<bool>>(false);
+    QFutureWatcher<LoadResultPtr>* watcher = new QFutureWatcher<LoadResultPtr>(this);
+    _loadWatcher = watcher;
+    connect(watcher, &QFutureWatcher<LoadResultPtr>::finished, this, [this, watcher]() { finishLoad(watcher); });
+    watcher->setFuture(QtConcurrent::run(_loadPool.get(), &PhotoLibraryModel::runLoad, _catalog, _filter, _scope, _expanded, _loadCancel, _loadGeneration));
+}
+
+void
+PhotoLibraryModel::stopLoad()
+{
+    _loadRetryTimer.stop();
+    _loadQueued = false;
+    if (_loadWatcher) {
+        _loadCancel->store(true);
+        // Cancelled, the worker's query is interrupted within a few thousand SQLite steps.
+        _loadWatcher->waitForFinished();
+        _loadWatcher->disconnect(this);
+        _loadWatcher->deleteLater();
+        _loadWatcher = nullptr;
+    }
+    setLoading(false);
+}
+
+void
+PhotoLibraryModel::setLoading(bool loading)
+{
+    if (loading == _loading) {
+        return;
+    }
+    _loading = loading;
+    Q_EMIT loadingChanged(loading);
+}
+
+PhotoLibraryModel::LoadResultPtr
+PhotoLibraryModel::runLoad(PhotoCatalog* catalog, const PhotoFilter& filter, const PhotoCatalog::QueryScope& scope,
+                           const QSet<std::int64_t>& expanded, const std::shared_ptr<std::atomic<bool>>& cancel, std::uint64_t generation)
+{
+    LoadResultPtr result = std::make_shared<LoadResult>();
+    result->generation = generation;
+    PhotoCatalog::PreemptibleReads reads(*catalog, cancel.get());
     std::vector<PhotoCatalog::ImageRow> images;
     PhotoCatalog::QueryInfo info;
-    std::string error;
-    if (_catalog) {
-        error = _catalog->queryImages(_filter, _scope, &images, &info);
-        if (error == PhotoCatalog::busyError()) {
-            _loadRetryTimer.start();
-            return;
+    result->error = catalog->queryImages(filter, scope, &images, &info);
+    if (reads.interrupted() || cancel->load()) {
+        result->interrupted = true;
+        return result;
+    }
+    if (!result->error.empty()) {
+        return result;
+    }
+    for (const std::string& path : info.unknownKeywords) {
+        result->unknownKeywords.push_back(QString::fromStdString(path));
+    }
+    for (std::int64_t id : info.collections) {
+        result->collections.insert(id);
+    }
+    result->rows.reserve(images.size());
+    for (const PhotoCatalog::ImageRow& image : images) {
+        result->rows.push_back(imageRowFrom(image, &result->folders, &result->folderIndexByPath));
+        if (image.takeCount <= 0 || !expanded.contains(image.id)) {
+            continue;
+        }
+        std::vector<PhotoCatalog::TakeRow> takes;
+        const std::string error = catalog->takesOfImage(image.id, &takes);
+        if (reads.interrupted() || cancel->load()) {
+            result->interrupted = true;
+            return result;
+        }
+        if (!error.empty()) {
+            result->takesError = error;
+            continue;
+        }
+        const Row imageRow = result->rows.back();
+        for (const PhotoCatalog::TakeRow& take : takes) {
+            result->rows.push_back(makeTakeRow(imageRow, take));
         }
     }
+    return result;
+}
+
+void
+PhotoLibraryModel::finishLoad(QFutureWatcher<LoadResultPtr>* watcher)
+{
+    watcher->deleteLater();
+    if (watcher != _loadWatcher) {
+        return;
+    }
+    _loadWatcher = nullptr;
+    const LoadResultPtr result = watcher->result();
+    // Superseded, or cut short by a GUI-thread catalog call: run the latest request again.
+    if (_loadQueued || result->generation != _loadGeneration || result->interrupted) {
+        startLoad();
+        return;
+    }
+    if (result->error == PhotoCatalog::busyError()) {
+        setLoading(false);
+        _loadRetryTimer.start();
+        scheduleThumbnailQueue();
+        return;
+    }
+    applyLoad(*result);
+}
+
+void
+PhotoLibraryModel::applyLoad(LoadResult& result)
+{
     beginResetModel();
     _queue.clear();
     _requested.clear();
-    _rows.clear();
-    _folders.clear();
-    _folderIndexByPath.clear();
-    _lastError.clear();
-    _unknownKeywords.clear();
-    if (_catalog) {
-        if (!error.empty()) {
-            _lastError = QString::fromStdString(error);
-        } else {
-            for (const std::string& path : info.unknownKeywords) {
-                _unknownKeywords.push_back(QString::fromStdString(path));
-            }
-            _rows.reserve(images.size());
-            for (const PhotoCatalog::ImageRow& image : images) {
-                _rows.push_back(makeImageRow(image));
-                if (image.takeCount > 0 && _expanded.contains(image.id)) {
-                    const Row imageRow = _rows.back();
-                    for (const Row& take : takeRowsOf(imageRow)) {
-                        _rows.push_back(take);
-                    }
-                }
-            }
-        }
+    _rows.swap(result.rows);
+    _folders.swap(result.folders);
+    _folderIndexByPath.swap(result.folderIndexByPath);
+    _unknownKeywords.swap(result.unknownKeywords);
+    _scopeCollections.swap(result.collections);
+    _lastError = QString::fromStdString(!result.error.empty() ? result.error : result.takesError);
+    if (!result.error.empty()) {
+        _rows.clear();
+        _folders.clear();
+        _folderIndexByPath.clear();
+        _unknownKeywords.clear();
     }
     rebuildIndex();
     endResetModel();
+    setLoading(false);
+    // Edits that landed while the worker ran may be missing from its rows.
+    std::vector<PhotoCatalog::Change> deferred;
+    deferred.swap(_changesDuringLoad);
+    for (const PhotoCatalog::Change& change : deferred) {
+        applyChange(change);
+    }
     Q_EMIT loaded();
 }
 
@@ -370,16 +506,50 @@ PhotoLibraryModel::syncStack(std::int64_t imageId)
     }
 }
 
+bool
+PhotoLibraryModel::touchesScope(const PhotoCatalog::Change& change)
+{
+    if (_scope.kind != PhotoCatalog::QueryScope::Kind::eCollection) {
+        return false;
+    }
+    for (std::int64_t id : change.ids) {
+        if (id == _scope.id || _scopeCollections.contains(id)) {
+            return true;
+        }
+    }
+    // Membership edits never move a collection, so only a created or moved one can newly fall
+    // inside the shown set.
+    if (!(change.fields & PhotoCatalog::eFieldCollections)) {
+        return false;
+    }
+    for (std::int64_t id : change.ids) {
+        std::vector<std::int64_t> ancestors;
+        bool found = false;
+        const std::string error = _catalog->collectionAncestors(id, &ancestors, &found);
+        if (!error.empty() || std::find(ancestors.begin(), ancestors.end(), _scope.id) != ancestors.end()) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void
 PhotoLibraryModel::applyChange(const PhotoCatalog::Change& change)
 {
     if (_catalog && change.kind == PhotoCatalog::ItemKind::eCollection) {
-        if (_scope.kind == PhotoCatalog::QueryScope::Kind::eCollection) {
+        // While a load runs the collections it will cover are not known yet, so any edit to
+        // the collections reruns it.
+        const bool showingCollection = _scope.kind == PhotoCatalog::QueryScope::Kind::eCollection;
+        if (showingCollection && (_loading || touchesScope(change))) {
             load();
         }
         return;
     }
     if (!_catalog || !(change.fields & kDisplayedFields)) {
+        return;
+    }
+    if (_loading) {
+        _changesDuringLoad.push_back(change);
         return;
     }
     QVector<int> roles;
@@ -658,6 +828,13 @@ PhotoLibraryModel::processThumbnailQueue()
         const Row& row = _rows[rowIndex];
         const QString key = sourceKeyFor(row.mtime, true);
         const QString imageKey = sourceKeyFor(row.mtime, false);
+        if (_catalog && _loading) {
+            // Reading the catalog now would interrupt the listing query, and the reset that
+            // follows it drops this queue anyway.
+            _requested.insert(imageId);
+            _queue.push_back(imageId);
+            break;
+        }
         if (_catalog && !_cacheUnusable.contains(imageId)) {
             PhotoCatalog::ThumbnailData stored;
             bool found = false;

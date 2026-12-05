@@ -44,6 +44,7 @@
 #include <QtCore/QSettings>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QStringList>
+#include <QtCore/QThreadPool>
 #include <QtCore/QTimer>
 #include <QtCore/QVariant>
 #include <QtGui/QAction>
@@ -93,6 +94,8 @@ constexpr int kFolderIdRole = Qt::UserRole + 1;
 constexpr int kCollectionIdRole = Qt::UserRole + 2;
 constexpr int kCollectionKindRole = Qt::UserRole + 3;
 constexpr int kSidebarRetryMs = 250;
+// Coalesces the sidebar and picker refresh over a burst of edits, such as tagging many images.
+constexpr int kSidebarDebounceMs = 100;
 constexpr const char* kRecentKey = "photoRecentCatalogs";
 constexpr const char* kLastKey = "photoLastCatalog";
 constexpr const char* kTileSizeKey = "photoLibraryTileSize";
@@ -110,6 +113,36 @@ struct JobResult {
     QString error;
     QString summary;
 };
+
+/// The sidebar's collections and the filter pickers' lists, read together on a worker.
+struct SidebarLists {
+    bool interrupted = false;
+    std::string collectionsError;
+    std::vector<PhotoCatalog::CollectionRow> collections;
+    std::string choicesError;
+    std::vector<std::string> cameras;
+    std::vector<std::string> lenses;
+    std::vector<PhotoCatalog::KeywordRow> keywords;
+};
+using SidebarListsPtr = std::shared_ptr<SidebarLists>;
+
+SidebarListsPtr
+readSidebarLists(PhotoCatalog* catalog, const std::shared_ptr<std::atomic<bool>>& cancel)
+{
+    SidebarListsPtr lists = std::make_shared<SidebarLists>();
+    PhotoCatalog::PreemptibleReads reads(*catalog, cancel.get());
+    lists->collectionsError = catalog->listCollections(&lists->collections);
+    std::string error = lists->collectionsError.empty() ? catalog->listCameras(&lists->cameras) : lists->collectionsError;
+    if (error.empty()) {
+        error = catalog->listLenses(&lists->lenses);
+    }
+    if (error.empty()) {
+        error = catalog->listKeywords(&lists->keywords);
+    }
+    lists->choicesError = error;
+    lists->interrupted = reads.interrupted() || cancel->load();
+    return lists;
+}
 
 QString
 fromStd(const std::string& s)
@@ -315,6 +348,10 @@ struct PhotoLibraryPanel::Implementation {
     QToolButton* newCollection = nullptr;
     QToolButton* newSmartCollection = nullptr;
     QTimer* sidebarTimer = nullptr;
+    QFutureWatcher<SidebarListsPtr>* sidebarWatcher = nullptr;
+    std::shared_ptr<std::atomic<bool>> sidebarCancel;
+    bool sidebarQueued = false;
+    std::unique_ptr<QThreadPool> sidebarPool;
     std::uint64_t subscription = 0;
     std::vector<PhotoCatalog::CollectionRow> collectionRows;
     QSlider* tileSize;
@@ -373,8 +410,10 @@ struct PhotoLibraryPanel::Implementation {
     QTreeView* addSidebarSection(QSplitter* sidebar, const QString& title, const QString& objectName, QStandardItemModel* items, QToolButton* button);
     void buildActions(QMenu* fileMenu);
     void rebuildFolders();
-    void rebuildCollections();
-    void refreshChoices();
+    void refreshSidebar();
+    void finishSidebar(QFutureWatcher<SidebarListsPtr>* finished);
+    void stopSidebar();
+    void rebuildCollections(std::vector<PhotoCatalog::CollectionRow> rows);
     void subscribeTo(PhotoCatalog* next);
     void showScope(const PhotoCatalog::QueryScope& scope, QTreeView* from);
     const PhotoCatalog::CollectionRow* collectionRow(std::int64_t id) const;
@@ -596,17 +635,16 @@ PhotoLibraryPanel::Implementation::buildUi()
         model->setFilter(filterBar->filter());
         updateState();
     });
-    QObject::connect(filterBar, &PhotoFilterBar::choicesWanted, panel, [this]() { refreshChoices(); });
     QObject::connect(filterBar, &PhotoFilterBar::saveAsSmartCollectionRequested, panel, [this]() { saveSmartCollection(0); });
     QObject::connect(filterBar, &PhotoFilterBar::expandedChanged, panel, [this]() { updateState(); });
     QObject::connect(model, &PhotoLibraryModel::loaded, panel, [this]() { updateState(); });
+    QObject::connect(model, &PhotoLibraryModel::loadingChanged, panel, [this]() { updateState(); });
+    sidebarPool.reset(new QThreadPool);
+    sidebarPool->setMaxThreadCount(1);
     sidebarTimer = new QTimer(panel);
     sidebarTimer->setSingleShot(true);
     sidebarTimer->setInterval(0);
-    QObject::connect(sidebarTimer, &QTimer::timeout, panel, [this]() {
-        rebuildCollections();
-        refreshChoices();
-    });
+    QObject::connect(sidebarTimer, &QTimer::timeout, panel, [this]() { refreshSidebar(); });
     QObject::connect(view->selectionModel(), &QItemSelectionModel::selectionChanged, panel, [this]() {
         updateState();
         loupeTimer->start();
@@ -799,7 +837,7 @@ PhotoLibraryPanel::Implementation::subscribeTo(PhotoCatalog* next)
         }
         QMetaObject::invokeMethod(timer.data(), [timer]() {
             if (timer) {
-                timer->start(0);
+                timer->start(kSidebarDebounceMs);
             } }, Qt::QueuedConnection);
     });
 }
@@ -869,7 +907,76 @@ PhotoLibraryPanel::Implementation::manualCollectionAt(const QPoint& pos) const
 }
 
 void
-PhotoLibraryPanel::Implementation::rebuildCollections()
+PhotoLibraryPanel::Implementation::refreshSidebar()
+{
+    sidebarTimer->stop();
+    if (!catalog) {
+        stopSidebar();
+        rebuildCollections({});
+        filterBar->setChoices({}, {}, {});
+        return;
+    }
+    if (busy()) {
+        // finishJob() refreshes once the job lets go of the catalog.
+        return;
+    }
+    if (sidebarWatcher) {
+        // Its lists may predate the edit that asked for this refresh: stop it and read again.
+        sidebarCancel->store(true);
+        sidebarQueued = true;
+        return;
+    }
+    sidebarQueued = false;
+    sidebarCancel = std::make_shared<std::atomic<bool>>(false);
+    QFutureWatcher<SidebarListsPtr>* watcher = new QFutureWatcher<SidebarListsPtr>(panel);
+    sidebarWatcher = watcher;
+    QObject::connect(watcher, &QFutureWatcher<SidebarListsPtr>::finished, panel, [this, watcher]() { finishSidebar(watcher); });
+    watcher->setFuture(QtConcurrent::run(sidebarPool.get(), &readSidebarLists, catalog.get(), sidebarCancel));
+}
+
+void
+PhotoLibraryPanel::Implementation::stopSidebar()
+{
+    sidebarTimer->stop();
+    sidebarQueued = false;
+    if (sidebarWatcher) {
+        sidebarCancel->store(true);
+        sidebarWatcher->waitForFinished();
+        sidebarWatcher->disconnect(panel);
+        sidebarWatcher->deleteLater();
+        sidebarWatcher = nullptr;
+    }
+}
+
+void
+PhotoLibraryPanel::Implementation::finishSidebar(QFutureWatcher<SidebarListsPtr>* finished)
+{
+    finished->deleteLater();
+    if (finished != sidebarWatcher) {
+        return;
+    }
+    sidebarWatcher = nullptr;
+    const SidebarListsPtr lists = finished->result();
+    if (sidebarQueued || lists->interrupted) {
+        refreshSidebar();
+        return;
+    }
+    const std::string busyText = PhotoCatalog::busyError();
+    if (lists->collectionsError == busyText || lists->choicesError == busyText) {
+        sidebarTimer->start(kSidebarRetryMs);
+    }
+    if (lists->choicesError.empty()) {
+        filterBar->setChoices(lists->cameras, lists->lenses, lists->keywords);
+    }
+    if (lists->collectionsError.empty()) {
+        rebuildCollections(std::move(lists->collections));
+    } else if (lists->collectionsError != busyText) {
+        showMessage(fromStd(lists->collectionsError));
+    }
+}
+
+void
+PhotoLibraryPanel::Implementation::rebuildCollections(std::vector<PhotoCatalog::CollectionRow> rows)
 {
     if (!catalog) {
         collectionRows.clear();
@@ -877,20 +984,6 @@ PhotoLibraryPanel::Implementation::rebuildCollections()
         smartModel->clear();
         panel->setProperty("natronPhotoLibraryCollections", QStringList());
         panel->setProperty("natronPhotoLibraryCollectionWarnings", QStringList());
-        return;
-    }
-    if (busy()) {
-        // finishJob() rebuilds once the job lets go of the catalog.
-        return;
-    }
-    std::vector<PhotoCatalog::CollectionRow> rows;
-    const std::string error = catalog->listCollections(&rows);
-    if (error == PhotoCatalog::busyError()) {
-        sidebarTimer->start(kSidebarRetryMs);
-        return;
-    }
-    if (!error.empty()) {
-        showMessage(fromStd(error));
         return;
     }
     collectionRows = std::move(rows);
@@ -991,21 +1084,6 @@ PhotoLibraryPanel::Implementation::rebuildCollections()
         QSignalBlocker blocker(tree->selectionModel());
         tree->setCurrentIndex(match.front());
     }
-}
-
-void
-PhotoLibraryPanel::Implementation::refreshChoices()
-{
-    if (!catalog || busy()) {
-        return;
-    }
-    std::vector<std::string> cameras;
-    std::vector<std::string> lenses;
-    std::vector<PhotoCatalog::KeywordRow> keywords;
-    if (!catalog->listCameras(&cameras).empty() || !catalog->listLenses(&lenses).empty() || !catalog->listKeywords(&keywords).empty()) {
-        return;
-    }
-    filterBar->setChoices(cameras, lenses, keywords);
 }
 
 void
@@ -1250,6 +1328,7 @@ PhotoLibraryPanel::Implementation::updateState()
     panel->setProperty("natronPhotoLibraryCatalog", catalog ? fromStd(catalog->path()) : QString());
     panel->setProperty("natronPhotoLibraryRows", model->rowCount());
     panel->setProperty("natronPhotoLibraryBusy", !idle);
+    panel->setProperty("natronPhotoLibraryLoading", model->isLoading());
     panel->setProperty("natronPhotoLibraryThumbsRequested", model->requestedThumbnailCount());
     panel->setProperty("natronPhotoLibraryThumbsLoaded", model->loadedThumbnailCount());
     panel->setProperty("natronPhotoLibraryFilter", fromStd(model->filter().toJson()));
@@ -1605,8 +1684,7 @@ PhotoLibraryPanel::Implementation::finishJob()
     message.clear();
     model->refresh();
     rebuildFolders();
-    rebuildCollections();
-    refreshChoices();
+    refreshSidebar();
     if (result.error.isEmpty()) {
         showMessage(result.summary);
     } else {
@@ -1656,6 +1734,7 @@ PhotoLibraryPanel::~PhotoLibraryPanel()
     _imp->watcher->disconnect();
     _imp->watcher->waitForFinished();
     _imp->subscribeTo(nullptr);
+    _imp->stopSidebar();
     _imp->model->setCatalog(nullptr);
 }
 
@@ -1690,6 +1769,7 @@ PhotoLibraryPanel::openCatalogFile(const QString& path, bool create)
     }
     _imp->closeLoupe();
     _imp->subscribeTo(nullptr);
+    _imp->stopSidebar();
     _imp->model->setCatalog(nullptr);
     _imp->catalog = std::move(next);
     _imp->selectedFolder = 0;
@@ -1699,8 +1779,7 @@ PhotoLibraryPanel::openCatalogFile(const QString& path, bool create)
     _imp->model->setCatalog(_imp->catalog.get());
     _imp->subscribeTo(_imp->catalog.get());
     _imp->rebuildFolders();
-    _imp->rebuildCollections();
-    _imp->refreshChoices();
+    _imp->refreshSidebar();
     _imp->rememberCatalog(path);
     _imp->updateState();
 

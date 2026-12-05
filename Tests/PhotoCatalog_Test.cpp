@@ -1550,6 +1550,81 @@ TEST_F(PhotoCollectionTest, EditsNotifyOnceAfterCommit)
     EXPECT_EQ(std::vector<std::int64_t> { manual }, seen[4].ids);
 }
 
+TEST_F(PhotoCollectionTest, DeletingAKeywordNoImageHoldsStillNotifies)
+{
+    ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg") }, { "Unused" }));
+    ASSERT_EQ("", _catalog.removeKeywords({ id("a.jpg") }, { "Unused" }));
+    std::vector<PhotoCatalog::Change> seen;
+    _catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+    ASSERT_EQ("", _catalog.deleteKeyword("Unused"));
+    // The keyword lists shown to the user lose an entry even though no image changed.
+    ASSERT_EQ(1u, seen.size());
+    EXPECT_TRUE(seen[0].kind == PhotoCatalog::ItemKind::eImage);
+    EXPECT_EQ(unsigned(PhotoCatalog::eFieldKeywords), seen[0].fields);
+    EXPECT_TRUE(seen[0].ids.empty());
+}
+
+TEST_F(PhotoCollectionTest, QueryInfoNamesTheCollectionsInScope)
+{
+    std::int64_t outer = 0, inner = 0, manual = 0, elsewhere = 0;
+    ASSERT_EQ("", _catalog.createCollection(0, "Outer", Kind::eSet, &outer));
+    ASSERT_EQ("", _catalog.createCollection(outer, "Inner", Kind::eSet, &inner));
+    ASSERT_EQ("", _catalog.createCollection(inner, "M", Kind::eManual, &manual));
+    ASSERT_EQ("", _catalog.createCollection(0, "Elsewhere", Kind::eManual, &elsewhere));
+
+    PhotoCatalog::QueryInfo info;
+    inCollection(outer, &info);
+    std::vector<std::int64_t> expected = { outer, inner, manual };
+    std::sort(expected.begin(), expected.end());
+    EXPECT_EQ(expected, info.collections);
+
+    std::vector<std::int64_t> ancestors;
+    bool found = false;
+    ASSERT_EQ("", _catalog.collectionAncestors(manual, &ancestors, &found));
+    EXPECT_TRUE(found);
+    EXPECT_EQ((std::vector<std::int64_t> { inner, outer }), ancestors);
+    ASSERT_EQ("", _catalog.collectionAncestors(elsewhere, &ancestors, &found));
+    EXPECT_TRUE(found);
+    EXPECT_TRUE(ancestors.empty());
+    ASSERT_EQ("", _catalog.collectionAncestors(999999, &ancestors, &found));
+    EXPECT_FALSE(found);
+}
+
+TEST_F(PhotoCollectionTest, ACallWaitsForAWorkerReadInsteadOfBeingRefused)
+{
+    std::atomic<bool> holding { false };
+    std::thread worker([this, &holding] {
+        PhotoCatalog::PreemptibleReads reads(_catalog);
+        PhotoCatalog::ImportLease lease(_catalog);
+        holding = lease.ok();
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    });
+    for (int i = 0; i < 2000 && !holding; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_TRUE(holding.load());
+    EXPECT_EQ("", _catalog.setRating(PhotoCatalog::ItemKind::eImage, { id("a.jpg") }, 3));
+    worker.join();
+}
+
+TEST_F(PhotoCollectionTest, ACancelledWorkerReadGivesUpOnABusyCatalog)
+{
+    PhotoCatalog::ImportLease lease(_catalog);
+    ASSERT_TRUE(lease.ok());
+    std::atomic<bool> cancel { true };
+    std::string error;
+    bool interrupted = false;
+    std::thread worker([this, &cancel, &error, &interrupted] {
+        PhotoCatalog::PreemptibleReads reads(_catalog, &cancel);
+        std::vector<PhotoCatalog::KeywordRow> keywords;
+        error = _catalog.listKeywords(&keywords);
+        interrupted = reads.interrupted();
+    });
+    worker.join();
+    EXPECT_EQ(PhotoCatalog::busyError(), error);
+    EXPECT_TRUE(interrupted);
+}
+
 TEST_F(PhotoCollectionTest, CollectionsAreRefusedWhileAnImportHoldsTheCatalog)
 {
     std::int64_t manual = 0;

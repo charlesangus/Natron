@@ -223,7 +223,8 @@ try:
         yield from gt.run_modal(import_photos, "PhotoImportDialog",
                                 lambda d: d.findChild(QListWidget, "photoImportSources").addItem(photos))
         ok = yield ("until", lambda: panel.property("natronPhotoLibraryRows") == IMAGE_COUNT
-                    and not panel.property("natronPhotoLibraryBusy"), 60.0)
+                    and not panel.property("natronPhotoLibraryBusy")
+                    and not panel.property("natronPhotoLibraryLoading"), 60.0)
         require(ok, "the grid reaches %d rows" % IMAGE_COUNT)
 
         view = panel.findChild(QListView, "photoLibraryView")
@@ -283,7 +284,8 @@ try:
         gt.section("rescan finds the take")
         action_named(gui, "Rescan").trigger()
         ok = yield ("until", lambda: model.data(model.index(row_of("img_000.jpg"), 0), TAKE_COUNT) == 1
-                    and not prop("natronPhotoLibraryBusy"), 60.0)
+                    and not prop("natronPhotoLibraryBusy")
+                    and not prop("natronPhotoLibraryLoading"), 60.0)
         require(ok, "img_000 has one take")
         check(prop("natronPhotoLibraryLoupe") == 0, "the loupe is closed before anything is selected")
 

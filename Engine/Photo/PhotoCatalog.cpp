@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <filesystem>
 #include <initializer_list>
@@ -298,10 +299,38 @@ PhotoCatalog::busyError()
     return kCatalogBusyText;
 }
 
+namespace {
+
+// The PreemptibleReads of the current thread; a thread reads at most one catalog this way.
+thread_local PhotoCatalog::PreemptibleReads* t_preemptibleReads = nullptr;
+
+// How long a preemptible read waits for a holder to let go before reporting the catalog busy:
+// long enough for any GUI-thread call, far shorter than an import.
+constexpr auto kPreemptibleWait = std::chrono::milliseconds(100);
+
+// Virtual machine steps between checks for a pending interruption; sub-millisecond apart.
+constexpr int kProgressSteps = 1000;
+
+} // namespace
+
+PhotoCatalog::PreemptibleReads::PreemptibleReads(PhotoCatalog& catalog, const std::atomic<bool>* cancel)
+    : _catalog(catalog)
+    , _cancel(cancel)
+    , _previous(t_preemptibleReads)
+{
+    t_preemptibleReads = this;
+}
+
+PhotoCatalog::PreemptibleReads::~PreemptibleReads()
+{
+    t_preemptibleReads = _previous;
+}
+
 PhotoCatalog::ImportLease::ImportLease(PhotoCatalog& catalog)
     : _catalog(catalog)
-    , _held(!catalog._busy.exchange(true))
+    , _held(false)
 {
+    _held = catalog.acquireLease(&_preemptible);
 }
 
 PhotoCatalog::ImportLease::~ImportLease()
@@ -313,9 +342,99 @@ void
 PhotoCatalog::ImportLease::release()
 {
     if (_held) {
-        _catalog._busy = false;
         _held = false;
+        _catalog.releaseLease(_preemptible);
+        _preemptible = false;
     }
+}
+
+bool
+PhotoCatalog::acquireLease(bool* preemptible)
+{
+    *preemptible = false;
+    PreemptibleReads* reads = t_preemptibleReads;
+    if (reads && &reads->_catalog == this) {
+        *preemptible = acquirePreemptible(*reads);
+        return *preemptible;
+    }
+    return !_busy.exchange(true) || preemptHolder();
+}
+
+bool
+PhotoCatalog::acquirePreemptible(PreemptibleReads& reads)
+{
+    std::unique_lock<std::mutex> lock(_leaseMutex);
+    const auto deadline = std::chrono::steady_clock::now() + kPreemptibleWait;
+    // A thread waiting to preempt goes first, or a worker issuing call after call could keep
+    // taking the catalog back before the waiter wakes.
+    while (_leaseWaiters > 0 || _busy.exchange(true)) {
+        if ((reads._cancel && reads._cancel->load()) || _shuttingDown.load()) {
+            reads._interrupted = true;
+            return false;
+        }
+        if (_leaseReleased.wait_until(lock, deadline) == std::cv_status::timeout && (_leaseWaiters > 0 || _busy.load())) {
+            return false;
+        }
+    }
+    _preemptibleHeld = true;
+    _preemptRequested = false;
+    _readCancel = reads._cancel;
+    _readInterrupted = false;
+    if (_db) {
+        sqlite3_progress_handler(_db, kProgressSteps, &PhotoCatalog::progressCallback, this);
+    }
+    return true;
+}
+
+bool
+PhotoCatalog::preemptHolder()
+{
+    std::unique_lock<std::mutex> lock(_leaseMutex);
+    for (;;) {
+        if (!_busy.exchange(true)) {
+            return true;
+        }
+        if (!_preemptibleHeld.load()) {
+            return false;
+        }
+        _preemptRequested = true;
+        ++_leaseWaiters;
+        _leaseReleased.wait(lock);
+        --_leaseWaiters;
+    }
+}
+
+void
+PhotoCatalog::releaseLease(bool preemptible)
+{
+    {
+        std::lock_guard<std::mutex> lock(_leaseMutex);
+        if (preemptible) {
+            if (_db) {
+                sqlite3_progress_handler(_db, 0, nullptr, nullptr);
+            }
+            if (_readInterrupted && t_preemptibleReads) {
+                t_preemptibleReads->_interrupted = true;
+            }
+            _readInterrupted = false;
+            _readCancel = nullptr;
+            _preemptRequested = false;
+            _preemptibleHeld = false;
+        }
+        _busy = false;
+    }
+    _leaseReleased.notify_all();
+}
+
+int
+PhotoCatalog::progressCallback(void* catalog)
+{
+    PhotoCatalog* self = static_cast<PhotoCatalog*>(catalog);
+    if (self->_preemptRequested.load() || self->_shuttingDown.load() || (self->_readCancel && self->_readCancel->load())) {
+        self->_readInterrupted = true;
+        return 1;
+    }
+    return 0;
 }
 
 PhotoCatalog::~PhotoCatalog()
@@ -1555,9 +1674,14 @@ PhotoCatalog::unsubscribe(std::uint64_t token)
 void
 PhotoCatalog::notify(const Change& change)
 {
-    if (change.ids.empty()) {
-        return;
+    if (!change.ids.empty()) {
+        notifySubscribers(change);
     }
+}
+
+void
+PhotoCatalog::notifySubscribers(const Change& change)
+{
     // Copied so a callback may subscribe or unsubscribe without deadlocking.
     std::vector<ChangeCallback> callbacks;
     {
@@ -2566,7 +2690,7 @@ PhotoCatalog::collectUnknownKeywords(const PhotoFilter& filter, std::set<std::st
 }
 
 std::string
-PhotoCatalog::collectionCondition(std::int64_t id, PhotoSqlFragment* condition, std::set<std::string>* unknown, bool* found)
+PhotoCatalog::collectionCondition(std::int64_t id, PhotoSqlFragment* condition, std::set<std::string>* unknown, std::set<std::int64_t>* covered, bool* found)
 {
     *found = false;
     struct Node {
@@ -2598,7 +2722,8 @@ PhotoCatalog::collectionCondition(std::int64_t id, PhotoSqlFragment* condition, 
 
     std::vector<std::int64_t> manual;
     std::vector<PhotoSqlFragment> smart;
-    std::set<std::int64_t> visited;
+    std::set<std::int64_t>& visited = *covered;
+    visited.clear();
     std::vector<std::int64_t> pending { id };
     while (!pending.empty()) {
         const std::int64_t current = pending.back();
@@ -2661,6 +2786,7 @@ PhotoCatalog::queryImages(const PhotoFilter& filter, const QueryScope& scope, st
         return kNotOpenText;
     }
     std::set<std::string> unknown;
+    std::set<std::int64_t> covered;
     std::string error = collectUnknownKeywords(filter, &unknown);
     if (!error.empty()) {
         return error;
@@ -2674,7 +2800,7 @@ PhotoCatalog::queryImages(const PhotoFilter& filter, const QueryScope& scope, st
         break;
     case QueryScope::Kind::eCollection: {
         bool found = false;
-        error = collectionCondition(scope.id, &scopeCondition, &unknown, &found);
+        error = collectionCondition(scope.id, &scopeCondition, &unknown, &covered, &found);
         if (!error.empty()) {
             return error;
         }
@@ -2701,6 +2827,7 @@ PhotoCatalog::queryImages(const PhotoFilter& filter, const QueryScope& scope, st
     }
     if (info) {
         info->unknownKeywords.assign(unknown.begin(), unknown.end());
+        info->collections.assign(covered.begin(), covered.end());
     }
     return std::string();
 }
@@ -2759,7 +2886,7 @@ PhotoCatalog::deleteKeyword(const std::string& path)
         return error;
     }
     lease.release();
-    notify(change);
+    notifySubscribers(change);
     return std::string();
 }
 
@@ -3192,6 +3319,40 @@ PhotoCatalog::listCollections(std::vector<CollectionRow>* collections)
             return error;
         }
         row.unknownKeywords = !unknown.empty();
+    }
+    return std::string();
+}
+
+std::string
+PhotoCatalog::collectionAncestors(std::int64_t id, std::vector<std::int64_t>* ancestors, bool* found)
+{
+    ancestors->clear();
+    *found = false;
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return kNotOpenText;
+    }
+    CollectionRow row;
+    std::string error = collectionInfo(id, &row, found);
+    if (!error.empty() || !*found) {
+        return error;
+    }
+    std::set<std::int64_t> seen { id };
+    for (std::int64_t up = row.parentId; up != 0 && seen.insert(up).second; up = row.parentId) {
+        bool exists = false;
+        error = collectionInfo(up, &row, &exists);
+        if (!error.empty()) {
+            ancestors->clear();
+            *found = false;
+            return error;
+        }
+        if (!exists) {
+            break;
+        }
+        ancestors->push_back(up);
     }
     return std::string();
 }

@@ -223,7 +223,6 @@ PhotoFilterBar::Implementation::makePicker(const QString& objectName, QWidget* l
     action->setDefaultWidget(list);
     menu->addAction(action);
     button->setMenu(menu);
-    QObject::connect(menu, &QMenu::aboutToShow, bar, [this]() { Q_EMIT bar->choicesWanted(); });
     return button;
 }
 

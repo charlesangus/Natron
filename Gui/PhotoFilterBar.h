@@ -38,7 +38,8 @@ NATRON_NAMESPACE_ENTER
  * @brief The Library's filter bar: a header row, always shown, with the free-text search, a
  * summary, Clear and Save as Smart Collection; and a collapsible body with a control for every
  * other PhotoFilter field. The camera, lens and keyword pickers list what setChoices() was last
- * given, plus whatever the filter names that the list lacks.
+ * given, plus whatever the filter names that the list lacks; opening one never reads the
+ * catalog, so the owner keeps the lists current as the catalog changes.
  *
  * filterChanged() follows each edit; typing in the text and date fields is coalesced so a
  * catalog query does not run per keystroke. A date field that does not hold a whole date prefix
@@ -72,9 +73,6 @@ public:
 Q_SIGNALS:
     void filterChanged();
     void expandedChanged(bool expanded);
-
-    /// A picker is about to open: the owner may call setChoices() with fresh lists.
-    void choicesWanted();
 
     void saveAsSmartCollectionRequested();
 

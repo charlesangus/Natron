@@ -37,6 +37,7 @@
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
 #include "Engine/RenderContext.h"
 
 NATRON_NAMESPACE_ENTER
@@ -59,7 +60,12 @@ GeoSolverBegin::nodeSpec() const
 bool
 GeoSolverBegin::isGeoSolverBegin(const NodePtr& node)
 {
-    return node && (node->getPluginID() == PLUGINID_NATRON_GEOSOLVERBEGIN);
+    if (!node) {
+        return false;
+    }
+    const std::string id = node->getPluginID();
+
+    return (id == PLUGINID_NATRON_GEOSOLVERBEGIN) || (id == PLUGINID_NATRON_PARTICLESOLVERBEGIN);
 }
 
 GeoSolverBeginMethodEnum

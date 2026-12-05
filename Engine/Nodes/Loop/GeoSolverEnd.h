@@ -116,6 +116,7 @@ public:
     explicit GeoSolverEnd(NodePtr node);
     virtual ~GeoSolverEnd();
 
+    /** @brief Whether node is a GeoSolverEnd or a ParticleSolverEnd, which close the same kind of solver. */
     static bool isGeoSolverEnd(const NodePtr& node) WARN_UNUSED_RETURN;
 
     /** @brief The one GeoSolverEnd begin opens a solver of, or null for none or several. */
@@ -175,8 +176,22 @@ public:
                                                     double time) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
-    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
+
+    /** @brief Adds a subclass's knobs to page, below Substeps. */
+    virtual void initializeSolverKnobs(const KnobPagePtr& page);
+
+    /**
+     * @brief The result of a substep from bodyOutput, the body's output for it, where frames is
+     * the part of a frame the substep covers. Passes it through by default. On failure returns
+     * eStatusFailed and fills *errorMessage.
+     **/
+    virtual StatusEnum finishSubstep(const GeoDetailConstPtr& bodyOutput,
+                                     double frames,
+                                     GeoDetailConstPtr* result,
+                                     std::string* errorMessage) WARN_UNUSED_RETURN;
+
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
                              ViewSpec view,

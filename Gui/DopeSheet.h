@@ -474,6 +474,10 @@ public:
     void registerPaintedFrameRow(const KnobIPtr& frameKnob, const DSKnobPtr& row);
     void unregisterPaintedFrameRows(const std::unordered_set<const DSKnob*>& rows);
 
+    // Index a Roto item's shape or knob row for findShapeDSKnob and findDSKnob
+    void registerItemRow(const DSKnobPtr& row);
+    void unregisterItemRow(const DSKnobPtr& row);
+
     // Other
     SequenceTime getCurrentFrame() const;
 

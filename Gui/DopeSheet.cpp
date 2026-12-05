@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <unordered_map>
@@ -183,6 +184,10 @@ public:
     UndoGesture editGesture;
     // Keyed by each stroke's Lifetime frame knob, so a frame change finds its row directly.
     std::unordered_map<const KnobI*, DSKnobWPtr> paintedFrameRows;
+    // Roto item rows by shape and by (knob, dimension), so a key change finds its row without
+    // walking every node's rows.
+    std::unordered_map<const Bezier*, DSKnobWPtr> shapeRows;
+    std::map<std::pair<const KnobI*, int>, DSKnobWPtr> itemKnobRows;
 };
 
 DopeSheetPrivate::DopeSheetPrivate(DopeSheetEditor* editor,
@@ -196,6 +201,8 @@ DopeSheetPrivate::DopeSheetPrivate(DopeSheetEditor* editor,
     , editor(editor)
     , editGesture()
     , paintedFrameRows()
+    , shapeRows()
+    , itemKnobRows()
 {
 }
 
@@ -544,6 +551,9 @@ DopeSheet::removeNode(NodeGui *node)
         }
     }
     unregisterPaintedFrameRows(paintedRows);
+    for (DSTreeItemKnobMap::const_iterator it = knobRows.begin(); it != knobRows.end(); ++it) {
+        unregisterItemRow(it->second);
+    }
 
     _imp->selectionModel->onNodeAboutToBeRemoved(dsNode);
 
@@ -660,6 +670,15 @@ DopeSheet::findDSKnob(const KnobIPtr& knob, int dimension) const
     if (!knob) {
         return DSKnobPtr();
     }
+    std::map<std::pair<const KnobI*, int>, DSKnobWPtr>::iterator found = _imp->itemKnobRows.find(std::make_pair(knob.get(), dimension));
+    if (found != _imp->itemKnobRows.end()) {
+        DSKnobPtr row = found->second.lock();
+        // A knob freed and another allocated at its address must not reach the old row.
+        if (row && (row->getInternalKnob() == knob) && (row->getDimension() == dimension)) {
+            return row;
+        }
+        _imp->itemKnobRows.erase(found);
+    }
     for (DSTreeItemNodeMap::const_iterator it = _imp->treeItemNodeMap.begin(); it != _imp->treeItemNodeMap.end(); ++it) {
         const DSTreeItemKnobMap& knobRows = it->second->getItemKnobMap();
 
@@ -678,6 +697,15 @@ DopeSheet::findShapeDSKnob(const Bezier* bezier) const
 {
     if (!bezier) {
         return DSKnobPtr();
+    }
+    std::unordered_map<const Bezier*, DSKnobWPtr>::iterator found = _imp->shapeRows.find(bezier);
+    if (found != _imp->shapeRows.end()) {
+        DSKnobPtr row = found->second.lock();
+        // A shape freed and another allocated at its address must not reach the old row.
+        if (row && (row->getBezier().get() == bezier)) {
+            return row;
+        }
+        _imp->shapeRows.erase(found);
     }
     for (DSTreeItemNodeMap::const_iterator it = _imp->treeItemNodeMap.begin(); it != _imp->treeItemNodeMap.end(); ++it) {
         const DSTreeItemKnobMap& knobRows = it->second->getItemKnobMap();
@@ -1418,6 +1446,32 @@ DopeSheet::unregisterPaintedFrameRows(const std::unordered_set<const DSKnob*>& r
 }
 
 void
+DopeSheet::registerItemRow(const DSKnobPtr& row)
+{
+    if (const Bezier* bezier = row->getBezier().get()) {
+        _imp->shapeRows[bezier] = row;
+    } else if (KnobIPtr knob = row->getInternalKnob()) {
+        _imp->itemKnobRows[std::make_pair(knob.get(), row->getDimension())] = row;
+    }
+}
+
+void
+DopeSheet::unregisterItemRow(const DSKnobPtr& row)
+{
+    if (const Bezier* bezier = row->getBezier().get()) {
+        std::unordered_map<const Bezier*, DSKnobWPtr>::iterator it = _imp->shapeRows.find(bezier);
+        if ((it != _imp->shapeRows.end()) && (it->second.lock() == row)) {
+            _imp->shapeRows.erase(it);
+        }
+    } else if (KnobIPtr knob = row->getInternalKnob()) {
+        std::map<std::pair<const KnobI*, int>, DSKnobWPtr>::iterator it = _imp->itemKnobRows.find(std::make_pair(knob.get(), row->getDimension()));
+        if ((it != _imp->itemKnobRows.end()) && (it->second.lock() == row)) {
+            _imp->itemKnobRows.erase(it);
+        }
+    }
+}
+
+void
 DopeSheet::onItemKnobKeyframesChanged()
 {
     KnobSignalSlotHandler* handler = qobject_cast<KnobSignalSlotHandler*>(sender());
@@ -2081,7 +2135,8 @@ addKnobRows(DSTreeItemKnobMap* map,
             QTreeWidgetItem* parent,
             const KnobIPtr& knob,
             const KnobGuiPtr& knobGui,
-            const RotoItemPtr& item)
+            const RotoItemPtr& item,
+            std::vector<DSKnobPtr>* created = nullptr)
 {
     QString label = QString::fromUtf8(knob->getLabel().c_str());
 
@@ -2089,12 +2144,18 @@ addKnobRows(DSTreeItemKnobMap* map,
         QTreeWidgetItem* nameItem = createKnobNameItem(label, eDopeSheetItemTypeKnobDim, 0, parent);
         DSKnobPtr dsKnob = knobGui ? std::make_shared<DSKnob>(0, nameItem, knobGui) : std::make_shared<DSKnob>(0, nameItem, knob, item);
         map->insert(std::make_pair(nameItem, dsKnob));
+        if (created) {
+            created->push_back(dsKnob);
+        }
 
         return dsKnob.get();
     }
     QTreeWidgetItem* multiDimRootItem = createKnobNameItem(label, eDopeSheetItemTypeKnobRoot, -1, parent);
     DSKnobPtr rootDSKnob = knobGui ? std::make_shared<DSKnob>(-1, multiDimRootItem, knobGui) : std::make_shared<DSKnob>(-1, multiDimRootItem, knob, item);
     map->insert(std::make_pair(multiDimRootItem, rootDSKnob));
+    if (created) {
+        created->push_back(rootDSKnob);
+    }
 
     for (int i = 0; i < knob->getDimension(); ++i) {
         QTreeWidgetItem* dimItem = createKnobNameItem(QString::fromUtf8(knob->getDimensionName(i).c_str()),
@@ -2103,6 +2164,9 @@ addKnobRows(DSTreeItemKnobMap* map,
                                                       multiDimRootItem);
         DSKnobPtr dimDSKnob = knobGui ? std::make_shared<DSKnob>(i, dimItem, knobGui) : std::make_shared<DSKnob>(i, dimItem, knob, item);
         map->insert(std::make_pair(dimItem, dimDSKnob));
+        if (created) {
+            created->push_back(dimDSKnob);
+        }
     }
 
     return rootDSKnob.get();
@@ -2319,6 +2383,7 @@ DSNode::rebuildItemRows()
     std::unordered_set<const DSKnob*> oldPaintedRows;
     for (DSTreeItemKnobMap::iterator it = _imp->itemKnobMap.begin(); it != _imp->itemKnobMap.end();) {
         if (isUnderItem(it->first, _imp->itemRows)) {
+            _imp->dopeSheetModel->unregisterItemRow(it->second);
             if (it->second->isPaintedFrame()) {
                 oldPaintedRows.insert(it->second.get());
             }
@@ -2340,7 +2405,11 @@ DSNode::rebuildItemRows()
             if (!knob->canAnimate() || !knob->isAnimationEnabled()) {
                 continue;
             }
-            addKnobRows(&_imp->itemKnobMap, itemRow, knob, KnobGuiPtr(), item);
+            std::vector<DSKnobPtr> created;
+            addKnobRows(&_imp->itemKnobMap, itemRow, knob, KnobGuiPtr(), item, &created);
+            for (std::size_t i = 0; i < created.size(); ++i) {
+                _imp->dopeSheetModel->registerItemRow(created[i]);
+            }
 
             KnobSignalSlotHandlerPtr handler = knob->getSignalSlotHandler();
             if (!handler) {
@@ -2369,7 +2438,9 @@ DSNode::rebuildItemRows()
         BezierPtr bezier = std::dynamic_pointer_cast<Bezier>(item);
         if (bezier) {
             QTreeWidgetItem* shapeRow = createKnobNameItem(QObject::tr("Shape"), eDopeSheetItemTypeShape, 0, itemRow);
-            _imp->itemKnobMap.insert(std::make_pair(shapeRow, std::make_shared<DSKnob>(shapeRow, bezier)));
+            DSKnobPtr shapeKnob = std::make_shared<DSKnob>(shapeRow, bezier);
+            _imp->itemKnobMap.insert(std::make_pair(shapeRow, shapeKnob));
+            _imp->dopeSheetModel->registerItemRow(shapeKnob);
 
             const char* shapeSignals[] = { SIGNAL(keyframeSet(double)), SIGNAL(keyframeRemoved(double)),
                                            SIGNAL(cloned()), SIGNAL(animationRemoved()) };

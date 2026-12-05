@@ -339,6 +339,22 @@ protected:
     }
 };
 
+// Each suite is a ctest entry of its own. The cases that bake their own lens tables, which take
+// seconds to a minute each in a debug build, sit in these, so that no one entry nears its timeout
+// beside the others under `ctest -j`. Cases that share a bake stay in one suite: the bakes are
+// shared within a process only.
+class NativeZDefocusFieldGridTest
+    : public NativeZDefocusTest {
+};
+
+class NativeZDefocusCreativeTest
+    : public NativeZDefocusTest {
+};
+
+class NativeZDefocusPupilPhaseTest
+    : public NativeZDefocusTest {
+};
+
 // Every pixel at the focal plane leaves the image unchanged bit for bit, through the layered
 // passes; moving the focus away does change it.
 TEST_F(NativeZDefocusTest, AllAtTheFocalPlaneIsBitIdentical)
@@ -1471,28 +1487,46 @@ TEST_F(NativeZDefocusTest, AnamorphicPlateAutoFollowsThePixelAspect)
     EXPECT_TRUE(desqueezed(2., kTracedLensParamAnamorphicPlateDesqueezed));
 }
 
-// A desqueezed plate's kernels reach no further than a squeezed plate's, along either axis: the
-// squeeze shortens field positions only.
-TEST_F(NativeZDefocusTest, DesqueezedKernelsReachAsFarAsSqueezedOnes)
+namespace {
+
+// The Draft table at f/32 over 4 mm of field, green only, of the lens file at path.
+std::shared_ptr<const LensTrace::LensTable>
+slowDraftTable(const char* path)
 {
     std::string error;
     const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
-    ASSERT_FALSE(catalogue.glasses().empty()) << error;
-    const auto build = [&](const char* path) {
-        Optics::Prescription lens;
-        Optics::LensFileError fileError;
-        EXPECT_TRUE(Optics::loadLensFile(path, &lens, &fileError)) << fileError.text();
-        LensTrace::LensTableParams p;
-        p.colour = false;
-        p.fNumber = 32.;
-        p.fieldRadiusMm = 4.;
-        p.quality = LensTrace::LensTableQuality::Draft;
-        std::string buildError;
-        std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
-        EXPECT_TRUE(table != nullptr) << buildError;
+    EXPECT_FALSE(catalogue.glasses().empty()) << error;
+    Optics::Prescription lens;
+    Optics::LensFileError fileError;
+    EXPECT_TRUE(Optics::loadLensFile(path, &lens, &fileError)) << fileError.text();
+    LensTrace::LensTableParams p;
+    p.colour = false;
+    p.fNumber = 32.;
+    p.fieldRadiusMm = 4.;
+    p.quality = LensTrace::LensTableQuality::Draft;
+    std::string buildError;
+    std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
+    EXPECT_TRUE(table != nullptr) << buildError;
 
-        return table;
-    };
+    return table;
+}
+
+// slowDraftTable() of the 2x anamorphic fixture. Its 2D table takes over ten seconds to bake in a
+// debug build, so the cases that read it share one.
+std::shared_ptr<const LensTrace::LensTable>
+anamorphicDraftTable()
+{
+    static const std::shared_ptr<const LensTrace::LensTable> table = slowDraftTable(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx");
+
+    return table;
+}
+
+} // namespace
+
+// A desqueezed plate's kernels reach no further than a squeezed plate's, along either axis: the
+// squeeze shortens field positions only.
+TEST_F(NativeZDefocusFieldGridTest, DesqueezedKernelsReachAsFarAsSqueezedOnes)
+{
     const auto caps = [](const LensTrace::LensTable& table, bool desqueezed, int* capX, int* capY) {
         TracedLensSettings settings;
         settings.enabled = true;
@@ -1500,7 +1534,7 @@ TEST_F(NativeZDefocusTest, DesqueezedKernelsReachAsFarAsSqueezedOnes)
         tracedKernelCaps(&table, settings, -1., 10., 10., 10., 10., 1000., capX, capY);
     };
 
-    const std::shared_ptr<const LensTrace::LensTable> anamorphic = build(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx");
+    const std::shared_ptr<const LensTrace::LensTable> anamorphic = anamorphicDraftTable();
     ASSERT_TRUE(anamorphic != nullptr);
     ASSERT_NEAR(2., anamorphic->squeeze(), 0.02);
     int squeezedX = 0, squeezedY = 0, desqueezedX = 0, desqueezedY = 0;
@@ -1510,7 +1544,7 @@ TEST_F(NativeZDefocusTest, DesqueezedKernelsReachAsFarAsSqueezedOnes)
     EXPECT_GT(squeezedX, 0);
     EXPECT_EQ(squeezedX, desqueezedX);
 
-    const std::shared_ptr<const LensTrace::LensTable> symmetric = build(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx");
+    const std::shared_ptr<const LensTrace::LensTable> symmetric = slowDraftTable(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx");
     ASSERT_TRUE(symmetric != nullptr);
     caps(*symmetric, false, &squeezedX, &squeezedY);
     caps(*symmetric, true, &desqueezedX, &desqueezedY);
@@ -1520,22 +1554,10 @@ TEST_F(NativeZDefocusTest, DesqueezedKernelsReachAsFarAsSqueezedOnes)
 
 // The 2x anamorphic fixture's kernels are taller than wide on the sensor, and a desqueezed plate
 // keeps that shape: the squeeze only shortens the field position, which on the axis is nothing.
-TEST_F(NativeZDefocusTest, DesqueezedAnamorphicKernelsStayTallerThanWide)
+TEST_F(NativeZDefocusFieldGridTest, DesqueezedAnamorphicKernelsStayTallerThanWide)
 {
-    std::string error;
-    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
-    ASSERT_FALSE(catalogue.glasses().empty()) << error;
-    Optics::Prescription lens;
-    Optics::LensFileError fileError;
-    ASSERT_TRUE(Optics::loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx", &lens, &fileError)) << fileError.text();
-    LensTrace::LensTableParams p;
-    p.colour = false;
-    p.fNumber = 32.;
-    p.fieldRadiusMm = 4.;
-    p.quality = LensTrace::LensTableQuality::Draft;
-    std::string buildError;
-    std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
-    ASSERT_TRUE(table != nullptr) << buildError;
+    const std::shared_ptr<const LensTrace::LensTable> table = anamorphicDraftTable();
+    ASSERT_TRUE(table != nullptr);
     ASSERT_NEAR(2., table->squeeze(), 0.02);
 
     LensAberrationParams aberration;
@@ -2452,7 +2474,7 @@ TEST_F(NativeZDefocusTest, GoldenTracedLens)
 // Each creative term through the 50 mm Double-Gauss at Draft quality, on a 3 x 3 grid of point
 // highlights over a depth ramp from 5 m at the bottom to 40 m at the top, focused at 10 m, so the
 // rows run from in front of the focus to behind it and each term shows its flip across it.
-TEST_F(NativeZDefocusTest, GoldenCreativeTerms)
+TEST_F(NativeZDefocusCreativeTest, GoldenCreativeTerms)
 {
     GpuPlacementOffGuard cpuOnly;
 
@@ -3212,7 +3234,7 @@ tracedPhaseShiftMm(const LensTrace::LensTable& table,
 
 } // namespace
 
-TEST_F(NativeZDefocusTest, CreativeChromaticOffsetsChangeTheRimsOfTheirChannels)
+TEST_F(NativeZDefocusCreativeTest, CreativeChromaticOffsetsChangeTheRimsOfTheirChannels)
 {
     const int cornerI = 8;
     const Optics::PupilTerms neutral;
@@ -3244,7 +3266,7 @@ TEST_F(NativeZDefocusTest, CreativeChromaticOffsetsChangeTheRimsOfTheirChannels)
     EXPECT_LT(kernelDistance(redKept, red0), 0.25 * greenShift) << "red and blue keep theirs";
 }
 
-TEST_F(NativeZDefocusTest, CreativeLobeAngleRotatesTheLobePattern)
+TEST_F(NativeZDefocusCreativeTest, CreativeLobeAngleRotatesTheLobePattern)
 {
     const double pi = 3.14159265358979323846;
     const double angle = 0.7;
@@ -3277,7 +3299,7 @@ TEST_F(NativeZDefocusTest, CreativeLobeAngleRotatesTheLobePattern)
     EXPECT_LT(kernelDistance(baseKernel, creativeKernel(oneTwenty, false, false, 0, 0, 0, 0.5)), 1e-5) << "a period on is the same kernel";
 }
 
-TEST_F(NativeZDefocusTest, CreativeLobeCornerPointsRightBehindTheFocus)
+TEST_F(NativeZDefocusCreativeTest, CreativeLobeCornerPointsRightBehindTheFocus)
 {
     // At Lobe Angle 0 a highlight behind the focus plane has a corner at +x and a flat side at -x.
     const DenseKernel plain = creativeKernel(Optics::PupilTerms(), false, false, 0, 0, 0, 0.5);
@@ -3296,7 +3318,7 @@ TEST_F(NativeZDefocusTest, CreativeLobeCornerPointsRightBehindTheFocus)
     EXPECT_GT(right, left) << "the corner reaches further than the flat side";
 }
 
-TEST_F(NativeZDefocusTest, CreativeEvenLobesTurnAndSwapThroughTheFocus)
+TEST_F(NativeZDefocusCreativeTest, CreativeEvenLobesTurnAndSwapThroughTheFocus)
 {
     const double pi = 3.14159265358979323846;
     Optics::PupilTerms four = lobedTerms(0.3);
@@ -3315,7 +3337,7 @@ TEST_F(NativeZDefocusTest, CreativeEvenLobesTurnAndSwapThroughTheFocus)
     EXPECT_LT(kernelDistance(behind, creativeKernel(turned, false, false, 0, 0, 0, 0.5)), 1e-5) << "90 degrees is the period for 4 lobes";
 }
 
-TEST_F(NativeZDefocusTest, CreativeLobesFaceTheCentreAtTheCorner)
+TEST_F(NativeZDefocusCreativeTest, CreativeLobesFaceTheCentreAtTheCorner)
 {
     const double pi = 3.14159265358979323846;
     Optics::PupilTerms facing = lobedTerms(0.7);
@@ -3473,17 +3495,17 @@ expectThreeFoldCentredLight(bool fieldGrid)
     EXPECT_GT(sixty, 2. * threeFold + 1.) << "and is not the same 60 degrees on";
 }
 
-TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
+TEST_F(NativeZDefocusCreativeTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
 {
     expectThreeFoldCentredLight(false);
 }
 
-TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossGridCells)
+TEST_F(NativeZDefocusFieldGridTest, CreativeLobesOfACentredLightAreThreeFoldAcrossGridCells)
 {
     expectThreeFoldCentredLight(true);
 }
 
-TEST_F(NativeZDefocusTest, CreativeFlipInternalsIsTheKernelTurnedHalfAround)
+TEST_F(NativeZDefocusCreativeTest, CreativeFlipInternalsIsTheKernelTurnedHalfAround)
 {
     const Optics::PupilTerms neutral;
     const DenseKernel plain = creativeKernel(neutral, true, false, 1, 8, 0);
@@ -3507,7 +3529,7 @@ TEST_F(NativeZDefocusTest, CreativeFlipInternalsIsTheKernelTurnedHalfAround)
     EXPECT_GT(kernelDistance(offAxis, offAxisFlipped), 1e-2);
 }
 
-TEST_F(NativeZDefocusTest, PupilPhaseKernelsKeepAllTheirLight)
+TEST_F(NativeZDefocusPupilPhaseTest, PupilPhaseKernelsKeepAllTheirLight)
 {
     const Optics::PupilTerms terms = phaseTerms(0.5, true, 0.f);
     for (const std::pair<int, int>& cell : { std::make_pair(0, 0), std::make_pair(4, 3), std::make_pair(8, 0), std::make_pair(8, 6) }) {
@@ -3517,7 +3539,7 @@ TEST_F(NativeZDefocusTest, PupilPhaseKernelsKeepAllTheirLight)
     }
 }
 
-TEST_F(NativeZDefocusTest, FlatPupilPhaseKernelIsTheKernelOfNoPhase)
+TEST_F(NativeZDefocusPupilPhaseTest, FlatPupilPhaseKernelIsTheKernelOfNoPhase)
 {
     const DenseKernel none = creativeKernel(Optics::PupilTerms(), false, false, 0, 4, 3);
     ASSERT_FALSE(none.empty());
@@ -3532,7 +3554,7 @@ TEST_F(NativeZDefocusTest, FlatPupilPhaseKernelIsTheKernelOfNoPhase)
 // PupilPhaseMovesTheMeshAsATraceToTheMovedSensorDoes holds the mesh to the trace itself). The drawn
 // kernel is quantised to 32 levels of its peak so that its runs stay long, which drops the thin tail
 // the phase stretches the light into: its centroid moves about two thirds of the traced shift.
-TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheKernelByTheTracedLandings)
+TEST_F(NativeZDefocusPupilPhaseTest, PupilPhaseRampShiftsTheKernelByTheTracedLandings)
 {
     const Optics::PupilTerms terms = phaseTerms(1., true, 0.f);
     const std::shared_ptr<const LensTrace::LensTable> phased = creativeTable(terms, false);
@@ -3554,7 +3576,7 @@ TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheKernelByTheTracedLandings)
     EXPECT_NEAR(expectedY, ramp.second - none.second, 0.05);
 }
 
-TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheRenderedHighlight)
+TEST_F(NativeZDefocusPupilPhaseTest, PupilPhaseRampShiftsTheRenderedHighlight)
 {
     const int px = 32;
     const int py = 24;
@@ -3640,7 +3662,7 @@ TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheRenderedHighlight)
 }
 
 // The same highlight with nothing else in the frame: alpha 0 and black outside one pixel.
-TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsALoneHighlight)
+TEST_F(NativeZDefocusPupilPhaseTest, PupilPhaseRampShiftsALoneHighlight)
 {
     NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0. });
     NodePtr points = makeBoxOver(black, RectI(32, 24, 33, 25), { 1., 1., 1., 0.3 });

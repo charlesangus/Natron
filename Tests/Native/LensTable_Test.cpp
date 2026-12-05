@@ -27,6 +27,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -96,16 +97,32 @@ draft()
     return p;
 }
 
+LensTableParams
+tripletParams()
+{
+    LensTableParams p = draft();
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+
+    return p;
+}
+
+// A bake takes seconds in a debug build, so the cases that read the plain triplet share one.
+std::shared_ptr<const LensTable>
+tripletTable()
+{
+    static const std::shared_ptr<const LensTable> table = build(load(kTriplet), tripletParams());
+
+    return table;
+}
+
 } // namespace
 
 TEST(LensTable, RotationallySymmetricLensKeepsTheRadialTable)
 {
     const Prescription lens = load(kTriplet);
     EXPECT_FALSE(LensTable::anamorphic(lens));
-    LensTableParams p = draft();
-    p.fNumber = 4.;
-    p.fieldRadiusMm = 12.;
-    std::shared_ptr<const LensTable> table = build(lens, p);
+    std::shared_ptr<const LensTable> table = tripletTable();
     ASSERT_TRUE(table != nullptr);
     EXPECT_FALSE(table->fieldGrid());
     EXPECT_EQ(table->squeeze(), 1.);
@@ -113,7 +130,7 @@ TEST(LensTable, RotationallySymmetricLensKeepsTheRadialTable)
 
 // The 2D grid has nodes at these radii in its own frames, so it must reproduce the radial table
 // there, including off the x axis, where the entry is traced along a turned field direction.
-TEST(LensTable, FieldGridMatchesTheRadialTableAtMatchingRadii)
+TEST(LensTableFieldGrid, FieldGridMatchesTheRadialTableAtMatchingRadii)
 {
     const Prescription lens = load(kTriplet);
     LensTableParams p = draft();
@@ -150,7 +167,7 @@ TEST(LensTable, FieldGridMatchesTheRadialTableAtMatchingRadii)
     }
 }
 
-TEST(LensTable, AnamorphicFixtureSqueezesTwice)
+TEST(LensTableFieldGrid, AnamorphicFixtureSqueezesTwice)
 {
     const Prescription lens = load(kAnamorphic);
     EXPECT_TRUE(LensTable::anamorphic(lens));
@@ -178,7 +195,7 @@ TEST(LensTable, AnamorphicFixtureSqueezesTwice)
     EXPECT_NEAR(yExtent / xExtent, 2., 0.06);
 }
 
-TEST(LensTable, MirroredLookupsMirrorTheKernel)
+TEST(LensTableFieldGrid, MirroredLookupsMirrorTheKernel)
 {
     const Prescription lens = load(kAnamorphic);
     LensTableParams p = draft();
@@ -226,20 +243,6 @@ TEST(LensTable, MirroredLookupsMirrorTheKernel)
     }
 }
 
-namespace {
-
-LensTableParams
-tripletParams()
-{
-    LensTableParams p = draft();
-    p.fNumber = 4.;
-    p.fieldRadiusMm = 12.;
-
-    return p;
-}
-
-} // namespace
-
 TEST(LensTable, NeutralPupilTermsBakeTheSameTable)
 {
     const Prescription lens = load(kTriplet);
@@ -250,7 +253,7 @@ TEST(LensTable, NeutralPupilTermsBakeTheSameTable)
     q.terms.lobeCount = 6.;
     q.terms.lobePower = 2.;
     q.terms.lobeAngle = 1.;
-    std::shared_ptr<const LensTable> a = build(lens, p);
+    std::shared_ptr<const LensTable> a = tripletTable();
     std::shared_ptr<const LensTable> b = build(lens, q);
     ASSERT_TRUE(a != nullptr);
     ASSERT_TRUE(b != nullptr);
@@ -283,7 +286,7 @@ TEST(LensTable, FieldCurvatureShiftsTheOffAxisSpotOnly)
     const LensTableParams p = tripletParams();
     LensTableParams q = p;
     q.terms.fieldCurvature = 0.05;
-    std::shared_ptr<const LensTable> a = build(lens, p);
+    std::shared_ptr<const LensTable> a = tripletTable();
     std::shared_ptr<const LensTable> b = build(lens, q);
     ASSERT_TRUE(a != nullptr);
     ASSERT_TRUE(b != nullptr);
@@ -305,7 +308,7 @@ TEST(LensTable, ColourOffsetsBuildPerChannelTables)
 {
     const Prescription lens = load(kTriplet);
     LensTableParams p = tripletParams();
-    std::shared_ptr<const LensTable> plain = build(lens, p);
+    std::shared_ptr<const LensTable> plain = tripletTable();
     ASSERT_TRUE(plain != nullptr);
     EXPECT_FALSE(plain->chromatic());
     p.terms.caGreenMagenta = 0.05;
@@ -364,7 +367,7 @@ TEST(LensTable, FrontFootprintStaysOnTheElementAndMovesOffAxis)
     LensTableParams p = draft();
     p.fNumber = 4.;
     p.fieldRadiusMm = 12.;
-    std::shared_ptr<const LensTable> plain = build(lens, p);
+    std::shared_ptr<const LensTable> plain = tripletTable();
     ASSERT_TRUE(plain != nullptr);
     TracedKernel none;
     plain->kernel(1., 1., 1, &none);
@@ -477,7 +480,7 @@ lookupAt(const LensTable& table,
 TEST(LensTable, FlatPupilPhaseMapBakesTheTableOfNoPhase)
 {
     const Prescription lens = load(kTriplet);
-    std::shared_ptr<const LensTable> a = build(lens, tripletParams());
+    std::shared_ptr<const LensTable> a = tripletTable();
     ASSERT_TRUE(a != nullptr);
     for (float level : { 0.2f, 0.5f, 0.9f }) {
         std::shared_ptr<const LensTable> b = build(lens, phaseParams(constantImage(256, level), 0.4));
@@ -553,7 +556,7 @@ TEST(LensTable, PupilPhaseMeanIsTakenOverTheStopDisc)
 TEST(LensTable, PupilPhaseRampMovesTheMeshLinearlyWithStrength)
 {
     const Prescription lens = load(kTriplet);
-    std::shared_ptr<const LensTable> base = build(lens, tripletParams());
+    std::shared_ptr<const LensTable> base = tripletTable();
     std::shared_ptr<const LensTable> one = build(lens, phaseParams(rampImage(256), 0.2));
     std::shared_ptr<const LensTable> two = build(lens, phaseParams(rampImage(256), 0.4));
     ASSERT_TRUE(base != nullptr);
@@ -644,6 +647,33 @@ meshRms(const KernelLookup& a,
     return n > 0 ? std::sqrt(sum / n) : 0.;
 }
 
+// The Double-Gauss's radial table of lobedParams(lobes, m, 0), baked once for the cases that share
+// it: lobeAngle and lobesFaceCenter act at lookup only, so withLookupTerms() gives every other
+// angle without another bake of seconds.
+std::shared_ptr<const LensTable>
+doubleGaussTable(double lobes,
+                 int m)
+{
+    static std::vector<std::pair<std::pair<double, int>, std::shared_ptr<const LensTable>>> baked;
+    const std::pair<double, int> key(lobes, m);
+    for (const auto& entry : baked) {
+        if (entry.first == key) {
+            return entry.second;
+        }
+    }
+    const std::shared_ptr<const LensTable> table = build(doubleGauss(), lobedParams(lobes, m, 0.));
+    baked.push_back(std::make_pair(key, table));
+
+    return table;
+}
+
+// Lobes of 0 bake the same table whatever their count.
+std::shared_ptr<const LensTable>
+doubleGaussPlain()
+{
+    return doubleGaussTable(0., 3);
+}
+
 } // namespace
 
 // A lookup mixes the lobes from tables baked at two angles; it has to give the spot a table traced
@@ -655,8 +685,8 @@ TEST(LensTable, CompositeLobesMatchATableTracedAtTheirAngle)
     for (int m : { 3, 4 }) {
         const double angle = 0.4, field = 1.;
         std::string error;
-        const std::shared_ptr<const LensTable> mixed = build(lens, lobedParams(0.05, m, angle));
-        const std::shared_ptr<const LensTable> plain = build(lens, lobedParams(0., m, 0.));
+        const std::shared_ptr<const LensTable> mixed = LensTable::withLookupTerms(doubleGaussTable(0.05, m), lobedParams(0.05, m, angle).terms);
+        const std::shared_ptr<const LensTable> plain = doubleGaussPlain();
         // The radial lookups place the lobes in the field direction's frame.
         const std::shared_ptr<const LensTable> lone = LensTable::buildTraced(lens, catalogue(), lobedParams(0.05, m, angle - field), &error);
         const std::shared_ptr<const LensTable> atZero = LensTable::buildTraced(lens, catalogue(), lobedParams(0.05, m, 0.), &error);
@@ -686,7 +716,7 @@ TEST(LensTable, CompositeLobesMatchATableTracedAtTheirAngle)
 // The 2D grid's entries each hold the lobes in their own frame, so a lookup between them adds each
 // entry's lobes before turning it into the lookup's frame; the lobes then agree with the radial
 // table's, which needs no turn, in every quadrant, mirrored or not.
-TEST(LensTable, GridLobesMatchTheRadialTablesInEveryQuadrant)
+TEST(LensTableGridLobes, GridLobesMatchTheRadialTablesInEveryQuadrant)
 {
     const Prescription lens = doubleGauss();
     const double pi = 3.14159265358979323846;
@@ -694,8 +724,8 @@ TEST(LensTable, GridLobesMatchTheRadialTablesInEveryQuadrant)
     gridParams.fieldGrid = true;
     LensTableParams plainGridParams = lobedParams(0., 3, 0.);
     plainGridParams.fieldGrid = true;
-    const std::shared_ptr<const LensTable> radial = build(lens, lobedParams(0.05, 3, 0.3));
-    const std::shared_ptr<const LensTable> radialPlain = build(lens, lobedParams(0., 3, 0.));
+    const std::shared_ptr<const LensTable> radial = LensTable::withLookupTerms(doubleGaussTable(0.05, 3), lobedParams(0.05, 3, 0.3).terms);
+    const std::shared_ptr<const LensTable> radialPlain = doubleGaussPlain();
     const std::shared_ptr<const LensTable> grid = build(lens, gridParams);
     const std::shared_ptr<const LensTable> gridPlain = build(lens, plainGridParams);
     ASSERT_TRUE(radial != nullptr && radialPlain != nullptr && grid != nullptr && gridPlain != nullptr);
@@ -732,10 +762,9 @@ TEST(LensTable, GridLobesMatchTheRadialTablesInEveryQuadrant)
 // field angle; the earlier shortest turn did, where it wrapped.
 TEST(LensTable, FacingLobesAreContinuousAcrossTheFieldAngle)
 {
-    const Prescription lens = doubleGauss();
     LensTableParams p = lobedParams(0.05, 3, 0.);
     p.terms.lobesFaceCenter = true;
-    const std::shared_ptr<const LensTable> table = build(lens, p);
+    const std::shared_ptr<const LensTable> table = LensTable::withLookupTerms(doubleGaussTable(0.05, 3), p.terms);
     ASSERT_TRUE(table != nullptr);
     std::unique_ptr<KernelLookup> a(new KernelLookup()), b(new KernelLookup());
     const double rho = 0.5, eps = 1e-4;
@@ -763,7 +792,7 @@ TEST(LensTable, PupilPhaseMovesTheMeshAsATraceToTheMovedSensorDoes)
     phased.terms.phase.strength = 0.2;
     phased.terms.phase.setImage(rampImage(256), 256, 256, 9);
     std::string error;
-    const std::shared_ptr<const LensTable> base = build(lens, plain);
+    const std::shared_ptr<const LensTable> base = doubleGaussPlain();
     const std::shared_ptr<const LensTable> moved = build(lens, phased);
     const std::shared_ptr<const LensTable> traced = LensTable::buildTraced(lens, catalogue(), phased, &error, true);
     ASSERT_TRUE(base != nullptr && moved != nullptr && traced != nullptr) << error;

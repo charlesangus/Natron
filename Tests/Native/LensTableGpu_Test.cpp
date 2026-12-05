@@ -266,7 +266,9 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
 }
 
 // The 2D table of an anamorphic lens: cylinders on the device, field directions off the x axis,
-// whole grids for the bundles that are not mirror symmetric and the chief rays the build solves.
+// whole grids for the bundles that are not mirror symmetric and the chief rays the build solves. A
+// red-blue colour offset rides on the per-channel tables this colour bake has anyway, so the offset
+// on the 2D table costs no extra bake; green has none and stays the plain grid.
 TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
 {
 #ifndef NATRON_HAVE_GPU
@@ -299,6 +301,7 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
     p.fNumber = 8.;
     p.fieldRadiusMm = 4.;
     p.frontFootprint = true;
+    p.terms.caRedBlue = 0.02;
     std::string error;
     const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
     ASSERT_TRUE(cpu != nullptr) << error;
@@ -354,7 +357,9 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
 }
 
 // Each pupil term on its own, non-zero, on a radial lens, then several together on the anamorphic
-// lens's 2D table: the device's rays must draw the kernels the CPU's rays draw.
+// lens's 2D table: the device's rays must draw the kernels the CPU's rays draw. The 2D case leaves
+// the colour offset to AnamorphicFieldGridMatchesTheCpuBake: with the lobes it would need nine 2D
+// bakes a side instead of three.
 TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
 {
 #ifndef NATRON_HAVE_GPU
@@ -398,7 +403,7 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
     add("zonalRipple", triplet, [](PupilTerms& t) { t.zonalRipple = 0.03; t.rippleRings = 3.; });
     add("lobes", triplet, [](PupilTerms& t) { t.lobes = 0.04; t.lobeCount = 3.; t.lobePower = 3.; t.lobeAngle = 0.4; });
     add("axialColour", triplet, [](PupilTerms& t) { t.caGreenMagenta = 0.05; t.caRedBlue = 0.03; });
-    add("anamorphic", kAnamorphic, [](PupilTerms& t) { t.coma = 0.03; t.astigmatism = 0.03; t.lobes = 0.02; t.caRedBlue = 0.02; });
+    add("anamorphic", kAnamorphic, [](PupilTerms& t) { t.coma = 0.03; t.astigmatism = 0.03; t.lobes = 0.02; });
 
     for (const Case& c : cases) {
         Prescription lens;

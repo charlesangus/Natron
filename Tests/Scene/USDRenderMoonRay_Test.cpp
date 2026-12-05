@@ -3100,9 +3100,29 @@ TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardHeldOutByACardMatchesTheF
 
     DeepImagePtr image;
     ASSERT_TRUE(renderDeepImage(node, &image));
+    // MoonRay spans a pixel's volume segments over the union of its camera rays' distances along
+    // the ray, then turns distance into depth with their mean direction, so a slanted pixel's
+    // segments reach past the box by the spread of ray directions across the pixel filter.
+    const double halfTangent = 20.955 / (2. * 35.);
+    // Half of MoonRay's default pixel_filter_width of 3.
+    const double filterHalfWidth = 1.5;
+    const double kFloatDepth = 1e-3;
+    const double fogEnd = 8. - fogBack;
     int withSegments = 0;
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
+            double nearest[2];
+            double farthest[2];
+            const int at[2] = { x, y };
+            for (int a = 0; a < 2; ++a) {
+                const double centre = (((double)at[a] + 0.5) / kSize * 2. - 1.) * halfTangent;
+                const double reach = filterHalfWidth * 2. * halfTangent / kSize;
+                nearest[a] = (std::abs(centre) <= reach) ? 0. : std::abs(centre) - reach;
+                farthest[a] = std::abs(centre) + reach;
+            }
+            const double steepest = std::sqrt(1. + nearest[0] * nearest[0] + nearest[1] * nearest[1]);
+            const double shallowest = std::sqrt(1. + farthest[0] * farthest[0] + farthest[1] * farthest[1]);
+            const double spread = shallowest / steepest;
             std::vector<std::string> names;
             std::vector<DeepSample> samples;
             ASSERT_TRUE(DeepFlatten::getSamplesAtPixel(*image, x, y, &names, &samples));
@@ -3110,8 +3130,8 @@ TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardHeldOutByACardMatchesTheF
             for (const DeepSample& sample : samples) {
                 if (sample.zback > sample.z + 1e-3f) {
                     segment = true;
-                    EXPECT_GE(sample.z, kFogFront - 0.05) << "pixel " << x << "," << y;
-                    EXPECT_LE(sample.zback, 8. - fogBack + 0.05) << "pixel " << x << "," << y;
+                    EXPECT_GE(sample.z, kFogFront / spread - kFloatDepth) << "pixel " << x << "," << y;
+                    EXPECT_LE(sample.zback, fogEnd * spread + kFloatDepth) << "pixel " << x << "," << y;
                 }
             }
             withSegments += segment ? 1 : 0;
@@ -3145,7 +3165,6 @@ TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardHeldOutByACardMatchesTheF
     // Column 4 of the middle row, left of the Veil, sees the cut fog alone, crossing its depth at a
     // slant: the 20.955 mm aperture over the 35 mm lens spans the square frame.
     const int column = 4;
-    const double halfTangent = 20.955 / (2. * 35.);
     const double tx = (((double)column + 0.5) / kSize * 2. - 1.) * halfTangent;
     const double ty = (((double)(kSize / 2) + 0.5) / kSize * 2. - 1.) * halfTangent;
     const double fogAlpha = 1. - std::exp(-kFogExtinction * (cardDepth - kFogFront) * std::sqrt(1. + tx * tx + ty * ty));

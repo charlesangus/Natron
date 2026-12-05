@@ -162,7 +162,7 @@ try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QMainWindow, QTreeWidget
 
     import gen_graph
     import guitest as gt
@@ -506,13 +506,58 @@ try:
         yield ("until", roto_panel_open, OP_TIMEOUT_S)
         gt.require(roto_panel_open(), "the Roto's settings panel is open")
 
-    def select_tool(gl):
-        """Picks the Roto's selection tool with its Q shortcut. Call it with the Roto's panel open and
-        the Roto viewed and rendered: the key goes to the viewer's active interact, which a Roto
-        is only once its panel is open and the viewer has caught up with it."""
+    def tool_of(button):
+        act = button.defaultAction()
+        data = act.data() if act is not None else None
+        return data[1] if data and len(data) == 2 else None
+
+    def select_all_tools():
+        """The visible viewer tool buttons that hold the Roto's select-all tool, with its action."""
+        found = []
+        for button in gt.widgets_of("ViewerToolButton"):
+            try:
+                if not button.isVisible():
+                    continue
+                for act in button.actions():
+                    data = act.data()
+                    if data and len(data) == 2 and data[1] == "SelectAllTool":
+                        found.append((button, act))
+            except RuntimeError:
+                continue
+        return found
+
+    def select_tool():
+        """Makes the Roto's select-all tool the current one. Call it with the Roto's panel open and
+        the Roto viewed and rendered, so that the viewer shows the Roto's toolbar."""
         yield ("sleep", SETTLE_MS)
-        send_key(gl, Qt.Key_Q)
+        tools = select_all_tools()
+        gt.require(len(tools) > 0, "the viewer shows the Roto's select-all tool")
+        # Not the Q shortcut: once the selection group is current, Q steps to the group's next tool,
+        # so a second count would measure the points tool and a third the shapes tool.
+        for _, act in tools:
+            act.trigger()
+        QApplication.processEvents()
         yield ("sleep", SETTLE_MS)
+        tools = select_all_tools()
+        gt.require(len(tools) > 0 and all(tool_of(b) == "SelectAllTool" for b, _ in tools),
+                   "the Roto's select-all tool is current")
+
+    def selected_shape_count():
+        """Shapes selected in the open Roto panel's item tree, which follows the roto selection on
+        every build, unlike the draw probe's lists field."""
+        counts = []
+        for panel in gt.widgets_of("RotoPanel"):
+            try:
+                if panel.isVisible():
+                    counts.extend(len(tree.selectedItems()) for tree in panel.findChildren(QTreeWidget))
+            except RuntimeError:
+                continue
+        return max(counts) if counts else None
+
+    def require_selected_shapes(want, total, what):
+        got = selected_shape_count()
+        if got != want:
+            raise RuntimeError("%s left %s of %d shapes selected, not %d" % (what, got, total, want))
 
     def view(node):
         v = viewer_node()
@@ -1086,9 +1131,11 @@ try:
                 # The first Ctrl+A selects every shape, the second every point of them.
                 select_all_points(sc.gl)
                 select_all_points(sc.gl)
+                require_selected_shapes(len(sc.shapes), len(sc.shapes), "the select-all")
             else:
                 top = sc.target_pts[0]
                 click(sc.gl, sc.widget_of(top[0], top[1]))
+                require_selected_shapes(1, len(sc.shapes), "the click on the target's top point")
             yield ("sleep", 0)
 
         def drag(st):
@@ -1147,7 +1194,7 @@ try:
             yield from open_roto_panel(node)
             view(node)
             yield ("sleep", RENDER_MS)
-            yield from select_tool(gl)
+            yield from select_tool()
             extra = {"format": FORMATS[SHAPE_FORMAT], "shapes": count, "points": POINTS, "keys": OVERLAY_KEYS}
             if count in counts:
                 for cmd in run_op("overlay_draw", roto_overlay_draw_op(sc), "roto-overlay", count, extra):
@@ -1366,9 +1413,11 @@ try:
                 raise RuntimeError("NATRON_OVERLAY_DRAW_LOG is not set")
             st["hover"], st["cached"], st["frames"], st["cached_overlay"] = [], [], [], []
             click(gl, sc.empty_spot())
+            # The first Ctrl+A selects every shape, the second every point of them.
             select_all_points(gl)
             select_all_points(gl)
             yield ("sleep", SETTLE_MS)
+            require_selected_shapes(len(sc.shapes), len(sc.shapes), "the select-all")
             land_passes = []
             ok, land_ms, _ = yield from repaint_until_landed(WARP_LAND_TIMEOUT_S, land_passes)
             st["land"] = (ok, land_ms)
@@ -1485,7 +1534,7 @@ try:
             yield from open_roto_panel(node)
             view(node)
             yield ("sleep", RENDER_MS)
-            yield from select_tool(gl)
+            yield from select_tool()
             for mode in WARP_MODES:
                 made = []
                 t0 = mono_ms()

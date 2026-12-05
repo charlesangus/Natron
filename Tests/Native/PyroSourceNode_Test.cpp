@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -119,6 +120,42 @@ positions(const GeoDetail& d)
     return out;
 }
 
+// The cube of cube(0.) with its first corner pulled 10 units along X.
+GeoDetail
+cubeWithCornerPulled()
+{
+    GeoDetail original = cube(0.);
+    const GeoOffset corner = original.pointMap().offsetFromIndex(0);
+    GeoDetailBuilder b(std::move(original));
+    b.setPointPosition(corner, 10., 0., 0.);
+
+    return b.finish();
+}
+
+// How far along X each volume point moves when the rest cube is deformed into cubeWithCornerPulled.
+std::vector<double>
+pullDisplacements(const PyroSourceParams& params)
+{
+    const GeoDetail rest = cube(0.);
+    const GeoDetail still = run(cube(0.), &rest, params);
+    const GeoDetail pulled = run(cubeWithCornerPulled(), &rest, params);
+    const std::vector<std::array<double, 3>> before = positions(still);
+    const std::vector<std::array<double, 3>> after = positions(pulled);
+    EXPECT_EQ(before.size(), after.size());
+    std::vector<double> out;
+    for (std::size_t i = 0; i < before.size() && i < after.size(); ++i) {
+        out.push_back(after[i][0] - before[i][0]);
+    }
+
+    return out;
+}
+
+bool
+isWhole(double displacement)
+{
+    return std::fabs(displacement) < 1e-6 || std::fabs(displacement - 10.) < 1e-6;
+}
+
 float
 valueOf(const GeoDetail& d,
         const char* name,
@@ -184,33 +221,6 @@ TEST(PyroSourceNode, PresetsFillTheirAttributes)
     EXPECT_EQ("Cd", color[0].name);
     EXPECT_TRUE(color[0].vector);
     EXPECT_EQ("Alpha", color[1].name);
-}
-
-TEST(PyroSourceNode, MaximumPointsStopsScatteringAndReportsIt)
-{
-    PyroSourceParams params;
-    params.particleSeparation = 0.02;
-    params.maximumPoints = 50;
-    PyroSourceReport report;
-    const GeoDetail limited = run(plane(2, 1.), nullptr, params, &report);
-    EXPECT_EQ(50, limited.pointCount());
-    EXPECT_EQ(50, report.pointCount);
-    EXPECT_TRUE(report.maximumReached);
-
-    params.maximumPoints = 0;
-    PyroSourceReport unlimited;
-    const GeoDetail all = run(plane(2, 1.), nullptr, params, &unlimited);
-    EXPECT_GT(all.pointCount(), 50);
-    EXPECT_FALSE(unlimited.maximumReached);
-
-    PyroSourceParams volume;
-    volume.mode = ePyroSourceModeVolumeScatter;
-    volume.particleSeparation = 0.1;
-    volume.maximumPoints = 100;
-    PyroSourceReport volumeReport;
-    const GeoDetail volumePoints = run(cube(0.), nullptr, volume, &volumeReport);
-    EXPECT_EQ(100, volumePoints.pointCount());
-    EXPECT_TRUE(volumeReport.maximumReached);
 }
 
 TEST(PyroSourceNode, VolumeScatterFillsTheInsideOfAClosedMesh)
@@ -350,6 +360,66 @@ TEST(PyroSourceNode, RestGeometryCarriesVolumePointsWithTheDeformedSource)
         EXPECT_LE(p[0], 6. + 1e-6);
     }
     EXPECT_NEAR(0.2, valueOf(result, "pscale", 0), 1e-4);
+}
+
+TEST(PyroSourceNode, MaximumPointsLimitsTheDeformNeighbourhood)
+{
+    PyroSourceParams params;
+    params.mode = ePyroSourceModeVolumeScatter;
+    params.particleSeparation = 0.2;
+    params.deformRadius = 10.;
+    params.minimumPoints = 1;
+
+    params.maximumPoints = 1;
+    const std::vector<double> nearest = pullDisplacements(params);
+    ASSERT_FALSE(nearest.empty());
+    for (double d : nearest) {
+        EXPECT_TRUE(isWhole(d)) << d;
+    }
+
+    params.maximumPoints = 8;
+    const std::vector<double> blended = pullDisplacements(params);
+    ASSERT_EQ(nearest.size(), blended.size());
+    bool anyBlended = false;
+    for (double d : blended) {
+        anyBlended = anyBlended || !isWhole(d);
+    }
+    EXPECT_TRUE(anyBlended);
+}
+
+TEST(PyroSourceNode, MaximumPointsDoesNotLimitScattering)
+{
+    PyroSourceParams params;
+    params.mode = ePyroSourceModeVolumeScatter;
+    params.particleSeparation = 0.1;
+    params.maximumPoints = 1;
+    const GeoDetail result = run(cube(0.), nullptr, params);
+    EXPECT_NEAR(1000., (double)result.pointCount(), 100.);
+}
+
+TEST(PyroSourceNode, MinimumPointsGrowsTheSearchRadiusToReachEnoughNeighbours)
+{
+    PyroSourceParams params;
+    params.mode = ePyroSourceModeVolumeScatter;
+    params.particleSeparation = 0.2;
+    params.deformRadius = 0.01;
+    params.maximumPoints = 50;
+
+    params.minimumPoints = 1;
+    const std::vector<double> few = pullDisplacements(params);
+    ASSERT_FALSE(few.empty());
+    for (double d : few) {
+        EXPECT_TRUE(isWhole(d)) << d;
+    }
+
+    params.minimumPoints = 8;
+    const std::vector<double> grown = pullDisplacements(params);
+    ASSERT_EQ(few.size(), grown.size());
+    bool anyBlended = false;
+    for (double d : grown) {
+        anyBlended = anyBlended || !isWhole(d);
+    }
+    EXPECT_TRUE(anyBlended);
 }
 
 TEST(PyroSourceNode, MismatchedRestGeometryIsAnError)

@@ -117,16 +117,13 @@ struct PyroSourceParams {
     std::string detailAttributes = "*";
     double deformRadius = 0.2;
     int minimumPoints = 5;
-    // Zero means no limit.
-    long long maximumPoints = 0;
+    int maximumPoints = 50;
     int seed = 0;
     std::vector<PyroSourceAttribute> attributes = { PyroSourceAttribute { "density", false, { 1., 1., 1. }, 1. } };
 };
 
 struct PyroSourceReport {
     long long pointCount = 0;
-    // True when the points the settings call for exceeded Maximum Points and scattering stopped.
-    bool maximumReached = false;
     std::vector<std::string> warnings;
 };
 
@@ -145,7 +142,8 @@ std::vector<PyroSourceAttribute> pyroSourcePresetAttributes(PyroSourceInitialize
  * has keeps its values and is multiplied by Scale, a new one starts at Default Value times Scale.
  * With @p rest, which must have the layout of @p source, points are placed on the rest geometry
  * and follow @p source: surface points by their place on the polygon, volume points by the
- * displacement of the rest points within Deform Radius (at least Minimum Points of them), which
+ * displacement of the rest points within Deform Radius (at least Minimum Points and at most
+ * Maximum Points of them, the nearest first), which
  * also scales pscale by the neighbourhood's stretch. Points are made in the same order every
  * time, so the same inputs give the same points. Returns false with *error set for a malformed
  * group, a missing density attribute, a separation that is not positive or a rest geometry
@@ -202,6 +200,7 @@ private:
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
+    virtual void onInputChanged(int inputNo) OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,
                              ViewSpec view,

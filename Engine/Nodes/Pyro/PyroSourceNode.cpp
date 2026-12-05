@@ -322,7 +322,6 @@ surfaceScatter(const GeoDetail& source,
                const Selection& selection,
                const DensityReader* density,
                const PyroSourceParams& params,
-               PyroSourceReport& report,
                Placement& out)
 {
     std::vector<double> cumulative;
@@ -332,12 +331,7 @@ surfaceScatter(const GeoDetail& source,
         return;
     }
     const double separation = params.particleSeparation;
-    const long long natural = std::llround(total / (separation * separation));
-    long long count = natural;
-    if (params.maximumPoints > 0 && natural > params.maximumPoints) {
-        count = params.maximumPoints;
-        report.maximumReached = true;
-    }
+    const long long count = std::llround(total / (separation * separation));
     if (count <= 0) {
         return;
     }
@@ -389,7 +383,6 @@ void
 volumeScatter(const GeoDetail& placedOn,
               const Selection& selection,
               const PyroSourceParams& params,
-              PyroSourceReport& report,
               Placement& out)
 {
     GeoDetailBuilder builder(placedOn);
@@ -453,11 +446,6 @@ volumeScatter(const GeoDetail& placedOn,
             } }, 1);
         for (const std::vector<Vec3>& part : parts) {
             for (const Vec3& p : part) {
-                if (params.maximumPoints > 0 && (long long)out.positions.size() >= params.maximumPoints) {
-                    report.maximumReached = true;
-
-                    return;
-                }
                 out.positions.push_back(p);
             }
         }
@@ -477,10 +465,11 @@ deformVolumePoints(const GeoDetail& rest,
     out.stretch.assign(count, 1.);
     const double radius = std::max(0., params.deformRadius);
     const double epsilon = 1e-6 * params.particleSeparation * params.particleSeparation;
-    const std::int64_t minimum = std::max(1, params.minimumPoints);
+    const std::int64_t maximum = std::max(1, params.maximumPoints);
+    const std::int64_t minimum = std::min(maximum, (std::int64_t)std::max(1, params.minimumPoints));
     geoParallelFor(count, [&](std::size_t i) {
         std::vector<GeoIndex> neighbours;
-        tree->within(out.positions[i], radius, 0, neighbours);
+        tree->within(out.positions[i], radius, maximum, neighbours);
         if ((std::int64_t)neighbours.size() < minimum) {
             tree->within(out.positions[i], std::numeric_limits<double>::infinity(), minimum, neighbours);
         }
@@ -780,11 +769,11 @@ pyroSourceGeometry(const GeoDetail& source,
         if (params.useDensityAttribute && !findDensity(source, params.densityAttribute, &density, error)) {
             return false;
         }
-        surfaceScatter(source, placedOn, selection, params.useDensityAttribute ? &density : nullptr, params, result, placement);
+        surfaceScatter(source, placedOn, selection, params.useDensityAttribute ? &density : nullptr, params, placement);
         break;
     }
     case ePyroSourceModeVolumeScatter:
-        volumeScatter(placedOn, selection, params, result, placement);
+        volumeScatter(placedOn, selection, params, placement);
         if (rest) {
             deformVolumePoints(*rest, source, params, placement);
         }
@@ -1114,7 +1103,7 @@ PyroSource::initializeKnobs()
 
     KnobIntPtr minimumPoints = createKnob<KnobInt>(tr("Minimum Points").toStdString());
     minimumPoints->setName(kPyroSourceParamMinimumPoints);
-    minimumPoints->setHintToolTip(tr("With a rest geometry, if fewer rest points than this lie within Deform Radius, the nearest this many are used instead.").toStdString());
+    minimumPoints->setHintToolTip(tr("With a rest geometry, if fewer rest points than this lie within Deform Radius, the search grows to reach this many.").toStdString());
     minimumPoints->setDefaultValue(5);
     minimumPoints->setMinimum(1);
     minimumPoints->setDisplayMinimum(1);
@@ -1124,11 +1113,11 @@ PyroSource::initializeKnobs()
 
     KnobIntPtr maximumPoints = createKnob<KnobInt>(tr("Maximum Points").toStdString());
     maximumPoints->setName(kPyroSourceParamMaximumPoints);
-    maximumPoints->setHintToolTip(tr("The most points to scatter. When the settings call for more, scattering stops at this many and the node says so. 0 means no limit.").toStdString());
-    maximumPoints->setDefaultValue(0);
-    maximumPoints->setMinimum(0);
-    maximumPoints->setDisplayMinimum(0);
-    maximumPoints->setDisplayMaximum(10000000);
+    maximumPoints->setHintToolTip(tr("With a rest geometry, the most rest points used to deform each scattered point. When more lie within Deform Radius, the nearest this many are used.").toStdString());
+    maximumPoints->setDefaultValue(50);
+    maximumPoints->setMinimum(1);
+    maximumPoints->setDisplayMinimum(1);
+    maximumPoints->setDisplayMaximum(256);
     page->addKnob(maximumPoints);
     _maximumPoints = maximumPoints;
 
@@ -1177,6 +1166,7 @@ PyroSource::updateVisibility()
         const bool surface = m == (int)ePyroSourceModeSurfaceScatter;
         const bool keep = m == (int)ePyroSourceModeKeepInput;
         const bool volume = m == (int)ePyroSourceModeVolumeScatter;
+        const bool deform = volume && getInput(1);
         const KnobBoolPtr useDensity = _useDensityAttribute.lock();
         if (useDensity) {
             useDensity->setSecret(!surface);
@@ -1190,13 +1180,13 @@ PyroSource::updateVisibility()
             }
         }
         if (const KnobDoublePtr k = _deformRadius.lock()) {
-            k->setSecret(!volume);
+            k->setSecret(!deform);
         }
         if (const KnobIntPtr k = _minimumPoints.lock()) {
-            k->setSecret(!volume);
+            k->setSecret(!deform);
         }
         if (const KnobIntPtr k = _maximumPoints.lock()) {
-            k->setSecret(keep);
+            k->setSecret(!deform);
         }
         if (const KnobIntPtr k = _seed.lock()) {
             k->setSecret(keep);
@@ -1258,6 +1248,12 @@ PyroSource::onKnobsLoaded()
     updateVisibility();
 }
 
+void
+PyroSource::onInputChanged(int /*inputNo*/)
+{
+    updateVisibility();
+}
+
 bool
 PyroSource::knobChanged(KnobI* k,
                         ValueChangedReasonEnum reason,
@@ -1316,7 +1312,7 @@ PyroSource::readParams(double time,
     p.detailAttributes = valueAt<std::string>(_detailAttributes, p.detailAttributes, time, view);
     p.deformRadius = valueAt<double>(_deformRadius, p.deformRadius, time, view);
     p.minimumPoints = valueAt<int>(_minimumPoints, p.minimumPoints, time, view);
-    p.maximumPoints = valueAt<int>(_maximumPoints, (int)p.maximumPoints, time, view);
+    p.maximumPoints = valueAt<int>(_maximumPoints, p.maximumPoints, time, view);
     p.seed = valueAt<int>(_seed, p.seed, time, view);
 
     p.attributes.clear();
@@ -1375,19 +1371,16 @@ PyroSource::renderGeometry(const GeoRenderActionArgs& args,
             return eStatusFailed;
         } }, outputDetail, errorMessage);
 
-    if (status != eStatusOK || (!report.maximumReached && report.warnings.empty())) {
+    if (status != eStatusOK || report.warnings.empty()) {
         clearPersistentMessage(false);
 
         return status;
     }
     std::string text;
-    if (report.maximumReached) {
-        text = tr("Maximum Points reached: scattering stopped at %1 points.").arg((qlonglong)report.pointCount).toStdString();
-    }
     for (const std::string& w : report.warnings) {
         text += (text.empty() ? "" : "\n") + w;
     }
-    setPersistentMessage(report.warnings.empty() ? eMessageTypeInfo : eMessageTypeWarning, text);
+    setPersistentMessage(eMessageTypeWarning, text);
 
     return status;
 }

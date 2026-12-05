@@ -12,6 +12,10 @@ states are grabbed from the viewer, one PNG each:
 
 <S> is QT_SCALE_FACTOR (1 when unset), so references of different scales do not collide.
 
+The viewer's textures are set to 32-bit float: the 8-bit path dithers the displayed image with a
+random start per row, so two runs differ by one code on a flat plate. Record the references with
+this script too. Each grab waits for the viewer's stale-work corner dot to clear.
+
 With M766_REFERENCE_DIR set, each grab is compared with the same-named PNG there and any differing
 pixel fails the run. With it unset the script only writes the PNGs: that is the reference-recording
 mode, run on the build to compare against.
@@ -96,6 +100,9 @@ try:
         value = state["gl"].property("natronOverlayUploads")
         return None if value is None else int(value)
 
+    def stale_cue_visible():
+        return bool(state["gl"].property("natronStaleCueVisible"))
+
     def redraw():
         state["gl"].repaint()
         QApplication.processEvents()
@@ -160,8 +167,12 @@ try:
         return count, first
 
     def capture(label):
+        """Generator: the corner dot is drawn into the grab while the viewer is stale, so it waits for it to clear."""
+        ok = yield ("until", lambda: not stale_cue_visible(), POLL_TIMEOUT_S)
+        gt.require(ok, "%s: the stale-work cue is gone before the grab" % label)
         name = "m766-%s-scale%s.png" % (label, SCALE)
         image = grab_viewer()
+        check(not stale_cue_visible(), "%s: the stale-work cue stayed hidden during the grab" % label)
         path = os.path.join(gt.OUT, name)
         check(image.save(path), "%s: wrote %s (%dx%d)" % (label, path, image.width(), image.height()))
         if not REFERENCE_DIR:
@@ -219,6 +230,10 @@ try:
             report("NOTE M766_REFERENCE_DIR is unset: recording references only, nothing is compared")
         viewer = app.getNode("Viewer1") or app.createNode("Viewer")
         gt.require(viewer is not None, "the project has a viewer", gt.plugin_problem("Viewer"))
+        textures = NatronEngine.natron.getSettings().getParam("texturesBitDepth")
+        gt.require(textures is not None, "the settings have a texturesBitDepth parameter")
+        textures.set(1)
+        check(textures.get() == 1, "the viewer textures are 32-bit float, which does not dither")
         bg = app.createNode("Constant")
         gt.require(bg is not None, "create a Constant", gt.plugin_problem("Constant"))
         bg.getParam("color").set(0.5, 0.5, 0.5, 1.0)
@@ -282,7 +297,7 @@ try:
         park_cursor()
         yield ("sleep", SETTLE_MS)
         steady("unselected", True)
-        capture("unselected")
+        yield from capture("unselected")
 
         gt.section("selected-points")
         point = point_of(picked, 0)
@@ -293,7 +308,7 @@ try:
         yield ("sleep", SETTLE_MS)
         uploads_again("selecting an ellipse and one of its points", before)
         steady("selected points", True)
-        capture("selected-points")
+        yield from capture("selected-points")
 
         gt.section("feather-hover")
         point = point_of(hovered, 0)
@@ -313,7 +328,7 @@ try:
         yield ("sleep", SETTLE_MS)
         uploads_again("hovering a feather bar", before)
         steady("feather hover", False)
-        capture("feather-hover")
+        yield from capture("feather-hover")
 
         gt.section("parked")
         before = uploads()
@@ -321,7 +336,7 @@ try:
         yield ("sleep", SETTLE_MS)
         uploads_again("moving the cursor off the feather bar", before)
         steady("parked", True)
-        capture("parked")
+        yield from capture("parked")
 
         faulthandler.cancel_dump_traceback_later()
 

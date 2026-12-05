@@ -22,12 +22,12 @@ In the 3D viewer, Ctrl+left-click sets the clone/reveal source for USDTexturePai
 
 ## Phase 767.1: Pen sets the clone source
 
-- [ ] M767.P1.T1 — Route Ctrl+pen-press through the clone-source arbitration
+- [x] M767.P1.T1 — Route Ctrl+pen-press through the clone-source arbitration
   - files: `Gui/SceneViewport.cpp` (the `TabletPress` branch of `SceneViewport::event`, and `mousePressEvent`'s Ctrl+left clone-source block)
   - approach: move the mouse path's clone-source test (exact Ctrl+left, Clone or Reveal tool selected, no stroke open, offered to `USDTexturePaintInteract::setCloneSource` with the press position) into one private helper taking a position and modifiers, returning whether it consumed the press. Call it from `mousePressEvent` where the block is now. In the `TabletPress` branch, call it before the navigation-binding and paint tests, with `t->position()` and `t->modifiers()`. On consumption, `clearGesture()`, `t->accept()` and return true. Otherwise leave the existing flow untouched. The mouse path's behaviour must not change.
   - verify: builds; a manual pen check is not required here because P1.T2 covers it; the existing F11 GUI checks that touch clone (`grep -l Clone Tests/gui/*.py`) still pass.
   - size: M
-- [ ] M767.P1.T2 — GUI check: Ctrl+pen-press sets the clone source
+- [x] M767.P1.T2 — GUI check: Ctrl+pen-press sets the clone source
   - files: new `Tests/gui/m767_tablet_clone_source.py`, following the F11 clone-source GUI check that reads `natronScenePaintCloneSource` (find it with `grep -l natronScenePaintCloneSource Tests/gui/*.py`) and `Tests/gui/m315_direct_texel_paint.py` for scene setup
   - approach: set up a mesh with USDTexturePaint, select the Clone tool, then send a `QTabletEvent` (`QEvent.TabletPress` then `TabletRelease`, `Qt.LeftButton`, `Qt.ControlModifier`, pressure 1.0, a pointing device from `QPointingDevice.primaryPointingDevice()` or a stylus device) to the scene viewport with `QApplication.sendEvent`. Assert that `natronScenePaintCloneSource` changed to the pressed point and the camera did not move. Repeat with the Paint tool selected and assert that the source is unchanged (navigation path). Repeat for GeoTexturePaint. Mind PySide wrapper lifetimes: don't call `parentItem()`, keep wrappers alive.
   - verify: the script passes in the Xvfb GUI harness (`build/deeprepro/run-gui.sh`) or a remote `--gui` gate; temporarily reverting P1.T1 makes it fail.

@@ -449,6 +449,12 @@ public:
      **/
     static void noteRefinementProgress(const EffectInstancePtr& source, UpdateViewerParams* params);
 
+    /**
+     * @brief Sets the paused mark of the counter on each viewer texture whose direct source is source, without
+     * rendering. Does nothing off the main thread.
+     **/
+    static void noteRefinementPauseChanged(const EffectInstancePtr& source, bool paused);
+
     typedef std::function<void(const FrameRenderContextPtr& context, std::map<ImageLayerDesc, ImagePtr>* rootPlanes)>
         SchedulerResultHook;
 

@@ -227,11 +227,13 @@ try:
         section("comp")
         samples.set(MERGE_SAMPLES)
         require(merge.connectInput(0, render), "connect the Merge to the USDRender")
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, merge), "connect the Viewer to the Merge")
         samples.set(MERGE_SAMPLES + 1)
         seen = []
         yield from watch_counts(seen, WATCH_MS)
         check(not any(seen), "Viewer <- Merge <- USDRender shows no partial pass (%r)" % ([s for s in seen if s][:3],))
+        viewer.disconnectInput(0)
         require(viewer.connectInput(0, render), "connect the Viewer back to the USDRender")
         ok = yield ("until", lambda: counter() is None, REFINE_TIMEOUT_S)
         check(ok, "the direct view converges again (%r)" % (overlay(),))

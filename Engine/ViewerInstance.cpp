@@ -4385,6 +4385,31 @@ ViewerInstance::noteRefinementProgress(const EffectInstancePtr& source,
     params->refinePaused = render->refinementPaused();
 }
 
+void
+ViewerInstance::noteRefinementPauseChanged(const EffectInstancePtr& source,
+                                           bool paused)
+{
+    if (!source || (QThread::currentThread() != qApp->thread())) {
+        return;
+    }
+    const double time = source->getCurrentTime();
+    std::list<ViewerInstance*> viewers;
+    source->getNode()->hasViewersConnected(&viewers);
+    for (ViewerInstance* viewer : viewers) {
+        OpenGLViewerI* ui = viewer->getUiContext();
+        if (!ui) {
+            continue;
+        }
+        int active[2];
+        viewer->getActiveInputs(active[0], active[1]);
+        for (int i = 0; i < 2; ++i) {
+            if ((active[i] >= 0) && (getDirectRefinementSource(viewer->getInput(active[i]), time) == source)) {
+                ui->setRefinementPaused(i, paused);
+            }
+        }
+    }
+}
+
 ViewerInstance::ViewerRenderRetCode
 ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
                                                  bool isSequential,

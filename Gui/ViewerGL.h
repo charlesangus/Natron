@@ -187,6 +187,7 @@ public:
                                             TexturePtr* texture) OVERRIDE FINAL;
     virtual void setDisplayedEdgeMode(int textureIndex, EdgeMode mode) OVERRIDE FINAL;
     virtual void setRefinementOverlay(int textureIndex, int samples, int targetSamples, bool paused) OVERRIDE FINAL;
+    virtual void setRefinementPaused(int textureIndex, bool paused) OVERRIDE FINAL;
     virtual void endTransferBufferFromRAMToGPU(int textureIndex,
                                                const TexturePtr& texture,
                                                const ImagePtr& image,

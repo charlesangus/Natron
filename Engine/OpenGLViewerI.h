@@ -146,6 +146,16 @@ public:
         (void)paused;
     }
 
+    /**
+     * @brief Marks the counter of textureIndex as paused or not without touching its counts or the image.
+     **/
+    virtual void setRefinementPaused(int textureIndex,
+                                     bool paused)
+    {
+        (void)textureIndex;
+        (void)paused;
+    }
+
     virtual void endTransferBufferFromRAMToGPU(int textureIndex,
                                                const TexturePtr& texture,
                                                const ImagePtr& image,

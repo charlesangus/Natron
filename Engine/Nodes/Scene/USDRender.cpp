@@ -388,6 +388,7 @@ USDRender::knobChanged(KnobI* k,
         return true;
     }
     if (_pauseRefinement.lock().get() == k) {
+        ViewerInstance::noteRefinementPauseChanged(shared_from_this(), refinementPaused());
         if (refinementPaused()) {
             // Cycles and MoonRay go on drawing a frame left refining on their own threads until paused.
             HydraRender::pauseRefining(this);

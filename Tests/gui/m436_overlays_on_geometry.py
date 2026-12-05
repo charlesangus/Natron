@@ -57,7 +57,7 @@ MIN_CONTRAST = 40
 try:
     import NatronEngine
     from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
-    from PySide6.QtGui import QGuiApplication, QMouseEvent
+    from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import QApplication, QMainWindow
 
     import guitest as gt
@@ -128,6 +128,11 @@ try:
         QApplication.sendEvent(widget, QMouseEvent(kind, QPointF(wx, wy), button, buttons, Qt.NoModifier))
         QApplication.processEvents()
 
+    def key(widget, k):
+        QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyPress, k, Qt.NoModifier))
+        QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyRelease, k, Qt.NoModifier))
+        QApplication.processEvents()
+
     def drag(widget, start, delta):
         activate()
         mouse(widget, QEvent.MouseButtonPress, start[0], start[1], Qt.LeftButton, Qt.LeftButton)
@@ -188,6 +193,10 @@ try:
         show(graph["render"])
         gl = visible_widget("ViewerGL")
         gt.require(gl is not None, "the 2D viewer shows the USDRender")
+        # A new Roto starts in its Bezier tool, where a press adds a curve instead of moving a point.
+        activate()
+        key(gl, Qt.Key_Escape)
+        key(gl, Qt.Key_Q)
 
         def anchors():
             return [(float(a[0]), float(a[1])) for a in (gl.property("natronSurfaceOverlayAnchors") or [])]

@@ -41,10 +41,19 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
 
   If the profile shows 30 ms is out of reach without changing what is drawn, the planner puts the revised number to the user.
 - 2026-12-04 — **Per-list shadow-then-colour order is kept (planner).** Today each list draws its 1-px shadow, then its colour. Drawing all shadows first would stop a later shape's shadow from covering an earlier shape's lines, which is a visible change. Sharing GL state across lists is allowed; reordering their passes is not.
+- 2026-12-05 — **P1.T2 breakdown (500 shapes, all selected, warp none, cloud RTX 4060 Ti, release AppImage of 16b11ca04f, gate run 47518652530; bench `.local/vast/runs/cloud-gpu-20261205T135935Z`).** Per cached pass, median (p95): overlay 137.5 ms (144.1), 501 lists, 0 uploads.
+  - (a) signature walk in `drawCurvesOverlay`: 36.7 ms, 27%;
+  - (b) per-list GL setup: 2.8 ms, 2%;
+  - (c) draw calls (renderer minus setup): 10.9 ms, 8%; closing `glFinish` 6.6 ms, 5%;
+  - (d) everything else: 77.7 ms, 57%. Code reading (opus consultant) puts almost all of it in `RotoCurveInteract::drawOverlay`'s per-pass `computeSelectedCpsBBOX()` (`RotoCurveInteract.cpp` ~3889, ~2106), which re-reads every selected point's position, both tangents and feather plus the shape and layer transforms on every redraw; the host transform interact and ViewerTab per-node work are fixed and small. P2.T4 adds probe fields to confirm the split in the P3 bench rather than paying a separate gate and VM run now.
+  - The earlier P1 bench on a81c150064 (`cloud-gpu-20261205T112618Z`, before the walk/setup/finish split) had overlay p50 109 ms, renderer 9.4 ms.
+  - Profiled on the cloud VM with the bench's probe fields, not `profile_ops.sh` in natron-dev: llvmpipe would have distorted the GL share the split is about, and Docker was down after a host reboot. `RotoOverlayDrawSpeed_Test` passed in the gate (20.4 s) but remote ctest keeps only failing tests' output, so its printed medians were not captured; P2.T2 records before/after from local runs.
+- 2026-12-05 — **Selection on the no-warp path:** it never remaps (mapping exists only for a non-empty chain). On the pass where the selection changes it rebuilds and re-uploads every run after the first changed shape, because run caches match by position (`OverlayDrawListPen.h` ~242) and selection splits runs. Unchanged redraws rebuild nothing. Filed to the inbox as follow-up rather than fixed here.
+- 2026-12-05 — **Phase 2 replanned from the breakdown:** P2.T1 struck (2%); P2.T2 kept (27%); P2.T4 (probe fields for the rest of the pass) and P2.T5 (cache the selected-points box) added for (d).
 
 ## Phase 766.1: Measure
 
-- [ ] M766.P1.T1 — Split the overlay pass timing and add a headless 500-shape redraw test
+- [x] M766.P1.T1 — Split the overlay pass timing and add a headless 500-shape redraw test
   - files: `Engine/OverlayDrawProbe.{h,cpp}`, `Gui/ViewerGL.cpp`, `Gui/NodeOverlayRenderer.{h,cpp}`, `tools/bench/gui/roto_bench.py`, `tools/bench/gui/README.md`, new `Tests/RotoOverlayDrawSpeed_Test.cpp`, `Tests/CMakeLists.txt`
   - approach:
     - **Probe fields.** Add three fields to each probe pass line: `lists` (`drawOverlayDrawList` calls in the pass), `renderer_ms` (wall time inside `NodeOverlayRenderer::draw`, uploads included) and `uploads` (uploads in the pass). Gather them in `ViewerGL::drawOverlayDrawList` (~4582) only when `OverlayDrawProbe::instance()` is set, so an unprobed run pays nothing. `roto_bench.py` spreads them like `overlay_warp_cached_overlay` (~1354), as `overlay_warp_cached_lists` / `_renderer_ms` / `_uploads`, and the README documents them.
@@ -56,7 +65,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   - verify: `RotoOverlayDrawSpeed_Test` passes, and its printed medians go into `## Decisions`. `RotoCurvesOverlayCache_Test` and `NodeOverlayRenderer_Test` still pass. A short local `tools/bench/gui/run.sh --xvfb --preset overlay-warp --overlay-warp none --overlay-warp-shapes 500` writes the new fields to its jsonl.
   - size: M
 
-- [ ] M766.P1.T2 — Profile the 500-shape redraw and record the breakdown
+- [x] M766.P1.T2 — Profile the 500-shape redraw and record the breakdown
   - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`) in the plan worktree; no code
   - approach:
     - Run `tools/bench/gui/profile_ops.sh --ops overlay_warp` in natron-dev against a local release build. Use `ROTO_BENCH_OVERLAY_WARP=none ROTO_BENCH_OVERLAY_WARP_SHAPES=500`, and `--host` with `eu-stack` if the container sampler cannot attach (`-u root --privileged`). llvmpipe inflates GL time, so read the GL share from P1.T1's `renderer_ms` and `lists` fields rather than wall clock.
@@ -72,7 +81,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
 
 ## Phase 766.2: Faster redraw
 
-- [ ] M766.P2.T1 — One GL state setup per run of draw lists
+- [x] ~~M766.P2.T1 — One GL state setup per run of draw lists~~ — struck 2026-12-05: GL setup is 2.8 ms of a 137.5 ms redraw (2%), under the 10% rule
   - files: `Engine/OverlaySupport.h`, `Gui/ViewerGL.{h,cpp}`, `Gui/ViewerGLPrivate.h`, `Gui/NodeOverlayRenderer.{h,cpp}`, `Engine/RotoCurveInteract.cpp`, `Tests/NodeOverlayRenderer_Test.cpp`
   - approach:
     - **Batch API.** Add `OverlaySupport::beginDrawListBatch()` / `endDrawListBatch()` (virtual, no-op by default). They promise that between the two calls the caller issues only `drawOverlayDrawList` calls, with no raw GL. `RotoCurveInteract::drawCurvesOverlay` (~3821) brackets its run loop and the extras list with them.
@@ -102,6 +111,24 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
     - A new `RotoCurvesOverlayCacheTest.TrackLinkedPointMoveRebuildsItsList` checks that moving the linked track redraws the shape's list with the new point position.
     - The existing cache tests pass.
     - `RotoOverlayDrawSpeed_Test`'s unchanged-redraw median drops by at least the share P1.T2 attributed to (a), within 20%. Record before and after.
+  - size: L
+
+- [ ] M766.P2.T4 — Probe the selected-points box, the tools overlay and the host overlay
+  - files: `Engine/OverlayDrawProbe.{h,cpp}`, `Engine/RotoCurveInteract.cpp`, `Engine/EffectInstance.cpp`, `tools/bench/gui/roto_bench.py`, `tools/bench/gui/README.md`
+  - approach:
+    - Add three probe pass fields, gathered only when `OverlayDrawProbe::instance()` is set, following `noteWalk` (`RotoCurveInteract.cpp` ~3868): `bbox_ms` around the `computeSelectedCpsBBOX()` call in `RotoCurveInteract::drawOverlay` (~3890); `tools_ms` for the rest of `RotoCurveInteract::drawOverlay` (~3883–3909) minus the renderer time spent inside it; `host_ms` around the host overlay draw in `EffectInstance.cpp` (~5088–5090).
+    - `roto_bench.py` spreads them as `overlay_warp_cached_bbox_ms` / `_tools_ms` / `_host_ms` like the other split fields (~1184), and `other` subtracts them too, so `other` should fall near zero. The README documents them.
+  - verify: `RotoOverlayDrawSpeed_Test` and `RotoCurvesOverlayCache_Test` pass; `python3 -m py_compile tools/bench/gui/roto_bench.py`; a short local `tools/bench/gui/run.sh --xvfb --preset overlay-warp --overlay-warp none --overlay-warp-shapes 100` writes the three fields to its jsonl.
+  - size: M
+
+- [ ] M766.P2.T5 — Cache the selected-points box across unchanged redraws
+  - files: `Engine/RotoCurveInteract.{h,cpp}`, `Tests/RotoCurvesOverlayCache_Test.cpp`, `Tests/RotoOverlayDrawSpeed_Test.cpp`
+  - approach:
+    - In `drawCurvesOverlay`, hash the time, the identity or generation of `selectedCps`, and, for each shape owning a selected point, its `BezierOverlayPolygons` pointer, which the walk already holds (`hold.polygons`, ~3814). Pointer identity already stands for time, geometry and GUI-edit generations, track-link hash and transform (`Bezier.cpp` ~3779), as the curve-list cache relies on.
+    - `RotoCurveInteract::drawOverlay` calls `computeSelectedCpsBBOX()` only when that hash changed. Event-handler callers keep calling it directly.
+    - If P2.T2 adds a context-wide transform generation, key on it too.
+    - The box values are unchanged, so the overlay stays pixel-identical.
+  - verify: new `RotoCurvesOverlayCacheTest` cases: moving the shape's transform knob, moving a selected point, moving a linked track and changing time each update the box; an unchanged redraw does not recompute it (test counter). Existing cache tests pass. `RotoOverlayDrawSpeed_Test`'s unchanged-redraw median drops; record before and after in `## Decisions`.
   - size: L
 
 - [ ] M766.P2.T3 — Tighten the headless bound and add the GUI draw check

@@ -45,6 +45,7 @@
 #include "Engine/Node.h"
 #include "Engine/OutputSchedulerThread.h"
 #include "Engine/OverlayDrawListPen.h"
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/OverlaySupport.h"
 #include "Engine/PluginActionShortcut.h"
 #include "Engine/Project.h"
@@ -3824,6 +3825,9 @@ RotoCurveInteract::drawCurvesOverlay(double time)
     if (!overlay) {
         return;
     }
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double walkStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const double rendererBeforeMs = drawProbe ? drawProbe->rendererMs() : 0.;
     std::pair<double, double> pixelScale(1., 1.);
     overlay->getPixelScale(pixelScale.first, pixelScale.second);
     const bool featherVisible = isFeatherVisible();
@@ -3859,6 +3863,9 @@ RotoCurveInteract::drawCurvesOverlay(double time)
     }
     if (!_curvesExtrasOverlay.list().empty()) {
         overlay->drawOverlayDrawList(_curvesExtrasOverlay.list(), drawState);
+    }
+    if (drawProbe) {
+        drawProbe->noteWalk(OverlayDrawProbe::nowMs() - walkStartMs - (drawProbe->rendererMs() - rendererBeforeMs));
     }
 } // RotoCurveInteract::drawCurvesOverlay
 

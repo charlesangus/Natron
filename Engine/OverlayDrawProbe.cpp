@@ -89,6 +89,8 @@ OverlayDrawProbe::OverlayDrawProbe(std::FILE* log)
     : _log(log)
     , _lists(0)
     , _rendererMs(0.)
+    , _setupMs(0.)
+    , _walkMs(0.)
     , _uploads(0)
 {
 }
@@ -148,6 +150,18 @@ OverlayDrawProbe::noteDrawList(double rendererMs,
     _uploads += uploads;
 }
 
+void
+OverlayDrawProbe::noteDrawSetup(double setupMs)
+{
+    _setupMs += setupMs;
+}
+
+void
+OverlayDrawProbe::noteWalk(double walkMs)
+{
+    _walkMs += walkMs;
+}
+
 namespace {
 // Script names are identifiers, so quotes and backslashes only need guarding against odd input.
 std::string
@@ -172,7 +186,8 @@ OverlayDrawProbe::notePass(double startMs,
                            double endMs,
                            double mapMs,
                            bool mapIncomplete,
-                           double paintStartMs)
+                           double paintStartMs,
+                           double finishMs)
 {
     std::fprintf(_log, "{\"start_ms\": %.3f, \"end_ms\": %.3f, \"duration_ms\": %.4f", startMs, endMs, endMs - startMs);
     if (mapMs >= 0.) {
@@ -181,7 +196,10 @@ OverlayDrawProbe::notePass(double startMs,
     if (paintStartMs >= 0.) {
         std::fprintf(_log, ", \"paint_ms\": %.4f, \"image_ms\": %.4f", endMs - paintStartMs, startMs - paintStartMs);
     }
-    std::fprintf(_log, ", \"lists\": %d, \"renderer_ms\": %.4f, \"uploads\": %llu", _lists, _rendererMs, _uploads);
+    std::fprintf(_log, ", \"lists\": %d, \"renderer_ms\": %.4f, \"setup_ms\": %.4f, \"uploads\": %llu, \"walk_ms\": %.4f", _lists, _rendererMs, _setupMs, _uploads, _walkMs);
+    if (finishMs >= 0.) {
+        std::fprintf(_log, ", \"finish_ms\": %.4f", finishMs);
+    }
     std::fprintf(_log, ", \"overlays\": [");
     for (std::size_t i = 0; i < _overlays.size(); ++i) {
         const OverlayRecord& o = _overlays[i];
@@ -210,6 +228,8 @@ OverlayDrawProbe::notePass(double startMs,
     _overlays.clear();
     _lists = 0;
     _rendererMs = 0.;
+    _setupMs = 0.;
+    _walkMs = 0.;
     _uploads = 0;
 }
 

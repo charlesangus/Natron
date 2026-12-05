@@ -31,6 +31,7 @@
 #include "Global/GLIncludes.h"
 
 #include "Engine/OverlayDrawList.h"
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/OverlaySupport.h"
 
 NATRON_NAMESPACE_ENTER
@@ -241,6 +242,8 @@ NodeOverlayRenderer::draw(const OverlayDrawList& list,
         return;
     }
 
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double setupStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
     double pixelScaleX, pixelScaleY;
     viewport->getPixelScale(pixelScaleX, pixelScaleY);
     double viewportW, viewportH;
@@ -312,6 +315,10 @@ NodeOverlayRenderer::draw(const OverlayDrawList& list,
     std::vector<std::size_t> order;
     if (_uploadedHasText) {
         order = list.drawOrder();
+    }
+
+    if (drawProbe) {
+        drawProbe->noteDrawSetup(OverlayDrawProbe::nowMs() - setupStartMs);
     }
 
     for (int l = 0; l < 2; ++l) {

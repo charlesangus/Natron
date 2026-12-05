@@ -1173,11 +1173,15 @@ try:
             rec[prefix + "_max_ms"] = round(max(values), 4)
 
     def draw_split(rec, prefix, passes):
-        """Where the passes' time went: draw lists drawn, renderer time (uploads included) and the
-        rest of the pass, and vertex uploads. Logs from before the probe had these fields are skipped."""
-        split = [r for r in passes if "renderer_ms" in r]
+        """Where the passes' time went: draw lists drawn, renderer time (uploads included) with its
+        setup part, the curve walk, the closing glFinish, the rest of the pass, and vertex uploads.
+        Logs from before the probe had these fields are skipped."""
+        split = [r for r in passes if "walk_ms" in r]
         spread(rec, prefix + "_renderer", [float(r["renderer_ms"]) for r in split])
-        spread(rec, prefix + "_other", [float(r["duration_ms"]) - float(r["renderer_ms"]) for r in split])
+        spread(rec, prefix + "_setup", [float(r["setup_ms"]) for r in split])
+        spread(rec, prefix + "_walk", [float(r["walk_ms"]) for r in split])
+        spread(rec, prefix + "_finish", [float(r.get("finish_ms", 0.0)) for r in split])
+        spread(rec, prefix + "_other", [float(r["duration_ms"]) - float(r["renderer_ms"]) - float(r["walk_ms"]) - float(r.get("finish_ms", 0.0)) for r in split])
         lists = [int(r["lists"]) for r in split]
         uploads = [int(r["uploads"]) for r in split]
         if split:

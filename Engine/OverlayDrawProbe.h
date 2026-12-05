@@ -44,8 +44,8 @@ NATRON_NAMESPACE_ENTER
  * @brief Times each viewer overlay pass for the GUI bench. When NATRON_OVERLAY_DRAW_LOG names a
  * path, every pass appends one JSON line: start_ms and end_ms on std::chrono::steady_clock, and
  * duration_ms between them. A pass that mapped overlays through a chain also has map_ms and
- * map_incomplete (0 or 1). A pass also has paint_ms and image_ms (see notePass), lists, renderer_ms
- * and uploads (see noteDrawList) and an overlays
+ * map_incomplete (0 or 1). A pass also has paint_ms and image_ms (see notePass), lists, renderer_ms,
+ * setup_ms and uploads (see noteDrawList), walk_ms (see noteWalk), finish_ms (see notePass) and an overlays
  * array with one entry per overlay the viewer considered: node, relation, visible, path, legs,
  * legs_gone, mapper, pending and complete. Main thread only, except noteJob() and noteJobStarted().
  *
@@ -133,13 +133,31 @@ public:
     void noteDrawList(double rendererMs, unsigned long long uploads);
 
     /**
+     * @brief Adds setupMs to the part of renderer_ms a draw spent before its draw calls: state
+     * saves, projection read, upload and buffer binds.
+     **/
+    void noteDrawSetup(double setupMs);
+
+    /**
+     * @brief Adds one curve interact's draw to walk_ms: its signatures and list rebuilds, without
+     * the time in the renderers' draws, which is renderer_ms. rendererMs() is read before and after.
+     **/
+    void noteWalk(double walkMs);
+
+    double rendererMs() const
+    {
+        return _rendererMs;
+    }
+
+    /**
      * @brief mapMs, when not negative, is the part of the pass spent in the overlay mappers' update()
      * on the calling thread; mapIncomplete says a mapped copy still lacked a mapping at the end of it.
      * paintStartMs, when not negative, is when the viewer's paint began: image_ms is the time from
      * then to startMs (the texture draw and the GL queue's drain), paint_ms the time to endMs.
+     * finishMs, when not negative, is the part of the pass spent in the glFinish that ends it, the wait for the GPU.
      * Writes and clears the overlays and draw lists noted since the last pass.
      **/
-    void notePass(double startMs, double endMs, double mapMs = -1., bool mapIncomplete = false, double paintStartMs = -1.);
+    void notePass(double startMs, double endMs, double mapMs = -1., bool mapIncomplete = false, double paintStartMs = -1., double finishMs = -1.);
 
 private:
     explicit OverlayDrawProbe(std::FILE* log);
@@ -157,6 +175,8 @@ private:
     std::vector<OverlayRecord> _overlays;
     int _lists;
     double _rendererMs;
+    double _setupMs;
+    double _walkMs;
     unsigned long long _uploads;
 };
 

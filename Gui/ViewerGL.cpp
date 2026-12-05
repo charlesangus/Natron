@@ -909,8 +909,10 @@ ViewerGL::drawOverlay(unsigned int mipmapLevel)
         _imp->viewerTab->drawOverlays( time, RenderScale::fromMipmapLevel(mipmapLevel) );
         releaseUndrawnOverlayRenderers();
         if (drawProbe) {
+            const double finishStartMs = OverlayDrawProbe::nowMs();
             glFinish();
-            drawProbe->notePass(drawStartMs, OverlayDrawProbe::nowMs(), _imp->overlayMapMs, _imp->overlayMapIncomplete, _imp->paintStartMs);
+            const double endMs = OverlayDrawProbe::nowMs();
+            drawProbe->notePass(drawStartMs, endMs, _imp->overlayMapMs, _imp->overlayMapIncomplete, _imp->paintStartMs, endMs - finishStartMs);
         }
         if (_imp->overlayMappingPending) {
             const QFont& f = font();

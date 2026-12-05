@@ -456,7 +456,10 @@ over the hover and unchanged passes (`headline` is `values`). Fields, each with 
 | `overlay_warp_cached_frame` | wall time of an unchanged `repaint()` (the whole frame, image and overlays) |
 | `overlay_warp_cached_overlay` | the overlay pass alone over the same redraws, as `overlay_draw` reports it |
 | `overlay_warp_cached_renderer` | the part of each of those passes spent drawing draw lists (the probe's `renderer_ms`) |
-| `overlay_warp_cached_other` | the rest of each pass: `duration_ms - renderer_ms` (the interacts building and walking their lists, mapping, raw GL, and the drain of the GL work the lists queued) |
+| `overlay_warp_cached_setup` | the part of `renderer` before the draw calls: state saves, projection read, upload, buffer binds (the probe's `setup_ms`) |
+| `overlay_warp_cached_walk` | the roto interact's own draw: signatures, `getOverlayPolygons`, `getCurvesByRenderOrder`, list rebuilds, without the renderer draws (the probe's `walk_ms`) |
+| `overlay_warp_cached_finish` | the `glFinish` that ends the pass, the wait for the GPU (the probe's `finish_ms`) |
+| `overlay_warp_cached_other` | the rest of each pass: `duration_ms` minus `renderer`, `walk` and `finish` (the other interacts, mapping, raw GL, the viewer's own loop over nodes) |
 | `overlay_warp_remap_map` | per-frame mapping time on the GUI thread while a knob change is remapped |
 
 Also `overlay_warp_land_ms` (first mapping, from the select-all until a pass reports it landed),
@@ -559,9 +562,12 @@ Every pass also carries the paint split, the draw-list split and one entry per o
   start of the pass (the image textures, the wipe and ROI drawing, and the GL queue draining), so
   `paint_ms - image_ms` is the overlay pass itself.
 - `lists`: the draw lists the viewer drew in the pass (plain and mapped copies alike); `renderer_ms`: the
-  wall time spent issuing them, vertex uploads included, but not the mapping; `uploads`: the vertex
-  uploads among them. The GPU may run the queued draws later, in the drain at the end of the pass, so
-  `duration_ms - renderer_ms` holds that drain as well as the time spent outside the draw lists.
+  wall time spent issuing them, vertex uploads included, but not the mapping; `setup_ms`: the part of
+  `renderer_ms` before the draw calls (state saves, projection read, upload, buffer binds); `uploads`: the
+  vertex uploads among them. `walk_ms`: the roto interact's draw outside the renderers (signatures,
+  polygons, render-order walk, list rebuilds); `finish_ms`: the `glFinish` that ends the pass, which is
+  where the GPU's queued work is waited for. `duration_ms - renderer_ms - walk_ms - finish_ms` is what
+  is left.
 - `overlays[]`, in draw order, each with `node` (script name), `relation` (`downstream`, `upstream`,
   `sibling` or `unrelated`, as the overlay path resolved), `visible` (0 when the overlay cannot be placed
   at this frame, and then it is not drawn), `path` (`matrix` when every leg composes to a matrix, `chain`

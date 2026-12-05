@@ -16,7 +16,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - The solver side of sourcing (M542 - PyroSolver Node And Sourcing).
 
 **Edge cases:**
-- Maximum Points reached: scattering stops and the info message says so (a user limit, not a safety cap).
+- Minimum Points / Maximum Points bound the neighbourhood used to deform points against a rest geometry in Volume Scatter mode (corrected 2026-12-05 to match the reference; not a scatter-count limit).
 - Points with no `pscale`: Particle Scale × Particle Separation is the radius.
 - Vector attributes: rasterised to `Vec3fGrid`; `v` gets the velocity grid class.
 
@@ -36,7 +36,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 - [ ] M546.P2.T1 — `PyroSource`
   - files: `Engine/Nodes/Pyro/PyroSourceNode.{h,cpp,reg.inc}`, `Tests/Native/PyroSourceNode_Test.cpp`
   - approach: Scatter over surfaces with `GeoScatter`'s area-weighted sampler (M359 - Geometry Operators) or inside closed meshes at the particle separation; carry the listed attributes over; the Initialize presets fill the Attributes list; Deform Radius scales `pscale` with local stretch.
-  - verify: `PyroSourceNode_Test`: surface scatter at separation s gives a point count within 10 % of area/s²; the Source Fire preset creates `flame` and `temperature` with their defaults.
+  - verify: `PyroSourceNode_Test`: surface scatter at separation s gives a point count within 10 % of area/s²; the Source Fire preset creates `flame` and `temperature` with their defaults; Minimum/Maximum Points change the deform neighbourhood.
   - size: M
 
 ## Phase 546.3: Proof
@@ -48,3 +48,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - size: M
 
 **Verification gate:** full ctest green including `VolumeRasterize_Test` and `PyroSourceNode_Test`; `Tests/gui/m546_pyro_source.py` passes under Xvfb.
+
+## Decisions
+
+- 2026-12-05 — Maximum Points follows the reference: the upper bound on the deform neighbourhood (rest geometry, Volume Scatter), with Minimum Points growing the search radius; the earlier edge-case reading as a scatter limit was wrong. A Source Fire Initialize preset (`flame` + `temperature`) is added beside the reference presets, and a Seed knob for deterministic scattering.

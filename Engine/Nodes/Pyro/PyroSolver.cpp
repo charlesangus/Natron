@@ -26,13 +26,16 @@
 #include "PyroSolver.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <exception>
 #include <iterator>
+#include <map>
 #include <span>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <unordered_set>
 #include <utility>
 
@@ -44,6 +47,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/GeoDetail.h"
@@ -284,6 +288,7 @@ private:
 PyroSolver::PyroSolver(NodePtr node)
     : NativeEffectBase(node)
     , _sources(sourceSpec())
+    , _exports(exportSpec())
     , _simCache(new GeoSimCache((std::size_t)kPyroSolverDefaultCacheMemoryMB << 20))
 {
 }
@@ -338,6 +343,12 @@ PyroSolver::initializeKnobs()
     KnobPagePtr wind = createKnob<KnobPage>(tr("Wind").toStdString());
     KnobPagePtr external = createKnob<KnobPage>(tr("External Forces").toStdString());
     initializeForceKnobs(buoyancy, wind, external);
+
+    KnobPagePtr advanced = createKnob<KnobPage>(tr("Advanced").toStdString());
+    initializeAdvancedKnobs(advanced);
+
+    KnobPagePtr output = createKnob<KnobPage>(tr("Output").toStdString());
+    (void)_exports.create(this, output);
 } // PyroSolver::initializeKnobs
 
 void
@@ -818,6 +829,139 @@ PyroSolver::initializeForceKnobs(const KnobPagePtr& buoyancy,
 } // PyroSolver::initializeForceKnobs
 
 void
+PyroSolver::initializeAdvancedKnobs(const KnobPagePtr& page)
+{
+    const auto mirror = [&](const QString& label, const char* name, const QString& hint, bool defaultValue) {
+        KnobBoolPtr k = geoAddBoolKnob(this, page, label.toStdString(), name, hint.toStdString(), defaultValue);
+        k->setHashExempt(true);
+        k->setIsPersistent(false);
+        k->setAnimationEnabled(false);
+        k->setAllDimensionsEnabled(false);
+
+        return k;
+    };
+    _minimalGpuSolve = mirror(tr("Minimal GPU Solve"), kPyroSolverParamMinimalGpuSolve,
+                              tr("On when Simulation Type is Minimal GPU. Change it with Simulation Type on the Setup page."), false);
+    _enableSparseSolving = mirror(tr("Enable Sparse Solving"), kPyroSolverParamEnableSparseSolving,
+                                  tr("On when Simulation Type is Sparse. Change it with Simulation Type on the Setup page."), true);
+
+    _quantizeToMaxSubsteps = geoAddBoolKnob(this, page, tr("Quantize To Max Substeps").toStdString(), kPyroSolverParamQuantizeToMaxSubsteps,
+                                            tr("Makes every substep last a whole number of 1 / Max Substeps of the global substep, "
+                                               "so substeps land on the same times whatever the velocity: with Max Substeps 4, "
+                                               "3 substeps last 1/4, 2/4 and 1/4.")
+                                                .toStdString(),
+                                            false);
+
+    KnobIntPtr frames = geoAddKnob<KnobInt>(this, page, tr("Frames Before Solve").toStdString(), kPyroSolverParamFramesBeforeSolve,
+                                            tr("The frames after Start Frame that only source and resize, without forces, "
+                                               "advection or projection, so the sources fill the field before it moves.")
+                                                .toStdString());
+    frames->setDefaultValue(0);
+    frames->setMinimum(0);
+    frames->setDisplayMinimum(0);
+    frames->setDisplayMaximum(48);
+    frames->setAnimationEnabled(false);
+    _framesBeforeSolve = frames;
+
+    _singleVCycleForPressureProjection = geoAddBoolKnob(this, page, tr("Single V-Cycle For Pressure Projection").toStdString(), kPyroSolverParamSingleVCycleForPressureProjection,
+                                                        tr("Projects the velocity with one multigrid V-cycle rather than iterating to the tolerance: "
+                                                           "faster, but the velocity keeps some divergence.")
+                                                            .toStdString(),
+                                                        false);
+
+    std::vector<ChoiceOption> rules;
+    rules.push_back(option("disabled", tr("Disabled"), tr("Nothing is reset.")));
+    rules.push_back(option("newlyOccupied", tr("Newly Occupied"),
+                           tr("The tiles the bounds add take the background value of the reset fields, whatever "
+                              "Extrapolate Velocity Into New Tiles gave them.")));
+    rules.push_back(option("newlyDeoccupied", tr("Newly Deoccupied"),
+                           tr("The tiles the bounds remove. They drop their values, so they come back at the background "
+                              "whatever this says.")));
+    rules.push_back(option("newlyOccupiedOrDeoccupied", tr("Newly Occupied Or Deoccupied"), tr("Both.")));
+    _resetRule = geoAddChoiceKnob(this, page, tr("Reset Rule").toStdString(), kPyroSolverParamResetRule,
+                                  tr("Sparse only: which tiles changed by the bounds at a substep have the Fields To Reset set "
+                                     "back to their background value.")
+                                      .toStdString(),
+                                  rules, (int)PyroResetRule::eDisabled);
+    _fieldsToReset = geoAddStringKnob(this, page, tr("Fields To Reset").toStdString(), kPyroSolverParamFieldsToReset,
+                                      tr("Space-separated scalar or vector field names that Reset Rule resets; vel is the velocity.")
+                                          .toStdString(),
+                                      std::string(kSparseTileVelocityGridName));
+} // PyroSolver::initializeAdvancedKnobs
+
+namespace {
+
+// The defaults of export entry n: density shown, then temperature and the velocity hidden.
+PyroExportField
+exportDefaults(int block)
+{
+    switch (block) {
+    case 1:
+        return { kPyroDensityField, ePyroExportVisualizationSmoke };
+    case 2:
+        return { kPyroTemperatureField, ePyroExportVisualizationInvisible };
+    case 3:
+        return { kSparseTileVelocityGridName, ePyroExportVisualizationInvisible };
+    default:
+        return { std::string(), ePyroExportVisualizationSmoke };
+    }
+}
+
+} // anonymous namespace
+
+RepeatedBlockSpec
+PyroSolver::exportSpec()
+{
+    typedef RepeatedKnobSpec::Type Type;
+    RepeatedBlockSpec spec;
+    spec.countName = kPyroSolverParamFieldsToExport;
+    spec.countLabel = tr("Fields To Export").toStdString();
+    spec.countHint = tr("How many entries the Export Fields list has. Each names a field output as one VDB primitive, in "
+                        "list order; a field named twice is output once, and a field the simulation lacks is skipped.")
+                         .toStdString();
+    spec.countDefault = 3;
+    spec.countMinimum = 0;
+    spec.countMaximum = 64;
+    spec.groupStem = kPyroSolverExportGroup;
+    spec.groupLabel = tr("Export Field").toStdString();
+    spec.groupLabelShowsIndex = true;
+
+    RepeatedKnobSpec enabled = repeatedKnob(Type::Bool, kPyroSolverExportEnabled, tr("Export"),
+                                            tr("Outputs the field. Off keeps the entry without outputting it."), 1.);
+    enabled.animates = false;
+    spec.knobs.push_back(enabled);
+
+    RepeatedKnobSpec field = repeatedString(kPyroSolverExportField, tr("Field"),
+                                            tr("The scalar or vector field output, or vel for the velocity."), std::string());
+    field.animates = false;
+    field.configure = [](const KnobIPtr& knob, int block) {
+        if (const KnobStringPtr k = std::dynamic_pointer_cast<KnobString>(knob)) {
+            k->setDefaultValue(exportDefaults(block).field);
+        }
+    };
+    spec.knobs.push_back(field);
+
+    RepeatedKnobSpec visualization = repeatedKnob(Type::Choice, kPyroSolverExportVisualization, tr("Visualization"),
+                                                  tr("How the viewer shows the field. Only the grid's class changes; its "
+                                                     "values are the same either way."),
+                                                  (double)ePyroExportVisualizationSmoke);
+    visualization.animates = false;
+    visualization.choices = {
+        option("smoke", tr("Smoke"), tr("A scalar field is output as the fog volume it is solved as, which the viewer draws as smoke. "
+                                        "Vector fields and the velocity are never drawn.")),
+        option("invisible", tr("Invisible"), tr("A scalar field's grid class is set to unknown, so the viewer does not draw it.")),
+    };
+    visualization.configure = [](const KnobIPtr& knob, int block) {
+        if (const KnobChoicePtr k = std::dynamic_pointer_cast<KnobChoice>(knob)) {
+            k->setDefaultValue((int)exportDefaults(block).visualization);
+        }
+    };
+    spec.knobs.push_back(visualization);
+
+    return spec;
+} // PyroSolver::exportSpec
+
+void
 PyroSolver::refreshEnabledKnobs()
 {
     const KnobChoicePtr type = _simulationType.lock();
@@ -844,6 +988,19 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_maxPadding, sparse);
     setKnobEnabled(_expansionRate, sparse);
     setKnobEnabled(_tangentialRate, sparse);
+    setKnobEnabled(_resetRule, sparse);
+    setKnobEnabled(_fieldsToReset, sparse);
+    setKnobEnabled(_quantizeToMaxSubsteps, !minimal);
+    if (const KnobBoolPtr k = _minimalGpuSolve.lock()) {
+        if (k->getValue() != minimal) {
+            (void)k->setValue(minimal);
+        }
+    }
+    if (const KnobBoolPtr k = _enableSparseSolving.lock()) {
+        if (k->getValue() != sparse) {
+            (void)k->setValue(sparse);
+        }
+    }
 
     const KnobBoolPtr limit = _limitSourceRange.lock();
     const bool limited = minimal || (limit && limit->getValue());
@@ -894,12 +1051,14 @@ void
 PyroSolver::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization)
 {
     _sources.onKnobsAboutToBeLoaded(serialization);
+    _exports.onKnobsAboutToBeLoaded(serialization);
 }
 
 void
 PyroSolver::onKnobsLoaded()
 {
     _sources.onKnobsLoaded();
+    _exports.onKnobsLoaded();
     refreshEnabledKnobs();
 }
 
@@ -919,6 +1078,9 @@ PyroSolver::knobChanged(KnobI* k,
     if (_sources.onKnobChanged(k)) {
         refreshEnabledKnobs();
 
+        return true;
+    }
+    if (_exports.onKnobChanged(k)) {
         return true;
     }
     if (const int block = _sources.blockOfKnob(k)) {
@@ -976,6 +1138,9 @@ PyroSolver::readSettings() const
     }
     if (const KnobIntPtr k = _cacheMemory.lock()) {
         s.cacheBytes = (std::size_t)std::max(0, k->getValue()) << 20;
+    }
+    if (const KnobIntPtr k = _framesBeforeSolve.lock()) {
+        s.framesBeforeSolve = std::max(0, k->getValue());
     }
 
     return s;
@@ -1077,6 +1242,10 @@ PyroSolver::readStepSettings(double time) const
     const int reflection = geoKnobValueAt<int>(_advectionReflection, (int)p.project.reflection, time, view);
     p.project.reflection = (PyroAdvectionReflection)std::clamp(reflection, 0, (int)PyroAdvectionReflection::eDoubleProject);
     p.project.reflectionAmount = geoKnobValueAt<double>(_reflectionAmount, p.project.reflectionAmount, time, view);
+    p.quantizeToMaxSubsteps = geoKnobValueAt<bool>(_quantizeToMaxSubsteps, p.quantizeToMaxSubsteps, time, view);
+    if (geoKnobValueAt<bool>(_singleVCycleForPressureProjection, false, time, view)) {
+        p.project.pressure.method = PyroSolveMethod::eSingleVCycle;
+    }
 
     SparseTileResizeSettings& b = p.bounds;
     b.limitMaximumSize = geoKnobValueAt<bool>(_limitMaximumSize, b.limitMaximumSize, time, view);
@@ -1100,7 +1269,11 @@ PyroSolver::readStepSettings(double time) const
 
     const KnobChoicePtr type = _simulationType.lock();
     const int simulationType = type ? type->getValue() : ePyroSimulationSparse;
-    if (simulationType != ePyroSimulationSparse) {
+    if (simulationType == ePyroSimulationSparse) {
+        const int rule = geoKnobValueAt<int>(_resetRule, (int)p.resetRule, time, view);
+        p.resetRule = (PyroResetRule)std::clamp(rule, 0, (int)PyroResetRule::eNewlyOccupiedOrDeoccupied);
+        p.resetFields = splitNames(geoKnobValueAt<std::string>(_fieldsToReset, std::string(), time, view));
+    } else {
         b.limitMaximumSize = true;
         b.dense = true;
         b.extrapolateVelocityIntoNewTiles = false;
@@ -1112,6 +1285,78 @@ PyroSolver::readStepSettings(double time) const
 
     return p;
 } // PyroSolver::readStepSettings
+
+std::vector<PyroExportField>
+PyroSolver::readExportFields(double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    std::vector<PyroExportField> fields;
+    std::unordered_set<std::string> seen;
+    for (int block = 1; block <= _exports.getBlockCount(); ++block) {
+        if (!entryValue<KnobBool, bool>(_exports, block, kPyroSolverExportEnabled, true, time, view)) {
+            continue;
+        }
+        const std::vector<std::string> names = splitNames(entryValue<KnobString, std::string>(_exports, block, kPyroSolverExportField, std::string(), time, view));
+        if (names.empty() || !seen.insert(names.front()).second) {
+            continue;
+        }
+        PyroExportField f;
+        f.field = names.front();
+        const int visualization = entryValue<KnobChoice, int>(_exports, block, kPyroSolverExportVisualization, (int)f.visualization, time, view);
+        f.visualization = (visualization == (int)ePyroExportVisualizationInvisible) ? ePyroExportVisualizationInvisible : ePyroExportVisualizationSmoke;
+        fields.push_back(f);
+    }
+
+    return fields;
+}
+
+GeoDetailConstPtr
+PyroSolver::exportOutput(const GeoDetailConstPtr& solved,
+                         int frame,
+                         std::string* note) const
+{
+    note->clear();
+    if (!solved) {
+        return solved;
+    }
+    std::map<std::string, GeoOffset> byName;
+    solved->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (solved->primitiveType(prim) == eGeoPrimitiveVDB) {
+            (void)byName.emplace(std::string(geoVDBName(*solved, prim)), prim);
+        }
+    });
+
+    GeoDetailBuilder builder;
+    std::string missing;
+    for (const PyroExportField& f : readExportFields((double)frame)) {
+        const auto found = byName.find(f.field);
+        if (found == byName.end()) {
+            missing += (missing.empty() ? "" : ", ") + f.field;
+            continue;
+        }
+        const GeoOffset prim = found->second;
+        const GeoVDBGridConstPtr& wrapped = geoVDB(*solved, prim);
+        const GeoVDBGridBaseConstPtr& grid = wrapped->grid();
+        GeoVDBGridConstPtr exported = wrapped;
+        const bool hide = (f.visualization == ePyroExportVisualizationInvisible) && grid->isType<openvdb::FloatGrid>();
+        if (hide && (grid->getGridClass() != openvdb::GRID_UNKNOWN)) {
+            // The metadata is copied whole and the tree shared, so only the class changes.
+            openvdb::MetaMap meta(static_cast<const openvdb::MetaMap&>(*grid));
+            meta.removeMeta(openvdb::GridBase::META_GRID_CLASS);
+            meta.insertMeta(openvdb::GridBase::META_GRID_CLASS, openvdb::StringMetadata(openvdb::GridBase::gridClassToString(openvdb::GRID_UNKNOWN)));
+            exported = wrapped->withGrid(grid->copyGridReplacingMetadata(meta));
+        }
+        const std::array<double, 3> position = solved->pointPosition(solved->vertexPoint(solved->primitiveVertices(prim).start));
+        const GeoOffset point = builder.appendPoints(1);
+        builder.setPointPosition(point, position[0], position[1], position[2]);
+        (void)geoAppendVDB(builder, point, exported, f.field);
+    }
+    if (!missing.empty()) {
+        *note = getScriptName_mt_safe() + ": " + tr("the simulation has no field named %1 to export at frame %2.").arg(QString::fromUtf8(missing.c_str())).arg(frame).toStdString();
+    }
+
+    return std::make_shared<const GeoDetail>(builder.finish());
+}
 
 void
 PyroSolver::resetSimulation()
@@ -1470,9 +1715,10 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         return kept;
     };
 
-    *outputDetail = findKept();
+    std::string exportNote;
+    *outputDetail = exportOutput(findKept(), frame, &exportNote);
     if (*outputDetail) {
-        postMessage(eMessageTypeInfo, std::string());
+        postMessage(eMessageTypeInfo, exportNote);
 
         return eStatusOK;
     }
@@ -1482,16 +1728,16 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         if (running.editedSinceStart() || aborted() || abortIfSuperseded()) {
             return eStatusFailed;
         }
-        *outputDetail = findKept();
+        *outputDetail = exportOutput(findKept(), frame, &exportNote);
         if (*outputDetail) {
-            postMessage(eMessageTypeInfo, std::string());
+            postMessage(eMessageTypeInfo, exportNote);
 
             return eStatusOK;
         }
     }
-    *outputDetail = findKept();
+    *outputDetail = exportOutput(findKept(), frame, &exportNote);
     if (*outputDetail) {
-        postMessage(eMessageTypeInfo, std::string());
+        postMessage(eMessageTypeInfo, exportNote);
 
         return eStatusOK;
     }
@@ -1543,7 +1789,8 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
 
             return eStatusFailed;
         }
-        const PyroStepSettings step = readStepSettings((double)h);
+        PyroStepSettings step = readStepSettings((double)h);
+        step.sourceOnly = h < s.startFrame + s.framesBeforeSolve;
         PyroStepper& stepper = *state->stepper;
 
         const std::size_t activeVoxels = step.bounds.dense ? boxVoxels(step.bounds, s.voxelSize)
@@ -1691,7 +1938,10 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             return eStatusFailed;
         }
     }
-    *outputDetail = state->output;
+    *outputDetail = exportOutput(state->output, frame, &exportNote);
+    if (!exportNote.empty()) {
+        postMessage(eMessageTypeInfo, exportNote);
+    }
     keepResident(std::move(state));
 
     return eStatusOK;

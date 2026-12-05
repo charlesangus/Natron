@@ -1,0 +1,112 @@
+# PyroSolver
+
+Tolerance: none recorded.
+
+PyroSolver simulates smoke. Its fields (density, temperature and the velocity `vel`) live on a grid of 8x8x8-voxel tiles. Each frame after **Start Frame** is solved from the frame before it: the sources merge into the fields, the forces act on the velocity, the fields move with the velocity, and a pressure solve makes the velocity divergence-free. A frame is split into substeps that each run all of these.
+
+Before Start Frame the output is empty. From it, the output holds one VDB primitive per field the **Export Fields** list names: `density`, `temperature` and `vel` by default. Scalar fields are fog volumes and the velocity is a staggered vector grid.
+
+Solved frames are kept, in RAM and then on disk, so playing back or scrubbing does not solve them again. Any edit to a parameter or an input starts the simulation over from Start Frame.
+
+## Inputs
+
+- **Volumes For Sourcing** holds the VDB primitives the **Source Volumes** list reads by name, and the force volumes of the External Forces page. A plain fog volume named `density` gives density; lift needs a volume for the temperature field too.
+- **Volumes Or Geometry For Collision** is not used yet.
+
+## Parameters
+
+### Setup
+
+- **Reset Simulation** forgets every solved frame, so the simulation solves again from Start Frame.
+- **Start Frame** is the first frame solved, from an empty field. 1 by default.
+- **Quick Setups** has no presets yet.
+- **Voxel Size** is the edge of a scalar voxel, in world units. Halving it multiplies the voxels, and the cost, by eight. 0.1 by default.
+- **Velocity Voxel Scale** is the velocity's voxel size as a multiple of Voxel Size. Above 1 the velocity and its pressure solve are coarser and cheaper. 1 by default.
+- **Time Scale** is the simulated time a frame lasts, as a multiple of the project's frame duration: below 1 the smoke moves in slow motion. 1 by default.
+- **Simulation Type** chooses how much of space is simulated:
+  - **Sparse** simulates only the tiles near the smoke, and they follow it as the Bounds page says.
+  - **Dense** simulates every tile of the Size and Center box.
+  - **Minimal GPU** keeps the Dense box on the GPU from frame to frame with fixed substeps and static bounds. It plays back fastest, but nothing is cached, so going back solves again from Start Frame. Sources are read once per frame of Limit Source Range and cycled. Controls it cannot honour are disabled.
+  Sparse by default.
+- **Use GPU** chooses where the simulation is solved:
+  - **Auto** uses the GPU when one is available and the field is large enough to gain from it.
+  - **On** always uses the GPU. Without a usable GPU the CPU solves, with a warning.
+  - **Off** always uses the CPU.
+  Auto by default.
+- **Global Substeps** splits each frame into equal parts, each sourcing again. 1 by default.
+- **Max Substeps** is the most substeps a global substep is split into to stay within CFL Condition. Minimal GPU always takes this many. 1 by default.
+- **CFL Condition** is the most voxels the fastest smoke may move in one substep before the step is split further. 1 by default.
+- **Advection Reflection** trades pressure solves for less energy lost when the fields move:
+  - **Disabled** projects once per substep.
+  - **Single Project** reflects the velocity about a half-step projection, keeping more of the swirl for one extra pressure solve.
+  - **Double Project** does the same and projects the result again, so the velocity leaves divergence-free.
+  Single Project by default.
+- **Reflection Amount** is how much of the reflection is applied; 0 behaves as Disabled. 1 by default.
+- **Cache Simulation** keeps every solved frame. Off, only the last solved frame is kept. On by default.
+- **Cache Memory** is the RAM, in MB, the solved frames may hold before the least recently used go to the disk cache. 4096 by default.
+
+### Bounds
+
+- **Limit Maximum Size** clips the simulated region to the **Size** and **Center** box. Dense and Minimal GPU always do. Off by default; the box is 4 x 6 x 4 around (0, 2, 0).
+- **Padding** is the room kept around the voxels of the reference fields, in world units. 0.2 by default.
+- **Reference Fields** are the fields whose voxels above **Reference Threshold** keep their surroundings simulated. `density` and 0.001 by default.
+- **Extra Fields** are fields whose tiles holding anything stay simulated, without padding. Empty by default.
+- **Resize In Full Tiles** pads around whole tiles rather than around the voxels above the threshold. Off by default.
+- **Extrapolate Velocity Into New Tiles** fills the tiles the region grows into with the velocity next to them, fading by **Falloff** per world unit over a band of **Blend Width** times the padding. Off by default; Falloff and Blend Width are 0.
+- **Expand By Velocity** replaces Padding with **Min Padding**, grown ahead of the smoke by **Expansion Rate** and sideways by **Tangential Rate** times its speed, up to **Max Padding**. Off by default; 0.1, 1, 1 and 0.25.
+
+The Bounds controls other than the box are used by Sparse only.
+
+### Sourcing
+
+- **Limit Source Range** sources only some frames of the input:
+  - **Range Type** Static Frame takes every frame's sources from the input at **Frame**.
+  - **Range Type** Frame Range takes them from the same frame within **Source Frame Range**, and none for the rest of each cycle of **Cycle Length** frames.
+  Off by default; Frame Range, 1 to 24, cycle 24.
+- **Source Instances** copies every source volume to each point of the input that no VDB primitive uses, placed by its `P` and turned by its `orient` about its `pivot`. Off by default.
+- **Number Of Sources** is the length of the Source Volumes list. Entries apply in list order at every substep. Each has:
+  - **Activation** turns the entry off without deleting it.
+  - **Operation** merges the source value s into the field value f: Copy, Add, Subtract, Multiply, Divide, Maximum, Minimum, Average, Pull (f moves toward s), Blend (weighted by Source Weight and Target Weight) or None.
+  - **Source Rank** says whether the entry merges a scalar or a vector. A vector source is one vector volume or three scalar volumes for x, y and z.
+  - **Source Volume** names the input primitives to merge, and **Target Field** the field they merge into; `vel` is the velocity. A field the simulation lacks is created and output.
+  - **Source Scale** multiplies the source. **Use Timestep** also multiplies it by the substep's length in frames at 24 frames per second.
+  - **Acceleration Strength**, **Deceleration Strength** and **Direction Strength** set how fast Pull moves the field toward a larger source, a smaller source, and a vector source's direction.
+  - **Use Vector Length** makes Maximum and Minimum on vectors keep the longer or shorter vector. **Avoid Negatives** stops Subtract at 0.
+  2 entries by default: `density` and `temperature` with Maximum. A third entry defaults to `vel` with Pull.
+
+### Buoyancy
+
+- **Buoyancy Scale** scales the lift of hot smoke. A temperature value T stands for Ambient Temp + T x (Reference Temp - Ambient Temp). 1 by default.
+- **Ambient Temp** and **Reference Temp** are the temperatures, in kelvin, of temperature values 0 and 1. 295 and 590 by default.
+- **Gravity Acceleration** and **Gravity Direction** set gravity; buoyancy lifts the other way. 9.81 along (0, -1, 0) by default.
+- **Enable Density Influences Gravity** makes dense smoke fall, each voxel pulled by **Gravity Scale** x Gravity Acceleration x **Density Ramp** of its **Density Field** value remapped from **Density Range**. **Compute Range** sets the range from the last solved frame in memory. **Terminal Velocity** caps that pull; 0 has no limit. Off by default.
+
+### Wind
+
+- **Wind Speed** and **Wind Direction** pull the velocity toward the wind, closing 1 - 1/e of the gap per second; air outside the simulated tiles moves with it. 0 along (1, 0, 0) by default.
+
+### External Forces
+
+- **Scaled Forces** names vector volumes of the input holding accelerations that act in proportion to Density Field.
+- **Absolute Forces** names vector volumes holding accelerations that act whatever the density.
+
+### Advanced
+
+- **Minimal GPU Solve** and **Enable Sparse Solving** show whether Simulation Type is Minimal GPU or Sparse. They follow Simulation Type and cannot be changed here.
+- **Quantize To Max Substeps** makes every substep a whole number of 1 / Max Substeps of the global substep, so substeps land on the same times whatever the velocity. With Max Substeps 4 and 3 substeps needed, they last 1/4, 2/4 and 1/4. Off by default.
+- **Frames Before Solve** is the number of frames from Start Frame that only source and resize, with no forces, movement or pressure solve, so the sources fill the field before it moves. 0 by default.
+- **Single V-Cycle For Pressure Projection** solves the pressure with one multigrid V-cycle instead of iterating to the tolerance: faster, but the velocity keeps some divergence. Off by default.
+- **Reset Rule** chooses, for Sparse, which tiles changed by the bounds have the **Fields To Reset** set back to their background value at each substep:
+  - **Disabled** resets nothing.
+  - **Newly Occupied** resets the tiles the bounds add, whatever Extrapolate Velocity Into New Tiles put there.
+  - **Newly Deoccupied** names the tiles the bounds remove. Those tiles drop their values, so they always come back at the background.
+  - **Newly Occupied Or Deoccupied** does both.
+  Disabled by default; Fields To Reset is `vel`.
+
+### Output
+
+- **Fields To Export** is the length of the Export Fields list. Each entry has:
+  - **Export** outputs the field; off keeps the entry without outputting it.
+  - **Field** names a scalar or vector field, or `vel` for the velocity. A field named twice is output once; a field the simulation lacks is skipped and named in the node's message.
+  - **Visualization** chooses how the viewer shows the field. **Smoke** outputs a scalar field as the fog volume it is solved as, which the viewer draws. **Invisible** sets a scalar field's grid class to unknown, so the viewer does not draw it. The values are the same either way, and vector fields are never drawn.
+  3 entries by default: `density` as Smoke, `temperature` and `vel` as Invisible.

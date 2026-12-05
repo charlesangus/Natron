@@ -62,6 +62,16 @@ NATRON_NAMESPACE_ENTER
 inline constexpr const char* kPyroDensityField = "density";
 inline constexpr const char* kPyroTemperatureField = "temperature";
 
+/** @brief Where a substep's resize sets the reset fields back to their background. */
+enum class PyroResetRule {
+    eDisabled,
+    // The tiles the resize added.
+    eNewlyOccupied,
+    // The tiles the resize removed: they drop their values, so they already come back at the background.
+    eNewlyDeoccupied,
+    eNewlyOccupiedOrDeoccupied,
+};
+
 struct PyroStepSettings {
     double timeScale = 1.;
     double framesPerSecond = 24.;
@@ -70,8 +80,18 @@ struct PyroStepSettings {
     double cflCondition = 1.;
     // Every global substep takes exactly maxSubsteps substeps, whatever the velocity.
     bool fixedSubsteps = false;
+    /**
+     * @brief The substeps the CFL condition asks for start and end on multiples of 1 / maxSubsteps
+     * of the global substep: 3 substeps of 4 last 1/4, 2/4 and 1/4.
+     **/
+    bool quantizeToMaxSubsteps = false;
+    // Each global substep only sources and resizes, in one substep: no forces, advection or projection.
+    bool sourceOnly = false;
     // The bounds are applied at the stepper's first substep and then left alone.
     bool staticBounds = false;
+    PyroResetRule resetRule = PyroResetRule::eDisabled;
+    // Scalar or vector field names; vel is the velocity.
+    std::vector<std::string> resetFields;
     SparseTileResizeSettings bounds;
     PyroAdvectSettings advect;
     PyroProjectSettings project;

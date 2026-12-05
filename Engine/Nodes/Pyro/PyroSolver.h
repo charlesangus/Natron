@@ -119,6 +119,18 @@
 #define kPyroSolverParamWindDirection "windDirection"
 #define kPyroSolverParamScaledForces "scaledForces"
 #define kPyroSolverParamAbsoluteForces "absoluteForces"
+#define kPyroSolverParamMinimalGpuSolve "minimalGpuSolve"
+#define kPyroSolverParamEnableSparseSolving "enableSparseSolving"
+#define kPyroSolverParamQuantizeToMaxSubsteps "quantizeToMaxSubsteps"
+#define kPyroSolverParamFramesBeforeSolve "framesBeforeSolve"
+#define kPyroSolverParamSingleVCycleForPressureProjection "singleVCycleForPressureProjection"
+#define kPyroSolverParamResetRule "resetRule"
+#define kPyroSolverParamFieldsToReset "fieldsToReset"
+#define kPyroSolverParamFieldsToExport "fieldsToExport"
+#define kPyroSolverExportGroup "exportField"
+#define kPyroSolverExportEnabled "export"
+#define kPyroSolverExportField "field"
+#define kPyroSolverExportVisualization "visualization"
 
 #define kPyroSolverDefaultCacheMemoryMB 4096
 
@@ -134,6 +146,18 @@ enum PyroUseGpuEnum {
     ePyroUseGpuAuto = 0,
     ePyroUseGpuOn,
     ePyroUseGpuOff,
+};
+
+enum PyroExportVisualizationEnum {
+    // The grid as solved: a scalar field is a fog volume, which the viewer draws.
+    ePyroExportVisualizationSmoke = 0,
+    // A scalar field's grid class becomes unknown, so the viewer does not draw it; its values are the same.
+    ePyroExportVisualizationInvisible,
+};
+
+struct PyroExportField {
+    std::string field;
+    PyroExportVisualizationEnum visualization = ePyroExportVisualizationSmoke;
 };
 
 /**
@@ -159,8 +183,8 @@ public:
                        "(by default density and temperature take the larger of their value and the source's), the "
                        "simulated region grows and shrinks with the smoke (Bounds), buoyancy, gravity, wind and force "
                        "volumes push the velocity, and the fields are carried by a velocity kept divergence-free. "
-                       "Before Start Frame the output is empty; from it, one VDB primitive per field (density, "
-                       "temperature, vel and any field a source creates). Solved frames are kept, "
+                       "Before Start Frame the output is empty; from it, one VDB primitive per field the Export Fields "
+                       "list names, density, temperature and vel by default. Solved frames are kept, "
                        "in RAM and then on disk, so playing back or scrubbing does not solve them again; an edit to a "
                        "parameter or an input starts the simulation over.",
         .grouping = PLUGIN_GROUP_VDB_PYRO,
@@ -187,6 +211,7 @@ public:
         double velocityVoxelScale = 1.;
         bool cacheSimulation = true;
         std::size_t cacheBytes = 0;
+        int framesBeforeSolve = 0;
     };
 
     Settings readSettings() const WARN_UNUSED_RETURN;
@@ -198,6 +223,9 @@ public:
     std::vector<PyroSourceEntry> readSourceEntries(double time) const WARN_UNUSED_RETURN;
 
     PyroForceSettings readForceSettings(double time) const WARN_UNUSED_RETURN;
+
+    /** @brief The Export Fields entries turned on at @p time, in list order, each field once. */
+    std::vector<PyroExportField> readExportFields(double time) const WARN_UNUSED_RETURN;
 
     /** @brief The step settings at @p time, with the simulation type's restrictions applied. */
     PyroStepSettings readStepSettings(double time) const WARN_UNUSED_RETURN;
@@ -246,7 +274,9 @@ private:
     void initializeForceKnobs(const KnobPagePtr& buoyancy,
                               const KnobPagePtr& wind,
                               const KnobPagePtr& external);
+    void initializeAdvancedKnobs(const KnobPagePtr& page);
     static RepeatedBlockSpec sourceSpec();
+    static RepeatedBlockSpec exportSpec();
     void refreshEnabledKnobs();
     void refreshSourceKnobs(int block);
     // Sets Density Range to the range of the density field in the last solved frame held in memory.
@@ -256,6 +286,11 @@ private:
                      const std::string& message);
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
+
+    // The exported fields of the solved state @p solved, and an info message naming those it lacks.
+    GeoDetailConstPtr exportOutput(const GeoDetailConstPtr& solved,
+                                   int frame,
+                                   std::string* note) const;
 
     // The VDB primitives of Volumes For Sourcing at @p frame, copied to its instance points under
     // Source Instances.
@@ -330,6 +365,14 @@ private:
     KnobDoubleWPtr _windDirection;
     KnobStringWPtr _scaledForces;
     KnobStringWPtr _absoluteForces;
+    KnobBoolWPtr _minimalGpuSolve;
+    KnobBoolWPtr _enableSparseSolving;
+    KnobBoolWPtr _quantizeToMaxSubsteps;
+    KnobIntWPtr _framesBeforeSolve;
+    KnobBoolWPtr _singleVCycleForPressureProjection;
+    KnobChoiceWPtr _resetRule;
+    KnobStringWPtr _fieldsToReset;
+    NativeKnobRepeat _exports;
 
     LoopEndCooks _cooks { this };
 

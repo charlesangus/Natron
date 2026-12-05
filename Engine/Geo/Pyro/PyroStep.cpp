@@ -28,9 +28,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
+
+#include "Engine/Geo/Sparse/SparseTileVDB.h"
 
 #ifdef NATRON_HAVE_GPU
 #include <memory>
@@ -76,6 +80,69 @@ applyBounds(SparseTileField& field,
         return;
     }
     (void)sparseTileResize(field, bounds);
+}
+
+std::unordered_set<SparseTileCoord, SparseTileCoordHash>
+coordSet(const SparseTileTopology& topology)
+{
+    return std::unordered_set<SparseTileCoord, SparseTileCoordHash>(topology.coords().begin(), topology.coords().end());
+}
+
+// Sets the reset fields back to their background in the tiles absent from the sets taken before
+// the resize.
+void
+resetEnteredTiles(SparseTileField& field,
+                  const std::vector<std::string>& names,
+                  const std::unordered_set<SparseTileCoord, SparseTileCoordHash>& before,
+                  const std::unordered_set<SparseTileCoord, SparseTileCoordHash>& velocityBefore)
+{
+    const std::size_t voxels = static_cast<std::size_t>(kSparseTileVoxels);
+    for (const std::string& name : names) {
+        const int scalar = field.scalarFieldIndex(name);
+        if (scalar >= 0) {
+            const float background = field.scalarBackground(scalar);
+            float* data = field.scalarData(scalar);
+            for (std::size_t slot = 0; slot < field.tileCount(); ++slot) {
+                if (!before.count(field.topology().coordOf(static_cast<std::int32_t>(slot)))) {
+                    std::fill(data + slot * voxels, data + (slot + 1) * voxels, background);
+                }
+            }
+        }
+        const int vector = field.vectorFieldIndex(name);
+        if (vector >= 0) {
+            const SparseTileVec3f background = field.vectorBackground(vector);
+            float* data = field.vectorData(vector);
+            for (std::size_t slot = 0; slot < field.tileCount(); ++slot) {
+                if (before.count(field.topology().coordOf(static_cast<std::int32_t>(slot)))) {
+                    continue;
+                }
+                for (std::size_t v = slot * voxels; v < (slot + 1) * voxels; ++v) {
+                    std::copy(background.begin(), background.end(), data + v * 3);
+                }
+            }
+        }
+        if (name == kSparseTileVelocityGridName) {
+            const SparseTileVec3f background = field.velocityBackground();
+            for (std::size_t slot = 0; slot < field.velocityTileCount(); ++slot) {
+                if (velocityBefore.count(field.velocityTopology().coordOf(static_cast<std::int32_t>(slot)))) {
+                    continue;
+                }
+                for (int axis = 0; axis < 3; ++axis) {
+                    float* data = field.velocityData(axis);
+                    std::fill(data + slot * voxels, data + (slot + 1) * voxels, background[static_cast<std::size_t>(axis)]);
+                }
+            }
+        }
+    }
+}
+
+// The end of substep k of n, in units of 1/m of the global substep, rounded to the nearest unit.
+int
+quantizedBoundary(int k,
+                  int n,
+                  int m)
+{
+    return (2 * k * m + n) / (2 * n);
 }
 
 } // anonymous namespace
@@ -303,17 +370,29 @@ PyroStepper::substep(const PyroStepSettings& settings,
                 hooks.source(_field, sub);
             }
             if (resize) {
+                const bool resetEntered = !settings.resetFields.empty()
+                    && ((settings.resetRule == PyroResetRule::eNewlyOccupied)
+                        || (settings.resetRule == PyroResetRule::eNewlyOccupiedOrDeoccupied));
+                std::unordered_set<SparseTileCoord, SparseTileCoordHash> before;
+                std::unordered_set<SparseTileCoord, SparseTileCoordHash> velocityBefore;
+                if (resetEntered) {
+                    before = coordSet(_field.topology());
+                    velocityBefore = coordSet(_field.velocityTopology());
+                }
                 applyBounds(_field, settings.bounds);
                 _bounded = true;
+                if (resetEntered) {
+                    resetEnteredTiles(_field, settings.resetFields, before, velocityBefore);
+                }
             }
-            if (hooks.forces) {
+            if (hooks.forces && !settings.sourceOnly) {
                 hooks.forces(_field, sub);
             }
         } catch (const std::exception& e) {
             return fail(error, e.what());
         }
     }
-    if ((sub.dt <= 0.) || (_field.tileCount() == 0)) {
+    if (settings.sourceOnly || (sub.dt <= 0.) || (_field.tileCount() == 0)) {
         return true;
     }
     const std::vector<std::string> names = pyroAdvectFieldNames(settings.advect);
@@ -382,22 +461,25 @@ PyroStepper::step(int frame,
     const double globalDt = settings.timeScale / settings.framesPerSecond / settings.globalSubsteps;
     int index = 0;
     for (int g = 0; g < settings.globalSubsteps; ++g) {
-        int count = settings.maxSubsteps;
-        if (!settings.fixedSubsteps && (settings.maxSubsteps > 1)) {
+        int count = settings.sourceOnly ? 1 : settings.maxSubsteps;
+        if (!settings.sourceOnly && !settings.fixedSubsteps && (settings.maxSubsteps > 1)) {
             if (!syncHost(error)) {
                 return PyroStepResult::eFailed;
             }
             count = pyroCflSubsteps(_field, globalDt, settings.cflCondition, settings.maxSubsteps);
         }
+        const bool quantize = settings.quantizeToMaxSubsteps && (count < settings.maxSubsteps);
         for (int k = 0; k < count; ++k) {
             if (hooks.aborted && hooks.aborted()) {
                 return PyroStepResult::eAborted;
             }
+            const double begin = quantize ? (double)quantizedBoundary(k, count, settings.maxSubsteps) / settings.maxSubsteps : 0.;
+            const double end = quantize ? (double)quantizedBoundary(k + 1, count, settings.maxSubsteps) / settings.maxSubsteps : (k + 1.) / count;
             PyroSubstep sub;
             sub.frame = frame;
-            sub.fraction = (g + (k + 1.) / count) / settings.globalSubsteps;
+            sub.fraction = (g + end) / settings.globalSubsteps;
             sub.index = index++;
-            sub.dt = globalDt / count;
+            sub.dt = quantize ? globalDt * (end - begin) : globalDt / count;
             if (!substep(settings, hooks, sub, out, error)) {
                 return PyroStepResult::eFailed;
             }

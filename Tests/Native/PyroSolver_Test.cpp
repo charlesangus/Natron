@@ -31,6 +31,8 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -45,6 +47,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
 #include "Engine/Geo/Sparse/SparseTileVDB.h"
@@ -54,6 +57,7 @@
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
 #include "Engine/Nodes/Geometry/VDBFromPolygons.h"
 #include "Engine/Nodes/Loop/GeoSimCache.h"
+#include "Engine/Nodes/NativeKnobRepeat.h"
 #include "Engine/Nodes/Pyro/PyroSolver.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
@@ -205,6 +209,62 @@ TEST(PyroStep, StaticBoundsKeepTheFirstActiveSet)
     settings.bounds.size = { 0.8, 0.8, 0.8 };
     ASSERT_EQ(PyroStepResult::eOk, stepper.step(2, settings, PyroStepHooks(), NULL, &error)) << error;
     EXPECT_EQ(tiles, stepper.field().tileCount());
+}
+
+TEST(PyroStep, NewlyOccupiedResetsListedFieldsInNewTiles)
+{
+    PyroStepSettings settings;
+    settings.sourceOnly = true;
+    settings.bounds.referenceFields = { kPyroDensityField };
+    settings.bounds.referenceThreshold = 0.5f;
+    settings.bounds.padding = 1.;
+    settings.bounds.extrapolateVelocityIntoNewTiles = true;
+    settings.bounds.blendwidth = 10.;
+    settings.resetFields = { kSparseTileVelocityGridName };
+
+    const auto run = [&](PyroResetRule rule,
+                         std::unordered_set<SparseTileCoord, SparseTileCoordHash>* before) {
+        SparseTileField field = ballField(3);
+        for (int axis = 0; axis < 3; ++axis) {
+            float* data = field.velocityData(axis);
+            std::fill(data, data + field.velocityTileCount() * (std::size_t)kSparseTileVoxels, axis == 0 ? 1.f : 0.f);
+        }
+        for (const SparseTileCoord& c : field.velocityTopology().coords()) {
+            before->insert(c);
+        }
+        PyroStepper stepper(std::move(field));
+        settings.resetRule = rule;
+        std::string error;
+        EXPECT_EQ(PyroStepResult::eOk, stepper.step(1, settings, PyroStepHooks(), NULL, &error)) << error;
+        EXPECT_TRUE(stepper.syncHost(&error)) << error;
+        const SparseTileField& out = stepper.field();
+        EXPECT_GT(out.velocityTileCount(), before->size());
+
+        // The largest |vel.x| over the new tiles, and the smallest over the old ones.
+        float newMax = 0.f;
+        float oldMin = 1.f;
+        const float* vx = out.velocityData(0);
+        for (std::size_t slot = 0; slot < out.velocityTileCount(); ++slot) {
+            const bool old = before->count(out.velocityTopology().coordOf(static_cast<std::int32_t>(slot))) > 0;
+            for (std::size_t v = slot * (std::size_t)kSparseTileVoxels; v < (slot + 1) * (std::size_t)kSparseTileVoxels; ++v) {
+                if (old) {
+                    oldMin = std::min(oldMin, std::abs(vx[v]));
+                } else {
+                    newMax = std::max(newMax, std::abs(vx[v]));
+                }
+            }
+        }
+
+        return std::make_pair(newMax, oldMin);
+    };
+    std::unordered_set<SparseTileCoord, SparseTileCoordHash> kept;
+    const std::pair<float, float> extrapolated = run(PyroResetRule::eDisabled, &kept);
+    EXPECT_GT(extrapolated.first, 0.f);
+
+    std::unordered_set<SparseTileCoord, SparseTileCoordHash> reset;
+    const std::pair<float, float> cleared = run(PyroResetRule::eNewlyOccupied, &reset);
+    EXPECT_EQ(0.f, cleared.first);
+    EXPECT_EQ(1.f, cleared.second);
 }
 
 TEST(PyroStep, CpuAndGpuAgreeAtFrameTen)
@@ -536,4 +596,25 @@ TEST_F(PyroSolverTest, HotSmokeRises)
     const DensityMoments rest = solvedAt(still, 12., 0.2);
     EXPECT_GT(rest.mass, 0.);
     EXPECT_GT(previous, rest.meanY + 0.1);
+}
+
+TEST_F(PyroSolverTest, ExportingOnlyDensityOutputsOnePrimitive)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    for (int block = 2; block <= 3; ++block) {
+        setBool(node, NativeKnobRepeat::knobName(kPyroSolverExportEnabled, block).c_str(), false);
+    }
+
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 2., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    std::vector<std::string> names;
+    detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        EXPECT_EQ(eGeoPrimitiveVDB, detail->primitiveType(prim));
+        names.push_back(std::string(geoVDBName(*detail, prim)));
+    });
+    ASSERT_EQ(1u, names.size());
+    EXPECT_EQ(std::string(kPyroDensityField), names.front());
 }

@@ -5,11 +5,12 @@
 // columns whose radius grows with that distance (EdgeClampMath.h); and the composite of the fill
 // with the source.
 //
-// The seed kernels run one thread a line. Every buffer is tightly packed, four floats a pixel from
-// its bottom row: a seed is held as its x and y within the extent, -1 for none, and a colour as red,
+// The seed kernels run one thread a line, in groups of 64 lines. Every buffer is tightly packed,
+// four floats a pixel from its bottom row: a seed is held as its x and y within the extent, -1 for none, and a colour as red,
 // green and blue with, from the resolve on, the distance to its seed in the fourth. The blur's
 // arithmetic is `precise` so that nothing is reassociated or fused where the CPU rounds each
-// operation.
+// operation. Parity with the CPU is a tolerance, not bit-exact: the device's sqrt is not correctly
+// rounded.
 //
 // EdgeClampParams mirrors EdgeClampGpuParams in Engine/Nodes/Filter/EdgeClamp.cpp.
 
@@ -109,10 +110,10 @@ struct SolidSeeds : INearestSeedTest
 
 // The nearest seed within each column, one thread a column, from the weights.
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(64, 1, 1)]
 void edgeclamp_seed_cols(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x >= params.extWidth || tid.y != 0u)
+    if (tid.x >= params.extWidth)
         return;
     SolidSeeds seeds;
     nearestSeedColumn(seeds, outBuf, tid.x, params.extWidth, params.extHeight);
@@ -120,12 +121,12 @@ void edgeclamp_seed_cols(uint3 tid : SV_DispatchThreadID)
 
 // The exact nearest seed of every pixel of a row, one thread a row.
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(64, 1, 1)]
 void edgeclamp_seed_rows(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x != 0u || tid.y >= params.extHeight)
+    if (tid.x >= params.extHeight)
         return;
-    nearestSeedRow(inBuf, outBuf, tid.y, params.extWidth);
+    nearestSeedRow(inBuf, outBuf, tid.x, params.extWidth);
 }
 
 // The straight colour of each pixel's seed, black with none, and the distance to it.

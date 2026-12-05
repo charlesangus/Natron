@@ -5,14 +5,15 @@
 // straight colour and its distance; a blur of the colour by a box whose half-width grows with that
 // distance; and the composite of the fill with the source.
 //
-// The seed and scan kernels run one thread a line. Every buffer is tightly packed, four floats a
-// pixel from its bottom row: a seed is held as its x and y within the extent, -1 for none, and a
+// The seed and scan kernels run one thread a line, in groups of 64 lines. Every buffer is tightly
+// packed, four floats a pixel from its bottom row: a seed is held as its x and y within the extent, -1 for none, and a
 // colour as red, green and blue with, from the resolve on, the distance to its seed in the fourth.
 // The running totals of a colour are kept to double-float precision: their high parts in the first
 // buffer's layout and their low parts, three floats a pixel in four, after it. The blur runs its
 // rows then its columns, as the CPU does, each a scan of the line's totals and then a box read from
 // them; the arithmetic is `precise` so that nothing is reassociated or fused where the CPU rounds
-// each operation.
+// each operation. Parity with the CPU is a tolerance, not bit-exact: the device's sqrt is not
+// correctly rounded.
 //
 // EdgePushParams mirrors EdgePushGpuParams in Engine/Nodes/Filter/EdgePush.cpp.
 
@@ -122,10 +123,10 @@ struct BoundarySeeds : INearestSeedTest
 
 // The nearest seed within each column, one thread a column, from the weights.
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(64, 1, 1)]
 void edgepush_seed_cols(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x >= params.extWidth || tid.y != 0u)
+    if (tid.x >= params.extWidth)
         return;
     BoundarySeeds seeds;
     nearestSeedColumn(seeds, outBuf, tid.x, params.extWidth, params.extHeight);
@@ -133,12 +134,12 @@ void edgepush_seed_cols(uint3 tid : SV_DispatchThreadID)
 
 // The exact nearest seed of every pixel of a row, one thread a row.
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(64, 1, 1)]
 void edgepush_seed_rows(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x != 0u || tid.y >= params.extHeight)
+    if (tid.x >= params.extHeight)
         return;
-    nearestSeedRow(inBuf, outBuf, tid.y, params.extWidth);
+    nearestSeedRow(inBuf, outBuf, tid.x, params.extWidth);
 }
 
 // The straight colour of each pixel's seed, black with none, and the distance to it.
@@ -219,19 +220,19 @@ void scanLine(uint line, bool alongX)
 }
 
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(64, 1, 1)]
 void edgepush_scan_rows(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x != 0u || tid.y >= params.extHeight)
+    if (tid.x >= params.extHeight)
         return;
-    scanLine(tid.y, true);
+    scanLine(tid.x, true);
 }
 
 [shader("compute")]
-[numthreads(8, 8, 1)]
+[numthreads(64, 1, 1)]
 void edgepush_scan_cols(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x >= params.extWidth || tid.y != 0u)
+    if (tid.x >= params.extWidth)
         return;
     scanLine(tid.x, false);
 }

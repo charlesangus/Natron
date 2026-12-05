@@ -384,9 +384,11 @@ const uint32_t kGpuFlagSourcePremultiplied = 1;
 const uint32_t kGpuFlagPremultiplyOutput = 2;
 const uint32_t kGpuFlagFill = 4;
 
-// The device's integer arithmetic is 32 bits: the squared distances of the exact nearest-seed
-// search, up to twice the square of a side, fit below that side; a larger extent renders on the CPU.
+// The device's integer arithmetic is 32 bits: the exact nearest-seed search's squared distances
+// and the envelope's cross-multiplied terms must fit in an int, which bounds a side; a larger
+// extent renders on the CPU.
 const int kGpuMaxSide = 32767;
+static_assert(2LL * (kGpuMaxSide - 1) * (kGpuMaxSide - 1) + 2LL * (kGpuMaxSide - 1) <= INT32_MAX, "kGpuMaxSide overflows the device's 32-bit integers");
 
 // Every kernel of Kernels/edgepush.slang binds these, in this order.
 struct EdgePushGpuBuffers {
@@ -509,7 +511,7 @@ recordEdgePushGpu(const PassGpuIO& io,
     // Each step reads the buffer the last one wrote: the seeds of each column, the nearest seed of
     // each pixel, then the colours with their distances, and their running totals and blur; cur is
     // the one the next step reads. The seed and scan steps run one thread a line, so they dispatch
-    // a single row or column of threads.
+    // one thread along x for each row or column.
     int cur = 0;
     const auto step = [&](gpu::GpuKernelId kernel, uint32_t width, uint32_t height) {
         b.in = buffers[cur];
@@ -529,10 +531,10 @@ recordEdgePushGpu(const PassGpuIO& io,
         return eStatusFailed;
     }
     ctx.computeBarrier();
-    if (!step(gpu::GpuKernelId::edgepush_seed_rows, 1, p.extHeight) || !step(gpu::GpuKernelId::edgepush_resolve, p.extWidth, p.extHeight)) {
+    if (!step(gpu::GpuKernelId::edgepush_seed_rows, p.extHeight, 1) || !step(gpu::GpuKernelId::edgepush_resolve, p.extWidth, p.extHeight)) {
         return eStatusFailed;
     }
-    if (!step(gpu::GpuKernelId::edgepush_scan_rows, 1, p.extHeight) || !step(gpu::GpuKernelId::edgepush_spread_rows, p.extWidth, p.extHeight) || !step(gpu::GpuKernelId::edgepush_scan_cols, p.extWidth, 1) || !step(gpu::GpuKernelId::edgepush_spread_cols, p.extWidth, p.extHeight)) {
+    if (!step(gpu::GpuKernelId::edgepush_scan_rows, p.extHeight, 1) || !step(gpu::GpuKernelId::edgepush_spread_rows, p.extWidth, p.extHeight) || !step(gpu::GpuKernelId::edgepush_scan_cols, p.extWidth, 1) || !step(gpu::GpuKernelId::edgepush_spread_cols, p.extWidth, p.extHeight)) {
         return eStatusFailed;
     }
 

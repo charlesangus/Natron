@@ -2,7 +2,7 @@
 // nearest seed within each column, then the lower envelope of those along each row, the same
 // integer arithmetic as EdgePushMath.h, so that the nearest seed and the lowest-index tie-break
 // match the CPU exactly. It declares no shader parameters: a kernel imports it and passes its own
-// buffers and its own seed test.
+// buffers and its own seed test. The kernels that call it run one thread a line, in groups of 64.
 //
 // Both buffers hold four floats a pixel, tightly packed from the bottom row of the extent.
 

@@ -244,12 +244,16 @@ try:
         picked = hold(context.createEllipse(picked_centre[0], picked_centre[1], 220.0, True, TIME))
         hovered = hold(context.createEllipse(hovered_centre[0], hovered_centre[1], 220.0, True, TIME))
         gt.require(picked is not None and hovered is not None, "created the ellipses")
+        # With the viewer connected every createRectangle triggers a viewer refresh; detached, 500 take seconds.
+        viewer.disconnectInput(0)
+        made = 0
         for i in range(SQUARE_COLUMNS * SQUARE_ROWS):
             square = hold(context.createRectangle(60.0 + 70.0 * (i % SQUARE_COLUMNS),
                                                   30.0 + 28.0 * (i // SQUARE_COLUMNS), SQUARE_SIZE, TIME))
-            gt.require(square is not None, "created square %d" % i)
-            if i % 50 == 49:
-                QApplication.processEvents()
+            if square is not None:
+                made += 1
+        gt.require(made == SQUARE_COLUMNS * SQUARE_ROWS, "created %d squares" % made)
+        gt.require(viewer.connectInput(0, roto), "the Roto feeds the viewer again")
         yield ("sleep", RENDER_MS)
         fit_viewer()
         yield ("sleep", RENDER_MS)

@@ -3234,8 +3234,32 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepS
     ASSERT_TRUE(bool(holder));
     NodePtr held = createHoldout(node, holder);
     ASSERT_TRUE(bool(held));
+    // Two MoonRay renders of the fog differ by more than the comparison below allows, so the held
+    // render must read `image` from the cache: it is rendered over the whole frame first, and the
+    // held render, which needs no more of it, keeps the cache.
+    node->takeExecutionCount(Node::eExecutionDeviceCpu);
+    node->takeExecutionCount(Node::eExecutionDeviceGpu);
     RenderedPlane result;
-    ASSERT_TRUE(renderRgba(held, &result));
+    {
+        std::list<ImageLayerDesc> layers;
+        layers.push_back(ImageLayerDesc::getRGBAComponents());
+        std::vector<RenderedPlane> planes;
+        std::string error;
+        TestWatchdog::setPhase("render");
+        const bool ok = renderNodePlanesDirect(held, 1., ViewIdx(0), 0, RectI(0, 0, kSize, kSize), layers, &planes, &error, false);
+        TestWatchdog::setPhase("test body");
+        ASSERT_TRUE(ok) << error;
+        ASSERT_EQ(1u, planes.size());
+        ASSERT_EQ(4u, planes[0].channels.size());
+        ASSERT_EQ((std::size_t)kSize * kSize * 4, planes[0].pixels.size());
+        result = planes[0];
+    }
+    const int executions = node->takeExecutionCount(Node::eExecutionDeviceCpu) + node->takeExecutionCount(Node::eExecutionDeviceGpu);
+    DeepImagePtr again;
+    ASSERT_TRUE(renderDeepImage(node, &again));
+    ASSERT_TRUE(executions == 0 && again.get() == image.get())
+        << "the held render did not reuse the deep render; the comparison would be across two MoonRay renders ("
+        << executions << " renders of the scene during the held render)";
 
     const auto describeSamples = [](const DeepImage& deep,
                                     int x,
@@ -3385,8 +3409,8 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepS
                 << ": deep cut at the holder " << worstReference << ", held out " << result.pixels[worstAt]
                 << "; deep" << describeSamples(*image, worstX, worstY);
     EXPECT_EQ(0, overlapping) << "pixels whose deep samples overlap, which the reference does not tidy";
-    // Both sides read the same compacted samples, so only the float rounding of the holdout's
-    // split and flatten, near 1e-5 at these colours, separates them.
+    // Both sides read the samples of the one cached deep render, so only the float rounding of the
+    // holdout's split and flatten, near 1e-5 at these colours, separates them.
     EXPECT_LE(worst, 2e-3) << worstReport.str();
     EXPECT_LE(sum / (double)result.pixels.size(), 2e-4) << worstReport.str();
 }

@@ -1,26 +1,143 @@
 # M766 - Roto Overlay Draw Speed
 
-Make the viewer's Roto overlay draw fast with many shapes. M435 - Overlays Deform Through Warps' GUI bench (cloud VM, RTX 5060 Ti, release AppImage, `.local/vast/runs/cloud-gpu-20261205T021616Z`) measured the plain, unwarped Roto overlay at about 100 ms per redraw (p95) with 500 shapes and 21 ms with 100, with 81–93 viewer stalls (max ~0.5 s) per 500-shape section and no warp at all. Every overlay change waits for a redraw, so this cost is also the floor under M435's warp catch-up times (lens 126 ms, SplineWarp 375 ms, all three warps 461 ms at 500 shapes; user accepted those on 2026-12-04 and asked for this follow-up in F25 - Overlay Flow). Stub: elaborate before starting.
+Make the viewer's Roto overlay draw fast with many shapes. M435 - Overlays Deform Through Warps ran a GUI bench (cloud VM, RTX 5060 Ti, release AppImage, `.local/vast/runs/cloud-gpu-20261205T021616Z`). With no warp at all, the plain Roto overlay took about 100 ms per redraw (p95) with 500 shapes and 21 ms with 100. Each 100- and 500-shape section had 50–82 viewer stalls, the longest about 0.5 s. Every overlay change waits for a redraw, so this cost is also the floor under M435's warp catch-up times: lens 126 ms, SplineWarp 375 ms and all three warps 461 ms at 500 shapes. The user accepted those times on 2026-12-04 and asked for this follow-up in F25 - Overlay Flow.
+
+The bench case is `overlay_warp` with chain `none`: one Roto node with **every shape and every point selected** (`tools/bench/gui/README.md`, "Overlays through warps"). M434's cache gives each selected shape its own draw list (`RotoCurveInteract::drawCurvesOverlay`), so this case draws about 500 lists per redraw. M766 is a member of F25 - Overlay Flow: it branches off and merges into `feature/f25-overlay-flow` after M435 has merged there. Until then, read the code from `origin/milestone/m435-overlays-deform-through-warps`; the line numbers below are from that branch.
 
 ## Scope
 
 **In:**
-- Profile the 500-shape Roto overlay redraw (GUI thread and GL) and remove the dominant costs: per-list GL state queries (`NodeOverlayRenderer::draw` calls `glGetDoublev` once per draw list on both the plain and the mapped path), per-shape draw calls and buffer uploads, and any per-redraw rebuild of unchanged draw lists.
-- Bring the 500-shape plain redraw well under 50 ms p95 on the bench VM and remove the viewer stalls it causes, without changing what is drawn.
+- Profile the 500-shape Roto overlay redraw (GUI thread and GL) and remove the dominant costs. The suspects:
+  - per-list GL state queries and setup: `NodeOverlayRenderer::draw` (`Gui/NodeOverlayRenderer.cpp` ~236) runs `glGetDoublev(GL_PROJECTION_MATRIX)` (~254) and `glPushAttrib`/`glPushClientAttrib` (~259) once per draw list, on both the plain path and the mapped path (`ViewerGL::drawOverlayDrawList` ~4582);
+  - per-list draw calls and buffer binds;
+  - the per-redraw signature walk over every shape (`RotoCurveInteract::drawCurvesOverlay` ~3821, `appendCurveItemSignature` ~3281), even when no list is rebuilt.
+- Bring the 500-shape plain redraw well under 50 ms p95 on the bench VM, and remove the viewer stalls it causes, without changing what is drawn. The numeric targets are in Decisions.
 - Re-run M435's `overlay_warp` GUI bench sections and M434's `overlay_draw` bench before and after, in one sitting.
 
 **Out:**
-- The warp mapping itself (M435).
+- The warp mapping itself (M435 - Overlays Deform Through Warps).
 - The ~6 s render abort through a CPU warp chain (M765 - Warp Chain Abort Latency).
-- Selecting a Roto shape remapping every shape (noted by M435's last fixer: selection changes downstream hashes) — in scope only if the profile shows it on the redraw path; otherwise file it.
+- Selecting a Roto shape remapping every shape (noted by M435's last fixer: selection changes downstream hashes). It is in scope only if the profile shows it on the redraw path; otherwise P1.T2 files it.
+- Merging several shapes' lists into one draw that would change the shadow/colour order between shapes (see Decisions).
 
 **Edge cases:**
-- Shapes with feathers, open curves, and selected/hovered shapes draw exactly as before (screenshots before and after).
-- HiDPI and the 1920x1080 minimum layout.
+- Shapes with feathers, open curves, selected shapes (control points, tangents, feather bars) and a hovered feather bar draw exactly as before: the GUI script compares pixels before and after.
+- Shapes whose points follow a track or an expression still redraw when the track or the expression's source moves, with no Roto knob change.
+- Other overlays drawn in the same pass (a Transform handle, a Tracker, OFX interacts with raw GL) are unaffected by any GL state the Roto lists now share.
+- HiDPI (`getScreenPixelRatio()` > 1: point and line widths) and the 1920x1080 minimum layout.
+- The warped path: the cached warped redraw at 500 shapes must not get slower.
 
 **Assumptions:**
-- Unconfirmed: the cost is in the overlay draw path (state queries and per-shape GL calls), not in Roto's polygon generation; the profile settles it.
+- Unconfirmed: the cost is in the overlay draw path (state queries, per-list GL work and the per-shape signature walk), not in Roto's polygon generation. P1.T2's profile settles it, and the P2 tasks follow what it finds.
 
 ## Decisions
 
 - 2026-12-04 — **Created from M435's budget review (user).** M435 closes on its measured numbers; this milestone takes the base overlay draw cost.
+- 2026-12-04 — **Targets (planner, from the stub's "well under 50 ms"):** on the cloud bench VM with a release AppImage, `overlay_warp` chain `none`:
+  - `overlay_warp_cached_overlay_p95_ms` ≤ 30 ms at 500 shapes (was 100.5) and ≤ 8 ms at 100 (was 20.8);
+  - zero stalls (> 50 ms main-thread gaps) attributed to the none/100 and none/500 sections (were 50 and 82);
+  - the warped cached redraw at 500 no worse than its last measurement (78–89 ms p95);
+  - M434's `overlay_draw` within 10% of its baseline, with its no-upload-on-steady-redraw check still holding.
+
+  If the profile shows 30 ms is out of reach without changing what is drawn, the planner puts the revised number to the user.
+- 2026-12-04 — **Per-list shadow-then-colour order is kept (planner).** Today each list draws its 1-px shadow, then its colour. Drawing all shadows first would stop a later shape's shadow from covering an earlier shape's lines, which is a visible change. Sharing GL state across lists is allowed; reordering their passes is not.
+
+## Phase 766.1: Measure
+
+- [ ] M766.P1.T1 — Split the overlay pass timing and add a headless 500-shape redraw test
+  - files: `Engine/OverlayDrawProbe.{h,cpp}`, `Gui/ViewerGL.cpp`, `Gui/NodeOverlayRenderer.{h,cpp}`, `tools/bench/gui/roto_bench.py`, `tools/bench/gui/README.md`, new `Tests/RotoOverlayDrawSpeed_Test.cpp`, `Tests/CMakeLists.txt`
+  - approach:
+    - **Probe fields.** Add three fields to each probe pass line: `lists` (`drawOverlayDrawList` calls in the pass), `renderer_ms` (wall time inside `NodeOverlayRenderer::draw`, uploads included) and `uploads` (uploads in the pass). Gather them in `ViewerGL::drawOverlayDrawList` (~4582) only when `OverlayDrawProbe::instance()` is set, so an unprobed run pays nothing. `roto_bench.py` spreads them like `overlay_warp_cached_overlay` (~1354), as `overlay_warp_cached_lists` / `_renderer_ms` / `_uploads`, and the README documents them.
+    - **Headless test.** `Tests/RotoOverlayDrawSpeed_Test.cpp` copies the `RecordingViewport` and fixture of `Tests/RotoCurvesOverlayCache_Test.cpp`. It makes 500 squares with feather (`RotoContext::makeSquare`), selects every shape and every control point as the bench does, and times `RotoCurveInteract::drawCurvesOverlay`:
+      - the first (building) redraw, once;
+      - the unchanged redraw, as the median of 20.
+
+      It prints both with `std::cout` and asserts `curvesOverlayRebuildCount()` does not change on unchanged redraws. The first bound is generous (unchanged redraw median ≤ 200 ms) and catches only pathologies; P2.T3 tightens it.
+  - verify: `RotoOverlayDrawSpeed_Test` passes, and its printed medians go into `## Decisions`. `RotoCurvesOverlayCache_Test` and `NodeOverlayRenderer_Test` still pass. A short local `tools/bench/gui/run.sh --xvfb --preset overlay-warp --overlay-warp none --overlay-warp-shapes 500` writes the new fields to its jsonl.
+  - size: M
+
+- [ ] M766.P1.T2 — Profile the 500-shape redraw and record the breakdown
+  - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`) in the plan worktree; no code
+  - approach:
+    - Run `tools/bench/gui/profile_ops.sh --ops overlay_warp` in natron-dev against a local release build. Use `ROTO_BENCH_OVERLAY_WARP=none ROTO_BENCH_OVERLAY_WARP_SHAPES=500`, and `--host` with `eu-stack` if the container sampler cannot attach (`-u root --privileged`). llvmpipe inflates GL time, so read the GL share from P1.T1's `renderer_ms` and `lists` fields rather than wall clock.
+    - Record the split of one 500-shape redraw between:
+      - (a) the signature walk in `drawCurvesOverlay`/`appendCurveItemSignature`, including `Bezier::getOverlayPolygons` (`Engine/Bezier.cpp` ~3760) validation, knob reads and `getCurvesByRenderOrder()`;
+      - (b) per-list GL setup in `NodeOverlayRenderer::draw`;
+      - (c) draw calls;
+      - (d) anything else in `ViewerTab::drawOverlays` (`Gui/ViewerTab20.cpp` ~94) or `ViewerGL::drawOverlay` (~763).
+    - Say whether selecting a shape remaps or rebuilds every shape on the plain redraw path. If it does not, add an inbox item for it rather than fixing it here.
+    - Mark which of P2.T1 and P2.T2 apply. A task whose share is under 10% of the redraw is struck with the reason.
+  - verify: `## Decisions` has a dated entry with the a–d breakdown in ms and %, the profile output path, the selection-remap finding, and the P2 tasks kept.
+  - size: M
+
+## Phase 766.2: Faster redraw
+
+- [ ] M766.P2.T1 — One GL state setup per run of draw lists
+  - files: `Engine/OverlaySupport.h`, `Gui/ViewerGL.{h,cpp}`, `Gui/ViewerGLPrivate.h`, `Gui/NodeOverlayRenderer.{h,cpp}`, `Engine/RotoCurveInteract.cpp`, `Tests/NodeOverlayRenderer_Test.cpp`
+  - approach:
+    - **Batch API.** Add `OverlaySupport::beginDrawListBatch()` / `endDrawListBatch()` (virtual, no-op by default). They promise that between the two calls the caller issues only `drawOverlayDrawList` calls, with no raw GL. `RotoCurveInteract::drawCurvesOverlay` (~3821) brackets its run loop and the extras list with them.
+    - **ViewerGL.** `ViewerGL` implements the batch: at begin it queries the projection, viewport size, pixel scale and screen pixel ratio once and pushes the attribute and client-attribute state and the common enables. At end it pops them.
+    - **NodeOverlayRenderer.** It gets a `draw(list, state, viewport, const PassState* pass)` overload. With a pass, it skips its own `glGetDoublev` (~254), `glPushAttrib`/`glPushClientAttrib` (~259) and the common enables, and uses the pass's values. Each list still draws its shadow pass then its colour pass, and per-batch point and line widths and smoothing are still set per batch. Without a pass (other overlays, OFX, HostOverlay), behaviour is unchanged.
+    - **Mapped path.** The mapped path in `ViewerGL::drawOverlayDrawList` keeps its per-list `glPushMatrix`/`glLoadMatrixd` of the mapping modelview inside the batch. `setOverlayMapping`'s queries (~4652–4656) are once per node already.
+    - **Probe.** Expose a test counter of renderer state setups.
+  - verify: new `NodeOverlayRendererTest` cases (offscreen context, as the fixture does) check that:
+    - 500 lists drawn inside one batch make exactly 1 state setup, and 500 without a batch make 500;
+    - three overlapping lists with shadows, drawn into an FBO with and without a batch, read back identical RGBA bytes.
+
+    `RotoCurvesOverlayCache_Test` and `m434_overlay_cache.py` stay green.
+  - size: L
+
+- [ ] M766.P2.T2 — Cheaper per-redraw walk over unchanged shapes
+  - files: `Engine/RotoCurveInteract.{h,cpp}`, `Engine/Bezier.{h,cpp}` (only if `getOverlayPolygons` validation dominates), `Tests/RotoCurvesOverlayCache_Test.cpp`, `Tests/RotoOverlayDrawSpeed_Test.cpp`
+  - approach:
+    - Remove the top CPU items P1.T2 names in the signature walk, keeping the per-run signature semantics that `RotoCurvesOverlayCache_Test` pins.
+    - Candidates seen in the code:
+      - `getCurvesByRenderOrder()` copying a `std::list` every redraw;
+      - per-shape `dynamic_cast`s;
+      - knob reads that are constant for the redraw (`isFeatherVisible`, `selectedTool`, pixel-scale terms) being repeated per shape;
+      - `Bezier::getOverlayPolygons` recomputing `getTransformAtTime` and the track-link hash just to validate its cache (~3768–3779);
+      - `isLockedRecursive` / `isGloballyActivated` walking parent layers per shape.
+    - Any cache must stay correct for points that move without a Roto knob change: track links, expressions and time changes. Never key a skip on "no Roto knob changed".
+  - verify:
+    - A new `RotoCurvesOverlayCacheTest.TrackLinkedPointMoveRebuildsItsList` checks that moving the linked track redraws the shape's list with the new point position.
+    - The existing cache tests pass.
+    - `RotoOverlayDrawSpeed_Test`'s unchanged-redraw median drops by at least the share P1.T2 attributed to (a), within 20%. Record before and after.
+  - size: L
+
+- [ ] M766.P2.T3 — Tighten the headless bound and add the GUI draw check
+  - files: `Tests/RotoOverlayDrawSpeed_Test.cpp`, new `Tests/gui/m766_roto_overlay_draw.py`
+  - approach:
+    - **Headless bound.** Set the unchanged-redraw bound to 3× the post-P2 dev-host median, rounded up to whole ms. Generous for CI runners, but it catches a return of the per-shape costs.
+    - **GUI script.** Follow `Tests/gui/m434_overlay_cache.py`. Read → Roto with:
+      - a closed shape with feather,
+      - an open curve,
+      - a selected shape with its control points and tangents showing,
+      - a shape whose feather bar is hovered, by synthesised mouse move,
+      - 500 extra small squares for load.
+
+      The script checks the steady-redraw `natronOverlayUploads` counter as m434 does.
+    - **Screenshots and comparison.** It grabs the viewer at 1920x1080. When `M766_REFERENCE_DIR` is set, it compares each grab with the same-named PNG there (QImage, PySide6) and fails on any differing pixel. A second run with `QT_SCALE_FACTOR=2` covers HiDPI.
+    - **Reference run.** Record references by running the script on the F25 tip before M766 (`M766_REFERENCE_DIR` unset; it writes the PNGs to `NATRON_GUI_TEST_OUT`).
+  - verify: under Xvfb, the script on the base build writes the references. On the M766 build with `M766_REFERENCE_DIR` set, it passes at scale 1 and 2 with 0 differing pixels. The screenshots are sent to the user.
+  - size: M
+
+## Phase 766.3: Bench
+
+- [ ] M766.P3.T1 — Before/after GUI bench in one sitting
+  - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`); results under `.local/vast/runs/`
+  - approach:
+    - **AppImages.** Get two release AppImages: the base (F25 tip without M766, from its last gate run with `--appimage`) and M766's gate AppImage.
+    - **Runs.** On one cloud GPU VM (cloud-gpu skill, one VM at a time), run in one command:
+      - `tools/bench/gui/run.sh --host --preset overlay-warp --overlay-warp none,lens,all --overlay-warp-shapes 100,500`;
+      - `tools/bench/gui/run.sh --host --preset overlay`.
+
+      Run both for each AppImage, back to back. Wait on each run's `.done` marker. Keep the whole sitting within about 30 minutes by trimming reps or chains, never by dropping the none/500 case.
+    - **Results.** Compare with `tools/bench/gui/compare.py`. Record against the Decisions targets:
+      - p95 cached redraw, stalls, `lists`, `renderer_ms` and `uploads` per section;
+      - the warped catch-up times at 500 shapes.
+
+      Any target missed goes to the user with the numbers.
+  - verify: `## Decisions` has a dated entry with both runs' paths, a before/after table for none/100, none/500, lens/500, all/500 and `overlay_draw`, and each target marked met or missed.
+  - size: M
+
+**Verification gate:** a remote release build of the F25 lane is green, with these ctest tests passing: `RotoOverlayDrawSpeed_Test`, `RotoCurvesOverlayCache_Test` (including `TrackLinkedPointMoveRebuildsItsList`), `NodeOverlayRenderer_Test` (the batch setup-count and pixel-identity cases), `OverlayPointMap_Test` and `OverlayPath_Test`, plus the full suite. The remote gate with `--gui` runs `m766_roto_overlay_draw.py` (0 differing pixels against the base references, scale 1 and 2), `m434_overlay_cache.py` and `m435_overlays_through_warps.py` green. P3.T1's sitting shows that the Decisions targets are met (or the user accepts the revised numbers), and the user approves the screenshots.

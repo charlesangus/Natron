@@ -21,7 +21,7 @@ Code: the file dialog's hidden preview viewer (`Gui/SequenceFileDialog.h`: `crea
 
 ## Phase 686.1: Rendered thumbnails
 
-- [ ] M686.P1.T1 — Render and cache take thumbnails in the background
+- [x] M686.P1.T1 — Render and cache take thumbnails in the background
   - files: Engine/Photo/PhotoThumbnailRenderer.h, Engine/Photo/PhotoThumbnailRenderer.cpp (new), Engine/CMakeLists.txt, Gui/PhotoLibraryModel.cpp, Tests/PhotoThumbnailRenderer_Test.cpp (new)
   - approach: A queue that loads a take file into a separate in-process project instance, finds the thumbnail output (Edge cases), renders it once at 512 px long edge with abort support, stores the result in `thumbnails` under the take file's hash, and notifies the model. One render at a time at low priority; it pauses while the user's viewer is rendering and cancels quickly when the catalog closes. Takes saved by M684 invalidate their key.
   - verify: gtest: a take with a Grade that halves exposure renders a thumbnail darker than the embedded one; re-saving the take re-renders; an unchanged take is not re-rendered across catalog reopen.
@@ -29,12 +29,12 @@ Code: the file dialog's hidden preview viewer (`Gui/SequenceFileDialog.h`: `crea
 
 ## Phase 686.2: Loupe and compare
 
-- [ ] M686.P2.T1 — Show the selected tile in the main Viewer
+- [x] M686.P2.T1 — Show the selected tile in the main Viewer
   - files: Gui/PhotoLibraryPanel.cpp, Gui/PhotoLoupe.h, Gui/PhotoLoupe.cpp (new), Gui/ViewerTab.h, Gui/ViewerTab.cpp only if a hook is missing
   - approach: Keep one hidden preview container (like SequenceFileDialog's preview node) that the active Viewer is temporarily attached to: for an image without takes, a Read on the file; for a take, its graph imported into a hidden group and its thumbnail output connected. Selection changes swap the container's content; Esc or clearing the selection restores the Viewer's previous inputs. Arrow keys in the panel step through images while the loupe is shown.
   - verify: GUI script under Xvfb: select a tile → the Viewer shows the image at its full size; Esc → the Viewer shows the project's previous input; the project's node list is unchanged throughout.
   - size: L
-- [ ] M686.P2.T2 — Compare two tiles with the A/B wipe
+- [x] M686.P2.T2 — Compare two tiles with the A/B wipe
   - files: Gui/PhotoLoupe.cpp, Gui/PhotoLibraryPanel.cpp
   - approach: With exactly two tiles selected, fill two preview containers and set them as the Viewer's A and B with the wipe on; a third selection returns to single loupe.
   - verify: GUI script: select two tiles → Viewer A and B inputs are the two containers and wipe is enabled.
@@ -46,3 +46,4 @@ Code: the file dialog's hidden preview viewer (`Gui/SequenceFileDialog.h`: `crea
 
 - 2026-11-30 — Embedded previews until edited, then rendered; loupe and compare drive the main Viewer (user).
 - 2026-12-04 — Take thumbnails render in a hidden NatronRenderer child process, not in-process: loading and tearing down a take must run on the GUI thread and stalled it up to 1.9 s. The child starts only when thumbnails are queued and exits when idle or when the catalog closes; the Library costs no resources or performance unless it is in use (user).
+- 2026-12-04 — All tasks done at 4ce2f29449; gate g8 green (run 47448489877): ctest, photo_library_loupe.py 75/75, photo_library_thumbnail_responsiveness.py 420/420 (66 thumbnails rendered during an 8 s scroll, worst frame 20 ms, p95 15.6 ms), panel 46/46, culling 40/40. The Library docks in the node graph's pane so the loupe's Viewer stays visible; the loupe's Read draws black outside the image.

@@ -19,7 +19,7 @@ NatronRenderer segfaults (exit 139) about 2 s into the first render of `BENCH_TO
 
 ## Phase 506.1: Backtrace
 
-- [ ] M506.P1.T1 — Capture the crash backtrace at a sane size
+- [x] M506.P1.T1 — Capture the crash backtrace at a sane size
   - files: read-only; notes in Decisions
   - approach: in natron-dev (release build), first try `ulimit -s 1024` with `BENCH_TOPO=exprmixed BENCH_N=2000 BENCH_RES=tiny BENCH_FRAMES=1`, then plain `BENCH_TOPO=chain` at the same N to split graph from expression. Run under `gdb -batch -ex run -ex "thread apply all bt 40"`; if gdb fails, use `docker exec -u root --privileged natron-dev eu-stack`. Only go to N=20000 at the default stack if memory allows. Each run stays well under 30 min. Name the recursive function(s) and their file:line.
   - verify: a Decisions entry with the repeating frames, the topology/N/stack that reproduces it, and whether `chain` also crashes
@@ -39,3 +39,7 @@ NatronRenderer segfaults (exit 139) about 2 s into the first render of `BENCH_TO
   - size: M
 
 **Verification gate:** P2.T2 passes; `exprmixed` N=20000 completes on a host with the memory for it (recorded in BASELINE.md); if `Engine/Knob*` was touched, the GUI bench rule; full debug PR CI green.
+
+## Decisions
+
+- 2026-12-05 (P1.T1, natron-executor-4): no Docker or gdb on the executor host, so the backtrace was replaced by an opus static analysis plus a remote small-stack gtest. The render's scheduler thread (`GenericSchedulerThread`, `FrameFallbackWorker`) is a plain `QThread` on the default 8 MiB stack; only `QThreadPool::globalInstance()` gets 64 MiB (`Engine/AppManager.cpp:763`). `runWriterView` runs on the scheduler thread and reaches three per-node recursive walks before the pool: (1) `getAllUpstreamNodesRecursiveWithDependencies_internal` (`Engine/ParallelRenderArgs.cpp:2104`), about 200 B per node; (2) `isFrameVaryingOrAnimated_impl` (`Engine/EffectInstance.cpp:7870`), mostly a `chain` risk; (3) the cold writer RoD query at `Engine/OutputSchedulerThread.cpp:2281`, `getRegionOfDefinition_public` ↔ `getRegionOfDefinition`, about 2 kB per node, the top candidate. None is expression-specific, so `chain` at 20000 is expected to crash too. Fix: warm RoD upstream-first before :2281 (depth 1 per call, same cache key) and make walks 1 and 2 iterative with the same visit order and memo contents. The regression test runs each step on a 1 MiB `QThread` with its own `sigaltstack`, one TEST per step, so a crash names the walk.

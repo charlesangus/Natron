@@ -19,7 +19,7 @@
 
 ## Phase 507.1: Design and audit
 
-- [ ] M507.P1.T1 — Choose the reference and list every hot-path raw holder read
+- [x] M507.P1.T1 — Choose the reference and list every hot-path raw holder read
   - files: read-only: `Engine/Knob.cpp`, `Engine/KnobImpl.h`, `Engine/KnobTypes.cpp`, `Engine/EffectInstance.cpp` (:244–270), `Engine/Node.cpp`
   - approach: consultant compares (a) a `std::weak_ptr<EffectInstance>` on `KnobHelperPrivate`, set at attach and cleared by `detachKnobs`, against (b) an atomic shared-state token. Judge the cost of `lock()` per value read and the races with detach. Classify each `getHolder()`/`holder.load` site as hot or cold, and cross-node or own-effect.
   - verify: a Decisions entry with the chosen mechanism and the site list
@@ -44,3 +44,7 @@
   - size: M
 
 **Verification gate:** `ctest -R ProjectResetListeners` 20/20 under `--repeat-test`; GUI bench rule (`Engine/Knob*`) recorded in Decisions; full debug PR CI green.
+
+## Decisions
+
+- 2026-12-05 (P1.T1, natron-executor-4, opus consultant): set-once `std::weak_ptr<KnobHolder> holderLifetime` (+ `bool holderLifetimeSet`) on `KnobHelperPrivate`, never cleared, written before the knob is published (constructor when `weak_from_this()` is live, `addKnob`/`insertKnob` before the holder CAS, and an `EffectInstance::adoptKnobLifetimes()` backfill right after the effect gets its shared_ptr at `NodeMain.cpp` built-in/OFX and `Node::setEffect`). Reads: `pinHolder()` = acquire-load holder; lock the weak_ptr and return the pin if it matches; empty if expired; raw `{h, null}` if never set (Project, Settings, PythonPanels); mutex `EffectInstance::lockHolder` fallback if it names a different holder. `std::atomic<std::weak_ptr>` rejected: not lock-free in libstdc++. Shared-state token rejected: duplicates `enable_shared_from_this`. TrackMarker is not app-lifetime, so it gets the reference too (the plan's assumption was wrong). Hot cross-node sites to migrate: `getCurrentTime`, `getCurrentView`, `randomSeed`, `settleHolderHash`, `getExpressionContextKey`, `getDriverValue`, `getDimensionContentHashRecursive`, `appendHashedMetadataSources`, `invalidateContentHash` listener walk, `KnobDouble` normalize/denormalize, `KnobFile` resolved-path getters; plus cheap migrations of `shouldUseGuiCurve`, `addMetadataDependency`, `expressionReadClosesMetadataCycle`, `getAllExpressionDependenciesRecursive`, `endExpressionEvaluation`, `computeExpressionTimeIndependence`, and every existing `_imp->lockHolder()` caller. Cold own-effect edit/link/setup sites stay raw. `getMetadataDependencies` never reads the holder.

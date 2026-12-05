@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fails when the Slang or glslang release baked into tools/ci/local/Dockerfile
-# differs from the one its cmake/Fetch*.cmake pins, so the local image and CI
-# never build against different shader toolchains. Reads files only; no
+# differs from the one its cmake/Fetch*.cmake pins, or the mold release differs
+# from the one tools/ci/local/measure-link-memory.sh downloads, so the local
+# image and CI never build against different toolchains. Reads files only; no
 # network access.
 #
 # Usage: check-image-pins.sh [repo-root]
@@ -40,5 +41,18 @@ for name in NATRON_SLANG_VERSION NATRON_SLANG_SHA256; do
 done
 for name in NATRON_GLSLANG_VERSION NATRON_GLSLANG_SHA256; do
     check_pin FetchGlslang.cmake "$name"
+done
+
+measure_script="${root}/tools/ci/local/measure-link-memory.sh"
+for pair in MOLD_VERSION:NATRON_MOLD_VERSION MOLD_SHA256:NATRON_MOLD_SHA256; do
+    want="$(sed -n "s/^${pair%%:*}=\(.*\)$/\1/p" "$measure_script" | head -n 1)"
+    have="$(docker_value "${pair##*:}")"
+    if [ -z "$want" ] || [ -z "$have" ]; then
+        echo "check-image-pins: could not read ${pair##*:} (measure-link-memory.sh='${want}', Dockerfile='${have}')" >&2
+        status=1
+    elif [ "$want" != "$have" ]; then
+        echo "check-image-pins: ${pair##*:} differs: tools/ci/local/measure-link-memory.sh='${want}' tools/ci/local/Dockerfile='${have}'" >&2
+        status=1
+    fi
 done
 exit "$status"

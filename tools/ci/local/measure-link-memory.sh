@@ -14,12 +14,20 @@
 #                        link can still be measured.
 #   --out <dir>       -> where link-memory.md, the per-link logs in logs/ and the
 #                        downloaded linkers in tools/ go (default build/link-memory).
-#   --split-dwarf     -> also build a second, full debug tree with -gsplit-dwarf
-#                        (through build.sh, ccache off) and measure its Tests link
-#                        the same way, with --gdb-index for lld and mold. This
-#                        doubles the run time and the disk the build trees use.
+#   --split-dwarf     -> also build a full debug tree with -gsplit-dwarf and the
+#                        low-memory option OFF (through build.sh, ccache off) and
+#                        measure its Tests link the same way, with --gdb-index for
+#                        lld and mold. This adds a full build and the disk its
+#                        tree uses.
 #
-# Options measured: GNU ld as configured; -Wl,--no-keep-memory; that plus
+# The "-g" rows need objects with plain -g DWARF and a plain GNU ld link line, which
+# a tree configured with NATRON_DEBUG_LINK_LOW_MEMORY=ON (the default) is not. When
+# --build-dir was configured that way, the "-g" baseline is therefore built in its own
+# scratch tree (build.sh debug with the option OFF, ccache off), and --build-dir itself
+# is measured as a single "as configured" row, labelled with the linker CMake chose.
+# A --build-dir configured with the option OFF is used as the baseline directly.
+#
+# Options measured on the baseline tree: GNU ld; -Wl,--no-keep-memory; that plus
 # -Wl,--reduce-memory-overheads; -fuse-ld=lld; -fuse-ld=mold. lld and mold come
 # from PATH when present, otherwise pinned release binaries are downloaded into
 # <out>/tools (dnf cannot reach a repository from natron-dev, github.com can).
@@ -173,8 +181,12 @@ link_overlap() {
         }' "${log}"
 }
 
+cache_value() {
+    sed -n "s/^$2:[A-Z]*=//p" "$1/CMakeCache.txt" 2>/dev/null | head -1 || true
+}
+
 link_pool_depth() {
-    sed -n 's/^NATRON_LINK_JOBS:[A-Z]*=//p' "$1/CMakeCache.txt" 2>/dev/null || true
+    cache_value "$1" NATRON_LINK_JOBS
 }
 
 linker_version() {
@@ -256,25 +268,47 @@ measure_tree() {
     measure "${dir}" "${tree}" "mold${gdb_index:+ --gdb-index}" mold "-fuse-ld=mold -Wl,--no-fork ${gdb_index}"
 }
 
+# Build a full debug tree through build.sh with the given cmake args and print its directory.
+# ccache off: these objects would evict the normal debug entries from a size-capped cache.
+# A failed build here is usually its own Tests link running out of memory, which is
+# what gets measured next, so it does not stop the script.
+build_scratch_tree() {
+    local -a bs_args=() args=("$@")
+    local arg hash
+    for arg in "${args[@]}"; do
+        bs_args+=(--cmake-arg "${arg}")
+    done
+    # build.sh names an extra-argument tree after this hash of its arguments.
+    hash="$(printf '%s\n' "${args[@]}" | sha256sum | cut -c1-8)"
+    CCACHE_DISABLE=1 GITHUB_OUTPUT=/dev/null "${REPO_ROOT}/tools/ci/local/build.sh" debug --no-ccache-stats "${bs_args[@]}" >&2 \
+        || echo "measure-link-memory.sh: the build of the ${args[*]} tree failed; measuring its Tests link anyway" >&2
+    echo "${REPO_ROOT}/build/debug-${hash}"
+}
+
 OVERLAP="$(link_overlap "${BUILD_DIR}")"
 POOL="$(link_pool_depth "${BUILD_DIR}")"
-measure_tree "${BUILD_DIR}" "-g" ""
+LOW_MEMORY="$(cache_value "${BUILD_DIR}" NATRON_DEBUG_LINK_LOW_MEMORY)"
+
+BASELINE_DIR="${BUILD_DIR}"
+if [[ "${LOW_MEMORY}" == "ON" ]]; then
+    BASELINE_DIR="$(build_scratch_tree -DNATRON_DEBUG_LINK_LOW_MEMORY=OFF)"
+fi
+measure_tree "${BASELINE_DIR}" "-g" "" || true
+
+if [[ "${LOW_MEMORY}" == "ON" ]]; then
+    CONFIGURED_LINKER="$(cache_value "${BUILD_DIR}" NATRON_DEBUG_LINKER)"
+    case "${CONFIGURED_LINKER}" in
+        mold) CONFIGURED_KIND=mold ;;
+        lld)  CONFIGURED_KIND=lld ;;
+        *)    CONFIGURED_KIND=ld ;;
+    esac
+    prepare_inputs "${BUILD_DIR}" || echo "measure-link-memory.sh: some Tests inputs in ${BUILD_DIR} failed to build" >&2
+    measure "${BUILD_DIR}" "as configured (-gsplit-dwarf)" "${CONFIGURED_LINKER:-unknown linker} (NATRON_DEBUG_LINK_LOW_MEMORY=ON)" "${CONFIGURED_KIND}" "" || true
+fi
 
 DWO_LINE=""
 if [[ "${SPLIT_DWARF}" -eq 1 ]]; then
-    SPLIT_ARGS=(-DCMAKE_C_FLAGS=-gsplit-dwarf -DCMAKE_CXX_FLAGS=-gsplit-dwarf)
-    # build.sh names an extra-argument tree after this hash of its arguments.
-    SPLIT_HASH="$(printf '%s\n' "${SPLIT_ARGS[@]}" | sha256sum | cut -c1-8)"
-    SPLIT_DIR="${REPO_ROOT}/build/debug-${SPLIT_HASH}"
-    BUILD_SH_ARGS=()
-    for arg in "${SPLIT_ARGS[@]}"; do
-        BUILD_SH_ARGS+=(--cmake-arg "${arg}")
-    done
-    # ccache off: these objects would evict the normal debug entries from a size-capped cache.
-    # A failed build here is usually its own Tests link running out of memory, which is
-    # what gets measured next, so it does not stop the script.
-    CCACHE_DISABLE=1 GITHUB_OUTPUT=/dev/null "${REPO_ROOT}/tools/ci/local/build.sh" debug --no-ccache-stats "${BUILD_SH_ARGS[@]}" \
-        || echo "measure-link-memory.sh: the -gsplit-dwarf build failed; measuring its Tests link anyway" >&2
+    SPLIT_DIR="$(build_scratch_tree -DNATRON_DEBUG_LINK_LOW_MEMORY=OFF -DCMAKE_C_FLAGS=-gsplit-dwarf -DCMAKE_CXX_FLAGS=-gsplit-dwarf)"
     measure_tree "${SPLIT_DIR}" "-gsplit-dwarf" "-Wl,--gdb-index" || true
     DWO_MIB="$(find "${SPLIT_DIR}" -name '*.dwo' -printf '%s\n' | awk '{ s += $1 } END { printf "%d", s / 1048576 }')"
     DWO_LINE="- .dwo files in the -gsplit-dwarf tree: ${DWO_MIB} MiB"

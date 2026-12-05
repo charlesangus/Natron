@@ -103,12 +103,12 @@ on:
         type: boolean
         default: false
       measure_link_memory:
-        description: 'Debug preset only: after the build, re-link Tests under each candidate linker option and upload the peak-memory table (link-memory-debug-<sha>)'
+        description: 'Debug preset only: after the build, re-link Tests under each candidate linker option and upload the peak-memory table (link-memory-debug-<sha>); builds a plain -g baseline tree first, which adds a full build'
         required: false
         type: boolean
         default: false
       measure_split_dwarf:
-        description: 'With measure_link_memory: also build a -gsplit-dwarf debug tree and measure its Tests link (doubles the build time)'
+        description: 'With measure_link_memory: also build a -gsplit-dwarf debug tree and measure its Tests link (adds another full build)'
         required: false
         type: boolean
         default: false

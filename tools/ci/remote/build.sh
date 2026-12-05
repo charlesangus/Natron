@@ -74,12 +74,14 @@
 #                        same one a run without it ships.
 #   --measure-link-memory -> debug only; after the build (even a failed one), re-link
 #                        Tests under GNU ld, --no-keep-memory, --reduce-memory-overheads,
-#                        lld and mold (tools/ci/local/measure-link-memory.sh) and
+#                        lld and mold on a plain -g tree it builds itself with the
+#                        low-memory option off, plus one row for the tree as
+#                        configured (tools/ci/local/measure-link-memory.sh), and
 #                        download the peak-memory table and link logs into
 #                        build/remote/debug/link-memory/. The table is printed at the end.
 #   --measure-split-dwarf -> implies --measure-link-memory; also builds a second,
 #                        -gsplit-dwarf debug tree remotely and measures its Tests
-#                        link, roughly doubling the run time.
+#                        link, adding a full build to the run time.
 #   --no-remote-ccache -> build with the local and actions/cache ccache only,
 #                        without the shared remote ccache storage (the
 #                        CCACHE_REMOTE_STORAGE repo secret).

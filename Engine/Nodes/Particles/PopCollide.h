@@ -29,10 +29,10 @@
 #include "Global/Macros.h"
 
 #include <cstdint>
-#include <map>
+#include <functional>
 #include <memory>
 #include <mutex>
-#include <tuple>
+#include <string>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoSdfCollide.h"
@@ -107,14 +107,18 @@ private:
 
     void updateVisibility();
     GeoParticleIntegratorEnum solverIntegrator() const WARN_UNUSED_RETURN;
+    bool insideSolver() const WARN_UNUSED_RETURN;
+    std::int32_t colliderId() const WARN_UNUSED_RETURN;
     std::shared_ptr<const GeoSdfField> field(const GeoDetail& collider,
                                              double voxelSize,
+                                             const std::function<bool()>& aborted,
                                              std::string* info,
                                              std::string* error);
     std::shared_ptr<const GeoSdfVelocity> velocity(const GeoDetail& collider,
                                                    const GeoDetail* other,
                                                    double secondsToOther,
-                                                   const GeoSdfField& field);
+                                                   const GeoSdfField& field,
+                                                   const std::function<bool()>& aborted);
 
     KnobChoiceWPtr _response;
     KnobDoubleWPtr _restitution;
@@ -125,10 +129,13 @@ private:
     KnobDoubleWPtr _groundNormal;
 
     // Every substep of a frame reads the same collider frames: their fields and velocities are
-    // built once, by content hash and voxel size.
-    std::mutex _cacheMutex;
-    std::map<std::tuple<std::uint64_t, double>, std::shared_ptr<const GeoSdfField>> _fields;
-    std::map<std::tuple<std::uint64_t, std::uint64_t, double, double>, std::shared_ptr<const GeoSdfVelocity>> _velocities;
+    // built once, by content hash and voxel size, however many renders ask for them at a time.
+    struct BuildCaches;
+    std::unique_ptr<BuildCaches> _caches;
+
+    // The note on the particle spacing, worked out at the first substep of a frame.
+    std::mutex _spacingMutex;
+    std::string _spacingNote;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -32,6 +32,7 @@
 #include <QtCore/QString>
 
 #include "Engine/AppInstance.h"
+#include "Engine/Geo/GeoSdfCollide.h"
 #include "Engine/KnobTypes.h"
 
 NATRON_NAMESPACE_ENTER
@@ -101,6 +102,7 @@ ParticleSolverEnd::finishSubstep(const GeoDetailConstPtr& bodyOutput,
 
     try {
         GeoDetailBuilder builder(*bodyOutput);
+        geoSdfCollideEndStep(builder);
         GeoParticles::step(builder, getIntegrator(), dt);
         *result = std::make_shared<const GeoDetail>(builder.finish());
     } catch (const std::exception& e) {

@@ -240,9 +240,65 @@ collideAndStep(GeoDetailBuilder& particles,
     setGravity(particles);
     const bool ok = geoSdfCollide(particles, params, step, result, &error);
     EXPECT_TRUE(ok) << error;
+    geoSdfCollideEndStep(particles);
     GeoParticles::step(particles, step.integrator, (float)step.seconds);
 
     return ok;
+}
+
+// One open quad across x and z in [-1, 1] at height y.
+GeoDetail
+openPlane(double y)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(4);
+    const double corners[4][2] = { { -1., -1. }, { 1., -1. }, { 1., 1. }, { -1., 1. } };
+
+    for (int i = 0; i < 4; ++i) {
+        builder.setPointPosition(first + i, corners[i][0], y, corners[i][1]);
+    }
+    const GeoOffset points[4] = { first, first + 1, first + 2, first + 3 };
+    builder.appendPrimitive(eGeoPrimitivePolygon, std::span<const GeoOffset>(points, 4));
+
+    return builder.finish();
+}
+
+void
+setPointInt(GeoDetailBuilder& builder,
+            const char* name,
+            GeoOffset point,
+            std::int32_t value)
+{
+    GeoAttribute* a = builder.attributeForWriting(eGeoAttribClassPoint, name);
+
+    if (!a) {
+        const GeoAttributeDesc desc { name, eGeoStorageInt32, 1, eGeoTypeInfoNone, false };
+        a = &builder.addAttribute(eGeoAttribClassPoint, desc);
+    }
+    a->set<std::int32_t>((std::size_t)point, value);
+}
+
+// How far a particle starting along the ground plane at 2 units per second slides with
+// friction 0.2 before it stops, at substeps per frame.
+double
+slideDistance(int substeps)
+{
+    GeoSdfCollideParams params;
+    params.response = eGeoSdfCollideResponseSlide;
+    params.friction = 0.2;
+    params.groundPlane = true;
+    GeoDetailBuilder particles;
+    addParticles(particles, { { 0., 1e-4, 0. } }, { { 2., 0., 0. } });
+
+    for (int k = 0; k < 36 * substeps; ++k) {
+        if (!collideAndStep(particles, params, staticStep(std::shared_ptr<const GeoSdfField>(), substeps, k), nullptr)) {
+            return -1.;
+        }
+    }
+    EXPECT_NEAR(0., pointVec(particles.detail(), kGeoParticleAttrVelocity, 0)[0], 1e-6) << substeps << " substeps";
+    EXPECT_NEAR(1e-4, particles.detail().pointPosition(0)[1], 1e-5) << substeps << " substeps";
+
+    return particles.detail().pointPosition(0)[0];
 }
 } // namespace
 
@@ -452,6 +508,7 @@ TEST_F(PopCollideTest, FastParticleDoesNotTunnelThroughThinWall)
     GeoSdfCollideResult result;
 
     ASSERT_TRUE(geoSdfCollide(particles, params, step, &result, &error)) << error;
+    geoSdfCollideEndStep(particles);
     GeoParticles::step(particles, step.integrator, (float)step.seconds);
 
     EXPECT_EQ(1, (int)result.hits);
@@ -560,7 +617,7 @@ TEST_F(PopCollideTest, MovingPlanePushesRestingParticles)
 }
 
 // A box turning about y gives a particle landing on its top the surface's velocity there, with
-// full friction. The collider is known only at whole frames and its points move in straight lines
+// friction high enough to stop all slip. The collider is known only at whole frames and its points move in straight lines
 // between them, so a point at radius r turned by theta over a frame moves along the chord:
 // (R - I) p per frame, (r (cos theta - 1), 0, -r sin theta) for p = (r, 0, 0). That has a
 // centripetal part of r (1 - cos theta) per frame against the radius beside the tangential one.
@@ -578,7 +635,7 @@ TEST_F(PopCollideTest, RotatingBoxFlingsParticlesTangentially)
 
     GeoSdfCollideParams params;
     params.response = eGeoSdfCollideResponseSlide;
-    params.friction = 1.;
+    params.friction = 100.;
     GeoDetailBuilder particles;
     const double radius = 0.5;
     addParticles(particles, { { radius, 0.001, 0. } }, { { 0., -1., 0. } });
@@ -602,6 +659,302 @@ TEST_F(PopCollideTest, RotatingBoxFlingsParticlesTangentially)
     const Vec hitV = pointVec(d, kGeoParticleAttrHitV, 0);
     EXPECT_NEAR(tangential, hitV[2], tolerance);
     EXPECT_NEAR(radial, hitV[0], tolerance);
+}
+
+// An open plane half a voxel off the voxel grid still stops particles from both sides: its shell
+// is a voxel thick each way, so they come to rest about a voxel from the plane on their own side.
+TEST_F(PopCollideTest, OpenPlaneOffTheGridStopsParticlesFromBothSides)
+{
+    const double plane = 0.5 * kVoxel;
+    const std::shared_ptr<const GeoSdfField> field = fieldOf(openPlane(plane));
+    ASSERT_TRUE(field != NULL);
+    EXPECT_TRUE(geoSdfFieldIsUnsigned(*field));
+
+    GeoSdfCollideParams params;
+    params.response = eGeoSdfCollideResponseSlide;
+    GeoDetailBuilder particles;
+    addParticles(particles, { { 0.1, 0.5, 0.1 }, { 0.3, -0.5, -0.2 } }, { { 0., 0., 0. }, { 0., 8., 0. } });
+
+    const int substeps = 4;
+    int hits = 0;
+    double lowestAbove = 1.;
+    double highestBelow = -1.;
+    for (int k = 0; k < 24 * substeps; ++k) {
+        GeoSdfCollideResult result;
+        ASSERT_TRUE(collideAndStep(particles, params, staticStep(field, substeps, k), &result));
+        hits += (int)result.hits;
+        lowestAbove = std::min(lowestAbove, particles.detail().pointPosition(0)[1]);
+        highestBelow = std::max(highestBelow, particles.detail().pointPosition(1)[1]);
+    }
+    EXPECT_GE(hits, 2);
+    EXPECT_GT(lowestAbove, plane);
+    EXPECT_LT(highestBelow, plane);
+    EXPECT_NEAR(plane + kVoxel, particles.detail().pointPosition(0)[1], 0.25 * kVoxel);
+}
+
+// Friction takes the same speed off a sliding particle per second whatever the substeps, so it
+// stops in the same distance: v^2 / (2 friction g) = 1.0204 here. Each step moves the particle at
+// its speed before that step's friction, which overshoots by about half a step's travel, 0.04 at
+// one substep and 0.005 at eight.
+TEST_F(PopCollideTest, FrictionSlideDistanceDoesNotDependOnSubsteps)
+{
+    const double expected = 4. / (2. * 0.2 * -kGravity);
+    const double one = slideDistance(1);
+    const double eight = slideDistance(8);
+
+    EXPECT_NEAR(expected, eight, 0.02);
+    EXPECT_NEAR(eight, one, 0.05);
+}
+
+// Two colliders in one substep: the hits of the first survive the second, and the second sees the
+// particle where the step really starts, not where the first moved P for the integrator.
+TEST_F(PopCollideTest, ChainedCollidersKeepEachOthersHits)
+{
+    const std::shared_ptr<const GeoSdfField> floor = fieldOf(box({ -1., -1., -1. }, { 1., 0., 1. }));
+    ASSERT_TRUE(floor != NULL);
+
+    GeoSdfCollideParams first;
+    first.colliderId = 1;
+    GeoSdfCollideParams ground;
+    ground.colliderId = 2;
+    ground.groundPlane = true;
+    ground.groundOrigin = { 0., -0.1, 0. };
+    const GeoSdfCollideStep fieldStep = staticStep(floor, 1, 0);
+    const GeoSdfCollideStep groundStep = staticStep(std::shared_ptr<const GeoSdfField>(), 1, 0);
+
+    // The first particle bounces off the floor so fast that the P written for the integrator lies
+    // below the ground plane; the second misses the floor and falls through the ground plane.
+    GeoDetailBuilder particles;
+    addParticles(particles, { { 0.1, 0.5, 0.1 }, { 5., -0.05, 0. } }, { { 0., -24., 0. }, { 0., -2., 0. } });
+    GeoDetailBuilder alone;
+    addParticles(alone, { { 0.1, 0.5, 0.1 } }, { { 0., -24., 0. } });
+    std::string error;
+
+    setGravity(particles);
+    GeoSdfCollideResult fieldResult;
+    ASSERT_TRUE(geoSdfCollide(particles, first, fieldStep, &fieldResult, &error)) << error;
+    GeoSdfCollideResult groundResult;
+    ASSERT_TRUE(geoSdfCollide(particles, ground, groundStep, &groundResult, &error)) << error;
+    EXPECT_EQ(1, (int)fieldResult.hits);
+    EXPECT_EQ(1, (int)groundResult.hits);
+    const GeoDetail& d = particles.detail();
+    EXPECT_EQ(1, pointInt(d, kGeoParticleAttrHitNum, 0));
+    EXPECT_NEAR(0., pointVec(d, kGeoParticleAttrHitPos, 0)[1], 0.1 * kVoxel);
+    EXPECT_EQ(1, pointInt(d, kGeoParticleAttrHitNum, 1));
+    EXPECT_NEAR(-0.1, pointVec(d, kGeoParticleAttrHitPos, 1)[1], 1e-3);
+    geoSdfCollideEndStep(particles);
+    EXPECT_TRUE(particles.detail().findAttribute(eGeoAttribClassPoint, kGeoParticleAttrCollideShift) == NULL);
+    GeoParticles::step(particles, fieldStep.integrator, (float)fieldStep.seconds);
+
+    ASSERT_TRUE(collideAndStep(alone, first, fieldStep, nullptr));
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(alone.detail().pointPosition(0)[c], particles.detail().pointPosition(0)[c], 1e-5) << "axis " << c;
+    }
+    EXPECT_GT(particles.detail().pointPosition(1)[1], -0.1);
+
+    // The next substep's first collider clears the hits; neither particle hits again yet.
+    const GeoSdfCollideStep nextField = staticStep(floor, 1, 1);
+    const GeoSdfCollideStep nextGround = staticStep(std::shared_ptr<const GeoSdfField>(), 1, 1);
+    setGravity(particles);
+    ASSERT_TRUE(geoSdfCollide(particles, first, nextField, &fieldResult, &error)) << error;
+    ASSERT_TRUE(geoSdfCollide(particles, ground, nextGround, &groundResult, &error)) << error;
+    EXPECT_EQ(0, (int)fieldResult.hits);
+    EXPECT_EQ(0, (int)groundResult.hits);
+    EXPECT_EQ(0, pointInt(particles.detail(), kGeoParticleAttrHitNum, 0));
+    EXPECT_EQ(0, pointInt(particles.detail(), kGeoParticleAttrHitNum, 1));
+}
+
+// A particle stuck to one collider is left alone by another; one stuck with no collider recorded
+// is taken over by the next that sees it.
+TEST_F(PopCollideTest, StuckParticleBelongsToItsCollider)
+{
+    GeoSdfCollideParams params;
+    params.response = eGeoSdfCollideResponseStick;
+    params.colliderId = 2;
+    params.groundPlane = true;
+    params.groundOrigin = { 0., -0.1, 0. };
+    GeoDetailBuilder particles;
+    addParticles(particles, { { 5., 0.3, 0. }, { 6., 0.3, 0. } }, { { 1., 0., 0. }, { 1., 0., 0. } });
+    setPointInt(particles, kGeoParticleAttrStuck, 0, 1);
+    setPointInt(particles, kGeoParticleAttrStuck, 1, 1);
+    setPointInt(particles, kGeoParticleAttrStuckId, 0, 1);
+    setPointInt(particles, kGeoParticleAttrStuckId, 1, 0);
+    GeoSdfCollideResult result;
+
+    ASSERT_TRUE(collideAndStep(particles, params, staticStep(std::shared_ptr<const GeoSdfField>(), 1, 0), &result));
+    EXPECT_EQ(1, (int)result.stuck);
+    const GeoDetail& d = particles.detail();
+    // Left to the integrator: gravity and its own velocity move it.
+    EXPECT_NEAR(5. + 1. / kFps, d.pointPosition(0)[0], 1e-5);
+    EXPECT_NEAR(0.3 + kGravity / (kFps * kFps), d.pointPosition(0)[1], 1e-5);
+    EXPECT_EQ(1, pointInt(d, kGeoParticleAttrStuckId, 0));
+    // Taken over: it moves with the ground, which stands still.
+    EXPECT_NEAR(6., d.pointPosition(1)[0], 1e-5);
+    EXPECT_NEAR(0.3, d.pointPosition(1)[1], 1e-5);
+    EXPECT_EQ(2, pointInt(d, kGeoParticleAttrStuckId, 1));
+}
+
+// Stick holds a particle on a wall against gravity; clearing stuck lets it fall along the wall.
+TEST_F(PopCollideTest, ClearingStuckReleasesTheParticle)
+{
+    const std::shared_ptr<const GeoSdfField> wall = fieldOf(box({ 0., -1., -1. }, { 0.2, 1., 1. }));
+    ASSERT_TRUE(wall != NULL);
+
+    GeoSdfCollideParams params;
+    params.response = eGeoSdfCollideResponseStick;
+    params.colliderId = 7;
+    GeoDetailBuilder particles;
+    addParticles(particles, { { -0.2, 0., 0.1 } }, { { 10., 0., 0. } });
+
+    const int substeps = 4;
+    int k = 0;
+    for (; k < 4; ++k) {
+        ASSERT_TRUE(collideAndStep(particles, params, staticStep(wall, substeps, k), nullptr));
+    }
+    ASSERT_EQ(1, pointInt(particles.detail(), kGeoParticleAttrStuck, 0));
+    EXPECT_EQ(7, pointInt(particles.detail(), kGeoParticleAttrStuckId, 0));
+    const Vec held = particles.detail().pointPosition(0);
+    EXPECT_NEAR(0., held[0], 0.1 * kVoxel);
+    for (; k < 8; ++k) {
+        ASSERT_TRUE(collideAndStep(particles, params, staticStep(wall, substeps, k), nullptr));
+    }
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(held[c], particles.detail().pointPosition(0)[c], 1e-5) << "axis " << c;
+    }
+
+    setPointInt(particles, kGeoParticleAttrStuck, 0, 0);
+    int hits = 0;
+    for (const int last = k + 6 * substeps; k < last; ++k) {
+        GeoSdfCollideResult result;
+        ASSERT_TRUE(collideAndStep(particles, params, staticStep(wall, substeps, k), &result));
+        hits += (int)result.hits;
+    }
+    EXPECT_EQ(0, hits);
+    EXPECT_EQ(0, pointInt(particles.detail(), kGeoParticleAttrStuck, 0));
+    // A quarter of a second of free fall.
+    EXPECT_LT(particles.detail().pointPosition(0)[1], held[1] - 0.25);
+    EXPECT_NEAR(held[0], particles.detail().pointPosition(0)[0], 1e-4);
+}
+
+// A particle that starts a voxel inside a collider is pushed out through the nearest surface.
+TEST_F(PopCollideTest, ParticleStartingInsideIsPushedOut)
+{
+    const std::shared_ptr<const GeoSdfField> floor = fieldOf(box({ -1., -1., -1. }, { 1., 0., 1. }));
+    ASSERT_TRUE(floor != NULL);
+
+    GeoSdfCollideParams params;
+    GeoDetailBuilder particles;
+    addParticles(particles, { { 0.2, -kVoxel, 0.1 } }, { { 0., 0., 0. } });
+    GeoSdfCollideResult result;
+
+    ASSERT_TRUE(collideAndStep(particles, params, staticStep(floor, 1, 0), &result));
+    EXPECT_EQ(1, (int)result.hits);
+    const Vec p = particles.detail().pointPosition(0);
+    EXPECT_GE(p[1], 0.);
+    EXPECT_LT(p[1], 0.1 * kVoxel);
+    EXPECT_NEAR(0.2, p[0], 1e-4);
+    EXPECT_NEAR(1., pointVec(particles.detail(), kGeoParticleAttrHitN, 0)[1], 1e-3);
+}
+
+// Geometry with no polygons gives no field and says why.
+TEST_F(PopCollideTest, PointsOnlyColliderGivesNoFieldAndSaysWhy)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset point = builder.appendPoints(1);
+    builder.setPointPosition(point, 0., 0., 0.);
+    const GeoDetail points = builder.finish();
+    std::string info;
+    std::string error;
+
+    EXPECT_TRUE(geoBuildSdfField(points, kVoxel, &info, &error) == NULL);
+    EXPECT_TRUE(error.empty()) << error;
+    EXPECT_NE(std::string::npos, info.find("nothing to collide with")) << info;
+}
+
+// Inside a solver, a particle falling onto a box whose top rises at 1.2 units per second rides
+// it up at that speed.
+TEST_F(PopCollideTest, SolverParticleRidesRisingCollisionGeometry)
+{
+    NodePtr cube = add(PLUGINID_NATRON_GEOPRIMITIVE);
+    ASSERT_TRUE(cube != NULL);
+    setChoice(cube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
+    NodePtr point = wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); } @P.x = 0.1; @P.y = 0.5; @P.z = 0.1;");
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
+    ASSERT_TRUE(point != NULL);
+    ASSERT_TRUE(begin != NULL);
+    connectNodes(point, begin, 0, true);
+    setChoice(begin, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
+    NodePtr forces = wrangle(begin, "v@force = {0, -9.8, 0};");
+    NodePtr collide = add(PLUGINID_NATRON_POPCOLLIDE);
+    NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
+    ASSERT_TRUE(forces != NULL);
+    ASSERT_TRUE(collide != NULL);
+    ASSERT_TRUE(end != NULL);
+    connectNodes(forces, collide, 0, true);
+    connectNodes(collide, end, 0, true);
+    setInt(end, kGeoSolverEndParamSubsteps, 4);
+
+    // The unit cube stretched to four units across, its top at 0.05 (frame - 1).
+    NodePtr collisionCube = add(PLUGINID_NATRON_GEOPRIMITIVE);
+    ASSERT_TRUE(collisionCube != NULL);
+    setChoice(collisionCube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
+    NodePtr rising = wrangle(collisionCube, "@P.x = 4.0 * @P.x; @P.z = 4.0 * @P.z; @P.y = 0.05 * (@Frame - 1.0) + 2.0 * (@P.y - 0.5);");
+    ASSERT_TRUE(rising != NULL);
+    connectNodes(rising, collide, 1, true);
+    setChoice(collide, kPopCollideParamResponse, (int)eGeoSdfCollideResponseSlide);
+    const double voxel = 0.1;
+    setDouble(collide, kPopCollideParamVoxelSize, voxel, 0);
+
+    const double frame = kStartFrame + 29.;
+    const GeoDetailConstPtr result = pull(end, frame);
+    ASSERT_TRUE(result != NULL);
+    ASSERT_EQ(1, (int)result->pointCount());
+    result->pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset p) {
+        EXPECT_NEAR(0.05 * (frame - 1.), result->pointPosition(p)[1], 0.5 * voxel);
+        EXPECT_NEAR(1.2, pointVec(*result, kGeoParticleAttrVelocity, p)[1], 0.12);
+    });
+}
+
+// With nothing to collide with, the node passes the particles through and says so.
+TEST_F(PopCollideTest, NothingToCollideWithIsAnInfoMessage)
+{
+    NodePtr grid = add(PLUGINID_NATRON_GEOPRIMITIVE);
+    ASSERT_TRUE(grid != NULL);
+    setChoice(grid, kGeoPrimitiveParamType, (int)eGeoShapeGrid);
+    NodePtr collide = add(PLUGINID_NATRON_POPCOLLIDE);
+    ASSERT_TRUE(collide != NULL);
+    connectNodes(grid, collide, 0, true);
+
+    ASSERT_TRUE(pull(collide, kStartFrame) != NULL);
+    QString message;
+    int type = 0;
+    collide->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Nothing to collide with"))) << message.toStdString();
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+}
+
+// Voxels far coarser than the spacing of the particles are worth a note.
+TEST_F(PopCollideTest, CoarseVoxelsAreAnInfoMessage)
+{
+    // A ten by ten grid one unit across: particles about 0.1 apart.
+    NodePtr grid = add(PLUGINID_NATRON_GEOPRIMITIVE);
+    ASSERT_TRUE(grid != NULL);
+    setChoice(grid, kGeoPrimitiveParamType, (int)eGeoShapeGrid);
+    NodePtr collisionCube = add(PLUGINID_NATRON_GEOPRIMITIVE);
+    ASSERT_TRUE(collisionCube != NULL);
+    setChoice(collisionCube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
+    NodePtr collide = add(PLUGINID_NATRON_POPCOLLIDE);
+    ASSERT_TRUE(collide != NULL);
+    connectNodes(grid, collide, 0, true);
+    connectNodes(collisionCube, collide, 1, true);
+    setDouble(collide, kPopCollideParamVoxelSize, 0.5, 0);
+
+    ASSERT_TRUE(pull(collide, kStartFrame) != NULL);
+    QString message;
+    int type = 0;
+    collide->getPersistentMessage(&message, &type, false);
+    EXPECT_TRUE(message.contains(QString::fromUtf8("much larger than the spacing of the particles"))) << message.toStdString();
+    EXPECT_EQ((int)eMessageTypeInfo, type);
 }
 
 // Inside a solver, a particle falling onto the ground plane bounces and stays above it.

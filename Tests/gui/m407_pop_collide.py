@@ -4,8 +4,9 @@ Graph: an empty point stream -> ParticleSolverBegin (Prev Frame) -> PopSource (S
 well above the sphere) -> GeoWrangle (gravity) -> PopCollide (Collision Geometry: a sphere moved along
 X by an animated GeoTransform; Ground Plane on) -> GeoWrangle (remembers which particles have hit
 anything, and whether it was the sphere or the ground) -> ParticleSolverEnd -> GeoWrangle (colours
-particles that have hit) -> GeoMerge with the sphere and a ground grid, drawn for the view -> GeoToUSD
--> Viewer1. The stage is read by flattening the GeoToUSD to a .usda through a probe USDWrite and
+particles that have hit) -> GeoMerge with a ground grid, drawn for the view -> GeoToUSD -> Viewer1.
+For the view, the moving sphere and the emitter grid are merged, given a light colour and put on the
+scene under /collider by a second GeoToUSD, the first one's Scene input. The stage is read by flattening the GeoToUSD to a .usda through a probe USDWrite and
 opening it with pxr.
 
 Checks:
@@ -18,7 +19,7 @@ Checks:
   - some particles have hit the sphere and some the ground;
   - PopCollide disabled: particles fall below the ground, and with it enabled again none do.
 Screenshot: m407-pop-collide-frame48-view.png in $NATRON_GUI_TEST_OUT, with the scene view enlarged
-and framed on the sphere, the ground and the coloured particles.
+and framed on /collider: the sphere and the emitter above it, with the coloured particles between.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m407_pop_collide.py
 """
@@ -42,6 +43,8 @@ GRAVITY = "v@force += {0, -9.8, 0}; f@pscale = 0.04;"
 EMPTY_STREAM = "int r = removepoint(0, @ptnum);"
 TRACK_HITS = ("if (i@hitnum > 0) { i@everhit = 1; if (v@hitpos.y > 0.2) { i@onsphere = 1; } else { i@onground = 1; } }")
 COLOUR = "v@Cd = i@everhit > 0 ? {1, 0.2, 0.1} : {0.2, 0.5, 1};"
+COLLIDER_COLOUR = "v@Cd = {0.85, 0.85, 0.8};"
+COLLIDER_ROOT = "/collider"
 SPHERE_RADIUS = 0.5
 SPHERE_Y = 1.0
 SPHERE_X_START = -0.6
@@ -62,7 +65,7 @@ BEGIN_ID = "ParticleSolverBegin"
 END_ID = "ParticleSolverEnd"
 
 try:
-    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtCore import Q_ARG, QMetaObject, QPoint, Qt
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication, QMainWindow, QSplitter
     from pxr import Usd, UsdGeom
@@ -194,11 +197,24 @@ try:
 
     merge = make("GeoMerge", 0, 900)
     require(merge.connectInput(0, colour), "connect the coloured particles into the GeoMerge")
-    require(merge.connectInput(1, mover), "connect the moving sphere into the GeoMerge")
-    require(merge.connectInput(2, floor), "connect the ground grid into the GeoMerge")
+    require(merge.connectInput(1, floor), "connect the ground grid into the GeoMerge")
+
+    # The sphere and the emitter, light against the particles, on the scene under their own prim so
+    # that the view can be framed on them.
+    collider_merge = make("GeoMerge", 800, 800)
+    require(collider_merge.connectInput(0, mover), "connect the moving sphere into the collider GeoMerge")
+    require(collider_merge.connectInput(1, raise_grid), "connect the emitter grid into the collider GeoMerge")
+    shade = make("GeoWrangle", 800, 900)
+    require(shade.connectInput(0, collider_merge), "connect the collider GeoMerge into the wrangle that colours it")
+    param(shade, "runOver").setValue(RUN_OVER_POINTS)
+    param(shade, "snippet").setValue(COLLIDER_COLOUR)
+    collider_scene = make("GeoToUSD", 800, 1000)
+    require(collider_scene.connectInput(0, shade), "connect the coloured collider into its GeoToUSD")
+    param(collider_scene, "rootPath").setValue(COLLIDER_ROOT)
 
     scene = make("GeoToUSD", 0, 1000)
     require(scene.connectInput(0, merge), "connect the GeoMerge into the GeoToUSD")
+    require(scene.connectInput(1, collider_scene), "connect the collider's scene into the GeoToUSD's Scene input")
 
     viewer = app.getNode("Viewer1")
     if viewer is None:
@@ -264,6 +280,30 @@ try:
         report("NOTE free camera (pivot xyz, distance, azimuth, elevation, fovY): %r"
                % (view().property("natronSceneFreeCamera"),))
 
+    def frame_collider():
+        """Frames the scene view on the sphere and the emitter (F on /collider), then clears the selection.
+
+        Sent twice, as frame_all does, so that a request served against a still-syncing stage is replaced.
+        """
+        for _ in range(2):
+            v = view()
+            win = v.window()
+            win.activateWindow()
+            v.setFocus()
+            QMetaObject.invokeMethod(v, "selectPaths", Qt.DirectConnection, Q_ARG("QStringList", [COLLIDER_ROOT]))
+            QApplication.processEvents()
+            QTest.keyClick(v, Qt.Key_F)
+            QApplication.processEvents()
+            v.update()
+            yield ("sleep", SETTLE_MS)
+            yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        QMetaObject.invokeMethod(view(), "selectPaths", Qt.DirectConnection, Q_ARG("QStringList", []))
+        QApplication.processEvents()
+        yield ("sleep", SETTLE_MS)
+        yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        report("NOTE free camera framed on %s (pivot xyz, distance, azimuth, elevation, fovY): %r"
+               % (COLLIDER_ROOT, view().property("natronSceneFreeCamera")))
+
     def enlarge_view_pane():
         """Gives the scene view's pane nearly all of the window; returns the splitter sizes to restore."""
         win = view().window()
@@ -318,7 +358,7 @@ try:
         yield from frame_all()
         saved = enlarge_view_pane()
         yield ("sleep", SETTLE_MS)
-        yield from frame_all()
+        yield from frame_collider()
         shot("m407-pop-collide-frame48-view.png")
         restore_panes(saved)
 

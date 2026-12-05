@@ -29,6 +29,8 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -39,13 +41,18 @@
 #include "Engine/GeoDetail.h"
 
 // Point attributes of the particles. The hit attributes describe the collision of the substep
-// that wrote them, and are zero on every particle that did not collide in it.
+// that wrote them, and are zero on every particle that did not collide in it. stuckid names the
+// collider a stuck particle keeps to (GeoSdfCollideParams::colliderId).
 #define kGeoParticleAttrStuck "stuck"
+#define kGeoParticleAttrStuckId "stuckid"
 #define kGeoParticleAttrHitNum "hitnum"
 #define kGeoParticleAttrHitTime "hittime"
 #define kGeoParticleAttrHitPos "hitpos"
 #define kGeoParticleAttrHitN "hitN"
 #define kGeoParticleAttrHitV "hitv"
+// Where the substep really starts less P, for the collisions after the first in one substep;
+// geoSdfCollideEndStep() deletes it at the end of the substep.
+#define kGeoParticleAttrCollideShift "__collideshift"
 
 NATRON_NAMESPACE_ENTER
 
@@ -61,19 +68,29 @@ class GeoSdfVelocity;
 /**
  * @brief The distance field of @p collider: the grid of its first float or double VDB primitive,
  * the one named surface when there is one, used as it is; otherwise its live polygons converted
- * with geoPolygonsToSdf() at @p voxelSize, closed meshes with distances filling their inside, open
- * ones as an unsigned narrow band, which particles collide with from either side. A grid that is
- * not a level set is read as unsigned distances. Null with @p info set when the collider has
- * neither polygons nor such a grid; null with @p error set for a voxel size that is not positive
- * and finite or a fog volume.
+ * with geoPolygonsToSdf() at @p voxelSize. A closed mesh gets a signed band reaching three voxels
+ * to either side of its surface; a mesh with any boundary edge, even in one part, becomes an
+ * unsigned band for the whole collider, which particles collide with from either side as a shell
+ * a voxel thick around the surface. A grid that is not a level set is read as unsigned distances.
+ * @p estimated receives geoPolygonsToSdf()'s voxel estimate before a polygon build, which
+ * geoSdfFieldNote() keeps. Null with @p info set when the collider has neither polygons nor such
+ * a grid; null with @p error set for a voxel size that is not positive and finite or a fog
+ * volume.
  **/
 std::shared_ptr<const GeoSdfField> geoBuildSdfField(const GeoDetail& collider,
                                                     double voxelSize,
                                                     std::string* info,
-                                                    std::string* error);
+                                                    std::string* error,
+                                                    const std::function<void(const std::string&)>& estimated = std::function<void(const std::string&)>());
 
 /** @brief The size of a voxel of @p field along its first axis. */
 double geoSdfFieldVoxelSize(const GeoSdfField& field);
+
+/** @brief Whether @p field is a VDB of the collider rather than built from its polygons. */
+bool geoSdfFieldFromGrid(const GeoSdfField& field);
+
+/** @brief The voxel estimate of a field built from polygons; empty for a VDB used as it is. */
+const std::string& geoSdfFieldNote(const GeoSdfField& field);
 
 /** @brief Whether @p field holds unsigned distances. */
 bool geoSdfFieldIsUnsigned(const GeoSdfField& field);
@@ -96,11 +113,13 @@ std::vector<std::array<double, 3>> geoColliderPointVelocities(const GeoDetail& c
  * @brief The surface velocity of @p collider on the voxels of @p field near its surface: a float
  * vector VDB primitive named v of @p collider used as it is, or else @p pointVelocities (by point
  * offset, see geoColliderPointVelocities()) interpolated across its polygons and rasterised, then
- * spread over the band. Null for a still collider: no velocities, or all of them zero.
+ * spread over the band. Null for a still collider: no velocities, or all of them zero. Also null
+ * once @p aborted, polled between triangles, returns true.
  **/
 std::shared_ptr<const GeoSdfVelocity> geoBuildSdfVelocity(const GeoDetail& collider,
                                                           const GeoSdfField& field,
-                                                          const std::vector<std::array<double, 3>>& pointVelocities);
+                                                          const std::vector<std::array<double, 3>>& pointVelocities,
+                                                          const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
  * @brief A typical distance between neighbouring particles of @p particles: twice their mean
@@ -111,11 +130,12 @@ double geoParticleSpacing(const GeoDetail& particles);
 
 enum GeoSdfCollideResponseEnum {
     // The velocity relative to the collider is reflected about the surface, its normal part scaled
-    // by restitution and its tangential part by 1 - friction.
+    // by restitution; its tangential part loses friction times the change of the normal part.
     eGeoSdfCollideResponseBounce = 0,
     // As Bounce with no restitution: the particle stays on the surface.
     eGeoSdfCollideResponseSlide,
-    // The particle sets stuck and moves with the collider's surface until stuck is cleared.
+    // The particle sets stuck and stuckid and moves with the collider's surface until stuck is
+    // cleared.
     eGeoSdfCollideResponseStick,
     // The particle sets dead.
     eGeoSdfCollideResponseKill,
@@ -124,12 +144,16 @@ enum GeoSdfCollideResponseEnum {
 struct GeoSdfCollideParams {
     GeoSdfCollideResponseEnum response = eGeoSdfCollideResponseBounce;
     double restitution = 0.5;
-    // 0 keeps the tangential velocity relative to the collider, 1 removes it.
+    // The tangential speed relative to the collider a hit takes away, per unit of normal speed
+    // the hit takes away: 0 keeps it. Any value from 0 up.
     double friction = 0.;
     bool groundPlane = false;
     std::array<double, 3> groundOrigin { 0., 0., 0. };
     // The side the particles stay on; need not be normalised.
     std::array<double, 3> groundNormal { 0., 1., 0. };
+    // Written to stuckid by Stick. A particle stuck to another collider is left alone; one stuck
+    // with stuckid 0 is taken over.
+    std::int32_t colliderId = 0;
 };
 
 /** @brief A collider at one frame. A null field collides with nothing but the ground plane. */
@@ -165,23 +189,35 @@ struct GeoSdfCollideResult {
 /**
  * @brief Collides the particles of @p particles over one step, before the solver integrates it.
  * Each particle's path over the step is predicted from P, v and force / mass as the integrator
- * moves it, and marched in steps of at most half a voxel against the collider moving over the
- * step; the first crossing of the surface is located by bisection. A particle already inside is
- * pushed out along the gradient. On a hit the response sets the velocity relative to the
- * collider's surface velocity there, the particle completes the step from the hit, and P and v are
- * written so that the integrator lands it there, force untouched; the hit attributes take the hit
- * (hitnum 1, hittime in frames, hitpos, hitN, hitv the collider's velocity there). A particle with
- * stuck set follows the collider's surface velocity and stays on its surface, without a hit. Dead
- * particles are left alone.
+ * moves it, and marched in steps of at most half a voxel, over the part of it that can reach the
+ * field, against the collider moving over the step; the first crossing of the surface is located
+ * by bisection, of the ground plane analytically then by bisection. Past 16384 steps a path is
+ * sampled more coarsely. A particle already inside is pushed out along the gradient, or deeper
+ * than the field's interior band back along its path. On a hit the response sets the velocity
+ * relative to the collider's surface velocity there, the particle completes the step from the
+ * hit, and P and v are written so that the integrator lands it there, force untouched; the hit
+ * attributes take the hit (hitnum 1, hittime in frames, hitpos, hitN, hitv the collider's velocity
+ * there). A particle with stuck set follows the collider's surface velocity and stays on its
+ * surface, without a hit, unless it is stuck to another collider. Dead particles are left alone.
  *
- * Adds v, force, age and id as GeoParticles::prepare() does, stuck, the hit attributes, and dead
- * with the Kill response. False with @p error set for a particle attribute of the wrong type.
+ * Several calls may collide one substep with several colliders. The first clears the hit
+ * attributes and adds kGeoParticleAttrCollideShift, which tells the calls after it where the step
+ * really starts; they only add their hits. geoSdfCollideEndStep() removes it once the substep's
+ * collisions are done, and nothing may change P, v or force between the calls.
+ *
+ * Adds v, force, age and id as GeoParticles::prepare() does, stuck, stuckid, the hit attributes,
+ * and dead with the Kill response. @p aborted is polled once per page of points. False with
+ * @p error set for a particle attribute of the wrong type, or to "aborted".
  **/
 bool geoSdfCollide(GeoDetailBuilder& particles,
                    const GeoSdfCollideParams& params,
                    const GeoSdfCollideStep& step,
                    GeoSdfCollideResult* result,
-                   std::string* error);
+                   std::string* error,
+                   const std::function<bool()>& aborted = std::function<bool()>());
+
+/** @brief Ends a substep's collisions: removes kGeoParticleAttrCollideShift. */
+void geoSdfCollideEndStep(GeoDetailBuilder& particles);
 
 NATRON_NAMESPACE_EXIT
 

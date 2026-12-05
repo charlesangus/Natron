@@ -1463,3 +1463,9 @@ In M475 - Aperture Maps And Front Filter's diagnostics, a lone highlight on blac
 - **Slow CPU render abort through a warp chain (natron-executor-5, 2026-12-04, from M435 - Overlays Deform Through Warps' GUI bench):** with Roto → LensDistortion → SplineWarp → STMap → Viewer at 30 shapes, a lens k1 edit made while a viewer render ran waited ~6 s for that CPU render to abort before the edit took effect (`.local/vast/runs/cloud-gpu-20261204T203640Z`, all-30 section: knob change at probe pass 617, first remap job at pass 846). Violates "renders cancel fast"; needs its own milestone (find which of the three warps doesn't check abort).
 
 - **Flaky timing test (natron-executor-5, 2026-12-04):** `GeoSpreadsheetOrderTest.CancellingMidSortReturnsPromptly` failed in M257's gate (run 47456705386): cancel returned in 103,998 µs vs the 100,000 µs bound (Tests/GeoSpreadsheet_Test.cpp:500) on a change that doesn't touch the spreadsheet. Shared runners; the bound has no margin.
+
+### 2026-12-04T22:00:00Z — change-request — Tablet pen Ctrl+press sets the 3D clone source
+- refs: F11
+- from: natron-executor-3 (F11 - Texture Painting UAT round 3)
+
+Ctrl+click now sets the clone/reveal source for USDTexturePaint and GeoTexturePaint in the 3D viewer, but only on the mouse path (`SceneViewport::mousePressEvent` offers an exact Ctrl+left press to `USDTexturePaintInteract::setCloneSource` before tumble). The `TabletPress` path is unchanged, so with a pen Ctrl+press still tumbles and there is no way to set the clone source from a tablet. Route Ctrl+pen-press through the same clone-source arbitration (Clone or Reveal tool selected, no stroke open; otherwise navigation as now), and cover it in a GUI check using the `natronScenePaintCloneSource` property. Small, E9.

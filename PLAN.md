@@ -825,6 +825,7 @@ future core work has solid ground to build on.
 | M763 | MoonRay Shading Errors Reach Warning | todo | M729 |  | E14 |  | | [M763-moonray-shading-errors-reach-warning.md](PLAN/MILESTONES/M763-moonray-shading-errors-reach-warning.md) |
 | M764 | Gate Timing Flakes | todo | - |  | E14 |  | | [M764-gate-timing-flakes.md](PLAN/MILESTONES/M764-gate-timing-flakes.md) |
 | M765 | Warp Chain Abort Latency | todo | - |  | E14 |  | | [M765-warp-chain-abort-latency.md](PLAN/MILESTONES/M765-warp-chain-abort-latency.md) |
+| M767 | Tablet Ctrl+Press Clone Source | todo | M718 |  | E9 | F11 | | [M767-tablet-ctrl-press-clone-source.md](PLAN/MILESTONES/M767-tablet-ctrl-press-clone-source.md) |
 
 # Epics
 

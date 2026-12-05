@@ -379,8 +379,7 @@ expandUnified(MtlxExpansion& e,
     return m.finish(mtlxCyclesConnected(Kind::Float, MtlxConnection { name, "value" }));
 }
 
-// The shared inputs of the two hex-tiled nodes: the image, the coordinate and the tiling controls.
-// False after fail() or when the expansion has produced its result already (no image).
+// The shared inputs of the two hex-tiled nodes: Failed after fail(), Done when there is no image and the caller outputs its fallback, Continue otherwise.
 enum class HexResult {
     Failed,
     Done,
@@ -437,6 +436,7 @@ setHexTiling(MtlxExpansion& e,
     for (const char* input : { "rotation", "scale", "offset", "falloff" }) {
         const Value v = m.in(input, Kind::Float);
         if (!v.valid) {
+            e.fail(std::string("input '") + input + "' has no value of the expected type");
             return HexResult::Failed;
         }
         mtlxCyclesSet(node, input, v);

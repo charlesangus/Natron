@@ -644,6 +644,7 @@ Effect::createParamWrapperForKnob(const KnobIPtr& knob)
     KnobShuffleMapPtr isShuffleMap = std::dynamic_pointer_cast<KnobShuffleMap>(knob);
     KnobColorWarpPinsPtr isColorWarpPins = std::dynamic_pointer_cast<KnobColorWarpPins>(knob);
     KnobRenderVarsPtr isRenderVars = std::dynamic_pointer_cast<KnobRenderVars>(knob);
+    KnobAttributeRulesPtr isAttributeRules = std::dynamic_pointer_cast<KnobAttributeRules>(knob);
     KnobButtonPtr isButton = std::dynamic_pointer_cast<KnobButton>(knob);
     KnobGroupPtr isGroup = std::dynamic_pointer_cast<KnobGroup>(knob);
     KnobPagePtr isPage = std::dynamic_pointer_cast<KnobPage>(knob);
@@ -710,6 +711,8 @@ Effect::createParamWrapperForKnob(const KnobIPtr& knob)
         return new ColorWarpPinsParam(isColorWarpPins);
     } else if (isRenderVars) {
         return new RenderVarsParam(isRenderVars);
+    } else if (isAttributeRules) {
+        return new StringParamBase(isAttributeRules);
     } else if (isGroup) {
         return new GroupParam(isGroup);
     } else if (isPage) {

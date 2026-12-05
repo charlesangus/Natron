@@ -142,6 +142,15 @@ deepRenderTestGainRenderCount()
     return count;
 }
 
+// The time the source stub last rendered at, so a test can tell which frame a node routed to.
+inline std::atomic<double>&
+deepRenderTestSourceLastTime()
+{
+    static std::atomic<double> time(0.);
+
+    return time;
+}
+
 // Called at the top of the source stub's render action, so a test can make something happen
 // (aborting the render, typically) at a point the caller cannot otherwise reach.
 inline std::function<void()>&
@@ -219,6 +228,7 @@ private:
     virtual StatusEnum renderDeep(const DeepRenderActionArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         ++deepRenderTestSourceRenderCount();
+        deepRenderTestSourceLastTime() = args.time;
         if (deepRenderTestSourceHook()) {
             deepRenderTestSourceHook()();
         }

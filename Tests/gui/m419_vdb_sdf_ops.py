@@ -48,6 +48,7 @@ FOG_ISOVALUE = 0.1
 # noise() stays within about 0.5 +- 0.1 for most points, and a render sums the density along each ray,
 # so a soft multiplier evens out to a plain ball. Thresholding a low frequency carves holes through it.
 WRANGLE_SNIPPET = "@density *= fit(noise(@P*2), 0.45, 0.55, 0, 1);"
+STORM_ID = "HdStormRendererPlugin"
 # The Viewer's displayChannels entry that shows the alpha channel.
 DISPLAY_ALPHA = 5
 # How long the USDRender may take to reach the viewer: its first render also cooks the volume upstream.
@@ -167,6 +168,8 @@ try:
     require(volume_merge.connectInput(1, cam), "connect the camera into the volume merge")
     render = make("USDRender", 400, 820)
     require(render.connectInput(0, volume_merge), "connect the USDRender to the volume merge")
+    # Scene Default resolves to Natron Utility, which does not draw volumes.
+    choose(render, "renderer", STORM_ID)
     probe = make("USDWrite", 900, 520)
     viewer = app.getNode("Viewer1")
     if viewer is None:

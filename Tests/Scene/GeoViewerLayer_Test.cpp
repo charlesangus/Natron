@@ -27,11 +27,13 @@
 
 #include <algorithm>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Nodes/Geometry/GeoSdfData.h"
 #include "Engine/Nodes/Geometry/GeoSdfFileFormat.h"
 #include "Engine/Nodes/Geometry/GeoViewerLayer.h"
@@ -342,4 +344,50 @@ TEST(GeoViewerLayer, PicksMapPrimsToPrimitiveNumbers)
     EXPECT_EQ(pick.primPath, "/geo/a");
     EXPECT_EQ(pick.primitives, std::vector<GeoIndex>({ 0 }));
     EXPECT_FALSE(GeoViewerLayer::pickPrimitives(*convert, "/elsewhere", &pick));
+}
+
+// Hydra numbers a mesh's edges face by face, edge k of a face running from its k-th corner to the
+// next; a picked edge maps to its two point numbers, back to the same Hydra edges for the
+// highlight, and to a pattern that selects the same edges.
+TEST(GeoViewerLayer, EdgeHitsMapToPointPairsHighlightsAndAPattern)
+{
+    GeoViewerLayer viewer("viewer-test-pick-edges");
+    ScenePayload payload;
+    std::string error;
+    const GeoDetailConstPtr detail = makeDetail(0.);
+    ASSERT_TRUE(viewer.serve(detail, &payload, &error)) << error;
+    const std::shared_ptr<const GeoUsdConvert> convert = GeoViewerLayer::layerConvert(viewer.getIdentifier());
+    ASSERT_TRUE(convert != nullptr);
+
+    std::vector<GeoViewerLayer::ComponentHit> hits(5);
+    hits[0].primPath = "/geo/b";
+    hits[0].index = 1;
+    hits[1].primPath = "/geo/b";
+    hits[1].index = 3;
+    hits[2].primPath = "/geo/a";
+    hits[2].index = 0;
+    hits[3].primPath = "/geo/a";
+    hits[3].index = 4;
+    hits[4].primPath = "/elsewhere";
+    hits[4].index = 0;
+
+    GeoComponentSelection first;
+    first.type = eGeoComponentEdges;
+    GeoViewerLayer::mapComponentHits(*convert, hits, true, &first);
+    EXPECT_EQ(first.edges, std::vector<GeoEdge>({ GeoEdge(5, 6) }));
+    EXPECT_TRUE(first.elements.empty());
+
+    GeoComponentSelection all;
+    all.type = eGeoComponentEdges;
+    GeoViewerLayer::mapComponentHits(*convert, hits, false, &all);
+    EXPECT_EQ(all.edges, std::vector<GeoEdge>({ GeoEdge(0, 1), GeoEdge(4, 7), GeoEdge(5, 6) }));
+
+    const std::vector<std::pair<std::string, std::vector<int>>> highlights = GeoViewerLayer::componentHighlights(*convert, all);
+    const std::vector<std::pair<std::string, std::vector<int>>> expected = { { "/geo/a", { 0 } }, { "/geo/b", { 1, 3 } } };
+    EXPECT_EQ(highlights, expected);
+
+    const std::string pattern = geoEncodeEdgePattern(*detail, all.edges, true);
+    std::set<GeoEdge> selected;
+    ASSERT_TRUE(geoSelectEdges(*detail, pattern, &selected, &error)) << pattern << ": " << error;
+    EXPECT_EQ(std::vector<GeoEdge>(selected.begin(), selected.end()), all.edges) << pattern;
 }

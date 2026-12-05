@@ -194,6 +194,9 @@ enum GeoUsdKindAuthoringEnum {
 enum GeoUsdPrimKindEnum {
     eGeoUsdPrimMesh = 0,
     eGeoUsdPrimCurves,
+    // Cubic Bezier BasisCurves, open and periodic.
+    eGeoUsdPrimBezierCurves,
+    eGeoUsdPrimBezierCurvesClosed,
     eGeoUsdPrimPoints,
     eGeoUsdPrimInstancer,
     eGeoUsdPrimNativeInstances,
@@ -359,6 +362,9 @@ struct GeoUsdConvertOptions {
     bool translateUvToSt = true;
     // The stage the conversion is composed over, read for placement and transforms.
     GeoUsdInputSceneConstPtr inputScene;
+    // For the converter of one point instancer prototype: the viewport display its instances
+    // ask for (a kGeoViewportLodAttr value), authored on the prototype's root; empty for none.
+    std::string prototypeViewportLod;
     // Where VDB primitives' grids are written; empty for geoVDBCacheDirectory().
     std::string volumeDirectory;
     // Asked while volume files are hashed and written during construction; a volume whose file
@@ -712,6 +718,9 @@ private:
                          std::size_t index);
     void trimInputOverrides(Partition& partition);
     void addPartitionSpecs(std::size_t index);
+    void addViewportLod(const PXR_NS::SdfPath& primPath,
+                        const std::string& lod,
+                        std::int32_t partition);
     const GeoUsdInputPrim* inputPrim(const PXR_NS::SdfPath& path) const;
     PXR_NS::GfMatrix4d frameOf(const PXR_NS::SdfPath& path) const;
     PXR_NS::GfMatrix4d overrideParent(const Partition& partition) const;

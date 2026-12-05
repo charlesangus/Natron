@@ -105,7 +105,7 @@ bool
 compatible(const GeoAttribute& src,
            const GeoAttributeDesc& dst)
 {
-    return src.isArray() == dst.isArray && (src.storage() == eGeoStorageString) == (dst.storage == eGeoStorageString);
+    return src.isArray() == dst.isArray && (src.storage() == eGeoStorageString) == (dst.storage == eGeoStorageString) && (src.storage() == eGeoStorageDict) == (dst.storage == eGeoStorageDict);
 }
 
 // Where the elements of one appended input went.

@@ -31,12 +31,12 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 542.1: Node and step
 
-- [ ] M542.P1.T1 — `PyroSolver` node on the solver core with the Setup tab
+- [x] M542.P1.T1 — `PyroSolver` node on the solver core with the Setup tab
   - files: `Engine/Nodes/Pyro/PyroSolver.{h,cpp,reg.inc}`, `Engine/Geo/Pyro/PyroStep.{h,cpp}`, `Engine/CMakeLists.txt`, `Tests/Native/PyroSolver_Test.cpp`
   - approach: Build on `GeoSolverBegin`/`End`'s core (M404 - Geometry Solver) the way `ParticleSolverBegin`/`End` (M405) does, but as one node: per substep, source → forces → advect → project (M541), with CFL-driven substeps up to Max Substeps and global substeps outside them; state saved as VDB primitives in the sim cache and kept resident as a tile field for the next frame. Use GPU picks the kernel path. Knob labels match script names.
   - verify: `PyroSolver_Test`: a constant density source with buoyancy rises frame over frame; frames 1–20 cached then frame 10 re-requested does no new step; an edit resets; CPU and GPU frame 10 density agree within tolerance.
   - size: L
-- [ ] M542.P1.T2 — Bounds tab and Minimal GPU mode
+- [x] M542.P1.T2 — Bounds tab and Minimal GPU mode
   - files: `Engine/Nodes/Pyro/PyroSolver.{h,cpp}`, `Tests/Native/PyroSolver_Test.cpp`
   - approach: Wire the Bounds knobs to M540's resize options; Simulation Type selects sparse, dense or the resident Minimal GPU path (no cache, static bounds, fixed substeps, sources cycled over Limit Source Range), disabling knobs it can't honour.
   - verify: `PyroSolver_Test`: Limit Maximum Size clips the active region; Minimal GPU mode plays 20 frames with no sim-cache entries and matches Dense mode within tolerance.
@@ -76,3 +76,6 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 ## Decisions
 
 - 2026-11-22 — **Minimal OpenCL becomes Minimal GPU, Use OpenCL becomes Use GPU (/cat-plan):** the kernels are Slang; the modes keep their meaning.
+- 2026-12-05 — **Resident tile field lives in the PyroSolver node, not M404's cache (implementer):** the Scope's assumption was false; GeoSimCache has no last-frame slot and stores only GeoDetails. The node keeps one resident entry (stepper, device buffers, GPU runtime hold, last output); a walk resumes from it when it is newer than the latest cached frame, and it is dropped on reset, hash change or failure. Code: ad72c924dd.
+- 2026-12-05 — **Minimal GPU source cycling over Limit Source Range moves to M542.P2.T1**, where the Sourcing knobs land. M542.P1.T2 is otherwise done.
+- 2026-12-05 — Known limits after phase 1: in GPU mode, sourcing/resize/forces run on the CPU copy (a CPU↔GPU copy per substep unless bounds are static with no hooks); a mid-solve GPU failure fails the frame rather than retrying on CPU. GPU-vs-CPU and buoyancy-rise tests run on PyroStep directly until the Forces tab exists.

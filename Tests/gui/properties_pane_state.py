@@ -142,8 +142,10 @@ try:
         placed_right = frame.left() > click.x()
         placed_left = frame.right() < click.x()
         if fits_right:
-            check(abs(frame.left() - (click.x() + PLACEMENT_GAP)) <= 2 or frame.left() == avail.left(),
-                  label + ": the window starts one gap right of the double-click point")
+            left_gap = frame.left() - click.x()
+            check(abs(left_gap - PLACEMENT_GAP) <= 2 or frame.left() == avail.left(),
+                  label + ": the window starts one gap right of the double-click point"
+                  " (frame left %d, click x %d, gap %d)" % (frame.left(), click.x(), left_gap))
             check(placed_right, label + ": the window sits right of the double-click point")
         else:
             check(placed_left, label + ": the window sits left of the double-click point near the right screen edge")
@@ -278,8 +280,12 @@ try:
             edge_avail = screen_rect(edge_click)
             check(edge_click.x() + edge_window.frameGeometry().width() > edge_avail.right() + 1,
                   "right edge: the node is close enough to the screen edge that the window cannot fit on the right")
-            check(abs(edge_window.frameGeometry().right() - (edge_click.x() - PLACEMENT_GAP)) <= 2,
-                  "right edge: the window's right edge is one gap left of the double-click point")
+            edge_frame = edge_window.frameGeometry()
+            frame_right = edge_frame.left() + edge_frame.width()
+            right_gap = edge_click.x() - frame_right
+            check(abs(right_gap - PLACEMENT_GAP) <= 2,
+                  "right edge: the window's right edge is one gap left of the double-click point"
+                  " (frame right %d, click x %d, gap %d)" % (frame_right, edge_click.x(), right_gap))
         edge_window = edge_node = None
         main.move(original_pos)
         ok = yield ("until", lambda: main.pos() == original_pos, POLL_TIMEOUT_S)

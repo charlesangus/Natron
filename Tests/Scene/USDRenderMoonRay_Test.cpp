@@ -3229,6 +3229,8 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesTheFlatRend
     NodePtr reader;
     NodePtr node = createDeepGraph(whole, &reader);
     ASSERT_TRUE(bool(node));
+    DeepImagePtr image;
+    ASSERT_TRUE(renderDeepImage(node, &image));
     NodePtr holder = createDeepCard(0.1, 0.1, 0.1, holderDepth);
     ASSERT_TRUE(bool(holder));
     NodePtr held = createHoldout(node, holder);
@@ -3261,6 +3263,10 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesTheFlatRend
     std::size_t worstAt = 0;
     double sum = 0.;
     std::size_t compared = 0;
+    // Signed held out minus flat per channel, left of the Veil (x < 7) and under it (x > 8), to
+    // tell a colour missing behind the Back card from an edge or filter difference.
+    double signedSum[2][3] = { { 0., 0., 0. }, { 0., 0., 0. } };
+    int signedCount[2] = { 0, 0 };
     for (std::size_t i = 0; i < flat.pixels.size(); ++i) {
         if ((i % 4) == 3) {
             continue;
@@ -3272,8 +3278,68 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesTheFlatRend
         }
         sum += d;
         ++compared;
+        const int x = (int)((i / 4) % kSize);
+        const int side = (x < 7) ? 0 : ((x > 8) ? 1 : -1);
+        if (side >= 0) {
+            signedSum[side][i % 4] += (double)result.pixels[i] - (double)flat.pixels[i];
+            signedCount[side] += ((i % 4) == 0) ? 1 : 0;
+        }
     }
+
+    // What each part of the probe pixel's fog would flatten to: emission (1, 0.5, 0.25) over
+    // extinction, in front of the Back card at 12 and behind it to the holder.
+    const double backDepth = 12.;
+    const double emission[3] = { 1., 0.5, 0.25 };
+    const double frontTransmittance = std::exp(-kFogExtinction * (backDepth - kFogFront) * slant);
+    const double behindTransmittance = std::exp(-kFogExtinction * (holderDepth - backDepth) * slant);
+    std::ostringstream report;
+    report << "; probe " << column << "," << (kSize / 2) << " fog in front";
+    for (int c = 0; c < 3; ++c) {
+        report << " " << emission[c] / kFogExtinction * (1. - frontTransmittance);
+    }
+    report << ", fog behind the Back card on its own";
+    for (int c = 0; c < 3; ++c) {
+        report << " " << emission[c] / kFogExtinction * (1. - behindTransmittance);
+    }
+    report << ", transmittance in front " << frontTransmittance;
+    for (int side = 0; side < 2; ++side) {
+        report << (side ? "; mean held out - flat under the Veil" : "; mean held out - flat left of the Veil");
+        for (int c = 0; c < 3; ++c) {
+            report << " " << (signedCount[side] ? signedSum[side][c] / signedCount[side] : 0.);
+        }
+    }
+    const auto describePixel = [&](int x,
+                                   int y) {
+        const std::size_t at = pixel(y, x) * 4;
+        report << "; pixel " << x << "," << y << " flat rgba";
+        for (int c = 0; c < 4; ++c) {
+            report << " " << flat.pixels[at + c];
+        }
+        report << ", held out rgba";
+        for (int c = 0; c < 4; ++c) {
+            report << " " << result.pixels[at + c];
+        }
+        std::vector<std::string> names;
+        std::vector<DeepSample> samples;
+        if (DeepFlatten::getSamplesAtPixel(*image, x, y, &names, &samples)) {
+            report << ", deep before the holdout (z zback";
+            for (const std::string& name : names) {
+                report << " " << name;
+            }
+            report << "):";
+            for (const DeepSample& sample : samples) {
+                report << " [" << sample.z << " " << sample.zback;
+                for (float value : sample.channels) {
+                    report << " " << value;
+                }
+                report << "]";
+            }
+        }
+    };
+    describePixel(column, kSize / 2);
+    describePixel((int)((worstAt / 4) % kSize), (int)((worstAt / 4) / kSize));
+
     EXPECT_LE(worst, 2e-2) << "worst at pixel " << ((worstAt / 4) % kSize) << "," << ((worstAt / 4) / kSize) << " channel " << "RGBA"[worstAt % 4]
-                           << ": flat " << flat.pixels[worstAt] << ", held out " << result.pixels[worstAt];
-    EXPECT_LE(sum / (double)compared, 5e-3);
+                           << ": flat " << flat.pixels[worstAt] << ", held out " << result.pixels[worstAt] << report.str();
+    EXPECT_LE(sum / (double)compared, 5e-3) << report.str();
 }

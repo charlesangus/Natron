@@ -143,11 +143,19 @@ public:
     /**
      * @brief Lets a progressive renderer return a partial frame for this request instead of
      * rendering to convergence; the requester then asks again until the frame converges. Set by
-     * the viewer only on current-frame requests, never on playback, writers or previews.
+     * the viewer on current-frame and playback requests, never on writers or previews.
      **/
     void setAcceptsRefinement();
 
     bool acceptsRefinement() const;
+
+    /**
+     * @brief Marks this request as a frame of the viewer's playback. A renderer that refines returns at most one
+     * pass for it, and only where it is set to show playback that way; the viewer asks for no pass after it.
+     **/
+    void setPlaybackFrame();
+
+    bool isPlaybackFrame() const;
 
     /**
      * @brief Records the node whose image the requester shows as it is, through no node that changes

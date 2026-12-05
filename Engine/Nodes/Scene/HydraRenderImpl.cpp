@@ -1563,6 +1563,22 @@ public:
         entry.paused = false;
     }
 
+    // Pauses the delegate of owner's frame left refining, keeping its samples; nothing for a frame that converged.
+    void pauseRefining(const void* owner)
+    {
+        std::map<const void*, EngineEntry>::iterator found = _engines.find(owner);
+        if ((found != _engines.end()) && found->second.rendered && found->second.partial) {
+            pauseEngine(found->second);
+        }
+    }
+
+    bool enginePaused(const void* owner) const
+    {
+        std::map<const void*, EngineEntry>::const_iterator found = _engines.find(owner);
+
+        return (found != _engines.end()) && found->second.engine && found->second.paused;
+    }
+
     // Deletes the engines let go of during a job. Outside any StormGLSection.
     void destroyRetiredEngines()
     {
@@ -4706,6 +4722,25 @@ release(const void* owner)
 
     (void)storm.post([&storm, owner]() { storm.releaseEngine(owner); }, false);
     (void)cpu.post([&cpu, owner]() { cpu.releaseEngine(owner); }, false);
+}
+
+void
+pauseRefining(const void* owner)
+{
+    RenderThread& cpu = RenderThread::cpu();
+
+    // The engines are the thread's alone: queued behind a pass in flight, the pause lands once that pass returns.
+    (void)cpu.post([&cpu, owner]() { cpu.pauseRefining(owner); }, false);
+}
+
+bool
+enginePaused(const void* owner)
+{
+    RenderThread& cpu = RenderThread::cpu();
+    std::promise<bool> read;
+    std::future<bool> done = read.get_future();
+
+    return cpu.post([&cpu, owner, &read]() { read.set_value(cpu.enginePaused(owner)); }, false) && done.get();
 }
 
 void

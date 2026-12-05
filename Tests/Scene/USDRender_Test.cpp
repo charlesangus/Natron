@@ -3816,11 +3816,42 @@ protected:
     {
         AbortableRenderInfoPtr info = request ? request : AbortableRenderInfo::create(true, 0);
         info->setAcceptsRefinement();
-        const double time = 1.;
+
+        return renderRequest(node, 1., info, roi);
+    }
+
+    // Renders the colour of node at time as the viewer's playback asks for a frame, and returns that
+    // request's info; null after a gtest failure.
+    static AbortableRenderInfoPtr renderPlaybackFrame(const NodePtr& node,
+                                                      double time)
+    {
+        AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
+        info->setAcceptsRefinement();
+        info->setPlaybackFrame();
+
+        return renderRequest(node, time, info, RectI(0, 0, kWidth, kHeight));
+    }
+
+    // Renders the colour of node at time as the viewer's current-frame request does.
+    static AbortableRenderInfoPtr renderViewerFrame(const NodePtr& node,
+                                                    double time)
+    {
+        AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
+        info->setAcceptsRefinement();
+
+        return renderRequest(node, time, info, RectI(0, 0, kWidth, kHeight));
+    }
+
+    static AbortableRenderInfoPtr renderRequest(const NodePtr& node,
+                                                double time,
+                                                const AbortableRenderInfoPtr& info,
+                                                const RectI& roi)
+    {
+        // The tree's root is node rather than a viewer: the interaction flag is what makes it a viewer's render.
         ParallelRenderArgsSetter frameArgs(time,
                                            ViewIdx(0),
                                            true /*isRenderUserInteraction*/,
-                                           false /*isSequential*/,
+                                           info->isPlaybackFrame() /*isSequential*/,
                                            info,
                                            node,
                                            0 /*textureIndex*/,
@@ -4074,6 +4105,45 @@ TEST_F(USDRenderViewerRefineTest, PausingHoldsTheNextPassAndUnpausingContinuesFr
     EXPECT_GT(render->refinementProgress().samples, secondPass);
 }
 
+TEST_F(USDRenderViewerRefineTest, TurningPauseOnPausesTheRendererAtTheSamplesShown)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createCyclesRender(tmp);
+    ASSERT_TRUE(bool(node));
+    USDRender* render = renderOf(node);
+    ASSERT_TRUE(render != nullptr);
+    KnobBool* pause = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamPauseRefinement).get());
+    ASSERT_TRUE(pause != nullptr);
+
+    ASSERT_TRUE(bool(renderForViewer(node)));
+    AbortableRenderInfoPtr info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    ASSERT_TRUE(info->isRefining());
+    const int secondPass = render->refinementProgress().samples;
+    EXPECT_FALSE(HydraRender::enginePaused(render));
+
+    // The toggle alone pauses the renderer, with no request rendering.
+    pause->setValue(true);
+    EXPECT_TRUE(HydraRender::enginePaused(render));
+    EXPECT_EQ(secondPass, render->refinementProgress().samples);
+
+    info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    EXPECT_TRUE(info->isRefining());
+    EXPECT_EQ(secondPass, render->refinementProgress().samples);
+    EXPECT_TRUE(HydraRender::enginePaused(render));
+
+    pause->setValue(false);
+    info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    EXPECT_FALSE(HydraRender::enginePaused(render));
+    EXPECT_GT(render->refinementProgress().samples, secondPass);
+}
+
 TEST_F(USDRenderViewerRefineTest, ZoomingBetweenPassesKeepsAccumulatingAndAHashChangeRestarts)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {
@@ -4111,6 +4181,85 @@ TEST_F(USDRenderViewerRefineTest, ZoomingBetweenPassesKeepsAccumulatingAndAHashC
     EXPECT_TRUE(info->isRefining());
     EXPECT_EQ(firstPass, render->refinementProgress().samples);
     EXPECT_LT(render->refinementProgress().samples, zoomed);
+}
+
+// Playback of a directly viewed node shows one uncached pass per frame with First Pass; the frame it
+// stops on then refines as the viewer asks for it again. Playback renders are driven here through the
+// request flags the viewer's playback sets, as a headless test has no viewer playing.
+TEST_F(USDRenderViewerRefineTest, FirstPassPlaybackShowsOneUncachedPassPerFrameAndTheStoppedFrameRefines)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createCyclesRender(tmp);
+    ASSERT_TRUE(bool(node));
+    USDRender* render = renderOf(node);
+    ASSERT_TRUE(render != nullptr);
+    KnobChoice* playback = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDRenderParamPlaybackSamples).get());
+    ASSERT_TRUE(playback != nullptr);
+    EXPECT_EQ(kUSDRenderPlaybackFirstPassId, playback->getActiveEntry().id);
+
+    for (int frame = 1; frame <= 3; ++frame) {
+        const std::uint64_t renders = HydraRender::getEngineRenderCount();
+        const AbortableRenderInfoPtr info = renderPlaybackFrame(node, frame);
+        ASSERT_TRUE(bool(info));
+        EXPECT_TRUE(info->isRefining()) << "frame " << frame;
+        EXPECT_EQ(renders + 1, HydraRender::getEngineRenderCount()) << "frame " << frame;
+        const USDRender::RefinementProgress progress = render->refinementProgress();
+        EXPECT_TRUE(progress.partial) << "frame " << frame;
+        EXPECT_LT(progress.samples, kRefineSamples) << "frame " << frame;
+    }
+
+    // A frame played before was not cached: playing it again renders it again.
+    const std::uint64_t replayed = HydraRender::getEngineRenderCount();
+    AbortableRenderInfoPtr info = renderPlaybackFrame(node, 1.);
+    ASSERT_TRUE(bool(info));
+    EXPECT_TRUE(info->isRefining());
+    EXPECT_LT(replayed, HydraRender::getEngineRenderCount());
+
+    // Stopped on frame 3, the viewer's requests take it to its final samples.
+    ASSERT_TRUE(bool(renderPlaybackFrame(node, 3.)));
+    info = renderViewerFrame(node, 3.);
+    ASSERT_TRUE(bool(info));
+    for (int pass = 0; info->isRefining() && (pass < 4 * kRefineSamples); ++pass) {
+        info = renderViewerFrame(node, 3.);
+        ASSERT_TRUE(bool(info));
+    }
+    EXPECT_FALSE(info->isRefining());
+    const USDRender::RefinementProgress progress = render->refinementProgress();
+    EXPECT_FALSE(progress.partial);
+    EXPECT_EQ(kRefineSamples, progress.samples);
+}
+
+TEST_F(USDRenderViewerRefineTest, FinalSamplesPlaybackRendersEachFrameFinalAndCachesIt)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createCyclesRender(tmp);
+    ASSERT_TRUE(bool(node));
+    KnobChoice* playback = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDRenderParamPlaybackSamples).get());
+    ASSERT_TRUE(playback != nullptr);
+    const U64 hash = node->getHashValue();
+    (void)playback->setValueFromID(kUSDRenderPlaybackFinalSamplesId, 0);
+    EXPECT_EQ(hash, node->getHashValue());
+
+    for (int frame = 1; frame <= 3; ++frame) {
+        const AbortableRenderInfoPtr info = renderPlaybackFrame(node, frame);
+        ASSERT_TRUE(bool(info));
+        EXPECT_FALSE(info->isRefining()) << "frame " << frame;
+    }
+
+    // Played again, frame 1 comes from the cache.
+    const std::uint64_t replayed = HydraRender::getEngineRenderCount();
+    const AbortableRenderInfoPtr info = renderPlaybackFrame(node, 1.);
+    ASSERT_TRUE(bool(info));
+    EXPECT_FALSE(info->isRefining());
+    EXPECT_EQ(replayed, HydraRender::getEngineRenderCount());
 }
 
 // Free GPU Memory drops USDRender's Storm engines and the device buffers the GPU runtime's pool

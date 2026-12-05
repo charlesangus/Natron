@@ -52,6 +52,7 @@ struct AbortableRenderInfoPrivate {
     U64 sequence;
     std::atomic<bool> superseded;
     std::atomic<bool> acceptsRefinement;
+    std::atomic<bool> playbackFrame;
     std::atomic<bool> hasDirectSource;
     std::atomic<const Node*> directSource;
     std::atomic<bool> refining;
@@ -71,6 +72,7 @@ struct AbortableRenderInfoPrivate {
         , sequence(++s_latestRenderSequence)
         , superseded(false)
         , acceptsRefinement(false)
+        , playbackFrame(false)
         , hasDirectSource(false)
         , directSource(NULL)
         , refining(false)
@@ -148,6 +150,18 @@ bool
 AbortableRenderInfo::acceptsRefinement() const
 {
     return _imp->acceptsRefinement.load();
+}
+
+void
+AbortableRenderInfo::setPlaybackFrame()
+{
+    _imp->playbackFrame.store(true);
+}
+
+bool
+AbortableRenderInfo::isPlaybackFrame() const
+{
+    return _imp->playbackFrame.load();
 }
 
 void

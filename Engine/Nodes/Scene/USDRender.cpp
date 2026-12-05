@@ -388,7 +388,10 @@ USDRender::knobChanged(KnobI* k,
         return true;
     }
     if (_pauseRefinement.lock().get() == k) {
-        if (!refinementPaused()) {
+        if (refinementPaused()) {
+            // Cycles and MoonRay go on drawing a frame left refining on their own threads until paused.
+            HydraRender::pauseRefining(this);
+        } else {
             std::list<ViewerInstance*> viewers;
             getNode()->hasViewersConnected(&viewers);
             for (ViewerInstance* viewer : viewers) {
@@ -2784,7 +2787,7 @@ USDRender::render(const RenderActionArgs& args)
     const AbortableRenderInfoPtr refinement = getRefinementInfo();
     const U64 renderHash = getRenderHash();
     const bool tracer = (request.renderer == kRenderDelegateCyclesId) || MoonRayAovs::isMoonRay(request.renderer);
-    if (refinement && refinement->isDirectSource(getNode().get()) && request.interactive && tracer && progressive()) {
+    if (request.interactive && tracer && refines(refinement)) {
         ContentHasher key;
         key.appendString("refine");
         key.appendU64(renderHash);
@@ -2966,6 +2969,20 @@ USDRender::progressive() const
     const KnobBoolPtr knob = _progressive.lock();
 
     return knob && knob->getValue();
+}
+
+bool
+USDRender::refines(const AbortableRenderInfoPtr& refinement) const
+{
+    if (!refinement || !refinement->isDirectSource(getNode().get()) || !progressive()) {
+        return false;
+    }
+    if (!refinement->isPlaybackFrame()) {
+        return true;
+    }
+    const KnobChoicePtr playback = _playbackSamples.lock();
+
+    return playback && (playback->getActiveEntry().id == kUSDRenderPlaybackFirstPassId);
 }
 
 bool
@@ -3314,7 +3331,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         setup.request.aborted = [this]() { return aborted(); };
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
         setup.request.interactive = rendersForViewer();
-        if (args.refinement && args.refinement->isDirectSource(getNode().get()) && progressive()) {
+        if (refines(args.refinement)) {
             setup.request.refine = setup.request.interactive;
             setup.request.hold = refinementPaused();
             setup.request.sequence = args.refinement->getRenderSequence();

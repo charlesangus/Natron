@@ -520,6 +520,12 @@ private:
     // Whether the Progressive knob is on.
     bool progressive() const;
 
+    /**
+     * @brief Whether the render for refinement, the request's getRefinementInfo(), may return a partial pass: the
+     * node is its direct source and Progressive is on, and for a playback frame, Playback Samples is First Pass.
+     **/
+    bool refines(const AbortableRenderInfoPtr& refinement) const;
+
     // Greys out the three refinement knobs while the renderer that resolves for the current frame
     // is Storm. Main thread only.
     void updateRefinementKnobs();

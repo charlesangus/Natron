@@ -535,6 +535,16 @@ void setRenderStatsForTests(const std::string& renderer,
 // Drops owner's stage and engine, whichever delegate it is of, without waiting.
 void release(const void* owner);
 
+/**
+ * @brief Pauses the delegate of owner's Cycles or MoonRay frame left refining, as a request that holds it would,
+ * without waiting: the frame keeps its samples and draws no further until a request renders it again. A pass in
+ * flight returns first. Nothing for a frame that converged, a delegate that cannot pause, or Storm.
+ **/
+void pauseRefining(const void* owner);
+
+// Whether owner's engine is paused, waiting for its thread's queue to drain. For tests.
+bool enginePaused(const void* owner) WARN_UNUSED_RETURN;
+
 // Drops every owner's stage and Storm engine, and has every Natron Utility engine give back what it
 // keeps on the GPU, on the render threads, without waiting.
 void releaseAll();

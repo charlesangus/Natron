@@ -443,12 +443,24 @@ ViewerInstance::isAnyViewerConnected()
     return false;
 }
 
+NATRON_NAMESPACE_ANONYMOUS_ENTER
+
+// At 20 ms apart, a scheduler still winding down after a second is taken to have started playing again.
+const int kRefineAfterPlaybackAttempts = 50;
+
+NATRON_NAMESPACE_ANONYMOUS_EXIT
+
 RenderEngine*
 ViewerInstance::createRenderEngine()
 {
     ViewerInstancePtr thisShared = std::dynamic_pointer_cast<ViewerInstance>( shared_from_this() );
+    ViewerRenderEngine* engine = new ViewerRenderEngine(thisShared);
+    ViewerInstancePrivate* imp = _imp.get();
 
-    return new ViewerRenderEngine(thisShared);
+    // Emitted on the scheduler's thread; queued to the main thread, where the viewer's requests are made.
+    QObject::connect(engine, &RenderEngine::renderFinished, imp, [imp](int) { imp->refineAfterPlayback(kRefineAfterPlaybackAttempts); });
+
+    return engine;
 }
 
 void
@@ -6944,6 +6956,11 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
 void
 ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParamsPtr& params)
 {
+    if (params->refining && params->isSequential && !params->isPartialRect) {
+        playbackShowedPartial = true;
+
+        return;
+    }
     if (!params->refining || params->isPartialRect || params->isSequential || !params->abortInfo || params->abortInfo->isSuperseded()) {
         return;
     }
@@ -6979,6 +6996,35 @@ ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParam
         }
         viewer->renderCurrentFrame(true);
     });
+}
+
+void
+ViewerInstance::ViewerInstancePrivate::refineAfterPlayback(int attempts)
+{
+    if (!playbackShowedPartial) {
+        return;
+    }
+    ViewerInstance* viewer = const_cast<ViewerInstance*>(instance);
+    // The scheduler reports the end of playback before it reads idle, and a request made while it reads busy would
+    // start playing again.
+    if (viewer->isDoingSequentialRender()) {
+        if (attempts > 0) {
+            QTimer::singleShot(20, this, [this, attempts]() { refineAfterPlayback(attempts - 1); });
+        }
+
+        return;
+    }
+    playbackShowedPartial = false;
+    const double time = viewer->getTimeline()->currentFrame();
+    int active[2] = { -1, -1 };
+    viewer->getActiveInputs(active[0], active[1]);
+    bool wanted = false;
+    for (int i = 0; i < 2; ++i) {
+        wanted = wanted || ((active[i] >= 0) && ViewerInstance::wantsRefinementFollowUp(ViewerInstance::getDirectRefinementSource(viewer->getInput(active[i]), time)));
+    }
+    if (wanted) {
+        viewer->renderCurrentFrame(true);
+    }
 }
 
 bool

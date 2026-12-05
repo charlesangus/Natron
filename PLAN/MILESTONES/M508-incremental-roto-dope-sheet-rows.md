@@ -58,3 +58,7 @@ Adding, removing or renaming one Roto item rebuilds the Dope Sheet rows of every
   - size: S
 
 **Verification gate:** P3.T1 green under Xvfb (ctest alone does not prove a GUI refresh fix); the dope sheet screenshot is shared with the user; full debug PR CI green.
+
+## Decisions
+
+- **Baseline (P1.T1, 2026-12-05):** remote release GUI gate run 47522326117 on a4371afeb4. Every row check passes (setup 7, add 206, edits 18); scaling fails: last-20 adds average 2174.03 ms vs 81.67 ms for the first 20 (26.6x). Row rebuilding is the dominant cost, as assumed.

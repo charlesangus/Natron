@@ -43,7 +43,7 @@ Adding, removing or renaming one Roto item rebuilds the Dope Sheet rows of every
   - approach: move the per-item body of `rebuildItemRows` (:2335-2389) into `createItemRows(item)`. Keep a map from `RotoDrawableItem*` to the item's `QTreeWidgetItem*`. Replace the rebuild with `syncItemRows()`, which removes the rows of items that are gone (their `itemKnobMap` entries, index entries and painted-frame rows), creates rows for new items, and moves rows whose order changed. The constructor's first build is a sync from empty. Give `itemLabelChanged` its own slot that only sets the text. Call `pruneExpiredKeys` only when rows were removed. Signal connections stay `Qt::UniqueConnection`.
   - verify: phase build. `Tests/gui/m508_roto_dope_sheet_rows.py` row checks pass, and so do the P2.T1 scripts.
   - size: L
-- [ ] M508.P2.T3 — Re-check visibility only for rows that changed
+- [x] M508.P2.T3 — Re-check visibility only for rows that changed
   - files: `Gui/DopeSheet.h` (`itemRowsRebuilt` signal), `Gui/DopeSheetHierarchyView.cpp`, `Gui/DopeSheetHierarchyView.h`
   - approach: `itemRowsRebuilt` carries the item rows added or moved. `HierarchyView::onItemRowsRebuilt` runs the visibility check for those rows and their parent node only, instead of `checkKnobsVisibleState(dsNode)` over every row.
   - verify: phase build. `m508_roto_dope_sheet_rows.py` passes in full, including the scaling assertion, and the P2.T1 scripts pass.

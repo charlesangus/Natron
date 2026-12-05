@@ -78,7 +78,7 @@ struct PopSourceImageParams {
     // Canonical units per second.
     std::array<double, 3> initialVelocity { 0., 0., 0. };
     std::array<double, 3> velocityVariance { 0., 0., 0. };
-    // Empty for none.
+    // The layer ID, empty for none.
     std::string velocityLayer;
     double velocityScale = 1.;
     bool writeAlpha = true;
@@ -96,7 +96,8 @@ struct PopSourceImageResult {
  * over the pixels whose alpha or luminance is above the threshold, as many as that value in
  * proportion: twice the value, twice the particles. Each particle lands anywhere in its pixel,
  * with P in canonical coordinates (x scaled by the pixel aspect ratio) and z = 0, Cd the RGB of
- * the pixel and, with writeAlpha, Alpha its alpha. v is the initial velocity with its variance,
+ * the pixel unpremultiplied (divided by its alpha where that is above 0, as is where it is 0) and,
+ * with writeAlpha, Alpha its alpha. v is the initial velocity with its variance,
  * plus, when vectors is given, the first two channels of the pixel in vectors, taken as pixels
  * per frame, times fps and velocityScale. The particles already there get Cd 1 and Alpha 1
  * when this adds them, and the neutral values GeoParticleBirth gives otherwise.
@@ -186,7 +187,7 @@ private:
     KnobDoubleWPtr _lifeVariance;
     KnobDoubleWPtr _initialVelocity;
     KnobDoubleWPtr _velocityVariance;
-    KnobStringWPtr _velocityLayer;
+    KnobLayerSelectWPtr _velocityLayer;
     KnobDoubleWPtr _velocityScale;
     KnobBoolWPtr _writeAlpha;
 };

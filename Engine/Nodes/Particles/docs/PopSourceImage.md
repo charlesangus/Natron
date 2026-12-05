@@ -16,7 +16,9 @@ Each new particle gets:
 
 - `P`: a random place inside its pixel, in canonical coordinates: pixels, with x scaled by the
   image's pixel aspect ratio. z is 0.
-- `Cd`: the RGB of its pixel, as the image holds it.
+- `Cd`: the RGB of its pixel, unpremultiplied: divided by the pixel's alpha where that is above
+  0, and as the image holds it where the alpha is 0. ParticleRender multiplies it by `Alpha` again
+  when it draws.
 - `Alpha`: the alpha of its pixel, with Write Alpha on.
 - `id`, `age` and `life` as from PopSource: ids are never reused, even after particles die.
 - `v`: Initial Velocity, varied by Velocity Variance, plus, with a Velocity Layer, the first two
@@ -40,8 +42,8 @@ always gives the same particles.
 - **Seed**: changes where particles are born and their random variations.
 - **Life** and **Life Variance**: seconds each particle lives, plus or minus up to the variance.
 - **Initial Velocity** and **Velocity Variance**: in canonical units per second.
-- **Velocity Layer**: a layer of the image, by name, such as `forward` for forward motion
-  vectors. Empty adds nothing; a layer the image lacks is an error.
+- **Velocity Layer**: a menu of the layers the image has, such as `forward` for forward motion
+  vectors. None, the default, adds nothing; a chosen layer the image no longer has is an error.
 - **Velocity Scale**: multiplies the velocity from Velocity Layer.
 - **Write Alpha**: on by default.
 

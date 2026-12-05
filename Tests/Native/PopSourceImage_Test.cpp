@@ -51,6 +51,7 @@
 #include "Engine/Geo/GeoParticleBirth.h"
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/Ramp.h"
@@ -207,6 +208,45 @@ TEST(PopSourceImageBirth, CdIsThePixelEachParticleIsBornIn)
     }
     // Alpha is 1 everywhere, so the pixels are equally likely.
     EXPECT_NEAR(150., (double)brighterHalf, 10.);
+}
+
+TEST(PopSourceImageBirth, CdIsUnpremultipliedWhereAlphaIsAboveZero)
+{
+    // Left pixel premultiplied by alpha 0.5; right pixel alpha 0, whose RGB stays as it is.
+    GeoImageSampler image;
+    image.width = 2;
+    image.height = 1;
+    image.channels = 4;
+    image.values = { 0.1f, 0.2f, 0.4f, 0.5f, 0.3f, 0.6f, 0.9f, 0.f };
+    PopSourceImageParams params;
+    params.emitFrom = ePopSourceImageEmitFromLuminance;
+    params.birthRate = 0.;
+    params.impulseCount = 200;
+    GeoDetailBuilder particles;
+    std::string error;
+
+    ASSERT_TRUE(popSourceImageBirth(particles, image, nullptr, params, impulseStep(1), 24., NULL, &error)) << error;
+    const std::vector<Particle> born = particlesOf(particles.detail());
+    ASSERT_EQ(200u, born.size());
+    std::size_t left = 0;
+    std::size_t right = 0;
+    for (const Particle& particle : born) {
+        if (particle.p[0] < 1.) {
+            ++left;
+            EXPECT_FLOAT_EQ(0.2f, particle.cd[0]);
+            EXPECT_FLOAT_EQ(0.4f, particle.cd[1]);
+            EXPECT_FLOAT_EQ(0.8f, particle.cd[2]);
+            EXPECT_FLOAT_EQ(0.5f, particle.alpha);
+        } else {
+            ++right;
+            EXPECT_FLOAT_EQ(0.3f, particle.cd[0]);
+            EXPECT_FLOAT_EQ(0.6f, particle.cd[1]);
+            EXPECT_FLOAT_EQ(0.9f, particle.cd[2]);
+            EXPECT_FLOAT_EQ(0.f, particle.alpha);
+        }
+    }
+    EXPECT_GT(left, 0u);
+    EXPECT_GT(right, 0u);
 }
 
 TEST(PopSourceImageBirth, DensityFollowsTheValueAboveTheThreshold)
@@ -485,6 +525,20 @@ protected:
 TEST_F(PopSourceImageTest, PluginIdentity)
 {
     expectNativeIdentity(PLUGINID_NATRON_POPSOURCEIMAGE, 1, "PopSourceImage");
+}
+
+TEST_F(PopSourceImageTest, VelocityLayerIsALayerMenuDefaultingToNone)
+{
+    NodePtr pop = add(PLUGINID_NATRON_POPSOURCEIMAGE);
+    ASSERT_TRUE(pop != NULL);
+    KnobLayerSelectPtr layer = std::dynamic_pointer_cast<KnobLayerSelect>(pop->getKnobByName(kPopSourceImageParamVelocityLayer));
+    ASSERT_TRUE(layer != NULL);
+    EXPECT_TRUE(layer->getAllowNone());
+    EXPECT_FALSE(layer->getWithChannelButtons());
+    EXPECT_EQ(std::string(), layer->getLayer());
+    const PopSourceImage* effect = dynamic_cast<const PopSourceImage*>(pop->getEffectInstance().get());
+    ASSERT_TRUE(effect != NULL);
+    EXPECT_EQ(std::string(), effect->readParams(kStartFrame, ViewIdx(0)).velocityLayer);
 }
 
 TEST_F(PopSourceImageTest, ALeftHalfAlphaMaskGivesBirthOnlyInTheLeftHalf)

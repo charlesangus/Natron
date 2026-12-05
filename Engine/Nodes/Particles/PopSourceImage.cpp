@@ -47,6 +47,7 @@
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/Geo/GeoSampler.h"
 #include "Engine/ImageLayerDesc.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeColorSampler.h"
@@ -206,7 +207,15 @@ popSourceImageBirth(GeoDetailBuilder& particles,
         particles.setPointPosition(point, rgba.canonicalX(u), rgba.canonicalY(v), 0.);
         writer.write(offset, nextId + i, GeoParticleBirth::lifeOf(params.life, params.lifeVariance, random(n, kDimensionLife)));
         if (colour) {
-            colour->setTuple<float>(offset, std::span<const float>(rgbaPixel, 3));
+            // Alpha travels separately and the render premultiplies, so Cd is unpremultiplied.
+            const float a = rgbaPixel[3];
+            float cd[3] = { rgbaPixel[0], rgbaPixel[1], rgbaPixel[2] };
+            if (a > 0.f) {
+                for (float& c : cd) {
+                    c /= a;
+                }
+            }
+            colour->setTuple<float>(offset, std::span<const float>(cd, 3));
         }
         if (alpha) {
             alpha->set<float>(offset, rgbaPixel[3]);
@@ -361,13 +370,16 @@ PopSourceImage::initializeKnobs()
     page->addKnob(velocityVariance);
     _velocityVariance = velocityVariance;
 
-    KnobStringPtr velocityLayer = createKnob<KnobString>(tr("Velocity Layer").toStdString());
+    KnobLayerSelectPtr velocityLayer = createKnob<KnobLayerSelect>(tr("Velocity Layer").toStdString());
     velocityLayer->setName(kPopSourceImageParamVelocityLayer);
     velocityLayer->setHintToolTip(tr("A layer of the image, such as forward, whose first two channels are added to each "
-                                     "particle's initial velocity, read at its pixel as pixels per frame. Empty adds "
-                                     "nothing; a layer the image does not have is an error.")
+                                     "particle's initial velocity, read at its pixel as pixels per frame. None adds "
+                                     "nothing; a layer the image no longer has is an error.")
                                       .toStdString());
+    velocityLayer->setWithChannelButtons(false);
+    velocityLayer->setAllowNone(true);
     velocityLayer->setAnimationEnabled(false);
+    velocityLayer->setDefaultValue(velocityLayer->encode(std::string(), std::vector<std::string>()));
     page->addKnob(velocityLayer);
     _velocityLayer = velocityLayer;
 
@@ -388,6 +400,10 @@ PopSourceImage::initializeKnobs()
     writeAlpha->setAnimationEnabled(false);
     page->addKnob(writeAlpha);
     _writeAlpha = writeAlpha;
+
+    if (const NodePtr node = getNode()) {
+        node->declareLayerKnob(velocityLayer, 1, LayerKnobSpec::eRoleInputBound);
+    }
 } // PopSourceImage::initializeKnobs
 
 PopSourceImageParams
@@ -428,8 +444,11 @@ PopSourceImage::readParams(double time,
             p.velocityVariance[i] = velocityVariance->getValueAtTime(time, i, view);
         }
     }
-    if (const KnobStringPtr velocityLayer = _velocityLayer.lock()) {
-        p.velocityLayer = velocityLayer->getValueAtTime(time, 0, view);
+    if (const KnobLayerSelectPtr velocityLayer = _velocityLayer.lock()) {
+        p.velocityLayer = velocityLayer->getLayer();
+        if (p.velocityLayer == kNatronLayerSelectAll) {
+            p.velocityLayer.clear();
+        }
     }
     if (const KnobDoublePtr velocityScale = _velocityScale.lock()) {
         p.velocityScale = velocityScale->getValueAtTime(time, 0, view);

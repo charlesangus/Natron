@@ -257,6 +257,20 @@ openMenu(NodeGraph* graph,
     return callAdapter("launch", args, app, kwargs);
 }
 
+// Where in graph's scene a node created now lands: at the cursor, or at the middle of the view
+// when the cursor is elsewhere, as it is for a launch from a viewer.
+QPointF
+launchScenePos(NodeGraph* graph)
+{
+    const QWidget* vp = graph->viewport();
+    const QPoint local = vp ? vp->mapFromGlobal(QCursor::pos()) : QPoint();
+    if (vp && !vp->rect().contains(local)) {
+        return graph->mapToScene(vp->rect().center());
+    }
+
+    return graph->mapToScene(graph->mapFromGlobal(QCursor::pos()));
+}
+
 // The kind every selected node outputs, false when the selection is empty, mixed, or holds a node
 // whose output kind is polymorphic or not yet resolved.
 bool
@@ -471,7 +485,7 @@ launch(NodeGraph* graph)
     }
 
     g_target = graph;
-    g_scenePos = graph->mapToScene(graph->mapFromGlobal(QCursor::pos()));
+    g_scenePos = launchScenePos(graph);
     g_context.reset();
     MenuFilter filter;
     if (selectedOutputKind(graph, &filter.kind)) {
@@ -489,7 +503,7 @@ launch(NodeGraph* graph,
     }
 
     g_target = graph;
-    g_scenePos = graph->mapToScene(graph->mapFromGlobal(QCursor::pos()));
+    g_scenePos = launchScenePos(graph);
     g_context = std::make_shared<LaunchContext>(context);
     MenuFilter filter;
     filter.kindKey = "inputKind";

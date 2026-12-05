@@ -267,6 +267,8 @@ public:
     std::map<ActionWithShortcut*, std::string> pythonCommands;
     RenderStatsDialog* statsDialog;
     PanelWidget* currentPanelFocus;
+    // The panel each held key's press went to, so the release reaches the same panel after the pointer moved. The widget guard tells a panel closed meanwhile.
+    std::map<int, std::pair<PanelWidget*, QPointer<QWidget>>> keyPressTargets;
 
     //To prevent recursion when we forward an uncaught event to the click focus widget
     int currentPanelFocusEventRecursion;

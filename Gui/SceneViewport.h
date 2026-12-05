@@ -1918,6 +1918,7 @@ protected:
     void keyPressEvent(QKeyEvent* e) override;
     void keyReleaseEvent(QKeyEvent* e) override;
     void focusOutEvent(QFocusEvent* e) override;
+    void enterEvent(QEnterEvent* e) override;
     void contextMenuEvent(QContextMenuEvent* e) override;
 
 private:

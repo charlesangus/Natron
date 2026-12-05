@@ -183,6 +183,7 @@
 #include "Gui/ActionShortcuts.h"
 #include "Gui/GLContextLoss.h"
 #include "Gui/GeoDisplay.h"
+#include "Gui/Gui.h"
 #include "Gui/GuiApplicationManager.h"
 #include "Gui/KnobGui.h"
 #include "Gui/KnobUndoCommand.h"
@@ -199,6 +200,7 @@
 #include "Gui/SceneTransformWidget.h"
 #include "Gui/SelectionEngine.h"
 #include "Gui/UndoHistory.h"
+#include "Gui/ViewerTab.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -9386,6 +9388,21 @@ defaultKeyBinding(const char* actionID)
     return nullptr;
 }
 
+// The tab holding widget when k is the key that opens the node-creation menu, else null.
+ViewerTab*
+tabMenuKey(const QWidget* widget,
+           const QKeyEvent* k)
+{
+    for (QWidget* w = widget->parentWidget(); w; w = w->parentWidget()) {
+        if (ViewerTab* tab = dynamic_cast<ViewerTab*>(w)) {
+            // With the pointer over another panel the key belongs to that panel.
+            return (tab->isTabMenuKey(k) && tab->getGui() && (tab->getGui()->getKeyRoutingPanel() == tab)) ? tab : nullptr;
+        }
+    }
+
+    return nullptr;
+}
+
 bool
 matchesKeyBinding(const char* actionID,
                   Qt::KeyboardModifiers modifiers,
@@ -17539,7 +17556,7 @@ SceneViewport::event(QEvent* e)
             || (drawModeForKey(k->modifiers(), k->key()) >= 0) || matchesKeyBinding(kShortcutIDActionViewer3DShowGrid, k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DShowGuides, k->modifiers(), k->key()) || isTransformKey(k->modifiers(), k->key())
             || matchesKeyBinding(kShortcutIDActionViewer3DSetSelectionOnNode, k->modifiers(), k->key())
-            || matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key()) || drawKeyFor(k->modifiers(), k->key())
+            || matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key()) || tabMenuKey(this, k) || drawKeyFor(k->modifiers(), k->key())
             || (pickwalkForKey(k->modifiers(), k->key()) >= 0)
             || (_imp->geometryContext && ((geoPickModeForKey(k->modifiers(), k->key()) >= 0) || (geoSelectionActionForKey(k->modifiers(), k->key()) >= 0)))
             || matchesKeyBinding(kShortcutIDActionViewer3DReselect, k->modifiers(), k->key())
@@ -17553,7 +17570,7 @@ SceneViewport::event(QEvent* e)
     // QWidget::event() spends Tab on moving the focus before keyPressEvent() sees it.
     if (e->type() == QEvent::KeyPress) {
         QKeyEvent* k = static_cast<QKeyEvent*>(e);
-        if (matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key())) {
+        if (matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, k->modifiers(), k->key()) || tabMenuKey(this, k)) {
             keyPressEvent(k);
 
             return true;
@@ -17645,6 +17662,13 @@ SceneViewport::keyPressEvent(QKeyEvent* e)
     }
     if (matchesKeyBinding(kShortcutIDActionViewer3DCreateFromSelection, e->modifiers(), e->key())) {
         createFromSelection(getSelection());
+        e->accept();
+
+        return;
+    }
+    // Only reached when Create Node from Selection is not on this key.
+    if (ViewerTab* tab = tabMenuKey(this, e)) {
+        tab->launchTabMenu();
         e->accept();
 
         return;
@@ -17747,6 +17771,21 @@ SceneViewport::keyReleaseEvent(QKeyEvent* e)
         return;
     }
     e->ignore();
+}
+
+void
+SceneViewport::enterEvent(QEnterEvent* e)
+{
+    // The tab does not get its own enter event when the pointer comes in from one of its child
+    // widgets, so claim the hover focus from here as well.
+    for (QWidget* w = parentWidget(); w; w = w->parentWidget()) {
+        ViewerTab* tab = dynamic_cast<ViewerTab*>(w);
+        if (tab) {
+            tab->enterEventBase();
+            break;
+        }
+    }
+    QOpenGLWidget::enterEvent(e);
 }
 
 void

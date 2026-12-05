@@ -712,6 +712,11 @@ public:
     };
     mutable std::vector<DownstreamDataKindRequirement> downstreamDataKindRequirements;
     mutable U64 downstreamDataKindRequirementsEpoch;
+
+    // Node::recordGeometryOutput(): held weakly so the summary never keeps an evicted detail alive.
+    mutable std::mutex geometrySummaryMutex;
+    std::weak_ptr<const GeoDetail> summarisedDetail;
+    GeoGroupSummaryConstPtr geometrySummary;
 };
 
 

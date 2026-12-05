@@ -200,9 +200,23 @@ public:
     // Arms the viewer pick for this knob; Enter there writes the selection as dropPrimPaths() does.
     void armPrimPick();
 
+    // Whether the knob holds a geometry group pattern the group helpers may write.
+    bool acceptsGeoGroup() const;
+
+    // Replaces the field with term, or appends it when append and the field lacks it, in one undo step.
+    void pickGeoGroupTerm(const QString& term, bool append);
+
 private:
     // Sets the knob to newText in one undo step when it differs.
     void writePrimText(const std::string& newText);
+
+    void createGeoGroupButtons(QHBoxLayout* layout);
+
+    // Opens the menu of the groups of the geometry the knob's input last output.
+    void openGeoGroupMenu();
+
+    // Reselects the knob's group in the 3D view.
+    void selectGeoGroupInViewer();
 
 public:
 public Q_SLOTS:
@@ -291,6 +305,9 @@ private:
     Button* _pickPrimsButton; //< if single line with a prim path hint
     Button* _primToolsButton; //< if single line with a prim path hint
     QMenu* _primToolsMenu;
+    Button* _geoGroupMenuButton; //< if single line with a geometry group hint
+    Button* _geoSelectButton; //< if single line with a geometry group hint
+    GeoGroupMenu* _geoGroupMenu;
     Label* _label; // if label and the actual label is an icon
     QWidget* _container; //< only used when multiline is on
     QVBoxLayout* _mainLayout; //< only used when multiline is on

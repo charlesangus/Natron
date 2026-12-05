@@ -4259,6 +4259,10 @@ protected:
 private:
     bool hasAnyOverlay() const;
 
+    RenderRoIRetCode evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
+                                                GeoDetailConstPtr* outputDetail,
+                                                std::string* errorMessage) WARN_UNUSED_RETURN;
+
     bool onOverlayDrawListPenDown(double time, ViewIdx view, const QPointF& pos);
     bool onOverlayDrawListPenMotion(double time, ViewIdx view, const QPointF& pos);
     bool onOverlayDrawListPenUp(double time, ViewIdx view, const QPointF& pos);

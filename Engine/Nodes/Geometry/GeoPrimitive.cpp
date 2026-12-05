@@ -37,6 +37,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoNodeHandles.h"
 #include "Engine/Nodes/Scene/PrimitiveMeshData.h"
 
 NATRON_NAMESPACE_ENTER
@@ -229,6 +230,71 @@ GeoPrimitive::GeoPrimitive(NodePtr node)
 
 GeoPrimitive::~GeoPrimitive()
 {
+}
+
+bool
+GeoPrimitive::getGeoNodeHandles(double time,
+                                std::vector<GeoNodeHandle>* handles) const
+{
+    KnobChoicePtr type = _type.lock();
+    if (!type) {
+        return false;
+    }
+    GeoNodeHandle handle;
+    for (int i = 0; i < 3; ++i) {
+        GeoNodeHandle::Vec3 axis = { 0., 0., 0. };
+        axis[(std::size_t)i] = 1.;
+        handle.axes[(std::size_t)i] = axis;
+        handle.rotateAxes[(std::size_t)i] = axis;
+        handle.scaleAxes[(std::size_t)i] = axis;
+    }
+    std::vector<GeoNodeHandle::Binding>& uniform = handle.bindings[GeoNodeHandle::kUniformScalePart];
+    const auto bindBox = [&handle, &uniform, time](int axis, const KnobDoubleWPtr& weak, int dimension, bool inUniform) {
+        KnobDoublePtr knob = weak.lock();
+        if (!knob) {
+            return;
+        }
+        GeoNodeHandle::Binding binding;
+        binding.knob = knob;
+        binding.dimension = dimension;
+        binding.value = knob->getValueAtTime(time, dimension);
+        handle.bindings[(std::size_t)(6 + axis)].push_back(binding);
+        if (inUniform) {
+            uniform.push_back(binding);
+        }
+    };
+
+    switch ((GeoShapeEnum)type->getValue()) {
+    case eGeoShapeCard:
+        bindBox(0, _cardSize, 0, true);
+        bindBox(1, _cardSize, 1, true);
+        break;
+    case eGeoShapeGrid:
+        bindBox(0, _gridSize, 0, true);
+        bindBox(2, _gridSize, 1, true);
+        break;
+    case eGeoShapeCube:
+        for (int i = 0; i < 3; ++i) {
+            bindBox(i, _cubeSize, i, true);
+        }
+        break;
+    case eGeoShapeSphere:
+        for (int i = 0; i < 3; ++i) {
+            bindBox(i, _sphereRadius, 0, i == 0);
+        }
+        break;
+    case eGeoShapeCylinder:
+        bindBox(0, _cylinderRadius, 0, true);
+        bindBox(1, _cylinderHeight, 0, true);
+        bindBox(2, _cylinderRadius, 0, false);
+        break;
+    }
+    if (uniform.empty()) {
+        return false;
+    }
+    handles->push_back(handle);
+
+    return true;
 }
 
 const NodeSpec*

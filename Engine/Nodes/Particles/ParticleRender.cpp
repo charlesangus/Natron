@@ -1458,8 +1458,8 @@ ParticleRender::prepareDraw(double time,
         return false;
     }
     *params = readParams(time, view);
-    params->scaleX = scale.x;
-    params->scaleY = scale.y;
+    params->scaleX = scale.toOfxPointD().x;
+    params->scaleY = scale.toOfxPointD().y;
 
     const KnobChoicePtr space = _space.lock();
     const bool in3D = space && (space->getValueAtTime(time, 0, view) == (int)eGeoParticleSpace3D);

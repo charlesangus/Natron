@@ -863,10 +863,10 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
         if (!overlayTimeAndPosition(penDownOverlay, pos, &time, &held, &transformPos, true)) {
             double x = pos.x();
             double y = pos.y();
-            const ViewerTabPrivate::PenInverse* held = _imp->penInverseOf(penDownOverlay);
-            if (!_imp->penDownPlacement.chain.empty() && held && held->valid && held->dragMapped) {
-                x = held->position.x;
-                y = held->position.y;
+            const ViewerTabPrivate::PenInverse* inverse = _imp->penInverseOf(penDownOverlay);
+            if (!_imp->penDownPlacement.chain.empty() && inverse && inverse->valid && inverse->dragMapped) {
+                x = inverse->position.x;
+                y = inverse->position.y;
             } else {
                 mapToOverlaySpace(_imp->penDownPlacement, pos.x(), pos.y(), true, &x, &y);
             }

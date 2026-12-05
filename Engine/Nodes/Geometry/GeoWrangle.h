@@ -134,6 +134,21 @@ public:
      **/
     std::vector<std::string> createParameters();
 
+protected:
+    virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
+
+    /** @brief The snippet a new node starts with. */
+    virtual std::string defaultSnippet() const
+    {
+        return std::string();
+    }
+
+    /** @brief True to hide Run Over and always run over points. */
+    virtual bool runsOverPointsOnly() const
+    {
+        return false;
+    }
+
 private:
     struct Compiled {
         std::shared_ptr<const KernelProgram> program;
@@ -145,7 +160,6 @@ private:
         mutable std::string gpuRejection;
     };
 
-    virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
     virtual bool knobChanged(KnobI* k,
                              ValueChangedReasonEnum reason,

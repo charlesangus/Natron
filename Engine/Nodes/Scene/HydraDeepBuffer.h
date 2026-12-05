@@ -69,9 +69,12 @@ struct HydraDeepSamples {
  * rule composites them all; an id is the value of the contributor that covered most of the sample.
  **/
 struct HydraDeepBuffer {
-    // Changes when the layout above does.
+    // Changes when the layout above does. A delegate carries its own copy of this header, so the host and the
+    // delegate can disagree.
     static const std::uint32_t kLayoutVersion = 1;
 
+    // Stays the first member in every version, so that a host can read it from a buffer of any layout and must
+    // read nothing else of one whose version differs.
     std::uint32_t layoutVersion = kLayoutVersion;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -82,11 +85,11 @@ struct HydraDeepBuffer {
     // accessor is used, as the arrays come from a delegate.
     std::string invalidReason() const
     {
-        if (!samples) {
-            return "it holds no samples";
-        }
         if (layoutVersion != kLayoutVersion) {
             return "its layout version is " + std::to_string(layoutVersion) + ", not " + std::to_string(kLayoutVersion);
+        }
+        if (!samples) {
+            return "it holds no samples";
         }
 
         const std::uint64_t pixels = std::uint64_t(width) * height;

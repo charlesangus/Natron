@@ -3314,7 +3314,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         setup.request.aborted = [this]() { return aborted(); };
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
         setup.request.interactive = rendersForViewer();
-        if (args.refinement && args.refinement->isDirectSource(getNode().get())) {
+        if (args.refinement && args.refinement->isDirectSource(getNode().get()) && progressive()) {
             setup.request.refine = setup.request.interactive;
             setup.request.hold = refinementPaused();
             setup.request.sequence = args.refinement->getRenderSequence();

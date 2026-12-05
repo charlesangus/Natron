@@ -2352,18 +2352,23 @@ protected:
     }
 
     // Renders root's colour over the format as a frame of the scheduler, with the tasks of gpuNodes
-    // placed on the GPU as placeGraph() would if every region were accepted.
+    // placed on the GPU as placeGraph() would if every region were accepted. forViewer renders it as a viewer
+    // request that accepts refinement does, keeping the root on the device.
     bool renderFrame(const NodePtr& root,
                      const std::vector<NodePtr>& gpuNodes,
                      SchedulerFrame* run,
-                     std::string* error)
+                     std::string* error,
+                     bool forViewer = false)
     {
         const double time = 1.;
 
         run->abortInfo = AbortableRenderInfo::create(true, 0);
+        if (forViewer) {
+            run->abortInfo->setAcceptsRefinement();
+        }
         run->stats = std::make_shared<RenderStats>(false);
 
-        ParallelRenderArgsSetter frameArgs(time, ViewIdx(0), false, false, run->abortInfo, root, 0, getApp()->getTimeLine().get(), NodePtr(), false, false, run->stats);
+        ParallelRenderArgsSetter frameArgs(time, ViewIdx(0), forViewer, false, run->abortInfo, root, 0, getApp()->getTimeLine().get(), NodePtr(), false, false, run->stats);
         std::shared_ptr<FrameRequestMap> request = std::make_shared<FrameRequestMap>();
 
         if (EffectInstance::computeRequestPass(time, ViewIdx(0), 0, RectD(0, 0, kWidth, kHeight), root, *request) == eStatusFailed) {
@@ -2372,8 +2377,9 @@ protected:
             return false;
         }
         frameArgs.updateNodesRequest(*request);
-        run->context = FrameRenderContext::create(time, ViewIdx(0), false, false, run->abortInfo, root, 0, getApp()->getTimeLine().get(), NodePtr(), false, false, run->stats);
+        run->context = FrameRenderContext::create(time, ViewIdx(0), forViewer, false, run->abortInfo, root, 0, getApp()->getTimeLine().get(), NodePtr(), false, false, run->stats);
         run->context->setRequest(request);
+        run->context->setWantsRootOnDevice(forViewer);
 
         FrameGraph graph = RenderScheduler::buildGraph(run->context, root, time, ViewIdx(0), 0);
 
@@ -2525,6 +2531,56 @@ TEST_F(USDRenderUtilityGpuTest, AGpuGradeReadsTheGpuFrameOnTheDeviceAndTheCpuMap
         }
     }
     EXPECT_GT(covered, 100u) << "the frame is empty, which proves nothing";
+}
+
+// A viewer's GPU frame refines pass by pass only while Progressive is on: off, one render returns the final samples.
+TEST_F(USDRenderUtilityGpuTest, WithProgressiveOffAViewerGpuFrameTakesTheFinalSamples)
+{
+    OwnGpuContext gpu;
+
+    GPUTEST_DEVICE_OR_SKIP(gpu.unavailable.empty(), gpu.unavailable);
+
+    const std::string missing = WavefrontGpu::missingSupport(*gpu.runtime());
+
+    if (!missing.empty()) {
+        GPUTEST_SKIP() << "Natron Utility cannot render on this GPU: " << missing;
+    }
+
+    NodePtr settings;
+    NodePtr render = createRender(kFixture, &settings);
+
+    ASSERT_TRUE(bool(render));
+    ASSERT_TRUE(selectRenderer(rendererKnob(render), kRenderDelegateUtilityId));
+    ASSERT_TRUE(selectUtilityDevice(settings, kUtilityDeviceGpu));
+
+    USDRenderSettings* effect = dynamic_cast<USDRenderSettings*>(settings->getEffectInstance().get());
+    const RenderSettingsKnobs* knobs = effect ? effect->renderSettings() : nullptr;
+    KnobInt* pixelSamples = knobs ? dynamic_cast<KnobInt*>(knobs->knob(kRenderDelegateUtilityId, kUtilitySettingPixelSamples).get()) : nullptr;
+
+    ASSERT_TRUE(pixelSamples != nullptr);
+    // Enough passes that the frame is still refining when its first one is shown.
+    pixelSamples->setValue(16);
+
+    KnobBool* progressive = dynamic_cast<KnobBool*>(render->getKnobByName(kUSDRenderParamProgressive).get());
+
+    ASSERT_TRUE(progressive != nullptr);
+    HydraRender::releaseAll();
+
+    SchedulerFrame refined;
+    std::string error;
+
+    ASSERT_TRUE(renderFrame(render, { render }, &refined, &error, true)) << error;
+    EXPECT_LT(0, gpuRunsOf(refined, render));
+    EXPECT_TRUE(refined.abortInfo->isRefining()) << "with Progressive on, the frame should stop at a pass";
+
+    progressive->setValue(false);
+    HydraRender::releaseAll();
+
+    SchedulerFrame whole;
+
+    ASSERT_TRUE(renderFrame(render, { render }, &whole, &error, true)) << error;
+    EXPECT_LT(0, gpuRunsOf(whole, render));
+    EXPECT_FALSE(whole.abortInfo->isRefining()) << "with Progressive off, the frame should be rendered to its final samples";
 }
 
 namespace {
@@ -3752,11 +3808,13 @@ protected:
     }
 
     // Renders the colour of node at frame 1 through the cache as a viewer request that accepts
-    // refinement does, and returns that request's info; null after a gtest failure.
+    // refinement does, and returns that request's info; null after a gtest failure. Given request, renders
+    // roi as another window of that request.
     static AbortableRenderInfoPtr renderForViewer(const NodePtr& node,
-                                                  const RectI& roi = RectI(0, 0, kWidth, kHeight))
+                                                  const RectI& roi = RectI(0, 0, kWidth, kHeight),
+                                                  AbortableRenderInfoPtr request = AbortableRenderInfoPtr())
     {
-        AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
+        AbortableRenderInfoPtr info = request ? request : AbortableRenderInfo::create(true, 0);
         info->setAcceptsRefinement();
         const double time = 1.;
         ParallelRenderArgsSetter frameArgs(time,
@@ -3924,6 +3982,39 @@ TEST_F(USDRenderViewerRefineTest, AnEngineLostTwiceRendersTheFinalSamplesWithAWa
     info = renderForViewer(node);
     ASSERT_TRUE(bool(info));
     EXPECT_EQ(std::string::npos, persistentMessage(node).find("engine was lost twice")) << persistentMessage(node);
+}
+
+// The windows of one request all copy the pass that found a loss, which counts once for them all.
+TEST_F(USDRenderViewerRefineTest, ALossCountsOnceForEveryWindowOfTheRequestThatFoundIt)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createCyclesRender(tmp);
+    ASSERT_TRUE(bool(node));
+    USDRender* render = renderOf(node);
+    ASSERT_TRUE(render != nullptr);
+
+    AbortableRenderInfoPtr info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    ASSERT_TRUE(info->isRefining());
+
+    HydraRender::release(render);
+    const AbortableRenderInfoPtr request = AbortableRenderInfo::create(true, 0);
+    ASSERT_TRUE(bool(renderForViewer(node, RectI(0, 0, kWidth / 2, kHeight), request)));
+    ASSERT_TRUE(bool(renderForViewer(node, RectI(kWidth / 2, 0, kWidth, kHeight), request)));
+    EXPECT_TRUE(request->isRefining());
+    EXPECT_TRUE(render->refinementProgress().partial);
+    EXPECT_EQ(std::string::npos, persistentMessage(node).find("engine was lost")) << persistentMessage(node);
+
+    // A loss in a later request is the second.
+    HydraRender::release(render);
+    info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    EXPECT_FALSE(info->isRefining());
+    EXPECT_NE(std::string::npos, persistentMessage(node).find("engine was lost twice while refining")) << persistentMessage(node);
 }
 
 TEST_F(USDRenderViewerRefineTest, PausingHoldsTheNextPassAndUnpausingContinuesFromTheSamplesGathered)

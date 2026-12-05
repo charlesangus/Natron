@@ -282,6 +282,8 @@ struct Request {
     bool refine = false;
     // With refine, whether a frame left refining is returned as it stands, at the samples or passes it was last
     // returned at, rather than taken to its next pass, whatever the sequence. A frame not refining renders as without.
+    // A delegate that can pause, as Cycles and MoonRay do, is paused on the frame held until a request renders again;
+    // Natron Utility cannot, and its frame goes on drawing to convergence on its own thread.
     bool hold = false;
     // The render request the caller renders for (AbortableRenderInfo::getRenderSequence()), 0 for none. Every window
     // of one request copies the same pass of a refining frame, and only a later request advances it.
@@ -352,7 +354,7 @@ struct Result {
     int samples = -1;
     int targetSamples = -1;
     // Whether a Cycles or MoonRay request that refines found the engine its last partial result came from gone, so
-    // that the frame began again.
+    // that the frame began again. Reported once per loss: other windows copying the same pass report none.
     bool engineLost = false;
 };
 

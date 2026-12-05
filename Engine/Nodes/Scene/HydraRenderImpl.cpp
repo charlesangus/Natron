@@ -1135,6 +1135,9 @@ struct EngineEntry {
     // Whether a cancel left the delegate stopped. It stays so until the next render, or its threads
     // would resume the cancelled frame.
     bool stopped = false;
+    // Whether a request holding the frame paused the delegate's own threads. They stay paused until the engine renders
+    // again; a paused Cycles or MoonRay session ends as a running one does, so an engine let go of needs no resume.
+    bool paused = false;
     // The render settings the engine was made with: the request's, setRendererSettings()'s on top.
     std::map<std::string, VtValue> settings;
     // The thread budget a MoonRay engine was made with: its Arras session takes its cores when it starts.
@@ -1540,6 +1543,24 @@ public:
             _retired.push_back(RetiredEngine { std::unique_ptr<SceneStage>(), std::move(entry.engine) });
         }
         entry.engine.reset();
+        entry.paused = false;
+    }
+
+    // Stops the delegate's threads drawing entry's frame further, where it can; the frame keeps its samples.
+    static void pauseEngine(EngineEntry& entry)
+    {
+        if (!entry.paused && entry.engine && entry.engine->IsPauseRendererSupported()) {
+            entry.paused = entry.engine->PauseRenderer();
+        }
+    }
+
+    // Lets entry's delegate draw again, before anything renders, restarts or stops it.
+    static void resumeEngine(EngineEntry& entry)
+    {
+        if (entry.paused && entry.engine) {
+            (void)entry.engine->ResumeRenderer();
+        }
+        entry.paused = false;
     }
 
     // Deletes the engines let go of during a job. Outside any StormGLSection.
@@ -1649,6 +1670,7 @@ public:
         for (std::map<const void*, EngineEntry>::iterator it = _engines.begin(); it != _engines.end(); ++it) {
             if (it->second.engine && CyclesAovs::isCycles(it->second.renderer)) {
                 it->second.engine.reset();
+                it->second.paused = false;
                 it->second.rendered = false;
             }
         }
@@ -2287,6 +2309,7 @@ RenderThread::makeEngine(EngineEntry& entry,
 {
     const bool cycles = CyclesAovs::isCycles(renderer);
     entry.engine.reset();
+    entry.paused = false;
     entry.rendered = false;
     entry.stopped = false;
     entry.throughCamera = false;
@@ -2488,6 +2511,7 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     // A Storm engine goes inside the section: its HgiGL garbage is shared with the main thread's.
     if (rendererChanged && entry.engine) {
         entry.engine.reset();
+        entry.paused = false;
         entry.rendered = false;
     }
     const UsdStageRefPtr& stage = entry.stage->getStage();
@@ -2526,13 +2550,14 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     const bool sameRender = entry.rendered && !edited && (entry.writeCount == writeCount) && (entry.time == request.time) && (entry.view == view) && (entry.projection == projection) && (entry.width == width) && (entry.height == height) && (entry.framing == framing) && !cameraMoved && (entry.showRender == request.showRender) && (entry.showProxy == request.showProxy) && (entry.showGuides == request.showGuides) && (entry.cameraMotion == request.cameraMotion);
     // The windows of one request all copy the same pass of a frame still refining, as does a request that holds it.
     if (sameRender && (!entry.partial || (request.refine && (request.hold || ((request.sequence != 0) && (request.sequence == entry.partialSequence)))))) {
-        // A loss was reported with the pass that found it; held again, it would count as another.
-        if (entry.partial && request.hold && (request.sequence != entry.partialSequence)) {
-            entry.engineLost = false;
+        // Held, the delegate would go on drawing the frame on its own threads, changing the pixels copied from it.
+        if (entry.partial && request.hold) {
+            pauseEngine(entry);
         }
 
         return &entry;
     }
+    resumeEngine(entry);
     // A frame left refining is still drawing in the delegate: the passes below take it further, never from the start.
     const bool continuing = sameRender && entry.partial;
     if (!entry.volumesFound) {
@@ -3042,6 +3067,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.showGuides = request.showGuides;
     entry.cameraMotion = request.cameraMotion;
     entry.params = params;
+    // A held frame begun again, after an edit, stays at its first pass as one found held stays at its last.
+    if (entry.partial && request.hold) {
+        pauseEngine(entry);
+    }
 
     if (!_gl) {
         // Host memory, which the GPU budget does not count.
@@ -4153,6 +4182,8 @@ render(const Request& request,
                 result->samples = entry->samples;
                 result->targetSamples = entry->targetSamples;
                 result->engineLost = entry->engineLost;
+                // Every window of a request copies the pass that found the loss: only the first may count it.
+                entry->engineLost = false;
             }
         } catch (const std::exception& e) {
             *error = std::string("Hydra failed: ") + e.what();

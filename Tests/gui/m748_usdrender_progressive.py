@@ -1,8 +1,8 @@
 """Progressive USDRender in the 2D viewer (M748 - USDRender Progressive Viewer): with Cycles, a viewer
 on a USDRender shows the image as passes and a "N / M samples" counter in its corner.
 
-Graph: USDRead(scene-cycles.usda) into USDRenderSettings (Default Renderer Cycles, a small format)
-into USDRender into Viewer1. The counter is read from the ViewerGL's "natronRefinementOverlay"
+Graph: USDRead(scene-cycles.usda) into USDRenderSettings (Default Renderer Cycles, a small format,
+adaptive sampling off so every pass counts towards the target) into USDRender into Viewer1. The counter is read from the ViewerGL's "natronRefinementOverlay"
 property, which holds the text the viewer draws (empty when none). If Cycles is not available the
 run is skipped (exit 0). It then checks, in order:
   - at 64 samples the counter appears, its count rises, the image on screen changes between passes,
@@ -166,6 +166,11 @@ try:
         samples = settings.getParam("cyclesSamples")
         require(samples is not None, "the Cycles settings have a cyclesSamples parameter")
         samples.set(SAMPLES)
+        # The adaptive sampler finishes this flat scene within a fraction of a second whatever the
+        # target, so no second pass would ever be counted.
+        adaptive = settings.getParam("cyclesUseAdaptiveSampling")
+        require(adaptive is not None, "the Cycles settings have a cyclesUseAdaptiveSampling parameter")
+        adaptive.set(False)
         for name in ("progressive", "pauseRefinement", "playbackSamples"):
             require(render.getParam(name) is not None, "USDRender has a %s parameter" % name)
         check(bool(render.getParam("progressive").get()), "Progressive starts on")

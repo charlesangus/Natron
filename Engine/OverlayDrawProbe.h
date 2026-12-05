@@ -45,7 +45,7 @@ NATRON_NAMESPACE_ENTER
  * path, every pass appends one JSON line: start_ms and end_ms on std::chrono::steady_clock, and
  * duration_ms between them. A pass that mapped overlays through a chain also has map_ms and
  * map_incomplete (0 or 1). A pass also has paint_ms and image_ms (see notePass), lists, renderer_ms,
- * setup_ms and uploads (see noteDrawList), walk_ms (see noteWalk), finish_ms (see notePass) and an overlays
+ * setup_ms and uploads (see noteDrawList), walk_ms (see noteWalk), bbox_ms, tools_ms and host_ms (see noteBBox, noteTools, noteHost), finish_ms (see notePass) and an overlays
  * array with one entry per overlay the viewer considered: node, relation, visible, path, legs,
  * legs_gone, mapper, pending and complete. Main thread only, except noteJob() and noteJobStarted().
  *
@@ -144,6 +144,22 @@ public:
      **/
     void noteWalk(double walkMs);
 
+    /**
+     * @brief Adds one pass's time in RotoCurveInteract::computeSelectedCpsBBOX() to bbox_ms.
+     **/
+    void noteBBox(double bboxMs);
+
+    /**
+     * @brief Adds the roto tools overlay's draw to tools_ms: the rest of RotoCurveInteract::drawOverlay
+     * without the selected-points box and the renderers' draws.
+     **/
+    void noteTools(double toolsMs);
+
+    /**
+     * @brief Adds an effect's host overlay draw to host_ms, without the renderers' draws.
+     **/
+    void noteHost(double hostMs);
+
     double rendererMs() const
     {
         return _rendererMs;
@@ -177,6 +193,9 @@ private:
     double _rendererMs;
     double _setupMs;
     double _walkMs;
+    double _bboxMs;
+    double _toolsMs;
+    double _hostMs;
     unsigned long long _uploads;
 };
 

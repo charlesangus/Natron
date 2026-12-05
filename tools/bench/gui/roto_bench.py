@@ -1174,14 +1174,17 @@ try:
 
     def draw_split(rec, prefix, passes):
         """Where the passes' time went: draw lists drawn, renderer time (uploads included) with its
-        setup part, the curve walk, the closing glFinish, the rest of the pass, and vertex uploads.
+        setup part, the curve walk, the selected-points box, the tools and host overlays, the closing glFinish, the rest of the pass, and vertex uploads.
         Logs from before the probe had these fields are skipped."""
         split = [r for r in passes if "walk_ms" in r]
         spread(rec, prefix + "_renderer", [float(r["renderer_ms"]) for r in split])
         spread(rec, prefix + "_setup", [float(r["setup_ms"]) for r in split])
         spread(rec, prefix + "_walk", [float(r["walk_ms"]) for r in split])
+        spread(rec, prefix + "_bbox", [float(r.get("bbox_ms", 0.0)) for r in split])
+        spread(rec, prefix + "_tools", [float(r.get("tools_ms", 0.0)) for r in split])
+        spread(rec, prefix + "_host", [float(r.get("host_ms", 0.0)) for r in split])
         spread(rec, prefix + "_finish", [float(r.get("finish_ms", 0.0)) for r in split])
-        spread(rec, prefix + "_other", [float(r["duration_ms"]) - float(r["renderer_ms"]) - float(r["walk_ms"]) - float(r.get("finish_ms", 0.0)) for r in split])
+        spread(rec, prefix + "_other", [float(r["duration_ms"]) - float(r["renderer_ms"]) - float(r["walk_ms"]) - float(r.get("bbox_ms", 0.0)) - float(r.get("tools_ms", 0.0)) - float(r.get("host_ms", 0.0)) - float(r.get("finish_ms", 0.0)) for r in split])
         lists = [int(r["lists"]) for r in split]
         uploads = [int(r["uploads"]) for r in split]
         if split:

@@ -458,8 +458,11 @@ over the hover and unchanged passes (`headline` is `values`). Fields, each with 
 | `overlay_warp_cached_renderer` | the part of each of those passes spent drawing draw lists (the probe's `renderer_ms`) |
 | `overlay_warp_cached_setup` | the part of `renderer` before the draw calls: state saves, projection read, upload, buffer binds (the probe's `setup_ms`) |
 | `overlay_warp_cached_walk` | the roto interact's own draw: signatures, `getOverlayPolygons`, `getCurvesByRenderOrder`, list rebuilds, without the renderer draws (the probe's `walk_ms`) |
+| `overlay_warp_cached_bbox` | `computeSelectedCpsBBOX()` in the roto interact's overlay draw (the probe's `bbox_ms`) |
+| `overlay_warp_cached_tools` | the rest of the roto interact's overlay draw, the tools overlay and paint-tool preview, without `bbox` and the renderer draws (the probe's `tools_ms`) |
+| `overlay_warp_cached_host` | the host overlay draw, without the renderer draws (the probe's `host_ms`) |
 | `overlay_warp_cached_finish` | the `glFinish` that ends the pass, the wait for the GPU (the probe's `finish_ms`) |
-| `overlay_warp_cached_other` | the rest of each pass: `duration_ms` minus `renderer`, `walk` and `finish` (the other interacts, mapping, raw GL, the viewer's own loop over nodes) |
+| `overlay_warp_cached_other` | the rest of each pass: `duration_ms` minus `renderer`, `walk`, `bbox`, `tools`, `host` and `finish` (the other interacts, mapping, raw GL, the viewer's own loop over nodes) |
 | `overlay_warp_remap_map` | per-frame mapping time on the GUI thread while a knob change is remapped |
 
 Also `overlay_warp_land_ms` (first mapping, from the select-all until a pass reports it landed),
@@ -565,9 +568,11 @@ Every pass also carries the paint split, the draw-list split and one entry per o
   wall time spent issuing them, vertex uploads included, but not the mapping; `setup_ms`: the part of
   `renderer_ms` before the draw calls (state saves, projection read, upload, buffer binds); `uploads`: the
   vertex uploads among them. `walk_ms`: the roto interact's draw outside the renderers (signatures,
-  polygons, render-order walk, list rebuilds); `finish_ms`: the `glFinish` that ends the pass, which is
-  where the GPU's queued work is waited for. `duration_ms - renderer_ms - walk_ms - finish_ms` is what
-  is left.
+  polygons, render-order walk, list rebuilds); `bbox_ms`: the selected-points box in the roto interact's overlay draw;
+  `tools_ms`: the rest of that draw without the renderers; `host_ms`: the host overlay draw without the
+  renderers; `finish_ms`: the `glFinish` that ends the pass, which is
+  where the GPU's queued work is waited for. `duration_ms` minus `renderer_ms`, `walk_ms`, `bbox_ms`,
+  `tools_ms`, `host_ms` and `finish_ms` is what is left.
 - `overlays[]`, in draw order, each with `node` (script name), `relation` (`downstream`, `upstream`,
   `sibling` or `unrelated`, as the overlay path resolved), `visible` (0 when the overlay cannot be placed
   at this frame, and then it is not drawn), `path` (`matrix` when every leg composes to a matrix, `chain`

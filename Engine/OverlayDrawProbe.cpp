@@ -91,6 +91,9 @@ OverlayDrawProbe::OverlayDrawProbe(std::FILE* log)
     , _rendererMs(0.)
     , _setupMs(0.)
     , _walkMs(0.)
+    , _bboxMs(0.)
+    , _toolsMs(0.)
+    , _hostMs(0.)
     , _uploads(0)
 {
 }
@@ -162,6 +165,24 @@ OverlayDrawProbe::noteWalk(double walkMs)
     _walkMs += walkMs;
 }
 
+void
+OverlayDrawProbe::noteBBox(double bboxMs)
+{
+    _bboxMs += bboxMs;
+}
+
+void
+OverlayDrawProbe::noteTools(double toolsMs)
+{
+    _toolsMs += toolsMs;
+}
+
+void
+OverlayDrawProbe::noteHost(double hostMs)
+{
+    _hostMs += hostMs;
+}
+
 namespace {
 // Script names are identifiers, so quotes and backslashes only need guarding against odd input.
 std::string
@@ -196,7 +217,7 @@ OverlayDrawProbe::notePass(double startMs,
     if (paintStartMs >= 0.) {
         std::fprintf(_log, ", \"paint_ms\": %.4f, \"image_ms\": %.4f", endMs - paintStartMs, startMs - paintStartMs);
     }
-    std::fprintf(_log, ", \"lists\": %d, \"renderer_ms\": %.4f, \"setup_ms\": %.4f, \"uploads\": %llu, \"walk_ms\": %.4f", _lists, _rendererMs, _setupMs, _uploads, _walkMs);
+    std::fprintf(_log, ", \"lists\": %d, \"renderer_ms\": %.4f, \"setup_ms\": %.4f, \"uploads\": %llu, \"walk_ms\": %.4f, \"bbox_ms\": %.4f, \"tools_ms\": %.4f, \"host_ms\": %.4f", _lists, _rendererMs, _setupMs, _uploads, _walkMs, _bboxMs, _toolsMs, _hostMs);
     if (finishMs >= 0.) {
         std::fprintf(_log, ", \"finish_ms\": %.4f", finishMs);
     }
@@ -230,6 +251,9 @@ OverlayDrawProbe::notePass(double startMs,
     _rendererMs = 0.;
     _setupMs = 0.;
     _walkMs = 0.;
+    _bboxMs = 0.;
+    _toolsMs = 0.;
+    _hostMs = 0.;
     _uploads = 0;
 }
 

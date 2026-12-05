@@ -3876,6 +3876,10 @@ RotoCurveInteract::drawOverlay(double /*time*/)
     if (!overlay) {
         return;
     }
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double toolsStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const double rendererBeforeMs = drawProbe ? drawProbe->rendererMs() : 0.;
+    double bboxMs = 0.;
     std::pair<double, double> pixelScale;
 
     overlay->getPixelScale(pixelScale.first, pixelScale.second);
@@ -3887,7 +3891,11 @@ RotoCurveInteract::drawOverlay(double /*time*/)
     // A follow, a transform knob or an expression moves the points without passing through the
     // interact, so the box is taken from where they are drawn now, before the signature reads it.
     if (!selectedCps.empty()) {
+        const double bboxStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
         computeSelectedCpsBBOX();
+        if (drawProbe) {
+            bboxMs = OverlayDrawProbe::nowMs() - bboxStartMs;
+        }
     }
 
     ContentHasher signature;
@@ -3906,6 +3914,10 @@ RotoCurveInteract::drawOverlay(double /*time*/)
         overlay->drawInViewportSpace([&]() {
             overlay->drawOverlayDrawList(_toolsViewportOverlay.list(), OverlayDrawState());
         });
+    }
+    if (drawProbe) {
+        drawProbe->noteBBox(bboxMs);
+        drawProbe->noteTools(OverlayDrawProbe::nowMs() - toolsStartMs - bboxMs - (drawProbe->rendererMs() - rendererBeforeMs));
     }
 } // drawOverlay
 

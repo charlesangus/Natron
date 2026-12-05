@@ -30,6 +30,14 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
 - Unconfirmed: a 256² map resolution in the bake is enough for dust and scratch detail at bokeh sizes up to 500 px.
 - Unconfirmed: the inputs are fetched once per render at the frame's time, like the Kernel input.
 
+## Phase 475.0: M474 review follow-ups
+
+- [ ] M475.P0.T1 — Lobe defects from the Opus review of M474 - Traced Lens Creative Aberrations
+  - files: `Engine/Nodes/Filter/LensTable.{h,cpp}`, `Engine/Optics/PupilTerms.{h,cpp}`, `Engine/Nodes/Filter/TracedLens.cpp`, `Engine/Nodes/Filter/BokehKernel.cpp`, `Engine/Nodes/Filter/LensTableCache.cpp`, `Engine/Gpu/GpuLensTable.cpp`, `Tests/Native/NativeZDefocus_Test.cpp`, `Tests/Native/LensTable_Test.cpp`, `Tests/Native/LensTableGpu_Test.cpp`, `Tests/Native/OpticsPupilTerms_Test.cpp`
+  - approach: composite lobes per 2D-grid entry before toFrame/blend (ψ_b = lobeAngleAt − entryAngle_b); blend Lobes Face Center in m-fold phase space (no wrap seam); h from the true field radius, not coverage-scaled rho; keep Flip Internals off the lobe term; drop or fix the dead cos²/sin² mix; lobe angle and face-centre act at lookup only (not in the bake cache key); integer lobe count asserted.
+  - verify: tests: composite at ψ equals a table baked at that angle; a u>0 kernel's corner points +x; anamorphic (2D grid) lobes three-fold across cells; Face Center continuous across the old seam angle; even count; GPU lobe meshes per table at a tight tolerance.
+  - size: L
+
 ## Phase 475.1: Aperture map
 
 - [x] M475.P1.T1 — RGB image layer, iris size and map fit in the aperture model
@@ -88,3 +96,4 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
 - 2026-12-04 — **GPU aperture map is its own task (PM).** P1.T2 shipped the map on the CPU with a GPU fallback; P1.T3 brings it to the GPU, as the Scope requires.
 - 2026-12-04 — **Pupil Phase removes the map's pupil mean (PM).** Δz = phaseStrength × (map − mean over the pupil), so any flat map is a no-op as the Edge cases require and only the variation bends light; map − 0.5 would turn a flat map into a refocus.
 - 2026-12-04 — **Parallax direction follows the P2.T2 verify line (PM).** A dark-left filter darkens the left of right-side kernels more as parallax grows; the code sign is set to match, on procedural and traced paths. An Image filter smaller than the iris square leaves the surround clear, and an all-black image still reports that it blocks all light.
+- 2026-12-04 — **M474 lobe defects fixed in this lane (PM).** An Opus review found lobes smear on the 2D field grid, Face Center has wrap seams, and tests could not catch either; M475 already edits the same files, so the fixes land here as P0.T1 rather than a conflicting branch.

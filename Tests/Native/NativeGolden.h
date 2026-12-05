@@ -98,6 +98,11 @@ struct GoldenNodeSpec {
     std::string maskInput;
     std::vector<std::string> extraInputs;
     bool allowNonUserCreatable = false;
+    // Renders a variant's non-colour layer cases on the node its colour cases rendered, after
+    // pointing its layer knob at that layer, so that what the node keeps between renders (traces,
+    // say) serves both. Only for nodes whose variant knobs mean the same whatever the layer knob
+    // targets.
+    bool layersShareGraph = false;
 };
 
 /**

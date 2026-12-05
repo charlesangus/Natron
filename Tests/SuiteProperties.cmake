@@ -12,6 +12,9 @@ set(_natron_serial_suites
     StagedImageEffectTiming
     BezierEditScalingTiming
     AiAbortTiming
+    # Aborts once the first of its lights is traced, which takes about 20 s alone in debug and over
+    # a minute beside other suites.
+    NativeLensFlareTiming
     # About 147 s alone, but every render clears the whole cache, which walks a 70-node Merge chain,
     # so beside other suites under `ctest -j` it passes the default timeout.
     RotoPaintDirectCompositeTest

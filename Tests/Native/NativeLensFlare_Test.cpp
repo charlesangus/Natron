@@ -55,6 +55,7 @@
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/LensFlare.h"
@@ -1101,6 +1102,41 @@ TEST_F(NativeLensFlareTest, EachLayerMatchesItsOutputChoice)
     }
 }
 
+TEST_F(NativeLensFlareTest, LayersAreTheSameWhateverTheTargetLayer)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
+    const std::size_t count = (std::size_t)kFrame.width() * kFrame.height();
+
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(LensFlare::outputLayer(eLensFlareOutputFlare));
+    layers.push_back(LensFlare::outputLayer(eLensFlareOutputGhostAperture));
+    const std::vector<RenderedPlane> onColour = renderLayers(node, kFrame, layers);
+    ASSERT_EQ(2u, onColour.size());
+
+    const KnobIPtr knob = node->getLayerKnob();
+    KnobLayerSelectPtr layerSelect = std::dynamic_pointer_cast<KnobLayerSelect>(knob);
+    ASSERT_TRUE(layerSelect != nullptr);
+    ASSERT_TRUE(node->isTargetLayerKnob(knob));
+    layerSelect->setLayer("depth");
+    const std::vector<RenderedPlane> onDepth = renderLayers(node, kFrame, layers);
+    ASSERT_EQ(2u, onDepth.size());
+
+    for (std::size_t p = 0; p < layers.size(); ++p) {
+        const std::string id = onDepth[p].layer.getLayerID();
+        ASSERT_EQ(onColour[p].layer.getLayerID(), id);
+        ASSERT_EQ(count * 3, onColour[p].pixels.size()) << id;
+        ASSERT_EQ(count * 3, onDepth[p].pixels.size()) << id;
+        EXPECT_GT(channelSum(onDepth[p].pixels), 0.) << id << " is black on the depth target";
+        for (std::size_t i = 0; i < count * 3; ++i) {
+            ASSERT_EQ(onColour[p].pixels[i], onDepth[p].pixels[i]) << id << " pixel " << i / 3 << " channel " << i % 3;
+        }
+    }
+}
+
 TEST_F(NativeLensFlareTest, ApertureOutputsAreCentredAtTheirOwnResolution)
 {
     resetProject();
@@ -1209,9 +1245,12 @@ TEST_F(NativeLensFlareTiming, AnAbortMidRenderReturnsWithinASecond)
     const std::uint64_t before = LensFlare::traceCount();
     std::atomic<bool> done(false);
     std::atomic<long long> abortedAtNs(0);
+    // How long the first light may take to trace: about 20 s alone in a debug build and several
+    // times that on a loaded runner, kept under the suite's ctest timeout.
+    const std::chrono::seconds traceStartBound(200);
     std::thread aborter([&]() {
         const Clock::time_point start = Clock::now();
-        while (!done.load() && (LensFlare::traceCount() == before) && (Clock::now() - start < std::chrono::seconds(60))) {
+        while (!done.load() && (LensFlare::traceCount() == before) && (Clock::now() - start < traceStartBound)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         abortedAtNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
@@ -1245,7 +1284,7 @@ TEST_F(NativeLensFlareTiming, AnAbortMidRenderReturnsWithinASecond)
     aborter.join();
 
     EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, code) << "the render finished before the abort";
-    EXPECT_GT(LensFlare::traceCount(), before);
+    EXPECT_GT(LensFlare::traceCount(), before) << "no light was traced within " << traceStartBound.count() << " s of the render starting";
     EXPECT_LT(LensFlare::traceCount(), before + 6) << "every light was traced before the abort";
     const double ms = (returnedAtNs - abortedAtNs.load()) / 1e6;
     EXPECT_LT(ms, 1000.) << "the render returned " << ms << " ms after the abort";

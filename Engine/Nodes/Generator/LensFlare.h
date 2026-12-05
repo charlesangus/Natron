@@ -416,6 +416,11 @@ protected:
                                    ViewIdx view,
                                    std::list<ImageLayerDesc>* planes) OVERRIDE;
 
+    virtual void addProducedPlanesChannels(double time,
+                                           ViewIdx view,
+                                           const std::list<ImageLayerDesc>& outputPlanes,
+                                           ProcessChannelsPerPlaneMap* processChannelsPerPlane) OVERRIDE;
+
     virtual void addInputLayersNeeded(double time,
                                       ViewIdx view,
                                       const std::list<ImageLayerDesc>& producedPlanes,

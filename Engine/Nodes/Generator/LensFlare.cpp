@@ -1528,6 +1528,21 @@ LensFlare::addProducedPlanes(double /*time*/,
 }
 
 void
+LensFlare::addProducedPlanesChannels(double /*time*/,
+                                     ViewIdx /*view*/,
+                                     const std::list<ImageLayerDesc>& outputPlanes,
+                                     ProcessChannelsPerPlaneMap* processChannelsPerPlane)
+{
+    // A layer the selection does not name would otherwise take the selection's channels, so a
+    // one-channel selection such as depth would leave the layer's RGB unwritten.
+    for (const ImageLayerDesc& plane : outputPlanes) {
+        if (isProducedLayer(plane) && (processChannelsPerPlane->find(plane) == processChannelsPerPlane->end())) {
+            (*processChannelsPerPlane)[plane].set();
+        }
+    }
+}
+
+void
 LensFlare::addInputLayersNeeded(double time,
                                 ViewIdx view,
                                 const std::list<ImageLayerDesc>& producedPlanes,

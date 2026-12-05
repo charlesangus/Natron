@@ -4085,11 +4085,14 @@ protected:
     }
 
     /**
-     * @brief Sets, for output planes of an effect without a layer knob that chooses its planes
-     * and channels with a knob of its own, the channels it processes on each, as a layer knob's
-     * channel buttons do: every other channel of such a plane passes through from the
-     * pass-through input. outputPlanes are every plane the effect renders, addProducedPlanes()'
-     * among them. A plane left out of the map is processed on every channel. Nothing by default.
+     * @brief Sets the channels the effect processes on output planes its layer knob's channel
+     * buttons do not choose: every other channel of such a plane passes through from the
+     * pass-through input. An effect without a layer knob that chooses its planes and channels
+     * with a knob of its own sets them for every plane; one with a layer knob finds the selected
+     * planes already in the map and sets those addProducedPlanes() adds. outputPlanes are every
+     * plane the effect renders, addProducedPlanes()' among them. A plane left out of the map
+     * takes the node-wide channels: the colour plane's entry, else the union of the entries,
+     * else every channel. Nothing by default.
      **/
     virtual void addProducedPlanesChannels(double /*time*/,
                                            ViewIdx /*view*/,

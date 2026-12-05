@@ -246,12 +246,17 @@ expectGpuMatchesCpu(GpuParityRuntime& runtime,
                     double velocityScale,
                     const PyroAdvectSettings& settings,
                     const std::string& what,
-                    bool carried = false)
+                    bool carried = false,
+                    const std::function<void(SparseTileField&)>& edit = {})
 {
     SparseTileField cpu(kVoxelSize, kOrigin, velocityScale);
     makeField(cpu, flow);
     SparseTileField gpu(kVoxelSize, kOrigin, velocityScale);
     makeField(gpu, flow);
+    if (edit) {
+        edit(cpu);
+        edit(gpu);
+    }
     const std::vector<std::string> names = pyroAdvectFieldNames(settings);
     std::vector<float> planes = carrierPlanes(cpu);
     const std::size_t faces = cpu.velocityTileCount() * kSparseTileVoxels;
@@ -385,6 +390,26 @@ TEST(PyroAdvectGpu, CarrierMatchesCpu)
             const std::string what = schemeName(scheme) + ", carried, velocity scale " + std::to_string(velocityScale);
             expectGpuMatchesCpu(*runtime, Flow::eRotation, velocityScale, settingsFor(scheme, PyroAdvectClamp::eRevert, PyroTraceMethod::eTraceRungeKutta3, false),
                                 what, true);
+        }
+    }
+}
+
+// Without a step limit, a huge but finite velocity sample ends its traces once they could have
+// crossed the domain on the device as on the CPU. Its square stays within float range, so the
+// device's speed is finite too.
+TEST(PyroAdvectGpu, HugeFiniteVelocityMatchesCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const auto addHugeVelocity = [](SparseTileField& field) { field.setVelocityValue(0, 10, 10, 6, 1e15f); };
+    for (PyroAdvectionScheme scheme : kSchemes) {
+        for (PyroTraceMethod method : { PyroTraceMethod::eTraceForwardEuler, PyroTraceMethod::eTraceRungeKutta4 }) {
+            const std::string what = schemeName(scheme) + ", huge velocity, trace method " + std::to_string(static_cast<int>(method));
+            PyroAdvectSettings settings = settingsFor(scheme, PyroAdvectClamp::eRevert, method, true);
+            settings.limitSteps = false;
+            expectGpuMatchesCpu(*runtime, Flow::eConstant, 1., settings, what, false, addHugeVelocity);
         }
     }
 }

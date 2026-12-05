@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -654,6 +655,63 @@ TEST(PyroAdvect, NonFiniteVelocityEndsTheTracesThatReadIt)
                 if (scheme == PyroAdvectionScheme::eSemiLagrangian) {
                     EXPECT_EQ(field.scalarValue(0, 4, 4, 4), start) << what << ": the trace from a voxel whose velocity is not finite stays there";
                 }
+            }
+        }
+    }
+}
+
+// Without a step limit a huge but finite velocity sample still ends its traces once they could
+// have crossed the domain, so the call returns promptly, every value stays finite and the voxels
+// whose traces stay clear of the sample are as they are without it.
+TEST(PyroAdvect, HugeFiniteVelocityEndsTracesAtTheDomain)
+{
+    const float huge = 1e30f;
+    const auto make = [&](bool withHuge) {
+        SparseTileField field(1., { 0., 0., 0. }, 1.);
+        const int density = field.addScalarField("density", 0.f);
+        field.setActiveTiles(tileBox(0, 2, 0, 2, 0, 2));
+        fillScalar(field, density, [](const SparseTileVec3d& p) { return gaussian(p, { 8., 8., 8. }, 3.); });
+        fillVelocity(field, [](int a, const SparseTileVec3d&) { return 0.4 + 0.1 * a; });
+        if (withHuge) {
+            field.setVelocityValue(0, 4, 4, 4, huge);
+        }
+
+        return field;
+    };
+    for (PyroAdvectionScheme scheme : kSchemes) {
+        for (PyroTraceMethod method : { PyroTraceMethod::eTraceForwardEuler, PyroTraceMethod::eTraceRungeKutta4 }) {
+            const std::string what = schemeName(scheme) + ", " + traceName(method);
+            PyroAdvectSettings settings = settingsFor(scheme, method);
+            settings.limitSteps = false;
+            SparseTileField clean = make(false);
+            SparseTileField field = make(true);
+            pyroAdvectFields(clean, 2., settings, { "density" });
+            const auto begin = std::chrono::steady_clock::now();
+            pyroAdvectFields(field, 2., settings, { "density" });
+            pyroAdvectVelocity(field, 2., settings);
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+            EXPECT_LT(seconds, 1.) << what;
+
+            const float* got = field.scalarData(0);
+            const float* expected = clean.scalarData(0);
+            std::size_t affected = 0;
+            forEachLatticeVoxel(field.topology(), [&](std::size_t at, int i, int j, int k) {
+                ASSERT_TRUE(std::isfinite(got[at])) << what << ": voxel " << i << ", " << j << ", " << k;
+                if (std::max({ std::abs(i - 4), std::abs(j - 4), std::abs(k - 4) }) > 8) {
+                    EXPECT_EQ(got[at], expected[at]) << what << ": voxel " << i << ", " << j << ", " << k;
+                } else if (got[at] != expected[at]) {
+                    ++affected;
+                }
+            });
+            EXPECT_GT(affected, 0u) << what;
+            for (int a = 0; a < 3; ++a) {
+                const float* velocity = field.velocityData(a);
+                for (std::size_t at = 0; at < field.velocityTileCount() * kSparseTileVoxels; ++at) {
+                    ASSERT_TRUE(std::isfinite(velocity[at])) << what << ": velocity component " << a << " at " << at;
+                }
+            }
+            if (scheme == PyroAdvectionScheme::eSemiLagrangian) {
+                EXPECT_EQ(field.scalarValue(0, 4, 4, 4), 0.f) << what << ": the trace from the huge velocity leaves the domain for the background";
             }
         }
     }

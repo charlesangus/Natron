@@ -25,7 +25,6 @@ static const uint kAdvectTileVoxels = 512u;
 static const int kAdvectTileDim = 8;
 // SparseTileField.cpp's stencil tile limit.
 static const float kAdvectStencilTileLimit = 268435488.0;
-static const float kAdvectUnlimitedSteps = 2147483520.0;
 // Words per row of the channel table: source component, source stride, background bits, out
 // component, out stride. A component is an offset into its buffer plus the channel's component.
 static const uint kAdvectChannelWords = 5u;
@@ -49,7 +48,7 @@ struct PyroAdvectParams {
     uint groupsX;
     uint traceMethod;
     uint useCfl;
-    // 0 for no limit.
+    // The most steps of a trace: Max Steps, or else enough to cross the domain.
     uint maxSteps;
     uint clampMode;
     uint writeFinal;
@@ -171,8 +170,7 @@ uint advectStepCount(float3 rate, float dt)
     const float travel = length(rate) * abs(dt) / (advectParams.cfl * advectParams.latticeScale);
     if (!(travel > 1.0) || isinf(travel))
         return 1u;
-    const float cap = advectParams.maxSteps > 0u ? float(advectParams.maxSteps) : kAdvectUnlimitedSteps;
-    return uint(min(ceil(travel), cap));
+    return uint(min(ceil(travel), float(advectParams.maxSteps)));
 }
 
 // Integrates dp/dt = rate(p) from `start` over `dt`, which is negative for a back-trace. The

@@ -58,9 +58,9 @@ constexpr double kStencilTileLimit = 268435456. + 32.;
 // The scratch fields only use their scalar lattice; a huge velocity voxel keeps the velocity tiles
 // every SparseTileField derives from its scalar tiles down to a handful.
 constexpr double kScratchVelocityScale = 1048576.;
-// The step count of an unlimited trace stays below this, the largest float under 2^31, so the
-// device's float-to-uint conversion is exact.
-constexpr double kUnlimitedSteps = 2147483520.;
+// A trace's step count stays below this, the largest float under 2^31, so the device's
+// float-to-uint conversion is exact.
+constexpr double kStepCountLimit = 2147483520.;
 
 void
 checkScheme(const PyroAdvectSchemeSettings& s,
@@ -72,6 +72,51 @@ checkScheme(const PyroAdvectSchemeSettings& s,
     if (s.useCfl && (!(s.cflCondition > 0.) || !std::isfinite(s.cflCondition))) {
         throw std::invalid_argument(std::string("pyro advection: the ") + what + " CFL condition must be finite and above 0");
     }
+}
+
+// The diagonal of the bounding box of the scalar and velocity tiles, in scalar voxels.
+double
+domainDiagonal(const SparseTileField& field)
+{
+    double lo[3] = { std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity() };
+    double hi[3] = { -lo[0], -lo[1], -lo[2] };
+    const auto extend = [&](const SparseTileTopology& topology, double scale) {
+        for (const SparseTileCoord& c : topology.coords()) {
+            const double t[3] = { double(c.x), double(c.y), double(c.z) };
+            for (int a = 0; a < 3; ++a) {
+                lo[a] = std::min(lo[a], t[a] * kSparseTileDim * scale - 0.5);
+                hi[a] = std::max(hi[a], (t[a] + 1.) * kSparseTileDim * scale - 0.5);
+            }
+        }
+    };
+    extend(field.topology(), 1.);
+    extend(field.velocityTopology(), field.velocityVoxelScale());
+    if (!(hi[0] >= lo[0])) {
+        return 0.;
+    }
+    const double d[3] = { hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] };
+
+    return std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+}
+
+// Without Max Steps, the step count still stops at what a trace as long as the domain's diagonal
+// needs. A longer trace leaves the active tiles and reads only the background beyond them, while a
+// huge finite velocity would otherwise take billions of steps.
+int
+traceStepLimit(const PyroAdvectSettings& settings,
+               const PyroAdvectSchemeSettings& s,
+               double diagonal,
+               double latticeScale)
+{
+    if (settings.limitSteps) {
+        return settings.maxSteps;
+    }
+    if (!s.useCfl) {
+        return 1;
+    }
+    const double steps = std::ceil(diagonal / (s.cflCondition * latticeScale)) + 1.;
+
+    return static_cast<int>(std::min(steps, kStepCountLimit));
 }
 
 void
@@ -212,8 +257,7 @@ struct TraceRule {
     PyroTraceMethod method = PyroTraceMethod::eTraceForwardEuler;
     bool useCfl = false;
     double cfl = 1.;
-    // 0 for no limit.
-    int maxSteps = 0;
+    int maxSteps = 1;
     // The advected lattice's voxel in scalar voxels, the unit of the CFL condition.
     double latticeScale = 1.;
 };
@@ -239,9 +283,7 @@ stepCount(const TraceRule& rule,
     if (!(travel > 1.) || !std::isfinite(travel)) {
         return 1;
     }
-    const double cap = (rule.maxSteps > 0) ? static_cast<double>(rule.maxSteps) : kUnlimitedSteps;
-
-    return static_cast<int>(std::min(std::ceil(travel), cap));
+    return static_cast<int>(std::min(std::ceil(travel), static_cast<double>(rule.maxSteps)));
 }
 
 // Integrates dp/dt = rate(p) from @p start over @p dt, which is negative for a back-trace. The
@@ -606,7 +648,7 @@ advectFields(SparseTileField& field,
     }
     const std::vector<FieldUnit> units = collectUnits(field, names);
     const PyroAdvectSchemeSettings& s = settings.fields;
-    const int maxSteps = settings.limitSteps ? settings.maxSteps : 0;
+    const int maxSteps = traceStepLimit(settings, s, domainDiagonal(field), 1.);
     SparseTileField snapshot(field.velocityVoxelSize(), field.origin(), kScratchVelocityScale);
     if (carrier) {
         addVelocitySnapshotFields(snapshot, field);
@@ -661,7 +703,7 @@ advectVelocity(SparseTileField& field,
         return;
     }
     const PyroAdvectSchemeSettings& s = settings.velocitySettings();
-    const int maxSteps = settings.limitSteps ? settings.maxSteps : 0;
+    const int maxSteps = traceStepLimit(settings, s, domainDiagonal(field), field.velocityVoxelScale());
     const SparseTileVec3f background = field.velocityBackground();
     const std::size_t voxels = field.velocityTileCount() * kSparseTileVoxels;
 
@@ -960,9 +1002,10 @@ recordBatch(gpu::GpuRecordContext& ctx,
 
 PyroAdvectParams
 baseParams(const SparseTileField& field,
-           const PyroAdvectSettings& settings,
            const PyroAdvectSchemeSettings& s,
-           double dt)
+           double dt,
+           int maxSteps,
+           double latticeScale)
 {
     PyroAdvectParams p;
     std::memset(&p, 0, sizeof(p));
@@ -970,13 +1013,13 @@ baseParams(const SparseTileField& field,
     p.velocityPlane = static_cast<std::uint32_t>(field.velocityTileCount() * kSparseTileVoxels);
     p.traceMethod = static_cast<std::uint32_t>(s.traceMethod);
     p.useCfl = s.useCfl ? 1u : 0u;
-    p.maxSteps = settings.limitSteps ? static_cast<std::uint32_t>(settings.maxSteps) : 0u;
+    p.maxSteps = static_cast<std::uint32_t>(maxSteps);
     p.clampMode = static_cast<std::uint32_t>(s.clampValues);
     p.latticeAxis = -1;
     p.dt = static_cast<float>(dt);
     p.invVoxelSize = static_cast<float>(1. / field.voxelSize());
     p.velocityScale = static_cast<float>(field.velocityVoxelScale());
-    p.latticeScale = 1.f;
+    p.latticeScale = static_cast<float>(latticeScale);
     p.cfl = static_cast<float>(s.cflCondition);
     p.blend = static_cast<float>(s.blend);
     const SparseTileVec3f background = field.velocityBackground();
@@ -1066,6 +1109,7 @@ advectFieldsGpu(gpu::GpuRecordContext& ctx,
         return {};
     }
     const PyroAdvectSchemeSettings& s = settings.fields;
+    const int maxSteps = traceStepLimit(settings, s, domainDiagonal(field), 1.);
     const std::uint64_t plane = static_cast<std::uint64_t>(field.tileCount()) * kSparseTileVoxels;
 
     const gpu::GpuBuffer* velocity = nullptr;
@@ -1119,7 +1163,7 @@ advectFieldsGpu(gpu::GpuRecordContext& ctx,
             }
         }
 
-        PyroAdvectParams p = baseParams(field, settings, s, dt);
+        PyroAdvectParams p = baseParams(field, s, dt, maxSteps, 1.);
         p.latticeTileCount = static_cast<std::uint32_t>(field.tileCount());
         p.channelCount = static_cast<std::uint32_t>(channels.size());
         DeviceBatch b;
@@ -1171,6 +1215,7 @@ advectVelocityGpu(gpu::GpuRecordContext& ctx,
         return failure("pyro advection: the velocity holds more than 2^32 floats");
     }
     const PyroAdvectSchemeSettings& s = settings.velocitySettings();
+    const int maxSteps = traceStepLimit(settings, s, domainDiagonal(field), field.velocityVoxelScale());
     const SparseTileVec3f background = field.velocityBackground();
 
     // The packed copy is the velocity before the call: each component reads its source from it
@@ -1192,11 +1237,10 @@ advectVelocityGpu(gpu::GpuRecordContext& ctx,
             return st;
         }
 
-        PyroAdvectParams p = baseParams(field, settings, s, dt);
+        PyroAdvectParams p = baseParams(field, s, dt, maxSteps, field.velocityVoxelScale());
         p.latticeTileCount = static_cast<std::uint32_t>(field.velocityTileCount());
         p.channelCount = 1;
         p.latticeAxis = a;
-        p.latticeScale = static_cast<float>(field.velocityVoxelScale());
         DeviceBatch b;
         b.latticeCoords = &device.velocityCoords();
         b.latticeNeighbours = &device.velocityNeighbours();

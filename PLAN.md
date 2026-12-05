@@ -794,7 +794,7 @@ future core work has solid ground to build on.
 | M723 | Viewer Pipe Insert Allowed | done | M277 | bosley-executor-2 | E10 | F44 | | [M723-viewer-pipe-insert-allowed.md](PLAN/MILESTONES/M723-viewer-pipe-insert-allowed.md) |
 | M724 | USDRender Settings Summary Race | done | - | - | E14 |  | | [M724-usdrender-settings-summary-race.md](PLAN/MILESTONES/M724-usdrender-settings-summary-race.md) |
 | M732 | Tab Menu Shows Generators | done | - | bosley-executor-2 | E10 | F44 | | [M732-tab-menu-shows-generators.md](PLAN/MILESTONES/M732-tab-menu-shows-generators.md) |
-| M733 | Pointer-Routed Shortcuts | doing | - | bosley-executor-2 | E10 | F44 | | [M733-pointer-routed-shortcuts.md](PLAN/MILESTONES/M733-pointer-routed-shortcuts.md) |
+| M733 | Pointer-Routed Shortcuts | done | - | bosley-executor-2 | E10 | F44 | | [M733-pointer-routed-shortcuts.md](PLAN/MILESTONES/M733-pointer-routed-shortcuts.md) |
 | M734 | Viewer Camera Controls | todo | M602 |  | E28 |  | | [M734-viewer-camera-controls.md](PLAN/MILESTONES/M734-viewer-camera-controls.md) |
 | M735 | UV View Display | todo | M734, M428, M430 |  | E28 | F46 | | [M735-uv-view-display.md](PLAN/MILESTONES/M735-uv-view-display.md) |
 | M736 | GeoUVEdit Select And Transform | todo | M735, M605 |  | E28 | F46 | | [M736-geouvedit-select-and-transform.md](PLAN/MILESTONES/M736-geouvedit-select-and-transform.md) |

@@ -1,6 +1,6 @@
 # M576 - Point Instance Extract And Prune
 
-Let a user turn chosen instances of a PointInstancer into ordinary prims they can edit, and remove single instances without removing the whole instancer. Today no Scene node addresses one instance. USDPrune (`Engine/Nodes/Scene/USDPrune.cpp`, `renderScene`) matches whole prims through `SceneNodeAuthoring::matchPattern` and authors `SetActive(false)` or `visibility = invisible` on each target. Its Prim Pattern is a `PrimSelector` USD path expression (`SceneOps::parsePrimExpression`), which has no instance syntax. M423 - USDPrune Isolate Mode recorded "pruning point instances one by one: no milestone". The only other PointInstancer code is the prototype lookup in `USDAssignMaterial.cpp` (`getPointInstancerPrototypes`) and the instancer mask in `SceneDrawFilter::withMask`, which already honours an authored `invisibleIds` mask in the viewer. This milestone adds a new node, USDExtractInstances (modelled on Solaris Extract Instances), and `/path[index]` entries to USDPrune's Prim Pattern. Both share one instance-selection parser. Instancers come from any source, such as USDRead or F15's GeoToUSD "Point Instancer" packed mode (`Engine/Nodes/Geometry/GeoToUSD.cpp`, on the unmerged F15 branch). Tests author their own small instancers.
+Let a user turn chosen instances of a PointInstancer into ordinary prims they can edit, and remove single instances without removing the whole instancer. Today no Scene node addresses one instance. USDPrune (`Engine/Nodes/Scene/USDPrune.cpp`, `renderScene`) matches whole prims through `SceneNodeAuthoring::matchPattern` and authors `SetActive(false)` or `visibility = invisible` on each target. Its Prim Pattern is a `PrimSelector` USD path expression (`SceneOps::parsePrimExpression`), which has no instance syntax. M423 - USDPrune Isolate Mode recorded "pruning point instances one by one: no milestone". The only other PointInstancer code is the prototype lookup in `USDAssignMaterial.cpp` (`getPointInstancerPrototypes`) and the instancer mask in `SceneDrawFilter::withMask`, which already honours an authored `invisibleIds` mask in the viewer. This milestone adds a new node, USDExtractInstances (modelled on Solaris Extract Instances), and `/path[index]` entries to USDPrune's Prim Pattern. Both share one instance-selection parser. Instancers come from any source, such as USDRead or F15's GeoToUSD "Point Instancer" packed mode (`Engine/Nodes/Geometry/GeoUsdConvert.cpp` ~:2521, on main). Tests author their own small instancers.
 
 ## Scope
 
@@ -37,7 +37,7 @@ Let a user turn chosen instances of a PointInstancer into ordinary prims they ca
 - Node docs `Engine/Nodes/Scene/docs/USDExtractInstances.md`, an updated `docs/USDPrune.md`, gtests and an Xvfb GUI script.
 
 **Out:**
-- Editing, retiming or reassigning prototypes of instances (Solaris Modify Point Instances, Retime Instances, Assign Prototypes): not chosen (user, 2026-11-24). No milestone.
+- Editing, retiming or reassigning prototypes of instances: M788 - Modify Point Instances, M791 - Retime Instances, M790 - Assign Prototypes (reopened by the user, 2026-12-05).
 - Nested instance selection `/path[2][7]`: none. After extracting the outer instance, the inner instancer is a real prim under the extracted prim, so a second USDExtractInstances or USDPrune reaches it by plain path.
 - VEXpression instance selection (`/path[{@weights>0.5}]`) and wildcards in the path of a `[...]` entry: none. There is no attribute-expression language for scene patterns.
 - Picking single instances in the viewer or in the scene graph panel to fill these knobs: no milestone. Paths and indices are typed in.
@@ -150,3 +150,5 @@ Let a user turn chosen instances of a PointInstancer into ordinary prims they ca
 - 2026-11-24 — **Native instances in (user):** USDExtractInstances keeps the Native Instances Type.
 - 2026-11-24 — **Source Mode knob (user):** how the extracted source is removed is a knob, like USDPrune's Mode: Hide (`invisibleIds`, the default) or Deactivate (`inactiveIds`).
 - 2026-11-24 — USDPrune's Deactivate maps to `inactiveIds` and Hide to `invisibleIds` for instance entries, mirroring its prim modes (planner).
+- 2026-12-05 — Moved from F38 - Scene Authoring And Lighting into F50 - Set Dressing Tools, which builds on it, so set dressing does not wait for F38 to land (user, cat-plan grill).
+- 2026-12-05 — The 2026-11-24 'extract and prune only' line is reopened. Modify, Retime and Assign Prototypes now have milestones (user, cat-plan grill).

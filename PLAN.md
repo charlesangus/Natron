@@ -652,7 +652,7 @@ future core work has solid ground to build on.
 | M573 | USDLightMixer Node | todo | M520 |  | E27 | F38 | | [M573-usdlightmixer-node.md](PLAN/MILESTONES/M573-usdlightmixer-node.md) |
 | M574 | Render Catalogue | todo | M104 |  | E27 | F38 | | [M574-render-catalogue.md](PLAN/MILESTONES/M574-render-catalogue.md) |
 | M575 | USD Restructure And Graft | todo | M520, M567 |  | E27 | F38 | | [M575-usd-restructure-and-graft.md](PLAN/MILESTONES/M575-usd-restructure-and-graft.md) |
-| M576 | Point Instance Extract And Prune | todo | M520 |  | E27 | F38 | | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |
+| M576 | Point Instance Extract And Prune | todo | M520 |  | E27 | F50 | | [M576-point-instance-extract-and-prune.md](PLAN/MILESTONES/M576-point-instance-extract-and-prune.md) |
 | M577 | USDConstraint Node | todo | M520 |  | E27 | F38 | | [M577-usdconstraint-node.md](PLAN/MILESTONES/M577-usdconstraint-node.md) |
 | M578 | Scene Diff Inspector And Writer | todo | M571, M520 |  | E27 | F38 | | [M578-scene-diff-inspector-and-writer.md](PLAN/MILESTONES/M578-scene-diff-inspector-and-writer.md) |
 | M579 | USD Value Clip Sequences | todo | - |  | E27 | F38 | | [M579-usd-value-clip-sequences.md](PLAN/MILESTONES/M579-usd-value-clip-sequences.md) |
@@ -660,7 +660,7 @@ future core work has solid ground to build on.
 | M581 | Edit Scope Design | todo | - |  | E27 | F38 | | [M581-edit-scope-design.md](PLAN/MILESTONES/M581-edit-scope-design.md) |
 | M582 | Look Layers | todo | M448, M449, M450 |  | E27 | F43 | | [M582-look-layers.md](PLAN/MILESTONES/M582-look-layers.md) |
 | M583 | Wedge And Task Dispatch | todo | M551 |  | E27 | | | [M583-wedge-and-task-dispatch.md](PLAN/MILESTONES/M583-wedge-and-task-dispatch.md) |
-| M584 | Layout Instance Painting | todo | M576 |  | E27 | | | [M584-layout-instance-painting.md](PLAN/MILESTONES/M584-layout-instance-painting.md) |
+| M584 | Layout Instance Painting | todo | M576, M783, M784, M786, M792 |  | E30 | F50 | | [M584-layout-instance-painting.md](PLAN/MILESTONES/M584-layout-instance-painting.md) |
 | M585 | USD Asset Gallery | todo | M586 |  | E27 | F43 | | [M585-usd-asset-gallery.md](PLAN/MILESTONES/M585-usd-asset-gallery.md) |
 | M586 | USD Component Builder | todo | M582, M448, M449 |  | E27 | F43 | | [M586-usd-component-builder.md](PLAN/MILESTONES/M586-usd-component-builder.md) |
 | M587 | Physics Drop Layout | todo | M404, M418, M520 |  | E27 | | | [M587-physics-drop-layout.md](PLAN/MILESTONES/M587-physics-drop-layout.md) |
@@ -841,6 +841,23 @@ future core work has solid ground to build on.
 | M765 | Warp Chain Abort Latency | doing | - | natron-executor-1 | E14 |  | | [M765-warp-chain-abort-latency.md](PLAN/MILESTONES/M765-warp-chain-abort-latency.md) |
 | M767 | Tablet Ctrl+Press Clone Source | done | M718 | - | E9 | F11 | | [M767-tablet-ctrl-press-clone-source.md](PLAN/MILESTONES/M767-tablet-ctrl-press-clone-source.md) |
 | M768 | Debug Tests Link Memory | doing | - | natron-executor-6 | E2 |  | | [M768-debug-tests-link-memory.md](PLAN/MILESTONES/M768-debug-tests-link-memory.md) |
+| M783 | Scene Ray Cast | todo | - |  | E30 |  | | [M783-scene-ray-cast.md](PLAN/MILESTONES/M783-scene-ray-cast.md) |
+| M784 | Viewer Instance Picking | todo | M576 |  | E30 | F50 | | [M784-viewer-instance-picking.md](PLAN/MILESTONES/M784-viewer-instance-picking.md) |
+| M785 | Viewer Surface Snapping | todo | - |  | E30 | F50 | | [M785-viewer-surface-snapping.md](PLAN/MILESTONES/M785-viewer-surface-snapping.md) |
+| M786 | Drop To Surface | todo | M783, M576, M788 |  | E30 | F50 | | [M786-drop-to-surface.md](PLAN/MILESTONES/M786-drop-to-surface.md) |
+| M787 | Align And Distribute | todo | M784, M788 |  | E30 | F50 | | [M787-align-and-distribute.md](PLAN/MILESTONES/M787-align-and-distribute.md) |
+| M788 | Modify Point Instances | todo | M576, M784 |  | E30 | F50 | | [M788-modify-point-instances.md](PLAN/MILESTONES/M788-modify-point-instances.md) |
+| M789 | Paint Instances Brush Set | todo | M584, M788 |  | E30 | F50 | | [M789-paint-instances-brush-set.md](PLAN/MILESTONES/M789-paint-instances-brush-set.md) |
+| M790 | Assign Prototypes | todo | M576, M784 |  | E30 |  | | [M790-assign-prototypes.md](PLAN/MILESTONES/M790-assign-prototypes.md) |
+| M791 | Retime Instances | todo | M576 |  | E30 |  | | [M791-retime-instances.md](PLAN/MILESTONES/M791-retime-instances.md) |
+| M792 | Instance Overlap Removal | todo | M783 |  | E30 |  | | [M792-instance-overlap-removal.md](PLAN/MILESTONES/M792-instance-overlap-removal.md) |
+| M793 | USD Scatter Instances | todo | M745, M783, M792 |  | E30 |  | | [M793-usd-scatter-instances.md](PLAN/MILESTONES/M793-usd-scatter-instances.md) |
+| M794 | Attribute From Map | todo | - |  | E30 |  | | [M794-attribute-from-map.md](PLAN/MILESTONES/M794-attribute-from-map.md) |
+| M795 | Instance Primvars In Delegates | todo | - |  | E30 |  | | [M795-instance-primvars-in-delegates.md](PLAN/MILESTONES/M795-instance-primvars-in-delegates.md) |
+| M796 | USDConstraint Point On Surface | todo | M577, M783 |  | E30 |  | | [M796-usdconstraint-point-on-surface.md](PLAN/MILESTONES/M796-usdconstraint-point-on-surface.md) |
+| M797 | Cycles Preview Surface Displacement | todo | - |  | E30 |  | | [M797-cycles-preview-surface-displacement.md](PLAN/MILESTONES/M797-cycles-preview-surface-displacement.md) |
+| M798 | Forest Scale Viewer Benchmark | todo | M679 |  | E30 |  | | [M798-forest-scale-viewer-benchmark.md](PLAN/MILESTONES/M798-forest-scale-viewer-benchmark.md) |
+| M799 | 3D Viewer Camera Gates | todo | - |  | E30 |  | | [M799-3d-viewer-camera-gates.md](PLAN/MILESTONES/M799-3d-viewer-camera-gates.md) |
 
 # Epics
 
@@ -875,6 +892,7 @@ future core work has solid ground to build on.
 | E27 | Scene Authoring And Lighting | Close the feature-gap survey: prim, collection and light-link authoring, render attributes and regions, light mixing, render catalogue, restructure and instance edits, and scene inspection. |
 | E28 | 3D Viewer Tools | Edit scenes and native geometry directly in the 3D viewer: tool, display and top toolbars, transform handles, snapping, marker controls and group pickers. |
 | E29 | Photo Library | Use the app as a photo library and raw developer: a catalog with culling, keywords and collections, XMP sidecars, versioned per-image edit projects and batch export. |
+| E30 | Environment Set Dressing | Close the Clarisse set-dressing gaps: hands-on instance painting, picking and surface placement, one-node scattering, instance editing and retiming, overlap removal and image-driven attributes. |
 
 # Features
 
@@ -929,6 +947,7 @@ future core work has solid ground to build on.
 | F47 | Geometry Pin Alignment | open |  |  | feature/f47-geometry-pin-alignment | Align geometry or a camera to a plate by pinning and dragging points on the mesh while looking through the camera over the plate, with keyed solves and a baked camera export. |
 | F48 | Scatter Toolkit | open |  |  | feature/f48-scatter-toolkit | Houdini-parity scattering: every Scatter control on surfaces, curves and VDB volumes with any-attribute transfer, plus Attribute Interpolate, Points From Volume and Scatter and Align. |
 | F49 | ncnn Inference Switch | open | natron-executor-3 |  | feature/f49-ncnn-inference-switch | Replace ONNX Runtime with ncnn (CPU and Vulkan), optionally OpenVINO on CPU, in one accepted switch. |
+| F50 | Set Dressing Tools | open |  |  | feature/f50-set-dressing-tools | Dress an environment by hand in the viewer: pick, paint, snap, drop, align and edit point instances, accepted in one UAT. |
 
 # Open questions
 

@@ -3680,6 +3680,7 @@ ViewerGL::setRefinementOverlay(int textureIndex,
     assert(textureIndex == 0 || textureIndex == 1);
     const QString text = (samples < 0 || targetSamples <= 0) ? QString() : (paused ? tr("%1 / %2 samples (paused)") : tr("%1 / %2 samples")).arg(samples).arg(targetSamples);
     _imp->refinementOverlay[textureIndex] = text;
+    setProperty("natronRefinementOverlay", _imp->refinementOverlay[0].isEmpty() ? _imp->refinementOverlay[1] : _imp->refinementOverlay[0]);
 }
 
 void

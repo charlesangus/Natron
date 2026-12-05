@@ -712,10 +712,24 @@ TEST_F(RotoCurvesOverlayCacheTest, MovingALinkedTrackUpdatesTheSelectedPointsBox
     const QRectF before = _ui->selectedCpsBbox;
     EXPECT_EQ(0u, redrawPass());
 
+    BezierCPPtr cp = _shapes[1]->getControlPointAtIndex(0);
+    ASSERT_TRUE(cp != nullptr);
+    double x0 = 0., y0 = 0.;
+    cp->getPositionAtTime(true, _time, ViewIdx(0), &x0, &y0);
+    // The box stores the highest y as its top; the move below must raise that edge and stay inside the right one.
+    ASSERT_NEAR(before.top(), y0, 1e-6);
+    ASSERT_LT(x0 + 30., before.right());
+
     centre->setValueAtTime(_time, 230., ViewSpec::all(), 0);
     centre->setValueAtTime(_time, 320., ViewSpec::all(), 1);
     EXPECT_EQ(1u, redrawPass());
-    EXPECT_NEAR(before.right() + 30., _ui->selectedCpsBbox.right(), 1e-6);
+    double x1 = 0., y1 = 0.;
+    cp->getPositionAtTime(true, _time, ViewIdx(0), &x1, &y1);
+    EXPECT_NEAR(x0 + 30., x1, 1e-6);
+    EXPECT_NEAR(y0 + 20., y1, 1e-6);
+    EXPECT_NEAR(before.top() + 20., _ui->selectedCpsBbox.top(), 1e-6);
+    EXPECT_NEAR(before.right(), _ui->selectedCpsBbox.right(), 1e-6);
+    EXPECT_NEAR(before.bottom(), _ui->selectedCpsBbox.bottom(), 1e-6);
     EXPECT_EQ(0u, redrawPass());
 }
 

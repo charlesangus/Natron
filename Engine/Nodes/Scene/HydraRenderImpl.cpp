@@ -1073,6 +1073,9 @@ struct EngineEntry {
     bool stopped = false;
     // The render settings the engine was made with: the request's, setRendererSettings()'s on top.
     std::map<std::string, VtValue> settings;
+    // The last request's MoonRay deep compaction, kept out of settings so that it does not make the
+    // engine again.
+    DeepCompaction::Settings deepCompaction;
     // The thread budget a MoonRay engine was made with: its Arras session takes its cores when it starts.
     int threads = 0;
     // The AOV depth is read from, and whether the delegate renders the normal AOV, which only some
@@ -2185,8 +2188,8 @@ readDeepResource(const EngineEntry& entry,
     return true;
 }
 
-// *deep with every pixel compacted by settings, into samples of its own; false when cancel is set
-// first.
+// *deep with every pixel tidied and compacted by settings, into samples of its own; false when
+// cancel is set first.
 bool
 compactDeep(const DeepCompaction::Settings& settings,
             const RenderCancel* cancel,
@@ -2217,44 +2220,34 @@ compactDeep(const DeepCompaction::Settings& settings,
     out->sampleCounts.resize(pixels);
     out->offsets.resize(pixels);
     out->channels.resize(in.channels.size());
-    std::vector<float> z;
-    std::vector<float> zback;
-    std::vector<std::vector<float>> scratch(sources.size());
-    std::vector<float*> pointers(sources.size());
+    std::vector<const float*> pointers(sources.size());
+    DeepTidyWorkspace work;
+    DeepPixelScratch compacted;
     std::uint64_t total = 0;
     for (std::size_t i = 0; i < pixels; ++i) {
         if (cancel && ((i % kPixelsPerCancelCheck) == 0) && cancel->requested()) {
             return false;
         }
         const std::uint64_t offset = in.offsets[i];
-        const int count = (int)in.sampleCounts[i];
-        z.assign(in.channels[(std::size_t)zIndex].begin() + offset, in.channels[(std::size_t)zIndex].begin() + offset + count);
-        const int zBackSource = (zBackIndex >= 0) ? zBackIndex : zIndex;
-        zback.assign(in.channels[(std::size_t)zBackSource].begin() + offset, in.channels[(std::size_t)zBackSource].begin() + offset + count);
+        DeepPixelView view;
+        view.z = in.channels[(std::size_t)zIndex].data() + offset;
+        view.zback = (zBackIndex >= 0) ? in.channels[(std::size_t)zBackIndex].data() + offset : nullptr;
         for (std::size_t c = 0; c < sources.size(); ++c) {
-            const std::vector<float>& channel = in.channels[(std::size_t)sources[c]];
-            scratch[c].assign(channel.begin() + offset, channel.begin() + offset + count);
-            pointers[c] = scratch[c].data();
+            pointers[c] = in.channels[(std::size_t)sources[c]].data() + offset;
         }
-        int kept = count;
-        if (count > 0) {
-            MutableDeepPixelView view;
-            view.z = z.data();
-            view.zback = zback.data();
-            view.channels = pointers.data();
-            view.numChannels = (int)sources.size();
-            view.alphaChannelIndex = alphaChannelIndex;
-            view.numSamples = count;
-            kept = DeepCompaction::compactSamples(settings, view, isId.get());
-        }
+        view.channels = pointers.data();
+        view.numChannels = (int)sources.size();
+        view.alphaChannelIndex = alphaChannelIndex;
+        view.numSamples = (int)in.sampleCounts[i];
+        const int kept = DeepCompaction::tidyAndCompactPixel(settings, view, isId.get(), &work, &compacted);
         out->sampleCounts[i] = (std::uint32_t)kept;
         out->offsets[i] = total;
-        out->channels[(std::size_t)zIndex].insert(out->channels[(std::size_t)zIndex].end(), z.begin(), z.begin() + kept);
+        out->channels[(std::size_t)zIndex].insert(out->channels[(std::size_t)zIndex].end(), compacted.z(), compacted.z() + kept);
         if (zBackIndex >= 0) {
-            out->channels[(std::size_t)zBackIndex].insert(out->channels[(std::size_t)zBackIndex].end(), zback.begin(), zback.begin() + kept);
+            out->channels[(std::size_t)zBackIndex].insert(out->channels[(std::size_t)zBackIndex].end(), compacted.zback(), compacted.zback() + kept);
         }
         for (std::size_t c = 0; c < sources.size(); ++c) {
-            out->channels[(std::size_t)sources[c]].insert(out->channels[(std::size_t)sources[c]].end(), scratch[c].begin(), scratch[c].begin() + kept);
+            out->channels[(std::size_t)sources[c]].insert(out->channels[(std::size_t)sources[c]].end(), compacted.channel((int)c), compacted.channel((int)c) + kept);
         }
         total += (std::uint64_t)kept;
     }
@@ -2324,6 +2317,12 @@ readAovs(const EngineEntry& entry,
         if ((aov.name == kDeepAovName) || (aov.name == CyclesAovs::deepAov())) {
             if (!readDeepResource(entry, aov.name, &result->deep, &result->deepFailure, &result->deepLayoutVersion)) {
                 result->rejectedAovs.push_back(aov.name);
+                continue;
+            }
+            if (MoonRayAovs::isMoonRay(entry.renderer)) {
+                if (!compactDeep(entry.deepCompaction, cancel, &result->deep)) {
+                    return false;
+                }
                 continue;
             }
             if (!CyclesAovs::isCycles(entry.renderer)) {
@@ -2597,6 +2596,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     RendererSettings settings = request.settings;
     for (const std::pair<const std::string, VtValue>& setting : rendererSettings(renderer)) {
         settings[setting.first] = setting.second;
+    }
+    if (MoonRayAovs::isMoonRay(renderer)) {
+        entry.deepCompaction = MoonRayAovs::deepCompaction(settings);
+        MoonRayAovs::eraseHostSettings(&settings);
     }
     // The shutter decides which motion samples the delegate syncs, so a new one makes the engine
     // again, as its settings do; the camera's motion is only traced, so it is set on each render.
@@ -6667,12 +6670,15 @@ ProgressiveRender::invalidate()
 void
 ProgressiveRender::setSettings(const std::map<std::string, VtValue>& settings)
 {
+    // The viewer renders no deep frame, so the host's compaction settings would only remake the engine.
+    std::map<std::string, VtValue> engineSettings = settings;
+    MoonRayAovs::eraseHostSettings(&engineSettings);
     std::lock_guard<std::mutex> l(_imp->mutex);
 
-    if (settings == _imp->settings) {
+    if (engineSettings == _imp->settings) {
         return;
     }
-    _imp->settings = settings;
+    _imp->settings = engineSettings;
     ++_imp->engineChanges;
     ++_imp->sceneEdits;
     _imp->edited();

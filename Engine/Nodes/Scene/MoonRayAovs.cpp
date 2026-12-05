@@ -113,6 +113,52 @@ cameraDepth(float value)
     return value;
 }
 
+namespace {
+    // The number settings holds at key, or fallback when it holds none.
+    double
+    numberSetting(const std::map<std::string, VtValue>& settings,
+                  const char* key,
+                  double fallback)
+    {
+        std::map<std::string, VtValue>::const_iterator found = settings.find(key);
+        if (found == settings.end()) {
+            return fallback;
+        }
+        if (found->second.IsHolding<float>()) {
+            return found->second.UncheckedGet<float>();
+        }
+        if (found->second.IsHolding<double>()) {
+            return found->second.UncheckedGet<double>();
+        }
+        if (found->second.IsHolding<int>()) {
+            return found->second.UncheckedGet<int>();
+        }
+
+        return fallback;
+    }
+} // anon namespace
+
+DeepCompaction::Settings
+deepCompaction(const std::map<std::string, VtValue>& settings)
+{
+    DeepCompaction::Settings result;
+    const double tolerance = numberSetting(settings, kMoonRayDeepZToleranceKey, 0.1);
+    result.mergeDistance = (float)std::max(0., tolerance * 0.5);
+    result.maxSamples = (int)numberSetting(settings, kMoonRayDeepMaxSamplesKey, result.maxSamples);
+    result.alphaCull = (float)numberSetting(settings, kMoonRayDeepAlphaCullKey, result.alphaCull);
+    result.occlusionCutoff = (float)numberSetting(settings, kMoonRayDeepOcclusionCutoffKey, result.occlusionCutoff);
+
+    return result;
+}
+
+void
+eraseHostSettings(std::map<std::string, VtValue>* settings)
+{
+    settings->erase(kMoonRayDeepMaxSamplesKey);
+    settings->erase(kMoonRayDeepAlphaCullKey);
+    settings->erase(kMoonRayDeepOcclusionCutoffKey);
+}
+
 int
 reservedCores(int threadBudget,
               int hardwareThreads)

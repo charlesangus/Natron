@@ -118,8 +118,23 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
     named as the flat layer is (`N.X`, `primId.id`). A layer's channels are
     per-sample values, and an id is the one of the contributor that covered most
     of the sample. A layer the renderer gives no deep values for is 0.
-  - Natron Utility and Cycles render deep data. With another renderer chosen,
-    the node is an error that names it.
+  - Natron Utility, Cycles and MoonRay render deep data. With another renderer
+    chosen, the node is an error that names it.
+  - MoonRay records every surface and every stretch of volume along the
+    camera ray; a volume's samples run from Z to a ZBack behind it. Its deep
+    output is the final frame only, sent once the last pass is done, and it is
+    never denoised. Natron first splits each volume sample at the depths of
+    the surfaces inside it, then compacts each pixel's samples: surface
+    samples within half of Deep Z Tolerance (`moonrayDeepZTolerance`) of each
+    other merge, while volume samples stay apart; Deep Max Samples
+    (`moonrayDeepMaxSamples`) caps how many a pixel keeps, merging the two
+    neighbours closest in depth until it fits; Deep Alpha Cull
+    (`moonrayDeepAlphaCull`) drops samples whose alpha is below it; and Deep
+    Occlusion Cutoff (`moonrayDeepOcclusionCutoff`) drops the samples behind
+    those that, surfaces and volumes alike, have built up that much alpha.
+    The defaults of Deep Max Samples, Deep Alpha Cull and Deep Occlusion
+    Cutoff, 0, 0 and 1, leave the samples as they are; Deep Z Tolerance
+    still merges surface samples at its default of 0.1.
   - Deep output takes the same camera, resolution and renderer settings as the
     flat one; the renderer's deep settings choose how its samples are merged.
     Cycles' deep output is described under Deep output with Cycles.
@@ -234,6 +249,11 @@ refracting or transmissive surface bends the ray instead, including a
 UsdPreviewSurface whose opacity is below 1 with the default `opacityMode`,
 `transparent`. The deep output then holds one sample per pixel at that
 surface, and what is seen through it is part of that sample's colour.
+
+Natron splits each volume sample at the depths of the surfaces inside it, then
+compacts each pixel's samples with the Deep settings on USDRenderSettings, as
+it does MoonRay's. Deep Merge Distance (`cyclesDeepMergeDistance`) merges only
+surface samples there; volume samples merge only to fit Deep Max Samples.
 
 ## Subdivision surfaces
 

@@ -1,0 +1,45 @@
+# M811 - Cycles Volume Shutter Test Race
+
+`VolumeRenderCycles.TheStageRateScalesTheVelocity` failed in PR CI's debug Test job (run 47539258279, job 145796690528) and passed on retry. At `Tests/Scene/VolumeRender_Test.cpp` ~699 (`expectTheRateScalesTheVelocity`), `darkened24 > 0.05*stillTrail` got 4.7e-05 against 0.050. The plugin log said: "the 24 a second shutter does not blur, still 1.007 (fresh engine, watched, 18 passes, 0 remakes, 16 samples, resets requested 2 written 2 converged 2)". The motion-blurred frame rendered as if the stage-rate or shutter change had not reached the engine, which points to a reset race between the edit and convergence. This milestone reproduces it and fixes the race, preferring an engine fix over loosening the test.
+
+## Scope
+
+**In:**
+- Reproducing the failure with a repeat run on the debug preset.
+- Finding whether the stale frame comes from the engine (a reset or shutter setting lost or applied after the frame converged) or from the test's render sequence.
+- Fixing the cause; if it is the engine, a regression test that does not rely on timing luck.
+
+**Out:**
+- MoonRay's version of the test (`VolumeRenderMoonRay.TheStageRateScalesTheVelocity`): not seen failing.
+- Loosening the 0.05 threshold.
+
+**Edge cases:**
+- "Fresh engine" in the trace: the failing render ran on a new engine, so the shutter setting at engine creation (`HydraRenderImpl.cpp` ~2380, `kRenderDelegateUtilityShutterSetting`) and the Cycles motion-blur setup are in play, not only live edits.
+- The render counted `resets requested 2 written 2 converged 2` yet drew no blur: the reset happened but may have used the closed-shutter scene.
+
+**Assumptions:**
+- The race is in the product if a user editing the stage rate or shutter live could hit it; the first task decides which. If it proves test-only, the fix is the test's wait condition and the reason is recorded in Decisions.
+
+## Phase 811.1: Reproduce and locate
+
+- [ ] M811.P1.T1 — Reproduce with a repeat run
+  - files: `tools/ci/remote/build.sh` (`--repeat-test`), `Tests/Scene/VolumeRender_Test.cpp` (`expectTheRateScalesTheVelocity` ~680-700, `dilatedVelocityAt` ~240, `traceOf` ~365)
+  - approach: run `--repeat-test VolumeRenderCycles:30` on the debug preset with `--repeat-parallel` at its default or higher; collect each failing iteration's trace line. If it does not reproduce, add the per-render trace (shutter, rate, samples at the time the pass starts) to the failure message first and repeat.
+  - verify: at least one failing iteration with its trace, or 30 clean iterations plus a recorded note that CI evidence only is available.
+  - size: M
+
+- [ ] M811.P1.T2 — Trace the shutter and rate from the stage to the Cycles session
+  - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (engine key ~4181-4215 including `shutter`; settings ~2380-2441; reset counters ~483-501, ~2687), the Cycles delegate's motion-blur sync in `libs/`
+  - approach: follow how `timeCodesPerSecond` and the open/close times reach the engine key, the engine's settings and the delegate's sync, and where the three resets (requested, written, converged) are produced; find the order in which the first 24-a-second render could converge before the shutter-bearing sync lands. Write the cause in Decisions.
+  - verify: Decisions names the exact sequence with file and line evidence, backed by T1's failing trace.
+  - size: L
+
+## Phase 811.2: Fix
+
+- [ ] M811.P2.T1 — Fix the cause
+  - files: as found in M811.P1.T2 (expected `Engine/Nodes/Scene/HydraRenderImpl.cpp` and/or `Tests/Scene/VolumeRender_Test.cpp`)
+  - approach: make the shutter and stage rate part of what an engine reset waits for and what its convergence is judged against, so a frame converged under the old values is never returned for the new ones; if the cause is the test only, wait on the render's written-and-converged counts matching the request. No threshold change.
+  - verify: the failing trace from T1 no longer occurs in a 30-iteration run; a deterministic regression test (inserting an edit between the pass and convergence through a test hook or a fake clock if the cause is in the engine) fails before the fix and passes after.
+  - size: L
+
+**Verification gate:** `--repeat-test VolumeRenderCycles:30` on the debug preset ends with zero FAILED lines (count FAILED lines in the repeat log, not PASSED); the whole `VolumeRender*` and `USDRenderCycles*` ctest legs stay green.

@@ -621,7 +621,7 @@ future core work has solid ground to build on.
 | M523 | USDSetAttribute Type From Stage | done | - | | E9 |  | | [M523-usdsetattribute-type-from-stage.md](PLAN/MILESTONES/M523-usdsetattribute-type-from-stage.md) |
 | M524 | Vertical Node Style | todo | M351, M522 |  | E10 |  | | [M524-vertical-node-style.md](PLAN/MILESTONES/M524-vertical-node-style.md) |
 | M540 | Sparse Tile Field Core | done | M417 | natron-executor-7 | E22 | F35 | | [M540-sparse-tile-field-core.md](PLAN/MILESTONES/M540-sparse-tile-field-core.md) |
-| M541 | Pyro Advection And Pressure | doing | M540 | natron-executor-7 | E22 | F35 | | [M541-pyro-advection-and-pressure.md](PLAN/MILESTONES/M541-pyro-advection-and-pressure.md) |
+| M541 | Pyro Advection And Pressure | done | M540 | natron-executor-7 | E22 | F35 | | [M541-pyro-advection-and-pressure.md](PLAN/MILESTONES/M541-pyro-advection-and-pressure.md) |
 | M542 | PyroSolver Node And Sourcing | todo | M541, M404 |  | E22 | F35 | | [M542-pyrosolver-node-and-sourcing.md](PLAN/MILESTONES/M542-pyrosolver-node-and-sourcing.md) |
 | M543 | Pyro Fields And Combustion | todo | M542 |  | E22 | F35 | | [M543-pyro-fields-and-combustion.md](PLAN/MILESTONES/M543-pyro-fields-and-combustion.md) |
 | M544 | Pyro Shaping Forces | todo | M543 |  | E22 | F35 | | [M544-pyro-shaping-forces.md](PLAN/MILESTONES/M544-pyro-shaping-forces.md) |
@@ -783,7 +783,7 @@ future core work has solid ground to build on.
 | M684 | Versioned Photo Takes | done | M682, M683 | natron-executor-7 | E29 | F45 | | [M684-versioned-photo-takes.md](PLAN/MILESTONES/M684-versioned-photo-takes.md) |
 | M685 | Library Panel Grid And Culling | done | M682 | natron-executor-7 | E29 | F45 | | [M685-library-panel-grid-and-culling.md](PLAN/MILESTONES/M685-library-panel-grid-and-culling.md) |
 | M686 | Library Thumbnails And Loupe | done | M684, M685 | natron-executor-7 | E29 | F45 | | [M686-library-thumbnails-and-loupe.md](PLAN/MILESTONES/M686-library-thumbnails-and-loupe.md) |
-| M687 | Library Filters And Collections | doing | M685 | natron-executor-7 | E29 | F45 | response | [M687-library-filters-and-collections.md](PLAN/MILESTONES/M687-library-filters-and-collections.md) |
+| M687 | Library Filters And Collections | done | M685 | natron-executor-7 | E29 | F45 | | [M687-library-filters-and-collections.md](PLAN/MILESTONES/M687-library-filters-and-collections.md) |
 | M688 | Keyword And Metadata Editor | todo | M685 |  | E29 | F45 | | [M688-keyword-and-metadata-editor.md](PLAN/MILESTONES/M688-keyword-and-metadata-editor.md) |
 | M689 | Photo Batch Export Presets | todo | M683, M684, M685 |  | E29 | F45 | | [M689-photo-batch-export-presets.md](PLAN/MILESTONES/M689-photo-batch-export-presets.md) |
 | M690 | Paste Develop Graph | todo | M684, M685, M686 |  | E29 | F45 | | [M690-paste-develop-graph.md](PLAN/MILESTONES/M690-paste-develop-graph.md) |

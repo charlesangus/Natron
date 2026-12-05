@@ -19,6 +19,7 @@
 #include "Engine/Optics/PupilTerms.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 
 namespace Natron {
@@ -51,6 +52,7 @@ namespace Optics {
             dz += zonalRipple * std::sin(2. * 3.14159265358979323846 * rippleRings * r * r);
         }
         if (lobes != 0.) {
+            assert(lobeCount == std::floor(lobeCount));
             // The wavefront's high lobes are the pupil's far side; the half turn puts the visible
             // corners of a defocused highlight behind focus at lobeAngle. For odd counts it is a
             // sign flip, for even counts it changes nothing.
@@ -145,6 +147,28 @@ namespace Optics {
         return (1. - fv) * ((1. - fu) * px(i, j) + fu * px(i1, j)) + fv * ((1. - fu) * px(i, j1) + fu * px(i1, j1));
     }
 
+    void
+    PupilTerms::lobeWeights(double fieldAngle,
+                            double h,
+                            double frameAngle,
+                            double* wc,
+                            double* ws) const
+    {
+        assert(lobeCount == std::floor(lobeCount));
+        const double m = lobeCount;
+        double ax = std::cos(m * lobeAngle);
+        double ay = std::sin(m * lobeAngle);
+        if (lobesFaceCenter) {
+            const double t = std::clamp(h, 0., 1.);
+            const double facing = m * (fieldAngle + 3.14159265358979323846);
+            ax = (1. - t) * ax + t * std::cos(facing);
+            ay = (1. - t) * ay + t * std::sin(facing);
+        }
+        const double c = std::cos(m * frameAngle), s = std::sin(m * frameAngle);
+        *wc = ax * c + ay * s;
+        *ws = ay * c - ax * s;
+    }
+
     double
     PupilTerms::lobeAngleAt(double fieldAngle,
                             double h) const
@@ -152,12 +176,13 @@ namespace Optics {
         if (!lobesFaceCenter || !(lobeCount > 0.)) {
             return lobeAngle;
         }
-        const double pi = 3.14159265358979323846;
-        const double period = 2. * pi / lobeCount;
-        double turn = fieldAngle + pi - lobeAngle;
-        turn -= period * std::floor(turn / period + 0.5);
+        double wc = 0., ws = 0.;
+        lobeWeights(fieldAngle, h, 0., &wc, &ws);
+        if (std::hypot(wc, ws) < 1e-12) {
+            return lobeAngle;
+        }
 
-        return lobeAngle + std::clamp(h, 0., 1.) * turn;
+        return std::atan2(ws, wc) / lobeCount;
     }
 
     double

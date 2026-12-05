@@ -377,6 +377,11 @@ public:
         double rho = 0.;
         /// The scale of the lookup's map and shift to the requested stop.
         double stopScale = 1.;
+        /// The lobes' placement, which a table's serial does not hold: the lobe angle, whether the
+        /// lobes face the centre and the field radius that blends them there, all 0 without lobes.
+        double lobeAngle = 0.;
+        bool lobesFaceCenter = false;
+        double lobeFrameRadius = 0.;
         BokehTracedParams traced;
     };
 

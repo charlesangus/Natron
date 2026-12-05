@@ -85,14 +85,15 @@ namespace Optics {
         double rippleRings = 3.;
         // l r^q cos(m (phi - theta - pi)), theta in radians: theta is the direction of a visible
         // corner behind focus. deltaZ() takes phi, and so theta, from the field direction;
-        // lobeAngleAt() gives the sensor-frame theta the lobes are meant to have.
+        // lobeWeights() gives the pattern the lobes are meant to have in the sensor's frame. The
+        // count m must be a whole number.
         double lobes = 0.;
         double lobeCount = 3.;
         double lobePower = 3.;
         double lobeAngle = 0.;
-        // Turns the sensor-frame lobeAngle by the shortest turn that points a lobe at the frame
-        // centre, by the field radius: lobeAngle holds at the centre, a lobe points at the centre at
-        // the corner. It acts in lobeAngleAt(), not in deltaZ().
+        // Blends the lobes at lobeAngle into lobes pointing at the frame centre by the field
+        // radius: lobeAngle holds at the centre, a lobe points at the centre at the corner. It acts
+        // in lobeWeights(), not in deltaZ().
         bool lobesFaceCenter = false;
         // Green's offset from the red and blue pair, and red's from blue's, split evenly.
         double caGreenMagenta = 0.;
@@ -119,9 +120,18 @@ namespace Optics {
         // Whether a channel's focus offset differs from the others'.
         bool chromatic() const { return caGreenMagenta != 0. || caRedBlue != 0.; }
 
-        // The lobes' angle in the sensor's frame (radians, from +x) at the field position of direction
-        // fieldAngle and radius h (1 at the frame corner): lobeAngle, turned towards the direction of
-        // the frame centre when lobesFaceCenter is set.
+        // The lobes at the field position of direction fieldAngle (radians, from +x) and radius h (1
+        // at the frame corner), as the weights of the pattern at theta 0 and at a quarter period
+        // (theta pi / (2 m)) in a frame turned frameAngle from the sensor's: lobes at theta in the
+        // sensor's frame are (cos m psi, sin m psi), psi = theta - frameAngle. lobesFaceCenter blends
+        // lobeAngle's pattern with the one pointing at the centre (theta = fieldAngle + pi) by h, in
+        // the pattern's m-fold phase, so the blend has no seam at any angle; where the two disagree
+        // the lobes fade, the weights' length falling below 1.
+        void lobeWeights(double fieldAngle, double h, double frameAngle, double* wc, double* ws) const;
+
+        // The angle in the sensor's frame of lobeWeights()' lobes: lobeAngle without
+        // lobesFaceCenter, else within (-pi / m, pi / m], and lobeAngle where they fade out
+        // altogether.
         double lobeAngleAt(double fieldAngle, double h) const;
 
         // Sensor travel in mm for a ray through pupil (r, phi) from field position (hx, hy); channel is

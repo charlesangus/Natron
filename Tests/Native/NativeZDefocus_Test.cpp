@@ -31,6 +31,7 @@
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -2962,17 +2963,21 @@ pointReflected(const DenseKernel& kernel)
 }
 
 // The Double-Gauss's Draft table baked with terms, built once per process for each distinct
-// terms and colour: the tests below share a handful of tables, and a build is the cost.
+// terms and colour: the tests below share a handful of tables, and a build is the cost. The lobes'
+// angle and facing act at lookup, so one bake serves all of them, as the table cache does.
 std::shared_ptr<const LensTrace::LensTable>
-creativeTable(const Optics::PupilTerms& terms,
+creativeTable(const Optics::PupilTerms& requested,
               bool colour)
 {
     typedef std::pair<Optics::PupilTerms, bool> Key;
     static std::vector<std::pair<Key, std::shared_ptr<const LensTrace::LensTable>>> built;
 
+    Optics::PupilTerms terms = requested;
+    terms.lobeAngle = 0.;
+    terms.lobesFaceCenter = false;
     for (const auto& entry : built) {
         if (entry.first.first == terms && entry.first.second == colour) {
-            return entry.second;
+            return LensTrace::LensTable::withLookupTerms(entry.second, requested);
         }
     }
 
@@ -2998,7 +3003,7 @@ creativeTable(const Optics::PupilTerms& terms,
         built.push_back(std::make_pair(Key(terms, colour), table));
     }
 
-    return table;
+    return LensTrace::LensTable::withLookupTerms(table, requested);
 }
 
 // The lobes the lobe tests share: three lobes at angle, so tests on one angle share a table.
@@ -3014,16 +3019,18 @@ lobedTerms(double angle)
     return terms;
 }
 
-// The Double-Gauss's kernel at cell (i, j) of a 400 x 300 format, in front of the focus, for a
-// Draft table baked with terms; group is the colour channel when the table traces colour, and
-// the table traces only green, as 0, when colour is false (its kernel is the colour table's green).
+// The Double-Gauss's kernel at cell (i, j) of a 400 x 300 format, at relative defocus u (in front
+// of the focus by default), for a Draft table baked with terms; group is the colour channel when the
+// table traces colour, and the table traces only green, as 0, when colour is false (its kernel is
+// the colour table's green). Cell (8, 0) lies past the frame's edge, at the corner's field radius.
 DenseKernel
 creativeKernel(const Optics::PupilTerms& terms,
                bool colour,
                bool flipInternals,
                int group,
                int i,
-               int j)
+               int j,
+               double u = -0.5)
 {
     const std::shared_ptr<const LensTrace::LensTable> table = creativeTable(terms, colour);
     if (!table) {
@@ -3040,10 +3047,47 @@ creativeKernel(const Optics::PupilTerms& terms,
     settings.flipInternals = flipInternals;
     const BokehShapeParams shape {};
     BokehRunCache cache;
-    const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, -0.5, 8., 8., 16., 16., 40, 40, group, i, j);
+    const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, u, 8., 8., 16., 16., 40, 40, group, i, j);
     EXPECT_TRUE(bool(runs));
 
     return runs ? denseKernel(*runs) : DenseKernel();
+}
+
+// The direction (radians from +x, counterclockwise) a corner of kernel's m lobes points, from the
+// m-th angular harmonic of its weights less plain's, the same kernel without lobes; *strength takes
+// that harmonic's size relative to the kernel's mean radius to the m.
+double
+lobeCorner(const DenseKernel& kernel,
+           const DenseKernel& plain,
+           int m,
+           double* strength = nullptr)
+{
+    std::complex<double> harmonic(0., 0.);
+    double reach = 0., total = 0.;
+    for (const auto& entry : kernel) {
+        const std::complex<double> z((double)entry.first.first, -(double)entry.first.second);
+        harmonic += entry.second * std::pow(z, m);
+        reach += entry.second * std::pow(std::abs(z), m);
+        total += entry.second;
+    }
+    for (const auto& entry : plain) {
+        const std::complex<double> z((double)entry.first.first, -(double)entry.first.second);
+        harmonic -= entry.second * std::pow(z, m);
+    }
+    if (strength) {
+        *strength = reach > 0. ? std::abs(harmonic) / reach : 0.;
+    }
+
+    return -std::arg(harmonic) / m;
+}
+
+// How far apart two directions of an m-fold pattern are, within half its period.
+double
+lobeGap(double a,
+        double b,
+        int m)
+{
+    return std::fabs(std::remainder(a - b, 2. * 3.14159265358979323846 / m));
 }
 
 // The terms of a pupil phase image of 256 x 256 pixels rising left to right from 0 to 1, or flat at level.
@@ -3205,22 +3249,66 @@ TEST_F(NativeZDefocusTest, CreativeLobeAngleRotatesTheLobePattern)
     const Optics::PupilTerms oneTwenty = lobedTerms(angle + 2. * pi / 3.);
 
     // The lobes' wavefront term is the same at 120 degrees on, the pattern's period for 3 lobes, and
-    // a lobe where there was a gap at 60 degrees on.
-    double halfTurnSpread = 0.;
+    // its negative at 60 degrees on.
+    const Optics::PupilTerms none;
     for (const double r : { 0.5, 1. }) {
         for (int step = 0; step < 12; ++step) {
             const double phi = step * pi / 6.;
             const double dz = base.deltaZ(r, phi, 0.3, 0.1, 1);
+            const double flat = none.deltaZ(r, phi, 0.3, 0.1, 1);
             EXPECT_NEAR(dz, oneTwenty.deltaZ(r, phi, 0.3, 0.1, 1), 1e-12) << "120 degrees is the pattern's period for 3 lobes";
-            halfTurnSpread = std::max(halfTurnSpread, std::fabs(dz - sixty.deltaZ(r, phi, 0.3, 0.1, 1)));
+            EXPECT_NEAR(dz - flat, -(sixty.deltaZ(r, phi, 0.3, 0.1, 1) - flat), 1e-12) << "60 degrees puts a lobe where there was a gap";
         }
     }
-    EXPECT_GT(halfTurnSpread, 1e-2 * base.lobes) << "60 degrees puts a lobe where there was a gap";
 
-    const DenseKernel baseKernel = creativeKernel(base, false, false, 0, 0, 0);
-    const DenseKernel sixtyKernel = creativeKernel(sixty, false, false, 0, 0, 0);
+    // Behind the focus the centre cell's corner points at Lobe Angle, turned counterclockwise.
+    const DenseKernel plain = creativeKernel(none, false, false, 0, 0, 0, 0.5);
+    const DenseKernel baseKernel = creativeKernel(base, false, false, 0, 0, 0, 0.5);
+    const DenseKernel sixtyKernel = creativeKernel(sixty, false, false, 0, 0, 0, 0.5);
     ASSERT_FALSE(baseKernel.empty());
-    EXPECT_GT(kernelDistance(baseKernel, sixtyKernel), 5e-2) << "the baked kernel turns with Lobe Angle";
+    double strength = 0.;
+    EXPECT_LT(lobeGap(lobeCorner(baseKernel, plain, 3, &strength), angle, 3), 0.03);
+    EXPECT_GT(strength, 0.02);
+    EXPECT_LT(lobeGap(lobeCorner(sixtyKernel, plain, 3), angle + pi / 3., 3), 0.03);
+    EXPECT_LT(kernelDistance(baseKernel, creativeKernel(oneTwenty, false, false, 0, 0, 0, 0.5)), 1e-5) << "a period on is the same kernel";
+}
+
+TEST_F(NativeZDefocusTest, CreativeLobeCornerPointsRightBehindTheFocus)
+{
+    // At Lobe Angle 0 a highlight behind the focus plane has a corner at +x and a flat side at -x.
+    const DenseKernel plain = creativeKernel(Optics::PupilTerms(), false, false, 0, 0, 0, 0.5);
+    const DenseKernel lobed = creativeKernel(lobedTerms(0.), false, false, 0, 0, 0, 0.5);
+    ASSERT_FALSE(lobed.empty());
+    double strength = 0.;
+    EXPECT_LT(lobeGap(lobeCorner(lobed, plain, 3, &strength), 0., 3), 0.03);
+    EXPECT_GT(strength, 0.02);
+    int right = 0, left = 0;
+    for (const auto& entry : lobed) {
+        if (entry.first.second == 0 && entry.second > 0.) {
+            right = std::max(right, entry.first.first);
+            left = std::max(left, -entry.first.first);
+        }
+    }
+    EXPECT_GT(right, left) << "the corner reaches further than the flat side";
+}
+
+TEST_F(NativeZDefocusTest, CreativeEvenLobesTurnAndSwapThroughTheFocus)
+{
+    const double pi = 3.14159265358979323846;
+    Optics::PupilTerms four = lobedTerms(0.3);
+    four.lobeCount = 4.;
+    const Optics::PupilTerms none;
+    // Behind the focus a corner points at Lobe Angle; in front of it a flat side does.
+    const DenseKernel behind = creativeKernel(four, false, false, 0, 0, 0, 0.5);
+    const DenseKernel front = creativeKernel(four, false, false, 0, 0, 0, -0.5);
+    ASSERT_FALSE(behind.empty());
+    EXPECT_LT(lobeGap(lobeCorner(behind, creativeKernel(none, false, false, 0, 0, 0, 0.5), 4), 0.3, 4), 0.03);
+    EXPECT_LT(lobeGap(lobeCorner(front, creativeKernel(none, false, false, 0, 0, 0, -0.5), 4), 0.3 + pi / 4., 4), 0.03);
+    // A half turn is a whole number of periods, so Flip Internals leaves the lobes where they were.
+    EXPECT_LT(lobeGap(lobeCorner(creativeKernel(four, false, true, 0, 0, 0, 0.5), creativeKernel(none, false, false, 0, 0, 0, 0.5), 4), 0.3, 4), 0.03);
+    Optics::PupilTerms turned = four;
+    turned.lobeAngle += pi / 2.;
+    EXPECT_LT(kernelDistance(behind, creativeKernel(turned, false, false, 0, 0, 0, 0.5)), 1e-5) << "90 degrees is the period for 4 lobes";
 }
 
 TEST_F(NativeZDefocusTest, CreativeLobesFaceTheCentreAtTheCorner)
@@ -3233,26 +3321,61 @@ TEST_F(NativeZDefocusTest, CreativeLobesFaceTheCentreAtTheCorner)
 
     const double period = 2. * pi / 3.;
     for (const double field : { 0., 1., 2.5, -2., pi }) {
-        const double centre = facing.lobeAngleAt(field, 0.);
-        EXPECT_NEAR(centre, facing.lobeAngle, 1e-12) << "Lobe Angle holds at the centre";
+        EXPECT_NEAR(std::remainder(facing.lobeAngleAt(field, 0.) - facing.lobeAngle, period), 0., 1e-12) << "Lobe Angle holds at the centre";
         EXPECT_EQ(fixed.lobeAngleAt(field, 1.), fixed.lobeAngle) << "with Lobes Face Center off the angle never turns";
         // At the corner a lobe points back at the centre, whatever Lobe Angle is, up to a period.
-        const double corner = facing.lobeAngleAt(field, 1.);
-        const double turns = (corner - (field + pi)) / period;
-        EXPECT_NEAR(turns, std::round(turns), 1e-9) << "at the corner a lobe points at the centre";
-        const double half = facing.lobeAngleAt(field, 0.5);
-        const double wanted = 0.5 * (centre + corner);
-        EXPECT_NEAR(half, wanted, 1e-9) << "the angle blends linearly with field radius";
+        EXPECT_NEAR(std::remainder(facing.lobeAngleAt(field, 1.) - (field + pi), period), 0., 1e-9) << "at the corner a lobe points at the centre";
+        // The weights in a frame turned by frameAngle are the sensor's turned back by m frameAngle.
+        double c0, s0, c1, s1;
+        facing.lobeWeights(field, 0.4, 0., &c0, &s0);
+        facing.lobeWeights(field, 0.4, 0.9, &c1, &s1);
+        EXPECT_NEAR(c1, c0 * std::cos(2.7) + s0 * std::sin(2.7), 1e-12);
+        EXPECT_NEAR(s1, s0 * std::cos(2.7) - c0 * std::sin(2.7), 1e-12);
     }
 
-    const DenseKernel cornerFacing = creativeKernel(facing, false, false, 0, 8, 0);
-    const DenseKernel cornerFixed = creativeKernel(fixed, false, false, 0, 8, 0);
-    ASSERT_FALSE(cornerFacing.empty());
-    EXPECT_GT(kernelDistance(cornerFacing, cornerFixed), 5e-2) << "the corner cell's lobes turn";
-    EXPECT_LT(kernelDistance(creativeKernel(facing, false, false, 0, 0, 0), creativeKernel(fixed, false, false, 0, 0, 0)), 1e-6) << "the centre cell's do not";
+    // The blend has no seam: the old shortest turn wrapped where the turn to the centre was half a
+    // period, and jumped there by a whole lobe.
+    for (const double h : { 0.25, 0.5, 0.75, 1. }) {
+        double lastC = 0., lastS = 0.;
+        facing.lobeWeights(-pi, h, 0., &lastC, &lastS);
+        double worst = 0.;
+        for (int step = 1; step <= 20000; ++step) {
+            const double field = -pi + step * (2. * pi / 20000.);
+            double c, s;
+            facing.lobeWeights(field, h, 0., &c, &s);
+            EXPECT_LE(std::hypot(c, s), 1. + 1e-12);
+            worst = std::max(worst, std::hypot(c - lastC, s - lastS));
+            lastC = c;
+            lastS = s;
+        }
+        EXPECT_LT(worst, 3. * h * (2. * pi / 20000.) + 1e-9) << "field radius " << h;
+    }
+
+    // Kernels. Cells (8, 0) and (-8, 0) are at the corner's field radius, 1; cell (4, 0) about half.
+    // Facing the centre from (8, 0) is a corner at pi, which Lobe Angle pi / 3 already has (a period
+    // on), and from (-8, 0) a corner at 0, which Lobe Angle pi / 3 has a flat side at.
+    Optics::PupilTerms facingThird = lobedTerms(pi / 3.);
+    facingThird.lobesFaceCenter = true;
+    const Optics::PupilTerms third = lobedTerms(pi / 3.);
+    const Optics::PupilTerms zero = lobedTerms(0.);
+    EXPECT_LT(kernelDistance(creativeKernel(facingThird, false, false, 0, 8, 0), creativeKernel(third, false, false, 0, 8, 0)), 1e-5)
+        << "a corner cell whose lobes already face the centre keeps them";
+    EXPECT_LT(kernelDistance(creativeKernel(facingThird, false, false, 0, -8, 0), creativeKernel(zero, false, false, 0, -8, 0)), 1e-5)
+        << "the opposite corner cell's lobes are the ones facing it";
+    EXPECT_GT(kernelDistance(creativeKernel(facingThird, false, false, 0, -8, 0), creativeKernel(third, false, false, 0, -8, 0)), 5e-2)
+        << "and not Lobe Angle's";
+    // Midway out from (-8, 0)'s side the two patterns are opposite, so the lobes all but vanish.
+    const DenseKernel plainMid = creativeKernel(Optics::PupilTerms(), false, false, 0, -4, 0);
+    EXPECT_LT(kernelDistance(creativeKernel(facingThird, false, false, 0, -4, 0), plainMid),
+              0.2 * kernelDistance(creativeKernel(third, false, false, 0, -4, 0), plainMid))
+        << "lobes half way between two opposite patterns fade";
 }
 
-TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
+// The image of a light at the frame's centre, through the cells around it, has three-fold lobes:
+// each cell's kernel holds them at the same angle on the sensor. fieldGrid bakes the 2D field grid,
+// which turns its entries into each lookup's frame.
+void
+expectThreeFoldCentredLight(bool fieldGrid)
 {
     const double pi = 3.14159265358979323846;
     Optics::Prescription lens;
@@ -3272,9 +3395,11 @@ TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
     p.terms.lobes = 0.8;
     p.terms.lobeCount = 3.;
     p.terms.lobePower = 3.;
+    p.fieldGrid = fieldGrid;
     std::string buildError;
     const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
     ASSERT_TRUE(table != nullptr) << buildError;
+    ASSERT_EQ(fieldGrid, table->fieldGrid());
 
     LensAberrationParams params;
     params.perCell = true;
@@ -3344,6 +3469,16 @@ TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
     EXPECT_GT(sixty, 2. * threeFold + 1.) << "and is not the same 60 degrees on";
 }
 
+TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
+{
+    expectThreeFoldCentredLight(false);
+}
+
+TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossGridCells)
+{
+    expectThreeFoldCentredLight(true);
+}
+
 TEST_F(NativeZDefocusTest, CreativeFlipInternalsIsTheKernelTurnedHalfAround)
 {
     const Optics::PupilTerms neutral;
@@ -3352,6 +3487,20 @@ TEST_F(NativeZDefocusTest, CreativeFlipInternalsIsTheKernelTurnedHalfAround)
     ASSERT_FALSE(plain.empty());
     EXPECT_GT(kernelDistance(plain, flipped), 1e-2) << "an off-axis kernel is not symmetric about its centre";
     EXPECT_LT(kernelDistance(pointReflected(plain), flipped), 1e-5);
+
+    // The lobes keep their angle on the sensor: three lobes turned half around would put a corner
+    // where a flat side was.
+    const Optics::PupilTerms lobed = lobedTerms(0.7);
+    const DenseKernel centrePlain = creativeKernel(neutral, false, false, 0, 0, 0, 0.5);
+    const DenseKernel unflippedLobes = creativeKernel(lobed, false, false, 0, 0, 0, 0.5);
+    const DenseKernel flippedLobes = creativeKernel(lobed, false, true, 0, 0, 0, 0.5);
+    ASSERT_FALSE(flippedLobes.empty());
+    EXPECT_LT(lobeGap(lobeCorner(flippedLobes, centrePlain, 3), 0.7, 3), 0.03);
+    EXPECT_LT(kernelDistance(unflippedLobes, flippedLobes), 0.2 * kernelDistance(unflippedLobes, pointReflected(unflippedLobes)));
+    // Off the axis the rest of the kernel still turns.
+    const DenseKernel offAxis = creativeKernel(lobed, false, false, 0, 8, 0, 0.5);
+    const DenseKernel offAxisFlipped = creativeKernel(lobed, false, true, 0, 8, 0, 0.5);
+    EXPECT_GT(kernelDistance(offAxis, offAxisFlipped), 1e-2);
 }
 
 TEST_F(NativeZDefocusTest, PupilPhaseKernelsKeepAllTheirLight)

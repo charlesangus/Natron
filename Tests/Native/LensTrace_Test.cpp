@@ -937,6 +937,60 @@ TEST(LensTrace, TheCacheTracesEachTableOnce)
     EXPECT_EQ(cache.buildCount(), 2);
 }
 
+// The lobes' angle and their facing the centre only weigh the baked lobe tables at lookup.
+TEST(LensTrace, TheCacheTracesLobesOnceForEveryAngle)
+{
+    LensTableCache cache(4);
+    const Prescription lens = classic("dgauss50");
+    LensTableParams p;
+    p.colour = false;
+    p.quality = LensTableQuality::Draft;
+    p.terms.lobes = 0.05;
+    p.terms.lobeCount = 3.;
+    p.terms.lobePower = 3.;
+    std::string error;
+    const std::shared_ptr<const LensTable> a = cache.get(lens, catalogue(), p, &error);
+    ASSERT_NE(a, nullptr) << error;
+
+    LensTableParams turned = p;
+    turned.terms.lobeAngle = 1.1;
+    turned.terms.lobesFaceCenter = true;
+    const std::shared_ptr<const LensTable> b = cache.get(lens, catalogue(), turned, &error);
+    ASSERT_NE(b, nullptr) << error;
+    EXPECT_EQ(cache.buildCount(), 1);
+    EXPECT_EQ(b->serial(), a->serial());
+    EXPECT_EQ(b->params().terms.lobeAngle, 1.1);
+    EXPECT_TRUE(b->params().terms.lobesFaceCenter);
+    EXPECT_EQ(a->params().terms.lobeAngle, 0.);
+    const std::shared_ptr<const LensTable> peeked = cache.peek(lens, catalogue(), turned);
+    ASSERT_NE(peeked, nullptr);
+    EXPECT_EQ(peeked->params().terms.lobeAngle, 1.1);
+
+    // The shared bake looks up exactly as a table traced for the turned lobes.
+    const std::shared_ptr<const LensTable> direct = LensTable::build(lens, catalogue(), turned, &error);
+    ASSERT_NE(direct, nullptr) << error;
+    std::unique_ptr<KernelLookup> x(new KernelLookup()), y(new KernelLookup()), plain(new KernelLookup());
+    double turnedApart = 0.;
+    for (double angle : { 0.3, 1.9, 4. }) {
+        b->lookupAtAngle(-0.5, 0.7, 1, angle, x.get());
+        direct->lookupAtAngle(-0.5, 0.7, 1, angle, y.get());
+        a->lookupAtAngle(-0.5, 0.7, 1, angle, plain.get());
+        ASSERT_TRUE(x->useMesh && y->useMesh && plain->useMesh);
+        ASSERT_EQ(x->meshSize, y->meshSize);
+        for (int i = 0; i < 2 * x->meshSize * x->meshSize; ++i) {
+            if (std::isnan(y->mesh[i])) {
+                EXPECT_TRUE(std::isnan(x->mesh[i]));
+                continue;
+            }
+            EXPECT_EQ(x->mesh[i], y->mesh[i]) << "angle " << angle << " value " << i;
+            if (!std::isnan(plain->mesh[i])) {
+                turnedApart = std::max(turnedApart, (double)std::fabs(x->mesh[i] - plain->mesh[i]));
+            }
+        }
+    }
+    EXPECT_GT(turnedApart, 1e-3) << "the turned lobes are not the unturned ones";
+}
+
 TEST(LensTrace, ConcurrentRequestsForOneTableTraceItOnce)
 {
     LensTableCache cache;

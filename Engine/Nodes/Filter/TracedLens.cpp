@@ -605,6 +605,7 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     double px = 0.;
     double py = 0.;
     lens.cellPosition(i, j, &px, &py);
+    const double frameRadius = std::hypot(px, py);
     px /= desqueeze;
 
     BokehShapeParams shape = mapShape;
@@ -618,6 +619,12 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     const double coverage = lens.coverage();
     key.rho = std::min(std::max(1., coverage), coverage * std::hypot(px, py));
     key.stopScale = stopScale;
+    const Optics::PupilTerms& terms = table.params().terms;
+    if (terms.lobes != 0.) {
+        key.lobeAngle = terms.lobeAngle;
+        key.lobesFaceCenter = terms.lobesFaceCenter;
+        key.lobeFrameRadius = terms.lobesFaceCenter ? frameRadius : 0.;
+    }
     BokehTracedParams& traced = key.traced;
     traced.character = settings.character;
     traced.clipSoftness = settings.clipSoftness;
@@ -631,13 +638,18 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     traced.flipInternals = settings.flipInternals;
     traced.frontFilter = settings.frontFilter;
 
-    const auto build = [&table, &shape, &key, radiusX, radiusY, coverage]() {
+    // The flip turns the kernel half around after the lookup; the lobes are placed so that they
+    // end at their angle on the sensor.
+    LensTrace::LobeLookup lobes;
+    lobes.frameRadius = frameRadius;
+    lobes.halfTurn = settings.flipInternals;
+    const auto build = [&table, &shape, &key, &lobes, radiusX, radiusY, coverage]() {
         // Some tens of kilobytes of mesh, too much for a pool thread's stack.
         std::unique_ptr<LensTrace::KernelLookup> lookup(new LensTrace::KernelLookup());
         if (table.fieldGrid()) {
-            table.lookup(key.u, coverage * key.traced.fieldX, coverage * key.traced.fieldY, key.channel, lookup.get());
+            table.lookup(key.u, coverage * key.traced.fieldX, coverage * key.traced.fieldY, key.channel, lookup.get(), lobes);
         } else {
-            table.lookupAtAngle(key.u, key.rho, key.channel, std::atan2(key.traced.fieldY, key.traced.fieldX), lookup.get());
+            table.lookupAtAngle(key.u, key.rho, key.channel, std::atan2(key.traced.fieldY, key.traced.fieldX), lookup.get(), lobes);
         }
         for (double& a : lookup->a) {
             a *= key.stopScale;
@@ -926,15 +938,18 @@ tracedPreviewKernels(const Optics::Prescription& lens,
         traced.maxHaloX = maxHalo;
         traced.maxHaloY = maxHalo;
         traced.flipInternals = preview.settings.flipInternals;
+        LensTrace::LobeLookup lobes;
+        lobes.frameRadius = field;
+        lobes.halfTurn = traced.flipInternals;
         std::array<BokehKernel, 3> rgb;
         for (int channel = 0; channel < 3; ++channel) {
             if (!colour && (channel != 1)) {
                 continue;
             }
             if (table->fieldGrid()) {
-                table->lookup(1., traced.fieldX, traced.fieldY, channel, lookup.get());
+                table->lookup(1., traced.fieldX, traced.fieldY, channel, lookup.get(), lobes);
             } else {
-                table->lookupAtAngle(1., field, channel, std::atan2(traced.fieldY, traced.fieldX), lookup.get());
+                table->lookupAtAngle(1., field, channel, std::atan2(traced.fieldY, traced.fieldX), lookup.get(), lobes);
             }
             for (double& a : lookup->a) {
                 a *= stopScale;

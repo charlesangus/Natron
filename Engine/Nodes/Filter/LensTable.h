@@ -362,6 +362,16 @@ namespace LensTrace {
     // cancelled may be polled between batches.
     using LensGridTracer = std::function<bool(const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled)>;
 
+    // How a lookup places a table's lobes, beside the field position it is given.
+    struct LobeLookup {
+        // The field radius Lobes Face Center reads, 1 at the frame corner, which a lookup's radius
+        // is not when the table covers more than the frame; negative takes the lookup's own radius.
+        double frameRadius = -1.;
+        // Whether the caller turns the kernel half a turn about its centre after the lookup: the
+        // lobes are placed half a turn from their angle, so that they end at it.
+        bool halfTurn = false;
+    };
+
     class LensTable {
     public:
         // Null with *error set when the lens cannot be focused or traced, or cancelled() returned
@@ -378,7 +388,8 @@ namespace LensTrace {
         // infinity), normalised field radius rho (1 = frame corner) and channel (0 R, 1 G, 2 B).
         // Interpolated in u and rho except the rim outline, profile, agreement and mesh, which come
         // from the nearest entry. u never interpolates across focus. Every entry whose rays reach
-        // the stop keeps a spot mesh.
+        // the stop keeps a spot mesh. A table with lobes gives its kernels without them, as does
+        // tracePoint(): only the lookups add them.
         void kernel(double u, double rho, int channel, TracedKernel* out) const;
         // Like kernel(), but the absolute kernel is interpolated through focus, the profile blends,
         // and the rim outlines blend radially, centre and radius at each angle, so a cut moves and
@@ -391,17 +402,36 @@ namespace LensTrace {
         // looks up the radius; a 2D table folds the position into its quadrant and mirrors the
         // kernel back.
         void kernel(double u, double x, double y, int channel, TracedKernel* out) const;
-        void lookup(double u, double x, double y, int channel, KernelLookup* out) const;
+        void lookup(double u, double x, double y, int channel, KernelLookup* out, const LobeLookup& lobes = LobeLookup()) const;
 
         // lookup() for a cell whose direction from the frame centre is fieldAngle (radians, +x
         // towards the frame edge, +y up). A table with lobes holds them fixed in the sensor's frame,
         // so its kernels turn with the cell's direction: they come from the field direction's own
-        // frame like every lookup, and the lobes are placed in that frame here. The lookups above
-        // leave the lobes at fieldAngle 0. The same for a 2D table at (rho cos, rho sin).
-        // A table with a pupil phase image moves each mesh vertex by the image at its stop point, read
-        // in the sensor's frame, the same way; every lookup of such a table does so, at the field
-        // direction the lookup gives.
-        void lookupAtAngle(double u, double rho, int channel, double fieldAngle, KernelLookup* out) const;
+        // frame like every lookup, and the lobes are placed in that frame here. The radial lookup
+        // above leaves the lobes at fieldAngle 0. The same for a 2D table at (rho cos, rho sin).
+        // The lobes are the spot's mesh, footprint, map, shift and centroid: the spot of the lobe
+        // pattern at angle 0 and at a quarter period, less the plain spot, times the pattern's
+        // weights (Optics::PupilTerms::lobeWeights), added to the plain spot. Where a lookup has no
+        // mesh only the map and the shift carry them, which hold little of a pattern of 3 lobes or
+        // more. A table with a pupil phase image moves each mesh vertex by the image at its stop
+        // point, read in the sensor's frame, the same way; every lookup of such a table does so, at
+        // the field direction the lookup gives.
+        void lookupAtAngle(double u, double rho, int channel, double fieldAngle, KernelLookup* out, const LobeLookup& lobes = LobeLookup()) const;
+
+        // The bake for params whose lobes differ from baked's only in lobeAngle and
+        // lobesFaceCenter, which act at lookup only: baked itself when they match, else a table
+        // sharing its kernels, serial and lobe tables, whose params() hold the given lobe terms.
+        // Null for a null baked.
+        static std::shared_ptr<const LensTable> withLookupTerms(const std::shared_ptr<const LensTable>& baked, const Optics::PupilTerms& terms);
+
+        // For tests: one table with every term traced into it, the lobes at lobeAngle in each field
+        // direction's own frame as the radial lookups leave them. No lobe tables and no phase.
+        static std::shared_ptr<const LensTable> buildTraced(const Optics::Prescription& lens,
+                                                            const Optics::GlassCatalogue& catalogue,
+                                                            const LensTableParams& p,
+                                                            std::string* error);
+        // A table with lobes: the pattern at angle 0 (0) or at a quarter period (1), else null.
+        const LensTable* lobePattern(int i) const { return (i == 0 ? _lobeCos : _lobeSin).get(); }
 
         // Whether the lens is not rotationally symmetric, and so gets a 2D field table.
         static bool anamorphic(const Optics::Prescription& lens);
@@ -505,15 +535,20 @@ namespace LensTrace {
         void widenReachForPhase();
         // The lookups of this table alone, without the lobes.
         void lookupPlain(double u, double rho, int channel, KernelLookup* out) const;
-        void lookupPlain(double u, double x, double y, int channel, KernelLookup* out) const;
+        // The same on the 2D grid. With lobeW, the lobes' weights (wc, ws) in the lookup's own frame,
+        // each entry gets its lobes in its own frame before it is turned into the lookup's and
+        // blended, so the entries' patterns agree in the sensor's frame.
+        void lookupPlain(double u, double x, double y, int channel, KernelLookup* out, const double* lobeW = nullptr) const;
+        // The weights (wc, ws) of the lobe patterns for a lookup at field direction fieldAngle and
+        // radius rho, in that direction's frame.
+        void lobeWeightsAt(double rho, double fieldAngle, const LobeLookup& lobes, double* w) const;
         // Moves the mesh of a lookup at field direction fieldAngle by the pupil phase image.
         void addPhase(double fieldAngle, KernelLookup* out) const;
-        // Adds the lobes to a plain lookup at field position (rho, fieldAngle), given the same lookup
-        // from the two lobe tables: the lobe terms are linear in the sensor plane's shift, so a lobe
-        // pattern at any orientation is the plain spot plus cos(m psi) times the cosine pattern's
-        // offset from it and sin(m psi) times the sine pattern's, psi being the pattern's angle in
-        // the cell's own frame. mirrored is for a lookup whose kernel was mirrored across its x axis.
-        void addLobes(double rho, double fieldAngle, bool mirrored, const KernelLookup& cosine, const KernelLookup& sine, KernelLookup* out) const;
+        // Adds the lobes at weights (wc, ws) to a plain lookup, given the same lookup from the two
+        // lobe tables: the lobe terms are linear in the sensor plane's shift, so a lobe pattern at
+        // any orientation is the plain spot plus wc times the cosine pattern's offset from it and ws
+        // times the sine pattern's.
+        static void addLobes(double wc, double ws, const KernelLookup& cosine, const KernelLookup& sine, KernelLookup* out);
         // Set when the params' terms have lobes: tables built with the lobe pattern at angle 0 and at
         // a quarter of a period, in the field direction's frame, and every other term as the plain
         // table. The plain table's own bake has no lobes.
@@ -535,8 +570,9 @@ namespace LensTrace {
         // position's direction.
         std::function<int(int, double, double, double, int, double, void*)> _sampler;
         std::vector<double> _u, _rho;
-        // [channel][u][rho], or for a 2D table [channel][u][y][x] over _field.
-        std::vector<TracedKernel> _k;
+        // [channel][u][rho], or for a 2D table [channel][u][y][x] over _field; shared by
+        // withLookupTerms()' tables.
+        std::shared_ptr<std::vector<TracedKernel>> _k = std::make_shared<std::vector<TracedKernel>>();
         bool _fieldGrid = false;
         std::vector<double> _field;
         size_t _perU = 0;
@@ -549,7 +585,7 @@ namespace LensTrace {
         // whose kernel passes light; rho when none does or when rho is within the corner.
         double withinImageCircle(int channel, int iu, double rho) const;
 
-        const TracedKernel& at(int ch, int iu, int ir) const { return _k[((size_t)ch * _u.size() + iu) * _perU + ir]; }
+        const TracedKernel& at(int ch, int iu, int ir) const { return (*_k)[((size_t)ch * _u.size() + iu) * _perU + ir]; }
         const TracedKernel& at(int ch, int iu, int ix, int iy) const { return at(ch, iu, iy * (int)_field.size() + ix); }
 
         // Blends n entries with weights w; row[j] is entry j's u row, iu or iu + 1.

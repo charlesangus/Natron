@@ -33,11 +33,13 @@
 
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Optics/Glass.h"
+#include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
 #include "Engine/Optics/ZemaxParser.h"
 
 using namespace Natron::Optics;
+using Natron::LensTrace::KernelLookup;
 using Natron::LensTrace::LensTable;
 using Natron::LensTrace::LensTableParams;
 using Natron::LensTrace::LensTableQuality;
@@ -558,5 +560,161 @@ TEST(LensTable, PupilPhaseRampMovesTheMeshLinearlyWithStrength)
         EXPECT_LT(centre, 1e-5);
         EXPECT_GT(biggest, 1e-6);
         EXPECT_GT(left + right, 1e-6);
+    }
+}
+
+namespace {
+
+// The Double-Gauss's Draft table, lobes of count m at angle on the sensor, mm at the iris edge.
+LensTableParams
+lobedParams(double lobes,
+            int m,
+            double angle)
+{
+    LensTableParams p = draft();
+    p.focalLengthMm = 50.;
+    p.fNumber = 2.;
+    p.focusDistanceMm = 5000.;
+    p.fieldRadiusMm = 20.;
+    p.terms.lobes = lobes;
+    p.terms.lobeCount = m;
+    p.terms.lobePower = 3.;
+    p.terms.lobeAngle = angle;
+
+    return p;
+}
+
+Prescription
+doubleGauss()
+{
+    Prescription lens;
+    std::string error;
+    EXPECT_TRUE(LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+
+    return lens;
+}
+
+// The root mean square of a's mesh less b's over the vertices both have.
+double
+meshRms(const KernelLookup& a,
+        const KernelLookup& b)
+{
+    double sum = 0.;
+    int n = 0;
+    for (int i = 0; i < 2 * a.meshSize * a.meshSize; ++i) {
+        if (std::isnan(a.mesh[i]) || std::isnan(b.mesh[i])) {
+            continue;
+        }
+        sum += (a.mesh[i] - b.mesh[i]) * (a.mesh[i] - b.mesh[i]);
+        ++n;
+    }
+
+    return n > 0 ? std::sqrt(sum / n) : 0.;
+}
+
+} // namespace
+
+// A lookup mixes the lobes from tables baked at two angles; it has to give the spot a table traced
+// with the lobes at the lookup's own angle has, up to the lobes' small second-order part.
+TEST(LensTable, CompositeLobesMatchATableTracedAtTheirAngle)
+{
+    const Prescription lens = doubleGauss();
+    const double rho = 0.6;
+    for (int m : { 3, 4 }) {
+        const double angle = 0.4, field = 1.;
+        std::string error;
+        const std::shared_ptr<const LensTable> mixed = build(lens, lobedParams(0.05, m, angle));
+        const std::shared_ptr<const LensTable> plain = build(lens, lobedParams(0., m, 0.));
+        // The radial lookups place the lobes in the field direction's frame.
+        const std::shared_ptr<const LensTable> lone = LensTable::buildTraced(lens, catalogue(), lobedParams(0.05, m, angle - field), &error);
+        const std::shared_ptr<const LensTable> atZero = LensTable::buildTraced(lens, catalogue(), lobedParams(0.05, m, 0.), &error);
+        ASSERT_TRUE(mixed != nullptr && plain != nullptr && lone != nullptr && atZero != nullptr) << error;
+        ASSERT_TRUE(mixed->lobePattern(0) != nullptr && mixed->lobePattern(1) != nullptr);
+        EXPECT_TRUE(lone->lobePattern(0) == nullptr);
+
+        std::unique_ptr<KernelLookup> a(new KernelLookup()), b(new KernelLookup()), c(new KernelLookup());
+        for (double u : { -0.5, 0.5 }) {
+            mixed->lookupAtAngle(u, rho, 1, field, a.get());
+            lone->lookupAtAngle(u, rho, 1, field, b.get());
+            plain->lookupAtAngle(u, rho, 1, field, c.get());
+            ASSERT_TRUE(a->useMesh && b->useMesh && c->useMesh);
+            const double lobed = meshRms(*b, *c);
+            EXPECT_GT(lobed, 1e-3) << m << " lobes, u " << u << ": the lobes move the spot";
+            EXPECT_LT(meshRms(*a, *b), 0.05 * lobed) << m << " lobes, u " << u;
+
+            // Where the lobes sit at the baked angle 0 in the field direction's frame the mix is that
+            // table.
+            mixed->lookupAtAngle(u, rho, 1, angle, a.get());
+            atZero->lookupAtAngle(u, rho, 1, angle, b.get());
+            EXPECT_LT(meshRms(*a, *b), 1e-6) << m << " lobes, u " << u;
+        }
+    }
+}
+
+// The 2D grid's entries each hold the lobes in their own frame, so a lookup between them adds each
+// entry's lobes before turning it into the lookup's frame; the lobes then agree with the radial
+// table's, which needs no turn, in every quadrant, mirrored or not.
+TEST(LensTable, GridLobesMatchTheRadialTablesInEveryQuadrant)
+{
+    const Prescription lens = doubleGauss();
+    const double pi = 3.14159265358979323846;
+    LensTableParams gridParams = lobedParams(0.05, 3, 0.3);
+    gridParams.fieldGrid = true;
+    LensTableParams plainGridParams = lobedParams(0., 3, 0.);
+    plainGridParams.fieldGrid = true;
+    const std::shared_ptr<const LensTable> radial = build(lens, lobedParams(0.05, 3, 0.3));
+    const std::shared_ptr<const LensTable> radialPlain = build(lens, lobedParams(0., 3, 0.));
+    const std::shared_ptr<const LensTable> grid = build(lens, gridParams);
+    const std::shared_ptr<const LensTable> gridPlain = build(lens, plainGridParams);
+    ASSERT_TRUE(radial != nullptr && radialPlain != nullptr && grid != nullptr && gridPlain != nullptr);
+    ASSERT_TRUE(grid->fieldGrid());
+
+    std::unique_ptr<KernelLookup> g(new KernelLookup()), g0(new KernelLookup()), r(new KernelLookup()), r0(new KernelLookup());
+    for (double u : { -0.5, 0.5 }) {
+        for (double degrees : { 10., 25., 40., 70., 130., 200., 250., 300. }) {
+            const double angle = degrees * pi / 180., rho = 0.63;
+            grid->lookup(u, rho * std::cos(angle), rho * std::sin(angle), 1, g.get());
+            gridPlain->lookup(u, rho * std::cos(angle), rho * std::sin(angle), 1, g0.get());
+            radial->lookupAtAngle(u, rho, 1, angle, r.get());
+            radialPlain->lookupAtAngle(u, rho, 1, angle, r0.get());
+            ASSERT_TRUE(g->useMesh && g0->useMesh && r->useMesh && r0->useMesh);
+            double apart = 0., lobed = 0.;
+            int n = 0;
+            for (int i = 0; i < 2 * g->meshSize * g->meshSize; ++i) {
+                if (std::isnan(g->mesh[i]) || std::isnan(g0->mesh[i]) || std::isnan(r->mesh[i]) || std::isnan(r0->mesh[i])) {
+                    continue;
+                }
+                const double gridLobes = g->mesh[i] - g0->mesh[i], radialLobes = r->mesh[i] - r0->mesh[i];
+                apart += (gridLobes - radialLobes) * (gridLobes - radialLobes);
+                lobed += radialLobes * radialLobes;
+                ++n;
+            }
+            ASSERT_GT(n, 0);
+            EXPECT_GT(std::sqrt(lobed / n), 1e-3);
+            EXPECT_LT(std::sqrt(apart / lobed), 0.08) << "u " << u << " at " << degrees << " degrees";
+        }
+    }
+}
+
+// Lobes Face Center blends the patterns in their m-fold phase, so a lookup's lobes do not jump at any
+// field angle; the earlier shortest turn did, where it wrapped.
+TEST(LensTable, FacingLobesAreContinuousAcrossTheFieldAngle)
+{
+    const Prescription lens = doubleGauss();
+    LensTableParams p = lobedParams(0.05, 3, 0.);
+    p.terms.lobesFaceCenter = true;
+    const std::shared_ptr<const LensTable> table = build(lens, p);
+    ASSERT_TRUE(table != nullptr);
+    std::unique_ptr<KernelLookup> a(new KernelLookup()), b(new KernelLookup());
+    const double rho = 0.5, eps = 1e-4;
+    const double pi = 3.14159265358979323846;
+    for (double seam : { 0., 2. * pi / 3., -2. * pi / 3. }) {
+        table->lookupAtAngle(-0.5, rho, 1, seam - eps, a.get());
+        table->lookupAtAngle(-0.5, rho, 1, seam + eps, b.get());
+        const double jump = meshRms(*a, *b);
+        table->lookupAtAngle(-0.5, rho, 1, seam + 0.2, b.get());
+        const double scale = meshRms(*a, *b);
+        EXPECT_GT(scale, 1e-3);
+        EXPECT_LT(jump, 0.05 * scale) << "field angle " << seam;
     }
 }

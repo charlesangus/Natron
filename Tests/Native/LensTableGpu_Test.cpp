@@ -463,6 +463,53 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
         std::cout << c.name << ": worst IoU " << worstIoU << ", ring " << worstRing << ", shift " << worstShift << " of the radius" << std::endl;
 
         if (c.terms.lobes != 0.) {
+            // Each lobe table alone: its offset from the plain table is the lobes, a few percent of the
+            // mesh, so the mixed lookups' tolerance below would pass whatever lobes the device baked.
+            double worstOffset = 0.;
+            for (int pattern = 0; pattern < 2; ++pattern) {
+                const LensTable* cpuLobes = cpu->lobePattern(pattern);
+                const LensTable* gpuLobes = gpu->lobePattern(pattern);
+                ASSERT_TRUE(cpuLobes != nullptr && gpuLobes != nullptr) << c.name;
+                for (double u : cpu->uAxis()) {
+                    for (double x : field) {
+                        TracedKernel plainCpu, plainGpu, lobedCpu, lobedGpu;
+                        if (anamorphic) {
+                            cpu->kernel(u, x, 0., 1, &plainCpu);
+                            gpu->kernel(u, x, 0., 1, &plainGpu);
+                            cpuLobes->kernel(u, x, 0., 1, &lobedCpu);
+                            gpuLobes->kernel(u, x, 0., 1, &lobedGpu);
+                        } else {
+                            cpu->kernel(u, x, 1, &plainCpu);
+                            gpu->kernel(u, x, 1, &plainGpu);
+                            cpuLobes->kernel(u, x, 1, &lobedCpu);
+                            gpuLobes->kernel(u, x, 1, &lobedGpu);
+                        }
+                        if (!plainCpu.valid || !plainGpu.valid || !lobedCpu.valid || !lobedGpu.valid) {
+                            continue;
+                        }
+                        const size_t n = lobedCpu.mesh.size();
+                        ASSERT_TRUE(plainCpu.mesh.size() == n && plainGpu.mesh.size() == n && lobedGpu.mesh.size() == n) << c.name;
+                        double apart = 0., offset = 0.;
+                        for (size_t i = 0; i < n; ++i) {
+                            if (std::isnan(plainCpu.mesh[i]) || std::isnan(plainGpu.mesh[i]) || std::isnan(lobedCpu.mesh[i]) || std::isnan(lobedGpu.mesh[i])) {
+                                continue;
+                            }
+                            const double cpuOffset = (double)lobedCpu.mesh[i] - plainCpu.mesh[i];
+                            const double gpuOffset = (double)lobedGpu.mesh[i] - plainGpu.mesh[i];
+                            apart += (cpuOffset - gpuOffset) * (cpuOffset - gpuOffset);
+                            offset += cpuOffset * cpuOffset;
+                        }
+                        if (offset <= 0.) {
+                            continue;
+                        }
+                        const double relative = std::sqrt(apart / offset);
+                        worstOffset = std::max(worstOffset, relative);
+                        EXPECT_LE(relative, 0.1) << c.name << " lobe table " << pattern << " u " << u << " at " << x;
+                    }
+                }
+            }
+            std::cout << c.name << ": lobe tables' worst offset difference " << worstOffset << " of the offset" << std::endl;
+
             // The lobes' tables are baked from the device's rays too, and a lookup mixes them by the
             // cell's field angle, so the mixed lookups have to agree at several angles.
             const double angles[] = { 0., 0.7, 2.1 };

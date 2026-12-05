@@ -107,18 +107,20 @@ Look apply to a traced lens only; the group is disabled under Procedural and the
   rim. The lobes sit at the same angle on every highlight in the frame: `lobeAngle` turns
   them counterclockwise as the image is shown, 0 to the right; at 0 a highlight with three lobes
   has a corner pointing right and a flat side facing left, behind the focus plane. With an even
-  count the corners swap with the flat sides in front of the focus plane, as they do on a real lens. `lobesFaceCenter` turns the angle
-  towards the frame's centre as the distance from it grows, from `lobeAngle` at the centre to, at
-  the corner, a three-lobed highlight with a corner pointing at the centre and a flat side
-  facing away from it. Lobes bake three spot tables instead of one, so a lens with lobes takes several times
-  as long to trace and about three times the memory.
+  count the corners swap with the flat sides in front of the focus plane, as they do on a real lens. `lobesFaceCenter` blends
+  the lobes at `lobeAngle` into lobes facing the frame's centre as the distance from it grows:
+  `lobeAngle` at the centre and, at the corner, a three-lobed highlight with a corner pointing at
+  the centre and a flat side facing away from it. Where the two angles are far apart the lobes
+  soften partway out rather than turn. Lobes bake three spot tables instead of one, so a lens with
+  lobes takes several times as long to trace and about three times the memory; `lobeAngle` and
+  `lobesFaceCenter` act on the baked tables and never trace again.
 - `caGreenMagenta` (CA Green Magenta), in mm: axial colour, green's focus offset from the red and
   blue pair. Rims turn green on one side of the focus and magenta on the other.
 - `caRedBlue` (CA Red Blue), in mm: red's focus offset from blue's. A colour offset traces red,
   green and blue apart, as `lensColour` does.
 - `flipInternals` (Flip Internals), off by default: turns each kernel half a turn about its
   centre, which flips the direction of swirl, coma and cat-eye asymmetry without changing the
-  rest of the bokeh.
+  rest of the bokeh. Lobes keep their angle.
 
 `creativeLook` (Creative Look) sets every knob of the group in one undoable step, to these values
 (mm; a term not named is 0, Impression Power 1, Lobe Count 3, Lobe Power 3, Ripple Rings 3 and Flip
@@ -340,10 +342,10 @@ catalogue disperses as those two numbers give.
 | `lobeCount` | Lobe Count | 3 | Traced lenses: how many corners Lobes makes, 3 to 8 |
 | `lobePower` | Lobe Power | 3 | Traced lenses: how Lobes grows towards the rim, 1 to 8 |
 | `lobeAngle` | Lobe Angle | 0 | Traced lenses: turns the lobes in the image, degrees counterclockwise, 0 to the right |
-| `lobesFaceCenter` | Lobes Face Center | off | Traced lenses: turns the lobes' angle towards the frame's centre with the distance from it |
+| `lobesFaceCenter` | Lobes Face Center | off | Traced lenses: blends the lobes into lobes facing the frame's centre with the distance from it |
 | `caGreenMagenta` | CA Green Magenta | 0 | Traced lenses: axial colour, green's focus offset from red and blue, mm |
 | `caRedBlue` | CA Red Blue | 0 | Traced lenses: axial colour, red's focus offset from blue's, mm |
-| `flipInternals` | Flip Internals | off | Traced lenses: turns each kernel half a turn about its centre |
+| `flipInternals` | Flip Internals | off | Traced lenses: turns each kernel half a turn about its centre; lobes keep their angle |
 | `lensVignettingMode` | Lens Vignetting Mode | Relative | Traced lenses: Relative or Absolute (with the light the iris and stopping down remove) |
 | `lensCoverage` | Lens Coverage | 1 | Lens Aberrations: scales each position's distance from the centre before the traced lens, cat-eye and vignetting read it, 0 to 2 |
 | `focusSide` | Focus Side | Behind | Traced lenses: Behind (`behind`) or In Front (`inFront`) of the focus |

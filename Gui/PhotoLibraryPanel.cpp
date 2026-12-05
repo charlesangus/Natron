@@ -813,6 +813,15 @@ PhotoLibraryPanel::Implementation::refreshLoupe()
             source.isTake = true;
             const QString name = index.data(PhotoLibraryModel::TakeNameRole).toString();
             source.takeName = (name == QLatin1String("main")) ? std::string() : name.toStdString();
+        } else if (index.data(PhotoLibraryModel::TakeCountRole).toInt() > 0) {
+            std::vector<PhotoCatalog::TakeRow> takes;
+            if (catalog->takesOfImage(index.data(PhotoLibraryModel::ImageIdRole).toLongLong(), &takes).empty()) {
+                const PhotoCatalog::TakeRow* chosen = PhotoCatalog::defaultTake(takes);
+                if (chosen && chosen->latestVersion >= 1) {
+                    source.isTake = true;
+                    source.takeName = chosen->name;
+                }
+            }
         }
         sources.push_back(source);
     }

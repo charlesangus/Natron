@@ -138,6 +138,8 @@ public:
     TimeLinePtr timeline; // global timeline
     bool autoSetProjectFormat;
     bool layersKnobRefreshQueued; // main thread only
+    mutable QMutex serializationFilterMutex;
+    std::function<void(Serialization::ProjectSerialization*)> serializationFilter;
     mutable QMutex isLoadingProjectMutex;
     bool isLoadingProject; //< true when the project is loading
     bool isLoadingProjectInternal; //< true when loading the internal project (not gui)

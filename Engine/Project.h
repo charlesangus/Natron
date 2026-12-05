@@ -751,6 +751,13 @@ public:
     void toSerialization(Serialization::ProjectSerialization* serialization) const;
 
     /**
+     * @brief Sets a function every save runs on the project's serialization before it is written,
+     * for state that is on loan to a live object and must not reach the file. It may run on the
+     * saving thread. An empty function removes it.
+     **/
+    void setSerializationFilter(const std::function<void(Serialization::ProjectSerialization*)>& filter);
+
+    /**
      * @brief Restores the project from serialization, as loading a project file does once it
      * is read. name and path are the project file's.
      **/

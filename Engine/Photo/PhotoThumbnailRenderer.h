@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -104,7 +105,8 @@ public:
 
     /// The cache key of a take file, "take:" followed by the SHA-1 of its content. False, with
     /// *error set, when the file cannot be read.
-    static bool sourceKeyOfFile(const std::string& file, std::string* key, std::string* error);
+    /// A cancel that turns true stops the read between chunks, with *error set.
+    static bool sourceKeyOfFile(const std::string& file, std::string* key, std::string* error, const std::atomic<bool>* cancel = nullptr);
 
     /// Renders that finished with an image.
     int renderCount() const { return _renderCount; }
@@ -174,7 +176,7 @@ private:
     void finishActive();
     void flushStores();
 
-    void dispatch();
+    bool dispatch();
     QString resolveExecutable() const;
     bool startWorker();
     void retireWorker(bool kill);
@@ -188,6 +190,7 @@ private:
 
     PhotoCatalog* _catalog = nullptr;
     std::uint64_t _generation = 0;
+    std::shared_ptr<std::atomic<bool>> _hashCancel = std::make_shared<std::atomic<bool>>(false);
     std::deque<Request> _queue;
     std::set<std::pair<std::int64_t, std::int64_t>> _queued;
     Stage _stage = eIdle;

@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -45,7 +46,8 @@ NATRON_NAMESPACE_ENTER
  * An image is a Read on the file. A take is the take's project file read into a hidden Group
  * whose Output is fed by the RenderOutput whose purpose is "thumbnail", else the first
  * RenderOutput by name, else what the take's first Viewer shows. Nothing here edits the project's
- * nodes; the Viewer's input connections and knobs are what change, and close() undoes that.
+ * nodes; the Viewer's input connections and knobs are what change, and close() undoes that. While
+ * open, a save writes the Viewer's knobs as show() found them and no connection to a photo.
  * Main thread only.
  **/
 class PhotoLoupe {
@@ -90,6 +92,8 @@ public:
     NodePtr container(int slot) const;
 
 private:
+    struct LoanedViewerKnobs;
+
     struct Slot {
         NodePtr root;
         Source source;
@@ -104,6 +108,8 @@ private:
     std::string buildTake(const Source& source, Slot* slot);
     void release(Slot* slot, const NodePtr& viewerNode);
     int freeViewerInput(const NodePtr& viewerNode, int skip) const;
+    void loanProjectState(const NodePtr& viewerNode);
+    void returnProjectState();
 
     Gui* _gui;
     Slot _slots[2];
@@ -121,6 +127,7 @@ private:
     double _previousWipeAngle = 0.;
     bool _hasPreviousWipe = false;
     int _serial = 0;
+    std::shared_ptr<const LoanedViewerKnobs> _loaned;
 };
 
 NATRON_NAMESPACE_EXIT

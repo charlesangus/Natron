@@ -140,7 +140,6 @@ decode(const QByteArray& text)
     return QUrl::fromPercentEncoding(text).toStdString();
 }
 
-// Handling one line, the reply to send back.
 QByteArray
 handleJob(const QList<QByteArray>& fields)
 {

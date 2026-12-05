@@ -746,6 +746,14 @@ Project::loadProjectInternal(const QString& path,
     return ret;
 } // Project::loadProjectInternal
 
+void
+Project::setSerializationFilter(const std::function<void(Serialization::ProjectSerialization*)>& filter)
+{
+    QMutexLocker l(&_imp->serializationFilterMutex);
+
+    _imp->serializationFilter = filter;
+}
+
 bool
 Project::saveProject(const QString & path,
                      const QString & name,
@@ -1080,6 +1088,14 @@ Project::saveProjectInternal(const QString& path,
         Serialization::ProjectBundleWriter writer;
         Serialization::ProjectSerialization projectSerialization;
         toSerialization(&projectSerialization);
+        std::function<void(Serialization::ProjectSerialization*)> filter;
+        {
+            QMutexLocker l(&_imp->serializationFilterMutex);
+            filter = _imp->serializationFilter;
+        }
+        if (filter) {
+            filter(&projectSerialization);
+        }
         writer.setProject(projectSerialization);
 
         // The bundle folder is named after the project file, never after an autosave or temporary

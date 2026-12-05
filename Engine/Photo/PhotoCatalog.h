@@ -337,6 +337,9 @@ public:
     /// The takes of an image, ordered by name (the main take first).
     std::string takesOfImage(std::int64_t imageId, std::vector<TakeRow>* takes);
 
+    /// The take an image stands for: the main take, else the first of takes; null when takes is empty.
+    static const TakeRow* defaultTake(const std::vector<TakeRow>& takes);
+
     /// Every catalog folder, ordered by path.
     std::string listFolders(std::vector<FolderRow>* folders);
 

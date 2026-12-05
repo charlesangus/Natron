@@ -168,6 +168,9 @@ public:
     void commitWipeControls(const QPointF& center, double mixAmount, double angle);
     void commitUserRoI(const RectD& roi);
 
+    // Sets the wipe handle on the viewer node's knobs without an undo entry.
+    void setWipeControls(const QPointF& center, double mixAmount, double angle);
+
     // The setters below set the viewer node's knobs directly, without an undo entry, the way any
     // caller other than a toolbar widget changes the viewer.
     bool isClippedToProject() const;

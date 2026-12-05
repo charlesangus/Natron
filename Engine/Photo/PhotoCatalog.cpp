@@ -2274,6 +2274,18 @@ PhotoCatalog::imageRow(std::int64_t imageId, ImageRow* row, bool* found)
     return select.error();
 }
 
+const PhotoCatalog::TakeRow*
+PhotoCatalog::defaultTake(const std::vector<TakeRow>& takes)
+{
+    for (const TakeRow& take : takes) {
+        if (take.name.empty()) {
+            return &take;
+        }
+    }
+
+    return takes.empty() ? nullptr : &takes.front();
+}
+
 std::string
 PhotoCatalog::takesOfImage(std::int64_t imageId, std::vector<TakeRow>* takes)
 {

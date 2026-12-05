@@ -27,9 +27,13 @@
 
 #include <algorithm>
 #include <exception>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
 
 #include <ofxImageEffect.h>
 
@@ -66,6 +70,39 @@ NATRON_NAMESPACE_ENTER
 namespace {
 constexpr const char* kThumbnailPurpose = "thumbnail";
 constexpr const char* kLoupeNamePrefix = "Natron_Photo_Loupe_";
+
+const char* const kLoanedKnobNames[] = {
+    kViewerParamAInput,
+    kViewerParamBInput,
+    kViewerParamOperation,
+    kViewerParamWipeCenter,
+    kViewerParamWipeAmount,
+    kViewerParamWipeAngle,
+    kViewerParamClipToFormat,
+};
+
+void
+restoreLoanedKnobs(Serialization::NodeSerialization* node,
+                   const std::string& path,
+                   const std::string& viewerPath,
+                   const std::vector<std::pair<std::string, std::optional<Serialization::KnobSerialization>>>& saved)
+{
+    if (path == viewerPath) {
+        for (const auto& entry : saved) {
+            node->knobs.remove_if([&entry](const Serialization::KnobSerialization& knob) {
+                return knob.name == entry.first;
+            });
+            if (entry.second) {
+                node->knobs.push_back(*entry.second);
+            }
+        }
+    }
+    for (const Serialization::NodeSerializationPtr& child : node->children) {
+        if (child) {
+            restoreLoanedKnobs(child.get(), path + "." + child->scriptName, viewerPath, saved);
+        }
+    }
+}
 
 bool
 sameSource(const PhotoLoupe::Source& a,
@@ -127,6 +164,11 @@ pickOutput(const NodeGroupPtr& group,
     return viewerFeedName.empty() ? NodePtr() : group->getNodeByName(viewerFeedName);
 }
 } // namespace
+
+struct PhotoLoupe::LoanedViewerKnobs {
+    std::string viewerPath;
+    std::vector<std::pair<std::string, std::optional<Serialization::KnobSerialization>>> knobs;
+};
 
 PhotoLoupe::PhotoLoupe(Gui* gui)
     : _gui(gui)
@@ -379,6 +421,45 @@ PhotoLoupe::release(Slot* slot,
     *slot = Slot();
 }
 
+void
+PhotoLoupe::loanProjectState(const NodePtr& viewerNode)
+{
+    const ProjectPtr project = _gui->getApp()->getProject();
+    _previousAutoFormat = project->isAutoSetProjectFormatEnabled();
+    project->setAutoSetProjectFormatEnabled(false);
+
+    // The Viewer's knobs and connections are the user's again at close(); a save in between must not keep
+    // the loupe's values, and the auto-set-format flag is not part of the file.
+    auto loaned = std::make_shared<LoanedViewerKnobs>();
+    loaned->viewerPath = viewerNode->getFullyQualifiedName();
+    for (const char* name : kLoanedKnobNames) {
+        KnobIPtr knob = viewerNode->getKnobByName(name);
+        if (!knob) {
+            continue;
+        }
+        Serialization::KnobSerialization data;
+        const bool saved = knob->toSerialization(&data);
+        loaned->knobs.push_back(std::make_pair(std::string(name), saved ? std::optional<Serialization::KnobSerialization>(data) : std::optional<Serialization::KnobSerialization>()));
+    }
+    _loaned = loaned;
+    project->setSerializationFilter([loaned](Serialization::ProjectSerialization* serialization) {
+        for (const Serialization::NodeSerializationPtr& node : serialization->nodes.nodes) {
+            if (node) {
+                restoreLoanedKnobs(node.get(), node->scriptName, loaned->viewerPath, loaned->knobs);
+            }
+        }
+    });
+}
+
+void
+PhotoLoupe::returnProjectState()
+{
+    const ProjectPtr project = _gui->getApp()->getProject();
+    project->setSerializationFilter(std::function<void(Serialization::ProjectSerialization*)>());
+    _loaned.reset();
+    project->setAutoSetProjectFormatEnabled(_previousAutoFormat);
+}
+
 std::string
 PhotoLoupe::show(const std::vector<Source>& sources)
 {
@@ -396,6 +477,7 @@ PhotoLoupe::show(const std::vector<Source>& sources)
             }
             _count = 0;
             _open = false;
+            returnProjectState();
         }
         tab = activeOrRecentViewerTab();
         if (!tab || !tab->getInternalNode()) {
@@ -403,14 +485,12 @@ PhotoLoupe::show(const std::vector<Source>& sources)
         }
     }
     const NodePtr viewerNode = tab->getInternalNode()->getNode();
-    const ProjectPtr project = _gui->getApp()->getProject();
 
     if (!_open) {
         _viewerNode = viewerNode;
         tab->getActiveInputs(&_previousA, &_previousB);
         _previousOperator = static_cast<int>(tab->getCompositingOperator());
         _previousClip = tab->isClippedToProject();
-        _previousAutoFormat = project->isAutoSetProjectFormatEnabled();
         KnobDouble* wipeCenter = dynamic_cast<KnobDouble*>(viewerNode->getKnobByName(kViewerParamWipeCenter).get());
         KnobDouble* wipeAmount = dynamic_cast<KnobDouble*>(viewerNode->getKnobByName(kViewerParamWipeAmount).get());
         KnobDouble* wipeAngle = dynamic_cast<KnobDouble*>(viewerNode->getKnobByName(kViewerParamWipeAngle).get());
@@ -421,7 +501,7 @@ PhotoLoupe::show(const std::vector<Source>& sources)
             _previousWipeAmount = wipeAmount->getValue();
             _previousWipeAngle = wipeAngle->getValue();
         }
-        project->setAutoSetProjectFormatEnabled(false);
+        loanProjectState(viewerNode);
         tab->setClipToProject(false);
         _open = true;
     }
@@ -481,7 +561,7 @@ PhotoLoupe::show(const std::vector<Source>& sources)
         RectD rodA, rodB;
         if (rodOf(_gui, _slots[0].root, &rodA) && rodOf(_gui, _slots[1].root, &rodB)) {
             rodA.merge(rodB);
-            tab->commitWipeControls(QPointF((rodA.x1 + rodA.x2) / 2., (rodA.y1 + rodA.y2) / 2.), 1., 0.);
+            tab->setWipeControls(QPointF((rodA.x1 + rodA.x2) / 2., (rodA.y1 + rodA.y2) / 2.), 1., 0.);
         }
     } else {
         // B is left as the user had it; with no wipe it is not drawn.
@@ -511,7 +591,7 @@ PhotoLoupe::close()
     }
     _count = 0;
 
-    _gui->getApp()->getProject()->setAutoSetProjectFormatEnabled(_previousAutoFormat);
+    returnProjectState();
     if (!tab) {
         return;
     }
@@ -523,7 +603,7 @@ PhotoLoupe::close()
         tab->setInputB(_previousB);
     }
     if (_hasPreviousWipe) {
-        tab->commitWipeControls(QPointF(_previousWipeX, _previousWipeY), _previousWipeAmount, _previousWipeAngle);
+        tab->setWipeControls(QPointF(_previousWipeX, _previousWipeY), _previousWipeAmount, _previousWipeAngle);
     }
     tab->setCompositingOperator(static_cast<ViewerCompositingOperatorEnum>(_previousOperator));
     if (tab->getInternalNode()) {

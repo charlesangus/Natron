@@ -73,6 +73,8 @@ constexpr int kMaxPendingStores = 64;
 constexpr int kPumpBudgetMs = 6;
 constexpr int kBusyRetryMs = 1000;
 constexpr int kViewerRetryMs = 250;
+constexpr int kDestructorWaitMs = 100;
+constexpr qint64 kHashChunkBytes = 1024 * 1024;
 constexpr int kJobTimeoutMs = 5 * 60 * 1000;
 constexpr int kReapMs = 5000;
 
@@ -132,13 +134,13 @@ PhotoThumbnailRenderer::PhotoThumbnailRenderer(QObject* parent)
 
 PhotoThumbnailRenderer::~PhotoThumbnailRenderer()
 {
+    _hashCancel->store(true);
     if (_worker) {
         QProcess* process = _worker->process;
         retireWorker(true);
-        // The retired process is owned by this object and is deleted with it; waiting here keeps a
-        // killed child from outliving the application.
+        // SIGKILL ends the throwaway child at once; the short wait only reaps it, so the GUI thread is not held.
         if (process) {
-            process->waitForFinished(2000);
+            process->waitForFinished(kDestructorWaitMs);
         }
     }
 }
@@ -147,6 +149,8 @@ void
 PhotoThumbnailRenderer::setCatalog(PhotoCatalog* catalog)
 {
     ++_generation;
+    _hashCancel->store(true);
+    _hashCancel = std::make_shared<std::atomic<bool>>(false);
     _catalog = catalog;
     _queue.clear();
     _queued.clear();
@@ -191,7 +195,7 @@ PhotoThumbnailRenderer::request(std::int64_t imageId, std::int64_t takeId)
 }
 
 bool
-PhotoThumbnailRenderer::sourceKeyOfFile(const std::string& file, std::string* key, std::string* error)
+PhotoThumbnailRenderer::sourceKeyOfFile(const std::string& file, std::string* key, std::string* error, const std::atomic<bool>* cancel)
 {
     QFile f(QString::fromStdString(file));
     if (!f.open(QIODevice::ReadOnly)) {
@@ -200,10 +204,19 @@ PhotoThumbnailRenderer::sourceKeyOfFile(const std::string& file, std::string* ke
         return false;
     }
     QCryptographicHash hash(QCryptographicHash::Sha1);
-    if (!hash.addData(&f)) {
-        *error = "Cannot read " + file;
+    while (!f.atEnd()) {
+        if (cancel && cancel->load()) {
+            *error = "Hashing " + file + " was cancelled";
 
-        return false;
+            return false;
+        }
+        const QByteArray chunk = f.read(kHashChunkBytes);
+        if (chunk.isEmpty() && f.error() != QFileDevice::NoError) {
+            *error = "Cannot read " + file;
+
+            return false;
+        }
+        hash.addData(chunk);
     }
     *key = "take:" + hash.result().toHex().toStdString();
 
@@ -236,18 +249,15 @@ PhotoThumbnailRenderer::locate(const Request& request, Resolved* out)
         return error;
     }
     const PhotoCatalog::TakeRow* chosen = nullptr;
-    for (const PhotoCatalog::TakeRow& take : takes) {
-        if (request.takeId > 0) {
+    if (request.takeId > 0) {
+        for (const PhotoCatalog::TakeRow& take : takes) {
             if (take.id == request.takeId) {
                 chosen = &take;
                 break;
             }
-        } else if (take.name.empty()) {
-            chosen = &take;
-            break;
-        } else if (!chosen) {
-            chosen = &take;
         }
+    } else {
+        chosen = PhotoCatalog::defaultTake(takes);
     }
     if (!chosen) {
         return "The image has no such take";
@@ -337,11 +347,12 @@ PhotoThumbnailRenderer::serveNext()
 
     const std::uint64_t generation = _generation;
     const std::string file = _activeResolved.file;
+    const std::shared_ptr<std::atomic<bool>> cancel = _hashCancel;
     QPointer<PhotoThumbnailRenderer> self(this);
-    QThreadPool::globalInstance()->start(QRunnable::create([self, generation, file, mtime, size]() {
+    QThreadPool::globalInstance()->start(QRunnable::create([self, generation, file, mtime, size, cancel]() {
         std::string key;
         std::string hashError;
-        if (!sourceKeyOfFile(file, &key, &hashError)) {
+        if (!sourceKeyOfFile(file, &key, &hashError, cancel.get())) {
             key.clear();
         }
         if (!self) {
@@ -412,9 +423,7 @@ PhotoThumbnailRenderer::proceed()
         return true;
     }
 
-    dispatch();
-
-    return true;
+    return dispatch();
 }
 
 void
@@ -583,13 +592,20 @@ PhotoThumbnailRenderer::retireWorker(bool kill)
     }
 }
 
-void
+bool
 PhotoThumbnailRenderer::dispatch()
 {
+    // The key may have been computed long after pump() looked, and a viewer can have started since.
+    if (_busyCheck && _busyCheck()) {
+        requeue(_activeRequest);
+        schedulePump(kViewerRetryMs);
+
+        return false;
+    }
     if (!_worker && !startWorker()) {
         failActive(resolveExecutable().isEmpty() ? "The thumbnail renderer program was not found" : "Cannot start the thumbnail renderer", false);
 
-        return;
+        return true;
     }
     _idleTimer.stop();
     if (!_outputDir) {
@@ -598,7 +614,7 @@ PhotoThumbnailRenderer::dispatch()
             _outputDir.reset();
             failActive("Cannot create a folder for the thumbnail", false);
 
-            return;
+            return true;
         }
     }
     _jobOutput = _outputDir->filePath(QStringLiteral("job%1.jpg").arg(++_jobId)).toStdString();
@@ -609,6 +625,8 @@ PhotoThumbnailRenderer::dispatch()
     } else {
         _stage = eWaitingForWorker;
     }
+
+    return true;
 }
 
 void

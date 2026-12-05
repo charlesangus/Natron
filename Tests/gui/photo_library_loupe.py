@@ -8,6 +8,10 @@ Asserts, on a catalog of 3 imported images where the first also has the take mai
   - Right steps to the next image while the loupe is shown;
   - Esc closes the loupe: the Viewer's A input and the project's own input are as they were;
   - selecting the main take shows the take's project (a hidden group fed by its thumbnail RenderOutput);
+  - selecting the collapsed row of an image that has a take shows its default take;
+  - saving the project while the loupe is open writes no loupe node, no connection to one, and the Viewer's
+    A, B, operation, wipe and clip knobs as they were before it opened;
+  - opening the compare and closing the loupe add no undo entry;
   - selecting two tiles makes them the Viewer's A and B inputs with the wipe on; a third selection
     goes back to one image; Esc then restores the Viewer.
 
@@ -16,6 +20,7 @@ Shots: photo-library-loupe.png (one image), photo-library-compare.png (two image
 import os
 import sys
 import traceback
+import zipfile
 
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
@@ -107,12 +112,39 @@ try:
         require(ok, "a viewer is up")
         yield ("sleep", SETTLE_MS)
 
-        # The loupe's nodes are created out of the project (Engine/NodeMain.cpp isPartOfProject, skipped by
-        # the save in Engine/ProjectSerializationConvert.cpp and given no node graph item), but they sit in the
-        # project's collection, which getChildren() lists. The file dialog's preview nodes are listed the same way.
+        # The loupe's nodes are created out of the project but sit in the project's collection, which
+        # getChildren() lists; the saved file below is what shows they are not part of the project.
         def node_names():
             return sorted(n.getScriptName() for n in app.getChildren()
                           if not n.getScriptName().startswith("Natron_Photo_Loupe_"))
+
+        saved_serial = [0]
+        viewer_knob_names = ("aInput", "bInput", "operation", "wipeCenter", "wipeAmount", "wipeAngle", "clipToFormat")
+
+        def saved_project():
+            """The text of project.yaml from a temporary save of the project as it is now."""
+            saved_serial[0] += 1
+            path = os.path.join(root, "saved%d.ntpz" % saved_serial[0])
+            require(app.saveTempProject(path), "save a temporary copy of the project")
+            with zipfile.ZipFile(path) as bundle:
+                member = [n for n in bundle.namelist() if n.endswith("project.yaml")]
+                require(len(member) == 1, "the bundle has one project.yaml (%r)" % bundle.namelist())
+                return bundle.read(member[0]).decode("utf-8")
+
+        def viewer_knob_lines(text):
+            """The saved lines of the Viewer knobs the loupe changes; each knob is one `name: value` line."""
+            return [line.strip() for line in text.splitlines()
+                    if any(line.strip().startswith(name + ":") for name in viewer_knob_names)]
+
+        def undo_state():
+            """The Edit menu's Undo text and whether it is enabled: the project's undo history seen from the menu."""
+            for act in gui.findChildren(QAction):
+                menu = gt.menu_of(act)
+                if menu is not None and act.text().replace("&", "").lower().startswith("edit"):
+                    for a in menu.actions():
+                        if a.text().lower().startswith("undo"):
+                            return (a.text(), a.isEnabled())
+            return None
 
         def viewer_samples():
             """Colours on a grid over the first visible viewer, from a screen grab, and its size."""
@@ -160,6 +192,9 @@ try:
             return any(max(abs(a - b) for a, b in zip(c, ground)) > 8 for c in colours)
 
         project_nodes = node_names()
+        baseline_yaml = saved_project()
+        baseline_undo = undo_state()
+        require(baseline_undo is not None, "the Edit menu has an Undo action")
         project_input = viewer.getInput(0).getScriptName()
         previous_a = py_viewer.getAInput()
         previous_op = py_viewer.getCompositingOperator()
@@ -325,6 +360,16 @@ try:
         second = row_of("img_001.jpg")
         third = row_of("img_002.jpg")
 
+        gt.section("an image that has a take")
+        select([first])
+        yield from expect(lambda: len(sources()) == 1 and sources()[0].startswith("take:") and ".v001.ntpz#" in sources()[0],
+                          "the collapsed img_000 row shows its take", sources)
+        check(len(inputs()) == 1 and py_viewer.getAInput() == inputs()[0], "on the Viewer's A")
+        untouched("collapsed image with a take")
+        press(Qt.Key_Escape)
+        yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 0 and py_viewer.getAInput() == previous_a,
+                          "Esc closes it", lambda: prop("natronPhotoLibraryLoupe"))
+
         gt.section("two images")
         select([second, third])
         yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 2, "two tiles open the compare",
@@ -346,6 +391,10 @@ try:
               "the compare shows img_002's colour %r (view %r, %d samples, %d distinct: %r)"
               % (image_b, compare_size, len(compare_colours), len(set(compare_colours)), sorted(set(compare_colours))[:8]))
         gt.shot("photo-library-compare.png")
+        open_yaml = saved_project()
+        check("Natron_Photo_Loupe" not in open_yaml, "a save with the compare open names no loupe node")
+        check(viewer_knob_lines(open_yaml) == viewer_knob_lines(baseline_yaml),
+              "a save with the compare open keeps the Viewer's A, B, operation, wipe and clip knobs as they were")
 
         gt.section("a third selection")
         select([first, second, third])
@@ -362,6 +411,9 @@ try:
                           lambda: "loupe %r, A %d" % (prop("natronPhotoLibraryLoupe"), py_viewer.getAInput()))
         check(py_viewer.getCompositingOperator() == previous_op, "the wipe setting is back")
         untouched("cleared")
+        check(undo_state() == baseline_undo,
+              "opening the compare and closing the loupe added no undo entry (before %r, now %r)" % (baseline_undo, undo_state()))
+        check(viewer_knob_lines(saved_project()) == viewer_knob_lines(baseline_yaml), "the Viewer's knobs save as they did before the loupe")
 
         faulthandler.cancel_dump_traceback_later()
 

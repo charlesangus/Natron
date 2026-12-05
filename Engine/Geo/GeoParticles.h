@@ -54,6 +54,12 @@ enum GeoParticleIntegratorEnum {
     eGeoParticleIntegratorConstantAcceleration,
 };
 
+enum GeoParticleSpaceEnum {
+    eGeoParticleSpace3D = 0,
+    // Particles move in the z = 0 plane, in an image's canonical coordinates.
+    eGeoParticleSpace2D,
+};
+
 /**
  * @brief The per-particle steps of a particle solver substep, over the points of a detail. Each
  * runs page by page over the live points, in parallel within the current thread budget, and
@@ -93,13 +99,18 @@ GeoIndex removeDead(GeoDetailBuilder& builder);
 /** @brief Sets every point's force to zero. */
 void clearForce(GeoDetailBuilder& builder);
 
+/** @brief Sets the z of every point's position and of its velocity to zero. */
+void flatten(GeoDetailBuilder& builder);
+
 /**
  * @brief One substep after the body has added its forces: integrate(), advanceAge(),
- * markDead(), removeDead() and clearForce(), after prepare().
+ * markDead(), removeDead() and clearForce(), after prepare(). planar keeps the particles in the
+ * z = 0 plane: the z of force is ignored and flatten() runs after integrate().
  **/
 void step(GeoDetailBuilder& builder,
           GeoParticleIntegratorEnum integrator,
-          float dt);
+          float dt,
+          bool planar = false);
 } // namespace GeoParticles
 
 NATRON_NAMESPACE_EXIT

@@ -37,6 +37,7 @@
 #define PLUGINID_NATRON_PARTICLESOLVEREND "ParticleSolverEnd"
 
 #define kParticleSolverEndParamIntegrator "integrator"
+#define kParticleSolverEndParamSpace "space"
 
 NATRON_NAMESPACE_ENTER
 
@@ -74,6 +75,7 @@ public:
     virtual ~ParticleSolverEnd();
 
     GeoParticleIntegratorEnum getIntegrator() const WARN_UNUSED_RETURN;
+    GeoParticleSpaceEnum getSpace() const WARN_UNUSED_RETURN;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -84,6 +86,7 @@ private:
                                      std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     KnobChoiceWPtr _integrator;
+    KnobChoiceWPtr _space;
 };
 
 NATRON_NAMESPACE_EXIT

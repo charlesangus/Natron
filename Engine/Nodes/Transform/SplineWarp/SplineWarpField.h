@@ -84,7 +84,7 @@ public:
      * @param window Pixels at the render scale.
      * @param scaleX, scaleY Pixels per canonical unit along each axis.
      * @param fieldResolution The grid step, in canonical pixels.
-     * @throws SplineWarpFieldAborted when aborted returns true.
+     * @throws SplineWarpBuildAborted when aborted returns true.
      **/
     SplineWarpField(const SplineWarpTps& map,
                     const std::vector<SplineWarpBoundaryShape>& boundaries,
@@ -216,8 +216,9 @@ public:
     /**
      * @param warpHash Identifies the map and the boundaries: the sample set's hash combined with
      * whatever else the map was solved with.
-     * @throws SplineWarpFieldAborted when aborted returns true while this call builds the field,
-     * or while another call it waits on builds it; nothing is cached then.
+     * @throws SplineWarpBuildAborted when aborted returns true while this call builds the field
+     * or waits for another call's build of it, or when that other build is abandoned; an abandoned
+     * build is not cached.
      **/
     SplineWarpFieldConstPtr get(U64 warpHash,
                                 double time,

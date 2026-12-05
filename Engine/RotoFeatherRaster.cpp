@@ -28,7 +28,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include "Engine/AppManager.h"
+#include "Engine/AbortPollHook.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/PoolParallelFor.h"
 
@@ -40,8 +40,9 @@ namespace {
 // edges are looked for when finding the pixels it may cover.
 const double kInnerSlackPixels = 1.;
 const double kRowReach = 1.5;
-// Rows per abort check of a cancellable rasterisation.
-const int kCancellableChunkRows = 16;
+// A cell's row is at most a tile wide, so this many bound the work between two abort checks to
+// a few milliseconds while the checks stay rare next to the pixel work.
+const int kRowsPerAbortCheck = 16;
 
 // Lets a pixel centre on the side two cells share land in both despite rounding.
 const double kParamTolerance = 1e-9;
@@ -272,15 +273,26 @@ rasterizeRows(const std::vector<const QuadSetup*>& quads,
               const RectI& roi,
               int y1,
               int y2,
-              float* alpha)
+              float* alpha,
+              RenderCancellation* cancel)
 {
     const std::size_t width = (std::size_t)roi.width();
+    int rowsSinceCheck = 0;
 
     for (std::size_t qi = 0; qi < quads.size(); ++qi) {
         const QuadSetup& s = *quads[qi];
         const int rowLo = std::max(y1, (int)std::floor(s.yMin - kRowReach - 0.5));
         const int rowHi = std::min(y2 - 1, (int)std::ceil(s.yMax + kRowReach - 0.5));
         for (int y = rowLo; y <= rowHi; ++y) {
+            if (cancel) {
+                AbortPollHook::reached("RotoFeatherRows");
+                if (++rowsSinceCheck == kRowsPerAbortCheck) {
+                    rowsSinceCheck = 0;
+                    if (cancel->check()) {
+                        return;
+                    }
+                }
+            }
             const double yc = y + 0.5;
             bool found = false;
             double xLo = 0., xHi = 0.;
@@ -406,23 +418,14 @@ RotoFeatherRasterizer::rasterize(const RectI& roi,
     const double fallOff = _fallOff;
     if (!cancel) {
         forEachRowBand(roi, kMinParallelRowBandArea, [&](int y1, int y2) {
-            rasterizeRows(cells, fallOff, roi, y1, y2, alpha);
+            rasterizeRows(cells, fallOff, roi, y1, y2, alpha, nullptr);
         });
 
         return;
     }
-    // A pixel takes the largest opacity of the cells over it, whichever rows are rendered
-    // together, so chunking the rows leaves the result as it is.
-    const int chunkRows = kCancellableChunkRows;
-    const int chunks = (roi.height() + chunkRows - 1) / chunkRows;
-    const bool wide = ((qint64)roi.width() * roi.height() >= kMinParallelRowBandArea) && appPTR;
-    const int nThreads = wide ? std::max(1, appPTR->getNCPUsAvailableForEffect()) : 1;
-    parallelForCancellable(chunks, nThreads, *cancel, [&](int chunk) {
-        if (cancel->check()) {
-            return;
-        }
-        const int y1 = roi.y1 + chunk * chunkRows;
-        rasterizeRows(cells, fallOff, roi, y1, std::min(roi.y2, y1 + chunkRows), alpha);
+    const std::vector<RectI> bands = rowBandsOf(roi, kMinParallelRowBandArea);
+    parallelForCancellable((int)bands.size(), (int)bands.size(), *cancel, [&](int band) {
+        rasterizeRows(cells, fallOff, roi, bands[band].y1, bands[band].y2, alpha, cancel);
     });
 }
 

@@ -35,6 +35,8 @@
 
 #include <CDT.h>
 
+#include "Engine/AbortPollHook.h"
+
 NATRON_NAMESPACE_ENTER
 
 namespace {
@@ -368,6 +370,7 @@ SplineWarpMesh::rasterize(int i0,
         return true;
     }
     for (int j = 0; j < ny; ++j) {
+        AbortPollHook::reached("SplineWarpMeshRows");
         if (aborted && aborted()) {
             return false;
         }
@@ -383,6 +386,7 @@ SplineWarpMesh::rasterize(int i0,
     }
 
     for (std::size_t t = 0; t < _triangles.size(); ++t) {
+        AbortPollHook::reached("SplineWarpMeshTriangles");
         if (aborted && aborted()) {
             return false;
         }

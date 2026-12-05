@@ -30,6 +30,7 @@
 #include <cstring>
 #include <list>
 
+#include "Engine/AbortPollHook.h"
 #include "Engine/Nodes/Image/Resampler.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpMesh.h"
 #include "Engine/Nodes/Transform/SplineWarp/SplineWarpTps.h"
@@ -230,13 +231,14 @@ SplineWarpField::build(const SplineWarpTps* map,
         featherBounds.push_back(boundsOf(_boundaries[b].feather));
     }
     if (!map && !mesh->rasterize(_i0, _j0, _nx, _ny, _step, _sourceX.data(), _sourceY.data(), aborted)) {
-        throw SplineWarpFieldAborted();
+        throw SplineWarpBuildAborted();
     }
 
     bool moved = false;
     for (int j = 0; j < _ny; ++j) {
+        AbortPollHook::reached("SplineWarpFieldRows");
         if (aborted && aborted()) {
-            throw SplineWarpFieldAborted();
+            throw SplineWarpBuildAborted();
         }
         const double y = (_j0 + j) * _step;
         for (int i = 0; i < _nx; ++i) {
@@ -625,9 +627,7 @@ SplineWarpFieldCache::get(U64 warpHash,
     key.resolution = fieldResolution;
     key.window = window;
 
-    return _cache.get(key, [&]() {
-        return SplineWarpField(map, boundaries, window, scaleX, scaleY, fieldResolution, aborted);
-    });
+    return _cache.get(key, [&]() { return SplineWarpField(map, boundaries, window, scaleX, scaleY, fieldResolution, aborted); }, aborted);
 }
 
 SplineWarpFieldConstPtr
@@ -651,9 +651,7 @@ SplineWarpFieldCache::get(U64 warpHash,
     key.resolution = fieldResolution;
     key.window = window;
 
-    return _cache.get(key, [&]() {
-        return SplineWarpField(mesh, boundaries, window, scaleX, scaleY, fieldResolution, aborted);
-    });
+    return _cache.get(key, [&]() { return SplineWarpField(mesh, boundaries, window, scaleX, scaleY, fieldResolution, aborted); }, aborted);
 }
 
 NATRON_NAMESPACE_EXIT

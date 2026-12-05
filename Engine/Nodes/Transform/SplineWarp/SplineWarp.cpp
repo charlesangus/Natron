@@ -1359,18 +1359,21 @@ SplineWarp::computeCookieMask(double time,
     key.invert = settings.invert;
 
     RenderCancellation cancel(this);
+    const SplineWarpAbortProbe abortProbe = [&cancel]() {
+        return cancel.check();
+    };
     for (;;) {
         try {
             return _cookieMasks.get(key, [&]() {
                 SplineWarpCookieMask mask = renderSplineWarpCookieMask(curves, time, window, scaleX, scaleY, &cancel);
                 if (cancel.check()) {
-                    throw SplineWarpFieldAborted();
+                    throw SplineWarpBuildAborted();
                 }
 
-                return mask;
-            });
-        } catch (const SplineWarpFieldAborted&) {
-            // As for the fields: only this render's abort gives up.
+                return mask; }, abortProbe);
+        } catch (const SplineWarpBuildAborted&) {
+            // The build waited on may have been given up by another render's abort, which is no
+            // reason for this one to stop; the next try builds the mask afresh.
             if (cancel.check()) {
                 return SplineWarpCookieMaskConstPtr();
             }
@@ -1598,7 +1601,7 @@ SplineWarp::computeField(const Warp& warp,
             }
 
             return cache.get(warp.hash, time, *warp.map, warp.samples->boundaries, window, scaleX, scaleY, settings.fieldResolution, aborted);
-        } catch (const SplineWarpFieldAborted&) {
+        } catch (const SplineWarpBuildAborted&) {
             // The build this call waited on may belong to another render, whose abort is no
             // reason to give up here; the failed build has left the cache, so the next try
             // builds afresh.
@@ -2295,6 +2298,10 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
     SplineWarpCookieMaskConstPtr cookie;
     if (maskPlane) {
         cookie = computeCookieMask(query.time, settings, query.mappedScale, par);
+        if (!cookie && aborted()) {
+            // The region task reads a failed recording under an abort as the abort, not an error.
+            return eStatusFailed;
+        }
     }
     GpuImageView cookieView;
     if (cookie && cookie->data()) {

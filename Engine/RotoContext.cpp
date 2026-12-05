@@ -2320,9 +2320,6 @@ RotoContextPrivate::renderBezier(const Bezier* bezier,
 
                 RotoRenderProfile::StageTimer featherTimer(RotoRenderProfile::eStageFeather);
                 sample.feather->rasterize(tile, dst, cancel);
-                if (cancelled()) {
-                    return false;
-                }
 
                 if (!layer.empty()) {
                     for (std::size_t i = 0; i < area; ++i) {

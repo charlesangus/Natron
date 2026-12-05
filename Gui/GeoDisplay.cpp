@@ -69,6 +69,7 @@
 #include <pxr/imaging/hd/extentSchema.h>
 #include <pxr/imaging/hd/meshSchema.h>
 #include <pxr/imaging/hd/meshTopologySchema.h>
+#include <pxr/imaging/hd/primOriginSchema.h>
 #include <pxr/imaging/hd/primvarSchema.h>
 #include <pxr/imaging/hd/primvarsSchema.h>
 #include <pxr/imaging/hd/purposeSchema.h>
@@ -1871,13 +1872,20 @@ public:
 
     TfTokenVector GetNames() override
     {
-        return { HdPurposeSchema::GetSchemaToken(), HdPrimvarsSchema::GetSchemaToken(), HdExtentSchema::GetSchemaToken(), HdMeshSchema::GetSchemaToken() };
+        return { HdPurposeSchema::GetSchemaToken(), HdPrimOriginSchema::GetSchemaToken(), HdPrimvarsSchema::GetSchemaToken(), HdExtentSchema::GetSchemaToken(),
+                 HdMeshSchema::GetSchemaToken() };
     }
 
     HdDataSourceBaseHandle Get(const TfToken& name) override
     {
         if (name == HdPurposeSchema::GetSchemaToken()) {
             return HdPurposeSchema::Builder().SetPurpose(HdRetainedTypedSampledDataSource<TfToken>::New(HdRenderTagTokens->geometry)).Build();
+        }
+        if (name == HdPrimOriginSchema::GetSchemaToken()) {
+            // A pick reports the scene path of what it hit, and a prim without one hits nothing.
+            return HdRetainedContainerDataSource::New(
+                HdPrimOriginSchemaTokens->scenePath,
+                HdRetainedTypedSampledDataSource<HdPrimOriginSchema::OriginPath>::New(HdPrimOriginSchema::OriginPath(_volumePath)));
         }
         std::lock_guard<std::mutex> lock(_mutex);
         if (name == HdPrimvarsSchema::GetSchemaToken()) {
@@ -1925,8 +1933,13 @@ public:
     }
 
 private:
-    SurfacePrimSource() = default;
+    explicit SurfacePrimSource(const SdfPath& volumePath)
+        : _volumePath(volumePath)
+    {
+    }
 
+    // The convert's path of the volume shown, as GeoSceneIndex gives its prims.
+    const SdfPath _volumePath;
     mutable std::mutex _mutex;
     SurfaceArrays _arrays;
 };
@@ -2096,7 +2109,7 @@ public:
 
             return;
         }
-        const SurfacePrimSourceHandle source = SurfacePrimSource::New();
+        const SurfacePrimSourceHandle source = SurfacePrimSource::New(path);
         if (meshes) {
             source->set(*meshes);
         }

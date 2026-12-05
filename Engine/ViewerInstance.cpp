@@ -4327,6 +4327,23 @@ ViewerInstance::getRoDAndLookupCache(const bool useOnlyRoDCache,
     return eViewerRenderRetCodeRender;
 } // ViewerInstance::getRoDAndLookupCache
 
+EffectInstancePtr
+ViewerInstance::getDirectRefinementSource(const EffectInstancePtr& input,
+                                          double time)
+{
+    EffectInstancePtr current = input ? input->getNearestNonDisabled(time) : EffectInstancePtr();
+    EffectInstancePtr direct = current ? current : input;
+    while (current && current->getPluginID() == PLUGINID_NATRON_DOT) {
+        const EffectInstancePtr behind = current->getInput(0);
+        current = behind ? behind->getNearestNonDisabled(time) : EffectInstancePtr();
+        if (current) {
+            direct = current;
+        }
+    }
+
+    return direct;
+}
+
 ViewerInstance::ViewerRenderRetCode
 ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
                                                  bool isSequential,
@@ -4375,6 +4392,10 @@ ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
     outArgs->activeInputToRender.reset();
     if (upstreamInput) {
         outArgs->activeInputToRender = upstreamInput->getNearestNonDisabled(time);
+    }
+    if (abortInfo && abortInfo->acceptsRefinement()) {
+        const EffectInstancePtr direct = getDirectRefinementSource(upstreamInput, time);
+        abortInfo->setDirectSource(direct ? direct->getNode().get() : NULL);
     }
     // Detection only: this runs on the main thread, where the resolved kind is a memoized read
     // and no render may be started.

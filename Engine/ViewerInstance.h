@@ -431,6 +431,12 @@ public:
      **/
     static bool isFrameEligibleForScheduler(const SchedulerEligibility& eligibility, const char** reason);
 
+    /**
+     * @brief The node whose image the viewer shows as it is when it renders input: input itself, or what
+     * lies behind it through only Dots and disabled nodes. Null when input is null.
+     **/
+    static EffectInstancePtr getDirectRefinementSource(const EffectInstancePtr& input, double time);
+
     typedef std::function<void(const FrameRenderContextPtr& context, std::map<ImageLayerDesc, ImagePtr>* rootPlanes)>
         SchedulerResultHook;
 

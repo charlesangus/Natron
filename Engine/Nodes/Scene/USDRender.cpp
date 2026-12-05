@@ -2769,7 +2769,7 @@ USDRender::render(const RenderActionArgs& args)
     const AbortableRenderInfoPtr refinement = getRefinementInfo();
     const U64 renderHash = getRenderHash();
     const bool tracer = (request.renderer == kRenderDelegateCyclesId) || MoonRayAovs::isMoonRay(request.renderer);
-    if (refinement && request.interactive && tracer && progressive()) {
+    if (refinement && refinement->isDirectSource(getNode().get()) && request.interactive && tracer && progressive()) {
         ContentHasher key;
         key.appendString("refine");
         key.appendU64(renderHash);
@@ -3290,7 +3290,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         setup.request.aborted = [this]() { return aborted(); };
         setup.request.threads = appPTR->getNCPUsAvailableForEffect();
         setup.request.interactive = rendersForViewer();
-        if (args.refinement) {
+        if (args.refinement && args.refinement->isDirectSource(getNode().get())) {
             setup.request.refine = setup.request.interactive;
             setup.request.sequence = args.refinement->getRenderSequence();
         }
@@ -3298,7 +3298,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
         if (!HydraRender::recordDeviceWindow(setup.request, window, args.context, args.output, args.outputRect, &info, &error)) {
             return eStatusFailed;
         }
-        if (info.partial && args.refinement) {
+        if (info.partial && args.refinement && args.refinement->isDirectSource(getNode().get())) {
             args.refinement->markRefining(getNode().get());
         }
         showRenderMessages(setup.warning, info.warning, info.errors, info.device);

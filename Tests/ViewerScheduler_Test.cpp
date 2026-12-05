@@ -37,6 +37,7 @@
 #include "BaseTest.h"
 #include "RenderBothWays.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
@@ -147,6 +148,17 @@ protected:
         EXPECT_TRUE(bool(checker));
 
         return checker;
+    }
+
+    // The request a viewer makes for the image input shows, as the refinement rule sees it.
+    static AbortableRenderInfoPtr requestShowing(const NodePtr& input)
+    {
+        AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
+        info->setAcceptsRefinement();
+        const EffectInstancePtr direct = ViewerInstance::getDirectRefinementSource(input->getEffectInstance(), 0.);
+        info->setDirectSource(direct ? direct->getNode().get() : NULL);
+
+        return info;
     }
 
     NodePtr createGrade(const NodePtr& source,
@@ -301,4 +313,89 @@ TEST_F(ViewerScheduler, FrameArgsScan)
         ViewerInstance::scanFrameArgsForScheduler(withNullArgs, &e);
         EXPECT_TRUE(ViewerInstance::isFrameEligibleForScheduler(e, NULL));
     }
+}
+
+TEST_F(ViewerScheduler, DirectRefinementSourceIsTheViewedNode)
+{
+    NodePtr source = createChecker();
+    ASSERT_TRUE(bool(source));
+
+    const AbortableRenderInfoPtr info = requestShowing(source);
+    EXPECT_TRUE(info->isDirectSource(source.get()));
+}
+
+TEST_F(ViewerScheduler, DirectRefinementSourceSeesThroughADot)
+{
+    NodePtr source = createChecker();
+    NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(source && dot);
+    connectNodes(source, dot, 0, true);
+
+    const AbortableRenderInfoPtr info = requestShowing(dot);
+    EXPECT_TRUE(info->isDirectSource(source.get()));
+    EXPECT_FALSE(info->isDirectSource(dot.get()));
+}
+
+TEST_F(ViewerScheduler, DirectRefinementSourceSeesThroughADisabledNode)
+{
+    NodePtr source = createChecker();
+    NodePtr grade = createGrade(source, 0.5);
+    ASSERT_TRUE(source && grade);
+    grade->setNodeDisabled(true);
+
+    const AbortableRenderInfoPtr info = requestShowing(grade);
+    EXPECT_TRUE(info->isDirectSource(source.get()));
+}
+
+TEST_F(ViewerScheduler, DirectRefinementSourceStopsAtAPixelChangingNode)
+{
+    NodePtr source = createChecker();
+    NodePtr grade = createGrade(source, 0.5);
+    NodePtr dot = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(source && grade && dot);
+    connectNodes(grade, dot, 0, true);
+
+    const AbortableRenderInfoPtr info = requestShowing(dot);
+    EXPECT_FALSE(info->isDirectSource(source.get()));
+    EXPECT_TRUE(info->isDirectSource(grade.get()));
+}
+
+TEST_F(ViewerScheduler, DirectRefinementSourceStopsAtAMerge)
+{
+    NodePtr source = createChecker();
+    NodePtr other = createChecker();
+    NodePtr merge = createNode(QString::fromUtf8("Merge"));
+    ASSERT_TRUE(source && other && merge);
+    connectNodes(other, merge, 0, true);
+    connectNodes(source, merge, 1, true);
+
+    const AbortableRenderInfoPtr info = requestShowing(merge);
+    EXPECT_FALSE(info->isDirectSource(source.get()));
+    EXPECT_FALSE(info->isDirectSource(other.get()));
+    EXPECT_TRUE(info->isDirectSource(merge.get()));
+}
+
+TEST_F(ViewerScheduler, DirectRefinementSourceOfTheBInput)
+{
+    NodePtr sourceA = createChecker();
+    NodePtr sourceB = createChecker();
+    NodePtr dotB = createNode(QString::fromUtf8(PLUGINID_NATRON_DOT));
+    ASSERT_TRUE(sourceA && sourceB && dotB);
+    connectNodes(sourceB, dotB, 0, true);
+
+    const AbortableRenderInfoPtr infoA = requestShowing(sourceA);
+    const AbortableRenderInfoPtr infoB = requestShowing(dotB);
+    EXPECT_TRUE(infoA->isDirectSource(sourceA.get()));
+    EXPECT_FALSE(infoA->isDirectSource(sourceB.get()));
+    EXPECT_TRUE(infoB->isDirectSource(sourceB.get()));
+    EXPECT_FALSE(infoB->isDirectSource(sourceA.get()));
+}
+
+TEST_F(ViewerScheduler, RequestWithoutASourceCountsEveryNodeAsDirect)
+{
+    NodePtr source = createChecker();
+    ASSERT_TRUE(bool(source));
+
+    const AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
+    EXPECT_TRUE(info->isDirectSource(source.get()));
 }

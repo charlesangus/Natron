@@ -52,6 +52,8 @@ struct AbortableRenderInfoPrivate {
     U64 sequence;
     std::atomic<bool> superseded;
     std::atomic<bool> acceptsRefinement;
+    std::atomic<bool> hasDirectSource;
+    std::atomic<const Node*> directSource;
     std::atomic<bool> refining;
     std::atomic<bool> refiningEverywhere;
     mutable QMutex refiningSourcesMutex;
@@ -69,6 +71,8 @@ struct AbortableRenderInfoPrivate {
         , sequence(++s_latestRenderSequence)
         , superseded(false)
         , acceptsRefinement(false)
+        , hasDirectSource(false)
+        , directSource(NULL)
         , refining(false)
         , refiningEverywhere(false)
         , refiningSourcesMutex()
@@ -144,6 +148,19 @@ bool
 AbortableRenderInfo::acceptsRefinement() const
 {
     return _imp->acceptsRefinement.load();
+}
+
+void
+AbortableRenderInfo::setDirectSource(const Node* source)
+{
+    _imp->directSource.store(source);
+    _imp->hasDirectSource.store(true);
+}
+
+bool
+AbortableRenderInfo::isDirectSource(const Node* node) const
+{
+    return !_imp->hasDirectSource.load() || (_imp->directSource.load() == node);
 }
 
 void

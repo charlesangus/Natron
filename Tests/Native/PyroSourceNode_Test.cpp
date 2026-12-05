@@ -1,0 +1,376 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Pyro/PyroSourceNode.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+// A square of quads in the XY plane from (0, 0) to (size, size).
+GeoDetail
+plane(int cells,
+      double size)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints((GeoIndex)((cells + 1) * (cells + 1)));
+    for (int j = 0; j <= cells; ++j) {
+        for (int i = 0; i <= cells; ++i) {
+            b.setPointPosition(first + j * (cells + 1) + i, size * i / cells, size * j / cells, 0.);
+        }
+    }
+    std::vector<std::int32_t> counts;
+    std::vector<GeoOffset> corners;
+    for (int j = 0; j < cells; ++j) {
+        for (int i = 0; i < cells; ++i) {
+            const GeoOffset p = first + j * (cells + 1) + i;
+            counts.push_back(4);
+            corners.insert(corners.end(), { p, p + 1, p + cells + 2, p + cells + 1 });
+        }
+    }
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, corners);
+
+    return b.finish();
+}
+
+// A closed cube of six quads from (offset, 0, 0) to (offset + 1, 1, 1).
+GeoDetail
+cube(double offset)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints(8);
+    for (int i = 0; i < 8; ++i) {
+        b.setPointPosition(first + i, offset + (i & 1), (i >> 1) & 1, (i >> 2) & 1);
+    }
+    const std::int32_t counts[6] = { 4, 4, 4, 4, 4, 4 };
+    const GeoOffset faces[24] = { 0, 2, 3, 1, 4, 5, 7, 6, 0, 1, 5, 4, 2, 6, 7, 3, 0, 4, 6, 2, 1, 3, 7, 5 };
+    b.appendPrimitives(eGeoPrimitivePolygon, counts, faces);
+
+    return b.finish();
+}
+
+GeoDetail
+points(const std::vector<std::array<double, 3>>& positions)
+{
+    GeoDetailBuilder b;
+    const GeoOffset first = b.appendPoints((GeoIndex)positions.size());
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+        b.setPointPosition(first + (GeoOffset)i, positions[i][0], positions[i][1], positions[i][2]);
+    }
+
+    return b.finish();
+}
+
+GeoDetail
+run(const GeoDetail& source,
+    const GeoDetail* rest,
+    const PyroSourceParams& params,
+    PyroSourceReport* report = nullptr)
+{
+    GeoDetailBuilder out;
+    std::string error;
+    EXPECT_TRUE(pyroSourceGeometry(source, rest, params, out, report, &error)) << error;
+
+    return out.finish();
+}
+
+std::vector<std::array<double, 3>>
+positions(const GeoDetail& d)
+{
+    std::vector<std::array<double, 3>> out;
+    d.pointMap().forEachLive([&](GeoIndex, GeoOffset offset) {
+        out.push_back(d.pointPosition(offset));
+    });
+
+    return out;
+}
+
+float
+valueOf(const GeoDetail& d,
+        const char* name,
+        GeoIndex point,
+        int component = 0)
+{
+    const GeoAttribute* a = d.findAttribute(eGeoAttribClassPoint, name);
+    EXPECT_TRUE(a != nullptr) << name;
+    if (!a) {
+        return 0.f;
+    }
+
+    return a->get<float>((std::size_t)d.pointMap().offsetFromIndex(point), component);
+}
+} // anonymous namespace
+
+TEST(PyroSourceNode, SurfaceScatterCountFollowsAreaOverSeparationSquared)
+{
+    PyroSourceParams params;
+    params.particleSeparation = 0.05;
+    const GeoDetail result = run(plane(4, 1.), nullptr, params);
+    const double expected = 1. / (0.05 * 0.05);
+
+    EXPECT_NEAR(expected, (double)result.pointCount(), 0.1 * expected);
+    EXPECT_EQ(0, result.primitiveCount());
+    for (const std::array<double, 3>& p : positions(result)) {
+        EXPECT_GE(p[0], -1e-6);
+        EXPECT_LE(p[0], 1. + 1e-6);
+        EXPECT_NEAR(0., p[2], 1e-6);
+    }
+
+    PyroSourceParams larger = params;
+    larger.particleSeparation = 0.1;
+    const GeoDetail big = run(plane(4, 2.), nullptr, larger);
+    EXPECT_NEAR(4. / (0.1 * 0.1), (double)big.pointCount(), 0.1 * 4. / (0.1 * 0.1));
+}
+
+TEST(PyroSourceNode, SourceFirePresetCreatesFlameAndTemperatureWithTheirDefaults)
+{
+    const std::vector<PyroSourceAttribute> preset = pyroSourcePresetAttributes(ePyroSourceInitializeFire);
+    ASSERT_EQ(2u, preset.size());
+    EXPECT_EQ("flame", preset[0].name);
+    EXPECT_EQ("temperature", preset[1].name);
+
+    PyroSourceParams params;
+    params.attributes = preset;
+    const GeoDetail result = run(plane(2, 1.), nullptr, params);
+    ASSERT_GT(result.pointCount(), 0);
+    EXPECT_FLOAT_EQ(1.f, valueOf(result, "flame", 0));
+    EXPECT_FLOAT_EQ(1.f, valueOf(result, "temperature", result.pointCount() - 1));
+    EXPECT_TRUE(result.findAttribute(eGeoAttribClassPoint, "density") == nullptr);
+    EXPECT_TRUE(result.findAttribute(eGeoAttribClassPoint, "pscale") != nullptr);
+}
+
+TEST(PyroSourceNode, PresetsFillTheirAttributes)
+{
+    EXPECT_TRUE(pyroSourcePresetAttributes(ePyroSourceInitializeCustom).empty());
+    const std::vector<PyroSourceAttribute> smoke = pyroSourcePresetAttributes(ePyroSourceInitializeSmoke);
+    ASSERT_EQ(1u, smoke.size());
+    EXPECT_EQ("density", smoke[0].name);
+    const std::vector<PyroSourceAttribute> color = pyroSourcePresetAttributes(ePyroSourceInitializeColor);
+    ASSERT_EQ(2u, color.size());
+    EXPECT_EQ("Cd", color[0].name);
+    EXPECT_TRUE(color[0].vector);
+    EXPECT_EQ("Alpha", color[1].name);
+}
+
+TEST(PyroSourceNode, MaximumPointsStopsScatteringAndReportsIt)
+{
+    PyroSourceParams params;
+    params.particleSeparation = 0.02;
+    params.maximumPoints = 50;
+    PyroSourceReport report;
+    const GeoDetail limited = run(plane(2, 1.), nullptr, params, &report);
+    EXPECT_EQ(50, limited.pointCount());
+    EXPECT_EQ(50, report.pointCount);
+    EXPECT_TRUE(report.maximumReached);
+
+    params.maximumPoints = 0;
+    PyroSourceReport unlimited;
+    const GeoDetail all = run(plane(2, 1.), nullptr, params, &unlimited);
+    EXPECT_GT(all.pointCount(), 50);
+    EXPECT_FALSE(unlimited.maximumReached);
+
+    PyroSourceParams volume;
+    volume.mode = ePyroSourceModeVolumeScatter;
+    volume.particleSeparation = 0.1;
+    volume.maximumPoints = 100;
+    PyroSourceReport volumeReport;
+    const GeoDetail volumePoints = run(cube(0.), nullptr, volume, &volumeReport);
+    EXPECT_EQ(100, volumePoints.pointCount());
+    EXPECT_TRUE(volumeReport.maximumReached);
+}
+
+TEST(PyroSourceNode, VolumeScatterFillsTheInsideOfAClosedMesh)
+{
+    PyroSourceParams params;
+    params.mode = ePyroSourceModeVolumeScatter;
+    params.particleSeparation = 0.1;
+    const GeoDetail result = run(cube(0.), nullptr, params);
+
+    EXPECT_NEAR(1000., (double)result.pointCount(), 100.);
+    for (const std::array<double, 3>& p : positions(result)) {
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_GE(p[c], 0.);
+            EXPECT_LE(p[c], 1.);
+        }
+    }
+}
+
+TEST(PyroSourceNode, PscaleIsSeparationTimesScaleUnlessTheInputHasOne)
+{
+    PyroSourceParams params;
+    params.particleSeparation = 0.25;
+    params.particleScale = 2.;
+    const GeoDetail scattered = run(plane(2, 1.), nullptr, params);
+    ASSERT_GT(scattered.pointCount(), 0);
+    EXPECT_FLOAT_EQ(0.5f, valueOf(scattered, "pscale", 0));
+
+    params.mode = ePyroSourceModeKeepInput;
+    GeoDetailBuilder b(points({ { 0., 0., 0. }, { 1., 0., 0. } }));
+    GeoAttributeDesc desc;
+    desc.name = "pscale";
+    GeoAttribute& existing = b.addAttribute(eGeoAttribClassPoint, desc);
+    existing.set<float>(0, 0.125f);
+    existing.set<float>(1, 0.125f);
+    const GeoDetail kept = run(b.finish(), nullptr, params);
+    ASSERT_EQ(2, kept.pointCount());
+    EXPECT_FLOAT_EQ(0.125f, valueOf(kept, "pscale", 1));
+}
+
+TEST(PyroSourceNode, KeepInputScalesAttributesThePointsAlreadyHave)
+{
+    GeoDetailBuilder b(points({ { 0., 0., 0. }, { 1., 2., 3. } }));
+    GeoAttributeDesc desc;
+    desc.name = "density";
+    GeoAttribute& density = b.addAttribute(eGeoAttribClassPoint, desc);
+    density.set<float>(0, 2.f);
+    density.set<float>(1, 4.f);
+
+    PyroSourceParams params;
+    params.mode = ePyroSourceModeKeepInput;
+    params.attributes = { PyroSourceAttribute { "density", false, { 9., 9., 9. }, 0.5 },
+                          PyroSourceAttribute { "temperature", false, { 3., 3., 3. }, 2. } };
+    const GeoDetail result = run(b.finish(), nullptr, params);
+    ASSERT_EQ(2, result.pointCount());
+    EXPECT_FLOAT_EQ(1.f, valueOf(result, "density", 0));
+    EXPECT_FLOAT_EQ(2.f, valueOf(result, "density", 1));
+    EXPECT_FLOAT_EQ(6.f, valueOf(result, "temperature", 0));
+    EXPECT_EQ((std::array<double, 3> { 1., 2., 3. }), result.pointPosition(result.pointMap().offsetFromIndex(1)));
+}
+
+TEST(PyroSourceNode, VectorAttributesGetAllThreeComponents)
+{
+    PyroSourceParams params;
+    params.attributes = { PyroSourceAttribute { "Cd", true, { 1., 0.5, 0.25 }, 2. } };
+    const GeoDetail result = run(plane(2, 1.), nullptr, params);
+    ASSERT_GT(result.pointCount(), 0);
+    EXPECT_FLOAT_EQ(2.f, valueOf(result, "Cd", 0, 0));
+    EXPECT_FLOAT_EQ(1.f, valueOf(result, "Cd", 0, 1));
+    EXPECT_FLOAT_EQ(0.5f, valueOf(result, "Cd", 0, 2));
+}
+
+TEST(PyroSourceNode, DensityAttributeSteersTheScattering)
+{
+    GeoDetailBuilder b(plane(4, 1.));
+    GeoAttributeDesc desc;
+    desc.name = "density";
+    GeoAttribute& density = b.addAttribute(eGeoAttribClassPoint, desc);
+    const GeoDetail& d = b.detail();
+    for (GeoIndex i = 0; i < d.pointCount(); ++i) {
+        const GeoOffset offset = d.pointMap().offsetFromIndex(i);
+        density.set<float>((std::size_t)offset, d.pointPosition(offset)[0] < 0.4 ? 0.f : 1.f);
+    }
+    PyroSourceParams params;
+    params.particleSeparation = 0.05;
+    params.useDensityAttribute = true;
+    const GeoDetail result = run(b.finish(), nullptr, params);
+
+    EXPECT_GT(result.pointCount(), 0);
+    for (const std::array<double, 3>& p : positions(result)) {
+        EXPECT_GE(p[0], 0.25 - 1e-6);
+    }
+}
+
+TEST(PyroSourceNode, SurfaceScatterCarriesPointAttributesOver)
+{
+    GeoDetailBuilder b(plane(2, 1.));
+    GeoAttributeDesc desc;
+    desc.name = "heat";
+    GeoAttribute& heat = b.addAttribute(eGeoAttribClassPoint, desc);
+    const GeoDetail& d = b.detail();
+    for (GeoIndex i = 0; i < d.pointCount(); ++i) {
+        const GeoOffset offset = d.pointMap().offsetFromIndex(i);
+        heat.set<float>((std::size_t)offset, (float)d.pointPosition(offset)[0]);
+    }
+    PyroSourceParams params;
+    params.particleSeparation = 0.1;
+    const GeoDetail result = run(b.finish(), nullptr, params);
+    ASSERT_GT(result.pointCount(), 0);
+    for (GeoIndex i = 0; i < result.pointCount(); ++i) {
+        EXPECT_NEAR(result.pointPosition(result.pointMap().offsetFromIndex(i))[0], valueOf(result, "heat", i), 1e-5);
+    }
+}
+
+TEST(PyroSourceNode, SameSeedGivesTheSamePoints)
+{
+    PyroSourceParams params;
+    params.particleSeparation = 0.1;
+    params.seed = 3;
+    EXPECT_EQ(positions(run(plane(2, 1.), nullptr, params)), positions(run(plane(2, 1.), nullptr, params)));
+    PyroSourceParams other = params;
+    other.seed = 4;
+    EXPECT_NE(positions(run(plane(2, 1.), nullptr, params)), positions(run(plane(2, 1.), nullptr, other)));
+}
+
+TEST(PyroSourceNode, RestGeometryCarriesVolumePointsWithTheDeformedSource)
+{
+    PyroSourceParams params;
+    params.mode = ePyroSourceModeVolumeScatter;
+    params.particleSeparation = 0.2;
+    const GeoDetail rest = cube(0.);
+    const GeoDetail moved = cube(5.);
+    const GeoDetail result = run(moved, &rest, params);
+
+    ASSERT_GT(result.pointCount(), 0);
+    for (const std::array<double, 3>& p : positions(result)) {
+        EXPECT_GE(p[0], 5. - 1e-6);
+        EXPECT_LE(p[0], 6. + 1e-6);
+    }
+    EXPECT_NEAR(0.2, valueOf(result, "pscale", 0), 1e-4);
+}
+
+TEST(PyroSourceNode, MismatchedRestGeometryIsAnError)
+{
+    PyroSourceParams params;
+    GeoDetailBuilder out;
+    std::string error;
+    const GeoDetail rest = plane(3, 1.);
+    EXPECT_FALSE(pyroSourceGeometry(plane(2, 1.), &rest, params, out, nullptr, &error));
+    EXPECT_FALSE(error.empty());
+}
+
+TEST(PyroSourceNode, GroupLimitsTheSourcedPrimitives)
+{
+    PyroSourceParams params;
+    params.particleSeparation = 0.05;
+    params.group = "0-1";
+    params.groupType = ePyroSourceGroupPrimitives;
+    const GeoDetail result = run(plane(2, 1.), nullptr, params);
+    ASSERT_GT(result.pointCount(), 0);
+    for (const std::array<double, 3>& p : positions(result)) {
+        EXPECT_LE(p[1], 0.5 + 1e-6);
+    }
+}

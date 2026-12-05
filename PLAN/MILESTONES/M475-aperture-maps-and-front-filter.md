@@ -52,11 +52,23 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
   - verify: tests: a disconnected input is bit-identical; a white map with Disc equals the Disc kernel within 1e-6; a red-only map gives a red-only kernel; apertureRotation 90 rotates the kernel; an all-black map gives the node error and identity output.
   - size: L
 
-- [ ] M475.P1.T3 — Aperture map on the GPU
-  - files: `Engine/Gpu/GpuLensTable.cpp`, `Engine/Gpu/Kernels/opticsTrace.slang`, `Engine/Gpu/Kernels/lensstages.slang`, `Engine/Nodes/Filter/ZDefocus.cpp`, `Engine/Nodes/Filter/Defocus.cpp`, `Tests/Native/LensTableGpu_Test.cpp`, `Tests/Native/NativeZDefocusGpu_Test.cpp`
-  - approach: P1.T2 runs a connected map on the CPU only (`fitsGpu` is false). Upload the RGB stop mask and apply per-ray, per-channel transmission in the GPU bake, plus the Absolute-vignetting tint in the GPU stages, so a connected map stays on the GPU.
-  - verify: tests: GPU and CPU agree within the existing lens-table tolerances with an RGB map; a connected map no longer falls back to the CPU.
-  - size: M
+- [ ] M475.P1.T3 — Probe-read inputs: engine hook and state plumbing
+  - files: `Engine/EffectInstance.{h,cpp}`, `Engine/RenderScheduler.{h,cpp}`, `Engine/GpuRegionTask.cpp`, `Engine/GpuRender.h`, `Engine/PassExecutor.h`
+  - approach: `EffectInstance::renderContinuationReadsInput(int)` (default true: today's rule); a host-state slot on `RenderContinuation` carried through `Continuation`, `RegionReport`, `GpuRegionTask` into `GpuRenderArgs`/`PassGpuIO::continuationState`. A probe that `getImage`s an undeclared input that is a region member fails cleanly (a real failure path, not an assert).
+  - verify: tests: state reaches the recorder; the undeclared-read guard fires; LoopEnd unchanged.
+  - size: L (opus)
+
+- [ ] M475.P1.T4 — Placement keeps a continuation fused with its unread dependencies
+  - files: `Engine/GpuPlacement.{h,cpp}`, `Engine/Nodes/README.md`, `Tests/GpuPlacement_Test.cpp`
+  - approach: a continuation task may join dependency regions holding none of its probe-read dependencies; regions carry forbidden tasks so later merges never absorb them; one continuation per region kept; shared-node case (a read dependency inside the target region) tries other regions then opens a fresh one with a new `PlacementReason`. Before/after placement bench on a deep graph.
+  - verify: tests: fused join; downstream-dependency rejection; shared-node fallback; merge refusal; LoopEnd still fresh-region; existing placement tests pass.
+  - size: L (opus)
+
+- [ ] M475.P1.T5 — ZDefocus, Defocus and IDefocus read side inputs in the probe
+  - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/Defocus.{h,cpp}`, `Engine/Nodes/Filter/IDefocus.{h,cpp}`, `Engine/Nodes/Filter/TracedLens.cpp`, tests
+  - approach: offer a continuation only when an aperture map, front-filter image or Image kernel is active; declare those inputs probe-read; the probe runs the existing readers (abort-aware) and stores the built tables as continuation state; `recordPassesGpu` uses them; drop the `fitsGpu` refusals.
+  - verify: tests: GPU vs CPU parity per node and side input; renders stay on the GPU and fused with Source/Depth; cancel latency; GUI check.
+  - size: L
 
 ## Phase 475.2: Front filter
 
@@ -97,3 +109,4 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
 - 2026-12-04 — **Pupil Phase removes the map's pupil mean (PM).** Δz = phaseStrength × (map − mean over the pupil), so any flat map is a no-op as the Edge cases require and only the variation bends light; map − 0.5 would turn a flat map into a refocus.
 - 2026-12-04 — **Parallax direction follows the P2.T2 verify line (PM).** A dark-left filter darkens the left of right-side kernels more as parallax grows; the code sign is set to match, on procedural and traced paths. An Image filter smaller than the iris square leaves the surround clear, and an all-black image still reports that it blocks all light.
 - 2026-12-04 — **M474 lobe defects fixed in this lane (PM).** An Opus review found lobes smear on the 2D field grid, Face Center has wrap seams, and tests could not catch either; M475 already edits the same files, so the fixes land here as P0.T1 rather than a conflicting branch.
+- 2026-12-04 — **Side inputs reach the GPU through a fused continuation probe (user chose option 2 and asked to keep the GPU region).** Effects declare which inputs their probe reads; placement keeps the continuation in its Source/Depth region and renders only the declared side inputs first; shared nodes fall back to a fresh region. Building kernels on the GPU was rejected (≈1,900 lines duplicated, lost CPU/GPU bit-parity and cross-frame caching).

@@ -25,6 +25,7 @@
 
 #include "MtlxCyclesProcedurals.h"
 
+#include <algorithm>
 #include <string>
 #include <utility>
 
@@ -150,20 +151,49 @@ setBoolean(MtlxExpansion& e,
     return true;
 }
 
-// A named enum socket from a constant integer input, clamped to the names given.
+// Octaves is an integer socket the native node can take a link on; a link carries a float, which
+// Cycles converts.
 bool
-setEnum(MtlxExpansion& e,
-        MtlxNode& node,
-        const char* input,
-        const char* socket,
-        std::initializer_list<const char*> names)
+setOctaves(MtlxExpansion& e,
+           Math& m,
+           MtlxNode& node)
+{
+    if (e.source().connections.count("octaves") == 0) {
+        return setInteger(e, node, "octaves", "octaves");
+    }
+    const Value v = m.in("octaves", Kind::Float);
+    if (!v.valid) {
+        return m.finish(Value());
+    }
+    mtlxCyclesSet(node, "octaves", v);
+    return true;
+}
+
+// Worley noise is solid for style 1 only; any other value is distance.
+bool
+setWorleyStyle(MtlxExpansion& e,
+               MtlxNode& node)
 {
     int value = 0;
-    if (!integerInput(e, input, &value)) {
-        return e.fail(std::string("input '") + input + "' must be a constant");
+    if (!integerInput(e, "style", &value)) {
+        return e.fail("input 'style' must be a constant");
     }
-    value = std::max(0, std::min(value, static_cast<int>(names.size()) - 1));
-    mtlxCyclesSetEnum(node, socket, names.begin()[value]);
+    mtlxCyclesSetEnum(node, "style", value == 1 ? "solid" : "distance");
+    return true;
+}
+
+// The unified noise type selects a switch input: below 1 is the first, and past the four noises the
+// unconnected inputs give 0, which the native node's "none" reproduces.
+bool
+setUnifiedNoiseType(MtlxExpansion& e,
+                    MtlxNode& node)
+{
+    static const char* const names[] = { "perlin", "cell", "worley", "fractal", "none" };
+    int value = 0;
+    if (!integerInput(e, "type", &value)) {
+        return e.fail("input 'type' must be a constant");
+    }
+    mtlxCyclesSetEnum(node, "noise_type", names[std::max(0, std::min(value, 4))]);
     return true;
 }
 
@@ -261,7 +291,7 @@ expandNoise(MtlxExpansion& e,
         }
         mtlxCyclesSet(node, "pivot", pivot);
     } else {
-        if (!setInteger(e, node, "octaves", "octaves")) {
+        if (!setOctaves(e, m, node)) {
             return false;
         }
         const Value lacunarity = m.in("lacunarity", Kind::Float);
@@ -310,11 +340,11 @@ expandWorley(MtlxExpansion& e,
         return m.finish(Value());
     }
     mtlxCyclesSet(node, "jitter", jitter);
-    if (!setEnum(e, node, "style", "style", { "distance", "solid" })) {
+    if (!setWorleyStyle(e, node)) {
         return false;
     }
     const std::string name = e.addNode("", std::move(node));
-    return m.finish(noiseValue(m, name, kind, "Value", "Vector", "Vector"));
+    return m.finish(noiseValue(m, name, kind, "value", "vector", "vector"));
 }
 
 bool
@@ -342,11 +372,11 @@ expandUnified(MtlxExpansion& e,
         }
         mtlxCyclesSet(node, input, v);
     }
-    if (!setBoolean(e, node, "clampoutput", "clampoutput") || !setInteger(e, node, "octaves", "octaves") || !setEnum(e, node, "type", "noise_type", { "perlin", "cell", "worley", "fractal" }) || !setEnum(e, node, "style", "style", { "distance", "solid" })) {
+    if (!setBoolean(e, node, "clampoutput", "clampoutput") || !setOctaves(e, m, node) || !setUnifiedNoiseType(e, node) || !setWorleyStyle(e, node)) {
         return false;
     }
     const std::string name = e.addNode("", std::move(node));
-    return m.finish(mtlxCyclesConnected(Kind::Float, MtlxConnection { name, "Value" }));
+    return m.finish(mtlxCyclesConnected(Kind::Float, MtlxConnection { name, "value" }));
 }
 
 // The shared inputs of the two hex-tiled nodes: the image, the coordinate and the tiling controls.
@@ -435,6 +465,9 @@ expandHexTiledImage(MtlxExpansion& e)
         return m.finish(Value());
     }
     mtlxCyclesSet(node, "falloffcontrast", contrast);
+    if (e.source().connections.count("lumacoeffs") != 0) {
+        return e.fail("input 'lumacoeffs' must be a constant");
+    }
     const auto luma = e.source().parameters.find("lumacoeffs");
     if (luma != e.source().parameters.end()) {
         node.parameters["lumacoeffs"] = luma->second;
@@ -443,11 +476,11 @@ expandHexTiledImage(MtlxExpansion& e)
     mtlxCyclesSetFloat(node, "default_alpha", fallback.constant[3]);
     mtlxCyclesSetEnum(node, "alpha_type", isWide(kind) ? "unassociated" : "channel_packed");
     const std::string name = e.addNode("", std::move(node));
-    const Value colour = mtlxCyclesConnected(Kind::Colour3, MtlxConnection { name, "Color" });
+    const Value colour = mtlxCyclesConnected(Kind::Colour3, MtlxConnection { name, "color" });
     if (kind == Kind::Colour3) {
         return m.finish(colour);
     }
-    return m.finish(Math::joinWide(kind, colour, mtlxCyclesConnected(Kind::Float, MtlxConnection { name, "Alpha" })));
+    return m.finish(Math::joinWide(kind, colour, mtlxCyclesConnected(Kind::Float, MtlxConnection { name, "alpha" })));
 }
 
 bool
@@ -479,7 +512,7 @@ expandHexTiledNormalMap(MtlxExpansion& e)
         mtlxCyclesSet(node, input, v);
     }
     const std::string name = e.addNode("", std::move(node));
-    return m.finish(mtlxCyclesConnected(Kind::Vector3, MtlxConnection { name, "Normal" }));
+    return m.finish(mtlxCyclesConnected(Kind::Vector3, MtlxConnection { name, "normal" }));
 }
 
 void

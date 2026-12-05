@@ -518,3 +518,35 @@ TEST_F(MtlxParityCyclesTest, PositionNoisesOnAFlatCardMatchTheReferenceAt1e4)
         getApp()->getProject()->reset(false, true);
     }
 }
+
+// The unified noise's type and style pick its branch, and an out-of-range value selects what the
+// MaterialX switch and worley functions do with it rather than the nearest valid one.
+TEST_F(MtlxParityCyclesTest, UnifiedNoiseTypesAndStylesMatchTheReference)
+{
+    if (skipWithoutGL() || !CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const struct {
+        const char* type;
+        const char* style;
+    } selections[] = { { "2", "0" }, { "3", "0" }, { "2", "1" }, { "2", "3" }, { "5", "0" } };
+
+    std::string failures;
+    for (const char* nodeDef : { "ND_unifiednoise2d_float", "ND_unifiednoise3d_float" }) {
+        ParityVariant variant;
+        variant.nodeDef = nodeDef;
+        variant.type = "float";
+        for (const auto& selection : selections) {
+            MtlxParity::Case parityCase;
+            nonDefaultCase(variant, std::string(), &parityCase);
+            parityCase.inputs["type"] = MtlxParity::Binding::constant(selection.type);
+            parityCase.inputs["style"] = MtlxParity::Binding::constant(selection.style);
+            const std::string difference = run(parityCase);
+            if (!difference.empty()) {
+                failures += std::string("    ") + nodeDef + " type " + selection.type + " style " + selection.style + ": " + difference + "\n";
+            }
+        }
+    }
+    EXPECT_TRUE(failures.empty()) << "unified noise selections that differ from the MaterialX reference:\n"
+                                  << failures;
+}

@@ -118,14 +118,14 @@ the same way.
 **Translated**
 
 - **Surfaces:** `standard_surface`, `open_pbr_surface`, `gltf_pbr`, `UsdPreviewSurface`
+  and `disney_principled` map to Cycles' Principled BSDF. Other surface shaders are
+  built from their parts (the closures below).
 - **Procedurals:** `noise2d`, `noise3d`, `fractal2d`, `fractal3d`, `cellnoise2d`, `cellnoise3d`,
   `worleynoise2d`, `worleynoise3d`, `unifiednoise2d`, `unifiednoise3d`, `hextiledimage` and
   `hextilednormalmap`, every type variant including the float-amplitude ones. Cycles' own noise
   and Voronoi nodes use different algorithms, so these map onto `mx_*` nodes of the Cycles fork
   that follow MaterialX's noise arithmetic. An unconnected position is MaterialX's object-space
   position. The hex-tiled nodes read their file as `image` does, so `natron://` textures work.
-  and `disney_principled` map to Cycles' Principled BSDF. Other surface shaders are
-  built from their parts (the closures below).
 - **Closures:** the BSDF, EDF and VDF nodes the standard library defines that Cycles has a
   node for: diffuse (Burley, Oren-Nayar, translucent), dielectric, conductor, generalized
   Schlick, sheen, subsurface, layering, mixing and adding, scaling by a weight or colour,

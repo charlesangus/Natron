@@ -990,6 +990,154 @@ TEST_F(USDRenderCyclesMtlxGeometryTest, AMissingNatronImageRendersTheMissingColo
     }
 }
 
+namespace {
+// An 8x8 file of constant 8-bit grey 128, which hex tiling leaves constant whatever it does to the
+// coordinates: its blend weights sum to one.
+const char* const kHexGreyFile = NATRON_TESTS_FIXTURES_DIR "/png-8bit.png";
+const float kHexGreyLinear = 128.f / 255.f;
+const float kHexGreySrgbDecoded = 0.2159f;
+
+std::string
+hexTiledImage(const char* type,
+              const std::string& file,
+              const char* colourSpace)
+{
+    return std::string("  <hextiledimage name=\"Tex\" type=\"") + type + "\">\n"
+        + "    <input name=\"file\" type=\"filename\" value=\"" + file + "\" colorspace=\"" + colourSpace + "\" />\n"
+        + "  </hextiledimage>\n";
+}
+} // anon namespace
+
+TEST_F(USDRenderCyclesMtlxGeometryTest, HexTiledImageReachesTheSurfaceInItsTaggedColourSpace)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const struct {
+        const char* colourSpace;
+        float expected;
+    } spaces[] = { { "lin_rec709", kHexGreyLinear }, { "srgb_texture", kHexGreySrgbDecoded } };
+    for (const auto& space : spaces) {
+        std::vector<float> rgba;
+        NodePtr render;
+        ASSERT_TRUE(renderMaterial(emissiveDocument(hexTiledImage("color3", kHexGreyFile, space.colourSpace), "    <input name=\"emission_color\" type=\"color3\" nodename=\"Tex\" />\n"), &rgba, &render));
+        EXPECT_FALSE(render->hasPersistentMessage()) << messageOf(render);
+        for (int p : { 13, 16, 19 }) {
+            const float* pixel = &rgba[4 * pixelIndex(p, p)];
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_NEAR(space.expected, pixel[c], 0.03f) << space.colourSpace << " pixel " << p << " channel " << c;
+            }
+        }
+    }
+}
+
+TEST_F(USDRenderCyclesMtlxGeometryTest, HexTiledImageColour4ReachesTheSurfaceInItsTaggedColourSpace)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string nodes = hexTiledImage("color4", kHexGreyFile, "srgb_texture")
+        + "  <convert name=\"Conv\" type=\"color3\">\n"
+          "    <input name=\"in\" type=\"color4\" nodename=\"Tex\" />\n"
+          "  </convert>\n";
+    std::vector<float> rgba;
+    NodePtr render;
+    ASSERT_TRUE(renderMaterial(emissiveDocument(nodes, "    <input name=\"emission_color\" type=\"color3\" nodename=\"Conv\" />\n"), &rgba, &render));
+    EXPECT_FALSE(render->hasPersistentMessage()) << messageOf(render);
+    for (int p : { 13, 16, 19 }) {
+        const float* pixel = &rgba[4 * pixelIndex(p, p)];
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(kHexGreySrgbDecoded, pixel[c], 0.03f) << "pixel " << p << " channel " << c;
+        }
+    }
+}
+
+// With no file every tap reads the default, the flat tangent-space normal, so the result is the
+// geometry's normal; shown as a colour against the normal node's own.
+TEST_F(USDRenderCyclesMtlxGeometryTest, HexTiledNormalMapWithNoFileIsTheUnperturbedNormal)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string asColour = "  <convert name=\"Conv\" type=\"color3\">\n"
+                                 "    <input name=\"in\" type=\"vector3\" nodename=\"N\" />\n"
+                                 "  </convert>\n";
+    const std::string emission = "    <input name=\"emission_color\" type=\"color3\" nodename=\"Conv\" />\n";
+    std::vector<float> mapped;
+    std::vector<float> geometric;
+    NodePtr render;
+    ASSERT_TRUE(renderMaterial(emissiveDocument("  <hextilednormalmap name=\"N\" type=\"vector3\" />\n" + asColour, emission), &mapped, &render));
+    EXPECT_FALSE(render->hasPersistentMessage()) << messageOf(render);
+    ASSERT_TRUE(renderMaterial(emissiveDocument("  <normal name=\"N\" type=\"vector3\">\n"
+                                                "    <input name=\"space\" type=\"string\" value=\"world\" />\n"
+                                                "  </normal>\n"
+                                                    + asColour,
+                                                emission),
+                               &geometric, &render));
+    for (int p : { 13, 16, 19 }) {
+        const std::size_t at = 4 * pixelIndex(p, p);
+        EXPECT_NEAR(1.f, geometric[at + 2], 0.05f) << "the plane faces the camera along +z, pixel " << p;
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_NEAR(geometric[at + c], mapped[at + c], 0.02f) << "pixel " << p << " channel " << c;
+        }
+    }
+}
+
+TEST_F(USDRenderCyclesMtlxGeometryTest, ANatronImageRendersThroughHexTiledImage)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    // A constant colour, which the tiling leaves as it is. Caches are kept through the render:
+    // bypassing them empties the live texture store first.
+    const int size = 8;
+    std::shared_ptr<LiveTextureBuffer> buffer = LiveTextureBuffer::create(size, size);
+    ASSERT_TRUE(bool(buffer));
+    for (int y = 0; y < size; ++y) {
+        float* row = buffer->getRow(y);
+        for (int x = 0; x < size; ++x) {
+            row[4 * x + 0] = 0.25f;
+            row[4 * x + 1] = 0.5f;
+            row[4 * x + 2] = 0.75f;
+            row[4 * x + 3] = 1.f;
+        }
+    }
+    const std::string uri = LiveTextureSource::makeUri("Tex", "rgba", 0x5eedULL);
+    std::vector<float> rgba;
+    NodePtr render;
+    ASSERT_TRUE(renderMaterial(emissiveDocument(hexTiledImage("color3", uri, "lin_rec709"), "    <input name=\"emission_color\" type=\"color3\" nodename=\"Tex\" />\n"), &rgba, &render, [&uri, &buffer]() { LiveTextureStore::instance().insert(uri, buffer); }, true /*keepCaches*/));
+    for (int p : { 13, 16, 19 }) {
+        const float* pixel = &rgba[4 * pixelIndex(p, p)];
+        EXPECT_NEAR(0.25f, pixel[0], 0.03f) << p;
+        EXPECT_NEAR(0.5f, pixel[1], 0.03f) << p;
+        EXPECT_NEAR(0.75f, pixel[2], 0.03f) << p;
+    }
+    if (HasFailure()) {
+        const bool stored = bool(LiveTextureStore::instance().find(uri));
+        std::cerr << "persistent message: \"" << messageOf(render) << "\"\nlive texture " << uri << (stored ? " is" : " is NOT") << " in the store\n"
+                  << "translated network (before the live-texture filter):\n"
+                  << describeTranslation(lastStagePath(), "/MaterialX/Materials/Mat") << std::flush;
+    }
+}
+
+TEST_F(USDRenderCyclesMtlxGeometryTest, AMissingNatronImageInAHexTiledImageRendersTheMissingColour)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::string uri = LiveTextureSource::makeUri("Gone", "rgba", 0x5eedULL);
+    std::vector<float> rgba;
+    NodePtr render;
+    ASSERT_TRUE(renderMaterial(emissiveDocument(hexTiledImage("color3", uri, "lin_rec709"), "    <input name=\"emission_color\" type=\"color3\" nodename=\"Tex\" />\n"), &rgba, &render));
+    EXPECT_FALSE(render->hasPersistentMessage()) << messageOf(render);
+    for (int p : { 13, 16, 19 }) {
+        const float* pixel = &rgba[4 * pixelIndex(p, p)];
+        EXPECT_NEAR(kLiveTextureMissingColour[0], pixel[0], 0.05f) << p;
+        EXPECT_NEAR(kLiveTextureMissingColour[1], pixel[1], 0.05f) << p;
+        EXPECT_NEAR(kLiveTextureMissingColour[2], pixel[2], 0.05f) << p;
+    }
+}
+
 TEST_F(USDRenderCyclesMtlxGeometryTest, AWorldPositionDrivesColourOnAMovedObject)
 {
     if (!CyclesTestUtils::cyclesOrSkip()) {

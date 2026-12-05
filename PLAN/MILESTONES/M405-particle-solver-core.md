@@ -29,7 +29,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 **Assumptions:**
 - Unconfirmed: the integrator choice is a knob (Euler, symplectic Euler, Verlet) with symplectic Euler default.
-- Unconfirmed: `v` → `velocities` mapping is missing from `GeoUsdConvert` today (a grep found none) and is added here.
+- Resolved 2026-12-04: `v` ↔ `velocities` is already mapped both ways in `GeoUsdConvert.cpp`, with tests (`GeoUsdConvert.PointVBecomesVelocitiesAndReadsBack`); P2.T2 only adds `PopKill`.
 
 ## Phase 405.1: Solver and integration
 

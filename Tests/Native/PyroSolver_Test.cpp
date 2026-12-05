@@ -1,0 +1,505 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include <QString>
+
+#include "BaseTest.h"
+#include "CacheMemoryPressureGuard.h"
+#include "Native/NativeGpuParity.h"
+
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
+#include "Engine/Geo/Pyro/PyroStep.h"
+#include "Engine/Geo/Sparse/SparseTileField.h"
+#include "Engine/Geo/Sparse/SparseTileVDB.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/VDBFromPolygons.h"
+#include "Engine/Nodes/Loop/GeoSimCache.h"
+#include "Engine/Nodes/Pyro/PyroSolver.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/TimeLine.h"
+#include "Engine/ViewIdx.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuRuntime.h"
+#endif
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+constexpr double kStepVoxel = 0.1;
+constexpr double kBuoyancy = 8.;
+
+struct DensityMoments {
+    double mass = 0.;
+    double meanY = 0.;
+    double maxAbsX = 0.;
+};
+
+DensityMoments
+densityMoments(const SparseTileField& field)
+{
+    DensityMoments m;
+    const int density = field.scalarFieldIndex(kPyroDensityField);
+    if (density < 0) {
+        return m;
+    }
+    const float* data = field.scalarData(density);
+    double weightedY = 0.;
+    for (std::size_t slot = 0; slot < field.tileCount(); ++slot) {
+        const SparseTileCoord c = field.topology().coordOf(static_cast<std::int32_t>(slot));
+        for (int z = 0; z < kSparseTileDim; ++z) {
+            for (int y = 0; y < kSparseTileDim; ++y) {
+                for (int x = 0; x < kSparseTileDim; ++x) {
+                    const float d = data[slot * kSparseTileVoxels + sparseTileVoxelOffset(x, y, z)];
+                    if (d <= 0.f) {
+                        continue;
+                    }
+                    const SparseTileVec3d world = field.indexToWorld({ (double)(c.x * kSparseTileDim + x), (double)(c.y * kSparseTileDim + y),
+                                                                       (double)(c.z * kSparseTileDim + z) });
+                    m.mass += d;
+                    weightedY += d * world[1];
+                    m.maxAbsX = std::max(m.maxAbsX, std::abs(world[0]));
+                }
+            }
+        }
+    }
+    m.meanY = (m.mass > 0.) ? weightedY / m.mass : 0.;
+
+    return m;
+}
+
+// A ball of density 1 and radius `radius` voxels around the origin.
+SparseTileField
+ballField(int radius)
+{
+    SparseTileField field = pyroMakeField(kStepVoxel, 1.);
+    const int density = field.scalarFieldIndex(kPyroDensityField);
+    const int tiles = (radius + kSparseTileDim - 1) / kSparseTileDim;
+    std::vector<SparseTileCoord> coords;
+    for (int x = -tiles; x < tiles; ++x) {
+        for (int y = -tiles; y < tiles; ++y) {
+            for (int z = -tiles; z < tiles; ++z) {
+                coords.push_back({ x, y, z });
+            }
+        }
+    }
+    field.setActiveTiles(coords);
+    for (int i = -radius; i <= radius; ++i) {
+        for (int j = -radius; j <= radius; ++j) {
+            for (int k = -radius; k <= radius; ++k) {
+                if ((i * i + j * j + k * k) <= radius * radius) {
+                    (void)field.setScalarValue(density, i, j, k, 1.f);
+                }
+            }
+        }
+    }
+
+    return field;
+}
+
+// Every velocity y face gains kBuoyancy * density * dt.
+void
+buoyancy(SparseTileField& field,
+         const PyroSubstep& sub)
+{
+    const int density = field.scalarFieldIndex(kPyroDensityField);
+    float* vy = field.velocityData(1);
+    field.forEachVelocityTile([&](std::int32_t slot) {
+        const SparseTileCoord c = field.velocityTopology().coordOf(slot);
+        for (int z = 0; z < kSparseTileDim; ++z) {
+            for (int y = 0; y < kSparseTileDim; ++y) {
+                for (int x = 0; x < kSparseTileDim; ++x) {
+                    const SparseTileVec3d world = field.velocityFaceToWorld(1, c.x * kSparseTileDim + x, c.y * kSparseTileDim + y, c.z * kSparseTileDim + z);
+                    const float d = field.sampleScalar(density, world);
+                    vy[static_cast<std::size_t>(slot) * kSparseTileVoxels + sparseTileVoxelOffset(x, y, z)] += static_cast<float>(kBuoyancy * d * sub.dt);
+                }
+            }
+        }
+    });
+}
+
+// A dense box from y = -1.6 to 3.2, so the field's tiles never change and CPU and GPU runs line up.
+PyroStepSettings
+denseSettings()
+{
+    PyroStepSettings s;
+    s.bounds.limitMaximumSize = true;
+    s.bounds.dense = true;
+    s.bounds.size = { 3.2, 4.8, 3.2 };
+    s.bounds.center = { 0., 0.8, 0. };
+    s.maxSubsteps = 2;
+
+    return s;
+}
+
+} // namespace
+
+TEST(PyroStep, BuoyancyMakesDensityRise)
+{
+    PyroStepper stepper(ballField(5));
+    const PyroStepSettings settings = denseSettings();
+    PyroStepHooks hooks;
+    hooks.forces = buoyancy;
+
+    double previous = densityMoments(stepper.field()).meanY;
+    for (int frame = 1; frame <= 6; ++frame) {
+        std::string error;
+        ASSERT_EQ(PyroStepResult::eOk, stepper.step(frame, settings, hooks, NULL, &error)) << error;
+        ASSERT_TRUE(stepper.syncHost(&error)) << error;
+        const double y = densityMoments(stepper.field()).meanY;
+        EXPECT_GT(y, previous) << "frame " << frame;
+        previous = y;
+    }
+}
+
+TEST(PyroStep, StaticBoundsKeepTheFirstActiveSet)
+{
+    PyroStepSettings settings = denseSettings();
+    settings.staticBounds = true;
+    PyroStepper stepper(ballField(3));
+    std::string error;
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(1, settings, PyroStepHooks(), NULL, &error)) << error;
+    const std::size_t tiles = stepper.field().tileCount();
+
+    settings.bounds.size = { 0.8, 0.8, 0.8 };
+    ASSERT_EQ(PyroStepResult::eOk, stepper.step(2, settings, PyroStepHooks(), NULL, &error)) << error;
+    EXPECT_EQ(tiles, stepper.field().tileCount());
+}
+
+TEST(PyroStep, CpuAndGpuAgreeAtFrameTen)
+{
+#ifdef NATRON_HAVE_GPU
+    std::unique_ptr<GpuParityRuntime> rt;
+    if (!createRuntime(rt)) {
+        return;
+    }
+    const PyroStepSettings settings = denseSettings();
+    PyroStepHooks hooks;
+    hooks.forces = buoyancy;
+
+    PyroStepper cpu(ballField(5));
+    PyroStepper gpu(ballField(5));
+    gpu.setGpu(&rt->runtime());
+    for (int frame = 1; frame <= 10; ++frame) {
+        std::string error;
+        ASSERT_EQ(PyroStepResult::eOk, cpu.step(frame, settings, hooks, NULL, &error)) << error;
+        ASSERT_EQ(PyroStepResult::eOk, gpu.step(frame, settings, hooks, NULL, &error)) << error;
+    }
+    std::string error;
+    ASSERT_TRUE(gpu.syncHost(&error)) << error;
+    EXPECT_TRUE(gpu.usesGpu());
+
+    const SparseTileField& a = cpu.field();
+    const SparseTileField& b = gpu.field();
+    ASSERT_EQ(a.tileCount(), b.tileCount());
+    const int density = a.scalarFieldIndex(kPyroDensityField);
+    double maxDiff = 0.;
+    for (std::size_t slot = 0; slot < a.tileCount(); ++slot) {
+        const std::int32_t other = b.topology().slotOf(a.topology().coordOf(static_cast<std::int32_t>(slot)));
+        ASSERT_GE(other, 0);
+        for (int v = 0; v < kSparseTileVoxels; ++v) {
+            maxDiff = std::max(maxDiff, (double)std::abs(a.scalarData(density)[slot * kSparseTileVoxels + v] - b.scalarData(density)[static_cast<std::size_t>(other) * kSparseTileVoxels + v]));
+        }
+    }
+    EXPECT_LT(maxDiff, 1e-2);
+    const DensityMoments ma = densityMoments(a);
+    const DensityMoments mb = densityMoments(b);
+    EXPECT_NEAR(ma.mass, mb.mass, 1e-3 * ma.mass);
+    EXPECT_NEAR(ma.meanY, mb.meanY, 1e-3);
+#endif
+}
+
+class PyroSolverTest
+    : public BaseTest {
+protected:
+    DisableUnreachableRAMPurging _noPurging;
+
+    virtual void TearDown() OVERRIDE
+    {
+        for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
+            appPTR->removeAllCacheEntriesForHolder(it->get(), true);
+            (*it)->destroyNode(false, false);
+        }
+        _nodes.clear();
+        BaseTest::TearDown();
+    }
+
+    NodePtr add(const char* pluginID)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+
+        EXPECT_TRUE(node != NULL) << pluginID;
+        if (node) {
+            _nodes.push_back(node);
+        }
+
+        return node;
+    }
+
+    // A sphere of `radius` around the origin, as a fog volume named density of `voxelSize`.
+    NodePtr sphereVolume(double radius,
+                         double voxelSize)
+    {
+        NodePtr sphere = add(PLUGINID_NATRON_GEOPRIMITIVE);
+        NodePtr volume = add(PLUGINID_NATRON_VDBFROMPOLYGONS);
+        if (!sphere || !volume) {
+            return NodePtr();
+        }
+        setChoice(sphere, kGeoPrimitiveParamType, (int)eGeoShapeSphere);
+        setDouble(sphere, kGeoPrimitiveParamSphereRadius, radius);
+        connectNodes(sphere, volume, 0, true);
+        setBool(volume, kVDBFromPolygonsParamFogVDB, true);
+        setBool(volume, kVDBFromPolygonsParamDistanceVDB, false);
+        setDouble(volume, kVDBFromPolygonsParamVoxelSize, voxelSize);
+
+        return volume;
+    }
+
+    // A PyroSolver of `voxelSize` sourcing `source`, its Dense box 2.4 wide around the origin.
+    NodePtr solverOn(const NodePtr& source,
+                     double voxelSize,
+                     PyroSimulationTypeEnum type = ePyroSimulationSparse)
+    {
+        NodePtr node = add(PLUGINID_NATRON_PYROSOLVER);
+        if (!node) {
+            return node;
+        }
+        connectNodes(source, node, 0, true);
+        setDouble(node, kPyroSolverParamVoxelSize, voxelSize);
+        setChoice(node, kPyroSolverParamSimulationType, (int)type);
+        for (int d = 0; d < 3; ++d) {
+            setDouble(node, kPyroSolverParamSize, 2.4, d);
+            setDouble(node, kPyroSolverParamCenter, 0., d);
+        }
+
+        return node;
+    }
+
+    static std::shared_ptr<PyroSolver> solver(const NodePtr& node)
+    {
+        return std::dynamic_pointer_cast<PyroSolver>(node->getEffectInstance());
+    }
+
+    static void setChoice(const NodePtr& node,
+                          const char* name,
+                          int value)
+    {
+        KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setBool(const NodePtr& node,
+                        const char* name,
+                        bool value)
+    {
+        KnobBoolPtr knob = std::dynamic_pointer_cast<KnobBool>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setDouble(const NodePtr& node,
+                          const char* name,
+                          double value,
+                          int dimension = 0)
+    {
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value, ViewSpec::all(), dimension);
+    }
+
+    EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
+                                          double time,
+                                          GeoDetailConstPtr* detail,
+                                          std::string* error)
+    {
+        ParallelRenderArgsSetter frameRenderArgs(time,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 AbortableRenderInfo::create(true, 0),
+                                                 node,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), true), detail, error);
+    }
+
+    // The output at `time` read back into a field of `voxelSize`.
+    DensityMoments solvedAt(const NodePtr& node,
+                            double time,
+                            double voxelSize)
+    {
+        GeoDetailConstPtr detail;
+        std::string error;
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, time, &detail, &error)) << error;
+        EXPECT_TRUE(detail != NULL);
+        if (!detail) {
+            return DensityMoments();
+        }
+        SparseTileField field = pyroMakeField(voxelSize, 1.);
+        EXPECT_TRUE(sparseTileImportFromDetail(field, *detail, &error)) << error;
+
+        return densityMoments(field);
+    }
+
+    std::vector<NodePtr> _nodes;
+};
+
+TEST_F(PyroSolverTest, OutputIsEmptyBeforeStartFrame)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.1), 0.1);
+    ASSERT_TRUE(node != NULL);
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 0., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    EXPECT_TRUE(detail->primitiveMap().empty());
+    EXPECT_EQ(0u, solver(node)->getSolvedFrameCount());
+}
+
+TEST_F(PyroSolverTest, SourcesTheInputAtStartFrame)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.1), 0.1);
+    ASSERT_TRUE(node != NULL);
+    const DensityMoments m = solvedAt(node, 1., 0.1);
+    EXPECT_GT(m.mass, 0.);
+    EXPECT_EQ(1u, solver(node)->getSolvedFrameCount());
+}
+
+TEST_F(PyroSolverTest, CachedFrameRunsNoStep)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    for (int frame = 1; frame <= 20; ++frame) {
+        (void)solvedAt(node, frame, 0.2);
+    }
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    EXPECT_EQ(20u, pyro->getSolvedFrameCount());
+    EXPECT_EQ(20u, pyro->getSimCache().ramFrameCount());
+
+    (void)solvedAt(node, 10., 0.2);
+    EXPECT_EQ(20u, pyro->getSolvedFrameCount());
+}
+
+TEST_F(PyroSolverTest, EditResetsTheSimulation)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    (void)solvedAt(node, 5., 0.2);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+    ASSERT_EQ(5u, pyro->getSolvedFrameCount());
+
+    setDouble(node, kPyroSolverParamTimeScale, 0.5);
+    (void)solvedAt(node, 5., 0.2);
+    EXPECT_EQ(10u, pyro->getSolvedFrameCount());
+
+    pyro->resetSimulation();
+    (void)solvedAt(node, 3., 0.2);
+    EXPECT_EQ(13u, pyro->getSolvedFrameCount());
+}
+
+TEST_F(PyroSolverTest, LimitMaximumSizeClipsTheActiveRegion)
+{
+    NodePtr source = sphereVolume(1., 0.05);
+    ASSERT_TRUE(source != NULL);
+    NodePtr open = solverOn(source, 0.05);
+    NodePtr clipped = solverOn(source, 0.05);
+    ASSERT_TRUE(open != NULL);
+    ASSERT_TRUE(clipped != NULL);
+    setBool(clipped, kPyroSolverParamLimitMaximumSize, true);
+    setDouble(clipped, kPyroSolverParamSize, 0.8, 0);
+
+    const double tile = 0.05 * kSparseTileDim;
+    const DensityMoments wide = solvedAt(open, 1., 0.05);
+    const DensityMoments narrow = solvedAt(clipped, 1., 0.05);
+    EXPECT_GT(wide.maxAbsX, 0.9);
+    EXPECT_GT(narrow.mass, 0.);
+    EXPECT_LE(narrow.maxAbsX, 0.4 + tile);
+}
+
+TEST_F(PyroSolverTest, MinimalGpuKeepsNoCacheAndMatchesDense)
+{
+    NodePtr source = sphereVolume(0.5, 0.2);
+    ASSERT_TRUE(source != NULL);
+    NodePtr minimal = solverOn(source, 0.2, ePyroSimulationMinimalGpu);
+    NodePtr dense = solverOn(source, 0.2, ePyroSimulationDense);
+    ASSERT_TRUE(minimal != NULL);
+    ASSERT_TRUE(dense != NULL);
+
+    DensityMoments a;
+    for (int frame = 1; frame <= 20; ++frame) {
+        a = solvedAt(minimal, frame, 0.2);
+    }
+    const std::shared_ptr<PyroSolver> pyro = solver(minimal);
+    EXPECT_EQ(20u, pyro->getSolvedFrameCount());
+    EXPECT_EQ(0u, pyro->getSimCache().ramFrameCount());
+
+    const DensityMoments b = solvedAt(dense, 20., 0.2);
+    EXPECT_GT(b.mass, 0.);
+    EXPECT_NEAR(a.mass, b.mass, 1e-3 * b.mass);
+    EXPECT_NEAR(a.meanY, b.meanY, 1e-3);
+}
+
+TEST_F(PyroSolverTest, ModeKnobsAreDisabledNotHidden)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2, ePyroSimulationMinimalGpu);
+    ASSERT_TRUE(node != NULL);
+    const char* minimalOff[] = { kPyroSolverParamUseGpu, kPyroSolverParamCflCondition, kPyroSolverParamCacheSimulation,
+                                 kPyroSolverParamCacheMemory, kPyroSolverParamLimitMaximumSize, kPyroSolverParamPadding };
+    for (const char* name : minimalOff) {
+        KnobIPtr knob = node->getKnobByName(name);
+        ASSERT_TRUE(knob != NULL) << name;
+        EXPECT_FALSE(knob->isEnabled(0)) << name;
+        EXPECT_FALSE(knob->getIsSecret()) << name;
+    }
+    setChoice(node, kPyroSolverParamSimulationType, (int)ePyroSimulationSparse);
+    for (const char* name : minimalOff) {
+        EXPECT_TRUE(node->getKnobByName(name)->isEnabled(0)) << name;
+    }
+}

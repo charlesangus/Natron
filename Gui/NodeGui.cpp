@@ -425,6 +425,7 @@ NodeGui::NodeGui(QGraphicsItem* parent)
     , _settingsPanel(NULL)
     , _mainInstancePanel(NULL)
     , _panelCreated(false)
+    , _floatPanelOnBuild(false)
     , _currentColorMutex()
     , _currentColor()
     , _hasUserColor(false)
@@ -820,6 +821,17 @@ NodeGui::ensurePanelCreated(bool minimized, bool hideUnmodified)
 } // NodeGui::ensurePanelCreated
 
 void
+NodeGui::ensurePanelCreatedFloating()
+{
+    if (_panelCreated) {
+        return;
+    }
+    _floatPanelOnBuild = true;
+    ensurePanelCreated();
+    _floatPanelOnBuild = false;
+}
+
+void
 NodeGui::buildPanel(bool reselect)
 {
     _panelCreated = true;
@@ -845,6 +857,9 @@ NodeGui::buildPanel(bool reselect)
     initializeKnobs();
     beginEditKnobs();
     connectSettingsPanel();
+    if (_settingsPanel && _floatPanelOnBuild && !_settingsPanel->isFloating()) {
+        _settingsPanel->openFloating();
+    }
     if (_settingsPanel && !_settingsPanel->isClosed() && _graph) {
         NodeCreationStageLog::Scope dockStage("panelDock");
         gui->addVisibleDockablePanel(_settingsPanel);
@@ -1069,6 +1084,16 @@ NodeGui::createPanel(QVBoxLayout* container,
     }
 
     return panel;
+}
+
+int
+NodeGui::getDefaultWidth() const
+{
+    int w, h;
+
+    getInitialSize(&w, &h);
+
+    return w;
 }
 
 void

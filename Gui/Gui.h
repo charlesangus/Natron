@@ -398,6 +398,24 @@ public:
 
     QVBoxLayout* getPropertiesLayout() const;
     PropertiesBinWrapper* getPropertiesBin() const;
+
+    enum PropertiesPaneStateEnum {
+        eShown,
+        eHiddenTab,
+        eNotInLayout
+    };
+
+    // eHiddenTab: the pane sits in a tab widget but another tab is in front of it.
+    // eNotInLayout: the pane is in no tab widget (closed or never placed).
+    PropertiesPaneStateEnum getPropertiesPaneState() const;
+
+    // Makes the Properties tab current in its tab widget and raises the window holding it when floating.
+    void revealPropertiesPane();
+
+    // Shows the panel in a floating window, raising it; a panel that already floats stays floating.
+    // A window that is not already showing is placed beside anchorGlobalPos (the cursor when null),
+    // right of it when that fits on the screen holding it, left otherwise, and kept on that screen.
+    void showPanelFloating(DockablePanel* panel, const QPoint& anchorGlobalPos = QPoint(), bool forcePlacement = false, const QRect& avoidGlobalRect = QRect());
     const RegisteredTabs & getRegisteredTabs() const;
 
     void updateLastSequenceOpenedPath(const QString & path);

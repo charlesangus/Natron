@@ -35,6 +35,9 @@ Measures whether ncnn can replace ONNX Runtime (ORT) for every E16 - AI Tools mo
 
 - 2026-12-05 — Spike result (VM run cloud-gpu-20261205T172815Z): ncnn usable for 4 of 13 models (denoise-nind, both rawdenoise fp32-only, upscale-bsrgan-x4). NAFNet converts wrong; SAM/SegNext encoders (5D/6D reshape), SAM/SegNext decoders (eq/where/arange), RealPLKSR (5D tile), SEA-RAFT (pnnx segfault on Loop) don't convert; BSRGAN x2 OOM at 49 GB. ncnn CPU 1.5–3.7× slower than ORT CPU; ncnn Vulkan fp32 6–16× faster; OpenVINO CPU 1.1–3× faster than ORT on all 13 at ≤4e-5. Recommendation sent: OpenVINO yes.
 
+- 2026-12-05 — OpenVINO: yes (user). OpenVINO is the CPU engine, ncnn Vulkan the GPU engine; M773 - OpenVINO CPU Backend goes ahead.
+- 2026-12-05 — The 9 models ncnn can't run correctly get re-exports planned now, before M774 - Remove ONNX Runtime (user); filed to the inbox.
+
 ## Phase 770.1: Convert
 
 - [x] M770.P1.T1 — Write the ncnn conversion script
@@ -51,7 +54,7 @@ Measures whether ncnn can replace ONNX Runtime (ORT) for every E16 - AI Tools mo
   - verify: running it on one small model (`denoise-nind`) prints a table with all four engines and a non-zero ORT-vs-ORT self-check error of 0.
   - size: M
 
-- [ ] M770.P2.T2 — Run the bench and write the report
+- [x] M770.P2.T2 — Run the bench and write the report
   - files: this milestone's `## Decisions` (summary), report markdown under `build/ai-spike/` (not committed)
   - approach: run P2.T1 on the dev host; on the GPU host too if the user offers it (one sitting, one command). Summarise: models that failed to convert (op names), models whose ncnn parity exceeds the tolerance the existing node tests use, ncnn CPU vs ORT CPU vs OpenVINO CPU ratios, ncnn Vulkan speed-up. Send the report to the user with SendUserFile and set `Needs: response` for the OpenVINO decision and any non-converting model.
   - verify: the report covers all 13 manifest models and names a recommendation for OpenVINO yes/no; the user's answer is recorded in `## Decisions`.

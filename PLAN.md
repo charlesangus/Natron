@@ -219,7 +219,7 @@ future core work has solid ground to build on.
 | M461 | MoonRay DeepFrame Over Arras | done | M255, M286 | natron-executor-5 | E8 | F24 | | [M461-moonray-deepframe-over-arras.md](PLAN/MILESTONES/M461-moonray-deepframe-over-arras.md) |
 | M258 | MoonRay Deep Output | doing | M255, M286, M460, M461 | natron-executor-5 | E8 | F24 | | [M258-moonray-deep-output.md](PLAN/MILESTONES/M258-moonray-deep-output.md) |
 | M769 | MoonRay Volume Deep Depth Fix | todo | M258 |  | E8 | F24 | | [M769-moonray-volume-deep-depth-fix.md](PLAN/MILESTONES/M769-moonray-volume-deep-depth-fix.md) |
-| M770 | Inference Engine Spike | doing | - | natron-executor-3 | E16 |  | response | [M770-inference-engine-spike.md](PLAN/MILESTONES/M770-inference-engine-spike.md) |
+| M770 | Inference Engine Spike | doing | - | natron-executor-3 | E16 |  |  | [M770-inference-engine-spike.md](PLAN/MILESTONES/M770-inference-engine-spike.md) |
 | M771 | Inference Backend Interface | doing | - | natron-executor-3 | E16 |  |  | [M771-inference-backend-interface.md](PLAN/MILESTONES/M771-inference-backend-interface.md) |
 | M772 | ncnn Inference Backend | todo | M770, M771 |  | E16 | F49 |  | [M772-ncnn-inference-backend.md](PLAN/MILESTONES/M772-ncnn-inference-backend.md) |
 | M773 | OpenVINO CPU Backend | todo | M770, M772 |  | E16 | F49 |  | [M773-openvino-cpu-backend.md](PLAN/MILESTONES/M773-openvino-cpu-backend.md) |
@@ -932,7 +932,6 @@ future core work has solid ground to build on.
 
 # Open questions
 
-- M770 - Inference Engine Spike: (1) add the OpenVINO CPU backend (M773 - OpenVINO CPU Backend), yes/no? (2) the 9 models ncnn can't run correctly (SAM/SegNext, RealPLKSR, BSRGAN x2, SEA-RAFT, NAFNet): OpenVINO-only on CPU, or plan re-exports to get them onto ncnn Vulkan? Report: build/ai-spike/M770-report.md.
 - **M654 - Centred Node Icons (natron-executor-6, 2026-12-04):** approve the reworked node menus (24 px icons, tight text gap, intentionally off-centre icons restored; screenshot sent in chat)?
 
 - **M478 - Cinema And Vintage Lens Prescriptions blocked (natron-executor-6, 2026-12-04):** the patent candidate research must be re-run from a host with full internet access (patent full text was unreachable); user said hold. Phase 1 (biconic/toroidal surfaces, patent metadata, parser fix) is built and green on milestone/m478-cinema-and-vintage-lens-prescriptions, not yet in a PR.

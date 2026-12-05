@@ -30,6 +30,7 @@
 
 #include <array>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
@@ -136,6 +137,14 @@ public:
     explicit GeoPrimitive(NodePtr node);
 
     virtual ~GeoPrimitive();
+
+    /**
+     * @brief One scale-only handle at the origin, its boxes on the size knobs of the current type:
+     * a card's width and height on X and Y, a grid's on X and Z, a cube's three sizes, a sphere's
+     * radius on every axis, and a cylinder's radius on X and Z and its height on Y.
+     **/
+    virtual bool getGeoNodeHandles(double time,
+                                   std::vector<GeoNodeHandle>* handles) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

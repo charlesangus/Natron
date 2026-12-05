@@ -317,3 +317,30 @@ asserts the tree's Qt has a working OpenSSL backend.
 `InferenceSession::setFailureInjectorForTesting()` makes chosen runs fail with a given ORT message.
 With it, the tests drive the out-of-memory and error paths without a device that actually fails.
 The timing-sensitive abort test is in the serial suite `AiAbortTiming`.
+
+## ncnn conversion and bench
+
+`tools/ai/convert-ncnn-models.py` converts the manifest's packages from ONNX to ncnn with a pinned pnnx,
+and `tools/ai/bench-inference.py` compares ORT CPU, ncnn CPU, ncnn Vulkan (fp16 on and off) and
+OpenVINO CPU for parity and speed. Neither touches the app; they run in a throwaway venv:
+
+    python3 -m venv --without-pip venv    # or plain `python3 -m venv venv` where ensurepip exists
+    pip --python venv/bin/python install pnnx==20261020 ncnn==1.0.20261020 onnxruntime==1.32.0 \
+        openvino==2026.5.0 onnx==1.23.2 numpy pillow
+    venv/bin/python -I tools/ai/convert-ncnn-models.py --out build/ai-spike/ncnn \
+        --cache-dir build/ai-spike/cache [--models denoise-nind,...] \
+        [--fragment-out ncnn-manifest-fragment.json --release-base-url <url>]
+    venv/bin/python -I tools/ai/bench-inference.py --converted build/ai-spike/ncnn \
+        [--models ...] [--reps 3] [--skip-vulkan]
+
+The converter checks the downloaded pnnx executable's sha256 against the pin at the top of the script,
+downloads each package into a fresh directory and checks its sha256, and unpacks it with `zipfile`
+only. It writes `packages/<package>.ncnn.dtmodel`, the loose `.ncnn.param`/`.ncnn.bin` files,
+`src/` (the original models the bench reads) and `convert-report.json`, which lists per file the
+shapes it traced, the unsupported ops or the pnnx log tail when it failed. Re-running with the same
+pins gives byte-identical files. Weights stay fp32 unless `--weights-fp16` is given.
+
+The bench writes `bench-report.json` and `bench-report.md`. A Vulkan device that is software
+(llvmpipe) gets one run of each file's first case, flagged `sw`; with no device the Vulkan cells read `unavailable`.
+Reps and the large SAM variants are trimmed so a full run fits in about half an hour on a 4-core
+host; `--no-trim` lifts the trim.

@@ -45,3 +45,7 @@ A native **EdgeSmear** node, part of the edge-extend family (`PLAN/DECISIONS/202
   - size: M
 
 **Verification gate:** remote `release --tests` green, including `NativeEdgeSmear*` and `NativeGolden`; GPU parity on RADV; the GUI check passes remotely; screenshots approved; an AppImage for UAT.
+
+## Decisions
+
+- 2026-12-05 — **UV fill uses EdgePush's current fill, not a pyramid (PM).** M238 replaced the pyramid with an exact nearest-seed transform plus a seam blur that widens with distance; EdgeSmear runs that same fill over the identity coordinates (x, y), giving a source-coordinate field that is exact at the edge and smooth further out, then resamples the source (EdgePush colour fill for non-solid landings) with STMap's filter. Reuses EdgeFillKit::nearestSeeds, nearestseed.slang and the compensated seam-blur sums.

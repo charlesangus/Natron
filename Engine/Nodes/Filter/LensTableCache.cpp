@@ -86,6 +86,20 @@ namespace LensTrace {
             key->append(s);
         }
 
+        // The lobes' angle and their facing the centre act at lookup only, so one bake serves every
+        // value of them.
+        LensTableParams
+        bakeParams(const LensTableParams& p)
+        {
+            LensTableParams baked = p;
+            baked.terms.lobeAngle = 0.;
+            baked.terms.lobesFaceCenter = false;
+            baked.phaseSlopes = p.spotMeshes && (p.phaseSlopes || p.terms.phase.active());
+            baked.terms.phase = Optics::PupilPhase();
+
+            return baked;
+        }
+
         // Every value of the prescription and the parameters the trace reads, byte for byte, so two
         // keys match only when the tables would.
         std::string tableKey(const Optics::Prescription& lens,
@@ -126,13 +140,19 @@ namespace LensTrace {
             append(&key, p.useAspheric);
             append(&key, (int)p.quality);
             append(&key, p.spotMeshes);
+            if (p.frontFootprint) {
+                append(&key, p.frontFootprint);
+            }
             append(&key, p.fieldGrid);
             if (!p.terms.neutral()) {
                 const Optics::PupilTerms& t = p.terms;
                 for (double v : { t.impression, t.impressionPower, t.coma, t.astigmatism, t.fieldCurvature, t.zonalRipple, t.rippleRings, t.lobes, t.lobeCount,
-                                  t.lobePower, t.lobeAngle, t.lobesFaceCenter ? 1. : 0., t.caGreenMagenta, t.caRedBlue }) {
+                                  t.lobePower, t.caGreenMagenta, t.caRedBlue }) {
                     append(&key, v);
                 }
+            }
+            if (p.phaseSlopes) {
+                append(&key, p.phaseSlopes);
             }
 
             return key;
@@ -249,10 +269,11 @@ namespace LensTrace {
     std::shared_ptr<const LensTable>
     LensTableCache::get(const Optics::Prescription& lens,
                         const Optics::GlassCatalogue& catalogue,
-                        const LensTableParams& p,
+                        const LensTableParams& requested,
                         std::string* error,
                         const std::function<bool()>& cancelled)
     {
+        const LensTableParams p = bakeParams(requested);
         const std::string key = tableKey(lens, catalogue, p);
 
         for (;;) {
@@ -341,7 +362,7 @@ namespace LensTrace {
                     *error = buildError;
                 }
 
-                return table;
+                return LensTable::withLookupTerms(table, requested.terms);
             }
 
             std::unique_lock<std::mutex> lock(slot->mutex);
@@ -362,7 +383,7 @@ namespace LensTrace {
                 *error = slot->error;
             }
 
-            return slot->table;
+            return LensTable::withLookupTerms(slot->table, requested.terms);
         }
     } // LensTableCache::get
 
@@ -371,7 +392,7 @@ namespace LensTrace {
                          const Optics::GlassCatalogue& catalogue,
                          const LensTableParams& p) const
     {
-        const std::string key = tableKey(lens, catalogue, p);
+        const std::string key = tableKey(lens, catalogue, bakeParams(p));
         std::shared_ptr<Slot> slot;
         {
             std::lock_guard<std::mutex> lock(_s->mutex);
@@ -383,7 +404,7 @@ namespace LensTrace {
         }
         std::lock_guard<std::mutex> lock(slot->mutex);
 
-        return slot->finished ? slot->table : nullptr;
+        return slot->finished ? LensTable::withLookupTerms(slot->table, p.terms) : nullptr;
     }
 
     std::shared_ptr<const LensTable>

@@ -360,7 +360,7 @@ StagedImageEffect::renderGpu(const GpuRenderArgs& args)
     // has none and withdraws the error an earlier CPU frame posted.
     postStageError(std::nullopt);
     if (kind == OpKind::Passes) {
-        return recordPassesGpu(*this, resolveGpuPlan(query), args, opPasses(query.time, query.view, query.mappedScale));
+        return recordPassesGpu(*this, resolveGpuPlan(query), args, opPassesAfterContinuation(query.time, query.view, query.mappedScale, args.continuationState));
     }
     if (kind == OpKind::Resample) {
         if (!opResamplesOnGpu()) {

@@ -27,17 +27,20 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
 
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Optics/Glass.h"
+#include "Engine/Optics/LensDatabase.h"
 #include "Engine/Optics/Paraxial.h"
 #include "Engine/Optics/Prescription.h"
 #include "Engine/Optics/ZemaxParser.h"
 
 using namespace Natron::Optics;
+using Natron::LensTrace::KernelLookup;
 using Natron::LensTrace::LensTable;
 using Natron::LensTrace::LensTableParams;
 using Natron::LensTrace::LensTableQuality;
@@ -94,16 +97,32 @@ draft()
     return p;
 }
 
+LensTableParams
+tripletParams()
+{
+    LensTableParams p = draft();
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+
+    return p;
+}
+
+// A bake takes seconds in a debug build, so the cases that read the plain triplet share one.
+std::shared_ptr<const LensTable>
+tripletTable()
+{
+    static const std::shared_ptr<const LensTable> table = build(load(kTriplet), tripletParams());
+
+    return table;
+}
+
 } // namespace
 
 TEST(LensTable, RotationallySymmetricLensKeepsTheRadialTable)
 {
     const Prescription lens = load(kTriplet);
     EXPECT_FALSE(LensTable::anamorphic(lens));
-    LensTableParams p = draft();
-    p.fNumber = 4.;
-    p.fieldRadiusMm = 12.;
-    std::shared_ptr<const LensTable> table = build(lens, p);
+    std::shared_ptr<const LensTable> table = tripletTable();
     ASSERT_TRUE(table != nullptr);
     EXPECT_FALSE(table->fieldGrid());
     EXPECT_EQ(table->squeeze(), 1.);
@@ -111,7 +130,7 @@ TEST(LensTable, RotationallySymmetricLensKeepsTheRadialTable)
 
 // The 2D grid has nodes at these radii in its own frames, so it must reproduce the radial table
 // there, including off the x axis, where the entry is traced along a turned field direction.
-TEST(LensTable, FieldGridMatchesTheRadialTableAtMatchingRadii)
+TEST(LensTableFieldGrid, FieldGridMatchesTheRadialTableAtMatchingRadii)
 {
     const Prescription lens = load(kTriplet);
     LensTableParams p = draft();
@@ -148,7 +167,7 @@ TEST(LensTable, FieldGridMatchesTheRadialTableAtMatchingRadii)
     }
 }
 
-TEST(LensTable, AnamorphicFixtureSqueezesTwice)
+TEST(LensTableFieldGrid, AnamorphicFixtureSqueezesTwice)
 {
     const Prescription lens = load(kAnamorphic);
     EXPECT_TRUE(LensTable::anamorphic(lens));
@@ -176,12 +195,13 @@ TEST(LensTable, AnamorphicFixtureSqueezesTwice)
     EXPECT_NEAR(yExtent / xExtent, 2., 0.06);
 }
 
-TEST(LensTable, MirroredLookupsMirrorTheKernel)
+TEST(LensTableFieldGrid, MirroredLookupsMirrorTheKernel)
 {
     const Prescription lens = load(kAnamorphic);
     LensTableParams p = draft();
     p.fNumber = 8.;
     p.fieldRadiusMm = 4.;
+    p.frontFootprint = true;
     std::shared_ptr<const LensTable> table = build(lens, p);
     ASSERT_TRUE(table != nullptr);
 
@@ -200,6 +220,21 @@ TEST(LensTable, MirroredLookupsMirrorTheKernel)
             EXPECT_DOUBLE_EQ(m.a[3], k.a[3]);
             EXPECT_DOUBLE_EQ(m.shift, k.shift);
             EXPECT_DOUBLE_EQ(m.energy, k.energy);
+            ASSERT_EQ(m.footprint.size(), k.footprint.size());
+            ASSERT_FALSE(k.footprint.empty());
+            const int n = table->meshSize();
+            for (int j = 0; j < n; ++j) {
+                for (int i = 0; i < n; ++i) {
+                    const size_t from = 2 * ((size_t)j * n + i);
+                    const size_t to = 2 * ((size_t)(n - 1 - j) * n + i);
+                    if (std::isfinite(k.footprint[from])) {
+                        EXPECT_FLOAT_EQ(m.footprint[to], k.footprint[from]);
+                        EXPECT_FLOAT_EQ(m.footprint[to + 1], -k.footprint[from + 1]);
+                    } else {
+                        EXPECT_FALSE(std::isfinite(m.footprint[to]));
+                    }
+                }
+            }
             for (int i = 0; i < 4; ++i) {
                 EXPECT_DOUBLE_EQ(r.a[i], k.a[i]);
             }
@@ -207,20 +242,6 @@ TEST(LensTable, MirroredLookupsMirrorTheKernel)
         }
     }
 }
-
-namespace {
-
-LensTableParams
-tripletParams()
-{
-    LensTableParams p = draft();
-    p.fNumber = 4.;
-    p.fieldRadiusMm = 12.;
-
-    return p;
-}
-
-} // namespace
 
 TEST(LensTable, NeutralPupilTermsBakeTheSameTable)
 {
@@ -232,7 +253,7 @@ TEST(LensTable, NeutralPupilTermsBakeTheSameTable)
     q.terms.lobeCount = 6.;
     q.terms.lobePower = 2.;
     q.terms.lobeAngle = 1.;
-    std::shared_ptr<const LensTable> a = build(lens, p);
+    std::shared_ptr<const LensTable> a = tripletTable();
     std::shared_ptr<const LensTable> b = build(lens, q);
     ASSERT_TRUE(a != nullptr);
     ASSERT_TRUE(b != nullptr);
@@ -265,7 +286,7 @@ TEST(LensTable, FieldCurvatureShiftsTheOffAxisSpotOnly)
     const LensTableParams p = tripletParams();
     LensTableParams q = p;
     q.terms.fieldCurvature = 0.05;
-    std::shared_ptr<const LensTable> a = build(lens, p);
+    std::shared_ptr<const LensTable> a = tripletTable();
     std::shared_ptr<const LensTable> b = build(lens, q);
     ASSERT_TRUE(a != nullptr);
     ASSERT_TRUE(b != nullptr);
@@ -287,7 +308,7 @@ TEST(LensTable, ColourOffsetsBuildPerChannelTables)
 {
     const Prescription lens = load(kTriplet);
     LensTableParams p = tripletParams();
-    std::shared_ptr<const LensTable> plain = build(lens, p);
+    std::shared_ptr<const LensTable> plain = tripletTable();
     ASSERT_TRUE(plain != nullptr);
     EXPECT_FALSE(plain->chromatic());
     p.terms.caGreenMagenta = 0.05;
@@ -336,4 +357,481 @@ TEST(LensTable, ZonalRippleRingProfileFlipsAcrossFocus)
     ASSERT_GT(fn, 0.);
     ASSERT_GT(bn, 0.);
     EXPECT_TRUE(dot / std::sqrt(fn * bn) < -0.3) << dot / std::sqrt(fn * bn);
+}
+
+// A stop point's ray crosses the front element inside it, the footprint of an off-axis bundle
+// moves off the element's centre, and a table built without it keeps none.
+TEST(LensTable, FrontFootprintStaysOnTheElementAndMovesOffAxis)
+{
+    const Prescription lens = load(kTriplet);
+    LensTableParams p = draft();
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+    std::shared_ptr<const LensTable> plain = tripletTable();
+    ASSERT_TRUE(plain != nullptr);
+    TracedKernel none;
+    plain->kernel(1., 1., 1, &none);
+    EXPECT_TRUE(none.footprint.empty());
+
+    p.frontFootprint = true;
+    std::shared_ptr<const LensTable> table = build(lens, p);
+    ASSERT_TRUE(table != nullptr);
+
+    TracedKernel onAxis, corner;
+    table->kernel(1., 0., 1, &onAxis);
+    table->kernel(1., 1., 1, &corner);
+    ASSERT_TRUE(onAxis.valid && corner.valid);
+    const int n = table->meshSize();
+    ASSERT_EQ(onAxis.footprint.size(), (size_t)2 * n * n);
+    ASSERT_EQ(corner.footprint.size(), (size_t)2 * n * n);
+
+    const auto centre = [n](const TracedKernel& k, double* cx, double* cy) {
+        double sx = 0., sy = 0.;
+        int count = 0;
+        for (int v = 0; v < n * n; ++v) {
+            const double x = -1. + 2. * (v % n) / (n - 1);
+            const double y = -1. + 2. * (v / n) / (n - 1);
+            if (x * x + y * y <= 0.25 && std::isfinite(k.footprint[2 * v])) {
+                sx += k.footprint[2 * v];
+                sy += k.footprint[2 * v + 1];
+                ++count;
+            }
+        }
+        *cx = sx / std::max(count, 1);
+        *cy = sy / std::max(count, 1);
+    };
+    double ox, oy, cx, cy;
+    centre(onAxis, &ox, &oy);
+    centre(corner, &cx, &cy);
+    EXPECT_NEAR(ox, 0., 0.05);
+    EXPECT_NEAR(oy, 0., 0.05);
+    EXPECT_GT(std::hypot(cx, cy), std::hypot(ox, oy));
+
+    // The footprint varies across the stop (the stop's rim is wider than its centre on the element),
+    // and a stop point's ray crosses the element no farther out than its semi-diameter unless another
+    // element cuts it.
+    for (const TracedKernel* k : { &onAxis, &corner }) {
+        int inside = 0;
+        double widest = 0.;
+        for (int v = 0; v < n * n; ++v) {
+            const double x = -1. + 2. * (v % n) / (n - 1);
+            const double y = -1. + 2. * (v / n) / (n - 1);
+            if (x * x + y * y > 1. || !std::isfinite(k->footprint[2 * v])) {
+                continue;
+            }
+            ++inside;
+            widest = std::max(widest, std::hypot((double)k->footprint[2 * v], (double)k->footprint[2 * v + 1]));
+        }
+        EXPECT_GT(inside, n);
+        EXPECT_GT(widest, 0.05);
+        EXPECT_LT(widest, 4.);
+    }
+}
+
+namespace {
+
+std::shared_ptr<const std::vector<float>>
+rampImage(int n)
+{
+    std::shared_ptr<std::vector<float>> v = std::make_shared<std::vector<float>>((size_t)n * n);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            (*v)[(size_t)y * n + x] = (float)x / (float)(n - 1);
+        }
+    }
+
+    return v;
+}
+
+std::shared_ptr<const std::vector<float>>
+constantImage(int n,
+              float value)
+{
+    return std::make_shared<std::vector<float>>((size_t)n * n, value);
+}
+
+LensTableParams
+phaseParams(const std::shared_ptr<const std::vector<float>>& image,
+            double strength)
+{
+    LensTableParams p = draft();
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+    p.terms.phase.strength = strength;
+    p.terms.phase.setImage(image, 256, 256, 77);
+
+    return p;
+}
+
+std::unique_ptr<Natron::LensTrace::KernelLookup>
+lookupAt(const LensTable& table,
+         double u,
+         double rho,
+         double angle)
+{
+    std::unique_ptr<Natron::LensTrace::KernelLookup> out(new Natron::LensTrace::KernelLookup());
+    table.lookupAtAngle(u, rho, 1, angle, out.get());
+
+    return out;
+}
+
+} // namespace
+
+TEST(LensTable, FlatPupilPhaseMapBakesTheTableOfNoPhase)
+{
+    const Prescription lens = load(kTriplet);
+    std::shared_ptr<const LensTable> a = tripletTable();
+    ASSERT_TRUE(a != nullptr);
+    for (float level : { 0.2f, 0.5f, 0.9f }) {
+        std::shared_ptr<const LensTable> b = build(lens, phaseParams(constantImage(256, level), 0.4));
+        ASSERT_TRUE(b != nullptr);
+        EXPECT_FALSE(b->params().terms.phase.active());
+        for (double u : { -3., -0.5, 0.5 }) {
+            for (double rho : { 0., 0.6, 1. }) {
+                const auto x = lookupAt(*a, u, rho, 0.3);
+                const auto y = lookupAt(*b, u, rho, 0.3);
+                ASSERT_EQ(x->useMesh, y->useMesh);
+                EXPECT_FALSE(y->useSlope);
+                ASSERT_EQ(x->meshSize, y->meshSize);
+                EXPECT_TRUE(std::memcmp(x->mesh, y->mesh, sizeof(float) * 2 * x->meshSize * x->meshSize) == 0);
+            }
+        }
+    }
+}
+
+TEST(LensTable, PupilPhaseMeanIsTakenOverTheStopDisc)
+{
+    const int n = 101;
+    std::shared_ptr<std::vector<float>> image = std::make_shared<std::vector<float>>((size_t)n * n, 0.9f);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const double px = 2. * x / (n - 1) - 1., py = 2. * y / (n - 1) - 1.;
+            if (px * px + py * py > 1.05 * 1.05) {
+                (*image)[(size_t)y * n + x] = 0.f;
+            }
+        }
+    }
+    Natron::Optics::PupilPhase phase;
+    phase.strength = 0.3;
+    phase.setImage(image, n, n, 3);
+    EXPECT_NEAR(phase.mean, 0.9, 1e-6);
+    EXPECT_NEAR(phase.deltaZ(0., 0.), 0., 1e-6);
+
+    // At twice the size the stop reads only the middle of the image.
+    std::shared_ptr<std::vector<float>> framed = std::make_shared<std::vector<float>>((size_t)n * n, 1.f);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const double px = 2. * x / (n - 1) - 1., py = 2. * y / (n - 1) - 1.;
+            if (std::max(std::fabs(px), std::fabs(py)) < 0.6) {
+                (*framed)[(size_t)y * n + x] = 0.2f;
+            }
+        }
+    }
+    Natron::Optics::PupilPhase half;
+    half.strength = 0.3;
+    half.size = 2.;
+    half.setImage(framed, n, n, 4);
+    EXPECT_NEAR(half.mean, 0.2, 1e-6);
+
+    // A wide image fits by its width and holds its top and bottom rows past them: the stop's disc
+    // reads a left half of 0 and a right half of 1.
+    const int w = 64, h = 16;
+    std::shared_ptr<std::vector<float>> wide = std::make_shared<std::vector<float>>((size_t)w * h, 0.f);
+    for (int y = 0; y < h; ++y) {
+        for (int x = w / 2; x < w; ++x) {
+            (*wide)[(size_t)y * w + x] = 1.f;
+        }
+    }
+    Natron::Optics::PupilPhase held;
+    held.strength = 0.3;
+    held.setImage(wide, w, h, 5);
+    EXPECT_NEAR(held.mean, 0.5, 1e-3);
+    EXPECT_NEAR(held.sample(-0.9, 0.9), 0., 1e-9);
+    EXPECT_NEAR(held.sample(0.9, -0.9), 1., 1e-9);
+}
+
+// The landing is linear in the sensor travel, so a left-to-right ramp moves the vertices of the left
+// and right of the stop opposite ways, by an amount that scales with the strength, and leaves the
+// chief ray's vertex where the chief ray lands.
+TEST(LensTable, PupilPhaseRampMovesTheMeshLinearlyWithStrength)
+{
+    const Prescription lens = load(kTriplet);
+    std::shared_ptr<const LensTable> base = tripletTable();
+    std::shared_ptr<const LensTable> one = build(lens, phaseParams(rampImage(256), 0.2));
+    std::shared_ptr<const LensTable> two = build(lens, phaseParams(rampImage(256), 0.4));
+    ASSERT_TRUE(base != nullptr);
+    ASSERT_TRUE(one != nullptr);
+    ASSERT_TRUE(two != nullptr);
+    for (double angle : { 0., 0.7 }) {
+        const auto b = lookupAt(*base, 0.5, 0.5, angle);
+        const auto p1 = lookupAt(*one, 0.5, 0.5, angle);
+        const auto p2 = lookupAt(*two, 0.5, 0.5, angle);
+        ASSERT_TRUE(b->useMesh && p1->useMesh && p2->useMesh);
+        const int n = b->meshSize;
+        const int mid = n / 2;
+        double centre = 0., left = 0., right = 0., biggest = 0.;
+        for (int k = 0; k < 2; ++k) {
+            const size_t i = 2 * ((size_t)mid * n + mid) + k;
+            centre += std::fabs(p1->mesh[i] - b->mesh[i]);
+        }
+        for (int j = 0; j < n; ++j) {
+            for (int i = 0; i < n; ++i) {
+                const size_t v = 2 * ((size_t)j * n + i);
+                if (!std::isfinite(b->mesh[v]) || !std::isfinite(p1->mesh[v]) || !std::isfinite(p2->mesh[v])) {
+                    continue;
+                }
+                const double d1 = std::hypot(p1->mesh[v] - b->mesh[v], p1->mesh[v + 1] - b->mesh[v + 1]);
+                const double d2 = std::hypot(p2->mesh[v] - b->mesh[v], p2->mesh[v + 1] - b->mesh[v + 1]);
+                EXPECT_NEAR(d2, 2. * d1, 1e-4 * std::max(1., d2));
+                biggest = std::max(biggest, d1);
+                if ((j == mid) && (i == 0)) {
+                    left = d1;
+                }
+                if ((j == mid) && (i == n - 1)) {
+                    right = d1;
+                }
+            }
+        }
+        EXPECT_LT(centre, 1e-5);
+        EXPECT_GT(biggest, 1e-6);
+        EXPECT_GT(left + right, 1e-6);
+    }
+}
+
+namespace {
+
+// The Double-Gauss's Draft table, lobes of count m at angle on the sensor, mm at the iris edge.
+LensTableParams
+lobedParams(double lobes,
+            int m,
+            double angle)
+{
+    LensTableParams p = draft();
+    p.focalLengthMm = 50.;
+    p.fNumber = 2.;
+    p.focusDistanceMm = 5000.;
+    p.fieldRadiusMm = 20.;
+    p.terms.lobes = lobes;
+    p.terms.lobeCount = m;
+    p.terms.lobePower = 3.;
+    p.terms.lobeAngle = angle;
+
+    return p;
+}
+
+Prescription
+doubleGauss()
+{
+    Prescription lens;
+    std::string error;
+    EXPECT_TRUE(LensDatabase::shared().prescription("Classic Designs/dgauss50", &lens, &error)) << error;
+
+    return lens;
+}
+
+// The root mean square of a's mesh less b's over the vertices both have.
+double
+meshRms(const KernelLookup& a,
+        const KernelLookup& b)
+{
+    double sum = 0.;
+    int n = 0;
+    for (int i = 0; i < 2 * a.meshSize * a.meshSize; ++i) {
+        if (std::isnan(a.mesh[i]) || std::isnan(b.mesh[i])) {
+            continue;
+        }
+        sum += (a.mesh[i] - b.mesh[i]) * (a.mesh[i] - b.mesh[i]);
+        ++n;
+    }
+
+    return n > 0 ? std::sqrt(sum / n) : 0.;
+}
+
+// The Double-Gauss's radial table of lobedParams(lobes, m, 0), baked once for the cases that share
+// it: lobeAngle and lobesFaceCenter act at lookup only, so withLookupTerms() gives every other
+// angle without another bake of seconds.
+std::shared_ptr<const LensTable>
+doubleGaussTable(double lobes,
+                 int m)
+{
+    static std::vector<std::pair<std::pair<double, int>, std::shared_ptr<const LensTable>>> baked;
+    const std::pair<double, int> key(lobes, m);
+    for (const auto& entry : baked) {
+        if (entry.first == key) {
+            return entry.second;
+        }
+    }
+    const std::shared_ptr<const LensTable> table = build(doubleGauss(), lobedParams(lobes, m, 0.));
+    baked.push_back(std::make_pair(key, table));
+
+    return table;
+}
+
+// Lobes of 0 bake the same table whatever their count.
+std::shared_ptr<const LensTable>
+doubleGaussPlain()
+{
+    return doubleGaussTable(0., 3);
+}
+
+} // namespace
+
+// A lookup mixes the lobes from tables baked at two angles; it has to give the spot a table traced
+// with the lobes at the lookup's own angle has, up to the lobes' small second-order part.
+TEST(LensTable, CompositeLobesMatchATableTracedAtTheirAngle)
+{
+    const Prescription lens = doubleGauss();
+    const double rho = 0.6;
+    for (int m : { 3, 4 }) {
+        const double angle = 0.4, field = 1.;
+        std::string error;
+        const std::shared_ptr<const LensTable> mixed = LensTable::withLookupTerms(doubleGaussTable(0.05, m), lobedParams(0.05, m, angle).terms);
+        const std::shared_ptr<const LensTable> plain = doubleGaussPlain();
+        // The radial lookups place the lobes in the field direction's frame.
+        const std::shared_ptr<const LensTable> lone = LensTable::buildTraced(lens, catalogue(), lobedParams(0.05, m, angle - field), &error);
+        const std::shared_ptr<const LensTable> atZero = LensTable::buildTraced(lens, catalogue(), lobedParams(0.05, m, 0.), &error);
+        ASSERT_TRUE(mixed != nullptr && plain != nullptr && lone != nullptr && atZero != nullptr) << error;
+        ASSERT_TRUE(mixed->lobePattern(0) != nullptr && mixed->lobePattern(1) != nullptr);
+        EXPECT_TRUE(lone->lobePattern(0) == nullptr);
+
+        std::unique_ptr<KernelLookup> a(new KernelLookup()), b(new KernelLookup()), c(new KernelLookup());
+        for (double u : { -0.5, 0.5 }) {
+            mixed->lookupAtAngle(u, rho, 1, field, a.get());
+            lone->lookupAtAngle(u, rho, 1, field, b.get());
+            plain->lookupAtAngle(u, rho, 1, field, c.get());
+            ASSERT_TRUE(a->useMesh && b->useMesh && c->useMesh);
+            const double lobed = meshRms(*b, *c);
+            EXPECT_GT(lobed, 1e-3) << m << " lobes, u " << u << ": the lobes move the spot";
+            EXPECT_LT(meshRms(*a, *b), 0.05 * lobed) << m << " lobes, u " << u;
+
+            // Where the lobes sit at the baked angle 0 in the field direction's frame the mix is that
+            // table.
+            mixed->lookupAtAngle(u, rho, 1, angle, a.get());
+            atZero->lookupAtAngle(u, rho, 1, angle, b.get());
+            EXPECT_LT(meshRms(*a, *b), 1e-6) << m << " lobes, u " << u;
+        }
+    }
+}
+
+// The 2D grid's entries each hold the lobes in their own frame, so a lookup between them adds each
+// entry's lobes before turning it into the lookup's frame; the lobes then agree with the radial
+// table's, which needs no turn, in every quadrant, mirrored or not.
+TEST(LensTableGridLobes, GridLobesMatchTheRadialTablesInEveryQuadrant)
+{
+    const Prescription lens = doubleGauss();
+    const double pi = 3.14159265358979323846;
+    LensTableParams gridParams = lobedParams(0.05, 3, 0.3);
+    gridParams.fieldGrid = true;
+    LensTableParams plainGridParams = lobedParams(0., 3, 0.);
+    plainGridParams.fieldGrid = true;
+    const std::shared_ptr<const LensTable> radial = LensTable::withLookupTerms(doubleGaussTable(0.05, 3), lobedParams(0.05, 3, 0.3).terms);
+    const std::shared_ptr<const LensTable> radialPlain = doubleGaussPlain();
+    const std::shared_ptr<const LensTable> grid = build(lens, gridParams);
+    const std::shared_ptr<const LensTable> gridPlain = build(lens, plainGridParams);
+    ASSERT_TRUE(radial != nullptr && radialPlain != nullptr && grid != nullptr && gridPlain != nullptr);
+    ASSERT_TRUE(grid->fieldGrid());
+
+    std::unique_ptr<KernelLookup> g(new KernelLookup()), g0(new KernelLookup()), r(new KernelLookup()), r0(new KernelLookup());
+    for (double u : { -0.5, 0.5 }) {
+        for (double degrees : { 10., 25., 40., 70., 130., 200., 250., 300. }) {
+            const double angle = degrees * pi / 180., rho = 0.63;
+            grid->lookup(u, rho * std::cos(angle), rho * std::sin(angle), 1, g.get());
+            gridPlain->lookup(u, rho * std::cos(angle), rho * std::sin(angle), 1, g0.get());
+            radial->lookupAtAngle(u, rho, 1, angle, r.get());
+            radialPlain->lookupAtAngle(u, rho, 1, angle, r0.get());
+            ASSERT_TRUE(g->useMesh && g0->useMesh && r->useMesh && r0->useMesh);
+            double apart = 0., lobed = 0.;
+            int n = 0;
+            for (int i = 0; i < 2 * g->meshSize * g->meshSize; ++i) {
+                if (std::isnan(g->mesh[i]) || std::isnan(g0->mesh[i]) || std::isnan(r->mesh[i]) || std::isnan(r0->mesh[i])) {
+                    continue;
+                }
+                const double gridLobes = g->mesh[i] - g0->mesh[i], radialLobes = r->mesh[i] - r0->mesh[i];
+                apart += (gridLobes - radialLobes) * (gridLobes - radialLobes);
+                lobed += radialLobes * radialLobes;
+                ++n;
+            }
+            ASSERT_GT(n, 0);
+            EXPECT_GT(std::sqrt(lobed / n), 1e-3);
+            EXPECT_LT(std::sqrt(apart / lobed), 0.08) << "u " << u << " at " << degrees << " degrees";
+        }
+    }
+}
+
+// Lobes Face Center blends the patterns in their m-fold phase, so a lookup's lobes do not jump at any
+// field angle; the earlier shortest turn did, where it wrapped.
+TEST(LensTable, FacingLobesAreContinuousAcrossTheFieldAngle)
+{
+    LensTableParams p = lobedParams(0.05, 3, 0.);
+    p.terms.lobesFaceCenter = true;
+    const std::shared_ptr<const LensTable> table = LensTable::withLookupTerms(doubleGaussTable(0.05, 3), p.terms);
+    ASSERT_TRUE(table != nullptr);
+    std::unique_ptr<KernelLookup> a(new KernelLookup()), b(new KernelLookup());
+    const double rho = 0.5, eps = 1e-4;
+    const double pi = 3.14159265358979323846;
+    for (double seam : { 0., 2. * pi / 3., -2. * pi / 3. }) {
+        table->lookupAtAngle(-0.5, rho, 1, seam - eps, a.get());
+        table->lookupAtAngle(-0.5, rho, 1, seam + eps, b.get());
+        const double jump = meshRms(*a, *b);
+        table->lookupAtAngle(-0.5, rho, 1, seam + 0.2, b.get());
+        const double scale = meshRms(*a, *b);
+        EXPECT_GT(scale, 1e-3);
+        EXPECT_LT(jump, 0.05 * scale) << "field angle " << seam;
+    }
+}
+
+// A lookup moves each vertex by the image's sensor travel at its stop point times its ray's slope;
+// tracing every ray to the moved sensor plane has to land them in the same places, over the stop's
+// disc, where the kernel's light is. The ramp is smooth, so nothing but the bake's interpolation sets
+// them apart.
+TEST(LensTable, PupilPhaseMovesTheMeshAsATraceToTheMovedSensorDoes)
+{
+    const Prescription lens = doubleGauss();
+    LensTableParams plain = lobedParams(0., 3, 0.);
+    LensTableParams phased = plain;
+    phased.terms.phase.strength = 0.2;
+    phased.terms.phase.setImage(rampImage(256), 256, 256, 9);
+    std::string error;
+    const std::shared_ptr<const LensTable> base = doubleGaussPlain();
+    const std::shared_ptr<const LensTable> moved = build(lens, phased);
+    const std::shared_ptr<const LensTable> traced = LensTable::buildTraced(lens, catalogue(), phased, &error, true);
+    ASSERT_TRUE(base != nullptr && moved != nullptr && traced != nullptr) << error;
+
+    std::unique_ptr<KernelLookup> b(new KernelLookup()), m(new KernelLookup()), t(new KernelLookup());
+    for (double u : { -0.5, 0.5 }) {
+        for (double rho : { 0., 0.3, 0.6, 0.95 }) {
+            base->lookupAtAngle(u, rho, 1, 0., b.get());
+            moved->lookupAtAngle(u, rho, 1, 0., m.get());
+            traced->lookupAtAngle(u, rho, 1, 0., t.get());
+            ASSERT_TRUE(b->useMesh && m->useMesh && t->useMesh);
+            ASSERT_TRUE(m->useSlope);
+            EXPECT_FALSE(t->useSlope);
+            ASSERT_EQ(b->meshSize, t->meshSize);
+            const int n = b->meshSize;
+            double largest = 0., worst = 0., apart = 0., travel = 0.;
+            int count = 0;
+            for (int j = 0; j < n; ++j) {
+                for (int i = 0; i < n; ++i) {
+                    const double x = -1. + 2. * i / (n - 1), y = -1. + 2. * j / (n - 1);
+                    const size_t v = 2 * ((size_t)j * n + i);
+                    if ((x * x + y * y > 1.) || std::isnan(b->mesh[v]) || std::isnan(m->mesh[v]) || std::isnan(t->mesh[v])) {
+                        continue;
+                    }
+                    ++count;
+                    for (int k = 0; k < 2; ++k) {
+                        const double byTrace = t->mesh[v + k] - b->mesh[v + k];
+                        const double d = (m->mesh[v + k] - b->mesh[v + k]) - byTrace;
+                        largest = std::max(largest, std::fabs(byTrace));
+                        worst = std::max(worst, std::fabs(d));
+                        apart += d * d;
+                        travel += byTrace * byTrace;
+                    }
+                }
+            }
+            ASSERT_GT(count, 100);
+            EXPECT_GT(largest, 0.1) << "u " << u << ", rho " << rho;
+            EXPECT_LT(std::sqrt(apart / travel), 0.01) << "u " << u << ", rho " << rho;
+            EXPECT_LT(worst, 0.025 * largest) << "u " << u << ", rho " << rho;
+        }
+    }
 }

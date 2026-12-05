@@ -2623,6 +2623,8 @@ public:
         // Run once, on the thread about to render the effect, after every request is rendered and before the render
         // action; may be null. A status other than eStatusOK fails the render.
         std::function<StatusEnum()> continuation;
+        // Host state the probe hands its GPU path, which reads it from GpuRenderArgs::continuationState; may be null.
+        std::shared_ptr<const void> state;
     };
 
     /**
@@ -2656,6 +2658,11 @@ public:
      * @brief Whether getRenderContinuation() may return true for some frame. GPU placement keeps such an effect on the
      * CPU unless supportsRenderContinuationOnGpu() says otherwise, since the answer depends on pixels placement cannot
      * read.
+     *
+     * This, supportsRenderContinuationOnGpu() and renderContinuationReadsInput() take no time: placement and the
+     * scheduler ask them for a task at any time and view, so they follow the graph (which inputs are connected) and
+     * never parameter values. A probe whose parameters at its time need nothing from it still runs, and says so in what
+     * it returns.
      **/
     virtual bool offersRenderContinuation() const WARN_UNUSED_RETURN
     {
@@ -2664,13 +2671,26 @@ public:
 
     /**
      * @brief Whether the effect's GPU path renders after its render continuation: GPU placement then puts it in a region
-     * holding none of the tasks it depends on, the scheduler probes it on the CPU before the region runs, and renderGpu() reads
-     * the outputs the probe requested from GpuRenderArgs::continuationInputs. The probe still reads its inputs on the
-     * CPU, so an input rendered on the GPU is downloaded for it.
+     * holding none of the tasks its probe reads (renderContinuationReadsInput()), the scheduler probes it on the CPU
+     * before the region runs, and renderGpu() reads the outputs the probe requested from
+     * GpuRenderArgs::continuationInputs and the probe's RenderContinuation::state from
+     * GpuRenderArgs::continuationState. The probe still reads its inputs on the CPU, so an input rendered on the GPU is
+     * downloaded for it.
      **/
     virtual bool supportsRenderContinuationOnGpu() const WARN_UNUSED_RETURN
     {
         return false;
+    }
+
+    /**
+     * @brief Whether the probe of getRenderContinuation() reads input inputNb. GPU placement keeps the task feeding an
+     * input the probe reads out of the effect's region, and may fuse the others into it; a probe that pulls an input
+     * it declares unread fails its frame when that input renders in its region. An input the GPU path does not need
+     * either should also be unread by NativeEffectBase::readsGpuInput(), so that the region does not upload it.
+     **/
+    virtual bool renderContinuationReadsInput(int /*inputNb*/) const WARN_UNUSED_RETURN
+    {
+        return true;
     }
 
     /**
@@ -2685,7 +2705,8 @@ public:
     /**
      * @brief Marks, for its lifetime, the render of node at time/view under contextKey the calling thread runs as one whose render
      * continuation the scheduler already ran, so that renderRoI() does not probe it again, and the renders it pulls
-     * as belonging to an extension depth levels deep.
+     * as belonging to an extension depth levels deep. state is the RenderContinuation::state the probe returned, which
+     * the render reads with renderContinuationState().
      **/
     class RenderContinuationHandledScope {
     public:
@@ -2693,7 +2714,8 @@ public:
                                        double time,
                                        ViewIdx view,
                                        U64 contextKey,
-                                       int depth);
+                                       int depth,
+                                       std::shared_ptr<const void> state = std::shared_ptr<const void>());
         ~RenderContinuationHandledScope();
 
         RenderContinuationHandledScope(const RenderContinuationHandledScope&) = delete;
@@ -2704,12 +2726,61 @@ public:
                               ViewIdx view,
                               U64 contextKey);
 
+        // The depth the calling thread's renders run at.
+        static int currentDepth();
+
     private:
         const Node* _previousNode;
         double _previousTime;
         ViewIdx _previousView;
         U64 _previousContextKey;
         int _previousDepth;
+        std::shared_ptr<const void> _previousState;
+    };
+
+    /**
+     * @brief The RenderContinuation::state the probe returned for the render of this effect at time/view the calling
+     * thread runs, so that its CPU render uses what the probe read rather than reading it again; null when the probe
+     * returned none or did not run.
+     **/
+    std::shared_ptr<const void> renderContinuationState(double time,
+                                                        ViewIdx view) const WARN_UNUSED_RETURN;
+
+    struct RenderContinuationGuardedOutput {
+        const Node* node = 0;
+        double time = 0.;
+        ViewIdx view;
+        U64 contextKey = 0;
+    };
+
+    /**
+     * @brief Refuses, for its lifetime, every pull on the calling thread of one of outputs, which a region renders only
+     * after the probe running under the scope: the pull fails without rendering, and refusedNode() names the first
+     * node refused. Threads the probe starts are not covered.
+     **/
+    class RenderContinuationProbeGuardScope {
+    public:
+        explicit RenderContinuationProbeGuardScope(std::vector<RenderContinuationGuardedOutput> outputs);
+        ~RenderContinuationProbeGuardScope();
+
+        RenderContinuationProbeGuardScope(const RenderContinuationProbeGuardScope&) = delete;
+        RenderContinuationProbeGuardScope& operator=(const RenderContinuationProbeGuardScope&) = delete;
+
+        const Node* refusedNode() const WARN_UNUSED_RETURN
+        {
+            return _refused;
+        }
+
+        // Whether a guard on the calling thread refuses the output, which it then records as refused.
+        static bool refuses(const Node* node,
+                            double time,
+                            ViewIdx view,
+                            U64 contextKey);
+
+    private:
+        std::vector<RenderContinuationGuardedOutput> _outputs;
+        const Node* _refused;
+        RenderContinuationProbeGuardScope* _previous;
     };
 
     /**
@@ -2742,18 +2813,26 @@ public:
     /**
      * @brief Runs the render continuation of this effect at time/view over roi on the calling thread: the probe, each
      * request pulled in turn, then the continuation. For when probesRenderContinuationInline(), under a
-     * RenderContinuationHoldScope naming this effect.
+     * RenderContinuationHoldScope naming this effect. state receives the probe's RenderContinuation::state.
      **/
     RenderRoIRetCode runRenderContinuationInline(double time,
                                                  ViewIdx view,
                                                  unsigned int mipmapLevel,
-                                                 const RectI& roi);
+                                                 const RectI& roi,
+                                                 std::shared_ptr<const void>* state);
 
     /**
      * @brief Sets the error a probe asking for an extension deeper than kMaxRenderContinuationDepth leaves on this
      * effect.
      **/
     void failRenderContinuationTooDeep();
+
+    /**
+     * @brief Sets the error a probe that pulled nodeName, which its region renders after the probe, leaves on this
+     * effect: an input the probe declares unread when directInput, a node further upstream otherwise.
+     **/
+    void failRenderContinuationUndeclaredRead(const std::string& nodeName,
+                                              bool directInput);
 
     /**
      * @brief Override to initialize the overlay interact. It is called only on the

@@ -2190,6 +2190,10 @@ private:
         args->contextInputs.clear();
         args->timedInputs.clear();
         args->continuationInputs.clear();
+        args->continuationState.reset();
+        if (_report && (_continuationMember >= 0) && (_position[member.task] == _continuationMember)) {
+            args->continuationState = _report->continuationState;
+        }
         for (std::size_t k = 0; k < member.inputSlots.size(); ++k) {
             if (((int)k >= member.nInputs) && (member.inputSlotInput[k] == kGpuContinuationInputNb)) {
                 const std::size_t c = args->continuationInputs.size();
@@ -4368,12 +4372,14 @@ runGpuRegion(const FrameRenderContextPtr& context,
             const int continuationMember = report->continuationMember;
             std::vector<RenderScheduler::ContinuationInput> continuationInputs;
             continuationInputs.swap(report->continuationInputs);
+            std::shared_ptr<const void> continuationState = std::move(report->continuationState);
             std::vector<char> ranOnDevice;
             ranOnDevice.swap(report->memberRanOnDevice);
             *report = RenderScheduler::RegionReport();
             report->recordTransfers = recordTransfers;
             report->continuationMember = continuationMember;
             report->continuationInputs.swap(continuationInputs);
+            report->continuationState = std::move(continuationState);
             report->memberRanOnDevice.swap(ranOnDevice);
             RegionRun::FailureKind kind;
             int rows = 0;

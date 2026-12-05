@@ -236,6 +236,27 @@ ApertureKnobs::create(KnobHolder* holder,
         k._imageWhite = b.number(image, "ImageWhite", "Image White", tr("Image values above this count as 1."), kPositive, defaults.imageWhite);
     }
 
+    if (options.iris) {
+        const Builder plain(holder, std::string(), std::string());
+        const KnobGroupPtr iris = b.group(page, "Iris", "Iris", tr("A circular iris inside the glass's rim, which can be closed down and softened."), false);
+        const Range size = { 0., 1., 0., 1. };
+        k._irisSize = plain.number(iris, "irisSize", "Iris Size", tr("The iris's radius as a fraction of the glass's: 1 leaves the glass's own rim, and below 1 a smooth circular iris closes in."),
+                                   size, defaults.irisSize);
+        k._irisSoftness = plain.number(iris, "irisSoftness", "Iris Softness", tr("Fades transmission inward from the iris's edge, as a fraction of its radius. 0 keeps the edge sharp."),
+                                       kDensity, defaults.irisSoftness);
+    }
+
+    if (options.map) {
+        const KnobGroupPtr map = b.group(page, "Map", "Map", tr("How the aperture map sits in the iris."), false);
+        k._mapFit = b.number(map, "MapFit", "Map Fit",
+                             tr("How large the map is. At 1 the map's square just contains the iris circle; a map that is not square is fitted by its longer side and centred."),
+                             kPositive, defaults.imageFit);
+        if (!options.rotation && options.mapRotation) {
+            const Range range = { -kUnbounded, kUnbounded, 0., 360. };
+            k._mapRotation = b.number(map, "Rotation", "Rotation", tr("The map's rotation, in degrees."), range, defaults.imageRotation);
+        }
+    }
+
     return k;
 } // ApertureKnobs::create
 
@@ -279,6 +300,12 @@ ApertureKnobs::params(const KnobReader& reader) const
     p.imageSizeY = read(reader, _imageSize, p.imageSizeY, 1);
     p.imageBlack = read(reader, _imageBlack, p.imageBlack);
     p.imageWhite = read(reader, _imageWhite, p.imageWhite);
+
+    p.irisSize = read(reader, _irisSize, p.irisSize);
+    p.irisSoftness = read(reader, _irisSoftness, p.irisSoftness);
+    p.imageFit = read(reader, _mapFit, p.imageFit);
+    p.imageRotation = read(reader, _mapRotation, p.imageRotation);
+    p.imageFitLongerSide = !_mapFit.expired();
 
     return p;
 } // ApertureKnobs::params

@@ -347,6 +347,10 @@ struct GpuRenderArgs {
 
     // One per output the render continuation requested, in the order of its requests.
     std::vector<GpuContinuationInput> continuationInputs;
+
+    // The host state the render continuation's probe returned (EffectInstance::RenderContinuation::state); null for
+    // none.
+    std::shared_ptr<const void> continuationState;
     GpuImageView output;
     gpu::GpuRecordContext& context;
 
@@ -367,6 +371,7 @@ struct GpuRenderArgs {
         , contextInputs()
         , timedInputs()
         , continuationInputs()
+        , continuationState()
         , output()
         , context(ctx)
         , recordScope(&ctx)

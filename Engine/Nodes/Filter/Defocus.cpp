@@ -70,6 +70,8 @@ constexpr InputSpec kDefocusInputs[] = {
     InputSpec { .label = "Source" },
     InputSpec { .label = "Mask", .role = InputRole::Mask, .optional = true },
     InputSpec { .label = "Kernel", .role = InputRole::Aux, .optional = true },
+    InputSpec { .label = "Aperture", .role = InputRole::Aux, .optional = true },
+    InputSpec { .label = "FrontFilter", .role = InputRole::Aux, .optional = true },
 };
 
 constexpr NodeSpec kDefocusNodeSpec = {
@@ -642,6 +644,10 @@ Defocus::getInputHint(int inputNb) const
         return tr("The mask the defocused result is mixed with the source through.").toStdString();
     case kDefocusInputKernel:
         return tr("The Kernel: with the Image kernel type, the bokeh's shape, its Kernel Channel over its region of definition.").toStdString();
+    case kDefocusInputAperture:
+        return tr("The Aperture: an image whose red, green and blue are the light the aperture passes, fitted into the iris by its Aperture Map Fit and turned with the Rotation.").toStdString();
+    case kDefocusInputFrontFilter:
+        return tr("The Front Filter: with the Image front filter shape, a filter, dirt or a matte box in front of the lens, its transmission over its region of definition.").toStdString();
     }
 
     return std::string();
@@ -709,7 +715,7 @@ Defocus::initializeKnobs()
     KnobDoublePtr rotationKnob = AppManager::createKnob<KnobDouble>(this, tr("Rotation"));
     rotationKnob->setName(kDefocusParamRotation);
     rotationKnob->setValueRole(eValueRoleRotate);
-    rotationKnob->setHintToolTip(tr("Blades kernel only: the aperture's rotation in degrees, counter-clockwise. At 0 a corner points up."));
+    rotationKnob->setHintToolTip(tr("Turns the iris blades and the Aperture map together, in degrees, counter-clockwise. At 0 a corner points up."));
     rotationKnob->setDisplayMinimum(-180.);
     rotationKnob->setDisplayMaximum(180.);
     rotationKnob->setDefaultValue(0.);
@@ -745,6 +751,9 @@ Defocus::initializeKnobs()
     apertureOptions.shape = false;
     apertureOptions.parallax = false;
     apertureOptions.image = false;
+    apertureOptions.iris = true;
+    apertureOptions.map = true;
+    apertureOptions.mapRotation = false;
     _apertureKnobs = Optics::ApertureKnobs::create(this, page, "aperture", "Aperture", apertureOptions);
 
     _tracedLensKnobs.create(this, page, _apertureKnobs);
@@ -777,6 +786,7 @@ Defocus::initializeKnobs()
 
     _bokehKnobs.addLensKnobs(this, page);
     _creativeKnobs.addKnobs(this, page);
+    _frontFilterKnobs.addKnobs(this, page);
 
     KnobDoublePtr thresholdKnob = AppManager::createKnob<KnobDouble>(this, tr("Highlight Threshold"));
     thresholdKnob->setName(kDefocusParamHighlightThreshold);
@@ -970,6 +980,13 @@ Defocus::getParams(double time,
     _bokehKnobs.readTexture(reader, &params.shape);
     params.shape.aperture = _apertureKnobs.params(reader);
     params.lens = _bokehKnobs.readLens(reader);
+    // The map passes each channel its own light, so each channel gets kernels of its own.
+    params.apertureMap = (params.shape.shape != BokehShape::Image) && (bool)getInput(kDefocusInputAperture);
+    if (params.apertureMap) {
+        params.lens.perChannel = true;
+        params.lens.otherGroup = true;
+        params.shape.aperture.imageRotation = params.shape.rotation;
+    }
     params.highlight.threshold = (float)std::max(0., reader.value(_highlightThreshold));
     params.highlight.gain = (float)std::max(1., reader.value(_highlightGain));
     params.highlight.gamma = (float)std::max(0.1, reader.value(_highlightGamma));
@@ -984,14 +1001,8 @@ Defocus::getParams(double time,
         params.inFront = (reader.value(_focusSide) == kFocusSideInFront);
         params.cocAtInfinity = params.size / clampedKnob(reader.value(_relativeDefocus), 0.01, 100., 1.);
     }
-    if (!sizeFromLens && !traced) {
-        return params;
-    }
-
     const double focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
-    const double fStop = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
     const double filmBack = clampedKnob(reader.value(_filmBackWidth), 0.1, 1000., 36.);
-    const double focusDistance = reader.value(_focusDistance);
     double imageWidth = 0.;
     double imageHeight = 0.;
     double pixelAspect = 1.;
@@ -1003,6 +1014,17 @@ Defocus::getParams(double time,
         imageWidth = (double)format.width() * ((par > 0.) ? par : 1.);
         imageHeight = (double)format.height();
     }
+    const FrontFilterValues frontFilter = _frontFilterKnobs.read(reader);
+    const bool frontFilterConnected = (bool)getInput(kDefocusInputFrontFilter);
+    const double cornerSlope = FrontFilterKnobs::thinLensCornerSlope(focalLength, filmBack, (imageWidth > 0.) ? std::hypot(1., imageHeight / imageWidth) : 1.);
+    if (!sizeFromLens && !traced) {
+        params.frontFilterImage = FrontFilterKnobs::apply(frontFilter, frontFilterConnected, cornerSlope, &params.shape, &params.lens, &params.traced);
+
+        return params;
+    }
+
+    const double fStop = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
+    const double focusDistance = reader.value(_focusDistance);
     if (sizeFromLens) {
         DepthOfFieldParams lensParams = lensDepthOfFieldParams(focalLength, fStop, filmBack, focusDistance, imageWidth, kMaxSize);
         if (reader.value(_focusMethod) == kFocusMethodFilmbackOffset) {
@@ -1026,9 +1048,11 @@ Defocus::getParams(double time,
         params.traced.table.fieldCoverage = coverage;
         params.traced.stages.coverage = coverage;
         params.lens.perCell = true;
-        params.lens.perChannel = table.colour;
+        params.lens.perChannel = table.colour || params.apertureMap;
+        params.lens.otherGroup = params.apertureMap;
         params.lens.cellSize = (table.quality == LensTrace::LensTableQuality::Draft) ? kLensCellSize : kLensFineCellSize;
     }
+    params.frontFilterImage = FrontFilterKnobs::apply(frontFilter, frontFilterConnected, cornerSlope, &params.shape, &params.lens, &params.traced);
 
     return params;
 }
@@ -1298,7 +1322,7 @@ Defocus::fitsGpu(const DefocusParams& params,
                  const LensTrace::LensTable* table)
 {
 #ifdef NATRON_HAVE_GPU
-    if ((params.shape.shape == BokehShape::Image) || (params.traced.enabled && !table)) {
+    if (params.traced.enabled && !table) {
         return false;
     }
     for (const Pass& pass : passes.passes) {
@@ -1323,10 +1347,12 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
                          const PassContext& context,
                          const RectI& format,
                          const std::shared_ptr<BokehRunCache>& cache,
-                         const std::shared_ptr<const LensTrace::LensTable>& table)
+                         const std::shared_ptr<const LensTrace::LensTable>& table,
+                         const DefocusKernelImage* kernelImage)
 {
 #ifdef NATRON_HAVE_GPU
-    if ((params.shape.shape == BokehShape::Image) || (params.traced.enabled && (!table || !cache))) {
+    const bool image = (params.shape.shape == BokehShape::Image);
+    if ((image && !kernelImage) || (params.traced.enabled && (!table || !cache))) {
         return eStatusFailed;
     }
     if (!params.lens.isActive()) {
@@ -1336,7 +1362,10 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
         if (BokehKernel::isIdentityRadius(rx, ry)) {
             return eStatusFailed;
         }
-        const BokehKernel kernel = BokehKernel::gatherKernel(params.shape, rx, ry);
+        const BokehKernel kernel = image ? BokehKernel::fromImage(kernelImage->values.data(), kernelImage->width, kernelImage->height, rx, ry) : BokehKernel::gatherKernel(params.shape, rx, ry);
+        if (kernel.isIdentity()) {
+            return eStatusFailed;
+        }
         if ((kernel.haloX() > kGpuMaxHalo) || (kernel.haloY() > kGpuMaxHalo)) {
             return eStatusFailed;
         }
@@ -1353,6 +1382,9 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
         return recordDefocusGpu(io, params, packed, nullptr);
     }
 
+    if (image && !cache) {
+        return eStatusFailed;
+    }
     // The lens aberrations: the runs of each group's kernel in each cell of the output.
     const OfxPointD rs = context.scale.toOfxPointD();
     const LensAberration lens(params.lens, format, context.pixelAspectRatio, rs.x, rs.y);
@@ -1406,6 +1438,7 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
     const uint64_t mapWords = traced ? 3 : 1;
     LensRunTally tally(((uint64_t)lensRunTableWords(kernels) * count + mapWords * ((uint64_t)io.output.width() + (uint64_t)io.output.height())) * sizeof(uint32_t), limit);
     const BokehShapeParams shape = params.shape;
+    const uint64_t imageHash = image ? BokehRunCache::imageHash(kernelImage->values.data(), kernelImage->width, kernelImage->height) : 0;
     parallelForOnGlobalPool((int)count, appPTR->getNCPUsAvailableForEffect(), [&](int k) {
         if (tally.over()) {
             return;
@@ -1423,9 +1456,10 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
             if (kernels.runs[k]) {
                 kernels.centres[k] = lensCellCentre(*kernels.runs[k], capX, capY);
             }
+        } else if (image) {
+            kernels.runs[k] = cache->imageRuns(kernelImage->values.data(), kernelImage->width, kernelImage->height, imageHash, r.first, r.second, lens.clip(i, j));
         } else {
-            BokehShapeParams clipped = shape;
-            clipped.clip = lens.clip(i, j);
+            const BokehShapeParams clipped = lens.cellShape(shape, i, j, group);
             kernels.runs[k] = cache ? cache->runs(clipped, r.first, r.second) : std::make_shared<const std::vector<BokehRun>>(BokehKernel::gatherKernel(clipped, r.first, r.second).runs());
         }
         tally.add(0, kernels.runs[k]);
@@ -1468,6 +1502,7 @@ Defocus::recordPassesGpu(const PassGpuIO& io,
     Q_UNUSED(format);
     Q_UNUSED(cache);
     Q_UNUSED(table);
+    Q_UNUSED(kernelImage);
 
     return eStatusFailed;
 #endif
@@ -1483,6 +1518,18 @@ std::string
 Defocus::kernelEmptyMessage()
 {
     return tr("The Kernel Channel of the Kernel input is empty or black: the Image kernel leaves the image unchanged.").toStdString();
+}
+
+std::string
+Defocus::apertureBlocksAllMessage()
+{
+    return tr("The aperture blocks all light: the image is passed through.").toStdString();
+}
+
+std::string
+Defocus::frontFilterBlocksAllMessage()
+{
+    return tr("The front filter blocks all light: the image is passed through.").toStdString();
 }
 
 bool
@@ -1550,20 +1597,83 @@ Defocus::opPasses(double time,
             format = metadata ? metadata->getOutputFormat() : RectI();
         }
         const std::shared_ptr<BokehRunCache> cache = _runCache;
-        PassGpuRecorder defocus;
-        if (defocuses) {
-            defocus = [params, context, format, cache, table](const PassGpuIO& io) -> StatusEnum {
-                return recordPassesGpu(io, params, context, format, cache, table);
+        if (!readsSideInputs(params, (bool)getInput(kDefocusInputKernel))) {
+            PassGpuRecorder defocus;
+            if (defocuses) {
+                defocus = [params, context, format, cache, table](const PassGpuIO& io) -> StatusEnum {
+                    return recordPassesGpu(io, params, context, format, cache, table);
+                };
+            }
+            const TracedLensSettings traced = params.traced;
+            list.gpu = [traced, stages, geometry, defocus](const PassGpuIO& io) -> StatusEnum {
+                return recordWithTracedStagesGpu(io, traced, stages, geometry, defocus);
+            };
+        } else {
+            // The side inputs come from the probe, never from getImage(), which a recording must not call.
+            list.gpu = [params, context, format, cache, geometry, defocuses](const PassGpuIO& io) -> StatusEnum {
+                const std::shared_ptr<const DefocusSideInputs> inputs = std::static_pointer_cast<const DefocusSideInputs>(io.continuationState);
+                if (!inputs || inputs->cancelled || inputs->noneNeeded || inputs->passThrough) {
+                    return eStatusFailed;
+                }
+                DefocusParams read = params;
+                applySideInputs(*inputs, read.frontFilterImage, &read.shape, &read.traced);
+                const std::shared_ptr<const LensTrace::LensTable> table = inputs->table;
+                if ((read.traced.enabled && !table) || ((read.shape.shape == BokehShape::Image) && !inputs->kernelImage)) {
+                    return eStatusFailed;
+                }
+                const std::shared_ptr<const LensTrace::LensStages>& stages = inputs->stages;
+                PassGpuRecorder defocus;
+                if (defocuses) {
+                    defocus = [read, context, format, cache, table, inputs](const PassGpuIO& stageIo) -> StatusEnum {
+                        return recordPassesGpu(stageIo, read, context, format, cache, table, inputs->kernelImage.get());
+                    };
+                }
+
+                return recordWithTracedStagesGpu(io, read.traced, stages, geometry, defocus);
             };
         }
-        const TracedLensSettings traced = params.traced;
-        list.gpu = [traced, stages, geometry, defocus](const PassGpuIO& io) -> StatusEnum {
-            return recordWithTracedStagesGpu(io, traced, stages, geometry, defocus);
-        };
     }
 #else
     Q_UNUSED(defocuses);
     Q_UNUSED(fits);
+#endif
+
+    return list;
+}
+
+PassList
+Defocus::opPassesAfterContinuation(double time,
+                                   ViewIdx view,
+                                   const RenderScale& scale,
+                                   const std::shared_ptr<const void>& continuationState) const
+{
+    const std::shared_ptr<const DefocusSideInputs> inputs = std::static_pointer_cast<const DefocusSideInputs>(continuationState);
+    if (!inputs || inputs->cancelled || inputs->noneNeeded) {
+        return opPasses(time, view, scale);
+    }
+    if (inputs->passThrough) {
+        return PassList();
+    }
+    DefocusParams params = getParams(time, view);
+    applySideInputs(*inputs, params.frontFilterImage, &params.shape, &params.traced);
+    if ((params.shape.shape != BokehShape::Image) || inputs->kernelImage) {
+        return opPasses(time, view, scale);
+    }
+    // As renderOp(): an Image kernel with nothing to spread leaves the traced lens's stages, or nothing.
+    const PassContext context = getPassContext(time, view, scale);
+    const TracedStageGeometry geometry = stageGeometry(time, view, context);
+    PassList list;
+    list.edgeMode = context.edgeMode;
+    appendTracedStagePass(&list, params.traced, inputs->stages, geometry, RectI());
+    if (list.empty()) {
+        return PassList();
+    }
+#ifdef NATRON_HAVE_GPU
+    const TracedLensSettings traced = params.traced;
+    const std::shared_ptr<const LensTrace::LensStages> stages = inputs->stages;
+    list.gpu = [traced, stages, geometry](const PassGpuIO& io) -> StatusEnum {
+        return recordWithTracedStagesGpu(io, traced, stages, geometry, PassGpuRecorder());
+    };
 #endif
 
     return list;
@@ -1575,7 +1685,7 @@ Defocus::readsGpuInput(int inputNb,
                        double /*time*/,
                        ViewIdx /*view*/) const
 {
-    return inputNb != kDefocusInputKernel;
+    return (inputNb != kDefocusInputKernel) && (inputNb != kDefocusInputAperture) && (inputNb != kDefocusInputFrontFilter);
 }
 
 GpuWeight
@@ -1621,57 +1731,64 @@ Defocus::isOpIdentity(double time,
     return opPasses(time, view, scale).empty();
 }
 
-StatusEnum
+std::shared_ptr<const BokehKernel>
 Defocus::buildKernel(const DefocusParams& params,
                      const PassContext& context,
-                     double time,
-                     ViewIdx view,
-                     const RenderScale& scale,
-                     std::shared_ptr<const BokehKernel>* kernel,
-                     bool* empty,
-                     std::shared_ptr<const DefocusKernelImage>* kernelImage)
+                     const DefocusKernelImage* image)
 {
     double rx = 0.;
     double ry = 0.;
     radii(params, context, &rx, &ry);
-    *empty = false;
 
-    if (params.shape.shape != BokehShape::Image) {
-        ShapeCache& cache = *_shapeCache;
-        const std::lock_guard<std::mutex> lock(cache.mutex);
-        const bool hit = cache.kernel && (cache.radiusX == rx) && (cache.radiusY == ry) && (cache.shape == params.shape);
-        if (!hit) {
-            cache.kernel = std::make_shared<const BokehKernel>(BokehKernel::gatherKernel(params.shape, rx, ry));
-            cache.shape = params.shape;
-            cache.radiusX = rx;
-            cache.radiusY = ry;
+    if (params.shape.shape == BokehShape::Image) {
+        if (!image) {
+            return std::make_shared<const BokehKernel>();
         }
-        *kernel = cache.kernel;
 
-        return eStatusOK;
+        return std::make_shared<const BokehKernel>(BokehKernel::fromImage(image->values.data(), image->width, image->height, rx, ry));
+    }
+    ShapeCache& cache = *_shapeCache;
+    const std::lock_guard<std::mutex> lock(cache.mutex);
+    const bool hit = cache.kernel && (cache.radiusX == rx) && (cache.radiusY == ry) && (cache.shape == params.shape);
+    if (!hit) {
+        cache.kernel = std::make_shared<const BokehKernel>(BokehKernel::gatherKernel(params.shape, rx, ry));
+        cache.shape = params.shape;
+        cache.radiusX = rx;
+        cache.radiusY = ry;
     }
 
+    return cache.kernel;
+} // Defocus::buildKernel
+
+StatusEnum
+Defocus::readKernelImage(double time,
+                         ViewIdx view,
+                         const RenderScale& scale,
+                         const std::function<bool()>& cancelled,
+                         std::shared_ptr<const DefocusKernelImage>* image,
+                         bool* empty)
+{
+    image->reset();
+    *empty = false;
     EffectInstancePtr input = getInput(kDefocusInputKernel);
     ImageLayerDesc layer;
     int channel = -1;
-    ImagePtr image;
+    ImagePtr read;
     if (input && resolveKernelChannel(time, view, &layer, &channel)) {
         RectI roi;
         // A selected layer is read as it is stored, not in the clip's colour layout.
-        image = getImage(kDefocusInputKernel, time, scale, view, NULL, &layer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roi);
-        if (image && !PassExec::isFloatImage(image)) {
+        read = getImage(kDefocusInputKernel, time, scale, view, NULL, &layer, false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roi);
+        if (read && !PassExec::isFloatImage(read)) {
             return eStatusFailed;
         }
     }
-    if (!image || (channel >= (int)image->getComponentsCount())) {
-        *kernel = std::make_shared<const BokehKernel>();
+    if (!read || (channel >= (int)read->getComponentsCount())) {
         *empty = (bool)input;
 
         return eStatusOK;
     }
     // The kernel is the input's region of definition, which getRegionsOfInterest() asked for.
-    const RectI bounds = image->getBounds();
-    RectI frame = bounds;
+    RectI frame = read->getBounds();
     RectD rodD;
     bool isProjectFormat = false;
     if (input->getRegionOfDefinition_public(input->getRenderHash(), time, scale, view, &rodD, &isProjectFormat) == eStatusOK) {
@@ -1682,29 +1799,174 @@ Defocus::buildKernel(const DefocusParams& params,
         }
     }
     if (PassExec::isEmptyRect(frame) || ((std::size_t)frame.width() * (std::size_t)frame.height() > kMaxKernelImagePixels)) {
-        *kernel = std::make_shared<const BokehKernel>();
         *empty = true;
 
         return eStatusOK;
     }
-    std::shared_ptr<DefocusKernelImage> read = std::make_shared<DefocusKernelImage>();
-    const int width = frame.width();
-    const int height = frame.height();
-    const int nComps = (int)image->getComponentsCount();
-    read->width = width;
-    read->height = height;
-    read->values.resize((std::size_t)width * height);
-    Image::ReadAccess access(image.get());
-    for (int y = 0; y < height; ++y) {
-        PassExec::readChannelRow(image.get(), &access, bounds, nComps, channel, frame.x1, frame.y1 + y, width, 0.f, &read->values[(std::size_t)y * width]);
+    std::shared_ptr<DefocusKernelImage> result = std::make_shared<DefocusKernelImage>();
+    if (!readImageChannel(read, channel, frame, &result->values, cancelled)) {
+        return eStatusOK;
     }
-    *kernel = std::make_shared<const BokehKernel>(BokehKernel::fromImage(read->values.data(), width, height, rx, ry, empty));
-    if (kernelImage) {
-        *kernelImage = read;
+    // The test fromImage() makes: nothing positive gives the single tap.
+    const bool black = std::none_of(result->values.begin(), result->values.end(), [](float v) {
+        return std::isfinite(v) && (v > 0.f);
+    });
+    if (black) {
+        *empty = true;
+
+        return eStatusOK;
+    }
+    result->width = frame.width();
+    result->height = frame.height();
+    *image = result;
+
+    return eStatusOK;
+} // Defocus::readKernelImage
+
+void
+Defocus::applySideInputs(const DefocusSideInputs& inputs,
+                         bool frontFilterImage,
+                         BokehShapeParams* shape,
+                         TracedLensSettings* traced)
+{
+    shape->mask = inputs.mask;
+    if (inputs.mask) {
+        for (int c = 0; c < 3; ++c) {
+            traced->stages.apertureTint[c] = inputs.mask->mean[c];
+        }
+    }
+    if (frontFilterImage) {
+        FrontFilterKnobs::setImage(inputs.frontFilter, shape, traced);
+    }
+}
+
+bool
+Defocus::readsSideInputs(const DefocusParams& params,
+                         bool kernelConnected)
+{
+    return params.apertureMap || params.frontFilterImage || ((params.shape.shape == BokehShape::Image) && kernelConnected);
+}
+
+StatusEnum
+Defocus::readSideInputs(double time,
+                        ViewIdx view,
+                        const RenderScale& scale,
+                        DefocusParams* params,
+                        DefocusSideInputs* inputs)
+{
+    const std::function<bool()> cancelled = [this]() {
+        return aborted();
+    };
+    inputs->scale = scale;
+    if (params->apertureMap) {
+        const StatusEnum status = readApertureMap(*this, kDefocusInputAperture, time, view, scale.toMipmapLevel(), params->shape.aperture, &_sideInputCaches.apertureMap, &inputs->mask, cancelled);
+        if (status != eStatusOK) {
+            return status;
+        }
+        if (cancelled()) {
+            inputs->cancelled = true;
+
+            return eStatusOK;
+        }
+        if (inputs->mask && inputs->mask->blocksAll()) {
+            _lensError.set(getNode(), apertureBlocksAllMessage());
+            inputs->passThrough = true;
+
+            return eStatusOK;
+        }
+    }
+    if (params->frontFilterImage) {
+        bool blocksAll = false;
+        const StatusEnum status = readFrontFilterImage(*this, kDefocusInputFrontFilter, time, view, scale.toMipmapLevel(), &_sideInputCaches.frontFilter, &inputs->frontFilter, &blocksAll, cancelled);
+        if (status != eStatusOK) {
+            return status;
+        }
+        if (cancelled()) {
+            inputs->cancelled = true;
+
+            return eStatusOK;
+        }
+        if (blocksAll && !params->traced.pupilPhase) {
+            _lensError.set(getNode(), frontFilterBlocksAllMessage());
+            inputs->passThrough = true;
+
+            return eStatusOK;
+        }
+    }
+    applySideInputs(*inputs, params->frontFilterImage, &params->shape, &params->traced);
+    if (params->traced.enabled) {
+        std::string error;
+        bool traceCancelled = false;
+        inputs->table = _tracedLensKnobs.table(this, time, view, params->traced.table, &error, &traceCancelled);
+        if (traceCancelled) {
+            inputs->cancelled = true;
+
+            return eStatusOK;
+        }
+        _lensError.set(getNode(), inputs->table ? std::string() : error);
+        if (!inputs->table) {
+            inputs->passThrough = true;
+
+            return eStatusOK;
+        }
+        inputs->stages = tracedStages(*inputs->table, params->traced);
+    } else {
+        _lensError.set(getNode(), std::string());
+    }
+    if (params->shape.shape == BokehShape::Image) {
+        const StatusEnum status = readKernelImage(time, view, scale, cancelled, &inputs->kernelImage, &inputs->kernelEmpty);
+        if (status != eStatusOK) {
+            return status;
+        }
+        if (cancelled()) {
+            inputs->cancelled = true;
+
+            return eStatusOK;
+        }
+        setKernelWarning(inputs->kernelEmpty ? kernelEmptyMessage() : std::string());
     }
 
     return eStatusOK;
-} // Defocus::buildKernel
+} // Defocus::readSideInputs
+
+bool
+Defocus::offersRenderContinuation() const
+{
+    return getInput(kDefocusInputKernel) || getInput(kDefocusInputAperture) || getInput(kDefocusInputFrontFilter);
+}
+
+bool
+Defocus::supportsRenderContinuationOnGpu() const
+{
+    return offersRenderContinuation();
+}
+
+bool
+Defocus::renderContinuationReadsInput(int inputNb) const
+{
+    return (inputNb == kDefocusInputKernel) || (inputNb == kDefocusInputAperture) || (inputNb == kDefocusInputFrontFilter);
+}
+
+bool
+Defocus::getRenderContinuation(const RenderContinuationArgs& args,
+                               RenderContinuation* continuation)
+{
+    DefocusParams params = getParams(args.time, args.view);
+    std::shared_ptr<DefocusSideInputs> inputs = std::make_shared<DefocusSideInputs>();
+    if (!readsSideInputs(params, (bool)getInput(kDefocusInputKernel))) {
+        inputs->noneNeeded = true;
+        continuation->state = inputs;
+
+        return true;
+    }
+    if (readSideInputs(args.time, args.view, RenderScale::fromMipmapLevel(args.mipmapLevel), &params, inputs.get()) != eStatusOK) {
+        // Without the state the GPU path fails, and the CPU render reports why.
+        return false;
+    }
+    continuation->state = inputs;
+
+    return true;
+}
 
 StatusEnum
 Defocus::renderOp(const RenderActionArgs& args,
@@ -1715,26 +1977,31 @@ Defocus::renderOp(const RenderActionArgs& args,
     if (full.empty()) {
         return runPassesCpu(*this, plan, args, full);
     }
-    const DefocusParams params = getParams(args.time, args.view);
+    DefocusParams params = getParams(args.time, args.view);
     const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
-    std::shared_ptr<const LensTrace::LensTable> table;
-    if (params.traced.enabled) {
-        std::string error;
-        bool cancelled = false;
-        table = _tracedLensKnobs.table(this, args.time, args.view, params.traced.table, &error, &cancelled);
-        if (cancelled) {
-            return eStatusOK;
-        }
-        _lensError.set(getNode(), table ? std::string() : error);
-        if (!table) {
-            return runPassesCpu(*this, plan, args, PassList());
+    std::shared_ptr<const DefocusSideInputs> inputs = std::static_pointer_cast<const DefocusSideInputs>(renderContinuationState(args.time, args.view));
+    if (inputs && !inputs->cancelled && !inputs->noneNeeded && (inputs->scale == args.mappedScale)) {
+        if (!inputs->passThrough) {
+            applySideInputs(*inputs, params.frontFilterImage, &params.shape, &params.traced);
         }
     } else {
-        _lensError.set(getNode(), std::string());
+        std::shared_ptr<DefocusSideInputs> read = std::make_shared<DefocusSideInputs>();
+        const StatusEnum status = readSideInputs(args.time, args.view, args.mappedScale, &params, read.get());
+        if (status != eStatusOK) {
+            return status;
+        }
+        inputs = read;
     }
+    if (inputs->cancelled) {
+        return eStatusOK;
+    }
+    if (inputs->passThrough) {
+        return runPassesCpu(*this, plan, args, PassList());
+    }
+    const std::shared_ptr<const LensTrace::LensTable> table = inputs->table;
     // The traced lens's image stages resample what the defocus computes over the window and their reach.
     const TracedStageGeometry geometry = stageGeometry(args.time, args.view, context);
-    const std::shared_ptr<const LensTrace::LensStages> stages = table ? tracedStages(*table, params.traced) : std::shared_ptr<const LensTrace::LensStages>();
+    const std::shared_ptr<const LensTrace::LensStages> stages = inputs->stages;
     int warpHaloX = 0;
     int warpHaloY = 0;
     if (stages && !stages->isIdentity()) {
@@ -1747,23 +2014,13 @@ Defocus::renderOp(const RenderActionArgs& args,
 
         return runPassesCpu(*this, plan, args, list);
     };
-    std::shared_ptr<const BokehKernel> kernel;
-    std::shared_ptr<const DefocusKernelImage> kernelImage;
-    bool empty = false;
-    // With the lens aberrations an analytic kernel is only built per group and cell.
-    if (!params.lens.isActive() || (params.shape.shape == BokehShape::Image)) {
-        const StatusEnum status = buildKernel(params, context, args.time, args.view, args.mappedScale, &kernel, &empty, &kernelImage);
-        if (status != eStatusOK) {
-            return status;
-        }
-    }
-    if (params.shape.shape == BokehShape::Image) {
-        setKernelWarning(empty ? kernelEmptyMessage() : std::string());
-        if (!kernelImage || empty) {
-            return withStages(PassList());
-        }
+    const std::shared_ptr<const DefocusKernelImage> kernelImage = inputs->kernelImage;
+    if ((params.shape.shape == BokehShape::Image) && !kernelImage) {
+        return withStages(PassList());
     }
     if (!params.lens.isActive()) {
+        // With the lens aberrations an analytic kernel is only built per group and cell.
+        const std::shared_ptr<const BokehKernel> kernel = buildKernel(params, context, kernelImage.get());
         if (!kernel || kernel->isIdentity()) {
             return withStages(PassList());
         }
@@ -1805,8 +2062,7 @@ Defocus::renderOp(const RenderActionArgs& args,
     } else {
         const BokehShapeParams shape = params.shape;
         build = [cache, shape, groupRadii, lens](int group, int i, int j, const std::function<bool()>&) -> BokehRunCache::Runs {
-            BokehShapeParams clipped = shape;
-            clipped.clip = lens.clip(i, j);
+            const BokehShapeParams clipped = lens.cellShape(shape, i, j, group);
 
             return cache->runs(clipped, groupRadii[group].first, groupRadii[group].second);
         };
@@ -1825,23 +2081,25 @@ Defocus::getRegionsOfInterest(double time,
 {
     StagedImageEffect::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
 
+    // The whole of each side input the render reads, whatever the window, and nothing of the others.
+    const DefocusParams params = getParams(time, view);
+    const unsigned int level = scale.toMipmapLevel();
+    RectD aperture;
+    RectD frontFilter;
+    RectD kernel;
+    if (params.apertureMap && !sideInputRegionAtLevel(*this, kDefocusInputAperture, time, view, level, &aperture)) {
+        aperture = RectD();
+    }
+    if (params.frontFilterImage && !sideInputRegionAtLevel(*this, kDefocusInputFrontFilter, time, view, level, &frontFilter)) {
+        frontFilter = RectD();
+    }
     EffectInstancePtr input = getInput(kDefocusInputKernel);
-    if (!input || !isImageKernel(time, view)) {
-        return;
-    }
-    // The whole Kernel image, whatever the window.
-    RectD rod;
     bool isProjectFormat = false;
-    if (input->getRegionOfDefinition_public(input->getRenderHash(), time, scale, view, &rod, &isProjectFormat) != eStatusOK) {
-        return;
+    if (input && (params.shape.shape == BokehShape::Image)
+        && (input->getRegionOfDefinition_public(input->getRenderHash(), time, scale, view, &kernel, &isProjectFormat) != eStatusOK)) {
+        kernel = RectD();
     }
-    // The Kernel may be the same effect as the source or the mask, which then needs both regions.
-    RoIMap::iterator found = ret->find(input);
-    if (found != ret->end()) {
-        found->second.merge(rod);
-    } else {
-        ret->insert(std::make_pair(input, rod));
-    }
+    setSideInputRegions(*this, { { kDefocusInputAperture, aperture }, { kDefocusInputFrontFilter, frontFilter }, { kDefocusInputKernel, kernel } }, ret);
 }
 
 void
@@ -1896,6 +2154,11 @@ Defocus::knobChanged(KnobI* k,
             width->setValue(formats[(std::size_t)index].widthMm);
         }
         refreshFilmFormat();
+
+        return true;
+    }
+    if (_frontFilterKnobs.knobChanged(k)) {
+        refreshLensKnobs();
 
         return true;
     }
@@ -1976,6 +2239,7 @@ Defocus::refreshLensKnobs()
 
     const bool traced = _tracedLensKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image));
     _creativeKnobs.refresh(this, traced);
+    _frontFilterKnobs.refresh(this, type && (shapeOf(type->getValue()) == BokehShape::Image), traced);
 }
 
 void

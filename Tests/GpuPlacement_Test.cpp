@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -271,6 +272,7 @@ TEST(GpuPlacement, ContinuationTaskStartsItsOwnRegion)
     EXPECT_EQ(graph.tasks[3].regionId, graph.tasks[2].regionId);
     EXPECT_NE(graph.tasks[2].regionId, graph.tasks[1].regionId);
     EXPECT_EQ(graph.tasks[1].regionId, graph.tasks[0].regionId);
+    EXPECT_EQ(graph.tasks[1].placementReason, FrameGraph::PlacementReason::ContinuationReadsRegionMember);
     for (int r = 0; r < (int)graph.regions.size(); ++r) {
         EXPECT_TRUE(isConvex(graph, r)) << r;
     }
@@ -303,6 +305,205 @@ TEST(GpuPlacement, ContinuationRegionsNeverMerge)
         EXPECT_TRUE(isConvex(graph, r)) << r;
     }
     EXPECT_TRUE(isContractionAcyclic(graph));
+}
+
+namespace {
+
+// The tasks of graph in continuations offer a render continuation, whose probe reads only the dependencies in reads.
+void
+setContinuations(const FrameGraph& graph,
+                 const std::set<int>& continuations,
+                 const std::set<int>& reads,
+                 PlacementInputs* inputs)
+{
+    const FrameGraph::Task* first = graph.tasks.data();
+    inputs->offersContinuation = [first, continuations](const FrameGraph::Task& task) {
+        return continuations.count((int)(&task - first)) != 0;
+    };
+    inputs->continuationReadsDependency = [reads](const FrameGraph::Task& task, int depIndex) {
+        return reads.count(task.dependencies[depIndex]) != 0;
+    };
+}
+
+} // namespace
+
+// Continuation 0 reads CPU 1 and not GPU 2, which reads GPU 3: 0 fuses into the region of 2 and 3, and 1 stays out.
+TEST(GpuPlacement, ContinuationFusesWithUnreadDependencies)
+{
+    FrameGraph graph = makeGraph(4, { { 0, 1 }, { 0, 2 }, { 2, 3 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 2, 3 });
+    setContinuations(graph, { 0 }, { 1 }, &inputs);
+
+    placeGraph(graph, inputs);
+
+    ASSERT_EQ(graph.regions.size(), 1u);
+    EXPECT_EQ(graph.tasks[0].regionId, 0);
+    EXPECT_EQ(graph.tasks[2].regionId, 0);
+    EXPECT_EQ(graph.tasks[3].regionId, 0);
+    EXPECT_EQ(graph.tasks[1].device, FrameGraph::Device::Cpu);
+    EXPECT_EQ(graph.tasks[0].placementReason, FrameGraph::PlacementReason::None);
+    EXPECT_TRUE(isConvex(graph, 0));
+    EXPECT_TRUE(isContractionAcyclic(graph));
+}
+
+// Continuation 0 reads CPU 1, which reads GPU 3, and not GPU 2, which reads 3 too: joining the region of 2 and 3 would
+// have the probe wait on that region through 1.
+TEST(GpuPlacement, ContinuationKeepsOutOfRegionUpstreamOfARead)
+{
+    FrameGraph graph = makeGraph(4, { { 0, 1 }, { 0, 2 }, { 1, 3 }, { 2, 3 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 2, 3 });
+    setContinuations(graph, { 0 }, { 1 }, &inputs);
+
+    placeGraph(graph, inputs);
+
+    EXPECT_EQ(graph.tasks[1].device, FrameGraph::Device::Cpu);
+    EXPECT_EQ(graph.tasks[2].regionId, graph.tasks[3].regionId);
+    EXPECT_NE(graph.tasks[0].regionId, graph.tasks[2].regionId);
+    EXPECT_EQ(graph.tasks[0].device, FrameGraph::Device::Gpu);
+    EXPECT_EQ(graph.tasks[0].placementReason, FrameGraph::PlacementReason::WouldFormCycle);
+    for (int r = 0; r < (int)graph.regions.size(); ++r) {
+        EXPECT_TRUE(isConvex(graph, r)) << r;
+    }
+    EXPECT_TRUE(isContractionAcyclic(graph));
+}
+
+// Continuation 0 reads 1 and not 2, both in the region of 3: that region is refused, so 0 starts its own.
+TEST(GpuPlacement, ContinuationReadingARegionMemberStartsItsOwnRegion)
+{
+    FrameGraph graph = makeGraph(4, { { 0, 1 }, { 0, 2 }, { 1, 3 }, { 2, 3 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 1, 2, 3 });
+    setContinuations(graph, { 0 }, { 1 }, &inputs);
+
+    placeGraph(graph, inputs);
+
+    ASSERT_EQ(graph.regions.size(), 2u);
+    EXPECT_EQ(graph.tasks[1].regionId, graph.tasks[3].regionId);
+    EXPECT_EQ(graph.tasks[2].regionId, graph.tasks[3].regionId);
+    EXPECT_NE(graph.tasks[0].regionId, graph.tasks[1].regionId);
+    EXPECT_EQ(graph.tasks[0].device, FrameGraph::Device::Gpu);
+    EXPECT_EQ(graph.tasks[0].placementReason, FrameGraph::PlacementReason::ContinuationReadsRegionMember);
+    EXPECT_TRUE(isContractionAcyclic(graph));
+}
+
+// As above, with 0 also not reading leaf 4 of a region of its own: 0 joins that one instead.
+TEST(GpuPlacement, ContinuationReadingARegionMemberJoinsAnotherRegion)
+{
+    FrameGraph graph = makeGraph(5, { { 0, 1 }, { 0, 2 }, { 0, 4 }, { 1, 3 }, { 2, 3 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 1, 2, 3, 4 });
+    setContinuations(graph, { 0 }, { 1 }, &inputs);
+
+    placeGraph(graph, inputs);
+
+    ASSERT_EQ(graph.regions.size(), 2u);
+    EXPECT_EQ(graph.tasks[0].regionId, graph.tasks[4].regionId);
+    EXPECT_NE(graph.tasks[0].regionId, graph.tasks[1].regionId);
+    EXPECT_EQ(graph.tasks[0].placementReason, FrameGraph::PlacementReason::ContinuationReadsRegionMember);
+    for (int r = 0; r < (int)graph.regions.size(); ++r) {
+        EXPECT_TRUE(isConvex(graph, r)) << r;
+    }
+    EXPECT_TRUE(isContractionAcyclic(graph));
+}
+
+// Continuation 1 joins unread 2 and reads 3, which has a region of its own. Consumer 0 of 1 and 3 may not merge the two
+// regions, which would put 3 in the region probed before it renders.
+TEST(GpuPlacement, MergeNeverAbsorbsWhatAContinuationReads)
+{
+    FrameGraph graph = makeGraph(4, { { 0, 1 }, { 0, 3 }, { 1, 2 }, { 1, 3 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 1, 2, 3 });
+    setContinuations(graph, { 1 }, { 3 }, &inputs);
+
+    placeGraph(graph, inputs);
+
+    ASSERT_EQ(graph.regions.size(), 2u);
+    EXPECT_EQ(graph.tasks[1].regionId, graph.tasks[2].regionId);
+    EXPECT_EQ(graph.tasks[0].regionId, graph.tasks[1].regionId);
+    EXPECT_NE(graph.tasks[3].regionId, graph.tasks[1].regionId);
+    EXPECT_EQ(graph.tasks[0].placementReason, FrameGraph::PlacementReason::ContinuationReadsRegionMember);
+    EXPECT_TRUE(isContractionAcyclic(graph));
+}
+
+// Continuation 0 does not read 1, which offers a continuation too: one region probes one, so 0 starts its own.
+TEST(GpuPlacement, ContinuationNeverJoinsAnotherContinuation)
+{
+    FrameGraph graph = makeGraph(2, { { 0, 1 } });
+    PlacementInputs inputs = gpuTasks(graph, { 0, 1 });
+    setContinuations(graph, { 0, 1 }, std::set<int>(), &inputs);
+
+    placeGraph(graph, inputs);
+
+    ASSERT_EQ(graph.regions.size(), 2u);
+    EXPECT_NE(graph.tasks[0].regionId, graph.tasks[1].regionId);
+}
+
+namespace {
+
+// Places a chain of chainLength tasks with a continuation every continuationEvery tasks, best of a few runs; with
+// declareReads, each continuation reads none of its dependencies, so it fuses into the chain's region. Expects one
+// continuation per region at most, an acyclic contraction, and a time far past a linear placement's, which only a
+// placement that grows much faster than the chain exceeds.
+void
+expectPlacementWithinBound(int chainLength,
+                           int continuationEvery,
+                           bool declareReads)
+{
+    const double boundMs = 5000.;
+    std::vector<std::pair<int, int>> edges;
+    for (int i = 0; i + 1 < chainLength; ++i) {
+        edges.push_back(std::make_pair(i, i + 1));
+    }
+    std::set<int> all;
+    std::set<int> continuations;
+    for (int i = 0; i < chainLength; ++i) {
+        all.insert(i);
+        if ((i % continuationEvery) == 0) {
+            continuations.insert(i);
+        }
+    }
+    const int reps = 3;
+    double bestMs = std::numeric_limits<double>::max();
+    for (int rep = 0; rep < reps; ++rep) {
+        FrameGraph graph = makeGraph(chainLength, edges);
+        PlacementInputs inputs = gpuTasks(graph, all);
+        const FrameGraph::Task* first = graph.tasks.data();
+        inputs.offersContinuation = [first, continuations](const FrameGraph::Task& task) {
+            return continuations.count((int)(&task - first)) != 0;
+        };
+        if (declareReads) {
+            inputs.continuationReadsDependency = [](const FrameGraph::Task&, int) {
+                return false;
+            };
+        }
+        const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        placeGraph(graph, inputs);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        bestMs = std::min(bestMs, ms);
+
+        std::vector<int> continuationsPerRegion(graph.regions.size(), 0);
+        for (int task : continuations) {
+            const int region = graph.tasks[task].regionId;
+            if (region >= 0) {
+                ASSERT_LT(region, (int)graph.regions.size());
+                ++continuationsPerRegion[region];
+            }
+        }
+        for (std::size_t r = 0; r < continuationsPerRegion.size(); ++r) {
+            EXPECT_LE(continuationsPerRegion[r], 1) << "region " << r;
+        }
+        EXPECT_TRUE(isContractionAcyclic(graph));
+    }
+    EXPECT_LT(bestMs, boundMs) << "placeGraph chain=" << chainLength << " continuationEvery=" << continuationEvery << " declareReads=" << declareReads;
+}
+
+} // namespace
+
+TEST(GpuPlacement, ContinuationChainPlacesWithinABound)
+{
+    expectPlacementWithinBound(2000, 10, false);
+}
+
+TEST(GpuPlacement, ContinuationChainWithDeclaredReadsPlacesWithinABound)
+{
+    expectPlacementWithinBound(2000, 10, true);
 }
 
 // Merge 0 reads GPU 1 and CPU 2, which both read GPU 3, which reads reader 4 (CPU). Merge cannot join 3's region:

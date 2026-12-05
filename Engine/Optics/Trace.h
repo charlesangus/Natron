@@ -78,6 +78,10 @@ namespace Optics {
         // sampleApertureAtStop() (Aperture.h) reads an aperture mask here.
         double stopX = 0.;
         double stopY = 0.;
+        // Where the ray crossed the first surface, divided by that surface's semi-diameter (in mm
+        // when it has none): the position on the front element a front filter is read at.
+        double frontX = 0.;
+        double frontY = 0.;
         // The product of the reflectances at the two bounces; 1 for a sequential trace.
         double reflectance = 1.;
     };

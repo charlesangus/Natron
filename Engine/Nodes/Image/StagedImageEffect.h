@@ -30,6 +30,7 @@
 
 #include <concepts>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -439,6 +440,19 @@ protected:
                               const RenderScale& /*scale*/) const WARN_UNUSED_RETURN
     {
         return PassList();
+    }
+
+    /**
+     * @brief The passes renderGpu() records for a Passes op whose render continuation probe returned
+     * continuationState: what the probe read may leave less to do than opPasses() plans, down to an empty
+     * list, which records the source through. The default is opPasses().
+     **/
+    virtual PassList opPassesAfterContinuation(double time,
+                                               ViewIdx view,
+                                               const RenderScale& scale,
+                                               const std::shared_ptr<const void>& /*continuationState*/) const WARN_UNUSED_RETURN
+    {
+        return opPasses(time, view, scale);
     }
 
     virtual ResampleRequest opResample(double /*time*/,

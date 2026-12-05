@@ -611,6 +611,9 @@ GpuRegionOverlay::exitLabel(FrameGraph::PlacementReason reason,
     case FrameGraph::PlacementReason::WouldFormCycle:
         text = tr("would form a cycle");
         break;
+    case FrameGraph::PlacementReason::ContinuationReadsRegionMember:
+        text = tr("continuation reads region member");
+        break;
     case FrameGraph::PlacementReason::CostModel:
         text = tr("cost model");
         break;

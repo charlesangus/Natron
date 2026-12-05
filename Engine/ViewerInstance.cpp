@@ -1992,6 +1992,8 @@ placementReasonText(FrameGraph::PlacementReason reason)
         return "raw run on the CPU";
     case FrameGraph::PlacementReason::WouldFormCycle:
         return "would form a cycle";
+    case FrameGraph::PlacementReason::ContinuationReadsRegionMember:
+        return "continuation reads region member";
     case FrameGraph::PlacementReason::CostModel:
         return "cost model";
     }

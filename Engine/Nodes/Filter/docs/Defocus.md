@@ -107,18 +107,20 @@ Look apply to a traced lens only; the group is disabled under Procedural and the
   rim. The lobes sit at the same angle on every highlight in the frame: `lobeAngle` turns
   them counterclockwise as the image is shown, 0 to the right; at 0 a highlight with three lobes
   has a corner pointing right and a flat side facing left, behind the focus plane. With an even
-  count the corners swap with the flat sides in front of the focus plane, as they do on a real lens. `lobesFaceCenter` turns the angle
-  towards the frame's centre as the distance from it grows, from `lobeAngle` at the centre to, at
-  the corner, a three-lobed highlight with a corner pointing at the centre and a flat side
-  facing away from it. Lobes bake three spot tables instead of one, so a lens with lobes takes several times
-  as long to trace and about three times the memory.
+  count the corners swap with the flat sides in front of the focus plane, as they do on a real lens. `lobesFaceCenter` blends
+  the lobes at `lobeAngle` into lobes facing the frame's centre as the distance from it grows:
+  `lobeAngle` at the centre and, at the corner, a three-lobed highlight with a corner pointing at
+  the centre and a flat side facing away from it. Where the two angles are far apart the lobes
+  soften partway out rather than turn. Lobes bake three spot tables instead of one, so a lens with
+  lobes takes several times as long to trace and about three times the memory; `lobeAngle` and
+  `lobesFaceCenter` act on the baked tables and never trace again.
 - `caGreenMagenta` (CA Green Magenta), in mm: axial colour, green's focus offset from the red and
   blue pair. Rims turn green on one side of the focus and magenta on the other.
 - `caRedBlue` (CA Red Blue), in mm: red's focus offset from blue's. A colour offset traces red,
   green and blue apart, as `lensColour` does.
 - `flipInternals` (Flip Internals), off by default: turns each kernel half a turn about its
   centre, which flips the direction of swirl, coma and cat-eye asymmetry without changing the
-  rest of the bokeh.
+  rest of the bokeh. Lobes keep their angle.
 
 `creativeLook` (Creative Look) sets every knob of the group in one undoable step, to these values
 (mm; a term not named is 0, Impression Power 1, Lobe Count 3, Lobe Power 3, Ripple Rings 3 and Flip
@@ -201,6 +203,49 @@ becomes `a·c / (a + c)` with the cap `c = (r - v)² / (4 (r - t))`, so boosted 
 rolloff, keep their order (the defocus can undo the boost exactly) and taper smoothly to the
 unboosted value at the rolloff. Values at or above the rolloff are left as they are. Gamma 1 and rolloff 0 are the plain linear boost.
 
+**Aperture map and front filter.** Two optional inputs shape the light the lens passes.
+
+- **Aperture** is an image laid over the iris, the way a cut-out or a coloured gel sits in the stop.
+  Its red, green and blue channels are the transmission of each colour, so a coloured map gives
+  each colour its own bokeh; a white map changes nothing and a black one stops all the light. The
+  map's square just contains the iris circle at `apertureMapFit` 1 (a map that is not square is fitted by
+  its longer side and centred); a larger fit shows less of the map and a smaller one more.
+  `irisSize` closes a circular iris in, as a fraction of the glass's radius, and `irisSoftness`
+  fades the transmission inward from its edge, as a fraction of the iris's radius. `rotation` turns the blades and the map together.
+  With no map connected the Iris knobs still apply.
+- **FrontFilter** is a filter, dirt or a matte box in front of the lens. With `frontFilterShape` Image
+  the input's transmission (the mean of its colour channels; white lets light through) is what the filter
+  passes; Round Filter (a clear disc with a soft ring) and Square Mattebox (a clear square) are built
+  in and ignore the input, and Off leaves the bokeh as it is. Image without a connected input is Off.
+  Each position's bokeh sees the filter through the patch of it that its own rays cross at the front
+  element, so dirt, a vignette or a matte box's edge land in the bokeh differently across the frame.
+  `frontFilterSize` is the filter's size relative to the front element's clear diameter, and
+  `frontFilterParallax` how far the filter sits in front of the front element, in front-element diameters. A
+  position's light arrives at the angle of its chief ray, so the further out it is the further off centre it crosses
+  the filter: a position on the right sees more of the filter's left side as the distance grows. A procedural kernel
+  takes the angle from `focalLength` and `filmBackWidth`; 0 puts the filter on the element. An Image filter is clear
+  outside the image. `frontFilterAtStop` puts the filter at the
+  aperture stop instead, where every position sees the same patch, shaped like the bokeh, with its size relative to the
+  iris, and the parallax does not apply.
+  `frontFilterShading` says how much of the filter's darkening of the field joins the lens's
+  vignetting in the Absolute and Relative Lens Vignetting Modes: 1 is the full falloff and 0 keeps the filter's shape in the bokeh only.
+  The darkening is the filter's mean over each position's own rays, so a filter that is darker on one side shades that side of the frame.
+- **Pupil Phase.** `frontFilterMode` Pupil Phase, with a traced lens and the Image shape, reads the
+  filter as a surface that bends light instead of darkening it. `phaseStrength` is the sensor travel
+  (mm) at the iris edge for a black to white ramp across the iris: a ray travels twice `phaseStrength`
+  times the filter's value minus its mean over the iris, so a flat filter bends nothing, whatever its
+  level, and only the variation moves the light. The sign flips the direction. Every
+  kernel keeps all its light. With any other lens or shape Pupil Phase changes nothing.
+- **Kernel Type.** Kernel Type Image bypasses the lens, so the Aperture and FrontFilter inputs and
+  their knobs are not used with it; the Kernel input is the bokeh.
+- **Alpha** follows the mean of the three colour transmissions: alpha is coverage, so a
+  red-only map keeps the alpha, shaped like the red kernel.
+- **The all-black error.** An Aperture map that blocks all the light, or a front filter that does, passes
+  the image through unchanged and the node reports an error saying so.
+- **Where it renders.** A connected Aperture map or Image front filter is read before the render, so
+  the node stays on the GPU with them, as with Round Filter and Square Mattebox. With the inputs
+  disconnected and the shape Off the result is the one without these knobs.
+
 **Which knobs apply.** Under Procedural the traced-lens knobs (`lensCharacter`, `lensColour`,
 `lensClipSoftness`, `clampToLens`, `lensQuality`, `glassVendor`, `abbeOffset`, `useAspheric` and
 the image stages) are disabled. Under Database or From File the procedural aberrations named
@@ -258,8 +303,18 @@ catalogue disperses as those two numbers give.
 | `aspectRatio` | Aspect Ratio | 1 | The bokeh's width over its height; 0.1 to 10 |
 | `kernelType` | Kernel Type | Disc | Disc, Blades (`blades`) or Image (`image`) |
 | `blades` | Blades | 6 | Blades kernel: number of blades, 3 to 16 |
-| `rotation` | Rotation | 0 | Blades kernel: degrees counter-clockwise; at 0 a corner points up |
+| `rotation` | Rotation | 0 | Blades kernel and aperture map: degrees counter-clockwise; at 0 a corner points up |
 | `roundness` | Roundness | 0 | Blades kernel: 0 straight blades to 1 the disc |
+| `apertureMapFit` | Aperture Map Fit | 1 | Aperture map: how large the map is; at 1 its square just contains the iris circle |
+| `irisSize` | Iris Size | 1 | The iris's radius as a fraction of the glass's; below 1 a circular iris closes in |
+| `irisSoftness` | Iris Softness | 0 | Fades transmission inward from the iris's edge, as a fraction of its radius |
+| `frontFilterShape` | Front Filter Shape | Off | Off, Image (the FrontFilter input), Round Filter or Square Mattebox |
+| `frontFilterSize` | Front Filter Size | 1 | The filter's size relative to the front element's clear diameter |
+| `frontFilterAtStop` | Front Filter At Stop | off | The filter sits at the aperture stop instead of on the front element |
+| `frontFilterParallax` | Front Filter Parallax | 0.5 | How far the filter sits in front of the front element, in front-element diameters: a right-side position sees more of the filter's left; not used at the stop |
+| `frontFilterShading` | Front Filter Shading | 1 | How much of the filter's darkening of the field joins the lens's vignetting, 0 to 1 |
+| `frontFilterMode` | Front Filter Mode | Transmission | Transmission or Pupil Phase |
+| `phaseStrength` | Phase Strength | 0.2 | Pupil Phase: sensor travel in mm at the iris edge for a black to white ramp across the iris |
 | `kernelChannel` | Kernel Channel | `rgba.A` | Image kernel: the Kernel input's channel that holds the bokeh; a channel it lacks, or None, reads 0 |
 | `catEye` | Cat Eye | 0 | Lens Aberrations, procedural lens: the second aperture's offset at the corners, in bokeh radii, 0 to 1.5 |
 | `catEyeStart` | Cat Eye Start | 0 | Lens Aberrations, procedural lens: how far from the centre the cat-eye begins, 0 at the centre to 1 at the corners; inside it the bokeh stays whole, and the offset grows from 0 there to Cat Eye at the corners |
@@ -292,10 +347,10 @@ catalogue disperses as those two numbers give.
 | `lobeCount` | Lobe Count | 3 | Traced lenses: how many corners Lobes makes, 3 to 8 |
 | `lobePower` | Lobe Power | 3 | Traced lenses: how Lobes grows towards the rim, 1 to 8 |
 | `lobeAngle` | Lobe Angle | 0 | Traced lenses: turns the lobes in the image, degrees counterclockwise, 0 to the right |
-| `lobesFaceCenter` | Lobes Face Center | off | Traced lenses: turns the lobes' angle towards the frame's centre with the distance from it |
+| `lobesFaceCenter` | Lobes Face Center | off | Traced lenses: blends the lobes into lobes facing the frame's centre with the distance from it |
 | `caGreenMagenta` | CA Green Magenta | 0 | Traced lenses: axial colour, green's focus offset from red and blue, mm |
 | `caRedBlue` | CA Red Blue | 0 | Traced lenses: axial colour, red's focus offset from blue's, mm |
-| `flipInternals` | Flip Internals | off | Traced lenses: turns each kernel half a turn about its centre |
+| `flipInternals` | Flip Internals | off | Traced lenses: turns each kernel half a turn about its centre; lobes keep their angle |
 | `lensVignettingMode` | Lens Vignetting Mode | Relative | Traced lenses: Relative or Absolute (with the light the iris and stopping down remove) |
 | `lensCoverage` | Lens Coverage | 1 | Lens Aberrations: scales each position's distance from the centre before the traced lens, cat-eye and vignetting read it, 0 to 2 |
 | `focusSide` | Focus Side | Behind | Traced lenses: Behind (`behind`) or In Front (`inFront`) of the focus |
@@ -317,7 +372,7 @@ catalogue disperses as those two numbers give.
 | `edgeMode` | Edge Mode | Input | What the bokeh reads beyond the image: the Source's own mode (Input), black (Black) or its edge pixels (Stretch) |
 
 The standard channel, mask, mix and unprocessed-channel knobs follow. The inputs are Source, an
-optional Mask and an optional Kernel. Every layer of the source is defocused.
+optional Mask, an optional Kernel, an optional Aperture and an optional FrontFilter. Every layer of the source is defocused.
 
 Notes:
 

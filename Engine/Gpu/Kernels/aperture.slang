@@ -13,6 +13,7 @@ struct AperturePush
 {
     uint dstOffset;
     uint dstStride;
+    uint dstChannels;
 };
 [[vk::push_constant]] ConstantBuffer<AperturePush> pc;
 
@@ -61,10 +62,18 @@ static const uint kImageBiasX = 40;
 static const uint kImageBiasY = 41;
 static const uint kImageBlack = 42;
 static const uint kImageWhite = 43;
-static const uint kBladeOffset = 44;
-static const uint kGratingOffset = 45;
-static const uint kScratchesOffset = 46;
-static const uint kDustOffset = 47;
+static const uint kImageChannels = 44;
+static const uint kImageRotationCos = 45;
+static const uint kImageRotationSin = 46;
+static const uint kIrisOuter = 47;
+static const uint kIrisRadius = 48;
+static const uint kIrisEdge = 49;
+static const uint kIrisInvSpan = 50;
+static const uint kIrisSoftInverse = 51;
+static const uint kBladeOffset = 52;
+static const uint kGratingOffset = 53;
+static const uint kScratchesOffset = 54;
+static const uint kDustOffset = 55;
 
 static const uint kBladeWords = 2;
 static const uint kGratingWords = 4;
@@ -160,15 +169,15 @@ float shapeIntensity(float px, float py)
     return coverage(sdf, tf(kShapeEdge), tf(kShapeInvSpan));
 }
 
-float imageTexel(int x, int y, int width, int height)
+float imageTexel(int x, int y, int width, int height, uint channel)
 {
     if (x < 0 || y < 0 || x >= width || y >= height) {
         return 0.0;
     }
-    return imageBuf[uint(y) * uint(width) + uint(x)];
+    return imageBuf[(uint(y) * uint(width) + uint(x)) * tables[kImageChannels] + channel];
 }
 
-float imageIntensity(float nx, float ny)
+float imageIntensity(float nx, float ny, uint channel)
 {
     const int width = int(tables[kImageWidth]);
     const int height = int(tables[kImageHeight]);
@@ -188,10 +197,10 @@ float imageIntensity(float nx, float ny)
     precise float fy = ty - y0;
     const int ix = int(x0);
     const int iy = int(y0);
-    const float a = imageTexel(ix, iy, width, height);
-    const float b = imageTexel(ix + 1, iy, width, height);
-    const float c = imageTexel(ix, iy + 1, width, height);
-    const float d = imageTexel(ix + 1, iy + 1, width, height);
+    const float a = imageTexel(ix, iy, width, height, channel);
+    const float b = imageTexel(ix + 1, iy, width, height, channel);
+    const float c = imageTexel(ix, iy + 1, width, height, channel);
+    const float d = imageTexel(ix + 1, iy + 1, width, height, channel);
     precise float ba = b - a;
     precise float dc = d - c;
     precise float bax = ba * fx;
@@ -211,6 +220,30 @@ float imageIntensity(float nx, float ny)
     precise float lost = tf(kImageStrength) * inv;
     precise float r = 1.0 - min(max(lost, 0.0), 1.0);
     return r;
+}
+
+float irisIntensity(float nx, float ny)
+{
+    precise float nxx = nx * nx;
+    precise float nyy = ny * ny;
+    precise float r2 = nxx + nyy;
+    const float r = sqrt(r2);
+    precise float v = 1.0;
+    if (tables[kIrisOuter] != 0) {
+        v = coverage(r, tf(kIrisEdge), tf(kIrisInvSpan));
+    }
+    const float softInverse = tf(kIrisSoftInverse);
+    if (softInverse > 0.0) {
+        precise float inside = tf(kIrisRadius) - r;
+        precise float f = inside * softInverse;
+        f = min(max(f, 0.0), 1.0);
+        precise float ff = f * f;
+        precise float twice = 2.0 * f;
+        precise float s = 3.0 - twice;
+        precise float fs = ff * s;
+        v = v * fs;
+    }
+    return v;
 }
 
 float applyLayer(float value, float sum, float strength)
@@ -330,7 +363,14 @@ void aperture(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    precise float total = 0.0;
+    const bool irisOn = tables[kIrisOuter] != 0 || tf(kIrisSoftInverse) > 0.0;
+    const uint imageChannels = hasImage ? tables[kImageChannels] : 1;
+    const float rotCos = tf(kImageRotationCos);
+    const float rotSin = tf(kImageRotationSin);
+    const bool rotated = rotSin != 0.0 || rotCos != 1.0;
+    precise float total0 = 0.0;
+    precise float total1 = 0.0;
+    precise float total2 = 0.0;
     for (uint sy = 0; sy < kSamples; ++sy) {
         const float ny = ndc(tid.y, sy, ndcScaleY);
         for (uint sx = 0; sx < kSamples; ++sx) {
@@ -440,12 +480,42 @@ void aperture(uint3 tid : SV_DispatchThreadID)
                 value = applyLayer(value, sum, dustStrength);
             }
 
-            if (hasImage) {
-                value = value * imageIntensity(nx, ny);
+            if (irisOn) {
+                precise float iv = irisIntensity(nx, ny);
+                value = value * iv;
             }
-            total = total + value;
+
+            if (hasImage) {
+                precise float ix = nx;
+                precise float iy = ny;
+                if (rotated) {
+                    precise float ra2 = rotCos * nx;
+                    precise float rb2 = rotSin * ny;
+                    precise float rc2 = rotSin * nx;
+                    precise float rd2 = rotCos * ny;
+                    ix = ra2 + rb2;
+                    iy = rd2 - rc2;
+                }
+                precise float p0 = value * imageIntensity(ix, iy, 0);
+                total0 = total0 + p0;
+                if (imageChannels == 3) {
+                    precise float p1 = value * imageIntensity(ix, iy, 1);
+                    precise float p2 = value * imageIntensity(ix, iy, 2);
+                    total1 = total1 + p1;
+                    total2 = total2 + p2;
+                }
+            } else {
+                total0 = total0 + value;
+            }
         }
     }
-    precise float mean = total * (1.0 / 64.0);
-    dstBuf[pc.dstOffset + tid.y * pc.dstStride + tid.x] = mean;
+    precise float mean0 = total0 * (1.0 / 64.0);
+    precise float mean1 = total1 * (1.0 / 64.0);
+    precise float mean2 = total2 * (1.0 / 64.0);
+    const uint base = pc.dstOffset + tid.y * pc.dstStride + tid.x * pc.dstChannels;
+    dstBuf[base] = mean0;
+    if (pc.dstChannels == 3) {
+        dstBuf[base + 1] = imageChannels == 3 ? mean1 : mean0;
+        dstBuf[base + 2] = imageChannels == 3 ? mean2 : mean0;
+    }
 }

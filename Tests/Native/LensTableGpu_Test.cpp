@@ -54,6 +54,8 @@ const double kMinIoU = 0.98;
 const double kRingTolerance = 1e-3;
 // Of the kernel's radius.
 const double kShiftTolerance = 0.01;
+// In front-element semi-diameters.
+const double kFrontTolerance = 0.02;
 // Of the larger mesh's extent: a ray on an edge moves the vertices around it by a fraction of a cell.
 const double kLobeMeshTolerance = 0.02;
 const int kIoUGrid = 160;
@@ -208,6 +210,7 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
         LensTableParams p;
         p.focalLengthMm = info.focalLength;
         p.quality = LensTableQuality::Draft;
+        p.frontFootprint = true;
 
         const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
         ASSERT_TRUE(cpu != nullptr) << info.id << ": " << error;
@@ -244,6 +247,14 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
                     const double shift = std::fabs(a.shift - b.shift) / std::max(radius, 1e-12);
                     worstShift = std::max(worstShift, shift);
                     EXPECT_LE(shift, kShiftTolerance) << where;
+                    // Each mesh vertex's front-element footprint is aimed from the grids' rays, so the
+                    // GPU's grids must give the same one wherever both have it.
+                    ASSERT_EQ(a.footprint.size(), b.footprint.size()) << where;
+                    for (size_t f = 0; f < a.footprint.size(); ++f) {
+                        if (std::isfinite(a.footprint[f]) && std::isfinite(b.footprint[f])) {
+                            EXPECT_NEAR(a.footprint[f], b.footprint[f], kFrontTolerance) << where << " footprint " << f;
+                        }
+                    }
                 }
             }
         }
@@ -255,7 +266,9 @@ TEST(LensTableGpu, EveryClassicDesignMatchesTheCpuBake)
 }
 
 // The 2D table of an anamorphic lens: cylinders on the device, field directions off the x axis,
-// whole grids for the bundles that are not mirror symmetric and the chief rays the build solves.
+// whole grids for the bundles that are not mirror symmetric and the chief rays the build solves. A
+// red-blue colour offset rides on the per-channel tables this colour bake has anyway, so the offset
+// on the 2D table costs no extra bake; green has none and stays the plain grid.
 TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
 {
 #ifndef NATRON_HAVE_GPU
@@ -287,6 +300,8 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
     p.quality = LensTableQuality::Draft;
     p.fNumber = 8.;
     p.fieldRadiusMm = 4.;
+    p.frontFootprint = true;
+    p.terms.caRedBlue = 0.02;
     std::string error;
     const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
     ASSERT_TRUE(cpu != nullptr) << error;
@@ -324,6 +339,14 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
                     const double shift = std::fabs(a.shift - b.shift) / std::max(columnRadius(a), 1e-12);
                     worstShift = std::max(worstShift, shift);
                     EXPECT_LE(shift, kShiftTolerance) << where;
+                    // Each mesh vertex's front-element footprint is aimed from the grids' rays, so the
+                    // GPU's grids must give the same one wherever both have it.
+                    ASSERT_EQ(a.footprint.size(), b.footprint.size()) << where;
+                    for (size_t f = 0; f < a.footprint.size(); ++f) {
+                        if (std::isfinite(a.footprint[f]) && std::isfinite(b.footprint[f])) {
+                            EXPECT_NEAR(a.footprint[f], b.footprint[f], kFrontTolerance) << where << " footprint " << f;
+                        }
+                    }
                 }
             }
         }
@@ -334,7 +357,9 @@ TEST(LensTableGpu, AnamorphicFieldGridMatchesTheCpuBake)
 }
 
 // Each pupil term on its own, non-zero, on a radial lens, then several together on the anamorphic
-// lens's 2D table: the device's rays must draw the kernels the CPU's rays draw.
+// lens's 2D table: the device's rays must draw the kernels the CPU's rays draw. The 2D case leaves
+// the colour offset to AnamorphicFieldGridMatchesTheCpuBake: with the lobes it would need nine 2D
+// bakes a side instead of three.
 TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
 {
 #ifndef NATRON_HAVE_GPU
@@ -378,7 +403,7 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
     add("zonalRipple", triplet, [](PupilTerms& t) { t.zonalRipple = 0.03; t.rippleRings = 3.; });
     add("lobes", triplet, [](PupilTerms& t) { t.lobes = 0.04; t.lobeCount = 3.; t.lobePower = 3.; t.lobeAngle = 0.4; });
     add("axialColour", triplet, [](PupilTerms& t) { t.caGreenMagenta = 0.05; t.caRedBlue = 0.03; });
-    add("anamorphic", kAnamorphic, [](PupilTerms& t) { t.coma = 0.03; t.astigmatism = 0.03; t.lobes = 0.02; t.caRedBlue = 0.02; });
+    add("anamorphic", kAnamorphic, [](PupilTerms& t) { t.coma = 0.03; t.astigmatism = 0.03; t.lobes = 0.02; });
 
     for (const Case& c : cases) {
         Prescription lens;
@@ -443,6 +468,53 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
         std::cout << c.name << ": worst IoU " << worstIoU << ", ring " << worstRing << ", shift " << worstShift << " of the radius" << std::endl;
 
         if (c.terms.lobes != 0.) {
+            // Each lobe table alone: its offset from the plain table is the lobes, a few percent of the
+            // mesh, so the mixed lookups' tolerance below would pass whatever lobes the device baked.
+            double worstOffset = 0.;
+            for (int pattern = 0; pattern < 2; ++pattern) {
+                const LensTable* cpuLobes = cpu->lobePattern(pattern);
+                const LensTable* gpuLobes = gpu->lobePattern(pattern);
+                ASSERT_TRUE(cpuLobes != nullptr && gpuLobes != nullptr) << c.name;
+                for (double u : cpu->uAxis()) {
+                    for (double x : field) {
+                        TracedKernel plainCpu, plainGpu, lobedCpu, lobedGpu;
+                        if (anamorphic) {
+                            cpu->kernel(u, x, 0., 1, &plainCpu);
+                            gpu->kernel(u, x, 0., 1, &plainGpu);
+                            cpuLobes->kernel(u, x, 0., 1, &lobedCpu);
+                            gpuLobes->kernel(u, x, 0., 1, &lobedGpu);
+                        } else {
+                            cpu->kernel(u, x, 1, &plainCpu);
+                            gpu->kernel(u, x, 1, &plainGpu);
+                            cpuLobes->kernel(u, x, 1, &lobedCpu);
+                            gpuLobes->kernel(u, x, 1, &lobedGpu);
+                        }
+                        if (!plainCpu.valid || !plainGpu.valid || !lobedCpu.valid || !lobedGpu.valid) {
+                            continue;
+                        }
+                        const size_t n = lobedCpu.mesh.size();
+                        ASSERT_TRUE(plainCpu.mesh.size() == n && plainGpu.mesh.size() == n && lobedGpu.mesh.size() == n) << c.name;
+                        double apart = 0., offset = 0.;
+                        for (size_t i = 0; i < n; ++i) {
+                            if (std::isnan(plainCpu.mesh[i]) || std::isnan(plainGpu.mesh[i]) || std::isnan(lobedCpu.mesh[i]) || std::isnan(lobedGpu.mesh[i])) {
+                                continue;
+                            }
+                            const double cpuOffset = (double)lobedCpu.mesh[i] - plainCpu.mesh[i];
+                            const double gpuOffset = (double)lobedGpu.mesh[i] - plainGpu.mesh[i];
+                            apart += (cpuOffset - gpuOffset) * (cpuOffset - gpuOffset);
+                            offset += cpuOffset * cpuOffset;
+                        }
+                        if (offset <= 0.) {
+                            continue;
+                        }
+                        const double relative = std::sqrt(apart / offset);
+                        worstOffset = std::max(worstOffset, relative);
+                        EXPECT_LE(relative, 0.1) << c.name << " lobe table " << pattern << " u " << u << " at " << x;
+                    }
+                }
+            }
+            std::cout << c.name << ": lobe tables' worst offset difference " << worstOffset << " of the offset" << std::endl;
+
             // The lobes' tables are baked from the device's rays too, and a lookup mixes them by the
             // cell's field angle, so the mixed lookups have to agree at several angles.
             const double angles[] = { 0., 0.7, 2.1 };
@@ -475,5 +547,75 @@ TEST(LensTableGpu, PupilTermsMatchTheCpuBake)
             std::cout << c.name << ": lookupAtAngle worst mesh " << worstMesh << " of its extent, shift " << worstLobeShift << " of the radius" << std::endl;
         }
     }
+#endif
+}
+
+// The pupil phase is applied to the meshes at lookup, over the slope meshes the bake traces on the
+// CPU, so a table baked from the device's grids has to move its vertices as the CPU table does.
+TEST(LensTableGpu, PupilPhaseMatchesTheCpuBake)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    if (!gpu::lensGridsSupported(vk)) {
+        reportNoGpu("the device has no double-precision shaders");
+
+        return;
+    }
+    const Natron::LensTrace::LensGridTracer tracer
+        = [&vk](const LensGridJob& job, std::vector<LensGridPoint>* points, const std::function<bool()>& cancelled) {
+              std::string error;
+              const bool traced = gpu::traceLensGrids(vk, job, points, &error, cancelled);
+              EXPECT_TRUE(traced) << error;
+
+              return traced;
+          };
+    Prescription lens;
+    LensFileError fileError;
+    ASSERT_TRUE(loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx", &lens, &fileError)) << fileError.text();
+    const int size = 256;
+    std::shared_ptr<std::vector<float>> ramp = std::make_shared<std::vector<float>>((size_t)size * size);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            (*ramp)[(size_t)y * size + x] = (float)x / (float)(size - 1);
+        }
+    }
+    LensTableParams p;
+    p.quality = LensTableQuality::Draft;
+    p.fNumber = 4.;
+    p.fieldRadiusMm = 12.;
+    p.colour = false;
+    p.terms.phase.strength = 0.3;
+    p.terms.phase.setImage(ramp, size, size, 5);
+    std::string error;
+    const std::shared_ptr<const LensTable> cpu = LensTable::build(lens, catalogue(), p, &error);
+    ASSERT_TRUE(cpu != nullptr) << error;
+    const std::shared_ptr<const LensTable> gpu = LensTable::build(lens, catalogue(), p, &error, {}, tracer);
+    ASSERT_TRUE(gpu != nullptr) << error;
+    ASSERT_TRUE(gpu->gridsFromTracer());
+    double worst = 0.;
+    for (double u : cpu->uAxis()) {
+        for (double rho : { 0.5, 1. }) {
+            for (double angle : { 0., 0.7, 2.1 }) {
+                std::unique_ptr<KernelLookup> a(new KernelLookup()), b(new KernelLookup());
+                cpu->lookupAtAngle(u, rho, 1, angle, a.get());
+                gpu->lookupAtAngle(u, rho, 1, angle, b.get());
+                ASSERT_EQ(a->useMesh, b->useMesh);
+                if (!a->useMesh) {
+                    continue;
+                }
+                ASSERT_EQ(a->meshSize, b->meshSize);
+                const double mesh = meshDifference(*a, *b);
+                worst = std::max(worst, mesh);
+                EXPECT_LE(mesh, kLobeMeshTolerance) << "u " << u << " rho " << rho << " angle " << angle;
+            }
+        }
+    }
+    std::cout << "pupil phase: worst mesh " << worst << " of its extent" << std::endl;
 #endif
 }

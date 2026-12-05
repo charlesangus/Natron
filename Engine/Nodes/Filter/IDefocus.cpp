@@ -126,11 +126,7 @@ shapeOf(int kernelType)
 }
 
 /// The Image kernel's values, row 0 at the bottom.
-struct KernelImage {
-    std::vector<float> values;
-    int width = 0;
-    int height = 0;
-};
+using KernelImage = DefocusKernelImage;
 
 BokehKernel
 buildBokeh(const DefocusParams& params,
@@ -606,7 +602,8 @@ static_assert(sizeof(IDefocusGpuHeader) == kGpuHeader * sizeof(uint32_t));
 std::vector<uint32_t>
 buildGpuLevels(const IDefocusParams& params,
                const PassContext& context,
-               int count)
+               int count,
+               const KernelImage* image)
 {
     std::vector<uint32_t> info;
     std::vector<uint32_t> weights;
@@ -614,7 +611,7 @@ buildGpuLevels(const IDefocusParams& params,
 
     info.reserve((std::size_t)3 * (count + 1));
     for (int level = 0; level <= count; ++level) {
-        const BokehKernel kernel = buildBokeh(IDefocus::levelParams(params, level, count), context, nullptr);
+        const BokehKernel kernel = buildBokeh(IDefocus::levelParams(params, level, count), context, image);
         info.push_back(base + (uint32_t)weights.size());
         info.push_back((uint32_t)kernel.haloX());
         info.push_back((uint32_t)kernel.haloY());
@@ -1081,7 +1078,7 @@ IDefocus::opPasses(double time,
     list.stretchReachY = 0;
 
 #ifdef NATRON_HAVE_GPU
-    if (!list.empty() && !image && (haloX <= kGpuMaxHalo) && (haloY <= kGpuMaxHalo)) {
+    if (!list.empty() && (haloX <= kGpuMaxHalo) && (haloY <= kGpuMaxHalo)) {
         const IDefocus* self = this;
         list.gpu = [self, time, view, params, context](const PassGpuIO& io) -> StatusEnum {
             return self->recordGpu(io, time, view, params, context);
@@ -1100,8 +1097,15 @@ IDefocus::recordGpu(const PassGpuIO& io,
                     const PassContext& context) const
 {
 #ifdef NATRON_HAVE_GPU
+    // An Image kernel comes from the probe, never from getImage(), which a recording must not call.
+    std::shared_ptr<const KernelImage> image;
     if (params.defocus.shape.shape == BokehShape::Image) {
-        return eStatusFailed;
+        const std::shared_ptr<const DefocusSideInputs> inputs = std::static_pointer_cast<const DefocusSideInputs>(io.continuationState);
+        // An empty kernel leaves image null, the single tap buildBokeh() gives the CPU's empty one.
+        if (!inputs || inputs->cancelled || inputs->noneNeeded || (!inputs->kernelImage && !inputs->kernelEmpty)) {
+            return eStatusFailed;
+        }
+        image = inputs->kernelImage;
     }
     const bool connected = (bool)getInput(kIDefocusInputMap);
     ImageLayerDesc layer;
@@ -1120,9 +1124,9 @@ IDefocus::recordGpu(const PassGpuIO& io,
     {
         LevelStore& store = _levelCache->store;
         const std::lock_guard<std::mutex> lock(store.mutex);
-        store.select(makeLevelKey(params, context, count, std::shared_ptr<const KernelImage>()));
+        store.select(makeLevelKey(params, context, count, image));
         if (!store.gpuTable) {
-            store.gpuTable = std::make_shared<const std::vector<uint32_t>>(buildGpuLevels(params, context, count));
+            store.gpuTable = std::make_shared<const std::vector<uint32_t>>(buildGpuLevels(params, context, count, image.get()));
         }
         levels = store.gpuTable;
     }
@@ -1155,6 +1159,66 @@ IDefocus::readsGpuInput(int inputNb,
     int channel = -1;
 
     return _map.resolveChannel(const_cast<IDefocus*>(this), kIDefocusInputMap, time, view, &layer, &channel);
+}
+
+bool
+IDefocus::readsKernelInput(double time,
+                           ViewIdx view) const
+{
+    return isImageKernel(time, view) && (bool)getInput(kIDefocusInputKernel);
+}
+
+bool
+IDefocus::offersRenderContinuation() const
+{
+    return (bool)getInput(kIDefocusInputKernel);
+}
+
+bool
+IDefocus::supportsRenderContinuationOnGpu() const
+{
+    return offersRenderContinuation();
+}
+
+bool
+IDefocus::renderContinuationReadsInput(int inputNb) const
+{
+    return inputNb == kIDefocusInputKernel;
+}
+
+bool
+IDefocus::getRenderContinuation(const RenderContinuationArgs& args,
+                                RenderContinuation* continuation)
+{
+    std::shared_ptr<DefocusSideInputs> inputs = std::make_shared<DefocusSideInputs>();
+    if (!readsKernelInput(args.time, args.view)) {
+        inputs->noneNeeded = true;
+        continuation->state = inputs;
+
+        return true;
+    }
+    const std::function<bool()> cancelled = [this]() {
+        return aborted();
+    };
+    std::shared_ptr<KernelImage> image = std::make_shared<KernelImage>();
+    bool empty = false;
+    inputs->scale = RenderScale::fromMipmapLevel(args.mipmapLevel);
+    if (readKernelImage(args.time, args.view, inputs->scale, cancelled, &image->values, &image->width, &image->height, &empty) != eStatusOK) {
+        // Without the state the GPU path fails, and the CPU render reports why.
+        return false;
+    }
+    if (cancelled()) {
+        inputs->cancelled = true;
+    } else {
+        setWarning(empty ? Defocus::kernelEmptyMessage() : idleWarning());
+        inputs->kernelEmpty = empty;
+        if (!image->values.empty()) {
+            inputs->kernelImage = image;
+        }
+    }
+    continuation->state = inputs;
+
+    return true;
 }
 
 bool
@@ -1238,6 +1302,7 @@ StatusEnum
 IDefocus::readKernelImage(double time,
                           ViewIdx view,
                           const RenderScale& scale,
+                          const std::function<bool()>& cancelled,
                           std::vector<float>* values,
                           int* width,
                           int* height,
@@ -1284,11 +1349,8 @@ IDefocus::readKernelImage(double time,
     }
     const int w = frame.width();
     const int h = frame.height();
-    const int nComps = (int)image->getComponentsCount();
-    values->resize((std::size_t)w * h);
-    Image::ReadAccess access(image.get());
-    for (int y = 0; y < h; ++y) {
-        PassExec::readChannelRow(image.get(), &access, bounds, nComps, channel, frame.x1, frame.y1 + y, w, 0.f, &(*values)[(std::size_t)y * w]);
+    if (!readImageChannel(image, channel, frame, values, cancelled)) {
+        return eStatusOK;
     }
     // The same test fromImage() makes: an image with nothing positive gives the single tap.
     // LevelStore compares these values, and a NaN never equals itself, so it would rebuild every tile.
@@ -1342,16 +1404,30 @@ IDefocus::renderOp(const RenderActionArgs& args,
     const IDefocusParams params = getParams(args.time, args.view);
     const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
 
-    std::shared_ptr<KernelImage> image;
+    std::shared_ptr<const KernelImage> image;
     if (params.defocus.shape.shape == BokehShape::Image) {
-        image = std::make_shared<KernelImage>();
-        bool empty = false;
-        const StatusEnum status = readKernelImage(args.time, args.view, args.mappedScale, &image->values, &image->width, &image->height, &empty);
-        if (status != eStatusOK) {
-            return status;
+        const std::shared_ptr<const DefocusSideInputs> probed = std::static_pointer_cast<const DefocusSideInputs>(renderContinuationState(args.time, args.view));
+        if (probed && !probed->cancelled && !probed->noneNeeded && (probed->scale == args.mappedScale)) {
+            image = probed->kernelImage;
+        } else {
+            std::shared_ptr<KernelImage> read = std::make_shared<KernelImage>();
+            bool empty = false;
+            const std::function<bool()> cancelled = [this]() {
+                return aborted();
+            };
+            const StatusEnum status = readKernelImage(args.time, args.view, args.mappedScale, cancelled, &read->values, &read->width, &read->height, &empty);
+            if (status != eStatusOK) {
+                return status;
+            }
+            if (aborted()) {
+                return eStatusOK;
+            }
+            setWarning(empty ? Defocus::kernelEmptyMessage() : idleWarning());
+            if (!read->values.empty()) {
+                image = read;
+            }
         }
-        setWarning(empty ? Defocus::kernelEmptyMessage() : idleWarning());
-        if (image->values.empty()) {
+        if (!image) {
             return runPassesCpu(*this, plan, args, PassList());
         }
     }

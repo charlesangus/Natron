@@ -905,6 +905,7 @@ doubleGauss()
         EXPECT_TRUE(Optics::builtinLens("dgauss50", &lens));
         LensTrace::LensTableParams p;
         p.fNumber = 2.;
+        p.frontFootprint = true;
         std::shared_ptr<const LensTrace::LensTable> built = LensTrace::LensTable::build(lens, catalogue, p, &error);
         EXPECT_NE(built, nullptr) << error;
 
@@ -1415,4 +1416,310 @@ TEST(BokehKernel, ApertureDustMarksTheKernel)
             EXPECT_GT(kernelDifference(tracedMarked, BokehKernel::fromTraced(idealLens(), r, r, shape, traced)), 0.05) << "radius " << r;
         }
     }
+}
+
+namespace {
+
+// An L of white, the left four columns and the bottom four rows of a 16 x 16 RGB image with rows
+// from the bottom, in channel only, or in all three when channel is negative.
+std::vector<float>
+lImage(int channel)
+{
+    const int n = 16;
+    std::vector<float> img((std::size_t)n * n * 3, 0.f);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            if ((x < 4) || (y < 4)) {
+                for (int c = 0; c < 3; ++c) {
+                    if ((channel < 0) || (c == channel)) {
+                        img[((std::size_t)y * n + x) * 3 + c] = 1.f;
+                    }
+                }
+            }
+        }
+    }
+
+    return img;
+}
+
+// The direction, counter-clockwise from +x with y up, of the weight-averaged position of kernel.
+double
+centroidAngle(const BokehKernel& kernel)
+{
+    double sx = 0.;
+    double sy = 0.;
+    for (int dy = -25; dy <= 25; ++dy) {
+        for (int dx = -25; dx <= 25; ++dx) {
+            const double w = kernel.at(dx, dy);
+            sx += w * dx;
+            sy += w * dy;
+        }
+    }
+
+    return std::atan2(sy, sx) * 180. / M_PI;
+}
+
+// The angle, in degrees and modulo 360 / n, of the vertices of an n-bladed kernel: the phase of its n-th angular harmonic over n.
+double
+vertexAngle(const BokehKernel& kernel,
+            int n)
+{
+    double re = 0.;
+    double im = 0.;
+    for (int dy = -25; dy <= 25; ++dy) {
+        for (int dx = -25; dx <= 25; ++dx) {
+            const double w = kernel.at(dx, dy);
+            const double r = std::hypot((double)dx, (double)dy);
+            const double phi = std::atan2((double)dy, (double)dx);
+            re += w * r * r * r * std::cos(n * phi);
+            im += w * r * r * r * std::sin(n * phi);
+        }
+    }
+
+    return std::atan2(im, re) * 180. / M_PI / n;
+}
+
+// The difference of two angles, in degrees, wrapped to [-period / 2, period / 2).
+double
+angleDifference(double a,
+                double b,
+                double period)
+{
+    double d = std::fmod(a - b, period);
+    if (d >= period / 2.) {
+        d -= period;
+    } else if (d < -period / 2.) {
+        d += period;
+    }
+
+    return d;
+}
+
+} // anonymous namespace
+
+// A positive Rotation turns the blades and the aperture map the same way, counter-clockwise with y up.
+TEST(BokehKernel, RotationTurnsBladesAndApertureMapTheSameWay)
+{
+    const std::vector<float> img = lImage(-1);
+    const double angle = 10.;
+
+    BokehShapeParams poly;
+    poly.shape = BokehShape::Blades;
+    poly.blades = 5;
+    const double bladesBefore = vertexAngle(BokehKernel::shaped(poly, 20., 20.), 5);
+    poly.rotation = angle;
+    const double bladesTurn = angleDifference(vertexAngle(BokehKernel::shaped(poly, 20., 20.), 5), bladesBefore, 72.);
+
+    BokehShapeParams masked;
+    Optics::ApertureParams p;
+    masked.mask = BokehApertureMap::make(p, img.data(), 16, 16, 3);
+    ASSERT_TRUE(masked.mask != nullptr);
+    const double mapBefore = centroidAngle(BokehKernel::shaped(masked, 20., 20.));
+    p.imageRotation = angle;
+    masked.mask = BokehApertureMap::make(p, img.data(), 16, 16, 3);
+    ASSERT_TRUE(masked.mask != nullptr);
+    const double mapTurn = angleDifference(centroidAngle(BokehKernel::shaped(masked, 20., 20.)), mapBefore, 360.);
+
+    EXPECT_NEAR(angle, bladesTurn, 0.5);
+    EXPECT_NEAR(angle, mapTurn, 0.5);
+}
+
+// The channels that are not colour read the mean of the colour channels' transmission: a map that
+// passes red alone gives them the red kernel, and a blocked map blocks the mean only with every channel.
+TEST(BokehKernel, ApertureMapMeanIsTheNonColourKernel)
+{
+    const std::vector<float> img = lImage(0);
+    const Optics::ApertureParams p;
+    const std::shared_ptr<const BokehApertureMap> map = BokehApertureMap::make(p, img.data(), 16, 16, 3);
+    ASSERT_TRUE(map != nullptr);
+    EXPECT_FALSE(map->blocked[0]);
+    EXPECT_TRUE(map->blocked[1]);
+    EXPECT_TRUE(map->blocked[2]);
+    EXPECT_FALSE(map->blocked[3]);
+    EXPECT_FALSE(map->blocksAll());
+
+    BokehShapeParams red;
+    red.mask = map;
+    red.maskChannel = 0;
+    BokehShapeParams mean = red;
+    mean.maskChannel = 3;
+    const BokehKernel redKernel = BokehKernel::shaped(red, 12., 12.);
+    const BokehKernel meanKernel = BokehKernel::shaped(mean, 12., 12.);
+    EXPECT_NEAR(1., kernelSum(meanKernel), 1e-5);
+    double worst = 0.;
+    double most = 0.;
+    for (int dy = -14; dy <= 14; ++dy) {
+        for (int dx = -14; dx <= 14; ++dx) {
+            worst = std::max(worst, std::fabs((double)meanKernel.at(dx, dy) - redKernel.at(dx, dy)));
+            most = std::max(most, (double)meanKernel.at(dx, dy));
+        }
+    }
+    EXPECT_LE(worst, 1e-6);
+    EXPECT_GT(most, 0.);
+}
+
+// A map is open only where the kernel reads it: a white map fitted to the circle or past it is open,
+// though the rasteriser fades its rim, and the same map fitted inside it, or a wide one whose short
+// side leaves the circle, is not.
+TEST(BokehKernel, ApertureMapIsOpenOnlyWhenItsFitCoversTheCircle)
+{
+    const std::vector<float> white(16 * 16 * 3, 1.f);
+    const std::vector<float> wide(32 * 16 * 3, 1.f);
+    Optics::ApertureParams p;
+    const std::shared_ptr<const BokehApertureMap> fitted = BokehApertureMap::make(p, white.data(), 16, 16, 3);
+    p.imageFit = 1.5;
+    const std::shared_ptr<const BokehApertureMap> covering = BokehApertureMap::make(p, white.data(), 16, 16, 3);
+    const std::shared_ptr<const BokehApertureMap> wideCovering = BokehApertureMap::make(p, wide.data(), 32, 16, 3);
+    p.imageFit = 0.8;
+    const std::shared_ptr<const BokehApertureMap> inside = BokehApertureMap::make(p, white.data(), 16, 16, 3);
+    p.imageFit = 3.;
+    const std::shared_ptr<const BokehApertureMap> wideFar = BokehApertureMap::make(p, wide.data(), 32, 16, 3);
+    ASSERT_TRUE(fitted != nullptr);
+    ASSERT_TRUE(covering != nullptr);
+    ASSERT_TRUE(wideCovering != nullptr);
+    ASSERT_TRUE(inside != nullptr);
+    ASSERT_TRUE(wideFar != nullptr);
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_TRUE(fitted->open[c]) << c;
+        EXPECT_TRUE(covering->open[c]) << c;
+        EXPECT_FALSE(wideCovering->open[c]) << c;
+        EXPECT_FALSE(inside->open[c]) << c;
+        EXPECT_TRUE(wideFar->open[c]) << c;
+    }
+}
+
+namespace {
+
+BokehTracedParams
+withFilter(BokehTracedParams traced,
+           BokehFrontFilter::Shape shape,
+           double size)
+{
+    traced.frontFilter.shape = shape;
+    traced.frontFilter.size = size;
+    traced.frontFilter.softness = 0.05;
+
+    return traced;
+}
+
+} // namespace
+
+TEST(BokehKernel, ConstantFrontFilterChangesNothing)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+
+    LensTrace::KernelLookup corner = {};
+    table->lookup(1., 0.85, 1, &corner);
+    BokehTracedParams traced;
+    traced.fieldX = 1.;
+    traced.fieldY = 0.6;
+    const BokehKernel off = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), traced);
+
+    BokehTracedParams filtered = traced;
+    filtered.frontFilter.shape = BokehFrontFilter::Shape::Image;
+    filtered.frontFilter.imageWidth = 2;
+    filtered.frontFilter.imageHeight = 2;
+    filtered.frontFilter.image = std::make_shared<const std::vector<float>>(4, 0.5f);
+    const BokehKernel constant = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), filtered);
+    EXPECT_NEAR(kernelSum(constant), 1., 1e-6);
+    EXPECT_LT(kernelDifference(constant, off), 1e-5);
+}
+
+TEST(BokehKernel, RoundFrontFilterClipsTheCornerAndSparesTheCentre)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+
+    LensTrace::KernelLookup centre = {};
+    LensTrace::KernelLookup corner = {};
+    table->lookup(1., 0., 1, &centre);
+    table->lookup(1., 0.85, 1, &corner);
+    // Both traced with their footprints, so the filter is read where each ray crosses the element.
+    BokehTracedParams centreCell;
+    centreCell.radiusAtInfinityX = 20.;
+    centreCell.radiusAtInfinityY = 20.;
+    BokehTracedParams cornerCell = centreCell;
+    cornerCell.fieldX = 1.;
+    cornerCell.fieldY = 0.6;
+    cornerCell.chiefSlopeX = 0.5;
+    cornerCell.chiefSlopeY = 0.3;
+    for (BokehFrontFilter::Shape shape : { BokehFrontFilter::Shape::Round, BokehFrontFilter::Shape::Square }) {
+        // The filter just covers the element, whose footprint of the lit rays is nearly the whole of the
+        // element on axis: the centre cell sees all of it, and moves nothing. A corner cell sees the
+        // filter through a patch the parallax moves off the element's centre, in the direction of its
+        // field or against it, and one of those clips the patch into a cat-eye.
+        const double size = 1.1;
+        const BokehKernel centreOff = BokehKernel::fromTraced(copyLookup(centre), 20., 20., BokehShapeParams(), centreCell);
+        const BokehKernel centreOn = BokehKernel::fromTraced(copyLookup(centre), 20., 20., BokehShapeParams(), withFilter(centreCell, shape, size));
+        EXPECT_LT(kernelDifference(centreOn, centreOff), 1e-3);
+
+        const BokehKernel cornerOff = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), cornerCell);
+        double clipped = 0.;
+        for (double parallax : { -0.3, 0.3 }) {
+            BokehTracedParams moved = withFilter(cornerCell, shape, size);
+            moved.frontFilter.parallax = parallax;
+            const BokehKernel cornerOn = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), moved);
+            EXPECT_NEAR(kernelSum(cornerOn), 1., 1e-6);
+            clipped = std::max(clipped, kernelDifference(cornerOn, cornerOff));
+        }
+        EXPECT_GT(clipped, 0.2);
+    }
+}
+
+// The filter is read at each ray's hit on the front element, and the patch of it a cell sees moves
+// with the cell's field position only through the parallax, by the chief ray's slope there.
+TEST(BokehKernel, FrontFilterParallaxOfZeroGivesEveryCellTheSamePatch)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+
+    LensTrace::KernelLookup corner = {};
+    table->lookup(1., 0.85, 1, &corner);
+    ASSERT_TRUE(corner.useFootprint);
+    BokehTracedParams traced;
+    traced.frontFilter.shape = BokehFrontFilter::Shape::Image;
+    traced.frontFilter.imageWidth = 2;
+    traced.frontFilter.imageHeight = 2;
+    traced.frontFilter.image = std::make_shared<const std::vector<float>>(std::vector<float> { 0.1f, 1.f, 0.1f, 1.f });
+    traced.frontFilter.size = 1.2;
+
+    // Two cells in the same direction at different field radii, given the same lookup.
+    BokehTracedParams nearCell = traced;
+    nearCell.fieldX = 0.4;
+    nearCell.fieldY = 0.3;
+    nearCell.chiefSlopeX = 0.16;
+    nearCell.chiefSlopeY = 0.12;
+    BokehTracedParams farCell = traced;
+    farCell.fieldX = 0.8;
+    farCell.fieldY = 0.6;
+    farCell.chiefSlopeX = 0.32;
+    farCell.chiefSlopeY = 0.24;
+    const BokehKernel a = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), nearCell);
+    const BokehKernel b = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), farCell);
+    EXPECT_LT(kernelDifference(a, b), 1e-6);
+
+    nearCell.frontFilter.parallax = 0.5;
+    farCell.frontFilter.parallax = 0.5;
+    const BokehKernel c = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), nearCell);
+    const BokehKernel d = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), farCell);
+    EXPECT_GT(kernelDifference(c, d), 1e-4);
+}
+
+// A filter that does not exist costs the kernel nothing, with or without the footprint in the lookup.
+TEST(BokehKernel, FrontFilterOffIsBitIdenticalWithOrWithoutTheFootprint)
+{
+    const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
+    ASSERT_NE(table, nullptr);
+
+    LensTrace::KernelLookup corner = {};
+    table->lookup(1., 0.85, 1, &corner);
+    BokehTracedParams traced;
+    traced.fieldX = 1.;
+    traced.fieldY = 0.6;
+    const BokehKernel with = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), traced);
+    LensTrace::KernelLookup stripped = copyLookup(corner);
+    stripped.useFootprint = false;
+    const BokehKernel without = BokehKernel::fromTraced(stripped, 20., 20., BokehShapeParams(), traced);
+    EXPECT_EQ(kernelDifference(with, without), 0.);
 }

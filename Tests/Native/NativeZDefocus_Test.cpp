@@ -31,14 +31,17 @@
 #include <cfloat>
 #include <chrono>
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <list>
 #include <map>
 #include <memory>
 #include <new>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -57,11 +60,14 @@
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/Defocus.h"
+#include "Engine/Nodes/Filter/FrontFilterKnobs.h"
 #include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensTable.h"
 #include "Engine/Nodes/Filter/LensTableCache.h"
@@ -314,6 +320,39 @@ protected:
     {
         return setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance)) && setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens)) && setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. }) && setKnobValues(zdefocus, kZDefocusParamFStop, { 2. }) && setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. }) && setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(high ? kZDefocusParamLensQualityHigh : kZDefocusParamLensQualityDraft)) && setKnobValue(zdefocus, "lensModel", std::string("database")) && setKnobValue(zdefocus, "lens", std::string("Classic Designs/dgauss50"));
     }
+
+    // A lens-model node over points 0.3 m away, about 8 pixels across, with the front filter knobs untouched.
+    NodePtr makeFrontFilterNode(const NodePtr& source)
+    {
+        NodePtr zdefocus = makeZDefocus(source, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+        if (!zdefocus) {
+            return zdefocus;
+        }
+        setKnobValue(zdefocus, kZDefocusParamDepthUnits, std::string(kZDefocusParamDepthUnitsDistance));
+        setKnobValue(zdefocus, kZDefocusParamMode, std::string(kZDefocusParamModeLens));
+        setKnobValues(zdefocus, kZDefocusParamFocalLength, { 50. });
+        setKnobValues(zdefocus, kZDefocusParamFStop, { 2. });
+        setKnobValues(zdefocus, kZDefocusParamFilmBackWidth, { 32. });
+        setKnobValue(zdefocus, kZDefocusParamLensQuality, std::string(kZDefocusParamLensQualityDraft));
+
+        return zdefocus;
+    }
+};
+
+// Each suite is a ctest entry of its own. The cases that bake their own lens tables, which take
+// seconds to a minute each in a debug build, sit in these, so that no one entry nears its timeout
+// beside the others under `ctest -j`. Cases that share a bake stay in one suite: the bakes are
+// shared within a process only.
+class NativeZDefocusFieldGridTest
+    : public NativeZDefocusTest {
+};
+
+class NativeZDefocusCreativeTest
+    : public NativeZDefocusTest {
+};
+
+class NativeZDefocusPupilPhaseTest
+    : public NativeZDefocusTest {
 };
 
 // Every pixel at the focal plane leaves the image unchanged bit for bit, through the layered
@@ -411,6 +450,215 @@ TEST_F(NativeZDefocusTest, ConstantDepthMatchesDefocus)
     }
     // Dividing by a coverage of 1 up to float rounding.
     EXPECT_LE(worst, 1e-5);
+}
+
+// The Aperture input: a white map leaves the defocus as it is, a black one blocks all the light.
+TEST_F(NativeZDefocusTest, ApertureMapShapesTheKernelAndBlackBlocksAll)
+{
+    NodePtr background = makeConstant(kWindow, { 0., 0.2, 0.7, 1. });
+    NodePtr source = makeBoxOver(background, RectI(30, 20, 33, 23), { 4., 3., 0.1, 1. });
+    ASSERT_TRUE(bool(source));
+    const std::string depth = std::string(kNatronColorViewRGBA) + ".A";
+    NodePtr plain = makeZDefocus(source, depth, 0., 20.);
+    NodePtr white = makeZDefocus(source, depth, 0., 20.);
+    NodePtr blocked = makeZDefocus(source, depth, 0., 20.);
+    NodePtr whiteMap = makeConstant(RectI(0, 0, 16, 16), { 1., 1., 1., 1. });
+    NodePtr blackMap = makeConstant(RectI(0, 0, 16, 16), { 0., 0., 0., 1. });
+    ASSERT_TRUE(bool(plain) && bool(white) && bool(blocked) && bool(whiteMap) && bool(blackMap));
+    for (const NodePtr& node : { plain, white, blocked }) {
+        ASSERT_TRUE(setKnobValues(node, kZDefocusParamMaxSize, { 12. }));
+    }
+    connectNodes(whiteMap, white, kZDefocusInputAperture, true);
+    connectNodes(blackMap, blocked, kZDefocusInputAperture, true);
+
+    RenderedPlane expected, actual, identity, passed;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &expected));
+    ASSERT_TRUE(renderRGBA(white, kWindow, &actual));
+    double worst = 0.;
+    for (std::size_t i = 0; i < expected.pixels.size(); ++i) {
+        worst = std::max(worst, std::fabs((double)actual.pixels[i] - expected.pixels[i]) / std::max(1., (double)std::fabs(expected.pixels[i])));
+    }
+    EXPECT_LE(worst, 1e-5);
+
+    ASSERT_TRUE(renderRGBA(source, kWindow, &identity));
+    ASSERT_TRUE(renderRGBA(blocked, kWindow, &passed));
+    EXPECT_EQ(0u, countDiffering(identity.pixels, passed.pixels));
+    EXPECT_EQ(QString::fromUtf8(Defocus::apertureBlocksAllMessage().c_str()), persistentMessage(blocked));
+}
+
+TEST_F(NativeZDefocusTest, FrontFilterOffIsBitIdenticalAndImageWithoutInputBehavesAsOff)
+{
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr points = makeBoxOver(black, RectI(52, 24, 53, 25), { 1., 1., 1., 0.3 });
+    NodePtr plain = makeFrontFilterNode(points);
+    NodePtr imageNoInput = makeFrontFilterNode(points);
+    ASSERT_TRUE(bool(plain) && bool(imageNoInput));
+    ASSERT_TRUE(setKnobValue(imageNoInput, kFrontFilterShape, std::string("image")));
+
+    RenderedPlane expected, actual;
+    ASSERT_TRUE(renderRGBA(plain, kWindow, &expected));
+    ASSERT_TRUE(renderRGBA(imageNoInput, kWindow, &actual));
+    EXPECT_EQ(0u, countDiffering(expected.pixels, actual.pixels));
+
+    // Off ignores a connected input.
+    NodePtr filter = makeConstant(kWindow, { 0.3, 0.3, 0.3, 1. });
+    NodePtr offConnected = makeFrontFilterNode(points);
+    ASSERT_TRUE(bool(filter) && bool(offConnected));
+    connectNodes(filter, offConnected, kZDefocusInputFrontFilter, true);
+    RenderedPlane off;
+    ASSERT_TRUE(renderRGBA(offConnected, kWindow, &off));
+    EXPECT_EQ(0u, countDiffering(expected.pixels, off.pixels));
+}
+
+// A right-side cell's patch of the filter moves towards the filter's left as the parallax grows, so
+// the dark end of a filter that brightens to the right covers more of its kernel and the left of the
+// kernel's light shrinks. A filter with a hard dark half would not show it: that half is already as
+// dark as the filter gets, and the kernel's shares can only move towards even. The filter is larger
+// than the element so that the moved patch stays on the image: past its edge the filter is clear,
+// which would brighten the side the patch moves towards.
+TEST_F(NativeZDefocusTest, FrontFilterParallaxDarkensTheFarSideOfProceduralKernels)
+{
+    const int px = 52;
+    const int py = 24;
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr points = makeBoxOver(black, RectI(px, py, px + 1, py + 1), { 1., 1., 1., 0.3 });
+    NodePtr filter = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+    ASSERT_TRUE(bool(points) && bool(filter));
+    ASSERT_TRUE(setKnobValues(filter, kRampParamPoint0, { (double)kWindow.x1, 0. }));
+    ASSERT_TRUE(setKnobValues(filter, kRampParamPoint1, { (double)kWindow.x2, 0. }));
+    ASSERT_TRUE(setKnobValues(filter, kRampParamColor0, { 0.05, 0.05, 0.05, 1. }));
+    ASSERT_TRUE(setKnobValues(filter, kRampParamColor1, { 1., 1., 1., 1. }));
+
+    // The share of the kernel's light that lands left of the point.
+    const auto leftShare = [&](double parallax) {
+        NodePtr zdefocus = makeFrontFilterNode(points);
+        EXPECT_TRUE(bool(zdefocus));
+        EXPECT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("image")));
+        EXPECT_TRUE(setKnobValues(zdefocus, kFrontFilterSize, { 1.5 }));
+        EXPECT_TRUE(setKnobValues(zdefocus, kFrontFilterParallax, { parallax }));
+        connectNodes(filter, zdefocus, kZDefocusInputFrontFilter, true);
+        RenderedPlane plane;
+        EXPECT_TRUE(renderRGBA(zdefocus, kWindow, &plane));
+        double left = 0.;
+        double total = 0.;
+        for (int y = py - 8; y <= py + 8; ++y) {
+            for (int x = px - 8; x <= px + 8; ++x) {
+                const double v = pixelAt(plane, x, y, 0);
+                total += v;
+                if (x < px) {
+                    left += v;
+                }
+            }
+        }
+        EXPECT_GT(total, 0.);
+
+        return (total > 0.) ? left / total : 0.;
+    };
+
+    const double none = leftShare(0.);
+    const double some = leftShare(0.25);
+    const double lots = leftShare(0.5);
+    EXPECT_LT(some, none);
+    EXPECT_LT(lots, some);
+}
+
+// A round filter clips the kernels at the corner into cat-eyes and leaves the centre alone.
+TEST_F(NativeZDefocusTest, FrontFilterRoundClipsCornerKernelsOfATracedLens)
+{
+    const int centreX = 32;
+    const int centreY = 24;
+    const int cornerX = 52;
+    const int cornerY = 38;
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr centre = makeBoxOver(black, RectI(centreX, centreY, centreX + 1, centreY + 1), { 1., 1., 1., 0.3 });
+    NodePtr points = makeBoxOver(centre, RectI(cornerX, cornerY, cornerX + 1, cornerY + 1), { 1., 1., 1., 0.3 });
+    NodePtr off = makeFrontFilterNode(points);
+    ASSERT_TRUE(bool(off));
+    ASSERT_TRUE(setTracedDoubleGauss(off));
+    RenderedPlane a;
+    ASSERT_TRUE(renderRGBA(off, kWindow, &a));
+
+    // The filter is a little larger than the element, so the centre kernel, whose rays cross the whole
+    // element, sits inside it. The parallax moves the patch a corner cell sees off the element's centre,
+    // towards its field or away from it; the side that moves it outwards clips the kernel.
+    const auto sum = [](const RenderedPlane& plane, int cx, int cy) {
+        double total = 0.;
+        for (int dy = -8; dy <= 8; ++dy) {
+            for (int dx = -8; dx <= 8; ++dx) {
+                const double v = pixelAt(plane, cx + dx, cy + dy, 0);
+                EXPECT_TRUE(std::isfinite(v));
+                total += v;
+            }
+        }
+
+        return total;
+    };
+    const auto difference = [&a](const RenderedPlane& plane, int cx, int cy) {
+        double total = 0.;
+        for (int dy = -8; dy <= 8; ++dy) {
+            for (int dx = -8; dx <= 8; ++dx) {
+                total += std::fabs((double)pixelAt(plane, cx + dx, cy + dy, 0) - pixelAt(a, cx + dx, cy + dy, 0));
+            }
+        }
+
+        return total;
+    };
+    double centreDifference = 0.;
+    double cornerDifference = 0.;
+    for (double parallax : { -1., 1. }) {
+        NodePtr round = makeFrontFilterNode(points);
+        ASSERT_TRUE(bool(round));
+        ASSERT_TRUE(setTracedDoubleGauss(round));
+        ASSERT_TRUE(setKnobValue(round, kFrontFilterShape, std::string("round")));
+        ASSERT_TRUE(setKnobValues(round, kFrontFilterSize, { 1.3 }));
+        ASSERT_TRUE(setKnobValues(round, kFrontFilterParallax, { parallax }));
+        RenderedPlane b;
+        ASSERT_TRUE(renderRGBA(round, kWindow, &b));
+        for (int dy = -8; dy <= 8; ++dy) {
+            for (int dx = -8; dx <= 8; ++dx) {
+                centreDifference = std::max(centreDifference, std::fabs((double)pixelAt(a, centreX + dx, centreY + dy, 0) - pixelAt(b, centreX + dx, centreY + dy, 0)));
+            }
+        }
+        cornerDifference = std::max(cornerDifference, difference(b, cornerX, cornerY));
+    }
+    EXPECT_LT(centreDifference, 1e-4) << "the centre kernel is inside the filter";
+    EXPECT_GT(sum(a, cornerX, cornerY), 0.);
+    EXPECT_GT(cornerDifference, 0.1 * sum(a, cornerX, cornerY)) << "the corner kernel is clipped";
+}
+
+TEST_F(NativeZDefocusTest, FrontFilterIsPartOfTheCacheKey)
+{
+    BokehRunCache cache;
+    BokehShapeParams shape;
+    const BokehRunCache::Runs plain = cache.runs(shape, 7.5, 7.5);
+    shape.frontFilter.shape = BokehFrontFilter::Shape::Round;
+    shape.frontFilter.size = 0.8;
+    const BokehRunCache::Runs round = cache.runs(shape, 7.5, 7.5);
+    const BokehRunCache::Runs roundAgain = cache.runs(shape, 7.5, 7.5);
+    shape.frontFilter.size = 0.6;
+    const BokehRunCache::Runs smaller = cache.runs(shape, 7.5, 7.5);
+    shape.filterSlopeX = 0.5;
+    const BokehRunCache::Runs moved = cache.runs(shape, 7.5, 7.5);
+    EXPECT_NE(plain.get(), round.get());
+    EXPECT_EQ(round.get(), roundAgain.get());
+    EXPECT_NE(round.get(), smaller.get());
+    EXPECT_NE(smaller.get(), moved.get());
+}
+
+TEST_F(NativeZDefocusTest, BlackFrontFilterImageLeavesTheInputAndSaysItBlocksAll)
+{
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr points = makeBoxOver(black, RectI(52, 24, 53, 25), { 1., 1., 1., 0.3 });
+    NodePtr blocked = makeFrontFilterNode(points);
+    NodePtr dark = makeConstant(kWindow, { 0., 0., 0., 1. });
+    ASSERT_TRUE(bool(blocked) && bool(dark));
+    ASSERT_TRUE(setKnobValue(blocked, kFrontFilterShape, std::string("image")));
+    connectNodes(dark, blocked, kZDefocusInputFrontFilter, true);
+    RenderedPlane identity, passed;
+    ASSERT_TRUE(renderRGBA(points, kWindow, &identity));
+    ASSERT_TRUE(renderRGBA(blocked, kWindow, &passed));
+    EXPECT_EQ(0u, countDiffering(identity.pixels, passed.pixels));
+    EXPECT_EQ(QString::fromUtf8(Defocus::frontFilterBlocksAllMessage().c_str()), persistentMessage(blocked));
 }
 
 // A sharp red foreground over a far, blurred background: no red spreads outside the foreground,
@@ -1239,28 +1487,46 @@ TEST_F(NativeZDefocusTest, AnamorphicPlateAutoFollowsThePixelAspect)
     EXPECT_TRUE(desqueezed(2., kTracedLensParamAnamorphicPlateDesqueezed));
 }
 
-// A desqueezed plate's kernels reach no further than a squeezed plate's, along either axis: the
-// squeeze shortens field positions only.
-TEST_F(NativeZDefocusTest, DesqueezedKernelsReachAsFarAsSqueezedOnes)
+namespace {
+
+// The Draft table at f/32 over 4 mm of field, green only, of the lens file at path.
+std::shared_ptr<const LensTrace::LensTable>
+slowDraftTable(const char* path)
 {
     std::string error;
     const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
-    ASSERT_FALSE(catalogue.glasses().empty()) << error;
-    const auto build = [&](const char* path) {
-        Optics::Prescription lens;
-        Optics::LensFileError fileError;
-        EXPECT_TRUE(Optics::loadLensFile(path, &lens, &fileError)) << fileError.text();
-        LensTrace::LensTableParams p;
-        p.colour = false;
-        p.fNumber = 32.;
-        p.fieldRadiusMm = 4.;
-        p.quality = LensTrace::LensTableQuality::Draft;
-        std::string buildError;
-        std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
-        EXPECT_TRUE(table != nullptr) << buildError;
+    EXPECT_FALSE(catalogue.glasses().empty()) << error;
+    Optics::Prescription lens;
+    Optics::LensFileError fileError;
+    EXPECT_TRUE(Optics::loadLensFile(path, &lens, &fileError)) << fileError.text();
+    LensTrace::LensTableParams p;
+    p.colour = false;
+    p.fNumber = 32.;
+    p.fieldRadiusMm = 4.;
+    p.quality = LensTrace::LensTableQuality::Draft;
+    std::string buildError;
+    std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
+    EXPECT_TRUE(table != nullptr) << buildError;
 
-        return table;
-    };
+    return table;
+}
+
+// slowDraftTable() of the 2x anamorphic fixture. Its 2D table takes over ten seconds to bake in a
+// debug build, so the cases that read it share one.
+std::shared_ptr<const LensTrace::LensTable>
+anamorphicDraftTable()
+{
+    static const std::shared_ptr<const LensTrace::LensTable> table = slowDraftTable(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx");
+
+    return table;
+}
+
+} // namespace
+
+// A desqueezed plate's kernels reach no further than a squeezed plate's, along either axis: the
+// squeeze shortens field positions only.
+TEST_F(NativeZDefocusFieldGridTest, DesqueezedKernelsReachAsFarAsSqueezedOnes)
+{
     const auto caps = [](const LensTrace::LensTable& table, bool desqueezed, int* capX, int* capY) {
         TracedLensSettings settings;
         settings.enabled = true;
@@ -1268,7 +1534,7 @@ TEST_F(NativeZDefocusTest, DesqueezedKernelsReachAsFarAsSqueezedOnes)
         tracedKernelCaps(&table, settings, -1., 10., 10., 10., 10., 1000., capX, capY);
     };
 
-    const std::shared_ptr<const LensTrace::LensTable> anamorphic = build(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx");
+    const std::shared_ptr<const LensTrace::LensTable> anamorphic = anamorphicDraftTable();
     ASSERT_TRUE(anamorphic != nullptr);
     ASSERT_NEAR(2., anamorphic->squeeze(), 0.02);
     int squeezedX = 0, squeezedY = 0, desqueezedX = 0, desqueezedY = 0;
@@ -1278,7 +1544,7 @@ TEST_F(NativeZDefocusTest, DesqueezedKernelsReachAsFarAsSqueezedOnes)
     EXPECT_GT(squeezedX, 0);
     EXPECT_EQ(squeezedX, desqueezedX);
 
-    const std::shared_ptr<const LensTrace::LensTable> symmetric = build(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx");
+    const std::shared_ptr<const LensTrace::LensTable> symmetric = slowDraftTable(NATRON_TESTS_FIXTURES_DIR "/optics/cooke-triplet-50mm-f4.zmx");
     ASSERT_TRUE(symmetric != nullptr);
     caps(*symmetric, false, &squeezedX, &squeezedY);
     caps(*symmetric, true, &desqueezedX, &desqueezedY);
@@ -1288,22 +1554,10 @@ TEST_F(NativeZDefocusTest, DesqueezedKernelsReachAsFarAsSqueezedOnes)
 
 // The 2x anamorphic fixture's kernels are taller than wide on the sensor, and a desqueezed plate
 // keeps that shape: the squeeze only shortens the field position, which on the axis is nothing.
-TEST_F(NativeZDefocusTest, DesqueezedAnamorphicKernelsStayTallerThanWide)
+TEST_F(NativeZDefocusFieldGridTest, DesqueezedAnamorphicKernelsStayTallerThanWide)
 {
-    std::string error;
-    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&error);
-    ASSERT_FALSE(catalogue.glasses().empty()) << error;
-    Optics::Prescription lens;
-    Optics::LensFileError fileError;
-    ASSERT_TRUE(Optics::loadLensFile(NATRON_TESTS_FIXTURES_DIR "/optics/anamorphic_2x.zmx", &lens, &fileError)) << fileError.text();
-    LensTrace::LensTableParams p;
-    p.colour = false;
-    p.fNumber = 32.;
-    p.fieldRadiusMm = 4.;
-    p.quality = LensTrace::LensTableQuality::Draft;
-    std::string buildError;
-    std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
-    ASSERT_TRUE(table != nullptr) << buildError;
+    const std::shared_ptr<const LensTrace::LensTable> table = anamorphicDraftTable();
+    ASSERT_TRUE(table != nullptr);
     ASSERT_NEAR(2., table->squeeze(), 0.02);
 
     LensAberrationParams aberration;
@@ -2220,7 +2474,7 @@ TEST_F(NativeZDefocusTest, GoldenTracedLens)
 // Each creative term through the 50 mm Double-Gauss at Draft quality, on a 3 x 3 grid of point
 // highlights over a depth ramp from 5 m at the bottom to 40 m at the top, focused at 10 m, so the
 // rows run from in front of the focus to behind it and each term shows its flip across it.
-TEST_F(NativeZDefocusTest, GoldenCreativeTerms)
+TEST_F(NativeZDefocusCreativeTest, GoldenCreativeTerms)
 {
     GpuPlacementOffGuard cpuOnly;
 
@@ -2274,6 +2528,118 @@ TEST_F(NativeZDefocusTest, GoldenCreativeTerms)
         }
 
         checkGolden(zdefocus, "ZDefocus", "ZDefocus_creative_" + c.name + "_rgba_s1", 0);
+        EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
+    }
+}
+
+// The aperture map and the front filter through the 50 mm Double-Gauss at Draft quality, on the grid
+// of point highlights of GoldenCreativeTerms: an RGB map, a dirt image on the front element, the
+// built-in Round Filter and Square Mattebox, and Pupil Phase with a ramp.
+TEST_F(NativeZDefocusTest, GoldenApertureAndFrontFilter)
+{
+    GpuPlacementOffGuard cpuOnly;
+
+    enum class Setup { ApertureMap,
+                       DirtFilter,
+                       Round,
+                       Square,
+                       PupilPhaseRamp };
+    struct Case {
+        std::string name;
+        Setup setup;
+    };
+    const Case cases[] = {
+        { "rgbApertureMap", Setup::ApertureMap },
+        { "dirtFilter", Setup::DirtFilter },
+        { "roundFilter", Setup::Round },
+        { "squareMattebox", Setup::Square },
+        { "pupilPhaseRamp", Setup::PupilPhaseRamp },
+    };
+
+    for (const Case& c : cases) {
+        SCOPED_TRACE(c.name);
+        ProjectPtr project = getApp()->getProject();
+        project->reset(false, true);
+        project->setAutoSetProjectFormatEnabled(true);
+        project->setOrAddProjectFormat(Format(0, 0, kGoldenWidth, kGoldenHeight, "nativeGolden64x48", 1.));
+
+        NodePtr grid = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+        ASSERT_TRUE(bool(grid));
+        ASSERT_TRUE(setKnobValues(grid, kRampParamPoint0, { 0., 0. }));
+        ASSERT_TRUE(setKnobValues(grid, kRampParamPoint1, { 0., (double)kGoldenHeight }));
+        ASSERT_TRUE(setKnobValues(grid, kRampParamColor0, { 0., 0., 0., 5. }));
+        ASSERT_TRUE(setKnobValues(grid, kRampParamColor1, { 0., 0., 0., 40. }));
+        for (int row = 0; row < 3; ++row) {
+            for (int column = 0; column < 3; ++column) {
+                const int x = 8 + column * 24;
+                const int y = 6 + row * 18;
+                NodePtr point = makeConstant(RectI(x, y, x + 2, y + 2), { 4., 4., 4., 0. });
+                setBlackOutside(point, true);
+                NodePtr plus = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
+                ASSERT_TRUE(bool(point) && bool(plus));
+                ASSERT_TRUE(setKnobValue(plus, kNativeMergeParamOperation, std::string("plus")));
+                connectNodes(grid, plus, 0, true);
+                connectNodes(point, plus, 1, true);
+                grid = plus;
+            }
+        }
+
+        NodePtr zdefocus = makeZDefocus(grid, std::string(kNatronColorViewRGBA) + ".A", 10., 0.);
+        ASSERT_TRUE(bool(zdefocus));
+        ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 16. }));
+        ASSERT_TRUE(setTracedDoubleGauss(zdefocus));
+
+        switch (c.setup) {
+        case Setup::ApertureMap: {
+            // Red on the left, blue on the right and a green square in the middle.
+            NodePtr map = makeConstant(RectI(0, 0, 32, 32), { 1., 0.2, 0.2, 1. });
+            map = makeBoxOver(map, RectI(16, 0, 32, 32), { 0.2, 0.2, 1., 1. });
+            map = makeBoxOver(map, RectI(10, 10, 22, 22), { 0.2, 1., 0.2, 1. });
+            ASSERT_TRUE(bool(map));
+            connectNodes(map, zdefocus, kZDefocusInputAperture, true);
+            break;
+        }
+        case Setup::DirtFilter: {
+            // Clear glass with a few smudges of different density and size.
+            NodePtr dirt = makeConstant(RectI(0, 0, 48, 48), { 1., 1., 1., 1. });
+            const struct {
+                int x, y, size;
+                double value;
+            } blobs[] = { { 6, 8, 9, 0.3 }, { 30, 12, 7, 0.5 }, { 18, 28, 10, 0.2 }, { 36, 34, 6, 0.6 }, { 8, 38, 5, 0.4 } };
+            for (const auto& blob : blobs) {
+                dirt = makeBoxOver(dirt, RectI(blob.x, blob.y, blob.x + blob.size, blob.y + blob.size), { blob.value, blob.value, blob.value, 1. });
+            }
+            ASSERT_TRUE(bool(dirt));
+            ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("image")));
+            connectNodes(dirt, zdefocus, kZDefocusInputFrontFilter, true);
+            break;
+        }
+        case Setup::Round:
+            ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("round")));
+            ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterSize, { 0.5 }));
+            ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterParallax, { 1. }));
+            break;
+        case Setup::Square:
+            ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("square")));
+            ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterSize, { 0.5 }));
+            ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterParallax, { 1. }));
+            break;
+        case Setup::PupilPhaseRamp: {
+            NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+            ASSERT_TRUE(bool(ramp));
+            ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint0, { 0., 0. }));
+            ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint1, { (double)kGoldenWidth, 0. }));
+            ASSERT_TRUE(setKnobValues(ramp, kRampParamColor0, { 0., 0., 0., 1. }));
+            ASSERT_TRUE(setKnobValues(ramp, kRampParamColor1, { 1., 1., 1., 1. }));
+            ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("image")));
+            ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterMode, std::string("pupilPhase")));
+            ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterPhaseStrength, { 1. }));
+            connectNodes(ramp, zdefocus, kZDefocusInputFrontFilter, true);
+            break;
+        }
+        }
+
+        checkGolden(zdefocus, "ZDefocus", "ZDefocus_apertureFilter_" + c.name + "_rgba_s1", 0);
         EXPECT_TRUE(persistentMessage(zdefocus).isEmpty()) << persistentMessage(zdefocus).toStdString();
     }
 }
@@ -2623,17 +2989,21 @@ pointReflected(const DenseKernel& kernel)
 }
 
 // The Double-Gauss's Draft table baked with terms, built once per process for each distinct
-// terms and colour: the tests below share a handful of tables, and a build is the cost.
+// terms and colour: the tests below share a handful of tables, and a build is the cost. The lobes'
+// angle and facing act at lookup, so one bake serves all of them, as the table cache does.
 std::shared_ptr<const LensTrace::LensTable>
-creativeTable(const Optics::PupilTerms& terms,
+creativeTable(const Optics::PupilTerms& requested,
               bool colour)
 {
     typedef std::pair<Optics::PupilTerms, bool> Key;
     static std::vector<std::pair<Key, std::shared_ptr<const LensTrace::LensTable>>> built;
 
+    Optics::PupilTerms terms = requested;
+    terms.lobeAngle = 0.;
+    terms.lobesFaceCenter = false;
     for (const auto& entry : built) {
         if (entry.first.first == terms && entry.first.second == colour) {
-            return entry.second;
+            return LensTrace::LensTable::withLookupTerms(entry.second, requested);
         }
     }
 
@@ -2659,7 +3029,7 @@ creativeTable(const Optics::PupilTerms& terms,
         built.push_back(std::make_pair(Key(terms, colour), table));
     }
 
-    return table;
+    return LensTrace::LensTable::withLookupTerms(table, requested);
 }
 
 // The lobes the lobe tests share: three lobes at angle, so tests on one angle share a table.
@@ -2675,16 +3045,18 @@ lobedTerms(double angle)
     return terms;
 }
 
-// The Double-Gauss's kernel at cell (i, j) of a 400 x 300 format, in front of the focus, for a
-// Draft table baked with terms; group is the colour channel when the table traces colour, and
-// the table traces only green, as 0, when colour is false (its kernel is the colour table's green).
+// The Double-Gauss's kernel at cell (i, j) of a 400 x 300 format, at relative defocus u (in front
+// of the focus by default), for a Draft table baked with terms; group is the colour channel when the
+// table traces colour, and the table traces only green, as 0, when colour is false (its kernel is
+// the colour table's green). Cell (8, 0) lies past the frame's edge, at the corner's field radius.
 DenseKernel
 creativeKernel(const Optics::PupilTerms& terms,
                bool colour,
                bool flipInternals,
                int group,
                int i,
-               int j)
+               int j,
+               double u = -0.5)
 {
     const std::shared_ptr<const LensTrace::LensTable> table = creativeTable(terms, colour);
     if (!table) {
@@ -2701,15 +3073,168 @@ creativeKernel(const Optics::PupilTerms& terms,
     settings.flipInternals = flipInternals;
     const BokehShapeParams shape {};
     BokehRunCache cache;
-    const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, -0.5, 8., 8., 16., 16., 40, 40, group, i, j);
+    const BokehRunCache::Runs runs = tracedKernelRuns(*table, settings, cells, shape, cache, u, 8., 8., 16., 16., 40, 40, group, i, j);
     EXPECT_TRUE(bool(runs));
 
     return runs ? denseKernel(*runs) : DenseKernel();
 }
 
+// The direction (radians from +x, counterclockwise) a corner of kernel's m lobes points, from the
+// m-th angular harmonic of its weights less plain's, the same kernel without lobes; *strength takes
+// that harmonic's size relative to the kernel's mean radius to the m.
+double
+lobeCorner(const DenseKernel& kernel,
+           const DenseKernel& plain,
+           int m,
+           double* strength = nullptr)
+{
+    std::complex<double> harmonic(0., 0.);
+    double reach = 0., total = 0.;
+    for (const auto& entry : kernel) {
+        const std::complex<double> z((double)entry.first.first, -(double)entry.first.second);
+        harmonic += entry.second * std::pow(z, m);
+        reach += entry.second * std::pow(std::abs(z), m);
+        total += entry.second;
+    }
+    for (const auto& entry : plain) {
+        const std::complex<double> z((double)entry.first.first, -(double)entry.first.second);
+        harmonic -= entry.second * std::pow(z, m);
+    }
+    if (strength) {
+        *strength = reach > 0. ? std::abs(harmonic) / reach : 0.;
+    }
+
+    return -std::arg(harmonic) / m;
+}
+
+// How far apart two directions of an m-fold pattern are, within half its period.
+double
+lobeGap(double a,
+        double b,
+        int m)
+{
+    return std::fabs(std::remainder(a - b, 2. * 3.14159265358979323846 / m));
+}
+
+// The terms of a pupil phase image of 256 x 256 pixels rising left to right from 0 to 1, or flat at level.
+Optics::PupilTerms
+phaseTerms(double strength,
+           bool ramp,
+           float level)
+{
+    const int n = 256;
+    std::shared_ptr<std::vector<float>> image = std::make_shared<std::vector<float>>((std::size_t)n * n, level);
+    if (ramp) {
+        for (int y = 0; y < n; ++y) {
+            for (int x = 0; x < n; ++x) {
+                (*image)[(std::size_t)y * n + x] = (float)x / (float)(n - 1);
+            }
+        }
+    }
+    Optics::PupilTerms terms;
+    terms.phase.strength = strength;
+    terms.phase.setImage(image, n, n, ramp ? 11 : 12);
+
+    return terms;
+}
+
+double
+kernelWeight(const DenseKernel& kernel)
+{
+    double total = 0.;
+    for (const auto& entry : kernel) {
+        total += entry.second;
+    }
+
+    return total;
+}
+
+// The kernel's centroid in pixels.
+std::pair<double, double>
+kernelCentroid(const DenseKernel& kernel)
+{
+    double w = 0., x = 0., y = 0.;
+    for (const auto& entry : kernel) {
+        w += entry.second;
+        x += entry.second * entry.first.first;
+        y += entry.second * entry.first.second;
+    }
+
+    return w > 0. ? std::make_pair(x / w, y / w) : std::make_pair(0., 0.);
+}
+
+// How far, in mm, a pupil phase image moves the mean landing of the rays of a point 5000 / 1.5 mm
+// from the lens that cross the stop, found by tracing each ray twice through the table's own lens
+// and sensor: once on the sensor plane and once with the plane moved by the image's travel at the
+// ray's stop crossing. Nothing of the table's slope meshes is used.
+bool
+tracedPhaseShiftMm(const LensTrace::LensTable& table,
+                   const Optics::PupilTerms& terms,
+                   double* shiftX,
+                   double* shiftY)
+{
+    const LensTrace::LensTableParams& p = table.params();
+    Optics::Prescription design;
+    std::string error;
+    if (!Optics::LensDatabase::shared().prescription("Classic Designs/dgauss50", &design, &error)) {
+        return false;
+    }
+    std::string catalogueError;
+    const Optics::GlassCatalogue& catalogue = Optics::GlassCatalogue::shared(&catalogueError);
+    std::vector<double> green;
+    {
+        const Optics::TraceSystem media(design, catalogue, p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
+        for (std::size_t i = 0; i < design.surfaces.size(); ++i) {
+            green.push_back(media.ior((int)i, 0));
+        }
+    }
+    Optics::ParaxialFacts facts;
+    const int stop = design.stopIndex();
+    if ((stop < 0) || !Optics::paraxialFacts(design, &facts, &error, green)) {
+        return false;
+    }
+    const double stopRadius = std::min(p.focalLengthMm / (2. * p.fNumber) * design.surfaces[stop].semiDiameter / facts.entrancePupilSemiDiameter, design.surfaces[stop].semiDiameter);
+    design.surfaces[stop].semiDiameter = stopRadius;
+    const double lastZ = design.layout().back().vertexZ;
+    Optics::TraceSystem system(design, catalogue, p.glassVendor, p.abbeOffset, { p.wavelengthNm[1] });
+    system.setImagePlaneZ(lastZ + table.backFocusMm());
+
+    const double objectZ = facts.entrancePupilZ - p.focusDistanceMm / 1.5;
+    const double reach = 1.25 * p.focalLengthMm / (2. * p.fNumber);
+    const double toPupil = facts.entrancePupilZ - objectZ;
+    const int grid = 120;
+    double sx = 0., sy = 0.;
+    int count = 0;
+    for (int gy = 0; gy < grid; ++gy) {
+        for (int gx = 0; gx < grid; ++gx) {
+            const double fx = reach * (2. * (gx + 0.5) / grid - 1.);
+            const double fy = reach * (2. * (gy + 0.5) / grid - 1.);
+            const double length = std::sqrt(fx * fx + fy * fy + toPupil * toPupil);
+            Optics::Ray ray;
+            ray.position = Optics::Vec3 { 0., 0., objectZ };
+            ray.direction = Optics::Vec3 { fx / length, fy / length, toPupil / length };
+            const Optics::TraceResult plain = system.traceSequential(ray, 0);
+            const Optics::TraceResult moved = system.traceSequential(ray, 0, &terms, 0., 0., 1);
+            if (!plain.valid || !moved.valid || (plain.vignettedBy != 0) || (plain.stopX * plain.stopX + plain.stopY * plain.stopY > 1.)) {
+                continue;
+            }
+            sx += moved.ray.position.x - plain.ray.position.x;
+            sy += moved.ray.position.y - plain.ray.position.y;
+            ++count;
+        }
+    }
+    if (count == 0) {
+        return false;
+    }
+    *shiftX = sx / count;
+    *shiftY = sy / count;
+
+    return true;
+}
+
 } // namespace
 
-TEST_F(NativeZDefocusTest, CreativeChromaticOffsetsChangeTheRimsOfTheirChannels)
+TEST_F(NativeZDefocusCreativeTest, CreativeChromaticOffsetsChangeTheRimsOfTheirChannels)
 {
     const int cornerI = 8;
     const Optics::PupilTerms neutral;
@@ -2741,7 +3266,7 @@ TEST_F(NativeZDefocusTest, CreativeChromaticOffsetsChangeTheRimsOfTheirChannels)
     EXPECT_LT(kernelDistance(redKept, red0), 0.25 * greenShift) << "red and blue keep theirs";
 }
 
-TEST_F(NativeZDefocusTest, CreativeLobeAngleRotatesTheLobePattern)
+TEST_F(NativeZDefocusCreativeTest, CreativeLobeAngleRotatesTheLobePattern)
 {
     const double pi = 3.14159265358979323846;
     const double angle = 0.7;
@@ -2750,25 +3275,69 @@ TEST_F(NativeZDefocusTest, CreativeLobeAngleRotatesTheLobePattern)
     const Optics::PupilTerms oneTwenty = lobedTerms(angle + 2. * pi / 3.);
 
     // The lobes' wavefront term is the same at 120 degrees on, the pattern's period for 3 lobes, and
-    // a lobe where there was a gap at 60 degrees on.
-    double halfTurnSpread = 0.;
+    // its negative at 60 degrees on.
+    const Optics::PupilTerms none;
     for (const double r : { 0.5, 1. }) {
         for (int step = 0; step < 12; ++step) {
             const double phi = step * pi / 6.;
             const double dz = base.deltaZ(r, phi, 0.3, 0.1, 1);
+            const double flat = none.deltaZ(r, phi, 0.3, 0.1, 1);
             EXPECT_NEAR(dz, oneTwenty.deltaZ(r, phi, 0.3, 0.1, 1), 1e-12) << "120 degrees is the pattern's period for 3 lobes";
-            halfTurnSpread = std::max(halfTurnSpread, std::fabs(dz - sixty.deltaZ(r, phi, 0.3, 0.1, 1)));
+            EXPECT_NEAR(dz - flat, -(sixty.deltaZ(r, phi, 0.3, 0.1, 1) - flat), 1e-12) << "60 degrees puts a lobe where there was a gap";
         }
     }
-    EXPECT_GT(halfTurnSpread, 1e-2 * base.lobes) << "60 degrees puts a lobe where there was a gap";
 
-    const DenseKernel baseKernel = creativeKernel(base, false, false, 0, 0, 0);
-    const DenseKernel sixtyKernel = creativeKernel(sixty, false, false, 0, 0, 0);
+    // Behind the focus the centre cell's corner points at Lobe Angle, turned counterclockwise.
+    const DenseKernel plain = creativeKernel(none, false, false, 0, 0, 0, 0.5);
+    const DenseKernel baseKernel = creativeKernel(base, false, false, 0, 0, 0, 0.5);
+    const DenseKernel sixtyKernel = creativeKernel(sixty, false, false, 0, 0, 0, 0.5);
     ASSERT_FALSE(baseKernel.empty());
-    EXPECT_GT(kernelDistance(baseKernel, sixtyKernel), 5e-2) << "the baked kernel turns with Lobe Angle";
+    double strength = 0.;
+    EXPECT_LT(lobeGap(lobeCorner(baseKernel, plain, 3, &strength), angle, 3), 0.03);
+    EXPECT_GT(strength, 0.02);
+    EXPECT_LT(lobeGap(lobeCorner(sixtyKernel, plain, 3), angle + pi / 3., 3), 0.03);
+    EXPECT_LT(kernelDistance(baseKernel, creativeKernel(oneTwenty, false, false, 0, 0, 0, 0.5)), 1e-5) << "a period on is the same kernel";
 }
 
-TEST_F(NativeZDefocusTest, CreativeLobesFaceTheCentreAtTheCorner)
+TEST_F(NativeZDefocusCreativeTest, CreativeLobeCornerPointsRightBehindTheFocus)
+{
+    // At Lobe Angle 0 a highlight behind the focus plane has a corner at +x and a flat side at -x.
+    const DenseKernel plain = creativeKernel(Optics::PupilTerms(), false, false, 0, 0, 0, 0.5);
+    const DenseKernel lobed = creativeKernel(lobedTerms(0.), false, false, 0, 0, 0, 0.5);
+    ASSERT_FALSE(lobed.empty());
+    double strength = 0.;
+    EXPECT_LT(lobeGap(lobeCorner(lobed, plain, 3, &strength), 0., 3), 0.03);
+    EXPECT_GT(strength, 0.02);
+    int right = 0, left = 0;
+    for (const auto& entry : lobed) {
+        if (entry.first.second == 0 && entry.second > 0.) {
+            right = std::max(right, entry.first.first);
+            left = std::max(left, -entry.first.first);
+        }
+    }
+    EXPECT_GT(right, left) << "the corner reaches further than the flat side";
+}
+
+TEST_F(NativeZDefocusCreativeTest, CreativeEvenLobesTurnAndSwapThroughTheFocus)
+{
+    const double pi = 3.14159265358979323846;
+    Optics::PupilTerms four = lobedTerms(0.3);
+    four.lobeCount = 4.;
+    const Optics::PupilTerms none;
+    // Behind the focus a corner points at Lobe Angle; in front of it a flat side does.
+    const DenseKernel behind = creativeKernel(four, false, false, 0, 0, 0, 0.5);
+    const DenseKernel front = creativeKernel(four, false, false, 0, 0, 0, -0.5);
+    ASSERT_FALSE(behind.empty());
+    EXPECT_LT(lobeGap(lobeCorner(behind, creativeKernel(none, false, false, 0, 0, 0, 0.5), 4), 0.3, 4), 0.03);
+    EXPECT_LT(lobeGap(lobeCorner(front, creativeKernel(none, false, false, 0, 0, 0, -0.5), 4), 0.3 + pi / 4., 4), 0.03);
+    // A half turn is a whole number of periods, so Flip Internals leaves the lobes where they were.
+    EXPECT_LT(lobeGap(lobeCorner(creativeKernel(four, false, true, 0, 0, 0, 0.5), creativeKernel(none, false, false, 0, 0, 0, 0.5), 4), 0.3, 4), 0.03);
+    Optics::PupilTerms turned = four;
+    turned.lobeAngle += pi / 2.;
+    EXPECT_LT(kernelDistance(behind, creativeKernel(turned, false, false, 0, 0, 0, 0.5)), 1e-5) << "90 degrees is the period for 4 lobes";
+}
+
+TEST_F(NativeZDefocusCreativeTest, CreativeLobesFaceTheCentreAtTheCorner)
 {
     const double pi = 3.14159265358979323846;
     Optics::PupilTerms facing = lobedTerms(0.7);
@@ -2778,26 +3347,61 @@ TEST_F(NativeZDefocusTest, CreativeLobesFaceTheCentreAtTheCorner)
 
     const double period = 2. * pi / 3.;
     for (const double field : { 0., 1., 2.5, -2., pi }) {
-        const double centre = facing.lobeAngleAt(field, 0.);
-        EXPECT_NEAR(centre, facing.lobeAngle, 1e-12) << "Lobe Angle holds at the centre";
+        EXPECT_NEAR(std::remainder(facing.lobeAngleAt(field, 0.) - facing.lobeAngle, period), 0., 1e-12) << "Lobe Angle holds at the centre";
         EXPECT_EQ(fixed.lobeAngleAt(field, 1.), fixed.lobeAngle) << "with Lobes Face Center off the angle never turns";
         // At the corner a lobe points back at the centre, whatever Lobe Angle is, up to a period.
-        const double corner = facing.lobeAngleAt(field, 1.);
-        const double turns = (corner - (field + pi)) / period;
-        EXPECT_NEAR(turns, std::round(turns), 1e-9) << "at the corner a lobe points at the centre";
-        const double half = facing.lobeAngleAt(field, 0.5);
-        const double wanted = 0.5 * (centre + corner);
-        EXPECT_NEAR(half, wanted, 1e-9) << "the angle blends linearly with field radius";
+        EXPECT_NEAR(std::remainder(facing.lobeAngleAt(field, 1.) - (field + pi), period), 0., 1e-9) << "at the corner a lobe points at the centre";
+        // The weights in a frame turned by frameAngle are the sensor's turned back by m frameAngle.
+        double c0, s0, c1, s1;
+        facing.lobeWeights(field, 0.4, 0., &c0, &s0);
+        facing.lobeWeights(field, 0.4, 0.9, &c1, &s1);
+        EXPECT_NEAR(c1, c0 * std::cos(2.7) + s0 * std::sin(2.7), 1e-12);
+        EXPECT_NEAR(s1, s0 * std::cos(2.7) - c0 * std::sin(2.7), 1e-12);
     }
 
-    const DenseKernel cornerFacing = creativeKernel(facing, false, false, 0, 8, 0);
-    const DenseKernel cornerFixed = creativeKernel(fixed, false, false, 0, 8, 0);
-    ASSERT_FALSE(cornerFacing.empty());
-    EXPECT_GT(kernelDistance(cornerFacing, cornerFixed), 5e-2) << "the corner cell's lobes turn";
-    EXPECT_LT(kernelDistance(creativeKernel(facing, false, false, 0, 0, 0), creativeKernel(fixed, false, false, 0, 0, 0)), 1e-6) << "the centre cell's do not";
+    // The blend has no seam: the old shortest turn wrapped where the turn to the centre was half a
+    // period, and jumped there by a whole lobe.
+    for (const double h : { 0.25, 0.5, 0.75, 1. }) {
+        double lastC = 0., lastS = 0.;
+        facing.lobeWeights(-pi, h, 0., &lastC, &lastS);
+        double worst = 0.;
+        for (int step = 1; step <= 20000; ++step) {
+            const double field = -pi + step * (2. * pi / 20000.);
+            double c, s;
+            facing.lobeWeights(field, h, 0., &c, &s);
+            EXPECT_LE(std::hypot(c, s), 1. + 1e-12);
+            worst = std::max(worst, std::hypot(c - lastC, s - lastS));
+            lastC = c;
+            lastS = s;
+        }
+        EXPECT_LT(worst, 3. * h * (2. * pi / 20000.) + 1e-9) << "field radius " << h;
+    }
+
+    // Kernels. Cells (8, 0) and (-8, 0) are at the corner's field radius, 1; cell (4, 0) about half.
+    // Facing the centre from (8, 0) is a corner at pi, which Lobe Angle pi / 3 already has (a period
+    // on), and from (-8, 0) a corner at 0, which Lobe Angle pi / 3 has a flat side at.
+    Optics::PupilTerms facingThird = lobedTerms(pi / 3.);
+    facingThird.lobesFaceCenter = true;
+    const Optics::PupilTerms third = lobedTerms(pi / 3.);
+    const Optics::PupilTerms zero = lobedTerms(0.);
+    EXPECT_LT(kernelDistance(creativeKernel(facingThird, false, false, 0, 8, 0), creativeKernel(third, false, false, 0, 8, 0)), 1e-5)
+        << "a corner cell whose lobes already face the centre keeps them";
+    EXPECT_LT(kernelDistance(creativeKernel(facingThird, false, false, 0, -8, 0), creativeKernel(zero, false, false, 0, -8, 0)), 1e-5)
+        << "the opposite corner cell's lobes are the ones facing it";
+    EXPECT_GT(kernelDistance(creativeKernel(facingThird, false, false, 0, -8, 0), creativeKernel(third, false, false, 0, -8, 0)), 5e-2)
+        << "and not Lobe Angle's";
+    // Midway out from (-8, 0)'s side the two patterns are opposite, so the lobes all but vanish.
+    const DenseKernel plainMid = creativeKernel(Optics::PupilTerms(), false, false, 0, -4, 0);
+    EXPECT_LT(kernelDistance(creativeKernel(facingThird, false, false, 0, -4, 0), plainMid),
+              0.2 * kernelDistance(creativeKernel(third, false, false, 0, -4, 0), plainMid))
+        << "lobes half way between two opposite patterns fade";
 }
 
-TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
+// The image of a light at the frame's centre, through the cells around it, has three-fold lobes:
+// each cell's kernel holds them at the same angle on the sensor. fieldGrid bakes the 2D field grid,
+// which turns its entries into each lookup's frame.
+void
+expectThreeFoldCentredLight(bool fieldGrid)
 {
     const double pi = 3.14159265358979323846;
     Optics::Prescription lens;
@@ -2817,9 +3421,11 @@ TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
     p.terms.lobes = 0.8;
     p.terms.lobeCount = 3.;
     p.terms.lobePower = 3.;
+    p.fieldGrid = fieldGrid;
     std::string buildError;
     const std::shared_ptr<const LensTrace::LensTable> table = LensTrace::LensTable::build(lens, catalogue, p, &buildError);
     ASSERT_TRUE(table != nullptr) << buildError;
+    ASSERT_EQ(fieldGrid, table->fieldGrid());
 
     LensAberrationParams params;
     params.perCell = true;
@@ -2889,7 +3495,17 @@ TEST_F(NativeZDefocusTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
     EXPECT_GT(sixty, 2. * threeFold + 1.) << "and is not the same 60 degrees on";
 }
 
-TEST_F(NativeZDefocusTest, CreativeFlipInternalsIsTheKernelTurnedHalfAround)
+TEST_F(NativeZDefocusCreativeTest, CreativeLobesOfACentredLightAreThreeFoldAcrossCells)
+{
+    expectThreeFoldCentredLight(false);
+}
+
+TEST_F(NativeZDefocusFieldGridTest, CreativeLobesOfACentredLightAreThreeFoldAcrossGridCells)
+{
+    expectThreeFoldCentredLight(true);
+}
+
+TEST_F(NativeZDefocusCreativeTest, CreativeFlipInternalsIsTheKernelTurnedHalfAround)
 {
     const Optics::PupilTerms neutral;
     const DenseKernel plain = creativeKernel(neutral, true, false, 1, 8, 0);
@@ -2897,4 +3513,213 @@ TEST_F(NativeZDefocusTest, CreativeFlipInternalsIsTheKernelTurnedHalfAround)
     ASSERT_FALSE(plain.empty());
     EXPECT_GT(kernelDistance(plain, flipped), 1e-2) << "an off-axis kernel is not symmetric about its centre";
     EXPECT_LT(kernelDistance(pointReflected(plain), flipped), 1e-5);
+
+    // The lobes keep their angle on the sensor: three lobes turned half around would put a corner
+    // where a flat side was.
+    const Optics::PupilTerms lobed = lobedTerms(0.7);
+    const DenseKernel centrePlain = creativeKernel(neutral, false, false, 0, 0, 0, 0.5);
+    const DenseKernel unflippedLobes = creativeKernel(lobed, false, false, 0, 0, 0, 0.5);
+    const DenseKernel flippedLobes = creativeKernel(lobed, false, true, 0, 0, 0, 0.5);
+    ASSERT_FALSE(flippedLobes.empty());
+    EXPECT_LT(lobeGap(lobeCorner(flippedLobes, centrePlain, 3), 0.7, 3), 0.03);
+    EXPECT_LT(kernelDistance(unflippedLobes, flippedLobes), 0.2 * kernelDistance(unflippedLobes, pointReflected(unflippedLobes)));
+    // Off the axis the rest of the kernel still turns.
+    const DenseKernel offAxis = creativeKernel(lobed, false, false, 0, 8, 0, 0.5);
+    const DenseKernel offAxisFlipped = creativeKernel(lobed, false, true, 0, 8, 0, 0.5);
+    EXPECT_GT(kernelDistance(offAxis, offAxisFlipped), 1e-2);
+}
+
+TEST_F(NativeZDefocusPupilPhaseTest, PupilPhaseKernelsKeepAllTheirLight)
+{
+    const Optics::PupilTerms terms = phaseTerms(0.5, true, 0.f);
+    for (const std::pair<int, int>& cell : { std::make_pair(0, 0), std::make_pair(4, 3), std::make_pair(8, 0), std::make_pair(8, 6) }) {
+        const DenseKernel kernel = creativeKernel(terms, false, false, 0, cell.first, cell.second);
+        ASSERT_FALSE(kernel.empty());
+        EXPECT_NEAR(1., kernelWeight(kernel), 1e-6) << "cell " << cell.first << ", " << cell.second;
+    }
+}
+
+TEST_F(NativeZDefocusPupilPhaseTest, FlatPupilPhaseKernelIsTheKernelOfNoPhase)
+{
+    const DenseKernel none = creativeKernel(Optics::PupilTerms(), false, false, 0, 4, 3);
+    ASSERT_FALSE(none.empty());
+    for (const float level : { 0.2f, 0.9f }) {
+        const DenseKernel flat = creativeKernel(phaseTerms(1., false, level), false, false, 0, 4, 3);
+        EXPECT_EQ(0., kernelDistance(none, flat)) << "level " << level;
+    }
+}
+
+// The kernel's mesh is shifted by the table's recorded ray slopes; the prediction here traces the
+// rays again with the sensor plane moved by the same image (LensTable's
+// PupilPhaseMovesTheMeshAsATraceToTheMovedSensorDoes holds the mesh to the trace itself). The drawn
+// kernel is quantised to 32 levels of its peak so that its runs stay long, which drops the thin tail
+// the phase stretches the light into: its centroid moves about two thirds of the traced shift.
+TEST_F(NativeZDefocusPupilPhaseTest, PupilPhaseRampShiftsTheKernelByTheTracedLandings)
+{
+    const Optics::PupilTerms terms = phaseTerms(1., true, 0.f);
+    const std::shared_ptr<const LensTrace::LensTable> phased = creativeTable(terms, false);
+    ASSERT_TRUE(phased != nullptr);
+    double shiftX = 0., shiftY = 0.;
+    ASSERT_TRUE(tracedPhaseShiftMm(*phased, terms, &shiftX, &shiftY));
+    const double pixelsPerMm = 16. / phased->thinLensRadiusAtInfinityMm();
+    const double expectedX = shiftX * pixelsPerMm;
+    const double expectedY = shiftY * pixelsPerMm;
+    EXPECT_LT(expectedX, -1.) << "a rising ramp moves the light towards -x";
+
+    // Cell (0, 0) is the frame's centre, whose field direction is 0: the traced rays are on the axis.
+    // A cell off the centre has its ramp turned by the field direction and its light cut by vignetting.
+    const std::pair<double, double> none = kernelCentroid(creativeKernel(Optics::PupilTerms(), false, false, 0, 0, 0));
+    const std::pair<double, double> ramp = kernelCentroid(creativeKernel(terms, false, false, 0, 0, 0));
+    const double movedX = ramp.first - none.first;
+    EXPECT_LT(movedX, 0.5 * expectedX) << "the kernel moves towards -x by at least half the traced shift";
+    EXPECT_GT(movedX, 0.85 * expectedX) << "and by less than all of it, its tail cut";
+    EXPECT_NEAR(expectedY, ramp.second - none.second, 0.05);
+}
+
+TEST_F(NativeZDefocusPupilPhaseTest, PupilPhaseRampShiftsTheRenderedHighlight)
+{
+    const int px = 32;
+    const int py = 24;
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
+    NodePtr points = makeBoxOver(black, RectI(px, py, px + 1, py + 1), { 1., 1., 1., 0.3 });
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+    ASSERT_TRUE(bool(points) && bool(ramp));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint0, { (double)kWindow.x1, 0. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint1, { (double)kWindow.x2, 0. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamColor0, { 0., 0., 0., 1. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamColor1, { 1., 1., 1., 1. }));
+    NodePtr off = makeFrontFilterNode(points);
+    NodePtr phase = makeFrontFilterNode(points);
+    ASSERT_TRUE(bool(off) && bool(phase));
+    ASSERT_TRUE(setTracedDoubleGauss(off));
+    ASSERT_TRUE(setTracedDoubleGauss(phase));
+    ASSERT_TRUE(setKnobValue(phase, kFrontFilterShape, std::string("image")));
+    ASSERT_TRUE(setKnobValue(phase, kFrontFilterMode, std::string("pupilPhase")));
+    // The sensor travel is in mm: a ramp at strength 1 moves a landing by about 0.06 mm, 0.12 px
+    // on this 2 px/mm frame, so the strength is raised to move the highlight by a pixel or two.
+    ASSERT_TRUE(setKnobValues(phase, kFrontFilterPhaseStrength, { 15. }));
+    connectNodes(ramp, phase, kZDefocusInputFrontFilter, true);
+
+    RenderedPlane a, b;
+    ASSERT_TRUE(renderRGBA(off, kWindow, &a));
+    ASSERT_TRUE(renderRGBA(phase, kWindow, &b));
+    EXPECT_TRUE(persistentMessage(phase).isEmpty()) << persistentMessage(phase).toStdString();
+    // Render totals are not an invariant of the normalised gather; the kernel weight is.
+    const auto centroidOf = [&](const RenderedPlane& plane) {
+        double w = 0., x = 0.;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int xx = kWindow.x1; xx < kWindow.x2; ++xx) {
+                const double v = pixelAt(plane, xx, y, 0);
+                EXPECT_TRUE(std::isfinite(v));
+                w += v;
+                x += v * (xx - px);
+            }
+        }
+
+        return w > 0. ? x / w : 0.;
+    };
+    const double centroidOff = centroidOf(a);
+    const double centroidPhase = centroidOf(b);
+    EXPECT_LT(centroidPhase, centroidOff - 0.2) << "the rising ramp moves the light towards -x";
+
+    // The centre cell is 32 px about the format centre, x 16..48 and y 8..40; a ring of 1 px each
+    // side of its boundary must hold no light, or the spread straddles two cells' kernels.
+    const auto ringEnergy = [&](const RenderedPlane& plane, int c) {
+        double sum = 0.;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int xx = kWindow.x1; xx < kWindow.x2; ++xx) {
+                const bool outer = (xx >= 15) && (xx < 49) && (y >= 7) && (y < 41);
+                const bool inner = (xx >= 17) && (xx < 47) && (y >= 9) && (y < 39);
+                if (outer && !inner) {
+                    sum += pixelAt(plane, xx, y, c);
+                }
+            }
+        }
+
+        return sum;
+    };
+    const auto frameTotal = [&](const RenderedPlane& plane, int c) {
+        double sum = 0.;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int xx = kWindow.x1; xx < kWindow.x2; ++xx) {
+                sum += pixelAt(plane, xx, y, c);
+            }
+        }
+
+        return sum;
+    };
+    for (int c = 0; c < 3; ++c) {
+        const double reference = frameTotal(a, c);
+        EXPECT_GT(reference, 0.) << "channel " << c;
+        EXPECT_LT(ringEnergy(a, c), 1e-4 * reference) << "off, cell boundary ring, channel " << c;
+        EXPECT_LT(ringEnergy(b, c), 1e-4 * reference) << "phase, cell boundary ring, channel " << c;
+    }
+
+    const double weightOff = kernelWeight(creativeKernel(Optics::PupilTerms(), false, false, 0, 0, 0));
+    const double weightPhase = kernelWeight(creativeKernel(phaseTerms(30., true, 0.f), false, false, 0, 0, 0));
+    std::cout << "centre-cell kernel weight: off " << weightOff << ", phase " << weightPhase << std::endl;
+    EXPECT_NEAR(weightOff, weightPhase, 1e-6) << "kernel weight off " << weightOff << ", phase " << weightPhase;
+}
+
+// The same highlight with nothing else in the frame: alpha 0 and black outside one pixel.
+TEST_F(NativeZDefocusPupilPhaseTest, PupilPhaseRampShiftsALoneHighlight)
+{
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0. });
+    NodePtr points = makeBoxOver(black, RectI(32, 24, 33, 25), { 1., 1., 1., 0.3 });
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+    ASSERT_TRUE(bool(points) && bool(ramp));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint0, { (double)kWindow.x1, 0. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint1, { (double)kWindow.x2, 0. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamColor0, { 0., 0., 0., 1. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamColor1, { 1., 1., 1., 1. }));
+    NodePtr off = makeFrontFilterNode(points);
+    NodePtr phase = makeFrontFilterNode(points);
+    ASSERT_TRUE(bool(off) && bool(phase));
+    ASSERT_TRUE(setTracedDoubleGauss(off));
+    ASSERT_TRUE(setTracedDoubleGauss(phase));
+    ASSERT_TRUE(setKnobValue(phase, kFrontFilterShape, std::string("image")));
+    ASSERT_TRUE(setKnobValue(phase, kFrontFilterMode, std::string("pupilPhase")));
+    ASSERT_TRUE(setKnobValues(phase, kFrontFilterPhaseStrength, { 15. }));
+    connectNodes(ramp, phase, kZDefocusInputFrontFilter, true);
+
+    RenderedPlane a, b;
+    ASSERT_TRUE(renderRGBA(off, kWindow, &a));
+    ASSERT_TRUE(renderRGBA(phase, kWindow, &b));
+    const auto centroidOf = [&](const RenderedPlane& plane) {
+        double w = 0., x = 0.;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int xx = kWindow.x1; xx < kWindow.x2; ++xx) {
+                const double v = pixelAt(plane, xx, y, 0);
+                w += v;
+                x += v * (xx - 32);
+            }
+        }
+
+        return w > 0. ? x / w : 0.;
+    };
+    EXPECT_LT(centroidOf(b), centroidOf(a) - 0.2) << "the rising ramp moves the lone highlight towards -x";
+}
+
+// A side input's read, the probe's longest step before the GPU frame, stops at the next row once
+// the render is cancelled, however large the image.
+TEST_F(NativeZDefocusTest, SideInputReadStopsWithinARowOfACancel)
+{
+    const RectI frame(0, 0, 2048, 2048);
+    ImagePtr image = std::make_shared<Image>(ImageLayerDesc::getRGBAComponents(), RectD(frame.x1, frame.y1, frame.x2, frame.y2), frame, 0, 1., eImageBitDepthFloat, eImageFieldingOrderNone, false);
+    image->fillZero(frame);
+
+    int calls = 0;
+    const std::function<bool()> cancelled = [&calls]() {
+        return ++calls > 1;
+    };
+    std::vector<float> values;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(readImageChannel(image, 3, frame, &values, cancelled));
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    EXPECT_EQ(2, calls) << "the read went on past the cancel";
+    EXPECT_TRUE(values.empty());
+    EXPECT_LT(ms, 250.) << "a cancelled read took " << ms << " ms";
+
+    EXPECT_TRUE(readImageChannel(image, 3, RectI(0, 0, 16, 8), &values, std::function<bool()>()));
+    EXPECT_EQ((std::size_t)16 * 8, values.size());
 }

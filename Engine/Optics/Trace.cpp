@@ -439,6 +439,11 @@ namespace Optics {
                 return result;
             }
             ray.position = hit.position;
+            if (i == 0) {
+                const double front = s.semiDiameter > 0. ? s.semiDiameter : 1.;
+                result.frontX = hit.position.x / front;
+                result.frontY = hit.position.y / front;
+            }
             if (s.type == SurfaceType::Stop) {
                 const double h = s.semiDiameter > 0. ? s.semiDiameter : 1.;
                 result.stopX = hit.position.x / h;

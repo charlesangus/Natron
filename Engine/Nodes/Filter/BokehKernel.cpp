@@ -26,7 +26,10 @@
 #include "BokehKernel.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstdint>
+#include <memory>
 #include <utility>
 
 #include "Engine/Nodes/Filter/LensTable.h"
@@ -405,21 +408,79 @@ shapeWeights(const ShapeTest& test,
     return true;
 } // shapeWeights
 
-// The aperture's grating, scratches and dust as a transmission over the shape's circumscribed
-// circle, the unit disc: size x size samples over [-1, 1], y up. Empty when it has none.
+// The aperture's grating, scratches, dust and iris as a transmission over the shape's circumscribed
+// circle, the unit disc: size x size samples over [-1, 1], y up; times the aperture map's channel,
+// where there is one. Empty when it has neither.
 struct ApertureExtras {
     Optics::ApertureFrame frame;
     std::vector<float> transmission;
+    const BokehApertureMap* map = nullptr;
+    int channel = 1;
+    // The front filter, where the kernel is traced. A stop point's ray crosses the front element at
+    // its footprint, in the lookup's frame, which (c, sn) turns into the image's. feetX and feetY
+    // hold the footprint of each mesh vertex when the lens kept them.
+    const BokehFrontFilter* filter = nullptr;
+    const std::vector<double>* feetX = nullptr;
+    const std::vector<double>* feetY = nullptr;
+    double c = 1.;
+    double sn = 0.;
+    double parallaxX = 0.;
+    double parallaxY = 0.;
 
     bool active() const
     {
-        return !transmission.empty();
+        return !transmission.empty() || map || filter;
+    }
+
+    void setFilter(const BokehFrontFilter& f,
+                   double slopeX,
+                   double slopeY,
+                   double cosine,
+                   double sine)
+    {
+        if (!f.active()) {
+            return;
+        }
+        filter = &f;
+        c = cosine;
+        sn = sine;
+        if (!f.atStop) {
+            const double k = -2. * f.parallax / std::max(f.size, 1e-6);
+            parallaxX = k * slopeX;
+            parallaxY = k * slopeY;
+        }
+    }
+
+    // The filter's transmission where a ray crosses the front element at (hx, hy), or the stop when
+    // the filter sits there. The filter's size is its extent relative to the element's clear
+    // diameter, so a larger filter covers more of the element's footprint.
+    double frontAt(double hx,
+                   double hy) const
+    {
+        const double ix = c * hx - sn * hy;
+        const double iy = sn * hx + c * hy;
+        const double scale = 1. / std::max(filter->size, 1e-6);
+
+        return filter->at(ix * scale + parallaxX, iy * scale + parallaxY);
     }
 
     double at(double qx,
               double qy) const
     {
-        return Optics::sampleApertureAtStop(transmission.data(), frame, std::min(1., std::max(-1., qx)), std::min(1., std::max(-1., qy)));
+        const double x = std::min(1., std::max(-1., qx));
+        const double y = std::min(1., std::max(-1., qy));
+        double v = 1.;
+        if (!transmission.empty()) {
+            v = Optics::sampleApertureAtStop(transmission.data(), frame, x, y);
+        }
+        if (map && (v > 0.)) {
+            Optics::ApertureFrame mapFrame;
+            mapFrame.width = BokehApertureMap::kSize;
+            mapFrame.height = BokehApertureMap::kSize;
+            v *= Optics::sampleApertureAtStop(map->planes[channel].data(), mapFrame, x, y);
+        }
+
+        return v;
     }
 };
 
@@ -432,7 +493,14 @@ makeApertureExtras(const BokehShapeParams& shape,
 {
     ApertureExtras extras;
 
-    if (!BokehKernel::hasApertureExtras(shape)) {
+    if (shape.activeMask() && (shape.shape != BokehShape::Image)) {
+        extras.map = shape.mask.get();
+        extras.channel = std::clamp(shape.maskChannel, 0, 3);
+    }
+    if (shape.shape != BokehShape::Image) {
+        extras.setFilter(shape.frontFilter, shape.filterSlopeX, shape.filterSlopeY, 1., 0.);
+    }
+    if (!bokehApertureHasLayers(shape.aperture) || (shape.shape == BokehShape::Image)) {
         return extras;
     }
     // The model's own shape, a disc of the iris's circumscribed circle, is divided out again, so
@@ -448,6 +516,8 @@ makeApertureExtras(const BokehShapeParams& shape,
     clear.gratingStrength = 0.;
     clear.scratchesStrength = 0.;
     clear.dustStrength = 0.;
+    clear.irisSize = 1.;
+    clear.irisSoftness = 0.;
     extras.frame.width = size;
     extras.frame.height = size;
     const std::size_t n = (std::size_t)size * size;
@@ -456,6 +526,8 @@ makeApertureExtras(const BokehShapeParams& shape,
     const Optics::ApertureImage noImage;
     if (!Optics::rasteriseApertureRows(Optics::buildApertureTables(p, extras.frame, 0, 0), noImage, 0, size, masked.data(), (std::size_t)size)
         || !Optics::rasteriseApertureRows(Optics::buildApertureTables(clear, extras.frame, 0, 0), noImage, 0, size, open.data(), (std::size_t)size)) {
+        extras.transmission.clear();
+
         return extras;
     }
     extras.transmission.resize(n);
@@ -482,7 +554,10 @@ applyApertureExtras(const ApertureExtras& extras,
                     int hx,
                     int hy,
                     ToQ toQ,
-                    std::vector<float>* weights)
+                    std::vector<float>* weights,
+                    double o = 1.,
+                    double c = 1.,
+                    double sn = 0.)
 {
     const int w = 2 * hx + 1;
     std::vector<float> scaled(*weights);
@@ -497,7 +572,13 @@ applyApertureExtras(const ApertureExtras& extras,
             double qx;
             double qy;
             toQ(dx, dy, &qx, &qy);
-            v = (float)(v * extras.at(qx, qy));
+            double t = extras.at(qx, qy);
+            if (extras.filter && (t > 0.)) {
+                // The stop point whose ray lands on iris point q: q = o R s. Without the mesh there
+                // is no footprint, so the filter is read at the stop point.
+                t *= extras.frontAt(o * (c * qx + sn * qy), o * (-sn * qx + c * qy));
+            }
+            v = (float)(v * t);
             sum += v;
         }
     }
@@ -847,7 +928,7 @@ meshWeights(const ShapeTest& test,
         }
     };
     // The stop's weight at s, each sample standing for weight; *rho takes the iris radius there.
-    const auto stopValue = [&test, &tex, &k, clip, extras, o, c, sn](double sx, double sy, double weight, double* rho) {
+    const auto stopValue = [&test, &tex, &k, clip, extras, o, c, sn](double sx, double sy, double gx, double gy, double weight, double* rho) {
         const double qx = o * (c * sx - sn * sy);
         const double qy = o * (sn * sx + c * sy);
         if (!test.inside(qx, qy)) {
@@ -863,6 +944,9 @@ meshWeights(const ShapeTest& test,
         }
         if (extras && (v > 0.)) {
             v *= extras->at(qx, qy);
+            if (extras->filter) {
+                v *= extras->frontAt(gx, gy);
+            }
         }
 
         return v;
@@ -903,6 +987,22 @@ meshWeights(const ShapeTest& test,
             const int m = std::min(1024, std::max(1, (int)std::ceil(edge / kMeshSplatStep)));
             // Each sample stands for an equal share of the stop's area.
             const double area = 1. / ((double)m * m);
+            const auto foot = [&](double al, double be, double sx, double sy, double* gx, double* gy) {
+                if (!extras || !extras->feetX || !extras->filter || extras->filter->atStop) {
+                    *gx = sx;
+                    *gy = sy;
+
+                    return;
+                }
+                const double w00 = (1. - al) * (1. - be);
+                const double w10 = al * (1. - be);
+                const double w01 = (1. - al) * be;
+                const double w11 = al * be;
+                const std::vector<double>& fx = *extras->feetX;
+                const std::vector<double>& fy = *extras->feetY;
+                *gx = w00 * fx[id[0]] + w10 * fx[id[1]] + w01 * fx[id[2]] + w11 * fx[id[3]];
+                *gy = w00 * fy[id[0]] + w10 * fy[id[1]] + w01 * fy[id[2]] + w11 * fy[id[3]];
+            };
             const auto at = [&vx, &vy, &id](double al, double be, double* px, double* py) {
                 const double w00 = (1. - al) * (1. - be);
                 const double w10 = al * (1. - be);
@@ -983,7 +1083,10 @@ meshWeights(const ShapeTest& test,
                             for (int x = 0; x < ca; ++x) {
                                 const double al = (a0 + (x + 0.5) * (a1 - a0) / ca) / m;
                                 double rho = 0.;
-                                const double v = stopValue(x0 + al * step, y0 + be * step, weight, &rho);
+                                const double fsx = x0 + al * step, fsy = y0 + be * step;
+                                double gx, gy;
+                                foot(al, be, fsx, fsy, &gx, &gy);
+                                const double v = stopValue(fsx, fsy, gx, gy, weight, &rho);
                                 if (v > 0.) {
                                     farSum += v;
                                 }
@@ -1012,7 +1115,9 @@ meshWeights(const ShapeTest& test,
                             double rho = 0.;
                             double v = area;
                             if (!uniform) {
-                                v = stopValue(sx, sy, area, &rho);
+                                double gx, gy;
+                                foot(al, be, sx, sy, &gx, &gy);
+                                v = stopValue(sx, sy, gx, gy, area, &rho);
                             } else if (tex.gaussian) {
                                 const double qx = o * (c * sx - sn * sy);
                                 const double qy = o * (sn * sx + c * sy);
@@ -1072,6 +1177,118 @@ BokehKernel::BokehKernel()
     , _haloY(0)
     , _weights(1, 1.f)
 {
+}
+
+std::shared_ptr<const BokehApertureMap>
+BokehApertureMap::make(const Optics::ApertureParams& p,
+                       const float* image,
+                       int width,
+                       int height,
+                       int channels,
+                       int maxThreads)
+{
+    Optics::ApertureImage source;
+    source.pixels = image;
+    source.width = width;
+    source.height = height;
+    source.channels = channels;
+    if (source.empty()) {
+        return std::shared_ptr<const BokehApertureMap>();
+    }
+    // Only the map: a polygon whose inscribed circle is past the mask's corners as the shape, so that
+    // nothing but the image multiplies the mask. The map's square spans the mask when its fit is 1.
+    Optics::ApertureParams q;
+    q.sizeX = 4.;
+    q.sizeY = 4.;
+    q.roundness = 0.;
+    q.imageStrength = 1.;
+    q.imageSizeX = 1.;
+    q.imageSizeY = 1.;
+    q.imageBlack = 0.;
+    q.imageWhite = 1.;
+    q.imageFit = p.imageFit;
+    q.imageRotation = p.imageRotation;
+    q.imageFitLongerSide = true;
+    Optics::ApertureFrame frame;
+    frame.width = kSize;
+    frame.height = kSize;
+    const std::size_t n = (std::size_t)kSize * kSize;
+    std::vector<float> rgb(3 * n, 0.f);
+    if (!Optics::rasteriseApertureRgb(q, frame, source, rgb.data(), maxThreads)) {
+        return std::shared_ptr<const BokehApertureMap>();
+    }
+    std::shared_ptr<BokehApertureMap> map = std::make_shared<BokehApertureMap>();
+    for (int c = 0; c < 4; ++c) {
+        map->planes[c].resize(n);
+    }
+    double sum[4] = { 0., 0., 0., 0. };
+    // Open is decided from the image rather than the planes: the rasteriser fades the image's outer
+    // half texel into the black beyond it, so even a white map fitted exactly to the circle leaves
+    // planes below 1 at its rim. A map is open when its fitted extent holds the circle and every texel
+    // the circle's bilinear reads touch is white; rotation turns the image about the circle's centre,
+    // so neither test depends on it.
+    bool open[4] = { true, true, true, true };
+    {
+        const double fit = std::max(std::isfinite(p.imageFit) ? p.imageFit : 1., 0.);
+        const double longer = (double)std::max(width, height);
+        const double halfW = fit * width / longer;
+        const double halfH = fit * height / longer;
+        const bool holds = (halfW >= 1.) && (halfH >= 1.);
+        const double stepX = 2. * halfW / width;
+        const double stepY = 2. * halfH / height;
+        for (int c = 0; c < 4; ++c) {
+            open[c] = holds;
+        }
+        for (int y = 0; y < height && holds; ++y) {
+            const double ny = std::max(0., std::fabs((y + 0.5) * stepY - halfH) - stepY);
+            for (int x = 0; x < width; ++x) {
+                const double nx = std::max(0., std::fabs((x + 0.5) * stepX - halfW) - stepX);
+                if (nx * nx + ny * ny >= 1.) {
+                    continue;
+                }
+                const float* texel = image + ((std::size_t)y * width + x) * channels;
+                for (int c = 0; c < 3; ++c) {
+                    const bool white = (texel[(channels == 3) ? c : 0] >= 1.f);
+                    open[c] = open[c] && white;
+                    open[3] = open[3] && white;
+                }
+            }
+        }
+    }
+    std::size_t inside = 0;
+    uint64_t hash = 1469598103934665603ull;
+    for (int y = 0; y < kSize; ++y) {
+        const double fy = -1. + 2. * (y + 0.5) / kSize;
+        for (int x = 0; x < kSize; ++x) {
+            const double fx = -1. + 2. * (x + 0.5) / kSize;
+            const bool in = (fx * fx + fy * fy <= 1.);
+            inside += in ? 1 : 0;
+            const std::size_t i = (std::size_t)y * kSize + x;
+            for (int c = 0; c < 3; ++c) {
+                const float v = std::min(1.f, std::max(0.f, rgb[3 * i + c]));
+                map->planes[c][i] = v;
+                sum[c] += in ? v : 0.;
+                hash = (hash ^ std::bit_cast<uint32_t>(v)) * 1099511628211ull;
+            }
+            const float m = (map->planes[0][i] + map->planes[1][i] + map->planes[2][i]) / 3.f;
+            map->planes[3][i] = m;
+            sum[3] += in ? m : 0.;
+        }
+    }
+    for (int c = 0; c < 4; ++c) {
+        map->blocked[c] = !(sum[c] > 0.);
+        map->open[c] = open[c];
+        map->mean[c] = (inside > 0) ? sum[c] / (double)inside : 1.;
+    }
+    map->hash = hash;
+
+    return map;
+}
+
+BokehKernel
+BokehKernel::lightless()
+{
+    return BokehKernel(1, 1, std::vector<float>(9, 0.f));
 }
 
 BokehKernel::BokehKernel(int haloX,
@@ -1148,6 +1365,9 @@ BokehKernel::shaped(const BokehShapeParams& shape,
     if (isIdentityRadius(radiusX, radiusY)) {
         return BokehKernel();
     }
+    if ((shape.shape != BokehShape::Image) && shape.mask && shape.mask->blocked[std::clamp(shape.maskChannel, 0, 3)]) {
+        return lightless();
+    }
     // A radius under half a pixel on one axis only reads as half a pixel, so that the shape still
     // covers a row or column of sample points.
     const double rx = clampRadius(radiusX);
@@ -1202,9 +1422,8 @@ BokehKernel::hasApertureExtras(const BokehShapeParams& shape)
     if (shape.shape == BokehShape::Image) {
         return false;
     }
-    const Optics::ApertureParams& a = shape.aperture;
 
-    return (a.gratingStrength > 0.) || (a.scratchesStrength > 0.) || (a.dustStrength > 0.);
+    return bokehApertureHasLayers(shape.aperture) || (shape.activeMask() != nullptr) || shape.frontFilter.active();
 }
 
 BokehKernel
@@ -1254,13 +1473,21 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
     if (clipped) {
         *clipped = 0.;
     }
+    if ((iris.shape != BokehShape::Image) && iris.mask && iris.mask->blocked[std::clamp(iris.maskChannel, 0, 3)]) {
+        return lightless();
+    }
     BokehShapeParams plain = iris;
     plain.clip = BokehClip();
     plain.sphericalAberration = 0.;
     const double ch = clamp01(traced.character, 1.);
     if (ch <= 0.) {
+        plain.frontFilter = traced.frontFilter;
+        plain.filterSlopeX = traced.chiefSlopeX;
+        plain.filterSlopeY = traced.chiefSlopeY;
+
         return gatherKernel(plain, radiusX, radiusY);
     }
+    plain.frontFilter = BokehFrontFilter();
     if (!std::isfinite(radiusX) || !std::isfinite(radiusY)) {
         return BokehKernel();
     }
@@ -1329,7 +1556,25 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         addClips(&k);
         const ShapeTest test = makeShapeTest(plain);
         const Texture tex = makeTexture(plain);
-        const ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(fullX, fullY));
+        ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(fullX, fullY));
+        extras.setFilter(traced.frontFilter, traced.chiefSlopeX, traced.chiefSlopeY, c, s);
+        std::vector<double> feetX, feetY;
+        if (extras.filter && !extras.filter->atStop && lens.useFootprint) {
+            feetX.resize(vx.size());
+            feetY.resize(vx.size());
+            for (int j = 0; j < n; ++j) {
+                for (int i = 0; i < n; ++i) {
+                    const std::size_t v = (std::size_t)j * n + i;
+                    const double qx = lens.footprint[2 * v];
+                    const double qy = lens.footprint[2 * v + 1];
+                    const bool known = std::isfinite(qx) && std::isfinite(qy);
+                    feetX[v] = known ? qx : -1. + i * step;
+                    feetY[v] = known ? qy : -1. + j * step;
+                }
+            }
+            extras.feetX = &feetX;
+            extras.feetY = &feetY;
+        }
         const ApertureExtras* ex = extras.active() ? &extras : nullptr;
         std::vector<float> weights;
         bool filled = meshWeights(test, k, true, tex, ex, vx, vy, o, c, s, hx, hy, &weights, clipped);
@@ -1456,7 +1701,8 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
     if (!filled) {
         return BokehKernel();
     }
-    const ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(hx, hy));
+    ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(hx, hy));
+    extras.setFilter(traced.frontFilter, traced.chiefSlopeX, traced.chiefSlopeY, c, s);
     if (extras.active()) {
         const auto toQ = [&k](int dx, int dy, double* qx, double* qy) {
             const double px = dx - k.offX;
@@ -1464,7 +1710,7 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
             *qx = k.inv[0] * px + k.inv[1] * py;
             *qy = k.inv[2] * px + k.inv[3] * py;
         };
-        applyApertureExtras(extras, hx, hy, toQ, &weights);
+        applyApertureExtras(extras, hx, hy, toQ, &weights, o, c, s);
     }
     double full = 0.;
     for (const float w : weights) {
@@ -1490,6 +1736,58 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
 
     return kernel.quantised(kTextureLevels);
 } // BokehKernel::fromTraced
+
+double
+BokehKernel::frontFilterMean(const LensTrace::KernelLookup& lens,
+                             const BokehFrontFilter& filter,
+                             double fieldX,
+                             double fieldY,
+                             double slopeX,
+                             double slopeY)
+{
+    if (!filter.active() || !lens.useMesh || (!filter.atStop && !lens.useFootprint)) {
+        return 1.;
+    }
+    double c = 1.;
+    double s = 0.;
+    const double field = std::hypot(finiteOr(fieldX, 0.), finiteOr(fieldY, 0.));
+    if (field > 1e-9) {
+        c = fieldX / field;
+        s = fieldY / field;
+    }
+    ApertureExtras extras;
+    extras.setFilter(filter, slopeX, slopeY, c, s);
+    const int n = std::clamp(lens.meshSize, 2, LensTrace::TracedKernel::kMeshMax);
+    const double step = 2. / (n - 1);
+    double sum = 0.;
+    int count = 0;
+    for (int j = 0; j < n; ++j) {
+        for (int i = 0; i < n; ++i) {
+            const std::size_t v = (std::size_t)j * n + i;
+            const double x = -1. + i * step;
+            const double y = -1. + j * step;
+            if ((x * x + y * y > 1.) || !std::isfinite(lens.mesh[2 * v]) || !std::isfinite(lens.mesh[2 * v + 1])) {
+                continue;
+            }
+            if (lens.rim.cuts && (lens.rim.edge(x, y) < 0.)) {
+                continue;
+            }
+            double gx = x;
+            double gy = y;
+            if (!filter.atStop) {
+                gx = lens.footprint[2 * v];
+                gy = lens.footprint[2 * v + 1];
+                if (!std::isfinite(gx) || !std::isfinite(gy)) {
+                    continue;
+                }
+            }
+            sum += extras.frontAt(gx, gy);
+            ++count;
+        }
+    }
+
+    return count > 0 ? sum / count : 1.;
+}
 
 int
 BokehKernel::tracedExtent(double radius,

@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 
 namespace Natron {
 namespace LensTrace {
@@ -95,7 +96,44 @@ namespace LensTrace {
                 g *= table.mapExposure();
             }
         }
+        // The filter's mean transmission over the rays of each field position, on a grid over the
+        // positions the curve is read at, from the kernels' lookups there with the chief ray's slope
+        // at each: it multiplies the curve, so the vignetting amount, the spread and the coverage act
+        // on it as on the lens's own falloff. Relative mode holds the centre at the source exposure.
+        const double shading = std::isfinite(a.frontFilterShading) ? std::clamp(a.frontFilterShading, 0., 1.) : 1.;
+        if (_vignettes && (shading > 0.) && a.frontFilter.active() && (a.frontFilter.atStop || table.params().frontFootprint) && (_curve.size() == (size_t)n)) {
+            std::unique_ptr<KernelLookup> lookup(new KernelLookup());
+            const int g = kShadingSize;
+            _shadingExtent = std::max(1., _coverage);
+            std::vector<double> mean((size_t)g * g, 1.);
+            for (int j = 0; j < g; ++j) {
+                for (int i = 0; i < g; ++i) {
+                    const double qx = _shadingExtent * (2. * i / (g - 1) - 1.);
+                    const double qy = _shadingExtent * (2. * j / (g - 1) - 1.);
+                    if (table.fieldGrid()) {
+                        table.lookup(0., qx, qy, 1, lookup.get());
+                    } else {
+                        table.lookup(0., std::hypot(qx, qy), 1, lookup.get());
+                    }
+                    double slopeX = 0.;
+                    double slopeY = 0.;
+                    table.chiefSlope(qx, qy, &slopeX, &slopeY);
+                    mean[(size_t)j * g + i] = BokehKernel::frontFilterMean(*lookup, a.frontFilter, qx, qy, slopeX, slopeY);
+                }
+            }
+            const double centre = mean[(size_t)(g / 2) * g + g / 2];
+            const double reference = (a.vignettingMode == LensVignettingMode::Relative) && (centre > 1e-9) ? centre : 1.;
+            _shading.resize(mean.size());
+            for (std::size_t k = 0; k < mean.size(); ++k) {
+                _shading[k] = 1. + shading * (mean[k] / reference - 1.);
+            }
+        }
         _vignetting = a.vignetting;
+        if (a.vignettingMode == LensVignettingMode::Absolute) {
+            for (int c = 0; c < 3; ++c) {
+                _tint[c] = std::isfinite(a.apertureTint[c]) ? std::max(0., a.apertureTint[c]) : 1.;
+            }
+        }
         _spread = std::max(0., a.vignettingSpread);
 
         // The frame's corner is at radius 1, so the maximum is over the quarter disc. The squared
@@ -181,7 +219,8 @@ namespace LensTrace {
     }
 
     double
-    LensStages::illumination(double rho) const
+    LensStages::illumination(double rho,
+                             int channel) const
     {
         if (!_vignettes) {
             return 1.;
@@ -190,7 +229,53 @@ namespace LensTrace {
         const double r = std::min(std::max(1., _coverage), _coverage * std::max(0., rho));
         const double eff = _spread > 0. ? std::pow(r, 1. / (1. + _spread)) : r;
 
-        return 1. + _vignetting * (sample(_curve, _rhoMax, eff) - 1.);
+        const double gain = 1. + _vignetting * (sample(_curve, _rhoMax, eff) - 1.);
+
+        return ((channel >= 0) && (channel < 3)) ? gain * tintGain(channel) : gain;
+    }
+
+    double
+    LensStages::illuminationAt(double x,
+                               double y,
+                               int channel) const
+    {
+        if (!_vignettes || _shading.empty()) {
+            return illumination(fieldRadius(x, y), channel);
+        }
+        const double px = x / _desqueeze;
+        const double rho = std::hypot(px, y);
+        const double r = std::min(std::max(1., _coverage), _coverage * rho);
+        const double eff = _spread > 0. ? std::pow(r, 1. / (1. + _spread)) : r;
+        const double toEff = rho > 0. ? eff / rho : 0.;
+
+        const double gain = 1. + _vignetting * (sample(_curve, _rhoMax, eff) * shadingAt(px * toEff, y * toEff) - 1.);
+
+        return ((channel >= 0) && (channel < 3)) ? gain * tintGain(channel) : gain;
+    }
+
+    double
+    LensStages::shadingAt(double qx,
+                          double qy) const
+    {
+        const int g = kShadingSize;
+        const double fx = std::clamp(0.5 * (qx / _shadingExtent + 1.), 0., 1.) * (g - 1);
+        const double fy = std::clamp(0.5 * (qy / _shadingExtent + 1.), 0., 1.) * (g - 1);
+        const int i = std::min(g - 2, (int)fx);
+        const int j = std::min(g - 2, (int)fy);
+        const double tx = fx - i;
+        const double ty = fy - j;
+        const double* row0 = &_shading[(size_t)j * g + i];
+        const double* row1 = row0 + g;
+        const double bottom = row0[0] + tx * (row0[1] - row0[0]);
+        const double top = row1[0] + tx * (row1[1] - row1[0]);
+
+        return bottom + ty * (top - bottom);
+    }
+
+    double
+    LensStages::tintGain(int channel) const
+    {
+        return ((channel >= 0) && (channel < 3)) ? 1. + _vignetting * (_tint[channel] - 1.) : 1.;
     }
 
     std::vector<double>

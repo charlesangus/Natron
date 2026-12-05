@@ -25,7 +25,7 @@ namespace {
     constexpr uint32_t kSurfaceWords = 10;
     constexpr uint32_t kTaskWords = 16;
     constexpr uint32_t kSolvedWords = 12;
-    constexpr uint32_t kRayWords = 4;
+    constexpr uint32_t kRayWords = 6;
     constexpr uint32_t kFlagWords = 3;
 
     // Tasks a submission: few enough that one batch's rays stay a few tens of MB and a cancel waits
@@ -291,6 +291,8 @@ traceLensGrids(GpuRuntime& runtime,
             pt.stopY.resize(kept);
             pt.hitX.resize(kept);
             pt.hitY.resize(kept);
+            pt.frontX.resize(kept);
+            pt.frontY.resize(kept);
             pt.blocked.resize(kept);
             pt.valid.resize(kept);
             for (std::size_t k = 0; k < kept; ++k) {
@@ -300,6 +302,8 @@ traceLensGrids(GpuRuntime& runtime,
                 pt.stopY[k] = r[1];
                 pt.hitX[k] = r[2];
                 pt.hitY[k] = r[3];
+                pt.frontX[k] = r[4];
+                pt.frontY[k] = r[5];
                 pt.valid[k] = f[0] != 0 ? 1 : 0;
                 pt.blocked[k] = (uint64_t)f[1] | ((uint64_t)f[2] << 32);
             }

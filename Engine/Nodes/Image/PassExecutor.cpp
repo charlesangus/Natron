@@ -1537,6 +1537,7 @@ recordPassesGpu(EffectInstance& effect,
     io.haloY = rect.y1 - sourceRoI.y1;
     io.nComps = nComps;
     io.channels = plan.processChannels;
+    io.continuationState = args.continuationState;
     // The other inputs as the CPU passes read them through getImage(): over their own region of
     // definition only.
     io.inputs.resize(args.inputs.size());

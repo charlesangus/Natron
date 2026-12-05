@@ -71,6 +71,11 @@ struct PlacementInputs {
     // Unset: EffectInstance::offersRenderContinuation().
     std::function<bool(const FrameGraph::Task&)> offersContinuation;
 
+    // Whether the probe of a task that offers a render continuation reads the dependency at depIndex in
+    // Task::dependencies. Unset: EffectInstance::renderContinuationReadsInput() of the input the edge feeds
+    // (Task::dependencyInputNbs), true for an edge that is not an input read or a task without an effect.
+    std::function<bool(const FrameGraph::Task&, int depIndex)> continuationReadsDependency;
+
     // How much a candidate weighs. When set and regionGain is not, regions are judged by regionWeightGain() with it.
     std::function<GpuWeight(const FrameGraph::Task&)> taskWeight;
 
@@ -127,9 +132,13 @@ const int kMaxRegionShrinkSteps = 16;
  * it, through a CPU task or another region, and comes back, which is what lets a region run as one task. Each region is
  * then evaluated with regionGain, or by regionWeightGain() with taskWeight when only that is set, in topological order.
  *
- * A candidate that offers a render continuation always starts a region of its own, and that region never merges with
- * another: its probe runs before the region and reads the task's dependencies from the frame store, so none of them
- * may be a member, and the scheduler probes one continuation per region. Its consumers may still join it.
+ * A candidate that offers a render continuation joins the regions of its dependencies like any other, except that its
+ * probe runs before the region and reads the dependencies it declares read (continuationReadsDependency) from the frame
+ * store: a region holding one of them is never joined, nor ever merged with the continuation's region later, and a
+ * candidate kept out of a region for that records ContinuationReadsRegionMember. A region holding something upstream of a read
+ * dependency is refused too, as joining it would form a cycle. The scheduler probes one continuation per region, so two
+ * regions holding one each never merge. Without a region to join, the candidate starts its own, which its consumers may
+ * still join.
  *
  * A region that gains nothing is shrunk greedily: each step drops the member on its boundary (with a dependency or a
  * consumer outside it, or the root) whose removal leaves the most gain, among those whose removal keeps the

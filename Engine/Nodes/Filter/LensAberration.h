@@ -76,6 +76,9 @@ struct LensAberrationParams {
     // perChannel every colour channel is a group of its own whatever its scale.
     bool perCell = false;
     bool perChannel = false;
+    // The channels that are not colour, the alpha among them, form a group of their own, as a kernel
+    // that differs from every colour channel's does.
+    bool otherGroup = false;
     // The side of a cell of the grid, in full-resolution pixels.
     double cellSize = kLensCellSize;
     // Multiplies the field position of every cell before the cat-eye and a traced lens read it; 0
@@ -108,13 +111,13 @@ struct LensAberrationParams {
 
     bool isActive() const
     {
-        return hasCatEye() || hasChromatic() || perCell || perChannel;
+        return hasCatEye() || hasChromatic() || perCell || perChannel || otherGroup;
     }
 
     bool operator==(const LensAberrationParams& o) const
     {
         return (catEye == o.catEye) && (catEyeStart == o.catEyeStart) && (catEyeOrientation == o.catEyeOrientation) && (chromaticAberration == o.chromaticAberration)
-            && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset) && (perCell == o.perCell) && (perChannel == o.perChannel) && (cellSize == o.cellSize)
+            && std::equal(chromaticOffset, chromaticOffset + 3, o.chromaticOffset) && (perCell == o.perCell) && (perChannel == o.perChannel) && (otherGroup == o.otherGroup) && (cellSize == o.cellSize)
             && (coverage == o.coverage);
     }
 
@@ -221,7 +224,7 @@ public:
     /// The largest channel scale.
     double maxScale() const WARN_UNUSED_RETURN;
 
-    /// The number of groups, 1 to 3, and the group of channel bit c and its scale.
+    /// The number of groups, 1 to 4, and the group of channel bit c and its scale.
     int groupCount() const
     {
         return _nGroups;
@@ -269,6 +272,9 @@ public:
     /// The second aperture of cell (i, j); no clip at the format's centre or without the cat-eye.
     BokehClip clip(int i, int j) const WARN_UNUSED_RETURN;
 
+    /// shape as cell (i, j) of channel group group draws it: its second aperture, the map's channel, and the position its front filter is shifted by.
+    BokehShapeParams cellShape(const BokehShapeParams& shape, int i, int j, int group) const WARN_UNUSED_RETURN;
+
     /// The grid row of pixel row y: 0 without the cat-eye.
     int rowOf(int y) const
     {
@@ -310,7 +316,8 @@ private:
     CatEyeOrientation _orientation = CatEyeOrientation::Radial;
     double _scales[3] = { 1., 1., 1. };
     int _groupOfChannel[3] = { 0, 0, 0 };
-    double _groupScales[3] = { 1., 1., 1. };
+    int _groupOfOther = 0;
+    double _groupScales[4] = { 1., 1., 1., 1. };
     int _nGroups = 1;
     // The format's centre in full-resolution pixels, its canonical half-diagonal, and the scale.
     double _cellSize = kLensCellSize;
@@ -370,6 +377,18 @@ public:
         double rho = 0.;
         /// The scale of the lookup's map and shift to the requested stop.
         double stopScale = 1.;
+        /// The lobes' placement, which a table's serial does not hold: the lobe angle, whether the
+        /// lobes face the centre and the field radius that blends them there, all 0 without lobes.
+        double lobeAngle = 0.;
+        bool lobesFaceCenter = false;
+        double lobeFrameRadius = 0.;
+        /// The pupil phase image a lookup moves the mesh by, which a table's serial does not hold
+        /// either: its strength, size and image, all 0 without one.
+        double phaseStrength = 0.;
+        double phaseSize = 0.;
+        uint64_t phaseHash = 0;
+        int phaseWidth = 0;
+        int phaseHeight = 0;
         BokehTracedParams traced;
     };
 

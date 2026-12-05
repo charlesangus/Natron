@@ -45,9 +45,11 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Filter/BokehKnobs.h"
 #include "Engine/Nodes/Filter/Defocus.h"
+#include "Engine/Nodes/Filter/FrontFilterKnobs.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/ViewIdx.h"
@@ -156,6 +158,26 @@ protected:
         return setKnobValue(defocus, "lensModel", std::string("fromFile")) && setKnobValue(defocus, "lensFile", std::string(path)) && setKnobValue(defocus, kDefocusParamLensQuality, std::string(kDefocusParamLensQualityDraft)) && setKnobValues(defocus, kTracedLensParamColour, { 1. });
     }
 
+    // `box` of `color` over `under`.
+    NodePtr makeBoxOver(const NodePtr& under,
+                        const RectI& box,
+                        const std::vector<double>& color)
+    {
+        NodePtr inside = makeConstant(box, color);
+        setBlackOutside(inside, true);
+        NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
+
+        EXPECT_TRUE(bool(under) && bool(inside) && bool(merge));
+        if (!under || !inside || !merge) {
+            return NodePtr();
+        }
+        EXPECT_TRUE(setKnobValue(merge, kNativeMergeParamOperation, std::string("over")));
+        connectNodes(under, merge, 0, true);
+        connectNodes(inside, merge, 1, true);
+
+        return merge;
+    }
+
     static Defocus* effectOf(const NodePtr& node)
     {
         return node ? dynamic_cast<Defocus*>(node->getEffectInstance().get()) : NULL;
@@ -182,8 +204,7 @@ protected:
     }
 };
 
-// The analytic kernels run on the GPU up to the halo cap; the Image kernel and a halo beyond the
-// cap stay on the CPU.
+// Every kernel runs on the GPU up to the halo cap; a halo beyond the cap stays on the CPU.
 TEST_F(NativeDefocusGpuTest, Eligibility)
 {
 #ifdef NATRON_HAVE_GPU
@@ -238,7 +259,7 @@ TEST_F(NativeDefocusGpuTest, Eligibility)
     ASSERT_TRUE(bool(kernel));
     connectNodes(kernel, defocus, kDefocusInputKernel, true);
     ASSERT_TRUE(setKnobValue(defocus, kDefocusParamKernelType, std::string(kDefocusParamKernelTypeImage)));
-    EXPECT_FALSE(effect->canRenderOnGpu(eligibleQuery())) << "an Image kernel";
+    EXPECT_EQ(supported, effect->canRenderOnGpu(eligibleQuery())) << "an Image kernel";
 }
 
 // The Kernel input is never read on the GPU.
@@ -490,4 +511,57 @@ TEST_F(NativeDefocusGpuTest, SymmetricLensFileStagesMatchTheCpu)
         ASSERT_TRUE(setKnobValue(defocus, kTracedLensParamAnamorphicPlate, std::string(plate)));
         expectParity(defocus, std::string("symmetric lens, ") + plate, kLensTolerance);
     }
+}
+
+// The side inputs are read by the probe before the frame, and the GPU renders with what it read.
+TEST_F(NativeDefocusGpuTest, ApertureMapMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 8.);
+    NodePtr map = makeConstant(RectI(0, 0, 32, 32), { 1., 0.2, 0.2, 1. });
+    map = makeBoxOver(map, RectI(16, 0, 32, 32), { 0.2, 0.2, 1., 1. });
+    map = makeBoxOver(map, RectI(10, 10, 22, 22), { 0.2, 1., 0.2, 1. });
+    ASSERT_TRUE(bool(source) && bool(defocus) && bool(map));
+    ASSERT_TRUE(setTracedLens(defocus, false));
+    connectNodes(map, defocus, kDefocusInputAperture, true);
+    Defocus* effect = effectOf(defocus);
+    ASSERT_TRUE(effect != NULL);
+    EXPECT_TRUE(effect->offersRenderContinuation());
+    EXPECT_TRUE(effect->supportsRenderContinuationOnGpu());
+
+    expectParity(defocus, "traced, RGB aperture map", kLensTolerance);
+}
+
+TEST_F(NativeDefocusGpuTest, FrontFilterImageMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 8.);
+    NodePtr dirt = makeConstant(RectI(0, 0, 48, 48), { 1., 1., 1., 1. });
+    dirt = makeBoxOver(dirt, RectI(6, 8, 15, 17), { 0.3, 0.3, 0.3, 1. });
+    dirt = makeBoxOver(dirt, RectI(18, 28, 28, 38), { 0.2, 0.2, 0.2, 1. });
+    ASSERT_TRUE(bool(source) && bool(defocus) && bool(dirt));
+    ASSERT_TRUE(setTracedLens(defocus, false));
+    ASSERT_TRUE(setKnobValue(defocus, kFrontFilterShape, std::string("image")));
+    connectNodes(dirt, defocus, kDefocusInputFrontFilter, true);
+
+    expectParity(defocus, "traced, image front filter, transmission", kLensTolerance);
+
+    ASSERT_TRUE(setKnobValue(defocus, kFrontFilterMode, std::string("pupilPhase")));
+    ASSERT_TRUE(setKnobValues(defocus, kFrontFilterPhaseStrength, { 1. }));
+    expectParity(defocus, "traced, image front filter, pupil phase", kLensTolerance);
+}
+
+TEST_F(NativeDefocusGpuTest, ImageKernelMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr defocus = makeDefocus(source, 9.);
+    NodePtr kernel = makeBoxOver(makeConstant(RectI(0, 0, 11, 11), { 1., 1., 1., 0.2 }), RectI(3, 3, 8, 8), { 1., 1., 1., 1. });
+    ASSERT_TRUE(bool(source) && bool(defocus) && bool(kernel));
+    connectNodes(kernel, defocus, kDefocusInputKernel, true);
+    ASSERT_TRUE(setKnobValue(defocus, kDefocusParamKernelType, std::string(kDefocusParamKernelTypeImage)));
+
+    expectParity(defocus, "image kernel");
+
+    ASSERT_TRUE(setKnobValues(defocus, kBokehParamCatEye, { 0.8 }));
+    expectParity(defocus, "image kernel, cat-eye", kLensTolerance);
 }

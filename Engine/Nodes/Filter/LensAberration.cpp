@@ -25,6 +25,7 @@
 
 #include "LensAberration.h"
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <chrono>
@@ -54,15 +55,17 @@ bitsOf(double value)
 
 // The aperture extras that shape a kernel, all 0 when there are none, as bokehApertureExtrasEqual()
 // tells them apart.
-std::array<uint64_t, 16>
+std::array<uint64_t, 20>
 apertureBits(const BokehShapeParams& s)
 {
-    std::array<uint64_t, 16> bits = {};
+    std::array<uint64_t, 20> bits = {};
     if (!BokehKernel::hasApertureExtras(s)) {
         return bits;
     }
     const Optics::ApertureParams& a = s.aperture;
-    const double values[16] = {
+    const double values[18] = {
+        a.irisSize,
+        a.irisSoftness,
         a.gratingStrength,
         a.gratingDensity,
         a.gratingLength,
@@ -80,28 +83,51 @@ apertureBits(const BokehShapeParams& s)
         a.dustRadius,
         a.dustSoftness,
     };
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < 18; ++i) {
         bits[i] = bitsOf(values[i]);
     }
+    const BokehApertureMap* map = s.activeMask();
+    bits[18] = map ? map->hash : 0;
+    bits[19] = map ? (uint64_t)(s.maskChannel + 1) : 0;
+
+    return bits;
+}
+
+// A procedural kernel's front filter and the field position it is shifted by, all 0 with no filter.
+std::array<uint64_t, 8>
+filterBits(const BokehShapeParams& s)
+{
+    std::array<uint64_t, 8> bits = {};
+    if (!s.frontFilter.active()) {
+        return bits;
+    }
+    const std::array<uint64_t, 6> f = s.frontFilter.keyBits();
+    std::copy(f.begin(), f.end(), bits.begin());
+    bits[6] = bitsOf(s.filterSlopeX);
+    bits[7] = bitsOf(s.filterSlopeY);
 
     return bits;
 }
 
 // A traced kernel's key besides its iris and radii, all 0 for any other kernel.
-std::array<uint64_t, 15>
+std::array<uint64_t, 30>
 tracedBits(bool traced,
            const BokehRunCache::TracedKey& k)
 {
-    std::array<uint64_t, 15> bits = {};
+    std::array<uint64_t, 30> bits = {};
     if (!traced) {
         return bits;
     }
     const BokehTracedParams& t = k.traced;
+    const std::array<uint64_t, 6> filter = t.frontFilter.keyBits();
     bits = { k.table,
              (uint64_t)(int64_t)k.channel,
              bitsOf(k.u),
              bitsOf(k.rho),
              bitsOf(k.stopScale),
+             bitsOf(k.lobeAngle),
+             k.lobesFaceCenter ? 1u : 0u,
+             bitsOf(k.lobeFrameRadius),
              bitsOf(t.character),
              bitsOf(t.clipSoftness),
              bitsOf(t.fieldX),
@@ -111,7 +137,14 @@ tracedBits(bool traced,
              bitsOf(t.radiusAtInfinityY),
              (uint64_t)(int64_t)t.maxHaloX,
              (uint64_t)(int64_t)t.maxHaloY,
-             t.flipInternals ? 1u : 0u };
+             t.flipInternals ? 1u : 0u,
+             filter[0], filter[1], filter[2], filter[3], filter[4], filter[5],
+             bitsOf(t.chiefSlopeX),
+             bitsOf(t.chiefSlopeY),
+             bitsOf(k.phaseStrength),
+             bitsOf(k.phaseSize),
+             k.phaseHash,
+             ((uint64_t)(uint32_t)k.phaseWidth << 32) | (uint32_t)k.phaseHeight };
 
     return bits;
 }
@@ -152,6 +185,11 @@ LensAberration::LensAberration(const LensAberrationParams& params,
         }
         _groupOfChannel[c] = g;
     }
+    _groupOfOther = _groupOfChannel[1];
+    if (params.otherGroup) {
+        _groupOfOther = _nGroups;
+        _groupScales[_nGroups++] = _scales[1];
+    }
 }
 
 double
@@ -169,7 +207,7 @@ LensAberration::maxScale() const
 int
 LensAberration::groupOf(int c) const
 {
-    return _groupOfChannel[((c >= 0) && (c < 3)) ? c : 1];
+    return ((c >= 0) && (c < 3)) ? _groupOfChannel[c] : _groupOfOther;
 }
 
 unsigned
@@ -341,6 +379,26 @@ LensAberration::clip(int i,
     return clip;
 }
 
+BokehShapeParams
+LensAberration::cellShape(const BokehShapeParams& shape,
+                          int i,
+                          int j,
+                          int group) const
+{
+    BokehShapeParams cell = shape;
+    cell.clip = clip(i, j);
+    cell.maskChannel = std::clamp(group, 0, 3);
+    if (cell.frontFilter.active()) {
+        double x = 0.;
+        double y = 0.;
+        cellPosition(i, j, &x, &y);
+        cell.filterSlopeX = x * cell.frontFilter.cornerSlope;
+        cell.filterSlopeY = y * cell.frontFilter.cornerSlope;
+    }
+
+    return cell;
+}
+
 bool
 BokehRunCache::KeyLess::operator()(const Key& a,
                                    const Key& b) const
@@ -350,7 +408,7 @@ BokehRunCache::KeyLess::operator()(const Key& a,
 
         return std::make_tuple((int)s.shape, s.blades, bitsOf(s.rotation), bitsOf(s.roundness), bitsOf(s.clip.offsetX), bitsOf(s.clip.offsetY), bitsOf(s.clip.radius),
                                bitsOf(s.innerSize), bitsOf(s.innerFeather), bitsOf(s.innerBrightness), s.catadioptric, bitsOf(s.catadioptricSize),
-                               bitsOf(s.sphericalAberration), bitsOf(s.filterShape), apertureBits(s), k.image, k.imageHash, k.imageWidth, k.imageHeight,
+                               bitsOf(s.sphericalAberration), bitsOf(s.filterShape), apertureBits(s), filterBits(s), k.image, k.imageHash, k.imageWidth, k.imageHeight,
                                bitsOf(k.radiusX), bitsOf(k.radiusY), k.traced, tracedBits(k.traced, k.tracedKey));
     };
 

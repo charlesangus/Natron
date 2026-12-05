@@ -38,6 +38,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Filter/BokehKernel.h"
 #include "Engine/Nodes/Filter/BokehKnobs.h"
+#include "Engine/Nodes/Filter/FrontFilterKnobs.h"
 #include "Engine/Nodes/Filter/LensAberration.h"
 #include "Engine/Nodes/Filter/LensCreativeKnobs.h"
 #include "Engine/Nodes/Filter/LensTable.h"
@@ -88,6 +89,8 @@
 #define kDefocusInputSource 0
 #define kDefocusInputMask 1
 #define kDefocusInputKernel 2
+#define kDefocusInputAperture 3
+#define kDefocusInputFrontFilter 4
 
 NATRON_NAMESPACE_ENTER
 
@@ -104,6 +107,10 @@ struct DefocusParams {
     // when unknown.
     double cocAtInfinity = 0.;
     TracedLensSettings traced;
+    /// Whether an Aperture is connected and the kernel is not an image: its map, read at render time, is the shape's mask.
+    bool apertureMap = false;
+    /// Whether a front filter reads the FrontFilter input: its image, read at render time, is the filter's.
+    bool frontFilterImage = false;
 };
 
 /// An Image kernel's channel, width x height floats.
@@ -111,6 +118,35 @@ struct DefocusKernelImage {
     std::vector<float> values;
     int width = 0;
     int height = 0;
+};
+
+/**
+ * @brief What a render of Defocus or ZDefocus takes from its Aperture, FrontFilter and Kernel
+ * inputs, read on the CPU: by the render itself, and by the probe of its render continuation,
+ * which hands it to the GPU path.
+ **/
+struct DefocusSideInputs {
+    // The Aperture map, null without one.
+    std::shared_ptr<const BokehApertureMap> mask;
+    // The front filter's image, when the params read one.
+    BokehFrontFilter frontFilter;
+    // The Image kernel's channel; null when it is missing, empty, too large or black.
+    std::shared_ptr<const DefocusKernelImage> kernelImage;
+    // Whether the Image kernel posts the empty warning.
+    bool kernelEmpty = false;
+    // The traced lens's table under the params the inputs complete; null without a traced lens.
+    std::shared_ptr<const LensTrace::LensTable> table;
+    // The traced lens's image stages under the same params; null without a table.
+    std::shared_ptr<const LensTrace::LensStages> stages;
+    // The scale the inputs were read at.
+    RenderScale scale;
+    // The aperture or the front filter blocks all light, or the lens cannot be traced: the image is passed through.
+    bool passThrough = false;
+    // The render was aborted while the inputs were read, and what they hold is incomplete.
+    bool cancelled = false;
+    // The params at the probe's time and view read no side input, so the probe read nothing: the render takes the
+    // path it takes with the side inputs disconnected.
+    bool noneNeeded = false;
 };
 
 class Defocus
@@ -190,8 +226,8 @@ public:
                                const LensTrace::LensTable* table = nullptr) WARN_UNUSED_RETURN;
 
     /**
-     * @brief Whether the GPU records passes(), before any stages' pass: an analytic kernel, or a
-     * traced lens with its table, whose halo, that of the largest channel's radii under the lens
+     * @brief Whether the GPU records passes(), before any stages' pass: a kernel, a traced lens's
+     * with its table, whose halo, that of the largest channel's radii under the lens
      * aberrations or where table puts its kernels' light, is within the GPU kernels' cap.
      **/
     static bool fitsGpu(const DefocusParams& params,
@@ -201,17 +237,32 @@ public:
     /**
      * @brief Records passes() for params at context's scale on the GPU over io.domain; with lens
      * aberrations over format, each group's kernel per cell of io.output, from cache when there is
-     * one, and with a traced lens table's kernels, blended across the cells as the CPU does. Fails,
-     * so that the CPU renders, without a GPU, for an image kernel, for a traced lens without its
-     * table, when a buffer exceeds the kernels' 32-bit indices, or when the lens kernels' runs
-     * exceed the upload cap.
+     * one, and with a traced lens table's kernels, blended across the cells as the CPU does. An
+     * Image kernel is shaped from kernelImage. Fails, so that the CPU renders, without a GPU, for an
+     * Image kernel without kernelImage, for a traced lens without its table, when a buffer exceeds
+     * the kernels' 32-bit indices, or when the lens kernels' runs exceed the upload cap.
      **/
     static StatusEnum recordPassesGpu(const PassGpuIO& io,
                                       const DefocusParams& params,
                                       const PassContext& context,
                                       const RectI& format,
                                       const std::shared_ptr<BokehRunCache>& cache,
-                                      const std::shared_ptr<const LensTrace::LensTable>& table = std::shared_ptr<const LensTrace::LensTable>()) WARN_UNUSED_RETURN;
+                                      const std::shared_ptr<const LensTrace::LensTable>& table = std::shared_ptr<const LensTrace::LensTable>(),
+                                      const DefocusKernelImage* kernelImage = nullptr) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Completes params with what inputs read: the Aperture map as the shape's mask, whose
+     * mean light tints the traced lens's stages, and, when params read a front filter image, that
+     * image in the filter or, under Pupil Phase, in the table's phase term.
+     **/
+    static void applySideInputs(const DefocusSideInputs& inputs,
+                                bool frontFilterImage,
+                                BokehShapeParams* shape,
+                                TracedLensSettings* traced);
+
+    /// Whether a render of params reads the Aperture, FrontFilter or, with kernelConnected, Kernel input.
+    static bool readsSideInputs(const DefocusParams& params,
+                                bool kernelConnected) WARN_UNUSED_RETURN;
 
     /**
      * @brief The texts of the warnings an Image kernel posts while the Kernel input is
@@ -219,8 +270,12 @@ public:
      **/
     static std::string kernelNotConnectedMessage() WARN_UNUSED_RETURN;
     static std::string kernelEmptyMessage() WARN_UNUSED_RETURN;
+    /// The error an Aperture map that passes no light in any channel posts.
+    static std::string apertureBlocksAllMessage() WARN_UNUSED_RETURN;
+    /// The error a front filter image that passes no light in any channel posts.
+    static std::string frontFilterBlocksAllMessage() WARN_UNUSED_RETURN;
 
-    // The Kernel input is never read on the GPU.
+    // The Kernel, Aperture and FrontFilter inputs are never read on the GPU.
     virtual bool readsGpuInput(int inputNb,
                                const ImageLayerDesc& plane,
                                double time,
@@ -229,6 +284,16 @@ public:
     virtual GpuWeight gpuWeight(double time,
                                 ViewIdx view,
                                 unsigned int mipmapLevel) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // While a side input is connected: its probe reads those the params at the task's time use on the CPU, before the
+    // render.
+    virtual bool offersRenderContinuation() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool supportsRenderContinuationOnGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    // The Aperture, FrontFilter and Kernel inputs only.
+    virtual bool renderContinuationReadsInput(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    // No requests; the side inputs, read as the render reads them, as the state.
+    virtual bool getRenderContinuation(const RenderContinuationArgs& args,
+                                       RenderContinuation* continuation) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
 protected:
     // The Kernel input over its whole region of definition.
@@ -275,6 +340,10 @@ private:
     virtual PassList opPasses(double time,
                               ViewIdx view,
                               const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual PassList opPassesAfterContinuation(double time,
+                                               ViewIdx view,
+                                               const RenderScale& scale,
+                                               const std::shared_ptr<const void>& continuationState) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /// Where the frame sits for the traced lens's image stages.
     TracedStageGeometry stageGeometry(double time,
@@ -290,19 +359,35 @@ private:
                               int* channel) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief The kernel of params at scale: the analytic shape, or the Image kernel read from the
-     * Kernel input's channel over its region of definition. *empty is set when the Kernel image
-     * is empty or black, giving the single tap. With image set, an Image kernel's image is also
-     * returned there, so that the lens aberrations can shape it again; null when it has none.
+     * @brief The kernel of params at context's scale: the analytic shape, or that of image for an
+     * Image kernel, the single tap without one.
      **/
-    StatusEnum buildKernel(const DefocusParams& params,
-                           const PassContext& context,
-                           double time,
-                           ViewIdx view,
-                           const RenderScale& scale,
-                           std::shared_ptr<const BokehKernel>* kernel,
-                           bool* empty,
-                           std::shared_ptr<const DefocusKernelImage>* image = nullptr);
+    std::shared_ptr<const BokehKernel> buildKernel(const DefocusParams& params,
+                                                   const PassContext& context,
+                                                   const DefocusKernelImage* image);
+
+    /**
+     * @brief The Kernel input's channel at scale over its region of definition, null when it is
+     * missing, too large or black; *empty is set when that leaves a connected Kernel without a
+     * kernel. Null, with *empty clear, when cancelled() returned true while it was read.
+     **/
+    StatusEnum readKernelImage(double time,
+                               ViewIdx view,
+                               const RenderScale& scale,
+                               const std::function<bool()>& cancelled,
+                               std::shared_ptr<const DefocusKernelImage>* image,
+                               bool* empty);
+
+    /**
+     * @brief Reads into inputs what a render of params at scale takes from the side inputs, and
+     * completes params with it; posts or takes back the lens error and the kernel warning as the
+     * render does.
+     **/
+    StatusEnum readSideInputs(double time,
+                              ViewIdx view,
+                              const RenderScale& scale,
+                              DefocusParams* params,
+                              DefocusSideInputs* inputs);
 
     // Posts message, or takes back either warning of ours when it is empty.
     void setKernelWarning(const std::string& message);
@@ -344,9 +429,11 @@ private:
     KnobDoubleWPtr _objectDistance;
     TracedLensKnobs _tracedLensKnobs;
     TracedLensError _lensError;
+    SideInputReadCaches _sideInputCaches;
 
     BokehKnobs _bokehKnobs;
     LensCreativeKnobs _creativeKnobs;
+    FrontFilterKnobs _frontFilterKnobs;
     Optics::ApertureKnobs _apertureKnobs;
 
     struct ShapeCache;

@@ -70,9 +70,14 @@ std::vector<float>
 positions(const GeoDetail& detail)
 {
     const GeoAttribute& p = detail.position();
-    std::vector<float> out(p.size() * 3);
+    std::vector<float> out;
 
-    p.copyDense<float>(0, p.size(), std::span<float>(out));
+    // Removed points keep their slot in the attribute, so only live points count.
+    detail.pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset offset) {
+        for (int c = 0; c < 3; ++c) {
+            out.push_back(p.get<float>(std::size_t(offset), c));
+        }
+    });
 
     return out;
 }

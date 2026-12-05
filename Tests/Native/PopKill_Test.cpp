@@ -149,6 +149,10 @@ protected:
             return NodePtr();
         }
         setChoice(cube, kGeoPrimitiveParamType, (int)eGeoShapeCube);
+        // One face per side puts a point on each of the eight corners and none elsewhere.
+        for (int axis = 0; axis < 3; ++axis) {
+            setInt(cube, kGeoPrimitiveParamCubeSubdivisions, 1, axis);
+        }
         connectNodes(cube, node, 0, true);
         setString(node, kGeoWrangleParamSnippet, kLine);
         setChoice(node, kGeoWrangleParamRunOver, 0);
@@ -189,6 +193,17 @@ protected:
 
         ASSERT_TRUE(knob != NULL) << name;
         knob->setValue(value);
+    }
+
+    static void setInt(const NodePtr& node,
+                       const char* name,
+                       int value,
+                       int dimension = 0)
+    {
+        KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(name));
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value, ViewSpec::all(), dimension);
     }
 
     static void setBool(const NodePtr& node,

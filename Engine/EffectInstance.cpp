@@ -2225,7 +2225,7 @@ EffectInstance::getImage(int inputNb,
     } else if (roiWasInRequestPass) {
         // Partial cache hits leave out inputs that only the cached part of the output read. The rect being rendered
         // reads nothing of such an input, and the render gets what it gets from an empty RoI without a request pass.
-        if (tls->currentRenderArgs.validArgs && inputRoIMissesRoD(tls->currentRenderArgs.regionOfInterestResults, inputEffect, inputRoDInRequestPass)) {
+        if (tls && tls->currentRenderArgs.validArgs && inputRoIMissesRoD(tls->currentRenderArgs.regionOfInterestResults, inputEffect, inputRoDInRequestPass)) {
             return ImagePtr();
         }
     } else {
@@ -2366,7 +2366,7 @@ EffectInstance::getImage(int inputNb,
             return ImagePtr();
         }
 
-        if ( inputImg && inputImagesThreadLocal.empty() ) {
+        if (tls && inputImg && inputImagesThreadLocal.empty()) {
             ///If the effect is analysis (e.g: Tracker) there's no input images in the thread-local storage, hence add it
             tls->currentRenderArgs.inputImages[inputNb].push_back(inputImg);
         }
@@ -2586,7 +2586,8 @@ EffectInstance::getImage(int inputNb,
 
 #endif
 
-    if ( inputImagesThreadLocal.empty() ) {
+    // A render continuation probe pulls its inputs outside any action, on a thread that may hold no TLS for this effect.
+    if (tls && inputImagesThreadLocal.empty()) {
         ///If the effect is analysis (e.g: Tracker) there's no input images in the thread-local storage, hence add it
         tls->currentRenderArgs.inputImages[inputNb].push_back(inputImg);
     }

@@ -31,6 +31,6 @@ Hovering a native-geometry prim in the scene viewer draws no bounds box. The hov
   - files: `Gui/SceneViewport.cpp` (`resolveHoverBound` cache check ~4695-4699)
   - approach: with the cache key from M803.P1.T1, edit the sphere's radius while hovered and confirm the box follows. Fix the key if it does not. If M803.P1.T1's test already proves this, say so and drop this task.
   - verify: extend `Tests/gui/m803_native_hover_bounds.py`: after the radius edit the drawn box matches the new `geoDetailBounds`.
-  - size: S
+  - size: M
 
 **Verification gate:** `m803_native_hover_bounds` passes on the remote GUI gate and the existing hover GUI scripts still pass.

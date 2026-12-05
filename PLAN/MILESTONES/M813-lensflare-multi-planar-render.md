@@ -48,8 +48,8 @@ LensFlare is not multi-planar, so a render requesting several layers (comp plus 
 
 - [ ] M813.P2.T3 — After-timing and docs
   - files: `Tests/Native/NativeLensFlare_Test.cpp`, `Engine/Nodes/Generator/docs/LensFlare.md`
-  - approach: rerun the P1.T1 timing on the same host in the same sitting as the baseline (stash or a build of the parent commit if it cannot be rerun in one sitting); record before and after in Decisions; one line in the docs that all requested layers render in one pass.
+  - approach: rerun the P1.T1 timing on the same host in the same sitting as the baseline (a build of the parent commit if it cannot be rerun in one sitting); record before and after in Decisions; one line in the docs that all requested layers render in one pass.
   - verify: the all-layers time is lower than the baseline in proportion to the draws saved; numbers in Decisions
-  - size: S
+  - size: M
 
 **Verification gate:** `ctest -R "NativeLensFlare|NativeGolden"` green with no golden changed, plane-alone versus all-planes equality holds, the all-layers timing is recorded before and after (CPU, headless, local), and PR CI is green.

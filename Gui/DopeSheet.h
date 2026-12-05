@@ -31,6 +31,7 @@
 #include <list>
 #include <memory>
 #include <unordered_set>
+#include <vector>
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
@@ -148,10 +149,17 @@ public:
     bool containsNodeContext() const;
 
     /**
-     * @brief Recreates the rows of the node's curve-context items (one per drawable, each with
-     * a Shape row for a Bezier and rows for the item's animatable knobs). No-op without a context.
+     * @brief Brings the rows of the node's curve-context items (one per drawable, each with a
+     * Shape row for a Bezier and rows for the item's animatable knobs) in line with the context:
+     * rows of gone items are deleted, new items get rows and surviving rows are moved into
+     * render order, keeping their expansion, visibility and selection. Appends the item rows it
+     * created or moved to addedOrMoved when given. Returns whether any rows were deleted.
+     * No-op without a context.
      **/
-    void rebuildItemRows();
+    bool syncItemRows(std::vector<QTreeWidgetItem*>* addedOrMoved = nullptr);
+
+    // Sets the text of the item's row, if it has one
+    void setItemRowLabel(const RotoItemPtr& item);
 
 private:
     std::unique_ptr<DSNodePrivate> _imp;
@@ -490,7 +498,7 @@ Q_SIGNALS:
     void nodeRemoved(DSNode *dsNode);
     void keyframeSetOrRemoved(DSKnob *dsKnob);
 
-    // The node's curve-context item rows were recreated; the old DSKnobs are gone
+    // The node's curve-context item rows were synced; the DSKnobs of removed items are gone
     void itemRowsRebuilt(DSNode* dsNode);
 
 private: /* functions */
@@ -502,6 +510,7 @@ private Q_SLOTS:
     void onDriverChanged();
     void onNodeNameEditDialogFinished();
     void onCurveContextItemsChanged();
+    void onCurveContextItemLabelChanged(const RotoItemPtr& item);
     void onShapeKeyframesChanged();
     void onPaintedFrameChanged();
     void onItemKnobKeyframesChanged();

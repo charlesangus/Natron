@@ -50,3 +50,4 @@ A native **EdgeClamp** node, part of the edge-extend family (`PLAN/DECISIONS/202
 ## Decisions
 
 - 2026-11-24 — Smoothing defaults to 0 (user): the default is a pure hard clamp, the slEdgeHammer look. Raising it gives Blender-style seam hiding.
+- 2026-12-05 — **Reuse M238's exact nearest-seed transform, not a jump flood (PM).** M238 found jump flooding inexact and replaced it with an exact separable transform (EdgePushMath.h, edgepush.slang seed_cols/seed_rows) and EdgeFillKit; EdgeClamp reuses those instead of the planned JumpFlood.

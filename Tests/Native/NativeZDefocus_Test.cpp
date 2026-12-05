@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <iostream>
 #include <limits>
 #include <list>
 #include <map>
@@ -3474,4 +3475,74 @@ TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheRenderedHighlight)
             << ", border band off " << off0.border[c] << ", phase " << phase0.border[c];
     }
     EXPECT_LT(phase0.centroid, off0.centroid - 0.2) << "the rising ramp moves the light towards -x";
+
+    // The centre cell is 32 px about the format centre, x 16..48 and y 8..40; a ring of 1 px each
+    // side of its boundary must hold no light, or the spread straddles two cells' kernels.
+    const auto ringEnergy = [&](const RenderedPlane& plane, int c) {
+        double sum = 0.;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int xx = kWindow.x1; xx < kWindow.x2; ++xx) {
+                const bool outer = (xx >= 15) && (xx < 49) && (y >= 7) && (y < 41);
+                const bool inner = (xx >= 17) && (xx < 47) && (y >= 9) && (y < 39);
+                if (outer && !inner) {
+                    sum += pixelAt(plane, xx, y, c);
+                }
+            }
+        }
+
+        return sum;
+    };
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_LT(ringEnergy(a, c), 1e-4 * off0.total[c]) << "off, cell boundary ring, channel " << c;
+        EXPECT_LT(ringEnergy(b, c), 1e-4 * off0.total[c]) << "phase, cell boundary ring, channel " << c;
+    }
+
+    const double weightOff = kernelWeight(creativeKernel(Optics::PupilTerms(), false, false, 0, 0, 0));
+    const double weightPhase = kernelWeight(creativeKernel(phaseTerms(30., true, 0.f), false, false, 0, 0, 0));
+    std::cout << "centre-cell kernel weight: off " << weightOff << ", phase " << weightPhase << std::endl;
+    EXPECT_NEAR(weightOff, weightPhase, 1e-6) << "kernel weight off " << weightOff << ", phase " << weightPhase;
+}
+
+// The same highlight with nothing else in the frame: alpha 0 and black outside one pixel, so the
+// frame total is the kernel's own light with no background or coverage in the normalisation.
+TEST_F(NativeZDefocusTest, PupilPhaseRampKeepsTheLightOfALoneHighlight)
+{
+    NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0. });
+    NodePtr points = makeBoxOver(black, RectI(32, 24, 33, 25), { 1., 1., 1., 0.3 });
+    NodePtr ramp = createNode(QString::fromUtf8(PLUGINID_NATRON_RAMP), PLUGIN_MAJOR_NATRON_RAMP);
+    ASSERT_TRUE(bool(points) && bool(ramp));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint0, { (double)kWindow.x1, 0. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamPoint1, { (double)kWindow.x2, 0. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamColor0, { 0., 0., 0., 1. }));
+    ASSERT_TRUE(setKnobValues(ramp, kRampParamColor1, { 1., 1., 1., 1. }));
+    NodePtr off = makeFrontFilterNode(points);
+    NodePtr phase = makeFrontFilterNode(points);
+    ASSERT_TRUE(bool(off) && bool(phase));
+    ASSERT_TRUE(setTracedDoubleGauss(off));
+    ASSERT_TRUE(setTracedDoubleGauss(phase));
+    ASSERT_TRUE(setKnobValue(phase, kFrontFilterShape, std::string("image")));
+    ASSERT_TRUE(setKnobValue(phase, kFrontFilterMode, std::string("pupilPhase")));
+    ASSERT_TRUE(setKnobValues(phase, kFrontFilterPhaseStrength, { 30. }));
+    connectNodes(ramp, phase, kZDefocusInputFrontFilter, true);
+
+    RenderedPlane a, b;
+    ASSERT_TRUE(renderRGBA(off, kWindow, &a));
+    ASSERT_TRUE(renderRGBA(phase, kWindow, &b));
+    const auto sumOf = [&](const RenderedPlane& plane, int c) {
+        double sum = 0.;
+        for (int y = kWindow.y1; y < kWindow.y2; ++y) {
+            for (int xx = kWindow.x1; xx < kWindow.x2; ++xx) {
+                sum += pixelAt(plane, xx, y, c);
+            }
+        }
+
+        return sum;
+    };
+    for (int c = 0; c < 3; ++c) {
+        const double totalOff = sumOf(a, c);
+        const double totalPhase = sumOf(b, c);
+        std::cout << "lone highlight channel " << c << ": off " << totalOff << ", phase " << totalPhase << std::endl;
+        EXPECT_GT(totalOff, 0.) << "channel " << c;
+        EXPECT_NEAR(totalOff, totalPhase, 1e-2 * totalOff) << "lone highlight total, channel " << c << ": off " << totalOff << ", phase " << totalPhase;
+    }
 }

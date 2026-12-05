@@ -1,0 +1,1702 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "CardProject25D.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <limits>
+#include <memory>
+#include <utility>
+#include <vector>
+
+#include <QMetaObject>
+
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/ChoiceOption.h"
+#include "Engine/CreateNodeArgs.h"
+#include "Engine/Image.h"
+#include "Engine/KnobChannelSelect.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Image/PassExecutor.h"
+#include "Engine/Nodes/Image/PixelKernel.h"
+#include "Engine/Nodes/Image/StagePlan.h"
+#include "Engine/Nodes/Scene/GeoCameraProjection.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/OverlayPointMap.h"
+#include "Engine/SceneLoadSet.h"
+#include "Engine/ScenePayload.h"
+#include "Engine/TimeLine.h"
+
+NATRON_NAMESPACE_ENTER
+
+// Displacements in normalized frame units, on a grid of map pixels; NaN where there is no image.
+struct CardProject25DMapField {
+    int width = 0;
+    int height = 0;
+    std::vector<float> d;
+    U64 key = 0;
+
+    bool lookup(double nx,
+                double ny,
+                double* dx,
+                double* dy) const
+    {
+        if ((width <= 0) || (height <= 0) || !std::isfinite(nx) || !std::isfinite(ny)) {
+            return false;
+        }
+        // Past the map's edge the displacement stays that of its edge.
+        const double gx = std::clamp(nx * width - 0.5, 0., (double)(width - 1));
+        const double gy = std::clamp(ny * height - 0.5, 0., (double)(height - 1));
+        const int x0 = (int)std::floor(gx);
+        const int y0 = (int)std::floor(gy);
+        const int x1 = std::min(x0 + 1, width - 1);
+        const int y1 = std::min(y0 + 1, height - 1);
+        const double fx = gx - x0;
+        const double fy = gy - y0;
+        double out[2];
+        for (int c = 0; c < 2; ++c) {
+            const double a = d[((std::size_t)y0 * width + x0) * 2 + c];
+            const double b = d[((std::size_t)y0 * width + x1) * 2 + c];
+            const double e = d[((std::size_t)y1 * width + x0) * 2 + c];
+            const double f = d[((std::size_t)y1 * width + x1) * 2 + c];
+            out[c] = (a * (1. - fx) + b * fx) * (1. - fy) + (e * (1. - fx) + f * fx) * fy;
+        }
+        if (!std::isfinite(out[0]) || !std::isfinite(out[1])) {
+            return false;
+        }
+        *dx = out[0];
+        *dy = out[1];
+
+        return true;
+    }
+
+    // A canonical point of frame moved by the map; false where the map has no image.
+    bool apply(const RectD& frame,
+               double* x,
+               double* y) const
+    {
+        const double w = frame.width();
+        const double h = frame.height();
+        if (!(w > 0.) || !(h > 0.)) {
+            return false;
+        }
+        const double nx = (*x - frame.x1) / w;
+        const double ny = (*y - frame.y1) / h;
+        double dx = 0.;
+        double dy = 0.;
+        if (!lookup(nx, ny, &dx, &dy)) {
+            return false;
+        }
+        *x = frame.x1 + (nx + dx) * w;
+        *y = frame.y1 + (ny + dy) * h;
+
+        return true;
+    }
+};
+
+struct CardProject25DScenes {
+    ScenePayload render;
+    ScenePayload projection;
+    // Whether projection comes from the Projection input rather than Render.
+    bool separate = false;
+};
+
+namespace {
+
+void
+appendUnique(const ImageLayerDesc& layer,
+             std::list<ImageLayerDesc>* layers)
+{
+    if (std::find(layers->begin(), layers->end(), layer) == layers->end()) {
+        layers->push_back(layer);
+    }
+}
+
+bool
+inputRegion(const EffectInstancePtr& input,
+            double time,
+            ViewIdx view,
+            const RenderScale& scale,
+            RectD* rod)
+{
+    if (!input) {
+        return false;
+    }
+    const RenderScale inputScale = input->supportsRenderScale() ? scale : RenderScale::identity;
+    bool isProjectFormat = false;
+
+    return input->getRegionOfDefinition_public(input->getRenderHash(), time, inputScale, view, rod, &isProjectFormat) != eStatusFailed;
+}
+
+RectD
+canonicalFormat(const RectI& format,
+                double par)
+{
+    return RectD(format.x1 * par, format.y1, format.x2 * par, format.y2);
+}
+
+double
+frameAspect(const RectD& frame)
+{
+    return (frame.height() > 0.) ? frame.width() / frame.height() : 1.;
+}
+
+U64
+hashBytes(U64 h,
+          const void* data,
+          std::size_t size)
+{
+    const unsigned char* bytes = (const unsigned char*)data;
+    for (std::size_t i = 0; i < size; ++i) {
+        h ^= bytes[i];
+        h *= 1099511628211ULL;
+    }
+
+    return h;
+}
+
+// The projection camera's path: without a Projection input an empty path is the Render camera.
+std::string
+projectionPathOf(const CardProject25DScenes& scenes,
+                 const std::string& projectionPath,
+                 const std::string& renderPath)
+{
+    return (!scenes.separate && projectionPath.empty()) ? renderPath : projectionPath;
+}
+
+QString
+describePath(const std::string& path)
+{
+    return path.empty() ? EffectInstance::tr("(first camera)") : QString::fromStdString(path);
+}
+
+void
+setEnabledIf(const KnobIPtr& knob,
+             bool enabled)
+{
+    if (knob) {
+        knob->setAllDimensionsEnabled(enabled);
+    }
+}
+
+const char* const kTransformOrders[] = { "SRT", "STR", "RST", "RTS", "TSR", "TRS" };
+const char* const kRotateOrders[] = { "XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX" };
+
+} // namespace
+
+CardProject25D::CardProject25D(NodePtr node)
+    : StagedImageEffect(node)
+{
+    _renderMenu.refresh.setRerun([this]() { return refreshCameraMenu(&_renderMenu, false); });
+    _projectionMenu.refresh.setRerun([this]() { return refreshCameraMenu(&_projectionMenu, true); });
+}
+
+CardProject25D::~CardProject25D()
+{
+}
+
+const NodeSpec*
+CardProject25D::nodeSpec() const
+{
+    return &kCardProject25DNodeSpec;
+}
+
+const ImagePipelineSpec&
+CardProject25D::imagePipelineSpec() const
+{
+    return kCardProject25DPipeline;
+}
+
+std::string
+CardProject25D::getInputHint(int inputNb) const
+{
+    switch (inputNb) {
+    case kCardProject25DInputSource:
+        return tr("The image projected onto the card.").toStdString();
+    case kCardProject25DInputRender:
+        return tr("The scene holding the camera the card is rendered through.").toStdString();
+    case kCardProject25DInputProjection:
+        return tr("Optional: the scene holding the camera the Source projects from. Without it, that camera "
+                  "comes from the Render input's scene.")
+            .toStdString();
+    case kCardProject25DInputUndistort:
+        return tr("Optional: a lens map taking the distortion out of the Source before projection.").toStdString();
+    case kCardProject25DInputRedistort:
+        return tr("Optional: a lens map putting the distortion back into the result.").toStdString();
+    default:
+        return std::string();
+    }
+}
+
+void
+CardProject25D::initializeKnobs()
+{
+    KnobPagePtr page = createControlsPage();
+
+    _renderMenu.knobs.create(this, page, kCardProject25DParamRenderCamera, kCardProject25DParamRenderCameraPath,
+                             tr("The cameras of the Render input's scene. Picking one sets Render Camera Path."),
+                             tr("The camera the card is rendered through. Empty for the scene's first camera."));
+    _renderMenu.knobs.menu.lock()->setLabel(tr("Render Camera"));
+    _renderMenu.knobs.path.lock()->setLabel(tr("Render Camera Path"));
+
+    _projectionMenu.knobs.create(this, page, kCardProject25DParamProjectionCamera, kCardProject25DParamProjectionCameraPath,
+                                 tr("The cameras of the Projection input's scene, or of the Render input's without one. "
+                                    "Picking one sets Projection Camera Path."),
+                                 tr("The camera the Source projects from. Empty for the Render camera when the Projection "
+                                    "input is not connected, else for the Projection scene's first camera."));
+    _projectionMenu.knobs.menu.lock()->setLabel(tr("Projection Camera"));
+    _projectionMenu.knobs.path.lock()->setLabel(tr("Projection Camera Path"));
+
+    KnobChoicePtr fitMode = createKnob<KnobChoice>(tr("Fit Mode"));
+    fitMode->setName(kCardProject25DParamFitMode);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("fill", tr("Fill").toStdString(),
+                                       tr("The aperture fills the format: the side that does not fit is cropped.").toStdString()));
+        options.push_back(ChoiceOption("horizontal", tr("Horizontal").toStdString(),
+                                       tr("The aperture's width fills the format's; its height is cropped or extended.").toStdString()));
+        options.push_back(ChoiceOption("vertical", tr("Vertical").toStdString(),
+                                       tr("The aperture's height fills the format's; its width is cropped or extended.").toStdString()));
+        fitMode->populateChoices(options);
+    }
+    fitMode->setDefaultValue(0);
+    fitMode->setAnimationEnabled(false);
+    fitMode->setHintToolTip(tr("How each camera's aperture is conformed to its format when their shapes differ: the "
+                               "Source's for the projection camera, the output's for the Render camera."));
+    page->addKnob(fitMode);
+    _fitMode = fitMode;
+
+    const auto vector3 = [&](const char* name, const QString& label, double value, const QString& hint) {
+        KnobDoublePtr knob = createKnob<KnobDouble>(label, 3);
+        knob->setName(name);
+        for (int i = 0; i < 3; ++i) {
+            knob->setDefaultValue(value, i);
+        }
+        knob->setHintToolTip(hint);
+        page->addKnob(knob);
+
+        return knob;
+    };
+    KnobDoublePtr translate = vector3(kCardProject25DParamTranslate, tr("Translate"), 0., tr("The card's centre in world space."));
+    translate->setDefaultValue(-10., 2);
+    _translate = translate;
+    _rotate = vector3(kCardProject25DParamRotate, tr("Rotate"), 0., tr("The card's rotation in degrees about X, Y and Z, applied in Rotate Order."));
+    _scale = vector3(kCardProject25DParamScale, tr("Scale"), 1., tr("The card's scale along X, Y and Z."));
+
+    KnobDoublePtr uniformScale = createKnob<KnobDouble>(tr("Uniform Scale"));
+    uniformScale->setName(kCardProject25DParamUniformScale);
+    uniformScale->setDefaultValue(1.);
+    uniformScale->setDisplayMinimum(0.);
+    uniformScale->setDisplayMaximum(10.);
+    uniformScale->setHintToolTip(tr("Multiplies Scale on every axis."));
+    page->addKnob(uniformScale);
+    _uniformScale = uniformScale;
+
+    const auto orderChoice = [&](const char* name, const QString& label, const char* const* ids, const QString& hint) {
+        KnobChoicePtr knob = createKnob<KnobChoice>(label);
+        knob->setName(name);
+        std::vector<ChoiceOption> options;
+        for (int i = 0; i < 6; ++i) {
+            options.push_back(ChoiceOption(ids[i], ids[i], ""));
+        }
+        knob->populateChoices(options);
+        knob->setDefaultValue(0);
+        knob->setAnimationEnabled(false);
+        knob->setHintToolTip(hint);
+        page->addKnob(knob);
+
+        return knob;
+    };
+    _transformOrder = orderChoice(kCardProject25DParamTransformOrder, tr("Transform Order"), kTransformOrders,
+                                  tr("The order scale (S), rotation (R) and translation (T) are applied in, first letter first."));
+    _rotateOrder = orderChoice(kCardProject25DParamRotateOrder, tr("Rotate Order"), kRotateOrders,
+                               tr("The order the three rotations are applied in: XYZ turns about X first, then Y, then Z."));
+
+    const auto length = [&](const char* name, const QString& label, double value, const QString& hint) {
+        KnobDoublePtr knob = createKnob<KnobDouble>(label);
+        knob->setName(name);
+        knob->setDefaultValue(value);
+        knob->setMinimum(0.);
+        knob->setDisplayMinimum(0.);
+        knob->setDisplayMaximum(100.);
+        knob->setHintToolTip(hint);
+        page->addKnob(knob);
+
+        return knob;
+    };
+    // A 50 mm lens on a 36 mm, 16:9 aperture, 10 units away, as a default camera is.
+    _cardWidth = length(kCardProject25DParamCardWidth, tr("Card Width"), 7.2, tr("The card's width in world units, before Scale."));
+    _cardHeight = length(kCardProject25DParamCardHeight, tr("Card Height"), 4.05, tr("The card's height in world units, before Scale."));
+    _distance = length(kCardProject25DParamDistance, tr("Distance"), 10.,
+                       tr("How far in front of the projecting camera Place In Front Of Camera puts the card."));
+
+    KnobButtonPtr place = createKnob<KnobButton>(tr("Place In Front Of Camera"));
+    place->setName(kCardProject25DParamPlaceInFrontOfCamera);
+    place->setHintToolTip(tr("Sets Translate, Rotate, Scale, Uniform Scale, Card Width and Card Height so the card faces "
+                             "the projecting camera at Distance and fills its frame, at Projection Frame with Frame "
+                             "Hold on and at the current frame without."));
+    page->addKnob(place);
+    _placeInFront = place;
+
+    KnobBoolPtr frameHold = createKnob<KnobBool>(tr("Frame Hold"));
+    frameHold->setName(kCardProject25DParamFrameHold);
+    frameHold->setDefaultValue(true);
+    frameHold->setHintToolTip(tr("Holds the projecting camera at Projection Frame. Off, it follows the current frame."));
+    page->addKnob(frameHold);
+    _frameHold = frameHold;
+
+    KnobDoublePtr projectionFrame = createKnob<KnobDouble>(tr("Projection Frame"));
+    projectionFrame->setName(kCardProject25DParamProjectionFrame);
+    projectionFrame->setDefaultValue(1.);
+    projectionFrame->setIncrement(1.);
+    projectionFrame->setHintToolTip(tr("The frame the projecting camera, and with Hold Source the Source, are held at. "
+                                       "Set to the current frame when the node is created."));
+    page->addKnob(projectionFrame);
+    _projectionFrame = projectionFrame;
+
+    KnobBoolPtr holdSource = createKnob<KnobBool>(tr("Hold Source"));
+    holdSource->setName(kCardProject25DParamHoldSource);
+    holdSource->setDefaultValue(true);
+    holdSource->setHintToolTip(tr("With Frame Hold, reads the Source at Projection Frame too."));
+    page->addKnob(holdSource);
+    _holdSource = holdSource;
+
+    const auto mapKnobs = [&](MapKnobs* knobs, int inputNb, const QString& prefix, const char* modeName, const char* uName,
+                              const char* vName, const char* offsetName, const char* scaleName, const QString& modeHint) {
+        KnobChoicePtr mode = createKnob<KnobChoice>(tr("%1 Mode").arg(prefix));
+        mode->setName(modeName);
+        {
+            std::vector<ChoiceOption> options;
+            options.push_back(ChoiceOption(kCardProject25DMapModeSTMap, "STMap",
+                                           tr("U and V are the position the pixel is read from, 0 to 1 across the frame.").toStdString()));
+            options.push_back(ChoiceOption(kCardProject25DMapModeIDistort, "IDistort",
+                                           tr("U and V are the offset, in full-resolution pixels, to the position the pixel is read from.").toStdString()));
+            mode->populateChoices(options);
+        }
+        mode->setDefaultValue(0);
+        mode->setAnimationEnabled(false);
+        mode->setHintToolTip(modeHint);
+        page->addKnob(mode);
+        knobs->mode = mode;
+
+        KnobChannelSelectPtr channelU = createKnob<KnobChannelSelect>(tr("%1 Channel U").arg(prefix));
+        channelU->setName(uName);
+        channelU->setAnimationEnabled(false);
+        channelU->setDefaultValue(channelU->encode(std::string(kNatronColorViewRGBA) + ".R"));
+        channelU->setHintToolTip(tr("The channel of the map holding U. A channel the input does not have, or None, reads 0."));
+        page->addKnob(channelU);
+        knobs->channelU = channelU;
+
+        KnobChannelSelectPtr channelV = createKnob<KnobChannelSelect>(tr("%1 Channel V").arg(prefix));
+        channelV->setName(vName);
+        channelV->setAnimationEnabled(false);
+        channelV->setDefaultValue(channelV->encode(std::string(kNatronColorViewRGBA) + ".G"));
+        channelV->setHintToolTip(tr("The channel of the map holding V. A channel the input does not have, or None, reads 0."));
+        page->addKnob(channelV);
+        knobs->channelV = channelV;
+
+        KnobDoublePtr uvOffset = createKnob<KnobDouble>(tr("%1 UV Offset").arg(prefix), 2);
+        uvOffset->setName(offsetName);
+        uvOffset->setDefaultValue(0., 0);
+        uvOffset->setDefaultValue(0., 1);
+        uvOffset->setHintToolTip(tr("Subtracted from U and V before they are multiplied by the UV Scale."));
+        page->addKnob(uvOffset);
+        knobs->uvOffset = uvOffset;
+
+        KnobDoublePtr uvScale = createKnob<KnobDouble>(tr("%1 UV Scale").arg(prefix), 2);
+        uvScale->setName(scaleName);
+        uvScale->setDefaultValue(1., 0);
+        uvScale->setDefaultValue(1., 1);
+        uvScale->setHintToolTip(tr("Multiplies U and V once the UV Offset is taken off."));
+        page->addKnob(uvScale);
+        knobs->uvScale = uvScale;
+
+        NodePtr node = getNode();
+        if (node) {
+            node->declareLayerKnob(channelU, inputNb, LayerKnobSpec::eRoleInputBound);
+            node->declareLayerKnob(channelV, inputNb, LayerKnobSpec::eRoleInputBound);
+        }
+    };
+    mapKnobs(&_undistort, kCardProject25DInputUndistort, tr("Undistort"), kCardProject25DParamUndistortMode,
+             kCardProject25DParamUndistortChannelU, kCardProject25DParamUndistortChannelV, kCardProject25DParamUndistortUVOffset,
+             kCardProject25DParamUndistortUVScale,
+             tr("How the Undistort map reads: per position of the undistorted Source, where the Source is read from. "
+                "Without it, and with a Redistort map, it is the Redistort map's numerical inverse, which assumes both "
+                "cameras share one lens."));
+    mapKnobs(&_redistort, kCardProject25DInputRedistort, tr("Redistort"), kCardProject25DParamRedistortMode,
+             kCardProject25DParamRedistortChannelU, kCardProject25DParamRedistortChannelV, kCardProject25DParamRedistortUVOffset,
+             kCardProject25DParamRedistortUVScale,
+             tr("How the Redistort map reads: per output position, where the undistorted result is read from. Without "
+                "it, and with an Undistort map, it is the Undistort map's numerical inverse, which assumes both cameras "
+                "share one lens."));
+
+    KnobChoicePtr formatFrom = createKnob<KnobChoice>(tr("Format From"));
+    formatFrom->setName(kCardProject25DParamFormatFrom);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kCardProject25DFormatFromSource, tr("Source").toStdString(), tr("The output has the Source's format.").toStdString()));
+        options.push_back(ChoiceOption(kCardProject25DFormatFromFormat, tr("Format").toStdString(), tr("The output has the Format below.").toStdString()));
+        formatFrom->populateChoices(options);
+    }
+    formatFrom->setDefaultValue(0);
+    formatFrom->setAnimationEnabled(false);
+    formatFrom->setHintToolTip(tr("The output format, which the Render camera's frame spans."));
+    page->addKnob(formatFrom);
+    _formatFrom = formatFrom;
+
+    const ExtentKnobs::FormatKnobSet formatKnobs = ExtentKnobs::createFormatKnobs(this, page);
+    formatKnobs.choice->setHintToolTip(tr("With Format From set to Format, the output format."));
+    _format = formatKnobs.choice;
+    _formatSize = formatKnobs.size;
+    _formatPar = formatKnobs.par;
+
+    KnobChoicePtr outside = createKnob<KnobChoice>(tr("Outside"));
+    outside->setName(kCardProject25DParamOutside);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kCardProject25DOutsideBlack, tr("Black").toStdString(), tr("Opaque black, alpha 1.").toStdString()));
+        options.push_back(ChoiceOption(kCardProject25DOutsideTransparent, tr("Transparent").toStdString(), tr("Every channel 0.").toStdString()));
+        outside->populateChoices(options);
+    }
+    outside->setDefaultValue(0);
+    outside->setHintToolTip(tr("The output where the card does not show: off the card, behind either camera, culled, or "
+                               "where a lens map has no position."));
+    page->addKnob(outside);
+    _outside = outside;
+
+    KnobChoicePtr filter = createKnob<KnobChoice>(tr(kResamplerParamFilterTypeLabel));
+    filter->setName(kResamplerParamFilterType);
+    filter->setHintToolTip(tr(kResamplerParamFilterTypeHint));
+    {
+        const std::vector<Resampler::ChoiceOption>& filters = Resampler::filterOptions();
+        std::vector<ChoiceOption> options;
+        for (std::size_t i = 0; i < filters.size(); ++i) {
+            options.push_back(ChoiceOption(filters[i].id, filters[i].label, filters[i].hint));
+        }
+        filter->populateChoices(options);
+    }
+    filter->setDefaultValue((int)Resampler::eFilterCubic);
+    filter->setAddNewLine(false);
+    filter->setSpacingBetweenItems(1);
+    page->addKnob(filter);
+    _filter = filter;
+
+    KnobBoolPtr clamp = createKnob<KnobBool>(tr(kResamplerParamFilterClampLabel));
+    clamp->setName(kResamplerParamFilterClamp);
+    clamp->setHintToolTip(tr(kResamplerParamFilterClampHint));
+    clamp->setDefaultValue(false);
+    clamp->setAddNewLine(false);
+    clamp->setSpacingBetweenItems(1);
+    page->addKnob(clamp);
+    _clamp = clamp;
+
+    _filterKnobs.create(this, page, filter, clamp);
+
+    KnobBoolPtr backFaceCull = createKnob<KnobBool>(tr("Back Face Cull"));
+    backFaceCull->setName(kCardProject25DParamBackFaceCull);
+    backFaceCull->setDefaultValue(false);
+    backFaceCull->setHintToolTip(tr("Shows nothing of the card when its back faces the Render camera."));
+    page->addKnob(backFaceCull);
+    _backFaceCull = backFaceCull;
+
+    KnobDoublePtr motionBlur = createKnob<KnobDouble>(tr("Motion Blur"));
+    motionBlur->setName(kCardProject25DParamMotionBlur);
+    motionBlur->setHintToolTip(tr("Quality of motion blur rendering. 0 disables motion blur, 1 is a good value. Increasing this slows down rendering."));
+    motionBlur->setMinimum(0.);
+    motionBlur->setMaximum(100.);
+    motionBlur->setDisplayMinimum(0.);
+    motionBlur->setDisplayMaximum(4.);
+    motionBlur->setIncrement(0.01);
+    motionBlur->setDefaultValue(0.);
+    page->addKnob(motionBlur);
+    _motionBlur = motionBlur;
+
+    KnobDoublePtr shutter = createKnob<KnobDouble>(tr("Shutter"));
+    shutter->setName(kCardProject25DParamShutter);
+    shutter->setHintToolTip(tr("Controls how long (in frames) the shutter should remain open."));
+    shutter->setMinimum(0.);
+    shutter->setMaximum(2.);
+    shutter->setDisplayMinimum(0.);
+    shutter->setDisplayMaximum(2.);
+    shutter->setIncrement(0.01);
+    shutter->setDefaultValue(0.5);
+    page->addKnob(shutter);
+    _shutter = shutter;
+
+    KnobChoicePtr shutterOffset = createKnob<KnobChoice>(tr(kResamplerParamShutterOffsetLabel));
+    shutterOffset->setName(kCardProject25DParamShutterOffset);
+    shutterOffset->setHintToolTip(tr(kResamplerParamShutterOffsetHint));
+    {
+        const std::vector<Resampler::ChoiceOption>& offsets = Resampler::shutterOffsetOptions();
+        std::vector<ChoiceOption> options;
+        for (std::size_t i = 0; i < offsets.size(); ++i) {
+            options.push_back(ChoiceOption(offsets[i].id, offsets[i].label, offsets[i].hint));
+        }
+        shutterOffset->populateChoices(options);
+    }
+    shutterOffset->setDefaultValue((int)Resampler::eShutterOffsetStart);
+    page->addKnob(shutterOffset);
+    _shutterOffset = shutterOffset;
+
+    KnobDoublePtr shutterCustomOffset = createKnob<KnobDouble>(tr("Shutter Custom Offset"));
+    shutterCustomOffset->setName(kCardProject25DParamShutterCustomOffset);
+    shutterCustomOffset->setHintToolTip(tr(kResamplerParamShutterCustomOffsetHint));
+    shutterCustomOffset->setMinimum(-1.);
+    shutterCustomOffset->setMaximum(1.);
+    shutterCustomOffset->setDisplayMinimum(-1.);
+    shutterCustomOffset->setDisplayMaximum(1.);
+    shutterCustomOffset->setIncrement(0.1);
+    shutterCustomOffset->setDefaultValue(0.);
+    page->addKnob(shutterCustomOffset);
+    _shutterCustomOffset = shutterCustomOffset;
+
+    addStageKnobs(page);
+
+    _filterKnobs.updateVisibility(getApp()->getTimeLine()->currentFrame(), ViewIdx(0));
+    updateFrameHoldEnabled();
+} // CardProject25D::initializeKnobs
+
+void
+CardProject25D::onEffectCreated(bool /*mayCreateFileDialog*/,
+                                const CreateNodeArgs& args)
+{
+    if (args.getProperty<Serialization::NodeSerializationPtr>(kCreateNodeArgsPropNodeSerialization)) {
+        return;
+    }
+    KnobDoublePtr projectionFrame = _projectionFrame.lock();
+    if (projectionFrame) {
+        projectionFrame->setValue(getApp()->getTimeLine()->currentFrame());
+    }
+    _placementPending = true;
+    if (getInput(kCardProject25DInputRender)) {
+        placeIfUntouched();
+    }
+}
+
+void
+CardProject25D::quitBackgroundWork(bool blocking)
+{
+    _renderMenu.refresh.quit(blocking);
+    _projectionMenu.refresh.quit(blocking);
+}
+
+bool
+CardProject25D::knobChanged(KnobI* k,
+                            ValueChangedReasonEnum reason,
+                            ViewSpec view,
+                            double time,
+                            bool /*originatedFromMainThread*/)
+{
+    if (reason == eValueChangedReasonTimeChanged) {
+        return false;
+    }
+    bool menuStale = false;
+    if (_renderMenu.knobs.knobChanged(k, reason, &menuStale) || _projectionMenu.knobs.knobChanged(k, reason, &menuStale)) {
+        if (menuStale) {
+            scheduleCameraMenuRefresh();
+        }
+
+        return true;
+    }
+    KnobButtonPtr place = _placeInFront.lock();
+    if (place && (k == place.get())) {
+        std::string error;
+        if (placeInFrontOfCamera(&error)) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeWarning, tr("Place In Front Of Camera: %1").arg(QString::fromStdString(error)).toStdString());
+        }
+
+        return true;
+    }
+    KnobBoolPtr frameHold = _frameHold.lock();
+    KnobChoicePtr formatFrom = _formatFrom.lock();
+    if ((frameHold && (k == frameHold.get())) || (formatFrom && (k == formatFrom.get()))) {
+        updateFrameHoldEnabled();
+
+        return true;
+    }
+    KnobChoicePtr filter = _filter.lock();
+    if (filter && (k == filter.get())) {
+        _filterKnobs.updateVisibility(time, (view.isAll() || view.isCurrent()) ? ViewIdx(0) : ViewIdx(view));
+
+        return true;
+    }
+
+    return false;
+}
+
+void
+CardProject25D::onKnobsLoaded()
+{
+    StagedImageEffect::onKnobsLoaded();
+    _filterKnobs.updateVisibility(getApp()->getTimeLine()->currentFrame(), ViewIdx(0));
+    updateFrameHoldEnabled();
+    scheduleCameraMenuRefresh();
+}
+
+void
+CardProject25D::onInputChanged(int inputNo)
+{
+    StagedImageEffect::onInputChanged(inputNo);
+    scheduleCameraMenuRefresh();
+    if ((inputNo == kCardProject25DInputRender) && _placementPending && getInput(inputNo)) {
+        // Queued for the same reason as the menus: the upstream scene has not settled yet.
+        QMetaObject::invokeMethod(this, [this]() { placeIfUntouched(); }, Qt::QueuedConnection);
+    }
+}
+
+void
+CardProject25D::onNodeHashChanged(U64 hash)
+{
+    StagedImageEffect::onNodeHashChanged(hash);
+    scheduleCameraMenuRefresh();
+}
+
+void
+CardProject25D::updateFrameHoldEnabled()
+{
+    KnobBoolPtr frameHold = _frameHold.lock();
+    const bool held = !frameHold || frameHold->getValue();
+    setEnabledIf(_projectionFrame.lock(), held);
+    setEnabledIf(_holdSource.lock(), held);
+    KnobChoicePtr formatFrom = _formatFrom.lock();
+    setEnabledIf(_format.lock(), formatFrom && (formatFrom->getValue() == 1));
+}
+
+void
+CardProject25D::placeIfUntouched()
+{
+    if (!_placementPending || !getInput(kCardProject25DInputRender)) {
+        return;
+    }
+    const KnobIPtr card[] = { _translate.lock(), _rotate.lock(), _scale.lock(), _uniformScale.lock(), _cardWidth.lock(), _cardHeight.lock() };
+    for (const KnobIPtr& knob : card) {
+        if (knob && knob->hasModifications()) {
+            _placementPending = false;
+
+            return;
+        }
+    }
+    std::string error;
+    if (placeInFrontOfCamera(&error)) {
+        _placementPending = false;
+    }
+}
+
+bool
+CardProject25D::placeInFrontOfCamera(std::string* error)
+{
+    const double now = getCurrentTime();
+    const ViewIdx view(0);
+    Settings settings;
+    readSettings(now, view, &settings);
+    Frames frames;
+    if (!getFrames(now, view, &frames)) {
+        *error = tr("There is no Source format to fit the card to.").toStdString();
+
+        return false;
+    }
+    Scenes scenes;
+    if (!evaluateScenes(now, view, &scenes, error)) {
+        return false;
+    }
+    const std::string path = projectionPathOf(scenes, settings.projectionPath, settings.renderPath);
+    const double frame = settings.frameHold ? settings.projectionFrame : now;
+    CardProjectMath::FrameMatrix cameraToWorld;
+    CardProjectMath::FrameMatrix cameraToFrame;
+    std::string usedPath;
+    std::string cameraError;
+    if (!GeoCameraProjection::cameraMatrices(scenes.projection, path, frame, getApp()->getProjectFrameRate(), frameAspect(frames.source),
+                                             settings.fitMode, &cameraToWorld, &cameraToFrame, &usedPath, &cameraError)) {
+        *error = tr("Projection Camera %1 does not resolve: %2").arg(describePath(path)).arg(QString::fromStdString(cameraError)).toStdString();
+
+        return false;
+    }
+    KnobDoublePtr distance = _distance.lock();
+    KnobChoicePtr transformOrder = _transformOrder.lock();
+    KnobChoicePtr rotateOrder = _rotateOrder.lock();
+    const GeoTransformOrderEnum tOrder = (GeoTransformOrderEnum)std::clamp(transformOrder ? transformOrder->getValue() : 0, 0, 5);
+    const GeoRotateOrderEnum rOrder = (GeoRotateOrderEnum)std::clamp(rotateOrder ? rotateOrder->getValue() : 0, 0, 5);
+    CardProjectMath::Placement placement;
+    if (!CardProjectMath::placeInFront(cameraToWorld, cameraToFrame, distance ? distance->getValue() : 10., tOrder, rOrder, &placement)) {
+        *error = tr("The frame of camera %1 does not reach Distance.").arg(QString::fromStdString(usedPath)).toStdString();
+
+        return false;
+    }
+    KnobDoublePtr translate = _translate.lock();
+    KnobDoublePtr rotate = _rotate.lock();
+    KnobDoublePtr scale = _scale.lock();
+    KnobDoublePtr uniformScale = _uniformScale.lock();
+    KnobDoublePtr cardWidth = _cardWidth.lock();
+    KnobDoublePtr cardHeight = _cardHeight.lock();
+    if (!translate || !rotate || !scale || !uniformScale || !cardWidth || !cardHeight) {
+        return false;
+    }
+    for (int i = 0; i < 3; ++i) {
+        translate->setValue(placement.translate[i], ViewSpec::all(), i);
+        rotate->setValue(placement.rotateDegrees[i], ViewSpec::all(), i);
+        scale->setValue(1., ViewSpec::all(), i);
+    }
+    uniformScale->setValue(1.);
+    cardWidth->setValue(placement.width);
+    cardHeight->setValue(placement.height);
+
+    return true;
+} // CardProject25D::placeInFrontOfCamera
+
+void
+CardProject25D::refreshCameraMenus()
+{
+    refreshCameraMenu(&_renderMenu, false);
+    refreshCameraMenu(&_projectionMenu, true);
+}
+
+void
+CardProject25D::scheduleCameraMenuRefresh()
+{
+    CameraMenu* const menus[2] = { &_renderMenu, &_projectionMenu };
+    for (int i = 0; i < 2; ++i) {
+        CameraMenu* menu = menus[i];
+        if (menu->pending.exchange(true)) {
+            continue;
+        }
+        // The hooks that call this fire mid-recompute of a hash, before the upstream scene settled.
+        QMetaObject::invokeMethod(this, [this, menu, i]() {
+            menu->pending = false;
+            refreshCameraMenu(menu, i == 1); }, Qt::QueuedConnection);
+    }
+}
+
+std::shared_ptr<SceneMenuJob>
+CardProject25D::refreshCameraMenu(CameraMenu* menu,
+                                  bool projection)
+{
+    bool noViewer = false;
+    const SceneEvaluationContext viewerContext = menu->refresh.getContext(this, &noViewer);
+    EffectInstancePtr input = getInput(projection ? kCardProject25DInputProjection : kCardProject25DInputRender);
+    if (!input && projection) {
+        input = getInput(kCardProject25DInputRender);
+    }
+    const double time = getCurrentTime();
+    SceneEvaluationContext context = viewerContext;
+    if (input) {
+        context = SceneNodeAuthoring::getCameraMenuContext(viewerContext, menu->knobs.getPath());
+        if (!context.hasSameLoadSet(viewerContext)) {
+            context.id = menu->refresh.getMappedContextId();
+        }
+        context.reach = std::make_shared<SceneLoadReach>();
+    }
+    SceneMenuRefresh::WorkFunc work = [weakInput = EffectInstanceWPtr(input), time, context](const SceneMenuJob& job,
+                                                                                             SceneMenuJob::Result* result) {
+        result->lists.resize(1);
+        // The menu lists what the whole stage holds.
+        if (context.reach) {
+            context.reach->add(std::vector<std::string>(1, std::string("/")));
+        }
+        ScenePayload scene;
+        SceneQueryPool::Lease lease;
+        if (!SceneNodeAuthoring::borrowMenuScene(weakInput, time, context, job, &scene, &lease)) {
+            return;
+        }
+        for (const PXR_NS::SdfPath& path : HydraRender::cameraPaths(lease.getStage())) {
+            result->lists[0].push_back(path.GetString());
+        }
+        result->unsearched = SceneNodeAuthoring::countMenuUnsearched(lease.getStage(), context);
+    };
+    SceneMenuRefresh::ApplyFunc apply = [menu](const std::shared_ptr<SceneMenuJob>& job) {
+        if (!menu->refresh.take(job)) {
+            return;
+        }
+        const SceneMenuJob::Result result = job->getResult();
+        menu->knobs.refreshMenu(result.lists.empty() ? std::vector<std::string>() : result.lists[0], false, result.unsearched, job->hasNoViewer());
+    };
+
+    return menu->refresh.start(this, context, noViewer, work, apply);
+} // CardProject25D::refreshCameraMenu
+
+void
+CardProject25D::readSettings(double time,
+                             ViewIdx view,
+                             Settings* settings) const
+{
+    settings->renderPath = _renderMenu.knobs.getPath();
+    settings->projectionPath = _projectionMenu.knobs.getPath();
+    KnobChoicePtr fitMode = _fitMode.lock();
+    settings->fitMode = fitMode ? fitMode->getValue() : 0;
+    KnobBoolPtr frameHold = _frameHold.lock();
+    settings->frameHold = frameHold ? frameHold->getValueAtTime(time, 0, view) : true;
+    KnobDoublePtr projectionFrame = _projectionFrame.lock();
+    settings->projectionFrame = projectionFrame ? projectionFrame->getValueAtTime(time, 0, view) : time;
+    KnobBoolPtr holdSource = _holdSource.lock();
+    settings->holdSource = holdSource ? holdSource->getValueAtTime(time, 0, view) : true;
+    KnobChoicePtr outside = _outside.lock();
+    settings->transparentOutside = outside && (outside->getValueAtTime(time, 0, view) == 1);
+    KnobBoolPtr backFaceCull = _backFaceCull.lock();
+    settings->backFaceCull = backFaceCull && backFaceCull->getValueAtTime(time, 0, view);
+    settings->filter = _filterKnobs.read(time, view);
+    KnobBoolPtr clamp = _clamp.lock();
+    settings->clamp = clamp && clamp->getValueAtTime(time, 0, view);
+    settings->edgeMode = resolvedEdgeMode(time, view);
+    KnobDoublePtr motionBlur = _motionBlur.lock();
+    settings->motionBlur = motionBlur ? motionBlur->getValueAtTime(time, 0, view) : 0.;
+    KnobDoublePtr shutter = _shutter.lock();
+    settings->shutter = shutter ? shutter->getValueAtTime(time, 0, view) : 0.5;
+    KnobChoicePtr shutterOffset = _shutterOffset.lock();
+    settings->shutterOffset = (Resampler::ShutterOffsetEnum)std::clamp(shutterOffset ? shutterOffset->getValueAtTime(time, 0, view) : (int)Resampler::eShutterOffsetStart, 0, 3);
+    KnobDoublePtr shutterCustomOffset = _shutterCustomOffset.lock();
+    settings->shutterCustomOffset = shutterCustomOffset ? shutterCustomOffset->getValueAtTime(time, 0, view) : 0.;
+}
+
+double
+CardProject25D::sourceTime(double time,
+                           ViewIdx view) const
+{
+    KnobBoolPtr frameHold = _frameHold.lock();
+    KnobBoolPtr holdSource = _holdSource.lock();
+    KnobDoublePtr projectionFrame = _projectionFrame.lock();
+    if (frameHold && holdSource && projectionFrame && frameHold->getValueAtTime(time, 0, view) && holdSource->getValueAtTime(time, 0, view)) {
+        return projectionFrame->getValueAtTime(time, 0, view);
+    }
+
+    return time;
+}
+
+bool
+CardProject25D::outputFormat(double time,
+                             ViewIdx view,
+                             RectI* format,
+                             double* par)
+{
+    KnobChoicePtr formatFrom = _formatFrom.lock();
+    if (formatFrom && (formatFrom->getValue() == 1)) {
+        KnobIntPtr size = _formatSize.lock();
+        KnobDoublePtr formatPar = _formatPar.lock();
+        if (!size || !formatPar) {
+            return false;
+        }
+        *format = RectI(0, 0, size->getValue(0), size->getValue(1));
+        *par = formatPar->getValue();
+
+        return !format->isNull() && (*par > 0.);
+    }
+    const NodeMetadataConstPtr source = getInputMetadataAt(kCardProject25DInputSource, time, view);
+    if (!source) {
+        return false;
+    }
+    *format = source->getOutputFormat();
+    *par = source->getPixelAspectRatio(-1);
+
+    return !format->isNull() && (*par > 0.);
+}
+
+bool
+CardProject25D::getFrames(double time,
+                          ViewIdx view,
+                          Frames* frames)
+{
+    RectI output;
+    if (!outputFormat(time, view, &output, &frames->outputPar)) {
+        return false;
+    }
+    frames->output = canonicalFormat(output, frames->outputPar);
+    const NodeMetadataConstPtr source = getInputMetadataAt(kCardProject25DInputSource, time, view);
+    if (!source || source->getOutputFormat().isNull()) {
+        return false;
+    }
+    frames->sourcePar = source->getPixelAspectRatio(-1);
+    frames->source = canonicalFormat(source->getOutputFormat(), frames->sourcePar);
+
+    return (frames->sourcePar > 0.) && !frames->source.isNull();
+}
+
+double
+CardProject25D::sourceAspect(double time,
+                             ViewIdx view)
+{
+    Frames frames;
+
+    return getFrames(time, view, &frames) ? frameAspect(frames.source) : 1.;
+}
+
+bool
+CardProject25D::evaluateScenes(double time,
+                               ViewIdx view,
+                               Scenes* scenes,
+                               std::string* error)
+{
+    EffectInstancePtr render = getInput(kCardProject25DInputRender);
+    if (!render) {
+        *error = tr("Nothing is connected to Render.").toStdString();
+
+        return false;
+    }
+    std::string sceneError;
+    if (render->evaluateScene(EvaluateSceneArgs(time, view), &scenes->render, &sceneError) != eRenderRoIRetCodeOk) {
+        *error = tr("The Render scene does not evaluate: %1").arg(QString::fromStdString(sceneError)).toStdString();
+
+        return false;
+    }
+    EffectInstancePtr projection = getInput(kCardProject25DInputProjection);
+    scenes->separate = (bool)projection;
+    if (!projection) {
+        scenes->projection = scenes->render;
+
+        return true;
+    }
+    if (projection->evaluateScene(EvaluateSceneArgs(time, view), &scenes->projection, &sceneError) != eRenderRoIRetCodeOk) {
+        *error = tr("The Projection scene does not evaluate: %1").arg(QString::fromStdString(sceneError)).toStdString();
+
+        return false;
+    }
+
+    return true;
+}
+
+CardProjectMath::Card
+CardProject25D::readCard(double time,
+                         ViewIdx view) const
+{
+    const auto vector3 = [time, view](const KnobDoublePtr& knob, double fallback) {
+        std::array<double, 3> v = { fallback, fallback, fallback };
+        for (int i = 0; knob && (i < 3); ++i) {
+            v[i] = knob->getValueAtTime(time, i, view);
+        }
+
+        return v;
+    };
+    KnobDoublePtr uniformScale = _uniformScale.lock();
+    KnobChoicePtr transformOrder = _transformOrder.lock();
+    KnobChoicePtr rotateOrder = _rotateOrder.lock();
+    KnobDoublePtr cardWidth = _cardWidth.lock();
+    KnobDoublePtr cardHeight = _cardHeight.lock();
+    CardProjectMath::Card card;
+    card.world = CardProjectMath::cardMatrix(vector3(_translate.lock(), 0.), vector3(_rotate.lock(), 0.), vector3(_scale.lock(), 1.),
+                                             uniformScale ? uniformScale->getValueAtTime(time, 0, view) : 1.,
+                                             (GeoTransformOrderEnum)std::clamp(transformOrder ? transformOrder->getValue() : 0, 0, 5),
+                                             (GeoRotateOrderEnum)std::clamp(rotateOrder ? rotateOrder->getValue() : 0, 0, 5));
+    card.width = cardWidth ? cardWidth->getValueAtTime(time, 0, view) : 1.;
+    card.height = cardHeight ? cardHeight->getValueAtTime(time, 0, view) : 1.;
+
+    return card;
+}
+
+bool
+CardProject25D::buildProjection(const Scenes& scenes,
+                                const Settings& settings,
+                                const Frames& frames,
+                                double sampleTime,
+                                ViewIdx view,
+                                CardProjectMath::Projection* projection,
+                                std::string* error)
+{
+    const double fps = getApp()->getProjectFrameRate();
+    std::string usedPath;
+    std::string cameraError;
+    CardProjectMath::Camera render;
+    render.frame = frames.output;
+    if (!GeoCameraProjection::worldToFrame(scenes.render, settings.renderPath, sampleTime, fps, frameAspect(frames.output), settings.fitMode,
+                                           &render.worldToFrame, &usedPath, &cameraError)) {
+        *error = tr("Render Camera %1 does not resolve: %2").arg(describePath(settings.renderPath)).arg(QString::fromStdString(cameraError)).toStdString();
+
+        return false;
+    }
+    const std::string path = projectionPathOf(scenes, settings.projectionPath, settings.renderPath);
+    const double projectionTime = settings.frameHold ? settings.projectionFrame : sampleTime;
+    CardProjectMath::Camera projector;
+    projector.frame = frames.source;
+    if (!GeoCameraProjection::worldToFrame(scenes.projection, path, projectionTime, fps, frameAspect(frames.source), settings.fitMode,
+                                           &projector.worldToFrame, &usedPath, &cameraError)) {
+        *error = tr("Projection Camera %1 does not resolve: %2").arg(describePath(path)).arg(QString::fromStdString(cameraError)).toStdString();
+
+        return false;
+    }
+    *projection = CardProjectMath::build(projector, render, readCard(sampleTime, view), settings.backFaceCull);
+
+    return true;
+}
+
+bool
+CardProject25D::buildSamples(double time,
+                             ViewIdx view,
+                             const Settings& settings,
+                             const Frames& frames,
+                             std::vector<CardProjectMath::Projection>* samples,
+                             std::string* error)
+{
+    Scenes scenes;
+    if (!evaluateScenes(time, view, &scenes, error)) {
+        return false;
+    }
+    std::vector<double> times(1, time);
+    if ((settings.motionBlur != 0.) && (settings.shutter != 0.)) {
+        double tMin = time;
+        double tMax = time;
+        Resampler::shutterRange(time, settings.shutter, settings.shutterOffset, settings.shutterCustomOffset, &tMin, &tMax);
+        const int n = Resampler::motionBlurMinSamples(settings.motionBlur);
+        times.resize(n);
+        // Stratified: one sample at the middle of each of n equal parts of the shutter.
+        for (int i = 0; i < n; ++i) {
+            times[i] = tMin + (tMax - tMin) * (i + 0.5) / n;
+        }
+    }
+    samples->resize(times.size());
+    for (std::size_t i = 0; i < times.size(); ++i) {
+        if (!buildProjection(scenes, settings, frames, times[i], view, &(*samples)[i], error)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool
+CardProject25D::anyMapConnected() const
+{
+    return getInput(kCardProject25DInputUndistort) || getInput(kCardProject25DInputRedistort);
+}
+
+bool
+CardProject25D::resolveMapChannels(int inputNb,
+                                   double time,
+                                   ViewIdx view,
+                                   ImageLayerDesc* layerU,
+                                   int* channelU,
+                                   ImageLayerDesc* layerV,
+                                   int* channelV)
+{
+    *channelU = -1;
+    *channelV = -1;
+    if (!getInput(inputNb)) {
+        return false;
+    }
+    const MapKnobs& knobs = (inputNb == kCardProject25DInputUndistort) ? _undistort : _redistort;
+    std::list<ImageLayerDesc> present;
+    getPresentLayers(time, view, inputNb, &present);
+    const KnobChannelSelectPtr selects[2] = { knobs.channelU.lock(), knobs.channelV.lock() };
+    ImageLayerDesc* const layers[2] = { layerU, layerV };
+    int* const channels[2] = { channelU, channelV };
+    for (int i = 0; i < 2; ++i) {
+        if (!selects[i] || selects[i]->isNone() || !selects[i]->resolve(present, layers[i], channels[i])) {
+            *channels[i] = -1;
+        }
+    }
+
+    return (*channelU >= 0) || (*channelV >= 0);
+}
+
+CardProject25D::MapFieldConstPtr
+CardProject25D::readMap(int inputNb,
+                        double time,
+                        ViewIdx view,
+                        const RenderScale& scale,
+                        StatusEnum* status)
+{
+    *status = eStatusOK;
+    EffectInstancePtr input = getInput(inputNb);
+    if (!input) {
+        return MapFieldConstPtr();
+    }
+    const NodeMetadataConstPtr metadata = input->getRenderMetadata(time, view);
+    RectI format = metadata ? metadata->getOutputFormat() : RectI();
+    if (format.isNull()) {
+        RectD rod;
+        if (!inputRegion(input, time, view, RenderScale::identity, &rod) || rod.isNull()) {
+            return MapFieldConstPtr();
+        }
+        format = rod.toPixelEnclosing(RenderScale::identity, metadata ? metadata->getPixelAspectRatio(-1) : 1.);
+    }
+    const OfxPointD s = scale.toOfxPointD();
+    const RectI window((int)std::floor(format.x1 * s.x), (int)std::floor(format.y1 * s.y),
+                       (int)std::ceil(format.x2 * s.x), (int)std::ceil(format.y2 * s.y));
+    if (window.isNull()) {
+        return MapFieldConstPtr();
+    }
+
+    const MapKnobs& knobs = (inputNb == kCardProject25DInputUndistort) ? _undistort : _redistort;
+    KnobChoicePtr mode = knobs.mode.lock();
+    const bool offsets = mode && (mode->getValueAtTime(time, 0, view) == 1);
+    double offset[2] = { 0., 0. };
+    double gain[2] = { 1., 1. };
+    KnobDoublePtr uvOffset = knobs.uvOffset.lock();
+    KnobDoublePtr uvScale = knobs.uvScale.lock();
+    for (int c = 0; c < 2; ++c) {
+        offset[c] = uvOffset ? uvOffset->getValueAtTime(time, c, view) : 0.;
+        gain[c] = uvScale ? uvScale->getValueAtTime(time, c, view) : 1.;
+    }
+
+    ImageLayerDesc layers[2];
+    int channels[2] = { -1, -1 };
+    (void)resolveMapChannels(inputNb, time, view, &layers[0], &channels[0], &layers[1], &channels[1]);
+    ImagePtr images[2];
+    std::shared_ptr<Image::ReadAccess> access[2];
+    for (int c = 0; c < 2; ++c) {
+        if (channels[c] < 0) {
+            continue;
+        }
+        if ((c == 1) && (channels[0] >= 0) && (layers[1] == layers[0])) {
+            images[1] = images[0];
+        } else {
+            RectI roi;
+            images[c] = getImage(inputNb, time, scale, view, NULL, &layers[c], false /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &roi);
+        }
+        if (images[c] && !PassExec::isFloatImage(images[c])) {
+            *status = eStatusFailed;
+
+            return MapFieldConstPtr();
+        }
+        if (!images[c] || (channels[c] >= (int)images[c]->getComponentsCount()) || images[c]->getBounds().isNull()) {
+            images[c].reset();
+            continue;
+        }
+        access[c] = std::make_shared<Image::ReadAccess>(images[c].get());
+    }
+
+    std::shared_ptr<CardProject25DMapField> field = std::make_shared<CardProject25DMapField>();
+    const int width = window.width();
+    const int height = window.height();
+    field->width = width;
+    field->height = height;
+    field->d.resize((std::size_t)width * height * 2);
+    // IDistort offsets are in full-resolution pixels, whatever the scale.
+    const double fullSize[2] = { (double)format.width(), (double)format.height() };
+    const int size[2] = { width, height };
+    std::vector<float> row(width);
+    for (int y = window.y1; y < window.y2; ++y) {
+        for (int c = 0; c < 2; ++c) {
+            if (access[c]) {
+                PassExec::readChannelRow(images[c].get(), access[c].get(), images[c]->getBounds(), (int)images[c]->getComponentsCount(),
+                                         channels[c], window.x1, y, width, EdgeMode::Stretch, row.data());
+            } else {
+                std::fill(row.begin(), row.end(), 0.f);
+            }
+            const int j = y - window.y1;
+            for (int i = 0; i < width; ++i) {
+                const double value = (row[i] - offset[c]) * gain[c];
+                const double centre = (((c == 0) ? i : j) + 0.5) / size[c];
+                const double d = offsets ? value / fullSize[c] : value - centre;
+                field->d[((std::size_t)j * width + i) * 2 + c] = (float)d;
+            }
+        }
+    }
+    U64 key = 1469598103934665603ULL;
+    key = hashBytes(key, &width, sizeof(width));
+    key = hashBytes(key, &height, sizeof(height));
+    key = hashBytes(key, field->d.data(), field->d.size() * sizeof(float));
+    field->key = key;
+
+    return field;
+} // CardProject25D::readMap
+
+CardProject25D::MapFieldConstPtr
+CardProject25D::invertedMap(const MapFieldConstPtr& field)
+{
+    if (!field) {
+        return MapFieldConstPtr();
+    }
+    std::lock_guard<std::mutex> lock(_inverseMutex);
+    if (_inverse && (_inverseKey == field->key)) {
+        return _inverse;
+    }
+    const int width = field->width;
+    const int height = field->height;
+    std::shared_ptr<CardProject25DMapField> inverse = std::make_shared<CardProject25DMapField>();
+    inverse->width = width;
+    inverse->height = height;
+    inverse->d.assign((std::size_t)width * height * 2, std::numeric_limits<float>::quiet_NaN());
+    inverse->key = field->key;
+
+    // Solved in map pixels, so Newton's difference step and tolerance are in pixels.
+    const OverlayPointMap::PointFn forward = [&field, width, height](const Point& in, Point* out) {
+        double dx = 0.;
+        double dy = 0.;
+        if (!field->lookup(in.x / width, in.y / height, &dx, &dy)) {
+            return OverlayPointMap::eUnmappable;
+        }
+        out->x = in.x + dx * width;
+        out->y = in.y + dy * height;
+
+        return OverlayPointMap::eMapped;
+    };
+    OverlayPointMap::InvertOptions options;
+    options.tolerance = 1e-3;
+    options.seedRegion = RectD(0., 0., width, height);
+    options.seedStep = std::max(1., std::max(width, height) / 16.);
+    for (int j = 0; j < height; ++j) {
+        for (int i = 0; i < width; ++i) {
+            Point target;
+            target.x = i + 0.5;
+            target.y = j + 0.5;
+            Point seed = target;
+            double dx = 0.;
+            double dy = 0.;
+            if (field->lookup(target.x / width, target.y / height, &dx, &dy)) {
+                seed.x = target.x - dx * width;
+                seed.y = target.y - dy * height;
+            }
+            Point found;
+            if (!OverlayPointMap::isUsable(OverlayPointMap::invertNumerically(forward, target, seed, &found, options))) {
+                continue;
+            }
+            inverse->d[((std::size_t)j * width + i) * 2] = (float)((found.x - target.x) / width);
+            inverse->d[((std::size_t)j * width + i) * 2 + 1] = (float)((found.y - target.y) / height);
+        }
+    }
+    _inverse = inverse;
+    _inverseKey = field->key;
+
+    return _inverse;
+} // CardProject25D::invertedMap
+
+CardProject25D::SourceRegionEnum
+CardProject25D::sourceRegion(double time,
+                             ViewIdx view,
+                             const RenderScale& scale,
+                             const RectD& window,
+                             RectD* region)
+{
+    // A lens map can send any output pixel anywhere in the Source.
+    if (anyMapConnected()) {
+        return eSourceRegionWhole;
+    }
+    Settings settings;
+    readSettings(time, view, &settings);
+    Frames frames;
+    if (!getFrames(time, view, &frames)) {
+        return eSourceRegionNone;
+    }
+    std::vector<CardProjectMath::Projection> samples;
+    std::string error;
+    if (!buildSamples(time, view, settings, frames, &samples, &error)) {
+        return eSourceRegionNone;
+    }
+    const OfxPointD s = scale.toOfxPointD();
+    const double radius = settings.filter.radius() + 1.;
+    // Grown in the output first, so a minified footprint is covered too.
+    const RectD grown(window.x1 - radius * frames.outputPar / s.x, window.y1 - radius / s.y,
+                      window.x2 + radius * frames.outputPar / s.x, window.y2 + radius / s.y);
+    bool any = false;
+    RectD bounds;
+    for (const CardProjectMath::Projection& p : samples) {
+        if (!p.valid) {
+            continue;
+        }
+        RectD b;
+        if (!CardProjectMath::windowSourceBounds(p, grown, &b) && !CardProjectMath::cardSourceBounds(p, &b)) {
+            return eSourceRegionWhole;
+        }
+        if (any) {
+            bounds.merge(b);
+        } else {
+            bounds = b;
+            any = true;
+        }
+    }
+    if (!any) {
+        return eSourceRegionNone;
+    }
+    *region = RectD(bounds.x1 - radius * frames.sourcePar / s.x, bounds.y1 - radius / s.y,
+                    bounds.x2 + radius * frames.sourcePar / s.x, bounds.y2 + radius / s.y);
+
+    return eSourceRegionPart;
+} // CardProject25D::sourceRegion
+
+Route
+CardProject25D::route(double /*time*/,
+                      ViewIdx /*view*/)
+{
+    if (!getInput(kCardProject25DInputSource) || !getInput(kCardProject25DInputRender)) {
+        return Route::black();
+    }
+
+    return Route::none();
+}
+
+StatusEnum
+CardProject25D::getPreferredMetadataAt(double time,
+                                       ViewIdx view,
+                                       NodeMetadata& metadata)
+{
+    if (route(time, view).kind == Route::Kind::Black) {
+        return StagedImageEffect::getPreferredMetadataAt(time, view, metadata);
+    }
+    metadata.setNComps(-1, metadata.getNComps(kCardProject25DInputSource));
+    RectI format;
+    double par = 1.;
+    if (outputFormat(time, view, &format, &par)) {
+        metadata.setOutputFormat(format);
+        metadata.setPixelAspectRatio(-1, par);
+    }
+    // One scene payload serves every frame, so only a frame-varying output lets cameras animate.
+    metadata.setIsFrameVarying(true);
+    metadata.setEdgeMode(resolvedEdgeMode(time, view));
+
+    return eStatusOK;
+}
+
+StatusEnum
+CardProject25D::getRegionOfDefinition(U64 /*hash*/,
+                                      double time,
+                                      const RenderScale& /*scale*/,
+                                      ViewIdx view,
+                                      RectD* rod)
+{
+    RectI format;
+    double par = 1.;
+    if ((route(time, view).kind == Route::Kind::Black) || !outputFormat(time, view, &format, &par)) {
+        rod->clear();
+
+        return eStatusOK;
+    }
+    *rod = canonicalFormat(format, par);
+
+    return eStatusOK;
+}
+
+FramesNeededMap
+CardProject25D::getFramesNeeded(double time,
+                                ViewIdx view)
+{
+    FramesNeededMap frames = StagedImageEffect::getFramesNeeded(time, view);
+    if ((route(time, view).kind != Route::Kind::None) || !getInput(kCardProject25DInputSource)) {
+        return frames;
+    }
+    RangeD range;
+    range.min = range.max = sourceTime(time, view);
+    FrameRangesMap viewRanges;
+    viewRanges.insert(std::make_pair(view, std::vector<RangeD>(1, range)));
+    frames[kCardProject25DInputSource] = viewRanges;
+
+    return frames;
+}
+
+std::vector<double>
+CardProject25D::getInputReadTimes(int inputNb,
+                                  double time,
+                                  ViewIdx view) const
+{
+    if (inputNb == kCardProject25DInputSource) {
+        return std::vector<double>(1, sourceTime(time, view));
+    }
+
+    return StagedImageEffect::getInputReadTimes(inputNb, time, view);
+}
+
+void
+CardProject25D::getRegionsOfInterest(double time,
+                                     const RenderScale& scale,
+                                     const RectD& outputRoD,
+                                     const RectD& renderWindow,
+                                     ViewIdx view,
+                                     RoIMap* ret)
+{
+    StagedImageEffect::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
+
+    EffectInstancePtr source = getInput(kCardProject25DInputSource);
+    if (source) {
+        RectD region;
+        switch (sourceRegion(time, view, scale, renderWindow, &region)) {
+        case eSourceRegionWhole:
+            if (inputRegion(source, sourceTime(time, view), view, scale, &region)) {
+                (*ret)[source] = region;
+            }
+            break;
+        case eSourceRegionPart:
+            (*ret)[source] = region;
+            break;
+        case eSourceRegionNone:
+            break;
+        }
+    }
+
+    // A map is read whole: a single one is inverted over all of it.
+    for (int inputNb : { kCardProject25DInputUndistort, kCardProject25DInputRedistort }) {
+        EffectInstancePtr map = getInput(inputNb);
+        RectD rod;
+        if (!map || !inputRegion(map, time, view, scale, &rod)) {
+            continue;
+        }
+        const NodeMetadataConstPtr metadata = map->getRenderMetadata(time, view);
+        const RectI format = metadata ? metadata->getOutputFormat() : RectI();
+        if (!format.isNull()) {
+            rod = canonicalFormat(format, metadata->getPixelAspectRatio(-1));
+        }
+        RoIMap::iterator found = ret->find(map);
+        if (found == ret->end()) {
+            ret->insert(std::make_pair(map, rod));
+        } else {
+            found->second.merge(rod);
+        }
+    }
+} // CardProject25D::getRegionsOfInterest
+
+bool
+CardProject25D::getInputLayersRead(int inputNb,
+                                   double time,
+                                   ViewIdx view,
+                                   std::list<ImageLayerDesc>* layers)
+{
+    if ((inputNb != kCardProject25DInputUndistort) && (inputNb != kCardProject25DInputRedistort)) {
+        return false;
+    }
+    ImageLayerDesc layerU;
+    ImageLayerDesc layerV;
+    int channelU = -1;
+    int channelV = -1;
+    if (!resolveMapChannels(inputNb, time, view, &layerU, &channelU, &layerV, &channelV)) {
+        return false;
+    }
+    if (channelU >= 0) {
+        appendUnique(layerU, layers);
+    }
+    if (channelV >= 0) {
+        appendUnique(layerV, layers);
+    }
+
+    return !layers->empty();
+}
+
+bool
+CardProject25D::isOpIdentity(double /*time*/,
+                             const RenderScale& /*scale*/,
+                             const RectI& /*roi*/,
+                             ViewIdx /*view*/)
+{
+    return false;
+}
+
+bool
+CardProject25D::getCanTransform() const
+{
+    // Whether this frame qualifies is up to getTransform().
+    return true;
+}
+
+StatusEnum
+CardProject25D::getTransform(double time,
+                             const RenderScale& renderScale,
+                             bool /*draftRender*/,
+                             ViewIdx view,
+                             EffectInstancePtr* inputToTransform,
+                             Transform::Matrix3x3* transform)
+{
+    EffectInstancePtr input = getInput(kCardProject25DInputSource);
+    if (!input || anyMapConnected() || (route(time, view).kind != Route::Kind::None) || (sourceTime(time, view) != time)) {
+        return eStatusReplyDefault;
+    }
+    Settings settings;
+    readSettings(time, view, &settings);
+    if ((settings.motionBlur != 0.) && (settings.shutter != 0.)) {
+        return eStatusReplyDefault;
+    }
+    Frames frames;
+    std::vector<CardProjectMath::Projection> samples;
+    std::string error;
+    if (!getFrames(time, view, &frames) || !buildSamples(time, view, settings, frames, &samples, &error) || (samples.size() != 1) || !samples[0].valid) {
+        return eStatusReplyDefault;
+    }
+    const OfxPointD s = renderScale.toOfxPointD();
+    *transform = TransformMath::toEngineMatrix(TransformMath::forwardToPixel(samples[0].forward, frames.sourcePar, frames.outputPar, s.x, s.y));
+    *inputToTransform = input;
+
+    return eStatusOK;
+}
+
+StatusEnum
+CardProject25D::renderOp(const RenderActionArgs& args,
+                         const StagePlan& plan)
+{
+    Settings settings;
+    readSettings(args.time, args.view, &settings);
+    if (args.draftMode) {
+        settings.filter = Resampler::eFilterImpulse;
+    }
+    const bool jacobians = (settings.filter.filter != Resampler::eFilterImpulse);
+
+    Frames frames;
+    if (!getFrames(args.time, args.view, &frames)) {
+        setPersistentMessage(eMessageTypeError, tr("There is no Source format for the projection camera's frame.").toStdString());
+
+        return eStatusFailed;
+    }
+    std::vector<CardProjectMath::Projection> samples;
+    std::string error;
+    if (!buildSamples(args.time, args.view, settings, frames, &samples, &error)) {
+        setPersistentMessage(eMessageTypeError, error);
+
+        return eStatusFailed;
+    }
+
+    // The maps are read before any image is locked: fetching renders upstream.
+    StatusEnum status = eStatusOK;
+    MapFieldConstPtr undistort = readMap(kCardProject25DInputUndistort, args.time, args.view, args.mappedScale, &status);
+    if (status != eStatusOK) {
+        return status;
+    }
+    MapFieldConstPtr redistort = readMap(kCardProject25DInputRedistort, args.time, args.view, args.mappedScale, &status);
+    if (status != eStatusOK) {
+        return status;
+    }
+    if (undistort && !redistort) {
+        redistort = invertedMap(undistort);
+    } else if (redistort && !undistort) {
+        undistort = invertedMap(redistort);
+    }
+    clearPersistentMessage(false);
+
+    const double srcTime = sourceTime(args.time, args.view);
+    const OfxPointD s = args.mappedScale.toOfxPointD();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double sampleWeight = 1. / samples.size();
+
+    for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
+        if (!it->second) {
+            continue;
+        }
+        const int nComps = (int)it->second->getComponentsCount();
+        const int alpha = (!settings.transparentOutside && (nComps == 4) && it->first.isColorLayer()) ? 3 : -1;
+
+        ImagePtr src;
+        ImageLayerDesc sourceLayer;
+        if (resolveInputPlaneForRender(kCardProject25DInputSource, srcTime, args.view, &sourceLayer, NULL)) {
+            RectI sourceRoI;
+            src = getImage(kCardProject25DInputSource, srcTime, args.mappedScale, args.view, NULL, &sourceLayer, true /*mapToClipPrefs*/, false /*dontUpscale*/, eStorageModeRAM, NULL, &sourceRoI);
+        }
+        if (src && !PassExec::isFloatImage(src)) {
+            return eStatusFailed;
+        }
+        RectI srcBounds;
+        std::shared_ptr<Image::ReadAccess> srcAccess;
+        std::vector<float> converted;
+        Resampler::SourceImage source((const float*)0, RectI(), nComps);
+        if (src) {
+            srcBounds = src->getBounds();
+            const int srcNComps = (int)src->getComponentsCount();
+            srcAccess = std::make_shared<Image::ReadAccess>(src.get());
+            if (srcBounds.isNull()) {
+                src.reset();
+            } else if (srcNComps == nComps) {
+                source = Resampler::SourceImage((const float*)srcAccess->pixelAt(srcBounds.x1, srcBounds.y1), srcBounds, nComps);
+            } else {
+                const int width = srcBounds.width();
+                converted.resize((std::size_t)width * srcBounds.height() * nComps);
+                for (int y = srcBounds.y1; y < srcBounds.y2; ++y) {
+                    PassExec::readSourceRow(src.get(), srcAccess.get(), srcBounds, srcNComps, srcBounds.x1, y, width, nComps, &converted[(std::size_t)(y - srcBounds.y1) * width * nComps]);
+                }
+                source = Resampler::SourceImage(&converted[0], srcBounds, nComps);
+            }
+        }
+        const bool sampled = (bool)src;
+
+        const auto row = [&](const RowIO& io) {
+            const int n = io.width + 2;
+            // Rows y - 1, y and y + 1, one pixel wider than the window on each side, so that the
+            // Jacobians do not depend on where the window ends.
+            std::vector<double> ox((std::size_t)3 * n);
+            std::vector<double> oy((std::size_t)3 * n);
+            for (int r = 0; r < 3; ++r) {
+                const int y = io.y - 1 + r;
+                for (int i = 0; i < n; ++i) {
+                    double x = (io.x0 - 1 + i + 0.5) * frames.outputPar / s.x;
+                    double cy = (y + 0.5) / s.y;
+                    if (redistort && !redistort->apply(frames.output, &x, &cy)) {
+                        x = nan;
+                        cy = nan;
+                    }
+                    ox[(std::size_t)r * n + i] = x;
+                    oy[(std::size_t)r * n + i] = cy;
+                }
+            }
+            std::vector<double> acc((std::size_t)io.width * io.nComps, 0.);
+            std::vector<float> out((std::size_t)io.width * io.nComps);
+            std::vector<float> sx((std::size_t)3 * n);
+            std::vector<float> sy((std::size_t)3 * n);
+            std::vector<float> jacobian(jacobians ? (std::size_t)4 * n : 0);
+            for (const CardProjectMath::Projection& projection : samples) {
+                for (std::size_t k = 0; k < (std::size_t)3 * n; ++k) {
+                    double qx = nan;
+                    double qy = nan;
+                    if (!projection.valid || !CardProjectMath::outputToSource(projection, ox[k], oy[k], &qx, &qy)
+                        || (undistort && !undistort->apply(frames.source, &qx, &qy))) {
+                        sx[k] = std::numeric_limits<float>::quiet_NaN();
+                        sy[k] = std::numeric_limits<float>::quiet_NaN();
+                        continue;
+                    }
+                    sx[k] = (float)(qx * s.x / frames.sourcePar);
+                    sy[k] = (float)(qy * s.y);
+                }
+                if (sampled) {
+                    if (jacobians) {
+                        Resampler::coordJacobians(&sx[0], &sx[n], &sx[2 * n], &sy[0], &sy[n], &sy[2 * n], n, &jacobian[0]);
+                    }
+                    Resampler::resampleRowFromCoords(source, &sx[n + 1], &sy[n + 1], jacobians ? &jacobian[4] : 0, io.width,
+                                                     settings.filter, settings.clamp, settings.edgeMode, Resampler::eWrapNone,
+                                                     Resampler::eWrapNone, &out[0], io.nComps);
+                    for (std::size_t k = 0; k < acc.size(); ++k) {
+                        acc[k] += out[k];
+                    }
+                }
+                if (alpha >= 0) {
+                    for (int i = 0; i < io.width; ++i) {
+                        if (!std::isfinite(sx[n + 1 + i])) {
+                            acc[(std::size_t)i * io.nComps + alpha] += 1.;
+                        }
+                    }
+                }
+            }
+            for (int c = 0; c < io.nComps; ++c) {
+                if (!io.channels[pixelKernelChannelBit(io.nComps, c)]) {
+                    continue;
+                }
+                for (int i = 0; i < io.width; ++i) {
+                    io.dst[(std::size_t)i * io.nComps + c] = (float)(acc[(std::size_t)i * io.nComps + c] * sampleWeight);
+                }
+            }
+        };
+
+        EffectInstance::RenderActionArgs planeArgs = args;
+        planeArgs.outputLayers.clear();
+        planeArgs.outputLayers.push_back(*it);
+        status = runStagesCpu(*this, plan, planeArgs, StageRowFn(row));
+        if (status != eStatusOK) {
+            return status;
+        }
+    }
+
+    return eStatusOK;
+} // CardProject25D::renderOp
+
+NATRON_NAMESPACE_EXIT

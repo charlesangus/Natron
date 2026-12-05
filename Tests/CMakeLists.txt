@@ -41,6 +41,7 @@ set(Tests_SOURCES
     CacheStressSelf_Test.cpp
     AbortableRenderInfo_Test.cpp
     BlockingRenderIdle_Test.cpp
+    CardProject25D_Test.cpp
     ChannelSetRender_Test.cpp
     CLArgs_Test.cpp
     ColorViews_Test.cpp

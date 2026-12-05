@@ -138,6 +138,43 @@ applyOnce(SparseTileField& field,
     ASSERT_TRUE(pyroApplySource(field, prepared, kFrameStep, true, &error)) << error;
 }
 
+PyroSourceEntry
+velocityEntry(PyroSourceOperation op)
+{
+    PyroSourceEntry e;
+    e.operation = op;
+    e.rank = PyroSourceRank::eVector;
+    e.sourceVolume = "push";
+    e.targetField = kSparseTileVelocityGridName;
+
+    return e;
+}
+
+void
+fillVelocity(SparseTileField& field,
+             const SparseTileVec3f& value)
+{
+    for (int a = 0; a < 3; ++a) {
+        float* data = field.velocityData(a);
+        for (std::size_t i = 0; i < field.velocityTileCount() * kSparseTileVoxels; ++i) {
+            data[i] = value[static_cast<std::size_t>(a)];
+        }
+    }
+}
+
+// Merges once without activating, so the velocity filled in beforehand is what the merge reads.
+void
+applyVelocity(SparseTileField& field,
+              const PyroSourceEntry& entry,
+              const std::vector<PyroSourceVolume>& volumes)
+{
+    PyroPreparedSource prepared;
+    std::string error;
+    ASSERT_TRUE(pyroPrepareSource(field, entry, volumes, &prepared, NULL, &error)) << error;
+    ASSERT_TRUE(prepared.ready);
+    ASSERT_TRUE(pyroApplySource(field, prepared, kFrameStep, false, &error)) << error;
+}
+
 float
 densityAt(const SparseTileField& field,
           int i,
@@ -225,27 +262,87 @@ TEST(PyroSourcing, PullConvergesTheVelocityTowardTheSource)
     const SparseTileVec3f target = { 1.f, -0.5f, 0.f };
     const std::vector<PyroSourceVolume> volumes = { vectorVolume("push", target, tileBox(2)) };
     SparseTileField field = simulation(0.f);
-    PyroSourceEntry entry;
-    entry.operation = PyroSourceOperation::ePull;
-    entry.rank = PyroSourceRank::eVector;
-    entry.sourceVolume = "push";
-    entry.targetField = kSparseTileVelocityGridName;
-    entry.accelerationStrength = 1.;
+    PyroSourceEntry entry = velocityEntry(PyroSourceOperation::ePull);
+    // At strength 1 a float velocity reaches the source exactly after 18 substeps; a quarter of it
+    // keeps the gap well above float resolution for all 24.
+    entry.accelerationStrength = 0.25;
     PyroPreparedSource prepared;
     std::string error;
     ASSERT_TRUE(pyroPrepareSource(field, entry, volumes, &prepared, NULL, &error)) << error;
     ASSERT_TRUE(prepared.ready);
 
-    double previous = std::abs(target[0]);
+    double previous[2] = { std::abs(target[0]), std::abs(target[1]) };
     for (int n = 1; n <= 24; ++n) {
         ASSERT_TRUE(pyroApplySource(field, prepared, kFrameStep, true, &error)) << error;
-        const double gap = std::abs(target[0] - field.velocityValue(0, 6, 6, 6));
-        EXPECT_LT(gap, previous) << "substep " << n;
-        EXPECT_NEAR(std::abs(target[0]) * std::exp(-(double)n), gap, 1e-4) << "substep " << n;
-        previous = gap;
+        for (int a = 0; a < 2; ++a) {
+            const double gap = std::abs(target[a] - field.velocityValue(a, 6, 6, 6));
+            EXPECT_LT(gap, previous[a]) << "substep " << n << " axis " << a;
+            EXPECT_NEAR(std::abs(target[a]) * std::exp(-0.25 * n), gap, 1e-5) << "substep " << n << " axis " << a;
+            previous[a] = gap;
+        }
     }
-    EXPECT_NEAR(target[1], field.velocityValue(1, 6, 6, 6), 1e-3);
+    EXPECT_GT(previous[0], 0.);
     EXPECT_NEAR(target[2], field.velocityValue(2, 6, 6, 6), 1e-6);
+}
+
+TEST(PyroSourcing, PullDecelerationOnlySlowsAFasterTarget)
+{
+    const SparseTileVec3f source = { 1.f, 1.f, 0.f };
+    const std::vector<PyroSourceVolume> volumes = { vectorVolume("push", source, tileBox(2)) };
+    SparseTileField field = simulation(0.f);
+    fillVelocity(field, { 2.f, 0.25f, 0.f });
+    PyroSourceEntry entry = velocityEntry(PyroSourceOperation::ePull);
+    entry.accelerationStrength = 0.;
+    entry.decelerationStrength = 1.;
+    applyVelocity(field, entry, volumes);
+    const double w = 1. - std::exp(-1.);
+    EXPECT_NEAR(2. + (1. - 2.) * w, field.velocityValue(0, 6, 6, 6), 1e-5);
+    EXPECT_NEAR(0.25, field.velocityValue(1, 6, 6, 6), 1e-6);
+    EXPECT_NEAR(0., field.velocityValue(2, 6, 6, 6), 1e-6);
+}
+
+TEST(PyroSourcing, PullDirectionStrengthTurnsTheWholeVector)
+{
+    const SparseTileVec3f source = { 0.f, 2.f, 0.f };
+    const std::vector<PyroSourceVolume> volumes = { vectorVolume("push", source, tileBox(2)) };
+    SparseTileField field = simulation(0.f);
+    fillVelocity(field, { 1.f, 0.f, 0.f });
+    PyroSourceEntry entry = velocityEntry(PyroSourceOperation::ePull);
+    entry.accelerationStrength = 1.;
+    entry.directionStrength = 1.;
+    applyVelocity(field, entry, volumes);
+    const double w = 1. - std::exp(-1.);
+    const double length = 1. + (2. - 1.) * w;
+    const double norm = std::sqrt((1. - w) * (1. - w) + w * w);
+    EXPECT_NEAR(length * (1. - w) / norm, field.velocityValue(0, 6, 6, 6), 1e-4);
+    EXPECT_NEAR(length * w / norm, field.velocityValue(1, 6, 6, 6), 1e-4);
+    EXPECT_NEAR(0., field.velocityValue(2, 6, 6, 6), 1e-6);
+}
+
+TEST(PyroSourcing, UseVectorLengthKeepsTheLongerWholeVector)
+{
+    const std::vector<PyroSourceVolume> shorter = { vectorVolume("push", { 0.f, 1.5f, 0.f }, tileBox(2)) };
+    const std::vector<PyroSourceVolume> longer = { vectorVolume("push", { 0.f, 3.f, 0.f }, tileBox(2)) };
+    PyroSourceEntry entry = velocityEntry(PyroSourceOperation::eMaximum);
+
+    SparseTileField perComponent = simulation(0.f);
+    fillVelocity(perComponent, { 2.f, 0.f, 0.f });
+    applyVelocity(perComponent, entry, shorter);
+    EXPECT_NEAR(2., perComponent.velocityValue(0, 6, 6, 6), 1e-5);
+    EXPECT_NEAR(1.5, perComponent.velocityValue(1, 6, 6, 6), 1e-5);
+
+    entry.useVectorLength = true;
+    SparseTileField kept = simulation(0.f);
+    fillVelocity(kept, { 2.f, 0.f, 0.f });
+    applyVelocity(kept, entry, shorter);
+    EXPECT_NEAR(2., kept.velocityValue(0, 6, 6, 6), 1e-5);
+    EXPECT_NEAR(0., kept.velocityValue(1, 6, 6, 6), 1e-5);
+
+    SparseTileField replaced = simulation(0.f);
+    fillVelocity(replaced, { 2.f, 0.f, 0.f });
+    applyVelocity(replaced, entry, longer);
+    EXPECT_NEAR(0., replaced.velocityValue(0, 6, 6, 6), 1e-5);
+    EXPECT_NEAR(3., replaced.velocityValue(1, 6, 6, 6), 1e-5);
 }
 
 TEST(PyroSourcing, AMissingVolumeIsSkippedAndNamed)

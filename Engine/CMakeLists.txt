@@ -56,6 +56,11 @@ file(GLOB NatronEngineGeo_HEADERS Geo/*.h)
 file(GLOB NatronEngineGeo_SOURCES Geo/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineGeo_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineGeo_SOURCES})
+# Engine/Geo/Pyro/ is the pyro library: sourcing and rasterising points into volumes.
+file(GLOB NatronEngineGeoPyro_HEADERS Geo/Pyro/*.h)
+file(GLOB NatronEngineGeoPyro_SOURCES Geo/Pyro/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEngineGeoPyro_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEngineGeoPyro_SOURCES})
 # Engine/Kernel/ is the context-neutral kernel language front end and bytecode; no Geo types.
 file(GLOB NatronEngineKernel_HEADERS Kernel/*.h)
 file(GLOB NatronEngineKernel_SOURCES Kernel/*.cpp)

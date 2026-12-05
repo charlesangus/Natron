@@ -27,9 +27,11 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <string>
@@ -637,6 +639,36 @@ TEST_F(PopInteractTest, AHundredThousandParticlesKeepTheirTotalMomentum)
     for (std::size_t c = 0; c < 3; ++c) {
         EXPECT_LE(std::abs(total[c]), 1e-6 * size) << "component " << c;
     }
+}
+
+// A million particles in a cube of side 6 with a radius of 0.1 give about 19 neighbours each.
+TEST_F(PopInteractTest, AMillionParticlesTimeOneSubstep)
+{
+    const int count = 1000000;
+    GeoDetailBuilder b(scatteredCloud(count, 3.));
+    PopInteractParams p;
+    p.radius = 0.1;
+    p.separation = 10.;
+    p.attraction = 3.;
+    p.attractionRadius = 0.2;
+    p.usePscale = false;
+    std::string error;
+
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    const bool ok = PopInteract::apply(b, PopForceCommonParams(), p, NULL, &error);
+    const std::chrono::steady_clock::time_point stop = std::chrono::steady_clock::now();
+
+    ASSERT_TRUE(ok) << error;
+    std::cout << "PopInteract 1M substep ms: "
+              << std::chrono::duration<double, std::milli>(stop - start).count() << std::endl;
+
+    const std::vector<Vec3> force = vectors(b.detail(), kGeoParticleAttrForce);
+    ASSERT_EQ((std::size_t)count, force.size());
+    bool finite = true;
+    for (const Vec3& f : force) {
+        finite = finite && std::isfinite(f[0]) && std::isfinite(f[1]) && std::isfinite(f[2]);
+    }
+    EXPECT_TRUE(finite);
 }
 
 TEST_F(PopInteractTest, OneAndEightThreadsGiveIdenticalForces)

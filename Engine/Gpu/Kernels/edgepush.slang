@@ -1,21 +1,23 @@
 // EdgePush's fill (Engine/Nodes/Filter/EdgePush.cpp), recorded by its pass list's GPU recorder over
 // the whole fill extent, after EdgeFillKit's weights: the seeds, the solid pixels at the boundary
 // of the solid region; the exact nearest seed of every pixel, from the nearest seed within each
-// column and then the lower envelope of those along each row (EdgePushMath.h); that seed's
+// column and then the lower envelope of those along each row (nearestseed.slang); that seed's
 // straight colour and its distance; a blur of the colour by a box whose half-width grows with that
 // distance; and the composite of the fill with the source.
 //
-// The seed and scan kernels run one thread a line, in groups of 64 lines. Every buffer is tightly packed, four floats a
-// pixel from its bottom row: a seed is held as its x and y within the extent, -1 for none, and a
-// colour as red, green and blue with, from the resolve on, the distance to its seed in the fourth.
-// The running totals of a colour are kept to double-float precision: their high parts in the first
-// buffer's layout and their low parts, three floats a pixel in four, after it. The blur runs its
-// rows then its columns, as the CPU does, each a scan of the line's totals and then a box read from
-// them; the arithmetic is `precise` so that nothing is reassociated or fused where the CPU rounds
-// each operation. Parity with the CPU is a tolerance, not bit-exact: the device's sqrt is not
-// correctly rounded.
+// The seed and scan kernels run one thread a line, in groups of 64 lines. Every buffer is tightly
+// packed, four floats a pixel from its bottom row: a seed is held as its x and y within the extent,
+// -1 for none, and a colour as red, green and blue with, from the resolve on, the distance to its
+// seed in the fourth. The running totals of a colour are kept to double-float precision: their high
+// parts in the first buffer's layout and their low parts, three floats a pixel in four, after it.
+// The blur runs its rows then its columns, as the CPU does, each a scan of the line's totals and
+// then a box read from them; the arithmetic is `precise` so that nothing is reassociated or fused
+// where the CPU rounds each operation. Parity with the CPU is a tolerance, not bit-exact: the
+// device's sqrt is not correctly rounded.
 //
 // EdgePushParams mirrors EdgePushGpuParams in Engine/Nodes/Filter/EdgePush.cpp.
+
+import nearestseed;
 
 struct EdgePushParams
 {
@@ -103,118 +105,41 @@ float straightColour(float colour, float alpha)
 
 // Whether the pixel at (x, y) of the extent is a seed: it has weight, and it or one of its eight
 // neighbours within the extent has less than full weight.
-bool isSeed(int x, int y)
+struct BoundarySeeds : INearestSeedTest
 {
-    if (!(weightBuf[uint(y) * params.extWidth + uint(x)] > 0.0))
-        return false;
-    for (int j = max(y - 1, 0); j <= min(y + 1, int(params.extHeight) - 1); ++j) {
-        for (int i = max(x - 1, 0); i <= min(x + 1, int(params.extWidth) - 1); ++i) {
-            if (weightBuf[uint(j) * params.extWidth + uint(i)] < 1.0)
-                return true;
+    bool isSeed(int x, int y)
+    {
+        if (!(weightBuf[uint(y) * params.extWidth + uint(x)] > 0.0))
+            return false;
+        for (int j = max(y - 1, 0); j <= min(y + 1, int(params.extHeight) - 1); ++j) {
+            for (int i = max(x - 1, 0); i <= min(x + 1, int(params.extWidth) - 1); ++i) {
+                if (weightBuf[uint(j) * params.extWidth + uint(i)] < 1.0)
+                    return true;
+            }
         }
+        return false;
     }
-    return false;
-}
+};
 
-// The nearest seed within each column, as its y, -1 for none, the lower one when two are equally
-// near; the second component is scratch. One thread a column, from the weights.
+// The nearest seed within each column, one thread a column, from the weights.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void edgepush_seed_cols(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= params.extWidth)
         return;
-    const uint x = tid.x;
-    int last = -1;
-    for (uint y = 0u; y < params.extHeight; ++y) {
-        const bool seed = isSeed(int(x), int(y));
-        if (seed)
-            last = int(y);
-        writeOut(y * params.extWidth + x, float4(float(last), seed ? 1.0 : 0.0, 0.0, 0.0));
-    }
-    int next = -1;
-    for (int y = int(params.extHeight) - 1; y >= 0; --y) {
-        const uint i = uint(y) * params.extWidth + x;
-        if (outBuf[i * 4u + 1u] != 0.0)
-            next = y;
-        const int lower = int(outBuf[i * 4u]);
-        int nearest = lower;
-        if (lower < 0)
-            nearest = next;
-        else if (next >= 0 && (next - y) < (y - lower))
-            nearest = next;
-        outBuf[i * 4u] = float(nearest);
-    }
+    BoundarySeeds seeds;
+    nearestSeedColumn(seeds, outBuf, tid.x, params.extWidth, params.extHeight);
 }
 
-// The exact nearest seed of every pixel of a row, as its x and y, -1 for none: the lower envelope
-// of the squared distances of the columns' candidates, as EdgePushMath::nearestInRow() takes it.
-// The stack of the envelope is held in the third and fourth components of the row's pixels,
-// the candidate's x and the first x it is nearest from, which the results, written to the first
-// two, leave alone. One thread a row.
+// The exact nearest seed of every pixel of a row, one thread a row.
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void edgepush_seed_rows(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= params.extHeight)
         return;
-    const uint y = tid.x;
-    const int width = int(params.extWidth);
-    const uint rowBase = y * params.extWidth;
-    int n = 0;
-    for (int q = 0; q < width; ++q) {
-        const int ys = int(readIn(uint(q), y).x);
-        if (ys < 0)
-            continue;
-        const int gq = ys - int(y);
-        const int aq = q * q + gq * gq;
-        while (true) {
-            if (n == 0) {
-                outBuf[rowBase * 4u + 2u] = float(q);
-                outBuf[rowBase * 4u + 3u] = 0.0;
-                n = 1;
-                break;
-            }
-            const uint top = (rowBase + uint(n - 1)) * 4u;
-            const int v = int(outBuf[top + 2u]);
-            const int start = int(outBuf[top + 3u]);
-            const int yv = int(readIn(uint(v), y).x);
-            const int gv = yv - int(y);
-            const int av = v * v + gv * gv;
-            const int d = aq - av;
-            const int c = 2 * (q - v);
-            int fl = d / c;
-            if ((d % c) < 0)
-                fl -= 1;
-            const bool equalAtFloor = (d - fl * c) == 0;
-            const int first = (equalAtFloor && ys < yv) ? fl : (fl + 1);
-            if (first <= start) {
-                n -= 1;
-                continue;
-            }
-            if (first < width) {
-                const uint at = (rowBase + uint(n)) * 4u;
-                outBuf[at + 2u] = float(q);
-                outBuf[at + 3u] = float(first);
-                n += 1;
-            }
-            break;
-        }
-    }
-    int k = 0;
-    for (int x = 0; x < width; ++x) {
-        const uint i = rowBase + uint(x);
-        if (n == 0) {
-            outBuf[i * 4u] = -1.0;
-            outBuf[i * 4u + 1u] = -1.0;
-            continue;
-        }
-        while (k + 1 < n && int(outBuf[(rowBase + uint(k + 1)) * 4u + 3u]) <= x)
-            k += 1;
-        const int sx = int(outBuf[(rowBase + uint(k)) * 4u + 2u]);
-        outBuf[i * 4u] = float(sx);
-        outBuf[i * 4u + 1u] = readIn(uint(sx), y).x;
-    }
+    nearestSeedRow(inBuf, outBuf, tid.x, params.extWidth);
 }
 
 // The straight colour of each pixel's seed, black with none, and the distance to it.

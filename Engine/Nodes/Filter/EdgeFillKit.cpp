@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <list>
 #include <memory>
@@ -44,6 +45,7 @@
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Filter/EdgePushMath.h"
 #include "Engine/Nodes/Filter/IErodeDilate.h"
 #include "Engine/Nodes/Image/ColorMath.h"
 #include "Engine/Nodes/Image/PassExecutor.h"
@@ -54,7 +56,6 @@
 #include "Engine/RectD.h"
 
 #ifdef NATRON_HAVE_GPU
-#include <cstdint>
 #include <initializer_list>
 #include <span>
 
@@ -138,7 +139,12 @@ EdgeFillKnobs::createMatteKnobs(KnobHolder* holder,
     erodeKnob->setDefaultValue(0.);
     page->addKnob(erodeKnob);
     erode = erodeKnob;
+}
 
+void
+EdgeFillKnobs::createFillExtentKnob(KnobHolder* holder,
+                                    const KnobPagePtr& page)
+{
     KnobChoicePtr extentKnob = AppManager::createKnob<KnobChoice>(holder, EffectInstance::tr("Fill Extent"));
     extentKnob->setName(kEdgeFillParamFillExtent);
     extentKnob->setHintToolTip(EffectInstance::tr("The region the fill covers, which is the output's region. The whole region is read and filled at once, so a larger one costs more."));
@@ -460,6 +466,41 @@ forEachRow(int nRows,
     });
 
     return !cancel.check();
+}
+
+bool
+nearestSeeds(const std::vector<char>& isSeed,
+             int width,
+             int height,
+             std::vector<uint32_t>* seeds,
+             int nThreads,
+             RenderCancellation& cancel)
+{
+    const std::size_t n = (std::size_t)width * height;
+
+    seeds->clear();
+    if ((uint64_t)n > (uint64_t)UINT32_MAX) {
+        return false;
+    }
+    std::vector<int> columnY(n);
+
+    seeds->assign(n, EdgePushMath::kNoSeed);
+    if (!forEachRow(width, (std::size_t)height * 10, nThreads, cancel, [&](int x) {
+            std::vector<int> nearest(height);
+            std::vector<char> flags(height);
+            EdgePushMath::nearestInColumn(height, [&](int y) { return isSeed[(std::size_t)y * width + x] != 0; }, nearest.data(), flags.data());
+            for (int y = 0; y < height; ++y) {
+                columnY[(std::size_t)y * width + x] = nearest[y];
+            }
+        })) {
+        return false;
+    }
+
+    return forEachRow(height, (std::size_t)width * 4, nThreads, cancel, [&](int y) {
+        std::vector<int> stackX(width);
+        std::vector<int> stackStart(width);
+        EdgePushMath::nearestInRow(width, y, columnY.data() + (std::size_t)y * width, stackX.data(), stackStart.data(), seeds->data() + (std::size_t)y * width);
+    });
 }
 
 void

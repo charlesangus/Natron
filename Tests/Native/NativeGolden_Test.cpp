@@ -64,6 +64,7 @@
 #include "Engine/Nodes/Color/Threshold.h"
 #include "Engine/Nodes/Filter/Bloom.h"
 #include "Engine/Nodes/Filter/Blur.h"
+#include "Engine/Nodes/Filter/EdgeClamp.h"
 #include "Engine/Nodes/Filter/EdgeDetect.h"
 #include "Engine/Nodes/Filter/EdgePush.h"
 #include "Engine/Nodes/Filter/ErodeDilate.h"
@@ -795,6 +796,26 @@ TEST_F(NativeGoldenTest, EdgeDetect)
     }));
     v.push_back(filterMaskMix(sobel));
     run(filterSpec("EdgeDetect", PLUGINID_NATRON_EDGEDETECT, PLUGIN_MAJOR_NATRON_EDGEDETECT), v);
+}
+
+TEST_F(NativeGoldenTest, EdgeClamp)
+{
+    const Apply keep = [](const GoldenGraph&) { return true; };
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("default"));
+    v.push_back(variant("smoothing", [](const GoldenGraph& g) { return num(g, kEdgeClampParamSmoothing, { 16. }); }));
+    v.push_back(variant("erode", [](const GoldenGraph& g) { return num(g, kEdgeFillParamErode, { 2. }) && num(g, kEdgeClampParamSmoothing, { 6. }); }));
+    v.push_back(variant("matte", [](const GoldenGraph& g) {
+        return choice(g, kEdgeFillParamMatte, kEdgeFillMatteAlpha) && num(g, kEdgeFillParamThreshold, { 0.5 });
+    }));
+    v.push_back(variant("softness", [](const GoldenGraph& g) { return num(g, kEdgeFillParamThreshold, { 0.5 }) && num(g, kEdgeFillParamSoftness, { 0.2 }); }));
+    v.push_back(variant("premultiplied", [](const GoldenGraph& g) {
+        return num(g, kEdgeFillParamSourcePremultiplied, { 1. }) && num(g, kEdgeFillParamPremultiplyOutput, { 1. }) && num(g, kEdgeFillParamThreshold, { 0.9 });
+    }));
+    v.push_back(filterMaskMix(keep));
+    GoldenNodeSpec spec = filterSpec("EdgeClamp", PLUGINID_NATRON_EDGECLAMP, PLUGIN_MAJOR_NATRON_EDGECLAMP);
+    spec.extraInputs.push_back(kEdgeFillInputMatteLabel);
+    run(spec, v);
 }
 
 TEST_F(NativeGoldenTest, EdgePush)

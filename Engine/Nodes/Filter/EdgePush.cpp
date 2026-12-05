@@ -124,26 +124,17 @@ EdgePushFill::nearestSeeds(const std::vector<float>& weights,
                            int nThreads,
                            RenderCancellation& cancel)
 {
-    const std::size_t n = (std::size_t)width * height;
-    std::vector<int> columnY(n);
+    std::vector<char> flags((std::size_t)width * height);
 
-    seeds->assign(n, kNoSeed);
-    if (!EdgeFillKit::forEachRow(width, (std::size_t)height * 10, nThreads, cancel, [&](int x) {
-            std::vector<int> nearest(height);
-            std::vector<char> flags(height);
-            EdgePushMath::nearestInColumn(height, [&](int y) { return isSeed(weights, width, height, x, y); }, nearest.data(), flags.data());
-            for (int y = 0; y < height; ++y) {
-                columnY[(std::size_t)y * width + x] = nearest[y];
+    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * 9, nThreads, cancel, [&](int y) {
+            for (int x = 0; x < width; ++x) {
+                flags[(std::size_t)y * width + x] = isSeed(weights, width, height, x, y) ? 1 : 0;
             }
         })) {
         return false;
     }
 
-    return EdgeFillKit::forEachRow(height, (std::size_t)width * 4, nThreads, cancel, [&](int y) {
-        std::vector<int> stackX(width);
-        std::vector<int> stackStart(width);
-        EdgePushMath::nearestInRow(width, y, columnY.data() + (std::size_t)y * width, stackX.data(), stackStart.data(), seeds->data() + (std::size_t)y * width);
-    });
+    return EdgeFillKit::nearestSeeds(flags, width, height, seeds, nThreads, cancel);
 }
 
 namespace {
@@ -633,6 +624,7 @@ EdgePushOp::createKnobs(KnobHolder* holder,
 {
     this->holder = holder;
     fillKnobs.createMatteKnobs(holder, page);
+    fillKnobs.createFillExtentKnob(holder, page);
     fillKnobs.createOutputKnobs(holder, page);
 }
 

@@ -31,11 +31,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include <QtCore/QString>
 
 #include "Engine/Geo/GeoHashGrid.h"
+#include "Engine/Geo/GeoPage.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 
@@ -99,6 +101,105 @@ struct Participants {
     std::vector<std::int64_t> byOffset;
     double largestSize = 0.;
 };
+
+// The candidates of one neighbour range are tested in blocks this long, then the hits summed.
+constexpr std::size_t kCandidateBlock = 256;
+
+/**
+ * The interaction force on each participant, three floats each. Each sums its neighbours in
+ * double, in entries() order, alone, so the result does not depend on the number of threads.
+ **/
+std::vector<float>
+interactionForces(const GeoHashGrid& grid,
+                  const Participants& part,
+                  const PopInteractParams& params,
+                  double reach,
+                  bool attracts)
+{
+    const std::vector<std::uint32_t>& entries = grid.entries();
+    const std::vector<std::uint32_t>& starts = grid.cellStarts();
+    const std::size_t count = entries.size();
+    // The participants in grid order, so a cell's neighbours are read from contiguous memory.
+    std::vector<double> x(count), y(count), z(count), size(count), weight(count);
+    geoParallelFor((count + kGeoPageMask) >> kGeoPageBits, [&](std::size_t page) {
+        const std::size_t begin = page << kGeoPageBits;
+        const std::size_t end = std::min(count, begin + kGeoPageSize);
+        for (std::size_t k = begin; k < end; ++k) {
+            const std::size_t i = entries[k];
+            x[k] = part.positions[i][0];
+            y[k] = part.positions[i][1];
+            z[k] = part.positions[i][2];
+            size[k] = part.sizes[i];
+            weight[k] = part.weights[i];
+        } }, 2);
+
+    std::vector<float> forces(3 * part.positions.size(), 0.f);
+    geoParallelFor(grid.cellCount(), [&](std::size_t cell) {
+        std::array<std::pair<std::size_t, std::size_t>, 27> ranges;
+        std::size_t rangeCount = 0;
+        grid.forEachRangeNearCell(cell, [&](std::size_t begin, std::size_t end) { ranges[rangeCount++] = std::make_pair(begin, end); });
+
+        std::array<std::uint32_t, kCandidateBlock> hits;
+        for (std::size_t a = starts[cell]; a < starts[cell + 1]; ++a) {
+            const double xi = x[a];
+            const double yi = y[a];
+            const double zi = z[a];
+            const double si = size[a];
+            const double wi = weight[a];
+            double sum[3] = { 0., 0., 0. };
+            for (std::size_t r = 0; r < rangeCount; ++r) {
+                for (std::size_t block = ranges[r].first; block < ranges[r].second; block += kCandidateBlock) {
+                    const std::size_t blockEnd = std::min(ranges[r].second, block + kCandidateBlock);
+                    // Branch-free: most candidates fail, in no predictable pattern.
+                    std::size_t hitCount = 0;
+                    for (std::size_t b = block; b < blockEnd; ++b) {
+                        const double dx = xi - x[b];
+                        const double dy = yi - y[b];
+                        const double dz = zi - z[b];
+                        const double outer = reach * (0.5 * (si + size[b]));
+                        hits[hitCount] = (std::uint32_t)b;
+                        hitCount += (std::size_t)((dx * dx + dy * dy + dz * dz < outer * outer) & (b != a));
+                    }
+                    for (std::size_t h = 0; h < hitCount; ++h) {
+                        const std::size_t b = hits[h];
+                        const Vec3 d = { xi - x[b], yi - y[b], zi - z[b] };
+                        const double s = 0.5 * (si + size[b]);
+                        const double radius = params.radius * s;
+                        const double outer = reach * s;
+                        const double dist = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                        double magnitude;
+                        if (dist < radius) {
+                            magnitude = params.separation * (1. - dist / radius);
+                        } else if (attracts && (outer > radius)) {
+                            const double t = (dist - radius) / (outer - radius);
+                            magnitude = -params.attraction * (1. - std::abs(2. * t - 1.));
+                        } else {
+                            continue;
+                        }
+                        magnitude *= 0.5 * (wi + weight[b]);
+                        // Scaling d itself keeps the two forces of a pair exact negatives.
+                        if (dist > 0.) {
+                            const double along = magnitude / dist;
+                            for (std::size_t c = 0; c < 3; ++c) {
+                                sum[c] += along * d[c];
+                            }
+                        } else {
+                            const Vec3 n = coincidentDirection(entries[a], entries[b]);
+                            for (std::size_t c = 0; c < 3; ++c) {
+                                sum[c] += magnitude * n[c];
+                            }
+                        }
+                    }
+                }
+            }
+            float* out = &forces[3 * (std::size_t)entries[a]];
+            for (std::size_t c = 0; c < 3; ++c) {
+                out[c] = (float)sum[c];
+            }
+        } });
+
+    return forces;
+} // interactionForces
 } // anonymous namespace
 
 bool
@@ -174,50 +275,22 @@ PopInteract::apply(GeoDetailBuilder& builder,
         grid.reset(new GeoHashGrid(part.positions, cellSize));
     }
 
+    std::vector<float> forces;
+    if (grid) {
+        forces = interactionForces(*grid, part, params, reach, attracts);
+    }
+
     return popForceApply(builder, common, ePopForceWritesForce, [&](const PopForcePoint& point, float* force) {
-        if (!grid) {
+        if (forces.empty()) {
             return;
         }
         const std::int64_t self = part.byOffset[(std::size_t)point.offset];
         if (self < 0) {
             return;
         }
-        const std::uint32_t i = (std::uint32_t)self;
-        const Vec3& pi = part.positions[i];
-        const double si = part.sizes[i];
-        const double wi = part.weights[i];
-        double sum[3] = { 0., 0., 0. };
-        grid->forEachNear(pi, [&](std::uint32_t j) {
-            if (j == i) {
-                return;
-            }
-            const Vec3& pj = part.positions[j];
-            const Vec3 d = { pi[0] - pj[0], pi[1] - pj[1], pi[2] - pj[2] };
-            const double d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-            const double s = 0.5 * (si + part.sizes[j]);
-            const double r = params.radius * s;
-            const double outer = reach * s;
-            if (!(d2 < outer * outer)) {
-                return;
-            }
-            const double dist = std::sqrt(d2);
-            double magnitude;
-            if (dist < r) {
-                magnitude = params.separation * (1. - dist / r);
-            } else if (attracts && (outer > r)) {
-                const double t = (dist - r) / (outer - r);
-                magnitude = -params.attraction * (1. - std::abs(2. * t - 1.));
-            } else {
-                return;
-            }
-            magnitude *= 0.5 * (wi + part.weights[j]);
-            const Vec3 n = dist > 0. ? Vec3 { d[0] / dist, d[1] / dist, d[2] / dist } : coincidentDirection(i, j);
-            for (std::size_t c = 0; c < 3; ++c) {
-                sum[c] += magnitude * n[c];
-            }
-        });
+        const float* add = &forces[3 * (std::size_t)self];
         for (int c = 0; c < 3; ++c) {
-            force[c] += (float)sum[c];
+            force[c] += add[c];
         } }, result, error);
 } // PopInteract::apply
 

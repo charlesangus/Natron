@@ -35,7 +35,6 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-constexpr std::uint64_t kCoordinateMask = (std::uint64_t(1) << 21) - 1;
 // Far inside the int64 range, so a cell coordinate plus or minus one still converts exactly.
 constexpr double kCoordinateLimit = 4611686018427387904.; // 2^62
 
@@ -59,39 +58,99 @@ GeoHashGrid::GeoHashGrid(std::span<const std::array<double, 3>> positions,
     }
 
     const std::size_t n = positions.size();
-    std::vector<std::pair<std::uint64_t, std::uint32_t>> keyed(n);
-    std::vector<char> finite(n, 0);
+    std::vector<std::uint64_t> keys(n);
     geoParallelFor((n + kGeoPageMask) >> kGeoPageBits, [&](std::size_t page) {
         const std::size_t begin = page << kGeoPageBits;
         const std::size_t end = std::min(n, begin + kGeoPageSize);
         for (std::size_t i = begin; i < end; ++i) {
             if (!isFinite(positions[i])) {
+                keys[i] = kEmptySlot;
                 continue;
             }
             const std::array<std::int64_t, 3> c = cellOf(positions[i]);
-            keyed[i] = std::make_pair(cellKey(c[0], c[1], c[2]), (std::uint32_t)i);
-            finite[i] = 1;
+            keys[i] = cellKey(c[0], c[1], c[2]);
         } }, 2);
 
+    // Numbers the distinct cells as first met in entry order, which the table maps keys to.
+    _slotKeys.assign(64, kEmptySlot);
+    _slotCells.assign(64, 0);
+    _slotMask = 63;
+    std::vector<std::uint32_t> cellOfEntry(n);
     std::size_t kept = 0;
     for (std::size_t i = 0; i < n; ++i) {
-        if (finite[i]) {
-            keyed[kept++] = keyed[i];
+        const std::uint64_t key = keys[i];
+        if (key == kEmptySlot) {
+            continue;
+        }
+        ++kept;
+        std::size_t slot = slotOf(key);
+        while ((_slotKeys[slot] != key) && (_slotKeys[slot] != kEmptySlot)) {
+            slot = (slot + 1) & _slotMask;
+        }
+        if (_slotKeys[slot] == key) {
+            cellOfEntry[i] = _slotCells[slot];
+            continue;
+        }
+        const std::uint32_t cell = (std::uint32_t)_cellKeys.size();
+        _cellKeys.push_back(key);
+        cellOfEntry[i] = cell;
+        if (2 * _cellKeys.size() <= _slotKeys.size()) {
+            _slotKeys[slot] = key;
+            _slotCells[slot] = cell;
+            continue;
+        }
+        const std::size_t capacity = 2 * _slotKeys.size();
+        _slotKeys.assign(capacity, kEmptySlot);
+        _slotCells.assign(capacity, 0);
+        _slotMask = capacity - 1;
+        for (std::size_t c = 0; c < _cellKeys.size(); ++c) {
+            std::size_t s = slotOf(_cellKeys[c]);
+            while (_slotKeys[s] != kEmptySlot) {
+                s = (s + 1) & _slotMask;
+            }
+            _slotKeys[s] = _cellKeys[c];
+            _slotCells[s] = (std::uint32_t)c;
         }
     }
-    keyed.resize(kept);
-    // Every pair is distinct, so the order is total and the same however the sort runs.
-    std::sort(keyed.begin(), keyed.end());
 
-    _entries.resize(kept);
-    for (std::size_t k = 0; k < kept; ++k) {
-        _entries[k] = keyed[k].second;
-        if ((k == 0) || (keyed[k].first != keyed[k - 1].first)) {
-            _cellKeys.push_back(keyed[k].first);
-            _cellStarts.push_back((std::uint32_t)k);
+    // Renumbers the cells by ascending key; keys are distinct, so the order is total.
+    const std::size_t cells = _cellKeys.size();
+    std::vector<std::uint32_t> byKey(cells);
+    for (std::size_t c = 0; c < cells; ++c) {
+        byKey[c] = (std::uint32_t)c;
+    }
+    std::sort(byKey.begin(), byKey.end(), [&](std::uint32_t a, std::uint32_t b) { return _cellKeys[a] < _cellKeys[b]; });
+    std::vector<std::uint32_t> rank(cells);
+    std::vector<std::uint64_t> sortedKeys(cells);
+    for (std::size_t r = 0; r < cells; ++r) {
+        rank[byKey[r]] = (std::uint32_t)r;
+        sortedKeys[r] = _cellKeys[byKey[r]];
+    }
+    _cellKeys.swap(sortedKeys);
+    for (std::size_t s = 0; s < _slotKeys.size(); ++s) {
+        if (_slotKeys[s] != kEmptySlot) {
+            _slotCells[s] = rank[_slotCells[s]];
         }
     }
-    _cellStarts.push_back((std::uint32_t)kept);
+
+    // A counting sort placing each cell's entries in ascending entry order.
+    _cellStarts.assign(cells + 1, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (keys[i] != kEmptySlot) {
+            cellOfEntry[i] = rank[cellOfEntry[i]];
+            ++_cellStarts[cellOfEntry[i] + 1];
+        }
+    }
+    for (std::size_t c = 0; c < cells; ++c) {
+        _cellStarts[c + 1] += _cellStarts[c];
+    }
+    std::vector<std::uint32_t> next(_cellStarts.begin(), _cellStarts.end() - 1);
+    _entries.resize(kept);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (keys[i] != kEmptySlot) {
+            _entries[next[cellOfEntry[i]]++] = (std::uint32_t)i;
+        }
+    }
 }
 
 std::array<std::int64_t, 3>
@@ -118,12 +177,11 @@ GeoHashGrid::cellKey(std::int64_t x,
 std::pair<std::size_t, std::size_t>
 GeoHashGrid::cellRange(std::uint64_t key) const
 {
-    const std::vector<std::uint64_t>::const_iterator found = std::lower_bound(_cellKeys.begin(), _cellKeys.end(), key);
+    const std::size_t cell = findCell(key);
 
-    if ((found == _cellKeys.end()) || (*found != key)) {
+    if (cell == kNoCell) {
         return std::make_pair(std::size_t(0), std::size_t(0));
     }
-    const std::size_t cell = (std::size_t)(found - _cellKeys.begin());
 
     return std::make_pair((std::size_t)_cellStarts[cell], (std::size_t)_cellStarts[cell + 1]);
 }

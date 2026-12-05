@@ -28,7 +28,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 541.1: Advection
 
-- [ ] M541.P1.T1 — Advection kernels on CPU and GPU
+- [x] M541.P1.T1 — Advection kernels on CPU and GPU
   - files: `Engine/Geo/Pyro/PyroAdvect.{h,cpp}`, `Engine/Gpu/Kernels/pyro_advect.slang`, `Engine/Gpu/Kernels/pyro_advect.cmake`, `Tests/Native/PyroAdvect_Test.cpp`, `Tests/Gpu/PyroAdvectGpu_Test.cpp`
   - approach: Back-trace through the staggered velocity with the chosen trace method, sub-stepped to the CFL condition up to Max Steps; MacCormack and BFECC with min/max clamping and a blend toward semi-Lagrangian; scalar and vector fields, batched by Max Batch Size on the GPU. Samplers from M540 - Sparse Tile Field Core. Bundled gtest is old: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: CPU test: a blob in a constant field moves by v·dt within half a voxel for each scheme; BFECC loses less peak than semi-Lagrangian over 50 steps; clamping keeps values inside the source range. GPU test (lavapipe) matches CPU within 1e-4 relative per scheme.
@@ -36,7 +36,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 541.2: Pressure
 
-- [ ] M541.P2.T1 — Sparse multigrid hierarchy and MGPCG on the CPU
+- [x] M541.P2.T1 — Sparse multigrid hierarchy and MGPCG on the CPU
   - files: `Engine/Geo/Pyro/PyroPressure.{h,cpp}`, `Tests/Native/PyroPressure_Test.cpp`
   - approach: Build coarse levels by halving tile coordinates of the active set; cell types fluid / vacuum / solid from activation and the solid-fraction field; red-black Gauss-Seidel smoother, full-weighting restriction, trilinear prolongation; V-cycle as a CG preconditioner, or alone in single-V-cycle mode; goal divergence on the right-hand side; tolerance and max iterations.
   - verify: `PyroPressure_Test`: a known Poisson problem converges to tolerance; projection leaves max |divergence| below tolerance in fluid cells; a solid box with velocity v gives zero relative normal flux on its faces; vacuum cells end at pressure 0.
@@ -60,3 +60,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 ## Decisions
 
 - 2026-12-05 — Freshness check at claim: M540 - Sparse Tile Field Core merged as planned (8ac6abd4b5); no scope change. Velocity components sit on each voxel's lower face, so the +x/+y/+z face of the last active cell lives in an inactive velocity tile. The pressure projection writes that face (a fluid cell next to vacuum), so P2.T1 grows the velocity tile set to cover it rather than dropping the face; advection reads it through the same tiles. P1.T1 and P2.T1 touch disjoint files and run side by side; P1.T1 adds the `Engine/Geo/Pyro` CMake block with the same text as M546 - PyroSource And Rasterize so the two merge cleanly.
+- 2026-12-05 — P1.T1 and P2.T1 done at dc5696720f; gate g1 green (run 47496381570, 9/9 incl. PyroAdvectGpu on lavapipe). Trace Method is the reference's five options: Forward Euler, Average of Two, Explicit Midpoint, Runge-Kutta 3, Runge-Kutta 4 (default Explicit Midpoint). The velocity tile set now also holds the upper faces of the last active cells (`velocityCoreTiles()` gives the old set); a face tile that becomes a core tile on resize starts from the background velocity.

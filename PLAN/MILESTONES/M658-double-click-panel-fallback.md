@@ -61,3 +61,4 @@ Code (origin/main, 2026-11-29):
 node-graph GUI scripts pass under Xvfb.
 - 2026-12-04 — **The floating panel opens beside the node (user).** Right of the double-click if it fits on that screen, otherwise left; clamped to the screen, never over the viewer or at a fixed spot.
 - 2026-12-04 — **Panel clears the node (user).** The floating panel opens just clear of the double-clicked node at default node width (8 px margin), right of it or left if it will not fit.
+- 2026-12-05 — **Placement approved (user).** The floating panel 8 px clear of the node, as in the gate screenshot.

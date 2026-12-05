@@ -3226,8 +3226,20 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepS
     const double holderDepth = 13.;
     const std::string whole = writeDeepScene(tmp, "back-in-fog.usda", deepScene(true, -9., backPresence));
     ASSERT_FALSE(whole.empty());
-    NodePtr node = createDeepGraph(whole);
-    ASSERT_TRUE(bool(node));
+    NodePtr reader;
+    NodePtr node = createDeepGraph(whole, &reader);
+    ASSERT_TRUE(node && reader);
+    // A USDRead's hash is a placeholder until an evaluation walks the file it names, which the
+    // settings worker does off the main thread at a time of its own. A walk during the deep render
+    // below refuses its store, and one after it moves the hash off the key it was stored under:
+    // either way the held render would render the scene again. Walking here and letting the
+    // workers finish leaves the hash final before the deep render takes it.
+    {
+        ScenePayload scene;
+        std::string error;
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, reader->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &scene, &error)) << error;
+    }
+    ASSERT_TRUE(SceneWorker::waitAllIdle(30000)) << "the scene workers were still busy after 30 s";
     DeepImagePtr image;
     ASSERT_TRUE(renderDeepImage(node, &image));
     NodePtr holder = createDeepCard(0.1, 0.1, 0.1, holderDepth);

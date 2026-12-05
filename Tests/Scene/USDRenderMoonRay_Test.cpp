@@ -3156,11 +3156,47 @@ TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardHeldOutByACardMatchesTheF
     ASSERT_TRUE(renderRgba(node, &flat));
 
     double worst = 0.;
+    std::size_t worstAt = 0;
     double sum = 0.;
     for (std::size_t i = 0; i < flat.pixels.size(); ++i) {
         const double d = std::abs((double)flat.pixels[i] - (double)result.pixels[i]);
-        worst = std::max(worst, d);
+        if (d > worst) {
+            worst = d;
+            worstAt = i;
+        }
         sum += d;
+    }
+    const int worstX = (int)((worstAt / 4) % kSize);
+    const int worstY = (int)((worstAt / 4) / kSize);
+    // The worst pixel's deep samples, to tell a bin split from a coverage or depth error.
+    std::ostringstream worstReport;
+    worstReport << "worst at pixel " << worstX << "," << worstY << " channel " << "RGBA"[worstAt % 4]
+                << ": flat " << flat.pixels[worstAt] << ", held out " << result.pixels[worstAt]
+                << "; flat rgba";
+    for (int c = 0; c < 4; ++c) {
+        worstReport << " " << flat.pixels[worstAt - worstAt % 4 + c];
+    }
+    worstReport << ", held out rgba";
+    for (int c = 0; c < 4; ++c) {
+        worstReport << " " << result.pixels[worstAt - worstAt % 4 + c];
+    }
+    {
+        std::vector<std::string> names;
+        std::vector<DeepSample> samples;
+        if (DeepFlatten::getSamplesAtPixel(*image, worstX, worstY, &names, &samples)) {
+            worstReport << "; deep samples (z zback";
+            for (const std::string& name : names) {
+                worstReport << " " << name;
+            }
+            worstReport << "):";
+            for (const DeepSample& sample : samples) {
+                worstReport << " [" << sample.z << " " << sample.zback;
+                for (float value : sample.channels) {
+                    worstReport << " " << value;
+                }
+                worstReport << "]";
+            }
+        }
     }
     // Column 4 of the middle row, left of the Veil, sees the cut fog alone, crossing its depth at a
     // slant: the 20.955 mm aperture over the 35 mm lens spans the square frame.
@@ -3169,6 +3205,6 @@ TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardHeldOutByACardMatchesTheF
     const double ty = (((double)(kSize / 2) + 0.5) / kSize * 2. - 1.) * halfTangent;
     const double fogAlpha = 1. - std::exp(-kFogExtinction * (cardDepth - kFogFront) * std::sqrt(1. + tx * tx + ty * ty));
     EXPECT_NEAR(fogAlpha, flat.pixels[pixel(kSize / 2, column) * 4 + 3], 0.02) << "the cut fog's alpha left of the Veil";
-    EXPECT_LE(worst, 2e-2);
-    EXPECT_LE(sum / (double)flat.pixels.size(), 5e-3);
+    EXPECT_LE(worst, 2e-2) << worstReport.str();
+    EXPECT_LE(sum / (double)flat.pixels.size(), 5e-3) << worstReport.str();
 }

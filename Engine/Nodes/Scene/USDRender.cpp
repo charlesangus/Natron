@@ -88,6 +88,7 @@
 #include "Engine/PoolParallelFor.h"
 #include "Engine/RenderContext.h"
 #include "Engine/SceneLoadSet.h"
+#include "Engine/ViewerInstance.h"
 
 #include <pxr/imaging/hd/tokens.h>
 #include <pxr/usd/usd/primRange.h>
@@ -302,6 +303,8 @@ USDRender::initializeKnobs()
     pauseRefinement->setDefaultValue(false);
     pauseRefinement->setAnimationEnabled(false);
     pauseRefinement->setHashExempt(true);
+    // Pausing must not render another pass; unpausing asks the viewers itself in knobChanged().
+    pauseRefinement->setEvaluateOnChange(false);
     page->addKnob(pauseRefinement);
     _pauseRefinement = pauseRefinement;
 
@@ -320,6 +323,7 @@ USDRender::initializeKnobs()
     }
     playbackSamples->setAnimationEnabled(false);
     playbackSamples->setHashExempt(true);
+    playbackSamples->setEvaluateOnChange(false);
     page->addKnob(playbackSamples);
     _playbackSamples = playbackSamples;
 
@@ -380,6 +384,17 @@ USDRender::knobChanged(KnobI* k,
 
     if (renderer && (k == renderer.get())) {
         updateRefinementKnobs();
+
+        return true;
+    }
+    if (_pauseRefinement.lock().get() == k) {
+        if (!refinementPaused()) {
+            std::list<ViewerInstance*> viewers;
+            getNode()->hasViewersConnected(&viewers);
+            for (ViewerInstance* viewer : viewers) {
+                viewer->renderCurrentFrame(true);
+            }
+        }
 
         return true;
     }
@@ -2948,6 +2963,14 @@ bool
 USDRender::progressive() const
 {
     const KnobBoolPtr knob = _progressive.lock();
+
+    return knob && knob->getValue();
+}
+
+bool
+USDRender::refinementPaused() const
+{
+    const KnobBoolPtr knob = _pauseRefinement.lock();
 
     return knob && knob->getValue();
 }

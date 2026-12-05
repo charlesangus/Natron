@@ -248,6 +248,9 @@ public:
     };
     RefinementProgress refinementProgress() const;
 
+    // Whether Pause Refinement is on.
+    bool refinementPaused() const;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;

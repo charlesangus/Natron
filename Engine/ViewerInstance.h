@@ -437,6 +437,12 @@ public:
      **/
     static EffectInstancePtr getDirectRefinementSource(const EffectInstancePtr& input, double time);
 
+    /**
+     * @brief Whether the viewer asks for the pass after the one shown from source, the node getDirectRefinementSource()
+     * gave. False while source is a USDRender whose Pause Refinement is on.
+     **/
+    static bool wantsRefinementFollowUp(const EffectInstancePtr& source);
+
     typedef std::function<void(const FrameRenderContextPtr& context, std::map<ImageLayerDesc, ImagePtr>* rootPlanes)>
         SchedulerResultHook;
 

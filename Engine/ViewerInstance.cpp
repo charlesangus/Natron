@@ -84,6 +84,7 @@ CLANG_DIAG_ON(deprecated)
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Raw/RawDisplay.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OpenGLViewerI.h"
@@ -4344,6 +4345,14 @@ ViewerInstance::getDirectRefinementSource(const EffectInstancePtr& input,
     return direct;
 }
 
+bool
+ViewerInstance::wantsRefinementFollowUp(const EffectInstancePtr& source)
+{
+    const USDRender* render = dynamic_cast<const USDRender*>(source.get());
+
+    return !render || !render->refinementPaused();
+}
+
 ViewerInstance::ViewerRenderRetCode
 ViewerInstance::getRenderViewerArgsAndCheckCache(SequenceTime time,
                                                  bool isSequential,
@@ -6936,6 +6945,14 @@ void
 ViewerInstance::ViewerInstancePrivate::requestRefinement(const UpdateViewerParamsPtr& params)
 {
     if (!params->refining || params->isPartialRect || params->isSequential || !params->abortInfo || params->abortInfo->isSuperseded()) {
+        return;
+    }
+    int activeA = -1;
+    int activeB = -1;
+    instance->getActiveInputs(activeA, activeB);
+    const int activeInput = (params->textureIndex == 0) ? activeA : activeB;
+    // A pass in flight when the node is paused is shown, and no pass follows it.
+    if ((activeInput >= 0) && !ViewerInstance::wantsRefinementFollowUp(ViewerInstance::getDirectRefinementSource(instance->getInput(activeInput), params->time))) {
         return;
     }
     if (!refinement.note(params->textureIndex, params->abortInfo)) {

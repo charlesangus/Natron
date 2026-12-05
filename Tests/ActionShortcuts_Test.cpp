@@ -329,7 +329,7 @@ TEST(Viewer3DNavigationPresetTest, ResetGivesTheCurrentPresetsBinding)
 TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
 {
     const std::vector<Viewer3DKeyBinding>& keys = getViewer3DDefaultKeyBindings();
-    ASSERT_EQ(std::size_t(42), keys.size());
+    ASSERT_EQ(std::size_t(53), keys.size());
     std::vector<std::pair<std::string, std::pair<int, int>>> bound;
     for (std::size_t i = 0; i < keys.size(); ++i) {
         ASSERT_NE(nullptr, keys[i].description) << keys[i].actionID;
@@ -344,8 +344,19 @@ TEST(Viewer3DNavigationPresetTest, DefaultKeyBindingsAreUnambiguous)
             bound.push_back(std::make_pair(std::string(keys[i].actionID), std::make_pair(int(keys[i].altModifiers), int(keys[i].altKey))));
         }
     }
+    // The snap hold key acts while held through a drag and Perspective View on a tap, so they may
+    // share one.
+    const auto sharesOnPurpose = [](const std::string& a, const std::string& b) {
+        const std::string hold = kShortcutIDActionViewer3DSnapHold;
+        const std::string perspective = kShortcutIDActionViewer3DPerspective;
+        return ((a == hold) && (b == perspective)) || ((a == perspective) && (b == hold));
+    };
     for (std::size_t i = 0; i < bound.size(); ++i) {
         for (std::size_t j = i + 1; j < bound.size(); ++j) {
+            if (sharesOnPurpose(bound[i].first, bound[j].first)) {
+                EXPECT_EQ(bound[i].second, bound[j].second);
+                continue;
+            }
             EXPECT_NE(bound[i].second, bound[j].second) << bound[i].first << " and " << bound[j].first << " share a key";
         }
     }

@@ -387,9 +387,9 @@ def run(gen):
             check(False, "script error: " + traceback.format_exc())
             finish()
             return
-        if not (isinstance(cmd, tuple) and len(cmd) == 3 and cmd[0] == "until") and \
-                not (isinstance(cmd, tuple) and len(cmd) == 2 and cmd[0] == "sleep"):
-            check(False, "script error: the script yielded %r, not a (\"sleep\", ms) or (\"until\", predicate, timeout) step" % (cmd,))
+        if not (isinstance(cmd, tuple) and ((len(cmd) == 2 and cmd[0] == "sleep") or (len(cmd) == 3 and cmd[0] == "until"))):
+            check(False, "script error: a step yielded %r, not ('sleep', ms) or ('until', predicate, timeout); "
+                  "drive a helper generator with yield from" % (cmd,))
             finish()
             return
         if cmd[0] == "sleep":

@@ -101,6 +101,7 @@ KnobFactory::loadBultinKnobs()
     _loadedKnobs.insert( knobFactoryEntry<KnobPage>() );
     _loadedKnobs.insert( knobFactoryEntry<KnobLayers>() );
     _loadedKnobs.insert(knobFactoryEntry<KnobRenderVars>());
+    _loadedKnobs.insert(knobFactoryEntry<KnobAttributeRules>());
     _loadedKnobs.insert(knobFactoryEntry<KnobChannelSet>());
     _loadedKnobs.insert(knobFactoryEntry<KnobLayerSelect>());
     _loadedKnobs.insert(knobFactoryEntry<KnobChannelSelect>());

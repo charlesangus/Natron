@@ -1,7 +1,7 @@
 """CardProject25D in the viewer: an upstream Roto's overlay flows through it, Frame Hold changes the output,
 and its card gizmo drags, each drag one undo step.
 
-Graph: CheckerBoard (blue checks, no lines) -> Roto (one square Bezier) -> Premult -> CardProject25D Source,
+Graph: CheckerBoard (blue checks with alpha 0, no lines) -> Roto (one square Bezier) -> Premult -> CardProject25D Source,
 USDCamera -> CardProject25D Render. The camera pans: Rotate Y is keyed 0 at frame 1 and PAN_DEG at frame
 PAN_FRAME. The card is placed in front of the camera at frame 1 with Frame Hold on, so at frame 1 the output
 is the Source and at PAN_FRAME the patch slides across the frame. CardProject25D has no grid generator to
@@ -60,8 +60,10 @@ PAN_FRAME = 10
 PAN_DEG = 3.0
 # A square right of centre: a 3 degree pan moves it about 140 units, less than its half width.
 SQUARE = (1100.0, 560.0, 250.0)
-DARK_BLUE = (0.0, 0.0, 0.6, 1.0)
-LIGHT_BLUE = (0.0, 0.0, 0.9, 1.0)
+# Alpha 0: the Roto merges its shape over the input's alpha, so an opaque checker would leave alpha 1
+# everywhere and the Premult would cut no matte, leaving no square edge to measure.
+DARK_BLUE = (0.0, 0.0, 0.6, 0.0)
+LIGHT_BLUE = (0.0, 0.0, 0.9, 0.0)
 BLUE_MIN = 110
 OVERLAY_MIN = 40
 OFF_TEXT_SIZE = (220, 40)

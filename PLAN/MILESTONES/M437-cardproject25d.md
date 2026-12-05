@@ -148,6 +148,17 @@ Scouted 2026-11-14 on `origin/main`:
   - verify: passes under `build/m63-gui/run-gl-tests.sh` or the remote `--gui` gate; the docs build.
   - size: M
 
+- [ ] M437.P3.T2 — Overlays show through holds at the held frame
+  - files: `Engine/OverlayPath.{h,cpp}`, the viewer's overlay event routing (wherever the mapped overlay time reaches interacts, e.g. `Gui/ViewerTab20.cpp`), `Tests/OverlayPath_Test.cpp`, `Engine/Nodes/Time/docs/FrameHold.md`, `Tests/gui/m437_cardproject25d.py`
+  - approach:
+    - Per the user decision `DECISIONS/2026-12-05-overlays-show-through-holds.md`: a hold leg no longer hides the overlay. `forwardTime`/`inverseTime` keep mapping the viewer time to the held frame, but stop clearing `visible`, so the overlay is drawn on every viewer frame as it is on the held frame.
+    - Events go to the overlay at the held frame, so a drag keys or edits the shape at the held frame (the frame the render reads), never at the viewer's frame. Check every interact entry point (press, drag, release, double-click, key) uses the mapped time.
+    - `OverlayPath_Test`'s "FrameHold 10: visible only at viewer time 10" cases become "visible at every viewer time, mapped to 10".
+    - FrameHold's docs describe the new rule.
+    - `m437_cardproject25d.py`'s roto-hold case goes back to Hold Source on (the default) and asserts the Roto overlay is drawn on the projected position away from the projection frame.
+  - verify: `OverlayPath_Test` passes with the changed cases plus a new case that a drag through a FrameHold at viewer frame 20 edits the shape at the held frame 10; `m437_cardproject25d.py`, `m435_overlays_through_warps.py` and `m434_overlay_cache.py` pass on the remote `--gui` gate.
+  - size: L
+
 **Verification gate:** `CardProject25D_Test` (CPU, GPU parity, motion blur) and `m437_cardproject25d.py` pass, and the full ctest suite is green on a remote release build with `--gui`. Screenshots go to the user. The UAT happens at F25 - Overlay Flow's landing, with a projection patch on a panning camera, a lens-map pair, and a Roto flowing through.
 
 ## Decisions
@@ -159,3 +170,5 @@ Scouted 2026-11-14 on `origin/main`:
 - 2026-11-14 — Motion blur by shutter samples, off by default (user, grill).
 - 2026-11-14 — Member of F25 - Overlay Flow, so it builds on M433 - Overlay Point Maps without waiting for the Feature to land (user).
 - 2026-12-05 — Phase 437.1 done (3d910654cf). Gate m437-p1gate run 47511881044: every CardProject25D test passed; the one failure was EdgePolicyTest (no edge policy matrix row for the new node), fixed with phase 2. Defaults kept: Outside = Black (first listed option); the Rotation Order control is labelled 'Rotate Order' after its script name rotateOrder.
+- 2026-12-05 — **Overlays show through holds at the held frame, editable there (user).** Asked after the P3 gate hid a Roto overlay through Hold Source; replaces M432's FrameHold rule for every hold (`DECISIONS/2026-12-05-overlays-show-through-holds.md`). Added as P3.T2. Hold Source and Frame Hold keep their default on.
+- 2026-12-05 — **P3 gate fixes (98039cdc71):** gizmo drags read the knobs' live GUI values (a set during a render is queued, and `getValueAtTime` on an unanimated knob read the render copy, losing drag steps); `OverlayPointMapTest` uses a transparent Outside; the GPU allowlist test lists CardProject25D. The same stale-read trap exists in `OverlayTestNode.cpp:212`; the engine-wide `getValueAtTime` behaviour is left alone.

@@ -160,3 +160,4 @@
 - 2026-12-01 — deep-tier2-full-deepc-parity: M21 ports all of DeepC (user) → DECISIONS/2026-12-01-deep-tier2-full-deepc-parity.md
 - 2026-12-05 — ncnn-replaces-onnx-runtime: ncnn (CPU+Vulkan) replaces ORT; models converted and hosted by us; OpenVINO optional; ORT removed → DECISIONS/2026-12-05-ncnn-replaces-onnx-runtime.md
 - 2026-12-05 — build-download-mirror: all pinned build inputs mirror-first from charlesangus/natron-deps, sha256 always; base image and submodules owned → DECISIONS/2026-12-05-build-download-mirror.md
+- 2026-12-05 — overlays-show-through-holds: overlays through any hold show on every frame as at the held frame, editable at the held frame; supersedes M432 FrameHold rule (user) → DECISIONS/2026-12-05-overlays-show-through-holds.md

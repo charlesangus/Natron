@@ -549,7 +549,7 @@ future core work has solid ground to build on.
 | M434 | Interacts On The Overlay Draw List | done | - | bosley-executor | E23 | F25 | | [M434-interacts-on-the-overlay-draw-list.md](PLAN/MILESTONES/M434-interacts-on-the-overlay-draw-list.md) |
 | M435 | Overlays Deform Through Warps | done | M432, M433, M434 | natron-executor-5 | E23 | F25 | | [M435-overlays-deform-through-warps.md](PLAN/MILESTONES/M435-overlays-deform-through-warps.md) |
 | M436 | Overlays On Projected Geometry | doing | M435 | natron-executor-5 | E23 | F25 | | [M436-overlays-on-projected-geometry.md](PLAN/MILESTONES/M436-overlays-on-projected-geometry.md) |
-| M437 | CardProject25D | doing | M433, M434 | natron-executor-5 | E9 | F25 | response | [M437-cardproject25d.md](PLAN/MILESTONES/M437-cardproject25d.md) |
+| M437 | CardProject25D | doing | M433, M434 | natron-executor-5 | E9 | F25 | | [M437-cardproject25d.md](PLAN/MILESTONES/M437-cardproject25d.md) |
 | M766 | Roto Overlay Draw Speed | doing | M435 | natron-executor-5 | E23 | F25 | | [M766-roto-overlay-draw-speed.md](PLAN/MILESTONES/M766-roto-overlay-draw-speed.md) |
 | M438 | Lens Distortion In The USD Scene | done | - | | E9 |  | | [M438-lens-distortion-in-the-usd-scene.md](PLAN/MILESTONES/M438-lens-distortion-in-the-usd-scene.md) |
 | M439 | MaterialX Translation Spike | done | - | natron-executor-7 | E9 | F26 | | [M439-materialx-translation-spike.md](PLAN/MILESTONES/M439-materialx-translation-spike.md) |
@@ -926,7 +926,6 @@ future core work has solid ground to build on.
 
 # Open questions
 
-- **M437 - CardProject25D (natron-executor-5, 2026-12-05):** Frame Hold and Hold Source both default on (an unconfirmed assumption in the milestone). With Hold Source on, the overlay path treats the node as a frame hold and hides upstream overlays (e.g. a Roto) away from the projection frame — and at the projection frame the projection does nothing. Keep Hold Source on by default, or default it off so upstream overlays show through the projection at every frame? Work continues meanwhile; the GUI test exercises the overlay with Hold Source off.
 - **M654 - Centred Node Icons (natron-executor-6, 2026-12-04):** approve the reworked node menus (24 px icons, tight text gap, intentionally off-centre icons restored; screenshot sent in chat)?
 
 - **M478 - Cinema And Vintage Lens Prescriptions blocked (natron-executor-6, 2026-12-04):** the patent candidate research must be re-run from a host with full internet access (patent full text was unreachable); user said hold. Phase 1 (biconic/toroidal surfaces, patent metadata, parser fix) is built and green on milestone/m478-cinema-and-vintage-lens-prescriptions, not yet in a PR.

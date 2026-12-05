@@ -35,6 +35,7 @@
 #include <span>
 #include <type_traits>
 
+#include "Engine/Geo/Sparse/SparseTileVDB.h"
 #include "Engine/Gpu/GpuRecord.h"
 #endif
 

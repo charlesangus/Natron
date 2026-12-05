@@ -64,6 +64,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   | `overlay_draw` (100) | 0.042 | 0.040 | — | 0 → 1 |
   Box recompute is 0 ms on unchanged redraws; uploads stay 0. Targets: none/500 ≤ 30 ms **missed** (45.8); none/100 ≤ 8 ms **missed** (10.6); zero stalls **missed**; warped 500 no worse than 78–89 ms **met**; `overlay_draw` within 10% with no uploads **met**. The closing glFinish runs only under the probe: it times the GPU work the pass queued, so the main-thread cost of none/500 is about 22 ms p50; in `none` mode it is 20.9 ms against about 1 ms under lens/all at the same 501 lists, so it is likely not overlay geometry alone.
 - 2026-12-05 — The bench's 500-shape setup took 66 min with the Roto panel open (dope sheet rebuilds per shape); it now builds with the panel closed (12dabbef48), picks the select-all tool directly (Q cycles tools) and checks the selection (481863ac17, c1fc4d7179).
+- 2026-12-05 — **Targets missed: add a phase 4 (user).** The user chose another phase to attribute the 20.9 ms of GPU work in `none` mode, cut the walk (12.6 ms) and renderer (8.8 ms) at 500, and attribute the stalls, then bench again; the original targets stand. The user approved the four draw-check screenshots (0 differing pixels from base).
 
 ## Phase 766.1: Measure
 

@@ -108,13 +108,13 @@ Scouted 2026-11-14 on `origin/main`:
 
 ## Phase 437.2: GPU and overlays
 
-- [ ] M437.P2.T1 — GPU kernel
+- [x] M437.P2.T1 — GPU kernel
   - files: new `Engine/Gpu/Kernels/cardproject.slang`, `Engine/Nodes/Transform/CardProject25D.cpp` (GPU path through `WarpGpu.h`), the GPU kernel registration list, `Tests/CardProject25D_Test.cpp` (parity)
   - approach: the same per-pixel chain, with H as a uniform and maps as textures, using M113's GPU sampler filters. A numerically inverted map is uploaded as a field texture.
   - verify: the GPU parity gtest against CPU within the M113 - Native Warp Nodes tolerance; it runs in the published image per the GL/GPU test rules.
   - size: L
 
-- [ ] M437.P2.T2 — Overlay point map
+- [x] M437.P2.T2 — Overlay point map
   - files: `Engine/Nodes/Transform/CardProject25D.{h,cpp}`, `Tests/OverlayPointMap_Test.cpp`
   - approach:
     - `overlayMapKind()` is matrix with no maps and no motion blur, else non-linear.
@@ -123,7 +123,7 @@ Scouted 2026-11-14 on `origin/main`:
   - verify: gtest — a Roto point upstream maps to where the render puts a one-pixel dot, within 0.5 px, with and without an STMap pair.
   - size: M
 
-- [ ] M437.P2.T3 — Card gizmo
+- [x] M437.P2.T3 — Card gizmo
   - files: `Engine/Nodes/Transform/CardProject25D.{h,cpp}` (`buildOverlay` and draw-list pen handlers)
   - approach:
     - Draw the card outline as the projected card corners (deformable polyline), and the axis gizmo at the projected card centre as anchored shapes with the projected axis directions (X red, Y green, Z blue).
@@ -136,7 +136,7 @@ Scouted 2026-11-14 on `origin/main`:
 
 ## Phase 437.3: Tests and docs
 
-- [ ] M437.P3.T1 — GUI test and docs
+- [x] M437.P3.T1 — GUI test and docs
   - files: `Tests/gui/m437_cardproject25d.py`, `Engine/Nodes/Transform/docs/CardProject25D.md`
   - approach:
     - Build USDCamera (animated pan) → CardProject25D Render, plus a Grid Source and an upstream Roto.
@@ -148,7 +148,7 @@ Scouted 2026-11-14 on `origin/main`:
   - verify: passes under `build/m63-gui/run-gl-tests.sh` or the remote `--gui` gate; the docs build.
   - size: M
 
-- [ ] M437.P3.T2 — Overlays show through holds at the held frame
+- [x] M437.P3.T2 — Overlays show through holds at the held frame
   - files: `Engine/OverlayPath.{h,cpp}`, the viewer's overlay event routing (wherever the mapped overlay time reaches interacts, e.g. `Gui/ViewerTab20.cpp`), `Tests/OverlayPath_Test.cpp`, `Engine/Nodes/Time/docs/FrameHold.md`, `Tests/gui/m437_cardproject25d.py`
   - approach:
     - Per the user decision `DECISIONS/2026-12-05-overlays-show-through-holds.md`: a hold leg no longer hides the overlay. `forwardTime`/`inverseTime` keep mapping the viewer time to the held frame, but stop clearing `visible`, so the overlay is drawn on every viewer frame as it is on the held frame.
@@ -172,3 +172,4 @@ Scouted 2026-11-14 on `origin/main`:
 - 2026-12-05 — Phase 437.1 done (3d910654cf). Gate m437-p1gate run 47511881044: every CardProject25D test passed; the one failure was EdgePolicyTest (no edge policy matrix row for the new node), fixed with phase 2. Defaults kept: Outside = Black (first listed option); the Rotation Order control is labelled 'Rotate Order' after its script name rotateOrder.
 - 2026-12-05 — **Overlays show through holds at the held frame, editable there (user).** Asked after the P3 gate hid a Roto overlay through Hold Source; replaces M432's FrameHold rule for every hold (`DECISIONS/2026-12-05-overlays-show-through-holds.md`). Added as P3.T2. Hold Source and Frame Hold keep their default on.
 - 2026-12-05 — **P3 gate fixes (98039cdc71):** gizmo drags read the knobs' live GUI values (a set during a render is queued, and `getValueAtTime` on an unanimated knob read the render copy, losing drag steps); `OverlayPointMapTest` uses a transparent Outside; the GPU allowlist test lists CardProject25D. The same stale-read trap exists in `OverlayTestNode.cpp:212`; the engine-wide `getValueAtTime` behaviour is left alone.
+- 2026-12-05 — **Gate green (a6c90b672a).** Release run 47564872560: 1262/1262 ctest; `m437_cardproject25d.py` 85/85, `m435_overlays_through_warps.py` 102/102, `m434_overlay_cache.py` 29/29. Only overlays reached through a hold draw and take events in the held-frame scope (`HeldOverlayTimeScope` in `ViewerTab20.cpp`); every other overlay keeps the timeline time, which a Retouch brush-lifetime test caught. A hold's own frame counts as held. The GUI test's checkerboard Source needed a matte: an opaque Source left no edge to measure. Screenshots sent to the user.

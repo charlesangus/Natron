@@ -55,11 +55,15 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoAttribute.h"
+#include "Engine/Geo/GeoKernelBinding.h"
+#include "Engine/Geo/GeoKernelGpuRunner.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/Geo/GeoPointTree.h"
 #include "Engine/Geo/ParticleGpuState.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Kernel/KernelGpuCodegen.h"
+#include "Engine/Kernel/KernelParser.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoPrimitive.h"
@@ -81,6 +85,7 @@
 #include "Engine/Nodes/Particles/PopSource.h"
 #include "Engine/Nodes/Particles/PopSpeedLimit.h"
 #include "Engine/Nodes/Particles/PopWind.h"
+#include "Engine/Nodes/Particles/PopWrangle.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
@@ -1374,6 +1379,125 @@ namespace {
 
 #ifdef NATRON_HAVE_GPU
 
+bool
+compileWrangle(const std::string& source,
+               KernelProgram& program)
+{
+    const GeoKernelBinding binding(eGeoAttribClassPoint);
+    KernelCompileError error;
+    const bool ok = kernelCompile(source, binding, program, error);
+    EXPECT_TRUE(ok) << source << "\n"
+                    << error.line << ":" << error.column << ": " << error.message;
+
+    return ok;
+}
+
+GeoKernelRunOptions
+wrangleOptions()
+{
+    GeoKernelRunOptions options;
+    options.frame = 3.;
+    options.time = 0.125;
+    options.timeInc = kDt;
+
+    return options;
+}
+
+#endif // NATRON_HAVE_GPU
+
+} // namespace
+
+TEST_F(ParticleSolverGpuTest, GravityWrangleMatchesPopForce)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoDetail source = makeBareParticles();
+    KernelProgram program;
+    ASSERT_TRUE(compileWrangle("v@force.y += -9.8 * f@mass; v@force.z += 0.5 * f@mass;", program));
+    const KernelGpuPlan plan = kernelGpuPlan(program, geoKernelResidentGpuTarget());
+    ASSERT_TRUE(plan.runsOnGpu()) << plan.cpuOnlyReason;
+    ASSERT_EQ(std::string(), geoKernelResidentProblem(program, plan));
+    const GeoKernelRunOptions options = wrangleOptions();
+
+    PopForceParams gravity;
+    gravity.gravity = { 0., -9.8, 0.5 };
+    gravity.force = { 0., 0., 0. };
+    expectBodyMatches(
+        runtime->runtime(), source,
+        [&gravity](GeoDetailBuilder& b, std::string* e) {
+            PopForceResult r;
+            return PopForce::apply(b, PopForceCommonParams(), gravity, &r, e);
+        },
+        [&](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) {
+            return geoKernelRecordResident(program, plan, st, x, nullptr, options, e);
+        },
+        {}, "gravity wrangle");
+#endif
+}
+
+TEST_F(ParticleSolverGpuTest, WrangleReadingSecondMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoDetail source = makeBareParticles();
+    const GeoDetail second = makeTargets(kPoints - 300, true);
+    const std::string snippet = "v@force += v@opinput1_P * 0.5; f@x = npoints(1) + f@opinput1_id + @TimeInc; i@n = @ptnum * 2 + @numpt;";
+    KernelProgram program;
+    ASSERT_TRUE(compileWrangle(snippet, program));
+    const KernelGpuPlan plan = kernelGpuPlan(program, geoKernelResidentGpuTarget());
+    ASSERT_TRUE(plan.runsOnGpu()) << plan.cpuOnlyReason;
+    ASSERT_EQ(std::string(), geoKernelResidentProblem(program, plan));
+    const GeoKernelRunOptions options = wrangleOptions();
+
+    GeoAttributeDesc x;
+    x.name = "x";
+    GeoAttributeDesc n;
+    n.name = "n";
+    n.storage = eGeoStorageInt32;
+    const std::vector<GeoAttributeDesc> ensure = { x, n };
+
+    GeoDetailBuilder prepared { GeoDetail(source) };
+    GeoParticles::prepare(prepared);
+    const GeoDetail before = prepared.finish();
+    const GeoDetail* inputs[] = { &before, &second };
+    GeoKernelRunResult ran = geoKernelRun(program, eGeoAttribClassPoint, std::span<const GeoDetail* const>(inputs), options);
+    ASSERT_EQ(KernelRunStatus::eDone, ran.status) << ran.error;
+    GeoDetailBuilder cpu { std::move(ran.detail) };
+    GeoParticles::step(cpu, eGeoParticleIntegratorSymplecticEuler, kDt, false);
+    const GeoDetail expected = cpu.finish();
+    ASSERT_TRUE(expected.findAttribute(eGeoAttribClassPoint, "x") != nullptr);
+    ASSERT_TRUE(expected.findAttribute(eGeoAttribClassPoint, "n") != nullptr);
+
+    std::string error;
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime->runtime(), source, &error, ensure);
+    ASSERT_TRUE(state != nullptr) << error;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus st = runtime->runtime().newRecordContext(context);
+    ASSERT_TRUE(bool(st) && context != nullptr) << st.message;
+    ASSERT_EQ(eParticleGpuDone, geoKernelRecordResident(program, plan, *state, *context, &second, options, &error)) << error;
+    ASSERT_EQ(eParticleGpuDone, state->recordStep(*context, eGeoParticleIntegratorSymplecticEuler, kDt, false, &error)) << error;
+    st = context->submitAndWait();
+    ASSERT_TRUE(bool(st)) << st.message;
+    GeoDetail got;
+    ASSERT_TRUE(state->readback(&got, &error)) << error;
+    expectSameParticles(expected, got, "wrangle reading Second");
+#endif
+}
+
+namespace {
+
+#ifdef NATRON_HAVE_GPU
+
 // Installs a forced GPU context for its lifetime: the application's own may refuse the device, as
 // Auto ignores CPU-type ones.
 class ForcedGpuContext {
@@ -1753,6 +1877,55 @@ TEST_F(ParticleSolverGpuGraphTest, ANodeWithoutAGpuFormRunsTheBlockOnTheCpu)
     EXPECT_EQ((int)eMessageTypeInfo, type);
     EXPECT_TRUE(message.contains(QString::fromUtf8(transform->getFullyQualifiedName().c_str()))) << message.toStdString();
     EXPECT_TRUE(message.contains(QString::fromUtf8("Ran on the CPU"))) << message.toStdString();
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, AWrangleMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr wrangle = add(PLUGINID_NATRON_POPWRANGLE);
+    ASSERT_TRUE(wrangle != NULL);
+    setString(wrangle, kGeoWrangleParamSnippet, "v@force.x += 1.5; f@heat = @Time + @TimeInc * 2;");
+    expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D, wrangle);
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, AnUnsupportedWrangleRunsTheBlockOnTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr wrangle = add(PLUGINID_NATRON_POPWRANGLE);
+    ASSERT_TRUE(wrangle != NULL);
+    setString(wrangle, kGeoWrangleParamSnippet, "for (int k = 0; k < 3; k++) v@force.y -= 1;");
+    NodePtr sim = sourceAndGravity(wrangle);
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 4., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+    EXPECT_GT(result->pointCount(), (GeoIndex)0);
+    EXPECT_EQ(0u, end->getGpuSolvedFrameCount());
+
+    QString message;
+    int type = -1;
+    sim->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8(wrangle->getFullyQualifiedName().c_str()))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Ran on the CPU"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("loops run on the CPU"))) << message.toStdString();
 #endif
 }
 

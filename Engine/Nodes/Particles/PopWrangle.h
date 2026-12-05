@@ -28,10 +28,15 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Kernel/KernelGpuCodegen.h"
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Particles/PopGpuForm.h"
 
 #define PLUGINID_NATRON_POPWRANGLE "PopWrangle"
 
@@ -45,7 +50,8 @@ NATRON_NAMESPACE_ENTER
  * included, is GeoWrangle's.
  **/
 class PopWrangle
-    : public GeoWrangle {
+    : public GeoWrangle,
+      public PopGpuForm {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Particles", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = false },
@@ -82,6 +88,38 @@ private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual std::string defaultSnippet() const OVERRIDE FINAL;
     virtual bool runsOverPointsOnly() const OVERRIDE FINAL;
+
+    virtual void gpuResidentAttributes(std::vector<GeoAttributeDesc>* attributes) const OVERRIDE FINAL;
+    virtual bool gpuReadsSideInputs(double time,
+                                    ViewSpec view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool gpuFormRuns(double time,
+                             ViewSpec view,
+                             std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
+                                                gpu::GpuRecordContext& context,
+                                                double time,
+                                                ViewSpec view,
+                                                std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    struct Resident {
+        std::shared_ptr<const KernelProgram> program;
+        KernelGpuPlan plan;
+        // Why the plan cannot run on resident particles, the GPU compiler's rejection included.
+        std::string problem;
+        bool compilerChecked = false;
+    };
+
+    /**
+     * @brief The plan of program against geoKernelResidentGpuTarget(), and in problem why it
+     * cannot run. With check, the GPU compiler is asked first, once per program; a device
+     * failure lands in problem without being kept.
+     **/
+    std::shared_ptr<const Resident> resident(const std::shared_ptr<const KernelProgram>& program,
+                                             bool check,
+                                             std::string* problem) const;
+
+    mutable std::mutex _residentLock;
+    mutable std::shared_ptr<Resident> _resident;
 };
 
 NATRON_NAMESPACE_EXIT

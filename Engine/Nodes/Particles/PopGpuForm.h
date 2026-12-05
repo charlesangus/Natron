@@ -60,9 +60,10 @@ public:
 
     /**
      * @brief Whether recordGpuForm() at @p time and @p view evaluates the node's side inputs,
-     * which must then not reach the particles. The solver submits the work recorded before it,
-     * so the inputs evaluate with no recording open. False by default: a node with a side input
-     * connected then runs on the CPU.
+     * which must then not reach the particles, or reads the particles back from the device. The
+     * solver submits the work recorded before it, so the inputs evaluate and the reads see it
+     * with no recording open. False by default: a node with a side input connected then runs on
+     * the CPU.
      **/
     virtual bool gpuReadsSideInputs(double time,
                                     ViewSpec view) const;

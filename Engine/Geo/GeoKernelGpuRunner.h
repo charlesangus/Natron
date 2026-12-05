@@ -36,9 +36,11 @@
 #include "Global/GlobalDefines.h"
 
 #include "Engine/Geo/GeoKernelBinding.h"
+#include "Engine/Geo/ParticleGpuState.h"
 #include "Engine/Kernel/KernelGpuCodegen.h"
 
 namespace gpu {
+class GpuRecordContext;
 class GpuRuntime;
 }
 
@@ -84,6 +86,52 @@ GeoKernelGpuRunResult geoKernelRunGpu(const KernelProgram& program,
                                       std::span<const GeoDetail* const> inputs,
                                       const GeoKernelRunOptions& options,
                                       gpu::GpuRuntime* runtime);
+
+/**
+ * @brief geoKernelGpuTarget() for a point kernel run in place on the particles of a
+ * ParticleGpuState, which also reads the numeric attributes of input 1 per element.
+ **/
+const KernelGpuTarget& geoKernelResidentGpuTarget();
+
+/**
+ * @brief Why program, a point kernel, cannot run in place on resident particles with plan, its
+ * plan against geoKernelResidentGpuTarget(); empty when it can. Loops stay on the CPU there,
+ * as an element that runs past the jump budget has already written the particles.
+ **/
+std::string geoKernelResidentProblem(const KernelProgram& program,
+                                     const KernelGpuPlan& plan);
+
+/**
+ * @brief Whether a resident run of program reads point numbers or counts, or input 1 by point
+ * number, which needs every chunk's live count read back from the device first.
+ **/
+bool geoKernelResidentNeedsCounts(const KernelProgram& program);
+
+/**
+ * @brief Whether runtime's compiler accepts source. When not, why says so and rejected tells a
+ * rejection of the source, which every later attempt meets again, from a device failure.
+ **/
+bool geoKernelGpuCompiles(const std::string& source,
+                          gpu::GpuRuntime& runtime,
+                          std::string* why,
+                          bool* rejected);
+
+/**
+ * @brief Records program, a point kernel whose plan against geoKernelResidentGpuTarget() runs,
+ * into context over the particles of state in place, followed by a compute barrier, as
+ * geoKernelRun runs it over the particles with second as input 1 (null reads as empty geometry)
+ * and options (aborted unused). The attributes it writes must be resident. Attributes that are
+ * not are read from state.source(), the attributes of second are uploaded, and so is the group
+ * of options.group. Fails with error set for a write the device cannot hold, for what
+ * geoKernelResidentProblem() refuses, and for the errors geoKernelRun reports before it runs.
+ **/
+ParticleGpuStatusEnum geoKernelRecordResident(const KernelProgram& program,
+                                              const KernelGpuPlan& plan,
+                                              ParticleGpuState& state,
+                                              gpu::GpuRecordContext& context,
+                                              const GeoDetail* second,
+                                              const GeoKernelRunOptions& options,
+                                              std::string* error);
 
 NATRON_NAMESPACE_EXIT
 

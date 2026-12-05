@@ -375,7 +375,7 @@ PhotoCatalog::acquirePreemptible(PreemptibleReads& reads)
         }
         // Another worker's reads are background work too, and the busy error is meant for an
         // import: wait them out, with only cancel and shutdown ending the wait.
-        if (_leaseWaiters == 0 && _preemptibleHeld.load()) {
+        if (reads._waitsOutHolders || (_leaseWaiters == 0 && _preemptibleHeld.load())) {
             timed = false;
             _leaseReleased.wait(lock);
             continue;
@@ -396,6 +396,21 @@ PhotoCatalog::acquirePreemptible(PreemptibleReads& reads)
         sqlite3_progress_handler(_db, kProgressSteps, &PhotoCatalog::progressCallback, this);
     }
     return true;
+}
+
+std::string
+PhotoCatalog::runQueuedWrite(const std::function<std::string()>& edit)
+{
+    for (;;) {
+        PreemptibleReads writes(*this);
+        writes._waitsOutHolders = true;
+        const std::string error = edit();
+        // A call that finished is never repeated, even when its last statement saw a preemption
+        // request, so an edit that is not idempotent cannot land twice.
+        if (error.empty() || !writes.interrupted() || _shuttingDown.load()) {
+            return error;
+        }
+    }
 }
 
 void

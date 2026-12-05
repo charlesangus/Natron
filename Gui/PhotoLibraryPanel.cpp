@@ -337,7 +337,7 @@ importSummary(const PhotoImportResult& r)
 struct PhotoLibraryPanel::Implementation {
     PhotoLibraryPanel* panel;
     Gui* gui;
-    std::unique_ptr<PhotoCatalog> catalog;
+    std::shared_ptr<PhotoCatalog> catalog;
     PhotoLibraryModel* model;
     PhotoLibraryTileDelegate* delegate;
 
@@ -422,7 +422,10 @@ struct PhotoLibraryPanel::Implementation {
     {
     }
 
-    bool busy() const { return watcher && watcher->isRunning(); }
+    /// Jobs waiting for the metadata pane's queued edits count too.
+    int waitingJobs = 0;
+
+    bool busy() const { return waitingJobs > 0 || (watcher && watcher->isRunning()); }
 
     void buildUi();
     QTreeView* addSidebarSection(QSplitter* sidebar, const QString& title, const QString& objectName, QStandardItemModel* items, QToolButton* button);
@@ -457,6 +460,7 @@ struct PhotoLibraryPanel::Implementation {
     void rememberCatalog(const QString& path);
     using JobWork = std::function<JobResult(const std::shared_ptr<JobShared>&, PhotoCatalog::ImportLease&)>;
     void startJob(const QString& label, bool cancellable, const JobWork& work);
+    void runJob(const QString& label, bool cancellable, const JobWork& work);
     void finishJob();
     void pollJob();
     void selection(std::vector<std::int64_t>* imageIds, std::vector<std::int64_t>* takeIds) const;
@@ -469,8 +473,10 @@ struct PhotoLibraryPanel::Implementation {
     bool pickFields(const QString& title, const QString& intro, const QString& applyText, const PhotoCatalog::MetadataFields& fields,
                     const char* settingsKey, unsigned* mask);
     void copyMetadata();
+    void copyWrittenMetadata();
     void pasteMetadata();
     void syncMetadata();
+    void syncWrittenMetadata();
     /// Writes on the job worker: keywords for thousands of tiles take long enough to stall the GUI.
     void applyMetadataJob(const QString& label, const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds,
                           const PhotoCatalog::MetadataFields& fields, unsigned mask, const QString& summary);
@@ -1197,7 +1203,7 @@ PhotoLibraryPanel::Implementation::succeeded(const std::string& error)
         return true;
     }
     if (error == PhotoCatalog::busyError()) {
-        showMessage(tr("The catalog is busy; try again when the import or rescan finishes."));
+        showMessage(tr("The catalog is busy; try again when the running job finishes."));
     } else {
         showError(fromStd(error));
     }
@@ -1367,6 +1373,9 @@ PhotoLibraryPanel::Implementation::updateState()
     const bool open = catalog != nullptr;
     const bool idle = !busy();
     stack->setCurrentIndex(open ? 1 : 0);
+    if (metadata) {
+        metadata->setLocked(!idle);
+    }
     folders->setEnabled(idle);
     collections->setEnabled(idle);
     smartCollections->setEnabled(idle);
@@ -1552,6 +1561,15 @@ PhotoLibraryPanel::Implementation::pickFields(const QString& title, const QStrin
 void
 PhotoLibraryPanel::Implementation::copyMetadata()
 {
+    if (catalog && !busy()) {
+        // The tile's title, caption or keywords may still be on their way from the metadata pane.
+        metadata->whenWritten([this]() { copyWrittenMetadata(); });
+    }
+}
+
+void
+PhotoLibraryPanel::Implementation::copyWrittenMetadata()
+{
     PhotoCatalog::ItemKind kind = PhotoCatalog::ItemKind::eImage;
     std::int64_t id = 0;
     QString name;
@@ -1613,6 +1631,16 @@ PhotoLibraryPanel::Implementation::applyMetadataJob(const QString& label, const 
 void
 PhotoLibraryPanel::Implementation::syncMetadata()
 {
+    if (catalog && !busy()) {
+        // The source tile's title, caption or keywords may still be on their way from the
+        // metadata pane.
+        metadata->whenWritten([this]() { syncWrittenMetadata(); });
+    }
+}
+
+void
+PhotoLibraryPanel::Implementation::syncWrittenMetadata()
+{
     PhotoCatalog::ItemKind kind = PhotoCatalog::ItemKind::eImage;
     std::int64_t id = 0;
     QString name;
@@ -1652,7 +1680,11 @@ PhotoLibraryPanel::Implementation::cull(CullField field, int value)
     std::vector<std::int64_t> imageIds;
     std::vector<std::int64_t> takeIds;
     selection(&imageIds, &takeIds);
-    if (!catalog || busy() || (imageIds.empty() && takeIds.empty())) {
+    if (!catalog || (imageIds.empty() && takeIds.empty())) {
+        return;
+    }
+    if (busy()) {
+        succeeded(PhotoCatalog::busyError());
         return;
     }
     const QModelIndex current = view->currentIndex();
@@ -1902,10 +1934,25 @@ PhotoLibraryPanel::Implementation::runSidecar(bool write)
 void
 PhotoLibraryPanel::Implementation::startJob(const QString& label, bool cancellable, const JobWork& work)
 {
+    // The job must see the edits the metadata pane has queued, and must not be overwritten by
+    // them afterwards; the pane is locked meanwhile, so none join the queue.
+    ++waitingJobs;
+    showMessage(label);
+    updateState();
+    metadata->whenWritten([this, label, cancellable, work]() {
+        --waitingJobs;
+        runJob(label, cancellable, work);
+    });
+}
+
+void
+PhotoLibraryPanel::Implementation::runJob(const QString& label, bool cancellable, const JobWork& work)
+{
     // Reserved here, before the worker is queued, so a GUI-thread catalog call cannot slip in first.
     std::shared_ptr<PhotoCatalog::ImportLease> lease = std::make_shared<PhotoCatalog::ImportLease>(*catalog);
     if (!lease->ok()) {
         showError(fromStd(PhotoCatalog::busyError()));
+        updateState();
 
         return;
     }
@@ -2031,7 +2078,7 @@ PhotoLibraryPanel::openCatalogFile(const QString& path, bool create)
     if (_imp->busy()) {
         return PhotoCatalog::busyError();
     }
-    std::unique_ptr<PhotoCatalog> next(new PhotoCatalog());
+    std::shared_ptr<PhotoCatalog> next = std::make_shared<PhotoCatalog>();
     const std::string error = create ? next->create(path.toStdString()) : next->open(path.toStdString());
     if (!error.empty()) {
         return error;
@@ -2047,7 +2094,7 @@ PhotoLibraryPanel::openCatalogFile(const QString& path, bool create)
     _imp->filterBar->setFilter(PhotoFilter());
     _imp->model->setFolderFilter(0, true);
     _imp->model->setCatalog(_imp->catalog.get());
-    _imp->metadata->setCatalog(_imp->catalog.get());
+    _imp->metadata->setCatalog(_imp->catalog);
     _imp->subscribeTo(_imp->catalog.get());
     _imp->rebuildFolders();
     _imp->refreshSidebar();

@@ -56,6 +56,7 @@ NATRON_NAMESPACE_ENTER
 /// covers the whole import. The destructor cancels a running import, waits for it to release the
 /// catalog and only then closes the connection. Reads on a worker thread go under a
 /// PreemptibleReads, so a call on any other thread interrupts them instead of being refused.
+/// runQueuedWrite() runs a worker-thread call that waits for the catalog instead of being refused.
 class PhotoCatalog {
 public:
     /// Bumped whenever the schema changes; a catalog with another version is refused, not migrated.
@@ -135,7 +136,16 @@ public:
         const std::atomic<bool>* _cancel;
         PreemptibleReads* _previous;
         bool _interrupted = false;
+        bool _waitsOutHolders = false;
     };
+
+    /// Runs edit, one catalog call (usually a write), so that it is never refused: the call waits for
+    /// as long as another thread holds the catalog, an import included, and gives way to calls
+    /// on other threads as under PreemptibleReads. A call that gives way is rolled back and runs
+    /// again once the catalog is free. Returns edit's result, or the busy error once the catalog
+    /// shuts down. Meant for a worker thread that queues interactive edits; edit must leave the
+    /// catalog unchanged whenever it fails.
+    std::string runQueuedWrite(const std::function<std::string()>& edit);
 
     const std::string& path() const { return _path; }
 

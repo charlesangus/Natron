@@ -151,8 +151,12 @@ try:
             r = row_of(name)
             return model.data(model.index(r, 0), RATING) if r >= 0 else None
 
+        def pane_idle():
+            # Loading stays set while an edit is queued or being written, not only while reading.
+            return not pane.property("natronPhotoMetadataLoading")
+
         def pane_ready(count):
-            return lambda: pane.property("natronPhotoMetadataItems") == count and not pane.property("natronPhotoMetadataLoading")
+            return lambda: pane.property("natronPhotoMetadataItems") == count and pane_idle()
 
         def show(file_names):
             select(file_names)
@@ -203,7 +207,7 @@ try:
         entry.setText(KEYWORD)
         QApplication.sendEvent(entry, QKeyEvent(QEvent.KeyPress, Qt.Key_Return, Qt.NoModifier))
         QApplication.sendEvent(entry, QKeyEvent(QEvent.KeyRelease, Qt.Key_Return, Qt.NoModifier))
-        ok = yield ("until", settled(lambda: tree_state(KEYWORD) == "checked" and tree_state("Places") is not None), POLL_TIMEOUT_S)
+        ok = yield ("until", settled(lambda: pane_idle() and tree_state(KEYWORD) == "checked" and tree_state("Places") is not None), POLL_TIMEOUT_S)
         check(ok, "the tree shows %s ticked for the two images (%s)" % (KEYWORD, pane.property("natronPhotoKeywordTree")))
         check(entry.text() == "", "the entry clears once the keyword is added (%r)" % entry.text())
         paris = tree_index(KEYWORD)
@@ -225,7 +229,7 @@ try:
               % pane.property("natronPhotoMetadataCaption"))
         caption.setFocus()
         caption.setPlainText(CAPTION)
-        ok = yield ("until", settled(lambda: pane.property("natronPhotoMetadataCaption") == CAPTION), POLL_TIMEOUT_S)
+        ok = yield ("until", settled(lambda: pane_idle() and pane.property("natronPhotoMetadataCaption") == CAPTION), POLL_TIMEOUT_S)
         check(ok, "the caption is saved for the selection (%r)" % pane.property("natronPhotoMetadataCaption"))
         yield ("sleep", 1000)
         gt.shot("photo-library-metadata.png")
@@ -276,7 +280,8 @@ try:
             box.setChecked(True)
 
         yield from gt.run_modal(paste_metadata, "PhotoMetadataSyncDialog", keywords_only)
-        ok = yield ("until", settled(lambda: tree_state(KEYWORD) == "checked"), POLL_TIMEOUT_S)
+        ok = yield ("until", settled(lambda: not panel.property("natronPhotoLibraryBusy") and pane_idle()
+                                     and tree_state(KEYWORD) == "checked"), POLL_TIMEOUT_S)
         check(ok, "the three images show %s ticked after the paste (%s)" % (KEYWORD, pane.property("natronPhotoKeywordTree")))
         yield from holds_keyword(three, KEYWORD)
         check([rating_of(n) for n in three] == [1, 2, 3],

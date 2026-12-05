@@ -1685,6 +1685,82 @@ TEST_F(PhotoCollectionTest, CancelEndsAWorkerReadWaitingForAnotherWorkerRead)
     EXPECT_TRUE(interrupted);
 }
 
+TEST_F(PhotoCollectionTest, AQueuedWriteWaitsOutAnImportInsteadOfBeingRefused)
+{
+    std::promise<void> holding;
+    std::thread import([this, &holding] {
+        PhotoCatalog::ImportLease lease(_catalog);
+        holding.set_value();
+        // Held well past the wait a worker read allows an import.
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    });
+    holding.get_future().wait();
+    std::string error = "not run";
+    std::thread worker([this, &error] {
+        error = _catalog.runQueuedWrite([this]() { return _catalog.setTitle({ id("a.jpg") }, "Queued"); });
+    });
+    worker.join();
+    import.join();
+    EXPECT_EQ("", error);
+    PhotoCatalog::MetadataFields fields;
+    bool found = false;
+    ASSERT_EQ("", _catalog.metadataOf(PhotoCatalog::ItemKind::eImage, id("a.jpg"), &fields, &found));
+    EXPECT_TRUE(found);
+    EXPECT_EQ("Queued", fields.title);
+}
+
+TEST_F(PhotoCollectionTest, ACallElsewhereInterruptsAQueuedWriteWhichThenRunsAgain)
+{
+    std::vector<std::string> paths;
+    for (int i = 0; i < 400; ++i) {
+        paths.push_back("Many|K" + std::to_string(i));
+    }
+    ASSERT_EQ("", _catalog.addKeywords({ id("b.jpg") }, paths));
+
+    std::atomic<int> attempts { 0 };
+    std::atomic<bool> done { false };
+    std::atomic<bool> giveUp { false };
+    std::string error = "not run";
+    std::thread worker([this, &attempts, &done, &giveUp, &error] {
+        error = _catalog.runQueuedWrite([this, &attempts, &giveUp]() -> std::string {
+            if (++attempts == 1) {
+                // Reads until a call on another thread cuts one short; each read is long enough
+                // for that to land inside it.
+                while (!giveUp.load()) {
+                    std::vector<PhotoCatalog::KeywordRow> keywords;
+                    const std::string readError = _catalog.listKeywords(&keywords);
+                    if (!readError.empty()) {
+                        return readError;
+                    }
+                }
+                return "never interrupted";
+            }
+            return _catalog.setTitle({ id("a.jpg") }, "Again");
+        });
+        done = true;
+    });
+    for (int i = 0; i < 2000 && attempts.load() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    std::vector<std::string> refusals;
+    for (int i = 0; i < 10000 && !done.load(); ++i) {
+        const std::string rated = _catalog.setRating(PhotoCatalog::ItemKind::eImage, { id("c.jpg") }, i % 5);
+        if (!rated.empty()) {
+            refusals.push_back(rated);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    giveUp = true;
+    worker.join();
+    EXPECT_TRUE(refusals.empty()) << refusals.front();
+    EXPECT_EQ("", error);
+    EXPECT_EQ(2, attempts.load());
+    PhotoCatalog::MetadataFields fields;
+    bool found = false;
+    ASSERT_EQ("", _catalog.metadataOf(PhotoCatalog::ItemKind::eImage, id("a.jpg"), &fields, &found));
+    EXPECT_EQ("Again", fields.title);
+}
+
 TEST_F(PhotoCollectionTest, CollectionsAreRefusedWhileAnImportHoldsTheCatalog)
 {
     std::int64_t manual = 0;

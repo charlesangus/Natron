@@ -228,7 +228,9 @@ struct PhotoMetadataPane::Implementation {
     }
 
     PhotoMetadataPane* pane;
+    std::shared_ptr<PhotoCatalog> owner;
     PhotoCatalog* catalog = nullptr;
+    int catalogGeneration = 0;
     std::uint64_t subscription = 0;
 
     std::vector<std::int64_t> imageIds;
@@ -249,6 +251,9 @@ struct PhotoMetadataPane::Implementation {
     bool queued = false;
     bool updating = false;
     bool captionDirty = false;
+    bool locked = false;
+    int pendingWrites = 0;
+    std::vector<std::function<void()>> afterWrites;
 
     QLabel* camera = nullptr;
     QLabel* lens = nullptr;
@@ -268,7 +273,7 @@ struct PhotoMetadataPane::Implementation {
     QLabel* addInfoRow(QFormLayout* form, const QString& name, const QString& objectName);
     QComboBox* addChoice(QFormLayout* form, const QString& name, const QString& objectName, const QStringList& items);
 
-    bool editable() const { return catalog && loadedGeneration == generation; }
+    bool editable() const { return catalog && !locked && loadedGeneration == generation; }
     void subscribe(PhotoCatalog* next);
     void reload();
     void stop();
@@ -281,7 +286,9 @@ struct PhotoMetadataPane::Implementation {
     void publishChoices();
 
     bool succeeded(const std::string& error);
-    void write(const std::function<std::string()>& edit, const std::function<void()>& done);
+    void publishLoading();
+    bool refuseWhileLocked();
+    void write(const std::function<std::string(PhotoCatalog&)>& edit, const std::function<void()>& done);
     void commitPending();
     void commitTitle();
     void commitCaption();
@@ -290,6 +297,7 @@ struct PhotoMetadataPane::Implementation {
     void toggleKeyword(const QString& path, bool checked);
     void moveKeyword(const QString& path, const QString& parentPath);
     void showTreeMenu(const QPoint& pos);
+    void confirmDelete(const QString& path, int used);
 };
 
 const char*
@@ -322,6 +330,8 @@ PhotoMetadataPane::PhotoMetadataPane(QWidget* parent)
 PhotoMetadataPane::~PhotoMetadataPane()
 {
     setCatalog(nullptr);
+    // Queued edits hold the catalogs they write and report back to this pane.
+    _imp->writer->waitForDone();
     // The children outlive _imp while QWidget deletes them, and a focused editor still reports
     // losing focus then.
     _imp->caption->removeEventFilter(this);
@@ -429,6 +439,7 @@ PhotoMetadataPane::Implementation::buildUi()
         }
         captionDirty = true;
         captionTimer->start();
+        publishLoading();
     });
     QObject::connect(entry, &QLineEdit::returnPressed, pane, [this]() { addFromEntry(); });
     QObject::connect(tree, &PhotoKeywordTree::keywordToggled, pane, [this](const QString& path, bool checked) { toggleKeyword(path, checked); });
@@ -437,8 +448,9 @@ PhotoMetadataPane::Implementation::buildUi()
 }
 
 void
-PhotoMetadataPane::setCatalog(PhotoCatalog* catalog)
+PhotoMetadataPane::setCatalog(const std::shared_ptr<PhotoCatalog>& owner)
 {
+    PhotoCatalog* catalog = owner.get();
     if (catalog == _imp->catalog) {
         return;
     }
@@ -446,9 +458,10 @@ PhotoMetadataPane::setCatalog(PhotoCatalog* catalog)
         _imp->commitPending();
     }
     _imp->stop();
-    _imp->writer->waitForDone();
     _imp->subscribe(catalog);
+    _imp->owner = owner;
     _imp->catalog = catalog;
+    ++_imp->catalogGeneration;
     _imp->imageIds.clear();
     _imp->takeIds.clear();
     _imp->images.clear();
@@ -490,7 +503,31 @@ PhotoMetadataPane::refresh()
 bool
 PhotoMetadataPane::isReading() const
 {
-    return _imp->watcher != nullptr || _imp->reloadTimer->isActive();
+    return _imp->watcher != nullptr || _imp->reloadTimer->isActive() || _imp->captionTimer->isActive() || _imp->pendingWrites > 0;
+}
+
+void
+PhotoMetadataPane::whenWritten(const std::function<void()>& next)
+{
+    _imp->commitPending();
+    if (_imp->pendingWrites == 0) {
+        next();
+        return;
+    }
+    _imp->afterWrites.push_back(next);
+}
+
+void
+PhotoMetadataPane::setLocked(bool locked)
+{
+    if (locked == _imp->locked) {
+        return;
+    }
+    if (locked) {
+        _imp->commitPending();
+    }
+    _imp->locked = locked;
+    _imp->applyEditable();
 }
 
 bool
@@ -564,7 +601,7 @@ PhotoMetadataPane::Implementation::stop()
         watcher->deleteLater();
         watcher = nullptr;
     }
-    pane->setProperty("natronPhotoMetadataLoading", false);
+    publishLoading();
 }
 
 void
@@ -592,11 +629,11 @@ PhotoMetadataPane::Implementation::finish(QFutureWatcher<PaneDataPtr>* finished)
         images.clear();
         clearShown();
         applyEditable();
-        pane->setProperty("natronPhotoMetadataLoading", false);
+        publishLoading();
         return;
     }
     apply(*data);
-    pane->setProperty("natronPhotoMetadataLoading", reloadTimer->isActive());
+    publishLoading();
 }
 
 void
@@ -769,19 +806,58 @@ PhotoMetadataPane::Implementation::succeeded(const std::string& error)
 }
 
 void
-PhotoMetadataPane::Implementation::write(const std::function<std::string()>& edit, const std::function<void()>& done)
+PhotoMetadataPane::Implementation::publishLoading()
 {
-    PhotoMetadataPane* target = pane;
-    writer->start([this, target, edit, done]() {
-        const std::string error = edit();
-        auto report = [this, error, done]() {
+    pane->setProperty("natronPhotoMetadataLoading", pane->isReading());
+}
+
+bool
+PhotoMetadataPane::Implementation::refuseWhileLocked()
+{
+    if (!locked) {
+        return false;
+    }
+    Q_EMIT pane->editFailed(QString::fromUtf8(PhotoCatalog::busyError()));
+    reloadTimer->start(kReloadDebounceMs);
+    return true;
+}
+
+void
+PhotoMetadataPane::Implementation::write(const std::function<std::string(PhotoCatalog&)>& edit, const std::function<void()>& done)
+{
+    if (!owner) {
+        return;
+    }
+    PhotoMetadataPane* receiver = pane;
+    std::shared_ptr<PhotoCatalog> target = owner;
+    const int written = catalogGeneration;
+    ++pendingWrites;
+    publishLoading();
+    writer->start([this, receiver, target, written, edit, done]() {
+        PhotoCatalog& into = *target;
+        const std::string error = into.runQueuedWrite([&into, &edit]() { return edit(into); });
+        auto report = [this, error, done, written]() {
+            const bool current = written == catalogGeneration;
             if (!succeeded(error)) {
-                reloadTimer->start(kReloadDebounceMs);
-            } else if (done) {
+                if (current) {
+                    reloadTimer->start(kReloadDebounceMs);
+                }
+            } else if (done && current) {
+                // Before the count drops, so work waiting in whenWritten() also waits for any
+                // edit done() queues.
                 done();
             }
+            --pendingWrites;
+            publishLoading();
+            if (pendingWrites == 0 && !afterWrites.empty()) {
+                std::vector<std::function<void()>> ready;
+                ready.swap(afterWrites);
+                for (const std::function<void()>& next : ready) {
+                    next();
+                }
+            }
         };
-        QMetaObject::invokeMethod(target, report, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(receiver, report, Qt::QueuedConnection);
     });
 }
 
@@ -806,17 +882,17 @@ PhotoMetadataPane::Implementation::commitTitle()
     if (!editable() || images.empty()) {
         return;
     }
-    PhotoCatalog* target = catalog;
     const std::vector<std::int64_t> ids = images;
     const std::string text = title->text().trimmed().toStdString();
     title->setPlaceholderText(QString());
-    write([target, ids, text]() { return target->setTitle(ids, text); }, nullptr);
+    write([ids, text](PhotoCatalog& target) { return target.setTitle(ids, text); }, nullptr);
 }
 
 void
 PhotoMetadataPane::Implementation::commitCaption()
 {
     captionTimer->stop();
+    publishLoading();
     if (updating || !captionDirty) {
         return;
     }
@@ -824,11 +900,10 @@ PhotoMetadataPane::Implementation::commitCaption()
     if (!editable() || images.empty()) {
         return;
     }
-    PhotoCatalog* target = catalog;
     const std::vector<std::int64_t> ids = images;
     const std::string text = caption->toPlainText().toStdString();
     caption->setPlaceholderText(QString());
-    write([target, ids, text]() { return target->setCaption(ids, text); }, nullptr);
+    write([ids, text](PhotoCatalog& target) { return target.setCaption(ids, text); }, nullptr);
 }
 
 void
@@ -871,11 +946,10 @@ PhotoMetadataPane::Implementation::addFromEntry()
     if (paths.empty()) {
         return;
     }
-    PhotoCatalog* target = catalog;
     const std::vector<std::int64_t> imagesNow = imageIds;
     const std::vector<std::int64_t> takesNow = takeIds;
     const QString submitted = entry->text();
-    write([target, imagesNow, takesNow, paths]() { return target->addKeywords(imagesNow, takesNow, paths); },
+    write([imagesNow, takesNow, paths](PhotoCatalog& target) { return target.addKeywords(imagesNow, takesNow, paths); },
           [this, submitted]() {
               if (entry->text() == submitted) {
                   entry->clear();
@@ -886,16 +960,18 @@ PhotoMetadataPane::Implementation::addFromEntry()
 void
 PhotoMetadataPane::Implementation::toggleKeyword(const QString& path, bool checked)
 {
+    if (refuseWhileLocked()) {
+        return;
+    }
     if (!editable() || images.empty()) {
         reloadTimer->start(kReloadDebounceMs);
         return;
     }
-    PhotoCatalog* target = catalog;
     const std::vector<std::int64_t> imagesNow = imageIds;
     const std::vector<std::int64_t> takesNow = takeIds;
     const std::vector<std::string> paths { path.toStdString() };
-    write([target, imagesNow, takesNow, paths, checked]() {
-        return checked ? target->addKeywords(imagesNow, takesNow, paths) : target->removeKeywords(imagesNow, takesNow, paths);
+    write([imagesNow, takesNow, paths, checked](PhotoCatalog& target) {
+        return checked ? target.addKeywords(imagesNow, takesNow, paths) : target.removeKeywords(imagesNow, takesNow, paths);
     },
           nullptr);
 }
@@ -903,15 +979,34 @@ PhotoMetadataPane::Implementation::toggleKeyword(const QString& path, bool check
 void
 PhotoMetadataPane::Implementation::moveKeyword(const QString& path, const QString& parentPath)
 {
-    if (catalog) {
-        succeeded(catalog->moveKeyword(path.toStdString(), parentPath.toStdString()));
+    if (!catalog || refuseWhileLocked()) {
+        return;
     }
+    const std::string from = path.toStdString();
+    const std::string to = parentPath.toStdString();
+    write([from, to](PhotoCatalog& target) { return target.moveKeyword(from, to); }, nullptr);
+}
+
+void
+PhotoMetadataPane::Implementation::confirmDelete(const QString& path, int used)
+{
+    if (used > 0) {
+        const QMessageBox::StandardButton answer = QMessageBox::question(
+            pane, tr("Delete Keyword"),
+            tr("%1 and the keywords inside it are on %n image(s). Delete them and remove them from those images?", nullptr, used).arg(path),
+            QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Yes) {
+            return;
+        }
+    }
+    const std::string doomed = path.toStdString();
+    write([doomed](PhotoCatalog& target) { return target.deleteKeyword(doomed); }, nullptr);
 }
 
 void
 PhotoMetadataPane::Implementation::showTreeMenu(const QPoint& pos)
 {
-    if (!catalog) {
+    if (!catalog || refuseWhileLocked()) {
         return;
     }
     const QString path = tree->pathAt(pos);
@@ -921,7 +1016,8 @@ PhotoMetadataPane::Implementation::showTreeMenu(const QPoint& pos)
         bool ok = false;
         const QString name = QInputDialog::getText(pane, tr("New Keyword"), tr("Name (\"|\" separates levels):"), QLineEdit::Normal, QString(), &ok).trimmed();
         if (ok && !name.isEmpty()) {
-            succeeded(catalog->createKeyword((path.isEmpty() ? name : path + QLatin1Char('|') + name).toStdString()));
+            const std::string created = (path.isEmpty() ? name : path + QLatin1Char('|') + name).toStdString();
+            write([created](PhotoCatalog& target) { return target.createKeyword(created); }, nullptr);
         }
     });
     if (!path.isEmpty()) {
@@ -930,7 +1026,9 @@ PhotoMetadataPane::Implementation::showTreeMenu(const QPoint& pos)
             bool ok = false;
             const QString next = QInputDialog::getText(pane, tr("Rename Keyword"), tr("New name for %1:").arg(path), QLineEdit::Normal, name, &ok).trimmed();
             if (ok && !next.isEmpty() && next != name) {
-                succeeded(catalog->renameKeyword(path.toStdString(), next.toStdString()));
+                const std::string from = path.toStdString();
+                const std::string to = next.toStdString();
+                write([from, to](PhotoCatalog& target) { return target.renameKeyword(from, to); }, nullptr);
             }
         });
         menu.addAction(tr("Merge Into..."), pane, [this, path]() {
@@ -948,7 +1046,9 @@ PhotoMetadataPane::Implementation::showTreeMenu(const QPoint& pos)
                                                        tr("Merge %1 into the keyword below; its images and children move there:").arg(path),
                                                        targets, 0, false, &ok);
             if (ok && !into.isEmpty()) {
-                succeeded(catalog->mergeKeyword(path.toStdString(), into.toStdString()));
+                const std::string from = path.toStdString();
+                const std::string to = into.toStdString();
+                write([from, to](PhotoCatalog& target) { return target.mergeKeyword(from, to); }, nullptr);
             }
         });
         if (!pathParent(path).isEmpty()) {
@@ -956,20 +1056,11 @@ PhotoMetadataPane::Implementation::showTreeMenu(const QPoint& pos)
         }
         menu.addSeparator();
         menu.addAction(tr("Delete"), pane, [this, path]() {
-            int used = 0;
-            if (!succeeded(catalog->imageCountUnderKeyword(path.toStdString(), &used))) {
-                return;
-            }
-            if (used > 0) {
-                const QMessageBox::StandardButton answer = QMessageBox::question(
-                    pane, tr("Delete Keyword"),
-                    tr("%1 and the keywords inside it are on %n image(s). Delete them and remove them from those images?", nullptr, used).arg(path),
-                    QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
-                if (answer != QMessageBox::Yes) {
-                    return;
-                }
-            }
-            succeeded(catalog->deleteKeyword(path.toStdString()));
+            // Counted in the queue, so keywords still being added are part of the count.
+            std::shared_ptr<int> used = std::make_shared<int>(0);
+            const std::string counted = path.toStdString();
+            write([counted, used](PhotoCatalog& target) { return target.imageCountUnderKeyword(counted, used.get()); },
+                  [this, path, used]() { confirmDelete(path, *used); });
         });
     }
     menu.exec(tree->viewport()->mapToGlobal(pos));

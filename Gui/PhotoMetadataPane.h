@@ -23,6 +23,7 @@
 #include "Global/Macros.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -41,15 +42,18 @@ class PhotoCatalog;
  *
  * Edits go to the catalog through its setters and never to a sidecar. Rating, pick and label of
  * a selected take are the take's own; title, caption and keywords of a take are its image's.
- * Title, caption and keyword edits, which touch every image of the selection, run in order on a
- * worker thread; a failure is reported through editFailed and the pane reads again.
+ * Rating, pick and label are set on the GUI thread, in step with the Library's cull keys. Title,
+ * caption, keyword and keyword tree edits, which can touch every image of the selection, are
+ * queued in order on one worker thread through PhotoCatalog::runQueuedWrite, so they wait for
+ * the catalog instead of being refused and give way to any GUI-thread call. A failure is
+ * reported through editFailed and the pane reads again.
  *
  * What the pane shows is read on a worker thread under PhotoCatalog::PreemptibleReads, so a
  * large selection never stalls the GUI thread; a newer selection or a catalog change cancels a
  * running read and starts another. Until a read for the selection lands, the fields are
  * read-only; a failed read clears them and leaves them so.
  *
- * Scripts read natronPhotoMetadataItems (tiles selected), natronPhotoMetadataLoading,
+ * Scripts read natronPhotoMetadataItems (tiles selected), natronPhotoMetadataLoading (isReading()),
  * natronPhotoMetadataTitle, natronPhotoMetadataCaption, natronPhotoMetadataRating,
  * natronPhotoMetadataPick, natronPhotoMetadataLabel (each its text, or "<mixed>"),
  * natronPhotoMetadataExif ("<field>: <value>" per summary line) and natronPhotoKeywordTree
@@ -66,9 +70,10 @@ public:
     explicit PhotoMetadataPane(QWidget* parent = nullptr);
     ~PhotoMetadataPane() override;
 
-    /// Switches to another catalog or none, cancelling and waiting for a running read and
-    /// waiting for pending edits. The catalog must outlive the pane or be detached first.
-    void setCatalog(PhotoCatalog* catalog);
+    /// Switches to another catalog or none, cancelling and waiting for a running read. Edits
+    /// still queued for the previous catalog land in it without holding up the GUI thread; they
+    /// keep it alive until then.
+    void setCatalog(const std::shared_ptr<PhotoCatalog>& catalog);
 
     /// The tiles to show and edit; a read follows shortly after.
     void setSelection(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds);
@@ -76,8 +81,17 @@ public:
     /// Reads the selection again, as after an edit made elsewhere.
     void refresh();
 
-    /// A read for the current selection is running or queued.
+    /// A read for the current selection is running or queued, typed caption text is waiting to
+    /// be saved, or an edit is queued or being written.
     bool isReading() const;
+
+    /// Saves typed text not yet saved, then runs next on the GUI thread once every edit queued so
+    /// far has landed: at once when none is pending. Dropped if the pane goes away first.
+    void whenWritten(const std::function<void()>& next);
+
+    /// While locked (a Library job runs), typed text is saved first and the fields are read-only;
+    /// an edit tried then is reported through editFailed as the busy error.
+    void setLocked(bool locked);
 
 Q_SIGNALS:
     /// An edit or a read failed with error (PhotoCatalog's message).

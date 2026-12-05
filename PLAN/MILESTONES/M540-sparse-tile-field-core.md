@@ -33,7 +33,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - approach: Hash map from tile coordinate to slot plus dense slot-ordered arrays per field; MAC velocity as three face-centred components on the velocity voxel size; neighbour slot table (−1 for inactive) rebuilt on topology change; trilinear and monotone cubic samplers that cross tile borders through the neighbour table; `forEachTile` over the engine thread pool. Bundled gtest is old: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: `SparseTileField_Test`: a linear ramp sampled anywhere, across tile borders, returns the exact ramp value (trilinear) and within 1e-5 (cubic); removing a tile makes its samples the background; results are identical at 1 and 8 threads.
   - size: L
-- [ ] M540.P1.T2 — VDB conversion
+- [x] M540.P1.T2 — VDB conversion
   - files: `Engine/Geo/Sparse/SparseTileVDB.{h,cpp}`, `Tests/Native/SparseTileVDB_Test.cpp`
   - approach: `FloatGrid`/`Vec3fGrid` leaves copy straight into slots when the grid transform matches the field's; otherwise resample with `openvdb::tools::resampleToMatch` first. Output builds one grid per named field, staggered velocity written as a `Vec3fGrid` with the staggered class set, and returns VDB primitives (M417 - VDB Volume Primitive).
   - verify: `SparseTileVDB_Test`: a sphere fog grid round-trips with an identical content hash; a grid at double the voxel size lands within interpolation tolerance; velocity round-trips with its grid class.
@@ -41,7 +41,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 540.2: Active region
 
-- [ ] M540.P2.T1 — Active-region rebuild with the resizing rules
+- [x] M540.P2.T1 — Active-region rebuild with the resizing rules
   - files: `Engine/Geo/Sparse/SparseTileResize.{h,cpp}`, `Tests/Native/SparseTileResize_Test.cpp`
   - approach: From reference fields above a threshold, add padding (fixed, or expanded by velocity between min and max padding at the expansion and tangential rates), optionally round to full tiles, clip to the maximum size box (size, center), add extra fields' tiles; Dense mode activates every tile in the box. New tiles get backgrounds, extrapolated velocity (fast-sweep from active neighbours) and the falloff/blendwidth blend toward the background velocity.
   - verify: `SparseTileResize_Test`: a moving blob's active set follows it frame to frame and never exceeds the size box; expand-by-velocity grows padding ahead of motion only; extrapolated velocity in a new tile equals its neighbour's within blend tolerance.
@@ -49,7 +49,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 540.3: GPU mirror
 
-- [ ] M540.P3.T1 — Device-side tile field, sampling module and compaction
+- [x] M540.P3.T1 — Device-side tile field, sampling module and compaction
   - files: `Engine/Geo/Sparse/SparseTileFieldGpu.{h,cpp}`, `Engine/Gpu/Kernels/sparse_tiles.slang`, `Engine/Gpu/Kernels/sparse_tiles.cmake`, `Engine/Gpu/Kernels/scan_compact.slang`, `Engine/Gpu/Kernels/scan_compact.cmake`, `Tests/Gpu/SparseTileFieldGpu_Test.cpp`
   - approach: Upload slot arrays, the sorted tile-coordinate table and neighbour table into `GpuBufferPool` buffers; a Slang module with the same samplers as the CPU; a work-efficient scan and compaction kernel for activation flags (none exists under `Engine/Gpu/`); kernels registered through `slang_add_kernel` as `Kernels/blur.cmake` does and recorded via `GpuRecordContext`.
   - verify: `SparseTileFieldGpu_Test` on lavapipe: sampling a random field at random points matches the CPU within 1e-5 relative; compaction of a random flag array matches a CPU reference exactly.
@@ -61,3 +61,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 - 2026-12-04 — P1.T1 done at 07a252d7fe. Slots follow sorted tile-coordinate order and every topology change re-sorts (`previousSlots()` maps new→old); the neighbour table has 27 entries per slot (index 13 is the tile itself); vector fields are interleaved xyz so a Vec3f leaf copies as one memcpy; the velocity lattice (voxel size × Velocity Voxel Scale) is derived from the scalar tiles, with staggered components on each voxel's lower face.
 - 2026-12-04 — Open for M541 - Pyro Advection And Pressure: the upper face of the last active cell on the +x/+y/+z side lies in an inactive velocity tile and reads the background; growing the velocity tile set one voxel on the positive side is the pressure solve's call.
+- 2026-12-04 — All tasks done at 9df0d35d63; gate g4 green (run 47471427375), full ctest incl. SparseTileField, SparseTileVDBTest, SparseTileResize and SparseTileFieldGpu (lavapipe). Bounds controls follow the reference semantics: Blendwidth multiplies Padding, Falloff is a minimum exponential blend rate, Max Padding clamps Padding.

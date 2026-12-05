@@ -9,7 +9,10 @@ The output holds only points. The input's polygons are not passed on.
 ## Inputs
 
 - **Source** is the geometry to source from.
-- **Rest** is optional. With **Volume Scatter**, points are placed on the rest geometry, which must have the layout of the source, and are carried to the deformed source by the movement of the rest points around them. Its **Deform Radius**, **Minimum Points** and **Maximum Points** controls then show.
+- **Rest** is optional. It must have the layout of the source, and the points are spread over the rest geometry, then carried to the deformed source:
+  - With **Surface Scatter**, points are spread by the area of the rest polygons and keep their place on each polygon of the source.
+  - With **Volume Scatter**, points fill the inside of the rest geometry and move with the rest points around them. Its **Deform Radius**, **Minimum Points** and **Maximum Points** controls then show.
+  Keep Input does not use it.
 
 ## Parameters
 
@@ -54,7 +57,7 @@ The output holds only points. The input's polygons are not passed on.
 - **Vector Attribute** makes a custom attribute a vector of three values; off makes it a single value. It shows only for Custom.
 - **Name** is the name of the custom attribute. It shows only for Custom.
 - **Default Value** is the value new points start with, for a single-value attribute. Not used for an attribute the points already have. 1 by default.
-- **Default Vector Value** is the same for a vector attribute. 1, 1, 1 by default.
+- **Default Vector** is the same for a vector attribute. 1, 1, 1 by default.
 - **Scale** multiplies the exported values of the attribute. 1 by default.
 
 ## Warnings

@@ -50,6 +50,7 @@ namespace {
 // The Gaussian is exp(-k s^2) over the unit radius s, shifted and rescaled to reach 0 at s = 1.
 constexpr double kGaussianFalloff = 4.;
 constexpr std::size_t kLeafBatch = 4096;
+constexpr std::size_t kRowBatch = 16384;
 
 typedef openvdb::FloatTree::LeafNodeType FloatLeaf;
 typedef openvdb::Vec3fTree::LeafNodeType VecLeaf;
@@ -236,6 +237,83 @@ setNearestOnly(Sample& s)
     s.nearestOnly = true;
     s.lo = openvdb::Coord(int(std::lround(s.q[0])), int(std::lround(s.q[1])), int(std::lround(s.q[2])));
     s.hi = s.lo;
+}
+
+/**
+ * The sum of profileAt() over the Box or Gaussian footprint of @p s, in time proportional to its
+ * area rather than its volume: the voxels of one z column inside the sphere form one run, found
+ * with the same test profileAt() makes, and the Gaussian's exponential factors per axis, so a
+ * run's sum comes from prefix sums along z.
+ **/
+double
+footprintTotal(const Sample& s,
+               PyroRasterizeFilterEnum filter)
+{
+    if ((s.lo.x() > s.hi.x()) || (s.lo.y() > s.hi.y()) || (s.lo.z() > s.hi.z())) {
+        return 0.;
+    }
+    const double r2 = s.radius * s.radius;
+    const bool gaussian = filter == ePyroRasterizeFilterGaussian;
+    const auto axisFactors = [&](int lo, int hi, double q) {
+        std::vector<double> f(std::size_t(hi - lo + 1), 1.);
+        if (gaussian) {
+            for (int i = lo; i <= hi; ++i) {
+                const double d = double(i) - q;
+                f[std::size_t(i - lo)] = std::exp(-kGaussianFalloff * d * d / r2);
+            }
+        }
+
+        return f;
+    };
+    const std::vector<double> fx = axisFactors(s.lo.x(), s.hi.x(), s.q[0]);
+    const std::vector<double> fy = axisFactors(s.lo.y(), s.hi.y(), s.q[1]);
+    const std::vector<double> fz = axisFactors(s.lo.z(), s.hi.z(), s.q[2]);
+    std::vector<double> prefix(fz.size() + 1, 0.);
+    for (std::size_t i = 0; i < fz.size(); ++i) {
+        prefix[i + 1] = prefix[i] + fz[i];
+    }
+    const int nearestZ = std::min(s.hi.z(), std::max(s.lo.z(), int(std::lround(s.q[2]))));
+    const double tail = std::exp(-kGaussianFalloff);
+    double total = 0.;
+    for (int x = s.lo.x(); x <= s.hi.x(); ++x) {
+        const double dx = double(x) - s.q[0];
+        for (int y = s.lo.y(); y <= s.hi.y(); ++y) {
+            const double dy = double(y) - s.q[1];
+            const double dxy2 = dx * dx + dy * dy;
+            const auto inside = [&](int z) {
+                const double dz = double(z) - s.q[2];
+
+                return (dxy2 + dz * dz) / r2 < 1.;
+            };
+            if (!inside(nearestZ)) {
+                continue;
+            }
+            const double half = std::sqrt(std::max(0., r2 - dxy2));
+            int z0 = std::min(nearestZ, std::max(s.lo.z(), int(std::ceil(s.q[2] - half))));
+            int z1 = std::max(nearestZ, std::min(s.hi.z(), floorToInt(s.q[2] + half)));
+            while (z0 > s.lo.z() && inside(z0 - 1)) {
+                --z0;
+            }
+            while (z0 < nearestZ && !inside(z0)) {
+                ++z0;
+            }
+            while (z1 < s.hi.z() && inside(z1 + 1)) {
+                ++z1;
+            }
+            while (z1 > nearestZ && !inside(z1)) {
+                --z1;
+            }
+            const double count = double(z1 - z0 + 1);
+            if (!gaussian) {
+                total += count;
+                continue;
+            }
+            const double run = prefix[std::size_t(z1 - s.lo.z() + 1)] - prefix[std::size_t(z0 - s.lo.z())];
+            total += (fx[std::size_t(x - s.lo.x())] * fy[std::size_t(y - s.lo.y())] * run - tail * count) / (1. - tail);
+        }
+    }
+
+    return total;
 }
 
 int
@@ -591,8 +669,9 @@ pyroRasterize(const GeoDetail& source,
         }
         for (Volume& v : volumes) {
             const GeoAttribute& a = *v.attribute;
+            const double scale = v.name == params.coverageAttribute ? params.coverageScale : 1.;
             for (int k = 0; k < v.components; ++k) {
-                v.values[r * std::size_t(v.components) + std::size_t(k)] = float(numericComponent(a, offset, k));
+                v.values[r * std::size_t(v.components) + std::size_t(k)] = float(numericComponent(a, offset, k) * scale);
             }
             if (sourceAttr) {
                 v.uses[r] = geoNameMatchesPattern(sourceValue, v.name) ? 1 : 0;
@@ -609,7 +688,7 @@ pyroRasterize(const GeoDetail& source,
     const double t1 = params.shutter * (params.shutterOffset + 1.) * 0.5 / fps;
     const PyroRasterizeFilterEnum filter = params.filter;
     std::vector<Sample> samples(rowCount * std::size_t(blurSamples));
-    geoParallelFor(rowCount, [&](std::size_t r) {
+    const auto prepare = [&](std::size_t r) {
         const GeoOffset point = rows[r];
         const std::array<double, 3> p = source.pointPosition(point);
         const double radius = std::abs((pscale ? numericComponent(*pscale, std::size_t(point), 0) : 1.) * params.particleScale);
@@ -638,23 +717,19 @@ pyroRasterize(const GeoDetail& source,
                 continue;
             }
             setFootprint(s, filter);
-            double total = 0.;
-            for (int x = s.lo.x(); x <= s.hi.x(); ++x) {
-                for (int y = s.lo.y(); y <= s.hi.y(); ++y) {
-                    for (int z = s.lo.z(); z <= s.hi.z(); ++z) {
-                        total += profileAt(s, filter, openvdb::Coord(x, y, z));
-                    }
-                }
-            }
+            double total = footprintTotal(s, filter);
             if (!(total > 0.)) {
                 setNearestOnly(s);
                 total = 1.;
             }
             s.scale = share * pyroRasterizeFilterVolume(filter, radius) / (h * h * h * total);
         }
-    });
-    if (stopped(aborted, error)) {
-        return false;
+    };
+    for (std::size_t first = 0; first < rowCount; first += kRowBatch) {
+        geoParallelFor(std::min(kRowBatch, rowCount - first), [&](std::size_t i) { prepare(first + i); });
+        if (stopped(aborted, error)) {
+            return false;
+        }
     }
 
     std::vector<std::size_t> live;

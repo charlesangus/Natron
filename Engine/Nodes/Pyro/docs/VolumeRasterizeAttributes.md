@@ -18,7 +18,7 @@ The output holds only the VDB primitives. A `v` attribute becomes a velocity gri
 - **Source Attribute** is a string point attribute whose value, read as a name pattern, lists the volumes the point feeds. Without such an attribute every point feeds every volume. `name` by default.
 - **Visible Volumes** are the float volumes the viewer draws as fog, by name pattern. The others are still output, but not drawn. `density` by default.
 
-## Filtering
+## Filter
 
 - **Filter** is the shape each point is splatted with:
   - **Box** is a sphere of even weight.
@@ -29,7 +29,7 @@ The output holds only the VDB primitives. A `v` attribute becomes a velocity gri
 - **Particle Scale** multiplies `pscale`, or 1 for points without one, to give each point's radius in world units. 1 by default.
 - **Minimum Filter Size** is the smallest radius, in voxels, a Box or Gaussian point is splatted with. Smaller points are spread over a sphere this size, keeping their total, so they do not alias or vanish between voxels. 1 by default.
 
-## Motion Blur
+## Velocity Blur
 
 - **Velocity Blur** smears each point with `v`, in units per second, over the shutter interval. Points without `v` are not blurred. Off by default.
 - **Shutter** is how long the shutter is open, in frames. 0.5 by default.
@@ -41,7 +41,7 @@ Shutter, Shutter Offset and Blur Samples are available only with Velocity Blur o
 ## Coverage
 
 - **Coverage Attribute** is the point attribute that weighs each point in the averages, its first component; points without it weigh 1. Its own volume is always accumulated. `density` by default.
-- **Coverage Scale** multiplies each point's coverage. 1 by default.
+- **Coverage Scale** multiplies each point's coverage, and so the values of the coverage attribute's own volume. 1 by default.
 - **Normalize By Clamped Coverage** makes Covered Average the method of the volumes no rule names, so they fade out where the points thin out. Off by default.
 - **Attribute Rules** is the number of rules that pick the method of the volumes they name, each with its own group of controls, **Rule 1**, **Rule 2** and so on. A volume takes the method of the first rule that names it; volumes no rule names are Weighted Average, or Covered Average with Normalize By Clamped Coverage on. The coverage volume is always Accumulated. 0 by default.
   - **Rule Attributes** are the volumes the rule applies to: space-separated name globs, with `^` in front of one to leave out what it matches.

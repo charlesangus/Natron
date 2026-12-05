@@ -29,6 +29,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
+#include <memory>
 #include <span>
 #include <string>
 #include <utility>
@@ -36,8 +38,18 @@
 
 #include <gtest/gtest.h>
 
+#include <QString>
+#include <QTemporaryDir>
+
+#include "BaseTest.h"
+
+#include "Engine/AppInstance.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/NativeKnobRepeat.h"
 #include "Engine/Nodes/Pyro/PyroSourceNode.h"
+#include "Engine/Project.h"
 
 NATRON_NAMESPACE_USING
 
@@ -432,6 +444,22 @@ TEST(PyroSourceNode, MismatchedRestGeometryIsAnError)
     EXPECT_FALSE(error.empty());
 }
 
+TEST(PyroSourceNode, AbortStopsTheScatter)
+{
+    const GeoDetail source = plane(2, 1.);
+    for (PyroSourceModeEnum mode : { ePyroSourceModeSurfaceScatter, ePyroSourceModeVolumeScatter }) {
+        PyroSourceParams params;
+        params.mode = mode;
+        params.particleSeparation = 0.05;
+        GeoDetailBuilder out;
+        std::string error;
+        EXPECT_FALSE(pyroSourceGeometry(source, &source, params, out, nullptr, &error, []() {
+            return true;
+        }));
+        EXPECT_EQ("aborted", error);
+    }
+}
+
 TEST(PyroSourceNode, GroupLimitsTheSourcedPrimitives)
 {
     PyroSourceParams params;
@@ -443,4 +471,85 @@ TEST(PyroSourceNode, GroupLimitsTheSourcedPrimitives)
     for (const std::array<double, 3>& p : positions(result)) {
         EXPECT_LE(p[1], 0.5 + 1e-6);
     }
+}
+
+namespace {
+class PyroSourceInitializeTest
+    : public BaseTest {
+protected:
+    template <typename KNOB_TYPE>
+    static std::shared_ptr<KNOB_TYPE> knob(const NodePtr& node,
+                                           const std::string& name)
+    {
+        return std::dynamic_pointer_cast<KNOB_TYPE>(node->getKnobByName(name));
+    }
+
+    template <typename KNOB_TYPE>
+    static std::shared_ptr<KNOB_TYPE> entryKnob(const NodePtr& node,
+                                                const std::string& stem,
+                                                int block)
+    {
+        return knob<KNOB_TYPE>(node, NativeKnobRepeat::knobName(stem, block));
+    }
+
+    static std::string entryName(const NodePtr& node,
+                                 int block)
+    {
+        const KnobStringPtr name = entryKnob<KnobString>(node, kPyroSourceEntryName, block);
+
+        return name ? name->getValue() : std::string();
+    }
+};
+} // anonymous namespace
+
+TEST_F(PyroSourceInitializeTest, ScriptEditAppliesThePresetAndLoadKeepsTheEditedList)
+{
+    NodePtr node = createNode(QString::fromUtf8(PLUGINID_NATRON_PYROSOURCE));
+    ASSERT_TRUE(node != nullptr);
+    const KnobChoicePtr initialize = knob<KnobChoice>(node, kPyroSourceParamInitialize);
+    const KnobIntPtr count = knob<KnobInt>(node, kPyroSourceParamAttributes);
+    ASSERT_TRUE(initialize != nullptr);
+    ASSERT_TRUE(count != nullptr);
+
+    initialize->setValue(int(ePyroSourceInitializeFire));
+    ASSERT_EQ(2, count->getValue());
+    EXPECT_EQ("flame", entryName(node, 1));
+    EXPECT_EQ("temperature", entryName(node, 2));
+
+    count->setValue(3);
+    const KnobStringPtr thirdName = entryKnob<KnobString>(node, kPyroSourceEntryName, 3);
+    ASSERT_TRUE(thirdName != nullptr);
+    thirdName->setValue(std::string("heat"));
+    const KnobDoublePtr secondScale = entryKnob<KnobDouble>(node, kPyroSourceEntryScale, 2);
+    ASSERT_TRUE(secondScale != nullptr);
+    secondScale->setValue(2.5);
+    const std::string scriptName = node->getScriptName();
+
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const QString dirPath = tmp.path() + QLatin1Char('/');
+    QString saved;
+    ProjectPtr project = getApp()->getProject();
+    ASSERT_TRUE(project->saveProject(dirPath, QString::fromUtf8("pyrosource.ntp"), &saved));
+    project->reset(false, true);
+    ASSERT_TRUE(project->loadProject(dirPath, QString::fromUtf8("pyrosource.ntp")));
+
+    const NodePtr loaded = project->getNodeByName(scriptName);
+    ASSERT_TRUE(loaded != nullptr);
+    const KnobChoicePtr loadedInitialize = knob<KnobChoice>(loaded, kPyroSourceParamInitialize);
+    const KnobIntPtr loadedCount = knob<KnobInt>(loaded, kPyroSourceParamAttributes);
+    ASSERT_TRUE(loadedInitialize != nullptr);
+    ASSERT_TRUE(loadedCount != nullptr);
+    EXPECT_EQ(int(ePyroSourceInitializeFire), loadedInitialize->getValue());
+    ASSERT_EQ(3, loadedCount->getValue());
+    EXPECT_EQ("flame", entryName(loaded, 1));
+    EXPECT_EQ("temperature", entryName(loaded, 2));
+    EXPECT_EQ("heat", entryName(loaded, 3));
+    const KnobDoublePtr loadedScale = entryKnob<KnobDouble>(loaded, kPyroSourceEntryScale, 2);
+    ASSERT_TRUE(loadedScale != nullptr);
+    EXPECT_DOUBLE_EQ(2.5, loadedScale->getValue());
+
+    loadedInitialize->setValue(int(ePyroSourceInitializeSmoke));
+    ASSERT_EQ(1, loadedCount->getValue());
+    EXPECT_EQ("density", entryName(loaded, 1));
 }

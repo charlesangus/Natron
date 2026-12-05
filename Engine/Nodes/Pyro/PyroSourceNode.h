@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -145,7 +146,9 @@ std::vector<PyroSourceAttribute> pyroSourcePresetAttributes(PyroSourceInitialize
  * displacement of the rest points within Deform Radius (at least Minimum Points and at most
  * Maximum Points of them, the nearest first), which
  * also scales pscale by the neighbourhood's stretch. Points are made in the same order every
- * time, so the same inputs give the same points. Returns false with *error set for a malformed
+ * time, so the same inputs give the same points. @p aborted is asked on the calling thread
+ * between batches of the scatter and the deformation and before the attributes are written; once
+ * it says so, the call fails with *error "aborted". Returns false with *error set for a malformed
  * group, a missing density attribute, a separation that is not positive or a rest geometry
  * that does not match.
  **/
@@ -154,7 +157,8 @@ bool pyroSourceGeometry(const GeoDetail& source,
                         const PyroSourceParams& params,
                         GeoDetailBuilder& output,
                         PyroSourceReport* report,
-                        std::string* error);
+                        std::string* error,
+                        const std::function<bool()>& aborted = std::function<bool()>());
 
 /**
  * @brief Creates the points that source pyro and smoke simulations from the input geometry.

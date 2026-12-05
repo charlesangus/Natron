@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <initializer_list>
 #include <limits>
 #include <memory>
@@ -308,6 +309,30 @@ buildTriangles(const GeoDetail& source,
     *totalWeight = total;
 }
 
+constexpr std::size_t kPointBatch = 16384;
+
+bool
+stopped(const std::function<bool()>& aborted)
+{
+    return aborted && aborted();
+}
+
+/** Runs @p body over [0, count) in batches, asking @p aborted between them; false once it says so. */
+bool
+batchedParallelFor(std::size_t count,
+                   const std::function<bool()>& aborted,
+                   const std::function<void(std::size_t)>& body)
+{
+    for (std::size_t first = 0; first < count; first += kPointBatch) {
+        geoParallelFor(std::min(kPointBatch, count - first), [&](std::size_t i) { body(first + i); });
+        if (stopped(aborted)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 struct Placement {
     std::vector<Vec3> positions;
     // The factor local stretch puts on pscale, one per point, or empty for none.
@@ -317,29 +342,33 @@ struct Placement {
     std::vector<GeoOffset> keptPoints;
 };
 
-void
+bool
 surfaceScatter(const GeoDetail& source,
                const GeoDetail& placedOn,
                const Selection& selection,
                const DensityReader* density,
                const PyroSourceParams& params,
+               const std::function<bool()>& aborted,
                Placement& out)
 {
     std::vector<double> cumulative;
     double total = 0.;
     buildTriangles(source, placedOn, selection, density, out.triangles, cumulative, &total);
     if (out.triangles.empty() || !(total > 0.)) {
-        return;
+        return true;
+    }
+    if (stopped(aborted)) {
+        return false;
     }
     const double separation = params.particleSeparation;
     const long long count = std::llround(total / (separation * separation));
     if (count <= 0) {
-        return;
+        return true;
     }
     out.samples.resize((std::size_t)count);
     out.positions.resize((std::size_t)count);
     const std::uint64_t key = seedKey(params.seed);
-    geoParallelFor((std::size_t)count, [&](std::size_t i) {
+    return batchedParallelFor((std::size_t)count, aborted, [&](std::size_t i) {
         // Stratifying the area-weighted pick covers the surface more evenly than independent picks.
         const double pick = ((double)i + unitRandom(key, i * 3)) / (double)count * total;
         std::size_t t = (std::size_t)(std::upper_bound(cumulative.begin(), cumulative.end(), pick) - cumulative.begin());
@@ -380,10 +409,11 @@ isInside(const GeoBVH& bvh,
     return votes >= 2;
 }
 
-void
+bool
 volumeScatter(const GeoDetail& placedOn,
               const Selection& selection,
               const PyroSourceParams& params,
+              const std::function<bool()>& aborted,
               Placement& out)
 {
     GeoDetailBuilder builder(placedOn);
@@ -399,7 +429,10 @@ volumeScatter(const GeoDetail& placedOn,
     const GeoDetail surface = builder.finish();
     const GeoBVH bvh(surface);
     if (bvh.triangleCount() == 0) {
-        return;
+        return true;
+    }
+    if (stopped(aborted)) {
+        return false;
     }
 
     Vec3 lo = { std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity() };
@@ -421,7 +454,7 @@ volumeScatter(const GeoDetail& placedOn,
     std::array<std::int64_t, 3> n;
     for (int c = 0; c < 3; ++c) {
         if (!(hi[c] >= lo[c]) || !std::isfinite(hi[c] - lo[c])) {
-            return;
+            return true;
         }
         n[c] = std::max<std::int64_t>(1, (std::int64_t)std::ceil((hi[c] - lo[c]) / s));
     }
@@ -450,15 +483,21 @@ volumeScatter(const GeoDetail& placedOn,
                 out.positions.push_back(p);
             }
         }
+        if (stopped(aborted)) {
+            return false;
+        }
     }
+
+    return true;
 }
 
 // Moves each point by the displacement of the rest points around it, weighted by inverse squared
 // distance, and records how much the neighbourhood's spread grew or shrank.
-void
+bool
 deformVolumePoints(const GeoDetail& rest,
                    const GeoDetail& source,
                    const PyroSourceParams& params,
+                   const std::function<bool()>& aborted,
                    Placement& out)
 {
     const std::shared_ptr<const GeoPointTree> tree = rest.pointTree();
@@ -468,7 +507,7 @@ deformVolumePoints(const GeoDetail& rest,
     const double epsilon = 1e-6 * params.particleSeparation * params.particleSeparation;
     const std::int64_t maximum = std::max(1, params.maximumPoints);
     const std::int64_t minimum = std::min(maximum, (std::int64_t)std::max(1, params.minimumPoints));
-    geoParallelFor(count, [&](std::size_t i) {
+    return batchedParallelFor(count, aborted, [&](std::size_t i) {
         std::vector<GeoIndex> neighbours;
         tree->within(out.positions[i], radius, maximum, neighbours);
         if ((std::int64_t)neighbours.size() < minimum) {
@@ -737,7 +776,8 @@ pyroSourceGeometry(const GeoDetail& source,
                    const PyroSourceParams& params,
                    GeoDetailBuilder& output,
                    PyroSourceReport* report,
-                   std::string* error)
+                   std::string* error,
+                   const std::function<bool()>& aborted)
 {
     PyroSourceReport local;
     PyroSourceReport& result = report ? *report : local;
@@ -764,24 +804,30 @@ pyroSourceGeometry(const GeoDetail& source,
     const GeoDetail& placedOn = rest ? *rest : source;
 
     Placement placement;
+    bool placed = true;
     switch (params.mode) {
     case ePyroSourceModeSurfaceScatter: {
         DensityReader density;
         if (params.useDensityAttribute && !findDensity(source, params.densityAttribute, &density, error)) {
             return false;
         }
-        surfaceScatter(source, placedOn, selection, params.useDensityAttribute ? &density : nullptr, params, placement);
+        placed = surfaceScatter(source, placedOn, selection, params.useDensityAttribute ? &density : nullptr, params, aborted, placement);
         break;
     }
     case ePyroSourceModeVolumeScatter:
-        volumeScatter(placedOn, selection, params, placement);
-        if (rest) {
-            deformVolumePoints(*rest, source, params, placement);
-        }
+        placed = volumeScatter(placedOn, selection, params, aborted, placement)
+            && (!rest || deformVolumePoints(*rest, source, params, aborted, placement));
         break;
     case ePyroSourceModeKeepInput:
         keepInput(source, selection, placement);
         break;
+    }
+    if (!placed || stopped(aborted)) {
+        if (error) {
+            *error = "aborted";
+        }
+
+        return false;
     }
 
     output.setPointPrecision64(source.pointPrecision64());
@@ -931,7 +977,7 @@ PyroSource::entrySpec()
     RepeatedKnobSpec defaultVector;
     defaultVector.type = RepeatedKnobSpec::Type::Double;
     defaultVector.stem = kPyroSourceEntryDefaultVector;
-    defaultVector.label = tr("Default Vector Value").toStdString();
+    defaultVector.label = tr("Default Vector").toStdString();
     defaultVector.hint = tr("The value new points start with. Not used for an attribute the points already have.").toStdString();
     defaultVector.dimension = 3;
     defaultVector.defaults = { 1., 1., 1. };
@@ -1363,10 +1409,13 @@ PyroSource::renderGeometry(const GeoRenderActionArgs& args,
     const GeoDetailConstPtr rest = args.getInputDetail(1);
     const PyroSourceParams params = readParams(args.time, args.view);
 
+    const std::function<bool()> stop = [this]() {
+        return aborted();
+    };
     PyroSourceReport report;
     const StatusEnum status = renderGeometryGenerator([&](GeoDetailBuilder& detail, std::string* error) {
         try {
-            return pyroSourceGeometry(*source, rest.get(), params, detail, &report, error) ? eStatusOK : eStatusFailed;
+            return pyroSourceGeometry(*source, rest.get(), params, detail, &report, error, stop) ? eStatusOK : eStatusFailed;
         } catch (const std::exception& e) {
             if (error) {
                 *error = e.what();

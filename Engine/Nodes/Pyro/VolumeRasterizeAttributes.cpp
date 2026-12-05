@@ -195,7 +195,7 @@ VolumeRasterizeAttributes::initializeKnobs()
                                              "are still output, but not drawn."),
                                           defaults.visibleVolumes);
 
-    const KnobGroupPtr filtering = geoOpsAddGroup(this, page, tr("Filtering"), kVolumeRasterizeParamFilteringGroup, true);
+    const KnobGroupPtr filterGroup = geoOpsAddGroup(this, page, tr("Filter"), kVolumeRasterizeParamFilterGroup, true);
     {
         std::vector<ChoiceOption> filters;
         filters.push_back(ChoiceOption("box", tr("Box").toStdString(),
@@ -208,37 +208,37 @@ VolumeRasterizeAttributes::initializeKnobs()
                                        tr("Each point spread over the 4x4x4 voxels around it by a cubic B-spline, "
                                           "whatever its radius, so its value reads back at voxel centres.")
                                            .toStdString()));
-        _filter = geoOpsAddChoiceKnob(this, filtering, tr("Filter"), kVolumeRasterizeParamFilter,
+        _filter = geoOpsAddChoiceKnob(this, filterGroup, tr("Filter"), kVolumeRasterizeParamFilter,
                                       tr("The shape each point is splatted with."), filters, int(defaults.filter));
     }
-    _voxelSize = geoOpsAddDoubleKnob(this, filtering, tr("Voxel Size"), kVolumeRasterizeParamVoxelSize,
+    _voxelSize = geoOpsAddDoubleKnob(this, filterGroup, tr("Voxel Size"), kVolumeRasterizeParamVoxelSize,
                                      tr("The edge length of a voxel in world units."), 1, defaults.voxelSize, 0.01, 1.);
-    _particleScale = geoOpsAddDoubleKnob(this, filtering, tr("Particle Scale"), kVolumeRasterizeParamParticleScale,
+    _particleScale = geoOpsAddDoubleKnob(this, filterGroup, tr("Particle Scale"), kVolumeRasterizeParamParticleScale,
                                          tr("Multiplies pscale, or 1 for points without one, to give each point's "
                                             "radius in world units."),
                                          1, defaults.particleScale, 0., 10.);
-    _minimumFilterSize = geoOpsAddDoubleKnob(this, filtering, tr("Minimum Filter Size"), kVolumeRasterizeParamMinimumFilterSize,
+    _minimumFilterSize = geoOpsAddDoubleKnob(this, filterGroup, tr("Minimum Filter Size"), kVolumeRasterizeParamMinimumFilterSize,
                                              tr("Box and Gaussian points smaller than this many voxels are spread "
                                                 "over a sphere this size, keeping their total, so they do not alias "
                                                 "or vanish between voxels."),
                                              1, defaults.minimumFilterSize, 0., 4.);
 
-    const KnobGroupPtr motionBlur = geoOpsAddGroup(this, page, tr("Motion Blur"), kVolumeRasterizeParamMotionBlurGroup, false);
-    const KnobBoolPtr velocityBlur = geoOpsAddBoolKnob(this, motionBlur, tr("Velocity Blur"), kVolumeRasterizeParamVelocityBlur,
+    const KnobGroupPtr velocityBlurGroup = geoOpsAddGroup(this, page, tr("Velocity Blur"), kVolumeRasterizeParamVelocityBlurGroup, false);
+    const KnobBoolPtr velocityBlur = geoOpsAddBoolKnob(this, velocityBlurGroup, tr("Velocity Blur"), kVolumeRasterizeParamVelocityBlur,
                                                        tr("Smear each point with v, in units per second, over the "
                                                           "shutter interval. Points without v are not blurred."),
                                                        defaults.velocityBlur);
     _velocityBlur = velocityBlur;
-    const KnobDoublePtr shutter = geoOpsAddDoubleKnob(this, motionBlur, tr("Shutter"), kVolumeRasterizeParamShutter,
+    const KnobDoublePtr shutter = geoOpsAddDoubleKnob(this, velocityBlurGroup, tr("Shutter"), kVolumeRasterizeParamShutter,
                                                       tr("How long the shutter is open, in frames."), 1, defaults.shutter,
                                                       0., 1.);
     _shutter = shutter;
     const KnobDoublePtr shutterOffset = geoOpsAddDoubleKnob(
-        this, motionBlur, tr("Shutter Offset"), kVolumeRasterizeParamShutterOffset,
+        this, velocityBlurGroup, tr("Shutter Offset"), kVolumeRasterizeParamShutterOffset,
         tr("Where the shutter interval sits around the frame: -1 ends at the frame, 0 centres on it, 1 starts at it."),
         1, defaults.shutterOffset, -1., 1.);
     _shutterOffset = shutterOffset;
-    const KnobIntPtr blurSamples = geoOpsAddIntKnob(this, motionBlur, tr("Blur Samples"), kVolumeRasterizeParamBlurSamples,
+    const KnobIntPtr blurSamples = geoOpsAddIntKnob(this, velocityBlurGroup, tr("Blur Samples"), kVolumeRasterizeParamBlurSamples,
                                                     tr("How many copies of each point are splatted along the "
                                                        "interval, sharing its weight. More is smoother and slower."),
                                                     defaults.blurSamples, 1, INT_MAX, 20);
@@ -254,7 +254,7 @@ VolumeRasterizeAttributes::initializeKnobs()
                                                 "always accumulated."),
                                              defaults.coverageAttribute);
     _coverageScale = geoOpsAddDoubleKnob(this, coverage, tr("Coverage Scale"), kVolumeRasterizeParamCoverageScale,
-                                         tr("Multiplies each point's coverage."), 1, defaults.coverageScale, 0., 10.);
+                                         tr("Multiplies each point's coverage, and the values of the coverage attribute's own volume."), 1, defaults.coverageScale, 0., 10.);
     _normalizeByClampedCoverage = geoOpsAddBoolKnob(this, coverage, tr("Normalize By Clamped Coverage"),
                                                     kVolumeRasterizeParamNormalizeByClampedCoverage,
                                                     tr("Make Covered Average the method of the volumes no rule names, "

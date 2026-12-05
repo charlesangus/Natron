@@ -324,6 +324,25 @@ TEST(VolumeRasterize, CoveredAverageFadesWhereCoverageIsBelowOne)
     EXPECT_NEAR(valueAt(*floatGrid(rasterize(points, p), "temperature"), 0., 0., 0.), 1., 0.05);
 }
 
+TEST(VolumeRasterize, CoverageScaleScalesTheCoverageVolume)
+{
+    TestPoint t;
+    t.p = { 0.012, -0.004, 0.009 };
+    t.pscale = 0.3f;
+    t.density = 0.5f;
+    const GeoDetail points = makePoints({ t });
+    PyroRasterizeParams p = densityParams(ePyroRasterizeFilterGaussian, 0.05);
+    const openvdb::FloatGrid::ConstPtr unscaled = floatGrid(rasterize(points, p), "density");
+    ASSERT_TRUE(unscaled != nullptr);
+    p.coverageScale = 2.;
+    const openvdb::FloatGrid::ConstPtr scaled = floatGrid(rasterize(points, p), "density");
+    ASSERT_TRUE(scaled != nullptr);
+    const double before = integral(*unscaled);
+    EXPECT_GT(before, 0.);
+    EXPECT_NEAR(integral(*scaled), 2. * before, 1e-5 * before);
+    EXPECT_NEAR(valueAt(*scaled, 0., 0., 0.), 2. * valueAt(*unscaled, 0., 0., 0.), 1e-5);
+}
+
 TEST(VolumeRasterize, StochasticPicksOneOfTheOverlappingValues)
 {
     TestPoint a;

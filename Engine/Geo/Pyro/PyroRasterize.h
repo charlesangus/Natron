@@ -100,7 +100,8 @@ struct PyroRasterizeParams {
     int blurSamples = 5;
     double framesPerSecond = 24.;
     // c is this attribute's first component (1 without it) times coverageScale. Its own volume,
-    // when Attributes asks for it, is always Accumulated whatever the rules say.
+    // when Attributes asks for it, stamps the attribute times coverageScale and is always
+    // Accumulated whatever the rules say.
     std::string coverageAttribute = "density";
     double coverageScale = 1.;
     // Makes Covered Average, not Weighted Average, the method of volumes no rule names.
@@ -128,9 +129,9 @@ PyroRasterizeMethodEnum pyroRasterizeMethodFor(const PyroRasterizeParams& params
  * filter; with the coverage volume's accumulation, a large point of coverage 1 reads 1 inside.
  * Voxels a point's filter touches are active. Work is split per 8^3 leaf and every voxel sums its
  * points in point order, so the result is the same for any thread count. @p aborted is asked on
- * the calling thread between batches of leaves; once it says so, nothing is returned and the call
- * fails with @p error "aborted". False with @p error set for a voxel size that is not positive
- * and finite or a malformed group.
+ * the calling thread between batches of points and of leaves; once it says so, nothing is
+ * returned and the call fails with @p error "aborted". False with @p error set for a voxel size
+ * that is not positive and finite or a malformed group.
  **/
 bool pyroRasterize(const GeoDetail& source,
                    const PyroRasterizeParams& params,

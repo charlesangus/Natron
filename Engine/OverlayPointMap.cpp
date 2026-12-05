@@ -1720,9 +1720,7 @@ PreparedSurfacePath::mapPoint(const Point& in,
     Result result = eUnmappable;
     for (std::size_t i = 0; i < surface.size(); ++i) {
         ViewPoint view;
-        view.nearest = (i == 0);
-        Point projected;
-        const Result shown = _view->project(surface[i], &projected, &view.hidden);
+        const Result shown = viewPoint(surface[i], &view);
         if (shown == ePending) {
             out->clear();
 
@@ -1731,20 +1729,32 @@ PreparedSurfacePath::mapPoint(const Point& in,
         if (!isUsable(shown)) {
             continue;
         }
-        const Result after = applyForward(_after, projected, &view.point);
-        if (after == ePending) {
-            out->clear();
-
-            return ePending;
-        }
-        if (!isUsable(after) || !isFinite(view.point)) {
-            continue;
-        }
+        view.nearest = (i == 0);
         out->push_back(view);
         result = eMapped;
     }
 
     return result;
+}
+
+Result
+PreparedSurfacePath::viewPoint(const SurfacePoint& in,
+                               ViewPoint* out) const
+{
+    if (!_view) {
+        return eUnmappable;
+    }
+    Point projected;
+    const Result shown = _view->project(in, &projected, &out->hidden);
+    if (!isUsable(shown)) {
+        return shown;
+    }
+    const Result after = applyForward(_after, projected, &out->point);
+    if (!isUsable(after)) {
+        return after;
+    }
+
+    return isFinite(out->point) ? eMapped : eUnmappable;
 }
 
 Result

@@ -609,6 +609,9 @@ public:
     // On through the view leg and after: every image of in in the viewed node's space.
     Result mapPoint(const Point& in, std::vector<ViewPoint>* out) const;
 
+    // One surface point mapToSurface() gave, on through the view leg and after.
+    Result viewPoint(const SurfacePoint& in, ViewPoint* out) const;
+
     // A viewed point back to the overlay's space, through the surface the view's ray meets first.
     Result invertPoint(const Point& target, Point* out) const;
 

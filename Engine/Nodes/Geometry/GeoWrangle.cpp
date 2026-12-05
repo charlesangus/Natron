@@ -343,6 +343,7 @@ GeoWrangle::initializeKnobs()
     runOver->populateChoices(options);
     runOver->setDefaultValue(0);
     runOver->setAnimationEnabled(false);
+    runOver->setSecret(runsOverPointsOnly());
     page->addKnob(runOver);
     _runOver = runOver;
 
@@ -361,6 +362,7 @@ GeoWrangle::initializeKnobs()
     snippet->setHintToolTip(tr("The geometry kernel language code to run. An empty snippet passes the input through.")
                                 .toStdString());
     snippet->setAnimationEnabled(false);
+    snippet->setDefaultValue(defaultSnippet());
     page->addKnob(snippet);
     _snippet = snippet;
 
@@ -419,6 +421,9 @@ GeoWrangle::createParameters()
 GeoAttribClassEnum
 GeoWrangle::runOver() const
 {
+    if (runsOverPointsOnly()) {
+        return eGeoAttribClassPoint;
+    }
     KnobChoicePtr knob = _runOver.lock();
     const int index = knob ? knob->getValue() : 0;
 

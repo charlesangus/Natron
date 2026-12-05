@@ -470,6 +470,19 @@ patternRunsOnGpu(std::string_view pattern,
 #ifndef NATRON_HAVE_GPU
 
 ParticleGpuStatusEnum
+recordSelection(ParticleGpuState&,
+                gpu::GpuRecordContext&,
+                const PopGpuSelection&,
+                const std::string&,
+                PopGpuSelectionBuffers*,
+                std::string* error)
+{
+    setError(error, "built without the GPU backend");
+
+    return eParticleGpuFailed;
+}
+
+ParticleGpuStatusEnum
 record(ParticleGpuState&,
        gpu::GpuRecordContext&,
        const PopGpuDispatch&,
@@ -483,41 +496,19 @@ record(ParticleGpuState&,
 #else // NATRON_HAVE_GPU
 
 ParticleGpuStatusEnum
-record(ParticleGpuState& state,
-       gpu::GpuRecordContext& context,
-       const PopGpuDispatch& dispatch,
-       std::string* error)
+recordSelection(ParticleGpuState& state,
+                gpu::GpuRecordContext& context,
+                const PopGpuSelection& selection,
+                const std::string& scaleAttribute,
+                PopGpuSelectionBuffers* out,
+                std::string* error)
 {
     const GeoDetail& source = state.source();
     const std::size_t n = (std::size_t)source.pointCount();
-    PopGpuParams params;
-    const int colP = state.column(GeoDetail::kPositionName);
-    const int colV = state.column(kGeoParticleAttrVelocity);
-    const int colForce = state.column(kGeoParticleAttrForce);
-    const int colMass = state.column(kGeoParticleAttrMass);
-    const int colDead = state.column(kGeoParticleAttrDead);
-    if (colP < 0 || colV < 0 || colForce < 0 || state.originColumn() < 0) {
-        setError(error, "the particles on the GPU lack P, v or force");
-
-        return eParticleGpuFailed;
-    }
-    if (dispatch.kernel == ePopGpuKernelKill && colDead < 0) {
-        setError(error, "the particles on the GPU have no dead attribute to mark");
-
-        return eParticleGpuFailed;
-    }
-    params.colP = (std::uint32_t)colP;
-    params.colV = (std::uint32_t)colV;
-    params.colForce = (std::uint32_t)colForce;
-    params.colMass = (std::uint32_t)std::max(colMass, 0);
-    params.colOrigin = (std::uint32_t)state.originColumn();
-    params.colDead = (std::uint32_t)std::max(colDead, 0);
-    params.options = colMass >= 0 ? kHasMass : 0u;
-    std::copy(dispatch.values.begin(), dispatch.values.end(), params.values);
-    std::copy(dispatch.flags.begin(), dispatch.flags.end(), params.flags);
+    *out = PopGpuSelectionBuffers();
 
     std::vector<std::uint32_t> scaleWords;
-    const std::string scaleName = trimmed(dispatch.scaleAttribute);
+    const std::string scaleName = trimmed(scaleAttribute);
     if (!scaleName.empty()) {
         const GeoAttribute* attribute = source.findAttribute(eGeoAttribClassPoint, scaleName);
         if (!attribute) {
@@ -535,8 +526,8 @@ record(ParticleGpuState& state,
         }
         const int column = state.column(scaleName, 0);
         if (column >= 0) {
-            params.colScale = (std::uint32_t)column;
-            params.options |= kScaleColumn | (state.columns()[(std::size_t)column].storage == eGeoStorageInt32 ? kScaleInt : 0u);
+            out->colScale = (std::uint32_t)column;
+            out->scaleOptions = kScaleColumn | (state.columns()[(std::size_t)column].storage == eGeoStorageInt32 ? kScaleInt : 0u);
         } else {
             std::vector<double> values;
             GeoAttribOps::readAll(*attribute, values);
@@ -544,15 +535,15 @@ record(ParticleGpuState& state,
             for (std::size_t i = 0; i < n && i < values.size(); ++i) {
                 scaleWords[i] = floatBits((float)values[i]);
             }
-            params.options |= kScaleStatic;
+            out->scaleOptions = kScaleStatic;
         }
     }
 
     Program program;
-    if (!buildProgram(state, dispatch.selection, &program, error)) {
+    if (!buildProgram(state, selection, &program, error)) {
         return eParticleGpuFailed;
     }
-    params.tokens = (std::uint32_t)program.tokens.size();
+    out->tokens = (std::uint32_t)program.tokens.size();
     const std::size_t planeWords = (n + 31) / 32;
     std::vector<std::uint32_t> programWords(program.tokens.size() * kTokenWords + program.planes.size() * planeWords, 0u);
     for (std::size_t t = 0; t < program.tokens.size(); ++t) {
@@ -576,33 +567,72 @@ record(ParticleGpuState& state,
         words[5] = token.hi;
     }
 
-    const auto failed = [&](const char* what, const gpu::GpuStatus& st) {
-        setError(error, std::string(what) + (st.message.empty() ? std::string() : ": " + st.message));
-
-        return st.aborted ? eParticleGpuAborted : eParticleGpuFailed;
-    };
     const std::uint64_t limit = context.maxScratchBytes();
     if (programWords.size() * 4u > limit || scaleWords.size() * 4u > limit) {
         setError(error, "the GPU's storage buffers are too small for the particles' group or scale");
 
         return eParticleGpuFailed;
     }
-    gpu::GpuBuffer* programBuffer = nullptr;
-    gpu::GpuBuffer* scaleBuffer = nullptr;
-    gpu::GpuStatus st = uploadWords(context, programWords, programBuffer);
-    if (st && programBuffer) {
-        st = uploadWords(context, scaleWords, scaleBuffer);
+    gpu::GpuStatus st = uploadWords(context, programWords, out->program);
+    if (st && out->program) {
+        st = uploadWords(context, scaleWords, out->staticScales);
     }
-    if (!st || !programBuffer || !scaleBuffer) {
-        return failed("the GPU has no room for the particles' group or scale", st);
+    if (!st || !out->program || !out->staticScales) {
+        setError(error, std::string("the GPU has no room for the particles' group or scale") + (st.message.empty() ? std::string() : ": " + st.message));
+
+        return st.aborted ? eParticleGpuAborted : eParticleGpuFailed;
     }
 
+    return eParticleGpuDone;
+}
+
+ParticleGpuStatusEnum
+record(ParticleGpuState& state,
+       gpu::GpuRecordContext& context,
+       const PopGpuDispatch& dispatch,
+       std::string* error)
+{
+    PopGpuParams params;
+    const int colP = state.column(GeoDetail::kPositionName);
+    const int colV = state.column(kGeoParticleAttrVelocity);
+    const int colForce = state.column(kGeoParticleAttrForce);
+    const int colMass = state.column(kGeoParticleAttrMass);
+    const int colDead = state.column(kGeoParticleAttrDead);
+    if (colP < 0 || colV < 0 || colForce < 0 || state.originColumn() < 0) {
+        setError(error, "the particles on the GPU lack P, v or force");
+
+        return eParticleGpuFailed;
+    }
+    if (dispatch.kernel == ePopGpuKernelKill && colDead < 0) {
+        setError(error, "the particles on the GPU have no dead attribute to mark");
+
+        return eParticleGpuFailed;
+    }
+    params.colP = (std::uint32_t)colP;
+    params.colV = (std::uint32_t)colV;
+    params.colForce = (std::uint32_t)colForce;
+    params.colMass = (std::uint32_t)std::max(colMass, 0);
+    params.colOrigin = (std::uint32_t)state.originColumn();
+    params.colDead = (std::uint32_t)std::max(colDead, 0);
+    std::copy(dispatch.values.begin(), dispatch.values.end(), params.values);
+    std::copy(dispatch.flags.begin(), dispatch.flags.end(), params.flags);
+
+    PopGpuSelectionBuffers selection;
+    const ParticleGpuStatusEnum selected = recordSelection(state, context, dispatch.selection, dispatch.scaleAttribute, &selection, error);
+    if (selected != eParticleGpuDone) {
+        return selected;
+    }
+    params.options = (colMass >= 0 ? kHasMass : 0u) | selection.scaleOptions;
+    params.colScale = selection.colScale;
+    params.tokens = selection.tokens;
+
     const gpu::GpuKernelId kernel = kernelId(dispatch.kernel);
+    gpu::GpuStatus st;
     for (std::size_t i = 0; st && i < state.chunkCount(); ++i) {
         const ParticleGpuChunk chunk = state.chunk(i);
         params.bound = chunk.bound;
         params.stride = chunk.capacity;
-        const gpu::GpuBuffer* const buffers[] = { chunk.data, chunk.meta, programBuffer, scaleBuffer };
+        const gpu::GpuBuffer* const buffers[] = { chunk.data, chunk.meta, selection.program, selection.staticScales };
         for (std::size_t first = 0; st && first < chunk.bound; first += kBand) {
             params.first = (std::uint32_t)first;
             const std::uint32_t band = (std::uint32_t)std::min<std::size_t>(kBand, chunk.bound - first);
@@ -611,10 +641,12 @@ record(ParticleGpuState& state,
     }
     if (st) {
         context.computeBarrier();
-        st = context.chargeWork(std::uint64_t(state.liveBound()) * (4u + program.tokens.size()));
+        st = context.chargeWork(std::uint64_t(state.liveBound()) * (4u + selection.tokens));
     }
     if (!st) {
-        return failed("the GPU particle forces could not be recorded", st);
+        setError(error, std::string("the GPU particle forces could not be recorded") + (st.message.empty() ? std::string() : ": " + st.message));
+
+        return st.aborted ? eParticleGpuAborted : eParticleGpuFailed;
     }
 
     return eParticleGpuDone;

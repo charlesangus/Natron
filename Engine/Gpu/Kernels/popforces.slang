@@ -5,11 +5,12 @@
 //
 // Every entry point binds all four buffers, so one binding list serves them all.
 
+import popselect;
+
 [[vk::binding(0, 0)]] RWStructuredBuffer<uint> data;
 // Word 0 is the live element count.
 [[vk::binding(1, 0)]] RWStructuredBuffer<uint> meta;
-// The selection: tokens of kTokenWords words, then the bit planes of the static tokens, one bit per
-// point of the uploaded detail, indexed by the origin column.
+// The selection program, as popselect.slang reads it.
 [[vk::binding(2, 0)]] RWStructuredBuffer<uint> program;
 // The scale per point of the uploaded detail, indexed by the origin column, when the scale
 // attribute is not resident.
@@ -39,17 +40,6 @@ struct PopParams
 static const uint kMetaCount = 0;
 
 static const uint kHasMass = 1u;
-static const uint kScaleColumn = 2u;
-static const uint kScaleInt = 4u;
-static const uint kScaleStatic = 8u;
-
-static const uint kTokenWords = 8u;
-static const uint kTokenStatic = 0u;
-static const uint kTokenFloat = 1u;
-static const uint kTokenInt = 2u;
-static const uint kTokenNegate = 1u;
-static const uint kTokenRemove = 2u;
-static const uint kTokenOutside = 4u;
 
 static const uint kKillSelected = 0u;
 static const uint kKillBox = 1u;
@@ -88,60 +78,14 @@ uint element(uint3 tid)
     return e;
 }
 
-// The group pattern's tokens applied left to right as geoSelectElements() applies them. A dynamic
-// token compares a resident column with an inclusive range, which the host derives from the
-// comparison so that it decides as the double comparison does.
 bool selected(uint e)
 {
-    if (params.tokens == 0u)
-        return true;
-    const uint origin = data[params.colOrigin * params.stride + e];
-    bool chosen = false;
-    for (uint t = 0; t < params.tokens; ++t)
-    {
-        const uint base = t * kTokenWords;
-        const uint kind = program[base];
-        const uint flags = program[base + 1];
-        bool hit;
-        if (kind == kTokenStatic)
-        {
-            const uint plane = program[base + 3];
-            hit = ((program[plane + (origin >> 5)] >> (origin & 31u)) & 1u) != 0u;
-        }
-        else
-        {
-            const uint word = data[program[base + 2] * params.stride + e];
-            bool inside;
-            if (kind == kTokenFloat)
-            {
-                const float x = asfloat(word);
-                inside = x >= asfloat(program[base + 4]) && x <= asfloat(program[base + 5]);
-            }
-            else
-            {
-                const int x = asint(word);
-                inside = x >= asint(program[base + 4]) && x <= asint(program[base + 5]);
-            }
-            hit = inside != ((flags & kTokenOutside) != 0u);
-            if ((flags & kTokenNegate) != 0u)
-                hit = !hit;
-        }
-        if (hit)
-            chosen = (flags & kTokenRemove) == 0u;
-    }
-    return chosen;
+    return popSelected(data, program, params.stride, params.colOrigin, params.tokens, e);
 }
 
 float scaleOf(uint e)
 {
-    if ((params.options & kScaleColumn) != 0u)
-    {
-        const uint word = data[params.colScale * params.stride + e];
-        return (params.options & kScaleInt) != 0u ? float(asint(word)) : asfloat(word);
-    }
-    if ((params.options & kScaleStatic) != 0u)
-        return staticScales[data[params.colOrigin * params.stride + e]];
-    return 1.0;
+    return popScale(data, staticScales, params.stride, params.colOrigin, params.options, params.colScale, e);
 }
 
 // A force writer skips a selected point whose mass is not above 0, NaN included.

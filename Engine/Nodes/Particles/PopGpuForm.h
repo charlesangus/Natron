@@ -109,6 +109,19 @@ struct PopGpuDispatch {
     std::array<std::uint32_t, 4> flags {};
 };
 
+/**
+ * @brief A selection and scale on the device, read as Engine/Gpu/Kernels/popselect.slang reads
+ * them, for kernels that select and scale points as the popforces kernels do.
+ **/
+struct PopGpuSelectionBuffers {
+    gpu::GpuBuffer* program = nullptr;
+    gpu::GpuBuffer* staticScales = nullptr;
+    std::uint32_t tokens = 0;
+    // The scale bits of popselect.slang's options word.
+    std::uint32_t scaleOptions = 0;
+    std::uint32_t colScale = 0;
+};
+
 namespace PopGpu {
 /**
  * @brief Whether the GPU reads @p pattern as geoSelectElements() does: false, with the
@@ -116,6 +129,17 @@ namespace PopGpu {
  **/
 bool patternRunsOnGpu(std::string_view pattern,
                       std::string* reason);
+
+/**
+ * @brief Uploads @p selection and the scale attribute @p scaleAttribute (blank for none) of
+ * @p state into @p out, with record()'s errors for them. The buffers live as long as @p context.
+ **/
+ParticleGpuStatusEnum recordSelection(ParticleGpuState& state,
+                                      gpu::GpuRecordContext& context,
+                                      const PopGpuSelection& selection,
+                                      const std::string& scaleAttribute,
+                                      PopGpuSelectionBuffers* out,
+                                      std::string* error);
 
 /**
  * @brief Records @p dispatch over every chunk of @p state, then a compute barrier. A group

@@ -1,0 +1,8 @@
+slang_add_kernel(popinteract_classify Kernels/popinteract.slang ENTRY popinteract_classify FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(popinteract_scan_flags Kernels/popinteract.slang ENTRY popinteract_scan_flags REGISTRY NatronGpu)
+slang_add_kernel(popinteract_scan_slots Kernels/popinteract.slang ENTRY popinteract_scan_slots REGISTRY NatronGpu)
+slang_add_kernel(popinteract_scan_sums Kernels/popinteract.slang ENTRY popinteract_scan_sums REGISTRY NatronGpu)
+slang_add_kernel(popinteract_place Kernels/popinteract.slang ENTRY popinteract_place FLAGS -fp-mode precise REGISTRY NatronGpu)
+slang_add_kernel(popinteract_bin Kernels/popinteract.slang ENTRY popinteract_bin REGISTRY NatronGpu)
+slang_add_kernel(popinteract_sort Kernels/popinteract.slang ENTRY popinteract_sort REGISTRY NatronGpu)
+slang_add_kernel(popinteract_gather Kernels/popinteract.slang ENTRY popinteract_gather FLAGS -fp-mode precise REGISTRY NatronGpu)

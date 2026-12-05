@@ -407,7 +407,8 @@ public:
     static bool readsSideInputs(const ZDefocusParams& params,
                                 bool kernelConnected) WARN_UNUSED_RETURN;
 
-    // While a side input is read: its probe reads them all on the CPU, before the render.
+    // While a side input is connected: its probe reads those the params at the task's time use on the CPU, before the
+    // render.
     virtual bool offersRenderContinuation() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool supportsRenderContinuationOnGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     // The Aperture, FrontFilter and Kernel inputs only.
@@ -468,6 +469,10 @@ private:
     virtual PassList opPasses(double time,
                               ViewIdx view,
                               const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual PassList opPassesAfterContinuation(double time,
+                                               ViewIdx view,
+                                               const RenderScale& scale,
+                                               const std::shared_ptr<const void>& continuationState) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /// Where the frame sits for the traced lens's image stages.
     TracedStageGeometry stageGeometry(double time,

@@ -1535,7 +1535,14 @@ every input, and `renderContinuationReadsInput(inputNb)` returning `false` lets 
 that input share the region. A region holds at most one such node. The scheduler probes it on the
 CPU (an input rendered on the device is downloaded for the probe), renders the extension, runs the
 continuation callback, and only then records the region. A probe pulling an input it declares
-unread fails the frame with a message on the node. `renderGpu()` reads each requested output from
+unread fails the frame with a message on the node, as does one pulling a node further upstream that
+the region renders after the probe. `offersRenderContinuation()`, `supportsRenderContinuationOnGpu()`
+and `renderContinuationReadsInput()` take no time, so they follow which inputs are connected, never
+parameter values: a probe whose parameters at its task's time read none of its inputs still returns
+`true`, with state saying so, and the GPU path renders as it would with those inputs disconnected. A
+CPU render reads the probe's state with `renderContinuationState(time, view)` rather than reading
+the inputs again, and a Passes op that renders less once the probe has run (a pass-through, say)
+overrides `opPassesAfterContinuation()`. `renderGpu()` reads each requested output from
 `GpuRenderArgs::continuationInputs`, in request order, with the request's context and time, and the
 probe's `continuation->state` from `GpuRenderArgs::continuationState` (`PassGpuIO::continuationState`
 for a pass list); `getGpuInputRoI()` and `getGpuInputLayer()` are asked about the requested outputs

@@ -1102,7 +1102,7 @@ IDefocus::recordGpu(const PassGpuIO& io,
     if (params.defocus.shape.shape == BokehShape::Image) {
         const std::shared_ptr<const DefocusSideInputs> inputs = std::static_pointer_cast<const DefocusSideInputs>(io.continuationState);
         // An empty kernel leaves image null, the single tap buildBokeh() gives the CPU's empty one.
-        if (!inputs || inputs->cancelled || (!inputs->kernelImage && !inputs->kernelEmpty)) {
+        if (!inputs || inputs->cancelled || inputs->noneNeeded || (!inputs->kernelImage && !inputs->kernelEmpty)) {
             return eStatusFailed;
         }
         image = inputs->kernelImage;
@@ -1171,7 +1171,7 @@ IDefocus::readsKernelInput(double time,
 bool
 IDefocus::offersRenderContinuation() const
 {
-    return readsKernelInput(getCurrentTime(), ViewIdx(0));
+    return (bool)getInput(kIDefocusInputKernel);
 }
 
 bool
@@ -1190,19 +1190,23 @@ bool
 IDefocus::getRenderContinuation(const RenderContinuationArgs& args,
                                 RenderContinuation* continuation)
 {
+    std::shared_ptr<DefocusSideInputs> inputs = std::make_shared<DefocusSideInputs>();
     if (!readsKernelInput(args.time, args.view)) {
-        return false;
+        inputs->noneNeeded = true;
+        continuation->state = inputs;
+
+        return true;
     }
     const std::function<bool()> cancelled = [this]() {
         return aborted();
     };
     std::shared_ptr<KernelImage> image = std::make_shared<KernelImage>();
     bool empty = false;
-    if (readKernelImage(args.time, args.view, RenderScale::fromMipmapLevel(args.mipmapLevel), cancelled, &image->values, &image->width, &image->height, &empty) != eStatusOK) {
+    inputs->scale = RenderScale::fromMipmapLevel(args.mipmapLevel);
+    if (readKernelImage(args.time, args.view, inputs->scale, cancelled, &image->values, &image->width, &image->height, &empty) != eStatusOK) {
         // Without the state the GPU path fails, and the CPU render reports why.
         return false;
     }
-    std::shared_ptr<DefocusSideInputs> inputs = std::make_shared<DefocusSideInputs>();
     if (cancelled()) {
         inputs->cancelled = true;
     } else {
@@ -1400,22 +1404,30 @@ IDefocus::renderOp(const RenderActionArgs& args,
     const IDefocusParams params = getParams(args.time, args.view);
     const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
 
-    std::shared_ptr<KernelImage> image;
+    std::shared_ptr<const KernelImage> image;
     if (params.defocus.shape.shape == BokehShape::Image) {
-        image = std::make_shared<KernelImage>();
-        bool empty = false;
-        const std::function<bool()> cancelled = [this]() {
-            return aborted();
-        };
-        const StatusEnum status = readKernelImage(args.time, args.view, args.mappedScale, cancelled, &image->values, &image->width, &image->height, &empty);
-        if (status != eStatusOK) {
-            return status;
+        const std::shared_ptr<const DefocusSideInputs> probed = std::static_pointer_cast<const DefocusSideInputs>(renderContinuationState(args.time, args.view));
+        if (probed && !probed->cancelled && !probed->noneNeeded && (probed->scale == args.mappedScale)) {
+            image = probed->kernelImage;
+        } else {
+            std::shared_ptr<KernelImage> read = std::make_shared<KernelImage>();
+            bool empty = false;
+            const std::function<bool()> cancelled = [this]() {
+                return aborted();
+            };
+            const StatusEnum status = readKernelImage(args.time, args.view, args.mappedScale, cancelled, &read->values, &read->width, &read->height, &empty);
+            if (status != eStatusOK) {
+                return status;
+            }
+            if (aborted()) {
+                return eStatusOK;
+            }
+            setWarning(empty ? Defocus::kernelEmptyMessage() : idleWarning());
+            if (!read->values.empty()) {
+                image = read;
+            }
         }
-        if (aborted()) {
-            return eStatusOK;
-        }
-        setWarning(empty ? Defocus::kernelEmptyMessage() : idleWarning());
-        if (image->values.empty()) {
+        if (!image) {
             return runPassesCpu(*this, plan, args, PassList());
         }
     }

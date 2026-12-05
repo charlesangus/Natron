@@ -1670,6 +1670,7 @@ thread_local const Node* tHandledContinuationNode = 0;
 thread_local double tHandledContinuationTime = 0.;
 thread_local ViewIdx tHandledContinuationView;
 thread_local U64 tHandledContinuationContextKey = 0;
+thread_local std::shared_ptr<const void> tHandledContinuationState;
 
 thread_local EffectInstance::RenderContinuationProbeGuardScope* tProbeGuard = 0;
 
@@ -1769,13 +1770,16 @@ EffectInstance::RenderContinuationHandledScope::RenderContinuationHandledScope(c
                                                                                double time,
                                                                                ViewIdx view,
                                                                                U64 contextKey,
-                                                                               int depth)
+                                                                               int depth,
+                                                                               std::shared_ptr<const void> state)
     : _previousNode(tHandledContinuationNode)
     , _previousTime(tHandledContinuationTime)
     , _previousView(tHandledContinuationView)
     , _previousContextKey(tHandledContinuationContextKey)
     , _previousDepth(tRenderContinuationDepth)
+    , _previousState(std::move(tHandledContinuationState))
 {
+    tHandledContinuationState = std::move(state);
     tHandledContinuationNode = node;
     tHandledContinuationTime = time;
     tHandledContinuationView = view;
@@ -1790,6 +1794,7 @@ EffectInstance::RenderContinuationHandledScope::~RenderContinuationHandledScope(
     tHandledContinuationView = _previousView;
     tHandledContinuationContextKey = _previousContextKey;
     tRenderContinuationDepth = _previousDepth;
+    tHandledContinuationState = std::move(_previousState);
 }
 
 EffectInstance::RenderContinuationHoldScope::RenderContinuationHoldScope(const EffectInstance* consumer)
@@ -1853,6 +1858,12 @@ EffectInstance::RenderContinuationHandledScope::isHandled(const Node* node,
         && (tHandledContinuationContextKey == contextKey);
 }
 
+int
+EffectInstance::RenderContinuationHandledScope::currentDepth()
+{
+    return tRenderContinuationDepth;
+}
+
 EffectInstance::RenderRoIRetCode
 EffectInstance::pullRenderContinuationRequest(const RenderContinuationRequest& request,
                                               unsigned int mipmapLevel,
@@ -1909,11 +1920,25 @@ EffectInstance::probesRenderContinuationInline(double time,
     return node && !RenderContinuationHandledScope::isHandled(node.get(), time, view, frameArgs ? frameArgs->contextKey : 0);
 }
 
+std::shared_ptr<const void>
+EffectInstance::renderContinuationState(double time,
+                                        ViewIdx view) const
+{
+    const NodePtr node = getNode();
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    if (!node || !RenderContinuationHandledScope::isHandled(node.get(), time, view, frameArgs ? frameArgs->contextKey : 0)) {
+        return std::shared_ptr<const void>();
+    }
+
+    return tHandledContinuationState;
+}
+
 EffectInstance::RenderRoIRetCode
 EffectInstance::runRenderContinuationInline(double time,
                                             ViewIdx view,
                                             unsigned int mipmapLevel,
-                                            const RectI& roi)
+                                            const RectI& roi,
+                                            std::shared_ptr<const void>* state)
 {
     const ParallelRenderArgsPtr frameArgs = getFrameArgs();
     RenderContinuationArgs probeArgs;
@@ -1951,6 +1976,9 @@ EffectInstance::runRenderContinuationInline(double time,
     if (continuation.continuation && (continuation.continuation() != eStatusOK)) {
         return eRenderRoIRetCodeFailed;
     }
+    if (state) {
+        *state = std::move(continuation.state);
+    }
 
     return eRenderRoIRetCodeOk;
 }
@@ -1963,9 +1991,14 @@ EffectInstance::failRenderContinuationTooDeep()
 }
 
 void
-EffectInstance::failRenderContinuationUndeclaredRead(const std::string& inputName)
+EffectInstance::failRenderContinuationUndeclaredRead(const std::string& nodeName,
+                                                     bool directInput)
 {
-    const std::string message = tr("%1 reads %2 in its render continuation probe without declaring that input read.").arg(QString::fromUtf8(getScriptName_mt_safe().c_str())).arg(QString::fromUtf8(inputName.c_str())).toStdString();
+    const QString name = QString::fromUtf8(getScriptName_mt_safe().c_str());
+    const QString pulled = QString::fromUtf8(nodeName.c_str());
+    const std::string message = directInput
+        ? tr("%1 reads %2 in its render continuation probe without declaring that input read.").arg(name).arg(pulled).toStdString()
+        : tr("%1 pulled %2 in its render continuation probe, which this region renders after the probe.").arg(name).arg(pulled).toStdString();
     setPersistentMessage(eMessageTypeError, message);
 }
 

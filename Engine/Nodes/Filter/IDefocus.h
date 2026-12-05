@@ -108,7 +108,8 @@ public:
                                 ViewIdx view,
                                 unsigned int mipmapLevel) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    // While an Image kernel reads the Kernel input: its probe reads it on the CPU, before the render.
+    // While the Kernel input is connected: its probe reads it on the CPU, before the render, when the kernel at the
+    // task's time is an Image.
     virtual bool offersRenderContinuation() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool supportsRenderContinuationOnGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     // The Kernel input only.

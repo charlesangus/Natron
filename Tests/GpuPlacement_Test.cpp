@@ -30,7 +30,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <limits>
 #include <map>
 #include <set>
@@ -438,13 +437,16 @@ TEST(GpuPlacement, ContinuationNeverJoinsAnotherContinuation)
 
 namespace {
 
-// Times placeGraph() on a chain of chainLength tasks with a continuation every continuationEvery tasks; with
-// declareReads, each continuation reads none of its dependencies, so it fuses into the chain's region.
+// Places a chain of chainLength tasks with a continuation every continuationEvery tasks, best of a few runs; with
+// declareReads, each continuation reads none of its dependencies, so it fuses into the chain's region. Expects one
+// continuation per region at most, an acyclic contraction, and a time far past a linear placement's, which only a
+// placement that grows much faster than the chain exceeds.
 void
-benchPlacement(int chainLength,
-               int continuationEvery,
-               bool declareReads)
+expectPlacementWithinBound(int chainLength,
+                           int continuationEvery,
+                           bool declareReads)
 {
+    const double boundMs = 5000.;
     std::vector<std::pair<int, int>> edges;
     for (int i = 0; i + 1 < chainLength; ++i) {
         edges.push_back(std::make_pair(i, i + 1));
@@ -457,9 +459,8 @@ benchPlacement(int chainLength,
             continuations.insert(i);
         }
     }
-    const int reps = 5;
+    const int reps = 3;
     double bestMs = std::numeric_limits<double>::max();
-    std::size_t regions = 0;
     for (int rep = 0; rep < reps; ++rep) {
         FrameGraph graph = makeGraph(chainLength, edges);
         PlacementInputs inputs = gpuTasks(graph, all);
@@ -476,22 +477,33 @@ benchPlacement(int chainLength,
         placeGraph(graph, inputs);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         bestMs = std::min(bestMs, ms);
-        regions = graph.regions.size();
+
+        std::vector<int> continuationsPerRegion(graph.regions.size(), 0);
+        for (int task : continuations) {
+            const int region = graph.tasks[task].regionId;
+            if (region >= 0) {
+                ASSERT_LT(region, (int)graph.regions.size());
+                ++continuationsPerRegion[region];
+            }
+        }
+        for (std::size_t r = 0; r < continuationsPerRegion.size(); ++r) {
+            EXPECT_LE(continuationsPerRegion[r], 1) << "region " << r;
+        }
+        EXPECT_TRUE(isContractionAcyclic(graph));
     }
-    std::printf("placeGraph chain=%d continuationEvery=%d declareReads=%d: best of %d %.3f ms, %zu regions\n",
-                chainLength, continuationEvery, declareReads ? 1 : 0, reps, bestMs, regions);
+    EXPECT_LT(bestMs, boundMs) << "placeGraph chain=" << chainLength << " continuationEvery=" << continuationEvery << " declareReads=" << declareReads;
 }
 
 } // namespace
 
-TEST(GpuPlacement, DISABLED_BenchContinuationChain)
+TEST(GpuPlacement, ContinuationChainPlacesWithinABound)
 {
-    benchPlacement(2000, 10, false);
+    expectPlacementWithinBound(2000, 10, false);
 }
 
-TEST(GpuPlacement, DISABLED_BenchContinuationChainDeclaredReads)
+TEST(GpuPlacement, ContinuationChainWithDeclaredReadsPlacesWithinABound)
 {
-    benchPlacement(2000, 10, true);
+    expectPlacementWithinBound(2000, 10, true);
 }
 
 // Merge 0 reads GPU 1 and CPU 2, which both read GPU 3, which reads reader 4 (CPU). Merge cannot join 3's region:

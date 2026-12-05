@@ -1938,7 +1938,7 @@ RenderScheduler::executeTask(const FramePtr& frame,
         // A partial cache hit was not probed: renderRoI probes it inline if something is left to render.
         std::optional<EffectInstance::RenderContinuationHandledScope> handled;
         if (!task.servedFromCache) {
-            handled.emplace(task.key.node.get(), task.key.time, task.key.view, task.key.contextKey, frame->depth);
+            handled.emplace(task.key.node.get(), task.key.time, task.key.view, task.key.contextKey, frame->depth, continuation ? continuation->state : std::shared_ptr<const void>());
         }
         ProfileSink& sink = profileSink();
         const bool profiling = sink.isEnabled();
@@ -2106,8 +2106,16 @@ RenderScheduler::probeRenderContinuation(const FramePtr& frame,
         refused = guard.refusedNode();
     }
     if (refused) {
-        effect->failRenderContinuationUndeclaredRead(refused->getScriptName_mt_safe());
-        failTaskWithReason(effect, "read an input its render continuation probe declares unread");
+        bool directInput = false;
+        for (int i = 0; i < effect->getNInputs(); ++i) {
+            const EffectInstancePtr input = effect->getInput(i);
+            if (input && (input->getNode().get() == refused)) {
+                directInput = true;
+                break;
+            }
+        }
+        effect->failRenderContinuationUndeclaredRead(refused->getScriptName_mt_safe(), directInput);
+        failTaskWithReason(effect, directInput ? "read an input its render continuation probe declares unread" : "pulled a node its region renders after the render continuation probe");
 
         return ProbeOutcome::Failed;
     }
@@ -2519,7 +2527,7 @@ RenderScheduler::executeRegion(const FramePtr& frame,
         std::optional<EffectInstance::RenderContinuationHandledScope> handled;
         if (continuation) {
             const FrameGraph::Task& probedTask = frame->graph.tasks[probed];
-            handled.emplace(probedTask.key.node.get(), probedTask.key.time, probedTask.key.view, probedTask.key.contextKey, frame->depth);
+            handled.emplace(probedTask.key.node.get(), probedTask.key.time, probedTask.key.view, probedTask.key.contextKey, frame->depth, continuation->state);
         }
         const int rendering = ++_tasksRendering;
         if (frame->context->getStats()) {

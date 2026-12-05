@@ -2491,7 +2491,7 @@ ZDefocus::opPasses(double time,
             // The side inputs come from the probe, never from getImage(), which a recording must not call.
             list.gpu = [params, context, depthLayer, depthChannel, format, cache, geometry](const PassGpuIO& io) -> StatusEnum {
                 const std::shared_ptr<const DefocusSideInputs> inputs = std::static_pointer_cast<const DefocusSideInputs>(io.continuationState);
-                if (!inputs || inputs->cancelled || inputs->passThrough) {
+                if (!inputs || inputs->cancelled || inputs->noneNeeded || inputs->passThrough) {
                     return eStatusFailed;
                 }
                 ZDefocusParams read = params;
@@ -2500,7 +2500,7 @@ ZDefocus::opPasses(double time,
                 if ((read.traced.enabled && !table) || ((read.shape.shape == BokehShape::Image) && !inputs->kernelImage)) {
                     return eStatusFailed;
                 }
-                const std::shared_ptr<const LensTrace::LensStages> stages = table ? tracedStages(*table, read.traced) : std::shared_ptr<const LensTrace::LensStages>();
+                const std::shared_ptr<const LensTrace::LensStages>& stages = inputs->stages;
                 const PassGpuRecorder defocus = [read, context, depthLayer, depthChannel, format, cache, table, inputs](const PassGpuIO& stageIo) -> StatusEnum {
                     return recordPassesGpu(stageIo, read, context, depthLayer, depthChannel, format, cache, table, inputs->kernelImage.get());
                 };
@@ -2513,6 +2513,24 @@ ZDefocus::opPasses(double time,
 
     return list;
 } // ZDefocus::opPasses
+
+PassList
+ZDefocus::opPassesAfterContinuation(double time,
+                                    ViewIdx view,
+                                    const RenderScale& scale,
+                                    const std::shared_ptr<const void>& continuationState) const
+{
+    const std::shared_ptr<const DefocusSideInputs> inputs = std::static_pointer_cast<const DefocusSideInputs>(continuationState);
+    if (!inputs || inputs->cancelled || inputs->noneNeeded) {
+        return opPasses(time, view, scale);
+    }
+    // As renderOp(): the source is passed through, and an Image kernel with nothing to spread blurs nothing.
+    if (inputs->passThrough || ((getParams(time, view).shape.shape == BokehShape::Image) && !inputs->kernelImage)) {
+        return PassList();
+    }
+
+    return opPasses(time, view, scale);
+}
 
 bool
 ZDefocus::readsGpuInput(int inputNb,
@@ -2724,6 +2742,7 @@ ZDefocus::readSideInputs(double time,
     const std::function<bool()> cancelled = [this]() {
         return aborted();
     };
+    inputs->scale = scale;
     const bool lensActive = params->lens.isActive();
     if (lensActive && params->apertureMap) {
         const StatusEnum status = readApertureMap(*this, kZDefocusInputAperture, time, view, params->shape.aperture, &inputs->mask, cancelled);
@@ -2785,7 +2804,9 @@ ZDefocus::readSideInputs(double time,
             return eStatusOK;
         }
         _lensError.set(getNode(), inputs->table ? std::string() : error);
-        if (!inputs->table) {
+        if (inputs->table) {
+            inputs->stages = tracedStages(*inputs->table, params->traced);
+        } else {
             inputs->passThrough = true;
         }
     } else {
@@ -2798,7 +2819,7 @@ ZDefocus::readSideInputs(double time,
 bool
 ZDefocus::offersRenderContinuation() const
 {
-    return readsSideInputs(getParams(getCurrentTime(), ViewIdx(0)), (bool)getInput(kZDefocusInputKernel));
+    return getInput(kZDefocusInputKernel) || getInput(kZDefocusInputAperture) || getInput(kZDefocusInputFrontFilter);
 }
 
 bool
@@ -2818,10 +2839,13 @@ ZDefocus::getRenderContinuation(const RenderContinuationArgs& args,
                                 RenderContinuation* continuation)
 {
     ZDefocusParams params = getParams(args.time, args.view);
-    if (!readsSideInputs(params, (bool)getInput(kZDefocusInputKernel))) {
-        return false;
-    }
     std::shared_ptr<DefocusSideInputs> inputs = std::make_shared<DefocusSideInputs>();
+    if (!readsSideInputs(params, (bool)getInput(kZDefocusInputKernel))) {
+        inputs->noneNeeded = true;
+        continuation->state = inputs;
+
+        return true;
+    }
     if (readSideInputs(args.time, args.view, RenderScale::fromMipmapLevel(args.mipmapLevel), &params, inputs.get()) != eStatusOK) {
         // Without the state the GPU path fails, and the CPU render reports why.
         return false;
@@ -2980,6 +3004,22 @@ ZDefocus::renderOp(const RenderActionArgs& args,
     const auto withoutBlur = [&]() {
         return runPassesCpu(*this, plan, args, tracedStagesOnlyPasses(params.traced, stages, geometry, args.roi, full.edgeMode));
     };
+    // What the probe read when it ran for this render, else a fresh read; both complete params.
+    const auto sideInputs = [&](std::shared_ptr<const DefocusSideInputs>* inputs) -> StatusEnum {
+        const std::shared_ptr<const DefocusSideInputs> probed = std::static_pointer_cast<const DefocusSideInputs>(renderContinuationState(args.time, args.view));
+        if (probed && !probed->cancelled && !probed->noneNeeded && (probed->scale == args.mappedScale)) {
+            if (!probed->passThrough && params.lens.isActive()) {
+                Defocus::applySideInputs(*probed, params.frontFilterImage, &params.shape, &params.traced);
+            }
+            *inputs = probed;
+
+            return eStatusOK;
+        }
+        std::shared_ptr<DefocusSideInputs> read = std::make_shared<DefocusSideInputs>();
+        *inputs = read;
+
+        return readSideInputs(args.time, args.view, args.mappedScale, &params, read.get());
+    };
 
     if (!params.gathers()) {
         state->cocRect = args.roi;
@@ -2988,21 +3028,21 @@ ZDefocus::renderOp(const RenderActionArgs& args,
         }
     } else if (params.lens.isActive()) {
         sliceList = slices(params, context);
-        DefocusSideInputs inputs;
-        const StatusEnum status = readSideInputs(args.time, args.view, args.mappedScale, &params, &inputs);
+        std::shared_ptr<const DefocusSideInputs> inputs;
+        const StatusEnum status = sideInputs(&inputs);
         if (status != eStatusOK) {
             return status;
         }
-        if (inputs.cancelled) {
+        if (inputs->cancelled) {
             return eStatusOK;
         }
-        if (inputs.passThrough || ((params.shape.shape == BokehShape::Image) && !inputs.kernelImage)) {
+        if (inputs->passThrough || ((params.shape.shape == BokehShape::Image) && !inputs->kernelImage)) {
             return runPassesCpu(*this, plan, args, PassList());
         }
-        const std::shared_ptr<const DefocusKernelImage> image = inputs.kernelImage;
-        const std::shared_ptr<const LensTrace::LensTable> table = inputs.table;
+        const std::shared_ptr<const DefocusKernelImage> image = inputs->kernelImage;
+        const std::shared_ptr<const LensTrace::LensTable> table = inputs->table;
         if (table) {
-            stages = tracedStages(*table, params.traced);
+            stages = inputs->stages;
             if (stages && !stages->isIdentity()) {
                 tracedStageHalo(params.traced, stages.get(), geometry, &warpHaloX, &warpHaloY);
                 window = RectI(args.roi.x1 - warpHaloX, args.roi.y1 - warpHaloY, args.roi.x2 + warpHaloX, args.roi.y2 + warpHaloY);
@@ -3020,16 +3060,16 @@ ZDefocus::renderOp(const RenderActionArgs& args,
         state->edgeMode = full.edgeMode;
     } else {
         sliceList = slices(params, context);
-        DefocusSideInputs inputs;
-        const StatusEnum status = readSideInputs(args.time, args.view, args.mappedScale, &params, &inputs);
+        std::shared_ptr<const DefocusSideInputs> inputs;
+        const StatusEnum status = sideInputs(&inputs);
         if (status != eStatusOK) {
             return status;
         }
-        if (inputs.cancelled) {
+        if (inputs->cancelled) {
             return eStatusOK;
         }
         std::vector<std::shared_ptr<const BokehKernel>> kernels;
-        buildKernels(params, sliceList, inputs.kernelImage.get(), &kernels);
+        buildKernels(params, sliceList, inputs->kernelImage.get(), &kernels);
         bool anyBlur = false;
         for (const std::shared_ptr<const BokehKernel>& kernel : kernels) {
             ZDefocusLayer layer;

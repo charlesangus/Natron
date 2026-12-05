@@ -602,6 +602,49 @@ TEST_F(RenderContinuation, AbortDuringTheExtensionSkipsTheContinuation)
     }
 }
 
+// The probe stands for a slow read of an input that polls aborted(): an abort while it reads reaches it from the probe's
+// thread, so the frame ends well before the read would have.
+TEST_F(RenderContinuation, AbortDuringASlowProbeReadEndsTheFrameQuickly)
+{
+    NodePtr source, control, probe;
+    ASSERT_NO_FATAL_FAILURE(buildProbe(kSubsetMask, 0, &source, &control, &probe));
+    const qint64 abortedWithinMs = 2000;
+
+    for (std::size_t p = 0; p < sizeof(kPoolSizes) / sizeof(kPoolSizes[0]); ++p) {
+        const int poolSize = kPoolSizes[p];
+        SCOPED_TRACE("pool size " + std::to_string(poolSize));
+        PoolSizeGuard pool(poolSize);
+        resetCounters();
+        ContinuationTestRegistry::setProbeWaitsForAbort(true);
+
+        FrameRun run;
+        std::string error;
+        ASSERT_TRUE(prepareFrame(probe, true, &run, &error)) << error;
+        run.future = _scheduler->submit(run.context, std::move(run.graph), RenderScheduler::Priority::Interactive);
+
+        QElapsedTimer timer;
+        timer.start();
+        while (!ContinuationTestRegistry::probeWaitingForAbort() && !run.future->isFinished() && (timer.elapsed() < kFrameTimeoutMs)) {
+            QThread::msleep(1);
+        }
+        ASSERT_TRUE(ContinuationTestRegistry::probeWaitingForAbort()) << "the probe did not run";
+        QElapsedTimer sinceAbort;
+        sinceAbort.start();
+        run.abortInfo->setAborted();
+        _scheduler->abort(run.context);
+        ASSERT_TRUE(waitOrAbort(&run)) << "the frame did not finish within " << kFrameTimeoutMs << " ms";
+        const qint64 elapsed = sinceAbort.elapsed();
+        EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, run.future->wait());
+
+        EXPECT_TRUE(ContinuationTestRegistry::probeSawAbort()) << "aborted() stayed false in the probe";
+        EXPECT_LT(elapsed, abortedWithinMs);
+        EXPECT_TRUE(run.future->getRootPlanes().empty());
+        EXPECT_EQ(0, ContinuationTestRegistry::continuationCount());
+        expectPoolDrained();
+        EXPECT_EQ(0, _scheduler->getFramesInFlight(run.abortInfo));
+    }
+}
+
 TEST_F(RenderContinuation, RecursionReachesTheDepthLimitAndFailsPastIt)
 {
     ASSERT_EQ(8, EffectInstance::kMaxRenderContinuationDepth);

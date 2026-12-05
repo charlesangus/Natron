@@ -78,6 +78,9 @@ public:
         claimsGpu() = false;
         supportsGpuContinuation() = false;
         controlDeclaredUnread() = false;
+        waitsForAbort() = false;
+        waitingForAbort() = false;
+        sawAbort() = false;
         setContinuationCapture(CaptureFactory());
         setProbeState(std::shared_ptr<const void>());
     }
@@ -105,6 +108,38 @@ public:
         std::lock_guard<std::mutex> lock(captureMutex());
 
         return probeState();
+    }
+
+    // Whether the probe stands for a slow read of an input, which polls aborted() and gives up once it is set, before
+    // it reads anything; off by default.
+    static void setProbeWaitsForAbort(bool waits)
+    {
+        waitsForAbort() = waits;
+    }
+
+    static bool probeWaitsForAbort()
+    {
+        return waitsForAbort().load();
+    }
+
+    static void noteProbeWaitingForAbort()
+    {
+        waitingForAbort() = true;
+    }
+
+    static bool probeWaitingForAbort()
+    {
+        return waitingForAbort().load();
+    }
+
+    static void noteProbeSawAbort()
+    {
+        sawAbort() = true;
+    }
+
+    static bool probeSawAbort()
+    {
+        return sawAbort().load();
     }
 
     // Off by default, so that the registered test plugin keeps to the capability invariant of the built-in nodes.
@@ -189,6 +224,27 @@ private:
     }
 
     static std::atomic<bool>& controlDeclaredUnread()
+    {
+        static std::atomic<bool> b(false);
+
+        return b;
+    }
+
+    static std::atomic<bool>& waitsForAbort()
+    {
+        static std::atomic<bool> b(false);
+
+        return b;
+    }
+
+    static std::atomic<bool>& waitingForAbort()
+    {
+        static std::atomic<bool> b(false);
+
+        return b;
+    }
+
+    static std::atomic<bool>& sawAbort()
     {
         static std::atomic<bool> b(false);
 
@@ -497,6 +553,19 @@ public:
                                        RenderContinuation* continuation) OVERRIDE FINAL
     {
         ContinuationTestRegistry::noteProbe();
+        if (ContinuationTestRegistry::probeWaitsForAbort()) {
+            ContinuationTestRegistry::noteProbeWaitingForAbort();
+            for (int waited = 0; waited < kProbeAbortWaitMs; ++waited) {
+                if (aborted()) {
+                    ContinuationTestRegistry::noteProbeSawAbort();
+
+                    return false;
+                }
+                QThread::msleep(1);
+            }
+
+            return false;
+        }
         const NodePtr source = inputNode(kSourceInput);
         const NodePtr control = inputNode(kControlInput);
         unsigned int mask = 0;
@@ -529,6 +598,7 @@ public:
 private:
     static constexpr int kSourceInput = 0;
     static constexpr int kControlInput = 1;
+    static constexpr int kProbeAbortWaitMs = 20000;
 
     NodePtr inputNode(int inputNb) const
     {

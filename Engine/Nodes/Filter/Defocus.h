@@ -136,10 +136,17 @@ struct DefocusSideInputs {
     bool kernelEmpty = false;
     // The traced lens's table under the params the inputs complete; null without a traced lens.
     std::shared_ptr<const LensTrace::LensTable> table;
+    // The traced lens's image stages under the same params; null without a table.
+    std::shared_ptr<const LensTrace::LensStages> stages;
+    // The scale the inputs were read at.
+    RenderScale scale;
     // The aperture or the front filter blocks all light, or the lens cannot be traced: the image is passed through.
     bool passThrough = false;
     // The render was aborted while the inputs were read, and what they hold is incomplete.
     bool cancelled = false;
+    // The params at the probe's time and view read no side input, so the probe read nothing: the render takes the
+    // path it takes with the side inputs disconnected.
+    bool noneNeeded = false;
 };
 
 class Defocus
@@ -278,7 +285,8 @@ public:
                                 ViewIdx view,
                                 unsigned int mipmapLevel) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
-    // While a side input is read: its probe reads them all on the CPU, before the render.
+    // While a side input is connected: its probe reads those the params at the task's time use on the CPU, before the
+    // render.
     virtual bool offersRenderContinuation() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual bool supportsRenderContinuationOnGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     // The Aperture, FrontFilter and Kernel inputs only.
@@ -332,6 +340,10 @@ private:
     virtual PassList opPasses(double time,
                               ViewIdx view,
                               const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual PassList opPassesAfterContinuation(double time,
+                                               ViewIdx view,
+                                               const RenderScale& scale,
+                                               const std::shared_ptr<const void>& continuationState) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /// Where the frame sits for the traced lens's image stages.
     TracedStageGeometry stageGeometry(double time,

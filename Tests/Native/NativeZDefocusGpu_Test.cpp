@@ -57,6 +57,7 @@
 #include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -736,6 +737,54 @@ TEST_F(NativeZDefocusGpuTest, ImageKernelMatchesTheCpu)
 
     ASSERT_TRUE(setKnobValues(zdefocus, kBokehParamCatEye, { 0.8 }));
     expectParity(zdefocus, "image kernel, cat-eye");
+}
+
+// Whether the probe reads the Kernel input follows Kernel Type at the frame's time, not at the timeline's: animated
+// between Disc and Image, a frame away from the current one renders on the GPU with the kernel of its own time.
+TEST_F(NativeZDefocusGpuTest, AnimatedKernelTypeOffTheCurrentFrameStaysOnTheGpu)
+{
+    const double renderTime = 3.;
+    getApp()->getTimeLine()->seekFrame(1, false, NULL, eTimelineChangeReasonOtherSeek);
+    for (int imageAtCurrent = 0; imageAtCurrent < 2; ++imageAtCurrent) {
+        const std::string name = imageAtCurrent ? "Image on the current frame, Disc on the rendered one" : "Disc on the current frame, Image on the rendered one";
+        NodePtr source = makeParitySource();
+        NodePtr zdefocus = makeZDefocus(source);
+        NodePtr kernel = makeKernelImage();
+        ASSERT_TRUE(bool(source) && bool(zdefocus) && bool(kernel)) << name;
+        connectNodes(kernel, zdefocus, kZDefocusInputKernel, true);
+        KnobChoice* type = dynamic_cast<KnobChoice*>(zdefocus->getKnobByName(kZDefocusParamKernelType).get());
+        ASSERT_TRUE(type != NULL) << name;
+        int disc = -1;
+        int image = -1;
+        const std::vector<ChoiceOption> entries = type->getEntries_mt_safe();
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (entries[i].id == kZDefocusParamKernelTypeDisc) {
+                disc = (int)i;
+            } else if (entries[i].id == kZDefocusParamKernelTypeImage) {
+                image = (int)i;
+            }
+        }
+        ASSERT_TRUE((disc >= 0) && (image >= 0)) << name;
+        type->setValueAtTime(kTime, imageAtCurrent ? image : disc, ViewSpec::all(), 0);
+        type->setValueAtTime(renderTime, imageAtCurrent ? disc : image, ViewSpec::all(), 0);
+        ZDefocus* effect = effectOf(zdefocus);
+        ASSERT_TRUE(effect != NULL) << name;
+        EXPECT_TRUE(effect->offersRenderContinuation()) << name;
+        EXPECT_TRUE(effect->supportsRenderContinuationOnGpu()) << name;
+
+        const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ zdefocus }), zdefocus, kWindow, renderTime);
+        if (result.skipped) {
+            return;
+        }
+        ASSERT_TRUE(result.ok) << name << ": " << result.error;
+        EXPECT_TRUE(result.ranInRegion(zdefocus)) << name;
+        EXPECT_EQ(1u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << name << ": the region fell back to the CPU";
+        EXPECT_TRUE(result.cpuFallbackReasons.empty()) << name;
+        ASSERT_EQ(result.cpu.size(), result.gpu.size()) << name;
+        const ImageDiff diff = compareImages(result.cpu, result.gpu, kZDefocusTolerance);
+        EXPECT_GT(diff.compared, 0u) << name;
+        EXPECT_EQ(0u, diff.mismatches) << name << ": first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
+    }
 }
 
 // Reading the side inputs on the CPU before the frame keeps ZDefocus in the region of the node

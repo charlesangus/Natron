@@ -405,7 +405,7 @@ TEST_F(NativeIDefocusGpuTest, ImageKernelMatchesTheCpu)
     NodePtr idefocus = makeIDefocus(source, map, 11.);
     IDefocus* effect = effectOf(idefocus);
     ASSERT_TRUE(bool(source) && bool(map) && bool(kernel) && (effect != NULL));
-    EXPECT_FALSE(effect->offersRenderContinuation()) << "an analytic kernel";
+    EXPECT_FALSE(effect->offersRenderContinuation()) << "no Kernel input";
     connectNodes(kernel, idefocus, kIDefocusInputKernel, true);
     ASSERT_TRUE(setKnobValue(idefocus, kDefocusParamKernelType, std::string(kDefocusParamKernelTypeImage)));
     EXPECT_TRUE(effect->offersRenderContinuation());

@@ -31,6 +31,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <sstream> // stringstream
@@ -1574,10 +1575,17 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
         }
     }
 
+    // Until the render ends, so that it uses what the probe read.
+    std::optional<RenderContinuationHandledScope> continuationHandled;
     if (probesContinuation) {
-        const RenderRoIRetCode continuationCode = runRenderContinuationInline(args.time, args.view, args.mipmapLevel, args.roi);
+        std::shared_ptr<const void> continuationState;
+        const RenderRoIRetCode continuationCode = runRenderContinuationInline(args.time, args.view, args.mipmapLevel, args.roi, &continuationState);
         if (continuationCode != eRenderRoIRetCodeOk) {
             return continuationCode;
+        }
+        if (continuationState) {
+            const ParallelRenderArgsPtr continuationFrameArgs = getFrameArgs();
+            continuationHandled.emplace(getNode().get(), args.time, args.view, continuationFrameArgs ? continuationFrameArgs->contextKey : 0, RenderContinuationHandledScope::currentDepth(), std::move(continuationState));
         }
     }
 

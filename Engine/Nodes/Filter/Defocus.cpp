@@ -1612,7 +1612,7 @@ Defocus::opPasses(double time,
             // The side inputs come from the probe, never from getImage(), which a recording must not call.
             list.gpu = [params, context, format, cache, geometry, defocuses](const PassGpuIO& io) -> StatusEnum {
                 const std::shared_ptr<const DefocusSideInputs> inputs = std::static_pointer_cast<const DefocusSideInputs>(io.continuationState);
-                if (!inputs || inputs->cancelled || inputs->passThrough) {
+                if (!inputs || inputs->cancelled || inputs->noneNeeded || inputs->passThrough) {
                     return eStatusFailed;
                 }
                 DefocusParams read = params;
@@ -1621,7 +1621,7 @@ Defocus::opPasses(double time,
                 if ((read.traced.enabled && !table) || ((read.shape.shape == BokehShape::Image) && !inputs->kernelImage)) {
                     return eStatusFailed;
                 }
-                const std::shared_ptr<const LensTrace::LensStages> stages = table ? tracedStages(*table, read.traced) : std::shared_ptr<const LensTrace::LensStages>();
+                const std::shared_ptr<const LensTrace::LensStages>& stages = inputs->stages;
                 PassGpuRecorder defocus;
                 if (defocuses) {
                     defocus = [read, context, format, cache, table, inputs](const PassGpuIO& stageIo) -> StatusEnum {
@@ -1636,6 +1636,44 @@ Defocus::opPasses(double time,
 #else
     Q_UNUSED(defocuses);
     Q_UNUSED(fits);
+#endif
+
+    return list;
+}
+
+PassList
+Defocus::opPassesAfterContinuation(double time,
+                                   ViewIdx view,
+                                   const RenderScale& scale,
+                                   const std::shared_ptr<const void>& continuationState) const
+{
+    const std::shared_ptr<const DefocusSideInputs> inputs = std::static_pointer_cast<const DefocusSideInputs>(continuationState);
+    if (!inputs || inputs->cancelled || inputs->noneNeeded) {
+        return opPasses(time, view, scale);
+    }
+    if (inputs->passThrough) {
+        return PassList();
+    }
+    DefocusParams params = getParams(time, view);
+    applySideInputs(*inputs, params.frontFilterImage, &params.shape, &params.traced);
+    if ((params.shape.shape != BokehShape::Image) || inputs->kernelImage) {
+        return opPasses(time, view, scale);
+    }
+    // As renderOp(): an Image kernel with nothing to spread leaves the traced lens's stages, or nothing.
+    const PassContext context = getPassContext(time, view, scale);
+    const TracedStageGeometry geometry = stageGeometry(time, view, context);
+    PassList list;
+    list.edgeMode = context.edgeMode;
+    appendTracedStagePass(&list, params.traced, inputs->stages, geometry, RectI());
+    if (list.empty()) {
+        return PassList();
+    }
+#ifdef NATRON_HAVE_GPU
+    const TracedLensSettings traced = params.traced;
+    const std::shared_ptr<const LensTrace::LensStages> stages = inputs->stages;
+    list.gpu = [traced, stages, geometry](const PassGpuIO& io) -> StatusEnum {
+        return recordWithTracedStagesGpu(io, traced, stages, geometry, PassGpuRecorder());
+    };
 #endif
 
     return list;
@@ -1819,6 +1857,7 @@ Defocus::readSideInputs(double time,
     const std::function<bool()> cancelled = [this]() {
         return aborted();
     };
+    inputs->scale = scale;
     if (params->apertureMap) {
         const StatusEnum status = readApertureMap(*this, kDefocusInputAperture, time, view, params->shape.aperture, &inputs->mask, cancelled);
         if (status != eStatusOK) {
@@ -1870,6 +1909,7 @@ Defocus::readSideInputs(double time,
 
             return eStatusOK;
         }
+        inputs->stages = tracedStages(*inputs->table, params->traced);
     } else {
         _lensError.set(getNode(), std::string());
     }
@@ -1892,7 +1932,7 @@ Defocus::readSideInputs(double time,
 bool
 Defocus::offersRenderContinuation() const
 {
-    return readsSideInputs(getParams(getCurrentTime(), ViewIdx(0)), (bool)getInput(kDefocusInputKernel));
+    return getInput(kDefocusInputKernel) || getInput(kDefocusInputAperture) || getInput(kDefocusInputFrontFilter);
 }
 
 bool
@@ -1912,10 +1952,13 @@ Defocus::getRenderContinuation(const RenderContinuationArgs& args,
                                RenderContinuation* continuation)
 {
     DefocusParams params = getParams(args.time, args.view);
-    if (!readsSideInputs(params, (bool)getInput(kDefocusInputKernel))) {
-        return false;
-    }
     std::shared_ptr<DefocusSideInputs> inputs = std::make_shared<DefocusSideInputs>();
+    if (!readsSideInputs(params, (bool)getInput(kDefocusInputKernel))) {
+        inputs->noneNeeded = true;
+        continuation->state = inputs;
+
+        return true;
+    }
     if (readSideInputs(args.time, args.view, RenderScale::fromMipmapLevel(args.mipmapLevel), &params, inputs.get()) != eStatusOK) {
         // Without the state the GPU path fails, and the CPU render reports why.
         return false;
@@ -1936,21 +1979,29 @@ Defocus::renderOp(const RenderActionArgs& args,
     }
     DefocusParams params = getParams(args.time, args.view);
     const PassContext context = getPassContext(args.time, args.view, args.mappedScale);
-    DefocusSideInputs inputs;
-    const StatusEnum read = readSideInputs(args.time, args.view, args.mappedScale, &params, &inputs);
-    if (read != eStatusOK) {
-        return read;
+    std::shared_ptr<const DefocusSideInputs> inputs = std::static_pointer_cast<const DefocusSideInputs>(renderContinuationState(args.time, args.view));
+    if (inputs && !inputs->cancelled && !inputs->noneNeeded && (inputs->scale == args.mappedScale)) {
+        if (!inputs->passThrough) {
+            applySideInputs(*inputs, params.frontFilterImage, &params.shape, &params.traced);
+        }
+    } else {
+        std::shared_ptr<DefocusSideInputs> read = std::make_shared<DefocusSideInputs>();
+        const StatusEnum status = readSideInputs(args.time, args.view, args.mappedScale, &params, read.get());
+        if (status != eStatusOK) {
+            return status;
+        }
+        inputs = read;
     }
-    if (inputs.cancelled) {
+    if (inputs->cancelled) {
         return eStatusOK;
     }
-    if (inputs.passThrough) {
+    if (inputs->passThrough) {
         return runPassesCpu(*this, plan, args, PassList());
     }
-    const std::shared_ptr<const LensTrace::LensTable> table = inputs.table;
+    const std::shared_ptr<const LensTrace::LensTable> table = inputs->table;
     // The traced lens's image stages resample what the defocus computes over the window and their reach.
     const TracedStageGeometry geometry = stageGeometry(args.time, args.view, context);
-    const std::shared_ptr<const LensTrace::LensStages> stages = table ? tracedStages(*table, params.traced) : std::shared_ptr<const LensTrace::LensStages>();
+    const std::shared_ptr<const LensTrace::LensStages> stages = inputs->stages;
     int warpHaloX = 0;
     int warpHaloY = 0;
     if (stages && !stages->isIdentity()) {
@@ -1963,7 +2014,7 @@ Defocus::renderOp(const RenderActionArgs& args,
 
         return runPassesCpu(*this, plan, args, list);
     };
-    const std::shared_ptr<const DefocusKernelImage> kernelImage = inputs.kernelImage;
+    const std::shared_ptr<const DefocusKernelImage> kernelImage = inputs->kernelImage;
     if ((params.shape.shape == BokehShape::Image) && !kernelImage) {
         return withStages(PassList());
     }

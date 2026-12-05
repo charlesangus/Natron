@@ -2658,6 +2658,11 @@ public:
      * @brief Whether getRenderContinuation() may return true for some frame. GPU placement keeps such an effect on the
      * CPU unless supportsRenderContinuationOnGpu() says otherwise, since the answer depends on pixels placement cannot
      * read.
+     *
+     * This, supportsRenderContinuationOnGpu() and renderContinuationReadsInput() take no time: placement and the
+     * scheduler ask them for a task at any time and view, so they follow the graph (which inputs are connected) and
+     * never parameter values. A probe whose parameters at its time need nothing from it still runs, and says so in what
+     * it returns.
      **/
     virtual bool offersRenderContinuation() const WARN_UNUSED_RETURN
     {
@@ -2700,7 +2705,8 @@ public:
     /**
      * @brief Marks, for its lifetime, the render of node at time/view under contextKey the calling thread runs as one whose render
      * continuation the scheduler already ran, so that renderRoI() does not probe it again, and the renders it pulls
-     * as belonging to an extension depth levels deep.
+     * as belonging to an extension depth levels deep. state is the RenderContinuation::state the probe returned, which
+     * the render reads with renderContinuationState().
      **/
     class RenderContinuationHandledScope {
     public:
@@ -2708,7 +2714,8 @@ public:
                                        double time,
                                        ViewIdx view,
                                        U64 contextKey,
-                                       int depth);
+                                       int depth,
+                                       std::shared_ptr<const void> state = std::shared_ptr<const void>());
         ~RenderContinuationHandledScope();
 
         RenderContinuationHandledScope(const RenderContinuationHandledScope&) = delete;
@@ -2719,13 +2726,25 @@ public:
                               ViewIdx view,
                               U64 contextKey);
 
+        // The depth the calling thread's renders run at.
+        static int currentDepth();
+
     private:
         const Node* _previousNode;
         double _previousTime;
         ViewIdx _previousView;
         U64 _previousContextKey;
         int _previousDepth;
+        std::shared_ptr<const void> _previousState;
     };
+
+    /**
+     * @brief The RenderContinuation::state the probe returned for the render of this effect at time/view the calling
+     * thread runs, so that its CPU render uses what the probe read rather than reading it again; null when the probe
+     * returned none or did not run.
+     **/
+    std::shared_ptr<const void> renderContinuationState(double time,
+                                                        ViewIdx view) const WARN_UNUSED_RETURN;
 
     struct RenderContinuationGuardedOutput {
         const Node* node = 0;
@@ -2794,12 +2813,13 @@ public:
     /**
      * @brief Runs the render continuation of this effect at time/view over roi on the calling thread: the probe, each
      * request pulled in turn, then the continuation. For when probesRenderContinuationInline(), under a
-     * RenderContinuationHoldScope naming this effect.
+     * RenderContinuationHoldScope naming this effect. state receives the probe's RenderContinuation::state.
      **/
     RenderRoIRetCode runRenderContinuationInline(double time,
                                                  ViewIdx view,
                                                  unsigned int mipmapLevel,
-                                                 const RectI& roi);
+                                                 const RectI& roi,
+                                                 std::shared_ptr<const void>* state);
 
     /**
      * @brief Sets the error a probe asking for an extension deeper than kMaxRenderContinuationDepth leaves on this
@@ -2808,9 +2828,11 @@ public:
     void failRenderContinuationTooDeep();
 
     /**
-     * @brief Sets the error a probe that pulled inputName, an input it declares unread, leaves on this effect.
+     * @brief Sets the error a probe that pulled nodeName, which its region renders after the probe, leaves on this
+     * effect: an input the probe declares unread when directInput, a node further upstream otherwise.
      **/
-    void failRenderContinuationUndeclaredRead(const std::string& inputName);
+    void failRenderContinuationUndeclaredRead(const std::string& nodeName,
+                                              bool directInput);
 
     /**
      * @brief Override to initialize the overlay interact. It is called only on the

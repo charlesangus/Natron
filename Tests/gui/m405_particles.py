@@ -200,15 +200,23 @@ try:
         check(ok, "the scene view shows frame %d (%r)" % (frame, v.property("natronSceneError") if v else None))
 
     def frame_all():
-        """Frames the scene view on what it shows (A), then waits for it to draw."""
-        v = view()
-        win = next((w for w in QApplication.topLevelWidgets() if isinstance(w, QMainWindow) and w.isVisible()), None)
-        if win is not None:
+        """Frames the scene view on what it shows (A), waits for it to draw, then frames again.
+
+        The framing is computed off the main thread from the stage as it stands when the request is
+        served, so the key is sent to the SceneViewport itself, and sent a second time once the view
+        has settled on the frame, so a request served against a still-syncing stage is replaced.
+        """
+        for _ in range(2):
+            v = view()
+            win = v.window()
             win.activateWindow()
-        v.setFocus()
-        QApplication.processEvents()
-        QTest.keyClick(v, Qt.Key_A)
-        QApplication.processEvents()
+            v.setFocus()
+            QApplication.processEvents()
+            QTest.keyClick(v, Qt.Key_A)
+            QApplication.processEvents()
+            v.update()
+            yield ("sleep", SETTLE_MS)
+            yield ("until", scene_drawn, POLL_TIMEOUT_S)
 
     def show_graph():
         """Centres the node graph on the solver block."""
@@ -229,7 +237,7 @@ try:
         n = len(positions)
         report("NOTE frame %d: %d points, about %d born" % (frame, n, born_by(frame)))
         check(n > 0, "frame %d: the Points prim holds particles (%d)" % (frame, n))
-        return points, n
+        return stage, points, n
 
     def steps():
         section("pair")
@@ -247,17 +255,15 @@ try:
             yield from show(frame)
             if frame == EARLY_FRAME:
                 show_graph()
-                frame_all()
-                yield ("sleep", SETTLE_MS)
+                yield from frame_all()
                 shot("m405-fountain-frame12.png")
         report("NOTE frames 1 to %d shown in %.2f s" % (LAST_FRAME, time.monotonic() - started))
         show_graph()
-        frame_all()
-        yield ("sleep", SETTLE_MS)
+        yield from frame_all()
         shot("m405-fountain-frame48.png")
 
         section("frame 48")
-        points, n = check_stage(LAST_FRAME, "frame 48")
+        stage, points, n = check_stage(LAST_FRAME, "frame 48")
         emitted = born_by(LAST_FRAME)
         check(n < emitted, "frame 48: fewer particles than were born, so some died (%d of about %d)" % (n, emitted))
         check(bool(points.GetVelocitiesAttr().HasAuthoredValue()) and len(points.GetVelocitiesAttr().Get() or []) == n,
@@ -276,7 +282,7 @@ try:
                   "frame 48: no particle is older than its longest life (oldest %.3f s)" % max(ages))
 
         section("frame 12")
-        points, n = check_stage(EARLY_FRAME, "frame 12")
+        stage, points, n = check_stage(EARLY_FRAME, "frame 12")
         velocities = points.GetVelocitiesAttr().Get() or []
         check(len(velocities) == n and any(v[1] > 0.0 for v in velocities),
               "frame 12: some particles are still rising (%d velocities)" % len(velocities))

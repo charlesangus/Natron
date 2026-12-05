@@ -103,6 +103,36 @@ namespace {
         return std::isfinite((*out)[0]) && std::isfinite((*out)[1]) && std::isfinite((*out)[2]);
     }
 
+    /**
+     * A camera's origin as SceneProjectionCameras gives it (w 1 for a perspective camera's
+     * position, 0 for an orthographic one's back direction), with a perspective position taken
+     * again from inverse, the inverse of its world-to-frame projection. The given one is single
+     * precision, and a ray from it through a point on an edge of the frame misses the surface the
+     * frame exactly covers.
+     **/
+    PXR_NS::GfVec4d
+    preciseOrigin(const PXR_NS::GfMatrix4d& inverse,
+                  const PXR_NS::GfVec4f& origin)
+    {
+        const PXR_NS::GfVec4d given(origin[0], origin[1], origin[2], origin[3]);
+        if (origin[3] == 0.f) {
+            return given;
+        }
+        // The camera's position is the one point its projection sends to w = 0 with x = y = 0.
+        const PXR_NS::GfVec4d h = PXR_NS::GfVec4d(0., 0., 1., 0.) * inverse;
+        if (!std::isfinite(h[3]) || (std::fabs(h[3]) < 1e-300)) {
+            return given;
+        }
+        const PXR_NS::GfVec4d eye(h[0] / h[3], h[1] / h[3], h[2] / h[3], 1.);
+        const PXR_NS::GfVec3d delta(eye[0] - given[0], eye[1] - given[1], eye[2] - given[2]);
+        const double scale = 1. + PXR_NS::GfVec3d(given[0], given[1], given[2]).GetLength();
+        if (!std::isfinite(eye[0]) || !std::isfinite(eye[1]) || !std::isfinite(eye[2]) || (delta.GetLength() > 1e-4 * scale)) {
+            return given;
+        }
+
+        return eye;
+    }
+
     PXR_NS::GfVec2d
     frameOf(const RectD& format,
             const Point& p)
@@ -172,7 +202,7 @@ namespace {
                       const SceneTriangleBvhConstPtr& bvh)
             : _worldToProjector(binding.worldToProjector)
             , _inverse(inverse)
-            , _origin(binding.projectorOrigin)
+            , _origin(preciseOrigin(inverse, binding.projectorOrigin))
             , _format(format)
             , _crop(binding.crop)
             , _clip(binding.clipNearFar)
@@ -249,7 +279,7 @@ namespace {
     private:
         bool perspective() const
         {
-            return _origin[3] != 0.f;
+            return _origin[3] != 0.;
         }
 
         bool frameAt(const PXR_NS::GfVec3d& p,
@@ -304,7 +334,7 @@ namespace {
 
         const PXR_NS::GfMatrix4d _worldToProjector;
         const PXR_NS::GfMatrix4d _inverse;
-        const PXR_NS::GfVec4f _origin;
+        const PXR_NS::GfVec4d _origin;
         const RectD _format;
         const bool _crop;
         const bool _clip;
@@ -381,7 +411,7 @@ namespace {
                   const SceneTriangleBvhConstPtr& occluders)
             : _worldToFrame(camera.worldToFrame)
             , _inverse(inverse)
-            , _origin(camera.origin)
+            , _origin(preciseOrigin(inverse, camera.origin))
             , _format(camera.format)
             , _occluders(occluders)
         {
@@ -403,7 +433,7 @@ namespace {
             *hidden = false;
             if (_occluders) {
                 const PXR_NS::GfVec3d back(_origin[0], _origin[1], _origin[2]);
-                if (_origin[3] != 0.f) {
+                if (_origin[3] != 0.) {
                     *hidden = _occluders->occluded(p, back / _origin[3]);
                 } else {
                     const double epsilon = 1e-6 * (1. + p.GetLength());
@@ -429,7 +459,7 @@ namespace {
             const PXR_NS::GfVec3d back(_origin[0], _origin[1], _origin[2]);
             PXR_NS::GfVec3d origin = a;
             PXR_NS::GfVec3d dir = -back;
-            out->line = (_origin[3] == 0.f);
+            out->line = (_origin[3] == 0.);
             if (!out->line) {
                 origin = back / _origin[3];
                 dir = a - origin;
@@ -445,7 +475,7 @@ namespace {
     private:
         const PXR_NS::GfMatrix4d _worldToFrame;
         const PXR_NS::GfMatrix4d _inverse;
-        const PXR_NS::GfVec4f _origin;
+        const PXR_NS::GfVec4d _origin;
         const RectD _format;
         const SceneTriangleBvhConstPtr _occluders;
     };

@@ -144,7 +144,9 @@ try:
     # ---- geometry ----------------------------------------------------------------------------
 
     def on_card(corner):
-        return (corner[0] / (FORMAT[0] / 2.0) - 1.0, corner[1] / (FORMAT[1] / 2.0) - 0.5, 0.0)
+        # The 2x1 card covers the plate, so one world unit spans half its width on both axes.
+        units = 2.0 / FORMAT[0]
+        return (corner[0] * units - 1.0, corner[1] * units - 0.5, 0.0)
 
     def rendered(corner):
         """Where the turned render camera puts a plate corner, in render-format pixels."""

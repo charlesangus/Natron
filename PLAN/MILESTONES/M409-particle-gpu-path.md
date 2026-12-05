@@ -79,6 +79,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Decisions
 
+- 2026-12-05 — **GPU resource limits fall back, CPU-reportable errors stay errors:** when a GPU form fails on a resource limit (storage-buffer size for PopInteract's grid, allocation), the block falls back to the CPU from that frame with a warning, like device memory exhaustion; a param or attribute error the CPU would also report stays an error.
 - 2026-12-05 — **Re-planned at claim (freshness check, opus consultant):** the three original tasks failed against the built M406/M407/M412 code. T1's verify needed T2's gravity, T2 and T3 each bundled several changes, tests belong in `Tests/Native` (Engine-level GPU parity) not `Tests/Gpu` (GPU-library only), and NanoVDB is not in the image. Replaced by eight tasks; the solver planner (T4) follows the first force forms so each task verifies against lower-numbered ones only. The GPU-host 1M-particle timing stays in the gate: it is this milestone's deliverable, a report with no threshold, unrelated to placement.
 - 2026-11-12 — **CPU path kept (user, /cat-plan grill):** GPU is an acceleration chosen by placement; GPU-less hosts and farms still sim.
 - 2026-11-12 — **Wrangles on the GPU via M408 - Kernel Language GPU Backend (user).**

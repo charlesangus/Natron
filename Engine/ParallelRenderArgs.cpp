@@ -609,9 +609,9 @@ makeVisitItem(const NodePtr& node,
 typedef std::set<std::tuple<const EffectInstance*, double, int, unsigned int, U64>> WarmedRoDSet;
 
 /**
- * @brief Collects a warm item for each input frame/view the effect needs at time/view whose components, or RoD at the
- * level the effect's own RoD query at rodMipmapLevel forwards to its inputs, are not cached, skipping keys already in
- * warmed.
+ * @brief Collects a warm item for each input frame/view the effect needs at time/view whose components (unless
+ * rodOnly), or RoD at the level the effect's own RoD query at rodMipmapLevel forwards to its inputs, are not cached,
+ * skipping keys already in warmed.
  **/
 void
 collectInputRoDWarmItems(const EffectInstancePtr& effect,
@@ -621,7 +621,8 @@ collectInputRoDWarmItems(const EffectInstancePtr& effect,
                          unsigned int framesNeededMipmapLevel,
                          unsigned int rodMipmapLevel,
                          WarmedRoDSet* warmed,
-                         std::vector<RequestPassItem>* warmItems)
+                         std::vector<RequestPassItem>* warmItems,
+                         bool rodOnly = false)
 {
     const FramesNeededMap framesNeeded = effect->getFramesNeeded_public(hash, time, view, framesNeededMipmapLevel);
     // getRegionOfDefinition_public runs the action at scale 1 for effects without render scale support.
@@ -656,7 +657,7 @@ collectInputRoDWarmItems(const EffectInstancePtr& effect,
                     }
                     const U64 targetHash = target->getRenderHash();
                     RectD rod;
-                    if ((target->getRegionOfDefinitionFromCache(targetHash, f, inputScale, viewIt->first, &rod, NULL) == eStatusOK) && target->hasComponentsNeededInCache(targetHash, f, viewIt->first)) {
+                    if ((target->getRegionOfDefinitionFromCache(targetHash, f, inputScale, viewIt->first, &rod, NULL) == eStatusOK) && (rodOnly || target->hasComponentsNeededInCache(targetHash, f, viewIt->first))) {
                         continue;
                     }
                     RequestPassItem warmItem;
@@ -722,6 +723,37 @@ warmRoDItem(const RequestPassItem& item,
     EffectInstance::ProcessChannelsPerPlaneMap processChannelsPerPlane;
     int passThroughInputNb = -1;
     effect->getComponentsNeededAndProduced_public(hash, item.time, item.view, &comps, &passThroughLayers, &passThroughTime, &passThroughView, &processChannels, &processChannelsPerPlane, &passThroughInputNb);
+}
+
+/**
+ * @brief Set while a thread warms the RoDs upstream of a cold RoD query, so the queries the warm itself makes compute
+ * directly instead of each starting a warm of their own.
+ **/
+thread_local bool warmingInputRegionsOfDefinition = false;
+
+/**
+ * @brief Like warmRoDItem without the components. Returns false when the RoD query fails: a failure is not cached, so
+ * every consumer above it would compute it again, and the warm is abandoned to the caller's own query instead.
+ **/
+bool
+warmRoDOnlyItem(const RequestPassItem& item,
+                WarmedRoDSet* warmed,
+                std::vector<RequestPassItem>* stack)
+{
+    const EffectInstancePtr effect = item.node->getEffectInstance();
+    ActionContextScope acting(item.contextKey != 0, item.context);
+    const U64 hash = effect->getRenderHash();
+    std::vector<RequestPassItem> warmItems;
+
+    collectInputRoDWarmItems(effect, hash, item.time, item.view, item.mipmapLevel, item.mipmapLevel, warmed, &warmItems, true /*rodOnly*/);
+    if (deferUnderWarmItems(item, warmItems, stack)) {
+        return true;
+    }
+
+    RectD rod;
+    bool isProjectFormat = false;
+
+    return effect->getRegionOfDefinition_public(hash, item.time, RenderScale::fromMipmapLevel(item.mipmapLevel), item.view, &rod, &isProjectFormat) != eStatusFailed;
 }
 
 RequestPassItem
@@ -1644,6 +1676,33 @@ EffectInstance::warmRegionsOfDefinition(double time,
         const RequestPassItem item = std::move(stack.back());
         stack.pop_back();
         warmRoDItem(item, &warmed, &stack);
+    }
+}
+
+void
+EffectInstance::warmInputRegionsOfDefinition(U64 hash,
+                                             double time,
+                                             ViewIdx view,
+                                             unsigned int mipmapLevel)
+{
+    // Within one of this effect's own actions, warming would run its frames-needed action nested in that one.
+    if (warmingInputRegionsOfDefinition || (getRecursionLevel() != 0)) {
+        return;
+    }
+    struct WarmingScope {
+        WarmingScope() { warmingInputRegionsOfDefinition = true; }
+        ~WarmingScope() { warmingInputRegionsOfDefinition = false; }
+    } warming;
+
+    std::vector<RequestPassItem> stack;
+    WarmedRoDSet warmed;
+    collectInputRoDWarmItems(shared_from_this(), hash, time, view, mipmapLevel, mipmapLevel, &warmed, &stack, true /*rodOnly*/);
+    while (!stack.empty()) {
+        const RequestPassItem item = std::move(stack.back());
+        stack.pop_back();
+        if (!warmRoDOnlyItem(item, &warmed, &stack)) {
+            return;
+        }
     }
 }
 

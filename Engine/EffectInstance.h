@@ -1300,6 +1300,16 @@ public:
                                         const NodePtr& treeRoot);
 
     /**
+     * @brief Caches, inputs first, the RoD of every input frame/view this effect's RoD query at time/view/mipmapLevel
+     * needs that is not cached yet, so the query itself goes one node deep instead of the depth of the graph. Stops at
+     * the first failing RoD, and does nothing when called from within such a warm. Implem is in ParallelRenderArgs.cpp
+     **/
+    void warmInputRegionsOfDefinition(U64 hash,
+                                      double time,
+                                      ViewIdx view,
+                                      unsigned int mipmapLevel);
+
+    /**
      * @brief Runs the request pass from each of roots in turn against request, which may already hold a pass's
      * entries: an entry reached again has its final RoI grown to the union of the regions requested from it, as the
      * planned pass does, and only what a root adds is walked upstream. When newWork is set, appends to it each region

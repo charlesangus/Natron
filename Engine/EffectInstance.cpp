@@ -5870,6 +5870,9 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
             return preferredInput->getEffectInstance()->getRegionOfDefinition_public(preferredInput->getEffectInstance()->getRenderHash(), time, scale, view, rod, isProjectFormat);
         }
 
+        // Cold, each input's query recurses into its own inputs, a stack frame chain as deep as the graph.
+        warmInputRegionsOfDefinition(hash, time, view, mipmapLevel);
+
         const CleanHashSnapshot clean(getNode(), getCurrentRestrictedRenderContext());
         StatusEnum ret;
         {

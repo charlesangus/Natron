@@ -287,6 +287,21 @@ public:
     void triggerAutoSave();
 
     /**
+     * @brief While one exists, triggerAutoSave() does nothing, so edits made meanwhile that are not
+     * the user's leave the project saved and unmodified. Main thread only.
+     **/
+    class AutoSaveSuppressor {
+    public:
+        explicit AutoSaveSuppressor(const ProjectPtr& project);
+        ~AutoSaveSuppressor();
+        AutoSaveSuppressor(const AutoSaveSuppressor&) = delete;
+        AutoSaveSuppressor& operator=(const AutoSaveSuppressor&) = delete;
+
+    private:
+        ProjectPtr _project;
+    };
+
+    /**
      * @brief Returns the path to where the auto save files are stored on disk.
      **/
     static QString autoSavesDir() WARN_UNUSED_RETURN;

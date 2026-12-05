@@ -154,8 +154,12 @@ PhotoThumbnailRenderer::setCatalog(PhotoCatalog* catalog)
     _catalog = catalog;
     _queue.clear();
     _queued.clear();
+    _deferred.clear();
+    _activeRequestedAgain = false;
     _errors.clear();
     _pendingStores.clear();
+    _startFailures = 0;
+    _startFailureClock.invalidate();
     _stage = eIdle;
     _pumpTimer.stop();
     _idleTimer.stop();
@@ -176,6 +180,8 @@ PhotoThumbnailRenderer::request(std::int64_t imageId, std::int64_t takeId)
         return;
     }
     if (_stage != eIdle && _activeRequest.imageId == imageId && _activeRequest.takeId == takeId) {
+        _activeRequestedAgain = true;
+
         return;
     }
     if (!_queued.insert(std::make_pair(imageId, takeId)).second) {
@@ -234,10 +240,57 @@ PhotoThumbnailRenderer::schedulePump(int delayMs)
 void
 PhotoThumbnailRenderer::requeue(const Request& request)
 {
-    _queue.push_back(request);
-    _queued.insert(std::make_pair(request.imageId, request.takeId));
+    retry(request, kBusyRetryMs);
+}
+
+void
+PhotoThumbnailRenderer::retry(const Request& request, int delayMs)
+{
+    _activeRequestedAgain = false;
+    if (_queued.insert(std::make_pair(request.imageId, request.takeId)).second) {
+        _queue.push_back(request);
+    }
     _stage = eIdle;
-    schedulePump(kBusyRetryMs);
+    _watchdogTimer.stop();
+    schedulePump(delayMs);
+}
+
+// Sets the active request aside while a viewer renders, so the requests behind it that the catalog
+// answers are still served.
+void
+PhotoThumbnailRenderer::defer()
+{
+    _activeRequestedAgain = false;
+    if (_queued.insert(std::make_pair(_activeRequest.imageId, _activeRequest.takeId)).second) {
+        _deferred.push_back(_activeRequest);
+    }
+    _stage = eIdle;
+    schedulePump(_queue.empty() ? kViewerRetryMs : 0);
+}
+
+void
+PhotoThumbnailRenderer::noteStartFailure()
+{
+    ++_startFailures;
+    if (_startFailures >= kMaxStartFailures) {
+        _startFailureClock.start();
+    }
+}
+
+bool
+PhotoThumbnailRenderer::startsSuspended()
+{
+    if (_startFailures < kMaxStartFailures) {
+        return false;
+    }
+    if (_startFailureClock.isValid() && _startFailureClock.elapsed() < kStartRetryMs) {
+        return true;
+    }
+    // One more child may try; it failing suspends starts again.
+    _startFailures = kMaxStartFailures - 1;
+    _startFailureClock.invalidate();
+
+    return false;
 }
 
 std::string
@@ -287,13 +340,23 @@ void
 PhotoThumbnailRenderer::pump()
 {
     flushStores();
-    if (!_catalog || _stage != eIdle || _queue.empty()) {
+    if (!_catalog || _stage != eIdle) {
         return;
     }
-    if (_busyCheck && _busyCheck()) {
-        schedulePump(kViewerRetryMs);
+    if (_queue.empty()) {
+        if (_deferred.empty()) {
+            return;
+        }
+        if (_busyCheck && _busyCheck()) {
+            _pumpTimer.start(kViewerRetryMs);
 
-        return;
+            return;
+        }
+        // Newest first, as they were set aside.
+        for (auto it = _deferred.rbegin(); it != _deferred.rend(); ++it) {
+            _queue.push_back(*it);
+        }
+        _deferred.clear();
     }
 
     QElapsedTimer budget;
@@ -303,8 +366,14 @@ PhotoThumbnailRenderer::pump()
             return;
         }
     }
-    if (_catalog && _stage == eIdle && !_queue.empty()) {
+    if (!_catalog || _stage != eIdle) {
+        return;
+    }
+    if (!_queue.empty()) {
         schedulePump(0);
+    } else if (!_deferred.empty()) {
+        // Overrides an immediate pump asked for during the loop, which would only set the same requests aside again.
+        _pumpTimer.start(kViewerRetryMs);
     }
 }
 
@@ -355,10 +424,9 @@ PhotoThumbnailRenderer::serveNext()
         if (!sourceKeyOfFile(file, &key, &hashError, cancel.get())) {
             key.clear();
         }
-        if (!self) {
-            return;
-        }
-        QMetaObject::invokeMethod(self.data(), [self, generation, file, mtime, size, key, hashError]() {
+        // The renderer may be deleted at any moment on the GUI thread, so the pointer is only
+        // tested there, from the application object, which outlives it.
+        QMetaObject::invokeMethod(QCoreApplication::instance(), [self, generation, file, mtime, size, key, hashError]() {
             if (self) {
                 self->onKeyComputed(generation, file, mtime, size, key, hashError);
             } }, Qt::QueuedConnection);
@@ -450,8 +518,18 @@ PhotoThumbnailRenderer::finishActive()
 {
     _stage = eIdle;
     _watchdogTimer.stop();
+    if (_activeRequestedAgain) {
+        _activeRequestedAgain = false;
+        Request again = _activeRequest;
+        again.workerDeaths = 0;
+        if (_queued.insert(std::make_pair(again.imageId, again.takeId)).second) {
+            _queue.push_back(again);
+        }
+    }
     if (!_queue.empty()) {
         schedulePump(0);
+    } else if (!_deferred.empty()) {
+        schedulePump(kViewerRetryMs);
     } else if (_worker) {
         _idleTimer.start(_idleMs);
     }
@@ -501,6 +579,8 @@ PhotoThumbnailRenderer::startWorker()
 {
     const QString executable = resolveExecutable();
     if (executable.isEmpty()) {
+        noteStartFailure();
+
         return false;
     }
 
@@ -512,6 +592,7 @@ PhotoThumbnailRenderer::startWorker()
     QLocalServer::removeServer(serverName);
     if (!worker->server->listen(serverName)) {
         delete worker->server;
+        noteStartFailure();
 
         return false;
     }
@@ -533,6 +614,9 @@ PhotoThumbnailRenderer::startWorker()
     worker->process = new QProcess(this);
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
     environment.insert(QStringLiteral("NATRON_CACHE_DISK_TIER"), QStringLiteral("off"));
+    // The --setting above is applied after the GPU context has started probing devices; the
+    // environment is read before it.
+    environment.insert(QStringLiteral("NATRON_GPU"), QStringLiteral("off"));
     worker->process->setProcessEnvironment(environment);
     worker->process->setStandardOutputFile(QProcess::nullDevice());
     worker->process->setStandardErrorFile(QProcess::nullDevice());
@@ -595,12 +679,15 @@ PhotoThumbnailRenderer::retireWorker(bool kill)
 bool
 PhotoThumbnailRenderer::dispatch()
 {
-    // The key may have been computed long after pump() looked, and a viewer can have started since.
     if (_busyCheck && _busyCheck()) {
-        requeue(_activeRequest);
-        schedulePump(kViewerRetryMs);
+        defer();
 
-        return false;
+        return true;
+    }
+    if (!_worker && startsSuspended()) {
+        failActive("The thumbnail renderer failed to start several times in a row", false);
+
+        return true;
     }
     if (!_worker && !startWorker()) {
         failActive(resolveExecutable().isEmpty() ? "The thumbnail renderer program was not found" : "Cannot start the thumbnail renderer", false);
@@ -634,6 +721,7 @@ PhotoThumbnailRenderer::sendJob()
 {
     QByteArray line = "JOB\t" + QByteArray::number(static_cast<qulonglong>(_jobId)) + "\t" + encode(_activeResolved.file) + "\t" + encode(_jobOutput) + "\t" + QByteArray::number(kLongEdge) + "\n";
     _worker->socket->write(line);
+    ++_jobsSent;
 }
 
 void
@@ -647,6 +735,8 @@ PhotoThumbnailRenderer::onWorkerConnection(std::uint64_t serial)
         return;
     }
     _worker->server->close();
+    _startFailures = 0;
+    _startFailureClock.invalidate();
     connect(_worker->socket, &QLocalSocket::readyRead, this, [this, serial]() { onWorkerData(serial); });
     connect(_worker->socket, &QLocalSocket::disconnected, this, [this, serial]() {
         onWorkerGone(serial, QStringLiteral("The thumbnail renderer stopped while rendering this take"));
@@ -736,10 +826,39 @@ PhotoThumbnailRenderer::onWorkerGone(std::uint64_t serial, const QString& reason
         return;
     }
     const bool hadJob = _stage == eWaitingForWorker || _stage == eRendering;
+    const bool connected = _worker->socket != nullptr;
     retireWorker(true);
-    if (hadJob) {
-        failActive(reason.toStdString(), reason.startsWith(QStringLiteral("The thumbnail renderer stopped")));
+    if (!connected) {
+        noteStartFailure();
     }
+    if (!hadJob) {
+        return;
+    }
+    // A child that never took the job says nothing about the take. One that died on it may have
+    // been killed from outside, so only a second death is held against the take's content.
+    if (!connected) {
+        if (startsSuspended()) {
+            failActive(reason.toStdString(), false);
+        } else {
+            retry(_activeRequest, kBusyRetryMs);
+        }
+
+        return;
+    }
+    if (_activeRequest.workerDeaths < 1) {
+        Request again = _activeRequest;
+        ++again.workerDeaths;
+        retry(again, 0);
+
+        return;
+    }
+    failActive(reason.toStdString(), true);
+}
+
+qint64
+PhotoThumbnailRenderer::workerPid() const
+{
+    return (_worker && _worker->process) ? _worker->process->processId() : 0;
 }
 
 void

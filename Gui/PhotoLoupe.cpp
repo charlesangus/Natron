@@ -166,7 +166,7 @@ pickOutput(const NodeGroupPtr& group,
 } // namespace
 
 struct PhotoLoupe::LoanedViewerKnobs {
-    std::string viewerPath;
+    NodeWPtr viewer;
     std::vector<std::pair<std::string, std::optional<Serialization::KnobSerialization>>> knobs;
 };
 
@@ -294,6 +294,7 @@ PhotoLoupe::buildRead(const Source& source,
     args.setProperty<bool>(kCreateNodeArgsPropOutOfProject, true);
     args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
     args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
+    args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
     args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, kLoupeNamePrefix + std::to_string(++_serial));
     NodePtr read = _gui->getApp()->createNode(args);
     if (!read) {
@@ -358,6 +359,7 @@ PhotoLoupe::buildTake(const Source& source,
         args.setProperty<bool>(kCreateNodeArgsPropNoNodeGUI, true);
         args.setProperty<bool>(kCreateNodeArgsPropSilent, true);
         args.setProperty<bool>(kCreateNodeArgsPropNodeGroupDisableCreateInitialNodes, true);
+        args.setProperty<bool>(kCreateNodeArgsPropAddUndoRedoCommand, false);
         args.setProperty<std::string>(kCreateNodeArgsPropNodeInitialName, kLoupeNamePrefix + std::to_string(++_serial));
         NodePtr groupNode = _gui->getApp()->createNode(args);
         NodeGroupPtr group = groupNode ? std::dynamic_pointer_cast<NodeGroup>(groupNode->getEffectInstance()) : NodeGroupPtr();
@@ -431,7 +433,7 @@ PhotoLoupe::loanProjectState(const NodePtr& viewerNode)
     // The Viewer's knobs and connections are the user's again at close(); a save in between must not keep
     // the loupe's values, and the auto-set-format flag is not part of the file.
     auto loaned = std::make_shared<LoanedViewerKnobs>();
-    loaned->viewerPath = viewerNode->getFullyQualifiedName();
+    loaned->viewer = viewerNode;
     for (const char* name : kLoanedKnobNames) {
         KnobIPtr knob = viewerNode->getKnobByName(name);
         if (!knob) {
@@ -443,9 +445,15 @@ PhotoLoupe::loanProjectState(const NodePtr& viewerNode)
     }
     _loaned = loaned;
     project->setSerializationFilter([loaned](Serialization::ProjectSerialization* serialization) {
+        const NodePtr viewer = loaned->viewer.lock();
+        if (!viewer) {
+            return;
+        }
+        // Looked up at each save: the user may rename the Viewer, or a Group holding it, while the loupe is open.
+        const std::string viewerPath = viewer->getFullyQualifiedName();
         for (const Serialization::NodeSerializationPtr& node : serialization->nodes.nodes) {
             if (node) {
-                restoreLoanedKnobs(node.get(), node->scriptName, loaned->viewerPath, loaned->knobs);
+                restoreLoanedKnobs(node.get(), node->scriptName, viewerPath, loaned->knobs);
             }
         }
     });
@@ -468,6 +476,8 @@ PhotoLoupe::show(const std::vector<Source>& sources)
 
         return std::string();
     }
+    // The loupe's own edits to the Viewer and its hidden nodes are not the user's: they must not autosave or mark the project modified.
+    const Project::AutoSaveSuppressor suppressAutoSave(_gui->getApp()->getProject());
     ViewerTab* tab = findViewerTab();
     if (!tab || !tab->getInternalNode()) {
         if (_open) {
@@ -489,7 +499,9 @@ PhotoLoupe::show(const std::vector<Source>& sources)
     if (!_open) {
         _viewerNode = viewerNode;
         tab->getActiveInputs(&_previousA, &_previousB);
-        _previousOperator = static_cast<int>(tab->getCompositingOperator());
+        // The tab reads the operator as None while an input is a scene; the knob keeps the user's choice.
+        const std::shared_ptr<Knob<int>> operation = std::dynamic_pointer_cast<Knob<int>>(viewerNode->getKnobByName(kViewerParamOperation));
+        _previousOperator = operation ? operation->getValue() : static_cast<int>(tab->getCompositingOperator());
         _previousClip = tab->isClippedToProject();
         KnobDouble* wipeCenter = dynamic_cast<KnobDouble*>(viewerNode->getKnobByName(kViewerParamWipeCenter).get());
         KnobDouble* wipeAmount = dynamic_cast<KnobDouble*>(viewerNode->getKnobByName(kViewerParamWipeAmount).get());
@@ -583,6 +595,7 @@ PhotoLoupe::close()
     if (!_open) {
         return;
     }
+    const Project::AutoSaveSuppressor suppressAutoSave(_gui->getApp()->getProject());
     const NodePtr viewerNode = _viewerNode.lock();
     ViewerTab* tab = findViewerTab();
     _open = false;

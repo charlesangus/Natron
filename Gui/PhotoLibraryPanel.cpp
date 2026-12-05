@@ -815,7 +815,14 @@ PhotoLibraryPanel::Implementation::refreshLoupe()
             source.takeName = (name == QLatin1String("main")) ? std::string() : name.toStdString();
         } else if (index.data(PhotoLibraryModel::TakeCountRole).toInt() > 0) {
             std::vector<PhotoCatalog::TakeRow> takes;
-            if (catalog->takesOfImage(index.data(PhotoLibraryModel::ImageIdRole).toLongLong(), &takes).empty()) {
+            const std::string takesError = catalog->takesOfImage(index.data(PhotoLibraryModel::ImageIdRole).toLongLong(), &takes);
+            if (takesError == PhotoCatalog::busyError()) {
+                // Showing the raw image instead would flash the wrong picture; ask again once the import lets go.
+                loupeTimer->start();
+
+                return;
+            }
+            if (takesError.empty()) {
                 const PhotoCatalog::TakeRow* chosen = PhotoCatalog::defaultTake(takes);
                 if (chosen && chosen->latestVersion >= 1) {
                     source.isTake = true;
@@ -985,6 +992,20 @@ PhotoLibraryPanel::PhotoLibraryPanel(Gui* gui)
             openCatalogFile(last, false);
         }
     });
+}
+
+void
+PhotoLibraryPanel::closeLoupe()
+{
+    if (_imp->loupe->isOpen()) {
+        _imp->closeLoupe();
+    }
+}
+
+void
+PhotoLibraryPanel::notifyGuiClosing()
+{
+    closeLoupe();
 }
 
 PhotoLibraryPanel::~PhotoLibraryPanel()

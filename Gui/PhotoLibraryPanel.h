@@ -90,6 +90,10 @@ public:
     /// An import or a rescan is running.
     bool isBusy() const;
 
+    /// Puts the Viewer back as the loupe found it. Runs before the project is reset or another is
+    /// loaded, so the loupe's hidden nodes and loaned Viewer state never outlive the project.
+    void closeLoupe();
+
 public Q_SLOTS:
 
     void newCatalog();
@@ -101,6 +105,7 @@ public Q_SLOTS:
     void readMetadataFromFile();
 
 protected:
+    void notifyGuiClosing() override;
     void enterEvent(QEnterEvent* e) override;
     void leaveEvent(QEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;

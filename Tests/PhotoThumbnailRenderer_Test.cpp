@@ -27,15 +27,20 @@
 
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
+
+#include <signal.h>
+#include <sys/types.h>
 
 #include <gtest/gtest.h>
 
 #include <QByteArray>
 #include <QColor>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QImage>
 #include <QString>
 #include <QTemporaryDir>
@@ -126,6 +131,34 @@ protected:
         QObject::disconnect(&renderer, nullptr, &loop, nullptr);
 
         return outcome;
+    }
+
+    // Runs the event loop until done() holds or timeoutMs passes; returns done().
+    static bool waitUntil(const std::function<bool()>& done, int timeoutMs)
+    {
+        if (done()) {
+            return true;
+        }
+        QEventLoop loop;
+        QTimer poll;
+        QTimer giveUp;
+        giveUp.setSingleShot(true);
+        QObject::connect(&poll, &QTimer::timeout, &loop, [&]() {
+            if (done()) {
+                loop.quit();
+            }
+        });
+        QObject::connect(&giveUp, &QTimer::timeout, &loop, &QEventLoop::quit);
+        poll.start(1);
+        giveUp.start(timeoutMs);
+        loop.exec();
+
+        return done();
+    }
+
+    static bool processExists(qint64 pid)
+    {
+        return QFileInfo::exists(QStringLiteral("/proc/%1").arg(pid));
     }
 
     static double meanLuma(const QByteArray& jpeg)
@@ -299,10 +332,15 @@ TEST_F(ThumbnailRendererFixture, ATakeThatCannotLoadReportsItsErrorOncePerConten
     EXPECT_TRUE(first.failed);
     EXPECT_FALSE(first.ready);
     EXPECT_FALSE(first.error.isEmpty());
+    const int startsAfterFirst = renderer.workerStartCount();
+    const int jobsAfterFirst = renderer.jobsSent();
+    EXPECT_GT(jobsAfterFirst, 0);
 
     const Outcome second = renderOnce(renderer, library.imageId);
     EXPECT_TRUE(second.failed);
     EXPECT_EQ(first.error, second.error);
+    EXPECT_EQ(startsAfterFirst, renderer.workerStartCount()) << "a known error starts no worker";
+    EXPECT_EQ(jobsAfterFirst, renderer.jobsSent()) << "a known error sends no job";
     EXPECT_EQ(0, renderer.renderCount());
     renderer.setCatalog(nullptr);
 }
@@ -334,22 +372,108 @@ TEST_F(ThumbnailRendererFixture, NoWorkerExistsUntilAThumbnailIsQueuedAndNoneAft
     ASSERT_TRUE(rendered.ready) << rendered.error.toStdString();
     EXPECT_EQ(1, renderer.workerStartCount());
     EXPECT_TRUE(renderer.workerRunning());
+    const qint64 pid = renderer.workerPid();
+    ASSERT_GT(pid, 0);
+    EXPECT_TRUE(processExists(pid));
 
-    QEventLoop loop;
-    QTimer poll;
-    QTimer giveUp;
-    giveUp.setSingleShot(true);
-    QObject::connect(&poll, &QTimer::timeout, &loop, [&]() {
-        if (!renderer.workerRunning()) {
-            loop.quit();
-        }
-    });
-    QObject::connect(&giveUp, &QTimer::timeout, &loop, &QEventLoop::quit);
-    poll.start(50);
-    giveUp.start(30000);
-    loop.exec();
-    EXPECT_FALSE(renderer.workerRunning()) << "the worker ends after the idle timeout";
+    EXPECT_TRUE(waitUntil([&]() { return !renderer.workerRunning(); }, 30000)) << "the worker ends after the idle timeout";
     EXPECT_EQ(1, renderer.workerStartCount());
+    EXPECT_TRUE(waitUntil([&]() { return !processExists(pid); }, 15000)) << "the child process " << pid << " is gone and reaped";
 
     renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, AChildKilledMidRenderIsReplacedAndTheTakeRendered)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    Outcome outcome;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong, qlonglong, const QByteArray& jpeg) {
+        outcome.ready = true;
+        outcome.jpeg = jpeg;
+    });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) {
+        outcome.failed = true;
+        outcome.error = error;
+    });
+
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || outcome.ready || outcome.failed; }, 120000));
+    ASSERT_FALSE(outcome.ready) << "the take rendered before the child could be killed";
+    ASSERT_FALSE(outcome.failed) << outcome.error.toStdString();
+    const qint64 pid = renderer.workerPid();
+    ASSERT_GT(pid, 0);
+    ASSERT_EQ(0, ::kill(static_cast<pid_t>(pid), SIGKILL));
+
+    EXPECT_TRUE(waitUntil([&]() { return outcome.ready || outcome.failed; }, 120000));
+    EXPECT_TRUE(outcome.ready) << outcome.error.toStdString();
+    EXPECT_FALSE(outcome.failed) << "one death is not held against the take";
+    EXPECT_EQ(2, renderer.workerStartCount());
+    EXPECT_EQ(2, renderer.jobsSent());
+    EXPECT_EQ(1, renderer.renderCount());
+    EXPECT_GT(meanLuma(outcome.jpeg), 0.);
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+}
+
+TEST_F(ThumbnailRendererFixture, ATakeResavedWhileItRendersIsRenderedAgain)
+{
+    QTemporaryDir dir;
+    ASSERT_TRUE(dir.isValid());
+    Library library;
+    makeLibrary(dir, &library);
+    if (HasFatalFailure()) {
+        return;
+    }
+    getApp()->setPhotoCatalog(library.catalog);
+
+    PhotoThumbnailRenderer renderer;
+    renderer.setBusyCheck([]() { return false; });
+    renderer.setCatalog(library.catalog.get());
+
+    std::vector<QByteArray> ready;
+    QString failure;
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailReady, [&](qlonglong, qlonglong, qlonglong, const QByteArray& jpeg) {
+        ready.push_back(jpeg);
+    });
+    QObject::connect(&renderer, &PhotoThumbnailRenderer::thumbnailFailed, [&](qlonglong, qlonglong, const QString& error) {
+        failure = error;
+    });
+
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+    ASSERT_TRUE(waitUntil([&]() { return renderer.jobsSent() >= 1 || !ready.empty() || !failure.isEmpty(); }, 120000));
+    ASSERT_TRUE(failure.isEmpty()) << failure.toStdString();
+
+    halveExposure(library);
+    if (HasFatalFailure()) {
+        QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+        renderer.setCatalog(nullptr);
+        getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
+
+        return;
+    }
+    // What the Library asks when a take's row changes; the first render may still be running.
+    renderer.request(library.imageId, PhotoThumbnailRenderer::kDefaultTake);
+
+    EXPECT_TRUE(waitUntil([&]() { return ready.size() >= 2 || !failure.isEmpty(); }, 240000));
+    EXPECT_TRUE(failure.isEmpty()) << failure.toStdString();
+    ASSERT_EQ(2u, ready.size()) << "the request made during the render is served once it ends";
+    EXPECT_EQ(2, renderer.renderCount());
+    // The source is a flat 128 grey; the re-saved take halves it.
+    EXPECT_LT(meanLuma(ready.back()), 118.) << "graph saved with the Grade: " << savedGraph;
+
+    QObject::disconnect(&renderer, nullptr, nullptr, nullptr);
+    renderer.setCatalog(nullptr);
+    getApp()->setPhotoCatalog(std::shared_ptr<PhotoCatalog>());
 }

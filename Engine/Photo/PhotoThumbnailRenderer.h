@@ -40,6 +40,7 @@
 #include <vector>
 
 #include <QtCore/QByteArray>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QObject>
 #include <QtCore/QString>
 #include <QtCore/QTemporaryDir>
@@ -66,7 +67,11 @@ class PhotoCatalog;
  *
  * Nothing runs while nothing is queued: the child is started by the first take that needs a
  * render and ends after an idle timeout, when the catalog changes, or with the renderer. A child
- * that dies mid-render fails the take it was rendering and is replaced by the next request.
+ * that dies mid-render is replaced and the take tried once more; a second death fails the take
+ * for its file content. After kMaxStartFailures children in a row die or fail before taking a
+ * job, no child is started and requests fail until kStartRetryMs has passed or the catalog
+ * changes. A request for the take being worked on is served again once that work ends, so a take
+ * re-saved meanwhile is not left with the thumbnail of its previous content.
  *
  * Everything here runs on the owner's thread, which is also the only thread that may use the
  * catalog; it only ever does a few lookups per event-loop turn. Hashing a take file runs on a
@@ -81,6 +86,8 @@ public:
     static constexpr int kLongEdge = 512;
     static constexpr std::int64_t kDefaultTake = -1;
     static constexpr int kDefaultIdleTimeoutMs = 20000;
+    static constexpr int kMaxStartFailures = 3;
+    static constexpr int kStartRetryMs = 60000;
 
     explicit PhotoThumbnailRenderer(QObject* parent = nullptr);
     ~PhotoThumbnailRenderer() override;
@@ -117,6 +124,12 @@ public:
     /// How many children were started.
     int workerStartCount() const { return _workerStarts; }
 
+    /// How many render jobs were sent to a child.
+    int jobsSent() const { return _jobsSent; }
+
+    /// The process id of the current child, 0 when there is none.
+    qint64 workerPid() const;
+
 Q_SIGNALS:
     /// A rendered thumbnail, from the catalog or just rendered. requestedTakeId is the take as
     /// requested, takeId the take it was made from.
@@ -136,6 +149,7 @@ private:
     struct Request {
         std::int64_t imageId = 0;
         std::int64_t takeId = kDefaultTake;
+        int workerDeaths = 0;
     };
 
     struct Resolved {
@@ -171,6 +185,10 @@ private:
     std::string locate(const Request& request, Resolved* out);
     void onKeyComputed(std::uint64_t generation, const std::string& file, std::int64_t mtime, std::int64_t size, const std::string& key, const std::string& error);
     void requeue(const Request& request);
+    void retry(const Request& request, int delayMs);
+    void defer();
+    void noteStartFailure();
+    bool startsSuspended();
     void deliver(const Resolved& resolved, const std::string& jpeg);
     void failActive(const std::string& message, bool remember);
     void finishActive();
@@ -195,6 +213,8 @@ private:
     std::set<std::pair<std::int64_t, std::int64_t>> _queued;
     Stage _stage = eIdle;
     Request _activeRequest;
+    bool _activeRequestedAgain = false;
+    std::vector<Request> _deferred;
     Resolved _activeResolved;
     std::map<std::int64_t, KnownError> _errors;
     std::map<std::string, KeyEntry> _keys;
@@ -212,6 +232,9 @@ private:
     std::uint64_t _jobId = 0;
     std::string _jobOutput;
     int _workerStarts = 0;
+    int _jobsSent = 0;
+    int _startFailures = 0;
+    QElapsedTimer _startFailureClock;
     int _renderCount = 0;
 };
 

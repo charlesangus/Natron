@@ -728,9 +728,16 @@ PhotoLibraryModel::onRenderedBytes(std::int64_t imageId, std::int64_t requestedT
 void
 PhotoLibraryModel::onRenderedDecoded(std::uint64_t generation, std::int64_t key, std::int64_t imageId, const QImage& image)
 {
-    if (generation != _generation || image.isNull()) {
+    if (generation != _generation) {
         return;
     }
+    if (image.isNull()) {
+        // The same bytes come back from the catalog on every request, so asking again would never end.
+        onRenderFailed(imageId, key >= 0 ? key : PhotoThumbnailRenderer::kDefaultTake, tr("The rendered thumbnail cannot be read"));
+
+        return;
+    }
+    _renderedOrder.erase(std::remove(_renderedOrder.begin(), _renderedOrder.end(), key), _renderedOrder.end());
     _rendered.insert(key, QPixmap::fromImage(image));
     _renderedOrder.push_back(key);
     while (static_cast<int>(_renderedOrder.size()) > kMaxCachedThumbnails) {

@@ -12,6 +12,8 @@ Asserts, on a catalog of 3 imported images where the first also has the take mai
   - saving the project while the loupe is open writes no loupe node, no connection to one, and the Viewer's
     A, B, operation, wipe and clip knobs as they were before it opened;
   - opening the compare and closing the loupe add no undo entry;
+  - opening and closing the loupe leaves the project saved: no auto-save runs and the window is not
+    marked modified (the auto-save delay is set to 1 s so a triggered one would land);
   - selecting two tiles makes them the Viewer's A and B inputs with the wipe on; a third selection
     goes back to one image; Esc then restores the Viewer.
 
@@ -25,8 +27,9 @@ import zipfile
 sys.path.insert(0, os.path.join(os.environ.get("NATRON_GUI_TEST_ROOT", os.getcwd()), "Tests", "gui"))
 
 STARTUP_TIMEOUT_S = 60.0
+AUTOSAVE_DELAY_S = 1
 SETTLE_MS = 500
-WATCHDOG_S = 150
+WATCHDOG_S = 180
 IMAGE_COUNT = 3
 IMAGE_SIZES = [(96, 64), (160, 120), (200, 100)]
 
@@ -90,6 +93,11 @@ try:
         catalog_path = os.path.join(root, "library.ntcat")
         if os.path.exists(catalog_path):
             os.remove(catalog_path)
+
+        autosave_delay = NatronEngine.natron.getSettings().getParam("autoSaveDelay")
+        require(autosave_delay is not None, "the Preferences have an auto-save delay")
+        previous_autosave_delay = autosave_delay.get()
+        autosave_delay.set(AUTOSAVE_DELAY_S)
 
         gt.section("the project and the take file")
         viewer = app.getNode("Viewer1")
@@ -278,6 +286,14 @@ try:
         require(ok, "img_000 has one take")
         check(prop("natronPhotoLibraryLoupe") == 0, "the loupe is closed before anything is selected")
 
+        # Anything the setup left for the auto-save lands first, so only the loupe can change the state below.
+        yield ("sleep", (AUTOSAVE_DELAY_S + 2) * 1000)
+        if gui.isWindowModified():
+            require(app.saveProject(take_path), "save the project before the loupe opens")
+            yield ("sleep", SETTLE_MS)
+        check(not gui.isWindowModified(), "the project is saved before the loupe opens (title %r)" % gui.windowTitle())
+        modified_before_loupe = gui.isWindowModified()
+
         gt.section("one image")
         first = row_of("img_000.jpg")
         second = row_of("img_001.jpg")
@@ -413,6 +429,14 @@ try:
         untouched("cleared")
         check(undo_state() == baseline_undo,
               "opening the compare and closing the loupe added no undo entry (before %r, now %r)" % (baseline_undo, undo_state()))
+        # A save stops a pending auto-save, so this runs before the last temporary save.
+        gt.section("the project stays saved")
+        yield ("sleep", (AUTOSAVE_DELAY_S + 2) * 1000)
+        check(gui.isWindowModified() == modified_before_loupe,
+              "opening and closing the loupe leaves the window unmodified (before %r, now %r, title %r)"
+              % (modified_before_loupe, gui.isWindowModified(), gui.windowTitle()))
+        autosave_delay.set(previous_autosave_delay)
+
         check(viewer_knob_lines(saved_project()) == viewer_knob_lines(baseline_yaml), "the Viewer's knobs save as they did before the loupe")
 
         faulthandler.cancel_dump_traceback_later()

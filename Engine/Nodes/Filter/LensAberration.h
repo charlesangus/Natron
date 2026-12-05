@@ -382,6 +382,13 @@ public:
         double lobeAngle = 0.;
         bool lobesFaceCenter = false;
         double lobeFrameRadius = 0.;
+        /// The pupil phase image a lookup moves the mesh by, which a table's serial does not hold
+        /// either: its strength, size and image, all 0 without one.
+        double phaseStrength = 0.;
+        double phaseSize = 0.;
+        uint64_t phaseHash = 0;
+        int phaseWidth = 0;
+        int phaseHeight = 0;
         BokehTracedParams traced;
     };
 

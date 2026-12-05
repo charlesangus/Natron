@@ -94,6 +94,8 @@ namespace LensTrace {
             LensTableParams baked = p;
             baked.terms.lobeAngle = 0.;
             baked.terms.lobesFaceCenter = false;
+            baked.phaseSlopes = p.spotMeshes && (p.phaseSlopes || p.terms.phase.active());
+            baked.terms.phase = Optics::PupilPhase();
 
             return baked;
         }
@@ -149,13 +151,8 @@ namespace LensTrace {
                     append(&key, v);
                 }
             }
-            if (p.terms.phase.active()) {
-                const Optics::PupilPhase& phase = p.terms.phase;
-                append(&key, phase.strength);
-                append(&key, phase.size);
-                append(&key, phase.hash);
-                append(&key, phase.width);
-                append(&key, phase.height);
+            if (p.phaseSlopes) {
+                append(&key, p.phaseSlopes);
             }
 
             return key;

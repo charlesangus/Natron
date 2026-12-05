@@ -1496,7 +1496,9 @@ ZDefocus::getParams(double time,
         params.lens.otherGroup = true;
         params.shape.aperture.imageRotation = params.shape.rotation;
     }
-    params.frontFilterImage = FrontFilterKnobs::apply(_frontFilterKnobs.read(reader), (bool)getInput(kZDefocusInputFrontFilter), &params.shape, &params.lens, &params.traced);
+    params.frontFilterImage = FrontFilterKnobs::apply(_frontFilterKnobs.read(reader), (bool)getInput(kZDefocusInputFrontFilter),
+                                                      FrontFilterKnobs::thinLensCornerSlope(dof.focalLength, dof.filmBackWidth, diagonal), &params.shape, &params.lens,
+                                                      &params.traced);
     params.highlight.threshold = (float)std::max(0., reader.value(_highlightThreshold));
     params.highlight.gain = (float)std::max(1., reader.value(_highlightGain));
     params.highlight.gamma = (float)std::max(0.1, reader.value(_highlightGamma));

@@ -43,11 +43,13 @@ NATRON_NAMESPACE_ENTER
 #ifdef NATRON_HAVE_GPU
 namespace {
 
-// Mirror kWarps, kVignettes and kEdgeBlackFlag in Kernels/lensstages.slang.
+// Mirror kWarps, kVignettes, kEdgeBlackFlag, kPerAxis, kShaded and kShadingSize in Kernels/lensstages.slang.
 const uint32_t kGpuWarps = 1;
 const uint32_t kGpuVignettes = 2;
 const uint32_t kGpuEdgeBlack = 4;
 const uint32_t kGpuPerAxis = 8;
+const uint32_t kGpuShaded = 16;
+static_assert(LensTrace::LensStages::kShadingSize == 33);
 
 // Mirrors LensStagesParams in Kernels/lensstages.slang, which has no padding between members.
 struct LensStagesGpuParams {
@@ -144,8 +146,10 @@ recordTracedStagesGpu(const PassGpuIO& io,
     if (mapSize < 2) {
         return eStatusFailed;
     }
+    const std::vector<double>& shading = stages.shadingKnots();
+    const bool shaded = stages.vignettes() && !shading.empty();
     std::vector<float> knots;
-    knots.reserve(7 * mapSize);
+    knots.reserve(7 * mapSize + 2 + shading.size());
     for (int c = 0; c < 3; ++c) {
         if (!appendKnots(stages.scaleKnots(c), mapSize, &knots)) {
             return eStatusFailed;
@@ -159,6 +163,14 @@ recordTracedStagesGpu(const PassGpuIO& io,
             if (!appendKnots(stages.scaleKnotsY(c), mapSize, &knots)) {
                 return eStatusFailed;
             }
+        }
+    }
+    // The push constants are full, so the shading's two scalars head its grid in the buffer.
+    if (shaded) {
+        knots.push_back((float)stages.vignettingAmount());
+        knots.push_back((float)stages.shadingExtent());
+        for (double v : shading) {
+            knots.push_back((float)v);
         }
     }
     gpu::GpuBuffer* knotBuffer = nullptr;
@@ -197,7 +209,7 @@ recordTracedStagesGpu(const PassGpuIO& io,
         sourceBuffer = source.buffer;
     }
     p.channels = (uint32_t)nComps;
-    p.flags = (stages.warps() ? kGpuWarps : 0u) | (stages.vignettes() ? kGpuVignettes : 0u) | ((io.edgeMode == EdgeMode::Black) ? kGpuEdgeBlack : 0u) | (stages.perAxis() ? kGpuPerAxis : 0u);
+    p.flags = (stages.warps() ? kGpuWarps : 0u) | (stages.vignettes() ? kGpuVignettes : 0u) | ((io.edgeMode == EdgeMode::Black) ? kGpuEdgeBlack : 0u) | (stages.perAxis() ? kGpuPerAxis : 0u) | (shaded ? kGpuShaded : 0u);
     // As the CPU pass, a channel that is no colour follows green's map and is not vignetted.
     for (int c = 0; c < nComps; ++c) {
         const int bit = pixelKernelChannelBit(nComps, c);

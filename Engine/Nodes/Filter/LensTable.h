@@ -249,10 +249,11 @@ namespace LensTrace {
         // it builds them even when colour is false.
         // The terms' phase image is not traced: build() bakes the table without it, with each mesh
         // vertex's slope, and a lookup moves the mesh by the image as the cell's field direction turns
-        // it (see LensTable::lookupAtAngle). The terms keep it, so the table's key does.
+        // it (see LensTable::lookupAtAngle). A table of other terms gets it from withLookupTerms().
         Optics::PupilTerms terms;
-        // Also keeps, per spot mesh vertex, the ray's direction at the sensor (TracedKernel::slope).
-        // build() sets it from terms.phase; leave it false.
+        // Also keeps, per spot mesh vertex, the ray's direction at the sensor (TracedKernel::slope),
+        // which a phase image needs. build() sets it with spotMeshes and an active terms.phase; set it
+        // to bake the slopes for a phase that withLookupTerms() gives later.
         bool phaseSlopes = false;
     };
 
@@ -418,18 +419,20 @@ namespace LensTrace {
         // the field direction the lookup gives.
         void lookupAtAngle(double u, double rho, int channel, double fieldAngle, KernelLookup* out, const LobeLookup& lobes = LobeLookup()) const;
 
-        // The bake for params whose lobes differ from baked's only in lobeAngle and
-        // lobesFaceCenter, which act at lookup only: baked itself when they match, else a table
-        // sharing its kernels, serial and lobe tables, whose params() hold the given lobe terms.
-        // Null for a null baked.
+        // The bake for params whose terms differ from baked's only in lobeAngle, lobesFaceCenter
+        // and, for a table with phaseSlopes, the phase image, which act at lookup only: baked itself
+        // when they match, else a table sharing its kernels, serial and lobe tables, whose params()
+        // hold the given terms. The serial does not tell such views apart. Null for a null baked.
         static std::shared_ptr<const LensTable> withLookupTerms(const std::shared_ptr<const LensTable>& baked, const Optics::PupilTerms& terms);
 
         // For tests: one table with every term traced into it, the lobes at lobeAngle in each field
-        // direction's own frame as the radial lookups leave them. No lobe tables and no phase.
+        // direction's own frame as the radial lookups leave them. No lobe tables. The phase image is
+        // traced too with tracePhase, read in the field direction's frame, else dropped.
         static std::shared_ptr<const LensTable> buildTraced(const Optics::Prescription& lens,
                                                             const Optics::GlassCatalogue& catalogue,
                                                             const LensTableParams& p,
-                                                            std::string* error);
+                                                            std::string* error,
+                                                            bool tracePhase = false);
         // A table with lobes: the pattern at angle 0 (0) or at a quarter period (1), else null.
         const LensTable* lobePattern(int i) const { return (i == 0 ? _lobeCos : _lobeSin).get(); }
 
@@ -486,6 +489,11 @@ namespace LensTrace {
         // lens's y focal length. Empty for a radial table, whose one curve serves both axes.
         const std::vector<double>& mapScaleY(int channel) const { return _mapScaleY[std::clamp(channel, 0, 2)]; }
         bool perAxisMaps() const { return !_mapScaleY[1].empty(); }
+        // The chief ray's transverse slope in object space, at the focus distance, for a lookup at
+        // field position (x, y) in field radii (a radial lookup's rho along its direction), from the
+        // green map: where the object point sits over how far it is. The pinhole's x and y over the
+        // focal length when the maps are empty.
+        void chiefSlope(double x, double y, double* slopeX, double* slopeY) const;
         const std::vector<double>& mapIllum() const { return _mapIllum; }
         // The light the centre passes at the table's f-number, as a fraction of what the lens's widest
         // stop passes from the same point: mapIllum() is relative to the centre, this is what
@@ -531,7 +539,8 @@ namespace LensTrace {
                                                          std::string* error,
                                                          const std::function<bool()>& cancelled,
                                                          const LensGridTracer& gridTracer);
-        // Adds the most the phase image can move a landing to absMax() and relEnd().
+        // absMax() and relEnd() of the table without its phase image, plus the most the image can
+        // move a landing. Only for a table built with phaseSlopes.
         void widenReachForPhase();
         // The lookups of this table alone, without the lobes.
         void lookupPlain(double u, double rho, int channel, KernelLookup* out) const;
@@ -543,7 +552,7 @@ namespace LensTrace {
         // radius rho, in that direction's frame.
         void lobeWeightsAt(double rho, double fieldAngle, const LobeLookup& lobes, double* w) const;
         // Moves the mesh of a lookup at field direction fieldAngle by the pupil phase image.
-        void addPhase(double fieldAngle, KernelLookup* out) const;
+        void addPhase(double fieldAngle, const LobeLookup& lobes, KernelLookup* out) const;
         // Adds the lobes at weights (wc, ws) to a plain lookup, given the same lookup from the two
         // lobe tables: the lobe terms are linear in the sensor plane's shift, so a lobe pattern at
         // any orientation is the plain spot plus wc times the cosine pattern's offset from it and ws
@@ -561,6 +570,8 @@ namespace LensTrace {
         int _failChief = 0, _failSample = 0, _failFit = 0;
         bool _gridsFromTracer = false;
         double _absMax = 0., _relEnd = 0.;
+        // With phaseSlopes: the reach before the phase image widens it, and the largest slope component.
+        double _plainAbsMax = 0., _plainRelEnd = 0., _slopeMax = 0.;
         uint64_t _serial = 0;
         size_t _meshBytes = 0;
         int _meshEntries = 0;

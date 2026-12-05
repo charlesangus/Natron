@@ -1001,18 +1001,8 @@ Defocus::getParams(double time,
         params.inFront = (reader.value(_focusSide) == kFocusSideInFront);
         params.cocAtInfinity = params.size / clampedKnob(reader.value(_relativeDefocus), 0.01, 100., 1.);
     }
-    const FrontFilterValues frontFilter = _frontFilterKnobs.read(reader);
-    const bool frontFilterConnected = (bool)getInput(kDefocusInputFrontFilter);
-    if (!sizeFromLens && !traced) {
-        params.frontFilterImage = FrontFilterKnobs::apply(frontFilter, frontFilterConnected, &params.shape, &params.lens, &params.traced);
-
-        return params;
-    }
-
     const double focalLength = clampedKnob(reader.value(_focalLength), 1., 5000., 50.);
-    const double fStop = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
     const double filmBack = clampedKnob(reader.value(_filmBackWidth), 0.1, 1000., 36.);
-    const double focusDistance = reader.value(_focusDistance);
     double imageWidth = 0.;
     double imageHeight = 0.;
     double pixelAspect = 1.;
@@ -1024,6 +1014,17 @@ Defocus::getParams(double time,
         imageWidth = (double)format.width() * ((par > 0.) ? par : 1.);
         imageHeight = (double)format.height();
     }
+    const FrontFilterValues frontFilter = _frontFilterKnobs.read(reader);
+    const bool frontFilterConnected = (bool)getInput(kDefocusInputFrontFilter);
+    const double cornerSlope = FrontFilterKnobs::thinLensCornerSlope(focalLength, filmBack, (imageWidth > 0.) ? std::hypot(1., imageHeight / imageWidth) : 1.);
+    if (!sizeFromLens && !traced) {
+        params.frontFilterImage = FrontFilterKnobs::apply(frontFilter, frontFilterConnected, cornerSlope, &params.shape, &params.lens, &params.traced);
+
+        return params;
+    }
+
+    const double fStop = clampedKnob(reader.value(_fStop), 0.5, 128., 2.8);
+    const double focusDistance = reader.value(_focusDistance);
     if (sizeFromLens) {
         DepthOfFieldParams lensParams = lensDepthOfFieldParams(focalLength, fStop, filmBack, focusDistance, imageWidth, kMaxSize);
         if (reader.value(_focusMethod) == kFocusMethodFilmbackOffset) {
@@ -1051,7 +1052,7 @@ Defocus::getParams(double time,
         params.lens.otherGroup = params.apertureMap;
         params.lens.cellSize = (table.quality == LensTrace::LensTableQuality::Draft) ? kLensCellSize : kLensFineCellSize;
     }
-    params.frontFilterImage = FrontFilterKnobs::apply(frontFilter, frontFilterConnected, &params.shape, &params.lens, &params.traced);
+    params.frontFilterImage = FrontFilterKnobs::apply(frontFilter, frontFilterConnected, cornerSlope, &params.shape, &params.lens, &params.traced);
 
     return params;
 }

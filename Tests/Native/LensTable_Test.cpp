@@ -503,7 +503,7 @@ TEST(LensTable, PupilPhaseMeanIsTakenOverTheStopDisc)
     for (int y = 0; y < n; ++y) {
         for (int x = 0; x < n; ++x) {
             const double px = 2. * x / (n - 1) - 1., py = 2. * y / (n - 1) - 1.;
-            if (px * px + py * py > 1.) {
+            if (px * px + py * py > 1.05 * 1.05) {
                 (*image)[(size_t)y * n + x] = 0.f;
             }
         }
@@ -513,6 +513,38 @@ TEST(LensTable, PupilPhaseMeanIsTakenOverTheStopDisc)
     phase.setImage(image, n, n, 3);
     EXPECT_NEAR(phase.mean, 0.9, 1e-6);
     EXPECT_NEAR(phase.deltaZ(0., 0.), 0., 1e-6);
+
+    // At twice the size the stop reads only the middle of the image.
+    std::shared_ptr<std::vector<float>> framed = std::make_shared<std::vector<float>>((size_t)n * n, 1.f);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const double px = 2. * x / (n - 1) - 1., py = 2. * y / (n - 1) - 1.;
+            if (std::max(std::fabs(px), std::fabs(py)) < 0.6) {
+                (*framed)[(size_t)y * n + x] = 0.2f;
+            }
+        }
+    }
+    Natron::Optics::PupilPhase half;
+    half.strength = 0.3;
+    half.size = 2.;
+    half.setImage(framed, n, n, 4);
+    EXPECT_NEAR(half.mean, 0.2, 1e-6);
+
+    // A wide image fits by its width and holds its top and bottom rows past them: the stop's disc
+    // reads a left half of 0 and a right half of 1.
+    const int w = 64, h = 16;
+    std::shared_ptr<std::vector<float>> wide = std::make_shared<std::vector<float>>((size_t)w * h, 0.f);
+    for (int y = 0; y < h; ++y) {
+        for (int x = w / 2; x < w; ++x) {
+            (*wide)[(size_t)y * w + x] = 1.f;
+        }
+    }
+    Natron::Optics::PupilPhase held;
+    held.strength = 0.3;
+    held.setImage(wide, w, h, 5);
+    EXPECT_NEAR(held.mean, 0.5, 1e-3);
+    EXPECT_NEAR(held.sample(-0.9, 0.9), 0., 1e-9);
+    EXPECT_NEAR(held.sample(0.9, -0.9), 1., 1e-9);
 }
 
 // The landing is linear in the sensor travel, so a left-to-right ramp moves the vertices of the left
@@ -716,5 +748,61 @@ TEST(LensTable, FacingLobesAreContinuousAcrossTheFieldAngle)
         const double scale = meshRms(*a, *b);
         EXPECT_GT(scale, 1e-3);
         EXPECT_LT(jump, 0.05 * scale) << "field angle " << seam;
+    }
+}
+
+// A lookup moves each vertex by the image's sensor travel at its stop point times its ray's slope;
+// tracing every ray to the moved sensor plane has to land them in the same places, over the stop's
+// disc, where the kernel's light is. The ramp is smooth, so nothing but the bake's interpolation sets
+// them apart.
+TEST(LensTable, PupilPhaseMovesTheMeshAsATraceToTheMovedSensorDoes)
+{
+    const Prescription lens = doubleGauss();
+    LensTableParams plain = lobedParams(0., 3, 0.);
+    LensTableParams phased = plain;
+    phased.terms.phase.strength = 0.2;
+    phased.terms.phase.setImage(rampImage(256), 256, 256, 9);
+    std::string error;
+    const std::shared_ptr<const LensTable> base = build(lens, plain);
+    const std::shared_ptr<const LensTable> moved = build(lens, phased);
+    const std::shared_ptr<const LensTable> traced = LensTable::buildTraced(lens, catalogue(), phased, &error, true);
+    ASSERT_TRUE(base != nullptr && moved != nullptr && traced != nullptr) << error;
+
+    std::unique_ptr<KernelLookup> b(new KernelLookup()), m(new KernelLookup()), t(new KernelLookup());
+    for (double u : { -0.5, 0.5 }) {
+        for (double rho : { 0., 0.3, 0.6, 0.95 }) {
+            base->lookupAtAngle(u, rho, 1, 0., b.get());
+            moved->lookupAtAngle(u, rho, 1, 0., m.get());
+            traced->lookupAtAngle(u, rho, 1, 0., t.get());
+            ASSERT_TRUE(b->useMesh && m->useMesh && t->useMesh);
+            ASSERT_TRUE(m->useSlope);
+            EXPECT_FALSE(t->useSlope);
+            ASSERT_EQ(b->meshSize, t->meshSize);
+            const int n = b->meshSize;
+            double largest = 0., worst = 0., apart = 0., travel = 0.;
+            int count = 0;
+            for (int j = 0; j < n; ++j) {
+                for (int i = 0; i < n; ++i) {
+                    const double x = -1. + 2. * i / (n - 1), y = -1. + 2. * j / (n - 1);
+                    const size_t v = 2 * ((size_t)j * n + i);
+                    if ((x * x + y * y > 1.) || std::isnan(b->mesh[v]) || std::isnan(m->mesh[v]) || std::isnan(t->mesh[v])) {
+                        continue;
+                    }
+                    ++count;
+                    for (int k = 0; k < 2; ++k) {
+                        const double byTrace = t->mesh[v + k] - b->mesh[v + k];
+                        const double d = (m->mesh[v + k] - b->mesh[v + k]) - byTrace;
+                        largest = std::max(largest, std::fabs(byTrace));
+                        worst = std::max(worst, std::fabs(d));
+                        apart += d * d;
+                        travel += byTrace * byTrace;
+                    }
+                }
+            }
+            ASSERT_GT(count, 100);
+            EXPECT_GT(largest, 0.1) << "u " << u << ", rho " << rho;
+            EXPECT_LT(std::sqrt(apart / travel), 0.01) << "u " << u << ", rho " << rho;
+            EXPECT_LT(worst, 0.025 * largest) << "u " << u << ", rho " << rho;
+        }
     }
 }

@@ -433,8 +433,8 @@ struct ApertureExtras {
     }
 
     void setFilter(const BokehFrontFilter& f,
-                   double fieldX,
-                   double fieldY,
+                   double slopeX,
+                   double slopeY,
                    double cosine,
                    double sine)
     {
@@ -444,8 +444,11 @@ struct ApertureExtras {
         filter = &f;
         c = cosine;
         sn = sine;
-        parallaxX = -fieldX * f.parallax;
-        parallaxY = -fieldY * f.parallax;
+        if (!f.atStop) {
+            const double k = -2. * f.parallax / std::max(f.size, 1e-6);
+            parallaxX = k * slopeX;
+            parallaxY = k * slopeY;
+        }
     }
 
     // The filter's transmission where a ray crosses the front element at (hx, hy), or the stop when
@@ -495,7 +498,7 @@ makeApertureExtras(const BokehShapeParams& shape,
         extras.channel = std::clamp(shape.maskChannel, 0, 3);
     }
     if (shape.shape != BokehShape::Image) {
-        extras.setFilter(shape.frontFilter, shape.filterFieldX, shape.filterFieldY, 1., 0.);
+        extras.setFilter(shape.frontFilter, shape.filterSlopeX, shape.filterSlopeY, 1., 0.);
     }
     if (!bokehApertureHasLayers(shape.aperture) || (shape.shape == BokehShape::Image)) {
         return extras;
@@ -1219,6 +1222,9 @@ BokehApertureMap::make(const Optics::ApertureParams& p,
         map->planes[c].resize(n);
     }
     double sum[4] = { 0., 0., 0., 0. };
+    bool open[4] = { true, true, true, true };
+    // A stop point on the rim samples bilinearly from texels up to a texel diagonal outside it.
+    const double reach = 1. + 2. * std::sqrt(2.) / kSize;
     std::size_t inside = 0;
     uint64_t hash = 1469598103934665603ull;
     for (int y = 0; y < kSize; ++y) {
@@ -1226,31 +1232,27 @@ BokehApertureMap::make(const Optics::ApertureParams& p,
         for (int x = 0; x < kSize; ++x) {
             const double fx = -1. + 2. * (x + 0.5) / kSize;
             const bool in = (fx * fx + fy * fy <= 1.);
+            const bool read = (fx * fx + fy * fy <= reach * reach);
             inside += in ? 1 : 0;
             const std::size_t i = (std::size_t)y * kSize + x;
             for (int c = 0; c < 3; ++c) {
                 const float v = std::min(1.f, std::max(0.f, rgb[3 * i + c]));
                 map->planes[c][i] = v;
                 sum[c] += in ? v : 0.;
+                open[c] = open[c] && (!read || (v >= 1.f));
                 hash = (hash ^ std::bit_cast<uint32_t>(v)) * 1099511628211ull;
             }
             const float m = (map->planes[0][i] + map->planes[1][i] + map->planes[2][i]) / 3.f;
             map->planes[3][i] = m;
             sum[3] += in ? m : 0.;
+            open[3] = open[3] && (!read || (m >= 1.f));
         }
     }
     for (int c = 0; c < 4; ++c) {
         map->blocked[c] = !(sum[c] > 0.);
-        // From the image itself: the rasteriser fades the outermost half texel to black, and a map that is not square leaves the rest of the square black.
-        const int ch = std::min(std::min(c, 2), channels - 1);
-        bool white = (width == height);
-        for (std::size_t k = (std::size_t)ch; k < (std::size_t)width * height * channels && white; k += channels) {
-            white = (image[k] >= 1.f);
-        }
-        map->open[c] = white;
+        map->open[c] = open[c];
         map->mean[c] = (inside > 0) ? sum[c] / (double)inside : 1.;
     }
-    map->open[3] = map->open[0] && map->open[1] && map->open[2];
     map->hash = hash;
 
     return map;
@@ -1453,8 +1455,8 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
     const double ch = clamp01(traced.character, 1.);
     if (ch <= 0.) {
         plain.frontFilter = traced.frontFilter;
-        plain.filterFieldX = traced.fieldX;
-        plain.filterFieldY = traced.fieldY;
+        plain.filterSlopeX = traced.chiefSlopeX;
+        plain.filterSlopeY = traced.chiefSlopeY;
 
         return gatherKernel(plain, radiusX, radiusY);
     }
@@ -1528,7 +1530,7 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         const ShapeTest test = makeShapeTest(plain);
         const Texture tex = makeTexture(plain);
         ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(fullX, fullY));
-        extras.setFilter(traced.frontFilter, traced.fieldX, traced.fieldY, c, s);
+        extras.setFilter(traced.frontFilter, traced.chiefSlopeX, traced.chiefSlopeY, c, s);
         std::vector<double> feetX, feetY;
         if (extras.filter && !extras.filter->atStop && lens.useFootprint) {
             feetX.resize(vx.size());
@@ -1673,7 +1675,7 @@ BokehKernel::fromTraced(const LensTrace::KernelLookup& lens,
         return BokehKernel();
     }
     ApertureExtras extras = makeApertureExtras(plain, apertureExtrasSize(hx, hy));
-    extras.setFilter(traced.frontFilter, traced.fieldX, traced.fieldY, c, s);
+    extras.setFilter(traced.frontFilter, traced.chiefSlopeX, traced.chiefSlopeY, c, s);
     if (extras.active()) {
         const auto toQ = [&k](int dx, int dy, double* qx, double* qy) {
             const double px = dx - k.offX;
@@ -1712,7 +1714,9 @@ double
 BokehKernel::frontFilterMean(const LensTrace::KernelLookup& lens,
                              const BokehFrontFilter& filter,
                              double fieldX,
-                             double fieldY)
+                             double fieldY,
+                             double slopeX,
+                             double slopeY)
 {
     if (!filter.active() || !lens.useMesh || (!filter.atStop && !lens.useFootprint)) {
         return 1.;
@@ -1725,7 +1729,7 @@ BokehKernel::frontFilterMean(const LensTrace::KernelLookup& lens,
         s = fieldY / field;
     }
     ApertureExtras extras;
-    extras.setFilter(filter, fieldX, fieldY, c, s);
+    extras.setFilter(filter, slopeX, slopeY, c, s);
     const int n = std::clamp(lens.meshSize, 2, LensTrace::TracedKernel::kMeshMax);
     const double step = 2. / (n - 1);
     double sum = 0.;

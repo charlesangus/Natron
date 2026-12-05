@@ -618,7 +618,7 @@ TEST_F(NativeZDefocusTest, FrontFilterIsPartOfTheCacheKey)
     const BokehRunCache::Runs roundAgain = cache.runs(shape, 7.5, 7.5);
     shape.frontFilter.size = 0.6;
     const BokehRunCache::Runs smaller = cache.runs(shape, 7.5, 7.5);
-    shape.filterFieldX = 0.5;
+    shape.filterSlopeX = 0.5;
     const BokehRunCache::Runs moved = cache.runs(shape, 7.5, 7.5);
     EXPECT_NE(plain.get(), round.get());
     EXPECT_EQ(round.get(), roundAgain.get());
@@ -626,7 +626,7 @@ TEST_F(NativeZDefocusTest, FrontFilterIsPartOfTheCacheKey)
     EXPECT_NE(smaller.get(), moved.get());
 }
 
-TEST_F(NativeZDefocusTest, FrontFilterBlackBlocksAllAndOnlyImagesLeaveTheGpu)
+TEST_F(NativeZDefocusTest, BlackFrontFilterImageLeavesTheInputAndSaysItBlocksAll)
 {
     NodePtr black = makeConstant(kWindow, { 0., 0., 0., 0.3 });
     NodePtr points = makeBoxOver(black, RectI(52, 24, 53, 25), { 1., 1., 1., 0.3 });
@@ -3525,9 +3525,10 @@ TEST_F(NativeZDefocusTest, FlatPupilPhaseKernelIsTheKernelOfNoPhase)
 }
 
 // The kernel's mesh is shifted by the table's recorded ray slopes; the prediction here traces the
-// rays again with the sensor plane moved by the same image. The drawn kernel is quantised to 32
-// levels of its peak so that its runs stay long, which drops the thin tail the phase stretches the
-// light into, so it keeps the sign and axis of the shift and a share of its size, not all of it.
+// rays again with the sensor plane moved by the same image (LensTable's
+// PupilPhaseMovesTheMeshAsATraceToTheMovedSensorDoes holds the mesh to the trace itself). The drawn
+// kernel is quantised to 32 levels of its peak so that its runs stay long, which drops the thin tail
+// the phase stretches the light into: its centroid moves about two thirds of the traced shift.
 TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheKernelByTheTracedLandings)
 {
     const Optics::PupilTerms terms = phaseTerms(1., true, 0.f);
@@ -3545,9 +3546,9 @@ TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheKernelByTheTracedLandings)
     const std::pair<double, double> none = kernelCentroid(creativeKernel(Optics::PupilTerms(), false, false, 0, 0, 0));
     const std::pair<double, double> ramp = kernelCentroid(creativeKernel(terms, false, false, 0, 0, 0));
     const double movedX = ramp.first - none.first;
-    EXPECT_LT(movedX, 0.25 * expectedX) << "the kernel moves towards -x by at least a quarter of the traced shift";
-    EXPECT_GT(movedX, 1.1 * expectedX - 0.1) << "and by no more than the traced shift";
-    EXPECT_NEAR(expectedY, ramp.second - none.second, 0.1);
+    EXPECT_LT(movedX, 0.5 * expectedX) << "the kernel moves towards -x by at least half the traced shift";
+    EXPECT_GT(movedX, 0.85 * expectedX) << "and by less than all of it, its tail cut";
+    EXPECT_NEAR(expectedY, ramp.second - none.second, 0.05);
 }
 
 TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheRenderedHighlight)
@@ -3569,9 +3570,9 @@ TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsTheRenderedHighlight)
     ASSERT_TRUE(setTracedDoubleGauss(phase));
     ASSERT_TRUE(setKnobValue(phase, kFrontFilterShape, std::string("image")));
     ASSERT_TRUE(setKnobValue(phase, kFrontFilterMode, std::string("pupilPhase")));
-    // The sensor travel is in mm: a ramp at strength 1 moves a landing by about 0.03 mm, 0.06 px
+    // The sensor travel is in mm: a ramp at strength 1 moves a landing by about 0.06 mm, 0.12 px
     // on this 2 px/mm frame, so the strength is raised to move the highlight by a pixel or two.
-    ASSERT_TRUE(setKnobValues(phase, kFrontFilterPhaseStrength, { 30. }));
+    ASSERT_TRUE(setKnobValues(phase, kFrontFilterPhaseStrength, { 15. }));
     connectNodes(ramp, phase, kZDefocusInputFrontFilter, true);
 
     RenderedPlane a, b;
@@ -3653,7 +3654,7 @@ TEST_F(NativeZDefocusTest, PupilPhaseRampShiftsALoneHighlight)
     ASSERT_TRUE(setTracedDoubleGauss(phase));
     ASSERT_TRUE(setKnobValue(phase, kFrontFilterShape, std::string("image")));
     ASSERT_TRUE(setKnobValue(phase, kFrontFilterMode, std::string("pupilPhase")));
-    ASSERT_TRUE(setKnobValues(phase, kFrontFilterPhaseStrength, { 30. }));
+    ASSERT_TRUE(setKnobValues(phase, kFrontFilterPhaseStrength, { 15. }));
     connectNodes(ramp, phase, kZDefocusInputFrontFilter, true);
 
     RenderedPlane a, b;

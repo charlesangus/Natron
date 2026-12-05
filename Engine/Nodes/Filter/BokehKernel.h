@@ -159,14 +159,19 @@ struct BokehApertureMap {
  *
  * A stop point's ray crosses the front element at h, in the element's semi-diameters (the traced
  * lens's own first-surface footprint at that stop point). size is the filter's extent relative to
- * the element's clear diameter, so the filter is read at h / size - field x parallax, in a plane
- * where [-1, 1] spans the filter's image and the Round Filter's disc has radius 1. With atStop the
- * stop point itself stands in for h.
+ * the element's clear diameter, and parallax its distance in front of the element in the element's
+ * diameters, so a ray of transverse slope t (the chief ray's, in object space) crosses it
+ * 2 parallax t / size away from where it crosses the element: the filter is read at
+ * h / size - 2 parallax t / size, in a plane where [-1, 1] spans the filter's image and the Round
+ * Filter's disc has radius 1. With atStop the filter sits at the stop, the stop point itself stands
+ * in for h, and there is no parallax.
  **/
 struct BokehFrontFilter {
     enum class Shape {
         Off,
-        // image, read bilinearly: imageWidth x imageHeight transmissions in 0..1, row-major, y up.
+        // image, read bilinearly: imageWidth x imageHeight transmissions in 0..1, row-major, y up,
+        // fitted by its longer side to [-1, 1], its first and last texels' centres at the ends. It
+        // is clear outside, so a smaller or narrower image leaves the rest of the lens uncovered.
         Image,
         // A clear disc of radius 1 with a soft ring over its outer softness, dark outside.
         Round,
@@ -178,6 +183,9 @@ struct BokehFrontFilter {
     double size = 1.;
     bool atStop = false;
     double parallax = 0.;
+    // For a procedural kernel, the chief ray's slope at the frame's corner, the half-diagonal of the
+    // film back over the focal length: a thin lens's slope is that times the field position.
+    double cornerSlope = 0.;
     // The edge's width, as a fraction of the shape's radius.
     double softness = 0.;
     std::shared_ptr<const std::vector<float>> image;
@@ -228,18 +236,22 @@ struct BokehFrontFilter {
         case Shape::Square:
             return edge(std::max(std::abs(x), std::abs(y)));
         case Shape::Image: {
-            const double u = std::min(1., std::max(0., 0.5 * (x + 1.))) * (imageWidth - 1);
-            const double v = std::min(1., std::max(0., 0.5 * (y + 1.))) * (imageHeight - 1);
-            const int i = std::min((int)u, std::max(0, imageWidth - 2));
-            const int j = std::min((int)v, std::max(0, imageHeight - 2));
-            const double fu = imageWidth > 1 ? u - i : 0.;
-            const double fv = imageHeight > 1 ? v - j : 0.;
-            const int i1 = std::min(i + 1, imageWidth - 1);
-            const int j1 = std::min(j + 1, imageHeight - 1);
+            const int longer = std::max(imageWidth, imageHeight);
+            const double u = 0.5 * (x + 1.) * (longer - 1) - 0.5 * (longer - imageWidth);
+            const double v = 0.5 * (y + 1.) * (longer - 1) - 0.5 * (longer - imageHeight);
+            if (!(u > -1.) || !(v > -1.) || !(u < imageWidth) || !(v < imageHeight)) {
+                return 1.;
+            }
+            const int i = (int)std::floor(u);
+            const int j = (int)std::floor(v);
+            const double fu = u - i;
+            const double fv = v - j;
             const std::vector<float>& m = *image;
-            const auto px = [&](int ix, int iy) { return (double)m[(std::size_t)iy * imageWidth + ix]; };
+            const auto px = [&](int ix, int iy) {
+                return (ix < 0 || iy < 0 || ix >= imageWidth || iy >= imageHeight) ? 1. : (double)m[(std::size_t)iy * imageWidth + ix];
+            };
 
-            return (1. - fv) * ((1. - fu) * px(i, j) + fu * px(i1, j)) + fv * ((1. - fu) * px(i, j1) + fu * px(i1, j1));
+            return (1. - fv) * ((1. - fu) * px(i, j) + fu * px(i + 1, j)) + fv * ((1. - fu) * px(i, j + 1) + fu * px(i + 1, j + 1));
         }
         case Shape::Off:
             break;
@@ -279,11 +291,12 @@ struct BokehShapeParams {
     // Blades kernels; null for none. Two maps are the same when their hashes are.
     std::shared_ptr<const BokehApertureMap> mask;
     int maskChannel = 1;
-    // A procedural kernel's front filter, read at the stop point and shifted against the cell's field position
-    // (filterFieldX, filterFieldY) times its parallax. A traced kernel takes it from BokehTracedParams.
+    // A procedural kernel's front filter, read at the stop point and shifted by its parallax against
+    // the chief ray's slope (filterSlopeX, filterSlopeY) at the cell. A traced kernel takes it from
+    // BokehTracedParams.
     BokehFrontFilter frontFilter;
-    double filterFieldX = 0.;
-    double filterFieldY = 0.;
+    double filterSlopeX = 0.;
+    double filterSlopeY = 0.;
 
     /// The map as maskChannel's kernel sees it: null when there is none or it passes all the light.
     const BokehApertureMap* activeMask() const
@@ -303,7 +316,7 @@ struct BokehShapeParams {
             && (innerBrightness == o.innerBrightness) && (catadioptric == o.catadioptric)
             && (catadioptricSize == o.catadioptricSize) && (sphericalAberration == o.sphericalAberration)
             && (filterShape == o.filterShape) && bokehApertureExtrasEqual(aperture, o.aperture) && (frontFilter.keyBits() == o.frontFilter.keyBits())
-            && (!frontFilter.active() || ((filterFieldX == o.filterFieldX) && (filterFieldY == o.filterFieldY)));
+            && (!frontFilter.active() || ((filterSlopeX == o.filterSlopeX) && (filterSlopeY == o.filterSlopeY)));
     }
 
     bool operator!=(const BokehShapeParams& o) const
@@ -344,6 +357,10 @@ struct BokehTracedParams {
     bool flipInternals = false;
     // The filter in front of the lens; weights each stop point of the kernel by its transmission.
     BokehFrontFilter frontFilter;
+    // The chief ray's transverse slope in object space at the kernel's field position, x right and
+    // y up, pointing the way the position does: the filter's parallax shifts the patch against it.
+    double chiefSlopeX = 0.;
+    double chiefSlopeY = 0.;
 };
 
 /**
@@ -445,15 +462,18 @@ public:
 
     /**
      * @brief The mean transmission of filter over the rays of the stop that a lookup at field
-     * position (fieldX, fieldY) passes: the stop's mesh vertices inside the stop and the rims' cut,
-     * each read where its ray crosses the front element (the lookup's footprint) or, with the filter
-     * at the stop, at the stop point. 1 when the filter is Off, or when the lookup holds no
-     * footprint and the filter is not at the stop.
+     * position (fieldX, fieldY), of chief-ray slope (slopeX, slopeY), passes: the stop's mesh
+     * vertices inside the stop and the rims' cut, each read where its ray crosses the front element
+     * (the lookup's footprint) or, with the filter at the stop, at the stop point, as fromTraced()
+     * reads them. 1 when the filter is Off, or when the lookup holds no footprint and the filter is
+     * not at the stop.
      **/
     static double frontFilterMean(const LensTrace::KernelLookup& lens,
                                   const BokehFrontFilter& filter,
                                   double fieldX,
-                                  double fieldY) WARN_UNUSED_RETURN;
+                                  double fieldY,
+                                  double slopeX,
+                                  double slopeY) WARN_UNUSED_RETURN;
 
     /**
      * @brief The halo, on an axis of thin-lens radius radius in pixels, that holds fromTraced()'s

@@ -308,6 +308,24 @@ double tracedDesqueeze(const LensTrace::LensTable& table,
                        const TracedLensSettings& settings) WARN_UNUSED_RETURN;
 
 /**
+ * @brief The field position, in table's field radii, that a kernel at frame position (px, py)
+ * (LensAberration::cellPosition() with x divided by tracedDesqueeze()) is looked up at under the
+ * lens's field coverage, and the chief ray's slope there (LensTable::chiefSlope()).
+ **/
+void tracedLookupField(const LensTrace::LensTable& table,
+                       double coverage,
+                       double px,
+                       double py,
+                       double* x,
+                       double* y);
+void tracedChiefSlope(const LensTrace::LensTable& table,
+                      double coverage,
+                      double px,
+                      double py,
+                      double* slopeX,
+                      double* slopeY);
+
+/**
  * @brief The scale of table's maps and meshes, traced at the lens's widest stop when the F-Stop
  * is wider: without Clamp To Lens, the ratio of the f-numbers, so that the blur keeps the F-Stop's
  * size.

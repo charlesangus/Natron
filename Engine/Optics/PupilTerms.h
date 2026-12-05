@@ -26,6 +26,7 @@
  * field direction; h is the field radius, 1 at the frame corner.
  */
 
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -46,7 +47,7 @@ namespace Optics {
         int width = 0;
         int height = 0;
         std::shared_ptr<const std::vector<float>> image;
-        // The mean of the image over the stop's disc, on the image's own grid, taken at setImage():
+        // The mean of the image over the stop's disc as sample() reads it, taken at setImage():
         // size must be set before it.
         double mean = 0.;
         // The largest |value - mean| over the image: bounds the travel at strength times it.
@@ -58,11 +59,16 @@ namespace Optics {
         // Whether the term moves any ray: a strength, an image, and a value other than the mean in it.
         bool active() const { return strength != 0. && image && width > 0 && height > 0 && deviation > 0.; }
 
-        // The image at stop point (x, y) in stop radii, 0..1.
+        // The image at stop point (x, y) in stop radii, 0..1: fitted by its longer side to
+        // [-size, size], its first and last texels' centres at the ends, and its edge held past it.
         double sample(double x, double y) const;
 
-        // Sensor travel in mm for a ray crossing the stop at (x, y) in stop radii.
-        double deltaZ(double x, double y) const { return strength * (sample(x, y) - mean); }
+        // Sensor travel in mm for a ray crossing the stop at (x, y) in stop radii: strength is the
+        // travel at the iris edge of a black-to-white ramp across the stop, whose mean is half.
+        double deltaZ(double x, double y) const { return 2. * strength * (sample(x, y) - mean); }
+
+        // The most deltaZ() travels anywhere.
+        double maxTravel() const { return 2. * std::fabs(strength) * deviation; }
 
         bool operator==(const PupilPhase& o) const
         {

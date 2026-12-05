@@ -1558,6 +1558,32 @@ TEST(BokehKernel, ApertureMapMeanIsTheNonColourKernel)
     EXPECT_GT(most, 0.);
 }
 
+// A map is open only where the kernel reads it: a white map fitted past the circle is open, and the
+// same map fitted inside it, or a wide one whose short side leaves the circle, is not.
+TEST(BokehKernel, ApertureMapIsOpenOnlyWhenItsFitCoversTheCircle)
+{
+    const std::vector<float> white(16 * 16 * 3, 1.f);
+    const std::vector<float> wide(32 * 16 * 3, 1.f);
+    Optics::ApertureParams p;
+    p.imageFit = 1.5;
+    const std::shared_ptr<const BokehApertureMap> covering = BokehApertureMap::make(p, white.data(), 16, 16, 3);
+    const std::shared_ptr<const BokehApertureMap> wideCovering = BokehApertureMap::make(p, wide.data(), 32, 16, 3);
+    p.imageFit = 0.8;
+    const std::shared_ptr<const BokehApertureMap> inside = BokehApertureMap::make(p, white.data(), 16, 16, 3);
+    p.imageFit = 3.;
+    const std::shared_ptr<const BokehApertureMap> wideFar = BokehApertureMap::make(p, wide.data(), 32, 16, 3);
+    ASSERT_TRUE(covering != nullptr);
+    ASSERT_TRUE(wideCovering != nullptr);
+    ASSERT_TRUE(inside != nullptr);
+    ASSERT_TRUE(wideFar != nullptr);
+    for (int c = 0; c < 4; ++c) {
+        EXPECT_TRUE(covering->open[c]) << c;
+        EXPECT_FALSE(wideCovering->open[c]) << c;
+        EXPECT_FALSE(inside->open[c]) << c;
+        EXPECT_TRUE(wideFar->open[c]) << c;
+    }
+}
+
 namespace {
 
 BokehTracedParams
@@ -1612,6 +1638,8 @@ TEST(BokehKernel, RoundFrontFilterClipsTheCornerAndSparesTheCentre)
     BokehTracedParams cornerCell = centreCell;
     cornerCell.fieldX = 1.;
     cornerCell.fieldY = 0.6;
+    cornerCell.chiefSlopeX = 0.5;
+    cornerCell.chiefSlopeY = 0.3;
     for (BokehFrontFilter::Shape shape : { BokehFrontFilter::Shape::Round, BokehFrontFilter::Shape::Square }) {
         // The filter just covers the element, whose footprint of the lit rays is nearly the whole of the
         // element on axis: the centre cell sees all of it, and moves nothing. A corner cell sees the
@@ -1636,7 +1664,7 @@ TEST(BokehKernel, RoundFrontFilterClipsTheCornerAndSparesTheCentre)
 }
 
 // The filter is read at each ray's hit on the front element, and the patch of it a cell sees moves
-// with the cell's field position only through the parallax.
+// with the cell's field position only through the parallax, by the chief ray's slope there.
 TEST(BokehKernel, FrontFilterParallaxOfZeroGivesEveryCellTheSamePatch)
 {
     const std::shared_ptr<const LensTrace::LensTable> table = doubleGauss();
@@ -1656,9 +1684,13 @@ TEST(BokehKernel, FrontFilterParallaxOfZeroGivesEveryCellTheSamePatch)
     BokehTracedParams nearCell = traced;
     nearCell.fieldX = 0.4;
     nearCell.fieldY = 0.3;
+    nearCell.chiefSlopeX = 0.16;
+    nearCell.chiefSlopeY = 0.12;
     BokehTracedParams farCell = traced;
     farCell.fieldX = 0.8;
     farCell.fieldY = 0.6;
+    farCell.chiefSlopeX = 0.32;
+    farCell.chiefSlopeY = 0.24;
     const BokehKernel a = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), nearCell);
     const BokehKernel b = BokehKernel::fromTraced(copyLookup(corner), 20., 20., BokehShapeParams(), farCell);
     EXPECT_LT(kernelDifference(a, b), 1e-6);

@@ -412,9 +412,12 @@ TEST(LensStages, FrontFilterShadingOfZeroOrNoFilterChangesNothing)
         LensStageAmounts bare = filtered(mode, 1.);
         bare.frontFilter = Natron::BokehFrontFilter();
         const LensStages plain(*table, bare);
+        EXPECT_TRUE(off.shadingKnots().empty());
+        EXPECT_TRUE(unshaded.shadingKnots().empty());
         for (double rho : { 0., 0.4, 0.8, 1. }) {
             EXPECT_EQ(plain.illumination(rho, 1), off.illumination(rho, 1));
             EXPECT_EQ(plain.illumination(rho, 1), unshaded.illumination(rho, 1));
+            EXPECT_EQ(plain.illumination(rho, 1), unshaded.illuminationAt(0.6 * rho, -0.8 * rho, 1));
         }
     }
 }
@@ -427,14 +430,53 @@ TEST(LensStages, FrontFilterShadingFollowsTheFilterAcrossTheField)
     const LensStages full(*table, filtered(LensVignettingMode::Relative, 1.));
     const LensStages half(*table, filtered(LensVignettingMode::Relative, 0.5));
     // Relative holds the centre at the source exposure however dark the filter is there.
-    EXPECT_NEAR(1., full.illumination(0., 1), 1e-9);
+    EXPECT_NEAR(1., full.illuminationAt(0., 0., 1), 1e-9);
     // Off axis the filter takes more of the bundle, so its mean transmission falls below the centre's.
-    EXPECT_LT(full.illumination(1., 1), shape.illumination(1., 1) - 1e-3);
-    const double mid = 0.5 * (full.illumination(1., 1) + shape.illumination(1., 1));
-    EXPECT_NEAR(mid, half.illumination(1., 1), 1e-9);
+    EXPECT_LT(full.illuminationAt(1., 0., 1), shape.illuminationAt(1., 0., 1) - 1e-3);
+    const double mid = 0.5 * (full.illuminationAt(1., 0., 1) + shape.illuminationAt(1., 0., 1));
+    EXPECT_NEAR(mid, half.illuminationAt(1., 0., 1), 1e-9);
+    // A round filter shades every direction alike.
+    EXPECT_NEAR(full.illuminationAt(0.8, 0., 1), full.illuminationAt(0., 0.8, 1), 1e-6);
+    EXPECT_NEAR(full.illuminationAt(0.8, 0., 1), full.illuminationAt(-0.8, 0., 1), 1e-6);
 
     // Absolute keeps the filter's own darkening at the centre.
     const LensStages absShape(*table, filtered(LensVignettingMode::Absolute, 0.));
     const LensStages absFull(*table, filtered(LensVignettingMode::Absolute, 1.));
-    EXPECT_LT(absFull.illumination(0., 1), absShape.illumination(0., 1) - 1e-3);
+    EXPECT_LT(absFull.illuminationAt(0., 0., 1), absShape.illuminationAt(0., 0., 1) - 1e-3);
+}
+
+// A filter that darkens to one side shades the two sides of the frame differently, and its mirror
+// image shades the mirrored frame the same.
+TEST(LensStages, FrontFilterShadingDependsOnTheSideOfTheFrame)
+{
+    const std::shared_ptr<const LensTable> table = doubleGaussWithFootprint();
+    ASSERT_NE(table, nullptr);
+    const int w = 16;
+    std::vector<float> ramp((std::size_t)w * w);
+    std::vector<float> mirrored(ramp.size());
+    for (int y = 0; y < w; ++y) {
+        for (int x = 0; x < w; ++x) {
+            ramp[(std::size_t)y * w + x] = 0.1f + 0.9f * (float)x / (w - 1);
+            mirrored[(std::size_t)y * w + (w - 1 - x)] = ramp[(std::size_t)y * w + x];
+        }
+    }
+    LensStageAmounts a = filtered(LensVignettingMode::Absolute, 1.);
+    a.frontFilter.shape = Natron::BokehFrontFilter::Shape::Image;
+    a.frontFilter.size = 1.;
+    a.frontFilter.parallax = 1.;
+    a.frontFilter.imageWidth = w;
+    a.frontFilter.imageHeight = w;
+    a.frontFilter.image = std::make_shared<const std::vector<float>>(ramp);
+    const LensStages rampStages(*table, a);
+    a.frontFilter.image = std::make_shared<const std::vector<float>>(mirrored);
+    const LensStages mirroredStages(*table, a);
+    ASSERT_FALSE(rampStages.shadingKnots().empty());
+
+    const double left = rampStages.illuminationAt(-0.8, 0., 1);
+    const double right = rampStages.illuminationAt(0.8, 0., 1);
+    EXPECT_GT(std::fabs(left - right), 1e-3);
+    EXPECT_NEAR(left, mirroredStages.illuminationAt(0.8, 0., 1), 1e-6);
+    EXPECT_NEAR(right, mirroredStages.illuminationAt(-0.8, 0., 1), 1e-6);
+    // Along y the ramp is even, so the two sides agree.
+    EXPECT_NEAR(rampStages.illuminationAt(0., 0.8, 1), rampStages.illuminationAt(0., -0.8, 1), 1e-6);
 }

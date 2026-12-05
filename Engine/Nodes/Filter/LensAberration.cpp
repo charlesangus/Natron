@@ -103,18 +103,18 @@ filterBits(const BokehShapeParams& s)
     }
     const std::array<uint64_t, 6> f = s.frontFilter.keyBits();
     std::copy(f.begin(), f.end(), bits.begin());
-    bits[6] = bitsOf(s.filterFieldX);
-    bits[7] = bitsOf(s.filterFieldY);
+    bits[6] = bitsOf(s.filterSlopeX);
+    bits[7] = bitsOf(s.filterSlopeY);
 
     return bits;
 }
 
 // A traced kernel's key besides its iris and radii, all 0 for any other kernel.
-std::array<uint64_t, 24>
+std::array<uint64_t, 30>
 tracedBits(bool traced,
            const BokehRunCache::TracedKey& k)
 {
-    std::array<uint64_t, 24> bits = {};
+    std::array<uint64_t, 30> bits = {};
     if (!traced) {
         return bits;
     }
@@ -138,7 +138,13 @@ tracedBits(bool traced,
              (uint64_t)(int64_t)t.maxHaloX,
              (uint64_t)(int64_t)t.maxHaloY,
              t.flipInternals ? 1u : 0u,
-             filter[0], filter[1], filter[2], filter[3], filter[4], filter[5] };
+             filter[0], filter[1], filter[2], filter[3], filter[4], filter[5],
+             bitsOf(t.chiefSlopeX),
+             bitsOf(t.chiefSlopeY),
+             bitsOf(k.phaseStrength),
+             bitsOf(k.phaseSize),
+             k.phaseHash,
+             ((uint64_t)(uint32_t)k.phaseWidth << 32) | (uint32_t)k.phaseHeight };
 
     return bits;
 }
@@ -383,7 +389,11 @@ LensAberration::cellShape(const BokehShapeParams& shape,
     cell.clip = clip(i, j);
     cell.maskChannel = std::clamp(group, 0, 3);
     if (cell.frontFilter.active()) {
-        cellPosition(i, j, &cell.filterFieldX, &cell.filterFieldY);
+        double x = 0.;
+        double y = 0.;
+        cellPosition(i, j, &x, &y);
+        cell.filterSlopeX = x * cell.frontFilter.cornerSlope;
+        cell.filterSlopeY = y * cell.frontFilter.cornerSlope;
     }
 
     return cell;

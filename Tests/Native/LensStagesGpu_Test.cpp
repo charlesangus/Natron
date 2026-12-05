@@ -60,7 +60,7 @@ using Natron::LensTrace::LensTableParams;
 using Natron::LensTrace::LensTableQuality;
 using Natron::LensTrace::LensVignettingMode;
 
-// lensstages.slang's vignetting against LensStages::illumination(), on a frame the stages only
+// lensstages.slang's vignetting against LensStages::illuminationAt(), on a frame the stages only
 // darken: the gain per colour channel, with the aperture's tint, is the CPU's within float rounding.
 
 namespace {
@@ -73,7 +73,8 @@ const int kHeight = 36;
 const int kComps = 4;
 
 std::shared_ptr<const LensTable>
-doubleGauss(double fNumber)
+doubleGauss(double fNumber,
+            bool frontFootprint = false)
 {
     static LensDatabase db(kArchive);
     static GlassCatalogue catalogue;
@@ -89,7 +90,8 @@ doubleGauss(double fNumber)
     LensTableParams p;
     p.fNumber = fNumber;
     p.quality = LensTableQuality::Draft;
-    p.spotMeshes = false;
+    p.spotMeshes = frontFootprint;
+    p.frontFootprint = frontFootprint;
     std::shared_ptr<const LensTable> table = LensTable::build(lens, catalogue, p, &error);
     EXPECT_TRUE(table != nullptr) << error;
 
@@ -192,10 +194,9 @@ stagesOnCpu(const LensStages& stages,
         const double fy = ((y + 0.5) / g.scaleY - g.centreY) / g.halfDiagonal;
         for (int x = 0; x < kWidth; ++x) {
             const double fx = ((x + 0.5) / g.scaleX - g.centreX) * g.par / g.halfDiagonal;
-            const double rho = stages.fieldRadius(fx, fy);
             for (int c = 0; c < kComps; ++c) {
                 const std::size_t i = ((std::size_t)y * kWidth + x) * kComps + c;
-                out[i] = (c < 3) ? source[i] * (float)stages.illumination(rho, c) : source[i];
+                out[i] = (c < 3) ? source[i] * (float)stages.illuminationAt(fx, fy, c) : source[i];
             }
         }
     }
@@ -263,5 +264,48 @@ TEST(LensStagesGpu, AbsoluteVignettingWithAnApertureTintMatchesTheCpu)
     const LensStages relative(*table, a);
     EXPECT_EQ(1., relative.tintGain(0));
     expectMatchesTheCpu(*runtime, relative, "relative mode ignores the tint");
+#endif
+}
+
+// The front filter's shading grid follows the curves in the knot buffer; a filter that darkens to
+// one side makes the gain depend on the side of the frame, which the device reads the same.
+TEST(LensStagesGpu, FrontFilterShadingMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const std::shared_ptr<const LensTable> table = doubleGauss(2., true);
+    ASSERT_TRUE(table != nullptr);
+    const int w = 16;
+    std::vector<float> ramp((std::size_t)w * w);
+    for (int y = 0; y < w; ++y) {
+        for (int x = 0; x < w; ++x) {
+            ramp[(std::size_t)y * w + x] = 0.1f + 0.9f * (float)x / (w - 1);
+        }
+    }
+    LensStageAmounts a;
+    a.vignetting = 0.8;
+    a.vignettingMode = LensVignettingMode::Absolute;
+    a.vignettingSpread = 0.5;
+    a.frontFilter.shape = Natron::BokehFrontFilter::Shape::Image;
+    a.frontFilter.parallax = 1.;
+    a.frontFilter.imageWidth = w;
+    a.frontFilter.imageHeight = w;
+    a.frontFilter.image = std::make_shared<const std::vector<float>>(ramp);
+    const LensStages absolute(*table, a);
+    ASSERT_FALSE(absolute.shadingKnots().empty());
+    expectMatchesTheCpu(*runtime, absolute, "absolute, image filter");
+
+    a.vignettingMode = LensVignettingMode::Relative;
+    a.frontFilterShading = 0.5;
+    a.vignettingSpread = 0.;
+    a.coverage = 1.4;
+    const LensStages relative(*table, a);
+    ASSERT_FALSE(relative.shadingKnots().empty());
+    expectMatchesTheCpu(*runtime, relative, "relative, half shading, wide coverage");
 #endif
 }

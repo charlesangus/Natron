@@ -544,6 +544,40 @@ tracedDesqueeze(const LensTrace::LensTable& table,
     return (settings.desqueezed && std::isfinite(squeeze) && (squeeze > 0.)) ? squeeze : 1.;
 }
 
+void
+tracedLookupField(const LensTrace::LensTable& table,
+                  double coverage,
+                  double px,
+                  double py,
+                  double* x,
+                  double* y)
+{
+    if (table.fieldGrid()) {
+        *x = coverage * px;
+        *y = coverage * py;
+
+        return;
+    }
+    const double r = std::hypot(px, py);
+    const double rho = std::min(std::max(1., coverage), coverage * r);
+    *x = (r > 0.) ? rho * px / r : 0.;
+    *y = (r > 0.) ? rho * py / r : 0.;
+}
+
+void
+tracedChiefSlope(const LensTrace::LensTable& table,
+                 double coverage,
+                 double px,
+                 double py,
+                 double* slopeX,
+                 double* slopeY)
+{
+    double x = 0.;
+    double y = 0.;
+    tracedLookupField(table, coverage, px, py, &x, &y);
+    table.chiefSlope(x, y, slopeX, slopeY);
+}
+
 double
 tracedStopScale(const LensTrace::LensTable& table,
                 const TracedLensSettings& settings)
@@ -625,6 +659,13 @@ tracedKernelRuns(const LensTrace::LensTable& table,
         key.lobesFaceCenter = terms.lobesFaceCenter;
         key.lobeFrameRadius = terms.lobesFaceCenter ? frameRadius : 0.;
     }
+    if (terms.phase.active() && table.params().phaseSlopes) {
+        key.phaseStrength = terms.phase.strength;
+        key.phaseSize = terms.phase.size;
+        key.phaseHash = terms.phase.hash;
+        key.phaseWidth = terms.phase.width;
+        key.phaseHeight = terms.phase.height;
+    }
     BokehTracedParams& traced = key.traced;
     traced.character = settings.character;
     traced.clipSoftness = settings.clipSoftness;
@@ -637,6 +678,9 @@ tracedKernelRuns(const LensTrace::LensTable& table,
     traced.maxHaloY = capY;
     traced.flipInternals = settings.flipInternals;
     traced.frontFilter = settings.frontFilter;
+    if (traced.frontFilter.active()) {
+        tracedChiefSlope(table, coverage, px, py, &traced.chiefSlopeX, &traced.chiefSlopeY);
+    }
 
     // The flip turns the kernel half around after the lookup; the lobes are placed so that they
     // end at their angle on the sensor.
@@ -751,7 +795,12 @@ stagePassWorker(const std::shared_ptr<const StagePassState>& state)
             } else {
                 std::copy(src + x1, src + x2, dst + x1);
             }
-            if (colour && stages.vignettes()) {
+            if (colour && stages.vignettes() && !stages.shadingKnots().empty()) {
+                for (int i = 0; i < n; ++i) {
+                    const double fx = (((rect.x1 + x1 + i) + 0.5) / g.scaleX - g.centreX) * g.par / g.halfDiagonal;
+                    dst[x1 + i] *= (float)stages.illuminationAt(fx, fy, bit);
+                }
+            } else if (colour && stages.vignettes()) {
                 for (int i = 0; i < n; ++i) {
                     dst[x1 + i] *= (float)stages.illumination(rho[i], bit);
                 }
@@ -1091,18 +1140,33 @@ readFrontFilterImage(EffectInstance& effect,
     }
     const float norm = 1.f / (float)channels;
 
+    // The longer side takes kSize texels and the shorter the texels of the same grid that fall on
+    // the image, at least one: the filter reads it as clear past them, and a phase as its edge.
     const int size = BokehApertureMap::kSize;
     const double longer = (double)std::max(width, height);
-    std::vector<float> plane((std::size_t)size * size, 1.f);
-    // What the image itself passes: the clear surround of a smaller or non-square image does not count.
+    // Taken from the near end alone, so that the texels sit symmetrically about the centre, as the
+    // filter's reading of them assumes.
+    const auto span = [size, longer](int extent, int* first) {
+        int i = 0;
+        while ((i < size / 2) && (((i + 0.5) / size - 0.5) * longer + 0.5 * extent < 0.)) {
+            ++i;
+        }
+        *first = std::min(i, (size - 1) / 2);
+
+        return size - 2 * *first;
+    };
+    int firstI = 0;
+    int firstJ = 0;
+    const int planeWidth = span(width, &firstI);
+    const int planeHeight = span(height, &firstJ);
+    std::vector<float> plane((std::size_t)planeWidth * planeHeight, 1.f);
     double total = 0.;
-    for (int j = 0; j < size; ++j) {
-        const double py = ((j + 0.5) / size - 0.5) * longer + 0.5 * height;
-        for (int i = 0; i < size; ++i) {
-            const double px = ((i + 0.5) / size - 0.5) * longer + 0.5 * width;
-            if ((px < 0.) || (px >= width) || (py < 0.) || (py >= height)) {
-                continue;
-            }
+    for (int jj = 0; jj < planeHeight; ++jj) {
+        const int j = firstJ + jj;
+        const double py = std::min(std::max(((j + 0.5) / size - 0.5) * longer + 0.5 * height, 0.), height - 0.5);
+        for (int ii = 0; ii < planeWidth; ++ii) {
+            const int i = firstI + ii;
+            const double px = std::min(std::max(((i + 0.5) / size - 0.5) * longer + 0.5 * width, 0.), width - 0.5);
             const double fx = std::max(0., px - 0.5);
             const double fy = std::max(0., py - 0.5);
             const int x0 = std::min((int)fx, width - 1);
@@ -1114,7 +1178,7 @@ readFrontFilterImage(EffectInstance& effect,
             const auto at = [&](int x, int y) { return (double)sum[(std::size_t)y * width + x] * norm; };
             const double v = (1. - ty) * ((1. - tx) * at(x0, y0) + tx * at(x1, y0)) + ty * ((1. - tx) * at(x0, y1) + tx * at(x1, y1));
             const float t = std::isfinite(v) ? (float)std::min(1., std::max(0., v)) : 0.f;
-            plane[(std::size_t)j * size + i] = t;
+            plane[(std::size_t)jj * planeWidth + ii] = t;
             total += t;
         }
     }
@@ -1122,9 +1186,9 @@ readFrontFilterImage(EffectInstance& effect,
         *blocksAll = true;
     }
     filter->image = std::make_shared<const std::vector<float>>(std::move(plane));
-    filter->imageWidth = size;
-    filter->imageHeight = size;
-    filter->imageHash = BokehRunCache::imageHash(filter->image->data(), size, size);
+    filter->imageWidth = planeWidth;
+    filter->imageHeight = planeHeight;
+    filter->imageHash = BokehRunCache::imageHash(filter->image->data(), planeWidth, planeHeight);
 
     return eStatusOK;
 }

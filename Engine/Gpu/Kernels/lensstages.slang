@@ -10,7 +10,9 @@ import edgesample;
 // knotBuf holds mapSize knots over field radius 0 .. rhoMax per curve: from 0 the red, green and
 // blue radial scales one after another, with kWarps; from 3 * mapSize the illumination, with
 // kVignettes; with kPerAxis, from 4 * mapSize the y axis's three scales, which
-// otherwise follow the x axis's. LensStagesGpuParams in Engine/Nodes/Filter/TracedStagesGpu.cpp mirrors the block.
+// otherwise follow the x axis's. With kShaded the front filter's shading follows the curves: the
+// vignetting amount, LensStages::shadingExtent(), then the kShadingSize x kShadingSize grid of
+// LensStages::shadingKnots(). LensStagesGpuParams in Engine/Nodes/Filter/TracedStagesGpu.cpp mirrors the block.
 
 StructuredBuffer<float> srcBuf;
 StructuredBuffer<float> knotBuf;
@@ -63,6 +65,8 @@ static const uint kWarps = 1;
 static const uint kVignettes = 2;
 static const uint kEdgeBlackFlag = 4;
 static const uint kPerAxis = 8;
+static const uint kShaded = 16;
+static const uint kShadingSize = 33;
 
 // LensStages::sample(): curve k linearly between its knots, rho clamped to 0 .. rhoMax.
 float knots(uint k, float rho)
@@ -74,12 +78,39 @@ float knots(uint k, float rho)
     return knotBuf[base + i] + (f - float(i)) * (knotBuf[base + i + 1] - knotBuf[base + i]);
 }
 
-// LensStages::illumination().
-float illumination(float rho)
+// LensStages::shadingAt(), the grid starting at base.
+float shadingAt(uint base, float extent, float qx, float qy)
+{
+    const uint g = kShadingSize;
+    const float fx = clamp(0.5 * (qx / extent + 1.0), 0.0, 1.0) * float(g - 1);
+    const float fy = clamp(0.5 * (qy / extent + 1.0), 0.0, 1.0) * float(g - 1);
+    const uint i = min(g - 2, uint(fx));
+    const uint j = min(g - 2, uint(fy));
+    const float tx = fx - float(i);
+    const float ty = fy - float(j);
+    const uint row0 = base + j * g + i;
+    const uint row1 = row0 + g;
+    const float bottom = knotBuf[row0] + tx * (knotBuf[row0 + 1] - knotBuf[row0]);
+    const float top = knotBuf[row1] + tx * (knotBuf[row1 + 1] - knotBuf[row1]);
+    return bottom + ty * (top - bottom);
+}
+
+// LensStages::illumination(), or illuminationAt() with kShaded, at the desqueezed field position
+// (fieldX, fy) of radius rho. The knots carry the amount: k = 1 + a (curve - 1), so
+// 1 + a (curve s - 1) is k + (k - 1 + a) (s - 1).
+float illumination(float fieldX, float fy, float rho)
 {
     const float r = min(max(1.0, params.coverage), params.coverage * max(0.0, rho));
     const float eff = params.spread > 0.0 ? pow(r, 1.0 / (1.0 + params.spread)) : r;
-    return knots(3, eff);
+    const float k = knots(3, eff);
+    if ((params.flags & kShaded) == 0u)
+        return k;
+    const uint head = (((params.flags & kPerAxis) != 0u) ? 7u : 4u) * params.mapSize;
+    const float amount = knotBuf[head];
+    const float extent = knotBuf[head + 1];
+    const float toEff = rho > 0.0 ? eff / rho : 0.0;
+    const float s = shadingAt(head + 2, extent, fieldX * toEff, fy * toEff);
+    return k + (k - 1.0 + amount) * (s - 1.0);
 }
 
 float tintGain(uint colour)
@@ -158,7 +189,7 @@ void lensstages_main(uint3 tid : SV_DispatchThreadID)
         sampled[2] = v;
     }
     const bool vignettes = (params.flags & kVignettes) != 0u;
-    const float gain = vignettes ? illumination(rho) : 1.0;
+    const float gain = vignettes ? illumination(fieldX, fy, rho) : 1.0;
     for (uint c = 0; c < n && c < 4; ++c) {
         const uint map = (params.channelMaps >> (2 * c)) & 3u;
         float v = sampled[map][c];

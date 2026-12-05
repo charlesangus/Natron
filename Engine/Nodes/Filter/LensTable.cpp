@@ -2572,11 +2572,21 @@ namespace LensTrace {
         const Optics::PupilPhase phase = params.terms.phase;
         LensTableParams baked = params;
         baked.terms.phase = Optics::PupilPhase();
-        baked.phaseSlopes = phase.active() && params.spotMeshes;
+        baked.phaseSlopes = params.spotMeshes && (params.phaseSlopes || phase.active());
         std::shared_ptr<LensTable> built = buildWithLobes(lens, catalogue, baked, error, cancelled, gridTracer);
+        if (built && baked.phaseSlopes) {
+            built->_plainAbsMax = built->_absMax;
+            built->_plainRelEnd = built->_relEnd;
+            for (const TracedKernel& k : *built->_k) {
+                for (const float v : k.slope) {
+                    if (std::isfinite(v)) {
+                        built->_slopeMax = std::max(built->_slopeMax, (double)std::fabs(v));
+                    }
+                }
+            }
+        }
         if (built && phase.active()) {
             built->_p.terms.phase = phase;
-            built->_p.phaseSlopes = baked.phaseSlopes;
             if (baked.phaseSlopes) {
                 built->widenReachForPhase();
             }
@@ -2696,12 +2706,21 @@ namespace LensTrace {
     LensTable::withLookupTerms(const std::shared_ptr<const LensTable>& baked,
                                const Optics::PupilTerms& terms)
     {
-        if (!baked || ((baked->_p.terms.lobeAngle == terms.lobeAngle) && (baked->_p.terms.lobesFaceCenter == terms.lobesFaceCenter))) {
+        if (!baked) {
+            return baked;
+        }
+        // A table without the slopes cannot move its meshes, and keeps the phase only as a key.
+        const bool samePhase = !baked->_p.phaseSlopes || (baked->_p.terms.phase == terms.phase && baked->_p.terms.phase.image == terms.phase.image);
+        if ((baked->_p.terms.lobeAngle == terms.lobeAngle) && (baked->_p.terms.lobesFaceCenter == terms.lobesFaceCenter) && samePhase) {
             return baked;
         }
         std::shared_ptr<LensTable> view = std::make_shared<LensTable>(*baked);
         view->_p.terms.lobeAngle = terms.lobeAngle;
         view->_p.terms.lobesFaceCenter = terms.lobesFaceCenter;
+        if (!samePhase) {
+            view->_p.terms.phase = terms.phase;
+            view->widenReachForPhase();
+        }
 
         return view;
     }
@@ -2710,10 +2729,13 @@ namespace LensTrace {
     LensTable::buildTraced(const Optics::Prescription& lens,
                            const Optics::GlassCatalogue& catalogue,
                            const LensTableParams& params,
-                           std::string* error)
+                           std::string* error,
+                           bool tracePhase)
     {
         LensTableParams p = params;
-        p.terms.phase = Optics::PupilPhase();
+        if (!tracePhase) {
+            p.terms.phase = Optics::PupilPhase();
+        }
         p.terms.lobesFaceCenter = false;
         p.phaseSlopes = false;
 
@@ -2724,22 +2746,16 @@ namespace LensTrace {
     LensTable::widenReachForPhase()
     {
         const Optics::PupilPhase& phase = _p.terms.phase;
-        double largest = 0.;
-        for (const TracedKernel& k : *_k) {
-            for (const float v : k.slope) {
-                if (std::isfinite(v)) {
-                    largest = std::max(largest, (double)std::fabs(v));
-                }
-            }
-        }
-        if (!(_rInfMm > 0.) || !(largest > 0.)) {
+        _absMax = _plainAbsMax;
+        _relEnd = _plainRelEnd;
+        if (!phase.active() || !(_rInfMm > 0.) || !(_slopeMax > 0.)) {
             return;
         }
         // A vertex moves by the image's travel at its stop point times its slope, less the chief ray's:
         // at most twice the largest travel times the largest slope component, along each axis. The
         // shift is in mm whatever u is, so past the table's ends it adds to the relative reach as its
         // share of the nearest row's thin-lens radius.
-        const double extra = 2. * std::fabs(phase.strength) * phase.deviation * largest * std::sqrt(2.) / _rInfMm;
+        const double extra = 2. * phase.maxTravel() * _slopeMax * std::sqrt(2.) / _rInfMm;
         _absMax += extra;
         const double endU = std::min(std::fabs(_u.front()), std::fabs(_u.back()));
         if (endU > 0.) {
@@ -3142,7 +3158,7 @@ namespace LensTrace {
         } else {
             lookupPlain(u, x, y, channel, out);
         }
-        addPhase(std::atan2(y, x), out);
+        addPhase(std::atan2(y, x), lobes, out);
     }
 
     void
@@ -3167,7 +3183,7 @@ namespace LensTrace {
             lobeWeightsAt(rho, fieldAngle, lobes, w);
             addLobes(w[0], w[1], *cosine, *sine, out);
         }
-        addPhase(fieldAngle, out);
+        addPhase(fieldAngle, lobes, out);
     }
 
     void
@@ -3185,7 +3201,36 @@ namespace LensTrace {
     }
 
     void
+    LensTable::chiefSlope(double x,
+                          double y,
+                          double* slopeX,
+                          double* slopeY) const
+    {
+        const auto scaleAt = [this](const std::vector<double>& map, double rho) {
+            const int n = (int)map.size();
+            if ((n < 2) || !(_mapRhoMax > 0.)) {
+                return 1.;
+            }
+            const double t = std::clamp(rho / _mapRhoMax, 0., 1.) * (n - 1);
+            const int i = std::min((int)t, n - 2);
+
+            return map[i] + (map[i + 1] - map[i]) * (t - i);
+        };
+        const double toMm = _p.fieldRadiusMm / std::max(_p.focalLengthMm, 1e-9);
+        if (perAxisMaps()) {
+            *slopeX = scaleAt(_mapScale[1], std::fabs(x)) * x * toMm * _squeeze;
+            *slopeY = scaleAt(_mapScaleY[1], std::fabs(y)) * y * toMm;
+
+            return;
+        }
+        const double scale = scaleAt(_mapScale[1], std::hypot(x, y));
+        *slopeX = scale * x * toMm * _squeeze;
+        *slopeY = scale * y * toMm;
+    }
+
+    void
     LensTable::addPhase(double fieldAngle,
+                        const LobeLookup& lobes,
                         KernelLookup* out) const
     {
         const Optics::PupilPhase& phase = _p.terms.phase;
@@ -3200,7 +3245,10 @@ namespace LensTrace {
         const double z0 = phase.deltaZ(0., 0.);
         const double c0x = (std::isnan(k0x) || std::isnan(k0y)) ? 0. : z0 * k0x;
         const double c0y = (std::isnan(k0x) || std::isnan(k0y)) ? 0. : z0 * k0y;
-        const double c = std::cos(fieldAngle), s = std::sin(fieldAngle);
+        // In a kernel the caller turns half a turn, the vertex of stop point p ends where -p's
+        // would, so the image, which is fixed in the sensor's frame, is read at -p.
+        const double angle = lobes.halfTurn ? fieldAngle + 3.14159265358979323846 : fieldAngle;
+        const double c = std::cos(angle), s = std::sin(angle);
         const double step = 2. / (n - 1);
         const double toRInf = 1. / _rInfMm;
         for (int j = 0; j < n; ++j) {

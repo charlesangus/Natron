@@ -114,10 +114,16 @@ namespace LensTrace {
         // Factors of the source offset along x and y from breathing.
         double breathingScaleX() const { return _breathing[0]; }
         double breathingScaleY() const { return _breathing[1]; }
-        // Colour gain at a pixel's field radius rho, read at the coverage's multiple of it.
-        // channel, 0 red, 1 green, 2 blue, also takes the aperture's tint; any other channel does not.
+        // Colour gain at a pixel's field radius rho, read at the coverage's multiple of it, without the
+        // front filter's shading. channel, 0 red, 1 green, 2 blue, also takes the aperture's tint; any
+        // other channel does not.
         double illumination(double rho,
                             int channel = -1) const;
+        // illumination() at output position (x, y), with the front filter's shading there: a filter
+        // that is not round-symmetric shades each side of the frame differently.
+        double illuminationAt(double x,
+                              double y,
+                              int channel = -1) const;
         // The factor illumination() applies for a colour channel's aperture tint, whatever the radius.
         double tintGain(int channel) const;
         // The farthest any source position lies from its output position, over the frame. Past the
@@ -134,11 +140,23 @@ namespace LensTrace {
         // illumination() reads the knots at r^(1 / (1 + vignettingSpread())), r being min(max(1, coverage), coverage * rho).
         double vignettingSpread() const { return _spread; }
         double coverage() const { return _coverage; }
+        // The vignetting amount that illuminationKnots() carry.
+        double vignettingAmount() const { return _vignetting; }
+        // The front filter's shading, which illuminationAt() multiplies the curve by before the
+        // vignetting amount scales it: kShadingSize x kShadingSize values, rows along y, over
+        // -shadingExtent() .. shadingExtent() in both axes of the position the curve is read at, the
+        // output position's direction (x divided by desqueeze()) at the radius the curve is read at.
+        // Empty without a front filter that shades.
+        static const int kShadingSize = 33;
+        const std::vector<double>& shadingKnots() const { return _shading; }
+        double shadingExtent() const { return _shadingExtent; }
 
     private:
         static double sample(const std::vector<double>& v,
                              double rhoMax,
                              double rho);
+        double shadingAt(double qx,
+                         double qy) const;
 
         bool _warps = false, _vignettes = false;
         double _rhoMax = 1.;
@@ -147,6 +165,8 @@ namespace LensTrace {
         bool _perAxis = false;
         double _desqueeze = 1.;
         std::vector<double> _curve;
+        std::vector<double> _shading;
+        double _shadingExtent = 1.;
         double _vignetting = 0., _spread = 0., _coverage = 1.;
         double _tint[3] = { 1., 1., 1. };
         double _maxDisplacement = 0.;

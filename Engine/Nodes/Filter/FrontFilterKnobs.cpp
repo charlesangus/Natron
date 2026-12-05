@@ -126,8 +126,10 @@ FrontFilterKnobs::addKnobs(KnobHolder* holder,
     _atStop = atStop;
 
     _parallax = addNumber(holder, group, kFrontFilterParallax, EffectInstance::tr("Front Filter Parallax"),
-                          EffectInstance::tr("How far the patch each position sees moves against its place in the frame, which is how far the filter sits in front of the lens: a position on the right sees the filter's left side more as the parallax grows. "
-                                             "With Front Filter At Stop off the distance is in front-element diameters; the frame's height is 1. 0 gives every position the same patch."),
+                          EffectInstance::tr("How far the filter sits in front of the front element, in front-element diameters. Each position's light reaches the lens at "
+                                             "the angle of its chief ray, so further out it crosses the filter further off centre: a position on the right sees more of "
+                                             "the filter's left side as the distance grows. A procedural kernel takes the angle from the Focal Length and Film Back "
+                                             "Width. 0 puts the filter on the element. Front Filter At Stop ignores it."),
                           -DBL_MAX, DBL_MAX, 0., 2., 0.5);
 
     _shading = addNumber(holder, group, kFrontFilterShading, EffectInstance::tr("Front Filter Shading"),
@@ -152,7 +154,9 @@ FrontFilterKnobs::addKnobs(KnobHolder* holder,
     _mode = mode;
 
     _phaseStrength = addNumber(holder, group, kFrontFilterPhaseStrength, EffectInstance::tr("Phase Strength"),
-                               EffectInstance::tr("Pupil Phase only: the sensor travel, in mm, of a ray where the filter is one whole unit above or below its average over the iris. A ramp from black to white travels half of it at the iris edge, and a flat filter travels none. The sign flips the direction."),
+                               EffectInstance::tr("Pupil Phase only: the sensor travel, in mm, at the iris edge for a ramp from black to white across the iris. A ray "
+                                                  "travels twice this times the filter's difference from its average over the iris, so a flat filter travels none. "
+                                                  "The sign flips the direction."),
                                -DBL_MAX, DBL_MAX, -1., 1., 0.2);
 }
 
@@ -175,6 +179,7 @@ FrontFilterKnobs::read(const KnobReader& reader) const
 bool
 FrontFilterKnobs::apply(const FrontFilterValues& values,
                         bool connected,
+                        double cornerSlope,
                         BokehShapeParams* shape,
                         LensAberrationParams* lens,
                         TracedLensSettings* traced)
@@ -199,6 +204,7 @@ FrontFilterKnobs::apply(const FrontFilterValues& values,
     filter.size = values.size;
     filter.atStop = values.atStop;
     filter.parallax = values.parallax;
+    filter.cornerSlope = traced->enabled ? 0. : cornerSlope;
     switch (values.shape) {
     case FrontFilterValues::eShapeImage:
         filter.shape = BokehFrontFilter::Shape::Image;
@@ -225,6 +231,19 @@ FrontFilterKnobs::apply(const FrontFilterValues& values,
     }
 
     return filter.shape == BokehFrontFilter::Shape::Image;
+}
+
+double
+FrontFilterKnobs::thinLensCornerSlope(double focalLengthMm,
+                                      double filmBackWidthMm,
+                                      double diagonal)
+{
+    if (!(focalLengthMm > 0.) || !(filmBackWidthMm > 0.)) {
+        return 0.;
+    }
+    const double slope = 0.5 * filmBackWidthMm * std::max(1., diagonal) / focalLengthMm;
+
+    return std::isfinite(slope) ? slope : 0.;
 }
 
 void

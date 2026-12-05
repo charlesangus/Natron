@@ -90,12 +90,21 @@ public:
      * other Pupil Phase, a procedural lens's included, writes nothing. Writes nothing for an Image kernel, for the Off
      * shape and for the Image shape without a connected input. Returns whether the filter's image is
      * to be read from the input at render time, where traced's and shape's filters take it.
+     * cornerSlope, thinLensCornerSlope()'s, sets a procedural lens's parallax; a traced lens takes it
+     * from its table.
      **/
     static bool apply(const FrontFilterValues& values,
                       bool connected,
+                      double cornerSlope,
                       BokehShapeParams* shape,
                       LensAberrationParams* lens,
                       TracedLensSettings* traced) WARN_UNUSED_RETURN;
+
+    /// A thin lens's chief-ray slope at the frame's corner: the film back's half-diagonal over the
+    /// focal length, the film back filmBackWidth mm wide and its diagonal diagonal times its width.
+    static double thinLensCornerSlope(double focalLengthMm,
+                                      double filmBackWidthMm,
+                                      double diagonal) WARN_UNUSED_RETURN;
 
     /// Gives the filter apply() wrote the image of filter, as readFrontFilterImage() set it. Nothing when apply() wrote none.
     static void setImage(const BokehFrontFilter& filter,

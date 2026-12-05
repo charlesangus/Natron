@@ -77,7 +77,7 @@ M255 - Delegate Output Spikes (P2.T1, `spike/m255/REPORT-P2T1-cycles-deep.md` at
 
 ## Phase 257.3: End to end
 
-- [ ] M257.P3.T1 — Deep comp parity, cancel and docs
+- [x] M257.P3.T1 — Deep comp parity, cancel and docs
   - files: `Tests/Scene/USDRenderCycles_Test.cpp`, `Engine/Nodes/Scene/docs/USDRender.md`
   - approach: USDRender (Cycles, deep) → DeepMerge with a DeepFromImage card → DeepToImage, compared with flat; abort during a deep render. Document that deep is never denoised, so a flattened deep won't match a denoised beauty.
   - verify: gtest: the comp matches within tolerance; abort returns within 1 s and frees the slab.
@@ -95,3 +95,4 @@ M255 - Delegate Output Spikes (P2.T1, `spike/m255/REPORT-P2T1-cycles-deep.md` at
 - 2026-12-04 — **Refracting previews give one deep sample (PM, from the P1 gate).** A UsdPreviewSurface with opacity < 1 and the default opacity mode renders as refracting glass in the fork (since 529a126c7), and the deep kernel records only first-bounce hits, so it yields one sample per pixel; `opacityMode = "presence"` gives alpha-transparent layered samples. Correct behaviour; P3.T1's docs must say it.
 - 2026-12-04 — **Volumes without a dome light (PM, from the P2 gates).** Upstream Cycles leaves `background.object_index` at 0 when the scene has no background light, so `volume_is_homogeneous()` treated object 0 as the world: a VDB that was the scene's first object integrated as homogeneous, sampled at the bound's edge (density ≈ 0) — emission without extinction, alpha 0, no deep segments; whether it hit depended on Hydra's object order. Fixed in the fork (fdcbb54ee: reset to OBJECT_NONE before object indices are assigned). Not a regression from this milestone. `AVdbFogGivesSegments` always has the VDB as object 0 with no dome light, so it covers it.
 - 2026-12-05 — Phase 257.2 done at dd5b361baf (Cycles fork fdcbb54ee); gate m257-p2gate6 run 47479325572 green, 1207/1207.
+- 2026-12-05 — Phase 257.3 done at 0b3e31773b; gate m257-p3gate run 47486953848 green, 1207/1207. 1080p deep buffers: Full 1,069,977,600 B, Opacity Only 539,136,000 B (the slab Cycles holds; process peak is not exposed). Draft PR #548; review on Opus (Codex exhausted).

@@ -1,0 +1,65 @@
+# PopSource
+
+Tolerance: none recorded.
+
+PopSource gives birth to particles from the geometry on its Source input and adds them to the
+particles on its Particles input. It belongs in the body of a particle solver, between
+ParticleSolverBegin and ParticleSolverEnd, where it cooks once per substep. Outside a solver a
+step is one frame.
+
+Each new particle gets:
+
+- `P`: a place on the source, from its points, its polygons or its polylines.
+- `id`: a number no particle of the simulation had before. The next free id is kept in the
+  detail attribute `nextid`, so ids are never reused, even after particles die, and a re-run of
+  the simulation numbers its particles the same way.
+- `age` at 0, and `life` from Life and Life Variance.
+- `v`: Initial Velocity, varied by Velocity Variance, plus the source's `v` where the particle
+  is born times Inherit Velocity.
+- every source attribute Inherit Attributes lists, interpolated where it is born.
+
+`force` and `dead` start at 0, and `mass` at 1 when the stream has a mass attribute.
+
+The count is exact: a substep gives birth to the whole part of Birth Rate times its length in
+seconds, plus what earlier substeps left over, and keeps the fraction left over for the next in
+a detail attribute named `birthcarry_` followed by the node's script name. 100 per second over
+one second gives 100 particles whatever the substeps.
+
+A deforming source is followed between frames: at a substep between two frames its points are
+interpolated between the two, when the two have the same points. Otherwise the nearer frame is
+used.
+
+The random choices depend on the seed, the frame, the substep and the node, never on the
+number of threads, so a simulation gives the same particles every time it runs.
+
+## Controls
+
+- **Emission Type**: where particles are born.
+  - **Points**: at the source's points.
+  - **Surface**, the default: anywhere on its polygons, as many per unit of area everywhere.
+    A source with no polygons gives no particles, with a message saying so.
+  - **Curves**: anywhere along its polylines, as many per unit of length everywhere.
+- **Group**: the part of the source used, as a group pattern over its points with Points and
+  over its primitives otherwise. Empty uses all of it.
+- **Birth Rate** (100): particles born per second.
+- **Impulse Count** (0): particles born at once on the first substep of every frame, besides
+  Birth Rate.
+- **Density Attribute** (empty): a numeric source attribute whose first component weights
+  where particles are born. Values below zero count as zero. With Points it is read from the
+  points; otherwise from the vertices, points or primitives, the first that has it, and
+  interpolated across each polygon or segment. Naming an attribute the source lacks is an error.
+- **Seed** (0): changes the random choices.
+- **Life** (100) and **Life Variance** (0): seconds a particle lives, plus or minus up to the
+  variance, never below zero.
+- **Initial Velocity** (0, 0, 0) and **Velocity Variance** (0, 0, 0): the velocity a particle is
+  born with, each component varied by up to the variance either way.
+- **Inherit Velocity** (1): how much of the source's `v` is added to the initial velocity.
+- **Inherit Attributes** (`Cd`): source attributes the particles take, as names or globs
+  separated by spaces, `^` before one to leave it out. `P`, `v`, `id`, `age`, `life`, `dead`
+  and `force` belong to the particles and are never taken.
+
+## Example
+
+A grid as Source, a ParticleSolverBegin into PopSource's Particles input, then a GeoWrangle
+over points with `v@force += {0, -9.8, 0};` into ParticleSolverEnd: particles rain from the grid
+at 100 per second and fall.

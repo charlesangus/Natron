@@ -40,6 +40,7 @@
 
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/GeoSampler.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 
@@ -149,14 +150,7 @@ inverseBilinear(const Vec3& a,
     return (outside(u0, v0) && !outside(u1, v1)) ? clamped(u1, v1) : clamped(u0, v0);
 }
 
-struct Triangle {
-    GeoOffset primitive;
-    GeoIndex primitiveIndex;
-    int fanIndex;
-    std::array<GeoOffset, 3> vertices;
-    std::array<GeoOffset, 3> points;
-    std::array<Vec3, 3> p;
-};
+typedef GeoSampleTriangle Triangle;
 
 struct Sample {
     std::size_t triangle;
@@ -168,12 +162,7 @@ Vec3
 samplePosition(const Triangle& t,
                const std::array<double, 3>& w)
 {
-    Vec3 out;
-    for (int c = 0; c < 3; ++c) {
-        out[c] = w[0] * t.p[0][c] + w[1] * t.p[1][c] + w[2] * t.p[2][c];
-    }
-
-    return out;
+    return GeoSurfaceSampler::position(t, w);
 }
 
 // The closest point of the triangle to q, as barycentric weights (Ericson, Real-Time Collision Detection 5.1.5).
@@ -356,35 +345,9 @@ scatterGeometry(const GeoDetail& input,
         return false;
     }
 
-    std::vector<Triangle> triangles;
-    std::vector<double> cumulativeArea;
-    double totalArea = 0.;
-    auto addPrimitive = [&](GeoIndex index,
-                            GeoOffset primitive) {
-        if (!selected[std::size_t(primitive)] || input.primitiveType(primitive) != eGeoPrimitivePolygon) {
-            return;
-        }
-        const GeoVertexRange range = input.primitiveVertices(primitive);
-        for (GeoOffset k = 1; k + 1 < range.count; ++k) {
-            Triangle t;
-            t.primitive = primitive;
-            t.primitiveIndex = index;
-            t.fanIndex = (int)(k - 1);
-            t.vertices = { range.start, range.start + k, range.start + k + 1 };
-            for (int c = 0; c < 3; ++c) {
-                t.points[c] = input.vertexPoint(t.vertices[c]);
-                t.p[c] = input.pointPosition(t.points[c]);
-            }
-            const double area = 0.5 * length(cross(sub(t.p[1], t.p[0]), sub(t.p[2], t.p[0])));
-            if (!(area > 0.)) {
-                continue;
-            }
-            totalArea += area;
-            triangles.push_back(t);
-            cumulativeArea.push_back(totalArea);
-        }
-    };
-    input.primitiveMap().forEachLive(addPrimitive);
+    const GeoSurfaceSampler sampler(input, &selected);
+    const std::vector<Triangle>& triangles = sampler.triangles();
+    const double totalArea = sampler.total();
 
     output.setPointPrecision64(input.pointPrecision64());
     long long count = (params.generateBy == eGeoScatterGenerateByCount) ? (long long)params.count
@@ -399,12 +362,10 @@ scatterGeometry(const GeoDetail& input,
     std::vector<Sample> samples((std::size_t)count);
     for (std::size_t i = 0; i < samples.size(); ++i) {
         const double pick = ((double)i + unitRandom(rng)) / (double)count * totalArea;
-        std::size_t t = (std::size_t)(std::upper_bound(cumulativeArea.begin(), cumulativeArea.end(), pick) - cumulativeArea.begin());
-        t = std::min(t, triangles.size() - 1);
-        const double s = std::sqrt(unitRandom(rng));
-        const double r = unitRandom(rng);
-        samples[i].triangle = t;
-        samples[i].w = { 1. - s, s * (1. - r), s * r };
+        samples[i].triangle = sampler.triangleAt(pick);
+        const double u = unitRandom(rng);
+        const double v = unitRandom(rng);
+        samples[i].w = GeoSurfaceSampler::uniformBarycentric(u, v);
     }
     if (params.relaxPoints && (params.relaxIterations > 0)) {
         relax(triangles, totalArea, params.relaxIterations, samples);

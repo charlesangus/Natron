@@ -49,19 +49,19 @@ the 2D counterpart of M254 - Progressive Viewer Render, which covers the 3D view
 
 ## Phase 748.1: Engine refinement for Cycles and MoonRay
 
-- [ ] M748.P1.T1 — Pass-at-a-time refinement in HydraRender for Cycles and MoonRay
+- [x] M748.P1.T1 — Pass-at-a-time refinement in HydraRender for Cycles and MoonRay
   - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Engine/Nodes/Scene/HydraRenderImpl.h`, `Tests/Scene/USDRenderCycles_Test.cpp` (or a new `Tests/Scene/USDRenderRefine_Test.cpp` registered in `Tests/CMakeLists.txt`)
   - approach: generalise the Natron Utility `request.refine` / `request.sequence` / `Result.partial` path (`HydraRenderImpl.h` ~270-342, `waitsForConverged` ~2625-2770, partial reuse ~2447/4321) to Cycles and MoonRay. With `refine` set, keep the engine for the request's key (node, render hash, frame, render scale) alive between calls, return as soon as the delegate's sample count (from `GetRenderStats`, with `RestartWatch` ~439-567 handling restarts) has advanced past the last published count, and fill `Result.partial`, the current and target sample counts, and an engine-lost flag when the kept engine had to be rebuilt. A call whose sample count reaches the settings' samples returns `partial = false`. Every wait checks `cancel->requested()`. Never import old behaviour; Storm is unchanged.
   - verify: headless test on Cycles at low resolution: successive refine calls return strictly increasing sample counts, all partial until the last, which equals the settings' samples and is not partial; a changed settings hash restarts at the first pass; a cancel during a pass returns within 1 s; the same on MoonRay where the test fixture supports it (it is skipped by early return when MoonRay is unavailable, as the existing MoonRay tests do). The bundled gtest is old: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - size: L
 
-- [ ] M748.P1.T2 — Keep refining CPU outputs out of the image cache
+- [x] M748.P1.T2 — Keep refining CPU outputs out of the image cache
   - files: `Engine/EffectInstanceRenderRoI.cpp`, `Engine/AbortableRenderInfo.h`, `Tests/` (an engine-level test beside `Tests/ViewerStaleState_Test.cpp`)
   - approach: the GPU path already skips the device and host tiers when `isRefining()` (`GpuRegionTask.cpp:468`) and the viewer skips its texture cache (`ViewerInstance.cpp:5018`, `:5340`). Mirror that for the CPU `renderRoI` path: find where a node's rendered planes are stored in the image cache, and skip storing (and skip looking up a stored entry as a hit for a later refining pass) whenever the render's `AbortableRenderInfo` `isRefining()`. Expose `acceptsRefinement()` and `getRenderSequence()` to `EffectInstance::render` callers through the frame args so a CPU node can read them.
   - verify: a test effect that calls `markRefining()` on its first render and not on its second: the first output is not in the cache afterwards, the second is; an unrelated non-refining node in the same tree still caches.
   - size: M
 
-- [ ] M748.P1.T3 — USDRender returns refining passes on the CPU and GPU-handoff paths
+- [x] M748.P1.T3 — USDRender returns refining passes on the CPU and GPU-handoff paths
   - files: `Engine/Nodes/Scene/USDRender.cpp`, `Engine/Nodes/Scene/USDRender.h`, `Tests/Scene/USDRender_Test.cpp`
   - approach: in `USDRender::render` (~2659) and the non-Utility branch of `renderGpu` (~3143), when the request accepts refinement, the node is the viewer's direct source (P2.T2; until then treat every refinement-accepting request as direct), `progressive` is on and the resolved renderer is Cycles or MoonRay, set `request.refine` and `request.sequence` like the Utility branch does (~3130), and call `markRefining()` on the render's `AbortableRenderInfo` when `Result.partial` is set. Store the latest sample counts on the node for the viewer overlay (P2.T5). On the first engine-lost result for a frame, restart silently; on a second for the same frame, render to final without refinement and set a node warning ("The <renderer> engine was lost twice while refining; rendered the final samples without refinement.") that clears on the next hash change.
   - verify: a USDRender test with a refinement-accepting request returns a partial marked refining and a later final not marked; with `progressive` off, one call returns the final; a simulated double engine loss produces the final image plus the warning.

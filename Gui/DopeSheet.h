@@ -499,7 +499,7 @@ Q_SIGNALS:
     void keyframeSetOrRemoved(DSKnob *dsKnob);
 
     // The node's curve-context item rows were synced; the DSKnobs of removed items are gone
-    void itemRowsRebuilt(DSNode* dsNode);
+    void itemRowsRebuilt(DSNode* dsNode, const std::vector<QTreeWidgetItem*>& addedOrMoved);
 
 private: /* functions */
     DSNodePtr createDSNode(const NodeGuiPtr &nodeGui, DopeSheetItemType itemType);

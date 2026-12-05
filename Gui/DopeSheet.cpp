@@ -1392,10 +1392,11 @@ DopeSheet::onCurveContextItemsChanged()
     if (!dsNode) {
         return;
     }
-    if (dsNode->syncItemRows()) {
+    std::vector<QTreeWidgetItem*> addedOrMoved;
+    if (dsNode->syncItemRows(&addedOrMoved)) {
         _imp->selectionModel->pruneExpiredKeys();
     }
-    Q_EMIT itemRowsRebuilt(dsNode.get());
+    Q_EMIT itemRowsRebuilt(dsNode.get(), addedOrMoved);
     Q_EMIT modelChanged();
 }
 
@@ -2502,6 +2503,20 @@ DSNodePrivate::forgetRows(QTreeWidgetItem* row,
     }
 }
 
+namespace {
+void
+expandBranches(QTreeWidgetItem* item)
+{
+    if (item->childCount() == 0) {
+        return;
+    }
+    item->setExpanded(true);
+    for (int i = 0; i < item->childCount(); ++i) {
+        expandBranches(item->child(i));
+    }
+}
+} // anon namespace
+
 bool
 DSNode::syncItemRows(std::vector<QTreeWidgetItem*>* addedOrMoved)
 {
@@ -2605,6 +2620,10 @@ DSNode::syncItemRows(std::vector<QTreeWidgetItem*>* addedOrMoved)
     // from the row selection; the row's selection is put back once it is reinserted.
     QSignalBlocker blockSelection((tree && (nSurvivors > tails.size())) ? tree->selectionModel() : nullptr);
     std::unordered_map<QTreeWidgetItem*, std::vector<RowViewState>> movedStates;
+    std::unordered_set<QTreeWidgetItem*> survivorRows;
+    for (std::size_t k = 0; k < nSurvivors; ++k) {
+        survivorRows.insert(rows[survivors[k]]);
+    }
     for (std::size_t k = 0; k < nSurvivors; ++k) {
         if (stays[k]) {
             continue;
@@ -2630,6 +2649,8 @@ DSNode::syncItemRows(std::vector<QTreeWidgetItem*>* addedOrMoved)
         std::unordered_map<QTreeWidgetItem*, std::vector<RowViewState>>::const_iterator moved = movedStates.find(rows[i]);
         if (moved != movedStates.end()) {
             restoreRowViewState(moved->second);
+        } else if (!survivorRows.count(rows[i])) {
+            expandBranches(rows[i]);
         }
         if (addedOrMoved) {
             addedOrMoved->push_back(rows[i]);

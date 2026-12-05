@@ -289,6 +289,7 @@ public:
 
     /* functions */
     void checkKnobsVisibleState(DSNode *dsNode);
+    void checkRowKnobsVisibleState(DSNode* dsNode, QTreeWidgetItem* row);
     void checkNodeVisibleState(DSNode *dsNode);
     void checkKnobVisibleState(DSKnob *dsKnob);
     bool checkItemRowsVisibleState(DSNode* dsNode);
@@ -361,6 +362,23 @@ HierarchyViewPrivate::checkKnobsVisibleState(DSNode *dsNode)
 }
 
 /**
+ * @brief Checks the visible state of the knobs in the subtree of 'row' only.
+ */
+void
+HierarchyViewPrivate::checkRowKnobsVisibleState(DSNode* dsNode, QTreeWidgetItem* row)
+{
+    const DSTreeItemKnobMap& knobRows = dsNode->getItemKnobMap();
+    DSTreeItemKnobMap::const_iterator found = knobRows.find(row);
+
+    if (found != knobRows.end() && found->second->getDimension() <= 0) {
+        checkKnobVisibleState(found->second.get());
+    }
+    for (int i = 0; i < row->childCount(); ++i) {
+        checkRowKnobsVisibleState(dsNode, row->child(i));
+    }
+}
+
+/**
  * @brief Shows a curve-context item's row while any row under it is shown. Returns
  * whether any item row is shown.
  */
@@ -382,7 +400,9 @@ HierarchyViewPrivate::checkItemRowsVisibleState(DSNode* dsNode)
                 break;
             }
         }
-        itemRow->setHidden(!showItem);
+        if (itemRow->isHidden() == showItem) {
+            itemRow->setHidden(!showItem);
+        }
         itemRow->setData(0, QT_ROLE_CONTEXT_IS_ANIMATED, showItem);
         anyShown = anyShown || showItem;
     }
@@ -1044,9 +1064,11 @@ HierarchyView::onKeyframeSetOrRemoved(DSKnob *dsKnob)
 }
 
 void
-HierarchyView::onItemRowsRebuilt(DSNode* dsNode)
+HierarchyView::onItemRowsRebuilt(DSNode* dsNode, const std::vector<QTreeWidgetItem*>& addedOrMoved)
 {
-    _imp->checkKnobsVisibleState(dsNode);
+    for (std::size_t i = 0; i < addedOrMoved.size(); ++i) {
+        _imp->checkRowKnobsVisibleState(dsNode, addedOrMoved[i]);
+    }
     _imp->checkNodeVisibleState(dsNode);
 }
 

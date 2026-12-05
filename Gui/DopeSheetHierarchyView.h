@@ -33,6 +33,8 @@
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
 
+#include <vector>
+
 #include <QtGlobal>
 
 #include <QTreeWidget>
@@ -212,9 +214,10 @@ private Q_SLOTS:
 
     /**
      * @brief Re-checks the visible state of the node's rows after the dope
-     * sheet model recreated its curve-context item rows.
+     * sheet model added or moved curve-context item rows. The knob rows are
+     * only re-checked under 'addedOrMoved'; the node row is always re-checked.
      */
-    void onItemRowsRebuilt(DSNode* dsNode);
+    void onItemRowsRebuilt(DSNode* dsNode, const std::vector<QTreeWidgetItem*>& addedOrMoved);
 
     /**
      * @brief Checks if the item associated with 'dsKnob' must be shown

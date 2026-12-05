@@ -1558,13 +1558,15 @@ TEST(BokehKernel, ApertureMapMeanIsTheNonColourKernel)
     EXPECT_GT(most, 0.);
 }
 
-// A map is open only where the kernel reads it: a white map fitted past the circle is open, and the
-// same map fitted inside it, or a wide one whose short side leaves the circle, is not.
+// A map is open only where the kernel reads it: a white map fitted to the circle or past it is open,
+// though the rasteriser fades its rim, and the same map fitted inside it, or a wide one whose short
+// side leaves the circle, is not.
 TEST(BokehKernel, ApertureMapIsOpenOnlyWhenItsFitCoversTheCircle)
 {
     const std::vector<float> white(16 * 16 * 3, 1.f);
     const std::vector<float> wide(32 * 16 * 3, 1.f);
     Optics::ApertureParams p;
+    const std::shared_ptr<const BokehApertureMap> fitted = BokehApertureMap::make(p, white.data(), 16, 16, 3);
     p.imageFit = 1.5;
     const std::shared_ptr<const BokehApertureMap> covering = BokehApertureMap::make(p, white.data(), 16, 16, 3);
     const std::shared_ptr<const BokehApertureMap> wideCovering = BokehApertureMap::make(p, wide.data(), 32, 16, 3);
@@ -1572,11 +1574,13 @@ TEST(BokehKernel, ApertureMapIsOpenOnlyWhenItsFitCoversTheCircle)
     const std::shared_ptr<const BokehApertureMap> inside = BokehApertureMap::make(p, white.data(), 16, 16, 3);
     p.imageFit = 3.;
     const std::shared_ptr<const BokehApertureMap> wideFar = BokehApertureMap::make(p, wide.data(), 32, 16, 3);
+    ASSERT_TRUE(fitted != nullptr);
     ASSERT_TRUE(covering != nullptr);
     ASSERT_TRUE(wideCovering != nullptr);
     ASSERT_TRUE(inside != nullptr);
     ASSERT_TRUE(wideFar != nullptr);
     for (int c = 0; c < 4; ++c) {
+        EXPECT_TRUE(fitted->open[c]) << c;
         EXPECT_TRUE(covering->open[c]) << c;
         EXPECT_FALSE(wideCovering->open[c]) << c;
         EXPECT_FALSE(inside->open[c]) << c;

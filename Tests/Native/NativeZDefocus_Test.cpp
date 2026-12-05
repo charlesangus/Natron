@@ -497,7 +497,9 @@ TEST_F(NativeZDefocusTest, FrontFilterOffIsBitIdenticalAndImageWithoutInputBehav
 // A right-side cell's patch of the filter moves towards the filter's left as the parallax grows, so
 // the dark end of a filter that brightens to the right covers more of its kernel and the left of the
 // kernel's light shrinks. A filter with a hard dark half would not show it: that half is already as
-// dark as the filter gets, and the kernel's shares can only move towards even.
+// dark as the filter gets, and the kernel's shares can only move towards even. The filter is larger
+// than the element so that the moved patch stays on the image: past its edge the filter is clear,
+// which would brighten the side the patch moves towards.
 TEST_F(NativeZDefocusTest, FrontFilterParallaxDarkensTheFarSideOfProceduralKernels)
 {
     const int px = 52;
@@ -516,6 +518,7 @@ TEST_F(NativeZDefocusTest, FrontFilterParallaxDarkensTheFarSideOfProceduralKerne
         NodePtr zdefocus = makeFrontFilterNode(points);
         EXPECT_TRUE(bool(zdefocus));
         EXPECT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("image")));
+        EXPECT_TRUE(setKnobValues(zdefocus, kFrontFilterSize, { 1.5 }));
         EXPECT_TRUE(setKnobValues(zdefocus, kFrontFilterParallax, { parallax }));
         connectNodes(filter, zdefocus, kZDefocusInputFrontFilter, true);
         RenderedPlane plane;

@@ -1222,9 +1222,39 @@ BokehApertureMap::make(const Optics::ApertureParams& p,
         map->planes[c].resize(n);
     }
     double sum[4] = { 0., 0., 0., 0. };
+    // Open is decided from the image rather than the planes: the rasteriser fades the image's outer
+    // half texel into the black beyond it, so even a white map fitted exactly to the circle leaves
+    // planes below 1 at its rim. A map is open when its fitted extent holds the circle and every texel
+    // the circle's bilinear reads touch is white; rotation turns the image about the circle's centre,
+    // so neither test depends on it.
     bool open[4] = { true, true, true, true };
-    // A stop point on the rim samples bilinearly from texels up to a texel diagonal outside it.
-    const double reach = 1. + 2. * std::sqrt(2.) / kSize;
+    {
+        const double fit = std::max(std::isfinite(p.imageFit) ? p.imageFit : 1., 0.);
+        const double longer = (double)std::max(width, height);
+        const double halfW = fit * width / longer;
+        const double halfH = fit * height / longer;
+        const bool holds = (halfW >= 1.) && (halfH >= 1.);
+        const double stepX = 2. * halfW / width;
+        const double stepY = 2. * halfH / height;
+        for (int c = 0; c < 4; ++c) {
+            open[c] = holds;
+        }
+        for (int y = 0; y < height && holds; ++y) {
+            const double ny = std::max(0., std::fabs((y + 0.5) * stepY - halfH) - stepY);
+            for (int x = 0; x < width; ++x) {
+                const double nx = std::max(0., std::fabs((x + 0.5) * stepX - halfW) - stepX);
+                if (nx * nx + ny * ny >= 1.) {
+                    continue;
+                }
+                const float* texel = image + ((std::size_t)y * width + x) * channels;
+                for (int c = 0; c < 3; ++c) {
+                    const bool white = (texel[(channels == 3) ? c : 0] >= 1.f);
+                    open[c] = open[c] && white;
+                    open[3] = open[3] && white;
+                }
+            }
+        }
+    }
     std::size_t inside = 0;
     uint64_t hash = 1469598103934665603ull;
     for (int y = 0; y < kSize; ++y) {
@@ -1232,20 +1262,17 @@ BokehApertureMap::make(const Optics::ApertureParams& p,
         for (int x = 0; x < kSize; ++x) {
             const double fx = -1. + 2. * (x + 0.5) / kSize;
             const bool in = (fx * fx + fy * fy <= 1.);
-            const bool read = (fx * fx + fy * fy <= reach * reach);
             inside += in ? 1 : 0;
             const std::size_t i = (std::size_t)y * kSize + x;
             for (int c = 0; c < 3; ++c) {
                 const float v = std::min(1.f, std::max(0.f, rgb[3 * i + c]));
                 map->planes[c][i] = v;
                 sum[c] += in ? v : 0.;
-                open[c] = open[c] && (!read || (v >= 1.f));
                 hash = (hash ^ std::bit_cast<uint32_t>(v)) * 1099511628211ull;
             }
             const float m = (map->planes[0][i] + map->planes[1][i] + map->planes[2][i]) / 3.f;
             map->planes[3][i] = m;
             sum[3] += in ? m : 0.;
-            open[3] = open[3] && (!read || (m >= 1.f));
         }
     }
     for (int c = 0; c < 4; ++c) {

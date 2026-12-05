@@ -30,6 +30,9 @@ Measures whether ncnn can replace ONNX Runtime (ORT) for every E16 - AI Tools mo
 - 2026-12-05 — Conversion happens on our side and the converted packages are hosted in `charlesangus/natron-models` (user, grill): users never run pnnx.
 - 2026-12-05 — OpenVINO is decided by the user from this report, not by a fixed threshold (user, grill).
 
+- 2026-12-05 — Conversion and benches run on a cloud VM only, never the dev host (user): the N100 can't handle them. The report's numbers come from the VM; no dev-host column.
+- 2026-12-05 — First VM run (RTX 3060, Xeon E5-2650 v4): bench compare() hid NaN outputs as 0 error and the converter rejected SEA-RAFT's zip modes; script fixes and a rerun precede the report.
+
 ## Phase 770.1: Convert
 
 - [ ] M770.P1.T1 — Write the ncnn conversion script

@@ -1823,6 +1823,10 @@ GeoUsdConvert::planProperties(Partition& p)
             if ((cls == eGeoAttribClassPoint && name == "path") || (cls == eGeoAttribClassDetail && name == kGeoUsdWorldSpaceAttr) || ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && name == kGeoUsdSourceAttr) || (cls == eGeoAttribClassPrimitive && name == kGeoUsdFieldAttr)) {
                 continue;
             }
+            // Detail attributes named with a leading double underscore are solver bookkeeping, not scene data.
+            if (cls == eGeoAttribClassDetail && name.compare(0, 2, "__") == 0) {
+                continue;
+            }
             if (a.isArray()) {
                 _warnings.push_back("The array attribute " + name + " is not exported");
                 continue;
@@ -2692,6 +2696,37 @@ GeoUsdConvert::buildValues(const Partition& p,
         const std::size_t scalars = elems.size() * (plan.toTexCoord2 ? 2 : tuple);
         const std::size_t count = scalars * storageBytes(a->storage()) / plan.type->elementBytes;
         values[path] = plan.type->pack(flat.data(), count);
+    }
+
+    if (p.kind == eGeoUsdPrimPoints || isCurveKind(p.kind)) {
+        // The extent includes each point's own half width, exactly as USD computes it.
+        const auto widthsIt = values.find(p.path.AppendProperty(UsdGeomTokens->widths));
+        VtFloatArray widths;
+        bool haveWidths = false;
+        if (widthsIt != values.end() && widthsIt->second.IsHolding<VtFloatArray>()) {
+            widths = widthsIt->second.UncheckedGet<VtFloatArray>();
+            haveWidths = true;
+        } else {
+            // Without a widths attribute the static default width is what gets written.
+            for (const PropertyPlan& plan : p.properties) {
+                if (plan.name == UsdGeomTokens->widths && plan.source == eGeoUsdSourceStatic && plan.staticDefault.IsHolding<VtFloatArray>()) {
+                    widths = plan.staticDefault.UncheckedGet<VtFloatArray>();
+                    haveWidths = true;
+                    break;
+                }
+            }
+        }
+        if (!points.empty() && haveWidths) {
+            if (widths.size() == 1 && points.size() > 1) {
+                widths = VtFloatArray(points.size(), widths[0]);
+            }
+            VtVec3fArray extent;
+            const bool ok = p.kind == eGeoUsdPrimPoints ? UsdGeomPoints::ComputeExtent(points, widths, &extent)
+                                                        : UsdGeomCurves::ComputeExtent(points, widths, &extent);
+            if (ok) {
+                values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extent);
+            }
+        }
     }
 
     for (const auto& [name, groupName] : p.subsets) {

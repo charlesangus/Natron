@@ -38,12 +38,14 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief A kind of loop whose begin and end nodes can be created together, as a working empty
- * loop. name is how the nodes menu and the Python API name the pair.
+ * loop. name is how the nodes menu and the Python API name the pair. The nodes menu lists the
+ * pair in the submenu at the grouping path group (for example "3D/Particles"), or in the Loop submenu when group is null.
  **/
 struct LoopPairKind {
     const char* name;
     const char* beginPluginID;
     const char* endPluginID;
+    const char* group = nullptr;
 };
 
 struct LoopPairNodes {

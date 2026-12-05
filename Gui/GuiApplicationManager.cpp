@@ -2028,15 +2028,22 @@ GuiApplicationManagerPrivate::populateNodesMenuGroup(QMenu* parent,
             populateNodesMenuGroup(menu, **it, (*it)->getChildren());
         }
     }
-    if (group.getLabel() == QString::fromUtf8(PLUGIN_GROUP_LOOP)) {
-        addNodesMenuLoopPairActions(menu);
+    QString groupPath = group.getLabel();
+    for (const PluginGroupNode* ancestor = &group; ancestor->hasParent();) {
+        ancestor = ancestor->getParent().get();
+        groupPath = ancestor->getLabel() + QLatin1Char('/') + groupPath;
     }
+    addNodesMenuLoopPairActions(menu, groupPath);
 }
 
 void
-GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu)
+GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu,
+                                                          const QString& groupPath)
 {
     for (const LoopPairKind& kind : loopPairKinds()) {
+        if (groupPath != QString::fromUtf8(kind.group ? kind.group : PLUGIN_GROUP_LOOP)) {
+            continue;
+        }
         const QString beginID = QString::fromUtf8(kind.beginPluginID);
         const Plugin* begin = findHighestPlugin(beginID);
         const Plugin* end = findHighestPlugin(QString::fromUtf8(kind.endPluginID));

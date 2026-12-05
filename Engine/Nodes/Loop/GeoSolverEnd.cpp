@@ -50,6 +50,7 @@
 #include "Engine/Nodes/Loop/LoopBegin.h"
 #include "Engine/Nodes/Loop/LoopEnd.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -91,7 +92,12 @@ GeoSolverEnd::nodeSpec() const
 bool
 GeoSolverEnd::isGeoSolverEnd(const NodePtr& node)
 {
-    return node && (node->getPluginID() == PLUGINID_NATRON_GEOSOLVEREND);
+    if (!node) {
+        return false;
+    }
+    const std::string id = node->getPluginID();
+
+    return (id == PLUGINID_NATRON_GEOSOLVEREND) || (id == PLUGINID_NATRON_PARTICLESOLVEREND);
 }
 
 std::shared_ptr<GeoSolverEnd>
@@ -168,7 +174,7 @@ GeoSolverEnd::initializeKnobs()
     startFrame->setName(kGeoSolverEndParamStartFrame);
     startFrame->setAnimationEnabled(false);
     startFrame->setHintToolTip(tr("The frame the simulation starts at. Up to it the output is the input of the Prev Frame "
-                                  "GeoSolverBegin; the frame after is its first solved frame.")
+                                  "solver begin node; the frame after is its first solved frame.")
                                    .toStdString());
     startFrame->setDefaultValue(1);
     page->addKnob(startFrame);
@@ -184,6 +190,8 @@ GeoSolverEnd::initializeKnobs()
     substeps->setDefaultValue(1);
     page->addKnob(substeps);
     _substeps = substeps;
+
+    initializeSolverKnobs(page);
 
     KnobButtonPtr resetSimulation = createKnob<KnobButton>(tr("Reset Simulation").toStdString());
     resetSimulation->setName(kGeoSolverEndParamResetSimulation);
@@ -249,6 +257,22 @@ GeoSolverEnd::initializeKnobs()
                                     .toStdString());
     page->addKnob(drivenKnobs);
 } // GeoSolverEnd::initializeKnobs
+
+void
+GeoSolverEnd::initializeSolverKnobs(const KnobPagePtr& /*page*/)
+{
+}
+
+StatusEnum
+GeoSolverEnd::finishSubstep(const GeoDetailConstPtr& bodyOutput,
+                            double /*frames*/,
+                            GeoDetailConstPtr* result,
+                            std::string* /*errorMessage*/)
+{
+    *result = bodyOutput;
+
+    return eStatusOK;
+}
 
 bool
 GeoSolverEnd::knobChanged(KnobI* k,
@@ -650,17 +674,24 @@ GeoSolverEnd::solveFrame(const LoopEndCooks::Scope& running,
         const double time = (double)(frame - 1) + (double)(k + 1) / (double)s.substeps;
         GeoDetailConstPtr next;
         std::string stepError;
+        const auto failStep = [&]() {
+            const QString what = (s.substeps > 1) ? tr("frame %1, substep %2 failed: %3").arg(frame).arg(k + 1).arg(QString::fromUtf8(stepError.c_str()))
+                                                  : tr("frame %1 failed: %2").arg(frame).arg(QString::fromUtf8(stepError.c_str()));
+
+            return fail(what.toStdString(), errorMessage);
+        };
         const RenderRoIRetCode code = body->evaluateGeometry(EvaluateGeometryArgs(time, args.view, args.byPassCache, context), &next, &stepError);
         if (code == eRenderRoIRetCodeAborted) {
             return eStatusFailed;
         }
         if ((code != eRenderRoIRetCodeOk) || !next) {
-            const QString what = (s.substeps > 1) ? tr("frame %1, substep %2 failed: %3").arg(frame).arg(k + 1).arg(QString::fromUtf8(stepError.c_str()))
-                                                  : tr("frame %1 failed: %2").arg(frame).arg(QString::fromUtf8(stepError.c_str()));
-
-            return fail(what.toStdString(), errorMessage);
+            return failStep();
         }
-        current = next;
+        GeoDetailConstPtr finished;
+        if ((finishSubstep(next, 1. / (double)s.substeps, &finished, &stepError) != eStatusOK) || !finished) {
+            return failStep();
+        }
+        current = finished;
         // A superseded render is aborted here as well as by an edit: the render thread it holds
         // is where the newer request, a kept frame say, is queued.
         if (running.editedSinceStart() || aborted() || abortIfSuperseded()) {
@@ -813,7 +844,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         }
     }
     if (!startBegin) {
-        return fail(tr("no GeoSolverBegin of this solver is set to Prev Frame: there is nothing to start the simulation from.").toStdString(), errorMessage);
+        return fail(tr("no begin node of this solver is set to Prev Frame: there is nothing to start the simulation from.").toStdString(), errorMessage);
     }
     const EffectInstancePtr source = startBegin->getInput(0);
     // Failed, or eStatusOK with *detail set; an abort posts no error.

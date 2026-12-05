@@ -3241,6 +3241,82 @@ KnobRenderVars::getColumnTag(int col) const
     }
 }
 
+const std::string KnobAttributeRules::_typeNameStr("AttributeRules");
+const std::string&
+KnobAttributeRules::typeNameStatic()
+{
+    return _typeNameStr;
+}
+
+std::string
+KnobAttributeRules::getColumnLabel(int col) const
+{
+    switch (col) {
+    case eColumnEnabled:
+
+        return tr("Enabled").toStdString();
+    case eColumnAttributes:
+
+        return tr("Attributes").toStdString();
+    case eColumnApplyTo:
+
+        return tr("Apply To").toStdString();
+    case eColumnApplyMethod:
+
+        return tr("Apply Method").toStdString();
+    default:
+
+        return std::string();
+    }
+}
+
+std::string
+KnobAttributeRules::getColumnTag(int col) const
+{
+    switch (col) {
+    case eColumnEnabled:
+
+        return "Enabled";
+    case eColumnAttributes:
+
+        return "Attributes";
+    case eColumnApplyTo:
+
+        return "ApplyTo";
+    case eColumnApplyMethod:
+
+        return "ApplyMethod";
+    default:
+
+        return std::string();
+    }
+}
+
+std::vector<std::string>
+KnobAttributeRules::getColumnChoices(int col) const
+{
+    switch (col) {
+    case eColumnEnabled:
+
+        return { "on", "off" };
+    case eColumnApplyTo:
+
+        return { "points", "vertices", "primitives" };
+    case eColumnApplyMethod:
+
+        return { "copy", "multiply", "add", "subtract", "nothing" };
+    default:
+
+        return std::vector<std::string>();
+    }
+}
+
+std::vector<std::string>
+KnobAttributeRules::defaultRow()
+{
+    return { "on", "", "points", "copy" };
+}
+
 const std::string KnobLayers::_typeNameStr("Layers");
 const std::string&
 KnobLayers::typeNameStatic()

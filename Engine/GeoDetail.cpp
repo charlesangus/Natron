@@ -33,6 +33,8 @@
 #include <unordered_set>
 
 #include "Engine/ContentHasher.h"
+#include "Engine/Geo/GeoBVH.h"
+#include "Engine/Geo/GeoHalfEdge.h"
 #include "Engine/Geo/GeoPacked.h"
 #include "Engine/Geo/GeoPointTree.h"
 #include "Engine/Geo/GeoVDB.h"
@@ -79,12 +81,30 @@ struct GeoDetail::Cache {
     std::shared_ptr<const GeoPointTree> pointTree;
     // Hash of the P column, its precision and the point numbering the tree was built from.
     U64 pointTreeKey = 0;
+    std::mutex bvhMutex;
+    std::shared_ptr<const GeoBVH> bvh;
+    // Hash of the topology, the primitive numbering, P and its precision the BVH was built from.
+    U64 bvhKey = 0;
+    std::mutex halfEdgeMutex;
+    std::shared_ptr<const GeoHalfEdge> halfEdge;
+    // Hash of the topology and the primitive numbering the half-edge view was built from.
+    U64 halfEdgeKey = 0;
 
-    void inheritPointTree(Cache& from)
+    void inheritSpatialTrees(Cache& from)
     {
-        std::lock_guard<std::mutex> lock(from.treeMutex);
-        pointTree = from.pointTree;
-        pointTreeKey = from.pointTreeKey;
+        {
+            std::lock_guard<std::mutex> lock(from.treeMutex);
+            pointTree = from.pointTree;
+            pointTreeKey = from.pointTreeKey;
+        }
+        {
+            std::lock_guard<std::mutex> lock(from.bvhMutex);
+            bvh = from.bvh;
+            bvhKey = from.bvhKey;
+        }
+        std::lock_guard<std::mutex> lock(from.halfEdgeMutex);
+        halfEdge = from.halfEdge;
+        halfEdgeKey = from.halfEdgeKey;
     }
 };
 
@@ -361,6 +381,50 @@ GeoDetail::pointTree() const
     return tree;
 }
 
+std::shared_ptr<const GeoBVH>
+GeoDetail::bvh() const
+{
+    ContentHasher hasher;
+    hasher.appendBool(_pointPrecision64);
+    hashIndexMap(hasher, primitiveMap());
+    hasher.appendU64(_topology.contentHash());
+    hasher.appendU64(_attributes[eGeoAttribClassPoint].front()->contentHash());
+    const U64 key = hasher.finalize();
+
+    std::lock_guard<std::mutex> lock(_cache->bvhMutex);
+    if (_cache->bvh && _cache->bvhKey == key) {
+        return _cache->bvh;
+    }
+    std::shared_ptr<const GeoBVH> tree = std::make_shared<const GeoBVH>(*this);
+    if (!_building) {
+        _cache->bvh = tree;
+        _cache->bvhKey = key;
+    }
+
+    return tree;
+}
+
+std::shared_ptr<const GeoHalfEdge>
+GeoDetail::halfEdges() const
+{
+    ContentHasher hasher;
+    hashIndexMap(hasher, primitiveMap());
+    hasher.appendU64(_topology.contentHash());
+    const U64 key = hasher.finalize();
+
+    std::lock_guard<std::mutex> lock(_cache->halfEdgeMutex);
+    if (_cache->halfEdge && _cache->halfEdgeKey == key) {
+        return _cache->halfEdge;
+    }
+    std::shared_ptr<const GeoHalfEdge> view = std::make_shared<const GeoHalfEdge>(*this);
+    if (!_building) {
+        _cache->halfEdge = view;
+        _cache->halfEdgeKey = key;
+    }
+
+    return view;
+}
+
 void
 GeoDetail::warmPageHashes() const
 {
@@ -519,7 +583,7 @@ GeoDetailBuilder::startBuilding()
             std::lock_guard<std::mutex> lock(_detail._cache->mutex);
             cache->reverse = _detail._cache->reverse;
         }
-        cache->inheritPointTree(*_detail._cache);
+        cache->inheritSpatialTrees(*_detail._cache);
     }
     _detail._cache = std::move(cache);
     _detail._building = true;
@@ -673,6 +737,36 @@ GeoDetailBuilder::validate() const
     if (!(p.desc() == GeoDetail::positionDesc(_detail._pointPrecision64))) {
         throw std::logic_error("GeoDetailBuilder: P lost its required description");
     }
+    validateBezierCurves();
+}
+
+void
+GeoDetailBuilder::validateBezierCurves() const
+{
+    bool anyBezier = false;
+    _detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
+        anyBezier = anyBezier || _detail.primitiveType(primitive) == eGeoPrimitiveBezierCurve;
+    });
+    if (!anyBezier) {
+        return;
+    }
+    const GeoAttribute* orders = _detail.findAttribute(eGeoAttribClassPrimitive, kGeoBezierOrderAttr);
+    const GeoAttribute* closeds = _detail.findAttribute(eGeoAttribClassPrimitive, kGeoBezierClosedAttr);
+    const GeoAttributeDesc orderDesc { kGeoBezierOrderAttr, eGeoStorageInt32, 1, eGeoTypeInfoNone, false };
+    const GeoAttributeDesc closedDesc { kGeoBezierClosedAttr, eGeoStorageInt32, 1, eGeoTypeInfoNone, false };
+    if (!orders || !(orders->desc() == orderDesc) || !closeds || !(closeds->desc() == closedDesc)) {
+        throw std::invalid_argument("GeoDetailBuilder: Bezier curves need int32 scalar bezierOrder and bezierClosed primitive attributes");
+    }
+    _detail.primitiveMap().forEachLive([&](GeoIndex, GeoOffset primitive) {
+        if (_detail.primitiveType(primitive) != eGeoPrimitiveBezierCurve) {
+            return;
+        }
+        const std::int32_t order = orders->get<std::int32_t>(std::size_t(primitive));
+        const bool closed = closeds->get<std::int32_t>(std::size_t(primitive)) != 0;
+        if (!geoBezierVertexCountValid(order, closed, _detail.primitiveVertices(primitive).count)) {
+            throw std::invalid_argument("GeoDetailBuilder: a Bezier curve's vertex count does not fit its order");
+        }
+    });
 }
 
 GeoAttribute&
@@ -714,7 +808,7 @@ GeoDetailBuilder::topologyChanged()
     } else {
         std::shared_ptr<GeoDetail::Cache> cache = std::make_shared<GeoDetail::Cache>();
         if (_detail._cache) {
-            cache->inheritPointTree(*_detail._cache);
+            cache->inheritSpatialTrees(*_detail._cache);
         }
         _detail._cache = std::move(cache);
     }
@@ -790,8 +884,48 @@ GeoDetailBuilder::appendPrimitives(GeoPrimitiveTypeEnum type,
     topology.setVertexPrimitives(firstVertex, vertexPrimitives);
     topology.setPrimitives(firstPrimitive, type, starts, vertexCounts);
     topologyChanged();
+    if (type == eGeoPrimitiveBezierCurve) {
+        setBezierIntrinsics(firstPrimitive, firstPrimitive + GeoOffset(vertexCounts.size()), kGeoBezierDefaultOrder, false);
+    }
 
     return firstPrimitive;
+}
+
+GeoOffset
+GeoDetailBuilder::appendBezierCurves(std::int32_t order,
+                                     bool closed,
+                                     std::span<const std::int32_t> vertexCounts,
+                                     std::span<const GeoOffset> points)
+{
+    for (std::int32_t c : vertexCounts) {
+        if (!geoBezierVertexCountValid(order, closed, c)) {
+            throw std::invalid_argument("GeoDetailBuilder::appendBezierCurves: a vertex count does not fit the curve order");
+        }
+    }
+    const GeoOffset first = appendPrimitives(eGeoPrimitiveBezierCurve, vertexCounts, points);
+    setBezierIntrinsics(first, first + GeoOffset(vertexCounts.size()), order, closed);
+
+    return first;
+}
+
+void
+GeoDetailBuilder::setBezierIntrinsics(GeoOffset begin,
+                                      GeoOffset end,
+                                      std::int32_t order,
+                                      bool closed)
+{
+    if (begin >= end) {
+        return;
+    }
+    const std::int32_t values[2] = { order, closed ? 1 : 0 };
+    const char* names[2] = { kGeoBezierOrderAttr, kGeoBezierClosedAttr };
+    for (int i = 0; i < 2; ++i) {
+        GeoAttributeDesc desc { names[i], eGeoStorageInt32, 1, eGeoTypeInfoNone, false };
+        const GeoAttribute* existing = _detail.findAttribute(eGeoAttribClassPrimitive, names[i]);
+        GeoAttribute& a = (existing && existing->desc() == desc) ? *attributeForWriting(eGeoAttribClassPrimitive, names[i])
+                                                                 : addAttribute(eGeoAttribClassPrimitive, desc);
+        a.fill<std::int32_t>(std::size_t(begin), std::size_t(end), std::span<const std::int32_t>(&values[i], 1));
+    }
 }
 
 void
@@ -923,7 +1057,9 @@ GeoDetailBuilder::deletePoints(std::span<const GeoOffset> points,
                 survivors.push_back(v);
             }
         }
-        if (GeoOffset(survivors.size()) < geoPrimitiveMinVertexCount(type)) {
+        // Losing a control point of a Bezier curve leaves a count that fits no whole curve.
+        if (GeoOffset(survivors.size()) < geoPrimitiveMinVertexCount(type)
+            || (type == eGeoPrimitiveBezierCurve && survivors.size() != std::size_t(range.count))) {
             primitiveMap.tombstone(primitive);
             vertexMap.tombstoneRange(range.start, end);
             continue;

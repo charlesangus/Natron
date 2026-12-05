@@ -27,13 +27,13 @@ Drafted by M255 - Delegate Output Spikes (`spike/m255/REPORT-P2T3-drafts.md`, a1
 
 ## Phase 258.3: Natron side
 
-- [ ] M258.P3.T1 — USDRender deep on MoonRay
+- [x] M258.P3.T1 — USDRender deep on MoonRay
   - files: `Engine/Nodes/Scene/MoonRayAovs.{h,cpp}`, `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Tests/Scene/USDRenderMoonRay_Test.cpp`
   - approach: needs M286.P2.T3 and P2.T4. Bind the `deep` AOV with `deep_z_tolerance` = USDRender's Merge Distance; Opacity Only requests the opacity-only channel set; run the host `DeepCompaction` on the assembled buffer.
   - verify: gtest: deep has R G B A Z ZBack; Opacity Only gives exactly A/Z/ZBack with alpha equal to Full's within 1e-4; a DeepMerge holdout of a card behind a 50% presence card matches flat; abort during transfer returns within 1 s.
   - size: M
 
-- [ ] M258.P3.T2 — Fog in a deep comp and docs
+- [x] M258.P3.T2 — Fog in a deep comp and docs
   - files: `Tests/Scene/USDRenderMoonRay_Test.cpp`, `Engine/Nodes/Scene/docs/USDRender.md`
   - approach: USDRender (MoonRay, deep) of a fog box behind a presence card → DeepMerge with a DeepFromImage card → DeepToImage, compared with flat. Document MoonRay deep: final frame only, never denoised.
   - verify: gtest: segments have zback > z; the comp matches flat within tolerance.
@@ -48,3 +48,4 @@ Drafted by M255 - Delegate Output Spikes (`spike/m255/REPORT-P2T3-drafts.md`, a1
 - 2026-11-16 — **Deep opacity output (user, inbox):** MoonRay honours the opacity-only channel set, and the DeepFrame bands omit colour and AOVs when it is set. See `PLAN/DECISIONS/2026-11-16-deep-opacity-output.md`.
 - 2026-11-16 — **Elaborated from M255 - Delegate Output Spikes' drafts and split in three (user, inbox and grill):** the fork patch is M460 - MoonRay True Deep Patch and the Arras transport is M461 - MoonRay DeepFrame Over Arras, so fork work can run alongside M286 - Utility Renderer Deep Output. Volume segments carry colour and alpha; DCX is not fixed; compaction applies to every delegate (user, M255 P2.T3 decisions 5–7).
 - 2026-12-05 — **MoonRay volume segment depth spreads with the pixel filter (found in gate, follow-up):** the MoonRay fork's `DeepBuffer.cc` (around lines 708–762 and 1362) takes the union of every pixel sample's volume ray distances, then converts to depth with the samples' mean ray direction. A slanted pixel's fog segment therefore runs past the volume's true front and back, by up to about 3% at a 32 px frame's corner with the default 3 px filter. The test now bounds each pixel by the filter's ray slant (3c6fa31716). The fork fix is to convert each sample to depth before merging. It is out of scope here and is in the inbox.
+- 2026-12-05 — Phase 258.3 done; gate m258-p3gate6 run 47505385419 green, 1208/1208, on openmoonray 26704391bb. The fog comp test exposed three MoonRay fork bugs, all fixed on natron/m461-deepframe: homogeneous volume emission never reached deep (0e3a43e, spread over 16 sub-steps), stored volume segments split their colour by length rather than optical depth (568311b), and volume colour kept rays its alpha treated as blocked at presence edges (814bd8e; the false blocking itself is M769's).

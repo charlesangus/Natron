@@ -756,11 +756,11 @@ future core work has solid ground to build on.
 | M662 | Type-Aware Input Wiring | todo | - |  | E10 | F44 | | [M662-type-aware-input-wiring.md](PLAN/MILESTONES/M662-type-aware-input-wiring.md) |
 | M663 | Roto Still Frame And Edit Speed | todo | M299 |  | E6 |  | | [M663-roto-still-frame-and-edit-speed.md](PLAN/MILESTONES/M663-roto-still-frame-and-edit-speed.md) |
 | M664 | Delegate Light Unit Parity | todo | M365 |  | E9 |  | | [M664-delegate-light-unit-parity.md](PLAN/MILESTONES/M664-delegate-light-unit-parity.md) |
-| M778 | USDLight Full Schema | todo | - |  | E27 |  | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
-| M779 | USD Light Filters | todo | M778 |  | E27 |  | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |
-| M780 | Delegate Light Feature Parity | todo | M664, M778 |  | E9 |  | | [M780-delegate-light-feature-parity.md](PLAN/MILESTONES/M780-delegate-light-feature-parity.md) |
-| M781 | Light Group Authoring | todo | M778 |  | E27 |  | | [M781-light-group-authoring.md](PLAN/MILESTONES/M781-light-group-authoring.md) |
-| M782 | Geometry Light Node | todo | M778, M781 |  | E27 |  | | [M782-geometry-light-node.md](PLAN/MILESTONES/M782-geometry-light-node.md) |
+| M778 | USDLight Full Schema | todo | - |  | E27 | F38 | | [M778-usdlight-full-schema.md](PLAN/MILESTONES/M778-usdlight-full-schema.md) |
+| M779 | USD Light Filters | todo | M778 |  | E27 | F38 | | [M779-usd-light-filters.md](PLAN/MILESTONES/M779-usd-light-filters.md) |
+| M780 | Delegate Light Feature Parity | todo | M664, M778 |  | E9 | F38 | | [M780-delegate-light-feature-parity.md](PLAN/MILESTONES/M780-delegate-light-feature-parity.md) |
+| M781 | Light Group Authoring | todo | M778 |  | E27 | F38 | | [M781-light-group-authoring.md](PLAN/MILESTONES/M781-light-group-authoring.md) |
+| M782 | Geometry Light Node | todo | M778, M781 |  | E27 | F38 | | [M782-geometry-light-node.md](PLAN/MILESTONES/M782-geometry-light-node.md) |
 | M665 | Python Destroy Auto-Reconnect | done | - | bosley-executor-2 | E14 |  | | [M665-python-destroy-auto-reconnect.md](PLAN/MILESTONES/M665-python-destroy-auto-reconnect.md) |
 | M666 | Viewer UI Context Teardown Race | todo | - |  | E14 |  | | [M666-viewer-ui-context-teardown-race.md](PLAN/MILESTONES/M666-viewer-ui-context-teardown-race.md) |
 | M667 | Stable Cycles Thread Count | done | - | bosley-executor-2 | E6 |  | | [M667-stable-cycles-thread-count.md](PLAN/MILESTONES/M667-stable-cycles-thread-count.md) |
@@ -917,7 +917,7 @@ future core work has solid ground to build on.
 | F36 | UI Polish Batch II | landed | | | feature/f36-ui-polish-batch-ii | Ship four small UI fixes — one-key answers in the save prompt, Raw and Loop toolbar icons, a USD toolbar category with functional submenus and easier-to-grab pipes — on one build and one merge. |
 | F35 | Pyro | open | natron-executor-7 |  | feature/f35-pyro | A sparse-tile smoke and fire solver on native VDB volumes, with sourcing, shaping, collisions, look baking and quick setups, on GPU and CPU. Waits for F18 - Geometry Loops And Solver and F22 - Native VDB to land. |
 | F37 | Scene Graph Bulk Ops | landed | |  | feature/f37-scene-graph-bulk-ops | Load, draw and expand whole Scene Graph branches in one action, by row or down to a kind, with a Purpose column. |
-| F38 | Scene Authoring And Lighting | open |  |  | feature/f38-scene-authoring-and-lighting | The survey-driven scene authoring and lighting set (M562–M581): relationship, tweak, metadata and layer editing, collections, light linking and mixing, render attributes and regions, catalogue, restructure, instances, constraints, queries, inspection and load masks. |
+| F38 | Scene Authoring And Lighting | open |  |  | feature/f38-scene-authoring-and-lighting | The survey-driven scene authoring and lighting set (M562–M581): relationship, tweak, metadata and layer editing, collections, light linking and mixing, full UsdLux light authoring (every light type and input, shaping, IES and shadows), light filters, light groups, geometry lights and their renderer parity, render attributes and regions, catalogue, restructure, instances, constraints, queries, inspection and load masks. |
 | F39 | Edge Extend Family | open | natron-executor-6 |  | feature/f39-edge-extend-family | Native edge-extend nodes (EdgePush, EdgeClamp, EdgeSmear, EdgePushVector, EdgeDistort) on a shared fill kit, plus EdgeDetail for restoring detail. |
 | F40 | 3D Viewer Tools | landed |  |  | feature/f40-3d-viewer-tools | Three-bar 3D viewer toolbars, a combined transform handle, geometry handles and component transforms, snapping, marker controls and group pickers, accepted in one UAT. |
 | F41 | Native Geometry Scene Index | open | natron-executor-4 |  | feature/f41-native-geometry-scene-index | Storm draws native geometry from a Hydra scene index built from GeoUsdConvert, with no USD staging in the viewer, no flash frames and faster drags on heavy geometry. Waits for F15 - Native Geometry to land. |

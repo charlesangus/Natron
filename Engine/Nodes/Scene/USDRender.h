@@ -60,6 +60,10 @@
 #define kUSDRenderParamProxyPurpose "proxyPurpose"
 #define kUSDRenderParamGuidePurpose "guidePurpose"
 #define kUSDRenderParamProgressive "progressive"
+#define kUSDRenderParamPauseRefinement "pauseRefinement"
+#define kUSDRenderParamPlaybackSamples "playbackSamples"
+#define kUSDRenderPlaybackFirstPassId "firstPass"
+#define kUSDRenderPlaybackFinalSamplesId "finalSamples"
 
 // The id of the Settings Prim entry that renders with the stage's active render settings prim
 // (its renderSettingsPrimPath metadata).
@@ -513,6 +517,10 @@ private:
     // Whether the Progressive knob is on.
     bool progressive() const;
 
+    // Greys out the three refinement knobs while the renderer that resolves for the current frame
+    // is Storm. Main thread only.
+    void updateRefinementKnobs();
+
     // Keeps result's sample counts for refinementProgress().
     void noteRefinement(const HydraRender::Result& result);
 
@@ -558,6 +566,8 @@ private:
     KnobBoolWPtr _guidePurpose;
     KnobChoiceWPtr _renderer;
     KnobBoolWPtr _progressive;
+    KnobBoolWPtr _pauseRefinement;
+    KnobChoiceWPtr _playbackSamples;
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     mutable std::mutex _specMutex;
     // Under _specMutex: the specs by specKey(), the last one stored, the frames the main

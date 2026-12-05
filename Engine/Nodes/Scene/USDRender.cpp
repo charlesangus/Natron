@@ -285,13 +285,43 @@ USDRender::initializeKnobs()
     progressive->setName(kUSDRenderParamProgressive);
     progressive->setHintToolTip(tr("A path-tracing renderer shows the viewer its image as it gathers samples, each "
                                    "pass replacing the last, until it reaches the samples its settings ask for. Off, "
-                                   "the viewer waits for the final samples. Renders for a file always wait for them."));
+                                   "the viewer waits for the final samples. Renders for a file always wait for them. "
+                                   "Storm renders in one pass, so this does not apply to it."));
     progressive->setDefaultValue(true);
     progressive->setAnimationEnabled(false);
     // How the viewer receives the frame does not change the frame.
     progressive->setHashExempt(true);
     page->addKnob(progressive);
     _progressive = progressive;
+
+    KnobBoolPtr pauseRefinement = createKnob<KnobBool>(tr("Pause Refinement"));
+    pauseRefinement->setName(kUSDRenderParamPauseRefinement);
+    pauseRefinement->setHintToolTip(tr("Holds the viewer on the pass it shows, gathering no more samples. Turning it off "
+                                       "continues from the samples already gathered. Storm renders in one pass, so this "
+                                       "does not apply to it."));
+    pauseRefinement->setDefaultValue(false);
+    pauseRefinement->setAnimationEnabled(false);
+    pauseRefinement->setHashExempt(true);
+    page->addKnob(pauseRefinement);
+    _pauseRefinement = pauseRefinement;
+
+    KnobChoicePtr playbackSamples = createKnob<KnobChoice>(tr("Playback Samples"));
+    playbackSamples->setName(kUSDRenderParamPlaybackSamples);
+    playbackSamples->setHintToolTip(tr("What the viewer shows for each frame while playing. First Pass shows one quick "
+                                       "pass per frame and refines the frame playback stops on. Final Samples waits for "
+                                       "every frame's final samples. Storm renders in one pass, so this does not apply "
+                                       "to it."));
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption(kUSDRenderPlaybackFirstPassId, tr("First Pass").toStdString(), ""));
+        options.push_back(ChoiceOption(kUSDRenderPlaybackFinalSamplesId, tr("Final Samples").toStdString(), ""));
+        playbackSamples->populateChoices(options);
+        playbackSamples->setDefaultValue(0);
+    }
+    playbackSamples->setAnimationEnabled(false);
+    playbackSamples->setHashExempt(true);
+    page->addKnob(playbackSamples);
+    _playbackSamples = playbackSamples;
 
     KnobBoolPtr headlight = createKnob<KnobBool>(tr("Headlight"));
     headlight->setName(kUSDRenderParamHeadlight);
@@ -348,7 +378,30 @@ USDRender::knobChanged(KnobI* k,
     KnobChoicePtr renderer = _renderer.lock();
     KnobChoicePtr settingsPrim = _settingsPrim.lock();
 
-    return (renderer && (k == renderer.get())) || (settingsPrim && (k == settingsPrim.get()));
+    if (renderer && (k == renderer.get())) {
+        updateRefinementKnobs();
+
+        return true;
+    }
+
+    return settingsPrim && (k == settingsPrim.get());
+}
+
+void
+USDRender::updateRefinementKnobs()
+{
+    std::string rendererId = rendererOverride();
+    if (rendererId == kRenderDelegateSceneDefaultId) {
+        const SettingsSummary summary = getSettingsSummary(getCurrentTime(), ViewIdx(0));
+        rendererId = summary.read ? summary.renderer : std::string();
+    }
+    const bool enabled = rendererId.empty() || !RenderDelegates::isStorm(rendererId);
+    const KnobIPtr knobs[] = { _progressive.lock(), _pauseRefinement.lock(), _playbackSamples.lock() };
+    for (const KnobIPtr& knob : knobs) {
+        if (knob && (knob->isEnabled(0) != enabled)) {
+            knob->setAllDimensionsEnabled(enabled);
+        }
+    }
 }
 
 void
@@ -414,6 +467,7 @@ USDRender::scheduleSettingsPrimMenuRefresh()
     // The hooks that call this fire mid-recompute of a hash, before the upstream scene settled.
     QMetaObject::invokeMethod(this, [this]() {
         _settingsPrimMenuRefreshPending = false;
+        updateRefinementKnobs();
         refreshSettingsPrimMenu(); }, Qt::QueuedConnection);
 }
 
@@ -1107,6 +1161,7 @@ USDRender::postSettingsRead(U64 hash) const
                     const std::shared_ptr<const EffectInstance> self = weak.lock();
                     if (const USDRender* r = dynamic_cast<const USDRender*>(self.get())) {
                         const_cast<USDRender*>(r)->invalidateOutputMetadata();
+                        const_cast<USDRender*>(r)->updateRefinementKnobs();
                     } }, Qt::QueuedConnection);
             }
         }

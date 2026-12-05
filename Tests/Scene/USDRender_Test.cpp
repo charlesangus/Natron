@@ -1986,6 +1986,45 @@ TEST_F(USDRenderRendererTest, ChangingTheRendererChangesTheHash)
     EXPECT_EQ(stormHash, node->getHashValue());
 }
 
+TEST_F(USDRenderRendererTest, TheRefinementKnobsLeaveTheHashAloneAndFollowTheResolvedRenderer)
+{
+    NodePtr node = createRender();
+    ASSERT_TRUE(bool(node));
+    KnobChoice* renderer = rendererKnob(node);
+    KnobBool* progressive = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamProgressive).get());
+    KnobBool* pause = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamPauseRefinement).get());
+    KnobChoice* playback = dynamic_cast<KnobChoice*>(node->getKnobByName(kUSDRenderParamPlaybackSamples).get());
+    ASSERT_TRUE(renderer);
+    ASSERT_TRUE(progressive);
+    ASSERT_TRUE(pause);
+    ASSERT_TRUE(playback);
+    std::string error;
+    ASSERT_FALSE(activeRendererOf(node, &error).empty()) << error;
+
+    EXPECT_TRUE(progressive->getValue());
+    EXPECT_FALSE(pause->getValue());
+    EXPECT_EQ(std::string(kUSDRenderPlaybackFirstPassId), playback->getActiveEntry().id);
+
+    const U64 hash = node->getHashValue();
+    progressive->setValue(false);
+    EXPECT_EQ(hash, node->getHashValue());
+    pause->setValue(true);
+    EXPECT_EQ(hash, node->getHashValue());
+    (void)playback->setValueFromID(kUSDRenderPlaybackFinalSamplesId, 0);
+    EXPECT_EQ(std::string(kUSDRenderPlaybackFinalSamplesId), playback->getActiveEntry().id);
+    EXPECT_EQ(hash, node->getHashValue());
+
+    ASSERT_TRUE(selectRenderer(renderer, kRenderDelegateStormId));
+    EXPECT_FALSE(progressive->isEnabled(0));
+    EXPECT_FALSE(pause->isEnabled(0));
+    EXPECT_FALSE(playback->isEnabled(0));
+
+    ASSERT_TRUE(selectRenderer(renderer, kRenderDelegateUtilityId));
+    EXPECT_TRUE(progressive->isEnabled(0));
+    EXPECT_TRUE(pause->isEnabled(0));
+    EXPECT_TRUE(playback->isEnabled(0));
+}
+
 // HDX_MSAA_SAMPLE_COUNT is read once per process and would change the bits of every other Storm render
 // in it, so Tests/SuiteProperties.cmake sets it for this suite's process alone.
 class USDRenderSingleSampleTest

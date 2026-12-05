@@ -345,6 +345,16 @@ public:
 class WarpChainAbortLatencyTest
     : public BaseTest {
 protected:
+    // The in-loop tests shrink the frame and the shape count: a debug build spends its time
+    // building and rendering the chain, not in the loop whose polling they check.
+    double _frameScale = 1.;
+    int _shapeCount = kShapeCount;
+
+    RectI chainWindow() const
+    {
+        return RectI(0, 0, (int)(kWidth * _frameScale), (int)(kHeight * _frameScale));
+    }
+
     void SetUp() override
     {
         BaseTest::SetUp();
@@ -380,7 +390,7 @@ protected:
                     bool meshSolver = false)
     {
         const AppInstancePtr app = getApp();
-        chain->plate = CacheStress::createConstantIn(app, app->getProject(), frameWindow(), { 0.2, 0.3, 0.4, 1. });
+        chain->plate = CacheStress::createConstantIn(app, app->getProject(), chainWindow(), { 0.2, 0.3, 0.4, 1. });
         ASSERT_NE(chain->plate, nullptr);
 
         chain->roto = makeNode(PLUGINID_NATRON_ROTO, -1);
@@ -389,10 +399,10 @@ protected:
         const RotoContextPtr context = chain->roto->getRotoContext();
         ASSERT_NE(context, nullptr);
         context->setAutoKeyingEnabled(false);
-        for (int i = 0; i < kShapeCount; ++i) {
-            const double size = 260. + (i * 37) % 240;
-            const double x = 40. + (i * 211) % (kWidth - 560);
-            const double y = 30. + (i * 127) % (kHeight - 540);
+        for (int i = 0; i < _shapeCount; ++i) {
+            const double size = (260. + (i * 37) % 240) * _frameScale;
+            const double x = (40. + (i * 211) % (kWidth - 560)) * _frameScale;
+            const double y = (30. + (i * 127) % (kHeight - 540)) * _frameScale;
             const BezierPtr shape = context->makeSquare(x, y, size, 1.);
             ASSERT_NE(shape, nullptr);
             shape->setFeatherDistance(20. + (i % 5) * 12., 1.);
@@ -414,15 +424,15 @@ protected:
         ASSERT_TRUE(setKnobValues(chain->warp, kSplineWarpParamFieldResolution, { kAbortedFieldResolution }));
         const SplineWarpContextPtr warpContext = SplineWarpTestCurves::contextOf(chain->warp);
         ASSERT_NE(warpContext, nullptr);
-        ASSERT_NE(SplineWarpTestCurves::linkQuad(warpContext, 300., 200., 400., 60., -45.), nullptr);
-        ASSERT_NE(SplineWarpTestCurves::linkQuad(warpContext, 1200., 500., 350., -50., 30., 1.1), nullptr);
-        ASSERT_NE(SplineWarpTestCurves::linkQuad(warpContext, 900., 100., 40., 0., 0.), nullptr);
-        ASSERT_NE(SplineWarpTestCurves::linkQuad(warpContext, 1700., 850., 40., 0., 0.), nullptr);
+        ASSERT_NE(SplineWarpTestCurves::linkQuad(warpContext, 300. * _frameScale, 200. * _frameScale, 400. * _frameScale, 60., -45.), nullptr);
+        ASSERT_NE(SplineWarpTestCurves::linkQuad(warpContext, 1200. * _frameScale, 500. * _frameScale, 350. * _frameScale, -50., 30., 1.1), nullptr);
+        ASSERT_NE(SplineWarpTestCurves::linkQuad(warpContext, 900. * _frameScale, 100. * _frameScale, 40., 0., 0.), nullptr);
+        ASSERT_NE(SplineWarpTestCurves::linkQuad(warpContext, 1700. * _frameScale, 850. * _frameScale, 40., 0., 0.), nullptr);
         if (meshSolver) {
             ASSERT_TRUE(setKnobValues(chain->warp, kSplineWarpParamSolver, { 1. }));
         }
 
-        chain->uvPlate = CacheStress::createConstantIn(app, app->getProject(), frameWindow(), { 0., 0., 0., 1. });
+        chain->uvPlate = CacheStress::createConstantIn(app, app->getProject(), chainWindow(), { 0., 0., 0., 1. });
         ASSERT_NE(chain->uvPlate, nullptr);
         chain->uv = makeNode(PLUGINID_NATRON_LENSDISTORTION, PLUGIN_MAJOR_NATRON_LENSDISTORTION);
         ASSERT_NE(chain->uv, nullptr);
@@ -444,7 +454,7 @@ protected:
         std::vector<RenderedPlane> planes;
         std::string error;
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-        const bool ok = renderNodePlanesDirect(node, kRenderTime, ViewIdx(0), 0, frameWindow(), rgba(), &planes, &error, byPassCache);
+        const bool ok = renderNodePlanesDirect(node, kRenderTime, ViewIdx(0), 0, chainWindow(), rgba(), &planes, &error, byPassCache);
         if (ms) {
             *ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         }
@@ -556,6 +566,8 @@ protected:
                          int maxUnitsAfterAbort,
                          bool meshSolver = false)
     {
+        _frameScale = 0.5;
+        _shapeCount = 8;
         Chain chain;
         buildChain(&chain, meshSolver);
         if (HasFatalFailure()) {
@@ -568,13 +580,7 @@ protected:
 
         if (targetIsWarp) {
             ASSERT_TRUE(setKnobValues(chain.warp, kSplineWarpParamFieldResolution, { kWarmFieldResolution }));
-        }
-        ASSERT_TRUE(render(node, false, &scratch));
-
-        if (targetIsRoto) {
-            CacheStress::clearEverything(getApp());
-        }
-        if (targetIsWarp) {
+            ASSERT_TRUE(render(node, false, &scratch));
             ASSERT_TRUE(setKnobValues(chain.warp, kSplineWarpParamFieldResolution, { kTimedFieldResolution }));
         }
         int unabortedUnits = 0;

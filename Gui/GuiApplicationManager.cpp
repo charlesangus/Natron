@@ -43,6 +43,7 @@ CLANG_DIAG_OFF(uninitialized)
 #include <QIcon>
 #include <QKeySequence>
 #include <QMenu>
+#include <QPainter>
 #include <QPixmapCache>
 #include <QSettings>
 #include <QTimer>
@@ -1452,6 +1453,27 @@ usdSubmenuIconPath(const PluginGroupNode& node)
     return QString();
 }
 
+QPixmap
+fitPixmapCentred(const QPixmap& src, int size)
+{
+    if (src.isNull()) {
+        return src;
+    }
+    const qreal ratio = src.devicePixelRatio();
+    const int physical = qRound(size * ratio);
+    if (src.width() == physical && src.height() == physical) {
+        return src;
+    }
+    const QPixmap scaled = src.scaled(physical, physical, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    QPixmap canvas(physical, physical);
+    canvas.fill(Qt::transparent);
+    canvas.setDevicePixelRatio(ratio);
+    QPainter painter(&canvas);
+    painter.drawPixmap(QPointF((physical - scaled.width()) / 2.0 / ratio, (physical - scaled.height()) / 2.0 / ratio), scaled);
+    painter.end();
+    return canvas;
+}
+
 void
 makePluginGroupIcons(const PluginGroupNode& node,
                      QIcon* menuIcon,
@@ -1460,7 +1482,7 @@ makePluginGroupIcons(const PluginGroupNode& node,
     const QString iconPath = node.getIconPath().isEmpty() ? usdSubmenuIconPath(node) : node.getIconPath();
 
     if (!iconPath.isEmpty() && QFile::exists(iconPath)) {
-        int menuSize = TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
+        int menuSize = TO_DPIX(NATRON_TOOL_BUTTON_ICON_SIZE);
         int toolButtonSize = !node.hasParent() ? TO_DPIX(NATRON_TOOL_BUTTON_ICON_SIZE) : TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE);
         if (ThemedIcon::isSvgPath(iconPath)) {
             // A built-in plugin (e.g. RotoPaint) pointed at a vendored glyph gets the
@@ -1475,14 +1497,9 @@ makePluginGroupIcons(const PluginGroupNode& node,
             *menuIcon = ThemedIcon::tintedIcon(iconPath, menuSize);
             *toolButtonIcon = ThemedIcon::tintedIcon(iconPath, toolButtonSize);
         } else {
-            QPixmap pix(iconPath);
-            QPixmap menuPix = pix, toolbuttonPix = pix;
-            if ((std::max(menuPix.width(), menuPix.height()) != menuSize) && !menuPix.isNull()) {
-                menuPix = menuPix.scaled(menuSize, menuSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            }
-            if ((std::max(toolbuttonPix.width(), toolbuttonPix.height()) != toolButtonSize) && !toolbuttonPix.isNull()) {
-                toolbuttonPix = toolbuttonPix.scaled(toolButtonSize, toolButtonSize, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            }
+            const QPixmap pix(iconPath);
+            const QPixmap menuPix = fitPixmapCentred(pix, menuSize);
+            const QPixmap toolbuttonPix = fitPixmapCentred(pix, toolButtonSize);
             menuIcon->addPixmap(menuPix);
             toolButtonIcon->addPixmap(toolbuttonPix);
         }
@@ -1995,6 +2012,7 @@ GuiApplicationManagerPrivate::populateNodesMenuGroup(QMenu* parent,
         QIcon menuIcon, toolButtonIcon;
         makePluginGroupIcons(group, &menuIcon, &toolButtonIcon);
         menu = new Menu(parent);
+        menu->setProperty(kNodesMenuPropNodeMenu, true);
         // "/" would nest a submenu in a grouping string, so the I/O segment is spelled IO and only its title shows the slash.
         const bool isUsdIo = group.getLabel() == QString::fromUtf8("IO") && group.hasParent() && !group.getParent()->hasParent() && group.getParent()->getLabel() == QString::fromUtf8(PLUGIN_GROUP_USD);
         menu->setTitle(escapedMenuText(isUsdIo ? QString::fromUtf8("I/O") : group.getLabel()));
@@ -2121,6 +2139,7 @@ GuiApplicationManager::rebuildNodesMenu()
     if (!_imp->nodesMenu) {
         _imp->nodesMenu = new Menu(NULL);
         _imp->nodesMenu->setObjectName(QString::fromUtf8(kNodesMenuObjectName));
+        _imp->nodesMenu->setProperty(kNodesMenuPropNodeMenu, true);
         // As in the node graph, colours follow saved settings rather than settingChanged(), so a
         // discarded Preferences edit never shows.
         QObject::connect(getCurrentSettings().get(), &Settings::settingsSaved, this, [this]() {

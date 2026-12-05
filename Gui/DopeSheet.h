@@ -150,7 +150,7 @@ public:
 
     /**
      * @brief Brings the rows of the node's curve-context items (one per drawable, each with a
-     * Shape row for a Bezier and rows for the item's animatable knobs) in line with the context:
+     * Shape row for a Bezier and rows for the item's animatable knobs that have keys) in line with the context:
      * rows of gone items are deleted, new items get rows and surviving rows are moved into
      * render order, keeping their expansion, visibility and selection. Appends the item rows it
      * created or moved to addedOrMoved when given. Returns whether any rows were deleted.
@@ -158,8 +158,26 @@ public:
      **/
     bool syncItemRows(std::vector<QTreeWidgetItem*>* addedOrMoved = nullptr);
 
+    /**
+     * @brief Gives the row of the item inserted at indexInLayer of its layer its place, when the
+     * context has only its base layer and that item is the only one without a row. Returns
+     * whether it did; when it did not, syncItemRows() must bring the rows in line instead.
+     **/
+    bool insertItemRow(int indexInLayer, std::vector<QTreeWidgetItem*>* added);
+
     // Sets the text of the item's row, if it has one
     void setItemRowLabel(const RotoItemPtr& item);
+
+    // An item knob has rows only while it has keys, placed in the item's knob order.
+    bool ownsItemKnob(const KnobI* knob) const;
+    // Creates the knob's rows if it has keys and none yet. Returns its item's row when it did.
+    QTreeWidgetItem* addItemKnobRows(const KnobIPtr& knob);
+    // Deletes the knob's rows if it has no keys. Returns its item's row when it did.
+    QTreeWidgetItem* removeUnkeyedItemKnobRows(const KnobIPtr& knob);
+
+    // Marks an item row animated or not, counting the marked ones
+    void setItemRowShown(QTreeWidgetItem* itemRow, bool shown);
+    bool hasShownItemRows() const;
 
 private:
     std::unique_ptr<DSNodePrivate> _imp;
@@ -510,6 +528,7 @@ private Q_SLOTS:
     void onDriverChanged();
     void onNodeNameEditDialogFinished();
     void onCurveContextItemsChanged();
+    void onCurveContextItemInserted(int indexInLayer, int reason);
     void onCurveContextItemLabelChanged(const RotoItemPtr& item);
     void onShapeKeyframesChanged();
     void onPaintedFrameChanged();

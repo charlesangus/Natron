@@ -30,6 +30,8 @@
 #include <deque>
 #include <limits>
 #include <stdexcept>
+#include <unordered_map>
+#include <vector>
 
 // Qt includes
 #include <QApplication>
@@ -252,6 +254,20 @@ public:
     // Drawing
     void drawScale() const;
 
+    // A node's rows that lie in the viewport
+    struct VisibleNodeRows {
+        bool nodeRow = false;
+        std::vector<DSKnobPtr> knobRows;
+        std::vector<QTreeWidgetItem*> itemRows;
+    };
+    typedef std::unordered_map<const DSNode*, VisibleNodeRows> VisibleRowsMap;
+
+    void collectVisibleRows(VisibleRowsMap* visible) const;
+    void accumulateKeyTimes(const DSKnobPtr& dsKnob, std::map<double, bool>* times) const;
+    void accumulateSubtreeKeyTimes(const DSNode& dsNode, QTreeWidgetItem* row, std::map<double, bool>* times) const;
+    void drawSummaryKeys(QTreeWidgetItem* row, const std::map<double, bool>& times, bool hasSingleKfTimeSelected,
+                         const double* fixedTime, const QColor& selectionColor) const;
+
     void drawRows() const;
 
     void drawNodeRow(const DSNodePtr dsNode) const;
@@ -262,7 +278,7 @@ public:
 
     void drawRange(const DSNodePtr &dsNode) const;
     void drawAppendClipSegments(const DSNodePtr& dsNode, const RectD& clipRectZoomCoords, const QColor& fillColor, bool isSelected) const;
-    void drawKeyframes(const DSNodePtr &dsNode) const;
+    void drawKeyframes(const DSNodePtr& dsNode, const VisibleNodeRows& visible) const;
 
     void drawTexturedKeyframe(DopeSheetViewPrivate::KeyframeTexture textureType,
                               bool drawTime,
@@ -1076,6 +1092,8 @@ DopeSheetViewPrivate::drawRows() const
     running_in_main_thread_and_context(q_ptr);
 
     DSTreeItemNodeMap treeItemsAndDSNodes = model->getItemNodeMap();
+    VisibleRowsMap visibleRows;
+    collectVisibleRows(&visibleRows);
 
     // Perform drawing
     {
@@ -1100,23 +1118,17 @@ DopeSheetViewPrivate::drawRows() const
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
             DSNodePtr dsNode = (*it).second;
+            VisibleRowsMap::const_iterator visible = visibleRows.find(dsNode.get());
 
-            drawNodeRow(dsNode);
-
-            const DSTreeItemKnobMap& knobItems = dsNode->getItemKnobMap();
-            for (DSTreeItemKnobMap::const_iterator it2 = knobItems.begin();
-                 it2 != knobItems.end();
-                 ++it2) {
-                DSKnobPtr dsKnob = (*it2).second;
-
-                drawKnobRow(dsKnob);
-            }
-
-            QTreeWidgetItem* nodeItem = dsNode->getTreeItem();
-            for (int i = 0; i < nodeItem->childCount(); ++i) {
-                QTreeWidgetItem* child = nodeItem->child(i);
-                if (isRotoItemRow(child) && !child->isHidden()) {
-                    drawRotoItemRow(child);
+            if (visible != visibleRows.end()) {
+                if (visible->second.nodeRow) {
+                    drawNodeRow(dsNode);
+                }
+                for (std::size_t i = 0; i < visible->second.knobRows.size(); ++i) {
+                    drawKnobRow(visible->second.knobRows[i]);
+                }
+                for (std::size_t i = 0; i < visible->second.itemRows.size(); ++i) {
+                    drawRotoItemRow(visible->second.itemRows[i]);
                 }
             }
 
@@ -1133,8 +1145,8 @@ DopeSheetViewPrivate::drawRows() const
                 drawRange(dsNode);
             }
 
-            if (nodeType != eDopeSheetItemTypeGroup) {
-                drawKeyframes(dsNode);
+            if ((nodeType != eDopeSheetItemTypeGroup) && (visible != visibleRows.end())) {
+                drawKeyframes(dsNode, visible->second);
             }
         }
 
@@ -1443,13 +1455,114 @@ DopeSheetViewPrivate::drawAppendClipSegments(const DSNodePtr& dsNode,
     }
 } // DopeSheetViewPrivate::drawAppendClipSegments
 
+void
+DopeSheetViewPrivate::collectVisibleRows(VisibleRowsMap* visible) const
+{
+    QTreeWidgetItem* row = hierarchyView->itemAt(5, 0);
+
+    if (!row) {
+        for (int i = 0; i < hierarchyView->topLevelItemCount(); ++i) {
+            if (!hierarchyView->topLevelItem(i)->isHidden()) {
+                row = hierarchyView->topLevelItem(i);
+                break;
+            }
+        }
+    } else if (QTreeWidgetItem* above = hierarchyView->itemAbove(row)) {
+        row = above;
+    }
+
+    const int bottom = q_ptr->height();
+    for (; row; row = hierarchyView->itemBelow(row)) {
+        DSNodePtr dsNode = model->findParentDSNode(row);
+        if (dsNode) {
+            VisibleNodeRows& rows = (*visible)[dsNode.get()];
+            if (row == dsNode->getTreeItem()) {
+                rows.nodeRow = true;
+            } else if (isRotoItemRow(row)) {
+                rows.itemRows.push_back(row);
+            } else {
+                const DSTreeItemKnobMap& knobRows = dsNode->getItemKnobMap();
+                DSTreeItemKnobMap::const_iterator found = knobRows.find(row);
+                if (found != knobRows.end()) {
+                    rows.knobRows.push_back(found->second);
+                }
+            }
+        }
+        if (hierarchyView->visualItemRect(row).top() > bottom) {
+            break;
+        }
+    }
+}
+
+void
+DopeSheetViewPrivate::accumulateKeyTimes(const DSKnobPtr& dsKnob,
+                                         std::map<double, bool>* times) const
+{
+    const int dim = dsKnob->getDimension();
+
+    if (dsKnob->getTreeItem()->isHidden() || dsKnob->isHiddenDriverRow() || (dim == -1)) {
+        return;
+    }
+    const double offset = keyTimeOffset(dsKnob);
+    KeyFrameSet keyframes = dsKnob->getKeyFrames(dim);
+    for (KeyFrameSet::const_iterator kIt = keyframes.begin(); kIt != keyframes.end(); ++kIt) {
+        const double keyTime = kIt->getTime() + offset;
+        if ((keyTime < zoomContext.left()) || (keyTime > zoomContext.right())) {
+            continue;
+        }
+        bool& selected = (*times)[keyTime];
+        selected = selected || model->getSelectionModel()->keyframeIsSelected(dsKnob, *kIt);
+    }
+}
+
+void
+DopeSheetViewPrivate::accumulateSubtreeKeyTimes(const DSNode& dsNode,
+                                                QTreeWidgetItem* row,
+                                                std::map<double, bool>* times) const
+{
+    const DSTreeItemKnobMap& knobRows = dsNode.getItemKnobMap();
+
+    for (int i = 0; i < row->childCount(); ++i) {
+        QTreeWidgetItem* child = row->child(i);
+        DSTreeItemKnobMap::const_iterator found = knobRows.find(child);
+        if (found != knobRows.end()) {
+            accumulateKeyTimes(found->second, times);
+        }
+        accumulateSubtreeKeyTimes(dsNode, child, times);
+    }
+}
+
+void
+DopeSheetViewPrivate::drawSummaryKeys(QTreeWidgetItem* row,
+                                      const std::map<double, bool>& times,
+                                      bool hasSingleKfTimeSelected,
+                                      const double* fixedTime,
+                                      const QColor& selectionColor) const
+{
+    if (times.empty() || !hierarchyView->itemIsVisibleFromOutside(row)) {
+        return;
+    }
+    const double centerY = hierarchyView->visualItemRect(row).center().y();
+    for (std::map<double, bool>::const_iterator it = times.begin(); it != times.end(); ++it) {
+        RectD zoomKfRect = getKeyFrameBoundingRectZoomCoords(it->first, centerY);
+        DopeSheetViewPrivate::KeyframeTexture textureType = it->second
+            ? DopeSheetViewPrivate::kfTextureMasterSelected
+            : DopeSheetViewPrivate::kfTextureMaster;
+
+        drawTexturedKeyframe(textureType, hasSingleKfTimeSelected && it->second,
+                             fixedTime ? *fixedTime : it->first, selectionColor, zoomKfRect);
+    }
+}
+
 /**
  * @brief DopeSheetViewPrivate::drawKeyframes
  *
- *
+ * Draws the keys of the node's rows in visible, and the summary keys of its root, item and node
+ * rows there, each gathered from all the rows under it.
  */
 void
-DopeSheetViewPrivate::drawKeyframes(const DSNodePtr &dsNode) const
+DopeSheetViewPrivate::drawKeyframes(const DSNodePtr& dsNode,
+                                    const VisibleNodeRows& visible) const
 {
     running_in_main_thread_and_context(q_ptr);
 
@@ -1466,45 +1579,26 @@ DopeSheetViewPrivate::drawKeyframes(const DSNodePtr &dsNode) const
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-        const DSTreeItemKnobMap& knobItems = dsNode->getItemKnobMap();
         double kfTimeSelected;
         int hasSingleKfTimeSelected = model->getSelectionModel()->hasSingleKeyFrameTimeSelected(&kfTimeSelected);
-        std::map<double, bool> nodeKeytimes;
-        std::map<DSKnob *, std::map<double, bool> > knobsKeytimes;
-        // Summary keys of the curve-context items' rows
-        std::map<QTreeWidgetItem*, std::map<double, bool>> itemsKeytimes;
 
-        for (DSTreeItemKnobMap::const_iterator it = knobItems.begin();
-             it != knobItems.end();
-             ++it) {
-            DSKnobPtr dsKnob = (*it).second;
-            QTreeWidgetItem *knobTreeItem = dsKnob->getTreeItem();
-
-            // The knob is no longer animated
-            if (knobTreeItem->isHidden() || dsKnob->isHiddenDriverRow()) {
-                continue;
-            }
-
+        for (std::size_t i = 0; i < visible.knobRows.size(); ++i) {
+            const DSKnobPtr& dsKnob = visible.knobRows[i];
+            QTreeWidgetItem* knobTreeItem = dsKnob->getTreeItem();
             int dim = dsKnob->getDimension();
 
-            if (dim == -1) {
+            if (knobTreeItem->isHidden() || dsKnob->isHiddenDriverRow() || (dim == -1) || !hierarchyView->itemIsVisibleFromOutside(knobTreeItem)) {
                 continue;
             }
 
             const double offset = keyTimeOffset(dsKnob);
             KeyFrameSet keyframes = dsKnob->getKeyFrames(dim);
-            QTreeWidgetItem* itemRow = 0;
-            for (QTreeWidgetItem* parent = knobTreeItem->parent(); parent; parent = parent->parent()) {
-                if (isRotoItemRow(parent)) {
-                    itemRow = parent;
-                    break;
-                }
-            }
+            const double rowCenterYWidget = hierarchyView->visualItemRect(knobTreeItem).center().y();
 
             for (KeyFrameSet::const_iterator kIt = keyframes.begin();
                  kIt != keyframes.end();
                  ++kIt) {
-                KeyFrame kf = (*kIt);
+                const KeyFrame& kf = (*kIt);
                 double keyTime = kf.getTime() + offset;
 
                 // Clip keyframes horizontally //TODO Clip vertically too
@@ -1512,129 +1606,51 @@ DopeSheetViewPrivate::drawKeyframes(const DSNodePtr &dsNode) const
                     continue;
                 }
 
-                double rowCenterYWidget = hierarchyView->visualItemRect( dsKnob->getTreeItem() ).center().y();
                 RectD zoomKfRect = getKeyFrameBoundingRectZoomCoords(keyTime, rowCenterYWidget);
                 bool kfSelected = model->getSelectionModel()->keyframeIsSelected(dsKnob, kf);
+                DopeSheetViewPrivate::KeyframeTexture texType = kfTextureFromKeyframeType(kf.getInterpolation(),
+                                                                                          kfSelected || selectionRect.intersects(zoomKfRect));
 
-                // Draw keyframe in the knob dim row only if it's visible
-                bool drawInDimRow = hierarchyView->itemIsVisibleFromOutside(knobTreeItem);
-
-                if (drawInDimRow) {
-                    DopeSheetViewPrivate::KeyframeTexture texType = kfTextureFromKeyframeType( kf.getInterpolation(),
-                                                                                               kfSelected || selectionRect.intersects(zoomKfRect) );
-
-                    if (texType != DopeSheetViewPrivate::kfTextureNone) {
-                        drawTexturedKeyframe(texType, hasSingleKfTimeSelected && kfSelected,
-                                             keyTime, selectionColor, zoomKfRect);
-                    }
-                }
-
-                // Fill the knob times map
-                {
-                    DSKnobPtr rootDSKnob = model->mapNameItemToDSKnob( knobTreeItem->parent() );
-                    if (rootDSKnob && rootDSKnob->isMultiDimRoot()) {
-                        assert(rootDSKnob);
-                        const std::map<double, bool>& map = knobsKeytimes[rootDSKnob.get()];
-                        bool knobTimeExists = ( map.find(keyTime) != map.end() );
-
-                        if (!knobTimeExists) {
-                            knobsKeytimes[rootDSKnob.get()][keyTime] = kfSelected;
-                        } else {
-                            bool knobTimeIsSelected = knobsKeytimes[rootDSKnob.get()][keyTime];
-
-                            if (!knobTimeIsSelected && kfSelected) {
-                                knobsKeytimes[rootDSKnob.get()][keyTime] = true;
-                            }
-                        }
-                    }
-                }
-
-                if (itemRow) {
-                    bool& itemTimeSelected = itemsKeytimes[itemRow][keyTime];
-                    itemTimeSelected = itemTimeSelected || kfSelected;
-                }
-
-                // Fill the node times map
-                bool nodeTimeExists = ( nodeKeytimes.find(keyTime) != nodeKeytimes.end() );
-
-                if (!nodeTimeExists) {
-                    nodeKeytimes[keyTime] = kfSelected;
-                } else {
-                    bool nodeTimeIsSelected = nodeKeytimes[keyTime];
-
-                    if (!nodeTimeIsSelected && kfSelected) {
-                        nodeKeytimes[keyTime] = true;
-                    }
+                if (texType != DopeSheetViewPrivate::kfTextureNone) {
+                    drawTexturedKeyframe(texType, hasSingleKfTimeSelected && kfSelected,
+                                         keyTime, selectionColor, zoomKfRect);
                 }
             }
         }
 
-        // Draw master keys in knob root section
-        for (std::map<DSKnob *, std::map<double, bool> >::const_iterator it = knobsKeytimes.begin();
-             it != knobsKeytimes.end();
-             ++it) {
-            QTreeWidgetItem *knobRootItem = (*it).first->getTreeItem();
-            std::map<double, bool> knobTimes = (*it).second;
-
-            for (std::map<double, bool>::const_iterator mIt = knobTimes.begin();
-                 mIt != knobTimes.end();
-                 ++mIt) {
-                double time = (*mIt).first;
-                bool drawSelected = (*mIt).second;
-                bool drawInKnobRootRow = hierarchyView->itemIsVisibleFromOutside(knobRootItem);
-
-                if (drawInKnobRootRow) {
-                    double newCenterY = hierarchyView->visualItemRect(knobRootItem).center().y();
-                    RectD zoomKfRect = getKeyFrameBoundingRectZoomCoords(time, newCenterY);
-                    DopeSheetViewPrivate::KeyframeTexture textureType = (drawSelected)
-                                                                        ? DopeSheetViewPrivate::kfTextureMasterSelected
-                                                                        : DopeSheetViewPrivate::kfTextureMaster;
-
-                    drawTexturedKeyframe(textureType, hasSingleKfTimeSelected && drawSelected,
-                                         time, selectionColor, zoomKfRect);
-                }
-            }
-        }
-
-        // Draw master keys in curve-context item rows
-        for (std::map<QTreeWidgetItem*, std::map<double, bool>>::const_iterator it = itemsKeytimes.begin();
-             it != itemsKeytimes.end();
-             ++it) {
-            QTreeWidgetItem* itemRow = it->first;
-            if (!hierarchyView->itemIsVisibleFromOutside(itemRow)) {
+        // Master keys in knob root rows
+        for (std::size_t i = 0; i < visible.knobRows.size(); ++i) {
+            const DSKnobPtr& root = visible.knobRows[i];
+            if (!root->isMultiDimRoot()) {
                 continue;
             }
-            double newCenterY = hierarchyView->visualItemRect(itemRow).center().y();
-            for (std::map<double, bool>::const_iterator mIt = it->second.begin(); mIt != it->second.end(); ++mIt) {
-                RectD zoomKfRect = getKeyFrameBoundingRectZoomCoords(mIt->first, newCenterY);
-                DopeSheetViewPrivate::KeyframeTexture textureType = (mIt->second)
-                    ? DopeSheetViewPrivate::kfTextureMasterSelected
-                    : DopeSheetViewPrivate::kfTextureMaster;
-
-                drawTexturedKeyframe(textureType, hasSingleKfTimeSelected && mIt->second,
-                                     kfTimeSelected, selectionColor, zoomKfRect);
+            std::map<double, bool> knobTimes;
+            const DSTreeItemKnobMap& knobRows = dsNode->getItemKnobMap();
+            QTreeWidgetItem* rootItem = root->getTreeItem();
+            for (int c = 0; c < rootItem->childCount(); ++c) {
+                DSTreeItemKnobMap::const_iterator found = knobRows.find(rootItem->child(c));
+                if (found != knobRows.end()) {
+                    accumulateKeyTimes(found->second, &knobTimes);
+                }
             }
+            drawSummaryKeys(rootItem, knobTimes, hasSingleKfTimeSelected, nullptr, selectionColor);
         }
 
-        // Draw master keys in node section
-        for (std::map<double, bool>::const_iterator it = nodeKeytimes.begin();
-             it != nodeKeytimes.end();
-             ++it) {
-            double time = (*it).first;
-            bool drawSelected = (*it).second;
-            QTreeWidgetItem *nodeItem = dsNode->getTreeItem();
-            bool drawInNodeRow = hierarchyView->itemIsVisibleFromOutside(nodeItem);
+        // Master keys in curve-context item rows
+        for (std::size_t i = 0; i < visible.itemRows.size(); ++i) {
+            std::map<double, bool> itemTimes;
+            accumulateSubtreeKeyTimes(*dsNode, visible.itemRows[i], &itemTimes);
+            drawSummaryKeys(visible.itemRows[i], itemTimes, hasSingleKfTimeSelected, &kfTimeSelected, selectionColor);
+        }
 
-            if (drawInNodeRow) {
-                double newCenterY = hierarchyView->visualItemRect(nodeItem).center().y();
-                RectD zoomKfRect = getKeyFrameBoundingRectZoomCoords(time, newCenterY);
-                DopeSheetViewPrivate::KeyframeTexture textureType = (drawSelected)
-                                                                    ? DopeSheetViewPrivate::kfTextureMasterSelected
-                                                                    : DopeSheetViewPrivate::kfTextureMaster;
-
-                drawTexturedKeyframe(textureType, hasSingleKfTimeSelected && drawSelected,
-                                     time, selectionColor, zoomKfRect);
+        // Master keys in the node row
+        if (visible.nodeRow) {
+            std::map<double, bool> nodeTimes;
+            const DSTreeItemKnobMap& knobRows = dsNode->getItemKnobMap();
+            for (DSTreeItemKnobMap::const_iterator it = knobRows.begin(); it != knobRows.end(); ++it) {
+                accumulateKeyTimes(it->second, &nodeTimes);
             }
+            drawSummaryKeys(dsNode->getTreeItem(), nodeTimes, hasSingleKfTimeSelected, nullptr, selectionColor);
         }
     }
 } // DopeSheetViewPrivate::drawKeyframes

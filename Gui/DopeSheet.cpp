@@ -112,6 +112,19 @@ nodeHasAnimation(const NodeGuiPtr &nodeGui)
 NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 bool
+itemKnobHasKeys(const KnobIPtr& knob)
+{
+    for (int d = 0; d < knob->getDimension(); ++d) {
+        CurvePtr curve = knob->getCurve(ViewIdx(0), d, true);
+        if (curve && (curve->getKeyFramesCount() > 0)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
 nodeCanAnimate(const NodePtr &node)
 {
     const KnobsVec &knobs = node->getKnobs();
@@ -174,6 +187,12 @@ public:
 
     void pushUndoCommand(QUndoCommand* cmd, const UndoScope& scope);
 
+    DSNodePtr findItemKnobOwner(const KnobI* knob) const;
+    DSKnobPtr findRegisteredItemRow(const KnobIPtr& knob, int dimension);
+    void syncItemRows(const DSNodePtr& dsNode);
+    void queueUnkeyedRowRemoval(const KnobIPtr& knob);
+    void removeUnkeyedItemKnobRows();
+
     /* attributes */
     DopeSheet *q_ptr;
     DSTreeItemNodeMap treeItemNodeMap;
@@ -190,6 +209,10 @@ public:
     // walking every node's rows.
     std::unordered_map<const Bezier*, DSKnobWPtr> shapeRows;
     std::map<std::pair<const KnobI*, int>, DSKnobWPtr> itemKnobRows;
+    // Item knobs that lost their last key. Their rows go on a later turn of the event loop:
+    // whoever removed the key may still hold their row, and a key put back before then keeps it.
+    std::vector<KnobIWPtr> unkeyedItemKnobs;
+    bool unkeyedRemovalQueued;
 };
 
 DopeSheetPrivate::DopeSheetPrivate(DopeSheetEditor* editor,
@@ -205,12 +228,103 @@ DopeSheetPrivate::DopeSheetPrivate(DopeSheetEditor* editor,
     , paintedFrameRows()
     , shapeRows()
     , itemKnobRows()
+    , unkeyedItemKnobs()
+    , unkeyedRemovalQueued(false)
 {
 }
 
 DopeSheetPrivate::~DopeSheetPrivate()
 {
     delete selectionModel;
+}
+
+DSKnobPtr
+DopeSheetPrivate::findRegisteredItemRow(const KnobIPtr& knob,
+                                        int dimension)
+{
+    std::map<std::pair<const KnobI*, int>, DSKnobWPtr>::iterator found = itemKnobRows.find(std::make_pair(knob.get(), dimension));
+    if (found == itemKnobRows.end()) {
+        return DSKnobPtr();
+    }
+    DSKnobPtr row = found->second.lock();
+    // A knob freed and another allocated at its address must not reach the old row.
+    if (row && (row->getInternalKnob() == knob) && (row->getDimension() == dimension)) {
+        return row;
+    }
+    itemKnobRows.erase(found);
+
+    return DSKnobPtr();
+}
+
+DSNodePtr
+DopeSheetPrivate::findItemKnobOwner(const KnobI* knob) const
+{
+    for (DSTreeItemNodeMap::const_iterator it = treeItemNodeMap.begin(); it != treeItemNodeMap.end(); ++it) {
+        if (it->second->ownsItemKnob(knob)) {
+            return it->second;
+        }
+    }
+
+    return DSNodePtr();
+}
+
+void
+DopeSheetPrivate::syncItemRows(const DSNodePtr& dsNode)
+{
+    std::vector<QTreeWidgetItem*> addedOrMoved;
+    if (dsNode->syncItemRows(&addedOrMoved)) {
+        selectionModel->pruneExpiredKeys();
+    }
+    Q_EMIT q_ptr->itemRowsRebuilt(dsNode.get(), addedOrMoved);
+    Q_EMIT q_ptr->modelChanged();
+}
+
+void
+DopeSheetPrivate::queueUnkeyedRowRemoval(const KnobIPtr& knob)
+{
+    unkeyedItemKnobs.push_back(knob);
+    if (unkeyedRemovalQueued) {
+        return;
+    }
+    unkeyedRemovalQueued = true;
+    QMetaObject::invokeMethod(q_ptr, [this]() { removeUnkeyedItemKnobRows(); }, Qt::QueuedConnection);
+}
+
+void
+DopeSheetPrivate::removeUnkeyedItemKnobRows()
+{
+    unkeyedRemovalQueued = false;
+    std::vector<KnobIWPtr> knobs;
+    knobs.swap(unkeyedItemKnobs);
+
+    std::vector<std::pair<DSNodePtr, std::vector<QTreeWidgetItem*>>> removed;
+    for (std::size_t i = 0; i < knobs.size(); ++i) {
+        KnobIPtr knob = knobs[i].lock();
+        DSNodePtr owner = knob ? findItemKnobOwner(knob.get()) : DSNodePtr();
+        QTreeWidgetItem* itemRow = owner ? owner->removeUnkeyedItemKnobRows(knob) : nullptr;
+        if (!itemRow) {
+            continue;
+        }
+        std::size_t n = 0;
+        while ((n < removed.size()) && (removed[n].first != owner)) {
+            ++n;
+        }
+        if (n == removed.size()) {
+            removed.push_back(std::make_pair(owner, std::vector<QTreeWidgetItem*>()));
+        }
+        std::vector<QTreeWidgetItem*>& rows = removed[n].second;
+        if (std::find(rows.begin(), rows.end(), itemRow) == rows.end()) {
+            rows.push_back(itemRow);
+        }
+    }
+    if (removed.empty()) {
+        return;
+    }
+    selectionModel->pruneExpiredKeys();
+    for (std::size_t n = 0; n < removed.size(); ++n) {
+        Q_EMIT q_ptr->itemRowsRebuilt(removed[n].first.get(), removed[n].second);
+    }
+    Q_EMIT q_ptr->modelChanged();
 }
 
 void
@@ -672,14 +786,8 @@ DopeSheet::findDSKnob(const KnobIPtr& knob, int dimension) const
     if (!knob) {
         return DSKnobPtr();
     }
-    std::map<std::pair<const KnobI*, int>, DSKnobWPtr>::iterator found = _imp->itemKnobRows.find(std::make_pair(knob.get(), dimension));
-    if (found != _imp->itemKnobRows.end()) {
-        DSKnobPtr row = found->second.lock();
-        // A knob freed and another allocated at its address must not reach the old row.
-        if (row && (row->getInternalKnob() == knob) && (row->getDimension() == dimension)) {
-            return row;
-        }
-        _imp->itemKnobRows.erase(found);
+    if (DSKnobPtr row = _imp->findRegisteredItemRow(knob, dimension)) {
+        return row;
     }
     for (DSTreeItemNodeMap::const_iterator it = _imp->treeItemNodeMap.begin(); it != _imp->treeItemNodeMap.end(); ++it) {
         const DSTreeItemKnobMap& knobRows = it->second->getItemKnobMap();
@@ -1304,7 +1412,7 @@ DSNodePtr DopeSheet::createDSNode(const NodeGuiPtr &nodeGui,
     RotoCurveContextPtr curveContext = node->getCurveContext();
     if (curveContext) {
         connect(curveContext.get(), SIGNAL(itemInserted(int, int)),
-                this, SLOT(onCurveContextItemsChanged()), Qt::UniqueConnection);
+                this, SLOT(onCurveContextItemInserted(int, int)), Qt::UniqueConnection);
         connect(curveContext.get(), SIGNAL(itemRemoved(RotoItemPtr, int)),
                 this, SLOT(onCurveContextItemsChanged()), Qt::UniqueConnection);
         connect(curveContext.get(), SIGNAL(itemLabelChanged(RotoItemPtr)),
@@ -1389,14 +1497,27 @@ DopeSheet::onCurveContextItemsChanged()
 {
     DSNodePtr dsNode = findCurveContextNode(_imp->treeItemNodeMap, qobject_cast<RotoCurveContext*>(sender()));
 
+    if (dsNode) {
+        _imp->syncItemRows(dsNode);
+    }
+}
+
+void
+DopeSheet::onCurveContextItemInserted(int indexInLayer,
+                                      int /*reason*/)
+{
+    DSNodePtr dsNode = findCurveContextNode(_imp->treeItemNodeMap, qobject_cast<RotoCurveContext*>(sender()));
+
     if (!dsNode) {
         return;
     }
-    std::vector<QTreeWidgetItem*> addedOrMoved;
-    if (dsNode->syncItemRows(&addedOrMoved)) {
-        _imp->selectionModel->pruneExpiredKeys();
+    std::vector<QTreeWidgetItem*> added;
+    if (!dsNode->insertItemRow(indexInLayer, &added)) {
+        _imp->syncItemRows(dsNode);
+
+        return;
     }
-    Q_EMIT itemRowsRebuilt(dsNode.get(), addedOrMoved);
+    Q_EMIT itemRowsRebuilt(dsNode.get(), added);
     Q_EMIT modelChanged();
 }
 
@@ -1505,10 +1626,22 @@ DopeSheet::onItemKnobKeyframesChanged()
     if (!knob) {
         return;
     }
+    DSNodePtr owner = _imp->findItemKnobOwner(knob.get());
+    if (owner) {
+        if (QTreeWidgetItem* itemRow = owner->addItemKnobRows(knob)) {
+            Q_EMIT itemRowsRebuilt(owner.get(), std::vector<QTreeWidgetItem*>(1, itemRow));
+            Q_EMIT modelChanged();
+
+            return;
+        }
+    }
     // The tree reacts per row; a multi-dimension knob's root row stands for all of them.
-    DSKnobPtr dsKnob = findDSKnob(knob, (knob->getDimension() > 1) ? -1 : 0);
+    DSKnobPtr dsKnob = _imp->findRegisteredItemRow(knob, (knob->getDimension() > 1) ? -1 : 0);
     if (dsKnob) {
         Q_EMIT keyframeSetOrRemoved(dsKnob.get());
+        if (owner && !itemKnobHasKeys(knob)) {
+            _imp->queueUnkeyedRowRemoval(knob);
+        }
     }
     Q_EMIT modelChanged();
 }
@@ -2131,12 +2264,26 @@ public:
     struct ItemRow {
         std::weak_ptr<RotoItem> item;
         QTreeWidgetItem* row;
+        std::vector<const KnobI*> knobs;
+    };
+
+    // An animatable knob of a curve-context item, which has rows only while it has keys
+    struct ItemKnob {
+        KnobIWPtr knob;
+        std::weak_ptr<RotoItem> item;
+        QTreeWidgetItem* itemRow;
+        QTreeWidgetItem* topRow;
+        // Position among the item's animatable knobs, which orders the item's knob rows
+        int order;
     };
 
     /* functions */
     void initGroupNode();
-    QTreeWidgetItem* createItemRows(const RotoItemPtr& item);
+    QTreeWidgetItem* createItemRows(const RotoItemPtr& item, ItemRow* entry);
     void forgetRows(QTreeWidgetItem* row, std::unordered_set<const DSKnob*>* paintedRows);
+    void addItemKnobTopRow(ItemKnob* itemKnob, const KnobIPtr& knob);
+    void forgetItemRow(const ItemRow& entry, std::unordered_set<const DSKnob*>* paintedRows);
+    ItemKnob* findItemKnob(const KnobI* knob);
 
     /* attributes */
     DopeSheet *dopeSheetModel;
@@ -2147,6 +2294,9 @@ public:
     // The curve-context item header rows. The weak pointer tells the item a row was made for
     // from a new item allocated at that item's freed address.
     std::unordered_map<const RotoItem*, ItemRow> itemRows;
+    std::unordered_map<const KnobI*, ItemKnob> itemKnobs;
+    // How many item rows are marked animated, so the node row's state needs no walk of them
+    int shownItemRowCount;
     bool isSelected;
 };
 
@@ -2157,33 +2307,42 @@ DSNodePrivate::DSNodePrivate()
     , nameItem(0)
     , itemKnobMap()
     , itemRows()
+    , itemKnobs()
+    , shownItemRowCount(0)
     , isSelected(false)
 {}
 
 namespace {
 // One row for a single-dimension knob, else a root row with one row per dimension.
-// A KnobGui-backed row when knobGui is set, else an item knob row. Returns the knob's top row.
+// A KnobGui-backed row when knobGui is set, else an item knob row. Returns the knob's top row,
+// appended to parent's children or inserted at insertAt.
 DSKnob*
 addKnobRows(DSTreeItemKnobMap* map,
             QTreeWidgetItem* parent,
             const KnobIPtr& knob,
             const KnobGuiPtr& knobGui,
             const RotoItemPtr& item,
-            std::vector<DSKnobPtr>* created = nullptr)
+            std::vector<DSKnobPtr>* created = nullptr,
+            int insertAt = -1)
 {
     QString label = QString::fromUtf8(knob->getLabel().c_str());
+    // An inserted subtree is built before it enters the tree, so the view lays it out once.
+    QTreeWidgetItem* const topParent = (insertAt < 0) ? parent : nullptr;
 
     if (knob->getDimension() <= 1) {
-        QTreeWidgetItem* nameItem = createKnobNameItem(label, eDopeSheetItemTypeKnobDim, 0, parent);
+        QTreeWidgetItem* nameItem = createKnobNameItem(label, eDopeSheetItemTypeKnobDim, 0, topParent);
         DSKnobPtr dsKnob = knobGui ? std::make_shared<DSKnob>(0, nameItem, knobGui) : std::make_shared<DSKnob>(0, nameItem, knob, item);
         map->insert(std::make_pair(nameItem, dsKnob));
         if (created) {
             created->push_back(dsKnob);
         }
+        if (!topParent) {
+            parent->insertChild(insertAt, nameItem);
+        }
 
         return dsKnob.get();
     }
-    QTreeWidgetItem* multiDimRootItem = createKnobNameItem(label, eDopeSheetItemTypeKnobRoot, -1, parent);
+    QTreeWidgetItem* multiDimRootItem = createKnobNameItem(label, eDopeSheetItemTypeKnobRoot, -1, topParent);
     DSKnobPtr rootDSKnob = knobGui ? std::make_shared<DSKnob>(-1, multiDimRootItem, knobGui) : std::make_shared<DSKnob>(-1, multiDimRootItem, knob, item);
     map->insert(std::make_pair(multiDimRootItem, rootDSKnob));
     if (created) {
@@ -2200,6 +2359,9 @@ addKnobRows(DSTreeItemKnobMap* map,
         if (created) {
             created->push_back(dimDSKnob);
         }
+    }
+    if (!topParent) {
+        parent->insertChild(insertAt, multiDimRootItem);
     }
 
     return rootDSKnob.get();
@@ -2423,7 +2585,8 @@ DSNode::canContainOtherNodeContexts() const
 }
 
 QTreeWidgetItem*
-DSNodePrivate::createItemRows(const RotoItemPtr& item)
+DSNodePrivate::createItemRows(const RotoItemPtr& item,
+                              ItemRow* entry)
 {
     QTreeWidgetItem* itemRow = createKnobNameItem(QString::fromUtf8(item->getLabel().c_str()),
                                                   eDopeSheetItemTypeRotoItem,
@@ -2457,16 +2620,24 @@ DSNodePrivate::createItemRows(const RotoItemPtr& item)
         }
     }
 
-    const std::list<KnobIPtr>& itemKnobs = item->getKnobs();
-    for (std::list<KnobIPtr>::const_iterator itK = itemKnobs.begin(); itK != itemKnobs.end(); ++itK) {
+    // Rows only for the knobs that have keys: the others would be hidden, and building them
+    // for every item makes each new item cost as much as all its knobs.
+    const std::list<KnobIPtr>& itemKnobList = item->getKnobs();
+    int order = 0;
+    for (std::list<KnobIPtr>::const_iterator itK = itemKnobList.begin(); itK != itemKnobList.end(); ++itK) {
         const KnobIPtr& knob = *itK;
         if (!knob->canAnimate() || !knob->isAnimationEnabled()) {
             continue;
         }
-        std::vector<DSKnobPtr> created;
-        addKnobRows(&itemKnobMap, itemRow, knob, KnobGuiPtr(), item, &created);
-        for (std::size_t i = 0; i < created.size(); ++i) {
-            dopeSheetModel->registerItemRow(created[i]);
+        ItemKnob& itemKnob = itemKnobs[knob.get()];
+        itemKnob.knob = knob;
+        itemKnob.item = item;
+        itemKnob.itemRow = itemRow;
+        itemKnob.topRow = nullptr;
+        itemKnob.order = order++;
+        entry->knobs.push_back(knob.get());
+        if (itemKnobHasKeys(knob)) {
+            addItemKnobTopRow(&itemKnob, knob);
         }
 
         KnobSignalSlotHandlerPtr handler = knob->getSignalSlotHandler();
@@ -2482,9 +2653,67 @@ DSNodePrivate::createItemRows(const RotoItemPtr& item)
             QObject::connect(handler.get(), knobSignals[i], dopeSheetModel, SLOT(onItemKnobKeyframesChanged()), Qt::UniqueConnection);
         }
     }
+    entry->item = item;
+    entry->row = itemRow;
 
     return itemRow;
 } // DSNodePrivate::createItemRows
+
+void
+DSNodePrivate::addItemKnobTopRow(ItemKnob* itemKnob,
+                                 const KnobIPtr& knob)
+{
+    QTreeWidgetItem* itemRow = itemKnob->itemRow;
+    int insertAt = 0;
+    for (; insertAt < itemRow->childCount(); ++insertAt) {
+        DSTreeItemKnobMap::const_iterator found = itemKnobMap.find(itemRow->child(insertAt));
+        if ((found == itemKnobMap.end()) || found->second->isPaintedFrame() || found->second->getBezier()) {
+            continue;
+        }
+        KnobIPtr rowKnob = found->second->getInternalKnob();
+        if (!rowKnob) {
+            continue;
+        }
+        std::unordered_map<const KnobI*, ItemKnob>::const_iterator other = itemKnobs.find(rowKnob.get());
+        if ((other != itemKnobs.end()) && (other->second.order > itemKnob->order)) {
+            break;
+        }
+    }
+
+    std::vector<DSKnobPtr> created;
+    DSKnob* top = addKnobRows(&itemKnobMap, itemRow, knob, KnobGuiPtr(), itemKnob->item.lock(), &created, insertAt);
+    for (std::size_t i = 0; i < created.size(); ++i) {
+        dopeSheetModel->registerItemRow(created[i]);
+    }
+    itemKnob->topRow = top->getTreeItem();
+}
+
+DSNodePrivate::ItemKnob*
+DSNodePrivate::findItemKnob(const KnobI* knob)
+{
+    std::unordered_map<const KnobI*, ItemKnob>::iterator found = itemKnobs.find(knob);
+    if ((found == itemKnobs.end()) || (found->second.knob.lock().get() != knob)) {
+        return nullptr;
+    }
+
+    return &found->second;
+}
+
+void
+DSNodePrivate::forgetItemRow(const ItemRow& entry,
+                             std::unordered_set<const DSKnob*>* paintedRows)
+{
+    forgetRows(entry.row, paintedRows);
+    for (std::size_t i = 0; i < entry.knobs.size(); ++i) {
+        std::unordered_map<const KnobI*, ItemKnob>::iterator found = itemKnobs.find(entry.knobs[i]);
+        if ((found != itemKnobs.end()) && (found->second.itemRow == entry.row)) {
+            itemKnobs.erase(found);
+        }
+    }
+    if (entry.row->data(0, QT_ROLE_CONTEXT_IS_ANIMATED).toBool()) {
+        --shownItemRowCount;
+    }
+}
 
 void
 DSNodePrivate::forgetRows(QTreeWidgetItem* row,
@@ -2514,6 +2743,17 @@ expandBranches(QTreeWidgetItem* item)
     for (int i = 0; i < item->childCount(); ++i) {
         expandBranches(item->child(i));
     }
+}
+} // anon namespace
+
+namespace {
+QTreeWidgetItem*
+rowOfItem(const std::unordered_map<const RotoItem*, DSNodePrivate::ItemRow>& itemRows,
+          const RotoItemPtr& item)
+{
+    std::unordered_map<const RotoItem*, DSNodePrivate::ItemRow>::const_iterator found = itemRows.find(item.get());
+
+    return ((found != itemRows.end()) && (found->second.item.lock() == item)) ? found->second.row : nullptr;
 }
 } // anon namespace
 
@@ -2552,7 +2792,7 @@ DSNode::syncItemRows(std::vector<QTreeWidgetItem*>* addedOrMoved)
             ++it;
             continue;
         }
-        _imp->forgetRows(it->second.row, &oldPaintedRows);
+        _imp->forgetItemRow(it->second, &oldPaintedRows);
         delete it->second.row;
         it = _imp->itemRows.erase(it);
         removed = true;
@@ -2580,10 +2820,8 @@ DSNode::syncItemRows(std::vector<QTreeWidgetItem*>* addedOrMoved)
             survivors.push_back(rows.size());
             rows.push_back(_imp->itemRows[item.get()].row);
         } else {
-            QTreeWidgetItem* row = _imp->createItemRows(item);
-            DSNodePrivate::ItemRow entry = { item, row };
-            _imp->itemRows[item.get()] = entry;
-            rows.push_back(row);
+            DSNodePrivate::ItemRow& entry = _imp->itemRows[item.get()];
+            rows.push_back(_imp->createItemRows(item, &entry));
         }
     }
 
@@ -2619,6 +2857,9 @@ DSNode::syncItemRows(std::vector<QTreeWidgetItem*>* addedOrMoved)
     // Taking a selected row out would clear the keyframe selection the hierarchy view derives
     // from the row selection; the row's selection is put back once it is reinserted.
     QSignalBlocker blockSelection((tree && (nSurvivors > tails.size())) ? tree->selectionModel() : nullptr);
+    // Each expansion would otherwise make the dope sheet view lay out and redraw; the hierarchy
+    // view announces the rows once it has checked their visibility.
+    QSignalBlocker blockExpansion(tree);
     std::unordered_map<QTreeWidgetItem*, std::vector<RowViewState>> movedStates;
     std::unordered_set<QTreeWidgetItem*> survivorRows;
     for (std::size_t k = 0; k < nSurvivors; ++k) {
@@ -2663,6 +2904,73 @@ DSNode::syncItemRows(std::vector<QTreeWidgetItem*>* addedOrMoved)
     return removed;
 } // DSNode::syncItemRows
 
+bool
+DSNode::insertItemRow(int indexInLayer,
+                      std::vector<QTreeWidgetItem*>* added)
+{
+    NodePtr node = getInternalNode();
+    RotoCurveContextPtr context = node ? node->getCurveContext() : RotoCurveContextPtr();
+
+    if (!context || context->layersOwnTransforms()) {
+        return false;
+    }
+    const std::list<RotoLayerPtr>& layers = context->getLayers();
+    if ((layers.size() != 1) || !layers.front()) {
+        return false;
+    }
+    const RotoLayerPtr& base = layers.front();
+    const std::list<RotoItemPtr>& items = base->getItems();
+    if ((indexInLayer < 0) || (indexInLayer >= (int)items.size()) || (_imp->itemRows.size() + 1 != items.size())) {
+        return false;
+    }
+    std::list<RotoItemPtr>::const_iterator at = items.begin();
+    std::advance(at, indexInLayer);
+    const RotoItemPtr item = *at;
+    if (!item || (item != context->getLastInsertedItem()) || (item->getParentLayer() != base) || !std::dynamic_pointer_cast<RotoDrawableItem>(item) || _imp->itemRows.count(item.get())) {
+        return false;
+    }
+
+    // Render order is the layer's order reversed, so the item's row goes after the row of the
+    // next item in the layer, or else before the row of the previous one.
+    QTreeWidgetItem* neighbour = nullptr;
+    bool after = true;
+    std::list<RotoItemPtr>::const_iterator below = at;
+    ++below;
+    if (below != items.end()) {
+        neighbour = rowOfItem(_imp->itemRows, *below);
+    } else if (at != items.begin()) {
+        std::list<RotoItemPtr>::const_iterator above = at;
+        --above;
+        neighbour = rowOfItem(_imp->itemRows, *above);
+        after = false;
+    }
+    int insertAt = 0;
+    if (neighbour) {
+        const int neighbourIndex = _imp->nameItem->indexOfChild(neighbour);
+        if (neighbourIndex < 0) {
+            return false;
+        }
+        insertAt = neighbourIndex + (after ? 1 : 0);
+    } else if (!_imp->itemRows.empty()) {
+        return false;
+    } else {
+        insertAt = _imp->nameItem->childCount();
+    }
+
+    DSNodePrivate::ItemRow& entry = _imp->itemRows[item.get()];
+    QTreeWidgetItem* row = _imp->createItemRows(item, &entry);
+    {
+        QSignalBlocker blockExpansion(_imp->nameItem->treeWidget());
+        _imp->nameItem->insertChild(insertAt, row);
+        expandBranches(row);
+    }
+    if (added) {
+        added->push_back(row);
+    }
+
+    return true;
+} // DSNode::insertItemRow
+
 void
 DSNode::setItemRowLabel(const RotoItemPtr& item)
 {
@@ -2671,6 +2979,69 @@ DSNode::setItemRowLabel(const RotoItemPtr& item)
     if ((found != _imp->itemRows.end()) && (found->second.item.lock() == item)) {
         found->second.row->setText(0, QString::fromUtf8(item->getLabel().c_str()));
     }
+}
+
+bool
+DSNode::ownsItemKnob(const KnobI* knob) const
+{
+    return _imp->findItemKnob(knob) != nullptr;
+}
+
+QTreeWidgetItem*
+DSNode::addItemKnobRows(const KnobIPtr& knob)
+{
+    DSNodePrivate::ItemKnob* itemKnob = _imp->findItemKnob(knob.get());
+
+    if (!itemKnob || itemKnob->topRow || !itemKnobHasKeys(knob)) {
+        return nullptr;
+    }
+    QTreeWidgetItem* itemRow = itemKnob->itemRow;
+    const bool hadRows = itemRow->childCount() > 0;
+    QTreeWidget* tree = _imp->nameItem->treeWidget();
+    {
+        QSignalBlocker blockExpansion(tree);
+        _imp->addItemKnobTopRow(itemKnob, knob);
+        expandBranches(itemKnob->topRow);
+        // A row without children cannot have been collapsed by the user; new item rows open.
+        if (!hadRows) {
+            itemRow->setExpanded(true);
+        }
+    }
+
+    return itemRow;
+}
+
+QTreeWidgetItem*
+DSNode::removeUnkeyedItemKnobRows(const KnobIPtr& knob)
+{
+    DSNodePrivate::ItemKnob* itemKnob = _imp->findItemKnob(knob.get());
+
+    if (!itemKnob || !itemKnob->topRow || itemKnobHasKeys(knob)) {
+        return nullptr;
+    }
+    std::unordered_set<const DSKnob*> paintedRows;
+    _imp->forgetRows(itemKnob->topRow, &paintedRows);
+    delete itemKnob->topRow;
+    itemKnob->topRow = nullptr;
+
+    return itemKnob->itemRow;
+}
+
+void
+DSNode::setItemRowShown(QTreeWidgetItem* itemRow,
+                        bool shown)
+{
+    if (itemRow->data(0, QT_ROLE_CONTEXT_IS_ANIMATED).toBool() == shown) {
+        return;
+    }
+    itemRow->setData(0, QT_ROLE_CONTEXT_IS_ANIMATED, shown);
+    _imp->shownItemRowCount += shown ? 1 : -1;
+}
+
+bool
+DSNode::hasShownItemRows() const
+{
+    return _imp->shownItemRowCount > 0;
 }
 
 bool

@@ -1,12 +1,17 @@
-"""Adding many Roto shapes keeps the dope sheet's item rows right and the cost per add flat.
+"""Adding many Roto shapes keeps the dope sheet's item rows right and its cost per add flat.
 
 Creates a Roto node with its settings panel open and the dope sheet in front, then adds 200
 Beziers keyed at frames 1 and 10, timing each add including the event-loop turn that lets the dope
 sheet react. It checks every shape has an item row with a Shape child, in render order (the
 reverse of the layer's order) with the right labels, deletes 50 shapes, renames one and raises
-one, checking the rows after each step. The mean add time of the last 20 shapes must be at most
-twice that of the first 20, so a rebuild of every row on every add fails the check on any host.
-Saves a screenshot of the dope sheet.
+one, checking the rows after each step, and saves screenshots of the dope sheet.
+
+It then deletes that node and adds 200 shapes to a fresh Roto node with the node graph's tab in
+front of the dope sheet's, which times the same adds while the dope sheet is not shown. The dope
+sheet's share of an add is the front time less the hidden time, averaged per 20-add window. The
+share of the last 20 adds must be at most twice that of the first 20, or under 5 ms, so a dope
+sheet that redoes work for every row on every add fails on any host, while the roto engine's own
+cost of an add, which grows with the shape count, does not count against it.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup). The
 adds are slow while each one rebuilds every row, so the default 300 s timeout is too short:
@@ -28,6 +33,7 @@ SHAPE_COUNT = 200
 DELETE_COUNT = 50
 EDGE_WINDOW = 20
 MAX_SCALING = 2.0
+SMALL_SHARE_S = 0.005
 KEY_TIMES = (1.0, 10.0)
 
 try:
@@ -146,6 +152,30 @@ try:
     def mean(values):
         return sum(values) / len(values)
 
+    def add_shapes(ctx, what):
+        """SHAPE_COUNT timed adds; returns the shapes and the time of each add in seconds."""
+        shapes = []
+        times = []
+        for n in range(SHAPE_COUNT):
+            bez, dt = add_shape(ctx, n)
+            gt.require(bez is not None, "%s: created Bezier %d" % (what, n))
+            shapes.append(bez)
+            times.append(dt)
+            if n % 20 == 19:
+                report("NOTE %s: %d shapes added, last 20 adds averaged %.1f ms" % (
+                    what, n + 1, 1000.0 * mean(times[-20:])))
+                yield ("sleep", 1)
+        return shapes, times
+
+    def open_panel(node, what):
+        app.selectNode(node, True)
+        QMetaObject.invokeMethod(root_graph(), "showSelectedNodeSettingsPanel")
+        ok = yield ("until", gt.any_panel_open, 10.0)
+        check(ok, "%s: the Roto settings panel opened" % what)
+
+    def series(times):
+        return ",".join("%.2f" % (1000.0 * t) for t in times)
+
     def steps():
         ok = yield ("until", lambda: root_graph() is not None, STARTUP_TIMEOUT_S)
         gt.require(ok, "node graph widget is up")
@@ -167,10 +197,7 @@ try:
         gt.require(layer is not None, "Roto has a base layer")
         label = roto.getLabel()
 
-        app.selectNode(roto, True)
-        QMetaObject.invokeMethod(root_graph(), "showSelectedNodeSettingsPanel")
-        ok = yield ("until", gt.any_panel_open, 10.0)
-        check(ok, "the Roto settings panel opened")
+        yield from open_panel(roto, "front pass")
         editors = gt.widgets_of("DopeSheetView")
         gt.require(editors, "found the dope sheet")
         gt.require(make_tab_current(editors[0], "dope"), "brought the dope sheet's tab to the front")
@@ -179,16 +206,8 @@ try:
         gt.require(ok, "the dope sheet shows the Roto node")
 
         gt.section("add")
-        shapes = []
-        times = []
-        for n in range(SHAPE_COUNT):
-            bez, dt = add_shape(ctx, n)
-            gt.require(bez is not None, "created Bezier %d" % n)
-            shapes.append(bez)
-            times.append(dt)
-            if n % 20 == 19:
-                report("NOTE %d shapes added, last 20 adds averaged %.1f ms" % (n + 1, 1000.0 * mean(times[-20:])))
-                yield ("sleep", 1)
+        shapes, front_times = yield from add_shapes(ctx, "front pass")
+        report("NOTE front pass add times (ms): " + series(front_times))
         yield ("sleep", SETTLE_MS)
         ok = yield ("until", lambda: rows_match(label, layer), 30.0)
         check(ok, "the dope sheet shows all %d shapes" % SHAPE_COUNT)
@@ -233,14 +252,36 @@ try:
         check(bool(rows) and rows[0][0] == raised.getLabel(), "the raised shape's row is first in render order")
         gt.shot("m508-dope-sheet-after-edits.png")
 
+        gt.section("hidden pass")
+        roto.destroy()
+        QApplication.processEvents()
+        gt.close_all_panels()
+        yield ("sleep", SETTLE_MS)
+        editors = gt.widgets_of("DopeSheetView")
+        gt.require(editors, "found the dope sheet again")
+        gt.require(make_tab_current(editors[0], "graph"), "brought the node graph's tab to the front")
+        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: root_graph() is not None, 10.0)
+        gt.require(ok, "the node graph is visible")
+        check(not any(w.isVisible() for w in gt.widgets_of("DopeSheetView")), "the dope sheet is hidden")
+        hidden_roto = app.createNode("Roto")
+        gt.require(hidden_roto is not None, "created the second Roto", gt.plugin_problem("Roto"))
+        hidden_ctx = hidden_roto.getRotoContext()
+        gt.require(hidden_ctx is not None, "the second Roto has a roto context")
+        yield from open_panel(hidden_roto, "hidden pass")
+        hidden_shapes, hidden_times = yield from add_shapes(hidden_ctx, "hidden pass")
+        report("NOTE hidden pass add times (ms): " + series(hidden_times))
+        check(len(hidden_shapes) == SHAPE_COUNT, "hidden pass: added %d shapes" % SHAPE_COUNT)
+
         gt.section("scaling")
-        first = mean(times[:EDGE_WINDOW])
-        last = mean(times[-EDGE_WINDOW:])
-        report("NOTE mean add time: first %d shapes %.2f ms, last %d shapes %.2f ms, ratio %.2f" % (
-            EDGE_WINDOW, 1000.0 * first, EDGE_WINDOW, 1000.0 * last, last / first if first > 0 else float("inf")))
-        check(last <= MAX_SCALING * first,
-              "the last %d adds average at most %gx the first %d (%.2f ms vs %.2f ms)" % (
-                  EDGE_WINDOW, MAX_SCALING, EDGE_WINDOW, 1000.0 * last, 1000.0 * first))
+        first_share = mean(front_times[:EDGE_WINDOW]) - mean(hidden_times[:EDGE_WINDOW])
+        last_share = mean(front_times[-EDGE_WINDOW:]) - mean(hidden_times[-EDGE_WINDOW:])
+        report("NOTE dope sheet share of an add: first %d adds %.2f ms, last %d adds %.2f ms" % (
+            EDGE_WINDOW, 1000.0 * first_share, EDGE_WINDOW, 1000.0 * last_share))
+        check(last_share <= MAX_SCALING * first_share or last_share < SMALL_SHARE_S,
+              "the dope sheet's share of the last %d adds is at most %gx that of the first %d, or under %g ms "
+              "(%.2f ms vs %.2f ms)" % (EDGE_WINDOW, MAX_SCALING, EDGE_WINDOW, 1000.0 * SMALL_SHARE_S,
+                                        1000.0 * last_share, 1000.0 * first_share))
 
         faulthandler.cancel_dump_traceback_later()
 

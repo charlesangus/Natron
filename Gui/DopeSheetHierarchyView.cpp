@@ -292,7 +292,8 @@ public:
     void checkRowKnobsVisibleState(DSNode* dsNode, QTreeWidgetItem* row);
     void checkNodeVisibleState(DSNode *dsNode);
     void checkKnobVisibleState(DSKnob *dsKnob);
-    bool checkItemRowsVisibleState(DSNode* dsNode);
+    void checkItemRowsVisibleState(DSNode* dsNode);
+    void checkItemRowVisibleState(DSNode* dsNode, QTreeWidgetItem* itemRow);
 
     // item related
     QRect getBranchRect(QTreeWidgetItem *item) const;
@@ -359,6 +360,7 @@ HierarchyViewPrivate::checkKnobsVisibleState(DSNode *dsNode)
             child->setExpanded(true);
         }
     }
+    checkItemRowsVisibleState(dsNode);
 }
 
 /**
@@ -379,35 +381,35 @@ HierarchyViewPrivate::checkRowKnobsVisibleState(DSNode* dsNode, QTreeWidgetItem*
 }
 
 /**
- * @brief Shows a curve-context item's row while any row under it is shown. Returns
- * whether any item row is shown.
+ * @brief Shows a curve-context item's row while any row under it is shown.
  */
-bool
+void
+HierarchyViewPrivate::checkItemRowVisibleState(DSNode* dsNode, QTreeWidgetItem* itemRow)
+{
+    bool showItem = false;
+    for (int j = 0; j < itemRow->childCount(); ++j) {
+        if (!itemRow->child(j)->isHidden()) {
+            showItem = true;
+            break;
+        }
+    }
+    if (itemRow->isHidden() == showItem) {
+        itemRow->setHidden(!showItem);
+    }
+    dsNode->setItemRowShown(itemRow, showItem);
+}
+
+void
 HierarchyViewPrivate::checkItemRowsVisibleState(DSNode* dsNode)
 {
-    bool anyShown = false;
     QTreeWidgetItem* nodeItem = dsNode->getTreeItem();
 
     for (int i = 0; i < nodeItem->childCount(); ++i) {
         QTreeWidgetItem* itemRow = nodeItem->child(i);
-        if (itemRow->data(0, QT_ROLE_CONTEXT_TYPE).toInt() != eDopeSheetItemTypeRotoItem) {
-            continue;
+        if (itemRow->data(0, QT_ROLE_CONTEXT_TYPE).toInt() == eDopeSheetItemTypeRotoItem) {
+            checkItemRowVisibleState(dsNode, itemRow);
         }
-        bool showItem = false;
-        for (int j = 0; j < itemRow->childCount(); ++j) {
-            if (!itemRow->child(j)->isHidden()) {
-                showItem = true;
-                break;
-            }
-        }
-        if (itemRow->isHidden() == showItem) {
-            itemRow->setHidden(!showItem);
-        }
-        itemRow->setData(0, QT_ROLE_CONTEXT_IS_ANIMATED, showItem);
-        anyShown = anyShown || showItem;
     }
-
-    return anyShown;
 }
 
 /**
@@ -421,9 +423,8 @@ HierarchyViewPrivate::checkNodeVisibleState(DSNode *dsNode)
     QTreeWidgetItem *nodeItem = dsNode->getTreeItem();
     bool showNode;
 
-    bool itemShown = checkItemRowsVisibleState(dsNode);
     if (nodeType == eDopeSheetItemTypeCommon) {
-        showNode = itemShown || nodeHasAnimation(nodeGui);
+        showNode = dsNode->hasShownItemRows() || nodeHasAnimation(nodeGui);
     } else {
         showNode = true;
     }
@@ -434,7 +435,9 @@ HierarchyViewPrivate::checkNodeVisibleState(DSNode *dsNode)
 
     nodeItem->setData(0, QT_ROLE_CONTEXT_IS_ANIMATED, showNode);
 
-    nodeItem->setHidden(!showNode);
+    if (nodeItem->isHidden() == showNode) {
+        nodeItem->setHidden(!showNode);
+    }
 }
 
 /**
@@ -450,7 +453,9 @@ HierarchyViewPrivate::checkKnobVisibleState(DSKnob *dsKnob)
         for (int i = 0; i < dsKnob->getDimensionCount(); ++i) {
             bool curveIsAnimated = !dsKnob->getKeyFrames(i).empty();
             QTreeWidgetItem *dimItem = dsKnob->findDimTreeItem(i);
-            dimItem->setHidden(!curveIsAnimated);
+            if (dimItem->isHidden() == curveIsAnimated) {
+                dimItem->setHidden(!curveIsAnimated);
+            }
             dimItem->setData(0, QT_ROLE_CONTEXT_IS_ANIMATED, curveIsAnimated);
 
             if (curveIsAnimated) {
@@ -466,13 +471,17 @@ HierarchyViewPrivate::checkKnobVisibleState(DSKnob *dsKnob)
     const std::list<DSKnob*>& driverRows = dsKnob->getDriverRows();
     for (std::list<DSKnob*>::const_iterator it = driverRows.begin(); it != driverRows.end(); ++it) {
         const bool shown = (*it)->getDriverCurve()->isShown();
-        (*it)->getTreeItem()->setHidden(!shown);
+        if ((*it)->getTreeItem()->isHidden() == shown) {
+            (*it)->getTreeItem()->setHidden(!shown);
+        }
         (*it)->getTreeItem()->setData(0, QT_ROLE_CONTEXT_IS_ANIMATED, shown);
         showContext = showContext || shown;
     }
 
     QTreeWidgetItem *treeItem = dsKnob->getTreeItem();
-    treeItem->setHidden(!showContext);
+    if (treeItem->isHidden() == showContext) {
+        treeItem->setHidden(!showContext);
+    }
     treeItem->setData(0, QT_ROLE_CONTEXT_IS_ANIMATED, showContext);
 }
 
@@ -1058,8 +1067,16 @@ HierarchyView::onKeyframeSetOrRemoved(DSKnob *dsKnob)
 {
     _imp->checkKnobVisibleState(dsKnob);
 
-    // Check the node item
     DSNodePtr parentNode = _imp->dopeSheetModel->findParentDSNode( dsKnob->getTreeItem() );
+    if (!parentNode) {
+        return;
+    }
+    for (QTreeWidgetItem* row = dsKnob->getTreeItem()->parent(); row && (row != parentNode->getTreeItem()); row = row->parent()) {
+        if (row->data(0, QT_ROLE_CONTEXT_TYPE).toInt() == eDopeSheetItemTypeRotoItem) {
+            _imp->checkItemRowVisibleState(parentNode.get(), row);
+            break;
+        }
+    }
     _imp->checkNodeVisibleState( parentNode.get() );
 }
 
@@ -1068,8 +1085,16 @@ HierarchyView::onItemRowsRebuilt(DSNode* dsNode, const std::vector<QTreeWidgetIt
 {
     for (std::size_t i = 0; i < addedOrMoved.size(); ++i) {
         _imp->checkRowKnobsVisibleState(dsNode, addedOrMoved[i]);
+        if (addedOrMoved[i]->data(0, QT_ROLE_CONTEXT_TYPE).toInt() == eDopeSheetItemTypeRotoItem) {
+            _imp->checkItemRowVisibleState(dsNode, addedOrMoved[i]);
+        }
     }
     _imp->checkNodeVisibleState(dsNode);
+    // The model expanded the new rows with this view's signals blocked; one announcement makes
+    // the dope sheet view lay out its ranges and redraw once they have their final visibility.
+    if (!addedOrMoved.empty()) {
+        Q_EMIT itemExpanded(addedOrMoved.front());
+    }
 }
 
 void

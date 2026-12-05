@@ -303,7 +303,9 @@ SparseTileField::setActiveTiles(std::vector<SparseTileCoord> coords)
 {
     SparseTileTopology next;
     next.assign(std::move(coords));
-    std::vector<SparseTileCoord> velocityCoords = velocityCoordsOf(next);
+    std::vector<SparseTileCoord> velocityCore;
+    std::vector<SparseTileCoord> velocityFace;
+    velocityCoordsOf(next, velocityCore, velocityFace);
 
     SparseTileTopology before = std::move(_topology);
     _topology = std::move(next);
@@ -315,7 +317,7 @@ SparseTileField::setActiveTiles(std::vector<SparseTileCoord> coords)
     for (VectorField& f : _vectors) {
         remapSlots(f.data, _previousSlots, 3, f.background.data());
     }
-    assignVelocityTopology(std::move(velocityCoords));
+    assignVelocityTopology(std::move(velocityCore), std::move(velocityFace));
 }
 
 void
@@ -346,13 +348,17 @@ SparseTileField::clearTiles()
     setActiveTiles({});
 }
 
-std::vector<SparseTileCoord>
-SparseTileField::velocityCoordsOf(const SparseTileTopology& scalar) const
+void
+SparseTileField::velocityCoordsOf(const SparseTileTopology& scalar,
+                                  std::vector<SparseTileCoord>& core,
+                                  std::vector<SparseTileCoord>& face) const
 {
     // In velocity tile units, scalar tile t spans [t / s, (t + 1) / s). The tolerance keeps
-    // tiles that only touch a face out of the set when the ratio rounds.
+    // tiles that only touch a face out of the set when the ratio rounds. faceTile is the tile of
+    // the voxel just past the last overlapping one, which holds that voxel's upper face; its
+    // tolerance must stay below a voxel at 2^31 voxels.
     const double s = _velocityScale;
-    const auto range = [s](std::int32_t t, std::int32_t& lo, std::int32_t& hi) {
+    const auto range = [s](std::int32_t t, std::int32_t& lo, std::int32_t& hi, std::int64_t& faceTile) {
         const double a = t / s;
         const double b = (t + 1.) / s;
         const double tol = 1e-9 * std::max(1., std::max(std::fabs(a), std::fabs(b)));
@@ -364,35 +370,71 @@ SparseTileField::velocityCoordsOf(const SparseTileTopology& scalar) const
         }
         lo = static_cast<std::int32_t>(l);
         hi = static_cast<std::int32_t>(h);
+        const double voxels = b * kSparseTileDim;
+        const double faceVoxel = std::ceil(voxels - 1e-12 * std::max(1., std::fabs(voxels)));
+        faceTile = static_cast<std::int64_t>(std::max(h, std::floor(faceVoxel / kSparseTileDim)));
     };
 
-    std::vector<SparseTileCoord> coords;
-    coords.reserve(scalar.tileCount());
+    core.clear();
+    face.clear();
+    core.reserve(scalar.tileCount());
     for (const SparseTileCoord& c : scalar.coords()) {
-        std::int32_t x0, x1, y0, y1, z0, z1;
-        range(c.x, x0, x1);
-        range(c.y, y0, y1);
-        range(c.z, z0, z1);
-        for (std::int32_t x = x0; x <= x1; ++x) {
-            for (std::int32_t y = y0; y <= y1; ++y) {
-                for (std::int32_t z = z0; z <= z1; ++z) {
-                    coords.push_back({ x, y, z });
+        std::int32_t lo[3], hi[3];
+        std::int64_t faceTile[3];
+        range(c.x, lo[0], hi[0], faceTile[0]);
+        range(c.y, lo[1], hi[1], faceTile[1]);
+        range(c.z, lo[2], hi[2], faceTile[2]);
+        for (std::int32_t x = lo[0]; x <= hi[0]; ++x) {
+            for (std::int32_t y = lo[1]; y <= hi[1]; ++y) {
+                for (std::int32_t z = lo[2]; z <= hi[2]; ++z) {
+                    core.push_back({ x, y, z });
+                }
+            }
+        }
+        for (int axis = 0; axis < 3; ++axis) {
+            if (faceTile[axis] <= hi[axis] || faceTile[axis] > kSparseTileCoordMax) {
+                continue;
+            }
+            std::int32_t from[3] = { lo[0], lo[1], lo[2] };
+            std::int32_t to[3] = { hi[0], hi[1], hi[2] };
+            from[axis] = to[axis] = static_cast<std::int32_t>(faceTile[axis]);
+            for (std::int32_t x = from[0]; x <= to[0]; ++x) {
+                for (std::int32_t y = from[1]; y <= to[1]; ++y) {
+                    for (std::int32_t z = from[2]; z <= to[2]; ++z) {
+                        face.push_back({ x, y, z });
+                    }
                 }
             }
         }
     }
-
-    return coords;
 }
 
 void
-SparseTileField::assignVelocityTopology(std::vector<SparseTileCoord> coords)
+SparseTileField::assignVelocityTopology(std::vector<SparseTileCoord> core,
+                                        std::vector<SparseTileCoord> face)
 {
+    std::sort(core.begin(), core.end());
+    core.erase(std::unique(core.begin(), core.end()), core.end());
+    std::vector<SparseTileCoord> all = core;
+    all.insert(all.end(), face.begin(), face.end());
+
     SparseTileTopology next;
-    next.assign(std::move(coords));
+    next.assign(std::move(all));
+    std::vector<std::uint8_t> isCore(next.tileCount());
+    for (std::size_t slot = 0; slot < next.tileCount(); ++slot) {
+        isCore[slot] = std::binary_search(core.begin(), core.end(), next.coords()[slot]) ? 1 : 0;
+    }
+
     SparseTileTopology before = std::move(_velocityTopology);
     _velocityTopology = std::move(next);
     _velocityPreviousSlots = previousSlotsOf(before, _velocityTopology);
+    for (std::size_t slot = 0; slot < isCore.size(); ++slot) {
+        const std::int32_t prev = _velocityPreviousSlots[slot];
+        if (prev >= 0 && isCore[slot] && !_velocityCore[static_cast<std::size_t>(prev)]) {
+            _velocityPreviousSlots[slot] = -1;
+        }
+    }
+    _velocityCore = std::move(isCore);
     for (int a = 0; a < 3; ++a) {
         remapSlots(_velocity[static_cast<std::size_t>(a)], _velocityPreviousSlots, 1, &_velocityBackground[static_cast<std::size_t>(a)]);
     }
@@ -412,7 +454,7 @@ SparseTileField::byteSize() const
         floats += v.size();
     }
     const std::size_t tables = (_topology.coords().size() + _velocityTopology.coords().size()) * sizeof(SparseTileCoord)
-        + (_topology.neighbours().size() + _velocityTopology.neighbours().size()) * sizeof(std::int32_t);
+        + (_topology.neighbours().size() + _velocityTopology.neighbours().size()) * sizeof(std::int32_t) + _velocityCore.size();
 
     return floats * sizeof(float) + tables;
 }

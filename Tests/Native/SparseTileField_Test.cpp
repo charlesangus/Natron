@@ -242,8 +242,9 @@ TEST(SparseTileField, StaggeredVelocityReproducesARampOnACoarserLattice)
     SparseTileField field(1., { 0., 0., 0. }, 2.);
     field.setActiveTiles(tileBlock(-2, 1));
     // Scalar voxels cover the world box [-16.5, 15.5); at twice the voxel size that is velocity
-    // voxels [-8, 8), two tiles per axis.
-    EXPECT_EQ(field.velocityTileCount(), 8u);
+    // voxels [-8, 8), two tiles per axis, plus a 2x2 slab of face tiles past each positive side
+    // for the upper faces of voxel 7.
+    EXPECT_EQ(field.velocityTileCount(), 20u);
     EXPECT_DOUBLE_EQ(field.velocityIndexToWorld({ -8., 0., 0. })[0], -15.5);
     EXPECT_DOUBLE_EQ(field.velocityFaceToWorld(0, -8, 0, 0)[0], -16.5);
 
@@ -372,7 +373,7 @@ TEST(SparseTileField, EmptyFieldSamplesTheBackground)
     EXPECT_THROW(SparseTileField(0., { 0., 0., 0. }), std::invalid_argument);
 
     field.setActiveTiles({ { 0, 0, 0 } });
-    EXPECT_EQ(field.velocityTileCount(), 8u);
+    EXPECT_EQ(field.velocityTileCount(), 20u);
 }
 
 TEST(SparseTileField, MonotoneCubicStaysWithinTheCentralSamples)
@@ -455,7 +456,10 @@ TEST(SparseTileField, TilesAtTheInt32VoxelLimitsAreSampled)
     SparseTileField field(1., { 0., 0., 0. });
     const int density = field.addScalarField("density", 2.f);
     field.setActiveTiles({ { kSparseTileCoordMax, 0, 0 }, { kSparseTileCoordMin, 0, 0 } });
-    EXPECT_EQ(field.velocityTileCount(), 2u);
+    // Each tile gets its +y and +z face tiles; only the lower one also gets a +x face tile.
+    EXPECT_EQ(field.velocityTileCount(), 7u);
+    EXPECT_GE(field.velocityTopology().slotOf({ kSparseTileCoordMin + 1, 0, 0 }), 0);
+    EXPECT_GE(field.velocityTopology().slotOf({ kSparseTileCoordMax, 1, 0 }), 0);
     ASSERT_TRUE(field.setScalarValue(density, INT32_MAX, 3, 3, 7.f));
     ASSERT_TRUE(field.setScalarValue(density, INT32_MIN, 3, 3, -5.f));
 
@@ -498,4 +502,68 @@ TEST(SparseTileField, UnrepresentableTilesAreRejected)
     topology.assign({ { 0, 0, 1 } });
     EXPECT_NE(first, 0u);
     EXPECT_NE(topology.identity(), first);
+}
+
+TEST(SparseTileField, VelocityTilesHoldTheUpperFacesOfTheLastCells)
+{
+    SparseTileField field(1., { 0., 0., 0. });
+    field.setVelocityBackground({ -1.f, -2.f, -3.f });
+    field.setActiveTiles({ { 0, 0, 0 } });
+    EXPECT_EQ(field.velocityTileCount(), 4u);
+    const std::vector<std::uint8_t>& core = field.velocityCoreTiles();
+    ASSERT_EQ(core.size(), field.velocityTileCount());
+    EXPECT_EQ(core[static_cast<std::size_t>(field.velocityTopology().slotOf({ 0, 0, 0 }))], 1u);
+    EXPECT_EQ(core[static_cast<std::size_t>(field.velocityTopology().slotOf({ 1, 0, 0 }))], 0u);
+
+    // The upper face of every cell of the tile is writable; edge and corner tiles are not added.
+    for (int u = 0; u < kSparseTileDim; ++u) {
+        for (int v = 0; v < kSparseTileDim; ++v) {
+            EXPECT_TRUE(field.setVelocityValue(0, kSparseTileDim, u, v, 1.f));
+            EXPECT_TRUE(field.setVelocityValue(1, u, kSparseTileDim, v, 2.f));
+            EXPECT_TRUE(field.setVelocityValue(2, u, v, kSparseTileDim, 3.f));
+        }
+    }
+    EXPECT_FALSE(field.setVelocityValue(0, kSparseTileDim, kSparseTileDim, 0, 1.f));
+    EXPECT_FALSE(field.setVelocityValue(0, -1, 0, 0, 1.f));
+    // Sampling at the upper face plane reads the stored face, not the background.
+    EXPECT_FLOAT_EQ(field.sampleVelocity(field.velocityFaceToWorld(0, kSparseTileDim, 3, 3))[0], 1.f);
+
+    // A face tile that stays a face tile keeps its values; one that becomes a core tile enters
+    // with the background.
+    field.addTiles({ { 1, 0, 0 } });
+    EXPECT_EQ(field.velocityTileCount(), 7u);
+    const std::int32_t entered = field.velocityTopology().slotOf({ 1, 0, 0 });
+    ASSERT_GE(entered, 0);
+    EXPECT_EQ(field.velocityPreviousSlots()[static_cast<std::size_t>(entered)], -1);
+    EXPECT_EQ(field.velocityCoreTiles()[static_cast<std::size_t>(entered)], 1u);
+    EXPECT_EQ(field.velocityValue(0, kSparseTileDim, 3, 3), -1.f);
+    EXPECT_EQ(field.velocityValue(1, 3, kSparseTileDim, 3), 2.f);
+    EXPECT_EQ(field.velocityValue(2, 3, 3, kSparseTileDim), 3.f);
+    EXPECT_TRUE(field.setVelocityValue(0, 2 * kSparseTileDim, 3, 3, 1.f));
+
+    // Removing the tile turns the core tile back into a face tile, which keeps its values.
+    ASSERT_TRUE(field.setVelocityValue(0, kSparseTileDim, 3, 3, 5.f));
+    field.removeTiles({ { 1, 0, 0 } });
+    EXPECT_EQ(field.velocityTileCount(), 4u);
+    EXPECT_GE(field.velocityPreviousSlots()[static_cast<std::size_t>(field.velocityTopology().slotOf({ 1, 0, 0 }))], 0);
+    EXPECT_EQ(field.velocityValue(0, kSparseTileDim, 3, 3), 5.f);
+}
+
+TEST(SparseTileField, FaceTilesFollowTheVelocityLattice)
+{
+    // At half the voxel size a scalar tile spans two velocity tiles per axis and its upper faces
+    // lie in the third; at twice the voxel size an odd scalar tile ends on a velocity tile border.
+    SparseTileField fine(1., { 0., 0., 0. }, 0.5);
+    fine.setActiveTiles({ { 0, 0, 0 } });
+    EXPECT_GE(fine.velocityTopology().slotOf({ 2, 0, 1 }), 0);
+    EXPECT_EQ(fine.velocityTopology().slotOf({ 2, 2, 0 }), -1);
+    EXPECT_TRUE(fine.setVelocityValue(0, 2 * kSparseTileDim, 5, 5, 1.f));
+
+    SparseTileField coarse(1., { 0., 0., 0. }, 2.);
+    coarse.setActiveTiles({ { 0, 0, 0 } });
+    EXPECT_EQ(coarse.velocityTileCount(), 1u);
+    coarse.setActiveTiles({ { 1, 0, 0 } });
+    EXPECT_EQ(coarse.velocityTileCount(), 2u);
+    EXPECT_GE(coarse.velocityTopology().slotOf({ 1, 0, 0 }), 0);
+    EXPECT_TRUE(coarse.setVelocityValue(0, kSparseTileDim, 0, 0, 1.f));
 }

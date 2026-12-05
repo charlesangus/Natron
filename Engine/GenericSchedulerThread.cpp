@@ -786,13 +786,22 @@ GenericSchedulerThread::run()
 #endif
             }
 
-            // An abort of everything that lands after the thread decided to go idle only counts, as the thread still
-            // reads active, and that count is reset here: the task it meant to stop would run whole.
-            if ((state == eThreadStateIdle) && (_imp->abortRequested > 0) && _imp->abortOfQueuedTaskRequested && !_imp->enqueuedTasks.empty()) {
-                const GenericThreadStartArgsPtr& next = (behavior == eTaskQueueBehaviorProcessInOrder) ? _imp->enqueuedTasks.front() : _imp->enqueuedTasks.back();
+            const auto markAsAbortedBeforeTaken = [](const GenericThreadStartArgsPtr& next) {
                 if (!next->isNull()) {
                     next->_abortedBeforeTaken = true;
                 }
+            };
+
+            // An abort of everything that lands after the thread decided to go idle only counts, as the thread still
+            // reads active, and that count is reset here: the task it meant to stop would run whole.
+            if ((state == eThreadStateIdle) && (_imp->abortRequested > 0) && _imp->abortOfQueuedTaskRequested && !_imp->enqueuedTasks.empty()) {
+                markAsAbortedBeforeTaken((behavior == eTaskQueueBehaviorProcessInOrder) ? _imp->enqueuedTasks.front() : _imp->enqueuedTasks.back());
+            }
+
+            // A skipping thread keeps the task queued before an abort of everything, which would then run whole after
+            // the running task was cancelled. A task queued after the abort is newer work and the one taken next.
+            if ((state == eThreadStateAborted) && (behavior == eTaskQueueBehaviorSkipToMostRecent) && _imp->abortOfQueuedTaskRequested && _imp->queuedTaskWhileProcessingAbort.empty() && !_imp->enqueuedTasks.empty()) {
+                markAsAbortedBeforeTaken(_imp->enqueuedTasks.back());
             }
 
             // An abort that lands after the thread decided to go idle still counts, so tasks queued until here wait

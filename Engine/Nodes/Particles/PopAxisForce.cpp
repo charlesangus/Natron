@@ -1,0 +1,194 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "PopAxisForce.h"
+
+#include <cmath>
+
+#include <QtCore/QString>
+
+#include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
+
+NATRON_NAMESPACE_ENTER
+
+namespace {
+typedef std::array<double, 3> Vec3;
+
+// 1 up to radius, easing to 0 over falloff beyond it.
+double
+fade(double r,
+     double radius,
+     double falloff)
+{
+    if (r <= radius) {
+        return 1.;
+    }
+    if (!(falloff > 0.)) {
+        return 0.;
+    }
+    const double t = (r - radius) / falloff;
+    if (t >= 1.) {
+        return 0.;
+    }
+
+    return 1. - t * t * (3. - 2. * t);
+}
+} // anonymous namespace
+
+bool
+PopAxisForce::apply(GeoDetailBuilder& builder,
+                    const PopForceCommonParams& common,
+                    const PopAxisForceParams& params,
+                    PopForceResult* result,
+                    std::string* error)
+{
+    if (!common.enable) {
+        return true;
+    }
+    const double length = std::sqrt(params.axis[0] * params.axis[0] + params.axis[1] * params.axis[1] + params.axis[2] * params.axis[2]);
+    if (!(length > 0.) || !std::isfinite(length)) {
+        if (error) {
+            *error = "the axis must have a length";
+        }
+
+        return false;
+    }
+    const Vec3 a = { params.axis[0] / length, params.axis[1] / length, params.axis[2] / length };
+
+    return popForceApply(builder, common, ePopForceWritesForce, [&](const PopForcePoint& point, float* force) {
+        Vec3 d;
+        for (std::size_t c = 0; c < 3; ++c) {
+            d[c] = point.position[c] - params.center[c];
+        }
+        const double along = d[0] * a[0] + d[1] * a[1] + d[2] * a[2];
+        Vec3 radial;
+        for (std::size_t c = 0; c < 3; ++c) {
+            radial[c] = d[c] - along * a[c];
+        }
+        const double r = std::sqrt(radial[0] * radial[0] + radial[1] * radial[1] + radial[2] * radial[2]);
+        const double w = fade(r, params.radius, params.falloff);
+        Vec3 wind = { w * params.liftSpeed * a[0], w * params.liftSpeed * a[1], w * params.liftSpeed * a[2] };
+        // On the axis there is no direction around it or toward it.
+        if (r > 0.) {
+            const Vec3 out = { radial[0] / r, radial[1] / r, radial[2] / r };
+            const Vec3 around = { a[1] * out[2] - a[2] * out[1], a[2] * out[0] - a[0] * out[2], a[0] * out[1] - a[1] * out[0] };
+            for (std::size_t c = 0; c < 3; ++c) {
+                wind[c] += w * (params.orbitSpeed * around[c] - params.suctionSpeed * out[c]);
+            }
+        }
+        const double k = point.scale * params.airResistance;
+        for (int c = 0; c < 3; ++c) {
+            force[c] += (float)(k * (wind[(std::size_t)c] - (double)point.velocity[c]));
+        } }, result, error);
+} // PopAxisForce::apply
+
+PopAxisForce::PopAxisForce(NodePtr node)
+    : PopForceNode(node)
+{
+}
+
+PopAxisForce::~PopAxisForce()
+{
+}
+
+const NodeSpec*
+PopAxisForce::nodeSpec() const
+{
+    return staticNodeSpec<kNodeSpec>();
+}
+
+void
+PopAxisForce::initializeKnobs()
+{
+    using namespace GeoAttribOps;
+
+    KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
+
+    addCommonKnobs(page, tr("the swirl"));
+
+    const PopAxisForceParams defaults;
+    _center = geoOpsAddDoubleKnob(this, page, tr("Center"), kPopAxisForceParamCenter,
+                                  tr("A point the axis passes through."),
+                                  3, 0., -10., 10.);
+    KnobDoublePtr axis = geoOpsAddDoubleKnob(this, page, tr("Axis"), kPopAxisForceParamAxis,
+                                             tr("The direction of the axis. Only its direction counts; a zero axis is an "
+                                                "error. Orbit Speed turns counterclockwise looking down the axis from its "
+                                                "tip, and Lift Speed goes toward the tip."),
+                                             3, 0., -1., 1.);
+    for (int d = 0; d < 3; ++d) {
+        axis->setDefaultValue(defaults.axis[(std::size_t)d], d);
+    }
+    _axis = axis;
+    _radius = geoOpsAddDoubleKnob(this, page, tr("Radius"), kPopAxisForceParamRadius,
+                                  tr("The distance from the axis within which the swirl is at full strength."),
+                                  1, defaults.radius, 0., 10.);
+    _falloff = geoOpsAddDoubleKnob(this, page, tr("Falloff"), kPopAxisForceParamFalloff,
+                                   tr("The width beyond Radius over which the swirl eases to nothing. 0 gives a hard edge "
+                                      "at Radius."),
+                                   1, defaults.falloff, 0., 10.);
+    _orbitSpeed = geoOpsAddDoubleKnob(this, page, tr("Orbit Speed"), kPopAxisForceParamOrbitSpeed,
+                                      tr("The speed of the air around the axis, in units per second, the same at every "
+                                         "distance within Radius. A negative value turns the other way."),
+                                      1, defaults.orbitSpeed, -10., 10.);
+    _suctionSpeed = geoOpsAddDoubleKnob(this, page, tr("Suction Speed"), kPopAxisForceParamSuctionSpeed,
+                                        tr("The speed of the air toward the axis, in units per second. A negative value "
+                                           "blows the particles away from it."),
+                                        1, defaults.suctionSpeed, -10., 10.);
+    _liftSpeed = geoOpsAddDoubleKnob(this, page, tr("Lift Speed"), kPopAxisForceParamLiftSpeed,
+                                     tr("The speed of the air along the axis, toward its tip, in units per second."),
+                                     1, defaults.liftSpeed, -10., 10.);
+    _airResistance = geoOpsAddDoubleKnob(this, page, tr("Air Resistance"), kPopAxisForceParamAirResistance,
+                                         tr("How strongly the particles are pulled to the air's velocity, as in PopWind. "
+                                            "Low values let the particles fly out of the swirl; high values make them "
+                                            "follow it closely, and need more substeps on ParticleSolverEnd."),
+                                         1, defaults.airResistance, 0., 10.);
+}
+
+StatusEnum
+PopAxisForce::renderGeometry(const GeoRenderActionArgs& args,
+                             GeoDetailConstPtr* outputDetail,
+                             std::string* errorMessage)
+{
+    using GeoAttribOps::valueAt;
+
+    const PopForceCommonParams common = readCommonParams(args.time, args.view);
+    PopAxisForceParams p;
+    for (int d = 0; d < 3; ++d) {
+        const std::size_t k = (std::size_t)d;
+        p.center[k] = valueAt<KnobDouble, double>(_center, p.center[k], args.time, args.view, d);
+        p.axis[k] = valueAt<KnobDouble, double>(_axis, p.axis[k], args.time, args.view, d);
+    }
+    p.radius = valueAt<KnobDouble, double>(_radius, p.radius, args.time, args.view);
+    p.falloff = valueAt<KnobDouble, double>(_falloff, p.falloff, args.time, args.view);
+    p.orbitSpeed = valueAt<KnobDouble, double>(_orbitSpeed, p.orbitSpeed, args.time, args.view);
+    p.suctionSpeed = valueAt<KnobDouble, double>(_suctionSpeed, p.suctionSpeed, args.time, args.view);
+    p.liftSpeed = valueAt<KnobDouble, double>(_liftSpeed, p.liftSpeed, args.time, args.view);
+    p.airResistance = valueAt<KnobDouble, double>(_airResistance, p.airResistance, args.time, args.view);
+
+    return renderForce(args, [&](GeoDetailBuilder& builder, PopForceResult* result, std::string* error) { return apply(builder, common, p, result, error); }, outputDetail, errorMessage);
+}
+
+NATRON_NAMESPACE_EXIT

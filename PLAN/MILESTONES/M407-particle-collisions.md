@@ -35,12 +35,12 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 407.1: Collisions
 
-- [ ] M407.P1.T1 — `PopCollide` against an SDF and a ground plane
+- [x] M407.P1.T1 — `PopCollide` against an SDF and a ground plane
   - files: `Engine/Nodes/Particles/PopCollide.{h,cpp,reg.inc}`, `Engine/Geo/GeoSdfCollide.{h,cpp}`, `Tests/Native/PopCollide_Test.cpp`
   - approach: Build an SDF grid from the collision input via `geoPolygonsToSdf(const GeoDetail&, const GeoPolygonsToSdfParams&, ...)` (`Engine/Geo/GeoVDBConvert.h`; default grid name `surface`), or use a VDB primitive's grid directly; cached by the collider's detail hash. Per substep, for each particle: predict the end-of-step position from `v`, `force/mass*dt` and the solver's integrator, march from the current to the predicted `P` in steps ≤ half the voxel size, on sign change locate the hit, reflect `v` by restitution and friction about `hitN`, or stick/kill; write hit attributes. Ground plane is analytic.
   - verify: `PopCollide_Test`: a falling particle bounces off a box SDF to the restitution-predicted height; a fast particle does not tunnel through a 1-voxel wall; kill removes it; hit attributes are set on the hit substep only.
   - size: L
-- [ ] M407.P1.T2 — Deforming colliders with velocity
+- [x] M407.P1.T2 — Deforming colliders with velocity
   - files: `Engine/Nodes/Particles/PopCollide.{h,cpp}`, `Engine/Geo/GeoSdfCollide.{h,cpp}`, `Tests/Native/PopCollide_Test.cpp`
   - approach: Build SDFs at the floor and ceil frames (two collider cooks, since the solver's `loop.*` context carries the frame), interpolate the distance at substep time, and rasterise collider point velocity (from `v` or finite differences of `P`) into a velocity grid so responses are relative to the collider's motion.
   - verify: `PopCollide_Test`: a moving plane pushes resting particles along at its speed; a rotating box flings particles tangentially.
@@ -48,7 +48,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 407.2: Proof
 
-- [ ] M407.P2.T1 — GUI check and docs
+- [x] M407.P2.T1 — GUI check and docs
   - files: `Tests/gui/m407_pop_collide.py`, `Engine/Nodes/Particles/docs/PopCollide.md`
   - approach: Particles pouring onto an animated sphere over a ground plane; check playback, and that a `GeoWrangle` colouring particles by `hitnum` shows hits on the sphere and ground.
   - verify: the script passes under Xvfb; a screenshot sent with SendUserFile for the Feature's UAT.

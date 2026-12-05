@@ -76,5 +76,5 @@ Tolerance:
 |---|---|---|---|
 | EdgeClamp (EdgeClamp) | resampling | `kTolerance` | GPU against CPU, exact nearest-seed fill, smoothing within 1e-4; the edge mask plane renders on the CPU |
 
-The CPU properties are in `Tests/Native/NativeEdgeClamp_Test.cpp` and `Tests/Native/NativeEdgeFillKit_Test.cpp`;
-the GPU parity is in `Tests/Native/NativeEdgeClampGpu_Test.cpp`.
+The CPU properties are in `Tests/Native/NativeEdgeClamp_Test.cpp`; the weights it fills from, shared with
+the other fill nodes, are checked in `Tests/Native/NativeEdgeFillKit_Test.cpp`. The GPU parity is in `Tests/Native/NativeEdgeClampGpu_Test.cpp`.

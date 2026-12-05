@@ -293,7 +293,7 @@ struct EdgeClampGpuParams {
     uint32_t outWidth = 0;
     uint32_t outHeight = 0;
     float smoothing = 0.f;
-    uint32_t pad0 = 0;
+    uint32_t bandFirstRow = 0;
     uint32_t flags = 0;
     int32_t srcX1 = 0;
     int32_t srcY1 = 0;
@@ -315,6 +315,9 @@ static_assert(sizeof(EdgeClampGpuParams) == 96);
 const uint32_t kGpuFlagSourcePremultiplied = 1;
 const uint32_t kGpuFlagPremultiplyOutput = 2;
 const uint32_t kGpuFlagFill = 4;
+
+// The rows of a workgroup of the smoothing kernels: bands are whole workgroups.
+const uint32_t kSmoothRowsPerWorkgroup = 8;
 
 // The device's integer arithmetic is 32 bits: the exact nearest-seed search's squared distances
 // and the envelope's cross-multiplied terms must fit in an int, which bounds a side; a larger
@@ -356,7 +359,7 @@ recordEdgeClampGpu(const PassGpuIO& io,
                    const std::array<double, 3>& luma,
                    double erodeX,
                    double erodeY,
-                   float smoothing,
+                   double smoothingPixels,
                    bool matteConnected)
 {
     gpu::GpuRecordContext& ctx = io.context;
@@ -365,6 +368,7 @@ recordEdgeClampGpu(const PassGpuIO& io,
     const bool fills = (io.nComps == kNPlanes) && io.channels.all() && !PassExec::isEmptyRect(extent) && PassExec::intersectRects(io.output, extent, &overlap) && !PassExec::isEmptyRect(overlap);
 
     EdgeClampGpuParams p;
+    const float smoothing = EdgeClampMath::boundedSmoothing(smoothingPixels, fills ? extent.width() : 0, fills ? extent.height() : 0);
     p.smoothing = smoothing;
     p.flags = (fill.sourcePremultiplied ? kGpuFlagSourcePremultiplied : 0u) | (fill.premultiplyOutput ? kGpuFlagPremultiplyOutput : 0u);
     p.extX1 = extent.x1;
@@ -457,6 +461,33 @@ recordEdgeClampGpu(const PassGpuIO& io,
         return true;
     };
 
+    // A smoothing pass reads up to 2 * taps + 1 values a pixel and the smoothing has no maximum, so a
+    // pass runs as bands of whole workgroup rows, each sized to hold about batchWork() of those reads,
+    // which an abort can fall between. A pixel's blur reads only the buffer the pass reads, so
+    // banding does not change a result.
+    const uint64_t tapsPerPixel = (uint64_t)std::min<int64_t>(2LL * EdgeClampMath::smoothingTaps(EdgeClampMath::smoothingRadius(smoothing, smoothing)) + 1, (int64_t)std::max(p.extWidth, p.extHeight));
+    const auto bandedStep = [&](gpu::GpuKernelId kernel) {
+        const uint64_t fitting = std::min<uint64_t>(ctx.batchWork() / std::max<uint64_t>((uint64_t)p.extWidth * tapsPerPixel, 1), p.extHeight);
+        const uint32_t bandRows = std::max((uint32_t)fitting / kSmoothRowsPerWorkgroup, 1u) * kSmoothRowsPerWorkgroup;
+        b.in = buffers[cur];
+        b.out = buffers[1 - cur];
+        for (uint32_t first = 0; first < p.extHeight; first += bandRows) {
+            const uint32_t rows = std::min(bandRows, p.extHeight - first);
+            EdgeClampGpuParams band = p;
+            band.bandFirstRow = first;
+            if (!dispatchEdgeClamp(ctx, kernel, b, band, p.extWidth, rows)) {
+                return false;
+            }
+            ctx.computeBarrier();
+            if (!ctx.chargeWork((uint64_t)p.extWidth * rows * tapsPerPixel)) {
+                return false;
+            }
+        }
+        cur = 1 - cur;
+
+        return true;
+    };
+
     b.in = flags;
     b.out = buffers[0];
     if (!dispatchEdgeClamp(ctx, gpu::GpuKernelId::edgeclamp_seed_cols, b, p, p.extWidth, 1)) {
@@ -466,7 +497,7 @@ recordEdgeClampGpu(const PassGpuIO& io,
     if (!step(gpu::GpuKernelId::edgeclamp_seed_rows, p.extHeight, 1) || !step(gpu::GpuKernelId::edgeclamp_resolve, p.extWidth, p.extHeight)) {
         return eStatusFailed;
     }
-    if ((smoothing > 0.f) && (!step(gpu::GpuKernelId::edgeclamp_smooth_rows, p.extWidth, p.extHeight) || !step(gpu::GpuKernelId::edgeclamp_smooth_cols, p.extWidth, p.extHeight))) {
+    if ((smoothing > 0.f) && (!bandedStep(gpu::GpuKernelId::edgeclamp_smooth_rows) || !bandedStep(gpu::GpuKernelId::edgeclamp_smooth_cols))) {
         return eStatusFailed;
     }
 
@@ -522,7 +553,7 @@ EdgeClampFill::compute(const EdgeFillParams& params,
     }
 
     std::vector<float> fill[3];
-    if (!clampFill(weights, source, params.sourcePremultiplied, width, height, (float)smoothing, fill, nThreads, cancel)) {
+    if (!clampFill(weights, source, params.sourcePremultiplied, width, height, EdgeClampMath::boundedSmoothing(smoothing, width, height), fill, nThreads, cancel)) {
         return false;
     }
 
@@ -618,7 +649,7 @@ EdgeClampOp::passes(const Params& params,
         return effect && EdgeFillKit::fillExtentPixels(*effect, query.time, query.view, query.mappedScale, &extent) && (extent.width() <= kGpuMaxSide) && (extent.height() <= kGpuMaxSide) && wholeFrameFitsGpu(extent, EdgeClampFill::kGpuBufferFloats, query.maxScratchBytes);
     };
     const EdgeFillParams fill = params.fill;
-    const float smoothing = (float)EdgeClamp::smoothingPixels(params, context.scale);
+    const double smoothing = EdgeClamp::smoothingPixels(params, context.scale);
     // Whether the Matte input is connected, which a view with no pixels cannot tell from a missing one.
     const EffectInstance* matteEffect = dynamic_cast<const EffectInstance*>(node);
     const bool matteConnected = matteEffect && (matteEffect->getInput(kEdgeClampInputMatte) != nullptr);
@@ -805,13 +836,13 @@ EdgeClamp::renderOp(const RenderActionArgs& args,
     const bool readsMatte = edgeFillMatteReadsInput(params.fill.matte) && matteInput;
 
     // The effect's hash covers the knobs and the source's; the Matte, the working luma and the
-    // scaled erosion and smoothing are keyed as well, so that no change to what the fill reads finds a stale one.
+    // scaled erosion are keyed as well, so that no change to what the fill reads finds a stale one.
     std::string extra = std::to_string(matteInput ? matteInput->getRenderHash() : 0) + '|';
     for (double l : luma) {
         extra += exactKey(l);
     }
     const double smoothing = smoothingPixels(params, context.scale);
-    extra += exactKey(erodeX) + exactKey(erodeY) + exactKey(smoothing);
+    extra += exactKey(erodeX) + exactKey(erodeY);
     const std::string key = wholeFrameKey(*this, sourceInput, args.time, args.view, args.mappedScale, extent, hasSource ? sourceLayer.getLayerID() : std::string(), kNPlanes, extra);
 
     RenderCancellation cancel(this);

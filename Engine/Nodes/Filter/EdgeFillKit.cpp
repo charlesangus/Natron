@@ -477,6 +477,11 @@ nearestSeeds(const std::vector<char>& isSeed,
              RenderCancellation& cancel)
 {
     const std::size_t n = (std::size_t)width * height;
+
+    seeds->clear();
+    if ((uint64_t)n > (uint64_t)UINT32_MAX) {
+        return false;
+    }
     std::vector<int> columnY(n);
 
     seeds->assign(n, EdgePushMath::kNoSeed);

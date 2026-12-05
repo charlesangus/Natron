@@ -6,11 +6,11 @@
 // with the source.
 //
 // The seed kernels run one thread a line, in groups of 64 lines. Every buffer is tightly packed,
-// four floats a pixel from its bottom row: a seed is held as its x and y within the extent, -1 for none, and a colour as red,
-// green and blue with, from the resolve on, the distance to its seed in the fourth. The blur's
-// arithmetic is `precise` so that nothing is reassociated or fused where the CPU rounds each
-// operation. Parity with the CPU is a tolerance, not bit-exact: the device's sqrt is not correctly
-// rounded.
+// four floats a pixel from its bottom row: a seed is held as its x and y within the extent, -1 for
+// none, and a colour as red, green and blue with, from the resolve on, the distance to its seed in
+// the fourth. The blur's arithmetic is `precise` so that nothing is reassociated or fused where the
+// CPU rounds each operation. Parity with the CPU is a tolerance, not bit-exact: the device's sqrt
+// is not correctly rounded.
 //
 // EdgeClampParams mirrors EdgeClampGpuParams in Engine/Nodes/Filter/EdgeClamp.cpp.
 
@@ -30,7 +30,8 @@ struct EdgeClampParams
     uint outHeight;
     // The smoothing in pixels; 0 leaves the fill unblurred, and its kernels are not recorded.
     float smoothing;
-    uint pad0;
+    // The smoothing kernels: the first row of the band dispatched, whose rows are tid.y + bandFirstRow.
+    uint bandFirstRow;
     // kFlag*.
     uint flags;
     // The source's pixels that exist, the first at srcOffset; none when srcX2 <= srcX1.
@@ -206,8 +207,9 @@ float4 smooth(uint x, uint y, bool alongX)
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgeclamp_smooth_rows(uint3 tid : SV_DispatchThreadID)
+void edgeclamp_smooth_rows(uint3 dispatchId : SV_DispatchThreadID)
 {
+    const uint3 tid = uint3(dispatchId.x, dispatchId.y + params.bandFirstRow, dispatchId.z);
     if (tid.x >= params.extWidth || tid.y >= params.extHeight)
         return;
     writeOut(tid.y * params.extWidth + tid.x, smooth(tid.x, tid.y, true));
@@ -215,8 +217,9 @@ void edgeclamp_smooth_rows(uint3 tid : SV_DispatchThreadID)
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void edgeclamp_smooth_cols(uint3 tid : SV_DispatchThreadID)
+void edgeclamp_smooth_cols(uint3 dispatchId : SV_DispatchThreadID)
 {
+    const uint3 tid = uint3(dispatchId.x, dispatchId.y + params.bandFirstRow, dispatchId.z);
     if (tid.x >= params.extWidth || tid.y >= params.extHeight)
         return;
     writeOut(tid.y * params.extWidth + tid.x, smooth(tid.x, tid.y, false));

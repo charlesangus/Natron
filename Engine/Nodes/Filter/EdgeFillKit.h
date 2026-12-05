@@ -313,7 +313,8 @@ bool forEachRow(int nRows,
  * byte for each seed, row by row from the bottom: the seed's index y * width + x, or 0xFFFFFFFF
  * with no seed anywhere. The nearest is exact by Euclidean distance, the lowest index when two
  * are equally near (EdgePushMath). Columns then rows are split between nThreads threads, so the
- * result does not depend on nThreads; returns false if cancel was set, seeds unspecified.
+ * result does not depend on nThreads; returns false if cancel was set, seeds unspecified. Indices are
+ * 32 bits, so an extent of 2^32 pixels or more fails the same way, at once and with seeds empty.
  **/
 bool nearestSeeds(const std::vector<char>& isSeed,
                   int width,

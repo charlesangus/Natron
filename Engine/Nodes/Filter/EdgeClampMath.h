@@ -32,6 +32,17 @@ namespace EdgeClampMath {
 // exp(-4.5): the Gaussian's value at its cut-off, three standard deviations out.
 const float kGaussianTail = 0.011108996538242306f;
 
+// The smoothing bounded by the extent's diagonal, the farthest a pixel lies from any seed. A larger
+// smoothing never changes min(smoothing, distance); bounding it first keeps the tap count within
+// an int however large the knob is set.
+inline float
+boundedSmoothing(double smoothing,
+                 int width,
+                 int height)
+{
+    return (float)std::min(smoothing, std::hypot((double)width, (double)height));
+}
+
 // The smoothing radius of a pixel at distance from its seed: min(smoothing, distance) / sqrt(2),
 // so that the blur of the rows then the columns spreads about as far as the distance itself.
 inline float

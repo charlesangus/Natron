@@ -6,14 +6,14 @@
 // distance; and the composite of the fill with the source.
 //
 // The seed and scan kernels run one thread a line, in groups of 64 lines. Every buffer is tightly
-// packed, four floats a pixel from its bottom row: a seed is held as its x and y within the extent, -1 for none, and a
-// colour as red, green and blue with, from the resolve on, the distance to its seed in the fourth.
-// The running totals of a colour are kept to double-float precision: their high parts in the first
-// buffer's layout and their low parts, three floats a pixel in four, after it. The blur runs its
-// rows then its columns, as the CPU does, each a scan of the line's totals and then a box read from
-// them; the arithmetic is `precise` so that nothing is reassociated or fused where the CPU rounds
-// each operation. Parity with the CPU is a tolerance, not bit-exact: the device's sqrt is not
-// correctly rounded.
+// packed, four floats a pixel from its bottom row: a seed is held as its x and y within the extent,
+// -1 for none, and a colour as red, green and blue with, from the resolve on, the distance to its
+// seed in the fourth. The running totals of a colour are kept to double-float precision: their high
+// parts in the first buffer's layout and their low parts, three floats a pixel in four, after it.
+// The blur runs its rows then its columns, as the CPU does, each a scan of the line's totals and
+// then a box read from them; the arithmetic is `precise` so that nothing is reassociated or fused
+// where the CPU rounds each operation. Parity with the CPU is a tolerance, not bit-exact: the
+// device's sqrt is not correctly rounded.
 //
 // EdgePushParams mirrors EdgePushGpuParams in Engine/Nodes/Filter/EdgePush.cpp.
 

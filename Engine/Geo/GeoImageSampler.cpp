@@ -107,7 +107,8 @@ geoRenderImage(const NodePtr& node,
                const std::string& noImageUse,
                GeoImageSampler* out,
                std::string* failure,
-               const AbortableRenderInfoPtr& abortInfo)
+               const AbortableRenderInfoPtr& abortInfo,
+               const GeoImageReducer* reducer)
 {
     RectI format;
     RectI window;
@@ -125,9 +126,11 @@ geoRenderImage(const NodePtr& node,
         return false;
     }
     const int channels = std::max(1, layer.getNumComponents());
+    const bool reduced = reducer && reducer->reduce && (reducer->channels > 0);
+    const int outChannels = reduced ? reducer->channels : channels;
     out->width = format.width();
     out->height = format.height();
-    out->channels = channels;
+    out->channels = outChannels;
     out->originX = format.x1;
     out->originY = format.y1;
     out->pixelAspect = 1.;
@@ -139,7 +142,7 @@ geoRenderImage(const NodePtr& node,
             }
         }
     }
-    out->values.assign((std::size_t)out->width * (std::size_t)out->height * (std::size_t)channels, 0.f);
+    out->values.assign((std::size_t)out->width * (std::size_t)out->height * (std::size_t)outChannels, 0.f);
     if (!image) {
         return true;
     }
@@ -150,8 +153,10 @@ geoRenderImage(const NodePtr& node,
     rect = rect.intersect(format);
     const int numComps = (int)image->getComponentsCount();
     Image::ReadAccess access(image.get());
+    std::vector<float> scratch(reduced ? (std::size_t)std::max(0, rect.width()) * (std::size_t)channels : 0);
     for (int y = rect.y1; y < rect.y2; ++y) {
-        float* row = out->values.data() + ((std::size_t)(y - format.y1) * (std::size_t)out->width + (std::size_t)(rect.x1 - format.x1)) * (std::size_t)channels;
+        float* const target = out->values.data() + ((std::size_t)(y - format.y1) * (std::size_t)out->width + (std::size_t)(rect.x1 - format.x1)) * (std::size_t)outChannels;
+        float* const row = reduced ? scratch.data() : target;
         switch (image->getBitDepth()) {
         case eImageBitDepthByte:
             readRow<unsigned char>(access, rect, y, numComps, 1.f / 255.f, missing, row);
@@ -166,6 +171,9 @@ geoRenderImage(const NodePtr& node,
             *failure = "the image of " + node->getFullyQualifiedName() + " has a bit depth that cannot be read";
 
             return false;
+        }
+        if (reduced) {
+            reducer->reduce(row, (std::size_t)rect.width(), target);
         }
     }
 

@@ -3,7 +3,8 @@
 Scene A, 2D sparks: Text -> PopSourceImage (Emit From Alpha, Image input) inside a ParticleSolver block
 whose ParticleSolverEnd has Space 2D. The body is PopSourceImage -> PopWrangle (pscale and a low Alpha)
 -> PopForce (upward lift) -> PopWind (sideways) -> PopCurlNoise. ParticleSolverEnd -> ParticleRender
-(Space 2D, Additive, motion blur) -> Merge (A) over a CheckerBoard (B) -> Viewer1. The same stream goes
+(Space 2D, Additive, motion blur) -> Merge (A) over the Text merged faintly over a dark Constant (B) ->
+Viewer1. The PopWrangle makes the sparks orange-yellow and half transparent. The same stream goes
 through GeoToUSD and a probe USDWrite so pxr can read the particles' P.
 
 Scene B, 3D fountain through a camera: the fountain of m405_particles.py (PopSource from a raised grid)
@@ -22,7 +23,8 @@ Checks:
     and keeps the total energy within a few percent;
   - fountain: at FOUNTAIN_FRAME the render has lit pixels, mostly in the frame's centre region; moving
     the camera to FAR_CAMERA_Z from NEAR_CAMERA_Z reduces the lit area.
-Screenshots in $NATRON_GUI_TEST_OUT: m412-sparks-frame24.png (the viewer on the comp, enlarged and fit)
+Screenshots in $NATRON_GUI_TEST_OUT: m412-sparks-frame24.png (the viewer on the comp, enlarged and zoomed
+onto the text and the plume)
 and m412-fountain-camera.png (the viewer on ParticleRender's image).
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m412_image_particles.py
@@ -42,11 +44,16 @@ SPARK_FRAME = 24
 FOUNTAIN_FRAME = 30
 TEXT_ID = "net.fxarena.openfx.Text"
 TITLE = "SPARKS"
-FONT_SIZE = 200
+FONT_SIZE = 128
+# The Text's top-left corner: left of centre so the text and the plume the wind blows right are centred.
+TEXT_CENTER = (520.0, 540.0)
+TEXT_MIX = 0.35
+PLATE = (0.03, 0.035, 0.045, 1.0)
 SPARK_BIRTH_RATE = 3000.0
 SPARK_LIFE = 2.0
 SPARK_PSCALE = 4.0
-SPARK_ALPHA = 0.06
+SPARK_ALPHA = 0.4
+SPARK_COLOUR = (1.0, 0.6, 0.15)
 LIFT = (0.0, 150.0, 0.0)
 WIND = (600.0, 0.0, 0.0)
 CURL_AMPLITUDE = 300.0
@@ -75,6 +82,9 @@ MIN_CENTRE_SHARE = 0.5
 MIN_CHANGED_CELLS = 200
 CAMERA_AREA_RATIO_MAX = 0.9
 MARGIN_PX = 20
+# The share of the lit samples left out at each side when framing the sparks, and the room kept around them.
+FRAME_QUANTILE = 0.02
+FRAME_FILL = 0.92
 # GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method, the Space menus.
 SHAPE_GRID = 1
 SHAPE_CUBE = 2
@@ -157,9 +167,8 @@ try:
     text_param = soft_param(text, "text")
     if text_param is not None:
         text_param.setValue(TITLE)
-    font_size = soft_param(text, "fontSize")
-    if font_size is not None:
-        font_size.setValue(FONT_SIZE)
+    param(text, "size").setValue(FONT_SIZE)
+    param(text, "center").set(*TEXT_CENTER)
 
     begin_a, end_a = solver_block(0, SHAPE_CUBE)
     sparks = make("PopSourceImage", 0, 300)
@@ -171,7 +180,8 @@ try:
 
     size_a = make("PopWrangle", 0, 400)
     require(size_a.connectInput(0, sparks), "connect the PopSourceImage into the PopWrangle")
-    param(size_a, "snippet").setValue("f@pscale = %g; f@Alpha = %g;" % (SPARK_PSCALE, SPARK_ALPHA))
+    param(size_a, "snippet").setValue("f@pscale = %g; f@Alpha = %g; v@Cd = set(%g, %g, %g);"
+                                      % ((SPARK_PSCALE, SPARK_ALPHA) + SPARK_COLOUR))
     lift = make("PopForce", 0, 500)
     require(lift.connectInput(0, size_a), "connect the PopWrangle into the PopForce")
     param(lift, "gravity").set(*LIFT)
@@ -190,9 +200,14 @@ try:
     param(render_a, "space").setValue(RENDER_SPACE_2D)
     param(render_a, "blend").setValue(BLEND_ADDITIVE)
     param(render_a, "motionBlurSamples").setValue(MOTION_BLUR_SAMPLES)
-    plate = make("CheckerBoard", 400, 1000)
+    plate = make("Constant", 500, 900)
+    param(plate, "color").set(*PLATE)
+    title = make("Merge", 500, 1000)
+    require(title.connectInput(0, plate), "connect the Constant into the title Merge's B input")
+    require(title.connectInput(1, text), "connect the Text into the title Merge's A input")
+    param(title, "mix").setValue(TEXT_MIX)
     comp = make("Merge", 200, 1100)
-    require(comp.connectInput(0, plate), "connect the CheckerBoard into the Merge's B input")
+    require(comp.connectInput(0, title), "connect the title Merge into the Merge's B input")
     require(comp.connectInput(1, render_a), "connect the ParticleRender into the Merge's A input")
     stream_a = make("GeoToUSD", 400, 900)
     require(stream_a.connectInput(0, end_a), "connect the ParticleSolverEnd into the GeoToUSD")
@@ -423,7 +438,34 @@ try:
             splitter.setSizes(sizes)
         QApplication.processEvents()
 
-    def framed_shot(node, frame, name):
+    def lit_box(grid, box):
+        """The box (x0, y0, x1, y1), top-down pixels, holding box and all but the outermost lit samples of grid."""
+        w, h, rows, _ = grid
+        xs = sorted(c * GRID_STRIDE for row in rows for c, v in enumerate(row) if v > LIT_MIN)
+        ys = sorted(r * GRID_STRIDE for r, row in enumerate(rows) for v in row if v > LIT_MIN)
+        x0, y0, x1, y1 = box
+        if xs:
+            cut = int(len(xs) * FRAME_QUANTILE)
+            x0, x1 = min(x0, xs[cut]), max(x1, xs[len(xs) - 1 - cut])
+            y0, y1 = min(y0, ys[cut]), max(y1, ys[len(ys) - 1 - cut])
+        return (max(0, x0 - MARGIN_PX), max(0, y0 - MARGIN_PX), min(w, x1 + MARGIN_PX), min(h, y1 + MARGIN_PX))
+
+    def zoom_onto(size, box):
+        """Zooms the fitted viewer about the format's centre until box (top-down pixels) fills most of it."""
+        gl = visible_viewer()
+        if gl is None or gl.metaObject().indexOfMethod("zoomSlot(int)") < 0:
+            report("NOTE could not zoom the viewer: no zoomSlot(int) slot found; the shot stays fit")
+            return
+        w, h = size
+        half_w = max(abs(box[0] - w / 2.0), abs(box[2] - w / 2.0), 1.0)
+        half_h = max(abs(box[1] - h / 2.0), abs(box[3] - h / 2.0), 1.0)
+        factor = FRAME_FILL * min(gl.width() / (2.0 * half_w), gl.height() / (2.0 * half_h))
+        percent = max(1, int(factor * 100.0))
+        report("NOTE framing %r of %dx%d at %d%%" % (box, w, h, percent))
+        QMetaObject.invokeMethod(gl, "zoomSlot", Q_ARG(int, percent))
+        QApplication.processEvents()
+
+    def framed_shot(node, frame, name, size=None, box=None):
         yield from show(node, frame)
         ok = yield ("until", lambda: visible_viewer() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the viewer is up")
@@ -431,6 +473,9 @@ try:
         yield ("sleep", SETTLE_MS)
         set_zoom("Fit")
         yield ("sleep", SETTLE_MS)
+        if box is not None:
+            zoom_onto(size, box)
+            yield ("sleep", SETTLE_MS)
         shot(name)
         restore_panes(saved)
 
@@ -495,7 +540,8 @@ try:
             drift = abs(energy(blurred) - total) / total
             check(drift <= tolerance, "motion blur keeps the total energy (%.1f%% change, %.0f%% allowed)"
                   % (drift * 100.0, tolerance * 100.0))
-        yield from framed_shot(comp, SPARK_FRAME, "m412-sparks-frame24.png")
+        yield from framed_shot(comp, SPARK_FRAME, "m412-sparks-frame24.png", (blurred[0], blurred[1]),
+                               lit_box(blurred, box))
 
         section("fountain")
         near_path = write_image(render_b, FOUNTAIN_FRAME, "fountain-near")

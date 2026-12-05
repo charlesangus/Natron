@@ -38,6 +38,7 @@
 
 #include <QString>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoGroupOps.h"
 #include "Engine/Geo/GeoOpUtils.h"
@@ -50,6 +51,7 @@
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoNormals.h"
 #include "Engine/Nodes/InputConnectSwitch.h"
+#include "Engine/ParallelRenderArgs.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -78,28 +80,6 @@ channelValue(const float rgba[4],
     case eGeoDisplaceChannelLuminance:
     default:
         return 0.2126f * rgba[0] + 0.7152f * rgba[1] + 0.0722f * rgba[2];
-    }
-}
-
-// One channel of an RGBA image.
-void
-keepChannel(const GeoImageSampler& rgba,
-            GeoDisplaceChannelEnum channel,
-            GeoDisplaceImage* out)
-{
-    out->width = rgba.width;
-    out->height = rgba.height;
-    out->channels = 1;
-    out->originX = rgba.originX;
-    out->originY = rgba.originY;
-    out->pixelAspect = rgba.pixelAspect;
-    const std::size_t count = (std::size_t)rgba.width * (std::size_t)rgba.height;
-    out->values.assign(count, 0.f);
-    if (rgba.channels < 4) {
-        return;
-    }
-    for (std::size_t i = 0; i < count; ++i) {
-        out->values[i] = channelValue(rgba.values.data() + 4 * i, channel);
     }
 }
 
@@ -616,22 +596,39 @@ GeoDisplace::fetchImage(double time,
         return false;
     }
     const KnobChoicePtr channelKnob = _channel.lock();
-    const int channelValue = channelKnob ? channelKnob->getValue() : 0;
-    const GeoDisplaceChannelEnum channel = ((channelValue >= 0) && (channelValue <= (int)eGeoDisplaceChannelAlpha))
-        ? (GeoDisplaceChannelEnum)channelValue
+    const int selected = channelKnob ? channelKnob->getValue() : 0;
+    const GeoDisplaceChannelEnum channel = ((selected >= 0) && (selected <= (int)eGeoDisplaceChannelAlpha))
+        ? (GeoDisplaceChannelEnum)selected
         : eGeoDisplaceChannelLuminance;
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    const AbortableRenderInfoPtr abortInfo = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+    // An error, not an empty one, so that an aborted render is not taken for one without an image.
+    const std::string abortMessage = "GeoDisplace: aborted.";
+    if (abortInfo && abortInfo->isAborted()) {
+        *errorMessage = abortMessage;
+
+        return false;
+    }
+    GeoImageReducer reducer;
+    reducer.channels = 1;
+    reducer.reduce = [channel](const float* rgba,
+                               std::size_t count,
+                               float* out) {
+        for (std::size_t i = 0; i < count; ++i) {
+            out[i] = channelValue(rgba + 4 * i, channel);
+        }
+    };
     // A render resets the render state of the thread it runs on, and this one is in the middle
     // of the geometry render.
-    return geoRunOnOwnThread([&](std::string* failure) {
-        GeoImageSampler rgba;
-        if (!geoRenderImage(node, time, view, ImageLayerDesc::getRGBAComponents(), "displace by", &rgba, failure)) {
-            return false;
-        }
-        keepChannel(rgba, channel, image);
-
-        return true;
+    const bool fetched = geoRunOnOwnThread([&](std::string* failure) {
+        return geoRenderImage(node, time, view, ImageLayerDesc::getRGBAComponents(), "displace by", image, failure, abortInfo, &reducer);
     },
-                             errorMessage);
+                                           errorMessage);
+    if (!fetched && abortInfo && abortInfo->isAborted()) {
+        *errorMessage = abortMessage;
+    }
+
+    return fetched;
 }
 
 StatusEnum

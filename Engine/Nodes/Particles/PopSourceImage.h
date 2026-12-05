@@ -92,7 +92,7 @@ struct PopSourceImageResult {
 
 /**
  * @brief Appends to particles the particles born over one substep from rgba, an RGBA image
- * (channels 4). Births are counted as by PopSource (see GeoParticleBirth) and placed at random
+ * (channels 4), or an empty one (no pixels) when the substep gives birth to none. Births are counted as by PopSource (see GeoParticleBirth) and placed at random
  * over the pixels whose alpha or luminance is above the threshold, as many as that value in
  * proportion: twice the value, twice the particles. Each particle lands anywhere in its pixel,
  * with P in canonical coordinates (x scaled by the pixel aspect ratio) and z = 0, Cd the RGB of
@@ -103,7 +103,8 @@ struct PopSourceImageResult {
  * when this adds them, and the neutral values GeoParticleBirth gives otherwise.
  *
  * Returns false with *errorMessage set for a particle attribute of the wrong type, an image
- * that is not RGBA, vectors of another size than rgba, or when aborted returns true.
+ * that is not RGBA, an empty image when particles are to be born, vectors of another size than
+ * rgba, or when aborted returns true.
  **/
 bool popSourceImageBirth(GeoDetailBuilder& particles,
                          const GeoImageSampler& rgba,
@@ -173,6 +174,7 @@ private:
     bool fetchImages(double time,
                      ViewIdx view,
                      const std::string& velocityLayer,
+                     const AbortableRenderInfoPtr& abortInfo,
                      GeoImageSampler* rgba,
                      GeoImageSampler* vectors,
                      bool* haveVectors,

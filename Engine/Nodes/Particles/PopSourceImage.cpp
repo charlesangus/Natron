@@ -113,7 +113,8 @@ popSourceImageBirth(GeoDetailBuilder& particles,
     std::string& error = errorMessage ? *errorMessage : localError;
 
     out = PopSourceImageResult();
-    if (!rgba.valid() || (rgba.channels != 4)) {
+    const bool noImage = (rgba.width == 0) && (rgba.height == 0) && rgba.values.empty();
+    if (!noImage && (!rgba.valid() || (rgba.channels != 4))) {
         error = "PopSourceImage: the image is not RGBA.";
 
         return false;
@@ -134,6 +135,11 @@ popSourceImageBirth(GeoDetailBuilder& particles,
 
     double carry = 0.;
     const GeoIndex count = GeoParticleBirth::count(particles.detail(), step, params.birthRate, params.impulseCount, &carry);
+    if ((count > 0) && noImage) {
+        error = "PopSourceImage: there is no image to give birth from.";
+
+        return false;
+    }
 
     // The pixels above the threshold and their weights, in pixel order.
     std::vector<std::size_t> pixels;
@@ -502,6 +508,7 @@ bool
 PopSourceImage::fetchImages(double time,
                             ViewIdx view,
                             const std::string& velocityLayer,
+                            const AbortableRenderInfoPtr& abortInfo,
                             GeoImageSampler* rgba,
                             GeoImageSampler* vectors,
                             bool* haveVectors,
@@ -533,12 +540,24 @@ PopSourceImage::fetchImages(double time,
     }
     // A render resets the render state of the thread it runs on, and this one is in the middle
     // of the geometry render.
-    return geoRunOnOwnThread([&](std::string* failure) {
-        if (!geoRenderImage(node, time, view, ImageLayerDesc::getRGBAComponents(), "give birth from", rgba, failure)) {
+    const auto isAborted = [&abortInfo]() {
+        return abortInfo && abortInfo->isAborted();
+    };
+    const std::string abortMessage = "PopSourceImage: aborted.";
+    if (isAborted()) {
+        *errorMessage = abortMessage;
+
+        return false;
+    }
+    const bool fetched = geoRunOnOwnThread([&](std::string* failure) {
+        if (!geoRenderImage(node, time, view, ImageLayerDesc::getRGBAComponents(), "give birth from", rgba, failure, abortInfo)) {
             return false;
         }
         if (layer) {
-            if (!geoRenderImage(node, time, view, *layer, "read velocity from", vectors, failure)) {
+            if (isAborted()) {
+                return false;
+            }
+            if (!geoRenderImage(node, time, view, *layer, "read velocity from", vectors, failure, abortInfo)) {
                 return false;
             }
             *haveVectors = true;
@@ -546,7 +565,12 @@ PopSourceImage::fetchImages(double time,
 
         return true;
     },
-                             errorMessage);
+                                           errorMessage);
+    if (!fetched && isAborted()) {
+        *errorMessage = abortMessage;
+    }
+
+    return fetched;
 } // PopSourceImage::fetchImages
 
 StatusEnum
@@ -555,19 +579,6 @@ PopSourceImage::renderGeometry(const GeoRenderActionArgs& args,
                                std::string* errorMessage)
 {
     const PopSourceImageParams params = readParams(args.time, args.view);
-    GeoImageSampler rgba;
-    GeoImageSampler vectors;
-    bool haveVectors = false;
-    {
-        std::string error;
-        if (!fetchImages(args.time, args.view, params.velocityLayer, &rgba, &vectors, &haveVectors, &error)) {
-            if (errorMessage) {
-                *errorMessage = error;
-            }
-
-            return eStatusFailed;
-        }
-    }
 
     // Outside a particle solver a step is a frame, the frame at the time rendered.
     const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
@@ -578,6 +589,30 @@ PopSourceImage::renderGeometry(const GeoRenderActionArgs& args,
     // the stop comes from elsewhere.
     const ParallelRenderArgsPtr frameArgs = getFrameArgs();
     const AbortableRenderInfoPtr render = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+
+    // A substep that gives birth to nothing needs no image; the stream is still built, to carry
+    // the fraction of a particle on.
+    const GeoDetailConstPtr input = args.getInputDetail(0);
+    GeoIndex births = 0;
+    if (input) {
+        births = GeoParticleBirth::count(*input, step, params.birthRate, params.impulseCount, nullptr);
+    } else {
+        const GeoDetailBuilder empty;
+        births = GeoParticleBirth::count(empty.detail(), step, params.birthRate, params.impulseCount, nullptr);
+    }
+    GeoImageSampler rgba;
+    GeoImageSampler vectors;
+    bool haveVectors = false;
+    if (births > 0) {
+        std::string error;
+        if (!fetchImages(args.time, args.view, params.velocityLayer, render, &rgba, &vectors, &haveVectors, &error)) {
+            if (errorMessage) {
+                *errorMessage = error;
+            }
+
+            return eStatusFailed;
+        }
+    }
     const QThread* const renderThread = QThread::currentThread();
     std::atomic<bool> stopped { false };
     const std::function<bool()> isAborted = [this, render, renderThread, &stopped]() {
@@ -604,8 +639,8 @@ PopSourceImage::renderGeometry(const GeoRenderActionArgs& args,
         }
     };
     // With nothing on Particles the node starts a stream of its own.
-    const StatusEnum status = args.getInputDetail(0) ? renderGeometryFromInput(args, 0, birth, outputDetail, errorMessage)
-                                                     : renderGeometryGenerator(birth, outputDetail, errorMessage);
+    const StatusEnum status = input ? renderGeometryFromInput(args, 0, birth, outputDetail, errorMessage)
+                                    : renderGeometryGenerator(birth, outputDetail, errorMessage);
     if ((status == eStatusOK) && !result.info.empty()) {
         setPersistentMessage(eMessageTypeInfo, result.info);
     } else {

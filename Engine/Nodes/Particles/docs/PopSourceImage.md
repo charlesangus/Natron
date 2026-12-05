@@ -5,7 +5,7 @@ Tolerance: none recorded.
 PopSourceImage gives birth to particles from the pixels of the image on its Image input and
 adds them to the particles on its Particles input. It belongs in the body of a particle solver,
 between ParticleSolverBegin and ParticleSolverEnd, where it cooks once per substep and renders
-the image at the substep's time. Outside a solver a step is one frame. Set the ParticleSolverEnd's
+the image at the substep's time, unless no particle is born on that substep. Outside a solver a step is one frame. Set the ParticleSolverEnd's
 Space to 2D to keep the particles on the image.
 
 Particles are born where the pixel's alpha, or its luminance, is above Threshold, and more where

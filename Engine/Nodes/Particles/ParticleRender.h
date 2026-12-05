@@ -165,13 +165,14 @@ struct ParticleRenderBins {
 };
 
 /**
- * @brief With params.useCamera, the particles in front of the camera at the rendered frame, in
- * their order, each with depth set and its radius the canonical one the camera sees it at; the
- * others are left out. Without, a copy of particles. Returns false when cancelled.
+ * @brief With params.useCamera, keeps in place, in their order, the particles the camera sees at
+ * the rendered frame or at any motion blur sample, and drops the others. Each kept particle's
+ * depth and canonical radius are where the camera sees it: at the rendered frame when it is in
+ * front of the camera there, otherwise at its first sample that is. Without, leaves particles as
+ * they are. Returns false when cancelled.
  **/
-bool particleRenderProject(const std::vector<ParticleRenderParticle>& particles,
+bool particleRenderProject(std::vector<ParticleRenderParticle>* particles,
                            const ParticleRenderParams& params,
-                           std::vector<ParticleRenderParticle>* projected,
                            RenderCancellation& cancel,
                            int maxThreads);
 
@@ -194,7 +195,8 @@ bool particleRenderBin(const std::vector<ParticleRenderParticle>& particles,
  * composites the particles in id order, the higher on top, or through a camera far to near;
  * additive sums them. With N motion blur samples, each particle is drawn N times along v over
  * the shutter, each at 1/N, before it is composited; through a camera, each sample is projected
- * on its own, and one behind the camera is not drawn. Returns false when cancelled.
+ * on its own, and one behind the camera is not drawn. A sprite's pixel aspect is honoured.
+ * Returns false when cancelled.
  **/
 bool particleRenderSplat(const std::vector<ParticleRenderParticle>& particles,
                          const GeoImageSampler* sprite,
@@ -207,7 +209,7 @@ bool particleRenderSplat(const std::vector<ParticleRenderParticle>& particles,
 /**
  * @brief Records into context the GPU draw of what particleRenderSplat() draws without a sprite,
  * over window, which output must hold and the GPU clears first. The particles are projected and
- * binned on the CPU. Returns false when it cannot be recorded, with *errorMessage set, or when
+ * binned on the CPU; through a camera, positions go to the GPU relative to their centroid. Returns false when it cannot be recorded, with *errorMessage set, or when
  * cancelled, with it empty.
  **/
 bool particleRenderRecordGpu(gpu::GpuRecordContext& context,
@@ -227,6 +229,15 @@ bool particleRenderRecordGpu(gpu::GpuRecordContext& context,
 bool particleRenderGather(const GeoDetail& detail,
                           std::vector<ParticleRenderParticle>* particles,
                           std::string* errorMessage);
+
+/**
+ * @brief Reads image into *sprite. An image whose channel count a sprite cannot use leaves
+ * *sprite empty and sets *warning to say so; an empty image leaves it empty. Returns false for an
+ * image that is not float.
+ **/
+bool particleRenderReadSprite(const Image& image,
+                              GeoImageSampler* sprite,
+                              std::string* warning);
 
 /**
  * @brief Draws the particles on its Particles input into an image, as discs, gaussians or a

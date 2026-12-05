@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <cstddef>
 #include <functional>
 #include <string>
 #include <vector>
@@ -87,14 +88,27 @@ struct GeoImageSampler {
 };
 
 /**
+ * @brief Turns a run of pixels of a layer, as geoRenderImage() reads them, into pixels of channels
+ * floats each: reduce(in, count, out) reads count pixels of the layer's channels from in and writes
+ * count pixels of channels to out.
+ **/
+struct GeoImageReducer {
+    int channels = 1;
+    std::function<void(const float* in, std::size_t count, float* out)> reduce;
+};
+
+/**
  * @brief Renders layer of node at time over its format at full scale, on the calling thread, into
  * out: one channel per channel of the layer. An image with one channel stands for every channel;
  * a channel the image lacks reads 0, but the alpha of the RGBA layer, which reads 1. Pixels the
  * render does not cover read 0. noImageUse ends the message for a node that has no image, as in
- * "has no image to <noImageUse>".
+ * "has no image to <noImageUse>". With reducer, out holds reducer->channels per pixel instead,
+ * each row of the layer reduced as it is read, so the layer's channels are never held for the
+ * whole image; pixels the render does not cover still read 0.
  *
- * Returns false with *failure set when node has no image or the render fails. A render resets
- * the render state of the thread it runs on: call it through geoRunOnOwnThread() from a render.
+ * Returns false with *failure set when node has no image or the render fails, or is stopped
+ * through abortInfo. A render resets the render state of the thread it runs on: call it through
+ * geoRunOnOwnThread() from a render.
  **/
 bool geoRenderImage(const NodePtr& node,
                     double time,
@@ -103,7 +117,8 @@ bool geoRenderImage(const NodePtr& node,
                     const std::string& noImageUse,
                     GeoImageSampler* out,
                     std::string* failure,
-                    const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr());
+                    const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr(),
+                    const GeoImageReducer* reducer = nullptr);
 
 /**
  * @brief Runs f on a thread of its own and waits for it, so the renders it starts leave the

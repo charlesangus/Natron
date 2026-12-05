@@ -47,6 +47,7 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoImageSampler.h"
+#include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
@@ -539,10 +540,10 @@ TEST_F(ParticleRenderTest, DoublingTheDistanceHalvesTheRadius)
         worldParticle(0., 0., 0., 2.f, 1.f, 1.f, 1.f, 0),
         worldParticle(0., 0., -10., 2.f, 1.f, 1.f, 1.f, 1),
     };
-    std::vector<ParticleRenderParticle> projected;
+    std::vector<ParticleRenderParticle> projected = particles;
     RenderCancellation cancel([] { return false; });
 
-    ASSERT_TRUE(particleRenderProject(particles, params, &projected, cancel, 4));
+    ASSERT_TRUE(particleRenderProject(&projected, params, cancel, 4));
     ASSERT_EQ(2u, projected.size());
     EXPECT_NEAR(10., projected[0].depth, 1e-9);
     EXPECT_NEAR(20., projected[1].depth, 1e-9);
@@ -566,10 +567,10 @@ TEST_F(ParticleRenderTest, ParticlesBehindTheCameraDoNotRender)
         worldParticle(0., 0., 12., 1.f, 1.f, 1.f, 1.f, 0),
         worldParticle(0., 0., 10., 1.f, 1.f, 1.f, 1.f, 1),
     };
-    std::vector<ParticleRenderParticle> projected;
+    std::vector<ParticleRenderParticle> projected = particles;
     RenderCancellation cancel([] { return false; });
 
-    ASSERT_TRUE(particleRenderProject(particles, params, &projected, cancel, 4));
+    ASSERT_TRUE(particleRenderProject(&projected, params, cancel, 4));
     EXPECT_TRUE(projected.empty());
     const Canvas canvas = splat(particles, params, 100, 100);
     EXPECT_EQ(0., canvas.total(3));
@@ -625,6 +626,78 @@ TEST_F(ParticleRenderTest, ThroughACameraEachMotionBlurSampleIsProjected)
     EXPECT_GT(spread.at(41, 50, 3), 0.f);
     EXPECT_GT(spread.at(57, 50, 3), 0.f);
     EXPECT_EQ(0.f, spread.at(50, 50, 3));
+}
+
+TEST_F(ParticleRenderTest, ABehindTheCameraParticleWithASampleInFrontIsDrawn)
+{
+    ParticleRenderParams params = cameraParams(10.);
+    const ParticleRenderCamera camera = params.camera;
+    // Behind the camera at the rendered frame and at the first sample (z 10.5), in front at depth
+    // 0.5 at the second (z 9.5).
+    ParticleRenderParticle moving = worldParticle(0., 0., 11., 0.01f, 1.f, 1.f, 1.f);
+    moving.vz = -48.;
+    params.fps = 24.;
+    params.motionBlurSamples = 2;
+    params.shutterOpen = 0.;
+    params.shutterClose = 1.;
+
+    std::vector<ParticleRenderParticle> projected = { moving };
+    RenderCancellation cancel([] { return false; });
+    ASSERT_TRUE(particleRenderProject(&projected, params, cancel, 4));
+    ASSERT_EQ(1u, projected.size());
+    EXPECT_NEAR(0.5, projected[0].depth, 1e-9);
+    // Its radius is the one the camera sees at that sample: 0.01 at depth 0.5 is 2 pixels.
+    EXPECT_NEAR(2., projected[0].radius, 1e-4);
+
+    const Canvas blurred = splat({ moving }, params, 100, 100);
+    ParticleRenderParams still;
+    still.camera = camera;
+    still.useCamera = true;
+    ParticleRenderParticle resting = moving;
+    resting.z = 9.5;
+    resting.vz = 0.;
+    const Canvas sharp = splat({ resting }, still, 100, 100);
+
+    ASSERT_GT(sharp.total(3), 0.);
+    EXPECT_NEAR(0.5, blurred.total(3) / sharp.total(3), 1e-5);
+}
+
+TEST_F(ParticleRenderTest, ASpriteWithChannelsItCannotUseIsAWarning)
+{
+    const RectI bounds(0, 0, 4, 4);
+    const RectD rod(0., 0., 4., 4.);
+    const ImagePtr image = std::make_shared<Image>(ImageLayerDesc::getXYComponents(), rod, bounds, 0 /*mipmapLevel*/, 1. /*par*/, eImageBitDepthFloat, eImageFieldingOrderNone, false /*useBitmap*/);
+    GeoImageSampler sprite;
+    std::string warning;
+
+    ASSERT_TRUE(particleRenderReadSprite(*image, &sprite, &warning));
+    EXPECT_FALSE(warning.empty());
+    EXPECT_FALSE(sprite.valid());
+}
+
+TEST_F(ParticleRenderTest, ASpritesPixelAspectIsHonoured)
+{
+    const RectI bounds(0, 0, 4, 8);
+    const RectD rod(0., 0., 8., 8.);
+    const ImagePtr image = std::make_shared<Image>(ImageLayerDesc::getAlphaComponents(), rod, bounds, 0 /*mipmapLevel*/, 2. /*par*/, eImageBitDepthFloat, eImageFieldingOrderNone, false /*useBitmap*/);
+    {
+        Image::WriteAccess access(image.get());
+        for (int y = 0; y < 8; ++y) {
+            float* row = (float*)access.pixelAt(0, y);
+            std::fill(row, row + 4, 1.f);
+        }
+    }
+    GeoImageSampler sprite;
+    std::string warning;
+    ASSERT_TRUE(particleRenderReadSprite(*image, &sprite, &warning));
+    EXPECT_TRUE(warning.empty());
+    ASSERT_TRUE(sprite.valid());
+    EXPECT_EQ(2., sprite.pixelAspect);
+
+    // Four pixels twice as wide as they are tall make a square sprite.
+    const Canvas canvas = splat({ particle(50., 50., 10.f, 1.f, 1.f, 1.f, 1.f) }, ParticleRenderParams(), 100, 100, &sprite);
+    EXPECT_GT(canvas.at(58, 50, 3), 0.f);
+    EXPECT_GT(canvas.at(50, 58, 3), 0.f);
 }
 
 TEST_F(ParticleRenderTest, TheNodeDrawsItsParticlesInItsFormat)

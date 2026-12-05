@@ -109,15 +109,15 @@ randomParticles(bool world,
     return particles;
 }
 
-// A camera at (0, 0, 10) looking down -Z, its frame 3 world units across at depth 10.
+// A camera at (0.5, -0.25, 10) plus offset looking down -Z, its frame 3 world units across at depth 10.
 ParticleRenderCamera
-testCamera()
+testCamera(const std::array<double, 3>& offset = { 0., 0., 0. })
 {
     const std::array<double, 16> cameraToWorld = {
         1., 0., 0., 0.,
         0., 1., 0., 0.,
         0., 0., 1., 0.,
-        0.5, -0.25, 10., 1.
+        0.5 + offset[0], -0.25 + offset[1], 10. + offset[2], 1.
     };
     const std::array<double, 16> cameraToFrame = {
         10. / 3., 0., 0., 0.,
@@ -164,6 +164,20 @@ parityCases()
         ParityCase c { "camera with motion blur", ParticleRenderParams(), randomParticles(true, true) };
         c.params.useCamera = true;
         c.params.camera = testCamera();
+        c.params.motionBlurSamples = 4;
+        cases.push_back(c);
+    }
+    {
+        // Positions this far out keep only a hundredth of a unit in float.
+        const std::array<double, 3> offset = { 1e5, -1e5, 1e5 };
+        ParityCase c { "camera far from the origin", ParticleRenderParams(), randomParticles(true, true) };
+        for (ParticleRenderParticle& p : c.particles) {
+            p.x += offset[0];
+            p.y += offset[1];
+            p.z += offset[2];
+        }
+        c.params.useCamera = true;
+        c.params.camera = testCamera(offset);
         c.params.motionBlurSamples = 4;
         cases.push_back(c);
     }

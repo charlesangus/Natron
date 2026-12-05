@@ -354,6 +354,28 @@ TEST(PopSourceImageBirth, AnImageThatIsNotRgbaIsAnError)
     EXPECT_FALSE(error.empty());
 }
 
+TEST(PopSourceImageBirth, ASubstepWithNoBirthNeedsNoImageButCarriesItsFraction)
+{
+    const GeoImageSampler noImage;
+    PopSourceImageParams params;
+    // Half a particle per substep: none on the first, one on the second.
+    params.birthRate = 10.;
+    params.impulseCount = 0;
+    GeoParticleBirthStep step = impulseStep(1);
+    step.seconds = 0.05;
+    GeoDetailBuilder particles;
+    PopSourceImageResult result;
+    std::string error;
+
+    ASSERT_TRUE(popSourceImageBirth(particles, noImage, nullptr, params, step, 24., &result, &error)) << error;
+    EXPECT_EQ((GeoIndex)0, result.born);
+    EXPECT_EQ((GeoIndex)0, particles.detail().pointCount());
+
+    step.substep = 1;
+    EXPECT_FALSE(popSourceImageBirth(particles, noImage, nullptr, params, step, 24., &result, &error));
+    EXPECT_FALSE(error.empty());
+}
+
 class PopSourceImageTest
     : public BaseTest {
 protected:
@@ -607,6 +629,44 @@ TEST_F(PopSourceImageTest, CdMatchesTheSampledPixels)
         EXPECT_NEAR(expected, particle.cd[0], 1e-4) << "at x " << particle.p[0];
         EXPECT_NEAR(expected, particle.cd[2], 1e-4) << "at x " << particle.p[0];
     }
+}
+
+TEST_F(PopSourceImageTest, NoImageIsRenderedWhenNothingIsBorn)
+{
+    const double colour[4] = { 1., 1., 1., 1. };
+    NodePtr image = ramp(0., colour, 10., colour);
+    NodePtr pop = add(PLUGINID_NATRON_POPSOURCEIMAGE);
+    ASSERT_TRUE(image != NULL);
+    ASSERT_TRUE(pop != NULL);
+    connectNodes(image, pop, 1, true);
+    // A velocity layer the image does not have fails as soon as the image is fetched.
+    KnobLayerSelectPtr layer = std::dynamic_pointer_cast<KnobLayerSelect>(pop->getKnobByName(kPopSourceImageParamVelocityLayer));
+    ASSERT_TRUE(layer != NULL);
+    layer->setLayer("noSuchLayer");
+    setDouble(pop, kPopSourceImageParamBirthRate, 0.);
+    setInt(pop, kPopSourceImageParamImpulseCount, 0);
+
+    const GeoDetailConstPtr detail = pull(pop, kStartFrame);
+    ASSERT_TRUE(detail != NULL);
+    EXPECT_TRUE(particlesOf(*detail).empty());
+
+    setInt(pop, kPopSourceImageParamImpulseCount, 10);
+    ParallelRenderArgsSetter frameRenderArgs(kStartFrame,
+                                             ViewIdx(0),
+                                             true /*isRenderUserInteraction*/,
+                                             false /*isSequential*/,
+                                             AbortableRenderInfo::create(true, 0),
+                                             pop,
+                                             0 /*textureIndex*/,
+                                             getApp()->getTimeLine().get(),
+                                             NodePtr(),
+                                             false /*isAnalysis*/,
+                                             false /*draftMode*/,
+                                             RenderStatsPtr());
+    GeoDetailConstPtr failed;
+    std::string error;
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk,
+              pop->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(kStartFrame, ViewIdx(0), true), &failed, &error));
 }
 
 TEST_F(PopSourceImageTest, IdsAreUniqueAcrossFramesInASolver)

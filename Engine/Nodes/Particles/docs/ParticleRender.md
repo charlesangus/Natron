@@ -34,18 +34,22 @@ Each particle reads these attributes, each with a default when it is missing:
 
 Without a Sprite, the Shape is a disc, its edge smoothed over one pixel, or a gaussian, soft,
 fading to nearly nothing at the radius. A sprite is fitted so its longer side spans the
-particle's diameter, keeping its proportions, turned by `angle` and multiplied by `Cd` and
-`Alpha`. The sprite is taken as premultiplied; a single-channel sprite is used as alpha and grey.
+particle's diameter, keeping its proportions in square pixels (its pixel aspect ratio is
+honoured), turned by `angle` and multiplied by `Cd` and `Alpha`. The sprite is taken as
+premultiplied; a single-channel sprite is used as alpha and grey. A sprite with another number of
+channels is not used: the node warns and draws the Shape.
 
 With Space 3D, a particle is drawn where the camera sees `P`, at the size its radius has there
-across the camera's view. Particles behind the camera, or at its centre, are not drawn. With motion
-blur, each sample, at `P` plus `v` times its time, is seen through the camera on its own, so a
-particle moving towards the camera grows along its streak; the radius stays the one it has at the
-rendered frame's time. The camera is taken at the rendered frame.
+across the camera's view. With motion blur, each sample, at `P` plus `v` times its time, is seen
+through the camera on its own, and a sample behind the camera, or at its centre, is not drawn. A
+particle is drawn when the camera sees it at the rendered frame or at any of its samples; its radius
+is the one it has at the rendered frame, or, when it is behind the camera there, at its first
+sample in front. The camera is taken at the rendered frame.
 
-Particles whose footprint misses the rendered region are skipped, so a render of a small region
-of a large stream costs what that region holds. At a proxy scale, positions and sizes scale with
-it.
+Particles whose footprint misses the rendered region are not drawn, so the drawing of a small
+region of a large stream costs what that region holds. Preparing the particles, reading them,
+projecting them through the camera and sorting them into tiles, still costs the whole stream on
+every render. At a proxy scale, positions and sizes scale with it.
 
 ## Controls
 

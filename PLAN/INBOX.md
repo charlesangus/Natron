@@ -1,10 +1,6 @@
 ## Pending
 
 
-### 2026-12-05T17:10:00Z — change-request
-- refs: M412, M407
-- Follow-up for F19 - Particles (before the Feature ships, or as a task in M409 - Particle GPU Path): nothing tests PopCollide with the solver in 2D mode. `PopCollide_Test.cpp` always steps without the planar flag. `GeoParticles::step`'s `flatten()` zeroes P.z/v.z after integration, so z from a collision response is cleared within the substep, but a 3D SDF collider whose normals have a z component could still skew the in-plane response before that. Add a test: a 2D-mode particle stream hitting a collider whose surface is oblique in z, asserting in-plane bounce/slide matches the projected normal and that P.z/v.z stay 0; fix the response (project the normal into the plane in 2D mode) if it fails. Found while merging M407 - Particle Collisions into M412 - 2D Image Particles.
-
 ### 2026-12-05T23:00:00Z — info
 - refs: M508
 - Re-filed by /cat-plan from a 20:30 change-request ("Dope Sheet Adds Roto Shapes Incrementally"), which duplicates M508 - Incremental Roto Dope Sheet Rows. An extra repro for its gate: M766 - Roto Overlay Draw Speed's GUI test, building 500 shapes with the Roto's settings panel open, saw `DopeSheet::onCurveContextItemsChanged` (`Gui/DopeSheet.cpp` ~1350) call `DSNode::rebuildItemRows` (~2310–2409) per new shape, deleting and recreating every row and reconnecting signals, with a cleanup loop searching the full row list per entry: at least quadratic, about 381 squares in 10 minutes under Xvfb. Useful check: adding the 500th shape to a 499-shape Roto with its panel open costs about the same as adding the first.

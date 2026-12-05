@@ -617,7 +617,7 @@ TEST(GeoUsdConvert, MissingPscaleUsesTheDefaultPointWidth)
     EXPECT_EQ(VtFloatArray({ 0.01f }), pointWidths(nullptr, 0., GeoUsdConvertOptions().defaultPointWidth));
 }
 
-TEST(GeoUsdConvert, PointsExtentIsPaddedByHalfTheWidestWidth)
+TEST(GeoUsdConvert, PointsExtentMatchesUsdComputeExtentWithWidths)
 {
     GeoDetailBuilder b;
     const GeoOffset loose = b.appendPoints(2);
@@ -647,7 +647,7 @@ TEST(GeoUsdConvert, PointsExtentIsPaddedByHalfTheWidestWidth)
         EXPECT_FLOAT_EQ(expected[0][c], extent[0][c]);
         EXPECT_FLOAT_EQ(expected[1][c], extent[1][c]);
     }
-    EXPECT_FLOAT_EQ(-0.25f, extent[0][0]);
+    EXPECT_FLOAT_EQ(-0.125f, extent[0][0]);
     EXPECT_FLOAT_EQ(1.25f, extent[1][0]);
     EXPECT_FLOAT_EQ(3.25f, extent[1][2]);
 }

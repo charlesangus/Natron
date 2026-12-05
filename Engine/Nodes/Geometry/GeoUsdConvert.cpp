@@ -2695,21 +2695,19 @@ GeoUsdConvert::buildValues(const Partition& p,
     }
 
     if (p.kind == eGeoUsdPrimPoints || isCurveKind(p.kind)) {
-        // Points and curves extents are padded by half the widest width.
-        float widest = p.kind == eGeoUsdPrimPoints ? float(_options.defaultPointWidth) : 0.f;
+        // The extent includes each point's own half width, exactly as USD computes it.
         const auto widthsIt = values.find(p.path.AppendProperty(UsdGeomTokens->widths));
-        if (widthsIt != values.end() && widthsIt->second.IsHolding<VtFloatArray>()) {
-            const VtFloatArray& widths = widthsIt->second.UncheckedGet<VtFloatArray>();
-            if (!widths.empty()) {
-                widest = *std::max_element(widths.begin(), widths.end());
+        if (!points.empty() && widthsIt != values.end() && widthsIt->second.IsHolding<VtFloatArray>()) {
+            VtFloatArray widths = widthsIt->second.UncheckedGet<VtFloatArray>();
+            if (widths.size() == 1 && points.size() > 1) {
+                widths = VtFloatArray(points.size(), widths[0]);
             }
-        }
-        if (widest > 0.f && !points.empty()) {
-            VtVec3fArray extent = extentOf(points);
-            const GfVec3f pad(0.5f * widest);
-            extent[0] -= pad;
-            extent[1] += pad;
-            values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extent);
+            VtVec3fArray extent;
+            const bool ok = p.kind == eGeoUsdPrimPoints ? UsdGeomPoints::ComputeExtent(points, widths, &extent)
+                                                        : UsdGeomCurves::ComputeExtent(points, widths, &extent);
+            if (ok) {
+                values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extent);
+            }
         }
     }
 

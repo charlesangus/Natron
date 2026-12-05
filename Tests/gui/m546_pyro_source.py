@@ -314,7 +314,9 @@ try:
         report("NOTE volume names %r" % (cells,))
         check(cells is not None and sorted(cells) == sorted(GRIDS),
               "the volumes are named after the attributes (got %r)" % (cells,))
-        check(class_counts().get("Points") == 0, "the output holds only the volumes (got %r)" % (class_counts(),))
+        counts = class_counts()
+        check(counts.get("Points") == len(GRIDS) and counts.get("Primitives") == len(GRIDS),
+              "the output holds only the volumes, one anchor point each (got %r)" % (counts,))
         yield settle()
         shot("m546-pyro-volumes.png")
 

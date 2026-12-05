@@ -66,6 +66,7 @@ CAMERA_Y = 1.4
 EMPTY_STREAM = "int r = removepoint(0, @ptnum);"
 GRID_STRIDE = 4
 LIT_MIN = 0.003
+TEXT_VISIBLE = 0.1
 ENERGY_TOLERANCE = 0.05
 ENERGY_TOLERANCE_8BIT = 0.15
 MIN_REGION_SHARE = 0.01
@@ -288,8 +289,10 @@ try:
         fields = []
         pos = 0
         while len(fields) < 4:
+            while data[pos:pos + 1].isspace():
+                pos += 1
             end = pos
-            while data[end:end + 1] not in (b" ", b"\n", b"\r", b"\t"):
+            while not data[end:end + 1].isspace():
                 end += 1
             fields.append(data[pos:end])
             pos = end + 1
@@ -355,21 +358,16 @@ try:
         return sum(1 for ra, rb in zip(a[2], b[2]) for x, y in zip(ra, rb) if abs(x - y) > LIT_MIN)
 
     def text_box(path):
-        """The box (x0, y0, x1, y1), top-down pixels, of the written Text's visible pixels, or None.
+        """The box (x0, y0, x1, y1), top-down pixels (GRID_STRIDE resolution), of the written Text's visible pixels.
 
-        Visible is alpha above half where the image has any transparent pixel, else luminance above a third.
+        A .pfm carries no alpha, so visible is a luminance above TEXT_VISIBLE; None when nothing is.
         """
-        image = QImage(path)
-        pixels = []
-        translucent = False
-        for y in range(0, image.height(), 2):
-            for x in range(0, image.width(), 2):
-                c = image.pixelColor(x, y)
-                translucent = translucent or c.alpha() < 255
-                pixels.append((x, y, c.alpha(), c.red() + c.green() + c.blue()))
-        xs = [p[0] for p in pixels if (p[2] > 128 if translucent else p[3] > 255)]
-        ys = [p[1] for p in pixels if (p[2] > 128 if translucent else p[3] > 255)]
-        return (min(xs), min(ys), max(xs), max(ys)) if xs else None
+        w, h, rows, _ = read_grid(path)
+        cells = [(c * GRID_STRIDE, r * GRID_STRIDE) for r, row in enumerate(rows) for c, v in enumerate(row)
+                 if v > TEXT_VISIBLE]
+        if not cells:
+            return None
+        return (min(x for x, _ in cells), min(y for _, y in cells), max(x for x, _ in cells), max(y for _, y in cells))
 
     # Viewer helpers.
     def visible_viewer():
@@ -467,10 +465,10 @@ try:
         require(sharp_path is not None, "the ParticleRender with no motion blur rendered an image")
         sharp = read_grid(sharp_path)
         exact = sharp[3]
-        text_size = QImage(text_path).size()
-        check(sharp[0] == text_size.width() and sharp[1] == text_size.height(),
-              "the render is the Text's size (%dx%d against %dx%d)" % (sharp[0], sharp[1], text_size.width(),
-                                                                       text_size.height()))
+        text_grid = read_grid(text_path)
+        check(sharp[0] == text_grid[0] and sharp[1] == text_grid[1],
+              "the render is the Text's size (%dx%d against %dx%d)" % (sharp[0], sharp[1], text_grid[0],
+                                                                       text_grid[1]))
         total = energy(sharp)
         report("NOTE sparks total energy %.1f (%s)" % (total, "float" if exact else "8-bit"))
         check(total > 0.0, "the sparks image has energy")

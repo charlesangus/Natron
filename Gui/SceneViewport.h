@@ -2031,6 +2031,12 @@ private:
     void clearGesture();
 
     /**
+     * @brief Offers a Ctrl+left press at pos (widget coordinates) to the painted node as its clone
+     * source. True when the node took it, the gesture then cleared; the caller accepts the event.
+     **/
+    bool pressSetsCloneSource(const QPointF& pos, Qt::MouseButton button, Qt::KeyboardModifiers modifiers);
+
+    /**
      * @brief Begins a stroke on the painted node at pos (widget coordinates) with pressure. False
      * when no node is painted or its tool is not a brush.
      **/

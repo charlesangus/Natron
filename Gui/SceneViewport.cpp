@@ -18102,6 +18102,32 @@ paintTimestamp(const QInputEvent* e)
 }
 } // anon namespace
 
+bool
+SceneViewport::pressSetsCloneSource(const QPointF& pos,
+                                    Qt::MouseButton button,
+                                    Qt::KeyboardModifiers modifiers)
+{
+    // Ctrl+click chooses the clone source while a Clone or Reveal brush is selected: the paint node
+    // is offered the press before navigation, which binds Ctrl+drag by default.
+    if ((button != Qt::LeftButton) || (modifiers != Qt::ControlModifier) || _imp->spaceHeld) {
+        return false;
+    }
+    NodePtr cloneNode;
+    TexturePaintBase* cloneEffect = _imp->getPaintNode(&cloneNode);
+    if (!cloneEffect) {
+        return false;
+    }
+    const double u = pos.x() / std::max(1, width());
+    const double v = 1. - pos.y() / std::max(1, height());
+    if (!cloneEffect->getViewInteract()->setCloneSource(u, v)) {
+        return false;
+    }
+    clearGesture();
+    update();
+
+    return true;
+}
+
 void
 SceneViewport::mousePressEvent(QMouseEvent* e)
 {
@@ -18137,21 +18163,10 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
             }
         }
     }
-    // Ctrl+click chooses the clone source while a Clone or Reveal brush is selected: the paint node
-    // is offered the press before navigation, which binds Ctrl+drag by default.
-    if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::ControlModifier) && !_imp->spaceHeld) {
-        NodePtr cloneNode;
-        if (TexturePaintBase* cloneEffect = _imp->getPaintNode(&cloneNode)) {
-            const double u = e->position().x() / std::max(1, width());
-            const double v = 1. - e->position().y() / std::max(1, height());
-            if (cloneEffect->getViewInteract()->setCloneSource(u, v)) {
-                clearGesture();
-                update();
-                e->accept();
+    if (pressSetsCloneSource(e->position(), e->button(), e->modifiers())) {
+        e->accept();
 
-                return;
-            }
-        }
+        return;
     }
     // Clicks still waiting go first, whichever way this one turns out.
     serviceDeferredInput();
@@ -18915,6 +18930,12 @@ SceneViewport::event(QEvent* e)
             }
         }
         if (e->type() == QEvent::TabletPress) {
+            // Accepted here, the press does not come back as a mouse press that would tumble.
+            if (!_imp->painting && (_imp->throughHandle == PaintThroughHandles::eHandleNone) && !_imp->handleEndOwed && pressSetsCloneSource(t->position(), t->button(), t->modifiers())) {
+                t->accept();
+
+                return true;
+            }
             const Qt::KeyboardModifiers modifiers = mouseBindingModifiers(t->modifiers(), _imp->spaceHeld);
             const bool navigationBinding = viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DTumble, modifiers, Qt::LeftButton) || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DPan, modifiers, Qt::LeftButton)
                 || viewer3DMatchesMouseBinding(kShortcutIDMouseViewer3DDolly, modifiers, Qt::LeftButton);

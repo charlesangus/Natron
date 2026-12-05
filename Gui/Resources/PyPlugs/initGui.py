@@ -5,7 +5,7 @@
 # the toolbox, the node graph's right-click menu and the tab menu all show. A preset is the Merge node with its operation set,
 # not a plug-in of its own, so projects only ever hold Merge.
 #
-# Adds the material builder presets to the nodes menu's 3D/USD submenu: each is a USD Material
+# Adds the material builder presets to the nodes menu's USD/Materials submenu: each is a USD Material
 # Builder with a renderer's surface shader already wired to its Output node's surface terminal.
 #
 # Every initGui.py runs in the __main__ namespace, so everything here lives inside functions and
@@ -166,7 +166,7 @@ def _natronAddMaterialBuilderPresets():
     if menu is None:
         return keep
     keep.append(menu)
-    for grouping in ("3D", "USD"):
+    for grouping in ("USD", "Materials"):
         action, menu = findSubmenu(menu, grouping)
         if action is not None:
             keep.append(action)

@@ -10,7 +10,7 @@ A build-tree Natron does not find the bundled PyPlugs, so material_builder_workf
 runs the bundled script, which adds the builder presets, from the source tree.
 
 Sections:
-  - preset: the nodes menu's 3D/USD submenu holds the Cycles Principled BSDF builder preset;
+  - preset: the nodes menu's USD/Materials submenu holds the Cycles Principled BSDF builder preset;
     triggering it over the main graph creates one USDMaterialBuilder holding the Output and a
     Principled BSDF wired to the Cycles surface terminal;
   - build: the nodes menu's USDMaterialBuilder item, triggered over the main graph, creates a
@@ -51,7 +51,7 @@ BSDF = "cycles_principled_bsdf"
 TEXTURE = "cycles_image_texture"
 DWA = "DwaBaseMaterial"
 PRESET_OBJECT_NAME = "USDCyclesPrincipledBSDFBuilder"
-PRESET_PATH = ["3D", "USD"]
+PRESET_PATH = ["USD", "Materials"]
 PROP_ID = "natronPluginID"
 PROP_GROUPING = "natronGrouping"
 STORM_ID = "HdStormRendererPlugin"

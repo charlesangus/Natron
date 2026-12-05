@@ -81,7 +81,7 @@ panel.
 
 ## Presets
 
-The nodes menu, under 3D > USD, offers builders that start with a surface
+The nodes menu, under USD > Materials, offers builders that start with a surface
 shader wired to the Output node:
 
 - USD Cycles Principled BSDF Builder: a Principled BSDF on `cycles_surface`.

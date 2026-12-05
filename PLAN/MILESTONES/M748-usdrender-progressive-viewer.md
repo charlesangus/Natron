@@ -69,31 +69,31 @@ the 2D counterpart of M254 - Progressive Viewer Render, which covers the 3D view
 
 ## Phase 748.2: Knobs, viewer rules and overlay
 
-- [ ] M748.P2.T1 — Progressive, Pause Refinement and Playback Samples knobs
+- [x] M748.P2.T1 — Progressive, Pause Refinement and Playback Samples knobs
   - files: `Engine/Nodes/Scene/USDRender.cpp`, `Engine/Nodes/Scene/USDRender.h`, `Engine/Nodes/Scene/docs/USDRender.md` (or the node's existing doc page)
   - approach: add `progressive` ("Progressive", bool, default on), `pauseRefinement` ("Pause Refinement", bool, default off) and `playbackSamples` ("Playback Samples", choice First Pass / Final Samples, default First Pass) beside the Renderer knob (`USDRender.cpp` ~245-309). None of the three enters the render hash (`getRenderHash` / `specKey` ~1626-1644, `appendNodeContentHash` ~1736). Grey them out when the resolved renderer is Storm (resolve Scene Default the way the Renderer knob already does), with a tooltip saying Storm renders in one pass. Document each knob in the node's doc page; no other product names in docs or tooltips.
   - verify: a test toggling each knob leaves the render hash unchanged; switching the renderer to Storm disables all three and back to Cycles enables them.
   - size: M
 
-- [ ] M748.P2.T2 — Direct-view rule for refinement
+- [x] M748.P2.T2 — Direct-view rule for refinement
   - files: `Engine/ViewerInstancePrivate.h`, `Engine/ViewerInstance.cpp`, `Engine/AbortableRenderInfo.h`, `Engine/Nodes/Scene/USDRender.cpp`, `Tests/ViewerScheduler_Test.cpp`
   - approach: when `createNewRenderRequest` (~395-412) marks a request as accepting refinement, also record the viewer's direct source for that input: walk the A (or B) input upstream through pure passthroughs (Dot, disabled nodes) and stop at the first node that changes pixels. Carry it on the `AbortableRenderInfo`. USDRender refines (P1.T3 and the existing Utility branch in `renderGpu` ~3130) only when it is that node; otherwise it renders to final samples. This intentionally stops Natron Utility refining through comp nodes.
   - verify: tests for Viewer←USDRender (refines), Viewer←Dot←USDRender (refines), Viewer←disabled Grade←USDRender (refines), Viewer←Merge←USDRender (final only), and USDRender on the B input (refines).
   - size: M
 
-- [ ] M748.P2.T3 — Pause, resume and restart only on hash change
+- [x] M748.P2.T3 — Pause, resume and restart only on hash change
   - files: `Engine/ViewerInstance.cpp` (`requestRefinement` ~6757-6775), `Engine/ViewerInstancePrivate.h` (`RefinementFollowUp` ~585), `Engine/Nodes/Scene/USDRender.cpp`, `Tests/Scene/USDRender_Test.cpp`
   - approach: `requestRefinement` issues no follow-up while the viewed USDRender's `pauseRefinement` is on; turning it off issues one, which continues from the kept engine's sample count. A pass in flight when pausing is still shown. Changing `pauseRefinement` or `playbackSamples` must not invalidate the viewer's cached frame or restart refinement. Viewer pan, zoom, exposure and region changes must reuse the kept engine (P1.T1's key excludes the RoI), so they keep accumulating; only a render-hash, frame or render-scale change restarts.
   - verify: tests: pause after pass 2 → no pass 3 within 2 s; unpause → pass 3 arrives with a higher sample count; a viewer zoom between passes does not reset the count; a knob edit that changes the hash restarts at pass 1 and no stale pass is shown.
   - size: M
 
-- [ ] M748.P2.T4 — First Pass playback
+- [x] M748.P2.T4 — First Pass playback
   - files: `Engine/ViewerInstancePrivate.h`, `Engine/ViewerInstance.cpp`, `Engine/Nodes/Scene/USDRender.cpp`, `Tests/Scene/USDRender_Test.cpp`
   - approach: sequential (playback) requests never accept refinement today. For a directly viewed USDRender (P2.T2's rule, which needs a sequential variant) with `playbackSamples` = First Pass, render one pass, mark it refining so it stays uncached, and issue no follow-up. When playback stops, make sure the viewer re-requests the current frame as a non-sequential request so it refines. Final Samples keeps today's behaviour. Through a comp, playback waits for final samples.
   - verify: a test playing 3 frames with First Pass gets one partial pass per frame and nothing cached for them; after stop, the current frame refines to final; with Final Samples, each frame is final and cached.
   - size: M
 
-- [ ] M748.P2.T5 — Sample counter overlay in the 2D viewer
+- [x] M748.P2.T5 — Sample counter overlay in the 2D viewer
   - files: `Engine/UpdateViewerParams.h`, `Engine/ViewerInstance.cpp`, `Gui/ViewerGL.cpp` (or the existing overlay text path used for viewer info)
   - approach: carry the viewed USDRender's current and target sample counts and paused state on `UpdateViewerParams` next to `refining` (~201-202). Draw "N / M samples" in the viewer corner while refining, "N / M samples (paused)" while paused, and nothing once the final pass is shown, through `refining` = false or a final count. Reuse the 3D viewport counter's text style.
   - verify: covered by P3.T1's GUI script; a unit test checks the params carry the counts from a partial USDRender pass.

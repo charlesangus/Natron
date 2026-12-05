@@ -8006,6 +8006,53 @@ setBusy(bool* busy)
         *busy = true;
     }
 }
+
+void
+uniteGeoBounds(const GeoBounds& bounds,
+               GfRange3d* range)
+{
+    range->UnionWith(GfRange3d(GfVec3d(bounds.min[0], bounds.min[1], bounds.min[2]), GfVec3d(bounds.max[0], bounds.max[1], bounds.max[2])));
+}
+
+// The world bounds of the native geometry a scene index serves at or under @p path, the root
+// for all of it; the stage never holds that geometry, so its bounding boxes cannot see it.
+GfRange3d
+servedGeometryRange(const GeoSceneIndex& sceneIndex,
+                    const SdfPath& path)
+{
+    GfRange3d range;
+    const std::shared_ptr<const GeoUsdConvert> convert = sceneIndex.convert();
+    if (!convert || !convert->detail()) {
+        return range;
+    }
+    const GeoDetail& detail = *convert->detail();
+    if (path.IsAbsoluteRootPath()) {
+        if (detail.pointCount() > 0) {
+            uniteGeoBounds(geoDetailBounds(detail), &range);
+        }
+
+        return range;
+    }
+    for (std::size_t partition = 0; partition < convert->partitionCount(); ++partition) {
+        if (!sceneIndex.indexPath(convert->partitionPath(partition)).HasPrefix(path)) {
+            continue;
+        }
+        for (std::size_t offset : convert->partitionPrimitives(partition)) {
+            const GeoOffset primitive = GeoOffset(offset);
+            if (geoPrimitiveIsPacked(detail.primitiveType(primitive))) {
+                uniteGeoBounds(geoPackedWorldBounds(detail, primitive), &range);
+                continue;
+            }
+            const GeoVertexRange vertices = detail.primitiveVertices(primitive);
+            for (GeoOffset i = 0; i < vertices.count; ++i) {
+                const std::array<double, 3> p = detail.pointPosition(detail.vertexPoint(vertices.start + i));
+                range.UnionWith(GfVec3d(p[0], p[1], p[2]));
+            }
+        }
+    }
+
+    return range;
+}
 } // anon namespace
 
 bool
@@ -8097,6 +8144,7 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
     GfRange3d range;
     if (selection.empty()) {
         range = bboxes.ComputeWorldBound(stage->GetPseudoRoot()).ComputeAlignedRange();
+        range.UnionWith(servedGeometryRange(*_imp->geoSceneIndex, SdfPath::AbsoluteRootPath()));
         std::lock_guard<std::mutex> summaryLock(_imp->summaryMutex);
         _imp->pivotBounds = range;
     } else {
@@ -8105,11 +8153,16 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
             if (!SdfPath::IsValidPathString(path)) {
                 continue;
             }
+            const GfRange3d served = servedGeometryRange(*_imp->geoSceneIndex, SdfPath(path));
+            range.UnionWith(served);
             const UsdPrim prim = stage->GetPrimAtPath(SdfPath(path));
             if (!prim) {
                 continue;
             }
             GfRange3d bound = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
+            if (bound.IsEmpty() && !served.IsEmpty()) {
+                continue;
+            }
             if (bound.IsEmpty() && prim.IsA<UsdVolVolume>()) {
                 // With no authored extent, the box the volume's guide draws, from its files.
                 bound = GfBBox3d(SceneGuides::computeVolumeLocalBounds(prim, time, _imp->volumeFiles.get()),

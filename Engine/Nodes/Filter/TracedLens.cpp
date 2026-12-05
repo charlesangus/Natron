@@ -972,7 +972,8 @@ namespace {
 std::shared_ptr<const BokehApertureMap>
 apertureMapOfImage(const ImagePtr& image,
                    const RectI& frame,
-                   const Optics::ApertureParams& p)
+                   const Optics::ApertureParams& p,
+                   const std::function<bool()>& cancelled)
 {
     if (!image || (frame.width() <= 0) || (frame.height() <= 0)) {
         return std::shared_ptr<const BokehApertureMap>();
@@ -988,6 +989,9 @@ apertureMapOfImage(const ImagePtr& image,
     const RectI bounds = image->getBounds();
     Image::ReadAccess access(image.get());
     for (int y = 0; y < height; ++y) {
+        if (cancelled && cancelled()) {
+            return std::shared_ptr<const BokehApertureMap>();
+        }
         for (int c = 0; c < channels; ++c) {
             PassExec::readChannelRow(image.get(), &access, bounds, nComps, c, frame.x1, frame.y1 + y, width, 0.f, line.data());
             for (int x = 0; x < width; ++x) {
@@ -1007,7 +1011,8 @@ readApertureMap(EffectInstance& effect,
                 double time,
                 ViewIdx view,
                 const Optics::ApertureParams& p,
-                std::shared_ptr<const BokehApertureMap>* map)
+                std::shared_ptr<const BokehApertureMap>* map,
+                const std::function<bool()>& cancelled)
 {
     map->reset();
     EffectInstancePtr input = effect.getInput(inputNb);
@@ -1027,7 +1032,7 @@ readApertureMap(EffectInstance& effect,
     if (!PassExec::isFloatImage(image)) {
         return eStatusFailed;
     }
-    *map = apertureMapOfImage(image, frame, p);
+    *map = apertureMapOfImage(image, frame, p, cancelled);
 
     return eStatusOK;
 }
@@ -1038,7 +1043,8 @@ readFrontFilterImage(EffectInstance& effect,
                      double time,
                      ViewIdx view,
                      BokehFrontFilter* filter,
-                     bool* blocksAll)
+                     bool* blocksAll,
+                     const std::function<bool()>& cancelled)
 {
     *blocksAll = false;
     filter->image.reset();
@@ -1073,6 +1079,9 @@ readFrontFilterImage(EffectInstance& effect,
     Image::ReadAccess access(image.get());
     for (int c = 0; c < channels; ++c) {
         for (int y = 0; y < height; ++y) {
+            if (cancelled && cancelled()) {
+                return eStatusOK;
+            }
             PassExec::readChannelRow(image.get(), &access, bounds, nComps, c, frame.x1, frame.y1 + y, width, 0.f, line.data());
             float* out = sum.data() + (std::size_t)y * width;
             for (int x = 0; x < width; ++x) {
@@ -1118,6 +1127,35 @@ readFrontFilterImage(EffectInstance& effect,
     filter->imageHash = BokehRunCache::imageHash(filter->image->data(), size, size);
 
     return eStatusOK;
+}
+
+bool
+readImageChannel(const ImagePtr& image,
+                 int channel,
+                 const RectI& frame,
+                 std::vector<float>* values,
+                 const std::function<bool()>& cancelled)
+{
+    values->clear();
+    if (!image || (frame.width() <= 0) || (frame.height() <= 0)) {
+        return true;
+    }
+    const int width = frame.width();
+    const int height = frame.height();
+    const int nComps = (int)image->getComponentsCount();
+    const RectI bounds = image->getBounds();
+    values->assign((std::size_t)width * (std::size_t)height, 0.f);
+    Image::ReadAccess access(image.get());
+    for (int y = 0; y < height; ++y) {
+        if (cancelled && cancelled()) {
+            values->clear();
+
+            return false;
+        }
+        PassExec::readChannelRow(image.get(), &access, bounds, nComps, channel, frame.x1, frame.y1 + y, width, 0.f, values->data() + (std::size_t)y * width);
+    }
+
+    return true;
 }
 
 NATRON_NAMESPACE_EXIT

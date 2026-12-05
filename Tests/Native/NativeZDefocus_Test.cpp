@@ -60,6 +60,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Format.h"
+#include "Engine/Image.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobTypes.h"
@@ -3694,4 +3695,28 @@ TEST_F(NativeZDefocusTest, PupilPhaseRampKeepsTheLightOfALoneHighlight)
         EXPECT_GT(totalOff, 0.) << "channel " << c;
         EXPECT_NEAR(totalOff, totalPhase, 1e-2 * totalOff) << "lone highlight total, channel " << c << ": off " << totalOff << ", phase " << totalPhase;
     }
+}
+
+// A side input's read, the probe's longest step before the GPU frame, stops at the next row once
+// the render is cancelled, however large the image.
+TEST_F(NativeZDefocusTest, SideInputReadStopsWithinARowOfACancel)
+{
+    const RectI frame(0, 0, 2048, 2048);
+    ImagePtr image = std::make_shared<Image>(ImageLayerDesc::getRGBAComponents(), RectD(frame.x1, frame.y1, frame.x2, frame.y2), frame, 0, 1., eImageBitDepthFloat, eImageFieldingOrderNone, false);
+    image->fillZero(frame);
+
+    int calls = 0;
+    const std::function<bool()> cancelled = [&calls]() {
+        return ++calls > 1;
+    };
+    std::vector<float> values;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    EXPECT_FALSE(readImageChannel(image, 3, frame, &values, cancelled));
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    EXPECT_EQ(2, calls) << "the read went on past the cancel";
+    EXPECT_TRUE(values.empty());
+    EXPECT_LT(ms, 250.) << "a cancelled read took " << ms << " ms";
+
+    EXPECT_TRUE(readImageChannel(image, 3, RectI(0, 0, 16, 8), &values, std::function<bool()>()));
+    EXPECT_EQ((std::size_t)16 * 8, values.size());
 }

@@ -391,29 +391,42 @@ bool tracedPreviewKernels(const Optics::Prescription& lens,
 /**
  * @brief The aperture map of effect's input inputNb at time, under p's fit and rotation: its red,
  * green and blue (or its one channel) over its whole region of definition at full scale, whatever
- * the render's. *map is null when the input has no image. eStatusFailed when the image is not float.
+ * the render's. *map is null when the input has no image, or when cancelled() returned true between
+ * two rows. eStatusFailed when the image is not float.
  **/
 StatusEnum readApertureMap(EffectInstance& effect,
                            int inputNb,
                            double time,
                            ViewIdx view,
                            const Optics::ApertureParams& p,
-                           std::shared_ptr<const BokehApertureMap>* map) WARN_UNUSED_RETURN;
+                           std::shared_ptr<const BokehApertureMap>* map,
+                           const std::function<bool()>& cancelled = std::function<bool()>()) WARN_UNUSED_RETURN;
 
 /**
  * @brief The front filter image of effect's input inputNb at time: the input's whole region of
  * definition at full scale, whatever the render's, as one transmission (the mean of its colour
  * channels, clamped to 0..1) per pixel of a BokehApertureMap::kSize square, its longer side fitted
  * and centred, clear outside the image. Sets filter's image, size and hash; leaves it without an
- * image when the input has none. eStatusFailed when the image is not float. *blocksAll is set when
- * the image passes no light.
+ * image when the input has none, or when cancelled() returned true between two rows. eStatusFailed when
+ * the image is not float. *blocksAll is set when the image passes no light.
  **/
 StatusEnum readFrontFilterImage(EffectInstance& effect,
                                 int inputNb,
                                 double time,
                                 ViewIdx view,
                                 BokehFrontFilter* filter,
-                                bool* blocksAll) WARN_UNUSED_RETURN;
+                                bool* blocksAll,
+                                const std::function<bool()>& cancelled = std::function<bool()>()) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Channel channel of image over frame, frame.width() x frame.height() floats from its bottom row,
+ * 0 outside the image's bounds. False, with *values cleared, when cancelled() returned true between two rows.
+ **/
+bool readImageChannel(const ImagePtr& image,
+                      int channel,
+                      const RectI& frame,
+                      std::vector<float>* values,
+                      const std::function<bool()>& cancelled = std::function<bool()>()) WARN_UNUSED_RETURN;
 
 NATRON_NAMESPACE_EXIT
 

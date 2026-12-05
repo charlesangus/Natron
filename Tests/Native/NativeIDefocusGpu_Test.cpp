@@ -175,8 +175,7 @@ protected:
     }
 };
 
-// The analytic kernels run on the GPU up to the halo cap; the Image kernel and a halo beyond the
-// cap stay on the CPU.
+// Every kernel runs on the GPU up to the halo cap; a halo beyond the cap stays on the CPU.
 TEST_F(NativeIDefocusGpuTest, Eligibility)
 {
 #ifdef NATRON_HAVE_GPU
@@ -223,7 +222,7 @@ TEST_F(NativeIDefocusGpuTest, Eligibility)
     ASSERT_TRUE(bool(kernel));
     connectNodes(kernel, idefocus, kIDefocusInputKernel, true);
     ASSERT_TRUE(setKnobValue(idefocus, kDefocusParamKernelType, std::string(kDefocusParamKernelTypeImage)));
-    EXPECT_FALSE(effect->canRenderOnGpu(eligibleQuery())) << "an Image kernel";
+    EXPECT_EQ(supported, effect->canRenderOnGpu(eligibleQuery())) << "an Image kernel";
 }
 
 // The Kernel input is never read on the GPU, and the Map only while its channel resolves, over the
@@ -395,4 +394,27 @@ TEST_F(NativeIDefocusGpuTest, EdgeModesMatchTheCpu)
         ASSERT_TRUE(setKnobValue(idefocus, kEdgeModeParam, std::string(mode)));
         expectParity(idefocus, std::string("edge mode ") + mode);
     }
+}
+
+// The probe reads the Image kernel before the frame, and the GPU builds its levels from what it read.
+TEST_F(NativeIDefocusGpuTest, ImageKernelMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr map = makeParitySource();
+    NodePtr kernel = makeConstant(RectI(0, 0, 11, 7), { 1., 1., 1., 1. });
+    NodePtr idefocus = makeIDefocus(source, map, 11.);
+    IDefocus* effect = effectOf(idefocus);
+    ASSERT_TRUE(bool(source) && bool(map) && bool(kernel) && (effect != NULL));
+    EXPECT_FALSE(effect->offersRenderContinuation()) << "an analytic kernel";
+    connectNodes(kernel, idefocus, kIDefocusInputKernel, true);
+    ASSERT_TRUE(setKnobValue(idefocus, kDefocusParamKernelType, std::string(kDefocusParamKernelTypeImage)));
+    EXPECT_TRUE(effect->offersRenderContinuation());
+    EXPECT_TRUE(effect->supportsRenderContinuationOnGpu());
+    EXPECT_TRUE(effect->renderContinuationReadsInput(kIDefocusInputKernel));
+    EXPECT_FALSE(effect->renderContinuationReadsInput(kIDefocusInputMap));
+
+    expectParity(idefocus, "image kernel");
+
+    ASSERT_TRUE(setKnobValues(idefocus, kMapInputParamSizeAtBlack, { 3. }));
+    expectParity(idefocus, "image kernel, size at black");
 }

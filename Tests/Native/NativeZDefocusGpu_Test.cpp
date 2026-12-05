@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstdint>
 #include <memory>
@@ -46,11 +47,14 @@
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Filter/BokehKnobs.h"
+#include "Engine/Nodes/Filter/FrontFilterKnobs.h"
 #include "Engine/Nodes/Filter/ZDefocus.h"
 #include "Engine/Nodes/Generator/Constant.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/Project.h"
 #include "Engine/RectI.h"
 #include "Engine/ViewIdx.h"
@@ -195,6 +199,51 @@ protected:
         return node ? dynamic_cast<ZDefocus*>(node->getEffectInstance().get()) : NULL;
     }
 
+    // `box` of `color` over `under`.
+    NodePtr makeBoxOver(const NodePtr& under,
+                        const RectI& box,
+                        const std::vector<double>& color)
+    {
+        NodePtr inside = makeConstant(box, color);
+        setBlackOutside(inside, true);
+        NodePtr merge = createNode(QString::fromUtf8(PLUGINID_NATRON_NATIVE_MERGE), PLUGIN_MAJOR_NATRON_NATIVE_MERGE);
+
+        EXPECT_TRUE(bool(under) && bool(inside) && bool(merge));
+        if (!under || !inside || !merge) {
+            return NodePtr();
+        }
+        EXPECT_TRUE(setKnobValue(merge, kNativeMergeParamOperation, std::string("over")));
+        connectNodes(under, merge, 0, true);
+        connectNodes(inside, merge, 1, true);
+
+        return merge;
+    }
+
+    // An RGB aperture map: red on the left, blue on the right and a green square in the middle.
+    NodePtr makeApertureMap()
+    {
+        NodePtr map = makeConstant(RectI(0, 0, 32, 32), { 1., 0.2, 0.2, 1. });
+        map = makeBoxOver(map, RectI(16, 0, 32, 32), { 0.2, 0.2, 1., 1. });
+
+        return makeBoxOver(map, RectI(10, 10, 22, 22), { 0.2, 1., 0.2, 1. });
+    }
+
+    // Clear glass with smudges of different density.
+    NodePtr makeDirtFilter()
+    {
+        NodePtr dirt = makeConstant(RectI(0, 0, 48, 48), { 1., 1., 1., 1. });
+        dirt = makeBoxOver(dirt, RectI(6, 8, 15, 17), { 0.3, 0.3, 0.3, 1. });
+        dirt = makeBoxOver(dirt, RectI(30, 12, 37, 19), { 0.5, 0.5, 0.5, 1. });
+
+        return makeBoxOver(dirt, RectI(18, 28, 28, 38), { 0.2, 0.2, 0.2, 1. });
+    }
+
+    // A kernel whose alpha is 0.2 with a solid middle.
+    NodePtr makeKernelImage()
+    {
+        return makeBoxOver(makeConstant(RectI(0, 0, 11, 11), { 1., 1., 1., 0.2 }), RectI(3, 3, 8, 8), { 1., 1., 1., 1. });
+    }
+
     // Renders zdefocus on the GPU and on the CPU over the window at mipmapLevel and expects the two
     // within the tolerance with ZDefocus run on the device. gpu, when given, receives the GPU
     // render, and stays empty when no GPU is available.
@@ -242,8 +291,8 @@ protected:
     }
 };
 
-// The analytic kernels run on the GPU up to the halo cap, and the outputs other than Result at any
-// size; the Image kernel and a halo beyond the cap stay on the CPU.
+// Every kernel runs on the GPU up to the halo cap, and the outputs other than Result at any size;
+// a halo beyond the cap stays on the CPU.
 TEST_F(NativeZDefocusGpuTest, Eligibility)
 {
 #ifdef NATRON_HAVE_GPU
@@ -299,7 +348,7 @@ TEST_F(NativeZDefocusGpuTest, Eligibility)
     ASSERT_TRUE(bool(kernel));
     connectNodes(kernel, zdefocus, kZDefocusInputKernel, true);
     ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelType, std::string(kZDefocusParamKernelTypeImage)));
-    EXPECT_FALSE(effect->canRenderOnGpu(eligibleQuery())) << "an Image kernel";
+    EXPECT_EQ(supported, effect->canRenderOnGpu(eligibleQuery())) << "an Image kernel";
 }
 
 TEST_F(NativeZDefocusGpuTest, ManualDiscMatchesTheCpu)
@@ -638,4 +687,100 @@ TEST_F(NativeZDefocusGpuTest, TracedCappedSlicesMatchTheCpu)
     ASSERT_TRUE(setKnobValues(zdefocus, kZDefocusParamMaxSize, { 2. }));
 
     expectParity(zdefocus, "traced, draft, Max Size 2");
+}
+
+// The side inputs are read by the probe before the frame, and the GPU renders with what it read.
+TEST_F(NativeZDefocusGpuTest, ApertureMapMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    NodePtr map = makeApertureMap();
+    ASSERT_TRUE(bool(source) && bool(zdefocus) && bool(map));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    connectNodes(map, zdefocus, kZDefocusInputAperture, true);
+    ZDefocus* effect = effectOf(zdefocus);
+    ASSERT_TRUE(effect != NULL);
+    EXPECT_TRUE(effect->offersRenderContinuation());
+    EXPECT_TRUE(effect->supportsRenderContinuationOnGpu());
+
+    expectParity(zdefocus, "traced, RGB aperture map");
+}
+
+TEST_F(NativeZDefocusGpuTest, FrontFilterImageMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    NodePtr dirt = makeDirtFilter();
+    ASSERT_TRUE(bool(source) && bool(zdefocus) && bool(dirt));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterShape, std::string("image")));
+    connectNodes(dirt, zdefocus, kZDefocusInputFrontFilter, true);
+
+    expectParity(zdefocus, "traced, image front filter, transmission");
+
+    ASSERT_TRUE(setKnobValue(zdefocus, kFrontFilterMode, std::string("pupilPhase")));
+    ASSERT_TRUE(setKnobValues(zdefocus, kFrontFilterPhaseStrength, { 1. }));
+    expectParity(zdefocus, "traced, image front filter, pupil phase");
+}
+
+TEST_F(NativeZDefocusGpuTest, ImageKernelMatchesTheCpu)
+{
+    NodePtr source = makeParitySource();
+    NodePtr zdefocus = makeZDefocus(source);
+    NodePtr kernel = makeKernelImage();
+    ASSERT_TRUE(bool(source) && bool(zdefocus) && bool(kernel));
+    connectNodes(kernel, zdefocus, kZDefocusInputKernel, true);
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelType, std::string(kZDefocusParamKernelTypeImage)));
+
+    expectParity(zdefocus, "image kernel");
+
+    ASSERT_TRUE(setKnobValues(zdefocus, kBokehParamCatEye, { 0.8 }));
+    expectParity(zdefocus, "image kernel, cat-eye");
+}
+
+// Reading the side inputs on the CPU before the frame keeps ZDefocus in the region of the node
+// that produces its Source.
+TEST_F(NativeZDefocusGpuTest, SideInputsShareARegionWithTheSourceProducer)
+{
+    NodePtr source = makeParitySource();
+    NodePtr grade = createNode(QString::fromUtf8(PLUGINID_NATRON_GRADE));
+    NodePtr zdefocus = makeZDefocus(NodePtr());
+    NodePtr map = makeApertureMap();
+    NodePtr kernel = makeKernelImage();
+    ASSERT_TRUE(bool(source) && bool(grade) && bool(zdefocus) && bool(map) && bool(kernel));
+    connectNodes(source, grade, 0, true);
+    connectNodes(grade, zdefocus, kZDefocusInputSource, true);
+    ASSERT_TRUE(setKnobValues(grade, "multiply", std::vector<double>(4, 1.5)));
+    ASSERT_TRUE(setDepthChannel(zdefocus, std::string(kNatronColorViewRGBA) + ".A"));
+    ASSERT_TRUE(setTracedDoubleGauss(zdefocus, false));
+    connectNodes(map, zdefocus, kZDefocusInputAperture, true);
+    connectNodes(kernel, zdefocus, kZDefocusInputKernel, true);
+    ASSERT_TRUE(setKnobValue(zdefocus, kZDefocusParamKernelType, std::string(kZDefocusParamKernelTypeImage)));
+
+    const EndToEndResult result = renderEndToEnd(std::vector<NodePtr>({ grade, zdefocus }), zdefocus, kWindow, kTime);
+    if (result.skipped) {
+        return;
+    }
+    ASSERT_TRUE(result.ok) << result.error;
+
+    int holding = 0;
+    bool together = true;
+    for (const std::vector<NodePtr>& nodes : result.regionNodes) {
+        const bool hasGrade = std::find(nodes.begin(), nodes.end(), grade) != nodes.end();
+        const bool hasZDefocus = std::find(nodes.begin(), nodes.end(), zdefocus) != nodes.end();
+        if (hasGrade || hasZDefocus) {
+            ++holding;
+            together = together && hasGrade && hasZDefocus;
+        }
+    }
+    EXPECT_EQ(1, holding);
+    EXPECT_TRUE(together);
+    EXPECT_TRUE(result.ranInRegion(zdefocus));
+    EXPECT_EQ(1u, result.gpuTasksPerNode.count(zdefocus->getScriptName_mt_safe())) << "the region fell back to the CPU";
+    EXPECT_TRUE(result.cpuFallbackReasons.empty());
+
+    ASSERT_EQ(result.cpu.size(), result.gpu.size());
+    const ImageDiff diff = compareImages(result.cpu, result.gpu, kZDefocusTolerance);
+    EXPECT_GT(diff.compared, 0u);
+    EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
 }

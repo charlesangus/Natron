@@ -121,6 +121,7 @@
 NATRON_NAMESPACE_ENTER
 
 struct DefocusKernelImage;
+struct DefocusSideInputs;
 
 /// The Output knob's options, in its order.
 enum class ZDefocusOutput {
@@ -376,8 +377,8 @@ public:
 
     /**
      * @brief Whether the GPU records the passes, before any stages' pass: an output other than
-     * Result, or an analytic kernel, or a traced lens with its table, whose halo is within the GPU
-     * kernels' cap.
+     * Result, or a kernel, a traced lens's with its table, whose halo is within the GPU kernels'
+     * cap.
      **/
     static bool fitsGpu(const ZDefocusParams& params,
                         const PassContext& context,
@@ -387,9 +388,10 @@ public:
      * @brief Records the passes for params at context's scale on the GPU over io.domain, reading
      * the depth from io.layerInputs; with lens aberrations over format, every slice's kernel per
      * channel group and cell of io.output, from cache when there is one, and with a traced lens
-     * table's kernels, blended across the cells as the CPU does. Fails, so that the CPU renders,
-     * without a GPU, for an image kernel, for a traced lens without its table, when a buffer
-     * exceeds the kernels' 32-bit indices, or when the lens kernels' runs exceed the upload cap.
+     * table's kernels, blended across the cells as the CPU does. An Image kernel is shaped from
+     * kernelImage. Fails, so that the CPU renders, without a GPU, for an Image kernel without
+     * kernelImage, for a traced lens without its table, when a buffer exceeds the kernels' 32-bit
+     * indices, or when the lens kernels' runs exceed the upload cap.
      **/
     static StatusEnum recordPassesGpu(const PassGpuIO& io,
                                       const ZDefocusParams& params,
@@ -398,7 +400,21 @@ public:
                                       int depthChannel,
                                       const RectI& format,
                                       const std::shared_ptr<BokehRunCache>& cache,
-                                      const std::shared_ptr<const LensTrace::LensTable>& table = std::shared_ptr<const LensTrace::LensTable>()) WARN_UNUSED_RETURN;
+                                      const std::shared_ptr<const LensTrace::LensTable>& table = std::shared_ptr<const LensTrace::LensTable>(),
+                                      const DefocusKernelImage* kernelImage = nullptr) WARN_UNUSED_RETURN;
+
+    /// Whether a render of params reads the Aperture, FrontFilter or, with kernelConnected, Kernel input.
+    static bool readsSideInputs(const ZDefocusParams& params,
+                                bool kernelConnected) WARN_UNUSED_RETURN;
+
+    // While a side input is read: its probe reads them all on the CPU, before the render.
+    virtual bool offersRenderContinuation() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool supportsRenderContinuationOnGpu() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    // The Aperture, FrontFilter and Kernel inputs only.
+    virtual bool renderContinuationReadsInput(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    // No requests; the side inputs, read as the render reads them, as the state.
+    virtual bool getRenderContinuation(const RenderContinuationArgs& args,
+                                       RenderContinuation* continuation) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual bool readsGpuInput(int inputNb,
                                const ImageLayerDesc& plane,
@@ -472,32 +488,33 @@ private:
                              int* channel) const WARN_UNUSED_RETURN;
 
     /**
-     * @brief The Kernel input's channel over its region of definition, row by row from the bottom.
-     * *empty is set when there is no such image or it is too large.
+     * @brief The Kernel input's channel at scale over its region of definition, null when it is
+     * missing, too large or black; *empty is set when that leaves a connected Kernel without a
+     * kernel. Null, with *empty clear, when cancelled() returned true while it was read.
      **/
     StatusEnum readKernelImage(double time,
                                ViewIdx view,
                                const RenderScale& scale,
-                               std::vector<float>* values,
-                               int* width,
-                               int* height,
+                               const std::function<bool()>& cancelled,
+                               std::shared_ptr<const DefocusKernelImage>* image,
                                bool* empty);
 
-    /// The kernel of every slice; *empty is set when the Image kernel is empty or black.
-    StatusEnum buildKernels(const ZDefocusParams& params,
-                            const std::vector<ZDefocusSlice>& slices,
-                            double time,
-                            ViewIdx view,
-                            const RenderScale& scale,
-                            std::vector<std::shared_ptr<const BokehKernel>>* kernels,
-                            bool* empty);
+    /// The kernel of every slice, those of image for an Image kernel, the single tap without one.
+    void buildKernels(const ZDefocusParams& params,
+                      const std::vector<ZDefocusSlice>& slices,
+                      const DefocusKernelImage* image,
+                      std::vector<std::shared_ptr<const BokehKernel>>* kernels);
 
     /**
-     * @brief The Image kernel for a render with lens aberrations, null when it is missing, empty
-     * or black, which also sets the kernel warning.
+     * @brief Reads into inputs what a render of params at scale takes from the side inputs, and
+     * completes params with it; posts or takes back the lens error and the kernel warning as the
+     * render does.
      **/
-    StatusEnum readLensKernelImage(const RenderActionArgs& args,
-                                   std::shared_ptr<const DefocusKernelImage>* image);
+    StatusEnum readSideInputs(double time,
+                              ViewIdx view,
+                              const RenderScale& scale,
+                              ZDefocusParams* params,
+                              DefocusSideInputs* inputs);
 
     /// Sets the Focal Plane to the depth under the Focal Point, rendered on this thread.
     void sampleFocalPoint(double time);

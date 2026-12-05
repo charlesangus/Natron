@@ -39,3 +39,4 @@ Member of F45 - Photo Library. A metadata side panel for the selection: read-onl
 ## Decisions
 
 - 2026-12-05 — **Paste/Sync keywords replace the target's keyword set** (implementer, needs F45 UAT confirmation); the dialog says so. Keyword rename/move/merge also rewrite smart-collection filter paths so those collections keep matching. Code: 2cdbfc91a0 on milestone/m688-keyword-and-metadata-editor.
+- 2026-12-05 — Gate g2 (1af63e2528): PhotoKeywordTreeTest/PhotoCatalogTest and the metadata, filters and panel GUI scripts pass. The two ctest failures, NatronUtilityCancelTest GpuTiles convergence and a USDRenderMoonRayTest timeout, are outside this milestone's code and were accepted. Draft PR #565 against feature/f45-photo-library; Claude review round 1 (Codex quota exhausted).

@@ -226,6 +226,7 @@ future core work has solid ground to build on.
 | M774 | Remove ONNX Runtime | todo | M772 |  | E16 | F49 |  | [M774-remove-onnx-runtime.md](PLAN/MILESTONES/M774-remove-onnx-runtime.md) |
 | M775 | Build Download Mirror | todo | M757 |  | E2 |  |  | [M775-build-download-mirror.md](PLAN/MILESTONES/M775-build-download-mirror.md) |
 | M776 | Asset Cache Resilience | todo | M775 |  | E2 |  |  | [M776-asset-cache-resilience.md](PLAN/MILESTONES/M776-asset-cache-resilience.md) |
+| M777 | Scalar Primvars And MoonRay Unwrap | todo | - |  | E9 |  |  | [M777-scalar-primvars-and-moonray-unwrap.md](PLAN/MILESTONES/M777-scalar-primvars-and-moonray-unwrap.md) |
 | M259 | GPU Placement Under Render Contexts | done | M180, M181, M182 | bosley-native-nodes | E15 | | | [M259-gpu-placement-under-render-contexts.md](PLAN/MILESTONES/M259-gpu-placement-under-render-contexts.md) |
 | M52 | USD Layer-Stack Completion | done | M226 | bosley-native-nodes | E9 | | | [M52-usd-layer-stack-completion.md](PLAN/MILESTONES/M52-usd-layer-stack-completion.md) |
 | M53 | Projected Texture Painting | done | M52, M233, M311 | bosley-native-nodes | E9 | F11 | | [M53-projected-texture-painting.md](PLAN/MILESTONES/M53-projected-texture-painting.md) |
@@ -638,7 +639,7 @@ future core work has solid ground to build on.
 | M560 | USDMerge Opinion Order | done | - | bosley-executor | E9 | |  | [M560-usdmerge-opinion-order.md](PLAN/MILESTONES/M560-usdmerge-opinion-order.md) |
 | M561 | Live Session Personal Viewers | done | M106 | natron-executor-3 | E11 | F5 | | [M561-live-session-personal-viewers.md](PLAN/MILESTONES/M561-live-session-personal-viewers.md) |
 | M562 | USDEditPrim Relationship Knobs | todo | - |  | E27 | F38 | | [M562-usdeditprim-relationship-knobs.md](PLAN/MILESTONES/M562-usdeditprim-relationship-knobs.md) |
-| M563 | USDSetAttribute Tweak Modes | todo | - |  | E27 | F38 | | [M563-usdsetattribute-tweak-modes.md](PLAN/MILESTONES/M563-usdsetattribute-tweak-modes.md) |
+| M563 | USDSetAttribute Tweak Modes | todo | M777 |  | E27 | F38 | | [M563-usdsetattribute-tweak-modes.md](PLAN/MILESTONES/M563-usdsetattribute-tweak-modes.md) |
 | M564 | USDConfigurePrim Node | todo | M449 |  | E27 | F38 | | [M564-usdconfigureprim-node.md](PLAN/MILESTONES/M564-usdconfigureprim-node.md) |
 | M565 | USDConfigureLayer Node | todo | M449 |  | E27 | F38 | | [M565-usdconfigurelayer-node.md](PLAN/MILESTONES/M565-usdconfigurelayer-node.md) |
 | M566 | USDCollection Node | todo | M562 |  | E27 | F38 | | [M566-usdcollection-node.md](PLAN/MILESTONES/M566-usdcollection-node.md) |

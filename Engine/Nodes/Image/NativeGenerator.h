@@ -237,7 +237,7 @@ public:
                                              double time,
                                              const RenderScale& scale,
                                              ViewIdx view,
-                                             RectD* rod) OVERRIDE FINAL WARN_UNUSED_RETURN
+                                             RectD* rod) OVERRIDE WARN_UNUSED_RETURN
     {
         *rod = _generator.getRegionOfDefinition(time, view);
         if constexpr (hasOutsideColourBorder<OP>()) {

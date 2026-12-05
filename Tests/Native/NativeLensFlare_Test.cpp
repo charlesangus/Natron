@@ -25,8 +25,10 @@
 
 #include "Global/Macros.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <list>
@@ -53,6 +55,7 @@
 #include "Engine/Format.h"
 #include "Engine/ImageLayerDesc.h"
 #include "Engine/KnobFile.h"
+#include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Generator/LensFlare.h"
@@ -925,6 +928,283 @@ TEST_F(NativeLensFlareTest, TiledRenderEqualsWholeFrame)
     }
 }
 
+namespace {
+
+const LensFlareOutputEnum kLayerOutputs[] = {
+    eLensFlareOutputFlare,
+    eLensFlareOutputStarburst,
+    eLensFlareOutputGhost,
+    eLensFlareOutputGhostAperture,
+    eLensFlareOutputStarburstAperture,
+};
+
+const char* const kOutputIds[] = {
+    kLensFlareOutputComp,
+    kLensFlareOutputFlare,
+    kLensFlareOutputStarburst,
+    kLensFlareOutputGhost,
+    kLensFlareOutputGhostAperture,
+    kLensFlareOutputStarburstAperture,
+    kLensFlareOutputDiagram,
+};
+
+std::vector<RenderedPlane>
+renderLayers(const NodePtr& node,
+             const RectI& window,
+             const std::list<ImageLayerDesc>& layers)
+{
+    std::vector<RenderedPlane> planes;
+    std::string error;
+
+    if (!renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, window, layers, &planes, &error, true)) {
+        ADD_FAILURE() << error;
+        planes.clear();
+    }
+
+    return planes;
+}
+
+double
+channelSum(const std::vector<float>& pixels)
+{
+    double sum = 0.;
+
+    for (const float v : pixels) {
+        sum += v;
+    }
+
+    return sum;
+}
+
+} // namespace
+
+TEST_F(NativeLensFlareTest, OutputChoiceAndLayersHaveTheirDefaults)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+
+    KnobChoicePtr output = findKnob<KnobChoice>(node, kLensFlareParamOutput);
+    ASSERT_TRUE(output != nullptr);
+    EXPECT_EQ(std::string("Output"), output->getLabel());
+    const std::vector<ChoiceOption> entries = output->getEntries_mt_safe();
+    ASSERT_EQ(7u, entries.size());
+    for (int i = 0; i < 7; ++i) {
+        EXPECT_EQ(std::string(kOutputIds[i]), entries[i].id) << i;
+    }
+    EXPECT_EQ(std::string(kLensFlareOutputComp), entries[output->getDefaultValue(0)].id);
+
+    KnobIntPtr divisions = findKnob<KnobInt>(node, kLensFlareParamDiagramDivisions);
+    ASSERT_TRUE(divisions != nullptr);
+    EXPECT_EQ(8, divisions->getDefaultValue(0));
+    EXPECT_EQ(std::string("Diagram Divisions"), divisions->getLabel());
+    KnobIntPtr size = findKnob<KnobInt>(node, kLensFlareParamDiagramSize);
+    ASSERT_TRUE(size != nullptr);
+    ASSERT_EQ(2, size->getDimension());
+    EXPECT_EQ(2048, size->getDefaultValue(0));
+    EXPECT_EQ(1024, size->getDefaultValue(1));
+    EXPECT_EQ(std::string("Diagram Size"), size->getLabel());
+
+    for (const LensFlareOutputEnum layer : kLayerOutputs) {
+        const ImageLayerDesc& desc = LensFlare::outputLayer(layer);
+        EXPECT_EQ(std::string(kOutputIds[layer]), desc.getLayerID());
+        EXPECT_EQ(3, desc.getNumComponents()) << desc.getLayerID();
+    }
+}
+
+TEST_F(NativeLensFlareTest, CompIsFlarePlusStarburst)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
+
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    layers.push_back(LensFlare::outputLayer(eLensFlareOutputFlare));
+    layers.push_back(LensFlare::outputLayer(eLensFlareOutputStarburst));
+    const std::vector<RenderedPlane> planes = renderLayers(node, kFrame, layers);
+    ASSERT_EQ(3u, planes.size());
+    ASSERT_EQ(4u, planes[0].channels.size());
+    ASSERT_EQ(3u, planes[1].channels.size());
+    ASSERT_EQ(3u, planes[2].channels.size());
+    const std::size_t count = (std::size_t)kFrame.width() * kFrame.height();
+    ASSERT_EQ(count * 4, planes[0].pixels.size());
+    ASSERT_EQ(count * 3, planes[1].pixels.size());
+    ASSERT_EQ(count * 3, planes[2].pixels.size());
+    EXPECT_GT(channelSum(planes[1].pixels), 0.) << "the flare layer is black";
+    EXPECT_GT(channelSum(planes[2].pixels), 0.) << "the starburst layer is black";
+
+    for (std::size_t i = 0; i < count; ++i) {
+        for (int c = 0; c < 3; ++c) {
+            const double comp = planes[0].pixels[i * 4 + c];
+            const double sum = (double)planes[1].pixels[i * 3 + c] + planes[2].pixels[i * 3 + c];
+            ASSERT_NEAR(sum, comp, 1e-6 * std::max(1., std::fabs(sum))) << "pixel " << i << " channel " << c;
+        }
+        ASSERT_EQ(0.f, planes[0].pixels[i * 4 + 3]) << "alpha of pixel " << i;
+    }
+}
+
+TEST_F(NativeLensFlareTest, StarburstApertureAloneRunsNoGhostRaster)
+{
+    resetProject();
+    // A render cached by an earlier case would be served without running the node.
+    appPTR->clearAllCaches();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    node->getEffectInstance()->purgeCaches();
+
+    const std::uint64_t rasters = LensFlare::ghostRasterCount();
+    const std::uint64_t traces = LensFlare::traceCount();
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(LensFlare::outputLayer(eLensFlareOutputStarburstAperture));
+    const std::vector<RenderedPlane> planes = renderLayers(node, kFrame, layers);
+    ASSERT_EQ(1u, planes.size());
+    EXPECT_GT(channelSum(planes[0].pixels), 0.) << "the aperture's middle is open";
+    EXPECT_EQ(rasters, LensFlare::ghostRasterCount());
+    EXPECT_EQ(traces, LensFlare::traceCount());
+
+    std::list<ImageLayerDesc> flare;
+    flare.push_back(LensFlare::outputLayer(eLensFlareOutputFlare));
+    EXPECT_EQ(1u, renderLayers(node, kFrame, flare).size());
+    EXPECT_EQ(rasters + 1, LensFlare::ghostRasterCount()) << "the flare layer does not count its raster";
+}
+
+TEST_F(NativeLensFlareTest, EachLayerMatchesItsOutputChoice)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
+    const std::size_t count = (std::size_t)kFrame.width() * kFrame.height();
+
+    for (const LensFlareOutputEnum output : kLayerOutputs) {
+        ASSERT_TRUE(setKnobValue(node, kLensFlareParamOutput, std::string(kLensFlareOutputComp)));
+        std::list<ImageLayerDesc> layer;
+        layer.push_back(LensFlare::outputLayer(output));
+        const std::vector<RenderedPlane> layerPlanes = renderLayers(node, kFrame, layer);
+        ASSERT_EQ(1u, layerPlanes.size()) << kOutputIds[output];
+        ASSERT_EQ(count * 3, layerPlanes[0].pixels.size()) << kOutputIds[output];
+        EXPECT_GT(channelSum(layerPlanes[0].pixels), 0.) << kOutputIds[output] << " is black";
+
+        ASSERT_TRUE(setKnobValue(node, kLensFlareParamOutput, std::string(kOutputIds[output])));
+        const std::vector<float> rgba = renderRgba(node, kFrame, true);
+        ASSERT_EQ(count * 4, rgba.size()) << kOutputIds[output];
+        for (std::size_t i = 0; i < count; ++i) {
+            for (int c = 0; c < 3; ++c) {
+                ASSERT_EQ(layerPlanes[0].pixels[i * 3 + c], rgba[i * 4 + c]) << kOutputIds[output] << " pixel " << i << " channel " << c;
+            }
+            ASSERT_EQ(0.f, rgba[i * 4 + 3]) << kOutputIds[output] << " alpha of pixel " << i;
+        }
+    }
+}
+
+TEST_F(NativeLensFlareTest, LayersAreTheSameWhateverTheTargetLayer)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValues(node, lightKnob(1, kLensFlareLightPositionSuffix), { 20., 30. }));
+    const std::size_t count = (std::size_t)kFrame.width() * kFrame.height();
+
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(LensFlare::outputLayer(eLensFlareOutputFlare));
+    layers.push_back(LensFlare::outputLayer(eLensFlareOutputGhostAperture));
+    const std::vector<RenderedPlane> onColour = renderLayers(node, kFrame, layers);
+    ASSERT_EQ(2u, onColour.size());
+
+    const KnobIPtr knob = node->getLayerKnob();
+    KnobLayerSelectPtr layerSelect = std::dynamic_pointer_cast<KnobLayerSelect>(knob);
+    ASSERT_TRUE(layerSelect != nullptr);
+    ASSERT_TRUE(node->isTargetLayerKnob(knob));
+    layerSelect->setLayer("depth");
+    const std::vector<RenderedPlane> onDepth = renderLayers(node, kFrame, layers);
+    ASSERT_EQ(2u, onDepth.size());
+
+    for (std::size_t p = 0; p < layers.size(); ++p) {
+        const std::string id = onDepth[p].layer.getLayerID();
+        ASSERT_EQ(onColour[p].layer.getLayerID(), id);
+        ASSERT_EQ(count * 3, onColour[p].pixels.size()) << id;
+        ASSERT_EQ(count * 3, onDepth[p].pixels.size()) << id;
+        EXPECT_GT(channelSum(onDepth[p].pixels), 0.) << id << " is black on the depth target";
+        for (std::size_t i = 0; i < count * 3; ++i) {
+            ASSERT_EQ(onColour[p].pixels[i], onDepth[p].pixels[i]) << id << " pixel " << i / 3 << " channel " << i % 3;
+        }
+    }
+}
+
+TEST_F(NativeLensFlareTest, ApertureOutputsAreCentredAtTheirOwnResolution)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+
+    ASSERT_TRUE(setKnobValue(node, kLensFlareParamOutput, std::string(kLensFlareOutputGhostAperture)));
+    RectD rod = regionOfDefinition(node);
+    EXPECT_EQ(32. - 128., rod.x1);
+    EXPECT_EQ(24. - 128., rod.y1);
+    EXPECT_EQ(32. + 128., rod.x2);
+    EXPECT_EQ(24. + 128., rod.y2);
+
+    ASSERT_TRUE(setKnobValue(node, kLensFlareParamOutput, std::string(kLensFlareOutputStarburstAperture)));
+    ASSERT_TRUE(setKnobValues(node, kLensFlareParamStarburstResolution, { 0. }));
+    rod = regionOfDefinition(node);
+    EXPECT_EQ(32. - 128., rod.x1);
+    EXPECT_EQ(32. + 128., rod.x2);
+
+    // The mask is symmetric about its centre, so its centre pixel sits where the format's is.
+    const RectI window(-96, -104, 160, 152);
+    const std::vector<float> pixels = renderRgba(node, window, true);
+    ASSERT_EQ((size_t)256 * 256 * 4, pixels.size());
+    EXPECT_GT(pixels[((size_t)128 * 256 + 128) * 4], 0.5f);
+    EXPECT_EQ(0.f, pixels[0]) << "the mask's corner is closed";
+
+    ASSERT_TRUE(setKnobValue(node, kLensFlareParamOutput, std::string(kLensFlareOutputComp)));
+    rod = regionOfDefinition(node);
+    EXPECT_EQ(0., rod.x1);
+    EXPECT_EQ(64., rod.x2);
+}
+
+TEST_F(NativeLensFlareTest, DiagramRegionIsTheDiagramSizeAtTheOrigin)
+{
+    resetProject();
+    NodePtr node = makeNode();
+    ASSERT_TRUE(node != nullptr);
+    makeQuick(node);
+    ASSERT_TRUE(setKnobValue(node, kLensFlareParamOutput, std::string(kLensFlareOutputDiagram)));
+
+    RectD rod = regionOfDefinition(node);
+    EXPECT_EQ(0., rod.x1);
+    EXPECT_EQ(0., rod.y1);
+    EXPECT_EQ(2048., rod.x2);
+    EXPECT_EQ(1024., rod.y2);
+
+    ASSERT_TRUE(setKnobValues(node, kLensFlareParamDiagramSize, { 320., 160. }));
+    rod = regionOfDefinition(node);
+    EXPECT_EQ(320., rod.x2);
+    EXPECT_EQ(160., rod.y2);
+
+    const std::uint64_t rasters = LensFlare::ghostRasterCount();
+    const RectI window(0, 0, 320, 160);
+    const std::vector<float> pixels = renderRgba(node, window, true);
+    ASSERT_EQ((size_t)320 * 160 * 4, pixels.size());
+    double sum = 0.;
+    for (std::size_t i = 0; i < pixels.size(); ++i) {
+        if ((i % 4) == 3) {
+            ASSERT_EQ(0.f, pixels[i]) << "alpha of pixel " << i / 4;
+        } else {
+            sum += pixels[i];
+        }
+    }
+    EXPECT_GT(sum, 0.);
+    EXPECT_EQ(rasters, LensFlare::ghostRasterCount());
+}
+
 // This case asserts a wall-clock bound, so it forms its own suite and runs alone while the rest of the fixture's cases run in parallel.
 class NativeLensFlareTiming : public NativeLensFlareTest { };
 
@@ -965,9 +1245,12 @@ TEST_F(NativeLensFlareTiming, AnAbortMidRenderReturnsWithinASecond)
     const std::uint64_t before = LensFlare::traceCount();
     std::atomic<bool> done(false);
     std::atomic<long long> abortedAtNs(0);
+    // How long the first light may take to trace: about 20 s alone in a debug build and several
+    // times that on a loaded runner, kept under the suite's ctest timeout.
+    const std::chrono::seconds traceStartBound(200);
     std::thread aborter([&]() {
         const Clock::time_point start = Clock::now();
-        while (!done.load() && (LensFlare::traceCount() == before) && (Clock::now() - start < std::chrono::seconds(60))) {
+        while (!done.load() && (LensFlare::traceCount() == before) && (Clock::now() - start < traceStartBound)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         abortedAtNs = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
@@ -1001,7 +1284,7 @@ TEST_F(NativeLensFlareTiming, AnAbortMidRenderReturnsWithinASecond)
     aborter.join();
 
     EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, code) << "the render finished before the abort";
-    EXPECT_GT(LensFlare::traceCount(), before);
+    EXPECT_GT(LensFlare::traceCount(), before) << "no light was traced within " << traceStartBound.count() << " s of the render starting";
     EXPECT_LT(LensFlare::traceCount(), before + 6) << "every light was traced before the abort";
     const double ms = (returnedAtNs - abortedAtNs.load()) / 1e6;
     EXPECT_LT(ms, 1000.) << "the render returned " << ms << " ms after the abort";

@@ -548,8 +548,10 @@ runGoldenCases(const AppInstancePtr& app,
 
     for (std::size_t v = 0; v < variants.size(); ++v) {
         const GoldenVariant& variant = variants[v];
+        GoldenGraph shared;
         for (int nonColor = 0; nonColor < 2; ++nonColor) {
-            GoldenGraph graph = buildGraph(app, spec, variant);
+            const bool reuse = nonColor && spec.layersShareGraph && shared.node;
+            GoldenGraph graph = reuse ? shared : buildGraph(app, spec, variant);
             if (!graph.node) {
                 ADD_FAILURE() << spec.name << " / " << variant.name << ": cannot build the graph";
                 continue;
@@ -561,9 +563,12 @@ runGoldenCases(const AppInstancePtr& app,
                     continue;
                 }
             }
-            if (variant.apply && !variant.apply(graph)) {
+            if (!reuse && variant.apply && !variant.apply(graph)) {
                 ADD_FAILURE() << spec.name << " / " << variant.name << ": cannot apply the variant";
                 continue;
+            }
+            if (!nonColor) {
+                shared = graph;
             }
             for (unsigned mipmapLevel = 0; mipmapLevel <= 1; ++mipmapLevel) {
                 const std::string caseName = spec.name + "_" + variant.name + "_" + layerName + "_" + scaleName(mipmapLevel);

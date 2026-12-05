@@ -33,12 +33,12 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 406.1: Field forces
 
-- [ ] M406.P1.T1 — `PopForce`, `PopWind`, `PopDrag`, `PopSpeedLimit`
+- [x] M406.P1.T1 — `PopForce`, `PopWind`, `PopDrag`, `PopSpeedLimit`
   - files: `Engine/Nodes/Particles/PopForce.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/PopWind.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/PopDrag.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/PopSpeedLimit.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/PopForceCommon.{h,cpp}`, `Tests/Native/PopForces_Test.cpp`
   - approach: A shared base handles group pattern, scale attribute and the page-batched loop that adds to `force` (or limits `v`), using the `GeoParticles` attribute constants rather than redefining them. Bundled gtest is old: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`. Wind: `force += airresist * (wind − v)`. Drag: `force −= drag * v`. Speed limit clamps |v| to min/max in the body, so it acts on `v` before this substep's integrate (integration is in `ParticleSolverEnd`).
   - verify: `PopForces_Test` checks each node against hand-computed one-step results, group restriction and scale attribute; wind with air resistance converges `v` to the wind velocity.
   - size: M
-- [ ] M406.P1.T2 — `PopCurlNoise`, `PopAttract`, `PopAxisForce`
+- [x] M406.P1.T2 — `PopCurlNoise`, `PopAttract`, `PopAxisForce`
   - files: `Engine/Nodes/Particles/PopCurlNoise.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/PopAttract.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/PopAxisForce.{h,cpp,reg.inc}`, `Tests/Native/PopForces_Test.cpp`
   - approach: Curl noise as the curl of a 3D vector noise potential (frequency, offset, roughness, animation speed), as a force or a velocity blend. Attract toward a goal point or the Targets input (second input; the first is Particles), matched by `id` or nearest via `GeoPointTree::nearest`. Axis force: orbit, suction and lift about an axis with radial falloff.
   - verify: `PopForces_Test`: curl-noise field divergence is ≈ 0 by finite differences; attract converges particles onto targets; axis force produces circular motion of the expected radius.

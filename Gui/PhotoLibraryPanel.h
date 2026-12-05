@@ -113,6 +113,13 @@ public Q_SLOTS:
     void saveMetadataToFile();
     void readMetadataFromFile();
 
+    /// Keeps the current tile's rating, pick, label, title, caption and keywords for pasteMetadata().
+    void copyMetadata();
+    /// Applies fields picked from the copied metadata to the selected tiles, in one transaction.
+    void pasteMetadata();
+    /// Applies fields picked from the current tile to the rest of the selection, in one transaction.
+    void syncMetadata();
+
 protected:
     void notifyGuiClosing() override;
     void enterEvent(QEnterEvent* e) override;

@@ -85,6 +85,8 @@
 #include "Gui/PhotoLibraryModel.h"
 #include "Gui/PhotoLibraryTileDelegate.h"
 #include "Gui/PhotoLoupe.h"
+#include "Gui/PhotoMetadataPane.h"
+#include "Gui/PhotoMetadataSyncDialog.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -99,6 +101,8 @@ constexpr int kSidebarDebounceMs = 100;
 constexpr const char* kRecentKey = "photoRecentCatalogs";
 constexpr const char* kLastKey = "photoLastCatalog";
 constexpr const char* kTileSizeKey = "photoLibraryTileSize";
+constexpr const char* kPasteFieldsKey = "photoLibraryPasteMetadataFields";
+constexpr const char* kSyncFieldsKey = "photoLibrarySyncMetadataFields";
 
 /// What a worker thread tells the GUI thread while it holds the catalog.
 struct JobShared {
@@ -341,6 +345,7 @@ struct PhotoLibraryPanel::Implementation {
     QTreeView* folders;
     QStandardItemModel* folderModel;
     PhotoFilterBar* filterBar = nullptr;
+    PhotoMetadataPane* metadata = nullptr;
     QTreeView* collections = nullptr;
     QStandardItemModel* collectionModel = nullptr;
     QTreeView* smartCollections = nullptr;
@@ -368,6 +373,12 @@ struct PhotoLibraryPanel::Implementation {
     QAction* actionRelocate;
     QAction* actionSave;
     QAction* actionRead;
+    QAction* actionCopyMetadata = nullptr;
+    QAction* actionPasteMetadata = nullptr;
+    QAction* actionSyncMetadata = nullptr;
+    bool metadataCopied = false;
+    PhotoCatalog::MetadataFields copiedMetadata;
+    QString copiedFrom;
 
     std::shared_ptr<JobShared> shared;
     QFutureWatcher<JobResult>* watcher;
@@ -442,6 +453,15 @@ struct PhotoLibraryPanel::Implementation {
     void finishJob();
     void pollJob();
     void selection(std::vector<std::int64_t>* imageIds, std::vector<std::int64_t>* takeIds) const;
+    void showSelectionMetadata();
+    /// The tile metadata is copied from: the current tile when it is selected, else the first
+    /// selected one. False when nothing is selected.
+    bool sourceTile(PhotoCatalog::ItemKind* kind, std::int64_t* id, QString* name) const;
+    bool pickFields(const QString& title, const QString& intro, const QString& applyText, const PhotoCatalog::MetadataFields& fields,
+                    const char* settingsKey, unsigned* mask);
+    void copyMetadata();
+    void pasteMetadata();
+    void syncMetadata();
     void runSidecar(bool write);
     enum CullField {
         eCullRating,
@@ -572,11 +592,16 @@ PhotoLibraryPanel::Implementation::buildUi()
     view->viewport()->installEventFilter(panel);
     QObject::connect(view, &QWidget::customContextMenuRequested, panel, [this](const QPoint& pos) { showContextMenu(pos); });
 
+    metadata = new PhotoMetadataPane(splitter);
+    QObject::connect(metadata, &PhotoMetadataPane::editFailed, panel, [this](const QString& error) { succeeded(error.toStdString()); });
+
     splitter->addWidget(sidebar);
     splitter->addWidget(grid);
+    splitter->addWidget(metadata);
     splitter->setStretchFactor(0, 0);
     splitter->setStretchFactor(1, 1);
-    splitter->setSizes({ 200, 600 });
+    splitter->setStretchFactor(2, 0);
+    splitter->setSizes({ 200, 600, 280 });
     stack->addWidget(splitter);
 
     QHBoxLayout* bar = new QHBoxLayout();
@@ -648,8 +673,12 @@ PhotoLibraryPanel::Implementation::buildUi()
     QObject::connect(view->selectionModel(), &QItemSelectionModel::selectionChanged, panel, [this]() {
         updateState();
         loupeTimer->start();
+        showSelectionMetadata();
     });
-    auto onRowsChanged = [this]() { updateState(); };
+    auto onRowsChanged = [this]() {
+        updateState();
+        showSelectionMetadata();
+    };
     QObject::connect(model, &QAbstractItemModel::rowsInserted, panel, onRowsChanged);
     QObject::connect(model, &QAbstractItemModel::rowsRemoved, panel, onRowsChanged);
     QObject::connect(model, &QAbstractItemModel::modelReset, panel, onRowsChanged);
@@ -696,6 +725,13 @@ PhotoLibraryPanel::Implementation::buildActions(QMenu* fileMenu)
     actionSave->setToolTip(tr("Writes rating, pick, label and, for images, title, caption and keywords of the selected tiles to their XMP sidecars."));
     actionRead = fileMenu->addAction(tr("Read Metadata from File"), panel, &PhotoLibraryPanel::readMetadataFromFile);
     actionRead->setToolTip(tr("Replaces the catalog's values for the selected tiles with those in their XMP sidecars."));
+    fileMenu->addSeparator();
+    actionCopyMetadata = fileMenu->addAction(tr("Copy Metadata"), panel, &PhotoLibraryPanel::copyMetadata);
+    actionCopyMetadata->setToolTip(tr("Keeps the rating, pick, label, title, caption and keywords of the current tile for Paste Metadata."));
+    actionPasteMetadata = fileMenu->addAction(tr("Paste Metadata..."), panel, &PhotoLibraryPanel::pasteMetadata);
+    actionPasteMetadata->setToolTip(tr("Applies the fields you pick from the copied metadata to the selected tiles."));
+    actionSyncMetadata = fileMenu->addAction(tr("Sync Metadata..."), panel, &PhotoLibraryPanel::syncMetadata);
+    actionSyncMetadata->setToolTip(tr("Applies the fields you pick from the current tile to the other selected tiles."));
     updateState();
 }
 
@@ -1331,6 +1367,9 @@ PhotoLibraryPanel::Implementation::updateState()
         const bool selected = open && idle && view->selectionModel()->hasSelection();
         actionSave->setEnabled(selected);
         actionRead->setEnabled(selected);
+        actionCopyMetadata->setEnabled(selected);
+        actionPasteMetadata->setEnabled(selected && metadataCopied);
+        actionSyncMetadata->setEnabled(selected && view->selectionModel()->selectedIndexes().size() > 1);
     }
     panel->setProperty("natronPhotoLibraryCatalog", catalog ? fromStd(catalog->path()) : QString());
     panel->setProperty("natronPhotoLibraryRows", model->rowCount());
@@ -1388,6 +1427,142 @@ PhotoLibraryPanel::Implementation::selection(std::vector<std::int64_t>* imageIds
     }
     imageIds->assign(images.begin(), images.end());
     takeIds->assign(takes.begin(), takes.end());
+}
+
+void
+PhotoLibraryPanel::Implementation::showSelectionMetadata()
+{
+    std::vector<std::int64_t> imageIds;
+    std::vector<std::int64_t> takeIds;
+    selection(&imageIds, &takeIds);
+    metadata->setSelection(imageIds, takeIds);
+}
+
+bool
+PhotoLibraryPanel::Implementation::sourceTile(PhotoCatalog::ItemKind* kind, std::int64_t* id, QString* name) const
+{
+    QModelIndex index = view->currentIndex();
+    if (!index.isValid() || !view->selectionModel()->isSelected(index)) {
+        const QModelIndexList selected = view->selectionModel()->selectedIndexes();
+        if (selected.isEmpty()) {
+            return false;
+        }
+        index = selected.front();
+    }
+    const std::int64_t takeId = index.data(PhotoLibraryModel::TakeIdRole).toLongLong();
+    *kind = takeId >= 0 ? PhotoCatalog::ItemKind::eTake : PhotoCatalog::ItemKind::eImage;
+    *id = takeId >= 0 ? takeId : index.data(PhotoLibraryModel::ImageIdRole).toLongLong();
+    *name = index.data(PhotoLibraryModel::FileNameRole).toString();
+    const QString take = index.data(PhotoLibraryModel::TakeNameRole).toString();
+    if (takeId >= 0 && !take.isEmpty()) {
+        *name += QStringLiteral(" (%1)").arg(take);
+    }
+
+    return true;
+}
+
+bool
+PhotoLibraryPanel::Implementation::pickFields(const QString& title, const QString& intro, const QString& applyText,
+                                              const PhotoCatalog::MetadataFields& fields, const char* settingsKey, unsigned* mask)
+{
+    QSettings settings;
+    const unsigned all = PhotoMetadataSyncDialog::allFields();
+    const unsigned last = settings.value(QString::fromUtf8(settingsKey), all).toUInt() & all;
+    PhotoMetadataSyncDialog dialog(title, intro, applyText, fields, last != 0 ? last : all, panel);
+    if (dialog.exec() != QDialog::Accepted || dialog.fields() == 0) {
+        return false;
+    }
+    *mask = dialog.fields();
+    settings.setValue(QString::fromUtf8(settingsKey), *mask);
+
+    return true;
+}
+
+void
+PhotoLibraryPanel::Implementation::copyMetadata()
+{
+    PhotoCatalog::ItemKind kind = PhotoCatalog::ItemKind::eImage;
+    std::int64_t id = 0;
+    QString name;
+    if (!catalog || busy() || !sourceTile(&kind, &id, &name)) {
+        return;
+    }
+    PhotoCatalog::MetadataFields fields;
+    bool found = false;
+    if (!succeeded(catalog->metadataOf(kind, id, &fields, &found))) {
+        return;
+    }
+    if (!found) {
+        showError(tr("%1 is no longer in the catalog.").arg(name));
+        return;
+    }
+    copiedMetadata = fields;
+    copiedFrom = name;
+    metadataCopied = true;
+    panel->setProperty("natronPhotoLibraryCopiedMetadata", copiedFrom);
+    showMessage(tr("Copied the metadata of %1").arg(name));
+    updateState();
+}
+
+void
+PhotoLibraryPanel::Implementation::pasteMetadata()
+{
+    if (!catalog || busy() || !metadataCopied) {
+        return;
+    }
+    std::vector<std::int64_t> imageIds;
+    std::vector<std::int64_t> takeIds;
+    selection(&imageIds, &takeIds);
+    const int count = static_cast<int>(imageIds.size() + takeIds.size());
+    if (count == 0) {
+        return;
+    }
+    unsigned mask = 0;
+    if (!pickFields(tr("Paste Metadata"), tr("Paste the metadata copied from %1 onto %n selected tile(s):", nullptr, count).arg(copiedFrom),
+                    tr("Paste"), copiedMetadata, kPasteFieldsKey, &mask)) {
+        return;
+    }
+    if (succeeded(catalog->applyMetadata(imageIds, takeIds, copiedMetadata, mask))) {
+        showMessage(tr("Pasted metadata onto %n tile(s)", nullptr, count));
+    }
+}
+
+void
+PhotoLibraryPanel::Implementation::syncMetadata()
+{
+    PhotoCatalog::ItemKind kind = PhotoCatalog::ItemKind::eImage;
+    std::int64_t id = 0;
+    QString name;
+    if (!catalog || busy() || !sourceTile(&kind, &id, &name)) {
+        return;
+    }
+    std::vector<std::int64_t> imageIds;
+    std::vector<std::int64_t> takeIds;
+    selection(&imageIds, &takeIds);
+    std::vector<std::int64_t>& own = kind == PhotoCatalog::ItemKind::eTake ? takeIds : imageIds;
+    own.erase(std::remove(own.begin(), own.end(), id), own.end());
+    const int count = static_cast<int>(imageIds.size() + takeIds.size());
+    if (count == 0) {
+        showMessage(tr("Select the tiles to sync as well as the one to sync from."));
+        return;
+    }
+    PhotoCatalog::MetadataFields fields;
+    bool found = false;
+    if (!succeeded(catalog->metadataOf(kind, id, &fields, &found))) {
+        return;
+    }
+    if (!found) {
+        showError(tr("%1 is no longer in the catalog.").arg(name));
+        return;
+    }
+    unsigned mask = 0;
+    if (!pickFields(tr("Sync Metadata"), tr("Copy the metadata of %1 onto the other %n selected tile(s):", nullptr, count).arg(name),
+                    tr("Sync"), fields, kSyncFieldsKey, &mask)) {
+        return;
+    }
+    if (succeeded(catalog->applyMetadata(imageIds, takeIds, fields, mask))) {
+        showMessage(tr("Synced the metadata of %1 onto %n tile(s)", nullptr, count).arg(name));
+    }
 }
 
 void
@@ -1578,6 +1753,10 @@ PhotoLibraryPanel::Implementation::showContextMenu(const QPoint& pos)
         menu.addAction(expanded ? tr("Collapse Takes") : tr("Expand Takes"), panel, [this, under]() { toggleStack(under); });
     }
     menu.addSeparator();
+    menu.addAction(tr("Copy Metadata"), panel, [this]() { copyMetadata(); });
+    menu.addAction(tr("Paste Metadata..."), panel, [this]() { pasteMetadata(); })->setEnabled(metadataCopied);
+    menu.addAction(tr("Sync Metadata..."), panel, [this]() { syncMetadata(); })->setEnabled(view->selectionModel()->selectedIndexes().size() > 1);
+    menu.addSeparator();
     QMenu* addTo = menu.addMenu(tr("Add to Collection"));
     addTo->setObjectName(QStringLiteral("photoLibraryAddToCollectionMenu"));
     for (const auto& entry : collectionsOfKind(PhotoCatalog::CollectionKind::eManual)) {
@@ -1742,6 +1921,7 @@ PhotoLibraryPanel::~PhotoLibraryPanel()
     _imp->watcher->waitForFinished();
     _imp->subscribeTo(nullptr);
     _imp->stopSidebar();
+    _imp->metadata->setCatalog(nullptr);
     _imp->model->setCatalog(nullptr);
 }
 
@@ -1777,6 +1957,7 @@ PhotoLibraryPanel::openCatalogFile(const QString& path, bool create)
     _imp->closeLoupe();
     _imp->subscribeTo(nullptr);
     _imp->stopSidebar();
+    _imp->metadata->setCatalog(nullptr);
     _imp->model->setCatalog(nullptr);
     _imp->catalog = std::move(next);
     _imp->selectedFolder = 0;
@@ -1784,6 +1965,7 @@ PhotoLibraryPanel::openCatalogFile(const QString& path, bool create)
     _imp->filterBar->setFilter(PhotoFilter());
     _imp->model->setFolderFilter(0, true);
     _imp->model->setCatalog(_imp->catalog.get());
+    _imp->metadata->setCatalog(_imp->catalog.get());
     _imp->subscribeTo(_imp->catalog.get());
     _imp->rebuildFolders();
     _imp->refreshSidebar();
@@ -1948,6 +2130,24 @@ void
 PhotoLibraryPanel::readMetadataFromFile()
 {
     _imp->runSidecar(false);
+}
+
+void
+PhotoLibraryPanel::copyMetadata()
+{
+    _imp->copyMetadata();
+}
+
+void
+PhotoLibraryPanel::pasteMetadata()
+{
+    _imp->pasteMetadata();
+}
+
+void
+PhotoLibraryPanel::syncMetadata()
+{
+    _imp->syncMetadata();
 }
 
 void

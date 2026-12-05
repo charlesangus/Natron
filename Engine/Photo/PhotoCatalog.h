@@ -294,6 +294,33 @@ public:
     std::string removeKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths);
     std::string setKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths);
 
+    /// addKeywords and removeKeywords over images and takes in one transaction, a take standing
+    /// for its image, since keywords belong to the image. An unknown take id fails the call. One
+    /// eImage notification for the images edited.
+    std::string addKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, const std::vector<std::string>& paths);
+    std::string removeKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, const std::vector<std::string>& paths);
+
+    /// The fields applyMetadata copies; which of them apply is given separately.
+    struct MetadataFields {
+        int rating = 0;
+        int pick = 0;
+        PhotoColorLabel label = PhotoColorLabel::eNone;
+        std::string title;
+        std::string caption;
+        std::vector<std::string> keywords; ///< paths; applied, they replace the image's keywords
+    };
+
+    /// Reads the fields of an image or a take; a take's title, caption and keywords are its
+    /// image's. *found is false, and no error, for an unknown id.
+    std::string metadataOf(ItemKind kind, std::int64_t id, MetadataFields* fields, bool* found);
+
+    /// Writes the fields named by mask (eFieldRating, eFieldPick, eFieldLabel, eFieldTitle,
+    /// eFieldCaption, eFieldKeywords) to every image and take in one transaction. Rating, pick
+    /// and label go to the rows given, a take's own for a take; title, caption and keywords go
+    /// to the image, a take's image for a take. Any failure changes nothing. Notifies after the
+    /// commit: the images and the takes edited, each with the fields that changed on them.
+    std::string applyMetadata(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, const MetadataFields& fields, unsigned mask);
+
     struct SidecarResult {
         std::vector<std::int64_t> succeeded;
         std::vector<std::pair<std::int64_t, std::string>> failures; ///< id and message
@@ -419,6 +446,44 @@ public:
     /// Every keyword, ordered by path.
     std::string listKeywords(std::vector<KeywordRow>* keywords);
 
+    /// For each keyword at least one image holds, how many images hold it directly (not through
+    /// a keyword below it).
+    std::string keywordImageCounts(std::map<std::int64_t, int>* counts);
+
+    /// For each keyword held by at least one of imageIds, how many of them hold it directly.
+    /// Unknown ids count for nothing. Runs a bounded number of queries however many ids there are.
+    std::string keywordUsage(const std::vector<std::int64_t>& imageIds, std::map<std::int64_t, int>* counts);
+
+    /// The keyword paths an image holds, sorted.
+    std::string keywordsOfImage(std::int64_t imageId, std::vector<std::string>* paths);
+
+    /// What the metadata pane shows for an image: its stored EXIF summary and editable fields.
+    struct ImageDetails {
+        std::int64_t id = 0;
+        std::string folder;
+        std::string filename;
+        std::string captureTime;
+        std::string camera; ///< as PhotoFilter::cameraNameSql forms it
+        std::string lens;
+        int iso = 0; ///< 0 when unknown, as are the three below
+        double aperture = 0.;
+        double shutter = 0.; ///< seconds
+        double focal = 0.; ///< millimetres
+        int width = 0;
+        int height = 0;
+        int rating = 0;
+        int pick = 0;
+        PhotoColorLabel label = PhotoColorLabel::eNone;
+        std::string title;
+        std::string caption;
+    };
+
+    /// The details of each known id, in the order given; unknown ids are left out.
+    std::string imageDetails(const std::vector<std::int64_t>& imageIds, std::vector<ImageDetails>* rows);
+
+    /// The take rows of each known id, in the order given; unknown ids are left out.
+    std::string takeRows(const std::vector<std::int64_t>& takeIds, std::vector<TakeRow>* rows);
+
     /// The distinct camera names (PhotoFilter::cameraNameSql) and lens names the images carry,
     /// sorted, without the empty name. Each reads an index, not the image rows.
     std::string listCameras(std::vector<std::string>* names);
@@ -443,6 +508,29 @@ public:
     /// none held it, so keyword pickers and smart collections naming it still hear of it. An
     /// unknown path is an error.
     std::string deleteKeyword(const std::string& path);
+
+    /// Keyword tree edits. Each is one transaction and refuses an unknown path. After the commit
+    /// each notifies an eImage change of eFieldKeywords for the images holding an edited keyword
+    /// or one below it (with no ids when none does, as deleteKeyword does), then an eCollection
+    /// change of eFieldCollections for the smart collections whose filter followed the edit: a
+    /// filter path at or below the edited keyword is rewritten to its new path.
+
+    /// Creates the keyword rows of path that are missing; an existing path is not an error.
+    std::string createKeyword(const std::string& path);
+
+    /// Renames the last level of path. newName is trimmed of surrounding spaces and must be
+    /// non-empty without "|"; a sibling already called newName refuses it (merge instead).
+    std::string renameKeyword(const std::string& path, const std::string& newName);
+
+    /// Moves the keyword at path, with everything below it, under newParentPath ("" for the top
+    /// level). Refused when the new parent is the keyword itself or below it, or already has a
+    /// child of the same name.
+    std::string moveKeyword(const std::string& path, const std::string& newParentPath);
+
+    /// Folds the keyword at path into the one at intoPath: images holding it hold intoPath
+    /// instead, its children move under intoPath (merging into a child of the same name there),
+    /// and it is deleted. Refused when intoPath is path or below it.
+    std::string mergeKeyword(const std::string& path, const std::string& intoPath);
 
     enum class CollectionKind {
         eSet = 0, ///< holds other collections and sets, never images
@@ -578,7 +666,25 @@ private:
                           const std::function<void(Statement&)>& bindValue, unsigned field);
     std::string setColumns(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, const char* column,
                            const std::function<void(Statement&)>& bindValue, unsigned field);
-    std::string editKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths, int mode);
+    std::string editKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, const std::vector<std::string>& paths, int mode);
+
+    /// Appends the image of each take id, each once and after the ids already there; fails on
+    /// an unknown take. For use inside a transaction.
+    std::string imagesOfTakes(const std::vector<std::int64_t>& takeIds, std::vector<std::int64_t>* imageIds);
+
+    /// The images holding the keyword id or one below it, sorted.
+    std::string imagesUnderKeyword(std::int64_t keywordId, std::vector<std::int64_t>* imageIds);
+
+    /// Rewrites smart collection filter paths equal to from, or below it, to the same place
+    /// under to; appends the collections changed. For use inside a transaction.
+    std::string rewriteSmartKeywords(const std::string& from, const std::string& to, std::vector<std::int64_t>* changed);
+
+    /// Runs one keyword tree edit under a lease and a transaction. edit fills the images and
+    /// smart collections to notify; both notifications follow the commit.
+    std::string editKeywordTree(const std::function<std::string(std::vector<std::int64_t>* images, std::vector<std::int64_t>* collections)>& edit);
+
+    /// Folds keyword source into target as mergeKeyword describes, inside a transaction.
+    std::string mergeKeywordRows(std::int64_t source, std::int64_t target);
     void notify(const Change& change);
     void notifySubscribers(const Change& change);
 

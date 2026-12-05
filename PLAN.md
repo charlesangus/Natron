@@ -547,7 +547,7 @@ future core work has solid ground to build on.
 | M432 | Overlays Off The Render Path | done | - | | E23 |  | | [M432-overlays-off-the-render-path.md](PLAN/MILESTONES/M432-overlays-off-the-render-path.md) |
 | M433 | Overlay Point Maps | done | - | | E23 | F25 | | [M433-overlay-point-maps.md](PLAN/MILESTONES/M433-overlay-point-maps.md) |
 | M434 | Interacts On The Overlay Draw List | done | - | bosley-executor | E23 | F25 | | [M434-interacts-on-the-overlay-draw-list.md](PLAN/MILESTONES/M434-interacts-on-the-overlay-draw-list.md) |
-| M435 | Overlays Deform Through Warps | doing | M432, M433, M434 | natron-executor-5 | E23 | F25 | | [M435-overlays-deform-through-warps.md](PLAN/MILESTONES/M435-overlays-deform-through-warps.md) |
+| M435 | Overlays Deform Through Warps | done | M432, M433, M434 | natron-executor-5 | E23 | F25 | | [M435-overlays-deform-through-warps.md](PLAN/MILESTONES/M435-overlays-deform-through-warps.md) |
 | M436 | Overlays On Projected Geometry | todo | M435 |  | E23 | F25 | | [M436-overlays-on-projected-geometry.md](PLAN/MILESTONES/M436-overlays-on-projected-geometry.md) |
 | M437 | CardProject25D | todo | M433, M434 |  | E9 | F25 | | [M437-cardproject25d.md](PLAN/MILESTONES/M437-cardproject25d.md) |
 | M766 | Roto Overlay Draw Speed | todo | M435 |  | E23 | F25 | | [M766-roto-overlay-draw-speed.md](PLAN/MILESTONES/M766-roto-overlay-draw-speed.md) |

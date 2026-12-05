@@ -1285,7 +1285,8 @@ try:
             reports every mapping landed. Every probe record since the call began counts, those of
             paints the event loop made while this slept as well as of its own repaints. With remap,
             only a complete pass after one that started mapping jobs or was incomplete counts, so a
-            change that has not reached the mapping yet is not taken for one that landed. Returns
+            change that has not reached the mapping yet is not taken for one that landed. passes_out
+            receives the records up to and including the landing pass, which is then its last. Returns
             (landed, ms from the call to the first complete pass, whether an incomplete pass was seen)."""
             mark = overlay_mark()
             last_mark["ms"] = mark[1]
@@ -1296,11 +1297,11 @@ try:
                 passes = overlay_passes_since(mark)
                 seen_incomplete = any(r.get("map_incomplete") for r in passes)
                 started = not remap
-                for r in passes:
+                for k, r in enumerate(passes):
                     started = started or bool(r.get("map_incomplete")) or bool(r.get("jobs"))
                     if started and not r.get("map_incomplete"):
                         if passes_out is not None:
-                            passes_out.extend(passes)
+                            passes_out.extend(passes[:k + 1])
                         return True, r["start_ms"] - mark[1], seen_incomplete
                 yield ("sleep", 10)
             if passes_out is not None:
@@ -1364,14 +1365,21 @@ try:
                 # The land time also holds the wait for the knob change to reach the chain's hash (a
                 # change made while the viewer renders is applied when the render ends) and the jobs'
                 # compute; these split it so that only what follows the last job is the mapper's own.
+                # A pass logs the jobs that ended while it drew, so the landing pass's jobs may end
+                # after it started: what follows them is measured to the end of that pass, when the
+                # remap was on screen.
+                drawn = None
+                if ok and remap and "end_ms" in remap[-1]:
+                    drawn = remap[-1]["end_ms"] - last_mark["ms"]
+                    rec["overlay_warp_remap_drawn_ms"] = round(drawn, 3)
                 remap_jobs = [j for r in remap for j in r.get("jobs", [])]
                 if remap_jobs:
                     first_start = min(j["start_ms"] for j in remap_jobs) - last_mark["ms"]
                     last_end = max(j["end_ms"] for j in remap_jobs) - last_mark["ms"]
                     rec["overlay_warp_remap_first_job_ms"] = round(first_start, 3)
                     rec["overlay_warp_remap_jobs_end_ms"] = round(last_end, 3)
-                    if ok:
-                        rec["overlay_warp_remap_after_jobs_ms"] = round(land - last_end, 3)
+                    if drawn is not None:
+                        rec["overlay_warp_remap_after_jobs_ms"] = round(drawn - last_end, 3)
                 rec["overlay_warp_remap_probe_passes"] = len(remap)
                 rec["overlay_warp_remap_unmapped_passes"] = sum(1 for r in remap if "map_ms" not in r)
                 spread(rec, "overlay_warp_remap_map", map_values(remap))

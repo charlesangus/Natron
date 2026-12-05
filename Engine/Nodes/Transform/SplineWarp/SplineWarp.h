@@ -30,6 +30,7 @@
 
 #include <list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -547,6 +548,11 @@ private:
     SplineWarpFieldCache _fields;
     SplineWarpFieldCache _subFrameFields;
     SplineWarpLruCache<CookieKey, SplineWarpCookieMask> _cookieMasks;
+    // The overlay mapping's last field: an upstream edit or a change of another leg of the chain
+    // prepares this leg again from the same warp, and building the field is most of that.
+    std::mutex _overlayFieldMutex;
+    U64 _overlayFieldHash = 0;
+    SplineWarpFieldConstPtr _overlayField;
 };
 
 NATRON_NAMESPACE_EXIT

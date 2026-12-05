@@ -1617,8 +1617,28 @@ SplineWarp::prepareOverlayMap(double time,
     if (!bounds.isNull() && std::isfinite(gridPoints) && (gridPoints <= kMaxGridPoints) && (std::fabs(wx1) < 1e9) && (std::fabs(wx2) < 1e9) && (std::fabs(wy1) < 1e9) && (std::fabs(wy2) < 1e9)) {
         // Built apart from the render's field cache, so an overlay never evicts a render's fields.
         const RectI window((int)wx1, (int)wy1, (int)wx2, (int)wy2);
-        field = warp.mesh ? std::make_shared<const SplineWarpField>(*warp.mesh, warp.samples->boundaries, window, scaleX, 1., fieldResolution)
-                          : std::make_shared<const SplineWarpField>(*warp.map, warp.samples->boundaries, window, scaleX, 1., fieldResolution);
+        ContentHasher h;
+        h.appendU64(warp.hash);
+        h.appendI64(window.x1);
+        h.appendI64(window.y1);
+        h.appendI64(window.x2);
+        h.appendI64(window.y2);
+        h.appendDouble(scaleX);
+        h.appendDouble(fieldResolution);
+        const U64 fieldHash = h.finalize();
+        {
+            std::lock_guard<std::mutex> lock(_overlayFieldMutex);
+            if (_overlayField && (_overlayFieldHash == fieldHash)) {
+                field = _overlayField;
+            }
+        }
+        if (!field) {
+            field = warp.mesh ? std::make_shared<const SplineWarpField>(*warp.mesh, warp.samples->boundaries, window, scaleX, 1., fieldResolution)
+                              : std::make_shared<const SplineWarpField>(*warp.map, warp.samples->boundaries, window, scaleX, 1., fieldResolution);
+            std::lock_guard<std::mutex> lock(_overlayFieldMutex);
+            _overlayFieldHash = fieldHash;
+            _overlayField = field;
+        }
     }
 
     static std::atomic<unsigned long long> s_legIds(0);

@@ -330,6 +330,24 @@ public:
     PreparedOverlayMapChainConstPtr prepare(double time, ViewIdx view, PrepareStats* stats = 0) const;
 
     /**
+     * @brief Called once another thread's prepare ends: with what it prepared when it prepared the
+     * same chain at the same time and view (null when a node is gone), else with retry set, and the
+     * caller should prepare again.
+     **/
+    typedef std::function<void(const PreparedOverlayMapChainConstPtr& prepared, bool retry)> PreparedFn;
+
+    /**
+     * @brief As prepare(), but where another thread is preparing, returns null at once with *deferred
+     * set, and calls then on that thread when it is done. A pool job uses it so that it does not hold
+     * a pool thread while waiting: the leg being prepared may want every pool thread for itself.
+     **/
+    PreparedOverlayMapChainConstPtr prepareOrDefer(double time,
+                                                   ViewIdx view,
+                                                   PrepareStats* stats,
+                                                   const PreparedFn& then,
+                                                   bool* deferred) const;
+
+    /**
      * @brief Folds in through every leg. A pending leg passes the point through unchanged so the
      * remaining legs still start their own fetches, and the whole result is pending; an
      * unmappable leg ends the fold. seeds, when given, holds one seed per leg and receives each
@@ -353,6 +371,16 @@ private:
         std::mutex mutex;
         // Held while preparing, so concurrent callers prepare once.
         std::mutex prepareMutex;
+        // Under mutex: whether a thread prepares, and the callers of prepareOrDefer waiting on it.
+        bool preparing = false;
+        struct Waiter {
+            U64 hash = 0;
+            std::vector<double> times;
+            int view = 0;
+            int orientation = 0;
+            PreparedFn then;
+        };
+        std::vector<Waiter> waiters;
         U64 hash = 0;
         std::vector<double> times;
         ViewIdx view;
@@ -372,6 +400,24 @@ private:
 
     // The hash of the legs in their appended order and directions.
     U64 appendedHash() const;
+
+    // The chain over legs, given in appended order with their times.
+    PreparedOverlayMapChainConstPtr chainOf(const std::vector<PreparedLegConstPtr>& legs,
+                                            const std::vector<double>& times,
+                                            ViewIdx view) const;
+
+    // Prepares the legs the cache lacks and caches the chain when settled. Null when a node is gone.
+    PreparedOverlayMapChainConstPtr prepareLegs(ViewIdx view,
+                                                U64 hash,
+                                                const std::vector<double>& times,
+                                                PrepareStats* stats) const;
+
+    // prepare() when then is null, else prepareOrDefer().
+    PreparedOverlayMapChainConstPtr prepareImpl(double time,
+                                                ViewIdx view,
+                                                PrepareStats* stats,
+                                                const PreparedFn* then,
+                                                bool* deferred) const;
 
     std::vector<Leg> _legs;
     // Whether _legs are the appended legs reversed and flipped.

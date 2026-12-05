@@ -29,6 +29,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <functional>
 #include <list>
 #include <map>
@@ -1647,6 +1648,104 @@ TEST_F(PreparedOverlayMapTest, ConcurrentPrepareBuildsEachLegOnce)
     }
 }
 
+// A caller that finds the chain being prepared is called with it when it is ready instead of
+// waiting for it, and the legs are still prepared once.
+TEST_F(PreparedOverlayMapTest, PrepareOrDeferCallsEveryWaiterWithThePreparedChain)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    const OverlayPointMap::OverlayMapChain chain = threeLegs();
+    ASSERT_TRUE(bool(chain.prepare(kTime, ViewIdx(0))));
+    ASSERT_TRUE(setKnobValues(lens, kLensDistortionParamPFC3, { 0.2 }));
+
+    const int kThreads = 8;
+    std::mutex mutex;
+    std::condition_variable doneCondition;
+    int finished = 0;
+    std::vector<OverlayPointMap::PreparedOverlayMapChainConstPtr> got(kThreads);
+    const auto finish = [&](int t,
+                            const OverlayPointMap::PreparedOverlayMapChainConstPtr& ready) {
+        std::lock_guard<std::mutex> lock(mutex);
+        got[t] = ready;
+        ++finished;
+        doneCondition.notify_all();
+    };
+    std::function<void(int)> attempt = [&](int t) {
+        bool deferred = false;
+        const OverlayPointMap::OverlayMapChain::PreparedFn then = [&, t](const OverlayPointMap::PreparedOverlayMapChainConstPtr& prepared,
+                                                                         bool retry) {
+            if (retry) {
+                attempt(t);
+            } else {
+                finish(t, prepared);
+            }
+        };
+        const OverlayPointMap::PreparedOverlayMapChainConstPtr ready = chain.prepareOrDefer(kTime, ViewIdx(0), 0, then, &deferred);
+        if (!deferred) {
+            finish(t, ready);
+        }
+    };
+    std::atomic<bool> go { false };
+    const unsigned long long before = OverlayPointMap::preparedLegCount();
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.push_back(std::thread([&, t]() {
+            while (!go.load()) {
+                std::this_thread::yield();
+            }
+            attempt(t);
+        }));
+    }
+    go = true;
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        ASSERT_TRUE(doneCondition.wait_for(lock, std::chrono::milliseconds(kFetchTimeoutMs), [&]() { return finished == kThreads; }));
+    }
+
+    EXPECT_EQ(chain.legs().size(), (std::size_t)(OverlayPointMap::preparedLegCount() - before));
+    ASSERT_TRUE(bool(got[0]));
+    EXPECT_TRUE(got[0]->settled());
+    for (int t = 1; t < kThreads; ++t) {
+        EXPECT_EQ(got[0].get(), got[t].get()) << "thread " << t;
+    }
+    EXPECT_EQ(got[0].get(), chain.prepare(kTime, ViewIdx(0)).get());
+}
+
+// The warp leg keeps its field across an upstream edit, so it must still follow its own warp.
+TEST_F(PreparedOverlayMapTest, SplineWarpLegFollowsItsWarpAcrossUpstreamEdits)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    const OverlayPointMap::OverlayMapChain chain = chainOf({ { warp, kSplineWarpInputSource } });
+    const Point p = pt(36., 26.);
+    const auto mapped = [&](const char* what) {
+        Point prepared = p;
+        EXPECT_EQ(OverlayPointMap::eMapped, chain.mapPoint(kTime, ViewIdx(0), p, &prepared)) << what;
+        Point expected = p;
+        EXPECT_EQ(OverlayPointMap::eMapped, foldPerPoint(chain, p, &expected)) << what;
+        EXPECT_LE(dist(expected, prepared), 1e-6) << what;
+
+        return prepared;
+    };
+    const Point first = mapped("first");
+    EXPECT_GT(dist(first, p), 1.);
+
+    const U64 hash = chain.hash();
+    ASSERT_TRUE(setKnobValues(lens, kLensDistortionParamPFC3, { 0.2 }));
+    EXPECT_NE(hash, chain.hash());
+    const Point upstream = mapped("after the upstream edit");
+    EXPECT_LE(dist(first, upstream), 1e-6);
+
+    ASSERT_TRUE(setKnobValues(warp, kSplineWarpParamAmount, { 0.5 }));
+    const Point halved = mapped("at half the amount");
+    EXPECT_GT(dist(first, halved), 1e-3);
+}
+
 // Every point of a chain mapped on the global pool, some far outside the warp's field.
 static std::vector<Point>
 mapOnPool(const OverlayPointMap::PreparedOverlayMapChainConstPtr& prepared,
@@ -1937,6 +2036,48 @@ TEST_F(PreparedOverlayMapTest, MapperTakesLandedCopiesWithoutAssemblingThem)
     mappers[0]->update(lists[0], request);
     EXPECT_TRUE(mappers[0]->complete());
     EXPECT_EQ(9ULL, mappers[0]->mappingCount());
+}
+
+// Each landed copy replaces the one before it whole, whatever it was made from.
+TEST_F(PreparedOverlayMapTest, MapperTakesOneLandedCopyAfterAnother)
+{
+    build();
+    ASSERT_TRUE(source && lens && warp && stmap);
+
+    OverlayDrawListMap::Mapper::Request request;
+    request.chain = chainOf({ { lens, kLensDistortionInputSource } });
+    request.chainHash = request.chain.hash();
+    request.time = kTime;
+    request.view = ViewIdx(0);
+    request.pixelsPerUnit = 1.;
+
+    OverlayDrawList list;
+    buildCurves(&list, 0.);
+    OverlayDrawListMap::Mapper mapper;
+    mapper.update(list, request);
+    ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+    mapper.update(list, request);
+    ASSERT_TRUE(mapper.complete());
+
+    const double strengths[] = { 0.2, 0.05, 0.15 };
+    for (double c3 : strengths) {
+        ASSERT_TRUE(setKnobValues(lens, kLensDistortionParamPFC3, { c3 }));
+        request.chainHash = request.chain.hash();
+        mapper.update(list, request);
+        ASSERT_TRUE(mapper.waitForIdle(kFetchTimeoutMs));
+        const unsigned long long taken = mapper.takenCount();
+        const OverlayDrawList& mapped = mapper.update(list, request);
+        ASSERT_TRUE(mapper.complete()) << c3;
+        EXPECT_EQ(taken + 1, mapper.takenCount()) << c3;
+        const OverlayPointMap::PreparedOverlayMapChainConstPtr prepared = request.chain.prepare(request.time, ViewIdx(0));
+        ASSERT_TRUE(bool(prepared));
+        OverlayDrawList expected;
+        OverlayDrawListMap::mapList(*prepared, list, request.tolerancePx, request.pixelsPerUnit, &expected, 0);
+        ASSERT_EQ(expected.primitives().size(), mapped.primitives().size()) << c3;
+        for (std::size_t i = 0; i < expected.primitives().size(); ++i) {
+            expectSamePoints(primitivePointsOf(expected, i), primitivePointsOf(mapped, i), "taken copy");
+        }
+    }
 }
 
 TEST_F(PreparedOverlayMapTest, MapperKeepsAJobAcrossInvalidations)

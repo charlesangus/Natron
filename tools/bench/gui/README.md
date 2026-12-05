@@ -570,8 +570,12 @@ is queued or running for what it shows, a failed render counting as shown) and
 `natronViewerStaleTransitions` properties of the visible viewer. Landing of the first mapping and of a
 remap is decided from every probe record written since the wait began, not only those of the bench's own
 `repaint()` calls; the land time is the start of the first such pass reporting `map_incomplete` 0.
-`overlay_warp_remap_probe_passes` counts the records scanned and `overlay_warp_remap_unmapped_passes` those
-with no `map_ms`.
+`overlay_warp_remap_probe_passes` counts the records scanned, up to and including the landing pass, and
+`overlay_warp_remap_unmapped_passes` those with no `map_ms`. Over the jobs those passes logged,
+`overlay_warp_remap_first_job_ms` and `overlay_warp_remap_jobs_end_ms` are when the first started and the
+last ended, `overlay_warp_remap_drawn_ms` is when the landing pass ended, and
+`overlay_warp_remap_after_jobs_ms` is the drawn time less the jobs' end: a pass logs the jobs that ended
+while it drew, so the land time can precede the last job's end.
 
 ## Utility driver
 

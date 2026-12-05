@@ -965,10 +965,55 @@ OverlayMapChain::hash() const
 }
 
 PreparedOverlayMapChainConstPtr
+OverlayMapChain::chainOf(const std::vector<PreparedLegConstPtr>& legs,
+                         const std::vector<double>& times,
+                         ViewIdx view) const
+{
+    const std::size_t n = _legs.size();
+    std::shared_ptr<PreparedOverlayMapChain> chain = std::make_shared<PreparedOverlayMapChain>();
+    chain->_steps.resize(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t a = _inverted ? n - 1 - k : k;
+        PreparedOverlayMapChain::Step& step = chain->_steps[k];
+        step.effect = _legs[k].effect;
+        step.inputNb = _legs[k].inputNb;
+        step.direction = _legs[k].direction;
+        step.time = times[a];
+        step.view = view;
+        step.leg = legs[a];
+    }
+
+    return PreparedOverlayMapChainConstPtr(chain);
+}
+
+PreparedOverlayMapChainConstPtr
 OverlayMapChain::prepare(double time,
                          ViewIdx view,
                          PrepareStats* stats) const
 {
+    return prepareImpl(time, view, stats, 0, 0);
+}
+
+PreparedOverlayMapChainConstPtr
+OverlayMapChain::prepareOrDefer(double time,
+                                ViewIdx view,
+                                PrepareStats* stats,
+                                const PreparedFn& then,
+                                bool* deferred) const
+{
+    return prepareImpl(time, view, stats, then ? &then : 0, deferred);
+}
+
+PreparedOverlayMapChainConstPtr
+OverlayMapChain::prepareImpl(double time,
+                             ViewIdx view,
+                             PrepareStats* stats,
+                             const PreparedFn* then,
+                             bool* deferred) const
+{
+    if (deferred) {
+        *deferred = false;
+    }
     const std::chrono::steady_clock::time_point started = stats ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
     const auto elapsedMs = [](const std::chrono::steady_clock::time_point& since) {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
@@ -985,22 +1030,6 @@ OverlayMapChain::prepare(double time,
         const Leg& leg = _legs[_inverted ? n - 1 - a : a];
         times[a] = leg.timed ? leg.time : time;
     }
-    const auto chainOf = [&](const std::vector<PreparedLegConstPtr>& legs) {
-        std::shared_ptr<PreparedOverlayMapChain> chain = std::make_shared<PreparedOverlayMapChain>();
-        chain->_steps.resize(n);
-        for (std::size_t k = 0; k < n; ++k) {
-            const std::size_t a = _inverted ? n - 1 - k : k;
-            PreparedOverlayMapChain::Step& step = chain->_steps[k];
-            step.effect = _legs[k].effect;
-            step.inputNb = _legs[k].inputNb;
-            step.direction = _legs[k].direction;
-            step.time = times[a];
-            step.view = view;
-            step.leg = legs[a];
-        }
-
-        return PreparedOverlayMapChainConstPtr(chain);
-    };
     PreparedCache& cache = *_cache;
     const auto cached = [&]() {
         std::lock_guard<std::mutex> lock(cache.mutex);
@@ -1008,7 +1037,7 @@ OverlayMapChain::prepare(double time,
             return PreparedOverlayMapChainConstPtr();
         }
         if (!cache.chains[orientation]) {
-            cache.chains[orientation] = chainOf(cache.legs);
+            cache.chains[orientation] = chainOf(cache.legs, times, view);
         }
 
         return cache.chains[orientation];
@@ -1027,13 +1056,73 @@ OverlayMapChain::prepare(double time,
 
         return ret;
     }
-    std::lock_guard<std::mutex> preparing(cache.prepareMutex);
+    if (then) {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        // The preparing thread clears the flag and takes the waiters under this lock, so a waiter
+        // left here is always called.
+        if (cache.preparing) {
+            PreparedCache::Waiter waiter;
+            waiter.hash = hash;
+            waiter.times = times;
+            waiter.view = (int)view;
+            waiter.orientation = orientation;
+            waiter.then = *then;
+            cache.waiters.push_back(std::move(waiter));
+            if (deferred) {
+                *deferred = true;
+            }
+
+            return PreparedOverlayMapChainConstPtr();
+        }
+    }
+    std::unique_lock<std::mutex> preparing(cache.prepareMutex);
     ret = cached();
     if (ret) {
         finish(true);
 
         return ret;
     }
+    {
+        std::lock_guard<std::mutex> lock(cache.mutex);
+        cache.preparing = true;
+    }
+    const auto release = [&](const PreparedOverlayMapChainConstPtr& result) {
+        std::vector<PreparedCache::Waiter> waiters;
+        {
+            std::lock_guard<std::mutex> lock(cache.mutex);
+            cache.preparing = false;
+            waiters.swap(cache.waiters);
+        }
+        preparing.unlock();
+        for (const PreparedCache::Waiter& w : waiters) {
+            const bool same = (w.hash == hash) && (w.times == times) && (w.view == (int)view) && (w.orientation == orientation);
+            w.then(same ? result : PreparedOverlayMapChainConstPtr(), !same);
+        }
+    };
+    try {
+        ret = prepareLegs(view, hash, times, stats);
+    } catch (...) {
+        release(PreparedOverlayMapChainConstPtr());
+        throw;
+    }
+    finish(false);
+    release(ret);
+
+    return ret;
+} // OverlayMapChain::prepareImpl
+
+PreparedOverlayMapChainConstPtr
+OverlayMapChain::prepareLegs(ViewIdx view,
+                             U64 hash,
+                             const std::vector<double>& times,
+                             PrepareStats* stats) const
+{
+    const auto elapsedMs = [](const std::chrono::steady_clock::time_point& since) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
+    };
+    const std::size_t n = _legs.size();
+    const int orientation = _inverted ? 1 : 0;
+    PreparedCache& cache = *_cache;
     std::vector<PreparedLegConstPtr> legs(n);
     for (std::size_t a = 0; a < n; ++a) {
         const Leg& leg = _legs[_inverted ? n - 1 - a : a];
@@ -1079,8 +1168,7 @@ OverlayMapChain::prepare(double time,
             stats->legs.push_back(legStat);
         }
     }
-    ret = chainOf(legs);
-    finish(false);
+    const PreparedOverlayMapChainConstPtr ret = chainOf(legs, times, view);
     if (ret->settled()) {
         std::lock_guard<std::mutex> lock(cache.mutex);
         cache.hash = hash;
@@ -1092,7 +1180,7 @@ OverlayMapChain::prepare(double time,
     }
 
     return ret;
-} // OverlayMapChain::prepare
+} // OverlayMapChain::prepareLegs
 
 Result
 OverlayMapChain::mapPoint(double time,

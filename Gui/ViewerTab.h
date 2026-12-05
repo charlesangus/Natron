@@ -137,11 +137,13 @@ public:
     bool claimShortcutOverride(QKeyEvent* e);
 
 private:
-    // The overlay node's frame and position for a pointer event at pos; false when the event must not reach it.
-    bool overlayTimeAndPosition(const NodePtr& node, const QPointF& pos, double* time, QPointF* transformPos, bool keepBehind = false);
+    // The overlay node's frame and position for a pointer event at pos, and whether a hold sets
+    // that frame; false when the event must not reach it.
+    bool overlayTimeAndPosition(const NodePtr& node, const QPointF& pos, double* time, bool* held, QPointF* transformPos, bool keepBehind = false);
 
-    // The overlay node's frame for an event without a position; editable refuses a retimed overlay.
-    bool overlayTime(const NodePtr& node, bool editable, double* time);
+    // The overlay node's frame for an event without a position, and whether a hold sets it;
+    // editable refuses a retimed overlay.
+    bool overlayTime(const NodePtr& node, bool editable, double* time, bool* held);
 
     bool notifyOverlaysPenDown_internal(const NodePtr& node, const RenderScale & renderScale, PenType pen, const QPointF & viewportPos, const QPointF & pos, double pressure, double timestamp);
 

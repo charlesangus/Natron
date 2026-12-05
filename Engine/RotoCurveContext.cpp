@@ -438,8 +438,8 @@ int
 RotoCurveContext::getTimelineCurrentTime() const
 {
     const NodePtr node = getNode();
-    // Inside an overlay draw or event the shapes are at the overlay's frame, which a hold
-    // downstream makes the held frame rather than the timeline's.
+    // The viewer draws and edits an overlay held downstream at the held frame, which it sets as
+    // the node's action time around those calls; the timeline's frame is another one.
     const EffectInstancePtr effect = node->getEffectInstance();
     double actionTime = 0.;
     if (effect && effect->getActionScopeTime(&actionTime)) {

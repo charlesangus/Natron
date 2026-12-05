@@ -160,9 +160,11 @@ public:
         bool found = false;
         bool single = false;
         const double frame = neededFrame(node, inputNb, time, &found, &single);
-        if (!found || (frame == time)) {
+        if (!found) {
             return time;
         }
+        // On the held frame itself the hold maps nothing, yet it still sets the time: at every
+        // other viewer frame the overlay stays where it is here.
         if (single && isHold(node, inputNb, time, frame)) {
             *held = true;
         }

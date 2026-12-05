@@ -1,0 +1,135 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+#ifndef Engine_Nodes_Particles_PopGpuForm_h
+#define Engine_Nodes_Particles_PopGpuForm_h
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "Engine/EngineFwd.h"
+#include "Engine/Geo/GeoAttribute.h"
+#include "Engine/Geo/GeoOpUtils.h"
+#include "Engine/Geo/ParticleGpuState.h"
+#include "Engine/ViewIdx.h"
+
+NATRON_NAMESPACE_ENTER
+
+/**
+ * @brief What a node in the body of a particle solver does to the particles resident on the
+ * device, in place of its renderGeometry(). A solver runs its body on the GPU only when every
+ * node of the body has a GPU form that runs for the substep's parameters.
+ **/
+class PopGpuForm {
+public:
+    virtual ~PopGpuForm();
+
+    /**
+     * @brief Adds the point attributes the GPU form writes and the uploaded particles may lack,
+     * to be passed to ParticleGpuState::upload() as ensure. None by default.
+     **/
+    virtual void gpuResidentAttributes(std::vector<GeoAttributeDesc>* attributes) const;
+
+    /**
+     * @brief Whether the GPU form can run with the parameters at @p time and @p view; false
+     * with the reason when the node must run on the CPU.
+     **/
+    virtual bool gpuFormRuns(double time,
+                             ViewSpec view,
+                             std::string* reason) const
+        = 0;
+
+    /**
+     * @brief Records the node's effect on @p state with the parameters at @p time and @p view
+     * into @p context, followed by a compute barrier, so later dispatches, other GPU forms'
+     * or ParticleGpuState::recordStep()'s, see it.
+     **/
+    virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
+                                                gpu::GpuRecordContext& context,
+                                                double time,
+                                                ViewSpec view,
+                                                std::string* error) const
+        = 0;
+};
+
+/** @brief The entry points of Engine/Gpu/Kernels/popforces.slang. */
+enum PopGpuKernelEnum {
+    ePopGpuKernelForce = 0,
+    ePopGpuKernelWind,
+    ePopGpuKernelDrag,
+    ePopGpuKernelAxis,
+    ePopGpuKernelSpeedLimit,
+    ePopGpuKernelKill,
+};
+
+/** @brief The points a dispatch selects: a point group pattern, or one attribute comparison. */
+struct PopGpuSelection {
+    bool byCompare = false;
+    // As geoSelectElements() reads it; blank selects every point.
+    std::string group;
+    // With byCompare: the attribute, component, operator and value text of the comparison.
+    GeoAttribCompare compare;
+};
+
+/** @brief One dispatch of a popforces kernel over every chunk of the particles. */
+struct PopGpuDispatch {
+    PopGpuKernelEnum kernel = ePopGpuKernelForce;
+    PopGpuSelection selection;
+    // A numeric point attribute with one component, blank for none, as PopForceCommonParams has it.
+    std::string scaleAttribute;
+    // The kernel's own float4 a, b and c and uint4 u, as popforces.slang reads them.
+    std::array<float, 12> values {};
+    std::array<std::uint32_t, 4> flags {};
+};
+
+namespace PopGpu {
+/**
+ * @brief Whether the GPU reads @p pattern as geoSelectElements() does: false, with the
+ * reason, for point numbers, which shift as particles die.
+ **/
+bool patternRunsOnGpu(std::string_view pattern,
+                      std::string* reason);
+
+/**
+ * @brief Records @p dispatch over every chunk of @p state, then a compute barrier. A group
+ * term or a comparison on an attribute that is not resident is evaluated on state.source(),
+ * whose particles keep their values in a body of GPU forms, and uploaded. Fails with @p error
+ * set as the CPU node would for a malformed pattern or a bad scale attribute, for point
+ * numbers in the pattern, or for a dispatch the device refuses.
+ **/
+ParticleGpuStatusEnum record(ParticleGpuState& state,
+                             gpu::GpuRecordContext& context,
+                             const PopGpuDispatch& dispatch,
+                             std::string* error);
+} // namespace PopGpu
+
+NATRON_NAMESPACE_EXIT
+
+#endif // Engine_Nodes_Particles_PopGpuForm_h

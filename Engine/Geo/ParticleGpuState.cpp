@@ -222,7 +222,8 @@ ParticleGpuState::originColumn() const
 std::unique_ptr<ParticleGpuState>
 ParticleGpuState::upload(gpu::GpuRuntime&,
                          const GeoDetail&,
-                         std::string* error)
+                         std::string* error,
+                         std::span<const GeoAttributeDesc>)
 {
     setError(error, "built without the GPU backend");
 
@@ -293,7 +294,8 @@ ParticleGpuState::readback(GeoDetail*,
 std::unique_ptr<ParticleGpuState>
 ParticleGpuState::upload(gpu::GpuRuntime& runtime,
                          const GeoDetail& detail,
-                         std::string* error)
+                         std::string* error,
+                         std::span<const GeoAttributeDesc> ensure)
 {
     if (detail.pointPrecision64()) {
         setError(error, "64-bit point positions run on the CPU");
@@ -320,6 +322,11 @@ ParticleGpuState::upload(gpu::GpuRuntime& runtime,
             desc.storage = eGeoStorageInt32;
             desc.tupleSize = 1;
             builder.addAttribute(eGeoAttribClassPoint, desc);
+        }
+        for (const GeoAttributeDesc& desc : ensure) {
+            if (!builder.detail().findAttribute(eGeoAttribClassPoint, desc.name)) {
+                builder.addAttribute(eGeoAttribClassPoint, desc);
+            }
         }
         builder.defragment();
         imp.source = builder.finish();

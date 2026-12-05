@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <random>
@@ -45,6 +46,14 @@
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/Geo/ParticleGpuState.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Particles/PopAxisForce.h"
+#include "Engine/Nodes/Particles/PopDrag.h"
+#include "Engine/Nodes/Particles/PopForce.h"
+#include "Engine/Nodes/Particles/PopForceCommon.h"
+#include "Engine/Nodes/Particles/PopGpuForm.h"
+#include "Engine/Nodes/Particles/PopKill.h"
+#include "Engine/Nodes/Particles/PopSpeedLimit.h"
+#include "Engine/Nodes/Particles/PopWind.h"
 
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuBuffer.h"
@@ -111,6 +120,50 @@ makeParticles(bool precision64 = false)
         const float cd[3] = { unit(random), unit(random), unit(random) };
         colour->setTuple<float>(offset, std::span<const float>(cd, 3));
         label->setString(offset, "p" + std::to_string(i % 23));
+    }
+
+    return builder.finish();
+}
+
+// source with a 64-bit scale, which stays on the host, and a point group of every third point.
+GeoDetail
+withScaleAndGroup(const GeoDetail& source)
+{
+    std::mt19937 random(11);
+    std::uniform_real_distribution<double> unit(0., 1.);
+    GeoDetailBuilder builder { GeoDetail(source) };
+    GeoAttribute& weight = addPointAttribute(builder, "weight", eGeoStorageFloat64, 1);
+    GeoElementGroup& chosen = builder.addGroup(eGeoAttribClassPoint, "chosen");
+    builder.detail().pointMap().forEachLive([&](GeoIndex index, GeoOffset offset) {
+        weight.set<double>((std::size_t)offset, 2. * unit(random) - 0.5);
+        if (index % 3 == 0) {
+            chosen.add(offset);
+        }
+    });
+
+    return builder.finish();
+}
+
+// Particles with only positions, velocities, masses and the group "chosen": no life, so no dead.
+GeoDetail
+makeBareParticles()
+{
+    std::mt19937 random(5);
+    std::uniform_real_distribution<float> unit(0.f, 1.f);
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(kPoints);
+    GeoAttribute& v = addPointAttribute(builder, kGeoParticleAttrVelocity, eGeoStorageFloat32, 3, eGeoTypeInfoVector);
+    GeoAttribute& mass = addPointAttribute(builder, kGeoParticleAttrMass, eGeoStorageFloat32, 1);
+    GeoElementGroup& chosen = builder.addGroup(eGeoAttribClassPoint, "chosen");
+    for (GeoIndex i = 0; i < kPoints; ++i) {
+        const GeoOffset offset = first + i;
+        builder.setPointPosition(offset, 20. * unit(random) - 10., 20. * unit(random) - 10., 4. * unit(random) - 2.);
+        const float velocity[3] = { 4.f * unit(random) - 2.f, 6.f * unit(random), 4.f * unit(random) - 2.f };
+        v.setTuple<float>((std::size_t)offset, std::span<const float>(velocity, 3));
+        mass.set<float>((std::size_t)offset, 1.f);
+        if (i % 4 == 1) {
+            chosen.add(offset);
+        }
     }
 
     return builder.finish();
@@ -271,6 +324,64 @@ expectStepsMatch(gpu::GpuRuntime& runtime,
     expectSameParticles(expected, got, what);
 }
 
+typedef std::function<bool(GeoDetailBuilder& builder, std::string* error)> CpuBody;
+typedef std::function<ParticleGpuStatusEnum(ParticleGpuState& state, gpu::GpuRecordContext& context, std::string* error)> GpuBody;
+
+// One substep of source with a body on the CPU and the body's GPU form recorded before the step,
+// compared after it.
+void
+expectBodyMatches(gpu::GpuRuntime& runtime,
+                  const GeoDetail& source,
+                  const CpuBody& cpuBody,
+                  const GpuBody& gpuBody,
+                  const std::vector<GeoAttributeDesc>& ensure,
+                  const std::string& what)
+{
+    std::string error;
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime, source, &error, ensure);
+    ASSERT_TRUE(state != nullptr) << what << ": " << error;
+
+    GeoDetailBuilder cpu { GeoDetail(source) };
+    GeoParticles::prepare(cpu);
+    ASSERT_TRUE(cpuBody(cpu, &error)) << what << ": " << error;
+    GeoParticles::step(cpu, eGeoParticleIntegratorSymplecticEuler, kDt, false);
+
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus st = runtime.newRecordContext(context);
+    ASSERT_TRUE(bool(st) && context != nullptr) << what << ": " << st.message;
+    ASSERT_EQ(eParticleGpuDone, gpuBody(*state, *context, &error)) << what << ": " << error;
+    ASSERT_EQ(eParticleGpuDone, state->recordStep(*context, eGeoParticleIntegratorSymplecticEuler, kDt, false, &error)) << what << ": " << error;
+    st = context->submitAndWait();
+    ASSERT_TRUE(bool(st)) << what << ": " << st.message;
+
+    const GeoDetail expected = cpu.finish();
+    GeoDetail got;
+    ASSERT_TRUE(state->readback(&got, &error)) << what << ": " << error;
+    expectSameParticles(expected, got, what);
+}
+
+// Both forms of a force node fail, as for a scale attribute of text.
+void
+expectBothFail(gpu::GpuRuntime& runtime,
+               const GeoDetail& source,
+               const CpuBody& cpuBody,
+               const GpuBody& gpuBody,
+               const std::string& what)
+{
+    std::string error;
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime, source, &error);
+    ASSERT_TRUE(state != nullptr) << what << ": " << error;
+    GeoDetailBuilder cpu { GeoDetail(source) };
+    GeoParticles::prepare(cpu);
+    EXPECT_FALSE(cpuBody(cpu, &error)) << what;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus st = runtime.newRecordContext(context);
+    ASSERT_TRUE(bool(st) && context != nullptr) << what << ": " << st.message;
+    std::string gpuError;
+    EXPECT_EQ(eParticleGpuFailed, gpuBody(*state, *context, &gpuError)) << what;
+    EXPECT_EQ(error, gpuError) << what;
+}
+
 #endif // NATRON_HAVE_GPU
 
 const char*
@@ -399,5 +510,199 @@ TEST_F(ParticleSolverGpuTest, SixtyFourBitPositionsStayOnTheCpu)
     EXPECT_TRUE(ParticleGpuState::upload(runtime->runtime(), source, &error) == nullptr);
     EXPECT_FALSE(error.empty());
     EXPECT_TRUE(ParticleGpuState::accepts(makeParticles(false), &reason)) << reason;
+#endif
+}
+
+TEST_F(ParticleSolverGpuTest, PointNumbersKeepForcesOnTheCpu)
+{
+    std::string reason;
+    EXPECT_TRUE(PopGpu::patternRunsOnGpu("", &reason));
+    EXPECT_TRUE(PopGpu::patternRunsOnGpu("chosen ^@flavour<5 !chosen *", &reason));
+    EXPECT_FALSE(PopGpu::patternRunsOnGpu("chosen 0-10", &reason));
+    EXPECT_FALSE(reason.empty());
+    EXPECT_FALSE(PopGpu::patternRunsOnGpu("^!7", &reason));
+}
+
+TEST_F(ParticleSolverGpuTest, ForceNodesMatchTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoDetail source = withScaleAndGroup(makeParticles());
+
+    PopForceParams force;
+    force.gravity = { 0., -9.8, 0.5 };
+    force.force = { 1.5, 0.25, -2. };
+    PopWindParams wind;
+    wind.wind = { 3., -1., 0.5 };
+    wind.airResistance = 0.7;
+    PopDragParams drag;
+    drag.drag = 0.6;
+    PopAxisForceParams axis;
+    axis.center = { 1., 0., -0.5 };
+    axis.axis = { 0.2, 1., 0.3 };
+    axis.radius = 4.;
+    axis.falloff = 3.;
+    axis.orbitSpeed = 2.;
+    axis.suctionSpeed = 0.75;
+    axis.liftSpeed = 1.25;
+    axis.airResistance = 0.8;
+    PopSpeedLimitParams limit;
+    limit.minimumSpeed = 1.5;
+    limit.maximumSpeed = 3.;
+
+    struct Node {
+        const char* name;
+        std::function<CpuBody(const PopForceCommonParams&)> cpu;
+        std::function<GpuBody(const PopForceCommonParams&)> gpu;
+    };
+    const std::vector<Node> nodes = {
+        { "PopForce",
+          [&](const PopForceCommonParams& c) -> CpuBody {
+              return [&force, c](GeoDetailBuilder& b, std::string* e) { PopForceResult r; return PopForce::apply(b, c, force, &r, e); };
+          },
+          [&](const PopForceCommonParams& c) -> GpuBody {
+              return [&force, c](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return PopForce::recordGpu(st, x, c, force, e); };
+          } },
+        { "PopWind",
+          [&](const PopForceCommonParams& c) -> CpuBody {
+              return [&wind, c](GeoDetailBuilder& b, std::string* e) { PopForceResult r; return PopWind::apply(b, c, wind, &r, e); };
+          },
+          [&](const PopForceCommonParams& c) -> GpuBody {
+              return [&wind, c](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return PopWind::recordGpu(st, x, c, wind, e); };
+          } },
+        { "PopDrag",
+          [&](const PopForceCommonParams& c) -> CpuBody {
+              return [&drag, c](GeoDetailBuilder& b, std::string* e) { PopForceResult r; return PopDrag::apply(b, c, drag, &r, e); };
+          },
+          [&](const PopForceCommonParams& c) -> GpuBody {
+              return [&drag, c](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return PopDrag::recordGpu(st, x, c, drag, e); };
+          } },
+        { "PopAxisForce",
+          [&](const PopForceCommonParams& c) -> CpuBody {
+              return [&axis, c](GeoDetailBuilder& b, std::string* e) { PopForceResult r; return PopAxisForce::apply(b, c, axis, &r, e); };
+          },
+          [&](const PopForceCommonParams& c) -> GpuBody {
+              return [&axis, c](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return PopAxisForce::recordGpu(st, x, c, axis, e); };
+          } },
+        { "PopSpeedLimit",
+          [&](const PopForceCommonParams& c) -> CpuBody {
+              return [&limit, c](GeoDetailBuilder& b, std::string* e) { PopForceResult r; return PopSpeedLimit::apply(b, c, limit, &r, e); };
+          },
+          [&](const PopForceCommonParams& c) -> GpuBody {
+              return [&limit, c](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return PopSpeedLimit::recordGpu(st, x, c, limit, e); };
+          } },
+    };
+    // A named group, resident float and int comparisons with removal and negation, and a
+    // comparison on text, which stays on the host.
+    const char* const groups[] = { "", "chosen", "@temperature>150.5 ^@flavour<5", "!chosen ^@label==p3 @flavour==7", "* ^@mass<=0.9" };
+    // Resident float and int scales and a 64-bit one uploaded per point.
+    const char* const scales[] = { "", "temperature", " flavour ", "weight" };
+    for (const Node& node : nodes) {
+        for (const char* group : groups) {
+            for (const char* scale : scales) {
+                PopForceCommonParams common;
+                common.group = group;
+                common.scaleAttribute = scale;
+                expectBodyMatches(runtime->runtime(), source, node.cpu(common), node.gpu(common), {},
+                                  std::string(node.name) + " group '" + group + "' scale '" + scale + "'");
+            }
+        }
+        PopForceCommonParams disabled;
+        disabled.enable = false;
+        disabled.group = "chosen";
+        expectBodyMatches(runtime->runtime(), source, node.cpu(disabled), node.gpu(disabled), {}, std::string(node.name) + " disabled");
+        PopForceCommonParams text;
+        text.scaleAttribute = "label";
+        expectBothFail(runtime->runtime(), source, node.cpu(text), node.gpu(text), std::string(node.name) + " text scale");
+        PopForceCommonParams missing;
+        missing.scaleAttribute = "nothing";
+        expectBothFail(runtime->runtime(), source, node.cpu(missing), node.gpu(missing), std::string(node.name) + " missing scale");
+    }
+    PopAxisForceParams flat = axis;
+    flat.axis = { 0., 0., 0. };
+    expectBothFail(
+        runtime->runtime(), source,
+        [&flat](GeoDetailBuilder& b, std::string* e) {
+            PopForceResult r;
+            return PopAxisForce::apply(b, PopForceCommonParams(), flat, &r, e);
+        },
+        [&flat](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return PopAxisForce::recordGpu(st, x, PopForceCommonParams(), flat, e); },
+        "PopAxisForce zero axis");
+#endif
+}
+
+TEST_F(ParticleSolverGpuTest, KillMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoDetail source = withScaleAndGroup(makeParticles());
+    const GeoDetail bare = makeBareParticles();
+    std::vector<GeoAttributeDesc> ensure;
+    {
+        GeoAttributeDesc dead;
+        dead.name = kGeoParticleAttrDead;
+        dead.storage = eGeoStorageInt32;
+        dead.tupleSize = 1;
+        ensure.push_back(dead);
+    }
+
+    std::vector<std::pair<std::string, PopKillParams>> cases;
+    for (bool invert : { false, true }) {
+        const std::string inverted = invert ? " inverted" : "";
+        PopKillParams p;
+        p.invert = invert;
+        p.mode = ePopKillModeGroup;
+        p.group = "chosen ^@temperature<100";
+        cases.emplace_back("group" + inverted, p);
+        p.group = " ";
+        cases.emplace_back("blank group" + inverted, p);
+        p.mode = ePopKillModeRegion;
+        p.shape = ePopKillShapeBox;
+        p.center = { 1., -2., 0.5 };
+        p.size = { 8., 6., 3. };
+        cases.emplace_back("box" + inverted, p);
+        p.shape = ePopKillShapeSphere;
+        p.radius = 5.;
+        cases.emplace_back("sphere" + inverted, p);
+        p.mode = ePopKillModeAttribute;
+        p.attribute = "temperature";
+        p.op = eGeoCompareGreater;
+        p.value = 200.25;
+        cases.emplace_back("attribute" + inverted, p);
+        p.attribute = "flavour";
+        p.op = eGeoCompareNotEqual;
+        p.value = 4.;
+        cases.emplace_back("int attribute" + inverted, p);
+        p.attribute = "weight";
+        p.op = eGeoCompareLessEqual;
+        p.value = 0.3;
+        cases.emplace_back("host attribute" + inverted, p);
+    }
+    for (const auto& [what, params] : cases) {
+        const PopKillParams p = params;
+        const CpuBody cpu = [p](GeoDetailBuilder& b, std::string* e) { return PopKill::kill(b, p, nullptr, e); };
+        const GpuBody gpu = [p](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return PopKill::recordGpu(st, x, p, e); };
+        expectBodyMatches(runtime->runtime(), source, cpu, gpu, ensure, "PopKill " + what);
+        if (p.mode != ePopKillModeAttribute) {
+            expectBodyMatches(runtime->runtime(), bare, cpu, gpu, ensure, "PopKill without dead " + what);
+        }
+    }
+    PopKillParams missing;
+    missing.mode = ePopKillModeAttribute;
+    missing.attribute = "nothing";
+    expectBothFail(
+        runtime->runtime(), source, [missing](GeoDetailBuilder& b, std::string* e) { return PopKill::kill(b, missing, nullptr, e); },
+        [missing](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return PopKill::recordGpu(st, x, missing, e); },
+        "PopKill missing attribute");
 #endif
 }

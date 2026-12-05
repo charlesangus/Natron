@@ -164,6 +164,23 @@ pageSelected(const GeoElementMask& mask,
 
     return false;
 }
+
+ParticleGpuStatusEnum
+recordGpu(ParticleGpuState& state,
+          gpu::GpuRecordContext& context,
+          const PopForceCommonParams& common,
+          PopGpuDispatch dispatch,
+          std::string* error)
+{
+    if (!common.enable) {
+        return eParticleGpuDone;
+    }
+    dispatch.selection.byCompare = false;
+    dispatch.selection.group = common.group;
+    dispatch.scaleAttribute = isBlank(common.scaleAttribute) ? std::string() : trimmed(common.scaleAttribute);
+
+    return PopGpu::record(state, context, dispatch, error);
+}
 } // namespace PopForceCommon
 
 PopForceNode::PopForceNode(NodePtr node)
@@ -214,6 +231,16 @@ PopForceNode::readCommonParams(double time,
     p.scaleAttribute = GeoAttribOps::valueAt<KnobString, std::string>(_scaleAttribute, p.scaleAttribute, time, view);
 
     return p;
+}
+
+bool
+PopForceNode::commonGpuFormRuns(double time,
+                                ViewSpec view,
+                                std::string* reason) const
+{
+    const PopForceCommonParams common = readCommonParams(time, view);
+
+    return !common.enable || PopGpu::patternRunsOnGpu(common.group, reason);
 }
 
 double

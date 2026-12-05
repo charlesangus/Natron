@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -104,13 +105,14 @@ public:
     static bool accepts(const GeoDetail& detail, std::string* reason);
 
     /**
-     * @brief Uploads detail after GeoParticles::prepare(), with dead added where life is present
-     * and the points defragmented. Null, with the reason, when accepts() refuses detail or the
-     * device has no room.
+     * @brief Uploads detail after GeoParticles::prepare(), with dead added where life is present,
+     * each attribute of ensure added, zero, where detail has none of its name, and the points
+     * defragmented. Null, with the reason, when accepts() refuses detail or the device has no room.
      **/
     static std::unique_ptr<ParticleGpuState> upload(gpu::GpuRuntime& runtime,
                                                     const GeoDetail& detail,
-                                                    std::string* error);
+                                                    std::string* error,
+                                                    std::span<const GeoAttributeDesc> ensure = {});
 
     gpu::GpuRuntime& runtime() const;
 

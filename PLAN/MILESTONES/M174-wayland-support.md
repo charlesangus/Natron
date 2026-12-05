@@ -2,7 +2,7 @@
 
 Stub. Make Natron run natively on Wayland on Linux. Today the fork targets X11: Qt runs on the xcb platform, the engine's own GL contexts use GLX (`Engine/OSGLContext_x11.cpp`), and the EGL/Wayland path (`Engine/OSGLContext_wayland.cpp`) compiles only under `__NATRON_WAYLAND__`, which nothing in the build defines; the natron-dev image's EGL headers are also too old to build it. M161 - Startup Compositor Crash kept its GL binding save/restore symmetric in the EGL file, but that code has never been compiled.
 
-Blocked on the user's approval to start (user, 2026-10-24). Elaborate into phases when approved.
+Blocked on: the user's go-ahead to start (user, 2026-10-24; reconfirmed 2026-12-04). Elaborate into phases when approved.
 
 ## Scope
 

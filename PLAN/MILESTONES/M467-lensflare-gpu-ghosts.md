@@ -55,13 +55,13 @@ Run LensFlare's ghost path on the GPU: the spectral ghost tracer, preprocessing,
   - verify: gtest: with a GPU the node renders on it (placement counter) and matches the CPU within the P2.T1 tolerance; with `rasterFloatBlend` forced false it renders on the CPU; abort during a GPU render returns within 1 s.
   - size: M
 
-**Verification gate:** build and ctest green with GPU parity on RADV and llvmpipe; the GPU and CPU 2K default render times recorded in Decisions; existing GPU suites unchanged.
-
 - [ ] M467.P3.T2 — Starburst on the GPU
   - files: `Engine/Gpu/Kernels/lensflare_starburst.slang` (new), `Engine/Gpu/Kernels/lensflare_starburst.cmake` (new), `Engine/Gpu/GpuLensFlare.{h,cpp}`, `Tests/Native/NativeLensFlareGpu_Test.cpp`
   - approach: M465's GPU aperture → M464's GPU FFT → power spectrum and fftshift → mip chain, resident and cached; the sampler as one compute pass with the same PCG hash and maths, adding into the flare image from M467.P3.T1. Follow the existing `.cmake` registration pattern.
   - verify: parity with M468.P1.T2 within 1e-3 of the peak at 2K with 7 sample bits, on RADV and llvmpipe.
   - size: M
+
+**Verification gate:** build and ctest green with GPU parity on RADV and llvmpipe; the GPU and CPU 2K default render times recorded in Decisions; existing GPU suites unchanged.
 
 ## Decisions
 

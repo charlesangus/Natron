@@ -22,6 +22,7 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -30,7 +31,9 @@
 
 #include <QtCore/QAbstractListModel>
 #include <QtCore/QByteArray>
+#include <QtCore/QFutureWatcher>
 #include <QtCore/QHash>
+#include <QtCore/QMimeData>
 #include <QtCore/QSet>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
@@ -46,8 +49,12 @@ NATRON_NAMESPACE_ENTER
 
 /**
  * @brief The open catalog's images as a list: one row per image, followed by one row per take
- * while the image's stack is expanded. Everything here, and every catalog call it makes, runs on
- * the GUI thread; the only work on other threads is decoding preview files and stored thumbnails.
+ * while the image's stack is expanded. The listing query and the building of its rows run on a
+ * worker under PhotoCatalog::PreemptibleReads, so the GUI thread never waits on them and its own
+ * catalog calls cut in ahead of them; the rows already shown stay until the result arrives and
+ * replaces them in one model reset. A load asked for while one runs cancels it, and only the
+ * latest load's result is applied. Everything else, and every other catalog call the model
+ * makes, runs on the GUI thread, apart from decoding preview files and stored thumbnails.
  *
  * Thumbnails load lazily: asking for the decoration of a row without one returns a placeholder and
  * queues a load, newest request first. A load reads the catalog's thumbnail table, and on a miss
@@ -59,9 +66,11 @@ NATRON_NAMESPACE_ENTER
  * was the renderer failing to start is asked for again after PhotoThumbnailRenderer::kStartRetryMs;
  * any other error stands until the row's takes change.
  *
- * The catalog must outlive the model, or be detached with setCatalog(nullptr) first. The model
- * follows the catalog's change notifications for rating, pick, label, sidecar state and takes;
- * imports and rescans do not notify, so the owner calls refresh() when they finish.
+ * The catalog must outlive the model, or be detached with setCatalog(nullptr) first, which
+ * cancels and waits for a running load. The model follows the catalog's change notifications for
+ * rating, pick, label, sidecar state and takes, and reloads when a change touches the collection
+ * it shows or one nested in it; imports and rescans do not notify, so the owner calls refresh()
+ * when they finish.
  **/
 class PhotoLibraryModel : public QAbstractListModel {
     Q_OBJECT
@@ -95,8 +104,32 @@ public:
     /// Folder 0 shows the whole catalog.
     void setFolderFilter(std::int64_t folderId, bool includeSubfolders);
 
-    /// Reloads the listing from the catalog (a model reset). Expanded stacks stay expanded.
+    /// Where the listing looks (the sidebar's folder or collection) and what it must match; each
+    /// reloads when it changes. A collection's contents, and a filter's matches, are evaluated
+    /// on every load, not followed as images are edited, so a tile being culled stays put.
+    void setScope(const PhotoCatalog::QueryScope& scope);
+    const PhotoCatalog::QueryScope& scope() const { return _scope; }
+    void setFilter(const PhotoFilter& filter);
+    const PhotoFilter& filter() const { return _filter; }
+
+    /// Keyword paths the last load's filter or smart collection named that the catalog lacks.
+    const QStringList& unknownKeywords() const { return _unknownKeywords; }
+
+    /// Reloads the listing from the catalog (a model reset once the worker is done). Expanded
+    /// stacks stay expanded. While an import holds the catalog the current rows stay and the
+    /// load is retried.
     void refresh();
+
+    /// A load is waiting for the catalog to be released.
+    bool loadPending() const { return _loadRetryTimer.isActive(); }
+
+    /// A load is running, queued behind one or waiting to retry; the rows are the previous
+    /// load's until loaded().
+    bool isLoading() const { return _loading; }
+
+    /// While held, thumbnail loads leave the catalog alone, as they do during a load, so the
+    /// owner's own background reads are not interrupted by them over and over.
+    void holdThumbnailReads(bool held);
 
     /// Shows or hides the take rows of an image that has takes; no effect on any other image.
     void setStackExpanded(std::int64_t imageId, bool expanded);
@@ -118,9 +151,25 @@ public:
 
     PhotoThumbnailRenderer& thumbnailRenderer() { return _renderer; }
 
+    /// The drag format: the image ids of the dragged tiles (a take tile gives its image), each
+    /// once, as a list of qlonglong in a QDataStream.
+    static QString imageIdsMimeType();
+    static std::vector<std::int64_t> imageIdsFromMime(const QMimeData* data);
+
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
     QHash<int, QByteArray> roleNames() const override;
+    Qt::ItemFlags flags(const QModelIndex& index) const override;
+    QStringList mimeTypes() const override;
+    QMimeData* mimeData(const QModelIndexList& indexes) const override;
+    Qt::DropActions supportedDragActions() const override;
+
+Q_SIGNALS:
+    /// A load reached the catalog: the rows, or lastError(), are current.
+    void loaded();
+
+    /// isLoading() changed.
+    void loadingChanged(bool loading);
 
 private:
     struct Row {
@@ -138,9 +187,33 @@ private:
         bool sidecarNewer = false;
     };
 
+    struct LoadResult {
+        std::uint64_t generation = 0;
+        QSet<std::int64_t> expanded;
+        bool interrupted = false;
+        std::string error;
+        std::string takesError;
+        std::vector<Row> rows;
+        QStringList folders;
+        QHash<QString, int> folderIndexByPath;
+        QStringList unknownKeywords;
+        QSet<std::int64_t> collections;
+    };
+    using LoadResultPtr = std::shared_ptr<LoadResult>;
+
     void load();
+    void startLoad();
+    void finishLoad(QFutureWatcher<LoadResultPtr>* watcher);
+    void applyLoad(LoadResult& result);
+    void reconcileStacks(const QSet<std::int64_t>& loadedExpanded);
+    void stopLoad();
+    void setLoading(bool loading);
+    static LoadResultPtr runLoad(PhotoCatalog* catalog, const PhotoFilter& filter, const PhotoCatalog::QueryScope& scope,
+                                 const QSet<std::int64_t>& expanded, const std::shared_ptr<std::atomic<bool>>& cancel, std::uint64_t generation);
+    bool touchesScope(const PhotoCatalog::Change& change);
+    static Row imageRowFrom(const PhotoCatalog::ImageRow& image, QStringList* folders, QHash<QString, int>* folderIndexByPath);
     Row makeImageRow(const PhotoCatalog::ImageRow& image);
-    Row makeTakeRow(const Row& image, const PhotoCatalog::TakeRow& take) const;
+    static Row makeTakeRow(const Row& image, const PhotoCatalog::TakeRow& take);
     std::vector<Row> takeRowsOf(const Row& image);
     void rebuildIndex();
     void insertTakeRows(int imageRow);
@@ -170,8 +243,18 @@ private:
     PhotoCatalog* _catalog = nullptr;
     std::uint64_t _subscription = 0;
     std::uint64_t _generation = 0;
-    std::int64_t _folderFilter = 0;
-    bool _includeSubfolders = true;
+    PhotoCatalog::QueryScope _scope;
+    PhotoFilter _filter;
+    QStringList _unknownKeywords;
+    QSet<std::int64_t> _scopeCollections;
+    QTimer _loadRetryTimer;
+    std::uint64_t _loadGeneration = 0;
+    QFutureWatcher<LoadResultPtr>* _loadWatcher = nullptr;
+    std::shared_ptr<std::atomic<bool>> _loadCancel;
+    bool _loadQueued = false;
+    bool _loading = false;
+    bool _thumbnailReadsHeld = false;
+    std::vector<PhotoCatalog::Change> _changesDuringLoad;
     QString _lastError;
 
     std::vector<Row> _rows;
@@ -194,6 +277,7 @@ private:
     int _loadedCount = 0;
     int _decodeCount = 0;
     std::unique_ptr<QThreadPool> _pool;
+    std::unique_ptr<QThreadPool> _loadPool; ///< one thread, so a load never queues behind decodes
     PhotoThumbnailRenderer _renderer;
     QHash<std::int64_t, QPixmap> _rendered;
     std::deque<std::int64_t> _renderedOrder;

@@ -26,13 +26,16 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -136,6 +139,12 @@ protected:
         return done();
     }
 
+    /// The model reads the catalog on a worker, so its rows are only final once that settles.
+    static bool settled(PhotoLibraryModel& model)
+    {
+        return waitFor([&] { return !model.isLoading(); });
+    }
+
     std::filesystem::path _dir;
     std::filesystem::path _lib;
     PhotoCatalog _catalog;
@@ -148,6 +157,7 @@ TEST_F(PhotoLibraryModelTest, ThousandRowsPopulateUnderOneSecond)
     PhotoLibraryModel model;
     const auto start = std::chrono::steady_clock::now();
     model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     EXPECT_EQ(kImages + 1, model.rowCount());
     EXPECT_LT(seconds, 1.) << "populate took " << seconds << " s";
@@ -161,6 +171,7 @@ TEST_F(PhotoLibraryModelTest, OnlyRequestedRowsLoadTheirThumbnails)
 {
     PhotoLibraryModel model;
     model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
     for (int i = 0; i < kWithPreview; ++i) {
         const QVariant placeholder = model.data(model.index(i), Qt::DecorationRole);
         EXPECT_TRUE(placeholder.canConvert<QPixmap>());
@@ -190,6 +201,7 @@ TEST_F(PhotoLibraryModelTest, StoredThumbnailsLoadWithoutDecoding)
     {
         PhotoLibraryModel first;
         first.setCatalog(&_catalog);
+        ASSERT_TRUE(settled(first));
         for (int i = 0; i < 5; ++i) {
             first.data(first.index(i), Qt::DecorationRole);
         }
@@ -197,6 +209,7 @@ TEST_F(PhotoLibraryModelTest, StoredThumbnailsLoadWithoutDecoding)
     }
     PhotoLibraryModel second;
     second.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(second));
     for (int i = 0; i < 5; ++i) {
         second.data(second.index(i), Qt::DecorationRole);
     }
@@ -211,6 +224,7 @@ TEST_F(PhotoLibraryModelTest, UndecodableStoredThumbnailFallsBackToTheFile)
     {
         PhotoLibraryModel first;
         first.setCatalog(&_catalog);
+        ASSERT_TRUE(settled(first));
         first.data(first.index(0), Qt::DecorationRole);
         ASSERT_TRUE(waitFor([&] { return first.loadedThumbnailCount() == 1; }));
     }
@@ -222,6 +236,7 @@ TEST_F(PhotoLibraryModelTest, UndecodableStoredThumbnailFallsBackToTheFile)
 
     PhotoLibraryModel second;
     second.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(second));
     second.data(second.index(0), Qt::DecorationRole);
     ASSERT_TRUE(waitFor([&] { return second.loadedThumbnailCount() == 1; }));
     EXPECT_EQ(1, second.decodeCount());
@@ -232,6 +247,7 @@ TEST_F(PhotoLibraryModelTest, ThumbnailsWaitWhileTheCatalogIsBusyWithoutAnError)
 {
     PhotoLibraryModel model;
     model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
     {
         PhotoCatalog::ImportLease lease(_catalog);
         ASSERT_TRUE(lease.ok());
@@ -242,6 +258,7 @@ TEST_F(PhotoLibraryModelTest, ThumbnailsWaitWhileTheCatalogIsBusyWithoutAnError)
         EXPECT_EQ("", model.lastError().toStdString());
     }
     model.refresh();
+    ASSERT_TRUE(settled(model));
     model.data(model.index(0), Qt::DecorationRole);
     ASSERT_TRUE(waitFor([&] { return model.loadedThumbnailCount() == 1; }));
 }
@@ -257,6 +274,7 @@ TEST_F(PhotoLibraryModelTest, ImagesWithoutAnEmbeddedPreviewAreDecodedDirectly)
 
     PhotoLibraryModel model;
     model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
     model.data(model.index(jpegRow), Qt::DecorationRole);
     model.data(model.index(pngRow), Qt::DecorationRole);
     ASSERT_TRUE(waitFor([&] { return model.loadedThumbnailCount() == 2; })) << model.loadedThumbnailCount();
@@ -281,6 +299,7 @@ TEST_F(PhotoLibraryModelTest, AnImageWithoutAFileStaysAPlaceholder)
 {
     PhotoLibraryModel model;
     model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
     const int row = kWithPreview + 3;
     model.data(model.index(row), Qt::DecorationRole);
     ASSERT_TRUE(waitFor([&] { return model.decodeCount() == 1; }));
@@ -295,6 +314,7 @@ TEST_F(PhotoLibraryModelTest, RatingChangeEmitsOneDataChanged)
 {
     PhotoLibraryModel model;
     model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
     const int row = 7;
     const std::int64_t id = model.data(model.index(row), PhotoLibraryModel::ImageIdRole).toLongLong();
 
@@ -325,6 +345,7 @@ TEST_F(PhotoLibraryModelTest, StacksExpandIntoTakeRowsWithTheirOwnRatings)
 
     PhotoLibraryModel model;
     model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
     EXPECT_EQ(2, model.data(model.index(2), PhotoLibraryModel::TakeCountRole).toInt());
     EXPECT_EQ(-1, model.data(model.index(2), PhotoLibraryModel::TakeIdRole).toLongLong());
 
@@ -356,6 +377,7 @@ TEST_F(PhotoLibraryModelTest, FolderFilterNarrowsTheRows)
 {
     PhotoLibraryModel model;
     model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
     std::vector<PhotoCatalog::FolderRow> folders;
     ASSERT_EQ("", _catalog.listFolders(&folders));
     std::int64_t otherId = 0;
@@ -366,7 +388,135 @@ TEST_F(PhotoLibraryModelTest, FolderFilterNarrowsTheRows)
     }
     ASSERT_NE(0, otherId);
     model.setFolderFilter(otherId, false);
+    ASSERT_TRUE(settled(model));
     EXPECT_EQ(1, model.rowCount());
     model.setFolderFilter(0, true);
+    ASSERT_TRUE(settled(model));
     EXPECT_EQ(kImages + 1, model.rowCount());
+}
+
+TEST_F(PhotoLibraryModelTest, ANewerFilterSupersedesTheLoadInFlight)
+{
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
+    QSignalSpy loaded(&model, &PhotoLibraryModel::loaded);
+    for (int i = 0; i < 20; ++i) {
+        PhotoFilter filter;
+        filter.text = name(i);
+        model.setFilter(filter);
+    }
+    ASSERT_TRUE(settled(model));
+    // Only the last filter's rows ever reach the view; the earlier loads were dropped.
+    EXPECT_EQ(1, loaded.count());
+    ASSERT_EQ(1, model.rowCount());
+    EXPECT_EQ(QString::fromStdString(name(19)), model.data(model.index(0), PhotoLibraryModel::FileNameRole).toString());
+}
+
+TEST_F(PhotoLibraryModelTest, OnlyChangesToTheShownCollectionReloadIt)
+{
+    std::vector<PhotoCatalog::ImageRow> images;
+    ASSERT_EQ("", _catalog.listImages(0, true, &images));
+    std::int64_t shown = 0;
+    std::int64_t other = 0;
+    ASSERT_EQ("", _catalog.createCollection(0, "shown", PhotoCatalog::CollectionKind::eManual, &shown));
+    ASSERT_EQ("", _catalog.createCollection(0, "other", PhotoCatalog::CollectionKind::eManual, &other));
+    ASSERT_EQ("", _catalog.addToCollection(shown, { images[0].id }));
+
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    PhotoCatalog::QueryScope scope;
+    scope.kind = PhotoCatalog::QueryScope::Kind::eCollection;
+    scope.id = shown;
+    model.setScope(scope);
+    ASSERT_TRUE(settled(model));
+    ASSERT_EQ(1, model.rowCount());
+
+    QSignalSpy resets(&model, &QAbstractItemModel::modelReset);
+    ASSERT_EQ("", _catalog.addToCollection(other, { images[1].id }));
+    ASSERT_EQ("", _catalog.renameCollection(other, "renamed"));
+    QTest::qWait(100);
+    ASSERT_TRUE(settled(model));
+    EXPECT_EQ(0, resets.count());
+
+    ASSERT_EQ("", _catalog.addToCollection(shown, { images[1].id }));
+    ASSERT_TRUE(waitFor([&] { return resets.count() > 0; }));
+    ASSERT_TRUE(settled(model));
+    EXPECT_EQ(2, model.rowCount());
+}
+
+TEST_F(PhotoLibraryModelTest, StacksToggledDuringALoadKeepTheirState)
+{
+    std::vector<PhotoCatalog::ImageRow> rows;
+    ASSERT_EQ("", _catalog.listImages(0, true, &rows));
+    const std::int64_t collapsing = rows[2].id;
+    const std::int64_t expanding = rows[5].id;
+    std::int64_t collapsingTake = 0;
+    std::int64_t expandingTake = 0;
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(collapsing, "bw", 1, &collapsingTake));
+    ASSERT_EQ("", _catalog.setTakeLatestVersion(expanding, "bw", 1, &expandingTake));
+
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
+    model.setStackExpanded(collapsing, true);
+    ASSERT_NE(-1, model.rowOfTake(collapsingTake));
+
+    // The load is handed the expanded set as it starts, and its rows cannot land before control
+    // returns to the event loop.
+    model.refresh();
+    ASSERT_TRUE(model.isLoading());
+    model.setStackExpanded(collapsing, false);
+    model.setStackExpanded(expanding, true);
+    ASSERT_TRUE(settled(model));
+
+    EXPECT_FALSE(model.isStackExpanded(collapsing));
+    EXPECT_EQ(-1, model.rowOfTake(collapsingTake));
+    EXPECT_TRUE(model.isStackExpanded(expanding));
+    EXPECT_EQ(model.rowOfImage(expanding) + 1, model.rowOfTake(expandingTake));
+    EXPECT_EQ(kImages + 2, model.rowCount());
+}
+
+TEST_F(PhotoLibraryModelTest, ALoadWaitingToRetryStillReportsLoading)
+{
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
+    {
+        PhotoCatalog::ImportLease lease(_catalog);
+        ASSERT_TRUE(lease.ok());
+        model.refresh();
+        ASSERT_TRUE(waitFor([&] { return model.loadPending(); }));
+        EXPECT_TRUE(model.isLoading());
+    }
+    ASSERT_TRUE(settled(model));
+    EXPECT_FALSE(model.loadPending());
+    EXPECT_EQ(kImages + 1, model.rowCount());
+}
+
+TEST_F(PhotoLibraryModelTest, DetachingWakesALoadWaitingForAnotherWorkerRead)
+{
+    PhotoLibraryModel model;
+    model.setCatalog(&_catalog);
+    ASSERT_TRUE(settled(model));
+
+    std::promise<void> holding;
+    std::promise<void> detached;
+    std::shared_future<void> detachedFuture = detached.get_future().share();
+    std::atomic<bool> otherGaveUp { false };
+    std::thread other([this, &holding, detachedFuture, &otherGaveUp] {
+        PhotoCatalog::PreemptibleReads reads(_catalog);
+        PhotoCatalog::ImportLease lease(_catalog);
+        holding.set_value();
+        otherGaveUp = detachedFuture.wait_for(std::chrono::seconds(10)) != std::future_status::ready;
+    });
+    holding.get_future().wait();
+    model.refresh();
+    ASSERT_TRUE(model.isLoading());
+    model.setCatalog(nullptr);
+    detached.set_value();
+    other.join();
+    EXPECT_FALSE(otherGaveUp.load());
+    EXPECT_FALSE(model.isLoading());
+    EXPECT_EQ(0, model.rowCount());
 }

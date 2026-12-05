@@ -125,7 +125,8 @@ try:
                                 lambda d: d.findChild(QListWidget, "photoImportSources").addItem(photos),
                                 timeout_s=60.0)
         ok = yield ("until", lambda: (panel.property("natronPhotoLibraryRows") or 0) >= IMAGE_COUNT
-                    and not panel.property("natronPhotoLibraryBusy"), IMPORT_TIMEOUT_S)
+                    and not panel.property("natronPhotoLibraryBusy")
+                    and not panel.property("natronPhotoLibraryLoading"), IMPORT_TIMEOUT_S)
         require(ok, "the grid reaches %d rows (%r)" % (IMAGE_COUNT, panel.property("natronPhotoLibraryRows")))
 
         view = panel.findChild(QListView, "photoLibraryView")
@@ -141,7 +142,8 @@ try:
             return sum(1 for r in range(model.rowCount()) if (model.data(model.index(r, 0), TAKE_COUNT_ROLE) or 0) > 0)
 
         rescan.trigger()
-        ok = yield ("until", lambda: takes_found() == IMAGE_COUNT and not panel.property("natronPhotoLibraryBusy"),
+        ok = yield ("until", lambda: takes_found() == IMAGE_COUNT and not panel.property("natronPhotoLibraryBusy")
+                    and not panel.property("natronPhotoLibraryLoading"),
                     RESCAN_TIMEOUT_S)
         require(ok, "every image has a take after the rescan (%d of %d)" % (takes_found(), IMAGE_COUNT))
 

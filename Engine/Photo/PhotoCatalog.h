@@ -23,6 +23,7 @@
 #include "Global/Macros.h"
 
 #include <atomic>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -33,6 +34,7 @@
 #include <string>
 #include <vector>
 
+#include "Engine/Photo/PhotoFilter.h"
 #include "Engine/Photo/PhotoMetadata.h"
 
 struct sqlite3;
@@ -52,11 +54,12 @@ NATRON_NAMESPACE_ENTER
 /// refusal applies to a second ImageWriter, and to any of those calls while another is running.
 /// An import takes the same hold (an ImportLease) before it walks its sources, so the refusal
 /// covers the whole import. The destructor cancels a running import, waits for it to release the
-/// catalog and only then closes the connection.
+/// catalog and only then closes the connection. Reads on a worker thread go under a
+/// PreemptibleReads, so a call on any other thread interrupts them instead of being refused.
 class PhotoCatalog {
 public:
     /// Bumped whenever the schema changes; a catalog with another version is refused, not migrated.
-    static constexpr int kSchemaVersion = 2;
+    static constexpr int kSchemaVersion = 3;
 
     /// Including the dot.
     static const char* extension();
@@ -87,6 +90,10 @@ public:
     /// True once the destructor has started; a running import stops at its next file.
     bool shuttingDown() const { return _shuttingDown.load(); }
 
+    /// Wakes calls under a PreemptibleReads that are waiting for the catalog, so one whose cancel
+    /// flag was set before this call gives up now instead of when the holder lets go.
+    void wakePreemptibleReads();
+
     /// Claims the catalog for one operation; ok() is false when another holds it. An import holds
     /// one for its whole run.
     class ImportLease {
@@ -101,7 +108,35 @@ public:
     private:
         PhotoCatalog& _catalog;
         bool _held;
+        bool _preemptible = false;
     };
+
+    /// While one lives, the catalog calls its thread makes give way to every other thread: a call
+    /// elsewhere that needs the catalog interrupts the running read and goes ahead instead of
+    /// being refused, and the interrupted call returns an error. Meant for reads on a worker
+    /// that a GUI-thread call must never wait for. A call that finds the catalog held by another
+    /// PreemptibleReads waits until it is free; held by anyone else, it waits a short while, then
+    /// returns the busy error as usual. cancel, when given, interrupts the same way once it is set,
+    /// and ends a wait once wakePreemptibleReads() is called. One per thread at a time.
+    class PreemptibleReads {
+    public:
+        explicit PreemptibleReads(PhotoCatalog& catalog, const std::atomic<bool>* cancel = nullptr);
+        ~PreemptibleReads();
+        PreemptibleReads(const PreemptibleReads&) = delete;
+        PreemptibleReads& operator=(const PreemptibleReads&) = delete;
+
+        /// A call made under this object was cut short, by another thread or by cancel; its
+        /// result is not to be used.
+        bool interrupted() const { return _interrupted; }
+
+    private:
+        friend class PhotoCatalog;
+        PhotoCatalog& _catalog;
+        const std::atomic<bool>* _cancel;
+        PreemptibleReads* _previous;
+        bool _interrupted = false;
+    };
+
     const std::string& path() const { return _path; }
 
     /// Modification time of a file in nanoseconds since the Unix epoch, the unit of the mtime
@@ -195,9 +230,11 @@ public:
 
     /// What an edit applies to. A take has only a rating, pick and label of its own; title,
     /// caption and keywords belong to the image, so their setters take image ids only.
+    /// eCollection appears only in a Change; the setters and sidecar calls refuse it.
     enum class ItemKind {
         eImage,
         eTake,
+        eCollection,
     };
 
     enum ChangeField : unsigned {
@@ -210,11 +247,13 @@ public:
         eFieldSidecarState = 1u << 6, ///< sidecar_mtime_read and sidecar_newer
         eFieldLocation = 1u << 7, ///< latitude, longitude and altitude
         eFieldTakes = 1u << 8, ///< a take was added or its latest version changed; ids are the image's
+        eFieldCollections = 1u << 9, ///< eCollection: created, renamed, moved, deleted or its filter replaced
+        eFieldMembership = 1u << 10, ///< eCollection: images were added to or removed from it
     };
 
     struct Change {
         ItemKind kind = ItemKind::eImage;
-        std::vector<std::int64_t> ids; ///< image ids or take ids, per kind; each once
+        std::vector<std::int64_t> ids; ///< image, take or collection ids, per kind; each once
         unsigned fields = 0; ///< ChangeField bits
     };
 
@@ -291,8 +330,9 @@ public:
     /// version. A take with no row or no thumbnails is not an error.
     std::string invalidateTakeThumbnails(std::int64_t imageId, const std::string& takeName);
 
-    /// Read API. Like every other call these are for one thread at a time (the GUI thread), and
-    /// they return the busy error while an import holds the catalog. They never notify.
+    /// Read API. Like every other call these are for one thread at a time, and they return the
+    /// busy error while an import holds the catalog. Off the GUI thread they belong under a
+    /// PreemptibleReads. They never notify.
 
     /// The lightweight row the library grid shows for an image.
     struct ImageRow {
@@ -337,11 +377,52 @@ public:
     /// The takes of an image, ordered by name (the main take first).
     std::string takesOfImage(std::int64_t imageId, std::vector<TakeRow>* takes);
 
+    /// Where a query looks. A collection scope takes a manual collection's members, a smart
+    /// collection's matches, or for a set everything its nested collections hold.
+    struct QueryScope {
+        enum class Kind {
+            eCatalog,
+            eFolder,
+            eCollection,
+        };
+        Kind kind = Kind::eCatalog;
+        std::int64_t id = 0; ///< folder or collection id
+        bool includeSubfolders = true; ///< for a folder: also the catalog folders below it
+    };
+
+    struct QueryInfo {
+        /// Keyword paths named by the filter, or by a smart collection in the scope, that the
+        /// catalog does not have; each matches no image. Sorted, each once.
+        std::vector<std::string> unknownKeywords;
+        /// For a collection scope, the collection and every collection and set nested in it,
+        /// sorted; empty for any other scope.
+        std::vector<std::int64_t> collections;
+    };
+
+    /// The images in scope that pass filter, in one query, ordered as listImages orders them.
+    /// An unknown collection id is an error.
+    std::string queryImages(const PhotoFilter& filter, const QueryScope& scope, std::vector<ImageRow>* rows, QueryInfo* info = nullptr);
+
     /// The take an image stands for: the main take, else the first of takes; null when takes is empty.
     static const TakeRow* defaultTake(const std::vector<TakeRow>& takes);
 
     /// Every catalog folder, ordered by path.
     std::string listFolders(std::vector<FolderRow>* folders);
+
+    struct KeywordRow {
+        std::int64_t id = 0;
+        std::int64_t parentId = 0; ///< 0 at the top level
+        std::string name;
+        std::string path; ///< the levels from the top joined by "|", as PhotoFilter::keywords names it
+    };
+
+    /// Every keyword, ordered by path.
+    std::string listKeywords(std::vector<KeywordRow>* keywords);
+
+    /// The distinct camera names (PhotoFilter::cameraNameSql) and lens names the images carry,
+    /// sorted, without the empty name. Each reads an index, not the image rows.
+    std::string listCameras(std::vector<std::string>* names);
+    std::string listLenses(std::vector<std::string>* names);
 
     /// An encoded thumbnail as stored; the catalog does not interpret the bytes.
     struct ThumbnailData {
@@ -357,8 +438,85 @@ public:
     /// tell when it is stale.
     std::string storeThumbnail(std::int64_t imageId, std::int64_t takeId, int longEdge, const std::string& sourceKey, const std::string& bytes);
 
+    /// Deletes the keyword at path, the keywords below it and their links to images. Notifies
+    /// an eImage change of eFieldKeywords for the images that lost a keyword, with no ids when
+    /// none held it, so keyword pickers and smart collections naming it still hear of it. An
+    /// unknown path is an error.
+    std::string deleteKeyword(const std::string& path);
+
+    enum class CollectionKind {
+        eSet = 0, ///< holds other collections and sets, never images
+        eManual = 1,
+        eSmart = 2,
+    };
+
+    struct CollectionRow {
+        std::int64_t id = 0;
+        std::int64_t parentId = 0; ///< the enclosing set; 0 at the top level
+        std::string name;
+        CollectionKind kind = CollectionKind::eManual;
+        int imageCount = 0; ///< members of a manual collection; 0 for sets and smart collections
+        bool unknownKeywords = false; ///< a smart collection whose filter names a keyword the catalog does not have
+    };
+
+    /// Collections and sets live in a tree of sets; names are unique among siblings. Every edit
+    /// below is one transaction and notifies one eCollection change after it commits: ids hold
+    /// the collection edited (for a delete, the one named, not those nested in it).
+    /// parentId 0 is the top level; any other parent must be a set. *id, when given, receives
+    /// the new row's id.
+    std::string createCollection(std::int64_t parentId, const std::string& name, CollectionKind kind, std::int64_t* id = nullptr);
+    std::string createSmartCollection(std::int64_t parentId, const std::string& name, const PhotoFilter& filter, std::int64_t* id = nullptr);
+    std::string renameCollection(std::int64_t id, const std::string& name);
+
+    /// Refused when the new parent is not a set, or is the collection itself or nested in it.
+    std::string moveCollection(std::int64_t id, std::int64_t newParentId);
+
+    /// Removes the collection and, for a set, everything nested in it. Images are untouched.
+    std::string deleteCollection(std::int64_t id);
+
+    /// Manual collections only; empty id lists succeed without notifying. Adding a member twice,
+    /// or removing a non-member, is not an error; adding an unknown image id fails the whole call.
+    std::string addToCollection(std::int64_t id, const std::vector<std::int64_t>& imageIds);
+    std::string removeFromCollection(std::int64_t id, const std::vector<std::int64_t>& imageIds);
+
+    /// Smart collections only.
+    std::string setSmartFilter(std::int64_t id, const PhotoFilter& filter);
+    std::string smartFilter(std::int64_t id, PhotoFilter* filter);
+
+    /// Every collection and set, ordered by name then id; parents may follow their children.
+    std::string listCollections(std::vector<CollectionRow>* collections);
+
+    /// The sets enclosing a collection, its parent first; *found is false, and no error, for an
+    /// unknown id.
+    std::string collectionAncestors(std::int64_t id, std::vector<std::int64_t>* ancestors, bool* found);
+
 private:
     struct KeywordLinker;
+
+    /// The condition selecting the images of a collection scope; appends to unknown the keyword
+    /// paths of its smart collections that do not resolve, and fills covered with the collection
+    /// and those nested in it. *found is false for an unknown id.
+    std::string collectionCondition(std::int64_t id, PhotoSqlFragment* condition, std::set<std::string>* unknown, std::set<std::int64_t>* covered, bool* found);
+
+    /// The distinct non-empty values of expression over the images, sorted.
+    std::string listDistinct(const std::string& expression, std::vector<std::string>* values);
+
+    /// The keyword paths of filter that do not name a keyword, added to unknown.
+    std::string collectUnknownKeywords(const PhotoFilter& filter, std::set<std::string>* unknown);
+
+    /// Runs edit inside a lease and a transaction, then notifies change if edit filled its ids.
+    std::string editCollections(const std::function<std::string(Change*)>& edit);
+
+    std::string insertCollection(std::int64_t parentId, const std::string& name, CollectionKind kind, const std::string& smartJson, std::int64_t* id);
+
+    /// id, parentId, name and kind of one collection; *found is false for an unknown id.
+    std::string collectionInfo(std::int64_t id, CollectionRow* row, bool* found);
+
+    /// Fails unless parentId is 0 or a set.
+    std::string checkCollectionParent(std::int64_t parentId);
+
+    /// Fails when name is blank or a sibling under parentId other than excludeId has it.
+    std::string checkCollectionName(std::int64_t parentId, const std::string& name, std::int64_t excludeId);
 
     /// The take step of rescan, under the hold rescan already has: brings the take rows of the
     /// present images under listedRoots in line with projectFilesByFolder (file names found per
@@ -422,11 +580,30 @@ private:
                            const std::function<void(Statement&)>& bindValue, unsigned field);
     std::string editKeywords(const std::vector<std::int64_t>& imageIds, const std::vector<std::string>& paths, int mode);
     void notify(const Change& change);
+    void notifySubscribers(const Change& change);
+
+    /// Takes the catalog for an ImportLease; *preemptible tells whether it was taken under the
+    /// calling thread's PreemptibleReads.
+    bool acquireLease(bool* preemptible);
+    /// Takes the catalog for a call made under reads, waiting while another holds it.
+    bool acquirePreemptible(PreemptibleReads& reads);
+    /// Takes the catalog from a PreemptibleReads holder, interrupting its read; false when the
+    /// catalog is held by anyone else.
+    bool preemptHolder();
+    void releaseLease(bool preemptible);
+    static int progressCallback(void* catalog);
 
     sqlite3* _db = nullptr;
     std::atomic<bool> _open { false };
     std::atomic<bool> _shuttingDown { false };
     std::atomic<bool> _busy { false };
+    std::mutex _leaseMutex;
+    std::condition_variable _leaseReleased;
+    std::atomic<bool> _preemptibleHeld { false };
+    std::atomic<bool> _preemptRequested { false };
+    const std::atomic<bool>* _readCancel = nullptr; ///< touched only by the preemptible holder
+    bool _readInterrupted = false; ///< touched only by the preemptible holder
+    int _leaseWaiters = 0; ///< threads in preemptHolder(); guarded by _leaseMutex
     std::string _path;
     std::mutex _subscribersMutex;
     std::map<std::uint64_t, ChangeCallback> _subscribers;

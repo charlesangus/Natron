@@ -109,7 +109,8 @@ try:
             dialog.findChild(QListWidget, "photoImportSources").addItem(photos)
         yield from gt.run_modal(actions["Import Photos..."], "PhotoImportDialog", pick_sources)
         ok = yield ("until", lambda: panel.property("natronPhotoLibraryRows") == IMAGE_COUNT
-                    and not panel.property("natronPhotoLibraryBusy"), 60.0)
+                    and not panel.property("natronPhotoLibraryBusy")
+                    and not panel.property("natronPhotoLibraryLoading"), 60.0)
         view = panel.findChild(QListView, "photoLibraryView")
         check(ok, "the grid reaches %d rows (%r)" % (IMAGE_COUNT, panel.property("natronPhotoLibraryRows")))
         check(view is not None and view.model().rowCount() == IMAGE_COUNT, "the grid shows 20 tiles")
@@ -124,7 +125,9 @@ try:
               "the folder tree lists the imported folder under All Photos")
         child = tree_model.index(0, 0, top)
         tree.setCurrentIndex(child)
+        # The grid loads off the GUI thread, so wait for the folder's load to land.
         yield ("sleep", SETTLE_MS)
+        yield ("until", lambda: not panel.property("natronPhotoLibraryLoading"), 10.0)
         check(view.model().rowCount() == IMAGE_COUNT, "selecting the folder keeps its 20 tiles")
         tree.setCurrentIndex(top)
 
@@ -135,7 +138,8 @@ try:
         write_images(photos, IMAGE_COUNT + 1)
         actions["Rescan"].trigger()
         ok = yield ("until", lambda: panel.property("natronPhotoLibraryRows") == IMAGE_COUNT + 1
-                    and not panel.property("natronPhotoLibraryBusy"), 60.0)
+                    and not panel.property("natronPhotoLibraryBusy")
+                    and not panel.property("natronPhotoLibraryLoading"), 60.0)
         check(ok, "a rescan adds the new image (%r rows)" % panel.property("natronPhotoLibraryRows"))
 
         gt.section("recent catalogs")

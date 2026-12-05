@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <string>
 
 #include "Engine/EngineFwd.h"
@@ -102,17 +103,22 @@ public:
     explicit PopInteract(NodePtr node);
     virtual ~PopInteract();
 
+    /** @brief True to stop; called from any thread while the forces are gathered. */
+    typedef std::function<bool()> AbortFunc;
+
     /**
      * @brief Adds the interaction forces. Only the selected particles with a mass above 0, a
      * finite position and a pscale of 0 or more interact, with each other. False with @p error
      * set as popForceApply() fails, for a pscale that is not numeric, and for a non-finite
-     * Radius or Attraction Radius.
+     * Radius or Attraction Radius. False with @p error untouched when @p aborted returns true
+     * during the gather: no force has been written then, though v and force may have been added.
      **/
     static bool apply(GeoDetailBuilder& builder,
                       const PopForceCommonParams& common,
                       const PopInteractParams& params,
                       PopForceResult* result,
-                      std::string* error);
+                      std::string* error,
+                      const AbortFunc& aborted = AbortFunc());
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;

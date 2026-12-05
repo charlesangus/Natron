@@ -177,7 +177,8 @@ PopForceNode::~PopForceNode()
 
 void
 PopForceNode::addCommonKnobs(const KnobPagePtr& page,
-                             const QString& what)
+                             const QString& what,
+                             const QString& scaleToolTip)
 {
     KnobBoolPtr enable = AppManager::createKnob<KnobBool>(this, tr("Enable").toStdString());
     enable->setName(kPopForceParamEnable);
@@ -194,12 +195,12 @@ PopForceNode::addCommonKnobs(const KnobPagePtr& page,
                                                    .arg(what),
                                                std::string());
 
-    _scaleAttribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Scale Attribute"), kPopForceParamScaleAttribute,
-                                                        tr("A point attribute with one component, such as a float, that multiplies "
+    const QString scaleHint = !scaleToolTip.isEmpty() ? scaleToolTip
+                                                      : tr("A point attribute with one component, such as a float, that multiplies "
                                                            "%1 particle by particle. Blank applies it in full everywhere. An "
                                                            "attribute that does not exist is an error.")
-                                                            .arg(what),
-                                                        std::string());
+                                                            .arg(what);
+    _scaleAttribute = GeoAttribOps::geoOpsAddStringKnob(this, page, tr("Scale Attribute"), kPopForceParamScaleAttribute, scaleHint, std::string());
 }
 
 PopForceCommonParams

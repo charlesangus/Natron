@@ -90,16 +90,20 @@ PopAxisForce::apply(GeoDetailBuilder& builder,
         }
         const double r = std::sqrt(radial[0] * radial[0] + radial[1] * radial[1] + radial[2] * radial[2]);
         const double w = fade(r, params.radius, params.falloff);
-        Vec3 wind = { w * params.liftSpeed * a[0], w * params.liftSpeed * a[1], w * params.liftSpeed * a[2] };
+        if (!(w > 0.)) {
+            return;
+        }
+        Vec3 wind = { params.liftSpeed * a[0], params.liftSpeed * a[1], params.liftSpeed * a[2] };
         // On the axis there is no direction around it or toward it.
         if (r > 0.) {
             const Vec3 out = { radial[0] / r, radial[1] / r, radial[2] / r };
             const Vec3 around = { a[1] * out[2] - a[2] * out[1], a[2] * out[0] - a[0] * out[2], a[0] * out[1] - a[1] * out[0] };
             for (std::size_t c = 0; c < 3; ++c) {
-                wind[c] += w * (params.orbitSpeed * around[c] - params.suctionSpeed * out[c]);
+                wind[c] += params.orbitSpeed * around[c] - params.suctionSpeed * out[c];
             }
         }
-        const double k = point.scale * params.airResistance;
+        // Fading the grip rather than the air leaves particles beyond the falloff untouched.
+        const double k = point.scale * params.airResistance * w;
         for (int c = 0; c < 3; ++c) {
             force[c] += (float)(k * (wind[(std::size_t)c] - (double)point.velocity[c]));
         } }, result, error);

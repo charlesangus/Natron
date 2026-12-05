@@ -48,7 +48,7 @@ class PopWrangle
     : public GeoWrangle {
 public:
     static constexpr InputSpec kInputs[] = {
-        InputSpec { .label = "Particles", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = true },
+        InputSpec { .label = "Particles", .kind = eDataKindGeometry, .role = InputRole::Source, .optional = false },
         InputSpec { .label = "Second", .kind = eDataKindGeometry, .role = InputRole::Aux, .optional = true },
     };
 

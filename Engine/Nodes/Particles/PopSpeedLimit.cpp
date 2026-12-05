@@ -48,8 +48,12 @@ PopSpeedLimit::apply(GeoDetailBuilder& builder,
         if (!(speed > 0.) || !std::isfinite(speed)) {
             return;
         }
-        const double low = point.scale * params.minimumSpeed;
-        const double high = point.scale * params.maximumSpeed;
+        const double blend = std::min(std::max(point.scale, 0.), 1.);
+        if (!(blend > 0.)) {
+            return;
+        }
+        const double low = params.minimumSpeed;
+        const double high = params.maximumSpeed;
         double target = speed;
         if (target < low) {
             target = low;
@@ -61,7 +65,8 @@ PopSpeedLimit::apply(GeoDetailBuilder& builder,
         if (target == speed) {
             return;
         }
-        const double k = target / speed;
+        // Mixing two vectors along the same direction mixes their lengths.
+        const double k = 1. + blend * (target / speed - 1.);
         for (int c = 0; c < 3; ++c) {
             v[c] = (float)((double)v[c] * k);
         } }, result, error);
@@ -87,7 +92,11 @@ PopSpeedLimit::initializeKnobs()
 {
     KnobPagePtr page = createKnob<KnobPage>(tr("Controls").toStdString());
 
-    addCommonKnobs(page, tr("the limits"));
+    addCommonKnobs(page, tr("the limits"),
+                   tr("A point attribute with one component, such as a float, that blends each particle between its "
+                      "own speed (0, the limits are off for it) and its limited speed (1, or more), particle by "
+                      "particle. Blank applies the limits in full everywhere. An attribute that does not exist is an "
+                      "error."));
 
     const PopSpeedLimitParams defaults;
     _minimumSpeed = GeoAttribOps::geoOpsAddDoubleKnob(this, page, tr("Minimum Speed"), kPopSpeedLimitParamMinimumSpeed,

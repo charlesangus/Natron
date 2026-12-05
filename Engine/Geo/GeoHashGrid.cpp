@@ -174,16 +174,4 @@ GeoHashGrid::cellKey(std::int64_t x,
     return (((std::uint64_t)x & kCoordinateMask) << 42) | (((std::uint64_t)y & kCoordinateMask) << 21) | ((std::uint64_t)z & kCoordinateMask);
 }
 
-std::pair<std::size_t, std::size_t>
-GeoHashGrid::cellRange(std::uint64_t key) const
-{
-    const std::size_t cell = findCell(key);
-
-    if (cell == kNoCell) {
-        return std::make_pair(std::size_t(0), std::size_t(0));
-    }
-
-    return std::make_pair((std::size_t)_cellStarts[cell], (std::size_t)_cellStarts[cell + 1]);
-}
-
 NATRON_NAMESPACE_EXIT

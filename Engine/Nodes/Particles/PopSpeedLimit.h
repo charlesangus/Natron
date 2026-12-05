@@ -49,8 +49,9 @@ struct PopSpeedLimitParams {
 };
 
 /**
- * @brief Clamps the length of every particle's v between scale * minimumSpeed and scale *
- * maximumSpeed, keeping its direction. In the body of a solver it acts before the substep's
+ * @brief Clamps the length of every particle's v between minimumSpeed and maximumSpeed, keeping
+ * its direction, then blends with the unclamped v by the scale attribute clamped to [0, 1]:
+ * v' = mix(v, clamped(v), clamp(scale, 0, 1)), so 0 leaves a particle alone. In the body of a solver it acts before the substep's
  * integration, so the clamped v is the one that moves the particle.
  **/
 class PopSpeedLimit

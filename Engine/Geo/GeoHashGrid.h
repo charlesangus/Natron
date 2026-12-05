@@ -98,9 +98,6 @@ public:
         }
     }
 
-    /** @brief The range of entries() in the cell with @p key, empty when there is none. */
-    std::pair<std::size_t, std::size_t> cellRange(std::uint64_t key) const;
-
     /**
      * @brief Calls @p f(begin, end) for the ranges of entries() in the 27 cells around the cell
      * numbered @p cell, by cell; ranges that follow each other in entries() are passed as one.

@@ -6,12 +6,14 @@ PopAxisForce swirls the particles about an axis, like a vortex. Put it in the bo
 solver, between a ParticleSolverBegin and a ParticleSolverEnd.
 
 It works like PopWind with air that moves differently in each place: around the axis at Orbit
-Speed, toward it at Suction Speed and along it at Lift Speed, all faded with distance from the
-axis. Each selected particle takes
+Speed, toward it at Suction Speed and along it at Lift Speed, with a grip on the particles that
+fades with distance from the axis. Each selected particle takes
 
-    force += scale * Air Resistance * (air - v)
+    force += fade * scale * Air Resistance * (air - v)
 
-where scale is the value of Scale Attribute, 1 without one. With a high Air Resistance the
+where scale is the value of Scale Attribute, 1 without one, and fade is 1 within Radius, eases to
+0 across Falloff and is 0 beyond it. Particles beyond Radius + Falloff take no force at all: they
+are neither swirled nor slowed. With a high Air Resistance the
 particles follow the air closely, circling the axis at their own distance from it; with a low one
 they lag and fly outward.
 
@@ -31,8 +33,8 @@ they lag and fly outward.
   axis is an error.
 - **Radius** is the distance from the axis within which the air moves at full speed. It starts
   at 1.
-- **Falloff** is the width beyond Radius over which the air eases to still, with a smooth step.
-  0 gives a hard edge at Radius. It starts at 1.
+- **Falloff** is the width beyond Radius over which the swirl eases to nothing, with a smooth
+  step. 0 gives a hard edge at Radius. It starts at 1.
 - **Orbit Speed** is the speed of the air around the axis, in units per second, counterclockwise
   looking down the axis from its tip. It is the same at every distance within Radius, so inner
   particles go around more often. A negative value turns the other way. It starts at 1.

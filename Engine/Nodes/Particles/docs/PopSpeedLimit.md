@@ -18,17 +18,16 @@ from one substep to the next.
   ranges (`0-10`, `0-20:2`), group names or globs, `*` for everything, `@attribute` comparisons
   (`@P.x<0`), and the prefixes `!` (everything the term does not select) and `^` (remove the
   term's points). Blank is every particle.
-- **Scale Attribute** names a point attribute with one component, such as a float, that multiplies
-  the node's effect particle by particle: 0 turns it off for that particle, 2 doubles it. Blank
-  applies it in full everywhere. An attribute that does not exist, or one with more than one
-  component, is an error naming it.
+- **Scale Attribute** names a point attribute with one component, such as a float, that blends
+  each particle between its own `v` and its limited `v`: 0 turns the limits off for that particle,
+  1 applies them in full, and 0.5 moves the speed halfway to the limit. Values are clamped to 0 to
+  1, so 2 is the same as 1. Blank applies the limits in full everywhere. An attribute that does
+  not exist, or one with more than one component, is an error naming it.
 - **Minimum Speed** is the slowest a moving particle may go, in units per second. Slower particles
   are sped up along their direction. A particle at rest has no direction and stays at rest. It
   starts at 0, no minimum.
 - **Maximum Speed** is the fastest a particle may go, in units per second. Faster particles are
   slowed along their direction. It starts at 10. When it is below Minimum Speed, it wins.
-
-Both limits are multiplied by the value of Scale Attribute.
 
 ## Notes
 

@@ -69,8 +69,9 @@ struct PopAxisForceParams {
 
 /**
  * @brief A swirl about an axis, as a wind whose velocity is orbitSpeed around the axis,
- * suctionSpeed toward it and liftSpeed along it, faded by distance from the axis: force += scale *
- * airResistance * (wind(P) - v).
+ * suctionSpeed toward it and liftSpeed along it, with w the fade by distance from the axis (1
+ * within radius, 0 beyond radius + falloff): force += w * scale * airResistance * (wind(P) - v).
+ * Particles beyond radius + falloff take no force.
  **/
 class PopAxisForce
     : public PopForceNode {

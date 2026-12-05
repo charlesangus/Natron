@@ -587,19 +587,29 @@ TEST_F(PopForcesTest, ScaleAttributeMultipliesTheForceParticleByParticle)
     expectVec({ 4., 0., -8. }, force[2], 1e-6, "scale 2");
 }
 
-TEST_F(PopForcesTest, ScaleAttributeScalesTheSpeedLimits)
+TEST_F(PopForcesTest, ScaleAttributeBlendsTowardTheSpeedLimits)
 {
     GeoDetailBuilder b;
-    cloud(b, { { 0., 0., 0. }, { 1., 0., 0. } }, { { 0., 0., 20. }, { 0., 0., 20. } });
-    addScalar(b, "limit", { 1., 0.5 });
+    // Too fast for the maximum of 10, and too slow for a minimum of 4.
+    cloud(b, { { 0., 0., 0. }, { 1., 0., 0. }, { 2., 0., 0. }, { 3., 0., 0. }, { 4., 0., 0. }, { 5., 0., 0. } },
+          { { 0., 0., 20. }, { 0., 0., 20. }, { 0., 0., 20. }, { 0., 0., 20. }, { 0., 0., 20. }, { 0., 2., 0. } });
+    addScalar(b, "limit", { 1., 0.5, 0., -1., 2., 0.5 });
     PopForceCommonParams common;
     common.scaleAttribute = "limit";
+    PopSpeedLimitParams p;
+    p.minimumSpeed = 4.;
+    p.maximumSpeed = 10.;
     std::string error;
 
-    ASSERT_TRUE(PopSpeedLimit::apply(b, common, PopSpeedLimitParams(), NULL, &error)) << error;
+    ASSERT_TRUE(PopSpeedLimit::apply(b, common, p, NULL, &error)) << error;
     const std::vector<Vec3> v = vectors(b.detail(), kGeoParticleAttrVelocity);
-    EXPECT_NEAR(10., length(v[0]), 1e-5);
-    EXPECT_NEAR(5., length(v[1]), 1e-5);
+    ASSERT_EQ(6u, v.size());
+    expectVec({ 0., 0., 10. }, v[0], 1e-5, "scale 1");
+    expectVec({ 0., 0., 15. }, v[1], 1e-5, "scale 0.5 halfway down");
+    expectVec({ 0., 0., 20. }, v[2], 0., "scale 0 is off");
+    expectVec({ 0., 0., 20. }, v[3], 0., "a negative scale is off");
+    expectVec({ 0., 0., 10. }, v[4], 1e-5, "scale 2 is full");
+    expectVec({ 0., 3., 0. }, v[5], 1e-5, "scale 0.5 halfway up");
 }
 
 TEST_F(PopForcesTest, AMissingOrVectorScaleAttributeIsAnError)
@@ -804,6 +814,70 @@ TEST_F(PopForcesTest, CurlNoiseScalesTheFieldIntoForceOrBlendsTheVelocity)
     }
 }
 
+// A particle from start under PopCurlNoise in velocity mode, sampling the field at each of times
+// (seconds) and integrating each substep over dt, as a solver body does.
+static Vec3
+replayCurlNoise(const Vec3& start,
+                const PopCurlNoiseParams& params,
+                const std::vector<double>& times,
+                float dt)
+{
+    GeoDetailBuilder b;
+    cloud(b, { start }, { { 0., 0., 0. } });
+    std::string error;
+
+    for (double t : times) {
+        PopCurlNoiseParams p = params;
+        p.time = t;
+        EXPECT_TRUE(PopCurlNoise::apply(b, PopForceCommonParams(), p, NULL, &error)) << error;
+        GeoParticles::step(b, eGeoParticleIntegratorSymplecticEuler, dt);
+    }
+
+    return positions(b.detail())[0];
+}
+
+TEST_F(PopForcesTest, CurlNoiseInASolverSamplesTheFieldAtEachSubstepsTime)
+{
+    NodePtr point = onePoint();
+    ASSERT_TRUE(point != NULL);
+    const std::vector<Vec3> start = pullPositions(point, kStartFrame);
+    ASSERT_EQ(1u, start.size());
+
+    // v is set to the field every substep, so the path depends only on where and when the field
+    // is read; a fast animation makes half a frame matter.
+    PopCurlNoiseParams params;
+    params.mode = ePopCurlNoiseModeVelocity;
+    params.amplitude = 4.;
+    params.blend = 1.;
+    params.animationSpeed = 30.;
+
+    NodePtr curl;
+    NodePtr sim = particleSolver(point, PLUGINID_NATRON_POPCURLNOISE, &curl);
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 2);
+    setChoice(curl, kPopCurlNoiseParamMode, (int)ePopCurlNoiseModeVelocity);
+    setDouble(curl, kPopCurlNoiseParamAmplitude, params.amplitude);
+    setDouble(curl, kPopCurlNoiseParamBlend, params.blend);
+    setDouble(curl, kPopCurlNoiseParamAnimationSpeed, params.animationSpeed);
+
+    const std::vector<Vec3> p = pullPositions(sim, kStartFrame + 2.);
+    ASSERT_EQ(1u, p.size());
+    ASSERT_GT(fps(), 0.);
+    const float dt = (float)(0.5 / fps());
+    // Frames 2 and 3, two substeps each, end at frame - 1 + (k + 1) / 2.
+    const std::vector<double> substepTimes = { 1.5 / fps(), 2. / fps(), 2.5 / fps(), 3. / fps() };
+    const std::vector<double> frameTimes = { 2. / fps(), 2. / fps(), 3. / fps(), 3. / fps() };
+    const Vec3 fractional = replayCurlNoise(start[0], params, substepTimes, dt);
+    const Vec3 whole = replayCurlNoise(start[0], params, frameTimes, dt);
+
+    // Sampling at whole frames would land somewhere else.
+    const double apart = distance(fractional, whole);
+    ASSERT_GT(apart, 1e-3);
+    EXPECT_GT(distance(start[0], p[0]), 1e-3);
+    expectVec(fractional, p[0], 1e-5, "substep times");
+    EXPECT_GT(distance(whole, p[0]), 0.5 * apart);
+}
+
 TEST_F(PopForcesTest, AttractToAGoalIsADampedSpring)
 {
     GeoDetailBuilder b;
@@ -932,10 +1006,38 @@ TEST_F(PopForcesTest, AxisForcePullsTowardTheSwirlingAir)
     expectVec({ 4. * -0.5, 4. * 2., 4. * 3. }, force[0], 1e-5, "inside the radius");
     // Outward +y, around -x; halfway through the falloff the smoothstep is 0.5.
     expectVec({ 4. * 0.5 * -2., 4. * 0.5 * -0.5, 4. * 0.5 * 3. }, force[1], 1e-5, "in the falloff");
-    // Beyond the falloff the air is still, so the particle is only slowed.
-    expectVec({ -4., -4., -4. }, force[2], 1e-5, "outside");
+    // Beyond the falloff the node does nothing, even to a moving particle.
+    expectVec({ 0., 0., 0. }, force[2], 0., "outside");
     // On the axis only the lift is defined.
     expectVec({ 0., 0., 12. }, force[3], 1e-5, "on the axis");
+}
+
+TEST_F(PopForcesTest, AxisForceLeavesParticlesBeyondTheFalloffAlone)
+{
+    GeoDetailBuilder b;
+    // Just beyond radius + falloff, and far away, both moving.
+    cloud(b, { { 2.001, 0., 0. }, { 0., 5., 50. } }, { { 3., -2., 1. }, { 0., -9., 0. } });
+    PopAxisForceParams p;
+    p.radius = 1.;
+    p.falloff = 1.;
+    p.orbitSpeed = 2.;
+    p.suctionSpeed = 1.;
+    p.liftSpeed = 3.;
+    p.airResistance = 5.;
+    std::string error;
+
+    ASSERT_TRUE(PopAxisForce::apply(b, PopForceCommonParams(), p, NULL, &error)) << error;
+    const std::vector<Vec3> force = vectors(b.detail(), kGeoParticleAttrForce);
+    ASSERT_EQ(2u, force.size());
+    expectVec({ 0., 0., 0. }, force[0], 0., "just beyond");
+    expectVec({ 0., 0., 0. }, force[1], 0., "far away");
+
+    // A hard edge leaves the particle just past Radius alone too.
+    p.falloff = 0.;
+    GeoDetailBuilder hard;
+    cloud(hard, { { 1.001, 0., 0. } }, { { 3., -2., 1. } });
+    ASSERT_TRUE(PopAxisForce::apply(hard, PopForceCommonParams(), p, NULL, &error)) << error;
+    expectVec({ 0., 0., 0. }, vectors(hard.detail(), kGeoParticleAttrForce)[0], 0., "hard edge");
 }
 
 TEST_F(PopForcesTest, AxisForceWithAZeroAxisIsAnError)

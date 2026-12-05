@@ -32,6 +32,7 @@
 #include <cstddef>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <QtCore/QString>
@@ -124,40 +125,24 @@ bool pageSelected(const GeoElementMask& mask,
 } // namespace PopForceCommon
 
 /**
- * @brief Runs @p f(point, out) over the live points @p common selects, page by page in parallel,
- * where out is the point's force tuple (ePopForceWritesForce) or its v tuple
- * (ePopForceWritesVelocity), three floats @p f may change. Every point's result depends on that
- * point alone, so the result does not depend on the number of threads. With writes on force, a
- * point whose mass is 0 or less is skipped and counted in result->massless. Does nothing when
- * common.enable is false. False with @p error set as preparePoints() and selectPoints() fail.
+ * @brief popForceApply() over points already prepared with preparePoints() and selected with
+ * selectPoints(), for a node that reads @p mask and @p scales itself before applying.
  **/
 template <typename F>
-bool
-popForceApply(GeoDetailBuilder& builder,
-              const PopForceCommonParams& common,
-              PopForceWritesEnum writes,
-              F&& f,
-              PopForceResult* result,
-              std::string* error)
+void
+popForceApplySelected(GeoDetailBuilder& builder,
+                      PopForceWritesEnum writes,
+                      const GeoElementMask& mask,
+                      const std::vector<double>& scales,
+                      F&& f,
+                      PopForceResult* result)
 {
     static_assert(GeoIndexMap::kPageShift == (int)kGeoPageBits, "point pages and attribute pages must line up");
-
-    if (!common.enable) {
-        return true;
-    }
-    if (!PopForceCommon::preparePoints(builder, error)) {
-        return false;
-    }
-    GeoElementMask mask;
-    std::vector<double> scales;
-    if (!PopForceCommon::selectPoints(builder.detail(), common, &mask, &scales, error)) {
-        return false;
-    }
 
     const bool writesForce = writes == ePopForceWritesForce;
     GeoAttribute* out = builder.attributeForWriting(eGeoAttribClassPoint, writesForce ? kGeoParticleAttrForce : kGeoParticleAttrVelocity);
     if (!out) {
-        return true;
+        return;
     }
     out->makePageTableUnique();
     const GeoDetail& detail = builder.detail();
@@ -210,6 +195,37 @@ popForceApply(GeoDetailBuilder& builder,
             result->massless += count;
         }
     }
+} // popForceApplySelected
+
+/**
+ * @brief Runs @p f(point, out) over the live points @p common selects, page by page in parallel,
+ * where out is the point's force tuple (ePopForceWritesForce) or its v tuple
+ * (ePopForceWritesVelocity), three floats @p f may change. Every point's result depends on that
+ * point alone, so the result does not depend on the number of threads. With writes on force, a
+ * point whose mass is 0 or less is skipped and counted in result->massless. Does nothing when
+ * common.enable is false. False with @p error set as preparePoints() and selectPoints() fail.
+ **/
+template <typename F>
+bool
+popForceApply(GeoDetailBuilder& builder,
+              const PopForceCommonParams& common,
+              PopForceWritesEnum writes,
+              F&& f,
+              PopForceResult* result,
+              std::string* error)
+{
+    if (!common.enable) {
+        return true;
+    }
+    if (!PopForceCommon::preparePoints(builder, error)) {
+        return false;
+    }
+    GeoElementMask mask;
+    std::vector<double> scales;
+    if (!PopForceCommon::selectPoints(builder.detail(), common, &mask, &scales, error)) {
+        return false;
+    }
+    popForceApplySelected(builder, writes, mask, scales, std::forward<F>(f), result);
 
     return true;
 } // popForceApply
@@ -227,9 +243,14 @@ protected:
     explicit PopForceNode(NodePtr node);
     virtual ~PopForceNode();
 
-    /** @brief Adds Enable, Group and Scale Attribute to @p page. @p what says what the node applies, as in "the force". */
+    /**
+     * @brief Adds Enable, Group and Scale Attribute to @p page. @p what says what the node applies,
+     * as in "the force". @p scaleToolTip replaces Scale Attribute's tooltip for a node whose scale
+     * is not a multiplier; empty keeps the shared one.
+     **/
     void addCommonKnobs(const KnobPagePtr& page,
-                        const QString& what);
+                        const QString& what,
+                        const QString& scaleToolTip = QString());
 
     PopForceCommonParams readCommonParams(double time,
                                           ViewSpec view) const WARN_UNUSED_RETURN;

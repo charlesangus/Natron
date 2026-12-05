@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -35,11 +36,14 @@
 #include <vector>
 
 #include <QtCore/QString>
+#include <QtCore/QThread>
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/Geo/GeoHashGrid.h"
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
+#include "Engine/ParallelRenderArgs.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -105,16 +109,23 @@ struct Participants {
 // The candidates of one neighbour range are tested in blocks this long, then the hits summed.
 constexpr std::size_t kCandidateBlock = 256;
 
+// The gather asks whether to stop before every this many particles in grid order, so a crowded
+// cell is interrupted within it, and sparse cells do not pay for a check each.
+constexpr std::size_t kAbortCheckMask = 255;
+
 /**
- * The interaction force on each participant, three floats each. Each sums its neighbours in
- * double, in entries() order, alone, so the result does not depend on the number of threads.
+ * The interaction force on each participant into @p forces, three floats each. Each sums its
+ * neighbours in double, in entries() order, alone, so the result does not depend on the number of
+ * threads. False when @p aborted returned true, with @p forces incomplete.
  **/
-std::vector<float>
+bool
 interactionForces(const GeoHashGrid& grid,
                   const Participants& part,
                   const PopInteractParams& params,
                   double reach,
-                  bool attracts)
+                  bool attracts,
+                  const PopInteract::AbortFunc& aborted,
+                  std::vector<float>* forces)
 {
     const std::vector<std::uint32_t>& entries = grid.entries();
     const std::vector<std::uint32_t>& starts = grid.cellStarts();
@@ -133,14 +144,25 @@ interactionForces(const GeoHashGrid& grid,
             weight[k] = part.weights[i];
         } }, 2);
 
-    std::vector<float> forces(3 * part.positions.size(), 0.f);
+    forces->assign(3 * part.positions.size(), 0.f);
+    std::atomic<bool> stopped { false };
     geoParallelFor(grid.cellCount(), [&](std::size_t cell) {
+        if (stopped.load(std::memory_order_relaxed)) {
+            return;
+        }
         std::array<std::pair<std::size_t, std::size_t>, 27> ranges;
         std::size_t rangeCount = 0;
         grid.forEachRangeNearCell(cell, [&](std::size_t begin, std::size_t end) { ranges[rangeCount++] = std::make_pair(begin, end); });
 
         std::array<std::uint32_t, kCandidateBlock> hits;
         for (std::size_t a = starts[cell]; a < starts[cell + 1]; ++a) {
+            if (aborted && ((a & kAbortCheckMask) == 0)) {
+                if (stopped.load(std::memory_order_relaxed) || aborted()) {
+                    stopped.store(true, std::memory_order_relaxed);
+
+                    return;
+                }
+            }
             const double xi = x[a];
             const double yi = y[a];
             const double zi = z[a];
@@ -192,13 +214,13 @@ interactionForces(const GeoHashGrid& grid,
                     }
                 }
             }
-            float* out = &forces[3 * (std::size_t)entries[a]];
+            float* out = &(*forces)[3 * (std::size_t)entries[a]];
             for (std::size_t c = 0; c < 3; ++c) {
                 out[c] = (float)sum[c];
             }
         } });
 
-    return forces;
+    return !stopped.load(std::memory_order_relaxed);
 } // interactionForces
 } // anonymous namespace
 
@@ -207,7 +229,8 @@ PopInteract::apply(GeoDetailBuilder& builder,
                    const PopForceCommonParams& common,
                    const PopInteractParams& params,
                    PopForceResult* result,
-                   std::string* error)
+                   std::string* error,
+                   const AbortFunc& aborted)
 {
     if (!common.enable) {
         return true;
@@ -276,11 +299,11 @@ PopInteract::apply(GeoDetailBuilder& builder,
     }
 
     std::vector<float> forces;
-    if (grid) {
-        forces = interactionForces(*grid, part, params, reach, attracts);
+    if (grid && !interactionForces(*grid, part, params, reach, attracts, aborted, &forces)) {
+        return false;
     }
 
-    return popForceApply(builder, common, ePopForceWritesForce, [&](const PopForcePoint& point, float* force) {
+    popForceApplySelected(builder, ePopForceWritesForce, mask, scales, [&](const PopForcePoint& point, float* force) {
         if (forces.empty()) {
             return;
         }
@@ -291,7 +314,9 @@ PopInteract::apply(GeoDetailBuilder& builder,
         const float* add = &forces[3 * (std::size_t)self];
         for (int c = 0; c < 3; ++c) {
             force[c] += add[c];
-        } }, result, error);
+        } }, result);
+
+    return true;
 } // PopInteract::apply
 
 PopInteract::PopInteract(NodePtr node)
@@ -358,7 +383,25 @@ PopInteract::renderGeometry(const GeoRenderActionArgs& args,
     p.attractionRadius = valueAt<KnobDouble, double>(_attractionRadius, p.attractionRadius, args.time, args.view);
     p.usePscale = valueAt<KnobBool, bool>(_usePscale, p.usePscale, args.time, args.view);
 
-    return renderForce(args, [&](GeoDetailBuilder& builder, PopForceResult* result, std::string* error) { return apply(builder, common, p, result, error); }, outputDetail, errorMessage);
+    // The gather runs on pool threads, where this node's abort state is not visible: they read the
+    // render's abort info, and the stop latched by the render thread, which can ask aborted().
+    const ParallelRenderArgsPtr frameArgs = getFrameArgs();
+    const AbortableRenderInfoPtr render = frameArgs ? frameArgs->abortInfo.lock() : AbortableRenderInfoPtr();
+    const QThread* const renderThread = QThread::currentThread();
+    std::atomic<bool> stopped { false };
+    const AbortFunc isAborted = [this, render, renderThread, &stopped]() {
+        if (stopped.load(std::memory_order_relaxed)) {
+            return true;
+        }
+        const bool stop = (render && render->isAborted()) || (QThread::currentThread() == renderThread && aborted());
+        if (stop) {
+            stopped.store(true, std::memory_order_relaxed);
+        }
+
+        return stop;
+    };
+
+    return renderForce(args, [&](GeoDetailBuilder& builder, PopForceResult* result, std::string* error) { return apply(builder, common, p, result, error, isAborted); }, outputDetail, errorMessage);
 }
 
 NATRON_NAMESPACE_EXIT

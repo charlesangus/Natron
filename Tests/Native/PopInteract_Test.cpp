@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -409,15 +410,38 @@ TEST_F(PopInteractTest, PluginIdentity)
 
 TEST_F(PopInteractTest, HashGridVisitsEveryPositionWithinItsCell)
 {
+    const double radius = 0.3;
     std::vector<Vec3> at = scattered(3000, 2.);
+    // Cell (0, 0, 0), the cell 2^21 cells along x whose key is the same, and a coordinate past
+    // the clamp, whose clamped cell coordinate masks to 0 too.
+    const std::uint32_t nearEntry = (std::uint32_t)at.size();
+    at.push_back({ 0.1, 0.2, 0.15 });
+    at.push_back({ 0.1 + 2097152. * radius, 0.2, 0.15 });
+    at.push_back({ 1e300, 0.2, 0.15 });
     at.push_back({ std::numeric_limits<double>::quiet_NaN(), 0., 0. });
     at.push_back({ std::numeric_limits<double>::infinity(), 0., 0. });
-    const double radius = 0.3;
     const GeoHashGrid grid(at, radius);
     EXPECT_EQ(at.size() - 2, grid.size());
     ASSERT_EQ(grid.cellKeys().size() + 1, grid.cellStarts().size());
+    EXPECT_EQ(grid.cellOf(at[nearEntry])[0] + 2097152, grid.cellOf(at[nearEntry + 1])[0]);
 
-    const std::vector<Vec3> queries = scattered(200, 2.5);
+    // Each of the three shares a key with the others, so a query at any of them visits all three,
+    // once each, and a distance test is what tells them apart.
+    for (std::uint32_t q = nearEntry; q < nearEntry + 3; ++q) {
+        std::vector<std::uint32_t> found;
+        grid.forEachNear(at[q], [&](std::uint32_t entry) { found.push_back(entry); });
+        for (std::uint32_t e = nearEntry; e < nearEntry + 3; ++e) {
+            EXPECT_EQ(1, std::count(found.begin(), found.end(), e)) << "query at " << q << " visits " << e;
+        }
+        std::vector<std::uint32_t> unique = found;
+        std::sort(unique.begin(), unique.end());
+        EXPECT_TRUE(std::adjacent_find(unique.begin(), unique.end()) == unique.end()) << "query at " << q << " visits an entry twice";
+    }
+
+    std::vector<Vec3> queries = scattered(200, 2.5);
+    queries.push_back(at[nearEntry]);
+    queries.push_back(at[nearEntry + 1]);
+    queries.push_back(at[nearEntry + 2]);
     for (std::size_t q = 0; q < queries.size(); ++q) {
         std::vector<std::uint32_t> found;
         grid.forEachNear(queries[q], [&](std::uint32_t entry) { found.push_back(entry); });
@@ -609,6 +633,63 @@ TEST_F(PopInteractTest, DisabledOrZeroRadiusLeavesTheForceAlone)
         for (const Vec3& f : vectors(b.detail(), kGeoParticleAttrForce)) {
             expectVec({ 0., 0., 0. }, f, 0., "zero radius");
         }
+    }
+}
+
+TEST_F(PopInteractTest, AnAbortStopsTheGatherBeforeAnyForceIsWritten)
+{
+    // A crowded cloud: every particle has thousands of neighbours.
+    const int count = 5000;
+    GeoDetailBuilder start;
+    cloud(start, scattered(count, 0.01));
+    GeoAttributeDesc fDesc { kGeoParticleAttrForce, eGeoStorageFloat32, 3, eGeoTypeInfoVector, false };
+    GeoAttribute& f = start.addAttribute(eGeoAttribClassPoint, fDesc);
+    for (std::size_t i = 0; i < (std::size_t)count; ++i) {
+        f.set<float>(i, 1.f, 0);
+        f.set<float>(i, 2.f, 1);
+        f.set<float>(i, 3.f, 2);
+    }
+    const GeoDetail before = start.finish();
+    const PopInteractParams p = pushOnly(0.1, 10.);
+    std::string error;
+
+    {
+        AppTLS::ThreadBudgetScope budget(1);
+        GeoDetailBuilder b(before);
+        std::atomic<int> calls { 0 };
+        const PopInteract::AbortFunc stop = [&calls]() {
+            ++calls;
+
+            return true;
+        };
+        EXPECT_FALSE(PopInteract::apply(b, PopForceCommonParams(), p, NULL, &error, stop));
+        // The first check stops it.
+        EXPECT_EQ(1, calls.load());
+        const std::vector<float> forces = rawForces(b.detail());
+        ASSERT_EQ(3u * count, forces.size());
+        std::size_t changed = 0;
+        for (std::size_t i = 0; i < forces.size(); ++i) {
+            if (forces[i] != (float)(1 + i % 3)) {
+                ++changed;
+            }
+        }
+        EXPECT_EQ(0u, changed);
+    }
+    {
+        // A callback that never stops is asked before every 256 particles, even within one
+        // crowded cell, and changes nothing.
+        GeoDetailBuilder b(before);
+        std::atomic<int> calls { 0 };
+        const PopInteract::AbortFunc never = [&calls]() {
+            ++calls;
+
+            return false;
+        };
+        ASSERT_TRUE(PopInteract::apply(b, PopForceCommonParams(), p, NULL, &error, never)) << error;
+        EXPECT_EQ((count + 255) / 256, calls.load());
+        GeoDetailBuilder plain(before);
+        ASSERT_TRUE(PopInteract::apply(plain, PopForceCommonParams(), p, NULL, &error)) << error;
+        EXPECT_TRUE(rawForces(b.detail()) == rawForces(plain.detail()));
     }
 }
 

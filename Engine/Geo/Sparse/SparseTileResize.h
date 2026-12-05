@@ -96,8 +96,8 @@ struct SparseTileResizeResult {
 /**
  * @brief The sorted tile coordinates the settings select for @p field as it stands. Throws
  * std::invalid_argument for an unknown field name, a negative or non-finite length or rate, Dense
- * mode without a maximum size, or a maximum size box or padded reference region reaching past
- * [kSparseTileCoordMin, kSparseTileCoordMax].
+ * mode without a maximum size. A maximum size box or padded region reaching past
+ * [kSparseTileCoordMin, kSparseTileCoordMax] is clipped to it.
  **/
 std::vector<SparseTileCoord> sparseTileResizeActiveSet(const SparseTileField& field,
                                                        const SparseTileResizeSettings& settings);
@@ -110,6 +110,19 @@ std::vector<SparseTileCoord> sparseTileResizeActiveSet(const SparseTileField& fi
  **/
 SparseTileResizeResult sparseTileResize(SparseTileField& field,
                                         const SparseTileResizeSettings& settings);
+
+/**
+ * @brief The sorted union of the boxes [seed + lo, seed + hi] over @p seeds, clipped to
+ * [kSparseTileCoordMin, kSparseTileCoordMax], dilated one axis at a time.
+ **/
+std::vector<SparseTileCoord> sparseTileDilate(const std::vector<SparseTileCoord>& seeds,
+                                              const int lo[3],
+                                              const int hi[3]);
+
+/** @brief The same set as sparseTileDilate, built by uniting one box per seed. */
+std::vector<SparseTileCoord> sparseTileDilateByBoxes(const std::vector<SparseTileCoord>& seeds,
+                                                     const int lo[3],
+                                                     const int hi[3]);
 
 NATRON_NAMESPACE_EXIT
 

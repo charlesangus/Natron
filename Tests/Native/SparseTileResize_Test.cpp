@@ -543,30 +543,88 @@ TEST(SparseTileResize, ExpandByVelocityFollowsEveryVoxelOfATile)
     EXPECT_EQ(field.tileCount(), 9u);
 }
 
-TEST(SparseTileResize, UnrepresentableBoundsAreRejected)
+TEST(SparseTileResize, BoxesPastTheRepresentableRangeAreClamped)
 {
     SparseTileField field(1., { 0., 0., 0. });
     const int density = field.addScalarField("density", 0.f);
     seedSingleVoxel(field, density);
     SparseTileResizeSettings s;
     s.referenceFields = { "density" };
+    s.padding = 8.;
+
+    const std::vector<SparseTileCoord> unlimited = sparseTileResizeActiveSet(field, s);
+    ASSERT_FALSE(unlimited.empty());
+
+    // A box far larger than the representable range only clips nothing.
     s.limitMaximumSize = true;
+    s.size = { 1e10, 1e10, 1e10 };
+    s.center = { 0., 0., 0. };
+    EXPECT_TRUE(sparseTileResizeActiveSet(field, s) == unlimited);
+
+    // A box wholly past the range holds nothing.
     s.size = { 16., 16., 16. };
     s.center = { 3e9, 0., 0. };
-    EXPECT_THROW(sparseTileResizeActiveSet(field, s), std::invalid_argument);
+    EXPECT_TRUE(sparseTileResizeActiveSet(field, s).empty());
 
-    // A box at the far end of the representable range is accepted.
+    // A box straddling the end of the range is cut at it.
     s.center = { 2147483640., 0., 0. };
-    s.size = { 14., 16., 16. };
+    s.size = { 40., 16., 16. };
     s.dense = true;
     const std::vector<SparseTileCoord> dense = sparseTileResizeActiveSet(field, s);
-    ASSERT_EQ(dense.size(), 18u);
-    EXPECT_EQ(dense.front().x, kSparseTileCoordMax - 1);
+    ASSERT_EQ(dense.size(), 36u);
+    EXPECT_EQ(dense.front().x, kSparseTileCoordMax - 3);
     EXPECT_EQ(dense.back().x, kSparseTileCoordMax);
 
-    s.limitMaximumSize = false;
+    // Padding past the range is clipped by the box.
     s.dense = false;
+    s.center = { 0., 0., 0. };
+    s.size = { 16., 16., 16. };
     s.padding = 3e9;
-    EXPECT_THROW(sparseTileResizeActiveSet(field, s), std::invalid_argument);
+    const std::vector<SparseTileCoord> padded = sparseTileResizeActiveSet(field, s);
+    EXPECT_EQ(padded.size(), 27u);
     EXPECT_EQ(field.tileCount(), 729u);
+}
+
+namespace {
+
+std::vector<SparseTileCoord>
+randomSeeds(unsigned& state,
+            int count,
+            int extent)
+{
+    const auto next = [&state](int n) {
+        state = state * 1664525u + 1013904223u;
+
+        return static_cast<int>((state >> 8) % static_cast<unsigned>(n));
+    };
+    std::vector<SparseTileCoord> seeds;
+    for (int i = 0; i < count; ++i) {
+        seeds.push_back({ next(extent) - extent / 2, next(extent) - extent / 2, next(extent) - extent / 2 });
+    }
+
+    return seeds;
+}
+
+} // namespace
+
+TEST(SparseTileResize, SeparableDilationMatchesTheBoxUnion)
+{
+    unsigned state = 12345u;
+    const int offsets[][6] = { { 0, 0, 0, 0, 0, 0 }, { -1, -1, -1, 1, 1, 1 }, { -2, -3, -1, 1, 0, 3 }, { 0, -4, 0, 2, 4, 0 } };
+    for (const auto& o : offsets) {
+        const int lo[3] = { o[0], o[1], o[2] };
+        const int hi[3] = { o[3], o[4], o[5] };
+        const std::vector<SparseTileCoord> seeds = randomSeeds(state, 60, 14);
+        const std::vector<SparseTileCoord> separable = sparseTileDilate(seeds, lo, hi);
+        const std::vector<SparseTileCoord> general = sparseTileDilateByBoxes(seeds, lo, hi);
+        EXPECT_FALSE(separable.empty());
+        EXPECT_TRUE(separable == general);
+    }
+
+    // Seeds at the end of the range stay inside it on both paths.
+    const std::vector<SparseTileCoord> edge = { { kSparseTileCoordMax, 0, 0 }, { kSparseTileCoordMin, 0, 0 } };
+    const int lo[3] = { -1, 0, 0 };
+    const int hi[3] = { 1, 0, 0 };
+    EXPECT_TRUE(sparseTileDilate(edge, lo, hi) == sparseTileDilateByBoxes(edge, lo, hi));
+    EXPECT_EQ(sparseTileDilate(edge, lo, hi).size(), 4u);
 }

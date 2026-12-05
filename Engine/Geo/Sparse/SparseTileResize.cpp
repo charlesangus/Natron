@@ -107,31 +107,12 @@ resolveFields(const SparseTileField& field,
     return out;
 }
 
-bool
-voxelIndexRepresentable(double v)
+std::int32_t
+clampedTileOfVoxelIndex(double v)
 {
     const double t = std::floor(v / kSparseTileDim);
 
-    return t >= kSparseTileCoordMin && t <= kSparseTileCoordMax;
-}
-
-[[noreturn]] void
-throwUnrepresentable(double v,
-                     const char* what)
-{
-    throw std::invalid_argument(std::string("sparse tile resize: the ") + what + " reaches voxel index " + std::to_string(v)
-                                + ", outside the tiles whose voxel indices fit 32 bits");
-}
-
-std::int32_t
-tileOfVoxelIndex(double v,
-                 const char* what)
-{
-    if (!voxelIndexRepresentable(v)) {
-        throwUnrepresentable(v, what);
-    }
-
-    return static_cast<std::int32_t>(std::floor(v / kSparseTileDim));
+    return static_cast<std::int32_t>(std::clamp(t, static_cast<double>(kSparseTileCoordMin), static_cast<double>(kSparseTileCoordMax)));
 }
 
 TileRange
@@ -149,11 +130,11 @@ boxTileRange(const SparseTileField& field,
     for (int a = 0; a < 3; ++a) {
         const double vlo = std::ceil(std::min(ilo[a], ihi[a]));
         const double vhi = std::floor(std::max(ilo[a], ihi[a]));
-        if (!(vhi >= vlo)) {
+        if (!(vhi >= vlo) || vhi < static_cast<double>(kSparseTileCoordMin) * kSparseTileDim || vlo > static_cast<double>(kSparseTileCoordMax) * kSparseTileDim + kTileMask) {
             return r;
         }
-        r.lo[a] = tileOfVoxelIndex(vlo, "maximum size box");
-        r.hi[a] = tileOfVoxelIndex(vhi, "maximum size box");
+        r.lo[a] = clampedTileOfVoxelIndex(vlo);
+        r.hi[a] = clampedTileOfVoxelIndex(vhi);
     }
     r.valid = true;
 
@@ -180,25 +161,46 @@ clipBox(const int lo[3],
     return true;
 }
 
-// The sorted union of @p boxes. Each box adds its z interval to every (x, y) column it covers, so
-// the work grows with the boxes' xy footprints and the output rather than their volumes.
+typedef std::pair<std::int32_t, std::int32_t> Interval;
+
+// Keeps @p line sorted, disjoint and non-adjacent, so a column never holds the redundant intervals
+// that overlapping padded boxes would otherwise pile up.
+void
+insertInterval(std::vector<Interval>& line,
+               Interval iv)
+{
+    auto first = std::lower_bound(line.begin(), line.end(), iv.first, [](const Interval& e, std::int32_t v) { return static_cast<std::int64_t>(e.second) + 1 < v; });
+    auto last = first;
+    while (last != line.end() && static_cast<std::int64_t>(last->first) <= static_cast<std::int64_t>(iv.second) + 1) {
+        iv.first = std::min(iv.first, last->first);
+        iv.second = std::max(iv.second, last->second);
+        ++last;
+    }
+    if (first == last) {
+        line.insert(first, iv);
+    } else {
+        *first = iv;
+        line.erase(first + 1, last);
+    }
+}
+
+// The sorted union of @p boxes. Each box adds its z interval to every (x, y) column it covers.
 std::vector<SparseTileCoord>
 unionOfBoxes(const std::vector<TileBox>& boxes)
 {
-    typedef std::pair<std::int32_t, std::int32_t> Interval;
     std::unordered_map<std::uint64_t, std::vector<Interval>> columns;
     for (const TileBox& b : boxes) {
         for (std::int32_t x = b.lo.x; x <= b.hi.x; ++x) {
             for (std::int32_t y = b.lo.y; y <= b.hi.y; ++y) {
                 const std::uint64_t key = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(x)) << 32) | static_cast<std::uint32_t>(y);
-                columns[key].emplace_back(b.lo.z, b.hi.z);
+                insertInterval(columns[key], Interval(b.lo.z, b.hi.z));
             }
         }
     }
 
-    std::vector<std::pair<SparseTileCoord, std::vector<Interval>*>> sorted;
+    std::vector<std::pair<SparseTileCoord, const std::vector<Interval>*>> sorted;
     sorted.reserve(columns.size());
-    for (auto& column : columns) {
+    for (const auto& column : columns) {
         const SparseTileCoord c { static_cast<std::int32_t>(static_cast<std::uint32_t>(column.first >> 32)), static_cast<std::int32_t>(static_cast<std::uint32_t>(column.first)), 0 };
         sorted.emplace_back(c, &column.second);
     }
@@ -206,18 +208,106 @@ unionOfBoxes(const std::vector<TileBox>& boxes)
 
     std::vector<SparseTileCoord> out;
     for (const auto& column : sorted) {
-        std::vector<Interval>& intervals = *column.second;
-        std::sort(intervals.begin(), intervals.end());
-        std::int64_t next = std::numeric_limits<std::int64_t>::min();
-        for (const Interval& iv : intervals) {
-            for (std::int64_t z = std::max<std::int64_t>(iv.first, next); z <= iv.second; ++z) {
+        for (const Interval& iv : *column.second) {
+            for (std::int64_t z = iv.first; z <= iv.second; ++z) {
                 out.push_back({ column.first.x, column.first.y, static_cast<std::int32_t>(z) });
             }
-            next = std::max<std::int64_t>(next, static_cast<std::int64_t>(iv.second) + 1);
         }
     }
 
     return out;
+}
+
+std::int32_t
+coordAt(const SparseTileCoord& c,
+        int axis)
+{
+    return axis == 0 ? c.x : (axis == 1 ? c.y : c.z);
+}
+
+SparseTileCoord
+coordFrom(int axis,
+          std::int32_t along,
+          std::int32_t next,
+          std::int32_t afterNext)
+{
+    std::int32_t v[3];
+    v[axis] = along;
+    v[(axis + 1) % 3] = next;
+    v[(axis + 2) % 3] = afterNext;
+
+    return { v[0], v[1], v[2] };
+}
+
+// Grows every tile by [dlo, dhi] along @p axis, keeping the result inside [cmin, cmax]. Each line of
+// tiles along the axis is scanned once and its grown runs merged, so the cost follows the input
+// and the output, not the extent of the growth.
+std::vector<SparseTileCoord>
+dilateAxis(std::vector<SparseTileCoord> tiles,
+           int axis,
+           std::int64_t dlo,
+           std::int64_t dhi,
+           std::int64_t cmin,
+           std::int64_t cmax)
+{
+    const int a1 = (axis + 1) % 3;
+    const int a2 = (axis + 2) % 3;
+    std::sort(tiles.begin(), tiles.end(), [&](const SparseTileCoord& a, const SparseTileCoord& b) {
+        const std::int32_t ka[3] = { coordAt(a, a1), coordAt(a, a2), coordAt(a, axis) };
+        const std::int32_t kb[3] = { coordAt(b, a1), coordAt(b, a2), coordAt(b, axis) };
+        return std::lexicographical_compare(ka, ka + 3, kb, kb + 3);
+    });
+
+    std::vector<SparseTileCoord> out;
+    std::size_t i = 0;
+    while (i < tiles.size()) {
+        const std::int32_t n1 = coordAt(tiles[i], a1);
+        const std::int32_t n2 = coordAt(tiles[i], a2);
+        bool open = false;
+        std::int64_t runLo = 0, runHi = 0;
+        const auto flush = [&]() {
+            for (std::int64_t v = runLo; open && v <= runHi; ++v) {
+                out.push_back(coordFrom(axis, static_cast<std::int32_t>(v), n1, n2));
+            }
+        };
+        for (; i < tiles.size() && coordAt(tiles[i], a1) == n1 && coordAt(tiles[i], a2) == n2; ++i) {
+            const std::int64_t v = coordAt(tiles[i], axis);
+            const std::int64_t lo = std::max(v + dlo, cmin);
+            const std::int64_t hi = std::min(v + dhi, cmax);
+            if (lo > hi) {
+                continue;
+            }
+            if (open && lo <= runHi + 1) {
+                runHi = std::max(runHi, hi);
+            } else {
+                flush();
+                runLo = lo;
+                runHi = hi;
+                open = true;
+            }
+        }
+        flush();
+    }
+
+    return out;
+}
+
+// The sorted union of every seed's box [seed + dlo, seed + dhi], limited to [cmin, cmax], dilated
+// one axis at a time.
+std::vector<SparseTileCoord>
+dilateSeparable(std::vector<SparseTileCoord> seeds,
+                const std::int64_t dlo[3],
+                const std::int64_t dhi[3],
+                const std::int64_t cmin[3],
+                const std::int64_t cmax[3])
+{
+    for (int axis = 2; axis >= 0; --axis) {
+        seeds = dilateAxis(std::move(seeds), axis, dlo[axis], dhi[axis], cmin[axis], cmax[axis]);
+    }
+    std::sort(seeds.begin(), seeds.end());
+    seeds.erase(std::unique(seeds.begin(), seeds.end()), seeds.end());
+
+    return seeds;
 }
 
 void
@@ -494,24 +584,24 @@ sparseTileResizeActiveSet(const SparseTileField& field,
         }
     });
 
-    // At most two boxes per slot: its extra-field tile and its padded reference box.
-    std::vector<TileBox> slotBoxes(tileTotal * 2);
-    std::vector<std::uint8_t> hasBox(tileTotal * 2, 0);
-    // The loop body may run on pool threads, so an unrepresentable bound is recorded and thrown here.
-    std::vector<double> unrepresentable(tileTotal, 0.);
-    std::vector<std::uint8_t> isUnrepresentable(tileTotal, 0);
+    // The padded reference box of every seeded slot, in tiles. Clamped far outside the representable
+    // range only so the conversion cannot overflow; the range clamp comes later.
+    struct RefBox {
+        bool valid = false;
+        std::int64_t lo[3] = { 0, 0, 0 };
+        std::int64_t hi[3] = { 0, 0, 0 };
+    };
+    constexpr double kWide = 1099511627776.; // 2^40
+    std::vector<RefBox> refBoxes(tileTotal);
     geoParallelFor(tileTotal, [&](std::size_t slot) {
         const SlotSeed& seed = seeds[slot];
-        const SparseTileCoord tc = field.topology().coordOf(static_cast<std::int32_t>(slot));
-        if (seed.hasExtra) {
-            const int e[3] = { tc.x, tc.y, tc.z };
-            hasBox[slot * 2] = clipBox(e, e, clip, slotBoxes[slot * 2]);
-        }
         if (!seed.hasReference) {
             return;
         }
+        const SparseTileCoord tc = field.topology().coordOf(static_cast<std::int32_t>(slot));
         const int t[3] = { tc.x, tc.y, tc.z };
-        int tlo[3], thi[3];
+        RefBox& rb = refBoxes[slot];
+        rb.valid = true;
         for (int a = 0; a < 3; ++a) {
             double lo = seed.lo[a];
             double hi = seed.hi[a];
@@ -519,29 +609,115 @@ sparseTileResizeActiveSet(const SparseTileField& field,
                 lo = static_cast<double>(t[a]) * kSparseTileDim - seed.neg[a];
                 hi = static_cast<double>(t[a]) * kSparseTileDim + (kSparseTileDim - 1) + seed.pos[a];
             }
-            for (double v : { lo, hi }) {
-                if (!voxelIndexRepresentable(v)) {
-                    unrepresentable[slot] = v;
-                    isUnrepresentable[slot] = 1;
-                    return;
-                }
-            }
-            tlo[a] = static_cast<std::int32_t>(std::floor(lo / kSparseTileDim));
-            thi[a] = static_cast<std::int32_t>(std::floor(hi / kSparseTileDim));
-        }
-        hasBox[slot * 2 + 1] = clipBox(tlo, thi, clip, slotBoxes[slot * 2 + 1]); }, kMinParallelSlots);
+            rb.lo[a] = static_cast<std::int64_t>(std::clamp(std::floor(lo / kSparseTileDim), -kWide, kWide));
+            rb.hi[a] = static_cast<std::int64_t>(std::clamp(std::floor(hi / kSparseTileDim), -kWide, kWide));
+        } }, kMinParallelSlots);
 
+    // Extra-field tiles stay unpadded.
+    std::vector<TileBox> extraBoxes;
     for (std::size_t slot = 0; slot < tileTotal; ++slot) {
-        if (isUnrepresentable[slot]) {
-            throwUnrepresentable(unrepresentable[slot], "padded reference region");
+        if (seeds[slot].hasExtra) {
+            const SparseTileCoord tc = field.topology().coordOf(static_cast<std::int32_t>(slot));
+            const int e[3] = { tc.x, tc.y, tc.z };
+            TileBox b;
+            if (clipBox(e, e, clip, b)) {
+                extraBoxes.push_back(b);
+            }
         }
     }
 
-    std::vector<TileBox> boxes;
-    for (std::size_t i = 0; i < slotBoxes.size(); ++i) {
-        if (hasBox[i]) {
-            boxes.push_back(slotBoxes[i]);
+    // Padding that gives every seeded tile the same box offsets is a dilation of the seed tiles.
+    bool uniform = true;
+    bool first = true;
+    std::int64_t dlo[3] = { 0, 0, 0 };
+    std::int64_t dhi[3] = { 0, 0, 0 };
+    std::vector<SparseTileCoord> seedTiles;
+    for (std::size_t slot = 0; slot < tileTotal && uniform; ++slot) {
+        if (!refBoxes[slot].valid) {
+            continue;
         }
+        const SparseTileCoord tc = field.topology().coordOf(static_cast<std::int32_t>(slot));
+        const std::int64_t t[3] = { tc.x, tc.y, tc.z };
+        for (int a = 0; a < 3; ++a) {
+            const std::int64_t l = refBoxes[slot].lo[a] - t[a];
+            const std::int64_t h = refBoxes[slot].hi[a] - t[a];
+            if (first) {
+                dlo[a] = l;
+                dhi[a] = h;
+            } else if (l != dlo[a] || h != dhi[a]) {
+                uniform = false;
+            }
+        }
+        first = false;
+        seedTiles.push_back(tc);
+    }
+
+    const auto toTile = [](std::int64_t v) {
+        return static_cast<std::int32_t>(std::clamp<std::int64_t>(v, kSparseTileCoordMin, kSparseTileCoordMax));
+    };
+
+    if (uniform) {
+        std::int64_t cmin[3], cmax[3];
+        for (int a = 0; a < 3; ++a) {
+            cmin[a] = clip ? clip->lo[a] : kSparseTileCoordMin;
+            cmax[a] = clip ? clip->hi[a] : kSparseTileCoordMax;
+        }
+        std::vector<SparseTileCoord> out = dilateSeparable(std::move(seedTiles), dlo, dhi, cmin, cmax);
+        for (const TileBox& b : extraBoxes) {
+            out.push_back(b.lo);
+        }
+        std::sort(out.begin(), out.end());
+        out.erase(std::unique(out.begin(), out.end()), out.end());
+
+        return out;
+    }
+
+    std::vector<TileBox> boxes = extraBoxes;
+    for (std::size_t slot = 0; slot < tileTotal; ++slot) {
+        if (!refBoxes[slot].valid) {
+            continue;
+        }
+        int tlo[3], thi[3];
+        for (int a = 0; a < 3; ++a) {
+            tlo[a] = toTile(refBoxes[slot].lo[a]);
+            thi[a] = toTile(refBoxes[slot].hi[a]);
+        }
+        TileBox b;
+        if (clipBox(tlo, thi, clip, b)) {
+            boxes.push_back(b);
+        }
+    }
+
+    return unionOfBoxes(boxes);
+}
+
+std::vector<SparseTileCoord>
+sparseTileDilate(const std::vector<SparseTileCoord>& seeds,
+                 const int lo[3],
+                 const int hi[3])
+{
+    const std::int64_t dlo[3] = { lo[0], lo[1], lo[2] };
+    const std::int64_t dhi[3] = { hi[0], hi[1], hi[2] };
+    const std::int64_t cmin[3] = { kSparseTileCoordMin, kSparseTileCoordMin, kSparseTileCoordMin };
+    const std::int64_t cmax[3] = { kSparseTileCoordMax, kSparseTileCoordMax, kSparseTileCoordMax };
+
+    return dilateSeparable(seeds, dlo, dhi, cmin, cmax);
+}
+
+std::vector<SparseTileCoord>
+sparseTileDilateByBoxes(const std::vector<SparseTileCoord>& seeds,
+                        const int lo[3],
+                        const int hi[3])
+{
+    std::vector<TileBox> boxes;
+    for (const SparseTileCoord& c : seeds) {
+        const std::int64_t v[3] = { c.x, c.y, c.z };
+        int blo[3], bhi[3];
+        for (int a = 0; a < 3; ++a) {
+            blo[a] = static_cast<int>(std::clamp<std::int64_t>(v[a] + lo[a], kSparseTileCoordMin, kSparseTileCoordMax));
+            bhi[a] = static_cast<int>(std::clamp<std::int64_t>(v[a] + hi[a], kSparseTileCoordMin, kSparseTileCoordMax));
+        }
+        boxes.push_back({ { blo[0], blo[1], blo[2] }, { bhi[0], bhi[1], bhi[2] } });
     }
 
     return unionOfBoxes(boxes);

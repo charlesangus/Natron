@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <functional>
 #include <limits>
 #include <string>
 #include <utility>
@@ -53,6 +54,10 @@
 NATRON_NAMESPACE_ENTER
 
 enum StaleCueStyleEnum : int;
+
+namespace OverlayPointMap {
+class OverlayMapChain;
+}
 
 /**
  *@class ViewerGL
@@ -267,6 +272,7 @@ public:
 
 public Q_SLOTS:
 
+    void onOverlayMapChanged();
 
     /**
      *@brief Slot used by the GUI to zoom at the current center the viewport.
@@ -426,8 +432,49 @@ public:
 
     virtual void drawOverlayDrawList(const OverlayDrawList& list, const OverlayDrawState& state) OVERRIDE FINAL;
 
+    /**
+     * @brief Until clearOverlayMapping(), draw lists are drawn as their copies mapped through chain
+     * at time and view, mapped off this thread, with the modelview current now; and a redraw follows
+     * when a leg's node reports its map changed. The modelview may change in between, for overlays
+     * that draw with raw GL.
+     **/
+    void setOverlayMapping(const OverlayPointMap::OverlayMapChain& chain, double time, ViewIdx view, const Node* node);
+    void clearOverlayMapping();
+
+    /**
+     * @brief Draws an overlay that draws with raw GL, which cannot be mapped point by point, through
+     * a non-linear chain: drawOverlay draws into a texture the size of the viewport with matrix
+     * applied, and the texture is drawn on a grid forward-mapped through chain, built off this
+     * thread. Until the grid is ready the overlay draws directly with matrix. The GL state is as
+     * it was on return.
+     **/
+    void drawOverlayThroughTexture(const OverlayPointMap::OverlayMapChain& chain,
+                                   double time,
+                                   ViewIdx view,
+                                   const Transform::Matrix3x3& matrix,
+                                   const NodePtr& node,
+                                   const std::function<void()>& drawOverlay);
+
+    /**
+     * @brief The source position of the point, handle or anchored-shape anchor nearest (x, y), in the
+     * viewed node's canonical space, among node's lists last drawn mapped, within radiusPx screen
+     * pixels.
+     **/
+    bool nearestMappedOverlayAnchor(const Node* node, double x, double y, double radiusPx, double* sourceX, double* sourceY) const;
+
+    /**
+     * @brief Makes getPixelScale() return xScale and yScale, the overlay space's canonical units per
+     * screen pixel where an event lands through a non-linear chain, until clearPixelScaleOverride().
+     **/
+    void setPixelScaleOverride(double xScale, double yScale);
+    void clearPixelScaleOverride();
+
+    // Mapped overlay geometry drawn in the last paint went through a pending leg.
+    bool isOverlayMappingPending() const;
+
 private:
     void releaseUndrawnOverlayRenderers();
+    void connectOverlayMapChanged(const OverlayPointMap::OverlayMapChain& chain);
 
 public:
     /**

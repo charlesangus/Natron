@@ -343,6 +343,23 @@ OverlayDrawList::addAnchoredShape(double x,
     return p;
 }
 
+OverlayDrawList::PrimitiveRef
+OverlayDrawList::addCopy(const Primitive& primitive,
+                         const std::vector<Point>& points,
+                         const std::vector<Point>& glyphPoints)
+{
+    _primitives.push_back(primitive);
+    Primitive& p = _primitives.back();
+    p.first = _points.size();
+    p.count = points.size();
+    p.glyphFirst = _glyphPoints.size();
+    p.glyphCount = glyphPoints.size();
+    _points.insert(_points.end(), points.begin(), points.end());
+    _glyphPoints.insert(_glyphPoints.end(), glyphPoints.begin(), glyphPoints.end());
+
+    return PrimitiveRef(this, _primitives.size() - 1);
+}
+
 std::vector<std::size_t>
 OverlayDrawList::drawOrder() const
 {

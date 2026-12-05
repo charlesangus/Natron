@@ -41,6 +41,8 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/OfxEffectInstance.h"
+#include "Engine/OverlayDrawProbe.h"
 #include "Engine/Settings.h"
 #include "Engine/TimeLine.h"
 #include "Engine/Transform.h"
@@ -128,12 +130,66 @@ ViewerTab::drawOverlays(double time,
             continue;
         }
         const OverlayPathResult placement = _imp->resolveOverlay(time, view, *it);
+        if (OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance()) {
+            OverlayDrawProbe::OverlayRecord record;
+            record.node = (*it)->getScriptName_mt_safe();
+            switch (placement.relation) {
+            case OverlayPathRelation::eDownstream:
+                record.relation = "downstream";
+                break;
+            case OverlayPathRelation::eUpstream:
+                record.relation = "upstream";
+                break;
+            case OverlayPathRelation::eSibling:
+                record.relation = "sibling";
+                break;
+            case OverlayPathRelation::eUnrelated:
+                record.relation = "unrelated";
+                break;
+            }
+            record.visible = placement.visible;
+            record.path = !placement.visible ? "failed" : (placement.chain.empty() ? "matrix" : "chain");
+            record.legs = (int)placement.chain.legs().size();
+            for (const OverlayPointMap::Leg& leg : placement.chain.legs()) {
+                if (!leg.effect.lock()) {
+                    ++record.legsGone;
+                }
+            }
+            drawProbe->noteOverlay(record);
+        }
         if (!placement.visible) {
             continue;
         }
         // A retimed overlay is drawn dimmed: it shows another frame of its node, which cannot be edited from here.
         nodeUi->setOverlayLocked(placement.time != time);
 
+        EffectInstancePtr effect = (*it)->getEffectInstance();
+        assert(effect);
+        const bool hidden = _imp->isOverlayHiddenByViewerSlot(*it);
+        const auto drawEffect = [&]() {
+            if (!hidden) {
+                effect->setCurrentViewportForOverlays_public(_imp->viewer);
+                effect->setDrawingPassiveOverlay(_imp->hasInactiveNodeViewerContext(*it));
+                effect->drawOverlay_public(placement.time, renderScale, view);
+                effect->setDrawingPassiveOverlay(false);
+            }
+        };
+
+        // An OFX overlay draws with raw GL, so no point of it can be mapped: it is drawn into a
+        // texture that is bent through the chain.
+        if (!placement.chain.empty() && effect->hasOverlay() && !effect->hasOverlayDrawList() && std::dynamic_pointer_cast<OfxEffectInstance>(effect)) {
+            if (!hidden) {
+                _imp->viewer->drawOverlayThroughTexture(placement.chain, time, view, placement.matrix, *it, drawEffect);
+            }
+            continue;
+        }
+
+        // Draw lists go through the whole chain with the modelview as it is now; the matrix legs
+        // still apply below to overlays that draw with raw GL.
+        const bool mapped = !placement.chain.empty();
+        if (mapped) {
+            _imp->viewer->setOverlayMapping(placement.chain, time, view, it->get());
+        }
         const bool transformed = !placement.matrix.isIdentity();
         GLfloat oldMat[16];
         if (transformed) {
@@ -144,21 +200,38 @@ ViewerTab::drawOverlays(double time,
             glMultMatrixd(oglMat);
         }
 
-        if (!_imp->isOverlayHiddenByViewerSlot(*it)) {
-            EffectInstancePtr effect = (*it)->getEffectInstance();
-            assert(effect);
-            effect->setCurrentViewportForOverlays_public(_imp->viewer);
-            effect->setDrawingPassiveOverlay(_imp->hasInactiveNodeViewerContext(*it));
-            effect->drawOverlay_public(placement.time, renderScale, view);
-            effect->setDrawingPassiveOverlay(false);
-        }
+        drawEffect();
 
         if (transformed) {
             glMatrixMode(GL_MODELVIEW);
             glLoadMatrixf(oldMat);
         }
+        if (mapped) {
+            _imp->viewer->clearOverlayMapping();
+        }
     }
 } // ViewerTab::drawOverlays
+
+namespace {
+// An event's override of the viewer's pixel scale ends with the event, before any paint reads it.
+class PixelScaleOverrideScope {
+public:
+    explicit PixelScaleOverrideScope(ViewerGL* viewer)
+        : _viewer(viewer)
+    {
+    }
+
+    ~PixelScaleOverrideScope()
+    {
+        if (_viewer) {
+            _viewer->clearPixelScaleOverride();
+        }
+    }
+
+private:
+    ViewerGL* _viewer;
+};
+} // anon namespace
 
 bool
 ViewerTab::overlayTimeAndPosition(const NodePtr& node,
@@ -174,11 +247,19 @@ ViewerTab::overlayTimeAndPosition(const NodePtr& node,
      * A retimed overlay takes no edits: they would key its node at a frame other than the one shown,
      * possibly a fractional one. Its dimmed colour says so.
      */
+    _imp->viewer->clearPixelScaleOverride();
     if (!placement.visible || (placement.time != viewerTime)) {
         return false;
     }
     double x = 0., y = 0.;
-    if (!mapToOverlaySpace(placement, pos.x(), pos.y(), keepBehind, &x, &y)) {
+    if (!placement.chain.empty()) {
+        QPointF mapped;
+        if (!_imp->mapPenThroughChain(node, placement, viewerTime, getCurrentView(), pos, &mapped)) {
+            return false;
+        }
+        x = mapped.x();
+        y = mapped.y();
+    } else if (!mapToOverlaySpace(placement, pos.x(), pos.y(), keepBehind, &x, &y)) {
         return false;
     }
     *time = placement.time;
@@ -196,13 +277,165 @@ ViewerTab::overlayTime(const NodePtr& node,
     const double viewerTime = getGui()->getApp()->getTimeLine()->currentFrame();
     const OverlayPathResult placement = _imp->resolveOverlay(viewerTime, getCurrentView(), node);
 
+    _imp->viewer->clearPixelScaleOverride();
     if (!placement.visible || (editable && (placement.time != viewerTime))) {
         return false;
+    }
+    if (!placement.chain.empty()) {
+        // A key acts where the pen last was, so it gets the pixel scale the pen had there.
+        const ViewerTabPrivate::PenInverse* held = _imp->penInverseOf(node);
+        if (held && held->valid && held->hasPixelScale && (held->time == placement.time) && (held->view == (int)getCurrentView())) {
+            _imp->viewer->setPixelScaleOverride(held->pixelScaleX, held->pixelScaleY);
+        }
     }
     *time = placement.time;
 
     return true;
 }
+
+const ViewerTabPrivate::PenInverse*
+ViewerTabPrivate::penInverseOf(const NodePtr& node) const
+{
+    std::map<NodeWPtr, PenInverse, std::owner_less<NodeWPtr>>::const_iterator found = penInverses.find(NodeWPtr(node));
+
+    return (found != penInverses.end()) ? &found->second : 0;
+}
+
+void
+ViewerTabPrivate::beginPenGesture()
+{
+    for (auto& entry : penInverses) {
+        entry.second.dragMapped = false;
+    }
+}
+
+void
+ViewerTabPrivate::endPenGesture()
+{
+    beginPenGesture();
+}
+
+bool
+ViewerTabPrivate::mapPenThroughChain(const NodePtr& node,
+                                     const OverlayPathResult& placement,
+                                     double time,
+                                     ViewIdx view,
+                                     const QPointF& pos,
+                                     QPointF* overlayPos)
+{
+    // How near a drawn handle the pen must be for that handle to pick the preimage at a fold.
+    const double kHandleSeedRadiusPx = 10.;
+
+    for (auto it = penInverses.begin(); it != penInverses.end();) {
+        if (it->first.expired()) {
+            it = penInverses.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    PenInverse& state = penInverses[NodeWPtr(node)];
+    if (state.valid && ((state.time != time) || (state.view != (int)view) || !state.preparedChain.sameLegs(placement.chain))) {
+        // Seeds and positions of another frame, view or chain say nothing about this one.
+        state.valid = false;
+        state.dragMapped = false;
+        state.hasPixelScale = false;
+        state.seeds.clear();
+    }
+    Point target;
+
+    target.x = pos.x();
+    target.y = pos.y();
+
+    /*
+     * Preparing may build a warp field or wait for another thread building one, so the pen only
+     * uses legs already prepared: those of this chain, else the newest the pen asked for before at
+     * this time, which lag an edit by at most an event. Missing legs are prepared on the pool.
+     */
+    OverlayPointMap::PreparedOverlayMapChainConstPtr forward = placement.chain.preparedIfReady(time, view);
+    OverlayPointMap::PreparedOverlayMapChainConstPtr inverse;
+    if (forward) {
+        inverse = placement.chain.inverted().preparedIfReady(time, view);
+        state.preparedChain = placement.chain;
+    } else {
+        const bool sameRequest = state.requested.sameLegs(placement.chain);
+        if (sameRequest) {
+            forward = state.requested.preparedIfReady(time, view, true);
+            inverse = forward ? state.requested.inverted().preparedIfReady(time, view, true) : inverse;
+            if (forward && inverse) {
+                state.preparedChain = state.requested;
+            }
+        }
+        // One prepare at a time per overlay, as a drag makes a new chain every event.
+        if (!sameRequest || !state.requested.isPreparing()) {
+            placement.chain.prepareInBackground(time, view);
+            state.requested = placement.chain;
+        }
+    }
+    if (!forward || !inverse) {
+        if (state.forward && state.inverse && state.preparedChain.sameLegs(placement.chain) && (state.preparedTime == time) && (state.preparedView == (int)view)) {
+            forward = state.forward;
+            inverse = state.inverse;
+        } else {
+            forward.reset();
+            inverse.reset();
+        }
+    }
+    state.forward = forward;
+    state.inverse = inverse;
+    state.preparedTime = time;
+    state.preparedView = (int)view;
+
+    std::vector<std::vector<Point>> seedSets;
+    Point reference;
+    bool hasReference = false;
+    double handleX = 0., handleY = 0.;
+    if (forward && viewer->nearestMappedOverlayAnchor(node.get(), pos.x(), pos.y(), kHandleSeedRadiusPx, &handleX, &handleY)) {
+        reference.x = handleX;
+        reference.y = handleY;
+        hasReference = true;
+        std::vector<Point> handleSeeds;
+        if (OverlayPointMap::inverseSeedsFrom(*forward, reference, &handleSeeds)) {
+            seedSets.push_back(handleSeeds);
+        }
+    }
+    if (state.valid) {
+        seedSets.push_back(state.seeds);
+        if (!hasReference) {
+            reference = state.position;
+            hasReference = true;
+        }
+    }
+
+    Point mapped = target;
+    std::vector<Point> seeds;
+    bool pendingLegs = false;
+    const bool usable = inverse && OverlayPointMap::isUsable(OverlayPointMap::invertPoint(*inverse, target, seedSets, hasReference ? &reference : 0, &mapped, &seeds, &pendingLegs));
+    if (usable) {
+        state.valid = true;
+        state.time = time;
+        state.view = (int)view;
+        state.position = mapped;
+        state.seeds = seeds;
+        state.dragMapped = hasPenDown;
+        double pixelX = 1., pixelY = 1.;
+        viewer->getPixelScale(pixelX, pixelY);
+        double scaleX = 1., scaleY = 1.;
+        if (OverlayPointMap::inversePixelScale(*inverse, target, seeds, pixelX, pixelY, &scaleX, &scaleY)) {
+            state.hasPixelScale = true;
+            state.pixelScaleX = scaleX;
+            state.pixelScaleY = scaleY;
+        }
+    } else if (!(hasPenDown && state.dragMapped && state.valid)) {
+        return false;
+    }
+    if (state.hasPixelScale) {
+        viewer->setPixelScaleOverride(state.pixelScaleX, state.pixelScaleY);
+    }
+    overlayPos->setX(state.position.x);
+    overlayPos->setY(state.position.y);
+
+    return true;
+} // ViewerTabPrivate::mapPenThroughChain
 
 bool
 ViewerTab::notifyOverlaysPenDown_internal(const NodePtr& node,
@@ -250,6 +483,7 @@ ViewerTab::notifyOverlaysPenDown(const RenderScale & renderScale,
                                  double pressure,
                                  double timestamp)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {
         return false;
     }
@@ -268,6 +502,7 @@ ViewerTab::notifyOverlaysPenDown(const RenderScale & renderScale,
     _imp->hasPenDown = true;
     _imp->hasCaughtPenMotionWhileDragging = false;
     _imp->penDownOverlay.reset();
+    _imp->beginPenGesture();
 
     NodesList nodes;
     getGui()->getNodesEntitledForOverlays(nodes);
@@ -290,6 +525,7 @@ bool
 ViewerTab::overlaysClaimAltPenDown(const QPointF& pos,
                                    double timestamp)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if (!getGui()->getApp() || getGui()->getApp()->isClosing() || getGui()->getApp()->isShowingDialog()) {
         return false;
     }
@@ -342,6 +578,7 @@ ViewerTab::notifyOverlaysPenDoubleClick(const RenderScale & renderScale,
                                         const QPointF & viewportPos,
                                         const QPointF & pos)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {
         return false;
     }
@@ -427,6 +664,7 @@ ViewerTab::notifyOverlaysPenMotion(const RenderScale & renderScale,
                                    double pressure,
                                    double timestamp)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     bool didSomething = false;
 
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {
@@ -467,6 +705,7 @@ ViewerTab::notifyOverlaysWheel(const RenderScale& renderScale,
                                double delta,
                                const Qt::KeyboardModifiers& mods)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if (!getGui()->getApp() || getGui()->getApp()->isClosing()) {
         return false;
     }
@@ -516,6 +755,7 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
                                double pressure,
                                double timestamp)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     OverlayEditStepCloser stepCloser;
     bool didSomething = false;
 
@@ -579,7 +819,13 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
         if (!overlayTimeAndPosition(penDownOverlay, pos, &time, &transformPos, true)) {
             double x = pos.x();
             double y = pos.y();
-            mapToOverlaySpace(_imp->penDownPlacement, pos.x(), pos.y(), true, &x, &y);
+            const ViewerTabPrivate::PenInverse* held = _imp->penInverseOf(penDownOverlay);
+            if (!_imp->penDownPlacement.chain.empty() && held && held->valid && held->dragMapped) {
+                x = held->position.x;
+                y = held->position.y;
+            } else {
+                mapToOverlaySpace(_imp->penDownPlacement, pos.x(), pos.y(), true, &x, &y);
+            }
             time = _imp->penDownPlacement.time;
             transformPos = QPointF(x, y);
         }
@@ -589,6 +835,7 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
             didSomething |= effect->onOverlayPenUp_public(time, renderScale, view, viewportPos, transformPos, pressure, timestamp);
         }
     }
+    _imp->endPenGesture();
 
     if ( !mustTriggerRender && !didSomething && (getGui()->getApp()->getOverlayRedrawRequestsCount() > 0) ) {
         getGui()->getApp()->redrawAllViewers();
@@ -761,6 +1008,7 @@ bool
 ViewerTab::notifyOverlaysKeyDown(const RenderScale & renderScale,
                                  QKeyEvent* e)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     bool didSomething = false;
     GuiAppInstancePtr app = getGui()->getApp();
 
@@ -809,6 +1057,7 @@ bool
 ViewerTab::notifyOverlaysKeyUp(const RenderScale & renderScale,
                                QKeyEvent* e)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     bool didSomething = false;
     GuiAppInstancePtr app = getGui()->getApp();
 
@@ -899,6 +1148,7 @@ bool
 ViewerTab::notifyOverlaysKeyRepeat(const RenderScale & renderScale,
                                    QKeyEvent* e)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {
         return false;
     }
@@ -927,6 +1177,7 @@ ViewerTab::notifyOverlaysKeyRepeat(const RenderScale & renderScale,
 bool
 ViewerTab::notifyOverlaysFocusGained(const RenderScale & renderScale)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {
         return false;
     }
@@ -975,6 +1226,7 @@ ViewerTab::notifyOverlaysFocusGained(const RenderScale & renderScale)
 bool
 ViewerTab::notifyOverlaysFocusLost(const RenderScale & renderScale)
 {
+    PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     OverlayEditStepCloser stepCloser;
 
     if ( !getGui()->getApp() || getGui()->getApp()->isClosing() ) {

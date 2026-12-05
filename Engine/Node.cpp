@@ -3924,7 +3924,7 @@ Node::areAllProcessingThreadsQuit() const
         return false;
     }
 
-    if (OverlayMapFetch::hasFetches(_imp->effect.get())) {
+    if (OverlayMapFetch::hasAppFetches(_imp->effect->getApp().get())) {
         return false;
     }
 
@@ -3978,6 +3978,9 @@ Node::quitAnyProcessing_blocking(bool allowThreadsToRestart)
     if (_imp->effect) {
         _imp->effect->quitBackgroundWork(true);
         OverlayMapFetch::abortFetches(_imp->effect.get(), true);
+        // A fetch renders everything upstream of its input, so it reaches this node without being
+        // owned by it or reading it directly; none may still run on the graph while a node leaves it.
+        OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), true, _imp->effect.get());
     }
 
     {
@@ -5417,8 +5420,8 @@ Node::hasEffectAttached() const
 EffectInstancePtr
 Node::getEffectInstance() const
 {
-    ///Thread safe as it never changes
-    return _imp->effect;
+    // Destroying the node swaps the effect out under this mutex while render threads read it.
+    return _imp->effectForWorker();
 }
 
 namespace {
@@ -6005,7 +6008,7 @@ Node::deactivate(const std::list<NodePtr> & outputsToDisconnect,
         GraphEditRecorder::onNodeDeactivating(this);
     }
     _imp->effect->quitBackgroundWork(true);
-    OverlayMapFetch::abortFetches(_imp->effect.get(), false);
+    OverlayMapFetch::abortAppFetches(_imp->effect->getApp().get(), false, _imp->effect.get());
     //first tell the gui to clear any persistent message linked to this node
     clearPersistentMessage(false);
 

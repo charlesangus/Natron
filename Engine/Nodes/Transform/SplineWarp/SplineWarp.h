@@ -30,6 +30,7 @@
 
 #include <list>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -437,6 +438,12 @@ private:
                                                     const Point& in,
                                                     Point* out) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    // mapOverlayPoint's map with the warp solved once and, where it can be, one field over the
+    // warped region in place of a few pixels' field per point.
+    virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
+                                                                   ViewIdx view,
+                                                                   int inputNb) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     virtual OverlayPointMap::Kind overlayMapKind(double time,
                                                  ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
@@ -541,6 +548,11 @@ private:
     SplineWarpFieldCache _fields;
     SplineWarpFieldCache _subFrameFields;
     SplineWarpLruCache<CookieKey, SplineWarpCookieMask> _cookieMasks;
+    // The overlay mapping's last field: an upstream edit or a change of another leg of the chain
+    // prepares this leg again from the same warp, and building the field is most of that.
+    std::mutex _overlayFieldMutex;
+    U64 _overlayFieldHash = 0;
+    SplineWarpFieldConstPtr _overlayField;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -28,16 +28,33 @@
 
 #include "Global/Macros.h"
 
+#include <atomic>
 #include <cstdio>
+#include <mutex>
+#include <string>
+#include <vector>
 
 #include <QString>
+
+#include "Engine/OverlayPointMap.h"
 
 NATRON_NAMESPACE_ENTER
 
 /**
  * @brief Times each viewer overlay pass for the GUI bench. When NATRON_OVERLAY_DRAW_LOG names a
  * path, every pass appends one JSON line: start_ms and end_ms on std::chrono::steady_clock, and
- * duration_ms between them. Main thread only.
+ * duration_ms between them. A pass that mapped overlays through a chain also has map_ms and
+ * map_incomplete (0 or 1). A pass also has paint_ms and image_ms (see notePass) and an overlays
+ * array with one entry per overlay the viewer considered: node, relation, visible, path, legs,
+ * legs_gone, mapper, pending and complete. Main thread only, except noteJob() and noteJobStarted().
+ *
+ * A pass also has jobs_started and jobs_landed, running totals of the Mapper's remap jobs, and a
+ * jobs array with one entry per job that finished since the last pass: id, start_ms, end_ms,
+ * prepare_ms, map_ms (wall time of the mapping, 0 when it did not run), prims, points (source
+ * points handed to the job), evals (chain point evaluations the mapping made), outcome (landed, abandoned or dropped), settled, chain_cached and
+ * legs, one {node, kind, fresh, settled, ms} per leg: fresh says the leg was prepared by this
+ * job rather than taken from the cache, kind is map, field or per_point (a SplineWarp leg that
+ * solves its few pixels per point), and ms is the leg's prepare time.
  **/
 class OverlayDrawProbe {
 public:
@@ -60,7 +77,62 @@ public:
 
     static double nowMs();
 
-    void notePass(double startMs, double endMs);
+    // One Mapper job, from any thread.
+    struct JobRecord {
+        unsigned long long id = 0;
+        double startMs = 0.;
+        double endMs = 0.;
+        double prepareMs = 0.;
+        double mapMs = 0.;
+        int prims = 0;
+        unsigned long long points = 0;
+        unsigned long long evals = 0;
+        const char* outcome = "dropped";
+        bool settled = true;
+        OverlayPointMap::PrepareStats prepare;
+    };
+
+    // Whether the probe runs, for callers that would otherwise gather what noteJob() takes.
+    static bool jobsEnabled()
+    {
+        return s_jobsEnabled.load(std::memory_order_relaxed);
+    }
+
+    static void noteJobStarted();
+
+    static void noteJob(const JobRecord& record);
+
+    // How one overlay was placed in the pass being timed.
+    struct OverlayRecord {
+        std::string node;
+        // downstream, upstream, sibling or unrelated.
+        const char* relation = "unrelated";
+        bool visible = true;
+        // matrix when every leg composes to a matrix, chain when a leg is non-linear, failed when the
+        // overlay cannot be placed at this frame.
+        const char* path = "matrix";
+        int legs = 0;
+        // Legs whose node no longer exists.
+        int legsGone = 0;
+        // none until a mapper ran for it, then draw_list or texture.
+        const char* mapper = "none";
+        bool pending = false;
+        bool complete = true;
+    };
+
+    void noteOverlay(const OverlayRecord& record);
+
+    // Updates the overlay noted last with the state of the mapper that drew it.
+    void noteMapperState(const char* mapper, bool pending, bool complete);
+
+    /**
+     * @brief mapMs, when not negative, is the part of the pass spent in the overlay mappers' update()
+     * on the calling thread; mapIncomplete says a mapped copy still lacked a mapping at the end of it.
+     * paintStartMs, when not negative, is when the viewer's paint began: image_ms is the time from
+     * then to startMs (the texture draw and the GL queue's drain), paint_ms the time to endMs.
+     * Writes and clears the overlays noted since the last pass.
+     **/
+    void notePass(double startMs, double endMs, double mapMs = -1., bool mapIncomplete = false, double paintStartMs = -1.);
 
 private:
     explicit OverlayDrawProbe(std::FILE* log);
@@ -68,8 +140,14 @@ private:
     ~OverlayDrawProbe();
 
     static OverlayDrawProbe* s_instance;
+    static std::atomic<bool> s_jobsEnabled;
+    static std::atomic<unsigned long long> s_jobsStarted;
+    static std::atomic<unsigned long long> s_jobsLanded;
+    static std::mutex s_jobsMutex;
+    static std::vector<JobRecord> s_jobs;
 
     std::FILE* _log;
+    std::vector<OverlayRecord> _overlays;
 };
 
 NATRON_NAMESPACE_EXIT

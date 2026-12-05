@@ -116,6 +116,9 @@ releaseViewerGLResources(ViewerGLImpl& imp)
             imp.overlayUploadsReleased += entry.second->uploadCount();
             entry.second->releaseGLResources();
         }
+        for (auto& entry : imp.overlayTextures) {
+            entry.second.releaseGL();
+        }
         imp.overlayImageRenderer.releaseGLResources();
         if (imp.colorSpaceView) {
             imp.colorSpaceView->releaseGL();
@@ -127,6 +130,8 @@ releaseViewerGLResources(ViewerGLImpl& imp)
     // build its own instead of binding these names.
     imp.overlayRenderers.clear();
     imp.overlayRenderersDrawn.clear();
+    imp.overlayTextures.clear();
+    imp.overlayTexturesDrawn.clear();
     std::destroy_at(&imp.textRenderer);
     std::construct_at(&imp.textRenderer);
 }

@@ -7,7 +7,7 @@
 # Options:
 #   --driver gui|roto|utility  gui_bench.py (node graph, default), roto_bench.py (roto/paint) or
 #                            utility_bench.py (Natron Utility Raster edit-to-viewer frame time)
-#   --preset gate|full|create|overlay  the matrix (default gate): gate is comp at 300,3000 nodes; full is chain,
+#   --preset gate|full|create|overlay|overlay-warp  the matrix (default gate): gate is comp at 300,3000 nodes; full is chain,
 #                            wide, comp and mixed at 300,1000,3000. Both use --reps auto and the graph cache.
 #                            create is mixed at 0,300,3000 nodes running only the node-creation ops
 #                            create_by_shortcut, tab_menu_open, tab_menu_create and create_then_key (20 reps
@@ -15,11 +15,21 @@
 #                            overlay is the M434 overlay_draw gate: roto driver (implied), only overlay_draw,
 #                            3 reps, a 30 minute cap on the run and 300 s per op, at 1, 30 and 100 shapes,
 #                            and overlay_draw_all (every shape and point selected) at 30 shapes
+#                            overlay-warp is the M435 overlay_warp matrix: roto driver (implied), only
+#                            overlay_warp, 3 reps, a 2 hour cap on the run and 600 s per op, every chain
+#                            of --overlay-warp (default none,lens,spline,stmap,all) at 30, 100 and 500
+#                            shapes
 #   --overlay-shapes N[,N...]  roto driver: the overlay_draw shape counts (ROTO_BENCH_OVERLAY_SHAPES,
 #                            default 1,30,100); larger counts take far longer to build, so raise
 #                            GUI_BENCH_TIMEOUT and GUI_BENCH_OP_TIMEOUT_S with them
 #   --overlay-all-shapes N[,N...]  roto driver: the overlay_draw_all shape counts
 #                            (ROTO_BENCH_OVERLAY_ALL_SHAPES, default 30)
+#   --overlay-warp C[,C...]  roto driver: the warp chains inserted between the Roto and the viewed node
+#                            by overlay_warp (ROTO_BENCH_OVERLAY_WARP): none (matrix-only baseline),
+#                            lens, spline, stmap, all. Given with --preset overlay, it adds overlay_warp
+#                            to that preset's ops
+#   --overlay-warp-shapes N[,N...]  roto driver: the overlay_warp shape counts
+#                            (ROTO_BENCH_OVERLAY_WARP_SHAPES, default 30,100,500)
 #   --stages                 write NATRON_NODE_CREATION_STAGE_LOG beside the result, so the node-creation
 #                            ops also record a per-stage split of the creation and the tab menu
 #   --sizes N[,N...]         node counts (overrides the preset)
@@ -109,7 +119,9 @@ while [ $# -gt 0 ]; do
         --host) mode=host ;;
         --driver) driver=${2:?--driver needs gui, roto or utility}; driver_given=1; shift ;;
         --appimage) appimage=${2:?--appimage needs a path}; shift ;;
-        --preset) preset=${2:?--preset needs gate, full, create or overlay}; shift ;;
+        --preset) preset=${2:?--preset needs gate, full, create, overlay or overlay-warp}; shift ;;
+        --overlay-warp) export ROTO_BENCH_OVERLAY_WARP=${2:?--overlay-warp needs a list}; shift ;;
+        --overlay-warp-shapes) export ROTO_BENCH_OVERLAY_WARP_SHAPES=${2:?--overlay-warp-shapes needs a list}; shift ;;
         --stages) stages=1 ;;
         --overlay-shapes) export ROTO_BENCH_OVERLAY_SHAPES=${2:?--overlay-shapes needs a list}; shift ;;
         --overlay-all-shapes) export ROTO_BENCH_OVERLAY_ALL_SHAPES=${2:?--overlay-all-shapes needs a list}; shift ;;
@@ -133,7 +145,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -n "$mode" ] || usage
-[ "$preset" = overlay ] && [ "$driver_given" -eq 0 ] && driver=roto
+case $preset in overlay|overlay-warp) [ "$driver_given" -eq 0 ] && driver=roto ;; esac
 case $driver in
     gui) suffix="" ;;
     roto) suffix="-roto" ;;
@@ -147,8 +159,12 @@ case $preset in
             preset_ops=create_by_shortcut,tab_menu_open,tab_menu_create,create_then_key ;;
     overlay) preset_sizes=300 preset_topologies=comp preset_restarts=0 preset_ops=overlay_draw,overlay_draw_all preset_reps=3
              preset_timeout=1800 preset_op_timeout=300
-             [ "$driver" = roto ] || { echo "--preset overlay runs the roto driver" >&2; exit 2; } ;;
-    *) echo "unknown preset: $preset (gate, full, create or overlay)" >&2; exit 2 ;;
+             [ "$driver" = roto ] || { echo "--preset overlay runs the roto driver" >&2; exit 2; }
+             [ -n "${ROTO_BENCH_OVERLAY_WARP:-}" ] && preset_ops=$preset_ops,overlay_warp ;;
+    overlay-warp) preset_sizes=300 preset_topologies=comp preset_restarts=0 preset_ops=overlay_warp preset_reps=3
+                  preset_timeout=7200 preset_op_timeout=600
+                  [ "$driver" = roto ] || { echo "--preset overlay-warp runs the roto driver" >&2; exit 2; } ;;
+    *) echo "unknown preset: $preset (gate, full, create, overlay or overlay-warp)" >&2; exit 2 ;;
 esac
 if [ -n "$rerun" ]; then
     if [ -n "$ops" ]; then
@@ -312,6 +328,41 @@ fi
 
 wedged_exit=3
 
+# The drivers import guitest.py and gen_graph.py from the checkout; a copy of the checkout without them
+# fails inside Natron, whose Python errors never reach the log.
+for needed in "$repo/Tests/gui/guitest.py" "$repo/tools/bench/gui/gen_graph.py" "$script"; do
+    if [ ! -f "$needed" ]; then
+        echo "driver error: $needed is missing, so the $driver driver cannot start" >&2
+        finish 2
+    fi
+done
+
+# Prints what the driver recorded as having gone wrong: the error text it wrote beside the result, and
+# every op or driver record carrying an error. Natron's own log does not hold them.
+report_driver_errors() {
+    local err="$NATRON_GUI_TEST_OUT/driver-error.txt"
+    if [ -s "$err" ]; then
+        echo "driver error: the driver stopped with:"
+        cat "$err"
+    fi
+    [ -f "$result" ] || return 0
+    python3 -I - "$result" <<'PY'
+import json
+import sys
+
+for line in open(sys.argv[1]):
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        continue
+    if rec.get("error") and (rec.get("type") == "driver_error" or rec.get("status") == "error"):
+        label = rec.get("op") or rec.get("type")
+        where = " ".join(str(rec[k]) for k in ("topology", "n", "warp") if k in rec)
+        text = str(rec["error"]).strip()
+        print("driver error: %s %s: %s" % (label, where, text.replace("\n", "\n    ")))
+PY
+}
+
 # Calls run_one with the seconds left of the whole run's cap, once per topology and size. A fresh
 # Natron per size keeps one size's project reset from leaving the next size's nodes unclickable.
 # When an op wedges Natron (exit 3, the op recorded as a wedged over_budget) and $restarts allows,
@@ -440,7 +491,11 @@ if [ "$mode" = xvfb ]; then
         flock 9
     fi
     run_one() {
+        local rc
         GUI_TEST_TIMEOUT=$1 "$repo/Tests/gui/run-gui-test.sh" "$script" "$natron"
+        rc=$?
+        report_driver_errors
+        return "$rc"
     }
     run_driver
 fi
@@ -471,8 +526,9 @@ run_one() {
     wait "$natron_pid"
     rc=$?
     wait "$tail_pid" 2> /dev/null
+    report_driver_errors
     if [ "$(stat -c %s "$result" 2> /dev/null || echo 0)" = "$size" ]; then
-        echo "the driver wrote no results; last lines of $log:"
+        echo "the driver wrote no results (no host record, so it stopped before its first step; a Python error in the script is in driver-error.txt if the driver got that far); last lines of $log:"
         tail -n 30 "$log"
     fi
     [ "$rc" -eq 124 ] && echo "wait expired: Natron still running after the ${1} s cap"

@@ -273,12 +273,9 @@ private:
 
     // The green channel's mapping, which the render's geometry follows; chromatic aberration
     // offsets red and blue from it by a fraction of a pixel.
-    virtual OverlayPointMap::Result mapOverlayPoint(double time,
-                                                    ViewIdx view,
-                                                    int inputNb,
-                                                    OverlayPointMap::Direction direction,
-                                                    const Point& in,
-                                                    Point* out) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
+                                                                   ViewIdx view,
+                                                                   int inputNb) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual OverlayPointMap::Kind overlayMapKind(double time,
                                                  ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;

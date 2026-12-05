@@ -346,6 +346,12 @@ public:
     PrimitiveRef addAnchoredShape(double x, double y, double directionX, double directionY, const AnchoredShape& shape, const OverlayColor& color = OverlayColor(), float width = kDefaultLineWidth);
 
     /**
+     * @brief Adds a copy of primitive, from this or another list, holding points and glyphPoints in
+     * place of the ranges it indexes, and keeping its own layer.
+     **/
+    PrimitiveRef addCopy(const Primitive& primitive, const std::vector<Point>& points, const std::vector<Point>& glyphPoints);
+
+    /**
      * @brief Returns the id of the handle under (x, y), or kNoHandle. pixelScaleX and pixelScaleY
      * are the canonical units per screen pixel; the pen catches a handle within half its size plus
      * tolerance screen pixels of its centre.

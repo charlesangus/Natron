@@ -26,6 +26,7 @@
 #include "SplineWarp.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bitset>
 #include <cassert>
 #include <cmath>
@@ -35,7 +36,9 @@
 #include <limits>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
 #include "Engine/AppInstance.h"
@@ -1574,6 +1577,151 @@ SplineWarp::mapOverlayPoint(double time,
 
     return OverlayPointMap::invertNumerically(toSource, in, *out, out, options);
 } // SplineWarp::mapOverlayPoint
+
+OverlayPointMap::PreparedLegConstPtr
+SplineWarp::prepareOverlayMap(double time,
+                              ViewIdx view,
+                              int inputNb)
+{
+    if ((inputNb != kSplineWarpInputSource) || !getInput(kSplineWarpInputSource) || (getMixValue(time, view) == 0.)) {
+        return OverlayPointMap::identityLeg();
+    }
+    Settings settings;
+    readSettings(time, view, &settings);
+    Warp warp;
+    if (!computeWarp(time, view, settings, &warp) || warp.identity || !warp.samples || (!warp.mesh && !warp.map)) {
+        return OverlayPointMap::identityLeg();
+    }
+    const double scaleX = 1. / getOutputPixelAspectRatio(time, view);
+    const double fieldResolution = settings.fieldResolution;
+    const RectD bounds = warp.mesh ? warp.meshBox : getSourceBounds(time, view);
+    OverlayPointMap::InvertOptions options;
+    if (!bounds.isNull()) {
+        options.seedRegion = bounds;
+        options.seedStep = std::max(bounds.width(), bounds.height()) / 16.;
+    }
+    // One field over the region the points mostly fall in, solved once; mapPoint takes a point's
+    // source from it when it holds the few pixels mapOverlayPoint solves around the point. The
+    // grid sits on the same lattice whatever the window, so both give the same source.
+    SplineWarpFieldConstPtr field;
+    const double margin = std::ceil(std::max(fieldResolution, 1.)) + 2.;
+    const double wx1 = std::floor(bounds.x1 * scaleX) - margin;
+    const double wy1 = std::floor(bounds.y1) - margin;
+    const double wx2 = std::ceil(bounds.x2 * scaleX) + margin;
+    const double wy2 = std::ceil(bounds.y2) + margin;
+    const double step = std::max(fieldResolution, 1.);
+    const double gridPoints = ((wx2 - wx1) / step + 2.) * ((wy2 - wy1) / step + 2.);
+    // Past this many grid points the solve costs more than the points it would serve, and an
+    // unbounded region has no grid at all, so those points solve their few pixels each.
+    const double kMaxGridPoints = 4e6;
+    if (!bounds.isNull() && std::isfinite(gridPoints) && (gridPoints <= kMaxGridPoints) && (std::fabs(wx1) < 1e9) && (std::fabs(wx2) < 1e9) && (std::fabs(wy1) < 1e9) && (std::fabs(wy2) < 1e9)) {
+        // Built apart from the render's field cache, so an overlay never evicts a render's fields.
+        const RectI window((int)wx1, (int)wy1, (int)wx2, (int)wy2);
+        ContentHasher h;
+        h.appendU64(warp.hash);
+        h.appendI64(window.x1);
+        h.appendI64(window.y1);
+        h.appendI64(window.x2);
+        h.appendI64(window.y2);
+        h.appendDouble(scaleX);
+        h.appendDouble(fieldResolution);
+        const U64 fieldHash = h.finalize();
+        {
+            std::lock_guard<std::mutex> lock(_overlayFieldMutex);
+            if (_overlayField && (_overlayFieldHash == fieldHash)) {
+                field = _overlayField;
+            }
+        }
+        if (!field) {
+            field = warp.mesh ? std::make_shared<const SplineWarpField>(*warp.mesh, warp.samples->boundaries, window, scaleX, 1., fieldResolution)
+                              : std::make_shared<const SplineWarpField>(*warp.map, warp.samples->boundaries, window, scaleX, 1., fieldResolution);
+            std::lock_guard<std::mutex> lock(_overlayFieldMutex);
+            _overlayFieldHash = fieldHash;
+            _overlayField = field;
+        }
+    }
+
+    static std::atomic<unsigned long long> s_legIds(0);
+    const unsigned long long legId = ++s_legIds;
+    // A point outside the field solves a tile around it, shared by every thread mapping through
+    // this leg: a numeric inverse's difference stencil straddles tile edges and the curves of
+    // many shapes cross the same tiles, so a tile per thread is rebuilt over and over.
+    struct TileCache {
+        std::mutex mutex;
+        std::unordered_map<std::uint64_t, SplineWarpFieldConstPtr> tiles;
+    };
+    const std::shared_ptr<TileCache> tiles = std::make_shared<TileCache>();
+
+    return OverlayPointMap::makePreparedLeg([warp, field, scaleX, fieldResolution, options, legId, tiles](OverlayPointMap::Direction direction,
+                                                                                                          const Point& in,
+                                                                                                          Point* out) {
+        // Weak, so a thread that last mapped through a leg keeps none of its fields alive.
+        struct Tile {
+            unsigned long long leg = 0;
+            int x = 0;
+            int y = 0;
+            std::weak_ptr<const SplineWarpField> field;
+        };
+        static thread_local Tile tile;
+        const int kTileSize = 16;
+        // Bounds the memory of curves drawn far outside the field.
+        const std::size_t kMaxTiles = 1024;
+        const OverlayPointMap::PointFn toSource = [&](const Point& p, Point* source) {
+            const double px = p.x * scaleX;
+            if (!(std::fabs(px) < 1e9) || !(std::fabs(p.y) < 1e9)) {
+                return OverlayPointMap::eUnmappable;
+            }
+            const int x = (int)std::floor(px);
+            const int y = (int)std::floor(p.y);
+            const RectI window(x - 1, y - 1, x + 2, y + 2);
+            if (field && field->getWindow().contains(window)) {
+                *source = field->getSource(p.x, p.y);
+            } else {
+                const int tx = (int)std::floor((double)x / kTileSize);
+                const int ty = (int)std::floor((double)y / kTileSize);
+                SplineWarpFieldConstPtr current;
+                if ((tile.leg == legId) && (tile.x == tx) && (tile.y == ty)) {
+                    current = tile.field.lock();
+                }
+                if (!current) {
+                    const std::uint64_t key = ((std::uint64_t)(std::uint32_t)tx << 32) | (std::uint64_t)(std::uint32_t)ty;
+                    SplineWarpFieldConstPtr found;
+                    {
+                        std::lock_guard<std::mutex> lock(tiles->mutex);
+                        const auto it = tiles->tiles.find(key);
+                        if (it != tiles->tiles.end()) {
+                            found = it->second;
+                        }
+                    }
+                    if (!found) {
+                        const RectI tileWindow(tx * kTileSize - 1, ty * kTileSize - 1, (tx + 1) * kTileSize + 2, (ty + 1) * kTileSize + 2);
+                        found = warp.mesh ? std::make_shared<const SplineWarpField>(*warp.mesh, warp.samples->boundaries, tileWindow, scaleX, 1., fieldResolution)
+                                          : std::make_shared<const SplineWarpField>(*warp.map, warp.samples->boundaries, tileWindow, scaleX, 1., fieldResolution);
+                        std::lock_guard<std::mutex> lock(tiles->mutex);
+                        if (tiles->tiles.size() >= kMaxTiles) {
+                            tiles->tiles.clear();
+                        }
+                        tiles->tiles.emplace(key, found);
+                    }
+                    tile.field = found;
+                    tile.leg = legId;
+                    tile.x = tx;
+                    tile.y = ty;
+                    current = found;
+                }
+                *source = current->getSource(p.x, p.y);
+            }
+
+            return OverlayPointMap::eMapped;
+        };
+        if (direction == OverlayPointMap::eDirectionInverse) {
+            return toSource(in, out);
+        }
+
+        return OverlayPointMap::invertNumerically(toSource, in, *out, out, options);
+    },
+                                            true, field ? "field" : "per_point");
+} // SplineWarp::prepareOverlayMap
 
 OverlayPointMap::Kind
 SplineWarp::overlayMapKind(double time,

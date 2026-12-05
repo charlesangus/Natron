@@ -417,12 +417,9 @@ private:
 
     // The point under the lens model, in the direction the render moves pixels when forward. STMap
     // output moves no pixels, so it maps every point to itself.
-    virtual OverlayPointMap::Result mapOverlayPoint(double time,
-                                                    ViewIdx view,
-                                                    int inputNb,
-                                                    OverlayPointMap::Direction direction,
-                                                    const Point& in,
-                                                    Point* out) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
+                                                                   ViewIdx view,
+                                                                   int inputNb) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     virtual OverlayPointMap::Kind overlayMapKind(double time,
                                                  ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;

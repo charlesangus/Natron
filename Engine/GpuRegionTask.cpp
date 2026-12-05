@@ -1333,6 +1333,7 @@ private:
             _position[_region.members[i]] = (int)i;
         }
         _taskMembers.assign(_region.members.size(), std::vector<int>());
+        _taskEffects.assign(_region.members.size(), EffectInstancePtr());
         if (_region.members.empty() || !request) {
             return fail(NodePtr(), "the region has no member or no request");
         }
@@ -1342,6 +1343,12 @@ private:
             const FrameGraph::Task& task = _graph.tasks[taskIndex];
             if (!task.key.node || task.components.empty()) {
                 return fail(taskIndex, "the task renders no plane");
+            }
+            // A node deleted meanwhile drops its effect; every use below, and the members' raw effect pointers,
+            // rely on this reference outliving the run.
+            _taskEffects[i] = task.key.node->getEffectInstance();
+            if (!_taskEffects[i]) {
+                return fail(taskIndex, "the node is being deleted");
             }
 
             // Task::dependencies follows the request's edges, skipping those whose node is gone.
@@ -1382,7 +1389,7 @@ private:
                 continue;
             }
 
-            const EffectInstancePtr owner = task.key.node->getEffectInstance();
+            const EffectInstancePtr& owner = _taskEffects[i];
             NativeEffectBase* effect = dynamic_cast<NativeEffectBase*>(owner.get());
             if (!effect) {
                 return fail(taskIndex, "the node has no GPU path");
@@ -2989,7 +2996,7 @@ private:
     {
         const FrameGraph::Task& task = _graph.tasks[member.task];
         const NodePtr& node = task.key.node;
-        const EffectInstancePtr effect = node->getEffectInstance();
+        const EffectInstancePtr& effect = _taskEffects[_position[member.task]];
         const ParallelRenderArgsPtr frameArgs = _context->getArgs(NodeCtxKey(node, task.key.contextKey));
         const bool draft = node->isDraftModeUsed() && frameArgs && frameArgs->draftMode;
 
@@ -4261,6 +4268,8 @@ private:
 
     // By index in Region::members: the members of the task's planes, in _members.
     std::vector<std::vector<int>> _taskMembers;
+    // Indexed by region position: the effects the region renders, held for the whole run.
+    std::vector<EffectInstancePtr> _taskEffects;
     std::vector<Slot> _slots;
 
     // Buffers no later member of the submission being recorded reads, reused before a new one is acquired.

@@ -661,6 +661,8 @@ public:
 
     mutable QMutex isBeingDestroyedMutex;
     bool isBeingDestroyed;
+    // The app whose fetches are held off since destroyNode began, until the node has left the graph.
+    const AppInstance* teardownApp = nullptr;
     NodeRenderWatcherPtr renderWatcher;
     // Held by the blocking quit/abort while they use the effect, which may run on any watcher thread
     // listing this node, and while the effect is detached: the effect cannot be freed under them.

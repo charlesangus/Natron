@@ -349,6 +349,7 @@ set(Tests_SOURCES
     OverlayImage_Test.cpp
     OverlayPath_Test.cpp
     OverlayPointMap_Test.cpp
+    OverlayWarpBench_Test.cpp
     WarpChainConcat_Test.cpp
     WarpChainGpuPlacement_Test.cpp
     TestExitReport.cpp

@@ -410,6 +410,64 @@ going from 100 to 300 shapes took about 23 minutes on the N100 host. Ask for the
 for the build and for reps several times slower than at 100 shapes, for example
 `--overlay-shapes 1,30,100,300` with `GUI_BENCH_TIMEOUT=5400 GUI_BENCH_OP_TIMEOUT_S=900`.
 
+#### Overlays through warps (`--preset overlay-warp`)
+
+```
+tools/bench/gui/run.sh --host --preset overlay-warp --appimage PATH
+tools/bench/gui/run.sh --host --preset overlay-warp --overlay-warp none,all --overlay-warp-shapes 30,500 --appimage PATH
+```
+
+Implies `--driver roto` and runs only `overlay_warp`: one Roto node with every shape and point
+selected, viewed through each chain of `--overlay-warp` (`ROTO_BENCH_OVERLAY_WARP`, default
+`none,lens,spline,stmap,all`) at each count of `--overlay-warp-shapes`
+(`ROTO_BENCH_OVERLAY_WARP_SHAPES`, default `30,100,500`), 3 reps per case, a 2 hour cap on the run and
+600 s per op. The shapes are grown in place from one count to the next and the chain is rebuilt for each
+case. The chains sit between the Roto and the viewed node with their panels closed, so only the Roto
+draws an overlay:
+
+| Chain | Nodes |
+| --- | --- |
+| `none` | Roto only: the matrix-only baseline |
+| `lens` | Roto, LensDistortion (k1 0.3) |
+| `spline` | Roto, SplineWarp (one source and one destination curve, a corner pushed in) |
+| `stmap` | Roto, STMap whose UV input is a LensDistortion in STMap output mode over a Constant |
+| `all` | Roto, LensDistortion, SplineWarp, STMap (UV from its own lens map) |
+
+`overlay_draw` is not run through warps: its drag grabs the point where the unwarped shape is, which a
+warp has moved. `overlay_warp` hovers and redraws instead. It is opt-in: it runs only when named in
+`--ops`/`GUI_BENCH_OPS` or by the preset (`--ops overlay` does not select it). `--overlay-warp` given
+with `--preset overlay` adds it to that preset's ops; the preset's own cases are unchanged.
+
+Each rep sweeps the mouse across the viewer (`ROTO_BENCH_DRAG_EVENTS + 1` forced repaints), then times
+`ROTO_BENCH_OVERLAY_REDRAWS` (default 20) repaints with nothing changed. Before the first rep it
+repaints until a pass reports every mapping landed (up to `ROTO_BENCH_OVERLAY_LAND_TIMEOUT_S`, default 60),
+so the cached redraws never include mapping in flight. After the last rep it changes one knob of the
+chain (k1 of the LensDistortion, the SplineWarp's amount, k1 of the STMap's UV lens), repaints until the
+mapping lands again and puts it back. `none` has no remap step.
+
+The record has `warp` and `shapes`, and `median_ms`/`p95_ms` are the GUI-thread mapping time per frame
+over the hover and unchanged passes (`headline` is `values`). Fields, each with `_passes`, `_p50_ms`,
+`_p95_ms` and `_max_ms`:
+
+| Field prefix | Measures |
+| --- | --- |
+| `overlay_warp_map_hover` | GUI-thread time in the overlay mappers per frame while hovering |
+| `overlay_warp_map_cached` | the same over unchanged redraws after the mapping landed |
+| `overlay_warp_cached_frame` | wall time of an unchanged `repaint()` (the whole frame, image and overlays) |
+| `overlay_warp_cached_overlay` | the overlay pass alone over the same redraws, as `overlay_draw` reports it |
+| `overlay_warp_remap_map` | per-frame mapping time on the GUI thread while a knob change is remapped |
+
+Also `overlay_warp_land_ms` (first mapping, from the select-all until a pass reports it landed),
+`overlay_warp_remap_land_ms` (knob change until landed), `overlay_warp_remap_landed`,
+`overlay_warp_remap_saw_incomplete` (false means the knob change never reached the mapper, so the remap
+figures are not a remap) and `overlay_warp_cached_incomplete` (unchanged passes that still lacked a
+mapping; should be 0). `none` runs the matrix path, which has no mapper (unless the viewer reports otherwise), so its mapping time is 0 and its
+cached frame and overlay times are the baseline to compare the chains with. Compare `none` with the
+`overlay_draw_all` figures of the same shape count to check the matrix path against the `overlay` preset.
+
+Building 500 shapes is slow (see above); raise `GUI_BENCH_TIMEOUT` and `GUI_BENCH_OP_TIMEOUT_S` for
+more shapes or more chains per run.
+
 The result is `<UTC>-<host>-<mode>-roto.jsonl`; its directory also holds `latency.jsonl`, the
 latency probe's log, and `overlay-draw.jsonl`, the overlay draw probe's. `run.sh` sets
 `NATRON_ROTO_LATENCY_LOG` and `NATRON_OVERLAY_DRAW_LOG` for this driver only, and passes
@@ -476,12 +534,48 @@ When `NATRON_OVERLAY_DRAW_LOG` names a file, every viewer paint appends one line
 pass, the interacts of every node drawn over the image:
 
 ```
-{"start_ms": ..., "end_ms": ..., "duration_ms": ...}
+{"start_ms": ..., "end_ms": ..., "duration_ms": ..., "paint_ms": ..., "image_ms": ..., "overlays": [...]}
 ```
 
-The stamps are on `steady_clock` too. The GL queue is finished on both sides of the pass, so the
+A pass that drew overlays through a warp chain (the mapped copy of the draw list) also carries
+`map_ms`, the time the pass spent in the overlay mappers on the GUI thread (mapping itself runs on pool
+threads), and `map_incomplete`, 1 when a mapped copy still lacked a mapping at the end of the pass:
+
+```
+{"start_ms": ..., "end_ms": ..., "duration_ms": ..., "map_ms": ..., "map_incomplete": 0}
+```
+
+Passes that mapped no overlay (the matrix path) have neither field. The stamps are on `steady_clock` too. The GL queue is finished on both sides of the pass, so the
 duration includes the GPU work the overlays queued, not just the time to issue it; that wait is
 only paid while the variable is set.
+
+Every pass also carries the paint split and one entry per overlay node the viewer considered:
+
+- `paint_ms`: the viewer's `paintGL` from its start to the end of the pass; `image_ms`: its start to the
+  start of the pass (the image textures, the wipe and ROI drawing, and the GL queue draining), so
+  `paint_ms - image_ms` is the overlay pass itself.
+- `overlays[]`, in draw order, each with `node` (script name), `relation` (`downstream`, `upstream`,
+  `sibling` or `unrelated`, as the overlay path resolved), `visible` (0 when the overlay cannot be placed
+  at this frame, and then it is not drawn), `path` (`matrix` when every leg composes to a matrix, `chain`
+  when a leg is non-linear, `failed` when the overlay is not visible), `legs` (legs in the chain, 0 for
+  `matrix`), `legs_gone` (legs whose node no longer exists), `mapper` (`draw_list` or `texture` for the
+  mapper that drew it, `none` when none ran for it, as for a chain-less overlay or one skipped by an
+  early return), `pending` (1 when a mapper reported a leg still pending) and `complete` (0 when the
+  mapped copy or grid lacks a mapping). A `chain` overlay with `mapper` `none` was never drawn through a
+  mapper.
+
+The bench also records, per op, `viewer_stale_start`, `viewer_stale_end` (the viewer's stale flag: a render
+is queued or running for what it shows, a failed render counting as shown) and
+`viewer_stale_transitions_start`, `viewer_stale_transitions_end`, from the `natronViewerStale` and
+`natronViewerStaleTransitions` properties of the visible viewer. Landing of the first mapping and of a
+remap is decided from every probe record written since the wait began, not only those of the bench's own
+`repaint()` calls; the land time is the start of the first such pass reporting `map_incomplete` 0.
+`overlay_warp_remap_probe_passes` counts the records scanned, up to and including the landing pass, and
+`overlay_warp_remap_unmapped_passes` those with no `map_ms`. Over the jobs those passes logged,
+`overlay_warp_remap_first_job_ms` and `overlay_warp_remap_jobs_end_ms` are when the first started and the
+last ended, `overlay_warp_remap_drawn_ms` is when the landing pass ended, and
+`overlay_warp_remap_after_jobs_ms` is the drawn time less the jobs' end: a pass logs the jobs that ended
+while it drew, so the land time can precede the last job's end.
 
 ## Utility driver
 

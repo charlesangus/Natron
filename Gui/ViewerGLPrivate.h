@@ -38,12 +38,17 @@
 
 CLANG_DIAG_OFF(deprecated)
 CLANG_DIAG_OFF(uninitialized)
+#include <QElapsedTimer>
 #include <QMutex>
 #include <QSize>
+#include <QString>
 CLANG_DIAG_ON(deprecated)
 CLANG_DIAG_ON(uninitialized)
 
 #include "Engine/Image.h"
+#include "Engine/OverlayDrawListMap.h"
+#include "Engine/OverlayPointMap.h"
+#include "Engine/OverlayTextureGrid.h"
 #include "Engine/ProjectColorManagement.h"
 #include "Engine/Settings.h"
 
@@ -241,6 +246,66 @@ struct ViewerGL::Implementation
     std::map<const OverlayDrawList*, std::unique_ptr<NodeOverlayRenderer>> overlayRenderers;
     std::set<const OverlayDrawList*> overlayRenderersDrawn;
     unsigned long long overlayUploadsReleased;
+    // The placement the overlay being drawn goes through when a leg of it is non-linear.
+    struct OverlayMapping {
+        bool active = false;
+        // The chain, its hash, the time and view, and the screen pixels per canonical unit through
+        // the projection and the modelview below. Made once per node: a GL state query or a chain
+        // hash per list would cost the pass in proportion to the lists drawn.
+        OverlayDrawListMap::Mapper::Request request;
+        const Node* node = nullptr;
+        GLdouble modelview[16];
+    };
+    OverlayMapping overlayMapping;
+    // One mapper per draw list drawn mapped, dropped with the list's renderer.
+    struct OverlayMapperEntry {
+        std::unique_ptr<OverlayDrawListMap::Mapper> mapper;
+        const Node* node = nullptr;
+    };
+    std::map<const OverlayDrawList*, OverlayMapperEntry> overlayMappers;
+    std::set<const OverlayDrawList*> overlayMappersDrawn;
+    bool overlayMappingPending = false;
+    // Set only while the overlay draw probe runs: the pass's time in Mapper::update (-1 when no mapper ran)
+    // and whether any mapped copy still lacks a mapping.
+    double overlayMapMs = -1.;
+    bool overlayMapIncomplete = false;
+    // Set only while the overlay draw probe runs: when the current paint began, -1 otherwise.
+    double paintStartMs = -1.;
+    // One texture and grid per raw-GL overlay drawn through a non-linear chain. The texture is
+    // never larger than the viewport it was made for.
+    struct OverlayTextureEntry {
+        std::unique_ptr<OverlayTextureGrid::GridMapper> mapper;
+        GLuint framebuffer = 0;
+        GLuint texture = 0;
+        int width = 0;
+        int height = 0;
+        // The framebuffer could not be made at this size.
+        bool failed = false;
+
+        // With the viewer's context current.
+        void releaseGL()
+        {
+            if (framebuffer) {
+                glDeleteFramebuffers(1, &framebuffer);
+                framebuffer = 0;
+            }
+            if (texture) {
+                glDeleteTextures(1, &texture);
+                texture = 0;
+            }
+            width = 0;
+            height = 0;
+            failed = false;
+        }
+    };
+    std::map<const Node*, OverlayTextureEntry> overlayTextures;
+    std::set<const Node*> overlayTexturesDrawn;
+    std::set<NodeWPtr, std::owner_less<NodeWPtr>> overlayApproximationNoted;
+    QString overlayNote;
+    QElapsedTimer overlayNoteTimer;
+    bool pixelScaleOverridden = false;
+    double pixelScaleOverrideX = 1.;
+    double pixelScaleOverrideY = 1.;
     OverlayImageRenderer overlayImageRenderer;
     QPoint lastMousePosition; //< in widget coordinates
     QPointF lastDragStartPos; //< in zoom coordinates

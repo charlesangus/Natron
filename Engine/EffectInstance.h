@@ -2097,9 +2097,8 @@ protected:
 
     /**
      * @brief Maps an overlay point between input inputNb and the output, in canonical coordinates
-     * at scale 1. On entry *out holds a seed for numeric inverses. The default applies the
-     * draft-mode getOverlayTransform matrix, or its inverse, and is the identity for an input the
-     * matrix does not apply to or a node with no matrix.
+     * at scale 1. On entry *out holds a seed for numeric inverses. The default maps through
+     * prepareOverlayMap.
      **/
     virtual OverlayPointMap::Result mapOverlayPoint(double time,
                                                     ViewIdx view,
@@ -2107,6 +2106,18 @@ protected:
                                                     OverlayPointMap::Direction direction,
                                                     const Point& in,
                                                     Point* out) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The map mapOverlayPoint applies at time and view, with every knob read, image fetch
+     * and model built up front, so that mapping a point through it touches nothing else and is safe
+     * from several threads. Null when the node has none, and then the point goes to
+     * mapOverlayPoint. The default answers the draft-mode getOverlayTransform matrix, and the
+     * identity for an input the matrix does not apply to or a node with no matrix, so a node
+     * overriding mapOverlayPoint overrides this too.
+     **/
+    virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
+                                                                   ViewIdx view,
+                                                                   int inputNb) WARN_UNUSED_RETURN;
 
     /**
      * @brief Whether mapOverlayPoint is the identity, a matrix or a non-linear map. The default
@@ -2145,6 +2156,11 @@ public:
                                                    const Point* seed = 0) WARN_UNUSED_RETURN;
     OverlayPointMap::Kind overlayMapKind_public(double time,
                                                 ViewIdx view) WARN_UNUSED_RETURN;
+
+    // prepareOverlayMap, with a disabled node mapping every point to itself.
+    OverlayPointMap::PreparedLegConstPtr prepareOverlayMap_public(double time,
+                                                                  ViewIdx view,
+                                                                  int inputNb) WARN_UNUSED_RETURN;
 
     /**
      * @brief The canonical forward matrix getOverlayTransform gives at scale 1 in draft mode when

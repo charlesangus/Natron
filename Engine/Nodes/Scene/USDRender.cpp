@@ -3067,10 +3067,10 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
             }
         }
 
-        if (result.deepLayoutVersion != 0) {
+        if (result.deepLayoutVersion) {
             return fail(tr("%1 hands out deep data in layout version %2, but Natron reads layout version %3: %1 was built against another HydraDeepBuffer.h.")
                             .arg(QString::fromStdString(rendererName))
-                            .arg(result.deepLayoutVersion)
+                            .arg(*result.deepLayoutVersion)
                             .arg(HydraDeepBuffer::kLayoutVersion)
                             .toStdString());
         }

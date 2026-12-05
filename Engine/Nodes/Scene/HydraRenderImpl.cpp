@@ -1679,11 +1679,12 @@ public:
 
     // The whole frame's planes of entry's render, as pack() gives them, or converted on the CPU
     // when the context cannot pack. cancel, when set, stops it between rows of the requested AOVs;
-    // aovPixels, when set, names the AOVs whose pixels are read.
+    // aovPixels, when set, names the AOVs whose pixels are read; deepFlat fills result->deepFlat.
     bool frame(EngineEntry& entry,
                unsigned int planes,
                const RenderCancel* cancel,
                const std::set<TfToken>* aovPixels,
+               bool deepFlat,
                HydraRender::Result* result,
                std::string* error);
 
@@ -2126,13 +2127,13 @@ const TfToken kDeepAovName("deep");
 // Copies into *deep the HydraDeepBuffer the delegate's resource for AOV name holds; false, with *why
 // saying which step failed, when the delegate has no such buffer, its buffer is not a deep buffer,
 // or its resource is not a valid HydraDeepBuffer. *layoutVersion is set to the resource's layout
-// version when it is not the one this header has.
+// version when it is not the one this header has, and left as it is otherwise.
 bool
 readDeepResource(const EngineEntry& entry,
                  const TfToken& name,
                  HydraDeepBuffer* deep,
                  std::string* why,
-                 std::uint32_t* layoutVersion)
+                 std::optional<std::uint32_t>* layoutVersion)
 {
     if (std::find(entry.refusedAovs.begin(), entry.refusedAovs.end(), name) != entry.refusedAovs.end()) {
         *why = "the engine refused the AOV";
@@ -2300,12 +2301,13 @@ decodeCyclesDeepIds(const EngineEntry& entry,
 }
 
 // The request's AOVs of entry's last render, the pixels of those in aovPixels (of all when it is
-// null), and the metadata its delegate's stats hold for them; false when cancel is set before
-// they are all read.
+// null), Cycles' flat deep pixels when deepFlat is set, and the metadata its delegate's stats hold
+// for them; false when cancel is set before they are all read.
 bool
 readAovs(const EngineEntry& entry,
          const RenderCancel* cancel,
          const std::set<TfToken>* aovPixels,
+         bool deepFlat,
          HydraRender::Result* result)
 {
     const int kRowsPerCancelCheck = 64;
@@ -2316,7 +2318,7 @@ readAovs(const EngineEntry& entry,
     result->aovMetadata.clear();
     result->deep = HydraDeepBuffer();
     result->deepFailure.clear();
-    result->deepLayoutVersion = 0;
+    result->deepLayoutVersion.reset();
     result->deepFlat.clear();
     for (const HydraRender::Aov& aov : entry.aovs) {
         if ((aov.name == kDeepAovName) || (aov.name == CyclesAovs::deepAov())) {
@@ -2327,7 +2329,7 @@ readAovs(const EngineEntry& entry,
             if (!CyclesAovs::isCycles(entry.renderer)) {
                 continue;
             }
-            if (!aovPixels || aovPixels->count(aov.name)) {
+            if (deepFlat && (!aovPixels || aovPixels->count(aov.name))) {
                 std::string mapError;
                 MappedAov mapped(entry, aov.name, &mapError);
                 if (mapped.valid() && (HdGetComponentCount(mapped.format()) == 4)) {
@@ -3494,6 +3496,7 @@ RenderThread::frame(EngineEntry& entry,
                     unsigned int planes,
                     const RenderCancel* cancel,
                     const std::set<TfToken>* aovPixels,
+                    bool deepFlat,
                     HydraRender::Result* result,
                     std::string* error)
 {
@@ -3532,7 +3535,7 @@ RenderThread::frame(EngineEntry& entry,
         result->warning = entry.warning;
         result->errors = entry.errors;
         result->trace = entry.trace;
-        if (!readAovs(entry, cancel, aovPixels, result)) {
+        if (!readAovs(entry, cancel, aovPixels, deepFlat, result)) {
             *error = "The " + entry.rendererName + " render was cancelled.";
 
             return false;
@@ -3562,7 +3565,7 @@ RenderThread::frame(EngineEntry& entry,
     result->warning = entry.warning;
     result->errors = entry.errors;
     result->trace = entry.trace;
-    if (!readAovs(entry, cancel, aovPixels, result)) {
+    if (!readAovs(entry, cancel, aovPixels, deepFlat, result)) {
         *error = "The " + entry.rendererName + " render was cancelled.";
 
         return false;
@@ -4229,7 +4232,7 @@ render(const Request& request,
 
         try {
             EngineEntry* entry = thread.renderEngine(request, &cancel, error);
-            ok = entry && thread.frame(*entry, request.planes, &cancel, request.aovPixels ? &*request.aovPixels : nullptr, result, error);
+            ok = entry && thread.frame(*entry, request.planes, &cancel, request.aovPixels ? &*request.aovPixels : nullptr, request.deepFlat, result, error);
             if (ok) {
                 result->partial = entry->partial;
             }

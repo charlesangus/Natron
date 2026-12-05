@@ -261,6 +261,8 @@ struct Request {
     // their channel count and no pixels: converting each pass of a large frame costs time and memory
     // a render asked for a few of its layers does not need.
     std::optional<std::set<PXR_NS::TfToken>> aovPixels;
+    // Whether the result carries deepFlat, which costs a copy of the deep AOV's pixels.
+    bool deepFlat = false;
     // The camera's shutter:open and shutter:close, in frames relative to time.
     double shutterOpen = 0.;
     double shutterClose = 0.;
@@ -344,10 +346,10 @@ struct Result {
     // Why `deep` is invalid when the request asked for the deep AOV; empty otherwise.
     std::string deepFailure;
     // The layout version of the deep buffer the delegate handed out when it is not
-    // HydraDeepBuffer::kLayoutVersion, which leaves `deep` invalid; 0 otherwise.
-    std::uint32_t deepLayoutVersion = 0;
+    // HydraDeepBuffer::kLayoutVersion, which leaves `deep` invalid; unset otherwise.
+    std::optional<std::uint32_t> deepLayoutVersion;
     // 4 per pixel: Cycles' front-to-back composite of `deep`'s samples before their compaction, the
-    // pixels of its deep AOV; empty for another delegate.
+    // pixels of its deep AOV; empty for another delegate or a request whose deepFlat is false.
     std::vector<float> deepFlat;
     // The dictionary the delegate's render stats hold for an AOV under "aovMetadata:<aov>", by AOV.
     std::map<PXR_NS::TfToken, PXR_NS::VtDictionary> aovMetadata;

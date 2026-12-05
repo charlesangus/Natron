@@ -3631,15 +3631,16 @@ protected:
     /**
      * Renders sceneText through /World/Cam, size x size (size x height when height is given), with
      * Cycles at 64 samples, its denoiser off and settings added, asking for its deep AOV besides
-     * colour (the opacity only channels when opacityOnly). Whether the render succeeded; the deep AOV
-     * may still have failed.
+     * colour (the opacity only channels when opacityOnly), and the deep AOV's flat pixels when
+     * deepFlat. Whether the render succeeded; the deep AOV may still have failed.
      **/
     bool renderDeepResult(const std::string& sceneText,
                           int size,
                           const std::map<std::string, PXR_NS::VtValue>& settings,
                           bool opacityOnly,
                           HydraRender::Result* result,
-                          int height = 0)
+                          int height = 0,
+                          bool deepFlat = false)
     {
         QTemporaryDir tmp;
         if (!tmp.isValid()) {
@@ -3681,6 +3682,7 @@ protected:
             deepAov.settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
         }
         request.aovs.push_back(deepAov);
+        request.deepFlat = deepFlat;
         std::string error;
         const bool ok = HydraRender::render(request, result, &error);
         EXPECT_TRUE(ok) << error;
@@ -4067,7 +4069,7 @@ TEST_F(USDRenderCyclesDeepTest, DeepFlattensToTheColourAndItsPixelsAreTheFlatten
         return;
     }
     HydraRender::Result result;
-    ASSERT_TRUE(renderDeepResult(deepCardsScene(), kSize, std::map<std::string, PXR_NS::VtValue>(), false, &result));
+    ASSERT_TRUE(renderDeepResult(deepCardsScene(), kSize, std::map<std::string, PXR_NS::VtValue>(), false, &result, 0, true));
     ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
     const std::size_t pixels = (std::size_t)kSize * kSize;
     ASSERT_EQ(pixels * 4, result.rgba.size());
@@ -4228,6 +4230,42 @@ vdbFogScene()
            "            token fieldName = \"density\"\n        }\n    }\n"
            "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+}
+
+// vdbFogScene()'s sphere as a fog that scatters most of the light it stops and emits none, lit by a
+// sphere light above the camera, with an opaque card behind it at z = -2 when card is set.
+std::string
+scatteringVdbFogScene(bool card)
+{
+    std::string text = "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n"
+                       "    def Material \"Fog\"\n    {\n"
+                       "        token outputs:cycles:volume.connect = </World/Fog/Volume.outputs:Volume>\n"
+                       "        def Shader \"Volume\"\n        {\n"
+                       "            uniform token info:id = \"cycles_principled_volume\"\n"
+                       "            string inputs:density_attribute = \"density\"\n"
+                       "            float inputs:density = 3\n"
+                       "            color3f inputs:color = (0.8, 0.8, 0.8)\n"
+                       "            color3f inputs:absorption_color = (0, 0, 0)\n"
+                       "            float inputs:emission_strength = 0\n"
+                       "            token outputs:Volume\n        }\n    }\n"
+                       "    def Volume \"Smoke\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+                       "        rel material:binding = </World/Fog>\n"
+                       "        rel field:density = </World/Smoke/density>\n"
+                       "        def OpenVDBAsset \"density\"\n        {\n"
+                       "            asset filePath = @" NATRON_TESTS_FIXTURES_DIR "/volume-sphere.0001.vdb@\n"
+                       "            token fieldName = \"density\"\n        }\n    }\n"
+                       "    def SphereLight \"Key\"\n    {\n        float inputs:intensity = 40\n        float inputs:radius = 0.5\n"
+                       "        double3 xformOp:translate = (0, 4, 6)\n        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n";
+    if (card) {
+        text += "    def Mesh \"Card\"\n    {\n"
+                "        int[] faceVertexCounts = [4]\n        int[] faceVertexIndices = [0, 1, 2, 3]\n"
+                "        point3f[] points = [(-4, -4, -2), (4, -4, -2), (4, 4, -2), (-4, 4, -2)]\n"
+                "        uniform token subdivisionScheme = \"none\"\n        uniform bool doubleSided = 1\n    }\n";
+    }
+    text += "    def Camera \"Cam\"\n    {\n        double3 xformOp:translate = (0, 0, 10)\n"
+            "        uniform token[] xformOpOrder = [\"xformOp:translate\"]\n    }\n}\n";
+
+    return text;
 }
 
 // The renderer settings that leave the background out of the colour and of the deep samples.
@@ -4401,6 +4439,67 @@ TEST_F(USDRenderCyclesDeepTest, AFogHeldOutByACardMatchesTheFogInFrontOfIt)
     EXPECT_LE(worst, 2e-3);
 }
 
+// A lit fog that scatters, in front of an opaque card, holds the card out by its transmittance through
+// the whole of its depth however a camera path through it scatters or ends: over the inside of the
+// sphere, the alpha of its samples in front of the card averages to the flat alpha of the fog alone,
+// with either volume integrator. Each mean is of about 200 pixels of 64 samples whose alphas lie in
+// [0, 1], so the two differ by at most 0.0063 a standard deviation: 0.02 is over three.
+TEST_F(USDRenderCyclesDeepTest, AScatteringFogHoldsOutByItsWholeTransmittance)
+{
+    if (!cyclesOrSkip()) {
+        return;
+    }
+    for (const bool rayMarching : { false, true }) {
+        std::map<std::string, PXR_NS::VtValue> settings = transparentFilm();
+        settings["cycles:integrator:volume_ray_marching"] = PXR_NS::VtValue(rayMarching);
+        HydraRender::Result deep;
+        ASSERT_TRUE(renderDeepResult(scatteringVdbFogScene(true), kSize, settings, false, &deep));
+        ASSERT_TRUE(deep.deep.valid()) << deep.deepFailure;
+        HydraRender::Result alone;
+        ASSERT_TRUE(renderDeepResult(scatteringVdbFogScene(false), kSize, settings, false, &alone));
+        ASSERT_EQ((std::size_t)kSize * kSize * 4, alone.rgba.size());
+        const int z = deepChannel(deep.deep, "Z");
+        const int a = deepChannel(deep.deep, "A");
+        ASSERT_TRUE(z >= 0 && a >= 0);
+        const double cardDepth = 12.;
+
+        // The sphere's centre is column 18 of the middle row and its radius 10.5 pixels.
+        const int centreX = 18;
+        const int centreY = kSize / 2;
+        const int radius = 8;
+        double deepSum = 0.;
+        double flatSum = 0.;
+        int counted = 0;
+        for (int y = centreY - radius; y <= centreY + radius; ++y) {
+            for (int x = centreX - radius; x <= centreX + radius; ++x) {
+                if ((x - centreX) * (x - centreX) + (y - centreY) * (y - centreY) > radius * radius) {
+                    continue;
+                }
+                const std::size_t p = pixelIndex(x, y);
+                std::vector<std::pair<double, double>> samples;
+                const std::uint64_t offset = deep.deep.samples->offsets[p];
+                for (std::uint32_t s = 0; s < deep.deep.samples->sampleCounts[p]; ++s) {
+                    samples.push_back(std::make_pair((double)deep.deep.samples->channels[z][offset + s], (double)deep.deep.samples->channels[a][offset + s]));
+                }
+                std::sort(samples.begin(), samples.end());
+                double fog = 0.;
+                for (const std::pair<double, double>& sample : samples) {
+                    if (sample.first < cardDepth - 0.5) {
+                        fog += (1. - fog) * sample.second;
+                    }
+                }
+                deepSum += fog;
+                flatSum += alone.rgba[p * 4 + 3];
+                ++counted;
+            }
+        }
+        ASSERT_GT(counted, 150);
+        const double flatMean = flatSum / counted;
+        EXPECT_GT(flatMean, 0.1) << "ray marching " << rayMarching;
+        EXPECT_NEAR(flatMean, deepSum / counted, 0.02) << "ray marching " << rayMarching;
+    }
+}
+
 // A deep card behind the whole scene, combined with Cycles' deep render and flattened, is the colour
 // pass over the card; held out by the render, it is the card through what the colour pass's alpha
 // lets by. The colour pass comes from a render with the deep AOV, as the node's, so that both trace
@@ -4511,6 +4610,16 @@ TEST_F(USDRenderCyclesDeepTest, AnAbortedDeepRenderReturnsWithinASecond)
     error.clear();
     EXPECT_TRUE(HydraRender::render(request, &after, &error)) << error;
     EXPECT_TRUE(after.deep.valid()) << after.deepFailure;
+    EXPECT_GT(after.trace.deepBytes, 0);
+    HydraRender::release(&owner);
+    EXPECT_EQ(0u, HydraRender::getCpuEngineCount());
+
+    // The released engine's buffers are not carried into the next one.
+    request.aovs.clear();
+    HydraRender::Result plain;
+    error.clear();
+    EXPECT_TRUE(HydraRender::render(request, &plain, &error)) << error;
+    EXPECT_EQ(0, plain.trace.deepBytes);
     HydraRender::release(&owner);
 }
 

@@ -56,3 +56,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - size: L
 
 **Verification gate:** full ctest green including `PyroAdvect_Test`, `PyroAdvectGpu_Test`, `PyroPressure_Test`, `PyroPressureGpu_Test`, `PyroProject_Test` and `PyroProjectGpu_Test`.
+
+## Decisions
+
+- 2026-12-05 — Freshness check at claim: M540 - Sparse Tile Field Core merged as planned (8ac6abd4b5); no scope change. Velocity components sit on each voxel's lower face, so the +x/+y/+z face of the last active cell lives in an inactive velocity tile. The pressure projection writes that face (a fluid cell next to vacuum), so P2.T1 grows the velocity tile set to cover it rather than dropping the face; advection reads it through the same tiles. P1.T1 and P2.T1 touch disjoint files and run side by side; P1.T1 adds the `Engine/Geo/Pyro` CMake block with the same text as M546 - PyroSource And Rasterize so the two merge cleanly.

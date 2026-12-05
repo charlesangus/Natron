@@ -351,7 +351,7 @@ LensFlareOp::createKnobs(KnobHolder* holder,
         options.push_back(ChoiceOption(kLensFlareOutputStarburstAperture, tr("Starburst Aperture"), tr("The starburst aperture's mask at Starburst Resolution, centred in the format, without the light's parallax.")));
         options.push_back(ChoiceOption(kLensFlareOutputDiagram, tr("Diagram"), tr("A cross-section of the lens with the rays of the ghost the Ghost knob names, at Diagram Size from the origin.")));
         output = addChoice(holder, page, kLensFlareParamOutput, "Output",
-                           "What RGBA shows. The flare, starburst, ghost, ghostAperture and starburstAperture layers carry the same images whatever this shows, each rendered only when something reads it.", options, eLensFlareOutputComp);
+                           "What RGBA shows. The flare, starburst, ghost, ghostAperture and starburstAperture layers carry the same images whatever this shows, each rendered only when something reads it, but every layer shares the region of definition this sets: an aperture square or the diagram crops the others, and the format crops an image larger than it.", options, eLensFlareOutputComp);
     }
     {
         KnobButtonPtr button = AppManager::createKnob<KnobButton>(holder, tr("Add Light"));

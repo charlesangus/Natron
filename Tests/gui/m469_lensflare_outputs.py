@@ -1,11 +1,14 @@
 """M469 - LensFlare Layers And Diagram: every Output choice in the viewer.
 
-Graph: LensFlare -> Viewer.
+Graph: LensFlare -> Grade -> Viewer.
 
 Checks:
  1. The Output knob is labelled Output and offers the seven choices, Comp first.
  2. The Diagram Divisions and Diagram Size knobs exist, labelled by their script names.
- 3. Each Output choice renders a lit image in the viewer at Fit zoom, and the Diagram differs from the Comp.
+ 3. Each Output choice draws a lit area in the viewer at Fit zoom: pixels that differ from the same
+    output graded to black, so the region of definition's outline and labels are the same in both.
+ 4. Ghost Aperture and Starburst Aperture are lit at the centre of their lit area.
+ 5. The Diagram draws a large area in the glass's blue.
 
 Screenshots (one file each, in $NATRON_GUI_TEST_OUT): m469_lensflare_output_<choice>.png for comp, flare,
 starburst, ghost, ghostAperture, starburstAperture and diagram.
@@ -23,14 +26,20 @@ STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 60.0
 CHANGE_PICKUP_MS = 400
 PLUGIN_ID = "LensFlare"
-LIT_SAMPLES_MIN = 8
+GRADE_ID = "Grade"
+LIT_PIXELS_MIN = 200
+LIT_THRESHOLD = 30
+GLASS_PIXELS_MIN = 2000
+GLASS_BLUE_OVER_RED = 25
+FALLBACK_STEP = 2
+CENTRE_LIT_OUTPUTS = ("ghostAperture", "starburstAperture")
 LIGHT_X = 1300.0
 LIGHT_Y = 700.0
 OUTPUTS = ("comp", "flare", "starburst", "ghost", "ghostAperture", "starburstAperture", "diagram")
 DIAGRAM_KNOBS = ("diagramDivisions", "diagramSize")
 
 try:
-    from PySide6.QtGui import QGuiApplication
+    from PySide6.QtGui import QGuiApplication, QImage
     from PySide6.QtCore import Q_ARG, QMetaObject
     from PySide6.QtWidgets import QApplication
 
@@ -54,7 +63,7 @@ try:
         QApplication.processEvents()
         origin = w.mapToGlobal(w.rect().topLeft())
         image = QGuiApplication.primaryScreen().grabWindow(0).toImage()
-        return image.copy(origin.x(), origin.y(), w.width(), w.height())
+        return image.copy(origin.x(), origin.y(), w.width(), w.height()).convertToFormat(QImage.Format_RGBX8888)
 
     def viewer_rendered():
         w = viewer_widget()
@@ -75,16 +84,53 @@ try:
         else:
             report("NOTE could not save screenshot " + path)
 
-    def differing_samples(a, b, step=1, threshold=30):
-        if a is None or b is None or a.size() != b.size():
-            return -1
-        count = 0
-        for y in range(0, a.height(), step):
-            for x in range(0, a.width(), step):
-                pa, pb = a.pixelColor(x, y), b.pixelColor(x, y)
-                if abs(pa.red() - pb.red()) + abs(pa.green() - pb.green()) + abs(pa.blue() - pb.blue()) > threshold:
-                    count += 1
-        return count
+    def lit_area(image, reference):
+        """What image draws over reference: {"count", "glass", "centreLit"}, or None if either is missing.
+        count is the pixels differing by more than LIT_THRESHOLD, glass those of them in the glass's blue,
+        centreLit whether the centre of their bounding box is one of them."""
+        if image is None or reference is None or image.size() != reference.size():
+            return None
+        width, height = image.width(), image.height()
+        try:
+            import numpy
+
+            def pixels(img):
+                data = numpy.frombuffer(bytes(img.constBits())[:img.sizeInBytes()], numpy.uint8)
+                return data.reshape(height, img.bytesPerLine())[:, :width * 4].reshape(height, width, 4)[:, :, :3].astype(numpy.int16)
+
+            a, b = pixels(image), pixels(reference)
+            lit = numpy.abs(a - b).sum(axis=2) > LIT_THRESHOLD
+            count = int(lit.sum())
+            if count == 0:
+                return {"count": 0, "glass": 0, "centreLit": False}
+            glass = lit & (a[:, :, 2] - a[:, :, 0] >= GLASS_BLUE_OVER_RED) & (a[:, :, 2] >= a[:, :, 1])
+            ys, xs = numpy.nonzero(lit)
+            cy, cx = (int(ys.min()) + int(ys.max())) // 2, (int(xs.min()) + int(xs.max())) // 2
+            return {"count": count, "glass": int(glass.sum()), "centreLit": bool(lit[cy, cx])}
+        except ImportError:
+            pass
+        # Without numpy a pure-Python pass over every pixel takes seconds, so every other pixel
+        # of every other row is read and each counts for four.
+        da = bytes(image.constBits())[:image.sizeInBytes()]
+        db = bytes(reference.constBits())[:reference.sizeInBytes()]
+        stride = image.bytesPerLine()
+        lit = set()
+        glass = 0
+        for y in range(0, height, FALLBACK_STEP):
+            for x in range(0, width, FALLBACK_STEP):
+                i = y * stride + 4 * x
+                if abs(da[i] - db[i]) + abs(da[i + 1] - db[i + 1]) + abs(da[i + 2] - db[i + 2]) > LIT_THRESHOLD:
+                    lit.add((x, y))
+                    if da[i + 2] - da[i] >= GLASS_BLUE_OVER_RED and da[i + 2] >= da[i + 1]:
+                        glass += 1
+        if not lit:
+            return {"count": 0, "glass": 0, "centreLit": False}
+        xs = [p[0] for p in lit]
+        ys = [p[1] for p in lit]
+        cx = (min(xs) + max(xs)) // 2 // FALLBACK_STEP * FALLBACK_STEP
+        cy = (min(ys) + max(ys)) // 2 // FALLBACK_STEP * FALLBACK_STEP
+        weight = FALLBACK_STEP * FALLBACK_STEP
+        return {"count": len(lit) * weight, "glass": glass * weight, "centreLit": (cx, cy) in lit}
 
     def readable(script_name):
         spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", script_name[0].upper() + script_name[1:])
@@ -120,8 +166,15 @@ try:
             viewer = app.createNode("Viewer")
         require(viewer is not None, "a Viewer exists")
         _held.append(viewer)
-        viewer.setPosition(0, 150)
-        require(viewer.connectInput(0, node), "connect the Viewer to the LensFlare")
+        viewer.setPosition(0, 300)
+        grade = app.createNode(GRADE_ID)
+        require(grade is not None, "create Grade", gt.plugin_problem(GRADE_ID))
+        _held.append(grade)
+        grade.setPosition(0, 150)
+        require(grade.connectInput(0, node), "connect the Grade to the LensFlare")
+        require(viewer.connectInput(0, grade), "connect the Viewer to the Grade")
+        gain = grade.getParam("multiply")
+        require(gain is not None, "the Grade has a multiply parameter")
 
         for name, value in (("wavelengths", 3), ("minDivisions", 4), ("maxDivisions", 8)):
             p = node.getParam(name)
@@ -147,31 +200,28 @@ try:
         require(ok, "the viewer is up")
         set_zoom("Fit")
 
-        # A flare is mostly black with a few small features, and the viewer's frame
-        # and labels are lit even with nothing rendered, so "lit" means differing
-        # from the viewer showing the disabled (empty) node, compared pixel by pixel.
-        disable = node.getParam("disableNode")
-        require(disable is not None, "LensFlare has a disableNode parameter")
-        disable.setValue(True)
-        yield from wait_rendered("the disabled LensFlare")
-        blank = grab_viewer()
-        require(blank is not None, "grabbed the blank viewer")
-        disable.setValue(False)
-
-        shots = {}
         for index, name in enumerate(OUTPUTS):
             output.setValue(index)
+            gain.set(0.0, 0.0, 0.0, 1.0)
+            yield from wait_rendered("Output = %s graded to black" % name)
+            dark = grab_viewer()
+            require(dark is not None, "grabbed the viewer with Output = %s graded to black" % name)
+            gain.set(1.0, 1.0, 1.0, 1.0)
             yield from wait_rendered("Output = %s" % name)
-            ok = yield ("until", lambda: differing_samples(grab_viewer(), blank) >= LIT_SAMPLES_MIN, POLL_TIMEOUT_S)
+            ok = yield ("until", lambda: (lit_area(grab_viewer(), dark) or {}).get("count", 0) >= LIT_PIXELS_MIN, POLL_TIMEOUT_S)
             image = grab_viewer()
-            check(ok, "Output = %s draws a lit image (%d samples differ from the blank viewer)"
-                  % (name, differing_samples(image, blank)))
+            area = lit_area(image, dark) or {"count": -1, "glass": -1, "centreLit": False}
+            check(ok, "Output = %s draws a lit area (%d pixels differ from it graded to black, want %d)"
+                  % (name, area["count"], LIT_PIXELS_MIN))
+            if name in CENTRE_LIT_OUTPUTS:
+                check(area["centreLit"], "Output = %s is lit at the centre of its lit area" % name)
+            if name == "diagram":
+                check(area["glass"] >= GLASS_PIXELS_MIN, "the Diagram draws the glass in blue (%d pixels, want %d)"
+                      % (area["glass"], GLASS_PIXELS_MIN))
             save_image(image, "m469_lensflare_output_%s" % name)
-            shots[name] = image
-        diff = differing_samples(shots.get("comp"), shots.get("diagram"), step=4)
-        check(diff >= LIT_SAMPLES_MIN, "the Diagram differs from the Comp (%d differing samples)" % diff)
 
         output.setValue(0)
+        grade.destroy()
         node.destroy()
         yield ("sleep", 200)
 

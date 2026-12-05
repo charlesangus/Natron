@@ -76,9 +76,9 @@ RGBA carries the comp, the ghosts plus the starbursts, with alpha 0. The node al
 - ghostAperture: the ghost aperture's mask at Ghost Resolution.
 - starburstAperture: the starburst aperture's mask at Starburst Resolution, without the light's parallax.
 
-The three image layers are grey and are shown at their own resolution, one pixel of the image per pixel of the format at full scale, centred in the format.
+The three image layers are grey and are drawn at their own resolution, one pixel of the image per pixel of the format at full scale, centred in the format.
 
-Output chooses what RGBA shows: Comp (the default), Flare, Starburst, Ghost, Ghost Aperture, Starburst Aperture or Diagram. The layers carry the same images whatever Output shows. Ghost, Ghost Aperture and Starburst Aperture make the node's region of definition the image's square, centred in the format; Diagram makes it Diagram Size at the origin, whatever the extent.
+Output chooses what RGBA shows: Comp (the default), Flare, Starburst, Ghost, Ghost Aperture, Starburst Aperture or Diagram. The layers carry the same images whatever Output shows, but they share the node's one region of definition, which Output sets. Comp, Flare and Starburst keep the format, so a ghost, ghostAperture or starburstAperture image larger than the format is cropped to it. Ghost, Ghost Aperture and Starburst Aperture make the region of definition the image's square, centred in the format, which crops flare and starburst to that square; Diagram makes it Diagram Size at the origin, whatever the extent, and the other layers are rendered only over that rectangle. To read a layer whole, leave Output on the choice whose region holds it.
 
 ## Diagram
 

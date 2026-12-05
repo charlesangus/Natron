@@ -186,14 +186,22 @@ protected:
         BaseTest::TearDown();
     }
 
-    // Wall time of one redraw of the curves, in ms.
-    double timedRedraw()
+    // Wall time of one redraw of the curves, in ms, followed by the tools as the host draws them,
+    // whose wall time goes to toolsMs.
+    double timedRedraw(double* toolsMs = nullptr)
     {
         _viewport.drawn.clear();
         const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
         _ui->drawCurvesOverlay(_time);
+        const std::chrono::steady_clock::time_point curvesEnd = std::chrono::steady_clock::now();
+        const std::size_t curvesLists = _viewport.drawn.size();
+        _ui->drawOverlay(_time);
+        if (toolsMs) {
+            *toolsMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - curvesEnd).count();
+        }
+        _viewport.drawn.resize(curvesLists);
 
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        return std::chrono::duration<double, std::milli>(curvesEnd - start).count();
     }
 
     NodePtr _node;
@@ -214,16 +222,24 @@ TEST_F(RotoOverlayDrawSpeedTest, UnchangedRedrawOf500SelectedShapes)
     EXPECT_LE((std::size_t)kShapes, _viewport.drawn.size());
 
     const unsigned long long built = _ui->curvesOverlayRebuildCount();
+    const unsigned long long boxComputes = _ui->selectedCpsBoxComputeCount();
     std::vector<double> unchanged;
+    std::vector<double> unchangedTools;
     for (int i = 0; i < 20; ++i) {
-        unchanged.push_back(timedRedraw());
+        double toolsMs = 0.;
+        unchanged.push_back(timedRedraw(&toolsMs));
+        unchangedTools.push_back(toolsMs);
         EXPECT_EQ(built, _ui->curvesOverlayRebuildCount()) << i;
+        EXPECT_EQ(boxComputes, _ui->selectedCpsBoxComputeCount()) << i;
     }
     std::sort(unchanged.begin(), unchanged.end());
+    std::sort(unchangedTools.begin(), unchangedTools.end());
     const double medianMs = 0.5 * (unchanged[9] + unchanged[10]);
+    const double toolsMedianMs = 0.5 * (unchangedTools[9] + unchangedTools[10]);
 
     std::cout << "RotoOverlayDrawSpeed: shapes " << kShapes << ", lists " << _viewport.drawn.size()
               << ", first redraw " << firstMs << " ms, unchanged redraw median " << medianMs
-              << " ms (min " << unchanged.front() << ", max " << unchanged.back() << ")" << std::endl;
+              << " ms (min " << unchanged.front() << ", max " << unchanged.back() << "), unchanged tools median "
+              << toolsMedianMs << " ms" << std::endl;
     EXPECT_LE(medianMs, 200.);
 }

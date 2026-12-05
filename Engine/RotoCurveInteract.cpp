@@ -102,6 +102,14 @@ RotoCurveInteract::RotoCurveInteract(EffectInstance* host)
     , _curvesOverlayHolds()
     , _curvesExtrasOverlay()
     , _curvesOverlayRebuilds(0)
+    , _selectedCpsBoxKey()
+    , _selectedCpsBoxWalkPolygons()
+    , _selectedCpsBoxPassPolygons()
+    , _selectedCpsBoxPassTransformIds()
+    , _selectedCpsBoxPassTime(0.)
+    , _selectedCpsBoxPassKeyed(false)
+    , _selectedCpsBoxPassCurrent(false)
+    , _selectedCpsBoxComputes(0)
     , _toolsOverlay()
     , _toolsViewportOverlay()
     , _cloneSourceOverlay()
@@ -875,6 +883,8 @@ RotoCurveInteract::clearCPSSelection()
     transformMode = eSelectedCpsTransformModeTranslateAndScale;
     selectedCpsBbox.setTopLeft(QPointF(0, 0));
     selectedCpsBbox.setTopRight(QPointF(0, 0));
+    _selectedCpsBoxKey.valid = false;
+    _selectedCpsBoxPassCurrent = false;
 }
 
 void
@@ -1032,6 +1042,8 @@ RotoCurveInteract::onRoleChangedInternal(const KnobGroupPtr& roleGroup)
     transformMode = eSelectedCpsTransformModeTranslateAndScale;
     selectedCpsBbox.setTopLeft(QPointF(0, 0));
     selectedCpsBbox.setTopRight(QPointF(0, 0));
+    _selectedCpsBoxKey.valid = false;
+    _selectedCpsBoxPassCurrent = false;
 
     // Roto action bar
     bool isPaintRole = (role == eRotoRolePaintBrush) || (role == eRotoRoleCloneBrush) || (role == eRotoRoleMergeBrush) || (role == eRotoRoleEffectBrush);
@@ -2110,6 +2122,10 @@ RotoCurveInteract::computeSelectedCpsBBOX()
     if (!n || !n->isActivated()) {
         return;
     }
+    ++_selectedCpsBoxComputes;
+    // Every caller but drawOverlay() computes after changing what the box is computed from.
+    _selectedCpsBoxKey.valid = false;
+    _selectedCpsBoxPassCurrent = false;
 
     double time = _host->getCurrentTime();
 
@@ -3285,6 +3301,7 @@ RotoCurveInteract::appendCurveItemSignature(double time,
                                             const CurvesOverlaySelection& selection,
                                             const std::pair<double, double>& pixelScale,
                                             std::vector<BezierOverlayPolygonsConstPtr>* polygons,
+                                            std::unordered_map<const Bezier*, BezierOverlayPolygonsConstPtr>* selectedCpsPolygons,
                                             ContentHasher* hasherOut) const
 {
     ContentHasher& hasher = *hasherOut;
@@ -3332,6 +3349,9 @@ RotoCurveInteract::appendCurveItemSignature(double time,
         BezierOverlayPolygonsConstPtr p = isBezier->getOverlayPolygons(time, featherVisible);
         appendPointer(hasher, p.get());
         polygons->push_back(p);
+        if (selection.cpsOf(isBezier)) {
+            (*selectedCpsPolygons)[isBezier] = p;
+        }
         if (!locked && selected) {
             // The interact state only shows on the selected shapes' points, tangents and feather bars.
             // The feather hint lines are as long on screen as the canonical direction they follow.
@@ -3786,7 +3806,7 @@ RotoCurveInteract::drawCurvesOverlayRun(double time,
     hasher.appendDouble(time);
     hasher.appendBool(featherVisible);
     for (std::list<RotoDrawableItemPtr>::const_iterator it = first; it != last; ++it) {
-        appendCurveItemSignature(time, featherVisible, *it, selection, pixelScale, &polygons, &hasher);
+        appendCurveItemSignature(time, featherVisible, *it, selection, pixelScale, &polygons, &_selectedCpsBoxWalkPolygons, &hasher);
     }
 
     std::size_t index;
@@ -3819,6 +3839,44 @@ RotoCurveInteract::drawCurvesOverlayRun(double time,
 } // RotoCurveInteract::drawCurvesOverlayRun
 
 void
+RotoCurveInteract::keySelectedCpsBox(double time)
+{
+    _selectedCpsBoxPassKeyed = false;
+    _selectedCpsBoxPassCurrent = false;
+    _selectedCpsBoxPassPolygons.clear();
+    _selectedCpsBoxPassTransformIds.clear();
+    // computeSelectedCpsBBOX() reads the points at the host's time, the walk read them at time.
+    if (selectedCps.empty() || (_host->getCurrentTime() != time)) {
+        return;
+    }
+    const Bezier* lastCurve = nullptr;
+    for (SelectedCPs::const_iterator it = selectedCps.begin(); it != selectedCps.end(); ++it) {
+        if (!it->first) {
+            return;
+        }
+        const BezierPtr curve = it->first->getBezier();
+        if (!curve) {
+            return;
+        }
+        if (curve.get() == lastCurve) {
+            continue;
+        }
+        lastCurve = curve.get();
+        // A shape the walk did not read (hidden or inactive) has no polygons to stand for its points.
+        std::unordered_map<const Bezier*, BezierOverlayPolygonsConstPtr>::const_iterator found = _selectedCpsBoxWalkPolygons.find(lastCurve);
+        if ((found == _selectedCpsBoxWalkPolygons.end()) || !found->second) {
+            return;
+        }
+        _selectedCpsBoxPassPolygons.push_back(found->second);
+        Transform::Matrix3x3 transform;
+        _selectedCpsBoxPassTransformIds.push_back(curve->getOverlayTransformAtTime(time, &transform));
+    }
+    _selectedCpsBoxPassKeyed = true;
+    _selectedCpsBoxPassTime = time;
+    _selectedCpsBoxPassCurrent = _selectedCpsBoxKey.valid && (_selectedCpsBoxKey.time == time) && (_selectedCpsBoxKey.polygons == _selectedCpsBoxPassPolygons) && (_selectedCpsBoxKey.transformIds == _selectedCpsBoxPassTransformIds) && (_selectedCpsBoxKey.cps == selectedCps);
+} // RotoCurveInteract::keySelectedCpsBox
+
+void
 RotoCurveInteract::drawCurvesOverlay(double time)
 {
     OverlaySupport* overlay = _host->getCurrentViewportForOverlays();
@@ -3837,6 +3895,7 @@ RotoCurveInteract::drawCurvesOverlay(double time)
     CurvesOverlaySelection selection;
     getCurvesOverlaySelection(&selection);
     _curvesOverlay.restart();
+    _selectedCpsBoxWalkPolygons.clear();
     std::list<RotoDrawableItemPtr>::const_iterator first = drawables.begin();
     while (first != drawables.end()) {
         std::list<RotoDrawableItemPtr>::const_iterator last = first;
@@ -3851,6 +3910,8 @@ RotoCurveInteract::drawCurvesOverlay(double time)
     }
     _curvesOverlay.trim();
     _curvesOverlayHolds.resize(_curvesOverlay.size());
+    keySelectedCpsBox(time);
+    _selectedCpsBoxWalkPolygons.clear();
 
     ContentHasher extrasHasher;
     extrasHasher.appendDouble(time);
@@ -3890,9 +3951,22 @@ RotoCurveInteract::drawOverlay(double /*time*/)
 
     // A follow, a transform knob or an expression moves the points without passing through the
     // interact, so the box is taken from where they are drawn now, before the signature reads it.
-    if (!selectedCps.empty()) {
+    // It is computed again only when the curve walk just before found a change in what it reads.
+    const bool boxCurrent = _selectedCpsBoxPassCurrent;
+    const bool boxKeyed = _selectedCpsBoxPassKeyed;
+    _selectedCpsBoxPassCurrent = false;
+    _selectedCpsBoxPassKeyed = false;
+    if (!selectedCps.empty() && !boxCurrent) {
         const double bboxStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+        const unsigned long long computesBefore = _selectedCpsBoxComputes;
         computeSelectedCpsBBOX();
+        if (boxKeyed && (_selectedCpsBoxComputes != computesBefore)) {
+            _selectedCpsBoxKey.valid = true;
+            _selectedCpsBoxKey.time = _selectedCpsBoxPassTime;
+            _selectedCpsBoxKey.cps = selectedCps;
+            _selectedCpsBoxKey.polygons.swap(_selectedCpsBoxPassPolygons);
+            _selectedCpsBoxKey.transformIds.swap(_selectedCpsBoxPassTransformIds);
+        }
         if (drawProbe) {
             bboxMs = OverlayDrawProbe::nowMs() - bboxStartMs;
         }

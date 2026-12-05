@@ -548,6 +548,34 @@ private:
     // What the host draws over all the curves.
     OverlayDrawListCache _curvesExtrasOverlay;
     unsigned long long _curvesOverlayRebuilds;
+
+    // What selectedCpsBbox was computed from on the last redraw that computed it. A shape's
+    // overlay polygons are the same object only while its time, geometry, GUI edits, track links
+    // and transform are, so with the same points, polygons and transform ids the box is the same.
+    // The polygons are held so that a set freed and reallocated at the same address cannot look
+    // unchanged; the points are held for the same reason.
+    struct SelectedCpsBoxKey {
+        bool valid = false;
+        double time = 0.;
+        SelectedCPs cps;
+        // One entry per run of selected points on one shape, in selectedCps order.
+        std::vector<BezierOverlayPolygonsConstPtr> polygons;
+        std::vector<U64> transformIds;
+    };
+
+    SelectedCpsBoxKey _selectedCpsBoxKey;
+    // Filled by drawCurvesOverlay() for the drawOverlay() that follows it in the same pass.
+    std::unordered_map<const Bezier*, BezierOverlayPolygonsConstPtr> _selectedCpsBoxWalkPolygons;
+    std::vector<BezierOverlayPolygonsConstPtr> _selectedCpsBoxPassPolygons;
+    std::vector<U64> _selectedCpsBoxPassTransformIds;
+    double _selectedCpsBoxPassTime;
+    bool _selectedCpsBoxPassKeyed;
+    bool _selectedCpsBoxPassCurrent;
+    unsigned long long _selectedCpsBoxComputes;
+
+    // Keys the box on what this pass's curve walk read, and says whether it still holds.
+    void keySelectedCpsBox(double time);
+
     // What follows the pen and the viewport (tools, cursor, selection box).
     OverlayDrawListCache _toolsOverlay;
     // The tools' parts pinned to the viewport rather than to the image (the ripple border, the
@@ -825,6 +853,7 @@ public:
                                   const CurvesOverlaySelection& selection,
                                   const std::pair<double, double>& pixelScale,
                                   std::vector<BezierOverlayPolygonsConstPtr>* polygons,
+                                  std::unordered_map<const Bezier*, BezierOverlayPolygonsConstPtr>* selectedCpsPolygons,
                                   ContentHasher* hasher) const;
 
     void buildCurveItemOverlay(double time,
@@ -955,6 +984,14 @@ public:
     unsigned long long curvesOverlayRebuildCount() const
     {
         return _curvesOverlayRebuilds;
+    }
+
+    /**
+     * @brief How many times computeSelectedCpsBBOX() has computed the box, for tests.
+     **/
+    unsigned long long selectedCpsBoxComputeCount() const
+    {
+        return _selectedCpsBoxComputes;
     }
 
     // The host effect's overlay actions forward to these. drawOverlay() draws what goes over

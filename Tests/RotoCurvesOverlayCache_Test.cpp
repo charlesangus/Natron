@@ -53,6 +53,7 @@
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoPaint.h"
 #include "Engine/RotoPaintInteract.h"
+#include "Engine/TimeLine.h"
 #include "Engine/TrackMarker.h"
 #include "Engine/TrackerContext.h"
 #include "Engine/ViewIdx.h"
@@ -212,6 +213,31 @@ protected:
         }
 
         return -1;
+    }
+
+    // Selects every control point of the shape with its feather point, as a click on the shape does.
+    void selectPointsOf(std::size_t shape)
+    {
+        const std::list<BezierCPPtr>& cps = _shapes[shape]->getControlPoints();
+        const std::list<BezierCPPtr>& fps = _shapes[shape]->getFeatherPoints();
+        ASSERT_EQ(cps.size(), fps.size());
+        _ui->selectedCps.clear();
+        std::list<BezierCPPtr>::const_iterator fp = fps.begin();
+        for (std::list<BezierCPPtr>::const_iterator cp = cps.begin(); cp != cps.end(); ++cp, ++fp) {
+            _ui->selectedCps.push_back(std::make_pair(*cp, *fp));
+        }
+    }
+
+    // How many times one whole overlay pass, the curves then the tools, computed the selected
+    // points' box.
+    unsigned long long redrawPass()
+    {
+        const unsigned long long before = _ui->selectedCpsBoxComputeCount();
+
+        redraw();
+        _ui->drawOverlay(_time);
+
+        return _ui->selectedCpsBoxComputeCount() - before;
     }
 
     static std::size_t pointPrimitiveCount(const OverlayDrawList* list)
@@ -604,6 +630,122 @@ TEST_F(RotoCurvesOverlayCacheTest, LayerTransformMoveRebuildsTheShapesLists)
     }
     EXPECT_TRUE(drawn);
     EXPECT_EQ(0u, redraw());
+}
+
+// The selected points' box is computed again only when what it is computed from changes.
+TEST_F(RotoCurvesOverlayCacheTest, UnchangedPassKeepsTheSelectedPointsBox)
+{
+    selectPointsOf(1);
+    EXPECT_EQ(1u, redrawPass());
+    const QRectF box = _ui->selectedCpsBbox;
+    EXPECT_TRUE(_ui->showCpsBbox);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(0u, redrawPass()) << i;
+    }
+    EXPECT_EQ(box, _ui->selectedCpsBbox);
+
+    // A pen event computes the box after its edit; the next pass cannot know what it read.
+    _ui->computeSelectedCpsBBOX();
+    EXPECT_EQ(1u, redrawPass());
+    EXPECT_EQ(0u, redrawPass());
+
+    selectPointsOf(2);
+    EXPECT_EQ(1u, redrawPass());
+    EXPECT_NEAR(box.left() + 100., _ui->selectedCpsBbox.left(), 1e-6);
+    EXPECT_EQ(0u, redrawPass());
+
+    _ui->clearCPSSelection();
+    EXPECT_EQ(0u, redrawPass());
+    selectPointsOf(2);
+    EXPECT_EQ(1u, redrawPass());
+    EXPECT_NEAR(box.left() + 100., _ui->selectedCpsBbox.left(), 1e-6);
+}
+
+TEST_F(RotoCurvesOverlayCacheTest, TransformKnobMoveUpdatesTheSelectedPointsBox)
+{
+    KnobDoublePtr translate = translateKnobOf(_shapes[1]->getKnobs());
+    ASSERT_TRUE(translate != nullptr);
+    selectPointsOf(1);
+    redrawPass();
+    const QRectF before = _ui->selectedCpsBbox;
+    EXPECT_EQ(0u, redrawPass());
+
+    translate->setValue(25., ViewSpec::all(), 0);
+    EXPECT_EQ(1u, redrawPass());
+    EXPECT_NEAR(before.left() + 25., _ui->selectedCpsBbox.left(), 1e-6);
+    EXPECT_NEAR(before.right() + 25., _ui->selectedCpsBbox.right(), 1e-6);
+    EXPECT_EQ(0u, redrawPass());
+}
+
+TEST_F(RotoCurvesOverlayCacheTest, MovingASelectedPointUpdatesTheSelectedPointsBox)
+{
+    selectPointsOf(1);
+    redrawPass();
+    const QRectF before = _ui->selectedCpsBbox;
+    EXPECT_EQ(0u, redrawPass());
+
+    // Point 0 is a left corner of the square.
+    _shapes[1]->movePointByIndex(0, _time, -5., 0.);
+    EXPECT_EQ(1u, redrawPass());
+    EXPECT_NEAR(before.left() - 5., _ui->selectedCpsBbox.left(), 1e-6);
+    EXPECT_NEAR(before.right(), _ui->selectedCpsBbox.right(), 1e-6);
+    EXPECT_EQ(0u, redrawPass());
+}
+
+// The track moves the linked point with no Roto knob or point edit.
+TEST_F(RotoCurvesOverlayCacheTest, MovingALinkedTrackUpdatesTheSelectedPointsBox)
+{
+    NodePtr tracker = createNode(QString::fromUtf8(PLUGINID_NATRON_TRACKER));
+    ASSERT_TRUE(tracker != nullptr);
+    ASSERT_TRUE(tracker->getTrackerContext() != nullptr);
+    TrackMarkerPtr marker = tracker->getTrackerContext()->createMarker();
+    ASSERT_TRUE(marker != nullptr);
+    KnobDoublePtr centre = marker->getCenterKnob();
+    ASSERT_TRUE(centre != nullptr);
+    centre->setValueAtTime(_time, 200., ViewSpec::all(), 0);
+    centre->setValueAtTime(_time, 300., ViewSpec::all(), 1);
+    _shapes[1]->linkPointToTrack(0, marker, _time);
+    ASSERT_TRUE(_shapes[1]->hasTrackLinks());
+
+    selectPointsOf(1);
+    redrawPass();
+    const QRectF before = _ui->selectedCpsBbox;
+    EXPECT_EQ(0u, redrawPass());
+
+    centre->setValueAtTime(_time, 230., ViewSpec::all(), 0);
+    centre->setValueAtTime(_time, 320., ViewSpec::all(), 1);
+    EXPECT_EQ(1u, redrawPass());
+    EXPECT_NEAR(before.right() + 30., _ui->selectedCpsBbox.right(), 1e-6);
+    EXPECT_EQ(0u, redrawPass());
+}
+
+TEST_F(RotoCurvesOverlayCacheTest, ChangingTimeUpdatesTheSelectedPointsBox)
+{
+    KnobDoublePtr translate = translateKnobOf(_shapes[1]->getKnobs());
+    ASSERT_TRUE(translate != nullptr);
+    const double first = _time;
+    const double second = _time + 10.;
+    translate->setValueAtTime(first, 0., ViewSpec::all(), 0);
+    translate->setValueAtTime(second, 50., ViewSpec::all(), 0);
+
+    selectPointsOf(1);
+    redrawPass();
+    const QRectF atFirst = _ui->selectedCpsBbox;
+    EXPECT_EQ(0u, redrawPass());
+
+    getApp()->getTimeLine()->seekFrame((SequenceTime)second, false, NULL, eTimelineChangeReasonOtherSeek);
+    ASSERT_EQ(second, _context->getTimelineCurrentTime());
+    _time = second;
+    EXPECT_EQ(1u, redrawPass());
+    EXPECT_NEAR(atFirst.left() + 50., _ui->selectedCpsBbox.left(), 1e-6);
+    EXPECT_EQ(0u, redrawPass());
+
+    getApp()->getTimeLine()->seekFrame((SequenceTime)first, false, NULL, eTimelineChangeReasonOtherSeek);
+    ASSERT_EQ(first, _context->getTimelineCurrentTime());
+    _time = first;
+    EXPECT_EQ(1u, redrawPass());
+    EXPECT_NEAR(atFirst.left(), _ui->selectedCpsBbox.left(), 1e-6);
+    EXPECT_EQ(0u, redrawPass());
 }
 
 TEST(OverlayDrawListSequence, ListsKeepTheirAddressAndOnlyChangedOnesRebuild)

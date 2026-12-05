@@ -33,7 +33,6 @@
 #include <iterator>
 #include <map>
 #include <span>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <unordered_set>
@@ -79,19 +78,6 @@ std::string
 spillParent()
 {
     return (appPTR->getDiskCacheLocation() + QString::fromUtf8("/PyroSolver")).toStdString();
-}
-
-std::vector<std::string>
-splitNames(const std::string& text)
-{
-    std::vector<std::string> names;
-    std::istringstream in(text);
-    std::string name;
-    while (in >> name) {
-        names.push_back(name);
-    }
-
-    return names;
 }
 
 std::size_t
@@ -170,7 +156,6 @@ repeatedString(const char* stem,
     return k;
 }
 
-// The defaults of source n: density, then temperature, then the velocity.
 struct SourceDefaults {
     PyroSourceOperation operation;
     PyroSourceRank rank;
@@ -203,6 +188,7 @@ struct PyroSolver::Resident {
     GeoDetailConstPtr output;
     // Minimal GPU's sources, prepared once per source frame: the cycle repeats them.
     std::map<int, std::shared_ptr<const std::vector<PyroPreparedSource>>> sources;
+    std::map<int, std::shared_ptr<const PyroForceVolumes>> forceVolumes;
     std::map<int, std::vector<std::string>> missing;
 };
 
@@ -210,79 +196,6 @@ struct PyroSolver::GpuChoice {
     gpu::GpuRuntime* runtime = nullptr;
     std::shared_ptr<void> hold;
     std::string unavailable;
-};
-
-/**
- * @brief Shows a walk's progress in the progress panel, cancellable, while no other walk of the
- * node shows its own. Off the main thread updates are sent at most once per kReportInterval.
- **/
-class PyroSolveProgress {
-public:
-    explicit PyroSolveProgress(EffectInstance* effect)
-        : _app(effect->getApp())
-        , _node(effect->getNode())
-        , _mainThread(!qApp || (QThread::currentThread() == qApp->thread()))
-    {
-    }
-
-    ~PyroSolveProgress()
-    {
-        const AppInstancePtr app = _app.lock();
-        const NodePtr node = _node.lock();
-        if (_held && app && node) {
-            app->progressEnd(node);
-        }
-    }
-
-    PyroSolveProgress(const PyroSolveProgress&) = delete;
-    PyroSolveProgress& operator=(const PyroSolveProgress&) = delete;
-
-    void start(const std::string& message)
-    {
-        const AppInstancePtr app = _app.lock();
-        const NodePtr node = _node.lock();
-        if (!app || !node) {
-            return;
-        }
-        _held = true;
-        // From another thread the task is registered later, when the main thread gets to it: until
-        // then an update finds none, which is no cancel.
-        _registered = _mainThread;
-        app->progressStart(node, message, std::string(), true);
-    }
-
-    // False once the user cancelled.
-    bool update(double progress)
-    {
-        const Clock::time_point now = Clock::now();
-        if (!_held || (!_mainThread && ((now - _lastReport) < kReportInterval))) {
-            return true;
-        }
-        _lastReport = now;
-        const AppInstancePtr app = _app.lock();
-        const NodePtr node = _node.lock();
-        if (!app || !node) {
-            return true;
-        }
-        if (app->progressUpdate(node, progress)) {
-            _registered = true;
-
-            return true;
-        }
-
-        return !_registered;
-    }
-
-private:
-    using Clock = std::chrono::steady_clock;
-    static constexpr std::chrono::milliseconds kReportInterval { 100 };
-
-    AppInstanceWPtr _app;
-    NodeWPtr _node;
-    const bool _mainThread;
-    bool _held = false;
-    bool _registered = false;
-    Clock::time_point _lastReport = Clock::now();
 };
 
 PyroSolver::PyroSolver(NodePtr node)
@@ -392,7 +305,7 @@ PyroSolver::initializeSetupKnobs(const KnobPagePtr& page)
 
     std::vector<ChoiceOption> gpuModes;
     gpuModes.push_back(ChoiceOption("auto", tr("Auto").toStdString(),
-                                    tr("The GPU solves a frame when one is available and the field is large enough to gain from it.").toStdString()));
+                                    tr("The GPU solves a frame when one is available and the field has at least 65536 active voxels.").toStdString()));
     gpuModes.push_back(ChoiceOption("on", tr("On").toStdString(),
                                     tr("The GPU solves every frame. Without a usable GPU the CPU does, with a warning.").toStdString()));
     gpuModes.push_back(ChoiceOption("off", tr("Off").toStdString(), tr("The CPU solves every frame.").toStdString()));
@@ -677,8 +590,8 @@ void
 PyroSolver::initializeSourcingKnobs(const KnobPagePtr& page)
 {
     _limitSourceRange = geoAddBoolKnob(this, page, tr("Limit Source Range").toStdString(), kPyroSolverParamLimitSourceRange,
-                                       tr("Sources only some frames of the input, as Range Type says. Minimal GPU always does, "
-                                          "cycling the range so its sources are prepared only once.")
+                                       tr("Sources only some frames of the input, as Range Type says, for the force volumes as well. "
+                                          "Minimal GPU always does, cycling the range so its sources are prepared only once.")
                                            .toStdString(),
                                        false);
 
@@ -818,12 +731,14 @@ PyroSolver::initializeForceKnobs(const KnobPagePtr& buoyancy,
 
     _scaledForces = geoAddStringKnob(this, external, tr("Scaled Forces").toStdString(), kPyroSolverParamScaledForces,
                                      tr("Vector volumes of Volumes For Sourcing, separated by spaces, holding accelerations in world "
-                                        "units per second squared that act in proportion to Density Field.")
+                                        "units per second squared that act in proportion to Density Field. They are read at the frame "
+                                        "Limit Source Range sources.")
                                          .toStdString(),
                                      std::string());
     _absoluteForces = geoAddStringKnob(this, external, tr("Absolute Forces").toStdString(), kPyroSolverParamAbsoluteForces,
                                        tr("Vector volumes of Volumes For Sourcing, separated by spaces, holding accelerations in "
-                                          "world units per second squared that act wherever they are, whatever the density.")
+                                          "world units per second squared that act wherever they are, whatever the density. They are "
+                                          "read at the frame Limit Source Range sources.")
                                            .toStdString(),
                                        std::string());
 } // PyroSolver::initializeForceKnobs
@@ -853,7 +768,7 @@ PyroSolver::initializeAdvancedKnobs(const KnobPagePtr& page)
                                             false);
 
     KnobIntPtr frames = geoAddKnob<KnobInt>(this, page, tr("Frames Before Solve").toStdString(), kPyroSolverParamFramesBeforeSolve,
-                                            tr("The frames after Start Frame that only source and resize, without forces, "
+                                            tr("The frames from Start Frame that only source and resize, without forces, "
                                                "advection or projection, so the sources fill the field before it moves.")
                                                 .toStdString());
     frames->setDefaultValue(0);
@@ -891,7 +806,6 @@ PyroSolver::initializeAdvancedKnobs(const KnobPagePtr& page)
 
 namespace {
 
-// The defaults of export entry n: density shown, then temperature and the velocity hidden.
 PyroExportField
 exportDefaults(int block)
 {
@@ -1178,7 +1092,7 @@ PyroSolver::readSourceEntries(double time) const
         e.rank = (rank == (int)PyroSourceRank::eVector) ? PyroSourceRank::eVector : PyroSourceRank::eScalar;
         e.sourceVolume = entryValue<KnobString, std::string>(_sources, block, kPyroSolverSourceVolume, e.sourceVolume, time, view);
         e.targetField = entryValue<KnobString, std::string>(_sources, block, kPyroSolverSourceTargetField, e.targetField, time, view);
-        const std::vector<std::string> targets = splitNames(e.targetField);
+        const std::vector<std::string> targets = pyroSplitNames(e.targetField);
         e.targetField = targets.empty() ? std::string() : targets.front();
         e.sourceWeight = entryValue<KnobString, std::string>(_sources, block, kPyroSolverSourceWeight, e.sourceWeight, time, view);
         e.targetWeight = entryValue<KnobString, std::string>(_sources, block, kPyroSolverSourceTargetWeight, e.targetWeight, time, view);
@@ -1211,7 +1125,7 @@ PyroSolver::readForceSettings(double time) const
     }
     f.densityInfluencesGravity = geoKnobValueAt<bool>(_enableDensityInfluencesGravity, f.densityInfluencesGravity, time, view);
     f.gravityScale = geoKnobValueAt<double>(_gravityScale, f.gravityScale, time, view);
-    const std::vector<std::string> density = splitNames(geoKnobValueAt<std::string>(_densityField, f.densityField, time, view));
+    const std::vector<std::string> density = pyroSplitNames(geoKnobValueAt<std::string>(_densityField, f.densityField, time, view));
     f.densityField = density.empty() ? std::string() : density.front();
     f.densityRange[0] = geoKnobValueAt<double>(_densityRange, f.densityRange[0], time, view, 0);
     f.densityRange[1] = geoKnobValueAt<double>(_densityRange, f.densityRange[1], time, view, 1);
@@ -1254,9 +1168,9 @@ PyroSolver::readStepSettings(double time) const
         b.center[static_cast<std::size_t>(d)] = geoKnobValueAt<double>(_center, b.center[static_cast<std::size_t>(d)], time, view, d);
     }
     b.padding = geoKnobValueAt<double>(_padding, b.padding, time, view);
-    b.referenceFields = splitNames(geoKnobValueAt<std::string>(_referenceFields, std::string(), time, view));
+    b.referenceFields = pyroSplitNames(geoKnobValueAt<std::string>(_referenceFields, std::string(), time, view));
     b.referenceThreshold = (float)geoKnobValueAt<double>(_referenceThreshold, b.referenceThreshold, time, view);
-    b.extraFields = splitNames(geoKnobValueAt<std::string>(_extraFields, std::string(), time, view));
+    b.extraFields = pyroSplitNames(geoKnobValueAt<std::string>(_extraFields, std::string(), time, view));
     b.resizeInFullTiles = geoKnobValueAt<bool>(_resizeInFullTiles, b.resizeInFullTiles, time, view);
     b.extrapolateVelocityIntoNewTiles = geoKnobValueAt<bool>(_extrapolateVelocityIntoNewTiles, b.extrapolateVelocityIntoNewTiles, time, view);
     b.falloff = geoKnobValueAt<double>(_falloff, b.falloff, time, view);
@@ -1272,7 +1186,7 @@ PyroSolver::readStepSettings(double time) const
     if (simulationType == ePyroSimulationSparse) {
         const int rule = geoKnobValueAt<int>(_resetRule, (int)p.resetRule, time, view);
         p.resetRule = (PyroResetRule)std::clamp(rule, 0, (int)PyroResetRule::eNewlyOccupiedOrDeoccupied);
-        p.resetFields = splitNames(geoKnobValueAt<std::string>(_fieldsToReset, std::string(), time, view));
+        p.resetFields = pyroSplitNames(geoKnobValueAt<std::string>(_fieldsToReset, std::string(), time, view));
     } else {
         b.limitMaximumSize = true;
         b.dense = true;
@@ -1296,7 +1210,7 @@ PyroSolver::readExportFields(double time) const
         if (!entryValue<KnobBool, bool>(_exports, block, kPyroSolverExportEnabled, true, time, view)) {
             continue;
         }
-        const std::vector<std::string> names = splitNames(entryValue<KnobString, std::string>(_exports, block, kPyroSolverExportField, std::string(), time, view));
+        const std::vector<std::string> names = pyroSplitNames(entryValue<KnobString, std::string>(_exports, block, kPyroSolverExportField, std::string(), time, view));
         if (names.empty() || !seen.insert(names.front()).second) {
             continue;
         }
@@ -1398,6 +1312,20 @@ PyroSolver::getSimCache() const
 }
 
 bool
+PyroSolver::getResidentFrame(int* frame) const
+{
+    std::lock_guard<std::mutex> lock(_residentMutex);
+    if (!_resident) {
+        return false;
+    }
+    if (frame) {
+        *frame = _resident->frame;
+    }
+
+    return true;
+}
+
+bool
 PyroSolver::needsOrderedFrames() const
 {
     return true;
@@ -1439,9 +1367,12 @@ PyroSolver::onNodeHashChanged(U64 hash)
 
     _cooks.onHashChanged(hash);
     _simCache->retainHash(hash);
+    std::unique_ptr<Resident> stale;
     std::lock_guard<std::mutex> lock(_residentMutex);
+    _nodeHash = hash;
+    _nodeHashKnown = true;
     if (_resident && (_resident->series.hash != hash)) {
-        _resident.reset();
+        stale = std::move(_resident);
     }
 }
 
@@ -1568,24 +1499,33 @@ PyroSolver::computeDensityRange()
         }
     }
     const KnobDoublePtr range = _densityRange.lock();
-    if (!output || !range) {
+    if (!range) {
         return;
     }
-    const Settings s = readSettings();
-    SparseTileField field = pyroMakeField(s.voxelSize, s.velocityVoxelScale);
-    std::string error;
-    if (!sparseTileImportFromDetail(field, *output, &error)) {
+    const std::string densityName = readForceSettings(getCurrentTime()).densityField;
+    openvdb::FloatGrid::ConstPtr density;
+    if (output) {
+        output->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+            if (density || (output->primitiveType(prim) != eGeoPrimitiveVDB) || (geoVDBName(*output, prim) != densityName)) {
+                return;
+            }
+            density = openvdb::gridConstPtrCast<openvdb::FloatGrid>(geoVDBGrid(*output, prim));
+        });
+    }
+    if (!density) {
+        postMessage(eMessageTypeInfo, getScriptName_mt_safe() + ": " + tr("Compute Range found no solved %1 field in memory: solve a frame first, or wait for the solve running to finish.").arg(QString::fromUtf8(densityName.c_str())).toStdString());
+
         return;
     }
-    const PyroForceSettings forces = readForceSettings(getCurrentTime());
-    const int density = field.scalarFieldIndex(forces.densityField);
-    if ((density < 0) || (field.tileCount() == 0)) {
-        return;
+    // Every voxel outside the active ones holds the background, the outside air's density.
+    float low = density->background();
+    float high = low;
+    for (openvdb::FloatGrid::ValueOnCIter it = density->cbeginValueOn(); it; ++it) {
+        low = std::min(low, *it);
+        high = std::max(high, *it);
     }
-    const float* data = field.scalarData(density);
-    const auto bounds = std::minmax_element(data, data + field.tileCount() * (std::size_t)kSparseTileVoxels);
-    range->setValue((double)*bounds.first, ViewSpec::all(), 0);
-    range->setValue((double)*bounds.second, ViewSpec::all(), 1);
+    range->setValue((double)low, ViewSpec::all(), 0);
+    range->setValue((double)high, ViewSpec::all(), 1);
 }
 
 PyroSolver::GpuChoice
@@ -1594,6 +1534,8 @@ PyroSolver::chooseGpu(const Settings& s,
 {
     GpuChoice choice;
     const bool required = (s.simulationType == ePyroSimulationMinimalGpu) || (s.useGpu == ePyroUseGpuOn);
+    // A pyro step is heavy work whose state stays resident on the device, so this is the weight
+    // rule's choice for a heavy member: the GPU once the region reaches its minimum size.
     const bool wanted = required || ((s.useGpu == ePyroUseGpuAuto) && ((double)activeVoxels >= kGpuRegionMinPixels));
     if (!wanted) {
         return choice;
@@ -1635,7 +1577,12 @@ std::unique_ptr<PyroSolver::Resident>
 PyroSolver::takeResident(const GeoSimSeries& series,
                          int lastFrame)
 {
+    // Destroyed after the lock is released: freeing device buffers can wait on the GPU.
+    std::unique_ptr<Resident> stale;
     std::lock_guard<std::mutex> lock(_residentMutex);
+    if (_resident && _nodeHashKnown && (_resident->series.hash != _nodeHash)) {
+        stale = std::move(_resident);
+    }
     if (!_resident || !(_resident->series == series) || (_resident->frame > lastFrame)) {
         return std::unique_ptr<Resident>();
     }
@@ -1646,25 +1593,24 @@ PyroSolver::takeResident(const GeoSimSeries& series,
 void
 PyroSolver::keepResident(std::unique_ptr<Resident> resident)
 {
+    if (!resident) {
+        return;
+    }
+    // Outside _residentMutex: bringing the hash up to date reports it to onNodeHashChanged.
+    const NodePtr node = getNode();
+    U64 current = 0;
+    const bool upToDate = node && node->getHashValueIfUpToDate(&current);
+    std::unique_ptr<Resident> dropped;
     std::lock_guard<std::mutex> lock(_residentMutex);
-    _resident = std::move(resident);
-}
-
-std::shared_ptr<std::timed_mutex>
-PyroSolver::walkMutex(const GeoSimSeries& series)
-{
-    std::lock_guard<std::mutex> lock(_walksMutex);
-
-    for (auto it = _walks.begin(); it != _walks.end();) {
-        // Nobody walks a series whose mutex only this map holds.
-        it = ((it->second.use_count() == 1) && !(it->first == series)) ? _walks.erase(it) : std::next(it);
+    // A walk that ran across an edit holds the old series: onNodeHashChanged could not drop it
+    // while the walk had it, and it would hold a second field and its device buffers.
+    const bool edited = (upToDate && (current != resident->series.hash)) || (_nodeHashKnown && (_nodeHash != resident->series.hash));
+    if (edited) {
+        dropped = std::move(resident);
+    } else {
+        dropped = std::move(_resident);
+        _resident = std::move(resident);
     }
-    std::shared_ptr<std::timed_mutex>& walk = _walks[series];
-    if (!walk) {
-        walk = std::make_shared<std::timed_mutex>();
-    }
-
-    return walk;
 }
 
 StatusEnum
@@ -1722,7 +1668,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
 
         return eStatusOK;
     }
-    const std::shared_ptr<std::timed_mutex> walk = walkMutex(series);
+    const std::shared_ptr<std::timed_mutex> walk = _walks.walkMutex(series);
     std::unique_lock<std::timed_mutex> walking(*walk, std::defer_lock);
     while (!walking.try_lock_for(std::chrono::milliseconds(20))) {
         if (running.editedSinceStart() || aborted() || abortIfSuperseded()) {
@@ -1740,6 +1686,9 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         postMessage(eMessageTypeInfo, exportNote);
 
         return eStatusOK;
+    }
+    if (_walks.wasCancelledInThisRender()) {
+        return _walks.endCancelledRender(errorMessage);
     }
 
     // The state to go on from: the resident field, or else the latest kept frame, or else an
@@ -1772,22 +1721,30 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         }
         state->stepper.reset(new PyroStepper(std::move(field)));
     }
+    // Every return before a step changes the field leaves it at the last solved frame, which
+    // the next walk goes on from rather than solving again from Start Frame.
+    const auto stop = [this, &state](StatusEnum status) {
+        keepResident(std::move(state));
 
-    PyroSolveProgress progress(this);
+        return status;
+    };
+
+    GeoSolverWalks::Progress progress(&_walks, false);
     const int from = state->frame;
     const int total = frame - from;
     if (total > 2) {
         progress.start(tr("Solving frames %1 to %2 of %3").arg(from + 1).arg(frame).arg(QString::fromUtf8(getScriptName_mt_safe().c_str())).toStdString());
     }
+    int solving = from + 1;
     PyroStepHooks hooks;
     hooks.aborted = [&]() {
-        return running.editedSinceStart() || aborted();
+        // The panel is polled between substeps too, so one heavy frame does not hold up a cancel.
+        return running.editedSinceStart() || aborted() || !progress.poll((double)(solving - 1 - from) / (double)total);
     };
     for (int h = from + 1; h <= frame; ++h) {
+        solving = h;
         if (running.editedSinceStart() || aborted() || abortIfSuperseded()) {
-            keepResident(std::move(state));
-
-            return eStatusFailed;
+            return stop(eStatusFailed);
         }
         PyroStepSettings step = readStepSettings((double)h);
         step.sourceOnly = h < s.startFrame + s.framesBeforeSolve;
@@ -1799,36 +1756,58 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         stepper.setGpu(gpu.runtime);
         state->gpuHold = gpu.runtime ? gpu.hold : std::shared_ptr<void>();
 
+        // The force volumes come from the same input as the sources, so Limit Source Range picks
+        // their frame too, and Minimal GPU prepares them once per source frame like the sources.
         std::vector<std::string> missing;
         std::shared_ptr<const std::vector<PyroPreparedSource>> prepared;
+        std::shared_ptr<const PyroForceVolumes> forceVolumes;
         const PyroSourceRange range = readSourceRange((double)h);
         int sourceFrame = h;
         if (pyroSourceFrame(range, h, &sourceFrame)) {
             const auto cached = state->sources.find(sourceFrame);
             if (cached != state->sources.end()) {
                 prepared = cached->second;
+                forceVolumes = state->forceVolumes[sourceFrame];
                 missing = state->missing[sourceFrame];
             } else {
                 const bool instances = geoKnobValueAt<bool>(_sourceInstances, false, (double)h, ViewSpec::current());
                 std::vector<PyroSourceVolume> volumes;
                 if (readVolumes(args, sourceFrame, instances, &volumes, errorMessage) != eStatusOK) {
-                    return eStatusFailed;
+                    return stop(eStatusFailed);
                 }
                 std::shared_ptr<std::vector<PyroPreparedSource>> made = std::make_shared<std::vector<PyroPreparedSource>>();
                 for (const PyroSourceEntry& entry : readSourceEntries((double)h)) {
                     PyroPreparedSource one;
                     std::string prepareError;
                     if (!pyroPrepareSource(stepper.field(), entry, volumes, &one, &missing, &prepareError)) {
-                        return fail(tr("a source volume at frame %1 could not be read: %2").arg(sourceFrame).arg(QString::fromUtf8(prepareError.c_str())).toStdString(),
-                                    errorMessage);
+                        return stop(fail(tr("a source volume at frame %1 could not be read: %2").arg(sourceFrame).arg(QString::fromUtf8(prepareError.c_str())).toStdString(),
+                                         errorMessage));
                     }
                     if (one.ready) {
                         made->push_back(std::move(one));
                     }
                 }
                 prepared = made;
+
+                const std::string scaledForces = geoKnobValueAt<std::string>(_scaledForces, std::string(), (double)h, ViewSpec::current());
+                const std::string absoluteForces = geoKnobValueAt<std::string>(_absoluteForces, std::string(), (double)h, ViewSpec::current());
+                if (!pyroSplitNames(scaledForces).empty() || !pyroSplitNames(absoluteForces).empty()) {
+                    // Force volumes are never copied to instance points.
+                    std::vector<PyroSourceVolume> uninstanced;
+                    if (instances && (readVolumes(args, sourceFrame, false, &uninstanced, errorMessage) != eStatusOK)) {
+                        return stop(eStatusFailed);
+                    }
+                    std::shared_ptr<PyroForceVolumes> madeForces = std::make_shared<PyroForceVolumes>();
+                    std::string prepareError;
+                    if (!pyroPrepareForceVolumes(stepper.field(), scaledForces, absoluteForces, instances ? uninstanced : volumes, madeForces.get(), &missing, &prepareError)) {
+                        return stop(fail(tr("a force volume at frame %1 could not be read: %2").arg(sourceFrame).arg(QString::fromUtf8(prepareError.c_str())).toStdString(),
+                                         errorMessage));
+                    }
+                    forceVolumes = madeForces;
+                }
                 if (step.staticBounds) {
                     state->sources[sourceFrame] = prepared;
+                    state->forceVolumes[sourceFrame] = forceVolumes;
                     state->missing[sourceFrame] = missing;
                 }
             }
@@ -1848,33 +1827,23 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         }
 
         const std::shared_ptr<const PyroForceSettings> forces = std::make_shared<const PyroForceSettings>(readForceSettings((double)h));
-        const std::shared_ptr<PyroForceVolumes> forceVolumes = std::make_shared<PyroForceVolumes>();
-        const std::string scaledForces = geoKnobValueAt<std::string>(_scaledForces, std::string(), (double)h, ViewSpec::current());
-        const std::string absoluteForces = geoKnobValueAt<std::string>(_absoluteForces, std::string(), (double)h, ViewSpec::current());
-        if (!splitNames(scaledForces).empty() || !splitNames(absoluteForces).empty()) {
-            std::vector<PyroSourceVolume> volumes;
-            if (readVolumes(args, h, false, &volumes, errorMessage) != eStatusOK) {
-                return eStatusFailed;
-            }
-            std::string prepareError;
-            if (!pyroPrepareForceVolumes(stepper.field(), scaledForces, absoluteForces, volumes, forceVolumes.get(), &missing, &prepareError)) {
-                return fail(tr("a force volume at frame %1 could not be read: %2").arg(h).arg(QString::fromUtf8(prepareError.c_str())).toStdString(),
-                            errorMessage);
-            }
-        }
         const bool onGpu = stepper.usesGpu();
         const bool fieldForces = pyroForcesActive(*forces);
-        const bool volumeForces = !forceVolumes->scaled.empty() || !forceVolumes->absolute.empty();
+        const bool volumeForces = forceVolumes && (!forceVolumes->scaled.empty() || !forceVolumes->absolute.empty());
         const SparseTileVec3f wind = pyroWindVelocity(*forces);
         const bool windy = (wind[0] != 0.f) || (wind[1] != 0.f) || (wind[2] != 0.f);
+        // The background is the air outside the active tiles; once the wind drops it must too.
+        const bool backgroundStale = stepper.field().velocityBackground() != wind;
         hooks.forces = nullptr;
-        if (volumeForces || (fieldForces && (!onGpu || windy))) {
-            hooks.forces = [forces, forceVolumes, onGpu, wind, windy](SparseTileField& field,
-                                                                      const PyroSubstep& sub) {
-                pyroApplyForceVolumes(field, sub.dt, *forceVolumes, forces->densityField);
-                if (!onGpu) {
+        if (volumeForces || (fieldForces && !onGpu) || windy || backgroundStale) {
+            hooks.forces = [forces, forceVolumes, onGpu, fieldForces, wind](SparseTileField& field,
+                                                                            const PyroSubstep& sub) {
+                if (forceVolumes) {
+                    pyroApplyForceVolumes(field, sub.dt, *forceVolumes, forces->densityField);
+                }
+                if (!onGpu && fieldForces) {
                     pyroApplyForces(field, sub.dt, *forces);
-                } else if (windy) {
+                } else {
                     field.setVelocityBackground(wind);
                 }
             };
@@ -1898,7 +1867,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             for (const std::string& name : missing) {
                 names += (names.empty() ? "" : ", ") + name;
             }
-            postMessage(eMessageTypeInfo, getScriptName_mt_safe() + ": " + tr("Volumes For Sourcing has no volume named %1 at frame %2; the entries reading it are skipped.").arg(QString::fromUtf8(names.c_str())).arg(sourceFrame).toStdString());
+            postMessage(eMessageTypeInfo, getScriptName_mt_safe() + ": " + tr("Volumes For Sourcing has no volume named %1 at frame %2; the sources and force volumes reading it are skipped.").arg(QString::fromUtf8(names.c_str())).arg(sourceFrame).toStdString());
         } else {
             postMessage(eMessageTypeInfo, std::string());
         }
@@ -1907,7 +1876,13 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         PyroStepStats stats;
         const PyroStepResult result = stepper.step(h, step, hooks, &stats, &stepError);
         if (result == PyroStepResult::eAborted) {
-            return eStatusFailed;
+            // A frame stopped part way leaves a field that is no solved frame, which nothing may
+            // go on from.
+            if (stats.substeps == 0) {
+                keepResident(std::move(state));
+            }
+
+            return progress.cancelled() ? _walks.endCancelledRender(errorMessage) : eStatusFailed;
         }
         if ((result != PyroStepResult::eOk) || !stepper.syncHost(&stepError)) {
             return fail(tr("frame %1 failed: %2").arg(h).arg(QString::fromUtf8(stepError.c_str())).toStdString(), errorMessage);
@@ -1929,13 +1904,11 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         }
         state->frame = h;
         state->output = result_detail;
-        if (!progress.update((double)(h - from) / (double)total)) {
+        if (!progress.solved(h, (double)(h - from) / (double)total)) {
+            // Cancelled: the frames solved so far are kept, the one asked for is not output.
             keepResident(std::move(state));
-            if (errorMessage) {
-                *errorMessage = getScriptName_mt_safe() + ": " + tr("the solve was cancelled.").toStdString();
-            }
 
-            return eStatusFailed;
+            return _walks.endCancelledRender(errorMessage);
         }
     }
     *outputDetail = exportOutput(state->output, frame, &exportNote);

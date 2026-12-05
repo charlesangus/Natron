@@ -29,7 +29,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <sstream>
 
 #ifdef NATRON_HAVE_GPU
 #include <span>
@@ -168,19 +167,6 @@ forEachFace(SparseTileField& field,
     });
 }
 
-std::vector<std::string>
-splitNames(const std::string& text)
-{
-    std::vector<std::string> names;
-    std::istringstream in(text);
-    std::string name;
-    while (in >> name) {
-        names.push_back(name);
-    }
-
-    return names;
-}
-
 bool
 prepareList(const SparseTileField& like,
             const std::string& names,
@@ -189,7 +175,7 @@ prepareList(const SparseTileField& like,
             std::vector<std::string>* missing,
             std::string* error)
 {
-    for (const std::string& name : splitNames(names)) {
+    for (const std::string& name : pyroSplitNames(names)) {
         PyroSourceEntry entry;
         entry.operation = PyroSourceOperation::eAdd;
         entry.rank = PyroSourceRank::eVector;
@@ -236,9 +222,7 @@ pyroApplyForces(SparseTileField& field,
                 const PyroForceSettings& settings)
 {
     const ForceTerms t = forceTerms(settings, dt);
-    if (t.useWind) {
-        field.setVelocityBackground(t.wind);
-    }
+    field.setVelocityBackground(t.wind);
     const int temperature = (t.buoyancy != 0.) ? field.scalarFieldIndex(kTemperatureField) : -1;
     const int density = t.useDensity ? field.scalarFieldIndex(settings.densityField) : -1;
     if ((temperature < 0) && (density < 0) && !t.useWind) {

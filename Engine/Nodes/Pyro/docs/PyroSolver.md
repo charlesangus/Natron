@@ -26,10 +26,10 @@ Solved frames are kept, in RAM and then on disk, so playing back or scrubbing do
 - **Simulation Type** chooses how much of space is simulated:
   - **Sparse** simulates only the tiles near the smoke, and they follow it as the Bounds page says.
   - **Dense** simulates every tile of the Size and Center box.
-  - **Minimal GPU** keeps the Dense box on the GPU from frame to frame with fixed substeps and static bounds. It plays back fastest, but nothing is cached, so going back solves again from Start Frame. Sources are read once per frame of Limit Source Range and cycled. Controls it cannot honour are disabled.
+  - **Minimal GPU** keeps the Dense box on the GPU from frame to frame with fixed substeps and static bounds. It plays back fastest, but nothing is cached, so going back solves again from Start Frame. Sources and force volumes are read once per frame of Limit Source Range and cycled. Controls it cannot honour are disabled.
   Sparse by default.
 - **Use GPU** chooses where the simulation is solved:
-  - **Auto** uses the GPU when one is available and the field is large enough to gain from it.
+  - **Auto** uses the GPU when one is available and the field has at least 65536 active voxels.
   - **On** always uses the GPU. Without a usable GPU the CPU solves, with a warning.
   - **Off** always uses the CPU.
   Auto by default.
@@ -59,7 +59,7 @@ The Bounds controls other than the box are used by Sparse only.
 
 ### Sourcing
 
-- **Limit Source Range** sources only some frames of the input:
+- **Limit Source Range** sources only some frames of the input, for the force volumes of the External Forces page as well:
   - **Range Type** Static Frame takes every frame's sources from the input at **Frame**.
   - **Range Type** Frame Range takes them from the same frame within **Source Frame Range**, and none for the rest of each cycle of **Cycle Length** frames.
   Off by default; Frame Range, 1 to 24, cycle 24.

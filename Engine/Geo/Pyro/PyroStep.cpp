@@ -206,59 +206,6 @@ pyroCflSubsteps(const SparseTileField& field,
     return std::clamp(static_cast<int>(std::ceil(travel)), 1, std::max(1, maxSubsteps));
 }
 
-SparseTileField
-pyroSourceField(const SparseTileField& like)
-{
-    SparseTileField source(like.voxelSize(), like.origin(), like.velocityVoxelScale());
-    for (int f = 0; f < like.scalarFieldCount(); ++f) {
-        source.addScalarField(like.scalarFieldName(f), like.scalarBackground(f));
-    }
-
-    return source;
-}
-
-bool
-pyroSourceMaximum(SparseTileField& field,
-                  const SparseTileField& source,
-                  bool activate,
-                  std::string* error)
-{
-    if ((source.voxelSize() != field.voxelSize()) || (source.origin() != field.origin())) {
-        return fail(error, "pyro source: the source is not on the field's lattice");
-    }
-    if (source.tileCount() == 0) {
-        return true;
-    }
-    if (activate) {
-        try {
-            field.addTiles(source.topology().coords());
-        } catch (const std::invalid_argument& e) {
-            return fail(error, e.what());
-        }
-    }
-    for (int s = 0; s < source.scalarFieldCount(); ++s) {
-        const int f = field.scalarFieldIndex(source.scalarFieldName(s));
-        if (f < 0) {
-            continue;
-        }
-        const float* from = source.scalarData(s);
-        float* to = field.scalarData(f);
-        source.forEachTile([&](std::int32_t slot) {
-            const std::int32_t target = field.topology().slotOf(source.topology().coordOf(slot));
-            if (target < 0) {
-                return;
-            }
-            const std::size_t src = static_cast<std::size_t>(slot) * kSparseTileVoxels;
-            const std::size_t dst = static_cast<std::size_t>(target) * kSparseTileVoxels;
-            for (int v = 0; v < kSparseTileVoxels; ++v) {
-                to[dst + v] = std::max(to[dst + v], from[src + v]);
-            }
-        });
-    }
-
-    return true;
-}
-
 PyroStepper::PyroStepper(SparseTileField field)
     : _field(std::move(field))
 {
@@ -463,6 +410,8 @@ PyroStepper::step(int frame,
         const bool quantize = settings.quantizeToMaxSubsteps && (count < settings.maxSubsteps);
         for (int k = 0; k < count; ++k) {
             if (hooks.aborted && hooks.aborted()) {
+                out->substeps = index;
+
                 return PyroStepResult::eAborted;
             }
             const double begin = quantize ? (double)quantizedBoundary(k, count, settings.maxSubsteps) / settings.maxSubsteps : 0.;

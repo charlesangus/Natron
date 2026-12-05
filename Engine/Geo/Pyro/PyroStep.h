@@ -123,6 +123,7 @@ struct PyroStepHooks {
 };
 
 struct PyroStepStats {
+    // The substeps run; on eAborted, those run before the abort, so 0 leaves the field as it was.
     int substeps = 0;
     bool converged = true;
 };
@@ -145,20 +146,6 @@ int pyroCflSubsteps(const SparseTileField& field,
                     double dt,
                     double cflCondition,
                     int maxSubsteps);
-
-/** @brief An empty field on @p like's lattice holding its scalar fields, for a source to be imported into. */
-SparseTileField pyroSourceField(const SparseTileField& like);
-
-/**
- * @brief Raises each voxel of every scalar field of @p field to the value of the field of the same
- * name in @p source where that is larger. With @p activate, the tiles active in @p source are
- * activated first; without it, only tiles already active take the source. @p source must be on
- * the field's lattice, as pyroSourceField() makes it.
- **/
-bool pyroSourceMaximum(SparseTileField& field,
-                       const SparseTileField& source,
-                       bool activate,
-                       std::string* error);
 
 /**
  * @brief Owns a simulation's field between frames and solves frame after frame, on the CPU or

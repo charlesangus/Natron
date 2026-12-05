@@ -26,26 +26,32 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
+#include <openvdb/openvdb.h>
 
 #include <QString>
 
 #include "BaseTest.h"
 #include "CacheMemoryPressureGuard.h"
+#include "GeoRenderTestEffect.h"
 #include "Native/NativeGpuParity.h"
 
 #include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/Geo/GeoOpenVDB.h"
 #include "Engine/Geo/GeoVDB.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/Geo/Sparse/SparseTileField.h"
@@ -415,16 +421,26 @@ protected:
         knob->setValue(value, ViewSpec::all(), dimension);
     }
 
+    static void setInt(const NodePtr& node,
+                       const char* name,
+                       int value)
+    {
+        KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
     EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
                                           double time,
                                           GeoDetailConstPtr* detail,
-                                          std::string* error)
+                                          std::string* error,
+                                          const AbortableRenderInfoPtr& abortInfo = AbortableRenderInfoPtr())
     {
         ParallelRenderArgsSetter frameRenderArgs(time,
                                                  ViewIdx(0),
                                                  true /*isRenderUserInteraction*/,
                                                  false /*isSequential*/,
-                                                 AbortableRenderInfo::create(true, 0),
+                                                 abortInfo ? abortInfo : AbortableRenderInfo::create(true, 0),
                                                  node,
                                                  0 /*textureIndex*/,
                                                  getApp()->getTimeLine().get(),
@@ -614,4 +630,133 @@ TEST_F(PyroSolverTest, ExportingOnlyDensityOutputsOnePrimitive)
     });
     ASSERT_EQ(1u, names.size());
     EXPECT_EQ(std::string(kPyroDensityField), names.front());
+}
+
+namespace {
+
+// The background of the velocity grid in `detail`, false without one.
+bool
+velocityBackgroundAt(const GeoDetailConstPtr& detail,
+                     openvdb::Vec3f* background)
+{
+    bool found = false;
+    detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
+        if (found || (detail->primitiveType(prim) != eGeoPrimitiveVDB) || (geoVDBName(*detail, prim) != kSparseTileVelocityGridName)) {
+            return;
+        }
+        const openvdb::Vec3fGrid::ConstPtr grid = openvdb::gridConstPtrCast<openvdb::Vec3fGrid>(geoVDBGrid(*detail, prim));
+        if (grid) {
+            *background = grid->background();
+            found = true;
+        }
+    });
+
+    return found;
+}
+
+struct TriangleInputScope {
+    ~TriangleInputScope()
+    {
+        geoRenderTestTriangleHook() = std::function<void()>();
+        geoRenderTestTriangleError().clear();
+    }
+};
+
+} // namespace
+
+TEST_F(PyroSolverTest, AWindDroppingToZeroClearsTheVelocityBackground)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    setDouble(node, kPyroSolverParamBuoyancyScale, 0.);
+    KnobDoublePtr windSpeed = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(kPyroSolverParamWindSpeed));
+    ASSERT_TRUE(windSpeed != NULL);
+    windSpeed->setValueAtTime(3., 2., ViewSpec::all(), 0);
+    windSpeed->setValueAtTime(4., 0., ViewSpec::all(), 0);
+
+    GeoDetailConstPtr detail;
+    std::string error;
+    openvdb::Vec3f background(0.f);
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 3., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    ASSERT_TRUE(velocityBackgroundAt(detail, &background));
+    EXPECT_FLOAT_EQ(2.f, background[0]);
+
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 5., &detail, &error)) << error;
+    ASSERT_TRUE(detail != NULL);
+    ASSERT_TRUE(velocityBackgroundAt(detail, &background));
+    EXPECT_FLOAT_EQ(0.f, background[0]);
+    EXPECT_FLOAT_EQ(0.f, background[1]);
+    EXPECT_FLOAT_EQ(0.f, background[2]);
+}
+
+TEST_F(PyroSolverTest, AnInputThatAbortsOrFailsKeepsTheSolvedState)
+{
+    const TriangleInputScope restore;
+    NodePtr input = add(kTestPluginIDGeoRenderTriangle);
+    ASSERT_TRUE(input != NULL);
+    NodePtr node = solverOn(input, 0.2);
+    ASSERT_TRUE(node != NULL);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, 4., &detail, &error)) << error;
+    ASSERT_EQ(4u, pyro->getSolvedFrameCount());
+
+    for (int fails = 0; fails < 2; ++fails) {
+        SCOPED_TRACE(fails ? "failed" : "aborted");
+        const int frame = 5 + fails;
+        AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+        if (fails) {
+            geoRenderTestTriangleError() = "the input failed";
+        } else {
+            geoRenderTestTriangleHook() = [abortInfo]() {
+                abortInfo->setAborted();
+            };
+        }
+        EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, pull(node, (double)frame, &detail, &error, abortInfo));
+        geoRenderTestTriangleHook() = std::function<void()>();
+        geoRenderTestTriangleError().clear();
+
+        int kept = 0;
+        EXPECT_TRUE(pyro->getResidentFrame(&kept));
+        EXPECT_EQ(frame - 1, kept);
+        const std::uint64_t solved = pyro->getSolvedFrameCount();
+        ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, (double)frame, &detail, &error)) << error;
+        EXPECT_EQ(solved + 1, pyro->getSolvedFrameCount());
+    }
+}
+
+TEST_F(PyroSolverTest, AnAbortAfterAnEditKeepsNoStaleState)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2);
+    ASSERT_TRUE(node != NULL);
+    // One substep a frame, so the abort is seen between frames, where the state is whole and the
+    // walk would keep it.
+    setInt(node, kPyroSolverParamMaxSubsteps, 1);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeOk;
+    std::thread walker([&]() {
+        GeoDetailConstPtr result;
+        std::string error;
+        code = pull(node, 100000., &result, &error, abortInfo);
+    });
+    const std::chrono::steady_clock::time_point waitStart = std::chrono::steady_clock::now();
+    while ((pyro->getSolvedFrameCount() < 3) && (std::chrono::steady_clock::now() - waitStart < std::chrono::seconds(30))) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const std::uint64_t walked = pyro->getSolvedFrameCount();
+    setDouble(node, kPyroSolverParamTimeScale, 0.5);
+    // The new hash reaches the solver while the walk still holds its state.
+    (void)node->getHashValue();
+    abortInfo->setAborted();
+    walker.join();
+
+    EXPECT_GE(walked, 3u) << "the walk never started";
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, code);
+    int frame = 0;
+    EXPECT_FALSE(pyro->getResidentFrame(&frame)) << "the state of frame " << frame << " outlived the edit";
 }

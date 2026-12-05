@@ -5,14 +5,15 @@ whose second source entry reads that density into the temperature field too, so 
 rises. The stage is read by flattening the GeoToUSD to a .usda through a probe USDWrite and opening it
 with pxr; the top of the extent of its Volume prims tells how far the smoke has risen.
 
-Sections, run once with Use GPU on Auto and once with it Off:
+Sections, run once with Use GPU On and once with it Off:
   - playback: the timeline steps through frames 1 to LAST_FRAME, each shown in the scene view with no
     error; the smoke at LAST_FRAME reaches higher than at the first shot frame;
   - scrub: back to frame SCRUB_FRAME, the stage holds the smoke as high as it was after playback;
   - edit: Buoyancy Scale goes to 0, and frame SCRUB_FRAME then holds smoke that has not risen as far,
     so the simulation started over. Buoyancy Scale is then put back.
 Screenshots: m542_pyro_smoke_<pass>_f12.png, _f24.png and _f48.png in $NATRON_GUI_TEST_OUT, <pass>
-being auto and cpu.
+being gpu and cpu. The gpu pass notes whether a GPU solved it: without a usable one the CPU solves,
+and the solver's warning says so.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m542_pyro_smoke.py
 """
@@ -35,7 +36,7 @@ VOXEL_SIZE = 0.1
 RISE_MARGIN = 0.05
 # GeoPrimitive's Type, and PyroSolver's Use GPU.
 SHAPE_SPHERE = 3
-USE_GPU_AUTO = 0
+USE_GPU_ON = 1
 USE_GPU_OFF = 2
 DEFAULT_BUOYANCY = 1.0
 
@@ -153,6 +154,9 @@ try:
                 yield ("sleep", SETTLE_MS)
                 shot("m542_pyro_smoke_%s_f%d.png" % (name, frame))
         report("NOTE %s: frames 1 to %d shown in %.2f s" % (name, LAST_FRAME, time.monotonic() - started))
+        if name == "gpu":
+            message = solver.getPersistentMessage() or ""
+            report("NOTE gpu: %s" % (message if "GPU is not available" in message else "solved on the GPU"))
         first = smoke_top(SHOT_FRAMES[0])
         last = smoke_top(LAST_FRAME)
         check(last > first + RISE_MARGIN,
@@ -180,8 +184,8 @@ try:
         ok = yield ("until", lambda: view() is not None, STARTUP_TIMEOUT_S)
         require(ok, "the scene view is up")
 
-        use_gpu.setValue(USE_GPU_AUTO)
-        yield from solve_pass("auto")
+        use_gpu.setValue(USE_GPU_ON)
+        yield from solve_pass("gpu")
         use_gpu.setValue(USE_GPU_OFF)
         yield from solve_pass("cpu")
 

@@ -87,6 +87,9 @@ bool pyroSourceFrame(const PyroSourceRange& range,
                      int frame,
                      int* sourceFrame);
 
+/** @brief The names in a space-separated list of field or volume names. */
+std::vector<std::string> pyroSplitNames(const std::string& text);
+
 /** @brief Canonical frames per second the strengths and Use Timestep are measured against. */
 inline constexpr double kPyroSourceCanonicalRate = 24.;
 

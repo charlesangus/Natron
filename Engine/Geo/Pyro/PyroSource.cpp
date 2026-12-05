@@ -58,19 +58,6 @@ fail(std::string* error,
     return false;
 }
 
-std::vector<std::string>
-splitNames(const std::string& text)
-{
-    std::vector<std::string> names;
-    std::istringstream in(text);
-    std::string name;
-    while (in >> name) {
-        names.push_back(name);
-    }
-
-    return names;
-}
-
 bool
 hasVolume(const std::vector<PyroSourceVolume>& volumes,
           const std::string& name)
@@ -346,6 +333,19 @@ covers(const SparseTileField& values,
 
 } // anonymous namespace
 
+std::vector<std::string>
+pyroSplitNames(const std::string& text)
+{
+    std::vector<std::string> names;
+    std::istringstream in(text);
+    std::string name;
+    while (in >> name) {
+        names.push_back(name);
+    }
+
+    return names;
+}
+
 bool
 pyroSourceFrame(const PyroSourceRange& range,
                 int frame,
@@ -437,7 +437,7 @@ pyroPrepareSource(const SparseTileField& like,
     }
     const bool vector = entry.rank == PyroSourceRank::eVector;
     const bool blend = entry.operation == PyroSourceOperation::eBlend;
-    const std::vector<std::string> names = splitNames(entry.sourceVolume);
+    const std::vector<std::string> names = pyroSplitNames(entry.sourceVolume);
     if (names.empty()) {
         return true;
     }
@@ -447,11 +447,11 @@ pyroPrepareSource(const SparseTileField& like,
     if (vector && (names.size() != 1) && (names.size() != 3)) {
         return fail(error, "pyro source: a vector source takes one vector volume or three scalar volumes, not \"" + entry.sourceVolume + "\"");
     }
-    const std::vector<std::string> weightNames = splitNames(entry.sourceWeight);
+    const std::vector<std::string> weightNames = pyroSplitNames(entry.sourceWeight);
     if (blend && (weightNames.size() != 1)) {
         return fail(error, "pyro source: Blend into " + entry.targetField + " needs one Source Weight volume");
     }
-    if (blend && splitNames(entry.targetWeight).size() != 1) {
+    if (blend && pyroSplitNames(entry.targetWeight).size() != 1) {
         return fail(error, "pyro source: Blend into " + entry.targetField + " needs one Target Weight field");
     }
 
@@ -535,7 +535,7 @@ pyroEnsureSourceTarget(SparseTileField& field,
         }
     }
     if (entry.operation == PyroSourceOperation::eBlend) {
-        const std::vector<std::string> weights = splitNames(entry.targetWeight);
+        const std::vector<std::string> weights = pyroSplitNames(entry.targetWeight);
         if (weights.size() == 1) {
             if (field.vectorFieldIndex(weights[0]) >= 0) {
                 return fail(error, "pyro source: the target weight " + weights[0] + " is a vector field, not a scalar one");
@@ -586,7 +586,7 @@ pyroApplySource(SparseTileField& field,
     }
     const int sourceWeightField = blend ? values.scalarFieldIndex(kWeightName) : -1;
     const float* sourceWeight = blend ? values.scalarData(sourceWeightField) : nullptr;
-    const int targetWeightField = blend ? field.scalarFieldIndex(splitNames(entry.targetWeight).front()) : -1;
+    const int targetWeightField = blend ? field.scalarFieldIndex(pyroSplitNames(entry.targetWeight).front()) : -1;
     float* targetWeight = blend ? field.scalarData(targetWeightField) : nullptr;
     const double scale = merge.scale;
 

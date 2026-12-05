@@ -72,9 +72,9 @@ bool pyroForcesActive(const PyroForceSettings& settings);
 
 /**
  * @brief Applies buoyancy, density-weighted gravity and wind to @p field's velocity over a substep
- * of @p dt seconds, face by face, and makes the wind the velocity's background. Buoyancy pushes
- * along -gravity by buoyancyScale * g * T * (reference - ambient) / ambient, T read from the
- * temperature field at the face; density gravity pushes along gravity by gravityScale * g *
+ * of @p dt seconds, face by face, and makes the wind, zero without one, the velocity's background.
+ * Buoyancy pushes along -gravity by buoyancyScale * g * T * (reference - ambient) / ambient, T
+ * read from the temperature field at the face; density gravity pushes along gravity by gravityScale * g *
  * ramp(density remapped from densityRange), held at terminalVelocity; the wind pulls the velocity
  * toward the wind velocity with a rate of one per second.
  **/

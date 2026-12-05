@@ -190,6 +190,22 @@ TEST(PyroForces, WindPullsTheVelocityAndBecomesTheBackground)
     EXPECT_FLOAT_EQ(2.f, background[2]);
 }
 
+TEST(PyroForces, AWindDroppingToZeroClearsTheBackground)
+{
+    PyroForceSettings s = noForces();
+    s.windSpeed = 2.;
+    SparseTileField field = box(0.f, 0.f);
+    pyroApplyForces(field, kStep, s);
+    ASSERT_FLOAT_EQ(2.f, field.velocityBackground()[0]);
+
+    s.windSpeed = 0.;
+    pyroApplyForces(field, kStep, s);
+    const SparseTileVec3f background = field.velocityBackground();
+    EXPECT_FLOAT_EQ(0.f, background[0]);
+    EXPECT_FLOAT_EQ(0.f, background[1]);
+    EXPECT_FLOAT_EQ(0.f, background[2]);
+}
+
 TEST(PyroForces, AnAbsoluteForceAddsItsAccelerationTimesTheStep)
 {
     const std::vector<PyroSourceVolume> volumes = { vectorVolume("push", { 0.f, 3.f, -1.f }) };

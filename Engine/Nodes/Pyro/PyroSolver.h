@@ -42,6 +42,7 @@
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Loop/GeoSimCache.h"
+#include "Engine/Nodes/Loop/GeoSolverWalk.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeKnobRepeat.h"
@@ -240,6 +241,9 @@ public:
 
     const GeoSimCache& getSimCache() const WARN_UNUSED_RETURN;
 
+    /** @brief The frame of the solved state held in memory to go on from, false when none is. */
+    bool getResidentFrame(int* frame) const WARN_UNUSED_RETURN;
+
 private:
     struct Resident;
     struct GpuChoice;
@@ -279,7 +283,6 @@ private:
     static RepeatedBlockSpec exportSpec();
     void refreshEnabledKnobs();
     void refreshSourceKnobs(int block);
-    // Sets Density Range to the range of the density field in the last solved frame held in memory.
     void computeDensityRange();
 
     void postMessage(MessageTypeEnum type,
@@ -306,8 +309,6 @@ private:
     std::unique_ptr<Resident> takeResident(const GeoSimSeries& series,
                                            int lastFrame);
     void keepResident(std::unique_ptr<Resident> resident);
-
-    std::shared_ptr<std::timed_mutex> walkMutex(const GeoSimSeries& series);
 
     KnobButtonWPtr _resetSimulation;
     KnobIntWPtr _startFrame;
@@ -389,11 +390,13 @@ private:
 
     // The cache holds only details; the solved state a walk can go on from without converting VDB
     // primitives back, and the GPU buffers holding it, live here.
-    std::mutex _residentMutex;
+    mutable std::mutex _residentMutex;
     std::unique_ptr<Resident> _resident;
+    // The node's hash as last reported, against which a walk's state is kept or dropped.
+    U64 _nodeHash = 0;
+    bool _nodeHashKnown = false;
 
-    std::mutex _walksMutex;
-    std::map<GeoSimSeries, std::shared_ptr<std::timed_mutex>> _walks;
+    GeoSolverWalks _walks { this };
 };
 
 NATRON_NAMESPACE_EXIT

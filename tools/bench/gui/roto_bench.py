@@ -506,6 +506,14 @@ try:
         yield ("until", roto_panel_open, OP_TIMEOUT_S)
         gt.require(roto_panel_open(), "the Roto's settings panel is open")
 
+    def select_tool(gl):
+        """Picks the Roto's selection tool with its Q shortcut. Call it with the Roto's panel open and
+        the Roto viewed and rendered: the key goes to the viewer's active interact, which a Roto
+        is only once its panel is open and the viewer has caught up with it."""
+        yield ("sleep", SETTLE_MS)
+        send_key(gl, Qt.Key_Q)
+        yield ("sleep", SETTLE_MS)
+
     def view(node):
         v = viewer_node()
         if v.getInput(0) is not None:
@@ -1137,10 +1145,9 @@ try:
             emit({"type": "setup", "what": "overlay-shapes", "n": count, "points": POINTS,
                   "keys": OVERLAY_KEYS, "build_ms": round(mono_ms() - t0, 3)})
             yield from open_roto_panel(node)
-            # The selection tool shortcut only acts while the Roto's interact is active (panel open).
-            send_key(gl, Qt.Key_Q)
             view(node)
             yield ("sleep", RENDER_MS)
+            yield from select_tool(gl)
             extra = {"format": FORMATS[SHAPE_FORMAT], "shapes": count, "points": POINTS, "keys": OVERLAY_KEYS}
             if count in counts:
                 for cmd in run_op("overlay_draw", roto_overlay_draw_op(sc), "roto-overlay", count, extra):
@@ -1368,6 +1375,12 @@ try:
             st["land_passes"] = land_passes
             if not ok:
                 raise RuntimeError("the first overlay mapping did not land within %g s" % WARP_LAND_TIMEOUT_S)
+            # Every selected shape draws its own list, so far fewer lists than shapes means the
+            # select-all did not take and the op would time a different overlay.
+            lists = [int(r["lists"]) for r in land_passes if "lists" in r]
+            if lists and lists[-1] < len(sc.shapes) // 2:
+                raise RuntimeError("the overlay drew %d lists for %d shapes: the select-all did not select them"
+                                   % (lists[-1], len(sc.shapes)))
 
         def events(st, rep):
             w, h = float(gl.width()), float(gl.height())
@@ -1470,8 +1483,9 @@ try:
             emit({"type": "setup", "what": "overlay-warp-shapes", "n": count, "points": POINTS,
                   "keys": OVERLAY_KEYS, "build_ms": round(mono_ms() - t0, 3)})
             yield from open_roto_panel(node)
-            # The selection tool shortcut only acts while the Roto's interact is active (panel open).
-            send_key(gl, Qt.Key_Q)
+            view(node)
+            yield ("sleep", RENDER_MS)
+            yield from select_tool(gl)
             for mode in WARP_MODES:
                 made = []
                 t0 = mono_ms()

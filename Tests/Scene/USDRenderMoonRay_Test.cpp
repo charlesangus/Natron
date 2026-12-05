@@ -3244,28 +3244,36 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesTheFlatRend
     RenderedPlane flat;
     ASSERT_TRUE(renderRgba(node, &flat));
 
-    // Column 4 of the middle row, left of the Veil, sees the fog with the Back card inside it.
+    // MoonRay's flat alpha leaves out the volume in front of a part-present surface (1 - 0.5 T
+    // over the fog behind the card alone), so alpha is held to the analytic value and only
+    // colour to the flat render. Column 4 of the middle row, left of the Veil, sees the fog with
+    // the Back card inside it.
     const double halfTangent = 20.955 / (2. * 35.);
     const int column = 4;
     const double tx = (((double)column + 0.5) / kSize * 2. - 1.) * halfTangent;
     const double ty = (((double)(kSize / 2) + 0.5) / kSize * 2. - 1.) * halfTangent;
     const double slant = std::sqrt(1. + tx * tx + ty * ty);
     const double fogTransmittance = std::exp(-kFogExtinction * (holderDepth - kFogFront) * slant);
-    EXPECT_NEAR(1. - fogTransmittance * (1. - backPresence), flat.pixels[pixel(kSize / 2, column) * 4 + 3], 0.02)
-        << "the alpha of the cut fog with the Back card inside it, left of the Veil";
+    EXPECT_NEAR(1. - fogTransmittance * (1. - backPresence), result.pixels[pixel(kSize / 2, column) * 4 + 3], 0.02)
+        << "the held out alpha of the fog with the Back card inside it, left of the Veil";
 
     double worst = 0.;
     std::size_t worstAt = 0;
     double sum = 0.;
+    std::size_t compared = 0;
     for (std::size_t i = 0; i < flat.pixels.size(); ++i) {
+        if ((i % 4) == 3) {
+            continue;
+        }
         const double d = std::abs((double)flat.pixels[i] - (double)result.pixels[i]);
         if (d > worst) {
             worst = d;
             worstAt = i;
         }
         sum += d;
+        ++compared;
     }
     EXPECT_LE(worst, 2e-2) << "worst at pixel " << ((worstAt / 4) % kSize) << "," << ((worstAt / 4) / kSize) << " channel " << "RGBA"[worstAt % 4]
                            << ": flat " << flat.pixels[worstAt] << ", held out " << result.pixels[worstAt];
-    EXPECT_LE(sum / (double)flat.pixels.size(), 5e-3);
+    EXPECT_LE(sum / (double)compared, 5e-3);
 }

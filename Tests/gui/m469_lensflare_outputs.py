@@ -23,7 +23,7 @@ STARTUP_TIMEOUT_S = 60.0
 POLL_TIMEOUT_S = 60.0
 CHANGE_PICKUP_MS = 400
 PLUGIN_ID = "LensFlare"
-LIT_SAMPLES_MIN = 20
+LIT_SAMPLES_MIN = 8
 LIGHT_X = 1300.0
 LIGHT_Y = 700.0
 OUTPUTS = ("comp", "flare", "starburst", "ghost", "ghostAperture", "starburstAperture", "diagram")
@@ -75,25 +75,14 @@ try:
         else:
             report("NOTE could not save screenshot " + path)
 
-    def lit_samples(image, step=4):
-        if image is None:
-            return 0
-        count = 0
-        for y in range(0, image.height(), step):
-            for x in range(0, image.width(), step):
-                c = image.pixelColor(x, y)
-                if c.red() + c.green() + c.blue() > 60:
-                    count += 1
-        return count
-
-    def differing_samples(a, b, step=4):
+    def differing_samples(a, b, step=1, threshold=30):
         if a is None or b is None or a.size() != b.size():
             return -1
         count = 0
         for y in range(0, a.height(), step):
             for x in range(0, a.width(), step):
                 pa, pb = a.pixelColor(x, y), b.pixelColor(x, y)
-                if abs(pa.red() - pb.red()) + abs(pa.green() - pb.green()) + abs(pa.blue() - pb.blue()) > 30:
+                if abs(pa.red() - pb.red()) + abs(pa.green() - pb.green()) + abs(pa.blue() - pb.blue()) > threshold:
                     count += 1
         return count
 
@@ -140,8 +129,7 @@ try:
             p.setValue(value)
         light = node.getParam("light1Position")
         require(light is not None, "the first light's Position knob exists")
-        light.setValue(LIGHT_X, 0)
-        light.setValue(LIGHT_Y, 1)
+        light.set(LIGHT_X, LIGHT_Y)
 
         output = node.getParam("output")
         require(output is not None, "LensFlare has an output parameter")
@@ -159,16 +147,28 @@ try:
         require(ok, "the viewer is up")
         set_zoom("Fit")
 
+        # A flare is mostly black with a few small features, and the viewer's frame
+        # and labels are lit even with nothing rendered, so "lit" means differing
+        # from the viewer showing the disabled (empty) node, compared pixel by pixel.
+        disable = node.getParam("disableNode")
+        require(disable is not None, "LensFlare has a disableNode parameter")
+        disable.setValue(True)
+        yield from wait_rendered("the disabled LensFlare")
+        blank = grab_viewer()
+        require(blank is not None, "grabbed the blank viewer")
+        disable.setValue(False)
+
         shots = {}
         for index, name in enumerate(OUTPUTS):
             output.setValue(index)
             yield from wait_rendered("Output = %s" % name)
-            ok = yield ("until", lambda: lit_samples(grab_viewer()) >= LIT_SAMPLES_MIN, POLL_TIMEOUT_S)
+            ok = yield ("until", lambda: differing_samples(grab_viewer(), blank) >= LIT_SAMPLES_MIN, POLL_TIMEOUT_S)
             image = grab_viewer()
-            check(ok, "Output = %s draws a lit image (%d lit samples)" % (name, lit_samples(image)))
+            check(ok, "Output = %s draws a lit image (%d samples differ from the blank viewer)"
+                  % (name, differing_samples(image, blank)))
             save_image(image, "m469_lensflare_output_%s" % name)
             shots[name] = image
-        diff = differing_samples(shots.get("comp"), shots.get("diagram"))
+        diff = differing_samples(shots.get("comp"), shots.get("diagram"), step=4)
         check(diff >= LIT_SAMPLES_MIN, "the Diagram differs from the Comp (%d differing samples)" % diff)
 
         output.setValue(0)

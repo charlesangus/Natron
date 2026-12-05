@@ -76,6 +76,13 @@ struct ParticleGpuChunk {
     std::uint32_t bound = 0;
 };
 
+enum ParticleGpuAppendEnum {
+    eParticleGpuAppended = 0,
+    // The appended detail's resident columns differ from the state's: read back and upload again.
+    eParticleGpuAppendColumns,
+    eParticleGpuAppendFailed,
+};
+
 enum ParticleGpuStatusEnum {
     eParticleGpuDone = 0,
     eParticleGpuFailed,
@@ -154,6 +161,15 @@ public:
                                bool planar,
                                const std::function<bool()>& aborted,
                                std::string* error);
+
+    /**
+     * @brief Makes @p next the source. Its points up to source()'s count must be source()'s, in
+     * the same offsets; the points after them join the particles as live ones, after every
+     * particle already there and in their order. Returns eParticleGpuAppendColumns, changing
+     * nothing, when the resident attributes of @p next would give other columns than columns().
+     **/
+    ParticleGpuAppendEnum append(GeoDetail next,
+                                 std::string* error);
 
     /** @brief Downloads the live count of every chunk into its bound. */
     bool syncCounts(std::string* error);

@@ -42,6 +42,7 @@
 #include "Engine/AppInstance.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/ContentHasher.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoParticleBirth.h"
@@ -955,5 +956,68 @@ PopSource::renderGeometry(const GeoRenderActionArgs& args,
 
     return status;
 } // PopSource::renderGeometry
+
+bool
+PopSource::gpuEmit(GeoDetailBuilder& particles,
+                   const PopGpuEmitArgs& args,
+                   std::string* error)
+{
+    const PopSourceParams params = readParams(args.time, args.view);
+    const double before = std::floor(args.time);
+    const double after = std::ceil(args.time);
+    const EffectInstancePtr input = getInput(1);
+    const auto evaluate = [&](double t,
+                              GeoDetailConstPtr* detail) {
+        if (!input || !input->producesGeometryData()) {
+            return true;
+        }
+        std::string inputError;
+        const RenderRoIRetCode code = input->evaluateGeometry(EvaluateGeometryArgs(t, args.view, args.byPassCache, args.context), detail, &inputError);
+        if (code != eRenderRoIRetCodeOk) {
+            *error = (code == eRenderRoIRetCodeAborted) ? std::string("aborted") : inputError;
+
+            return false;
+        }
+
+        return true;
+    };
+    GeoDetailConstPtr first;
+    GeoDetailConstPtr second;
+    if (!evaluate(before, &first)) {
+        return false;
+    }
+    if (after == before) {
+        second = first;
+    } else if (!evaluate(after, &second)) {
+        return false;
+    }
+    const GeoDetailConstPtr source = popSourceInterpolate(first, second, args.time - before);
+    if (!source) {
+        *error = tr("PopSource needs geometry on its Source input.").toStdString();
+
+        return false;
+    }
+    if (args.aborted && args.aborted()) {
+        *error = "aborted";
+
+        return false;
+    }
+
+    const PopSourceStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, getApp() ? getApp()->getProjectFrameRate() : 0., args.context.get());
+    PopSourceResult result;
+    bool born = false;
+    try {
+        born = popSourceBirth(particles, *source, params, step, &result, error);
+    } catch (const std::exception& e) {
+        *error = std::string("PopSource: ") + e.what();
+    }
+    if (born && !result.info.empty()) {
+        setPersistentMessage(eMessageTypeInfo, result.info);
+    } else {
+        clearPersistentMessage(false);
+    }
+
+    return born;
+} // PopSource::gpuEmit
 
 NATRON_NAMESPACE_EXIT

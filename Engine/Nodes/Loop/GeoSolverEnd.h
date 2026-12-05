@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -175,6 +176,51 @@ public:
     virtual RenderContextPtr getBlockPreviewContext(const RenderContextPtr& base,
                                                     double time) const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+protected:
+    /** @brief A frame for solveFrameElsewhere() to solve. */
+    struct FrameSolve {
+        EffectInstancePtr body;
+        ViewIdx view;
+        bool byPassCache = false;
+        int frame = 0;
+        int substeps = 1;
+        // The result of the frame before.
+        GeoDetailConstPtr previous;
+        // The render context of a substep, as the body cooks under it.
+        std::function<RenderContextPtr(int substep)> context;
+        // Whether the solve must stop: an edit, an abort or a newer render. Asked on the render
+        // thread only.
+        std::function<bool()> stopped;
+
+        // The time a substep solves to.
+        double substepTime(int substep) const
+        {
+            return (double)(frame - 1) + (double)(substep + 1) / (double)substeps;
+        }
+    };
+
+    enum FrameSolveEnum {
+        // The frame is to be solved by cooking the body, substep by substep.
+        eFrameSolveDeclined = 0,
+        eFrameSolveDone,
+        // The solve stopped; the frame is dropped and nothing is reported.
+        eFrameSolveStopped,
+    };
+
+    /**
+     * @brief Solves solve.frame some other way than by cooking the body, into *result, or
+     * declines to. Declines by default.
+     **/
+    virtual FrameSolveEnum solveFrameElsewhere(const FrameSolve& solve,
+                                               GeoDetailConstPtr* result) WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The message shown, in place of none, once a request this node renders succeeds;
+     * an empty message shows none.
+     **/
+    void setSolveNote(MessageTypeEnum type,
+                      const std::string& note);
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -219,6 +265,8 @@ private:
 
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
+    // Posts the note setSolveNote() last set.
+    void postSolveNote();
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
@@ -273,6 +321,8 @@ private:
 
     QMutex _messageMutex;
     std::string _posted;
+    MessageTypeEnum _noteType = eMessageTypeInfo;
+    std::string _note;
 
     std::unique_ptr<GeoSimCache> _simCache;
     std::atomic<U64> _resetGeneration { 0 };

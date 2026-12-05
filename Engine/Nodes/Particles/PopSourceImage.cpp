@@ -650,4 +650,37 @@ PopSourceImage::renderGeometry(const GeoRenderActionArgs& args,
     return status;
 } // PopSourceImage::renderGeometry
 
+bool
+PopSourceImage::gpuEmit(GeoDetailBuilder& particles,
+                        const PopGpuEmitArgs& args,
+                        std::string* error)
+{
+    const PopSourceImageParams params = readParams(args.time, args.view);
+    const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
+    const GeoParticleBirthStep step = GeoParticleBirth::stepFromContext(getFullyQualifiedName(), args.time, fps, args.context.get());
+
+    const GeoIndex births = GeoParticleBirth::count(particles.detail(), step, params.birthRate, params.impulseCount, nullptr);
+    GeoImageSampler rgba;
+    GeoImageSampler vectors;
+    bool haveVectors = false;
+    if ((births > 0) && !fetchImages(args.time, args.view, params.velocityLayer, args.abortInfo, &rgba, &vectors, &haveVectors, error)) {
+        return false;
+    }
+
+    PopSourceImageResult result;
+    bool born = false;
+    try {
+        born = popSourceImageBirth(particles, rgba, haveVectors ? &vectors : nullptr, params, step, fps, &result, error, args.aborted);
+    } catch (const std::exception& e) {
+        *error = std::string("PopSourceImage: ") + e.what();
+    }
+    if (born && !result.info.empty()) {
+        setPersistentMessage(eMessageTypeInfo, result.info);
+    } else {
+        clearPersistentMessage(false);
+    }
+
+    return born;
+} // PopSourceImage::gpuEmit
+
 NATRON_NAMESPACE_EXIT

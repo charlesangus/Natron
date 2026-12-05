@@ -26,6 +26,8 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -33,19 +35,37 @@
 #include <limits>
 #include <memory>
 #include <random>
+#include <set>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <QString>
+
 #include "Tests/BaseTest.h"
+#include "Tests/CacheMemoryPressureGuard.h"
 #include "Tests/Native/NativeGpuParity.h"
 
+#include "Engine/AbortableRenderInfo.h"
+#include "Engine/AppInstance.h"
+#include "Engine/AppManager.h"
+#include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoAttribute.h"
 #include "Engine/Geo/GeoParticles.h"
 #include "Engine/Geo/ParticleGpuState.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Geometry/GeoPrimitive.h"
+#include "Engine/Nodes/Geometry/GeoTransform.h"
+#include "Engine/Nodes/Geometry/GeoWrangle.h"
+#include "Engine/Nodes/Loop/GeoSolverBegin.h"
+#include "Engine/Nodes/Loop/GeoSolverEnd.h"
+#include "Engine/Nodes/Particles/ParticleSolverBegin.h"
+#include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/Nodes/Particles/PopAxisForce.h"
 #include "Engine/Nodes/Particles/PopDrag.h"
 #include "Engine/Nodes/Particles/PopForce.h"
@@ -53,14 +73,21 @@
 #include "Engine/Nodes/Particles/PopGpuForm.h"
 #include "Engine/Nodes/Particles/PopInteract.h"
 #include "Engine/Nodes/Particles/PopKill.h"
+#include "Engine/Nodes/Particles/PopSource.h"
 #include "Engine/Nodes/Particles/PopSpeedLimit.h"
 #include "Engine/Nodes/Particles/PopWind.h"
+#include "Engine/ParallelRenderArgs.h"
+#include "Engine/TimeLine.h"
+#include "Engine/ViewIdx.h"
 
 #ifdef NATRON_HAVE_GPU
+#include "Gpu/GpuTestSelector.h"
+
 #include "Engine/Gpu/GpuBuffer.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/Gpu/GpuSizeClass.h"
+#include "Engine/GpuContext.h"
 #endif
 
 NATRON_NAMESPACE_USING
@@ -1014,5 +1041,400 @@ TEST_F(ParticleSolverGpuTest, InteractFailsAsTheCpu)
     PopForceCommonParams text;
     text.scaleAttribute = "label";
     both(particles, text, PopInteractParams(), "text scale");
+#endif
+}
+
+namespace {
+
+#ifdef NATRON_HAVE_GPU
+
+// Installs a forced GPU context for its lifetime: the application's own may refuse the device, as
+// Auto ignores CPU-type ones.
+class ForcedGpuContext {
+public:
+    ForcedGpuContext()
+    {
+        GpuContextOptions options;
+        options.mode = GpuResolvedMode::Force;
+        options.device = gputest::cpuFallbackSelector();
+        std::shared_ptr<std::string> unavailable = std::make_shared<std::string>();
+        options.infoLog = [unavailable](const std::string& line) {
+            *unavailable = line;
+        };
+        std::unique_ptr<GpuContext> forced(new GpuContext(options));
+        if (!forced->waitForInit(std::chrono::seconds(60)) || !forced->isAvailable()) {
+            _reason = unavailable->empty() ? std::string("no Vulkan device") : *unavailable;
+
+            return;
+        }
+        _previous = appPTR->swapGpuContextForTests(std::move(forced));
+        _installed = true;
+    }
+
+    ~ForcedGpuContext()
+    {
+        if (_installed) {
+            std::unique_ptr<GpuContext> forced = appPTR->swapGpuContextForTests(std::move(_previous));
+            forced.reset();
+        }
+    }
+
+    ForcedGpuContext(const ForcedGpuContext&) = delete;
+    ForcedGpuContext& operator=(const ForcedGpuContext&) = delete;
+
+    bool installed() const { return _installed; }
+    const std::string& reason() const { return _reason; }
+
+private:
+    std::unique_ptr<GpuContext> _previous;
+    bool _installed = false;
+    std::string _reason;
+};
+
+// Puts solvers on the GPU however few their particles for its lifetime.
+class ForcedGpuPlacement {
+public:
+    ForcedGpuPlacement()
+    {
+        ParticleSolverEnd::forceGpuPlacementForTests(true);
+    }
+
+    ~ForcedGpuPlacement()
+    {
+        ParticleSolverEnd::forceGpuPlacementForTests(false);
+    }
+
+    ForcedGpuPlacement(const ForcedGpuPlacement&) = delete;
+    ForcedGpuPlacement& operator=(const ForcedGpuPlacement&) = delete;
+};
+
+GeoDetail
+defragmented(const GeoDetail& detail)
+{
+    GeoDetailBuilder builder { GeoDetail(detail) };
+    builder.defragment();
+
+    return builder.finish();
+}
+
+std::set<std::string>
+pointAttributeNames(const GeoDetail& detail)
+{
+    std::set<std::string> names;
+    for (std::size_t a = 0; a < detail.attributeCount(eGeoAttribClassPoint); ++a) {
+        names.insert(detail.attribute(eGeoAttribClassPoint, a).name());
+    }
+
+    return names;
+}
+
+#endif // NATRON_HAVE_GPU
+
+} // namespace
+
+class ParticleSolverGpuGraphTest
+    : public BaseTest {
+protected:
+    DisableUnreachableRAMPurging _noPurging;
+
+    virtual void TearDown() OVERRIDE
+    {
+        for (auto it = _nodes.rbegin(); it != _nodes.rend(); ++it) {
+            appPTR->removeAllCacheEntriesForHolder(it->get(), true);
+            (*it)->destroyNode(false, false);
+        }
+        _nodes.clear();
+        BaseTest::TearDown();
+    }
+
+    NodePtr add(const char* pluginID)
+    {
+        NodePtr node = createNode(QString::fromUtf8(pluginID));
+
+        EXPECT_TRUE(node != NULL) << pluginID;
+        if (node) {
+            _nodes.push_back(node);
+        }
+
+        return node;
+    }
+
+    NodePtr primitive(GeoShapeEnum shape)
+    {
+        NodePtr node = add(PLUGINID_NATRON_GEOPRIMITIVE);
+
+        if (node) {
+            setChoice(node, kGeoPrimitiveParamType, (int)shape);
+        }
+
+        return node;
+    }
+
+    NodePtr wrangle(const NodePtr& input,
+                    const std::string& snippet)
+    {
+        NodePtr node = add(PLUGINID_NATRON_GEOWRANGLE);
+
+        if (!node) {
+            return node;
+        }
+        if (input) {
+            connectNodes(input, node, 0, true);
+        }
+        setString(node, kGeoWrangleParamSnippet, snippet);
+        setChoice(node, kGeoWrangleParamRunOver, 0);
+
+        return node;
+    }
+
+    /**
+     * @brief No particles -> ParticleSolverBegin -> PopSource on a grid -> middle, if given ->
+     * PopForce with its default gravity -> ParticleSolverEnd.
+     **/
+    NodePtr sourceAndGravity(const NodePtr& middle = NodePtr())
+    {
+        NodePtr empty = wrangle(primitive(eGeoShapeCube), "int r = removepoint(0, @ptnum);");
+        NodePtr grid = primitive(eGeoShapeGrid);
+        NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
+        NodePtr source = add(PLUGINID_NATRON_POPSOURCE);
+        NodePtr gravity = add(PLUGINID_NATRON_POPFORCE);
+        NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
+
+        if (!empty || !grid || !begin || !source || !gravity || !end) {
+            return NodePtr();
+        }
+        connectNodes(empty, begin, 0, true);
+        setChoice(begin, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
+        connectNodes(begin, source, 0, true);
+        connectNodes(grid, source, 1, true);
+        setDouble(source, kPopSourceParamBirthRate, 2000.);
+        setDouble(source, kPopSourceParamLife, 0.5);
+        setDouble(source, kPopSourceParamLifeVariance, 0.2);
+        if (middle) {
+            connectNodes(source, middle, 0, true);
+            connectNodes(middle, gravity, 0, true);
+        } else {
+            connectNodes(source, gravity, 0, true);
+        }
+        connectNodes(gravity, end, 0, true);
+        setInt(end, kGeoSolverEndParamSubsteps, 2);
+
+        return end;
+    }
+
+    static std::shared_ptr<ParticleSolverEnd> solver(const NodePtr& node)
+    {
+        return std::dynamic_pointer_cast<ParticleSolverEnd>(node->getEffectInstance());
+    }
+
+    static void setString(const NodePtr& node,
+                          const char* name,
+                          const std::string& value)
+    {
+        KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(name));
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setChoice(const NodePtr& node,
+                          const char* name,
+                          int value)
+    {
+        KnobChoicePtr knob = std::dynamic_pointer_cast<KnobChoice>(node->getKnobByName(name));
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setInt(const NodePtr& node,
+                       const char* name,
+                       int value)
+    {
+        KnobIntPtr knob = std::dynamic_pointer_cast<KnobInt>(node->getKnobByName(name));
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    static void setDouble(const NodePtr& node,
+                          const char* name,
+                          double value)
+    {
+        KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(node->getKnobByName(name));
+
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
+    EffectInstance::RenderRoIRetCode pull(const NodePtr& node,
+                                          double time,
+                                          GeoDetailConstPtr* detail,
+                                          std::string* error,
+                                          AbortableRenderInfoPtr abortInfo = AbortableRenderInfoPtr())
+    {
+        if (!abortInfo) {
+            abortInfo = AbortableRenderInfo::create(true, 0);
+        }
+        ParallelRenderArgsSetter frameRenderArgs(time,
+                                                 ViewIdx(0),
+                                                 true /*isRenderUserInteraction*/,
+                                                 false /*isSequential*/,
+                                                 abortInfo,
+                                                 node,
+                                                 0 /*textureIndex*/,
+                                                 getApp()->getTimeLine().get(),
+                                                 NodePtr(),
+                                                 false /*isAnalysis*/,
+                                                 false /*draftMode*/,
+                                                 RenderStatsPtr());
+
+        return node->getEffectInstance()->evaluateGeometry(EffectInstance::EvaluateGeometryArgs(time, ViewIdx(0), true), detail, error);
+    }
+
+#ifdef NATRON_HAVE_GPU
+    // Solves frames 2 to 25 on the CPU, then again on the GPU, and compares each frame.
+    void expectGpuSolveMatchesTheCpu(GeoParticleSpaceEnum space)
+    {
+        NodePtr sim = sourceAndGravity();
+        ASSERT_TRUE(sim != NULL);
+        setChoice(sim, kParticleSolverEndParamSpace, (int)space);
+        const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
+        ASSERT_TRUE(end != NULL);
+        const int first = 2;
+        const int last = 25;
+
+        std::vector<GeoDetail> cpu;
+        for (int frame = first; frame <= last; ++frame) {
+            GeoDetailConstPtr result;
+            std::string error;
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+            ASSERT_TRUE(result != NULL);
+            cpu.push_back(defragmented(*result));
+        }
+        ASSERT_EQ(0u, end->getGpuSolvedFrameCount());
+        ASSERT_GT(cpu.back().pointCount(), (GeoIndex)0);
+
+        ForcedGpuContext gpu;
+        if (!gpu.installed()) {
+            reportNoGpu(gpu.reason());
+
+            return;
+        }
+        ForcedGpuPlacement placement;
+        end->resetSimulation();
+        for (int frame = first; frame <= last; ++frame) {
+            GeoDetailConstPtr result;
+            std::string error;
+            ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, (double)frame, &result, &error)) << error;
+            ASSERT_TRUE(result != NULL);
+            const GeoDetail got = defragmented(*result);
+            const GeoDetail& expected = cpu[(std::size_t)(frame - first)];
+            const std::string what = "frame " + std::to_string(frame);
+            EXPECT_TRUE(pointAttributeNames(expected) == pointAttributeNames(got)) << what;
+            expectSameParticles(expected, got, what);
+            if (::testing::Test::HasFatalFailure()) {
+                return;
+            }
+        }
+        EXPECT_EQ((std::uint64_t)(last - first + 1), end->getGpuSolvedFrameCount());
+    }
+#endif // NATRON_HAVE_GPU
+
+    std::vector<NodePtr> _nodes;
+};
+
+TEST_F(ParticleSolverGpuGraphTest, SourceAndGravityMatchTheCpuIn3D)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D);
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, SourceAndGravityMatchTheCpuIn2D)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    expectGpuSolveMatchesTheCpu(eGeoParticleSpace2D);
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, ANodeWithoutAGpuFormRunsTheBlockOnTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr transform = add(PLUGINID_NATRON_GEOTRANSFORM);
+    ASSERT_TRUE(transform != NULL);
+    NodePtr sim = sourceAndGravity(transform);
+    ASSERT_TRUE(sim != NULL);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    GeoDetailConstPtr result;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(sim, 4., &result, &error)) << error;
+    ASSERT_TRUE(result != NULL);
+    EXPECT_GT(result->pointCount(), (GeoIndex)0);
+    EXPECT_EQ(0u, end->getGpuSolvedFrameCount());
+
+    QString message;
+    int type = -1;
+    sim->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeInfo, type);
+    EXPECT_TRUE(message.contains(QString::fromUtf8(transform->getFullyQualifiedName().c_str()))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QString::fromUtf8("Ran on the CPU"))) << message.toStdString();
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, AnAbortDropsTheFrame)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    ForcedGpuContext gpu;
+    if (!gpu.installed()) {
+        reportNoGpu(gpu.reason());
+
+        return;
+    }
+    ForcedGpuPlacement placement;
+    NodePtr sim = sourceAndGravity();
+    ASSERT_TRUE(sim != NULL);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
+    ASSERT_TRUE(end != NULL);
+
+    const int last = 3000;
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    std::atomic<bool> done(false);
+    std::thread aborter([&]() {
+        while (!done.load() && (end->getGpuSolvedFrameCount() < 20)) {
+            std::this_thread::yield();
+        }
+        abortInfo->setAborted();
+    });
+    GeoDetailConstPtr result;
+    std::string error;
+    const EffectInstance::RenderRoIRetCode code = pull(sim, (double)last, &result, &error, abortInfo);
+    done = true;
+    aborter.join();
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeAborted, code) << error;
+    const std::uint64_t solved = end->getSolvedFrameCount();
+    EXPECT_GE(end->getGpuSolvedFrameCount(), 20u);
+    EXPECT_EQ(solved, end->getGpuSolvedFrameCount());
+    EXPECT_LT(solved, (std::uint64_t)(last - 1));
+    // The start frame and every whole frame, but not the one the abort cut short.
+    EXPECT_EQ(solved + 1, end->getSimCache().ramFrameCount());
 #endif
 }

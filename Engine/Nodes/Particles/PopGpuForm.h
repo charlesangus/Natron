@@ -30,6 +30,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -76,6 +77,38 @@ public:
                                                 double time,
                                                 ViewSpec view,
                                                 std::string* error) const
+        = 0;
+};
+
+/** @brief What PopGpuEmitter::gpuEmit() gives birth for: one substep of a particle solver. */
+struct PopGpuEmitArgs {
+    double time = 0.;
+    ViewIdx view;
+    bool byPassCache = false;
+    // The substep's render context, which the side inputs are pulled under.
+    RenderContextPtr context;
+    AbortableRenderInfoPtr abortInfo;
+    std::function<bool()> aborted;
+};
+
+/**
+ * @brief A node in the body of a particle solver that gives birth to particles. With the body on
+ * the GPU, the births are computed on the CPU and the particles born are uploaded.
+ **/
+class PopGpuEmitter {
+public:
+    virtual ~PopGpuEmitter() = default;
+
+    /**
+     * @brief Appends to @p particles the particles born over the substep @p args describes, as
+     * the node's render does to its Particles input, and shows the messages the render shows.
+     * Of @p particles, only the detail attributes and the attributes and groups no GPU form
+     * writes hold current values. Returns false with @p error set when the render would fail, or
+     * when @p args.aborted returns true.
+     **/
+    virtual bool gpuEmit(GeoDetailBuilder& particles,
+                         const PopGpuEmitArgs& args,
+                         std::string* error)
         = 0;
 };
 

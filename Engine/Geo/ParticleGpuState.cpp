@@ -62,6 +62,24 @@ setError(std::string* error,
 
 #ifdef NATRON_HAVE_GPU
 
+std::vector<ParticleGpuColumn>
+residentColumns(const GeoDetail& detail)
+{
+    std::vector<ParticleGpuColumn> columns;
+    for (std::size_t i = 0; i < detail.attributeCount(eGeoAttribClassPoint); ++i) {
+        const GeoAttribute& attribute = detail.attribute(eGeoAttribClassPoint, i);
+        if (!isResident(attribute)) {
+            continue;
+        }
+        for (int c = 0; c < attribute.tupleSize(); ++c) {
+            columns.push_back(ParticleGpuColumn { attribute.name(), c, attribute.storage() });
+        }
+    }
+    columns.push_back(ParticleGpuColumn { std::string(), 0, eGeoStorageInt32 });
+
+    return columns;
+}
+
 // particles.slang's ParticleParams.
 struct ParticleGpuStepParams {
     std::uint32_t first = 0;
@@ -130,6 +148,7 @@ struct ParticleGpuState::Impl {
     };
     std::vector<Chunk> chunks;
     std::uint32_t maxCapacity = 0;
+    std::uint32_t chunkLimit = 0;
     gpu::GpuBufferHandle flags;
     gpu::GpuBufferHandle blockSums;
     gpu::GpuBufferHandle spare;
@@ -272,6 +291,15 @@ ParticleGpuState::step(GeoParticleIntegratorEnum,
     return eParticleGpuFailed;
 }
 
+ParticleGpuAppendEnum
+ParticleGpuState::append(GeoDetail,
+                         std::string* error)
+{
+    setError(error, "built without the GPU backend");
+
+    return eParticleGpuAppendFailed;
+}
+
 bool
 ParticleGpuState::syncCounts(std::string* error)
 {
@@ -339,17 +367,8 @@ ParticleGpuState::upload(gpu::GpuRuntime& runtime,
         return nullptr;
     }
 
-    for (std::size_t i = 0; i < source.attributeCount(eGeoAttribClassPoint); ++i) {
-        const GeoAttribute& attribute = source.attribute(eGeoAttribClassPoint, i);
-        if (!isResident(attribute)) {
-            continue;
-        }
-        for (int c = 0; c < attribute.tupleSize(); ++c) {
-            imp.columns.push_back(ParticleGpuColumn { attribute.name(), c, attribute.storage() });
-        }
-    }
-    imp.origin = (int)imp.columns.size();
-    imp.columns.push_back(ParticleGpuColumn { std::string(), 0, eGeoStorageInt32 });
+    imp.columns = residentColumns(source);
+    imp.origin = (int)imp.columns.size() - 1;
     const std::size_t columnCount = imp.columns.size();
 
     std::uint64_t maxBytes = 0;
@@ -371,6 +390,7 @@ ParticleGpuState::upload(gpu::GpuRuntime& runtime,
 
         return nullptr;
     }
+    imp.chunkLimit = (std::uint32_t)chunkLimit;
 
     std::vector<std::vector<std::uint32_t>> dense(columnCount);
     for (std::size_t i = 0; i < source.attributeCount(eGeoAttribClassPoint); ++i) {
@@ -600,6 +620,186 @@ ParticleGpuState::step(GeoParticleIntegratorEnum integrator,
 
     return eParticleGpuDone;
 }
+
+ParticleGpuAppendEnum
+ParticleGpuState::append(GeoDetail next,
+                         std::string* error)
+{
+    Impl& imp = *_imp;
+    const std::size_t old = (std::size_t)imp.source.pointCount();
+    const std::size_t total = (std::size_t)next.pointCount();
+    if ((total < old) || (next.elementOffsetSize(eGeoAttribClassPoint) != total)) {
+        setError(error, "the appended particles do not extend the uploaded ones");
+
+        return eParticleGpuAppendFailed;
+    }
+    const std::vector<ParticleGpuColumn> columns = residentColumns(next);
+    bool same = columns.size() == imp.columns.size();
+    for (std::size_t c = 0; same && c < columns.size(); ++c) {
+        same = (columns[c].attribute == imp.columns[c].attribute) && (columns[c].component == imp.columns[c].component)
+            && (columns[c].storage == imp.columns[c].storage);
+    }
+    if (!same) {
+        return eParticleGpuAppendColumns;
+    }
+    const std::size_t born = total - old;
+    if (born == 0) {
+        imp.source = std::move(next);
+
+        return eParticleGpuAppended;
+    }
+    if (!syncCounts(error)) {
+        return eParticleGpuAppendFailed;
+    }
+
+    const std::size_t columnCount = imp.columns.size();
+    std::vector<std::vector<std::uint32_t>> dense(columnCount, std::vector<std::uint32_t>(born, 0u));
+    for (std::size_t i = 0; i < next.attributeCount(eGeoAttribClassPoint); ++i) {
+        const GeoAttribute& attribute = next.attribute(eGeoAttribClassPoint, i);
+        if (!isResident(attribute)) {
+            continue;
+        }
+        const std::size_t tuple = (std::size_t)attribute.tupleSize();
+        std::vector<std::uint32_t> interleaved(born * tuple);
+        if (attribute.storage() == eGeoStorageFloat32) {
+            std::vector<float> values(interleaved.size());
+            attribute.copyDense<float>(old, total, std::span<float>(values));
+            std::memcpy(interleaved.data(), values.data(), values.size() * sizeof(float));
+        } else {
+            std::vector<std::int32_t> values(interleaved.size());
+            attribute.copyDense<std::int32_t>(old, total, std::span<std::int32_t>(values));
+            std::memcpy(interleaved.data(), values.data(), values.size() * sizeof(std::int32_t));
+        }
+        const std::size_t first = (std::size_t)column(attribute.name(), 0);
+        for (std::size_t c = 0; c < tuple; ++c) {
+            std::vector<std::uint32_t>& col = dense[first + c];
+            for (std::size_t e = 0; e < born; ++e) {
+                col[e] = interleaved[e * tuple + c];
+            }
+        }
+    }
+    for (std::size_t e = 0; e < born; ++e) {
+        dense[(std::size_t)imp.origin][e] = (std::uint32_t)(old + e);
+    }
+
+    gpu::GpuRuntime& runtime = *imp.runtime;
+    const std::size_t limit = imp.chunkLimit;
+    const auto noRoom = [&](const gpu::GpuStatus& st) {
+        setError(error, describe("the GPU has no room for the particles", st));
+
+        return eParticleGpuAppendFailed;
+    };
+    const auto transferFailed = [&](const gpu::GpuStatus& st) {
+        setError(error, describe("the GPU upload failed", st));
+
+        return eParticleGpuAppendFailed;
+    };
+    std::size_t at = 0;
+    while (at < born) {
+        if (imp.chunks.empty() || (imp.chunks.back().bound >= limit)) {
+            Impl::Chunk fresh;
+            fresh.capacity = 0;
+            fresh.bound = 0;
+            imp.chunks.push_back(std::move(fresh));
+        }
+        Impl::Chunk& chunk = imp.chunks.back();
+        const std::size_t take = std::min(limit - chunk.bound, born - at);
+        const std::size_t needed = chunk.bound + take;
+        if (needed > chunk.capacity) {
+            // Growing by doubling keeps the copies a stream of small births costs in proportion to
+            // the particles born.
+            const std::size_t capacity = std::min(limit, std::max(roundUp(needed, kScanBlock), 2 * (std::size_t)chunk.capacity));
+            std::vector<std::uint32_t> words(capacity * columnCount, 0u);
+            std::vector<gpu::TimelineValue> done;
+            gpu::GpuStatus st;
+            for (std::size_t c = 0; st && c < columnCount && chunk.bound > 0; ++c) {
+                gpu::TimelineValue v;
+                st = runtime.download(chunk.data.buffer(), VkDeviceSize(c) * chunk.capacity * sizeof(std::uint32_t),
+                                      gpu::HostRange { words.data() + c * capacity, VkDeviceSize(chunk.bound) * sizeof(std::uint32_t) }, v);
+                if (st) {
+                    done.push_back(v);
+                }
+            }
+            st = imp.waitAll(done, st);
+            if (!st) {
+                setError(error, describe("the GPU download failed", st));
+
+                return eParticleGpuAppendFailed;
+            }
+            gpu::GpuBufferHandle data;
+            st = runtime.acquire(VkDeviceSize(words.size() * sizeof(std::uint32_t)), data);
+            if (st && data && !chunk.meta) {
+                st = runtime.acquire(VkDeviceSize(kMetaWords * sizeof(std::uint32_t)), chunk.meta);
+            }
+            if (!st || !data || !chunk.meta) {
+                return noRoom(st);
+            }
+            gpu::TimelineValue v;
+            st = runtime.upload(gpu::HostRange { words.data(), VkDeviceSize(words.size() * sizeof(std::uint32_t)) }, data.buffer(), 0, v);
+            if (st) {
+                st = runtime.wait(v);
+            }
+            if (!st) {
+                return transferFailed(st);
+            }
+            chunk.data = std::move(data);
+            chunk.capacity = (std::uint32_t)capacity;
+        }
+
+        std::vector<gpu::TimelineValue> done;
+        gpu::GpuStatus st;
+        for (std::size_t c = 0; st && c < columnCount; ++c) {
+            gpu::TimelineValue v;
+            st = runtime.upload(gpu::HostRange { dense[c].data() + at, VkDeviceSize(take) * sizeof(std::uint32_t) }, chunk.data.buffer(),
+                                (VkDeviceSize(c) * chunk.capacity + chunk.bound) * sizeof(std::uint32_t), v);
+            if (st) {
+                done.push_back(v);
+            }
+        }
+        std::array<std::uint32_t, kMetaWords> meta { (std::uint32_t)needed, (std::uint32_t)needed, kNone, 0u };
+        if (st) {
+            gpu::TimelineValue v;
+            st = runtime.upload(gpu::HostRange { meta.data(), VkDeviceSize(sizeof meta) }, chunk.meta.buffer(), 0, v);
+            if (st) {
+                done.push_back(v);
+            }
+        }
+        st = imp.waitAll(done, st);
+        if (!st) {
+            return transferFailed(st);
+        }
+        chunk.bound = (std::uint32_t)needed;
+        at += take;
+    }
+
+    std::uint32_t maxCapacity = 0;
+    for (const Impl::Chunk& chunk : imp.chunks) {
+        maxCapacity = std::max(maxCapacity, chunk.capacity);
+    }
+    if (maxCapacity > imp.maxCapacity) {
+        const std::size_t capacity = maxCapacity;
+        gpu::GpuBufferHandle flags;
+        gpu::GpuBufferHandle blockSums;
+        gpu::GpuBufferHandle spare;
+        gpu::GpuStatus st = runtime.acquire(VkDeviceSize(capacity * sizeof(std::uint32_t)), flags);
+        if (st) {
+            st = runtime.acquire(VkDeviceSize(capacity / kScanBlock * sizeof(std::uint32_t)), blockSums);
+        }
+        if (st) {
+            st = runtime.acquire(VkDeviceSize(capacity * columnCount * sizeof(std::uint32_t)), spare);
+        }
+        if (!st || !flags || !blockSums || !spare) {
+            return noRoom(st);
+        }
+        imp.flags = std::move(flags);
+        imp.blockSums = std::move(blockSums);
+        imp.spare = std::move(spare);
+        imp.maxCapacity = maxCapacity;
+    }
+    imp.source = std::move(next);
+
+    return eParticleGpuAppended;
+} // ParticleGpuState::append
 
 bool
 ParticleGpuState::syncCounts(std::string* error)

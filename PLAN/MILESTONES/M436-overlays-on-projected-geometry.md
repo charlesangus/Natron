@@ -63,7 +63,7 @@ Scouted 2026-11-14 on `origin/main`:
 
 ## Phase 436.2: Map legs
 
-- [ ] M436.P2.T1 — Surface map legs (projection and UV)
+- [x] M436.P2.T1 — Surface map legs (projection and UV)
   - files: `Engine/OverlayPointMap.{h,cpp}` (multi-valued leg type: point → world points), `Engine/Nodes/Scene/SceneOverlayMaps.{h,cpp}` (new), `Tests/Scene/SceneOverlayMaps_Test.cpp`
   - approach:
     - Projection forward: image canonical → projection camera NDC (inverse of the fit mode) → world ray → BVH hits.
@@ -73,7 +73,7 @@ Scouted 2026-11-14 on `origin/main`:
   - verify: gtest — a plate corner projected onto a camera-facing card lands on the card's corner; the inverse returns the plate corner within 1e-6; a UV-mapped plane maps image centre to the plane centre.
   - size: M
 
-- [ ] M436.P2.T2 — Render map leg and resolver paths
+- [x] M436.P2.T2 — Render map leg and resolver paths
   - files: `Engine/Nodes/Scene/SceneOverlayMaps.{h,cpp}`, `Engine/Nodes/Scene/USDRender.{h,cpp}` (expose the render camera, fit mode and time), `Engine/OverlayPath.{h,cpp}`
   - approach:
     - Render forward: world point → render camera → canonical in the render's output format, using the render's fit mode. Occlusion is an `occluded` query from the render camera, which flags the vertex "hidden".
@@ -84,13 +84,13 @@ Scouted 2026-11-14 on `origin/main`:
 
 ## Phase 436.3: Drawing and editing
 
-- [ ] M436.P3.T1 — USDRender 2D: draw and edit mapped overlays
+- [x] M436.P3.T1 — USDRender 2D: draw and edit mapped overlays
   - files: `Gui/ViewerTab20.cpp`, the draw-list drawer (as in M435.P1.T2), `Gui/ViewerTab20.cpp` pen handlers
   - approach: reuse M435's deformed-list drawing with the new chain. Hidden vertices draw at 30% alpha, with segments split at visibility changes. Pen events inverse-map through the render leg, the surface leg and the 2D legs.
   - verify: syntax-check; under Xvfb, viewing the USDRender of a Roto projected onto a card shows the Roto shape on the rendered card and a corner drag moves the Roto knob (screenshots shared with the user).
   - size: M
 
-- [ ] M436.P3.T2 — 3D view: draw and edit overlays on surfaces
+- [x] M436.P3.T2 — 3D view: draw and edit overlays on surfaces
   - files: `Gui/SceneViewport.{h,cpp}`, `Gui/SceneGuides.*` (if guides already draw world-space lines), `Gui/ViewerTab20.cpp` (routing 3D-view pen events to overlay nodes)
   - approach:
     - For each overlay node with a surface binding in the displayed stage, map its list through the 2D legs and the surface leg to world space.
@@ -100,7 +100,7 @@ Scouted 2026-11-14 on `origin/main`:
   - verify: syntax-check; under Xvfb, the 3D view shows the Roto shape on the card, dimmed where a second card occludes it, and a corner drag in 3D moves the Roto knob (screenshots shared with the user).
   - size: L
 
-- [ ] M436.P3.T3 — GUI test and docs
+- [x] M436.P3.T3 — GUI test and docs
   - files: `Tests/gui/m436_overlays_on_geometry.py`, the viewer overlay docs page (from M432.P3.T2), `Engine/Nodes/Scene/docs/USDProject3D.md`, `USDRender.md`
   - approach:
     - Constant → Roto(square) → USDProject3D onto a USDCard, with a USDCamera projector and a second render camera.
@@ -122,3 +122,4 @@ Scouted 2026-11-14 on `origin/main`:
 - 2026-11-14 — Editable in both views (user, grill), the same rule as M432 - Overlays Off The Render Path.
 - 2026-12-05 — Phase 436.1 done: 8ed7d4a875 + test fix 92500a4d5e (bindings report the material composed under the card). Gate m436-p1gate run 47508610683: 1259/1260, the only failure was that test's expected material path; re-gated with phase 2.
 - 2026-12-05 — Phase 436.2 written (ffd21d8fb3). Decisions (PM): the render leg's occlusion BVH covers every mesh in the render's stage, so other geometry in front hides the overlay as it hides the image in the render; the render camera's near/far clip does not hide overlay vertices for now. Not handled: UDIM tiles past 0, Geometry projection space (unmappable).
+- 2026-12-05 — **Gate green (e9ced54462, milestone/m436-overlays-on-projected-geometry).** Release run 47540314362: 1261/1261 ctest; GUI re-run 47550017213 from it: m436 55/55, m435 102/102. Fixes on the way: projector and render rays start from a double-precision camera origin (a float origin made rays aimed at card corners miss); the GUI test mapped plate y with the wrong scale and dragged with the Roto creation tool. m435's roto-splinewarp drag failed once on run 47540314362 and passed on the re-run: a press refused while SplineWarp's pen map is still being prepared (`ViewerTabPrivate::mapPenThroughChain`), filed to the inbox. Screenshots of both views sent to the user.

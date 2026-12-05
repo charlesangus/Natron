@@ -398,9 +398,14 @@ expandImage(MtlxExpansion& e)
     if (file != e.source().parameters.end()) {
         filename.colorSpace = file->second.colorSpace;
     }
+    const std::string colourSpace = filename.colorSpace;
     node.parameters["filename"] = std::move(filename);
-    if (!isColour(kind) && node.parameters["filename"].colorSpace.empty()) {
-        node.parameters["colorspace"] = stringParameter("raw");
+    // hdCycles reads the space from the node's colorspace socket, never from the parameter's metadata.
+    // MaterialX converts only a colour-typed image, so any other reads its file as data whatever its tag.
+    if (!isColour(mainKind(kind))) {
+        mtlxCyclesSetEnum(node, "colorspace", "raw");
+    } else if (!colourSpace.empty()) {
+        mtlxCyclesSetEnum(node, "colorspace", colourSpace);
     }
     mtlxCyclesSetEnum(node, "extension", extension);
     mtlxCyclesSetEnum(node, "interpolation", filter == "closest" ? "closest" : (filter == "cubic" ? "cubic" : "linear"));

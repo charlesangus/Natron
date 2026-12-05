@@ -192,8 +192,12 @@ literalBaseColor(const char* value)
     return std::string("    <input name=\"base_color\" type=\"color3\" value=\"") + value + "\" />\n";
 }
 
-// randomcolor has no Cycles mapping, so a material using it cannot be translated.
-const char* const kNoiseNode = "  <randomcolor name=\"Noise\" type=\"color3\" />\n";
+// flake2d is implemented only in shading-language source, with no nodegraph the translator could
+// inline, so a material using it cannot be translated.
+const char* const kNoiseNode = "  <flake2d name=\"Flake\" type=\"multioutput\" />\n"
+                               "  <convert name=\"Noise\" type=\"color3\">\n"
+                               "    <input name=\"in\" type=\"float\" nodename=\"Flake\" output=\"rand\" />\n"
+                               "  </convert>\n";
 const char* const kNoiseAsBaseColor = "    <input name=\"base_color\" type=\"color3\" nodename=\"Noise\" />\n";
 
 std::string
@@ -540,7 +544,7 @@ TEST_F(USDRenderCyclesMtlxTest, UntranslatableMaterialRendersMagentaWithAWarning
     QString message;
     int type = 0;
     render->getPersistentMessage(&message, &type, false);
-    EXPECT_NE(std::string::npos, message.toStdString().find("cannot translate MaterialX node ND_randomcolor_")) << message.toStdString();
+    EXPECT_NE(std::string::npos, message.toStdString().find("cannot translate MaterialX node ND_flake2d")) << message.toStdString();
 }
 
 class USDRenderCyclesMtlxSurfacesTest

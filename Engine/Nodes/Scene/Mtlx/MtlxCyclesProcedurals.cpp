@@ -410,6 +410,11 @@ setHexTiling(MtlxExpansion& e,
     if (file != e.source().parameters.end()) {
         filename.colorSpace = file->second.colorSpace;
     }
+    // hdCycles reads the space from the node's colorspace socket, never from the parameter's metadata.
+    // A normal map's file is data whatever its tag, which the node's own default already says.
+    if (needsImage && !filename.colorSpace.empty()) {
+        mtlxCyclesSetEnum(node, "colorspace", filename.colorSpace);
+    }
     node.parameters["filename"] = std::move(filename);
 
     const Value uv = m.in("texcoord", Kind::Vector2);

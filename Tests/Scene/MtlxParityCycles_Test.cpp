@@ -497,6 +497,39 @@ TEST_F(MtlxParityCyclesTest, EveryNoiseVariantMatchesItsReference)
                                   << failures;
 }
 
+// The random nodes are nodegraphs over cell noise, so the atomic sweeps miss them. Their input is
+// scaled by 4096 before the cell lookup, so a varying input is a new cell every few samples and a
+// pixel's average depends on where the samples fall; only constant inputs compare.
+TEST_F(MtlxParityCyclesTest, RandomNodesMatchTheirReferenceForConstantInputs)
+{
+    if (skipWithoutGL() || !CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    std::string failures;
+    for (const char* name : { "ND_randomfloat_float", "ND_randomfloat_integer", "ND_randomcolor_float", "ND_randomcolor_integer" }) {
+        const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().nodeDef(name);
+        ASSERT_TRUE(nodeDef != nullptr) << name;
+        ParityVariant variant;
+        variant.nodeDef = name;
+        variant.category = nodeDef->getNodeString();
+        variant.type = nodeDef->getType();
+        MtlxParity::Case constant = defaultCase(variant, std::string());
+        int index = 0;
+        for (const MaterialX::InputPtr& input : nodeDef->getActiveInputs()) {
+            constant.inputs[input->getName()] = MtlxParity::Binding::constant(nonDefaultValue(input->getType(), index++));
+        }
+        const std::pair<const char*, MtlxParity::Case> sets[] = { { "defaults", defaultCase(variant, std::string()) }, { "non-default inputs", constant } };
+        for (const auto& set : sets) {
+            const std::string difference = run(set.second);
+            if (!difference.empty()) {
+                failures += std::string("    ") + name + " (" + set.first + "): " + difference + "\n";
+            }
+        }
+    }
+    EXPECT_TRUE(failures.empty()) << "random nodes that differ from the MaterialX reference:\n"
+                                  << failures;
+}
+
 // Noise, cell noise and worley noise of an object-space position over a flat card, against MaterialX's
 // own GLSL at the tolerance of the kernels' float arithmetic.
 TEST_F(MtlxParityCyclesTest, PositionNoisesOnAFlatCardMatchTheReferenceAt1e4)

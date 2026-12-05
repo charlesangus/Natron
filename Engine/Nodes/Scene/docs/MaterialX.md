@@ -51,7 +51,8 @@ material with no MaterialX network is never touched.
   working space already.
 - A texture's colour space is not converted: it is passed to the renderer as its
   OCIO colour space name, and MaterialX names such as `srgb_texture` map to the
-  project config's names.
+  project config's names. Only colour-typed image nodes apply it: a float or vector
+  `image` and `hextilednormalmap` read their file as raw data.
 - A colour space the project's OCIO config cannot resolve is an error naming
   it. The material falls back to magenta, as below. A project with no usable OCIO
   config resolves nothing, so every material that carries a colour space falls
@@ -122,9 +123,10 @@ the same way.
   built from their parts (the closures below).
 - **Procedurals:** `noise2d`, `noise3d`, `fractal2d`, `fractal3d`, `cellnoise2d`, `cellnoise3d`,
   `worleynoise2d`, `worleynoise3d`, `unifiednoise2d`, `unifiednoise3d`, `hextiledimage` and
-  `hextilednormalmap`, every type variant including the float-amplitude ones. Cycles' own noise
-  and Voronoi nodes use different algorithms, so these map onto `mx_*` nodes of the Cycles fork
-  that follow MaterialX's noise arithmetic. An unconnected position is MaterialX's object-space
+  `hextilednormalmap`, every type variant including the float-amplitude ones, and `randomfloat`
+  and `randomcolor`, the standard library's nodegraphs over cell noise. Cycles' own noise and
+  Voronoi nodes use different algorithms, so these map onto `mx_*` nodes of the Cycles fork that
+  follow MaterialX's noise arithmetic. An unconnected position is MaterialX's object-space
   position. The hex-tiled nodes read their file as `image` does, so `natron://` textures work.
 - **Closures:** the BSDF, EDF and VDF nodes the standard library defines that Cycles has a
   node for: diffuse (Burley, Oren-Nayar, translucent), dielectric, conductor, generalized
@@ -165,7 +167,7 @@ to magenta (see Magenta fallback). The list is the one in
 - No Cycles node maps the Chiang and Deon hair models: `ND_chiang_hair_absorption_from_color`, `ND_chiang_hair_bsdf`, `ND_chiang_hair_roughness`, `ND_deon_hair_absorption_from_melanin`.
 - Shader-typed values have no mapping; terminals are routed by the core: `ND_dot_lightshader`, `ND_surfacematerial`, `ND_volumematerial`.
 - String and filename values have no Cycles socket: `ND_UsdPrimvarReader_filename`, `ND_UsdPrimvarReader_string`, `ND_constant_filename`, `ND_constant_string`, `ND_dot_filename`, `ND_dot_string`, `ND_geompropvalueuniform_filename`, `ND_geompropvalueuniform_string`.
-- Random and flake procedurals have no Cycles node: `ND_flake2d`, `ND_flake3d`, `ND_randomcolor_float`, `ND_randomcolor_integer`, `ND_randomfloat_float`, `ND_randomfloat_integer`.
+- Flake procedurals have no Cycles node: `ND_flake2d`, `ND_flake3d`.
 
 **Differences that stay.** These differ from MaterialX in a translated material, and are known:
 

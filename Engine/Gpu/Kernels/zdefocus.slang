@@ -536,7 +536,7 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
     const int w = int(params.domWidth);
     const int h = int(params.domHeight);
     float layer[5] = { 0.0, 0.0, 0.0, 0.0, 0.0 };
-    float cover[3] = { 0.0, 0.0, 0.0 };
+    float cover[4] = { 0.0, 0.0, 0.0, 0.0 };
     if (x >= 0 && y >= 0 && x < w && y < h) {
         const uint pixel = (uint(y) * params.domWidth + uint(x)) * n;
         if ((params.flags & kSharp) != 0u) {
@@ -545,7 +545,7 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
                 const float v = workBuf[pixel + c];
                 layer[c] = (weight > 0.0 && isfinite(v)) ? weight * v : 0.0;
             }
-            for (uint g = 0; g < groups && g < 3; ++g)
+            for (uint g = 0; g < groups && g < 4; ++g)
                 cover[g] = weight;
         } else if ((params.flags & kLens) != 0u) {
             const uint columns = metaBuf[kMetaCellColumns];
@@ -553,7 +553,7 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
             const uint col = (columns > 1u) ? metaBuf[metaBuf[kMetaColumnMap] + tid.x] : 0u;
             const uint row = (rows > 1u) ? metaBuf[metaBuf[kMetaRowMap] + tid.y] : 0u;
             const uint sharp = metaBuf[metaBuf[kMetaSharp] + params.slice];
-            for (uint g = 0; g < groups && g < 3; ++g) {
+            for (uint g = 0; g < groups && g < 4; ++g) {
                 uint mask = 0u;
                 for (uint c = 0; c < n && c < 4; ++c) {
                     if (groupOf(c) == g)
@@ -593,7 +593,7 @@ void zdefocus_composite(uint3 tid : SV_DispatchThreadID)
         const float behind = first ? 0.0 : workBuf[acc + c];
         workBuf[acc + c] = layer[c] + max(0.0, 1.0 - cover[groupOf(c)]) * behind;
     }
-    for (uint g = 0; g < groups && g < 3; ++g) {
+    for (uint g = 0; g < groups && g < 4; ++g) {
         const float behind = first ? 0.0 : workBuf[acc + n + g];
         workBuf[acc + n + g] = cover[g] + max(0.0, 1.0 - cover[g]) * behind;
     }

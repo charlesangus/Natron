@@ -3211,11 +3211,10 @@ TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardHeldOutByACardMatchesTheF
 }
 
 // A half-presence card inside the fog box lies inside one of MoonRay's volume segments. Held out
-// by an opaque deep card behind it, still inside the box, the render flattens to MoonRay's deep
-// render of the same scene with the box cut at the holder, which needs the segment split at the
-// card. MoonRay's flat render is no reference here: behind a part-present surface it drops the
-// transmittance of the volume in front, in colour as in alpha.
-TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesTheFlatRenderOfTheCutFog)
+// by an opaque deep card behind it, still inside the box, the render flattens to its own deep
+// samples cut at the holder: the samples in front kept, those behind dropped, and the segment
+// across the holder split by optical depth.
+TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesItsOwnDeepSamplesCutAtTheHolder)
 {
     if (!moonRayOrSkip()) {
         return;
@@ -3226,10 +3225,8 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesTheFlatRend
     const double backPresence = 0.5;
     const double holderDepth = 13.;
     const std::string whole = writeDeepScene(tmp, "back-in-fog.usda", deepScene(true, -9., backPresence));
-    const std::string cut = writeDeepScene(tmp, "back-in-fog-cut.usda", deepScene(true, 8. - holderDepth, backPresence));
-    ASSERT_FALSE(whole.empty() || cut.empty());
-    NodePtr reader;
-    NodePtr node = createDeepGraph(whole, &reader);
+    ASSERT_FALSE(whole.empty());
+    NodePtr node = createDeepGraph(whole);
     ASSERT_TRUE(bool(node));
     DeepImagePtr image;
     ASSERT_TRUE(renderDeepImage(node, &image));
@@ -3239,17 +3236,6 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesTheFlatRend
     ASSERT_TRUE(bool(held));
     RenderedPlane result;
     ASSERT_TRUE(renderRgba(held, &result));
-
-    // The same node again, so one engine serves the whole test.
-    KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
-    ASSERT_TRUE(file != nullptr);
-    file->setValue(cut);
-    DeepImagePtr cutImage;
-    ASSERT_TRUE(renderDeepImage(node, &cutImage));
-    NodePtr flattened = createAfter(PLUGINID_NATRON_DEEPTOIMAGE, node);
-    ASSERT_TRUE(bool(flattened));
-    RenderedPlane reference;
-    ASSERT_TRUE(renderRgba(flattened, &reference));
 
     const auto describeSamples = [](const DeepImage& deep,
                                     int x,
@@ -3319,93 +3305,88 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesTheFlatRend
             << "the held out alpha of the fog with the Back card inside it, left of the Veil";
     }
 
-    // Half of MoonRay's default pixel_filter_width of 3.
-    const double filterHalfWidth = 1.5;
-    const auto toPixels = [&](double extent,
-                              double distance) {
-        return (extent / distance / halfTangent + 1.) * 0.5 * kSize;
-    };
-    // Whether pixel (x, y)'s filter footprint takes in both sides of an edge of the card spanning
-    // [left, right] by [bottom, top] at distance. The cards' vertical extents are symmetric, so the
-    // row order does not matter.
-    const auto straddles = [&](int x,
-                               int y,
-                               double left,
-                               double right,
-                               double bottom,
-                               double top,
-                               double distance) {
-        const double x0 = x + 0.5 - filterHalfWidth;
-        const double x1 = x + 0.5 + filterHalfWidth;
-        const double y0 = y + 0.5 - filterHalfWidth;
-        const double y1 = y + 0.5 + filterHalfWidth;
-        const double c0 = toPixels(left, distance);
-        const double c1 = toPixels(right, distance);
-        const double r0 = toPixels(bottom, distance);
-        const double r1 = toPixels(top, distance);
-        const bool touches = (x1 > c0) && (x0 < c1) && (y1 > r0) && (y0 < r1);
-        const bool inside = (x0 >= c0) && (x1 <= c1) && (y0 >= r0) && (y1 <= r1);
+    // The reference is the holdout's own deep input rather than a render of the scene cut at the
+    // holder: MoonRay bins a volume differently when it ends elsewhere, most of all around a
+    // part-present card. A point sample at the holder's depth keeps half, as in the holdout.
+    const float holderZ = (float)holderDepth;
+    const auto cutAtHolder = [holderZ](std::vector<DeepSample> samples,
+                                       const std::size_t index[4],
+                                       double rgba[4]) {
+        std::stable_sort(samples.begin(), samples.end(), [](const DeepSample& a, const DeepSample& b) {
+            if (a.z != b.z) {
+                return a.z < b.z;
+            }
 
-        return touches && !inside;
+            return (a.zback <= a.z) && (b.zback > b.z);
+        });
+        bool overlaps = false;
+        double transmittance = 1.;
+        for (int c = 0; c < 4; ++c) {
+            rgba[c] = 0.;
+        }
+        for (std::size_t s = 0; s < samples.size(); ++s) {
+            const DeepSample& sample = samples[s];
+            overlaps = overlaps || ((s > 0) && (sample.z < samples[s - 1].zback));
+            const double alpha = sample.channels[index[3]];
+            double scale = 0.;
+            if (sample.zback <= sample.z) {
+                scale = (sample.z < holderZ) ? 1. : ((sample.z == holderZ) ? 0.5 : 0.);
+            } else if (sample.zback <= holderZ) {
+                scale = 1.;
+            } else if ((sample.z < holderZ) && (alpha > 0.)) {
+                const double fraction = ((double)holderZ - sample.z) / ((double)sample.zback - sample.z);
+                scale = (1. - std::pow(1. - alpha, fraction)) / alpha;
+            }
+            for (int c = 0; c < 4; ++c) {
+                rgba[c] += transmittance * scale * sample.channels[index[c]];
+            }
+            transmittance *= 1. - scale * alpha;
+        }
+
+        return !overlaps;
     };
 
-    // At a pixel whose filter footprint straddles a silhouette, MoonRay places each volume segment
-    // by the union of its pixel samples' ray distances on both sides of the edge, so its bins mix
-    // fog from in front of the Back card with fog behind it, and mix differently when the fog ends
-    // elsewhere: the fog in front of the card, which the holdout never touches, already differs
-    // between the whole and the cut render there. Those pixels may differ by up to the colour of
-    // the fog between the Back card and the holder, seen through the Veil and the fog in front.
+    const char* const rgbaName[4] = { "R", "G", "B", "A" };
     double worst = 0.;
     std::size_t worstAt = 0;
-    double silhouetteExcess = 0.;
-    std::size_t silhouetteWorstAt = 0;
-    double silhouetteWorstBound = 0.;
-    int interiorPixels = 0;
+    double worstReference = 0.;
     double sum = 0.;
+    int overlapping = 0;
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
-            const bool silhouette = straddles(x, y, -1., 3., -3., 3., kVeilDistance)
-                || straddles(x, y, -3., 0.5, -3., 3., backDepth);
-            interiorPixels += silhouette ? 0 : 1;
-            const double px = (((double)x + 0.5) / kSize * 2. - 1.) * halfTangent;
-            const double py = (((double)y + 0.5) / kSize * 2. - 1.) * halfTangent;
-            const double pixelSlant = std::sqrt(1. + px * px + py * py);
-            const double betweenAlpha = (1. - kVeilPresence) * std::exp(-kFogExtinction * (backDepth - kFogFront) * pixelSlant)
-                * (1. - std::exp(-kFogExtinction * (holderDepth - backDepth) * pixelSlant));
+            std::vector<std::string> names;
+            std::vector<DeepSample> samples;
+            ASSERT_TRUE(DeepFlatten::getSamplesAtPixel(*image, x, y, &names, &samples));
+            double expected[4] = { 0., 0., 0., 0. };
+            if (!samples.empty()) {
+                std::size_t index[4];
+                for (int c = 0; c < 4; ++c) {
+                    index[c] = std::find(names.begin(), names.end(), rgbaName[c]) - names.begin();
+                    ASSERT_LT(index[c], names.size()) << "no " << rgbaName[c] << " in the deep render";
+                }
+                overlapping += cutAtHolder(samples, index, expected) ? 0 : 1;
+            }
             for (int c = 0; c < 4; ++c) {
                 const std::size_t i = pixel(y, x) * 4 + c;
-                const double d = std::abs((double)reference.pixels[i] - (double)result.pixels[i]);
+                const double d = std::abs(expected[c] - (double)result.pixels[i]);
                 sum += d;
-                if (!silhouette) {
-                    if (d > worst) {
-                        worst = d;
-                        worstAt = i;
-                    }
-                    continue;
-                }
-                const double bound = betweenAlpha * ((c < 3) ? emission[c] / kFogExtinction : 1.);
-                if (d / bound > silhouetteExcess) {
-                    silhouetteExcess = d / bound;
-                    silhouetteWorstAt = i;
-                    silhouetteWorstBound = bound;
+                if (d > worst) {
+                    worst = d;
+                    worstAt = i;
+                    worstReference = expected[c];
                 }
             }
         }
     }
-    const auto describeWorst = [&](std::size_t at) {
-        const int x = (int)((at / 4) % kSize);
-        const int y = (int)((at / 4) / kSize);
-        std::ostringstream text;
-        text << "worst at pixel " << x << "," << y << " channel " << "RGBA"[at % 4]
-             << ": cut " << reference.pixels[at] << ", held out " << result.pixels[at]
-             << "; deep" << describeSamples(*image, x, y)
-             << "; cut deep" << describeSamples(*cutImage, x, y);
-
-        return text.str();
-    };
-    ASSERT_GT(interiorPixels, kSize * kSize / 2) << "pixels clear of every silhouette";
-    EXPECT_LE(worst, 2e-2) << "clear of silhouettes, " << describeWorst(worstAt);
-    EXPECT_LE(silhouetteExcess, 1.) << "across a silhouette, against a bound of " << silhouetteWorstBound << ", "
-                                    << describeWorst(silhouetteWorstAt);
-    EXPECT_LE(sum / (double)reference.pixels.size(), 5e-3) << describeWorst(worstAt);
+    const int worstX = (int)((worstAt / 4) % kSize);
+    const int worstY = (int)((worstAt / 4) / kSize);
+    std::ostringstream worstReport;
+    worstReport << "worst at pixel " << worstX << "," << worstY << " channel " << rgbaName[worstAt % 4]
+                << ": deep cut at the holder " << worstReference << ", held out " << result.pixels[worstAt]
+                << "; deep" << describeSamples(*image, worstX, worstY);
+    EXPECT_EQ(0, overlapping) << "pixels whose deep samples overlap, which the reference does not tidy";
+    // Both sides read the same compacted samples, so only the float rounding of the holdout's
+    // split and flatten, near 1e-5 at these colours, separates them.
+    EXPECT_LE(worst, 2e-3) << worstReport.str();
+    EXPECT_LE(sum / (double)result.pixels.size(), 2e-4) << worstReport.str();
 }

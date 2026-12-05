@@ -249,6 +249,18 @@ try:
         yield from reset_panels()
         yield from show_graph()
         yield from activate_main()
+        main = main_window()
+        original_pos = main.pos()
+        graph = root_graph()
+        viewport = graph.viewport()
+        right_x = viewport.mapToGlobal(QPoint(viewport.width() - 20, 0)).x()
+        target_x = screen_rect(viewport.mapToGlobal(QPoint(0, 0))).right() - 30
+        main.move(original_pos.x() + target_x - right_x, original_pos.y())
+        graph = viewport = None
+        ok = yield ("until", lambda: abs(main.pos().x() - original_pos.x() - (target_x - right_x)) <= 2, POLL_TIMEOUT_S)
+        check(ok, "right edge: the main window moved so the graph reaches the screen's right edge")
+        yield ("sleep", SETTLE_MS)
+        yield from activate_main()
         edge_node = app.createNode(BLUR_ID)
         graph = root_graph()
         viewport = graph.viewport()
@@ -266,7 +278,13 @@ try:
             edge_avail = screen_rect(edge_click)
             check(edge_click.x() + edge_window.frameGeometry().width() > edge_avail.right() + 1,
                   "right edge: the node is close enough to the screen edge that the window cannot fit on the right")
+            check(abs(edge_window.frameGeometry().right() - (edge_click.x() - PLACEMENT_GAP)) <= 2,
+                  "right edge: the window's right edge is one gap left of the double-click point")
         edge_window = edge_node = None
+        main.move(original_pos)
+        ok = yield ("until", lambda: main.pos() == original_pos, POLL_TIMEOUT_S)
+        check(ok, "right edge: the main window is moved back")
+        main = None
 
         yield from reset_panels()
         app.moveTab(PROPERTIES_TAB, app.getTabWidget(pane_name))

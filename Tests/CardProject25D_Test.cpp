@@ -772,10 +772,19 @@ const int kGizmoCorner0 = 3;
 class CardProject25DGizmoTest
     : public CardProject25DTest {
 protected:
+    // The gizmo's camera is evaluated on a worker, so the first list waits for it.
+    static const OverlayDrawList& readyList(const EffectInstancePtr& effect)
+    {
+        effect->buildOverlay_public(1., RenderScale::identity, ViewIdx(0));
+        EXPECT_TRUE(SceneWorker::waitAllIdle(30000));
+
+        return effect->buildOverlay_public(1., RenderScale::identity, ViewIdx(0));
+    }
+
     static Point handle(const EffectInstancePtr& effect,
                         int id)
     {
-        effect->buildOverlay_public(1., RenderScale::identity, ViewIdx(0));
+        readyList(effect);
         Point p;
         p.x = p.y = std::numeric_limits<double>::quiet_NaN();
         EXPECT_TRUE(effect->getOverlayDrawList().getHandlePosition(id, &p.x, &p.y)) << id;
@@ -788,7 +797,7 @@ protected:
                      const Point& from,
                      const std::vector<Point>& to)
     {
-        effect->buildOverlay_public(1., RenderScale::identity, ViewIdx(0));
+        readyList(effect);
         ASSERT_TRUE(effect->onOverlayPenDown_public(1., RenderScale::identity, ViewIdx(0), QPointF(from.x, from.y), QPointF(from.x, from.y), 1., 0., ePenTypeLMB));
         for (const Point& p : to) {
             EXPECT_TRUE(effect->onOverlayPenMotion_public(1., RenderScale::identity, ViewIdx(0), QPointF(p.x, p.y), QPointF(p.x, p.y), 1., 0.));
@@ -808,7 +817,7 @@ TEST_F(CardProject25DGizmoTest, TheOutlineFollowsTheProjectedCard)
     ASSERT_TRUE(effect->hasOverlayDrawList());
     CardGizmoViewport viewport;
     effect->setCurrentViewportForOverlays_public(&viewport);
-    const OverlayDrawList& list = effect->buildOverlay_public(1., RenderScale::identity, ViewIdx(0));
+    const OverlayDrawList& list = readyList(effect);
 
     // Placed in front of the camera, the card fills the frame.
     const double corners[4][2] = { { 0., 0. }, { kFrameWidth, 0. }, { kFrameWidth, kFrameHeight }, { 0., kFrameHeight } };

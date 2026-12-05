@@ -37,6 +37,7 @@
 #include <utility>
 #include <vector>
 
+#include <QCoreApplication>
 #include <QMetaObject>
 #include <QPointF>
 
@@ -236,6 +237,7 @@ CardProject25D::CardProject25D(NodePtr node)
 
 CardProject25D::~CardProject25D()
 {
+    _gizmoWorker.stop();
 }
 
 const NodeSpec*
@@ -621,6 +623,7 @@ CardProject25D::quitBackgroundWork(bool blocking)
 {
     _renderMenu.refresh.quit(blocking);
     _projectionMenu.refresh.quit(blocking);
+    _gizmoWorker.drain(blocking);
 }
 
 bool
@@ -1844,28 +1847,125 @@ setGizmoValue(const KnobDoublePtr& knob,
 }
 } // anon namespace
 
-bool
-CardProject25D::cardGizmo(double time,
-                          ViewIdx view,
-                          CardGizmo* gizmo)
+CardProject25D::GizmoCameraConstPtr
+CardProject25D::gizmoCamera(double time,
+                            ViewIdx view)
 {
     if (route(time, view).kind != Route::Kind::None) {
-        return false;
+        return GizmoCameraConstPtr();
     }
-    Settings settings;
-    readSettings(time, view, &settings);
+    const std::string renderPath = _renderMenu.knobs.getPath();
+    KnobChoicePtr fitMode = _fitMode.lock();
+    const int fit = fitMode ? fitMode->getValue() : 0;
+    const double frameRate = getApp()->getProjectFrameRate();
+    ContentHasher hasher;
+    const int inputs[2] = { kCardProject25DInputSource, kCardProject25DInputRender };
+    for (int inputNb : inputs) {
+        const EffectInstancePtr input = getInput(inputNb);
+        hasher.appendU64(input ? input->getNode()->getHashValue() : 0);
+    }
+    hasher.appendString(renderPath);
+    hasher.appendI64(fit);
+    hasher.appendDouble(time);
+    hasher.appendI64((int)view);
+    hasher.appendDouble(frameRate);
+    // The output format, which getFrames() reads from these when not from the Source.
+    KnobChoicePtr formatFrom = _formatFrom.lock();
+    KnobIntPtr formatSize = _formatSize.lock();
+    KnobDoublePtr formatPar = _formatPar.lock();
+    hasher.appendI64(formatFrom ? formatFrom->getValue() : 0);
+    hasher.appendI64(formatSize ? formatSize->getValue(0) : 0);
+    hasher.appendI64(formatSize ? formatSize->getValue(1) : 0);
+    hasher.appendDouble(formatPar ? formatPar->getValue() : 1.);
+    const U64 key = hasher.finalize() | 1;
+    GizmoCameraConstPtr shown;
+    {
+        std::lock_guard<std::mutex> lock(_gizmoMutex);
+        shown = _gizmoCamera;
+        if ((_gizmoKey == key) || (_gizmoPostedKey == key)) {
+            return shown;
+        }
+        _gizmoPostedKey = key;
+    }
+    const std::weak_ptr<EffectInstance> weakThis = weak_from_this();
+    const auto run = [weakThis, key, time, view, renderPath, fit, frameRate]() {
+        EffectInstancePtr effect = weakThis.lock();
+        if (CardProject25D* card = dynamic_cast<CardProject25D*>(effect.get())) {
+            std::shared_ptr<GizmoCamera> camera = std::make_shared<GizmoCamera>();
+            if (!card->evaluateGizmoCamera(time, view, renderPath, fit, frameRate, camera.get())) {
+                camera.reset();
+            }
+            {
+                std::lock_guard<std::mutex> lock(card->_gizmoMutex);
+                card->_gizmoKey = key;
+                card->_gizmoCamera = camera;
+            }
+            card->invalidateOverlayDrawList();
+            if (QCoreApplication::instance()) {
+                const auto redraw = [weakThis]() {
+                    const EffectInstancePtr self = weakThis.lock();
+                    if (self && self->getApp()) {
+                        self->redrawOverlayInteract();
+                    }
+                };
+                QMetaObject::invokeMethod(QCoreApplication::instance(), redraw, Qt::QueuedConnection);
+            }
+        }
+        std::shared_ptr<const EffectInstance> held = std::move(effect);
+        SceneNodeAuthoring::releaseOnMainThread(&held);
+    };
+    const auto dropped = [weakThis, key]() {
+        EffectInstancePtr effect = weakThis.lock();
+        if (CardProject25D* card = dynamic_cast<CardProject25D*>(effect.get())) {
+            // Dropped before it ran: the next build posts it again.
+            std::lock_guard<std::mutex> lock(card->_gizmoMutex);
+            if (card->_gizmoPostedKey == key) {
+                card->_gizmoPostedKey = 0;
+            }
+        }
+        std::shared_ptr<const EffectInstance> held = std::move(effect);
+        SceneNodeAuthoring::releaseOnMainThread(&held);
+    };
+    _gizmoWorker.post(getApp(), run, dropped);
+
+    return shown;
+} // CardProject25D::gizmoCamera
+
+bool
+CardProject25D::evaluateGizmoCamera(double time,
+                                    ViewIdx view,
+                                    const std::string& renderPath,
+                                    int fitMode,
+                                    double frameRate,
+                                    GizmoCamera* camera)
+{
     Frames frames;
-    Scenes scenes;
+    const EffectInstancePtr render = getInput(kCardProject25DInputRender);
+    if (!render || !getFrames(time, view, &frames)) {
+        return false;
+    }
+    ScenePayload scene;
     std::string error;
-    if (!getFrames(time, view, &frames) || !evaluateScenes(time, view, &scenes, &error)) {
+    if (render->evaluateScene(EvaluateSceneArgs(time, view), &scene, &error) != eRenderRoIRetCodeOk) {
         return false;
     }
-    CardProjectMath::FrameMatrix worldToFrame;
     std::string usedPath;
-    if (!GeoCameraProjection::worldToFrame(scenes.render, settings.renderPath, time, getApp()->getProjectFrameRate(), frameAspect(frames.output),
-                                           settings.fitMode, &worldToFrame, &usedPath, &error)) {
+    if (!GeoCameraProjection::worldToFrame(scene, renderPath, time, frameRate, frameAspect(frames.output), fitMode, &camera->worldToFrame, &usedPath, &error)) {
         return false;
     }
+    camera->output = frames.output;
+
+    return true;
+}
+
+bool
+CardProject25D::cardGizmo(const GizmoCamera& camera,
+                          double time,
+                          ViewIdx view,
+                          CardGizmo* gizmo) const
+{
+    const CardProjectMath::FrameMatrix& worldToFrame = camera.worldToFrame;
+    const RectD& output = camera.output;
     const CardProjectMath::Card card = readCard(time, view);
     const GeoMatrix4& m = card.world;
     const auto cardPoint = [&m](double u, double v, double* world) {
@@ -1876,7 +1976,7 @@ CardProject25D::cardGizmo(double time,
     double origin[3];
     cardPoint(0., 0., origin);
     double originDepth = 0.;
-    if (!worldToCanonical(worldToFrame, frames.output, origin, &gizmo->centre, &originDepth)) {
+    if (!worldToCanonical(worldToFrame, output, origin, &gizmo->centre, &originDepth)) {
         return false;
     }
     const double hw = 0.5 * card.width;
@@ -1886,7 +1986,7 @@ CardProject25D::cardGizmo(double time,
         double world[3];
         double depth = 0.;
         cardPoint(corners[k][0], corners[k][1], world);
-        if (!worldToCanonical(worldToFrame, frames.output, world, &gizmo->corners[k], &depth)) {
+        if (!worldToCanonical(worldToFrame, output, world, &gizmo->corners[k], &depth)) {
             return false;
         }
     }
@@ -1900,7 +2000,7 @@ CardProject25D::cardGizmo(double time,
         double end[3] = { origin[0], origin[1], origin[2] };
         end[a] += gizmo->worldLength;
         double depth = 0.;
-        if (!worldToCanonical(worldToFrame, frames.output, end, &gizmo->axisEnds[a], &depth)) {
+        if (!worldToCanonical(worldToFrame, output, end, &gizmo->axisEnds[a], &depth)) {
             return false;
         }
         gizmo->axisAway[a] = depth > originDepth;
@@ -1915,8 +2015,9 @@ CardProject25D::buildOverlay(double time,
                              ViewIdx view,
                              OverlayDrawList* list)
 {
+    const GizmoCameraConstPtr camera = _drag.camera ? _drag.camera : gizmoCamera(time, view);
     CardGizmo gizmo;
-    if (!cardGizmo(time, view, &gizmo)) {
+    if (!camera || !cardGizmo(*camera, time, view, &gizmo)) {
         return;
     }
     typedef OverlayDrawList::Point P;
@@ -1968,11 +2069,16 @@ CardProject25D::onOverlayHandlePressed(int id,
                                        ViewIdx view,
                                        const QPointF& pos)
 {
+    if ((id < eCardHandleAxisX) || (id > eCardHandleCorner3)) {
+        return false;
+    }
+    const GizmoCameraConstPtr camera = gizmoCamera(time, view);
     CardGizmo gizmo;
-    if ((id < eCardHandleAxisX) || (id > eCardHandleCorner3) || !cardGizmo(time, view, &gizmo)) {
+    if (!camera || !cardGizmo(*camera, time, view, &gizmo)) {
         return false;
     }
     _drag = CardDrag();
+    _drag.camera = camera;
     _drag.id = id;
     _drag.rotate = _overlayControl && (id <= eCardHandleAxisZ);
     _drag.lastAngle = std::atan2(pos.y() - gizmo.centre.y, pos.x() - gizmo.centre.x);
@@ -1991,7 +2097,7 @@ CardProject25D::onOverlayHandleDragged(int id,
                                        const QPointF& delta)
 {
     CardGizmo gizmo;
-    if ((id != _drag.id) || !cardGizmo(time, view, &gizmo)) {
+    if ((id != _drag.id) || !_drag.camera || !cardGizmo(*_drag.camera, time, view, &gizmo)) {
         return;
     }
     if (id >= eCardHandleCorner0) {

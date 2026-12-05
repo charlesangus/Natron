@@ -5442,11 +5442,15 @@ EffectInstance::onOverlayDrawListPenDown(double time,
         return false;
     }
     bool taken;
+    // Press to release is one undo step, apart from the drag before it.
+    beginUndoGesture();
     {
         OverlayHandleEdit edit(this);
         taken = onOverlayHandlePressed(id, time, view, pos);
     }
     if (!taken) {
+        endUndoGesture();
+
         return false;
     }
     _imp->overlayPressedHandle = id;
@@ -5505,6 +5509,7 @@ EffectInstance::onOverlayDrawListPenUp(double time,
         OverlayHandleEdit edit(this);
         onOverlayHandleReleased(id, time, view, pos);
     }
+    endUndoGesture();
     redrawOverlayInteract();
 
     return true;

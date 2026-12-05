@@ -192,7 +192,7 @@ public:
         return true;
     }
 
-    // Scene evaluation is too costly for every redraw; the signature covers the cameras.
+    // The camera arrives from a worker, which invalidates the list.
     virtual bool isOverlayDrawListCached() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return true;
@@ -220,7 +220,17 @@ private:
         double worldLength = 1.;
     };
 
+    // The render camera the gizmo projects through, evaluated off the GUI thread.
+    struct GizmoCamera {
+        CardProjectMath::FrameMatrix worldToFrame;
+        RectD output;
+    };
+
+    typedef std::shared_ptr<const GizmoCamera> GizmoCameraConstPtr;
+
     struct CardDrag {
+        // The cameras do not move while the card is dragged.
+        GizmoCameraConstPtr camera;
         int id = -1;
         bool rotate = false;
         double startScale = 1.;
@@ -382,7 +392,17 @@ private:
                                          ViewIdx view,
                                          const QPointF& pos) OVERRIDE FINAL;
 
-    bool cardGizmo(double time, ViewIdx view, CardGizmo* gizmo);
+    /**
+     * @brief The gizmo's camera at time and view. Never evaluates a scene: when the cached camera is
+     * not for the current inputs, a worker evaluates it and the last one evaluated is given
+     * meanwhile. Null when there is none. Main thread only.
+     **/
+    GizmoCameraConstPtr gizmoCamera(double time, ViewIdx view);
+
+    // Evaluates the Render scene; a worker calls it.
+    bool evaluateGizmoCamera(double time, ViewIdx view, const std::string& renderPath, int fitMode, double frameRate, GizmoCamera* camera) WARN_UNUSED_RETURN;
+
+    bool cardGizmo(const GizmoCamera& camera, double time, ViewIdx view, CardGizmo* gizmo) const;
 
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -513,6 +533,13 @@ private:
     CardDrag _drag;
     U64 _inverseKey = 0;
     MapFieldConstPtr _inverse;
+    mutable std::mutex _gizmoMutex;
+    // The key of the camera last evaluated, and that camera, null when it did not resolve.
+    U64 _gizmoKey = 0;
+    GizmoCameraConstPtr _gizmoCamera;
+    // The key a job is posted for.
+    U64 _gizmoPostedKey = 0;
+    SceneWorker _gizmoWorker;
 };
 
 NATRON_NAMESPACE_EXIT

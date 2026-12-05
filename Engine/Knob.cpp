@@ -85,6 +85,7 @@
 #include "Engine/TrackMarker.h"
 #include "Engine/TrackerContext.h"
 #include "Engine/Transform.h"
+#include "Engine/UndoGesture.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
 
@@ -9653,6 +9654,7 @@ struct KnobHolder::KnobHolderPrivate
     DockablePanelI* settingsPanel;
     std::atomic<U64> knobsContentGeneration { 0 };
     std::atomic<U64> knobListGeneration { 0 };
+    UndoGesture undoGesture;
     mutable QMutex rfvDeclarationsMutex; // protects rfvDeclarations
     RFVDeclarationsConstPtr rfvDeclarations;
 
@@ -10947,6 +10949,24 @@ KnobHolder::getAllExpressionDependenciesRecursive(std::set<NodePtr>& nodes,
             (*it)->getAllExpressionDependenciesRecursive(nodes, metadataSources);
         }
     }
+}
+
+void
+KnobHolder::beginUndoGesture()
+{
+    _imp->undoGesture.begin();
+}
+
+void
+KnobHolder::endUndoGesture()
+{
+    _imp->undoGesture.end();
+}
+
+quint64
+KnobHolder::getUndoGestureKey() const
+{
+    return _imp->undoGesture.key();
 }
 
 KnobHolder::MultipleParamsEditEnum

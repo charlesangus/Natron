@@ -129,6 +129,8 @@ try:
         QApplication.processEvents()
         return graph.viewport().mapToGlobal(pos)
 
+    PLACEMENT_GAP = 24
+
     def screen_rect(point):
         screen = QGuiApplication.screenAt(point) or QGuiApplication.primaryScreen()
         return screen.availableGeometry()
@@ -140,6 +142,8 @@ try:
         placed_right = frame.left() > click.x()
         placed_left = frame.right() < click.x()
         if fits_right:
+            check(abs(frame.left() - (click.x() + PLACEMENT_GAP)) <= 2 or frame.left() == avail.left(),
+                  label + ": the window starts one gap right of the double-click point")
             check(placed_right, label + ": the window sits right of the double-click point")
         else:
             check(placed_left, label + ": the window sits left of the double-click point near the right screen edge")
@@ -248,7 +252,7 @@ try:
         edge_node = app.createNode(BLUR_ID)
         graph = root_graph()
         viewport = graph.viewport()
-        edge_scene = graph.mapToScene(QPoint(viewport.width() - 60, viewport.height() // 2))
+        edge_scene = graph.mapToScene(QPoint(viewport.width() - 20, viewport.height() // 2))
         edge_node.setPosition(edge_scene.x() - 40, edge_scene.y() - 20)
         graph = viewport = None
         yield ("sleep", SETTLE_MS)

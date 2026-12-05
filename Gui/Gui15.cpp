@@ -621,9 +621,12 @@ Gui::showPanelFloating(DockablePanel* panel,
     if (!panel) {
         return;
     }
+    FloatingWidget* existing = panel->getFloatingWindow();
+    const bool alreadyShowing = existing && existing->isVisible() && !existing->isMinimized();
     FloatingWidget* floating = panel->openFloating();
     if (floating) {
-        const bool alreadyShowing = floating->isVisible() && !floating->isMinimized();
+        QPoint target;
+        bool placed = false;
         if (!alreadyShowing) {
             const QPoint anchor = anchorGlobalPos.isNull() ? QCursor::pos() : anchorGlobalPos;
             QScreen* screen = QGuiApplication::screenAt(anchor);
@@ -647,7 +650,9 @@ Gui::showPanelFloating(DockablePanel* panel,
                 }
                 x = std::max(avail.left(), std::min(x, avail.right() + 1 - outer.width()));
                 int y = std::max(avail.top(), std::min(anchor.y(), avail.bottom() + 1 - outer.height()));
-                floating->move(x + frame.width() / 2, y + frame.height() - frame.width() / 2);
+                target = QPoint(x + frame.width() / 2, y + frame.height() - frame.width() / 2);
+                floating->move(target);
+                placed = true;
             }
         }
         if (floating->isMinimized()) {
@@ -655,6 +660,9 @@ Gui::showPanelFloating(DockablePanel* panel,
             floating->showNormal();
         } else {
             floating->show();
+        }
+        if (placed && floating->pos() != target) {
+            floating->move(target);
         }
         floating->raise();
         floating->activateWindow();

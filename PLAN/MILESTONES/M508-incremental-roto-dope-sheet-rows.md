@@ -49,6 +49,27 @@ Adding, removing or renaming one Roto item rebuilds the Dope Sheet rows of every
   - verify: phase build. `m508_roto_dope_sheet_rows.py` passes in full, including the scaling assertion, and the P2.T1 scripts pass.
   - size: M
 
+- [ ] M508.P2.T4 — Create item knob rows lazily
+  - files: `Gui/DopeSheet.cpp`, `Gui/DopeSheet.h`, `Gui/DopeSheetHierarchyView.cpp`
+  - approach: `createItemRows` keeps only the item row and its Shape or Painted Frame row up front. A knob row (with its dimension rows) is created through `addKnobRows` and registered when the knob gains its first key (`keyFrameSet`, already connected), and removed and unregistered when it loses its last (`animationRemoved`). Rows that are shown today stay shown; only never-keyed knob rows, which are hidden today, are no longer built.
+  - verify: phase build; `m508_roto_dope_sheet_rows.py` row checks and the P2.T1 scripts pass.
+  - size: L
+- [ ] M508.P2.T5 — Targeted visibility and layout on keys and inserts
+  - files: `Gui/DopeSheetHierarchyView.cpp`, `Gui/DopeSheetHierarchyView.h`, `Gui/DopeSheet.cpp`
+  - approach: `onKeyframeSetOrRemoved` re-checks only the changed knob's item row and keeps a per-`DSNode` count of shown item rows so the node row's state is O(1). Every `setHidden` call fires only on a real change. `expandBranches` runs under a `QSignalBlocker` after the visibility check, followed by one redraw. `syncItemRows` gets a fast path for one item inserted at the index `itemInserted` passes.
+  - verify: phase build; same scripts as P2.T4.
+  - size: M
+- [ ] M508.P2.T6 — Paint only the Dope Sheet rows in the viewport
+  - files: `Gui/DopeSheetView.cpp`, `Gui/DopeSheetView.h`
+  - approach: `drawRows` and `drawKeyframes` walk only the rows inside the viewport (first via `indexAt`, then `itemBelow`, looked up through the row index), instead of the whole knob-row map. Summary key times per node and item row come from a per-row cache updated on that knob's key change. Nothing changes in how rows or keys look.
+  - verify: phase build; same scripts as P2.T4, screenshots unchanged.
+  - size: L
+- [ ] M508.P2.T7 — Assert on the Dope Sheet's own share of the add cost
+  - files: `Tests/gui/m508_roto_dope_sheet_rows.py`
+  - approach: run the 200 adds twice, once with the Dope Sheet tab in front and once with the Node Graph tab in front (fresh Roto node each time), and assert that the Dope Sheet's per-add cost (front minus hidden) for the last 20 adds is at most 2x the first 20, with a small absolute floor so noise near zero cannot fail it. Keep printing both raw series, and print the delete-50 time.
+  - verify: phase build; the script passes in full.
+  - size: M
+
 ## Phase 508.3: Gate (PM runs)
 
 - [ ] M508.P3.T1 — Timing and behaviour under Xvfb
@@ -62,3 +83,4 @@ Adding, removing or renaming one Roto item rebuilds the Dope Sheet rows of every
 ## Decisions
 
 - **Baseline (P1.T1, 2026-12-05):** remote release GUI gate run 47522326117 on a4371afeb4. Every row check passes (setup 7, add 206, edits 18); scaling fails: last-20 adds average 2174.03 ms vs 81.67 ms for the first 20 (26.6x). Row rebuilding is the dominant cost, as assumed.
+- **Residual cost after P2.T1-T3 (2026-12-05):** phase gate run 47529567812 on 08aa6e7d44: all row checks and m261/m124/m125/m421 pass; adds average 43.5 ms (first 20) to 113.1 ms (last 20), ratio 2.60 against the 2x limit, down from 2174 ms. An opus consultant traced the rest to hidden per-knob rows on every shape, full-tree visibility re-checks on each key, unconditional `setHidden`/expansion relayouts and unclipped painting in `DopeSheetView`, plus out-of-scope engine and overlay cost (O(N^2) `generateUniqueName`, per-item `refreshNodesConnections` and content hash, full overlay redraw). Added P2.T4-T7. `Gui/DopeSheetView.cpp` joins the scope since it is the Dope Sheet's own painter; rows still look the same. The scaling assertion moves to the Dope Sheet's share (tab in front minus tab hidden), because the engine's own O(N) makes a 2x limit on total add time unreliable. The engine cost goes to an E6 stub via the inbox.

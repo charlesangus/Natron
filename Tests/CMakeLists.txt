@@ -250,6 +250,7 @@ set(Tests_SOURCES
     Ai/AiSettings_Test.cpp
     PhotoMetadata_Test.cpp
     PhotoCatalog_Test.cpp
+    PhotoFilter_Test.cpp
     PhotoTakes_Test.cpp
     PhotoThumbnailRenderer_Test.cpp
     Ai/OrtLoader_Test.cpp

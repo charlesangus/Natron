@@ -8,8 +8,9 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 **In:**
 - `PopForce` (gravity and a constant force), `PopWind` (wind velocity with air resistance), `PopDrag`, `PopCurlNoise` (divergence-free curl noise, animated), `PopAttract` (to points or a goal position, by point id or nearest), `PopAxisForce` (vortex/orbit about an axis), `PopSpeedLimit`, `PopInteract` (particle-to-particle separation and attraction with a radius), and `PopWrangle`.
-- Every force node: group pattern, a scale attribute, and an on/off.
-- `PopWrangle` runs the M360 - Geometry Kernel Language snippet per particle per substep, with `@TimeInc`, `@Frame`, `@Time`, solver inputs readable as extra inputs, and `ch()` knobs.
+- Every force node: group pattern, a scale attribute, and an on/off. Force nodes only read and write point attributes; they never remove points (the `dead` mechanism and the `+inf` immortal `life` from M405 apply unchanged).
+- `PopWrangle`: a thin Particles-menu variant of `GeoWrangle` (a preset or subclass). It runs over points, has the Second input, and starts with a `v@force` snippet. `GeoWrangle` already supplies `@TimeInc`, `@Frame`, `@Time`, `ch()` knobs and the Create Parameters button inside a solver body; `GeoKernelBinding` is not changed.
+- Force nodes that take targets (`PopAttract`) are two-input nodes like `PopSource`: the first input is Particles, the second is Targets.
 
 **Out:**
 - Collisions (M407 - Particle Collisions).
@@ -18,26 +19,28 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 **Edge cases:**
 - `PopInteract` neighbour search at 1M particles: a uniform hash grid rebuilt per substep; cost recorded in the gate.
-- Zero or negative mass: forces skip that particle with a one-time warning.
+- Zero or negative mass: the particle takes no force (matching `GeoParticles`), with a one-time warning.
 - Curl noise continuity: sampled at substep time so animated noise doesn't step at frames.
 - Attract with no target points: no-op with an info message.
 - A wrangle that writes `P` directly: allowed, as in POPs; integration still adds `v*dt` afterwards.
-- A wrangle that adds or removes points: applied after the run as M360 queues topology edits; new points get fresh ids.
+- A wrangle that removes points: expression kills are a wrangle writing `i@dead = 1` (M405's PopKill decision); `GeoParticles::removeDead` removes them. Unverified: whether M360 queues topology edits for wrangles that add or remove points directly; check before the task starts, and prefer `i@dead`.
 
 **Assumptions:**
-- Unconfirmed: curl noise reuses the noise library `libs/noise` / M129 - Clean-Sheet Noise Node's kernels for its potential field.
-- Unconfirmed: `PopWrangle` is `GeoWrangle`'s binding with solver variables added, not a second runner.
+- Unconfirmed: curl noise reuses the noise library `libs/noise` / M129 - Clean-Sheet Noise Node's kernels for its potential field. Check the existing `curlnoise2d`/`flownoise` kernel builtins (`Engine/Kernel/KernelParser.cpp`) and `GeoAttribNoise` before writing a new potential; a 3D `curlnoise` builtin is unconfirmed.
+- Resolved 2026-12-05: `GeoWrangle` already runs in the solver body with `@TimeInc` (= `loop.dt`, in frames, divided by fps) and has Source and Second inputs only; `PopWrangle` is a Particles-menu variant, not a second runner.
+- Force nodes reuse the `kGeoParticleAttr*` constants from `Engine/Geo/GeoParticles.h` (`Id`, `Age`, `Life`, `Dead`, `Velocity`, `Force`, `Mass`, `Pscale`); `force` is cleared each substep and `mass` defaults to 1.
+- Integration happens in `ParticleSolverEnd` after the body, so a `PopSpeedLimit` in the body clamps `v` before this substep's integrate, not after.
 
 ## Phase 406.1: Field forces
 
 - [ ] M406.P1.T1 — `PopForce`, `PopWind`, `PopDrag`, `PopSpeedLimit`
   - files: `Engine/Nodes/Particles/PopForce.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/PopWind.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/PopDrag.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/PopSpeedLimit.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/PopForceCommon.{h,cpp}`, `Tests/Native/PopForces_Test.cpp`
-  - approach: A shared base handles group pattern, scale attribute and the page-batched loop that adds to `force` (or limits `v`). Wind: `force += airresist * (wind − v)`. Drag: `force −= drag * v`. Speed limit clamps |v| to min/max after forces, as the POP does.
+  - approach: A shared base handles group pattern, scale attribute and the page-batched loop that adds to `force` (or limits `v`), using the `GeoParticles` attribute constants rather than redefining them. Bundled gtest is old: `INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`. Wind: `force += airresist * (wind − v)`. Drag: `force −= drag * v`. Speed limit clamps |v| to min/max in the body, so it acts on `v` before this substep's integrate (integration is in `ParticleSolverEnd`).
   - verify: `PopForces_Test` checks each node against hand-computed one-step results, group restriction and scale attribute; wind with air resistance converges `v` to the wind velocity.
   - size: M
 - [ ] M406.P1.T2 — `PopCurlNoise`, `PopAttract`, `PopAxisForce`
   - files: `Engine/Nodes/Particles/PopCurlNoise.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/PopAttract.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/PopAxisForce.{h,cpp,reg.inc}`, `Tests/Native/PopForces_Test.cpp`
-  - approach: Curl noise as the curl of a 3D vector noise potential (frequency, offset, roughness, animation speed), as a force or a velocity blend. Attract toward a goal point or the second input's points (match by `id` or nearest via the cached point tree). Axis force: orbit, suction and lift about an axis with radial falloff.
+  - approach: Curl noise as the curl of a 3D vector noise potential (frequency, offset, roughness, animation speed), as a force or a velocity blend. Attract toward a goal point or the Targets input (second input; the first is Particles), matched by `id` or nearest via `GeoPointTree::nearest`. Axis force: orbit, suction and lift about an axis with radial falloff.
   - verify: `PopForces_Test`: curl-noise field divergence is ≈ 0 by finite differences; attract converges particles onto targets; axis force produces circular motion of the expected radius.
   - size: M
 
@@ -45,13 +48,13 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 - [ ] M406.P2.T1 — `PopInteract`
   - files: `Engine/Nodes/Particles/PopInteract.{h,cpp,reg.inc}`, `Engine/Geo/GeoHashGrid.{h,cpp}`, `Tests/Native/PopInteract_Test.cpp`
-  - approach: Per substep, build a uniform hash grid over `P` with cell = interaction radius; separation force (repulsion inside `pscale`-scaled radius) and optional attraction band, symmetric so momentum is conserved. Parallel over pages, gather-only (each particle sums its neighbours) for determinism.
+  - approach: Per substep, build a uniform hash grid over `P` with cell = interaction radius (check whether `GeoPointTree` radius queries, `GeoPointTree.h:75`, can replace a new grid; if the hash grid stays, M409 mirrors it on the GPU); separation force (repulsion inside `pscale`-scaled radius) and optional attraction band, symmetric so momentum is conserved. Parallel over pages, gather-only (each particle sums its neighbours) for determinism.
   - verify: `PopInteract_Test`: two particles closer than the radius separate symmetrically; a 100k cloud's total momentum is conserved within float tolerance; results identical at 1 and 8 threads.
   - size: L
-- [ ] M406.P2.T2 — `PopWrangle`
-  - files: `Engine/Nodes/Particles/PopWrangle.{h,cpp,reg.inc}`, `Engine/Geo/GeoKernelBinding.{h,cpp}`, `Tests/Native/PopWrangle_Test.cpp`
-  - approach: Reuse `GeoWrangle`'s compile and run path over points, with the solver's substep time exposed as `@TimeInc` and Time/Frame at substep time; second and later inputs are the solver block's extra inputs. Same `ch()` and Create Parameters button.
-  - verify: `PopWrangle_Test`: `v@force += {0,-9.8,0};` reproduces `PopForce` gravity bit-for-bit; `@TimeInc` equals 1/(fps·substeps).
+- [ ] M406.P2.T2 — `PopWrangle` (thin `GeoWrangle` variant)
+  - files: `Engine/Nodes/Particles/PopWrangle.{h,cpp,reg.inc}`, `Engine/Nodes/Particles/docs/PopWrangle.md`, `Tests/Native/PopWrangle_Test.cpp`
+  - approach: A thin `GeoWrangle` subclass or preset in the Particles menu: run-over fixed to points, the Second input available, and the snippet defaulting to a `v@force` line. No edit to `GeoKernelBinding.{h,cpp}`; `@TimeInc`, Time/Frame, `ch()` and Create Parameters are inherited. Docs written fresh. Bundled gtest constraints apply (`INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`).
+  - verify: `PopWrangle_Test`: same result as a `GeoWrangle` carrying the same snippet (e.g. `v@force += {0,-9.8,0};` matches `PopForce` gravity); `@TimeInc` equals `loop.dt`/fps.
   - size: M
 
 ## Phase 406.3: Proof
@@ -66,6 +69,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Decisions
 
+- 2026-12-05 — **PopWrangle stays as a thin variant:** a Particles-menu `GeoWrangle` preset/subclass that runs over points, has the Second input and starts with a `v@force` snippet; no `GeoKernelBinding` changes. (user)
 - 2026-11-12 — **Core and field forces plus `PopInteract` (user, /cat-plan grill).**
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.

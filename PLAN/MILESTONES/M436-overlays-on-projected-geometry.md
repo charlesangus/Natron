@@ -42,7 +42,7 @@ Scouted 2026-11-14 on `origin/main`:
 
 ## Phase 436.1: Scene queries
 
-- [ ] M436.P1.T1 — Binding lookup: which node images reach which prims
+- [x] M436.P1.T1 — Binding lookup: which node images reach which prims
   - files: `Engine/Nodes/Scene/USDProject3D.{h,cpp}`, the M233 live-texture code (grep `LiveTexture` under `Engine/Nodes/Scene/`), new `Engine/Nodes/Scene/SceneOverlayBindings.{h,cpp}`, `Tests/Scene/SceneOverlayBindings_Test.cpp`
   - approach:
     - From a scene node's output stage at a time, list (source node, input, kind = projection|uv, prims, primvar, projection camera path, fit mode, hold frame, clip/cull flags).
@@ -51,7 +51,7 @@ Scouted 2026-11-14 on `origin/main`:
   - verify: gtest — a USDCard with USDProject3D fed by a Constant lists one projection binding with the right camera; a live-texture USDPreviewSurface on `st` lists a uv binding.
   - size: M
 
-- [ ] M436.P1.T2 — CPU triangle BVH in world and UV space
+- [x] M436.P1.T2 — CPU triangle BVH in world and UV space
   - files: new `Engine/Nodes/Scene/SceneTriangleBvh.{h,cpp}`, CMake list, `Tests/Scene/SceneTriangleBvh_Test.cpp`
   - approach:
     - Triangulate the matched meshes (`UsdGeomMesh` face counts and indices) at a time, in world space with the xform cache.
@@ -120,3 +120,4 @@ Scouted 2026-11-14 on `origin/main`:
 - 2026-11-14 — Overlays show both in the 3D view and in USDRender's 2D output (user, grill).
 - 2026-11-14 — Occluded parts are drawn dimmed, not hidden (user, grill): handles are never lost entirely.
 - 2026-11-14 — Editable in both views (user, grill), the same rule as M432 - Overlays Off The Render Path.
+- 2026-12-05 — Phase 436.1 done: 8ed7d4a875 + test fix 92500a4d5e (bindings report the material composed under the card). Gate m436-p1gate run 47508610683: 1259/1260, the only failure was that test's expected material path; re-gated with phase 2.

@@ -33,14 +33,14 @@ POLL_TIMEOUT_S = 30.0
 STARTUP_TIMEOUT_S = 60.0
 SETTLE_MS = 700
 LAST_FRAME = 48
-BIRTH_RATE = 1500.0
+BIRTH_RATE = 400.0
 LIFE = 2.0
 LIFE_VARIANCE = 0.2
 VELOCITY_VARIANCE = (0.3, 0.3, 0.3)
 GRID_HEIGHT = 3.0
 GRAVITY = "v@force += {0, -9.8, 0}; f@pscale = 0.04;"
 EMPTY_STREAM = "int r = removepoint(0, @ptnum);"
-TRACK_HITS = ("if (i@hitnum > 0) { i@everhit = 1; if (@hitpos.y > 0.2) { i@onsphere = 1; } else { i@onground = 1; } }")
+TRACK_HITS = ("if (i@hitnum > 0) { i@everhit = 1; if (v@hitpos.y > 0.2) { i@onsphere = 1; } else { i@onground = 1; } }")
 COLOUR = "v@Cd = i@everhit > 0 ? {1, 0.2, 0.1} : {0.2, 0.5, 1};"
 SPHERE_RADIUS = 0.5
 SPHERE_Y = 1.0
@@ -241,7 +241,7 @@ try:
         ok = yield ("until", lambda: app.timelineGetTime() == frame and synced_at_ms() >= asked_ms and scene_drawn(),
                     POLL_TIMEOUT_S)
         v = view()
-        check(ok, "the scene view shows frame %d (%r)" % (frame, v.property("natronSceneError") if v else None))
+        require(ok, "the scene view shows frame %d (%r)" % (frame, v.property("natronSceneError") if v else None))
 
     def frame_all():
         """Frames the scene view on what it shows (A), waits for it to draw, then frames again.

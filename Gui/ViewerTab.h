@@ -144,8 +144,7 @@ public:
 
     /**
      * @brief Opens the node-creation menu at the pointer over the node graph that holds the viewer
-     * node, for what the Viewer Tab Menu Target preference says: the graph's selection, or the node
-     * the viewer shows. A viewer showing nothing takes the graph's selection either way.
+     * node, for the graph's selection, as Tab does in the node graph.
      **/
     void launchTabMenu();
 

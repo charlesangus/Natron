@@ -60,8 +60,6 @@ NATRON_NAMESPACE_ENTER
 namespace {
 QPointer<NodeGraph> g_target;
 QPointF g_scenePos;
-// The node a launch for a viewer filters by and connects to in place of the graph's selection.
-NodeGuiWPtr g_upstream;
 // The filtered launch's context, until the menu's choice is triggered, the menu closes without
 // one, or the next launch.
 std::shared_ptr<TabMenuBridge::LaunchContext> g_context;
@@ -460,8 +458,6 @@ triggerAction(QAction* action)
     // One choice per launch, and a nested trigger from inside the action is a plain one.
     std::shared_ptr<LaunchContext> context;
     context.swap(g_context);
-    NodeGuiPtr upstream = g_upstream.lock();
-    g_upstream.reset();
     if (!action) {
         return;
     }
@@ -470,21 +466,7 @@ triggerAction(QAction* action)
 
         return;
     }
-    NodeGraph* graph = g_target.data();
-    if (upstream && graph) {
-        // Node creation connects to the graph's selection, so the viewed node stands in for it
-        // while the action runs and the user's selection is put back after.
-        struct SelectionRestore {
-            NodeGraph* graph;
-            NodesGuiList saved;
-            ~SelectionRestore() { graph->setSelection(saved); }
-        } restore { graph, graph->getSelectedNodes() };
-        graph->setSelection(NodesGuiList { upstream });
-        triggerActionInGraph(action, graph, g_scenePos);
-
-        return;
-    }
-    triggerActionInGraph(action, graph, g_scenePos);
+    triggerActionInGraph(action, g_target.data(), g_scenePos);
 }
 
 void
@@ -505,41 +487,11 @@ launch(NodeGraph* graph)
     g_target = graph;
     g_scenePos = launchScenePos(graph);
     g_context.reset();
-    g_upstream.reset();
     MenuFilter filter;
     if (selectedOutputKind(graph, &filter.kind)) {
         filter.kindKey = "selectedKind";
     }
     openMenu(graph, filter);
-}
-
-void
-launch(NodeGraph* graph,
-       const NodeGuiPtr& upstream)
-{
-    NodePtr node = upstream ? upstream->getNode() : NodePtr();
-    if (!node) {
-        launch(graph);
-
-        return;
-    }
-    if (!graph || !graph->getGui() || !graph->getGui()->getApp()) {
-        return;
-    }
-
-    g_target = graph;
-    g_scenePos = launchScenePos(graph);
-    g_context.reset();
-    g_upstream = upstream;
-    MenuFilter filter;
-    bool ambiguous = false;
-    filter.kind = node->getEffectiveOutputDataKind(&ambiguous);
-    if (!ambiguous && (filter.kind != eDataKindPolymorphic)) {
-        filter.kindKey = "selectedKind";
-    }
-    if (!openMenu(graph, filter)) {
-        g_upstream.reset();
-    }
 }
 
 bool
@@ -552,7 +504,6 @@ launch(NodeGraph* graph,
 
     g_target = graph;
     g_scenePos = launchScenePos(graph);
-    g_upstream.reset();
     g_context = std::make_shared<LaunchContext>(context);
     MenuFilter filter;
     filter.kindKey = "inputKind";

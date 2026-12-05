@@ -743,17 +743,7 @@ ViewerTab::launchTabMenu()
     if (!graph) {
         return;
     }
-    NodeGuiPtr viewed;
-    if (appPTR->getCurrentSettings()->getViewerTabMenuTarget() == Settings::eViewerTabMenuTargetViewedNode) {
-        int a = -1;
-        int b = -1;
-        _imp->viewerNode->getActiveInputs(a, b);
-        NodePtr input = (a >= 0) ? viewer->getRealInput(a) : NodePtr();
-        if (input) {
-            viewed = std::dynamic_pointer_cast<NodeGui>(input->getNodeGui());
-        }
-    }
-    TabMenuBridge::launch(graph, viewed);
+    TabMenuBridge::launch(graph);
 }
 
 void

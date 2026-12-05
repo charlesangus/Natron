@@ -103,14 +103,6 @@ public:
         eViewer3DTransformTargetAlwaysEdit
     };
 
-    // What the Tab key over a viewer's image opens the node-creation menu for.
-    enum ViewerTabMenuTargetEnum {
-        // The graph's selection, as Tab in the node graph.
-        eViewerTabMenuTargetGraphSelection = 0,
-        // The node the viewer shows; the graph's selection is left alone.
-        eViewerTabMenuTargetViewedNode
-    };
-
     // What lights the 3D viewer's shaded mode, in the order of SceneViewportRenderer's lighting modes.
     enum Viewer3DLightingEnum {
         // The stage's lights when it has any, else a light at the camera.
@@ -458,7 +450,6 @@ public:
     bool isViewer3DNavigationKnob(const KnobI* knob) const;
 
     Viewer3DTransformTargetEnum getViewer3DTransformTarget() const;
-    ViewerTabMenuTargetEnum getViewerTabMenuTarget() const;
     bool viewerNumberKeys() const;
 
     RotoShapeDragRenderEnum getRotoShapeDragRender() const;
@@ -791,7 +782,6 @@ private:
     KnobDoublePtr _viewer3DFractionPercent;
     KnobChoicePtr _viewer3DBudgetBoxes;
     KnobChoicePtr _viewer3DTransformTarget;
-    KnobChoicePtr _viewerTabMenuTarget;
     KnobChoicePtr _viewer3DLighting;
     KnobChoicePtr _sceneStandInMode;
     KnobIntPtr _sceneStandInBudget;

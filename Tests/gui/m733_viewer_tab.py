@@ -7,9 +7,8 @@ Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xv
 
 Graph: CheckerBoard -> Blur -> Viewer1, with the CheckerBoard selected. The pointer is over the
 viewer, with no click, and Tab is sent to it; "Grade" is chosen from the menu.
-  - Viewer Tab Menu Target = Graph Selection: the Grade connects to the selected CheckerBoard;
-  - Viewer Tab Menu Target = Viewed Node: the Grade connects to the Blur the viewer shows, and the
-    graph's selection is still the CheckerBoard.
+  - as Tab in the node graph, the Grade connects to the selected CheckerBoard, not to the Blur the
+    viewer shows.
 The 3D view keeps its own Tab binding, Create Node from Selection, and is not covered here.
 
 Keys are synthetic QKeyEvents sent to the viewer widget under the pointer.
@@ -24,11 +23,8 @@ STARTUP_TIMEOUT_S = 60.0
 WATCHDOG_S = 300
 SETTLE_MS = 400
 POLL_TIMEOUT_S = 15.0
-TARGET_SELECTION = 0
-TARGET_VIEWED = 1
 
 try:
-    import NatronEngine
     from PySide6.QtCore import QEvent, Qt
     from PySide6.QtGui import QCursor, QKeyEvent
     from PySide6.QtTest import QTest
@@ -60,14 +56,6 @@ try:
         QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyPress, key, Qt.NoModifier, text))
         QApplication.sendEvent(widget, QKeyEvent(QEvent.KeyRelease, key, Qt.NoModifier, text))
         QApplication.processEvents()
-
-    def target_param():
-        param = NatronEngine.natron.getSettings().getParam("viewerTabMenuTarget")
-        gt.require(param is not None, "Preferences have a viewerTabMenuTarget parameter")
-        return param
-
-    def selected_names():
-        return sorted(n.getScriptName() for n in host.getSelectedNodes())
 
     def input_name(node, index=0):
         source = node.getInput(index)
@@ -135,32 +123,23 @@ try:
         gt.require(blur.connectInput(0, source), "connect the Blur to the CheckerBoard")
         gt.require(viewer.connectInput(0, blur), "connect the Viewer to the Blur")
         yield ("sleep", SETTLE_MS)
-        target = target_param()
 
         # ---- 2D view ------------------------------------------------------------------------
-        for value, name in ((TARGET_SELECTION, "graph-selection"), (TARGET_VIEWED, "viewed-node")):
-            gt.section("2d-" + name)
-            target.setValue(value)
-            host.clearSelection()
-            host.selectNode(source, False)
-            yield ("sleep", SETTLE_MS)
-            ok = yield ("until", lambda: first_visible("ViewerGL") is not None, POLL_TIMEOUT_S)
-            gt.require(ok, "the 2D viewer is up")
-            grade = yield from create_through_menu(first_visible("ViewerGL"), "Grade", "2d-" + name,
-                                                   "m733-viewer-tab-menu-2d-%s.png" % name)
-            if grade is None:
-                continue
-            expected = source.getScriptName() if value == TARGET_SELECTION else blur.getScriptName()
-            check(input_name(grade) == expected,
-                  "the Grade connects to %s (got %r)" % (expected, input_name(grade)))
-            if value == TARGET_VIEWED:
-                check(selected_names() == [source.getScriptName()],
-                      "the graph's selection is still the CheckerBoard (got %r)" % selected_names())
-            gt.shot("m733-viewer-tab-created-2d-%s.png" % name)
+        gt.section("2d-graph-selection")
+        host.clearSelection()
+        host.selectNode(source, False)
+        yield ("sleep", SETTLE_MS)
+        ok = yield ("until", lambda: first_visible("ViewerGL") is not None, POLL_TIMEOUT_S)
+        gt.require(ok, "the 2D viewer is up")
+        grade = yield from create_through_menu(first_visible("ViewerGL"), "Grade", "2d-graph-selection",
+                                               "m733-viewer-tab-menu-2d-graph-selection.png")
+        if grade is not None:
+            check(input_name(grade) == source.getScriptName(),
+                  "the Grade connects to %s (got %r)" % (source.getScriptName(), input_name(grade)))
+            gt.shot("m733-viewer-tab-created-2d-graph-selection.png")
             grade.destroy()
             yield ("sleep", SETTLE_MS)
 
-        target.setValue(TARGET_SELECTION)
         faulthandler.cancel_dump_traceback_later()
 
     gt.run(steps())

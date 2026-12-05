@@ -2759,6 +2759,8 @@ TEST_F(OverlayPointMapTest, CardProjectDotFollowsTheCard)
     EXPECT_TRUE(setKnobValues(projector, kSceneParamRotate, { 2., 3., 0. }));
     EXPECT_TRUE(setKnobValues(card, kCardProject25DParamProjectionFrame, { kTime }));
     EXPECT_TRUE(setKnobValues(card, kCardProject25DParamFitMode, { 1. }));
+    // Black outside is opaque, so the uncovered border would weigh in the dot's centroid.
+    EXPECT_TRUE(setKnobValue(card, kCardProject25DParamOutside, std::string(kCardProject25DOutsideTransparent)));
     bilinear(card);
     CardProject25D* effect = dynamic_cast<CardProject25D*>(card->getEffectInstance().get());
     ASSERT_TRUE(effect != NULL);

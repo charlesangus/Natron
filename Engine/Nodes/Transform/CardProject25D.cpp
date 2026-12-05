@@ -40,6 +40,7 @@
 #include <QCoreApplication>
 #include <QMetaObject>
 #include <QPointF>
+#include <QThread>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
@@ -221,6 +222,24 @@ setEnabledIf(const KnobIPtr& knob,
     if (knob) {
         knob->setAllDimensionsEnabled(enabled);
     }
+}
+
+// On the main thread, a value set while a render runs is queued: getValue() sees it at once, but
+// getValueAtTime() of an unanimated dimension reads the render's copy until the queue drains. The
+// gizmo adds each drag step to the value, so it must read what the user last set.
+double
+liveValue(const KnobDoublePtr& knob,
+          int dimension,
+          double time,
+          ViewIdx view)
+{
+    const QCoreApplication* app = QCoreApplication::instance();
+    if (app && (QThread::currentThread() == app->thread()) && !knob->isAnimated(dimension, view) && knob->getExpression(dimension).empty()
+        && !knob->hasDrivers() && !knob->getMaster(dimension).second) {
+        return knob->getValue(dimension, view);
+    }
+
+    return knob->getValueAtTime(time, dimension, view);
 }
 
 const char* const kTransformOrders[] = { "SRT", "STR", "RST", "RTS", "TSR", "TRS" };
@@ -1006,7 +1025,7 @@ CardProject25D::readCard(double time,
     const auto vector3 = [time, view](const KnobDoublePtr& knob, double fallback) {
         std::array<double, 3> v = { fallback, fallback, fallback };
         for (int i = 0; knob && (i < 3); ++i) {
-            v[i] = knob->getValueAtTime(time, i, view);
+            v[i] = liveValue(knob, i, time, view);
         }
 
         return v;
@@ -1018,11 +1037,11 @@ CardProject25D::readCard(double time,
     KnobDoublePtr cardHeight = _cardHeight.lock();
     CardProjectMath::Card card;
     card.world = CardProjectMath::cardMatrix(vector3(_translate.lock(), 0.), vector3(_rotate.lock(), 0.), vector3(_scale.lock(), 1.),
-                                             uniformScale ? uniformScale->getValueAtTime(time, 0, view) : 1.,
+                                             uniformScale ? liveValue(uniformScale, 0, time, view) : 1.,
                                              (GeoTransformOrderEnum)std::clamp(transformOrder ? transformOrder->getValue() : 0, 0, 5),
                                              (GeoRotateOrderEnum)std::clamp(rotateOrder ? rotateOrder->getValue() : 0, 0, 5));
-    card.width = cardWidth ? cardWidth->getValueAtTime(time, 0, view) : 1.;
-    card.height = cardHeight ? cardHeight->getValueAtTime(time, 0, view) : 1.;
+    card.width = cardWidth ? liveValue(cardWidth, 0, time, view) : 1.;
+    card.height = cardHeight ? liveValue(cardHeight, 0, time, view) : 1.;
 
     return card;
 }
@@ -2084,7 +2103,7 @@ CardProject25D::onOverlayHandlePressed(int id,
     _drag.lastAngle = std::atan2(pos.y() - gizmo.centre.y, pos.x() - gizmo.centre.x);
     _drag.startDistance = std::hypot(pos.x() - gizmo.centre.x, pos.y() - gizmo.centre.y);
     KnobDoublePtr uniformScale = _uniformScale.lock();
-    _drag.startScale = uniformScale ? uniformScale->getValueAtTime(time, 0, view) : 1.;
+    _drag.startScale = uniformScale ? liveValue(uniformScale, 0, time, view) : 1.;
 
     return true;
 }
@@ -2119,7 +2138,7 @@ CardProject25D::onOverlayHandleDragged(int id,
         // Counter-clockwise on screen is a positive turn about an axis pointing at the camera.
         const double sign = gizmo.axisAway[axis] ? -1. : 1.;
         if (rotate) {
-            setGizmoValue(rotate, axis, time, rotate->getValueAtTime(time, axis, view) + sign * turn * 180. / M_PI);
+            setGizmoValue(rotate, axis, time, liveValue(rotate, axis, time, view) + sign * turn * 180. / M_PI);
         }
 
         return;
@@ -2133,7 +2152,7 @@ CardProject25D::onOverlayHandleDragged(int id,
         return;
     }
     const double along = (delta.x() * sx + delta.y() * sy) / length2 * gizmo.worldLength;
-    setGizmoValue(translate, axis, time, translate->getValueAtTime(time, axis, view) + along);
+    setGizmoValue(translate, axis, time, liveValue(translate, axis, time, view) + along);
 }
 
 void

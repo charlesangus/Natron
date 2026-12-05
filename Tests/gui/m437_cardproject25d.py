@@ -7,8 +7,13 @@ PAN_FRAME. The card is placed in front of the camera at frame 1 with Frame Hold 
 is the Source and at PAN_FRAME the patch slides across the frame. CardProject25D has no grid generator to
 read, so the CheckerBoard stands in for one.
 
+The roto-hold case turns Hold Source off: a held Source is a frame hold, and upstream overlays are only
+drawn through a hold at the held frame, where the projection is the identity. With the Source read at the
+current frame and the projecting camera still held, the Roto overlay is drawn at PAN_FRAME and maps through
+the homography.
+
 Cases, each on a fresh graph:
-  roto-hold  The Roto panel is open, at PAN_FRAME.
+  roto-hold  The Roto panel is open, at PAN_FRAME, Hold Source off.
              - The drawn right edge of the square sits on the rendered matte's right edge within EDGE_TOL_PX,
                along the row through the square's middle, and the render moved that edge at least WARP_MIN_PX
                from where the Source has it, so the mapping is really exercised.
@@ -367,6 +372,7 @@ try:
         label = "roto-hold"
         gt.section(label)
         roto, card, shape = build(True, False)
+        param(card, "holdSource").set(False)
         seek(PAN_FRAME)
         yield ("sleep", RENDER_MS)
         activate()
@@ -397,7 +403,13 @@ try:
 
         gt.section("frame-hold")
         param(card, "frameHold").set(False)
-        yield ("sleep", RENDER_MS)
+
+        def edge_back():
+            edge = edge_crossing(grab(), row, source_edge[0])
+            return edge is not None and abs(edge - source_edge[0]) <= EDGE_TOL_PX
+
+        yield ("until", edge_back, POLL_TIMEOUT_S)
+        yield ("sleep", SETTLE_MS)
         followed = grab()
         gt.shot("m437_hold_off.png")
         changed = changed_pixels(held_render, followed)

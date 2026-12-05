@@ -29,6 +29,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <list>
 #include <memory>
 #include <string>
@@ -36,9 +37,11 @@
 
 #include <gtest/gtest.h>
 
+#include <QPointF>
 #include <QString>
 
 #include "BaseTest.h"
+#include "Native/NativeGpuParity.h"
 #include "NativeParity.h"
 #include "RenderBothWays.h"
 
@@ -55,6 +58,8 @@
 #include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/Nodes/Transform/CardProject25D.h"
 #include "Engine/Nodes/Transform/CardProjectMath.h"
+#include "Engine/OverlayDrawList.h"
+#include "Engine/OverlaySupport.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RectI.h"
@@ -611,4 +616,281 @@ TEST_F(CardProject25DTest, APanningCameraBlursTheCardEdgeToTheSweptWidth)
         }
     }
     EXPECT_NEAR(width, (double)partial, 1.);
+}
+
+// One case of CPU/GPU parity: the frame rendered at time with the GPU and without.
+class CardProject25DGpuTest
+    : public CardProject25DTest {
+protected:
+    void expectGpuParity(const char* what,
+                         const std::vector<NodePtr>& graph,
+                         const NodePtr& card,
+                         double time)
+    {
+        const EndToEndResult result = renderEndToEnd(graph, card, RectI(0, 0, (int)kFrameWidth, (int)kFrameHeight), time);
+        if (result.skipped) {
+            return;
+        }
+        ASSERT_TRUE(result.ok) << what << ": " << result.error;
+        EXPECT_EQ(1u, result.gpuTasksPerNode.count(card->getScriptName_mt_safe())) << what << ": the card fell back to the CPU";
+        ASSERT_EQ(result.cpu.size(), result.gpu.size()) << what;
+        const ImageDiff diff = compareImages(result.cpu, result.gpu, ParityTolerance::resampling());
+        EXPECT_GT(diff.compared, 0u) << what;
+        EXPECT_EQ(0u, diff.mismatches) << what << ": worst " << diff.worstAbsolute << ", first at float " << diff.firstMismatchIndex;
+    }
+};
+
+// A turned, shrunk card under a cubic filter, so the frame has filtered taps, the card's edges and
+// the opaque outside.
+TEST_F(CardProject25DGpuTest, ATurnedCardRendersAlikeOnTheGpu)
+{
+    NodePtr source;
+    NodePtr camera;
+    NodePtr card;
+    makeSetup(&source, &camera, &card);
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamRotate, { 0., 0., 7. }));
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamUniformScale, { 0.8 }));
+    ASSERT_TRUE(setKnobValues(card, kResamplerParamFilterType, { (double)Resampler::eFilterCubic }));
+    expectGpuParity("opaque outside", { source, camera, card }, card, 1.);
+
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamOutside, std::string(kCardProject25DOutsideTransparent)));
+    expectGpuParity("transparent outside", { source, camera, card }, card, 1.);
+}
+
+TEST_F(CardProject25DGpuTest, AHeldSourceRendersAlikeOnTheGpu)
+{
+    NodePtr source;
+    NodePtr camera;
+    NodePtr card;
+    makeSetup(&source, &camera, &card);
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamRotate, { 0., 0., 7. }));
+    expectGpuParity("held at frame 1, rendered at 5", { source, camera, card }, card, 5.);
+}
+
+TEST_F(CardProject25DGpuTest, MotionBlurRendersAlikeOnTheGpu)
+{
+    NodePtr source;
+    NodePtr camera;
+    NodePtr card;
+    makeSetup(&source, &camera, &card);
+    KnobDoublePtr rotate = std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kSceneParamRotate));
+    ASSERT_TRUE(bool(rotate));
+    for (int frame = 0; frame <= 5; ++frame) {
+        rotate->setValueAtTime(frame, -8. * (frame - 1), ViewSpec::all(), 1);
+    }
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamMotionBlur, { 1. }));
+    ASSERT_TRUE(setKnobValues(card, kResamplerParamFilterType, { (double)Resampler::eFilterCubic }));
+    expectGpuParity("panning camera", { source, camera, card }, card, 2.);
+}
+
+TEST_F(CardProject25DGpuTest, AMapPairRendersAlikeOnTheGpu)
+{
+    NodePtr source;
+    NodePtr camera;
+    NodePtr card;
+    makeSetup(&source, &camera, &card);
+    ASSERT_TRUE(setKnobValues(card, kCardProject25DParamRotate, { 0., 0., 7. }));
+    ASSERT_TRUE(setKnobValues(card, kResamplerParamFilterType, { (double)Resampler::eFilterCubic }));
+    NodePtr redistort = make(PLUGINID_NATRON_CONSTANT);
+    ASSERT_TRUE(bool(redistort));
+    ASSERT_TRUE(setKnobValues(redistort, kConstantParamColor, { 3., 2., 0., 0. }));
+    NodePtr undistort = make(PLUGINID_NATRON_CONSTANT);
+    ASSERT_TRUE(bool(undistort));
+    ASSERT_TRUE(setKnobValues(undistort, kConstantParamColor, { -1.5, 2.5, 0., 0. }));
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamRedistortMode, std::string(kCardProject25DMapModeIDistort)));
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamUndistortMode, std::string(kCardProject25DMapModeIDistort)));
+    connectNodes(redistort, card, kCardProject25DInputRedistort, true);
+    connectNodes(undistort, card, kCardProject25DInputUndistort, true);
+    expectGpuParity("IDistort pair", { source, camera, redistort, undistort, card }, card, 1.);
+
+    // Constant UVs of an STMap pair send the whole frame to one point of the card.
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamRedistortMode, std::string(kCardProject25DMapModeSTMap)));
+    ASSERT_TRUE(setKnobValue(card, kCardProject25DParamUndistortMode, std::string(kCardProject25DMapModeSTMap)));
+    ASSERT_TRUE(setKnobValues(redistort, kConstantParamColor, { 0.4, 0.6, 0., 0. }));
+    ASSERT_TRUE(setKnobValues(undistort, kConstantParamColor, { 0.3, 0.55, 0., 0. }));
+    expectGpuParity("STMap pair", { source, camera, redistort, undistort, card }, card, 1.);
+}
+
+namespace {
+// The pen catches a handle within a few hundredths of a canonical unit; nothing is drawn.
+class CardGizmoViewport
+    : public OverlaySupport {
+public:
+    virtual void swapOpenGLBuffers() OVERRIDE FINAL { }
+
+    virtual void redraw() OVERRIDE FINAL { }
+
+    virtual void getViewportSize(double& width, double& height) const OVERRIDE FINAL
+    {
+        width = 1000.;
+        height = 1000.;
+    }
+
+    virtual void getPixelScale(double& xScale, double& yScale) const OVERRIDE FINAL
+    {
+        xScale = 0.02;
+        yScale = 0.02;
+    }
+
+#ifdef OFX_EXTENSIONS_NATRON
+    virtual double getScreenPixelRatio() const OVERRIDE FINAL { return 1.; }
+#endif
+
+    virtual void getBackgroundColour(double& r, double& g, double& b) const OVERRIDE FINAL
+    {
+        r = g = b = 0.;
+    }
+
+    virtual void saveOpenGLContext() OVERRIDE FINAL { }
+
+    virtual void restoreOpenGLContext() OVERRIDE FINAL { }
+
+    virtual RectD getViewportRect() const OVERRIDE FINAL { return RectD(0., 0., 1000., 1000.); }
+
+    virtual void getCursorPosition(double& x, double& y) const OVERRIDE FINAL
+    {
+        x = y = 0.;
+    }
+
+    virtual void toWidgetCoordinates(double* /*x*/, double* /*y*/) const OVERRIDE FINAL { }
+
+    virtual void toCanonicalCoordinates(double* /*x*/, double* /*y*/) const OVERRIDE FINAL { }
+
+    virtual void drawOverlayDrawList(const OverlayDrawList& /*list*/, const OverlayDrawState& /*state*/) OVERRIDE FINAL { }
+
+    virtual int getWidgetFontHeight() const OVERRIDE FINAL { return 10; }
+
+    virtual int getStringWidthForCurrentFont(const std::string& string) const OVERRIDE FINAL { return (int)string.size() * 6; }
+};
+
+// Handle ids of CardProject25D's gizmo: X, Y and Z axis tips, then the four corners.
+const int kGizmoAxisX = 0;
+const int kGizmoAxisY = 1;
+const int kGizmoCorner0 = 3;
+} // namespace
+
+class CardProject25DGizmoTest
+    : public CardProject25DTest {
+protected:
+    static Point handle(const EffectInstancePtr& effect,
+                        int id)
+    {
+        effect->buildOverlay_public(1., RenderScale::identity, ViewIdx(0));
+        Point p;
+        p.x = p.y = std::numeric_limits<double>::quiet_NaN();
+        EXPECT_TRUE(effect->getOverlayDrawList().getHandlePosition(id, &p.x, &p.y)) << id;
+
+        return p;
+    }
+
+    // Presses at from, moves through to and releases there.
+    static void drag(const EffectInstancePtr& effect,
+                     const Point& from,
+                     const std::vector<Point>& to)
+    {
+        effect->buildOverlay_public(1., RenderScale::identity, ViewIdx(0));
+        ASSERT_TRUE(effect->onOverlayPenDown_public(1., RenderScale::identity, ViewIdx(0), QPointF(from.x, from.y), QPointF(from.x, from.y), 1., 0., ePenTypeLMB));
+        for (const Point& p : to) {
+            EXPECT_TRUE(effect->onOverlayPenMotion_public(1., RenderScale::identity, ViewIdx(0), QPointF(p.x, p.y), QPointF(p.x, p.y), 1., 0.));
+        }
+        const Point& last = to.back();
+        EXPECT_TRUE(effect->onOverlayPenUp_public(1., RenderScale::identity, ViewIdx(0), QPointF(last.x, last.y), QPointF(last.x, last.y), 1., 0.));
+    }
+};
+
+TEST_F(CardProject25DGizmoTest, TheOutlineFollowsTheProjectedCard)
+{
+    NodePtr source;
+    NodePtr camera;
+    NodePtr card;
+    makeSetup(&source, &camera, &card);
+    const EffectInstancePtr effect = card->getEffectInstance();
+    ASSERT_TRUE(effect->hasOverlayDrawList());
+    CardGizmoViewport viewport;
+    effect->setCurrentViewportForOverlays_public(&viewport);
+    const OverlayDrawList& list = effect->buildOverlay_public(1., RenderScale::identity, ViewIdx(0));
+
+    // Placed in front of the camera, the card fills the frame.
+    const double corners[4][2] = { { 0., 0. }, { kFrameWidth, 0. }, { kFrameWidth, kFrameHeight }, { 0., kFrameHeight } };
+    int outlines = 0;
+    for (const OverlayDrawList::Primitive& p : list.primitives()) {
+        if ((p.type != OverlayDrawList::ePrimitiveTypePolyline) || !p.deformable) {
+            continue;
+        }
+        ++outlines;
+        ASSERT_EQ(4u, p.count);
+        for (int k = 0; k < 4; ++k) {
+            EXPECT_NEAR(corners[k][0], list.points()[p.first + k].x, 1e-6) << k;
+            EXPECT_NEAR(corners[k][1], list.points()[p.first + k].y, 1e-6) << k;
+        }
+    }
+    EXPECT_EQ(1, outlines);
+    for (int k = 0; k < 4; ++k) {
+        double x = 0.;
+        double y = 0.;
+        ASSERT_TRUE(list.getHandlePosition(kGizmoCorner0 + k, &x, &y));
+        EXPECT_NEAR(corners[k][0], x, 1e-6) << k;
+        EXPECT_NEAR(corners[k][1], y, 1e-6) << k;
+    }
+    effect->setCurrentViewportForOverlays_public(NULL);
+}
+
+TEST_F(CardProject25DGizmoTest, DragsTranslateRotateAndScale)
+{
+    NodePtr source;
+    NodePtr camera;
+    NodePtr card;
+    makeSetup(&source, &camera, &card);
+    const EffectInstancePtr effect = card->getEffectInstance();
+    KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(card->getKnobByName(kCardProject25DParamTranslate));
+    KnobDoublePtr rotate = std::dynamic_pointer_cast<KnobDouble>(card->getKnobByName(kCardProject25DParamRotate));
+    KnobDoublePtr uniformScale = std::dynamic_pointer_cast<KnobDouble>(card->getKnobByName(kCardProject25DParamUniformScale));
+    ASSERT_TRUE(translate && rotate && uniformScale);
+    CardGizmoViewport viewport;
+    effect->setCurrentViewportForOverlays_public(&viewport);
+    const double startTranslate[3] = { translate->getValueAtTime(1., 0), translate->getValueAtTime(1., 1), translate->getValueAtTime(1., 2) };
+
+    // The X axis lies in the image plane, so its tip moves exactly as far as the pen.
+    const Point x0 = handle(effect, kGizmoAxisX);
+    Point x1 = x0;
+    x1.x += 5.;
+    drag(effect, x0, { x1 });
+    EXPECT_GT(translate->getValueAtTime(1., 0), startTranslate[0]);
+    EXPECT_DOUBLE_EQ(startTranslate[1], translate->getValueAtTime(1., 1));
+    EXPECT_DOUBLE_EQ(startTranslate[2], translate->getValueAtTime(1., 2));
+    const Point moved = handle(effect, kGizmoAxisX);
+    EXPECT_NEAR(x1.x, moved.x, 1e-6);
+    EXPECT_NEAR(x1.y, moved.y, 1e-6);
+
+    // Ctrl turns the Y tip a quarter turn counter-clockwise about the card's centre.
+    const Point y0 = handle(effect, kGizmoAxisY);
+    // The Y tip is straight above the centre, the X tip level with it.
+    const double cx = y0.x;
+    const double cy = moved.y;
+    const double r = y0.y - cy;
+    ASSERT_GT(r, 0.);
+    effect->onOverlayPenDownModifiers(KeyboardModifiers(eKeyboardModifierControl));
+    Point half;
+    half.x = cx - r * std::sqrt(0.5);
+    half.y = cy + r * std::sqrt(0.5);
+    Point quarter;
+    quarter.x = cx - r;
+    quarter.y = cy;
+    drag(effect, y0, { half, quarter });
+    effect->onOverlayPenDownModifiers(KeyboardModifiers(eKeyboardModifierNone));
+    EXPECT_NEAR(90., rotate->getValueAtTime(1., 1), 1e-6);
+    EXPECT_DOUBLE_EQ(0., rotate->getValueAtTime(1., 0));
+    EXPECT_DOUBLE_EQ(0., rotate->getValueAtTime(1., 2));
+    rotate->setValue(0., ViewSpec::all(), 1);
+
+    // A corner dragged twice as far from the centre doubles Uniform Scale.
+    const double startScale = uniformScale->getValueAtTime(1., 0);
+    const Point c0 = handle(effect, kGizmoCorner0);
+    Point c1;
+    c1.x = cx + 2. * (c0.x - cx);
+    c1.y = cy + 2. * (c0.y - cy);
+    drag(effect, c0, { c1 });
+    EXPECT_NEAR(2. * startScale, uniformScale->getValueAtTime(1., 0), 1e-9);
+
+    effect->setCurrentViewportForOverlays_public(NULL);
 }

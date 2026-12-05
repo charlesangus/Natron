@@ -33,14 +33,17 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
 #include <QMetaObject>
+#include <QPointF>
 
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
+#include "Engine/ContentHasher.h"
 #include "Engine/CreateNodeArgs.h"
 #include "Engine/Image.h"
 #include "Engine/KnobChannelSelect.h"
@@ -55,10 +58,17 @@
 #include "Engine/Nodes/Scene/HydraRenderImpl.h"
 #include "Engine/Nodes/Scene/SceneNodeAuthoring.h"
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Transform/WarpGpu.h"
+#include "Engine/OverlayDrawList.h"
+#include "Engine/OverlayMapFetch.h"
 #include "Engine/OverlayPointMap.h"
 #include "Engine/SceneLoadSet.h"
 #include "Engine/ScenePayload.h"
 #include "Engine/TimeLine.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuRecord.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -1118,6 +1128,47 @@ CardProject25D::resolveMapChannels(int inputNb,
     return (*channelU >= 0) || (*channelV >= 0);
 }
 
+bool
+CardProject25D::mapGrid(int inputNb,
+                        double time,
+                        ViewIdx view,
+                        const RenderScale& scale,
+                        MapGrid* grid) const
+{
+    EffectInstancePtr input = getInput(inputNb);
+    if (!input) {
+        return false;
+    }
+    const NodeMetadataConstPtr metadata = input->getRenderMetadata(time, view);
+    RectI format = metadata ? metadata->getOutputFormat() : RectI();
+    if (format.isNull()) {
+        RectD rod;
+        if (!inputRegion(input, time, view, RenderScale::identity, &rod) || rod.isNull()) {
+            return false;
+        }
+        format = rod.toPixelEnclosing(RenderScale::identity, metadata ? metadata->getPixelAspectRatio(-1) : 1.);
+    }
+    const OfxPointD s = scale.toOfxPointD();
+    grid->format = format;
+    grid->window = RectI((int)std::floor(format.x1 * s.x), (int)std::floor(format.y1 * s.y),
+                         (int)std::ceil(format.x2 * s.x), (int)std::ceil(format.y2 * s.y));
+    if (grid->window.isNull()) {
+        return false;
+    }
+
+    const MapKnobs& knobs = (inputNb == kCardProject25DInputUndistort) ? _undistort : _redistort;
+    KnobChoicePtr mode = knobs.mode.lock();
+    grid->offsets = mode && (mode->getValueAtTime(time, 0, view) == 1);
+    KnobDoublePtr uvOffset = knobs.uvOffset.lock();
+    KnobDoublePtr uvScale = knobs.uvScale.lock();
+    for (int c = 0; c < 2; ++c) {
+        grid->offset[c] = uvOffset ? uvOffset->getValueAtTime(time, c, view) : 0.;
+        grid->gain[c] = uvScale ? uvScale->getValueAtTime(time, c, view) : 1.;
+    }
+
+    return true;
+}
+
 CardProject25D::MapFieldConstPtr
 CardProject25D::readMap(int inputNb,
                         double time,
@@ -1126,37 +1177,15 @@ CardProject25D::readMap(int inputNb,
                         StatusEnum* status)
 {
     *status = eStatusOK;
-    EffectInstancePtr input = getInput(inputNb);
-    if (!input) {
+    MapGrid grid;
+    if (!mapGrid(inputNb, time, view, scale, &grid)) {
         return MapFieldConstPtr();
     }
-    const NodeMetadataConstPtr metadata = input->getRenderMetadata(time, view);
-    RectI format = metadata ? metadata->getOutputFormat() : RectI();
-    if (format.isNull()) {
-        RectD rod;
-        if (!inputRegion(input, time, view, RenderScale::identity, &rod) || rod.isNull()) {
-            return MapFieldConstPtr();
-        }
-        format = rod.toPixelEnclosing(RenderScale::identity, metadata ? metadata->getPixelAspectRatio(-1) : 1.);
-    }
-    const OfxPointD s = scale.toOfxPointD();
-    const RectI window((int)std::floor(format.x1 * s.x), (int)std::floor(format.y1 * s.y),
-                       (int)std::ceil(format.x2 * s.x), (int)std::ceil(format.y2 * s.y));
-    if (window.isNull()) {
-        return MapFieldConstPtr();
-    }
-
-    const MapKnobs& knobs = (inputNb == kCardProject25DInputUndistort) ? _undistort : _redistort;
-    KnobChoicePtr mode = knobs.mode.lock();
-    const bool offsets = mode && (mode->getValueAtTime(time, 0, view) == 1);
-    double offset[2] = { 0., 0. };
-    double gain[2] = { 1., 1. };
-    KnobDoublePtr uvOffset = knobs.uvOffset.lock();
-    KnobDoublePtr uvScale = knobs.uvScale.lock();
-    for (int c = 0; c < 2; ++c) {
-        offset[c] = uvOffset ? uvOffset->getValueAtTime(time, c, view) : 0.;
-        gain[c] = uvScale ? uvScale->getValueAtTime(time, c, view) : 1.;
-    }
+    const RectI& format = grid.format;
+    const RectI& window = grid.window;
+    const bool offsets = grid.offsets;
+    const double* const offset = grid.offset;
+    const double* const gain = grid.gain;
 
     ImageLayerDesc layers[2];
     int channels[2] = { -1, -1 };
@@ -1535,6 +1564,481 @@ CardProject25D::getTransform(double time,
     return eStatusOK;
 }
 
+namespace {
+// A lens map as the render reads it, from the overlay's copy of its input.
+struct CardOverlayMap {
+    OverlayMapFetch::MapImageConstPtr image;
+    int u = -1;
+    int v = -1;
+    // The map's format in canonical coordinates, and its size in pixels.
+    RectD format;
+    int size[2] = { 1, 1 };
+    bool offsets = false;
+    double offset[2] = { 0., 0. };
+    double gain[2] = { 1., 1. };
+
+    // The displacement at a normalized frame point, as CardProject25DMapField::lookup gives it.
+    bool displacement(double nx,
+                      double ny,
+                      double* dx,
+                      double* dy) const
+    {
+        if (!std::isfinite(nx) || !std::isfinite(ny)) {
+            return false;
+        }
+        float values[2] = { 0.f, 0.f };
+        if (image && !image->sample(format.x1 + nx * format.width(), format.y1 + ny * format.height(), values, true)) {
+            return false;
+        }
+        const double n[2] = { nx, ny };
+        const int index[2] = { u, v };
+        double d[2];
+        for (int c = 0; c < 2; ++c) {
+            const double raw = (image && (index[c] >= 0)) ? values[index[c]] : 0.;
+            const double value = (raw - offset[c]) * gain[c];
+            // The render's grid stops at the edge pixel centres.
+            const double centre = std::clamp(n[c], 0.5 / size[c], 1. - 0.5 / size[c]);
+            d[c] = offsets ? value / size[c] : value - centre;
+        }
+        if (!std::isfinite(d[0]) || !std::isfinite(d[1])) {
+            return false;
+        }
+        *dx = d[0];
+        *dy = d[1];
+
+        return true;
+    }
+};
+
+typedef std::shared_ptr<const CardOverlayMap> CardOverlayMapConstPtr;
+
+// A canonical point of frame moved by map, or by its inverse; no map leaves it in place.
+OverlayPointMap::Result
+moveByMap(const CardOverlayMapConstPtr& map,
+          bool inverse,
+          const RectD& frame,
+          const Point& in,
+          Point* out)
+{
+    if (!map) {
+        *out = in;
+
+        return OverlayPointMap::eMapped;
+    }
+    const double w = frame.width();
+    const double h = frame.height();
+    if (!(w > 0.) || !(h > 0.)) {
+        return OverlayPointMap::eUnmappable;
+    }
+    const OverlayPointMap::PointFn apply = [&map, &frame, w, h](const Point& p, Point* q) {
+        const double nx = (p.x - frame.x1) / w;
+        const double ny = (p.y - frame.y1) / h;
+        double dx = 0.;
+        double dy = 0.;
+        if (!map->displacement(nx, ny, &dx, &dy)) {
+            return OverlayPointMap::eUnmappable;
+        }
+        q->x = frame.x1 + (nx + dx) * w;
+        q->y = frame.y1 + (ny + dy) * h;
+
+        return OverlayPointMap::eMapped;
+    };
+    if (!inverse) {
+        return apply(in, out);
+    }
+    Point seed = in;
+    Point moved;
+    if (apply(in, &moved) == OverlayPointMap::eMapped) {
+        seed.x = 2. * in.x - moved.x;
+        seed.y = 2. * in.y - moved.y;
+    }
+    OverlayPointMap::InvertOptions options;
+    options.tolerance = 1e-4;
+    options.seedRegion = frame;
+    options.seedStep = std::max(w, h) / 16.;
+    Point found;
+    if (OverlayPointMap::invertNumerically(apply, in, seed, &found, options) != OverlayPointMap::eMapped) {
+        return OverlayPointMap::eUnmappable;
+    }
+    *out = found;
+
+    return OverlayPointMap::eMapped;
+}
+} // anon namespace
+
+OverlayPointMap::PreparedLegConstPtr
+CardProject25D::prepareOverlayMap(double time,
+                                  ViewIdx view,
+                                  int inputNb)
+{
+    if ((inputNb != kCardProject25DInputSource) || (getMixValue(time, view) == 0.)) {
+        return OverlayPointMap::identityLeg();
+    }
+    if (route(time, view).kind != Route::Kind::None) {
+        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, true);
+    }
+    Settings settings;
+    readSettings(time, view, &settings);
+    Frames frames;
+    Scenes scenes;
+    CardProjectMath::Projection projection;
+    std::string error;
+    if (!getFrames(time, view, &frames) || !evaluateScenes(time, view, &scenes, &error)
+        || !buildProjection(scenes, settings, frames, time, view, &projection, &error) || !projection.valid) {
+        return OverlayPointMap::resultLeg(OverlayPointMap::eUnmappable, true);
+    }
+    if (!anyMapConnected()) {
+        return OverlayPointMap::matrixLeg(TransformMath::toEngineMatrix(projection.forward));
+    }
+
+    const EffectInstancePtr self = shared_from_this();
+    const int inputs[2] = { kCardProject25DInputUndistort, kCardProject25DInputRedistort };
+    CardOverlayMapConstPtr maps[2];
+    for (int k = 0; k < 2; ++k) {
+        MapGrid grid;
+        if (!getInput(inputs[k]) || !mapGrid(inputs[k], time, view, RenderScale::identity, &grid)) {
+            continue;
+        }
+        std::shared_ptr<CardOverlayMap> map = std::make_shared<CardOverlayMap>();
+        ImageLayerDesc layers[2];
+        int indices[2] = { -1, -1 };
+        (void)resolveMapChannels(inputs[k], time, view, &layers[0], &indices[0], &layers[1], &indices[1]);
+        std::vector<OverlayMapFetch::Channel> channels;
+        int* const slots[2] = { &map->u, &map->v };
+        for (int c = 0; c < 2; ++c) {
+            if (indices[c] < 0) {
+                continue;
+            }
+            OverlayMapFetch::Channel channel;
+            channel.layer = layers[c];
+            channel.index = indices[c];
+            *slots[c] = (int)channels.size();
+            channels.push_back(channel);
+        }
+        if (!channels.empty()) {
+            OverlayPointMap::Result fetched = OverlayPointMap::eMapped;
+            map->image = OverlayMapFetch::fetch(self, inputs[k], time, view, channels, &fetched);
+            if (!map->image) {
+                // Only a fetch in flight can still change for this hash.
+                return OverlayPointMap::resultLeg(fetched, fetched != OverlayPointMap::ePending);
+            }
+        }
+        const double par = map->image ? map->image->par : 1.;
+        map->format = RectD(grid.format.x1 * par, grid.format.y1, grid.format.x2 * par, grid.format.y2);
+        map->size[0] = std::max(1, grid.format.width());
+        map->size[1] = std::max(1, grid.format.height());
+        map->offsets = grid.offsets;
+        for (int c = 0; c < 2; ++c) {
+            map->offset[c] = grid.offset[c];
+            map->gain[c] = grid.gain[c];
+        }
+        maps[k] = map;
+    }
+
+    // As in the render, a lone map stands in for the other through its inverse.
+    const CardOverlayMapConstPtr undistort = maps[0] ? maps[0] : maps[1];
+    const CardOverlayMapConstPtr redistort = maps[1] ? maps[1] : maps[0];
+    const bool undistortInverted = !maps[0] && maps[1];
+    const bool redistortInverted = !maps[1] && maps[0];
+    const OverlayPointMap::LegFn fn = [projection, frames, undistort, redistort, undistortInverted, redistortInverted](OverlayPointMap::Direction direction,
+                                                                                                                       const Point& in,
+                                                                                                                       Point* out) {
+        Point p;
+        if (direction == OverlayPointMap::eDirectionInverse) {
+            Point q;
+            if (moveByMap(redistort, redistortInverted, frames.output, in, &p) != OverlayPointMap::eMapped
+                || !CardProjectMath::outputToSource(projection, p.x, p.y, &q.x, &q.y)) {
+                return OverlayPointMap::eUnmappable;
+            }
+
+            return moveByMap(undistort, undistortInverted, frames.source, q, out);
+        }
+        Point q;
+        if (moveByMap(undistort, !undistortInverted, frames.source, in, &q) != OverlayPointMap::eMapped) {
+            return OverlayPointMap::eUnmappable;
+        }
+        const TransformMath::Point3 o = projection.forward * TransformMath::Point3(q.x, q.y, 1.);
+        if (!(o.z != 0.) || !std::isfinite(o.z)) {
+            return OverlayPointMap::eUnmappable;
+        }
+        p.x = o.x / o.z;
+        p.y = o.y / o.z;
+        // Off the card the homography still answers, but the render shows nothing of q there.
+        Point back;
+        const double tolerance = 1e-6 * std::max(1., std::max(std::fabs(q.x), std::fabs(q.y)));
+        if (!CardProjectMath::outputToSource(projection, p.x, p.y, &back.x, &back.y)
+            || (std::fabs(back.x - q.x) > tolerance) || (std::fabs(back.y - q.y) > tolerance)) {
+            return OverlayPointMap::eUnmappable;
+        }
+
+        return moveByMap(redistort, !redistortInverted, frames.output, p, out);
+    };
+
+    return OverlayPointMap::makePreparedLeg(fn, true, "cardproject");
+} // CardProject25D::prepareOverlayMap
+
+OverlayPointMap::Kind
+CardProject25D::overlayMapKind(double time,
+                               ViewIdx view)
+{
+    if (route(time, view).kind != Route::Kind::None) {
+        return OverlayPointMap::eKindNone;
+    }
+    Settings settings;
+    readSettings(time, view, &settings);
+    const bool motionBlurred = (settings.motionBlur != 0.) && (settings.shutter != 0.);
+    if (!anyMapConnected() && !motionBlurred) {
+        // A held Source or a failed projection has no matrix for the path to fold, only a leg.
+        if (StagedImageEffect::overlayMapKind(time, view) == OverlayPointMap::eKindMatrix) {
+            return OverlayPointMap::eKindMatrix;
+        }
+    }
+
+    return OverlayPointMap::eKindNonLinear;
+}
+
+namespace {
+// A world point through a camera to output canonical coordinates, with its depth; false behind it.
+bool
+worldToCanonical(const CardProjectMath::FrameMatrix& worldToFrame,
+                 const RectD& frame,
+                 const double world[3],
+                 Point* out,
+                 double* depth)
+{
+    static const int kOut[3] = { 0, 1, 3 };
+    double h[3];
+
+    for (int r = 0; r < 3; ++r) {
+        const int j = kOut[r];
+        h[r] = worldToFrame[std::size_t(12 + j)];
+        for (int i = 0; i < 3; ++i) {
+            h[r] += world[i] * worldToFrame[std::size_t(i * 4 + j)];
+        }
+    }
+    if (!(h[2] > 0.)) {
+        return false;
+    }
+    out->x = frame.x1 + h[0] / h[2] * frame.width();
+    out->y = frame.y1 + h[1] / h[2] * frame.height();
+    *depth = h[2];
+
+    return std::isfinite(out->x) && std::isfinite(out->y);
+}
+
+// Keys an animated knob at time, so a drag edits the frame on screen.
+void
+setGizmoValue(const KnobDoublePtr& knob,
+              int dimension,
+              double time,
+              double value)
+{
+    if (!knob || !std::isfinite(value)) {
+        return;
+    }
+    if (knob->isAnimated(dimension)) {
+        knob->setValueAtTime(time, value, ViewSpec::all(), dimension, eValueChangedReasonPluginEdited, NULL);
+    } else {
+        knob->setValue(value, ViewSpec::all(), dimension, eValueChangedReasonPluginEdited, NULL);
+    }
+}
+} // anon namespace
+
+bool
+CardProject25D::cardGizmo(double time,
+                          ViewIdx view,
+                          CardGizmo* gizmo)
+{
+    if (route(time, view).kind != Route::Kind::None) {
+        return false;
+    }
+    Settings settings;
+    readSettings(time, view, &settings);
+    Frames frames;
+    Scenes scenes;
+    std::string error;
+    if (!getFrames(time, view, &frames) || !evaluateScenes(time, view, &scenes, &error)) {
+        return false;
+    }
+    CardProjectMath::FrameMatrix worldToFrame;
+    std::string usedPath;
+    if (!GeoCameraProjection::worldToFrame(scenes.render, settings.renderPath, time, getApp()->getProjectFrameRate(), frameAspect(frames.output),
+                                           settings.fitMode, &worldToFrame, &usedPath, &error)) {
+        return false;
+    }
+    const CardProjectMath::Card card = readCard(time, view);
+    const GeoMatrix4& m = card.world;
+    const auto cardPoint = [&m](double u, double v, double* world) {
+        for (int i = 0; i < 3; ++i) {
+            world[i] = m[std::size_t(i * 4)] * u + m[std::size_t(i * 4 + 1)] * v + m[std::size_t(i * 4 + 3)];
+        }
+    };
+    double origin[3];
+    cardPoint(0., 0., origin);
+    double originDepth = 0.;
+    if (!worldToCanonical(worldToFrame, frames.output, origin, &gizmo->centre, &originDepth)) {
+        return false;
+    }
+    const double hw = 0.5 * card.width;
+    const double hh = 0.5 * card.height;
+    const double corners[4][2] = { { -hw, -hh }, { hw, -hh }, { hw, hh }, { -hw, hh } };
+    for (int k = 0; k < 4; ++k) {
+        double world[3];
+        double depth = 0.;
+        cardPoint(corners[k][0], corners[k][1], world);
+        if (!worldToCanonical(worldToFrame, frames.output, world, &gizmo->corners[k], &depth)) {
+            return false;
+        }
+    }
+    // Axes half the card's height long scale with the card, whatever the scene's units.
+    double top[3];
+    cardPoint(0., hh, top);
+    const double length = std::sqrt((top[0] - origin[0]) * (top[0] - origin[0]) + (top[1] - origin[1]) * (top[1] - origin[1])
+                                    + (top[2] - origin[2]) * (top[2] - origin[2]));
+    gizmo->worldLength = (length > 0.) ? length : 1.;
+    for (int a = 0; a < 3; ++a) {
+        double end[3] = { origin[0], origin[1], origin[2] };
+        end[a] += gizmo->worldLength;
+        double depth = 0.;
+        if (!worldToCanonical(worldToFrame, frames.output, end, &gizmo->axisEnds[a], &depth)) {
+            return false;
+        }
+        gizmo->axisAway[a] = depth > originDepth;
+    }
+
+    return true;
+} // CardProject25D::cardGizmo
+
+void
+CardProject25D::buildOverlay(double time,
+                             const RenderScale& /*renderScale*/,
+                             ViewIdx view,
+                             OverlayDrawList* list)
+{
+    CardGizmo gizmo;
+    if (!cardGizmo(time, view, &gizmo)) {
+        return;
+    }
+    typedef OverlayDrawList::Point P;
+    std::vector<P> outline;
+    for (const Point& c : gizmo.corners) {
+        outline.push_back(P { c.x, c.y });
+    }
+    OverlayDrawList::PrimitiveRef card = list->addPolyline(outline, true);
+    if (card) {
+        card->deformable = true;
+    }
+    for (int k = 0; k < 4; ++k) {
+        list->addHandle(eCardHandleCorner0 + k, gizmo.corners[k].x, gizmo.corners[k].y);
+    }
+    const OverlayColor colours[3] = { OverlayColor::fromRGBA(1.f, 0.2f, 0.2f, 1.f), OverlayColor::fromRGBA(0.2f, 1.f, 0.2f, 1.f),
+                                      OverlayColor::fromRGBA(0.3f, 0.5f, 1.f, 1.f) };
+    const OverlayDrawList::AnchoredShape arrowHead = OverlayDrawList::AnchoredShape::glyphOf({ P { 0., 0. }, P { -10., 4. }, P { -10., -4. } },
+                                                                                             OverlayDrawList::eGlyphModePolygon);
+    for (int a = 0; a < 3; ++a) {
+        const Point& end = gizmo.axisEnds[a];
+        list->addLine(gizmo.centre.x, gizmo.centre.y, end.x, end.y, colours[a], 2.f);
+        list->addAnchoredShape(end.x, end.y, end.x - gizmo.centre.x, end.y - gizmo.centre.y, arrowHead, colours[a]);
+        list->addHandle(eCardHandleAxisX + a, end.x, end.y, colours[a], OverlayDrawList::kDefaultHandleSize, OverlayDrawList::eHandleShapeCircle);
+    }
+    list->addAnchoredShape(gizmo.centre.x, gizmo.centre.y, OverlayDrawList::AnchoredShape::circle(4.));
+}
+
+void
+CardProject25D::appendOverlayDrawListSignature(double /*time*/,
+                                               ViewIdx /*view*/,
+                                               ContentHasher* hasher)
+{
+    const int inputs[3] = { kCardProject25DInputSource, kCardProject25DInputRender, kCardProject25DInputProjection };
+    for (int inputNb : inputs) {
+        const EffectInstancePtr input = getInput(inputNb);
+        hasher->appendU64(input ? input->getNode()->getHashValue() : 0);
+    }
+}
+
+void
+CardProject25D::onOverlayPenDownModifiers(KeyboardModifiers modifiers)
+{
+    _overlayControl = modifiers.testFlag(eKeyboardModifierControl);
+}
+
+bool
+CardProject25D::onOverlayHandlePressed(int id,
+                                       double time,
+                                       ViewIdx view,
+                                       const QPointF& pos)
+{
+    CardGizmo gizmo;
+    if ((id < eCardHandleAxisX) || (id > eCardHandleCorner3) || !cardGizmo(time, view, &gizmo)) {
+        return false;
+    }
+    _drag = CardDrag();
+    _drag.id = id;
+    _drag.rotate = _overlayControl && (id <= eCardHandleAxisZ);
+    _drag.lastAngle = std::atan2(pos.y() - gizmo.centre.y, pos.x() - gizmo.centre.x);
+    _drag.startDistance = std::hypot(pos.x() - gizmo.centre.x, pos.y() - gizmo.centre.y);
+    KnobDoublePtr uniformScale = _uniformScale.lock();
+    _drag.startScale = uniformScale ? uniformScale->getValueAtTime(time, 0, view) : 1.;
+
+    return true;
+}
+
+void
+CardProject25D::onOverlayHandleDragged(int id,
+                                       double time,
+                                       ViewIdx view,
+                                       const QPointF& pos,
+                                       const QPointF& delta)
+{
+    CardGizmo gizmo;
+    if ((id != _drag.id) || !cardGizmo(time, view, &gizmo)) {
+        return;
+    }
+    if (id >= eCardHandleCorner0) {
+        // Absolute from the press, so the corner stays under the pen.
+        if (_drag.startDistance > 0.) {
+            const double distance = std::hypot(pos.x() - gizmo.centre.x, pos.y() - gizmo.centre.y);
+            setGizmoValue(_uniformScale.lock(), 0, time, _drag.startScale * distance / _drag.startDistance);
+        }
+
+        return;
+    }
+    const int axis = id - eCardHandleAxisX;
+    if (_drag.rotate) {
+        KnobDoublePtr rotate = _rotate.lock();
+        const double angle = std::atan2(pos.y() - gizmo.centre.y, pos.x() - gizmo.centre.x);
+        double turn = angle - _drag.lastAngle;
+        turn = std::remainder(turn, 2. * M_PI);
+        _drag.lastAngle = angle;
+        // Counter-clockwise on screen is a positive turn about an axis pointing at the camera.
+        const double sign = gizmo.axisAway[axis] ? -1. : 1.;
+        if (rotate) {
+            setGizmoValue(rotate, axis, time, rotate->getValueAtTime(time, axis, view) + sign * turn * 180. / M_PI);
+        }
+
+        return;
+    }
+    const double sx = gizmo.axisEnds[axis].x - gizmo.centre.x;
+    const double sy = gizmo.axisEnds[axis].y - gizmo.centre.y;
+    const double length2 = sx * sx + sy * sy;
+    KnobDoublePtr translate = _translate.lock();
+    // An axis seen end-on has no direction on screen to drag along.
+    if (!translate || !(length2 > 1e-12)) {
+        return;
+    }
+    const double along = (delta.x() * sx + delta.y() * sy) / length2 * gizmo.worldLength;
+    setGizmoValue(translate, axis, time, translate->getValueAtTime(time, axis, view) + along);
+}
+
+void
+CardProject25D::onOverlayHandleReleased(int /*id*/,
+                                        double /*time*/,
+                                        ViewIdx /*view*/,
+                                        const QPointF& /*pos*/)
+{
+    _drag = CardDrag();
+}
+
 StatusEnum
 CardProject25D::renderOp(const RenderActionArgs& args,
                          const StagePlan& plan)
@@ -1698,5 +2202,426 @@ CardProject25D::renderOp(const RenderActionArgs& args,
 
     return eStatusOK;
 } // CardProject25D::renderOp
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+
+// cardproject.slang's CardMap and CardParams, word for word.
+struct CardProjectGpuMap {
+    uint32_t offset = 0;
+    uint32_t stride = 0;
+    int32_t bounds[4] = { 0, 0, 0, 0 };
+    uint32_t comps = 1;
+    int32_t componentU = -1;
+    int32_t componentV = -1;
+    int32_t origin[2] = { 0, 0 };
+    int32_t size[2] = { 0, 0 };
+    float offsetU[2] = { 0.f, 0.f };
+    float offsetV[2] = { 0.f, 0.f };
+    float gainU[2] = { 1.f, 0.f };
+    float gainV[2] = { 1.f, 0.f };
+    float fullSize[2] = { 1.f, 1.f };
+    float frameX1[2] = { 0.f, 0.f };
+    float frameY1[2] = { 0.f, 0.f };
+    float frameW[2] = { 0.f, 0.f };
+    float frameH[2] = { 0.f, 0.f };
+};
+
+struct CardProjectGpuParams {
+    uint32_t filter = 0;
+    uint32_t flags = 0;
+    int32_t lobes = 0;
+    float bicubicB = 0.f;
+    float bicubicC = 0.f;
+    uint32_t samples = 0;
+    float outScaleX[2] = { 1.f, 0.f };
+    float outScaleY[2] = { 1.f, 0.f };
+    float srcScaleX[2] = { 1.f, 0.f };
+    float srcScaleY[2] = { 1.f, 0.f };
+    CardProjectGpuMap redistort;
+    CardProjectGpuMap undistort;
+};
+
+static_assert(sizeof(CardProjectGpuMap) == 31 * sizeof(uint32_t), "cardproject.slang reads 31 words per map");
+static_assert(sizeof(CardProjectGpuParams) == (14 + 2 * 31) * sizeof(uint32_t), "cardproject.slang's parameter layout");
+
+const uint32_t kCardGpuClamp = 1;
+const uint32_t kCardGpuEdgeBlack = 2;
+const uint32_t kCardGpuJacobian = 4;
+const uint32_t kCardGpuSample = 8;
+const uint32_t kCardGpuOutsideAlpha = 16;
+const uint32_t kCardGpuRedistort = 32;
+const uint32_t kCardGpuUndistort = 64;
+const uint32_t kCardGpuRedistortOffsets = 128;
+const uint32_t kCardGpuUndistortOffsets = 256;
+const std::size_t kCardGpuSampleWords = 48;
+
+void
+putGpuDouble(double v,
+             uint32_t* words)
+{
+    float pair[2];
+    setWarpGpuDouble(v, pair);
+    std::memcpy(words, pair, sizeof(pair));
+}
+
+// One shutter sample's projection as cardproject.slang's sampleBuf holds it.
+void
+putGpuProjection(const CardProjectMath::Projection& p,
+                 uint32_t* words)
+{
+    words[0] = p.valid ? 1u : 0u;
+    for (int k = 0; k < 9; ++k) {
+        putGpuDouble(p.outputToCard.m[k], &words[1 + 2 * k]);
+        putGpuDouble(p.cardToSource.m[k], &words[29 + 2 * k]);
+    }
+    putGpuDouble(p.halfWidth, &words[19]);
+    putGpuDouble(p.halfHeight, &words[21]);
+    for (int k = 0; k < 3; ++k) {
+        putGpuDouble(p.cardToOutput.m[6 + k], &words[23 + 2 * k]);
+    }
+}
+
+bool
+uploadGpuWords(const GpuRenderArgs& args,
+               const std::vector<uint32_t>& words,
+               GpuImageView* view)
+{
+    gpu::GpuRecordContext& ctx = args.context;
+    const std::size_t bytes = words.size() * sizeof(uint32_t);
+    if (words.empty() || (words.size() > (std::size_t)INT32_MAX) || (bytes > ctx.maxScratchBytes())) {
+        return false;
+    }
+    gpu::GpuBuffer* buffer = nullptr;
+    if (!ctx.scratch(bytes, buffer) || !buffer) {
+        return false;
+    }
+    // GpuRecordContext::updateBuffer() writes at most 64 KiB at a time.
+    const std::size_t chunk = 65536;
+    const std::span<const std::byte> all = std::as_bytes(std::span<const uint32_t>(words));
+    for (std::size_t offset = 0; offset < bytes; offset += chunk) {
+        if (!ctx.updateBuffer(*buffer, offset, all.subspan(offset, std::min(chunk, bytes - offset)))) {
+            return false;
+        }
+    }
+    view->buffer = buffer;
+    view->bounds = RectI(0, 0, (int)words.size(), 1);
+    view->rowStrideFloats = (int)words.size();
+    view->nComps = 1;
+
+    return true;
+}
+
+} // anon namespace
+#endif
+
+bool
+CardProject25D::readsGpuInput(int inputNb,
+                              const ImageLayerDesc& /*plane*/,
+                              double time,
+                              ViewIdx view) const
+{
+    if ((inputNb == kCardProject25DInputRender) || (inputNb == kCardProject25DInputProjection)) {
+        return false;
+    }
+    if ((inputNb != kCardProject25DInputUndistort) && (inputNb != kCardProject25DInputRedistort)) {
+        return true;
+    }
+    ImageLayerDesc layer;
+    int channelU = -1;
+    int channelV = -1;
+
+    return getInput(inputNb) && resolveGpuMapLayer(inputNb, time, view, &layer, &channelU, &channelV) && ((channelU >= 0) || (channelV >= 0));
+}
+
+bool
+CardProject25D::resolveGpuMapLayer(int inputNb,
+                                   double time,
+                                   ViewIdx view,
+                                   ImageLayerDesc* layer,
+                                   int* channelU,
+                                   int* channelV) const
+{
+    *layer = ImageLayerDesc();
+    ImageLayerDesc layerU;
+    ImageLayerDesc layerV;
+    (void)const_cast<CardProject25D*>(this)->resolveMapChannels(inputNb, time, view, &layerU, channelU, &layerV, channelV);
+    if ((*channelU >= 0) && (*channelV >= 0) && !(layerU == layerV)) {
+        return false;
+    }
+    if ((*channelU < 0) && (*channelV < 0)) {
+        return true;
+    }
+    *layer = (*channelU >= 0) ? layerU : layerV;
+
+    return (layer->getNumComponents() >= 1) && (layer->getNumComponents() <= 4);
+}
+
+bool
+CardProject25D::canRenderOpOnGpu(const GpuQuery& query) const
+{
+#ifdef NATRON_HAVE_GPU
+    const StagePlan plan = resolveGpuPlan(query);
+    if ((query.bitDepth != eImageBitDepthFloat) || !canRunStagesGpu(plan, query) || query.hasConcatenatedInput
+        || (plan.sourceInput != kCardProject25DInputSource)) {
+        return false;
+    }
+    // A single map's inverse is solved on the CPU from the map's pixels.
+    const bool undistort = (bool)getInput(kCardProject25DInputUndistort);
+    const bool redistort = (bool)getInput(kCardProject25DInputRedistort);
+    if (undistort != redistort) {
+        return false;
+    }
+    for (int inputNb : { kCardProject25DInputUndistort, kCardProject25DInputRedistort }) {
+        ImageLayerDesc layer;
+        int channelU = -1;
+        int channelV = -1;
+        if (getInput(inputNb) && !resolveGpuMapLayer(inputNb, query.time, query.view, &layer, &channelU, &channelV)) {
+            return false;
+        }
+    }
+    const double srcTime = sourceTime(query.time, query.view);
+    if (!getInput(kCardProject25DInputSource) || (srcTime == query.time)) {
+        return true;
+    }
+    if (query.hasMask || (query.mix != 1.) || (query.unPremultChannel >= 0)) {
+        return false;
+    }
+    for (int c = 0; c < std::min(query.nComps, 4); ++c) {
+        if (!query.processChannels[pixelKernelChannelBit(query.nComps, c)]) {
+            return false;
+        }
+    }
+    for (const GpuInputTimes& times : query.inputTimes) {
+        if ((times.inputNb == kCardProject25DInputSource) && (std::find(times.times.begin(), times.times.end(), srcTime) != times.times.end())) {
+            return true;
+        }
+    }
+
+    return false;
+#else
+    Q_UNUSED(query);
+
+    return false;
+#endif
+} // CardProject25D::canRenderOpOnGpu
+
+bool
+CardProject25D::getOpGpuInputLayer(int inputNb,
+                                   const ImageLayerDesc& plane,
+                                   double time,
+                                   ViewIdx view,
+                                   ImageLayerDesc* layer) const
+{
+    if ((inputNb == kCardProject25DInputUndistort) || (inputNb == kCardProject25DInputRedistort)) {
+        int channelU = -1;
+        int channelV = -1;
+        if (resolveGpuMapLayer(inputNb, time, view, layer, &channelU, &channelV) && (layer->getNumComponents() > 0)) {
+            return true;
+        }
+    }
+    stageGpuInputLayer(*this, inputNb, plane, time, view, layer);
+
+    return true;
+}
+
+RectI
+CardProject25D::getOpGpuInputRoI(int inputNb,
+                                 double time,
+                                 ViewIdx view,
+                                 const RectI& outputRect,
+                                 const RenderScale& scale) const
+{
+    CardProject25D* self = const_cast<CardProject25D*>(this);
+    if ((inputNb == kCardProject25DInputUndistort) || (inputNb == kCardProject25DInputRedistort)) {
+        MapGrid grid;
+
+        return mapGrid(inputNb, time, view, scale, &grid) ? grid.window : outputRect;
+    }
+    if (inputNb != kCardProject25DInputSource) {
+        return StagedImageEffect::getOpGpuInputRoI(inputNb, time, view, outputRect, scale);
+    }
+    // The CPU's region of the Source, and the window that unprocessed channels pass through from.
+    const NodeMetadataConstPtr metadata = getRenderMetadata(time, view);
+    const double outputPar = metadata ? metadata->getPixelAspectRatio(-1) : 1.;
+    const double sourcePar = metadata ? metadata->getPixelAspectRatio(kCardProject25DInputSource) : 1.;
+    const OfxPointD s = scale.toOfxPointD();
+    const RectD window(outputRect.x1 * outputPar / s.x, outputRect.y1 / s.y, outputRect.x2 * outputPar / s.x, outputRect.y2 / s.y);
+    RectI roi = outputRect;
+    RectD region;
+    switch (self->sourceRegion(time, view, scale, window, &region)) {
+    case eSourceRegionWhole: {
+        EffectInstancePtr source = getInput(kCardProject25DInputSource);
+        if (source && inputRegion(source, sourceTime(time, view), view, scale, &region) && !region.isNull()) {
+            roi.merge(region.toPixelEnclosing(scale, sourcePar));
+        }
+        break;
+    }
+    case eSourceRegionPart:
+        if (!region.isNull()) {
+            roi.merge(region.toPixelEnclosing(scale, sourcePar));
+        }
+        break;
+    case eSourceRegionNone:
+        break;
+    }
+
+    return roi;
+} // CardProject25D::getOpGpuInputRoI
+
+StatusEnum
+CardProject25D::renderOpGpu(const GpuRenderArgs& args)
+{
+#ifdef NATRON_HAVE_GPU
+    const GpuQuery& query = args.query;
+    if (!canRenderOpOnGpu(query)) {
+        return eStatusFailed;
+    }
+    Settings settings;
+    readSettings(query.time, query.view, &settings);
+    if (query.draftMode) {
+        settings.filter = Resampler::eFilterImpulse;
+    }
+    Frames frames;
+    if (!getFrames(query.time, query.view, &frames)) {
+        setPersistentMessage(eMessageTypeError, tr("There is no Source format for the projection camera's frame.").toStdString());
+
+        return eStatusFailed;
+    }
+    std::vector<CardProjectMath::Projection> samples;
+    std::string error;
+    if (!buildSamples(query.time, query.view, settings, frames, &samples, &error)) {
+        setPersistentMessage(eMessageTypeError, error);
+
+        return eStatusFailed;
+    }
+    clearPersistentMessage(false);
+
+    const StagePlan plan = resolveGpuPlan(query);
+    GpuRenderArgs cropped = args;
+    if (kCardProject25DInputSource >= (int)cropped.inputs.size()) {
+        return eStatusFailed;
+    }
+    GpuImageView& source = cropped.inputs[kCardProject25DInputSource];
+    const double srcTime = sourceTime(query.time, query.view);
+    if (srcTime == query.time) {
+        if (!stageGpuInputView(*this, args, kCardProject25DInputSource, &source)) {
+            return eStatusFailed;
+        }
+    } else {
+        // A held Source: the view of srcTime, cut to its region of definition at srcTime as the CPU's getImage() is.
+        const GpuImageView* held = args.inputAt(kCardProject25DInputSource, srcTime);
+        EffectInstancePtr input = getInput(kCardProject25DInputSource);
+        source = GpuImageView();
+        if (held && held->buffer && input) {
+            if ((held->nComps < 1) || (held->nComps > 4) || !PassExec::isUsableGpuView(*held, held->nComps)) {
+                return eStatusFailed;
+            }
+            RectD rod;
+            const RenderScale inputScale = input->supportsRenderScale() ? query.mappedScale : RenderScale::identity;
+            if (inputRegion(input, srcTime, query.view, inputScale, &rod) && !rod.isNull()) {
+                const RectI crop = held->bounds.intersect(rod.toPixelEnclosing(query.mappedScale, frames.sourcePar));
+                if (!crop.isNull()) {
+                    source = PassExec::cropGpuView(*held, crop);
+                }
+            }
+        }
+    }
+
+    const OfxPointD s = query.mappedScale.toOfxPointD();
+    CardProjectGpuParams params;
+    params.filter = (uint32_t)settings.filter.filter;
+    params.lobes = settings.filter.lobes;
+    params.bicubicB = (float)settings.filter.B;
+    params.bicubicC = (float)settings.filter.C;
+    params.flags = ((settings.clamp && Resampler::filterHonoursClamp(settings.filter.filter)) ? kCardGpuClamp : 0u)
+        | ((settings.edgeMode == EdgeMode::Black) ? kCardGpuEdgeBlack : 0u)
+        | ((settings.filter.filter != Resampler::eFilterImpulse) ? kCardGpuJacobian : 0u)
+        | (source.buffer ? kCardGpuSample : 0u)
+        | ((!settings.transparentOutside && (query.nComps == 4) && query.plane.isColorLayer()) ? kCardGpuOutsideAlpha : 0u);
+    params.samples = (uint32_t)samples.size();
+    setWarpGpuDouble(frames.outputPar / s.x, params.outScaleX);
+    setWarpGpuDouble(1. / s.y, params.outScaleY);
+    setWarpGpuDouble(s.x / frames.sourcePar, params.srcScaleX);
+    setWarpGpuDouble(s.y, params.srcScaleY);
+
+    std::vector<uint32_t> words(samples.size() * kCardGpuSampleWords, 0u);
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        putGpuProjection(samples[i], &words[i * kCardGpuSampleWords]);
+    }
+    GpuImageView views[3];
+    if (!uploadGpuWords(args, words, &views[0])) {
+        return eStatusFailed;
+    }
+
+    const int mapInputs[2] = { kCardProject25DInputRedistort, kCardProject25DInputUndistort };
+    CardProjectGpuMap* const maps[2] = { &params.redistort, &params.undistort };
+    const RectD* const mapFrames[2] = { &frames.output, &frames.source };
+    const uint32_t applyFlags[2] = { kCardGpuRedistort, kCardGpuUndistort };
+    const uint32_t offsetFlags[2] = { kCardGpuRedistortOffsets, kCardGpuUndistortOffsets };
+    for (int k = 0; k < 2; ++k) {
+        MapGrid grid;
+        if (!mapGrid(mapInputs[k], query.time, query.view, query.mappedScale, &grid)) {
+            continue;
+        }
+        CardProjectGpuMap& map = *maps[k];
+        params.flags |= applyFlags[k] | (grid.offsets ? offsetFlags[k] : 0u);
+        map.origin[0] = grid.window.x1;
+        map.origin[1] = grid.window.y1;
+        map.size[0] = grid.window.width();
+        map.size[1] = grid.window.height();
+        setWarpGpuDouble(grid.offset[0], map.offsetU);
+        setWarpGpuDouble(grid.offset[1], map.offsetV);
+        setWarpGpuDouble(grid.gain[0], map.gainU);
+        setWarpGpuDouble(grid.gain[1], map.gainV);
+        // IDistort offsets are in full-resolution pixels, whatever the scale.
+        map.fullSize[0] = (float)grid.format.width();
+        map.fullSize[1] = (float)grid.format.height();
+        setWarpGpuDouble(mapFrames[k]->x1, map.frameX1);
+        setWarpGpuDouble(mapFrames[k]->y1, map.frameY1);
+        setWarpGpuDouble(mapFrames[k]->width(), map.frameW);
+        setWarpGpuDouble(mapFrames[k]->height(), map.frameH);
+
+        GpuImageView& view = views[1 + k];
+        if (!stageGpuInputView(*this, args, mapInputs[k], &view)) {
+            return eStatusFailed;
+        }
+        ImageLayerDesc layer;
+        int channelU = -1;
+        int channelV = -1;
+        if (!view.buffer || !resolveGpuMapLayer(mapInputs[k], query.time, query.view, &layer, &channelU, &channelV)) {
+            continue;
+        }
+        const int channels[2] = { channelU, channelV };
+        int32_t* const components[2] = { &map.componentU, &map.componentV };
+        for (int c = 0; c < 2; ++c) {
+            if ((channels[c] < 0) || (channels[c] >= layer.getNumComponents())) {
+                continue;
+            }
+            const int component = stageGpuMaskViewComponent(layer, channels[c], view.nComps);
+            if ((component >= 0) && (component < view.nComps)) {
+                *components[c] = component;
+            }
+        }
+        map.offset = (uint32_t)(view.byteOffset / sizeof(float));
+        map.stride = (uint32_t)view.rowStrideFloats;
+        map.bounds[0] = view.bounds.x1;
+        map.bounds[1] = view.bounds.y1;
+        map.bounds[2] = view.bounds.x2;
+        map.bounds[3] = view.bounds.y2;
+        map.comps = (uint32_t)view.nComps;
+    }
+
+    PixelKernelGpu op;
+    op.kernel = (int)gpu::GpuKernelId::cardproject;
+    op.setParams(params);
+
+    return recordStagesGpuKernelInputs(plan, cropped, op, std::span<const GpuImageView>(views, 3));
+#else
+    Q_UNUSED(args);
+
+    return eStatusFailed;
+#endif
+} // CardProject25D::renderOpGpu
 
 NATRON_NAMESPACE_EXIT

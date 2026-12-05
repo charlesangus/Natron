@@ -178,7 +178,56 @@ public:
      **/
     void refreshCameraMenus();
 
+    /**
+     * @brief The scenes are evaluated by the node itself; a lens map is read while it is
+     * connected and a channel of it resolves.
+     **/
+    virtual bool readsGpuInput(int inputNb,
+                               const ImageLayerDesc& plane,
+                               double time,
+                               ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool hasOverlayDrawList() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
+    // Scene evaluation is too costly for every redraw; the signature covers the cameras.
+    virtual bool isOverlayDrawListCached() const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return true;
+    }
+
 private:
+    enum CardHandleEnum {
+        eCardHandleAxisX = 0,
+        eCardHandleAxisY,
+        eCardHandleAxisZ,
+        eCardHandleCorner0,
+        eCardHandleCorner1,
+        eCardHandleCorner2,
+        eCardHandleCorner3
+    };
+
+    // The card as the render camera shows it, in output canonical coordinates.
+    struct CardGizmo {
+        Point centre;
+        Point corners[4];
+        // Each world axis's end at worldLength from the card's origin.
+        Point axisEnds[3];
+        // Whether each axis points away from the render camera.
+        bool axisAway[3] = { false, false, false };
+        double worldLength = 1.;
+    };
+
+    struct CardDrag {
+        int id = -1;
+        bool rotate = false;
+        double startScale = 1.;
+        double startDistance = 0.;
+        double lastAngle = 0.;
+    };
+
     struct Settings {
         std::string renderPath;
         std::string projectionPath;
@@ -214,6 +263,15 @@ private:
         KnobChannelSelectWPtr channelV;
         KnobDoubleWPtr uvOffset;
         KnobDoubleWPtr uvScale;
+    };
+
+    // A lens map's pixel grid at a render scale, with how its values read.
+    struct MapGrid {
+        RectI format;
+        RectI window;
+        bool offsets = false;
+        double offset[2] = { 0., 0. };
+        double gain[2] = { 1., 1. };
     };
 
     struct CameraMenu {
@@ -285,8 +343,73 @@ private:
                                     EffectInstancePtr* inputToTransform,
                                     Transform::Matrix3x3* transform) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    /**
+     * @brief The Source leg follows the render: undistort, the card's homography, then redistort,
+     * at the shutter's centre. Lens maps are read through OverlayMapFetch, so a map still being
+     * fetched answers ePending.
+     **/
+    virtual OverlayPointMap::PreparedLegConstPtr prepareOverlayMap(double time,
+                                                                   ViewIdx view,
+                                                                   int inputNb) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual OverlayPointMap::Kind overlayMapKind(double time,
+                                                 ViewIdx view) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual void buildOverlay(double time,
+                              const RenderScale& renderScale,
+                              ViewIdx view,
+                              OverlayDrawList* list) OVERRIDE FINAL;
+
+    virtual void appendOverlayDrawListSignature(double time,
+                                                ViewIdx view,
+                                                ContentHasher* hasher) OVERRIDE FINAL;
+
+    virtual void onOverlayPenDownModifiers(KeyboardModifiers modifiers) OVERRIDE FINAL;
+
+    virtual bool onOverlayHandlePressed(int id,
+                                        double time,
+                                        ViewIdx view,
+                                        const QPointF& pos) OVERRIDE FINAL;
+
+    virtual void onOverlayHandleDragged(int id,
+                                        double time,
+                                        ViewIdx view,
+                                        const QPointF& pos,
+                                        const QPointF& delta) OVERRIDE FINAL;
+
+    virtual void onOverlayHandleReleased(int id,
+                                         double time,
+                                         ViewIdx view,
+                                         const QPointF& pos) OVERRIDE FINAL;
+
+    bool cardGizmo(double time, ViewIdx view, CardGizmo* gizmo);
+
     virtual StatusEnum renderOp(const RenderActionArgs& args,
                                 const StagePlan& plan) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Accepts what the stages accept in float with no lens map or with both, each read
+     * from one layer. A held Source is taken only where nothing passes through from the render
+     * time: no mask, full mix, every channel processed and nothing unpremultiplied.
+     **/
+    virtual bool canRenderOpOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual StatusEnum renderOpGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual bool getOpGpuInputLayer(int inputNb,
+                                    const ImageLayerDesc& plane,
+                                    double time,
+                                    ViewIdx view,
+                                    ImageLayerDesc* layer) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    virtual RectI getOpGpuInputRoI(int inputNb,
+                                   double time,
+                                   ViewIdx view,
+                                   const RectI& outputRect,
+                                   const RenderScale& scale) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
+    // The one layer a map's U and V are read from on the GPU; false when they resolve to different layers.
+    bool resolveGpuMapLayer(int inputNb, double time, ViewIdx view, ImageLayerDesc* layer, int* channelU, int* channelV) const WARN_UNUSED_RETURN;
 
     void readSettings(double time, ViewIdx view, Settings* settings) const;
 
@@ -322,6 +445,9 @@ private:
     bool anyMapConnected() const WARN_UNUSED_RETURN;
 
     bool resolveMapChannels(int inputNb, double time, ViewIdx view, ImageLayerDesc* layerU, int* channelU, ImageLayerDesc* layerV, int* channelV) WARN_UNUSED_RETURN;
+
+    // False when inputNb is not connected or has no grid.
+    bool mapGrid(int inputNb, double time, ViewIdx view, const RenderScale& scale, MapGrid* grid) const WARN_UNUSED_RETURN;
 
     // The map of inputNb as given, null when it is not connected or cannot be read.
     MapFieldConstPtr readMap(int inputNb, double time, ViewIdx view, const RenderScale& scale, StatusEnum* status);
@@ -382,6 +508,9 @@ private:
     std::atomic<bool> _placementPending { false };
 
     mutable std::mutex _inverseMutex;
+    // The pen state of a gizmo drag; main thread only.
+    bool _overlayControl = false;
+    CardDrag _drag;
     U64 _inverseKey = 0;
     MapFieldConstPtr _inverse;
 };

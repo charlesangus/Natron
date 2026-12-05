@@ -14,8 +14,8 @@ AI node runs on the CPU as far as the scheduler is concerned (see "AI nodes" in
 |---|---|
 | `InferenceBackend.*` | the engine-neutral backend interface every caller goes through, `InferenceBackend::process()`, per-device concurrency |
 | `InferenceSession.*` | sessions, the session cache, input checks, error classes |
-| `OrtBackend.cpp` | the ONNX Runtime backend: execution provider selection, sessions, runs, abort |
-| `OrtLoader.*` | finding, loading and probing the library; the process-wide loader |
+| `OrtBackend.cpp` | the ONNX Runtime backend: opening sessions on the providers in order, runs, abort, device gate keys |
+| `OrtLoader.*` | finding, loading and probing the library; the process-wide loader; execution provider naming and ordering (`providerName()`, `providerOrder()`) |
 | `Tensor.h` | the float32 NCHW `Tensor`, and the float16 conversions |
 | `TiledInference.*` | `runTiled()`: an image model run over a region in overlapping tiles |
 | `ModelRegistry.*` | the model manifest, models by task, and where a model is installed |
@@ -28,18 +28,19 @@ AI node runs on the CPU as far as the scheduler is concerned (see "AI nodes" in
 
 Nothing outside `Engine/Ai` sees ORT. Callers go through `InferenceBackend::process()`, the
 configured backend, which reports whether it is available and why not (`unavailableReason()`), the
-devices it can run on (`devices()`, named for Preferences by `deviceName()`), and opens models for
-`InferenceSession`. ORT is the only backend: `InferenceBackend::process()` wraps
-`OrtLoader::process()`, and `OrtLoader::backend()` wraps any other loader, as the tests do. The
-per-device gate (`InferenceBackend::DeviceLock`, keyed by `InferenceSession::deviceGateKey()`) is
-shared by every backend.
+devices it can run on (`devices()`), everything the engine reports for Preferences
+(`detectedProviders()`), and opens models for `InferenceSession`. ORT is the only backend:
+`InferenceBackend::process()` wraps `OrtLoader::process()`, and `OrtLoader::backend()` wraps any
+other loader, as the tests do. The per-device gate (`InferenceBackend::DeviceLock`) is shared by
+every backend, and each backend names the physical device a run occupies
+(`InferenceBackend::deviceGateKey()`, reached statically through `InferenceSession::deviceGateKey()`).
 
 ## Loading the library
 
-`OrtLoader::process()` is the loader the whole process shares. While "AI Enabled" is off in
-Preferences it loads nothing and reports `OrtLoader::disabledReason()`, "AI is disabled in
-Preferences". The first call made with AI enabled searches these candidates
-(`OrtLoader::searchCandidates()`):
+`OrtLoader::process()` is the loader the whole process shares. Only `InferenceBackend::process()`
+calls it: while "AI Enabled" is off in Preferences that loads nothing and reports
+`InferenceBackend::disabledReason()`, "AI is disabled in Preferences". The first call made with AI
+enabled searches these candidates (`OrtLoader::searchCandidates()`):
 
 1. **"AI ORT Library Path" in Preferences, if set.** This can be the library file or a folder that
    holds it, directly or in `lib/`. It is *required*: if it fails, the search stops there and
@@ -65,7 +66,8 @@ before any thread exists. It keeps a value the user already set. The loader also
 
 The loader lists the execution providers (EPs) the library offers. This is ORT's own list plus any
 EP whose `OrtSessionOptionsAppendExecutionProvider_*` symbol the library exports but the list leaves
-out. The Preferences "AI Detected Providers" line shows the result.
+out. The Preferences "AI Detected Providers" line shows the result in full, through
+`detectedProviders()`, including EPs no Preferences device names.
 
 ## Choosing the execution provider
 

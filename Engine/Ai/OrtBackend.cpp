@@ -310,12 +310,14 @@ public:
                         OrtSession* session,
                         const std::string& modelPath,
                         const AiSessionOptions& options,
-                        AiDeviceEnum device)
+                        AiDeviceEnum device,
+                        const std::string& gateKey)
         : _loader(loader)
         , _session(session)
         , _modelPath(modelPath)
         , _options(options)
         , _device(device)
+        , _gateKey(gateKey)
     {
     }
 
@@ -355,6 +357,7 @@ private:
     std::string _modelPath;
     AiSessionOptions _options;
     AiDeviceEnum _device;
+    std::string _gateKey;
     std::vector<AiTensorInfo> _inputs;
     std::vector<AiTensorInfo> _outputs;
 };
@@ -411,7 +414,7 @@ OrtInferenceSession::run(const std::vector<const Tensor*>& inputs,
     OrtStatus* status = nullptr;
     std::atomic<bool> terminated(false);
     {
-        InferenceBackend::DeviceLock gate(_device, _options.gpuIndex, _options.threads, abort);
+        InferenceBackend::DeviceLock gate(_gateKey, _device, _options.threads, abort);
 
         std::mutex watchMutex;
         std::condition_variable watchCond;
@@ -499,8 +502,10 @@ OrtInferenceSession::run(const std::vector<const Tensor*>& inputs,
 class OrtBackend
     : public InferenceBackend {
 public:
-    explicit OrtBackend(const std::shared_ptr<const OrtLoader>& loader)
+    OrtBackend(const std::shared_ptr<const OrtLoader>& loader,
+               const std::string& reasonWithoutLoader)
         : _loader(loader)
+        , _reasonWithoutLoader(reasonWithoutLoader)
     {
     }
 
@@ -511,7 +516,7 @@ public:
 
     std::string unavailableReason() const override
     {
-        return _loader ? _loader->unavailableReason() : std::string("ONNX Runtime is not loaded");
+        return _loader ? _loader->unavailableReason() : _reasonWithoutLoader;
     }
 
     std::string name() const override
@@ -538,9 +543,31 @@ public:
         return result;
     }
 
-    std::string deviceName(AiDeviceEnum device) const override
+    std::vector<std::string> detectedProviders() const override
     {
-        return OrtLoader::providerName(device);
+        return available() ? _loader->providers() : std::vector<std::string>();
+    }
+
+    // MIGraphX and ROCm both drive the same AMD GPU.
+    std::string deviceGateKey(AiDeviceEnum device,
+                              int gpuIndex) const override
+    {
+        const std::string index = std::to_string(gpuIndex);
+
+        switch (device) {
+        case eAiDeviceCuda:
+            return "nvidia:" + index;
+        case eAiDeviceMigraphx:
+        case eAiDeviceRocm:
+            return "amd:" + index;
+        case eAiDeviceOpenvino:
+            return "intel:" + index;
+        case eAiDeviceAuto:
+        case eAiDeviceCpu:
+            break;
+        }
+
+        return "cpu";
     }
 
     std::unique_ptr<InferenceBackendSession> openSession(const std::string& modelPath,
@@ -548,6 +575,7 @@ public:
 
 private:
     const std::shared_ptr<const OrtLoader> _loader;
+    const std::string _reasonWithoutLoader;
 };
 
 std::unique_ptr<InferenceBackendSession>
@@ -576,7 +604,7 @@ OrtBackend::openSession(const std::string& modelPath,
             continue;
         }
 
-        std::unique_ptr<OrtInferenceSession> session(new OrtInferenceSession(_loader, raw, modelPath, options, device));
+        std::unique_ptr<OrtInferenceSession> session(new OrtInferenceSession(_loader, raw, modelPath, options, device, deviceGateKey(device, options.gpuIndex)));
         session->loadTensorInfos();
         if (session->outputs().empty()) {
             throw AiError(modelPath + ": the model has no float32 or float16 output");
@@ -594,9 +622,10 @@ OrtBackend::openSession(const std::string& modelPath,
 } // namespace
 
 std::shared_ptr<const InferenceBackend>
-OrtLoader::backend(const std::shared_ptr<const OrtLoader>& loader)
+OrtLoader::backend(const std::shared_ptr<const OrtLoader>& loader,
+                   const std::string& reasonWithoutLoader)
 {
-    return std::make_shared<OrtBackend>(loader);
+    return std::make_shared<OrtBackend>(loader, reasonWithoutLoader);
 }
 
 NATRON_NAMESPACE_EXIT

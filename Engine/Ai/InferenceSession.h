@@ -90,7 +90,7 @@ enum class AiGraphOptimization {
 };
 
 struct AiSessionOptions {
-    // eAiDeviceAuto tries the backend's GPU devices in turn, then the CPU.
+    // eAiDeviceAuto tries the GPU devices the backend chooses for Auto, in its order, then the CPU.
     AiDeviceEnum device = eAiDeviceAuto;
     int gpuIndex = 0;
     // Intra-op threads on the CPU. 0 lets the backend choose.
@@ -138,9 +138,9 @@ public:
     static std::size_t cacheSize();
 
     /**
-     * @brief The physical device a run on this device and GPU index occupies, for example
-     * "amd:0" for both MIGraphX and ROCm on the first AMD GPU. Runs whose keys match share one
-     * device gate.
+     * @brief The physical device a run on this device and GPU index occupies, as
+     * InferenceBackend::process() computes it (InferenceBackend::deviceGateKey()). Runs whose keys
+     * match share one device gate.
      **/
     static std::string deviceGateKey(AiDeviceEnum device, int gpuIndex);
 

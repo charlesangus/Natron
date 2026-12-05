@@ -72,9 +72,10 @@ public:
 class InferenceBackend {
 public:
     /**
-     * @brief The configured backend for the process. While "AI Enabled" is off in Preferences it is
-     * unavailable and its reason is disabledReason(). The same instance is returned for as long as
-     * the underlying engine stays loaded, so sessions cached against it are reused.
+     * @brief The configured backend for the process. While "AI Enabled" is off in Preferences it
+     * loads nothing, is unavailable and its reason is disabledReason(). The same instance is
+     * returned for as long as the underlying engine stays loaded, so sessions cached against it are
+     * reused.
      **/
     static std::shared_ptr<const InferenceBackend> process();
 
@@ -89,18 +90,18 @@ public:
                                           const std::string& message);
 
     /**
-     * @brief Holds a share of the physical device a run occupies, as named by
-     * InferenceSession::deviceGateKey(), for its lifetime, so parallel renders queue instead of
-     * exhausting the device's memory or oversubscribing its cores. A GPU runs one inference at a
-     * time; a CPU run takes threads cores, or all of them for 0. Throws AiAborted when abort fires
-     * while waiting.
+     * @brief Holds a share of the physical device named by gateKey, a deviceGateKey() of the
+     * backend running on device, for its lifetime, so parallel renders queue instead of exhausting
+     * the device's memory or oversubscribing its cores. A GPU runs one inference at a time; a CPU
+     * run takes threads cores, or all of them for 0. Throws AiAborted when abort fires while
+     * waiting.
      **/
     class DeviceLock {
     public:
         class Gate;
 
-        DeviceLock(AiDeviceEnum device,
-                   int gpuIndex,
+        DeviceLock(const std::string& gateKey,
+                   AiDeviceEnum device,
                    int threads,
                    const AiAbortPredicate& abort);
         ~DeviceLock();
@@ -125,8 +126,19 @@ public:
     // The devices this backend can run models on, always including the CPU while available.
     virtual std::vector<AiDeviceEnum> devices() const = 0;
 
-    // How this backend names a device in Preferences, for example CUDAExecutionProvider.
-    virtual std::string deviceName(AiDeviceEnum device) const = 0;
+    /**
+     * @brief Everything the engine reports it can run on, by the engine's own names, for
+     * Preferences. Unlike devices() it includes what no AiDeviceEnum names, for example
+     * AzureExecutionProvider. Empty while unavailable.
+     **/
+    virtual std::vector<std::string> detectedProviders() const = 0;
+
+    /**
+     * @brief The physical device a run on device and gpuIndex occupies, for example "amd:0" for
+     * both MIGraphX and ROCm on the first AMD GPU. Runs whose keys match share one DeviceLock gate,
+     * and every CPU run shares one key. Answered whether or not the backend is available.
+     **/
+    virtual std::string deviceGateKey(AiDeviceEnum device, int gpuIndex) const = 0;
 
     /**
      * @brief Opens modelPath on the device options ask for, falling back towards the CPU when that

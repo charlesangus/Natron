@@ -622,9 +622,9 @@ Settings::refreshAiDetectedProviders()
 
     if (backend->available()) {
         text = backend->name() + ": ";
-        const std::vector<AiDeviceEnum> devices = backend->devices();
-        for (std::size_t i = 0; i < devices.size(); ++i) {
-            text += (i == 0 ? "" : ", ") + backend->deviceName(devices[i]);
+        const std::vector<std::string> providers = backend->detectedProviders();
+        for (std::size_t i = 0; i < providers.size(); ++i) {
+            text += (i == 0 ? "" : ", ") + providers[i];
         }
     } else {
         text = backend->unavailableReason();

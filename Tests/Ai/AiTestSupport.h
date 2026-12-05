@@ -56,7 +56,7 @@ ortDir()
 
 /**
  * @brief The build tree's ONNX Runtime, loaded once for the whole process, independently of the
- * Preferences "AI Enabled" switch that OrtLoader::process() obeys.
+ * Preferences "AI Enabled" switch that InferenceBackend::process() obeys.
  **/
 inline const std::shared_ptr<const OrtLoader>&
 loader()

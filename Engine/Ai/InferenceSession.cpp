@@ -138,22 +138,7 @@ std::string
 InferenceSession::deviceGateKey(AiDeviceEnum device,
                                 int gpuIndex)
 {
-    const std::string index = std::to_string(gpuIndex);
-
-    switch (device) {
-    case eAiDeviceCuda:
-        return "nvidia:" + index;
-    case eAiDeviceMigraphx:
-    case eAiDeviceRocm:
-        return "amd:" + index;
-    case eAiDeviceOpenvino:
-        return "intel:" + index;
-    case eAiDeviceAuto:
-    case eAiDeviceCpu:
-        break;
-    }
-
-    return "cpu";
+    return InferenceBackend::process()->deviceGateKey(device, gpuIndex);
 }
 
 void

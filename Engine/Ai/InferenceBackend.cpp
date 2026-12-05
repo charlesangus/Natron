@@ -42,49 +42,6 @@ namespace {
 
 const std::chrono::milliseconds kAbortPollInterval(20);
 
-class UnavailableBackend
-    : public InferenceBackend {
-public:
-    explicit UnavailableBackend(const std::string& reason)
-        : _reason(reason)
-    {
-    }
-
-    bool available() const override
-    {
-        return false;
-    }
-
-    std::string unavailableReason() const override
-    {
-        return _reason;
-    }
-
-    std::string name() const override
-    {
-        return std::string();
-    }
-
-    std::vector<AiDeviceEnum> devices() const override
-    {
-        return std::vector<AiDeviceEnum>();
-    }
-
-    std::string deviceName(AiDeviceEnum /*device*/) const override
-    {
-        return std::string();
-    }
-
-    std::unique_ptr<InferenceBackendSession> openSession(const std::string& /*modelPath*/,
-                                                         const AiSessionOptions& /*options*/) const override
-    {
-        throw AiError(_reason);
-    }
-
-private:
-    const std::string _reason;
-};
-
 int
 cpuCores()
 {
@@ -118,19 +75,17 @@ public:
     {
     }
 
-    static Gate& forDevice(AiDeviceEnum device,
-                           int gpuIndex)
+    static Gate& forDevice(const std::string& key,
+                           AiDeviceEnum device)
     {
         static std::mutex mutex;
         static std::map<std::string, std::unique_ptr<Gate>>* gates = new std::map<std::string, std::unique_ptr<Gate>>();
-        const bool cpu = (device == eAiDeviceCpu);
-        const std::string key = InferenceSession::deviceGateKey(device, gpuIndex);
         std::lock_guard<std::mutex> lock(mutex);
         std::unique_ptr<Gate>& gate = (*gates)[key];
 
         if (!gate) {
             // A GPU runs one inference at a time. The CPU's capacity is its cores.
-            gate.reset(new Gate(cpu ? cpuCores() : 1));
+            gate.reset(new Gate((device == eAiDeviceCpu) ? cpuCores() : 1));
         }
 
         return *gate;
@@ -176,11 +131,11 @@ private:
     int _used = 0;
 };
 
-InferenceBackend::DeviceLock::DeviceLock(AiDeviceEnum device,
-                                         int gpuIndex,
+InferenceBackend::DeviceLock::DeviceLock(const std::string& gateKey,
+                                         AiDeviceEnum device,
                                          int threads,
                                          const AiAbortPredicate& abort)
-    : _gate(Gate::forDevice(device, gpuIndex))
+    : _gate(Gate::forDevice(gateKey, device))
     , _cost(runCost(device, threads))
 {
     _gate.acquire(_cost, abort);
@@ -218,18 +173,20 @@ InferenceBackend::process()
 {
     SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
     if (!settings || !settings->isAiEnabled()) {
-        static const std::shared_ptr<const InferenceBackend> disabled = std::make_shared<UnavailableBackend>(disabledReason());
+        static const std::shared_ptr<const InferenceBackend> disabled = OrtLoader::backend(std::shared_ptr<const OrtLoader>(), disabledReason());
 
         return disabled;
     }
 
-    const std::shared_ptr<const OrtLoader> loader = OrtLoader::process();
     static std::mutex mutex;
     // Never destroyed, like the loader it wraps. The backend holds its loader, so a loader address
     // is never reused while it is the one remembered here.
     static std::shared_ptr<const InferenceBackend>* current = new std::shared_ptr<const InferenceBackend>();
     static const OrtLoader* currentLoader = nullptr;
+    // The loader is fetched under the same lock as the swap, so a thread holding a loader that has
+    // since been replaced cannot swap it back in and make the session cache reopen every model.
     std::lock_guard<std::mutex> lock(mutex);
+    const std::shared_ptr<const OrtLoader> loader = OrtLoader::process(settings->getAiOrtLibraryPath());
     if (!*current || (currentLoader != loader.get())) {
         *current = OrtLoader::backend(loader);
         currentLoader = loader.get();

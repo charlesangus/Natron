@@ -446,6 +446,8 @@ TEST_F(AiInferenceSession, ProvidersOnOnePhysicalDeviceShareAGateKey)
     EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceOpenvino, 0), InferenceSession::deviceGateKey(eAiDeviceCuda, 0));
     EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceCpu, 0), InferenceSession::deviceGateKey(eAiDeviceCuda, 0));
     EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceCpu, 0), InferenceSession::deviceGateKey(eAiDeviceCpu, 3));
+    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceRocm, 1), AiTest::backend()->deviceGateKey(eAiDeviceRocm, 1));
+    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceCuda, 2), AiTest::backend()->deviceGateKey(eAiDeviceCuda, 2));
 }
 
 TEST_F(AiAbortTiming, AnAbortStopsARunningModelWithin200Milliseconds)

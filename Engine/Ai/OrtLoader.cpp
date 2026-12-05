@@ -36,9 +36,7 @@
 #include <onnxruntime_c_api.h>
 
 #include "Engine/Ai/AiLog.h"
-#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/AppManager.h"
-#include "Engine/Settings.h"
 #include "Engine/StandardPaths.h"
 
 NATRON_NAMESPACE_ENTER
@@ -303,12 +301,6 @@ OrtLoader::setTelemetryOptOutForTesting(bool optOut)
 }
 
 const char*
-OrtLoader::disabledReason()
-{
-    return InferenceBackend::disabledReason();
-}
-
-const char*
 OrtLoader::providerName(AiDeviceEnum device)
 {
     switch (device) {
@@ -357,26 +349,13 @@ OrtLoader::providerOrder(AiDeviceEnum requested,
 }
 
 std::shared_ptr<const OrtLoader>
-OrtLoader::process()
+OrtLoader::process(const std::string& preferencePath)
 {
     static std::mutex mutex;
     // Never destroyed: the loaded library's threads may outlive static destruction at exit.
     static std::shared_ptr<const OrtLoader>* loaded = new std::shared_ptr<const OrtLoader>();
     static std::string attemptedPreferencePath;
 
-    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
-    if (!settings || !settings->isAiEnabled()) {
-        static const std::shared_ptr<const OrtLoader> disabled = []() {
-            std::shared_ptr<OrtLoader> loader(new OrtLoader);
-            loader->_reason = disabledReason();
-
-            return std::shared_ptr<const OrtLoader>(loader);
-        }();
-
-        return disabled;
-    }
-
-    const std::string preferencePath = settings->getAiOrtLibraryPath();
     std::lock_guard<std::mutex> lock(mutex);
     if (*loaded && ((*loaded)->available() || (preferencePath == attemptedPreferencePath))) {
         return *loaded;

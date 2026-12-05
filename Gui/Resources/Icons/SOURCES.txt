@@ -120,6 +120,52 @@ natron/clear-anim-fw.svg | Natron custom ("clear-anim-fw", trash can with a righ
 natron/clipping.svg | Natron custom ("clipping", side-on view frustum from an eye point, cut by a near and a far plane, the part between them filled) | GPL-2.0-or-later
 natron/clone-stamp.svg | Natron custom ("clone-stamp", two overlapping stamps) | GPL-2.0-or-later
 natron/cusp-point.svg | Natron custom ("cusp-point", sharp corner with a filled square point) | GPL-2.0-or-later
+natron/deep-add.svg | Natron custom ("deep-add", Lucide plus at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-add-layers.svg | Natron custom ("deep-add-layers", Lucide list-plus at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-adjust-bbox.svg | Natron custom ("deep-adjust-bbox", Lucide scan at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-blur.svg | Natron custom ("deep-blur", Lucide droplet at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-clamp.svg | Natron custom ("deep-clamp", Lucide chevrons-down-up at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-color-lookup.svg | Natron custom ("deep-color-lookup", Lucide spline at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-color-matrix.svg | Natron custom ("deep-color-matrix", Lucide grid-3x3 at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-constant.svg | Natron custom ("deep-constant", Lucide square at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-copy-bbox.svg | Natron custom ("deep-copy-bbox", Lucide copy at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-crop.svg | Natron custom ("deep-crop", Lucide crop at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-depth-blur.svg | Natron custom ("deep-depth-blur", Lucide focus at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-expression.svg | Natron custom ("deep-expression", Lucide code at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-from-image.svg | Natron custom ("deep-from-image", Lucide image-down at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-gamma.svg | Natron custom ("deep-gamma", Natron gamma at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-grade.svg | Natron custom ("deep-grade", Lucide sliders-horizontal at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-channel.svg | Natron custom ("deep-group-channel", Lucide menu at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-color.svg | Natron custom ("deep-group-color", Lucide palette at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-filter.svg | Natron custom ("deep-group-filter", Natron filter at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-matte.svg | Natron custom ("deep-group-matte", Lucide pipette at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-merge.svg | Natron custom ("deep-group-merge", Lucide layers-2 at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-transform.svg | Natron custom ("deep-group-transform", Lucide move at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-group-utility.svg | Natron custom ("deep-group-utility", Lucide wrench at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-hue-shift.svg | Natron custom ("deep-hue-shift", Lucide rainbow at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-id-matte.svg | Natron custom ("deep-id-matte", Lucide hash at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-info.svg | Natron custom ("deep-info", Lucide info at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-invert.svg | Natron custom ("deep-invert", Natron inverted at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-keymix.svg | Natron custom ("deep-keymix", Lucide columns-2 at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-merge.svg | Natron custom ("deep-merge", Lucide blend at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-multiply.svg | Natron custom ("deep-multiply", Lucide x at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-noise.svg | Natron custom ("deep-noise", Lucide waves-horizontal at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-normal-matte.svg | Natron custom ("deep-normal-matte", Lucide arrow-up-from-dot at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-position-matte.svg | Natron custom ("deep-position-matte", Lucide axis-3d at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-posterize.svg | Natron custom ("deep-posterize", Lucide chart-no-axes-column-increasing at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-read.svg | Natron custom ("deep-read", Lucide folder-open at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-recolor.svg | Natron custom ("deep-recolor", Lucide paint-bucket at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-reformat.svg | Natron custom ("deep-reformat", Lucide scaling at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-remove-layers.svg | Natron custom ("deep-remove-layers", Lucide list-x at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-sample.svg | Natron custom ("deep-sample", Lucide table at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-saturation.svg | Natron custom ("deep-saturation", Lucide droplets at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-shuffle.svg | Natron custom ("deep-shuffle", Lucide shuffle at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-slice.svg | Natron custom ("deep-slice", Lucide slice at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-thinner.svg | Natron custom ("deep-thinner", Lucide funnel at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-to-image.svg | Natron custom ("deep-to-image", Lucide image-up at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-transform.svg | Natron custom ("deep-transform", Lucide move-3d at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-world-position.svg | Natron custom ("deep-world-position", Lucide globe at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
+natron/deep-write.svg | Natron custom ("deep-write", Lucide save at 70% with the stacked-samples deep badge, Lucide-grid) | GPL-2.0-or-later
 natron/deep.svg | Natron custom ("Deep v3", D in a rounded square, Lucide-grid) | GPL-2.0-or-later
 natron/draw-shaded.svg | Natron custom ("draw-shaded", oblique cube with three faces filled at different opacities) | GPL-2.0-or-later
 natron/draw-unshaded.svg | Natron custom ("draw-unshaded", oblique cube silhouette filled flat) | GPL-2.0-or-later

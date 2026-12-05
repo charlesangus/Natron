@@ -198,6 +198,52 @@
         <file>Resources/Icons/natron/clipping.svg</file>
         <file>Resources/Icons/natron/clone-stamp.svg</file>
         <file>Resources/Icons/natron/cusp-point.svg</file>
+        <file>Resources/Icons/natron/deep-add.svg</file>
+        <file>Resources/Icons/natron/deep-add-layers.svg</file>
+        <file>Resources/Icons/natron/deep-adjust-bbox.svg</file>
+        <file>Resources/Icons/natron/deep-blur.svg</file>
+        <file>Resources/Icons/natron/deep-clamp.svg</file>
+        <file>Resources/Icons/natron/deep-color-lookup.svg</file>
+        <file>Resources/Icons/natron/deep-color-matrix.svg</file>
+        <file>Resources/Icons/natron/deep-constant.svg</file>
+        <file>Resources/Icons/natron/deep-copy-bbox.svg</file>
+        <file>Resources/Icons/natron/deep-crop.svg</file>
+        <file>Resources/Icons/natron/deep-depth-blur.svg</file>
+        <file>Resources/Icons/natron/deep-expression.svg</file>
+        <file>Resources/Icons/natron/deep-from-image.svg</file>
+        <file>Resources/Icons/natron/deep-gamma.svg</file>
+        <file>Resources/Icons/natron/deep-grade.svg</file>
+        <file>Resources/Icons/natron/deep-group-channel.svg</file>
+        <file>Resources/Icons/natron/deep-group-color.svg</file>
+        <file>Resources/Icons/natron/deep-group-filter.svg</file>
+        <file>Resources/Icons/natron/deep-group-matte.svg</file>
+        <file>Resources/Icons/natron/deep-group-merge.svg</file>
+        <file>Resources/Icons/natron/deep-group-transform.svg</file>
+        <file>Resources/Icons/natron/deep-group-utility.svg</file>
+        <file>Resources/Icons/natron/deep-hue-shift.svg</file>
+        <file>Resources/Icons/natron/deep-id-matte.svg</file>
+        <file>Resources/Icons/natron/deep-info.svg</file>
+        <file>Resources/Icons/natron/deep-invert.svg</file>
+        <file>Resources/Icons/natron/deep-keymix.svg</file>
+        <file>Resources/Icons/natron/deep-merge.svg</file>
+        <file>Resources/Icons/natron/deep-multiply.svg</file>
+        <file>Resources/Icons/natron/deep-noise.svg</file>
+        <file>Resources/Icons/natron/deep-normal-matte.svg</file>
+        <file>Resources/Icons/natron/deep-position-matte.svg</file>
+        <file>Resources/Icons/natron/deep-posterize.svg</file>
+        <file>Resources/Icons/natron/deep-read.svg</file>
+        <file>Resources/Icons/natron/deep-recolor.svg</file>
+        <file>Resources/Icons/natron/deep-reformat.svg</file>
+        <file>Resources/Icons/natron/deep-remove-layers.svg</file>
+        <file>Resources/Icons/natron/deep-sample.svg</file>
+        <file>Resources/Icons/natron/deep-saturation.svg</file>
+        <file>Resources/Icons/natron/deep-shuffle.svg</file>
+        <file>Resources/Icons/natron/deep-slice.svg</file>
+        <file>Resources/Icons/natron/deep-thinner.svg</file>
+        <file>Resources/Icons/natron/deep-to-image.svg</file>
+        <file>Resources/Icons/natron/deep-transform.svg</file>
+        <file>Resources/Icons/natron/deep-world-position.svg</file>
+        <file>Resources/Icons/natron/deep-write.svg</file>
         <file>Resources/Icons/natron/deep.svg</file>
         <file>Resources/Icons/natron/draw-shaded.svg</file>
         <file>Resources/Icons/natron/draw-unshaded.svg</file>

@@ -16,6 +16,12 @@ output frame range is the input's, shifted by the offset. With an animated offse
 output frame that shows that end of the input, `t` with `t - timeOffset(t)` at the end. Unconnected,
 the output is black.
 
+The input can be an image, a deep image, raw data or geometry (VDB volumes included); the output is the
+same kind and every control works the same on each. Reverse and clip use the input's frame range
+when it is bounded, as a GeoFileCache with a manual frame range is. A USD scene is refused:
+connecting one is refused, and a scene that reaches the input through other nodes puts TimeOffset
+in error.
+
 | Parameter | Default | Meaning |
 |---|---|---|
 | `roundingMode` | Whole Frames | Whole Frames rounds the source time down; Fractional keeps it |

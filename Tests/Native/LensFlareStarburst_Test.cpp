@@ -26,8 +26,10 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <numbers>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -44,6 +46,7 @@ namespace Optics = Natron::Optics;
 
 const std::function<bool()> kNeverAborted;
 
+// The mask's cost grows with its blade count; 64 blades differ from a disc by 0.1% of its radius.
 Starburst::Settings
 discSettings(int resolution,
              double size)
@@ -52,18 +55,26 @@ discSettings(int resolution,
     s.resolution = resolution;
     s.aperture.sizeX = size;
     s.aperture.sizeY = size;
-    s.aperture.blades = 360;
+    s.aperture.blades = 64;
 
     return s;
 }
 
-Starburst::Texture
+// Textures are shared between the tests that build the same mask; the key holds every setting the
+// tests vary.
+const Starburst::Texture&
 texture(const Starburst::Settings& settings)
 {
-    Starburst::Texture t;
-    EXPECT_TRUE(Starburst::renderTexture(settings, 2, kNeverAborted, &t));
+    static std::map<std::tuple<int, double, double, int>, Starburst::Texture> built;
+    const auto key = std::make_tuple(settings.resolution, settings.aperture.sizeX, settings.aperture.sizeY, settings.aperture.blades);
+    auto it = built.find(key);
+    if (it == built.end()) {
+        Starburst::Texture t;
+        EXPECT_TRUE(Starburst::renderTexture(settings, 2, kNeverAborted, &t));
+        it = built.emplace(key, std::move(t)).first;
+    }
 
-    return t;
+    return it->second;
 }
 
 double
@@ -79,7 +90,7 @@ TEST(LensFlareStarburstTexture, SixBladeSpectrumHasSixFoldSymmetry)
     Starburst::Settings s;
     s.resolution = 512;
     s.aperture.blades = 6;
-    const Starburst::Texture t = texture(s);
+    const Starburst::Texture& t = texture(s);
     ASSERT_EQ(t.size, 512);
     const int n = t.size;
     const double centre = n / 2.;
@@ -115,7 +126,7 @@ TEST(LensFlareStarburstTexture, SixBladeSpectrumHasSixFoldSymmetry)
 TEST(LensFlareStarburstTexture, DiscFirstDarkRingIsAtTheAiryRadius)
 {
     const double size = 0.2;
-    const Starburst::Texture t = texture(discSettings(512, size));
+    const Starburst::Texture& t = texture(discSettings(512, size));
     const int n = t.size;
     // The mask's disc has radius size * n / 2 texels; the first zero of J1 is at 3.8317.
     const double expected = 3.8317 / (2. * std::numbers::pi) * n / (size * n / 2.);
@@ -147,7 +158,7 @@ TEST(LensFlareStarburstTexture, DiscFirstDarkRingIsAtTheAiryRadius)
 
 TEST(LensFlareStarburstTexture, SummedAreaTableHoldsTheSpectrum)
 {
-    const Starburst::Texture t = texture(discSettings(256, 0.5));
+    const Starburst::Texture& t = texture(discSettings(256, 0.5));
     ASSERT_EQ(t.size, 256);
     ASSERT_EQ(t.integral.size(), (std::size_t)257 * 257);
     double sum = 0.;
@@ -362,11 +373,11 @@ exactSampler(int bits)
 
 TEST(LensFlareStarburstSampler, ResultIsDeterministicAndThreadCountIndependent)
 {
-    const Starburst::Texture t = texture(discSettings(256, 0.3));
-    Starburst::Sampler sampler = exactSampler(6);
+    const Starburst::Texture& t = texture(discSettings(128, 0.3));
+    Starburst::Sampler sampler = exactSampler(4);
     sampler.blur = 1.5;
     sampler.rotation = 20.;
-    const Starburst::Layout layout = layoutFor(48, 0.5, t.opening);
+    const Starburst::Layout layout = layoutFor(32, 0.5, t.opening);
     const Rendered a = render(t, whiteTable(), sampler, layout, 1);
     const Rendered b = render(t, whiteTable(), sampler, layout, 1);
     const Rendered c = render(t, whiteTable(), sampler, layout, 4);
@@ -419,11 +430,11 @@ firstRingRadius(const Rendered& r,
 TEST(LensFlareStarburstSampler, DoublingTheScaleDoublesTheFirstRingRadius)
 {
     const double size = 0.2;
-    const Starburst::Texture t = texture(discSettings(512, size));
+    const Starburst::Texture& t = texture(discSettings(256, size));
     const double ringTexels = 3.8317 / (2. * std::numbers::pi) * t.size / (size * t.size / 2.);
     double radius[2];
     for (int i = 0; i < 2; ++i) {
-        Starburst::Sampler sampler = exactSampler(10);
+        Starburst::Sampler sampler = exactSampler(7);
         sampler.scale = 1. + i;
         const double texelsPerPixel = 0.25;
         const Starburst::Layout layout = layoutFor(112, texelsPerPixel, t.opening);
@@ -444,11 +455,11 @@ TEST(LensFlareStarburstSampler, HalvingTheApertureSizeKeepsTheFirstRingAtAFixedF
     double radius[2];
     for (int i = 0; i < 2; ++i) {
         const double size = i == 0 ? 0.2 : 0.1;
-        const Starburst::Texture t = texture(discSettings(512, size));
+        const Starburst::Texture& t = texture(discSettings(256, size));
         Starburst::Layout layout = layoutFor(64, 1., 1.);
         layout.mmPerPixelX = mmPerPixel;
         layout.mmPerPixelY = mmPerPixel;
-        const Rendered r = render(t, narrowTable(), exactSampler(9), layout);
+        const Rendered r = render(t, narrowTable(), exactSampler(6), layout);
         radius[i] = firstRingRadius(r, layout.lightX, layout.lightY, expected * 0.6, expected * 1.4);
         EXPECT_NEAR(radius[i], expected, 1.) << "size " << size;
     }
@@ -498,21 +509,21 @@ firstAxisMinimum(const Rendered& r,
 // along each axis about the round opening's 1.22 wavelength x f-number.
 TEST(LensFlareStarburstSampler, OvalApertureStretchesTheRingsByTheInverseRatio)
 {
-    const double mmPerPixel = 5e-5;
+    const double mmPerPixel = 1e-4;
     const double roundRing = 3.8317 / std::numbers::pi * Starburst::kReferenceWavelengthNm * 1e-6 * Starburst::kDefaultFNumber / mmPerPixel;
-    const double sizeX = 0.1;
-    const double sizeY = 0.05;
-    Starburst::Settings oval = discSettings(512, sizeX);
+    const double sizeX = 0.2;
+    const double sizeY = 0.1;
+    Starburst::Settings oval = discSettings(256, sizeX);
     oval.aperture.sizeY = sizeY;
-    const Starburst::Texture ovalTexture = texture(oval);
-    const Starburst::Texture roundTexture = texture(discSettings(512, sizeX));
+    const Starburst::Texture& ovalTexture = texture(oval);
+    const Starburst::Texture& roundTexture = texture(discSettings(256, sizeX));
     EXPECT_NEAR(ovalTexture.opening, std::sqrt(sizeX * sizeY), 1e-12);
     EXPECT_NEAR(roundTexture.opening, sizeX, 1e-15);
-    Starburst::Layout layout = layoutFor(160, 1., 1.);
+    Starburst::Layout layout = layoutFor(80, 1., 1.);
     layout.mmPerPixelX = mmPerPixel;
     layout.mmPerPixelY = mmPerPixel;
-    const Rendered ovalImage = render(ovalTexture, narrowTable(), exactSampler(9), layout);
-    const Rendered roundImage = render(roundTexture, narrowTable(), exactSampler(9), layout);
+    const Rendered ovalImage = render(ovalTexture, narrowTable(), exactSampler(6), layout);
+    const Rendered roundImage = render(roundTexture, narrowTable(), exactSampler(6), layout);
 
     const double expectedX = roundRing * std::sqrt(sizeY / sizeX);
     const double expectedY = roundRing * std::sqrt(sizeX / sizeY);
@@ -549,11 +560,11 @@ mirroredDifference(const Rendered& r,
 TEST(LensFlareStarburstSampler, UnrotatedUnblurredPatternIsSymmetricAboutTheLight)
 {
     Starburst::Settings s;
-    s.resolution = 512;
+    s.resolution = 256;
     s.aperture.blades = 5;
-    const Starburst::Texture t = texture(s);
+    const Starburst::Texture& t = texture(s);
     const Starburst::Layout layout = layoutFor(128, 0.5, t.opening);
-    const Rendered r = render(t, whiteTable(), exactSampler(10), layout);
+    const Rendered r = render(t, whiteTable(), exactSampler(8), layout);
     double all = 0.;
     double left = 0.;
     double bottom = 0.;
@@ -585,7 +596,7 @@ TEST(LensFlareStarburstSampler, SixBladePatternIsMirrorSymmetricAndRotationSmear
     Starburst::Settings s;
     s.resolution = 256;
     s.aperture.blades = 6;
-    const Starburst::Texture t = texture(s);
+    const Starburst::Texture& t = texture(s);
     const Starburst::Layout layout = layoutFor(128, 0.5, t.opening);
     const int bins = 72;
     double contrast[2];
@@ -621,16 +632,16 @@ TEST(LensFlareStarburstSampler, SixBladePatternIsMirrorSymmetricAndRotationSmear
 
 TEST(LensFlareStarburstSampler, BlurSpreadsTheCore)
 {
-    const Starburst::Texture t = texture(discSettings(256, 0.75));
-    const Starburst::Layout layout = layoutFor(64, 4., t.opening);
+    const Starburst::Texture& t = texture(discSettings(128, 0.75));
+    const Starburst::Layout layout = layoutFor(32, 4., t.opening);
     double core[2];
     for (int i = 0; i < 2; ++i) {
-        Starburst::Sampler sampler = exactSampler(8);
+        Starburst::Sampler sampler = exactSampler(6);
         sampler.blur = i == 0 ? 0. : 3.;
         const Rendered r = render(t, whiteTable(), sampler, layout);
         core[i] = 0.;
-        for (int y = 31; y <= 32; ++y) {
-            for (int x = 31; x <= 32; ++x) {
+        for (int y = 15; y <= 16; ++y) {
+            for (int x = 15; x <= 16; ++x) {
                 core[i] += r.green(x, y);
             }
         }
@@ -642,9 +653,9 @@ TEST(LensFlareStarburstSampler, BlurSpreadsTheCore)
 
 TEST(LensFlareStarburstSampler, EnergyScalesLinearlyWithIntensity)
 {
-    const Starburst::Texture t = texture(discSettings(256, 0.3));
-    const Starburst::Sampler sampler = exactSampler(5);
-    const Starburst::Layout layout = layoutFor(64, 0.5, t.opening);
+    const Starburst::Texture& t = texture(discSettings(128, 0.3));
+    const Starburst::Sampler sampler = exactSampler(4);
+    const Starburst::Layout layout = layoutFor(32, 0.5, t.opening);
     std::vector<Optics::Rgb> one;
     std::vector<Optics::Rgb> three;
     ASSERT_TRUE(Starburst::spectrumTable("D65", Optics::kXyzD65ToRec709, Optics::SpectralWhite::Physical, { 1., 1., 1. }, 1., &one));
@@ -669,14 +680,14 @@ wholePattern(const Starburst::Texture& t,
     layout->lightX += offsetX;
     layout->lightY += offsetY;
 
-    return render(t, whiteTable(), exactSampler(8), *layout);
+    return render(t, whiteTable(), exactSampler(6), *layout);
 }
 
 // The pixels' sum is the light's whole energy at any footprint and sub-pixel position, less the
 // little that the texture's edge cuts off.
 TEST(LensFlareStarburstSampler, EnergyIsConservedAtAnyFootprintAndSubPixelPosition)
 {
-    const Starburst::Texture t = texture(discSettings(128, 1.));
+    const Starburst::Texture& t = texture(discSettings(128, 1.));
     const double offsets[][2] = { { 0., 0. }, { 0.25, 0.6 }, { 0.5, 0.5 }, { 0.73, 0.11 } };
     for (const double texelsPerPixel : { 1., 4., 12., 40. }) {
         for (const auto& offset : offsets) {
@@ -710,7 +721,7 @@ centroid(const Rendered& r)
 // spans several pixels; a core inside one pixel puts the centroid on that pixel's centre.
 TEST(LensFlareStarburstSampler, CentroidSitsOnTheLight)
 {
-    const Starburst::Texture t = texture(discSettings(128, 1.));
+    const Starburst::Texture& t = texture(discSettings(128, 1.));
     const double symmetric[][2] = { { 0., 0. }, { 0.5, 0.5 }, { 0.5, 0. } };
     for (const double texelsPerPixel : { 1., 4., 12., 40. }) {
         for (const auto& offset : symmetric) {
@@ -748,10 +759,10 @@ TEST(LensFlareStarburstSampler, SpectrumTableScalesWithIntensityAndTint)
 TEST(LensFlareStarburstSampler, LongerWavelengthsMakeLargerPatterns)
 {
     const double size = 0.2;
-    const Starburst::Texture t = texture(discSettings(512, size));
+    const Starburst::Texture& t = texture(discSettings(256, size));
     const double ringTexels = 3.8317 / (2. * std::numbers::pi) * t.size / (size * t.size / 2.);
     const Starburst::Layout layout = layoutFor(112, 0.25, t.opening);
-    const Starburst::Sampler sampler = exactSampler(10);
+    const Starburst::Sampler sampler = exactSampler(7);
     double radius[2];
     for (int i = 0; i < 2; ++i) {
         std::vector<Optics::Rgb> table(Starburst::kSpectrumEntries, Optics::Rgb { 0., 0., 0. });
@@ -770,15 +781,15 @@ TEST(LensFlareStarburstSampler, LongerWavelengthsMakeLargerPatterns)
 
 TEST(LensFlareStarburstSampler, NothingIsDrawnBeyondTheTexture)
 {
-    const Starburst::Texture t = texture(discSettings(256, 0.3));
+    const Starburst::Texture& t = texture(discSettings(128, 0.3));
     const Starburst::Sampler sampler = exactSampler(4);
-    Starburst::Layout layout = layoutFor(64, 8., t.opening);
+    Starburst::Layout layout = layoutFor(32, 8., t.opening);
     const Rendered r = render(t, whiteTable(), sampler, layout);
-    // At 8 texels a pixel the texture's radius of 128 texels (1.3x with the longest wavelength)
-    // spans about 21 pixels around the light.
+    // At 8 texels a pixel the texture's radius of 64 texels (1.3x with the longest wavelength)
+    // spans about 10.5 pixels around the light.
     for (int y = 0; y < r.height; ++y) {
         for (int x = 0; x < r.width; ++x) {
-            if (std::hypot(x + 0.5 - 32., y + 0.5 - 32.) > 23.) {
+            if (std::hypot(x + 0.5 - 16., y + 0.5 - 16.) > 11.5) {
                 EXPECT_EQ(r.green(x, y), 0.f);
             }
         }

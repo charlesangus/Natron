@@ -12,15 +12,16 @@ PopKill sets the point attribute `dead` (int) to 1, adding it when it is absent.
 
 ## Controls
 
-**Mode** chooses what selects the particles to kill. It is a choice rather than a set of tests
+**Mode** chooses what selects the particles to kill. It starts on Group with a blank pattern, so a
+new PopKill kills nothing. It is a choice rather than a set of tests
 that combine: to kill by two tests, chain two PopKill nodes. Each node's Invert then reads the same
 way whatever its mode.
 
 - **Group** kills the points a group pattern selects.
   - **Group** is a pattern over the points: point numbers and ranges (`0-10`, `0-20:2`), group
     names or globs, `*` for everything, `@attribute` comparisons (`@P.x<0`), and the prefixes `!`
-    (everything the term does not select) and `^` (remove the term's points). Blank means every
-    point.
+    (everything the term does not select) and `^` (remove the term's points). Blank kills nothing, so a
+    new PopKill does nothing until it is given a pattern; `*` kills every point.
 - **Region** kills the points inside a shape.
   - **Shape** is a Box or a Sphere.
   - **Center** is the middle of the shape.
@@ -34,7 +35,8 @@ way whatever its mode.
   - **Operator** is one of `<`, `<=`, `>`, `>=`, `==` and `!=`.
   - **Value** is the number the attribute is compared with.
 
-  The defaults, `age >= 1`, kill every particle one second old or more. To kill particles at the
+  The comparison starts at `age >= 1`, which kills every particle one second old or more once
+  the Attribute mode is chosen. To kill particles at the
   end of their life, give them a `life` attribute: the solver does that itself.
 
 **Invert** kills the points the mode does not select, keeping the ones it does: a box with Invert

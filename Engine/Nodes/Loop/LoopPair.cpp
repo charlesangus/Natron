@@ -49,7 +49,7 @@ constexpr LoopPairKind kLoopPairKinds[] = {
     LoopPairKind { "GeoForEach", PLUGINID_NATRON_GEOFOREACHBEGIN, PLUGINID_NATRON_GEOFOREACHEND },
     LoopPairKind { "GeoSolver", PLUGINID_NATRON_GEOSOLVERBEGIN, PLUGINID_NATRON_GEOSOLVEREND },
     LoopPairKind { "Loop", PLUGINID_NATRON_LOOPBEGIN, PLUGINID_NATRON_LOOPEND },
-    LoopPairKind { "ParticleSolver", PLUGINID_NATRON_PARTICLESOLVERBEGIN, PLUGINID_NATRON_PARTICLESOLVEREND, "Particles" },
+    LoopPairKind { "ParticleSolver", PLUGINID_NATRON_PARTICLESOLVERBEGIN, PLUGINID_NATRON_PARTICLESOLVEREND, PLUGIN_GROUP_3D "/Particles" },
 };
 
 // The node graph's gap between a node and the one stacked under it.

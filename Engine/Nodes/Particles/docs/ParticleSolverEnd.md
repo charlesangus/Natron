@@ -24,11 +24,12 @@ All are point attributes.
 - `mass` (float): divides force. A particle without it has a mass of 1, and one with a mass of
   0 or less is not moved by force.
 - `age` (float): seconds since birth. Added at zero when absent.
-- `life` (float): seconds the particle lives. Without it, particles never die of age.
+- `life` (float): seconds the particle lives. Without it, or at +infinity, a particle never dies
+  of age.
 - `dead` (int): set to 1 to remove the particle at the end of the substep.
 - `id` (int): numbers the particles. When absent it is added, numbering them in point order.
   Removing a particle never gives its id to another.
-- `pscale` (float): the particle's size, carried along.
+- `pscale`: the particle's size, carried along.
 
 ## Controls
 
@@ -39,7 +40,7 @@ All are point attributes.
   - **Euler**: `P += v * dt`, then `v += a * dt`.
   - **Symplectic Euler**, the default: `v += a * dt`, then `P += v * dt`. As cheap as Euler,
     and orbits and springs stay stable.
-  - **Verlet**: `P += v * dt + a * dt * dt / 2`, then `v += a * dt`. Exact under a constant
+  - **Constant Acceleration**: `P += v * dt + a * dt * dt / 2`, then `v += a * dt`. Exact under a constant
     force.
 
 The result does not depend on the number of threads.
@@ -53,4 +54,5 @@ To drop the points of a grid under gravity:
 3. A GeoWrangle over Points adds gravity: `v@force += {0, -9.8, 0};`
 4. A ParticleSolverEnd closes the solver.
 
-At frame 25 at 24 frames per second, the points have fallen about 5 units: 4.9 exactly with Verlet.
+At frame 25 at 24 frames per second, the points have fallen about 5 units: 4.9 exactly with Constant
+Acceleration.

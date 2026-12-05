@@ -155,6 +155,10 @@ PopKill::kill(GeoDetailBuilder& builder,
     if (killed) {
         *killed = 0;
     }
+    // A blank group pattern is no test at all, so a node left at its defaults kills nothing.
+    if ((params.mode == ePopKillModeGroup) && (params.group.find_first_not_of(" \t") == std::string::npos)) {
+        return true;
+    }
     const GeoDetail& detail = builder.detail();
     GeoElementMask selected(detail.elementOffsetSize(eGeoAttribClassPoint), 0);
     if (!selectPoints(detail, params, &selected, error)) {
@@ -232,7 +236,7 @@ PopKill::initializeKnobs()
                                        tr("Kills the points whose attribute compares true against a value, such as age >= 2.").toStdString()));
         mode->populateChoices(options);
     }
-    mode->setDefaultValue((int)ePopKillModeAttribute);
+    mode->setDefaultValue((int)ePopKillModeGroup);
     mode->setAnimationEnabled(false);
     page->addKnob(mode);
     _mode = mode;
@@ -241,7 +245,7 @@ PopKill::initializeKnobs()
     group->setName(kPopKillParamGroup);
     group->setHintToolTip(tr("The points to kill: point numbers and ranges (0-10, 0-20:2), group names or globs, * for "
                              "everything, @attribute comparisons (@P.x<0), and the prefixes ! (everything the term does "
-                             "not select) and ^ (remove the term's points). Blank means every point.")
+                             "not select) and ^ (remove the term's points). Blank kills nothing; use * to kill every point.")
                               .toStdString());
     group->setAnimationEnabled(false);
     page->addKnob(group);

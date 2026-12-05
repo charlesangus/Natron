@@ -28,6 +28,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -84,7 +85,6 @@ checkTypes(const GeoDetailBuilder& builder)
     checkType(findPointAttribute(builder, kGeoParticleAttrMass), eGeoStorageFloat32, 1, "a float");
     checkType(findPointAttribute(builder, kGeoParticleAttrAge), eGeoStorageFloat32, 1, "a float");
     checkType(findPointAttribute(builder, kGeoParticleAttrLife), eGeoStorageFloat32, 1, "a float");
-    checkType(findPointAttribute(builder, kGeoParticleAttrPscale), eGeoStorageFloat32, 1, "a float");
     checkType(findPointAttribute(builder, kGeoParticleAttrDead), eGeoStorageInt32, 1, "an int");
     checkType(findPointAttribute(builder, kGeoParticleAttrId), eGeoStorageInt32, 1, "an int");
 }
@@ -189,7 +189,7 @@ integrateAs(GeoDetailBuilder& builder,
                     pointP[c] += (T)(pointV[c] * dt);
                     pointV[c] += a * dt;
                     break;
-                case eGeoParticleIntegratorVerlet:
+                case eGeoParticleIntegratorConstantAcceleration:
                     pointP[c] += (T)(pointV[c] * dt + a * halfDtSquared);
                     pointV[c] += a * dt;
                     break;
@@ -282,7 +282,8 @@ markDead(GeoDetailBuilder& builder)
         const GeoPageView<float> lives = readPage<float>(*life, page);
         GeoIndex count = 0;
         forEachLiveInPage(map, page, [&](std::size_t i, GeoIndex) {
-            if ((deads[i] == 0) && (*ages.tuple(i) > *lives.tuple(i))) {
+            const float pointLife = *lives.tuple(i);
+            if ((deads[i] == 0) && (pointLife != std::numeric_limits<float>::infinity()) && (*ages.tuple(i) > pointLife)) {
                 deads[i] = 1;
                 ++count;
             }

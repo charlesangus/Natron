@@ -51,10 +51,11 @@
 #define kPopSourceParamInheritVelocity "inheritVelocity"
 #define kPopSourceParamInheritAttributes "inheritAttributes"
 
-// Detail attribute of the particles: the id the next particle born takes, so no id is reused.
-#define kPopSourceDetailNextId "nextid"
-// Prefix of the detail attribute of the particles holding an emitter's fractional birth count.
-#define kPopSourceDetailCarryPrefix "birthcarry_"
+// Internal detail attributes of the particles, which the "__" prefix keeps out of USD exports.
+// The id the next particle born takes, so no id is reused.
+#define kPopSourceDetailNextId "__nextid"
+// Prefix of the one holding an emitter's fractional birth count.
+#define kPopSourceDetailCarryPrefix "__birthcarry_"
 
 NATRON_NAMESPACE_ENTER
 
@@ -108,8 +109,10 @@ struct PopSourceResult {
  * impulseCount on substep 0. Each new particle gets a unique id from the detail attribute
  * kPopSourceDetailNextId (or one past the largest id), age 0, life with its variance, v from
  * the initial velocity, its variance and the source's v times inheritVelocity, and the source
- * attributes inheritAttributes names, interpolated where it is born. Random numbers depend
- * only on (seed, frame, substep, emitter) and the particle's place among those born.
+ * attributes inheritAttributes names, interpolated where it is born; mass and pscale as float.
+ * Random numbers depend only on (seed, frame, substep, emitter) and the particle's place among
+ * those born. The particles already there get neutral values in every attribute this adds:
+ * life +infinity, mass 1 and zero otherwise.
  *
  * Fails with *errorMessage set for a bad group, a density attribute the source lacks or that
  * is not numeric, or a particle attribute of the wrong type.
@@ -122,8 +125,9 @@ bool popSourceBirth(GeoDetailBuilder& particles,
                     std::string* errorMessage);
 
 /**
- * @brief The source at fraction t from a to b: a with its positions moved towards b's when both
- * have the same points, otherwise the nearer of the two.
+ * @brief The source at fraction t from a to b: the nearer of the two, with its positions and its
+ * float point attributes other than normals and quaternions interpolated from a's to b's when
+ * both have the same points.
  **/
 GeoDetailConstPtr popSourceInterpolate(const GeoDetailConstPtr& a,
                                        const GeoDetailConstPtr& b,

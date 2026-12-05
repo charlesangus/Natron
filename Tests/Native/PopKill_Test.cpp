@@ -371,13 +371,25 @@ TEST_F(PopKillTest, AnAgeComparisonKillsThePointsItIsTrueFor)
     EXPECT_EQ(all, killed(others));
 }
 
-TEST_F(PopKillTest, TheDefaultComparisonIsAgeAtLeastOne)
+TEST_F(PopKillTest, TheInitialComparisonIsAgeAtLeastOne)
 {
     NodePtr node = kill(points(), ePopKillModeAttribute);
     ASSERT_TRUE(node != NULL);
 
     // The points are aged 0 to 7.
     EXPECT_EQ(range(1, 7), killed(node));
+}
+
+TEST_F(PopKillTest, ADefaultPopKillKillsNothing)
+{
+    NodePtr node = add(PLUGINID_NATRON_POPKILL);
+    ASSERT_TRUE(node != NULL);
+    connectNodes(points(), node, 0, true);
+
+    EXPECT_TRUE(killed(node).empty());
+
+    setBool(node, kPopKillParamInvert, true);
+    EXPECT_TRUE(killed(node).empty());
 }
 
 TEST_F(PopKillTest, AVectorComponentCanBeCompared)

@@ -78,7 +78,7 @@ ParticleSolverEnd::initializeSolverKnobs(const KnobPagePtr& page)
                                        tr("Moves v by force / mass, then P by the new v. As cheap as Euler, and keeps "
                                           "orbits and springs stable.")
                                            .toStdString()));
-        options.push_back(ChoiceOption("verlet", tr("Verlet").toStdString(),
+        options.push_back(ChoiceOption("constantAcceleration", tr("Constant Acceleration").toStdString(),
                                        tr("Moves P by v and half the substep's change of velocity, then v by force / "
                                           "mass. Exact under a constant force such as gravity.")
                                            .toStdString()));

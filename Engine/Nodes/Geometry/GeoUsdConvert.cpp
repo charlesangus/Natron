@@ -1823,6 +1823,10 @@ GeoUsdConvert::planProperties(Partition& p)
             if ((cls == eGeoAttribClassPoint && name == "path") || (cls == eGeoAttribClassDetail && name == kGeoUsdWorldSpaceAttr) || ((cls == eGeoAttribClassPoint || cls == eGeoAttribClassPrimitive) && name == kGeoUsdSourceAttr) || (cls == eGeoAttribClassPrimitive && name == kGeoUsdFieldAttr)) {
                 continue;
             }
+            // Detail attributes named with a leading double underscore are solver bookkeeping, not scene data.
+            if (cls == eGeoAttribClassDetail && name.compare(0, 2, "__") == 0) {
+                continue;
+            }
             if (a.isArray()) {
                 _warnings.push_back("The array attribute " + name + " is not exported");
                 continue;
@@ -2697,8 +2701,22 @@ GeoUsdConvert::buildValues(const Partition& p,
     if (p.kind == eGeoUsdPrimPoints || isCurveKind(p.kind)) {
         // The extent includes each point's own half width, exactly as USD computes it.
         const auto widthsIt = values.find(p.path.AppendProperty(UsdGeomTokens->widths));
-        if (!points.empty() && widthsIt != values.end() && widthsIt->second.IsHolding<VtFloatArray>()) {
-            VtFloatArray widths = widthsIt->second.UncheckedGet<VtFloatArray>();
+        VtFloatArray widths;
+        bool haveWidths = false;
+        if (widthsIt != values.end() && widthsIt->second.IsHolding<VtFloatArray>()) {
+            widths = widthsIt->second.UncheckedGet<VtFloatArray>();
+            haveWidths = true;
+        } else {
+            // Without a widths attribute the static default width is what gets written.
+            for (const PropertyPlan& plan : p.properties) {
+                if (plan.name == UsdGeomTokens->widths && plan.source == eGeoUsdSourceStatic && plan.staticDefault.IsHolding<VtFloatArray>()) {
+                    widths = plan.staticDefault.UncheckedGet<VtFloatArray>();
+                    haveWidths = true;
+                    break;
+                }
+            }
+        }
+        if (!points.empty() && haveWidths) {
             if (widths.size() == 1 && points.size() > 1) {
                 widths = VtFloatArray(points.size(), widths[0]);
             }

@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <limits>
 #include <map>
 #include <memory>
 #include <span>
@@ -425,6 +426,13 @@ isParticleOwnedName(const std::string& name)
     return false;
 }
 
+// The particle attributes the solver reads as a float, which an inherited one is converted to.
+bool
+isFloatScalarParticleName(const std::string& name)
+{
+    return (name == kGeoParticleAttrMass) || (name == kGeoParticleAttrPscale);
+}
+
 GeoAttributeDesc
 scalarDesc(const char* name,
            GeoStorageEnum storage)
@@ -434,6 +442,16 @@ scalarDesc(const char* name,
     desc.storage = storage;
 
     return desc;
+}
+
+void
+fillAll(GeoDetailBuilder& particles,
+        const char* name,
+        float value)
+{
+    if (GeoAttribute* a = particles.attributeForWriting(eGeoAttribClassPoint, name)) {
+        a->fill<float>(0, a->size(), std::span<const float>(&value, 1));
+    }
 }
 
 GeoAttribute&
@@ -488,8 +506,10 @@ popSourceBirth(GeoDetailBuilder& particles,
 
         return false;
     }
+    // The particles already in the stream were never given a life: they must not die of age now.
     if (!particles.detail().findAttribute(eGeoAttribClassPoint, kGeoParticleAttrLife)) {
         particles.addAttribute(eGeoAttribClassPoint, scalarDesc(kGeoParticleAttrLife, eGeoStorageFloat32));
+        fillAll(particles, kGeoParticleAttrLife, std::numeric_limits<float>::infinity());
     }
 
     // The fraction of a particle left over is carried to the next substep, so that the count
@@ -549,6 +569,9 @@ popSourceBirth(GeoDetailBuilder& particles,
                 if (isParticleOwnedName(a.name()) || byName.count(a.name()) || !geoNameMatchesPattern(params.inheritAttributes, a.name())) {
                     continue;
                 }
+                if (isFloatScalarParticleName(a.name()) && !geoIsNumeric(a)) {
+                    continue;
+                }
                 SourceAttribute s;
                 s.attribute = &a;
                 s.cls = cls;
@@ -556,7 +579,13 @@ popSourceBirth(GeoDetailBuilder& particles,
             }
         }
         for (const auto& [name, attribute] : byName) {
-            if (!particles.detail().findAttribute(eGeoAttribClassPoint, name)) {
+            const bool created = !particles.detail().findAttribute(eGeoAttribClassPoint, name);
+            if (isFloatScalarParticleName(name)) {
+                geoConformAttribute(particles, eGeoAttribClassPoint, scalarDesc(name.c_str(), eGeoStorageFloat32));
+                if (created && (name == kGeoParticleAttrMass)) {
+                    fillAll(particles, kGeoParticleAttrMass, 1.f);
+                }
+            } else if (created) {
                 particles.addAttribute(eGeoAttribClassPoint, attribute.attribute->desc());
             }
             inherited.push_back(std::make_pair(attribute, name));
@@ -669,6 +698,7 @@ popSourceInterpolate(const GeoDetailConstPtr& a,
         return b;
     }
     const GeoDetailConstPtr nearer = (t < 0.5) ? a : b;
+    const GeoDetailConstPtr other = (t < 0.5) ? b : a;
     if ((a->pointCount() != b->pointCount()) || (a->elementOffsetSize(eGeoAttribClassPoint) != b->elementOffsetSize(eGeoAttribClassPoint))) {
         return nearer;
     }
@@ -680,13 +710,49 @@ popSourceInterpolate(const GeoDetailConstPtr& a,
     if (!samePoints) {
         return nearer;
     }
-    GeoDetailBuilder builder(*a);
-    a->pointMap().forEachLive([&](GeoIndex,
-                                  GeoOffset point) {
-        const std::array<double, 3> pa = a->pointPosition(point);
-        const std::array<double, 3> pb = b->pointPosition(point);
-        builder.setPointPosition(point, pa[0] + t * (pb[0] - pa[0]), pa[1] + t * (pb[1] - pa[1]), pa[2] + t * (pb[2] - pa[2]));
+    // Linear blends would denormalize normals and quaternions: those stay the nearer frame's.
+    std::vector<std::pair<std::string, const GeoAttribute*>> blended;
+    for (std::size_t i = 0; i < nearer->attributeCount(eGeoAttribClassPoint); ++i) {
+        const GeoAttribute& n = nearer->attribute(eGeoAttribClassPoint, i);
+        const GeoStorageEnum storage = n.storage();
+        const GeoTypeInfoEnum info = n.typeInfo();
+        if ((n.name() == GeoDetail::kPositionName) || n.isArray() || ((storage != eGeoStorageFloat32) && (storage != eGeoStorageFloat64)) || (info == eGeoTypeInfoNormal) || (info == eGeoTypeInfoQuaternion)) {
+            continue;
+        }
+        const GeoAttribute* o = other->findAttribute(eGeoAttribClassPoint, n.name());
+        if (o && (o->desc() == n.desc())) {
+            blended.push_back(std::make_pair(std::string(n.name()), o));
+        }
+    }
+
+    // The fraction from the nearer frame towards the other.
+    const double s = (t < 0.5) ? t : 1. - t;
+    GeoDetailBuilder builder(*nearer);
+    nearer->pointMap().forEachLive([&](GeoIndex,
+                                       GeoOffset point) {
+        const std::array<double, 3> pn = nearer->pointPosition(point);
+        const std::array<double, 3> po = other->pointPosition(point);
+        builder.setPointPosition(point, pn[0] + s * (po[0] - pn[0]), pn[1] + s * (po[1] - pn[1]), pn[2] + s * (po[2] - pn[2]));
     });
+    for (const auto& [name, o] : blended) {
+        GeoAttribute* out = builder.attributeForWriting(eGeoAttribClassPoint, name);
+        const GeoAttribute* n = nearer->findAttribute(eGeoAttribClassPoint, name);
+        if (!out || !n) {
+            continue;
+        }
+        const std::size_t tuple = (std::size_t)n->tupleSize();
+        nearer->pointMap().forEachLive([&](GeoIndex,
+                                           GeoOffset point) {
+            double vn[GeoAttribute::kMaxTupleSize];
+            double vo[GeoAttribute::kMaxTupleSize];
+            geoReadNumeric(*n, (std::size_t)point, std::span<double>(vn, tuple));
+            geoReadNumeric(*o, (std::size_t)point, std::span<double>(vo, tuple));
+            for (std::size_t c = 0; c < tuple; ++c) {
+                vn[c] += s * (vo[c] - vn[c]);
+            }
+            geoWriteNumeric(*out, (std::size_t)point, std::span<const double>(vn, tuple));
+        });
+    }
 
     return std::make_shared<const GeoDetail>(builder.finish());
 }
@@ -946,8 +1012,8 @@ PopSource::getExtraContextReads() const
 void
 PopSource::appendNodeContentHash(ContentHasher& h) const
 {
-    // The script name tells emitters apart and names the detail attribute of the birth carry.
-    h.appendString(getScriptName_mt_safe());
+    // The full name tells emitters apart and names the detail attribute of the birth carry.
+    h.appendString(getFullyQualifiedName());
 }
 
 void
@@ -1001,7 +1067,7 @@ PopSource::renderGeometry(const GeoRenderActionArgs& args,
     }
     const double fps = getApp() ? getApp()->getProjectFrameRate() : 0.;
     step.seconds = (fps > 0.) ? frames / fps : 0.;
-    const std::string name = getScriptName_mt_safe();
+    const std::string name = getFullyQualifiedName();
     // FNV-1a: stable across runs and standard libraries, unlike std::hash.
     std::uint64_t emitter = 0xcbf29ce484222325ull;
     for (unsigned char c : name) {

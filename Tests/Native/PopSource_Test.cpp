@@ -61,6 +61,7 @@
 #include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/Nodes/Particles/PopSource.h"
 #include "Engine/ParallelRenderArgs.h"
+#include "Engine/Project.h"
 #include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 
@@ -87,9 +88,10 @@ ids(const GeoDetail& detail)
 }
 
 // A strip of quads in the XY plane from (0, 0) to (1, 1), cells wide, carrying a point
-// attribute density = x^3.
+// attribute density = f(x).
 GeoDetail
-rampStrip(int cells)
+densityStrip(int cells,
+             double (*f)(double))
 {
     GeoDetailBuilder b;
     const GeoOffset first = b.appendPoints((GeoIndex)(2 * (cells + 1)));
@@ -101,7 +103,7 @@ rampStrip(int cells)
         for (int j = 0; j < 2; ++j) {
             const GeoOffset p = first + 2 * i + j;
             b.setPointPosition(p, x, (double)j, 0.);
-            density.set<float>((std::size_t)p, (float)(x * x * x));
+            density.set<float>((std::size_t)p, (float)f(x));
         }
     }
     std::vector<std::int32_t> counts;
@@ -115,6 +117,65 @@ rampStrip(int cells)
 
     return b.finish();
 }
+
+double
+cubed(double x)
+{
+    return x * x * x;
+}
+
+GeoDetail
+rampStrip(int cells)
+{
+    return densityStrip(cells, cubed);
+}
+
+// One point at (x, 0, 0) with a float attribute temp and an int attribute tag.
+GeoDetailConstPtr
+taggedPoint(double x,
+            float temp,
+            std::int32_t tag)
+{
+    GeoDetailBuilder b;
+    const GeoOffset p = b.appendPoints(1);
+    b.setPointPosition(p, x, 0., 0.);
+    GeoAttributeDesc tempDesc { "temp", eGeoStorageFloat32, 1, eGeoTypeInfoNone, false };
+    b.addAttribute(eGeoAttribClassPoint, tempDesc).set<float>((std::size_t)p, temp);
+    GeoAttributeDesc tagDesc { "tag", eGeoStorageInt32, 1, eGeoTypeInfoNone, false };
+    b.addAttribute(eGeoAttribClassPoint, tagDesc).set<std::int32_t>((std::size_t)p, tag);
+
+    return std::make_shared<const GeoDetail>(b.finish());
+}
+
+// Sets the project frame rate for a scope and puts it back after.
+class FrameRateScope {
+public:
+    FrameRateScope(const AppInstancePtr& app,
+                   double fps)
+        : _knob(std::dynamic_pointer_cast<KnobDouble>(app->getProject()->getKnobByName("frameRate")))
+    {
+        if (_knob) {
+            _before = _knob->getValue();
+            _knob->setValue(fps);
+        }
+    }
+
+    ~FrameRateScope()
+    {
+        if (_knob) {
+            _knob->setValue(_before);
+        }
+    }
+
+    bool valid() const
+    {
+        return bool(_knob);
+    }
+
+private:
+    KnobDoublePtr _knob;
+    double _before = 0.;
+};
 
 PopSourceStep
 firstStep()
@@ -185,12 +246,15 @@ protected:
         return node;
     }
 
-    // An empty particle stream -> ParticleSolverBegin -> PopSource over a grid ->
-    // ParticleSolverEnd. Returns the end; *pop is the PopSource.
-    NodePtr birthSolver(NodePtr* pop)
+    // An empty particle stream -> ParticleSolverBegin -> PopSource over source, a grid by
+    // default -> ParticleSolverEnd. Returns the end; *pop is the PopSource.
+    NodePtr birthSolver(NodePtr* pop,
+                        NodePtr grid = NodePtr())
     {
         NodePtr empty = wrangle(primitive(eGeoShapeCube), "int r = removepoint(0, @ptnum);");
-        NodePtr grid = primitive(eGeoShapeGrid);
+        if (!grid) {
+            grid = primitive(eGeoShapeGrid);
+        }
         NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
         NodePtr source = add(PLUGINID_NATRON_POPSOURCE);
         NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
@@ -467,4 +531,297 @@ TEST_F(PopSourceTest, FractionalBirthsCarryOverBetweenSubsteps)
         ASSERT_TRUE(popSourceBirth(particles, source, params, step, NULL, &error)) << error;
     }
     EXPECT_EQ((GeoIndex)10, particles.detail().pointCount());
+}
+
+TEST_F(PopSourceTest, ImpulseCountGivesBirthToExactlyThatManyOnTheFirstSubstepOfEachFrame)
+{
+    GeoDetailBuilder sourceBuilder;
+    sourceBuilder.appendPoints(1);
+    const GeoDetail source = sourceBuilder.finish();
+    GeoDetailBuilder particles;
+    PopSourceParams params;
+    params.emission = ePopSourceEmissionPoints;
+    params.birthRate = 0.;
+    params.impulseCount = 7;
+    PopSourceStep step = firstStep();
+    step.seconds = 1. / 72.;
+    std::string error;
+
+    for (int frame = 1; frame <= 2; ++frame) {
+        for (int substep = 0; substep < 3; ++substep) {
+            step.frame = frame;
+            step.substep = substep;
+            PopSourceResult result;
+            ASSERT_TRUE(popSourceBirth(particles, source, params, step, &result, &error)) << error;
+            EXPECT_EQ((GeoIndex)(substep == 0 ? 7 : 0), result.born) << "frame " << frame << " substep " << substep;
+        }
+    }
+    EXPECT_EQ((GeoIndex)14, particles.detail().pointCount());
+}
+
+namespace {
+double
+negativeUpToHalf(double x)
+{
+    return (x <= 0.5) ? -1. : 1.;
+}
+} // namespace
+
+TEST_F(PopSourceTest, NegativeDensityGivesNoBirthAtAPoint)
+{
+    GeoDetailBuilder sourceBuilder;
+    const GeoOffset first = sourceBuilder.appendPoints(2);
+    sourceBuilder.setPointPosition(first, 0., 0., 0.);
+    sourceBuilder.setPointPosition(first + 1, 1., 0., 0.);
+    GeoAttributeDesc desc { "density", eGeoStorageFloat32, 1, eGeoTypeInfoNone, false };
+    GeoAttribute& density = sourceBuilder.addAttribute(eGeoAttribClassPoint, desc);
+    density.set<float>((std::size_t)first, -5.f);
+    density.set<float>((std::size_t)(first + 1), 1.f);
+    const GeoDetail source = sourceBuilder.finish();
+    GeoDetailBuilder particles;
+    PopSourceParams params;
+    params.emission = ePopSourceEmissionPoints;
+    params.birthRate = 200.;
+    params.densityAttribute = "density";
+    std::string error;
+
+    ASSERT_TRUE(popSourceBirth(particles, source, params, firstStep(), NULL, &error)) << error;
+    const GeoDetail out = particles.finish();
+    ASSERT_EQ((GeoIndex)200, out.pointCount());
+    out.pointMap().forEachLive([&](GeoIndex,
+                                   GeoOffset point) {
+        EXPECT_DOUBLE_EQ(1., out.pointPosition(point)[0]);
+    });
+}
+
+TEST_F(PopSourceTest, NegativeDensityGivesNoBirthOnASurface)
+{
+    // Every corner up to x = 0.5 is negative, so the cells left of it weigh nothing, and the
+    // cell right of it clamps its left corners to zero.
+    const GeoDetail source = densityStrip(4, negativeUpToHalf);
+    GeoDetailBuilder particles;
+    PopSourceParams params;
+    params.emission = ePopSourceEmissionSurface;
+    params.birthRate = 1000.;
+    params.densityAttribute = "density";
+    std::string error;
+
+    ASSERT_TRUE(popSourceBirth(particles, source, params, firstStep(), NULL, &error)) << error;
+    const GeoDetail out = particles.finish();
+    ASSERT_EQ((GeoIndex)1000, out.pointCount());
+    out.pointMap().forEachLive([&](GeoIndex,
+                                   GeoOffset point) {
+        EXPECT_GE(out.pointPosition(point)[0], 0.5 - 1e-6);
+    });
+}
+
+TEST_F(PopSourceTest, InterpolatedSourceTakesItsFloatAttributesFromTheSameBlendAsItsPositions)
+{
+    const GeoDetailConstPtr a = taggedPoint(0., 0.f, 1);
+    const GeoDetailConstPtr b = taggedPoint(2., 4.f, 2);
+
+    const GeoDetailConstPtr quarter = popSourceInterpolate(a, b, 0.25);
+    ASSERT_TRUE(quarter != NULL);
+    ASSERT_EQ((GeoIndex)1, quarter->pointCount());
+    const GeoAttribute* temp = quarter->findAttribute(eGeoAttribClassPoint, "temp");
+    const GeoAttribute* tag = quarter->findAttribute(eGeoAttribClassPoint, "tag");
+    ASSERT_TRUE(temp != NULL);
+    ASSERT_TRUE(tag != NULL);
+    EXPECT_NEAR(0.5, quarter->pointPosition(0)[0], 1e-6);
+    EXPECT_FLOAT_EQ(1.f, temp->get<float>(0));
+    EXPECT_EQ(1, tag->get<std::int32_t>(0));
+
+    const GeoDetailConstPtr threeQuarters = popSourceInterpolate(a, b, 0.75);
+    ASSERT_TRUE(threeQuarters != NULL);
+    const GeoAttribute* lateTemp = threeQuarters->findAttribute(eGeoAttribClassPoint, "temp");
+    const GeoAttribute* lateTag = threeQuarters->findAttribute(eGeoAttribClassPoint, "tag");
+    ASSERT_TRUE(lateTemp != NULL);
+    ASSERT_TRUE(lateTag != NULL);
+    EXPECT_NEAR(1.5, threeQuarters->pointPosition(0)[0], 1e-6);
+    EXPECT_FLOAT_EQ(3.f, lateTemp->get<float>(0));
+    EXPECT_EQ(2, lateTag->get<std::int32_t>(0));
+
+    GeoDetailBuilder particles;
+    PopSourceParams params;
+    params.emission = ePopSourceEmissionPoints;
+    params.birthRate = 1.;
+    params.inheritAttributes = "temp tag";
+    std::string error;
+    ASSERT_TRUE(popSourceBirth(particles, *quarter, params, firstStep(), NULL, &error)) << error;
+    const GeoDetail out = particles.finish();
+    ASSERT_EQ((GeoIndex)1, out.pointCount());
+    const GeoAttribute* bornTemp = out.findAttribute(eGeoAttribClassPoint, "temp");
+    const GeoAttribute* bornTag = out.findAttribute(eGeoAttribClassPoint, "tag");
+    ASSERT_TRUE(bornTemp != NULL);
+    ASSERT_TRUE(bornTag != NULL);
+    out.pointMap().forEachLive([&](GeoIndex,
+                                   GeoOffset point) {
+        EXPECT_NEAR(0.5, out.pointPosition(point)[0], 1e-6);
+        EXPECT_FLOAT_EQ(1.f, bornTemp->get<float>((std::size_t)point));
+        EXPECT_EQ(1, bornTag->get<std::int32_t>((std::size_t)point));
+    });
+}
+
+TEST_F(PopSourceTest, SubstepBirthsFromAMovingSourceLandBetweenItsFramePositions)
+{
+    // One point at x = the frame: births between frames fall between whole x.
+    NodePtr mover = wrangle(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); } @P.x = @Frame; @P.y = 0.0; @P.z = 0.0;");
+    ASSERT_TRUE(mover != NULL);
+    NodePtr pop;
+    NodePtr sim = birthSolver(&pop, mover);
+    ASSERT_TRUE(sim != NULL);
+    const double fps = getApp()->getProjectFrameRate();
+    ASSERT_GT(fps, 0.);
+    setInt(sim, kGeoSolverEndParamSubsteps, 4);
+    setChoice(pop, kPopSourceParamEmissionType, (int)ePopSourceEmissionPoints);
+    // One birth per substep.
+    setDouble(pop, kPopSourceParamBirthRate, 4. * fps);
+
+    const GeoDetailConstPtr detail = pull(sim, kStartFrame + 3.);
+    ASSERT_TRUE(detail != NULL);
+    ASSERT_GT(detail->pointCount(), (GeoIndex)0);
+    GeoIndex between = 0;
+    detail->pointMap().forEachLive([&](GeoIndex,
+                                       GeoOffset point) {
+        const double x = detail->pointPosition(point)[0];
+        EXPECT_GE(x, kStartFrame - 1. - 1e-6);
+        EXPECT_LE(x, kStartFrame + 3. + 1e-6);
+        if (std::fabs(x - std::round(x)) > 0.1) {
+            ++between;
+        }
+    });
+    EXPECT_GT(between, (GeoIndex)0);
+}
+
+TEST_F(PopSourceTest, ParticlesAlreadyThereGetNeutralValuesAndKeepReactingToForce)
+{
+    GeoDetailBuilder particles;
+    const GeoOffset existing = particles.appendPoints(2);
+    particles.setPointPosition(existing, 0., 0., 0.);
+    particles.setPointPosition(existing + 1, 1., 0., 0.);
+
+    // A source whose mass and pscale are doubles: the particles take them as floats.
+    GeoDetailBuilder sourceBuilder;
+    const GeoOffset sourcePoint = sourceBuilder.appendPoints(1);
+    sourceBuilder.setPointPosition(sourcePoint, 5., 0., 0.);
+    GeoAttributeDesc massDesc { kGeoParticleAttrMass, eGeoStorageFloat64, 1, eGeoTypeInfoNone, false };
+    sourceBuilder.addAttribute(eGeoAttribClassPoint, massDesc).set<double>((std::size_t)sourcePoint, 2.);
+    GeoAttributeDesc pscaleDesc { kGeoParticleAttrPscale, eGeoStorageFloat64, 1, eGeoTypeInfoNone, false };
+    sourceBuilder.addAttribute(eGeoAttribClassPoint, pscaleDesc).set<double>((std::size_t)sourcePoint, 0.5);
+    const GeoDetail source = sourceBuilder.finish();
+
+    PopSourceParams params;
+    params.emission = ePopSourceEmissionPoints;
+    params.birthRate = 1.;
+    params.inheritAttributes = "mass pscale";
+    std::string error;
+    ASSERT_TRUE(popSourceBirth(particles, source, params, firstStep(), NULL, &error)) << error;
+    ASSERT_EQ((GeoIndex)3, particles.detail().pointCount());
+    const std::size_t born = (std::size_t)(existing + 2);
+    {
+        const GeoAttribute* life = particles.detail().findAttribute(eGeoAttribClassPoint, kGeoParticleAttrLife);
+        const GeoAttribute* mass = particles.detail().findAttribute(eGeoAttribClassPoint, kGeoParticleAttrMass);
+        const GeoAttribute* pscale = particles.detail().findAttribute(eGeoAttribClassPoint, kGeoParticleAttrPscale);
+        ASSERT_TRUE(life != NULL);
+        ASSERT_TRUE(mass != NULL);
+        ASSERT_TRUE(pscale != NULL);
+        EXPECT_EQ(eGeoStorageFloat32, mass->storage());
+        EXPECT_EQ(eGeoStorageFloat32, pscale->storage());
+        for (int i = 0; i < 2; ++i) {
+            const std::size_t offset = (std::size_t)(existing + i);
+            EXPECT_TRUE(std::isinf(life->get<float>(offset)) && (life->get<float>(offset) > 0.f)) << i;
+            EXPECT_FLOAT_EQ(1.f, mass->get<float>(offset)) << i;
+        }
+        EXPECT_FLOAT_EQ((float)params.life, life->get<float>(born));
+        EXPECT_FLOAT_EQ(2.f, mass->get<float>(born));
+        EXPECT_FLOAT_EQ(0.5f, pscale->get<float>(born));
+    }
+
+    // A force of -1 along y over one second.
+    GeoAttribute* force = particles.attributeForWriting(eGeoAttribClassPoint, kGeoParticleAttrForce);
+    ASSERT_TRUE(force != NULL);
+    const float down[3] = { 0.f, -1.f, 0.f };
+    force->fill<float>(0, force->size(), std::span<const float>(down, 3));
+    GeoParticles::step(particles, eGeoParticleIntegratorSymplecticEuler, 1.f);
+
+    const GeoDetail out = particles.finish();
+    ASSERT_EQ((GeoIndex)3, out.pointCount());
+    const GeoAttribute* velocity = out.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrVelocity);
+    ASSERT_TRUE(velocity != NULL);
+    EXPECT_FLOAT_EQ(-1.f, velocity->get<float>((std::size_t)existing, 1));
+    EXPECT_FLOAT_EQ(-1.f, velocity->get<float>((std::size_t)(existing + 1), 1));
+    EXPECT_FLOAT_EQ(-0.5f, velocity->get<float>(born, 1));
+}
+
+TEST_F(PopSourceTest, ParticlesAlreadyInTheSolverSurviveAPopSourceAndKeepFalling)
+{
+    NodePtr cubeNode = primitive(eGeoShapeCube);
+    NodePtr grid = primitive(eGeoShapeGrid);
+    NodePtr begin = add(PLUGINID_NATRON_PARTICLESOLVERBEGIN);
+    NodePtr pop = add(PLUGINID_NATRON_POPSOURCE);
+    ASSERT_TRUE(cubeNode != NULL);
+    ASSERT_TRUE(grid != NULL);
+    ASSERT_TRUE(begin != NULL);
+    ASSERT_TRUE(pop != NULL);
+    connectNodes(cubeNode, begin, 0, true);
+    setChoice(begin, kGeoSolverBeginParamMethod, (int)eGeoSolverBeginPrevFrame);
+    connectNodes(begin, pop, 0, true);
+    connectNodes(grid, pop, 1, true);
+    NodePtr gravity = wrangle(pop, "v@force += {0, -9.8, 0};");
+    NodePtr end = add(PLUGINID_NATRON_PARTICLESOLVEREND);
+    ASSERT_TRUE(gravity != NULL);
+    ASSERT_TRUE(end != NULL);
+    connectNodes(gravity, end, 0, true);
+
+    const GeoDetailConstPtr start = pull(cubeNode, kStartFrame);
+    ASSERT_TRUE(start != NULL);
+    std::vector<double> startY;
+    start->pointMap().forEachLive([&](GeoIndex,
+                                      GeoOffset point) {
+        startY.push_back(start->pointPosition(point)[1]);
+    });
+    ASSERT_FALSE(startY.empty());
+
+    const GeoDetailConstPtr detail = pull(end, kStartFrame + 6.);
+    ASSERT_TRUE(detail != NULL);
+    const GeoAttribute* id = detail->findAttribute(eGeoAttribClassPoint, kGeoParticleAttrId);
+    ASSERT_TRUE(id != NULL);
+    std::size_t survivors = 0;
+    detail->pointMap().forEachLive([&](GeoIndex,
+                                       GeoOffset point) {
+        const std::int32_t i = id->get<std::int32_t>((std::size_t)point);
+        if ((i >= 0) && ((std::size_t)i < startY.size())) {
+            ++survivors;
+            // Six frames of gravity drop a particle by a third of a unit or so at 24 fps.
+            EXPECT_LT(detail->pointPosition(point)[1], startY[(std::size_t)i] - 0.1) << "id " << i;
+        }
+    });
+    EXPECT_EQ(startY.size(), survivors);
+    EXPECT_GT((std::size_t)detail->pointCount(), startY.size());
+}
+
+TEST_F(PopSourceTest, ChangingTheFrameRateSolvesTheBirthsAgain)
+{
+    NodePtr pop;
+    NodePtr sim = birthSolver(&pop);
+    ASSERT_TRUE(sim != NULL);
+    setDouble(pop, kPopSourceParamBirthRate, 96.);
+    const double fps = getApp()->getProjectFrameRate();
+    ASSERT_GT(fps, 0.);
+    const double frames = 12.;
+
+    const GeoDetailConstPtr slow = pull(sim, kStartFrame + frames);
+    ASSERT_TRUE(slow != NULL);
+    EXPECT_NEAR(96. * frames / fps, (double)slow->pointCount(), 1.);
+    const U64 popHash = pop->getEffectInstance()->getHash();
+    const U64 simHash = sim->getEffectInstance()->getHash();
+
+    FrameRateScope doubled(getApp(), 2. * fps);
+    ASSERT_TRUE(doubled.valid());
+    ASSERT_DOUBLE_EQ(2. * fps, getApp()->getProjectFrameRate());
+    EXPECT_NE(popHash, pop->getEffectInstance()->getHash());
+    EXPECT_NE(simHash, sim->getEffectInstance()->getHash());
+    const GeoDetailConstPtr fast = pull(sim, kStartFrame + frames);
+    ASSERT_TRUE(fast != NULL);
+    EXPECT_NEAR(96. * frames / (2. * fps), (double)fast->pointCount(), 1.);
 }

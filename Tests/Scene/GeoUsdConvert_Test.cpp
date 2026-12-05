@@ -652,6 +652,56 @@ TEST(GeoUsdConvert, PointsExtentMatchesUsdComputeExtentWithWidths)
     EXPECT_FLOAT_EQ(3.25f, extent[1][2]);
 }
 
+TEST(GeoUsdConvert, PointsExtentWithMissingPscaleUsesDefaultWidth)
+{
+    GeoDetailBuilder b;
+    const GeoOffset loose = b.appendPoints(2);
+    b.setPointPosition(loose, 0., 0., 0.);
+    b.setPointPosition(loose + 1, 1., 2., 3.);
+    GeoUsdConvertOptions options;
+    options.defaultPointWidth = 0.5;
+    const GeoUsdConvert convert(std::make_shared<const GeoDetail>(b.finish()), options);
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    const UsdGeomPoints points(stage->GetPrimAtPath(SdfPath("/geo/points_0")));
+    VtVec3fArray positions;
+    VtVec3fArray extent;
+    EXPECT_TRUE(points.GetPointsAttr().Get(&positions));
+    EXPECT_TRUE(points.GetExtentAttr().Get(&extent));
+    ASSERT_EQ(size_t(2), extent.size());
+    VtVec3fArray expected;
+    EXPECT_TRUE(UsdGeomPoints::ComputeExtent(positions, VtFloatArray(positions.size(), 0.5f), &expected));
+    ASSERT_EQ(size_t(2), expected.size());
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_FLOAT_EQ(expected[0][c], extent[0][c]);
+        EXPECT_FLOAT_EQ(expected[1][c], extent[1][c]);
+    }
+    EXPECT_FLOAT_EQ(-0.25f, extent[0][0]);
+    EXPECT_FLOAT_EQ(1.25f, extent[1][0]);
+}
+
+TEST(GeoUsdConvert, InternalDetailAttributesAreNotExported)
+{
+    GeoDetailBuilder b;
+    const GeoOffset loose = b.appendPoints(1);
+    b.setPointPosition(loose, 0., 0., 0.);
+    GeoAttributeDesc desc;
+    desc.name = "__internal";
+    desc.storage = eGeoStorageInt32;
+    GeoAttribute& internal = b.addAttribute(eGeoAttribClassDetail, desc);
+    internal.set<std::int32_t>(0, 5);
+    desc.name = "visible";
+    GeoAttribute& visible = b.addAttribute(eGeoAttribClassDetail, desc);
+    visible.set<std::int32_t>(0, 6);
+    const GeoUsdConvert convert(std::make_shared<const GeoDetail>(b.finish()), GeoUsdConvertOptions());
+    const UsdStageRefPtr stage = UsdStage::Open(authored(convert));
+    ASSERT_TRUE(static_cast<bool>(stage));
+    const UsdPrim prim = stage->GetPrimAtPath(SdfPath("/geo/points_0"));
+    ASSERT_TRUE(static_cast<bool>(prim));
+    EXPECT_FALSE(prim.HasProperty(TfToken("primvars:__internal")));
+    EXPECT_TRUE(prim.HasProperty(TfToken("primvars:visible")));
+}
+
 namespace {
 
 // One Bezier curve of the given order per path, each over its own run of points.

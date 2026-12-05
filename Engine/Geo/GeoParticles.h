@@ -51,7 +51,7 @@ enum GeoParticleIntegratorEnum {
     // v += force / mass * dt, then P += v * dt.
     eGeoParticleIntegratorSymplecticEuler,
     // P += v * dt + force / mass * dt^2 / 2, then v += force / mass * dt: exact under a constant force.
-    eGeoParticleIntegratorVerlet,
+    eGeoParticleIntegratorConstantAcceleration,
 };
 
 /**
@@ -82,7 +82,8 @@ void advanceAge(GeoDetailBuilder& builder,
 
 /**
  * @brief Sets dead to 1 on every point whose age is past its life, adding dead when life exists.
- * Without life nothing is marked. Returns how many points were newly marked.
+ * Without life nothing is marked, and a life of +infinity never ends. Returns how many points
+ * were newly marked.
  **/
 GeoIndex markDead(GeoDetailBuilder& builder);
 

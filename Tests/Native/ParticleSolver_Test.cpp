@@ -55,6 +55,7 @@
 #include "Engine/Nodes/Particles/ParticleSolverBegin.h"
 #include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/ParallelRenderArgs.h"
+#include "Engine/Project.h"
 #include "Engine/RenderContext.h"
 #include "Engine/TLSHolder.h"
 #include "Engine/TimeLine.h"
@@ -96,12 +97,41 @@ discreteY(GeoParticleIntegratorEnum integrator,
         return y0 + g * dt * dt * n * (n - 1) / 2.;
     case eGeoParticleIntegratorSymplecticEuler:
         return y0 + g * dt * dt * n * (n + 1) / 2.;
-    case eGeoParticleIntegratorVerlet:
+    case eGeoParticleIntegratorConstantAcceleration:
         break;
     }
 
     return y0 + g * (n * dt) * (n * dt) / 2.;
 }
+// Sets the project frame rate for a scope and puts it back after.
+class FrameRateScope {
+public:
+    FrameRateScope(const AppInstancePtr& app,
+                   double fps)
+        : _knob(std::dynamic_pointer_cast<KnobDouble>(app->getProject()->getKnobByName("frameRate")))
+    {
+        if (_knob) {
+            _before = _knob->getValue();
+            _knob->setValue(fps);
+        }
+    }
+
+    ~FrameRateScope()
+    {
+        if (_knob) {
+            _knob->setValue(_before);
+        }
+    }
+
+    bool valid() const
+    {
+        return bool(_knob);
+    }
+
+private:
+    KnobDoublePtr _knob;
+    double _before = 0.;
+};
 } // namespace
 
 class ParticleSolverTest
@@ -317,9 +347,9 @@ TEST_F(ParticleSolverTest, EulerFallsUnderGravityAtFourSubsteps)
     expectFall(eGeoParticleIntegratorEuler, 4, 25.);
 }
 
-TEST_F(ParticleSolverTest, VerletFallsUnderGravityAtFourSubsteps)
+TEST_F(ParticleSolverTest, ConstantAccelerationFallsUnderGravityAtFourSubsteps)
 {
-    expectFall(eGeoParticleIntegratorVerlet, 4, 25.);
+    expectFall(eGeoParticleIntegratorConstantAcceleration, 4, 25.);
 }
 
 TEST_F(ParticleSolverTest, SymplecticEulerIsTheDefaultIntegrator)
@@ -371,4 +401,31 @@ TEST_F(ParticleSolverTest, OneAndEightThreadsGiveTheSameResult)
     }
     EXPECT_NE(0u, one);
     EXPECT_EQ(one, eight);
+}
+
+TEST_F(ParticleSolverTest, ChangingTheFrameRateSolvesAgainWithTheNewStep)
+{
+    NodePtr point = wrangle(primitive(eGeoShapeCube), "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+    ASSERT_TRUE(point != NULL);
+    const std::vector<float> start = pullPositions(point, kStartFrame);
+    ASSERT_EQ(3u, start.size());
+    NodePtr sim = particleSolver(point, "v@force = {0, -9.8, 0};");
+    ASSERT_TRUE(sim != NULL);
+    const double frame = 13.;
+    const int n = (int)(frame - kStartFrame);
+    const double before = fps();
+    ASSERT_GT(before, 0.);
+
+    const std::vector<float> slow = pullPositions(sim, frame);
+    ASSERT_EQ(3u, slow.size());
+    EXPECT_NEAR(discreteY(eGeoParticleIntegratorSymplecticEuler, start[1], kGravity, 1. / before, n), slow[1], 1e-3);
+    const U64 hash = sim->getEffectInstance()->getHash();
+
+    FrameRateScope doubled(getApp(), 2. * before);
+    ASSERT_TRUE(doubled.valid());
+    ASSERT_DOUBLE_EQ(2. * before, fps());
+    EXPECT_NE(hash, sim->getEffectInstance()->getHash());
+    const std::vector<float> fast = pullPositions(sim, frame);
+    ASSERT_EQ(3u, fast.size());
+    EXPECT_NEAR(discreteY(eGeoParticleIntegratorSymplecticEuler, start[1], kGravity, 1. / (2. * before), n), fast[1], 1e-3);
 }

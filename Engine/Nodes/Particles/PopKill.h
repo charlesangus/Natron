@@ -64,8 +64,8 @@ enum PopKillShapeEnum {
 
 /** @brief What PopKill marks; the defaults are the knobs' defaults. */
 struct PopKillParams {
-    PopKillModeEnum mode = ePopKillModeAttribute;
-    // A point group pattern (see geoSelectElements()); blank selects every point.
+    PopKillModeEnum mode = ePopKillModeGroup;
+    // A point group pattern (see geoSelectElements()); blank kills nothing, so a default PopKill is inert.
     std::string group;
     PopKillShapeEnum shape = ePopKillShapeBox;
     std::array<double, 3> center = { 0., 0., 0. };

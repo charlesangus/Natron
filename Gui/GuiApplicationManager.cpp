@@ -2028,15 +2028,20 @@ GuiApplicationManagerPrivate::populateNodesMenuGroup(QMenu* parent,
             populateNodesMenuGroup(menu, **it, (*it)->getChildren());
         }
     }
-    addNodesMenuLoopPairActions(menu, group.getLabel());
+    QString groupPath = group.getLabel();
+    for (const PluginGroupNode* ancestor = &group; ancestor->hasParent();) {
+        ancestor = ancestor->getParent().get();
+        groupPath = ancestor->getLabel() + QLatin1Char('/') + groupPath;
+    }
+    addNodesMenuLoopPairActions(menu, groupPath);
 }
 
 void
 GuiApplicationManagerPrivate::addNodesMenuLoopPairActions(QMenu* menu,
-                                                          const QString& groupLabel)
+                                                          const QString& groupPath)
 {
     for (const LoopPairKind& kind : loopPairKinds()) {
-        if (groupLabel != QString::fromUtf8(kind.group ? kind.group : PLUGIN_GROUP_LOOP)) {
+        if (groupPath != QString::fromUtf8(kind.group ? kind.group : PLUGIN_GROUP_LOOP)) {
             continue;
         }
         const QString beginID = QString::fromUtf8(kind.beginPluginID);

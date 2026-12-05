@@ -11,23 +11,31 @@ Each new particle gets:
 
 - `P`: a place on the source, from its points, its polygons or its polylines.
 - `id`: a number no particle of the simulation had before. The next free id is kept in the
-  detail attribute `nextid`, so ids are never reused, even after particles die, and a re-run of
-  the simulation numbers its particles the same way.
+  internal detail attribute `__nextid`, so ids are never reused, even after particles die, and a
+  re-run of the simulation numbers its particles the same way.
 - `age` at 0, and `life` from Life and Life Variance.
 - `v`: Initial Velocity, varied by Velocity Variance, plus the source's `v` where the particle
   is born times Inherit Velocity.
 - every source attribute Inherit Attributes lists, interpolated where it is born.
 
-`force` and `dead` start at 0, and `mass` at 1 when the stream has a mass attribute.
+`force` and `dead` start at 0, and `mass` at 1 when the stream has a mass attribute. An
+inherited `mass` or `pscale` is stored as a float whatever its type on the source.
+
+Particles already in the stream keep living and moving as before. When PopSource adds an
+attribute they lack, they get a value that changes nothing: `life` +infinity, so they never die
+of age, `mass` 1, and 0 for `v`, `force`, `age` and every other attribute.
 
 The count is exact: a substep gives birth to the whole part of Birth Rate times its length in
 seconds, plus what earlier substeps left over, and keeps the fraction left over for the next in
-a detail attribute named `birthcarry_` followed by the node's script name. 100 per second over
-one second gives 100 particles whatever the substeps.
+an internal detail attribute named `__birthcarry_` followed by the node's full name, groups
+included. 100 per second over one second gives 100 particles whatever the substeps. Renaming the
+node, or a group around it, starts its fraction afresh. Detail attributes starting with `__` are
+internal and are not exported to USD.
 
-A deforming source is followed between frames: at a substep between two frames its points are
-interpolated between the two, when the two have the same points. Otherwise the nearer frame is
-used.
+A deforming source is followed between frames: at a substep between two frames, when the two
+have the same points, its positions and its other float point attributes are interpolated
+between the two, and everything else comes from the nearer frame. When they do not have the
+same points, all of the nearer frame is used.
 
 The random choices depend on the seed, the frame, the substep and the node, never on the
 number of threads, so a simulation gives the same particles every time it runs.

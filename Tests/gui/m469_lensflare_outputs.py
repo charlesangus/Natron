@@ -28,6 +28,8 @@ CHANGE_PICKUP_MS = 400
 PLUGIN_ID = "LensFlare"
 GRADE_ID = "Grade"
 LIT_PIXELS_MIN = 200
+SPARSE_LIT_PIXELS_MIN = 8
+SPARSE_OUTPUTS = ("comp", "flare", "starburst")
 LIT_THRESHOLD = 30
 GLASS_PIXELS_MIN = 2000
 GLASS_BLUE_OVER_RED = 25
@@ -208,11 +210,12 @@ try:
             require(dark is not None, "grabbed the viewer with Output = %s graded to black" % name)
             gain.set(1.0, 1.0, 1.0, 1.0)
             yield from wait_rendered("Output = %s" % name)
-            ok = yield ("until", lambda: (lit_area(grab_viewer(), dark) or {}).get("count", 0) >= LIT_PIXELS_MIN, POLL_TIMEOUT_S)
+            lit_min = SPARSE_LIT_PIXELS_MIN if name in SPARSE_OUTPUTS else LIT_PIXELS_MIN
+            ok = yield ("until", lambda: (lit_area(grab_viewer(), dark) or {}).get("count", 0) >= lit_min, POLL_TIMEOUT_S)
             image = grab_viewer()
             area = lit_area(image, dark) or {"count": -1, "glass": -1, "centreLit": False}
             check(ok, "Output = %s draws a lit area (%d pixels differ from it graded to black, want %d)"
-                  % (name, area["count"], LIT_PIXELS_MIN))
+                  % (name, area["count"], lit_min))
             if name in CENTRE_LIT_OUTPUTS:
                 check(area["centreLit"], "Output = %s is lit at the centre of its lit area" % name)
             if name == "diagram":

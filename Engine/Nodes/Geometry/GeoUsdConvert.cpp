@@ -2694,6 +2694,25 @@ GeoUsdConvert::buildValues(const Partition& p,
         values[path] = plan.type->pack(flat.data(), count);
     }
 
+    if (p.kind == eGeoUsdPrimPoints || isCurveKind(p.kind)) {
+        // Points and curves extents are padded by half the widest width.
+        float widest = p.kind == eGeoUsdPrimPoints ? float(_options.defaultPointWidth) : 0.f;
+        const auto widthsIt = values.find(p.path.AppendProperty(UsdGeomTokens->widths));
+        if (widthsIt != values.end() && widthsIt->second.IsHolding<VtFloatArray>()) {
+            const VtFloatArray& widths = widthsIt->second.UncheckedGet<VtFloatArray>();
+            if (!widths.empty()) {
+                widest = *std::max_element(widths.begin(), widths.end());
+            }
+        }
+        if (widest > 0.f && !points.empty()) {
+            VtVec3fArray extent = extentOf(points);
+            const GfVec3f pad(0.5f * widest);
+            extent[0] -= pad;
+            extent[1] += pad;
+            values[p.path.AppendProperty(UsdGeomTokens->extent)] = VtValue(extent);
+        }
+    }
+
     for (const auto& [name, groupName] : p.subsets) {
         const GeoElementGroup* group = d.findGroup(eGeoAttribClassPrimitive, groupName);
         VtIntArray indices;

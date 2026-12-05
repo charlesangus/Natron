@@ -44,7 +44,7 @@ LIFE_VARIANCE = 0.2
 INITIAL_VELOCITY = (0.0, 6.0, 0.0)
 VELOCITY_VARIANCE = (1.5, 1.5, 1.5)
 GRID_HEIGHT = 0.5
-GRAVITY = "v@force = {0, -9.8, 0};"
+GRAVITY = "v@force = {0, -9.8, 0}; f@pscale = 0.04;"
 EMPTY_STREAM = "int r = removepoint(0, @ptnum);"
 # GeoPrimitive's Type, GeoWrangle's Run Over, ParticleSolverBegin's Method.
 SHAPE_GRID = 1
@@ -58,7 +58,7 @@ END_ID = "ParticleSolverEnd"
 try:
     from PySide6.QtCore import QPoint, Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QMainWindow
+    from PySide6.QtWidgets import QApplication, QMainWindow, QSplitter
     from pxr import Usd, UsdGeom
 
     from guitest import OUT, check, finish, plugin_problem, report, require, run, section, shot, widgets_of
@@ -217,6 +217,30 @@ try:
             v.update()
             yield ("sleep", SETTLE_MS)
             yield ("until", scene_drawn, POLL_TIMEOUT_S)
+        report("NOTE free camera (pivot xyz, distance, azimuth, elevation, fovY): %r"
+               % (view().property("natronSceneFreeCamera"),))
+
+    def enlarge_view_pane():
+        """Gives the scene view's pane nearly all of the window; returns the splitter sizes to restore."""
+        win = view().window()
+        win.resize(1920, 1080)
+        QApplication.processEvents()
+        saved = []
+        child = view()
+        while child is not None and child is not win:
+            parent = child.parentWidget()
+            if isinstance(parent, QSplitter):
+                index = parent.indexOf(child)
+                saved.append((parent, parent.sizes()))
+                parent.setSizes([4000 if i == index else 1 for i in range(parent.count())])
+            child = parent
+        QApplication.processEvents()
+        return saved
+
+    def restore_panes(saved):
+        for splitter, sizes in saved:
+            splitter.setSizes(sizes)
+        QApplication.processEvents()
 
     def show_graph():
         """Centres the node graph on the solver block."""
@@ -261,6 +285,11 @@ try:
         show_graph()
         yield from frame_all()
         shot("m405-fountain-frame48.png")
+        saved = enlarge_view_pane()
+        yield ("sleep", SETTLE_MS)
+        yield from frame_all()
+        shot("m405-fountain-frame48-view.png")
+        restore_panes(saved)
 
         section("frame 48")
         stage, points, n = check_stage(LAST_FRAME, "frame 48")

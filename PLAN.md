@@ -866,6 +866,7 @@ future core work has solid ground to build on.
 | M805 | ncnn Upscale Denoise Re-exports | todo | M770, M772, M804 |  | E16 | F49 |  | [M805-ncnn-upscale-denoise-re-exports.md](PLAN/MILESTONES/M805-ncnn-upscale-denoise-re-exports.md) |
 | M806 | ncnn Flow Model Re-export | todo | M770, M772, M804, M805 |  | E16 | F49 |  | [M806-ncnn-flow-model-re-export.md](PLAN/MILESTONES/M806-ncnn-flow-model-re-export.md) |
 | M807 | Cycles Cancel Without Blocking Teardown | todo | M748 |  | E14 |  |  | [M807-cycles-cancel-without-blocking-teardown.md](PLAN/MILESTONES/M807-cycles-cancel-without-blocking-teardown.md) |
+| M808 | Deleted Driver Invalidates Expressions | todo | M507 |  | E14 |  |  | [M808-deleted-driver-invalidates-expressions.md](PLAN/MILESTONES/M808-deleted-driver-invalidates-expressions.md) |
 
 # Epics
 

@@ -939,7 +939,6 @@ future core work has solid ground to build on.
 - **M265 - Native Expression Evaluator — parked (user, 2026-12-03):** kept for future reference, blocked and unclaimed, and untagged from F12 - Expression Speed so F12 can ship without it (user). M264 - Expression Result Cache measured cold first-frame expression time at 5,000 mixed nodes at 54.4 ms, under the 100 ms threshold; revisit only if real projects show expression time mattering. Unblock by a human decision.
 
 
-- **M474 - Traced Lens Creative Aberrations Deps (natron-executor-6, 2026-12-03):** add M476 - Traced Anamorphic Bokeh to M474's Deps? M474.P1.T1 uses the x/y field coordinates M476 introduces, and both rewrite the LensTable bake and GPU path, so M476 is being run first.
 
 
 

@@ -123,14 +123,18 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
   - MoonRay records every surface and every stretch of volume along the
     camera ray; a volume's samples run from Z to a ZBack behind it. Its deep
     output is the final frame only, sent once the last pass is done, and it is
-    never denoised. Natron compacts each pixel's samples: those within half
-    of Deep Z Tolerance (`moonrayDeepZTolerance`) of each other merge, Deep
-    Max Samples (`moonrayDeepMaxSamples`) caps how many a pixel keeps, merging
-    the closest in depth, Deep Alpha Cull (`moonrayDeepAlphaCull`) drops
-    samples whose alpha is below it, and Deep Occlusion Cutoff
-    (`moonrayDeepOcclusionCutoff`) drops samples behind surfaces that cover
-    that much of their pixel. Their defaults, 0, 0 and 1, leave the samples
-    as they are.
+    never denoised. Natron first splits each volume sample at the depths of
+    the surfaces inside it, then compacts each pixel's samples: surface
+    samples within half of Deep Z Tolerance (`moonrayDeepZTolerance`) of each
+    other merge, while volume samples stay apart; Deep Max Samples
+    (`moonrayDeepMaxSamples`) caps how many a pixel keeps, merging the two
+    neighbours closest in depth until it fits; Deep Alpha Cull
+    (`moonrayDeepAlphaCull`) drops samples whose alpha is below it; and Deep
+    Occlusion Cutoff (`moonrayDeepOcclusionCutoff`) drops the samples behind
+    those that, surfaces and volumes alike, have built up that much alpha.
+    The defaults of Deep Max Samples, Deep Alpha Cull and Deep Occlusion
+    Cutoff, 0, 0 and 1, leave the samples as they are; Deep Z Tolerance
+    still merges surface samples at its default of 0.1.
   - Deep output takes the same camera, resolution and renderer settings as the
     flat one; Natron Utility's deep merge settings choose how its samples are
     merged.

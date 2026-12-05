@@ -151,6 +151,14 @@ deepCompaction(const std::map<std::string, VtValue>& settings)
     return result;
 }
 
+void
+eraseHostSettings(std::map<std::string, VtValue>* settings)
+{
+    settings->erase(kMoonRayDeepMaxSamplesKey);
+    settings->erase(kMoonRayDeepAlphaCullKey);
+    settings->erase(kMoonRayDeepOcclusionCutoffKey);
+}
+
 int
 reservedCores(int threadBudget,
               int hardwareThreads)

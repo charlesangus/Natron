@@ -80,8 +80,9 @@ private:
         .label = "DeepCompact",
         .description = "Reduce the number of samples per pixel of a deep image. Samples whose "
                        "alpha is below Alpha Cull, and samples behind an accumulated alpha of "
-                       "Occlusion Cutoff, are dropped; samples within Merge Distance of one "
-                       "another are merged; and a pixel over Max Samples has its two closest "
+                       "Occlusion Cutoff, are dropped; point samples within Merge Distance of "
+                       "one another are merged, while volume samples are kept apart so a "
+                       "volume keeps its depth profile; and a pixel over Max Samples has its two closest "
                        "neighbouring samples merged until it fits. Merging composites the pair "
                        "front to back, so the flattened image is unchanged.",
         .grouping = PLUGIN_GROUP_DEEP_UTILITY,

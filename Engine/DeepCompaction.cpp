@@ -62,6 +62,13 @@ namespace {
         }
     }
 
+    inline bool
+    isPoint(const MutableDeepPixelView& pixel,
+            int s)
+    {
+        return pixel.zback[s] <= pixel.z[s];
+    }
+
     inline float
     gapBetween(const MutableDeepPixelView& pixel,
                int front,
@@ -82,7 +89,7 @@ namespace {
         const float aBack = alphaOf(pixel, back);
         const float transmittance = 1.f - aFront;
         const bool backWinsId = (aBack * transmittance) > aFront;
-        const bool bothPoints = (pixel.zback[front] <= pixel.z[front]) && (pixel.zback[back] <= pixel.z[back]);
+        const bool bothPoints = isPoint(pixel, front) && isPoint(pixel, back);
 
         for (int c = 0; c < pixel.numChannels; ++c) {
             float* values = pixel.channels[c];
@@ -151,7 +158,7 @@ compactSamples(const Settings& settings,
     if ((settings.mergeDistance > 0.f) && (count > 1)) {
         int kept = 1;
         for (int s = 1; s < count; ++s) {
-            if (gapBetween(pixel, kept - 1, s) <= settings.mergeDistance) {
+            if (isPoint(pixel, kept - 1) && isPoint(pixel, s) && (gapBetween(pixel, kept - 1, s) <= settings.mergeDistance)) {
                 mergePair(pixel, isIdChannel, kept - 1, s);
             } else {
                 moveSample(pixel, s, kept);
@@ -209,6 +216,23 @@ compactPixel(const Settings& settings,
         std::memcpy(out->channel(c), source.channels[c], bytes);
     }
 
+    const int count = compactSamples(settings, out->view(), isIdChannel);
+    out->setSampleCount(count);
+
+    return count;
+}
+
+int
+tidyAndCompactPixel(const Settings& settings,
+                    const DeepPixelView& source,
+                    const bool* isIdChannel,
+                    DeepTidyWorkspace* work,
+                    DeepPixelScratch* out)
+{
+    if (source.alphaChannelIndex < 0) {
+        return compactPixel(settings, source, isIdChannel, out);
+    }
+    DeepPixelOps::tidySamples(source, out, work);
     const int count = compactSamples(settings, out->view(), isIdChannel);
     out->setSampleCount(count);
 

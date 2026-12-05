@@ -80,11 +80,18 @@ const PXR_NS::TfToken& normalAov();
 float cameraDepth(float value) WARN_UNUSED_RETURN;
 
 /**
- * @brief How the host compacts a deep frame rendered with settings: samples within half of
+ * @brief How the host compacts a deep frame rendered with settings: point samples within half of
  * deep_z_tolerance of each other merge, whichever way they face, and Deep Max Samples, Deep Alpha
  * Cull and Deep Occlusion Cutoff apply as sent, each at DeepCompaction::Settings' default when not sent.
  **/
 DeepCompaction::Settings deepCompaction(const std::map<std::string, PXR_NS::VtValue>& settings) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Removes from settings the deep compaction settings the host applies itself (the
+ * natron:deep* keys), which hdMoonray does not read, so that changing them does not make the
+ * engine again. deep_z_tolerance stays: MoonRay merges its own samples by it too.
+ **/
+void eraseHostSettings(std::map<std::string, PXR_NS::VtValue>* settings);
 
 /**
  * @brief The cores the Arras session leaves free so that MoonRay renders on threadBudget threads of

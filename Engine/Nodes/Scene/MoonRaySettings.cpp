@@ -200,13 +200,13 @@ make()
     {
         // MoonRay's own default, 2, merges presence layers less than 1 apart, such as cards stacked
         // a little behind one another, so Natron sends its own to every engine.
-        RenderSettingsKnobs::CuratedSetting s = sceneVariable("deep_z_tolerance", "deepZTolerance", "How far apart in depth, in scene units, two samples of a pixel may be and still merge into one deep sample; samples merge within half this distance. Lower keeps close layers, such as cards a little behind one another, apart, and gives more deep samples where a surface slopes away from the camera; higher gives smaller deep images. 0.1 keeps layers more than 0.05 apart; MoonRay's own default is 2. It changes deep output only.", VtValue(0.1f), 0, 2);
+        RenderSettingsKnobs::CuratedSetting s = sceneVariable("deep_z_tolerance", "deepZTolerance", "How far apart in depth, in scene units, two surface samples of a pixel may be and still merge into one deep sample; Natron merges them within half this distance and keeps volume samples apart. Lower keeps close layers, such as cards a little behind one another, apart, and gives more deep samples where a surface slopes away from the camera; higher gives smaller deep images. 0.1 keeps layers more than 0.05 apart; MoonRay's own default is 2. It changes deep output only.", VtValue(0.1f), 0, 2);
         s.engineDefault = true;
         add("deep", s);
     }
-    add("deep", hostSetting(kMoonRayDeepMaxSamplesKey, "deepMaxSamples", "The most samples a pixel of the deep output keeps; the nearest are kept and the closest in depth merge to get there. 0 keeps as many as the pixel has.", VtValue(0), 0, 32));
+    add("deep", hostSetting(kMoonRayDeepMaxSamplesKey, "deepMaxSamples", "The most samples a pixel of the deep output keeps; over this, the two neighbouring samples closest in depth merge until the pixel fits. 0 keeps as many as the pixel has.", VtValue(0), 0, 32));
     add("deep", hostSetting(kMoonRayDeepAlphaCullKey, "deepAlphaCull", "Samples of the deep output whose alpha is below this are dropped.", VtValue(0.f), 0, 1));
-    add("deep", hostSetting(kMoonRayDeepOcclusionCutoffKey, "deepOcclusionCutoff", "Samples of the deep output behind surfaces that cover this much of their pixel are dropped. 1 drops none.", VtValue(1.f), 0, 1));
+    add("deep", hostSetting(kMoonRayDeepOcclusionCutoffKey, "deepOcclusionCutoff", "Once the samples in front, surfaces and volumes alike, have built up this much alpha, the samples of the deep output behind them are dropped. 1 drops none.", VtValue(1.f), 0, 1));
 
     add("sceneToggles", declared("enableMotionBlur", "Blurs what moves while the camera's shutter is open; the camera's shutter close must be later than its open. It takes more time and memory. Leave it on for finals and turn it off for faster previews.", VtValue(true)));
     add("sceneToggles", declared("disableLighting", "Sets every light to zero, so only glowing surfaces show. Use it to check emission or to rule out lights while tracking down a problem; leave it off otherwise.", VtValue(false)));

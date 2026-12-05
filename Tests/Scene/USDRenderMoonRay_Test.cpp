@@ -2650,13 +2650,14 @@ dwaLook(const char* name,
 }
 
 /**
- * The Veil, with an opaque Back card at z = -4 (12 along the view) left of x = 0.5 when back is
- * set, and when fogBack is below -1 a homogeneous fog box filling the view from z = -1 back to
- * z = fogBack: a closed mesh whose material has only a MoonRay BaseVolume.
+ * The Veil, with a Back card of presence backPresence at z = -4 (12 along the view) left of
+ * x = 0.5 when back is set, and when fogBack is below -1 a homogeneous fog box filling the view
+ * from z = -1 back to z = fogBack: a closed mesh whose material has only a MoonRay BaseVolume.
  **/
 std::string
 deepScene(bool back,
-          double fogBack)
+          double fogBack,
+          double backPresence = 1.)
 {
     std::string text = "#usda 1.0\n(\n    defaultPrim = \"World\"\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n";
     text += cardMesh("Veil", "(-1, -3, 1.5), (3, -3, 1.5), (3, 3, 1.5), (-1, 3, 1.5)", "Veil");
@@ -2676,7 +2677,7 @@ deepScene(bool back,
     }
     text += "    def Scope \"Looks\"\n    {\n";
     text += dwaLook("Veil", "(0.8, 0.3, 0.2)", kVeilPresence);
-    text += dwaLook("Back", "(0.2, 0.7, 0.3)", 1.);
+    text += dwaLook("Back", "(0.2, 0.7, 0.3)", backPresence);
     text += "        def Material \"Fog\"\n        {\n"
             "            token outputs:moonray:volume.connect = </World/Looks/Fog/Volume.outputs:volume>\n"
             "            def Shader \"Volume\"\n            {\n"
@@ -3207,4 +3208,64 @@ TEST_F(USDRenderMoonRayDeepTest, FogBehindAPresenceCardHeldOutByACardMatchesTheF
     EXPECT_NEAR(fogAlpha, flat.pixels[pixel(kSize / 2, column) * 4 + 3], 0.02) << "the cut fog's alpha left of the Veil";
     EXPECT_LE(worst, 2e-2) << worstReport.str();
     EXPECT_LE(sum / (double)flat.pixels.size(), 5e-3) << worstReport.str();
+}
+
+// A half-presence card inside the fog box lies inside one of MoonRay's volume segments. Held out
+// by an opaque deep card behind it, still inside the box, the render flattens to the flat render
+// of the same scene with the box cut at the holder, which needs the segment split at the card.
+TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesTheFlatRenderOfTheCutFog)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    HydraRender::setRendererSettings(kMoonRayRendererId, pixelSamples(4));
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    const double backPresence = 0.5;
+    const double holderDepth = 13.;
+    const std::string whole = writeDeepScene(tmp, "back-in-fog.usda", deepScene(true, -9., backPresence));
+    const std::string cut = writeDeepScene(tmp, "back-in-fog-cut.usda", deepScene(true, 8. - holderDepth, backPresence));
+    ASSERT_FALSE(whole.empty() || cut.empty());
+    NodePtr reader;
+    NodePtr node = createDeepGraph(whole, &reader);
+    ASSERT_TRUE(bool(node));
+    NodePtr holder = createDeepCard(0.1, 0.1, 0.1, holderDepth);
+    ASSERT_TRUE(bool(holder));
+    NodePtr held = createHoldout(node, holder);
+    ASSERT_TRUE(bool(held));
+    RenderedPlane result;
+    ASSERT_TRUE(renderRgba(held, &result));
+
+    // The same node again, so one engine serves the whole test.
+    KnobFile* file = knob<KnobFile>(reader, kUSDReadParamFile);
+    ASSERT_TRUE(file != nullptr);
+    file->setValue(cut);
+    ASSERT_TRUE(setOutput(node, false));
+    RenderedPlane flat;
+    ASSERT_TRUE(renderRgba(node, &flat));
+
+    // Column 4 of the middle row, left of the Veil, sees the fog with the Back card inside it.
+    const double halfTangent = 20.955 / (2. * 35.);
+    const int column = 4;
+    const double tx = (((double)column + 0.5) / kSize * 2. - 1.) * halfTangent;
+    const double ty = (((double)(kSize / 2) + 0.5) / kSize * 2. - 1.) * halfTangent;
+    const double slant = std::sqrt(1. + tx * tx + ty * ty);
+    const double fogTransmittance = std::exp(-kFogExtinction * (holderDepth - kFogFront) * slant);
+    EXPECT_NEAR(1. - fogTransmittance * (1. - backPresence), flat.pixels[pixel(kSize / 2, column) * 4 + 3], 0.02)
+        << "the alpha of the cut fog with the Back card inside it, left of the Veil";
+
+    double worst = 0.;
+    std::size_t worstAt = 0;
+    double sum = 0.;
+    for (std::size_t i = 0; i < flat.pixels.size(); ++i) {
+        const double d = std::abs((double)flat.pixels[i] - (double)result.pixels[i]);
+        if (d > worst) {
+            worst = d;
+            worstAt = i;
+        }
+        sum += d;
+    }
+    EXPECT_LE(worst, 2e-2) << "worst at pixel " << ((worstAt / 4) % kSize) << "," << ((worstAt / 4) / kSize) << " channel " << "RGBA"[worstAt % 4]
+                           << ": flat " << flat.pixels[worstAt] << ", held out " << result.pixels[worstAt];
+    EXPECT_LE(sum / (double)flat.pixels.size(), 5e-3);
 }

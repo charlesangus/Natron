@@ -43,22 +43,24 @@ NATRON_NAMESPACE_ENTER
  * working bins, the host's buffer converter and the DeepCompact node all call the same code.
  *
  * Input contract: samples sorted front to back and non-overlapping (a tidy pixel). The result
- * is again sorted and non-overlapping.
+ * is again sorted and non-overlapping. tidyAndCompactPixel() tidies a pixel first, for sources
+ * such as a render delegate's that put surfaces inside volume samples.
  *
  * Stages, in order:
  *  1. Alpha cull: a sample whose alpha is below alphaCull is dropped. 0 is off.
  *  2. Occlusion cutoff: walking front to back, once the alpha accumulated by the kept samples,
  *     acc = acc + a * (1 - acc), reaches occlusionCutoff, every sample behind is dropped. A
  *     cutoff of 1 or more is off.
- *  3. Distance merge: neighbouring samples are merged while the gap between them is at most
- *     mergeDistance. 0 is off.
+ *  3. Distance merge: neighbouring point samples are merged while the gap between them is at
+ *     most mergeDistance. Volumetric samples are left to the budget: a run of contiguous
+ *     segments (gap 0) is the depth profile of a volume, which a merge would flatten. 0 is off.
  *  4. Budget: while more than maxSamples remain, the adjacent pair with the smallest gap is
  *     merged (the frontmost pair on a tie). 0 is unlimited.
  *
  * The gap between adjacent samples A (front) and B is max(0, z(B) - zback(A)), which for point
- * samples is the difference of their depths. A distance merge keeps folding the next sample into
- * the group while that gap, measured from the group's merged zback, stays within mergeDistance,
- * so a group of point samples spans at most mergeDistance in depth.
+ * samples is the difference of their depths. A distance merge keeps folding the next point
+ * sample into the group while that gap, measured from the group's merged zback, stays within
+ * mergeDistance, so a group of point samples spans at most mergeDistance in depth.
  *
  * Merge rule for A (front) and B (behind), the result replacing A:
  *  - every channel except alpha: c = cA + cB * (1 - aA)
@@ -111,6 +113,18 @@ int compactPixel(const Settings& settings,
                  const DeepPixelView& source,
                  const bool* isIdChannel,
                  DeepPixelScratch* out) WARN_UNUSED_RETURN;
+
+/**
+ * @brief Writes into out the tidy equivalent of source (DeepPixelOps::tidySamples(), which splits
+ * a volumetric sample at the depths of the samples inside it), compacts it and returns how many
+ * samples remain, which is also out's sample count. A source without alpha cannot be split and
+ * is compacted as it is, as by compactPixel(). work is caller-owned, as for tidySamples().
+ **/
+int tidyAndCompactPixel(const Settings& settings,
+                        const DeepPixelView& source,
+                        const bool* isIdChannel,
+                        DeepTidyWorkspace* work,
+                        DeepPixelScratch* out) WARN_UNUSED_RETURN;
 
 /**
  * @brief Compacts every pixel of src into dst, which must be a freshly built DeepImage with the

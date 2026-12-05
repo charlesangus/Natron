@@ -38,6 +38,7 @@
 #include "Engine/Nodes/Scene/DelegateSupport.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <pxr/base/vt/dictionary.h>
 #include <pxr/imaging/hd/sceneIndex.h>
 
 PXR_NAMESPACE_OPEN_SCOPE
@@ -101,6 +102,13 @@ PXR_NS::HdSceneIndexBaseRefPtr meshShadingSceneIndex(const PXR_NS::HdSceneIndexB
  * hdCycles builds nodes of. Its prim types are empty when Cycles cannot be loaded.
  **/
 const DelegateSupport::Support& support();
+
+/**
+ * @brief What hdCycles could not take of the materials it renders (a shader type, a parameter, a
+ * value, a connection or a setting), one line per material naming each, from its render stats.
+ * Empty when it took everything.
+ **/
+std::string rejectionText(const PXR_NS::VtDictionary& renderStats) WARN_UNUSED_RETURN;
 
 // The AOVs hdCycles renders, for a delegate that publishes no aovNames stat.
 const std::vector<std::string>& catalogue();

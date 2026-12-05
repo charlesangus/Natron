@@ -516,6 +516,14 @@ bool engineAovSettings(const void* owner,
 void setRenderStatsForTests(const std::string& renderer,
                             const PXR_NS::VtDictionary& stats);
 
+// For tests: every render through hdMoonray reads its session as one whose engine never comes
+// ready, whatever the session does. Either this or the one below holds at a time.
+void setMoonRayEngineNeverReadyForTests(bool neverReady);
+
+// For tests: every render through hdMoonray reads its session as one whose engine came ready and
+// whose render process never ends loading the scene sent to it.
+void setMoonRaySceneLoadingForTests(bool loading);
+
 // Drops owner's stage and engine, whichever delegate it is of, without waiting.
 void release(const void* owner);
 
@@ -722,6 +730,8 @@ public:
         bool headlight = false;
         // Why the delegate cannot render, empty if it can.
         std::string error;
+        // What the delegate could not take of the stage as of the last pass, empty if nothing.
+        std::string warning;
     };
 
     // The lock that guards the stage's edits, as a pair of functions, so that its owner may hand

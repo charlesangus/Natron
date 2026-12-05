@@ -1674,6 +1674,12 @@ public:
     virtual void notifyValueQueued() OVERRIDE FINAL;
     virtual double getCurrentTime() const OVERRIDE WARN_UNUSED_RETURN;
     virtual ViewIdx getCurrentView() const OVERRIDE WARN_UNUSED_RETURN;
+
+    /**
+     * @brief The time the innermost ActionTimeViewScope on the calling thread set; false outside
+     * one, when getCurrentTime() falls back to the render's or the timeline's time.
+     **/
+    bool getActionScopeTime(double* time) const WARN_UNUSED_RETURN;
     virtual bool getCanTransform() const
     {
         return false;

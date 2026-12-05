@@ -160,8 +160,9 @@ ViewerTab::drawOverlays(double time,
         if (!placement.visible) {
             continue;
         }
-        // A retimed overlay is drawn dimmed: it shows another frame of its node, which cannot be edited from here.
-        nodeUi->setOverlayLocked(placement.time != time);
+        // A retimed overlay is drawn dimmed: it shows another frame of its node, which cannot be
+        // edited from here. A held one is the frame the render reads, so it stays editable.
+        nodeUi->setOverlayLocked((placement.time != time) && !placement.held);
 
         EffectInstancePtr effect = (*it)->getEffectInstance();
         assert(effect);
@@ -245,10 +246,11 @@ ViewerTab::overlayTimeAndPosition(const NodePtr& node,
 
     /*
      * A retimed overlay takes no edits: they would key its node at a frame other than the one shown,
-     * possibly a fractional one. Its dimmed colour says so.
+     * possibly a fractional one. Its dimmed colour says so. A held overlay takes them at the held
+     * frame, the one the render reads.
      */
     _imp->viewer->clearPixelScaleOverride();
-    if (!placement.visible || (placement.time != viewerTime)) {
+    if (!placement.visible || ((placement.time != viewerTime) && !placement.held)) {
         return false;
     }
     double x = 0., y = 0.;
@@ -278,13 +280,13 @@ ViewerTab::overlayTime(const NodePtr& node,
     const OverlayPathResult placement = _imp->resolveOverlay(viewerTime, getCurrentView(), node);
 
     _imp->viewer->clearPixelScaleOverride();
-    if (!placement.visible || (editable && (placement.time != viewerTime))) {
+    if (!placement.visible || (editable && (placement.time != viewerTime) && !placement.held)) {
         return false;
     }
     if (!placement.chain.empty()) {
         // A key acts where the pen last was, so it gets the pixel scale the pen had there.
         const ViewerTabPrivate::PenInverse* held = _imp->penInverseOf(node);
-        if (held && held->valid && held->hasPixelScale && (held->time == placement.time) && (held->view == (int)getCurrentView())) {
+        if (held && held->valid && held->hasPixelScale && (held->time == viewerTime) && (held->view == (int)getCurrentView())) {
             _imp->viewer->setPixelScaleOverride(held->pixelScaleX, held->pixelScaleY);
         }
     }
@@ -545,6 +547,8 @@ ViewerTab::overlaysClaimAltPenDown(const QPointF& pos,
         EffectInstancePtr effect = (*it)->getEffectInstance();
         assert(effect);
         effect->setCurrentViewportForOverlays_public(_imp->viewer);
+        // Its hit test reads the shapes at the current time, the held frame for a held overlay.
+        EffectInstance::ActionTimeViewScope timeView(effect.get(), time, getCurrentView());
         if (effect->onOverlayClaimsAltPenDown(time, transformPos)) {
             return true;
         }

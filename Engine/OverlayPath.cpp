@@ -148,11 +148,11 @@ public:
         return true;
     }
 
-    // The frame of input inputNb that node shows at time.
+    // The frame of input inputNb that node shows at time. held is set when node is a hold.
     double forwardTime(EffectInstance* node,
                        int inputNb,
                        double time,
-                       bool* visible) const
+                       bool* held) const
     {
         if (node->getNode()->isNodeDisabled(time)) {
             return time;
@@ -163,8 +163,8 @@ public:
         if (!found || (frame == time)) {
             return time;
         }
-        if (single && isHold(node, inputNb, time, frame) && (time != frame)) {
-            *visible = false;
+        if (single && isHold(node, inputNb, time, frame)) {
+            *held = true;
         }
 
         return frame;
@@ -173,8 +173,7 @@ public:
     // The frame of node that shows inputTime of input inputNb.
     double inverseTime(EffectInstance* node,
                        int inputNb,
-                       double inputTime,
-                       bool* visible) const
+                       double inputTime) const
     {
         if (node->getNode()->isNodeDisabled(inputTime)) {
             return inputTime;
@@ -186,10 +185,7 @@ public:
             return inputTime;
         }
         if (single && isHold(node, inputNb, inputTime, frame)) {
-            if (inputTime != frame) {
-                *visible = false;
-            }
-
+            // Every frame of node shows the held one, so none is closer than the one asked for.
             return inputTime;
         }
 
@@ -268,13 +264,14 @@ public:
     }
 
     // Depth-first from current down to target, following a transform's own input and otherwise
-    // every input in preference order. legs gets the path's legs, the one next to target first.
+    // every input in preference order. legs gets the path's legs, the one next to target first;
+    // held is set when a hold is among them.
     bool forwardWalk(EffectInstance* current,
                      EffectInstance* target,
                      double time,
                      Transform::Matrix3x3* matrix,
                      double* targetTime,
-                     bool* visible,
+                     bool* held,
                      std::set<EffectInstance*>* explored,
                      std::vector<PathLeg>* legs) const
     {
@@ -305,13 +302,13 @@ public:
         }
 
         for (int inputNb : inputs) {
-            bool legVisible = true;
-            const double inputTime = forwardTime(current, inputNb, time, &legVisible);
+            bool legHeld = false;
+            const double inputTime = forwardTime(current, inputNb, time, &legHeld);
             Transform::Matrix3x3 below;
-            if (forwardWalk(current->getInput(inputNb).get(), target, inputTime, &below, targetTime, &legVisible, explored, legs)) {
+            if (forwardWalk(current->getInput(inputNb).get(), target, inputTime, &below, targetTime, &legHeld, explored, legs)) {
                 *matrix = Transform::matMul(local, below);
                 legs->push_back(PathLeg { current, inputNb, OverlayPointMap::eDirectionForward, time });
-                *visible = *visible && legVisible;
+                *held = *held || legHeld;
 
                 return true;
             }
@@ -374,11 +371,13 @@ public:
     }
 
     // Composes steps forward from the time the first of them is shown at. legs gets their legs,
-    // the last step's first, as a point crosses them on its way to the first step's output.
+    // the last step's first, as a point crosses them on its way to the first step's output; held
+    // is set when a hold is among the steps.
     Transform::Matrix3x3 composeForward(const std::vector<PathStep>& steps,
                                         double time,
                                         double* endTime,
                                         bool* visible,
+                                        bool* held,
                                         std::vector<PathLeg>* legs) const
     {
         Transform::Matrix3x3 matrix;
@@ -390,7 +389,7 @@ public:
             if (status == eStatusFailed) {
                 *visible = false;
             }
-            time = forwardTime(step.node, step.inputNb, time, visible);
+            time = forwardTime(step.node, step.inputNb, time, held);
         }
         std::reverse(legs->begin() + firstLeg, legs->end());
         *endTime = time;
@@ -412,7 +411,7 @@ public:
         const std::size_t firstLeg = legs->size();
         double time = endTime;
         for (std::vector<PathStep>::const_reverse_iterator step = steps.rbegin(); step != steps.rend(); ++step) {
-            time = inverseTime(step->node, step->inputNb, time, visible);
+            time = inverseTime(step->node, step->inputNb, time);
             if (step + 1 == steps.rend()) {
                 break;
             }
@@ -548,14 +547,14 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
         std::set<EffectInstance*> explored;
         Transform::Matrix3x3 matrix;
         double targetTime = time;
-        bool visible = true;
+        bool held = false;
         std::vector<PathLeg> legs;
-        if (resolver.forwardWalk(viewed, targetEffect, time, &matrix, &targetTime, &visible, &explored, &legs)) {
+        if (resolver.forwardWalk(viewed, targetEffect, time, &matrix, &targetTime, &held, &explored, &legs)) {
             result.relation = OverlayPathRelation::eDownstream;
             result.matrix = matrix;
             result.chain = chainOf(legs, view);
             result.time = targetTime;
-            result.visible = visible;
+            result.held = held;
 
             return result;
         }
@@ -572,12 +571,14 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
         result.relation = OverlayPathRelation::eDownstream;
         OverlayPathResolver::pathTo(viewed, targetEffect, &fromViewed);
         bool visible = true;
+        bool held = false;
         double targetTime = time;
         std::vector<PathLeg> legs;
-        result.matrix = resolver.composeForward(fromViewed, time, &targetTime, &visible, &legs);
+        result.matrix = resolver.composeForward(fromViewed, time, &targetTime, &visible, &held, &legs);
         result.chain = chainOf(legs, view);
         result.time = targetTime;
         result.visible = visible;
+        result.held = held;
 
         return result;
     }
@@ -619,9 +620,10 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
     OverlayPathResolver::pathTo(viewed, ancestor, &fromViewed);
 
     bool visible = true;
+    bool held = false;
     double ancestorTime = time;
     std::vector<PathLeg> toViewedLegs;
-    const Transform::Matrix3x3 toViewed = resolver.composeForward(fromViewed, time, &ancestorTime, &visible, &toViewedLegs);
+    const Transform::Matrix3x3 toViewed = resolver.composeForward(fromViewed, time, &ancestorTime, &visible, &held, &toViewedLegs);
     double overlayTime = ancestorTime;
     std::vector<PathLeg> legs;
     const Transform::Matrix3x3 fromAncestor = resolver.composeBackward(fromOverlay, ancestorTime, &overlayTime, &visible, &legs);
@@ -631,6 +633,7 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
         result.matrix = Transform::Matrix3x3();
         result.time = overlayTime;
         result.visible = false;
+        result.held = held;
 
         return result;
     }
@@ -638,6 +641,7 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
     result.chain = chainOf(legs, view);
     result.time = overlayTime;
     result.visible = visible;
+    result.held = held;
 
     return result;
 } // resolveResolvedOverlayPath

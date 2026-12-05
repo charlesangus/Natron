@@ -152,6 +152,10 @@ public:
      **/
     RippleEditKeys getRippleEditKeys() const;
 
+    /**
+     * @brief The timeline's frame, or inside an overlay draw or event of this node the frame its
+     * overlay is drawn at, which differs from the timeline's when a hold reads the node.
+     **/
     int getTimelineCurrentTime() const;
 
     /**

@@ -7,13 +7,13 @@ PAN_FRAME. The card is placed in front of the camera at frame 1 with Frame Hold 
 is the Source and at PAN_FRAME the patch slides across the frame. CardProject25D has no grid generator to
 read, so the CheckerBoard stands in for one.
 
-The roto-hold case turns Hold Source off: a held Source is a frame hold, and upstream overlays are only
-drawn through a hold at the held frame, where the projection is the identity. With the Source read at the
-current frame and the projecting camera still held, the Roto overlay is drawn at PAN_FRAME and maps through
-the homography.
+The roto-hold case keeps Hold Source on, as the node defaults: a held Source is a frame hold, and an
+upstream overlay is drawn through a hold on every viewer frame as it is at the held frame. At PAN_FRAME,
+away from the projection frame, the Roto overlay is the Roto at frame 1 mapped through that frame's
+homography, so it sits on the rendered matte.
 
 Cases, each on a fresh graph:
-  roto-hold  The Roto panel is open, at PAN_FRAME, Hold Source off.
+  roto-hold  The Roto panel is open, at PAN_FRAME, Hold Source on.
              - The drawn right edge of the square sits on the rendered matte's right edge within EDGE_TOL_PX,
                along the row through the square's middle, and the render moved that edge at least WARP_MIN_PX
                from where the Source has it, so the mapping is really exercised.
@@ -372,7 +372,7 @@ try:
         label = "roto-hold"
         gt.section(label)
         roto, card, shape = build(True, False)
-        param(card, "holdSource").set(False)
+        check(param(card, "holdSource").getValue(), "%s: Hold Source is on by default" % label)
         seek(PAN_FRAME)
         yield ("sleep", RENDER_MS)
         activate()

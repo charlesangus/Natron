@@ -5071,6 +5071,10 @@ EffectInstance::drawOverlay_public(double time,
         actualScale = renderScale;
     }
 
+    // An overlay seen through a hold is drawn and edited at the held frame, not the timeline's:
+    // getCurrentTime(), which knob reads and auto-keying sets use, answers that frame here and in
+    // every event handler below.
+    ActionTimeViewScope timeView(this, time, view);
     _imp->setDuringInteractAction(true);
     bool drawHostOverlay = shouldDrawHostOverlay();
     if (hasOverlayDrawList() && _imp->overlaysViewport) {
@@ -5543,6 +5547,7 @@ EffectInstance::onOverlayPenDown_public(double time,
     bool ret;
     {
         NON_RECURSIVE_ACTION();
+        ActionTimeViewScope timeView(this, time, view);
         _imp->setDuringInteractAction(true);
         bool drawHostOverlay = shouldDrawHostOverlay();
         if (!shouldPreferPluginOverlayOverHostOverlay()) {
@@ -5593,6 +5598,7 @@ EffectInstance::onOverlayPenDoubleClicked_public(double time,
     bool ret;
     {
         NON_RECURSIVE_ACTION();
+        ActionTimeViewScope timeView(this, time, view);
         _imp->setDuringInteractAction(true);
         bool drawHostOverlay = shouldDrawHostOverlay();
         if (!shouldPreferPluginOverlayOverHostOverlay()) {
@@ -5638,6 +5644,7 @@ EffectInstance::onOverlayPenMotion_public(double time,
 
 
     NON_RECURSIVE_ACTION();
+    ActionTimeViewScope timeView(this, time, view);
     _imp->setDuringInteractAction(true);
     bool ret;
     bool drawHostOverlay = shouldDrawHostOverlay();
@@ -5692,6 +5699,7 @@ EffectInstance::onOverlayPenUp_public(double time,
     bool ret;
     {
         NON_RECURSIVE_ACTION();
+        ActionTimeViewScope timeView(this, time, view);
         _imp->setDuringInteractAction(true);
         bool drawHostOverlay = shouldDrawHostOverlay();
         if (onOverlayDrawListPenUp(time, view, pos)) {
@@ -5741,6 +5749,7 @@ EffectInstance::onOverlayWheel_public(double time,
     bool ret;
     {
         NON_RECURSIVE_ACTION();
+        ActionTimeViewScope timeView(this, time, view);
         _imp->setDuringInteractAction(true);
         ret = onOverlayWheel(time, actualScale, view, viewportPos, pos, delta, modifiers);
         _imp->setDuringInteractAction(false);
@@ -5774,6 +5783,7 @@ EffectInstance::onOverlayKeyDown_public(double time,
     bool ret;
     {
         NON_RECURSIVE_ACTION();
+        ActionTimeViewScope timeView(this, time, view);
         _imp->setDuringInteractAction(true);
         ret = onOverlayKeyDown(time, actualScale, view, key, modifiers);
         if (!ret && shouldDrawHostOverlay()) {
@@ -5810,6 +5820,7 @@ EffectInstance::onOverlayKeyUp_public(double time,
     {
         NON_RECURSIVE_ACTION();
 
+        ActionTimeViewScope timeView(this, time, view);
         _imp->setDuringInteractAction(true);
         ret = onOverlayKeyUp(time, actualScale, view, key, modifiers);
         if (!ret && shouldDrawHostOverlay()) {
@@ -5845,6 +5856,7 @@ EffectInstance::onOverlayKeyRepeat_public(double time,
     bool ret;
     {
         NON_RECURSIVE_ACTION();
+        ActionTimeViewScope timeView(this, time, view);
         _imp->setDuringInteractAction(true);
         ret = onOverlayKeyRepeat(time, actualScale, view, key, modifiers);
         if (!ret && shouldDrawHostOverlay()) {
@@ -5878,6 +5890,7 @@ EffectInstance::onOverlayFocusGained_public(double time,
     bool ret;
     {
         NON_RECURSIVE_ACTION();
+        ActionTimeViewScope timeView(this, time, view);
         _imp->setDuringInteractAction(true);
         ret = onOverlayFocusGained(time, actualScale, view);
         if (shouldDrawHostOverlay()) {
@@ -5915,6 +5928,7 @@ EffectInstance::onOverlayFocusLost_public(double time,
     bool ret;
     {
         NON_RECURSIVE_ACTION();
+        ActionTimeViewScope timeView(this, time, view);
         _imp->setDuringInteractAction(true);
         ret = onOverlayFocusLost(time, actualScale, view);
         if (shouldDrawHostOverlay()) {
@@ -8250,6 +8264,18 @@ EffectInstance::getCurrentView() const
     }
 
     return ViewIdx(0);
+}
+
+bool
+EffectInstance::getActionScopeTime(double* time) const
+{
+    EffectTLSDataPtr tls = _imp->tlsData->getTLSData();
+    if (!tls || tls->actionTimeView.empty()) {
+        return false;
+    }
+    *time = tls->actionTimeView.back().first;
+
+    return true;
 }
 
 EffectInstance::ActionTimeViewScope::ActionTimeViewScope(EffectInstance* effect,

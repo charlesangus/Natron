@@ -48,6 +48,8 @@
 #include "Engine/OverlayPath.h"
 #include "Engine/OverlayPointMap.h"
 #include "Engine/RenderScale.h"
+#include "Engine/RotoCurveContext.h"
+#include "Engine/TimeLine.h"
 #include "Engine/Transform.h"
 #include "Engine/ViewIdx.h"
 #include "Engine/ViewerInstance.h"
@@ -302,7 +304,7 @@ TEST_F(OverlayPathTest, TimeOffsetMapsTimeBothWays)
     EXPECT_DOUBLE_EQ(15., downstream.time);
 }
 
-TEST_F(OverlayPathTest, FrameHoldShowsOnlyOnTheHeldFrame)
+TEST_F(OverlayPathTest, FrameHoldShowsOnEveryFrameAtTheHeldFrame)
 {
     NodePtr read = constant();
     NodePtr hold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, read);
@@ -316,7 +318,10 @@ TEST_F(OverlayPathTest, FrameHoldShowsOnlyOnTheHeldFrame)
     EXPECT_EQ(OverlayPathRelation::eUpstream, onHeld.relation);
     EXPECT_TRUE(onHeld.visible);
     EXPECT_DOUBLE_EQ(10., onHeld.time);
-    EXPECT_FALSE(resolve(viewer, above, 12.).visible);
+    const OverlayPathResult offHeld = resolve(viewer, above, 12.);
+    EXPECT_TRUE(offHeld.visible);
+    EXPECT_DOUBLE_EQ(12., offHeld.time);
+    EXPECT_FALSE(offHeld.held);
 
     NodePtr below = roto(read);
     NodePtr belowHold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, below);
@@ -325,10 +330,68 @@ TEST_F(OverlayPathTest, FrameHoldShowsOnlyOnTheHeldFrame)
     NodePtr downstreamViewer = viewerOf(belowHold);
     ASSERT_TRUE(bool(downstreamViewer));
 
-    const OverlayPathResult downstreamHeld = resolve(downstreamViewer, below, 10.);
-    EXPECT_EQ(OverlayPathRelation::eDownstream, downstreamHeld.relation);
-    EXPECT_TRUE(downstreamHeld.visible);
-    EXPECT_FALSE(resolve(downstreamViewer, below, 3.).visible);
+    for (double viewerTime : { 10., 3., 20. }) {
+        const OverlayPathResult downstreamHeld = resolve(downstreamViewer, below, viewerTime);
+        EXPECT_EQ(OverlayPathRelation::eDownstream, downstreamHeld.relation) << viewerTime;
+        EXPECT_TRUE(downstreamHeld.visible) << viewerTime;
+        EXPECT_TRUE(downstreamHeld.held) << viewerTime;
+        EXPECT_DOUBLE_EQ(10., downstreamHeld.time) << viewerTime;
+    }
+}
+
+TEST_F(OverlayPathTest, EditThroughAFrameHoldKeysTheHeldFrame)
+{
+    NodePtr read = constant();
+    NodePtr transform = translate(read, 0.);
+    NodePtr hold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, transform);
+    NodePtr viewer = viewerOf(hold);
+    ASSERT_TRUE(transform && hold && viewer);
+    setDouble(hold, kFrameHoldParamFirstFrame, 10., 0);
+
+    KnobDoublePtr knob = std::dynamic_pointer_cast<KnobDouble>(transform->getKnobByName(kTransformNodeParamTranslate));
+    ASSERT_TRUE(bool(knob));
+    knob->setValueAtTime(1., 0., ViewSpec::all(), 0);
+    getApp()->getTimeLine()->seekFrame(20, false, NULL, eTimelineChangeReasonOtherSeek);
+
+    const OverlayPathResult placement = resolve(viewer, transform, 20.);
+    ASSERT_TRUE(placement.visible);
+    EXPECT_TRUE(placement.held);
+    EXPECT_DOUBLE_EQ(10., placement.time);
+
+    {
+        // What the viewer wraps an overlay event in, at the time the path maps the event to.
+        EffectInstance::ActionTimeViewScope timeView(transform->getEffectInstance().get(), placement.time, ViewIdx(0));
+        knob->setValue(5., ViewSpec::all(), 0);
+    }
+    EXPECT_GE(knob->getKeyFrameIndex(ViewIdx(0), 0, 10.), 0);
+    EXPECT_LT(knob->getKeyFrameIndex(ViewIdx(0), 0, 20.), 0);
+    EXPECT_DOUBLE_EQ(5., knob->getValueAtTime(10., 0));
+}
+
+TEST_F(OverlayPathTest, RotoThroughAFrameHoldWorksAtTheHeldFrame)
+{
+    NodePtr read = constant();
+    NodePtr rotoNode = roto(read);
+    NodePtr hold = createOver(PLUGINID_NATRON_FRAMEHOLD, PLUGIN_MAJOR_NATRON_FRAMEHOLD, rotoNode);
+    NodePtr viewer = viewerOf(hold);
+    ASSERT_TRUE(rotoNode && hold && viewer);
+    setDouble(hold, kFrameHoldParamFirstFrame, 10., 0);
+    getApp()->getTimeLine()->seekFrame(20, false, NULL, eTimelineChangeReasonOtherSeek);
+
+    const OverlayPathResult placement = resolve(viewer, rotoNode, 20.);
+    ASSERT_TRUE(placement.visible);
+    EXPECT_TRUE(placement.held);
+    EXPECT_DOUBLE_EQ(10., placement.time);
+
+    RotoCurveContextPtr context = rotoNode->getCurveContext();
+    ASSERT_TRUE(bool(context));
+    EXPECT_EQ(20, context->getTimelineCurrentTime());
+    {
+        EffectInstance::ActionTimeViewScope timeView(rotoNode->getEffectInstance().get(), placement.time, ViewIdx(0));
+        EXPECT_EQ(10, context->getTimelineCurrentTime());
+        EXPECT_DOUBLE_EQ(10., rotoNode->getEffectInstance()->getCurrentTime());
+    }
+    EXPECT_EQ(20, context->getTimelineCurrentTime());
 }
 
 TEST_F(OverlayPathTest, DisabledTransformIsIdentity)

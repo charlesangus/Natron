@@ -101,6 +101,8 @@ When no lens map is connected, motion blur is off and the Source is read at the 
 
 Overlays of upstream nodes, such as Roto shapes or Tracker points, are drawn and edited through the node. The viewer maps them through the inverse Undistort map, the projection and the Redistort map. While a lens map is still being fetched, the viewer shows its "Overlay mapping pending" cue.
 
+With Hold Source on, upstream overlays are shown on every frame as they are at the Projection Frame, and edits made through the node apply at the Projection Frame.
+
 The node's own overlay shows:
 - the card's outline, projected through the Render camera;
 - a red, green and blue axis gizmo at the card's centre;

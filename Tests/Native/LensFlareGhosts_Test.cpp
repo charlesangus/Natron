@@ -37,6 +37,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Nodes/Generator/LensFlareDiagram.h"
 #include "Engine/Nodes/Generator/LensFlareGhostImage.h"
 #include "Engine/Nodes/Generator/LensFlareGhosts.h"
 #include "Engine/Optics/Aperture.h"
@@ -724,4 +725,129 @@ TEST(LensFlareGhostImage, StopScaleIsTheFStop)
     Natron::LensFlareRaster::RasterSettings settings;
     GhostImage::applyStopScale(settings, 4.);
     EXPECT_DOUBLE_EQ(settings.stopScale, 4.);
+}
+
+namespace {
+
+const int kDiagramWidth = 512;
+const int kDiagramHeight = 256;
+
+std::vector<float>
+drawDiagram(const TraceSystem& system,
+            int ghost,
+            const Natron::LensFlareRaster::PixelWindow& window)
+{
+    Natron::LensFlareDiagram::Settings settings;
+    settings.width = kDiagramWidth;
+    settings.height = kDiagramHeight;
+    settings.ghost = ghost;
+    std::vector<float> rgb((std::size_t)window.width() * window.height() * 3, -1.f);
+    EXPECT_TRUE(Natron::LensFlareDiagram::drawDiagram(system, settings, window, 1., 4, std::function<bool()>(), rgb.data()));
+
+    return rgb;
+}
+
+Natron::LensFlareRaster::PixelWindow
+wholeDiagram()
+{
+    Natron::LensFlareRaster::PixelWindow window;
+    window.x2 = kDiagramWidth;
+    window.y2 = kDiagramHeight;
+
+    return window;
+}
+
+} // namespace
+
+TEST(LensFlareDiagram, DoubleGaussStopIsDarkInItsOpening)
+{
+    const Prescription p = lens("dgauss50");
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., Natron::Optics::sampleWavelengths(3));
+    const int stop = p.stopIndex();
+    ASSERT_GE(stop, 0);
+    const std::vector<Natron::Optics::SurfaceLayout> layout = p.layout();
+    const double stopZ = layout[stop].vertexZ;
+    const double semiDiameter = p.surfaces[stop].semiDiameter;
+    const double scale = Natron::LensFlareDiagram::pixelsPerMm(system, kDiagramWidth);
+    const int column = (int)std::floor(Natron::LensFlareDiagram::columnOfZ(system, kDiagramWidth, stopZ));
+    ASSERT_GT(column, 0);
+    ASSERT_LT(column, kDiagramWidth);
+
+    // A ghost index past the last ghost draws the lens alone, so no ray crosses the opening.
+    const std::vector<float> rgb = drawDiagram(system, INT_MAX, wholeDiagram());
+    ASSERT_EQ((std::size_t)kDiagramWidth * kDiagramHeight * 3, rgb.size());
+    int checked = 0;
+    for (int y = 0; y < kDiagramHeight; ++y) {
+        const double mm = (y + 0.5 - 0.5 * kDiagramHeight) / scale;
+        if (std::abs(mm) >= semiDiameter - 1. / scale) {
+            continue;
+        }
+        ++checked;
+        for (int c = 0; c < 3; ++c) {
+            ASSERT_EQ(0.f, rgb[((std::size_t)y * kDiagramWidth + column) * 3 + c]) << "row " << y << " channel " << c;
+        }
+    }
+    EXPECT_GT(checked, 100);
+
+    const int blade = (int)std::ceil(0.5 * kDiagramHeight + (semiDiameter + 1.) * scale);
+    ASSERT_LT(blade, kDiagramHeight);
+    EXPECT_GT(rgb[((std::size_t)blade * kDiagramWidth + column) * 3 + 1], 0.f) << "the stop's blade is drawn beyond its opening";
+
+    const int glass = (int)Natron::LensFlareDiagram::columnOfZ(system, kDiagramWidth, 0.5 * (layout[0].vertexZ + layout[1].vertexZ));
+    ASSERT_TRUE(p.surfaces[0].isGlass());
+    EXPECT_GT(rgb[((std::size_t)(kDiagramHeight / 2) * kDiagramWidth + glass) * 3 + 2], 0.f) << "the first element's glass is drawn on the axis";
+}
+
+TEST(LensFlareDiagram, ChangingTheGhostChangesTheRays)
+{
+    const Prescription p = lens("dgauss50");
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., Natron::Optics::sampleWavelengths(3));
+    ASSERT_GT(Natron::Optics::enumerateGhosts(p).size(), 3u);
+
+    Natron::LensFlareDiagram::Settings settings;
+    settings.width = kDiagramWidth;
+    settings.height = kDiagramHeight;
+    settings.ghost = 0;
+    EXPECT_FALSE(Natron::LensFlareDiagram::raySegments(system, settings).empty());
+
+    const std::vector<float> lensOnly = drawDiagram(system, INT_MAX, wholeDiagram());
+    const std::vector<float> first = drawDiagram(system, 0, wholeDiagram());
+    const std::vector<float> fourth = drawDiagram(system, 3, wholeDiagram());
+    ASSERT_EQ(first.size(), fourth.size());
+    int changed = 0;
+    int rays = 0;
+    for (std::size_t i = 0; i < first.size(); ++i) {
+        changed += (first[i] != fourth[i]) ? 1 : 0;
+        rays += (first[i] != lensOnly[i]) ? 1 : 0;
+    }
+    EXPECT_GT(changed, 1000);
+    EXPECT_GT(rays, 1000);
+}
+
+TEST(LensFlareDiagram, DrawingIsDeterministicAndTilesMatch)
+{
+    const Prescription p = lens("dgauss50");
+    const TraceSystem system(p, kNoCatalogue, std::string(), 0., Natron::Optics::sampleWavelengths(3));
+
+    const std::vector<float> once = drawDiagram(system, 3, wholeDiagram());
+    const std::vector<float> twice = drawDiagram(system, 3, wholeDiagram());
+    ASSERT_EQ(once.size(), twice.size());
+    for (std::size_t i = 0; i < once.size(); ++i) {
+        ASSERT_EQ(once[i], twice[i]) << "value " << i;
+        ASSERT_GE(once[i], 0.f) << "value " << i << " was not written";
+    }
+
+    Natron::LensFlareRaster::PixelWindow tile;
+    tile.x1 = 100;
+    tile.y1 = 50;
+    tile.x2 = 300;
+    tile.y2 = 200;
+    const std::vector<float> part = drawDiagram(system, 3, tile);
+    for (int y = tile.y1; y < tile.y2; ++y) {
+        for (int x = tile.x1; x < tile.x2; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                ASSERT_EQ(once[((std::size_t)y * kDiagramWidth + x) * 3 + c], part[((std::size_t)(y - tile.y1) * tile.width() + (x - tile.x1)) * 3 + c]) << "pixel (" << x << ", " << y << ") channel " << c;
+            }
+        }
+    }
 }

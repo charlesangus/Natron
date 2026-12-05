@@ -131,6 +131,9 @@ namespace Optics {
 
         TraceResult traceSequential(const Ray& ray, int wavelengthIndex) const;
         TraceResult traceGhost(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2) const;
+        // traceGhost, also appending to path the ray's start, every surface it hit in order and, when
+        // it reached it, its point on the image plane.
+        TraceResult traceGhostPath(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2, std::vector<Vec3>* path) const;
 
     private:
         Prescription _lens;
@@ -143,7 +146,7 @@ namespace Optics {
         double _imagePlaneZ = 0.;
         bool _useAspheric = true;
 
-        TraceResult trace(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2) const;
+        TraceResult trace(const Ray& ray, int wavelengthIndex, int bounce1, int bounce2, std::vector<Vec3>* path = nullptr) const;
     };
 
 } // namespace Optics

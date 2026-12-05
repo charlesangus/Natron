@@ -16,7 +16,7 @@ Owners: M466 - LensFlare Ghost Tracing (this node), M467 - LensFlare GPU Ghosts,
 
 | realflare field | Our knob | Our default | realflare default | Owner or decision |
 |---|---|---|---|---|
-| `output.layer` | `LensFlare` output choice | - | `comp` | M469 - LensFlare Layers And Diagram |
+| `output.layer` | `output` (Comp, Flare, Starburst, Ghost, Ghost Aperture, Starburst Aperture, Diagram) | Comp | `comp` | Ported: M469 - LensFlare Layers And Diagram; swaps what RGBA shows, while the five extra layers carry their images whatever it shows |
 | `output.path` | Write node | - | `''` | Scope Out: realflare's output path, write, frame and render-to-disk are covered by Natron's Write node |
 | `output.write` | Write node | - | `False` | Scope Out: same decision |
 | `output.frame` | Natron's timeline and animated knobs | - | `0` | Scope Out: same decision |
@@ -144,15 +144,15 @@ The starburst has its own aperture form with the same fields as above, under the
 
 | realflare field | Our knob | Our default | realflare default | Owner or decision |
 |---|---|---|---|---|
-| `diagram.raytracing.ghost` | diagram knobs | set by M469 - LensFlare Layers And Diagram | 0 | M469 - LensFlare Layers And Diagram |
-| `diagram.raytracing.divisions` | diagram knobs | set by M469 - LensFlare Layers And Diagram | 8 | M469 - LensFlare Layers And Diagram |
-| `diagram.render.resolution` | diagram knobs | set by M469 - LensFlare Layers And Diagram | (2048, 1024) | M469 - LensFlare Layers And Diagram |
+| `diagram.raytracing.ghost` | `ghost` (shared with the debug controls) | 0 | 0 | Ported: M469 - LensFlare Layers And Diagram; the diagram draws the ghost the debug `ghost` knob names instead of a second ghost knob (milestone scope) |
+| `diagram.raytracing.divisions` | `diagramDivisions` | 8 | 8 | Ported: M469 - LensFlare Layers And Diagram; 2 x divisions + 1 rays across the front surface's height |
+| `diagram.render.resolution` | `diagramSize` | (2048, 1024) | (2048, 1024) | Ported: M469 - LensFlare Layers And Diagram; with Output = Diagram the region of definition is this size at the origin |
 
 ## Layers and previews
 
 | realflare field | Our knob | Our default | realflare default | Owner or decision |
 |---|---|---|---|---|
-| `Layer` enum: comp, flare, starburst, starburst_aperture, ghost, ghost_aperture, diagram | output choice and extra layers | - | `comp` | M469 - LensFlare Layers And Diagram |
+| `Layer` enum: comp, flare, starburst, starburst_aperture, ghost, ghost_aperture, diagram | `output` choice; layers `flare`, `starburst`, `ghost`, `ghostAperture`, `starburstAperture` | Comp | `comp` | Ported: M469 - LensFlare Layers And Diagram; comp is RGBA, each layer renders only when requested, the diagram is an Output choice only |
 | (no realflare field) | GPU ghost path | - | - | M467 - LensFlare GPU Ghosts |
 | (no realflare field) | Depth input and lights from USD | - | - | M470 - LensFlare From USD Lights |
 | (no realflare field) | Lens browser thumbnails | - | - | M471 - Lens Browser Previews |

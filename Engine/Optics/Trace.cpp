@@ -411,14 +411,28 @@ namespace Optics {
     }
 
     TraceResult
+    TraceSystem::traceGhostPath(const Ray& ray,
+                                int wavelengthIndex,
+                                int bounce1,
+                                int bounce2,
+                                std::vector<Vec3>* path) const
+    {
+        return trace(ray, wavelengthIndex, bounce1, bounce2, path);
+    }
+
+    TraceResult
     TraceSystem::trace(const Ray& start,
                        int wavelengthIndex,
                        int bounce1,
-                       int bounce2) const
+                       int bounce2,
+                       std::vector<Vec3>* path) const
     {
         TraceResult result;
         Ray ray = start;
         ray.direction = normalised(ray.direction);
+        if (path) {
+            path->push_back(ray.position);
+        }
         const int n = (int)_lens.surfaces.size();
         const double wavelength = _wavelengths[wavelengthIndex];
         int step = bounce1 >= 0 ? 0 : 2;
@@ -431,6 +445,9 @@ namespace Optics {
                 return result;
             }
             ray.position = hit.position;
+            if (path) {
+                path->push_back(hit.position);
+            }
             if (s.type == SurfaceType::Stop) {
                 const double h = s.semiDiameter > 0. ? s.semiDiameter : 1.;
                 result.stopX = hit.position.x / h;
@@ -463,6 +480,9 @@ namespace Optics {
         result.ray.position = image.position;
         result.ray.direction = ray.direction;
         result.valid = true;
+        if (path) {
+            path->push_back(image.position);
+        }
 
         return result;
     }

@@ -763,6 +763,10 @@ TEST_F(NativeGoldenTest, LensFlare)
     v.push_back(variant("isolatedGhost", [](const GoldenGraph& g) {
         return quickLensFlare(g) && num(g, kLensFlareParamIsolateGhost, { 1. }) && num(g, kLensFlareParamGhost, { 2. });
     }));
+    // Sized to the golden window, so that the crop holds the whole lens.
+    v.push_back(variant("diagram", [](const GoldenGraph& g) {
+        return quickLensFlare(g) && choice(g, kLensFlareParamOutput, kLensFlareOutputDiagram) && num(g, kLensFlareParamDiagramSize, { 64., 48. }) && num(g, kLensFlareParamGhost, { 3. });
+    }));
     run(generatorSpec("LensFlare", PLUGINID_NATRON_LENSFLARE, PLUGIN_MAJOR_NATRON_LENSFLARE), v);
 }
 

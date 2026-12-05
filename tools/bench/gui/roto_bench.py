@@ -559,6 +559,34 @@ try:
         if got != want:
             raise RuntimeError("%s left %s of %d shapes selected, not %d" % (what, got, total, want))
 
+    def clear_tree_selection():
+        for panel in gt.widgets_of("RotoPanel"):
+            try:
+                if panel.isVisible():
+                    for tree in panel.findChildren(QTreeWidget):
+                        tree.clearSelection()
+            except RuntimeError:
+                continue
+        QApplication.processEvents()
+
+    def select_every_shape(sc, vmap):
+        """Selects every shape and then every point of them with Ctrl+A twice, from an empty
+        selection, with vmap calibrated for the viewer as it is now."""
+        total = len(sc.shapes)
+        click(sc.gl, sc.clear_spot(vmap))
+        # Creating a shape selects it alone, and with the grid full a press can still meet a shape;
+        # Ctrl+A only selects every shape when none is selected, so the tree empties the selection.
+        clear_tree_selection()
+        # The result of a nested "until" does not reach this generator, so each check is redone.
+        yield ("until", lambda: selected_shape_count() == 0, OP_TIMEOUT_S)
+        require_selected_shapes(0, total, "clearing the selection")
+        select_all_points(sc.gl)
+        yield ("until", lambda: selected_shape_count() == total, OP_TIMEOUT_S)
+        require_selected_shapes(total, total, "the first Ctrl+A")
+        select_all_points(sc.gl)
+        yield ("sleep", SETTLE_MS)
+        require_selected_shapes(total, total, "the select-all")
+
     def view(node):
         v = viewer_node()
         if v.getInput(0) is not None:
@@ -873,6 +901,8 @@ try:
             self.tangent_px = 0.33 * (2 * math.pi * self.radius_px / POINTS)
             ps = vmap.pixel_scale()
             cx, cy = vmap.to_canonical(self.centre)
+            self.centre_canonical = (cx, cy)
+            self.pixel_scale = ps
             self.target_pts = shape_points(cx, cy, self.radius_px * ps, self.tangent_px * ps)
             self.target = None
             self.shapes = []
@@ -921,6 +951,15 @@ try:
 
         def empty_spot(self):
             return QPointF(self.centre.x() + self.radius_px + 25.0, self.centre.y())
+
+        def clear_spot(self, vmap):
+            """Where vmap shows a spot no shape is near: past the target's rim, midway between two of
+            its points and so between their handles, on a diagonal, which leaves the other shapes'
+            cells farther off than on an axis of the target's keep-out square."""
+            a = math.pi / 2 - 2 * math.pi * (POINTS * 3 // 8 + 0.5) / POINTS
+            d = (self.radius_px + 25.0) * self.pixel_scale
+            cx, cy = self.centre_canonical
+            return vmap.to_widget(cx + d * math.cos(a), cy + d * math.sin(a))
 
     def same_snapshot(a, b):
         return all(abs(u - v) < 1e-6 for pa, pb in zip(a, b) for u, v in zip(pa, pb))
@@ -1412,12 +1451,11 @@ try:
             if not OVERLAY_DRAW_LOG:
                 raise RuntimeError("NATRON_OVERLAY_DRAW_LOG is not set")
             st["hover"], st["cached"], st["frames"], st["cached_overlay"] = [], [], [], []
-            click(gl, sc.empty_spot())
-            # The first Ctrl+A selects every shape, the second every point of them.
-            select_all_points(gl)
-            select_all_points(gl)
-            yield ("sleep", SETTLE_MS)
-            require_selected_shapes(len(sc.shapes), len(sc.shapes), "the select-all")
+            # The warp chain's view can sit differently from the Roto's when the shapes were laid out.
+            vmap = ViewerMap(gl)
+            if not vmap.ok:
+                raise RuntimeError("the viewer could not be calibrated for the select-all")
+            yield from select_every_shape(sc, vmap)
             land_passes = []
             ok, land_ms, _ = yield from repaint_until_landed(WARP_LAND_TIMEOUT_S, land_passes)
             st["land"] = (ok, land_ms)

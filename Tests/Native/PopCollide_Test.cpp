@@ -559,8 +559,17 @@ TEST_F(PopCollideTest, MovingPlanePushesRestingParticles)
     });
 }
 
-// A box turning about y gives a particle landing on its top the surface's velocity there, at
-// right angles to the radius, with full friction.
+// A box turning about y gives a particle landing on its top the surface's velocity there, with
+// full friction. The collider is known only at whole frames and its points move in straight lines
+// between them, so a point at radius r turned by theta over a frame moves along the chord:
+// (R - I) p per frame, (r (cos theta - 1), 0, -r sin theta) for p = (r, 0, 0). That has a
+// centripetal part of r (1 - cos theta) per frame against the radius beside the tangential one.
+// The frame-end field holds the chord velocity at the frame-end positions, (I - R^-1) p, whose
+// radial part has the opposite sign, so blending the two by weight w gives
+// r (cos theta - 1) (1 - 2 w) per frame along x. The velocity is rasterised from the surface into
+// voxels, each the mean of the samples inside it, which can sit up to half a voxel from its centre;
+// across the top the velocity changes by about omega per unit, so the tolerance is
+// omega * voxel / 2.
 TEST_F(PopCollideTest, RotatingBoxFlingsParticlesTangentially)
 {
     const double omega = M_PI;
@@ -577,12 +586,22 @@ TEST_F(PopCollideTest, RotatingBoxFlingsParticlesTangentially)
 
     ASSERT_TRUE(collideAndStep(particles, params, movingStep(a, b, 8), &result));
     EXPECT_EQ(1, (int)result.hits);
-    const Vec v = pointVec(particles.detail(), kGeoParticleAttrVelocity, 0);
+    const GeoDetail& d = particles.detail();
+    // On the first substep the weight of the frame-end field is the hit time's fraction of the frame.
+    const double w = d.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrHitTime)->get<float>(0) - kStartFrame;
+    EXPECT_GE(w, 0.);
+    EXPECT_LE(w, 1. / 8. + 1e-4);
+    const double theta = omega / kFps;
     // Turning by +angle about y takes x towards -z.
-    EXPECT_NEAR(-omega * radius, v[2], 0.05 * omega * radius);
-    EXPECT_NEAR(0., v[0], 0.05 * omega * radius);
-    const Vec hitV = pointVec(particles.detail(), kGeoParticleAttrHitV, 0);
-    EXPECT_NEAR(-omega * radius, hitV[2], 0.05 * omega * radius);
+    const double tangential = -kFps * radius * std::sin(theta);
+    const double radial = kFps * radius * (std::cos(theta) - 1.) * (1. - 2. * w);
+    const double tolerance = 0.5 * omega * kVoxel;
+    const Vec v = pointVec(d, kGeoParticleAttrVelocity, 0);
+    EXPECT_NEAR(tangential, v[2], tolerance);
+    EXPECT_NEAR(radial, v[0], tolerance);
+    const Vec hitV = pointVec(d, kGeoParticleAttrHitV, 0);
+    EXPECT_NEAR(tangential, hitV[2], tolerance);
+    EXPECT_NEAR(radial, hitV[0], tolerance);
 }
 
 // Inside a solver, a particle falling onto the ground plane bounces and stays above it.

@@ -38,7 +38,7 @@ Adding, removing or renaming one Roto item rebuilds the Dope Sheet rows of every
   - approach: add maps to `DopeSheetPrivate`, `const Bezier*` → `DSKnobWPtr` and (`const KnobI*`, dimension) → `DSKnobWPtr`. Register and unregister entries where `DSNode` inserts and erases `itemKnobMap` entries, mirroring `registerPaintedFrameRow`/`unregisterPaintedFrameRows`. `findShapeDSKnob` and `findDSKnob` look up the map first. On a hit, check the row still points at the same object, to guard against address reuse. Keep the scan only as the path for knobs of non-Roto nodes if they are not indexed.
   - verify: phase build. `Tests/gui/m261_roto_keys_editors.py`, `m124_dope_sheet_time.py` and `m421_stroke_markers.py` pass under Xvfb.
   - size: M
-- [ ] M508.P2.T2 — Sync item rows instead of rebuilding them
+- [x] M508.P2.T2 — Sync item rows instead of rebuilding them
   - files: `Gui/DopeSheet.cpp`, `Gui/DopeSheet.h`
   - approach: move the per-item body of `rebuildItemRows` (:2335-2389) into `createItemRows(item)`. Keep a map from `RotoDrawableItem*` to the item's `QTreeWidgetItem*`. Replace the rebuild with `syncItemRows()`, which removes the rows of items that are gone (their `itemKnobMap` entries, index entries and painted-frame rows), creates rows for new items, and moves rows whose order changed. The constructor's first build is a sync from empty. Give `itemLabelChanged` its own slot that only sets the text. Call `pruneExpiredKeys` only when rows were removed. Signal connections stay `Qt::UniqueConnection`.
   - verify: phase build. `Tests/gui/m508_roto_dope_sheet_rows.py` row checks pass, and so do the P2.T1 scripts.

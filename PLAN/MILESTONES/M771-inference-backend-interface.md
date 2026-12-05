@@ -20,6 +20,10 @@ Today ORT is hidden behind `InferenceSession` except for `OrtLoader`, which leak
 - `deviceGateKey()` serialises runs per physical device; it stays a static on the neutral API, computed by the backend.
 - The session cache key currently includes the loader pointer; key it on the backend instance instead.
 
+## Decisions
+
+- 2026-12-05 — PR review round 1 (Claude Opus; Codex quota spent): 6 findings, all fixed in 74143057fa — Preferences provider list restored via `detectedProviders()`, `deviceGateKey` computed by the backend, backend swap under one lock, single AI-disabled check.
+
 ## Phase 771.1: Neutral API
 
 - [x] M771.P1.T1 — Introduce the backend interface with an ORT implementation

@@ -1,0 +1,52 @@
+# M810 - MoonRay Startup Stall Bound
+
+`USDRenderMoonRaySubdivisionTest` (and on rerun `USDRenderMoonRayProjectionTest`) hit the 300 s ctest timeout in the debug Test job of PR CI (run 47539258279) while the retry passed in about 11 s; the log shows repeated MoonRay `{dispatcherExit} ... socket was disconnected`. Diagnosis: both hangs are a MoonRay session that started but never delivered a first frame, not teardown. The render thread polls at `Engine/Nodes/Scene/HydraRenderImpl.cpp` ~2787, the arras client is blocked in `SocketPeer::receive`, and execComp is alive and sleeping. `kDelegateStartupStall(300)` (HydraRenderImpl.cpp ~194, applied until `moonRayProgressed` at ~261/~287, from M496 - MoonRay Test Stability) equals the ctest timeout, so the stall detector and engine remake (~2715-2729) never fire before ctest kills the test. Both happened while heavy GPU-filter and Backends tests ran in parallel. This milestone bounds a stuck startup so it remakes the engine or fails fast, and finds why execComp stops answering under load. It serves the rule that renders cancel fast and never hang.
+
+## Scope
+
+**In:**
+- A startup-stall bound well below the ctest timeout, in the product and in tests, so a stuck startup remakes the engine once and then fails with a clear error.
+- Root-causing why execComp stops answering under parallel load.
+- A repeat run gate under parallel load.
+
+**Out:**
+- Cycles cancel latency: M807 - Cycles Cancel Without Blocking Teardown.
+- Changing the mid-render stall bound (`kDelegateStall`, 30 s).
+
+**Edge cases:**
+- A genuinely slow startup (heavy scene, modest machine, the reason for the 300 s in M496 - MoonRay Test Stability) must not be killed by a short bound: the bound has to separate "no sign of life" from "slow but loading", for example by resetting on any change in stats, which `ProgressStall` already does.
+- The remake path runs once (`stallRemade`); a second stall is a failure, as today.
+
+**Assumptions:**
+- The default bound may stay long for real scenes only if the root cause shows a progress signal exists during a healthy slow start; otherwise the default drops too (open question for P1.T2's findings; a short default is the preferred outcome).
+- Tests may set `NATRON_DELEGATE_STARTUP_STALL_S` (about 60) through the test fixture or ctest environment.
+
+## Phase 810.1: Diagnose
+
+- [ ] M810.P1.T1 — Reproduce the hang under parallel load
+  - files: `tools/ci/local/test.sh` (`repeat` mode), `tools/ci/remote/build.sh` (`--repeat-test`, `--repeat-parallel`), `Tests/Scene/USDRenderMoonRay_Test.cpp`
+  - approach: run `--repeat-test USDRenderMoonRay:50` on the debug preset with `--repeat-parallel` raised and heavy GPU-filter/Backends ctest legs running alongside; keep the per-copy stack dump (`--repeat-timeout` ~120). Record how many of 50 hang and what each thread of the render process, arras client and execComp is doing (eu-stack needs docker exec `-u root --privileged`).
+  - verify: at least one hang captured with stacks, or 50 clean iterations reported so P1.T2 works from the CI evidence in run 47539258279 instead.
+  - size: M
+
+- [ ] M810.P1.T2 — Find why execComp stops answering
+  - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (~2787 poll loop, session start), the MoonRay Arras client/execComp code in the openmoonray fork, `libs/` pin
+  - approach: from the stacks and logs, determine whether execComp is waiting on a resource (memory, GPU, a port or socket), lost a `dispatcherExit` race, or was never sent its scene; write the cause and the fix direction as a Decisions entry in this file. Hard debugging: an opus consultant may take it.
+  - verify: the Decisions entry names the cause with evidence (stack frames or log lines), or states that load starves it with no product bug and the bound is the fix.
+  - size: L
+
+## Phase 810.2: Bound
+
+- [ ] M810.P2.T1 — Shorten the startup-stall bound
+  - files: `Engine/Nodes/Scene/HydraRenderImpl.cpp` (`kDelegateStartupStall` ~194, `ProgressStall` ~270-310, remake path ~2715-2729)
+  - approach: lower the default per P1.T2's findings (target 60 s or the shortest that a healthy cold start of the heaviest MoonRay test scene clears with margin of 3x), keep `NATRON_DELEGATE_STARTUP_STALL_S` as the override, and make the failure message say the session never sent a frame within the bound. Apply any root-cause fix from P1.T2 here or in a following task added to this phase.
+  - verify: a unit test of `ProgressStall` with a fake clock shows a stats-less session stalls at the startup bound and a changing one never does; a stuck-startup test (a fake delegate that never frames) remakes once and then errors within the bound.
+  - size: M
+
+- [ ] M810.P2.T2 — Set the bound for the MoonRay tests
+  - files: `Tests/CMakeLists.txt` or the MoonRay test fixture in `Tests/Scene/USDRenderMoonRay_Test.cpp`
+  - approach: set `NATRON_DELEGATE_STARTUP_STALL_S` to about 60 for the MoonRay test processes, well below the 300 s ctest timeout, so a stuck session fails with the stall error, not a ctest kill.
+  - verify: `ctest -R USDRenderMoonRay` passes and `ctest -N -V -R USDRenderMoonRay` shows the environment set.
+  - size: S
+
+**Verification gate:** `--repeat-test USDRenderMoonRay:50` on the debug preset, run under parallel load, ends with zero FAILED lines and no hung copies (count FAILED lines in `ctest-<scheduler>-repeat.log`, not PASSED); the full MoonRay ctest legs stay green.

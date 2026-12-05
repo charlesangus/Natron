@@ -65,6 +65,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   Box recompute is 0 ms on unchanged redraws; uploads stay 0. Targets: none/500 ≤ 30 ms **missed** (45.8); none/100 ≤ 8 ms **missed** (10.6); zero stalls **missed**; warped 500 no worse than 78–89 ms **met**; `overlay_draw` within 10% with no uploads **met**. The closing glFinish runs only under the probe: it times the GPU work the pass queued, so the main-thread cost of none/500 is about 22 ms p50; in `none` mode it is 20.9 ms against about 1 ms under lens/all at the same 501 lists, so it is likely not overlay geometry alone.
 - 2026-12-05 — The bench's 500-shape setup took 66 min with the Roto panel open (dope sheet rebuilds per shape); it now builds with the panel closed (12dabbef48), picks the select-all tool directly (Q cycles tools) and checks the selection (481863ac17, c1fc4d7179).
 - 2026-12-05 — **Targets missed: add a phase 4 (user).** The user chose another phase to attribute the 20.9 ms of GPU work in `none` mode, cut the walk (12.6 ms) and renderer (8.8 ms) at 500, and attribute the stalls, then bench again; the original targets stand. The user approved the four draw-check screenshots (0 differing pixels from base).
+- 2026-12-05 — **Phase 4 planned (opus consultant).** Probe logs: the none-mode closing glFinish is about 43 µs of GPU per shape on the plain (matrix) path only, whatever the list count (warped path 0.1–1.3 ms), so it is not per-list overhead or the viewer image; the cause is still to be named (T1/T2). Bench stalls at none/500 are 230–266 ms main-thread gaps around hover moves: `RotoCurveInteract::onOverlayPenMotion` hit-tests every selected shape with full transform evaluations, not drawing. **PM call:** hover hit-testing (P4.T6) is in scope, because the zero-stalls target the user kept cannot be met without it. The GUI walk (~12 ms at 500) is ~7× the headless redraw (1.8 ms on CI); T1 splits it before T3 tunes it.
 
 ## Phase 766.1: Measure
 
@@ -165,7 +166,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
 
 ## Phase 766.3: Bench
 
-- [ ] M766.P3.T1 — Before/after GUI bench in one sitting
+- [x] M766.P3.T1 — Before/after GUI bench in one sitting
   - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`); results under `.local/vast/runs/`
   - approach:
     - **AppImages.** Get two release AppImages: the base (F25 tip without M766, from its last gate run with `--appimage`) and M766's gate AppImage.
@@ -180,6 +181,50 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
 
       Any target missed goes to the user with the numbers.
   - verify: `## Decisions` has a dated entry with both runs' paths, a before/after table for none/100, none/500, lens/500, all/500 and `overlay_draw`, and each target marked met or missed.
+  - size: M
+
+## Phase 766.4: Remaining redraw and hover cost
+
+- [ ] M766.P4.T1 — Probe GPU time, raster and vertex load, the walk's parts and hover handling
+  - files: `Engine/OverlayDrawProbe.{h,cpp}`, `Gui/ViewerGL.cpp`, `Gui/NodeOverlayRenderer.{h,cpp}`, `Engine/RotoCurveInteract.cpp`, `Gui/ViewerTab20.cpp`, `Tests/NodeOverlayRenderer_Test.cpp`, `tools/bench/gui/roto_bench.py`, `tools/bench/gui/README.md`
+  - approach: only when the probe is on. GL_TIMESTAMP queries (`glQueryCounter`) at pass start, around the Roto lists and at pass end, read after the closing glFinish (`ViewerGL.cpp` ~912), give `gpu_lists_ms` / `gpu_other_ms`; GL_SAMPLES_PASSED gives `samples`. The renderer counts drawn `vertices` and `draw_calls`. The walk splits into `walk_select_ms` (`getCurvesOverlaySelection`), `walk_sig_ms`, `walk_dispatch_ms` (in `drawOverlayDrawList` outside the renderer), `walk_key_ms` (`keySelectedCpsBox`) and `walk_extras_ms`. Each pen motion logs a `pen` record with `pen_ms` and `roto_hover_ms` (`notifyOverlaysPenMotion`, `ViewerTab20.cpp` ~661). An attribution switch `NATRON_OVERLAY_PROBE_GL=noshadow|nosmooth|nodash`, honoured only with the probe on. `roto_bench.py` spreads the fields and lists stalls beside pen records.
+  - verify: a new `NodeOverlayRendererTest` case checks vertex and draw counts for a known list; `RotoOverlayDrawSpeed_Test` and `RotoCurvesOverlayCache_Test` pass; `py_compile roto_bench.py`; remote gate with `--gui` (m434/m435/m766 scripts green, 0 differing pixels with the probe off).
+  - size: M
+
+- [ ] M766.P4.T2 — Attribution sitting on the cloud VM
+  - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`); results under `.local/vast/runs/`
+  - approach: one VM, T1's AppImage. `run.sh --host --preset overlay-warp --overlay-warp none,lens --overlay-warp-shapes 500`, then none/500 again under each `NATRON_OVERLAY_PROBE_GL` value. Record GPU ms, samples and vertices for the plain vs warped paths, the walk sub-split, and pen_ms per stall. Name the GPU cause and pick T5's branch.
+  - verify: dated Decisions entry with the numbers, the named GPU cause, the hover cost per move, and which of T3–T6 stay (10% rule).
+  - size: M
+
+- [ ] M766.P4.T3 — One transform and selection evaluation per shape per pass
+  - files: `Engine/RotoCurveInteract.{h,cpp}`, `Engine/Bezier.{h,cpp}`, `Engine/RotoDrawableItem.{h,cpp}`, `Tests/RotoCurvesOverlayCache_Test.cpp`, `Tests/RotoOverlayDrawSpeed_Test.cpp`
+  - approach: keep `CurvesOverlaySelection` across passes, keyed on a selection/hover/drag generation bumped by every mutation of `selectedItems`, `selectedCps`, `featherBarBeingHovered/Dragged` and `tangentBeingDragged` (`RotoCurveInteract.cpp` ~3277). Evaluate `getOverlayTransformAtTime` once per shape in the walk and pass the matrix and id to a `getOverlayPolygons` overload (`Bezier.cpp` ~3767) and to `keySelectedCpsBox` (~3874); replace the `selectedCps` list compare (~3877) with the generation. Read active/locked/colour under one lock per shape; skip the per-point `isLinkedToTrack` loop when `hasTrackLinks()` is false. Track links, expressions and time still invalidate.
+  - verify: new cache tests (select/deselect a point, hover and drag a feather bar, move a linked track each rebuild the right list); existing cache tests pass; `RotoOverlayDrawSpeed_Test` median before/after in Decisions.
+  - size: L
+
+- [ ] M766.P4.T4 — One renderer state setup per Roto pass and no redundant per-batch state
+  - files: `Engine/OverlaySupport.h`, `Gui/ViewerGL.{h,cpp}`, `Gui/ViewerGLPrivate.h`, `Gui/NodeOverlayRenderer.{h,cpp}`, `Engine/RotoCurveInteract.cpp`, `Tests/NodeOverlayRenderer_Test.cpp`
+  - approach: struck P2.T1's batch API (begin/end around `drawCurvesOverlay`'s run loop; one projection query and attrib push per batch; per-list shadow-then-colour kept), plus a pass-wide shadow of smoothing, width and pointer state so unchanged `glEnable`/`glLineWidth`/`glPointSize` calls are skipped. Kept only if T2 shows plain-path renderer time is not just GPU backlog.
+  - verify: setup-count and FBO pixel-identity cases in `NodeOverlayRendererTest`; `m434_overlay_cache.py` green.
+  - size: L
+
+- [ ] M766.P4.T5 — Remove the plain path's GPU cost named in T2
+  - files: per T2 (likely `Gui/NodeOverlayRenderer.cpp`, `Gui/ViewerGL.cpp`, `Engine/OverlayDrawList.cpp`)
+  - approach: a state or sync difference from the warped path → make the plain path issue what the warped path issues. Raster/vertex load (dash expansion, smooth lines, shadow) → draw fewer vertices without changing pixels (e.g. merge consecutive dash segments into one GL_LINES batch per list). No pixel-identical cut → record the floor and put a revised target to the user.
+  - verify: `m766_roto_overlay_draw.py` 0 differing pixels against base references; NodeOverlayRenderer FBO identity case; gate green.
+  - size: L
+
+- [ ] M766.P4.T6 — Cheap hover hit-testing at 500 selected shapes
+  - files: `Engine/RotoCurveInteract.{h,cpp}`, `Engine/RotoCurveContext.cpp`, `Engine/Bezier.{h,cpp}`, new `Tests/RotoHoverHitTest_Test.cpp`, `Tests/CMakeLists.txt`
+  - approach: in `onOverlayPenMotion` (~4650–4770), `isNearbyBezier` (`RotoCurveContext.cpp` ~690), `isPointOnCurve` (`Bezier.cpp` ~1746) and `isNearbyFeatherBar` (~2668), use the memoised overlay transform instead of `getTransformAtTime`, and reject shapes whose cached `BezierOverlayPolygons` curve/feather box plus tolerance (and feather-bar length) misses the cursor. Hit order and results unchanged.
+  - verify: the new test checks the hover result over a grid of positions on 500 selected shapes matches the unfiltered result, and the pen-motion median is ≤ 10 ms on CI; cache tests pass.
+  - size: L
+
+- [ ] M766.P4.T7 — Before/after GUI bench in one sitting
+  - files: `PLAN/MILESTONES/M766-roto-overlay-draw-speed.md` (`## Decisions`); results under `.local/vast/runs/`
+  - approach: as P3.T1. Base = F25 tip AppImage, M766 = phase 4 gate AppImage, both `--preset overlay-warp --overlay-warp none,lens,all --overlay-warp-shapes 100,500` and `--preset overlay` on one VM, back to back, about 30 min, never dropping none/500. Compare with `compare.py`.
+  - verify: dated Decisions entry with both run paths; before/after table (none/100, none/500, lens/500, all/500, `overlay_draw`) with p95, walk/renderer/finish/gpu split, lists, uploads, stalls and pen_ms; each target marked met or missed; misses go to the user.
   - size: M
 
 **Verification gate:** a remote release build of the F25 lane is green, with these ctest tests passing: `RotoOverlayDrawSpeed_Test`, `RotoCurvesOverlayCache_Test` (including `TrackLinkedPointMoveRebuildsItsList`), `NodeOverlayRenderer_Test` (the batch setup-count and pixel-identity cases), `OverlayPointMap_Test` and `OverlayPath_Test`, plus the full suite. The remote gate with `--gui` runs `m766_roto_overlay_draw.py` (0 differing pixels against the base references, scale 1 and 2), `m434_overlay_cache.py` and `m435_overlays_through_warps.py` green. P3.T1's sitting shows that the Decisions targets are met (or the user accepts the revised numbers), and the user approves the screenshots.

@@ -1,5 +1,9 @@
 ## Pending
 
+### 2026-12-05T23:40:00Z — change-request
+- refs: M542
+- Follow-up deferred from M542 - PyroSolver Node And Sourcing's review (PR #571), for F35 - Pyro (fits M548 - Pyro Quick Setups And Checkpoints or a small new member): the timeline cache line and the viewer's solved-frame display only look at `GeoSolverEnd` (`Gui/TimeLineGui.cpp`, `Gui/ViewerTab.cpp`), so `PyroSolver`'s cached frames don't show on the timeline. Generalise them over the shared `GeoSolverWalk` helper (Engine/Nodes/Loop/GeoSolverWalk.h, extracted in M542) or a solver-cache interface both nodes implement; check: play a PyroSolver 1–24 and the timeline shows frames 1–24 cached, an edit clears them.
+
 
 ### 2026-12-05T23:00:00Z — info
 - refs: M508

@@ -243,7 +243,7 @@ future core work has solid ground to build on.
 | M615 | Geometry Loops UAT Round 1 | done | - | bosley-executor | E22 | F18 | | [M615-geometry-loops-uat-round-1.md](PLAN/MILESTONES/M615-geometry-loops-uat-round-1.md) |
 | M405 | Particle Solver Core | done | M404, M359 | bosley-executor-2 | E22 | F19 | | [M405-particle-solver-core.md](PLAN/MILESTONES/M405-particle-solver-core.md) |
 | M406 | Particle Forces And Wrangle | done | M405, M360 | natron-executor-2 | E22 | F19 | | [M406-particle-forces-and-wrangle.md](PLAN/MILESTONES/M406-particle-forces-and-wrangle.md) |
-| M407 | Particle Collisions | doing | M405, M418 | natron-executor-2 | E22 | F19 | | [M407-particle-collisions.md](PLAN/MILESTONES/M407-particle-collisions.md) |
+| M407 | Particle Collisions | done | M405, M418 | natron-executor-2 | E22 | F19 | | [M407-particle-collisions.md](PLAN/MILESTONES/M407-particle-collisions.md) |
 | M408 | Kernel Language GPU Backend | done | M360 | | E22 | F19 | | [M408-kernel-language-gpu-backend.md](PLAN/MILESTONES/M408-kernel-language-gpu-backend.md) |
 | M409 | Particle GPU Path | todo | M406, M407, M408 |  | E22 | F19 | | [M409-particle-gpu-path.md](PLAN/MILESTONES/M409-particle-gpu-path.md) |
 | M412 | 2D Image Particles | doing | M405, M406 | natron-executor-2 | E22 | F19 | | [M412-2d-image-particles.md](PLAN/MILESTONES/M412-2d-image-particles.md) |

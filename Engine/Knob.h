@@ -999,13 +999,6 @@ public:
     virtual void setHolder(KnobHolder* holder) = 0;
 
     /**
-     * @brief The holder, kept alive for as long as the returned pointer is held. Null when the knob has
-     * no holder, when it is being destroyed, or when it is not owned through a shared pointer (the
-     * project, the settings and panels live as long as their app).
-     **/
-    virtual KnobHolderPtr lockHolderLifetime() const = 0;
-
-    /**
      * @brief Get the knob dimension. MT-safe as it is static and never changes.
      **/
     virtual int getDimension() const = 0;
@@ -2140,7 +2133,6 @@ public:
     virtual const std::string& getIconLabel(bool checked = false) const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual KnobHolder* getHolder() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void setHolder(KnobHolder* holder) OVERRIDE FINAL;
-    virtual KnobHolderPtr lockHolderLifetime() const OVERRIDE FINAL WARN_UNUSED_RETURN;
 
     /**
      * @brief The holder, null when it is gone. pin keeps it alive while held; it stays null for a
@@ -3501,6 +3493,11 @@ public:
 protected:
     // Clears the holder of every knob still attached to this one.
     void detachKnobs();
+
+private:
+    // Makes this the knob's holder unless it already has one, giving it the reference to pin this
+    // through first.
+    void attachKnob(KnobI* knob);
 
 public:
     /**

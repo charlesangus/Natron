@@ -144,7 +144,6 @@ Node::load(const CreateNodeArgs& args)
         NodeCreationStageLog::Scope stage("pluginInstanceOfx");
         _imp->effect = appPTR->createOFXEffect(thisShared, args);
         assert(_imp->effect);
-        _imp->effect->adoptKnobLifetimes();
         _imp->hostedEffect.store(_imp->effect.get(), std::memory_order_release);
     }
 

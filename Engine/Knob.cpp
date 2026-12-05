@@ -500,9 +500,11 @@ struct KnobHelperPrivate
     // Detaching and re-adding a knob on the main thread rewrite this while render threads read it.
     std::atomic<KnobHolder*> holder;
 
-    // Written once, before another thread can reach the knob, and never cleared: plain fields suffice.
+    // Set once on the main thread and never cleared. holderLifetime is written before the release store
+    // of holderLifetimeOwner, so a reader that acquires a non-null owner sees it complete, even when
+    // the backfill runs after the knob already names its holder.
     // holderLifetimeOwner is the holder holderLifetime references, which the knob may have left since.
-    KnobHolder* holderLifetimeOwner = nullptr;
+    std::atomic<KnobHolder*> holderLifetimeOwner { nullptr };
     std::weak_ptr<KnobHolder> holderLifetime;
     mutable QMutex labelMutex;
     std::string label; //< the text label that will be displayed  on the GUI
@@ -758,7 +760,7 @@ struct KnobHelperPrivate
 
     void adoptHolderLifetime(KnobHolder* owner)
     {
-        if (holderLifetimeOwner || !owner) {
+        if (holderLifetimeOwner.load(std::memory_order_relaxed) || !owner) {
             return;
         }
         std::weak_ptr<KnobHolder> lifetime = owner->getLifetimeReference();
@@ -766,7 +768,7 @@ struct KnobHelperPrivate
             return;
         }
         holderLifetime = std::move(lifetime);
-        holderLifetimeOwner = owner;
+        holderLifetimeOwner.store(owner, std::memory_order_release);
     }
 
     // The holder, and when a shared pointer owns it the reference that keeps it alive. A holder whose
@@ -784,15 +786,26 @@ struct KnobHelperPrivate
         if (!h) {
             return held;
         }
-        if (!holderLifetimeOwner) {
+        KnobHolder* owner = holderLifetimeOwner.load(std::memory_order_acquire);
+        if (!owner) {
             held.holder = h;
 
             return held;
         }
-        if (h == holderLifetimeOwner) {
+        if (h == owner) {
             held.pin = holderLifetime.lock();
             if (held.pin) {
                 held.holder = h;
+
+                return held;
+            }
+            // A new effect may have been allocated where the knob's first one was freed. Only a
+            // registered, still owned effect is accepted, so a dying holder stays reported as none.
+            KnobHolder* registered = 0;
+            EffectInstancePtr effect = EffectInstance::lockHolder(*publicInterface, &registered);
+            if (effect) {
+                held.holder = registered;
+                held.pin = std::move(effect);
             }
 
             return held;
@@ -5567,12 +5580,6 @@ KnobHelper::getHolder() const
     return _imp->holder.load(std::memory_order_acquire);
 }
 
-KnobHolderPtr
-KnobHelper::lockHolderLifetime() const
-{
-    return _imp->pinHolder().pin;
-}
-
 KnobHolder*
 KnobHelper::pinHolder(KnobHolderPtr* pin) const
 {
@@ -9830,6 +9837,22 @@ KnobHolder::adoptKnobLifetimes()
 }
 
 void
+KnobHolder::attachKnob(KnobI* knob)
+{
+    KnobHelper* helper = dynamic_cast<KnobHelper*>(knob);
+    if (!helper) {
+        return;
+    }
+    // A render clone adds the knobs it shares with its original, which stays their holder.
+    KnobHolder* current = helper->_imp->holder.load(std::memory_order_acquire);
+    if (!current || (current == this)) {
+        helper->_imp->adoptHolderLifetime(this);
+    }
+    KnobHolder* expected = 0;
+    helper->_imp->holder.compare_exchange_strong(expected, this, std::memory_order_acq_rel);
+}
+
+void
 KnobHolder::addKnobToViewerUI(const KnobIPtr& knob)
 {
     assert( QThread::currentThread() == qApp->thread() );
@@ -9890,16 +9913,7 @@ KnobHolder::addKnob(const KnobIPtr& k)
         }
     }
     _imp->knobs.push_back(k);
-    KnobHelper* helper = dynamic_cast<KnobHelper*>(k.get());
-    if (helper) {
-        // A render clone adds the knobs it shares with its original, which stays their holder.
-        KnobHolder* current = helper->_imp->holder.load(std::memory_order_acquire);
-        if (!current || (current == this)) {
-            helper->_imp->adoptHolderLifetime(this);
-        }
-        KnobHolder* expected = 0;
-        helper->_imp->holder.compare_exchange_strong(expected, this, std::memory_order_acq_rel);
-    }
+    attachKnob(k.get());
     _imp->knobListGeneration.fetch_add(1, std::memory_order_acq_rel);
     bumpKnobsContentGeneration(k.get());
     KnobHelper::moveHashedMetadataSourcesGeneration();
@@ -9928,16 +9942,7 @@ KnobHolder::insertKnob(int index,
         std::advance(it, index);
         _imp->knobs.insert(it, k);
     }
-    KnobHelper* helper = dynamic_cast<KnobHelper*>(k.get());
-    if (helper) {
-        // A render clone adds the knobs it shares with its original, which stays their holder.
-        KnobHolder* current = helper->_imp->holder.load(std::memory_order_acquire);
-        if (!current || (current == this)) {
-            helper->_imp->adoptHolderLifetime(this);
-        }
-        KnobHolder* expected = 0;
-        helper->_imp->holder.compare_exchange_strong(expected, this, std::memory_order_acq_rel);
-    }
+    attachKnob(k.get());
     _imp->knobListGeneration.fetch_add(1, std::memory_order_acq_rel);
     bumpKnobsContentGeneration(k.get());
     KnobHelper::moveHashedMetadataSourcesGeneration();

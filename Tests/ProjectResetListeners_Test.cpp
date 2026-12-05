@@ -96,12 +96,31 @@ listens(const KnobIPtr& driver,
     return (found != listeners.end()) && (dimension < (int)found->second.size()) && found->second[dimension].isListening;
 }
 
-// A knob may outlive its effect, but must then point at no holder rather than at freed memory. Every
-// knob checked here belongs to an effect.
+KnobHolder*
+pinnedHolder(const KnobIPtr& knob,
+             KnobHolderPtr* pin)
+{
+    const KnobHelper* helper = dynamic_cast<const KnobHelper*>(knob.get());
+
+    return helper ? helper->pinHolder(pin) : 0;
+}
+
+KnobHolderPtr
+holderPin(const KnobIPtr& knob)
+{
+    KnobHolderPtr pin;
+    (void)pinnedHolder(knob, &pin);
+
+    return pin;
+}
+
+// A knob may outlive its holder, but must then point at no holder rather than at freed memory.
 bool
 holderIsLive(const KnobIPtr& knob)
 {
-    return !knob->getHolder() || (knob->lockHolderLifetime() != nullptr);
+    KnobHolderPtr pin;
+
+    return !knob->getHolder() || (pinnedHolder(knob, &pin) != 0);
 }
 
 std::string
@@ -168,7 +187,7 @@ TEST_F(ProjectResetListenersTest, LifetimeReferenceKeepsDeletedDriverAlive)
     ASSERT_TRUE(listens(g.driverWhite, g.readerWhite, 0));
 
     const EffectInstanceWPtr w = g.driver->getEffectInstance();
-    KnobHolderPtr pin = g.driverWhite->lockHolderLifetime();
+    KnobHolderPtr pin = holderPin(g.driverWhite);
     ASSERT_TRUE(pin != nullptr);
     EXPECT_TRUE(pin.get() == static_cast<KnobHolder*>(w.lock().get()));
 
@@ -178,8 +197,8 @@ TEST_F(ProjectResetListenersTest, LifetimeReferenceKeepsDeletedDriverAlive)
 
     pin.reset();
     EXPECT_TRUE(w.expired());
-    EXPECT_TRUE(g.driverWhite->lockHolderLifetime() == nullptr);
-    EXPECT_TRUE(holderIsLive(g.driverWhite));
+    EXPECT_TRUE(holderPin(g.driverWhite) == nullptr);
+    EXPECT_EQ(nullptr, g.driverWhite->getHolder());
 
     const KnobColorPtr readerWhite = std::dynamic_pointer_cast<KnobColor>(g.readerWhite);
     ASSERT_TRUE(readerWhite != nullptr);
@@ -196,7 +215,7 @@ TEST_F(ProjectResetListenersTest, DeletedDriverIsGoneWithoutALifetimeReference)
     g.driver->destroyNode(true, false);
     g.driver.reset();
     EXPECT_TRUE(w.expired());
-    EXPECT_TRUE(g.driverWhite->lockHolderLifetime() == nullptr);
+    EXPECT_TRUE(holderPin(g.driverWhite) == nullptr);
 }
 
 // The project lives as long as its app: its knobs give their holder without a reference.
@@ -211,7 +230,51 @@ TEST_F(ProjectResetListenersTest, ProjectKnobHolderIsNotPinned)
     KnobHolderPtr pin;
     EXPECT_TRUE(helper->pinHolder(&pin) == static_cast<KnobHolder*>(project.get()));
     EXPECT_TRUE(pin == nullptr);
-    EXPECT_TRUE(helper->lockHolderLifetime() == nullptr);
+}
+
+// Knobs an effect made before a shared pointer owned it get their reference once one does.
+TEST_F(ProjectResetListenersTest, EveryKnobOfANewEffectPinsIt)
+{
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(getApp(), &g));
+    const EffectInstancePtr effect = g.reader->getEffectInstance();
+    const KnobsVec& knobs = effect->getKnobs();
+    ASSERT_FALSE(knobs.empty());
+
+    for (KnobsVec::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if ((*it)->getHolder() != effect.get()) {
+            continue;
+        }
+        KnobHolderPtr pin;
+        EXPECT_TRUE(pinnedHolder(*it, &pin) == static_cast<KnobHolder*>(effect.get())) << (*it)->getName();
+        EXPECT_TRUE(pin.get() == static_cast<KnobHolder*>(effect.get())) << (*it)->getName();
+    }
+}
+
+// A knob that moves to another effect keeps its reference to the first, so it pins the second through
+// the registered effects instead.
+TEST_F(ProjectResetListenersTest, KnobMovedToAnotherEffectPinsItsNewHolder)
+{
+    ReaderOverDriver g;
+    ASSERT_TRUE(build(getApp(), &g));
+    const EffectInstancePtr from = g.reader->getEffectInstance();
+    const EffectInstancePtr to = g.driver->getEffectInstance();
+
+    KnobDoublePtr moved = from->createDoubleKnob("moved", "Moved", 1);
+    ASSERT_TRUE(moved != nullptr);
+    EXPECT_TRUE(holderPin(moved).get() == static_cast<KnobHolder*>(from.get()));
+
+    from->removeKnobFromList(moved.get());
+    EXPECT_EQ(nullptr, moved->getHolder());
+    to->insertKnob(0, moved);
+    ASSERT_EQ(static_cast<KnobHolder*>(to.get()), moved->getHolder());
+
+    KnobHolderPtr pin;
+    EXPECT_TRUE(pinnedHolder(moved, &pin) == static_cast<KnobHolder*>(to.get()));
+    EXPECT_TRUE(pin.get() == static_cast<KnobHolder*>(to.get()));
+
+    to->deleteKnob(moved.get(), false);
+    EXPECT_EQ(nullptr, moved->getHolder());
 }
 
 TEST_F(ProjectResetListenersTest, DeletedKnobLeavesItsMasters)

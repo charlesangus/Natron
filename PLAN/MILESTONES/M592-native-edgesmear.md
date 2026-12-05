@@ -49,3 +49,4 @@ A native **EdgeSmear** node, part of the edge-extend family (`PLAN/DECISIONS/202
 ## Decisions
 
 - 2026-12-05 — **UV fill uses EdgePush's current fill, not a pyramid (PM).** M238 replaced the pyramid with an exact nearest-seed transform plus a seam blur that widens with distance; EdgeSmear runs that same fill over the identity coordinates (x, y), giving a source-coordinate field that is exact at the edge and smooth further out, then resamples the source (EdgePush colour fill for non-solid landings) with STMap's filter. Reuses EdgeFillKit::nearestSeeds, nearestseed.slang and the compensated seam-blur sums.
+- 2026-12-05 — **No grain requirement; Cubic stays the default (user).** The "variance within 10%" verify line is dropped. Measured (share of source grain 1 px / 4 px out): Impulse 103/97%, Rifman 98/91%, Cubic 91/74%, EdgePush 75/60%.

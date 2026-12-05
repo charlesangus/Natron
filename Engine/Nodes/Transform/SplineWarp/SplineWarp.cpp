@@ -2299,7 +2299,7 @@ SplineWarp::renderOpGpu(const GpuRenderArgs& args)
     if (maskPlane) {
         cookie = computeCookieMask(query.time, settings, query.mappedScale, par);
         if (!cookie && aborted()) {
-            // The region task reads a failed recording under an abort as the abort, not an error.
+            // The region task reads a failed recording as the abort, not an error, once the render's abort info is set.
             return eStatusFailed;
         }
     }

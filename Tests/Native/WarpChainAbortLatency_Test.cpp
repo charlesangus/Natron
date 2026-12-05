@@ -211,6 +211,7 @@ public:
             watchdog.start((int)kGuard.count());
             TestWatchdog::setPhase("joining a render that did not return after its abort");
             _thread.join();
+            TestWatchdog::setPhase("start");
 
             return;
         }
@@ -723,7 +724,11 @@ TEST(SplineWarpLruCacheAbortTest, AWaiterStopsWaitingOnItsOwnAbort)
             return 3;
         });
     });
-    ASSERT_TRUE(held.waitForStart());
+    if (!held.waitForStart()) {
+        release.set_value();
+        owner.join();
+        FAIL() << "the build did not start";
+    }
 
     bool threw = false;
     try {
@@ -757,7 +762,10 @@ TEST(SplineWarpLruCacheAbortTest, AWaiterSeesAnAbandonedBuildAndRebuilds)
             ownerThrew = true;
         }
     });
-    ASSERT_TRUE(held.waitForStart());
+    if (!held.waitForStart()) {
+        owner.join();
+        FAIL() << "the build did not start";
+    }
 
     bool waiterThrew = false;
     try {

@@ -48,6 +48,7 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -3725,17 +3726,49 @@ protected:
         return out;
     }
 
-    // The largest difference of a channel between the flattened deep and the colour over the frame.
+    /**
+     * The largest difference of a channel between the flattened deep and the colour over the frame.
+     * worstPixel, when given, describes the pixel it is at: its flatten, its colour and its samples.
+     **/
     static double flattenError(const HydraRender::Result& result,
-                               bool alphaOnly)
+                               bool alphaOnly,
+                               std::string* worstPixel = nullptr)
     {
         double worst = 0.;
+        std::size_t worstAt = 0;
         const std::size_t pixels = (std::size_t)result.deep.width * result.deep.height;
         for (std::size_t p = 0; p < pixels; ++p) {
             const std::array<double, 4> flat = flattenDeep(result.deep, p);
             for (int c = alphaOnly ? 3 : 0; c < 4; ++c) {
-                worst = std::max(worst, std::abs(flat[c] - (double)result.rgba[p * 4 + c]));
+                const double error = std::abs(flat[c] - (double)result.rgba[p * 4 + c]);
+                if (error > worst) {
+                    worst = error;
+                    worstAt = p;
+                }
             }
+        }
+        if (worstPixel && (pixels > 0)) {
+            const std::array<double, 4> flat = flattenDeep(result.deep, worstAt);
+            std::ostringstream text;
+            text << "worst pixel " << (worstAt % result.deep.width) << "," << (worstAt / result.deep.width) << ": flatten";
+            for (int c = 0; c < 4; ++c) {
+                text << " " << flat[c];
+            }
+            text << ", colour";
+            for (int c = 0; c < 4; ++c) {
+                text << " " << result.rgba[worstAt * 4 + c];
+            }
+            const std::uint64_t offset = result.deep.samples->offsets[worstAt];
+            const std::uint32_t count = result.deep.samples->sampleCounts[worstAt];
+            text << ", " << count << " samples:";
+            for (std::uint32_t s = 0; s < count; ++s) {
+                text << " [";
+                for (std::size_t c = 0; c < result.deep.channelNames.size(); ++c) {
+                    text << (c ? " " : "") << result.deep.channelNames[c] << "=" << result.deep.samples->channels[c][offset + s];
+                }
+                text << "]";
+            }
+            *worstPixel = text.str();
         }
 
         return worst;
@@ -3906,7 +3939,8 @@ TEST_F(USDRenderCyclesDeepTest, FortyCardsFlattenToTheColour)
     ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
     ASSERT_EQ((std::size_t)kSize * kSize * 4, result.rgba.size());
     EXPECT_GT(result.deep.samples->sampleCounts[pixelIndex(kDeepCentre, kDeepCentre)], 8u);
-    EXPECT_LE(flattenError(result, false), 1e-3);
+    std::string worstPixel;
+    EXPECT_LE(flattenError(result, false, &worstPixel), 1e-3) << worstPixel;
 }
 
 // Deep buffers that cannot be allocated leave the flat render and fail the deep AOV with the reason.
@@ -3936,7 +3970,8 @@ TEST_F(USDRenderCyclesDeepTest, DeepFlattensToTheColourAndItsPixelsAreTheFlatten
     ASSERT_TRUE(result.deep.valid()) << result.deepFailure;
     const std::size_t pixels = (std::size_t)kSize * kSize;
     ASSERT_EQ(pixels * 4, result.rgba.size());
-    EXPECT_LE(flattenError(result, false), 1e-3);
+    std::string worstPixel;
+    EXPECT_LE(flattenError(result, false, &worstPixel), 1e-3) << worstPixel;
 
     ASSERT_EQ(pixels * 4, result.deepFlat.size());
     std::size_t covered = 0;
@@ -4067,12 +4102,25 @@ fogBoxScene(double back)
 }
 
 // volume-sphere.0001.vdb's density, a sphere of radius 0.5 at x = -0.625 on the z = 0 plane, seen
-// from z = 10.
+// from z = 10, bound to an absorbing, emitting fog that reads it, so neither lighting nor the default
+// volume shader plays a part.
 std::string
 vdbFogScene()
 {
     return "#usda 1.0\n(\n    upAxis = \"Y\"\n)\n\ndef Xform \"World\"\n{\n"
-           "    def Volume \"Smoke\"\n    {\n"
+           "    def Material \"Fog\"\n    {\n"
+           "        token outputs:cycles:volume.connect = </World/Fog/Volume.outputs:Volume>\n"
+           "        def Shader \"Volume\"\n        {\n"
+           "            uniform token info:id = \"cycles_principled_volume\"\n"
+           "            string inputs:density_attribute = \"density\"\n"
+           "            float inputs:density = 1\n"
+           "            color3f inputs:color = (0, 0, 0)\n"
+           "            color3f inputs:absorption_color = (0, 0, 0)\n"
+           "            float inputs:emission_strength = 1\n"
+           "            color3f inputs:emission_color = (1, 0.5, 0.25)\n"
+           "            token outputs:Volume\n        }\n    }\n"
+           "    def Volume \"Smoke\" (\n        prepend apiSchemas = [\"MaterialBindingAPI\"]\n    )\n    {\n"
+           "        rel material:binding = </World/Fog>\n"
            "        rel field:density = </World/Smoke/density>\n"
            "        def OpenVDBAsset \"density\"\n        {\n"
            "            asset filePath = @" NATRON_TESTS_FIXTURES_DIR "/volume-sphere.0001.vdb@\n"
@@ -4113,7 +4161,9 @@ volumeSamples(const HydraDeepBuffer& deep,
 } // anon namespace
 
 // A fog box is one sample a pixel, from where the camera ray enters it to where it leaves, that
-// flattens to the colour.
+// flattens to the colour. Its opacity is the box's along the pixel's ray, which crosses the 2 units
+// of fog at a slant away from the centre of the frame: /World/Cam's default 15.2908 mm vertical
+// aperture over its 50 mm focal length spans the square frame, as the render fills it.
 TEST_F(USDRenderCyclesDeepTest, AFogBoxIsASegmentFromItsEntryToItsExit)
 {
     if (!cyclesOrSkip()) {
@@ -4132,9 +4182,14 @@ TEST_F(USDRenderCyclesDeepTest, AFogBoxIsASegmentFromItsEntryToItsExit)
         ASSERT_EQ((std::size_t)1, segments.size()) << "pixel " << p;
         EXPECT_NEAR(9., segments[0].first, 1e-2) << "pixel " << p;
         EXPECT_NEAR(11., segments[0].second, 1e-2) << "pixel " << p;
-        EXPECT_NEAR(1. - std::exp(-1.), flattenDeep(result.deep, p)[3], 1e-3) << "pixel " << p;
+        const double halfTangent = 15.2908 / (2. * 50.);
+        const double tx = (((double)(p % kSize) + 0.5) / kSize * 2. - 1.) * halfTangent;
+        const double ty = (((double)(p / kSize) + 0.5) / kSize * 2. - 1.) * halfTangent;
+        const double opticalDepth = 0.5 * 2. * std::sqrt(1. + tx * tx + ty * ty);
+        EXPECT_NEAR(1. - std::exp(-opticalDepth), flattenDeep(result.deep, p)[3], 1e-3) << "pixel " << p;
     }
-    EXPECT_LE(flattenError(result, false), 1e-3);
+    std::string worstPixel;
+    EXPECT_LE(flattenError(result, false, &worstPixel), 1e-3) << worstPixel;
 }
 
 // A VDB fog gives segment samples where the camera sees its sphere, within the sphere's depths.
@@ -4151,8 +4206,9 @@ TEST_F(USDRenderCyclesDeepTest, AVdbFogGivesSegments)
     ASSERT_TRUE(z >= 0 && zBack >= 0);
 
     // Separates "the VDB never rendered" from "it rendered but wrote no deep segments": the flat
-    // alpha of this same render is checked first, at the sphere's centre (x = -0.625, column 22 of
-    // the middle row at 15.27 pixels a unit).
+    // alpha of this same render is checked first, at the sphere's centre (x = -0.625, column 18 of
+    // the middle row at 20.93 pixels a unit, the 15.2908 mm default vertical aperture filling the
+    // square frame).
     const std::size_t pixels = (std::size_t)kSize * kSize;
     ASSERT_EQ(pixels * 4, result.rgba.size());
     float maxAlpha = 0.f;
@@ -4164,9 +4220,10 @@ TEST_F(USDRenderCyclesDeepTest, AVdbFogGivesSegments)
         totalSamples += result.deep.samples->sampleCounts[p];
     }
     std::cout << "AVdbFogGivesSegments: max flat alpha " << maxAlpha << ", total deep samples " << totalSamples << std::endl;
-    const float centreAlpha = result.rgba[pixelIndex(22, kSize / 2) * 4 + 3];
+    const float centreAlpha = result.rgba[pixelIndex(18, kSize / 2) * 4 + 3];
     ASSERT_GT(centreAlpha, 0.f) << "the VDB volume did not render: flat alpha at the sphere's centre is " << centreAlpha
-                                << ", max flat alpha " << maxAlpha << ", total deep samples " << totalSamples;
+                                << ", max flat alpha " << maxAlpha << ", total deep samples " << totalSamples
+                                << "; warning: " << result.warning << "; errors: " << result.errors;
 
     int withSegments = 0;
     for (std::size_t p = 0; p < pixels; ++p) {

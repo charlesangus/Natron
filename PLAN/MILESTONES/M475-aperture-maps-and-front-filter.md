@@ -52,13 +52,13 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
   - verify: tests: a disconnected input is bit-identical; a white map with Disc equals the Disc kernel within 1e-6; a red-only map gives a red-only kernel; apertureRotation 90 rotates the kernel; an all-black map gives the node error and identity output.
   - size: L
 
-- [ ] M475.P1.T3 — Probe-read inputs: engine hook and state plumbing
+- [x] M475.P1.T3 — Probe-read inputs: engine hook and state plumbing
   - files: `Engine/EffectInstance.{h,cpp}`, `Engine/RenderScheduler.{h,cpp}`, `Engine/GpuRegionTask.cpp`, `Engine/GpuRender.h`, `Engine/PassExecutor.h`
   - approach: `EffectInstance::renderContinuationReadsInput(int)` (default true: today's rule); a host-state slot on `RenderContinuation` carried through `Continuation`, `RegionReport`, `GpuRegionTask` into `GpuRenderArgs`/`PassGpuIO::continuationState`. A probe that `getImage`s an undeclared input that is a region member fails cleanly (a real failure path, not an assert).
   - verify: tests: state reaches the recorder; the undeclared-read guard fires; LoopEnd unchanged.
   - size: L (opus)
 
-- [ ] M475.P1.T4 — Placement keeps a continuation fused with its unread dependencies
+- [x] M475.P1.T4 — Placement keeps a continuation fused with its unread dependencies
   - files: `Engine/GpuPlacement.{h,cpp}`, `Engine/Nodes/README.md`, `Tests/GpuPlacement_Test.cpp`
   - approach: a continuation task may join dependency regions holding none of its probe-read dependencies; regions carry forbidden tasks so later merges never absorb them; one continuation per region kept; shared-node case (a read dependency inside the target region) tries other regions then opens a fresh one with a new `PlacementReason`. Before/after placement bench on a deep graph.
   - verify: tests: fused join; downstream-dependency rejection; shared-node fallback; merge refusal; LoopEnd still fresh-region; existing placement tests pass.

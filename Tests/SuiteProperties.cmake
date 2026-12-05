@@ -56,6 +56,9 @@ set(_natron_long_suite_timeouts
     GraphScalingConnectTest 900
     # About 147 s alone; see the serial list above.
     RotoPaintDirectCompositeTest 600
+    # The default 300 s for the other cases, plus the MoonRay stall case's own watchdog limit of
+    # about 1100 s, the sum of its staged waits, so that a slow wait fails that case, not the suite.
+    ProgressiveRenderTest 1500
 )
 
 set(_natron_long_suites "")

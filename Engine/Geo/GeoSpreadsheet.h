@@ -199,6 +199,13 @@ std::shared_ptr<const std::vector<GeoIndex>> geoSpreadsheetBuildOrder(const GeoS
 std::uint64_t geoSpreadsheetPagesRead();
 void geoSpreadsheetResetPagesRead();
 
+/**
+ * @brief Test hook: when not null, @p hook is called by geoSpreadsheetBuildOrder() each time its sort, having found
+ * the cancel flag clear, starts a step of at most kGeoSpreadsheetOrderChunk rows: a chunk sort or a stretch of a
+ * merge. It runs on the thread doing the step. Null, the default, turns it off.
+ **/
+void geoSpreadsheetSetSortStepHook(void (*hook)());
+
 NATRON_NAMESPACE_EXIT
 
 #endif // Engine_Geo_GeoSpreadsheet_h

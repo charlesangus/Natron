@@ -2514,7 +2514,9 @@ TEST_F(ProgressiveRenderTest, AMoonRayEditRestartsInPlace)
 // its session as rendering, and continued at the end so that its session's shutdown can end it.
 // A session's start and first frame on a loaded runner can take minutes, so each is waited for on
 // its own, under a startup bound that outlasts the wait; the stall each stop causes must then be
-// met within the mid-render bound and a margin.
+// met within the mid-render bound and a margin. The watchdog's limit covers every one of those
+// waits, so that a slow wait fails as itself rather than aborting the suite; ProgressiveRenderTest's
+// ctest timeout in Tests/SuiteProperties.cmake covers that limit.
 TEST_F(ProgressiveRenderTest, AMoonRaySessionThatStopsAnsweringIsMadeAgainOnceThenFails)
 {
     if (!moonRayOrSkip()) {
@@ -2523,9 +2525,12 @@ TEST_F(ProgressiveRenderTest, AMoonRaySessionThatStopsAnsweringIsMadeAgainOnceTh
     const int kStallSeconds = 3;
     const std::chrono::seconds kFirstFrame(180);
     const std::chrono::seconds kStallMet(kStallSeconds + 60);
+    const std::chrono::seconds kReapBound(15);
+    const int kSessions = 4;
+    const int kWatchdogMarginSeconds = 60;
+    _watchdog.start(int(kSessions * (kFirstFrame + kStallMet).count() + kReapBound.count()) + kEndMs / 1000 + kWatchdogMarginSeconds);
     const ScopedEnv stallBound("NATRON_DELEGATE_STALL_S", std::to_string(kStallSeconds).c_str());
     const ScopedEnv startupStallBound("NATRON_DELEGATE_STARTUP_STALL_S", std::to_string(2 * kFirstFrame.count()).c_str());
-    const std::chrono::seconds kReapBound(15);
     RenderProcessStopper stopper(kReapBound);
     std::map<std::string, PXR_NS::VtValue> settings;
     // Enough samples that the frame is still rendering when its process is stopped.
@@ -2564,7 +2569,7 @@ TEST_F(ProgressiveRenderTest, AMoonRaySessionThatStopsAnsweringIsMadeAgainOnceTh
     }
 
     // The first two sessions, then the edit's two.
-    EXPECT_EQ(4u, stopper.stopNoMore().size());
+    EXPECT_EQ(std::size_t(kSessions), stopper.stopNoMore().size());
     _watchdog.setPhase("stopped render processes exit");
     EXPECT_TRUE(stopper.continueAndReap()) << "a stopped render process outlived its session";
 }

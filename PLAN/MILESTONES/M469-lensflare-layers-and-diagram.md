@@ -21,19 +21,19 @@ Expose realflare's outputs on LensFlare: RGBA carries the comp (ghosts plus star
 
 ## Phase 469.1: Layers and diagram
 
-- [ ] M469.P1.T1 — Output choice and layers
+- [x] M469.P1.T1 — Output choice and layers
   - files: `Engine/Nodes/Generator/LensFlare.{h,cpp}`, `Tests/Native/NativeLensFlare_Test.cpp`, `Tests/Native/NativeLensFlareGpu_Test.cpp`
   - approach: Declare the five layers as produced layers and render each on request from the existing ghost, starburst and aperture stages (CPU and GPU); `output` routes the chosen one to RGBA. Follow an existing native multi-layer producer for the layer declaration (find one with the layer registry, `Tests/LayerRegistry_Test.cpp`).
   - verify: gtest: Comp = flare + starburst within 1e-6; requesting only `starburstAperture` runs no ghost raster (counter); each layer matches its Output choice; GPU parity for each.
   - size: M
 
-- [ ] M469.P1.T2 — Lens diagram
+- [x] M469.P1.T2 — Lens diagram
   - files: `Engine/Nodes/Generator/LensFlareDiagram.{h,cpp}` (new), `Engine/Nodes/Generator/LensFlare.cpp`, `Tests/Native/LensFlareGhosts_Test.cpp`
   - approach: Port `diagram_lens.frag` and `diagram_rays.frag` on the CPU: draw each surface's profile from M462's `layout()` and the glass between surfaces, then trace the selected ghost at `diagramDivisions` along one axis and draw each ray segment between recorded intersections, coloured by wavelength; antialiased lines into a float image of `diagramSize`.
   - verify: gtest: the diagram of the Double-Gauss shows the stop at its axial position (a known pixel column is dark); changing `ghost` changes the ray image; deterministic across runs.
   - size: M
 
-- [ ] M469.P1.T3 — Docs, goldens and audit rows
+- [x] M469.P1.T3 — Docs, goldens and audit rows
   - files: `Engine/Nodes/Generator/docs/LensFlare.md`, `Tests/Native/goldens/LensFlare/` (diagram crop), `docs/lensflare/controls-audit.md`
   - approach: Document outputs and layers; a diagram golden; fill the audit's output and diagram rows.
   - verify: `ctest -R NativeLensFlare` passes; the audit has no MISSING rows left.
@@ -44,3 +44,4 @@ Expose realflare's outputs on LensFlare: RGBA carries the comp (ghosts plus star
 ## Decisions
 
 - 2026-11-16 — **Layers plus an Output choice (user, /cat-plan grill):** RGBA is the comp; components as extra layers on request; Output swaps RGBA to any of them or to the diagram.
+- 2026-12-05 — **GPU parity for the layers moves to M467 - LensFlare GPU Ghosts (PM).** LensFlare has no GPU path until M467 lands; M469 ships CPU layers and the diagram, and M467's scope gains GPU rendering of every Output choice except Diagram with per-layer parity tests.

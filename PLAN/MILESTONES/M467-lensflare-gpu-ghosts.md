@@ -67,3 +67,5 @@ Run LensFlare's ghost path on the GPU: the spectral ghost tracer, preprocessing,
 
 - 2026-11-16 — **Hardware raster via M472 - GPU Raster Pipelines (user, after a pros/cons comparison):** parity with the CPU within tolerance, not bit-exact.
 - 2026-12-04 — **Starburst on the GPU joins this milestone (PM).** Moved from M468 - LensFlare Starburst (its P1.T3) because it adds into this milestone's flare image; M468 ships the CPU starburst first.
+
+- 2026-12-05 — **Scope addition from M469 (PM):** the GPU path renders every layer M469 added (flare, starburst, ghost, ghostAperture, starburstAperture) and every Output choice except Diagram, with a parity test per layer.

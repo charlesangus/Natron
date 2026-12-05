@@ -40,7 +40,8 @@ always gives the same particles.
 - **Birth Rate**: particles born per second, 1000 by default.
 - **Impulse Count**: particles born at once on the first substep of every frame.
 - **Seed**: changes where particles are born and their random variations.
-- **Life** and **Life Variance**: seconds each particle lives, plus or minus up to the variance.
+- **Life** and **Life Variance**: seconds each particle lives, plus or minus up to the variance. Life
+  is 100 by default, so set it for particles that should die.
 - **Initial Velocity** and **Velocity Variance**: in canonical units per second.
 - **Velocity Layer**: a menu of the layers the image has, such as `forward` for forward motion
   vectors. None, the default, adds nothing; a chosen layer the image no longer has is an error.

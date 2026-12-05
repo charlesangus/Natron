@@ -26,12 +26,30 @@
 #include "OverlayDrawProbe.h"
 
 #include <chrono>
+#include <cstdint>
 #include <cstring>
+
+#include "Global/GLIncludes.h"
 
 #include <QDebug>
 #include <QFile>
 
 NATRON_NAMESPACE_ENTER
+
+namespace {
+enum GpuMarkKind {
+    eGpuMarkPassStart,
+    eGpuMarkListsBegin,
+    eGpuMarkListsEnd,
+    eGpuMarkPassEnd
+};
+
+bool
+gpuQueriesAvailable()
+{
+    return glGenQueries && glBeginQuery && glEndQuery && glGetQueryObjectuiv && glQueryCounter && glGetQueryObjectui64v;
+}
+}
 
 OverlayDrawProbe* OverlayDrawProbe::s_instance = nullptr;
 std::atomic<bool> OverlayDrawProbe::s_jobsEnabled { false };
@@ -70,6 +88,14 @@ OverlayDrawProbe::start(const QString& logPath)
         return false;
     }
     s_instance = new OverlayDrawProbe(log);
+    const QString glSwitch = qEnvironmentVariable("NATRON_OVERLAY_PROBE_GL");
+    if (glSwitch == QLatin1String("noshadow")) {
+        s_instance->_glSwitch = eGlSwitchNoShadow;
+    } else if (glSwitch == QLatin1String("nosmooth")) {
+        s_instance->_glSwitch = eGlSwitchNoSmooth;
+    } else if (glSwitch == QLatin1String("nodash")) {
+        s_instance->_glSwitch = eGlSwitchNoDash;
+    }
     s_jobsEnabled.store(true);
 
     return true;
@@ -95,7 +121,17 @@ OverlayDrawProbe::OverlayDrawProbe(std::FILE* log)
     , _toolsMs(0.)
     , _hostMs(0.)
     , _uploads(0)
+    , _vertices(0)
+    , _drawCalls(0)
+    , _glSwitch(eGlSwitchNone)
+    , _gpuActive(false)
+    , _gpuListsDepth(0)
+    , _gpuNext(0)
+    , _gpuContext(nullptr)
 {
+    for (double& part : _walkParts) {
+        part = 0.;
+    }
 }
 
 OverlayDrawProbe::~OverlayDrawProbe()
@@ -146,11 +182,102 @@ OverlayDrawProbe::noteMapperState(const char* mapper,
 
 void
 OverlayDrawProbe::noteDrawList(double rendererMs,
-                               unsigned long long uploads)
+                               unsigned long long uploads,
+                               unsigned long long vertices,
+                               unsigned long long drawCalls)
 {
     ++_lists;
     _rendererMs += rendererMs;
     _uploads += uploads;
+    _vertices += vertices;
+    _drawCalls += drawCalls;
+}
+
+void
+OverlayDrawProbe::noteWalkPart(WalkPart part,
+                               double ms)
+{
+    _walkParts[part] += ms;
+}
+
+void
+OverlayDrawProbe::notePen(double startMs,
+                          double endMs,
+                          double rotoHoverMs)
+{
+    std::fprintf(_log, "{\"pen\": 1, \"start_ms\": %.3f, \"end_ms\": %.3f, \"pen_ms\": %.4f, \"roto_hover_ms\": %.4f}\n", startMs, endMs, endMs - startMs, rotoHoverMs);
+    std::fflush(_log);
+}
+
+unsigned int
+OverlayDrawProbe::nextGpuQuery()
+{
+    std::vector<unsigned int>& pool = _gpuPools[_gpuContext];
+    if (_gpuNext == pool.size()) {
+        GLuint id = 0;
+        glGenQueries(1, &id);
+        pool.push_back(id);
+    }
+
+    return pool[_gpuNext++];
+}
+
+void
+OverlayDrawProbe::addGpuTimestamp(int kind,
+                                  unsigned int samples)
+{
+    const GLuint query = nextGpuQuery();
+    glQueryCounter(query, GL_TIMESTAMP);
+    GpuMark mark;
+    mark.kind = kind;
+    mark.timestamp = query;
+    mark.samples = samples;
+    _gpuMarks.push_back(mark);
+}
+
+void
+OverlayDrawProbe::beginGpuPass(const void* contextKey)
+{
+    _gpuActive = false;
+    _gpuMarks.clear();
+    _gpuListsDepth = 0;
+    if (!gpuQueriesAvailable()) {
+        return;
+    }
+    _gpuContext = contextKey;
+    _gpuNext = 0;
+    _gpuActive = true;
+    addGpuTimestamp(eGpuMarkPassStart, 0);
+}
+
+void
+OverlayDrawProbe::noteGpuListsBegin()
+{
+    if (!_gpuActive || (_gpuListsDepth++ > 0)) {
+        return;
+    }
+    const GLuint samples = nextGpuQuery();
+    glBeginQuery(GL_SAMPLES_PASSED, samples);
+    addGpuTimestamp(eGpuMarkListsBegin, samples);
+}
+
+void
+OverlayDrawProbe::noteGpuListsEnd()
+{
+    if (!_gpuActive || (_gpuListsDepth == 0) || (--_gpuListsDepth > 0)) {
+        return;
+    }
+    glEndQuery(GL_SAMPLES_PASSED);
+    addGpuTimestamp(eGpuMarkListsEnd, 0);
+}
+
+void
+OverlayDrawProbe::endGpuPass()
+{
+    if (!_gpuActive) {
+        return;
+    }
+    addGpuTimestamp(eGpuMarkPassEnd, 0);
 }
 
 void
@@ -210,6 +337,38 @@ OverlayDrawProbe::notePass(double startMs,
                            double paintStartMs,
                            double finishMs)
 {
+    bool gpuDone = false;
+    double gpuListsMs = 0.;
+    double gpuOtherMs = 0.;
+    unsigned long long gpuSamples = 0;
+    if (_gpuActive && !_gpuMarks.empty() && (_gpuMarks.back().kind == eGpuMarkPassEnd)) {
+        // The pass ended in a glFinish, so every query is ready and these reads do not wait.
+        std::uint64_t listsBeginNs = 0;
+        std::uint64_t firstNs = 0;
+        std::uint64_t lastNs = 0;
+        std::uint64_t listsNs = 0;
+        unsigned int listsSamples = 0;
+        for (std::size_t i = 0; i < _gpuMarks.size(); ++i) {
+            GLuint64 ns = 0;
+            glGetQueryObjectui64v(_gpuMarks[i].timestamp, GL_QUERY_RESULT, &ns);
+            if (i == 0) {
+                firstNs = ns;
+            }
+            lastNs = ns;
+            if (_gpuMarks[i].kind == eGpuMarkListsBegin) {
+                listsBeginNs = ns;
+                glGetQueryObjectuiv(_gpuMarks[i].samples, GL_QUERY_RESULT, &listsSamples);
+                gpuSamples += listsSamples;
+            } else if (_gpuMarks[i].kind == eGpuMarkListsEnd) {
+                listsNs += ns - listsBeginNs;
+            }
+        }
+        gpuListsMs = (double)listsNs * 1e-6;
+        gpuOtherMs = (double)(lastNs - firstNs) * 1e-6 - gpuListsMs;
+        gpuDone = true;
+    }
+    _gpuActive = false;
+    _gpuMarks.clear();
     std::fprintf(_log, "{\"start_ms\": %.3f, \"end_ms\": %.3f, \"duration_ms\": %.4f", startMs, endMs, endMs - startMs);
     if (mapMs >= 0.) {
         std::fprintf(_log, ", \"map_ms\": %.4f, \"map_incomplete\": %d", mapMs, mapIncomplete ? 1 : 0);
@@ -217,9 +376,12 @@ OverlayDrawProbe::notePass(double startMs,
     if (paintStartMs >= 0.) {
         std::fprintf(_log, ", \"paint_ms\": %.4f, \"image_ms\": %.4f", endMs - paintStartMs, startMs - paintStartMs);
     }
-    std::fprintf(_log, ", \"lists\": %d, \"renderer_ms\": %.4f, \"setup_ms\": %.4f, \"uploads\": %llu, \"walk_ms\": %.4f, \"bbox_ms\": %.4f, \"tools_ms\": %.4f, \"host_ms\": %.4f", _lists, _rendererMs, _setupMs, _uploads, _walkMs, _bboxMs, _toolsMs, _hostMs);
+    std::fprintf(_log, ", \"lists\": %d, \"renderer_ms\": %.4f, \"setup_ms\": %.4f, \"uploads\": %llu, \"walk_ms\": %.4f, \"bbox_ms\": %.4f, \"tools_ms\": %.4f, \"host_ms\": %.4f, \"vertices\": %llu, \"draw_calls\": %llu, \"walk_select_ms\": %.4f, \"walk_sig_ms\": %.4f, \"walk_dispatch_ms\": %.4f, \"walk_key_ms\": %.4f, \"walk_extras_ms\": %.4f", _lists, _rendererMs, _setupMs, _uploads, _walkMs, _bboxMs, _toolsMs, _hostMs, _vertices, _drawCalls, _walkParts[eWalkPartSelect], _walkParts[eWalkPartSignature], _walkParts[eWalkPartDispatch], _walkParts[eWalkPartKey], _walkParts[eWalkPartExtras]);
     if (finishMs >= 0.) {
         std::fprintf(_log, ", \"finish_ms\": %.4f", finishMs);
+    }
+    if (gpuDone) {
+        std::fprintf(_log, ", \"gpu_lists_ms\": %.4f, \"gpu_other_ms\": %.4f, \"samples\": %llu", gpuListsMs, gpuOtherMs, gpuSamples);
     }
     std::fprintf(_log, ", \"overlays\": [");
     for (std::size_t i = 0; i < _overlays.size(); ++i) {
@@ -255,6 +417,11 @@ OverlayDrawProbe::notePass(double startMs,
     _toolsMs = 0.;
     _hostMs = 0.;
     _uploads = 0;
+    _vertices = 0;
+    _drawCalls = 0;
+    for (double& part : _walkParts) {
+        part = 0.;
+    }
 }
 
 NATRON_NAMESPACE_EXIT

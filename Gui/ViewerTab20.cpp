@@ -615,6 +615,33 @@ ViewerTab::notifyOverlaysPenDoubleClick(const RenderScale & renderScale,
     return false;
 } // ViewerTab::notifyOverlaysPenDoubleClick
 
+namespace {
+// Main thread only: the time Roto nodes' pen motion handlers took in the pen motion being probed.
+double s_penRotoHoverMs = 0.;
+
+// Logs the pen motion that owns it, when the draw probe runs, as it ends by any return.
+class PenMotionProbe {
+public:
+    PenMotionProbe()
+        : _probe(OverlayDrawProbe::instance())
+        , _startMs(_probe ? OverlayDrawProbe::nowMs() : 0.)
+    {
+        s_penRotoHoverMs = 0.;
+    }
+
+    ~PenMotionProbe()
+    {
+        if (_probe) {
+            _probe->notePen(_startMs, OverlayDrawProbe::nowMs(), s_penRotoHoverMs);
+        }
+    }
+
+private:
+    OverlayDrawProbe* _probe;
+    double _startMs;
+};
+}
+
 bool
 ViewerTab::notifyOverlaysPenMotion_internal(const NodePtr& node,
                                             const RenderScale & renderScale,
@@ -640,7 +667,12 @@ ViewerTab::notifyOverlaysPenMotion_internal(const NodePtr& node,
         EffectInstancePtr effect = node->getEffectInstance();
         assert(effect);
         effect->setCurrentViewportForOverlays_public(_imp->viewer);
+        const bool probing = OverlayDrawProbe::instance() && (node->isRotoNode() || node->isRotoPaintingNode());
+        const double penStartMs = probing ? OverlayDrawProbe::nowMs() : 0.;
         bool didSmthing = effect->onOverlayPenMotion_public(time, renderScale, view, viewportPos, transformPos, pressure, timestamp);
+        if (probing) {
+            s_penRotoHoverMs += OverlayDrawProbe::nowMs() - penStartMs;
+        }
         if (didSmthing) {
             if (_imp->hasPenDown) {
                 _imp->hasCaughtPenMotionWhileDragging = true;
@@ -664,6 +696,7 @@ ViewerTab::notifyOverlaysPenMotion(const RenderScale & renderScale,
                                    double pressure,
                                    double timestamp)
 {
+    const PenMotionProbe penProbe;
     PixelScaleOverrideScope pixelScaleScope(_imp->viewer);
     bool didSomething = false;
 

@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -45,7 +46,7 @@ NATRON_NAMESPACE_ENTER
  * path, every pass appends one JSON line: start_ms and end_ms on std::chrono::steady_clock, and
  * duration_ms between them. A pass that mapped overlays through a chain also has map_ms and
  * map_incomplete (0 or 1). A pass also has paint_ms and image_ms (see notePass), lists, renderer_ms,
- * setup_ms and uploads (see noteDrawList), walk_ms (see noteWalk), bbox_ms, tools_ms and host_ms (see noteBBox, noteTools, noteHost), finish_ms (see notePass) and an overlays
+ * setup_ms, uploads, vertices and draw_calls (see noteDrawList), walk_ms (see noteWalk) with its parts walk_select_ms, walk_sig_ms, walk_dispatch_ms, walk_key_ms and walk_extras_ms (see noteWalkPart), bbox_ms, tools_ms and host_ms (see noteBBox, noteTools, noteHost), finish_ms (see notePass) and an overlays
  * array with one entry per overlay the viewer considered: node, relation, visible, path, legs,
  * legs_gone, mapper, pending and complete. Main thread only, except noteJob() and noteJobStarted().
  *
@@ -77,6 +78,20 @@ public:
     static void stop();
 
     static double nowMs();
+
+    // NATRON_OVERLAY_PROBE_GL, read when the probe starts: leaves out one part of what the renderer
+    // draws, to time what it costs the GPU. Always eGlSwitchNone without the probe.
+    enum GlSwitch {
+        eGlSwitchNone,
+        eGlSwitchNoShadow,
+        eGlSwitchNoSmooth,
+        eGlSwitchNoDash
+    };
+
+    static GlSwitch glSwitch()
+    {
+        return s_instance ? s_instance->_glSwitch : eGlSwitchNone;
+    }
 
     // One Mapper job, from any thread.
     struct JobRecord {
@@ -128,9 +143,10 @@ public:
 
     /**
      * @brief Counts one draw list drawn in the pass being timed: rendererMs is its wall time in the
-     * renderer's draw, uploads included, and uploads how many vertex uploads that draw made.
+     * renderer's draw, uploads included, uploads how many vertex uploads that draw made, and
+     * vertices and drawCalls what its glDrawArrays calls submitted, shadow and colour passes both.
      **/
-    void noteDrawList(double rendererMs, unsigned long long uploads);
+    void noteDrawList(double rendererMs, unsigned long long uploads, unsigned long long vertices, unsigned long long drawCalls);
 
     /**
      * @brief Adds setupMs to the part of renderer_ms a draw spent before its draw calls: state
@@ -143,6 +159,22 @@ public:
      * the time in the renderers' draws, which is renderer_ms. rendererMs() is read before and after.
      **/
     void noteWalk(double walkMs);
+
+    // The parts of walk_ms that are timed on their own; what is left is the list rebuilds and the loops.
+    enum WalkPart {
+        eWalkPartSelect,
+        eWalkPartSignature,
+        eWalkPartDispatch,
+        eWalkPartKey,
+        eWalkPartExtras,
+        eWalkPartCount
+    };
+
+    /**
+     * @brief Adds ms to one part of walk_ms: the selection read, the signature loops, the draw
+     * list dispatch outside the renderer, the selected-points box key and the extras list.
+     **/
+    void noteWalkPart(WalkPart part, double ms);
 
     /**
      * @brief Adds one pass's time in RotoCurveInteract::computeSelectedCpsBBOX() to bbox_ms.
@@ -159,6 +191,28 @@ public:
      * @brief Adds an effect's host overlay draw to host_ms, without the renderers' draws.
      **/
     void noteHost(double hostMs);
+
+    /**
+     * @brief Logs one pen motion on its own line, with pen_ms (all of ViewerTab::notifyOverlaysPenMotion)
+     * and roto_hover_ms (the part spent in Roto nodes' pen motion handlers). A record has pen: 1 and
+     * no duration_ms, so it is not a pass.
+     **/
+    void notePen(double startMs, double endMs, double rotoHoverMs);
+
+    /**
+     * @brief GPU timestamps and a samples-passed count around the Roto draw lists, read by notePass.
+     * Needs GL 3.3 query entry points; without them nothing is issued and the gpu fields are absent.
+     * beginGpuPass() and endGpuPass() frame the overlay pass with the viewer's context current, and
+     * the pass must be followed by a glFinish before notePass(). contextKey tells contexts apart,
+     * each keeping its own query objects.
+     **/
+    void beginGpuPass(const void* contextKey);
+
+    void noteGpuListsBegin();
+
+    void noteGpuListsEnd();
+
+    void endGpuPass();
 
     double rendererMs() const
     {
@@ -187,6 +241,16 @@ private:
     static std::mutex s_jobsMutex;
     static std::vector<JobRecord> s_jobs;
 
+    struct GpuMark {
+        int kind;
+        unsigned int timestamp;
+        unsigned int samples;
+    };
+
+    unsigned int nextGpuQuery();
+
+    void addGpuTimestamp(int kind, unsigned int samples);
+
     std::FILE* _log;
     std::vector<OverlayRecord> _overlays;
     int _lists;
@@ -197,6 +261,16 @@ private:
     double _toolsMs;
     double _hostMs;
     unsigned long long _uploads;
+    unsigned long long _vertices;
+    unsigned long long _drawCalls;
+    double _walkParts[eWalkPartCount];
+    GlSwitch _glSwitch;
+    bool _gpuActive;
+    int _gpuListsDepth;
+    std::size_t _gpuNext;
+    const void* _gpuContext;
+    std::vector<GpuMark> _gpuMarks;
+    std::map<const void*, std::vector<unsigned int>> _gpuPools;
 };
 
 NATRON_NAMESPACE_EXIT

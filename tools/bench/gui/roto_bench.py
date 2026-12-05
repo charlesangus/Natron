@@ -255,6 +255,30 @@ try:
         return {"count": len(mine), "max_ms": round(max(mine), 3) if mine else 0.0,
                 "total_ms": round(sum(mine), 3)}
 
+    def pen_records(windows):
+        """The draw probe's pen motion records that start in one of windows."""
+        if not OVERLAY_DRAW_LOG:
+            return []
+        return [r for r in read_jsonl(OVERLAY_DRAW_LOG)
+                if "pen_ms" in r and any(t0 <= float(r["start_ms"]) <= t1 for t0, t1 in windows)]
+
+    def stalls_with_pen(windows, pens):
+        """Each stall whose midpoint falls in one of windows, with the pen motion records it
+        overlaps: the pen motion's own time and the part spent in Roto's hover handling."""
+        out = []
+        for s in read_jsonl(STALL_LOG):
+            try:
+                start, duration = float(s["start_ms"]), float(s["duration_ms"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not any(t0 <= start + duration / 2.0 <= t1 for t0, t1 in windows):
+                continue
+            hits = [r for r in pens if float(r["start_ms"]) < start + duration and float(r["end_ms"]) > start]
+            out.append({"stall_ms": round(duration, 3),
+                        "pen_ms": [round(float(r["pen_ms"]), 3) for r in hits],
+                        "roto_hover_ms": [round(float(r["roto_hover_ms"]), 3) for r in hits]})
+        return out
+
     def p95(values):
         ordered = sorted(values)
         return ordered[max(0, int(math.ceil(0.95 * len(ordered))) - 1)]
@@ -725,6 +749,11 @@ try:
             "per_event_max_ms": round(event_max, 3),
             "stalls": attribute_stalls(windows),
         }
+        pens = pen_records(windows)
+        if pens:
+            spread(record, "pen", [float(r["pen_ms"]) for r in pens])
+            spread(record, "pen_roto_hover", [float(r["roto_hover_ms"]) for r in pens])
+            record["stall_pen"] = stalls_with_pen(windows, pens)
         lat = latency_stats(windows)
         totals = lat.pop("_totals")
         record.update(lat)
@@ -1259,7 +1288,7 @@ try:
     def overlay_passes(t0, t1):
         """The draw probe's records for the overlay passes that started between t0 and t1."""
         return [r for r in read_jsonl(OVERLAY_DRAW_LOG)
-                if r.get("start_ms") is not None and t0 <= r["start_ms"] <= t1]
+                if r.get("start_ms") is not None and "pen_ms" not in r and t0 <= r["start_ms"] <= t1]
 
     def overlay_mark():
         """The probe log's record count and the clock now, for overlay_passes_since."""
@@ -1269,7 +1298,7 @@ try:
         """Every probe record written after mark, whatever started it."""
         count, t0 = mark
         return [r for r in read_jsonl(OVERLAY_DRAW_LOG)[count:]
-                if r.get("start_ms") is not None and r["start_ms"] >= t0]
+                if r.get("start_ms") is not None and "pen_ms" not in r and r["start_ms"] >= t0]
 
     def viewer_render_state():
         """The viewer's stale flag and its stale transition count, where a viewer is visible."""
@@ -1303,6 +1332,20 @@ try:
         spread(rec, prefix + "_host", [float(r.get("host_ms", 0.0)) for r in split])
         spread(rec, prefix + "_finish", [float(r.get("finish_ms", 0.0)) for r in split])
         spread(rec, prefix + "_other", [float(r["duration_ms"]) - float(r["renderer_ms"]) - float(r["walk_ms"]) - float(r.get("bbox_ms", 0.0)) - float(r.get("tools_ms", 0.0)) - float(r.get("host_ms", 0.0)) - float(r.get("finish_ms", 0.0)) for r in split])
+        for field in ("select", "sig", "dispatch", "key", "extras"):
+            spread(rec, prefix + "_walk_" + field, [float(r.get("walk_%s_ms" % field, 0.0)) for r in split])
+        gpu = [r for r in split if "gpu_lists_ms" in r]
+        spread(rec, prefix + "_gpu_lists", [float(r["gpu_lists_ms"]) for r in gpu])
+        spread(rec, prefix + "_gpu_other", [float(r["gpu_other_ms"]) for r in gpu])
+        if gpu:
+            rec[prefix + "_samples_p50"] = statistics.median([int(r["samples"]) for r in gpu])
+            rec[prefix + "_samples_max"] = max(int(r["samples"]) for r in gpu)
+        sized = [r for r in split if "vertices" in r]
+        if sized:
+            rec[prefix + "_vertices_p50"] = statistics.median([int(r["vertices"]) for r in sized])
+            rec[prefix + "_vertices_max"] = max(int(r["vertices"]) for r in sized)
+            rec[prefix + "_draw_calls_p50"] = statistics.median([int(r["draw_calls"]) for r in sized])
+            rec[prefix + "_draw_calls_max"] = max(int(r["draw_calls"]) for r in sized)
         lists = [int(r["lists"]) for r in split]
         uploads = [int(r["uploads"]) for r in split]
         if split:

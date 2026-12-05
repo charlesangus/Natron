@@ -71,6 +71,20 @@ public:
         return _uploads;
     }
 
+    /**
+     * @brief The vertices and glDrawArrays calls draw() has submitted so far, shadow and colour
+     * passes both, for tests and the draw probe.
+     **/
+    unsigned long long drawnVertices() const
+    {
+        return _drawnVertices;
+    }
+
+    unsigned long long drawCalls() const
+    {
+        return _drawCalls;
+    }
+
     struct Batch {
         unsigned int mode;
         int first;
@@ -100,6 +114,8 @@ private:
 
     unsigned int _vbo;
     unsigned long long _uploads;
+    unsigned long long _drawnVertices;
+    unsigned long long _drawCalls;
     bool _uploaded;
     unsigned long long _uploadedBuildId;
     OverlayDrawState _uploadedState;

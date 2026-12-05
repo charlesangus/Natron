@@ -461,6 +461,10 @@ over the hover and unchanged passes (`headline` is `values`). Fields, each with 
 | `overlay_warp_cached_bbox` | `computeSelectedCpsBBOX()` in the roto interact's overlay draw (the probe's `bbox_ms`) |
 | `overlay_warp_cached_tools` | the rest of the roto interact's overlay draw, the tools overlay and paint-tool preview, without `bbox` and the renderer draws (the probe's `tools_ms`) |
 | `overlay_warp_cached_host` | the host overlay draw, without the renderer draws (the probe's `host_ms`) |
+| `overlay_warp_cached_walk_select`, `_walk_sig`, `_walk_dispatch`, `_walk_key`, `_walk_extras` | parts of `walk`: the selection read, the signature loops, the draw-list dispatch in `drawOverlayDrawList` outside the renderer and the mapper, the selected-points box key, and the extras list (the probe's `walk_select_ms` and the like); the rest of `walk` is list rebuilds and loops |
+| `overlay_warp_cached_gpu_lists`, `_gpu_other` | GPU time between timestamp queries: around the roto curve lists, and the rest of the pass; the fields are absent where the context lacks GL 3.3 queries (the probe's `gpu_lists_ms`, `gpu_other_ms`) |
+| `overlay_warp_cached_samples_p50`, `_samples_max` | fragments the roto curve lists passed (`GL_SAMPLES_PASSED`) |
+| `overlay_warp_cached_vertices_p50`, `_vertices_max`, `_draw_calls_p50`, `_draw_calls_max` | vertices and `glDrawArrays` calls the renderers submitted per pass, shadow and colour passes both |
 | `overlay_warp_cached_finish` | the `glFinish` that ends the pass, the wait for the GPU (the probe's `finish_ms`) |
 | `overlay_warp_cached_other` | the rest of each pass: `duration_ms` minus `renderer`, `walk`, `bbox`, `tools`, `host` and `finish` (the other interacts, mapping, raw GL, the viewer's own loop over nodes) |
 | `overlay_warp_remap_map` | per-frame mapping time on the GUI thread while a knob change is remapped |
@@ -573,6 +577,21 @@ Every pass also carries the paint split, the draw-list split and one entry per o
   renderers; `finish_ms`: the `glFinish` that ends the pass, which is
   where the GPU's queued work is waited for. `duration_ms` minus `renderer_ms`, `walk_ms`, `bbox_ms`,
   `tools_ms`, `host_ms` and `finish_ms` is what is left.
+- `vertices` and `draw_calls`: what the renderers submitted to GL in the pass. `walk_select_ms`,
+  `walk_sig_ms`, `walk_dispatch_ms`, `walk_key_ms` and `walk_extras_ms`: parts of `walk_ms` (the selection
+  read, the signature loops, the draw-list dispatch outside the renderer and the mapper, the
+  selected-points box key, the extras list). `gpu_lists_ms`, `gpu_other_ms` and `samples`: GPU time
+  between `GL_TIMESTAMP` queries around the roto curve lists and over the rest of the pass, and the
+  fragments those lists passed (`GL_SAMPLES_PASSED`), read after the closing `glFinish`; absent when
+  the context has no GL 3.3 query entry points.
+- A pen motion writes its own line, with `pen: 1`, `start_ms`, `end_ms`, `pen_ms` (all of
+  `ViewerTab::notifyOverlaysPenMotion`) and `roto_hover_ms` (the part in Roto nodes' pen motion
+  handlers). It has no `duration_ms`. An op record whose window holds pen motions gets `pen` and
+  `pen_roto_hover` spreads, and `stall_pen`: each stall with the `pen_ms` and `roto_hover_ms` of the pen
+  motions it overlaps.
+- `NATRON_OVERLAY_PROBE_GL=noshadow|nosmooth|nodash`, read when the probe starts: the renderer then
+  skips the shadow pass, draws without line and point smoothing, or draws dashed lines solid, to time
+  what each costs the GPU. Without the probe the variable does nothing.
 - `overlays[]`, in draw order, each with `node` (script name), `relation` (`downstream`, `upstream`,
   `sibling` or `unrelated`, as the overlay path resolved), `visible` (0 when the overlay cannot be placed
   at this frame, and then it is not drawn), `path` (`matrix` when every leg composes to a matrix, `chain`

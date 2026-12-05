@@ -109,6 +109,8 @@ private:
 NodeOverlayRenderer::NodeOverlayRenderer()
     : _vbo(0)
     , _uploads(0)
+    , _drawnVertices(0)
+    , _drawCalls(0)
     , _uploaded(false)
     , _uploadedBuildId(0)
     , _uploadedState()
@@ -157,9 +159,17 @@ NodeOverlayRenderer::tessellate(const OverlayDrawList& list,
     std::vector<std::size_t> triangles;
     std::vector<OverlayDrawList::Point> segments;
     std::vector<OverlayDrawList::Point> filled;
+    const bool noDash = OverlayDrawProbe::glSwitch() == OverlayDrawProbe::eGlSwitchNoDash;
 
+    OverlayDrawList::Primitive solid;
     for (std::size_t index : list.drawOrder()) {
-        const OverlayDrawList::Primitive& p = primitives[index];
+        const OverlayDrawList::Primitive* source = &primitives[index];
+        if (noDash && (source->dashOn > 0.)) {
+            solid = *source;
+            solid.dashOn = 0.;
+            source = &solid;
+        }
+        const OverlayDrawList::Primitive& p = *source;
         const Rgba color = resolveColor(p.color, state);
         switch (p.type) {
         case OverlayDrawList::ePrimitiveTypePoints:
@@ -264,7 +274,14 @@ NodeOverlayRenderer::draw(const OverlayDrawList& list,
 
     glDisable(GL_LINE_STIPPLE);
     glDisable(GL_TEXTURE_2D);
-    glEnable(GL_LINE_SMOOTH);
+    const OverlayDrawProbe::GlSwitch glSwitch = OverlayDrawProbe::glSwitch();
+    const bool noSmooth = glSwitch == OverlayDrawProbe::eGlSwitchNoSmooth;
+    const bool noShadow = glSwitch == OverlayDrawProbe::eGlSwitchNoShadow;
+    if (noSmooth) {
+        glDisable(GL_LINE_SMOOTH);
+    } else {
+        glEnable(GL_LINE_SMOOTH);
+    }
     glHint(GL_LINE_SMOOTH_HINT, GL_DONT_CARE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -335,18 +352,18 @@ NodeOverlayRenderer::draw(const OverlayDrawList& list,
             const std::uintptr_t colorOffset = _uploadedPositionBytes + (shadowPass ? _uploadedColorBytes : 0);
             glColorPointer(4, GL_FLOAT, 0, (const GLvoid*)colorOffset);
             for (const Batch& b : _batches) {
-                if ((shadowPass && !b.shadow) || (b.count == 0)) {
+                if ((shadowPass && (!b.shadow || noShadow)) || (b.count == 0)) {
                     continue;
                 }
                 if (b.mode == GL_POINTS) {
-                    if (b.smooth) {
+                    if (b.smooth && !noSmooth) {
                         glEnable(GL_POINT_SMOOTH);
                     } else {
                         glDisable(GL_POINT_SMOOTH);
                     }
                     glPointSize(b.width * (float)screenPixelRatio);
                 } else if (b.mode == GL_LINES) {
-                    if (b.smooth) {
+                    if (b.smooth && !noSmooth) {
                         glEnable(GL_LINE_SMOOTH);
                     } else {
                         glDisable(GL_LINE_SMOOTH);
@@ -354,6 +371,8 @@ NodeOverlayRenderer::draw(const OverlayDrawList& list,
                     glLineWidth(b.width * (float)screenPixelRatio);
                 }
                 glDrawArrays(b.mode, b.first, b.count);
+                ++_drawCalls;
+                _drawnVertices += (unsigned long long)b.count;
             }
         }
 

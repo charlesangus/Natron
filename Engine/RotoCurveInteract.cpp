@@ -3805,8 +3805,13 @@ RotoCurveInteract::drawCurvesOverlayRun(double time,
 
     hasher.appendDouble(time);
     hasher.appendBool(featherVisible);
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    const double signatureStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
     for (std::list<RotoDrawableItemPtr>::const_iterator it = first; it != last; ++it) {
         appendCurveItemSignature(time, featherVisible, *it, selection, pixelScale, &polygons, &_selectedCpsBoxWalkPolygons, &hasher);
+    }
+    if (drawProbe) {
+        drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartSignature, OverlayDrawProbe::nowMs() - signatureStartMs);
     }
 
     std::size_t index;
@@ -3886,6 +3891,9 @@ RotoCurveInteract::drawCurvesOverlay(double time)
     OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
     const double walkStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
     const double rendererBeforeMs = drawProbe ? drawProbe->rendererMs() : 0.;
+    if (drawProbe) {
+        drawProbe->noteGpuListsBegin();
+    }
     std::pair<double, double> pixelScale(1., 1.);
     overlay->getPixelScale(pixelScale.first, pixelScale.second);
     const bool featherVisible = isFeatherVisible();
@@ -3893,7 +3901,11 @@ RotoCurveInteract::drawCurvesOverlay(double time)
 
     const OverlayDrawState drawState = _host->getOverlayDrawState();
     CurvesOverlaySelection selection;
+    const double selectStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
     getCurvesOverlaySelection(&selection);
+    if (drawProbe) {
+        drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartSelect, OverlayDrawProbe::nowMs() - selectStartMs);
+    }
     _curvesOverlay.restart();
     _selectedCpsBoxWalkPolygons.clear();
     std::list<RotoDrawableItemPtr>::const_iterator first = drawables.begin();
@@ -3910,9 +3922,15 @@ RotoCurveInteract::drawCurvesOverlay(double time)
     }
     _curvesOverlay.trim();
     _curvesOverlayHolds.resize(_curvesOverlay.size());
+    const double keyStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
     keySelectedCpsBox(time);
     _selectedCpsBoxWalkPolygons.clear();
 
+    const double extrasStartMs = drawProbe ? OverlayDrawProbe::nowMs() : 0.;
+    const double extrasRendererBeforeMs = drawProbe ? drawProbe->rendererMs() : 0.;
+    if (drawProbe) {
+        drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartKey, extrasStartMs - keyStartMs);
+    }
     ContentHasher extrasHasher;
     extrasHasher.appendDouble(time);
     appendOverlayExtrasSignature(time, &extrasHasher);
@@ -3926,7 +3944,9 @@ RotoCurveInteract::drawCurvesOverlay(double time)
         overlay->drawOverlayDrawList(_curvesExtrasOverlay.list(), drawState);
     }
     if (drawProbe) {
+        drawProbe->noteWalkPart(OverlayDrawProbe::eWalkPartExtras, OverlayDrawProbe::nowMs() - extrasStartMs - (drawProbe->rendererMs() - extrasRendererBeforeMs));
         drawProbe->noteWalk(OverlayDrawProbe::nowMs() - walkStartMs - (drawProbe->rendererMs() - rendererBeforeMs));
+        drawProbe->noteGpuListsEnd();
     }
 } // RotoCurveInteract::drawCurvesOverlay
 

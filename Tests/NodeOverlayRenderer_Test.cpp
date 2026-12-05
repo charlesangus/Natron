@@ -217,3 +217,24 @@ TEST_F(NodeOverlayRendererTest, ListWithoutPixelSizedGeometryKeepsItsBufferAcros
     EXPECT_EQ(first, drawAt(list, 1.05, 1.05)) << "a small zoom change uploads a list with no pixel-sized geometry";
     EXPECT_EQ(first, drawAt(list, 4., 4.)) << "a large zoom change uploads a list with no pixel-sized geometry";
 }
+
+TEST_F(NodeOverlayRendererTest, CountsVerticesAndDrawCallsOfAKnownList)
+{
+    if (_skip) {
+        return;
+    }
+    OverlayDrawList list;
+    list.addPoint(40., 40.);
+    list.addPoint(80., 40.);
+    list.addPoint(120., 40.);
+
+    EXPECT_EQ(0u, _renderer.drawnVertices());
+    EXPECT_EQ(0u, _renderer.drawCalls());
+    drawAt(list, 1., 1.);
+    // The three points share one batch, drawn once as the shadow and once in colour.
+    EXPECT_EQ(6u, _renderer.drawnVertices());
+    EXPECT_EQ(2u, _renderer.drawCalls());
+    drawAt(list, 1., 1.);
+    EXPECT_EQ(12u, _renderer.drawnVertices());
+    EXPECT_EQ(4u, _renderer.drawCalls());
+}

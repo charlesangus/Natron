@@ -155,6 +155,14 @@ with no settings says only that.
 - Passes: mist, Cryptomatte and the alpha threshold for data passes. Natron
   reads every pass by name, so Cycles' choice of the pass it shows, and its
   view of the pixels adaptive sampling still works on, have no knobs.
+- Deep: how the deep output is rendered and compacted. Deep Merge Distance
+  merges samples of a pixel lying closer in depth than it as Cycles renders;
+  when Cycles hands the samples over, it merges only surface samples, and
+  volume samples merge only to fit Deep Max Samples. Deep Max Samples, Deep
+  Alpha Cull and Deep Occlusion Cutoff compact each pixel as the Natron Utility
+  renderer's settings of those names do. Deep Working Samples is how many
+  samples a pixel holds while it renders, and Deep Peel lets camera rays pass
+  through the first objects they meet.
 - World: whether the world shader is used, which rays see the background,
   and its light group.
 - Advanced: sampling pattern, minimum bounces, motion blur and pixel jitter.

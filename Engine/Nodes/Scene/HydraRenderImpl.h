@@ -261,6 +261,8 @@ struct Request {
     // their channel count and no pixels: converting each pass of a large frame costs time and memory
     // a render asked for a few of its layers does not need.
     std::optional<std::set<PXR_NS::TfToken>> aovPixels;
+    // Whether the result carries deepFlat, which costs a copy of the deep AOV's pixels.
+    bool deepFlat = false;
     // The camera's shutter:open and shutter:close, in frames relative to time.
     double shutterOpen = 0.;
     double shutterClose = 0.;
@@ -298,6 +300,8 @@ struct RenderTrace {
     std::int64_t resetsRequested = -1;
     std::int64_t resetsWritten = -1;
     std::int64_t resetsConverged = -1;
+    // The bytes Cycles' deep buffers hold while it renders.
+    std::int64_t deepBytes = -1;
     bool converged = false;
 };
 
@@ -335,11 +339,18 @@ struct Result {
     std::vector<AovPlane> aovs;
     // The request's aovs it gave no buffer for.
     std::vector<PXR_NS::TfToken> rejectedAovs;
-    // The per-sample buffer the delegate's "deep" AOV resource holds, invalid when the request did
-    // not ask for the "deep" AOV or the delegate gave none. That AOV is not in `aovs`.
+    // The per-sample buffer the resource of the delegate's deep AOV ("deep", Cycles' "cycles:deep")
+    // holds, Cycles' compacted by its deep settings; invalid when the request did not ask for that
+    // AOV or the delegate gave none. That AOV is not in `aovs`.
     HydraDeepBuffer deep;
-    // Why `deep` is invalid when the request asked for the "deep" AOV; empty otherwise.
+    // Why `deep` is invalid when the request asked for the deep AOV; empty otherwise.
     std::string deepFailure;
+    // The layout version of the deep buffer the delegate handed out when it is not
+    // HydraDeepBuffer::kLayoutVersion, which leaves `deep` invalid; unset otherwise.
+    std::optional<std::uint32_t> deepLayoutVersion;
+    // 4 per pixel: Cycles' front-to-back composite of `deep`'s samples before their compaction, the
+    // pixels of its deep AOV; empty for another delegate or a request whose deepFlat is false.
+    std::vector<float> deepFlat;
     // The dictionary the delegate's render stats hold for an AOV under "aovMetadata:<aov>", by AOV.
     std::map<PXR_NS::TfToken, PXR_NS::VtDictionary> aovMetadata;
     // The device the delegate says it rendered on; empty for a delegate that does not say.

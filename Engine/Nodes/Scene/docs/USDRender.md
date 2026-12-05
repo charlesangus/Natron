@@ -118,8 +118,8 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
     named as the flat layer is (`N.X`, `primId.id`). A layer's channels are
     per-sample values, and an id is the one of the contributor that covered most
     of the sample. A layer the renderer gives no deep values for is 0.
-  - Natron Utility and MoonRay render deep data. With another renderer chosen,
-    the node is an error that names it.
+  - Natron Utility, Cycles and MoonRay render deep data. With another renderer
+    chosen, the node is an error that names it.
   - MoonRay records every surface and every stretch of volume along the
     camera ray; a volume's samples run from Z to a ZBack behind it. Its deep
     output is the final frame only, sent once the last pass is done, and it is
@@ -136,8 +136,8 @@ The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
     Cutoff, 0, 0 and 1, leave the samples as they are; Deep Z Tolerance
     still merges surface samples at its default of 0.1.
   - Deep output takes the same camera, resolution and renderer settings as the
-    flat one; Natron Utility's deep merge settings choose how its samples are
-    merged.
+    flat one; the renderer's deep settings choose how its samples are merged.
+    Cycles' deep output is described under Deep output with Cycles.
 - Deep Content (`deepContent`): Full, the default, or Opacity Only. Shown when
   Output is Deep.
   - Full has the colour, alpha and AOV layers described under Output.
@@ -233,6 +233,27 @@ it changed. They are released when the node is deleted, by Cache > Clear All
 Caches and Clear Per-Node Cache, by Cache > Free GPU Memory, and, least recently
 rendered first, when the nodes' renderers hold more than 2 GB of GPU memory
 together. A released node rebuilds them at its next render.
+
+## Deep output with Cycles
+
+Cycles' deep output is never denoised. With Use Denoise on
+(`cyclesUseDenoise`), the flat render is denoised but the deep samples keep
+the noise of the samples rendered, so a flattened deep render matches the
+flat render only with Use Denoise off. Give a deep render enough samples to
+be clean without the denoiser.
+
+A camera ray passes straight through a surface that is only partly present,
+such as a UsdPreviewSurface with `opacityMode` set to `presence`, and the
+deep output holds a sample for that surface and for each one behind it. A
+refracting or transmissive surface bends the ray instead, including a
+UsdPreviewSurface whose opacity is below 1 with the default `opacityMode`,
+`transparent`. The deep output then holds one sample per pixel at that
+surface, and what is seen through it is part of that sample's colour.
+
+Natron splits each volume sample at the depths of the surfaces inside it, then
+compacts each pixel's samples with the Deep settings on USDRenderSettings, as
+it does MoonRay's. Deep Merge Distance (`cyclesDeepMergeDistance`) merges only
+surface samples there; volume samples merge only to fit Deep Max Samples.
 
 ## Subdivision surfaces
 

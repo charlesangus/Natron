@@ -3018,7 +3018,7 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
     }
     HydraRender::Request& request = setup.request;
     HydraRender::Aov deepAov;
-    deepAov.name = PXR_NS::TfToken("deep");
+    deepAov.name = CyclesAovs::isCycles(request.renderer) ? CyclesAovs::deepAov() : PXR_NS::TfToken("deep");
     const bool opacityOnly = isOpacityOnlyOutput();
     if (opacityOnly) {
         // No flat AOV is read for it, so none is drawn beside the deep pass.
@@ -3067,6 +3067,13 @@ USDRender::renderDeep(const DeepRenderActionArgs& args)
             }
         }
 
+        if (result.deepLayoutVersion) {
+            return fail(tr("%1 hands out deep data in layout version %2, but Natron reads layout version %3: %1 was built against another HydraDeepBuffer.h.")
+                            .arg(QString::fromStdString(rendererName))
+                            .arg(*result.deepLayoutVersion)
+                            .arg(HydraDeepBuffer::kLayoutVersion)
+                            .toStdString());
+        }
         QString message = tr("%1 does not render deep data; choose a renderer that does or set Output to Image.").arg(QString::fromStdString(rendererName));
         if (!result.deepFailure.empty()) {
             message += QString::fromUtf8(" (") + QString::fromStdString(result.deepFailure) + QString::fromUtf8(")");

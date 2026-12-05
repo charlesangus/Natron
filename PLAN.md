@@ -873,6 +873,7 @@ future core work has solid ground to build on.
 | M812 | Roto Shape Insert Engine Cost | todo | M508 |  | E6 |  |  | [M812-roto-shape-insert-engine-cost.md](PLAN/MILESTONES/M812-roto-shape-insert-engine-cost.md) |
 | M813 | LensFlare Multi-Planar Render | todo | M469 |  | E24 | F31 |  | [M813-lensflare-multi-planar-render.md](PLAN/MILESTONES/M813-lensflare-multi-planar-render.md) |
 | M814 | Overlay Jobs Before Renders | todo | M766 |  | E23 | F25 |  | [M814-overlay-jobs-before-renders.md](PLAN/MILESTONES/M814-overlay-jobs-before-renders.md) |
+| M815 | Roto Selection Run Cache | todo | M766 |  | E23 | F25 |  | [M815-roto-selection-run-cache.md](PLAN/MILESTONES/M815-roto-selection-run-cache.md) |
 
 # Epics
 

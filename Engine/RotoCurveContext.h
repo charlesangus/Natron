@@ -393,6 +393,15 @@ public:
     virtual void composeItemTransform(const RotoDrawableItem& item, double time, const Transform::Matrix3x3& local, Transform::Matrix3x3* matrix) const;
 
     /**
+     * @brief Whether composeItemTransform() reads nothing but the ancestor layers' transform
+     * knobs, which lets the overlay memoize item transforms over their knob generations.
+     **/
+    virtual bool composesOnlyLayerTransforms() const
+    {
+        return true;
+    }
+
+    /**
      * @brief Whether a layer's transform knobs move what is inside it, and the node's transform
      * knobs edit a selected layer's. False for a host that keeps layer transforms of its own.
      **/

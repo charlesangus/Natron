@@ -120,6 +120,19 @@ public:
     void getTransformAtTime(double time, Transform::Matrix3x3* matrix) const;
 
     /**
+     * @brief Moves with every content change of the layer's transform knobs: values, keys,
+     * expressions, links and drivers. MT-safe.
+     **/
+    U64 getKnobsGeneration() const;
+
+    /**
+     * @brief Whether the layer's own transform at a time follows from its knobs' content and that
+     * time alone, for the knobs generation given: false when a knob has an expression, a link, a
+     * driver or any other read outside itself. Main thread.
+     **/
+    bool transformFollowsKnobsContent(U64 knobsGeneration) const;
+
+    /**
      * @brief Appends the hash of the layer's transform knobs.
      **/
     void appendTransformContentHash(ContentHasher& h) const;

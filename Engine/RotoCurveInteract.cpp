@@ -3306,7 +3306,7 @@ RotoCurveInteract::appendCurveItemSignature(double time,
     hasher.appendBool(selected);
 
     Bezier* isBezier = dynamic_cast<Bezier*>(item.get());
-    RotoStrokeItem* isStroke = dynamic_cast<RotoStrokeItem*>(item.get());
+    RotoStrokeItem* isStroke = isBezier ? nullptr : dynamic_cast<RotoStrokeItem*>(item.get());
     if (isStroke) {
         const bool drawn = (selectedTool == eRotoToolSelectAll) && selected;
         hasher.appendBool(drawn);
@@ -3315,7 +3315,7 @@ RotoCurveInteract::appendCurveItemSignature(double time,
             // only through the transform.
             hasher.appendU64(isStroke->getGeometryGeneration());
             Transform::Matrix3x3 transform;
-            isStroke->getTransformAtTime(time, &transform);
+            isStroke->getOverlayTransformAtTime(time, &transform);
             const double m[9] = { transform.a, transform.b, transform.c, transform.d, transform.e, transform.f, transform.g, transform.h, transform.i };
             for (int i = 0; i < 9; ++i) {
                 hasher.appendDouble(m[i]);

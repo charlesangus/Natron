@@ -482,6 +482,12 @@ public:
      **/
     virtual void composeItemTransform(const RotoDrawableItem& item, double time, const Transform::Matrix3x3& local, Transform::Matrix3x3* matrix) const OVERRIDE;
 
+    // Linked and stored transforms live outside the item's and its layers' knobs.
+    virtual bool composesOnlyLayerTransforms() const OVERRIDE FINAL
+    {
+        return false;
+    }
+
     // The warp keeps layer transforms in its own table: see getLayerTransform().
     virtual bool layersOwnTransforms() const OVERRIDE FINAL
     {

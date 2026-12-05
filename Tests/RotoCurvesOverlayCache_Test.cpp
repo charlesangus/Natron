@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <cmath>
 #include <list>
 #include <string>
 #include <utility>
@@ -40,6 +41,7 @@
 #include "Engine/Bezier.h"
 #include "Engine/BezierCP.h"
 #include "Engine/EffectInstance.h"
+#include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/OverlayDrawList.h"
 #include "Engine/OverlayDrawListPen.h"
@@ -51,6 +53,8 @@
 #include "Engine/RotoLayer.h"
 #include "Engine/RotoPaint.h"
 #include "Engine/RotoPaintInteract.h"
+#include "Engine/TrackMarker.h"
+#include "Engine/TrackerContext.h"
 #include "Engine/ViewIdx.h"
 
 NATRON_NAMESPACE_USING
@@ -446,6 +450,160 @@ TEST_F(RotoCurvesOverlayCacheTest, WithEveryShapeSelectedAHoverOrAPointClickRebu
     EXPECT_EQ(1u, redraw());
     _ui->selectedCps.clear();
     EXPECT_EQ(2u, redraw());
+}
+
+namespace {
+
+bool
+drawsPointNear(const OverlayDrawList* list,
+               double x,
+               double y)
+{
+    for (std::size_t i = 0; i < list->points().size(); ++i) {
+        if ((std::fabs(list->points()[i].x - x) < 1e-3) && (std::fabs(list->points()[i].y - y) < 1e-3)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+KnobDoublePtr
+translateKnobOf(const std::list<KnobIPtr>& knobs)
+{
+    for (std::list<KnobIPtr>::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+        if ((*it)->getName() == "translate") {
+            return std::dynamic_pointer_cast<KnobDouble>(*it);
+        }
+    }
+
+    return KnobDoublePtr();
+}
+
+} // namespace
+
+// A point linked to a track moves when the track does, with no Roto knob changing: the shape's
+// list is rebuilt and draws the point where the track put it.
+TEST_F(RotoCurvesOverlayCacheTest, TrackLinkedPointMoveRebuildsItsList)
+{
+    NodePtr tracker = createNode(QString::fromUtf8(PLUGINID_NATRON_TRACKER));
+    ASSERT_TRUE(tracker != nullptr);
+    ASSERT_TRUE(tracker->getTrackerContext() != nullptr);
+    TrackMarkerPtr marker = tracker->getTrackerContext()->createMarker();
+    ASSERT_TRUE(marker != nullptr);
+    KnobDoublePtr centre = marker->getCenterKnob();
+    ASSERT_TRUE(centre != nullptr);
+    centre->setValueAtTime(_time, 200., ViewSpec::all(), 0);
+    centre->setValueAtTime(_time, 300., ViewSpec::all(), 1);
+    _shapes[1]->linkPointToTrack(0, marker, _time);
+    ASSERT_TRUE(_shapes[1]->hasTrackLinks());
+
+    redraw();
+    const std::vector<const OverlayDrawList*> lists = _viewport.drawn;
+    ASSERT_EQ(3u, lists.size());
+    int selectedList = -1;
+    for (std::size_t i = 0; i < lists.size(); ++i) {
+        if (shapeAt(lists[i]) == 1) {
+            selectedList = (int)i;
+        }
+    }
+    ASSERT_NE(-1, selectedList);
+    BezierCPPtr cp = _shapes[1]->getControlPointAtIndex(0);
+    ASSERT_TRUE(cp != nullptr);
+    double x0, y0;
+    ASSERT_TRUE(cp->getPositionAtTime(false, _time, ViewIdx(0), &x0, &y0));
+    EXPECT_TRUE(drawsPointNear(lists[selectedList], x0, y0));
+    const unsigned long long before = lists[selectedList]->buildId();
+    EXPECT_EQ(0u, redraw());
+
+    centre->setValueAtTime(_time, 230., ViewSpec::all(), 0);
+    centre->setValueAtTime(_time, 320., ViewSpec::all(), 1);
+    double x1, y1;
+    ASSERT_TRUE(cp->getPositionAtTime(false, _time, ViewIdx(0), &x1, &y1));
+    EXPECT_NEAR(x0 + 30., x1, 1e-6);
+    EXPECT_NEAR(y0 + 20., y1, 1e-6);
+
+    EXPECT_EQ(1u, redraw());
+    ASSERT_EQ(lists, _viewport.drawn);
+    EXPECT_NE(before, lists[selectedList]->buildId());
+    EXPECT_TRUE(drawsPointNear(lists[selectedList], x1, y1));
+    EXPECT_FALSE(drawsPointNear(lists[selectedList], x0, y0));
+    EXPECT_EQ(0u, redraw());
+}
+
+// An animated transform knob moves the shape when only the time changes, and moving back to the
+// first time draws the shape where it was.
+TEST_F(RotoCurvesOverlayCacheTest, AnimatedTransformKnobChangedByTimeRedrawsTheList)
+{
+    KnobDoublePtr translate = translateKnobOf(_shapes[1]->getKnobs());
+    ASSERT_TRUE(translate != nullptr);
+    const double first = _time;
+    const double second = _time + 10.;
+    translate->setValueAtTime(first, 0., ViewSpec::all(), 0);
+    translate->setValueAtTime(second, 50., ViewSpec::all(), 0);
+
+    redraw();
+    BezierOverlayPolygonsConstPtr atFirst = _shapes[1]->getOverlayPolygons(first, true);
+    ASSERT_TRUE(atFirst != nullptr);
+    ASSERT_GE(atFirst->curve.size(), 2u);
+    const double firstX = atFirst->curve[0];
+    const double firstY = atFirst->curve[1];
+    const std::vector<const OverlayDrawList*> lists = _viewport.drawn;
+    ASSERT_EQ(3u, lists.size());
+    int selectedList = -1;
+    for (std::size_t i = 0; i < lists.size(); ++i) {
+        if (drawsPointNear(lists[i], firstX, firstY)) {
+            selectedList = (int)i;
+        }
+    }
+    ASSERT_NE(-1, selectedList);
+
+    _time = second;
+    EXPECT_LE(1u, redraw());
+    ASSERT_EQ(lists, _viewport.drawn);
+    BezierOverlayPolygonsConstPtr atSecond = _shapes[1]->getOverlayPolygons(second, true);
+    ASSERT_TRUE(atSecond != nullptr);
+    ASSERT_GE(atSecond->curve.size(), 2u);
+    EXPECT_NEAR(firstX + 50., atSecond->curve[0], 1e-3);
+    EXPECT_NEAR(firstY, atSecond->curve[1], 1e-3);
+    EXPECT_TRUE(drawsPointNear(lists[selectedList], atSecond->curve[0], atSecond->curve[1]));
+    EXPECT_FALSE(drawsPointNear(lists[selectedList], firstX, firstY));
+    EXPECT_EQ(0u, redraw());
+
+    _time = first;
+    EXPECT_LE(1u, redraw());
+    EXPECT_TRUE(drawsPointNear(lists[selectedList], firstX, firstY));
+}
+
+// The layer's transform moves every shape in it with no shape knob changing.
+TEST_F(RotoCurvesOverlayCacheTest, LayerTransformMoveRebuildsTheShapesLists)
+{
+    RotoLayerPtr layer = _shapes[1]->getParentLayer();
+    ASSERT_TRUE(layer != nullptr);
+    KnobDoublePtr translate = translateKnobOf(layer->getKnobs());
+    ASSERT_TRUE(translate != nullptr);
+
+    redraw();
+    BezierOverlayPolygonsConstPtr before = _shapes[1]->getOverlayPolygons(_time, true);
+    ASSERT_TRUE(before != nullptr);
+    ASSERT_GE(before->curve.size(), 2u);
+    const double x0 = before->curve[0];
+    const double y0 = before->curve[1];
+    EXPECT_EQ(0u, redraw());
+
+    translate->setValue(25., ViewSpec::all(), 1);
+    EXPECT_EQ(3u, redraw());
+    BezierOverlayPolygonsConstPtr after = _shapes[1]->getOverlayPolygons(_time, true);
+    ASSERT_TRUE(after != nullptr);
+    ASSERT_GE(after->curve.size(), 2u);
+    EXPECT_NEAR(x0, after->curve[0], 1e-3);
+    EXPECT_NEAR(y0 + 25., after->curve[1], 1e-3);
+    bool drawn = false;
+    for (std::size_t i = 0; i < _viewport.drawn.size(); ++i) {
+        drawn = drawn || drawsPointNear(_viewport.drawn[i], after->curve[0], after->curve[1]);
+    }
+    EXPECT_TRUE(drawn);
+    EXPECT_EQ(0u, redraw());
 }
 
 TEST(OverlayDrawListSequence, ListsKeepTheirAddressAndOnlyChangedOnesRebuild)

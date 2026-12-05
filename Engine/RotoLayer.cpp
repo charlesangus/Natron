@@ -142,6 +142,20 @@ RotoLayer::getTransformAtTime(double time,
     }
 }
 
+U64
+RotoLayer::getKnobsGeneration() const
+{
+    return _imp->knobsGeneration->load(std::memory_order_acquire);
+}
+
+bool
+RotoLayer::transformFollowsKnobsContent(U64 knobsGeneration) const
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    return _imp->transformFollows.get(_imp->transform, knobsGeneration);
+}
+
 void
 RotoLayer::appendTransformContentHash(ContentHasher& h) const
 {

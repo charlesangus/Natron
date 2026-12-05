@@ -1574,6 +1574,61 @@ RotoDrawableItem::getTransformAtTime(double time,
     context->composeItemTransform(*this, time, local, matrix);
 }
 
+U64
+RotoDrawableItem::getOverlayTransformAtTime(double time,
+                                            Transform::Matrix3x3* matrix) const
+{
+    assert(QThread::currentThread() == qApp->thread());
+
+    // Ids are unique across items, so a caller hashing several items' ids never sees two
+    // different matrices under one id.
+    static std::atomic<U64> lastId(0);
+
+    RotoCurveContextPtr context = getContext();
+    // Generations are read before any knob: a change made meanwhile moves them past the ones
+    // stored, so the next call evaluates again.
+    const U64 knobsGeneration = _imp->knobsGeneration->load(std::memory_order_acquire);
+    bool memoizable = context && context->composesOnlyLayerTransforms() && _imp->transformFollows.get(_imp->transformKnobs, knobsGeneration);
+    const bool layersOwnTransforms = memoizable && context->layersOwnTransforms();
+    RotoDrawableItemPrivate::LayerGenerations& layers = _imp->overlayTransformLayersScratch;
+    layers.clear();
+    if (layersOwnTransforms) {
+        for (RotoLayerPtr layer = getParentLayer(); layer; layer = layer->getParentLayer()) {
+            const U64 layerGeneration = layer->getKnobsGeneration();
+            if (!layer->transformFollowsKnobsContent(layerGeneration)) {
+                memoizable = false;
+                break;
+            }
+            layers.push_back(std::make_pair(RotoLayerWPtr(layer), layerGeneration));
+        }
+    }
+    if (!memoizable) {
+        _imp->overlayTransformValid = false;
+        getTransformAtTime(time, matrix);
+
+        return ++lastId;
+    }
+
+    bool hit = _imp->overlayTransformValid && (_imp->overlayTransformTime == time) && (_imp->overlayTransformKnobsGeneration == knobsGeneration) && (_imp->overlayTransformLayersOwnTransforms == layersOwnTransforms) && (_imp->overlayTransformLayers.size() == layers.size());
+    for (std::size_t i = 0; hit && (i < layers.size()); ++i) {
+        const std::pair<RotoLayerWPtr, U64>& stored = _imp->overlayTransformLayers[i];
+        // A layer freed and another made at its address must not match: the stored one has expired.
+        hit = (stored.second == layers[i].second) && (stored.first.lock() == layers[i].first.lock());
+    }
+    if (!hit) {
+        getTransformAtTime(time, &_imp->overlayTransform);
+        _imp->overlayTransformValid = true;
+        _imp->overlayTransformTime = time;
+        _imp->overlayTransformKnobsGeneration = knobsGeneration;
+        _imp->overlayTransformLayersOwnTransforms = layersOwnTransforms;
+        _imp->overlayTransformLayers.swap(layers);
+        _imp->overlayTransformId = ++lastId;
+    }
+    *matrix = _imp->overlayTransform;
+
+    return _imp->overlayTransformId;
+} // RotoDrawableItem::getOverlayTransformAtTime
+
 void
 RotoDrawableItem::getLocalTransformAtTime(double time,
                                           Transform::Matrix3x3* matrix) const

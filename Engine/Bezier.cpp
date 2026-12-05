@@ -3764,7 +3764,7 @@ Bezier::getOverlayPolygons(double time,
 
     // The transform comes from knobs, which edit neither generation.
     Transform::Matrix3x3 transform;
-    getTransformAtTime(time, &transform);
+    getOverlayTransformAtTime(time, &transform);
     const U64 geometryGeneration = getGeometryGeneration();
     const U64 guiEditGeneration = _imp->guiEditGeneration.load(std::memory_order_acquire);
     // Editing a track moves the points linked to it without advancing either generation.
@@ -4163,10 +4163,14 @@ Bezier::hasTrackLinks() const
 {
     QMutexLocker l(&itemMutex);
 
-    const BezierCPs points = allPointsLocked();
-    for (BezierCPs::const_iterator it = points.begin(); it != points.end(); ++it) {
-        if ((*it)->isLinkedToTrack(false) || (*it)->isLinkedToTrack(true)) {
-            return true;
+    // Walks the lists in place rather than through allPointsLocked(): the overlay asks every
+    // shape on every redraw, and a point listed twice answers the same.
+    const BezierCPs* lists[] = { &_imp->points, &_imp->featherPoints, &_imp->guiPoints, &_imp->guiFeatherPoints };
+    for (const BezierCPs* list : lists) {
+        for (BezierCPs::const_iterator it = list->begin(); it != list->end(); ++it) {
+            if ((*it)->isLinkedToTrack(false) || (*it)->isLinkedToTrack(true)) {
+                return true;
+            }
         }
     }
 

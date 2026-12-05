@@ -726,6 +726,22 @@ struct RotoItemPrivate
 
 typedef std::list<RotoItemPtr> RotoItems;
 
+// Whether knob's value at a time follows from its own content (values, keys) and that time alone,
+// so a value read once stays right until the knob's content changes.
+inline bool
+knobValueFollowsOwnContent(const KnobIPtr& knob)
+{
+    const KnobHelper* helper = dynamic_cast<const KnobHelper*>(knob.get());
+    if (!helper || helper->hasDrivers()) {
+        return false;
+    }
+    bool hasExpression = false;
+    bool readsOutsideKnob = false;
+    helper->getContentHashDependencies(&hasExpression, &readsOutsideKnob);
+
+    return !hasExpression && !readsOutsideKnob;
+}
+
 // The transform knob set shapes and layers share, so the node's proxies reach both by name.
 struct RotoTransformKnobs {
     Q_DECLARE_TR_FUNCTIONS(RotoDrawableItem)
@@ -837,6 +853,38 @@ public:
         extraMat.i = extraMatrix->getValueAtTime(time, 8);
         *matrix = Transform::matMul(*matrix, extraMat);
     }
+
+    bool valuesFollowOwnContent() const
+    {
+        const KnobIPtr all[] = { translate, rotate, scale, scaleUniform, skewX, skewY, skewOrder, center, extraMatrix };
+        for (const KnobIPtr& knob : all) {
+            if (!knobValueFollowsOwnContent(knob)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+};
+
+// Whether a set of transform knobs follows its own content, memoized against the generation its
+// content changes move. Main thread.
+struct RotoTransformFollowsMemo {
+    bool valid = false;
+    U64 generation = 0;
+    bool follows = false;
+
+    bool get(const RotoTransformKnobs& knobs,
+             U64 knobsGeneration)
+    {
+        if (!valid || (generation != knobsGeneration)) {
+            follows = knobs.valuesFollowOwnContent();
+            generation = knobsGeneration;
+            valid = true;
+        }
+
+        return follows;
+    }
 };
 
 struct RotoLayerPrivate
@@ -844,6 +892,8 @@ struct RotoLayerPrivate
     RotoItems items;
     RotoTransformKnobs transform;
     std::list<KnobIPtr> knobs;
+    std::shared_ptr<std::atomic<U64>> knobsGeneration { std::make_shared<std::atomic<U64>>(0) };
+    RotoTransformFollowsMemo transformFollows;
 
     RotoLayerPrivate()
         : items()
@@ -851,6 +901,12 @@ struct RotoLayerPrivate
         , knobs()
     {
         transform.create(&knobs);
+        for (std::list<KnobIPtr>::const_iterator it = knobs.begin(); it != knobs.end(); ++it) {
+            KnobHelper* helper = dynamic_cast<KnobHelper*>(it->get());
+            if (helper) {
+                helper->setContentGenerationObserver(knobsGeneration);
+            }
+        }
     }
 };
 
@@ -1074,6 +1130,19 @@ public:
     mutable U64 frameInvarianceHash = 0;
     mutable bool frameInvariant = false;
 
+    // getOverlayTransformAtTime()'s last result and what it was computed from. Main thread.
+    typedef std::vector<std::pair<RotoLayerWPtr, U64>> LayerGenerations;
+    RotoTransformKnobs transformKnobs;
+    mutable RotoTransformFollowsMemo transformFollows;
+    mutable bool overlayTransformValid = false;
+    mutable double overlayTransformTime = 0.;
+    mutable U64 overlayTransformKnobsGeneration = 0;
+    mutable bool overlayTransformLayersOwnTransforms = true;
+    mutable LayerGenerations overlayTransformLayers;
+    mutable LayerGenerations overlayTransformLayersScratch;
+    mutable Transform::Matrix3x3 overlayTransform;
+    mutable U64 overlayTransformId = 0;
+
     void observeKnob(const KnobIPtr& knob)
     {
         KnobHelper* helper = dynamic_cast<KnobHelper*>(knob.get());
@@ -1224,17 +1293,16 @@ public:
         knobs.push_back(compOperator);
 
         {
-            RotoTransformKnobs transform;
-            transform.create(&knobs);
-            translate = transform.translate;
-            rotate = transform.rotate;
-            scale = transform.scale;
-            scaleUniform = transform.scaleUniform;
-            skewX = transform.skewX;
-            skewY = transform.skewY;
-            skewOrder = transform.skewOrder;
-            center = transform.center;
-            extraMatrix = transform.extraMatrix;
+            transformKnobs.create(&knobs);
+            translate = transformKnobs.translate;
+            rotate = transformKnobs.rotate;
+            scale = transformKnobs.scale;
+            scaleUniform = transformKnobs.scaleUniform;
+            skewX = transformKnobs.skewX;
+            skewY = transformKnobs.skewY;
+            skewOrder = transformKnobs.skewOrder;
+            center = transformKnobs.center;
+            extraMatrix = transformKnobs.extraMatrix;
         }
 
         brushSize = std::make_shared<KnobDouble>((KnobHolder*)NULL, tr(kRotoBrushSizeParamLabel), 1, true);

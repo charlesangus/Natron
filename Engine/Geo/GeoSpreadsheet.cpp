@@ -879,7 +879,7 @@ geoSpreadsheetBuildOrder(const GeoSpreadsheetSource& source,
             const std::size_t b = c * kGeoSpreadsheetOrderChunk;
             const std::size_t e = std::min(n, b + kGeoSpreadsheetOrderChunk);
             for (std::size_t i = b; i < e; ++i) {
-                if (cancelled.load(std::memory_order_relaxed) || !allNumbers.load(std::memory_order_relaxed)) {
+                if (!allNumbers.load(std::memory_order_relaxed)) {
                     return;
                 }
                 const GeoSpreadsheetSortKey key = source.sortKey(cls, sortColumn, order[i]);

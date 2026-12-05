@@ -21,12 +21,12 @@ A native **EdgeClamp** node, part of the edge-extend family (`PLAN/DECISIONS/202
 
 ## Phase 591.1: CPU
 
-- [ ] M591.P1.T1 — EdgeClamp node with a jump-flood nearest fill (CPU)
+- [x] M591.P1.T1 — EdgeClamp node with a jump-flood nearest fill (CPU)
   - files: `Engine/Nodes/Filter/EdgeClamp.{h,cpp,reg.inc}` (new), `Engine/Nodes/Filter/JumpFlood.{h,cpp}` (new, reusable), CMake, `Tests/Native/NativeEdgeClamp_Test.cpp` (new)
   - approach: kit knobs and weight, then a 1+JFA seed propagation (one pass at step 1, then steps N/2 … 1), copying the seed colour. Panel order: the kit order, with Smoothing after Erode.
   - verify: each replaced pixel gets the colour of its true nearest seed on synthetic seeds, within the 1+JFA error tested against brute force on small images; solid pixels unchanged; nothing solid gives black.
   - size: L
-- [ ] M591.P1.T2 — Smoothing (CPU)
+- [x] M591.P1.T2 — Smoothing (CPU)
   - files: `Engine/Nodes/Filter/EdgeClamp.{h,cpp}`, `Tests/Native/NativeEdgeClamp_Test.cpp`
   - approach: a separable variable-radius Gaussian over the fill, with σ from `min(smoothing, d)/√2`, where d comes from the jump flood. 0 is skipped.
   - verify: 0 is bit-identical to no smoothing; a raised value removes the seam step between two seeds of different colour.
@@ -34,12 +34,12 @@ A native **EdgeClamp** node, part of the edge-extend family (`PLAN/DECISIONS/202
 
 ## Phase 591.2: GPU and sign-off
 
-- [ ] M591.P2.T1 — EdgeClamp on the GPU
+- [x] M591.P2.T1 — EdgeClamp on the GPU
   - files: `Engine/Gpu/Kernels/edgeclamp.{slang,cmake}` (new; imports `edgefillkit`), `Engine/Nodes/Filter/EdgeClamp.cpp`, `Tests/Native/NativeEdgeClampGpu_Test.cpp` (new)
   - approach: jump-flood passes and the variable blur, all resident, no CPU fallback; set gpuWeight.
   - verify: `ctest -R NativeEdgeClampGpu` within 1e-4 relative on RADV, smoothing 0 and >0.
   - size: L
-- [ ] M591.P2.T2 — Goldens, docs and GUI check
+- [x] M591.P2.T2 — Goldens, docs and GUI check
   - files: `Tests/Native/NativeGolden_Test.cpp`, `Tests/fixtures/native-golden/EdgeClamp/`, `Engine/Nodes/Filter/docs/EdgeClamp.md` (new), `Tests/gui/m591_edgeclamp.py` (new)
   - approach: golden cases for a hard clamp, smoothing, and erode (≤256 px crops); a doc naming every knob, with an "extend" search tag. GUI check at 1920x1080: the panel fits, with screenshots.
   - verify: `ctest -R NativeGolden`; the GUI check passes on the remote runner.

@@ -444,20 +444,74 @@ TEST(PyroSourceNode, MismatchedRestGeometryIsAnError)
     EXPECT_FALSE(error.empty());
 }
 
-TEST(PyroSourceNode, AbortStopsTheScatter)
+namespace {
+struct AbortRun {
+    bool succeeded = false;
+    std::string error;
+    int calls = 0;
+};
+
+// Says "keep going" until it has been asked @p abortAfter times, then says "abort"; 0 never aborts.
+AbortRun
+runCountingAbort(const GeoDetail& source,
+                 const GeoDetail* rest,
+                 const PyroSourceParams& params,
+                 int abortAfter)
 {
-    const GeoDetail source = plane(2, 1.);
-    for (PyroSourceModeEnum mode : { ePyroSourceModeSurfaceScatter, ePyroSourceModeVolumeScatter }) {
-        PyroSourceParams params;
-        params.mode = mode;
-        params.particleSeparation = 0.05;
-        GeoDetailBuilder out;
-        std::string error;
-        EXPECT_FALSE(pyroSourceGeometry(source, &source, params, out, nullptr, &error, []() {
-            return true;
-        }));
-        EXPECT_EQ("aborted", error);
-    }
+    AbortRun result;
+    GeoDetailBuilder out;
+    result.succeeded = pyroSourceGeometry(source, rest, params, out, nullptr, &result.error, [&result, abortAfter]() {
+        ++result.calls;
+
+        return abortAfter > 0 && result.calls > abortAfter;
+    });
+
+    return result;
+}
+
+// Several batches of work: more than 16384 surface samples, more than 256 volume rows, more than 16384 deformed points.
+void
+expectAbortIsCheckedBetweenBatches(const GeoDetail& source,
+                                   const GeoDetail* rest,
+                                   const PyroSourceParams& params,
+                                   int abortAfter)
+{
+    const AbortRun full = runCountingAbort(source, rest, params, 0);
+    ASSERT_TRUE(full.succeeded) << full.error;
+    ASSERT_GT(full.calls, abortAfter + 1);
+
+    const AbortRun cut = runCountingAbort(source, rest, params, abortAfter);
+    EXPECT_FALSE(cut.succeeded);
+    EXPECT_EQ("aborted", cut.error);
+    EXPECT_LT(cut.calls, full.calls);
+}
+} // anonymous namespace
+
+TEST(PyroSourceNode, AbortStopsTheSurfaceScatterBetweenBatches)
+{
+    PyroSourceParams params;
+    params.mode = ePyroSourceModeSurfaceScatter;
+    params.particleSeparation = 0.005;
+    expectAbortIsCheckedBetweenBatches(plane(2, 1.), nullptr, params, 2);
+}
+
+TEST(PyroSourceNode, AbortStopsTheVolumeScatterBetweenBatches)
+{
+    PyroSourceParams params;
+    params.mode = ePyroSourceModeVolumeScatter;
+    params.particleSeparation = 0.025;
+    expectAbortIsCheckedBetweenBatches(cube(0.), nullptr, params, 2);
+}
+
+TEST(PyroSourceNode, AbortStopsTheDeformBetweenBatches)
+{
+    PyroSourceParams params;
+    params.mode = ePyroSourceModeVolumeScatter;
+    params.particleSeparation = 0.025;
+    const GeoDetail source = cube(0.);
+    const AbortRun scatterOnly = runCountingAbort(source, nullptr, params, 0);
+    ASSERT_TRUE(scatterOnly.succeeded) << scatterOnly.error;
+    expectAbortIsCheckedBetweenBatches(source, &source, params, scatterOnly.calls + 1);
 }
 
 TEST(PyroSourceNode, GroupLimitsTheSourcedPrimitives)
@@ -523,6 +577,12 @@ TEST_F(PyroSourceInitializeTest, ScriptEditAppliesThePresetAndLoadKeepsTheEdited
     const KnobDoublePtr secondScale = entryKnob<KnobDouble>(node, kPyroSourceEntryScale, 2);
     ASSERT_TRUE(secondScale != nullptr);
     secondScale->setValue(2.5);
+    // A value equal to its default is not saved, so only the restore guard keeps it from being overwritten by the preset on load.
+    const KnobChoicePtr firstAttribute = entryKnob<KnobChoice>(node, kPyroSourceEntryAttribute, 1);
+    ASSERT_TRUE(firstAttribute != nullptr);
+    const int firstAttributeDefault = firstAttribute->getDefaultValue(0);
+    ASSERT_NE(firstAttributeDefault, firstAttribute->getValue());
+    firstAttribute->setValue(firstAttributeDefault);
     const std::string scriptName = node->getScriptName();
 
     QTemporaryDir tmp;
@@ -548,6 +608,9 @@ TEST_F(PyroSourceInitializeTest, ScriptEditAppliesThePresetAndLoadKeepsTheEdited
     const KnobDoublePtr loadedScale = entryKnob<KnobDouble>(loaded, kPyroSourceEntryScale, 2);
     ASSERT_TRUE(loadedScale != nullptr);
     EXPECT_DOUBLE_EQ(2.5, loadedScale->getValue());
+    const KnobChoicePtr loadedFirstAttribute = entryKnob<KnobChoice>(loaded, kPyroSourceEntryAttribute, 1);
+    ASSERT_TRUE(loadedFirstAttribute != nullptr);
+    EXPECT_EQ(firstAttributeDefault, loadedFirstAttribute->getValue());
 
     loadedInitialize->setValue(int(ePyroSourceInitializeSmoke));
     ASSERT_EQ(1, loadedCount->getValue());

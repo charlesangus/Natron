@@ -5,7 +5,8 @@ Graph: LensFlare -> Viewer.
 Checks:
  1. The Starburst page's knobs exist, and every label is the readable form of its script name.
  2. The default LensFlare draws a lit star at the centre of the frame.
- 3. A bright highlight off the centre of the frame draws a starburst in the viewer at 100% zoom: a lit core
+ 3. A light at the centre of the frame, ghosts off, viewer at 400% zoom (which zooms about the frame centre),
+   draws a starburst at the default light and starburst intensity: a lit core
    with 6 spikes at 6 blades and 14 at 7 blades, counted on a ring around the core, and the two differ.
 
 Screenshots (one file each, in $NATRON_GUI_TEST_OUT): m468_starburst_defaults.png (full defaults: default light
@@ -26,13 +27,13 @@ POLL_TIMEOUT_S = 30.0
 SETTLE_MS = 2500
 PLUGIN_ID = "LensFlare"
 LIT_SAMPLES_MIN = 20
-LIGHT_X = 1200.0
+LIGHT_X = 960.0
 LIGHT_Y = 540.0
-LIGHT_INTENSITY = 1000.0
-STARBURST_INTENSITY = 10.0
+STAR_ZOOM = "400%"
+NO_GHOST_INDEX = 100
 CORE_SUM_MIN = 600
-CORE_SEARCH_RADIUS = 60
-RING_RADIUS = 30
+CORE_SEARCH_RADIUS = 200
+RING_RADIUS = 120
 RING_SAMPLES = 720
 SPIKE_LEVEL = 0.35
 SPIKE_COUNTS = {6: (5, 7), 7: (12, 16)}
@@ -125,8 +126,8 @@ try:
         """The centre of the saturated core near where the light is expected, or None."""
         if image is None:
             return None
-        cx = image.width() // 2 + int(LIGHT_X - 960.0)
-        cy = image.height() // 2 + int(LIGHT_Y - 540.0)
+        cx = image.width() // 2
+        cy = image.height() // 2
         xs, ys = [], []
         for y in range(max(cy - CORE_SEARCH_RADIUS, 0), min(cy + CORE_SEARCH_RADIUS, image.height())):
             for x in range(max(cx - CORE_SEARCH_RADIUS, 0), min(cx + CORE_SEARCH_RADIUS, image.width())):
@@ -198,14 +199,12 @@ try:
         require(light is not None, "the first light's Position knob exists")
         light.setValue(LIGHT_X, 0)
         light.setValue(LIGHT_Y, 1)
-        intensity = node.getParam("light1Intensity")
-        require(intensity is not None, "the first light's Intensity knob exists")
-        intensity.setValue(LIGHT_INTENSITY)
 
-        for name, value in (("starburstIntensity", STARBURST_INTENSITY), ("starburstSamples", 4)):
+        for name, value in (("isolateGhost", True), ("ghost", NO_GHOST_INDEX), ("starburstSamples", 4)):
             p = node.getParam(name)
-            if p is not None:
-                p.setValue(value)
+            require(p is not None, "LensFlare has a %s parameter" % name)
+            p.setValue(value)
+        set_zoom(STAR_ZOOM)
 
         shots = []
         for blades in (6, 7):

@@ -281,6 +281,18 @@ USDRender::initializeKnobs()
     page->addKnob(renderer);
     _renderer = renderer;
 
+    KnobBoolPtr progressive = createKnob<KnobBool>(tr("Progressive"));
+    progressive->setName(kUSDRenderParamProgressive);
+    progressive->setHintToolTip(tr("A path-tracing renderer shows the viewer its image as it gathers samples, each "
+                                   "pass replacing the last, until it reaches the samples its settings ask for. Off, "
+                                   "the viewer waits for the final samples. Renders for a file always wait for them."));
+    progressive->setDefaultValue(true);
+    progressive->setAnimationEnabled(false);
+    // How the viewer receives the frame does not change the frame.
+    progressive->setHashExempt(true);
+    page->addKnob(progressive);
+    _progressive = progressive;
+
     KnobBoolPtr headlight = createKnob<KnobBool>(tr("Headlight"));
     headlight->setName(kUSDRenderParamHeadlight);
     headlight->setHintToolTip(tr("Adds a light at the camera to the scene's own lights. Off, only the scene's lights light "
@@ -2699,6 +2711,20 @@ USDRender::render(const RenderActionArgs& args)
     };
     request.aborted = [this, noRoom]() { return aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
+    const AbortableRenderInfoPtr refinement = getRefinementInfo();
+    const U64 renderHash = getRenderHash();
+    const bool tracer = (request.renderer == kRenderDelegateCyclesId) || MoonRayAovs::isMoonRay(request.renderer);
+    if (refinement && request.interactive && tracer && progressive()) {
+        ContentHasher key;
+        key.appendString("refine");
+        key.appendU64(renderHash);
+        key.appendDouble(args.time);
+        key.appendI64((int)args.view);
+        key.appendI64((std::int64_t)args.mappedScale.toMipmapLevel());
+        request.refineKey = key.finalize();
+        request.refine = engineLosses(request.refineKey, false) < 2;
+        request.sequence = refinement->getRenderSequence();
+    }
     // Cycles and MoonRay make their engine again under a new count, so they get the preferences' count
     // rather than the pool's momentary one; the copy into the planes below follows the pool's load.
     request.threads = appPTR->getStableNCPUsForEffect();
@@ -2716,7 +2742,23 @@ USDRender::render(const RenderActionArgs& args)
     }
 
     HydraRender::Result result;
-    const bool rendered = HydraRender::render(request, &result, &error);
+    bool rendered = HydraRender::render(request, &result, &error);
+    if (rendered && result.engineLost && request.refine && (engineLosses(request.refineKey, true) >= 2)) {
+        // An engine lost while refining starts the frame again; lost twice, the frame renders to
+        // its final samples at once rather than risk losing it a third time.
+        request.refine = false;
+        result = HydraRender::Result();
+        rendered = HydraRender::render(request, &result, &error);
+        if (rendered) {
+            RenderDelegates::Delegate delegate;
+            const std::string name = RenderDelegates::find(request.renderer, &delegate) ? delegate.displayName : request.renderer;
+            std::lock_guard<std::mutex> lock(_refinementMutex);
+            _engineLossHash = renderHash;
+            _engineLossWarning = tr("The %1 engine was lost twice while refining; rendered the final samples without refinement.")
+                                     .arg(QString::fromStdString(name))
+                                     .toStdString();
+        }
+    }
     const std::string noRoomMessage = noRoom();
     if (!noRoomMessage.empty()) {
         return fail(noRoomMessage);
@@ -2728,6 +2770,12 @@ USDRender::render(const RenderActionArgs& args)
         }
 
         return fail(error);
+    }
+    if (request.refineKey != 0) {
+        noteRefinement(result);
+        if (result.partial && request.refine) {
+            refinement->markRefining(getNode().get());
+        }
     }
 
     const std::size_t width = (std::size_t)pixels.width();
@@ -2832,10 +2880,70 @@ USDRender::render(const RenderActionArgs& args)
     if (!aovWarning.empty()) {
         warning = warning.empty() ? aovWarning : warning + "\n" + aovWarning;
     }
+    const std::string lossWarning = engineLossWarning(renderHash);
+    if (!lossWarning.empty()) {
+        warning = warning.empty() ? lossWarning : warning + "\n" + lossWarning;
+    }
     showRenderMessages(warning, result.warning, result.errors, result.device);
 
     return eStatusOK;
 } // USDRender::render
+
+bool
+USDRender::progressive() const
+{
+    const KnobBoolPtr knob = _progressive.lock();
+
+    return knob && knob->getValue();
+}
+
+void
+USDRender::noteRefinement(const HydraRender::Result& result)
+{
+    std::lock_guard<std::mutex> lock(_refinementMutex);
+    _refinementProgress.samples = result.samples;
+    _refinementProgress.targetSamples = result.targetSamples;
+    _refinementProgress.partial = result.partial;
+}
+
+USDRender::RefinementProgress
+USDRender::refinementProgress() const
+{
+    std::lock_guard<std::mutex> lock(_refinementMutex);
+
+    return _refinementProgress;
+}
+
+int
+USDRender::engineLosses(std::uint64_t refineKey,
+                        bool lost)
+{
+    std::lock_guard<std::mutex> lock(_refinementMutex);
+    if (_lostRefineKey != refineKey) {
+        if (!lost) {
+            return 0;
+        }
+        _lostRefineKey = refineKey;
+        _engineLosses = 0;
+    }
+    if (lost) {
+        ++_engineLosses;
+    }
+
+    return _engineLosses;
+}
+
+std::string
+USDRender::engineLossWarning(U64 hash)
+{
+    std::lock_guard<std::mutex> lock(_refinementMutex);
+    if (_engineLossHash != hash) {
+        _engineLossHash = 0;
+        _engineLossWarning.clear();
+    }
+
+    return _engineLossWarning;
+}
 
 std::string
 USDRender::followRenderedAovs(U64 hash,
@@ -3136,7 +3244,7 @@ USDRender::renderGpu(const GpuRenderArgs& args)
             return eStatusFailed;
         }
         if (info.partial && args.refinement) {
-            args.refinement->markRefining();
+            args.refinement->markRefining(getNode().get());
         }
         showRenderMessages(setup.warning, info.warning, info.errors, info.device);
 

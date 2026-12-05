@@ -59,6 +59,7 @@
 #define kUSDRenderParamRenderPurpose "renderPurpose"
 #define kUSDRenderParamProxyPurpose "proxyPurpose"
 #define kUSDRenderParamGuidePurpose "guidePurpose"
+#define kUSDRenderParamProgressive "progressive"
 
 // The id of the Settings Prim entry that renders with the stage's active render settings prim
 // (its renderSettingsPrimPath metadata).
@@ -233,6 +234,15 @@ public:
     // scope, once the scene is evaluated and before the summary is kept for the scope. An empty
     // hook removes it.
     static void setSettingsScopeStoreHookForTesting(const std::function<void(double time)>& hook);
+
+    // The sample counts of the node's last render for a request that accepts refinement, -1 where
+    // the renderer reported none.
+    struct RefinementProgress {
+        int samples = -1;
+        int targetSamples = -1;
+        bool partial = false;
+    };
+    RefinementProgress refinementProgress() const;
 
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
@@ -500,6 +510,21 @@ private:
     // Shows warning, or clears the node's message when it is empty.
     void showWarning(const std::string& warning);
 
+    // Whether the Progressive knob is on.
+    bool progressive() const;
+
+    // Keeps result's sample counts for refinementProgress().
+    void noteRefinement(const HydraRender::Result& result);
+
+    // How many times in a row the engine refining the frame of refineKey was lost, this one counted
+    // when lost is set.
+    int engineLosses(std::uint64_t refineKey,
+                     bool lost);
+
+    // The warning a frame rendered to final after two engine losses left, until the render hash moves
+    // from hash.
+    std::string engineLossWarning(U64 hash);
+
     /**
      * @brief Shows what a render that stands left to say: the delegate's errors, else the setup's and
      * the delegate's warnings, and the device it rendered on when it named one.
@@ -532,6 +557,7 @@ private:
     KnobBoolWPtr _proxyPurpose;
     KnobBoolWPtr _guidePurpose;
     KnobChoiceWPtr _renderer;
+    KnobBoolWPtr _progressive;
     std::atomic<bool> _settingsPrimMenuRefreshPending;
     mutable std::mutex _specMutex;
     // Under _specMutex: the specs by specKey(), the last one stored, the frames the main
@@ -591,6 +617,14 @@ private:
     std::mutex _renderSetupsMutex;
     // Under _renderSetupsMutex: the setups read last, most recently used first.
     std::list<KeptRenderSetup> _renderSetups;
+    mutable std::mutex _refinementMutex;
+    // Under _refinementMutex: the counts refinementProgress() gives, the refine key whose engine
+    // losses are counted, and the engine-loss warning with the render hash it stands for.
+    RefinementProgress _refinementProgress;
+    std::uint64_t _lostRefineKey = 0;
+    int _engineLosses = 0;
+    U64 _engineLossHash = 0;
+    std::string _engineLossWarning;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -66,6 +66,7 @@
 #include "FlatExrReader.h"
 #include "Gpu/GpuTestSelector.h"
 
+#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
@@ -100,7 +101,9 @@
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/UtilitySubdiv.h"
 #include "Engine/OutputEffectInstance.h"
+#include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
+#include "Engine/TimeLine.h"
 #include "Engine/ViewIdx.h"
 #include "RenderBothWays.h"
 #include "RenderSettingsTestUtils.h"
@@ -3671,6 +3674,216 @@ TEST_F(USDRenderAovTest, ACyclesPassOfAnAovEveryRenderHasRendersToItsLayer)
     PXR_NS::VtDictionary::const_iterator setting = settings.find("driver:parameters:aov:natronTestSetting");
     ASSERT_TRUE(setting != settings.end());
     EXPECT_EQ(PXR_NS::VtValue(1), setting->second);
+}
+
+// A viewer's request for a path-traced frame takes each pass the renderer gathers until its
+// samples are in; only the final frame enters the cache.
+class USDRenderRefineTest
+    : public USDRenderAovTest {
+protected:
+    static constexpr int kRefineSamples = 64;
+
+    // A Cycles USDRender of the box at kRefineSamples samples; null after a gtest failure.
+    NodePtr createCyclesRender(const QTemporaryDir& tmp)
+    {
+        const std::string scene = writeScene(tmp, "refine.usda", kAovWorld);
+        NodePtr settingsNode;
+        NodePtr node = scene.empty() ? NodePtr() : createRender(scene.c_str(), &settingsNode);
+        if (!node || !settingsNode || !selectRenderer(rendererKnob(node), kRenderDelegateCyclesId)) {
+            ADD_FAILURE() << "no Cycles USDRender";
+
+            return NodePtr();
+        }
+        USDRenderSettings* settings = dynamic_cast<USDRenderSettings*>(settingsNode->getEffectInstance().get());
+        const RenderSettingsKnobs* knobs = settings ? settings->renderSettings() : nullptr;
+        KnobInt* samples = knobs ? dynamic_cast<KnobInt*>(knobs->knob(kRenderDelegateCyclesId, "cycles:samples").get()) : nullptr;
+        if (!samples) {
+            ADD_FAILURE() << "the settings node has no cycles:samples knob";
+
+            return NodePtr();
+        }
+        samples->setValue(kRefineSamples);
+        if (KnobBool* adaptive = dynamic_cast<KnobBool*>(knobs->knob(kRenderDelegateCyclesId, "cycles:integrator:use_adaptive_sampling").get())) {
+            adaptive->setValue(false);
+        }
+        settleReader(settingsNode->getInput(0));
+
+        return node;
+    }
+
+    // Renders the colour of node at frame 1 through the cache as a viewer request that accepts
+    // refinement does, and returns that request's info; null after a gtest failure.
+    static AbortableRenderInfoPtr renderForViewer(const NodePtr& node)
+    {
+        AbortableRenderInfoPtr info = AbortableRenderInfo::create(true, 0);
+        info->setAcceptsRefinement();
+        const double time = 1.;
+        ParallelRenderArgsSetter frameArgs(time,
+                                           ViewIdx(0),
+                                           true /*isRenderUserInteraction*/,
+                                           false /*isSequential*/,
+                                           info,
+                                           node,
+                                           0 /*textureIndex*/,
+                                           node->getApp()->getTimeLine().get(),
+                                           NodePtr(),
+                                           false /*isAnalysis*/,
+                                           false /*draftMode*/,
+                                           RenderStatsPtr());
+        const RectI roi(0, 0, kWidth, kHeight);
+        const RectD window(0., 0., kWidth, kHeight);
+        std::shared_ptr<FrameRequestMap> request = std::make_shared<FrameRequestMap>();
+        if (EffectInstance::computeRequestPass(time, ViewIdx(0), 0 /*mipmapLevel*/, window, node, *request) == eStatusFailed) {
+            ADD_FAILURE() << "request pass failed";
+
+            return AbortableRenderInfoPtr();
+        }
+        frameArgs.updateNodesRequest(*request);
+        std::list<ImageLayerDesc> components;
+        components.push_back(ImageLayerDesc::getRGBAComponents());
+        EffectInstance::RenderRoIArgs args(time,
+                                           RenderScale::fromMipmapLevel(0),
+                                           0 /*mipmapLevel*/,
+                                           ViewIdx(0),
+                                           false /*byPassCache*/,
+                                           roi,
+                                           RectD(),
+                                           components,
+                                           eImageBitDepthFloat,
+                                           false /*calledFromGetImage*/,
+                                           0 /*caller*/,
+                                           eStorageModeRAM,
+                                           time);
+        std::map<ImageLayerDesc, ImagePtr> planes;
+        EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeFailed;
+        try {
+            code = node->getEffectInstance()->renderRoI(args, &planes);
+        } catch (const std::exception& e) {
+            ADD_FAILURE() << "renderRoI failed: " << e.what();
+
+            return AbortableRenderInfoPtr();
+        }
+        if ((code != EffectInstance::eRenderRoIRetCodeOk) || planes.empty()) {
+            ADD_FAILURE() << "renderRoI failed";
+
+            return AbortableRenderInfoPtr();
+        }
+
+        return info;
+    }
+
+    static std::string persistentMessage(const NodePtr& node)
+    {
+        if (!node->hasPersistentMessage()) {
+            return std::string();
+        }
+        QString message;
+        int type = 0;
+        node->getPersistentMessage(&message, &type, false);
+
+        return message.toStdString();
+    }
+};
+
+TEST_F(USDRenderRefineTest, AViewerRequestTakesPartialPassesUntilTheFinalSamples)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createCyclesRender(tmp);
+    ASSERT_TRUE(bool(node));
+    USDRender* render = renderOf(node);
+    ASSERT_TRUE(render);
+    KnobBool* progressive = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamProgressive).get());
+    ASSERT_TRUE(progressive);
+    EXPECT_TRUE(progressive->getValue());
+
+    AbortableRenderInfoPtr info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    EXPECT_TRUE(info->isRefining());
+    USDRender::RefinementProgress progress = render->refinementProgress();
+    EXPECT_TRUE(progress.partial);
+    EXPECT_EQ(kRefineSamples, progress.targetSamples);
+    EXPECT_GT(progress.samples, 0);
+    EXPECT_LT(progress.samples, kRefineSamples);
+
+    int lastSamples = progress.samples;
+    for (int pass = 0; info->isRefining() && (pass < 4 * kRefineSamples); ++pass) {
+        info = renderForViewer(node);
+        ASSERT_TRUE(bool(info));
+        progress = render->refinementProgress();
+        EXPECT_GE(progress.samples, lastSamples);
+        lastSamples = progress.samples;
+    }
+    EXPECT_FALSE(info->isRefining());
+    EXPECT_FALSE(progress.partial);
+    EXPECT_EQ(kRefineSamples, progress.samples);
+    EXPECT_EQ(std::string::npos, persistentMessage(node).find("engine was lost")) << persistentMessage(node);
+}
+
+TEST_F(USDRenderRefineTest, WithProgressiveOffAViewerRequestTakesTheFinalSamples)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createCyclesRender(tmp);
+    ASSERT_TRUE(bool(node));
+    KnobBool* progressive = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamProgressive).get());
+    ASSERT_TRUE(progressive);
+    const U64 hash = node->getHashValue();
+    progressive->setValue(false);
+    EXPECT_EQ(hash, node->getHashValue());
+
+    AbortableRenderInfoPtr info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    EXPECT_FALSE(info->isRefining());
+}
+
+TEST_F(USDRenderRefineTest, AnEngineLostTwiceRendersTheFinalSamplesWithAWarning)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    QTemporaryDir tmp;
+    ASSERT_TRUE(tmp.isValid());
+    NodePtr node = createCyclesRender(tmp);
+    ASSERT_TRUE(bool(node));
+    USDRender* render = renderOf(node);
+    ASSERT_TRUE(render);
+
+    AbortableRenderInfoPtr info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    ASSERT_TRUE(info->isRefining());
+
+    // The first loss starts the frame again, without a word.
+    HydraRender::release(render);
+    info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    EXPECT_TRUE(info->isRefining());
+    EXPECT_TRUE(render->refinementProgress().partial);
+    EXPECT_EQ(std::string::npos, persistentMessage(node).find("engine was lost")) << persistentMessage(node);
+
+    HydraRender::release(render);
+    info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    EXPECT_FALSE(info->isRefining());
+    const USDRender::RefinementProgress progress = render->refinementProgress();
+    EXPECT_FALSE(progress.partial);
+    EXPECT_EQ(kRefineSamples, progress.samples);
+    EXPECT_NE(std::string::npos, persistentMessage(node).find("engine was lost twice while refining; rendered the final samples without refinement."))
+        << persistentMessage(node);
+
+    // A new hash clears it.
+    KnobBool* headlight = dynamic_cast<KnobBool*>(node->getKnobByName(kUSDRenderParamHeadlight).get());
+    ASSERT_TRUE(headlight);
+    headlight->setValue(!headlight->getValue());
+    info = renderForViewer(node);
+    ASSERT_TRUE(bool(info));
+    EXPECT_EQ(std::string::npos, persistentMessage(node).find("engine was lost twice")) << persistentMessage(node);
 }
 
 // Free GPU Memory drops USDRender's Storm engines and the device buffers the GPU runtime's pool

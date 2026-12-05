@@ -53,6 +53,9 @@ struct AbortableRenderInfoPrivate {
     std::atomic<bool> superseded;
     std::atomic<bool> acceptsRefinement;
     std::atomic<bool> refining;
+    std::atomic<bool> refiningEverywhere;
+    mutable QMutex refiningSourcesMutex;
+    std::set<const Node*> refiningSources;
     mutable QMutex threadsMutex;
     ThreadSet threadsForThisRender;
     QMutex keptAliveMutex;
@@ -67,6 +70,9 @@ struct AbortableRenderInfoPrivate {
         , superseded(false)
         , acceptsRefinement(false)
         , refining(false)
+        , refiningEverywhere(false)
+        , refiningSourcesMutex()
+        , refiningSources()
         , threadsMutex()
         , threadsForThisRender()
         , keptAliveMutex()
@@ -143,6 +149,17 @@ AbortableRenderInfo::acceptsRefinement() const
 void
 AbortableRenderInfo::markRefining()
 {
+    _imp->refiningEverywhere.store(true);
+    _imp->refining.store(true);
+}
+
+void
+AbortableRenderInfo::markRefining(const Node* source)
+{
+    {
+        QMutexLocker k(&_imp->refiningSourcesMutex);
+        _imp->refiningSources.insert(source);
+    }
     _imp->refining.store(true);
 }
 
@@ -150,6 +167,43 @@ bool
 AbortableRenderInfo::isRefining() const
 {
     return _imp->refining.load();
+}
+
+bool
+AbortableRenderInfo::isRefiningOutputOf(const EffectInstance* effect) const
+{
+    if (!_imp->refining.load() || !effect) {
+        return false;
+    }
+    if (_imp->refiningEverywhere.load()) {
+        return true;
+    }
+    std::set<const Node*> sources;
+    {
+        QMutexLocker k(&_imp->refiningSourcesMutex);
+        sources = _imp->refiningSources;
+    }
+    std::set<const EffectInstance*> visited;
+    std::vector<const EffectInstance*> pending(1, effect);
+    while (!pending.empty()) {
+        const EffectInstance* current = pending.back();
+        pending.pop_back();
+        if (!visited.insert(current).second) {
+            continue;
+        }
+        if (sources.count(current->getNode().get())) {
+            return true;
+        }
+        const int inputs = current->getNInputs();
+        for (int i = 0; i < inputs; ++i) {
+            const EffectInstancePtr input = current->getInput(i);
+            if (input) {
+                pending.push_back(input.get());
+            }
+        }
+    }
+
+    return false;
 }
 
 bool

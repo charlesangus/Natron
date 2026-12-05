@@ -1823,9 +1823,11 @@ EffectInstance::renderRoI(const RenderRoIArgs& args,
     }
 #endif // NATRON_ENABLE_TRIMAP
 
-    // An edit or a mark during the render means these images may hold another state's pixels.
-    // They leave the cache before their rectangles are published, so no waiter reads them.
-    const bool keepRenderedInCache = !renderSucceeded || !hasSomethingToRender || isDuringPaintStroke || clean.allowsStoreUnder(nodeHash);
+    // An edit or a mark during the render means these images may hold another state's pixels, and
+    // a refining pass is not the node's output for its hash. They leave the cache before their
+    // rectangles are published, so no waiter reads them.
+    const bool refiningOutput = renderSucceeded && hasSomethingToRender && abortInfo && abortInfo->isRefiningOutputOf(this);
+    const bool keepRenderedInCache = !renderSucceeded || !hasSomethingToRender || isDuringPaintStroke || (clean.allowsStoreUnder(nodeHash) && !refiningOutput);
     if (!keepRenderedInCache) {
         std::set<ImagePtr> rendered;
         for (std::map<ImageLayerDesc, EffectInstance::LayerToRender>::const_iterator it = layersToRender->layers.begin(); it != layersToRender->layers.end(); ++it) {

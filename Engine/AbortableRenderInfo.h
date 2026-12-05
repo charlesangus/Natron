@@ -151,11 +151,20 @@ public:
 
     /**
      * @brief Called by a renderer that returned a partial frame under acceptsRefinement(), so the
-     * requester knows the output is not final and must not be cached. Cannot be reversed.
+     * requester knows the output is not final and must not be cached. Cannot be reversed. Without
+     * a source every output of the request counts as refining; with one, only the source's and the
+     * outputs of the nodes downstream of it.
      **/
     void markRefining();
+    void markRefining(const Node* source);
 
     bool isRefining() const;
+
+    /**
+     * @brief Whether effect's output in this request is not final: effect or a node upstream of it
+     * was marked refining, or the request was marked without a source.
+     **/
+    bool isRefiningOutputOf(const EffectInstance* effect) const;
 
     /**
      * @brief Registers the thread as part of this render request. Whenever AbortableThread::setAbortInfo is called, the thread is automatically registered

@@ -276,13 +276,16 @@ struct Request {
     // Whether someone waits to see the render, as a viewer does: Natron Utility then keeps its GPU submissions
     // short rather than sized for throughput.
     bool interactive = false;
-    // Whether the caller takes a frame Natron Utility has not finished and asks again for the rest, as the viewer
-    // does for the frame on screen: recordDeviceWindow() then returns after the next pass the delegate shows rather
-    // than at convergence. Only with interactive.
+    // Whether the caller takes a frame the delegate has not finished and asks again for the rest, as the viewer
+    // does for the frame on screen: Natron Utility then returns after the next pass it shows, and Cycles and MoonRay
+    // once their sample count passes the count last returned, rather than at convergence. Only with interactive.
     bool refine = false;
     // The render request the caller renders for (AbortableRenderInfo::getRenderSequence()), 0 for none. Every window
     // of one request copies the same pass of a refining frame, and only a later request advances it.
     std::uint64_t sequence = 0;
+    // What the caller refines, as its render hash, frame and render scale: a refining Cycles or MoonRay render of the
+    // key its last partial result was for, whose engine had to be made again, reports Result::engineLost.
+    std::uint64_t refineKey = 0;
 };
 
 // How a path tracer's render ended: what its delegate reported when the render stopped waiting on
@@ -338,8 +341,15 @@ struct Result {
     std::map<PXR_NS::TfToken, PXR_NS::VtDictionary> aovMetadata;
     // The device the delegate says it rendered on; empty for a delegate that does not say.
     std::string device;
-    // Set by recordDeviceWindow() for a request that refines when the frame copied has not converged yet.
+    // Set for a request that refines when the frame copied has not converged yet.
     bool partial = false;
+    // The samples per pixel the frame copied holds and the delegate's settings ask for, -1 where unknown: set for a
+    // Cycles or MoonRay request that refines, and for a partial Natron Utility frame, in passes.
+    int samples = -1;
+    int targetSamples = -1;
+    // Whether a Cycles or MoonRay request that refines found the engine its last partial result came from gone, so
+    // that the frame began again.
+    bool engineLost = false;
 };
 
 /**

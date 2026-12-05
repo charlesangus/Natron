@@ -334,6 +334,78 @@ samplesOf(const VtDictionary& stats,
     return -1;
 }
 
+int
+intOf(const VtValue& value,
+      int fallback)
+{
+    if (value.IsHolding<int>()) {
+        return value.UncheckedGet<int>();
+    }
+    if (value.IsHolding<unsigned int>()) {
+        return (int)value.UncheckedGet<unsigned int>();
+    }
+    if (value.IsHolding<long>()) {
+        return (int)value.UncheckedGet<long>();
+    }
+    if (value.IsHolding<long long>()) {
+        return (int)value.UncheckedGet<long long>();
+    }
+    if (value.IsHolding<double>()) {
+        return (int)value.UncheckedGet<double>();
+    }
+    if (value.IsHolding<float>()) {
+        return (int)value.UncheckedGet<float>();
+    }
+
+    return fallback;
+}
+
+// The delegate's setting of its samples per pixel: Hydra's generic one, or one of its own ending
+// in "samples".
+TfToken
+samplesSettingKey(const UsdImagingGLRendererSettingsList& settings)
+{
+    for (const UsdImagingGLRendererSetting& setting : settings) {
+        if (setting.key == HdRenderSettingsTokens->convergedSamplesPerPixel) {
+            return setting.key;
+        }
+    }
+    for (const UsdImagingGLRendererSetting& setting : settings) {
+        const std::string& key = setting.key.GetString();
+        const std::string suffix = ":samples";
+        if ((setting.type == UsdImagingGLRendererSetting::TYPE_INT) && ((key == "samples") || ((key.size() > suffix.size()) && (key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)))) {
+            return setting.key;
+        }
+    }
+
+    return TfToken();
+}
+
+// The samples per pixel engine's settings ask for, 0 if it says none. MoonRay's pixel samples are a
+// scene variable its delegate does not declare, and the square root of the samples per pixel the
+// count is.
+int
+targetSamplesOf(UsdImagingGLEngine* engine,
+                bool moonRay)
+{
+    const UsdImagingGLRendererSettingsList list = engine->GetRendererSettingsList();
+    const TfToken key = moonRay ? TfToken(MoonRaySettings::samplesKey()) : samplesSettingKey(list);
+    int target = 0;
+    if (!key.IsEmpty()) {
+        target = intOf(engine->GetRendererSetting(key), 0);
+        for (const UsdImagingGLRendererSetting& setting : list) {
+            if ((target <= 0) && (setting.key == key)) {
+                target = intOf(setting.defValue, 0);
+            }
+        }
+    }
+    if (moonRay && (target > 0)) {
+        target *= target;
+    }
+
+    return target;
+}
+
 // What Natron Utility's stats say of the passes its running or last frame has shown.
 struct UtilityShownPasses {
     std::uint64_t frame = 0;
@@ -1107,13 +1179,19 @@ struct EngineEntry {
 
     // What the engine last rendered, which its AOVs hold until it renders again.
     bool rendered = false;
-    // Whether that render returned before Natron Utility's frame converged, for a request that refines, and the
-    // frame (kUtilityStatFrame) and passes shown it returned at: a request for the same render goes on from there.
+    // Whether that render returned before its frame converged, for a request that refines, and the frame
+    // (kUtilityStatFrame) and passes Natron Utility showed, or the samples Cycles or MoonRay counted, it returned at:
+    // a request for the same render goes on from there.
     bool partial = false;
     std::uint64_t partialFrame = 0;
     std::size_t partialPasses = 0;
+    int partialSamples = 0;
     // The request (Request::sequence) that render was for.
     std::uint64_t partialSequence = 0;
+    // What that render returns as Result::samples, targetSamples and engineLost.
+    int samples = -1;
+    int targetSamples = -1;
+    bool engineLost = false;
     std::uint64_t serial = 0;
     U64 writeCount = 0;
     // What the delegate could not render of that render's stage, by DelegateSupport and by its
@@ -1921,6 +1999,9 @@ private:
     // which must go first.
     HgiUniquePtr _hgi;
     std::map<const void*, EngineEntry> _engines;
+    // Request::refineKey of each owner's last partial Cycles or MoonRay result, kept past its engine, whose loss
+    // the next request for that key then reports.
+    std::map<const void*, std::uint64_t> _refining;
     // Engines let go of inside a StormGLSection, whose deletion would wait for the engine
     // lifecycle section there: destroyRetiredEngines() deletes them once the job is over. The
     // stage is declared first so that the engine, which reads it, goes first.
@@ -2558,6 +2639,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
     entry.errors.clear();
     entry.device.clear();
     entry.trace = HydraRender::RenderTrace();
+    entry.samples = -1;
+    entry.targetSamples = -1;
+    entry.engineLost = false;
     if (_gl) {
         for (int pass = 0; pass < kMaxRenderPasses; ++pass) {
             if (cancel && cancel->requested()) {
@@ -2623,6 +2707,15 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         // partial render, of a later pass of its frame: the delegate's stats still describe the frame an edit
         // cancelled until the next Render() begins the new one.
         const bool refines = waitsForConverged && request.refine && request.interactive;
+        // Cycles and MoonRay accumulate samples into the frame they show: a pass is shown once their count passes the
+        // count last returned, which a frame begun again, on a new engine or after an edit, counts from nothing.
+        const bool moonRay = MoonRayAovs::isMoonRay(renderer);
+        const bool tracerRefines = (cycles || moonRay) && request.refine && request.interactive;
+        const int targetSamples = tracerRefines ? targetSamplesOf(engine, moonRay) : -1;
+        int publishedSamples = continuing ? entry.partialSamples : 0;
+        int samples = -1;
+        bool tracerFinished = false;
+        bool remade = false;
         UtilityShownPasses base;
         if (refines) {
             if (continuing) {
@@ -2648,6 +2741,9 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                     return false;
                 }
                 engine = entry.engine.get();
+                remade = true;
+                publishedSamples = 0;
+                samples = -1;
                 HydraRender::setEngineCamera(engine, engineCamera, &entry.throughCamera);
                 HydraRender::setPurposes(engine, renderer, request.showRender, request.showProxy, request.showGuides, &params);
                 attachment.reset(new RenderCancel::Attachment(cancel, engine));
@@ -2688,7 +2784,15 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 entry.trace.resetsWritten = countOf(stats, "resetsWritten");
                 entry.trace.resetsConverged = countOf(stats, "resetsConverged");
                 entry.trace.converged = converged;
+                int counted = -1;
+                if (tracerRefines) {
+                    counted = moonRay ? (moonRayProgressed(stats) ? moonRaySamplesOf(stats, targetSamples, true, converged, samples) : -1) : samplesOf(stats, targetSamples);
+                    if (restartSeen && (counted >= 0)) {
+                        samples = counted;
+                    }
+                }
                 if (restartSeen && restartWatch.converged() && converged && !(cancel && cancel->requested())) {
+                    tracerFinished = tracerRefines;
                     break;
                 }
                 // A MoonRay session that could not start or broke never converges.
@@ -2700,6 +2804,10 @@ RenderThread::renderEngine(const HydraRender::Request& request,
                 }
                 if (cancel && cancel->requested()) {
                     cancelled = true;
+                    break;
+                }
+                if (tracerRefines && restartSeen && !converged && (counted > publishedSamples) && (counted < targetSamples)) {
+                    partial = true;
                     break;
                 }
                 if (refines) {
@@ -2801,12 +2909,15 @@ RenderThread::renderEngine(const HydraRender::Request& request,
         if (!cancelled && !checkVolumes()) {
             cancelled = true;
         }
-        entry.partial = partial;
-        entry.partialFrame = shown.frame;
-        entry.partialPasses = shown.passes;
-        entry.partialSequence = request.sequence;
         if (cancelled) {
             *error = "The " + entry.rendererName + " render was cancelled.";
+            // A viewer cancels the frame it refines at every pan or zoom: neither delegate can stop, so the engine
+            // goes on drawing that frame, and the next request for it continues from there.
+            if (tracerRefines && continuing && !remade && !cancel->exportCut()) {
+                entry.rendered = true;
+
+                return nullptr;
+            }
             entry.rendered = false;
             entry.partial = false;
             // Edits cancel constantly: an engine no pass of this render reached keeps its session,
@@ -2826,6 +2937,25 @@ RenderThread::renderEngine(const HydraRender::Request& request,
             }
 
             return nullptr;
+        }
+        entry.partial = partial;
+        entry.partialFrame = shown.frame;
+        entry.partialPasses = shown.passes;
+        entry.partialSamples = partial ? samples : 0;
+        entry.partialSequence = request.sequence;
+        if (tracerRefines) {
+            const std::map<const void*, std::uint64_t>::iterator last = _refining.find(request.owner);
+            entry.engineLost = (last != _refining.end()) && (last->second == request.refineKey) && (freshEngine || remade);
+            entry.targetSamples = targetSamples;
+            entry.samples = (tracerFinished && (moonRay || (samples < 0))) ? targetSamples : samples;
+            if (partial) {
+                _refining[request.owner] = request.refineKey;
+            } else if (last != _refining.end()) {
+                _refining.erase(last);
+            }
+        } else if (partial) {
+            entry.samples = (int)shown.passes;
+            entry.targetSamples = (int)shown.wanted;
         }
         // Only Cycles is probed: making a delegate to ask it its types may start a render.
         if (!entry.supportChecked) {
@@ -4012,6 +4142,9 @@ render(const Request& request,
             ok = entry && thread.frame(*entry, request.planes, &cancel, request.aovPixels ? &*request.aovPixels : nullptr, result, error);
             if (ok) {
                 result->partial = entry->partial;
+                result->samples = entry->samples;
+                result->targetSamples = entry->targetSamples;
+                result->engineLost = entry->engineLost;
             }
         } catch (const std::exception& e) {
             *error = std::string("Hydra failed: ") + e.what();
@@ -4907,53 +5040,6 @@ namespace {
     std::mutex gProgressivesMutex;
     std::set<ProgressiveRender::Implementation*> gProgressives;
 
-    int
-    intOf(const VtValue& value,
-          int fallback)
-    {
-        if (value.IsHolding<int>()) {
-            return value.UncheckedGet<int>();
-        }
-        if (value.IsHolding<unsigned int>()) {
-            return (int)value.UncheckedGet<unsigned int>();
-        }
-        if (value.IsHolding<long>()) {
-            return (int)value.UncheckedGet<long>();
-        }
-        if (value.IsHolding<long long>()) {
-            return (int)value.UncheckedGet<long long>();
-        }
-        if (value.IsHolding<double>()) {
-            return (int)value.UncheckedGet<double>();
-        }
-        if (value.IsHolding<float>()) {
-            return (int)value.UncheckedGet<float>();
-        }
-
-        return fallback;
-    }
-
-    // The delegate's setting of its samples per pixel: Hydra's generic one, or one of its own ending
-    // in "samples".
-    TfToken
-    samplesSettingKey(const UsdImagingGLRendererSettingsList& settings)
-    {
-        for (const UsdImagingGLRendererSetting& setting : settings) {
-            if (setting.key == HdRenderSettingsTokens->convergedSamplesPerPixel) {
-                return setting.key;
-            }
-        }
-        for (const UsdImagingGLRendererSetting& setting : settings) {
-            const std::string& key = setting.key.GetString();
-            const std::string suffix = ":samples";
-            if ((setting.type == UsdImagingGLRendererSetting::TYPE_INT) && ((key == "samples") || ((key.size() > suffix.size()) && (key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0)))) {
-                return setting.key;
-            }
-        }
-
-        return TfToken();
-    }
-
     void
     lowerThreadPriority()
     {
@@ -5319,22 +5405,7 @@ struct ProgressiveRender::Implementation {
 
             return false;
         }
-        const UsdImagingGLRendererSettingsList list = made->GetRendererSettingsList();
-        // MoonRay's pixel samples are a scene variable its delegate does not declare, and the square
-        // root of the samples per pixel the cap counts.
-        const TfToken key = moonRay ? TfToken(MoonRaySettings::samplesKey()) : samplesSettingKey(list);
-        int cap = 0;
-        if (!key.IsEmpty()) {
-            cap = intOf(made->GetRendererSetting(key), 0);
-            for (const UsdImagingGLRendererSetting& setting : list) {
-                if ((cap <= 0) && (setting.key == key)) {
-                    cap = intOf(setting.defValue, 0);
-                }
-            }
-        }
-        if (moonRay && (cap > 0)) {
-            cap *= cap;
-        }
+        const int cap = targetSamplesOf(made.get(), moonRay);
         // Before the first render, which populates the render index, so seeding sends nothing.
         const SceneDrawFilter::WeakPtr filter = filterId.empty() ? SceneDrawFilter::WeakPtr() : SceneDrawFilter::find(filterId);
         if (SceneDrawFilter* f = get_pointer(filter)) {

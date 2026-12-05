@@ -174,13 +174,15 @@ namespace SceneTriangleBvhCache {
  * worker thread. Null while it builds, or when it failed; onReady runs on the worker once a
  * build this call started or joined ends, so its owner asks again. Keyed by the payload's
  * content, the load set, time, prims and uvPrimvar; bounded, least recently used dropped first.
+ * building, when given, tells a hierarchy still building from one that failed.
  **/
 SceneTriangleBvhConstPtr get(const ScenePayload& payload,
                              const SceneLoadSetPtr& loadSet,
                              PXR_NS::UsdTimeCode time,
                              const std::vector<PXR_NS::SdfPath>& prims,
                              const std::string& uvPrimvar,
-                             const std::function<void()>& onReady);
+                             const std::function<void()>& onReady,
+                             bool* building = nullptr);
 
 // For tests: whether every build ended within timeoutMs.
 bool waitForBuilds(int timeoutMs);

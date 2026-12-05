@@ -781,8 +781,12 @@ get(const ScenePayload& payload,
     PXR_NS::UsdTimeCode time,
     const std::vector<PXR_NS::SdfPath>& prims,
     const std::string& uvPrimvar,
-    const std::function<void()>& onReady)
+    const std::function<void()>& onReady,
+    bool* building)
 {
+    if (building) {
+        *building = true;
+    }
     const Key key(payload.getContentHash(), loadSet ? loadSet->getHash() : 0, time.GetValue(), uvPrimvar, prims);
     Cache& c = cache();
     std::shared_ptr<std::atomic<bool>> stop;
@@ -792,6 +796,10 @@ get(const ScenePayload& payload,
         if (found != c.entries.end()) {
             found->second.lastUse = ++c.clock;
             if (!found->second.building) {
+                if (building) {
+                    *building = false;
+                }
+
                 return found->second.bvh;
             }
             if (onReady) {

@@ -29,7 +29,6 @@
 #include <chrono>
 #include <cmath>
 #include <numbers>
-#include <numeric>
 
 #include "Engine/Fft/Fft.h"
 #include "Engine/Nodes/Generator/LensFlareGhostImage.h"
@@ -56,55 +55,68 @@ namespace {
         return n > 0 && (n & (n - 1)) == 0;
     }
 
-    float
-    bilinear(const std::vector<float>& level,
-             int n,
-             float u,
-             float v)
-    {
-        const float fu = std::floor(u);
-        const float fv = std::floor(v);
-        const float tu = u - fu;
-        const float tv = v - fv;
-        const int x0 = std::clamp((int)fu, 0, n - 1);
-        const int y0 = std::clamp((int)fv, 0, n - 1);
-        const int x1 = std::clamp((int)fu + 1, 0, n - 1);
-        const int y1 = std::clamp((int)fv + 1, 0, n - 1);
-        const float* p = level.data();
-        const float a = p[(std::size_t)y0 * n + x0];
-        const float b = p[(std::size_t)y0 * n + x1];
-        const float c = p[(std::size_t)y1 * n + x0];
-        const float d = p[(std::size_t)y1 * n + x1];
-        const float top = a + (b - a) * tu;
-        const float bottom = c + (d - c) * tu;
+    // The taps and weights, along one axis, of the mean over [u - 0.5, u + 0.5] of a summed-area
+    // table's entries 0..n, linear between whole coordinates and constant past either end: the
+    // quadratic B-spline of the entries around the nearest whole coordinate.
+    struct Taps {
+        int index[3];
+        double weight[3];
+    };
 
-        return top + (bottom - top) * tv;
+    Taps
+    boxTaps(double u,
+            int n)
+    {
+        const double m = std::floor(u + 0.5);
+        const double d = u - m;
+        const double a = 0.5 - d;
+        const double b = 0.5 + d;
+        Taps t;
+        const int mi = (int)std::clamp(m, -1., (double)n + 1.);
+        for (int k = 0; k < 3; ++k) {
+            t.index[k] = std::clamp(mi - 1 + k, 0, n);
+        }
+        t.weight[0] = 0.5 * a * a;
+        t.weight[2] = 0.5 * b * b;
+        t.weight[1] = 1. - t.weight[0] - t.weight[2];
+
+        return t;
     }
 
-    // The texture at level-0 index coordinates (u, v), texel centres at integers, with a mip level
-    // between the two nearest integer ones.
-    float
-    trilinear(const Texture& texture,
-              float u,
-              float v,
-              float lod)
+    double
+    boxMean(const Texture& texture,
+            const Taps& x,
+            const Taps& y)
     {
-        const int top = (int)texture.levels.size() - 1;
-        const float clamped = std::clamp(lod, 0.f, (float)top);
-        const int l0 = std::min((int)clamped, top);
-        const int l1 = std::min(l0 + 1, top);
-        const float t = clamped - (float)l0;
-        const auto fetch = [&](int l) {
-            const float s = 1.f / (float)(1 << l);
-
-            return bilinear(texture.levels[l], texture.size >> l, (u + 0.5f) * s - 0.5f, (v + 0.5f) * s - 0.5f);
-        };
-        const float a = fetch(l0);
-        if (t <= 0.f || l1 == l0) {
-            return a;
+        const std::size_t row = (std::size_t)texture.size + 1;
+        const double* p = texture.integral.data();
+        double sum = 0.;
+        for (int j = 0; j < 3; ++j) {
+            const double* r = p + (std::size_t)y.index[j] * row;
+            sum += y.weight[j] * (x.weight[0] * r[x.index[0]] + x.weight[1] * r[x.index[1]] + x.weight[2] * r[x.index[2]]);
         }
 
-        return a + (fetch(l1) - a) * t;
+        return sum;
+    }
+
+    // The integral over [x0, x1] x [y0, y1] of the texture interpolated bilinearly between its
+    // texel centres, in coordinates where texel i spans [i, i + 1). That interpolation is the
+    // texture convolved with a one-texel box, so the integral is the difference of the table's
+    // means over a texel around each corner; it is 0 outside the texture plus half a texel.
+    double
+    footprintIntegral(const Texture& texture,
+                      double x0,
+                      double y0,
+                      double x1,
+                      double y1)
+    {
+        const int n = texture.size;
+        const Taps tx0 = boxTaps(x0, n);
+        const Taps tx1 = boxTaps(x1, n);
+        const Taps ty0 = boxTaps(y0, n);
+        const Taps ty1 = boxTaps(y1, n);
+
+        return boxMean(texture, tx1, ty1) - boxMean(texture, tx0, ty1) - boxMean(texture, tx1, ty0) + boxMean(texture, tx0, ty0);
     }
 
     float
@@ -202,36 +214,40 @@ renderTexture(const Settings& settings,
         return false;
     }
     mask = std::vector<float>();
+    std::vector<float> power(count);
+    Fft::powerSpectrum(spectrum.data(), power.data(), n, n);
+    spectrum = std::vector<Fft::Complex>();
+    Fft::fftshift(power.data(), n, n);
     Texture texture;
     texture.size = n;
-    texture.levels.emplace_back(count);
-    Fft::powerSpectrum(spectrum.data(), texture.levels[0].data(), n, n);
-    spectrum = std::vector<Fft::Complex>();
-    Fft::fftshift(texture.levels[0].data(), n, n);
-    texture.peak = *std::max_element(texture.levels[0].begin(), texture.levels[0].end());
-    texture.total = std::accumulate(texture.levels[0].begin(), texture.levels[0].end(), 0.);
-    for (int size = n / 2; size >= 1; size /= 2) {
-        if (isAborted()) {
+    texture.peak = *std::max_element(power.begin(), power.end());
+    const auto opening = [](double size) {
+        return std::clamp(std::isfinite(size) ? size : 0., 1e-8, 1.);
+    };
+    texture.opening = std::sqrt(opening(settings.aperture.sizeX) * opening(settings.aperture.sizeY));
+    const std::size_t row = (std::size_t)n + 1;
+    texture.integral.assign(row * row, 0.);
+    for (int y = 0; y < n; ++y) {
+        if (((y & 63) == 0) && isAborted()) {
             return false;
         }
-        const std::vector<float>& fine = texture.levels.back();
-        std::vector<float> coarse((std::size_t)size * size);
-        const int fineSize = size * 2;
-        for (int y = 0; y < size; ++y) {
-            for (int x = 0; x < size; ++x) {
-                const float* p = fine.data() + (std::size_t)(2 * y) * fineSize + 2 * x;
-                coarse[(std::size_t)y * size + x] = 0.25f * (p[0] + p[1] + p[fineSize] + p[fineSize + 1]);
-            }
+        const float* src = power.data() + (std::size_t)y * n;
+        const double* above = texture.integral.data() + (std::size_t)y * row;
+        double* dst = texture.integral.data() + (std::size_t)(y + 1) * row;
+        double running = 0.;
+        for (int x = 0; x < n; ++x) {
+            running += src[x];
+            dst[x + 1] = above[x + 1] + running;
         }
-        texture.levels.push_back(std::move(coarse));
     }
+    texture.total = texture.integral.back();
     *out = std::move(texture);
 
     return true;
 }
 
-Cache::Cache(std::size_t capacity)
-    : _capacity(std::max<std::size_t>(capacity, 1))
+Cache::Cache(std::size_t byteBudget)
+    : _byteBudget(byteBudget)
 {
 }
 
@@ -239,7 +255,8 @@ std::shared_ptr<const Texture>
 Cache::get(const Settings& settings,
            int maxThreads,
            const std::function<bool()>& aborted,
-           const ImageLoader& loadImage)
+           const ImageLoader& loadImage,
+           std::size_t keep)
 {
     const std::vector<uint64_t> key = cacheKey(settings);
     uint64_t epoch = 0;
@@ -276,10 +293,10 @@ Cache::get(const Settings& settings,
             shared = std::make_shared<const Texture>(std::move(texture));
         }
     } catch (...) {
-        finish(key, nullptr, epoch);
+        finish(key, nullptr, epoch, keep);
         throw;
     }
-    finish(key, shared, epoch);
+    finish(key, shared, epoch, keep);
 
     return shared;
 }
@@ -287,7 +304,8 @@ Cache::get(const Settings& settings,
 void
 Cache::finish(const std::vector<uint64_t>& key,
               const std::shared_ptr<const Texture>& texture,
-              uint64_t epoch)
+              uint64_t epoch,
+              std::size_t keep)
 {
     {
         std::lock_guard<std::mutex> lock(_mutex);
@@ -297,12 +315,30 @@ Cache::finish(const std::vector<uint64_t>& key,
         }
         if (texture && (epoch == _epoch)) {
             _entries.push_front(Entry { key, texture });
-            while (_entries.size() > _capacity) {
+            _bytes += texture->bytes();
+            const std::size_t minimum = std::max<std::size_t>(keep, 1);
+            while ((_bytes > _byteBudget) && (_entries.size() > minimum)) {
+                _bytes -= _entries.back().texture->bytes();
                 _entries.pop_back();
             }
         }
     }
     _changed.notify_all();
+}
+
+void
+Cache::setByteBudget(std::size_t bytes)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+    _byteBudget = bytes;
+}
+
+std::size_t
+Cache::bytes() const
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    return _bytes;
 }
 
 std::size_t
@@ -334,6 +370,7 @@ Cache::clear()
 {
     std::lock_guard<std::mutex> lock(_mutex);
     _entries.clear();
+    _bytes = 0;
     ++_epoch;
 }
 
@@ -398,50 +435,57 @@ rasteriseStarburst(const Texture& texture,
 {
     const int width = layout.window.width();
     const int height = layout.window.height();
-    if (width <= 0 || height <= 0 || !rgb || texture.size < 2 || texture.levels.empty() || !(texture.total > 0.)
+    const int n = texture.size;
+    if (width <= 0 || height <= 0 || !rgb || n < 2 || texture.integral.size() != ((std::size_t)n + 1) * ((std::size_t)n + 1) || !(texture.total > 0.)
         || (int)table.size() != kSpectrumEntries || !(layout.mmPerPixelX > 0.) || !(layout.mmPerPixelY > 0.)
-        || !(sampler.scale > 0.) || !(sampler.fNumber > 0.)) {
+        || !(sampler.scale > 0.) || !(sampler.fNumber > 0.) || !(texture.opening > 0.)) {
         return !(aborted && aborted());
     }
 
     const int sampleCount = 1 << std::clamp(sampler.sampleBits, 0, kMaxSampleBits);
-    const float half = (float)texture.size * 0.5f;
+    const double half = n * 0.5;
     const float band = (float)(kVignetteBand * std::clamp(sampler.vignetting, 0., 1.));
-    const float blurPixels = (float)(std::max(sampler.blur, 0.) * layout.renderScale);
-    const float maxAngle = (float)(std::max(sampler.rotation, 0.) * sampler.rotationWeight * std::numbers::pi / 180.);
-    // Millimetres of sensor in one texel of the pattern at the reference wavelength.
-    const float texelMm = (float)(kReferenceWavelengthNm * 1e-6 * sampler.fNumber * sampler.scale);
-    const float invTexelX = (float)layout.mmPerPixelX / texelMm;
-    const float invTexelY = (float)layout.mmPerPixelY / texelMm;
-    const float footprint = std::max(invTexelX, invTexelY);
-    const float widest = (float)(Optics::kSpectralMaxNm / kReferenceWavelengthNm);
-    // The farthest a pixel can be from the light, in texels at the reference wavelength, before
-    // every sample misses the texture: the longest wavelength has the largest pattern.
-    const float reach = half * widest + blurPixels * std::max(invTexelX, invTexelY);
-    // A pixel collects the energy of the invTexelX x invTexelY texels it covers, so the pattern's
-    // energy per pixel is the texture's mean over the pixel times that area over the total.
-    const float energyScale = (float)((double)invTexelX * invTexelY / texture.total);
-    const float twoPi = (float)(2. * std::numbers::pi);
-    const float lightX = (float)layout.lightX;
-    const float lightY = (float)layout.lightY;
-    const float reference = (float)kReferenceWavelengthNm;
-    const float bandStart = (float)Optics::kSpectralMinNm;
-    const float bandWidth = (float)(Optics::kSpectralMaxNm - Optics::kSpectralMinNm);
+    const double blurPixels = std::max(sampler.blur, 0.) * layout.renderScale;
+    const double maxAngle = std::max(sampler.rotation, 0.) * sampler.rotationWeight * std::numbers::pi / 180.;
+    // Millimetres of sensor in one texel of the pattern at the reference wavelength, along both axes.
+    const double texelMm = kReferenceWavelengthNm * 1e-6 * sampler.fNumber * sampler.scale * texture.opening;
+    const double mmX = layout.mmPerPixelX;
+    const double mmY = layout.mmPerPixelY;
+    // Texels a pixel spans at the reference wavelength.
+    const double pixelTexelsX = mmX / texelMm;
+    const double pixelTexelsY = mmY / texelMm;
+    // A pixel whose centre is this many millimetres from the light gets no sample on the texture:
+    // the longest wavelength draws the largest pattern, and blur moves samples towards the light.
+    const double reachMm = half * texelMm * (Optics::kSpectralMaxNm / kReferenceWavelengthNm) + blurPixels * std::max(mmX, mmY);
+    const double invTotal = 1. / texture.total;
+    const double twoPi = 2. * std::numbers::pi;
+    const double lightX = layout.lightX;
+    const double lightY = layout.lightY;
+    const double bandStart = Optics::kSpectralMinNm;
+    const double bandWidth = Optics::kSpectralMaxNm - Optics::kSpectralMinNm;
+    const uint32_t strataMask = (uint32_t)sampleCount - 1;
+    const double strataWidth = 1. / (double)sampleCount;
 
     parallelForOnGlobalPool(height, maxThreads, [&](int row) {
         if (aborted && aborted()) {
             return;
         }
         const int py = layout.window.y1 + row;
-        const float dy = (float)py + 0.5f - lightY;
+        const double dy = (double)py + 0.5 - lightY;
         float* dst = rgb + (std::size_t)row * width * 3;
         for (int col = 0; col < width; ++col, dst += 3) {
             const int px = layout.window.x1 + col;
-            const float dx = (float)px + 0.5f - lightX;
-            if (std::fabs(dx) * invTexelX > reach || std::fabs(dy) * invTexelY > reach) {
+            const double dx = (double)px + 0.5 - lightX;
+            if (std::hypot(dx * mmX, dy * mmY) > reachMm) {
                 continue;
             }
-            float sum[3] = { 0.f, 0.f, 0.f };
+            // Multiplying by an odd number and adding modulo 2^sampleBits permutes the strata; the
+            // random offset alone makes each sample's rotation stratum uniform and independent of
+            // its wavelength stratum.
+            const uint32_t pixelHash = pcgHash(pcgHash((uint32_t)py ^ 0x9e3779b9u) ^ (uint32_t)px);
+            const uint32_t permuteMul = pcgHash(pixelHash) | 1u;
+            const uint32_t permuteAdd = pcgHash(permuteMul);
+            double sum[3] = { 0., 0., 0. };
             for (int s = 0; s < sampleCount; ++s) {
                 uint32_t h = pcgHash((uint32_t)s);
                 h = pcgHash(h ^ (uint32_t)py);
@@ -450,37 +494,45 @@ rasteriseStarburst(const Texture& texture,
                 const uint32_t h2 = pcgHash(h1);
                 const uint32_t h3 = pcgHash(h2);
                 const uint32_t h4 = pcgHash(h3);
-                const float nm = bandStart + bandWidth * unitFloat(h1);
-                const float angle = (2.f * unitFloat(h2) - 1.f) * maxAngle;
-                float ox = dx;
-                float oy = dy;
-                if (blurPixels > 0.f) {
-                    const float radius = blurPixels * std::sqrt(unitFloat(h3));
-                    const float theta = twoPi * unitFloat(h4);
+                const double nmStratum = ((double)s + unitFloat(h1)) * strataWidth;
+                const uint32_t angleIndex = ((uint32_t)s * permuteMul + permuteAdd) & strataMask;
+                const double angleStratum = ((double)angleIndex + unitFloat(h2)) * strataWidth;
+                const float nm = (float)(bandStart + bandWidth * nmStratum);
+                const double angle = (2. * angleStratum - 1.) * maxAngle;
+                double ox = dx;
+                double oy = dy;
+                if (blurPixels > 0.) {
+                    const double radius = blurPixels * std::sqrt((double)unitFloat(h3));
+                    const double theta = twoPi * unitFloat(h4);
                     ox += radius * std::cos(theta);
                     oy += radius * std::sin(theta);
                 }
-                const float stretch = reference / nm;
-                const float tx0 = ox * invTexelX * stretch;
-                const float ty0 = oy * invTexelY * stretch;
-                const float c = std::cos(angle);
-                const float sn = std::sin(angle);
-                const float tx = c * tx0 - sn * ty0;
-                const float ty = sn * tx0 + c * ty0;
-                const float d = std::sqrt(tx * tx + ty * ty) / half;
-                const float fade = vignetteFade(d, band);
+                // The pattern turns on the sensor, so the turn is in millimetres, not pixels, which
+                // differ along x and y for non-square pixels.
+                const double c = std::cos(angle);
+                const double sn = std::sin(angle);
+                const double mx = ox * mmX;
+                const double my = oy * mmY;
+                const double stretch = kReferenceWavelengthNm / nm;
+                const double tx = (c * mx - sn * my) / texelMm * stretch;
+                const double ty = (sn * mx + c * my) / texelMm * stretch;
+                const float fade = vignetteFade((float)(std::sqrt(tx * tx + ty * ty) / half), band);
                 if (fade <= 0.f) {
                     continue;
                 }
-                const float lod = std::log2(std::max(footprint * stretch, 1.f));
-                const float value = trilinear(texture, tx + half, ty + half, lod) * energyScale * fade * stretch * stretch;
+                // Texel i spans [i, i + 1) and the zero frequency is texel n / 2's centre.
+                const double cx = tx + half + 0.5;
+                const double cy = ty + half + 0.5;
+                const double hx = 0.5 * pixelTexelsX * stretch;
+                const double hy = 0.5 * pixelTexelsY * stretch;
+                const double value = footprintIntegral(texture, cx - hx, cy - hy, cx + hx, cy + hy) * invTotal * fade;
                 for (int k = 0; k < 3; ++k) {
                     sum[k] += value * tableColour(table, nm, k);
                 }
             }
-            const float norm = 1.f / (float)sampleCount;
+            const double norm = 1. / (double)sampleCount;
             for (int k = 0; k < 3; ++k) {
-                dst[k] += sum[k] * norm;
+                dst[k] += (float)(sum[k] * norm);
             }
         }
     });

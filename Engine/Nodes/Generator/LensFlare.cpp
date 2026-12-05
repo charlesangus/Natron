@@ -498,7 +498,7 @@ LensFlareOp::createKnobs(KnobHolder* holder,
                                         "The resolution in pixels of the starburst aperture's mask, and of the diffraction pattern computed from it; a higher one reaches farther out.", options, kLensFlareDefaultStarburstResolutionIndex);
     }
     starburstSamples = addInt(holder, starburstPage, kLensFlareParamStarburstSamples, "Starburst Samples",
-                              "Every pixel of the starburst averages 2 to the power of this many random wavelengths; more is smoother and slower.", 0, kLensFlareMaxStarburstSamples, kLensFlareDefaultStarburstSamples);
+                              "Every pixel of the starburst averages 2 to the power of this many samples, their wavelengths spread evenly over the visible band; more is smoother and slower.", 0, kLensFlareMaxStarburstSamples, kLensFlareDefaultStarburstSamples);
     if (KnobIntPtr samples = starburstSamples.lock()) {
         samples->setMaximum(kLensFlareMaxStarburstSamples);
     }
@@ -1365,6 +1365,20 @@ infiniteApertureMessage(const char* input)
     return tr("The ") + tr(input) + tr(" input has an infinite size; an image must have a finite size.");
 }
 
+// Whether a render reads aperture input index: an aperture's image only shapes it at a non-zero
+// Image Strength, and the starburst's only while Starburst Intensity is above 0.
+bool
+apertureInputUsed(const LensFlareOp& flare,
+                  const KnobReader& reader,
+                  int index)
+{
+    if (index == kLensFlareInputStarburstAperture) {
+        return (reader.valueOr(flare.starburstIntensity, kStarburstIntensityDefault) > 0.) && (flare.starburstAperture.params(reader).imageStrength > 0.);
+    }
+
+    return flare.ghostAperture.params(reader).imageStrength > 0.;
+}
+
 std::string
 settingsErrorMessage(const LensFlareOp::Params& params)
 {
@@ -1427,9 +1441,10 @@ LensFlare::getRegionsOfInterest(double time,
 {
     Base::getRegionsOfInterest(time, scale, outputRoD, renderWindow, view, ret);
 
+    const KnobReader reader(time, view);
     for (const int index : { kLensFlareInputGhostAperture, kLensFlareInputStarburstAperture }) {
         EffectInstancePtr input = getInput(index);
-        if (!input || wholeFrameSourceIsInfinite(*this, index, time, view)) {
+        if (!input || !apertureInputUsed(op(), reader, index) || wholeFrameSourceIsInfinite(*this, index, time, view)) {
             continue;
         }
         // An aperture image is the whole input, whatever the window.
@@ -1556,21 +1571,19 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     }
     const Optics::ApertureParams aperture = flare.ghostAperture.params(reader);
     const Optics::ApertureParams starburstApertureParams = flare.starburstAperture.params(reader);
-    const EffectInstancePtr connectedAperture = getInput(kLensFlareInputGhostAperture);
-    if (connectedAperture && wholeFrameSourceIsInfinite(*this, kLensFlareInputGhostAperture, args.time, args.view)) {
+    const EffectInstancePtr apertureInput = apertureInputUsed(flare, reader, kLensFlareInputGhostAperture) ? getInput(kLensFlareInputGhostAperture) : EffectInstancePtr();
+    if (apertureInput && wholeFrameSourceIsInfinite(*this, kLensFlareInputGhostAperture, args.time, args.view)) {
         setRenderError(infiniteApertureMessage("Ghost Aperture"));
 
         return true;
     }
-    const EffectInstancePtr connectedStarburst = getInput(kLensFlareInputStarburstAperture);
-    if (connectedStarburst && wholeFrameSourceIsInfinite(*this, kLensFlareInputStarburstAperture, args.time, args.view)) {
+    const EffectInstancePtr starburstInput = apertureInputUsed(flare, reader, kLensFlareInputStarburstAperture) ? getInput(kLensFlareInputStarburstAperture) : EffectInstancePtr();
+    if (starburstInput && wholeFrameSourceIsInfinite(*this, kLensFlareInputStarburstAperture, args.time, args.view)) {
         setRenderError(infiniteApertureMessage("Starburst Aperture"));
 
         return true;
     }
     setRenderError(std::string());
-    const EffectInstancePtr apertureInput = (aperture.imageStrength > 0.) ? connectedAperture : EffectInstancePtr();
-    const EffectInstancePtr starburstInput = (starburstApertureParams.imageStrength > 0.) ? connectedStarburst : EffectInstancePtr();
     if (lights.empty()) {
         return true;
     }
@@ -1725,6 +1738,9 @@ LensFlare::drawFlare(const RenderActionArgs& args,
     const double formatWidth = film.x2 - film.x1;
     const double formatHeight = film.y2 - film.y1;
     const bool starburstOn = (params.starburstIntensity > 0.) && (formatWidth > 0.) && (formatHeight > 0.) && (params.sensorWidth > 0.) && (raster.renderScale > 0.) && (par > 0.);
+    // The traces' share of the RAM budget. Each light with aperture parallax has a texture of its
+    // own, so the cache keeps every texture of this render whatever the budget.
+    LensFlareStarburst::sharedCache().setByteBudget(LensFlareTraceCache::byteBudget());
 
     for (const LightValues& light : lights) {
         const Optics::Vec3 direction = LensFlareGhosts::lightDirection(light.x, light.y, film, params.sensorWidth, facts.effectiveFocalLength);
@@ -1772,7 +1788,7 @@ LensFlare::drawFlare(const RenderActionArgs& args,
         }
         starburstSettings.lightX = 2. * (light.x - film.x1) / formatWidth - 1.;
         starburstSettings.lightY = 2. * (light.y - film.y1) / formatHeight - 1.;
-        const std::shared_ptr<const LensFlareStarburst::Texture> starburst = LensFlareStarburst::sharedCache().get(starburstSettings, nThreads, aborted, loadStarburst);
+        const std::shared_ptr<const LensFlareStarburst::Texture> starburst = LensFlareStarburst::sharedCache().get(starburstSettings, nThreads, aborted, loadStarburst, lights.size());
         if (aborted()) {
             return false;
         }

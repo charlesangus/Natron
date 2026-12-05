@@ -27,11 +27,14 @@
  * Ritschel et al. 2009, Kakimoto et al. 2005 and Hullin et al. 2011.
  *
  * The far field is the aperture mask's power spectrum, fftshift(fft2(mask)) with |F|^2 / N^2, kept
- * as a mip chain. The mask spans the stop's clear aperture, so texel k of the spectrum lies at
- * k * wavelength * fNumber on the sensor: at the reference wavelength a texel is
- * kReferenceWavelengthNm * fNumber of sensor, and a pattern at wavelength w is that pattern
- * stretched by w / kReferenceWavelengthNm, its brightness divided by the same factor squared.
- * Free of Engine, Qt and Python headers.
+ * as a summed-area table. The opening spans sizeX x sizeY of the mask's [-1, 1] square, and the
+ * f-number is the focal length over one diameter of it, the area-equivalent sqrt(sizeX * sizeY) of the
+ * mask's width. Bin k of the spectrum then lies at k * wavelength * fNumber * sqrt(sizeX * sizeY) on
+ * the sensor along both axes: the sensor's bin spacing is wavelength * focal length over the mask's
+ * width, the same along x and y, and an oval opening's anisotropy is already in the spectrum. For a
+ * round opening the f-number alone, not the opening's size in the mask, sets the pattern's size. A
+ * pattern at wavelength w is the reference wavelength's stretched by w / kReferenceWavelengthNm, its
+ * brightness divided by the same factor squared.
  */
 
 #include "Global/Macros.h"
@@ -40,6 +43,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <list>
 #include <memory>
 #include <mutex>
@@ -82,16 +86,35 @@ struct Settings {
 // parallax.
 bool parallaxApplies(const Optics::ApertureParams& aperture);
 
-// The far field: levels[0] is size x size, the zero frequency at (size / 2, size / 2), and every
-// further level the 2x2 box average of the one before down to 1 x 1.
+// The far field, size x size texels with the zero frequency's centred on texel (size / 2, size / 2),
+// held as its summed-area table so that the sampler integrates it exactly over any footprint.
 struct Texture {
     int size = 0;
-    std::vector<std::vector<float>> levels;
-    // The largest value of level 0, the zero frequency's for any aperture that only transmits.
+    // (size + 1) x (size + 1): entry (x, y) sums texels [0, x) x [0, y). Doubles, because the faint
+    // outer pattern is a difference of sums close to the total.
+    std::vector<double> integral;
+    // The largest texel, the zero frequency's for any aperture that only transmits.
     float peak = 0.f;
-    // The sum of level 0: the energy the pattern spreads over the sensor, which the sampler
+    // The sum of all texels: the energy the pattern spreads over the sensor, which the sampler
     // divides by so that one light's starburst carries the light's whole intensity.
     double total = 0.;
+    // The opening's area-equivalent diameter as a fraction of the mask's width: the geometric mean of
+    // the aperture's sizes, each at most 1.
+    double opening = 1.;
+
+    double texel(int x,
+                 int y) const
+    {
+        const std::size_t row = (std::size_t)size + 1;
+        const std::size_t i = (std::size_t)y * row + x;
+
+        return integral[i + row + 1] - integral[i + row] - integral[i + 1] + integral[i];
+    }
+
+    std::size_t bytes() const
+    {
+        return sizeof(Texture) + integral.capacity() * sizeof(double);
+    }
 };
 
 // Fills out from settings. False, with out untouched, when aborted returns true or the settings are
@@ -109,19 +132,24 @@ std::vector<uint64_t> cacheKey(const Settings& settings);
 // the render is aborted.
 typedef std::function<bool(Optics::ApertureImage*)> ImageLoader;
 
-// The most recently used textures, up to a count, keyed by every setting that shapes them. Safe to
-// call from several threads; a texture being rendered is rendered once.
+// The most recently used textures within a byte budget, keyed by every setting that shapes them.
+// Safe to call from several threads; a texture being rendered is rendered once.
 class Cache {
 public:
-    explicit Cache(std::size_t capacity = 4);
+    explicit Cache(std::size_t byteBudget = std::numeric_limits<std::size_t>::max());
 
     // The cached texture, rendered on a miss; null once aborted returns true or the settings are
-    // invalid. loadImage, when given, replaces settings.image before a render.
+    // invalid. loadImage, when given, replaces settings.image before a render. Eviction keeps at
+    // least the keep most recently used textures whatever the budget, so a render drawing keep
+    // lights never evicts one of its own.
     std::shared_ptr<const Texture> get(const Settings& settings,
                                        int maxThreads,
                                        const std::function<bool()>& aborted,
-                                       const ImageLoader& loadImage = ImageLoader());
+                                       const ImageLoader& loadImage = ImageLoader(),
+                                       std::size_t keep = 1);
 
+    void setByteBudget(std::size_t bytes);
+    std::size_t bytes() const;
     std::size_t size() const;
     uint64_t hits() const;
     uint64_t misses() const;
@@ -135,11 +163,13 @@ private:
 
     void finish(const std::vector<uint64_t>& key,
                 const std::shared_ptr<const Texture>& texture,
-                uint64_t epoch);
+                uint64_t epoch,
+                std::size_t keep);
 
     mutable std::mutex _mutex;
     std::condition_variable _changed;
-    std::size_t _capacity;
+    std::size_t _byteBudget;
+    std::size_t _bytes = 0;
     std::list<Entry> _entries;
     std::vector<std::vector<uint64_t>> _rendering;
     uint64_t _hits = 0;
@@ -150,7 +180,7 @@ private:
 // The cache the render action uses.
 Cache& sharedCache();
 
-// The PCG hash both the CPU and the GPU sampler draw their random numbers with.
+// The PCG hash the sampler draws its random numbers with.
 uint32_t pcgHash(uint32_t v);
 
 // A hash value as a float in [0, 1) of 24 bits.
@@ -198,11 +228,15 @@ bool spectrumTable(const std::string& illuminant,
 
 // Adds the starburst of one light to rgb, window.width() x window.height() interleaved RGB floats,
 // row y1 first. Every pixel averages 2^sampleBits samples, each drawn from the PCG hash of the
-// pixel and the sample's index: a wavelength uniform over the band, a position jittered in a disc
-// by blur, a rotation, and a trilinear lookup in the texture at the mip level of the pixel's
-// footprint. A sample adds texture / total x the pixel's area in texels x vignette x (reference / wavelength)^2 x the wavelength's
-// colour from table. Rows run on up to maxThreads threads of the global pool; once aborted returns
-// true the function returns false with rgb partly drawn. table must have kSpectrumEntries entries.
+// pixel and the sample's index: a wavelength, a position jittered in a disc by blur, and a
+// rotation. The wavelengths are stratified, sample s jittered within the s-th of 2^sampleBits equal
+// parts of the band, and so are the rotations, over the parts in a per-pixel permutation of the
+// samples; each is still uniform over its range and independent of the others. A sample adds the integral of the texture, bilinearly interpolated
+// between texel centres, over the pixel's footprint in texture space at that wavelength, over
+// total, x vignette x the wavelength's colour from table. The footprints of a whole window tile
+// the texture, so the light's energy is conserved at any footprint and sub-pixel position. Rows run
+// on up to maxThreads threads of the global pool; once aborted returns true the function returns
+// false with rgb partly drawn. table must have kSpectrumEntries entries.
 bool rasteriseStarburst(const Texture& texture,
                         const std::vector<Optics::Rgb>& table,
                         const Sampler& sampler,

@@ -50,10 +50,10 @@
 #include "Tests/NativeParity.h"
 #include "Tests/RenderBothWays.h"
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelPackage.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ImageLayerDesc.h"
@@ -157,9 +157,9 @@ protected:
 
             return error;
         }
-        const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
 
-        return ort->available() ? std::string() : "ONNX Runtime is unavailable: " + ort->unavailableReason();
+        return backend->available() ? std::string() : "AI inference is unavailable: " + backend->unavailableReason();
     }
 
     NodePtr createNeuralGenerator(NodePtr* sourceOut = nullptr)

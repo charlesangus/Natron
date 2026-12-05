@@ -32,10 +32,14 @@
 #include <string>
 #include <vector>
 
+#include "Global/Enums.h"
+
 struct OrtApi;
 struct OrtEnv;
 
 NATRON_NAMESPACE_ENTER
+
+class InferenceBackend;
 
 /**
  * @brief ONNX Runtime, loaded with dlopen() through its C API so the CPU build in the bundle and a
@@ -83,9 +87,29 @@ public:
     static std::shared_ptr<const OrtLoader> process();
 
     /**
-     * @brief The reason process() gives while AI is disabled in Preferences.
+     * @brief The reason process() gives while AI is disabled in Preferences, the same as
+     * InferenceBackend::disabledReason().
      **/
     static const char* disabledReason();
+
+    /**
+     * @brief The inference backend running models through loader, which may be unavailable or null.
+     * InferenceSession caches sessions per backend instance, so callers keep the one returned
+     * rather than wrap the same loader again.
+     **/
+    static std::shared_ptr<const InferenceBackend> backend(const std::shared_ptr<const OrtLoader>& loader);
+
+    /**
+     * @brief The execution providers to try for a requested device, in order, always ending with
+     * the CPU. A device the library does not offer is dropped, and *missing (when given) receives
+     * its ONNX Runtime name.
+     **/
+    static std::vector<AiDeviceEnum> providerOrder(AiDeviceEnum requested,
+                                                   const std::vector<std::string>& available,
+                                                   std::string* missing);
+
+    // The ONNX Runtime name of a device's execution provider, for example CUDAExecutionProvider.
+    static const char* providerName(AiDeviceEnum device);
 
     /**
      * @brief Every environment a loader creates has ONNX Runtime telemetry switched off. Tests

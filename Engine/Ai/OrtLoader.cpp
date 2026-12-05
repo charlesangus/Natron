@@ -36,6 +36,7 @@
 #include <onnxruntime_c_api.h>
 
 #include "Engine/Ai/AiLog.h"
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/AppManager.h"
 #include "Engine/Settings.h"
 #include "Engine/StandardPaths.h"
@@ -304,7 +305,55 @@ OrtLoader::setTelemetryOptOutForTesting(bool optOut)
 const char*
 OrtLoader::disabledReason()
 {
-    return "AI is disabled in Preferences";
+    return InferenceBackend::disabledReason();
+}
+
+const char*
+OrtLoader::providerName(AiDeviceEnum device)
+{
+    switch (device) {
+    case eAiDeviceCuda:
+        return "CUDAExecutionProvider";
+    case eAiDeviceMigraphx:
+        return "MIGraphXExecutionProvider";
+    case eAiDeviceRocm:
+        return "ROCMExecutionProvider";
+    case eAiDeviceOpenvino:
+        return "OpenVINOExecutionProvider";
+    case eAiDeviceAuto:
+    case eAiDeviceCpu:
+        break;
+    }
+
+    return "CPUExecutionProvider";
+}
+
+std::vector<AiDeviceEnum>
+OrtLoader::providerOrder(AiDeviceEnum requested,
+                         const std::vector<std::string>& available,
+                         std::string* missing)
+{
+    auto offered = [&available](AiDeviceEnum device) {
+        return std::find(available.begin(), available.end(), providerName(device)) != available.end();
+    };
+    std::vector<AiDeviceEnum> order;
+
+    if (requested == eAiDeviceAuto) {
+        for (AiDeviceEnum device : { eAiDeviceCuda, eAiDeviceMigraphx, eAiDeviceRocm }) {
+            if (offered(device)) {
+                order.push_back(device);
+            }
+        }
+    } else if (requested != eAiDeviceCpu) {
+        if (offered(requested)) {
+            order.push_back(requested);
+        } else if (missing) {
+            *missing = providerName(requested);
+        }
+    }
+    order.push_back(eAiDeviceCpu);
+
+    return order;
 }
 
 std::shared_ptr<const OrtLoader>

@@ -50,10 +50,10 @@
 #include "OcioNodeTestSupport.h"
 #include "RenderBothWays.h"
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelKnob.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -195,9 +195,9 @@ protected:
 
     static std::string ortUnavailable()
     {
-        const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
 
-        return ort->available() ? std::string() : "ONNX Runtime is unavailable: " + ort->unavailableReason();
+        return backend->available() ? std::string() : "AI inference is unavailable: " + backend->unavailableReason();
     }
 
     /**

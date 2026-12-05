@@ -54,11 +54,11 @@
 #include "OcioNodeTestSupport.h"
 #include "RenderBothWays.h"
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelKnob.h"
 #include "Engine/Ai/ModelPackage.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -235,9 +235,9 @@ protected:
 
             return error;
         }
-        const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
 
-        return ort->available() ? std::string() : "ONNX Runtime is unavailable: " + ort->unavailableReason();
+        return backend->available() ? std::string() : "AI inference is unavailable: " + backend->unavailableReason();
     }
 
     static std::string errorOf(const NodePtr& node)
@@ -299,9 +299,9 @@ protected:
 
             return;
         }
-        const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
-        if (!ort->available()) {
-            reportSkip("ONNX Runtime is unavailable: " + ort->unavailableReason());
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+        if (!backend->available()) {
+            reportSkip("AI inference is unavailable: " + backend->unavailableReason());
 
             return;
         }
@@ -860,9 +860,9 @@ TEST_F(NativeNeuralDenoiseTest, SrgbStrengthHalfAddsHalfTheFilteredResidualToThe
                            scaleEntry() });
     std::string error;
     ASSERT_TRUE(_downloader->download(kScaleModel, &error)) << error;
-    const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
-    if (!ort->available()) {
-        reportSkip("ONNX Runtime is unavailable: " + ort->unavailableReason());
+    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+    if (!backend->available()) {
+        reportSkip("AI inference is unavailable: " + backend->unavailableReason());
 
         return;
     }

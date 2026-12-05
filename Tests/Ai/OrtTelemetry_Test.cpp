@@ -246,7 +246,7 @@ TEST(AiOrtTelemetry, NoTelemetryLookupOrOutboundConnect)
             EXPECT_FALSE(ort->telemetryOptOutFailed()) << "ONNX Runtime refused DisableTelemetryEvents";
         }
         {
-            std::shared_ptr<InferenceSession> session = InferenceSession::open(AiTest::modelPath("identity.onnx"), AiTest::cpuOptions(1), ort);
+            std::shared_ptr<InferenceSession> session = InferenceSession::open(AiTest::modelPath("identity.onnx"), AiTest::cpuOptions(1), OrtLoader::backend(ort));
             const Tensor in = Tensor::image(1, 3, 4, 4);
             EXPECT_EQ(in.shape(), session->run(in).shape());
         }

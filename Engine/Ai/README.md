@@ -12,8 +12,10 @@ AI node runs on the CPU as far as the scheduler is concerned (see "AI nodes" in
 
 | File | Holds |
 |---|---|
+| `InferenceBackend.*` | the engine-neutral backend interface every caller goes through, `InferenceBackend::process()`, per-device concurrency |
+| `InferenceSession.*` | sessions, the session cache, input checks, error classes |
+| `OrtBackend.cpp` | the ONNX Runtime backend: execution provider selection, sessions, runs, abort |
 | `OrtLoader.*` | finding, loading and probing the library; the process-wide loader |
-| `InferenceSession.*` | sessions, the session cache, execution provider selection, per-device concurrency, abort, error classes |
 | `Tensor.h` | the float32 NCHW `Tensor`, and the float16 conversions |
 | `TiledInference.*` | `runTiled()`: an image model run over a region in overlapping tiles |
 | `ModelRegistry.*` | the model manifest, models by task, and where a model is installed |
@@ -21,6 +23,16 @@ AI node runs on the CPU as far as the scheduler is concerned (see "AI nodes" in
 | `ModelDownloader.*` | downloading, checking and installing a model's package |
 | `ModelKnob.*` | the node-side `model` menu, Download Model button and model resolution |
 | `data/ai_models.json` | the pinned manifest, compiled in as `:/Ai/ai_models.json` |
+
+## The backend interface
+
+Nothing outside `Engine/Ai` sees ORT. Callers go through `InferenceBackend::process()`, the
+configured backend, which reports whether it is available and why not (`unavailableReason()`), the
+devices it can run on (`devices()`, named for Preferences by `deviceName()`), and opens models for
+`InferenceSession`. ORT is the only backend: `InferenceBackend::process()` wraps
+`OrtLoader::process()`, and `OrtLoader::backend()` wraps any other loader, as the tests do. The
+per-device gate (`InferenceBackend::DeviceLock`, keyed by `InferenceSession::deviceGateKey()`) is
+shared by every backend.
 
 ## Loading the library
 
@@ -63,7 +75,7 @@ and the environment variable `NATRON_AI_DEVICE` overrides the device. The optimi
 caller's, as in darktable: the node passes it to `fromPreferences()`, and neither the manifest nor
 `config.json` carries one.
 
-`InferenceSession::providerOrder()` turns the requested device into a list of EPs to try, and the
+`OrtLoader::providerOrder()` turns the requested device into a list of EPs to try, and the
 list always ends with the CPU:
 
 - **Auto** tries CUDA, then MIGraphX, then ROCm, then the CPU. It skips any EP the library lacks.
@@ -100,7 +112,8 @@ keyed by:
 
 - the model's path and modification time
 - the full options
-- the loader
+- the backend instance (`InferenceBackend::process()` returns the same one while its library stays
+  loaded)
 
 So rewriting a model on disk, or changing the device, threads or optimisation level, opens a new
 session. The cache keeps the `kCacheCapacity` most recently used sessions. A session that is evicted

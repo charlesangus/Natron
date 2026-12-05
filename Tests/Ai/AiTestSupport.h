@@ -32,6 +32,7 @@
 #include <string>
 #include <utility>
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/OrtLoader.h"
 
@@ -63,6 +64,15 @@ loader()
     static const std::shared_ptr<const OrtLoader> loaded = OrtLoader::load({ OrtLoader::Candidate { ortDir(), true } });
 
     return loaded;
+}
+
+// The inference backend on loader(), created once so that sessions opened through it share the cache.
+inline const std::shared_ptr<const InferenceBackend>&
+backend()
+{
+    static const std::shared_ptr<const InferenceBackend> wrapped = OrtLoader::backend(loader());
+
+    return wrapped;
 }
 
 inline AiSessionOptions

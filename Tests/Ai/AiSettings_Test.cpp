@@ -36,6 +36,7 @@ CLANG_DIAG_OFF(deprecated)
 #include <QString>
 CLANG_DIAG_ON(deprecated)
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -159,6 +160,24 @@ TEST(AiSettings, DisabledAiLoadsNothingAndSaysSo)
 
     settings->refreshAiDetectedProviders();
     EXPECT_EQ(std::string(OrtLoader::disabledReason()), settings->getKnobByNameAndType<KnobString>("aiDetectedProviders")->getValue());
+}
+
+TEST(AiSettings, DisabledAiMakesTheBackendUnavailable)
+{
+    AiSettingsRestorer restore;
+
+    ASSERT_FALSE(appPTR->getCurrentSettings()->isAiEnabled());
+    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+    ASSERT_TRUE(backend != nullptr);
+    EXPECT_FALSE(backend->available());
+    EXPECT_EQ(std::string(InferenceBackend::disabledReason()), backend->unavailableReason());
+    EXPECT_TRUE(backend->devices().empty());
+    try {
+        InferenceSession::open("no-such-model.onnx", AiSessionOptions());
+        FAIL() << "open() succeeded with AI disabled";
+    } catch (const AiError& e) {
+        EXPECT_EQ(std::string(InferenceBackend::disabledReason()), e.what());
+    }
 }
 
 TEST(AiSettings, EnvironmentOverridesTheDeviceChoice)

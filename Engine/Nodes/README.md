@@ -1415,12 +1415,12 @@ can tell. It is a Custom node that doesn't override `canRenderOpOnGpu()`, so its
 in. That holds even when ONNX Runtime itself runs on CUDA or MIGraphX.
 
 **A persistent error when AI can't run.** The node opens its session with
-`InferenceSession::open()`, which throws `AiError` when ONNX Runtime is
-unavailable. In that case the node posts
+`InferenceSession::open()`, which throws `AiError` when the inference backend
+is unavailable. In that case the node posts
 `setPersistentMessage(eMessageTypeError, ...)` and fails the render; it never
 renders black or passes the input through quietly. The message is
-`OrtLoader::process()->unavailableReason()`:
-- when "AI Enabled" is off, `OrtLoader::disabledReason()`, "AI is disabled in
+`InferenceBackend::process()->unavailableReason()`:
+- when "AI Enabled" is off, `InferenceBackend::disabledReason()`, "AI is disabled in
   Preferences";
 - otherwise, the paths the loader tried and why each one failed.
 

@@ -838,7 +838,7 @@ future core work has solid ground to build on.
 | M762 | Storm Volume Stripes | todo | - |  | E9 |  | | [M762-storm-volume-stripes.md](PLAN/MILESTONES/M762-storm-volume-stripes.md) |
 | M763 | MoonRay Shading Errors Reach Warning | todo | M729 |  | E14 |  | | [M763-moonray-shading-errors-reach-warning.md](PLAN/MILESTONES/M763-moonray-shading-errors-reach-warning.md) |
 | M764 | Gate Timing Flakes | doing | - | natron-executor-1 | E14 |  | | [M764-gate-timing-flakes.md](PLAN/MILESTONES/M764-gate-timing-flakes.md) |
-| M765 | Warp Chain Abort Latency | doing | - | natron-executor-1 | E14 |  | | [M765-warp-chain-abort-latency.md](PLAN/MILESTONES/M765-warp-chain-abort-latency.md) |
+| M765 | Warp Chain Abort Latency | done | - | natron-executor-1 | E14 |  | | [M765-warp-chain-abort-latency.md](PLAN/MILESTONES/M765-warp-chain-abort-latency.md) |
 | M767 | Tablet Ctrl+Press Clone Source | done | M718 | - | E9 | F11 | | [M767-tablet-ctrl-press-clone-source.md](PLAN/MILESTONES/M767-tablet-ctrl-press-clone-source.md) |
 | M768 | Debug Tests Link Memory | done | - | | E2 |  | | [M768-debug-tests-link-memory.md](PLAN/MILESTONES/M768-debug-tests-link-memory.md) |
 | M783 | Scene Ray Cast | todo | - |  | E30 |  | | [M783-scene-ray-cast.md](PLAN/MILESTONES/M783-scene-ray-cast.md) |

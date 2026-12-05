@@ -45,31 +45,31 @@ M255 - Delegate Output Spikes (P2.T1, `spike/m255/REPORT-P2T1-cycles-deep.md` at
 
 ## Phase 257.2: Production fixes in the fork
 
-- [ ] M257.P2.T1 — Bounded kernel memory
+- [x] M257.P2.T1 — Bounded kernel memory
   - files: charlesangus/cycles (`src/kernel/film/deep_write.h`, `src/session/deep_buffers.h`, `src/scene/film.cpp`), `Engine/Nodes/Scene/CyclesSettings.cpp`, `Tests/Scene/USDRenderCycles_Test.cpp`
   - approach: `deep_max_samples` default 16, exposed on the Cycles settings as `deepWorkingSamples` ("Deep Working Samples"). A full pixel merges into the nearest slot (`deep_write.h` near :136-150 already does). An allocation failure is a node error.
   - verify: gtest: the deep allocation at 256x256 is ≤ 16×32 B/px; a pixel with 40 overlapping cards flattens within 1e-3.
   - size: M
 
-- [ ] M257.P2.T2 — Flatten correctness and flat pixels
+- [x] M257.P2.T2 — Flatten correctness and flat pixels
   - files: charlesangus/cycles (`src/hydra/output_driver.cpp`, `src/session/deep_buffers.*`), `Tests/Scene/USDRenderCycles_Test.cpp`
   - approach: each sample's colour = its own sum ÷ its own accumulated weight; `Map()` returns the flattened result for the deep AOV's flat pixels.
   - verify: gtest, denoising off: flattened deep vs colour max |diff| ≤ 1e-3; flat pixels are non-empty and equal the flatten.
   - size: L
 
-- [ ] M257.P2.T3 — Ids per sample
+- [x] M257.P2.T3 — Ids per sample
   - files: charlesangus/cycles (`KernelDeepSample`, `deep_write.h`, `output_driver.cpp`), `Engine/Nodes/Scene/HydraRenderImpl.cpp`, `Tests/Scene/USDRenderCycles_Test.cpp`
   - approach: store the object index per sample, converted to primId/instanceId host-side; when samples merge, the higher-coverage id wins.
   - verify: gtest: two overlapping cards give two samples whose primId equals each card's flat primId.
   - size: M
 
-- [ ] M257.P2.T4 — Deep opacity in the kernel
+- [x] M257.P2.T4 — Deep opacity in the kernel
   - files: charlesangus/cycles (`deep_write.h`, `deep_buffers.h`, `output_driver.cpp`), `Engine/Nodes/Scene/CyclesAovs.cpp`, `Tests/Scene/USDRenderCycles_Test.cpp`
   - approach: needs M286.P2.T4. An opacity-only slot (alpha, z, zback, stop, count), chosen from the requested channel set.
   - verify: gtest: Opacity Only gives exactly A/Z/ZBack, its flattened alpha equals Full's within 1e-4, and the slab is smaller.
   - size: M
 
-- [ ] M257.P2.T5 — Volume segments
+- [x] M257.P2.T5 — Volume segments
   - files: charlesangus/cycles (`src/kernel/integrator/shade_volume.h` near :1736-1762 and the heterogeneous path near :1856), `Tests/Scene/USDRenderCycles_Test.cpp`, `Tests/fixtures/scene/` (a small VDB or a homogeneous box)
   - approach: segment samples (z = entry, zback = exit, alpha from optical depth, colour = in-scattered radiance) for homogeneous and VDB volumes; volume samples merge only with volume samples.
   - verify: gtest: a box gives zback > z; VDB fog gives segments; a DeepMerge holdout of a card in fog matches flat within tolerance.
@@ -94,3 +94,4 @@ M255 - Delegate Output Spikes (P2.T1, `spike/m255/REPORT-P2T1-cycles-deep.md` at
 - 2026-11-16 — **Deep Working Samples defaults to 16, gate reports memory only (user, grill).**
 - 2026-12-04 — **Refracting previews give one deep sample (PM, from the P1 gate).** A UsdPreviewSurface with opacity < 1 and the default opacity mode renders as refracting glass in the fork (since 529a126c7), and the deep kernel records only first-bounce hits, so it yields one sample per pixel; `opacityMode = "presence"` gives alpha-transparent layered samples. Correct behaviour; P3.T1's docs must say it.
 - 2026-12-04 — **Volumes without a dome light (PM, from the P2 gates).** Upstream Cycles leaves `background.object_index` at 0 when the scene has no background light, so `volume_is_homogeneous()` treated object 0 as the world: a VDB that was the scene's first object integrated as homogeneous, sampled at the bound's edge (density ≈ 0) — emission without extinction, alpha 0, no deep segments; whether it hit depended on Hydra's object order. Fixed in the fork (fdcbb54ee: reset to OBJECT_NONE before object indices are assigned). Not a regression from this milestone. `AVdbFogGivesSegments` always has the VDB as object 0 with no dome light, so it covers it.
+- 2026-12-05 — Phase 257.2 done at dd5b361baf (Cycles fork fdcbb54ee); gate m257-p2gate6 run 47479325572 green, 1207/1207.

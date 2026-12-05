@@ -58,9 +58,13 @@ NATRON_NAMESPACE_ENTER
  * origin - voxelSize / 2 + [v, v + 1) * velocityVoxelSize. As in OpenVDB's staggered grids, the
  * a-component of velocity voxel v sits on the voxel's lower a-face. Velocity is stored as three
  * planar component arrays of 512 floats per velocity slot. Its tiles are derived from the scalar
- * active set: every velocity tile whose box overlaps an active scalar tile's box is active, and
- * no other. The upper face of the last cell on the positive side of the active region therefore
- * lies in an inactive velocity tile and reads the velocity background.
+ * active set: every velocity tile whose box overlaps an active scalar tile's box is a core tile.
+ * A velocity voxel's upper a-face is the lower a-face of the next voxel along a, so the upper face
+ * of the last overlapping voxel on each positive side can fall in the next tile; that tile is
+ * active too, as a face tile, so a pressure projection can write the face between fluid and
+ * vacuum. Face tiles extend along a single axis only (no edge or corner tiles), and none is added
+ * past kSparseTileCoordMax. A face tile that becomes a core tile enters with the background, as
+ * a new tile does, because only its lowest layer held faces of the old region.
  */
 
 inline constexpr int kSparseTileLog2 = 3;
@@ -280,7 +284,11 @@ public:
      **/
     const std::vector<std::int32_t>& previousSlots() const { return _previousSlots; }
 
+    /** @brief As previousSlots(), with -1 also for a velocity face tile that became a core tile. */
     const std::vector<std::int32_t>& velocityPreviousSlots() const { return _velocityPreviousSlots; }
+
+    /** @brief Per velocity slot, 1 for a core tile and 0 for a face tile. */
+    const std::vector<std::uint8_t>& velocityCoreTiles() const { return _velocityCore; }
 
     // Storage: slot-ordered contiguous arrays (tileCount() * 512 floats per scalar field,
     // tileCount() * 512 * 3 per vector field, velocityTileCount() * 512 per velocity component).
@@ -402,9 +410,13 @@ private:
                         const SparseTileVec3d& index,
                         SparseTileInterpolation interp) const;
 
-    std::vector<SparseTileCoord> velocityCoordsOf(const SparseTileTopology& scalar) const;
+    /** @brief Fills @p core with the core velocity tiles of @p scalar and @p face with the face tiles. */
+    void velocityCoordsOf(const SparseTileTopology& scalar,
+                          std::vector<SparseTileCoord>& core,
+                          std::vector<SparseTileCoord>& face) const;
 
-    void assignVelocityTopology(std::vector<SparseTileCoord> coords);
+    void assignVelocityTopology(std::vector<SparseTileCoord> core,
+                                std::vector<SparseTileCoord> face);
 
     double _voxelSize;
     SparseTileVec3d _origin;
@@ -413,6 +425,7 @@ private:
     SparseTileTopology _velocityTopology;
     std::vector<std::int32_t> _previousSlots;
     std::vector<std::int32_t> _velocityPreviousSlots;
+    std::vector<std::uint8_t> _velocityCore;
     std::vector<ScalarField> _scalars;
     std::vector<VectorField> _vectors;
     std::array<std::vector<float>, 3> _velocity;

@@ -48,6 +48,7 @@
 #include "Engine/Geo/GeoPage.h"
 #include "Engine/Geo/GeoPointTree.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
 #include "Engine/Nodes/Geometry/GeoInterpolate.h"
 
 NATRON_NAMESPACE_ENTER
@@ -1274,7 +1275,10 @@ PyroSource::knobChanged(KnobI* k,
     }
     const KnobChoicePtr initialize = _initialize.lock();
     if (initialize && k == initialize.get()) {
-        if (reason == eValueChangedReasonUserEdited || reason == eValueChangedReasonPluginEdited || reason == eValueChangedReasonNatronGuiEdited) {
+        // A load restores the saved Attributes list; an edit from the panel or a script replaces it.
+        const NodePtr node = getNode();
+        const bool restoring = node && node->isRestoringKnobs();
+        if (!restoring && (reason != eValueChangedReasonTimeChanged) && (reason != eValueChangedReasonSlaveRefresh)) {
             const int preset = initialize->getValue();
             if (preset >= ePyroSourceInitializeCustom && preset <= ePyroSourceInitializeColor) {
                 applyInitialize((PyroSourceInitializeEnum)preset);

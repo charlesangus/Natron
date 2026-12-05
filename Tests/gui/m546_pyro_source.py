@@ -263,6 +263,10 @@ try:
         QTest.keyClick(v, Qt.Key_A)
         return settle()
 
+    def report_message(node):
+        message = node.getPersistentMessage()
+        report("NOTE %s message: %r" % (node.getScriptName(), message))
+
     def points_listed():
         return settled() and class_counts().get("Points", 0) > 0 and "flame" in headers()
 
@@ -271,6 +275,7 @@ try:
         view_node(source)
         ok = yield ("until", lambda: points_listed() if show_class("Points") else False, POLL_TIMEOUT_S)
         names = headers()
+        report_message(source)
         report("NOTE PyroSource point columns: %r" % (names,))
         check(ok, "the points list the Source Fire attributes (columns %r)" % (names,))
         counts = class_counts()
@@ -300,6 +305,7 @@ try:
         section("VolumeRasterizeAttributes volumes")
         view_node(raster)
         ok = yield ("until", lambda: settled() and class_counts().get("Primitives") == len(GRIDS), POLL_TIMEOUT_S)
+        report_message(raster)
         check(ok, "the rasterize output is one VDB primitive per attribute (got %r)" % (class_counts(),))
         check(show_class("Primitives"), "the Primitives class is shown")
         names = headers()

@@ -22,7 +22,7 @@ PR CI's debug leg sometimes has its `Tests/Tests` link killed by the OOM killer 
 
 ## Phase 768.1: Measure and apply
 
-- [ ] M768.P1.T1 — Measure the debug Tests link's peak memory per option
+- [x] M768.P1.T1 — Measure the debug Tests link's peak memory per option
   - files: new `tools/ci/local/measure-link-memory.sh` (measurement only; no build-config changes)
   - approach: in natron-dev on an up-to-date debug build tree, re-run only the `Tests/Tests` link step (`ninja -t commands Tests/Tests | tail -1` gives the link line) under `/usr/bin/time -v` for each option in Scope "In". Linker flags change only the link; `-gsplit-dwarf` needs a full debug recompile in a scratch build dir (`build/m768-split/`), so run that one last and alone (the container is single-tenant). Record max RSS, wall time, and binary + debug-info size per option in a table in the commit message. Check `which ld.lld mold` (clang 21 sits in `/usr/local/bin` via Conan, so `ld.lld` may already be there). Install any missing one temporarily into `build/m768-tools/`, never into the image. The Dockerfile notes that dnf can't reach any repo here, but github.com is reachable: use mold's static release tarball (`github.com/rui314/mold/releases`) and, if needed, the LLVM 21 release tarball's `ld.lld` (`github.com/llvm/llvm-project/releases`). Select the linker with `-fuse-ld=<path>` or `--ld-path=`. Wait on builds by marker file, never pgrep.
   - verify: the script reproduces the table; the commit message names the winner and its peak vs baseline.
@@ -34,3 +34,4 @@ PR CI's debug leg sometimes has its `Tests/Tests` link killed by the OOM killer 
   - size: M
 
 **Verification gate:** local debug build + full `ctest` green; P1.T1 script shows the reduced peak; PR CI debug leg green on three consecutive runs with no `signal 9`.
+- 2026-12-05 — **Winner: -gsplit-dwarf + mold --gdb-index (PM, from the runner measurement).** Debug Tests link max RSS 14284 MiB (GNU ld, -g) → 6626 MiB (−54%), link 74 s → 3 s; mold alone −13%, ld --no-keep-memory −17%. 246 compiles overlapped the last link. .dwo total 7.4 GiB, so debug sections are compressed (-gz) where supported and shipped in the debug build-tree artifact.

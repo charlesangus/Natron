@@ -226,7 +226,6 @@ future core work has solid ground to build on.
 | M774 | Remove ONNX Runtime | todo | M772 |  | E16 | F49 |  | [M774-remove-onnx-runtime.md](PLAN/MILESTONES/M774-remove-onnx-runtime.md) |
 | M775 | Build Download Mirror | todo | M757 |  | E2 |  |  | [M775-build-download-mirror.md](PLAN/MILESTONES/M775-build-download-mirror.md) |
 | M776 | Asset Cache Resilience | todo | M775 |  | E2 |  |  | [M776-asset-cache-resilience.md](PLAN/MILESTONES/M776-asset-cache-resilience.md) |
-| M777 | Tablet Pen Clone Source | doing | M718 | natron-executor-3 | E9 | F11 | | [M777-tablet-pen-clone-source.md](PLAN/MILESTONES/M777-tablet-pen-clone-source.md) |
 | M259 | GPU Placement Under Render Contexts | done | M180, M181, M182 | bosley-native-nodes | E15 | | | [M259-gpu-placement-under-render-contexts.md](PLAN/MILESTONES/M259-gpu-placement-under-render-contexts.md) |
 | M52 | USD Layer-Stack Completion | done | M226 | bosley-native-nodes | E9 | | | [M52-usd-layer-stack-completion.md](PLAN/MILESTONES/M52-usd-layer-stack-completion.md) |
 | M53 | Projected Texture Painting | done | M52, M233, M311 | bosley-native-nodes | E9 | F11 | | [M53-projected-texture-painting.md](PLAN/MILESTONES/M53-projected-texture-painting.md) |
@@ -834,7 +833,7 @@ future core work has solid ground to build on.
 | M763 | MoonRay Shading Errors Reach Warning | todo | M729 |  | E14 |  | | [M763-moonray-shading-errors-reach-warning.md](PLAN/MILESTONES/M763-moonray-shading-errors-reach-warning.md) |
 | M764 | Gate Timing Flakes | todo | - |  | E14 |  | | [M764-gate-timing-flakes.md](PLAN/MILESTONES/M764-gate-timing-flakes.md) |
 | M765 | Warp Chain Abort Latency | todo | - |  | E14 |  | | [M765-warp-chain-abort-latency.md](PLAN/MILESTONES/M765-warp-chain-abort-latency.md) |
-| M767 | Tablet Ctrl+Press Clone Source | todo | M718 |  | E9 | F11 | | [M767-tablet-ctrl-press-clone-source.md](PLAN/MILESTONES/M767-tablet-ctrl-press-clone-source.md) |
+| M767 | Tablet Ctrl+Press Clone Source | doing | M718 | natron-executor-3 | E9 | F11 | | [M767-tablet-ctrl-press-clone-source.md](PLAN/MILESTONES/M767-tablet-ctrl-press-clone-source.md) |
 | M768 | Debug Tests Link Memory | doing | - | natron-executor-6 | E2 |  | | [M768-debug-tests-link-memory.md](PLAN/MILESTONES/M768-debug-tests-link-memory.md) |
 
 # Epics
@@ -885,7 +884,7 @@ future core work has solid ground to build on.
 | F8 | Motion Vectors | landed | | | feature/f8-motion-vectors | Generate dense motion vectors classically, on the GPU and with a neural model, and move Roto and SplineWarp curves along them. |
 | F9 | Delegate Projection | landed | bosley-native-nodes |  | feature/f9-delegate-projection | Live textures and camera projection in Cycles and MoonRay, with per-placement and deforming-geometry projection. |
 | F10 | Viewer Polish | landed | bosley-native-nodes |  | feature/f10-viewer-polish | Ship a batch of small viewer and properties-panel fixes on one build and one UAT. |
-| F11 | Texture Painting | shipping | natron-executor-3 | impl (M777) | feature/f11-texture-painting | Paint directly on meshes in the 3D view with UDIM textures, layering over existing materials, baking and paint-through inputs, including painting native geometry with its own UV operators, attribute painting, and a Viewer 2D/3D switch. |
+| F11 | Texture Painting | shipping | natron-executor-3 | impl (M767) | feature/f11-texture-painting | Paint directly on meshes in the 3D view with UDIM textures, layering over existing materials, baking and paint-through inputs, including painting native geometry with its own UV operators, attribute painting, and a Viewer 2D/3D switch. |
 | F12 | Expression Speed | landed | natron-executor-5 |  | feature/f12-expression-speed | Benchmark Python knob expressions and make them cheap on large graphs, through a lighter interpreter path and a result cache. |
 | F13 | ZDefocus Rework | open | natron-executor-6 |  | feature/f13-zdefocus-rework | Measure ZDefocus against ground truth, add traced lenses and debug outputs, match or exceed Higx Optics' traced bokeh, and revisit its engine from the results. |
 | F14 | Map Blend I-Nodes | landed | bosley-executor |  | feature/f14-map-blend-i-nodes | Turn any subgraph into a Map-driven I-node through LoopEnd's Map blend and one Make I-Node action. |

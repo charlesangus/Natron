@@ -831,7 +831,7 @@ future core work has solid ground to build on.
 | M755 | hdMoonray Image Counter | todo | M725 |  | E9 |  | | [M755-hdmoonray-image-counter.md](PLAN/MILESTONES/M755-hdmoonray-image-counter.md) |
 | M756 | EdgePush GPU Edge Mask | todo | M238 |  | E3 | F39 | | [M756-edgepush-gpu-edge-mask.md](PLAN/MILESTONES/M756-edgepush-gpu-edge-mask.md) |
 | M757 | ONNX Runtime Live Source | todo | - |  | E2 |  | | [M757-onnx-runtime-live-source.md](PLAN/MILESTONES/M757-onnx-runtime-live-source.md) |
-| M758 | Skip-Latest Abort-Everything Fix | doing | M712 | natron-executor-1 | E14 |  | | [M758-skip-latest-abort-everything-fix.md](PLAN/MILESTONES/M758-skip-latest-abort-everything-fix.md) |
+| M758 | Skip-Latest Abort-Everything Fix | done | M712 | natron-executor-1 | E14 |  | | [M758-skip-latest-abort-everything-fix.md](PLAN/MILESTONES/M758-skip-latest-abort-everything-fix.md) |
 | M759 | RawDemosaic Zoomed-Out Mask Note | todo | - |  | E17 |  | | [M759-rawdemosaic-zoomed-out-mask-note.md](PLAN/MILESTONES/M759-rawdemosaic-zoomed-out-mask-note.md) |
 | M760 | Utility Renderer Volumes | todo | - |  | E19 |  | | [M760-utility-renderer-volumes.md](PLAN/MILESTONES/M760-utility-renderer-volumes.md) |
 | M761 | USDWrite String Texture Export | todo | M355 |  | E9 |  | | [M761-usdwrite-string-texture-export.md](PLAN/MILESTONES/M761-usdwrite-string-texture-export.md) |

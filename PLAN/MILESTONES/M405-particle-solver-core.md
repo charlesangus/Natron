@@ -67,5 +67,7 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 - 2026-11-12 — **POP nodes inside a solver block (user, /cat-plan grill),** on M404 - Geometry Solver, not a monolithic node: the Houdini model, and any `Geo*` node works in the body.
 - 2026-11-12 — **`PopSource` emits from points, surfaces and curves, with density modulated by a chosen source attribute (user).**
 - 2026-11-12 — **Particles ship as F19 - Particles (user):** core, forces, collisions, GPU path and 2D image particles share one UAT.
+- 2026-12-04 — **Kill by expression is a GeoWrangle setting `dead` (PM, review round 1):** PopKill offers Group, Region and Attribute modes; an expression-driven kill is a GeoWrangle in the body writing `i@dead = 1`, until M406 - Particle Forces And Wrangle adds PopWrangle. The USDRender motion-blur check is deferred to the F19 - Particles UAT.
+- 2026-12-04 — **"Verlet" renamed "Constant Acceleration" (review round 1):** the body runs once per substep, so true velocity Verlet (needs an end-of-step force) isn't possible in this block.
 
 Shared design: `PLAN/DECISIONS/2026-11-12-geometry-simulation-expansion.md`.

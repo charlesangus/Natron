@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <functional>
@@ -62,7 +63,8 @@ constexpr std::uint32_t kControlRz = 2;
 constexpr std::uint32_t kControlRemoved = 5;
 constexpr std::uint32_t kControlTrueResidual = 6;
 constexpr std::uint32_t kControlMaxDivergence = 7;
-constexpr std::uint32_t kControlWords = 8;
+constexpr std::uint32_t kControlPeak = 8;
+constexpr std::uint32_t kControlWords = 9;
 
 // The modes of pyro_pressure.slang's entries.
 constexpr std::uint32_t kScalarStart = 0;
@@ -79,6 +81,7 @@ constexpr std::uint32_t kAxpyUpdate = 0;
 constexpr std::uint32_t kAxpyDirection = 1;
 constexpr std::uint32_t kAxpyAdd = 2;
 constexpr std::uint32_t kAxpyMask = 3;
+constexpr std::uint32_t kAxpyStore = 4;
 
 // pyro_pressure.slang's PyroPressureParams; scalars only, so the mirror needs no padding.
 struct PyroPressureParams {
@@ -610,6 +613,7 @@ void
 PyroPressureSolverGpu::release()
 {
     _levels.clear();
+    _prepared = false;
     _entries = 0;
     _regions = 0;
     _workFloats = 0;
@@ -736,13 +740,14 @@ PyroPressureSolverGpu::readControl(gpu::GpuRuntime& runtime)
 gpu::GpuStatus
 PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
                            const PyroSolveSettings& settings,
+                           bool relativeTolerance,
                            PyroSolveStats& stats,
                            const std::function<gpu::GpuStatus(Recorder&)>& prelude,
                            const std::function<gpu::GpuStatus(Recorder&)>& epilogue)
 {
     stats = PyroSolveStats();
-    const double tolerance = std::max(0., settings.tolerance);
-    const float toleranceF = static_cast<float>(tolerance);
+    double tolerance = std::max(0., settings.tolerance);
+    float toleranceF = static_cast<float>(tolerance);
     const int maxIterations = std::max(1, settings.maxIterations);
     const std::uint32_t maxIterationsU = static_cast<std::uint32_t>(maxIterations);
     const std::uint64_t cellBytes = static_cast<std::uint64_t>(_levels[0].tiles) * kVoxels * sizeof(float);
@@ -782,6 +787,13 @@ PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
         if (r) {
             r = rec.removeMeans(b, true, false);
         }
+        std::uint32_t at = 0;
+        if (r && relativeTolerance) {
+            r = rec.reduce(kReduceMaxAbs, { 0, -1, nullptr, nullptr, &b, nullptr }, false, at);
+        }
+        if (r && relativeTolerance) {
+            r = rec.scalar(kScalarStore, at, kControlPeak, 0, 0, 0.f);
+        }
         if (r) {
             r = rec.zero(x, 0);
         }
@@ -795,6 +807,10 @@ PyroPressureSolverGpu::run(gpu::GpuRuntime& runtime,
         return s;
     }
     stats.removedNetSource = _control[kControlRemoved] != 0u;
+    if (relativeTolerance) {
+        tolerance *= static_cast<double>(asFloat(_control[kControlPeak]));
+        toleranceF = static_cast<float>(tolerance);
+    }
 
     while (true) {
         stats.residual = residualNow();
@@ -933,7 +949,7 @@ PyroPressureSolverGpu::solve(gpu::GpuRuntime& runtime,
         s = uploadAll(runtime, { { b.data(), cells * sizeof(float), &_levels[0].b.buffer(), 0 } });
     }
     if (s) {
-        s = run(runtime, settings, stats, nullptr, nullptr);
+        s = run(runtime, settings, false, stats, nullptr, nullptr);
     }
     if (s) {
         s = downloadFloats(runtime, _levels[0].x.buffer(), x, cells);
@@ -943,6 +959,58 @@ PyroPressureSolverGpu::solve(gpu::GpuRuntime& runtime,
     }
 
     return s;
+}
+
+gpu::GpuStatus
+PyroPressureSolverGpu::prepare(gpu::GpuRuntime& runtime,
+                               const PyroMultigrid& multigrid)
+{
+    if (multigrid.levelCount() == 0) {
+        release();
+
+        return failure("pyro pressure: the hierarchy has no levels");
+    }
+    gpu::GpuStatus s = upload(runtime, multigrid);
+    _prepared = bool(s);
+
+    return s;
+}
+
+gpu::GpuStatus
+PyroPressureSolverGpu::solveDevice(gpu::GpuRuntime& runtime,
+                                   const gpu::GpuBuffer& b,
+                                   const gpu::GpuBuffer& x,
+                                   double coupling,
+                                   const PyroSolveSettings& settings,
+                                   bool relativeTolerance,
+                                   PyroSolveStats& stats)
+{
+    stats = PyroSolveStats();
+    if (!_prepared) {
+        return failure("pyro pressure: no hierarchy was prepared");
+    }
+    if (!(coupling > 0.) || !std::isfinite(coupling)) {
+        return failure("pyro pressure: the coupling must be finite and positive");
+    }
+    const std::uint64_t cellBytes = static_cast<std::uint64_t>(_levels[0].tiles) * kVoxels * sizeof(float);
+    if (cellBytes == 0) {
+        stats.converged = true;
+
+        return {};
+    }
+    if ((b.size() < cellBytes) || (x.size() < cellBytes)) {
+        return failure("pyro pressure: the right-hand side and the solution must hold 512 floats per level-0 tile");
+    }
+    // In float, as PyroMultigrid::build() derives them.
+    float levelCoupling = static_cast<float>(coupling);
+    for (DeviceLevel& level : _levels) {
+        level.coupling = levelCoupling;
+        levelCoupling *= 0.25f;
+    }
+    const auto load = [&](Recorder& rec) { return rec.context().copyBuffer(b, 0, _levels[0].b.buffer(), 0, cellBytes); };
+    const auto store = [&](Recorder& rec) { return rec.axpy(kAxpyStore, x, nullptr, &_levels[0].x.buffer(), nullptr, false); };
+
+    return run(runtime, settings, relativeTolerance, stats, load, store);
 }
 
 gpu::GpuStatus
@@ -1057,7 +1125,7 @@ PyroPressureSolverGpu::project(gpu::GpuRuntime& runtime,
     solve.tolerance = std::max(0., settings.tolerance) * hv2;
     solve.maxIterations = settings.maxIterations;
     PyroSolveStats solved;
-    s = run(runtime, solve, solved, prelude, epilogue);
+    s = run(runtime, solve, false, solved, prelude, epilogue);
     if (!s) {
         return s;
     }

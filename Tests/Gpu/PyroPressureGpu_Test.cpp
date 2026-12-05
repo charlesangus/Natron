@@ -56,7 +56,7 @@ NATRON_NAMESPACE_USING
 namespace {
 
 constexpr int kN = 32;
-// Relative to the larger of a value and the peak magnitude of its array.
+// Relative to the larger of a value, the peak magnitude of its array and the problem's scale.
 constexpr double kTolerance = 1e-4;
 // The pressure is the solve's unknown, known only to the solve tolerance over the smallest
 // eigenvalue, so it gets a looser bound than the velocity it corrects.
@@ -182,14 +182,17 @@ peakOf(const std::vector<float>& v)
     return peak;
 }
 
+// @p scale is the magnitude the arrays derive from, so an output that nearly cancels, such as a
+// velocity projected to almost nothing, is not compared down to float noise.
 void
 expectArraysClose(const std::vector<float>& got,
                   const std::vector<float>& expected,
                   double tolerance,
-                  const std::string& what)
+                  const std::string& what,
+                  double scale = 0.)
 {
     ASSERT_EQ(got.size(), expected.size()) << what;
-    const double peak = peakOf(expected);
+    const double peak = std::max(peakOf(expected), scale);
     double worst = 0.;
     std::size_t worstAt = 0;
     for (std::size_t i = 0; i < got.size(); ++i) {
@@ -237,6 +240,11 @@ expectProjectionMatchesCpu(GpuParityRuntime& runtime,
     PyroPressureSettings gpuSettings;
     setup(gpu, gpuSettings);
 
+    double inputPeak = 0.;
+    for (int a = 0; a < 3; ++a) {
+        inputPeak = std::max(inputPeak, peakOf(velocityPlane(cpu, a)));
+    }
+
     PyroPressureSolver solver;
     const PyroPressureStats expected = solver.project(cpu, settings);
 
@@ -266,7 +274,7 @@ expectProjectionMatchesCpu(GpuParityRuntime& runtime,
     }
 
     for (int a = 0; a < 3; ++a) {
-        expectArraysClose(velocityPlane(gpu, a), velocityPlane(cpu, a), kTolerance, what + ", velocity axis " + std::to_string(a));
+        expectArraysClose(velocityPlane(gpu, a), velocityPlane(cpu, a), kTolerance, what + ", velocity axis " + std::to_string(a), inputPeak);
     }
     expectArraysClose(pressure, solver.pressure(), kPressureTolerance, what + ", pressure");
     const std::vector<std::uint8_t>& types = solver.multigrid().level(0).cellTypes;

@@ -453,6 +453,117 @@ TEST(PyroAdvect, VelocityAdvectsItself)
     }
 }
 
+namespace {
+
+// A swirl around the blob's x axis plus a drift along x, so the velocity varies within the tiles.
+double
+swirl(int a,
+      const SparseTileVec3d& p)
+{
+    const double dy = p[1] - kBlobCentre[1];
+    const double dz = p[2] - kBlobCentre[2];
+
+    return (a == 0) ? 0.8 : (a == 1) ? -0.3 * dz
+                                     : 0.3 * dy;
+}
+
+std::vector<std::vector<float>>
+copyVelocity(const SparseTileField& field)
+{
+    const std::size_t cells = field.velocityTileCount() * kSparseTileVoxels;
+    std::vector<std::vector<float>> planes;
+    for (int a = 0; a < 3; ++a) {
+        planes.emplace_back(field.velocityData(a), field.velocityData(a) + cells);
+    }
+
+    return planes;
+}
+
+PyroVelocityArrays
+arraysOf(const std::vector<std::vector<float>>& planes)
+{
+    return { planes[0].data(), planes[1].data(), planes[2].data() };
+}
+
+void
+expectSameData(const SparseTileField& got,
+               const SparseTileField& expected,
+               const std::string& what)
+{
+    const std::size_t cells = expected.tileCount() * kSparseTileVoxels;
+    for (std::size_t i = 0; i < cells; ++i) {
+        ASSERT_EQ(got.scalarData(0)[i], expected.scalarData(0)[i]) << what << ", density at " << i;
+    }
+    for (std::size_t i = 0; i < 3 * cells; ++i) {
+        ASSERT_EQ(got.vectorData(0)[i], expected.vectorData(0)[i]) << what << ", colour at " << i;
+    }
+    const std::size_t faces = expected.velocityTileCount() * kSparseTileVoxels;
+    for (int a = 0; a < 3; ++a) {
+        for (std::size_t i = 0; i < faces; ++i) {
+            ASSERT_EQ(got.velocityData(a)[i], expected.velocityData(a)[i]) << what << ", velocity " << a << " at " << i;
+        }
+    }
+}
+
+} // namespace
+
+// A carrier equal to the field's own velocity gives exactly the self-advected result.
+TEST(PyroAdvect, OwnVelocityAsCarrierMatchesSelfAdvection)
+{
+    for (double velocityScale : { 1., 2. }) {
+        for (PyroAdvectionScheme scheme : kSchemes) {
+            const std::string what = schemeName(scheme) + ", velocity scale " + std::to_string(velocityScale);
+            SparseTileField self(kVoxelSize, kOrigin, velocityScale);
+            makeBlobField(self);
+            fillVelocity(self, swirl);
+            SparseTileField carried = self;
+            const std::vector<std::vector<float>> carrier = copyVelocity(self);
+
+            PyroAdvectSettings settings = settingsFor(scheme);
+            settings.extraFields = { "colour" };
+            pyroAdvectFields(self, kStep, settings, pyroAdvectFieldNames(settings));
+            pyroAdvectVelocity(self, kStep, settings);
+            pyroAdvectFields(carried, kStep, settings, pyroAdvectFieldNames(settings), arraysOf(carrier));
+            pyroAdvectVelocity(carried, kStep, settings, arraysOf(carrier));
+            expectSameData(carried, self, what);
+        }
+    }
+}
+
+// A uniform carrier moves the fields and the velocity's own bump while the field's velocity is
+// zero, which on its own would move nothing.
+TEST(PyroAdvect, CarrierMovesFieldsAndVelocity)
+{
+    for (double velocityScale : { 1., 2. }) {
+        for (PyroAdvectionScheme scheme : kSchemes) {
+            const std::string what = schemeName(scheme) + ", velocity scale " + std::to_string(velocityScale);
+            SparseTileField field(kVoxelSize, kOrigin, velocityScale);
+            makeBlobField(field);
+            field.setVelocityBackground(SparseTileVec3f { 0.f, 0.f, 0.f });
+            fillVelocity(field, [](int a, const SparseTileVec3d& p) { return (a == 1) ? 0.05 * gaussian(p, kBlobCentre, kBlobSigma) : 0.; });
+            const std::size_t faces = field.velocityTileCount() * kSparseTileVoxels;
+            const std::vector<std::vector<float>> carrier = { std::vector<float>(faces, static_cast<float>(kVelocity[0])),
+                                                              std::vector<float>(faces, static_cast<float>(kVelocity[1])),
+                                                              std::vector<float>(faces, static_cast<float>(kVelocity[2])) };
+            const Moments density = scalarMoments(field, 0);
+            const Moments bump = velocityMoments(field, 1);
+
+            PyroAdvectSettings settings = settingsFor(scheme);
+            pyroAdvectFields(field, kStep, settings, { "density" }, arraysOf(carrier));
+            pyroAdvectVelocity(field, kStep, settings, arraysOf(carrier));
+
+            const SparseTileVec3d shift { kVelocity[0] * kStep, kVelocity[1] * kStep, kVelocity[2] * kStep };
+            expectShift(density, scalarMoments(field, 0), shift, 0.5 * kVoxelSize, what + ", density");
+            expectShift(bump, velocityMoments(field, 1), shift, 0.5 * field.velocityVoxelSize(), what + ", velocity");
+            for (int a : { 0, 2 }) {
+                const Moments v = velocityMoments(field, a);
+                EXPECT_EQ(v.minimum, 0.) << what << ", axis " << a;
+                EXPECT_EQ(v.maximum, 0.) << what << ", axis " << a;
+            }
+        }
+    }
+}
+
 // Batching changes how many fields share a trace, never the result; nor does the thread count.
 TEST(PyroAdvect, ResultsIgnoreBatchSizeAndThreadCount)
 {

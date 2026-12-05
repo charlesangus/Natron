@@ -28,6 +28,7 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -123,12 +124,38 @@ void pyroAdvectFields(SparseTileField& field,
                       const std::vector<std::string>& names);
 
 /**
+ * @brief A staggered velocity on a field's velocity lattice: one array per component, each holding
+ * kSparseTileVoxels floats per slot of the field's velocity topology. Past the velocity tiles it
+ * reads as the field's velocity background.
+ **/
+typedef std::array<const float*, 3> PyroVelocityArrays;
+
+/**
+ * @brief As pyroAdvectFields(), with every trace following @p carrier instead of the field's
+ * velocity.
+ **/
+void pyroAdvectFields(SparseTileField& field,
+                      double dt,
+                      const PyroAdvectSettings& settings,
+                      const std::vector<std::string>& names,
+                      const PyroVelocityArrays& carrier);
+
+/**
  * @brief Advects each staggered velocity component of @p field by the velocity itself over @p dt,
  * with settings.velocitySettings(). Every trace samples the velocity from before the call.
  **/
 void pyroAdvectVelocity(SparseTileField& field,
                         double dt,
                         const PyroAdvectSettings& settings);
+
+/**
+ * @brief As pyroAdvectVelocity(), with every trace following @p carrier instead of the velocity
+ * itself. @p carrier must not alias the field's velocity arrays.
+ **/
+void pyroAdvectVelocity(SparseTileField& field,
+                        double dt,
+                        const PyroAdvectSettings& settings,
+                        const PyroVelocityArrays& carrier);
 
 #ifdef NATRON_HAVE_GPU
 
@@ -146,12 +173,36 @@ gpu::GpuStatus pyroAdvectFieldsGpu(gpu::GpuRecordContext& ctx,
                                    const PyroAdvectSettings& settings,
                                    const std::vector<std::string>& names);
 
+/**
+ * @brief Records pyroAdvectFields() with a carrier on @p device, as pyroAdvectFieldsGpu().
+ * @p carrier holds the three velocity components one after the other, each kSparseTileVoxels
+ * floats per slot of the field's velocity topology.
+ **/
+gpu::GpuStatus pyroAdvectFieldsGpu(gpu::GpuRecordContext& ctx,
+                                   const SparseTileField& field,
+                                   SparseTileFieldGpu& device,
+                                   double dt,
+                                   const PyroAdvectSettings& settings,
+                                   const std::vector<std::string>& names,
+                                   const gpu::GpuBuffer& carrier);
+
 /** @brief Records pyroAdvectVelocity() on @p device, as pyroAdvectFieldsGpu(). */
 gpu::GpuStatus pyroAdvectVelocityGpu(gpu::GpuRecordContext& ctx,
                                      const SparseTileField& field,
                                      SparseTileFieldGpu& device,
                                      double dt,
                                      const PyroAdvectSettings& settings);
+
+/**
+ * @brief Records pyroAdvectVelocity() with a carrier on @p device, as pyroAdvectFieldsGpu() with a
+ * carrier. @p carrier must not be one of the device field's velocity buffers.
+ **/
+gpu::GpuStatus pyroAdvectVelocityGpu(gpu::GpuRecordContext& ctx,
+                                     const SparseTileField& field,
+                                     SparseTileFieldGpu& device,
+                                     double dt,
+                                     const PyroAdvectSettings& settings,
+                                     const gpu::GpuBuffer& carrier);
 
 #endif // NATRON_HAVE_GPU
 

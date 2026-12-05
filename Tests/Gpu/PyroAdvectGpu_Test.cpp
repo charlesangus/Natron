@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -214,33 +215,80 @@ expectClose(const SparseTileField& cpu,
     }
 }
 
+// A reversed rotation with a bump of its own, unlike the velocity of either flow.
+double
+carrierVelocity(int a,
+                const SparseTileVec3d& p)
+{
+    return -0.7 * flowVelocity(Flow::eRotation, a, p) + 0.05 * gaussian(p, 2.);
+}
+
+// The three planes of carrierVelocity() on @p field's velocity lattice, one after the other.
+std::vector<float>
+carrierPlanes(const SparseTileField& field)
+{
+    const std::size_t faces = field.velocityTileCount() * kSparseTileVoxels;
+    std::vector<float> planes(3 * faces, 0.f);
+    for (int a = 0; a < 3; ++a) {
+        forEachLatticeVoxel(field.velocityTopology(), [&](std::size_t at, int i, int j, int k) {
+            planes[static_cast<std::size_t>(a) * faces + at] = static_cast<float>(carrierVelocity(a, field.velocityFaceToWorld(a, i, j, k)));
+        });
+    }
+
+    return planes;
+}
+
 // Advects the fields and then the velocity of one field on the CPU and of an identical one on the
-// GPU, and compares every array.
+// GPU, by the field's own velocity or by carrierVelocity(), and compares every array.
 void
 expectGpuMatchesCpu(GpuParityRuntime& runtime,
                     Flow flow,
                     double velocityScale,
                     const PyroAdvectSettings& settings,
-                    const std::string& what)
+                    const std::string& what,
+                    bool carried = false)
 {
     SparseTileField cpu(kVoxelSize, kOrigin, velocityScale);
     makeField(cpu, flow);
     SparseTileField gpu(kVoxelSize, kOrigin, velocityScale);
     makeField(gpu, flow);
     const std::vector<std::string> names = pyroAdvectFieldNames(settings);
-    pyroAdvectFields(cpu, kStep, settings, names);
-    pyroAdvectVelocity(cpu, kStep, settings);
+    std::vector<float> planes = carrierPlanes(cpu);
+    const std::size_t faces = cpu.velocityTileCount() * kSparseTileVoxels;
+    const PyroVelocityArrays carrier = { planes.data(), planes.data() + faces, planes.data() + 2 * faces };
+    if (carried) {
+        pyroAdvectFields(cpu, kStep, settings, names, carrier);
+        pyroAdvectVelocity(cpu, kStep, settings, carrier);
+    } else {
+        pyroAdvectFields(cpu, kStep, settings, names);
+        pyroAdvectVelocity(cpu, kStep, settings);
+    }
 
     gpu::GpuRuntime& vk = runtime.runtime();
     SparseTileFieldGpu device;
     const gpu::GpuStatus uploaded = device.upload(vk, gpu);
     ASSERT_TRUE(bool(uploaded)) << what << ": " << uploaded.message;
+    gpu::GpuBufferHandle carrierBuffer;
+    if (carried) {
+        const std::uint64_t bytes = planes.size() * sizeof(float);
+        gpu::GpuStatus s = vk.acquire(bytes, carrierBuffer);
+        gpu::TimelineValue done;
+        if (s) {
+            s = vk.upload(gpu::HostRange { planes.data(), bytes }, carrierBuffer.buffer(), 0, done);
+        }
+        if (s) {
+            s = vk.wait(done);
+        }
+        ASSERT_TRUE(bool(s)) << what << ": " << s.message;
+    }
     std::unique_ptr<gpu::GpuRecordContext> context;
     const gpu::GpuStatus created = vk.newRecordContext(context);
     ASSERT_TRUE(bool(created)) << what << ": " << created.message;
-    const gpu::GpuStatus fields = pyroAdvectFieldsGpu(*context, gpu, device, kStep, settings, names);
+    const gpu::GpuStatus fields = carried ? pyroAdvectFieldsGpu(*context, gpu, device, kStep, settings, names, carrierBuffer.buffer())
+                                          : pyroAdvectFieldsGpu(*context, gpu, device, kStep, settings, names);
     ASSERT_TRUE(bool(fields)) << what << ": " << fields.message;
-    const gpu::GpuStatus velocity = pyroAdvectVelocityGpu(*context, gpu, device, kStep, settings);
+    const gpu::GpuStatus velocity = carried ? pyroAdvectVelocityGpu(*context, gpu, device, kStep, settings, carrierBuffer.buffer())
+                                            : pyroAdvectVelocityGpu(*context, gpu, device, kStep, settings);
     ASSERT_TRUE(bool(velocity)) << what << ": " << velocity.message;
     const gpu::GpuStatus submitted = context->submitAndWait();
     ASSERT_TRUE(bool(submitted)) << what << ": " << submitted.message;
@@ -322,6 +370,23 @@ TEST(PyroAdvectGpu, BatchesAndVelocitySettingsMatchCpu)
                             .fields;
     settings.velocity.cflCondition = 0.3;
     expectGpuMatchesCpu(*runtime, Flow::eConstant, 1., settings, "batch of one");
+}
+
+// Each scheme, on both velocity voxel sizes, carrying a rotation's fields and velocity by another
+// velocity.
+TEST(PyroAdvectGpu, CarrierMatchesCpu)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    for (double velocityScale : { 1., 2. }) {
+        for (PyroAdvectionScheme scheme : kSchemes) {
+            const std::string what = schemeName(scheme) + ", carried, velocity scale " + std::to_string(velocityScale);
+            expectGpuMatchesCpu(*runtime, Flow::eRotation, velocityScale, settingsFor(scheme, PyroAdvectClamp::eRevert, PyroTraceMethod::eTraceRungeKutta3, false),
+                                what, true);
+        }
+    }
 }
 
 #else // NATRON_HAVE_GPU

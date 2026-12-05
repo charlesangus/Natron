@@ -548,42 +548,36 @@ bindJobArrays(SparseTileField& scratch,
     }
 }
 
-} // anonymous namespace
-
+// Adds scalar fields 0 to 2 to @p scratch, active over the field's velocity tiles, with the
+// velocity background: where a VelocitySampler with a snapshot reads the velocity.
 void
-pyroValidateAdvectSettings(const PyroAdvectSettings& settings)
+addVelocitySnapshotFields(SparseTileField& scratch,
+                          const SparseTileField& field)
 {
-    checkScheme(settings.fields, "field");
-    if (!settings.velocityUsesFieldSettings) {
-        checkScheme(settings.velocity, "velocity");
-    }
-    if (settings.limitSteps && (settings.maxSteps < 1)) {
-        throw std::invalid_argument("pyro advection: Max Steps must be at least 1");
-    }
-    if (settings.limitBatchSize && (settings.maxBatchSize < 1)) {
-        throw std::invalid_argument("pyro advection: Max Batch Size must be at least 1");
+    scratch.setActiveTiles(field.velocityTopology().coords());
+    const SparseTileVec3f background = field.velocityBackground();
+    for (int a = 0; a < 3; ++a) {
+        scratch.addScalarField(std::to_string(a), background[a]);
     }
 }
 
-std::vector<std::string>
-pyroAdvectFieldNames(const PyroAdvectSettings& settings)
+void
+copyVelocitySnapshot(SparseTileField& scratch,
+                     const SparseTileField& field,
+                     const PyroVelocityArrays& components)
 {
-    std::vector<std::string> names { "density", "temperature", "flame" };
-    for (const std::string& name : settings.extraFields) {
-        if (name.empty() || (name == "vel") || (std::find(names.begin(), names.end(), name) != names.end())) {
-            continue;
-        }
-        names.push_back(name);
+    const std::size_t voxels = field.velocityTileCount() * kSparseTileVoxels;
+    for (int a = 0; a < 3; ++a) {
+        std::copy(components[static_cast<std::size_t>(a)], components[static_cast<std::size_t>(a)] + voxels, scratch.scalarData(a));
     }
-
-    return names;
 }
 
 void
-pyroAdvectFields(SparseTileField& field,
-                 double dt,
-                 const PyroAdvectSettings& settings,
-                 const std::vector<std::string>& names)
+advectFields(SparseTileField& field,
+             double dt,
+             const PyroAdvectSettings& settings,
+             const std::vector<std::string>& names,
+             const PyroVelocityArrays* carrier)
 {
     pyroValidateAdvectSettings(settings);
     checkStep(dt);
@@ -593,7 +587,12 @@ pyroAdvectFields(SparseTileField& field,
     const std::vector<FieldUnit> units = collectUnits(field, names);
     const PyroAdvectSchemeSettings& s = settings.fields;
     const int maxSteps = settings.limitSteps ? settings.maxSteps : 0;
-    const VelocitySampler velocity(field, nullptr);
+    SparseTileField snapshot(field.velocityVoxelSize(), field.origin(), kScratchVelocityScale);
+    if (carrier) {
+        addVelocitySnapshotFields(snapshot, field);
+        copyVelocitySnapshot(snapshot, field, *carrier);
+    }
+    const VelocitySampler velocity(field, carrier ? &snapshot : nullptr);
     const std::size_t voxels = field.tileCount() * kSparseTileVoxels;
 
     for (const std::vector<FieldUnit>& batch : makeBatches(units, settings)) {
@@ -631,9 +630,10 @@ pyroAdvectFields(SparseTileField& field,
 }
 
 void
-pyroAdvectVelocity(SparseTileField& field,
-                   double dt,
-                   const PyroAdvectSettings& settings)
+advectVelocity(SparseTileField& field,
+               double dt,
+               const PyroAdvectSettings& settings,
+               const PyroVelocityArrays* carrier)
 {
     pyroValidateAdvectSettings(settings);
     checkStep(dt);
@@ -645,21 +645,26 @@ pyroAdvectVelocity(SparseTileField& field,
     const SparseTileVec3f background = field.velocityBackground();
     const std::size_t voxels = field.velocityTileCount() * kSparseTileVoxels;
 
-    // Scalar fields 0 to 2 hold the velocity before the call, which every trace samples.
+    // Scalar fields 0 to 2 hold the velocity every trace samples: the carrier, or else the velocity
+    // before the call, which then is also each component's source.
     SparseTileField scratch(field.velocityVoxelSize(), field.origin(), kScratchVelocityScale);
-    scratch.setActiveTiles(field.velocityTopology().coords());
+    addVelocitySnapshotFields(scratch, field);
     std::vector<ChannelJob> jobs(3);
     for (int a = 0; a < 3; ++a) {
         jobs[a].background = background[a];
-        jobs[a].sourceField = scratch.addScalarField(std::to_string(a), background[a]);
+        jobs[a].sourceField = carrier ? scratch.addScalarField("source." + std::to_string(a), background[a]) : a;
         jobs[a].out = field.velocityData(a);
     }
     for (int a = 0; a < 3; ++a) {
         addWorkFields(scratch, s.scheme, std::to_string(a), jobs[a]);
     }
     bindJobArrays(scratch, jobs);
-    for (int a = 0; a < 3; ++a) {
-        std::copy(field.velocityData(a), field.velocityData(a) + voxels, scratch.scalarData(jobs[a].sourceField));
+    const PyroVelocityArrays own = { field.velocityData(0), field.velocityData(1), field.velocityData(2) };
+    copyVelocitySnapshot(scratch, field, carrier ? *carrier : own);
+    if (carrier) {
+        for (int a = 0; a < 3; ++a) {
+            std::copy(field.velocityData(a), field.velocityData(a) + voxels, scratch.scalarData(jobs[a].sourceField));
+        }
     }
 
     const VelocitySampler velocity(field, &scratch);
@@ -667,6 +672,73 @@ pyroAdvectVelocity(SparseTileField& field,
         const Lattice lattice { &scratch.topology(), field.velocityVoxelScale(), a };
         advectBatch(scratch, lattice, velocity, s, maxSteps, dt, std::vector<ChannelJob>(1, jobs[a]));
     }
+}
+
+} // anonymous namespace
+
+void
+pyroValidateAdvectSettings(const PyroAdvectSettings& settings)
+{
+    checkScheme(settings.fields, "field");
+    if (!settings.velocityUsesFieldSettings) {
+        checkScheme(settings.velocity, "velocity");
+    }
+    if (settings.limitSteps && (settings.maxSteps < 1)) {
+        throw std::invalid_argument("pyro advection: Max Steps must be at least 1");
+    }
+    if (settings.limitBatchSize && (settings.maxBatchSize < 1)) {
+        throw std::invalid_argument("pyro advection: Max Batch Size must be at least 1");
+    }
+}
+
+std::vector<std::string>
+pyroAdvectFieldNames(const PyroAdvectSettings& settings)
+{
+    std::vector<std::string> names { "density", "temperature", "flame" };
+    for (const std::string& name : settings.extraFields) {
+        if (name.empty() || (name == "vel") || (std::find(names.begin(), names.end(), name) != names.end())) {
+            continue;
+        }
+        names.push_back(name);
+    }
+
+    return names;
+}
+
+void
+pyroAdvectFields(SparseTileField& field,
+                 double dt,
+                 const PyroAdvectSettings& settings,
+                 const std::vector<std::string>& names)
+{
+    advectFields(field, dt, settings, names, nullptr);
+}
+
+void
+pyroAdvectFields(SparseTileField& field,
+                 double dt,
+                 const PyroAdvectSettings& settings,
+                 const std::vector<std::string>& names,
+                 const PyroVelocityArrays& carrier)
+{
+    advectFields(field, dt, settings, names, &carrier);
+}
+
+void
+pyroAdvectVelocity(SparseTileField& field,
+                   double dt,
+                   const PyroAdvectSettings& settings)
+{
+    advectVelocity(field, dt, settings, nullptr);
+}
+
+void
+pyroAdvectVelocity(SparseTileField& field,
+                   double dt,
+                   const PyroAdvectSettings& settings,
+                   const PyroVelocityArrays& carrier)
+{
+    advectVelocity(field, dt, settings, &carrier);
 }
 
 #ifdef NATRON_HAVE_GPU
@@ -912,20 +984,54 @@ packVelocity(gpu::GpuRecordContext& ctx,
     return {};
 }
 
-} // anonymous namespace
+gpu::GpuStatus
+checkCarrier(const SparseTileField& field,
+             const gpu::GpuBuffer* carrier)
+{
+    const std::uint64_t bytes = 3 * static_cast<std::uint64_t>(field.velocityTileCount()) * kSparseTileVoxels * sizeof(float);
+    if (carrier && (carrier->size() < bytes)) {
+        return failure("pyro advection: the carrier holds fewer floats than three velocity components");
+    }
+
+    return {};
+}
+
+// The packed velocity every trace samples: the carrier, or else a copy of the field's velocity.
+gpu::GpuStatus
+tracedVelocity(gpu::GpuRecordContext& ctx,
+               const SparseTileField& field,
+               const SparseTileFieldGpu& device,
+               const gpu::GpuBuffer* carrier,
+               const gpu::GpuBuffer*& velocity)
+{
+    if (carrier) {
+        velocity = carrier;
+
+        return {};
+    }
+    gpu::GpuBuffer* packed = nullptr;
+    gpu::GpuStatus s = packVelocity(ctx, field, device, packed);
+    velocity = packed;
+
+    return s;
+}
 
 gpu::GpuStatus
-pyroAdvectFieldsGpu(gpu::GpuRecordContext& ctx,
-                    const SparseTileField& field,
-                    SparseTileFieldGpu& device,
-                    double dt,
-                    const PyroAdvectSettings& settings,
-                    const std::vector<std::string>& names)
+advectFieldsGpu(gpu::GpuRecordContext& ctx,
+                const SparseTileField& field,
+                SparseTileFieldGpu& device,
+                double dt,
+                const PyroAdvectSettings& settings,
+                const std::vector<std::string>& names,
+                const gpu::GpuBuffer* carrier)
 {
     if (gpu::GpuStatus s = checkSettings(settings, dt); !s) {
         return s;
     }
     if (gpu::GpuStatus s = checkDevice(field, device); !s) {
+        return s;
+    }
+    if (gpu::GpuStatus s = checkCarrier(field, carrier); !s) {
         return s;
     }
     const std::vector<FieldUnit> units = collectUnits(field, names);
@@ -935,8 +1041,8 @@ pyroAdvectFieldsGpu(gpu::GpuRecordContext& ctx,
     const PyroAdvectSchemeSettings& s = settings.fields;
     const std::uint64_t plane = static_cast<std::uint64_t>(field.tileCount()) * kSparseTileVoxels;
 
-    gpu::GpuBuffer* velocity = nullptr;
-    if (gpu::GpuStatus st = packVelocity(ctx, field, device, velocity); !st) {
+    const gpu::GpuBuffer* velocity = nullptr;
+    if (gpu::GpuStatus st = tracedVelocity(ctx, field, device, carrier, velocity); !st) {
         return st;
     }
 
@@ -1014,16 +1120,20 @@ pyroAdvectFieldsGpu(gpu::GpuRecordContext& ctx,
 }
 
 gpu::GpuStatus
-pyroAdvectVelocityGpu(gpu::GpuRecordContext& ctx,
-                      const SparseTileField& field,
-                      SparseTileFieldGpu& device,
-                      double dt,
-                      const PyroAdvectSettings& settings)
+advectVelocityGpu(gpu::GpuRecordContext& ctx,
+                  const SparseTileField& field,
+                  SparseTileFieldGpu& device,
+                  double dt,
+                  const PyroAdvectSettings& settings,
+                  const gpu::GpuBuffer* carrier)
 {
     if (gpu::GpuStatus s = checkSettings(settings, dt); !s) {
         return s;
     }
     if (gpu::GpuStatus s = checkDevice(field, device); !s) {
+        return s;
+    }
+    if (gpu::GpuStatus s = checkCarrier(field, carrier); !s) {
         return s;
     }
     if ((dt == 0.) || (field.velocityTileCount() == 0)) {
@@ -1036,12 +1146,13 @@ pyroAdvectVelocityGpu(gpu::GpuRecordContext& ctx,
     const PyroAdvectSchemeSettings& s = settings.velocitySettings();
     const SparseTileVec3f background = field.velocityBackground();
 
-    // The packed copy is the velocity before the call: every trace samples it, and each component
-    // reads its source from it while the result goes straight to the field's array.
-    gpu::GpuBuffer* velocity = nullptr;
-    if (gpu::GpuStatus st = packVelocity(ctx, field, device, velocity); !st) {
+    // The packed copy is the velocity before the call: each component reads its source from it
+    // while the result goes straight to the field's array. Without a carrier every trace samples it.
+    gpu::GpuBuffer* packed = nullptr;
+    if (gpu::GpuStatus st = packVelocity(ctx, field, device, packed); !st) {
         return st;
     }
+    const gpu::GpuBuffer* velocity = carrier ? carrier : packed;
     for (int a = 0; a < 3; ++a) {
         DeviceChannel channel;
         channel.sourceComponent = static_cast<std::uint32_t>(a * plane);
@@ -1064,7 +1175,7 @@ pyroAdvectVelocityGpu(gpu::GpuRecordContext& ctx,
         b.latticeNeighbours = &device.velocityNeighbours();
         b.velocity = velocity;
         b.channels = table;
-        b.source = velocity;
+        b.source = packed;
         b.out = &device.velocityData(a);
         if (gpu::GpuStatus st = recordBatch(ctx, device, b, s.scheme, p); !st) {
             return st;
@@ -1072,6 +1183,52 @@ pyroAdvectVelocityGpu(gpu::GpuRecordContext& ctx,
     }
 
     return {};
+}
+
+} // anonymous namespace
+
+gpu::GpuStatus
+pyroAdvectFieldsGpu(gpu::GpuRecordContext& ctx,
+                    const SparseTileField& field,
+                    SparseTileFieldGpu& device,
+                    double dt,
+                    const PyroAdvectSettings& settings,
+                    const std::vector<std::string>& names)
+{
+    return advectFieldsGpu(ctx, field, device, dt, settings, names, nullptr);
+}
+
+gpu::GpuStatus
+pyroAdvectFieldsGpu(gpu::GpuRecordContext& ctx,
+                    const SparseTileField& field,
+                    SparseTileFieldGpu& device,
+                    double dt,
+                    const PyroAdvectSettings& settings,
+                    const std::vector<std::string>& names,
+                    const gpu::GpuBuffer& carrier)
+{
+    return advectFieldsGpu(ctx, field, device, dt, settings, names, &carrier);
+}
+
+gpu::GpuStatus
+pyroAdvectVelocityGpu(gpu::GpuRecordContext& ctx,
+                      const SparseTileField& field,
+                      SparseTileFieldGpu& device,
+                      double dt,
+                      const PyroAdvectSettings& settings)
+{
+    return advectVelocityGpu(ctx, field, device, dt, settings, nullptr);
+}
+
+gpu::GpuStatus
+pyroAdvectVelocityGpu(gpu::GpuRecordContext& ctx,
+                      const SparseTileField& field,
+                      SparseTileFieldGpu& device,
+                      double dt,
+                      const PyroAdvectSettings& settings,
+                      const gpu::GpuBuffer& carrier)
+{
+    return advectVelocityGpu(ctx, field, device, dt, settings, &carrier);
 }
 
 #endif // NATRON_HAVE_GPU

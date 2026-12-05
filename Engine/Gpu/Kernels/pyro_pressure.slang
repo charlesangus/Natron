@@ -317,7 +317,7 @@ void pyro_pressure_prolong(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
 
 // Element-wise passes over `count` entries. mode 0: x (pyroU) += alpha p (pyroA) and r (pyroV) -=
 // alpha Ap (pyroB); mode 1: p (pyroU) = z (pyroA) + beta p; mode 2: pyroU += pyroA; mode 3: pyroU =
-// 0 outside the fluid cells of level A.
+// 0 outside the fluid cells of level A; mode 4: pyroU = pyroA on the fluid cells of level A.
 [shader("compute")]
 [numthreads(256, 1, 1)]
 void pyro_pressure_axpy(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
@@ -336,8 +336,11 @@ void pyro_pressure_axpy(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
         pyroU[i] = pyroA[i] + beta * pyroU[i];
     } else if (pyroParams.mode == 2u) {
         pyroU[i] += pyroA[i];
-    } else if (typeA(i) != kPyroFluid) {
-        pyroU[i] = 0.0;
+    } else if (pyroParams.mode == 3u) {
+        if (typeA(i) != kPyroFluid)
+            pyroU[i] = 0.0;
+    } else if (typeA(i) == kPyroFluid) {
+        pyroU[i] = pyroA[i];
     }
 }
 

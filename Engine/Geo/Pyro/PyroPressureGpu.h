@@ -71,6 +71,32 @@ public:
                          PyroSolveStats& stats);
 
     /**
+     * @brief Uploads @p multigrid's hierarchy for solveDevice(). It stays on the device until the
+     * next prepare(), solve(), project() or release().
+     **/
+    gpu::GpuStatus prepare(gpu::GpuRuntime& runtime,
+                           const PyroMultigrid& multigrid);
+
+    /** @brief Whether a hierarchy of prepare() is on the device. */
+    bool prepared() const { return _prepared; }
+
+    /**
+     * @brief As PyroMultigrid::solve() on the hierarchy of the last prepare(), with the right-hand
+     * side read from @p b and the solution written to the fluid cells of @p x, whose other entries
+     * keep their values; both hold 512 floats per level-0 tile and may be the same buffer. The
+     * level-0 coupling becomes @p coupling, each coarser level's a quarter of the finer one's, as
+     * PyroMultigrid::build() makes them. With @p relativeTolerance, settings.tolerance is scaled by
+     * max |b| over the fluid cells, read back after the setup.
+     **/
+    gpu::GpuStatus solveDevice(gpu::GpuRuntime& runtime,
+                               const gpu::GpuBuffer& b,
+                               const gpu::GpuBuffer& x,
+                               double coupling,
+                               const PyroSolveSettings& settings,
+                               bool relativeTolerance,
+                               PyroSolveStats& stats);
+
+    /**
      * @brief As PyroPressureSolver::project() on @p device's velocity, which it updates in place.
      * @p field supplies the topology, the solid fraction, the goal divergence and the solid velocity,
      * which must match the upload; its velocity is not read. Throws std::invalid_argument as
@@ -116,6 +142,7 @@ private:
                           const PyroMultigrid& multigrid);
     gpu::GpuStatus run(gpu::GpuRuntime& runtime,
                        const PyroSolveSettings& settings,
+                       bool relativeTolerance,
                        PyroSolveStats& stats,
                        const std::function<gpu::GpuStatus(Recorder&)>& prelude,
                        const std::function<gpu::GpuStatus(Recorder&)>& epilogue);
@@ -124,6 +151,7 @@ private:
     PyroMultigrid _multigrid;
     PyroMultigridSettings _settings;
     std::vector<DeviceLevel> _levels;
+    bool _prepared = false;
     std::uint32_t _entries = 0;
     std::uint32_t _regions = 0;
     std::uint64_t _workFloats = 0;

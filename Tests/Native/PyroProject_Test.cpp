@@ -1,0 +1,437 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Global/Macros.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "Engine/Geo/Pyro/PyroProject.h"
+#include "Engine/Geo/Sparse/SparseTileField.h"
+
+NATRON_NAMESPACE_USING
+
+namespace {
+
+constexpr int kN = 32;
+// Three tiles a side: wide enough to resolve the ring, small enough for many steps.
+constexpr int kRingN = 24;
+constexpr double kPi = 3.14159265358979323846;
+
+std::vector<SparseTileCoord>
+cubeTiles(int from,
+          int to)
+{
+    std::vector<SparseTileCoord> coords;
+    for (int x = from; x < to; ++x) {
+        for (int y = from; y < to; ++y) {
+            for (int z = from; z < to; ++z) {
+                coords.push_back({ x, y, z });
+            }
+        }
+    }
+
+    return coords;
+}
+
+SparseTileField
+makeBlock(int n = kN)
+{
+    SparseTileField field(1., { 0., 0., 0. });
+    field.setActiveTiles(cubeTiles(0, n / kSparseTileDim));
+
+    return field;
+}
+
+PyroPressureSettings
+closedBox(int n = kN)
+{
+    PyroPressureSettings settings;
+    settings.tolerance = 1e-5;
+    settings.walls.enabled = true;
+    settings.walls.min = { 0, 0, 0 };
+    settings.walls.max = { n, n, n };
+
+    return settings;
+}
+
+// The vector potential of a vortex ring around the z axis through the centre of a box n voxels
+// wide: g(rho, z) times the azimuthal direction scaled by rho, a Gaussian tube around the circle.
+std::array<double, 3>
+ringPotential(double x,
+              double y,
+              double z,
+              int n)
+{
+    const double radius = n / 4.;
+    const double width = 3.5 * n / 32.;
+    const double c = 0.5 * n;
+    const double px = x - c;
+    const double py = y - c;
+    const double pz = z - 0.4 * n;
+    const double rho = std::sqrt(px * px + py * py);
+    const double g = std::exp(-((rho - radius) * (rho - radius) + pz * pz) / (width * width));
+
+    return { -py * g, px * g, 0. };
+}
+
+// The curl of ringPotential() at a face centre, by central differences of the analytic potential.
+double
+ringVelocity(int axis,
+             double x,
+             double y,
+             double z,
+             int n)
+{
+    constexpr double e = 1e-3;
+    const auto d = [&](int component, int along) {
+        double lo[3] = { x, y, z };
+        double hi[3] = { x, y, z };
+        lo[along] -= e;
+        hi[along] += e;
+        return (ringPotential(hi[0], hi[1], hi[2], n)[static_cast<std::size_t>(component)] - ringPotential(lo[0], lo[1], lo[2], n)[static_cast<std::size_t>(component)]) / (2. * e);
+    };
+    switch (axis) {
+    case 0:
+        return d(2, 1) - d(1, 2);
+    case 1:
+        return d(0, 2) - d(2, 0);
+    default:
+        return d(1, 0) - d(0, 1);
+    }
+}
+
+// A projected vortex ring scaled to a peak face speed of 1.
+SparseTileField
+vortexRing(int n)
+{
+    SparseTileField field = makeBlock(n);
+    for (int a = 0; a < 3; ++a) {
+        for (int i = 0; i <= n; ++i) {
+            for (int j = 0; j <= n; ++j) {
+                for (int k = 0; k <= n; ++k) {
+                    double p[3] = { i + 0.5, j + 0.5, k + 0.5 };
+                    p[a] -= 0.5;
+                    field.setVelocityValue(a, i, j, k, static_cast<float>(ringVelocity(a, p[0], p[1], p[2], n)));
+                }
+            }
+        }
+    }
+    PyroPressureSolver solver;
+    solver.project(field, closedBox(n));
+    float peak = 0.f;
+    const std::size_t cells = field.velocityTileCount() * kSparseTileVoxels;
+    for (int a = 0; a < 3; ++a) {
+        for (std::size_t i = 0; i < cells; ++i) {
+            peak = std::max(peak, std::fabs(field.velocityData(a)[i]));
+        }
+    }
+    for (int a = 0; a < 3; ++a) {
+        for (std::size_t i = 0; i < cells; ++i) {
+            field.velocityData(a)[i] /= peak;
+        }
+    }
+
+    return field;
+}
+
+double
+kineticEnergy(const SparseTileField& field)
+{
+    double sum = 0.;
+    const std::size_t cells = field.velocityTileCount() * kSparseTileVoxels;
+    for (int a = 0; a < 3; ++a) {
+        for (std::size_t i = 0; i < cells; ++i) {
+            const double v = field.velocityData(a)[i];
+            sum += v * v;
+        }
+    }
+
+    return 0.5 * sum;
+}
+
+// The energy of the divergence-free part, which the reflected modes leave mixed with a removed
+// component between steps.
+double
+projectedEnergy(const SparseTileField& field,
+                int n)
+{
+    SparseTileField copy = field;
+    PyroPressureSolver solver;
+    solver.project(copy, closedBox(n));
+
+    return kineticEnergy(copy);
+}
+
+PyroAdvectSettings
+semiLagrangian()
+{
+    PyroAdvectSettings advect;
+    advect.fields.scheme = PyroAdvectionScheme::eSemiLagrangian;
+    advect.fields.clampValues = PyroAdvectClamp::eNone;
+
+    return advect;
+}
+
+// Semi-Lagrangian diffusion would swamp the energy the projection removes.
+PyroAdvectSettings
+maccormack()
+{
+    PyroAdvectSettings advect;
+    advect.fields.scheme = PyroAdvectionScheme::eModifiedMacCormack;
+    advect.fields.clampValues = PyroAdvectClamp::eRevert;
+
+    return advect;
+}
+
+double
+runRing(PyroAdvectionReflection reflection,
+        int n,
+        int steps,
+        double dt)
+{
+    SparseTileField field = vortexRing(n);
+    PyroProjectSettings settings;
+    settings.reflection = reflection;
+    settings.pressure = closedBox(n);
+    PyroProjectStepper stepper;
+    for (int s = 0; s < steps; ++s) {
+        const PyroProjectStats stats = stepper.step(field, dt, maccormack(), settings);
+        EXPECT_TRUE(stats.converged);
+    }
+
+    return projectedEnergy(field, n);
+}
+
+} // namespace
+
+TEST(PyroProject, ReflectionKeepsVortexRingEnergy)
+{
+    // A CFL of 1 at the peak speed: few large steps, where each projection takes the most.
+    const double initial = kineticEnergy(vortexRing(kRingN));
+    const double disabled = runRing(PyroAdvectionReflection::eDisabled, kRingN, 10, 1.);
+    const double single = runRing(PyroAdvectionReflection::eSingleProject, kRingN, 10, 1.);
+    ASSERT_TRUE(std::isfinite(single));
+    EXPECT_LT(disabled, initial);
+    EXPECT_GT(single, 1.25 * disabled);
+    // Reflection amount 1 stays bounded: no step adds energy beyond the advection's own error.
+    EXPECT_LT(single, 1.05 * initial);
+}
+
+TEST(PyroProject, StepCountsProjections)
+{
+    SparseTileField field = vortexRing(kRingN);
+    PyroProjectSettings settings;
+    settings.pressure = closedBox(kRingN);
+    PyroProjectStepper stepper;
+    EXPECT_EQ(stepper.step(field, 0.5, semiLagrangian(), settings).projections, 1);
+    settings.reflection = PyroAdvectionReflection::eSingleProject;
+    EXPECT_EQ(stepper.step(field, 0.5, semiLagrangian(), settings).projections, 1);
+    settings.reflection = PyroAdvectionReflection::eDoubleProject;
+    EXPECT_EQ(stepper.step(field, 0.5, semiLagrangian(), settings).projections, 2);
+}
+
+TEST(PyroProject, ZeroReflectionAmountMatchesPlainHalfSteps)
+{
+    // With amount 0 the reflected field is the projected one, so Double-Project is two
+    // advect-project halves.
+    SparseTileField reflected = vortexRing(kRingN);
+    SparseTileField halves = reflected;
+    PyroProjectSettings settings;
+    settings.pressure = closedBox(kRingN);
+    settings.reflection = PyroAdvectionReflection::eDoubleProject;
+    settings.reflectionAmount = 0.;
+    PyroProjectStepper stepper;
+    stepper.step(reflected, 0.5, semiLagrangian(), settings);
+
+    PyroPressureSettings pressure = closedBox(kRingN);
+    pressure.timeStep = 0.5;
+    PyroPressureSolver solver;
+    for (int s = 0; s < 2; ++s) {
+        pyroAdvectVelocity(halves, 0.25, semiLagrangian());
+        solver.project(halves, pressure);
+    }
+    const std::size_t cells = halves.velocityTileCount() * kSparseTileVoxels;
+    for (int a = 0; a < 3; ++a) {
+        for (std::size_t i = 0; i < cells; ++i) {
+            ASSERT_FLOAT_EQ(reflected.velocityData(a)[i], halves.velocityData(a)[i]);
+        }
+    }
+}
+
+TEST(PyroProject, ViscosityDampsShearLayerAtAnalyticRate)
+{
+    constexpr double kViscosity = 0.5;
+    constexpr int kSteps = 20;
+    const double k = kPi / kN;
+    // nu k^2 T = 1: the layer decays to 1/e.
+    const double dt = 1. / (kViscosity * k * k * kSteps);
+
+    SparseTileField field = makeBlock();
+    std::vector<double> profile(kN);
+    for (int j = 0; j < kN; ++j) {
+        profile[static_cast<std::size_t>(j)] = std::cos(k * (j + 0.5));
+        for (int i = 0; i <= kN; ++i) {
+            for (int kk = 0; kk <= kN; ++kk) {
+                field.setVelocityValue(0, i, j, kk, static_cast<float>(profile[static_cast<std::size_t>(j)]));
+            }
+        }
+    }
+    PyroViscositySettings viscosity;
+    viscosity.viscosity = kViscosity;
+    const PyroPressureSettings domain;
+    for (int s = 0; s < kSteps; ++s) {
+        const std::array<PyroSolveStats, 3> stats = pyroApplyViscosity(field, dt, viscosity, domain);
+        EXPECT_TRUE(stats[0].converged);
+    }
+
+    const double expected = std::exp(-kViscosity * k * k * dt * kSteps);
+    for (int i : { 1, kN / 2, kN - 1 }) {
+        for (int kk : { 1, kN / 2, kN - 1 }) {
+            double num = 0.;
+            double den = 0.;
+            for (int j = 0; j < kN; ++j) {
+                const double c = profile[static_cast<std::size_t>(j)];
+                num += field.velocityValue(0, i, j, kk) * c;
+                den += c * c;
+            }
+            EXPECT_NEAR(num / den, expected, 0.1 * expected) << "face " << i << ", " << kk;
+        }
+    }
+    EXPECT_EQ(field.velocityValue(1, kN / 2, kN / 2, kN / 2), 0.f);
+}
+
+TEST(PyroProject, ZeroViscosityLeavesVelocityAlone)
+{
+    SparseTileField field = vortexRing(kRingN);
+    const SparseTileField before = field;
+    const std::array<PyroSolveStats, 3> stats = pyroApplyViscosity(field, 1., PyroViscositySettings(), closedBox(kRingN));
+    EXPECT_TRUE(stats[0].converged && stats[1].converged && stats[2].converged);
+    const std::size_t cells = field.velocityTileCount() * kSparseTileVoxels;
+    for (int a = 0; a < 3; ++a) {
+        for (std::size_t i = 0; i < cells; ++i) {
+            ASSERT_EQ(field.velocityData(a)[i], before.velocityData(a)[i]);
+        }
+    }
+}
+
+TEST(PyroProject, HourglassRemovesCheckerboard)
+{
+    SparseTileField field = makeBlock();
+    for (int i = 0; i <= kN; ++i) {
+        for (int j = 0; j <= kN; ++j) {
+            for (int k = 0; k <= kN; ++k) {
+                field.setVelocityValue(0, i, j, k, ((i + j + k) & 1) ? 1.f : -1.f);
+            }
+        }
+    }
+    PyroHourglassSettings hourglass;
+    hourglass.amount = 1.;
+    pyroFilterHourglass(field, hourglass, PyroPressureSettings());
+    for (int i = 3; i < kN - 3; ++i) {
+        for (int j = 3; j < kN - 3; ++j) {
+            for (int k = 3; k < kN - 3; ++k) {
+                ASSERT_NEAR(field.velocityValue(0, i, j, k), 0.f, 1e-5f);
+            }
+        }
+    }
+}
+
+TEST(PyroProject, HourglassScaledByDivergenceSparesSolenoidalModes)
+{
+    // A checkerboard in y and z of the x component is divergence-free, so only the unscaled
+    // filter touches it.
+    SparseTileField field = makeBlock();
+    for (int i = 0; i <= kN; ++i) {
+        for (int j = 0; j <= kN; ++j) {
+            for (int k = 0; k <= kN; ++k) {
+                field.setVelocityValue(0, i, j, k, ((j + k) & 1) ? 1.f : -1.f);
+            }
+        }
+    }
+    SparseTileField unscaled = field;
+    PyroHourglassSettings hourglass;
+    hourglass.amount = 1.;
+    hourglass.scaleByDivergence = true;
+    pyroFilterHourglass(field, hourglass, PyroPressureSettings());
+    hourglass.relativeDivergence = true;
+    SparseTileField relative = unscaled;
+    pyroFilterHourglass(relative, hourglass, PyroPressureSettings());
+    hourglass.scaleByDivergence = false;
+    pyroFilterHourglass(unscaled, hourglass, PyroPressureSettings());
+
+    const int c = kN / 2;
+    const float before = ((c + c) & 1) ? 1.f : -1.f;
+    EXPECT_FLOAT_EQ(field.velocityValue(0, c, c, c), before);
+    EXPECT_FLOAT_EQ(relative.velocityValue(0, c, c, c), before);
+    // L L of the mode is 64 times it, against the full checkerboard's 144.
+    EXPECT_NEAR(unscaled.velocityValue(0, c, c, c), before * (1.f - 64.f / 144.f), 1e-5f);
+}
+
+TEST(PyroProject, HourglassStrengthFollowsDivergence)
+{
+    // A single divergent face: the absolute measure saturates at divergence scale 1, a tiny scale
+    // weakens the filter in proportion.
+    const auto run = [](double scale) {
+        SparseTileField field = makeBlock();
+        field.setVelocityValue(0, kN / 2, kN / 2, kN / 2, 1.f);
+        PyroHourglassSettings hourglass;
+        hourglass.amount = 1.;
+        hourglass.scaleByDivergence = true;
+        hourglass.divergenceScale = scale;
+        pyroFilterHourglass(field, hourglass, PyroPressureSettings());
+        return 1.f - field.velocityValue(0, kN / 2, kN / 2, kN / 2);
+    };
+    const float full = run(1.);
+    const float weak = run(0.01);
+    EXPECT_GT(full, 0.f);
+    EXPECT_NEAR(weak, 0.01f * full, 1e-6f);
+}
+
+TEST(PyroProject, ValidatesSettings)
+{
+    PyroProjectSettings settings;
+    EXPECT_NO_THROW(pyroValidateProjectSettings(settings));
+    settings.reflectionAmount = -1.;
+    EXPECT_THROW(pyroValidateProjectSettings(settings), std::invalid_argument);
+    settings = PyroProjectSettings();
+    settings.viscosity.viscosity = std::nan("");
+    EXPECT_THROW(pyroValidateProjectSettings(settings), std::invalid_argument);
+    settings = PyroProjectSettings();
+    settings.hourglass.amount = 1.5;
+    EXPECT_THROW(pyroValidateProjectSettings(settings), std::invalid_argument);
+    settings = PyroProjectSettings();
+    settings.hourglass.divergenceScale = -1.;
+    EXPECT_THROW(pyroValidateProjectSettings(settings), std::invalid_argument);
+
+    SparseTileField field = makeBlock();
+    PyroProjectStepper stepper;
+    EXPECT_THROW(stepper.step(field, -1., semiLagrangian(), PyroProjectSettings()), std::invalid_argument);
+}

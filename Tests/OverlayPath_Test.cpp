@@ -35,6 +35,7 @@
 #include "BaseTest.h"
 #include "NativeParity.h"
 
+#include "Engine/AppInstance.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"

@@ -1,0 +1,3 @@
+slang_add_kernel(scan_compact_blocks Kernels/scan_compact.slang ENTRY scan_compact_blocks REGISTRY NatronGpu)
+slang_add_kernel(scan_compact_add Kernels/scan_compact.slang ENTRY scan_compact_add REGISTRY NatronGpu)
+slang_add_kernel(scan_compact_scatter Kernels/scan_compact.slang ENTRY scan_compact_scatter REGISTRY NatronGpu)

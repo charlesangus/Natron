@@ -38,6 +38,7 @@
 #include <optional>
 #include <sstream> // stringstream
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -5822,6 +5823,51 @@ EffectInstance::isRegionOfDefinitionInfinite(double time,
     return ((stat == eStatusOK) || (stat == eStatusReplyDefault)) && rod.isInfinite();
 }
 
+namespace {
+
+struct RegionOfDefinitionFailure {
+    StatusEnum status;
+    RectD rod;
+};
+
+typedef std::map<std::tuple<const EffectInstance*, U64, double, int, unsigned int>, RegionOfDefinitionFailure> RegionOfDefinitionFailureMap;
+
+thread_local RegionOfDefinitionFailureMap* regionOfDefinitionFailures = nullptr;
+
+} // namespace
+
+EffectInstance::RegionOfDefinitionFailureScope::RegionOfDefinitionFailureScope()
+    : _outermost(regionOfDefinitionFailures == nullptr)
+{
+    if (_outermost) {
+        regionOfDefinitionFailures = new RegionOfDefinitionFailureMap;
+    }
+}
+
+EffectInstance::RegionOfDefinitionFailureScope::~RegionOfDefinitionFailureScope()
+{
+    if (_outermost) {
+        delete regionOfDefinitionFailures;
+        regionOfDefinitionFailures = nullptr;
+    }
+}
+
+bool
+EffectInstance::isRegionOfDefinitionKnown(U64 hash,
+                                          double time,
+                                          const RenderScale& scale,
+                                          ViewIdx view) const
+{
+    const unsigned int mipmapLevel = scale.toMipmapLevel();
+    RectD rod;
+
+    if (_imp->actionsCache->getRoDResult(hash, time, view, mipmapLevel, &rod)) {
+        return true;
+    }
+
+    return regionOfDefinitionFailures && (regionOfDefinitionFailures->count(std::make_tuple(this, hash, time, view.value(), mipmapLevel)) != 0);
+}
+
 StatusEnum
 EffectInstance::getRegionOfDefinition_public(U64 hash,
                                              double time,
@@ -5870,6 +5916,17 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
             return preferredInput->getEffectInstance()->getRegionOfDefinition_public(preferredInput->getEffectInstance()->getRenderHash(), time, scale, view, rod, isProjectFormat);
         }
 
+        const RegionOfDefinitionFailureScope failures;
+        const std::tuple<const EffectInstance*, U64, double, int, unsigned int> failureKey(this, hash, time, view.value(), mipmapLevel);
+        {
+            RegionOfDefinitionFailureMap::const_iterator failed = regionOfDefinitionFailures->find(failureKey);
+            if (failed != regionOfDefinitionFailures->end()) {
+                *rod = failed->second.rod;
+
+                return failed->second.status;
+            }
+        }
+
         // Cold, each input's query recurses into its own inputs, a stack frame chain as deep as the graph.
         warmInputRegionsOfDefinition(hash, time, view, mipmapLevel);
 
@@ -5886,6 +5943,7 @@ EffectInstance::getRegionOfDefinition_public(U64 hash,
                 // a content hash is reached again whenever its state is, so a cached failure would
                 // replay there. Only a successfully computed empty RoD is cached.
                 _imp->actionsCache->clearResults(hash);
+                (*regionOfDefinitionFailures)[failureKey] = RegionOfDefinitionFailure { ret, *rod };
 
                 return ret;
             }
@@ -7889,8 +7947,7 @@ isFrameVaryingOrAnimated_impl(const EffectInstance* root,
         }
     }
 
-    // Iterative so a chain of tens of thousands of nodes does not grow the caller's stack; the visit order and
-    // short-circuit match a depth-first recursion, so the memo ends up with the same entries and values.
+    // Iterative so a chain of tens of thousands of nodes does not grow the caller's stack.
     struct Frame {
         const EffectInstance* node;
         EffectInstancePtr holder;

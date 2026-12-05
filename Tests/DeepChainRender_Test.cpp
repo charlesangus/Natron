@@ -28,6 +28,7 @@
 #include <signal.h>
 
 #include <algorithm>
+#include <bitset>
 #include <chrono>
 #include <cmath>
 #include <exception>
@@ -60,6 +61,7 @@
 #include "Engine/Node.h"
 #include "Engine/Nodes/Color/Grade.h"
 #include "Engine/Nodes/Generator/Constant.h"
+#include "Engine/Nodes/Merge/Merge.h"
 #include "Engine/OutputEffectInstance.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/Project.h"
@@ -81,9 +83,13 @@ const int kFormatSize = 4;
 const int kStepGrades = 3000;
 const int kStepStackBytes = 1024 * 1024;
 
-// The writer's scheduler thread runs on the default 8 MiB stack, which a 3000-node chain at
-// about 2.2 kB per node would still fit.
+// The writer's scheduler thread runs on the process's default stack, 8 MiB under the usual
+// ulimit -s, which a 3000-node chain at about 2.2 kB per node would still fit. A larger limit
+// hides a regression of the writer's walks here, so the small-stack steps run them too.
 const int kWriterGrades = 5000;
+
+// Each pair is a Grade and a Merge, so the diamond chain is as deep as the plain one.
+const int kStepDiamonds = kStepGrades / 2;
 
 const int kAltStackBytes = 256 * 1024;
 
@@ -301,9 +307,67 @@ protected:
                   << " ms" << std::endl;
     }
 
+    // Constant -> nPairs Merges, each with the previous node as B and a Grade of it as A, so every Merge reads the
+    // previous node both directly and through the Grade.
+    void buildDiamondChain(int nPairs)
+    {
+        const AppInstancePtr app = getApp();
+
+        NodePtr constant = createNamedNode(app, PLUGINID_NATRON_CONSTANT, "DeepDiamondConstant");
+        ASSERT_TRUE(constant != nullptr);
+        ASSERT_NO_FATAL_FAILURE(setColor(constant, "color", kConstantColor));
+        _chain.push_back(constant);
+        for (int i = 0; i < nPairs; ++i) {
+            const NodePtr previous = _chain.back();
+            NodePtr grade = createNamedNode(app, PLUGINID_NATRON_GRADE, "DeepDiamondGrade" + std::to_string(i + 1));
+            ASSERT_TRUE(grade != nullptr);
+            ASSERT_TRUE(grade->connectInput(previous, 0));
+            ASSERT_NO_FATAL_FAILURE(setGradeMultiply(grade, 1.0001));
+            NodePtr merge = createNamedNode(app, PLUGINID_NATRON_NATIVE_MERGE, "DeepDiamondMerge" + std::to_string(i + 1));
+            ASSERT_TRUE(merge != nullptr);
+            ASSERT_TRUE(merge->connectInput(previous, kNativeMergeInputB));
+            ASSERT_TRUE(merge->connectInput(grade, kNativeMergeInputA));
+            _chain.push_back(grade);
+            _chain.push_back(merge);
+        }
+    }
+
+    // source -> nGrades Grades, each multiplying by a plain value.
+    void buildPlainChainAbove(const NodePtr& source,
+                              int nGrades)
+    {
+        const AppInstancePtr app = getApp();
+
+        _chain.push_back(source);
+        for (int i = 0; i < nGrades; ++i) {
+            NodePtr grade = createNamedNode(app, PLUGINID_NATRON_GRADE, "DeepChainGrade" + std::to_string(i + 1));
+            ASSERT_TRUE(grade != nullptr);
+            ASSERT_TRUE(grade->connectInput(_chain.back(), 0));
+            ASSERT_NO_FATAL_FAILURE(setGradeMultiply(grade, 1.0001));
+            _chain.push_back(grade);
+        }
+    }
+
     NodePtr root() const
     {
         return _chain.back();
+    }
+
+    // A Grade's RoD is its input's, so a source whose RoD is empty or fails fails every Grade above it.
+    void expectColdRoDFailsOnSmallStack()
+    {
+        const EffectInstancePtr rootEffect = root()->getEffectInstance();
+        clearActionsCaches(_chain);
+
+        StatusEnum stat = eStatusOK;
+        RectD rod;
+        bool isProjectFormat = false;
+        SmallStackThread thread([&]() {
+            stat = rootEffect->getRegionOfDefinition_public(rootEffect->getRenderHash(), kFrame, RenderScale::identity, ViewIdx(0), &rod, &isProjectFormat);
+        });
+        thread.runToCompletion();
+
+        EXPECT_EQ(eStatusFailed, stat);
     }
 
     void expectColdRoDOnSmallStack()
@@ -349,6 +413,22 @@ class DeepChainWriterRender
     : public DeepChainRenderTest {
 };
 
+class DeepChainWriterComponents
+    : public DeepChainRenderTest {
+};
+
+class DeepChainDiamondRegionOfDefinition
+    : public DeepChainRenderTest {
+};
+
+class DeepChainEmptySourceRegionOfDefinition
+    : public DeepChainRenderTest {
+};
+
+class DeepChainFailingSourceRegionOfDefinition
+    : public DeepChainRenderTest {
+};
+
 TEST_F(DeepChainRenderArgs, UpstreamArgsAndFrameVaryingWalksFitASmallStack)
 {
     ASSERT_NO_FATAL_FAILURE(buildChain(kStepGrades, true));
@@ -386,6 +466,61 @@ TEST_F(DeepChainRegionOfDefinitionNoExpressions, ColdRoDOfAPlainChainFitsASmallS
 {
     ASSERT_NO_FATAL_FAILURE(buildChain(kStepGrades, false));
     ASSERT_NO_FATAL_FAILURE(expectColdRoDOnSmallStack());
+}
+
+TEST_F(DeepChainDiamondRegionOfDefinition, ColdRoDOfAChainOfDiamondsFitsASmallStack)
+{
+    ASSERT_NO_FATAL_FAILURE(buildDiamondChain(kStepDiamonds));
+    ASSERT_NO_FATAL_FAILURE(expectColdRoDOnSmallStack());
+}
+
+TEST_F(DeepChainEmptySourceRegionOfDefinition, ColdRoDOfAChainAboveAnEmptyRotoFitsASmallStack)
+{
+    NodePtr roto = createNamedNode(getApp(), PLUGINID_NATRON_ROTO, "DeepChainEmptyRoto");
+    ASSERT_TRUE(roto != nullptr);
+    const EffectInstancePtr rotoEffect = roto->getEffectInstance();
+    RectD rotoRoD;
+    ASSERT_EQ(eStatusFailed, rotoEffect->getRegionOfDefinition_public(rotoEffect->getRenderHash(), kFrame, RenderScale::identity, ViewIdx(0), &rotoRoD, NULL));
+    ASSERT_TRUE(rotoRoD.isNull());
+
+    ASSERT_NO_FATAL_FAILURE(buildPlainChainAbove(roto, kStepGrades));
+    ASSERT_NO_FATAL_FAILURE(expectColdRoDFailsOnSmallStack());
+}
+
+TEST_F(DeepChainFailingSourceRegionOfDefinition, ColdRoDOfAChainAboveAFailingSourceFitsASmallStack)
+{
+    // Disabled with nothing to pass through, its RoD fails and is never cached.
+    NodePtr source = createNamedNode(getApp(), PLUGINID_NATRON_GRADE, "DeepChainMissingSource");
+    ASSERT_TRUE(source != nullptr);
+    source->setNodeDisabled(true);
+
+    ASSERT_NO_FATAL_FAILURE(buildPlainChainAbove(source, kStepGrades));
+    ASSERT_NO_FATAL_FAILURE(expectColdRoDFailsOnSmallStack());
+}
+
+TEST_F(DeepChainWriterComponents, ColdComponentsAfterTheWriterWarmFitASmallStack)
+{
+    ASSERT_NO_FATAL_FAILURE(buildChain(kStepGrades, true));
+    const EffectInstancePtr rootEffect = root()->getEffectInstance();
+    const NodePtr treeRoot = root();
+    clearActionsCaches(_chain);
+
+    EffectInstance::ComponentsNeededMap neededComps;
+    SmallStackThread thread([&]() {
+        EffectInstance::warmRegionsOfDefinition(kFrame, ViewIdx(0), 0, treeRoot);
+        std::list<ImageLayerDesc> passThroughLayers;
+        double passThroughTime = 0.;
+        int passThroughView = 0;
+        std::bitset<4> processChannels;
+        EffectInstance::ProcessChannelsPerPlaneMap processChannelsPerPlane;
+        int passThroughInputNb = -1;
+        rootEffect->getComponentsNeededAndProduced_public(rootEffect->getRenderHash(), kFrame, ViewIdx(0), &neededComps, &passThroughLayers, &passThroughTime, &passThroughView, &processChannels, &processChannelsPerPlane, &passThroughInputNb);
+    });
+    thread.runToCompletion();
+
+    EffectInstance::ComponentsNeededMap::const_iterator output = neededComps.find(-1);
+    ASSERT_TRUE(output != neededComps.end());
+    EXPECT_FALSE(output->second.empty());
 }
 
 TEST_F(DeepChainWriterRender, AWriterRendersTheExpressionChain)

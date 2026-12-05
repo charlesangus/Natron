@@ -1300,9 +1300,11 @@ public:
                                         const NodePtr& treeRoot);
 
     /**
-     * @brief Caches, inputs first, the RoD of every input frame/view this effect's RoD query at time/view/mipmapLevel
-     * needs that is not cached yet, so the query itself goes one node deep instead of the depth of the graph. Stops at
-     * the first failing RoD, and does nothing when called from within such a warm. Implem is in ParallelRenderArgs.cpp
+     * @brief Computes, each before any node that reads it and each once, the RoD of every node upstream of the input
+     * frames/views this effect's RoD query at time/view/mipmapLevel needs that is not known yet (see
+     * isRegionOfDefinitionKnown()), so the query and every query it makes go one node deep instead of the depth of the
+     * graph. Does nothing when the RoDs of this effect's non-mask inputs at time are already known. Implem is in
+     * ParallelRenderArgs.cpp
      **/
     void warmInputRegionsOfDefinition(U64 hash,
                                       double time,
@@ -2494,6 +2496,29 @@ public:
                                               bool* isProjectFormat) WARN_UNUSED_RETURN;
 
     bool hasComponentsNeededInCache(U64 hash, double time, ViewIdx view) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief Whether getRegionOfDefinition_public() answers at hash/time/scale/view without computing: the RoD, empty
+     * or not, is cached, or it failed within this thread's RegionOfDefinitionFailureScope.
+     **/
+    bool isRegionOfDefinitionKnown(U64 hash, double time, const RenderScale& scale, ViewIdx view) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief While the outermost one on its thread is alive, a RoD query that fails is answered with that failure again
+     * on this thread instead of computing again. A failure is not cached, so without this every consumer above a
+     * failing node, each failing uncached in turn, would compute the whole failing chain again.
+     **/
+    class RegionOfDefinitionFailureScope {
+    public:
+        RegionOfDefinitionFailureScope();
+        ~RegionOfDefinitionFailureScope();
+
+        RegionOfDefinitionFailureScope(const RegionOfDefinitionFailureScope&) = delete;
+        RegionOfDefinitionFailureScope& operator=(const RegionOfDefinitionFailureScope&) = delete;
+
+    private:
+        bool _outermost;
+    };
 
 public:
     /**

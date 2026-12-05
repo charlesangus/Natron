@@ -33,9 +33,11 @@ Measures whether ncnn can replace ONNX Runtime (ORT) for every E16 - AI Tools mo
 - 2026-12-05 — Conversion and benches run on a cloud VM only, never the dev host (user): the N100 can't handle them. The report's numbers come from the VM; no dev-host column.
 - 2026-12-05 — First VM run (RTX 3060, Xeon E5-2650 v4): bench compare() hid NaN outputs as 0 error and the converter rejected SEA-RAFT's zip modes; script fixes and a rerun precede the report.
 
+- 2026-12-05 — Spike result (VM run cloud-gpu-20261205T172815Z): ncnn usable for 4 of 13 models (denoise-nind, both rawdenoise fp32-only, upscale-bsrgan-x4). NAFNet converts wrong; SAM/SegNext encoders (5D/6D reshape), SAM/SegNext decoders (eq/where/arange), RealPLKSR (5D tile), SEA-RAFT (pnnx segfault on Loop) don't convert; BSRGAN x2 OOM at 49 GB. ncnn CPU 1.5–3.7× slower than ORT CPU; ncnn Vulkan fp32 6–16× faster; OpenVINO CPU 1.1–3× faster than ORT on all 13 at ≤4e-5. Recommendation sent: OpenVINO yes.
+
 ## Phase 770.1: Convert
 
-- [ ] M770.P1.T1 — Write the ncnn conversion script
+- [x] M770.P1.T1 — Write the ncnn conversion script
   - files: `tools/ai/convert-ncnn-models.py` (new), `tools/ai/README` or `Engine/Ai/README.md` (one short section on running it)
   - approach: read `Engine/Ai/data/ai_models.json`; for each package download its `url` into a fresh empty temp dir, verify `sha256`, unzip with Python's `zipfile` (never execute anything from it), run a pinned pnnx (record version and sha256 of the pnnx binary/wheel at the top of the script) on each `.onnx` with the input shapes the node feeds (read from the model's ONNX graph inputs with the `onnx` package; dynamic axes get a representative shape and pnnx's dynamic `inputshape2` where supported). Package `<package>.ncnn.dtmodel` = zip of `*.ncnn.param`, `*.ncnn.bin`, upstream `LICENSE*`/`README*`. Write `convert-report.json` with per-file status and the pnnx log tail on failure. Run scripts with `python3 -I`.
   - verify: run it in the natron-dev container (or the sandbox if pip works) over the full manifest; every package either produces a zip or a failure entry in `convert-report.json`; re-running on the same pins produces byte-identical `.param` files.
@@ -43,7 +45,7 @@ Measures whether ncnn can replace ONNX Runtime (ORT) for every E16 - AI Tools mo
 
 ## Phase 770.2: Measure
 
-- [ ] M770.P2.T1 — Write the parity and timing bench
+- [x] M770.P2.T1 — Write the parity and timing bench
   - files: `tools/ai/bench-inference.py` (new)
   - approach: for each converted model, build deterministic inputs (seeded random in the model's expected range, plus one real image crop from `Tests/fixtures/` where the model is image-to-image), run ORT CPU on the original `.onnx` as reference, then ncnn CPU (threads = cores), ncnn Vulkan (fp16 on and off), OpenVINO CPU (`CPU` device, default precision hint and `f32`). Record max abs and max rel error vs reference and the median of N runs after warm-up. Two tile sizes per image model. Emit `bench-report.json` and a markdown table. Keep total runtime inside the bench budget (~30 min on the N100): trim reps and the large SAM variants first.
   - verify: running it on one small model (`denoise-nind`) prints a table with all four engines and a non-zero ORT-vs-ORT self-check error of 0.

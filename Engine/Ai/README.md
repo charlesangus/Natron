@@ -345,4 +345,7 @@ pins gives byte-identical files. Weights stay fp32 unless `--weights-fp16` is gi
 The bench writes `bench-report.json` and `bench-report.md`. A Vulkan device that is software
 (llvmpipe) gets one run of each file's first case, flagged `sw`; with no device the Vulkan cells read `unavailable`.
 Reps and the large SAM variants are trimmed so a full run fits in about half an hour on a 4-core
-host; `--no-trim` lifts the trim.
+host; `--no-trim` lifts the trim. With `--fragment` it writes the fragment trimmed to the models whose
+ncnn Vulkan fp32 output matches ORT within the node tests' tolerances, each marked with whether fp16
+is good enough (`fp16`, `fp16Storage`); `--refilter <bench-report.json> --fragment <fragment>` redoes
+that from a saved report without running anything.

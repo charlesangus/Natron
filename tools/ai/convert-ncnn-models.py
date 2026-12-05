@@ -41,12 +41,11 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-# pnnx is a prebuilt binary shipped in a PyPI wheel; the pin is the release plus the sha256 of both
-# the wheel (what pip installs) and the executable inside it (what this script runs).
+# pnnx is a prebuilt binary shipped in a PyPI wheel; the pin is the release plus the sha256 of the
+# executable inside it, which is what this script runs, so a wheel hash would add nothing.
 PNNX_VERSION = "20261020"
-PNNX_WHEEL_SHA256 = "d50d921e5897293d616444191c1a2dc5366423c81bdb4bd22a985fe8071cf17c"
-PNNX_WHEEL = "pnnx-20261020-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl"
 PNNX_BIN_SHA256 = "4db234cb90a27dc15e04e0d0edf5706c7a488ab8e6235cf8c146c6ec80fd9355"
+# The input shapes and element types handed to pnnx are read with this onnx.
 ONNX_VERSION = "1.23.2"
 
 REPO = Path(__file__).resolve().parent.parent.parent
@@ -81,7 +80,12 @@ def download(url, sha256, size, dest_dir, cache_dir):
             return target
     req = urllib.request.Request(url, headers={"User-Agent": "convert-ncnn-models"})
     with urllib.request.urlopen(req, timeout=120) as resp, open(target, "wb") as out:
-        shutil.copyfileobj(resp, out, 1 << 20)
+        written = 0
+        for chunk in iter(lambda: resp.read(1 << 20), b""):
+            written += len(chunk)
+            if written > size:
+                raise RuntimeError("more than the manifest's %d bytes" % size)
+            out.write(chunk)
     if target.stat().st_size != size:
         raise RuntimeError("size %d, manifest says %d" % (target.stat().st_size, size))
     got = sha256_file(target)
@@ -264,10 +268,21 @@ def installed_pnnx():
     return None
 
 
+def check_versions():
+    try:
+        onnx_version = importlib.metadata.version("onnx")
+    except importlib.metadata.PackageNotFoundError:
+        sys.exit("onnx not installed (install onnx==%s in the venv)" % ONNX_VERSION)
+    if onnx_version != ONNX_VERSION:
+        sys.exit("onnx %s is installed, the pin is %s" % (onnx_version, ONNX_VERSION))
+
+
 def find_pnnx(arg):
     path = Path(arg) if arg else installed_pnnx()
     if path is None:
         sys.exit("pnnx package not installed (install pnnx==%s in the venv or pass --pnnx)" % PNNX_VERSION)
+    if not arg and importlib.metadata.version("pnnx") != PNNX_VERSION:
+        sys.exit("pnnx %s is installed, the pin is %s" % (importlib.metadata.version("pnnx"), PNNX_VERSION))
     if not path.is_file():
         sys.exit("pnnx not found at %s (install pnnx==%s in the venv or pass --pnnx)" % (path, PNNX_VERSION))
     got = sha256_file(path)
@@ -295,6 +310,7 @@ def main():
         sys.exit("--tile-sizes takes two sizes")
     if args.fragment_out and not args.release_base_url:
         sys.exit("--fragment-out needs --release-base-url")
+    check_versions()
     pnnx = find_pnnx(args.pnnx)
 
     manifest = json.loads(args.manifest.read_text())
@@ -310,7 +326,7 @@ def main():
     for e in entries:
         packages.setdefault(e["package"], []).append(e)
 
-    report = {"pnnx": PNNX_VERSION, "pnnxWheelSha256": PNNX_WHEEL_SHA256, "onnx": ONNX_VERSION,
+    report = {"pnnx": PNNX_VERSION, "pnnxBinSha256": PNNX_BIN_SHA256, "onnx": ONNX_VERSION,
               "weightsFp16": args.weights_fp16, "tileSizes": tiles, "packages": {}}
     fragment = []
 
@@ -319,6 +335,13 @@ def main():
         report["packages"][package] = prep
         first = members[0]
         print("== %s" % package, flush=True)
+        src_dir = out / "src" / package
+        ncnn_dir = out / "ncnn" / package
+        zip_path = out / "packages" / (package + ".ncnn.dtmodel")
+        # A failed package must not leave an earlier run's files to be benched or uploaded.
+        for d in (src_dir, ncnn_dir):
+            shutil.rmtree(d, ignore_errors=True)
+        zip_path.unlink(missing_ok=True)
         dl_dir = fresh_dir(work_root, "dl-")
         ex_dir = fresh_dir(work_root, "unpack-")
         try:
@@ -328,14 +351,12 @@ def main():
             prep["status"] = "download-failed"
             prep["error"] = str(exc)
             print("   download/unpack failed: %s" % exc, flush=True)
+            shutil.rmtree(ex_dir, ignore_errors=True)
             continue
         finally:
             shutil.rmtree(dl_dir, ignore_errors=True)
 
-        src_dir = out / "src" / package
-        ncnn_dir = out / "ncnn" / package
         for d in (src_dir, ncnn_dir):
-            shutil.rmtree(d, ignore_errors=True)
             d.mkdir(parents=True)
         onnx_files = sorted(p for p in extracted if p.suffix == ".onnx")
         keep = [p for p in extracted if p.name == "config.json" or p.name.upper().startswith(("LICENSE", "README", "COPYING"))]
@@ -356,10 +377,12 @@ def main():
             try:
                 ok, info, files = run_pnnx(pnnx, onnx_path, inputs, tiles, args.weights_fp16, args.timeout, work)
                 entry.update(info)
-                entry["status"] = "ok" if ok else "failed"
                 for f in files:
                     shutil.copyfile(f, ncnn_dir / f.name)
-                    zip_members.append(ncnn_dir / f.name)
+                entry["status"] = "ok" if ok else "failed"
+                zip_members += [ncnn_dir / f.name for f in files]
+            except Exception as exc:
+                entry.update(status="failed", error="%s: %s" % (type(exc).__name__, exc))
             finally:
                 shutil.rmtree(work, ignore_errors=True)
             print("      %s" % entry["status"], flush=True)
@@ -372,13 +395,14 @@ def main():
             shutil.copyfile(p, ncnn_dir / p.name)
             zip_members.append(ncnn_dir / p.name)
         shutil.rmtree(ex_dir, ignore_errors=True)
-        zip_path = out / "packages" / (package + ".ncnn.dtmodel")
         write_zip(zip_path, package + ".ncnn", zip_members)
         prep["status"] = "ok" if all(m["status"] == "ok" for m in prep["models"].values()) else "partial"
         prep["zip"] = str(zip_path)
         prep["zipSha256"] = sha256_file(zip_path)
         prep["zipSize"] = zip_path.stat().st_size
 
+        if not args.fragment_out:
+            continue
         for e in members:
             stems = [Path(f).stem for f in e["files"] if f.endswith(".onnx")]
             converted = [prep["models"].get(s + ".onnx", {}).get("status") == "ok" for s in stems]
@@ -391,9 +415,10 @@ def main():
                 "name": e["name"],
                 "package": package + ".ncnn",
                 "files": [s + ".ncnn." + ext for s in stems for ext in ("param", "bin")],
-                "url": "%s/%s.ncnn.dtmodel" % (args.release_base_url, package) if args.release_base_url else None,
+                "url": "%s/%s.ncnn.dtmodel" % (args.release_base_url, package),
                 "sha256": prep["zipSha256"],
                 "size": prep["zipSize"],
+                "default": e.get("default", False),
                 "weightsLicence": e.get("weightsLicence"),
                 "trainingDataLicence": e.get("trainingDataLicence"),
                 "osaid": e.get("osaid"),

@@ -16,7 +16,10 @@
       "weightsLicence": "GPL-3.0",
       "trainingDataLicence": "CC BY 4.0 / CC0 (per-image, Wikimedia Commons)",
       "osaid": "Open Source AI",
-      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/denoise-nind/README.md"
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/denoise-nind/README.md",
+      "default": true,
+      "fp16": false,
+      "fp16Storage": false
     },
     {
       "id": "rawdenoise-nind-bayer-ncnn",
@@ -34,7 +37,10 @@
       "weightsLicence": "GPL-3.0",
       "trainingDataLicence": "CC BY 4.0 / CC0 (per-image, Wikimedia Commons)",
       "osaid": "Open Source AI",
-      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/rawdenoise-nind/README.md"
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/rawdenoise-nind/README.md",
+      "default": true,
+      "fp16": false,
+      "fp16Storage": false
     },
     {
       "id": "rawdenoise-nind-linear-ncnn",
@@ -52,7 +58,10 @@
       "weightsLicence": "GPL-3.0",
       "trainingDataLicence": "CC BY 4.0 / CC0 (per-image, Wikimedia Commons)",
       "osaid": "Open Source AI",
-      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/rawdenoise-nind/README.md"
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/rawdenoise-nind/README.md",
+      "default": true,
+      "fp16": false,
+      "fp16Storage": false
     },
     {
       "id": "upscale-bsrgan-x4-ncnn",
@@ -70,7 +79,10 @@
       "weightsLicence": "Apache-2.0",
       "trainingDataLicence": "DIV2K: CC0; Flickr2K, WED, OST: no explicit open-source licenses",
       "osaid": "Open Source AI",
-      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/upscale-bsrgan/README.md"
+      "cardUrl": "https://github.com/darktable-org/darktable-ai/blob/release-5.6.0/models/upscale-bsrgan/README.md",
+      "default": false,
+      "fp16": false,
+      "fp16Storage": false
     }
   ]
 }

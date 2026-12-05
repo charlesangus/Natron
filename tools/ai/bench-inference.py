@@ -4,7 +4,9 @@
 usage: python3 -I bench-inference.py --converted <dir> [--out <dir>] [--models <id|package>,...]
                                      [--reps 3] [--tile-sizes 256,512] [--threads N]
                                      [--skip-vulkan] [--no-trim]
-                                     [--fragment ncnn-manifest-fragment.json] [--parity-rel-tol 1e-3]
+                                     [--fragment ncnn-manifest-fragment.json]
+                                     [--parity-max-tol 3e-2] [--parity-mean-tol 2e-3]
+       python3 -I bench-inference.py --refilter <bench-report.json> --fragment <fragment> [--out <dir>]
 
 --converted is the --out directory of convert-ncnn-models.py (its src/ holds the original .onnx
 files, its ncnn/ the converted ones). Needs, in the venv:
@@ -19,12 +21,14 @@ Engines, per model file and input size:
   ov           OpenVINO CPU with the default precision hint
   ov-f32       OpenVINO CPU with the f32 precision hint
 Each cell is the median of --reps timed runs after one warm-up run, in ms, with the error against
-ort's output: max abs, and max abs relative to the reference's largest magnitude. The warm-up run
-is the one checked. `ort-self` repeats ort and must differ by exactly 0. A Vulkan device that is
-software (llvmpipe) gets one run of the first case only, flagged `sw`, because its time says nothing about a GPU. Where
-an engine cannot run a model the cell says why in one word: `unavailable`, `not-converted` or
-`error`, and the report json has the message. A cell whose output holds NaN or infinity says
-`NaN(n)` with the count, and its errors are infinite.
+ort's output: max abs, max abs relative to the reference's largest magnitude, and mean abs relative
+to the 99th percentile of the reference's magnitude. The warm-up run is the one checked. `ort-self` repeats ort; a
+difference other than 0 is marked `nondet` in the markdown. A Vulkan device that is software
+(llvmpipe) gets one run of the first case only, flagged `sw`, because its time says nothing about a
+GPU. Where an engine cannot run a model the cell says why in one word: `unavailable`, `skipped`,
+`not-converted` or `error`, and the report json has the message. A cell whose output holds NaN or
+infinity says `NaN(n)` with the count, and its errors are infinite; so does a cell whose reference
+holds them (`refNaN(n)`).
 
 --threads defaults to the physical cores this process may run on, not the logical CPUs.
 
@@ -34,18 +38,26 @@ checked against OpenVINO f32 with the model reshaped to that size, since ORT ref
 graph does not declare. A converted net that cannot take the size shows `error` there.
 
 With --fragment (the manifest fragment convert-ncnn-models.py wrote) the bench also writes
-ncnn-manifest-fragment.parity-ok.json to --out: the fragment without the models whose best fp32 ncnn
-engine (ncnn-cpu or ncnn-vk32, by its worst max rel error over the ORT-checked cases) is above
---parity-rel-tol, or whose fp32 ncnn cells produced non-finite output. Non-finite fp16 output keeps the model and is
-noted as needing fp32. Reasons go to the report.
+ncnn-manifest-fragment.parity-ok.json to --out. ncnn is the GPU engine, so a model is kept only when
+ncnn-vk32 ran every case checked against ORT with finite output, max rel error at most
+--parity-max-tol and mean rel error at most --parity-mean-tol; a vk32 cell that is unavailable or
+skipped counts as not verified. ncnn-cpu is reported, not judged. Each kept entry gets `fp16` (ncnn's
+default fp16 storage and arithmetic, ncnn-vk16, passes the same test) and `fp16Storage` (ncnn-vk16s
+does), and `default` from the source manifest entry when the fragment lacks it. The defaults are the
+node tests' tolerances on normalised values (kReferenceMaxTolerance and kReferenceMeanTolerance in
+Tests/Native/NativeRawNeuralDenoise_Test.cpp). Reasons go to the report. --refilter applies the same
+filter to a saved bench-report.json, with no engine run; cells from a report written before the mean
+rel error was recorded are judged on max rel error alone, and the reason says so.
 
 Inputs are seeded (numpy default_rng, seed 770) in the range the node feeds the model: [0, 1] for
-the denoisers, upscalers and the SegNext encoder (which normalises inside), ImageNet-normalised
-noise for SAM encoders, [0, 255] for the optical-flow pair. Image-to-image models are also run on
-a real crop, Tests/fixtures/moonray-texture.png reflect-padded to the size; flow gets that crop
-and the same crop shifted by (4, 2) pixels. Decoders are fed the ORT encoder's outputs plus two
-prompt points. The big mask-object variants are trimmed (one rep, no vk32 or ov-f32) unless
---no-trim.
+the denoisers, upscalers and the SegNext encoder (which normalises inside), and for the RawNIND
+models, which RawNeuralDenoise and NeuralDenoise feed normalised photosites and scene-linear
+Rec.2020; ImageNet-normalised noise for SAM encoders, [0, 255] for the optical-flow pair.
+Image-to-image models are also run on a real crop, Tests/fixtures/moonray-texture.png
+reflect-padded to the size, decoded from sRGB to linear for the models that take linear values;
+the Bayer model gets that crop sampled into packed R, G, G, B planes. Flow gets the crop and the
+same crop shifted by (4, 2) pixels. Decoders are fed the ORT encoder's outputs plus two prompt
+points. The big mask-object variants are trimmed (one rep, no vk32 or ov-f32) unless --no-trim.
 """
 
 import argparse
@@ -65,7 +77,8 @@ CROP = REPO / "Tests" / "fixtures" / "moonray-texture.png"
 SEED = 770
 ENGINES = ["ort", "ncnn-cpu", "ncnn-vk16", "ncnn-vk16s", "ncnn-vk32", "ov", "ov-f32"]
 RESIZED_ENGINES = ["ov-f32", "ncnn-cpu", "ncnn-vk32"]
-FP32_NCNN = ("ncnn-cpu", "ncnn-vk32")
+GPU_FP32 = "ncnn-vk32"
+FP16_MODES = {"fp16": "ncnn-vk16", "fp16Storage": "ncnn-vk16s"}
 NCNN_MODES = {"ncnn-cpu": "cpu", "ncnn-vk16": "vk16", "ncnn-vk16s": "vk16s", "ncnn-vk32": "vk32"}
 FP16_FLAGS = ("use_fp16_packed", "use_fp16_storage", "use_fp16_arithmetic", "use_bf16_packed", "use_bf16_storage")
 # Every one of these but the tiny variant costs minutes per run on a 4-core CPU.
@@ -74,6 +87,11 @@ TRIMMED_ENGINES = ["ort", "ncnn-cpu", "ncnn-vk16", "ov"]
 IMAGENET_MEAN = np.array([123.675, 116.28, 103.53], np.float32)
 IMAGENET_STD = np.array([58.395, 57.12, 57.375], np.float32)
 ONNX_NP = {1: np.float32, 10: np.float16, 6: np.int32, 7: np.int64, 2: np.uint8, 3: np.int8}
+LINEAR_TASKS = {"denoise-linear", "denoise-raw-bayer"}
+BAYER_TASK = "denoise-raw-bayer"
+# Tests/Native/NativeRawNeuralDenoise_Test.cpp's kReferenceMaxTolerance and kReferenceMeanTolerance.
+NODE_MAX_TOL = 3e-2
+NODE_MEAN_TOL = 2e-3
 
 
 class Unavailable(Exception):
@@ -99,15 +117,39 @@ def graph_io(path):
     return describe(model.graph.input), describe(model.graph.output)
 
 
-def real_crop(height, width):
+def real_crop(height, width, linear=False):
     """The fixture as float [0, 1] CHW, reflect-padded up to the size, as the tiler pads."""
     from PIL import Image
 
     img = np.asarray(Image.open(CROP).convert("RGB"), np.float32) / 255.0
+    if linear:
+        img = np.where(img <= 0.04045, img / 12.92, ((img + 0.055) / 1.055) ** 2.4).astype(np.float32)
     h, w = img.shape[:2]
     img = img[: min(h, height), : min(w, width)]
     img = np.pad(img, ((0, height - img.shape[0]), (0, width - img.shape[1]), (0, 0)), mode="reflect")
     return np.ascontiguousarray(img.transpose(2, 0, 1))
+
+
+def bayer_crop(height, width):
+    """The linear crop at twice the size sampled as an RGGB mosaic, packed into R, G, G, B planes."""
+    rgb = real_crop(2 * height, 2 * width, linear=True)
+    return np.stack([rgb[0, 0::2, 0::2], rgb[1, 0::2, 1::2], rgb[1, 1::2, 0::2], rgb[2, 1::2, 1::2]])
+
+
+def feed_dims(dims, size=None):
+    """A concrete shape: batch 1, a dynamic 4D channel axis 3 as the converter traces it, the
+    spatial axes the size, any other dynamic axis 1."""
+    out = []
+    for i, d in enumerate(dims):
+        if d:
+            out.append(d)
+        elif len(dims) == 4 and i == 1:
+            out.append(3)
+        elif len(dims) == 4 and i >= 2 and size is not None:
+            out.append(size[i - 2])
+        else:
+            out.append(1)
+    return out
 
 
 def classify(inputs):
@@ -174,9 +216,7 @@ def make_cases(package, stem, inputs, task, tiles, encoder_outputs):
     for size in sizes:
         feeds = {}
         for inp in inputs:
-            dims = [d if d else 1 for d in inp["dims"]]
-            if len(dims) == 4 and size is not None and inp["dims"][2] is None:
-                dims[2], dims[3] = size
+            dims = feed_dims(inp["dims"], size)
             if inp["name"] == "iterations":
                 feeds["iterations"] = np.array([4.0], np.float32)  # OpticalFlowSpec's default
                 continue
@@ -201,8 +241,11 @@ def make_cases(package, stem, inputs, task, tiles, encoder_outputs):
                 elif is_sam_encoder:
                     real[n] = ((crop * 255.0 - IMAGENET_MEAN[:, None, None]) / IMAGENET_STD[:, None, None])[None].astype(np.float32)
                 else:
-                    real[n] = crop[None].astype(inp["dtype"])
+                    real[n] = (real_crop(*size, linear=True) if task in LINEAR_TASKS else crop)[None].astype(inp["dtype"])
             cases.append(Case("real crop %dx%d" % size, real, size))
+        elif task == BAYER_TASK and size is not None and len(inputs) == 1 and inputs[0]["dims"][1] == 4 and CROP.is_file():
+            real = {inputs[0]["name"]: bayer_crop(*size)[None].astype(inputs[0]["dtype"])}
+            cases.append(Case("real crop mosaic %dx%d" % size, real, size))
 
     first = inputs[0]["dims"] if inputs else []
     fixed_spatial = len(first) == 4 and first[2] is not None and first[3] is not None
@@ -213,7 +256,7 @@ def make_cases(package, stem, inputs, task, tiles, encoder_outputs):
             lo, hi = (0.0, 255.0) if kind == "flow" else (0.0, 1.0)
             feeds = {}
             for inp in inputs:
-                dims = [1, inp["dims"][1] or 3, size[0], size[1]]
+                dims = feed_dims([1, inp["dims"][1], None, None], size)
                 feeds[inp["name"]] = alt_rng.uniform(lo, hi, dims).astype(inp["dtype"])
             label = "seeded %dx%d resized (fixed %dx%d)" % (size + (first[2], first[3]))
             cases.append(Case(label, feeds, size, resized=True))
@@ -330,8 +373,10 @@ def ov_runner(onnx_path, inputs, outputs, case, f32, threads):
 
 
 def compare(ref, got):
-    worst_abs = worst_rel = mean_abs = 0.0
-    non_finite = 0
+    if len(ref) != len(got):
+        return {"outputCountMismatch": [len(ref), len(got)]}
+    worst_abs = worst_rel = mean_abs = mean_rel = 0.0
+    non_finite = ref_non_finite = 0
     for r, g in zip(ref, got):
         r = np.asarray(r, np.float64)
         g = np.asarray(g, np.float64)
@@ -340,17 +385,23 @@ def compare(ref, got):
         # max() over a NaN difference is NaN, and Python's max(0.0, nan) is 0.0: a broken output
         # would read as perfect parity, so non-finite values are counted and the errors made infinite.
         bad = int(np.count_nonzero(~np.isfinite(g)))
-        if bad:
+        ref_bad = int(np.count_nonzero(~np.isfinite(r)))
+        if bad or ref_bad:
             non_finite += bad
+            ref_non_finite += ref_bad
             continue
         d = np.abs(r.reshape(-1) - g.reshape(-1))
-        scale = max(float(np.abs(r).max()), 1e-12)
+        magnitude = np.abs(r)
         worst_abs = max(worst_abs, float(d.max()))
-        worst_rel = max(worst_rel, float(d.max()) / scale)
+        worst_rel = max(worst_rel, float(d.max()) / max(float(magnitude.max()), 1e-12))
         mean_abs = max(mean_abs, float(d.mean()))
-    if non_finite:
-        return {"maxAbs": float("inf"), "maxRel": float("inf"), "meanAbs": float("inf"), "nonFinite": non_finite}
-    return {"maxAbs": worst_abs, "maxRel": worst_rel, "meanAbs": mean_abs, "nonFinite": 0}
+        # Against the 99th percentile, so a few huge reference values cannot hide errors elsewhere.
+        mean_rel = max(mean_rel, float(d.mean()) / max(float(np.percentile(magnitude, 99)), 1e-12))
+    if non_finite or ref_non_finite:
+        inf = float("inf")
+        return {"maxAbs": inf, "maxRel": inf, "meanAbs": inf, "meanRel": inf, "nonFinite": non_finite,
+                "refNonFinite": ref_non_finite}
+    return {"maxAbs": worst_abs, "maxRel": worst_rel, "meanAbs": mean_abs, "meanRel": mean_rel, "nonFinite": 0}
 
 
 def time_runner(runner, reps, budget, single):
@@ -396,7 +447,7 @@ def run_engine(engine, args, vk, paths, inputs, outputs, case, ref, trimmed, fir
         if ref is not None:
             result.update(compare(ref, first))
         return result, first
-    except Unavailable as exc:
+    except Unavailable:
         return {"status": "not-converted"}, None
     except Exception as exc:
         return {"status": "error", "detail": "%s: %s" % (type(exc).__name__, str(exc)[:300])}, None
@@ -442,21 +493,38 @@ def fmt_cell(r):
     cell = "%.0f ms" % r["msMedian"]
     if r.get("software"):
         cell += " sw"
-    if r.get("nonFinite"):
-        cell += " NaN(%d)" % r["nonFinite"]
+    if r.get("nonFinite") or r.get("refNonFinite"):
+        if r.get("nonFinite"):
+            cell += " NaN(%d)" % r["nonFinite"]
+        if r.get("refNonFinite"):
+            cell += " refNaN(%d)" % r["refNonFinite"]
     elif "maxAbs" in r:
-        cell += " (%.1e / %.1e)" % (r["maxAbs"], r["maxRel"])
+        cell += " (%.1e / %.1e" % (r["maxAbs"], r["maxRel"])
+        cell += (" / %.1e)" % r["meanRel"]) if "meanRel" in r else ")"
     elif "shapeMismatch" in r:
         cell += " (shape %s vs %s)" % tuple(r["shapeMismatch"])
+    elif "outputCountMismatch" in r:
+        cell += " (%d outputs vs %d)" % tuple(r["outputCountMismatch"])
     return cell
+
+
+def fmt_self(r):
+    if r is None:
+        return "-"
+    if r.get("status") != "ok":
+        return r.get("status", "-")
+    if "maxAbs" not in r:
+        return "no comparison"
+    return "%g" % r["maxAbs"] + (" nondet" if r["maxAbs"] != 0 else "")
 
 
 def markdown(report):
     lines = ["Host: %s, %d threads (%d physical cores, %d logical CPUs available), Vulkan: %s" % (
                  report["host"], report["threads"], report["physicalCores"], report["logicalCpus"],
                  report["vulkan"].get("device", report["vulkan"].get("why", "unavailable"))),
-             "", "Cells: median ms, then (max abs error / max abs error relative to the reference's largest value) against ORT CPU;"
-             " `resized` rows are checked against ov-f32 instead. NaN(n): n non-finite output values.", "",
+             "", "Cells: median ms, then (max abs error / max abs error relative to the reference's largest value"
+             " / mean abs error relative to the reference's 99th-percentile magnitude) against ORT CPU; `resized` rows are checked"
+             " against ov-f32 instead. NaN(n): n non-finite output values; refNaN(n): n in the reference.", "",
              "| model | file | input | " + " | ".join(ENGINES) + " | ort-self |", "|" + "---|" * (4 + len(ENGINES))]
     for mid, files in report["models"].items():
         for fname, cases in files.items():
@@ -464,10 +532,9 @@ def markdown(report):
                 if "error" in res:
                     lines.append("| %s | %s | %s | %s |" % (mid, fname, label, res["error"]))
                     continue
-                self_err = res["engines"].get("ort-self", {}).get("maxAbs")
                 lines.append("| %s | %s | %s | %s | %s |" % (
                     mid, fname, label, " | ".join(fmt_cell(res["engines"].get(e)) for e in ENGINES),
-                    "-" if self_err is None else ("%g" % self_err)))
+                    fmt_self(res["engines"].get("ort-self"))))
     return "\n".join(lines) + "\n"
 
 
@@ -491,60 +558,109 @@ def physical_cores():
     return len(cores) or len(allowed) or 1
 
 
-def parity_verdict(files, tol):
-    """(passes, reason) for one model's bench results, from the cases checked against ORT."""
-    worst = {e: 0.0 for e in FP32_NCNN}
+def cell_failure(r, max_tol, mean_tol):
+    """Why one engine's result on one ORT-checked case fails the parity test, or None."""
+    if r is None:
+        return "not run"
+    if r.get("status") != "ok":
+        return r.get("status", "not run")
+    if r.get("nonFinite"):
+        return "%d non-finite output values" % r["nonFinite"]
+    if r.get("refNonFinite"):
+        return "%d non-finite reference values" % r["refNonFinite"]
+    if "maxRel" not in r:
+        return "no comparable output (%s)" % ", ".join(k for k in ("shapeMismatch", "outputCountMismatch") if k in r)
+    if r["maxRel"] > max_tol:
+        return "max rel error %.2e > %g" % (r["maxRel"], max_tol)
+    if r.get("meanRel", 0.0) > mean_tol:
+        return "mean rel error %.2e > %g" % (r["meanRel"], mean_tol)
+    return None
+
+
+def parity_verdict(files, max_tol, mean_tol):
+    """The fragment fields for one model from its cases checked against ORT: kept (ncnn-vk32
+    passes), fp16, fp16Storage, and the reason."""
+    engines = [GPU_FP32, "ncnn-cpu"] + list(FP16_MODES.values())
+    failure = {e: None for e in engines}
+    worst = {e: [0.0, 0.0] for e in engines}
+    unmeasured_mean = set()
+    nondet = []
     counted = 0
-    fp16_bad = set()
     for fname, cases in files.items():
         for label, res in cases.items():
             if "error" in res:
-                return False, "%s: %s" % (fname, res["error"])
+                return {"kept": False, "why": "%s: %s" % (fname, res["error"]), "fp16": False, "fp16Storage": False}
             if res.get("reference", "ort") != "ort":
                 continue
-            for engine, r in res["engines"].items():
-                if not engine.startswith("ncnn") or not r.get("nonFinite"):
-                    continue
-                if engine not in FP32_NCNN:
-                    fp16_bad.add(engine)
-                else:
-                    return False, "%s %s %s: %d non-finite output values" % (fname, label, engine, r["nonFinite"])
             counted += 1
-            for engine in FP32_NCNN:
+            this_self = res["engines"].get("ort-self")
+            if this_self is None or this_self.get("status") != "ok" or this_self.get("maxAbs") != 0.0:
+                nondet.append("%s %s" % (fname, label))
+            for engine in engines:
                 r = res["engines"].get(engine)
-                if r is None or r.get("status") != "ok" or "maxRel" not in r:
-                    worst[engine] = float("inf")
+                why = cell_failure(r, max_tol, mean_tol)
+                if why is not None:
+                    failure[engine] = failure[engine] or "%s %s: %s" % (fname, label, why)
+                    continue
+                worst[engine][0] = max(worst[engine][0], r["maxRel"])
+                if "meanRel" in r:
+                    worst[engine][1] = max(worst[engine][1], r["meanRel"])
                 else:
-                    worst[engine] = max(worst[engine], r["maxRel"])
+                    unmeasured_mean.add(engine)
     if not counted:
-        return False, "no case checked against ORT"
-    best = min(FP32_NCNN, key=lambda e: worst[e])
-    if worst[best] > tol:
-        return False, "best fp32 ncnn engine %s has max rel error %.2e > %g" % (best, worst[best], tol)
-    why = "%s max rel error %.2e" % (best, worst[best])
-    if fp16_bad:
-        why += "; fp16 non-finite (%s): needs fp32" % ", ".join(sorted(fp16_bad))
-    return True, why
+        return {"kept": False, "why": "no case checked against ORT", "fp16": False, "fp16Storage": False}
+
+    def summary(engine):
+        if failure[engine]:
+            return "%s fails (%s)" % (engine, failure[engine])
+        mean = "mean rel not in the report" if engine in unmeasured_mean else "mean rel %.2e" % worst[engine][1]
+        return "%s max rel %.2e, %s" % (engine, worst[engine][0], mean)
+
+    kept = failure[GPU_FP32] is None
+    parts = [summary(GPU_FP32), "reported only: " + summary("ncnn-cpu")]
+    verdict = {"kept": kept}
+    for field, engine in FP16_MODES.items():
+        verdict[field] = kept and failure[engine] is None
+        parts.append("%s %s: %s" % (field, "yes" if verdict[field] else "no", summary(engine)))
+    if nondet:
+        parts.append("ORT's repeat run differs or did not run on " + ", ".join(nondet))
+    verdict["why"] = "; ".join(parts)
+    return verdict
 
 
-def filter_fragment(fragment_path, report, tol, out_path):
+def filter_fragment(fragment_path, report, max_tol, mean_tol, out_path, manifest_path):
     fragment = json.loads(fragment_path.read_text())
+    defaults = {e["id"]: e.get("default", False) for e in json.loads(manifest_path.read_text())["models"]}
     kept = []
     verdicts = {}
     for entry in fragment["models"]:
         files = report["models"].get(entry["sourceId"])
-        ok, why = (False, "not benched") if files is None else parity_verdict(files, tol)
-        verdicts[entry["id"]] = {"kept": ok, "why": why}
-        if ok:
-            kept.append(entry)
+        if files is None:
+            verdict = {"kept": False, "why": "not benched", "fp16": False, "fp16Storage": False}
+        else:
+            verdict = parity_verdict(files, max_tol, mean_tol)
+        verdicts[entry["id"]] = verdict
+        if verdict["kept"]:
+            out = dict(entry)
+            out.setdefault("default", defaults.get(entry["sourceId"], False))
+            out["fp16"] = verdict["fp16"]
+            out["fp16Storage"] = verdict["fp16Storage"]
+            kept.append(out)
     out_path.write_text(json.dumps({"models": kept}, indent=2) + "\n")
     return verdicts
 
 
+def print_verdicts(verdicts, kept_path):
+    for mid, v in verdicts.items():
+        print("%s %s: %s" % ("keep" if v["kept"] else "drop", mid, v["why"]), flush=True)
+    print("parity-filtered fragment: %s" % kept_path, flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--converted", required=True, type=Path)
-    ap.add_argument("--out", type=Path, help="where bench-report.json and .md go; default --converted")
+    ap.add_argument("--converted", type=Path, help="convert-ncnn-models.py's --out; needed unless --refilter")
+    ap.add_argument("--out", type=Path, help="where bench-report.json and .md go; default --converted, or with --refilter the report's directory")
+    ap.add_argument("--refilter", type=Path, metavar="BENCH_REPORT", help="run only the --fragment filter on this saved bench-report.json")
     ap.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     ap.add_argument("--models", default="", help="comma list of manifest ids or package names; default all")
     ap.add_argument("--reps", type=int, default=3)
@@ -555,10 +671,26 @@ def main():
     ap.add_argument("--skip-vulkan", action="store_true")
     ap.add_argument("--no-trim", action="store_true")
     ap.add_argument("--fragment", type=Path, help="convert-ncnn-models.py's manifest fragment; writes ncnn-manifest-fragment.parity-ok.json to --out")
-    ap.add_argument("--parity-rel-tol", type=float, default=1e-3, help="largest max rel error a kept model's best fp32 ncnn engine may have")
+    ap.add_argument("--parity-max-tol", type=float, default=NODE_MAX_TOL,
+                    help="largest max rel error ncnn-vk32 (and, for the fp16 fields, vk16/vk16s) may have; default the node tests' max tolerance")
+    ap.add_argument("--parity-mean-tol", type=float, default=NODE_MEAN_TOL,
+                    help="largest mean rel error, as --parity-max-tol; default the node tests' mean tolerance")
     args = ap.parse_args()
     if args.fragment and not args.fragment.is_file():
         sys.exit("no fragment at %s" % args.fragment)
+
+    if args.refilter:
+        if not args.fragment:
+            sys.exit("--refilter needs --fragment")
+        report = json.loads(args.refilter.read_text())
+        out_dir = args.out or args.refilter.parent
+        out_dir.mkdir(parents=True, exist_ok=True)
+        kept_path = out_dir / "ncnn-manifest-fragment.parity-ok.json"
+        verdicts = filter_fragment(args.fragment, report, args.parity_max_tol, args.parity_mean_tol, kept_path, args.manifest)
+        print_verdicts(verdicts, kept_path)
+        return
+    if not args.converted:
+        sys.exit("--converted is needed unless --refilter")
 
     tiles = [int(t) for t in args.tile_sizes.split(",")]
     manifest = json.loads(args.manifest.read_text())
@@ -626,21 +758,18 @@ def main():
                     res[engine] = r
                     if engine == "ort" and first is not None:
                         ref = first
-                        # A second ORT run on the same feeds must match bit for bit.
-                        again = run_isolated(args.engine_timeout, "ort", args, vk, paths, inputs, outputs, case, ref, True)
-                        if again[0]["status"] == "ok":
-                            res["ort-self"] = {"status": "ok", "maxAbs": again[0]["maxAbs"]}
+                        # Any difference here bounds how closely another engine can be expected to match.
+                        res["ort-self"] = run_isolated(args.engine_timeout, "ort", args, vk, paths, inputs, outputs, case, ref, True)[0]
                     print("   %-18s %-10s %s" % (case.label, engine, fmt_cell(r)), flush=True)
                 cases_out[case.label] = {"engines": res}
 
     report["seconds"] = round(time.time() - t_start, 1)
     if args.fragment:
         kept_path = out_dir / "ncnn-manifest-fragment.parity-ok.json"
-        report["parityFilter"] = {"fragment": str(args.fragment), "relTol": args.parity_rel_tol,
-                                  "models": filter_fragment(args.fragment, report, args.parity_rel_tol, kept_path)}
-        for mid, v in report["parityFilter"]["models"].items():
-            print("%s %s: %s" % ("keep" if v["kept"] else "drop", mid, v["why"]), flush=True)
-        print("parity-filtered fragment: %s" % kept_path, flush=True)
+        verdicts = filter_fragment(args.fragment, report, args.parity_max_tol, args.parity_mean_tol, kept_path, args.manifest)
+        report["parityFilter"] = {"fragment": str(args.fragment), "maxTol": args.parity_max_tol,
+                                  "meanTol": args.parity_mean_tol, "models": verdicts}
+        print_verdicts(verdicts, kept_path)
     (out_dir / "bench-report.json").write_text(json.dumps(report, indent=2) + "\n")
     md = markdown(report)
     (out_dir / "bench-report.md").write_text(md)

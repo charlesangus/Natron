@@ -41,7 +41,6 @@ import hashlib
 import io
 import json
 import os
-import stat
 import sys
 import zipfile
 
@@ -318,7 +317,7 @@ def member(name):
     info = zipfile.ZipInfo(PACKAGE + "/" + name, date_time=(1980, 1, 1, 0, 0, 0))
     info.compress_type = zipfile.ZIP_DEFLATED
     info.create_system = 3
-    info.external_attr = (stat.S_IFREG | 0o644) << 16
+    info.external_attr = 0o644 << 16
     return info
 
 

@@ -195,7 +195,7 @@ future core work has solid ground to build on.
 | M235 | USDCamera From File | done | M226 | bosley-native-nodes | E9 | | | [M235-usdcamera-from-file.md](PLAN/MILESTONES/M235-usdcamera-from-file.md) |
 | M236 | Shared Materials And Assignment | done | M226 | bosley-native-nodes | E9 | | | [M236-shared-materials-and-assignment.md](PLAN/MILESTONES/M236-shared-materials-and-assignment.md) |
 | M237 | CI Flake Fixes | done | - | bosley-native-nodes | E2 | | | [M237-ci-flake-fixes.md](PLAN/MILESTONES/M237-ci-flake-fixes.md) |
-| M238 | EdgePush And Edge Fill Kit | done | M123 | | E3 | F39 | response | [M238-edgeextend-options.md](PLAN/MILESTONES/M238-edgeextend-options.md) |
+| M238 | EdgePush And Edge Fill Kit | done | M123 | | E3 | F39 | | [M238-edgeextend-options.md](PLAN/MILESTONES/M238-edgeextend-options.md) |
 | M239 | Weight-Based GPU Placement | done | - | gpu | E5 | | | [M239-weight-based-gpu-placement.md](PLAN/MILESTONES/M239-weight-based-gpu-placement.md) |
 | M240 | Float Trap And Denormal Audit | done | - | gpu | E14 | | | [M240-float-trap-and-denormal-audit.md](PLAN/MILESTONES/M240-float-trap-and-denormal-audit.md) |
 | M241 | Up Axis And Units Policy | done | M226 |  | E9 | | | [M241-up-axis-policy.md](PLAN/MILESTONES/M241-up-axis-policy.md) |
@@ -693,7 +693,7 @@ future core work has solid ground to build on.
 | M612 | USDGeoModify Node | done | M609, M610, M611, M159 | natron-executor-4 | E9 | F42 | | [M612-usdgeomodify-node.md](PLAN/MILESTONES/M612-usdgeomodify-node.md) |
 | M613 | Geometry Node Handles Rollout | todo | M604 |  | E28 |  | | [M613-geometry-node-handles-rollout.md](PLAN/MILESTONES/M613-geometry-node-handles-rollout.md) |
 | M628 | Texture Budget For Small Devices | todo | - |  | E9 |  | | [M628-texture-budget-for-small-devices.md](PLAN/MILESTONES/M628-texture-budget-for-small-devices.md) |
-| M629 | Stable USDRead Placeholder Digest | cancelled | - | bosley-executor-2 | E9 |  | | [M629-stable-usdread-placeholder-digest.md](PLAN/MILESTONES/M629-stable-usdread-placeholder-digest.md) |
+| M629 | ~~Stable USDRead Placeholder Digest~~ | cancelled | - | bosley-executor-2 | E9 |  | | [M629-stable-usdread-placeholder-digest.md](PLAN/MILESTONES/M629-stable-usdread-placeholder-digest.md) |
 | M630 | Headlight Toggle Relighting | todo | - |  | E9 |  | | [M630-headlight-toggle-relighting.md](PLAN/MILESTONES/M630-headlight-toggle-relighting.md) |
 | M631 | Main GUI Check Failures | todo | - |  | E2 |  | | [M631-main-gui-check-failures.md](PLAN/MILESTONES/M631-main-gui-check-failures.md) |
 | M632 | Linear Input Data Refresh | todo | M299 |  | E6 |  | | [M632-linear-input-data-refresh.md](PLAN/MILESTONES/M632-linear-input-data-refresh.md) |
@@ -736,7 +736,7 @@ future core work has solid ground to build on.
 | M651 | MoonRay Live Volume Refresh | done | M648 | | E9 | F1 | | [M651-moonray-live-volume-refresh.md](PLAN/MILESTONES/M651-moonray-live-volume-refresh.md) |
 | M652 | Cycles Shutter Dirtying Without Emulation | done | M648 | | E9 | F1 | | [M652-cycles-shutter-dirtying-without-emulation.md](PLAN/MILESTONES/M652-cycles-shutter-dirtying-without-emulation.md) |
 | M653 | Pipe Label Placement | todo | M521 |  | E10 |  | | [M653-pipe-label-placement.md](PLAN/MILESTONES/M653-pipe-label-placement.md) |
-| M654 | Centred Node Icons | done | - | | E10 | F44 | response | [M654-centred-node-icons.md](PLAN/MILESTONES/M654-centred-node-icons.md) |
+| M654 | Centred Node Icons | done | - | | E10 | F44 | | [M654-centred-node-icons.md](PLAN/MILESTONES/M654-centred-node-icons.md) |
 | M655 | Geometry Submenus And Node Icons | todo | M520 |  | E10 | F44 | | [M655-geometry-submenus-and-node-icons.md](PLAN/MILESTONES/M655-geometry-submenus-and-node-icons.md) |
 | M656 | Toolbar Context Modes | todo | M655 |  | E10 | F44 | | [M656-toolbar-context-modes.md](PLAN/MILESTONES/M656-toolbar-context-modes.md) |
 | M657 | Node Graph Creation Flow | done | - | | E10 | F44 | | [M657-node-graph-creation-flow.md](PLAN/MILESTONES/M657-node-graph-creation-flow.md) |
@@ -766,7 +766,7 @@ future core work has solid ground to build on.
 | M726 | Polymorphic FrameHold And TimeOffset | done | M416 | bosley-executor-2 | E9 | F21 | | [M726-polymorphic-frame-hold-and-time-offset.md](PLAN/MILESTONES/M726-polymorphic-frame-hold-and-time-offset.md) |
 | M727 | Geometry Node Panel Layout | done | M726 | bosley-executor-2 | E9 | F21 | | [M727-geometry-node-panel-layout.md](PLAN/MILESTONES/M727-geometry-node-panel-layout.md) |
 | M730 | Hide Bezier Mode | done | M420 | bosley-executor-2 | E9 | F21 | | [M730-hide-bezier-mode.md](PLAN/MILESTONES/M730-hide-bezier-mode.md) |
-| M731 | Bezier Curve Tool | todo | M730, F21, F40 | | E9 | | | [M731-bezier-curve-tool.md](PLAN/MILESTONES/M731-bezier-curve-tool.md) |
+| M731 | Bezier Curve Tool | todo | M730, M602, M603, M604, M605, M606, M607, M608 | | E9 | | | [M731-bezier-curve-tool.md](PLAN/MILESTONES/M731-bezier-curve-tool.md) |
 | M746 | Renderer Selection Test Race | done | M724 | bosley-executor-2 | E9 | | | [M746-renderer-selection-test-race.md](PLAN/MILESTONES/M746-renderer-selection-test-race.md) |
 | M747 | Provisional AOV Layer Test Race | done | M285 | bosley-executor-2 | E9 | | | [M747-provisional-aov-layer-test-race.md](PLAN/MILESTONES/M747-provisional-aov-layer-test-race.md) |
 | M681 | Photo Metadata Via Exiv2 | done | - | natron-executor-7 | E29 | F45 | | [M681-photo-metadata-via-exiv2.md](PLAN/MILESTONES/M681-photo-metadata-via-exiv2.md) |
@@ -890,7 +890,7 @@ future core work has solid ground to build on.
 | F24 | Deep Rendering | open | natron-executor-5 |  | feature/f24-deep-rendering | Render true deep images in process from Nucleon Utility, Cycles and MoonRay through one host-side deep render buffer, with DeepCompact. |
 | F25 | Overlay Flow | open | natron-executor-5 |  | feature/f25-overlay-flow | Overlays deform through every warp and onto projected geometry, with CardProject25D's 2.5D projection carrying them through. |
 | F26 | MaterialX Rendering | open | natron-executor-7 |  | feature/f26-materialx-rendering | Render MaterialX materials in Cycles and MoonRay through native translation, with .mtlx input and a USDOpenPBR lookdev node. |
-| F27 | USD Layer Authoring | done | - |  | feature/f27-usd-layer-authoring | Control which USD layers an export writes: layer breaks for delta-only files, named and nested layer files from one USDWrite, and a live preview of what will be written. |
+| F27 | USD Layer Authoring | landed | - |  | feature/f27-usd-layer-authoring | Control which USD layers an export writes: layer breaks for delta-only files, named and nested layer files from one USDWrite, and a live preview of what will be written. |
 | F28 | Colour Warp | landed | |  | feature/f28-colour-warp | A ColorWarp node: pick colours in the viewer and push them through colour space like warp pins, with a 3D colour-space view. |
 | F29 | UI Polish Batch | landed |  |  | feature/f29-ui-polish-batch | Ship five small UI fixes — snapped viewer zoom, node error and warning display, Roto insert-point drag, keyframe markers for visible pages and the file dialog toolbar — on one build and one merge. |
 | F30 | Lens Optics Base | landed | | | feature/f30-lens-optics-base | One optics base for traced bokeh and lens flares: a shared lens library, the bundled lens database and browser, and a shared aperture model. |

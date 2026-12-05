@@ -81,9 +81,11 @@ const char kEdgeMaskLayerID[] = "edge";
 
 #ifdef NATRON_HAVE_GPU
 // One band of eight rows of the format extent, 74 pixels wide, under Lanczos4's 8 x 8 taps: the
-// resampling of the 56 rows then spans seven command buffers.
+// resampling of the 56 rows then spans seven command buffers, after one each for the seeds and the
+// two seam blurs, which each charge more than this.
 constexpr std::uint64_t kSmallBatchWork = 8ull * 74ull * 64ull;
-constexpr int kBatchesBeforeAbort = 2;
+constexpr std::uint64_t kWholeSampleWork = 56ull * 74ull * 64ull;
+constexpr int kBatchesBeforeAbort = 5;
 constexpr double kAbortBoundMs = 2000.;
 #endif
 
@@ -422,6 +424,28 @@ TEST_F(NativeEdgeSmearGpuTest, TileMatchesTheWholeFrame)
     EXPECT_EQ(0u, diff.mismatches) << "first at float " << diff.firstMismatchIndex << ", worst " << diff.worstAbsolute;
 }
 
+// Windows inside the extent, against its edges and corners, one pixel wide or tall among them,
+// match the CPU under filters of one, four and eight taps: only the window's pixels are resampled,
+// from coordinates and a clean plate that cover the whole extent.
+TEST_F(NativeEdgeSmearGpuTest, SubWindowMatchesTheCpu)
+{
+    NodePtr source = makeSource(kSourceX, kSourceY, true);
+    NodePtr node = makeNode(source, NodePtr());
+    ASSERT_TRUE(bool(node));
+    ASSERT_TRUE(setKnobValue(node, kEdgeFillParamFillExtent, std::string(kEdgeFillExtentSourceRoDAndFormat)));
+    ASSERT_TRUE(setKnobValues(node, kEdgeFillParamSoftness, { 0.2 }));
+
+    const std::vector<RectI> windows = { RectI(3, 5, 41, 30), RectI(0, 0, 9, kFormatExtent.y2), RectI(60, 40, kFormatExtent.x2, kFormatExtent.y2),
+                                         RectI(0, 20, kFormatExtent.x2, 21), RectI(37, 0, 38, kFormatExtent.y2), RectI(kSourceX, kSourceY, kSourceX + 13, kSourceY + 11) };
+    for (const char* filter : { "impulse", "cubic", "lanczos4" }) {
+        ASSERT_TRUE(setKnobValue(node, kResamplerParamFilterType, std::string(filter)));
+        for (const RectI& window : windows) {
+            const std::string name = std::string(filter) + ", window " + std::to_string(window.x1) + ',' + std::to_string(window.y1) + ' ' + std::to_string(window.x2) + ',' + std::to_string(window.y2);
+            (void)expectParity({ source, node }, node, window, name);
+        }
+    }
+}
+
 // With an edge mask layer, a consumer that asks for colour only still gets it from the GPU: the
 // node as the frame's root would be asked for the mask plane too, which only the CPU renders, and
 // the engine places a node's planes together.
@@ -477,6 +501,6 @@ TEST_F(NativeEdgeSmearGpuTest, BandedSampleStopsAtTheAbort)
     EXPECT_EQ(0, result.batchesAfterAbort) << "work ran after the abort";
     EXPECT_LT(result.abortToEndMs, kAbortBoundMs);
     EXPECT_GT(result.largestBatchWork, 0u) << "the smear charged no work";
-    EXPECT_LT(result.largestBatchWork, 2 * kSmallBatchWork) << "a command buffer held the whole resampling";
+    EXPECT_LT(result.largestBatchWork, kWholeSampleWork) << "a command buffer held the whole resampling";
 }
 #endif // NATRON_HAVE_GPU

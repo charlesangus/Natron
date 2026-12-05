@@ -2,7 +2,9 @@
 
 Fills the area a matte leaves clear with pixels moved out from the nearest solid edge. Where a
 colour fill averages the edge's colours, the smear copies the edge pixels themselves, so the grain
-and texture of the plate carry into the filled area. The output alpha is always the input's.
+and texture of the plate carry into the filled area. The grain is kept most closely next to the
+matte and less further out, where the positions spread; how much depends on the Filter. The output
+alpha is always the input's.
 
 Search tags: extend, edge extend, smear, push-pull.
 
@@ -45,9 +47,10 @@ Search tags: extend, edge extend, smear, push-pull.
   grow it. Fractional values blend between whole pixels, and the size follows the render scale. The
   erosion stops at the edge of the fill extent.
 - **Filter** (default Cubic): the filter the clean plate is resampled with. Cubic is exact at a
-  pixel's centre, so the smear next to the matte copies the edge pixels; Impulse reads whole pixels
-  everywhere and keeps the most grain; the sharper filters keep more detail where the positions
-  spread and the softer ones blur it.
+  pixel's centre, so the smear next to the matte copies the edge pixels, and softens the grain
+  further out. Impulse reads whole pixels everywhere, so it keeps the grain exactly, but the smear
+  can step where neighbouring positions jump between pixels. The sharper filters keep more detail
+  where the positions spread and the softer ones blur it.
 - **Clamp** (default off): keeps the filters that can overshoot within the values of the pixels they
   read, shown for those filters only.
 - **Lobes** (default 4): the lobes of the Sinc filter, shown for that filter only.
@@ -78,13 +81,13 @@ Mask and mix are the host's stages.
 - **Channels**: the node needs the red, green, blue and alpha channels. With fewer processed it
   passes the input through.
 - **Tiles**: the smear reads the whole fill extent, so a tiled render matches a whole-frame render.
-  Nothing is clamped.
+  A tile's positions are never cut to the tile; only the clamp to the fill extent applies.
 
 Tolerance:
 
 | Node (ID) | Class | Test constant | Notes |
 |---|---|---|---|
-| EdgeSmear (EdgeSmear) | resampling | `kTolerance` | GPU against CPU within 1e-4 for every filter; the resampling runs in bands of rows on the GPU; the edge mask plane renders on the CPU |
+| EdgeSmear (EdgeSmear) | resampling | `kTolerance` | GPU against CPU within 1e-4 for every filter; the GPU resamples only the output's part of the extent, in bands of rows; the edge mask plane renders on the CPU |
 
 The CPU properties are in `Tests/Native/NativeEdgeSmear_Test.cpp`; the weights it fills from, shared with
 the other fill nodes, are checked in `Tests/Native/NativeEdgeFillKit_Test.cpp`. The GPU parity is in `Tests/Native/NativeEdgeSmearGpu_Test.cpp`.

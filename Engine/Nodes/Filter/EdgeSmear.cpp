@@ -118,7 +118,7 @@ struct EdgeSmearGpuParams {
     uint32_t srcOffset = 0;
     uint32_t srcStride = 0;
     uint32_t srcChannels = 0;
-    uint32_t pad0 = 0;
+    uint32_t bandFirstCol = 0;
     uint32_t pad1 = 0;
     uint32_t pad2 = 0;
 };
@@ -158,7 +158,8 @@ dispatchEdgeSmear(gpu::GpuRecordContext& ctx,
 
 // Records renderOp()'s colour output into io.filtered over io.output: EdgeFillKit's weights over
 // the whole extent (io.domain, the scratch rect the whole-extent gather sizes), EdgePush's fill of
-// the coordinates and of the colour, the clean plate, its resampling and the composite. Three
+// the coordinates and of the colour and the clean plate, also over the whole extent, then the
+// resampling over the output's part of the extent and the composite. Three
 // buffers of EdgePushFill::kGpuBufferFloats floats a pixel take turns: the seeds, the coordinates
 // and the colour fill, then the clean plate and the smear. Without four processed channels, or
 // with no overlap of the extent, the source passes through as on the CPU.
@@ -312,25 +313,31 @@ recordEdgeSmearGpu(const PassGpuIO& io,
     }
     ctx.computeBarrier();
 
-    // A resample reads up to the filter's taps squared a pixel, so it runs as bands of whole
-    // workgroup rows, each sized to hold about batchWork() of those reads, which an abort can fall
-    // between. A pixel's sample reads only the coordinates and the clean plate, so banding does not
-    // change a result.
+    // Only the pixels of the output are resampled; the coordinates and the clean plate they read
+    // cover the whole extent. A resample reads up to the filter's taps squared a pixel, so it runs as
+    // bands of whole workgroup rows, each sized to hold about batchWork() of those reads, which an
+    // abort can fall between. A pixel's sample reads only the coordinates and the clean plate, so
+    // banding does not change a result.
+    const uint32_t sampleX = (uint32_t)(overlap.x1 - extent.x1);
+    const uint32_t sampleY = (uint32_t)(overlap.y1 - extent.y1);
+    const uint32_t sampleWidth = (uint32_t)overlap.width();
+    const uint32_t sampleHeight = (uint32_t)overlap.height();
     const uint64_t taps = tapsPerPixel(filter);
-    const uint64_t fitting = std::min<uint64_t>(ctx.batchWork() / std::max<uint64_t>((uint64_t)s.extWidth * taps, 1), s.extHeight);
+    const uint64_t fitting = std::min<uint64_t>(ctx.batchWork() / std::max<uint64_t>((uint64_t)sampleWidth * taps, 1), sampleHeight);
     const uint32_t bandRows = std::max((uint32_t)fitting / kSampleRowsPerWorkgroup, 1u) * kSampleRowsPerWorkgroup;
     sb.in = coords;
     sb.clean = seeds;
     sb.out = colours;
-    for (uint32_t first = 0; first < s.extHeight; first += bandRows) {
-        const uint32_t rows = std::min(bandRows, s.extHeight - first);
+    for (uint32_t first = 0; first < sampleHeight; first += bandRows) {
+        const uint32_t rows = std::min(bandRows, sampleHeight - first);
         EdgeSmearGpuParams band = s;
-        band.bandFirstRow = first;
-        if (!dispatchEdgeSmear(ctx, gpu::GpuKernelId::edgesmear_sample, sb, band, s.extWidth, rows)) {
+        band.bandFirstCol = sampleX;
+        band.bandFirstRow = sampleY + first;
+        if (!dispatchEdgeSmear(ctx, gpu::GpuKernelId::edgesmear_sample, sb, band, sampleWidth, rows)) {
             return eStatusFailed;
         }
         ctx.computeBarrier();
-        if (!ctx.chargeWork((uint64_t)s.extWidth * rows * taps)) {
+        if (!ctx.chargeWork((uint64_t)sampleWidth * rows * taps)) {
             return eStatusFailed;
         }
     }
@@ -385,7 +392,7 @@ EdgeSmearFill::compute(const EdgeFillParams& params,
     // The seed's colour and its coordinates within the extent, filled and blurred alike.
     std::vector<float> planes[kSmearChannels];
     const uint32_t w32 = (uint32_t)width;
-    if (!EdgePushFill::fillFromSeeds(seeds, width, height, kSmearChannels, [source, alpha, n, premultiplied, w32](uint32_t s, float* values) {
+    if (!EdgePushFill::fillFromSeeds<kSmearChannels>(seeds, width, height, [source, alpha, n, premultiplied, w32](uint32_t s, float* values) {
             for (int p = 0; p < kAlphaPlane; ++p) {
                 values[p] = straightColour(source[(std::size_t)p * n + s], alpha[s], premultiplied);
             }

@@ -28,6 +28,9 @@
 
 #include "Global/Macros.h"
 
+#include <array>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <list>
@@ -36,6 +39,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Nodes/Filter/EdgeFillKit.h"
+#include "Engine/Nodes/Filter/EdgePushMath.h"
 #include "Engine/Nodes/Image/StagedImageEffect.h"
 #include "Engine/Nodes/Image/WholeFrame.h"
 
@@ -96,22 +100,77 @@ float straightColour(float colour,
                      bool sourcePremultiplied);
 
 /**
- * @brief The fill of nChannels values from seeds (nearestSeeds()) over a width x height extent:
+ * @brief Blurs each of planes[0] to planes[nChannels - 1] along its rows and then its columns by a
+ * box whose half-width is spread times the pixel's distance, from distances, as fillFromSeeds()
+ * does. Returns false if cancel was set, planes unspecified.
+ **/
+bool spreadPlanes(int nChannels,
+                  const std::vector<float>& distances,
+                  int width,
+                  int height,
+                  float spread,
+                  std::vector<float>* planes,
+                  int nThreads,
+                  RenderCancellation& cancel) WARN_UNUSED_RETURN;
+
+/**
+ * @brief The fill of NChannels values from seeds (nearestSeeds()) over a width x height extent:
  * every pixel takes the values seedValues(seed, values) gives its seed, 0 with no seed, and each
- * of the planes, planes[0] to planes[nChannels - 1], is then blurred along its rows and then its
+ * of the planes, planes[0] to planes[NChannels - 1], is then blurred along its rows and then its
  * columns by a box whose half-width is spread times the pixel's distance to its seed. Each value is
  * computed by one thread in a fixed order, so the planes do not depend on nThreads, and each plane
  * is the same whatever the other channels. Returns false if cancel was set, planes unspecified.
  **/
+template <int NChannels, typename SeedValues>
 bool fillFromSeeds(const std::vector<uint32_t>& seeds,
                    int width,
                    int height,
-                   int nChannels,
-                   const std::function<void(uint32_t seed, float* values)>& seedValues,
+                   const SeedValues& seedValues,
                    float spread,
                    std::vector<float>* planes,
                    int nThreads,
                    RenderCancellation& cancel) WARN_UNUSED_RETURN;
+
+template <int NChannels, typename SeedValues>
+bool
+fillFromSeeds(const std::vector<uint32_t>& seeds,
+              int width,
+              int height,
+              const SeedValues& seedValues,
+              float spread,
+              std::vector<float>* planes,
+              int nThreads,
+              RenderCancellation& cancel)
+{
+    static_assert(NChannels > 0);
+    const std::size_t n = (std::size_t)width * height;
+
+    for (int p = 0; p < NChannels; ++p) {
+        planes[p].assign(n, 0.f);
+    }
+    std::vector<float> distances(n, 0.f);
+    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * NChannels, nThreads, cancel, [&](int y) {
+            std::array<float, NChannels> values;
+            const std::size_t end = (std::size_t)(y + 1) * width;
+            for (std::size_t i = (std::size_t)y * width; i < end; ++i) {
+                const uint32_t s = seeds[i];
+                if (s == EdgePushMath::kNoSeed) {
+                    continue;
+                }
+                const int64_t dx = (int64_t)(s % (uint32_t)width) - (int64_t)(i % (std::size_t)width);
+                const int64_t dy = (int64_t)(s / (uint32_t)width) - y;
+                distances[i] = std::sqrt((float)(dx * dx + dy * dy));
+                seedValues(s, values.data());
+                for (int p = 0; p < NChannels; ++p) {
+                    planes[p][i] = values[p];
+                }
+            }
+        })) {
+        return false;
+    }
+
+    return spreadPlanes(NChannels, distances, width, height, spread, planes, nThreads, cancel);
+} // fillFromSeeds
 
 /**
  * @brief The red, green, blue and alpha planes of src over extent, one after the other, each

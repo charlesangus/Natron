@@ -37,7 +37,8 @@ struct EdgeSmearParams
     uint srcOffset;
     uint srcStride;
     uint srcChannels;
-    uint pad0;
+    // sample: the first column of the band the dispatch covers.
+    uint bandFirstCol;
     uint pad1;
     uint pad2;
 };
@@ -194,14 +195,14 @@ ResampleSource cleanSource()
     return src;
 }
 
-// The smear over one band of rows: the clean plate where the pixel is solid, elsewhere the clean
+// The smear over one band of rows and columns: the clean plate where the pixel is solid, elsewhere the clean
 // plate resampled at the pixel's coordinates, clamped to the extent, as
 // Resampler::resampleRowFromCoords() samples a coordinate map.
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void edgesmear_sample(uint3 tid : SV_DispatchThreadID)
 {
-    const uint x = tid.x;
+    const uint x = tid.x + params.bandFirstCol;
     const uint y = tid.y + params.bandFirstRow;
     if (x >= params.extWidth || y >= params.extHeight)
         return;

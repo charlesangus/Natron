@@ -73,6 +73,11 @@ const uint32_t kFlagFill = 4;
 const int kMaxSide = 32767;
 static_assert(2LL * (kMaxSide - 1) * (kMaxSide - 1) + 2LL * (kMaxSide - 1) <= INT32_MAX, "kMaxSide overflows the device's 32-bit integers");
 
+// The work recordSeeds() and recordSpread() charge for each pixel of the extent, as the CPU's
+// nearestSeeds() and the seam blur of one plane charge their rows.
+const uint64_t kSeedWorkPerPixel = 23;
+const uint64_t kSpreadWorkPerPixel = 16;
+
 // Every kernel of Kernels/edgepush.slang binds these, in this order.
 struct Buffers {
     const gpu::GpuBuffer* source = nullptr;
@@ -95,7 +100,7 @@ bool dispatch(gpu::GpuRecordContext& ctx,
 /**
  * @brief Records the nearest seed of every pixel of the extent into seeds, from b.weights, through
  * scratch, each a buffer of EdgePushFill::kGpuBufferFloats floats a pixel, with a barrier after
- * each step.
+ * each step, and charges kSeedWorkPerPixel a pixel of the extent once done.
  **/
 bool recordSeeds(gpu::GpuRecordContext& ctx,
                  Buffers b,
@@ -106,7 +111,8 @@ bool recordSeeds(gpu::GpuRecordContext& ctx,
 /**
  * @brief Records the seam blur of values, three values and the distance to the seed a pixel as a
  * resolve writes them, along the rows and then the columns, through scratch; the result ends in
- * values, with a barrier after each step.
+ * values, with a barrier after each step, and charges kSpreadWorkPerPixel a pixel of the extent
+ * once done.
  **/
 bool recordSpread(gpu::GpuRecordContext& ctx,
                   Buffers b,

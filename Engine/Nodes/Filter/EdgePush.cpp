@@ -88,7 +88,6 @@ EdgePushFill::straightColour(float colour,
 namespace {
 
 using EdgePushFill::straightColour;
-using EdgePushMath::kNoSeed;
 
 // The seam blur's default spread, how fast the blend between two pushed colours widens with a
 // pixel's distance to its seed: a pixel at distance d averages over a box of half-width
@@ -227,41 +226,15 @@ spreadPlane(std::vector<float>* plane,
 } // anonymous namespace
 
 bool
-EdgePushFill::fillFromSeeds(const std::vector<uint32_t>& seeds,
-                            int width,
-                            int height,
-                            int nChannels,
-                            const std::function<void(uint32_t seed, float* values)>& seedValues,
-                            float spread,
-                            std::vector<float>* planes,
-                            int nThreads,
-                            RenderCancellation& cancel)
+EdgePushFill::spreadPlanes(int nChannels,
+                           const std::vector<float>& distances,
+                           int width,
+                           int height,
+                           float spread,
+                           std::vector<float>* planes,
+                           int nThreads,
+                           RenderCancellation& cancel)
 {
-    const std::size_t n = (std::size_t)width * height;
-
-    for (int p = 0; p < nChannels; ++p) {
-        planes[p].assign(n, 0.f);
-    }
-    std::vector<float> distances(n, 0.f);
-    if (!EdgeFillKit::forEachRow(height, (std::size_t)width * nChannels, nThreads, cancel, [&](int y) {
-            std::vector<float> values(nChannels);
-            const std::size_t end = (std::size_t)(y + 1) * width;
-            for (std::size_t i = (std::size_t)y * width; i < end; ++i) {
-                const uint32_t s = seeds[i];
-                if (s == kNoSeed) {
-                    continue;
-                }
-                const int64_t dx = (int64_t)(s % (uint32_t)width) - (int64_t)(i % (std::size_t)width);
-                const int64_t dy = (int64_t)(s / (uint32_t)width) - y;
-                distances[i] = std::sqrt((float)(dx * dx + dy * dy));
-                seedValues(s, values.data());
-                for (int p = 0; p < nChannels; ++p) {
-                    planes[p][i] = values[p];
-                }
-            }
-        })) {
-        return false;
-    }
     for (int p = 0; p < nChannels; ++p) {
         if (!spreadPlane(&planes[p], distances, width, height, spread, nThreads, cancel)) {
             return false;
@@ -269,7 +242,7 @@ EdgePushFill::fillFromSeeds(const std::vector<uint32_t>& seeds,
     }
 
     return true;
-} // EdgePushFill::fillFromSeeds
+}
 
 namespace {
 
@@ -297,7 +270,7 @@ nearestEdgeFill(const std::vector<float>& weights,
         return false;
     }
 
-    return EdgePushFill::fillFromSeeds(seeds, width, height, kAlphaPlane, [source, alpha, n, sourcePremultiplied](uint32_t s, float* values) {
+    return EdgePushFill::fillFromSeeds<kAlphaPlane>(seeds, width, height, [source, alpha, n, sourcePremultiplied](uint32_t s, float* values) {
         for (int p = 0; p < kAlphaPlane; ++p) {
             values[p] = straightColour(source[(std::size_t)p * n + s], alpha[s], sourcePremultiplied);
         } }, spread, fill, nThreads, cancel);
@@ -586,7 +559,7 @@ EdgePushGpu::recordSeeds(gpu::GpuRecordContext& ctx,
     }
     ctx.computeBarrier();
 
-    return true;
+    return (bool)ctx.chargeWork((uint64_t)p.extWidth * p.extHeight * kSeedWorkPerPixel);
 }
 
 bool
@@ -610,7 +583,7 @@ EdgePushGpu::recordSpread(gpu::GpuRecordContext& ctx,
         return true;
     };
 
-    return step(gpu::GpuKernelId::edgepush_scan_rows, p.extHeight, 1) && step(gpu::GpuKernelId::edgepush_spread_rows, p.extWidth, p.extHeight) && step(gpu::GpuKernelId::edgepush_scan_cols, p.extWidth, 1) && step(gpu::GpuKernelId::edgepush_spread_cols, p.extWidth, p.extHeight);
+    return step(gpu::GpuKernelId::edgepush_scan_rows, p.extHeight, 1) && step(gpu::GpuKernelId::edgepush_spread_rows, p.extWidth, p.extHeight) && step(gpu::GpuKernelId::edgepush_scan_cols, p.extWidth, 1) && step(gpu::GpuKernelId::edgepush_spread_cols, p.extWidth, p.extHeight) && (bool)ctx.chargeWork((uint64_t)p.extWidth * p.extHeight * kSpreadWorkPerPixel);
 }
 #endif // NATRON_HAVE_GPU
 

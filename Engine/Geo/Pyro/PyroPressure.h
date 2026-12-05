@@ -158,7 +158,9 @@ public:
     /**
      * @brief Builds the hierarchy from level 0. @p cellTypes and each of @p faceWeights hold 512
      * entries per slot of @p topology. Throws std::invalid_argument when the sizes do not match or
-     * a non-vacuum cell's +x, +y or +z neighbour lies outside the tiles.
+     * a non-vacuum cell's +x, +y or +z neighbour lies outside the tiles. When the topology's
+     * tiles, the tables, the shift, the coupling, the walls and the level limits equal those of the
+     * current hierarchy, it is kept with its floating regions and only the sweep counts are taken.
      **/
     void build(const SparseTileTopology& topology,
                std::vector<std::uint8_t> cellTypes,
@@ -166,6 +168,9 @@ public:
                const PyroMultigridSettings& settings);
 
     int levelCount() const { return static_cast<int>(_levels.size()); }
+
+    /** @brief Unique within the process to each hierarchy build() builds; 0 before the first. */
+    std::uint64_t revision() const { return _revision; }
 
     const PyroMultigridLevel& level(int l) const { return _levels[static_cast<std::size_t>(l)]; }
 
@@ -201,6 +206,11 @@ private:
     void buildCoarser(const PyroMultigridLevel& fine,
                       int fineIndex);
 
+    bool sameHierarchy(const SparseTileTopology& topology,
+                       const std::vector<std::uint8_t>& cellTypes,
+                       const std::array<std::vector<float>, 3>& faceWeights,
+                       const PyroMultigridSettings& settings) const;
+
     void findFloatingRegions();
 
     void removeFloatingMeans(float* v,
@@ -208,6 +218,9 @@ private:
 
     std::vector<PyroMultigridLevel> _levels;
     PyroMultigridSettings _settings;
+    std::uint64_t _revision = 0;
+    // Whether the last build() finished; one that threw leaves nothing to keep.
+    bool _complete = false;
     std::vector<std::int32_t> _floating;
     std::size_t _floatingCount = 0;
     // CSR of the floating regions each tile touches, so per-region sums reduce per tile.

@@ -100,7 +100,8 @@ public:
      * @brief As PyroPressureSolver::project() on @p device's velocity, which it updates in place.
      * @p field supplies the topology, the solid fraction, the goal divergence and the solid velocity,
      * which must match the upload; its velocity is not read. Throws std::invalid_argument as
-     * pyroPressureSystem() does.
+     * pyroPressureSystem() does. While the hierarchy stays as PyroMultigrid::build() keeps it, its
+     * tables and buffers stay on the device and only the fixed fluxes and goals are uploaded.
      **/
     gpu::GpuStatus project(gpu::GpuRuntime& runtime,
                            const SparseTileField& field,
@@ -169,6 +170,13 @@ private:
     gpu::GpuBufferHandle _empty;
     gpu::GpuBufferHandle _pressure;
     std::uint64_t _pressureCells = 0;
+    // project()'s upload of _multigrid, kept while its revision stays: the fixed fluxes and goals
+    // as four planes, the packed velocity and the unmasked right-hand side.
+    bool _projectUploaded = false;
+    std::uint64_t _projectRevision = 0;
+    gpu::GpuBufferHandle _system;
+    gpu::GpuBufferHandle _packed;
+    gpu::GpuBufferHandle _original;
 };
 
 NATRON_NAMESPACE_EXIT

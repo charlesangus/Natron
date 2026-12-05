@@ -9,13 +9,14 @@ import sparse_tiles;
 // voxel's traces.
 //
 // - pyro_advect_trace: the semi-Lagrangian value, into `advectDst` at the out layout when
-//   writeFinal is set, else into the planar work layout (channel c at c * lattice voxels);
-// - pyro_advect_maccormack: with the semi-Lagrangian values in advectAux0, the corrected and
-//   limited result;
+//   writeFinal is set, else into the planar work layout (channel c at c * lattice voxels) with
+//   the traced-back position in advectBack;
+// - pyro_advect_maccormack: with the semi-Lagrangian values in advectAux0 and their positions in
+//   advectBack, the corrected and limited result;
 // - pyro_advect_bfecc_error: with the semi-Lagrangian values in advectAux0, the source corrected
 //   by half the round-trip error, into the work layout;
-// - pyro_advect_bfecc_final: the corrected source in advectAux0 advected, limited against the
-//   source and reverting to the semi-Lagrangian values in advectAux1.
+// - pyro_advect_bfecc_final: the corrected source in advectAux0 advected along advectBack,
+//   limited against the source and reverting to the semi-Lagrangian values in advectAux1.
 //
 // Groups beyond what one dimension of a dispatch may hold continue along y; groupsX is the x extent.
 
@@ -76,6 +77,8 @@ struct PyroAdvectParams {
 [[vk::binding(7, 0)]] StructuredBuffer<float> advectAux0;
 [[vk::binding(8, 0)]] StructuredBuffer<float> advectAux1;
 [[vk::binding(9, 0)]] RWStructuredBuffer<float> advectDst;
+// Per voxel, the lattice position pyro_advect_trace traced back to, for the corrections to reuse.
+[[vk::binding(10, 0)]] RWStructuredBuffer<float> advectBack;
 [[vk::push_constant]] ConstantBuffer<PyroAdvectParams> advectParams;
 
 uint advectVoxel(uint3 gid, uint3 lid)
@@ -172,7 +175,8 @@ uint advectStepCount(float3 rate, float dt)
     return uint(min(ceil(travel), cap));
 }
 
-// Integrates dp/dt = rate(p) from `start` over `dt`, which is negative for a back-trace.
+// Integrates dp/dt = rate(p) from `start` over `dt`, which is negative for a back-trace. The
+// trace stops at the start of a step that reads a non-finite velocity.
 float3 advectTrace(float3 start, float dt)
 {
     float3 k1 = advectRate(start);
@@ -183,26 +187,35 @@ float3 advectTrace(float3 start, float dt)
         if (n > 0u)
             k1 = advectRate(p);
         const uint method = advectParams.traceMethod;
+        float3 next;
         if (method == kTraceForwardEuler) {
-            p = p + tau * k1;
+            next = p + tau * k1;
         } else if (method == kTraceAverageOfTwo) {
             const float3 k2 = advectRate(p + tau * k1);
-            p = p + (0.5 * tau) * (k1 + k2);
+            next = p + (0.5 * tau) * (k1 + k2);
         } else if (method == kTraceExplicitMidpoint) {
             const float3 k2 = advectRate(p + (0.5 * tau) * k1);
-            p = p + tau * k2;
+            next = p + tau * k2;
         } else if (method == kTraceRungeKutta3) {
             const float3 k2 = advectRate(p + (0.5 * tau) * k1);
             const float3 k3 = advectRate(p + (0.75 * tau) * k2);
-            p = p + tau * (2.0 * k1 + 3.0 * k2 + 4.0 * k3) / 9.0;
+            next = p + tau * (2.0 * k1 + 3.0 * k2 + 4.0 * k3) / 9.0;
         } else {
             const float3 k2 = advectRate(p + (0.5 * tau) * k1);
             const float3 k3 = advectRate(p + (0.5 * tau) * k2);
             const float3 k4 = advectRate(p + tau * k3);
-            p = p + tau * (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0;
+            next = p + tau * (k1 + 2.0 * k2 + 2.0 * k3 + k4) / 6.0;
         }
+        if (any(isnan(next)) || any(isinf(next)))
+            break;
+        p = next;
     }
     return p;
+}
+
+float3 advectBackAt(uint at)
+{
+    return float3(advectBack[3u * at], advectBack[3u * at + 1u], advectBack[3u * at + 2u]);
 }
 
 // The trilinear stencil at a lattice position, shared by every channel of the voxel.
@@ -287,6 +300,11 @@ void pyro_advect_trace(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID)
     if (at >= advectPlane())
         return;
     const float3 q = advectToLattice(advectTrace(advectVoxelPosition(at >> 9u, at & 511u), -advectParams.dt));
+    if (advectParams.writeFinal == 0u) {
+        advectBack[3u * at] = q.x;
+        advectBack[3u * at + 1u] = q.y;
+        advectBack[3u * at + 2u] = q.z;
+    }
     const SparseTileLattice lattice = advectLattice();
     for (uint c = 0u; c < advectParams.channelCount; ++c) {
         const float v = sparseTileSample(lattice, advectSourceChannel(c), q, false);
@@ -301,9 +319,8 @@ void pyro_advect_maccormack(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadID
     const uint at = advectVoxel(gid, lid);
     if (at >= advectPlane())
         return;
-    const float3 p = advectVoxelPosition(at >> 9u, at & 511u);
-    const float3 back = advectToLattice(advectTrace(p, -advectParams.dt));
-    const float3 forth = advectToLattice(advectTrace(p, advectParams.dt));
+    const float3 back = advectBackAt(at);
+    const float3 forth = advectToLattice(advectTrace(advectVoxelPosition(at >> 9u, at & 511u), advectParams.dt));
     const AdvectTaps taps = advectTaps(back);
     const SparseTileLattice lattice = advectLattice();
     for (uint c = 0u; c < advectParams.channelCount; ++c) {
@@ -339,7 +356,7 @@ void pyro_advect_bfecc_final(uint3 gid : SV_GroupID, uint3 lid : SV_GroupThreadI
     const uint at = advectVoxel(gid, lid);
     if (at >= advectPlane())
         return;
-    const float3 back = advectToLattice(advectTrace(advectVoxelPosition(at >> 9u, at & 511u), -advectParams.dt));
+    const float3 back = advectBackAt(at);
     const AdvectTaps taps = advectTaps(back);
     const SparseTileLattice lattice = advectLattice();
     for (uint c = 0u; c < advectParams.channelCount; ++c) {

@@ -607,6 +607,58 @@ TEST(PyroAdvect, ResultsIgnoreBatchSizeAndThreadCount)
     }
 }
 
+// Without a step limit a trace takes as many steps as the CFL condition asks; a non-finite
+// velocity sample ends the traces that read it instead, leaving every value finite and the voxels
+// whose traces stay clear of it as they are without it.
+TEST(PyroAdvect, NonFiniteVelocityEndsTheTracesThatReadIt)
+{
+    const float bad[] = { std::numeric_limits<float>::infinity(), -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN() };
+    const auto make = [](bool withBad, float value) {
+        SparseTileField field(1., { 0., 0., 0. }, 1.);
+        const int density = field.addScalarField("density", 0.f);
+        field.setActiveTiles(tileBox(0, 2, 0, 2, 0, 2));
+        fillScalar(field, density, [](const SparseTileVec3d& p) { return gaussian(p, { 8., 8., 8. }, 3.); });
+        fillVelocity(field, [](int a, const SparseTileVec3d&) { return 0.4 + 0.1 * a; });
+        if (withBad) {
+            field.setVelocityValue(0, 4, 4, 4, value);
+            field.setVelocityValue(2, 4, 5, 4, value);
+        }
+
+        return field;
+    };
+    for (float value : bad) {
+        for (PyroAdvectionScheme scheme : kSchemes) {
+            for (PyroTraceMethod method : { PyroTraceMethod::eTraceForwardEuler, PyroTraceMethod::eTraceRungeKutta4 }) {
+                const std::string what = schemeName(scheme) + ", " + traceName(method) + ", velocity " + std::to_string(value);
+                PyroAdvectSettings settings = settingsFor(scheme, method);
+                settings.limitSteps = false;
+                SparseTileField clean = make(false, 0.f);
+                SparseTileField field = make(true, value);
+                const float start = field.scalarValue(0, 4, 4, 4);
+                pyroAdvectFields(clean, 2., settings, { "density" });
+                pyroAdvectFields(field, 2., settings, { "density" });
+                pyroAdvectVelocity(field, 2., settings);
+
+                const float* got = field.scalarData(0);
+                const float* expected = clean.scalarData(0);
+                std::size_t affected = 0;
+                forEachLatticeVoxel(field.topology(), [&](std::size_t at, int i, int j, int k) {
+                    ASSERT_TRUE(std::isfinite(got[at])) << what << ": voxel " << i << ", " << j << ", " << k;
+                    if (std::max({ std::abs(i - 4), std::abs(j - 4), std::abs(k - 4) }) > 8) {
+                        EXPECT_EQ(got[at], expected[at]) << what << ": voxel " << i << ", " << j << ", " << k;
+                    } else if (got[at] != expected[at]) {
+                        ++affected;
+                    }
+                });
+                EXPECT_GT(affected, 0u) << what;
+                if (scheme == PyroAdvectionScheme::eSemiLagrangian) {
+                    EXPECT_EQ(field.scalarValue(0, 4, 4, 4), start) << what << ": the trace from a voxel whose velocity is not finite stays there";
+                }
+            }
+        }
+    }
+}
+
 TEST(PyroAdvect, FieldNames)
 {
     PyroAdvectSettings settings;

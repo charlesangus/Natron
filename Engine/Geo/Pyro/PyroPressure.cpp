@@ -26,8 +26,11 @@
 #include "PyroPressure.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -240,6 +243,179 @@ maxAbs(const PyroMultigridLevel& level,
     }
 
     return m;
+}
+
+constexpr std::uint16_t kNoComponent = 0xffff;
+
+std::uint16_t
+findLocal(std::uint16_t* parent,
+          std::uint16_t i)
+{
+    while (parent[i] != i) {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+    }
+
+    return i;
+}
+
+// The fluid cells of one tile split into the components connected inside it, numbered in the
+// order of their first cell, whether each touches a Dirichlet face, and the faces that join one
+// to a fluid cell of an upper neighbour tile as (component, that cell).
+struct TileComponents {
+    std::uint16_t count = 0;
+    std::vector<std::uint8_t> dirichlet;
+    std::vector<std::array<std::uint64_t, 2>> links;
+};
+
+TileComponents
+tileComponents(const std::uint8_t* types,
+               const std::array<const float*, 3>& weights,
+               const std::int32_t* nb,
+               std::size_t slot,
+               std::uint16_t* labels)
+{
+    const std::size_t first = slot * kVoxels;
+    const std::uint8_t* tileTypes = types + first;
+    std::uint16_t parent[kVoxels];
+    std::uint8_t touches[kVoxels] = {};
+    std::vector<std::array<std::uint64_t, 2>> crossing;
+    for (std::size_t off = 0; off < kVoxels; ++off) {
+        parent[off] = tileTypes[off] == kFluid ? static_cast<std::uint16_t>(off) : kNoComponent;
+    }
+    constexpr int kStride[3] = { kDim * kDim, kDim, 1 };
+    for (int x = 0; x < kDim; ++x) {
+        for (int y = 0; y < kDim; ++y) {
+            for (int z = 0; z < kDim; ++z) {
+                const int self = sparseTileVoxelOffset(x, y, z);
+                if (tileTypes[self] != kFluid) {
+                    continue;
+                }
+                const int c[3] = { x, y, z };
+                for (int a = 0; a < 3; ++a) {
+                    const float* w = weights[static_cast<std::size_t>(a)] + first;
+                    if (w[self] > 0.f) {
+                        bool lowerFluid;
+                        if (c[a] > 0) {
+                            lowerFluid = tileTypes[self - kStride[a]] == kFluid;
+                        } else {
+                            int q[3] = { x, y, z };
+                            --q[a];
+                            const std::int64_t lower = cellAt(nb, q[0], q[1], q[2]);
+                            lowerFluid = lower >= 0 && types[lower] == kFluid;
+                        }
+                        if (!lowerFluid) {
+                            touches[self] = 1;
+                        }
+                    }
+                    if (c[a] < kDim - 1) {
+                        const int upper = self + kStride[a];
+                        if (w[upper] <= 0.f) {
+                            continue;
+                        }
+                        if (tileTypes[upper] != kFluid) {
+                            touches[self] = 1;
+                            continue;
+                        }
+                        const std::uint16_t ra = findLocal(parent, static_cast<std::uint16_t>(self));
+                        const std::uint16_t rb = findLocal(parent, static_cast<std::uint16_t>(upper));
+                        if (ra != rb) {
+                            parent[std::max(ra, rb)] = std::min(ra, rb);
+                        }
+                        continue;
+                    }
+                    int q[3] = { x, y, z };
+                    ++q[a];
+                    const std::int64_t upper = cellAt(nb, q[0], q[1], q[2]);
+                    if (upper < 0 || weights[static_cast<std::size_t>(a)][upper] <= 0.f) {
+                        continue;
+                    }
+                    if (types[upper] != kFluid) {
+                        touches[self] = 1;
+                    } else {
+                        crossing.push_back({ static_cast<std::uint64_t>(self), static_cast<std::uint64_t>(upper) });
+                    }
+                }
+            }
+        }
+    }
+
+    TileComponents out;
+    std::uint16_t number[kVoxels];
+    for (std::size_t off = 0; off < kVoxels; ++off) {
+        if (parent[off] == kNoComponent) {
+            continue;
+        }
+        const std::uint16_t root = findLocal(parent, static_cast<std::uint16_t>(off));
+        if (root == off) {
+            number[off] = out.count++;
+            out.dirichlet.push_back(0);
+        }
+        labels[first + off] = number[root];
+        out.dirichlet[number[root]] |= touches[off];
+    }
+    out.links.reserve(crossing.size());
+    for (const std::array<std::uint64_t, 2>& link : crossing) {
+        out.links.push_back({ labels[first + link[0]], link[1] });
+    }
+
+    return out;
+}
+
+// Joins the tile components through their links and numbers the joined regions with no
+// Dirichlet face in the order of their lowest component; returns each component's region, or -1.
+template <typename Id>
+std::vector<std::int32_t>
+floatingComponentRegions(const std::vector<TileComponents>& parts,
+                         const std::vector<std::uint64_t>& base,
+                         const std::uint16_t* labels)
+{
+    const std::uint64_t components = base.back();
+    std::vector<Id> root(components);
+    for (std::uint64_t c = 0; c < components; ++c) {
+        root[c] = static_cast<Id>(c);
+    }
+    const auto find = [&root](Id i) {
+        while (root[i] != i) {
+            root[i] = root[root[i]];
+            i = root[i];
+        }
+
+        return i;
+    };
+    for (std::size_t slot = 0; slot < parts.size(); ++slot) {
+        for (const std::array<std::uint64_t, 2>& link : parts[slot].links) {
+            const Id ra = find(static_cast<Id>(base[slot] + link[0]));
+            const Id rb = find(static_cast<Id>(base[link[1] / kVoxels] + labels[link[1]]));
+            if (ra != rb) {
+                root[std::max(ra, rb)] = std::min(ra, rb);
+            }
+        }
+    }
+    std::vector<std::uint8_t> rootDirichlet(components, 0);
+    for (std::size_t slot = 0; slot < parts.size(); ++slot) {
+        for (std::uint16_t c = 0; c < parts[slot].count; ++c) {
+            if (parts[slot].dirichlet[c]) {
+                rootDirichlet[find(static_cast<Id>(base[slot] + c))] = 1;
+            }
+        }
+    }
+    // A root is the lowest component of its region, so it is numbered before its other components.
+    std::vector<std::int32_t> region(components, -1);
+    std::int32_t regions = 0;
+    for (std::uint64_t c = 0; c < components; ++c) {
+        const Id r = find(static_cast<Id>(c));
+        if (rootDirichlet[r]) {
+            continue;
+        }
+        if (r == c) {
+            region[c] = regions++;
+        } else {
+            region[c] = region[r];
+        }
+    }
+
+    return region;
 }
 
 } // namespace
@@ -464,6 +640,13 @@ PyroMultigrid::build(const SparseTileTopology& topology,
     if (!(settings.diagonalShift >= 0.) || !(settings.coupling > 0.) || !std::isfinite(settings.diagonalShift) || !std::isfinite(settings.coupling)) {
         throw std::invalid_argument("PyroMultigrid: the diagonal shift must be non-negative and the coupling positive");
     }
+    if (sameHierarchy(topology, cellTypes, faceWeights, settings)) {
+        _settings.smoothingSweeps = settings.smoothingSweeps;
+        _settings.coarsestSweeps = settings.coarsestSweeps;
+
+        return;
+    }
+    _complete = false;
     _settings = settings;
     _levels.clear();
     _x.clear();
@@ -521,6 +704,43 @@ PyroMultigrid::build(const SparseTileTopology& topology,
     if (settings.diagonalShift == 0.) {
         findFloatingRegions();
     }
+    static std::atomic<std::uint64_t> builds { 0 };
+    _revision = ++builds;
+    _complete = true;
+}
+
+bool
+PyroMultigrid::sameHierarchy(const SparseTileTopology& topology,
+                             const std::vector<std::uint8_t>& cellTypes,
+                             const std::array<std::vector<float>, 3>& faceWeights,
+                             const PyroMultigridSettings& settings) const
+{
+    if (!_complete || _levels.empty()) {
+        return false;
+    }
+    const PyroMultigridWalls& a = _settings.walls;
+    const PyroMultigridWalls& b = settings.walls;
+    if (_settings.diagonalShift != settings.diagonalShift || _settings.coupling != settings.coupling || a.enabled != b.enabled
+        || (a.enabled && (a.min != b.min || a.max != b.max || a.closed != b.closed)) || _settings.maxLevels != settings.maxLevels
+        || _settings.coarsestFluidCells != settings.coarsestFluidCells) {
+        return false;
+    }
+    const PyroMultigridLevel& level = _levels.front();
+    if (level.topology.identity() != topology.identity() && level.topology.coords() != topology.coords()) {
+        return false;
+    }
+    const std::size_t tiles = topology.tileCount();
+    std::vector<std::uint8_t> differs(tiles, 0);
+    forEachSlot(tiles, [&](std::size_t slot) {
+        const std::size_t first = slot * kVoxels;
+        bool d = std::memcmp(level.cellTypes.data() + first, cellTypes.data() + first, kVoxels) != 0;
+        for (std::size_t axis = 0; axis < 3 && !d; ++axis) {
+            d = std::memcmp(level.faceWeights[axis].data() + first, faceWeights[axis].data() + first, kVoxels * sizeof(float)) != 0;
+        }
+        differs[slot] = d ? 1 : 0;
+    });
+
+    return std::find(differs.begin(), differs.end(), std::uint8_t(1)) == differs.end();
 }
 
 void
@@ -687,88 +907,34 @@ PyroMultigrid::findFloatingRegions()
 {
     const PyroMultigridLevel& level = _levels.front();
     const std::size_t tiles = level.topology.tileCount();
-    const std::size_t cells = level.cellCount();
     const std::uint8_t* types = level.cellTypes.data();
+    const std::array<const float*, 3> weights = { level.faceWeights[0].data(), level.faceWeights[1].data(), level.faceWeights[2].data() };
 
-    std::vector<std::int64_t> root(cells, -1);
-    for (std::size_t i = 0; i < cells; ++i) {
-        if (types[i] == kFluid) {
-            root[i] = static_cast<std::int64_t>(i);
+    // Numbered after the components of the earlier slots, the components of a tile sort by the
+    // index of their first cell, the order the regions are numbered in.
+    std::vector<std::uint16_t> local(level.cellCount(), kNoComponent);
+    std::vector<TileComponents> parts(tiles);
+    forEachSlot(tiles, [&](std::size_t slot) {
+        if (level.tileHasFluid[slot]) {
+            parts[slot] = tileComponents(types, weights, neighbourRow(level.topology, slot), slot, local.data());
         }
-    }
-    const auto find = [&root](std::int64_t i) {
-        while (root[static_cast<std::size_t>(i)] != i) {
-            const std::int64_t up = root[static_cast<std::size_t>(root[static_cast<std::size_t>(i)])];
-            root[static_cast<std::size_t>(i)] = up;
-            i = up;
-        }
-
-        return i;
-    };
-
-    std::vector<std::uint8_t> dirichlet(cells, 0);
+    });
+    std::vector<std::uint64_t> base(tiles + 1, 0);
     for (std::size_t slot = 0; slot < tiles; ++slot) {
-        if (!level.tileHasFluid[slot]) {
-            continue;
-        }
-        const std::int32_t* nb = neighbourRow(level.topology, slot);
-        for (int x = 0; x < kDim; ++x) {
-            for (int y = 0; y < kDim; ++y) {
-                for (int z = 0; z < kDim; ++z) {
-                    const std::size_t self = slot * kVoxels + static_cast<std::size_t>(sparseTileVoxelOffset(x, y, z));
-                    if (types[self] != kFluid) {
-                        continue;
-                    }
-                    for (int a = 0; a < 3; ++a) {
-                        int q[3] = { x, y, z };
-                        --q[a];
-                        const std::int64_t lower = cellAt(nb, q[0], q[1], q[2]);
-                        if (level.faceWeights[static_cast<std::size_t>(a)][self] > 0.f && (lower < 0 || types[lower] != kFluid)) {
-                            dirichlet[self] = 1;
-                        }
-                        q[a] += 2;
-                        const std::int64_t upper = cellAt(nb, q[0], q[1], q[2]);
-                        if (upper < 0 || level.faceWeights[static_cast<std::size_t>(a)][static_cast<std::size_t>(upper)] <= 0.f) {
-                            continue;
-                        }
-                        if (types[upper] != kFluid) {
-                            dirichlet[self] = 1;
-                            continue;
-                        }
-                        const std::int64_t ra = find(static_cast<std::int64_t>(self));
-                        const std::int64_t rb = find(upper);
-                        if (ra != rb) {
-                            root[static_cast<std::size_t>(std::max(ra, rb))] = std::min(ra, rb);
-                        }
-                    }
-                }
-            }
-        }
+        base[slot + 1] = base[slot] + parts[slot].count;
     }
+    const std::uint64_t components = base[tiles];
 
-    std::vector<std::uint8_t> rootTouchesDirichlet(cells, 0);
-    for (std::size_t i = 0; i < cells; ++i) {
-        if (types[i] == kFluid && dirichlet[i]) {
-            rootTouchesDirichlet[static_cast<std::size_t>(find(static_cast<std::int64_t>(i)))] = 1;
-        }
+    std::vector<std::int32_t> regionOf;
+    if (components <= std::numeric_limits<std::uint32_t>::max()) {
+        regionOf = floatingComponentRegions<std::uint32_t>(parts, base, local.data());
+    } else {
+        regionOf = floatingComponentRegions<std::uint64_t>(parts, base, local.data());
     }
-    _floating.assign(cells, -1);
-    std::vector<std::int32_t> regionOfRoot(cells, -1);
-    std::int32_t regions = 0;
-    for (std::size_t i = 0; i < cells; ++i) {
-        if (types[i] != kFluid) {
-            continue;
-        }
-        const std::size_t r = static_cast<std::size_t>(find(static_cast<std::int64_t>(i)));
-        if (rootTouchesDirichlet[r]) {
-            continue;
-        }
-        if (regionOfRoot[r] < 0) {
-            regionOfRoot[r] = regions++;
-        }
-        _floating[i] = regionOfRoot[r];
+    _floatingCount = 0;
+    for (std::int32_t r : regionOf) {
+        _floatingCount = std::max(_floatingCount, static_cast<std::size_t>(r + 1));
     }
-    _floatingCount = static_cast<std::size_t>(regions);
 
     _tileRegionOffsets.assign(tiles + 1, 0);
     _tileRegions.clear();
@@ -777,12 +943,21 @@ PyroMultigrid::findFloatingRegions()
 
         return;
     }
+    _floating.assign(level.cellCount(), -1);
+    forEachSlot(tiles, [&](std::size_t slot) {
+        for (std::size_t i = slot * kVoxels; i < (slot + 1) * kVoxels; ++i) {
+            if (local[i] != kNoComponent) {
+                _floating[i] = regionOf[base[slot] + local[i]];
+            }
+        }
+    });
+    // Every component of a tile has a cell in it, so its regions are those of its components.
     for (std::size_t slot = 0; slot < tiles; ++slot) {
         _tileRegionOffsets[slot] = static_cast<std::uint32_t>(_tileRegions.size());
         const std::size_t first = _tileRegions.size();
-        for (std::size_t i = slot * kVoxels; i < (slot + 1) * kVoxels; ++i) {
-            if (_floating[i] >= 0) {
-                _tileRegions.push_back(_floating[i]);
+        for (std::uint64_t c = base[slot]; c < base[slot + 1]; ++c) {
+            if (regionOf[c] >= 0) {
+                _tileRegions.push_back(regionOf[c]);
             }
         }
         std::sort(_tileRegions.begin() + static_cast<std::ptrdiff_t>(first), _tileRegions.end());

@@ -548,3 +548,267 @@ TEST(PyroPressure, TileFilledBySolidStaysActiveWithoutFluid)
         }
     }
 }
+
+namespace {
+
+// A level-0 problem on the tiles of a box with tiles missing, its upper boundary cells vacuum as
+// build() requires, and random fluid, solid and vacuum cells and closed faces.
+struct RandomTables {
+    SparseTileTopology topology;
+    std::vector<std::uint8_t> types;
+    std::array<std::vector<float>, 3> weights;
+};
+
+RandomTables
+randomTables(std::uint32_t seed,
+             int box,
+             double closedFaces)
+{
+    std::uint32_t state = seed * 2654435761u + 1u;
+    const auto next = [&state] {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+
+        return static_cast<double>(state) / 4294967296.;
+    };
+    std::vector<SparseTileCoord> coords;
+    for (const SparseTileCoord& c : cubeTiles(0, box)) {
+        if (next() < 0.8) {
+            coords.push_back(c);
+        }
+    }
+    RandomTables t;
+    t.topology.assign(coords);
+    const std::size_t cells = t.topology.tileCount() * kSparseTileVoxels;
+    t.types.assign(cells, 0);
+    for (std::vector<float>& w : t.weights) {
+        w.assign(cells, 0.f);
+    }
+    for (std::int32_t slot = 0; slot < static_cast<std::int32_t>(t.topology.tileCount()); ++slot) {
+        const SparseTileCoord& c = t.topology.coordOf(slot);
+        for (int off = 0; off < kSparseTileVoxels; ++off) {
+            const int local[3] = { off >> 6, (off >> 3) & 7, off & 7 };
+            bool edge = false;
+            for (int a = 0; a < 3; ++a) {
+                SparseTileCoord up = c;
+                (a == 0 ? up.x : (a == 1 ? up.y : up.z)) += 1;
+                edge = edge || (local[a] == kSparseTileDim - 1 && t.topology.slotOf(up) < 0);
+            }
+            const std::size_t at = static_cast<std::size_t>(slot) * kSparseTileVoxels + static_cast<std::size_t>(off);
+            const double r = next();
+            const PyroCellType type = edge ? PyroCellType::eVacuum : (r < 0.03 ? PyroCellType::eSolid : (r < 0.04 ? PyroCellType::eVacuum : PyroCellType::eFluid));
+            t.types[at] = static_cast<std::uint8_t>(type);
+            for (std::vector<float>& w : t.weights) {
+                w[at] = next() < closedFaces ? 0.f : 1.f;
+            }
+        }
+    }
+
+    return t;
+}
+
+std::int64_t
+cellOf(const SparseTileTopology& topology,
+       int i,
+       int j,
+       int k)
+{
+    const std::int32_t slot = topology.slotOf({ i >> 3, j >> 3, k >> 3 });
+
+    return slot < 0 ? -1 : static_cast<std::int64_t>(slot) * kSparseTileVoxels + sparseTileVoxelOffset(i & 7, j & 7, k & 7);
+}
+
+// Floating regions by flood fill: fluid cells joined through open faces, a region floating when
+// none of its cells has an open face to a non-fluid cell or past the tiles, numbered in the order
+// of their first cell.
+std::vector<std::int32_t>
+floodFillRegions(const RandomTables& t,
+                 std::size_t& count)
+{
+    const std::size_t cells = t.types.size();
+    const std::uint8_t fluid = static_cast<std::uint8_t>(PyroCellType::eFluid);
+    const auto at = [&t](std::size_t cell, int a, int d) {
+        const SparseTileCoord& c = t.topology.coordOf(static_cast<std::int32_t>(cell / kSparseTileVoxels));
+        const int off = static_cast<int>(cell % kSparseTileVoxels);
+        int g[3] = { c.x * 8 + (off >> 6), c.y * 8 + ((off >> 3) & 7), c.z * 8 + (off & 7) };
+        g[a] += d;
+
+        return cellOf(t.topology, g[0], g[1], g[2]);
+    };
+    std::vector<std::int32_t> region(cells, -1);
+    std::vector<std::int32_t> component(cells, -1);
+    count = 0;
+    std::int32_t components = 0;
+    for (std::size_t seed = 0; seed < cells; ++seed) {
+        if (t.types[seed] != fluid || component[seed] >= 0) {
+            continue;
+        }
+        std::vector<std::size_t> members { seed };
+        component[seed] = components;
+        bool touches = false;
+        for (std::size_t m = 0; m < members.size(); ++m) {
+            const std::size_t cell = members[m];
+            for (int a = 0; a < 3; ++a) {
+                const std::int64_t lower = at(cell, a, -1);
+                if (t.weights[static_cast<std::size_t>(a)][cell] > 0.f) {
+                    if (lower < 0 || t.types[static_cast<std::size_t>(lower)] != fluid) {
+                        touches = true;
+                    } else if (component[static_cast<std::size_t>(lower)] < 0) {
+                        component[static_cast<std::size_t>(lower)] = components;
+                        members.push_back(static_cast<std::size_t>(lower));
+                    }
+                }
+                const std::int64_t upper = at(cell, a, 1);
+                if (upper < 0 || t.weights[static_cast<std::size_t>(a)][static_cast<std::size_t>(upper)] <= 0.f) {
+                    continue;
+                }
+                if (t.types[static_cast<std::size_t>(upper)] != fluid) {
+                    touches = true;
+                } else if (component[static_cast<std::size_t>(upper)] < 0) {
+                    component[static_cast<std::size_t>(upper)] = components;
+                    members.push_back(static_cast<std::size_t>(upper));
+                }
+            }
+        }
+        ++components;
+        if (!touches) {
+            for (std::size_t cell : members) {
+                region[cell] = static_cast<std::int32_t>(count);
+            }
+            ++count;
+        }
+    }
+
+    return region;
+}
+
+} // namespace
+
+TEST(PyroPressure, FloatingRegionsMatchAFloodFill)
+{
+    std::size_t floating = 0;
+    for (std::uint32_t seed = 0; seed < 12; ++seed) {
+        const double closedFaces = 0.1 * (seed % 6);
+        const RandomTables t = randomTables(seed, 2 + static_cast<int>(seed % 3), closedFaces);
+        PyroMultigrid mg;
+        mg.build(t.topology, t.types, t.weights, PyroMultigridSettings());
+        std::size_t count = 0;
+        const std::vector<std::int32_t> expected = floodFillRegions(t, count);
+        floating += count;
+        ASSERT_EQ(mg.floatingRegionCount(), count) << "seed " << seed;
+        if (count == 0) {
+            EXPECT_TRUE(mg.floatingRegions().empty()) << "seed " << seed;
+            continue;
+        }
+        ASSERT_EQ(mg.floatingRegions().size(), expected.size()) << "seed " << seed;
+        for (std::size_t c = 0; c < expected.size(); ++c) {
+            ASSERT_EQ(mg.floatingRegions()[c], expected[c]) << "seed " << seed << ", cell " << c;
+        }
+    }
+    EXPECT_GT(floating, 100u);
+}
+
+TEST(PyroPressure, BuildKeepsTheHierarchyUntilItsInputsChange)
+{
+    const RandomTables t = randomTables(3, 3, 0.2);
+    PyroMultigridSettings settings;
+    PyroMultigrid mg;
+    mg.build(t.topology, t.types, t.weights, settings);
+    const std::uint64_t first = mg.revision();
+    EXPECT_NE(first, 0u);
+    const std::size_t regions = mg.floatingRegionCount();
+
+    settings.smoothingSweeps = 3;
+    settings.coarsestSweeps = 7;
+    mg.build(t.topology, t.types, t.weights, settings);
+    EXPECT_EQ(mg.revision(), first);
+    EXPECT_EQ(mg.settings().smoothingSweeps, 3);
+    EXPECT_EQ(mg.settings().coarsestSweeps, 7);
+    EXPECT_EQ(mg.floatingRegionCount(), regions);
+
+    std::uint64_t last = first;
+    const auto expectRebuilt = [&](const SparseTileTopology& topology, const std::vector<std::uint8_t>& types, const std::array<std::vector<float>, 3>& weights,
+                                   const PyroMultigridSettings& s, const char* what) {
+        mg.build(topology, types, weights, s);
+        EXPECT_NE(mg.revision(), last) << what;
+        last = mg.revision();
+        PyroMultigrid fresh;
+        fresh.build(topology, types, weights, s);
+        ASSERT_EQ(mg.levelCount(), fresh.levelCount()) << what;
+        EXPECT_EQ(mg.floatingRegionCount(), fresh.floatingRegionCount()) << what;
+        EXPECT_EQ(mg.floatingRegions(), fresh.floatingRegions()) << what;
+        for (int l = 0; l < mg.levelCount(); ++l) {
+            EXPECT_EQ(mg.level(l).cellTypes, fresh.level(l).cellTypes) << what << ", level " << l;
+        }
+    };
+
+    std::size_t fluidCell = 0;
+    while (t.types[fluidCell] != static_cast<std::uint8_t>(PyroCellType::eFluid)) {
+        ++fluidCell;
+    }
+    std::vector<std::uint8_t> solid = t.types;
+    solid[fluidCell] = static_cast<std::uint8_t>(PyroCellType::eSolid);
+    expectRebuilt(t.topology, solid, t.weights, settings, "a cell turned solid");
+
+    std::array<std::vector<float>, 3> weights = t.weights;
+    weights[1][fluidCell] = weights[1][fluidCell] > 0.f ? 0.f : 1.f;
+    expectRebuilt(t.topology, solid, weights, settings, "a face weight changed");
+
+    PyroMultigridSettings shifted = settings;
+    shifted.diagonalShift = 0.5;
+    expectRebuilt(t.topology, solid, weights, shifted, "a diagonal shift");
+
+    const RandomTables other = randomTables(3, 4, 0.2);
+    expectRebuilt(other.topology, other.types, other.weights, settings, "other tiles");
+
+    mg.build(other.topology, other.types, other.weights, settings);
+    EXPECT_EQ(mg.revision(), last);
+}
+
+TEST(PyroPressure, RepeatedProjectionsMatchAFreshSolver)
+{
+    PyroPressureSolver solver;
+    PyroPressureSettings settings;
+    settings.tolerance = 1e-4;
+    std::uint64_t revision = 0;
+    for (int pass = 0; pass < 3; ++pass) {
+        SparseTileField field = makeBlock();
+        const int solid = field.addScalarField("solid", 0.f);
+        const int solidEnd = pass < 2 ? 16 : 20;
+        for (int i = 8; i < solidEnd; ++i) {
+            for (int j = 8; j < solidEnd; ++j) {
+                for (int k = 8; k < solidEnd; ++k) {
+                    field.setScalarValue(solid, i, j, k, 1.f);
+                }
+            }
+        }
+        fillVelocity(field, kN);
+        if (pass == 1) {
+            for (int a = 0; a < 3; ++a) {
+                float* v = field.velocityData(a);
+                for (std::size_t c = 0; c < field.velocityTileCount() * kSparseTileVoxels; ++c) {
+                    v[c] *= -0.5f;
+                }
+            }
+        }
+        settings.solidFractionField = solid;
+        SparseTileField copy = field;
+
+        solver.project(field, settings);
+        PyroPressureSolver fresh;
+        fresh.project(copy, settings);
+        if (pass == 1) {
+            EXPECT_EQ(solver.multigrid().revision(), revision);
+        } else {
+            EXPECT_NE(solver.multigrid().revision(), revision);
+        }
+        revision = solver.multigrid().revision();
+        for (int a = 0; a < 3; ++a) {
+            for (std::size_t c = 0; c < field.velocityTileCount() * kSparseTileVoxels; ++c) {
+                ASSERT_EQ(field.velocityData(a)[c], copy.velocityData(a)[c]) << "pass " << pass << ", axis " << a << ", voxel " << c;
+            }
+        }
+        EXPECT_EQ(solver.pressure(), fresh.pressure()) << "pass " << pass;
+    }
+}

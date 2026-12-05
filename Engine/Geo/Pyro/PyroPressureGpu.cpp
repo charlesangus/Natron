@@ -629,6 +629,11 @@ PyroPressureSolverGpu::release()
     _empty = gpu::GpuBufferHandle();
     _pressure = gpu::GpuBufferHandle();
     _pressureCells = 0;
+    _projectUploaded = false;
+    _projectRevision = 0;
+    _system = gpu::GpuBufferHandle();
+    _packed = gpu::GpuBufferHandle();
+    _original = gpu::GpuBufferHandle();
 }
 
 gpu::GpuStatus
@@ -1032,9 +1037,37 @@ PyroPressureSolverGpu::project(gpu::GpuRuntime& runtime,
     const double hv = field.velocityVoxelSize();
     const double hv2 = hv * hv;
 
-    gpu::GpuStatus s = upload(runtime, _multigrid);
-    if (!s) {
-        return s;
+    const std::uint64_t planeBytes = cells * sizeof(float);
+    gpu::GpuStatus s;
+    if (_projectUploaded && _projectRevision == _multigrid.revision()) {
+        // solveDevice() may have replaced the couplings, and the sweep counts may differ.
+        _settings = _multigrid.settings();
+        for (std::size_t l = 0; l < _levels.size(); ++l) {
+            _levels[l].coupling = _multigrid.level(static_cast<int>(l)).coupling;
+            _levels[l].diagonalShift = _multigrid.level(static_cast<int>(l)).diagonalShift;
+        }
+    } else {
+        s = upload(runtime, _multigrid);
+        if (s && cells > 0) {
+            s = runtime.acquire(4 * planeBytes, _system);
+            if (s) {
+                s = runtime.acquire(3 * planeBytes, _packed);
+            }
+            if (s) {
+                s = runtime.acquire(planeBytes, _original);
+            }
+            if (s) {
+                s = runtime.acquire(planeBytes, _pressure);
+            }
+        }
+        if (!s) {
+            release();
+
+            return s;
+        }
+        _projectUploaded = true;
+        _projectRevision = _multigrid.revision();
+        _pressureCells = cells;
     }
     stats.fluidCells = level.fluidCells;
     if (cells == 0) {
@@ -1043,36 +1076,20 @@ PyroPressureSolverGpu::project(gpu::GpuRuntime& runtime,
         return {};
     }
 
-    // Per cell: the three fixed fluxes and the goal, as planes; then the packed velocity and the
-    // right-hand side before the solve masks and shifts it.
-    gpu::GpuBufferHandle systemBuffer;
-    gpu::GpuBufferHandle packed;
-    gpu::GpuBufferHandle original;
-    const std::uint64_t planeBytes = cells * sizeof(float);
-    s = runtime.acquire(4 * planeBytes, systemBuffer);
-    if (s) {
-        s = runtime.acquire(3 * planeBytes, packed);
-    }
-    if (s) {
-        s = runtime.acquire(planeBytes, original);
-    }
-    if (s) {
-        s = runtime.acquire(planeBytes, _pressure);
-    }
-    if (s) {
-        s = uploadAll(runtime, { { system.fixedFlux[0].data(), planeBytes, &systemBuffer.buffer(), 0 }, { system.fixedFlux[1].data(), planeBytes, &systemBuffer.buffer(), planeBytes }, { system.fixedFlux[2].data(), planeBytes, &systemBuffer.buffer(), 2 * planeBytes }, { system.goals.data(), planeBytes, &systemBuffer.buffer(), 3 * planeBytes } });
-    }
+    s = uploadAll(runtime, { { system.fixedFlux[0].data(), planeBytes, &_system.buffer(), 0 }, { system.fixedFlux[1].data(), planeBytes, &_system.buffer(), planeBytes }, { system.fixedFlux[2].data(), planeBytes, &_system.buffer(), 2 * planeBytes }, { system.goals.data(), planeBytes, &_system.buffer(), 3 * planeBytes } });
     if (!s) {
         release();
 
         return s;
     }
-    _pressureCells = cells;
+    gpu::GpuBuffer& systemBuffer = _system.buffer();
+    gpu::GpuBuffer& packed = _packed.buffer();
+    gpu::GpuBuffer& original = _original.buffer();
 
     const auto pack = [&](Recorder& rec) -> gpu::GpuStatus {
         gpu::GpuStatus r;
         for (int a = 0; r && a < 3; ++a) {
-            r = rec.context().copyBuffer(device.velocityData(a), 0, packed.buffer(), static_cast<std::uint64_t>(a) * planeBytes, planeBytes);
+            r = rec.context().copyBuffer(device.velocityData(a), 0, packed, static_cast<std::uint64_t>(a) * planeBytes, planeBytes);
         }
 
         return r;
@@ -1083,7 +1100,7 @@ PyroPressureSolverGpu::project(gpu::GpuRuntime& runtime,
             PyroPressureParams p = rec.params(0);
             p.hv = static_cast<float>(hv);
             p.hv2 = static_cast<float>(hv2);
-            r = rec.dispatch(gpu::GpuKernelId::pyro_pressure_rhs, { 0, -1, &original.buffer(), &_levels[0].b.buffer(), &packed.buffer(), &systemBuffer.buffer() }, p,
+            r = rec.dispatch(gpu::GpuKernelId::pyro_pressure_rhs, { 0, -1, &original, &_levels[0].b.buffer(), &packed, &systemBuffer }, p,
                              ceilDiv(cells, kThreads));
         }
 
@@ -1096,7 +1113,7 @@ PyroPressureSolverGpu::project(gpu::GpuRuntime& runtime,
             PyroPressureParams p = rec.params(0);
             p.axis = a;
             p.hv = static_cast<float>(hv);
-            r = rec.dispatch(gpu::GpuKernelId::pyro_pressure_velocity, { 0, -1, &device.velocityData(static_cast<int>(a)), nullptr, &phi, &systemBuffer.buffer() }, p,
+            r = rec.dispatch(gpu::GpuKernelId::pyro_pressure_velocity, { 0, -1, &device.velocityData(static_cast<int>(a)), nullptr, &phi, &systemBuffer }, p,
                              ceilDiv(cells, kThreads));
         }
         if (r) {
@@ -1104,7 +1121,7 @@ PyroPressureSolverGpu::project(gpu::GpuRuntime& runtime,
         }
         std::uint32_t at = 0;
         if (r) {
-            r = rec.reduce(kReduceDivergence, { 0, -1, &original.buffer(), &_levels[0].b.buffer(), &packed.buffer(), &systemBuffer.buffer() }, false, at,
+            r = rec.reduce(kReduceDivergence, { 0, -1, &original, &_levels[0].b.buffer(), &packed, &systemBuffer }, false, at,
                            static_cast<float>(hv), static_cast<float>(hv2));
         }
         if (r) {

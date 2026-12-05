@@ -244,7 +244,8 @@ stepCount(const TraceRule& rule,
     return static_cast<int>(std::min(std::ceil(travel), cap));
 }
 
-// Integrates dp/dt = rate(p) from @p start over @p dt, which is negative for a back-trace.
+// Integrates dp/dt = rate(p) from @p start over @p dt, which is negative for a back-trace. The
+// trace stops at the start of a step that reads a non-finite velocity.
 Vec3
 trace(const VelocitySampler& velocity,
       const TraceRule& rule,
@@ -259,27 +260,28 @@ trace(const VelocitySampler& velocity,
         if (n > 0) {
             k1 = velocity.rate(p);
         }
+        Vec3 next = p;
         switch (rule.method) {
         case PyroTraceMethod::eTraceForwardEuler:
-            p = axpy(p, tau, k1);
+            next = axpy(p, tau, k1);
             break;
         case PyroTraceMethod::eTraceAverageOfTwo: {
             const Vec3 k2 = velocity.rate(axpy(p, tau, k1));
             for (int a = 0; a < 3; ++a) {
-                p[a] += 0.5 * tau * (k1[a] + k2[a]);
+                next[a] += 0.5 * tau * (k1[a] + k2[a]);
             }
             break;
         }
         case PyroTraceMethod::eTraceExplicitMidpoint: {
             const Vec3 k2 = velocity.rate(axpy(p, 0.5 * tau, k1));
-            p = axpy(p, tau, k2);
+            next = axpy(p, tau, k2);
             break;
         }
         case PyroTraceMethod::eTraceRungeKutta3: {
             const Vec3 k2 = velocity.rate(axpy(p, 0.5 * tau, k1));
             const Vec3 k3 = velocity.rate(axpy(p, 0.75 * tau, k2));
             for (int a = 0; a < 3; ++a) {
-                p[a] += tau * (2. * k1[a] + 3. * k2[a] + 4. * k3[a]) / 9.;
+                next[a] += tau * (2. * k1[a] + 3. * k2[a] + 4. * k3[a]) / 9.;
             }
             break;
         }
@@ -288,11 +290,15 @@ trace(const VelocitySampler& velocity,
             const Vec3 k3 = velocity.rate(axpy(p, 0.5 * tau, k2));
             const Vec3 k4 = velocity.rate(axpy(p, tau, k3));
             for (int a = 0; a < 3; ++a) {
-                p[a] += tau * (k1[a] + 2. * k2[a] + 2. * k3[a] + k4[a]) / 6.;
+                next[a] += tau * (k1[a] + 2. * k2[a] + 2. * k3[a] + k4[a]) / 6.;
             }
             break;
         }
         }
+        if (!std::isfinite(next[0]) || !std::isfinite(next[1]) || !std::isfinite(next[2])) {
+            break;
+        }
+        p = next;
     }
 
     return p;
@@ -450,7 +456,8 @@ advectBatch(const SparseTileField& scratch,
     rule.latticeScale = lattice.scale;
 
     const SparseTileTopology& topology = scratch.topology();
-    const auto forEachVoxel = [&](const std::function<void(std::size_t at, const Vec3& p)>& body) {
+    // `voxel` is the lattice voxel at `at`, `p` its centre in scalar voxels.
+    const auto forEachVoxel = [&](const std::function<void(std::size_t at, const Vec3& voxel, const Vec3& p)>& body) {
         scratch.forEachTile([&](std::int32_t slot) {
             const SparseTileCoord& c = topology.coordOf(slot);
             const std::size_t first = static_cast<std::size_t>(slot) * kSparseTileVoxels;
@@ -458,7 +465,7 @@ advectBatch(const SparseTileField& scratch,
                 const std::int32_t i = c.x * kSparseTileDim + (off >> (2 * kSparseTileLog2));
                 const std::int32_t j = c.y * kSparseTileDim + ((off >> kSparseTileLog2) & kTileMask);
                 const std::int32_t k = c.z * kSparseTileDim + (off & kTileMask);
-                body(first + static_cast<std::size_t>(off), latticeVoxelToIndex(lattice, i, j, k));
+                body(first + static_cast<std::size_t>(off), Vec3 { double(i), double(j), double(k) }, latticeVoxelToIndex(lattice, i, j, k));
             }
         });
     };
@@ -467,8 +474,21 @@ advectBatch(const SparseTileField& scratch,
     };
 
     const bool corrected = s.scheme != PyroAdvectionScheme::eSemiLagrangian;
-    forEachVoxel([&](std::size_t at, const Vec3& p) {
+    // The corrections reuse the back-traced point. Kept in float relative to its voxel, it costs 12
+    // bytes a voxel and keeps its precision however far the voxel is from the origin.
+    std::vector<float> backs(corrected ? 3 * topology.tileCount() * kSparseTileVoxels : 0);
+    const auto backOf = [&backs](std::size_t at, const Vec3& voxel) {
+        const float* d = backs.data() + 3 * at;
+
+        return Vec3 { voxel[0] + d[0], voxel[1] + d[1], voxel[2] + d[2] };
+    };
+    forEachVoxel([&](std::size_t at, const Vec3& voxel, const Vec3& p) {
         const Vec3 q = indexToLattice(lattice, trace(velocity, rule, p, -dt));
+        if (corrected) {
+            for (int a = 0; a < 3; ++a) {
+                backs[3 * at + static_cast<std::size_t>(a)] = static_cast<float>(q[a] - voxel[a]);
+            }
+        }
         for (const ChannelJob& job : jobs) {
             const float v = scratch.sampleScalarIndex(job.sourceField, q);
             if (corrected) {
@@ -483,8 +503,8 @@ advectBatch(const SparseTileField& scratch,
     }
 
     if (s.scheme == PyroAdvectionScheme::eModifiedMacCormack) {
-        forEachVoxel([&](std::size_t at, const Vec3& p) {
-            const Vec3 back = indexToLattice(lattice, trace(velocity, rule, p, -dt));
+        forEachVoxel([&](std::size_t at, const Vec3& voxel, const Vec3& p) {
+            const Vec3 back = backOf(at, voxel);
             const Vec3 forth = indexToLattice(lattice, trace(velocity, rule, p, dt));
             const TapStencil stencil = tapStencil(topology, back);
             for (const ChannelJob& job : jobs) {
@@ -500,7 +520,7 @@ advectBatch(const SparseTileField& scratch,
         return;
     }
 
-    forEachVoxel([&](std::size_t at, const Vec3& p) {
+    forEachVoxel([&](std::size_t at, const Vec3&, const Vec3& p) {
         const Vec3 forth = indexToLattice(lattice, trace(velocity, rule, p, dt));
         for (const ChannelJob& job : jobs) {
             const double source = job.source[at];
@@ -508,8 +528,8 @@ advectBatch(const SparseTileField& scratch,
             job.tilde[at] = static_cast<float>(source + 0.5 * (source - returned));
         }
     });
-    forEachVoxel([&](std::size_t at, const Vec3& p) {
-        const Vec3 back = indexToLattice(lattice, trace(velocity, rule, p, -dt));
+    forEachVoxel([&](std::size_t at, const Vec3& voxel, const Vec3&) {
+        const Vec3 back = backOf(at, voxel);
         const TapStencil stencil = tapStencil(topology, back);
         for (const ChannelJob& job : jobs) {
             const double c = scratch.sampleScalarIndex(job.tildeField, back);
@@ -889,8 +909,15 @@ recordBatch(gpu::GpuRecordContext& ctx,
     const std::uint64_t workBytes = std::max<std::uint64_t>(plane * p.channelCount, 1) * sizeof(float);
     gpu::GpuBuffer* hat = nullptr;
     gpu::GpuBuffer* tilde = nullptr;
+    gpu::GpuBuffer* back = nullptr;
     if (scheme != PyroAdvectionScheme::eSemiLagrangian) {
+        if (3 * plane > std::numeric_limits<std::uint32_t>::max()) {
+            return failure("pyro advection: the lattice holds more than 2^32 / 3 voxels, too many to keep their back-traces");
+        }
         if (gpu::GpuStatus s = ctx.scratch(workBytes, hat); !s) {
+            return s;
+        }
+        if (gpu::GpuStatus s = ctx.scratch(std::max<std::uint64_t>(3 * plane, 1) * sizeof(float), back); !s) {
             return s;
         }
     }
@@ -903,7 +930,7 @@ recordBatch(gpu::GpuRecordContext& ctx,
     const auto dispatch = [&](gpu::GpuKernelId kernel, const gpu::GpuBuffer* aux0, const gpu::GpuBuffer* aux1, const gpu::GpuBuffer* dst) {
         gpu::GpuStatus s = ctx.dispatch(kernel,
                                         { batch.latticeCoords, batch.latticeNeighbours, &device.velocityCoords(), &device.velocityNeighbours(),
-                                          batch.velocity, batch.channels, batch.source, aux0, aux1, dst },
+                                          batch.velocity, batch.channels, batch.source, aux0, aux1, dst, back ? back : dst },
                                         p, threads);
         if (s) {
             ctx.computeBarrier();

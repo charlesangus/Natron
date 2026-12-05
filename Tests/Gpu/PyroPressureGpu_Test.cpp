@@ -566,6 +566,80 @@ TEST(PyroPressureGpu, TileFilledBySolidMatchesCpu)
         "tile filled by solid");
 }
 
+TEST(PyroPressureGpu, RepeatedProjectionsKeepTheUploadUntilTheHierarchyChanges)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    gpu::GpuRuntime& vk = runtime->runtime();
+    PyroPressureSolverGpu gpuSolver;
+    std::uint64_t lastRevision = 0;
+    const auto project = [&](int tiles, int solidEnd, float speed, bool rebuilds, const std::string& what) {
+        const auto make = [&] {
+            SparseTileField field(1., { 0., 0., 0. });
+            field.setActiveTiles(cubeTiles(0, tiles));
+            const int solid = field.addScalarField("solid", 0.f);
+            for (int i = 8; i < solidEnd; ++i) {
+                for (int j = 8; j < solidEnd; ++j) {
+                    for (int k = 8; k < solidEnd; ++k) {
+                        field.setScalarValue(solid, i, j, k, 1.f);
+                    }
+                }
+            }
+            const int extent = tiles * kSparseTileDim;
+            for (int a = 0; a < 3; ++a) {
+                for (int i = 0; i <= extent; ++i) {
+                    for (int j = 0; j <= extent; ++j) {
+                        for (int k = 0; k <= extent; ++k) {
+                            field.setVelocityValue(a, i, j, k, speed * noise(i, j, k, a));
+                        }
+                    }
+                }
+            }
+
+            return field;
+        };
+        SparseTileField cpu = make();
+        SparseTileField gpu = make();
+        PyroPressureSettings settings;
+        settings.solidFractionField = 0;
+        settings.tolerance = 1e-4;
+        double inputPeak = 0.;
+        for (int a = 0; a < 3; ++a) {
+            inputPeak = std::max(inputPeak, peakOf(velocityPlane(cpu, a)));
+        }
+
+        PyroPressureSolver solver;
+        solver.project(cpu, settings);
+        SparseTileFieldGpu device;
+        const gpu::GpuStatus uploaded = device.upload(vk, gpu);
+        ASSERT_TRUE(bool(uploaded)) << what << ": " << uploaded.message;
+        PyroPressureStats stats;
+        const gpu::GpuStatus projected = gpuSolver.project(vk, gpu, device, settings, stats);
+        ASSERT_TRUE(bool(projected)) << what << ": " << projected.message;
+        const gpu::GpuStatus downloaded = device.download(vk, gpu);
+        ASSERT_TRUE(bool(downloaded)) << what << ": " << downloaded.message;
+
+        const std::uint64_t revision = gpuSolver.multigrid().revision();
+        if (rebuilds) {
+            EXPECT_NE(revision, lastRevision) << what;
+        } else {
+            EXPECT_EQ(revision, lastRevision) << what;
+        }
+        lastRevision = revision;
+        EXPECT_TRUE(stats.converged) << what;
+        for (int a = 0; a < 3; ++a) {
+            expectArraysClose(velocityPlane(gpu, a), velocityPlane(cpu, a), kTolerance, what + ", velocity axis " + std::to_string(a), inputPeak);
+        }
+    };
+    project(4, 16, 1.f, true, "first projection");
+    project(4, 16, -0.5f, false, "new velocity");
+    project(4, 20, 1.f, true, "larger solid");
+    project(5, 20, 1.f, true, "more tiles");
+    project(5, 20, 2.f, false, "new velocity on more tiles");
+}
+
 #else // NATRON_HAVE_GPU
 
 TEST(PyroPressureGpu, PoissonProblemMatchesCpu)

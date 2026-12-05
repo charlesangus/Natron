@@ -56,6 +56,11 @@ file(GLOB NatronEngineGeo_HEADERS Geo/*.h)
 file(GLOB NatronEngineGeo_SOURCES Geo/*.cpp)
 list(APPEND NatronEngine_HEADERS ${NatronEngineGeo_HEADERS})
 list(APPEND NatronEngine_SOURCES ${NatronEngineGeo_SOURCES})
+# Engine/Geo/Sparse/ is the sparse tile grid the volume solvers run on.
+file(GLOB NatronEngineGeoSparse_HEADERS Geo/Sparse/*.h)
+file(GLOB NatronEngineGeoSparse_SOURCES Geo/Sparse/*.cpp)
+list(APPEND NatronEngine_HEADERS ${NatronEngineGeoSparse_HEADERS})
+list(APPEND NatronEngine_SOURCES ${NatronEngineGeoSparse_SOURCES})
 # Engine/Kernel/ is the context-neutral kernel language front end and bytecode; no Geo types.
 file(GLOB NatronEngineKernel_HEADERS Kernel/*.h)
 file(GLOB NatronEngineKernel_SOURCES Kernel/*.cpp)

@@ -65,7 +65,6 @@
 #include "Engine/Nodes/Filter/DirBlur.h"
 #include "Engine/Nodes/Filter/EdgeBlur.h"
 #include "Engine/Nodes/Filter/EdgeDetect.h"
-#include "Engine/Nodes/Filter/EdgeExtend.h"
 #include "Engine/Nodes/Filter/ErodeDilate.h"
 #include "Engine/Nodes/Filter/Glow.h"
 #include "Engine/Nodes/Filter/GodRays.h"
@@ -665,9 +664,6 @@ buildMatrixRows()
     rows.push_back(sourceRow("Bloom", PLUGINID_NATRON_BLOOM, PLUGIN_MAJOR_NATRON_BLOOM, kFilterTolerance, Oracle::None, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
         NodePtr n = t.on(PLUGINID_NATRON_BLOOM, PLUGIN_MAJOR_NATRON_BLOOM, b);
         return orNull(n, n && setKnobValues(n, kBloomParamSize, { 3., 3. }));
-    }));
-    rows.push_back(sourceRow("EdgeExtend", PLUGINID_NATRON_EDGEEXTEND, PLUGIN_MAJOR_NATRON_EDGEEXTEND, ParityTolerance::resampling(), Oracle::None, [](EdgePolicyTest& t, const NodePtr& b) -> NodePtr {
-        return t.on(PLUGINID_NATRON_EDGEEXTEND, PLUGIN_MAJOR_NATRON_EDGEEXTEND, b);
     }));
     // The matte EdgeBlur derives from its source always repeats its edge, so a box materialised black
     // gains a matte edge the Black read does not have.

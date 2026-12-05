@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -53,6 +54,8 @@
 #include "Engine/Nodes/Geometry/GeoWrangle.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/Particles/ParticleRender.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/USDCamera.h"
 #include "Engine/RectI.h"
 #include "Engine/ViewIdx.h"
 
@@ -103,6 +106,68 @@ particle(double x,
     p.id = id;
 
     return p;
+}
+
+// A camera at (0, 0, distance) looking down -Z onto a 100 x 100 frame: a world point at depth d
+// lands at 50 + 100 x / d, 50 + 100 y / d.
+ParticleRenderParams
+cameraParams(double distance)
+{
+    const std::array<double, 16> cameraToWorld = {
+        1., 0., 0., 0.,
+        0., 1., 0., 0.,
+        0., 0., 1., 0.,
+        0., 0., distance, 1.
+    };
+    const std::array<double, 16> cameraToFrame = {
+        1., 0., 0., 0.,
+        0., 1., 0., 0.,
+        -0.5, -0.5, 0., -1.,
+        0., 0., 1., 0.
+    };
+    ParticleRenderParams params;
+
+    EXPECT_TRUE(particleRenderCamera(cameraToWorld, cameraToFrame, 100., 100., &params.camera));
+    params.useCamera = true;
+
+    return params;
+}
+
+ParticleRenderParticle
+worldParticle(double x,
+              double y,
+              double z,
+              float radius,
+              float r,
+              float g,
+              float b,
+              std::int64_t id = 0)
+{
+    ParticleRenderParticle p = particle(x, y, radius, r, g, b, 1.f, id);
+    p.z = z;
+
+    return p;
+}
+
+// The alpha-weighted centre of the canvas.
+void
+alphaCentroid(const Canvas& canvas,
+              double* x,
+              double* y)
+{
+    double sum = 0.;
+    double sx = 0.;
+    double sy = 0.;
+    for (int j = canvas.bounds.y1; j < canvas.bounds.y2; ++j) {
+        for (int i = canvas.bounds.x1; i < canvas.bounds.x2; ++i) {
+            const double a = canvas.at(i, j, 3);
+            sum += a;
+            sx += a * (i + 0.5);
+            sy += a * (j + 0.5);
+        }
+    }
+    *x = (sum > 0.) ? sx / sum : 0.;
+    *y = (sum > 0.) ? sy / sum : 0.;
 }
 } // namespace
 
@@ -439,6 +504,129 @@ TEST_F(ParticleRenderTest, ACancelledSplatReportsIt)
     EXPECT_FALSE(particleRenderSplat(particles, nullptr, ParticleRenderParams(), target.bounds, target, cancel, 4));
 }
 
+TEST_F(ParticleRenderTest, ACameraHasTheFrameItWasBuiltFrom)
+{
+    const ParticleRenderParams params = cameraParams(10.);
+
+    EXPECT_NEAR(-1., params.camera.worldToDepth[2], 1e-12);
+    EXPECT_NEAR(10., params.camera.worldToDepth[3], 1e-12);
+    EXPECT_NEAR(1., params.camera.right[0], 1e-12);
+    EXPECT_NEAR(0., params.camera.right[1], 1e-12);
+    EXPECT_NEAR(0., params.camera.right[2], 1e-12);
+}
+
+TEST_F(ParticleRenderTest, AParticleAtTheLookAtPointRendersAtTheFrameCentre)
+{
+    const ParticleRenderParams params = cameraParams(10.);
+    const Canvas canvas = splat({ worldParticle(0., 0., 0., 1.f, 1.f, 1.f, 1.f) }, params, 100, 100);
+    double cx = 0.;
+    double cy = 0.;
+
+    alphaCentroid(canvas, &cx, &cy);
+    EXPECT_GT(canvas.total(3), 0.);
+    EXPECT_NEAR(50., cx, 1e-4);
+    EXPECT_NEAR(50., cy, 1e-4);
+    EXPECT_FLOAT_EQ(1.f, canvas.at(50, 50, 3));
+    // Radius 1 at depth 10 is 10 pixels across the frame.
+    EXPECT_FLOAT_EQ(1.f, canvas.at(58, 50, 3));
+    EXPECT_EQ(0.f, canvas.at(62, 50, 3));
+}
+
+TEST_F(ParticleRenderTest, DoublingTheDistanceHalvesTheRadius)
+{
+    const ParticleRenderParams params = cameraParams(10.);
+    const std::vector<ParticleRenderParticle> particles = {
+        worldParticle(0., 0., 0., 2.f, 1.f, 1.f, 1.f, 0),
+        worldParticle(0., 0., -10., 2.f, 1.f, 1.f, 1.f, 1),
+    };
+    std::vector<ParticleRenderParticle> projected;
+    RenderCancellation cancel([] { return false; });
+
+    ASSERT_TRUE(particleRenderProject(particles, params, &projected, cancel, 4));
+    ASSERT_EQ(2u, projected.size());
+    EXPECT_NEAR(10., projected[0].depth, 1e-9);
+    EXPECT_NEAR(20., projected[1].depth, 1e-9);
+    EXPECT_NEAR(20., projected[0].radius, 1e-4);
+    EXPECT_NEAR(10., projected[1].radius, 1e-4);
+    EXPECT_NEAR(0.5, projected[1].radius / projected[0].radius, 1e-6);
+
+    const Canvas nearCanvas = splat({ particles[0] }, params, 100, 100);
+    const Canvas farCanvas = splat({ particles[1] }, params, 100, 100);
+    EXPECT_FLOAT_EQ(1.f, nearCanvas.at(65, 50, 3));
+    EXPECT_EQ(0.f, farCanvas.at(65, 50, 3));
+    EXPECT_FLOAT_EQ(1.f, farCanvas.at(57, 50, 3));
+    // Half the radius is a quarter of the area.
+    EXPECT_NEAR(0.25, farCanvas.total(3) / nearCanvas.total(3), 0.01);
+}
+
+TEST_F(ParticleRenderTest, ParticlesBehindTheCameraDoNotRender)
+{
+    const ParticleRenderParams params = cameraParams(10.);
+    const std::vector<ParticleRenderParticle> particles = {
+        worldParticle(0., 0., 12., 1.f, 1.f, 1.f, 1.f, 0),
+        worldParticle(0., 0., 10., 1.f, 1.f, 1.f, 1.f, 1),
+    };
+    std::vector<ParticleRenderParticle> projected;
+    RenderCancellation cancel([] { return false; });
+
+    ASSERT_TRUE(particleRenderProject(particles, params, &projected, cancel, 4));
+    EXPECT_TRUE(projected.empty());
+    const Canvas canvas = splat(particles, params, 100, 100);
+    EXPECT_EQ(0., canvas.total(3));
+}
+
+TEST_F(ParticleRenderTest, ThroughACameraOverPutsTheNearerOnTop)
+{
+    const ParticleRenderParams params = cameraParams(10.);
+    // The far one has the higher id, which would put it on top without a camera.
+    const Canvas canvas = splat({ worldParticle(0., 0., 0., 1.f, 0.f, 1.f, 0.f, 0),
+                                  worldParticle(0., 0., -5., 2.f, 1.f, 0.f, 0.f, 1) },
+                                params, 100, 100);
+
+    EXPECT_FLOAT_EQ(0.f, canvas.at(50, 50, 0));
+    EXPECT_FLOAT_EQ(1.f, canvas.at(50, 50, 1));
+    // Outside the near one, the far one shows.
+    EXPECT_FLOAT_EQ(1.f, canvas.at(50 + 12, 50, 0));
+}
+
+TEST_F(ParticleRenderTest, ThroughACameraEachMotionBlurSampleIsProjected)
+{
+    ParticleRenderParams params = cameraParams(10.);
+    const ParticleRenderCamera camera = params.camera;
+    // Depth 1 at the rendered frame, 0.5 at the first sample and -0.5, behind the camera, at the second.
+    ParticleRenderParticle moving = worldParticle(0., 0., 9., 0.01f, 1.f, 1.f, 1.f);
+    moving.vz = 48.;
+    params.fps = 24.;
+    params.motionBlurSamples = 2;
+    params.shutterOpen = 0.;
+    params.shutterClose = 1.;
+    const Canvas blurred = splat({ moving }, params, 100, 100);
+
+    ParticleRenderParams still;
+    still.camera = camera;
+    still.useCamera = true;
+    ParticleRenderParticle resting = moving;
+    resting.vz = 0.;
+    const Canvas sharp = splat({ resting }, still, 100, 100);
+
+    ASSERT_GT(sharp.total(3), 0.);
+    EXPECT_NEAR(0.5, blurred.total(3) / sharp.total(3), 1e-5);
+
+    // Sideways, the samples land where each projects: at depth 1 a world unit is 100 pixels, so
+    // 0.08 either way a quarter frame from the rendered one is 8 pixels.
+    ParticleRenderParticle sideways = worldParticle(0., 0., 9., 0.01f, 1.f, 1.f, 1.f);
+    sideways.vx = 0.08 / (0.25 / 24.);
+    ParticleRenderParams across = still;
+    across.fps = 24.;
+    across.motionBlurSamples = 2;
+    across.shutterOpen = -0.5;
+    across.shutterClose = 0.5;
+    const Canvas spread = splat({ sideways }, across, 100, 100);
+    EXPECT_GT(spread.at(41, 50, 3), 0.f);
+    EXPECT_GT(spread.at(57, 50, 3), 0.f);
+    EXPECT_EQ(0.f, spread.at(50, 50, 3));
+}
+
 TEST_F(ParticleRenderTest, TheNodeDrawsItsParticlesInItsFormat)
 {
     NodePtr cube = add(PLUGINID_NATRON_GEOPRIMITIVE);
@@ -480,4 +668,71 @@ TEST_F(ParticleRenderTest, TheNodeDrawsItsParticlesInItsFormat)
     // Radius 4: 6 pixels along is outside.
     EXPECT_EQ(0.f, image.at(x + 6, y, 3));
     EXPECT_EQ(0.f, image.at(2, 28, 3));
+}
+
+TEST_F(ParticleRenderTest, TheNodeSeesItsParticlesThroughTheCameraIn3D)
+{
+    NodePtr cube = add(PLUGINID_NATRON_GEOPRIMITIVE);
+    ASSERT_TRUE(cube != NULL);
+    KnobChoicePtr type = std::dynamic_pointer_cast<KnobChoice>(cube->getKnobByName(kGeoPrimitiveParamType));
+    ASSERT_TRUE(type != NULL);
+    type->setValue((int)eGeoShapeCube);
+    NodePtr one = wrangle(cube, "if (@ptnum != 0) { int r = removepoint(0, @ptnum); }");
+    ASSERT_TRUE(one != NULL);
+    NodePtr styled = wrangle(one, "@P = set(0, 0, 0); f@pscale = 1;");
+    ASSERT_TRUE(styled != NULL);
+    NodePtr camera = add(PLUGINID_NATRON_USDCAMERA);
+    ASSERT_TRUE(camera != NULL);
+    KnobDoublePtr translate = std::dynamic_pointer_cast<KnobDouble>(camera->getKnobByName(kSceneParamTranslate));
+    ASSERT_TRUE(translate != NULL);
+    translate->setValue(10., ViewSpec::all(), 2);
+    NodePtr render = add(PLUGINID_NATRON_PARTICLERENDER);
+    ASSERT_TRUE(render != NULL);
+    connectNodes(styled, render, ParticleRender::kInputParticles, true);
+    connectNodes(camera, render, ParticleRender::kInputCamera, true);
+    KnobIntPtr size = std::dynamic_pointer_cast<KnobInt>(render->getKnobByName(kNatronParamFormatSize));
+    KnobDoublePtr par = std::dynamic_pointer_cast<KnobDouble>(render->getKnobByName(kNatronParamFormatPar));
+    KnobChoicePtr space = std::dynamic_pointer_cast<KnobChoice>(render->getKnobByName(kParticleRenderParamSpace));
+    KnobChoicePtr fitMode = std::dynamic_pointer_cast<KnobChoice>(render->getKnobByName(kParticleRenderParamFitMode));
+    ASSERT_TRUE(size != NULL);
+    ASSERT_TRUE(par != NULL);
+    ASSERT_TRUE(space != NULL);
+    ASSERT_TRUE(fitMode != NULL);
+    size->setValue(64, ViewSpec::all(), 0);
+    size->setValue(64, ViewSpec::all(), 1);
+    par->setValue(1.);
+    fitMode->setValue(1);
+
+    // Space 2D draws the particle where its P is, in pixels, and says the camera is ignored.
+    space->setValue(1);
+    GeoImageSampler flat;
+    std::string failure;
+    ASSERT_TRUE(geoRunOnOwnThread([&](std::string* f) {
+        return geoRenderImage(render, 1., ViewIdx(0), ImageLayerDesc::getRGBAComponents(), "draw", &flat, f);
+    },
+                                  &failure))
+        << failure;
+    EXPECT_TRUE(render->hasPersistentMessage());
+    EXPECT_GT(flat.at(0 - flat.originX, 0 - flat.originY, 3), 0.5f);
+    EXPECT_EQ(0.f, (float)flat.at(32 - flat.originX, 32 - flat.originY, 3));
+
+    // A 50 mm lens behind a 36 mm wide aperture, fitted horizontally: at depth 10 the frame is 7.2
+    // wide, so radius 1 is 64 / 7.2 pixels, about 8.9.
+    space->setValue(0);
+    GeoImageSampler seen;
+    ASSERT_TRUE(geoRunOnOwnThread([&](std::string* f) {
+        return geoRenderImage(render, 1., ViewIdx(0), ImageLayerDesc::getRGBAComponents(), "draw", &seen, f);
+    },
+                                  &failure))
+        << failure;
+    EXPECT_FALSE(render->hasPersistentMessage());
+    ASSERT_EQ(64, seen.width);
+    ASSERT_EQ(64, seen.height);
+    const int x = 32 - seen.originX;
+    const int y = 32 - seen.originY;
+    EXPECT_NEAR(1., seen.at(x, y, 3), 1e-5);
+    EXPECT_NEAR(1., seen.at(x - 1, y - 1, 3), 1e-5);
+    EXPECT_NEAR(1., seen.at(x + 7, y, 3), 1e-5);
+    EXPECT_EQ(0.f, (float)seen.at(x + 11, y, 3));
+    EXPECT_EQ(0.f, (float)seen.at(x, y - 12, 3));
 }

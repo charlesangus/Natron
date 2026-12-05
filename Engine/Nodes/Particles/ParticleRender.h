@@ -28,15 +28,18 @@
 
 #include "Global/Macros.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <list>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoImageSampler.h"
 #include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Image/GpuRender.h"
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/RectI.h"
 
@@ -47,6 +50,9 @@
 #define kParticleRenderParamMotionBlurSamples "motionBlurSamples"
 #define kParticleRenderParamShutterOpen "shutterOpen"
 #define kParticleRenderParamShutterClose "shutterClose"
+#define kParticleRenderParamSpace "space"
+#define kParticleRenderParamCameraPath "cameraPath"
+#define kParticleRenderParamFitMode "fitMode"
 
 #define kParticleRenderAttrColour "Cd"
 #define kParticleRenderAttrAlpha "Alpha"
@@ -65,21 +71,53 @@ enum ParticleRenderBlendEnum {
 };
 
 /**
- * @brief One particle as the splatter draws it. x, y and radius are in canonical coordinates
- * (full-scale pixels, x scaled by the pixel aspect ratio), vx and vy in canonical units per
- * second. colour is Cd, unpremultiplied; angle is in degrees, counter-clockwise.
+ * @brief One particle as the splatter draws it. Without a camera, x, y and radius are in
+ * canonical coordinates (full-scale pixels, x scaled by the pixel aspect ratio), vx and vy in
+ * canonical units per second, and z and vz are ignored. With one, x, y, z, the velocity and the
+ * radius are in world units until particleRenderProject() makes the radius canonical and sets
+ * depth, the distance in front of the camera. colour is Cd, unpremultiplied; angle is in degrees,
+ * counter-clockwise.
  **/
 struct ParticleRenderParticle {
     double x = 0.;
     double y = 0.;
+    double z = 0.;
     double vx = 0.;
     double vy = 0.;
+    double vz = 0.;
+    double depth = 0.;
     float radius = 1.f;
     float colour[3] = { 1.f, 1.f, 1.f };
     float alpha = 1.f;
     float angle = 0.f;
     std::int64_t id = 0;
 };
+
+/**
+ * @brief A camera the particles are seen through, at the rendered frame.
+ **/
+struct ParticleRenderCamera {
+    // World points, as row vectors [x y z 1], to the frame: after dividing by w, x and y run 0 to 1
+    // across it, y up.
+    std::array<double, 16> worldToFrame {};
+    // The dot product of [x y z 1] with this is the world point's distance in front of the camera.
+    std::array<double, 4> worldToDepth {};
+    // The camera's x axis in world space, of unit length.
+    std::array<double, 3> right {};
+    // The frame's size in canonical coordinates.
+    double frameWidth = 0.;
+    double frameHeight = 0.;
+};
+
+/**
+ * @brief The camera whose matrices GeoCameraProjection::cameraMatrices() gives, seen on a frame of
+ * frameWidth by frameHeight canonical units. False when cameraToWorld cannot be inverted.
+ **/
+bool particleRenderCamera(const std::array<double, 16>& cameraToWorld,
+                          const std::array<double, 16>& cameraToFrame,
+                          double frameWidth,
+                          double frameHeight,
+                          ParticleRenderCamera* camera);
 
 struct ParticleRenderParams {
     ParticleRenderShapeEnum shape = eParticleRenderShapeDisc;
@@ -92,6 +130,9 @@ struct ParticleRenderParams {
     double scaleX = 1.;
     double scaleY = 1.;
     double pixelAspect = 1.;
+    // Whether the particles are in world space, seen through camera.
+    bool useCamera = false;
+    ParticleRenderCamera camera;
 };
 
 /**
@@ -107,8 +148,9 @@ struct ParticleRenderTarget {
 /**
  * @brief Particles binned to the square tiles that cover area: tile t, counted along rows from
  * the bottom-left, lists the particles indices[offsets[t]] to indices[offsets[t + 1]] whose
- * footprint over the whole shutter touches it, in drawing order: by id then index for over, by
- * index for additive. Particles touching no tile appear nowhere.
+ * footprint over the whole shutter touches it, in drawing order: for over, by id then index, or
+ * through a camera far to near, then by id and index; by index for additive. Particles touching
+ * no tile appear nowhere.
  **/
 struct ParticleRenderBins {
     static constexpr int kTileSize = 64;
@@ -123,8 +165,19 @@ struct ParticleRenderBins {
 };
 
 /**
- * @brief Bins particles to the tiles covering area, the pixels at the scale params give. Returns
- * false when cancelled.
+ * @brief With params.useCamera, the particles in front of the camera at the rendered frame, in
+ * their order, each with depth set and its radius the canonical one the camera sees it at; the
+ * others are left out. Without, a copy of particles. Returns false when cancelled.
+ **/
+bool particleRenderProject(const std::vector<ParticleRenderParticle>& particles,
+                           const ParticleRenderParams& params,
+                           std::vector<ParticleRenderParticle>* projected,
+                           RenderCancellation& cancel,
+                           int maxThreads);
+
+/**
+ * @brief Bins particles, as particleRenderProject() leaves them, to the tiles covering area, the
+ * pixels at the scale params give. Returns false when cancelled.
  **/
 bool particleRenderBin(const std::vector<ParticleRenderParticle>& particles,
                        const ParticleRenderParams& params,
@@ -138,9 +191,10 @@ bool particleRenderBin(const std::vector<ParticleRenderParticle>& particles,
  * is touched. Each particle is a disc or gaussian of its radius, or sprite, a premultiplied
  * image of 1 (alpha), 3 or 4 channels, fitted to the square of side twice the radius and turned
  * by angle. Colour is Cd times Alpha, alpha Alpha, times the footprint or the sprite. Over
- * composites the particles in id order, the higher on top; additive sums them. With N motion
- * blur samples, each particle is drawn N times along v over the shutter, each at 1/N, before it
- * is composited. Returns false when cancelled.
+ * composites the particles in id order, the higher on top, or through a camera far to near;
+ * additive sums them. With N motion blur samples, each particle is drawn N times along v over
+ * the shutter, each at 1/N, before it is composited; through a camera, each sample is projected
+ * on its own, and one behind the camera is not drawn. Returns false when cancelled.
  **/
 bool particleRenderSplat(const std::vector<ParticleRenderParticle>& particles,
                          const GeoImageSampler* sprite,
@@ -149,6 +203,21 @@ bool particleRenderSplat(const std::vector<ParticleRenderParticle>& particles,
                          const ParticleRenderTarget& target,
                          RenderCancellation& cancel,
                          int maxThreads);
+
+/**
+ * @brief Records into context the GPU draw of what particleRenderSplat() draws without a sprite,
+ * over window, which output must hold and the GPU clears first. The particles are projected and
+ * binned on the CPU. Returns false when it cannot be recorded, with *errorMessage set, or when
+ * cancelled, with it empty.
+ **/
+bool particleRenderRecordGpu(gpu::GpuRecordContext& context,
+                             const std::vector<ParticleRenderParticle>& particles,
+                             const ParticleRenderParams& params,
+                             const RectI& window,
+                             const GpuImageView& output,
+                             RenderCancellation& cancel,
+                             int maxThreads,
+                             std::string* errorMessage);
 
 /**
  * @brief The live points of detail as particles: P, pscale (1 when absent), Cd and Alpha (1
@@ -184,7 +253,9 @@ public:
                        "pixels is its pscale, coloured by Cd and Alpha, or, with a Sprite image connected, "
                        "that image fitted to the same size and turned by angle. Over composites them in id "
                        "order, Additive sums them. Motion blur draws each particle several times along v "
-                       "over the shutter. The output is premultiplied. Camera is not used yet.",
+                       "over the shutter. The output is premultiplied. With Space 3D, the particles are in world "
+                       "space, seen through the camera on Camera: each drawn where it projects, its size "
+                       "shrinking with distance, the nearer over the farther.",
         .grouping = PLUGIN_GROUP_3D "/Particles",
         .majorVersion = 1,
         .minorVersion = 0,
@@ -250,6 +321,16 @@ public:
                                                 int* passThroughView,
                                                 int* passThroughInputNb) OVERRIDE FINAL;
 
+    // Without a Sprite, the particles are drawn on the GPU; the geometry and the camera are still
+    // evaluated on the CPU.
+    virtual std::optional<OpKind> opKind() const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool canRenderOnGpu(const GpuQuery& query) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool readsGpuInput(int inputNb,
+                               const ImageLayerDesc& plane,
+                               double time,
+                               ViewIdx view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual StatusEnum renderGpu(const GpuRenderArgs& args) OVERRIDE FINAL WARN_UNUSED_RETURN;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -271,11 +352,33 @@ private:
                      GeoImageSampler* sprite,
                      bool* haveSprite);
 
+    // The particles at time and view, and params for a render at scale; false with the node's
+    // message set when they cannot be drawn, or when aborted.
+    bool prepareDraw(double time,
+                     ViewIdx view,
+                     const RenderScale& scale,
+                     bool byPassCache,
+                     std::vector<ParticleRenderParticle>* particles,
+                     ParticleRenderParams* params);
+
+    bool fetchParticles(double time,
+                        ViewIdx view,
+                        bool byPassCache,
+                        std::vector<ParticleRenderParticle>* particles);
+
+    // Sets params' camera when Space is 3D; false with the node's message set when there is none.
+    bool fetchCamera(double time,
+                     ViewIdx view,
+                     ParticleRenderParams* params);
+
     KnobChoiceWPtr _shape;
     KnobChoiceWPtr _blend;
     KnobIntWPtr _motionBlurSamples;
     KnobDoubleWPtr _shutterOpen;
     KnobDoubleWPtr _shutterClose;
+    KnobChoiceWPtr _space;
+    KnobStringWPtr _cameraPath;
+    KnobChoiceWPtr _fitMode;
     KnobIntWPtr _formatSize;
     KnobDoubleWPtr _formatPar;
 };

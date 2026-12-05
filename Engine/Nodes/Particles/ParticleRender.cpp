@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -50,8 +51,15 @@
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 #include "Engine/Nodes/Image/ExtentKnobs.h"
+#include "Engine/Nodes/Image/GpuRender.h"
+#include "Engine/Nodes/Scene/GeoCameraProjection.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RectD.h"
+#include "Engine/ScenePayload.h"
+
+#ifdef NATRON_HAVE_GPU
+#include "Engine/Gpu/GpuRecord.h"
+#endif
 
 NATRON_NAMESPACE_ENTER
 
@@ -67,11 +75,11 @@ struct Footprint {
     double support = 0.;
     double sigma2 = 0.;
     double peak = 0.;
-    // Centres at the first and last motion blur samples.
-    double x0 = 0.;
-    double y0 = 0.;
-    double x1 = 0.;
-    double y1 = 0.;
+    // The box of the centres of the motion blur samples.
+    double minX = 0.;
+    double maxX = 0.;
+    double minY = 0.;
+    double maxY = 0.;
 };
 
 int
@@ -92,7 +100,44 @@ sampleTime(const ParticleRenderParams& params,
     return params.shutterOpen + (params.shutterClose - params.shutterOpen) * ((double)sample + 0.5) / (double)samples;
 }
 
-void
+double
+depthOf(const ParticleRenderCamera& camera,
+        double x,
+        double y,
+        double z)
+{
+    return x * camera.worldToDepth[0] + y * camera.worldToDepth[1] + z * camera.worldToDepth[2] + camera.worldToDepth[3];
+}
+
+// Where the world point lands on the frame, in canonical coordinates; false behind the camera.
+bool
+frameOf(const ParticleRenderCamera& camera,
+        double x,
+        double y,
+        double z,
+        double* fx,
+        double* fy)
+{
+    if (!(depthOf(camera, x, y, z) > 0.)) {
+        return false;
+    }
+    const std::array<double, 16>& m = camera.worldToFrame;
+    double clip[4];
+    for (int c = 0; c < 4; ++c) {
+        clip[c] = x * m[(std::size_t)c] + y * m[(std::size_t)(4 + c)] + z * m[(std::size_t)(8 + c)] + m[(std::size_t)(12 + c)];
+    }
+    if (!(clip[3] > 0.)) {
+        return false;
+    }
+    *fx = clip[0] / clip[3] * camera.frameWidth;
+    *fy = clip[1] / clip[3] * camera.frameHeight;
+
+    return std::isfinite(*fx) && std::isfinite(*fy);
+}
+
+// The centre of the sample at time, in frames from the rendered one, in the pixel space at the
+// render scale; false when it is not drawn.
+bool
 sampleCentre(const ParticleRenderParticle& p,
              const ParticleRenderParams& params,
              double time,
@@ -100,8 +145,21 @@ sampleCentre(const ParticleRenderParticle& p,
              double* y)
 {
     const double seconds = (params.fps > 0.) ? time / params.fps : 0.;
-    *x = (p.x + p.vx * seconds) * params.scaleX;
-    *y = (p.y + p.vy * seconds) * params.scaleY;
+
+    if (params.useCamera) {
+        double fx = 0.;
+        double fy = 0.;
+        if (!frameOf(params.camera, p.x + p.vx * seconds, p.y + p.vy * seconds, p.z + p.vz * seconds, &fx, &fy)) {
+            return false;
+        }
+        *x = fx * params.scaleX;
+        *y = fy * params.scaleY;
+    } else {
+        *x = (p.x + p.vx * seconds) * params.scaleX;
+        *y = (p.y + p.vy * seconds) * params.scaleY;
+    }
+
+    return std::isfinite(*x) && std::isfinite(*y);
 }
 
 enum FootprintKindEnum {
@@ -144,9 +202,33 @@ footprintOf(const ParticleRenderParticle& p,
         break;
     }
     const int samples = sampleCount(params);
-    sampleCentre(p, params, sampleTime(params, 0, samples), &f.x0, &f.y0);
-    sampleCentre(p, params, sampleTime(params, samples - 1, samples), &f.x1, &f.y1);
-    f.valid = std::isfinite(f.x0) && std::isfinite(f.y0) && std::isfinite(f.x1) && std::isfinite(f.y1);
+    const auto include = [&](int sample) {
+        double x = 0.;
+        double y = 0.;
+        if (!sampleCentre(p, params, sampleTime(params, sample, samples), &x, &y)) {
+            return;
+        }
+        if (!f.valid) {
+            f.minX = f.maxX = x;
+            f.minY = f.maxY = y;
+            f.valid = true;
+
+            return;
+        }
+        f.minX = std::min(f.minX, x);
+        f.maxX = std::max(f.maxX, x);
+        f.minY = std::min(f.minY, y);
+        f.maxY = std::max(f.maxY, y);
+    };
+    // Without a camera the samples lie on a line, so its ends bound them; a projection bends it.
+    if (params.useCamera) {
+        for (int s = 0; s < samples; ++s) {
+            include(s);
+        }
+    } else {
+        include(0);
+        include(samples - 1);
+    }
 
     return f;
 }
@@ -182,7 +264,7 @@ footprintPixels(const Footprint& f,
                 const RectI& clip,
                 RectI* out)
 {
-    return f.valid && pixelsWithin(std::min(f.x0, f.x1), std::max(f.x0, f.x1), std::min(f.y0, f.y1), std::max(f.y0, f.y1), f.support, par, clip, out);
+    return f.valid && pixelsWithin(f.minX, f.maxX, f.minY, f.maxY, f.support, par, clip, out);
 }
 
 bool
@@ -273,9 +355,8 @@ struct TileDrawer {
         for (int s = 0; s < samples; ++s) {
             double cx = 0.;
             double cy = 0.;
-            sampleCentre(p, params, sampleTime(params, s, samples), &cx, &cy);
             RectI sub;
-            if (!pixelsWithin(cx, cx, cy, cy, f.support, par, box, &sub)) {
+            if (!sampleCentre(p, params, sampleTime(params, s, samples), &cx, &cy) || !pixelsWithin(cx, cx, cy, cy, f.support, par, box, &sub)) {
                 continue;
             }
             for (int y = sub.y1; y < sub.y2; ++y) {
@@ -329,6 +410,123 @@ struct TileDrawer {
     }
 };
 } // namespace
+
+bool
+particleRenderCamera(const std::array<double, 16>& cameraToWorld,
+                     const std::array<double, 16>& cameraToFrame,
+                     double frameWidth,
+                     double frameHeight,
+                     ParticleRenderCamera* camera)
+{
+    // cameraToWorld is affine, [x y z 1] * R + t; its inverse takes (p - t) * R^-1.
+    const auto r = [&](int row, int col) {
+        return cameraToWorld[(std::size_t)(row * 4 + col)];
+    };
+    const double det = r(0, 0) * (r(1, 1) * r(2, 2) - r(1, 2) * r(2, 1)) - r(0, 1) * (r(1, 0) * r(2, 2) - r(1, 2) * r(2, 0)) + r(0, 2) * (r(1, 0) * r(2, 1) - r(1, 1) * r(2, 0));
+    if (!(std::abs(det) > 0.) || !std::isfinite(det)) {
+        return false;
+    }
+    double inverse[3][3];
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            const int j1 = (j + 1) % 3;
+            const int j2 = (j + 2) % 3;
+            const int i1 = (i + 1) % 3;
+            const int i2 = (i + 2) % 3;
+            inverse[i][j] = (r(j1, i1) * r(j2, i2) - r(j1, i2) * r(j2, i1)) / det;
+        }
+    }
+    const double t[3] = { r(3, 0), r(3, 1), r(3, 2) };
+    double worldToCamera[16];
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            worldToCamera[i * 4 + j] = inverse[i][j];
+        }
+        worldToCamera[i * 4 + 3] = 0.;
+    }
+    for (int j = 0; j < 3; ++j) {
+        worldToCamera[12 + j] = -(t[0] * inverse[0][j] + t[1] * inverse[1][j] + t[2] * inverse[2][j]);
+    }
+    worldToCamera[15] = 1.;
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            double sum = 0.;
+            for (int k = 0; k < 4; ++k) {
+                sum += worldToCamera[i * 4 + k] * cameraToFrame[(std::size_t)(k * 4 + j)];
+            }
+            camera->worldToFrame[(std::size_t)(i * 4 + j)] = sum;
+        }
+    }
+    // The camera looks down -Z.
+    for (int i = 0; i < 4; ++i) {
+        camera->worldToDepth[(std::size_t)i] = -worldToCamera[i * 4 + 2];
+    }
+    const double length = std::sqrt(r(0, 0) * r(0, 0) + r(0, 1) * r(0, 1) + r(0, 2) * r(0, 2));
+    if (!(length > 0.) || !std::isfinite(length)) {
+        return false;
+    }
+    for (int j = 0; j < 3; ++j) {
+        camera->right[(std::size_t)j] = r(0, j) / length;
+    }
+    camera->frameWidth = frameWidth;
+    camera->frameHeight = frameHeight;
+
+    return true;
+}
+
+bool
+particleRenderProject(const std::vector<ParticleRenderParticle>& particles,
+                      const ParticleRenderParams& params,
+                      std::vector<ParticleRenderParticle>* projected,
+                      RenderCancellation& cancel,
+                      int maxThreads)
+{
+    if (!params.useCamera) {
+        *projected = particles;
+
+        return !cancel.check();
+    }
+    const ParticleRenderCamera& camera = params.camera;
+    const std::size_t count = particles.size();
+    const int blocks = (int)((count + kBinBlock - 1) / kBinBlock);
+    std::vector<ParticleRenderParticle> seen(particles);
+    std::vector<char> kept(count, 0);
+
+    parallelForCancellable(blocks, maxThreads, cancel, [&](int block) {
+        const std::size_t end = std::min(count, ((std::size_t)block + 1) * kBinBlock);
+        for (std::size_t i = (std::size_t)block * kBinBlock; i < end; ++i) {
+            ParticleRenderParticle& p = seen[i];
+            p.depth = depthOf(camera, p.x, p.y, p.z);
+            double cx = 0.;
+            double cy = 0.;
+            if (!frameOf(camera, p.x, p.y, p.z, &cx, &cy)) {
+                continue;
+            }
+            // The size the camera sees a sphere of the radius at: its extent across the frame.
+            const double r = (double)p.radius;
+            double ex = 0.;
+            double ey = 0.;
+            if (frameOf(camera, p.x + r * camera.right[0], p.y + r * camera.right[1], p.z + r * camera.right[2], &ex, &ey)) {
+                p.radius = (float)std::sqrt((ex - cx) * (ex - cx) + (ey - cy) * (ey - cy));
+            } else {
+                p.radius = 0.f;
+            }
+            kept[i] = 1;
+        }
+    });
+    if (cancel.check()) {
+        return false;
+    }
+    projected->clear();
+    projected->reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (kept[i]) {
+            projected->push_back(seen[i]);
+        }
+    }
+
+    return !cancel.check();
+}
 
 RectI
 ParticleRenderBins::tileRect(int tile) const
@@ -422,11 +620,20 @@ particleRenderBin(const std::vector<ParticleRenderParticle>& particles,
 
     // The fill above lands in any order; sorting makes the drawing order, and so the result,
     // the same on every run.
-    const bool byId = (params.blend == eParticleRenderBlendOver);
+    const bool over = (params.blend == eParticleRenderBlendOver);
+    const bool byDepth = over && params.useCamera;
     parallelForCancellable(tileCount, maxThreads, cancel, [&](int t) {
         const auto begin = bins->indices.begin() + (std::ptrdiff_t)bins->offsets[(std::size_t)t];
         const auto end = bins->indices.begin() + (std::ptrdiff_t)bins->offsets[(std::size_t)t + 1];
-        if (byId) {
+        if (byDepth) {
+            std::sort(begin, end, [&](std::size_t a, std::size_t b) {
+                if (particles[a].depth != particles[b].depth) {
+                    return particles[a].depth > particles[b].depth;
+                }
+
+                return (particles[a].id != particles[b].id) ? (particles[a].id < particles[b].id) : (a < b);
+            });
+        } else if (over) {
             std::sort(begin, end, [&](std::size_t a, std::size_t b) {
                 return (particles[a].id != particles[b].id) ? (particles[a].id < particles[b].id) : (a < b);
             });
@@ -454,8 +661,16 @@ particleRenderSplat(const std::vector<ParticleRenderParticle>& particles,
     if (area.isNull()) {
         return !cancel.check();
     }
+    std::vector<ParticleRenderParticle> projected;
+    const std::vector<ParticleRenderParticle>* drawn = &particles;
+    if (params.useCamera) {
+        if (!particleRenderProject(particles, params, &projected, cancel, maxThreads)) {
+            return false;
+        }
+        drawn = &projected;
+    }
     ParticleRenderBins bins;
-    if (!particleRenderBin(particles, params, area, &bins, cancel, maxThreads)) {
+    if (!particleRenderBin(*drawn, params, area, &bins, cancel, maxThreads)) {
         return false;
     }
     const GeoImageSampler* usedSprite = isSpriteUsable(sprite) ? sprite : nullptr;
@@ -469,11 +684,239 @@ particleRenderSplat(const std::vector<ParticleRenderParticle>& particles,
             if (((k & 255) == 0) && cancel.check()) {
                 return;
             }
-            drawer.draw(particles[bins.indices[k]]);
+            drawer.draw((*drawn)[bins.indices[k]]);
         }
     });
 
     return !cancel.check();
+}
+
+#ifdef NATRON_HAVE_GPU
+namespace {
+// Mirrors ParticleRenderParams in Engine/Gpu/Kernels/particlerender.slang.
+struct ParticleRenderGpuParams {
+    int32_t areaX1;
+    int32_t areaY1;
+    uint32_t width;
+    uint32_t height;
+    uint32_t tilesX;
+    uint32_t firstTileRow;
+    uint32_t dstOffset;
+    uint32_t dstStride;
+    uint32_t dstComps;
+    uint32_t samples;
+    uint32_t flags;
+    float shutterOpen;
+    float shutterClose;
+    float secondsPerFrame;
+    float scaleX;
+    float scaleY;
+    float pixelAspect;
+};
+static_assert(sizeof(ParticleRenderGpuParams) == 68, "ParticleRenderGpuParams must match the kernel's push constants");
+static_assert(offsetof(ParticleRenderGpuParams, flags) == 40, "ParticleRenderGpuParams must match the kernel's push constants");
+static_assert(offsetof(ParticleRenderGpuParams, pixelAspect) == 64, "ParticleRenderGpuParams must match the kernel's push constants");
+
+// The kernel's flags.
+const uint32_t kGpuGaussian = 1u;
+const uint32_t kGpuAdditive = 2u;
+const uint32_t kGpuCamera = 4u;
+
+// Floats per particle in the kernel's particle buffer: x, y, z, vx, vy, vz, radius, Cd, Alpha and
+// one unused.
+const std::size_t kGpuParticleFloats = 12;
+// Floats of the kernel's camera buffer: worldToFrame, worldToDepth, frameWidth, frameHeight and
+// two unused.
+const std::size_t kGpuCameraFloats = 24;
+
+// A scratch buffer holding bytes, at least 4 of them.
+template <typename T>
+gpu::GpuStatus
+uploadScratch(gpu::GpuRecordContext& ctx,
+              const std::vector<T>& values,
+              gpu::GpuBuffer** out)
+{
+    static_assert(sizeof(T) == 4);
+    const std::span<const std::byte> bytes = std::as_bytes(std::span<const T>(values));
+    if (bytes.size() > ctx.maxScratchBytes()) {
+        return gpu::GpuStatus { VK_ERROR_OUT_OF_DEVICE_MEMORY, "a particle table is larger than the device binds" };
+    }
+    gpu::GpuBuffer* buffer = nullptr;
+    if (gpu::GpuStatus s = ctx.scratch(std::max<std::size_t>(bytes.size(), 4), buffer); !s) {
+        return s;
+    }
+    const std::size_t kChunk = 65536;
+    for (std::size_t offset = 0; offset < bytes.size(); offset += kChunk) {
+        if (gpu::GpuStatus s = ctx.updateBuffer(*buffer, offset, bytes.subspan(offset, std::min(kChunk, bytes.size() - offset))); !s) {
+            return s;
+        }
+    }
+    *out = buffer;
+
+    return gpu::GpuStatus {};
+}
+} // namespace
+#endif // NATRON_HAVE_GPU
+
+bool
+particleRenderRecordGpu(gpu::GpuRecordContext& context,
+                        const std::vector<ParticleRenderParticle>& particles,
+                        const ParticleRenderParams& params,
+                        const RectI& window,
+                        const GpuImageView& output,
+                        RenderCancellation& cancel,
+                        int maxThreads,
+                        std::string* errorMessage)
+{
+    errorMessage->clear();
+#ifdef NATRON_HAVE_GPU
+    const RectI& area = window;
+    if (area.isNull()) {
+        return !cancel.check();
+    }
+    if (!output.buffer || (output.nComps < 1) || (output.nComps > 4) || !output.bounds.contains(window)
+        || ((output.byteOffset % sizeof(float)) != 0) || (output.rowStrideFloats < output.bounds.width() * output.nComps)) {
+        *errorMessage = "the output cannot be drawn into";
+
+        return false;
+    }
+    const uint64_t base = output.byteOffset / sizeof(float);
+    if ((base + (uint64_t)output.bounds.height() * (uint64_t)output.rowStrideFloats) > UINT32_MAX) {
+        *errorMessage = "the output is too large to index";
+
+        return false;
+    }
+
+    std::vector<ParticleRenderParticle> projected;
+    if (!particleRenderProject(particles, params, &projected, cancel, maxThreads)) {
+        return false;
+    }
+    ParticleRenderBins bins;
+    if (!particleRenderBin(projected, params, area, &bins, cancel, maxThreads)) {
+        return false;
+    }
+    if ((bins.indices.size() > UINT32_MAX) || (projected.size() > UINT32_MAX / kGpuParticleFloats)) {
+        *errorMessage = "too many particles to index on the GPU";
+
+        return false;
+    }
+
+    std::vector<float> packed(projected.size() * kGpuParticleFloats, 0.f);
+    for (std::size_t i = 0; i < projected.size(); ++i) {
+        const ParticleRenderParticle& p = projected[i];
+        float* out = &packed[i * kGpuParticleFloats];
+        out[0] = (float)p.x;
+        out[1] = (float)p.y;
+        out[2] = (float)p.z;
+        out[3] = (float)p.vx;
+        out[4] = (float)p.vy;
+        out[5] = (float)p.vz;
+        out[6] = p.radius;
+        out[7] = p.colour[0];
+        out[8] = p.colour[1];
+        out[9] = p.colour[2];
+        out[10] = p.alpha;
+    }
+    std::vector<uint32_t> offsets(bins.offsets.size());
+    for (std::size_t t = 0; t < offsets.size(); ++t) {
+        offsets[t] = (uint32_t)bins.offsets[t];
+    }
+    std::vector<uint32_t> indices(bins.indices.size());
+    for (std::size_t k = 0; k < indices.size(); ++k) {
+        indices[k] = (uint32_t)bins.indices[k];
+    }
+    std::vector<float> camera(kGpuCameraFloats, 0.f);
+    for (int i = 0; i < 16; ++i) {
+        camera[(std::size_t)i] = (float)params.camera.worldToFrame[(std::size_t)i];
+    }
+    for (int i = 0; i < 4; ++i) {
+        camera[(std::size_t)(16 + i)] = (float)params.camera.worldToDepth[(std::size_t)i];
+    }
+    camera[20] = (float)params.camera.frameWidth;
+    camera[21] = (float)params.camera.frameHeight;
+    if (cancel.check()) {
+        return false;
+    }
+
+    gpu::GpuBuffer* particleBuffer = nullptr;
+    gpu::GpuBuffer* offsetBuffer = nullptr;
+    gpu::GpuBuffer* indexBuffer = nullptr;
+    gpu::GpuBuffer* cameraBuffer = nullptr;
+    gpu::GpuStatus status = uploadScratch(context, packed, &particleBuffer);
+    if (status) {
+        status = uploadScratch(context, offsets, &offsetBuffer);
+    }
+    if (status) {
+        status = uploadScratch(context, indices, &indexBuffer);
+    }
+    if (status) {
+        status = uploadScratch(context, camera, &cameraBuffer);
+    }
+    if (!status) {
+        *errorMessage = status.message.empty() ? std::string("the particles could not be uploaded") : status.message;
+
+        return false;
+    }
+
+    ParticleRenderGpuParams push {};
+    push.areaX1 = area.x1;
+    push.areaY1 = area.y1;
+    push.width = (uint32_t)area.width();
+    push.height = (uint32_t)area.height();
+    push.tilesX = (uint32_t)bins.tilesX;
+    push.dstOffset = (uint32_t)(base + (uint64_t)(area.y1 - output.bounds.y1) * (uint64_t)output.rowStrideFloats + (uint64_t)(area.x1 - output.bounds.x1) * (uint64_t)output.nComps);
+    push.dstStride = (uint32_t)output.rowStrideFloats;
+    push.dstComps = (uint32_t)output.nComps;
+    push.samples = (uint32_t)std::max(1, params.motionBlurSamples);
+    push.flags = ((params.shape == eParticleRenderShapeGaussian) ? kGpuGaussian : 0u) | ((params.blend == eParticleRenderBlendAdditive) ? kGpuAdditive : 0u) | (params.useCamera ? kGpuCamera : 0u);
+    push.shutterOpen = (float)params.shutterOpen;
+    push.shutterClose = (float)params.shutterClose;
+    push.secondsPerFrame = (params.fps > 0.) ? (float)(1. / params.fps) : 0.f;
+    push.scaleX = (float)params.scaleX;
+    push.scaleY = (float)params.scaleY;
+    push.pixelAspect = (float)params.pixelAspect;
+
+    // A row of tiles per dispatch, so that a dense stream runs as submits a cancel can fall between.
+    const int tileSize = ParticleRenderBins::kTileSize;
+    for (int row = 0; row < bins.tilesY; ++row) {
+        if (cancel.check()) {
+            return false;
+        }
+        push.firstTileRow = (uint32_t)row;
+        const uint32_t band = (uint32_t)std::min(tileSize, area.height() - row * tileSize);
+        status = context.dispatch(gpu::GpuKernelId::particlerender, { particleBuffer, offsetBuffer, indexBuffer, cameraBuffer, output.buffer }, push, { push.width, band, 1u });
+        if (!status) {
+            break;
+        }
+        context.computeBarrier();
+        const std::size_t first = bins.offsets[(std::size_t)(row * bins.tilesX)];
+        const std::size_t last = bins.offsets[(std::size_t)((row + 1) * bins.tilesX)];
+        status = context.chargeWork((uint64_t)(last - first + 1) * (uint64_t)(tileSize * tileSize) * (uint64_t)push.samples);
+        if (!status) {
+            break;
+        }
+    }
+    if (!status) {
+        if (!status.aborted) {
+            *errorMessage = status.message.empty() ? std::string("the particles could not be drawn") : status.message;
+        }
+
+        return false;
+    }
+
+    return !cancel.check();
+#else
+    Q_UNUSED(context);
+    Q_UNUSED(particles);
+    Q_UNUSED(params);
+    Q_UNUSED(window);
+    Q_UNUSED(output);
+    Q_UNUSED(cancel);
+    Q_UNUSED(maxThreads);
+    *errorMessage = "built without the GPU backend";
+
+    return false;
+#endif
 }
 
 namespace {
@@ -526,6 +969,7 @@ particleRenderGather(const GeoDetail& detail,
         ParticleRenderParticle p;
         p.x = positions[o][0];
         p.y = positions[o][1];
+        p.z = positions[o][2];
         if (pscaleStride > 0) {
             p.radius = (float)pscale[o * (std::size_t)pscaleStride];
         }
@@ -545,6 +989,9 @@ particleRenderGather(const GeoDetail& detail,
         if (velocityStride >= 2) {
             p.vx = velocity[o * (std::size_t)velocityStride];
             p.vy = velocity[o * (std::size_t)velocityStride + 1];
+        }
+        if (velocityStride >= 3) {
+            p.vz = velocity[o * (std::size_t)velocityStride + 2];
         }
         p.id = (idStride > 0) ? (std::int64_t)std::llround(id[o * (std::size_t)idStride]) : (std::int64_t)index;
         particles->push_back(p);
@@ -576,6 +1023,56 @@ ParticleRender::initializeKnobs()
     const ExtentKnobs::FormatKnobSet formatKnobs = ExtentKnobs::createFormatKnobs(this, page);
     _formatSize = formatKnobs.size;
     _formatPar = formatKnobs.par;
+
+    KnobChoicePtr space = createKnob<KnobChoice>(tr("Space").toStdString());
+    space->setName(kParticleRenderParamSpace);
+    space->setHintToolTip(tr("Where the particles' P is.").toStdString());
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("3d", tr("3D").toStdString(),
+                                       tr("In world space, seen through the camera on Camera: each particle is "
+                                          "drawn where it projects, its pscale a radius in world units, so it "
+                                          "shrinks with distance. The nearer particles are over the farther, and "
+                                          "those behind the camera are not drawn.")
+                                           .toStdString()));
+        options.push_back(ChoiceOption("2d", tr("2D").toStdString(),
+                                       tr("In canonical image coordinates, x and y in pixels, z ignored, as a "
+                                          "ParticleSolverEnd with Space 2D leaves them. Camera is not used.")
+                                           .toStdString()));
+        space->populateChoices(options);
+    }
+    space->setDefaultValue((int)eGeoParticleSpace2D);
+    space->setAnimationEnabled(false);
+    page->addKnob(space);
+    _space = space;
+
+    KnobStringPtr cameraPath = createKnob<KnobString>(tr("Camera Path").toStdString());
+    cameraPath->setName(kParticleRenderParamCameraPath);
+    cameraPath->setDefaultValue(std::string());
+    cameraPath->setAnimationEnabled(false);
+    cameraPath->setHintToolTip(tr("The path of the camera prim in the scene on the Camera input. Empty uses the "
+                                  "scene's first camera.")
+                                   .toStdString());
+    page->addKnob(cameraPath);
+    _cameraPath = cameraPath;
+
+    KnobChoicePtr fitMode = createKnob<KnobChoice>(tr("Fit Mode").toStdString());
+    fitMode->setName(kParticleRenderParamFitMode);
+    {
+        std::vector<ChoiceOption> options;
+        options.push_back(ChoiceOption("fill", tr("Fill").toStdString(),
+                                       tr("The aperture fills the format: the side that does not fit is cropped.").toStdString()));
+        options.push_back(ChoiceOption("horizontal", tr("Horizontal").toStdString(),
+                                       tr("The aperture's width fills the format's; its height is cropped or extended.").toStdString()));
+        options.push_back(ChoiceOption("vertical", tr("Vertical").toStdString(),
+                                       tr("The aperture's height fills the format's; its width is cropped or extended.").toStdString()));
+        fitMode->populateChoices(options);
+    }
+    fitMode->setDefaultValue(0);
+    fitMode->setAnimationEnabled(false);
+    fitMode->setHintToolTip(tr("How the camera's aperture is conformed to the Format when their shapes differ.").toStdString());
+    page->addKnob(fitMode);
+    _fitMode = fitMode;
 
     KnobChoicePtr shape = createKnob<KnobChoice>(tr("Shape").toStdString());
     shape->setName(kParticleRenderParamShape);
@@ -856,39 +1353,140 @@ ParticleRender::fetchSprite(const RenderActionArgs& args,
     return true;
 }
 
+bool
+ParticleRender::fetchParticles(double time,
+                               ViewIdx view,
+                               bool byPassCache,
+                               std::vector<ParticleRenderParticle>* particles)
+{
+    particles->clear();
+    const EffectInstancePtr input = getInput(kInputParticles);
+    if (!input || !input->producesGeometryData()) {
+        return true;
+    }
+    GeoDetailConstPtr detail;
+    std::string error;
+    RenderRoIRetCode code = eRenderRoIRetCodeFailed;
+    {
+        // The geometry renders under the context this node requests it under, as an image input does.
+        InputContextArgs inputContext(this, input, kInputParticles, time, view);
+        inputContext.install();
+        takeLastPullFresh();
+        code = input->evaluateGeometry(EvaluateGeometryArgs(time, view, byPassCache), &detail, &error);
+        if (takeLastPullFresh()) {
+            getNode()->noteInputExecution(kInputParticles);
+        }
+    }
+    if (code == eRenderRoIRetCodeAborted) {
+        return false;
+    }
+    if (code != eRenderRoIRetCodeOk) {
+        setPersistentMessage(eMessageTypeError, error.empty() ? tr("The particles could not be evaluated.").toStdString() : error);
+
+        return false;
+    }
+    if (detail && !particleRenderGather(*detail, particles, &error)) {
+        setPersistentMessage(eMessageTypeError, error);
+
+        return false;
+    }
+
+    return true;
+}
+
+bool
+ParticleRender::fetchCamera(double time,
+                            ViewIdx view,
+                            ParticleRenderParams* params)
+{
+    const EffectInstancePtr cameraInput = getInput(kInputCamera);
+    if (!cameraInput) {
+        setPersistentMessage(eMessageTypeError, tr("Space is 3D but nothing is connected to Camera: connect a camera, "
+                                                   "or set Space to 2D for particles in image coordinates.")
+                                                    .toStdString());
+
+        return false;
+    }
+    int width = 0;
+    int height = 0;
+    double par = 1.;
+    if (!getFormat(time, view, &width, &height, &par) || (width <= 0) || (height <= 0) || !(par > 0.)) {
+        setPersistentMessage(eMessageTypeError, tr("The Format is empty: there is no frame to see the particles on.").toStdString());
+
+        return false;
+    }
+
+    std::string error;
+    ScenePayload scene;
+    std::array<double, 16> cameraToWorld;
+    std::array<double, 16> cameraToFrame;
+    std::string usedPath;
+    const KnobStringPtr cameraPath = _cameraPath.lock();
+    const KnobChoicePtr fitMode = _fitMode.lock();
+    const double frameWidth = (double)width * par;
+    const RenderRoIRetCode code = cameraInput->evaluateScene(EvaluateSceneArgs(time, view), &scene, &error);
+    if (code == eRenderRoIRetCodeAborted) {
+        return false;
+    }
+    if ((code != eRenderRoIRetCodeOk)
+        || !GeoCameraProjection::cameraMatrices(scene, cameraPath ? cameraPath->getValue() : std::string(), time,
+                                                params->fps, frameWidth / (double)height, fitMode ? fitMode->getValue() : 0,
+                                                &cameraToWorld, &cameraToFrame, &usedPath, &error)) {
+        setPersistentMessage(eMessageTypeError, tr("No camera to see the particles through: %1").arg(QString::fromStdString(error)).toStdString());
+
+        return false;
+    }
+    if (!particleRenderCamera(cameraToWorld, cameraToFrame, frameWidth, (double)height, &params->camera)) {
+        setPersistentMessage(eMessageTypeError, tr("The camera %1 has a degenerate transform.").arg(QString::fromStdString(usedPath)).toStdString());
+
+        return false;
+    }
+    params->useCamera = true;
+
+    return true;
+}
+
+bool
+ParticleRender::prepareDraw(double time,
+                            ViewIdx view,
+                            const RenderScale& scale,
+                            bool byPassCache,
+                            std::vector<ParticleRenderParticle>* particles,
+                            ParticleRenderParams* params)
+{
+    if (!fetchParticles(time, view, byPassCache, particles)) {
+        return false;
+    }
+    *params = readParams(time, view);
+    params->scaleX = scale.x;
+    params->scaleY = scale.y;
+
+    const KnobChoicePtr space = _space.lock();
+    const bool in3D = space && (space->getValueAtTime(time, 0, view) == (int)eGeoParticleSpace3D);
+    if (in3D) {
+        if (!fetchCamera(time, view, params)) {
+            return false;
+        }
+        clearPersistentMessage(false);
+    } else if (getInput(kInputCamera)) {
+        setPersistentMessage(eMessageTypeInfo, tr("Space is 2D, so the camera on Camera is ignored and the particles "
+                                                  "are drawn in image coordinates. Set Space to 3D to see them through "
+                                                  "it.")
+                                                   .toStdString());
+    } else {
+        clearPersistentMessage(false);
+    }
+
+    return true;
+}
+
 StatusEnum
 ParticleRender::render(const RenderActionArgs& args)
 {
     std::vector<ParticleRenderParticle> particles;
-    const EffectInstancePtr input = getInput(kInputParticles);
-
-    if (input && input->producesGeometryData()) {
-        GeoDetailConstPtr detail;
-        std::string error;
-        RenderRoIRetCode code = eRenderRoIRetCodeFailed;
-        {
-            // The geometry renders under the context this node requests it under, as an image input does.
-            InputContextArgs inputContext(this, input, kInputParticles, args.time, args.view);
-            inputContext.install();
-            takeLastPullFresh();
-            code = input->evaluateGeometry(EvaluateGeometryArgs(args.time, args.view, args.byPassCache), &detail, &error);
-            if (takeLastPullFresh()) {
-                getNode()->noteInputExecution(kInputParticles);
-            }
-        }
-        if (code == eRenderRoIRetCodeAborted) {
-            return eStatusFailed;
-        }
-        if (code != eRenderRoIRetCodeOk) {
-            setPersistentMessage(eMessageTypeError, error.empty() ? tr("The particles could not be evaluated.").toStdString() : error);
-
-            return eStatusFailed;
-        }
-        if (detail && !particleRenderGather(*detail, &particles, &error)) {
-            setPersistentMessage(eMessageTypeError, error);
-
-            return eStatusFailed;
-        }
+    ParticleRenderParams params;
+    if (!prepareDraw(args.time, args.view, args.mappedScale, args.byPassCache, &particles, &params)) {
+        return eStatusFailed;
     }
 
     GeoImageSampler sprite;
@@ -901,9 +1499,6 @@ ParticleRender::render(const RenderActionArgs& args)
         return eStatusFailed;
     }
 
-    ParticleRenderParams params = readParams(args.time, args.view);
-    params.scaleX = args.mappedScale.x;
-    params.scaleY = args.mappedScale.y;
     RenderCancellation cancel(this);
     const int threads = appPTR->getNCPUsAvailableForEffect();
     const std::vector<ParticleRenderParticle> none;
@@ -928,9 +1523,76 @@ ParticleRender::render(const RenderActionArgs& args)
             return eStatusFailed;
         }
     }
-    clearPersistentMessage(false);
 
     return eStatusOK;
+}
+
+std::optional<OpKind>
+ParticleRender::opKind() const
+{
+    return OpKind::Custom;
+}
+
+bool
+ParticleRender::readsGpuInput(int /*inputNb*/,
+                              const ImageLayerDesc& /*plane*/,
+                              double /*time*/,
+                              ViewIdx /*view*/) const
+{
+    // The particles and the camera are evaluated by renderGpu() itself; a Sprite keeps the node on
+    // the CPU.
+    return false;
+}
+
+bool
+ParticleRender::canRenderOnGpu(const GpuQuery& query) const
+{
+#ifdef NATRON_HAVE_GPU
+    if ((query.bitDepth != eImageBitDepthFloat) || query.hasMask || (query.mix != 1.) || query.hasConcatenatedInput) {
+        return false;
+    }
+    if ((query.nComps < 1) || (query.nComps > 4) || (query.plane.getNumComponents() != query.nComps)) {
+        return false;
+    }
+
+    return !getInput(kInputSprite);
+#else
+    Q_UNUSED(query);
+
+    return false;
+#endif
+}
+
+StatusEnum
+ParticleRender::renderGpu(const GpuRenderArgs& args)
+{
+#ifdef NATRON_HAVE_GPU
+    const GpuQuery& query = args.query;
+    if (!canRenderOnGpu(query)) {
+        return eStatusFailed;
+    }
+    std::vector<ParticleRenderParticle> particles;
+    ParticleRenderParams params;
+    if (!prepareDraw(query.time, query.view, query.mappedScale, false, &particles, &params)) {
+        return eStatusFailed;
+    }
+    if (!query.plane.isColorLayer()) {
+        particles.clear();
+    }
+    RenderCancellation cancel(this);
+    std::string error;
+    // A failure to record is the region engine's to report; the node's message stays about its settings.
+    if (!particleRenderRecordGpu(args.context, particles, params, args.outputRect, args.output, cancel,
+                                 appPTR->getNCPUsAvailableForEffect(), &error)) {
+        return eStatusFailed;
+    }
+
+    return eStatusOK;
+#else
+    Q_UNUSED(args);
+
+    return eStatusFailed;
+#endif
 }
 
 NATRON_NAMESPACE_EXIT

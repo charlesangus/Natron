@@ -64,6 +64,17 @@ PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
     _pool->setMaxThreadCount(std::max(1, std::min(4, QThread::idealThreadCount() / 2)));
     _placeholder = QPixmap(64, 64);
     _placeholder.fill(QColor(48, 48, 48));
+    connect(&_renderer, &PhotoThumbnailRenderer::thumbnailReady, this, [this](qlonglong imageId, qlonglong requestedTakeId, qlonglong, const QByteArray& jpeg) {
+        onRenderedBytes(imageId, requestedTakeId, jpeg);
+        setProperty("natronPhotoLibraryRendered", _renderer.renderCount());
+    });
+    _renderRetryTimer.setSingleShot(true);
+    _renderRetryTimer.setInterval(PhotoThumbnailRenderer::kStartRetryMs);
+    connect(&_renderRetryTimer, &QTimer::timeout, this, [this]() { expireRetryableErrors(); });
+    connect(&_renderer, &PhotoThumbnailRenderer::thumbnailFailed, this, [this](qlonglong imageId, qlonglong requestedTakeId, const QString& error, bool retryable) {
+        onRenderFailed(imageId, requestedTakeId, error, retryable);
+        setProperty("natronPhotoLibraryRenderFailed", property("natronPhotoLibraryRenderFailed").toInt() + 1);
+    });
 }
 
 PhotoLibraryModel::~PhotoLibraryModel()
@@ -98,6 +109,12 @@ PhotoLibraryModel::setCatalog(PhotoCatalog* catalog)
     _inFlight.clear();
     _failed.clear();
     _cacheUnusable.clear();
+    _rendered.clear();
+    _renderedOrder.clear();
+    _renderErrors.clear();
+    _retryableRenderErrors.clear();
+    _renderRetryTimer.stop();
+    _renderer.setCatalog(catalog);
     if (_catalog) {
         QPointer<PhotoLibraryModel> self(this);
         _subscription = _catalog->subscribe([self](const PhotoCatalog::Change& change) {
@@ -332,7 +349,7 @@ PhotoLibraryModel::applyChange(const PhotoCatalog::Change& change)
         roles << SidecarNewerRole;
     }
     if (change.fields & PhotoCatalog::eFieldTakes) {
-        roles << TakeCountRole;
+        roles << TakeCountRole << Qt::DecorationRole << ThumbnailRole << ThumbnailErrorRole << Qt::ToolTipRole;
     }
 
     if (change.kind == PhotoCatalog::ItemKind::eImage) {
@@ -352,6 +369,7 @@ PhotoLibraryModel::applyChange(const PhotoCatalog::Change& change)
             updated.folderIndex = _rows[row].folderIndex;
             _rows[row] = updated;
             if (change.fields & PhotoCatalog::eFieldTakes) {
+                dropRendered(id);
                 syncStack(id);
             }
             const QModelIndex index = this->index(row);
@@ -410,6 +428,7 @@ PhotoLibraryModel::roleNames() const
     names[MissingRole] = "missing";
     names[SidecarNewerRole] = "sidecarNewer";
     names[TakeCountRole] = "takeCount";
+    names[ThumbnailErrorRole] = "thumbnailError";
     names[TakeNameRole] = "takeName";
     return names;
 }
@@ -425,11 +444,24 @@ PhotoLibraryModel::data(const QModelIndex& index, int role) const
     case Qt::DisplayRole:
     case FileNameRole:
         return row.fileName;
-    case Qt::ToolTipRole:
+    case Qt::ToolTipRole: {
+        const QString path = joinPath(_folders[row.folderIndex], row.fileName);
+        const auto failure = _renderErrors.constFind(renderKey(row));
+        return failure == _renderErrors.constEnd() ? path : path + QLatin1Char('\n') + *failure;
+    }
     case PathRole:
         return joinPath(_folders[row.folderIndex], row.fileName);
+    case ThumbnailErrorRole:
+        return _renderErrors.value(renderKey(row));
     case Qt::DecorationRole:
     case ThumbnailRole: {
+        if (row.takeId >= 0 || row.takeCount > 0) {
+            const auto rendered = _rendered.constFind(renderKey(row));
+            if (rendered != _rendered.constEnd()) {
+                return *rendered;
+            }
+            requestRendered(row);
+        }
         const auto it = _thumbnails.constFind(row.imageId);
         if (it != _thumbnails.constEnd()) {
             return *it;
@@ -644,6 +676,137 @@ PhotoLibraryModel::onDecoded(std::int64_t imageId, std::uint64_t generation, con
         thumbnailReady(imageId, QPixmap::fromImage(image));
     }
     scheduleThumbnailQueue();
+}
+
+void
+PhotoLibraryModel::requestRendered(const Row& row) const
+{
+    if (_renderErrors.contains(renderKey(row))) {
+        return;
+    }
+    mutableThis()->_renderer.request(row.imageId, row.takeId >= 0 ? row.takeId : PhotoThumbnailRenderer::kDefaultTake);
+}
+
+void
+PhotoLibraryModel::onRenderedBytes(std::int64_t imageId, std::int64_t requestedTakeId, const QByteArray& jpeg)
+{
+    const std::int64_t key = requestedTakeId >= 0 ? requestedTakeId : -imageId;
+    _retryableRenderErrors.remove(key);
+    if (_renderErrors.remove(key)) {
+        emitRenderedChanged(key, imageId, QVector<int>({ ThumbnailErrorRole, Qt::ToolTipRole }));
+    }
+
+    class RenderedDecodeTask : public QRunnable {
+    public:
+        RenderedDecodeTask(PhotoLibraryModel* model, std::uint64_t generation, std::int64_t key, std::int64_t imageId, QByteArray jpeg)
+            : _model(model)
+            , _generation(generation)
+            , _key(key)
+            , _imageId(imageId)
+            , _jpeg(std::move(jpeg))
+        {
+        }
+
+        void run() override
+        {
+            QImage image;
+            if (!image.loadFromData(_jpeg)) {
+                image = QImage();
+            }
+            PhotoLibraryModel* model = _model;
+            const std::uint64_t generation = _generation;
+            const std::int64_t key = _key;
+            const std::int64_t imageId = _imageId;
+            QMetaObject::invokeMethod(model, [model, generation, key, imageId, image]() { model->onRenderedDecoded(generation, key, imageId, image); }, Qt::QueuedConnection);
+        }
+
+    private:
+        PhotoLibraryModel* _model;
+        std::uint64_t _generation;
+        std::int64_t _key;
+        std::int64_t _imageId;
+        QByteArray _jpeg;
+    };
+
+    _pool->start(new RenderedDecodeTask(this, _generation, key, imageId, jpeg));
+}
+
+void
+PhotoLibraryModel::onRenderedDecoded(std::uint64_t generation, std::int64_t key, std::int64_t imageId, const QImage& image)
+{
+    if (generation != _generation) {
+        return;
+    }
+    if (image.isNull()) {
+        // The same bytes come back from the catalog on every request, so asking again would never end.
+        onRenderFailed(imageId, key >= 0 ? key : PhotoThumbnailRenderer::kDefaultTake, tr("The rendered thumbnail cannot be read"), false);
+
+        return;
+    }
+    _renderedOrder.erase(std::remove(_renderedOrder.begin(), _renderedOrder.end(), key), _renderedOrder.end());
+    _rendered.insert(key, QPixmap::fromImage(image));
+    _renderedOrder.push_back(key);
+    while (static_cast<int>(_renderedOrder.size()) > kMaxCachedThumbnails) {
+        _rendered.remove(_renderedOrder.front());
+        _renderedOrder.pop_front();
+    }
+    ++_loadedCount;
+    emitRenderedChanged(key, imageId, QVector<int>({ Qt::DecorationRole, ThumbnailRole }));
+}
+
+void
+PhotoLibraryModel::onRenderFailed(std::int64_t imageId, std::int64_t requestedTakeId, const QString& error, bool retryable)
+{
+    const std::int64_t key = requestedTakeId >= 0 ? requestedTakeId : -imageId;
+    if (retryable) {
+        _retryableRenderErrors.insert(key, imageId);
+        if (!_renderRetryTimer.isActive()) {
+            _renderRetryTimer.start();
+        }
+    } else {
+        _retryableRenderErrors.remove(key);
+    }
+    if (_renderErrors.value(key) == error) {
+        return;
+    }
+    _renderErrors.insert(key, error);
+    emitRenderedChanged(key, imageId, QVector<int>({ ThumbnailErrorRole, Qt::ToolTipRole }));
+}
+
+// Forgetting the error lets the next paint of the row ask the renderer again, which by now may start a child.
+void
+PhotoLibraryModel::expireRetryableErrors()
+{
+    const QHash<std::int64_t, std::int64_t> expired = _retryableRenderErrors;
+    _retryableRenderErrors.clear();
+    for (auto it = expired.constBegin(); it != expired.constEnd(); ++it) {
+        _renderErrors.remove(it.key());
+        emitRenderedChanged(it.key(), it.value(), QVector<int>({ ThumbnailErrorRole, Qt::ToolTipRole, Qt::DecorationRole, ThumbnailRole }));
+    }
+}
+
+void
+PhotoLibraryModel::emitRenderedChanged(std::int64_t key, std::int64_t imageId, const QVector<int>& roles)
+{
+    const int row = key >= 0 ? rowOfTake(key) : rowOfImage(imageId);
+    if (row >= 0) {
+        Q_EMIT dataChanged(index(row), index(row), roles);
+    }
+}
+
+void
+PhotoLibraryModel::dropRendered(std::int64_t imageId)
+{
+    _rendered.remove(-imageId);
+    _renderErrors.remove(-imageId);
+    _retryableRenderErrors.remove(-imageId);
+    for (const Row& row : _rows) {
+        if (row.imageId == imageId && row.takeId >= 0) {
+            _rendered.remove(row.takeId);
+            _renderErrors.remove(row.takeId);
+            _retryableRenderErrors.remove(row.takeId);
+        }
+    }
 }
 
 void

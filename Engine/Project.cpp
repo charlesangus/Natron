@@ -746,6 +746,14 @@ Project::loadProjectInternal(const QString& path,
     return ret;
 } // Project::loadProjectInternal
 
+void
+Project::setSerializationFilter(const std::function<void(Serialization::ProjectSerialization*)>& filter)
+{
+    QMutexLocker l(&_imp->serializationFilterMutex);
+
+    _imp->serializationFilter = filter;
+}
+
 bool
 Project::saveProject(const QString & path,
                      const QString & name,
@@ -1080,6 +1088,14 @@ Project::saveProjectInternal(const QString& path,
         Serialization::ProjectBundleWriter writer;
         Serialization::ProjectSerialization projectSerialization;
         toSerialization(&projectSerialization);
+        std::function<void(Serialization::ProjectSerialization*)> filter;
+        {
+            QMutexLocker l(&_imp->serializationFilterMutex);
+            filter = _imp->serializationFilter;
+        }
+        if (filter) {
+            filter(&projectSerialization);
+        }
         writer.setProject(projectSerialization);
 
         // The bundle folder is named after the project file, never after an autosave or temporary
@@ -1495,7 +1511,7 @@ Project::triggerAutoSave()
     ///Should only be called in the main-thread, that is upon user interaction.
     assert( QThread::currentThread() == qApp->thread() );
 
-    if ( getApp()->isBackground() || !appPTR->isLoaded() || isProjectClosing() ) {
+    if (getApp()->isBackground() || !appPTR->isLoaded() || isProjectClosing() || (_imp->autoSaveSuppressions > 0)) {
         return;
     }
 
@@ -1511,6 +1527,22 @@ Project::triggerAutoSave()
     }
 
     _imp->autoSaveTimer->start( appPTR->getCurrentSettings()->getAutoSaveDelayMS() );
+}
+
+Project::AutoSaveSuppressor::AutoSaveSuppressor(const ProjectPtr& project)
+    : _project(project)
+{
+    assert(QThread::currentThread() == qApp->thread());
+    if (_project) {
+        ++_project->_imp->autoSaveSuppressions;
+    }
+}
+
+Project::AutoSaveSuppressor::~AutoSaveSuppressor()
+{
+    if (_project) {
+        --_project->_imp->autoSaveSuppressions;
+    }
 }
 
 void
@@ -3754,6 +3786,7 @@ void
 Project::doResetEnd(bool aboutToQuit)
 {
     _imp->runOnProjectCloseCallback();
+    setSerializationFilter(std::function<void(Serialization::ProjectSerialization*)>());
     _imp->projectId = QUuid::createUuid().toString(QUuid::WithoutBraces).toStdString();
 
     QString lockFilePath = getLockAbsoluteFilePath();

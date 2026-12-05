@@ -57,7 +57,12 @@ class PhotoLibraryModel;
  *
  * Scripts read its state from the natronPhotoLibraryCatalog, natronPhotoLibraryRows,
  * natronPhotoLibraryBusy, natronPhotoLibraryMessage, natronPhotoLibraryThumbsRequested and
- * natronPhotoLibraryThumbsLoaded properties.
+ * natronPhotoLibraryThumbsLoaded properties, and the Viewer loupe's from natronPhotoLibraryLoupe
+ * (photos shown, 0 when closed), natronPhotoLibraryLoupeSources, natronPhotoLibraryLoupeInputs
+ * (the Viewer inputs they are on), natronPhotoLibraryLoupeSizes and natronPhotoLibraryLoupeError.
+ *
+ * Selecting one tile shows it in the active Viewer, two tiles compare in its A/B wipe, and Esc or
+ * an empty selection puts the Viewer back (see PhotoLoupe).
  **/
 class PhotoLibraryPanel
     : public QWidget,
@@ -85,6 +90,10 @@ public:
     /// An import or a rescan is running.
     bool isBusy() const;
 
+    /// Puts the Viewer back as the loupe found it. Runs before the project is reset or another is
+    /// loaded, so the loupe's hidden nodes and loaned Viewer state never outlive the project.
+    void closeLoupe();
+
 public Q_SLOTS:
 
     void newCatalog();
@@ -96,6 +105,7 @@ public Q_SLOTS:
     void readMetadataFromFile();
 
 protected:
+    void notifyGuiClosing() override;
     void enterEvent(QEnterEvent* e) override;
     void leaveEvent(QEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;

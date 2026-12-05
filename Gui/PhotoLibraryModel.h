@@ -35,10 +35,12 @@
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QThreadPool>
+#include <QtCore/QTimer>
 #include <QtGui/QImage>
 #include <QtGui/QPixmap>
 
 #include "Engine/Photo/PhotoCatalog.h"
+#include "Engine/Photo/PhotoThumbnailRenderer.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -50,7 +52,12 @@ NATRON_NAMESPACE_ENTER
  * Thumbnails load lazily: asking for the decoration of a row without one returns a placeholder and
  * queues a load, newest request first. A load reads the catalog's thumbnail table, and on a miss
  * decodes the file's embedded preview on a small worker pool and stores the result back. A take
- * row shows its image's thumbnail until rendered take thumbnails exist.
+ * row shows its image's thumbnail until its take is rendered. An image with takes, and every take
+ * row, asks the PhotoThumbnailRenderer for the take rendered through its graph (an image row for
+ * its main take) and shows it once it arrives; one that cannot be rendered keeps the embedded
+ * thumbnail and reports the error through ThumbnailErrorRole and its tooltip. A row whose error
+ * was the renderer failing to start is asked for again after PhotoThumbnailRenderer::kStartRetryMs;
+ * any other error stands until the row's takes change.
  *
  * The catalog must outlive the model, or be detached with setCatalog(nullptr) first. The model
  * follows the catalog's change notifications for rating, pick, label, sidecar state and takes;
@@ -73,6 +80,7 @@ public:
         SidecarNewerRole,
         TakeCountRole, ///< takes of the image, on image and take rows alike
         TakeNameRole, ///< "main" for the take with an empty name; empty on an image row
+        ThumbnailErrorRole, ///< why the rendered thumbnail failed; empty when it did not
     };
 
     static constexpr int kThumbnailLongEdge = 512;
@@ -107,6 +115,8 @@ public:
     int requestedThumbnailCount() const { return _requestedCount; }
     int loadedThumbnailCount() const { return _loadedCount; }
     int decodeCount() const { return _decodeCount; }
+
+    PhotoThumbnailRenderer& thumbnailRenderer() { return _renderer; }
 
     int rowCount(const QModelIndex& parent = QModelIndex()) const override;
     QVariant data(const QModelIndex& index, int role = Qt::DisplayRole) const override;
@@ -147,6 +157,14 @@ private:
     void onCachedDecoded(std::int64_t imageId, std::uint64_t generation, const QImage& image);
     void emitThumbnailChanged(std::int64_t imageId);
     void rememberThumbnail(std::int64_t imageId, const QPixmap& pixmap);
+    static std::int64_t renderKey(const Row& row) { return row.takeId >= 0 ? row.takeId : -row.imageId; }
+    void requestRendered(const Row& row) const;
+    void onRenderedBytes(std::int64_t imageId, std::int64_t requestedTakeId, const QByteArray& jpeg);
+    void onRenderedDecoded(std::uint64_t generation, std::int64_t key, std::int64_t imageId, const QImage& image);
+    void onRenderFailed(std::int64_t imageId, std::int64_t requestedTakeId, const QString& error, bool retryable);
+    void expireRetryableErrors();
+    void emitRenderedChanged(std::int64_t key, std::int64_t imageId, const QVector<int>& roles);
+    void dropRendered(std::int64_t imageId);
     static QString sourceKeyFor(std::int64_t mtime, bool embedded = true);
 
     PhotoCatalog* _catalog = nullptr;
@@ -176,6 +194,12 @@ private:
     int _loadedCount = 0;
     int _decodeCount = 0;
     std::unique_ptr<QThreadPool> _pool;
+    PhotoThumbnailRenderer _renderer;
+    QHash<std::int64_t, QPixmap> _rendered;
+    std::deque<std::int64_t> _renderedOrder;
+    QHash<std::int64_t, QString> _renderErrors;
+    QHash<std::int64_t, std::int64_t> _retryableRenderErrors;
+    QTimer _renderRetryTimer;
 };
 
 NATRON_NAMESPACE_EXIT

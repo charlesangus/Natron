@@ -187,6 +187,9 @@ PhotoLibraryTileDelegate::paint(QPainter* painter, const QStyleOptionViewItem& o
     if (index.data(PhotoLibraryModel::SidecarNewerRole).toBool()) {
         drawBadge(painter, QRectF(badgeRight - 16, square.top() + 3, 16, 16), QColor(230, 140, 30), QStringLiteral("!"));
     }
+    if (!index.data(PhotoLibraryModel::ThumbnailErrorRole).toString().isEmpty()) {
+        drawBadge(painter, QRectF(square.left() + 3, square.bottom() - 19, 16, 16), QColor(200, 50, 50), QStringLiteral("!"));
+    }
 
     painter->restore();
 }

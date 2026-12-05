@@ -3319,24 +3319,93 @@ TEST_F(USDRenderMoonRayDeepTest, ACardInsideFogHeldOutBehindItMatchesTheFlatRend
             << "the held out alpha of the fog with the Back card inside it, left of the Veil";
     }
 
+    // Half of MoonRay's default pixel_filter_width of 3.
+    const double filterHalfWidth = 1.5;
+    const auto toPixels = [&](double extent,
+                              double distance) {
+        return (extent / distance / halfTangent + 1.) * 0.5 * kSize;
+    };
+    // Whether pixel (x, y)'s filter footprint takes in both sides of an edge of the card spanning
+    // [left, right] by [bottom, top] at distance. The cards' vertical extents are symmetric, so the
+    // row order does not matter.
+    const auto straddles = [&](int x,
+                               int y,
+                               double left,
+                               double right,
+                               double bottom,
+                               double top,
+                               double distance) {
+        const double x0 = x + 0.5 - filterHalfWidth;
+        const double x1 = x + 0.5 + filterHalfWidth;
+        const double y0 = y + 0.5 - filterHalfWidth;
+        const double y1 = y + 0.5 + filterHalfWidth;
+        const double c0 = toPixels(left, distance);
+        const double c1 = toPixels(right, distance);
+        const double r0 = toPixels(bottom, distance);
+        const double r1 = toPixels(top, distance);
+        const bool touches = (x1 > c0) && (x0 < c1) && (y1 > r0) && (y0 < r1);
+        const bool inside = (x0 >= c0) && (x1 <= c1) && (y0 >= r0) && (y1 <= r1);
+
+        return touches && !inside;
+    };
+
+    // At a pixel whose filter footprint straddles a silhouette, MoonRay places each volume segment
+    // by the union of its pixel samples' ray distances on both sides of the edge, so its bins mix
+    // fog from in front of the Back card with fog behind it, and mix differently when the fog ends
+    // elsewhere: the fog in front of the card, which the holdout never touches, already differs
+    // between the whole and the cut render there. Those pixels may differ by up to the colour of
+    // the fog between the Back card and the holder, seen through the Veil and the fog in front.
     double worst = 0.;
     std::size_t worstAt = 0;
+    double silhouetteExcess = 0.;
+    std::size_t silhouetteWorstAt = 0;
+    double silhouetteWorstBound = 0.;
+    int interiorPixels = 0;
     double sum = 0.;
-    for (std::size_t i = 0; i < reference.pixels.size(); ++i) {
-        const double d = std::abs((double)reference.pixels[i] - (double)result.pixels[i]);
-        if (d > worst) {
-            worst = d;
-            worstAt = i;
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            const bool silhouette = straddles(x, y, -1., 3., -3., 3., kVeilDistance)
+                || straddles(x, y, -3., 0.5, -3., 3., backDepth);
+            interiorPixels += silhouette ? 0 : 1;
+            const double px = (((double)x + 0.5) / kSize * 2. - 1.) * halfTangent;
+            const double py = (((double)y + 0.5) / kSize * 2. - 1.) * halfTangent;
+            const double pixelSlant = std::sqrt(1. + px * px + py * py);
+            const double betweenAlpha = (1. - kVeilPresence) * std::exp(-kFogExtinction * (backDepth - kFogFront) * pixelSlant)
+                * (1. - std::exp(-kFogExtinction * (holderDepth - backDepth) * pixelSlant));
+            for (int c = 0; c < 4; ++c) {
+                const std::size_t i = pixel(y, x) * 4 + c;
+                const double d = std::abs((double)reference.pixels[i] - (double)result.pixels[i]);
+                sum += d;
+                if (!silhouette) {
+                    if (d > worst) {
+                        worst = d;
+                        worstAt = i;
+                    }
+                    continue;
+                }
+                const double bound = betweenAlpha * ((c < 3) ? emission[c] / kFogExtinction : 1.);
+                if (d / bound > silhouetteExcess) {
+                    silhouetteExcess = d / bound;
+                    silhouetteWorstAt = i;
+                    silhouetteWorstBound = bound;
+                }
+            }
         }
-        sum += d;
     }
-    const int worstX = (int)((worstAt / 4) % kSize);
-    const int worstY = (int)((worstAt / 4) / kSize);
-    std::ostringstream report;
-    report << "worst at pixel " << worstX << "," << worstY << " channel " << "RGBA"[worstAt % 4]
-           << ": cut " << reference.pixels[worstAt] << ", held out " << result.pixels[worstAt]
-           << "; deep" << describeSamples(*image, worstX, worstY)
-           << "; cut deep" << describeSamples(*cutImage, worstX, worstY);
-    EXPECT_LE(worst, 2e-2) << report.str();
-    EXPECT_LE(sum / (double)reference.pixels.size(), 5e-3) << report.str();
+    const auto describeWorst = [&](std::size_t at) {
+        const int x = (int)((at / 4) % kSize);
+        const int y = (int)((at / 4) / kSize);
+        std::ostringstream text;
+        text << "worst at pixel " << x << "," << y << " channel " << "RGBA"[at % 4]
+             << ": cut " << reference.pixels[at] << ", held out " << result.pixels[at]
+             << "; deep" << describeSamples(*image, x, y)
+             << "; cut deep" << describeSamples(*cutImage, x, y);
+
+        return text.str();
+    };
+    ASSERT_GT(interiorPixels, kSize * kSize / 2) << "pixels clear of every silhouette";
+    EXPECT_LE(worst, 2e-2) << "clear of silhouettes, " << describeWorst(worstAt);
+    EXPECT_LE(silhouetteExcess, 1.) << "across a silhouette, against a bound of " << silhouetteWorstBound << ", "
+                                    << describeWorst(silhouetteWorstAt);
+    EXPECT_LE(sum / (double)reference.pixels.size(), 5e-3) << describeWorst(worstAt);
 }

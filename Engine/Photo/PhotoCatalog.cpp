@@ -2333,6 +2333,12 @@ namespace {
 const char* const kImageRowSelect = "SELECT i.id, i.folder_id, f.path, i.filename, i.capture_time, i.mtime, i.rating, i.pick, i.label, i.missing, i.sidecar_newer, "
                                     "(SELECT COUNT(*) FROM takes t WHERE t.image_id = i.id) FROM images i JOIN folders f ON f.id = i.folder_id";
 
+// The unary + keeps the planner off images_capture_time for the ordering. Every matching row is
+// returned, so walking that index saves no sort; it only turns the scan into one table lookup per
+// image in capture order, about five times slower than scanning and sorting for a free-text search
+// over 100,000 images.
+const char* const kImageRowOrder = "ORDER BY +i.capture_time, i.filename, i.id";
+
 PhotoColorLabel
 labelFromColumn(std::int64_t value)
 {
@@ -2383,7 +2389,8 @@ PhotoCatalog::listImages(std::int64_t folderId, bool includeSubfolders, std::vec
         sql += includeSubfolders ? " WHERE f.id = ?1 OR substr(f.path, 1, length((SELECT path FROM folders WHERE id = ?1)) + 1) = (SELECT path FROM folders WHERE id = ?1) || '/'"
                                  : " WHERE f.id = ?1";
     }
-    sql += " ORDER BY i.capture_time, i.filename, i.id";
+    sql += " ";
+    sql += kImageRowOrder;
     Statement select(_db, sql.c_str());
     if (!select.ok()) {
         return "Cannot read the photo catalog: " + select.error();
@@ -2810,7 +2817,7 @@ PhotoCatalog::queryImages(const PhotoFilter& filter, const QueryScope& scope, st
         break;
     }
     }
-    const PhotoSqlFragment query = filter.buildQuery(kImageRowSelect, scopeCondition, "ORDER BY i.capture_time, i.filename, i.id");
+    const PhotoSqlFragment query = filter.buildQuery(kImageRowSelect, scopeCondition, kImageRowOrder);
     Statement select(_db, query.sql.c_str());
     if (!select.ok()) {
         return "Cannot read the photo catalog: " + select.error();

@@ -366,6 +366,41 @@ TEST_F(PhotoFilterFixtureTest, FreeText)
     EXPECT_EQ((Ids { 1, 2, 3, 4, 5, 6 }), query(f));
 }
 
+TEST_F(PhotoFilterFixtureTest, FreeTextFollowsEdits)
+{
+    Filter f;
+    f.text = "harbour";
+    EXPECT_EQ(Ids(), query(f));
+    ASSERT_EQ("", _catalog.setCaption(Ids { 4 }, "Harbour at dawn"));
+    EXPECT_EQ((Ids { 4 }), query(f)) << "after a caption edit";
+    ASSERT_EQ("", _catalog.setCaption(Ids { 4 }, ""));
+    EXPECT_EQ(Ids(), query(f)) << "after the caption is cleared";
+
+    f.text = "lighthouse";
+    ASSERT_EQ("", _catalog.setTitle(Ids { 6 }, "Old Lighthouse"));
+    EXPECT_EQ((Ids { 6 }), query(f)) << "after a title edit";
+
+    f.text = "boats";
+    EXPECT_EQ(Ids(), query(f));
+    ASSERT_EQ("", _catalog.addKeywords(Ids { 3 }, { "Water|Boats" }));
+    EXPECT_EQ((Ids { 3 }), query(f)) << "after adding a keyword";
+    f.text = "water";
+    EXPECT_EQ((Ids { 3, 4 }), query(f)) << "the parent of an added keyword";
+    ASSERT_EQ("", _catalog.removeKeywords(Ids { 3 }, { "Water|Boats" }));
+    f.text = "boats";
+    EXPECT_EQ(Ids(), query(f)) << "after removing the keyword, whose row stays";
+    f.text = "water";
+    EXPECT_EQ((Ids { 4 }), query(f));
+
+    ASSERT_EQ("", _catalog.deleteKeyword("Places|France"));
+    f.text = "france";
+    EXPECT_EQ(Ids(), query(f)) << "after deleting the keyword";
+    f.text = "paris";
+    EXPECT_EQ((Ids { 2 }), query(f)) << "the caption still matches once the child keyword is gone";
+    f.text = "places";
+    EXPECT_EQ(Ids(), query(f)) << "no image holds anything below Places any more";
+}
+
 TEST_F(PhotoFilterFixtureTest, CombinedCriteria)
 {
     Filter f = rating(Filter::RatingOp::eAtLeast, 3);

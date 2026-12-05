@@ -407,13 +407,12 @@ protected:
     }
 
     /**
-     * A Request for the fixture's scene as reader gives it, through its camera's frustum conformed
-     * by fit, kSize x kSize, with Cycles. False after a gtest failure.
+     * A Request for the fixture's scene as reader gives it, through its camera, kSize x kSize,
+     * with Cycles. False after a gtest failure.
      **/
     static bool cyclesRequest(const NodePtr& reader,
                               const void* owner,
-                              HydraRender::Request* request,
-                              HydraRender::FitModeEnum fit = HydraRender::eFitModeFill)
+                              HydraRender::Request* request)
     {
         std::string error;
         if (reader->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), &request->scene, &error) != EffectInstance::eRenderRoIRetCodeOk) {
@@ -428,7 +427,7 @@ protected:
             return false;
         }
         request->time = PXR_NS::UsdTimeCode(1.);
-        if (!HydraRender::cameraFrustum(lease.getStage(), PXR_NS::SdfPath(kCamera), request->time, 1., fit, &request->frustum, &error)) {
+        if (!HydraRender::cameraFrustum(lease.getStage(), PXR_NS::SdfPath(kCamera), request->time, 1., HydraRender::eFitModeFill, &request->frustum, &error)) {
             ADD_FAILURE() << error;
 
             return false;
@@ -3629,16 +3628,13 @@ protected:
     /**
      * Renders sceneText through /World/Cam, size x size, with Cycles at 64 samples, its denoiser off
      * and settings added, asking for its deep AOV besides colour (the opacity only channels when
-     * opacityOnly) when withDeep. A free camera filling the frame, or /World/Cam itself expanded to
-     * it when throughCamera. Whether the render succeeded; the deep AOV may still have failed.
+     * opacityOnly). Whether the render succeeded; the deep AOV may still have failed.
      **/
     bool renderDeepResult(const std::string& sceneText,
                           int size,
                           const std::map<std::string, PXR_NS::VtValue>& settings,
                           bool opacityOnly,
-                          HydraRender::Result* result,
-                          bool withDeep = true,
-                          bool throughCamera = false)
+                          HydraRender::Result* result)
     {
         QTemporaryDir tmp;
         if (!tmp.isValid()) {
@@ -3669,24 +3665,17 @@ protected:
         }
         static const int owner = 0;
         HydraRender::Request request;
-        if (!cyclesRequest(reader, &owner, &request, throughCamera ? HydraRender::eFitModeExpand : HydraRender::eFitModeFill)) {
+        if (!cyclesRequest(reader, &owner, &request)) {
             return false;
-        }
-        if (throughCamera) {
-            request.camera = PXR_NS::SdfPath(kCamera);
-            request.fit = HydraRender::eFitModeExpand;
-            request.pixelAspect = 1.;
         }
         request.width = size;
         request.height = size;
-        if (withDeep) {
-            HydraRender::Aov deepAov;
-            deepAov.name = CyclesAovs::deepAov();
-            if (opacityOnly) {
-                deepAov.settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
-            }
-            request.aovs.push_back(deepAov);
+        HydraRender::Aov deepAov;
+        deepAov.name = CyclesAovs::deepAov();
+        if (opacityOnly) {
+            deepAov.settings[kHydraDeepAovSettingContent] = PXR_NS::VtValue(std::string(kHydraDeepAovContentOpacity));
         }
+        request.aovs.push_back(deepAov);
         std::string error;
         const bool ok = HydraRender::render(request, result, &error);
         EXPECT_TRUE(ok) << error;
@@ -4203,7 +4192,9 @@ TEST_F(USDRenderCyclesDeepTest, AFogBoxIsASegmentFromItsEntryToItsExit)
     EXPECT_LE(flattenError(result, false, &worstPixel), 1e-3) << worstPixel;
 }
 
-// A VDB fog gives segment samples where the camera sees its sphere, within the sphere's depths.
+// A VDB fog gives segment samples where the camera sees its sphere, within the sphere's depths. The
+// volume is the scene's only object and there is no dome light: the first object must not be taken
+// for the world, whose volume is always integrated as homogeneous.
 TEST_F(USDRenderCyclesDeepTest, AVdbFogGivesSegments)
 {
     if (!cyclesOrSkip()) {
@@ -4230,9 +4221,8 @@ TEST_F(USDRenderCyclesDeepTest, AVdbFogGivesSegments)
     for (std::size_t p = 0; p < pixels; ++p) {
         totalSamples += result.deep.samples->sampleCounts[p];
     }
-    std::cout << "AVdbFogGivesSegments: max flat alpha " << maxAlpha << ", total deep samples " << totalSamples << std::endl;
     const float centreAlpha = result.rgba[pixelIndex(18, kSize / 2) * 4 + 3];
-    ASSERT_GT(centreAlpha, 0.f) << "the VDB volume did not render: flat alpha at the sphere's centre is " << centreAlpha
+    ASSERT_GT(centreAlpha, 0.f) << "the VDB volume has no opacity: flat alpha at the sphere's centre is " << centreAlpha
                                 << ", max flat alpha " << maxAlpha << ", total deep samples " << totalSamples
                                 << "; warning: " << result.warning << "; errors: " << result.errors;
 
@@ -4247,101 +4237,6 @@ TEST_F(USDRenderCyclesDeepTest, AVdbFogGivesSegments)
     }
     EXPECT_GT(withSegments, 10) << "the volume rendered (flat alpha " << centreAlpha << " at its centre, max " << maxAlpha
                                 << ") but " << totalSamples << " deep samples in all hold " << withSegments << " pixels of segments";
-}
-
-// One line a variant of AVdbFogGivesSegments' render: its max flat alpha and colour over the frame, the
-// colour at the sphere's centre and at its mirror on the other side of the frame and, with the deep
-// AOV, its deep sample count. Each of (f) to (i) changes one thing from (b), to split the material,
-// the asset path and the render pipeline as causes of the empty render.
-TEST_F(USDRenderCyclesDeepTest, VdbFogDiagnostics)
-{
-    if (!cyclesOrSkip()) {
-        return;
-    }
-    const auto replaced = [](std::string text, const std::string& from, const std::string& to) {
-        const std::size_t at = text.find(from);
-        EXPECT_NE(std::string::npos, at) << from;
-        if (at != std::string::npos) {
-            text.replace(at, from.size(), to);
-        }
-
-        return text;
-    };
-    const std::string authored = replaced(vdbFogScene(), "(\n    upAxis = \"Y\"\n)",
-                                          "(\n    defaultPrim = \"World\"\n    endTimeCode = 2\n    metersPerUnit = 1\n"
-                                          "    startTimeCode = 1\n    timeCodesPerSecond = 24\n    upAxis = \"Y\"\n)");
-    const std::string unbound = replaced(vdbFogScene(), "        rel material:binding = </World/Fog>\n", "");
-    const std::string scattering = replaced(replaced(vdbFogScene(), "color3f inputs:color = (0, 0, 0)", "color3f inputs:color = (0.5, 0.5, 0.5)"),
-                                            "float inputs:emission_strength = 1", "float inputs:emission_strength = 0");
-    const std::string sampled = replaced(replaced(vdbFogScene(), "asset filePath = @", "asset filePath.timeSamples = { 1: @"),
-                                         "volume-sphere.0001.vdb@\n", "volume-sphere.0001.vdb@ }\n");
-    std::string fixture;
-    {
-        std::ifstream file(NATRON_TESTS_FIXTURES_DIR "/scene-volume.usda");
-        std::stringstream text;
-        text << file.rdbuf();
-        fixture = text.str();
-        for (std::size_t at = fixture.find("@./"); at != std::string::npos; at = fixture.find("@./", at)) {
-            fixture.replace(at, 3, "@" NATRON_TESTS_FIXTURES_DIR "/");
-        }
-    }
-
-    struct Variant {
-        const char* name;
-        std::string scene;
-        bool withDeep;
-        bool throughCamera;
-        bool transparent;
-    };
-    const Variant variants[] = {
-        { "(a) as AVdbFogGivesSegments", vdbFogScene(), true, false, true },
-        { "(b) no deep AOV", vdbFogScene(), false, false, true },
-        { "(c) no deep AOV, camera + Expand", vdbFogScene(), false, true, true },
-        { "(d) deep AOV, camera + Expand", vdbFogScene(), true, true, true },
-        { "(e) authored stage, as (a)", authored, true, false, true },
-        { "(f) as (b), no material: the default volume shader", unbound, false, false, true },
-        { "(g) as (b), grey scattering fog without emission", scattering, false, false, true },
-        { "(h) as (b), time-sampled filePath", sampled, false, false, true },
-        { "(i) scene-volume.usda as VolumeRender renders it, opaque film", fixture, false, true, false },
-    };
-    for (const Variant& variant : variants) {
-        try {
-            HydraRender::Result result;
-            const bool ok = renderDeepResult(variant.scene, kSize, variant.transparent ? transparentFilm() : std::map<std::string, PXR_NS::VtValue>(), false, &result, variant.withDeep, variant.throughCamera);
-            float maxValue[4] = { 0.f, 0.f, 0.f, 0.f };
-            const std::size_t pixels = result.rgba.size() / 4;
-            for (std::size_t p = 0; p < pixels; ++p) {
-                for (int c = 0; c < 4; ++c) {
-                    maxValue[c] = std::max(maxValue[c], result.rgba[p * 4 + c]);
-                }
-            }
-            std::cout << "VdbFogDiagnostics " << variant.name << ": rendered " << ok << ", " << pixels << " pixels, max RGBA "
-                      << maxValue[0] << " " << maxValue[1] << " " << maxValue[2] << " " << maxValue[3];
-            if (pixels == (std::size_t)kSize * kSize) {
-                const float* centre = &result.rgba[pixelIndex(18, kSize / 2) * 4];
-                const float* mirror = &result.rgba[pixelIndex(kSize - 1 - 18, kSize / 2) * 4];
-                std::cout << ", centre RGBA " << centre[0] << " " << centre[1] << " " << centre[2] << " " << centre[3]
-                          << ", mirror RGBA " << mirror[0] << " " << mirror[1] << " " << mirror[2] << " " << mirror[3];
-            }
-            if (variant.withDeep) {
-                if (result.deep.valid()) {
-                    std::uint64_t totalSamples = 0;
-                    for (std::size_t p = 0; p < (std::size_t)kSize * kSize; ++p) {
-                        totalSamples += result.deep.samples->sampleCounts[p];
-                    }
-                    std::cout << ", total deep samples " << totalSamples;
-                } else {
-                    std::cout << ", deep invalid: " << result.deepFailure;
-                }
-            }
-            std::cout << "; warning: " << result.warning << "; errors: " << result.errors << std::endl;
-        } catch (const std::exception& e) {
-            std::cout << "VdbFogDiagnostics " << variant.name << ": threw " << e.what() << std::endl;
-        } catch (...) {
-            std::cout << "VdbFogDiagnostics " << variant.name << ": threw an unknown exception" << std::endl;
-        }
-    }
-    EXPECT_TRUE(true);
 }
 
 // An opaque card at z = 0 holding out the fog box, as DeepMerge's Holdout does (the OpenEXR split of

@@ -39,6 +39,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -54,7 +55,9 @@
 #include "Engine/AppManager.h"
 #include "Engine/EffectInstance.h"
 #include "Engine/Geo/GeoAttribute.h"
+#include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/Geo/GeoParticles.h"
+#include "Engine/Geo/GeoPointTree.h"
 #include "Engine/Geo/ParticleGpuState.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/KnobTypes.h"
@@ -66,7 +69,9 @@
 #include "Engine/Nodes/Loop/GeoSolverEnd.h"
 #include "Engine/Nodes/Particles/ParticleSolverBegin.h"
 #include "Engine/Nodes/Particles/ParticleSolverEnd.h"
+#include "Engine/Nodes/Particles/PopAttract.h"
 #include "Engine/Nodes/Particles/PopAxisForce.h"
+#include "Engine/Nodes/Particles/PopCurlNoise.h"
 #include "Engine/Nodes/Particles/PopDrag.h"
 #include "Engine/Nodes/Particles/PopForce.h"
 #include "Engine/Nodes/Particles/PopForceCommon.h"
@@ -1048,6 +1053,313 @@ namespace {
 
 #ifdef NATRON_HAVE_GPU
 
+// Targets spread over the particles. With ids, a float64 id that repeats, rounds, goes negative,
+// passes the int32 range and is NaN; without, the point number is the id.
+GeoDetail
+makeTargets(GeoIndex count,
+            bool ids)
+{
+    std::mt19937 random(17);
+    std::uniform_real_distribution<double> unit(0., 1.);
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(count);
+    for (GeoIndex i = 0; i < count; ++i) {
+        builder.setPointPosition(first + i, 20. * unit(random) - 10., 20. * unit(random) - 10., 4. * unit(random) - 2.);
+    }
+    if (ids) {
+        GeoAttribute& id = addPointAttribute(builder, kGeoParticleAttrId, eGeoStorageFloat64, 1);
+        for (GeoIndex i = 0; i < count; ++i) {
+            double value = (double)((i * 7) % (kPoints + 2000)) - 50.;
+            if (i % 31 == 3) {
+                value += 0.4;
+            } else if (i % 37 == 5) {
+                value = 5e9;
+            } else if (i % 41 == 6) {
+                value = std::numeric_limits<double>::quiet_NaN();
+            }
+            id.set<double>((std::size_t)(first + i), value);
+        }
+    }
+
+    return builder.finish();
+}
+
+// Particles at rest on the centres of a unit lattice's cells, each as near eight targets on the
+// lattice's corners, which come in a shuffled point order with duplicates, NaNs and targets
+// beyond the float range among them.
+void
+makeTies(GeoDetail* particles,
+         GeoDetail* targets)
+{
+    const int side = 10;
+    std::vector<std::array<double, 3>> corners;
+    for (int x = 0; x <= side; ++x) {
+        for (int y = 0; y <= side; ++y) {
+            for (int z = 0; z <= side; ++z) {
+                corners.push_back({ (double)x, (double)y, (double)z });
+                if ((x + 2 * y + 3 * z) % 7 == 0) {
+                    corners.push_back({ (double)x, (double)y, (double)z });
+                }
+            }
+        }
+    }
+    corners.push_back({ std::numeric_limits<double>::quiet_NaN(), 1., 1. });
+    corners.push_back({ 1e300, 0., 0. });
+    corners.push_back({ -1e39, 5., 5. });
+    std::mt19937 random(23);
+    std::shuffle(corners.begin(), corners.end(), random);
+    GeoDetailBuilder t;
+    const GeoOffset firstTarget = t.appendPoints((GeoIndex)corners.size());
+    for (std::size_t i = 0; i < corners.size(); ++i) {
+        t.setPointPosition(firstTarget + (GeoOffset)i, corners[i][0], corners[i][1], corners[i][2]);
+    }
+    *targets = t.finish();
+
+    GeoDetailBuilder p;
+    const GeoOffset firstParticle = p.appendPoints((GeoIndex)(side * side * side + 2));
+    GeoOffset at = firstParticle;
+    for (int x = 0; x < side; ++x) {
+        for (int y = 0; y < side; ++y) {
+            for (int z = 0; z < side; ++z) {
+                p.setPointPosition(at++, x + 0.5, y + 0.5, z + 0.5);
+            }
+        }
+    }
+    p.setPointPosition(at++, 3e38, 0., 0.);
+    p.setPointPosition(at++, -0.5, -0.5, 4.5);
+    GeoParticles::prepare(p);
+    *particles = p.finish();
+}
+
+typedef std::function<bool(GeoDetailBuilder&, const PopForceCommonParams&, std::string*)> CpuNode;
+typedef std::function<ParticleGpuStatusEnum(ParticleGpuState&, gpu::GpuRecordContext&, const PopForceCommonParams&, std::string*)> GpuNode;
+// One substep of node on the CPU and on the GPU under groups and scales, then disabled, then,
+// unless the node has nothing to scale, with scales both forms refuse.
+void
+expectNodeMatches(gpu::GpuRuntime& runtime,
+                  const GeoDetail& source,
+                  const CpuNode& cpu,
+                  const GpuNode& gpu,
+                  const std::string& what,
+                  bool readsScale = true)
+{
+    const char* const groups[] = { "", "chosen", "@temperature>150.5 ^@flavour<5" };
+    const char* const scales[] = { "", "temperature", " flavour ", "weight" };
+    for (const char* group : groups) {
+        for (const char* scale : scales) {
+            PopForceCommonParams common;
+            common.group = group;
+            common.scaleAttribute = scale;
+            expectBodyMatches(
+                runtime, source, [&](GeoDetailBuilder& b, std::string* e) { return cpu(b, common, e); },
+                [&](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return gpu(st, x, common, e); }, {},
+                what + " group '" + group + "' scale '" + scale + "'");
+        }
+    }
+    PopForceCommonParams disabled;
+    disabled.enable = false;
+    disabled.group = "chosen";
+    expectBodyMatches(
+        runtime, source, [&](GeoDetailBuilder& b, std::string* e) { return cpu(b, disabled, e); },
+        [&](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return gpu(st, x, disabled, e); }, {}, what + " disabled");
+    for (const char* scale : { "label", "nothing" }) {
+        if (!readsScale) {
+            break;
+        }
+        PopForceCommonParams bad;
+        bad.scaleAttribute = scale;
+        expectBothFail(
+            runtime, source, [&](GeoDetailBuilder& b, std::string* e) { return cpu(b, bad, e); },
+            [&](ParticleGpuState& st, gpu::GpuRecordContext& x, std::string* e) { return gpu(st, x, bad, e); }, what + " scale '" + scale + "'");
+    }
+}
+#endif // NATRON_HAVE_GPU
+
+} // namespace
+
+TEST_F(ParticleSolverGpuTest, CurlNoiseMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoDetail source = withScaleAndGroup(makeParticles());
+
+    PopCurlNoiseParams force;
+    force.amplitude = 2.5;
+    force.frequency = { 0.35, 0.5, 0.8 };
+    force.offset = { 0.25, -1.5, 3. };
+    force.time = 1.75;
+    force.animationSpeed = 0.6;
+    PopCurlNoiseParams detailed = force;
+    detailed.octaves = 6;
+    detailed.lacunarity = 2.3;
+    detailed.roughness = 0.65;
+    detailed.seed = 41;
+    PopCurlNoiseParams smooth = force;
+    smooth.octaves = 1;
+    smooth.seed = -3;
+    PopCurlNoiseParams velocity = force;
+    velocity.mode = ePopCurlNoiseModeVelocity;
+    velocity.blend = 0.4;
+    PopCurlNoiseParams clamped = velocity;
+    clamped.blend = 3.;
+    const std::pair<const char*, PopCurlNoiseParams> cases[] = {
+        { "force", force },
+        { "force six octaves", detailed },
+        { "force one octave", smooth },
+        { "velocity", velocity },
+        { "velocity clamped", clamped },
+    };
+    for (const auto& [name, params] : cases) {
+        expectNodeMatches(
+            runtime->runtime(), source,
+            [params](GeoDetailBuilder& b, const PopForceCommonParams& c, std::string* e) {
+                PopForceResult r;
+                return PopCurlNoise::apply(b, c, params, &r, e);
+            },
+            [params](ParticleGpuState& st, gpu::GpuRecordContext& x, const PopForceCommonParams& c, std::string* e) {
+                return PopCurlNoise::recordGpu(st, x, c, params, e);
+            },
+            std::string("PopCurlNoise ") + name);
+    }
+#endif
+}
+
+TEST_F(ParticleSolverGpuTest, AttractMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const GeoDetail source = withScaleAndGroup(makeParticles());
+    const GeoDetail withIds = makeTargets(3000, true);
+    const GeoDetail numbered = makeTargets(3000, false);
+    const GeoDetail few = makeTargets(20, false);
+    const GeoDetail none = makeTargets(0, false);
+
+    PopAttractParams goal;
+    goal.goal = { 1.25, -3.5, 0.75 };
+    goal.strength = 3.3;
+    goal.damping = 1.7;
+    PopAttractParams byId = goal;
+    byId.mode = ePopAttractModeTargets;
+    byId.match = ePopAttractMatchId;
+    PopAttractParams nearest = byId;
+    nearest.match = ePopAttractMatchNearest;
+    struct Case {
+        const char* name;
+        PopAttractParams params;
+        const GeoDetail* targets;
+        bool readsScale;
+    };
+    const Case cases[] = {
+        { "goal", goal, nullptr, true },
+        { "id", byId, &withIds, true },
+        { "id by point number", byId, &numbered, true },
+        { "id without targets", byId, nullptr, false },
+        { "nearest", nearest, &numbered, true },
+        { "nearest of few", nearest, &few, true },
+        { "nearest of none", nearest, &none, false },
+    };
+    for (const Case& c : cases) {
+        const PopAttractParams params = c.params;
+        const GeoDetail* targets = c.targets;
+        expectNodeMatches(
+            runtime->runtime(), source,
+            [params, targets](GeoDetailBuilder& b, const PopForceCommonParams& common, std::string* e) {
+                PopForceResult r;
+                return PopAttract::apply(b, common, params, targets, &r, e);
+            },
+            [params, targets](ParticleGpuState& st, gpu::GpuRecordContext& x, const PopForceCommonParams& common, std::string* e) {
+                return PopAttract::recordGpu(st, x, common, params, targets, e);
+            },
+            std::string("PopAttract ") + c.name, c.readsScale);
+    }
+#endif
+}
+
+TEST_F(ParticleSolverGpuTest, AttractPicksTheNearestAsGeoPointTree)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    GeoDetail particles;
+    GeoDetail targets;
+    makeTies(&particles, &targets);
+    PopAttractParams params;
+    params.mode = ePopAttractModeTargets;
+    params.match = ePopAttractMatchNearest;
+    params.strength = 1.;
+    params.damping = 0.;
+
+    std::string error;
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime->runtime(), particles, &error);
+    ASSERT_TRUE(state != nullptr) << error;
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus st = runtime->runtime().newRecordContext(context);
+    ASSERT_TRUE(bool(st) && context != nullptr) << st.message;
+    ASSERT_EQ(eParticleGpuDone, PopAttract::recordGpu(*state, *context, PopForceCommonParams(), params, &targets, &error)) << error;
+    st = context->submitAndWait();
+    ASSERT_TRUE(bool(st)) << st.message;
+    GeoDetail got;
+    ASSERT_TRUE(state->readback(&got, &error)) << error;
+
+    const std::shared_ptr<const GeoPointTree> tree = GeoPointTree::forDetail(targets);
+    ASSERT_TRUE(tree != nullptr);
+    const std::vector<std::array<double, 3>> targetPositions = geoPointPositions(targets);
+    const std::vector<std::array<double, 3>> positions = geoPointPositions(got);
+    const GeoAttribute* force = got.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrForce);
+    ASSERT_TRUE(force != nullptr);
+    std::size_t ties = 0;
+    std::size_t mismatches = 0;
+    got.pointMap().forEachLive([&](GeoIndex index, GeoOffset offset) {
+        const std::array<double, 3>& p = positions[(std::size_t)offset];
+        const GeoIndex nearest = tree->nearest(p);
+        ASSERT_GE(nearest, (GeoIndex)0) << "particle " << index;
+        const std::array<double, 3>& t = targetPositions[(std::size_t)targets.pointMap().offsetFromIndex(nearest)];
+        std::size_t equal = 0;
+        targets.pointMap().forEachLive([&](GeoIndex, GeoOffset o) {
+            const std::array<double, 3>& other = targetPositions[(std::size_t)o];
+            const double dx = other[0] - p[0];
+            const double dy = other[1] - p[1];
+            const double dz = other[2] - p[2];
+            const double ex = t[0] - p[0];
+            const double ey = t[1] - p[1];
+            const double ez = t[2] - p[2];
+            if (dx * dx + dy * dy + dz * dz == ex * ex + ey * ey + ez * ez) {
+                ++equal;
+            }
+        });
+        if (equal > 1) {
+            ++ties;
+        }
+        for (int c = 0; c < 3; ++c) {
+            const float expected = (float)(1. * (1. * (t[(std::size_t)c] - p[(std::size_t)c]) - 0. * 0.));
+            if (force->get<float>((std::size_t)offset, c) != expected) {
+                ++mismatches;
+            }
+        }
+    });
+    EXPECT_GT(ties, (std::size_t)900);
+    EXPECT_EQ(0u, mismatches);
+#endif
+}
+
+namespace {
+
+#ifdef NATRON_HAVE_GPU
+
 // Installs a forced GPU context for its lifetime: the application's own may refuse the device, as
 // Auto ignores CPU-type ones.
 class ForcedGpuContext {
@@ -1294,9 +1606,10 @@ protected:
 
 #ifdef NATRON_HAVE_GPU
     // Solves frames 2 to 25 on the CPU, then again on the GPU, and compares each frame.
-    void expectGpuSolveMatchesTheCpu(GeoParticleSpaceEnum space)
+    void expectGpuSolveMatchesTheCpu(GeoParticleSpaceEnum space,
+                                     const NodePtr& middle = NodePtr())
     {
-        NodePtr sim = sourceAndGravity();
+        NodePtr sim = sourceAndGravity(middle);
         ASSERT_TRUE(sim != NULL);
         setChoice(sim, kParticleSolverEndParamSpace, (int)space);
         const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
@@ -1359,6 +1672,38 @@ TEST_F(ParticleSolverGpuGraphTest, SourceAndGravityMatchTheCpuIn2D)
     reportNoGpu("built without the GPU backend");
 #else
     expectGpuSolveMatchesTheCpu(eGeoParticleSpace2D);
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, CurlNoiseMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    NodePtr noise = add(PLUGINID_NATRON_POPCURLNOISE);
+    ASSERT_TRUE(noise != NULL);
+    setDouble(noise, kPopCurlNoiseParamAmplitude, 4.);
+    expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D, noise);
+#endif
+}
+
+TEST_F(ParticleSolverGpuGraphTest, AttractToTargetsMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    for (PopAttractMatchEnum match : { ePopAttractMatchId, ePopAttractMatchNearest }) {
+        NodePtr attract = add(PLUGINID_NATRON_POPATTRACT);
+        NodePtr targets = primitive(eGeoShapeSphere);
+        ASSERT_TRUE(attract != NULL && targets != NULL);
+        connectNodes(targets, attract, 1, true);
+        setChoice(attract, kPopAttractParamMode, (int)ePopAttractModeTargets);
+        setChoice(attract, kPopAttractParamMatch, (int)match);
+        expectGpuSolveMatchesTheCpu(eGeoParticleSpace3D, attract);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+    }
 #endif
 }
 

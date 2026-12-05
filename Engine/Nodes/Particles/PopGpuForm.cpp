@@ -56,6 +56,13 @@ PopGpuForm::gpuResidentAttributes(std::vector<GeoAttributeDesc>*) const
 {
 }
 
+bool
+PopGpuForm::gpuReadsSideInputs(double,
+                               ViewSpec) const
+{
+    return false;
+}
+
 namespace {
 
 void
@@ -508,6 +515,7 @@ recordSelection(ParticleGpuState& state,
     *out = PopGpuSelectionBuffers();
 
     std::vector<std::uint32_t> scaleWords;
+    std::vector<std::uint32_t> scaleDoubleWords;
     const std::string scaleName = trimmed(scaleAttribute);
     if (!scaleName.empty()) {
         const GeoAttribute* attribute = source.findAttribute(eGeoAttribClassPoint, scaleName);
@@ -532,8 +540,13 @@ recordSelection(ParticleGpuState& state,
             std::vector<double> values;
             GeoAttribOps::readAll(*attribute, values);
             scaleWords.resize(n);
+            scaleDoubleWords.resize(2 * n);
             for (std::size_t i = 0; i < n && i < values.size(); ++i) {
                 scaleWords[i] = floatBits((float)values[i]);
+                std::uint64_t bits;
+                std::memcpy(&bits, &values[i], sizeof(bits));
+                scaleDoubleWords[2 * i] = (std::uint32_t)bits;
+                scaleDoubleWords[2 * i + 1] = (std::uint32_t)(bits >> 32);
             }
             out->scaleOptions = kScaleStatic;
         }
@@ -568,7 +581,7 @@ recordSelection(ParticleGpuState& state,
     }
 
     const std::uint64_t limit = context.maxScratchBytes();
-    if (programWords.size() * 4u > limit || scaleWords.size() * 4u > limit) {
+    if (programWords.size() * 4u > limit || scaleDoubleWords.size() * 4u > limit) {
         setError(error, "the GPU's storage buffers are too small for the particles' group or scale");
 
         return eParticleGpuFailed;
@@ -577,7 +590,11 @@ recordSelection(ParticleGpuState& state,
     if (st && out->program) {
         st = uploadWords(context, scaleWords, out->staticScales);
     }
-    if (!st || !out->program || !out->staticScales) {
+    out->staticDoubles = out->staticScales;
+    if (st && out->staticScales && !scaleDoubleWords.empty()) {
+        st = uploadWords(context, scaleDoubleWords, out->staticDoubles);
+    }
+    if (!st || !out->program || !out->staticScales || !out->staticDoubles) {
         setError(error, std::string("the GPU has no room for the particles' group or scale") + (st.message.empty() ? std::string() : ": " + st.message));
 
         return st.aborted ? eParticleGpuAborted : eParticleGpuFailed;

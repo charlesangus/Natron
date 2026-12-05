@@ -5,6 +5,8 @@
 // indexed by the origin column; staticScales holds the scale per point of the uploaded detail when
 // the scale attribute is not resident.
 
+import softdouble;
+
 // The scale bits of a kernel's options word; the kernel's own bits use others.
 static const uint kPopScaleColumn = 2u;
 static const uint kPopScaleInt = 4u;
@@ -72,4 +74,21 @@ float popScale(RWStructuredBuffer<uint> data, RWStructuredBuffer<float> staticSc
     if ((options & kPopScaleStatic) != 0u)
         return staticScales[data[colOrigin * stride + e]];
     return 1.0;
+}
+
+// The scale as the double the CPU reads, exactly: staticDoubles holds a static scale as a double
+// per point of the uploaded detail, low word first, where staticScales holds it as a float.
+Dbl popScaleDouble(RWStructuredBuffer<uint> data, RWStructuredBuffer<uint> staticDoubles, uint stride, uint colOrigin, uint options, uint colScale, uint e)
+{
+    if ((options & kPopScaleColumn) != 0u)
+    {
+        const uint word = data[colScale * stride + e];
+        return (options & kPopScaleInt) != 0u ? dblFromInt(asint(word)) : dblFromFloat(asfloat(word));
+    }
+    if ((options & kPopScaleStatic) != 0u)
+    {
+        const uint at = 2u * data[colOrigin * stride + e];
+        return dblMake(staticDoubles[at], staticDoubles[at + 1u]);
+    }
+    return dblOne();
 }

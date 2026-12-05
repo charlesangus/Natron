@@ -150,7 +150,8 @@ planBody(const NodePtr& bodyNode,
                 continue;
             }
             std::set<NodePtr> upstream;
-            if (!step.emitter || reachesAny(side, beginSet, &upstream)) {
+            const bool reads = step.emitter || (step.form && step.form->gpuReadsSideInputs(time, view));
+            if (!reads || reachesAny(side, beginSet, &upstream)) {
                 *reason = name + " branches or merges the particles";
 
                 return false;
@@ -488,6 +489,15 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
                     }
                 }
                 continue;
+            }
+            if (recording && step.form->gpuReadsSideInputs(time, solve.view)) {
+                const ParticleGpuStatusEnum ran = submit();
+                if (ran == eParticleGpuAborted) {
+                    return eFrameSolveStopped;
+                }
+                if (ran != eParticleGpuDone) {
+                    return refuse(error);
+                }
             }
             if (!record()) {
                 return refuse(error);

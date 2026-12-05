@@ -59,6 +59,15 @@ public:
     virtual void gpuResidentAttributes(std::vector<GeoAttributeDesc>* attributes) const;
 
     /**
+     * @brief Whether recordGpuForm() at @p time and @p view evaluates the node's side inputs,
+     * which must then not reach the particles. The solver submits the work recorded before it,
+     * so the inputs evaluate with no recording open. False by default: a node with a side input
+     * connected then runs on the CPU.
+     **/
+    virtual bool gpuReadsSideInputs(double time,
+                                    ViewSpec view) const;
+
+    /**
      * @brief Whether the GPU form can run with the parameters at @p time and @p view; false
      * with the reason when the node must run on the CPU.
      **/
@@ -149,6 +158,8 @@ struct PopGpuDispatch {
 struct PopGpuSelectionBuffers {
     gpu::GpuBuffer* program = nullptr;
     gpu::GpuBuffer* staticScales = nullptr;
+    // A static scale as doubles, for popScaleDouble(); staticScales when the scale is not static.
+    gpu::GpuBuffer* staticDoubles = nullptr;
     std::uint32_t tokens = 0;
     // The scale bits of popselect.slang's options word.
     std::uint32_t scaleOptions = 0;

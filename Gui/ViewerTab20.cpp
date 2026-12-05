@@ -27,6 +27,7 @@
 #include "ViewerTabPrivate.h"
 
 #include <cassert>
+#include <cmath>
 #include <stdexcept>
 
 #include "Global/GLIncludes.h" //!<must be included before QGlWidget because of gl.h and glew.h
@@ -41,6 +42,7 @@ GCC_DIAG_UNUSED_PRIVATE_FIELD_ON
 #include "Engine/EffectInstance.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
+#include "Engine/Nodes/Scene/SceneOverlayPrepare.h"
 #include "Engine/OfxEffectInstance.h"
 #include "Engine/OverlayDrawProbe.h"
 #include "Engine/Settings.h"
@@ -175,6 +177,25 @@ ViewerTab::drawOverlays(double time,
             }
         };
 
+        if (placement.surface) {
+            // The 3D view draws overlays on the surfaces themselves; raw GL cannot be put on them.
+            const bool rawGL = effect->hasOverlay() && !effect->hasOverlayDrawList() && std::dynamic_pointer_cast<OfxEffectInstance>(effect);
+            if (placement.surface->render.expired() || hidden || rawGL) {
+                continue;
+            }
+            for (const EffectInstanceWPtr& weak : { placement.surface->consumer, placement.surface->render }) {
+                EffectInstancePtr legEffect = weak.lock();
+                NodePtr legNode = legEffect ? legEffect->getNode() : NodePtr();
+                if (legNode) {
+                    QObject::connect(legNode.get(), SIGNAL(overlayMapChanged()), _imp->viewer, SLOT(onOverlayMapChanged()), Qt::UniqueConnection);
+                }
+            }
+            _imp->viewer->setOverlaySurfaceMapping(_imp->surfacePathOf(*it, *placement.surface, view), it->get());
+            drawEffect();
+            _imp->viewer->clearOverlayMapping();
+            continue;
+        }
+
         // An OFX overlay draws with raw GL, so no point of it can be mapped: it is drawn into a
         // texture that is bent through the chain.
         if (!placement.chain.empty() && effect->hasOverlay() && !effect->hasOverlayDrawList() && std::dynamic_pointer_cast<OfxEffectInstance>(effect)) {
@@ -252,7 +273,14 @@ ViewerTab::overlayTimeAndPosition(const NodePtr& node,
         return false;
     }
     double x = 0., y = 0.;
-    if (!placement.chain.empty()) {
+    if (placement.surface) {
+        QPointF mapped;
+        if (placement.surface->render.expired() || !_imp->mapPenThroughSurface(node, placement, getCurrentView(), pos, &mapped)) {
+            return false;
+        }
+        x = mapped.x();
+        y = mapped.y();
+    } else if (!placement.chain.empty()) {
         QPointF mapped;
         if (!_imp->mapPenThroughChain(node, placement, viewerTime, getCurrentView(), pos, &mapped)) {
             return false;
@@ -281,7 +309,7 @@ ViewerTab::overlayTime(const NodePtr& node,
     if (!placement.visible || (editable && (placement.time != viewerTime))) {
         return false;
     }
-    if (!placement.chain.empty()) {
+    if (!placement.chain.empty() || placement.surface) {
         // A key acts where the pen last was, so it gets the pixel scale the pen had there.
         const ViewerTabPrivate::PenInverse* held = _imp->penInverseOf(node);
         if (held && held->valid && held->hasPixelScale && (held->time == placement.time) && (held->view == (int)getCurrentView())) {
@@ -436,6 +464,118 @@ ViewerTabPrivate::mapPenThroughChain(const NodePtr& node,
 
     return true;
 } // ViewerTabPrivate::mapPenThroughChain
+
+OverlayPointMap::PreparedSurfacePathConstPtr
+ViewerTabPrivate::surfacePathOf(const NodePtr& node,
+                                const OverlaySurfaceRoute& route,
+                                ViewIdx view) const
+{
+    for (auto it = heldSurfacePaths.begin(); it != heldSurfacePaths.end();) {
+        if (it->first.expired()) {
+            it = heldSurfacePaths.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    HeldSurfacePath& held = heldSurfacePaths[NodeWPtr(node)];
+    OverlayPointMap::PreparedSurfacePathConstPtr path = SceneOverlayMaps::preparedIfReady(route, view);
+    if (path) {
+        held.path = path;
+        held.consumer = route.consumer;
+        held.render = route.render;
+        held.consumerTime = route.consumerTime;
+        held.renderTime = route.renderTime;
+        held.view = (int)view;
+
+        return path;
+    }
+    SceneOverlayMaps::prepareInBackground(route, view);
+    const bool same = held.path && (held.consumer.lock() == route.consumer.lock()) && (held.render.lock() == route.render.lock()) && (held.consumerTime == route.consumerTime) && (held.renderTime == route.renderTime) && (held.view == (int)view);
+
+    return same ? held.path : OverlayPointMap::PreparedSurfacePathConstPtr();
+}
+
+void
+ViewerTabPrivate::notePenMapped(const NodePtr& node,
+                                double time,
+                                ViewIdx view,
+                                const Point& position,
+                                bool hasScale,
+                                double scaleX,
+                                double scaleY)
+{
+    PenInverse& state = penInverses[NodeWPtr(node)];
+
+    state.valid = true;
+    state.time = time;
+    state.view = (int)view;
+    state.position = position;
+    state.seeds.clear();
+    state.dragMapped = hasPenDown;
+    state.hasPixelScale = hasScale;
+    if (hasScale) {
+        state.pixelScaleX = scaleX;
+        state.pixelScaleY = scaleY;
+    }
+}
+
+bool
+ViewerTabPrivate::mapPenThroughSurface(const NodePtr& node,
+                                       const OverlayPathResult& placement,
+                                       ViewIdx view,
+                                       const QPointF& pos,
+                                       QPointF* overlayPos)
+{
+    for (auto it = penInverses.begin(); it != penInverses.end();) {
+        if (it->first.expired()) {
+            it = penInverses.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    PenInverse& state = penInverses[NodeWPtr(node)];
+    if (state.valid && ((state.time != placement.time) || (state.view != (int)view))) {
+        state.valid = false;
+        state.dragMapped = false;
+        state.hasPixelScale = false;
+    }
+    const OverlayPointMap::PreparedSurfacePathConstPtr path = surfacePathOf(node, *placement.surface, view);
+    Point target;
+    target.x = pos.x();
+    target.y = pos.y();
+    Point mapped;
+    if (path && OverlayPointMap::isUsable(path->invertPoint(target, &mapped))) {
+        // The overlay units a screen pixel spans there, from the inverse one pixel along each axis.
+        double pixelX = 1., pixelY = 1.;
+        viewer->getPixelScale(pixelX, pixelY);
+        double scales[2] = { 0., 0. };
+        bool hasScale = true;
+        for (int axis = 0; axis < 2; ++axis) {
+            bool found = false;
+            for (double sign : { 1., -1. }) {
+                Point offset = target;
+                (axis == 0 ? offset.x : offset.y) += sign * (axis == 0 ? pixelX : pixelY);
+                Point moved;
+                if (OverlayPointMap::isUsable(path->invertPoint(offset, &moved))) {
+                    scales[axis] = std::hypot(moved.x - mapped.x, moved.y - mapped.y);
+                    found = scales[axis] > 0.;
+                    break;
+                }
+            }
+            hasScale = hasScale && found;
+        }
+        notePenMapped(node, placement.time, view, mapped, hasScale, scales[0], scales[1]);
+    } else if (!(hasPenDown && state.dragMapped && state.valid)) {
+        return false;
+    }
+    if (state.hasPixelScale) {
+        viewer->setPixelScaleOverride(state.pixelScaleX, state.pixelScaleY);
+    }
+    overlayPos->setX(state.position.x);
+    overlayPos->setY(state.position.y);
+
+    return true;
+} // ViewerTabPrivate::mapPenThroughSurface
 
 bool
 ViewerTab::notifyOverlaysPenDown_internal(const NodePtr& node,
@@ -820,7 +960,7 @@ ViewerTab::notifyOverlaysPenUp(const RenderScale & renderScale,
             double x = pos.x();
             double y = pos.y();
             const ViewerTabPrivate::PenInverse* held = _imp->penInverseOf(penDownOverlay);
-            if (!_imp->penDownPlacement.chain.empty() && held && held->valid && held->dragMapped) {
+            if ((!_imp->penDownPlacement.chain.empty() || _imp->penDownPlacement.surface) && held && held->valid && held->dragMapped) {
                 x = held->position.x;
                 y = held->position.y;
             } else {

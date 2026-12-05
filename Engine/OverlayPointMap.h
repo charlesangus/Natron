@@ -37,6 +37,7 @@
 
 #include "Engine/EngineFwd.h"
 #include "Engine/RectD.h"
+#include "Engine/Transform.h"
 #include "Engine/ViewIdx.h"
 #include "Global/GlobalDefines.h"
 
@@ -494,6 +495,162 @@ bool inversePixelScale(const PreparedOverlayMapChain& inverse,
                        double pixelY,
                        double* scaleX,
                        double* scaleY);
+
+/**
+ * @brief A world-space point on the surfaces a surface leg maps onto, and where it lies on them:
+ * the triangle of the leg's hierarchy and the weights of that triangle's second and third
+ * corners, -1 when unknown.
+ **/
+struct SurfacePoint {
+    double x = 0.;
+    double y = 0.;
+    double z = 0.;
+    int triangle = -1;
+    double u = 0.;
+    double v = 0.;
+};
+
+// The world-space ray origin + t dir, t >= 0, or the whole line when line is set, as an
+// orthographic camera sees along.
+struct SurfaceRay {
+    double origin[3] = { 0., 0., 0. };
+    double dir[3] = { 0., 0., -1. };
+    bool line = false;
+};
+
+/**
+ * @brief A multi-valued leg from an image to the surfaces showing it, by projection or texture
+ * coordinates, worked out for one time as PreparedLeg is. Immutable, so any number of threads
+ * map through it at once.
+ **/
+class PreparedSurfaceLeg {
+public:
+    virtual ~PreparedSurfaceLeg() { }
+
+    /**
+     * @brief Every surface point showing the image's canonical point in, the one nearest the
+     * projector first. Unmappable when it shows nowhere.
+     **/
+    virtual Result toSurface(const Point& in, std::vector<SurfacePoint>* out) const = 0;
+
+    // The canonical image point a surface point shows.
+    virtual Result fromSurface(const SurfacePoint& in, Point* out) const = 0;
+
+    // The first point along ray where the leg's surfaces show the image.
+    virtual Result pick(const SurfaceRay& ray, SurfacePoint* out) const = 0;
+
+    // As PreparedLeg::settled().
+    virtual bool settled() const
+    {
+        return true;
+    }
+
+    // Whether toSurface() gives a single point nearest a projector first; texture coordinates
+    // show every point they repeat at alike.
+    virtual bool firstIsNearest() const
+    {
+        return true;
+    }
+};
+
+typedef std::shared_ptr<const PreparedSurfaceLeg> PreparedSurfaceLegConstPtr;
+
+/**
+ * @brief A leg from world space to a camera's 2D output, such as a render's, and back along the
+ * camera's rays. Immutable.
+ **/
+class PreparedViewLeg {
+public:
+    virtual ~PreparedViewLeg() { }
+
+    /**
+     * @brief The canonical output point showing in; *hidden is whether other surfaces stand
+     * between it and the camera.
+     **/
+    virtual Result project(const SurfacePoint& in, Point* out, bool* hidden) const = 0;
+
+    // The camera's ray through the canonical output point in.
+    virtual Result ray(const Point& in, SurfaceRay* out) const = 0;
+
+    virtual bool settled() const
+    {
+        return true;
+    }
+};
+
+typedef std::shared_ptr<const PreparedViewLeg> PreparedViewLegConstPtr;
+
+// Legs answering result for every point.
+PreparedSurfaceLegConstPtr resultSurfaceLeg(Result result, bool settled);
+PreparedViewLegConstPtr resultViewLeg(Result result, bool settled);
+
+// One image of an overlay point in a view. nearest: the surface point nearest the projector, or
+// any when the surface leg has none (PreparedSurfaceLeg::firstIsNearest()).
+struct ViewPoint {
+    Point point;
+    bool hidden = false;
+    bool nearest = true;
+};
+
+/**
+ * @brief An overlay mapped onto the surfaces its image is projected or textured onto, and from
+ * them into a view's 2D output: before maps the overlay's space into the image the surface leg
+ * reads, after maps the view's output into the viewed node's space. Immutable.
+ **/
+class PreparedSurfacePath {
+public:
+    // A 2D part of the path: through chain when set (and back through inverse), else matrix.
+    struct Part {
+        Transform::Matrix3x3 matrix;
+        PreparedOverlayMapChainConstPtr chain;
+        PreparedOverlayMapChainConstPtr inverse;
+    };
+
+    PreparedSurfacePath(const Part& before,
+                        const PreparedSurfaceLegConstPtr& surface,
+                        const PreparedViewLegConstPtr& view,
+                        const Part& after);
+
+    // Through before and the surface leg: the overlay point's world points.
+    Result mapToSurface(const Point& in, std::vector<SurfacePoint>* out) const;
+
+    // On through the view leg and after: every image of in in the viewed node's space.
+    Result mapPoint(const Point& in, std::vector<ViewPoint>* out) const;
+
+    // One surface point mapToSurface() gave, on through the view leg and after.
+    Result viewPoint(const SurfacePoint& in, ViewPoint* out) const;
+
+    // A viewed point back to the overlay's space, through the surface the view's ray meets first.
+    Result invertPoint(const Point& target, Point* out) const;
+
+    // A world ray, as a 3D view's pick ray, back to the overlay's space.
+    Result invertRay(const SurfaceRay& ray, Point* out) const;
+
+    bool hasView() const
+    {
+        return bool(_view);
+    }
+
+    // Whether every leg is settled, and so whether the path may be kept for later mappings.
+    bool settled() const;
+
+    // As PreparedSurfaceLeg::firstIsNearest() of the surface leg.
+    bool firstIsNearest() const
+    {
+        return _surface->firstIsNearest();
+    }
+
+private:
+    static Result applyForward(const Part& part, const Point& in, Point* out);
+    static Result applyInverse(const Part& part, const Point& in, Point* out);
+
+    Part _before;
+    PreparedSurfaceLegConstPtr _surface;
+    PreparedViewLegConstPtr _view;
+    Part _after;
+};
+
+typedef std::shared_ptr<const PreparedSurfacePath> PreparedSurfacePathConstPtr;
 } // namespace OverlayPointMap
 
 NATRON_NAMESPACE_EXIT

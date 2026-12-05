@@ -121,6 +121,7 @@
 #include "Engine/Nodes/Scene/USDEditTransform.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Nodes/Scene/Utility/UtilityViewerInterop.h"
+#include "Engine/OverlaySurfaceDraw.h"
 #include "Engine/Project.h"
 #include "Engine/Settings.h"
 #include "Engine/UndoGesture.h"
@@ -1478,6 +1479,10 @@ struct SceneViewportRenderer::Implementation {
     // modes would show none of displayPoints, and it lights its selection colour, so a face lit
     // black shows none of displayFaces: both are drawn over the frame instead.
     std::atomic<bool> hasDisplayHighlight { false };
+    // Posted by the main thread, drawn by whichever thread draws the overlays.
+    std::mutex surfaceOverlaysMutex;
+    std::shared_ptr<const SceneSurfaceOverlays> surfaceOverlays;
+    std::atomic<bool> hasSurfaceOverlays { false };
     std::atomic<bool> engineSelectionDirty { false };
     // A selection change leaves the view and the stage as they were, so these counts are what
     // asks for the frame that tints it: posted by the main thread, applied with engineSelection,
@@ -4217,9 +4222,68 @@ struct SceneViewportRenderer::Implementation {
         glPopMatrix();
     } // drawGuides
 
+    // The overlays on surfaces after the scene: where the scene's depth has them in front solid,
+    // then where it hides them faint, so a hidden handle can still be found.
+    void drawSurfaceOverlays(const GfFrustum& frustum)
+    {
+        // Pulls the overlay's depth a hair nearer, so a line lying on its surface is in front of it
+        // rather than fighting it; the screen position is untouched.
+        const double kDepthPull = 1e-5;
+        std::shared_ptr<const SceneSurfaceOverlays> overlays;
+        {
+            std::lock_guard<std::mutex> lock(surfaceOverlaysMutex);
+            overlays = surfaceOverlays;
+        }
+        if (!overlays) {
+            return;
+        }
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glLoadMatrixd(frustum.ComputeProjectionMatrix().GetArray());
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadMatrixd(frustum.ComputeViewMatrix().GetArray());
+        glDisable(GL_LIGHTING);
+        glDisable(GL_TEXTURE_2D);
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthMask(GL_FALSE);
+        glDepthRange(0., 1. - kDepthPull);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        for (int pass = 0; pass < 2; ++pass) {
+            glDepthFunc((pass == 0) ? GL_LEQUAL : GL_GREATER);
+            const float alpha = (pass == 0) ? 1.f : OverlaySurfaceDraw::kFaintAlpha;
+            for (const SceneSurfaceOverlays::Line& line : overlays->lines) {
+                glLineWidth(line.width);
+                glColor4f(line.color[0], line.color[1], line.color[2], line.color[3] * alpha);
+                glBegin(GL_LINE_STRIP);
+                for (std::size_t i = 0; (i + 2) < line.points.size(); i += 3) {
+                    glVertex3d(line.points[i], line.points[i + 1], line.points[i + 2]);
+                }
+                glEnd();
+            }
+            for (const SceneSurfaceOverlays::Mark& mark : overlays->marks) {
+                glPointSize(mark.size);
+                glColor4f(mark.color[0], mark.color[1], mark.color[2], mark.color[3] * alpha);
+                glBegin(GL_POINTS);
+                glVertex3d(mark.point[0], mark.point[1], mark.point[2]);
+                glEnd();
+            }
+        }
+        glLineWidth(1.f);
+        glPointSize(1.f);
+        glDepthRange(0., 1.);
+        glDepthFunc(GL_LEQUAL);
+        glMatrixMode(GL_MODELVIEW);
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+    } // drawSurfaceOverlays
+
     bool drawsOverlays() const
     {
-        return showGrid || showGuides || hasHandles || hasBoxes() || hasDisplayHighlight;
+        return showGrid || showGuides || hasHandles || hasBoxes() || hasDisplayHighlight || hasSurfaceOverlays;
     }
 
     // Resolves displayPoints and displayFaces to world space at the shown time, unless they, the
@@ -5527,7 +5591,8 @@ struct SceneViewportRenderer::Implementation {
         if (stageReadable && displayHighlight) {
             resolveDisplayHighlight();
         }
-        if (!standIn && !fillBoxes && !showGrid && !showGuides && !hasHandles && !hasBoxes() && !displayHighlight) {
+        const bool surfaceOverlaysShown = !standIn && hasSurfaceOverlays;
+        if (!standIn && !fillBoxes && !showGrid && !showGuides && !hasHandles && !hasBoxes() && !displayHighlight && !surfaceOverlaysShown) {
             return;
         }
         glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -5556,6 +5621,9 @@ struct SceneViewportRenderer::Implementation {
         }
         if (displayHighlight) {
             drawDisplayHighlight(frustum);
+        }
+        if (surfaceOverlaysShown) {
+            drawSurfaceOverlays(frustum);
         }
     }
 
@@ -9055,6 +9123,14 @@ SceneViewportRenderer::setDisplayHighlight(std::vector<std::pair<std::string, st
 }
 
 void
+SceneViewportRenderer::setSurfaceOverlays(const std::shared_ptr<const SceneSurfaceOverlays>& overlays)
+{
+    std::lock_guard<std::mutex> lock(_imp->surfaceOverlaysMutex);
+    _imp->surfaceOverlays = overlays;
+    _imp->hasSurfaceOverlays = bool(overlays);
+}
+
+void
 SceneViewportRenderer::releaseLostDevice()
 {
 #ifdef NATRON_HAVE_GPU
@@ -10730,6 +10806,11 @@ NATRON_NAMESPACE_ANONYMOUS_EXIT
 
 struct SceneViewport::Implementation {
     SceneViewportRenderer renderer;
+    // The overlays on surfaces last posted, whose handles natronSceneOverlayHandles places.
+    std::shared_ptr<const SceneSurfaceOverlays> surfaceOverlays;
+    std::function<bool(const SceneOverlayPenEvent&)> overlayPenHandler;
+    // The overlay handler took the press of the drag under way.
+    bool overlayPenHeld = false;
     // Made by the widget, which its deliveries run on.
     std::unique_ptr<SceneDrawStateQueue> drawStates;
     std::size_t drawRevealBatch = SceneViewportRenderer::kRevealPaced;
@@ -15118,6 +15199,44 @@ SceneViewport::setSceneComponentHighlight(const std::string& primPath,
 }
 
 void
+SceneViewport::setSurfaceOverlays(const std::shared_ptr<const SceneSurfaceOverlays>& overlays)
+{
+    _imp->surfaceOverlays = overlays;
+    _imp->renderer.setSurfaceOverlays(overlays);
+    setProperty("natronSceneOverlayLines", overlays ? (int)overlays->lines.size() : 0);
+    setProperty("natronSceneOverlayMarks", overlays ? (int)overlays->marks.size() : 0);
+    setProperty("natronSceneOverlayPending", overlays && overlays->pending);
+    update();
+}
+
+void
+SceneViewport::setOverlayPenHandler(const std::function<bool(const SceneOverlayPenEvent&)>& handler)
+{
+    _imp->overlayPenHandler = handler;
+}
+
+bool
+SceneViewport::offerOverlayPen(SceneOverlayPenEvent::KindEnum kind,
+                               const QPoint& pos,
+                               double timestamp)
+{
+    if (!_imp->overlayPenHandler) {
+        return false;
+    }
+    SceneOverlayPenEvent event;
+    if (!_imp->renderer.getDrawnView(event.viewProjection, &event.width, &event.height)) {
+        return false;
+    }
+    const qreal dpr = devicePixelRatio();
+    event.kind = kind;
+    event.x = (pos.x() + 0.5) * dpr;
+    event.y = (pos.y() + 0.5) * dpr;
+    event.timestamp = timestamp;
+
+    return _imp->overlayPenHandler(event);
+}
+
+void
 SceneViewport::clearSceneComponentHighlight()
 {
     if (_imp->displayHighlightCount == 0) {
@@ -16834,6 +16953,36 @@ SceneViewport::paintGL()
             guides.push_back(QVariantList { QString::fromStdString(guide.path), QString::fromStdString(guide.kind), guide.x / dpr, guide.y / dpr });
         }
         setProperty("natronSceneGuides", guides);
+        // Each handle of the overlays on surfaces where the drawn view puts it: x, y in widget pixels.
+        QVariantList overlayHandles;
+        double viewProjection[16];
+        int drawnWidth = 0, drawnHeight = 0;
+        if (_imp->surfaceOverlays && _imp->renderer.getDrawnView(viewProjection, &drawnWidth, &drawnHeight)) {
+            const GfMatrix4d m(viewProjection[0], viewProjection[1], viewProjection[2], viewProjection[3],
+                               viewProjection[4], viewProjection[5], viewProjection[6], viewProjection[7],
+                               viewProjection[8], viewProjection[9], viewProjection[10], viewProjection[11],
+                               viewProjection[12], viewProjection[13], viewProjection[14], viewProjection[15]);
+            for (const SceneSurfaceOverlays::Mark& mark : _imp->surfaceOverlays->marks) {
+                const GfVec4d clip = GfVec4d(mark.point[0], mark.point[1], mark.point[2], 1.) * m;
+                if (!mark.handle || !(clip[3] > 0.)) {
+                    continue;
+                }
+                const double px = (clip[0] / clip[3] + 1.) * 0.5 * drawnWidth;
+                const double py = (1. - clip[1] / clip[3]) * 0.5 * drawnHeight;
+                overlayHandles.push_back(QVariantList { px / dpr, py / dpr });
+            }
+        }
+        setProperty("natronSceneOverlayHandles", overlayHandles);
+        // The drawn view, so that tests place world points themselves: 16 row-vector values, then
+        // the drawn width and height in device pixels and the device pixel ratio.
+        QVariantList drawnView;
+        if (_imp->renderer.getDrawnView(viewProjection, &drawnWidth, &drawnHeight)) {
+            for (double v : viewProjection) {
+                drawnView.push_back(v);
+            }
+            drawnView << drawnWidth << drawnHeight << dpr;
+        }
+        setProperty("natronSceneDrawnView", drawnView);
         QVariantList drawnBoxes;
         for (const SceneViewportRenderer::DrawnBox& box : _imp->renderer.getDrawnBoxes()) {
             drawnBoxes.push_back(QVariantList { QString::fromStdString(box.path), QString::fromStdString(box.kind), box.highlighted,
@@ -16959,6 +17108,10 @@ SceneViewport::paintGL()
         painter.setPen(QColor(240, 170, 80));
         painter.drawText(rect().adjusted(8, 6, -8, -28), Qt::AlignHCenter | Qt::AlignBottom, tr("Pick for %1: select prims, Enter writes them, Esc cancels").arg(_imp->armedPick));
     }
+    if (_imp->surfaceOverlays && _imp->surfaceOverlays->pending) {
+        painter.setPen(QColor(200, 200, 0));
+        painter.drawText(rect().adjusted(8, 6, -8, -6), Qt::AlignRight | Qt::AlignBottom, tr("Overlay mapping pending"));
+    }
     if (_imp->dragging && (_imp->dragRole == Implementation::eDragRoleMarquee)) {
         painter.setPen(QPen(QColor(230, 230, 230), 1., Qt::DashLine));
         painter.setBrush(QColor(255, 255, 255, 30));
@@ -16992,6 +17145,12 @@ SceneViewport::mousePressEvent(QMouseEvent* e)
     serviceDeferredInput();
     const bool queued = !_imp->deferredSelections.empty();
     bool handleOwed = false;
+    if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && !_imp->spaceHeld && !queued && offerOverlayPen(SceneOverlayPenEvent::eKindPress, e->position().toPoint(), e->timestamp())) {
+        _imp->overlayPenHeld = true;
+        e->accept();
+
+        return;
+    }
     if ((e->button() == Qt::LeftButton) && (e->modifiers() == Qt::NoModifier) && !_imp->spaceHeld) {
         if (queued) {
             handleOwed = true;
@@ -17067,6 +17226,12 @@ void
 SceneViewport::mouseMoveEvent(QMouseEvent* e)
 {
     const QPoint pos = e->position().toPoint();
+    if (_imp->overlayPenHeld) {
+        offerOverlayPen(SceneOverlayPenEvent::eKindMove, pos, e->timestamp());
+        e->accept();
+
+        return;
+    }
 
     if (_imp->handle != SceneGizmo::kNoHandle) {
         if (!_imp->handleEndOwed) {
@@ -17131,6 +17296,13 @@ SceneViewport::mouseMoveEvent(QMouseEvent* e)
 void
 SceneViewport::mouseReleaseEvent(QMouseEvent* e)
 {
+    if (_imp->overlayPenHeld) {
+        _imp->overlayPenHeld = false;
+        offerOverlayPen(SceneOverlayPenEvent::eKindRelease, e->position().toPoint(), e->timestamp());
+        e->accept();
+
+        return;
+    }
     if (_imp->handle != SceneGizmo::kNoHandle) {
         endHandleDrag();
         e->accept();

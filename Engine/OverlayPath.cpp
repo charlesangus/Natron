@@ -36,6 +36,7 @@
 #include "Engine/NodeGroup.h"
 #include "Engine/NodeMetadata.h"
 #include "Engine/Nodes/Image/TransformMath.h"
+#include "Engine/Nodes/Scene/USDRender.h"
 #include "Engine/OpenGLViewerI.h"
 #include "Engine/ParallelRenderArgs.h"
 #include "Engine/RenderScale.h"
@@ -513,6 +514,86 @@ chainOf(const std::vector<PathLeg>& legs,
     return nonLinear ? chain : OverlayPointMap::OverlayMapChain();
 }
 
+// The matrix and, where a leg is non-linear, the chain of legs [first, last), as a point crosses
+// them.
+void
+composeLegs(const OverlayPathResolver& resolver,
+            const std::vector<PathLeg>& legs,
+            std::size_t first,
+            std::size_t last,
+            ViewIdx view,
+            Transform::Matrix3x3* matrix,
+            OverlayPointMap::OverlayMapChain* chain)
+{
+    *matrix = Transform::Matrix3x3();
+    for (std::size_t i = first; i < last; ++i) {
+        StatusEnum status = eStatusReplyDefault;
+        *matrix = Transform::matMul(resolver.edgeMatrix(legs[i].node, legs[i].inputNb, legs[i].time, &status), *matrix);
+    }
+    *chain = chainOf(std::vector<PathLeg>(legs.begin() + first, legs.begin() + last), view);
+}
+
+// The scene a downstream path crosses, from its legs as a point crosses them; null when it crosses
+// none, or leaves the scene other than through a USDRender, or enters another scene after it.
+OverlaySurfaceRouteConstPtr
+surfaceRouteOf(const OverlayPathResolver& resolver,
+               EffectInstance* viewed,
+               const std::vector<PathLeg>& legs,
+               ViewIdx view)
+{
+    std::size_t consumer = legs.size();
+    for (std::size_t i = 0; i < legs.size(); ++i) {
+        const EffectInstancePtr input = legs[i].node->getInput(legs[i].inputNb);
+        if (input && !input->producesSceneData() && legs[i].node->producesSceneData()) {
+            consumer = i;
+            break;
+        }
+    }
+    if (consumer == legs.size()) {
+        return OverlaySurfaceRouteConstPtr();
+    }
+    std::size_t render = legs.size();
+    for (std::size_t i = consumer + 1; i < legs.size(); ++i) {
+        if (!legs[i].node->producesSceneData()) {
+            render = i;
+            break;
+        }
+    }
+    std::shared_ptr<OverlaySurfaceRoute> route = std::make_shared<OverlaySurfaceRoute>();
+    route->consumer = legs[consumer].node->shared_from_this();
+    route->inputNb = legs[consumer].inputNb;
+    route->consumerTime = legs[consumer].time;
+    composeLegs(resolver, legs, 0, consumer, view, &route->beforeMatrix, &route->before);
+    if (render == legs.size()) {
+        if (!viewed->producesSceneData()) {
+            return OverlaySurfaceRouteConstPtr();
+        }
+        route->scene = viewed->shared_from_this();
+        route->sceneTime = legs.back().time;
+
+        return route;
+    }
+    if (!dynamic_cast<USDRender*>(legs[render].node)) {
+        return OverlaySurfaceRouteConstPtr();
+    }
+    for (std::size_t i = render + 1; i < legs.size(); ++i) {
+        if (legs[i].node->producesSceneData()) {
+            return OverlaySurfaceRouteConstPtr();
+        }
+    }
+    const EffectInstancePtr scene = legs[render].node->getInput(legs[render].inputNb);
+    if (!scene) {
+        return OverlaySurfaceRouteConstPtr();
+    }
+    route->scene = scene;
+    route->sceneTime = legs[render].time;
+    route->render = legs[render].node->shared_from_this();
+    route->renderTime = legs[render].time;
+    composeLegs(resolver, legs, render + 1, legs.size(), view, &route->afterMatrix, &route->after);
+
+    return route;
+} // surfaceRouteOf
+
 // The node whose overlay space a Group's overlay is drawn in: its output node's input.
 NodePtr
 resolvedOverlayNode(const NodePtr& overlayNode)
@@ -556,6 +637,7 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
             result.chain = chainOf(legs, view);
             result.time = targetTime;
             result.visible = visible;
+            result.surface = surfaceRouteOf(resolver, viewed, legs, view);
 
             return result;
         }
@@ -578,6 +660,7 @@ resolveResolvedOverlayPath(EffectInstance* viewed,
         result.chain = chainOf(legs, view);
         result.time = targetTime;
         result.visible = visible;
+        result.surface = surfaceRouteOf(resolver, viewed, legs, view);
 
         return result;
     }

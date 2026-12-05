@@ -49,6 +49,11 @@ texture, and the texture is bent through the warp, so its handles are placed app
 the viewer notes that the overlay is approximated. Pen events on it are mapped back through the
 warp the same way.
 
+An overlay follows an image onto 3D geometry as well: when the image is projected by USDProject3D
+or bound to a mesh's UVs as a live texture, the overlay is drawn on those surfaces in the Viewer's
+3D view and in the 2D view of any USDRender downstream, and its handles are editable in both.
+Parts hidden behind other geometry are drawn faint rather than left out.
+
 Port audit (every OFX and Nuke control):
 
 | OFX (net.sf.openfx.FrameHold) | Nuke (FrameHold) | Natron knob | Default | Status |

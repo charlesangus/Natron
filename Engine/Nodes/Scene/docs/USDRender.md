@@ -107,6 +107,14 @@ frame that shows it starts.
 
 The other delegates (Cycles, MoonRay) render on the CPU on their own threads.
 
+Viewing a USDRender shows the overlays of the nodes whose images are projected or
+textured onto its geometry (see USDProject3D) where the render camera sees them, with
+the same fit mode and at the same time as the render. A part that other geometry hides
+from the camera is drawn at 30% opacity; every mesh of the scene can hide it, as it hides
+the image in the render. The placement comes from the scene, not the renderer, so it is
+the same for every delegate. A drag on a handle follows the camera ray under the pen onto
+the surface and back to the node's image.
+
 ## Controls
 
 - Settings Prim (`settingsPrim`): the RenderSettings prim to render with.

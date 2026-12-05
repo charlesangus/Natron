@@ -3638,6 +3638,7 @@ Project::doResetEnd(bool aboutToQuit)
     // Idle query stages compose the closed project's layers and keep the files they read open, so
     // a file changed on disk since is read again by the next project.
     SceneCaches::releaseIdleQueryStages();
+    SceneCaches::releaseOverlayMaps(0);
 
     if (!aboutToQuit) {
         {

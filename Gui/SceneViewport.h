@@ -83,6 +83,50 @@ class SceneTransformTarget;
 struct SceneTransformDrag;
 
 /**
+ * @brief The overlays of 2D nodes on the surfaces their images are projected or textured onto, in
+ * world space, as the viewer draws them over the scene. Parts away from the surface nearest the
+ * projector come with their alpha already faint.
+ **/
+struct SceneSurfaceOverlays {
+    struct Line {
+        // x, y and z of each vertex.
+        std::vector<double> points;
+        float color[4] = { 1.f, 1.f, 1.f, 1.f };
+        float width = 1.f;
+    };
+    // A point, handle or text anchor, drawn screen-sized at its point.
+    struct Mark {
+        double point[3] = { 0., 0., 0. };
+        float color[4] = { 1.f, 1.f, 1.f, 1.f };
+        float size = 5.f;
+        bool handle = false;
+    };
+    std::vector<Line> lines;
+    std::vector<Mark> marks;
+    // Whether some of the overlays are still being mapped, and not shown yet.
+    bool pending = false;
+};
+
+/**
+ * @brief A pen event for the overlays on surfaces, offered before the transform handles get it. x
+ * and y are in device pixels of the width x height view drawn with viewProjection, row vectors.
+ **/
+struct SceneOverlayPenEvent {
+    enum KindEnum {
+        eKindPress = 0,
+        eKindMove,
+        eKindRelease
+    };
+    KindEnum kind = eKindPress;
+    double x = 0.;
+    double y = 0.;
+    int width = 0;
+    int height = 0;
+    double viewProjection[16];
+    double timestamp = 0.;
+};
+
+/**
  * @brief Draws a scene with Storm (UsdImagingGLEngine on HgiGL) into a framebuffer of the GL
  * context current when its methods run, with a ground grid and an op's transform handles over it,
  * and picks prims at pixels.
@@ -1049,6 +1093,9 @@ public:
     void setDisplayHighlight(std::vector<std::pair<std::string, std::vector<GeoIndex>>> points,
                              std::vector<std::pair<std::string, std::vector<GeoIndex>>> faces);
 
+    // Draws overlays after the scene, solid where they are in front and faint where it hides them; null for none.
+    void setSurfaceOverlays(const std::shared_ptr<const SceneSurfaceOverlays>& overlays);
+
     // Destroys the engine. Needs the context of render() current.
     void releaseGL();
 
@@ -1562,6 +1609,20 @@ public:
 
     void clearSceneComponentHighlight();
 
+    /**
+     * @brief Draws overlays on the surfaces, null for none. natronSceneOverlayLines and
+     * natronSceneOverlayMarks read how many lines and marks there are, and natronSceneOverlayHandles
+     * the widget position of each handle as last drawn.
+     **/
+    void setSurfaceOverlays(const std::shared_ptr<const SceneSurfaceOverlays>& overlays);
+
+    /**
+     * @brief handler is offered each left press without modifiers before the transform handles; when
+     * it takes one, by returning true, it gets the moves and the release of that drag, and nothing
+     * else does.
+     **/
+    void setOverlayPenHandler(const std::function<bool(const SceneOverlayPenEvent&)>& handler);
+
     // Picks the mode of @p selection and takes it as it is, without carrying the previous selection over to that mode.
     void setPickedComponents(const GeoComponentSelection& selection);
 
@@ -1910,6 +1971,9 @@ protected:
     void paintGL() override;
     void paintEvent(QPaintEvent* e) override;
     void resizeEvent(QResizeEvent* e) override;
+    // Offers a pen event at pos, in widget pixels, to the overlay pen handler; whether it took it.
+    bool offerOverlayPen(SceneOverlayPenEvent::KindEnum kind, const QPoint& pos, double timestamp);
+
     void mousePressEvent(QMouseEvent* e) override;
     void mouseMoveEvent(QMouseEvent* e) override;
     void mouseReleaseEvent(QMouseEvent* e) override;

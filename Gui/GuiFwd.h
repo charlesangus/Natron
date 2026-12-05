@@ -236,6 +236,7 @@ class UndoHistory;
 class UndoScope;
 class VerticalColorBar;
 class ViewerGL;
+struct SceneOverlayPenEvent;
 class ViewerTab;
 class ViewerToolButton;
 class KnobPageGui;

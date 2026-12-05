@@ -582,7 +582,12 @@ Gui::showNodeSettingsPanel(const NodeGuiPtr& node)
     if (!node) {
         return;
     }
+    bool wasShowingFloating = false;
     if (getPropertiesPaneState() == eNotInLayout) {
+        if (DockablePanel* prior = node->getSettingPanel()) {
+            FloatingWidget* w = prior->getFloatingWindow();
+            wasShowingFloating = w && w->isVisible() && !w->isMinimized();
+        }
         node->ensurePanelCreatedFloating();
     } else {
         node->ensurePanelCreated();
@@ -593,7 +598,7 @@ Gui::showNodeSettingsPanel(const NodeGuiPtr& node)
         return;
     }
     if (getPropertiesPaneState() == eNotInLayout) {
-        showPanelFloating(node->getSettingPanel());
+        showPanelFloating(node->getSettingPanel(), QPoint(), !wasShowingFloating);
         if (!node->wasBeginEditCalled()) {
             node->beginEditKnobs();
         }
@@ -616,13 +621,14 @@ Gui::showNodeSettingsPanel(const NodeGuiPtr& node)
 
 void
 Gui::showPanelFloating(DockablePanel* panel,
-                       const QPoint& anchorGlobalPos)
+                       const QPoint& anchorGlobalPos,
+                       bool forcePlacement)
 {
     if (!panel) {
         return;
     }
     FloatingWidget* existing = panel->getFloatingWindow();
-    const bool alreadyShowing = existing && existing->isVisible() && !existing->isMinimized();
+    const bool alreadyShowing = !forcePlacement && existing && existing->isVisible() && !existing->isMinimized();
     FloatingWidget* floating = panel->openFloating();
     if (floating) {
         QPoint target;
@@ -643,7 +649,12 @@ Gui::showPanelFloating(DockablePanel* panel,
                 } else if (isVisible()) {
                     frame = frameGeometry().size() - geometry().size();
                 }
-                const QSize outer = floating->size() + frame;
+                frame = frame.expandedTo(QSize(0, 0));
+                if (floating->layout()) {
+                    floating->layout()->activate();
+                }
+                QSize outer = floating->size() + frame;
+                outer = outer.boundedTo(avail.size());
                 int x = anchor.x() + gap;
                 if (x + outer.width() > avail.right() + 1) {
                     x = anchor.x() - gap - outer.width();

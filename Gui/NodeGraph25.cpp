@@ -88,13 +88,18 @@ NodeGraph::showNodePanel(bool casIsCtrl, bool casIsShift, NodeGui* nearbyNode, c
     if (!nearbyNode) {
         return;
     }
+    bool wasShowing = false;
+    if (DockablePanel* prior = nearbyNode->getSettingPanel()) {
+        FloatingWidget* w = prior->getFloatingWindow();
+        wasShowing = w && w->isVisible() && !w->isMinimized();
+    }
     if ( casIsCtrl ) {
         nearbyNode->ensurePanelCreated();
         if ( nearbyNode->getSettingPanel() ) {
             nearbyNode->getSettingPanel()->floatPanel();
         }
     } else if (getGui()->getPropertiesPaneState() == Gui::eNotInLayout && ensureSettingsPanel(nearbyNode)) {
-        getGui()->showPanelFloating(nearbyNode->getSettingPanel(), globalPos);
+        getGui()->showPanelFloating(nearbyNode->getSettingPanel(), globalPos, !wasShowing);
     } else {
         nearbyNode->setVisibleSettingsPanel(true);
         if ( nearbyNode->getSettingPanel() ) {

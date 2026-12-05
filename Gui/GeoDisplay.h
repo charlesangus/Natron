@@ -84,7 +84,7 @@ struct GeoLabelPaint {
     std::vector<Label> labels;
 };
 
-// A guide prim of the display layer as last authored.
+// A guide prim as last authored.
 struct GeoGuideSummary {
     int count = 0;
     float width = 0.f;
@@ -95,8 +95,9 @@ struct GeoGuideSummary {
 /**
  * @brief What a 3D view shows of the geometry it views besides the geometry: point and vertex
  * markers, point and primitive normals, hulls, tinted back faces, a highlighted group and the
- * bounds of packed USD primitives, as guide-purpose prims of a layer of its own stacked over the
- * payload, and numbers, uvs and positions painted over the frame.
+ * bounds of packed USD primitives, as guide-purpose prims, and numbers, uvs and positions painted
+ * over the frame. The guide prims go to the overlay of the scene index the geometry is served
+ * from, or, with none, to a layer of their own stacked over the payload.
  *
  * Each element takes the marker settings of its category: Selected for the selected components,
  * Displayed for the rest. When the two differ, a guide is split into a prim for each, so that each
@@ -178,8 +179,11 @@ public:
     // How many syncs brought the viewed geometry's layers to a new detail in place.
     U64 getRefreshCount() const;
 
-    // The prims those in-place edits resynced in the stage, which a point edit never does.
-    U64 getRefreshResyncCount() const;
+    /**
+     * @brief The prims those in-place edits rebuilt rather than edited: the geometry layer's prims
+     * they resynced, and the guide prims they added or removed. A point edit rebuilds none.
+     **/
+    U64 getRefreshRebuildCount() const;
 
     // The point count of the detail the last sync showed, from either path; -1 for none.
     long long getShownPointCount() const;

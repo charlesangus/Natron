@@ -519,14 +519,6 @@ sameOptions(const GeoUsdConvertOptions& a,
     return a.rootPath == b.rootPath && a.packedMode == b.packedMode && a.defaultPointWidth == b.defaultPointWidth && a.inputScene == b.inputScene;
 }
 
-HdContainerDataSourceHandle
-primOriginSource(const SdfPath& source)
-{
-    return HdRetainedContainerDataSource::New(
-        HdPrimOriginSchemaTokens->scenePath,
-        HdRetainedTypedSampledDataSource<HdPrimOriginSchema::OriginPath>::New(HdPrimOriginSchema::OriginPath(source)));
-}
-
 enum ViewportLodEnum {
     eViewportLodFull = 0,
     eViewportLodPoints,
@@ -1197,6 +1189,7 @@ GeoSceneIndex::New(const SdfPath& prefix)
 
 GeoSceneIndex::GeoSceneIndex(const SdfPath& prefix)
     : _prefix(prefix.IsEmpty() ? SdfPath::AbsoluteRootPath() : prefix)
+    , _overlay(HdRetainedSceneIndex::New())
 {
     auto empty = std::make_shared<Snapshot>();
     empty->prims.emplace(SdfPath::AbsoluteRootPath(), std::make_unique<Prim>());
@@ -1247,6 +1240,30 @@ SdfPath
 GeoSceneIndex::indexPath(const SdfPath& convertPath) const
 {
     return convertPath.ReplacePrefix(SdfPath::AbsoluteRootPath(), _prefix);
+}
+
+HdContainerDataSourceHandle
+GeoSceneIndex::primOriginSource(const SdfPath& convertPath)
+{
+    return HdRetainedContainerDataSource::New(
+        HdPrimOriginSchemaTokens->scenePath,
+        HdRetainedTypedSampledDataSource<HdPrimOriginSchema::OriginPath>::New(HdPrimOriginSchema::OriginPath(convertPath)));
+}
+
+GfMatrix4d
+GeoSceneIndex::convertWorld(const GeoUsdConvert& convert,
+                            const SdfPath& convertPath)
+{
+    GfMatrix4d world(1.0);
+    for (SdfPath at = convertPath.GetPrimPath(); at.IsPrimPath(); at = at.GetParentPath()) {
+        bool resets = false;
+        world = world * localTransform(convert, at, &resets);
+        if (resets) {
+            break;
+        }
+    }
+
+    return world;
 }
 
 HdSceneIndexPrim

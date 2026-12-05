@@ -41,6 +41,7 @@
 NATRON_NAMESPACE_ENTER
 
 class GeoUsdConvert;
+struct GeoBounds;
 
 /** @brief What a click in a 3D view showing geometry picks. */
 enum GeoComponentEnum {
@@ -184,6 +185,25 @@ public:
     static bool pickPrimitives(const GeoUsdConvert& convert,
                                const std::string& primPath,
                                Pick* pick);
+
+    /**
+     * @brief The world bounds of what @p convert draws at @p primPath: the partitions at or below
+     * it, or for a prim inside a partition, that partition, as pickPrimitives() maps it. An
+     * override of packed USD counts only when @p primPath is its own path. False when that is
+     * nothing. Any thread.
+     **/
+    static bool primBounds(const GeoUsdConvert& convert,
+                           const std::string& primPath,
+                           GeoBounds* bounds);
+
+    /**
+     * @brief The world bounds of @p convert's partition @p partition: a packed primitive counts by
+     * its transformed bounds, the rest by the points it uses. False when that is nothing or there
+     * is no such partition. Any thread.
+     **/
+    static bool partitionBounds(const GeoUsdConvert& convert,
+                                std::size_t partition,
+                                GeoBounds* bounds);
 
     /**
      * @brief Adds to @p selection the edges or primitives of @p convert's detail its type picks

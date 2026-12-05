@@ -34,6 +34,8 @@
 #include <utility>
 
 #include "Engine/AppManager.h"
+#include "Engine/Geo/GeoPacked.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 #include "Engine/Settings.h"
 
@@ -348,6 +350,103 @@ GeoViewerLayer::pickPrimitives(const GeoUsdConvert& convert,
 
     return false;
 }
+
+bool
+GeoViewerLayer::partitionBounds(const GeoUsdConvert& convert,
+                                std::size_t partition,
+                                GeoBounds* bounds)
+{
+    if (!convert.detail() || (partition >= convert.partitionCount())) {
+        return false;
+    }
+    const GeoDetail& detail = *convert.detail();
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    GeoBounds out;
+    out.min = { inf, inf, inf };
+    out.max = { -inf, -inf, -inf };
+    bool any = false;
+    const GeoIndexMap& points = detail.pointMap();
+    const auto addPoint = [&](GeoOffset point) {
+        if ((point < 0) || (point >= points.offsetSize()) || !points.isLive(point)) {
+            return;
+        }
+        const std::array<double, 3> p = detail.pointPosition(point);
+        for (int i = 0; i < 3; ++i) {
+            out.min[i] = std::min(out.min[i], p[i]);
+            out.max[i] = std::max(out.max[i], p[i]);
+        }
+        any = true;
+    };
+    const GeoIndexMap& primitives = detail.primitiveMap();
+    for (std::size_t offset : convert.partitionPrimitives(partition)) {
+        const GeoOffset primitive = GeoOffset(offset);
+        if ((primitive >= primitives.offsetSize()) || !primitives.isLive(primitive)) {
+            continue;
+        }
+        const GeoPrimitiveTypeEnum type = detail.primitiveType(primitive);
+        if (geoPrimitiveIsPacked(type) || (type == eGeoPrimitiveVDB)) {
+            const GeoBounds nested = (type == eGeoPrimitiveVDB) ? geoVDBBounds(detail, primitive) : geoPackedWorldBounds(detail, primitive);
+            out = any ? geoUnionBounds(out, nested) : nested;
+            any = true;
+            continue;
+        }
+        const GeoVertexRange vertices = detail.primitiveVertices(primitive);
+        for (GeoOffset vertex = vertices.start; vertex < vertices.start + vertices.count; ++vertex) {
+            addPoint(detail.vertexPoint(vertex));
+        }
+    }
+    for (std::size_t point : convert.partitionPoints(partition)) {
+        addPoint(GeoOffset(point));
+    }
+    if (any && bounds) {
+        *bounds = out;
+    }
+
+    return any;
+} // GeoViewerLayer::partitionBounds
+
+bool
+GeoViewerLayer::primBounds(const GeoUsdConvert& convert,
+                           const std::string& primPath,
+                           GeoBounds* bounds)
+{
+    if (primPath.empty() || !SdfPath::IsValidPathString(primPath) || !convert.detail()) {
+        return false;
+    }
+    const SdfPath path = SdfPath(primPath).GetPrimPath();
+    std::vector<std::size_t> partitions;
+    for (std::size_t partition = 0; partition < convert.partitionCount(); ++partition) {
+        const SdfPath& at = convert.partitionPath(partition);
+        // An override sits at its packed USD source's path, anywhere in the hierarchy, so an
+        // ancestor's selection would otherwise frame it alone instead of the ancestor.
+        if ((convert.partitionKind(partition) == eGeoUsdPrimOverride) ? (at == path) : at.HasPrefix(path)) {
+            partitions.push_back(partition);
+        }
+    }
+    if (partitions.empty()) {
+        for (SdfPath at = path.GetParentPath(); !at.IsEmpty() && (at != SdfPath::AbsoluteRootPath()); at = at.GetParentPath()) {
+            const int partition = convert.specPartition(at);
+            if ((partition >= 0) && (convert.partitionPath(std::size_t(partition)) == at)) {
+                partitions.push_back(std::size_t(partition));
+                break;
+            }
+        }
+    }
+    GeoBounds out;
+    bool any = false;
+    for (std::size_t partition : partitions) {
+        GeoBounds b;
+        if (partitionBounds(convert, partition, &b)) {
+            out = any ? geoUnionBounds(out, b) : b;
+            any = true;
+        }
+    }
+    if (any && bounds) {
+        *bounds = out;
+    }
+
+    return any;
+} // GeoViewerLayer::primBounds
 
 void
 GeoComponentSelection::normalize()

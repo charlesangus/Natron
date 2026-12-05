@@ -1730,6 +1730,7 @@ struct SceneViewportRenderer::Implementation {
     // The transform handles, if any, and the drag of one under way.
     bool hasHandles = false;
     TransformHandles handles;
+    bool geometryContext = false;
     SceneTransform::ToolEnum transformTool = SceneTransform::eToolSelect;
     SceneTransform::SpaceEnum transformSpace = SceneTransform::eSpaceWorld;
     SceneTransform::PivotEnum transformPivot = SceneTransform::ePivotSelectionCentre;
@@ -3951,7 +3952,7 @@ struct SceneViewportRenderer::Implementation {
      **/
     bool computeSelectionFrame(SceneGizmo::Frame* frame) const
     {
-        if ((transformTool == SceneTransform::eToolSelect) || (transformTool == SceneTransform::eToolNodeHandle) || !currentStage()) {
+        if (geometryContext || (transformTool == SceneTransform::eToolSelect) || (transformTool == SceneTransform::eToolNodeHandle) || !currentStage()) {
             return false;
         }
         const std::vector<UsdPrim> prims = transformablePrims();
@@ -6320,7 +6321,15 @@ SceneViewportRenderer::SceneViewportRenderer()
             listener();
         }
     };
-    _imp->boxes.reset(new SceneDrawBoxes(boxReader, boxYield, boxPublished));
+    // Native geometry under Storm is drawn from the scene index, not the stage, but the budget
+    // weighs and boxes it the same.
+    _imp->boxes.reset(new SceneDrawBoxes(boxReader, boxYield, boxPublished, SceneDrawBoxes::RowLister(), [imp]() {
+        SceneDrawBoxes::NativeGeometry native;
+        native.convert = imp->geoSceneIndex->convert();
+        native.prefix = imp->geoSceneIndex->prefix();
+
+        return native;
+    }));
     _imp->standInBoxes.reset(new SceneDrawBoxes(boxReader, boxYield, boxPublished, [imp](const UsdStageRefPtr& stage, const SceneDrawFilter::Rules& rules) {
         return SceneDrawBoxes::standInRows(stage, rules, imp->standInByModel);
     }));
@@ -6951,6 +6960,7 @@ SceneViewportRenderer::getBudgetStats() const
     stats.countMs = units ? units->countMs : 0.;
     stats.countReadMs = units ? units->countReadMs : 0.;
     stats.unitsComputed = computed;
+    stats.nativeUnits = units ? units->nativeCount : 0;
     stats.solvesDiscarded = solvesDiscarded;
     stats.solveMs = solved ? solved->solveMs : 0.;
     stats.boxesMs = solved ? solved->boxesMs : 0.;
@@ -8007,52 +8017,6 @@ setBusy(bool* busy)
     }
 }
 
-void
-uniteGeoBounds(const GeoBounds& bounds,
-               GfRange3d* range)
-{
-    range->UnionWith(GfRange3d(GfVec3d(bounds.min[0], bounds.min[1], bounds.min[2]), GfVec3d(bounds.max[0], bounds.max[1], bounds.max[2])));
-}
-
-// The world bounds of the native geometry a scene index serves at or under @p path, the root
-// for all of it; the stage never holds that geometry, so its bounding boxes cannot see it.
-GfRange3d
-servedGeometryRange(const GeoSceneIndex& sceneIndex,
-                    const SdfPath& path)
-{
-    GfRange3d range;
-    const std::shared_ptr<const GeoUsdConvert> convert = sceneIndex.convert();
-    if (!convert || !convert->detail()) {
-        return range;
-    }
-    const GeoDetail& detail = *convert->detail();
-    if (path.IsAbsoluteRootPath()) {
-        if (detail.pointCount() > 0) {
-            uniteGeoBounds(geoDetailBounds(detail), &range);
-        }
-
-        return range;
-    }
-    for (std::size_t partition = 0; partition < convert->partitionCount(); ++partition) {
-        if (!sceneIndex.indexPath(convert->partitionPath(partition)).HasPrefix(path)) {
-            continue;
-        }
-        for (std::size_t offset : convert->partitionPrimitives(partition)) {
-            const GeoOffset primitive = GeoOffset(offset);
-            if (geoPrimitiveIsPacked(detail.primitiveType(primitive))) {
-                uniteGeoBounds(geoPackedWorldBounds(detail, primitive), &range);
-                continue;
-            }
-            const GeoVertexRange vertices = detail.primitiveVertices(primitive);
-            for (GeoOffset i = 0; i < vertices.count; ++i) {
-                const std::array<double, 3> p = detail.pointPosition(detail.vertexPoint(vertices.start + i));
-                range.UnionWith(GfVec3d(p[0], p[1], p[2]));
-            }
-        }
-    }
-
-    return range;
-}
 } // anon namespace
 
 bool
@@ -8134,35 +8098,55 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
     SceneWriteBarrier::ReadScope read;
     std::shared_lock<std::shared_mutex> lock = _imp->lockShared();
     const UsdStageRefPtr stage = _imp->currentStage();
-    if (!stage) {
+    // Geometry the scene index serves is not on the stage: its bounds come from its detail.
+    const std::shared_ptr<const GeoUsdConvert> native = _imp->geoSceneIndex->convert();
+    const GeoDetailConstPtr nativeDetail = native ? native->detail() : GeoDetailConstPtr();
+    if (!stage && !nativeDetail) {
         return bounds;
     }
+    const auto unionNative = [](GfRange3d* range, const GeoBounds& b) {
+        range->UnionWith(GfRange3d(GfVec3d(b.min[0], b.min[1], b.min[2]), GfVec3d(b.max[0], b.max[1], b.max[2])));
+    };
     const UsdTimeCode time(timeCode);
     // With useExtentsHint, an unloaded model counts by the extent hint authored over its payload
     // (usdGeom/bboxCache.h), so framing never reads a payload.
     UsdGeomBBoxCache bboxes(time, { UsdGeomTokens->default_, UsdGeomTokens->proxy }, true);
     GfRange3d range;
     if (selection.empty()) {
-        range = bboxes.ComputeWorldBound(stage->GetPseudoRoot()).ComputeAlignedRange();
-        range.UnionWith(servedGeometryRange(*_imp->geoSceneIndex, SdfPath::AbsoluteRootPath()));
+        if (stage) {
+            range = bboxes.ComputeWorldBound(stage->GetPseudoRoot()).ComputeAlignedRange();
+        }
+        if (nativeDetail && (!nativeDetail->pointMap().empty() || !nativeDetail->primitiveMap().empty())) {
+            unionNative(&range, geoDetailBounds(*nativeDetail));
+        }
         std::lock_guard<std::mutex> summaryLock(_imp->summaryMutex);
         _imp->pivotBounds = range;
     } else {
         UsdGeomXformCache xforms(time);
+        const SdfPath& nativePrefix = _imp->geoSceneIndex->prefix();
         for (const std::string& path : selection) {
             if (!SdfPath::IsValidPathString(path)) {
                 continue;
             }
-            const GfRange3d served = servedGeometryRange(*_imp->geoSceneIndex, SdfPath(path));
-            range.UnionWith(served);
-            const UsdPrim prim = stage->GetPrimAtPath(SdfPath(path));
+            const SdfPath sdfPath(path);
+            GeoBounds nativeBounds;
+            SdfPath nativePath;
+            if (nativePrefix.HasPrefix(sdfPath)) {
+                // A selected ancestor of the prefix holds all of the scene index's geometry.
+                nativePath = SdfPath::AbsoluteRootPath();
+            } else if (sdfPath.HasPrefix(nativePrefix)) {
+                nativePath = sdfPath.ReplacePrefix(nativePrefix, SdfPath::AbsoluteRootPath());
+            }
+            const bool nativeFound = native && !nativePath.IsEmpty() && GeoViewerLayer::primBounds(*native, nativePath.GetString(), &nativeBounds);
+            if (nativeFound) {
+                unionNative(&range, nativeBounds);
+            }
+            // The stage and the scene index can both hold prims under one selected path.
+            const UsdPrim prim = stage ? stage->GetPrimAtPath(sdfPath) : UsdPrim();
             if (!prim) {
                 continue;
             }
             GfRange3d bound = bboxes.ComputeWorldBound(prim).ComputeAlignedRange();
-            if (bound.IsEmpty() && !served.IsEmpty()) {
-                continue;
-            }
             if (bound.IsEmpty() && prim.IsA<UsdVolVolume>()) {
                 // With no authored extent, the box the volume's guide draws, from its files.
                 bound = GfBBox3d(SceneGuides::computeVolumeLocalBounds(prim, time, _imp->volumeFiles.get()),
@@ -8170,6 +8154,9 @@ SceneViewportRenderer::computeFrameBounds(const std::vector<std::string>& select
                             .ComputeAlignedRange();
             }
             if (bound.IsEmpty()) {
+                if (nativeFound) {
+                    continue;
+                }
                 // A camera, light or empty transform has no extent: frame where it is.
                 range.UnionWith(xforms.GetLocalToWorldTransform(prim).Transform(GfVec3d(0.)));
             } else {
@@ -8469,6 +8456,12 @@ bool
 SceneViewportRenderer::isComponentTransformDrag() const
 {
     return (_imp->dragHandle != SceneGizmo::kNoHandle) && _imp->dragComponents;
+}
+
+void
+SceneViewportRenderer::setGeometryContext(bool geometry)
+{
+    _imp->geometryContext = geometry;
 }
 
 void
@@ -16659,8 +16652,11 @@ SceneViewport::setGeometryContext(bool geometry)
         return;
     }
     _imp->geometryContext = geometry;
+    _imp->renderer.setGeometryContext(geometry);
     clearSceneComponentHighlight();
     refreshComponentState();
+    publishState();
+    update();
 }
 
 bool
@@ -17629,6 +17625,7 @@ SceneViewport::publishBudget()
     published[QString::fromUtf8("countMs")] = stats.countMs;
     published[QString::fromUtf8("countReadMs")] = stats.countReadMs;
     published[QString::fromUtf8("unitsComputed")] = QVariant::fromValue<qulonglong>(stats.unitsComputed);
+    published[QString::fromUtf8("nativeUnits")] = QVariant::fromValue<qulonglong>(stats.nativeUnits);
     published[QString::fromUtf8("solveMs")] = stats.solveMs;
     published[QString::fromUtf8("boxesMs")] = stats.boxesMs;
     published[QString::fromUtf8("solvesDiscarded")] = QVariant::fromValue<qulonglong>(stats.solvesDiscarded);
@@ -18971,7 +18968,7 @@ SceneViewport::paintGL()
     painter.setRenderHint(QPainter::TextAntialiasing);
     {
         // For scripts: the numbers painted, the in-place refreshes of the viewed geometry with the
-        // resyncs they caused, whether it is staged as a layer, the points it shows, the prims its
+        // prims they rebuilt, whether it is staged as a layer, the points it shows, the prims its
         // scene index removed and added, and the frame it was evaluated at.
         GeoLabelPaint labelPaint;
         labelPaint.keepLabels = property("natronGeoPublishLabels").toBool();
@@ -18990,7 +18987,7 @@ SceneViewport::paintGL()
         setProperty("natronGeoLabels", labelPaint.painted);
         publishGeoMarkers(labelPaint);
         setProperty("natronGeoRefreshes", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshCount()));
-        setProperty("natronGeoRefreshResyncs", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshResyncCount()));
+        setProperty("natronGeoRefreshRebuilds", QVariant::fromValue<qulonglong>(_imp->geoDisplay->getRefreshRebuildCount()));
         setProperty("natronGeoLayerStaged", _imp->geoDisplay->stagesGeometryLayer());
         setProperty("natronGeoShownPoints", _imp->geoDisplay->getShownPointCount());
         U64 indexRemoved = 0;

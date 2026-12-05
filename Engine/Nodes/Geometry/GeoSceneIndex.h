@@ -39,7 +39,10 @@
 #define NATRON_GEOSCENEINDEX_RESTORE_EMIT
 #undef emit
 #endif
+#include <pxr/base/gf/matrix4d.h>
 #include <pxr/base/tf/refPtr.h>
+#include <pxr/imaging/hd/dataSource.h>
+#include <pxr/imaging/hd/retainedSceneIndex.h>
 #include <pxr/imaging/hd/sceneIndex.h>
 #include <pxr/usd/sdf/path.h>
 #ifdef NATRON_GEOSCENEINDEX_RESTORE_EMIT
@@ -133,11 +136,31 @@ public:
         return _prefix;
     }
 
+    /**
+     * @brief Prims drawn over the served geometry, such as display guides, which a render index
+     * built while this scene index is armed merges in at the root beside it. Edited by whoever owns
+     * the prims, with the stage lock held exclusively.
+     **/
+    const PXR_NS::HdRetainedSceneIndexRefPtr& overlay() const
+    {
+        return _overlay;
+    }
+
     /** @brief The convert served now, null when none is. */
     std::shared_ptr<const GeoUsdConvert> convert() const;
 
     /** @brief Where the prim for the convert's @p convertPath sits in this scene index. */
     PXR_NS::SdfPath indexPath(const PXR_NS::SdfPath& convertPath) const;
+
+    /** @brief The primOrigin container a prim standing for the convert's @p convertPath carries. */
+    static PXR_NS::HdContainerDataSourceHandle primOriginSource(const PXR_NS::SdfPath& convertPath);
+
+    /**
+     * @brief The flattened world transform of the convert's prim at @p convertPath, as a served
+     * prim's xform carries it, whether or not that prim is served.
+     **/
+    static PXR_NS::GfMatrix4d convertWorld(const GeoUsdConvert& convert,
+                                           const PXR_NS::SdfPath& convertPath);
 
     /**
      * @brief Serves @p next instead of the current convert. It first adopts the current convert's
@@ -181,6 +204,7 @@ private:
     std::shared_ptr<const Snapshot> snapshot() const;
 
     PXR_NS::SdfPath _prefix;
+    PXR_NS::HdRetainedSceneIndexRefPtr _overlay;
     mutable std::mutex _mutex;
     std::shared_ptr<const Snapshot> _snapshot;
     std::atomic<std::size_t> _removedNotices { 0 };

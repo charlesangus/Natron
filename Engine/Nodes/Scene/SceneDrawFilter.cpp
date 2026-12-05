@@ -81,6 +81,7 @@ appendFilter(const std::string& renderInstanceId,
         HdMergingSceneIndexRefPtr merged = HdMergingSceneIndex::New();
         merged->AddInputScene(input, SdfPath::AbsoluteRootPath());
         merged->AddInputScene(geometry, geometry->prefix());
+        merged->AddInputScene(geometry->overlay(), SdfPath::AbsoluteRootPath());
         scene = merged;
     }
     if (!activeScope) {

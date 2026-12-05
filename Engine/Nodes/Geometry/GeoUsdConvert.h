@@ -286,6 +286,9 @@ public:
     /** @brief The offsets of the primitives the partition's prim is made of, in prim order. */
     const std::vector<std::size_t>& partitionPrimitives(std::size_t partition) const;
 
+    /** @brief The offsets of the points no primitive uses that a points partition is made of; empty for the other kinds. */
+    const std::vector<std::size_t>& partitionPoints(std::size_t partition) const;
+
     /**
      * @brief The partition's attribute defaults that are built from the detail, keyed by property
      * path, built on first use. Static defaults (subdivisionScheme, a points prim's fallback

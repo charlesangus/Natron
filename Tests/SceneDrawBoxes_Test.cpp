@@ -38,6 +38,8 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
 #include "Gui/SceneDrawBoxes.h"
 
 #ifdef emit
@@ -1254,4 +1256,136 @@ TEST(SceneDrawBoxes, TheWorkerOrdersItsListForTheViewItIsGivenAndAgainForANewLis
     order = boxes->getOrder();
     ASSERT_NE(order, nullptr);
     EXPECT_EQ(*order, (std::vector<SdfPath> { SdfPath("/World/A") }));
+}
+
+namespace {
+// /geo/a: two quads, x 0..1 and 2..3; /geo/b: a polyline of three segments along x 5..8.
+std::shared_ptr<const GeoUsdConvert>
+nativeConvert()
+{
+    GeoDetailBuilder b;
+    for (double x : { 0., 2. }) {
+        const GeoOffset first = b.appendPoints(4);
+        b.setPointPosition(first, x, 0., 0.);
+        b.setPointPosition(first + 1, x + 1., 0., 0.);
+        b.setPointPosition(first + 2, x + 1., 1., 0.);
+        b.setPointPosition(first + 3, x, 1., 0.);
+        const GeoOffset corners[4] = { first, first + 1, first + 2, first + 3 };
+        b.appendPrimitive(eGeoPrimitivePolygon, corners);
+    }
+    const GeoOffset first = b.appendPoints(4);
+    for (GeoOffset i = 0; i < 4; ++i) {
+        b.setPointPosition(first + i, 5. + double(i), 0., 0.);
+    }
+    const GeoOffset line[4] = { first, first + 1, first + 2, first + 3 };
+    b.appendPrimitive(eGeoPrimitivePolyline, line);
+    GeoAttributeDesc pathDesc;
+    pathDesc.name = "path";
+    pathDesc.storage = eGeoStorageString;
+    GeoAttribute& path = b.addAttribute(eGeoAttribClassPrimitive, pathDesc);
+    path.setString(0, "/geo/a");
+    path.setString(1, "/geo/a");
+    path.setString(2, "/geo/b");
+
+    return std::make_shared<const GeoUsdConvert>(std::make_shared<const GeoDetail>(b.finish()), GeoUsdConvertOptions());
+}
+} // anon namespace
+
+TEST(SceneDrawBoxes, NativeUnitsArePartitionsUnderThePrefixWithTheirBoundsAndFaces)
+{
+    const std::shared_ptr<const GeoUsdConvert> convert = nativeConvert();
+    std::vector<SceneDrawBoxes::Unit> units;
+
+    ASSERT_TRUE(SceneDrawBoxes::nativeUnits(*convert, SdfPath("/Native"), SceneDrawFilter::Rules(), std::function<bool()>(), &units));
+    ASSERT_EQ(units.size(), 2u);
+    const SceneDrawBoxes::Unit* mesh = nullptr;
+    const SceneDrawBoxes::Unit* curves = nullptr;
+    for (const SceneDrawBoxes::Unit& unit : units) {
+        if (unit.path == SdfPath("/Native/geo/a")) {
+            mesh = &unit;
+        } else if (unit.path == SdfPath("/Native/geo/b")) {
+            curves = &unit;
+        }
+    }
+    ASSERT_NE(mesh, nullptr);
+    ASSERT_NE(curves, nullptr);
+    EXPECT_EQ(mesh->faces, 2u);
+    EXPECT_TRUE(mesh->mesh);
+    EXPECT_TRUE(mesh->bounded);
+    EXPECT_EQ(mesh->state, SceneViewBudget::eStateDrawn);
+    EXPECT_EQ(mesh->min, GfVec3f(0, 0, 0));
+    EXPECT_EQ(mesh->max, GfVec3f(3, 1, 0));
+    EXPECT_EQ(curves->faces, 3u);
+    EXPECT_FALSE(curves->mesh);
+    EXPECT_EQ(curves->min, GfVec3f(5, 0, 0));
+    EXPECT_EQ(curves->max, GfVec3f(8, 0, 0));
+
+    SceneDrawFilter::Rules rules;
+    rules[SdfPath("/Native/geo/b")] = SceneDrawFilter::eRuleHide;
+    ASSERT_TRUE(SceneDrawBoxes::nativeUnits(*convert, SdfPath("/Native"), rules, std::function<bool()>(), &units));
+    ASSERT_EQ(units.size(), 1u);
+    EXPECT_EQ(units[0].path, SdfPath("/Native/geo/a"));
+
+    rules.clear();
+    rules[SdfPath("/Native/geo")] = SceneDrawFilter::eRulePassThrough;
+    ASSERT_TRUE(SceneDrawBoxes::nativeUnits(*convert, SdfPath("/Native"), rules, std::function<bool()>(), &units));
+    EXPECT_TRUE(units.empty());
+
+    EXPECT_FALSE(SceneDrawBoxes::nativeUnits(*convert, SdfPath("/Native"), SceneDrawFilter::Rules(), []() { return true; }, &units));
+}
+
+TEST(SceneDrawBoxes, TheUnitsCountTheNativeGeometryAfterTheStage)
+{
+    const UsdStageRefPtr stage = openCountScene();
+    const std::shared_ptr<const GeoUsdConvert> convert = nativeConvert();
+    const std::unique_ptr<SceneDrawBoxes> boxes(new SceneDrawBoxes(
+        [stage](const SceneDrawBoxes::StageRead& read) { read(stage, 0, 0); },
+        std::function<bool()>(),
+        std::function<void()>(),
+        SceneDrawBoxes::RowLister(),
+        [convert]() {
+            SceneDrawBoxes::NativeGeometry native;
+            native.convert = convert;
+            native.prefix = SdfPath::AbsoluteRootPath();
+
+            return native;
+        }));
+
+    boxes->setCounting(true);
+    const SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+    EXPECT_EQ(units->nativeCount, 2u);
+    ASSERT_GE(units->units.size(), 2u);
+    EXPECT_NE(unitOf(units, "/World/Cube"), nullptr);
+    const SceneDrawBoxes::Unit* mesh = unitOf(units, "/geo/a");
+    ASSERT_NE(mesh, nullptr);
+    EXPECT_EQ(mesh->faces, 2u);
+    EXPECT_NE(unitOf(units, "/geo/b"), nullptr);
+    EXPECT_EQ(units->units[units->units.size() - 2].path.GetParentPath(), SdfPath("/geo"));
+    EXPECT_EQ(units->units.back().path.GetParentPath(), SdfPath("/geo"));
+}
+
+TEST(SceneDrawBoxes, TheUnitsCountTheNativeGeometryWithoutAStage)
+{
+    const std::shared_ptr<const GeoUsdConvert> convert = nativeConvert();
+    const std::unique_ptr<SceneDrawBoxes> boxes(new SceneDrawBoxes(
+        [](const SceneDrawBoxes::StageRead& read) { read(UsdStageRefPtr(), 0, 0); },
+        std::function<bool()>(),
+        std::function<void()>(),
+        SceneDrawBoxes::RowLister(),
+        [convert]() {
+            SceneDrawBoxes::NativeGeometry native;
+            native.convert = convert;
+            native.prefix = SdfPath::AbsoluteRootPath();
+
+            return native;
+        }));
+
+    boxes->setCounting(true);
+    const SceneDrawBoxes::UnitsPtr units = latestUnits(*boxes);
+    ASSERT_NE(units, nullptr);
+    EXPECT_EQ(units->nativeCount, 2u);
+    EXPECT_EQ(units->units.size(), 2u);
+    EXPECT_NE(unitOf(units, "/geo/a"), nullptr);
+    EXPECT_NE(unitOf(units, "/geo/b"), nullptr);
 }

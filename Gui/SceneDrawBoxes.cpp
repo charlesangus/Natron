@@ -34,6 +34,10 @@
 #include <unordered_set>
 #include <utility>
 
+#include "Engine/Geo/GeoPacked.h"
+#include "Engine/GeoDetail.h"
+#include "Engine/Nodes/Geometry/GeoUsdConvert.h"
+#include "Engine/Nodes/Geometry/GeoViewerLayer.h"
 #include "Engine/Nodes/Scene/SceneTeardown.h"
 
 #ifdef emit
@@ -343,16 +347,147 @@ unitStep(const SceneDrawFilter::Rules& rules,
 
     return eUnitStepWalk;
 }
+
+// Whether the units pass would reach a prim at path, as unitStep() decides at it and each of its
+// ancestors.
+bool
+nativeCounted(const SceneDrawFilter::Rules& rules,
+              const SdfPath& path)
+{
+    if (rules.empty()) {
+        return true;
+    }
+    for (SdfPath at = path; !at.IsEmpty() && !at.IsAbsoluteRootPath(); at = at.GetParentPath()) {
+        const SceneDrawFilter::Rules::const_iterator found = rules.find(at);
+        if (found != rules.end()) {
+            if ((found->second == SceneDrawFilter::eRuleHide) || (found->second == SceneDrawFilter::eRuleHidden)) {
+                return false;
+            }
+            continue;
+        }
+        const SceneDrawFilter::Rules::const_iterator parent = rules.find(at.GetParentPath());
+        if ((parent != rules.end()) && (parent->second == SceneDrawFilter::eRulePassThrough)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+using DetailFaces = std::unordered_map<const GeoDetail*, U64>;
+
+U64 detailFaces(const GeoDetail& detail, int depth, DetailFaces* known);
+
+U64
+primitiveFaces(const GeoDetail& detail,
+               GeoOffset primitive,
+               int depth,
+               DetailFaces* known)
+{
+    switch (detail.primitiveType(primitive)) {
+    case eGeoPrimitivePolygon:
+        return 1;
+    case eGeoPrimitivePolyline:
+        return U64((std::max)(detail.primitiveVertices(primitive).count - 1, GeoOffset(0)));
+    case eGeoPrimitivePackedGeometry: {
+        if (depth >= kMaxInstancerNesting) {
+            return 0;
+        }
+        const GeoDetailConstPtr packed = geoPackedDetail(detail, primitive);
+
+        return packed ? detailFaces(*packed, depth + 1, known) : 0;
+    }
+    case eGeoPrimitivePackedUSD:
+        // It moves a stage prim, which the stage's units count.
+        return 0;
+    }
+
+    return 0;
+}
+
+U64
+detailFaces(const GeoDetail& detail,
+            int depth,
+            DetailFaces* known)
+{
+    const DetailFaces::const_iterator found = known->find(&detail);
+    if (found != known->end()) {
+        return found->second;
+    }
+    U64 total = 0;
+    const GeoIndexMap& primitives = detail.primitiveMap();
+    for (GeoOffset primitive = 0; primitive < primitives.offsetSize(); ++primitive) {
+        if (primitives.isLive(primitive)) {
+            total += primitiveFaces(detail, primitive, depth, known);
+        }
+    }
+    known->emplace(&detail, total);
+
+    return total;
+}
 } // anon namespace
+
+bool
+SceneDrawBoxes::nativeUnits(const GeoUsdConvert& convert,
+                            const SdfPath& prefix,
+                            const SceneDrawFilter::Rules& rules,
+                            const std::function<bool()>& cancelled,
+                            std::vector<Unit>* units)
+{
+    units->clear();
+    if (!convert.detail()) {
+        return true;
+    }
+    const GeoDetail& detail = *convert.detail();
+    const GeoIndexMap& primitives = detail.primitiveMap();
+    DetailFaces known;
+    for (std::size_t partition = 0; partition < convert.partitionCount(); ++partition) {
+        if (cancelled && cancelled()) {
+            return false;
+        }
+        const GeoUsdPrimKindEnum kind = convert.partitionKind(partition);
+        if (kind == eGeoUsdPrimOverride) {
+            continue;
+        }
+        const SdfPath& convertPath = convert.partitionPath(partition);
+        Unit unit;
+        unit.path = convertPath.ReplacePrefix(SdfPath::AbsoluteRootPath(), prefix);
+        if (!nativeCounted(rules, unit.path)) {
+            continue;
+        }
+        GeoBounds bounds;
+        if (GeoViewerLayer::partitionBounds(convert, partition, &bounds)) {
+            unit.min = GfVec3f(float(bounds.min[0]), float(bounds.min[1]), float(bounds.min[2]));
+            unit.max = GfVec3f(float(bounds.max[0]), float(bounds.max[1]), float(bounds.max[2]));
+            unit.bounded = true;
+        }
+        if (kind == eGeoUsdPrimPoints) {
+            unit.faces = convert.partitionPoints(partition).size();
+        } else {
+            for (const std::size_t offset : convert.partitionPrimitives(partition)) {
+                const GeoOffset primitive = GeoOffset(offset);
+                if ((primitive < primitives.offsetSize()) && primitives.isLive(primitive)) {
+                    unit.faces += primitiveFaces(detail, primitive, 0, &known);
+                }
+            }
+        }
+        unit.mesh = (kind == eGeoUsdPrimMesh);
+        units->push_back(std::move(unit));
+    }
+
+    return true;
+} // SceneDrawBoxes::nativeUnits
 
 SceneDrawBoxes::SceneDrawBoxes(const StageReader& reader,
                                const std::function<bool()>& shouldYield,
                                const std::function<void()>& published,
-                               const RowLister& lister)
+                               const RowLister& lister,
+                               const NativeReader& native)
     : _reader(reader)
     , _shouldYield(shouldYield)
     , _published(published)
     , _lister(lister)
+    , _native(native)
 {
     _thread = std::thread([this]() { run(); });
 }
@@ -1882,6 +2017,7 @@ SceneDrawBoxes::countUnits(const Request& taken)
     const void* passStage = nullptr;
     U64 passVersion = 0;
     U64 passLoadVersion = 0;
+    NativeGeometry native;
     bool started = false;
     bool done = false;
     bool dropped = false;
@@ -1894,6 +2030,9 @@ SceneDrawBoxes::countUnits(const Request& taken)
         _reader([&](const UsdStageRefPtr& stage, U64 version, U64 loadVersion) {
             if (!stage) {
                 units.clear();
+                if (_native) {
+                    native = _native();
+                }
                 done = true;
 
                 return;
@@ -1944,6 +2083,9 @@ SceneDrawBoxes::countUnits(const Request& taken)
                     return;
                 }
             }
+            if (_native) {
+                native = _native();
+            }
             done = true;
         });
         readMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - readStart).count();
@@ -1979,7 +2121,26 @@ SceneDrawBoxes::countUnits(const Request& taken)
         found->second.settle = false;
         unit = found->second.unit;
     }
-    publishUnits(request, std::move(units), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - passStart).count(), readMs);
+    if (native.convert) {
+        if ((_nativeConvert.lock() != native.convert) || (_nativePrefix != native.prefix) || (_nativeRules != request.rules)) {
+            _nativeConvert.reset();
+            const std::function<bool()> cancelled = [this, &request]() { return _quit || (_editGeneration != request.editGeneration); };
+            if (!nativeUnits(*native.convert, native.prefix, request.rules, cancelled, &_nativeUnits)) {
+                _nativeUnits.clear();
+                if (!_quit) {
+                    ++_countsDiscarded;
+                }
+
+                return false;
+            }
+            _nativeConvert = native.convert;
+            _nativePrefix = native.prefix;
+            _nativeRules = request.rules;
+        }
+        units.insert(units.end(), _nativeUnits.begin(), _nativeUnits.end());
+    }
+    const std::size_t nativeCount = native.convert ? _nativeUnits.size() : 0;
+    publishUnits(request, std::move(units), nativeCount, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - passStart).count(), readMs);
 
     return true;
 } // SceneDrawBoxes::countUnits
@@ -2175,6 +2336,7 @@ SceneDrawBoxes::publish(const Request& request,
 void
 SceneDrawBoxes::publishUnits(const Request& request,
                              std::vector<Unit>&& units,
+                             std::size_t nativeCount,
                              double countMs,
                              double countReadMs)
 {
@@ -2191,6 +2353,7 @@ SceneDrawBoxes::publishUnits(const Request& request,
         published->drawnGeneration = request.drawnGeneration;
         published->time = request.time;
         published->units = std::move(units);
+        published->nativeCount = nativeCount;
         published->countMs = countMs;
         published->countReadMs = countReadMs;
         _units = published;

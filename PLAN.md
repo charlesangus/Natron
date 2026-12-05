@@ -667,7 +667,7 @@ future core work has solid ground to build on.
 | M589 | Scene Graph Restructure Commands | todo | M575 |  | E27 | | | [M589-scene-graph-restructure-commands.md](PLAN/MILESTONES/M589-scene-graph-restructure-commands.md) |
 | M590 | Non-Modal Notifications | todo | - |  | E10 | | | [M590-non-modal-notifications.md](PLAN/MILESTONES/M590-non-modal-notifications.md) |
 | M591 | Native EdgeClamp | done | M238 | | E3 | F39 | | [M591-native-edgeclamp.md](PLAN/MILESTONES/M591-native-edgeclamp.md) |
-| M592 | Native EdgeSmear | doing | M238 | natron-executor-6 | E3 | F39 | | [M592-native-edgesmear.md](PLAN/MILESTONES/M592-native-edgesmear.md) |
+| M592 | Native EdgeSmear | done | M238 | | E3 | F39 | | [M592-native-edgesmear.md](PLAN/MILESTONES/M592-native-edgesmear.md) |
 | M593 | Native EdgePushVector | todo | M238 |  | E3 | F39 | | [M593-native-edgepushvector.md](PLAN/MILESTONES/M593-native-edgepushvector.md) |
 | M594 | Native EdgeDistort | todo | M238 |  | E3 | F39 | | [M594-native-edgedistort.md](PLAN/MILESTONES/M594-native-edgedistort.md) |
 | M595 | Native EdgeDetail | todo | M238 |  | E3 | F39 | | [M595-native-edgedetail.md](PLAN/MILESTONES/M595-native-edgedetail.md) |
@@ -935,7 +935,6 @@ future core work has solid ground to build on.
 
 - **M474 - Traced Lens Creative Aberrations Deps (natron-executor-6, 2026-12-03):** add M476 - Traced Anamorphic Bokeh to M474's Deps? M474.P1.T1 uses the x/y field coordinates M476 introduces, and both rewrite the LensTable bake and GPU path, so M476 is being run first.
 
-- **M238 - EdgePush And Edge Fill Kit (natron-executor-6, 2026-12-03):** approve the EdgePush screenshots (default, matte alpha, erode, edge mask, panel; sent in chat; PR #511)? The gate is green; review round 1 fixes are in progress.
 
 
 

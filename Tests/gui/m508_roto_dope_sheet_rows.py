@@ -6,15 +6,16 @@ sheet react. It checks every shape has an item row with a Shape child, in render
 reverse of the layer's order) with the right labels, deletes 50 shapes, renames one and raises
 one, checking the rows after each step, and saves screenshots of the dope sheet.
 
-It then deletes that node and adds 200 shapes to a fresh Roto node with the node graph's tab in
-front of the dope sheet's, which times the same adds while the dope sheet is not shown. The dope
-sheet's share of an add is the front time less the hidden time, averaged per 20-add window. The
-share of the last 20 adds must be at most twice that of the first 20, or under 5 ms, so a dope
-sheet that redoes work for every row on every add fails on any host, while the roto engine's own
-cost of an add, which grows with the shape count, does not count against it.
+It then deletes that node and adds 200 shapes to a fresh Roto node whose settings panel was opened
+and closed again, which takes the node out of the dope sheet while its Roto panel keeps following
+the shapes, so that pass times the adds without any dope sheet work. The dope sheet's share of an
+add is the front time less that time, averaged per 20-add window. The share of the last 20 adds
+must be at most twice that of the first 20, or at most half the dope-sheet-free time of the last
+20 adds, so a dope sheet that redoes work for every row on every add fails on any host, while the
+roto engine's own cost of an add, which grows with the shape count, does not count against it.
 
 Usage (natron-dev container; see Tests/gui/run-gui-test.sh for the GL symlink/Xvfb setup). The
-adds are slow while each one rebuilds every row, so the default 300 s timeout is too short:
+two 200-shape passes outlast the default 300 s timeout:
     docker exec -e NATRON_GUI_TEST_OUT=build/m508-shots/out -e GUI_TEST_TIMEOUT=1800 \\
         -w /home/bosley/git/Natron natron-dev \\
         Tests/gui/run-gui-test.sh Tests/gui/m508_roto_dope_sheet_rows.py build/fast/App/Natron
@@ -33,7 +34,7 @@ SHAPE_COUNT = 200
 DELETE_COUNT = 50
 EDGE_WINDOW = 20
 MAX_SCALING = 2.0
-SMALL_SHARE_S = 0.005
+ENGINE_FRACTION = 0.5
 KEY_TIMES = (1.0, 10.0)
 
 try:
@@ -268,20 +269,32 @@ try:
         gt.require(hidden_roto is not None, "created the second Roto", gt.plugin_problem("Roto"))
         hidden_ctx = hidden_roto.getRotoContext()
         gt.require(hidden_ctx is not None, "the second Roto has a roto context")
+        hidden_label = hidden_roto.getLabel()
         yield from open_panel(hidden_roto, "hidden pass")
+        gt.close_all_panels()
+        ok = yield ("until", lambda: not gt.any_panel_open(), 10.0)
+        gt.require(ok, "hidden pass: the Roto settings panel closed")
+        yield ("sleep", SETTLE_MS)
+        gt.require(dope_sheet_tree() is not None, "hidden pass: found the dope sheet's tree")
+        gt.require(node_item_rows(hidden_label) is None, "hidden pass: the dope sheet has no row for the node")
         hidden_shapes, hidden_times = yield from add_shapes(hidden_ctx, "hidden pass")
         report("NOTE hidden pass add times (ms): " + series(hidden_times))
         check(len(hidden_shapes) == SHAPE_COUNT, "hidden pass: added %d shapes" % SHAPE_COUNT)
+        check(node_item_rows(hidden_label) is None, "hidden pass: the node stayed out of the dope sheet")
 
         gt.section("scaling")
+        hidden_last = mean(hidden_times[-EDGE_WINDOW:])
         first_share = mean(front_times[:EDGE_WINDOW]) - mean(hidden_times[:EDGE_WINDOW])
-        last_share = mean(front_times[-EDGE_WINDOW:]) - mean(hidden_times[-EDGE_WINDOW:])
-        report("NOTE dope sheet share of an add: first %d adds %.2f ms, last %d adds %.2f ms" % (
-            EDGE_WINDOW, 1000.0 * first_share, EDGE_WINDOW, 1000.0 * last_share))
-        check(last_share <= MAX_SCALING * first_share or last_share < SMALL_SHARE_S,
-              "the dope sheet's share of the last %d adds is at most %gx that of the first %d, or under %g ms "
-              "(%.2f ms vs %.2f ms)" % (EDGE_WINDOW, MAX_SCALING, EDGE_WINDOW, 1000.0 * SMALL_SHARE_S,
-                                        1000.0 * last_share, 1000.0 * first_share))
+        last_share = mean(front_times[-EDGE_WINDOW:]) - hidden_last
+        report("NOTE dope sheet share of an add: first %d adds %.2f ms, last %d adds %.2f ms; "
+               "dope-sheet-free last %d adds %.2f ms" % (
+                   EDGE_WINDOW, 1000.0 * first_share, EDGE_WINDOW, 1000.0 * last_share,
+                   EDGE_WINDOW, 1000.0 * hidden_last))
+        check(last_share <= MAX_SCALING * first_share or last_share <= ENGINE_FRACTION * hidden_last,
+              "the dope sheet's share of the last %d adds is at most %gx that of the first %d, or at most %g of "
+              "the dope-sheet-free add time (%.2f ms vs %.2f ms, free %.2f ms)" % (
+                  EDGE_WINDOW, MAX_SCALING, EDGE_WINDOW, ENGINE_FRACTION,
+                  1000.0 * last_share, 1000.0 * first_share, 1000.0 * hidden_last))
 
         faulthandler.cancel_dump_traceback_later()
 

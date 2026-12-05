@@ -145,6 +145,15 @@ DopeSheetEditor::DopeSheetEditor(Gui *gui,
 
     connect( _imp->hierarchyView, SIGNAL(itemCollapsed(QTreeWidgetItem*)),
              _imp->dopeSheetView, SLOT(onHierarchyViewItemExpandedOrCollapsed(QTreeWidgetItem*)) );
+
+    // Removed rows shift the ones below up, which moves the selected keys without changing the
+    // selection; the hierarchy view only announces rows that were added or moved.
+    DopeSheetView* view = _imp->dopeSheetView;
+    connect(_imp->model, &DopeSheet::itemRowsRebuilt, view, [view](DSNode*, const std::vector<QTreeWidgetItem*>& addedOrMoved) {
+        if (addedOrMoved.empty()) {
+            view->refreshSelectionBboxAndRedraw();
+        }
+    });
 }
 
 DopeSheetEditor::~DopeSheetEditor()

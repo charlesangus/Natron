@@ -712,6 +712,14 @@ DopeSheet::removeNode(NodeGui *node)
     for (DSTreeItemKnobMap::const_iterator it = knobRows.begin(); it != knobRows.end(); ++it) {
         unregisterItemRow(it->second);
     }
+    const std::vector<DSKnobPtr>& nodeKnobRows = dsNode->getNodeKnobRows();
+    for (std::size_t i = 0; i < nodeKnobRows.size(); ++i) {
+        KnobIPtr knob = nodeKnobRows[i]->getInternalKnob();
+        std::unordered_map<const KnobI*, DSKnobWPtr>::iterator it = knob ? _imp->nodeKnobRows.find(knob.get()) : _imp->nodeKnobRows.end();
+        if ((it != _imp->nodeKnobRows.end()) && (it->second.lock() == nodeKnobRows[i])) {
+            _imp->nodeKnobRows.erase(it);
+        }
+    }
 
     _imp->selectionModel->onNodeAboutToBeRemoved(dsNode);
 
@@ -802,29 +810,6 @@ DSKnobPtr DopeSheet::findDSKnob(const KnobGui* knobGui) const
     DSKnobPtr row = knob ? _imp->findNodeKnobRow(knob.get()) : DSKnobPtr();
 
     return (row && (row->getKnobGui().get() == knobGui)) ? row : DSKnobPtr();
-}
-
-DSKnobPtr
-DopeSheet::findDSKnob(const KnobIPtr& knob, int dimension) const
-{
-    if (!knob) {
-        return DSKnobPtr();
-    }
-    if (DSKnobPtr row = _imp->findRegisteredItemRow(knob, dimension)) {
-        return row;
-    }
-    DSKnobPtr top = _imp->findNodeKnobRow(knob.get());
-    if (!top || (top->getDimension() == dimension)) {
-        return top;
-    }
-    QTreeWidgetItem* dimItem = (dimension >= 0) ? top->findDimTreeItem(dimension) : nullptr;
-    DSNodePtr dsNode = dimItem ? findParentDSNode(dimItem) : DSNodePtr();
-    if (!dsNode) {
-        return DSKnobPtr();
-    }
-    DSTreeItemKnobMap::const_iterator found = dsNode->getItemKnobMap().find(dimItem);
-
-    return (found != dsNode->getItemKnobMap().end()) ? found->second : DSKnobPtr();
 }
 
 DSKnobPtr

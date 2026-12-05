@@ -166,7 +166,6 @@ public:
      **/
     bool insertItemRow(int indexInLayer, std::vector<QTreeWidgetItem*>* added);
 
-    // Sets the text of the item's row, if it has one
     void setItemRowLabel(const RotoItemPtr& item);
 
     // An item knob has rows only while it has keys, placed in the item's knob order.
@@ -176,7 +175,6 @@ public:
     // Deletes the knob's rows if it has no keys. Returns its item's row when it did.
     QTreeWidgetItem* removeUnkeyedItemKnobRows(const KnobIPtr& knob);
 
-    // Marks an item row animated or not, counting the marked ones
     void setItemRowShown(QTreeWidgetItem* itemRow, bool shown);
     bool hasShownItemRows() const;
 
@@ -466,7 +464,6 @@ public:
     DSNodePtr findDSNode(Node *node) const;
     DSNodePtr findDSNode(const KnobIPtr &knob) const;
     DSKnobPtr findDSKnob(const KnobGui* knobGui) const;
-    DSKnobPtr findDSKnob(const KnobIPtr& knob, int dimension) const;
     DSKnobPtr findShapeDSKnob(const Bezier* bezier) const;
 
     bool isPartOfGroup(DSNode *dsNode) const;
@@ -515,7 +512,7 @@ public:
     void registerPaintedFrameRow(const KnobIPtr& frameKnob, const DSKnobPtr& row);
     void unregisterPaintedFrameRows(const std::unordered_set<const DSKnob*>& rows);
 
-    // Index a Roto item's shape or knob row for findShapeDSKnob and findDSKnob
+    // Index a Roto item's shape or knob row for findShapeDSKnob and findDSNode
     void registerItemRow(const DSKnobPtr& row);
     void unregisterItemRow(const DSKnobPtr& row);
 

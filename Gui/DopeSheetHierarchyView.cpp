@@ -364,9 +364,6 @@ HierarchyViewPrivate::checkKnobsVisibleState(DSNode *dsNode)
     checkItemRowsVisibleState(dsNode);
 }
 
-/**
- * @brief Checks the visible state of the knobs in the subtree of 'row' only.
- */
 void
 HierarchyViewPrivate::checkRowKnobsVisibleState(DSNode* dsNode, QTreeWidgetItem* row)
 {
@@ -1092,7 +1089,8 @@ HierarchyView::onItemRowsRebuilt(DSNode* dsNode, const std::vector<QTreeWidgetIt
     }
     _imp->checkNodeVisibleState(dsNode);
     // The model expanded the new rows with this view's signals blocked; one announcement makes
-    // the dope sheet view lay out its ranges and redraw once they have their final visibility.
+    // the dope sheet view recompute the selected keys' box and redraw once they have their final
+    // visibility.
     if (!addedOrMoved.empty()) {
         Q_EMIT itemExpanded(addedOrMoved.front());
     }

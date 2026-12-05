@@ -126,6 +126,8 @@ SparseTileFieldGpu::release()
 {
     _tileCount = 0;
     _velocityTileCount = 0;
+    _topologyIdentity = 0;
+    _velocityTopologyIdentity = 0;
     _geometry = SparseTileGpuGeometry();
     _coords = gpu::GpuBufferHandle();
     _neighbours = gpu::GpuBufferHandle();
@@ -224,6 +226,8 @@ SparseTileFieldGpu::upload(gpu::GpuRuntime& runtime,
 
     _tileCount = static_cast<std::uint32_t>(tiles);
     _velocityTileCount = static_cast<std::uint32_t>(velocityTiles);
+    _topologyIdentity = field.topology().identity();
+    _velocityTopologyIdentity = field.velocityTopology().identity();
     _geometry.originX = static_cast<float>(field.origin()[0]);
     _geometry.originY = static_cast<float>(field.origin()[1]);
     _geometry.originZ = static_cast<float>(field.origin()[2]);
@@ -241,6 +245,7 @@ SparseTileFieldGpu::download(gpu::GpuRuntime& runtime,
         return failure("SparseTileFieldGpu::download: nothing uploaded");
     }
     if ((field.tileCount() != _tileCount) || (field.velocityTileCount() != _velocityTileCount)
+        || (field.topology().identity() != _topologyIdentity) || (field.velocityTopology().identity() != _velocityTopologyIdentity)
         || (field.scalarFieldCount() != scalarFieldCount()) || (field.vectorFieldCount() != vectorFieldCount())) {
         return failure("SparseTileFieldGpu::download: the field's topology or fields differ from the upload's");
     }

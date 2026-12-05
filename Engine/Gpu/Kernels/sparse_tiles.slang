@@ -17,9 +17,9 @@ static const int kSparseTileDim = 8;
 static const int kSparseTileMask = 7;
 static const uint kSparseTileVoxels = 512u;
 static const uint kSparseTileNeighbourCount = 27u;
-// Positions at or past this many voxels from the origin read the background, as on the CPU, which
-// keeps floor()'d positions and their four-tap stencils inside int.
-static const float kSparseTileMaxIndex = 1073741824.0;
+// kStencilTileLimit in SparseTileField.cpp: a cell in a tile further out reads no representable
+// tile, since a stencil reaches at most one tile either side of its cell's tile.
+static const float kSparseTileStencilTileLimit = 268435488.0;
 
 // One tile lattice: the scalar lattice or the velocity lattice.
 struct SparseTileLattice
@@ -122,8 +122,9 @@ float sparseTileLerp(float a, float b, float t)
     return a + (b - a) * t;
 }
 
-// Slopes that disagree in sign with the central secant are zeroed, which keeps the curve inside
-// [f1, f2].
+// Fritsch-Carlson, as monotoneCubic() in SparseTileField.cpp: slopes that disagree in sign with
+// the central secant are zeroed, then both are scaled onto the circle d1^2 + d2^2 = 9 delta^2 when
+// outside it, which keeps the curve inside [f1, f2].
 float sparseTileMonotoneCubic(float f0, float f1, float f2, float f3, float t)
 {
     const float delta = f2 - f1;
@@ -133,26 +134,35 @@ float sparseTileMonotoneCubic(float f0, float f1, float f2, float f3, float t)
         d1 = 0.0;
     if (d2 * delta <= 0.0)
         d2 = 0.0;
+    const float norm2 = d1 * d1 + d2 * d2;
+    const float limit2 = 9.0 * delta * delta;
+    if (norm2 > limit2) {
+        const float scale = 3.0 * abs(delta) / sqrt(norm2);
+        d1 *= scale;
+        d2 *= scale;
+    }
     const float a3 = d1 + d2 - 2.0 * delta;
     const float a2 = 3.0 * delta - 2.0 * d1 - d2;
     return ((a3 * t + a2) * t + d1) * t + f1;
 }
 
-// The stencil's tiles: slot [dx * 4 + dy * 2 + dz] is the tile (dx, dy, dz) past the base voxel's,
-// -1 where the stencil does not reach or the tile is inactive.
+// The stencil's tiles: slot [dx * 4 + dy * 2 + dz] is the tile (dx, dy, dz) past baseTile, the
+// tile of the first tap, -1 where the stencil does not reach or the tile is inactive. Taps are
+// addressed by their offset from baseTile's lower corner, in [0, 16) per axis, so no voxel index is
+// formed and positions near the int32 voxel limits need no special case.
 struct SparseTileStencil
 {
     int3 baseTile;
     int slots[8];
 };
 
-SparseTileStencil sparseTileStencil(SparseTileLattice lattice, int3 base, int taps)
+SparseTileStencil sparseTileStencil(SparseTileLattice lattice, int3 baseTile, int3 local, int taps)
 {
     SparseTileStencil s;
-    s.baseTile = sparseTileOfVoxel(base);
-    const bool spillX = (base.x & kSparseTileMask) + taps > kSparseTileDim;
-    const bool spillY = (base.y & kSparseTileMask) + taps > kSparseTileDim;
-    const bool spillZ = (base.z & kSparseTileMask) + taps > kSparseTileDim;
+    s.baseTile = baseTile;
+    const bool spillX = local.x + taps > kSparseTileDim;
+    const bool spillY = local.y + taps > kSparseTileDim;
+    const bool spillZ = local.z + taps > kSparseTileDim;
     const int baseSlot = sparseTileSlotOf(lattice, s.baseTile);
     for (int dx = 0; dx < 2; ++dx) {
         for (int dy = 0; dy < 2; ++dy) {
@@ -173,7 +183,7 @@ SparseTileStencil sparseTileStencil(SparseTileLattice lattice, int3 base, int ta
 
 float sparseTileTap(SparseTileStencil s, SparseTileChannel channel, int3 ijk)
 {
-    const int3 d = sparseTileOfVoxel(ijk) - s.baseTile;
+    const int3 d = sparseTileOfVoxel(ijk);
     const int slot = s.slots[d.x * 4 + d.y * 2 + d.z];
     if (slot < 0)
         return channel.background;
@@ -185,18 +195,25 @@ float sparseTileTap(SparseTileStencil s, SparseTileChannel channel, int3 ijk)
 // read the background.
 float sparseTileSample(SparseTileLattice lattice, SparseTileChannel channel, float3 index, bool cubic)
 {
-    if (!(abs(index.x) < kSparseTileMaxIndex) || !(abs(index.y) < kSparseTileMaxIndex)
-        || !(abs(index.z) < kSparseTileMaxIndex))
-        return channel.background;
     if (lattice.tileCount == 0u)
         return channel.background;
 
     const int taps = cubic ? 4 : 2;
     const float3 fl = floor(index);
-    const int3 cell = int3(int(fl.x), int(fl.y), int(fl.z));
-    const int3 base = cell - (cubic ? int3(1, 1, 1) : int3(0, 0, 0));
+    const float3 tile = floor(fl / float(kSparseTileDim));
+    if (!(abs(tile.x) <= kSparseTileStencilTileLimit) || !(abs(tile.y) <= kSparseTileStencilTileLimit)
+        || !(abs(tile.z) <= kSparseTileStencilTileLimit))
+        return channel.background;
+    int3 baseTile = int3(int(tile.x), int(tile.y), int(tile.z));
+    int3 base = int3(fl - tile * float(kSparseTileDim)) - (cubic ? int3(1, 1, 1) : int3(0, 0, 0));
+    for (int a = 0; a < 3; ++a) {
+        if (base[a] < 0) {
+            base[a] += kSparseTileDim;
+            baseTile[a] -= 1;
+        }
+    }
     const float3 t = index - fl;
-    const SparseTileStencil s = sparseTileStencil(lattice, base, taps);
+    const SparseTileStencil s = sparseTileStencil(lattice, baseTile, base, taps);
 
     if (!cubic) {
         float yz[2];

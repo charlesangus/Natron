@@ -94,7 +94,8 @@ public:
 
     /**
      * @brief Copies every field's device values back into @p field, which must hold the topology
-     * and the fields of the last upload(). Waits for the transfers.
+     * and the fields of the last upload(): a field whose active set was assigned since, even to
+     * the same tiles, is refused. Waits for the transfers.
      **/
     gpu::GpuStatus download(gpu::GpuRuntime& runtime,
                             SparseTileField& field) const;
@@ -133,6 +134,8 @@ public:
 private:
     std::uint32_t _tileCount = 0;
     std::uint32_t _velocityTileCount = 0;
+    std::uint64_t _topologyIdentity = 0;
+    std::uint64_t _velocityTopologyIdentity = 0;
     SparseTileGpuGeometry _geometry;
     gpu::GpuBufferHandle _coords;
     gpu::GpuBufferHandle _neighbours;

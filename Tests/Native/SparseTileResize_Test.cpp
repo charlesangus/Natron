@@ -502,3 +502,71 @@ TEST(SparseTileResize, ResultsAreIdenticalAtOneAndEightThreads)
     ASSERT_EQ(serial.size(), parallel.size());
     EXPECT_EQ(std::memcmp(serial.data(), parallel.data(), serial.size() * sizeof(float)), 0);
 }
+
+// Two reference voxels of one tile moving apart at the same speed: each expands its own side.
+TEST(SparseTileResize, ExpandByVelocityFollowsEveryVoxelOfATile)
+{
+    SparseTileField field(1., { 0., 0., 0. });
+    const int density = field.addScalarField("density", 0.f);
+    field.setActiveTiles(tileBlock(-4, 4));
+    ASSERT_TRUE(field.setScalarValue(density, 1, 4, 4, 1.f));
+    ASSERT_TRUE(field.setScalarValue(density, 6, 4, 4, 1.f));
+    fillVelocity(field, 0.f, 0.f, 0.f);
+    // Velocity voxel faces at x <= 3 move -x and the rest +x, so voxel 1 reads -10 and voxel 6 +10.
+    const SparseTileTopology& vt = field.velocityTopology();
+    for (std::size_t slot = 0; slot < vt.tileCount(); ++slot) {
+        const SparseTileCoord c = vt.coordOf(static_cast<std::int32_t>(slot));
+        for (int x = 0; x < kSparseTileDim; ++x) {
+            for (int y = 0; y < kSparseTileDim; ++y) {
+                for (int z = 0; z < kSparseTileDim; ++z) {
+                    field.velocityData(0)[slot * kSparseTileVoxels + sparseTileVoxelOffset(x, y, z)] = (c.x * kSparseTileDim + x <= 3) ? -10.f : 10.f;
+                }
+            }
+        }
+    }
+    SparseTileResizeSettings s;
+    s.referenceFields = { "density" };
+    s.expandByVelocity = true;
+    s.minPadding = 1.;
+    s.maxPadding = 40.;
+    s.expansionRate = 3.;
+
+    // Forward padding 31: voxel 1 reaches -30 (tile -4) and voxel 6 reaches 37 (tile 4).
+    sparseTileResize(field, s);
+    const TileSpan span = spanOf(field);
+    EXPECT_EQ(span.lo[0], -4);
+    EXPECT_EQ(span.hi[0], 4);
+    EXPECT_EQ(span.lo[1], 0);
+    EXPECT_EQ(span.hi[1], 0);
+    EXPECT_EQ(span.lo[2], 0);
+    EXPECT_EQ(span.hi[2], 0);
+    EXPECT_EQ(field.tileCount(), 9u);
+}
+
+TEST(SparseTileResize, UnrepresentableBoundsAreRejected)
+{
+    SparseTileField field(1., { 0., 0., 0. });
+    const int density = field.addScalarField("density", 0.f);
+    seedSingleVoxel(field, density);
+    SparseTileResizeSettings s;
+    s.referenceFields = { "density" };
+    s.limitMaximumSize = true;
+    s.size = { 16., 16., 16. };
+    s.center = { 3e9, 0., 0. };
+    EXPECT_THROW(sparseTileResizeActiveSet(field, s), std::invalid_argument);
+
+    // A box at the far end of the representable range is accepted.
+    s.center = { 2147483640., 0., 0. };
+    s.size = { 14., 16., 16. };
+    s.dense = true;
+    const std::vector<SparseTileCoord> dense = sparseTileResizeActiveSet(field, s);
+    ASSERT_EQ(dense.size(), 18u);
+    EXPECT_EQ(dense.front().x, kSparseTileCoordMax - 1);
+    EXPECT_EQ(dense.back().x, kSparseTileCoordMax);
+
+    s.limitMaximumSize = false;
+    s.dense = false;
+    s.padding = 3e9;
+    EXPECT_THROW(sparseTileResizeActiveSet(field, s), std::invalid_argument);
+    EXPECT_EQ(field.tileCount(), 729u);
+}

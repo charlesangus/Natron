@@ -26,6 +26,7 @@
 #include "Global/Macros.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -372,4 +373,129 @@ TEST(SparseTileField, EmptyFieldSamplesTheBackground)
 
     field.setActiveTiles({ { 0, 0, 0 } });
     EXPECT_EQ(field.velocityTileCount(), 8u);
+}
+
+TEST(SparseTileField, MonotoneCubicStaysWithinTheCentralSamples)
+{
+    SparseTileField field(1., { 0., 0., 0. });
+    const int density = field.addScalarField("density", 0.f);
+    field.setActiveTiles({ { 0, 0, 0 }, { 1, 0, 0 } });
+    const float row[16] = { -100.f, 0.f, 1.f, 2.f, 5.f, 5.f, 5.f, -5.f, 5.f, -5.f, 5.f, 0.f, 0.f, 10.f, 10.f, 10.f };
+    for (int i = 0; i < 16; ++i) {
+        for (int j = 0; j < kSparseTileDim; ++j) {
+            for (int k = 0; k < kSparseTileDim; ++k) {
+                ASSERT_TRUE(field.setScalarValue(density, i, j, k, row[i]));
+            }
+        }
+    }
+
+    // The stencil of cell [i, i + 1] reads i - 1 .. i + 2, all inside the two tiles.
+    for (int i = 1; i <= 13; ++i) {
+        const double lo = std::min(row[i], row[i + 1]);
+        const double hi = std::max(row[i], row[i + 1]);
+        for (int n = 0; n <= 20; ++n) {
+            const double x = i + n / 20.;
+            const float v = field.sampleScalarIndex(density, { x, 3.5, 3.5 }, SparseTileInterpolation::eMonotoneCubic);
+            EXPECT_GE(v, lo - 1e-5) << "x = " << x;
+            EXPECT_LE(v, hi + 1e-5) << "x = " << x;
+        }
+    }
+
+    // The limited curve still interpolates and stays monotone between 0 and 1.
+    float previous = 0.f;
+    for (int n = 0; n <= 20; ++n) {
+        const float v = field.sampleScalarIndex(density, { 1. + n / 20., 3.5, 3.5 }, SparseTileInterpolation::eMonotoneCubic);
+        EXPECT_GE(v, previous) << "n = " << n;
+        previous = v;
+    }
+    EXPECT_EQ(field.sampleScalarIndex(density, { 1., 3.5, 3.5 }, SparseTileInterpolation::eMonotoneCubic), 0.f);
+    EXPECT_EQ(field.sampleScalarIndex(density, { 2., 3.5, 3.5 }, SparseTileInterpolation::eMonotoneCubic), 1.f);
+}
+
+// Each axis pass stays between its two central samples, so a sample stays within the eight voxels
+// around it whatever the data.
+TEST(SparseTileField, MonotoneCubicStaysWithinTheSurroundingVoxelsOnNoise)
+{
+    SparseTileField field(1., { 0., 0., 0. });
+    const int density = field.addScalarField("density", 0.f);
+    field.setActiveTiles(tileBlock(-1, 1));
+    float* data = field.scalarData(density);
+    for (std::size_t slot = 0; slot < field.tileCount(); ++slot) {
+        const SparseTileCoord c = field.topology().coordOf(static_cast<std::int32_t>(slot));
+        for (int x = 0; x < kSparseTileDim; ++x) {
+            for (int y = 0; y < kSparseTileDim; ++y) {
+                for (int z = 0; z < kSparseTileDim; ++z) {
+                    const std::uint32_t h = hashNoise(c.x * kSparseTileDim + x, c.y * kSparseTileDim + y, c.z * kSparseTileDim + z);
+                    data[slot * kSparseTileVoxels + sparseTileVoxelOffset(x, y, z)] = (h & 1u) ? 10.f * static_cast<float>(h >> 24) : -static_cast<float>(h >> 28);
+                }
+            }
+        }
+    }
+
+    Lcg rng { 23u };
+    for (int n = 0; n < 20000; ++n) {
+        const SparseTileVec3d p { rng.next(-7., 6.), rng.next(-7., 6.), rng.next(-7., 6.) };
+        float lo = 1e30f;
+        float hi = -1e30f;
+        for (int c = 0; c < 8; ++c) {
+            const float v = field.scalarValue(density, static_cast<int>(std::floor(p[0])) + (c & 1), static_cast<int>(std::floor(p[1])) + ((c >> 1) & 1),
+                                              static_cast<int>(std::floor(p[2])) + (c >> 2));
+            lo = std::min(lo, v);
+            hi = std::max(hi, v);
+        }
+        const float s = field.sampleScalarIndex(density, p, SparseTileInterpolation::eMonotoneCubic);
+        const float tolerance = 1e-4f * std::max(1.f, hi - lo);
+        EXPECT_GE(s, lo - tolerance) << p[0] << " " << p[1] << " " << p[2];
+        EXPECT_LE(s, hi + tolerance) << p[0] << " " << p[1] << " " << p[2];
+    }
+}
+
+TEST(SparseTileField, TilesAtTheInt32VoxelLimitsAreSampled)
+{
+    SparseTileField field(1., { 0., 0., 0. });
+    const int density = field.addScalarField("density", 2.f);
+    field.setActiveTiles({ { kSparseTileCoordMax, 0, 0 }, { kSparseTileCoordMin, 0, 0 } });
+    EXPECT_EQ(field.velocityTileCount(), 2u);
+    ASSERT_TRUE(field.setScalarValue(density, INT32_MAX, 3, 3, 7.f));
+    ASSERT_TRUE(field.setScalarValue(density, INT32_MIN, 3, 3, -5.f));
+
+    const SparseTileVec3d top { 2147483647., 3., 3. };
+    const SparseTileVec3d bottom { -2147483648., 3., 3. };
+    EXPECT_EQ(field.sampleScalarIndex(density, top), 7.f);
+    EXPECT_EQ(field.sampleScalarIndex(density, top, SparseTileInterpolation::eMonotoneCubic), 7.f);
+    EXPECT_EQ(field.sampleScalarIndex(density, bottom), -5.f);
+    EXPECT_EQ(field.sampleScalarIndex(density, bottom, SparseTileInterpolation::eMonotoneCubic), -5.f);
+    // Half the stencil lies past the last representable voxel and reads the background.
+    EXPECT_FLOAT_EQ(field.sampleScalarIndex(density, { 2147483647.5, 3., 3. }), 0.5f * (7.f + 2.f));
+    EXPECT_FLOAT_EQ(field.sampleScalarIndex(density, { -2147483648.5, 3., 3. }), 0.5f * (-5.f + 2.f));
+    EXPECT_EQ(field.sampleScalarIndex(density, { 1e12, 3., 3. }), 2.f);
+    EXPECT_EQ(field.sampleScalarIndex(density, { -1e300, 3., 3. }, SparseTileInterpolation::eMonotoneCubic), 2.f);
+    EXPECT_EQ(field.sampleScalarIndex(density, { std::nan(""), 3., 3. }), 2.f);
+}
+
+TEST(SparseTileField, UnrepresentableTilesAreRejected)
+{
+    SparseTileField field(1., { 0., 0., 0. }, 0.5);
+    const int density = field.addScalarField("density", 0.f);
+    field.setActiveTiles(tileBlock(0, 1));
+    fillRamp(field, density);
+    const std::uint64_t identity = field.topology().identity();
+
+    EXPECT_THROW(field.setActiveTiles({ { kSparseTileCoordMax + 1, 0, 0 } }), std::invalid_argument);
+    EXPECT_THROW(field.addTiles({ { 0, kSparseTileCoordMin - 1, 0 } }), std::invalid_argument);
+    // A velocity voxel half the size doubles the tile coordinates, past the limit for this tile.
+    EXPECT_THROW(field.addTiles({ { 0, 0, kSparseTileCoordMax } }), std::invalid_argument);
+    EXPECT_EQ(field.topology().identity(), identity);
+    EXPECT_EQ(field.tileCount(), 8u);
+    EXPECT_EQ(field.scalarValue(density, 3, 4, 5), static_cast<float>(ramp(3., 4., 5.)));
+
+    SparseTileTopology topology;
+    EXPECT_THROW(topology.assign({ { 0, 0, INT32_MIN } }), std::invalid_argument);
+    EXPECT_TRUE(topology.empty());
+    EXPECT_EQ(topology.identity(), 0u);
+    topology.assign({ { 0, 0, 0 } });
+    const std::uint64_t first = topology.identity();
+    topology.assign({ { 0, 0, 1 } });
+    EXPECT_NE(first, 0u);
+    EXPECT_NE(topology.identity(), first);
 }

@@ -88,7 +88,8 @@ bool sparseTileTransformAligned(const SparseTileField& field,
 // Import. Scalar and vector grids add their tiles to the field's active set: tiles that enter it
 // take the backgrounds of every field before the grid's values are written over them. Voxels the
 // grid has no leaf for keep their values. Each returns false with @p error set when the field
-// index is out of range, the grid is null or not of the field's value type, or resampling fails.
+// index is out of range, the grid is null or not of the field's value type, resampling fails, or
+// the grid reaches tiles past [kSparseTileCoordMin, kSparseTileCoordMax].
 
 bool sparseTileImportScalar(SparseTileField& field,
                             int fieldIndex,

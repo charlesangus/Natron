@@ -26,6 +26,7 @@
 #include "SparseTileField.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -40,9 +41,12 @@ namespace {
 
 constexpr std::size_t kTileVoxels = static_cast<std::size_t>(kSparseTileVoxels);
 constexpr int kTileMask = kSparseTileDim - 1;
-// Keeps floor()'d sample positions and their 4-tap stencils inside int.
-constexpr double kMaxIndex = 1073741824.;
+// A stencil reaches at most one tile either side of its cell's tile, so a cell in a tile further out
+// than this reads no representable tile. Exact in float as well, for the device sampler.
+constexpr double kStencilTileLimit = 268435456. + 32.;
 constexpr std::size_t kMinParallelTiles = 2;
+
+std::atomic<std::uint64_t> gNextTopologyIdentity { 1 };
 
 std::vector<std::int32_t>
 previousSlotsOf(const SparseTileTopology& before,
@@ -90,8 +94,9 @@ fill(std::vector<float>& data,
     }
 }
 
-// Fritsch-Carlson style limiting as in Fedkiw et al.'s smoke advection: slopes that disagree in
-// sign with the central secant are zeroed, which keeps the curve inside [f1, f2].
+// Fritsch-Carlson: slopes that disagree in sign with the central secant are zeroed, then both are
+// scaled onto the circle d1^2 + d2^2 = 9 delta^2 when outside it, which keeps the Hermite curve
+// monotone and so inside [f1, f2]. sparse_tiles.slang repeats it operation for operation.
 double
 monotoneCubic(double f0,
               double f1,
@@ -107,6 +112,13 @@ monotoneCubic(double f0,
     }
     if (d2 * delta <= 0.) {
         d2 = 0.;
+    }
+    const double norm2 = d1 * d1 + d2 * d2;
+    const double limit2 = 9. * delta * delta;
+    if (norm2 > limit2) {
+        const double scale = 3. * std::fabs(delta) / std::sqrt(norm2);
+        d1 *= scale;
+        d2 *= scale;
     }
     const double a3 = d1 + d2 - 2. * delta;
     const double a2 = 3. * delta - 2. * d1 - d2;
@@ -136,6 +148,12 @@ validScale(double v)
 void
 SparseTileTopology::assign(std::vector<SparseTileCoord> coords)
 {
+    for (const SparseTileCoord& c : coords) {
+        if (!sparseTileCoordRepresentable(c.x) || !sparseTileCoordRepresentable(c.y) || !sparseTileCoordRepresentable(c.z)) {
+            throw std::invalid_argument("SparseTileTopology: tile (" + std::to_string(c.x) + ", " + std::to_string(c.y) + ", " + std::to_string(c.z)
+                                        + ") lies outside the tile coordinates whose voxel indices fit 32 bits");
+        }
+    }
     std::sort(coords.begin(), coords.end());
     coords.erase(std::unique(coords.begin(), coords.end()), coords.end());
     _coords = std::move(coords);
@@ -157,6 +175,7 @@ SparseTileTopology::assign(std::vector<SparseTileCoord> coords)
                 }
             }
         } }, 256);
+    _identity = gNextTopologyIdentity.fetch_add(1, std::memory_order_relaxed);
 }
 
 void
@@ -165,6 +184,7 @@ SparseTileTopology::clear()
     _coords.clear();
     _slots.clear();
     _neighbours.clear();
+    _identity = 0;
 }
 
 std::int32_t
@@ -281,9 +301,12 @@ SparseTileField::setVelocityBackground(const SparseTileVec3f& background)
 void
 SparseTileField::setActiveTiles(std::vector<SparseTileCoord> coords)
 {
+    SparseTileTopology next;
+    next.assign(std::move(coords));
+    std::vector<SparseTileCoord> velocityCoords = velocityCoordsOf(next);
+
     SparseTileTopology before = std::move(_topology);
-    _topology = SparseTileTopology();
-    _topology.assign(std::move(coords));
+    _topology = std::move(next);
     _previousSlots = previousSlotsOf(before, _topology);
 
     for (ScalarField& f : _scalars) {
@@ -292,7 +315,7 @@ SparseTileField::setActiveTiles(std::vector<SparseTileCoord> coords)
     for (VectorField& f : _vectors) {
         remapSlots(f.data, _previousSlots, 3, f.background.data());
     }
-    rebuildVelocityTopology();
+    assignVelocityTopology(std::move(velocityCoords));
 }
 
 void
@@ -323,8 +346,8 @@ SparseTileField::clearTiles()
     setActiveTiles({});
 }
 
-void
-SparseTileField::rebuildVelocityTopology()
+std::vector<SparseTileCoord>
+SparseTileField::velocityCoordsOf(const SparseTileTopology& scalar) const
 {
     // In velocity tile units, scalar tile t spans [t / s, (t + 1) / s). The tolerance keeps
     // tiles that only touch a face out of the set when the ratio rounds.
@@ -333,13 +356,19 @@ SparseTileField::rebuildVelocityTopology()
         const double a = t / s;
         const double b = (t + 1.) / s;
         const double tol = 1e-9 * std::max(1., std::max(std::fabs(a), std::fabs(b)));
-        lo = static_cast<std::int32_t>(std::floor(a + tol));
-        hi = std::max(lo, static_cast<std::int32_t>(std::ceil(b - tol)) - 1);
+        const double l = std::floor(a + tol);
+        const double h = std::max(l, std::ceil(b - tol) - 1.);
+        if (!(l >= kSparseTileCoordMin && h <= kSparseTileCoordMax)) {
+            throw std::invalid_argument("SparseTileField: scalar tile " + std::to_string(t)
+                                        + " needs velocity tiles outside the tile coordinates whose voxel indices fit 32 bits");
+        }
+        lo = static_cast<std::int32_t>(l);
+        hi = static_cast<std::int32_t>(h);
     };
 
     std::vector<SparseTileCoord> coords;
-    coords.reserve(_topology.tileCount());
-    for (const SparseTileCoord& c : _topology.coords()) {
+    coords.reserve(scalar.tileCount());
+    for (const SparseTileCoord& c : scalar.coords()) {
         std::int32_t x0, x1, y0, y1, z0, z1;
         range(c.x, x0, x1);
         range(c.y, y0, y1);
@@ -353,9 +382,16 @@ SparseTileField::rebuildVelocityTopology()
         }
     }
 
+    return coords;
+}
+
+void
+SparseTileField::assignVelocityTopology(std::vector<SparseTileCoord> coords)
+{
+    SparseTileTopology next;
+    next.assign(std::move(coords));
     SparseTileTopology before = std::move(_velocityTopology);
-    _velocityTopology = SparseTileTopology();
-    _velocityTopology.assign(std::move(coords));
+    _velocityTopology = std::move(next);
     _velocityPreviousSlots = previousSlotsOf(before, _velocityTopology);
     for (int a = 0; a < 3; ++a) {
         remapSlots(_velocity[static_cast<std::size_t>(a)], _velocityPreviousSlots, 1, &_velocityBackground[static_cast<std::size_t>(a)]);
@@ -536,32 +572,37 @@ SparseTileField::sampleLattice(const SparseTileTopology& topology,
                                const SparseTileVec3d& index,
                                SparseTileInterpolation interp) const
 {
-    for (int a = 0; a < 3; ++a) {
-        if (!(std::fabs(index[a]) < kMaxIndex)) {
-            return background;
-        }
-    }
     if (topology.empty()) {
         return background;
     }
 
+    // Each axis works on the tile of the stencil's first tap and that tap's offset in it, so no
+    // voxel index is formed and positions near the int32 voxel limits need no special case.
     const bool cubic = interp == SparseTileInterpolation::eMonotoneCubic;
     const int taps = cubic ? 4 : 2;
-    int cell[3];
-    int base[3];
+    std::int32_t baseTileAxis[3];
+    int local[3];
     double t[3];
     for (int a = 0; a < 3; ++a) {
         const double fl = std::floor(index[a]);
-        cell[a] = static_cast<int>(fl);
-        base[a] = cell[a] - (cubic ? 1 : 0);
+        const double tile = std::floor(fl / kSparseTileDim);
+        if (!(std::fabs(tile) <= kStencilTileLimit)) {
+            return background;
+        }
+        baseTileAxis[a] = static_cast<std::int32_t>(tile);
+        local[a] = static_cast<int>(fl - tile * kSparseTileDim) - (cubic ? 1 : 0);
+        if (local[a] < 0) {
+            local[a] += kSparseTileDim;
+            --baseTileAxis[a];
+        }
         t[a] = index[a] - fl;
     }
 
     // A stencil spans at most four voxels, so it touches at most two tiles per axis.
-    const SparseTileCoord baseTile = sparseTileOfVoxel(base[0], base[1], base[2]);
+    const SparseTileCoord baseTile { baseTileAxis[0], baseTileAxis[1], baseTileAxis[2] };
     bool spill[3];
     for (int a = 0; a < 3; ++a) {
-        spill[a] = (base[a] & kTileMask) + taps > kSparseTileDim;
+        spill[a] = local[a] + taps > kSparseTileDim;
     }
     std::int32_t cornerSlots[2][2][2];
     const std::int32_t baseSlot = topology.slotOf(baseTile);
@@ -581,14 +622,14 @@ SparseTileField::sampleLattice(const SparseTileTopology& topology,
 
     double v[4][4][4];
     for (int x = 0; x < taps; ++x) {
-        const int i = base[0] + x;
-        const int di = (i >> kSparseTileLog2) - baseTile.x;
+        const int i = local[0] + x;
+        const int di = i >> kSparseTileLog2;
         for (int y = 0; y < taps; ++y) {
-            const int j = base[1] + y;
-            const int dj = (j >> kSparseTileLog2) - baseTile.y;
+            const int j = local[1] + y;
+            const int dj = j >> kSparseTileLog2;
             for (int z = 0; z < taps; ++z) {
-                const int k = base[2] + z;
-                const int dk = (k >> kSparseTileLog2) - baseTile.z;
+                const int k = local[2] + z;
+                const int dk = k >> kSparseTileLog2;
                 const std::int32_t slot = cornerSlots[di][dj][dk];
                 if (slot < 0) {
                     v[x][y][z] = background;

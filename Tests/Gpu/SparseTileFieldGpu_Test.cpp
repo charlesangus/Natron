@@ -440,6 +440,61 @@ TEST(SparseTileFieldGpu, EmptyFieldSamplesBackground)
     }
 }
 
+// The monotone cubic limiter on step data, where unlimited slopes overshoot: the device matches the
+// CPU, and both stay within the eight voxels around each point.
+TEST(SparseTileFieldGpu, MonotoneCubicMatchesCpuOnStepData)
+{
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    std::mt19937 rng(541);
+    SparseTileField field(kVoxelSize, kOrigin, kVelocityScale);
+    makeField(field, rng);
+    std::bernoulli_distribution high(0.3);
+    float* density = field.scalarData(0);
+    for (std::size_t i = 0; i < field.tileCount() * kSparseTileVoxels; ++i) {
+        density[i] = high(rng) ? 4.f : 0.5f;
+    }
+
+    SparseTileFieldGpu gpuField;
+    const gpu::GpuStatus uploaded = gpuField.upload(runtime->runtime(), field);
+    ASSERT_TRUE(bool(uploaded)) << uploaded.message;
+
+    std::uniform_int_distribution<int> grid(-20 * 1024, 36 * 1024);
+    std::vector<float> points;
+    for (std::size_t i = 0; i < 4000 * 3; ++i) {
+        points.push_back(static_cast<float>(grid(rng)) / 1024.f);
+    }
+    const std::size_t count = points.size() / 3;
+
+    SparseTileSampleParams p = baseParams(gpuField, kModeIndex, true, count);
+    p.backgroundX = field.scalarBackground(0);
+    std::vector<float> gpu;
+    ASSERT_TRUE(deviceSample(*runtime, p, gpuField.coords(), gpuField.neighbours(), gpuField.scalarData(0), gpuField.scalarData(0),
+                             gpuField.scalarData(0), points, gpu));
+    std::vector<float> cpu(points.size(), 0.f);
+    std::size_t outside = 0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const SparseTileVec3d at { points[i * 3], points[i * 3 + 1], points[i * 3 + 2] };
+        cpu[i * 3] = field.sampleScalarIndex(0, at, SparseTileInterpolation::eMonotoneCubic);
+        float lo = 1e30f;
+        float hi = -1e30f;
+        for (int c = 0; c < 8; ++c) {
+            const float v = field.scalarValue(0, static_cast<int>(std::floor(at[0])) + (c & 1), static_cast<int>(std::floor(at[1])) + ((c >> 1) & 1),
+                                              static_cast<int>(std::floor(at[2])) + (c >> 2));
+            lo = std::min(lo, v);
+            hi = std::max(hi, v);
+        }
+        const float tolerance = 1e-4f * std::max(1.f, hi - lo);
+        if (!(gpu[i * 3] >= lo - tolerance && gpu[i * 3] <= hi + tolerance && cpu[i * 3] >= lo - tolerance && cpu[i * 3] <= hi + tolerance)) {
+            ++outside;
+        }
+    }
+    EXPECT_EQ(outside, 0u);
+    expectClose(cpu, gpu, 1, "scalar, index space, monotone cubic, step data");
+}
+
 // download() returns exactly what upload() sent, for every field and velocity component.
 TEST(SparseTileFieldGpu, DownloadRoundTrips)
 {
@@ -476,6 +531,15 @@ TEST(SparseTileFieldGpu, DownloadRoundTrips)
     for (int a = 0; a < 3; ++a) {
         EXPECT_TRUE(std::equal(velocity[a].begin(), velocity[a].end(), field.velocityData(a))) << "velocity axis " << a;
     }
+    // The same number of tiles elsewhere is a different topology.
+    std::vector<SparseTileCoord> moved = field.topology().coords();
+    for (SparseTileCoord& c : moved) {
+        c.x += 100;
+    }
+    field.setActiveTiles(moved);
+    ASSERT_EQ(field.tileCount(), gpuField.tileCount());
+    ASSERT_EQ(field.velocityTileCount(), gpuField.velocityTileCount());
+    EXPECT_FALSE(bool(gpuField.download(runtime->runtime(), field)));
 }
 
 // Compaction against the CPU, exactly, for sizes around one block of 512, several blocks, and three

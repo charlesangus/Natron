@@ -67,6 +67,9 @@ inline constexpr int kSparseTileLog2 = 3;
 inline constexpr int kSparseTileDim = 1 << kSparseTileLog2;
 inline constexpr int kSparseTileVoxels = kSparseTileDim * kSparseTileDim * kSparseTileDim;
 inline constexpr int kSparseTileNeighbourCount = 27;
+// Tile coordinates span [-2^28, 2^28 - 1], so every voxel index fits the int32 of the voxel API and openvdb::Coord.
+inline constexpr std::int32_t kSparseTileCoordMin = INT32_MIN >> kSparseTileLog2;
+inline constexpr std::int32_t kSparseTileCoordMax = INT32_MAX >> kSparseTileLog2;
 
 struct SparseTileCoord {
     std::int32_t x = 0;
@@ -103,6 +106,12 @@ struct SparseTileCoordHash {
     }
 };
 
+inline bool
+sparseTileCoordRepresentable(std::int64_t t)
+{
+    return t >= kSparseTileCoordMin && t <= kSparseTileCoordMax;
+}
+
 inline SparseTileCoord
 sparseTileOfVoxel(int i,
                   int j,
@@ -134,10 +143,19 @@ sparseTileNeighbourIndex(int dx,
  **/
 class SparseTileTopology {
 public:
-    /** @brief Replaces the active set; duplicates are ignored. */
+    /**
+     * @brief Replaces the active set; duplicates are ignored. Throws std::invalid_argument, leaving
+     * the set unchanged, when a coordinate lies outside [kSparseTileCoordMin, kSparseTileCoordMax].
+     **/
     void assign(std::vector<SparseTileCoord> coords);
 
     void clear();
+
+    /**
+     * @brief Unique within the process to each assign(); 0 for a topology never assigned or
+     * cleared since. Equal identities mean the same tiles in the same slots.
+     **/
+    std::uint64_t identity() const { return _identity; }
 
     std::size_t tileCount() const { return _coords.size(); }
 
@@ -165,6 +183,7 @@ private:
     std::vector<SparseTileCoord> _coords;
     std::unordered_map<SparseTileCoord, std::int32_t, SparseTileCoordHash> _slots;
     std::vector<std::int32_t> _neighbours;
+    std::uint64_t _identity = 0;
 };
 
 enum class SparseTileInterpolation {
@@ -241,6 +260,10 @@ public:
 
     std::size_t velocityTileCount() const { return _velocityTopology.tileCount(); }
 
+    /**
+     * @brief Throws std::invalid_argument, changing nothing, when a scalar tile or a velocity tile
+     * it implies lies outside [kSparseTileCoordMin, kSparseTileCoordMax].
+     **/
     void setActiveTiles(std::vector<SparseTileCoord> coords);
 
     void addTiles(const std::vector<SparseTileCoord>& coords);
@@ -331,7 +354,8 @@ public:
                                         int j,
                                         int k) const;
 
-    // Sampling. Positions outside the active tiles, and stencil taps there, read the background.
+    // Sampling. Positions outside the active tiles, and stencil taps there, read the background;
+    // that includes every position past the representable tiles and non-finite positions.
 
     float sampleScalar(int field,
                        const SparseTileVec3d& world,
@@ -378,7 +402,9 @@ private:
                         const SparseTileVec3d& index,
                         SparseTileInterpolation interp) const;
 
-    void rebuildVelocityTopology();
+    std::vector<SparseTileCoord> velocityCoordsOf(const SparseTileTopology& scalar) const;
+
+    void assignVelocityTopology(std::vector<SparseTileCoord> coords);
 
     double _voxelSize;
     SparseTileVec3d _origin;

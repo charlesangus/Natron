@@ -34,6 +34,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -76,12 +77,28 @@ latticeTransform(const Lattice& lattice)
     return xform;
 }
 
+// 64-bit so that a grid coordinate minus the shift cannot overflow; the difference is then checked
+// against the representable voxel indices.
+typedef std::array<std::int64_t, 3> VoxelShift;
+
+constexpr std::int64_t kMinVoxel = static_cast<std::int64_t>(kSparseTileCoordMin) * kSparseTileDim;
+constexpr std::int64_t kMaxVoxel = static_cast<std::int64_t>(kSparseTileCoordMax) * kSparseTileDim + kSparseTileDim - 1;
+// Past 2^62 a shift is not exact in double anyway, and every int32 grid coordinate minus it still
+// fits int64.
+constexpr double kMaxShift = 4611686018427387904.;
+
+bool
+voxelRepresentable(std::int64_t v)
+{
+    return v >= kMinVoxel && v <= kMaxVoxel;
+}
+
 // The grid index of the lattice's voxel (0, 0, 0), when the transform is the lattice up to a
 // whole-voxel shift.
 bool
 latticeOffset(const openvdb::math::Transform& xform,
               const Lattice& lattice,
-              std::array<int, 3>* offset)
+              VoxelShift* offset)
 {
     if (!xform.isLinear()) {
         return false;
@@ -101,13 +118,13 @@ latticeOffset(const openvdb::math::Transform& xform,
         }
     }
     const openvdb::Vec3d index = xform.worldToIndex(openvdb::Vec3d(lattice.centre[0], lattice.centre[1], lattice.centre[2]));
-    std::array<int, 3> shift;
+    VoxelShift shift;
     for (int a = 0; a < 3; ++a) {
         const double r = std::round(index[a]);
-        if (!(std::abs(index[a] - r) <= 1e-4)) {
+        if (!(std::abs(index[a] - r) <= 1e-4) || !(std::abs(r) <= kMaxShift)) {
             return false;
         }
-        shift[static_cast<std::size_t>(a)] = static_cast<int>(r);
+        shift[static_cast<std::size_t>(a)] = static_cast<std::int64_t>(r);
     }
     if (offset) {
         *offset = shift;
@@ -148,7 +165,7 @@ bool
 prepareSource(const GeoVDBGridBaseConstPtr& base,
               const Lattice& lattice,
               typename GridT::ConstPtr* source,
-              std::array<int, 3>* shift,
+              VoxelShift* shift,
               std::string* error)
 {
     if (!base) {
@@ -183,15 +200,23 @@ prepareSource(const GeoVDBGridBaseConstPtr& base,
     return true;
 }
 
+// Fails when a leaf lands, after the shift, on voxels no tile can hold.
 template <typename GridT>
-std::vector<SparseTileCoord>
+bool
 tilesOfLeaves(const GridT& grid,
-              const std::array<int, 3>& shift)
+              const VoxelShift& shift,
+              std::vector<SparseTileCoord>& tiles,
+              std::string* error)
 {
-    std::vector<SparseTileCoord> tiles;
     for (auto it = grid.tree().cbeginLeaf(); it; ++it) {
         const openvdb::Coord origin = it->origin();
-        const int lo[3] = { origin.x() - shift[0], origin.y() - shift[1], origin.z() - shift[2] };
+        const std::int64_t lo64[3] = { origin.x() - shift[0], origin.y() - shift[1], origin.z() - shift[2] };
+        for (int a = 0; a < 3; ++a) {
+            if (!voxelRepresentable(lo64[a]) || !voxelRepresentable(lo64[a] + kSparseTileDim - 1)) {
+                return fail(error, "A leaf of the grid lands at voxel index " + std::to_string(lo64[a]) + ", outside the tiles whose voxel indices fit 32 bits.");
+            }
+        }
+        const int lo[3] = { static_cast<int>(lo64[0]), static_cast<int>(lo64[1]), static_cast<int>(lo64[2]) };
         for (int tx = lo[0] >> kSparseTileLog2; tx <= (lo[0] + kSparseTileDim - 1) >> kSparseTileLog2; ++tx) {
             for (int ty = lo[1] >> kSparseTileLog2; ty <= (lo[1] + kSparseTileDim - 1) >> kSparseTileLog2; ++ty) {
                 for (int tz = lo[2] >> kSparseTileLog2; tz <= (lo[2] + kSparseTileDim - 1) >> kSparseTileLog2; ++tz) {
@@ -203,16 +228,16 @@ tilesOfLeaves(const GridT& grid,
     std::sort(tiles.begin(), tiles.end());
     tiles.erase(std::unique(tiles.begin(), tiles.end()), tiles.end());
 
-    return tiles;
+    return true;
 }
 
 // Copies every leaf of @p grid into @p dst, which holds @p components floats per voxel. A leaf
 // on a tile boundary is one memcpy; a shifted leaf is scattered voxel by voxel over up to eight
-// tiles.
+// tiles. tilesOfLeaves() has checked that every leaf lands on representable voxels.
 template <typename GridT>
 void
 copyLeaves(const GridT& grid,
-           const std::array<int, 3>& shift,
+           const VoxelShift& shift,
            const SparseTileTopology& topology,
            int components,
            float* dst)
@@ -220,7 +245,7 @@ copyLeaves(const GridT& grid,
     const std::size_t voxelBytes = static_cast<std::size_t>(components) * sizeof(float);
     for (auto it = grid.tree().cbeginLeaf(); it; ++it) {
         const openvdb::Coord origin = it->origin();
-        const int lo[3] = { origin.x() - shift[0], origin.y() - shift[1], origin.z() - shift[2] };
+        const int lo[3] = { static_cast<int>(origin.x() - shift[0]), static_cast<int>(origin.y() - shift[1]), static_cast<int>(origin.z() - shift[2]) };
         const char* src = reinterpret_cast<const char*>(it->buffer().data());
         if (((lo[0] | lo[1] | lo[2]) & (kSparseTileDim - 1)) == 0) {
             const std::int32_t slot = topology.slotOf(sparseTileOfVoxel(lo[0], lo[1], lo[2]));
@@ -258,11 +283,19 @@ importLattice(SparseTileField& field,
               std::string* error)
 {
     typename GridT::ConstPtr source;
-    std::array<int, 3> shift;
+    VoxelShift shift;
     if (!prepareSource<GridT>(base, scalarLattice(field), &source, &shift, error)) {
         return false;
     }
-    field.addTiles(tilesOfLeaves(*source, shift));
+    std::vector<SparseTileCoord> tiles;
+    if (!tilesOfLeaves(*source, shift, tiles, error)) {
+        return false;
+    }
+    try {
+        field.addTiles(tiles);
+    } catch (const std::invalid_argument& e) {
+        return fail(error, e.what());
+    }
     copyLeaves(*source, shift, field.topology(), components, dataOf(field, fieldIndex));
 
     return true;
@@ -383,7 +416,7 @@ sparseTileImportVelocity(SparseTileField& field,
         return fail(error, "The velocity grid is not a Vec3f grid.");
     }
     const SparseTileTopology& topology = field.velocityTopology();
-    std::array<int, 3> shift;
+    VoxelShift shift;
     if (latticeOffset(typed->transform(), velocityLattice(field), &shift)) {
         openvdb::Vec3fGrid::ConstPtr source = typed;
         if (typed->tree().activeTileCount() > 0) {
@@ -398,9 +431,15 @@ sparseTileImportVelocity(SparseTileField& field,
             for (int x = 0; x < kSparseTileDim; ++x) {
                 for (int y = 0; y < kSparseTileDim; ++y) {
                     for (int z = 0; z < kSparseTileDim; ++z) {
-                        const int i = origin.x() - shift[0] + x;
-                        const int j = origin.y() - shift[1] + y;
-                        const int k = origin.z() - shift[2] + z;
+                        const std::int64_t i64 = origin.x() - shift[0] + x;
+                        const std::int64_t j64 = origin.y() - shift[1] + y;
+                        const std::int64_t k64 = origin.z() - shift[2] + z;
+                        if (!voxelRepresentable(i64) || !voxelRepresentable(j64) || !voxelRepresentable(k64)) {
+                            continue;
+                        }
+                        const int i = static_cast<int>(i64);
+                        const int j = static_cast<int>(j64);
+                        const int k = static_cast<int>(k64);
                         const std::int32_t slot = topology.slotOf(sparseTileOfVoxel(i, j, k));
                         if (slot < 0) {
                             continue;

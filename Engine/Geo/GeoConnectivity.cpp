@@ -34,56 +34,12 @@ NATRON_NAMESPACE_ENTER
 
 namespace {
 
-class UnionFind {
-public:
-    explicit UnionFind(std::size_t size)
-        : _parent(size)
-        , _rank(size, 0)
-    {
-        for (std::size_t i = 0; i < size; ++i) {
-            _parent[i] = std::int32_t(i);
-        }
-    }
-
-    std::int32_t find(std::int32_t x)
-    {
-        while (_parent[std::size_t(x)] != x) {
-            // Path halving keeps the trees flat without recursion.
-            _parent[std::size_t(x)] = _parent[std::size_t(_parent[std::size_t(x)])];
-            x = _parent[std::size_t(x)];
-        }
-
-        return x;
-    }
-
-    void unite(std::int32_t a,
-               std::int32_t b)
-    {
-        a = find(a);
-        b = find(b);
-        if (a == b) {
-            return;
-        }
-        if (_rank[std::size_t(a)] < _rank[std::size_t(b)]) {
-            std::swap(a, b);
-        }
-        _parent[std::size_t(b)] = a;
-        if (_rank[std::size_t(a)] == _rank[std::size_t(b)]) {
-            ++_rank[std::size_t(a)];
-        }
-    }
-
-private:
-    std::vector<std::int32_t> _parent;
-    std::vector<unsigned char> _rank;
-};
-
 // Points joined through the primitives that use them.
-UnionFind
+GeoDisjointSets<>
 connectPoints(const GeoDetail& detail,
               const std::vector<std::size_t>& primitives)
 {
-    UnionFind sets(detail.elementOffsetSize(eGeoAttribClassPoint));
+    GeoDisjointSets<> sets(detail.elementOffsetSize(eGeoAttribClassPoint));
 
     for (std::size_t prim : primitives) {
         const GeoVertexRange range = detail.primitiveVertices(GeoOffset(prim));
@@ -106,7 +62,7 @@ geoPointConnectivity(const GeoDetail& detail)
 {
     GeoConnectivity out;
     const std::vector<std::size_t> primitives = geoLiveOffsets(detail.primitiveMap());
-    UnionFind sets = connectPoints(detail, primitives);
+    GeoDisjointSets<> sets = connectPoints(detail, primitives);
     const std::vector<std::size_t> points = geoLiveOffsets(detail.pointMap());
     std::vector<std::int32_t> rootLabel(detail.elementOffsetSize(eGeoAttribClassPoint), -1);
 
@@ -127,7 +83,7 @@ geoPrimitiveConnectivity(const GeoDetail& detail)
 {
     GeoConnectivity out;
     const std::vector<std::size_t> primitives = geoLiveOffsets(detail.primitiveMap());
-    UnionFind sets = connectPoints(detail, primitives);
+    GeoDisjointSets<> sets = connectPoints(detail, primitives);
     std::vector<std::int32_t> rootLabel(detail.elementOffsetSize(eGeoAttribClassPoint), -1);
 
     out.labels.assign(detail.elementOffsetSize(eGeoAttribClassPrimitive), -1);

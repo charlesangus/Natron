@@ -47,14 +47,15 @@ NATRON_NAMESPACE_ENTER
  * number of detail records) and then one record per distinct detail, embedded packed details
  * first and the root last. A record stores P's precision, the element counts, the indices of
  * the records its sharedDetails() entries refer to, the topology (primitive types, vertex
- * counts, vertex points), every attribute of every class in creation order, the point, vertex
- * and primitive groups and the edge groups.
+ * counts, vertex points), every attribute of every class in creation order, the shared VDB
+ * grids (each its save-float-as-half flag and an OpenVDB stream blob always written at full
+ * precision), the point, vertex and primitive groups and the edge groups.
  *
  * Every column is stored per page of kGeoPageSize elements, each page on its own: a constant
  * or uniform page as one element, any other page zstd-compressed (or raw when that is not
  * smaller). Constant and raw pages carry an XXH64 of their bytes, zstd pages a frame checksum,
  * so a damaged page fails to read naming its section. Array attributes store per-element lengths and their tuple pool; string attributes
- * store their string table and int32 indices.
+ * store their string table and int32 indices, dict attributes their dict table as JSON texts and int32 indices.
  *
  * Writing first normalises the detail: tombstones are defragmented away, array pools are
  * compacted and embedded details are normalised in turn. Reading a file back yields a detail
@@ -65,7 +66,7 @@ NATRON_NAMESPACE_ENTER
  * Integers are little-endian; the format is only read on the platform family that wrote it.
  **/
 
-inline constexpr std::uint32_t kGeoFileFormatVersion = 2;
+inline constexpr std::uint32_t kGeoFileFormatVersion = 3;
 inline constexpr const char* kGeoFileExtension = "ngeo";
 
 /** @brief Raised for an unreadable, truncated or corrupt file, one of another format version, and failed writes. */

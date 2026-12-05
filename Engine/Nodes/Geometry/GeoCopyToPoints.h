@@ -29,7 +29,9 @@
 #include "Global/Macros.h"
 
 #include <array>
+#include <list>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoPacked.h"
@@ -39,20 +41,41 @@
 #define PLUGINID_NATRON_GEOCOPYTOPOINTS "GeoCopyToPoints"
 
 #define kGeoCopyToPointsParamSourceGroup "sourceGroup"
+#define kGeoCopyToPointsParamSourceGroupType "sourceGroupType"
 #define kGeoCopyToPointsParamTargetGroup "targetGroup"
+#define kGeoCopyToPointsParamUsePieceAttribute "usePieceAttribute"
+#define kGeoCopyToPointsParamPieceAttribute "pieceAttribute"
 #define kGeoCopyToPointsParamPackAndInstance "packAndInstance"
 #define kGeoCopyToPointsParamPivot "pivot"
+#define kGeoCopyToPointsParamDisplayAs "displayAs"
 #define kGeoCopyToPointsParamUseTargetOrientations "useTargetOrientations"
 #define kGeoCopyToPointsParamUseImplicitNormal "useImplicitNormal"
+#define kGeoCopyToPointsParamResetAttributes "resetAttributes"
 #define kGeoCopyToPointsParamTargetAttributes "targetAttributes"
-#define kGeoCopyToPointsParamApplyTo "applyTo"
 
 NATRON_NAMESPACE_ENTER
+
+enum GeoCopySourceGroupTypeEnum {
+    eGeoCopySourceGroupTypeGuess = 0,
+    eGeoCopySourceGroupTypePoints,
+    eGeoCopySourceGroupTypePrimitives,
+};
 
 enum GeoCopyPivotEnum {
     eGeoCopyPivotOrigin = 0,
     eGeoCopyPivotCentroid,
 };
+
+enum GeoCopyDisplayAsEnum {
+    eGeoCopyDisplayAsFull = 0,
+    eGeoCopyDisplayAsPoints,
+    eGeoCopyDisplayAsBox,
+    eGeoCopyDisplayAsCentroid,
+    eGeoCopyDisplayAsHidden,
+};
+
+/** @brief The kGeoViewportLodAttr value of a Display As choice. */
+const char* geoCopyDisplayAsName(GeoCopyDisplayAsEnum displayAs);
 
 enum GeoCopyApplyToEnum {
     eGeoCopyApplyToPoints = 0,
@@ -60,26 +83,52 @@ enum GeoCopyApplyToEnum {
     eGeoCopyApplyToPrimitives,
 };
 
+enum GeoCopyApplyMethodEnum {
+    eGeoCopyApplyMethodCopy = 0,
+    eGeoCopyApplyMethodMultiply,
+    eGeoCopyApplyMethodAdd,
+    eGeoCopyApplyMethodSubtract,
+    eGeoCopyApplyMethodNothing,
+};
+
 inline constexpr const char* kGeoCopyDefaultTargetAttributes = "* ^v ^Alpha ^N ^up ^pscale ^scale ^orient ^rot ^pivot ^trans ^transform";
+
+/** @brief One row of the target attribute rules. */
+struct GeoCopyAttributeRule {
+    bool enabled = true;
+    std::string attributes = kGeoCopyDefaultTargetAttributes;
+    GeoCopyApplyToEnum applyTo = eGeoCopyApplyToPoints;
+    GeoCopyApplyMethodEnum method = eGeoCopyApplyMethodCopy;
+};
+
+/** @brief The rows Reset Attributes restores: one rule copying kGeoCopyDefaultTargetAttributes onto points. */
+std::vector<GeoCopyAttributeRule> geoCopyDefaultAttributeRules();
+
+/** @brief The rules as KnobAttributeRules table rows, and back; unknown cells keep the defaults. */
+std::list<std::vector<std::string>> geoCopyAttributeRulesToTable(const std::vector<GeoCopyAttributeRule>& rules);
+std::vector<GeoCopyAttributeRule> geoCopyAttributeRulesFromTable(const std::list<std::vector<std::string>>& table);
 
 struct GeoCopyToPointsParams {
     std::string sourceGroup;
+    GeoCopySourceGroupTypeEnum sourceGroupType = eGeoCopySourceGroupTypeGuess;
     std::string targetGroup;
+    bool usePieceAttribute = false;
+    std::string pieceAttribute = "variant";
     bool packAndInstance = false;
     GeoCopyPivotEnum pivot = eGeoCopyPivotCentroid;
+    GeoCopyDisplayAsEnum displayAs = eGeoCopyDisplayAsFull;
     bool useTargetOrientations = true;
     bool useImplicitNormal = true;
-    std::string targetAttributes = kGeoCopyDefaultTargetAttributes;
-    GeoCopyApplyToEnum applyTo = eGeoCopyApplyToPoints;
+    std::vector<GeoCopyAttributeRule> targetAttributes = geoCopyDefaultAttributeRules();
 };
 
 /**
  * @brief The matrix placing a copy on @p point of @p target, applied to column vectors:
- * translate by P + trans, align (transform, else orient, else +Z to N or v with +Y towards up),
- * rotate by rot, scale by scale * pscale, then translate by -pivot. transform, a 3x3 or 4x4
- * matrix acting on row vectors, replaces the alignment, rot and scale. Without
- * @p useOrientations only P and trans apply. @p implicitNormal stands in for N when given and
- * the point has no N, orient or transform.
+ * translate by -pivot, scale by scale * pscale, align (orient, else +Z to N or v with +Y towards
+ * up), rotate by rot in the aligned frame's parent, then translate by P + trans. transform, a
+ * 3x3 or 4x4 matrix acting on row vectors, replaces the scale, alignment and rot; its own
+ * translation is not used. Without @p useOrientations only P applies. @p implicitNormal stands
+ * in for N when given, non-zero and the point has no N, orient or transform.
  **/
 GeoMatrix4 geoCopyPointTransform(const GeoDetail& target,
                                  GeoOffset point,
@@ -87,12 +136,14 @@ GeoMatrix4 geoCopyPointTransform(const GeoDetail& target,
                                  const std::array<double, 3>* implicitNormal);
 
 /**
- * @brief Appends to @p output one copy of @p source's primitives in the source group, and the
- * points they use, per target point in the target group. Expanded copies carry the source's
- * attributes and groups, with positions, vectors and normals transformed. Packed, each copy is
- * one packed geometry primitive and all of them embed the same detail. The target attributes
- * the pattern selects are then copied onto every element of the apply-to class of each copy.
- * Fails, with *errorMessage set, for a group name that names no group.
+ * @brief Appends to @p output one copy of the part of @p source in the source group per target
+ * point in the target group; with the piece attribute, only the source elements whose value
+ * matches the target point's. Expanded copies carry the source's attributes and groups, with
+ * positions, vectors and normals transformed, and a point v from the target's v and w. Packed,
+ * each copy is one packed geometry primitive carrying v, w and viewportlod, and the copies of
+ * one piece embed the same detail. The target attributes and groups the rules select are then
+ * applied to the elements of each copy, material paths always to its primitives. Fails, with
+ * *errorMessage set, for a malformed group pattern or an unusable piece attribute.
  **/
 bool copyGeometryToPoints(const GeoDetailConstPtr& source,
                           const GeoDetail& target,
@@ -116,9 +167,10 @@ public:
         .label = "GeoCopyToPoints",
         .description = "Copy the Source geometry onto every point of the Target. Each copy is moved to its point "
                        "and, from the point's attributes, oriented (transform, orient, or N with up), rotated "
-                       "(rot), scaled (pscale, scale), offset (trans) and pivoted (pivot). The copies are either "
-                       "real geometry, or packed primitives that all share the Source, which costs almost "
-                       "nothing per copy. Chosen attributes of each target point are copied onto its copy.",
+                       "(rot), scaled (pscale, scale), offset (trans) and pivoted (pivot). A piece attribute "
+                       "picks which part of the Source each point gets. The copies are either real geometry, "
+                       "or packed primitives that share the Source, which costs almost nothing per copy. Rules "
+                       "choose which attributes of each target point land on its copy, and how.",
         .grouping = PLUGIN_GROUP_GEOMETRY,
         .majorVersion = 1,
         .minorVersion = 0,
@@ -126,7 +178,8 @@ public:
         .outputKind = eDataKindGeometry,
         .inputs = kInputs,
         .geoGroupKnob = kGeoCopyToPointsParamSourceGroup,
-        .geoGroupClasses = eGeoGroupClassPrimitives,
+        .geoGroupClasses = eGeoGroupClassPoints | eGeoGroupClassPrimitives,
+        .geoGroupTypeKnob = kGeoCopyToPointsParamSourceGroupType,
     };
 
     static EffectInstance* BuildEffect(NodePtr node)
@@ -156,13 +209,17 @@ private:
     void updateEnabled();
 
     KnobStringWPtr _sourceGroup;
+    KnobChoiceWPtr _sourceGroupType;
     KnobStringWPtr _targetGroup;
+    KnobBoolWPtr _usePieceAttribute;
+    KnobStringWPtr _pieceAttribute;
     KnobBoolWPtr _packAndInstance;
     KnobChoiceWPtr _pivot;
+    KnobChoiceWPtr _displayAs;
     KnobBoolWPtr _useTargetOrientations;
     KnobBoolWPtr _useImplicitNormal;
-    KnobStringWPtr _targetAttributes;
-    KnobChoiceWPtr _applyTo;
+    KnobButtonWPtr _resetAttributes;
+    KnobAttributeRulesWPtr _targetAttributes;
 };
 
 NATRON_NAMESPACE_EXIT

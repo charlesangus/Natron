@@ -898,7 +898,7 @@ Node::destroyNode(bool blockingDestroy, bool autoReconnect)
         }
         // A fetch renders everything upstream of its input, so it may run through this node unseen by it.
         OverlayMapFetch::abortAppFetches(_imp->teardownApp, true);
-        doDestroyNodeInternalEnd(false);
+        doDestroyNodeInternalEnd(autoReconnect);
     } else if (!_imp->renderWatcher) {
         NodeGroup* isGrp = dynamic_cast<NodeGroup*>( _imp->effect.get() );
         NodesList nodesToWatch;

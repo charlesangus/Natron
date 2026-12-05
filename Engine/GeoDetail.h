@@ -65,10 +65,14 @@ enum GeoPointDeleteModeEnum {
     eGeoPointDeleteDegenerate,
 };
 
+class GeoBVH;
+class GeoHalfEdge;
 class GeoDetail;
 class GeoPointTree;
+class GeoVDBGrid;
 typedef std::shared_ptr<GeoDetail> GeoDetailPtr;
 typedef std::shared_ptr<const GeoDetail> GeoDetailConstPtr;
+typedef std::shared_ptr<const GeoVDBGrid> GeoVDBGridConstPtr;
 
 /**
  * @brief A geometry detail in Houdini's model: one pool of points, vertices that each reference
@@ -195,6 +199,16 @@ public:
         return _sharedDetails;
     }
 
+    /**
+     * @brief The immutable grids that VDB primitives hold, one entry per distinct pointer.
+     * Primitives refer to an entry by index (see GeoVDB.h); contentHash() and getSizeInBytes()
+     * cover each entry once.
+     **/
+    std::span<const GeoVDBGridConstPtr> sharedGrids() const
+    {
+        return _sharedGrids;
+    }
+
     /** @brief Built on first use; shared by copies until a builder changes the topology. */
     std::shared_ptr<const GeoReverseTopology> reverseTopology() const;
 
@@ -204,6 +218,18 @@ public:
      * built from this one, which rebuild it only once P or the point numbering differ.
      **/
     std::shared_ptr<const GeoPointTree> pointTree() const;
+
+    /**
+     * @brief The triangle BVH over the live polygons, cached like pointTree() and rebuilt only
+     * once the topology, the primitive numbering or P differ.
+     **/
+    std::shared_ptr<const GeoBVH> bvh() const;
+
+    /**
+     * @brief The half-edge view of the live polygons, cached like bvh() but keyed by the topology
+     * and the primitive numbering only, so moving points does not rebuild it.
+     **/
+    std::shared_ptr<const GeoHalfEdge> halfEdges() const;
 
     /**
      * @brief Combined from per-page hashes of every attribute, topology column and group, the
@@ -237,12 +263,17 @@ private:
     std::array<GroupMap, 3> _groups;
     EdgeGroupMap _edgeGroups;
     std::vector<GeoDetailConstPtr> _sharedDetails;
+    std::vector<GeoVDBGridConstPtr> _sharedGrids;
     bool _pointPrecision64 = false;
     // Set while a builder owns this detail: nothing it computes is cached, since attributes
     // handed out for writing may still change.
     bool _building = false;
     std::shared_ptr<Cache> _cache;
 };
+
+// Per-primitive int32 intrinsics of Bezier curve primitives.
+inline constexpr const char* kGeoBezierOrderAttr = "bezierOrder";
+inline constexpr const char* kGeoBezierClosedAttr = "bezierClosed";
 
 /**
  * @brief The only way to change a detail. Starts from an empty detail or a copy of one, which
@@ -281,12 +312,26 @@ public:
 
     /**
      * @brief Appends vertexCounts.size() primitives of one type; primitive i uses the next
-     * vertexCounts[i] entries of @p points. Packed primitives take exactly one vertex. Returns
+     * vertexCounts[i] entries of @p points. Packed primitives take exactly one vertex. Bezier
+     * curves take the default order and are open; finish() rejects counts that do not fit. Returns
      * the first new primitive offset; the new primitives' offsets are consecutive.
      **/
     GeoOffset appendPrimitives(GeoPrimitiveTypeEnum type,
                                std::span<const std::int32_t> vertexCounts,
                                std::span<const GeoOffset> points);
+
+    /**
+     * @brief Appends Bezier curves of one order, one per entry of @p vertexCounts, over the
+     * control points in @p points. The order and closed flag are stored per primitive in the
+     * kGeoBezierOrderAttr and kGeoBezierClosedAttr primitive attributes. Throws
+     * std::invalid_argument for an order outside [kGeoBezierMinOrder, kGeoBezierMaxOrder] or a
+     * count geoBezierVertexCountValid() rejects, and as appendPrimitives() does. Returns the
+     * first new primitive offset.
+     **/
+    GeoOffset appendBezierCurves(std::int32_t order,
+                                 bool closed,
+                                 std::span<const std::int32_t> vertexCounts,
+                                 std::span<const GeoOffset> points);
 
     /** @brief Rewires a live vertex to another point. Throws std::invalid_argument on a dead vertex or point. */
     void setVertexPoint(GeoOffset vertex, GeoOffset point);
@@ -314,6 +359,13 @@ public:
      * std::invalid_argument for a null pointer.
      **/
     std::int32_t addSharedDetail(GeoDetailConstPtr shared);
+
+    /**
+     * @brief Index of @p grid in sharedGrids(), appended when its pointer is not there yet.
+     * finish() drops entries that no live VDB primitive refers to. Throws std::invalid_argument
+     * for a null pointer.
+     **/
+    std::int32_t addSharedGrid(GeoVDBGridConstPtr grid);
 
     /** @brief Converts P between float32 and float64 storage. */
     void setPointPrecision64(bool precision64);
@@ -352,8 +404,11 @@ private:
     void resizeClass(GeoAttribClassEnum cls);
     void topologyChanged();
     void validate() const;
+    void validateBezierCurves() const;
+    void setBezierIntrinsics(GeoOffset begin, GeoOffset end, std::int32_t order, bool closed);
     void startBuilding();
     void pruneSharedDetails();
+    void pruneSharedGrids();
 
     GeoDetail _detail;
 };

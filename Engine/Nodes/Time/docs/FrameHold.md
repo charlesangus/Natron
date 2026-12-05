@@ -9,6 +9,10 @@ With `roundingMode` Whole Frames the held time is rounded down to a whole frame;
 a fractional `firstFrame`. `setToCurrentFrame` copies the timeline's current frame into
 `firstFrame`. The output frame range is the input's. Unconnected, the output is black.
 
+The input can be an image, a deep image, raw data or geometry (VDB volumes included); the output is the
+same kind, held the same way. A USD scene is refused: connecting one is refused, and a scene that
+reaches the input through other nodes puts FrameHold in error.
+
 | Parameter | Default | Meaning |
 |---|---|---|
 | `roundingMode` | Whole Frames | Whole Frames rounds the held time down; Fractional keeps it |

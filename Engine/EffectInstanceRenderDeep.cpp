@@ -115,34 +115,6 @@ collectFramesNeededForInput(const FramesNeededMap& framesNeeded,
     }
 }
 
-bool
-lookupCachedDeepImage(const DeepImageKey& key,
-                      const RectI& roi,
-                      DeepImagePtr* outputDeepImage)
-{
-    std::list<DeepImageCacheEntryPtr> cached;
-    if (!appPTR->getDeepImage(key, &cached)) {
-        return false;
-    }
-    for (std::list<DeepImageCacheEntryPtr>::const_iterator it = cached.begin(); it != cached.end(); ++it) {
-        if (!(*it)->isFullyRendered()) {
-            // Another thread claimed this entry and has not finished populating it yet.
-            continue;
-        }
-        const DeepImagePtr& entryImage = (*it)->getDeepImage();
-        if (!entryImage) {
-            continue;
-        }
-        if (entryImage->getBounds().contains(roi)) {
-            *outputDeepImage = DeepImageCacheEntry::pinnedDeepImage(*it);
-
-            return true;
-        }
-    }
-
-    return false;
-}
-
 const ImageLayerDesc&
 flattenedLayerStorage(const ImageLayerDesc& layer)
 {
@@ -608,8 +580,7 @@ EffectInstance::renderDeepRoI(const RenderDeepRoIArgs& args,
 
 EffectInstance::RenderRoIRetCode
 EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
-                                       ImagePtr* outputImage,
-                                       DeepImagePtr* outputDeepImage)
+                                       ImagePtr* outputImage)
 {
     assert(outputImage);
     if (!outputImage) {
@@ -618,7 +589,7 @@ EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
     outputImage->reset();
 
     std::list<ImagePtr> images;
-    const RenderRoIRetCode code = renderDeepRoIFlattened(args, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &images, outputDeepImage);
+    const RenderRoIRetCode code = renderDeepRoIFlattened(args, std::list<ImageLayerDesc>(1, ImageLayerDesc::getRGBAComponents()), &images);
     if (!images.empty()) {
         *outputImage = images.front();
     }
@@ -629,24 +600,20 @@ EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
 EffectInstance::RenderRoIRetCode
 EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
                                        const std::list<ImageLayerDesc>& layers,
-                                       std::list<ImagePtr>* outputImages,
-                                       DeepImagePtr* outputDeepImage)
+                                       std::list<ImagePtr>* outputImages)
 {
     assert(outputImages);
     if (!outputImages) {
         return eRenderRoIRetCodeFailed;
     }
     outputImages->clear();
-    if (outputDeepImage) {
-        outputDeepImage->reset();
-    }
 
     if (args.roi.isNull()) {
         return eRenderRoIRetCodeOk;
     }
 
     if (_imp->mainInstance) {
-        return _imp->mainInstance->renderDeepRoIFlattened(args, layers, outputImages, outputDeepImage);
+        return _imp->mainInstance->renderDeepRoIFlattened(args, layers, outputImages);
     }
 
     // No fallback frame args here, deliberately, unlike renderDeepRoI(): the hash this keys the
@@ -757,10 +724,6 @@ EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
     }
 
     if (!anyLayerToFlatten) {
-        if (outputDeepImage && !distinct.empty()) {
-            const DeepImageKey deepKey(getNode().get(), nodeHash, args.time, args.view, args.scale);
-            lookupCachedDeepImage(deepKey, args.roi, outputDeepImage);
-        }
         publishImages();
 
         return eRenderRoIRetCodeOk;
@@ -859,10 +822,6 @@ EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
     }
 
     if (targets.empty()) {
-        if (outputDeepImage) {
-            const DeepImageKey deepKey(getNode().get(), nodeHash, args.time, args.view, args.scale);
-            lookupCachedDeepImage(deepKey, args.roi, outputDeepImage);
-        }
         publishImages();
 
         return eRenderRoIRetCodeOk;
@@ -915,9 +874,6 @@ EffectInstance::renderDeepRoIFlattened(const RenderDeepRoIArgs& args,
         layer.image->markForRendered(boundsToRender);
     }
     publishImages();
-    if (outputDeepImage) {
-        *outputDeepImage = deepImage;
-    }
 
     return eRenderRoIRetCodeOk;
 } // EffectInstance::renderDeepRoIFlattened

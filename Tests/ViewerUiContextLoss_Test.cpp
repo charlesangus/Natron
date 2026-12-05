@@ -207,7 +207,6 @@ public:
         noteUse();
     }
 
-    void setLastRenderedDeepImage(int /*textureIndex*/, unsigned int /*mipmapLevel*/, const DeepImagePtr& /*deepImage*/) OVERRIDE { noteUse(); }
     void disconnectInputTexture(int /*textureIndex*/, bool /*clearRoD*/) OVERRIDE { noteUse(); }
     void updateColorPicker(int /*textureIndex*/, int /*x*/, int /*y*/) OVERRIDE { noteUse(); }
 

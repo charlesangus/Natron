@@ -84,9 +84,10 @@ private:
                        "another are merged; and a pixel over Max Samples has its two closest "
                        "neighbouring samples merged until it fits. Merging composites the pair "
                        "front to back, so the flattened image is unchanged.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_UTILITY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-compact.svg",
         .outputKind = eDataKindDeep,
         .inputs = kDeepCompactInputs,
     };

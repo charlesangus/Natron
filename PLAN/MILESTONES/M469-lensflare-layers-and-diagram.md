@@ -45,3 +45,4 @@ Expose realflare's outputs on LensFlare: RGBA carries the comp (ghosts plus star
 
 - 2026-11-16 — **Layers plus an Output choice (user, /cat-plan grill):** RGBA is the comp; components as extra layers on request; Output swaps RGBA to any of them or to the diagram.
 - 2026-12-05 — **GPU parity for the layers moves to M467 - LensFlare GPU Ghosts (PM).** LensFlare has no GPU path until M467 lands; M469 ships CPU layers and the diagram, and M467's scope gains GPU rendering of every Output choice except Diagram with per-layer parity tests.
+- 2026-12-05 — **GUI lit check compares against a blank viewer (PM).** Sparse grid sampling counted the viewer's frame lines and label as lit and missed the small flare; the check now counts pixels that differ from a disabled-node viewer (f486577bbb). Gate: ctest 1256/1256, GUI 43/43; draft PR #559 into F31 - Lens Flares.

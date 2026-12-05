@@ -52,3 +52,4 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 ## Decisions
 
 - 2026-12-05 — Maximum Points follows the reference: the upper bound on the deform neighbourhood (rest geometry, Volume Scatter), with Minimum Points growing the search radius; the earlier edge-case reading as a scatter limit was wrong. A Source Fire Initialize preset (`flame` + `temperature`) is added beside the reference presets, and a Seed knob for deterministic scattering.
+- 2026-12-05 — Both nodes sit in the VDB menu's Pyro submenu (`PLUGIN_GROUP_VDB_PYRO`), per the F35 menu decision (user).

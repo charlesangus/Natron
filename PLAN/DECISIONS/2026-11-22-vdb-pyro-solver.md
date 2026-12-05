@@ -7,3 +7,4 @@
 - **One `PyroSolver` geometry node (user),** with the full SOP Pyro Solver control set, tab by tab; companions `PyroSource`, `VolumeRasterizeAttributes`, `PyroBakeVolume` and `PyroPostProcess`. No microsolver block. Frame-to-frame state and caching come from M404's solver core, so scrubbing, reset-on-edit and disk spill match the Solver SOP.
 - **Pressure:** multigrid-preconditioned CG over the sparse tile hierarchy; inactive space is vacuum (pressure 0), bounds walls and colliders are Neumann with the solid's velocity. The single-V-cycle option skips CG.
 - **One Feature (user):** F35 - Pyro collects every pyro milestone into one PR and one UAT.
+- **Menu (user, 2026-12-05):** every pyro node (PyroSource, VolumeRasterizeAttributes, PyroSolver, PyroBakeVolume, PyroPostProcess and later ones) goes in a Pyro submenu of the volume (VDB) menu: grouping `PLUGIN_GROUP_VDB_PYRO` = "VDB/Pyro".

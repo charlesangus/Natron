@@ -160,7 +160,7 @@ def _fatal(text):
 
 try:
     import NatronEngine
-    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtCore import QEvent, QMetaObject, QPoint, QPointF, Qt
     from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent
     from PySide6.QtWidgets import QApplication, QMainWindow
 
@@ -478,13 +478,33 @@ try:
     def viewer_node():
         return _state["viewer"]
 
-    def create(plugin_id, x, y):
+    def create(plugin_id, x, y, panel=True):
         # An open settings panel makes the node's viewer interact the active one.
-        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(True)}
+        props = {"CreateNodeArgsPropSettingsOpened": NatronEngine.BoolNodeCreationProperty(panel)}
         node = app.createNode(plugin_id, -1, None, props)
         gt.require(node is not None, "create " + plugin_id, gt.plugin_problem(plugin_id))
         node.setPosition(x, y)
         return node
+
+    def roto_panel_open():
+        for w in gt.widgets_of("RotoPanel"):
+            try:
+                if w.isVisible():
+                    return True
+            except RuntimeError:
+                continue
+        return False
+
+    def open_roto_panel(node):
+        """Opens node's settings panel, which makes its overlay interact the viewer's active one."""
+        graphs = gt.widgets_of("NodeGraph")
+        gt.require(len(graphs) > 0, "the node graph exists")
+        app.selectNode(node, True)
+        # The slot does not need the graph on screen, so any NodeGraph will do.
+        QMetaObject.invokeMethod(graphs[0], "showSelectedNodeSettingsPanel")
+        # The result of a nested "until" does not reach this generator, so the check is redone.
+        yield ("until", roto_panel_open, OP_TIMEOUT_S)
+        gt.require(roto_panel_open(), "the Roto's settings panel is open")
 
     def view(node):
         v = viewer_node()
@@ -1091,7 +1111,9 @@ try:
     def overlay_shape_phase():
         set_format(SHAPE_FORMAT)
         gt.close_all_panels()
-        node = create("Roto", 0, 400)
+        # While the panel is open the dope sheet rebuilds the rows of every shape on each shape
+        # created, so the shapes are built with it closed.
+        node = create("Roto", 0, 400, panel=False)
         gt.require(node.getRotoContext() is not None, "the Roto node has a roto context")
         view(node)
         yield ("sleep", RENDER_MS)
@@ -1101,7 +1123,6 @@ try:
         yield ("sleep", RENDER_MS)
         vmap = ViewerMap(gl)
         gt.require(vmap.ok, "calibrated the viewer for the overlay shapes")
-        send_key(gl, Qt.Key_Q)
         # A finer grid than shape_phase's, so the largest count fits beside the target.
         sc = ShapeCtx(node, gl, vmap, app.timelineGetTime(), grid=(32, 24), keys=OVERLAY_KEYS)
         counts = OVERLAY_SHAPE_COUNTS if selected("overlay_draw") else []
@@ -1109,11 +1130,15 @@ try:
         for count in sorted(set(counts) | set(all_counts)):
             gt.section("overlay-shapes-%d" % count)
             view(None)
+            gt.close_all_panels()
             t0 = mono_ms()
             for cmd in sc.grow(count):
                 yield cmd
             emit({"type": "setup", "what": "overlay-shapes", "n": count, "points": POINTS,
                   "keys": OVERLAY_KEYS, "build_ms": round(mono_ms() - t0, 3)})
+            yield from open_roto_panel(node)
+            # The selection tool shortcut only acts while the Roto's interact is active (panel open).
+            send_key(gl, Qt.Key_Q)
             view(node)
             yield ("sleep", RENDER_MS)
             extra = {"format": FORMATS[SHAPE_FORMAT], "shapes": count, "points": POINTS, "keys": OVERLAY_KEYS}
@@ -1416,7 +1441,9 @@ try:
     def overlay_warp_phase():
         set_format(SHAPE_FORMAT)
         gt.close_all_panels()
-        node = create("Roto", 0, 400)
+        # While the panel is open the dope sheet rebuilds the rows of every shape on each shape
+        # created, so the shapes are built with it closed.
+        node = create("Roto", 0, 400, panel=False)
         gt.require(node.getRotoContext() is not None, "the Roto node has a roto context")
         view(node)
         yield ("sleep", RENDER_MS)
@@ -1426,11 +1453,11 @@ try:
         yield ("sleep", RENDER_MS)
         vmap = ViewerMap(gl)
         gt.require(vmap.ok, "calibrated the viewer for the overlay warp shapes")
-        send_key(gl, Qt.Key_Q)
         sc = ShapeCtx(node, gl, vmap, app.timelineGetTime(), grid=(32, 24), keys=OVERLAY_KEYS)
         for count in WARP_SHAPE_COUNTS:
             gt.section("overlay-warp-shapes-%d" % count)
             view(None)
+            gt.close_all_panels()
             t0 = mono_ms()
             try:
                 for cmd in sc.grow(count):
@@ -1442,6 +1469,9 @@ try:
                 break
             emit({"type": "setup", "what": "overlay-warp-shapes", "n": count, "points": POINTS,
                   "keys": OVERLAY_KEYS, "build_ms": round(mono_ms() - t0, 3)})
+            yield from open_roto_panel(node)
+            # The selection tool shortcut only acts while the Roto's interact is active (panel open).
+            send_key(gl, Qt.Key_Q)
             for mode in WARP_MODES:
                 made = []
                 t0 = mono_ms()

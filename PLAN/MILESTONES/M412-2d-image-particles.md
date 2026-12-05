@@ -31,17 +31,17 @@ Member of F19 - Particles: branches off and merges into `feature/f19-particles` 
 
 ## Phase 412.1: Shared helpers, 2D mode and emission
 
-- [ ] M412.P1.T1 — Factor shared birth and image-sampling helpers (prerequisite)
+- [x] M412.P1.T1 — Factor shared birth and image-sampling helpers (prerequisite)
   - files: `Engine/Geo/GeoParticleBirth.{h,cpp}`, `Engine/Nodes/Particles/PopSource.{h,cpp}`, `Engine/Geo/GeoImageSampler.{h,cpp}`, `Engine/Nodes/Geometry/GeoDisplace.{h,cpp}`
   - approach: Move `PopSource`'s id allocation (`__nextid`), birth-carry (`__birthcarry_*`) and life code into `GeoParticleBirth` and have `PopSource` call it, with no behaviour change. Factor `GeoDisplace`'s `fetchImage` result (`GeoDisplaceImage`) and bilinear sampling into `Engine/Geo/` and have `GeoDisplace` use it. This touches `PopSource.{h,cpp}` and `GeoDisplace.{h,cpp}` and runs first, before any other M412 task.
   - verify: existing `PopSource` and `GeoDisplace` tests pass unchanged; a small new test covers the shared sampler (bilinear at pixel centres and edges) and the birth helper (ids unique and never reused, carry accumulates across frames).
   - size: M
-- [ ] M412.P1.T2 — Planar Space knob on `ParticleSolverEnd` and `GeoParticles`
+- [x] M412.P1.T2 — Planar Space knob on `ParticleSolverEnd` and `GeoParticles`
   - files: `Engine/Nodes/Particles/ParticleSolverEnd.{h,cpp}`, `Engine/Geo/GeoParticles.{h,cpp}`, `Tests/Native/ParticleSolver2D_Test.cpp`
   - approach: A Space knob (3D / 2D) added in `initializeSolverKnobs`. In 2D, `GeoParticles::step` takes a `bool planar` parameter (or a new `GeoParticles::flatten`): zero `force.z` before integrate, and `P.z` and `v.z` after. This is the only edit M412 makes to `ParticleSolverEnd`, kept as its own small commit; M406 and M407 only read these files.
   - verify: `ParticleSolver2D_Test`: under 3D gravity in 2D mode z stays 0 for `P` and `v`; in 3D mode the result is unchanged.
   - size: M
-- [ ] M412.P1.T3 — `PopSourceImage`
+- [x] M412.P1.T3 — `PopSourceImage`
   - files: `Engine/Nodes/Particles/PopSourceImage.{h,cpp,reg.inc}`, `Tests/Native/PopSourceImage_Test.cpp`
   - approach: A separate node with an image input modelled on `GeoDisplace`'s `fetchImage`, using the shared sampler from M412.P1.T1. It renders the image at the requested frame and substep time and picks birth positions proportional to the chosen channel above a threshold with `GeoWeightedPick`. Ids, birth-carry and life come from `GeoParticleBirth`. It sets `P` in canonical coordinates, `Cd` from RGB, and `v` from an optional vector layer. Bundled gtest constraints apply (`INSTANTIATE_TEST_CASE_P` only, no `GTEST_SKIP`).
   - verify: `PopSourceImage_Test`: an image whose alpha is a left-half mask emits only in the left half; `Cd` matches the sampled pixels; ids are unique across frames.

@@ -52,6 +52,11 @@ Code (origin/main, 2026-12-03):
 - 2026-12-03 — A focused text field keeps its keys (user).
 - 2026-12-03 — Build both Tab targets behind a preference (user: "I'd like to try both to see what feels
   natural").
+- 2026-12-04 — Drop the Viewer Tab Menu Target preference; Tab targets by panel and node kind (user):
+  2D nodes always connect after the graph selection (also from the 2D viewer); 3D nodes created from
+  the 3D viewer go after the viewer's viewed node; from the scene graph or spreadsheet, after the node
+  that panel displays; from the node graph, after the selected node. The 3D, scene graph and
+  spreadsheet paths already behave this way.
 
 ## Phase 733.1: Pointer routing
 

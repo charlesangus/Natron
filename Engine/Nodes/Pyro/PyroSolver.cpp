@@ -732,13 +732,15 @@ PyroSolver::initializeForceKnobs(const KnobPagePtr& buoyancy,
     _scaledForces = geoAddStringKnob(this, external, tr("Scaled Forces").toStdString(), kPyroSolverParamScaledForces,
                                      tr("Vector volumes of Volumes For Sourcing, separated by spaces, holding accelerations in world "
                                         "units per second squared that act in proportion to Density Field. They are read at the frame "
-                                        "Limit Source Range sources.")
+                                        "Limit Source Range sources; in the unsourced part of a Frame Range cycle, at the last "
+                                        "sourced frame, so they keep acting.")
                                          .toStdString(),
                                      std::string());
     _absoluteForces = geoAddStringKnob(this, external, tr("Absolute Forces").toStdString(), kPyroSolverParamAbsoluteForces,
                                        tr("Vector volumes of Volumes For Sourcing, separated by spaces, holding accelerations in "
                                           "world units per second squared that act wherever they are, whatever the density. They are "
-                                          "read at the frame Limit Source Range sources.")
+                                          "read at the frame Limit Source Range sources; in the unsourced part of a Frame Range "
+                                          "cycle, at the last sourced frame, so they keep acting.")
                                            .toStdString(),
                                        std::string());
 } // PyroSolver::initializeForceKnobs
@@ -1573,6 +1575,28 @@ PyroSolver::chooseGpu(const Settings& s,
     return choice;
 } // PyroSolver::chooseGpu
 
+std::unique_ptr<PyroStepper>
+PyroSolver::stepperFrom(const GeoDetailConstPtr& solved,
+                        double voxelSize,
+                        double velocityVoxelScale,
+                        std::string* error)
+{
+    SparseTileField field = pyroMakeField(voxelSize, velocityVoxelScale);
+    if (solved && !sparseTileImportFromDetail(field, *solved, error)) {
+        return std::unique_ptr<PyroStepper>();
+    }
+
+    return std::unique_ptr<PyroStepper>(new PyroStepper(std::move(field)));
+}
+
+void
+PyroSolver::dropPartialFrame(Resident& resident)
+{
+    // The stepper's device buffers go before the hold on the runtime they belong to.
+    resident.stepper.reset();
+    resident.gpuHold.reset();
+}
+
 std::unique_ptr<PyroSolver::Resident>
 PyroSolver::takeResident(const GeoSimSeries& series,
                          int lastFrame)
@@ -1708,18 +1732,19 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
     if (!state) {
         state.reset(new Resident);
         state->series = series;
-        SparseTileField field = pyroMakeField(s.voxelSize, s.velocityVoxelScale);
         state->frame = s.startFrame - 1;
         if (previous) {
-            std::string importError;
-            if (!sparseTileImportFromDetail(field, *previous, &importError)) {
-                return fail(tr("frame %1 could not be read back from the cache: %2").arg(cachedFrom).arg(QString::fromUtf8(importError.c_str())).toStdString(),
-                            errorMessage);
-            }
             state->frame = cachedFrom;
             state->output = previous;
         }
-        state->stepper.reset(new PyroStepper(std::move(field)));
+    }
+    if (!state->stepper) {
+        std::string importError;
+        state->stepper = stepperFrom(state->output, s.voxelSize, s.velocityVoxelScale, &importError);
+        if (!state->stepper) {
+            return fail(tr("frame %1 could not be read back: %2").arg(state->frame).arg(QString::fromUtf8(importError.c_str())).toStdString(),
+                        errorMessage);
+        }
     }
     // Every return before a step changes the field leaves it at the last solved frame, which
     // the next walk goes on from rather than solving again from Start Frame.
@@ -1758,23 +1783,35 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
 
         // The force volumes come from the same input as the sources, so Limit Source Range picks
         // their frame too, and Minimal GPU prepares them once per source frame like the sources.
+        // Forces are not sources: past the sourced frames of a Frame Range cycle they hold at the
+        // cycle's last sourced frame rather than stopping with the sources.
         std::vector<std::string> missing;
         std::shared_ptr<const std::vector<PyroPreparedSource>> prepared;
         std::shared_ptr<const PyroForceVolumes> forceVolumes;
         const PyroSourceRange range = readSourceRange((double)h);
         int sourceFrame = h;
-        if (pyroSourceFrame(range, h, &sourceFrame)) {
-            const auto cached = state->sources.find(sourceFrame);
-            if (cached != state->sources.end()) {
-                prepared = cached->second;
-                forceVolumes = state->forceVolumes[sourceFrame];
-                missing = state->missing[sourceFrame];
-            } else {
-                const bool instances = geoKnobValueAt<bool>(_sourceInstances, false, (double)h, ViewSpec::current());
-                std::vector<PyroSourceVolume> volumes;
-                if (readVolumes(args, sourceFrame, instances, &volumes, errorMessage) != eStatusOK) {
-                    return stop(eStatusFailed);
-                }
+        const bool sourced = pyroSourceFrame(range, h, &sourceFrame);
+        const int forceFrame = sourced ? sourceFrame : range.last;
+        const auto cachedSources = state->sources.find(sourceFrame);
+        const auto cachedForces = state->forceVolumes.find(forceFrame);
+        const bool readSources = sourced && (cachedSources == state->sources.end());
+        if (sourced && !readSources) {
+            prepared = cachedSources->second;
+        }
+        if (cachedForces != state->forceVolumes.end()) {
+            forceVolumes = cachedForces->second;
+            missing = state->missing[forceFrame];
+        }
+        const std::string scaledForces = geoKnobValueAt<std::string>(_scaledForces, std::string(), (double)h, ViewSpec::current());
+        const std::string absoluteForces = geoKnobValueAt<std::string>(_absoluteForces, std::string(), (double)h, ViewSpec::current());
+        const bool readForces = (cachedForces == state->forceVolumes.end()) && (!pyroSplitNames(scaledForces).empty() || !pyroSplitNames(absoluteForces).empty());
+        if (readSources || readForces) {
+            const bool instances = readSources && geoKnobValueAt<bool>(_sourceInstances, false, (double)h, ViewSpec::current());
+            std::vector<PyroSourceVolume> volumes;
+            if (readVolumes(args, forceFrame, instances, &volumes, errorMessage) != eStatusOK) {
+                return stop(eStatusFailed);
+            }
+            if (readSources) {
                 std::shared_ptr<std::vector<PyroPreparedSource>> made = std::make_shared<std::vector<PyroPreparedSource>>();
                 for (const PyroSourceEntry& entry : readSourceEntries((double)h)) {
                     PyroPreparedSource one;
@@ -1788,28 +1825,27 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
                     }
                 }
                 prepared = made;
-
-                const std::string scaledForces = geoKnobValueAt<std::string>(_scaledForces, std::string(), (double)h, ViewSpec::current());
-                const std::string absoluteForces = geoKnobValueAt<std::string>(_absoluteForces, std::string(), (double)h, ViewSpec::current());
-                if (!pyroSplitNames(scaledForces).empty() || !pyroSplitNames(absoluteForces).empty()) {
-                    // Force volumes are never copied to instance points.
-                    std::vector<PyroSourceVolume> uninstanced;
-                    if (instances && (readVolumes(args, sourceFrame, false, &uninstanced, errorMessage) != eStatusOK)) {
-                        return stop(eStatusFailed);
-                    }
-                    std::shared_ptr<PyroForceVolumes> madeForces = std::make_shared<PyroForceVolumes>();
-                    std::string prepareError;
-                    if (!pyroPrepareForceVolumes(stepper.field(), scaledForces, absoluteForces, instances ? uninstanced : volumes, madeForces.get(), &missing, &prepareError)) {
-                        return stop(fail(tr("a force volume at frame %1 could not be read: %2").arg(sourceFrame).arg(QString::fromUtf8(prepareError.c_str())).toStdString(),
-                                         errorMessage));
-                    }
-                    forceVolumes = madeForces;
+            }
+            if (readForces) {
+                // Force volumes are never copied to instance points.
+                std::vector<PyroSourceVolume> uninstanced;
+                if (instances && (readVolumes(args, forceFrame, false, &uninstanced, errorMessage) != eStatusOK)) {
+                    return stop(eStatusFailed);
                 }
-                if (step.staticBounds) {
+                std::shared_ptr<PyroForceVolumes> madeForces = std::make_shared<PyroForceVolumes>();
+                std::string prepareError;
+                if (!pyroPrepareForceVolumes(stepper.field(), scaledForces, absoluteForces, instances ? uninstanced : volumes, madeForces.get(), &missing, &prepareError)) {
+                    return stop(fail(tr("a force volume at frame %1 could not be read: %2").arg(forceFrame).arg(QString::fromUtf8(prepareError.c_str())).toStdString(),
+                                     errorMessage));
+                }
+                forceVolumes = madeForces;
+            }
+            if (step.staticBounds) {
+                if (readSources) {
                     state->sources[sourceFrame] = prepared;
-                    state->forceVolumes[sourceFrame] = forceVolumes;
-                    state->missing[sourceFrame] = missing;
                 }
+                state->forceVolumes[forceFrame] = forceVolumes;
+                state->missing[forceFrame] = missing;
             }
         }
         const bool activate = !step.staticBounds;
@@ -1867,7 +1903,7 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
             for (const std::string& name : missing) {
                 names += (names.empty() ? "" : ", ") + name;
             }
-            postMessage(eMessageTypeInfo, getScriptName_mt_safe() + ": " + tr("Volumes For Sourcing has no volume named %1 at frame %2; the sources and force volumes reading it are skipped.").arg(QString::fromUtf8(names.c_str())).arg(sourceFrame).toStdString());
+            postMessage(eMessageTypeInfo, getScriptName_mt_safe() + ": " + tr("Volumes For Sourcing has no volume named %1 at frame %2; the sources and force volumes reading it are skipped.").arg(QString::fromUtf8(names.c_str())).arg(forceFrame).toStdString());
         } else {
             postMessage(eMessageTypeInfo, std::string());
         }
@@ -1876,9 +1912,13 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         PyroStepStats stats;
         const PyroStepResult result = stepper.step(h, step, hooks, &stats, &stepError);
         if (result == PyroStepResult::eAborted) {
-            // A frame stopped part way leaves a field that is no solved frame, which nothing may
-            // go on from.
             if (stats.substeps == 0) {
+                keepResident(std::move(state));
+            } else if (!running.editedSinceStart()) {
+                // A frame stopped part way leaves a field that is no solved frame. Rebuilding the
+                // last solved one from its output is left to the next walk, so the cancel stays
+                // fast, and Minimal GPU, which caches nothing, need not solve again from Start Frame.
+                dropPartialFrame(*state);
                 keepResident(std::move(state));
             }
 

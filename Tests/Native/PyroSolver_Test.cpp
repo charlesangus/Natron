@@ -313,6 +313,56 @@ TEST(PyroStep, CpuAndGpuAgreeAtFrameTen)
 #endif
 }
 
+TEST(PyroSolverResume, AFrameStoppedPartWayGoesOnFromTheLastSolvedFrame)
+{
+    PyroStepSettings settings = denseSettings();
+    settings.maxSubsteps = 4;
+    settings.fixedSubsteps = true;
+    PyroStepHooks hooks;
+    hooks.forces = buoyancy;
+
+    PyroStepper whole(ballField(5));
+    PyroStepper stopped(ballField(5));
+    std::string error;
+    ASSERT_EQ(PyroStepResult::eOk, whole.step(1, settings, hooks, NULL, &error)) << error;
+    ASSERT_EQ(PyroStepResult::eOk, stopped.step(1, settings, hooks, NULL, &error)) << error;
+    ASSERT_TRUE(stopped.syncHost(&error)) << error;
+    GeoDetailBuilder builder;
+    (void)sparseTileExportToDetail(stopped.field(), builder);
+    const GeoDetailConstPtr frameOne = std::make_shared<const GeoDetail>(builder.finish());
+    const DensityMoments one = densityMoments(stopped.field());
+
+    PyroStepHooks stopping = hooks;
+    int polls = 0;
+    stopping.aborted = [&polls]() {
+        return ++polls > 2;
+    };
+    PyroStepStats stats;
+    ASSERT_EQ(PyroStepResult::eAborted, stopped.step(2, settings, stopping, &stats, &error)) << error;
+    EXPECT_EQ(2, stats.substeps);
+    ASSERT_TRUE(stopped.syncHost(&error)) << error;
+    EXPECT_GT(densityMoments(stopped.field()).meanY, one.meanY) << "the stopped substeps changed nothing";
+
+    std::unique_ptr<PyroStepper> resumed = PyroSolver::stepperFrom(frameOne, kStepVoxel, 1., &error);
+    ASSERT_TRUE(resumed.get() != NULL) << error;
+    const DensityMoments restored = densityMoments(resumed->field());
+    EXPECT_NEAR(one.mass, restored.mass, 1e-6 * one.mass);
+    EXPECT_NEAR(one.meanY, restored.meanY, 1e-6);
+
+    ASSERT_EQ(PyroStepResult::eOk, resumed->step(2, settings, hooks, NULL, &error)) << error;
+    ASSERT_EQ(PyroStepResult::eOk, whole.step(2, settings, hooks, NULL, &error)) << error;
+    ASSERT_TRUE(resumed->syncHost(&error)) << error;
+    ASSERT_TRUE(whole.syncHost(&error)) << error;
+    const DensityMoments a = densityMoments(whole.field());
+    const DensityMoments b = densityMoments(resumed->field());
+    EXPECT_NEAR(a.mass, b.mass, 1e-3 * a.mass);
+    EXPECT_NEAR(a.meanY, b.meanY, 1e-3);
+
+    std::unique_ptr<PyroStepper> empty = PyroSolver::stepperFrom(GeoDetailConstPtr(), kStepVoxel, 1., &error);
+    ASSERT_TRUE(empty.get() != NULL) << error;
+    EXPECT_EQ(0u, empty->field().tileCount());
+}
+
 class PyroSolverTest
     : public BaseTest {
 protected:
@@ -759,4 +809,39 @@ TEST_F(PyroSolverTest, AnAbortAfterAnEditKeepsNoStaleState)
     EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, code);
     int frame = 0;
     EXPECT_FALSE(pyro->getResidentFrame(&frame)) << "the state of frame " << frame << " outlived the edit";
+}
+
+TEST_F(PyroSolverTest, AnAbortWithoutAnEditKeepsTheLastSolvedFrame)
+{
+    NodePtr node = solverOn(sphereVolume(0.5, 0.1), 0.1, ePyroSimulationMinimalGpu);
+    ASSERT_TRUE(node != NULL);
+    // Many substeps a frame, so the abort almost always lands part way through one.
+    setInt(node, kPyroSolverParamMaxSubsteps, 8);
+    const std::shared_ptr<PyroSolver> pyro = solver(node);
+
+    AbortableRenderInfoPtr abortInfo = AbortableRenderInfo::create(true, 0);
+    EffectInstance::RenderRoIRetCode code = EffectInstance::eRenderRoIRetCodeOk;
+    std::thread walker([&]() {
+        GeoDetailConstPtr result;
+        std::string error;
+        code = pull(node, 100000., &result, &error, abortInfo);
+    });
+    const std::chrono::steady_clock::time_point waitStart = std::chrono::steady_clock::now();
+    while ((pyro->getSolvedFrameCount() < 3) && (std::chrono::steady_clock::now() - waitStart < std::chrono::seconds(30))) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    abortInfo->setAborted();
+    walker.join();
+
+    const std::uint64_t solved = pyro->getSolvedFrameCount();
+    EXPECT_GE(solved, 3u) << "the walk never started";
+    EXPECT_NE(EffectInstance::eRenderRoIRetCodeOk, code);
+    int kept = 0;
+    ASSERT_TRUE(pyro->getResidentFrame(&kept));
+    EXPECT_EQ((int)solved, kept);
+
+    GeoDetailConstPtr detail;
+    std::string error;
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, pull(node, (double)(kept + 1), &detail, &error)) << error;
+    EXPECT_EQ(solved + 1, pyro->getSolvedFrameCount());
 }

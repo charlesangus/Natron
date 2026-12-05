@@ -12,8 +12,10 @@ Sections, run once with Use GPU On and once with it Off:
   - edit: Buoyancy Scale goes to 0, and frame SCRUB_FRAME then holds smoke that has not risen as far,
     so the simulation started over. Buoyancy Scale is then put back.
 Screenshots: m542_pyro_smoke_<pass>_f12.png, _f24.png and _f48.png in $NATRON_GUI_TEST_OUT, <pass>
-being gpu and cpu. The gpu pass notes whether a GPU solved it: without a usable one the CPU solves,
-and the solver's warning says so.
+being gpu and cpu. The gpu pass notes whether a GPU solved it: without a usable one the CPU solves.
+That is read from natron.log, where GPU compute reports whether it came up, and from the solver's
+warning, polled while each frame is shown: a later render of a kept frame clears that warning, so it
+cannot be read once playback is over.
 
 Usage: Tests/gui/run-gui-test.sh Tests/gui/m542_pyro_smoke.py
 """
@@ -39,6 +41,9 @@ SHAPE_SPHERE = 3
 USE_GPU_ON = 1
 USE_GPU_OFF = 2
 DEFAULT_BUOYANCY = 1.0
+GPU_READY = "GPU compute ready on "
+GPU_UNAVAILABLE = "GPU compute is unavailable: "
+GPU_WARNING = "GPU is not available"
 
 try:
     from pxr import Usd, UsdGeom
@@ -136,12 +141,33 @@ try:
         require(top is not None, "the stage at frame %d holds a volume with an extent" % frame)
         return top
 
+    gpu_warnings = []
+
+    def note_gpu_warning():
+        message = solver.getPersistentMessage() or ""
+        if GPU_WARNING in message and not gpu_warnings:
+            gpu_warnings.append(message)
+
+    def shown(frame, asked_ms):
+        note_gpu_warning()
+        return app.timelineGetTime() == frame and synced_at_ms() >= asked_ms and scene_drawn()
+
+    def gpu_log_line():
+        """The line of natron.log saying whether GPU compute came up, or None; no Python API tells."""
+        path = os.path.join(OUT, "natron.log")
+        if not os.path.isfile(path):
+            return None
+        with open(path, errors="replace") as f:
+            for line in f:
+                if GPU_READY in line or GPU_UNAVAILABLE in line:
+                    return line.strip()
+        return None
+
     def show(frame):
         """Moves the timeline to frame and waits for the scene view to show it."""
         asked_ms = now_ms()
         py_viewer.seek(frame)
-        ok = yield ("until", lambda: app.timelineGetTime() == frame and synced_at_ms() >= asked_ms and scene_drawn(),
-                    POLL_TIMEOUT_S)
+        ok = yield ("until", lambda: shown(frame, asked_ms), POLL_TIMEOUT_S)
         v = view()
         check(ok, "the scene view shows frame %d (%r)" % (frame, v.property("natronSceneError") if v else None))
 
@@ -155,8 +181,16 @@ try:
                 shot("m542_pyro_smoke_%s_f%d.png" % (name, frame))
         report("NOTE %s: frames 1 to %d shown in %.2f s" % (name, LAST_FRAME, time.monotonic() - started))
         if name == "gpu":
-            message = solver.getPersistentMessage() or ""
-            report("NOTE gpu: %s" % (message if "GPU is not available" in message else "solved on the GPU"))
+            line = gpu_log_line()
+            if gpu_warnings:
+                report("NOTE gpu: the CPU solved: %s" % gpu_warnings[0])
+            elif line is None:
+                report("NOTE gpu: natron.log says neither %r nor %r; whether a GPU solved is unknown"
+                       % (GPU_READY.strip(), GPU_UNAVAILABLE.strip()))
+            elif GPU_UNAVAILABLE in line:
+                report("NOTE gpu: the CPU solved: %s" % line)
+            else:
+                report("NOTE gpu: solved on the GPU (%s; the solver posted no GPU warning)" % line)
         first = smoke_top(SHOT_FRAMES[0])
         last = smoke_top(LAST_FRAME)
         check(last > first + RISE_MARGIN,

@@ -61,7 +61,7 @@ The Bounds controls other than the box are used by Sparse only.
 
 - **Limit Source Range** sources only some frames of the input, for the force volumes of the External Forces page as well:
   - **Range Type** Static Frame takes every frame's sources from the input at **Frame**.
-  - **Range Type** Frame Range takes them from the same frame within **Source Frame Range**, and none for the rest of each cycle of **Cycle Length** frames.
+  - **Range Type** Frame Range takes them from the same frame within **Source Frame Range**, and none for the rest of each cycle of **Cycle Length** frames. The force volumes keep acting there, read at the last frame of Source Frame Range.
   Off by default; Frame Range, 1 to 24, cycle 24.
 - **Source Instances** copies every source volume to each point of the input that no VDB primitive uses, placed by its `P` and turned by its `orient` about its `pivot`. Off by default.
 - **Number Of Sources** is the length of the Source Volumes list. Entries apply in list order at every substep. Each has:
@@ -89,6 +89,8 @@ The Bounds controls other than the box are used by Sparse only.
 
 - **Scaled Forces** names vector volumes of the input holding accelerations that act in proportion to Density Field.
 - **Absolute Forces** names vector volumes holding accelerations that act whatever the density.
+
+Both are read at the frame Limit Source Range sources. In the part of a Frame Range cycle that takes no sources, they are read at the last frame of Source Frame Range and keep acting.
 
 ### Advanced
 

@@ -244,9 +244,22 @@ public:
     /** @brief The frame of the solved state held in memory to go on from, false when none is. */
     bool getResidentFrame(int* frame) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief A stepper going on from @p solved, the output of a solved frame, or from an empty
+     * field when it is null. Null, with @p error set, when @p solved cannot be read back.
+     **/
+    static std::unique_ptr<PyroStepper> stepperFrom(const GeoDetailConstPtr& solved,
+                                                    double voxelSize,
+                                                    double velocityVoxelScale,
+                                                    std::string* error) WARN_UNUSED_RETURN;
+
 private:
     struct Resident;
     struct GpuChoice;
+
+    // Leaves @p resident at its last solved frame by dropping the stepper whose field holds part of
+    // the next one; a walk taking the resident rebuilds a stepper from its output.
+    static void dropPartialFrame(Resident& resident);
 
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;

@@ -64,6 +64,28 @@ GeoPointTree::GeoPointTree(const GeoDetail& detail)
             _points.push_back(Point { p, index });
         }
     });
+    buildAll();
+}
+
+GeoPointTree::GeoPointTree(std::span<const std::array<double, 3>> positions,
+                           std::span<const GeoIndex> indices)
+{
+    if (positions.size() != indices.size()) {
+        throw std::invalid_argument("GeoPointTree: one index per position is required");
+    }
+    _points.reserve(positions.size());
+    for (std::size_t k = 0; k < positions.size(); ++k) {
+        const std::array<double, 3>& p = positions[k];
+        if (!std::isnan(p[0]) && !std::isnan(p[1]) && !std::isnan(p[2])) {
+            _points.push_back(Point { p, indices[k] });
+        }
+    }
+    buildAll();
+}
+
+void
+GeoPointTree::buildAll()
+{
     if (!_points.empty()) {
         _nodes.reserve(2 * (_points.size() / kLeafSize + 1));
         build(0, std::uint32_t(_points.size()));

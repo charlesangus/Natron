@@ -65,6 +65,8 @@ enum GeoPointDeleteModeEnum {
     eGeoPointDeleteDegenerate,
 };
 
+class GeoBVH;
+class GeoHalfEdge;
 class GeoDetail;
 class GeoPointTree;
 class GeoVDBGrid;
@@ -218,6 +220,18 @@ public:
     std::shared_ptr<const GeoPointTree> pointTree() const;
 
     /**
+     * @brief The triangle BVH over the live polygons, cached like pointTree() and rebuilt only
+     * once the topology, the primitive numbering or P differ.
+     **/
+    std::shared_ptr<const GeoBVH> bvh() const;
+
+    /**
+     * @brief The half-edge view of the live polygons, cached like bvh() but keyed by the topology
+     * and the primitive numbering only, so moving points does not rebuild it.
+     **/
+    std::shared_ptr<const GeoHalfEdge> halfEdges() const;
+
+    /**
      * @brief Combined from per-page hashes of every attribute, topology column and group, the
      * index maps' tombstones and P's precision. Equal content hashes equal whatever the
      * attributes' creation order. Cached per detail and per attribute. Never 0.
@@ -257,6 +271,10 @@ private:
     std::shared_ptr<Cache> _cache;
 };
 
+// Per-primitive int32 intrinsics of Bezier curve primitives.
+inline constexpr const char* kGeoBezierOrderAttr = "bezierOrder";
+inline constexpr const char* kGeoBezierClosedAttr = "bezierClosed";
+
 /**
  * @brief The only way to change a detail. Starts from an empty detail or a copy of one, which
  * shares every page; each call detaches only the pages, attributes and groups it writes.
@@ -294,12 +312,26 @@ public:
 
     /**
      * @brief Appends vertexCounts.size() primitives of one type; primitive i uses the next
-     * vertexCounts[i] entries of @p points. Packed primitives take exactly one vertex. Returns
+     * vertexCounts[i] entries of @p points. Packed primitives take exactly one vertex. Bezier
+     * curves take the default order and are open; finish() rejects counts that do not fit. Returns
      * the first new primitive offset; the new primitives' offsets are consecutive.
      **/
     GeoOffset appendPrimitives(GeoPrimitiveTypeEnum type,
                                std::span<const std::int32_t> vertexCounts,
                                std::span<const GeoOffset> points);
+
+    /**
+     * @brief Appends Bezier curves of one order, one per entry of @p vertexCounts, over the
+     * control points in @p points. The order and closed flag are stored per primitive in the
+     * kGeoBezierOrderAttr and kGeoBezierClosedAttr primitive attributes. Throws
+     * std::invalid_argument for an order outside [kGeoBezierMinOrder, kGeoBezierMaxOrder] or a
+     * count geoBezierVertexCountValid() rejects, and as appendPrimitives() does. Returns the
+     * first new primitive offset.
+     **/
+    GeoOffset appendBezierCurves(std::int32_t order,
+                                 bool closed,
+                                 std::span<const std::int32_t> vertexCounts,
+                                 std::span<const GeoOffset> points);
 
     /** @brief Rewires a live vertex to another point. Throws std::invalid_argument on a dead vertex or point. */
     void setVertexPoint(GeoOffset vertex, GeoOffset point);
@@ -372,6 +404,8 @@ private:
     void resizeClass(GeoAttribClassEnum cls);
     void topologyChanged();
     void validate() const;
+    void validateBezierCurves() const;
+    void setBezierIntrinsics(GeoOffset begin, GeoOffset end, std::int32_t order, bool closed);
     void startBuilding();
     void pruneSharedDetails();
     void pruneSharedGrids();

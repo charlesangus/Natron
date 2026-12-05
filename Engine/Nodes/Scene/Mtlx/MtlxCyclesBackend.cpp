@@ -49,6 +49,7 @@
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesColour.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesGeometry.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesMath.h"
+#include "Engine/Nodes/Scene/Mtlx/MtlxCyclesProcedurals.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxCyclesSurfaces.h"
 #include "Engine/Nodes/Scene/Mtlx/MtlxSceneIndex.h"
 
@@ -567,6 +568,7 @@ buildCyclesBackend(bool directSurfaces,
     mapMtlxCyclesMath(*backend);
     mapMtlxCyclesColour(*backend);
     mapMtlxCyclesGeometry(*backend);
+    mapMtlxCyclesProcedurals(*backend);
     mapMtlxCyclesClosures(*backend);
     // The blur nodegraphs reduce to their input, which would translate as a silent no-op.
     backend->reject("blur");

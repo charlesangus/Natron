@@ -193,13 +193,15 @@ fileParameter()
     return token;
 }
 
-// The image node the MaterialX backend for Cycles makes, whose file is a filename.
-const TfToken&
-cyclesTextureType()
+// The image nodes the MaterialX backend for Cycles makes, whose file is a filename.
+bool
+isCyclesTextureType(const TfToken& type)
 {
-    static const TfToken token("cycles_image_texture");
+    static const TfToken image("cycles_image_texture");
+    static const TfToken hexTiledImage("cycles_mx_hextiledimage");
+    static const TfToken hexTiledNormalMap("cycles_mx_hextilednormalmap");
 
-    return token;
+    return type == image || type == hexTiledImage || type == hexTiledNormalMap;
 }
 
 const TfToken&
@@ -312,7 +314,7 @@ filterNetwork(HdMaterialNetworkInterface* network,
 
     for (const TfToken& node : network->GetNodeNames()) {
         const TfToken type = network->GetNodeType(node);
-        const bool native = type == cyclesTextureType();
+        const bool native = isCyclesTextureType(type);
         if (type != textureType() && !native) {
             continue;
         }

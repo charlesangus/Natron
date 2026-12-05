@@ -459,3 +459,127 @@ TEST_F(MtlxParityCyclesTest, EveryTranslatedAtomicNodeMatchesItsReferenceOrIsAnA
     EXPECT_TRUE(stale.empty()) << "nodedefs listed in " << exceptionsPath() << " that now match; entries to remove:\n"
                                << stale;
 }
+
+// Every type variant of the noise family, which the curated sweep above covers only by its first
+// variants. The hex-tiled nodes take a file, which a card cannot carry, so they are not in it.
+TEST_F(MtlxParityCyclesTest, EveryNoiseVariantMatchesItsReference)
+{
+    if (skipWithoutGL() || !CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const std::shared_ptr<const MtlxBackend> backend = MtlxSceneIndex::makeBackend(kMtlxCyclesRenderer);
+    ASSERT_TRUE(backend != nullptr);
+    static const std::set<std::string> categories = {
+        "noise2d", "noise3d", "fractal2d", "fractal3d", "cellnoise2d", "cellnoise3d", "worleynoise2d", "worleynoise3d", "unifiednoise2d", "unifiednoise3d"
+    };
+
+    std::string failures;
+    int cases = 0;
+    for (const ParityVariant& variant : translatedAtomics(*backend)) {
+        if (categories.count(variant.category) == 0) {
+            continue;
+        }
+        for (const std::string& output : variant.outputs) {
+            MtlxParity::Case nonDefault;
+            nonDefaultCase(variant, output, &nonDefault);
+            const std::pair<const char*, MtlxParity::Case> sets[] = { { "defaults", defaultCase(variant, output) }, { "non-default inputs", nonDefault } };
+            for (const auto& set : sets) {
+                ++cases;
+                const std::string difference = run(set.second);
+                if (!difference.empty()) {
+                    failures += "    " + variant.nodeDef + " (" + set.first + "): " + difference + "\n";
+                }
+            }
+        }
+    }
+    EXPECT_GT(cases, 0);
+    EXPECT_TRUE(failures.empty()) << "noise variants that differ from the MaterialX reference:\n"
+                                  << failures;
+}
+
+// The random nodes are nodegraphs over cell noise, so the atomic sweeps miss them. Their input is
+// scaled by 4096 before the cell lookup, so a varying input is a new cell every few samples and a
+// pixel's average depends on where the samples fall; only constant inputs compare.
+TEST_F(MtlxParityCyclesTest, RandomNodesMatchTheirReferenceForConstantInputs)
+{
+    if (skipWithoutGL() || !CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    std::string failures;
+    for (const char* name : { "ND_randomfloat_float", "ND_randomfloat_integer", "ND_randomcolor_float", "ND_randomcolor_integer" }) {
+        const MaterialX::NodeDefPtr nodeDef = MtlxLibrary::standard().nodeDef(name);
+        ASSERT_TRUE(nodeDef != nullptr) << name;
+        ParityVariant variant;
+        variant.nodeDef = name;
+        variant.category = nodeDef->getNodeString();
+        variant.type = nodeDef->getType();
+        MtlxParity::Case constant = defaultCase(variant, std::string());
+        int index = 0;
+        for (const MaterialX::InputPtr& input : nodeDef->getActiveInputs()) {
+            constant.inputs[input->getName()] = MtlxParity::Binding::constant(nonDefaultValue(input->getType(), index++));
+        }
+        const std::pair<const char*, MtlxParity::Case> sets[] = { { "defaults", defaultCase(variant, std::string()) }, { "non-default inputs", constant } };
+        for (const auto& set : sets) {
+            const std::string difference = run(set.second);
+            if (!difference.empty()) {
+                failures += std::string("    ") + name + " (" + set.first + "): " + difference + "\n";
+            }
+        }
+    }
+    EXPECT_TRUE(failures.empty()) << "random nodes that differ from the MaterialX reference:\n"
+                                  << failures;
+}
+
+// Noise, cell noise and worley noise of an object-space position over a flat card, against MaterialX's
+// own GLSL at the tolerance of the kernels' float arithmetic.
+TEST_F(MtlxParityCyclesTest, PositionNoisesOnAFlatCardMatchTheReferenceAt1e4)
+{
+    if (skipWithoutGL() || !CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    for (const char* nodeDef : { "ND_noise3d_float", "ND_cellnoise3d_float", "ND_worleynoise3d_float" }) {
+        MtlxParity::Case parityCase;
+        parityCase.nodeDef = nodeDef;
+        parityCase.inputs["position"] = MtlxParity::Binding::position(3.f);
+        parityCase.grid.width = kGridSize;
+        parityCase.grid.height = kGridSize;
+        MtlxParity::Tolerances tolerances;
+        tolerances.fallback = 1e-4;
+        const MtlxParity::Comparison comparison = MtlxParity::compareThroughUSDRender(evaluator(), getApp(), parityCase, kRenderDelegateCyclesId, tolerances);
+        EXPECT_TRUE(comparison.ok) << nodeDef << ": " << MtlxParity::describe(comparison);
+        HydraRender::releaseAllCpuEngines();
+        getApp()->getProject()->reset(false, true);
+    }
+}
+
+// The unified noise's type and style pick its branch, and an out-of-range value selects what the
+// MaterialX switch and worley functions do with it rather than the nearest valid one.
+TEST_F(MtlxParityCyclesTest, UnifiedNoiseTypesAndStylesMatchTheReference)
+{
+    if (skipWithoutGL() || !CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const struct {
+        const char* type;
+        const char* style;
+    } selections[] = { { "2", "0" }, { "3", "0" }, { "2", "1" }, { "2", "3" }, { "5", "0" } };
+
+    std::string failures;
+    for (const char* nodeDef : { "ND_unifiednoise2d_float", "ND_unifiednoise3d_float" }) {
+        ParityVariant variant;
+        variant.nodeDef = nodeDef;
+        variant.type = "float";
+        for (const auto& selection : selections) {
+            MtlxParity::Case parityCase;
+            nonDefaultCase(variant, std::string(), &parityCase);
+            parityCase.inputs["type"] = MtlxParity::Binding::constant(selection.type);
+            parityCase.inputs["style"] = MtlxParity::Binding::constant(selection.style);
+            const std::string difference = run(parityCase);
+            if (!difference.empty()) {
+                failures += std::string("    ") + nodeDef + " type " + selection.type + " style " + selection.style + ": " + difference + "\n";
+            }
+        }
+    }
+    EXPECT_TRUE(failures.empty()) << "unified noise selections that differ from the MaterialX reference:\n"
+                                  << failures;
+}

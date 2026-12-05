@@ -1,6 +1,11 @@
 ## Pending
 
 
+### 2026-12-05T17:20:00Z — change-request
+- refs: M624
+- Follow-up for F41 - Native Geometry Scene Index: hovering over a native-geometry prim in the scene viewer draws no bounds box, because the hover code (`Gui/SceneViewport.cpp` ~4715) measures only the `UsdStage`, and since the M624 cutover native geometry is served by `GeoSceneIndex` instead of the stage. ec25b4289d added `servedGeometryRange(const GeoSceneIndex&, const SdfPath&)` for framing; the hover box should use it the same way. Verify with a GUI script that hovers a native sphere and checks the drawn bounds match `geoDetailBounds`.
+
+
 ### 2026-12-05T16:40:00Z — change-request
 - refs: M507
 - New E14 milestone, "Deleted Driver Leaves Reader Expression Valid". Found in M507 - Lock-Free Knob Holder Lifetime: after `destroyNode` on a driver node that a reader's expression reads (e.g. reader `white` = driver `white`), `reader->isExpressionValid(0, &error)` stays true. Suspected cause (opus code reading, unconfirmed): `Node::deactivate` calls `markMissing` on the reader's expression but keeps the compiled function; while the driver is still activated and its Python variable still exists, the reader's `endChanges(true)` or the reader-from-driver disconnect reads the reader's value, the successful run marks the expression valid again (`Engine/KnobImpl.h` ~654-666), and nothing invalidates it later. Existing tests only check validity after deleting nodes with no connected readers (`GraphScalingGuiEdits`). Goal: deleting a node invalidates every expression that reads it, and the reader falls back to its own value. Verify with a gtest that destroys a driver set to 0.25 with a connected reader and asserts the expression is invalid and the reader no longer returns 0.25 (the M507 test keeps the driver at its 1.0 default, so it cannot tell fallback from a stale value).

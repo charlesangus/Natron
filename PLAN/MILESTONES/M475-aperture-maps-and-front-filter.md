@@ -32,7 +32,7 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
 
 ## Phase 475.0: M474 review follow-ups
 
-- [ ] M475.P0.T1 — Lobe defects from the Opus review of M474 - Traced Lens Creative Aberrations
+- [x] M475.P0.T1 — Lobe defects from the Opus review of M474 - Traced Lens Creative Aberrations
   - files: `Engine/Nodes/Filter/LensTable.{h,cpp}`, `Engine/Optics/PupilTerms.{h,cpp}`, `Engine/Nodes/Filter/TracedLens.cpp`, `Engine/Nodes/Filter/BokehKernel.cpp`, `Engine/Nodes/Filter/LensTableCache.cpp`, `Engine/Gpu/GpuLensTable.cpp`, `Tests/Native/NativeZDefocus_Test.cpp`, `Tests/Native/LensTable_Test.cpp`, `Tests/Native/LensTableGpu_Test.cpp`, `Tests/Native/OpticsPupilTerms_Test.cpp`
   - approach: composite lobes per 2D-grid entry before toFrame/blend (ψ_b = lobeAngleAt − entryAngle_b); blend Lobes Face Center in m-fold phase space (no wrap seam); h from the true field radius, not coverage-scaled rho; keep Flip Internals off the lobe term; drop or fix the dead cos²/sin² mix; lobe angle and face-centre act at lookup only (not in the bake cache key); integer lobe count asserted.
   - verify: tests: composite at ψ equals a table baked at that angle; a u>0 kernel's corner points +x; anamorphic (2D grid) lobes three-fold across cells; Face Center continuous across the old seam angle; even count; GPU lobe meshes per table at a tight tolerance.

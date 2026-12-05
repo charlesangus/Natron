@@ -213,7 +213,8 @@ protected:
     double _time = 0.;
 };
 
-// The bound only catches pathologies on shared runners; the printed medians are the measurement.
+// The bound is 3x the median measured on the CI runner (2.34 ms), rounded up to whole ms: it catches
+// a return of the per-shape costs. The first redraw is printed, not bounded.
 TEST_F(RotoOverlayDrawSpeedTest, UnchangedRedrawOf500SelectedShapes)
 {
     const unsigned long long beforeFirst = _ui->curvesOverlayRebuildCount();
@@ -241,5 +242,5 @@ TEST_F(RotoOverlayDrawSpeedTest, UnchangedRedrawOf500SelectedShapes)
               << ", first redraw " << firstMs << " ms, unchanged redraw median " << medianMs
               << " ms (min " << unchanged.front() << ", max " << unchanged.back() << "), unchanged tools median "
               << toolsMedianMs << " ms" << std::endl;
-    EXPECT_LE(medianMs, 200.);
+    EXPECT_LE(medianMs, 8.);
 }

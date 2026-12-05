@@ -395,8 +395,9 @@ TEST(GeoViewerLayer, EdgeHitsMapToPointPairsHighlightsAndAPattern)
     ScenePayload payload;
     std::string error;
     const GeoDetailConstPtr detail = makeDetail(0.);
-    ASSERT_TRUE(viewer.serve(detail, &payload, &error)) << error;
-    const std::shared_ptr<const GeoUsdConvert> convert = GeoViewerLayer::layerConvert(viewer.getIdentifier());
+    viewer.serve(detail);
+    ASSERT_TRUE(viewer.openLayer(&payload, &error)) << error;
+    const std::shared_ptr<const GeoUsdConvert> convert = viewer.layerConvert();
     ASSERT_TRUE(convert != nullptr);
 
     std::vector<GeoViewerLayer::ComponentHit> hits(5);

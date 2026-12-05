@@ -2647,6 +2647,7 @@ getLiveTextureSource(const EffectInstance& consumer,
         }
         source->node.reset();
         source->consumer = consumer.getNode();
+        source->inputNb = inputNb;
         source->nodeName = found->second;
         source->layer = layer;
         source->contentHash = 0;
@@ -2666,6 +2667,7 @@ getLiveTextureSource(const EffectInstance& consumer,
     }
     source->node = node;
     source->consumer = consumer.getNode();
+    source->inputNb = inputNb;
     source->nodeName = node->getFullyQualifiedName();
     source->layer = layer;
     source->contentHash = input->getHash();

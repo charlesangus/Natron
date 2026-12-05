@@ -1472,3 +1472,5 @@ Ctrl+click now sets the clone/reveal source for USDTexturePaint and GeoTexturePa
 
 ### 2026-12-05T05:30:00Z — change-request — debug Tests link runs out of memory in PR CI
 The PR CI debug leg's `Tests/Tests` link is killed by the OOM killer (`ld terminated with signal 9`) even with `NATRON_LINK_JOBS: 1` (ci.yml:275): seen on PR #540 (M238 follow-up) and PR #539 (M468) on 2026-12-05; a rerun usually passes, so it sits right at the 16 GB runner's limit. Options: link with `-Wl,--no-keep-memory` / `--reduce-memory-overheads`, use lld or mold, `-gsplit-dwarf` (debug info out of the link), or split the Tests executable by area. Small, E2. (natron-executor-6)
+
+- 2026-12-05 (natron-executor-5, from M258 - MoonRay Deep Output): MoonRay fork volume deep segments convert the union of the samples' ray distances to depth with the mean ray direction (`DeepBuffer.cc` ~708–762, 1362), so slanted pixels' fog segments overreach the volume by up to ~3% of depth. Fix: convert each sample's t-range to z before merging. Candidate small follow-up milestone in F24 or later.

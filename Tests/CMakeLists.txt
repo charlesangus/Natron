@@ -217,6 +217,7 @@ set(Tests_SOURCES
     RotoUndoGesture_Test.cpp
     RotoDragUndo_Test.cpp
     RotoCurvesOverlayCache_Test.cpp
+    RotoOverlayDrawSpeed_Test.cpp
     RotoInsertPointDrag_Test.cpp
     RotoOverlayHomography_Test.cpp
     RotoDragRenderThrottle_Test.cpp

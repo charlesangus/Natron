@@ -4577,6 +4577,24 @@ matrixToOpenGL(const Transform::Matrix3x3& mat,
     oglMat[15] = mat.i;
 }
 
+void
+drawWithProbe(NodeOverlayRenderer& renderer,
+              const OverlayDrawList& list,
+              const OverlayDrawState& state,
+              OverlaySupport* viewport)
+{
+    OverlayDrawProbe* drawProbe = OverlayDrawProbe::instance();
+    if (!drawProbe) {
+        renderer.draw(list, state, viewport);
+
+        return;
+    }
+    const unsigned long long uploadsBefore = renderer.uploadCount();
+    const double startMs = OverlayDrawProbe::nowMs();
+    renderer.draw(list, state, viewport);
+    drawProbe->noteDrawList(OverlayDrawProbe::nowMs() - startMs, renderer.uploadCount() - uploadsBefore);
+}
+
 } // namespace
 
 void
@@ -4593,7 +4611,7 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
             renderer.reset(new NodeOverlayRenderer());
         }
         _imp->overlayRenderersDrawn.insert(&list);
-        renderer->draw(list, state, this);
+        drawWithProbe(*renderer, list, state, this);
 
         return;
     }
@@ -4631,7 +4649,7 @@ ViewerGL::drawOverlayDrawList(const OverlayDrawList& list,
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
     glLoadMatrixd(_imp->overlayMapping.modelview);
-    renderer->draw(mapped, state, this);
+    drawWithProbe(*renderer, mapped, state, this);
     glMatrixMode(GL_MODELVIEW);
     glPopMatrix();
 }

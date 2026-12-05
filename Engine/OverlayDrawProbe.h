@@ -44,7 +44,8 @@ NATRON_NAMESPACE_ENTER
  * @brief Times each viewer overlay pass for the GUI bench. When NATRON_OVERLAY_DRAW_LOG names a
  * path, every pass appends one JSON line: start_ms and end_ms on std::chrono::steady_clock, and
  * duration_ms between them. A pass that mapped overlays through a chain also has map_ms and
- * map_incomplete (0 or 1). A pass also has paint_ms and image_ms (see notePass) and an overlays
+ * map_incomplete (0 or 1). A pass also has paint_ms and image_ms (see notePass), lists, renderer_ms
+ * and uploads (see noteDrawList) and an overlays
  * array with one entry per overlay the viewer considered: node, relation, visible, path, legs,
  * legs_gone, mapper, pending and complete. Main thread only, except noteJob() and noteJobStarted().
  *
@@ -126,11 +127,17 @@ public:
     void noteMapperState(const char* mapper, bool pending, bool complete);
 
     /**
+     * @brief Counts one draw list drawn in the pass being timed: rendererMs is its wall time in the
+     * renderer's draw, uploads included, and uploads how many vertex uploads that draw made.
+     **/
+    void noteDrawList(double rendererMs, unsigned long long uploads);
+
+    /**
      * @brief mapMs, when not negative, is the part of the pass spent in the overlay mappers' update()
      * on the calling thread; mapIncomplete says a mapped copy still lacked a mapping at the end of it.
      * paintStartMs, when not negative, is when the viewer's paint began: image_ms is the time from
      * then to startMs (the texture draw and the GL queue's drain), paint_ms the time to endMs.
-     * Writes and clears the overlays noted since the last pass.
+     * Writes and clears the overlays and draw lists noted since the last pass.
      **/
     void notePass(double startMs, double endMs, double mapMs = -1., bool mapIncomplete = false, double paintStartMs = -1.);
 
@@ -148,6 +155,9 @@ private:
 
     std::FILE* _log;
     std::vector<OverlayRecord> _overlays;
+    int _lists;
+    double _rendererMs;
+    unsigned long long _uploads;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -455,13 +455,17 @@ over the hover and unchanged passes (`headline` is `values`). Fields, each with 
 | `overlay_warp_map_cached` | the same over unchanged redraws after the mapping landed |
 | `overlay_warp_cached_frame` | wall time of an unchanged `repaint()` (the whole frame, image and overlays) |
 | `overlay_warp_cached_overlay` | the overlay pass alone over the same redraws, as `overlay_draw` reports it |
+| `overlay_warp_cached_renderer` | the part of each of those passes spent drawing draw lists (the probe's `renderer_ms`) |
+| `overlay_warp_cached_other` | the rest of each pass: `duration_ms - renderer_ms` (the interacts building and walking their lists, mapping, raw GL, and the drain of the GL work the lists queued) |
 | `overlay_warp_remap_map` | per-frame mapping time on the GUI thread while a knob change is remapped |
 
 Also `overlay_warp_land_ms` (first mapping, from the select-all until a pass reports it landed),
 `overlay_warp_remap_land_ms` (knob change until landed), `overlay_warp_remap_landed`,
 `overlay_warp_remap_saw_incomplete` (false means the knob change never reached the mapper, so the remap
 figures are not a remap) and `overlay_warp_cached_incomplete` (unchanged passes that still lacked a
-mapping; should be 0). `none` runs the matrix path, which has no mapper (unless the viewer reports otherwise), so its mapping time is 0 and its
+mapping; should be 0). Over the same passes, `overlay_warp_cached_lists_p50` and `_lists_max` count the
+draw lists drawn per pass, and `overlay_warp_cached_uploads` and `_uploads_max` the vertex uploads in total
+and per pass (0 once the lists are built). `none` runs the matrix path, which has no mapper (unless the viewer reports otherwise), so its mapping time is 0 and its
 cached frame and overlay times are the baseline to compare the chains with. Compare `none` with the
 `overlay_draw_all` figures of the same shape count to check the matrix path against the `overlay` preset.
 
@@ -549,11 +553,15 @@ Passes that mapped no overlay (the matrix path) have neither field. The stamps a
 duration includes the GPU work the overlays queued, not just the time to issue it; that wait is
 only paid while the variable is set.
 
-Every pass also carries the paint split and one entry per overlay node the viewer considered:
+Every pass also carries the paint split, the draw-list split and one entry per overlay node the viewer considered:
 
 - `paint_ms`: the viewer's `paintGL` from its start to the end of the pass; `image_ms`: its start to the
   start of the pass (the image textures, the wipe and ROI drawing, and the GL queue draining), so
   `paint_ms - image_ms` is the overlay pass itself.
+- `lists`: the draw lists the viewer drew in the pass (plain and mapped copies alike); `renderer_ms`: the
+  wall time spent issuing them, vertex uploads included, but not the mapping; `uploads`: the vertex
+  uploads among them. The GPU may run the queued draws later, in the drain at the end of the pass, so
+  `duration_ms - renderer_ms` holds that drain as well as the time spent outside the draw lists.
 - `overlays[]`, in draw order, each with `node` (script name), `relation` (`downstream`, `upstream`,
   `sibling` or `unrelated`, as the overlay path resolved), `visible` (0 when the overlay cannot be placed
   at this frame, and then it is not drawn), `path` (`matrix` when every leg composes to a matrix, `chain`

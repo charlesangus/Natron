@@ -1172,6 +1172,20 @@ try:
             rec[prefix + "_p95_ms"] = round(p95(values), 4)
             rec[prefix + "_max_ms"] = round(max(values), 4)
 
+    def draw_split(rec, prefix, passes):
+        """Where the passes' time went: draw lists drawn, renderer time (uploads included) and the
+        rest of the pass, and vertex uploads. Logs from before the probe had these fields are skipped."""
+        split = [r for r in passes if "renderer_ms" in r]
+        spread(rec, prefix + "_renderer", [float(r["renderer_ms"]) for r in split])
+        spread(rec, prefix + "_other", [float(r["duration_ms"]) - float(r["renderer_ms"]) for r in split])
+        lists = [int(r["lists"]) for r in split]
+        uploads = [int(r["uploads"]) for r in split]
+        if split:
+            rec[prefix + "_lists_p50"] = statistics.median(lists)
+            rec[prefix + "_lists_max"] = max(lists)
+            rec[prefix + "_uploads"] = sum(uploads)
+            rec[prefix + "_uploads_max"] = max(uploads)
+
     def warp_curve_square(ctx, pts, t):
         bez = ctx.createBezier(pts[0][0], pts[0][1], t)
         if bez is None:
@@ -1352,6 +1366,7 @@ try:
             spread(rec, "overlay_warp_map_cached", cached)
             spread(rec, "overlay_warp_cached_frame", st.get("frames", []))
             spread(rec, "overlay_warp_cached_overlay", [float(r["duration_ms"]) for r in cached_passes])
+            draw_split(rec, "overlay_warp_cached", cached_passes)
             rec["overlay_warp_cached_incomplete"] = sum(1 for r in cached_passes if r.get("map_incomplete"))
             st["headline"].extend(hover + cached)
             if nudge is not None and "land" in st:

@@ -87,6 +87,9 @@ OverlayDrawProbe::stop()
 
 OverlayDrawProbe::OverlayDrawProbe(std::FILE* log)
     : _log(log)
+    , _lists(0)
+    , _rendererMs(0.)
+    , _uploads(0)
 {
 }
 
@@ -136,6 +139,15 @@ OverlayDrawProbe::noteMapperState(const char* mapper,
     record.complete = record.complete && complete;
 }
 
+void
+OverlayDrawProbe::noteDrawList(double rendererMs,
+                               unsigned long long uploads)
+{
+    ++_lists;
+    _rendererMs += rendererMs;
+    _uploads += uploads;
+}
+
 namespace {
 // Script names are identifiers, so quotes and backslashes only need guarding against odd input.
 std::string
@@ -169,6 +181,7 @@ OverlayDrawProbe::notePass(double startMs,
     if (paintStartMs >= 0.) {
         std::fprintf(_log, ", \"paint_ms\": %.4f, \"image_ms\": %.4f", endMs - paintStartMs, startMs - paintStartMs);
     }
+    std::fprintf(_log, ", \"lists\": %d, \"renderer_ms\": %.4f, \"uploads\": %llu", _lists, _rendererMs, _uploads);
     std::fprintf(_log, ", \"overlays\": [");
     for (std::size_t i = 0; i < _overlays.size(); ++i) {
         const OverlayRecord& o = _overlays[i];
@@ -195,6 +208,9 @@ OverlayDrawProbe::notePass(double startMs,
     std::fprintf(_log, "]}\n");
     std::fflush(_log);
     _overlays.clear();
+    _lists = 0;
+    _rendererMs = 0.;
+    _uploads = 0;
 }
 
 NATRON_NAMESPACE_EXIT

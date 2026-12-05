@@ -29,6 +29,8 @@
 #include <cmath>
 #include <deque>
 #include <limits>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <vector>
@@ -263,8 +265,17 @@ public:
     typedef std::unordered_map<const DSNode*, VisibleNodeRows> VisibleRowsMap;
 
     void collectVisibleRows(VisibleRowsMap* visible) const;
+    // The times, offset as drawn, of the selected keys counted in each item row's key times,
+    // by item row and by the node row above it
+    struct SelectedItemKeyTimes {
+        std::unordered_map<const QTreeWidgetItem*, std::set<double>> byItemRow;
+        std::unordered_map<const QTreeWidgetItem*, std::set<double>> byNodeRow;
+    };
+
+    void collectSelectedItemKeyTimes(SelectedItemKeyTimes* selected) const;
     void accumulateKeyTimes(const DSKnobPtr& dsKnob, std::map<double, bool>* times) const;
-    void accumulateSubtreeKeyTimes(const DSNode& dsNode, QTreeWidgetItem* row, std::map<double, bool>* times) const;
+    void accumulateItemKeyTimes(const std::map<double, int>& keyTimes, double offset, const std::set<double>* selected,
+                                std::map<double, bool>* times) const;
     void drawSummaryKeys(QTreeWidgetItem* row, const std::map<double, bool>& times, bool hasSingleKfTimeSelected,
                          const double* fixedTime, const QColor& selectionColor) const;
 
@@ -278,7 +289,7 @@ public:
 
     void drawRange(const DSNodePtr &dsNode) const;
     void drawAppendClipSegments(const DSNodePtr& dsNode, const RectD& clipRectZoomCoords, const QColor& fillColor, bool isSelected) const;
-    void drawKeyframes(const DSNodePtr& dsNode, const VisibleNodeRows& visible) const;
+    void drawKeyframes(const DSNodePtr& dsNode, const VisibleNodeRows& visible, const SelectedItemKeyTimes& selected) const;
 
     void drawTexturedKeyframe(DopeSheetViewPrivate::KeyframeTexture textureType,
                               bool drawTime,
@@ -329,6 +340,7 @@ public:
 
     void refreshKeyTimeOffsets();
     double keyTimeOffset(const DSKnobPtr& dsKnob) const;
+    double keyTimeOffset(const DSNode& dsNode) const;
 
     /* attributes */
     DopeSheetView *q_ptr;
@@ -1094,6 +1106,8 @@ DopeSheetViewPrivate::drawRows() const
     DSTreeItemNodeMap treeItemsAndDSNodes = model->getItemNodeMap();
     VisibleRowsMap visibleRows;
     collectVisibleRows(&visibleRows);
+    SelectedItemKeyTimes selectedItemKeyTimes;
+    collectSelectedItemKeyTimes(&selectedItemKeyTimes);
 
     // Perform drawing
     {
@@ -1146,7 +1160,7 @@ DopeSheetViewPrivate::drawRows() const
             }
 
             if ((nodeType != eDopeSheetItemTypeGroup) && (visible != visibleRows.end())) {
-                drawKeyframes(dsNode, visible->second);
+                drawKeyframes(dsNode, visible->second, selectedItemKeyTimes);
             }
         }
 
@@ -1516,19 +1530,47 @@ DopeSheetViewPrivate::accumulateKeyTimes(const DSKnobPtr& dsKnob,
 }
 
 void
-DopeSheetViewPrivate::accumulateSubtreeKeyTimes(const DSNode& dsNode,
-                                                QTreeWidgetItem* row,
-                                                std::map<double, bool>* times) const
+DopeSheetViewPrivate::collectSelectedItemKeyTimes(SelectedItemKeyTimes* selected) const
 {
-    const DSTreeItemKnobMap& knobRows = dsNode.getItemKnobMap();
+    DopeSheetKeyPtrList keys;
+    std::vector<DSNodePtr> nodes;
+    model->getSelectionModel()->getCurrentSelection(&keys, &nodes);
 
-    for (int i = 0; i < row->childCount(); ++i) {
-        QTreeWidgetItem* child = row->child(i);
-        DSTreeItemKnobMap::const_iterator found = knobRows.find(child);
-        if (found != knobRows.end()) {
-            accumulateKeyTimes(found->second, times);
+    for (DopeSheetKeyPtrList::const_iterator it = keys.begin(); it != keys.end(); ++it) {
+        DSKnobPtr dsKnob = (*it)->context.lock();
+        QTreeWidgetItem* row = dsKnob ? dsKnob->getTreeItem() : nullptr;
+        if (!row || row->isHidden() || dsKnob->isHiddenDriverRow() || (dsKnob->getDimension() == -1)) {
+            continue;
         }
-        accumulateSubtreeKeyTimes(dsNode, child, times);
+        QTreeWidgetItem* itemRow = row->parent();
+        while (itemRow && !isRotoItemRow(itemRow)) {
+            itemRow = itemRow->parent();
+        }
+        if (!itemRow) {
+            continue;
+        }
+        const double time = (*it)->key.getTime() + keyTimeOffset(dsKnob);
+        selected->byItemRow[itemRow].insert(time);
+        selected->byNodeRow[itemRow->parent()].insert(time);
+    }
+}
+
+void
+DopeSheetViewPrivate::accumulateItemKeyTimes(const std::map<double, int>& keyTimes,
+                                             double offset,
+                                             const std::set<double>* selected,
+                                             std::map<double, bool>* times) const
+{
+    // A frame of margin around the zoom range keeps the keys that the exact test below lets in
+    // whatever the rounding of the offset.
+    for (std::map<double, int>::const_iterator it = keyTimes.lower_bound(zoomContext.left() - offset - 1.);
+         it != keyTimes.end() && (it->first <= zoomContext.right() - offset + 1.); ++it) {
+        const double keyTime = it->first + offset;
+        if ((keyTime < zoomContext.left()) || (keyTime > zoomContext.right())) {
+            continue;
+        }
+        bool& isSelected = (*times)[keyTime];
+        isSelected = isSelected || (selected && selected->count(keyTime));
     }
 }
 
@@ -1562,7 +1604,8 @@ DopeSheetViewPrivate::drawSummaryKeys(QTreeWidgetItem* row,
  */
 void
 DopeSheetViewPrivate::drawKeyframes(const DSNodePtr& dsNode,
-                                    const VisibleNodeRows& visible) const
+                                    const VisibleNodeRows& visible,
+                                    const SelectedItemKeyTimes& selected) const
 {
     running_in_main_thread_and_context(q_ptr);
 
@@ -1636,20 +1679,28 @@ DopeSheetViewPrivate::drawKeyframes(const DSNodePtr& dsNode,
             drawSummaryKeys(rootItem, knobTimes, hasSingleKfTimeSelected, nullptr, selectionColor);
         }
 
+        const double itemOffset = keyTimeOffset(*dsNode);
+
         // Master keys in curve-context item rows
         for (std::size_t i = 0; i < visible.itemRows.size(); ++i) {
+            QTreeWidgetItem* itemRow = visible.itemRows[i];
+            std::unordered_map<const QTreeWidgetItem*, std::set<double>>::const_iterator selectedTimes = selected.byItemRow.find(itemRow);
             std::map<double, bool> itemTimes;
-            accumulateSubtreeKeyTimes(*dsNode, visible.itemRows[i], &itemTimes);
-            drawSummaryKeys(visible.itemRows[i], itemTimes, hasSingleKfTimeSelected, &kfTimeSelected, selectionColor);
+            accumulateItemKeyTimes(dsNode->getItemRowKeyTimes(itemRow), itemOffset,
+                                   (selectedTimes != selected.byItemRow.end()) ? &selectedTimes->second : nullptr, &itemTimes);
+            drawSummaryKeys(itemRow, itemTimes, hasSingleKfTimeSelected, &kfTimeSelected, selectionColor);
         }
 
         // Master keys in the node row
         if (visible.nodeRow) {
             std::map<double, bool> nodeTimes;
-            const DSTreeItemKnobMap& knobRows = dsNode->getItemKnobMap();
-            for (DSTreeItemKnobMap::const_iterator it = knobRows.begin(); it != knobRows.end(); ++it) {
-                accumulateKeyTimes(it->second, &nodeTimes);
+            const std::vector<DSKnobPtr>& knobRows = dsNode->getNodeKnobRows();
+            for (std::size_t i = 0; i < knobRows.size(); ++i) {
+                accumulateKeyTimes(knobRows[i], &nodeTimes);
             }
+            std::unordered_map<const QTreeWidgetItem*, std::set<double>>::const_iterator selectedTimes = selected.byNodeRow.find(dsNode->getTreeItem());
+            accumulateItemKeyTimes(dsNode->getItemKeyTimes(), itemOffset,
+                                   (selectedTimes != selected.byNodeRow.end()) ? &selectedTimes->second : nullptr, &nodeTimes);
             drawSummaryKeys(dsNode->getTreeItem(), nodeTimes, hasSingleKfTimeSelected, nullptr, selectionColor);
         }
     }
@@ -2913,6 +2964,18 @@ DopeSheetViewPrivate::keyTimeOffset(const DSKnobPtr& dsKnob) const
     return (found == keyTimeOffsets.end()) ? 0. : found->second;
 }
 
+double
+DopeSheetViewPrivate::keyTimeOffset(const DSNode& dsNode) const
+{
+    if (keyTimeOffsets.empty()) {
+        return 0.;
+    }
+    NodePtr node = dsNode.getInternalNode();
+    std::map<const Node*, double>::const_iterator found = node ? keyTimeOffsets.find(node.get()) : keyTimeOffsets.end();
+
+    return (found == keyTimeOffsets.end()) ? 0. : found->second;
+}
+
 void
 DopeSheetViewPrivate::updateCurveWidgetFrameRange()
 {
@@ -3580,8 +3643,8 @@ DopeSheetView::onRangeNodeCurveChanged()
 void
 DopeSheetView::onHierarchyViewItemExpandedOrCollapsed(QTreeWidgetItem *item)
 {
-    // Compute the range rects of affected items
-    {
+    // Node ranges are frame spans of node rows; rows inside a node cannot change them.
+    if (item && (item->data(0, QT_ROLE_CONTEXT_TYPE).toInt() < eDopeSheetItemTypeKnobRoot)) {
         DSNodePtr dsNode = _imp->model->findParentDSNode(item);
         if (dsNode) {
             _imp->computeRangesBelow( dsNode.get() );

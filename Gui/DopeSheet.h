@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <list>
+#include <map>
 #include <memory>
 #include <unordered_set>
 #include <vector>
@@ -178,6 +179,20 @@ public:
     // Marks an item row animated or not, counting the marked ones
     void setItemRowShown(QTreeWidgetItem* itemRow, bool shown);
     bool hasShownItemRows() const;
+
+    // The rows of the node's own knobs and their drivers, without the curve-context item rows
+    const std::vector<DSKnobPtr>& getNodeKnobRows() const;
+
+    /**
+     * @brief Key times, with how many shown rows have a key there, of the rows under one item
+     * row, and of the rows under all of them. Recounted on read for the item rows marked stale.
+     **/
+    const std::map<double, int>& getItemRowKeyTimes(QTreeWidgetItem* itemRow);
+    const std::map<double, int>& getItemKeyTimes();
+
+    // Marks stale the key times of the item row holding row, if any
+    void markKeyTimesStale(QTreeWidgetItem* row);
+    void markAllKeyTimesStale();
 
 private:
     std::unique_ptr<DSNodePrivate> _imp;
@@ -503,6 +518,9 @@ public:
     // Index a Roto item's shape or knob row for findShapeDSKnob and findDSKnob
     void registerItemRow(const DSKnobPtr& row);
     void unregisterItemRow(const DSKnobPtr& row);
+
+    // Index the top row of a node's own knob for findDSKnob and findDSNode
+    void registerNodeKnobRow(const DSKnobPtr& row);
 
     // Other
     SequenceTime getCurrentFrame() const;

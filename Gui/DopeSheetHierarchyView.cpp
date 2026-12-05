@@ -352,6 +352,7 @@ HierarchyViewPrivate::checkKnobsVisibleState(DSNode *dsNode)
             checkKnobVisibleState( knobContext.get() );
         }
     }
+    dsNode->markAllKeyTimesStale();
 
     QTreeWidgetItem* nodeItem = dsNode->getTreeItem();
     for (int i = 0; i < nodeItem->childCount(); ++i) {

@@ -27,13 +27,16 @@
 
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <set>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include "Engine/Geo/GeoBezier.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Geometry/GeoGroup.h"
@@ -397,4 +400,31 @@ TEST(GeoGroupTest, ExpandAndPromoteLeaveOtherPagesShared)
             EXPECT_EQ(in->values().page(i).get(), after->values().page(i).get());
         }
     }
+}
+
+TEST(GeoGroupTest, EdgeGroupConvertsBezierCurvesToPolylinesAndReportsIt)
+{
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(4);
+    for (int i = 0; i < 4; ++i) {
+        builder.setPointPosition(first + i, double(i), double(i % 2), 0.);
+    }
+    const std::vector<GeoOffset> ids = { first, first + 1, first + 2, first + 3 };
+    const std::int32_t count = 4;
+    (void)builder.appendBezierCurves(4, false, std::span<const std::int32_t>(&count, 1), ids);
+
+    GeoGroupParams params;
+    params.name = "edges1";
+    params.elements = eGeoGroupElementEdges;
+    params.usePattern = false;
+    params.useBounding = true;
+    params.centre = { 1.5, 0.5, 0. };
+    params.size = { 10., 10., 10. };
+    std::string info;
+    EXPECT_TRUE(geoEnsurePolylines(builder, &info));
+    EXPECT_FALSE(info.empty());
+    const GeoDetail out = grouped(builder.finish(), params);
+    out.primitiveMap().forEachLive([&](GeoIndex, GeoOffset prim) {
+        EXPECT_EQ(eGeoPrimitivePolyline, out.primitiveType(prim));
+    });
 }

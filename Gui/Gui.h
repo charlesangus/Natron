@@ -321,6 +321,12 @@ public:
 
     void clearColorPickers();
 
+    void registerNewPositionPicker(KnobDoublePtr knob);
+
+    void removePositionPicker(KnobDoublePtr knob);
+
+    void setPositionPickersPosition(double x, double y);
+
     bool hasPickers() const;
 
     void initProjectGuiKnobs();

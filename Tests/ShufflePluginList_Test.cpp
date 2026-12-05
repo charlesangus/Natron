@@ -60,7 +60,8 @@ TEST(ShufflePluginList, NativeShuffleAndShuffleCopyAreTheOnlyChannelShuffles)
         for (PluginVersionsOrdered::const_iterator vit = it->second.begin(); vit != it->second.end(); ++vit) {
             const Plugin* p = *vit;
 
-            if (!p->getGrouping().contains(channelGroup)) {
+            // Top-level menu only: deep plugins sit in the Deep/Channel subgroup.
+            if (p->getGrouping().isEmpty() || p->getGrouping().front() != channelGroup) {
                 continue;
             }
             if (p->getPluginID().contains(shuffleSubstring) || p->getPluginLabel().contains(shuffleSubstring)) {

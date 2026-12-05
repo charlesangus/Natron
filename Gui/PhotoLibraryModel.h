@@ -35,6 +35,7 @@
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QThreadPool>
+#include <QtCore/QTimer>
 #include <QtGui/QImage>
 #include <QtGui/QPixmap>
 
@@ -54,7 +55,9 @@ NATRON_NAMESPACE_ENTER
  * row shows its image's thumbnail until its take is rendered. An image with takes, and every take
  * row, asks the PhotoThumbnailRenderer for the take rendered through its graph (an image row for
  * its main take) and shows it once it arrives; one that cannot be rendered keeps the embedded
- * thumbnail and reports the error through ThumbnailErrorRole and its tooltip.
+ * thumbnail and reports the error through ThumbnailErrorRole and its tooltip. A row whose error
+ * was the renderer failing to start is asked for again after PhotoThumbnailRenderer::kStartRetryMs;
+ * any other error stands until the row's takes change.
  *
  * The catalog must outlive the model, or be detached with setCatalog(nullptr) first. The model
  * follows the catalog's change notifications for rating, pick, label, sidecar state and takes;
@@ -158,7 +161,8 @@ private:
     void requestRendered(const Row& row) const;
     void onRenderedBytes(std::int64_t imageId, std::int64_t requestedTakeId, const QByteArray& jpeg);
     void onRenderedDecoded(std::uint64_t generation, std::int64_t key, std::int64_t imageId, const QImage& image);
-    void onRenderFailed(std::int64_t imageId, std::int64_t requestedTakeId, const QString& error);
+    void onRenderFailed(std::int64_t imageId, std::int64_t requestedTakeId, const QString& error, bool retryable);
+    void expireRetryableErrors();
     void emitRenderedChanged(std::int64_t key, std::int64_t imageId, const QVector<int>& roles);
     void dropRendered(std::int64_t imageId);
     static QString sourceKeyFor(std::int64_t mtime, bool embedded = true);
@@ -194,6 +198,8 @@ private:
     QHash<std::int64_t, QPixmap> _rendered;
     std::deque<std::int64_t> _renderedOrder;
     QHash<std::int64_t, QString> _renderErrors;
+    QHash<std::int64_t, std::int64_t> _retryableRenderErrors;
+    QTimer _renderRetryTimer;
 };
 
 NATRON_NAMESPACE_EXIT

@@ -77,7 +77,8 @@ class PhotoCatalog;
  * catalog; it only ever does a few lookups per event-loop turn. Hashing a take file runs on a
  * pool thread, and the result is remembered per file, size and modification time. A catalog that
  * is busy (an import holds it) defers the request or the store. Renders wait while a viewer of
- * any open project is rendering.
+ * any open project is rendering; a child already working on a take is stopped (SIGSTOP) until the
+ * viewer is done, and the time it spends stopped does not count against its time limit.
  **/
 class PhotoThumbnailRenderer : public QObject {
     Q_OBJECT
@@ -135,8 +136,10 @@ Q_SIGNALS:
     /// requested, takeId the take it was made from.
     void thumbnailReady(qlonglong imageId, qlonglong requestedTakeId, qlonglong takeId, const QByteArray& jpeg);
 
-    /// The take cannot be rendered; the embedded thumbnail stays.
-    void thumbnailFailed(qlonglong imageId, qlonglong requestedTakeId, const QString& error);
+    /// The take cannot be rendered; the embedded thumbnail stays. retryable is true when the
+    /// thumbnail renderer could not be started, which a request made after kStartRetryMs may
+    /// overcome; otherwise the take's current content is what failed.
+    void thumbnailFailed(qlonglong imageId, qlonglong requestedTakeId, const QString& error, bool retryable);
 
 private:
     enum Stage {
@@ -190,7 +193,7 @@ private:
     void noteStartFailure();
     bool startsSuspended();
     void deliver(const Resolved& resolved, const std::string& jpeg);
-    void failActive(const std::string& message, bool remember);
+    void failActive(const std::string& message, bool remember, bool retryable = false);
     void finishActive();
     void flushStores();
 
@@ -205,6 +208,10 @@ private:
     void onJobResult(bool ok, const std::string& message);
     void onIdle();
     void onWatchdog();
+    void watchJob();
+    void unwatchJob();
+    void onViewerCheck();
+    void continueWorker();
 
     PhotoCatalog* _catalog = nullptr;
     std::uint64_t _generation = 0;
@@ -223,6 +230,9 @@ private:
     QTimer _pumpTimer;
     QTimer _idleTimer;
     QTimer _watchdogTimer;
+    QTimer _viewerTimer;
+    bool _workerStopped = false;
+    int _watchdogRemainingMs = 0;
     int _idleMs = kDefaultIdleTimeoutMs;
     QString _executable;
 

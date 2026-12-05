@@ -50,6 +50,7 @@
 #include "Engine/Nodes/IO/RenderOutput.h"
 #include "Engine/Nodes/Image/EdgeModeKnob.h"
 #include "Engine/Photo/PhotoTakes.h"
+#include "Engine/Photo/PhotoThumbnailWorker.h"
 #include "Engine/Project.h"
 #include "Engine/RectD.h"
 #include "Engine/RenderScale.h"
@@ -68,7 +69,6 @@
 NATRON_NAMESPACE_ENTER
 
 namespace {
-constexpr const char* kThumbnailPurpose = "thumbnail";
 constexpr const char* kLoupeNamePrefix = "Natron_Photo_Loupe_";
 
 const char* const kLoanedKnobNames[] = {
@@ -111,15 +111,6 @@ sameSource(const PhotoLoupe::Source& a,
     return a.imagePath == b.imagePath && a.isTake == b.isTake && a.takeName == b.takeName;
 }
 
-std::string
-stringValue(const NodePtr& node,
-            const char* name)
-{
-    KnobString* knob = dynamic_cast<KnobString*>(node->getKnobByName(name).get());
-
-    return knob ? knob->getValue() : std::string();
-}
-
 bool
 rodOf(Gui* gui,
       const NodePtr& root,
@@ -134,34 +125,28 @@ rodOf(Gui* gui,
     return root->getEffectInstance()->getRegionOfDefinition_public(root->getHashValue(), time, RenderScale::identity, ViewIdx(0), rod, &isProjectFormat) == eStatusOK;
 }
 
-/// The node of group that feeds the take's picture, null when the take has none.
+/// The node of group that feeds the take's picture, by the thumbnail renderer's rule, null when the
+/// take has none. The take's top-level Viewers are not restored into group; viewerInputs names
+/// what each one's first input was connected to.
 NodePtr
-pickOutput(const NodeGroupPtr& group,
-           const std::string& viewerFeedName)
+pickOutput(const NodePtr& groupNode,
+           const NodeGroupPtr& group,
+           const std::vector<std::pair<std::string, std::string>>& viewerInputs)
 {
-    NodePtr thumbnail;
-    NodePtr first;
-    const NodesList nodes = group->getNodes();
-    for (const NodePtr& node : nodes) {
-        if (!node || !node->isActivated() || (node->getPluginID() != PLUGINID_NATRON_RENDEROUTPUT)) {
-            continue;
+    NodesList nodes;
+    group->getNodes_recursive(nodes, true);
+    std::vector<TakeViewerFeed> feeds = viewerFeedsOf(nodes);
+    const std::string prefix = groupNode->getFullyQualifiedName() + ".";
+    for (const auto& viewer : viewerInputs) {
+        TakeViewerFeed feed;
+        feed.viewerPath = prefix + viewer.first;
+        feed.feed = group->getNodeByName(viewer.second);
+        if (feed.feed) {
+            feeds.push_back(feed);
         }
-        if (!first || node->getScriptName_mt_safe() < first->getScriptName_mt_safe()) {
-            first = node;
-        }
-        if (stringValue(node, kRenderOutputParamPurpose) == kThumbnailPurpose
-            && (!thumbnail || node->getScriptName_mt_safe() < thumbnail->getScriptName_mt_safe())) {
-            thumbnail = node;
-        }
-    }
-    if (thumbnail) {
-        return thumbnail;
-    }
-    if (first) {
-        return first;
     }
 
-    return viewerFeedName.empty() ? NodePtr() : group->getNodeByName(viewerFeedName);
+    return pickTakeOutput(nodes, feeds);
 }
 } // namespace
 
@@ -343,11 +328,13 @@ PhotoLoupe::buildTake(const Source& source,
         project = reader.readProject();
 
         std::list<Serialization::NodeSerializationPtr> nodes;
-        std::string viewerFeedName;
+        std::vector<std::pair<std::string, std::string>> viewerInputs;
         for (const Serialization::NodeSerializationPtr& node : project.nodes.nodes) {
             if (node->pluginID == PLUGINID_NATRON_VIEWER) {
-                if (viewerFeedName.empty() && !node->inputs.empty()) {
-                    viewerFeedName = node->inputs.begin()->second;
+                // A Viewer's first input is labelled "1".
+                const auto first = node->inputs.find("1");
+                if (first != node->inputs.end() && !first->second.empty()) {
+                    viewerInputs.push_back(std::make_pair(node->scriptName, first->second));
                 }
             } else {
                 nodes.push_back(node);
@@ -370,7 +357,7 @@ PhotoLoupe::buildTake(const Source& source,
         std::map<std::string, bool> moduleUpdatesProcessed;
         NodeCollection::restoreFromSerialization(nodes, group, true, &moduleUpdatesProcessed);
 
-        const NodePtr target = pickOutput(group, viewerFeedName);
+        const NodePtr target = pickOutput(groupNode, group, viewerInputs);
         std::string error;
         if (!target) {
             error = "The take " + file + " has no RenderOutput and its Viewer shows nothing";
@@ -596,6 +583,12 @@ PhotoLoupe::close()
         return;
     }
     const Project::AutoSaveSuppressor suppressAutoSave(_gui->getApp()->getProject());
+    // An autosave already running is not stopped by the suppressor, so the filter stays until every
+    // loaned knob holds the user's value again.
+    struct ProjectStateReturn {
+        PhotoLoupe* loupe;
+        ~ProjectStateReturn() { loupe->returnProjectState(); }
+    } projectStateReturn { this };
     const NodePtr viewerNode = _viewerNode.lock();
     ViewerTab* tab = findViewerTab();
     _open = false;
@@ -604,17 +597,12 @@ PhotoLoupe::close()
     }
     _count = 0;
 
-    returnProjectState();
     if (!tab) {
         return;
     }
     tab->setClipToProject(_previousClip);
-    if (_previousA >= 0) {
-        tab->setInputA(_previousA);
-    }
-    if (_previousB >= 0) {
-        tab->setInputB(_previousB);
-    }
+    tab->setInputA(_previousA);
+    tab->setInputB(_previousB);
     if (_hasPreviousWipe) {
         tab->setWipeControls(QPointF(_previousWipeX, _previousWipeY), _previousWipeAmount, _previousWipeAngle);
     }

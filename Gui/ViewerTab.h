@@ -450,6 +450,7 @@ public Q_SLOTS:
 
     void switchInputAAndB();
 
+    /// index is an input of the Viewer, or -1 for none.
     void setInputA(int index);
 
     void setInputB(int index);

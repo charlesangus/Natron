@@ -69,6 +69,12 @@ purposeOf(const NodePtr& output)
     return knob ? knob->getValue() : std::string();
 }
 
+bool
+isRenderOutput(const NodePtr& node)
+{
+    return node && node->getPluginID() == PLUGINID_NATRON_RENDEROUTPUT;
+}
+
 // The scratch project is ours to edit, so the chosen output is renamed to a purpose no other
 // output has and attachOutputs sees exactly one candidate.
 std::string
@@ -78,37 +84,12 @@ selectOutput(const AppInstancePtr& app, std::string* purpose)
     NodesList nodes;
     project->getNodes_recursive(nodes, true);
 
-    std::vector<NodePtr> outputs;
-    for (const NodePtr& node : nodes) {
-        if (node && node->getPluginID() == PLUGINID_NATRON_RENDEROUTPUT) {
-            outputs.push_back(node);
-        }
-    }
-    std::sort(outputs.begin(), outputs.end(), [](const NodePtr& a, const NodePtr& b) {
-        return a->getFullyQualifiedName() < b->getFullyQualifiedName();
-    });
-
-    NodePtr chosen;
-    for (const NodePtr& node : outputs) {
-        if (purposeOf(node) == kThumbnailPurpose) {
-            chosen = node;
-            break;
-        }
-    }
-    if (!chosen && !outputs.empty()) {
-        chosen = outputs.front();
-    }
+    NodePtr chosen = pickTakeOutput(nodes, viewerFeedsOf(nodes));
     if (!chosen) {
-        NodePtr source;
-        for (const NodePtr& node : nodes) {
-            if (node && node->isEffectViewer() && node->getInput(0)) {
-                source = node->getInput(0);
-                break;
-            }
-        }
-        if (!source) {
-            return "The take has no RenderOutput and no connected Viewer";
-        }
+        return "The take has no RenderOutput and no connected Viewer";
+    }
+    if (!isRenderOutput(chosen)) {
+        const NodePtr source = chosen;
         CreateNodeArgs args(PLUGINID_NATRON_RENDEROUTPUT, project);
         chosen = app->createNode(args);
         if (!chosen || !NodeCollection::connectNodes(0, source, chosen)) {
@@ -153,6 +134,59 @@ handleJob(const QList<QByteArray>& fields)
     return error.empty() ? "OK\t" + id + "\n" : "ERR\t" + id + "\t" + encode(error) + "\n";
 }
 } // namespace
+
+std::vector<TakeViewerFeed>
+viewerFeedsOf(const NodesList& nodes)
+{
+    std::vector<TakeViewerFeed> feeds;
+    for (const NodePtr& node : nodes) {
+        if (node && node->isActivated() && node->isEffectViewer() && node->getInput(0)) {
+            TakeViewerFeed feed;
+            feed.viewerPath = node->getFullyQualifiedName();
+            feed.feed = node->getInput(0);
+            feeds.push_back(feed);
+        }
+    }
+
+    return feeds;
+}
+
+NodePtr
+pickTakeOutput(const NodesList& nodes, const std::vector<TakeViewerFeed>& viewerFeeds)
+{
+    NodePtr thumbnail;
+    NodePtr first;
+    std::string thumbnailPath;
+    std::string firstPath;
+    for (const NodePtr& node : nodes) {
+        if (!isRenderOutput(node) || !node->isActivated()) {
+            continue;
+        }
+        const std::string path = node->getFullyQualifiedName();
+        if (!first || path < firstPath) {
+            first = node;
+            firstPath = path;
+        }
+        if (purposeOf(node) == kThumbnailPurpose && (!thumbnail || path < thumbnailPath)) {
+            thumbnail = node;
+            thumbnailPath = path;
+        }
+    }
+    if (thumbnail) {
+        return thumbnail;
+    }
+    if (first) {
+        return first;
+    }
+    const TakeViewerFeed* firstFeed = nullptr;
+    for (const TakeViewerFeed& feed : viewerFeeds) {
+        if (feed.feed && (!firstFeed || feed.viewerPath < firstFeed->viewerPath)) {
+            firstFeed = &feed;
+        }
+    }
+
+    return firstFeed ? firstFeed->feed : NodePtr();
+}
 
 std::string
 renderTakeThumbnail(const std::string& takeFile, int longEdge, const std::string& outFile)

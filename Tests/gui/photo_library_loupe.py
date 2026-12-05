@@ -15,7 +15,8 @@ Asserts, on a catalog of 3 imported images where the first also has the take mai
   - opening and closing the loupe leaves the project saved: no auto-save runs and the window is not
     marked modified (the auto-save delay is set to 1 s so a triggered one would land);
   - selecting two tiles makes them the Viewer's A and B inputs with the wipe on; a third selection
-    goes back to one image; Esc then restores the Viewer.
+    goes back to one image; Esc then restores the Viewer;
+  - on a Viewer with no inputs, whose A and B are both none, closing the loupe leaves A and B none.
 
 Shots: photo-library-loupe.png (one image), photo-library-compare.png (two images in the wipe).
 """
@@ -438,6 +439,25 @@ try:
         autosave_delay.set(previous_autosave_delay)
 
         check(viewer_knob_lines(saved_project()) == viewer_knob_lines(baseline_yaml), "the Viewer's knobs save as they did before the loupe")
+
+        gt.section("a Viewer with no inputs")
+
+        def live_inputs():
+            return "A %d, B %d" % (py_viewer.getAInput(), py_viewer.getBInput())
+
+        viewer.disconnectInput(0)
+        for name in ("aInput", "bInput"):
+            param = viewer.getParam(name)
+            require(param is not None, "the Viewer has the %s knob" % name)
+            param.set(-1)
+        yield from expect(lambda: viewer.getInput(0) is None and py_viewer.getAInput() == -1 and py_viewer.getBInput() == -1,
+                          "the Viewer has no input and shows none on A or B", live_inputs)
+        select([second])
+        yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 1 and py_viewer.getAInput() == (inputs() or [-2])[0],
+                          "one tile opens the loupe on the empty Viewer's A", live_inputs)
+        press(Qt.Key_Escape)
+        yield from expect(lambda: prop("natronPhotoLibraryLoupe") == 0 and py_viewer.getAInput() == -1 and py_viewer.getBInput() == -1,
+                          "Esc leaves the empty Viewer with no A and no B", live_inputs)
 
         faulthandler.cancel_dump_traceback_later()
 

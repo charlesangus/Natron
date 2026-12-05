@@ -28,6 +28,9 @@
 #include <algorithm>
 #include <vector>
 
+#include <signal.h>
+#include <sys/types.h>
+
 #include <QtCore/QCoreApplication>
 #include <QtCore/QCryptographicHash>
 #include <QtCore/QDebug>
@@ -127,9 +130,11 @@ PhotoThumbnailRenderer::PhotoThumbnailRenderer(QObject* parent)
     _pumpTimer.setSingleShot(true);
     _idleTimer.setSingleShot(true);
     _watchdogTimer.setSingleShot(true);
+    _viewerTimer.setInterval(kViewerRetryMs);
     connect(&_pumpTimer, &QTimer::timeout, this, [this]() { pump(); });
     connect(&_idleTimer, &QTimer::timeout, this, [this]() { onIdle(); });
     connect(&_watchdogTimer, &QTimer::timeout, this, [this]() { onWatchdog(); });
+    connect(&_viewerTimer, &QTimer::timeout, this, [this]() { onViewerCheck(); });
 }
 
 PhotoThumbnailRenderer::~PhotoThumbnailRenderer()
@@ -163,7 +168,7 @@ PhotoThumbnailRenderer::setCatalog(PhotoCatalog* catalog)
     _stage = eIdle;
     _pumpTimer.stop();
     _idleTimer.stop();
-    _watchdogTimer.stop();
+    unwatchJob();
     retireWorker(true);
 }
 
@@ -251,7 +256,7 @@ PhotoThumbnailRenderer::retry(const Request& request, int delayMs)
         _queue.push_back(request);
     }
     _stage = eIdle;
-    _watchdogTimer.stop();
+    unwatchJob();
     schedulePump(delayMs);
 }
 
@@ -503,21 +508,21 @@ PhotoThumbnailRenderer::deliver(const Resolved& resolved, const std::string& jpe
 }
 
 void
-PhotoThumbnailRenderer::failActive(const std::string& message, bool remember)
+PhotoThumbnailRenderer::failActive(const std::string& message, bool remember, bool retryable)
 {
     const Request request = _activeRequest;
     if (remember) {
         _errors[_activeResolved.takeId] = KnownError { _activeResolved.key, message };
     }
     finishActive();
-    Q_EMIT thumbnailFailed(request.imageId, request.takeId, QString::fromStdString(message));
+    Q_EMIT thumbnailFailed(request.imageId, request.takeId, QString::fromStdString(message), retryable);
 }
 
 void
 PhotoThumbnailRenderer::finishActive()
 {
     _stage = eIdle;
-    _watchdogTimer.stop();
+    unwatchJob();
     if (_activeRequestedAgain) {
         _activeRequestedAgain = false;
         Request again = _activeRequest;
@@ -643,6 +648,7 @@ PhotoThumbnailRenderer::retireWorker(bool kill)
     if (!_worker) {
         return;
     }
+    continueWorker();
     std::unique_ptr<Worker> worker = std::move(_worker);
     _outputDir.reset();
 
@@ -685,12 +691,12 @@ PhotoThumbnailRenderer::dispatch()
         return true;
     }
     if (!_worker && startsSuspended()) {
-        failActive("The thumbnail renderer failed to start several times in a row", false);
+        failActive("The thumbnail renderer failed to start several times in a row", false, true);
 
         return true;
     }
     if (!_worker && !startWorker()) {
-        failActive(resolveExecutable().isEmpty() ? "The thumbnail renderer program was not found" : "Cannot start the thumbnail renderer", false);
+        failActive(resolveExecutable().isEmpty() ? "The thumbnail renderer program was not found" : "Cannot start the thumbnail renderer", false, true);
 
         return true;
     }
@@ -699,13 +705,13 @@ PhotoThumbnailRenderer::dispatch()
         _outputDir.reset(new QTemporaryDir);
         if (!_outputDir->isValid()) {
             _outputDir.reset();
-            failActive("Cannot create a folder for the thumbnail", false);
+            failActive("Cannot create a folder for the thumbnail", false, true);
 
             return true;
         }
     }
     _jobOutput = _outputDir->filePath(QStringLiteral("job%1.jpg").arg(++_jobId)).toStdString();
-    _watchdogTimer.start(kJobTimeoutMs);
+    watchJob();
     if (_worker->socket) {
         _stage = eRendering;
         sendJob();
@@ -838,7 +844,7 @@ PhotoThumbnailRenderer::onWorkerGone(std::uint64_t serial, const QString& reason
     // been killed from outside, so only a second death is held against the take's content.
     if (!connected) {
         if (startsSuspended()) {
-            failActive(reason.toStdString(), false);
+            failActive(reason.toStdString(), false, true);
         } else {
             retry(_activeRequest, kBusyRetryMs);
         }
@@ -877,6 +883,59 @@ PhotoThumbnailRenderer::onWatchdog()
     }
     retireWorker(true);
     failActive("The thumbnail renderer took too long on this take", true);
+}
+
+void
+PhotoThumbnailRenderer::watchJob()
+{
+    _watchdogTimer.start(kJobTimeoutMs);
+    _viewerTimer.start();
+}
+
+void
+PhotoThumbnailRenderer::unwatchJob()
+{
+    _watchdogTimer.stop();
+    _viewerTimer.stop();
+    continueWorker();
+}
+
+void
+PhotoThumbnailRenderer::onViewerCheck()
+{
+    if (!_worker || (_stage != eWaitingForWorker && _stage != eRendering)) {
+        unwatchJob();
+
+        return;
+    }
+    const bool busy = _busyCheck && _busyCheck();
+    if (busy && !_workerStopped) {
+        const qint64 pid = workerPid();
+        if (pid <= 0 || ::kill(static_cast<pid_t>(pid), SIGSTOP) != 0) {
+            return;
+        }
+        _workerStopped = true;
+        _watchdogRemainingMs = std::max(0, _watchdogTimer.remainingTime());
+        _watchdogTimer.stop();
+    } else if (!busy && _workerStopped) {
+        continueWorker();
+        _watchdogTimer.start(_watchdogRemainingMs);
+    }
+}
+
+// A stopped child neither exits when its socket closes nor answers, so every path that ends a job
+// or the child lets it run again first.
+void
+PhotoThumbnailRenderer::continueWorker()
+{
+    if (!_workerStopped) {
+        return;
+    }
+    _workerStopped = false;
+    const qint64 pid = workerPid();
+    if (pid > 0) {
+        ::kill(static_cast<pid_t>(pid), SIGCONT);
+    }
 }
 
 NATRON_NAMESPACE_EXIT

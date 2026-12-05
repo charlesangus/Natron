@@ -29,6 +29,7 @@
 #include "Global/Macros.h"
 
 #include <string>
+#include <vector>
 
 #include <QtCore/QString>
 
@@ -39,6 +40,22 @@ NATRON_NAMESPACE_ENTER
 /// The command-line switch (without dashes) that turns NatronRenderer into a thumbnail worker; its
 /// value is the name of the local server to connect to.
 extern const char kPhotoThumbnailWorkerSwitch[];
+
+/// A Viewer of a take and the node connected to its first input. viewerPath is the Viewer's fully
+/// qualified name, or what it would be for a Viewer that is not loaded.
+struct TakeViewerFeed {
+    std::string viewerPath;
+    NodePtr feed;
+};
+
+/// The feeds of the activated Viewers among nodes whose first input is connected.
+std::vector<TakeViewerFeed> viewerFeedsOf(const NodesList& nodes);
+
+/// The node whose image stands for a take, given every node of the take, those inside groups
+/// included, and its Viewer feeds: the activated RenderOutput whose purpose is "thumbnail", else
+/// the first activated RenderOutput, else the feed of the first Viewer. "First" is by fully
+/// qualified name. Null when there is none.
+NodePtr pickTakeOutput(const NodesList& nodes, const std::vector<TakeViewerFeed>& viewerFeeds);
 
 /// Loads a take project into a scratch app instance of this process, renders its thumbnail output
 /// once at longEdge pixels and writes the JPEG to outFile. Blocks the calling thread, which must be

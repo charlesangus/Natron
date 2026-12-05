@@ -68,8 +68,11 @@ PhotoLibraryModel::PhotoLibraryModel(QObject* parent)
         onRenderedBytes(imageId, requestedTakeId, jpeg);
         setProperty("natronPhotoLibraryRendered", _renderer.renderCount());
     });
-    connect(&_renderer, &PhotoThumbnailRenderer::thumbnailFailed, this, [this](qlonglong imageId, qlonglong requestedTakeId, const QString& error) {
-        onRenderFailed(imageId, requestedTakeId, error);
+    _renderRetryTimer.setSingleShot(true);
+    _renderRetryTimer.setInterval(PhotoThumbnailRenderer::kStartRetryMs);
+    connect(&_renderRetryTimer, &QTimer::timeout, this, [this]() { expireRetryableErrors(); });
+    connect(&_renderer, &PhotoThumbnailRenderer::thumbnailFailed, this, [this](qlonglong imageId, qlonglong requestedTakeId, const QString& error, bool retryable) {
+        onRenderFailed(imageId, requestedTakeId, error, retryable);
         setProperty("natronPhotoLibraryRenderFailed", property("natronPhotoLibraryRenderFailed").toInt() + 1);
     });
 }
@@ -109,6 +112,8 @@ PhotoLibraryModel::setCatalog(PhotoCatalog* catalog)
     _rendered.clear();
     _renderedOrder.clear();
     _renderErrors.clear();
+    _retryableRenderErrors.clear();
+    _renderRetryTimer.stop();
     _renderer.setCatalog(catalog);
     if (_catalog) {
         QPointer<PhotoLibraryModel> self(this);
@@ -686,6 +691,7 @@ void
 PhotoLibraryModel::onRenderedBytes(std::int64_t imageId, std::int64_t requestedTakeId, const QByteArray& jpeg)
 {
     const std::int64_t key = requestedTakeId >= 0 ? requestedTakeId : -imageId;
+    _retryableRenderErrors.remove(key);
     if (_renderErrors.remove(key)) {
         emitRenderedChanged(key, imageId, QVector<int>({ ThumbnailErrorRole, Qt::ToolTipRole }));
     }
@@ -733,7 +739,7 @@ PhotoLibraryModel::onRenderedDecoded(std::uint64_t generation, std::int64_t key,
     }
     if (image.isNull()) {
         // The same bytes come back from the catalog on every request, so asking again would never end.
-        onRenderFailed(imageId, key >= 0 ? key : PhotoThumbnailRenderer::kDefaultTake, tr("The rendered thumbnail cannot be read"));
+        onRenderFailed(imageId, key >= 0 ? key : PhotoThumbnailRenderer::kDefaultTake, tr("The rendered thumbnail cannot be read"), false);
 
         return;
     }
@@ -749,14 +755,34 @@ PhotoLibraryModel::onRenderedDecoded(std::uint64_t generation, std::int64_t key,
 }
 
 void
-PhotoLibraryModel::onRenderFailed(std::int64_t imageId, std::int64_t requestedTakeId, const QString& error)
+PhotoLibraryModel::onRenderFailed(std::int64_t imageId, std::int64_t requestedTakeId, const QString& error, bool retryable)
 {
     const std::int64_t key = requestedTakeId >= 0 ? requestedTakeId : -imageId;
+    if (retryable) {
+        _retryableRenderErrors.insert(key, imageId);
+        if (!_renderRetryTimer.isActive()) {
+            _renderRetryTimer.start();
+        }
+    } else {
+        _retryableRenderErrors.remove(key);
+    }
     if (_renderErrors.value(key) == error) {
         return;
     }
     _renderErrors.insert(key, error);
     emitRenderedChanged(key, imageId, QVector<int>({ ThumbnailErrorRole, Qt::ToolTipRole }));
+}
+
+// Forgetting the error lets the next paint of the row ask the renderer again, which by now may start a child.
+void
+PhotoLibraryModel::expireRetryableErrors()
+{
+    const QHash<std::int64_t, std::int64_t> expired = _retryableRenderErrors;
+    _retryableRenderErrors.clear();
+    for (auto it = expired.constBegin(); it != expired.constEnd(); ++it) {
+        _renderErrors.remove(it.key());
+        emitRenderedChanged(it.key(), it.value(), QVector<int>({ ThumbnailErrorRole, Qt::ToolTipRole, Qt::DecorationRole, ThumbnailRole }));
+    }
 }
 
 void
@@ -773,10 +799,12 @@ PhotoLibraryModel::dropRendered(std::int64_t imageId)
 {
     _rendered.remove(-imageId);
     _renderErrors.remove(-imageId);
+    _retryableRenderErrors.remove(-imageId);
     for (const Row& row : _rows) {
         if (row.imageId == imageId && row.takeId >= 0) {
             _rendered.remove(row.takeId);
             _renderErrors.remove(row.takeId);
+            _retryableRenderErrors.remove(row.takeId);
         }
     }
 }

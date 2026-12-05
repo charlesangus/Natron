@@ -1,4 +1,4 @@
-"""Checks the UI stays responsive while the Library renders take thumbnails in the background (M686 gate).
+"""Checks the UI stays responsive while the Library renders take thumbnails in the background.
 
 Usage, from the repository root:
   GUI_TEST_TIMEOUT=900 Tests/gui/run-gui-test.sh Tests/gui/photo_library_thumbnail_responsiveness.py

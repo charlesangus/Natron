@@ -78,6 +78,7 @@
 #include "Engine/Nodes/Particles/ParticleSolverEnd.h"
 #include "Engine/Nodes/Particles/PopAttract.h"
 #include "Engine/Nodes/Particles/PopAxisForce.h"
+#include "Engine/Nodes/Particles/PopCollide.h"
 #include "Engine/Nodes/Particles/PopCurlNoise.h"
 #include "Engine/Nodes/Particles/PopDrag.h"
 #include "Engine/Nodes/Particles/PopForce.h"
@@ -1642,9 +1643,10 @@ protected:
 
     /**
      * @brief No particles -> ParticleSolverBegin -> PopSource on a grid -> middle, if given ->
-     * PopForce with its default gravity -> ParticleSolverEnd.
+     * PopForce with its default gravity -> last, if given -> ParticleSolverEnd.
      **/
-    NodePtr sourceAndGravity(const NodePtr& middle = NodePtr())
+    NodePtr sourceAndGravity(const NodePtr& middle = NodePtr(),
+                             const NodePtr& last = NodePtr())
     {
         NodePtr empty = wrangle(primitive(eGeoShapeCube), "int r = removepoint(0, @ptnum);");
         NodePtr grid = primitive(eGeoShapeGrid);
@@ -1669,7 +1671,12 @@ protected:
         } else {
             connectNodes(source, gravity, 0, true);
         }
-        connectNodes(gravity, end, 0, true);
+        if (last) {
+            connectNodes(gravity, last, 0, true);
+            connectNodes(last, end, 0, true);
+        } else {
+            connectNodes(gravity, end, 0, true);
+        }
         setInt(end, kGeoSolverEndParamSubsteps, 2);
 
         return end;
@@ -1748,9 +1755,10 @@ protected:
 #ifdef NATRON_HAVE_GPU
     // Solves frames 2 to 25 on the CPU, then again on the GPU, and compares each frame.
     void expectGpuSolveMatchesTheCpu(GeoParticleSpaceEnum space,
-                                     const NodePtr& middle = NodePtr())
+                                     const NodePtr& middle = NodePtr(),
+                                     const NodePtr& last = NodePtr())
     {
-        NodePtr sim = sourceAndGravity(middle);
+        NodePtr sim = sourceAndGravity(middle, last);
         ASSERT_TRUE(sim != NULL);
         setChoice(sim, kParticleSolverEndParamSpace, (int)space);
         const std::shared_ptr<ParticleSolverEnd> end = solver(sim);
@@ -2263,6 +2271,368 @@ TEST_F(ParticleSolverGpuTest, NanoVdbSamplesMatchTheCpuField)
     }
     if (nanoVdbSamples(*runtime, *grids, grids->offset(0), NanoVdbDeviceGrids::kNoGrid, positions, &samples)) {
         expectSamplesMatch(positions, samples, *planeField, NULL, "open plane");
+    }
+#endif
+}
+
+namespace {
+
+#ifdef NATRON_HAVE_GPU
+
+const double kCollideSeconds = 1. / 24.;
+
+// Particles around the box lo..hi heading into it at up to speed: most from outside, some from
+// inside it, some massless, dead, stuck to collider 0 or stuck to collider 3.
+GeoDetail
+collideParticles(const SdfVec& lo,
+                 const SdfVec& hi,
+                 double speed)
+{
+    const int count = 3000;
+    std::mt19937 random(409);
+    std::uniform_real_distribution<double> unit(0., 1.);
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(count);
+    GeoAttribute& v = addPointAttribute(builder, kGeoParticleAttrVelocity, eGeoStorageFloat32, 3, eGeoTypeInfoVector);
+    GeoAttribute& mass = addPointAttribute(builder, kGeoParticleAttrMass, eGeoStorageFloat32, 1);
+    GeoAttribute& dead = addPointAttribute(builder, kGeoParticleAttrDead, eGeoStorageInt32, 1);
+    GeoAttribute& stuck = addPointAttribute(builder, kGeoParticleAttrStuck, eGeoStorageInt32, 1);
+    GeoAttribute& stuckId = addPointAttribute(builder, kGeoParticleAttrStuckId, eGeoStorageInt32, 1);
+    for (int i = 0; i < count; ++i) {
+        const std::size_t offset = (std::size_t)(first + i);
+        SdfVec p;
+        SdfVec aim;
+        double length = 0.;
+        for (std::size_t c = 0; c < 3; ++c) {
+            const double centre = 0.5 * (lo[c] + hi[c]);
+            const double half = 0.5 * (hi[c] - lo[c]);
+            p[c] = centre + (2. * unit(random) - 1.) * (half + 0.6);
+            aim[c] = centre + 0.8 * (2. * unit(random) - 1.) * half - p[c];
+            length += aim[c] * aim[c];
+        }
+        length = std::sqrt(length);
+        const double s = speed * (0.2 + 0.8 * unit(random)) / std::max(length, 1e-3);
+        const float velocity[3] = { (float)(s * aim[0]), (float)(s * aim[1]), (float)(s * aim[2]) };
+        builder.setPointPosition((GeoOffset)offset, p[0], p[1], p[2]);
+        v.setTuple<float>(offset, std::span<const float>(velocity, 3));
+        mass.set<float>(offset, (i % 53 == 0) ? 0.f : (float)(0.5 + unit(random)));
+        dead.set<std::int32_t>(offset, (i % 61 == 0) ? 1 : 0);
+        stuck.set<std::int32_t>(offset, (i % 17 == 0) ? 1 : 0);
+        stuckId.set<std::int32_t>(offset, (i % 34 == 0) ? 3 : 0);
+    }
+
+    return builder.finish();
+}
+
+GeoSdfCollideStep
+stillStep(const std::shared_ptr<const GeoSdfField>& field,
+          GeoParticleIntegratorEnum integrator)
+{
+    GeoSdfCollideStep step;
+    step.integrator = integrator;
+    step.seconds = kCollideSeconds;
+    step.frames = 1.;
+    step.startFrame = 1.;
+    step.before.field = field;
+
+    return step;
+}
+
+// The collider a at the start of the step and b at its end, each with the velocity of its points
+// towards the other.
+GeoSdfCollideStep
+deformingStep(const GeoDetail& a,
+              const GeoDetail& b,
+              GeoParticleIntegratorEnum integrator)
+{
+    GeoSdfCollideStep step = stillStep(sdfField(a), integrator);
+    step.after.field = sdfField(b);
+    if (step.before.field && step.after.field) {
+        step.before.velocity = geoBuildSdfVelocity(a, *step.before.field, geoColliderPointVelocities(a, &b, kCollideSeconds));
+        step.after.velocity = geoBuildSdfVelocity(b, *step.after.field, geoColliderPointVelocities(b, &a, -kCollideSeconds));
+    }
+    step.weightEnd = 1.;
+
+    return step;
+}
+
+std::vector<GeoAttributeDesc>
+collideResidentAttributes()
+{
+    std::vector<GeoAttributeDesc> out;
+    const auto add = [&out](const char* name,
+                            GeoStorageEnum storage,
+                            int tupleSize,
+                            GeoTypeInfoEnum typeInfo) {
+        GeoAttributeDesc desc;
+        desc.name = name;
+        desc.storage = storage;
+        desc.tupleSize = tupleSize;
+        desc.typeInfo = typeInfo;
+        out.push_back(desc);
+    };
+    add(kGeoParticleAttrStuck, eGeoStorageInt32, 1, eGeoTypeInfoNone);
+    add(kGeoParticleAttrStuckId, eGeoStorageInt32, 1, eGeoTypeInfoNone);
+    add(kGeoParticleAttrHitNum, eGeoStorageInt32, 1, eGeoTypeInfoNone);
+    add(kGeoParticleAttrHitTime, eGeoStorageFloat32, 1, eGeoTypeInfoNone);
+    add(kGeoParticleAttrHitPos, eGeoStorageFloat32, 3, eGeoTypeInfoPoint);
+    add(kGeoParticleAttrHitN, eGeoStorageFloat32, 3, eGeoTypeInfoNormal);
+    add(kGeoParticleAttrHitV, eGeoStorageFloat32, 3, eGeoTypeInfoVector);
+    add(kGeoParticleAttrCollideShift, eGeoStorageFloat32, 3, eGeoTypeInfoVector);
+    add(kGeoParticleAttrDead, eGeoStorageInt32, 1, eGeoTypeInfoNone);
+
+    return out;
+}
+
+struct CollideCall {
+    GeoSdfCollideParams params;
+    GeoSdfCollideStep step;
+};
+
+std::int32_t
+pointInt(const GeoDetail& detail,
+         const char* name,
+         GeoOffset point)
+{
+    const GeoAttribute* a = detail.findAttribute(eGeoAttribClassPoint, name);
+
+    return a ? a->get<std::int32_t>((std::size_t)point) : 0;
+}
+
+// One substep of source on the CPU and on the GPU: the collisions of calls in order, under the
+// same forces, then the step with the first call's integrator. got, if given, receives the GPU's
+// particles.
+void
+expectCollisionsMatch(gpu::GpuRuntime& runtime,
+                      const GeoDetail& source,
+                      const std::vector<CollideCall>& calls,
+                      const std::string& what,
+                      GeoDetail* got = nullptr)
+{
+    ASSERT_FALSE(calls.empty()) << what;
+    const GeoParticleIntegratorEnum integrator = calls.front().step.integrator;
+    const float dt = (float)calls.front().step.seconds;
+    std::string error;
+    std::unique_ptr<ParticleGpuState> state = ParticleGpuState::upload(runtime, source, &error, collideResidentAttributes());
+    ASSERT_TRUE(state != nullptr) << what << ": " << error;
+
+    GeoDetailBuilder cpu { GeoDetail(source) };
+    GeoParticles::prepare(cpu);
+    const std::vector<float> forces = forcesFor(cpu.detail(), 0);
+    setCpuForces(cpu, forces);
+    ASSERT_TRUE(uploadForces(*state, forces)) << what;
+    GeoIndex hits = 0;
+    for (const CollideCall& call : calls) {
+        GeoSdfCollideResult result;
+        ASSERT_TRUE(geoSdfCollide(cpu, call.params, call.step, &result, &error)) << what << ": " << error;
+        hits += result.hits + result.killed + result.stuck;
+    }
+    EXPECT_GT(hits, (GeoIndex)0) << what;
+    geoSdfCollideEndStep(cpu);
+    GeoParticles::step(cpu, integrator, dt);
+
+    // Outlives the recording, whose commands read the grids.
+    std::vector<std::unique_ptr<NanoVdbDeviceGrids>> grids(calls.size());
+    std::unique_ptr<gpu::GpuRecordContext> context;
+    gpu::GpuStatus st = runtime.newRecordContext(context);
+    ASSERT_TRUE(bool(st) && context != nullptr) << what << ": " << st.message;
+    for (std::size_t i = 0; i < calls.size(); ++i) {
+        ASSERT_EQ(eParticleGpuDone, PopCollide::recordGpu(*state, *context, calls[i].params, calls[i].step, i == 0, &grids[i], &error))
+            << what << " collision " << i << ": " << error;
+    }
+    ASSERT_EQ(eParticleGpuDone, state->recordStep(*context, integrator, dt, false, &error)) << what << ": " << error;
+    st = context->submitAndWait();
+    ASSERT_TRUE(bool(st)) << what << ": " << st.message;
+
+    GeoDetail read;
+    ASSERT_TRUE(state->readback(&read, &error)) << what << ": " << error;
+    GeoDetailBuilder ended { std::move(read) };
+    geoSdfCollideEndStep(ended);
+    const GeoDetail gpu = ended.finish();
+    EXPECT_TRUE(gpu.findAttribute(eGeoAttribClassPoint, kGeoParticleAttrCollideShift) == nullptr) << what;
+    expectSameParticles(cpu.finish(), gpu, what);
+    if (got) {
+        *got = gpu;
+    }
+}
+
+#endif // NATRON_HAVE_GPU
+
+} // namespace
+
+TEST_F(ParticleSolverGpuTest, CollideResponsesMatchTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const SdfVec lo = { -0.5, -0.4, -0.6 };
+    const SdfVec hi = { 0.45, 0.5, 0.55 };
+    const GeoDetail box = sdfBox(lo, hi, 0.3);
+    const GeoDetail moved = sdfBox({ lo[0] + 0.1, lo[1] + 0.15, lo[2] }, { hi[0] + 0.1, hi[1] + 0.15, hi[2] }, 0.45);
+    const std::shared_ptr<const GeoSdfField> boxField = sdfField(box);
+    const std::shared_ptr<const GeoSdfField> openField = sdfField(sdfPlane(0.05));
+    ASSERT_TRUE(boxField != NULL && openField != NULL);
+    const GeoDetail source = collideParticles(lo, hi, 30.);
+
+    const struct {
+        GeoSdfCollideResponseEnum response;
+        const char* name;
+    } responses[] = {
+        { eGeoSdfCollideResponseBounce, "Bounce" },
+        { eGeoSdfCollideResponseSlide, "Slide" },
+        { eGeoSdfCollideResponseStick, "Stick" },
+        { eGeoSdfCollideResponseKill, "Kill" },
+    };
+    for (GeoParticleIntegratorEnum integrator :
+         { eGeoParticleIntegratorEuler, eGeoParticleIntegratorSymplecticEuler, eGeoParticleIntegratorConstantAcceleration }) {
+        const struct {
+            GeoSdfCollideStep step;
+            const char* name;
+        } colliders[] = {
+            { stillStep(boxField, integrator), "still box" },
+            { deformingStep(box, moved, integrator), "deforming box" },
+            { stillStep(openField, integrator), "open mesh" },
+        };
+        for (const auto& collider : colliders) {
+            ASSERT_TRUE(collider.step.before.field != NULL);
+            for (const auto& response : responses) {
+                CollideCall call;
+                call.params.response = response.response;
+                call.params.restitution = 0.6;
+                call.params.friction = 0.4;
+                call.params.colliderId = 7;
+                call.step = collider.step;
+                expectCollisionsMatch(runtime->runtime(), source, { call },
+                                      std::string(integratorName(integrator)) + " " + collider.name + " " + response.name);
+                if (::testing::Test::HasFatalFailure()) {
+                    return;
+                }
+            }
+        }
+    }
+
+    // The ground plane, with the box and alone.
+    for (bool withField : { true, false }) {
+        CollideCall call;
+        call.params.groundPlane = true;
+        call.params.groundOrigin = { 0., -0.3, 0. };
+        call.params.groundNormal = { 0.2, 1., -0.1 };
+        call.params.friction = 0.2;
+        call.step = stillStep(withField ? boxField : std::shared_ptr<const GeoSdfField>(), eGeoParticleIntegratorSymplecticEuler);
+        expectCollisionsMatch(runtime->runtime(), source, { call }, withField ? "ground and box" : "ground alone");
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+    }
+#endif
+}
+
+// In one step each particle moves 80 times the thickness of a one-voxel wall, and still stops
+// at its near side.
+TEST_F(ParticleSolverGpuTest, CollideDoesNotTunnelThroughAOneVoxelWall)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const double face = 0.2;
+    const std::shared_ptr<const GeoSdfField> wall = sdfField(sdfBox({ -1., -1., face }, { 1., 1., face + kSdfVoxel }, 0.));
+    ASSERT_TRUE(wall != NULL);
+
+    const int side = 20;
+    GeoDetailBuilder builder;
+    const GeoOffset first = builder.appendPoints(side * side);
+    GeoAttribute& v = addPointAttribute(builder, kGeoParticleAttrVelocity, eGeoStorageFloat32, 3, eGeoTypeInfoVector);
+    for (int i = 0; i < side * side; ++i) {
+        const GeoOffset offset = first + i;
+        builder.setPointPosition(offset, -0.8 + 1.6 * (i % side) / (side - 1), -0.8 + 1.6 * (i / side) / (side - 1), -0.5);
+        const float velocity[3] = { 0.f, 0.f, (float)(80. * kSdfVoxel / kCollideSeconds) };
+        v.setTuple<float>((std::size_t)offset, std::span<const float>(velocity, 3));
+    }
+    const GeoDetail source = builder.finish();
+
+    CollideCall call;
+    call.params.restitution = 1.;
+    call.step = stillStep(wall, eGeoParticleIntegratorEuler);
+    GeoDetail got;
+    expectCollisionsMatch(runtime->runtime(), source, { call }, "one-voxel wall", &got);
+    if (::testing::Test::HasFatalFailure()) {
+        return;
+    }
+    ASSERT_EQ((GeoIndex)(side * side), got.pointCount());
+    got.pointMap().forEachLive([&](GeoIndex index, GeoOffset offset) {
+        EXPECT_LT(got.pointPosition(offset)[2], face) << "particle " << index;
+        EXPECT_EQ(1, pointInt(got, kGeoParticleAttrHitNum, offset)) << "particle " << index;
+    });
+#endif
+}
+
+// A box that bounces, then an open mesh with a ground plane that sticks, in one substep.
+TEST_F(ParticleSolverGpuTest, ChainedCollidesMatchTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    std::unique_ptr<GpuParityRuntime> runtime;
+    if (!createRuntime(runtime)) {
+        return;
+    }
+    const SdfVec lo = { -0.3, 0.1, -0.35 };
+    const SdfVec hi = { 0.35, 0.5, 0.3 };
+    const std::shared_ptr<const GeoSdfField> boxField = sdfField(sdfBox(lo, hi, 0.2));
+    const std::shared_ptr<const GeoSdfField> openField = sdfField(sdfPlane(-0.2));
+    ASSERT_TRUE(boxField != NULL && openField != NULL);
+    const GeoDetail source = collideParticles({ -0.5, -0.4, -0.5 }, { 0.5, 0.5, 0.5 }, 30.);
+
+    for (GeoParticleIntegratorEnum integrator :
+         { eGeoParticleIntegratorEuler, eGeoParticleIntegratorSymplecticEuler, eGeoParticleIntegratorConstantAcceleration }) {
+        CollideCall bounce;
+        bounce.params.restitution = 0.7;
+        bounce.params.friction = 0.3;
+        bounce.params.colliderId = 1;
+        bounce.step = stillStep(boxField, integrator);
+        CollideCall stick;
+        stick.params.response = eGeoSdfCollideResponseStick;
+        stick.params.colliderId = 3;
+        stick.params.groundPlane = true;
+        stick.params.groundOrigin = { 0., -0.35, 0. };
+        stick.step = stillStep(openField, integrator);
+        expectCollisionsMatch(runtime->runtime(), source, { bounce, stick }, std::string(integratorName(integrator)) + " chained");
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
+    }
+#endif
+}
+
+// PopSource -> PopForce -> PopCollide against a rising cube, over several frames.
+TEST_F(ParticleSolverGpuGraphTest, CollideMatchesTheCpu)
+{
+#ifndef NATRON_HAVE_GPU
+    reportNoGpu("built without the GPU backend");
+#else
+    for (GeoParticleSpaceEnum space : { eGeoParticleSpace3D, eGeoParticleSpace2D }) {
+        NodePtr collide = add(PLUGINID_NATRON_POPCOLLIDE);
+        NodePtr cube = primitive(eGeoShapeCube);
+        ASSERT_TRUE(collide != NULL && cube != NULL);
+        // Three units across, its top at y = 0.01 frame - 0.35, under the grid the particles
+        // are born on.
+        NodePtr rising = wrangle(cube, "@P.x = 3.0 * @P.x; @P.z = 3.0 * @P.z; @P.y = 0.01 * @Frame - 0.35 + 2.0 * (@P.y - 0.5);");
+        ASSERT_TRUE(rising != NULL);
+        connectNodes(rising, collide, 1, true);
+        setDouble(collide, kPopCollideParamVoxelSize, 0.1);
+        setDouble(collide, kPopCollideParamFriction, 0.3);
+        expectGpuSolveMatchesTheCpu(space, NodePtr(), collide);
+        if (::testing::Test::HasFatalFailure()) {
+            return;
+        }
     }
 #endif
 }

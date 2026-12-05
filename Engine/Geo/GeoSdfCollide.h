@@ -96,6 +96,21 @@ const std::string& geoSdfFieldNote(const GeoSdfField& field);
 /** @brief Whether @p field holds unsigned distances. */
 bool geoSdfFieldIsUnsigned(const GeoSdfField& field);
 
+/**
+ * @brief What geoSdfCollide() takes off @p field's distances: the thickness of the shell around an
+ * unsigned field's surface, 0 for a signed one.
+ **/
+double geoSdfFieldShell(const GeoSdfField& field);
+
+/**
+ * @brief The world box outside which @p field gives no collision distance below zero, in @p lo and
+ * @p hi (lo above hi on some axis when no point is inside). False when @p field is unbounded: its
+ * background is not outside the collider.
+ **/
+bool geoSdfFieldBounds(const GeoSdfField& field,
+                       std::array<double, 3>* lo,
+                       std::array<double, 3>* hi);
+
 /** @brief The distance @p field gives at @p position, trilinearly interpolated. */
 double geoSdfFieldDistance(const GeoSdfField& field,
                            const std::array<double, 3>& position);

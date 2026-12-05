@@ -1030,6 +1030,28 @@ geoSdfFieldIsUnsigned(const GeoSdfField& field)
 }
 
 double
+geoSdfFieldShell(const GeoSdfField& field)
+{
+    return field.unsignedDistance ? kUnsignedShellVoxels * field.voxelSize : 0.;
+}
+
+bool
+geoSdfFieldBounds(const GeoSdfField& field,
+                  std::array<double, 3>* lo,
+                  std::array<double, 3>* hi)
+{
+    if (!field.bounded) {
+        return false;
+    }
+    for (int c = 0; c < 3; ++c) {
+        (*lo)[c] = field.lo[c];
+        (*hi)[c] = field.hi[c];
+    }
+
+    return true;
+}
+
+double
 geoSdfFieldDistance(const GeoSdfField& field,
                     const std::array<double, 3>& position)
 {

@@ -33,11 +33,13 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "Engine/EngineFwd.h"
 #include "Engine/Geo/GeoSdfCollide.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/Particles/PopGpuForm.h"
 
 #define PLUGINID_NATRON_POPCOLLIDE "PopCollide"
 
@@ -51,8 +53,11 @@
 
 NATRON_NAMESPACE_ENTER
 
+class NanoVdbDeviceGrids;
+
 class PopCollide
-    : public NativeEffectBase {
+    : public NativeEffectBase,
+      public PopGpuForm {
 public:
     static constexpr InputSpec kInputs[] = {
         InputSpec { .label = "Particles", .kind = eDataKindGeometry, .optional = false },
@@ -88,6 +93,37 @@ public:
     GeoSdfCollideParams readParams(double time,
                                    ViewIdx view) const WARN_UNUSED_RETURN;
 
+    /**
+     * @brief The collision of the substep ending at @p time on the particles resident on the
+     * device, as renderGeometry() collides them inside a solver. @p firstInStep says that no
+     * collision ran before it in the substep: it then clears the hit attributes and the shift, as
+     * geoSdfCollide() does when kGeoParticleAttrCollideShift is absent. @p grids keeps the
+     * collider's device grids from one call to the next, reused while they are the same; the
+     * caller drops it before the runtime can be recreated. Null keeps them only for @p context's
+     * work.
+     **/
+    ParticleGpuStatusEnum recordGpuCollide(ParticleGpuState& state,
+                                           gpu::GpuRecordContext& context,
+                                           double time,
+                                           ViewSpec view,
+                                           bool firstInStep,
+                                           std::unique_ptr<NanoVdbDeviceGrids>* grids,
+                                           std::string* error) const WARN_UNUSED_RETURN;
+
+    /**
+     * @brief geoSdfCollide() of @p params over @p step on the particles resident on the device,
+     * with @p firstInStep and @p grids as recordGpuCollide() takes them. Fails with @p error set
+     * when a collision attribute is missing from the device or has the wrong type, or a collider
+     * grid has no NanoVDB copy.
+     **/
+    static ParticleGpuStatusEnum recordGpu(ParticleGpuState& state,
+                                           gpu::GpuRecordContext& context,
+                                           const GeoSdfCollideParams& params,
+                                           const GeoSdfCollideStep& step,
+                                           bool firstInStep,
+                                           std::unique_ptr<NanoVdbDeviceGrids>* grids,
+                                           std::string* error) WARN_UNUSED_RETURN;
+
 private:
     virtual const NodeSpec* nodeSpec() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual void initializeKnobs() OVERRIDE FINAL;
@@ -105,6 +141,18 @@ private:
                                       GeoDetailConstPtr* outputDetail,
                                       std::string* errorMessage) OVERRIDE FINAL WARN_UNUSED_RETURN;
 
+    virtual void gpuResidentAttributes(std::vector<GeoAttributeDesc>* attributes) const OVERRIDE FINAL;
+    virtual bool gpuFormRuns(double time,
+                             ViewSpec view,
+                             std::string* reason) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual bool gpuReadsSideInputs(double time,
+                                    ViewSpec view) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual ParticleGpuStatusEnum recordGpuForm(ParticleGpuState& state,
+                                                gpu::GpuRecordContext& context,
+                                                double time,
+                                                ViewSpec view,
+                                                std::string* error) const OVERRIDE FINAL WARN_UNUSED_RETURN;
+
     void updateVisibility();
     GeoParticleIntegratorEnum solverIntegrator() const WARN_UNUSED_RETURN;
     bool insideSolver() const WARN_UNUSED_RETURN;
@@ -113,12 +161,25 @@ private:
                                              double voxelSize,
                                              const std::function<bool()>& aborted,
                                              std::string* info,
-                                             std::string* error);
+                                             std::string* error) const;
     std::shared_ptr<const GeoSdfVelocity> velocity(const GeoDetail& collider,
                                                    const GeoDetail* other,
                                                    double secondsToOther,
                                                    const GeoSdfField& field,
-                                                   const std::function<bool()>& aborted);
+                                                   const std::function<bool()>& aborted) const;
+    /**
+     * The step of the substep ending at @p time, @p frames long, against the Collision Geometry at
+     * the frames either side of it. False with @p error set when a field cannot be built.
+     **/
+    bool buildStep(double time,
+                   double frames,
+                   double voxelSize,
+                   const GeoDetailConstPtr& colliderBefore,
+                   const GeoDetailConstPtr& colliderAfter,
+                   const std::function<bool()>& aborted,
+                   GeoSdfCollideStep* step,
+                   std::string* info,
+                   std::string* error) const;
 
     KnobChoiceWPtr _response;
     KnobDoubleWPtr _restitution;

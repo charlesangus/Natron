@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <exception>
 #include <functional>
+#include <map>
 #include <memory>
 #include <set>
 #include <vector>
@@ -45,10 +46,12 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/Nodes/Loop/GeoSolverBegin.h"
+#include "Engine/Nodes/Particles/PopCollide.h"
 #include "Engine/Nodes/Particles/PopGpuForm.h"
 #include "Engine/Nodes/Particles/PopInteract.h"
 #include "Engine/ParallelRenderArgs.h"
 #ifdef NATRON_HAVE_GPU
+#include "Engine/Geo/NanoVdbUpload.h"
 #include "Engine/Gpu/GpuRecord.h"
 #include "Engine/Gpu/GpuRuntime.h"
 #include "Engine/GpuContext.h"
@@ -402,6 +405,9 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
     const GeoParticleIntegratorEnum integrator = getIntegrator();
     const bool planar = getSpace() == eGeoParticleSpace2D;
 
+    // Each PopCollide's collider grids, kept from one substep to the next while they are the same,
+    // and dropped with the runtime hold.
+    std::map<const PopCollide*, std::unique_ptr<NanoVdbDeviceGrids>> collideGrids;
     std::unique_ptr<gpu::GpuRecordContext> recording;
     const auto record = [&]() {
         if (recording) {
@@ -440,6 +446,7 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
         if ((k > 0) && !planBody(bodyNode, begins, time, solve.view, &steps, &reason)) {
             return decline(eMessageTypeInfo, reason);
         }
+        bool collided = false;
         for (const BodyStep& step : steps) {
             if (stopped()) {
                 return eFrameSolveStopped;
@@ -502,7 +509,13 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
             if (!record()) {
                 return refuse(error);
             }
-            const ParticleGpuStatusEnum recorded = step.form->recordGpuForm(*state, *recording, time, solve.view, &error);
+            ParticleGpuStatusEnum recorded = eParticleGpuFailed;
+            if (const PopCollide* collide = dynamic_cast<const PopCollide*>(step.effect.get())) {
+                recorded = collide->recordGpuCollide(*state, *recording, time, solve.view, !collided, &collideGrids[collide], &error);
+                collided = true;
+            } else {
+                recorded = step.form->recordGpuForm(*state, *recording, time, solve.view, &error);
+            }
             if (recorded == eParticleGpuAborted) {
                 return eFrameSolveStopped;
             }
@@ -536,7 +549,10 @@ ParticleSolverEnd::solveFrameElsewhere(const FrameSolve& solve,
     if (!state->readback(&out, &error)) {
         return refuse(error);
     }
-    *result = std::make_shared<const GeoDetail>(std::move(out));
+    // The substep's collisions ended with its step, as finishSubstep() ends them.
+    GeoDetailBuilder ended { std::move(out) };
+    geoSdfCollideEndStep(ended);
+    *result = std::make_shared<const GeoDetail>(ended.finish());
     ++_gpuFrames;
     setSolveNote(eMessageTypeInfo, std::string());
 

@@ -51,6 +51,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
 - 2026-12-05 — **Selection on the no-warp path:** it never remaps (mapping exists only for a non-empty chain). On the pass where the selection changes it rebuilds and re-uploads every run after the first changed shape, because run caches match by position (`OverlayDrawListPen.h` ~242) and selection splits runs. Unchanged redraws rebuild nothing. Filed to the inbox as follow-up rather than fixed here.
 - 2026-12-05 — **Phase 2 replanned from the breakdown:** P2.T1 struck (2%); P2.T2 kept (27%); P2.T4 (probe fields for the rest of the pass) and P2.T5 (cache the selected-points box) added for (d).
 - 2026-12-05 — **P2.T4 landed unbuilt (22d68e23f7, milestone/m766-roto-overlay-draw-speed).** Docker is down after a host reboot, so phase 2 is verified by one remote gate after P2.T5; the new fields are read in the P3 bench.
+- 2026-12-05 — **P2.T2 landed unbuilt (ce8a52e88a).** `RotoDrawableItem::getOverlayTransformAtTime` memoises a shape's transform on the main thread, keyed on time, the shape's knob-change counter and each parent layer's new knob-change counter; it evaluates fully whenever a transform knob has an expression, link or driver, or the context composes transforms its own way (SplineWarp). It returns a matrix id that P2.T5 keys on. `getCurvesByRenderOrder()`'s copy and the per-shape lock/active checks were left (well under 1 ms together). Files beyond the task list: `RotoContextPrivate.h`, `RotoDrawableItem.{h,cpp}`, `RotoLayer.{h,cpp}`, `RotoCurveContext.h`, `SplineWarpContext.h`. Implementer's estimate is a 10–20 ms saving, possibly short of the walk's 36.7 ms share; the P3 bench measures it.
 
 ## Phase 766.1: Measure
 
@@ -97,7 +98,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
     `RotoCurvesOverlayCache_Test` and `m434_overlay_cache.py` stay green.
   - size: L
 
-- [ ] M766.P2.T2 — Cheaper per-redraw walk over unchanged shapes
+- [x] M766.P2.T2 — Cheaper per-redraw walk over unchanged shapes
   - files: `Engine/RotoCurveInteract.{h,cpp}`, `Engine/Bezier.{h,cpp}` (only if `getOverlayPolygons` validation dominates), `Tests/RotoCurvesOverlayCache_Test.cpp`, `Tests/RotoOverlayDrawSpeed_Test.cpp`
   - approach:
     - Remove the top CPU items P1.T2 names in the signature walk, keeping the per-run signature semantics that `RotoCurvesOverlayCache_Test` pins.

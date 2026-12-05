@@ -64,7 +64,7 @@ Deps: M292 - Traced Lens Bokeh, M474 - Traced Lens Creative Aberrations (Pupil P
   - verify: tests: fused join; downstream-dependency rejection; shared-node fallback; merge refusal; LoopEnd still fresh-region; existing placement tests pass.
   - size: L (opus)
 
-- [ ] M475.P1.T5 — ZDefocus, Defocus and IDefocus read side inputs in the probe
+- [x] M475.P1.T5 — ZDefocus, Defocus and IDefocus read side inputs in the probe
   - files: `Engine/Nodes/Filter/ZDefocus.{h,cpp}`, `Engine/Nodes/Filter/Defocus.{h,cpp}`, `Engine/Nodes/Filter/IDefocus.{h,cpp}`, `Engine/Nodes/Filter/TracedLens.cpp`, tests
   - approach: offer a continuation only when an aperture map, front-filter image or Image kernel is active; declare those inputs probe-read; the probe runs the existing readers (abort-aware) and stores the built tables as continuation state; `recordPassesGpu` uses them; drop the `fitsGpu` refusals.
   - verify: tests: GPU vs CPU parity per node and side input; renders stay on the GPU and fused with Source/Depth; cancel latency; GUI check.

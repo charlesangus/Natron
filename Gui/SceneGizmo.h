@@ -44,12 +44,30 @@ namespace SceneGizmo {
 enum HandleKindEnum {
     eHandleKindTranslate = 0, // an arrow along an axis
     eHandleKindRotate, // a ring about an axis
-    eHandleKindScale // a box on an axis
+    eHandleKindScale, // a box on an axis
+    eHandleKindPlane, // a square moving in the plane across an axis, of the two other axes
+    eHandleKindUniformScale // the centre box, scaling along every axis; its axis is 0
 };
 
 // A handle is kind * 3 + axis (0 for X, 1 for Y, 2 for Z).
 const int kNoHandle = -1;
+// The axis handles: arrows, rings and boxes.
 const int kNumHandles = 9;
+const int kUniformScaleHandle = 12;
+// Every handle, the combined set's planes and centre box included.
+const int kNumAllHandles = 13;
+
+inline bool
+isHandle(int handle)
+{
+    return (handle >= 0) && (handle < kNumAllHandles);
+}
+
+// The handles of one tool, or every part at once, laid out so that none covers another.
+enum LayoutEnum {
+    eLayoutSingle = 0,
+    eLayoutCombined
+};
 
 inline int
 makeHandle(HandleKindEnum kind,
@@ -142,36 +160,105 @@ struct HandleShape {
     int handle = kNoHandle;
     std::vector<PXR_NS::GfVec3d> points;
     bool closed = false;
+    // A closed polygon picked anywhere inside, not only on its outline.
+    bool filled = false;
+    // In the combined layout, the order handles win in when several are under a pixel, lowest
+    // first; -1 in the single layout, where the nearest wins.
+    int rank = -1;
 };
 
-// The nine handles of frame, length world units long.
-std::vector<HandleShape> buildHandles(const Frame& frame, double length);
+/**
+ * @brief The handles of frame, length world units long: the nine axis handles in the single
+ * layout; in the combined one, arrows, plane squares between them, boxes past the arrow tips, a
+ * centre box and rings around everything.
+ **/
+std::vector<HandleShape> buildHandles(const Frame& frame, double length, LayoutEnum layout = eLayoutSingle);
 
-// The handle length that is kHandleLengthPixels long on screen at the frame's origin.
-double getHandleLength(const View& view, const Frame& frame);
+// The handle length that is kHandleLengthPixels times scale long on screen at the frame's origin.
+double getHandleLength(const View& view, const Frame& frame, double scale = 1.);
 
 /**
- * @brief The handle drawn under pixel, within kHitTolerancePixels, or kNoHandle. The nearest
- * wins, except that a scale box wins over the arrow it sits on, and an arrow over a ring within
- * half a pixel of it.
+ * @brief The handle drawn under pixel, within kHitTolerancePixels or inside a filled one, or
+ * kNoHandle. Combined handles win by rank, then the nearest. Otherwise the nearest wins, except
+ * that a scale box wins over the arrow it sits on, and an arrow over a ring within half a pixel of
+ * it.
  **/
 int hitTest(const View& view, const std::vector<HandleShape>& shapes, const PXR_NS::GfVec2d& pixel);
 
-// A point at the middle of handle, as a pixel, to aim at. False if it is behind the camera.
-bool getHandlePixel(const View& view, const Frame& frame, int handle, PXR_NS::GfVec2d* pixel);
+/**
+ * @brief A point on handle, as a pixel, to aim at: in the single layout the middle of it; in the
+ * combined one the point of it that picks it farthest from the other handles. False if it is
+ * behind the camera or not drawn in layout.
+ **/
+bool getHandlePixel(const View& view, const Frame& frame, int handle, PXR_NS::GfVec2d* pixel, LayoutEnum layout = eLayoutSingle, double scale = 1.);
+
+enum SnapModeEnum {
+    eSnapModeNone = 0,
+    // Translate lands the frame's origin on the world grid; rotate and scale are free.
+    eSnapModeGrid,
+    // Every kind of change goes in whole steps.
+    eSnapModeIncrements
+};
+
+/**
+ * @brief How a drag's change is rounded. gridSpacing is in world units; translateStep is in
+ * translate units along an axis, rotateStep in degrees, scaleStep a step of the scale factor. A
+ * spacing or step that is not positive leaves its kind of change free.
+ **/
+struct SnapSettings {
+    SnapModeEnum mode = eSnapModeNone;
+    double gridSpacing = 0.;
+    double translateStep = 0.;
+    double rotateStep = 0.;
+    double scaleStep = 0.;
+};
+
+/**
+ * @brief The last turn a ring drag measured, which the next is unwrapped against: the angle
+ * between two pixels is only known modulo 360 degrees, and a drag may go round past half a turn.
+ **/
+struct RotateTrack {
+    bool valid = false;
+    double degrees = 0.;
+};
 
 /**
  * @brief The knob change dragging handle from pressPixel to pixel makes, for the frame the op had
  * at the press: for an arrow, the amount added to translate along its axis; for a ring, the
  * degrees added to its component of rotate, measured about the ring's axis; for a box, the factor scale along its axis is
- * multiplied by (at least 0.001). False if the drag says nothing, such as a ring seen edge-on.
+ * multiplied by (at least 0.001); for a plane, the amounts along the first and second of
+ * the other two axes, in *change and *second; for the centre box, the factor every axis is
+ * multiplied by, growing as the drag goes right or up. False if the drag says nothing, such as a
+ * ring seen edge-on, or if a plane is dragged without second.
+ *
+ * snap rounds the change. Grid snapping moves the world point the origin is dragged to onto the
+ * nearest grid point, then back onto the line or plane the handle moves in, so a tilted axis
+ * stops where it passes closest to the grid. Increments round the change itself, a scale factor
+ * to at least one step, or 0.001 if that is smaller. A ring's turn follows track, if given,
+ * across the successive calls of one drag, so that it continues past 180 degrees.
  **/
 bool computeDragChange(const View& view,
                        const Frame& frame,
                        int handle,
                        const PXR_NS::GfVec2d& pressPixel,
                        const PXR_NS::GfVec2d& pixel,
-                       double* change);
+                       double* change,
+                       double* second = nullptr,
+                       const SnapSettings& snap = SnapSettings(),
+                       RotateTrack* track = nullptr);
+
+// The axes the plane handle across axis moves along: the one after it, then the one after that.
+inline int
+getPlaneFirstAxis(int axis)
+{
+    return (axis + 1) % 3;
+}
+
+inline int
+getPlaneSecondAxis(int axis)
+{
+    return (axis + 2) % 3;
+}
 } // namespace SceneGizmo
 
 NATRON_NAMESPACE_EXIT

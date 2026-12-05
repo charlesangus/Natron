@@ -188,13 +188,13 @@ ViewerTab::setPlaybackMode(PlaybackModeEnum mode)
 
     switch (mode) {
     case ePlaybackModeLoop:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_LOOP_MODE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_LOOP_MODE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     case ePlaybackModeBounce:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_BOUNCE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_BOUNCE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     case ePlaybackModeOnce:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_PLAY_ONCE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_PLAY_ONCE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     default:
         break;
@@ -224,13 +224,13 @@ ViewerTab::togglePlaybackMode()
     QIcon pix;
     switch (mode) {
     case ePlaybackModeLoop:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_LOOP_MODE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_LOOP_MODE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     case ePlaybackModeBounce:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_BOUNCE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_BOUNCE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     case ePlaybackModeOnce:
-        appPTR->getIcon(NATRON_PIXMAP_PLAYER_PLAY_ONCE, TO_DPIX(NATRON_MEDIUM_BUTTON_ICON_SIZE), &pix);
+        appPTR->getIcon(NATRON_PIXMAP_PLAYER_PLAY_ONCE, TO_DPIX(NATRON_VIEWER_2D_BUTTON_ICON_SIZE), &pix);
         break;
     default:
         break;

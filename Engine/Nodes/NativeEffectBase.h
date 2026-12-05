@@ -54,6 +54,7 @@
 NATRON_NAMESPACE_ENTER
 
 class GeoDetailBuilder;
+struct GeoNodeHandle;
 struct GpuQuery;
 struct GpuRenderArgs;
 
@@ -284,6 +285,16 @@ public:
     virtual bool isPointOp() const OVERRIDE FINAL WARN_UNUSED_RETURN
     {
         return opKind() == OpKind::Point;
+    }
+
+    /**
+     * @brief The handles a geometry node offers in the 3D view on its own knobs at @p time, each
+     * placed in the world space of the node's output. False, with none, by default.
+     **/
+    virtual bool getGeoNodeHandles(double /*time*/,
+                                   std::vector<GeoNodeHandle>* /*handles*/) const WARN_UNUSED_RETURN
+    {
+        return false;
     }
 
     /**

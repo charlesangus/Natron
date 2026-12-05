@@ -52,6 +52,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
 - 2026-12-05 — **Phase 2 replanned from the breakdown:** P2.T1 struck (2%); P2.T2 kept (27%); P2.T4 (probe fields for the rest of the pass) and P2.T5 (cache the selected-points box) added for (d).
 - 2026-12-05 — **P2.T4 landed unbuilt (22d68e23f7, milestone/m766-roto-overlay-draw-speed).** Docker is down after a host reboot, so phase 2 is verified by one remote gate after P2.T5; the new fields are read in the P3 bench.
 - 2026-12-05 — **P2.T2 landed unbuilt (ce8a52e88a).** `RotoDrawableItem::getOverlayTransformAtTime` memoises a shape's transform on the main thread, keyed on time, the shape's knob-change counter and each parent layer's new knob-change counter; it evaluates fully whenever a transform knob has an expression, link or driver, or the context composes transforms its own way (SplineWarp). It returns a matrix id that P2.T5 keys on. `getCurvesByRenderOrder()`'s copy and the per-shape lock/active checks were left (well under 1 ms together). Files beyond the task list: `RotoContextPrivate.h`, `RotoDrawableItem.{h,cpp}`, `RotoLayer.{h,cpp}`, `RotoCurveContext.h`, `SplineWarpContext.h`. Implementer's estimate is a 10–20 ms saving, possibly short of the walk's 36.7 ms share; the P3 bench measures it.
+- 2026-12-05 — **P2.T5 landed (866ea78db6); phase 2 gated as one run (m766-p2gate1, with m434/m435 GUI scripts).** The box key is compared exactly: walk time, a held copy of `selectedCps`, each selected shape's held `BezierOverlayPolygons` pointer and its transform id. Unkeyable passes (a selected point with no curve or an unwalked shape) always recompute; shapes with expression-, link- or driver-driven transforms and SplineWarp shapes get a fresh transform id each pass, so they gain nothing. A gate failure reopens the P2 task it points at.
 
 ## Phase 766.1: Measure
 
@@ -123,7 +124,7 @@ The bench case is `overlay_warp` with chain `none`: one Roto node with **every s
   - verify: `RotoOverlayDrawSpeed_Test` and `RotoCurvesOverlayCache_Test` pass; `python3 -m py_compile tools/bench/gui/roto_bench.py`; a short local `tools/bench/gui/run.sh --xvfb --preset overlay-warp --overlay-warp none --overlay-warp-shapes 100` writes the three fields to its jsonl.
   - size: M
 
-- [ ] M766.P2.T5 — Cache the selected-points box across unchanged redraws
+- [x] M766.P2.T5 — Cache the selected-points box across unchanged redraws
   - files: `Engine/RotoCurveInteract.{h,cpp}`, `Tests/RotoCurvesOverlayCache_Test.cpp`, `Tests/RotoOverlayDrawSpeed_Test.cpp`
   - approach:
     - In `drawCurvesOverlay`, hash the time, the identity or generation of `selectedCps`, and, for each shape owning a selected point, its `BezierOverlayPolygons` pointer, which the walk already holds (`hold.polygons`, ~3814). Pointer identity already stands for time, geometry and GUI-edit generations, track-link hash and transform (`Bezier.cpp` ~3779), as the curve-list cache relies on.

@@ -34,7 +34,9 @@
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobChannelSet.h"
 #include "Engine/KnobColorWarpPins.h"
+#include "Engine/KnobExportPreview.h"
 #include "Engine/KnobFile.h"
+#include "Engine/KnobLayerCustomData.h"
 #include "Engine/KnobLayerSelect.h"
 #include "Engine/KnobShuffleMap.h"
 #include "Engine/KnobTypes.h"
@@ -99,10 +101,13 @@ KnobFactory::loadBultinKnobs()
     _loadedKnobs.insert( knobFactoryEntry<KnobPage>() );
     _loadedKnobs.insert( knobFactoryEntry<KnobLayers>() );
     _loadedKnobs.insert(knobFactoryEntry<KnobRenderVars>());
+    _loadedKnobs.insert(knobFactoryEntry<KnobAttributeRules>());
     _loadedKnobs.insert(knobFactoryEntry<KnobChannelSet>());
     _loadedKnobs.insert(knobFactoryEntry<KnobLayerSelect>());
     _loadedKnobs.insert(knobFactoryEntry<KnobChannelSelect>());
     _loadedKnobs.insert(knobFactoryEntry<KnobShuffleMap>());
+    _loadedKnobs.insert(knobFactoryEntry<KnobLayerCustomData>());
+    _loadedKnobs.insert(knobFactoryEntry<KnobExportPreview>());
     _loadedKnobs.insert(knobFactoryEntry<KnobColorWarpPins>());
 }
 

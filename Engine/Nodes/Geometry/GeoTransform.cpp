@@ -42,7 +42,9 @@
 #include "Engine/ChoiceOption.h"
 #include "Engine/Geo/GeoGroupOps.h"
 #include "Engine/Geo/GeoTopology.h"
+#include "Engine/Geo/GeoVDB.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoNodeHandles.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -499,13 +501,20 @@ GeoTransform::applyMatrix(GeoDetailBuilder& builder,
 
     const GeoDetail& detail = builder.detail();
     std::vector<std::pair<GeoOffset, GeoMatrix4>> packed;
+    std::vector<GeoOffset> volumes;
     for (GeoOffset prim : geoMaskedOffsets(sel.primitives)) {
-        if (geoPrimitiveIsPacked(detail.primitiveType(prim))) {
+        const GeoPrimitiveTypeEnum type = detail.primitiveType(prim);
+        if (geoPrimitiveIsPacked(type)) {
             packed.emplace_back(prim, geoMatrixMultiply(transform, geoPackedTransform(detail, prim)));
+        } else if (type == eGeoPrimitiveVDB) {
+            volumes.push_back(prim);
         }
     }
     for (const auto& [prim, m] : packed) {
         geoSetPackedTransform(builder, prim, m);
+    }
+    for (const GeoOffset prim : volumes) {
+        geoTransformVDB(builder, prim, transform);
     }
 
     return true;
@@ -540,6 +549,9 @@ GeoTransform::initializeKnobs()
     group->setAnimationEnabled(false);
     page->addKnob(group);
     _group = group;
+    // The 3D view's top bar shows it as a tool option while the node's panel is open.
+    group->setInViewerContextLabel(tr("Group"));
+    addKnobToViewerUI(group);
 
     KnobChoicePtr groupType = createKnob<KnobChoice>(tr("Group Type").toStdString());
     groupType->setName(kGeoTransformParamGroupType);
@@ -595,6 +607,8 @@ GeoTransform::initializeKnobs()
                                .toStdString());
     page->addKnob(centre);
     _centrePivot = centre;
+    centre->setInViewerContextLabel(tr("Centre Pivot"));
+    addKnobToViewerUI(centre);
 
     KnobBoolPtr invert = createKnob<KnobBool>(tr("Invert Transform").toStdString());
     invert->setName(kGeoTransformParamInvertTransform);
@@ -624,6 +638,26 @@ GeoTransform::initializeKnobs()
     keep->setAnimationEnabled(false);
     page->addKnob(keep);
     _keepVectorLengths = keep;
+}
+
+bool
+GeoTransform::getGeoNodeHandles(double time,
+                                std::vector<GeoNodeHandle>* handles) const
+{
+    GeoTransformHandleKnobs knobs;
+    knobs.translate = _translate.lock();
+    knobs.rotate = _rotate.lock();
+    knobs.scale = _scale.lock();
+    knobs.uniformScale = _uniformScale.lock();
+    knobs.pivot = _pivot.lock();
+    KnobChoicePtr order = _rotateOrder.lock();
+    KnobBoolPtr invert = _invert.lock();
+    if (!knobs.translate || !knobs.rotate || !knobs.scale || !knobs.uniformScale || !knobs.pivot || !order || !invert) {
+        return false;
+    }
+    handles->push_back(makeGeoTransformHandle(knobs, time, (GeoRotateOrderEnum)order->getValue(), invert->getValue()));
+
+    return true;
 }
 
 bool

@@ -29,14 +29,18 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <limits>
+#include <mutex>
 #include <set>
 #include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include <QByteArray>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDebug>
 #include <QMetaObject>
 #include <QString>
@@ -75,6 +79,8 @@
 #include "Engine/Nodes/Scene/SceneQueryPool.h"
 #include "Engine/Nodes/Scene/SceneWriteBarrier.h"
 #include "Engine/Nodes/Scene/UsdIncludes.h"
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
+#include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
 #include "Engine/Nodes/Scene/Utility/UtilityProfile.h"
 #include "Engine/Nodes/Scene/Utility/UtilityRenderDelegate.h"
 #include "Engine/Nodes/Scene/Utility/WavefrontGpu.h"
@@ -250,14 +256,15 @@ USDRender::initializeKnobs()
     KnobChoicePtr renderer = createKnob<KnobChoice>(tr("Renderer"));
     renderer->setName(kUSDRenderParamRenderer);
     renderer->setHintToolTip(tr("The Hydra render delegate that renders the scene. Scene Default is the one the render "
-                                "settings prim names (its natron:renderer attribute), Storm when there is none or it "
-                                "names none. Storm renders with OpenGL; the others render on the CPU. A renderer that "
+                                "settings prim names (its natron:renderer attribute), Natron Utility when there is none or "
+                                "it names none (Storm if Natron Utility cannot load here). Storm renders with OpenGL; "
+                                "the others render without it. A renderer that "
                                 "is not installed or cannot run here stays chosen, and the node is an error naming it "
                                 "until it is installed or another is chosen."));
     {
         std::vector<ChoiceOption> options;
         options.push_back(ChoiceOption(kRenderDelegateSceneDefaultId, tr("Scene Default").toStdString(),
-                                       tr("The renderer the render settings prim names, Storm if it names none.").toStdString()));
+                                       tr("The renderer the render settings prim names, Natron Utility if it names none.").toStdString()));
         for (const RenderDelegates::Delegate& delegate : RenderDelegates::list()) {
             if (delegate.available) {
                 options.push_back(ChoiceOption(delegate.id, delegate.displayName, ""));
@@ -497,8 +504,36 @@ std::atomic<std::uint64_t> gSettingsPrimReads { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryEvaluations { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryReuses { 0 };
 std::atomic<std::uint64_t> gSettingsSummaryJoins { 0 };
+std::atomic<bool> gSettingsScopeStoreHookSet { false };
+std::mutex gSettingsScopeStoreHookMutex;
+std::function<void(double)> gSettingsScopeStoreHook;
+
+void
+runSettingsScopeStoreHook(double time)
+{
+    if (!gSettingsScopeStoreHookSet.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::function<void(double)> hook;
+    {
+        const std::lock_guard<std::mutex> l(gSettingsScopeStoreHookMutex);
+        hook = gSettingsScopeStoreHook;
+    }
+    if (hook) {
+        hook(time);
+    }
+}
+
+// A node deactivated or being destroyed has had its worker drained: nothing may be posted for it.
+bool
+isSettingsNodeLive(const NodePtr& node)
+{
+    return node && node->isActivated() && !node->isBeingDestroyed();
+}
+
 std::atomic<std::uint64_t> gSpecAovsComputations { 0 };
 std::atomic<std::uint64_t> gSpecAovsReads { 0 };
+std::atomic<std::uint64_t> gSpecLayersRefreshes { 0 };
 
 // The prim fields through which a prim composes opinions from specs other than those at its own
 // path and its ancestors' in the layer stack.
@@ -663,6 +698,14 @@ USDRender::settingsSummaryJoinCount()
     return gSettingsSummaryJoins.load();
 }
 
+void
+USDRender::setSettingsScopeStoreHookForTesting(const std::function<void(double time)>& hook)
+{
+    const std::lock_guard<std::mutex> l(gSettingsScopeStoreHookMutex);
+    gSettingsScopeStoreHook = hook;
+    gSettingsScopeStoreHookSet.store(bool(hook), std::memory_order_release);
+}
+
 bool
 USDRender::evaluateSettingsPrimScene(double time,
                                      ViewIdx view,
@@ -815,7 +858,7 @@ USDRender::readActiveSettings(double time,
         active->standard = RenderSettingsPrim::standardAttributes(active->prim);
     }
 
-    // The node's renderer, else the prim's, else Storm.
+    // The node's renderer, else the prim's, else the fallback.
     active->renderer = rendererOverride();
     if (active->renderer == kRenderDelegateSceneDefaultId) {
         active->renderer.clear();
@@ -823,7 +866,7 @@ USDRender::readActiveSettings(double time,
             return false;
         }
         if (active->renderer.empty()) {
-            active->renderer = kRenderDelegateStormId;
+            active->renderer = RenderDelegates::sceneDefaultFallback();
         }
     }
 
@@ -920,6 +963,7 @@ USDRender::summarizeSettings(double time,
         _settingsSummariesByContent[std::make_tuple(time, view.value(), digest)] = summary;
     }
     if (scoped && summary.read) {
+        runSettingsScopeStoreHook(time);
         // The graph may have moved while the scene was evaluated: the summary is of the scope
         // only if neither the scope nor the node did.
         U64 keyAfter = 0;
@@ -930,6 +974,11 @@ USDRender::summarizeSettings(double time,
                 _settingsSummariesByScope.clear();
             }
             _settingsSummariesByScope[scopeKey] = summary;
+        } else {
+            // Any move of the hash during the read is read again under the current hash: otherwise
+            // the scope keeps no summary until an edit evaluates the scene for it, as only the
+            // main thread's readers ask again on their own.
+            rereadSettingsSummary(time, view);
         }
     }
 
@@ -985,7 +1034,7 @@ USDRender::getSettingsSummary(double time,
                 } else {
                     // The project's format, as outputFormat() gives without a prim.
                     provisional.read = true;
-                    provisional.renderer = kRenderDelegateStormId;
+                    provisional.renderer = RenderDelegates::sceneDefaultFallback();
                 }
                 GivenSettingsSummary entry;
                 entry.hash = hash;
@@ -1055,16 +1104,20 @@ USDRender::postSettingsRead(U64 hash) const
 void
 USDRender::readGivenSettingsSummaries() const
 {
+    // Re-reads asked for during this job go to the next one, which the worker defers while
+    // renders run, rather than being read back to back while the hash keeps moving.
+    std::set<std::pair<double, int>> rereads;
     {
         std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
         _settingsSummariesPosted = false;
+        rereads.swap(_settingsSummariesRereads);
     }
     for (;;) {
         U64 hash = 0;
         bool hasNode = false;
         {
             const NodePtr node = getNode();
-            hasNode = bool(node);
+            hasNode = isSettingsNodeLive(node);
             hash = node ? node->getHashValue() : 0;
         }
         bool found = false;
@@ -1084,10 +1137,38 @@ USDRender::readGivenSettingsSummaries() const
                 ++it;
             }
         }
+        if (!found && !rereads.empty()) {
+            key = *rereads.begin();
+            rereads.erase(rereads.begin());
+            found = true;
+        }
         if (!found || !hasNode) {
             return;
         }
         (void)readSettingsSummary(hash, key.first, ViewIdx(key.second));
+    }
+}
+
+void
+USDRender::rereadSettingsSummary(double time,
+                                 ViewIdx view) const
+{
+    const NodePtr node = getNode();
+    if (!isSettingsNodeLive(node)) {
+        return;
+    }
+    bool post = false;
+    {
+        std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        if (_settingsSummariesRereads.size() >= kMaxSettingsSummaries) {
+            _settingsSummariesRereads.clear();
+        }
+        _settingsSummariesRereads.insert(std::make_pair(time, view.value()));
+        post = !_settingsSummariesPosted;
+        _settingsSummariesPosted = true;
+    }
+    if (post) {
+        postSettingsRead(node->getHashValue());
     }
 }
 
@@ -1323,21 +1404,31 @@ USDRender::specAovs(double time,
     const U64 generation = _specGeneration.load();
     std::set<std::pair<std::string, std::string>> refused;
     std::shared_ptr<const SpecAovs> given;
+    bool cached = false;
+    bool settle = false;
     {
         std::lock_guard<std::mutex> l(_specMutex);
         dropClearedSpecAovs();
         const std::shared_ptr<const SpecAovs>* found = _specAovs.find(key);
         if (found) {
-            return *found;
-        }
-        if (provisional) {
+            given = *found;
+            cached = true;
+            settle = provisional && _specLayersGiven.count(frame);
+        } else if (provisional) {
             given = _lastSpecAovs;
-            WantedSpecAovs& wanted = _specAovsWanted[frame];
-            wanted.hash = nodeHash;
-            wanted.given = given;
+            _specAovsWanted.insert(frame);
+            _specLayersGiven[frame] = specLayerIds(given);
         } else {
             refused = _refusedAovs;
         }
+    }
+    if (cached) {
+        // Other readers of the frame may still hold a provisional answer a store left uncorrected.
+        if (settle) {
+            settleGivenSpecLayers(frame, key);
+        }
+
+        return given;
     }
     if (provisional) {
         bool post = false;
@@ -1442,15 +1533,95 @@ USDRender::specAovs(double time,
     // A spec of a scene that moved, or of refused AOVs that changed, while it was read must not be
     // served under the newer state.
     const bool current = (specKey(time, view) == key);
-    std::lock_guard<std::mutex> l(_specMutex);
-    dropClearedSpecAovs();
-    if (current && (generation == _specAovsDroppedAt)) {
-        _specAovs.get(key) = spec;
-        _lastSpecAovs = spec;
+    bool stored = false;
+    {
+        std::lock_guard<std::mutex> l(_specMutex);
+        dropClearedSpecAovs();
+        if (current && (generation == _specAovsDroppedAt)) {
+            _specAovs.get(key) = spec;
+            _lastSpecAovs = spec;
+            stored = true;
+        }
+    }
+    if (stored) {
+        settleGivenSpecLayers(frame, key);
     }
 
     return spec;
 } // USDRender::specAovs
+
+std::vector<std::string>
+USDRender::specLayerIds(const std::shared_ptr<const SpecAovs>& spec)
+{
+    std::vector<std::string> layers;
+    if (!spec) {
+        return layers;
+    }
+    layers.push_back(spec->renderer);
+    for (std::size_t i = 0; spec->error.empty() && (i < spec->aovs.size()); ++i) {
+        if (spec->aovs[i].declared) {
+            layers.push_back(spec->aovs[i].layer.getLayerID());
+            const std::vector<std::string>& channels = spec->aovs[i].layer.getChannels();
+            layers.insert(layers.end(), channels.begin(), channels.end());
+        }
+    }
+
+    return layers;
+}
+
+void
+USDRender::settleGivenSpecLayers(const FrameKey& frame,
+                                 const HashedFrameKey& key) const
+{
+    // An aborted render leaves the readers' answer to the settings worker's read of the frame.
+    if (aborted()) {
+        return;
+    }
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> l(_specMutex);
+        dropClearedSpecAovs();
+        std::map<FrameKey, std::vector<std::string>>::iterator given = _specLayersGiven.find(frame);
+        const std::shared_ptr<const SpecAovs>* found = _specAovs.find(key);
+        if ((given == _specLayersGiven.end()) || !found || !*found) {
+            return;
+        }
+        changed = (given->second != specLayerIds(*found));
+        _specLayersGiven.erase(given);
+    }
+    if (changed) {
+        scheduleLayersRefresh();
+    }
+}
+
+void
+USDRender::scheduleLayersRefresh() const
+{
+    const NodePtr node = getNode();
+    if (!QCoreApplication::instance() || !node || !node->isActivated() || node->isBeingDestroyed()) {
+        return;
+    }
+    const std::weak_ptr<const EffectInstance> weakThis = weak_from_this();
+    QMetaObject::invokeMethod(QCoreApplication::instance(), [weakThis]() {
+        const std::shared_ptr<const EffectInstance> self = weakThis.lock();
+        const USDRender* render = dynamic_cast<const USDRender*>(self.get());
+        const NodePtr owner = render ? render->getNode() : NodePtr();
+        const AppInstancePtr app = render ? render->getApp() : AppInstancePtr();
+        if (!owner || !owner->isActivated() || owner->isBeingDestroyed() || !app || app->isQuitRequested()) {
+            return;
+        }
+        ++gSpecLayersRefreshes;
+        USDRender* r = const_cast<USDRender*>(render);
+        r->invalidateOutputMetadata();
+        // The layers moved under an unchanged hash, so nothing else re-lists the layer menus downstream, the viewers' among them.
+        r->refreshMetadataSideEffects(); }, Qt::QueuedConnection);
+}
+
+std::uint64_t
+USDRender::specLayersRefreshCount()
+{
+    return gSpecLayersRefreshes.load();
+}
 
 USDRender::HashedFrameKey
 USDRender::specKey(double time,
@@ -1511,58 +1682,53 @@ USDRender::dropClearedSpecAovs() const
 void
 USDRender::readWantedSpecAovs() const
 {
-    // What getComponentsNeededAndProduced() takes from a spec: its renderer and declared layers.
-    const auto declaredLayers = [](const std::shared_ptr<const SpecAovs>& spec) {
-        std::vector<std::string> layers;
-        if (!spec) {
-            return layers;
-        }
-        layers.push_back(spec->renderer);
-        for (std::size_t i = 0; spec->error.empty() && (i < spec->aovs.size()); ++i) {
-            if (spec->aovs[i].declared) {
-                layers.push_back(spec->aovs[i].layer.getLayerID());
-                const std::vector<std::string>& channels = spec->aovs[i].layer.getChannels();
-                layers.insert(layers.end(), channels.begin(), channels.end());
-            }
-        }
-
-        return layers;
-    };
+    // Every frame is read whatever hash it was asked under: a hash moved by the read's own
+    // evaluation of the input, as a reader's first walk of its file moves it, has no edit behind
+    // it that would make the main thread ask again.
+    // A spec read while the hash or the cache generation moved is returned but not stored, so the
+    // readers' provisional layers stay uncorrected: the frame is asked for again in a later job.
+    std::set<FrameKey> unstored;
     for (;;) {
-        const U64 hash = getHash();
         FrameKey frame;
-        std::shared_ptr<const SpecAovs> given;
         bool found = false;
         {
             std::lock_guard<std::mutex> l(_specMutex);
-            for (std::map<FrameKey, WantedSpecAovs>::iterator it = _specAovsWanted.begin(); it != _specAovsWanted.end();) {
-                // Given under a hash the node left: its readers ask again under the new one.
-                if (!found && (it->second.hash == hash)) {
-                    frame = it->first;
-                    given = it->second.given;
-                    found = true;
-                }
-                it = _specAovsWanted.erase(it);
-                if (found) {
-                    break;
-                }
+            if (!_specAovsWanted.empty()) {
+                frame = *_specAovsWanted.begin();
+                _specAovsWanted.erase(_specAovsWanted.begin());
+                found = true;
             }
         }
         if (!found || !getNode()) {
-            return;
+            break;
         }
-        const std::shared_ptr<const SpecAovs> spec = specAovs(frame.first, ViewIdx(frame.second), nullptr);
-        if (spec && (getHash() == hash) && (declaredLayers(spec) != declaredLayers(given)) && QCoreApplication::instance()) {
-            const std::weak_ptr<const EffectInstance> weakThis = weak_from_this();
-            QMetaObject::invokeMethod(QCoreApplication::instance(), [weakThis]() {
-                const std::shared_ptr<const EffectInstance> self = weakThis.lock();
-                if (const USDRender* render = dynamic_cast<const USDRender*>(self.get())) {
-                    USDRender* r = const_cast<USDRender*>(render);
-                    r->invalidateOutputMetadata();
-                    // The layers moved under an unchanged hash, so nothing else re-lists the layer menus downstream.
-                    r->refreshMetadataSideEffects();
-                } }, Qt::QueuedConnection);
+        const ViewIdx view(frame.second);
+        if (specAovs(frame.first, view, nullptr)) {
+            const HashedFrameKey key = specKey(frame.first, view);
+            settleGivenSpecLayers(frame, key);
+            std::lock_guard<std::mutex> l(_specMutex);
+            dropClearedSpecAovs();
+            if (!_specAovs.find(key) && _specLayersGiven.count(frame)) {
+                unstored.insert(frame);
+            }
         }
+    }
+    const NodePtr node = getNode();
+    if (unstored.empty() || !node) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> l(_specMutex);
+        _specAovsWanted.insert(unstored.begin(), unstored.end());
+    }
+    bool post = false;
+    {
+        std::lock_guard<std::mutex> locker(_settingsSummariesMutex);
+        post = !_settingsSummariesPosted;
+        _settingsSummariesPosted = true;
+    }
+    if (post) {
+        postSettingsRead(node->getHashValue());
     }
 } // USDRender::readWantedSpecAovs
 
@@ -1596,7 +1762,7 @@ USDRender::appendNodeContentHash(ContentHasher& h) const
     }
     std::string renderer = rendererOverride();
     if (renderer == kRenderDelegateSceneDefaultId) {
-        renderer = scope->second.defaultRenderer.empty() ? std::string(kRenderDelegateStormId) : scope->second.defaultRenderer;
+        renderer = scope->second.defaultRenderer.empty() ? RenderDelegates::sceneDefaultFallback() : scope->second.defaultRenderer;
     }
     h.appendBool(true);
     h.appendString(path);
@@ -1705,7 +1871,7 @@ USDRender::getComponentsNeededAndProduced(double time,
     if (spec) {
         renderer = spec->renderer;
     } else if (!activeRenderer(time, view, &renderer, &error)) {
-        renderer = kRenderDelegateStormId;
+        renderer = RenderDelegates::sceneDefaultFallback();
     }
     if (!RenderDelegates::isStorm(renderer) && (renderer != kRenderDelegateUtilityId)) {
         produced.push_back(normalLayer());
@@ -2482,6 +2648,9 @@ USDRender::readRenderSetup(double time,
     }
     setup->domes = RenderSettingsPrim::domeLights(stage);
     RenderSettingsPrim::addDomeLightCameraVisibility(stage, setup->domes, active.time, &setup->request.settings);
+    setup->request.camera = cameraPath;
+    setup->request.fit = fit;
+    setup->request.pixelAspect = par;
 
     return readSetupCamera(&active, setup, error);
 } // USDRender::readRenderSetup
@@ -2530,7 +2699,10 @@ USDRender::render(const RenderActionArgs& args)
     };
     request.aborted = [this, noRoom]() { return aborted() || !noRoom().empty(); };
     request.interactive = rendersForViewer();
-    request.threads = appPTR->getNCPUsAvailableForEffect();
+    // Cycles and MoonRay make their engine again under a new count, so they get the preferences' count
+    // rather than the pool's momentary one; the copy into the planes below follows the pool's load.
+    request.threads = appPTR->getStableNCPUsForEffect();
+    const int copyThreads = appPTR->getNCPUsAvailableForEffect();
     request.planes = 0;
     for (std::list<std::pair<ImageLayerDesc, ImagePtr>>::const_iterator it = args.outputLayers.begin(); it != args.outputLayers.end(); ++it) {
         if (!it->second) {
@@ -2608,7 +2780,7 @@ USDRender::render(const RenderActionArgs& args)
         const int insideX1 = std::max(roi.x1, pixels.x1);
         const int insideX2 = std::min(roi.x2, pixels.x2);
         const bool asIs = (plane == ePlaneColor) && (nComps == 4) && (insideX1 < insideX2);
-        parallelForOnGlobalPool(roi.y2 - roi.y1, std::max(1, request.threads), [&](int r) {
+        parallelForOnGlobalPool(roi.y2 - roi.y1, std::max(1, copyThreads), [&](int r) {
             const int y = roi.y1 + r;
             float* row = reinterpret_cast<float*>(access.pixelAt(roi.x1, y));
             if (!row) {
@@ -2713,13 +2885,41 @@ USDRender::followRenderedAovs(U64 hash,
         }
     }
     ImageMetadata metadata;
+    // Each Cryptomatte header's base name, the rank layers' names less their two digits, and the level it is of.
+    std::map<std::string, std::size_t> cryptoBases;
     for (const std::pair<const PXR_NS::TfToken, PXR_NS::VtDictionary>& aov : result.aovMetadata) {
         std::map<PXR_NS::TfToken, std::string>::const_iterator layer = layers.find(aov.first);
         if (layer == layers.end()) {
             continue;
         }
+        UtilityAov utilityAov = UtilityAov::Color;
+        std::size_t cryptoLevel = 0;
+        std::string cryptoKey;
+        std::string cryptoBase;
+        if (spec->renderer == kRenderDelegateUtilityId && utilityAovFind(aov.first, &utilityAov) && utilityCryptomatteLevel(utilityAov, &cryptoLevel)) {
+            // Readers find a Cryptomatte's rank layers as its header's name followed by two digits, so the layer
+            // must keep the rank digits of the AOV it shows, and its header takes the name in front of them.
+            const std::string& aovName = aov.first.GetString();
+            const std::string& layerName = layer->second;
+            const std::string digits = aovName.substr(aovName.size() - 2);
+            if (layerName.size() <= 2 || layerName.compare(layerName.size() - 2, 2, digits) != 0) {
+                formatWarnings.push_back(tr("The Cryptomatte layer %1 has no header: it shows %2, so its name must end in %3.").arg(QString::fromStdString(layerName)).arg(QString::fromStdString(aovName)).arg(QString::fromStdString(digits)));
+                continue;
+            }
+            cryptoBase = layerName.substr(0, layerName.size() - 2);
+            const std::pair<std::map<std::string, std::size_t>::iterator, bool> claimed = cryptoBases.insert(std::make_pair(cryptoBase, cryptoLevel));
+            if (!claimed.second && claimed.first->second != cryptoLevel) {
+                formatWarnings.push_back(tr("The Cryptomatte layer %1 has no header: another Cryptomatte level's layers are named %2 too.").arg(QString::fromStdString(layerName)).arg(QString::fromStdString(cryptoBase)));
+                continue;
+            }
+            // The Cryptomatte header key is the first seven hex digits of the MD5 of the base name.
+            const QByteArray digest = QCryptographicHash::hash(QByteArray(cryptoBase.c_str()), QCryptographicHash::Md5).toHex();
+            cryptoKey = std::string("exr/cryptomatte/") + digest.left(7).constData() + "/";
+        }
         for (const std::pair<const std::string, PXR_NS::VtValue>& value : aov.second) {
-            setMetadataValue(&metadata, std::string(kUSDRenderMetadataAovPrefix) + layer->second + "/" + value.first, value.second);
+            const std::string prefix = cryptoKey.empty() ? std::string(kUSDRenderMetadataAovPrefix) + layer->second + "/" : cryptoKey;
+            const bool renamed = !cryptoKey.empty() && value.first == "name";
+            setMetadataValue(&metadata, prefix + value.first, renamed ? PXR_NS::VtValue(cryptoBase) : value.second);
         }
     }
     bool metadataChanged = false;

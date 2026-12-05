@@ -70,9 +70,10 @@ public:
                        "connected. The deep alpha A is always written, from the image's alpha "
                        "(1 for an image without one), and a pixel whose alpha is 0 gets no "
                        "sample.",
-        .grouping = PLUGIN_GROUP_DEEP,
+        .grouping = PLUGIN_GROUP_DEEP_UTILITY,
         .majorVersion = 1,
         .minorVersion = 0,
+        .icon = NATRON_ICONS_PATH "natron/deep-from-image.svg",
         .isWriter = false,
         .outputKind = eDataKindDeep,
         .inputs = kDeepFromImageInputs,

@@ -42,6 +42,7 @@
 #include "Engine/Geo/GeoGroupOps.h"
 #include "Engine/Geo/GeoOpUtils.h"
 #include "Engine/KnobTypes.h"
+#include "Engine/Nodes/Geometry/GeoAttribOpsCommon.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -154,7 +155,7 @@ valueAt(const std::weak_ptr<Knob<T>>& knob,
 
 KnobChoicePtr
 makeChoiceKnob(GeoGroup* holder,
-               const KnobPagePtr& page,
+               const GeoAttribOps::GeoOpsKnobParent& page,
                const QString& label,
                const char* name,
                const QString& toolTip,
@@ -167,14 +168,14 @@ makeChoiceKnob(GeoGroup* holder,
     knob->populateChoices(options);
     knob->setDefaultValue(defaultValue);
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
 
 KnobBoolPtr
 makeBoolKnob(GeoGroup* holder,
-             const KnobPagePtr& page,
+             const GeoAttribOps::GeoOpsKnobParent& page,
              const QString& label,
              const char* name,
              const QString& toolTip,
@@ -185,14 +186,14 @@ makeBoolKnob(GeoGroup* holder,
     knob->setHintToolTip(toolTip.toStdString());
     knob->setDefaultValue(defaultValue);
     knob->setAnimationEnabled(false);
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
 
 KnobDoublePtr
 makeVectorKnob(GeoGroup* holder,
-               const KnobPagePtr& page,
+               const GeoAttribOps::GeoOpsKnobParent& page,
                const QString& label,
                const char* name,
                const QString& toolTip,
@@ -204,7 +205,7 @@ makeVectorKnob(GeoGroup* holder,
     for (int d = 0; d < 3; ++d) {
         knob->setDefaultValue(defaultValue, d);
     }
-    page->addKnob(knob);
+    page.addKnob(knob);
 
     return knob;
 }
@@ -519,6 +520,7 @@ GeoGroup::initializeKnobs()
                                    tr("How the selection combines with the members a group of this name already has."),
                                    merges, (int)eGeoGroupMergeReplace);
 
+    GeoAttribOps::geoOpsAddSeparator(this, page, "patternSeparator");
     _usePattern = makeBoolKnob(this, page, tr("Use Pattern"), kGeoGroupParamUsePattern,
                                tr("Selects with the pattern."), true);
 
@@ -534,23 +536,25 @@ GeoGroup::initializeKnobs()
     page->addKnob(pattern);
     _pattern = pattern;
 
-    _useBounding = makeBoolKnob(this, page, tr("Use Bounding"), kGeoGroupParamUseBounding,
+    const KnobGroupPtr boundingGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Bounding"), "bounding", true);
+    _useBounding = makeBoolKnob(this, boundingGroup, tr("Use Bounding"), kGeoGroupParamUseBounding,
                                 tr("Keeps only what lies inside the bounding box or sphere."), false);
 
     std::vector<ChoiceOption> shapes;
     shapes.push_back(ChoiceOption("box", tr("Box").toStdString(), ""));
     shapes.push_back(ChoiceOption("sphere", tr("Sphere").toStdString(), tr("An ellipsoid filling the box.").toStdString()));
-    _boundingType = makeChoiceKnob(this, page, tr("Bounding Type"), kGeoGroupParamBoundingType,
+    _boundingType = makeChoiceKnob(this, boundingGroup, tr("Bounding Type"), kGeoGroupParamBoundingType,
                                    tr("The shape of the bounding region."), shapes, (int)eGeoBoundingTypeBox);
-    _centre = makeVectorKnob(this, page, tr("Centre"), kGeoGroupParamCentre, tr("The centre of the bounding region."), 0.);
-    _size = makeVectorKnob(this, page, tr("Size"), kGeoGroupParamSize,
+    _centre = makeVectorKnob(this, boundingGroup, tr("Centre"), kGeoGroupParamCentre, tr("The centre of the bounding region."), 0.);
+    _size = makeVectorKnob(this, boundingGroup, tr("Size"), kGeoGroupParamSize,
                            tr("The bounding region's size along the X, Y and Z axes."), 1.);
-    _includePartlyInside = makeBoolKnob(this, page, tr("Include Partly Inside"), kGeoGroupParamIncludePartlyInside,
+    _includePartlyInside = makeBoolKnob(this, boundingGroup, tr("Include Partly Inside"), kGeoGroupParamIncludePartlyInside,
                                         tr("Primitives and edges with any of their points inside count as inside; "
                                            "otherwise all their points must be."),
                                         false);
 
-    _expand = makeBoolKnob(this, page, tr("Expand"), kGeoGroupParamExpand,
+    const KnobGroupPtr expansionGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Expansion"), "expansion", false);
+    _expand = makeBoolKnob(this, expansionGroup, tr("Expand"), kGeoGroupParamExpand,
                            tr("Grows the group by Expand Steps rings of neighbouring elements. Points neighbour each other "
                               "through a shared edge, primitives through a shared edge, and edges through a shared point. "
                               "Needs a group type of points, edges or primitives."),
@@ -562,10 +566,11 @@ GeoGroup::initializeKnobs()
                               .toStdString());
     steps->setDefaultValue(1);
     steps->setAnimationEnabled(false);
-    page->addKnob(steps);
+    expansionGroup->addKnob(steps);
     _expandSteps = steps;
 
-    _promote = makeBoolKnob(this, page, tr("Promote"), kGeoGroupParamPromote,
+    const KnobGroupPtr promotionGroup = GeoAttribOps::geoOpsAddGroup(this, page, tr("Promotion"), "promotion", false);
+    _promote = makeBoolKnob(this, promotionGroup, tr("Promote"), kGeoGroupParamPromote,
                             tr("Converts the group into a group of the same name holding another kind of element. Runs "
                                "after Expand. Needs a group type of points, edges or primitives."),
                             false);
@@ -573,13 +578,13 @@ GeoGroup::initializeKnobs()
     targets.push_back(ChoiceOption("points", tr("Points").toStdString(), tr("Every point of the group's elements.").toStdString()));
     targets.push_back(ChoiceOption("edges", tr("Edges").toStdString(), tr("The edges of the group's elements.").toStdString()));
     targets.push_back(ChoiceOption("primitives", tr("Primitives").toStdString(), tr("The primitives that use the group's elements.").toStdString()));
-    _promoteTo = makeChoiceKnob(this, page, tr("Promote To"), kGeoGroupParamPromoteTo,
+    _promoteTo = makeChoiceKnob(this, promotionGroup, tr("Promote To"), kGeoGroupParamPromoteTo,
                                 tr("The kind of element the converted group holds."), targets, (int)eGeoGroupPromotePoints);
-    _entirelyContained = makeBoolKnob(this, page, tr("Entirely Contained"), kGeoGroupParamEntirelyContained,
+    _entirelyContained = makeBoolKnob(this, promotionGroup, tr("Entirely Contained"), kGeoGroupParamEntirelyContained,
                                       tr("Promoting points to edges or primitives keeps only those whose points are all in the "
                                          "group; otherwise one point is enough."),
                                       false);
-    _keepOriginal = makeBoolKnob(this, page, tr("Keep Original"), kGeoGroupParamKeepOriginal,
+    _keepOriginal = makeBoolKnob(this, promotionGroup, tr("Keep Original"), kGeoGroupParamKeepOriginal,
                                  tr("Keeps the group of the original kind next to the converted one; otherwise it is removed."),
                                  false);
 
@@ -595,19 +600,20 @@ GeoGroup::updateVisibility()
     if (!usePattern || !useBounding || !groupType) {
         return;
     }
-    const bool bounding = useBounding->getValue();
     const int type = groupType->getValue();
-    setKnobSecret(_pattern, !usePattern->getValue());
-    setKnobSecret(_boundingType, !bounding);
-    setKnobSecret(_centre, !bounding);
-    setKnobSecret(_size, !bounding);
+    using GeoAttribOps::geoOpsEnableWhen;
+    geoOpsEnableWhen(usePattern, _pattern.lock());
+    geoOpsEnableWhen(useBounding, _boundingType.lock());
+    geoOpsEnableWhen(useBounding, _centre.lock());
+    geoOpsEnableWhen(useBounding, _size.lock());
+    geoOpsEnableWhen(useBounding, _includePartlyInside.lock());
     const KnobBoolPtr expand = _expand.lock();
     const KnobBoolPtr promote = _promote.lock();
-    setKnobSecret(_expandSteps, !expand || !expand->getValue());
-    setKnobSecret(_promoteTo, !promote || !promote->getValue());
-    setKnobSecret(_entirelyContained, !promote || !promote->getValue());
-    setKnobSecret(_keepOriginal, !promote || !promote->getValue());
-    setKnobSecret(_includePartlyInside, !bounding || (type != eGeoGroupElementPrimitives && type != eGeoGroupElementEdges));
+    geoOpsEnableWhen(expand, _expandSteps.lock());
+    geoOpsEnableWhen(promote, _promoteTo.lock());
+    geoOpsEnableWhen(promote, _entirelyContained.lock());
+    geoOpsEnableWhen(promote, _keepOriginal.lock());
+    setKnobSecret(_includePartlyInside, type != eGeoGroupElementPrimitives && type != eGeoGroupElementEdges);
 }
 
 void
@@ -674,8 +680,14 @@ GeoGroup::renderGeometry(const GeoRenderActionArgs& args,
     p.entirelyContained = valueAt<bool>(_entirelyContained, p.entirelyContained, time, view);
     p.keepOriginal = valueAt<bool>(_keepOriginal, p.keepOriginal, time, view);
 
-    return renderGeometryFromInput(args, 0, [&p](GeoDetailBuilder& detail, std::string* error) {
+    const bool usesEdges = p.elements == eGeoGroupElementEdges || (p.promote && p.promoteTo == eGeoGroupPromoteEdges);
+    std::string info;
+    const StatusEnum status = renderGeometryFromInput(args, 0, [&p, usesEdges, &info](GeoDetailBuilder& detail, std::string* error) {
         try {
+            if (usesEdges) {
+                geoEnsurePolylines(detail, &info);
+            }
+
             return createGroup(detail, p, error) ? eStatusOK : eStatusFailed;
         } catch (const std::exception& e) {
             if (error) {
@@ -684,6 +696,15 @@ GeoGroup::renderGeometry(const GeoRenderActionArgs& args,
 
             return eStatusFailed;
         } }, outputDetail, errorMessage);
+    if (status == eStatusOK) {
+        if (info.empty()) {
+            clearPersistentMessage(false);
+        } else {
+            setPersistentMessage(eMessageTypeInfo, info);
+        }
+    }
+
+    return status;
 }
 
 NATRON_NAMESPACE_EXIT

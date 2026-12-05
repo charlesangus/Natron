@@ -1,0 +1,807 @@
+/* ***** BEGIN LICENSE BLOCK *****
+ * This file is part of Natron <https://natrongithub.github.io/>,
+ * (C) 2018-2023 The Natron developers
+ * (C) 2013-2018 INRIA and Alexandre Gauthier-Foichat
+ *
+ * Natron is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * Natron is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with Natron.  If not, see <http://www.gnu.org/licenses/gpl-2.0.html>
+ * ***** END LICENSE BLOCK ***** */
+
+// ***** BEGIN PYTHON BLOCK *****
+// from <https://docs.python.org/3/c-api/intro.html#include-files>:
+// "Since Python may define some pre-processor definitions which affect the standard headers on some systems, you must include Python.h before any standard headers are included."
+#include <Python.h>
+// ***** END PYTHON BLOCK *****
+
+#include "Engine/Nodes/Scene/UsdIncludes.h"
+
+#include "Global/GlobalDefines.h"
+#include "Global/Macros.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+#include <unistd.h>
+
+#include <gtest/gtest.h>
+
+#include <QString>
+
+#include <pxr/base/plug/registry.h>
+
+#include "BaseTest.h"
+#include "CyclesTestUtils.h"
+
+#include "Engine/EffectInstance.h"
+#include "Engine/KnobFile.h"
+#include "Engine/KnobTypes.h"
+#include "Engine/Node.h"
+#include "Engine/Nodes/Scene/CyclesAovs.h"
+#include "Engine/Nodes/Scene/HydraRenderImpl.h"
+#include "Engine/Nodes/Scene/MoonRayAovs.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
+#include "Engine/Nodes/Scene/SceneNodeKnobs.h"
+#include "Engine/Nodes/Scene/SceneOps.h"
+#include "Engine/Nodes/Scene/SceneQueryPool.h"
+#include "Engine/Nodes/Scene/USDAssignMaterial.h"
+#include "Engine/Nodes/Scene/USDRead.h"
+#include "Engine/Nodes/Scene/USDVolumeMaterial.h"
+#include "Engine/ScenePayload.h"
+#include "Engine/ViewIdx.h"
+
+NATRON_NAMESPACE_USING
+
+// scene-volume.usda: an unbound volume /World/Smoke, a sphere left of centre on frame 1, in front
+// of a white emissive card, seen through /World/Cam at kSize x kSize (VolumeRender_Test.cpp).
+namespace {
+const char* const kScene = NATRON_TESTS_FIXTURES_DIR "/scene-volume.usda";
+const char* const kCamera = "/World/Cam";
+const char* const kVolume = "/World/Smoke";
+const int kSize = 64;
+// The frame 1 sphere's centre falls on column 22 of the middle rows.
+const int kLeftX = 22;
+const int kMiddleY = 32;
+const int kHalfWindow = 2;
+
+const PXR_NS::TfToken kCyclesContext("cycles");
+const PXR_NS::TfToken kMoonRayContext("moonray");
+const PXR_NS::TfToken kStormContext("glslfx");
+
+// True when the test must stop: no 4.5 context could be made, which fails the test only under
+// NATRON_TEST_REQUIRE_GL=1. The dev image's /usr/local glvnd lists only NVIDIA, so EGL is pointed
+// at the system's Mesa before its first use.
+bool
+skipWithoutGL()
+{
+    if (!std::getenv("__EGL_VENDOR_LIBRARY_FILENAMES") && !std::getenv("__EGL_VENDOR_LIBRARY_DIRS") && (::access("/usr/share/glvnd/egl_vendor.d", F_OK) == 0) && (::access("/usr/local/share/glvnd/egl_vendor.d", F_OK) == 0)) {
+        ::setenv("__EGL_VENDOR_LIBRARY_DIRS", "/usr/share/glvnd/egl_vendor.d", 1);
+    }
+    std::string error;
+    if (!HydraRender::contextDescription(&error).empty()) {
+        return false;
+    }
+    const char* require = std::getenv("NATRON_TEST_REQUIRE_GL");
+    if (require && (std::strcmp(require, "1") == 0)) {
+        ADD_FAILURE() << error << " (NATRON_TEST_REQUIRE_GL=1)";
+
+        return true;
+    }
+    std::printf("[  SKIPPED ] Storm: %s\n", error.c_str());
+
+    return true;
+}
+
+// The bundled gtest has no GTEST_SKIP, so the test returns early on false;
+// NATRON_TEST_REQUIRE_MOONRAY=1 turns that skip into a failure.
+bool
+moonRayOrSkip()
+{
+    if (PXR_NS::PlugRegistry::GetInstance().GetPluginWithName("hd_moonray")) {
+        return true;
+    }
+    const char* reason = "OpenUSD has no hd_moonray plug-in registered; this build image predates the "
+                         "MoonRay render delegate (tools/ci/local/build-moonray.sh), or the CPU lacks AVX2";
+    const char* require = std::getenv("NATRON_TEST_REQUIRE_MOONRAY");
+    if (require && (std::strcmp(require, "1") == 0)) {
+        ADD_FAILURE() << "NATRON_TEST_REQUIRE_MOONRAY=1 but " << reason;
+    } else {
+        std::printf("[  SKIPPED ] %s\n", reason);
+    }
+
+    return false;
+}
+
+// The shader the material's volume output for context connects to, and the output's name.
+PXR_NS::UsdShadeShader
+volumeShaderOf(const PXR_NS::UsdShadeMaterial& material,
+               const PXR_NS::TfToken& context,
+               PXR_NS::TfToken* outputName = nullptr)
+{
+    const PXR_NS::UsdShadeOutput output = material.GetVolumeOutput(context);
+    PXR_NS::UsdShadeConnectableAPI source;
+    PXR_NS::TfToken sourceName;
+    PXR_NS::UsdShadeAttributeType sourceType;
+
+    if (!output || !output.GetConnectedSource(&source, &sourceName, &sourceType)) {
+        return PXR_NS::UsdShadeShader();
+    }
+    if (outputName) {
+        *outputName = sourceName;
+    }
+
+    return PXR_NS::UsdShadeShader(source.GetPrim());
+}
+
+// The shader shader's input name connects to, and its output's name.
+PXR_NS::UsdShadeShader
+sourceOf(const PXR_NS::UsdShadeShader& shader,
+         const char* name,
+         PXR_NS::TfToken* outputName = nullptr)
+{
+    PXR_NS::UsdShadeConnectableAPI source;
+    PXR_NS::TfToken sourceName;
+    PXR_NS::UsdShadeAttributeType sourceType;
+    const PXR_NS::UsdShadeInput input = shader ? shader.GetInput(PXR_NS::TfToken(name)) : PXR_NS::UsdShadeInput();
+
+    if (!input || !input.GetConnectedSource(&source, &sourceName, &sourceType)) {
+        return PXR_NS::UsdShadeShader();
+    }
+    if (outputName) {
+        *outputName = sourceName;
+    }
+
+    return PXR_NS::UsdShadeShader(source.GetPrim());
+}
+
+PXR_NS::TfToken
+idOf(const PXR_NS::UsdShadeShader& shader)
+{
+    PXR_NS::TfToken id;
+
+    if (shader) {
+        shader.GetShaderId(&id);
+    }
+
+    return id;
+}
+
+template <typename T>
+T
+inputOf(const PXR_NS::UsdShadeShader& shader,
+        const char* name,
+        PXR_NS::UsdTimeCode time = PXR_NS::UsdTimeCode::Default())
+{
+    T value = T();
+    const PXR_NS::UsdShadeInput input = shader ? shader.GetInput(PXR_NS::TfToken(name)) : PXR_NS::UsdShadeInput();
+
+    EXPECT_TRUE(input && input.Get(&value, time)) << name;
+
+    return value;
+}
+
+void
+expectNear(const PXR_NS::GfVec3f& expected,
+           const PXR_NS::GfVec3f& actual,
+           const char* what)
+{
+    for (int c = 0; c < 3; ++c) {
+        EXPECT_NEAR(expected[c], actual[c], 1e-5f) << what << " channel " << c;
+    }
+}
+
+struct Render {
+    std::vector<float> rgba;
+};
+
+// The mean of channel (3 for the red, green and blue together) over the window around the frame 1
+// sphere's centre.
+float
+volumeMean(const Render& render,
+           int channel = 3)
+{
+    double sum = 0.;
+    int count = 0;
+    for (int y = kMiddleY - kHalfWindow; y <= kMiddleY + kHalfWindow; ++y) {
+        for (int x = kLeftX - kHalfWindow; x <= kLeftX + kHalfWindow; ++x) {
+            const std::size_t i = ((std::size_t)y * (std::size_t)kSize + (std::size_t)x) * 4;
+            for (int c = 0; c < 3; ++c) {
+                if ((channel == 3) || (channel == c)) {
+                    sum += render.rgba[i + c];
+                    ++count;
+                }
+            }
+        }
+    }
+
+    return (float)(sum / count);
+}
+
+// How much redder than blue the volume shows.
+float
+redOverBlue(const Render& render)
+{
+    return volumeMean(render, 0) - volumeMean(render, 2);
+}
+} // anonymous namespace
+
+class USDVolumeMaterialTest
+    : public BaseTest {
+protected:
+    virtual void TearDown() OVERRIDE
+    {
+        HydraRender::release(this);
+        SceneQueryPool::instance().releaseIdle();
+
+        BaseTest::TearDown();
+    }
+
+    NodePtr node(const char* pluginID,
+                 const char* name)
+    {
+        NodePtr result = createNode(QString::fromUtf8(pluginID));
+
+        EXPECT_TRUE(bool(result)) << pluginID;
+        if (result) {
+            result->setScriptName(name);
+        }
+
+        return result;
+    }
+
+    template <typename KNOB>
+    static KNOB* knob(const NodePtr& node,
+                      const char* name)
+    {
+        KNOB* k = dynamic_cast<KNOB*>(node->getKnobByName(name).get());
+        EXPECT_NE(k, nullptr) << node->getPluginID() << " has no knob " << name;
+
+        return k;
+    }
+
+    static void setColor(const NodePtr& node,
+                         const char* name,
+                         double r,
+                         double g,
+                         double b)
+    {
+        KnobColor* color = knob<KnobColor>(node, name);
+        if (color) {
+            color->setValue(r, ViewSpec::all(), 0);
+            color->setValue(g, ViewSpec::all(), 1);
+            color->setValue(b, ViewSpec::all(), 2);
+        }
+    }
+
+    static void setDouble(const NodePtr& node,
+                          const char* name,
+                          double value)
+    {
+        KnobDouble* k = knob<KnobDouble>(node, name);
+        if (k) {
+            k->setValue(value);
+        }
+    }
+
+    static void setString(const NodePtr& node,
+                          const char* name,
+                          const std::string& value)
+    {
+        KnobString* k = knob<KnobString>(node, name);
+        if (k) {
+            k->setValue(value);
+        }
+    }
+
+    static bool evaluate(const NodePtr& node,
+                         ScenePayload* payload)
+    {
+        std::string error;
+        const bool ok = node->getEffectInstance()->evaluateScene(EffectInstance::EvaluateSceneArgs(1., ViewIdx(0)), payload, &error) == EffectInstance::eRenderRoIRetCodeOk;
+        EXPECT_TRUE(ok) << error;
+
+        return ok;
+    }
+
+    static PXR_NS::UsdStageRefPtr compose(const NodePtr& node)
+    {
+        ScenePayload payload;
+
+        return evaluate(node, &payload) ? SceneOps::compose(payload) : PXR_NS::UsdStageRefPtr();
+    }
+
+    // The material node at its own path, composed alone.
+    static PXR_NS::UsdShadeMaterial materialOf(const NodePtr& material,
+                                               PXR_NS::UsdStageRefPtr* stage)
+    {
+        *stage = compose(material);
+        KnobString* path = knob<KnobString>(material, kSceneParamPrimPath);
+        if (!*stage || !path) {
+            return PXR_NS::UsdShadeMaterial();
+        }
+
+        return PXR_NS::UsdShadeMaterial((*stage)->GetPrimAtPath(PXR_NS::SdfPath(path->getValue())));
+    }
+
+    /**
+     * The fixture read by a USDRead into a USDAssignMaterial binding a USDVolumeMaterial to the
+     * volume. Returns the assign node; *material gets the material node.
+     **/
+    NodePtr createGraph(NodePtr* material)
+    {
+        NodePtr read = node(PLUGINID_NATRON_USDREAD, "Read1");
+        NodePtr volumeMaterial = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");
+        NodePtr assign = node(PLUGINID_NATRON_USDASSIGNMATERIAL, "Assign1");
+        if (!read || !volumeMaterial || !assign) {
+            return NodePtr();
+        }
+        KnobFile* file = knob<KnobFile>(read, kUSDReadParamFile);
+        if (!file) {
+            return NodePtr();
+        }
+        file->setValue(std::string(kScene));
+        setString(assign, kUSDAssignMaterialParamPrimPattern, kVolume);
+        EXPECT_TRUE(assign->connectInput(read, kUSDAssignMaterialInputScene));
+        EXPECT_TRUE(assign->connectInput(volumeMaterial, kUSDAssignMaterialInputMaterial));
+        *material = volumeMaterial;
+
+        return assign;
+    }
+
+    // The volume material bound to the fixture's volume in assign's scene.
+    static PXR_NS::UsdShadeMaterial boundMaterial(const NodePtr& assign,
+                                                  PXR_NS::UsdStageRefPtr* stage)
+    {
+        *stage = compose(assign);
+        const PXR_NS::UsdPrim volume = *stage ? (*stage)->GetPrimAtPath(PXR_NS::SdfPath(kVolume)) : PXR_NS::UsdPrim();
+        if (!volume) {
+            ADD_FAILURE() << "no volume at " << kVolume;
+
+            return PXR_NS::UsdShadeMaterial();
+        }
+        // USDAssignMaterial binds through a collection on an ancestor, so the volume itself carries
+        // no binding API; the renderers resolve the material the way ComputeBoundMaterial does.
+        return PXR_NS::UsdShadeMaterialBindingAPI(volume).ComputeBoundMaterial();
+    }
+
+    /**
+     * assign's scene at frame 1 through the fixture's camera, rendered by renderer at kSize x kSize
+     * with an engine of this test's own, kept from one render to the next as USDRender keeps its
+     * own, so that a knob edit reaches the renderer as an edit of the scene it already has. False
+     * after a gtest failure.
+     **/
+    bool render(const NodePtr& assign,
+                const std::string& renderer,
+                Render* out)
+    {
+        HydraRender::Request request;
+        if (!evaluate(assign, &request.scene)) {
+            return false;
+        }
+        std::string error;
+        {
+            SceneQueryPool::Lease lease = SceneQueryPool::instance().borrow(request.scene, SceneLoadSet::everything(), &error);
+            if (!lease.getStage()) {
+                ADD_FAILURE() << error;
+
+                return false;
+            }
+            request.time = PXR_NS::UsdTimeCode(1.);
+            if (!HydraRender::cameraFrustum(lease.getStage(), PXR_NS::SdfPath(kCamera), request.time, 1., HydraRender::eFitModeExpand, &request.frustum, &error)) {
+                ADD_FAILURE() << error;
+
+                return false;
+            }
+        }
+        request.owner = this;
+        request.width = kSize;
+        request.height = kSize;
+        request.renderer = renderer;
+        request.camera = PXR_NS::SdfPath(kCamera);
+        request.fit = HydraRender::eFitModeExpand;
+        request.pixelAspect = 1.;
+        HydraRender::Result result;
+        const bool rendered = HydraRender::render(request, &result, &error);
+        if (!rendered) {
+            ADD_FAILURE() << renderer << ": " << error;
+
+            return false;
+        }
+        if (result.rgba.size() != (std::size_t)kSize * (std::size_t)kSize * 4) {
+            ADD_FAILURE() << renderer << " rendered " << result.rgba.size() << " values";
+
+            return false;
+        }
+        out->rgba = result.rgba;
+
+        return true;
+    }
+
+    /**
+     * The volume grows thicker with Density, and its colour follows Color. With Absorption Color
+     * black whatever Color does not scatter is absorbed, so Color is the medium's albedo and a red
+     * Color shows red in the path tracers; a white one absorbs nothing, and every channel would
+     * scatter all its light. Storm, which extinguishes alike in every channel, shows the colour
+     * through its fill glow.
+     **/
+    void expectTheLookFollowsTheKnobs(const std::string& renderer)
+    {
+        NodePtr material;
+        NodePtr assign = createGraph(&material);
+        ASSERT_NE(assign, nullptr);
+
+        Render thin;
+        Render thick;
+        setDouble(material, kUSDVolumeMaterialParamDensity, 0.25);
+        ASSERT_TRUE(render(assign, renderer, &thin));
+        setDouble(material, kUSDVolumeMaterialParamDensity, 4.);
+        ASSERT_TRUE(render(assign, renderer, &thick));
+        EXPECT_LT(volumeMean(thick), 0.8f * volumeMean(thin)) << renderer << ": density 4 " << volumeMean(thick) << ", density 0.25 " << volumeMean(thin);
+
+        Render red;
+        Render blue;
+        setDouble(material, kUSDVolumeMaterialParamDensity, 4.);
+        setColor(material, kUSDVolumeMaterialParamAbsorptionColor, 0., 0., 0.);
+        setColor(material, kUSDVolumeMaterialParamColor, 1., 0.1, 0.1);
+        ASSERT_TRUE(render(assign, renderer, &red));
+        setColor(material, kUSDVolumeMaterialParamColor, 0.1, 0.1, 1.);
+        ASSERT_TRUE(render(assign, renderer, &blue));
+        EXPECT_GT(std::fabs(redOverBlue(red) - redOverBlue(blue)), 0.05f) << renderer << ": red minus blue with a red Color " << redOverBlue(red) << ", with a blue one " << redOverBlue(blue);
+        const float redOfRed = volumeMean(red, 0);
+        const float greenOfRed = volumeMean(red, 1);
+        const float blueOfRed = volumeMean(red, 2);
+        EXPECT_GT(redOfRed, greenOfRed) << renderer << ": the red look's red " << redOfRed << ", green " << greenOfRed;
+        EXPECT_GT(redOfRed, blueOfRed) << renderer << ": the red look's red " << redOfRed << ", blue " << blueOfRed;
+    }
+};
+
+// Fixed sampling for the path tracers while a test runs.
+class RendererSettings {
+public:
+    explicit RendererSettings(const std::string& renderer)
+        : _renderer(renderer)
+    {
+        if (renderer == kRenderDelegateCyclesId) {
+            HydraRender::setRendererSettings(renderer, CyclesTestUtils::fixedSampling(16));
+        } else if (renderer == kMoonRayRendererId) {
+            std::map<std::string, PXR_NS::VtValue> settings;
+            settings["moonray:sceneVariable:pixel_samples"] = PXR_NS::VtValue(4);
+            HydraRender::setRendererSettings(renderer, settings);
+        }
+    }
+
+    ~RendererSettings()
+    {
+        HydraRender::setRendererSettings(_renderer, std::map<std::string, PXR_NS::VtValue>());
+        HydraRender::releaseAllCpuEngines();
+    }
+
+private:
+    std::string _renderer;
+};
+
+TEST_F(USDVolumeMaterialTest, AuthorsAVolumeShaderPerRenderer)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");
+    ASSERT_NE(material, nullptr);
+    EXPECT_EQ(0, material->getNInputs());
+    setDouble(material, kUSDVolumeMaterialParamDensity, 2.5);
+    setColor(material, kUSDVolumeMaterialParamColor, 0.2, 0.5, 0.8);
+    setColor(material, kUSDVolumeMaterialParamAbsorptionColor, 0.25, 0., 1.);
+    setDouble(material, kUSDVolumeMaterialParamAnisotropy, 0.3);
+    setDouble(material, kUSDVolumeMaterialParamEmissionStrength, 4.);
+    setColor(material, kUSDVolumeMaterialParamEmissionColor, 1., 0.5, 0.25);
+    setString(material, kUSDVolumeMaterialParamDensityGrid, "smoke");
+
+    PXR_NS::UsdStageRefPtr stage;
+    const PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+    EXPECT_EQ(std::string("/VolumeMaterial1"), shadeMaterial.GetPath().GetString());
+    // The Material schema always defines outputs:surface, so the surface outputs are never empty;
+    // what keeps a volume look off the surface terminal is that none of them is connected.
+    for (const PXR_NS::UsdShadeOutput& surface : shadeMaterial.GetSurfaceOutputs()) {
+        EXPECT_FALSE(surface.HasConnectedSource()) << surface.GetAttr().GetPath().GetString();
+    }
+    EXPECT_FALSE(bool(shadeMaterial.ComputeSurfaceSource({ kCyclesContext, kMoonRayContext, kStormContext, PXR_NS::UsdShadeTokens->universalRenderContext })));
+    EXPECT_FALSE(bool(volumeShaderOf(shadeMaterial, PXR_NS::UsdShadeTokens->universalRenderContext)));
+
+    // Cycles: hdCycles finds the volume terminal by the shader output named Volume.
+    PXR_NS::TfToken outputName;
+    const PXR_NS::UsdShadeShader cycles = volumeShaderOf(shadeMaterial, kCyclesContext, &outputName);
+    ASSERT_TRUE(bool(cycles));
+    EXPECT_EQ(PXR_NS::TfToken("cycles_principled_volume"), idOf(cycles));
+    EXPECT_EQ(PXR_NS::TfToken("Volume"), outputName);
+    EXPECT_FLOAT_EQ(2.5f, inputOf<float>(cycles, "density"));
+    expectNear(PXR_NS::GfVec3f(0.2f, 0.5f, 0.8f), inputOf<PXR_NS::GfVec3f>(cycles, "color"), "color");
+    expectNear(PXR_NS::GfVec3f(0.25f, 0.f, 1.f), inputOf<PXR_NS::GfVec3f>(cycles, "absorption_color"), "absorption_color");
+    EXPECT_FLOAT_EQ(0.3f, inputOf<float>(cycles, "anisotropy"));
+    expectNear(PXR_NS::GfVec3f(1.f, 0.5f, 0.25f), inputOf<PXR_NS::GfVec3f>(cycles, "emission_color"), "emission_color");
+    EXPECT_EQ(std::string("smoke"), inputOf<std::string>(cycles, "density_attribute"));
+    // The emission strength is Emission Strength times the emission grid, here the density grid.
+    const PXR_NS::UsdShadeShader multiply = sourceOf(cycles, "emission_strength", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("cycles_math"), idOf(multiply));
+    EXPECT_EQ(PXR_NS::TfToken("Value"), outputName);
+    EXPECT_EQ(PXR_NS::TfToken("multiply"), inputOf<PXR_NS::TfToken>(multiply, "math_type"));
+    EXPECT_FLOAT_EQ(4.f, inputOf<float>(multiply, "value2"));
+    const PXR_NS::UsdShadeShader grid = sourceOf(multiply, "value1", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("cycles_attribute"), idOf(grid));
+    EXPECT_EQ(PXR_NS::TfToken("Fac"), outputName);
+    EXPECT_EQ(std::string("smoke"), inputOf<std::string>(grid, "attribute"));
+
+    // MoonRay: the extinction colour is Color + (1 - Color)(1 - sqrt(Absorption Color)), and the
+    // diffuse colour Color over it.
+    const PXR_NS::UsdShadeShader moonRay = volumeShaderOf(shadeMaterial, kMoonRayContext);
+    ASSERT_TRUE(bool(moonRay));
+    EXPECT_EQ(PXR_NS::TfToken("BaseVolume"), idOf(moonRay));
+    EXPECT_FLOAT_EQ(2.5f, inputOf<float>(moonRay, "attenuation_intensity"));
+    expectNear(PXR_NS::GfVec3f(0.6f, 1.f, 0.8f), inputOf<PXR_NS::GfVec3f>(moonRay, "attenuation_color"), "attenuation_color");
+    expectNear(PXR_NS::GfVec3f(0.2f / 0.6f, 0.5f, 1.f), inputOf<PXR_NS::GfVec3f>(moonRay, "diffuse_color"), "diffuse_color");
+    EXPECT_FLOAT_EQ(0.3f, inputOf<float>(moonRay, "anisotropy"));
+    EXPECT_FLOAT_EQ(4.f, inputOf<float>(moonRay, "emission_intensity"));
+    expectNear(PXR_NS::GfVec3f(1.f, 0.5f, 0.25f), inputOf<PXR_NS::GfVec3f>(moonRay, "emission_color"), "emission_color");
+
+    // Storm: the installed glslfx, its grids read through field readers.
+    const PXR_NS::UsdShadeShader storm = volumeShaderOf(shadeMaterial, kStormContext);
+    ASSERT_TRUE(bool(storm));
+    PXR_NS::SdfAssetPath source;
+    ASSERT_TRUE(storm.GetSourceAsset(&source, PXR_NS::TfToken("glslfx")));
+    EXPECT_EQ(USDVolumeMaterial::getShaderPath(), source.GetAssetPath());
+    EXPECT_FALSE(USDVolumeMaterial::getShaderPath().empty());
+    EXPECT_FLOAT_EQ(2.5f, inputOf<float>(storm, "density"));
+    expectNear(PXR_NS::GfVec3f(0.2f, 0.5f, 0.8f), inputOf<PXR_NS::GfVec3f>(storm, "color"), "color");
+    expectNear(PXR_NS::GfVec3f(0.25f, 0.f, 1.f), inputOf<PXR_NS::GfVec3f>(storm, "absorptionColor"), "absorptionColor");
+    EXPECT_FLOAT_EQ(0.3f, inputOf<float>(storm, "anisotropy"));
+    EXPECT_FLOAT_EQ(4.f, inputOf<float>(storm, "emissionStrength"));
+    expectNear(PXR_NS::GfVec3f(1.f, 0.5f, 0.25f), inputOf<PXR_NS::GfVec3f>(storm, "emissionColor"), "emissionColor");
+    for (const char* field : { "densityField", "emissionField" }) {
+        const PXR_NS::UsdShadeShader reader = sourceOf(storm, field, &outputName);
+        EXPECT_EQ(PXR_NS::TfToken("HwFieldReader_float"), idOf(reader)) << field;
+        EXPECT_EQ(PXR_NS::TfToken("result"), outputName) << field;
+        EXPECT_EQ(PXR_NS::TfToken("smoke"), inputOf<PXR_NS::TfToken>(reader, "fieldname")) << field;
+    }
+    EXPECT_FALSE(material->hasPersistentMessage());
+}
+
+TEST_F(USDVolumeMaterialTest, AnEmissionGridIsReadForTheEmission)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");
+    ASSERT_NE(material, nullptr);
+    setString(material, kUSDVolumeMaterialParamEmissionGrid, "heat");
+
+    PXR_NS::UsdStageRefPtr stage;
+    const PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+    const PXR_NS::UsdShadeShader cycles = volumeShaderOf(shadeMaterial, kCyclesContext);
+    EXPECT_EQ(std::string("density"), inputOf<std::string>(cycles, "density_attribute"));
+    EXPECT_EQ(std::string("heat"), inputOf<std::string>(sourceOf(sourceOf(cycles, "emission_strength"), "value1"), "attribute"));
+    const PXR_NS::UsdShadeShader storm = volumeShaderOf(shadeMaterial, kStormContext);
+    EXPECT_EQ(PXR_NS::TfToken("density"), inputOf<PXR_NS::TfToken>(sourceOf(storm, "densityField"), "fieldname"));
+    EXPECT_EQ(PXR_NS::TfToken("heat"), inputOf<PXR_NS::TfToken>(sourceOf(storm, "emissionField"), "fieldname"));
+}
+
+// With the ramp on, Cycles and Storm colour the emission by the emission grid through the ramp
+// and the range; MoonRay, which cannot, keeps the flat colour, as all three do with it off.
+TEST_F(USDVolumeMaterialTest, TheEmissionRampColoursCyclesAndStormByTheEmissionGrid)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");
+    ASSERT_NE(material, nullptr);
+    KnobBool* useRamp = knob<KnobBool>(material, kUSDVolumeMaterialParamUseEmissionRamp);
+    KnobParametric* ramp = knob<KnobParametric>(material, kUSDVolumeMaterialParamEmissionColorRamp);
+    KnobDouble* range = knob<KnobDouble>(material, kUSDVolumeMaterialParamEmissionRange);
+    ASSERT_NE(useRamp, nullptr);
+    ASSERT_NE(ramp, nullptr);
+    ASSERT_NE(range, nullptr);
+    EXPECT_FALSE(useRamp->getValue());
+    EXPECT_DOUBLE_EQ(0., range->getValue(0));
+    EXPECT_DOUBLE_EQ(1., range->getValue(1));
+    setString(material, kUSDVolumeMaterialParamEmissionGrid, "flames");
+    setDouble(material, kUSDVolumeMaterialParamEmissionStrength, 3.);
+    setColor(material, kUSDVolumeMaterialParamEmissionColor, 0.2, 0.4, 0.6);
+    useRamp->setValue(true);
+    range->setValue(0.5, ViewSpec::all(), 0);
+    range->setValue(2., ViewSpec::all(), 1);
+    // A third of the way along the ramp is Storm stop 5 and Cycles colour 85; its red goes to 0.
+    const int kStormStop = 5;
+    const int kCyclesStop = 85;
+    const double kEdited = 1. / 3.;
+    const StatusEnum added = ramp->addControlPoint(eValueChangedReasonUserEdited, 0, kEdited, 0., eKeyframeTypeLinear);
+    EXPECT_EQ(eStatusOK, added);
+    const auto expectedAt = [kEdited](double position) {
+        const USDVolumeMaterial::RampColor fire = USDVolumeMaterial::getFireRampColor(position);
+
+        return PXR_NS::GfVec3f((position == kEdited) ? 0.f : fire[0], fire[1], fire[2]);
+    };
+
+    PXR_NS::UsdStageRefPtr stage;
+    PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+
+    PXR_NS::TfToken outputName;
+    PXR_NS::UsdShadeShader cycles = volumeShaderOf(shadeMaterial, kCyclesContext);
+    ASSERT_TRUE(bool(cycles));
+    const PXR_NS::UsdShadeShader rgbRamp = sourceOf(cycles, "emission_color", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("cycles_rgb_ramp"), idOf(rgbRamp));
+    EXPECT_EQ(PXR_NS::TfToken("Color"), outputName);
+    const PXR_NS::VtVec3fArray colors = inputOf<PXR_NS::VtVec3fArray>(rgbRamp, "ramp");
+    const PXR_NS::VtFloatArray alphas = inputOf<PXR_NS::VtFloatArray>(rgbRamp, "ramp_alpha");
+    ASSERT_EQ((std::size_t)USDVolumeMaterial::kCyclesRampStops, colors.size());
+    ASSERT_EQ(colors.size(), alphas.size());
+    expectNear(expectedAt(0.), colors[0], "ramp first");
+    expectNear(expectedAt(kEdited), colors[kCyclesStop], "ramp edited");
+    expectNear(expectedAt(1.), colors[colors.size() - 1], "ramp last");
+    EXPECT_FLOAT_EQ(1.f, alphas[0]);
+    const PXR_NS::UsdShadeShader mapRange = sourceOf(rgbRamp, "fac", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("cycles_map_range"), idOf(mapRange));
+    EXPECT_EQ(PXR_NS::TfToken("Result"), outputName);
+    EXPECT_FLOAT_EQ(0.5f, inputOf<float>(mapRange, "from_min"));
+    EXPECT_FLOAT_EQ(2.f, inputOf<float>(mapRange, "from_max"));
+    const PXR_NS::UsdShadeShader rangeGrid = sourceOf(mapRange, "value", &outputName);
+    EXPECT_EQ(PXR_NS::TfToken("cycles_attribute"), idOf(rangeGrid));
+    EXPECT_EQ(PXR_NS::TfToken("Fac"), outputName);
+    EXPECT_EQ(std::string("flames"), inputOf<std::string>(rangeGrid, "attribute"));
+    // The ramp's colour carries the brightness, so Emission Strength is the strength unscaled by the grid.
+    EXPECT_FALSE(bool(sourceOf(cycles, "emission_strength")));
+    EXPECT_FLOAT_EQ(3.f, inputOf<float>(cycles, "emission_strength"));
+    EXPECT_FALSE(stage->GetPrimAtPath(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesEmission))).IsValid());
+
+    PXR_NS::UsdShadeShader storm = volumeShaderOf(shadeMaterial, kStormContext);
+    ASSERT_TRUE(bool(storm));
+    EXPECT_FLOAT_EQ(1.f, inputOf<float>(storm, kUSDVolumeMaterialParamUseEmissionRamp));
+    EXPECT_FLOAT_EQ(0.5f, inputOf<float>(storm, kUSDVolumeMaterialStormEmissionRangeMin));
+    EXPECT_FLOAT_EQ(2.f, inputOf<float>(storm, kUSDVolumeMaterialStormEmissionRangeMax));
+    EXPECT_FLOAT_EQ(3.f, inputOf<float>(storm, "emissionStrength"));
+    expectNear(expectedAt(0.), inputOf<PXR_NS::GfVec3f>(storm, USDVolumeMaterial::getStormRampStopName(0).c_str()), "stop first");
+    expectNear(expectedAt(kEdited), inputOf<PXR_NS::GfVec3f>(storm, USDVolumeMaterial::getStormRampStopName(kStormStop).c_str()), "stop edited");
+    expectNear(expectedAt(1.), inputOf<PXR_NS::GfVec3f>(storm, USDVolumeMaterial::getStormRampStopName(USDVolumeMaterial::kStormRampStops - 1).c_str()), "stop last");
+    EXPECT_EQ(PXR_NS::TfToken("flames"), inputOf<PXR_NS::TfToken>(sourceOf(storm, "emissionField"), "fieldname"));
+
+    const PXR_NS::UsdShadeShader moonRay = volumeShaderOf(shadeMaterial, kMoonRayContext);
+    expectNear(PXR_NS::GfVec3f(0.2f, 0.4f, 0.6f), inputOf<PXR_NS::GfVec3f>(moonRay, "emission_color"), "MoonRay emission_color");
+
+    useRamp->setValue(false);
+    shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+    cycles = volumeShaderOf(shadeMaterial, kCyclesContext);
+    ASSERT_TRUE(bool(cycles));
+    EXPECT_FALSE(bool(sourceOf(cycles, "emission_color")));
+    expectNear(PXR_NS::GfVec3f(0.2f, 0.4f, 0.6f), inputOf<PXR_NS::GfVec3f>(cycles, "emission_color"), "Cycles flat emission_color");
+    EXPECT_FALSE(stage->GetPrimAtPath(shadeMaterial.GetPath().AppendChild(PXR_NS::TfToken(kUSDVolumeMaterialCyclesEmissionRamp))).IsValid());
+    const PXR_NS::UsdShadeShader flatMultiply = sourceOf(cycles, "emission_strength");
+    EXPECT_EQ(PXR_NS::TfToken("cycles_math"), idOf(flatMultiply));
+    EXPECT_FLOAT_EQ(3.f, inputOf<float>(flatMultiply, "value2"));
+    EXPECT_EQ(std::string("flames"), inputOf<std::string>(sourceOf(flatMultiply, "value1"), "attribute"));
+    storm = volumeShaderOf(shadeMaterial, kStormContext);
+    ASSERT_TRUE(bool(storm));
+    EXPECT_FALSE(bool(storm.GetInput(PXR_NS::TfToken(kUSDVolumeMaterialParamUseEmissionRamp))));
+    expectNear(PXR_NS::GfVec3f(0.2f, 0.4f, 0.6f), inputOf<PXR_NS::GfVec3f>(storm, "emissionColor"), "Storm flat emissionColor");
+    EXPECT_FALSE(material->hasPersistentMessage());
+}
+
+TEST_F(USDVolumeMaterialTest, AnimatedKnobsAreSampled)
+{
+    NodePtr material = node(PLUGINID_NATRON_USDVOLUMEMATERIAL, "VolumeMaterial1");
+    ASSERT_NE(material, nullptr);
+    KnobColor* color = knob<KnobColor>(material, kUSDVolumeMaterialParamColor);
+    KnobDouble* density = knob<KnobDouble>(material, kUSDVolumeMaterialParamDensity);
+    ASSERT_NE(color, nullptr);
+    ASSERT_NE(density, nullptr);
+    for (int c = 0; c < 3; ++c) {
+        color->setValueAtTime(1., 0.25, ViewSpec::all(), c);
+        color->setValueAtTime(11., 1., ViewSpec::all(), c);
+    }
+    density->setValueAtTime(1., 1., ViewSpec::all(), 0);
+    density->setValueAtTime(11., 3., ViewSpec::all(), 0);
+
+    PXR_NS::UsdStageRefPtr stage;
+    const PXR_NS::UsdShadeMaterial shadeMaterial = materialOf(material, &stage);
+    ASSERT_TRUE(bool(shadeMaterial));
+    const PXR_NS::UsdShadeShader cycles = volumeShaderOf(shadeMaterial, kCyclesContext);
+    EXPECT_FLOAT_EQ(1.f, inputOf<float>(cycles, "density", PXR_NS::UsdTimeCode(1.)));
+    EXPECT_FLOAT_EQ(3.f, inputOf<float>(cycles, "density", PXR_NS::UsdTimeCode(11.)));
+    // With no absorption the extinction colour is white whatever Color is, and the diffuse colour
+    // Color itself.
+    const PXR_NS::UsdShadeShader moonRay = volumeShaderOf(shadeMaterial, kMoonRayContext);
+    expectNear(PXR_NS::GfVec3f(0.25f), inputOf<PXR_NS::GfVec3f>(moonRay, "diffuse_color", PXR_NS::UsdTimeCode(1.)), "frame 1");
+    expectNear(PXR_NS::GfVec3f(1.f), inputOf<PXR_NS::GfVec3f>(moonRay, "diffuse_color", PXR_NS::UsdTimeCode(11.)), "frame 11");
+    expectNear(PXR_NS::GfVec3f(1.f), inputOf<PXR_NS::GfVec3f>(moonRay, "attenuation_color", PXR_NS::UsdTimeCode(1.)), "frame 1");
+    EXPECT_FLOAT_EQ(3.f, inputOf<float>(volumeShaderOf(shadeMaterial, kStormContext), "density", PXR_NS::UsdTimeCode(11.)));
+}
+
+TEST_F(USDVolumeMaterialTest, TheAssignedMaterialReachesTheVolume)
+{
+    NodePtr material;
+    NodePtr assign = createGraph(&material);
+    ASSERT_NE(assign, nullptr);
+
+    PXR_NS::UsdStageRefPtr stage;
+    const PXR_NS::UsdShadeMaterial bound = boundMaterial(assign, &stage);
+    ASSERT_TRUE(bool(bound));
+    for (const PXR_NS::TfToken& context : { kCyclesContext, kMoonRayContext, kStormContext }) {
+        EXPECT_TRUE(bool(bound.ComputeVolumeSource({ context }))) << context.GetString();
+    }
+    EXPECT_FALSE(assign->hasPersistentMessage());
+}
+
+TEST_F(USDVolumeMaterialTest, AGridTheVolumeLacksWarnsOnTheAssignWhenReadAndClearsWhenFixed)
+{
+    NodePtr material;
+    NodePtr assign = createGraph(&material);
+    ASSERT_NE(assign, nullptr);
+
+    setString(material, kUSDVolumeMaterialParamEmissionGrid, "temperature");
+    PXR_NS::UsdStageRefPtr stage;
+    (void)boundMaterial(assign, &stage);
+    EXPECT_FALSE(assign->hasPersistentMessage()) << "an emission grid is not needed while Emission Strength is 0";
+
+    setDouble(material, kUSDVolumeMaterialParamEmissionStrength, 2.);
+    (void)boundMaterial(assign, &stage);
+    QString message;
+    int type = 0;
+    assign->getPersistentMessage(&message, &type, false);
+    EXPECT_EQ((int)eMessageTypeWarning, type) << message.toStdString();
+    EXPECT_TRUE(message.contains(QLatin1String("temperature"))) << message.toStdString();
+    EXPECT_TRUE(message.contains(QLatin1String(kVolume))) << message.toStdString();
+    EXPECT_FALSE(message.contains(QLatin1String("grid density"))) << message.toStdString();
+
+    setString(material, kUSDVolumeMaterialParamEmissionGrid, "density");
+    (void)boundMaterial(assign, &stage);
+    EXPECT_FALSE(assign->hasPersistentMessage());
+
+    setString(material, kUSDVolumeMaterialParamEmissionGrid, std::string());
+    (void)boundMaterial(assign, &stage);
+    EXPECT_FALSE(assign->hasPersistentMessage());
+}
+
+// Each renderer has a suite of its own, so each runs in its own process: Storm's OpenVDB reader
+// initialises the library, which would hide a Cycles delegate that does not.
+class USDVolumeMaterialStorm
+    : public USDVolumeMaterialTest {
+};
+
+class USDVolumeMaterialCycles
+    : public USDVolumeMaterialTest {
+};
+
+class USDVolumeMaterialMoonRay
+    : public USDVolumeMaterialTest {
+};
+
+TEST_F(USDVolumeMaterialStorm, TheLookFollowsTheKnobs)
+{
+    if (skipWithoutGL()) {
+        return;
+    }
+    expectTheLookFollowsTheKnobs(kRenderDelegateStormId);
+}
+
+TEST_F(USDVolumeMaterialCycles, TheLookFollowsTheKnobs)
+{
+    if (!CyclesTestUtils::cyclesOrSkip()) {
+        return;
+    }
+    const RendererSettings settings(kRenderDelegateCyclesId);
+    expectTheLookFollowsTheKnobs(kRenderDelegateCyclesId);
+}
+
+TEST_F(USDVolumeMaterialMoonRay, TheLookFollowsTheKnobs)
+{
+    if (!moonRayOrSkip()) {
+        return;
+    }
+    const RendererSettings settings(kMoonRayRendererId);
+    expectTheLookFollowsTheKnobs(kMoonRayRendererId);
+}

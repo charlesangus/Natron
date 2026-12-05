@@ -113,7 +113,8 @@ hydraType(const TfToken& usdType)
 bool
 servedKind(GeoUsdPrimKindEnum kind)
 {
-    return kind == eGeoUsdPrimMesh || kind == eGeoUsdPrimCurves || kind == eGeoUsdPrimPoints || kind == eGeoUsdPrimInstancer || kind == eGeoUsdPrimNativeInstances;
+    return kind == eGeoUsdPrimMesh || kind == eGeoUsdPrimCurves || kind == eGeoUsdPrimBezierCurves || kind == eGeoUsdPrimBezierCurvesClosed || kind == eGeoUsdPrimPoints
+        || kind == eGeoUsdPrimInstancer || kind == eGeoUsdPrimNativeInstances;
 }
 
 bool

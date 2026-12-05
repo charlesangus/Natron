@@ -273,6 +273,26 @@ EffectInstance::evaluateGeometry(const EvaluateGeometryArgs& args,
                                  GeoDetailConstPtr* outputDetail,
                                  std::string* errorMessage)
 {
+    const RenderRoIRetCode ret = evaluateGeometryUnrecorded(args, outputDetail, errorMessage);
+
+    // A loop iteration or a solver step is not the node's output: summarising each would cost a
+    // pass per piece and keep whichever piece finished last.
+    const RenderContextPtr context = args.context ? args.context : getCurrentRenderContext();
+    const bool topLevel = !renderContextHasLoopVariables(context) && !renderContextHasOneUseVariables(context);
+    if ((ret == eRenderRoIRetCodeOk) && topLevel && outputDetail && *outputDetail) {
+        if (NodePtr node = getNode()) {
+            node->recordGeometryOutput(*outputDetail);
+        }
+    }
+
+    return ret;
+}
+
+EffectInstance::RenderRoIRetCode
+EffectInstance::evaluateGeometryUnrecorded(const EvaluateGeometryArgs& args,
+                                           GeoDetailConstPtr* outputDetail,
+                                           std::string* errorMessage)
+{
     assert(outputDetail);
     if (!outputDetail) {
         return eRenderRoIRetCodeFailed;
@@ -308,6 +328,7 @@ EffectInstance::evaluateGeometry(const EvaluateGeometryArgs& args,
         frameArgs->isSequentialRender = false;
         frameArgs->isRenderResponseToUserInteraction = true;
         frameArgs->isFrameVaryingOrAnimated = isFrameVaryingOrAnimated_Recursive();
+        frameArgs->frameVaryingComputed = true;
         // The viewer's scene path sets up no frame args, but its render is on the thread, and is
         // the one an edit aborts: nodes reading the abort flag from these args must see it.
         adoptThreadAbortState(frameArgs.get());
@@ -407,12 +428,16 @@ EffectInstance::evaluateGeometry(const EvaluateGeometryArgs& args,
     ////////////////////////////////////////////////////////////////////////////////////////////
     ////////////////////////////// Look-up the cache, pull the inputs, render //////////////////
 
+    // Args the setter installed without walking upstream carry no answer. Render threads share
+    // them and the flags are bits of one word, so the answer is kept local, as renderRoI() does.
+    const bool timeVaries = frameArgs->frameVaryingComputed ? bool(frameArgs->isFrameVaryingOrAnimated) : isFrameVaryingOrAnimated_Recursive();
+
     GeometryCacheRequest cacheRequest;
     cacheRequest.holder = getNode().get();
     cacheRequest.nodeHash = nodeHash;
     cacheRequest.time = args.time;
     cacheRequest.view = args.view;
-    cacheRequest.timeVaries = frameArgs->isFrameVaryingOrAnimated;
+    cacheRequest.timeVaries = timeVaries;
     cacheRequest.useCache = !args.byPassCache && (!isWriter() || !isRenderingOwnSequence()) && !renderContextHasOneUseVariables(frameArgs->context);
     cacheRequest.clean = &clean;
 
@@ -508,6 +533,6 @@ EffectInstance::evaluateGeometry(const EvaluateGeometryArgs& args,
     *outputDetail = detail;
 
     return eRenderRoIRetCodeOk;
-} // EffectInstance::evaluateGeometry
+} // EffectInstance::evaluateGeometryUnrecorded
 
 NATRON_NAMESPACE_EXIT

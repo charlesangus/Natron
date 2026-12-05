@@ -473,6 +473,7 @@ sceneWorkerThreads()
 struct SceneJobsSettled {
     std::mutex lock;
     std::condition_variable settled;
+    std::uint64_t ended = 0;
 };
 
 // Apart from SceneWorkerThreads: a worker reads it under its own lock, which retireApp() takes
@@ -518,11 +519,14 @@ sceneJobsSettled()
 
 // Called with imp->lock not held: retireApp() takes it under the settled lock.
 void
-notifySettled()
+notifySettled(bool jobEnded)
 {
     SceneJobsSettled& settled = sceneJobsSettled();
     {
         std::lock_guard<std::mutex> l(settled.lock);
+        if (jobEnded) {
+            ++settled.ended;
+        }
     }
     settled.settled.notify_all();
 }
@@ -628,7 +632,7 @@ SceneWorker::Implementation::loop()
         }
         if (!app) {
             callDropped(refused);
-            notifySettled();
+            notifySettled(true);
             continue;
         }
         try {
@@ -644,7 +648,7 @@ SceneWorker::Implementation::loop()
             runningApp.reset();
             running = false;
         }
-        notifySettled();
+        notifySettled(true);
     }
     SceneWorkerThreads& threads = sceneWorkerThreads();
     {
@@ -729,6 +733,45 @@ SceneWorker::waitIdle(int timeoutMs) const
 }
 
 bool
+SceneWorker::waitAllIdle(int timeoutMs)
+{
+    std::vector<std::shared_ptr<Implementation>> workers;
+    {
+        SceneWorkerThreads& threads = sceneWorkerThreads();
+        std::lock_guard<std::mutex> l(threads.lock);
+        for (const std::weak_ptr<Implementation>& weak : threads.workers) {
+            if (std::shared_ptr<Implementation> imp = weak.lock()) {
+                workers.push_back(imp);
+            }
+        }
+    }
+    const auto idle = [&workers]() {
+        for (const std::shared_ptr<Implementation>& imp : workers) {
+            std::lock_guard<std::mutex> w(imp->lock);
+            if (!imp->stopping && (imp->pending || imp->running)) {
+                return false;
+            }
+        }
+
+        return true;
+    };
+    PythonUnlockedWhileJoining unlocked;
+    SceneJobsSettled& settled = sceneJobsSettled();
+    std::unique_lock<std::mutex> l(settled.lock);
+
+    return settled.settled.wait_for(l, std::chrono::milliseconds(timeoutMs), idle);
+}
+
+std::uint64_t
+SceneWorker::jobsEnded()
+{
+    SceneJobsSettled& settled = sceneJobsSettled();
+    std::lock_guard<std::mutex> l(settled.lock);
+
+    return settled.ended;
+}
+
+bool
 SceneWorker::drain(bool blocking,
                    int timeoutMs)
 {
@@ -743,8 +786,9 @@ SceneWorker::drain(bool blocking,
         }
     }
     _imp->wake.notify_one();
+    const bool droppedOne = bool(dropped);
     callDropped(dropped);
-    notifySettled();
+    notifySettled(droppedOne);
 
     return !blocking || waitIdle(timeoutMs);
 }
@@ -1667,6 +1711,7 @@ graftMaterialInput(const ScenePayload& material,
                    const SceneEvaluationContext& materialContext,
                    const std::string& primPath,
                    const std::string& layerTag,
+                   const NodePtr& author,
                    SceneGraftMemo* memo,
                    SceneMaterialGraft* graft,
                    std::string* errorMessage)
@@ -1676,6 +1721,7 @@ graftMaterialInput(const ScenePayload& material,
     args.inputs.push_back(material);
     args.destinationPath = primPath;
     args.layerTag = layerTag;
+    args.author = author;
     args.inputContexts.push_back(materialContext);
 
     return graftMaterial(material, args, memo, graft, errorMessage);
@@ -1702,6 +1748,7 @@ graftSharedMaterial(const ScenePayload& material,
                     const SceneEvaluationContext& materialContext,
                     const std::string& scope,
                     const std::string& layerTag,
+                    const NodePtr& author,
                     SceneGraftMemo* memo,
                     SceneMaterialGraft* graft,
                     std::string* errorMessage)
@@ -1719,6 +1766,7 @@ graftSharedMaterial(const ScenePayload& material,
     args.ancestorType = "Scope";
     args.passThroughRoot = scope;
     args.layerTag = layerTag;
+    args.author = author;
     args.inputContexts.push_back(materialContext);
 
     return graftMaterial(material, args, memo, graft, errorMessage);

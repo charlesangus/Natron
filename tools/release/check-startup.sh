@@ -309,6 +309,9 @@ if not Plug.Registry().GetPluginWithName("natronLiveTexture"):
 # USDProject3D's Storm surface ships beside that plug-in's plugInfo.json.
 if not Plug.Registry().GetPluginWithName("natronLiveTexture").FindPluginResource("natronProject3D.glslfx", True):
     fail("Resources/usd/natronLiveTexture/natronProject3D.glslfx is missing")
+# USDVolumeMaterial's Storm volume shader ships beside it.
+if not Plug.Registry().GetPluginWithName("natronLiveTexture").FindPluginResource("natronVolume.glslfx", True):
+    fail("Resources/usd/natronLiveTexture/natronVolume.glslfx is missing")
 for extension in ("usda", "usdc", "abc"):
     if not Sdf.FileFormat.FindByExtension(extension):
         fail("OpenUSD has no file format for .%s" % extension)

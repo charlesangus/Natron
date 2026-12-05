@@ -86,7 +86,8 @@ private:
 
 /**
  * @brief A call of a function the context provides. Lanes [0, laneCount) whose mask is non-zero
- * take part; results of the other lanes must be left alone.
+ * take part; results of the other lanes must be left alone. results holds the return value's
+ * components followed by those of each output parameter; arguments holds the other parameters'.
  **/
 struct KernelCall {
     const KernelProgram& program;

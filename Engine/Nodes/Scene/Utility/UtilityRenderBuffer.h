@@ -28,6 +28,7 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -42,6 +43,8 @@
 #include <pxr/imaging/hd/renderBuffer.h>
 
 #include "Global/Macros.h"
+
+#include "Engine/Nodes/Scene/Utility/UtilityAovs.h"
 
 #ifdef NATRON_HAVE_GPU
 namespace gpu {
@@ -151,6 +154,47 @@ enum class UtilityPickAov {
     InstanceId
 };
 
+constexpr std::size_t kUtilityPickAovCount = 3;
+
+constexpr UtilityAov
+utilityAovOfPick(UtilityPickAov aov)
+{
+    return (aov == UtilityPickAov::Depth) ? UtilityAov::Depth : ((aov == UtilityPickAov::PrimId) ? UtilityAov::PrimId : UtilityAov::InstanceId);
+}
+
+/**
+ * @brief Which word planes of a frame's picks hold what, for each pixel of the window: the heaviest sample's weight,
+ * whether it hit, then a plane for each pick AOV the frame binds. Kernels/FilmPick.slang writes them so.
+ **/
+struct UtilityPickLayout {
+    static constexpr std::uint32_t kNoPlane = 0xFFFFFFFFu;
+    static constexpr std::uint32_t kWeightPlane = 0;
+    static constexpr std::uint32_t kHitPlane = 1;
+
+    std::uint32_t planes = 0;
+    // Indexed by UtilityPickAov; kNoPlane for an AOV the picks do not keep.
+    std::array<std::uint32_t, kUtilityPickAovCount> plane { kNoPlane, kNoPlane, kNoPlane };
+
+    // The picks of the frame's pick AOVs among mask; none at all without one. The prim ids bring the instance ids
+    // along, since resolving a prim id to a path needs its instance.
+    static UtilityPickLayout of(UtilityAovMask mask);
+
+    bool empty() const { return planes == 0; }
+
+    bool has(UtilityPickAov aov) const { return plane[static_cast<std::size_t>(aov)] != kNoPlane; }
+
+    bool has(UtilityAov aov) const
+    {
+        for (std::size_t index = 0; index < kUtilityPickAovCount; ++index) {
+            if (utilityAovOfPick(static_cast<UtilityPickAov>(index)) == aov) {
+                return plane[index] != kNoPlane;
+            }
+        }
+
+        return false;
+    }
+};
+
 #ifdef NATRON_HAVE_GPU
 class UtilityDeviceIds;
 
@@ -229,16 +273,21 @@ private:
  **/
 class UtilityDeviceAovs {
 public:
+    // Keeps depth, prim ids and instance ids.
     UtilityDeviceAovs();
+    // Keeps the AOVs of layout, which must not be empty.
+    explicit UtilityDeviceAovs(const UtilityPickLayout& layout);
     ~UtilityDeviceAovs();
 
     UtilityDeviceAovs(const UtilityDeviceAovs&) = delete;
     UtilityDeviceAovs& operator=(const UtilityDeviceAovs&) = delete;
 
+    const UtilityPickLayout& layout() const;
+
     // Whether a window of width x height pixels fits the one binding of context's device the picks take.
-    static bool fits(const gpu::GpuRecordContext& context,
-                     int width,
-                     int height);
+    bool fits(const gpu::GpuRecordContext& context,
+              int width,
+              int height) const;
 
     /**
      * @brief Starts a pass over the window from (x, y). The frame's first pass over a window writes every pixel's
@@ -276,7 +325,8 @@ public:
 
     /**
      * @brief What a miss leaves in each AOV: the clear value of the first of its buffers, when that is one 32-bit
-     * component; zero otherwise. Before the frame's first pass.
+     * component; zero otherwise. Before the frame's first pass. The buffers of an AOV the layout does not keep are
+     * ignored.
      **/
     void setMisses(const std::vector<UtilityRenderBuffer*>& depth,
                    const std::vector<UtilityRenderBuffer*>& primId,
@@ -285,8 +335,8 @@ public:
     /**
      * @brief Hands every buffer its AOV of the picks as the passes so far left them, without copying or submitting
      * anything: the next pass writes picks of its own. Each buffer reads back only its own AOV, on the first Map()
-     * that asks for it. Without a pass drawn the buffers publish their host pixels instead. False with *error set
-     * when the device cannot.
+     * that asks for it. Without a pass drawn, or for an AOV the layout does not keep, the buffers publish their host
+     * pixels instead. False with *error set when the device cannot.
      **/
     bool publish(const std::vector<UtilityRenderBuffer*>& depth,
                  const std::vector<UtilityRenderBuffer*>& primId,
@@ -301,6 +351,54 @@ private:
     std::unique_ptr<Implementation> _imp;
 };
 #endif // NATRON_HAVE_GPU
+
+/**
+ * @brief A float array whose sizing leaves its storage untouched, so that the first writes to a fresh one, the
+ * page faults included, can be split across threads and given up part way.
+ **/
+class UtilitySampleArray {
+public:
+    // Keeps the values when the size is unchanged; otherwise they are undefined.
+    void setSize(std::size_t size)
+    {
+        if (size != _size) {
+            _data.reset(size ? new float[size] : nullptr);
+            _size = size;
+        }
+    }
+
+    void assign(std::size_t size,
+                float value)
+    {
+        setSize(size);
+        std::fill_n(_data.get(), size, value);
+    }
+
+    void reset()
+    {
+        _data.reset();
+        _size = 0;
+    }
+
+    bool empty() const
+    {
+        return _size == 0;
+    }
+
+    float* data()
+    {
+        return _data.get();
+    }
+
+    float& operator[](std::size_t index)
+    {
+        return _data[index];
+    }
+
+private:
+    std::unique_ptr<float[]> _data;
+    std::size_t _size = 0;
+};
 
 /**
  * @brief An AOV image built from samples, in host memory or, for the colour of a frame rendered on
@@ -355,6 +453,12 @@ public:
                bool deferHost);
     // MT-safe; returns at once when the host pixels are filled.
     void ensureHost();
+    /**
+     * @brief ensureHost() on up to threads threads, the caller included, polling stop between bands of pixels.
+     * Returns false when stop ended it, leaving the host unfilled for the next call to fill again.
+     **/
+    bool ensureHost(const std::atomic<bool>& stop,
+                    int threads);
     // Whether the last clear() value is one 32-bit component, and its bits in *word if so.
     bool clearWord(std::uint32_t* word) const;
     void setConverged(bool converged);
@@ -485,6 +589,9 @@ private:
     void frontToHostLocked();
     // Under _deviceMutex: fills the host pixels and sample sums a deferred clear() left unfilled.
     void ensureHostLocked();
+    // Under _deviceMutex: ensureHostLocked() split as ensureHost(stop, threads) is; a null stop never ends it.
+    bool fillHostLocked(const std::atomic<bool>* stop,
+                        int threads);
 #ifdef NATRON_HAVE_GPU
     // Under _deviceMutex: *out becomes the published picks' AOV over the clear value.
     gpu::GpuStatus picksToHostLocked(std::vector<std::uint8_t>* out);
@@ -506,8 +613,8 @@ private:
     std::vector<float> _clearComponents;
     // Per pixel since the last clear(): the weighted sums of a filtered buffer's samples, and the sum
     // of their weights or, unfiltered, the heaviest weight; negative before the first sample.
-    std::vector<float> _sampleSums;
-    std::vector<float> _sampleWeights;
+    UtilitySampleArray _sampleSums;
+    UtilitySampleArray _sampleWeights;
     bool _deviceRestart = true;
     // Counts clear(), release and deallocation, under _deviceMutex, for a frame starting outside the lock to see
     // that the film it filled is no longer the one asked for.

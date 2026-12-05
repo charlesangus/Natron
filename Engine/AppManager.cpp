@@ -130,6 +130,7 @@
 #include "Engine/Dot.h"
 #include "Engine/FileSystemModel.h"
 #include "Engine/GPUContextPool.h"
+#include "Engine/Geo/GeoVDB.h"
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuDevice.h"
 #endif
@@ -168,6 +169,7 @@
 #include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/Nodes/NativeRegistry.h"
 #include "Engine/Nodes/NodeSpec.h"
+#include "Engine/Nodes/Scene/EngineLifecycle.h"
 #include "Engine/Nodes/Scene/MoonRayRuntime.h"
 #include "Engine/Nodes/Scene/SceneCaches.h"
 #include "Engine/Nodes/Scene/SceneNodeKnobs.h"
@@ -737,6 +739,9 @@ AppManager::loadFromArgs(const CLArgs& cl)
             std::cerr << geoLayerError << std::endl;
         }
     }
+    // After the plug-in registrations above: the scene index registry discovers its plug-ins once,
+    // when first used.
+    EngineLifecycle::registerAllSceneIndices();
 
     try {
         initPython(); // calls Py_InitializeEx(), which calls setlocale()
@@ -1174,6 +1179,7 @@ AppManager::loadInternal(const CLArgs& cl)
 
     registerEngineMetaTypes();
     registerGuiMetaTypes();
+    geoInitializeOpenVDB();
 
     qApp->setOrganizationName( QString::fromUtf8(NATRON_ORGANIZATION_NAME) );
     qApp->setOrganizationDomain( QString::fromUtf8(NATRON_ORGANIZATION_DOMAIN) );
@@ -1842,6 +1848,7 @@ AppManager::clearDiskCache()
     if (_imp->_nodeCache) {
         _imp->_nodeCache->clearPins();
     }
+    geoClearVDBCacheDirectory();
 }
 
 void
@@ -3565,7 +3572,7 @@ AppManager::getNodeCacheHost() const
 std::shared_ptr<CacheDiskTier>
 AppManager::getNodeCacheDiskTier() const
 {
-    return _imp->_nodeCache->diskTier();
+    return _imp->_nodeCache ? _imp->_nodeCache->diskTier() : std::shared_ptr<CacheDiskTier>();
 }
 
 void
@@ -3726,6 +3733,24 @@ AppManager::getNCPUsAvailableForEffect()
     }
 
     return computeNCPUsAvailable(maxThreadsCount, QThreadPool::globalInstance()->activeThreadCount(), runningThreadsCount, nThreadsPerEffect);
+}
+
+int
+AppManager::getStableNCPUsForEffect()
+{
+    int nThreadsToRender, nThreadsPerEffect;
+    getNThreadsSettings(&nThreadsToRender, &nThreadsPerEffect);
+
+    if (nThreadsToRender == -1) {
+        return 1;
+    }
+
+    const int poolMax = getMaxThreadCount();
+    if (nThreadsPerEffect == 0) {
+        nThreadsPerEffect = std::max(1, std::min(poolMax, getHardwareIdealThreadCount()));
+    }
+
+    return computeNCPUsAvailable(poolMax, 0, 0, nThreadsPerEffect);
 }
 
 int

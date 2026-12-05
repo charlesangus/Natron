@@ -11,7 +11,11 @@ struct FilmIdsParams
     // 0 gathers the pairs; 1, a dispatch of its own after the gathering, counts the pixels whose pair the table
     // does not hold, as a pair whose tag another took leaves it.
     uint mode;
+    uint primIdPlane;
+    uint instanceIdPlane;
     uint padding0;
+    uint padding1;
+    uint padding2;
 };
 
 [[vk::binding(0, 0)]] StructuredBuffer<uint> picks;
@@ -31,8 +35,8 @@ void utilityFilmIds(uint3 id : SV_DispatchThreadID)
     if (picks[kPickHitPlane * n + at] == 0u)
         return;
 
-    const uint prim = picks[kPickPrimIdPlane * n + at];
-    const uint instance = picks[kPickInstanceIdPlane * n + at];
+    const uint prim = picks[params.primIdPlane * n + at];
+    const uint instance = picks[params.instanceIdPlane * n + at];
 
     if (int(prim) < 0)
         return;

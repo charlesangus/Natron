@@ -226,6 +226,7 @@ protected:
     virtual void _hide() OVERRIDE;
     virtual void _show() OVERRIDE;
     virtual void setEnabledExtraGui(bool /*enabled*/) {}
+    virtual void removeExtraGui() { }
 
     virtual void onDimensionsFolded() {}
 
@@ -307,6 +308,7 @@ class KnobGuiDouble
     : public KnobGuiValue
 {
     KnobDoubleWPtr _knob;
+    Button* _positionPickerButton;
 
 public:
 
@@ -320,6 +322,11 @@ public:
                   KnobGuiContainerI *container);
 
     virtual ~KnobGuiDouble() {}
+
+protected:
+    virtual void addExtraWidgets(QHBoxLayout* containerLayout) OVERRIDE;
+    virtual void setEnabledExtraGui(bool enabled) OVERRIDE;
+    virtual void removeExtraGui() OVERRIDE;
 
 private:
 
@@ -335,6 +342,10 @@ private:
     virtual void disableSlider() OVERRIDE FINAL;
     virtual void getIncrements(std::vector<double>* increments) const OVERRIDE FINAL;
     virtual void getDecimals(std::vector<int>* decimals) const OVERRIDE FINAL;
+
+    void onPositionPickerToggled(bool checked);
+    void onPositionPickingEnabled(bool enabled);
+    void releasePositionPicker();
 };
 
 class KnobGuiInt

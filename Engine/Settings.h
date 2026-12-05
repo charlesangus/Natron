@@ -103,6 +103,14 @@ public:
         eViewer3DTransformTargetAlwaysEdit
     };
 
+    // What the 3D viewer's handle drags snap to while snapping is on.
+    enum Viewer3DSnapModeEnum {
+        // Moves land the handle on the grid; turns and scales are free.
+        eViewer3DSnapModeGrid = 0,
+        // Moves, turns and scales go in steps of their own size.
+        eViewer3DSnapModeIncrements
+    };
+
     // What lights the 3D viewer's shaded mode, in the order of SceneViewportRenderer's lighting modes.
     enum Viewer3DLightingEnum {
         // The stage's lights when it has any, else a light at the camera.
@@ -307,12 +315,14 @@ public:
     void getDeepGroupColor(float *r, float *g, float *b) const;
     void getNative3DGroupColor(float* r, float* g, float* b) const;
     void getUsd3DGroupColor(float* r, float* g, float* b) const;
+    void getVDBGroupColor(float* r, float* g, float* b) const;
 
     void getNodeCategoryColor(NodeCategoryEnum category, float* r, float* g, float* b) const;
 
     void getEdgeDeepColor(float* r, float* g, float* b) const;
     void getEdgeSceneColor(float* r, float* g, float* b) const;
     void getEdgeRawColor(float* r, float* g, float* b) const;
+    void getEdgeVDBColor(float* r, float* g, float* b) const;
 
     /**
      * @brief The colour an edge should tint itself with for the given data kind, if any. Returns
@@ -320,6 +330,12 @@ public:
      * untinted (the edge keeps its own default colour), leaving r/g/b untouched.
      **/
     bool getEdgeKindColor(DataKindEnum kind, float* r, float* g, float* b) const;
+
+    /**
+     * @brief Like getEdgeKindColor(), but a source node category with an edge colour of its own
+     * (VDB) wins over the data kind it outputs.
+     **/
+    bool getEdgeColor(DataKindEnum kind, NodeCategoryEnum sourceCategory, float* r, float* g, float* b) const;
 
     /**
      * @brief The colour of the node graph lines between knobs that share a link group, the dashed lines
@@ -432,6 +448,24 @@ public:
     // scene units.
     double getViewer3DGuideSize() const;
 
+    // How many times their usual size the 3D view's transform handles are drawn.
+    double getViewer3DHandleSize() const;
+
+    // Sets the preference and saves it.
+    void setViewer3DHandleSize(double size);
+
+    // The 3D view's snapping: on or off, its mode and the increments' steps. The setters save.
+    bool getViewer3DSnap() const;
+    void setViewer3DSnap(bool snap);
+    Viewer3DSnapModeEnum getViewer3DSnapMode() const;
+    void setViewer3DSnapMode(Viewer3DSnapModeEnum mode);
+    // In translate units, degrees and a step of the scale factor.
+    double getViewer3DSnapTranslateStep() const;
+    void setViewer3DSnapTranslateStep(double step);
+    double getViewer3DSnapRotateStep() const;
+    void setViewer3DSnapRotateStep(double step);
+    double getViewer3DSnapScaleStep() const;
+    void setViewer3DSnapScaleStep(double step);
     // A new Viewer node's polygon budget knobs start from these.
     bool getViewer3DPolygonBudget() const;
     double getViewer3DPolygonLimit() const;
@@ -772,6 +806,12 @@ private:
     KnobChoicePtr _rotoShapeDragRender;
     KnobChoicePtr _viewer3DNavigation;
     KnobDoublePtr _viewer3DGuideSize;
+    KnobDoublePtr _viewer3DHandleSize;
+    KnobBoolPtr _viewer3DSnap;
+    KnobChoicePtr _viewer3DSnapMode;
+    KnobDoublePtr _viewer3DSnapTranslateStep;
+    KnobDoublePtr _viewer3DSnapRotateStep;
+    KnobDoublePtr _viewer3DSnapScaleStep;
     KnobBoolPtr _viewer3DPolygonBudget;
     KnobDoublePtr _viewer3DPolygonLimit;
     KnobBoolPtr _viewer3DLoadBudget;
@@ -901,9 +941,11 @@ private:
     KnobColorPtr _defaultDeepGroupColor;
     KnobColorPtr _defaultNative3DGroupColor;
     KnobColorPtr _defaultUsd3DGroupColor;
+    KnobColorPtr _defaultVDBGroupColor;
     KnobColorPtr _edgeDeepColor;
     KnobColorPtr _edgeSceneColor;
     KnobColorPtr _edgeRawColor;
+    KnobColorPtr _edgeVDBColor;
     KnobColorPtr _linkLineColor;
     KnobColorPtr _expressionLineColor;
     std::vector<ChoiceOption> _knownHostNames;

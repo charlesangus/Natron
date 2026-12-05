@@ -27,17 +27,17 @@
 
 ## Phase 507.2: Implement
 
-- [ ] M507.P2.T1 — Add the lifetime reference and make `lockHolder` use it
+- [x] M507.P2.T1 — Add the lifetime reference and make `lockHolder` use it
   - files: `Engine/Knob.cpp`, `Engine/Knob.h`, `Engine/EffectInstance.cpp`, `Engine/EffectInstance.h`
   - approach: per P1.T1; `KnobHelperPrivate::lockHolder` stops taking `liveEffectsMutex`.
   - verify: `ctest -R ProjectResetListeners` passes at the phase build
   - size: L
-- [ ] M507.P2.T2 — Move the hot paths P1.T1 listed onto the reference
+- [x] M507.P2.T2 — Move the hot paths P1.T1 listed onto the reference
   - files: per the P1.T1 list (`Engine/Knob.cpp`, `Engine/KnobImpl.h`)
   - approach: each cross-node site holds the reference for the duration of its read; a failed lock behaves like no holder.
   - verify: existing ctest passes; `node_profile.sh` per-value timings show no regression versus main, same host and sitting
   - size: M
-- [ ] M507.P2.T3 — Lifetime test: a reference keeps a deleted node's effect alive, then lets it go
+- [x] M507.P2.T3 — Lifetime test: a reference keeps a deleted node's effect alive, then lets it go
   - files: `Tests/ProjectResetListeners_Test.cpp`
   - approach: take the reference from driver Grade's knob, delete the driver node, and check (with a `weak_ptr` to the effect) that the effect is alive while the reference is held and gone after release. A new lock then returns null, and the reader's expression falls back. Old gtest rules (no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`).
   - verify: passes; with the reference not held, the effect is gone right after deletion

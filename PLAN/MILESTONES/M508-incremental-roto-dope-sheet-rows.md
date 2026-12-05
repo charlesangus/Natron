@@ -25,7 +25,7 @@ Adding, removing or renaming one Roto item rebuilds the Dope Sheet rows of every
 
 ## Phase 508.1: Reproduce
 
-- [ ] M508.P1.T1 — GUI script that builds 200 keyed shapes and times each add
+- [x] M508.P1.T1 — GUI script that builds 200 keyed shapes and times each add
   - files: `Tests/gui/m508_roto_dope_sheet_rows.py` (new; model on `Tests/gui/m261_roto_keys_editors.py` and `Tests/gui/guitest.py`)
   - approach: open the dope sheet with a Roto node. Add 200 Beziers from Python, each keyed at frames 1 and 10, and record the wall time of each add with the event loop processed. Check the dope sheet has one item row per shape, with a Shape child, in render order and with the right labels. Then delete 50 shapes, rename one and raise one, checking the rows after each step. Print the mean add time of the first and last 20 shapes. Assert that the last-20 mean is at most 2x the first-20 mean, which tests scaling rather than host speed. Save one screenshot of the dope sheet. The assertion is expected to fail before the fix.
   - verify: PM runs it under Xvfb (`Tests/gui/run-gui-test.sh`) on the phase build. The row checks pass, the scaling assertion fails, and the baseline numbers are recorded as a milestone decision.

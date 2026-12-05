@@ -27,12 +27,12 @@ NatronRenderer segfaults (exit 139) about 2 s into the first render of `BENCH_TO
 
 ## Phase 506.2: Iterative walks
 
-- [ ] M506.P2.T1 — Make the walk(s) P1.T1 named iterative
+- [x] M506.P2.T1 — Make the walk(s) P1.T1 named iterative
   - files: per P1.T1 (likely `Engine/EffectInstance*.cpp`, `Engine/Node*.cpp`, `Engine/RenderGraph*`)
   - approach: an explicit stack/worklist with the same visit order and memoisation; results must stay bit-identical.
   - verify: the P1.T1 repro at `ulimit -s 1024` completes; existing ctest passes at the phase build
   - size: L
-- [ ] M506.P2.T2 — Small-stack deep-chain regression test
+- [x] M506.P2.T2 — Small-stack deep-chain regression test
   - files: `Tests/` (new `DeepChainRender_Test.cpp`, registered in `Tests/CMakeLists.txt`)
   - approach: build about 3000 Grade nodes, using the `CreateNodeArgsPropNodeInitialName` path to skip auto-naming, each with an `exprmixed`-style expression. Render one tiny frame on a `QThread` with `setStackSize(512 KiB)` and check the pixel value. Old gtest rules (no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`).
   - verify: crashes with P2.T1 reverted (scratch build); passes with it

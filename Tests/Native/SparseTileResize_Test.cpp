@@ -226,6 +226,8 @@ TEST(SparseTileResize, InvalidSettingsAreRejected)
     s.expandByVelocity = true;
     s.minPadding = 4.;
     s.maxPadding = 2.;
+    EXPECT_NO_THROW(sparseTileResizeActiveSet(field, s));
+    s.maxPadding = std::nan("");
     EXPECT_THROW(sparseTileResizeActiveSet(field, s), std::invalid_argument);
 }
 
@@ -342,7 +344,7 @@ TEST(SparseTileResize, MaxPaddingClampsTheExpansion)
     EXPECT_EQ(spanOf(field).hi[0], 2);
 }
 
-TEST(SparseTileResize, ExtrapolatedVelocityMatchesTheNeighbourInsideFalloff)
+TEST(SparseTileResize, ExtrapolatedVelocityMatchesTheNeighbourInsideAWideBand)
 {
     SparseTileField field(1., { 0., 0., 0. });
     const int density = field.addScalarField("density", 0.f);
@@ -355,43 +357,96 @@ TEST(SparseTileResize, ExtrapolatedVelocityMatchesTheNeighbourInsideFalloff)
     s.referenceFields = { "density" };
     s.padding = 8.;
     s.extrapolateVelocityIntoNewTiles = true;
-    s.falloff = 1000.;
+    s.blendwidth = 1000.;
 
     const SparseTileResizeResult r = sparseTileResize(field, s);
     EXPECT_EQ(r.tilesAdded, 26u);
     EXPECT_GT(r.velocityVoxelsExtrapolated, 0u);
-    EXPECT_NEAR(field.velocityValue(0, 9, 4, 4), 2.f, 1e-5f);
-    EXPECT_NEAR(field.velocityValue(1, -3, 4, 4), -1.f, 1e-5f);
-    EXPECT_NEAR(field.velocityValue(2, 12, -5, 15), 0.5f, 1e-5f);
+    EXPECT_NEAR(field.velocityValue(0, 9, 4, 4), 2.f, 2e-2f);
+    EXPECT_NEAR(field.velocityValue(1, -3, 4, 4), -1.f, 2e-2f);
+    EXPECT_NEAR(field.velocityValue(2, 12, -5, 15), 0.5f, 2e-2f);
     EXPECT_NEAR(field.velocityValue(0, 3, 3, 3), 2.f, 0.f);
 }
 
-TEST(SparseTileResize, VelocityBlendsToTheBackgroundBeyondFalloff)
+namespace {
+
+SparseTileField
+blendField(double padding,
+           double falloff,
+           double blend,
+           bool extrapolate = true)
 {
-    const auto build = [](bool extrapolate, double falloff, double blend) {
+    SparseTileField field(1., { 0., 0., 0. });
+    const int density = field.addScalarField("density", 0.f);
+    field.setVelocityBackground({ 5.f, 5.f, 5.f });
+    field.setActiveTiles({ { 0, 0, 0 } });
+    fillVelocity(field, 2.f, 2.f, 2.f);
+    field.setScalarValue(density, 4, 4, 4, 1.f);
+    SparseTileResizeSettings s;
+    s.referenceFields = { "density" };
+    s.padding = padding;
+    s.extrapolateVelocityIntoNewTiles = extrapolate;
+    s.falloff = falloff;
+    s.blendwidth = blend;
+    sparseTileResize(field, s);
+
+    return field;
+}
+
+} // namespace
+
+TEST(SparseTileResize, VelocityBlendsLinearlyOverBlendwidthTimesPadding)
+{
+    EXPECT_NEAR(blendField(8., 0., 2., false).velocityValue(0, 8, 4, 4), 5.f, 0.f);
+    EXPECT_NEAR(blendField(8., 0., 0.).velocityValue(0, 8, 4, 4), 5.f, 0.f);
+    EXPECT_NEAR(blendField(8., 0., 2.).velocityValue(0, 8, 4, 4), 5.f + 15.f / 16.f * (2.f - 5.f), 1e-5f);
+    EXPECT_NEAR(blendField(8., 0., 2.).velocityValue(0, 9, 4, 4), 5.f + 14.f / 16.f * (2.f - 5.f), 1e-5f);
+}
+
+TEST(SparseTileResize, BlendBandScalesWithPadding)
+{
+    EXPECT_NEAR(blendField(8., 0., 1.).velocityValue(0, 8, 4, 4), 5.f + 7.f / 8.f * (2.f - 5.f), 1e-5f);
+    EXPECT_NEAR(blendField(4., 0., 1.).velocityValue(0, 8, 4, 4), 5.f + 3.f / 4.f * (2.f - 5.f), 1e-5f);
+    EXPECT_NEAR(blendField(4., 0., 1.).velocityValue(0, 9, 4, 4), 5.f + 2.f / 4.f * (2.f - 5.f), 1e-5f);
+}
+
+TEST(SparseTileResize, FalloffSetsAMinimumBlendingRate)
+{
+    const float flat = blendField(8., 0., 2.).velocityValue(0, 8, 4, 4);
+    const float decayed = blendField(8., 1., 2.).velocityValue(0, 8, 4, 4);
+    const float steep = blendField(8., 1000., 2.).velocityValue(0, 8, 4, 4);
+    const float w = static_cast<float>(std::exp(-1.));
+    EXPECT_NEAR(decayed, 5.f + w * (2.f - 5.f), 1e-5f);
+    EXPECT_NEAR(steep, 5.f, 1e-5f);
+    EXPECT_GT(std::abs(flat - 5.f), std::abs(decayed - 5.f));
+    EXPECT_GT(std::abs(decayed - 5.f), std::abs(steep - 5.f));
+}
+
+TEST(SparseTileResize, MaxPaddingClampsPaddingForTheBlendBand)
+{
+    const auto build = [](double maxPadding) {
         SparseTileField field(1., { 0., 0., 0. });
         const int density = field.addScalarField("density", 0.f);
         field.setVelocityBackground({ 5.f, 5.f, 5.f });
         field.setActiveTiles({ { 0, 0, 0 } });
-        fillVelocity(field, 2.f, 2.f, 2.f);
+        fillVelocity(field, 0.f, 0.f, 0.f);
         field.setScalarValue(density, 4, 4, 4, 1.f);
         SparseTileResizeSettings s;
         s.referenceFields = { "density" };
         s.padding = 8.;
-        s.extrapolateVelocityIntoNewTiles = extrapolate;
-        s.falloff = falloff;
-        s.blendwidth = blend;
+        s.expandByVelocity = true;
+        s.minPadding = 4.;
+        s.maxPadding = maxPadding;
+        s.extrapolateVelocityIntoNewTiles = true;
+        s.blendwidth = 1.;
         sparseTileResize(field, s);
 
         return field;
     };
 
-    EXPECT_NEAR(build(false, 1000., 0.).velocityValue(0, 8, 4, 4), 5.f, 0.f);
-    EXPECT_NEAR(build(true, 0., 0.).velocityValue(0, 8, 4, 4), 5.f, 0.f);
-    EXPECT_NEAR(build(true, 0., 16.).velocityValue(0, 8, 4, 4), 5.f + 15.f / 16.f * (2.f - 5.f), 1e-5f);
-    EXPECT_NEAR(build(true, 0., 16.).velocityValue(0, 9, 4, 4), 5.f + 14.f / 16.f * (2.f - 5.f), 1e-5f);
-    EXPECT_NEAR(build(true, 1., 0.).velocityValue(0, 8, 4, 4), 2.f, 1e-5f);
-    EXPECT_NEAR(build(true, 1., 0.).velocityValue(0, 9, 4, 4), 5.f, 0.f);
+    EXPECT_NEAR(build(8.).velocityValue(0, 8, 4, 4), 5.f * (1.f - 7.f / 8.f), 1e-5f);
+    EXPECT_NEAR(build(4.).velocityValue(0, 8, 4, 4), 5.f * (1.f - 3.f / 4.f), 1e-5f);
+    EXPECT_NEAR(build(100.).velocityValue(0, 8, 4, 4), 5.f * (1.f - 7.f / 8.f), 1e-5f);
 }
 
 TEST(SparseTileResize, ResultsAreIdenticalAtOneAndEightThreads)
@@ -421,8 +476,9 @@ TEST(SparseTileResize, ResultsAreIdenticalAtOneAndEightThreads)
         s.expansionRate = 0.5;
         s.tangentialRate = 0.25;
         s.extrapolateVelocityIntoNewTiles = true;
-        s.falloff = 6.;
-        s.blendwidth = 6.;
+        s.padding = 6.;
+        s.falloff = 0.1;
+        s.blendwidth = 1.;
         sparseTileResize(field, s);
 
         std::vector<float> out;

@@ -46,7 +46,7 @@ struct SparseTileResizeSettings {
     SparseTileVec3d size { 0., 0., 0. };
     SparseTileVec3d center { 0., 0., 0. };
 
-    /** @brief Fixed padding around reference voxels, used when expandByVelocity is off. */
+    /** @brief Fixed padding around reference voxels, used when expandByVelocity is off; also scales the blend band. */
     double padding = 0.;
 
     /** @brief Scalar fields whose voxels above @c referenceThreshold seed the active set. */
@@ -61,16 +61,21 @@ struct SparseTileResizeSettings {
 
     bool extrapolateVelocityIntoNewTiles = false;
 
-    /** @brief Extrapolated velocity keeps full weight out to this distance from the previous region. */
+    /**
+     * @brief Minimum blending rate (1 / length) of the extrapolated velocity toward the background.
+     * At distance d from the previous region the weight is
+     * min(1 - d / band, exp(-falloff * d)), with band = blendwidth * padding, and 0 for d >= band.
+     **/
     double falloff = 0.;
 
-    /** @brief Beyond falloff the weight drops linearly to the background velocity over this distance. */
+    /** @brief Multiplier of the effective padding giving the blend band width. */
     double blendwidth = 0.;
 
     /**
      * @brief Replaces fixed padding with minPadding growing by expansionRate * speed along the
      * velocity direction and by tangentialRate * speed perpendicular to it, each clamped to
-     * [minPadding, maxPadding]. The side opposite the motion only gets minPadding.
+     * [min(minPadding, maxPadding), maxPadding]. maxPadding also clamps padding, which sets the
+     * blend band, so padding above maxPadding acts as maxPadding. The side opposite the motion only gets minPadding.
      **/
     bool expandByVelocity = false;
     double minPadding = 0.;
@@ -99,7 +104,7 @@ std::vector<SparseTileCoord> sparseTileResizeActiveSet(const SparseTileField& fi
 /**
  * @brief Re-activates @p field's tiles per @p settings. Entering tiles take every field's
  * background; with extrapolateVelocityIntoNewTiles their velocity is instead extended layer by
- * layer from the voxels that stayed active, then blended to the velocity background. The result
+ * layer from the voxels that stayed active, then blended to the velocity background within blendwidth * padding. The result
  * does not depend on the thread count.
  **/
 SparseTileResizeResult sparseTileResize(SparseTileField& field,

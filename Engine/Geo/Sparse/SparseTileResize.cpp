@@ -72,9 +72,6 @@ validate(const SparseTileResizeSettings& s)
             throw std::invalid_argument("sparse tile resize size must be non-negative and center finite");
         }
     }
-    if (s.expandByVelocity && s.maxPadding < s.minPadding) {
-        throw std::invalid_argument("sparse tile resize maxPadding must not be below minPadding");
-    }
     if (s.dense && !s.limitMaximumSize) {
         throw std::invalid_argument("sparse tile resize dense mode needs a maximum size");
     }
@@ -146,17 +143,27 @@ appendRange(const int lo[3],
 }
 
 double
-velocityWeight(double distance,
-               const SparseTileResizeSettings& s)
+effectivePadding(const SparseTileResizeSettings& s)
 {
-    if (distance <= s.falloff) {
-        return 1.;
-    }
-    if (s.blendwidth <= 0.) {
+    return s.expandByVelocity ? std::min(s.padding, s.maxPadding) : s.padding;
+}
+
+double
+effectiveMinPadding(const SparseTileResizeSettings& s)
+{
+    return std::min(s.minPadding, s.maxPadding);
+}
+
+double
+velocityWeight(double distance,
+               double band,
+               double falloff)
+{
+    if (distance >= band) {
         return 0.;
     }
 
-    return std::max(0., 1. - (distance - s.falloff) / s.blendwidth);
+    return std::min(1. - distance / band, std::exp(-falloff * distance));
 }
 
 constexpr int kFaceDeltas[6][3] = { { -1, 0, 0 }, { 1, 0, 0 }, { 0, -1, 0 }, { 0, 1, 0 }, { 0, 0, -1 }, { 0, 0, 1 } };
@@ -170,7 +177,8 @@ extrapolateVelocity(SparseTileField& field,
     const std::size_t slots = vt.tileCount();
     const std::size_t total = slots * kSparseTileVoxels;
     const double vs = field.velocityVoxelSize();
-    const double reach = (s.falloff + s.blendwidth) / vs;
+    const double band = s.blendwidth * effectivePadding(s);
+    const double reach = band / vs;
     const int maxLayers = reach >= static_cast<double>(INT_MAX) ? INT_MAX : static_cast<int>(std::ceil(reach));
     if (slots == 0 || maxLayers <= 0) {
         return 0;
@@ -266,7 +274,7 @@ extrapolateVelocity(SparseTileField& field,
         if (dist[v] <= 0) {
             continue;
         }
-        const float w = static_cast<float>(velocityWeight(static_cast<double>(dist[v]) * vs, s));
+        const float w = static_cast<float>(velocityWeight(static_cast<double>(dist[v]) * vs, band, s.falloff));
         for (int c = 0; c < 3; ++c) {
             const float b = bg[static_cast<std::size_t>(c)];
             field.velocityData(c)[v] = b + w * (ext[c][v] - b);
@@ -390,12 +398,13 @@ sparseTileResizeActiveSet(const SparseTileField& field,
 
         double pos[3], neg[3];
         if (s.expandByVelocity) {
-            const double forward = std::clamp(s.minPadding + s.expansionRate * seed.speed, s.minPadding, s.maxPadding);
-            const double lateral = std::clamp(s.minPadding + s.tangentialRate * seed.speed, s.minPadding, s.maxPadding);
+            const double minPad = effectiveMinPadding(s);
+            const double forward = std::clamp(minPad + s.expansionRate * seed.speed, minPad, s.maxPadding);
+            const double lateral = std::clamp(minPad + s.tangentialRate * seed.speed, minPad, s.maxPadding);
             for (int a = 0; a < 3; ++a) {
                 const double tangent = lateral * std::sqrt(std::max(0., 1. - seed.dir[a] * seed.dir[a]));
-                pos[a] = std::max({ s.minPadding, tangent, forward * std::max(seed.dir[a], 0.) });
-                neg[a] = std::max({ s.minPadding, tangent, forward * std::max(-seed.dir[a], 0.) });
+                pos[a] = std::max({ minPad, tangent, forward * std::max(seed.dir[a], 0.) });
+                neg[a] = std::max({ minPad, tangent, forward * std::max(-seed.dir[a], 0.) });
             }
         } else {
             for (int a = 0; a < 3; ++a) {

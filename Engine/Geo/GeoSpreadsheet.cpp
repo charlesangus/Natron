@@ -29,6 +29,7 @@
 #include <string_view>
 #include <type_traits>
 
+#include "Engine/Geo/GeoDictJson.h"
 #include "Engine/Geo/GeoPacked.h"
 
 NATRON_NAMESPACE_ENTER
@@ -38,6 +39,36 @@ namespace {
 std::atomic<std::uint64_t> s_pagesRead { 0 };
 
 constexpr std::size_t kCompactArrayElements = 3;
+constexpr std::size_t kCompactDictBytes = 80;
+
+std::string
+dictText(const GeoDict& dict)
+{
+    try {
+        return geoDictToJson(dict);
+    } catch (const std::invalid_argument&) {
+        // JSON cannot hold an infinite or NaN float; the cell still has to show something.
+        return "{\xE2\x80\xA6}";
+    }
+}
+
+void
+appendCompactDict(std::string& s,
+                  const GeoDict& dict)
+{
+    const std::string text = dictText(dict);
+    if (text.size() <= kCompactDictBytes) {
+        s += text;
+
+        return;
+    }
+    std::size_t cut = kCompactDictBytes;
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0) == 0x80) {
+        --cut;
+    }
+    s.append(text, 0, cut);
+    s += "\xE2\x80\xA6";
+}
 
 template <typename T>
 void
@@ -53,7 +84,8 @@ void
 appendComponent(std::string& s,
                 const GeoAttribute& a,
                 std::size_t offset,
-                int component)
+                int component,
+                bool compact = false)
 {
     switch (a.storage()) {
     case eGeoStorageInt32:
@@ -70,6 +102,13 @@ appendComponent(std::string& s,
         break;
     case eGeoStorageString:
         s += a.getString(offset, component);
+        break;
+    case eGeoStorageDict:
+        if (compact) {
+            appendCompactDict(s, *a.getDict(offset, component));
+        } else {
+            s += dictText(*a.getDict(offset, component));
+        }
         break;
     }
 }
@@ -152,6 +191,17 @@ arrayText(const GeoAttribute& a,
         appendFlat(s, v, tupleSize, maxTuples);
         break;
     }
+    case eGeoStorageDict: {
+        std::vector<GeoDictConstPtr> v;
+        a.getDictArray(offset, v);
+        std::vector<std::string> texts;
+        texts.reserve(v.size());
+        for (const GeoDictConstPtr& d : v) {
+            texts.push_back(dictText(*d));
+        }
+        appendFlat(s, texts, tupleSize, maxTuples);
+        break;
+    }
     }
 
     return s;
@@ -171,6 +221,7 @@ numericComponent(const GeoAttribute& a,
         return double(a.get<float>(offset, component));
     case eGeoStorageFloat64:
         return a.get<double>(offset, component);
+    case eGeoStorageDict:
     case eGeoStorageString:
         break;
     }
@@ -238,6 +289,10 @@ kindName(GeoPrimitiveTypeEnum type)
         return "packedGeometry";
     case eGeoPrimitivePackedUSD:
         return "packedUSD";
+    case eGeoPrimitiveBezierCurve:
+        return "bezierCurve";
+    case eGeoPrimitiveVDB:
+        return "vdb";
     }
 
     return "";
@@ -395,7 +450,7 @@ GeoDetailSpreadsheetSource::GeoDetailSpreadsheetSource(GeoDetailConstPtr detail)
                 continue;
             }
             for (int k = 0; k < a.tupleSize(); ++k) {
-                add(componentName(a, k), false, Column { Column::eAttribute, i, k });
+                add(componentName(a, k), a.storage() == eGeoStorageDict, Column { Column::eAttribute, i, k });
             }
         }
     }
@@ -530,7 +585,7 @@ GeoDetailSpreadsheetSource::offsetCells(GeoAttribClassEnum cls,
                 if (a->isArray()) {
                     cell = arrayText(*a, std::size_t(o), kCompactArrayElements);
                 } else {
-                    appendComponent(cell, *a, std::size_t(o), col.component);
+                    appendComponent(cell, *a, std::size_t(o), col.component, true);
                 }
                 break;
             case Column::eVertexPoint:
@@ -588,6 +643,9 @@ GeoDetailSpreadsheetSource::sortKey(GeoAttribClassEnum cls,
         }
         if (a.storage() == eGeoStorageString) {
             return std::string(a.getString(std::size_t(o), col.component));
+        }
+        if (a.storage() == eGeoStorageDict) {
+            return dictText(*a.getDict(std::size_t(o), col.component));
         }
 
         return numericComponent(a, std::size_t(o), col.component);

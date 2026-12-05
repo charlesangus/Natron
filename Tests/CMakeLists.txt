@@ -21,6 +21,10 @@
 set(NATRON_TEST_OFX_PLUGIN_DIR ${CMAKE_BINARY_DIR}/Tests/TestPlugins)
 
 set(Tests_HEADERS Ai/AiModelTestEffect.h BaseTest.h CacheMemoryPressureGuard.h CacheStress.h CacheStressTestEffect.h ContextTestEffects.h ContinuationTestEffects.h CountingTestEffect.h CurveHostTestEffect.h DataKindTestEffect.h DeepRenderTestEffect.h FlatExrReader.h Flow/FlowTestPlate.h GeoRenderTestEffect.h IdentityHopTestEffect.h InputChangedFetchTestEffect.h MultiplanarTestEffect.h Native/EdgePushReference.h Native/KeyerMatteReference.h Native/NativeBlurRange.h Native/NativeGolden.h Native/NativeGpuParity.h Native/NativeTimeNodesTest.h NativeMetadataTestEffect.h NativeParity.h PerProcessUserDirs.h RenderBothWays.h SceneTestEffect.h TestWatchdog.h SplineWarpHostTestEffect.h Native/SplineWarpTestCurves.h TestOfxPluginPath.h TestRetiredOfxIds.h TwoPlaneTestEffect.h ViewerInstanceTestAccess.h)
+list(APPEND Tests_HEADERS DeepColorOpTestEffect.h)
+list(APPEND Tests_HEADERS DeepMatteOpTestEffect.h)
+list(APPEND Tests_HEADERS DeepColorNodesTestSupport.h)
+list(APPEND Tests_HEADERS DeepTestSamples.h)
 set(Tests_SOURCES
     google-test/src/gtest-all.cc
     google-mock/src/gmock-all.cc
@@ -49,17 +53,27 @@ set(Tests_SOURCES
     DataKindGroup_Test.cpp
     GroupDirectRender_Test.cpp
     DataKindProjectLoad_Test.cpp
+    DeepBlur_Test.cpp
     DeepChannelNodes_Test.cpp
+    DeepChannelMerge_Test.cpp
+    DeepColorNodes_Test.cpp
     DeepExpressionEvaluator_Test.cpp
     DeepFlatten_Test.cpp
+    DeepHueMatrixLookup_Test.cpp
+    DeepHoldoutOutputs_Test.cpp
     DeepImage_Test.cpp
     DeepImageCache_Test.cpp
+    DeepInfo_Test.cpp
     DeepLayers_Test.cpp
+    DeepMattesAndNoise_Test.cpp
     DeepNodes_Test.cpp
     DeepPipeline_Test.cpp
     DeepPixelOps_Test.cpp
     DeepReadWrite_Test.cpp
     DeepRenderPipeline_Test.cpp
+    DeepSample_Test.cpp
+    DeepTransform_Test.cpp
+    DeepWorldSampleTools_Test.cpp
     DefaultChannelSet_Test.cpp
     ExpressionFrameVarying_Test.cpp
     FileSystemModel_Test.cpp
@@ -67,37 +81,76 @@ set(Tests_SOURCES
     FrameRenderContext_Test.cpp
     FrameStoreHandoff_Test.cpp
     GeneratorLayer_Test.cpp
+    GeoAttribCreate_Test.cpp
+    GeoAttribPromote_Test.cpp
+    GeoAttribOps_Test.cpp
+    GeoAttribTransfer_Test.cpp
     GeoAttribute_Test.cpp
+    GeoBVH_Test.cpp
+    GeoBend_Test.cpp
+    GeoBezier_Test.cpp
     GeoBench_Test.cpp
+    GeoClean_Test.cpp
+    GeoBoolean_Test.cpp
+    GeoConvert_Test.cpp
     GeoCopyToPoints_Test.cpp
     GeoDetail_Test.cpp
     GeoDetailCache_Test.cpp
+    GeoHalfEdge_Test.cpp
+    GeoDict_Test.cpp
+    GeoDictOps_Test.cpp
+    GeoDeformCapture_Test.cpp
     GeoDelete_Test.cpp
     GeoDisplace_Test.cpp
+    GeoDivide_Test.cpp
     GeoFileFormat_Test.cpp
     GeoFileCache_Test.cpp
     GeoFile_Test.cpp
     GeoEdit_Test.cpp
+    GeoFuse_Test.cpp
     GeoGroup_Test.cpp
     GeoGroupOps_Test.cpp
     GeoImportOBJ_Test.cpp
     GeoIndexMap_Test.cpp
     GeoKernelRunner_Test.cpp
     GeoKernelTopology_Test.cpp
+    GeoMeasure_Test.cpp
     GeoMerge_Test.cpp
+    GeoMeshArrangement_Test.cpp
     GeoNormals_Test.cpp
     GeoOpUtils_Test.cpp
     GeoPacked_Test.cpp
+    GeoPolyBevel_Test.cpp
+    GeoPolyReduce_Test.cpp
+    GeoRemesh_Test.cpp
+    GeoPolyExtrude_Test.cpp
     GeoPrimitive_Test.cpp
     GeoPython_Test.cpp
+    GeoRay_Test.cpp
     GeoRender_Test.cpp
+    GeoResample_Test.cpp
     GeoScatter_Test.cpp
+    GeoSmooth_Test.cpp
     GeoSpreadsheet_Test.cpp
     GeoSubdivide_Test.cpp
+    GeoTrail_Test.cpp
+    GeoTrailGraph_Test.cpp
+    GeoSweep_Test.cpp
     GeoTransform_Test.cpp
+    GeoTriangulate_Test.cpp
     GeoUVProject_Test.cpp
+    GeoVDB_Test.cpp
+    GeoVDBConvert_Test.cpp
+    VDBConvert_Test.cpp
+    VDBFrom_Test.cpp
+    VDBRead_Test.cpp
+    VDBRename_Test.cpp
+    VDBSdfOps_Test.cpp
+    VDBWrite_Test.cpp
+    GeoVDBDisplayMesh_Test.cpp
     GeoWrangleParams_Test.cpp
     GeoWrangle_Test.cpp
+    VolumeWrangle_Test.cpp
     GLScheduler_Test.cpp
     KnobChangeGLContext_Test.cpp
     GlobalModeKind_Test.cpp
@@ -127,6 +180,9 @@ set(Tests_SOURCES
     KnobShuffleMap_Test.cpp
     KnobContentHash_Test.cpp
     KnobDriver_Test.cpp
+    KnobExpressionCache_Test.cpp
+    KnobExpressionCall_Test.cpp
+    KnobExpressionSiblings_Test.cpp
     KnobLinkGroup_Test.cpp
     KnobNoOpWrite_Test.cpp
     KnobSetValueAtTime_Test.cpp
@@ -267,6 +323,7 @@ set(Tests_SOURCES
     Shuffle_Test.cpp
     ShufflePluginList_Test.cpp
     ShuffleRender_Test.cpp
+    TimeRouteKinds_Test.cpp
     TimeVaryingLayers_Test.cpp
     TrackerLayer_Test.cpp
     Tracker_Test.cpp
@@ -278,6 +335,7 @@ set(Tests_SOURCES
     WriteAllLayers_Test.cpp
     ImageConvert_Test.cpp
     ImageMetadata_Test.cpp
+    NativeKnobRepeat_Test.cpp
     NativeMetadata_Test.cpp
     NativeMetadataPolicy_Test.cpp
     PerFrameMetadata_Test.cpp
@@ -407,6 +465,7 @@ set(GuiTests_SOURCES
     ComboBox_Test.cpp
     CurveTangentJoin_Test.cpp
     CurveWeightedTangent_Test.cpp
+    DeepMenuIcons_Test.cpp
     DisplayLegendColour_Test.cpp
     EdgeGeometry_Test.cpp
     EdgeNearbyGrab_Test.cpp

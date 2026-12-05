@@ -44,6 +44,16 @@
 NATRON_NAMESPACE_ENTER
 
 /**
+ * @brief Whether name is one of a deep image's depth channels, Z or ZBack, including the
+ * "Zback" spelling files written by other tools use.
+ **/
+inline bool
+isDeepDepthChannelName(const std::string& name)
+{
+    return (name == "Z") || (name == "ZBack") || (name == "Zback");
+}
+
+/**
  * @brief Per-pixel sample counts and their prefix-sum offsets into a DeepImage's channel
  * buffers, mirroring OpenEXR's deep scanline layout. Building one is two-pass: set every
  * pixel's sample count (in any order, any thread), then call recomputeOffsets() once to turn

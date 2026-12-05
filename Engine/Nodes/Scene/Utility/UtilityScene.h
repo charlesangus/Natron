@@ -28,12 +28,14 @@
 
 #include "Engine/Nodes/Scene/UsdIncludes.h"
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -50,6 +52,8 @@
 #include <pxr/usd/sdf/path.h>
 
 #include "Global/Macros.h"
+
+#include "Engine/Nodes/Scene/Utility/UtilityCryptomatte.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -117,6 +121,12 @@ public:
         bool hasDisplayOpacity = false;
         // Empty when no material is bound.
         PXR_NS::SdfPath materialId;
+        // The model root the prim belongs to, its asset at the CryptoAsset level.
+        PXR_NS::SdfPath assetPath;
+        // utilityCryptomatteHash() of path, materialId and assetPath, 0 for an empty one.
+        std::uint32_t cryptoObject = 0;
+        std::uint32_t cryptoMaterial = 0;
+        std::uint32_t cryptoAsset = 0;
         // The bound material's texture coordinates, bound like the colours; hasSt is false when the
         // mesh has none of that name.
         PXR_NS::VtVec2fArray st;
@@ -127,6 +137,11 @@ public:
         PXR_NS::VtVec2fArray unwrapSt;
         ColorBinding unwrapStBinding = eColorBindingConstant;
         bool hasUnwrapSt = false;
+        // The values of the primvar a primvars:<name> AOV shows, bound like the colours; hasAovPrimvar is false,
+        // and the AOV zero, when the prim has none of that name or no such AOV is bound.
+        PXR_NS::VtVec3fArray aovPrimvar;
+        ColorBinding aovPrimvarBinding = eColorBindingConstant;
+        bool hasAovPrimvar = false;
         // The light- and shadow-link categories the prim belongs to, and those of its instancer.
         PXR_NS::TfTokenVector categories;
         // Each counts the changes to that part, so a render can tell a refit from a rebuild.
@@ -135,6 +150,7 @@ public:
         std::uint64_t colorVersion = 0;
         std::uint64_t stVersion = 0;
         std::uint64_t normalsVersion = 0;
+        std::uint64_t aovPrimvarVersion = 0;
         // Null for a geometry that does not deform within the shutter; points are at the frame.
         std::shared_ptr<const PointMotion> pointMotion;
         // In a snapshot at the shutter, for a deforming geometry, its points at each of the snapshot's
@@ -218,6 +234,8 @@ public:
                       const std::vector<PXR_NS::TfTokenVector>& categories = std::vector<PXR_NS::TfTokenVector>());
     void setMaterialId(GeometryId id,
                        const PXR_NS::SdfPath& materialId);
+    void setAssetPath(GeometryId id,
+                      const PXR_NS::SdfPath& assetPath);
     void setSt(GeometryId id,
                bool hasSt,
                ColorBinding binding,
@@ -226,6 +244,10 @@ public:
                      bool hasSt,
                      ColorBinding binding,
                      const PXR_NS::VtVec2fArray& st);
+    void setAovPrimvar(GeometryId id,
+                       bool hasPrimvar,
+                       ColorBinding binding,
+                       const PXR_NS::VtVec3fArray& values);
     void setMaterial(const PXR_NS::SdfPath& path,
                      const std::shared_ptr<const UtilityMaterialDesc>& material);
     void removeMaterial(const PXR_NS::SdfPath& path);
@@ -257,6 +279,8 @@ public:
      * that could not be read, and IES profiles that could not be parsed.
      **/
     std::vector<std::string> warnings() const;
+    // The names of the included geometries at each Cryptomatte level: their paths, materials and assets.
+    std::array<std::set<std::string>, kUtilityCryptomatteLevels> cryptomatteNames() const;
 
     // Null for none. The transform motion has a transform per instance setInstances() gave.
     void setPointMotion(GeometryId id,

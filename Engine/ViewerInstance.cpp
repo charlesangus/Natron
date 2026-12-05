@@ -69,6 +69,7 @@ CLANG_DIAG_ON(deprecated)
 #ifdef NATRON_HAVE_GPU
 #include "Engine/Gpu/GpuRuntime.h"
 #endif
+#include "Engine/Geo/GeoVDBDisplayMesh.h"
 #include "Engine/Image.h"
 #include "Engine/KnobChannelSelect.h"
 #include "Engine/KnobLayerSelect.h"
@@ -1228,6 +1229,17 @@ ViewerInstance::initializeKnobs()
     createViewerKnob<KnobString>(this, page, tr("Highlight Group"), kViewerParamHighlightGroup,
                                  tr("The point group, else the primitive group, of the geometry viewed to highlight in the 3D view. "
                                     "Empty highlights nothing."));
+    KnobDoublePtr sdfAdaptivity = createViewerKnob<KnobDouble>(this, page, tr("SDF Adaptivity"), kViewerParamSdfAdaptivity,
+                                                               tr("How far the isosurface an SDF is shown as in the 3D view merges "
+                                                                  "polygons where the surface is flat, from 0, every voxel's polygons, "
+                                                                  "to 1, the fewest. Grids of more than ten million active voxels are "
+                                                                  "shown at least at 0.3. Only the view shows SDFs as surfaces: a render "
+                                                                  "shows the volume, so use VDBConvert to polygons to render the surface."));
+    sdfAdaptivity->setDefaultValue(kGeoVDBDisplayAdaptivity);
+    sdfAdaptivity->setMinimum(0.);
+    sdfAdaptivity->setMaximum(1.);
+    sdfAdaptivity->setDisplayMinimum(0.);
+    sdfAdaptivity->setDisplayMaximum(1.);
 
     if (NodePtr node = getNode()) {
         node->declareLayerKnob(layer, 0, LayerKnobSpec::eRoleInputBound);
@@ -4795,10 +4807,9 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                                                            inArgs.params->rod,
                                                            this,
                                                            inArgs.params->time);
-                DeepImagePtr deepImage;
                 std::list<ImagePtr> flattened;
                 EffectInstance::takeLastPullFresh();
-                retCode = inArgs.activeInputToRender->renderDeepRoIFlattened(deepArgs, requestedComponents, &flattened, &deepImage);
+                retCode = inArgs.activeInputToRender->renderDeepRoIFlattened(deepArgs, requestedComponents, &flattened);
                 inputFresh = EffectInstance::takeLastPullFresh();
                 if ((retCode == EffectInstance::eRenderRoIRetCodeOk) && !flattened.empty()) {
                     // Two layers only for the matte overlay, which requested the alpha layer first.
@@ -4814,7 +4825,6 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
                 }
                 if (colorImage) {
                     inArgs.params->colorImage = colorImage;
-                    inArgs.params->deepImage = deepImage;
                 } else {
                     alphaImage.reset();
                 }
@@ -5241,7 +5251,6 @@ ViewerInstance::completeViewerRender(PendingViewerRender& pending)
 
                 if (it->cachedData) {
                     it->cachedData->setInternalImage(colorImage);
-                    it->cachedData->setInternalDeepImage(inArgs.params->deepImage);
                 }
             }
         } // !useTextureCache
@@ -6705,10 +6714,8 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
     const UpdateViewerParams::CachedTile& firstTile = params->tiles.front();
     ImagePtr originalImage;
     originalImage = params->colorImage;
-    DeepImagePtr deepImage = params->deepImage;
     if (firstTile.cachedData && !originalImage) {
         originalImage = firstTile.cachedData->getInternalImage();
-        deepImage = firstTile.cachedData->getInternalDeepImage();
     }
     if (!originalImage) {
         originalImage = deviceDownload;
@@ -6731,9 +6738,6 @@ ViewerInstance::ViewerInstancePrivate::showFrame(const UpdateViewerParamsPtr& pa
         viewer->setDisplayedEdgeMode(params->textureIndex, params->edgeMode);
     }
     viewer->endTransferBufferFromRAMToGPU(params->textureIndex, texture, originalImage, params->time, params->rod, params->pixelAspectRatio, depth, params->mipmapLevel, params->gain, params->gamma, params->offset, params->recenterViewport, params->viewportCenter, params->isPartialRect);
-    if (!params->isPartialRect && (originalImage || deviceFrame)) {
-        viewer->setLastRenderedDeepImage(params->textureIndex, params->mipmapLevel, deepImage);
-    }
 
     if (!isDrawing) {
         viewer->updateColorPicker(params->textureIndex);

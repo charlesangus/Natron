@@ -48,6 +48,7 @@ class NodeGraphRectItem
     bool _hasInsetBorder;
     QColor _insetBorderColor;
     double _insetBorderWidth;
+    bool _plainFill;
 
 public:
 
@@ -82,6 +83,9 @@ public:
 
         return _hasInsetBorder && (_insetBorderWidth > 0.);
     }
+
+    // Fills rect() aliased, without the outline, as the low level of detail draws a node's halo.
+    void setPlainFill(bool plainFill);
 
     virtual void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) OVERRIDE FINAL;
 };

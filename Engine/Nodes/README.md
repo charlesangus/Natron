@@ -629,7 +629,9 @@ plug-in. Neither checks the doc, icon or kernel fragments.
   them only through `UsdIncludes.h`.
 - `eDataKindPolymorphic` -- on an input, "I accept any kind"; on an output,
   "I have no fixed kind of my own." For pass-through utility nodes (`Dot`, the
-  other `NoOps`, group boundaries, `TypedPassthrough`), and for a source whose
+  other `NoOps`, group boundaries, `TypedPassthrough`), for time nodes that only
+  route their input to another time (`FrameHold`, `TimeOffset`, see "Polymorphic
+  time nodes" below), and for a source whose
   kind follows one of its knobs (the native Read, see "Knob-driven source
   kinds" below), not for nodes that otherwise produce or transform data. Only
   nodes that override the kind
@@ -658,7 +660,9 @@ plug-in. Neither checks the doc, icon or kernel fragments.
   node can declare an input or output as `eDataKindGeometry` and have that
   participate in connection typing, but there is no detail type, no geometry
   cache and no `renderGeometry()` path yet. Geometry pipes take the Native 3D node
-  colour preference (`native3DNodesColor`).
+  colour preference (`native3DNodesColor`), except pipes leaving a node in the
+  VDB grouping, which take their own preference (`edgeVDBColor`) whatever kind
+  they carry.
 
 A node declares kinds via `NodeSpec::inputs[i].kind` and
 `NodeSpec::outputKind` (or, off `NativeEffectBase`, by
@@ -692,6 +696,23 @@ others, or those branches are typed, rendered and connection-checked as the
 kind the switch outputs. The default is true, matching the engine default
 below, which follows every polymorphic-declared input at once -- so a node
 without a policy needs nothing here.
+
+**Polymorphic time nodes.** `FrameHold` and `TimeOffset` are Route ops
+(`Engine/Nodes/Time/TimeRouteNode.h`) with a polymorphic Source and output.
+They render nothing: each render path asks `isIdentity()`, which answers from
+`route()`, and follows the answer to the Source at another time, so images,
+deep images and geometry (VDB volumes travel as geometry) all go through the
+same controls. `ImagePipelineSpec` allows a polymorphic output for a Route op
+only. A Source whose frame range is bounded (GeoFileCache's manual range, a
+Read's sequence) drives Reverse Input and Clip To Input Range; an unbounded one
+leaves them without effect, for every kind. A scene is refused, because the
+scene path stacks layers without evaluating them at a time, so routing one to
+another time would hand it on unchanged. The refusal goes through
+`EffectInstance::inputRefusesDataKind()`: a polymorphic input naming a kind it
+refuses is treated like a declared kind that does not match. The connection is
+refused at connection time, including through pass-throughs upstream. An edge
+that comes to carry the kind puts the node in error with the effect's own
+explanation. Evaluating the node as a scene fails.
 
 **Knob-driven source kinds.** A source node whose kind depends on what it
 reads declares `outputKind = eDataKindPolymorphic` and overrides
@@ -900,6 +921,42 @@ Edge cases:
 - Several group inputs of different kinds resolve independently.
 - The explicit-conversion rule above still holds: a group does not convert kinds,
   it only reports the kind of what is inside it.
+
+## Panel layout
+
+A node's properties panel reads top to bottom in the order a user sets it up.
+Small nodes (about eight controls or fewer, one concern) stay flat; everything
+else follows these rules.
+
+- **Order.** The selection comes first: `Group` and its `Group Type`, or the
+  source/target selections of a two-input node. The primary operation follows
+  (the mode or method choice, then the amounts it uses). Secondary sections come
+  next, then advanced and rarely used controls, and output controls last: output
+  attribute and group names, and the `Output <X>` toggles that create them.
+- **Collapsible groups** (`KnobGroup`, the twirl-down) hold each secondary
+  section. Name a group by what it controls ("Spine", "Grid Snapping",
+  "Output Groups"), never "Options" or "Misc". Its script name is the camelCase
+  label and must not clash with a knob of the node, so a group is never named
+  `group`. Children go in with `group->addKnob()`, and the group itself goes on
+  the page.
+- **Open state.** `setDefaultValue(true)` opens a group. Only the section holding
+  the main operation, and a section most uses of the node touch, start open.
+  Advanced, rarely used and output sections start closed.
+- **Separators** (`KnobSeparator`, not persistent) split runs of related
+  controls inside one section or on the flat top of the page, for example between
+  the selection and the operation. A labelled separator can title a short run
+  that does not merit a group. Never put a separator directly before or after a
+  group.
+- **Toggles.** A `Use <X>` or `Output <X>` toggle sits immediately before the
+  field it enables, and the field is disabled while the toggle is off.
+- **Mode-dependent sections.** When a choice switches between sets of controls,
+  put each set in its own group and hide the groups that do not apply rather than
+  hiding the controls one by one.
+- **Pages.** One page, labelled "Controls". Add a second page only for a large,
+  independent section that is used on its own (a full transform, per-element
+  local controls), never to shorten a panel that groups already organise.
+- **Names and defaults** never change when a panel is reorganised: moving a knob
+  into a group keeps its script name and default.
 
 ## Testing
 

@@ -34,6 +34,7 @@
 
 #include "Engine/Nodes/Scene/CyclesAovs.h"
 #include "Engine/Nodes/Scene/MoonRayAovs.h"
+#include "Engine/Nodes/Scene/RenderDelegates.h"
 
 NATRON_NAMESPACE_ENTER
 
@@ -52,7 +53,30 @@ withoutNamespace(const std::string& aovName)
 bool
 isDepthName(const std::string& name)
 {
-    return (name == "depth") || (name == "cameraDepth") || (name == "Z");
+    return (name == "depth") || (name == "cameraDepth") || (name == "Z") || (name == "Zlinear") || (name == "Zdistance");
+}
+
+bool
+isCryptomatteName(const std::string& name)
+{
+    static const char* const levels[] = { "CryptoObject", "CryptoMaterial", "CryptoAsset" };
+
+    for (const char* level : levels) {
+        const std::string prefix(level);
+        if ((name.size() == prefix.size() + 2) && (name.compare(0, prefix.size(), prefix) == 0) && std::isdigit((unsigned char)name[name.size() - 2]) && std::isdigit((unsigned char)name[name.size() - 1])) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+bool
+isLightGroupName(const std::string& name)
+{
+    static const std::string prefix("lightgroup:");
+
+    return (name.size() > prefix.size()) && (name.compare(0, prefix.size(), prefix) == 0);
 }
 
 bool
@@ -91,7 +115,8 @@ layerName(const std::string& aovName,
         return authoredLayer;
     }
     // A colon cannot appear in a layer name, and "cycles:lightgroup:key" keeps one after the namespace.
-    std::string name = withoutNamespace(aovName);
+    // A bare "lightgroup:key" has no namespace to strip: its layer keeps the lightgroup_ prefix too.
+    std::string name = isLightGroupName(aovName) ? aovName : withoutNamespace(aovName);
     std::replace(name.begin(), name.end(), ':', '_');
 
     return name;
@@ -167,6 +192,22 @@ layoutFromName(const std::string& rendererId,
     if (CyclesAovs::isCycles(rendererId) && CyclesAovs::passLayout(aovName, layout)) {
         return true;
     }
+    // The Utility renderer's own uv and st give two floats, where a primvar of those names may give three.
+    if ((rendererId == kRenderDelegateUtilityId) && ((aovName == "uv") || (aovName == "st"))) {
+        *layout = Layout { eKindUv, 2 };
+
+        return true;
+    }
+    if (isLightGroupName(aovName)) {
+        *layout = Layout { eKindColor, 3 };
+
+        return true;
+    }
+    if (isCryptomatteName(aovName)) {
+        *layout = Layout { eKindColor, 4 };
+
+        return true;
+    }
     if (aovName.compare(0, 4, "lpe:") == 0) {
         *layout = Layout { eKindColor, 3 };
 
@@ -181,7 +222,20 @@ layoutFromName(const std::string& rendererId,
         { "elementId", { eKindScalar, 1 } },
         { "mist", { eKindScalar, 1 } },
         { "normal", { eKindVector, 3 } },
+        { "Zlinear", { eKindScalar, 1 } },
+        { "Zdistance", { eKindScalar, 1 } },
         { "Neye", { eKindVector, 3 } },
+        { "Ng", { eKindVector, 3 } },
+        { "motionFwd", { eKindVector, 2 } },
+        { "motionBwd", { eKindVector, 2 } },
+        { "albedo", { eKindColor, 3 } },
+        { "coverage", { eKindScalar, 1 } },
+        { "diffuse", { eKindColor, 3 } },
+        { "specular", { eKindColor, 3 } },
+        { "reflection", { eKindColor, 3 } },
+        { "refraction", { eKindColor, 3 } },
+        { "emission", { eKindColor, 3 } },
+        { "shadow", { eKindColor, 3 } },
         { "N", { eKindVector, 3 } },
         { "P", { eKindVector, 3 } },
         { "Peye", { eKindVector, 3 } },
@@ -242,7 +296,14 @@ layout(const std::string& rendererId,
        std::string* warning)
 {
     Layout out;
-    const bool known = (!dataType.empty() && layoutFromDataType(dataType, &out)) || layoutFromName(rendererId, aovName, &out);
+    const bool typed = !dataType.empty() && layoutFromDataType(dataType, &out);
+    const bool known = typed || layoutFromName(rendererId, aovName, &out);
+    Layout named;
+
+    // A float3 or float4 gives only the channel count; its colour kind is a guess the AOV's name can correct.
+    if (typed && (out.kind == eKindColor) && (dataType.compare(0, 5, "color") != 0) && layoutFromName(rendererId, aovName, &named) && (named.channels == out.channels)) {
+        out.kind = named.kind;
+    }
 
     if (formatChannels <= 0) {
         return out;

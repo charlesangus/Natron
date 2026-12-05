@@ -236,10 +236,10 @@ public:
                 const unsigned int x = static_cast<unsigned int>(tile.rect.x + column);
                 const unsigned int y = static_cast<unsigned int>(tile.rect.y + row);
 
-                if (tile.color) {
-                    _color->addSample(x, y, hit ? tile.color + index * 4 : nullptr, 4, weight, true);
+                if (tile.color()) {
+                    _color->addSample(x, y, hit ? tile.color() + index * 4 : nullptr, 4, weight, true);
                 }
-                _primId->addSample(x, y, hit ? tile.primId + index : nullptr, weight);
+                _primId->addSample(x, y, hit ? tile.primId() + index : nullptr, weight);
             }
         }
     }

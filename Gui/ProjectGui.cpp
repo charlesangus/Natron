@@ -301,6 +301,13 @@ ProjectGui::clearColorPickers()
     }
 
     _colorPickersEnabled.clear();
+
+    // The list is emptied first: a knob whose GUI is gone has nothing to remove it on the signal.
+    std::vector<KnobDoublePtr> positionPickers;
+    positionPickers.swap(_positionPickersEnabled);
+    for (std::size_t i = 0; i < positionPickers.size(); ++i) {
+        positionPickers[i]->setPositionPickingEnabled(false);
+    }
 }
 
 void
@@ -308,6 +315,37 @@ ProjectGui::registerNewColorPicker(KnobColorPtr knob)
 {
     clearColorPickers();
     _colorPickersEnabled.push_back(knob);
+}
+
+void
+ProjectGui::registerNewPositionPicker(KnobDoublePtr knob)
+{
+    clearColorPickers();
+    _positionPickersEnabled.push_back(knob);
+}
+
+void
+ProjectGui::removePositionPicker(KnobDoublePtr knob)
+{
+    std::vector<KnobDoublePtr>::iterator found = std::find(_positionPickersEnabled.begin(), _positionPickersEnabled.end(), knob);
+
+    if (found != _positionPickersEnabled.end()) {
+        _positionPickersEnabled.erase(found);
+    }
+}
+
+void
+ProjectGui::setPickersPosition(double x,
+                               double y)
+{
+    // A copy: setting a knob runs its holder's knobChanged, which may turn pickers off.
+    const std::vector<KnobDoublePtr> pickers = _positionPickersEnabled;
+
+    for (std::size_t i = 0; i < pickers.size(); ++i) {
+        if (pickers[i]->getDimension() >= 2) {
+            pickers[i]->setValues(x, y, ViewSpec::all(), eValueChangedReasonNatronGuiEdited);
+        }
+    }
 }
 
 void

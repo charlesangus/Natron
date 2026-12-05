@@ -116,7 +116,7 @@ namespace {
         std::mutex mutex;
         std::condition_variable idle;
         std::map<Key, Entry> entries;
-        std::map<SlotKey, Slot> slots;
+        std::map<SlotKey, Slot> fetchSlots;
         U64 clock = 0;
         std::map<const AppInstance*, int> teardowns;
         // Owners whose fetch a teardown refused or aborted, told once the app's last teardown ends.
@@ -224,7 +224,7 @@ namespace {
         std::vector<EffectInstanceWPtr> told;
         std::unique_lock<std::mutex> lock(c.mutex);
 
-        for (std::map<SlotKey, Slot>::iterator it = c.slots.begin(); it != c.slots.end(); ++it) {
+        for (std::map<SlotKey, Slot>::iterator it = c.fetchSlots.begin(); it != c.fetchSlots.end(); ++it) {
             Slot& slot = it->second;
             if (slot.queued && abort(slot.queued->key.owner, slot.queued->inputRaw, slot.queued->app)) {
                 if (tell) {
@@ -253,7 +253,7 @@ namespace {
         }
         if (wait) {
             c.idle.wait(lock, [&c, &abort]() {
-                for (std::map<SlotKey, Slot>::const_iterator it = c.slots.begin(); it != c.slots.end(); ++it) {
+                for (std::map<SlotKey, Slot>::const_iterator it = c.fetchSlots.begin(); it != c.fetchSlots.end(); ++it) {
                     const JobPtr& running = it->second.running;
                     if (running && abort(running->key.owner, running->inputRaw, running->app)) {
                         return false;
@@ -446,8 +446,8 @@ namespace {
         JobPtr next;
         {
             std::lock_guard<std::mutex> lock(c.mutex);
-            std::map<SlotKey, Slot>::iterator slot = c.slots.find(SlotKey(job->key.owner, job->key.inputNb));
-            if ((slot != c.slots.end()) && (slot->second.running == job)) {
+            std::map<SlotKey, Slot>::iterator slot = c.fetchSlots.find(SlotKey(job->key.owner, job->key.inputNb));
+            if ((slot != c.fetchSlots.end()) && (slot->second.running == job)) {
                 next = slot->second.queued;
                 slot->second.queued.reset();
                 slot->second.running = next;
@@ -457,7 +457,7 @@ namespace {
                         found->second.state = eEntryStateRunning;
                     }
                 } else {
-                    c.slots.erase(slot);
+                    c.fetchSlots.erase(slot);
                 }
             }
             evict(c);
@@ -627,7 +627,7 @@ fetch(const EffectInstancePtr& owner,
         entry.input = job->inputRaw;
         entry.abortInfo = job->abortInfo;
         entry.lastUse = ++c.clock;
-        Slot& slot = c.slots[SlotKey(key.owner, inputNb)];
+        Slot& slot = c.fetchSlots[SlotKey(key.owner, inputNb)];
         if (slot.running) {
             if (slot.queued) {
                 eraseEntryOf(c, *slot.queued);
@@ -700,7 +700,7 @@ hasFetches(const EffectInstance* effect)
     Cache& c = cache();
     std::lock_guard<std::mutex> lock(c.mutex);
 
-    for (std::map<SlotKey, Slot>::const_iterator it = c.slots.begin(); it != c.slots.end(); ++it) {
+    for (std::map<SlotKey, Slot>::const_iterator it = c.fetchSlots.begin(); it != c.fetchSlots.end(); ++it) {
         const JobPtr& running = it->second.running;
         if (running && ((running->key.owner == effect) || (running->inputRaw == effect))) {
             return true;
@@ -716,7 +716,7 @@ hasAppFetches(const AppInstance* app)
     Cache& c = cache();
     std::lock_guard<std::mutex> lock(c.mutex);
 
-    for (std::map<SlotKey, Slot>::const_iterator it = c.slots.begin(); it != c.slots.end(); ++it) {
+    for (std::map<SlotKey, Slot>::const_iterator it = c.fetchSlots.begin(); it != c.fetchSlots.end(); ++it) {
         const JobPtr& running = it->second.running;
         if (running && (running->app == app)) {
             return true;
@@ -764,7 +764,7 @@ waitForFetches(int timeoutMs)
     Cache& c = cache();
     std::unique_lock<std::mutex> lock(c.mutex);
 
-    return c.idle.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&c]() { return c.slots.empty(); });
+    return c.idle.wait_for(lock, std::chrono::milliseconds(timeoutMs), [&c]() { return c.fetchSlots.empty(); });
 }
 
 void

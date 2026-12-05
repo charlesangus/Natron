@@ -1587,6 +1587,9 @@ EffectInstance::renderInputOrTakeFromStore(const EffectInstancePtr& input,
         ownInputContext.reset(new InputContextArgs(consumer, input));
         inputContext = ownInputContext.get();
     }
+    if (input && RenderContinuationProbeGuardScope::refuses(input->getNode().get(), args->time, args->view, inputContext->contextKey())) {
+        return eRenderRoIRetCodeFailed;
+    }
     std::list<ImagePtr> stored;
     const bool fromStore = lookupFrameStore(input, args->time, args->view, args->mipmapLevel, args->components, args->roi, &stored, inputContext);
     if (fromStore) {
@@ -1667,6 +1670,8 @@ thread_local const Node* tHandledContinuationNode = 0;
 thread_local double tHandledContinuationTime = 0.;
 thread_local ViewIdx tHandledContinuationView;
 thread_local U64 tHandledContinuationContextKey = 0;
+
+thread_local EffectInstance::RenderContinuationProbeGuardScope* tProbeGuard = 0;
 
 class RenderContinuationDepthScope {
 public:
@@ -1802,6 +1807,42 @@ EffectInstance::RenderContinuationHoldScope::~RenderContinuationHoldScope()
     }
 }
 
+EffectInstance::RenderContinuationProbeGuardScope::RenderContinuationProbeGuardScope(std::vector<RenderContinuationGuardedOutput> outputs)
+    : _outputs(std::move(outputs))
+    , _refused(0)
+    , _previous(tProbeGuard)
+{
+    tProbeGuard = this;
+}
+
+EffectInstance::RenderContinuationProbeGuardScope::~RenderContinuationProbeGuardScope()
+{
+    tProbeGuard = _previous;
+}
+
+bool
+EffectInstance::RenderContinuationProbeGuardScope::refuses(const Node* node,
+                                                           double time,
+                                                           ViewIdx view,
+                                                           U64 contextKey)
+{
+    RenderContinuationProbeGuardScope* guard = tProbeGuard;
+    if (!guard || !node) {
+        return false;
+    }
+    for (const RenderContinuationGuardedOutput& output : guard->_outputs) {
+        if ((output.node == node) && (output.time == time) && (output.view == view) && (output.contextKey == contextKey)) {
+            if (!guard->_refused) {
+                guard->_refused = node;
+            }
+
+            return true;
+        }
+    }
+
+    return false;
+}
+
 bool
 EffectInstance::RenderContinuationHandledScope::isHandled(const Node* node,
                                                           double time,
@@ -1918,6 +1959,13 @@ void
 EffectInstance::failRenderContinuationTooDeep()
 {
     const std::string message = tr("%1 asks for a render continuation deeper than %2 levels.").arg(QString::fromUtf8(getScriptName_mt_safe().c_str())).arg(kMaxRenderContinuationDepth).toStdString();
+    setPersistentMessage(eMessageTypeError, message);
+}
+
+void
+EffectInstance::failRenderContinuationUndeclaredRead(const std::string& inputName)
+{
+    const std::string message = tr("%1 reads %2 in its render continuation probe without declaring that input read.").arg(QString::fromUtf8(getScriptName_mt_safe().c_str())).arg(QString::fromUtf8(inputName.c_str())).toStdString();
     setPersistentMessage(eMessageTypeError, message);
 }
 
@@ -2380,6 +2428,9 @@ EffectInstance::getImage(int inputNb,
     // would depend on whether the input's output is cached.
     const RectI inputPixelRoI = roi.toPixelEnclosing(renderScaleOneUpstreamIfRenderScaleSupportDisabled ? 0 : mipmapLevel,
                                                      inputEffect->getRenderMetadata(time, view)->getPixelAspectRatio(-1));
+    if (RenderContinuationProbeGuardScope::refuses(inputEffect->getNode().get(), time, view, inputContext.contextKey())) {
+        return ImagePtr();
+    }
     const bool fromStore = lookupFrameStore(inputEffect, time, view, renderMappedMipmapLevel, requestedComps, inputPixelRoI, &storedImages, &inputContext);
     if (fromStore) {
         // The pre-render of this render already counted the store images it handed over.

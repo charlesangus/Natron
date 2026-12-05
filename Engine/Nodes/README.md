@@ -1529,13 +1529,18 @@ next -- node, context, time, view, canonical region and layers -- and
 `continuation->continuation`, run once they are rendered.
 
 A node that overrides `offersRenderContinuation()` to return `true` stays on the CPU unless it
-also overrides `supportsRenderContinuationOnGpu()`. GPU placement then starts a region at it that
-holds none of the tasks it depends on and merges with no other region, so its inputs are rendered
-before the region runs. The scheduler probes it on the CPU (an input rendered on the device is
-downloaded for the probe), renders the extension, runs the continuation callback, and only then
-records the region. `renderGpu()` reads each requested output from
-`GpuRenderArgs::continuationInputs`, in request order, with the request's context and time;
-`getGpuInputRoI()` and `getGpuInputLayer()` are asked about them with `kGpuContinuationInputNb`.
+also overrides `supportsRenderContinuationOnGpu()`. GPU placement then keeps the tasks its probe
+reads out of its region, so they are rendered before the region runs; by default the probe reads
+every input, and `renderContinuationReadsInput(inputNb)` returning `false` lets the tasks feeding
+that input share the region. A region holds at most one such node. The scheduler probes it on the
+CPU (an input rendered on the device is downloaded for the probe), renders the extension, runs the
+continuation callback, and only then records the region. A probe pulling an input it declares
+unread fails the frame with a message on the node. `renderGpu()` reads each requested output from
+`GpuRenderArgs::continuationInputs`, in request order, with the request's context and time, and the
+probe's `continuation->state` from `GpuRenderArgs::continuationState` (`PassGpuIO::continuationState`
+for a pass list); `getGpuInputRoI()` and `getGpuInputLayer()` are asked about the requested outputs
+with `kGpuContinuationInputNb`. An input the GPU path does not read either should also be refused
+by `NativeEffectBase::readsGpuInput()`, so the region does not upload it.
 
 - **Task-graph scheduler.** The requests go through an incremental request
   pass of their own, are built into an extension graph that shares the frame's

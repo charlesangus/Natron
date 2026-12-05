@@ -77,7 +77,34 @@ public:
         continuations() = 0;
         claimsGpu() = false;
         supportsGpuContinuation() = false;
+        controlDeclaredUnread() = false;
         setContinuationCapture(CaptureFactory());
+        setProbeState(std::shared_ptr<const void>());
+    }
+
+    // Whether the probe declares its Control input unread, although it reads it; off by default.
+    static void setProbeDeclaresControlUnread(bool unread)
+    {
+        controlDeclaredUnread() = unread;
+    }
+
+    static bool probeDeclaresControlUnread()
+    {
+        return controlDeclaredUnread().load();
+    }
+
+    // The host state the probe hands its GPU path; null by default.
+    static void setProbeState(const std::shared_ptr<const void>& state)
+    {
+        std::lock_guard<std::mutex> lock(captureMutex());
+        probeState() = state;
+    }
+
+    static std::shared_ptr<const void> getProbeState()
+    {
+        std::lock_guard<std::mutex> lock(captureMutex());
+
+        return probeState();
     }
 
     // Off by default, so that the registered test plugin keeps to the capability invariant of the built-in nodes.
@@ -152,6 +179,20 @@ private:
         static CaptureFactory f;
 
         return f;
+    }
+
+    static std::shared_ptr<const void>& probeState()
+    {
+        static std::shared_ptr<const void> state;
+
+        return state;
+    }
+
+    static std::atomic<bool>& controlDeclaredUnread()
+    {
+        static std::atomic<bool> b(false);
+
+        return b;
     }
 
     static std::atomic<bool>& claimsGpu()
@@ -447,6 +488,11 @@ public:
         return ContinuationTestRegistry::probeSupportsGpuContinuation();
     }
 
+    virtual bool renderContinuationReadsInput(int inputNb) const OVERRIDE FINAL WARN_UNUSED_RETURN
+    {
+        return (inputNb != kControlInput) || !ContinuationTestRegistry::probeDeclaresControlUnread();
+    }
+
     virtual bool getRenderContinuation(const RenderContinuationArgs& args,
                                        RenderContinuation* continuation) OVERRIDE FINAL
     {
@@ -469,6 +515,7 @@ public:
             continuation->requests.push_back(wholeOutputRequest(control, args.context, args.time, args.view));
         }
         const std::shared_ptr<void> capture = ContinuationTestRegistry::makeContinuationCapture();
+        continuation->state = ContinuationTestRegistry::getProbeState();
         continuation->continuation = [capture]() {
             (void)capture;
             ContinuationTestRegistry::noteContinuation();

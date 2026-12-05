@@ -463,6 +463,8 @@ struct PassGpuIO {
     GpuImageView mask;
     int maskComponent = -1;
     EdgeMode maskEdgeMode = EdgeMode::Black;
+    // GpuRenderArgs::continuationState, for an effect whose GPU path renders after its render continuation.
+    std::shared_ptr<const void> continuationState;
 
     explicit PassGpuIO(gpu::GpuRecordContext& ctx)
         : context(ctx)

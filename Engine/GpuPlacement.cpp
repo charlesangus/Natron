@@ -60,6 +60,23 @@ NATRON_NAMESPACE_ANONYMOUS_ENTER
 
 std::atomic<GpuPlacementAvailableFunc> gAvailableFunc(nullptr);
 
+// An edge that is not an input read, or a task without an effect, counts as read, as placement cannot tell otherwise.
+bool
+continuationReadsDependencyByEffect(const FrameGraph::Task& task,
+                                    int depIndex)
+{
+    if ((depIndex < 0) || (depIndex >= (int)task.dependencyInputNbs.size())) {
+        return true;
+    }
+    const int inputNb = task.dependencyInputNbs[depIndex];
+    const EffectInstancePtr effect = task.key.node ? task.key.node->getEffectInstance() : EffectInstancePtr();
+    if ((inputNb < 0) || !effect) {
+        return true;
+    }
+
+    return effect->renderContinuationReadsInput(inputNb);
+}
+
 /**
  * @brief The tasks in an order where each comes after its dependencies; lower dfsPostOrder, then lower index, first
  * among the ready ones. Empty when the dependencies have a cycle.
@@ -424,6 +441,21 @@ placeGraph(FrameGraph& graph,
             continuation[t] = effect && effect->offersRenderContinuation();
         }
     }
+    // The dependencies the probe of each continuation task reads, which its region must never hold.
+    std::vector<std::vector<int>> readDeps(n);
+    for (int t = 0; t < n; ++t) {
+        if (!continuation[t]) {
+            continue;
+        }
+        const FrameGraph::Task& task = graph.tasks[t];
+        for (int i = 0; i < (int)task.dependencies.size(); ++i) {
+            const int d = task.dependencies[i];
+            const bool reads = inputs.continuationReadsDependency ? inputs.continuationReadsDependency(task, i) : continuationReadsDependencyByEffect(task, i);
+            if (reads && (std::find(readDeps[t].begin(), readDeps[t].end(), d) == readDeps[t].end())) {
+                readDeps[t].push_back(d);
+            }
+        }
+    }
     if (inputs.readsRaw) {
         const std::vector<bool> candidateBeforeRuns = candidate;
         dropIncompleteRawRuns(graph, inputs.readsRaw, identity, cached, &candidate);
@@ -447,6 +479,43 @@ placeGraph(FrameGraph& graph,
     std::vector<int> label(n, -1);
     std::vector<std::vector<int>> regionMembers;
     std::vector<bool> holdsContinuation;
+    // The tasks a region may never absorb: what the probe of the continuation it holds reads.
+    std::vector<std::vector<int>> regionForbidden;
+
+    const auto holdsAny = [&](const std::vector<int>& tasks, const std::vector<int>& regions) {
+        for (int f : tasks) {
+            if ((label[f] >= 0) && (std::find(regions.begin(), regions.end(), label[f]) != regions.end())) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+
+    // Whether the merge would put a task a continuation's probe reads in that continuation's region, which renders only
+    // after the probe.
+    const auto absorbsRead = [&](int task, const std::vector<int>& regions) {
+        if (holdsAny(readDeps[task], regions)) {
+            return true;
+        }
+        for (int r : regions) {
+            if (holdsAny(regionForbidden[r], regions)) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+
+    // One region probes at most one continuation, before any of its members renders.
+    const auto mayMerge = [&](int task, const std::vector<int>& regions) {
+        int continuations = continuation[task] ? 1 : 0;
+        for (int r : regions) {
+            continuations += holdsContinuation[r] ? 1 : 0;
+        }
+
+        return (continuations <= 1) && !absorbsRead(task, regions);
+    };
 
     const auto tryAssign = [&](int task, const std::vector<int>& absorbed, int into) -> bool {
         std::vector<int> trial = label;
@@ -463,9 +532,14 @@ placeGraph(FrameGraph& graph,
             if (r != into) {
                 regionMembers[into].insert(regionMembers[into].end(), regionMembers[r].begin(), regionMembers[r].end());
                 regionMembers[r].clear();
+                holdsContinuation[into] = holdsContinuation[into] || holdsContinuation[r];
+                regionForbidden[into].insert(regionForbidden[into].end(), regionForbidden[r].begin(), regionForbidden[r].end());
+                regionForbidden[r].clear();
             }
         }
         regionMembers[into].push_back(task);
+        holdsContinuation[into] = holdsContinuation[into] || continuation[task];
+        regionForbidden[into].insert(regionForbidden[into].end(), readDeps[task].begin(), readDeps[task].end());
         label.swap(trial);
 
         return true;
@@ -496,26 +570,33 @@ placeGraph(FrameGraph& graph,
             continue;
         }
 
-        if (!depRegions.empty() && !continuation[t]) {
-            bool mergesContinuation = false;
-            for (int r : depRegions) {
-                mergesContinuation = mergesContinuation || holdsContinuation[r];
-            }
-            if (!mergesContinuation || (depRegions.size() == 1)) {
+        if (!depRegions.empty()) {
+            bool readsMember = false;
+            if (mayMerge(t, depRegions)) {
                 if (tryAssign(t, depRegions, depRegions.front())) {
                     continue;
                 }
                 task.placementReason = FrameGraph::PlacementReason::WouldFormCycle;
+            } else {
+                readsMember = absorbsRead(t, depRegions);
             }
             std::stable_sort(depRegions.begin(), depRegions.end(), [&](int a, int b) {
                 return regionMembers[a].size() > regionMembers[b].size();
             });
             bool joined = false;
             for (int r : depRegions) {
-                if (tryAssign(t, std::vector<int>(1, r), r)) {
+                const std::vector<int> single(1, r);
+                if (!mayMerge(t, single)) {
+                    readsMember = readsMember || absorbsRead(t, single);
+                    continue;
+                }
+                if (tryAssign(t, single, r)) {
                     joined = true;
                     break;
                 }
+            }
+            if (readsMember) {
+                task.placementReason = FrameGraph::PlacementReason::ContinuationReadsRegionMember;
             }
             if (joined) {
                 continue;
@@ -523,6 +604,7 @@ placeGraph(FrameGraph& graph,
         }
         regionMembers.push_back(std::vector<int>());
         holdsContinuation.push_back(continuation[t]);
+        regionForbidden.push_back(readDeps[t]);
         const int fresh = (int)regionMembers.size() - 1;
         label[t] = fresh;
         regionMembers[fresh].push_back(t);

@@ -2623,6 +2623,8 @@ public:
         // Run once, on the thread about to render the effect, after every request is rendered and before the render
         // action; may be null. A status other than eStatusOK fails the render.
         std::function<StatusEnum()> continuation;
+        // Host state the probe hands its GPU path, which reads it from GpuRenderArgs::continuationState; may be null.
+        std::shared_ptr<const void> state;
     };
 
     /**
@@ -2664,13 +2666,26 @@ public:
 
     /**
      * @brief Whether the effect's GPU path renders after its render continuation: GPU placement then puts it in a region
-     * holding none of the tasks it depends on, the scheduler probes it on the CPU before the region runs, and renderGpu() reads
-     * the outputs the probe requested from GpuRenderArgs::continuationInputs. The probe still reads its inputs on the
-     * CPU, so an input rendered on the GPU is downloaded for it.
+     * holding none of the tasks its probe reads (renderContinuationReadsInput()), the scheduler probes it on the CPU
+     * before the region runs, and renderGpu() reads the outputs the probe requested from
+     * GpuRenderArgs::continuationInputs and the probe's RenderContinuation::state from
+     * GpuRenderArgs::continuationState. The probe still reads its inputs on the CPU, so an input rendered on the GPU is
+     * downloaded for it.
      **/
     virtual bool supportsRenderContinuationOnGpu() const WARN_UNUSED_RETURN
     {
         return false;
+    }
+
+    /**
+     * @brief Whether the probe of getRenderContinuation() reads input inputNb. GPU placement keeps the task feeding an
+     * input the probe reads out of the effect's region, and may fuse the others into it; a probe that pulls an input
+     * it declares unread fails its frame when that input renders in its region. An input the GPU path does not need
+     * either should also be unread by NativeEffectBase::readsGpuInput(), so that the region does not upload it.
+     **/
+    virtual bool renderContinuationReadsInput(int /*inputNb*/) const WARN_UNUSED_RETURN
+    {
+        return true;
     }
 
     /**
@@ -2710,6 +2725,43 @@ public:
         ViewIdx _previousView;
         U64 _previousContextKey;
         int _previousDepth;
+    };
+
+    struct RenderContinuationGuardedOutput {
+        const Node* node = 0;
+        double time = 0.;
+        ViewIdx view;
+        U64 contextKey = 0;
+    };
+
+    /**
+     * @brief Refuses, for its lifetime, every pull on the calling thread of one of outputs, which a region renders only
+     * after the probe running under the scope: the pull fails without rendering, and refusedNode() names the first
+     * node refused. Threads the probe starts are not covered.
+     **/
+    class RenderContinuationProbeGuardScope {
+    public:
+        explicit RenderContinuationProbeGuardScope(std::vector<RenderContinuationGuardedOutput> outputs);
+        ~RenderContinuationProbeGuardScope();
+
+        RenderContinuationProbeGuardScope(const RenderContinuationProbeGuardScope&) = delete;
+        RenderContinuationProbeGuardScope& operator=(const RenderContinuationProbeGuardScope&) = delete;
+
+        const Node* refusedNode() const WARN_UNUSED_RETURN
+        {
+            return _refused;
+        }
+
+        // Whether a guard on the calling thread refuses the output, which it then records as refused.
+        static bool refuses(const Node* node,
+                            double time,
+                            ViewIdx view,
+                            U64 contextKey);
+
+    private:
+        std::vector<RenderContinuationGuardedOutput> _outputs;
+        const Node* _refused;
+        RenderContinuationProbeGuardScope* _previous;
     };
 
     /**
@@ -2754,6 +2806,11 @@ public:
      * effect.
      **/
     void failRenderContinuationTooDeep();
+
+    /**
+     * @brief Sets the error a probe that pulled inputName, an input it declares unread, leaves on this effect.
+     **/
+    void failRenderContinuationUndeclaredRead(const std::string& inputName);
 
     /**
      * @brief Override to initialize the overlay interact. It is called only on the

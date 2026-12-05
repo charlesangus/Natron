@@ -223,6 +223,7 @@ struct RenderScheduler::Continuation {
     // One per request, in their order, for a GPU region to read the outputs from.
     std::vector<RenderScheduler::ContinuationInput> inputs;
     std::function<StatusEnum()> callback;
+    std::shared_ptr<const void> state;
 
     // Guarded by the scheduler's mutex; null once the extension finished, or when nothing was left to render.
     FramePtr extension;
@@ -2067,7 +2068,24 @@ RenderScheduler::probeRenderContinuation(const FramePtr& frame,
     AppTLS::FrameContextScope scope(frame->context.get(), budget, runnablePriorityOf(frame->priority), true);
     EffectInstance::RenderContinuation probed;
     bool hasContinuation = false;
+    const Node* refused = 0;
     {
+        std::vector<EffectInstance::RenderContinuationGuardedOutput> guarded;
+        if (taskIndex >= frame->regionTasksBegin) {
+            for (int member : frame->graph.regions[taskIndex - frame->regionTasksBegin].members) {
+                if (member == probedIndex) {
+                    continue;
+                }
+                const FrameGraph::Task& memberTask = frame->graph.tasks[member];
+                EffectInstance::RenderContinuationGuardedOutput output;
+                output.node = memberTask.key.node.get();
+                output.time = memberTask.key.time;
+                output.view = memberTask.key.view;
+                output.contextKey = memberTask.key.contextKey;
+                guarded.push_back(output);
+            }
+        }
+        EffectInstance::RenderContinuationProbeGuardScope guard(std::move(guarded));
         const ParallelRenderArgsPtr taskArgs = frame->context->getArgs(NodeCtxKey(probedTask.key.node, probedTask.key.contextKey));
         ContextFrameArgsScope contextArgs(effect, probedTask.key.contextKey ? taskArgs : ParallelRenderArgsPtr());
         EffectInstance::RenderContinuationHandledScope handled(probedTask.key.node.get(), probedTask.key.time, probedTask.key.view, probedTask.key.contextKey, frame->depth);
@@ -2085,6 +2103,13 @@ RenderScheduler::probeRenderContinuation(const FramePtr& frame,
 
             return ProbeOutcome::Failed;
         }
+        refused = guard.refusedNode();
+    }
+    if (refused) {
+        effect->failRenderContinuationUndeclaredRead(refused->getScriptName_mt_safe());
+        failTaskWithReason(effect, "read an input its render continuation probe declares unread");
+
+        return ProbeOutcome::Failed;
     }
     if (!hasContinuation) {
         return ProbeOutcome::Render;
@@ -2092,6 +2117,7 @@ RenderScheduler::probeRenderContinuation(const FramePtr& frame,
     std::unique_ptr<Continuation> made(new Continuation);
     made->context = frame->context;
     made->callback = std::move(probed.continuation);
+    made->state = std::move(probed.state);
     if (probed.requests.empty()) {
         *continuation = std::move(made);
 
@@ -2427,8 +2453,8 @@ RenderScheduler::executeRegion(const FramePtr& frame,
     }
     bool deviceLost = false;
 
-    // Placement keeps the member's dependencies out of the region, so the probe finds them in the store as a CPU
-    // task's would.
+    // Placement keeps the tasks the member's probe reads out of the region, so the probe finds them in the store as a
+    // CPU task's would.
     int continuationMember = -1;
     if (body) {
         const std::vector<int>& members = frame->graph.regions[region].members;
@@ -2504,6 +2530,7 @@ RenderScheduler::executeRegion(const FramePtr& frame,
         report.continuationMember = continuationMember;
         if (continuation) {
             report.continuationInputs = continuation->inputs;
+            report.continuationState = continuation->state;
         }
         enterTimed.reset();
         try {

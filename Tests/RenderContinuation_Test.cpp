@@ -30,6 +30,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -768,6 +769,201 @@ TEST_F(RenderContinuation, ContinuationNodeWithAGpuContinuationIsAGpuCandidate)
             EXPECT_NE(placed.regionId, run.graph.tasks[dependency].regionId) << "dependency " << dependency;
         }
     }
+}
+
+namespace {
+
+// What a stand-in region body saw, shared with it since the scheduler may hold it past a failed assertion.
+struct RegionBodySeen {
+    std::mutex mutex;
+    int runs = 0;
+    int continuationMember = -1;
+    std::shared_ptr<const void> continuationState;
+};
+
+// Renders the members of a region on the CPU in order, standing in for the device.
+EffectInstance::RenderRoIRetCode
+renderRegionMembersOnCpu(const FrameRenderContextPtr& context,
+                         const FrameGraph& graph,
+                         int regionIndex,
+                         std::map<ImageLayerDesc, ImagePtr>* rootPlanes)
+{
+    const FrameGraph::Region& region = graph.regions[regionIndex];
+    FrameStore& store = context->getStore();
+
+    for (std::size_t i = 0; i < region.members.size(); ++i) {
+        const FrameGraph::Task& task = graph.tasks[region.members[i]];
+        EffectInstancePtr effect = task.key.node->getEffectInstance();
+        const FrameGraph::Task& caller = task.consumerTasks.empty() ? task : graph.tasks[task.consumerTasks.front()];
+        EffectInstancePtr callerEffect = caller.key.node->getEffectInstance();
+        EffectInstance::RenderRoIArgs args(task.key.time,
+                                           RenderScale::fromMipmapLevel(task.key.mipmapLevel),
+                                           task.key.mipmapLevel,
+                                           task.key.view,
+                                           false /*byPassCache*/,
+                                           task.roi,
+                                           RectD(),
+                                           task.components,
+                                           task.bitdepth,
+                                           false /*calledFromGetImage*/,
+                                           callerEffect.get(),
+                                           eStorageModeRAM,
+                                           caller.key.time);
+        std::map<ImageLayerDesc, ImagePtr> planes;
+        const EffectInstance::RenderRoIRetCode code = effect->renderRoI(args, &planes);
+        if (code != EffectInstance::eRenderRoIRetCodeOk) {
+            return code;
+        }
+        for (int dependency : task.dependencies) {
+            if (graph.tasks[dependency].regionId == regionIndex) {
+                store.release(graph.tasks[dependency].key);
+            }
+        }
+        if (task.consumerTasks.empty()) {
+            *rootPlanes = planes;
+        } else {
+            store.put(task.key, planes, task.renderedRoI, task.consumers);
+        }
+    }
+
+    return EffectInstance::eRenderRoIRetCodeOk;
+}
+
+// Restores the scheduler's region body on scope exit.
+class RegionBodyGuard {
+public:
+    explicit RegionBodyGuard(RenderScheduler* scheduler)
+        : _scheduler(scheduler)
+        , _saved(scheduler->getRegionBody())
+    {
+    }
+
+    ~RegionBodyGuard()
+    {
+        _scheduler->setRegionBody(_saved);
+    }
+
+    RegionBodyGuard(const RegionBodyGuard&) = delete;
+    RegionBodyGuard& operator=(const RegionBodyGuard&) = delete;
+
+private:
+    RenderScheduler* _scheduler;
+    RenderScheduler::RegionBody _saved;
+};
+
+void
+installSeeingRegionBody(RenderScheduler* scheduler,
+                        const std::shared_ptr<RegionBodySeen>& seen)
+{
+    scheduler->setRegionBody([seen](const FrameRenderContextPtr& context,
+                                    const FrameGraph& graph,
+                                    int region,
+                                    const RenderScheduler::CpuFallbackLease& /*leaseCpu*/,
+                                    std::map<ImageLayerDesc, ImagePtr>* rootPlanes,
+                                    RenderScheduler::RegionReport* report) {
+        {
+            std::lock_guard<std::mutex> lock(seen->mutex);
+            ++seen->runs;
+            seen->continuationMember = report->continuationMember;
+            seen->continuationState = report->continuationState;
+        }
+
+        return renderRegionMembersOnCpu(context, graph, region, rootPlanes);
+    });
+}
+
+} // namespace
+
+// The host state the probe returns reaches the region that renders the probed node.
+TEST_F(RenderContinuation, ProbeStateReachesTheRegion)
+{
+    ContinuationTestRegistry::setProbeClaimsGpu(true);
+    ContinuationTestRegistry::setProbeSupportsGpuContinuation(true);
+    const std::shared_ptr<const int> state = std::make_shared<const int>(42);
+    ContinuationTestRegistry::setProbeState(state);
+    NodePtr source, control, probe;
+    ASSERT_NO_FATAL_FAILURE(buildProbe(kSubsetMask, 0, &source, &control, &probe));
+
+    RegionBodyGuard bodyGuard(_scheduler);
+    std::shared_ptr<RegionBodySeen> seen = std::make_shared<RegionBodySeen>();
+    installSeeingRegionBody(_scheduler, seen);
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(probe, true, &run, &error)) << error;
+    PlacementInputs inputs;
+    const Node* probeNode = probe.get();
+    inputs.canRenderOnGpu = [probeNode](const FrameGraph::Task& task, GpuRefusal*) {
+        return task.key.node.get() == probeNode;
+    };
+    placeGraph(run.graph, inputs);
+    ASSERT_EQ(1u, run.graph.regions.size());
+
+    run.future = _scheduler->submit(run.context, std::move(run.graph), RenderScheduler::Priority::Interactive);
+    ASSERT_TRUE(waitOrAbort(&run));
+    ASSERT_EQ(EffectInstance::eRenderRoIRetCodeOk, run.future->wait());
+    const std::map<ImageLayerDesc, ImagePtr> planes = run.future->getRootPlanes();
+    ASSERT_FALSE(planes.empty());
+    const std::vector<float> values = readFrame(planes.begin()->second);
+    ASSERT_FALSE(values.empty());
+    EXPECT_EQ(kSubsetSum, values.front());
+    {
+        std::lock_guard<std::mutex> lock(seen->mutex);
+        EXPECT_EQ(1, seen->runs);
+        EXPECT_EQ(0, seen->continuationMember);
+        EXPECT_EQ(state.get(), seen->continuationState.get());
+    }
+    EXPECT_EQ(1, ContinuationTestRegistry::continuationCount());
+    expectPoolDrained();
+}
+
+// Declared unread, Control joins the probe's region; the probe still reading it fails the frame with a message, and
+// neither Control nor the region renders.
+TEST_F(RenderContinuation, ProbeReadingAnUndeclaredRegionMemberFailsTheFrame)
+{
+    ContinuationTestRegistry::setProbeClaimsGpu(true);
+    ContinuationTestRegistry::setProbeSupportsGpuContinuation(true);
+    ContinuationTestRegistry::setProbeDeclaresControlUnread(true);
+    NodePtr source, control, probe;
+    ASSERT_NO_FATAL_FAILURE(buildProbe(kSubsetMask, 0, &source, &control, &probe));
+
+    RegionBodyGuard bodyGuard(_scheduler);
+    std::shared_ptr<RegionBodySeen> seen = std::make_shared<RegionBodySeen>();
+    installSeeingRegionBody(_scheduler, seen);
+
+    FrameRun run;
+    std::string error;
+    ASSERT_TRUE(prepareFrame(probe, true, &run, &error)) << error;
+    PlacementInputs inputs;
+    const Node* probeNode = probe.get();
+    const Node* controlNode = control.get();
+    inputs.canRenderOnGpu = [probeNode, controlNode](const FrameGraph::Task& task, GpuRefusal*) {
+        return (task.key.node.get() == probeNode) || (task.key.node.get() == controlNode);
+    };
+    placeGraph(run.graph, inputs);
+    int probeRegion = -2;
+    int controlRegion = -3;
+    for (const FrameGraph::Task& task : run.graph.tasks) {
+        if (task.key.node == probe) {
+            probeRegion = task.regionId;
+        } else if (task.key.node == control) {
+            controlRegion = task.regionId;
+        }
+    }
+    ASSERT_GE(probeRegion, 0);
+    ASSERT_EQ(probeRegion, controlRegion);
+
+    run.future = _scheduler->submit(run.context, std::move(run.graph), RenderScheduler::Priority::Interactive);
+    ASSERT_TRUE(waitOrAbort(&run));
+    EXPECT_EQ(EffectInstance::eRenderRoIRetCodeFailed, run.future->wait());
+    EXPECT_TRUE(waitForPersistentMessage(probe));
+    EXPECT_EQ(0, CountingTestRegistry::renders(control));
+    {
+        std::lock_guard<std::mutex> lock(seen->mutex);
+        EXPECT_EQ(0, seen->runs);
+    }
+    EXPECT_EQ(0, ContinuationTestRegistry::continuationCount());
+    expectPoolDrained();
 }
 
 TEST_F(RenderContinuation, IncrementalRequestPassReportsOnlyTheUncoveredPartOfAnOverlap)

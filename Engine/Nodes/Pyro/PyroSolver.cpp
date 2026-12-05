@@ -30,8 +30,10 @@
 #include <cmath>
 #include <exception>
 #include <iterator>
+#include <span>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 
 #include <QtCore/QCoreApplication>
@@ -49,7 +51,9 @@
 #include "Engine/KnobTypes.h"
 #include "Engine/Node.h"
 #include "Engine/NodeMetadata.h"
+#include "Engine/Nodes/Geometry/GeoInterpolate.h"
 #include "Engine/Nodes/Geometry/GeoNodeKnobUtils.h"
+#include "Engine/Nodes/Image/CurveSnapshot.h"
 #include "Engine/Nodes/Loop/LoopBegin.h"
 #include "Engine/Project.h"
 
@@ -108,6 +112,82 @@ setKnobEnabled(const std::weak_ptr<KnobT>& knob,
     }
 }
 
+template <typename KNOB, typename T>
+T
+entryValue(const NativeKnobRepeat& repeat,
+           int block,
+           const char* stem,
+           T fallback,
+           double time,
+           ViewSpec view)
+{
+    if (const std::shared_ptr<KNOB> knob = repeat.getKnob<KNOB>(block, stem)) {
+        return knob->getValueAtTime(time, 0, view);
+    }
+
+    return fallback;
+}
+
+ChoiceOption
+option(const char* id,
+       const QString& label,
+       const QString& hint = QString())
+{
+    return ChoiceOption(id, label.toStdString(), hint.toStdString());
+}
+
+RepeatedKnobSpec
+repeatedKnob(RepeatedKnobSpec::Type type,
+             const char* stem,
+             const QString& label,
+             const QString& hint,
+             double defaultValue)
+{
+    RepeatedKnobSpec k;
+    k.type = type;
+    k.stem = stem;
+    k.label = label.toStdString();
+    k.hint = hint.toStdString();
+    k.defaults = { defaultValue };
+    k.animates = (type == RepeatedKnobSpec::Type::Double);
+
+    return k;
+}
+
+RepeatedKnobSpec
+repeatedString(const char* stem,
+               const QString& label,
+               const QString& hint,
+               const std::string& defaultValue)
+{
+    RepeatedKnobSpec k = repeatedKnob(RepeatedKnobSpec::Type::String, stem, label, hint, 0.);
+    k.defaultString = defaultValue;
+
+    return k;
+}
+
+// The defaults of source n: density, then temperature, then the velocity.
+struct SourceDefaults {
+    PyroSourceOperation operation;
+    PyroSourceRank rank;
+    const char* volume;
+};
+
+SourceDefaults
+sourceDefaults(int block)
+{
+    switch (block) {
+    case 1:
+        return { PyroSourceOperation::eMaximum, PyroSourceRank::eScalar, kPyroDensityField };
+    case 2:
+        return { PyroSourceOperation::eMaximum, PyroSourceRank::eScalar, kPyroTemperatureField };
+    case 3:
+        return { PyroSourceOperation::ePull, PyroSourceRank::eVector, kSparseTileVelocityGridName };
+    default:
+        return { PyroSourceOperation::eMaximum, PyroSourceRank::eScalar, kPyroDensityField };
+    }
+}
+
 } // anonymous namespace
 
 struct PyroSolver::Resident {
@@ -117,6 +197,9 @@ struct PyroSolver::Resident {
     // Keeps the GPU runtime the stepper's device buffers belong to from being recreated.
     std::shared_ptr<void> gpuHold;
     GeoDetailConstPtr output;
+    // Minimal GPU's sources, prepared once per source frame: the cycle repeats them.
+    std::map<int, std::shared_ptr<const std::vector<PyroPreparedSource>>> sources;
+    std::map<int, std::vector<std::string>> missing;
 };
 
 struct PyroSolver::GpuChoice {
@@ -200,6 +283,7 @@ private:
 
 PyroSolver::PyroSolver(NodePtr node)
     : NativeEffectBase(node)
+    , _sources(sourceSpec())
     , _simCache(new GeoSimCache((std::size_t)kPyroSolverDefaultCacheMemoryMB << 20))
 {
 }
@@ -246,6 +330,14 @@ PyroSolver::initializeKnobs()
 
     KnobPagePtr bounds = createKnob<KnobPage>(tr("Bounds").toStdString());
     initializeBoundsKnobs(bounds);
+
+    KnobPagePtr sourcing = createKnob<KnobPage>(tr("Sourcing").toStdString());
+    initializeSourcingKnobs(sourcing);
+
+    KnobPagePtr buoyancy = createKnob<KnobPage>(tr("Buoyancy").toStdString());
+    KnobPagePtr wind = createKnob<KnobPage>(tr("Wind").toStdString());
+    KnobPagePtr external = createKnob<KnobPage>(tr("External Forces").toStdString());
+    initializeForceKnobs(buoyancy, wind, external);
 } // PyroSolver::initializeKnobs
 
 void
@@ -447,6 +539,284 @@ PyroSolver::initializeBoundsKnobs(const KnobPagePtr& page)
                                        0.25, 0., 4.);
 } // PyroSolver::initializeBoundsKnobs
 
+RepeatedBlockSpec
+PyroSolver::sourceSpec()
+{
+    typedef RepeatedKnobSpec::Type Type;
+    RepeatedBlockSpec spec;
+    spec.countName = kPyroSolverParamNumberOfSources;
+    spec.countLabel = tr("Number Of Sources").toStdString();
+    spec.countHint = tr("How many entries the Source Volumes list has. Each merges volumes of Volumes For Sourcing into a "
+                        "field, in list order, at every substep.")
+                         .toStdString();
+    spec.countDefault = 2;
+    spec.countMinimum = 0;
+    spec.countMaximum = 64;
+    spec.groupStem = kPyroSolverSourceGroup;
+    spec.groupLabel = tr("Source").toStdString();
+    spec.groupLabelShowsIndex = true;
+
+    RepeatedKnobSpec activation = repeatedKnob(Type::Bool, kPyroSolverSourceActivation, tr("Activation"),
+                                               tr("Turns the entry off without deleting its settings."), 1.);
+    activation.animates = true;
+    spec.knobs.push_back(activation);
+
+    RepeatedKnobSpec operation = repeatedKnob(Type::Choice, kPyroSolverSourceOperation, tr("Operation"),
+                                              tr("How the source value s merges with the field value f."), (double)PyroSourceOperation::eMaximum);
+    operation.choices = {
+        option("copy", tr("Copy"), tr("f = s.")),
+        option("add", tr("Add"), tr("f = f + s.")),
+        option("subtract", tr("Subtract"), tr("f = f - s.")),
+        option("multiply", tr("Multiply"), tr("f = f * s.")),
+        option("divide", tr("Divide"), tr("f = f / s, where s is not 0.")),
+        option("maximum", tr("Maximum"), tr("f = max(f, s).")),
+        option("minimum", tr("Minimum"), tr("f = min(f, s).")),
+        option("average", tr("Average"), tr("f = (f + s) / 2.")),
+        option("pull", tr("Pull"), tr("f moves toward s at Acceleration Strength where s is larger, at Deceleration Strength where it is smaller.")),
+        option("blend", tr("Blend"), tr("f = (s * v + f * w) / (v + w), v read from Source Weight and w from Target Weight, which then gains v.")),
+        option("none", tr("None"), tr("Leaves the field alone.")),
+    };
+    operation.configure = [](const KnobIPtr& knob, int block) {
+        if (const KnobChoicePtr k = std::dynamic_pointer_cast<KnobChoice>(knob)) {
+            k->setDefaultValue((int)sourceDefaults(block).operation);
+        }
+    };
+    spec.knobs.push_back(operation);
+
+    RepeatedKnobSpec rank = repeatedKnob(Type::Choice, kPyroSolverSourceRank, tr("Source Rank"),
+                                         tr("Whether the entry merges a scalar or a vector. A vector source is one vector volume or "
+                                            "three scalar volumes for x, y and z; its target is a vector field, or vel for the velocity."),
+                                         (double)PyroSourceRank::eScalar);
+    rank.choices = { option("scalar", tr("Scalar")), option("vector", tr("Vector")) };
+    rank.configure = [](const KnobIPtr& knob, int block) {
+        if (const KnobChoicePtr k = std::dynamic_pointer_cast<KnobChoice>(knob)) {
+            k->setDefaultValue((int)sourceDefaults(block).rank);
+        }
+    };
+    spec.knobs.push_back(rank);
+
+    const auto namedDefault = [](const KnobIPtr& knob, int block) {
+        if (const KnobStringPtr k = std::dynamic_pointer_cast<KnobString>(knob)) {
+            k->setDefaultValue(sourceDefaults(block).volume);
+        }
+    };
+    RepeatedKnobSpec volume = repeatedString(kPyroSolverSourceVolume, tr("Source Volume"),
+                                             tr("The name of the VDB primitives of Volumes For Sourcing to merge; primitives of the same "
+                                                "name add up. For the vector rank, three names separated by spaces read x, y and z from "
+                                                "scalar volumes. A name the input lacks is skipped, and named in the node's message."),
+                                             kPyroDensityField);
+    volume.configure = namedDefault;
+    spec.knobs.push_back(volume);
+
+    RepeatedKnobSpec target = repeatedString(kPyroSolverSourceTargetField, tr("Target Field"),
+                                             tr("The simulation field the source merges into; vel is the velocity. A field the "
+                                                "simulation lacks is created, 0 everywhere, and output."),
+                                             kPyroDensityField);
+    target.configure = namedDefault;
+    spec.knobs.push_back(target);
+
+    spec.knobs.push_back(repeatedString(kPyroSolverSourceWeight, tr("Source Weight"),
+                                        tr("Blend only: the scalar volume of Volumes For Sourcing weighting the source."), std::string()));
+    spec.knobs.push_back(repeatedString(kPyroSolverSourceTargetWeight, tr("Target Weight"),
+                                        tr("Blend only: the scalar field weighting the target. It gains the source weight at every "
+                                           "substep, and is created when the simulation lacks it."),
+                                        std::string()));
+
+    RepeatedKnobSpec scale = repeatedKnob(Type::Double, kPyroSolverSourceScale, tr("Source Scale"),
+                                          tr("Multiplies the source before it merges."), 1.);
+    scale.displayMinimum = 0.;
+    scale.displayMaximum = 10.;
+    spec.knobs.push_back(scale);
+
+    spec.knobs.push_back(repeatedKnob(Type::Bool, kPyroSolverSourceUseTimestep, tr("Use Timestep"),
+                                      tr("Also multiplies the source by the substep's length in frames at 24 frames per second, so "
+                                         "that what Add puts in per second does not depend on the substeps or the frame rate."),
+                                      0.));
+
+    const auto strength = [](const char* stem, const QString& label, const QString& hint, double def) {
+        RepeatedKnobSpec k = repeatedKnob(Type::Double, stem, label, hint, def);
+        k.minimum = 0.;
+        k.displayMinimum = 0.;
+        k.displayMaximum = 10.;
+
+        return k;
+    };
+    spec.knobs.push_back(strength(kPyroSolverSourceAccelerationStrength, tr("Acceleration Strength"),
+                                  tr("Pull only: how fast the field moves toward a larger source. At 1 it closes 1 - 1/e of the gap "
+                                     "per 1/24 second."),
+                                  1.));
+    spec.knobs.push_back(strength(kPyroSolverSourceDecelerationStrength, tr("Deceleration Strength"),
+                                  tr("Pull only: how fast the field moves toward a smaller source; 0 never slows it."), 0.));
+    spec.knobs.push_back(strength(kPyroSolverSourceDirectionStrength, tr("Direction Strength"),
+                                  tr("Pull on vectors only: above 0, the vector's length is pulled by the acceleration and "
+                                     "deceleration strengths, and its direction turns toward the source's at this strength."),
+                                  0.));
+
+    spec.knobs.push_back(repeatedKnob(Type::Bool, kPyroSolverSourceUseVectorLength, tr("Use Vector Length"),
+                                      tr("Maximum and Minimum on vectors: keep the longer or shorter vector, rather than comparing "
+                                         "each component."),
+                                      0.));
+    spec.knobs.push_back(repeatedKnob(Type::Bool, kPyroSolverSourceAvoidNegatives, tr("Avoid Negatives"),
+                                      tr("Subtract only: stops at 0 rather than going negative."), 0.));
+
+    return spec;
+} // PyroSolver::sourceSpec
+
+void
+PyroSolver::initializeSourcingKnobs(const KnobPagePtr& page)
+{
+    _limitSourceRange = geoAddBoolKnob(this, page, tr("Limit Source Range").toStdString(), kPyroSolverParamLimitSourceRange,
+                                       tr("Sources only some frames of the input, as Range Type says. Minimal GPU always does, "
+                                          "cycling the range so its sources are prepared only once.")
+                                           .toStdString(),
+                                       false);
+
+    std::vector<ChoiceOption> types;
+    types.push_back(option("staticFrame", tr("Static Frame"), tr("Every frame takes its sources from the input at Frame.")));
+    types.push_back(option("frameRange", tr("Frame Range"),
+                           tr("Frames take their sources from the input at the same frame within Source Frame Range, and "
+                              "none for the rest of each cycle of Cycle Length frames.")));
+    _rangeType = geoAddChoiceKnob(this, page, tr("Range Type").toStdString(), kPyroSolverParamRangeType,
+                                  tr("Which input frames the sources come from.").toStdString(), types,
+                                  (int)PyroSourceRangeType::eFrameRange);
+
+    KnobIntPtr frame = geoAddKnob<KnobInt>(this, page, tr("Frame").toStdString(), kPyroSolverParamFrame,
+                                           tr("The input frame every frame takes its sources from.").toStdString());
+    frame->setDefaultValue(1);
+    _frame = frame;
+
+    KnobIntPtr range = AppManager::createKnob<KnobInt>(this, tr("Source Frame Range").toStdString(), 2);
+    range->setName(kPyroSolverParamSourceFrameRange);
+    range->setHintToolTip(tr("The first and last frames sourced in each cycle.").toStdString());
+    range->setAnimationEnabled(false);
+    range->setDefaultValue(1, 0);
+    range->setDefaultValue(24, 1);
+    page->addKnob(range);
+    _sourceFrameRange = range;
+
+    KnobIntPtr cycle = geoAddKnob<KnobInt>(this, page, tr("Cycle Length").toStdString(), kPyroSolverParamCycleLength,
+                                           tr("The frames after which Source Frame Range repeats, counted from its first frame: "
+                                              "a range of 1 to 6 with a cycle of 120 sources frames 1 to 6, 121 to 126 and so on.")
+                                               .toStdString());
+    cycle->setDefaultValue(24);
+    cycle->setMinimum(1);
+    cycle->setDisplayMinimum(1);
+    cycle->setDisplayMaximum(240);
+    _cycleLength = cycle;
+
+    _sourceInstances = geoAddBoolKnob(this, page, tr("Source Instances").toStdString(), kPyroSolverParamSourceInstances,
+                                      tr("Copies every source volume to each point of Volumes For Sourcing that no VDB primitive "
+                                         "uses, placed by its P and turned by its orient about its pivot when it has them. "
+                                         "Copies overlapping add up. Without such points nothing is sourced.")
+                                          .toStdString(),
+                                      false);
+
+    (void)_sources.create(this, page);
+} // PyroSolver::initializeSourcingKnobs
+
+void
+PyroSolver::initializeForceKnobs(const KnobPagePtr& buoyancy,
+                                 const KnobPagePtr& wind,
+                                 const KnobPagePtr& external)
+{
+    const PyroForceSettings defaults;
+    _buoyancyScale = geoAddDoubleKnob(this, buoyancy, tr("Buoyancy Scale").toStdString(), kPyroSolverParamBuoyancyScale,
+                                      tr("Scales the lift of hot smoke. A temperature field value T stands for Ambient Temp + "
+                                         "T * (Reference Temp - Ambient Temp), and lifts against gravity by Buoyancy Scale * "
+                                         "Gravity Acceleration * T * (Reference Temp - Ambient Temp) / Ambient Temp.")
+                                          .toStdString(),
+                                      defaults.buoyancyScale, 0., 10.);
+    _ambientTemp = geoAddDoubleKnob(this, buoyancy, tr("Ambient Temp").toStdString(), kPyroSolverParamAmbientTemp,
+                                    tr("The temperature of the surrounding air, in kelvin: a temperature field value of 0.").toStdString(),
+                                    defaults.ambientTemperature, 1e-3, 1000.);
+    _referenceTemp = geoAddDoubleKnob(this, buoyancy, tr("Reference Temp").toStdString(), kPyroSolverParamReferenceTemp,
+                                      tr("The temperature, in kelvin, a temperature field value of 1 stands for.").toStdString(),
+                                      defaults.referenceTemperature, 0., 2000.);
+    _gravityAcceleration = geoAddDoubleKnob(this, buoyancy, tr("Gravity Acceleration").toStdString(), kPyroSolverParamGravityAcceleration,
+                                            tr("The strength of gravity, in world units per second squared.").toStdString(),
+                                            defaults.gravityAcceleration, 0., 20.);
+
+    KnobDoublePtr direction = AppManager::createKnob<KnobDouble>(this, tr("Gravity Direction").toStdString(), 3);
+    direction->setName(kPyroSolverParamGravityDirection);
+    direction->setHintToolTip(tr("The direction gravity pulls in; buoyancy lifts the other way. Its length does not matter.").toStdString());
+    for (int d = 0; d < 3; ++d) {
+        direction->setDefaultValue(defaults.gravityDirection[static_cast<std::size_t>(d)], d);
+    }
+    buoyancy->addKnob(direction);
+    _gravityDirection = direction;
+
+    _enableDensityInfluencesGravity = geoAddBoolKnob(this, buoyancy, tr("Enable Density Influences Gravity").toStdString(),
+                                                     kPyroSolverParamEnableDensityInfluencesGravity,
+                                                     tr("Makes dense smoke fall: gravity pulls each voxel by Gravity Scale * "
+                                                        "Gravity Acceleration * Density Ramp of its density remapped from Density Range.")
+                                                         .toStdString(),
+                                                     defaults.densityInfluencesGravity);
+    _gravityScale = geoAddDoubleKnob(this, buoyancy, tr("Gravity Scale").toStdString(), kPyroSolverParamGravityScale,
+                                     tr("Scales the pull of gravity on dense smoke.").toStdString(), defaults.gravityScale, 0., 10.);
+    _densityField = geoAddStringKnob(this, buoyancy, tr("Density Field").toStdString(), kPyroSolverParamDensityField,
+                                     tr("The field whose value gravity weighs, and Scaled Forces scale by.").toStdString(),
+                                     defaults.densityField);
+
+    KnobDoublePtr range = AppManager::createKnob<KnobDouble>(this, tr("Density Range").toStdString(), 2);
+    range->setName(kPyroSolverParamDensityRange);
+    range->setHintToolTip(tr("The densities remapped to 0 and 1 before Density Ramp reads them.").toStdString());
+    range->setDefaultValue(defaults.densityRange[0], 0);
+    range->setDefaultValue(defaults.densityRange[1], 1);
+    buoyancy->addKnob(range);
+    _densityRange = range;
+
+    KnobButtonPtr compute = createKnob<KnobButton>(tr("Compute Range").toStdString());
+    compute->setName(kPyroSolverParamComputeRange);
+    compute->setHashExempt(true);
+    compute->setHintToolTip(tr("Sets Density Range to the smallest and largest density of the last solved frame held in memory.").toStdString());
+    buoyancy->addKnob(compute);
+    _computeRange = compute;
+
+    KnobParametricPtr ramp = createKnob<KnobParametric>(tr("Density Ramp").toStdString(), 1);
+    ramp->setName(kPyroSolverParamDensityRamp);
+    ramp->setHintToolTip(tr("The share of gravity a voxel feels, by its density remapped from Density Range.").toStdString());
+    ramp->setParametricRange(0., 1.);
+    ramp->setDisplayMinimumsAndMaximums(std::vector<double>(1, 0.), std::vector<double>(1, 1.));
+    for (const double key : { 0., 1. }) {
+        StatusEnum stat = ramp->addControlPoint(eValueChangedReasonPluginEdited, 0, key, key, eKeyframeTypeLinear);
+        Q_UNUSED(stat);
+    }
+    ramp->setDefaultCurvesFromCurves();
+    buoyancy->addKnob(ramp);
+    _densityRamp = ramp;
+
+    _terminalVelocity = geoAddDoubleKnob(this, buoyancy, tr("Terminal Velocity").toStdString(), kPyroSolverParamTerminalVelocity,
+                                         tr("The speed along gravity, in world units per second, past which gravity stops pulling "
+                                            "dense smoke; 0 has no limit.")
+                                             .toStdString(),
+                                         defaults.terminalVelocity, 0., 20.);
+
+    _windSpeed = geoAddDoubleKnob(this, wind, tr("Wind Speed").toStdString(), kPyroSolverParamWindSpeed,
+                                  tr("The wind's speed, in world units per second. The velocity is pulled toward the wind, closing "
+                                     "1 - 1/e of the gap per second, and the air outside the simulated tiles moves with it.")
+                                      .toStdString(),
+                                  defaults.windSpeed, 0., 10.);
+    KnobDoublePtr windDirection = AppManager::createKnob<KnobDouble>(this, tr("Wind Direction").toStdString(), 3);
+    windDirection->setName(kPyroSolverParamWindDirection);
+    windDirection->setHintToolTip(tr("The direction the wind blows in. Its length does not matter.").toStdString());
+    for (int d = 0; d < 3; ++d) {
+        windDirection->setDefaultValue(defaults.windDirection[static_cast<std::size_t>(d)], d);
+    }
+    wind->addKnob(windDirection);
+    _windDirection = windDirection;
+
+    _scaledForces = geoAddStringKnob(this, external, tr("Scaled Forces").toStdString(), kPyroSolverParamScaledForces,
+                                     tr("Vector volumes of Volumes For Sourcing, separated by spaces, holding accelerations in world "
+                                        "units per second squared that act in proportion to Density Field.")
+                                         .toStdString(),
+                                     std::string());
+    _absoluteForces = geoAddStringKnob(this, external, tr("Absolute Forces").toStdString(), kPyroSolverParamAbsoluteForces,
+                                       tr("Vector volumes of Volumes For Sourcing, separated by spaces, holding accelerations in "
+                                          "world units per second squared that act wherever they are, whatever the density.")
+                                           .toStdString(),
+                                       std::string());
+} // PyroSolver::initializeForceKnobs
+
 void
 PyroSolver::refreshEnabledKnobs()
 {
@@ -474,11 +844,62 @@ PyroSolver::refreshEnabledKnobs()
     setKnobEnabled(_maxPadding, sparse);
     setKnobEnabled(_expansionRate, sparse);
     setKnobEnabled(_tangentialRate, sparse);
+
+    const KnobBoolPtr limit = _limitSourceRange.lock();
+    const bool limited = minimal || (limit && limit->getValue());
+    const KnobChoicePtr rangeType = _rangeType.lock();
+    const bool staticFrame = rangeType && (rangeType->getValue() == (int)PyroSourceRangeType::eStaticFrame);
+    setKnobEnabled(_limitSourceRange, !minimal);
+    setKnobEnabled(_rangeType, limited);
+    setKnobEnabled(_frame, limited && staticFrame);
+    setKnobEnabled(_sourceFrameRange, limited && !staticFrame);
+    setKnobEnabled(_cycleLength, limited && !staticFrame);
+    for (int block = 1; block <= _sources.getBlockCount(); ++block) {
+        refreshSourceKnobs(block);
+    }
+
+    const KnobBoolPtr densityGravity = _enableDensityInfluencesGravity.lock();
+    const bool weighs = densityGravity && densityGravity->getValue();
+    setKnobEnabled(_gravityScale, weighs);
+    setKnobEnabled(_densityRange, weighs);
+    setKnobEnabled(_computeRange, weighs);
+    setKnobEnabled(_densityRamp, weighs);
+    setKnobEnabled(_terminalVelocity, weighs);
+} // PyroSolver::refreshEnabledKnobs
+
+void
+PyroSolver::refreshSourceKnobs(int block)
+{
+    const KnobChoicePtr operationKnob = _sources.getKnob<KnobChoice>(block, kPyroSolverSourceOperation);
+    const KnobChoicePtr rankKnob = _sources.getKnob<KnobChoice>(block, kPyroSolverSourceRank);
+    const PyroSourceOperation op = operationKnob ? (PyroSourceOperation)operationKnob->getValue() : PyroSourceOperation::eMaximum;
+    const bool vector = rankKnob && (rankKnob->getValue() == (int)PyroSourceRank::eVector);
+    const bool pull = op == PyroSourceOperation::ePull;
+    const bool blend = op == PyroSourceOperation::eBlend;
+    const auto enable = [&](const char* stem, bool enabled) {
+        if (const KnobIPtr k = _sources.getKnob(block, stem)) {
+            k->setAllDimensionsEnabled(enabled);
+        }
+    };
+    enable(kPyroSolverSourceWeight, blend);
+    enable(kPyroSolverSourceTargetWeight, blend);
+    enable(kPyroSolverSourceAccelerationStrength, pull);
+    enable(kPyroSolverSourceDecelerationStrength, pull);
+    enable(kPyroSolverSourceDirectionStrength, pull && vector);
+    enable(kPyroSolverSourceUseVectorLength, vector && ((op == PyroSourceOperation::eMaximum) || (op == PyroSourceOperation::eMinimum)));
+    enable(kPyroSolverSourceAvoidNegatives, op == PyroSourceOperation::eSubtract);
+}
+
+void
+PyroSolver::onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization)
+{
+    _sources.onKnobsAboutToBeLoaded(serialization);
 }
 
 void
 PyroSolver::onKnobsLoaded()
 {
+    _sources.onKnobsLoaded();
     refreshEnabledKnobs();
 }
 
@@ -495,11 +916,29 @@ PyroSolver::knobChanged(KnobI* k,
 
         return true;
     }
-    const KnobChoicePtr type = _simulationType.lock();
-    if (type && (k == type.get())) {
+    if (_sources.onKnobChanged(k)) {
         refreshEnabledKnobs();
 
         return true;
+    }
+    if (const int block = _sources.blockOfKnob(k)) {
+        refreshSourceKnobs(block);
+
+        return false;
+    }
+    const KnobButtonPtr computeRange = _computeRange.lock();
+    if (computeRange && (k == computeRange.get())) {
+        computeDensityRange();
+
+        return true;
+    }
+    const KnobIPtr refreshing[] = { _simulationType.lock(), _limitSourceRange.lock(), _rangeType.lock(), _enableDensityInfluencesGravity.lock() };
+    for (const KnobIPtr& knob : refreshing) {
+        if (knob && (k == knob.get())) {
+            refreshEnabledKnobs();
+
+            return true;
+        }
     }
     const KnobIPtr cache[] = { _cacheSimulation.lock(), _cacheMemory.lock() };
     for (const KnobIPtr& knob : cache) {
@@ -541,6 +980,88 @@ PyroSolver::readSettings() const
 
     return s;
 }
+
+PyroSourceRange
+PyroSolver::readSourceRange(double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    PyroSourceRange r;
+    const KnobChoicePtr type = _simulationType.lock();
+    const bool minimal = type && (type->getValue() == ePyroSimulationMinimalGpu);
+    r.limit = minimal || geoKnobValueAt<bool>(_limitSourceRange, r.limit, time, view);
+    const int rangeType = geoKnobValueAt<int>(_rangeType, (int)r.type, time, view);
+    r.type = (rangeType == (int)PyroSourceRangeType::eStaticFrame) ? PyroSourceRangeType::eStaticFrame : PyroSourceRangeType::eFrameRange;
+    r.frame = geoKnobValueAt<int>(_frame, r.frame, time, view);
+    r.first = geoKnobValueAt<int>(_sourceFrameRange, r.first, time, view, 0);
+    r.last = geoKnobValueAt<int>(_sourceFrameRange, r.last, time, view, 1);
+    r.cycleLength = geoKnobValueAt<int>(_cycleLength, r.cycleLength, time, view);
+
+    return r;
+}
+
+std::vector<PyroSourceEntry>
+PyroSolver::readSourceEntries(double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    std::vector<PyroSourceEntry> entries;
+    for (int block = 1; block <= _sources.getBlockCount(); ++block) {
+        PyroSourceEntry e;
+        e.activation = entryValue<KnobBool, bool>(_sources, block, kPyroSolverSourceActivation, e.activation, time, view);
+        const int op = entryValue<KnobChoice, int>(_sources, block, kPyroSolverSourceOperation, (int)e.operation, time, view);
+        e.operation = (PyroSourceOperation)std::clamp(op, 0, (int)PyroSourceOperation::eNone);
+        const int rank = entryValue<KnobChoice, int>(_sources, block, kPyroSolverSourceRank, (int)e.rank, time, view);
+        e.rank = (rank == (int)PyroSourceRank::eVector) ? PyroSourceRank::eVector : PyroSourceRank::eScalar;
+        e.sourceVolume = entryValue<KnobString, std::string>(_sources, block, kPyroSolverSourceVolume, e.sourceVolume, time, view);
+        e.targetField = entryValue<KnobString, std::string>(_sources, block, kPyroSolverSourceTargetField, e.targetField, time, view);
+        const std::vector<std::string> targets = splitNames(e.targetField);
+        e.targetField = targets.empty() ? std::string() : targets.front();
+        e.sourceWeight = entryValue<KnobString, std::string>(_sources, block, kPyroSolverSourceWeight, e.sourceWeight, time, view);
+        e.targetWeight = entryValue<KnobString, std::string>(_sources, block, kPyroSolverSourceTargetWeight, e.targetWeight, time, view);
+        e.sourceScale = entryValue<KnobDouble, double>(_sources, block, kPyroSolverSourceScale, e.sourceScale, time, view);
+        e.useTimestep = entryValue<KnobBool, bool>(_sources, block, kPyroSolverSourceUseTimestep, e.useTimestep, time, view);
+        e.accelerationStrength = entryValue<KnobDouble, double>(_sources, block, kPyroSolverSourceAccelerationStrength, e.accelerationStrength, time, view);
+        e.decelerationStrength = entryValue<KnobDouble, double>(_sources, block, kPyroSolverSourceDecelerationStrength, e.decelerationStrength, time, view);
+        e.directionStrength = entryValue<KnobDouble, double>(_sources, block, kPyroSolverSourceDirectionStrength, e.directionStrength, time, view);
+        e.useVectorLength = entryValue<KnobBool, bool>(_sources, block, kPyroSolverSourceUseVectorLength, e.useVectorLength, time, view);
+        e.avoidNegatives = entryValue<KnobBool, bool>(_sources, block, kPyroSolverSourceAvoidNegatives, e.avoidNegatives, time, view);
+        entries.push_back(e);
+    }
+
+    return entries;
+} // PyroSolver::readSourceEntries
+
+PyroForceSettings
+PyroSolver::readForceSettings(double time) const
+{
+    const ViewSpec view = ViewSpec::current();
+    PyroForceSettings f;
+    f.buoyancyScale = geoKnobValueAt<double>(_buoyancyScale, f.buoyancyScale, time, view);
+    f.ambientTemperature = geoKnobValueAt<double>(_ambientTemp, f.ambientTemperature, time, view);
+    f.referenceTemperature = geoKnobValueAt<double>(_referenceTemp, f.referenceTemperature, time, view);
+    f.gravityAcceleration = geoKnobValueAt<double>(_gravityAcceleration, f.gravityAcceleration, time, view);
+    for (int d = 0; d < 3; ++d) {
+        const std::size_t i = static_cast<std::size_t>(d);
+        f.gravityDirection[i] = geoKnobValueAt<double>(_gravityDirection, f.gravityDirection[i], time, view, d);
+        f.windDirection[i] = geoKnobValueAt<double>(_windDirection, f.windDirection[i], time, view, d);
+    }
+    f.densityInfluencesGravity = geoKnobValueAt<bool>(_enableDensityInfluencesGravity, f.densityInfluencesGravity, time, view);
+    f.gravityScale = geoKnobValueAt<double>(_gravityScale, f.gravityScale, time, view);
+    const std::vector<std::string> density = splitNames(geoKnobValueAt<std::string>(_densityField, f.densityField, time, view));
+    f.densityField = density.empty() ? std::string() : density.front();
+    f.densityRange[0] = geoKnobValueAt<double>(_densityRange, f.densityRange[0], time, view, 0);
+    f.densityRange[1] = geoKnobValueAt<double>(_densityRange, f.densityRange[1], time, view, 1);
+    if (const KnobParametricPtr ramp = _densityRamp.lock()) {
+        const CurveSnapshot curve(ramp->getParametricCurve(0));
+        f.densityRamp.resize(kPyroDensityRampSamples);
+        for (int i = 0; i < kPyroDensityRampSamples; ++i) {
+            f.densityRamp[static_cast<std::size_t>(i)] = (float)curve.valueAt((double)i / (double)(kPyroDensityRampSamples - 1));
+        }
+    }
+    f.terminalVelocity = geoKnobValueAt<double>(_terminalVelocity, f.terminalVelocity, time, view);
+    f.windSpeed = geoKnobValueAt<double>(_windSpeed, f.windSpeed, time, view);
+
+    return f;
+} // PyroSolver::readForceSettings
 
 PyroStepSettings
 PyroSolver::readStepSettings(double time) const
@@ -709,13 +1230,13 @@ PyroSolver::fail(const std::string& message,
 }
 
 StatusEnum
-PyroSolver::readSources(const GeoRenderActionArgs& args,
+PyroSolver::readVolumes(const GeoRenderActionArgs& args,
                         int frame,
-                        const SparseTileField& like,
-                        SparseTileField* sources,
+                        bool instances,
+                        std::vector<PyroSourceVolume>* volumes,
                         std::string* errorMessage)
 {
-    *sources = pyroSourceField(like);
+    volumes->clear();
     const EffectInstancePtr input = getInput(0);
     if (!input || !input->producesGeometryData()) {
         return eStatusOK;
@@ -735,24 +1256,92 @@ PyroSolver::readSources(const GeoRenderActionArgs& args,
     if (!detail) {
         return eStatusOK;
     }
-    std::string importError;
-    bool ok = true;
+    std::vector<PyroSourceVolume> grids;
+    std::unordered_set<GeoOffset> usedPoints;
     detail->primitiveMap().forEachLive([&](GeoIndex /*index*/, GeoOffset prim) {
-        if (!ok || (detail->primitiveType(prim) != eGeoPrimitiveVDB)) {
+        if (detail->primitiveType(prim) != eGeoPrimitiveVDB) {
             return;
         }
-        const int field = sources->scalarFieldIndex(std::string(geoVDBName(*detail, prim)));
-        if (field >= 0) {
-            ok = sparseTileImportScalar(*sources, field, geoVDBGrid(*detail, prim), &importError);
+        const GeoVDBGridBaseConstPtr& grid = geoVDBGrid(*detail, prim);
+        if (grid) {
+            grids.push_back({ std::string(geoVDBName(*detail, prim)), grid });
+        }
+        const GeoVertexRange range = detail->primitiveVertices(prim);
+        for (GeoOffset v = 0; v < range.count; ++v) {
+            usedPoints.insert(detail->vertexPoint(range.start + v));
         }
     });
-    if (!ok) {
-        return fail(tr("a source volume at frame %1 could not be read: %2").arg(frame).arg(QString::fromUtf8(importError.c_str())).toStdString(),
-                    errorMessage);
+    if (!instances) {
+        *volumes = std::move(grids);
+
+        return eStatusOK;
     }
 
+    const auto numeric = [&detail](const char* name, int tuple) -> const GeoAttribute* {
+        const GeoAttribute* a = detail->findAttribute(eGeoAttribClassPoint, name);
+
+        return (a && geoIsNumeric(*a) && (a->tupleSize() >= tuple)) ? a : nullptr;
+    };
+    const GeoAttribute* orient = numeric("orient", 4);
+    const GeoAttribute* pivot = numeric("pivot", 3);
+    std::vector<double> buffer;
+    const auto read = [&buffer](const GeoAttribute* a, GeoOffset point) {
+        buffer.resize((std::size_t)a->tupleSize());
+        geoReadNumeric(*a, (std::size_t)point, std::span<double>(buffer.data(), buffer.size()));
+    };
+    detail->pointMap().forEachLive([&](GeoIndex /*index*/, GeoOffset point) {
+        if (usedPoints.count(point)) {
+            return;
+        }
+        const std::array<double, 3> position = detail->pointPosition(point);
+        std::array<double, 4> rotation = { 0., 0., 0., 1. };
+        std::array<double, 3> about = { 0., 0., 0. };
+        if (orient) {
+            read(orient, point);
+            rotation = { buffer[0], buffer[1], buffer[2], buffer[3] };
+        }
+        if (pivot) {
+            read(pivot, point);
+            about = { buffer[0], buffer[1], buffer[2] };
+        }
+        for (const PyroSourceVolume& g : grids) {
+            volumes->push_back({ g.name, pyroInstanceGrid(g.grid, position, rotation, about) });
+        }
+    });
+
     return eStatusOK;
-} // PyroSolver::readSources
+} // PyroSolver::readVolumes
+
+void
+PyroSolver::computeDensityRange()
+{
+    GeoDetailConstPtr output;
+    {
+        std::lock_guard<std::mutex> lock(_residentMutex);
+        if (_resident) {
+            output = _resident->output;
+        }
+    }
+    const KnobDoublePtr range = _densityRange.lock();
+    if (!output || !range) {
+        return;
+    }
+    const Settings s = readSettings();
+    SparseTileField field = pyroMakeField(s.voxelSize, s.velocityVoxelScale);
+    std::string error;
+    if (!sparseTileImportFromDetail(field, *output, &error)) {
+        return;
+    }
+    const PyroForceSettings forces = readForceSettings(getCurrentTime());
+    const int density = field.scalarFieldIndex(forces.densityField);
+    if ((density < 0) || (field.tileCount() == 0)) {
+        return;
+    }
+    const float* data = field.scalarData(density);
+    const auto bounds = std::minmax_element(data, data + field.tileCount() * (std::size_t)kSparseTileVoxels);
+    range->setValue((double)*bounds.first, ViewSpec::all(), 0);
+    range->setValue((double)*bounds.second, ViewSpec::all(), 1);
+}
 
 PyroSolver::GpuChoice
 PyroSolver::chooseGpu(const Settings& s,
@@ -960,26 +1549,112 @@ PyroSolver::renderGeometry(const GeoRenderActionArgs& args,
         const std::size_t activeVoxels = step.bounds.dense ? boxVoxels(step.bounds, s.voxelSize)
                                                            : stepper.field().tileCount() * (std::size_t)kSparseTileVoxels;
         GpuChoice gpu = chooseGpu(s, activeVoxels);
-        if (!gpu.unavailable.empty()) {
-            postMessage(eMessageTypeWarning, getScriptName_mt_safe() + ": " + tr("the GPU is not available (%1): the CPU solves instead.").arg(QString::fromUtf8(gpu.unavailable.c_str())).toStdString());
-        } else {
-            postMessage(eMessageTypeInfo, std::string());
-        }
         stepper.setGpu(gpu.runtime);
         state->gpuHold = gpu.runtime ? gpu.hold : std::shared_ptr<void>();
 
-        SparseTileField sources(s.voxelSize, { 0., 0., 0. });
-        if (readSources(args, h, stepper.field(), &sources, errorMessage) != eStatusOK) {
-            return eStatusFailed;
+        std::vector<std::string> missing;
+        std::shared_ptr<const std::vector<PyroPreparedSource>> prepared;
+        const PyroSourceRange range = readSourceRange((double)h);
+        int sourceFrame = h;
+        if (pyroSourceFrame(range, h, &sourceFrame)) {
+            const auto cached = state->sources.find(sourceFrame);
+            if (cached != state->sources.end()) {
+                prepared = cached->second;
+                missing = state->missing[sourceFrame];
+            } else {
+                const bool instances = geoKnobValueAt<bool>(_sourceInstances, false, (double)h, ViewSpec::current());
+                std::vector<PyroSourceVolume> volumes;
+                if (readVolumes(args, sourceFrame, instances, &volumes, errorMessage) != eStatusOK) {
+                    return eStatusFailed;
+                }
+                std::shared_ptr<std::vector<PyroPreparedSource>> made = std::make_shared<std::vector<PyroPreparedSource>>();
+                for (const PyroSourceEntry& entry : readSourceEntries((double)h)) {
+                    PyroPreparedSource one;
+                    std::string prepareError;
+                    if (!pyroPrepareSource(stepper.field(), entry, volumes, &one, &missing, &prepareError)) {
+                        return fail(tr("a source volume at frame %1 could not be read: %2").arg(sourceFrame).arg(QString::fromUtf8(prepareError.c_str())).toStdString(),
+                                    errorMessage);
+                    }
+                    if (one.ready) {
+                        made->push_back(std::move(one));
+                    }
+                }
+                prepared = made;
+                if (step.staticBounds) {
+                    state->sources[sourceFrame] = prepared;
+                    state->missing[sourceFrame] = missing;
+                }
+            }
         }
         const bool activate = !step.staticBounds;
-        hooks.source = [&sources, activate](SparseTileField& field,
-                                            const PyroSubstep& /*sub*/) {
-            std::string sourceError;
-            if (!pyroSourceMaximum(field, sources, activate, &sourceError)) {
-                throw std::runtime_error(sourceError);
+        hooks.source = nullptr;
+        if (prepared && !prepared->empty()) {
+            hooks.source = [prepared, activate](SparseTileField& field,
+                                                const PyroSubstep& sub) {
+                for (const PyroPreparedSource& source : *prepared) {
+                    std::string sourceError;
+                    if (!pyroApplySource(field, source, sub.dt, activate, &sourceError)) {
+                        throw std::runtime_error(sourceError);
+                    }
+                }
+            };
+        }
+
+        const std::shared_ptr<const PyroForceSettings> forces = std::make_shared<const PyroForceSettings>(readForceSettings((double)h));
+        const std::shared_ptr<PyroForceVolumes> forceVolumes = std::make_shared<PyroForceVolumes>();
+        const std::string scaledForces = geoKnobValueAt<std::string>(_scaledForces, std::string(), (double)h, ViewSpec::current());
+        const std::string absoluteForces = geoKnobValueAt<std::string>(_absoluteForces, std::string(), (double)h, ViewSpec::current());
+        if (!splitNames(scaledForces).empty() || !splitNames(absoluteForces).empty()) {
+            std::vector<PyroSourceVolume> volumes;
+            if (readVolumes(args, h, false, &volumes, errorMessage) != eStatusOK) {
+                return eStatusFailed;
             }
-        };
+            std::string prepareError;
+            if (!pyroPrepareForceVolumes(stepper.field(), scaledForces, absoluteForces, volumes, forceVolumes.get(), &missing, &prepareError)) {
+                return fail(tr("a force volume at frame %1 could not be read: %2").arg(h).arg(QString::fromUtf8(prepareError.c_str())).toStdString(),
+                            errorMessage);
+            }
+        }
+        const bool onGpu = stepper.usesGpu();
+        const bool fieldForces = pyroForcesActive(*forces);
+        const bool volumeForces = !forceVolumes->scaled.empty() || !forceVolumes->absolute.empty();
+        const SparseTileVec3f wind = pyroWindVelocity(*forces);
+        const bool windy = (wind[0] != 0.f) || (wind[1] != 0.f) || (wind[2] != 0.f);
+        hooks.forces = nullptr;
+        if (volumeForces || (fieldForces && (!onGpu || windy))) {
+            hooks.forces = [forces, forceVolumes, onGpu, wind, windy](SparseTileField& field,
+                                                                      const PyroSubstep& sub) {
+                pyroApplyForceVolumes(field, sub.dt, *forceVolumes, forces->densityField);
+                if (!onGpu) {
+                    pyroApplyForces(field, sub.dt, *forces);
+                } else if (windy) {
+                    field.setVelocityBackground(wind);
+                }
+            };
+        }
+#ifdef NATRON_HAVE_GPU
+        hooks.forcesGpu = nullptr;
+        if (onGpu && fieldForces) {
+            hooks.forcesGpu = [forces](gpu::GpuRecordContext& ctx,
+                                       const SparseTileField& field,
+                                       SparseTileFieldGpu& device,
+                                       const PyroSubstep& sub) {
+                return pyroApplyForcesGpu(ctx, field, device, sub.dt, *forces);
+            };
+        }
+#endif
+
+        if (!gpu.unavailable.empty()) {
+            postMessage(eMessageTypeWarning, getScriptName_mt_safe() + ": " + tr("the GPU is not available (%1): the CPU solves instead.").arg(QString::fromUtf8(gpu.unavailable.c_str())).toStdString());
+        } else if (!missing.empty() && getInput(0)) {
+            std::string names;
+            for (const std::string& name : missing) {
+                names += (names.empty() ? "" : ", ") + name;
+            }
+            postMessage(eMessageTypeInfo, getScriptName_mt_safe() + ": " + tr("Volumes For Sourcing has no volume named %1 at frame %2; the entries reading it are skipped.").arg(QString::fromUtf8(names.c_str())).arg(sourceFrame).toStdString());
+        } else {
+            postMessage(eMessageTypeInfo, std::string());
+        }
 
         std::string stepError;
         PyroStepStats stats;

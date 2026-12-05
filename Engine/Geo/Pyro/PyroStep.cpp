@@ -324,6 +324,9 @@ PyroStepper::substep(const PyroStepSettings& settings,
         }
         std::unique_ptr<gpu::GpuRecordContext> ctx;
         gpu::GpuStatus s = _runtime->newRecordContext(ctx);
+        if (s && hooks.forcesGpu) {
+            s = hooks.forcesGpu(*ctx, _field, _device, sub);
+        }
         if (s) {
             s = pyroAdvectFieldsGpu(*ctx, _field, _device, sub.dt, settings.advect, names);
         }

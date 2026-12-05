@@ -93,6 +93,11 @@ struct PyroStepHooks {
     // Each runs on the host copy of the field, at every substep, when set.
     std::function<void(SparseTileField&, const PyroSubstep&)> source;
     std::function<void(SparseTileField&, const PyroSubstep&)> forces;
+#ifdef NATRON_HAVE_GPU
+    // On the GPU only, after forces: records more forces on the device copy, the host field being
+    // the one it was uploaded from.
+    std::function<gpu::GpuStatus(gpu::GpuRecordContext&, const SparseTileField&, SparseTileFieldGpu&, const PyroSubstep&)> forcesGpu;
+#endif
     // Polled between substeps; true stops the frame.
     std::function<bool()> aborted;
 };

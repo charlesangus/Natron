@@ -339,6 +339,15 @@ protected:
         knob->setValue(value);
     }
 
+    static void setString(const NodePtr& node,
+                          const std::string& name,
+                          const std::string& value)
+    {
+        KnobStringPtr knob = std::dynamic_pointer_cast<KnobString>(node->getKnobByName(name));
+        ASSERT_TRUE(knob != NULL) << name;
+        knob->setValue(value);
+    }
+
     static void setDouble(const NodePtr& node,
                           const char* name,
                           double value,
@@ -491,7 +500,8 @@ TEST_F(PyroSolverTest, ModeKnobsAreDisabledNotHidden)
     NodePtr node = solverOn(sphereVolume(0.5, 0.2), 0.2, ePyroSimulationMinimalGpu);
     ASSERT_TRUE(node != NULL);
     const char* minimalOff[] = { kPyroSolverParamUseGpu, kPyroSolverParamCflCondition, kPyroSolverParamCacheSimulation,
-                                 kPyroSolverParamCacheMemory, kPyroSolverParamLimitMaximumSize, kPyroSolverParamPadding };
+                                 kPyroSolverParamCacheMemory, kPyroSolverParamLimitMaximumSize, kPyroSolverParamPadding,
+                                 kPyroSolverParamLimitSourceRange };
     for (const char* name : minimalOff) {
         KnobIPtr knob = node->getKnobByName(name);
         ASSERT_TRUE(knob != NULL) << name;
@@ -502,4 +512,28 @@ TEST_F(PyroSolverTest, ModeKnobsAreDisabledNotHidden)
     for (const char* name : minimalOff) {
         EXPECT_TRUE(node->getKnobByName(name)->isEnabled(0)) << name;
     }
+}
+
+TEST_F(PyroSolverTest, HotSmokeRises)
+{
+    NodePtr source = sphereVolume(0.5, 0.2);
+    ASSERT_TRUE(source != NULL);
+    NodePtr hot = solverOn(source, 0.2);
+    NodePtr still = solverOn(source, 0.2);
+    ASSERT_TRUE(hot != NULL);
+    ASSERT_TRUE(still != NULL);
+    for (const NodePtr& node : { hot, still }) {
+        setString(node, NativeKnobRepeat::knobName(kPyroSolverSourceVolume, 2), kPyroDensityField);
+    }
+    setDouble(still, kPyroSolverParamBuoyancyScale, 0.);
+
+    double previous = solvedAt(hot, 1., 0.2).meanY;
+    for (int frame = 2; frame <= 12; ++frame) {
+        const double y = solvedAt(hot, frame, 0.2).meanY;
+        EXPECT_GT(y, previous) << "frame " << frame;
+        previous = y;
+    }
+    const DensityMoments rest = solvedAt(still, 12., 0.2);
+    EXPECT_GT(rest.mass, 0.);
+    EXPECT_GT(previous, rest.meanY + 0.1);
 }

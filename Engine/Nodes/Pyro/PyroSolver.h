@@ -37,11 +37,14 @@
 #include <vector>
 
 #include "Engine/EngineFwd.h"
+#include "Engine/Geo/Pyro/PyroForces.h"
+#include "Engine/Geo/Pyro/PyroSource.h"
 #include "Engine/Geo/Pyro/PyroStep.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Loop/GeoSimCache.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
+#include "Engine/Nodes/NativeKnobRepeat.h"
 
 #define PLUGINID_NATRON_PYROSOLVER "PyroSolver"
 
@@ -78,6 +81,44 @@
 #define kPyroSolverParamMaxPadding "maxPadding"
 #define kPyroSolverParamExpansionRate "expansionRate"
 #define kPyroSolverParamTangentialRate "tangentialRate"
+#define kPyroSolverParamLimitSourceRange "limitSourceRange"
+#define kPyroSolverParamRangeType "rangeType"
+#define kPyroSolverParamFrame "frame"
+#define kPyroSolverParamSourceFrameRange "sourceFrameRange"
+#define kPyroSolverParamCycleLength "cycleLength"
+#define kPyroSolverParamSourceInstances "sourceInstances"
+#define kPyroSolverParamNumberOfSources "numberOfSources"
+#define kPyroSolverSourceGroup "source"
+#define kPyroSolverSourceActivation "activation"
+#define kPyroSolverSourceOperation "operation"
+#define kPyroSolverSourceRank "sourceRank"
+#define kPyroSolverSourceVolume "sourceVolume"
+#define kPyroSolverSourceTargetField "targetField"
+#define kPyroSolverSourceWeight "sourceWeight"
+#define kPyroSolverSourceTargetWeight "targetWeight"
+#define kPyroSolverSourceScale "sourceScale"
+#define kPyroSolverSourceUseTimestep "useTimestep"
+#define kPyroSolverSourceAccelerationStrength "accelerationStrength"
+#define kPyroSolverSourceDecelerationStrength "decelerationStrength"
+#define kPyroSolverSourceDirectionStrength "directionStrength"
+#define kPyroSolverSourceUseVectorLength "useVectorLength"
+#define kPyroSolverSourceAvoidNegatives "avoidNegatives"
+#define kPyroSolverParamBuoyancyScale "buoyancyScale"
+#define kPyroSolverParamAmbientTemp "ambientTemp"
+#define kPyroSolverParamReferenceTemp "referenceTemp"
+#define kPyroSolverParamGravityAcceleration "gravityAcceleration"
+#define kPyroSolverParamGravityDirection "gravityDirection"
+#define kPyroSolverParamEnableDensityInfluencesGravity "enableDensityInfluencesGravity"
+#define kPyroSolverParamGravityScale "gravityScale"
+#define kPyroSolverParamDensityField "densityField"
+#define kPyroSolverParamDensityRange "densityRange"
+#define kPyroSolverParamComputeRange "computeRange"
+#define kPyroSolverParamDensityRamp "densityRamp"
+#define kPyroSolverParamTerminalVelocity "terminalVelocity"
+#define kPyroSolverParamWindSpeed "windSpeed"
+#define kPyroSolverParamWindDirection "windDirection"
+#define kPyroSolverParamScaledForces "scaledForces"
+#define kPyroSolverParamAbsoluteForces "absoluteForces"
 
 #define kPyroSolverDefaultCacheMemoryMB 4096
 
@@ -114,10 +155,12 @@ public:
         .id = PLUGINID_NATRON_PYROSOLVER,
         .label = "PyroSolver",
         .description = "Simulates smoke from source volumes. Each frame after Start Frame is solved from the frame "
-                       "before: the VDB primitives of Volumes For Sourcing named density or temperature raise those "
-                       "fields to their values, the simulated region grows and shrinks with the smoke (Bounds), and "
-                       "the fields are carried by a velocity kept divergence-free. Before Start Frame the output is "
-                       "empty; from it, one VDB primitive per field (density, temperature, vel). Solved frames are kept, "
+                       "before: the Source Volumes list merges VDB primitives of Volumes For Sourcing into the fields "
+                       "(by default density and temperature take the larger of their value and the source's), the "
+                       "simulated region grows and shrinks with the smoke (Bounds), buoyancy, gravity, wind and force "
+                       "volumes push the velocity, and the fields are carried by a velocity kept divergence-free. "
+                       "Before Start Frame the output is empty; from it, one VDB primitive per field (density, "
+                       "temperature, vel and any field a source creates). Solved frames are kept, "
                        "in RAM and then on disk, so playing back or scrubbing does not solve them again; an edit to a "
                        "parameter or an input starts the simulation over.",
         .grouping = PLUGIN_GROUP_VDB_PYRO,
@@ -148,6 +191,14 @@ public:
 
     Settings readSettings() const WARN_UNUSED_RETURN;
 
+    /** @brief The source range, Limit Source Range being on in Minimal GPU whatever its value. */
+    PyroSourceRange readSourceRange(double time) const WARN_UNUSED_RETURN;
+
+    /** @brief The Source Volumes list at @p time, in list order. */
+    std::vector<PyroSourceEntry> readSourceEntries(double time) const WARN_UNUSED_RETURN;
+
+    PyroForceSettings readForceSettings(double time) const WARN_UNUSED_RETURN;
+
     /** @brief The step settings at @p time, with the simulation type's restrictions applied. */
     PyroStepSettings readStepSettings(double time) const WARN_UNUSED_RETURN;
 
@@ -172,6 +223,7 @@ private:
                              ViewSpec view,
                              double time,
                              bool originatedFromMainThread) OVERRIDE FINAL WARN_UNUSED_RETURN;
+    virtual void onKnobsAboutToBeLoaded(const Serialization::NodeSerializationPtr& serialization) OVERRIDE FINAL;
     virtual void onKnobsLoaded() OVERRIDE FINAL;
     virtual bool needsOrderedFrames() const OVERRIDE FINAL WARN_UNUSED_RETURN;
     virtual StatusEnum getPreferredMetadataAt(double time,
@@ -190,18 +242,27 @@ private:
 
     void initializeSetupKnobs(const KnobPagePtr& page);
     void initializeBoundsKnobs(const KnobPagePtr& page);
+    void initializeSourcingKnobs(const KnobPagePtr& page);
+    void initializeForceKnobs(const KnobPagePtr& buoyancy,
+                              const KnobPagePtr& wind,
+                              const KnobPagePtr& external);
+    static RepeatedBlockSpec sourceSpec();
     void refreshEnabledKnobs();
+    void refreshSourceKnobs(int block);
+    // Sets Density Range to the range of the density field in the last solved frame held in memory.
+    void computeDensityRange();
 
     void postMessage(MessageTypeEnum type,
                      const std::string& message);
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
-    // The source volumes at @p frame on @p like's lattice.
-    StatusEnum readSources(const GeoRenderActionArgs& args,
+    // The VDB primitives of Volumes For Sourcing at @p frame, copied to its instance points under
+    // Source Instances.
+    StatusEnum readVolumes(const GeoRenderActionArgs& args,
                            int frame,
-                           const SparseTileField& like,
-                           SparseTileField* sources,
+                           bool instances,
+                           std::vector<PyroSourceVolume>* volumes,
                            std::string* errorMessage);
 
     GpuChoice chooseGpu(const Settings& s,
@@ -246,6 +307,29 @@ private:
     KnobDoubleWPtr _maxPadding;
     KnobDoubleWPtr _expansionRate;
     KnobDoubleWPtr _tangentialRate;
+    KnobBoolWPtr _limitSourceRange;
+    KnobChoiceWPtr _rangeType;
+    KnobIntWPtr _frame;
+    KnobIntWPtr _sourceFrameRange;
+    KnobIntWPtr _cycleLength;
+    KnobBoolWPtr _sourceInstances;
+    NativeKnobRepeat _sources;
+    KnobDoubleWPtr _buoyancyScale;
+    KnobDoubleWPtr _ambientTemp;
+    KnobDoubleWPtr _referenceTemp;
+    KnobDoubleWPtr _gravityAcceleration;
+    KnobDoubleWPtr _gravityDirection;
+    KnobBoolWPtr _enableDensityInfluencesGravity;
+    KnobDoubleWPtr _gravityScale;
+    KnobStringWPtr _densityField;
+    KnobDoubleWPtr _densityRange;
+    KnobButtonWPtr _computeRange;
+    KnobParametricWPtr _densityRamp;
+    KnobDoubleWPtr _terminalVelocity;
+    KnobDoubleWPtr _windSpeed;
+    KnobDoubleWPtr _windDirection;
+    KnobStringWPtr _scaledForces;
+    KnobStringWPtr _absoluteForces;
 
     LoopEndCooks _cooks { this };
 

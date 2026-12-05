@@ -28,7 +28,7 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
 
 ## Phase 540.1: CPU field
 
-- [ ] M540.P1.T1 — `SparseTileField` storage, topology and sampling
+- [x] M540.P1.T1 — `SparseTileField` storage, topology and sampling
   - files: `Engine/Geo/Sparse/SparseTileField.{h,cpp}`, `Engine/CMakeLists.txt`, `Tests/Native/SparseTileField_Test.cpp`
   - approach: Hash map from tile coordinate to slot plus dense slot-ordered arrays per field; MAC velocity as three face-centred components on the velocity voxel size; neighbour slot table (−1 for inactive) rebuilt on topology change; trilinear and monotone cubic samplers that cross tile borders through the neighbour table; `forEachTile` over the engine thread pool. Bundled gtest is old: no `GTEST_SKIP`, no `ASSERT_TRUE(ptr)`.
   - verify: `SparseTileField_Test`: a linear ramp sampled anywhere, across tile borders, returns the exact ramp value (trilinear) and within 1e-5 (cubic); removing a tile makes its samples the background; results are identical at 1 and 8 threads.
@@ -56,3 +56,8 @@ Member of F35 - Pyro: branches off and merges into `feature/f35-pyro` (PLAN-FORM
   - size: L
 
 **Verification gate:** full ctest green including `SparseTileField_Test`, `SparseTileVDB_Test`, `SparseTileResize_Test` and `SparseTileFieldGpu_Test`.
+
+## Decisions
+
+- 2026-12-04 — P1.T1 done at 07a252d7fe. Slots follow sorted tile-coordinate order and every topology change re-sorts (`previousSlots()` maps new→old); the neighbour table has 27 entries per slot (index 13 is the tile itself); vector fields are interleaved xyz so a Vec3f leaf copies as one memcpy; the velocity lattice (voxel size × Velocity Voxel Scale) is derived from the scalar tiles, with staggered components on each voxel's lower face.
+- 2026-12-04 — Open for M541 - Pyro Advection And Pressure: the upper face of the last active cell on the +x/+y/+z side lies in an inactive velocity tile and reads the background; growing the velocity tile set one voxel on the positive side is the pressure solve's call.

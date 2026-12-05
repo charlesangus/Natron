@@ -28,6 +28,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Engine/AppManager.h"
+#include "Engine/Nodes/NativeEffectBase.h"
 #include "Engine/PoolParallelFor.h"
 
 NATRON_NAMESPACE_ENTER
@@ -38,6 +40,8 @@ namespace {
 // edges are looked for when finding the pixels it may cover.
 const double kInnerSlackPixels = 1.;
 const double kRowReach = 1.5;
+// Rows per abort check of a cancellable rasterisation.
+const int kCancellableChunkRows = 16;
 
 // Lets a pixel centre on the side two cells share land in both despite rounding.
 const double kParamTolerance = 1e-9;
@@ -383,7 +387,8 @@ RotoFeatherRasterizer::RotoFeatherRasterizer(const std::vector<RotoFeatherQuad>&
 
 void
 RotoFeatherRasterizer::rasterize(const RectI& roi,
-                                 float* alpha) const
+                                 float* alpha,
+                                 RenderCancellation* cancel) const
 {
     if (_cells.empty() || roi.isNull()) {
         return;
@@ -399,8 +404,25 @@ RotoFeatherRasterizer::rasterize(const RectI& roi,
         return;
     }
     const double fallOff = _fallOff;
-    forEachRowBand(roi, kMinParallelRowBandArea, [&](int y1, int y2) {
-        rasterizeRows(cells, fallOff, roi, y1, y2, alpha);
+    if (!cancel) {
+        forEachRowBand(roi, kMinParallelRowBandArea, [&](int y1, int y2) {
+            rasterizeRows(cells, fallOff, roi, y1, y2, alpha);
+        });
+
+        return;
+    }
+    // A pixel takes the largest opacity of the cells over it, whichever rows are rendered
+    // together, so chunking the rows leaves the result as it is.
+    const int chunkRows = kCancellableChunkRows;
+    const int chunks = (roi.height() + chunkRows - 1) / chunkRows;
+    const bool wide = ((qint64)roi.width() * roi.height() >= kMinParallelRowBandArea) && appPTR;
+    const int nThreads = wide ? std::max(1, appPTR->getNCPUsAvailableForEffect()) : 1;
+    parallelForCancellable(chunks, nThreads, *cancel, [&](int chunk) {
+        if (cancel->check()) {
+            return;
+        }
+        const int y1 = roi.y1 + chunk * chunkRows;
+        rasterizeRows(cells, fallOff, roi, y1, std::min(roi.y2, y1 + chunkRows), alpha);
     });
 }
 

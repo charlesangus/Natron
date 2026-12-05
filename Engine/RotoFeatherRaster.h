@@ -35,6 +35,8 @@
 
 NATRON_NAMESPACE_ENTER
 
+class RenderCancellation;
+
 /**
  * @brief One cell of a shape's feather: inner0 then inner1 are consecutive points of the shape's
  * polygon, in the polygon's order, and outer0 and outer1 the feather points they fall off to.
@@ -84,8 +86,11 @@ public:
      * @brief Raises each pixel of alpha (roi.width() x roi.height(), row 0 at roi.y1) to the
      * feather's opacity at the pixel's centre where that is higher. A pixel's value does not
      * depend on roi.
+     *
+     * With cancel, which must have been built on the calling thread, rows stop being written once
+     * it reports an abort, and alpha is then left part-written.
      **/
-    void rasterize(const RectI& roi, float* alpha) const;
+    void rasterize(const RectI& roi, float* alpha, RenderCancellation* cancel = nullptr) const;
 
     struct Cell {
         // Position at (t, v) is a + t * e + v * f + t * v * g.

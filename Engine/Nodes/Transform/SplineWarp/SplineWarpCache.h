@@ -39,6 +39,17 @@
 NATRON_NAMESPACE_ENTER
 
 /**
+ * @brief Polled once per grid row while a field is built; returning true abandons the build.
+ **/
+typedef std::function<bool()> SplineWarpAbortProbe;
+
+/**
+ * @brief Thrown by a field build whose abort probe returned true. It does not derive from
+ * std::exception so that no catch-all for real failures swallows it.
+ **/
+struct SplineWarpFieldAborted { };
+
+/**
  * @brief A small MT-safe most-recently-used cache. A value is computed once: threads asking for a
  * key being computed wait for it rather than computing it again, and other keys are not held up.
  **/
@@ -79,8 +90,10 @@ public:
             try {
                 promise->set_value(std::make_shared<const Value>(compute()));
             } catch (...) {
-                promise->set_exception(std::current_exception());
+                // Out of the list before the waiters wake, so a retry computes afresh rather than
+                // finding this failure again.
                 remove(key);
+                promise->set_exception(std::current_exception());
             }
         }
 

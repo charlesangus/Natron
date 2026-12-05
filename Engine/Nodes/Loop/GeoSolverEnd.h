@@ -42,6 +42,7 @@
 #include "Engine/EngineFwd.h"
 #include "Engine/GeoDetail.h"
 #include "Engine/Nodes/Loop/GeoSimCache.h"
+#include "Engine/Nodes/Loop/GeoSolverWalk.h"
 #include "Engine/Nodes/Loop/LoopBlock.h"
 #include "Engine/Nodes/Loop/LoopEndCooks.h"
 #include "Engine/Nodes/NativeEffectBase.h"
@@ -207,14 +208,6 @@ private:
     StatusEnum fail(const std::string& message,
                     std::string* errorMessage);
 
-    /**
-     * @brief Ends the render that asked for the frame whose solve the user cancelled as aborted,
-     * so that no caller asks for that frame again in the same render. A render that cannot be
-     * aborted fails instead, and asks for no walk of its own again (wasCancelledInThisRender()).
-     **/
-    StatusEnum endCancelledRender(std::string* errorMessage);
-    bool wasCancelledInThisRender() const WARN_UNUSED_RETURN;
-
     RenderContextPtr substepContext(const RenderContextPtr& base,
                                     const std::string& loopName,
                                     int startFrame,
@@ -223,14 +216,9 @@ private:
                                     int substeps,
                                     const GeoDetailConstPtr& previous) const;
 
-    // Tells the timelines the frames kept changed.
-    void notifyKeptFramesChanged(int frame) const;
-
     void recordOutput(const GeoSimSeries& series,
                       int frame,
                       bool kept);
-
-    class SolveProgress;
 
     // Solves frame from previous, the result of the frame before, into *result.
     StatusEnum solveFrame(const LoopEndCooks::Scope& running,
@@ -243,8 +231,6 @@ private:
                           const GeoDetailConstPtr& previous,
                           GeoDetailConstPtr* result,
                           std::string* errorMessage);
-
-    std::shared_ptr<std::timed_mutex> walkMutex(const GeoSimSeries& series);
 
     KnobIntWPtr _startFrame;
     KnobIntWPtr _substeps;
@@ -269,13 +255,7 @@ private:
     bool _outputKept = false;
     bool _hasOutput = false;
 
-    // One walk at a time shows its progress.
-    std::atomic<bool> _progressShown { false };
-    // The render sequence of the last render whose walk the user cancelled, 0 if none.
-    std::atomic<U64> _cancelledRender { 0 };
-
-    std::mutex _walksMutex;
-    std::map<GeoSimSeries, std::shared_ptr<std::timed_mutex>> _walks;
+    GeoSolverWalks _walks { this };
 
     LoopEndCooks _cooks { this };
 };

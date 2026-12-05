@@ -28,8 +28,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
-#include <iterator>
-#include <optional>
 #include <set>
 #include <utility>
 
@@ -37,7 +35,6 @@
 #include <QtCore/QString>
 #include <QtCore/QThread>
 
-#include "Engine/AbortableRenderInfo.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/Cache.h"
@@ -409,23 +406,10 @@ GeoSolverEnd::recordOutput(const GeoSimSeries& series,
 }
 
 void
-GeoSolverEnd::notifyKeptFramesChanged(int frame) const
-{
-    if (!appPTR || appPTR->isBackground()) {
-        return;
-    }
-    const CacheSignalEmitterPtr emitter = appPTR->getOrActivateViewerCacheSignalEmitter();
-    if (emitter) {
-        // The timelines rebuild their whole cache line on any entry signal.
-        emitter->emitAddedEntry(frame);
-    }
-}
-
-void
 GeoSolverEnd::resetSimulation()
 {
     _simCache->clear();
-    notifyKeptFramesChanged(0);
+    GeoSolverWalks::notifyKeptFramesChanged(0);
     // The output at every frame changes, though no knob that is hashed did.
     ++_resetGeneration;
     const NodePtr node = getNode();
@@ -530,39 +514,6 @@ GeoSolverEnd::fail(const std::string& message,
     }
 
     return eStatusFailed;
-}
-
-StatusEnum
-GeoSolverEnd::endCancelledRender(std::string* errorMessage)
-{
-    bool userInteraction = false;
-    AbortableRenderInfoPtr abortInfo;
-    EffectInstancePtr treeRoot;
-
-    // Reported as a failure, the cancel would send a caller that pulls the frame twice in one
-    // render, such as GeoToUSD's source preparation and then its render, into a walk again.
-    if (getAbortState(&userInteraction, &abortInfo, &treeRoot) && abortInfo) {
-        _cancelledRender = abortInfo->getRenderSequence();
-        abortInfo->setAborted();
-    }
-    if (aborted()) {
-        return eStatusFailed;
-    }
-    if (errorMessage) {
-        *errorMessage = getScriptName_mt_safe() + ": " + tr("the solve was cancelled.").toStdString();
-    }
-
-    return eStatusFailed;
-}
-
-bool
-GeoSolverEnd::wasCancelledInThisRender() const
-{
-    bool userInteraction = false;
-    AbortableRenderInfoPtr abortInfo;
-    EffectInstancePtr treeRoot;
-
-    return getAbortState(&userInteraction, &abortInfo, &treeRoot) && abortInfo && (abortInfo->getRenderSequence() == _cancelledRender);
 }
 
 RenderContextPtr
@@ -672,123 +623,6 @@ GeoSolverEnd::solveFrame(const LoopEndCooks::Scope& running,
     return eStatusOK;
 }
 
-std::shared_ptr<std::timed_mutex>
-GeoSolverEnd::walkMutex(const GeoSimSeries& series)
-{
-    std::lock_guard<std::mutex> lock(_walksMutex);
-
-    for (std::map<GeoSimSeries, std::shared_ptr<std::timed_mutex>>::iterator it = _walks.begin(); it != _walks.end();) {
-        // Nobody walks a series whose mutex only this map holds.
-        it = ((it->second.use_count() == 1) && !(it->first == series)) ? _walks.erase(it) : std::next(it);
-    }
-    std::shared_ptr<std::timed_mutex>& walk = _walks[series];
-    if (!walk) {
-        walk = std::make_shared<std::timed_mutex>();
-    }
-
-    return walk;
-}
-
-/**
- * @brief Shows a walk's progress in the progress panel, cancellable, while no other walk of the
- * node shows its own, and tells the timelines of the frames it keeps. Off the main thread both are
- * reported at most once per kReportInterval, so a walk of many quick frames does not flood the GUI
- * thread with progress-bar repaints and cache-line rebuilds. On it, each report is also where the
- * GUI gets to process its events, so every frame reports.
- **/
-class GeoSolverEnd::SolveProgress {
-public:
-    explicit SolveProgress(GeoSolverEnd* effect)
-        : _effect(effect)
-        , _app(effect->getApp())
-        , _node(effect->getNode())
-        , _mainThread(!qApp || (QThread::currentThread() == qApp->thread()))
-    {
-    }
-
-    ~SolveProgress()
-    {
-        if (_unreportedFrame) {
-            _effect->notifyKeptFramesChanged(*_unreportedFrame);
-        }
-        if (!_held) {
-            return;
-        }
-        const AppInstancePtr app = _app.lock();
-        const NodePtr node = _node.lock();
-        if (app && node) {
-            app->progressEnd(node);
-        }
-        _effect->_progressShown = false;
-    }
-
-    SolveProgress(const SolveProgress&) = delete;
-    SolveProgress& operator=(const SolveProgress&) = delete;
-
-    void start(const std::string& message)
-    {
-        const AppInstancePtr app = _app.lock();
-        const NodePtr node = _node.lock();
-        bool expected = false;
-
-        if (!app || !node || !_effect->_progressShown.compare_exchange_strong(expected, true)) {
-            return;
-        }
-        _held = true;
-        // From another thread the task is registered later, when the main thread gets to it:
-        // until then an update finds none, which is no cancel.
-        _registered = _mainThread;
-        app->progressStart(node, message, std::string(), true);
-    }
-
-    // After each solved frame. False once the user cancelled, which is seen at the next report.
-    bool solved(int frame,
-                double progress)
-    {
-        const Clock::time_point now = Clock::now();
-
-        _unreportedFrame = frame;
-        if (!_mainThread && ((now - _lastReport) < kReportInterval)) {
-            return true;
-        }
-        _lastReport = now;
-        _effect->notifyKeptFramesChanged(frame);
-        _unreportedFrame.reset();
-
-        return update(progress);
-    }
-
-private:
-    using Clock = std::chrono::steady_clock;
-    static constexpr std::chrono::milliseconds kReportInterval { 100 };
-
-    bool update(double progress)
-    {
-        const AppInstancePtr app = _app.lock();
-        const NodePtr node = _node.lock();
-
-        if (!_held || !app || !node) {
-            return true;
-        }
-        if (app->progressUpdate(node, progress)) {
-            _registered = true;
-
-            return true;
-        }
-
-        return !_registered;
-    }
-
-    GeoSolverEnd* _effect;
-    AppInstanceWPtr _app;
-    NodeWPtr _node;
-    const bool _mainThread;
-    bool _held = false;
-    bool _registered = false;
-    Clock::time_point _lastReport = Clock::now();
-    std::optional<int> _unreportedFrame;
-};
-
 StatusEnum
 GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
                              GeoDetailConstPtr* outputDetail,
@@ -880,7 +714,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
 
         return eStatusOK;
     }
-    const std::shared_ptr<std::timed_mutex> walk = walkMutex(series);
+    const std::shared_ptr<std::timed_mutex> walk = _walks.walkMutex(series);
     std::unique_lock<std::timed_mutex> walking(*walk, std::defer_lock);
     while (!walking.try_lock_for(std::chrono::milliseconds(20))) {
         if (running.editedSinceStart() || aborted() || abortIfSuperseded()) {
@@ -903,8 +737,8 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         return eStatusOK;
     }
 
-    if (wasCancelledInThisRender()) {
-        return endCancelledRender(errorMessage);
+    if (_walks.wasCancelledInThisRender()) {
+        return _walks.endCancelledRender(errorMessage);
     }
 
     GeoDetailConstPtr previous;
@@ -923,7 +757,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         _simCache->insert(series, from, previous);
     }
 
-    SolveProgress progress(this);
+    GeoSolverWalks::Progress progress(&_walks, true);
     const int total = frame - from;
     if (total > 2) {
         progress.start(tr("Solving frames %1 to %2 of %3").arg(from + 1).arg(frame).arg(QString::fromUtf8(getScriptName_mt_safe().c_str())).toStdString());
@@ -943,7 +777,7 @@ GeoSolverEnd::renderGeometry(const GeoRenderActionArgs& args,
         previous = result;
         if (!progress.solved(h, (double)(h - from) / (double)total)) {
             // Cancelled: the frames solved so far are kept, the one asked for is not output.
-            return endCancelledRender(errorMessage);
+            return _walks.endCancelledRender(errorMessage);
         }
     }
     postMessage(eMessageTypeInfo, std::string());

@@ -25,6 +25,7 @@
 
 #include "Global/Macros.h"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -36,12 +37,14 @@ CLANG_DIAG_OFF(deprecated)
 #include <QString>
 CLANG_DIAG_ON(deprecated)
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
 #include "Engine/KnobFile.h"
 #include "Engine/KnobTypes.h"
 #include "Engine/Settings.h"
+#include "Tests/Ai/AiTestSupport.h"
 
 NATRON_NAMESPACE_USING
 
@@ -153,12 +156,52 @@ TEST(AiSettings, DisabledAiLoadsNothingAndSaysSo)
     SettingsPtr settings = appPTR->getCurrentSettings();
 
     ASSERT_FALSE(settings->isAiEnabled());
-    const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
-    EXPECT_FALSE(ort->available());
-    EXPECT_EQ(std::string(OrtLoader::disabledReason()), ort->unavailableReason());
+    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+    EXPECT_FALSE(backend->available());
+    EXPECT_EQ(std::string(), backend->name());
+    EXPECT_TRUE(backend->detectedProviders().empty());
 
     settings->refreshAiDetectedProviders();
-    EXPECT_EQ(std::string(OrtLoader::disabledReason()), settings->getKnobByNameAndType<KnobString>("aiDetectedProviders")->getValue());
+    EXPECT_EQ(std::string(InferenceBackend::disabledReason()), settings->getKnobByNameAndType<KnobString>("aiDetectedProviders")->getValue());
+}
+
+TEST(AiSettings, EnabledAiListsEveryProviderTheLibraryReports)
+{
+    AiSettingsRestorer restore;
+    SettingsPtr settings = appPTR->getCurrentSettings();
+    const std::shared_ptr<const OrtLoader>& ort = AiTest::loader();
+    ASSERT_TRUE(ort->available()) << ort->unavailableReason();
+
+    settings->getKnobByNameAndType<KnobPath>("aiOrtLibraryPath")->setValue(AiTest::ortDir());
+    settings->getKnobByNameAndType<KnobBool>("aiEnabled")->setValue(true);
+    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+    ASSERT_TRUE(backend->available()) << backend->unavailableReason();
+    EXPECT_EQ(ort->providers(), backend->detectedProviders());
+
+    std::string expected = "ONNX Runtime " + ort->versionString() + ": ";
+    for (std::size_t i = 0; i < ort->providers().size(); ++i) {
+        expected += (i == 0 ? "" : ", ") + ort->providers()[i];
+    }
+    settings->refreshAiDetectedProviders();
+    EXPECT_EQ(expected, settings->getKnobByNameAndType<KnobString>("aiDetectedProviders")->getValue());
+}
+
+TEST(AiSettings, DisabledAiMakesTheBackendUnavailable)
+{
+    AiSettingsRestorer restore;
+
+    ASSERT_FALSE(appPTR->getCurrentSettings()->isAiEnabled());
+    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+    ASSERT_TRUE(backend != nullptr);
+    EXPECT_FALSE(backend->available());
+    EXPECT_EQ(std::string(InferenceBackend::disabledReason()), backend->unavailableReason());
+    EXPECT_TRUE(backend->devices().empty());
+    try {
+        InferenceSession::open("no-such-model.onnx", AiSessionOptions());
+        FAIL() << "open() succeeded with AI disabled";
+    } catch (const AiError& e) {
+        EXPECT_EQ(std::string(InferenceBackend::disabledReason()), e.what());
+    }
 }
 
 TEST(AiSettings, EnvironmentOverridesTheDeviceChoice)

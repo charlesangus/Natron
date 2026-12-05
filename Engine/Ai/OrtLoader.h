@@ -32,10 +32,14 @@
 #include <string>
 #include <vector>
 
+#include "Global/Enums.h"
+
 struct OrtApi;
 struct OrtEnv;
 
 NATRON_NAMESPACE_ENTER
+
+class InferenceBackend;
 
 /**
  * @brief ONNX Runtime, loaded with dlopen() through its C API so the CPU build in the bundle and a
@@ -75,17 +79,33 @@ public:
     static std::shared_ptr<const OrtLoader> load(const std::vector<Candidate>& candidates);
 
     /**
-     * @brief The process-wide loader. Nothing is loaded until the first call made while "AI
-     * Enabled" is on in Preferences; while it is off, the loader returned is unavailable and says
-     * so. A failed load is retried when the Preferences library path changes. A successful one is
-     * kept for the life of the process.
+     * @brief The process-wide loader, loaded on the first call from the candidates for
+     * preferencePath, the Preferences library path. A failed load is retried when preferencePath
+     * changes. A successful one is kept for the life of the process. Whether AI is enabled is
+     * InferenceBackend::process()'s decision, the only caller.
      **/
-    static std::shared_ptr<const OrtLoader> process();
+    static std::shared_ptr<const OrtLoader> process(const std::string& preferencePath);
 
     /**
-     * @brief The reason process() gives while AI is disabled in Preferences.
+     * @brief The inference backend running models through loader, which may be unavailable or null.
+     * A null loader leaves the backend unavailable with reasonWithoutLoader. InferenceSession caches
+     * sessions per backend instance, so callers keep the one returned rather than wrap the same
+     * loader again.
      **/
-    static const char* disabledReason();
+    static std::shared_ptr<const InferenceBackend> backend(const std::shared_ptr<const OrtLoader>& loader,
+                                                           const std::string& reasonWithoutLoader = "ONNX Runtime is not loaded");
+
+    /**
+     * @brief The execution providers to try for a requested device, in order, always ending with
+     * the CPU. A device the library does not offer is dropped, and *missing (when given) receives
+     * its ONNX Runtime name.
+     **/
+    static std::vector<AiDeviceEnum> providerOrder(AiDeviceEnum requested,
+                                                   const std::vector<std::string>& available,
+                                                   std::string* missing);
+
+    // The ONNX Runtime name of a device's execution provider, for example CUDAExecutionProvider.
+    static const char* providerName(AiDeviceEnum device);
 
     /**
      * @brief Every environment a loader creates has ONNX Runtime telemetry switched off. Tests

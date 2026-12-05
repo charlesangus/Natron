@@ -37,6 +37,7 @@
 
 #include <gtest/gtest.h>
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/OrtLoader.h"
 #include "Engine/Ai/Tensor.h"
@@ -78,7 +79,7 @@ std::shared_ptr<InferenceSession>
 openCpu(const char* model,
         int threads = 0)
 {
-    return InferenceSession::open(AiTest::modelPath(model), AiTest::cpuOptions(threads), AiTest::loader());
+    return InferenceSession::open(AiTest::modelPath(model), AiTest::cpuOptions(threads), AiTest::backend());
 }
 
 class AiInferenceSession
@@ -86,7 +87,7 @@ class AiInferenceSession
 protected:
     void SetUp() override
     {
-        ASSERT_TRUE(AiTest::loader()->available()) << AiTest::loader()->unavailableReason();
+        ASSERT_TRUE(AiTest::backend()->available()) << AiTest::backend()->unavailableReason();
     }
 };
 
@@ -208,7 +209,7 @@ TEST_F(AiInferenceSession, AMissingModelIsAnError)
 
 TEST_F(AiInferenceSession, AnUnavailableLoaderIsAnErrorWithItsReason)
 {
-    const std::shared_ptr<const OrtLoader> none = OrtLoader::load(std::vector<OrtLoader::Candidate>());
+    const std::shared_ptr<const InferenceBackend> none = OrtLoader::backend(OrtLoader::load(std::vector<OrtLoader::Candidate>()));
 
     try {
         InferenceSession::open(AiTest::modelPath("identity.onnx"), AiTest::cpuOptions(), none);
@@ -249,7 +250,7 @@ TEST_F(AiInferenceSession, AMissingProviderFallsBackToTheCpu)
 {
     const std::shared_ptr<const OrtLoader>& ort = AiTest::loader();
     std::string missing;
-    const std::vector<AiDeviceEnum> order = InferenceSession::providerOrder(eAiDeviceCuda, std::vector<std::string> { "CPUExecutionProvider" }, &missing);
+    const std::vector<AiDeviceEnum> order = OrtLoader::providerOrder(eAiDeviceCuda, std::vector<std::string> { "CPUExecutionProvider" }, &missing);
 
     EXPECT_EQ(std::vector<AiDeviceEnum> { eAiDeviceCpu }, order);
     EXPECT_EQ("CUDAExecutionProvider", missing);
@@ -258,7 +259,7 @@ TEST_F(AiInferenceSession, AMissingProviderFallsBackToTheCpu)
     if (!ort->hasProvider("CUDAExecutionProvider")) {
         AiSessionOptions options = AiTest::cpuOptions();
         options.device = eAiDeviceCuda;
-        std::shared_ptr<InferenceSession> session = InferenceSession::open(AiTest::modelPath("identity.onnx"), options, ort);
+        std::shared_ptr<InferenceSession> session = InferenceSession::open(AiTest::modelPath("identity.onnx"), options, AiTest::backend());
         EXPECT_EQ(eAiDeviceCpu, session->device());
         EXPECT_EQ(eAiDeviceCuda, session->requestedOptions().device);
         const Tensor in = rampImage(2, 3);
@@ -445,6 +446,8 @@ TEST_F(AiInferenceSession, ProvidersOnOnePhysicalDeviceShareAGateKey)
     EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceOpenvino, 0), InferenceSession::deviceGateKey(eAiDeviceCuda, 0));
     EXPECT_NE(InferenceSession::deviceGateKey(eAiDeviceCpu, 0), InferenceSession::deviceGateKey(eAiDeviceCuda, 0));
     EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceCpu, 0), InferenceSession::deviceGateKey(eAiDeviceCpu, 3));
+    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceRocm, 1), AiTest::backend()->deviceGateKey(eAiDeviceRocm, 1));
+    EXPECT_EQ(InferenceSession::deviceGateKey(eAiDeviceCuda, 2), AiTest::backend()->deviceGateKey(eAiDeviceCuda, 2));
 }
 
 TEST_F(AiAbortTiming, AnAbortStopsARunningModelWithin200Milliseconds)

@@ -40,13 +40,12 @@
 #include "Engine/Ai/Tensor.h"
 #include "Global/Enums.h"
 
-struct OrtSession;
-
 NATRON_NAMESPACE_ENTER
 
-class OrtLoader;
+class InferenceBackend;
+class InferenceBackendSession;
 
-// Any inference failure. what() carries ONNX Runtime's own message when it produced one.
+// Any inference failure. what() carries the backend's own message when it produced one.
 class AiError
     : public std::runtime_error {
 public:
@@ -91,11 +90,10 @@ enum class AiGraphOptimization {
 };
 
 struct AiSessionOptions {
-    // eAiDeviceAuto tries CUDA, MIGraphX and ROCm in turn, each only when the library offers it,
-    // then the CPU.
+    // eAiDeviceAuto tries the GPU devices the backend chooses for Auto, in its order, then the CPU.
     AiDeviceEnum device = eAiDeviceAuto;
     int gpuIndex = 0;
-    // Intra-op threads for the CPU execution provider. 0 lets ONNX Runtime choose.
+    // Intra-op threads on the CPU. 0 lets the backend choose.
     int threads = 0;
     AiGraphOptimization optimization = AiGraphOptimization::eAll;
 
@@ -114,25 +112,25 @@ struct AiTensorInfo {
 };
 
 /**
- * @brief One ONNX Runtime session on a model, on the execution provider the options and the
- * library allow. Sessions are shared through a process-wide cache, and run() may be called from
- * several threads at once.
+ * @brief One model opened by an InferenceBackend, on the device the options and the backend allow.
+ * Sessions are shared through a process-wide cache, and run() may be called from several threads
+ * at once.
  **/
 class InferenceSession {
 public:
     /**
      * @brief The cached session for modelPath, created on first use. The cache is keyed by the
-     * model's path and modification time, the options and the loader, and keeps the most recently
-     * used kCacheCapacity sessions. Throws AiError when ONNX Runtime is unavailable, or the model
-     * cannot be opened even on the CPU. Concurrent first opens of one key create one session.
+     * model's path and modification time, the options and the backend, and keeps the most
+     * recently used kCacheCapacity sessions. Throws AiError when the backend is unavailable, or the
+     * model cannot be opened even on the CPU. Concurrent first opens of one key create one session.
      **/
     static std::shared_ptr<InferenceSession> open(const std::string& modelPath,
                                                   const AiSessionOptions& options);
 
-    // As above, with an explicit ONNX Runtime instead of OrtLoader::process().
+    // As above, with an explicit backend instead of InferenceBackend::process().
     static std::shared_ptr<InferenceSession> open(const std::string& modelPath,
                                                   const AiSessionOptions& options,
-                                                  const std::shared_ptr<const OrtLoader>& loader);
+                                                  const std::shared_ptr<const InferenceBackend>& backend);
 
     static constexpr std::size_t kCacheCapacity = 8;
 
@@ -140,28 +138,16 @@ public:
     static std::size_t cacheSize();
 
     /**
-     * @brief The execution providers to try for a requested device, in order, always ending with
-     * the CPU. A device the library does not offer is dropped, and *missing (when given) receives
-     * its ONNX Runtime name.
-     **/
-    static std::vector<AiDeviceEnum> providerOrder(AiDeviceEnum requested,
-                                                   const std::vector<std::string>& available,
-                                                   std::string* missing);
-
-    // The ONNX Runtime name of a device's execution provider, for example CUDAExecutionProvider.
-    static const char* providerName(AiDeviceEnum device);
-
-    /**
-     * @brief The physical device a run on this provider and GPU index occupies, for example
-     * "amd:0" for both MIGraphX and ROCm on the first AMD GPU. Runs whose keys match share one
-     * device gate.
+     * @brief The physical device a run on this device and GPU index occupies, as
+     * InferenceBackend::process() computes it (InferenceBackend::deviceGateKey()). Runs whose keys
+     * match share one device gate.
      **/
     static std::string deviceGateKey(AiDeviceEnum device, int gpuIndex);
 
     /**
      * @brief A test hook called at the start of every run with the shapes of the model's inputs, in
-     * the model's order. A non-empty return value is treated as the message of a failed ONNX
-     * Runtime run, so error classification and the tiler's recovery can be exercised without a
+     * the model's order. A non-empty return value is treated as the message of a failed backend
+     * run, so error classification and the tiler's recovery can be exercised without a
      * device that fails. An empty function removes the hook.
      **/
     typedef std::function<std::string(const InferenceSession& session, const std::vector<std::vector<int64_t>>& inputShapes)> FailureInjector;
@@ -170,7 +156,7 @@ public:
     // Writes to the error log, or stderr when there is no application, under an "AI" heading.
     static void logWarning(const std::string& message);
 
-    // Whether an ONNX Runtime failure message describes a device or host running out of memory.
+    // Whether a backend failure message describes a device or host running out of memory.
     static bool isOutOfMemoryMessage(const std::string& message);
 
     ~InferenceSession();
@@ -213,9 +199,9 @@ public:
         return _device != eAiDeviceCpu;
     }
 
-    const std::shared_ptr<const OrtLoader>& loader() const
+    const std::shared_ptr<const InferenceBackend>& backend() const
     {
-        return _loader;
+        return _backend;
     }
 
     const std::vector<AiTensorInfo>& inputs() const
@@ -229,17 +215,13 @@ public:
     }
 
 private:
-    InferenceSession() = default;
-
-    static std::shared_ptr<InferenceSession> create(const std::string& modelPath,
-                                                    const AiSessionOptions& options,
-                                                    const std::shared_ptr<const OrtLoader>& loader);
+    InferenceSession();
 
     std::map<std::string, Tensor> runNamed(const std::map<std::string, const Tensor*>& inputs,
                                            const AiAbortPredicate& abort) const;
 
-    std::shared_ptr<const OrtLoader> _loader;
-    OrtSession* _session = nullptr;
+    std::shared_ptr<const InferenceBackend> _backend;
+    std::unique_ptr<InferenceBackendSession> _impl;
     std::string _modelPath;
     AiSessionOptions _options;
     AiDeviceEnum _device = eAiDeviceCpu;

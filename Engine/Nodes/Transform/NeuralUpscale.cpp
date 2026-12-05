@@ -35,10 +35,10 @@
 
 #include <QString>
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/InferenceSession.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/Ai/Tensor.h"
 #include "Engine/Ai/TiledInference.h"
 #include "Engine/AppManager.h"
@@ -775,8 +775,8 @@ NeuralUpscale::renderOp(const RenderActionArgs& args,
         try {
             session = InferenceSession::open(resolved->files.front(), AiSessionOptions::fromPreferences(AiGraphOptimization::eAll));
         } catch (const AiError& e) {
-            const std::shared_ptr<const OrtLoader> loader = OrtLoader::process();
-            postError((loader && !loader->available()) ? loader->unavailableReason() : std::string(e.what()));
+            const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+            postError((backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what()));
 
             return false;
         }

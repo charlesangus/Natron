@@ -90,9 +90,9 @@ attributeInt(const ModelConfig& config,
 std::shared_ptr<InferenceSession>
 openSession(const std::string& path,
             const AiSessionOptions& options,
-            const std::shared_ptr<const OrtLoader>& loader)
+            const std::shared_ptr<const InferenceBackend>& backend)
 {
-    return loader ? InferenceSession::open(path, options, loader) : InferenceSession::open(path, options);
+    return backend ? InferenceSession::open(path, options, backend) : InferenceSession::open(path, options);
 }
 
 inline int
@@ -574,11 +574,11 @@ Segmenter::Segmenter(const std::string& encoderPath,
                      const std::string& decoderPath,
                      const ModelConfig& config,
                      const AiSessionOptions& encoderOptions,
-                     const std::shared_ptr<const OrtLoader>& loader)
+                     const std::shared_ptr<const InferenceBackend>& backend)
     : _arch(archFromConfig(config))
 {
     _inputSize = attributeInt(config, "input_size", kDefaultInputSize);
-    _encoder = openSession(encoderPath, encoderOptions, loader);
+    _encoder = openSession(encoderPath, encoderOptions, backend);
 
     // The decoder is light enough that a GPU costs more than it saves, and some decoder graphs
     // (SegNext's Concat->Reshape) break under ONNX Runtime's graph optimisation.
@@ -586,7 +586,7 @@ Segmenter::Segmenter(const std::string& encoderPath,
     decoderOptions.device = eAiDeviceCpu;
     decoderOptions.threads = encoderOptions.threads;
     decoderOptions.optimization = AiGraphOptimization::eDisabled;
-    _decoder = openSession(decoderPath, decoderOptions, loader);
+    _decoder = openSession(decoderPath, decoderOptions, backend);
 
     const std::vector<AiTensorInfo>& encOutputs = _encoder->outputs();
     const std::vector<AiTensorInfo>& decInputs = _decoder->inputs();

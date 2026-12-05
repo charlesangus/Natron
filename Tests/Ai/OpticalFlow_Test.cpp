@@ -50,7 +50,7 @@ typedef std::vector<std::vector<int64_t>> Shapes;
 std::shared_ptr<InferenceSession>
 openFlow(const char* name = "flow-constant.onnx")
 {
-    return InferenceSession::open(AiTest::modelPath(name), AiTest::cpuOptions(), AiTest::loader());
+    return InferenceSession::open(AiTest::modelPath(name), AiTest::cpuOptions(), AiTest::backend());
 }
 
 OpticalFlowFrame
@@ -146,7 +146,7 @@ class AiOpticalFlow
 protected:
     void SetUp() override
     {
-        ASSERT_TRUE(AiTest::loader()->available()) << AiTest::loader()->unavailableReason();
+        ASSERT_TRUE(AiTest::backend()->available()) << AiTest::backend()->unavailableReason();
     }
 };
 

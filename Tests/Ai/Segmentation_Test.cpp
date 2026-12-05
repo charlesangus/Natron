@@ -123,7 +123,7 @@ fakeSegNext()
 {
     return std::unique_ptr<Segmenter>(new Segmenter(AiTest::modelPath("seg-segnext-encoder.onnx"),
                                                     AiTest::modelPath("seg-segnext-decoder.onnx"),
-                                                    fakeConfig("segnext"), AiTest::cpuOptions(), AiTest::loader()));
+                                                    fakeConfig("segnext"), AiTest::cpuOptions(), AiTest::backend()));
 }
 
 std::unique_ptr<Segmenter>
@@ -131,7 +131,7 @@ fakeSam()
 {
     return std::unique_ptr<Segmenter>(new Segmenter(AiTest::modelPath("seg-sam-encoder.onnx"),
                                                     AiTest::modelPath("seg-sam-decoder.onnx"),
-                                                    fakeConfig("sam2"), AiTest::cpuOptions(), AiTest::loader()));
+                                                    fakeConfig("sam2"), AiTest::cpuOptions(), AiTest::backend()));
 }
 
 SegmentationKey
@@ -231,7 +231,7 @@ class AiSegmentation
 protected:
     void SetUp() override
     {
-        ASSERT_TRUE(AiTest::loader()->available()) << AiTest::loader()->unavailableReason();
+        ASSERT_TRUE(AiTest::backend()->available()) << AiTest::backend()->unavailableReason();
     }
 };
 
@@ -578,7 +578,7 @@ TEST_F(AiSegmentation, RealSegNextSegmentsABrightSquare)
 
         return;
     }
-    Segmenter seg(encoder, (std::filesystem::path(dir) / "decoder.onnx").string(), config, AiTest::cpuOptions(), AiTest::loader());
+    Segmenter seg(encoder, (std::filesystem::path(dir) / "decoder.onnx").string(), config, AiTest::cpuOptions(), AiTest::backend());
 
     // A positive click in the middle of a bright square on a dark ground.
     const int w = 320, h = 240;

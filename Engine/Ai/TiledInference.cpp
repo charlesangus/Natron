@@ -274,7 +274,7 @@ runTiled(const std::shared_ptr<InferenceSession>& session,
                 InferenceSession::logWarning(std::string(e.what()) + "; retrying on the CPU");
                 AiSessionOptions cpu = current->requestedOptions();
                 cpu.device = eAiDeviceCpu;
-                current = InferenceSession::open(current->modelPath(), cpu, current->loader());
+                current = InferenceSession::open(current->modelPath(), cpu, current->backend());
                 info.cpuFallback = true;
                 continue;
             }

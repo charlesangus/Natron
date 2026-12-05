@@ -143,15 +143,15 @@ public:
     /**
      * @brief Opens both graphs, the encoder with encoderOptions (usually
      * AiSessionOptions::fromPreferences()), the decoder on the CPU. config gives the architecture
-     * ("sam2", "sam" or "segnext") and the input_size and prev_mask_size attributes. A null loader
-     * means OrtLoader::process(). Throws AiError when a graph cannot be opened, or does not have the
+     * ("sam2", "sam" or "segnext") and the input_size and prev_mask_size attributes. A null backend
+     * means InferenceBackend::process(). Throws AiError when a graph cannot be opened, or does not have the
      * inputs and outputs of a segmentation decoder, or the architecture is not a segmentation one.
      **/
     Segmenter(const std::string& encoderPath,
               const std::string& decoderPath,
               const ModelConfig& config,
               const AiSessionOptions& encoderOptions,
-              const std::shared_ptr<const OrtLoader>& loader = std::shared_ptr<const OrtLoader>());
+              const std::shared_ptr<const InferenceBackend>& backend = std::shared_ptr<const InferenceBackend>());
 
     ~Segmenter();
 

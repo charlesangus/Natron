@@ -35,9 +35,9 @@
 
 #include <QString>
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/ModelDownloader.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/ChoiceOption.h"
@@ -656,8 +656,8 @@ VectorGenerator::neuralSession(const std::string& path,
         _session.reset();
         _sessionPath.clear();
         _sessionOptions = AiSessionOptions();
-        const std::shared_ptr<const OrtLoader> loader = OrtLoader::process();
-        *message = (loader && !loader->available()) ? loader->unavailableReason() : std::string(e.what());
+        const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
+        *message = (backend && !backend->available()) ? backend->unavailableReason() : std::string(e.what());
     }
 
     return _session;

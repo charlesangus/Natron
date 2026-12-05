@@ -51,8 +51,8 @@
 
 #include "Global/StrUtils.h"
 
+#include "Engine/Ai/InferenceBackend.h"
 #include "Engine/Ai/ModelRegistry.h"
-#include "Engine/Ai/OrtLoader.h"
 #include "Engine/AppInstance.h"
 #include "Engine/AppManager.h"
 #include "Engine/CacheRetention.h"
@@ -617,16 +617,17 @@ Settings::initializeKnobsAi()
 void
 Settings::refreshAiDetectedProviders()
 {
-    const std::shared_ptr<const OrtLoader> ort = OrtLoader::process();
+    const std::shared_ptr<const InferenceBackend> backend = InferenceBackend::process();
     std::string text;
 
-    if (ort->available()) {
-        text = "ONNX Runtime " + ort->versionString() + ": ";
-        for (std::size_t i = 0; i < ort->providers().size(); ++i) {
-            text += (i == 0 ? "" : ", ") + ort->providers()[i];
+    if (backend->available()) {
+        text = backend->name() + ": ";
+        const std::vector<std::string> providers = backend->detectedProviders();
+        for (std::size_t i = 0; i < providers.size(); ++i) {
+            text += (i == 0 ? "" : ", ") + providers[i];
         }
     } else {
-        text = ort->unavailableReason();
+        text = backend->unavailableReason();
     }
     // A Settings knob change invalidates every node's hash, so an unchanged line is not rewritten.
     if (_aiDetectedProviders->getValue() != text) {

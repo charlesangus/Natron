@@ -37,7 +37,6 @@
 
 #include "Engine/Ai/AiLog.h"
 #include "Engine/AppManager.h"
-#include "Engine/Settings.h"
 #include "Engine/StandardPaths.h"
 
 NATRON_NAMESPACE_ENTER
@@ -302,32 +301,61 @@ OrtLoader::setTelemetryOptOutForTesting(bool optOut)
 }
 
 const char*
-OrtLoader::disabledReason()
+OrtLoader::providerName(AiDeviceEnum device)
 {
-    return "AI is disabled in Preferences";
+    switch (device) {
+    case eAiDeviceCuda:
+        return "CUDAExecutionProvider";
+    case eAiDeviceMigraphx:
+        return "MIGraphXExecutionProvider";
+    case eAiDeviceRocm:
+        return "ROCMExecutionProvider";
+    case eAiDeviceOpenvino:
+        return "OpenVINOExecutionProvider";
+    case eAiDeviceAuto:
+    case eAiDeviceCpu:
+        break;
+    }
+
+    return "CPUExecutionProvider";
+}
+
+std::vector<AiDeviceEnum>
+OrtLoader::providerOrder(AiDeviceEnum requested,
+                         const std::vector<std::string>& available,
+                         std::string* missing)
+{
+    auto offered = [&available](AiDeviceEnum device) {
+        return std::find(available.begin(), available.end(), providerName(device)) != available.end();
+    };
+    std::vector<AiDeviceEnum> order;
+
+    if (requested == eAiDeviceAuto) {
+        for (AiDeviceEnum device : { eAiDeviceCuda, eAiDeviceMigraphx, eAiDeviceRocm }) {
+            if (offered(device)) {
+                order.push_back(device);
+            }
+        }
+    } else if (requested != eAiDeviceCpu) {
+        if (offered(requested)) {
+            order.push_back(requested);
+        } else if (missing) {
+            *missing = providerName(requested);
+        }
+    }
+    order.push_back(eAiDeviceCpu);
+
+    return order;
 }
 
 std::shared_ptr<const OrtLoader>
-OrtLoader::process()
+OrtLoader::process(const std::string& preferencePath)
 {
     static std::mutex mutex;
     // Never destroyed: the loaded library's threads may outlive static destruction at exit.
     static std::shared_ptr<const OrtLoader>* loaded = new std::shared_ptr<const OrtLoader>();
     static std::string attemptedPreferencePath;
 
-    SettingsPtr settings = appPTR ? appPTR->getCurrentSettings() : SettingsPtr();
-    if (!settings || !settings->isAiEnabled()) {
-        static const std::shared_ptr<const OrtLoader> disabled = []() {
-            std::shared_ptr<OrtLoader> loader(new OrtLoader);
-            loader->_reason = disabledReason();
-
-            return std::shared_ptr<const OrtLoader>(loader);
-        }();
-
-        return disabled;
-    }
-
-    const std::string preferencePath = settings->getAiOrtLibraryPath();
     std::lock_guard<std::mutex> lock(mutex);
     if (*loaded && ((*loaded)->available() || (preferencePath == attemptedPreferencePath))) {
         return *loaded;

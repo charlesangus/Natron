@@ -766,6 +766,27 @@ TEST_F(NativeGoldenTest, LensFlare)
     run(generatorSpec("LensFlare", PLUGINID_NATRON_LENSFLARE, PLUGIN_MAJOR_NATRON_LENSFLARE), v);
 }
 
+bool
+quickStarburst(const GoldenGraph& g, double blades)
+{
+    return quickLensFlare(g) && num(g, kLensFlareParamStarburstResolution, { 0. }) && num(g, kLensFlareParamStarburstSamples, { 3. }) && num(g, std::string(kLensFlareStarburstAperturePrefix) + "Blades", { blades });
+}
+
+TEST_F(NativeGoldenTest, LensFlareStarburst)
+{
+    std::vector<GoldenVariant> v;
+    v.push_back(variant("blades6", [](const GoldenGraph& g) { return quickStarburst(g, 6.); }));
+    v.push_back(variant("blades7", [](const GoldenGraph& g) { return quickStarburst(g, 7.); }));
+    v.push_back(variant("dustyOffAxis", [](const GoldenGraph& g) {
+        const std::string prefix = kLensFlareStarburstAperturePrefix;
+        return quickStarburst(g, 6.) && num(g, std::string(kLensFlareParamLightPrefix) + "1" + kLensFlareLightPositionSuffix, { 50., 10. }) && num(g, prefix + "DustStrength", { 1. }) && num(g, prefix + "DustDensity", { 0.8 }) && num(g, prefix + "ScratchesStrength", { 1. });
+    }));
+    v.push_back(variant("scaleWithFStop", [](const GoldenGraph& g) {
+        return quickStarburst(g, 6.) && num(g, kLensFlareParamFStop, { 11. }) && num(g, kLensFlareParamStarburstScaleWithFStop, { 1. });
+    }));
+    run(generatorSpec("LensFlare", PLUGINID_NATRON_LENSFLARE, PLUGIN_MAJOR_NATRON_LENSFLARE), v);
+}
+
 TEST_F(NativeGoldenTest, Noise)
 {
     std::vector<GoldenVariant> v;

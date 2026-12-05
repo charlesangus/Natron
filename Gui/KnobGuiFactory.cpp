@@ -40,6 +40,7 @@
 #include "Engine/KnobShuffleMap.h"
 #include "Engine/KnobTypes.h"
 
+#include "Gui/DeepSampleTable.h"
 #include "Gui/DockablePanel.h"
 #include "Gui/KnobGui.h"
 #include "Gui/KnobGuiBool.h"
@@ -148,6 +149,9 @@ KnobGuiFactory::createGuiForKnob(KnobIPtr knob,
     }
     if (LoopFeedbackBeginList::isListKnob(knob)) {
         return LoopFeedbackBeginList::BuildKnobGui(knob, container);
+    }
+    if (DeepSampleTable::isTableKnob(knob)) {
+        return DeepSampleTable::BuildKnobGui(knob, container);
     }
     KnobSeparatorPtr isSeparator = std::dynamic_pointer_cast<KnobSeparator>(knob);
     if (isSeparator && !isSeparator->getColorWheelGrid().empty()) {

@@ -294,16 +294,26 @@ TEST_F(NativeLensFlareTest, KnobsHaveTheirDefaults)
     EXPECT_EQ(std::string("1024"), sizes[resolution->getDefaultValue(0)].id);
 }
 
-TEST_F(NativeLensFlareTest, GhostApertureInputIsOptional)
+TEST_F(NativeLensFlareTest, ApertureInputsAreOptional)
 {
     resetProject();
     NodePtr node = makeNode();
     ASSERT_TRUE(node != nullptr);
     EffectInstancePtr effect = node->getEffectInstance();
 
-    EXPECT_EQ(1, effect->getNInputs());
+    EXPECT_EQ(2, effect->getNInputs());
     EXPECT_EQ(std::string("Ghost Aperture"), effect->getInputLabel(kLensFlareInputGhostAperture));
     EXPECT_TRUE(effect->isInputOptional(kLensFlareInputGhostAperture));
+    EXPECT_EQ(std::string("Starburst Aperture"), effect->getInputLabel(kLensFlareInputStarburstAperture));
+    EXPECT_TRUE(effect->isInputOptional(kLensFlareInputStarburstAperture));
+
+    std::list<ImageLayerDesc> layers;
+    layers.push_back(ImageLayerDesc::getRGBAComponents());
+    std::vector<RenderedPlane> planes;
+    std::string error;
+    const RectI window(0, 0, 64, 48);
+    ASSERT_TRUE(renderNodePlanesDirect(node, kTime, ViewIdx(0), 0, window, layers, &planes, &error)) << error;
+    ASSERT_EQ(1u, planes.size());
 }
 
 TEST_F(NativeLensFlareTest, RegionOfDefinitionFollowsTheExtent)

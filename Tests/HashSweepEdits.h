@@ -310,12 +310,14 @@ makeValueEdit(Knob<T>* knob,
 
 struct BaseKnobValue {
     const char* knobName;
-    int value;
+    double value;
 };
 
 // Plugins whose default render is too costly to repeat for every edit of a sweep under a debug
 // build. Each is rendered from the cheapest state of the listed integer or choice knobs, and
-// every edit is still applied on top of it.
+// every edit is still applied on top of it. LensFlare's starburst is off in its base state, so
+// only the edit of Starburst Intensity renders it, and then at the smallest resolution and sample
+// count.
 inline const std::vector<BaseKnobValue>*
 baseStateFor(const std::string& pluginID)
 {
@@ -325,6 +327,9 @@ baseStateFor(const std::string& pluginID)
         { "minDivisions", 1 },
         { "maxDivisions", 1 },
         { "supersampling", 0 },
+        { "starburstIntensity", 0. },
+        { "starburstResolution", 0 },
+        { "starburstSamples", 0 },
     };
     static const std::vector<BaseKnobValue> lensFlareState(lensFlare, lensFlare + sizeof(lensFlare) / sizeof(lensFlare[0]));
     if (pluginID == "LensFlare") {
@@ -344,7 +349,9 @@ applyBaseState(const NodePtr& node)
     for (std::size_t i = 0; i < state->size(); ++i) {
         const KnobIPtr knob = node->getKnobByName((*state)[i].knobName);
         if (KnobIntBase* intKnob = dynamic_cast<KnobIntBase*>(knob.get())) {
-            setStatic<int>(intKnob, (*state)[i].value, 0);
+            setStatic<int>(intKnob, (int)(*state)[i].value, 0);
+        } else if (KnobDoubleBase* doubleKnob = dynamic_cast<KnobDoubleBase*>(knob.get())) {
+            setStatic<double>(doubleKnob, (*state)[i].value, 0);
         }
     }
 }

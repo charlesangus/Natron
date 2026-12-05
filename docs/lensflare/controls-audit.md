@@ -128,16 +128,16 @@ The starburst has its own aperture form with the same fields as above, under the
 
 | realflare field | Our knob | Our default | realflare default | Owner or decision |
 |---|---|---|---|---|
-| `starburst.aperture.* (every field of the aperture form)` | starburst knobs | set by M468 - LensFlare Starburst | - | M468 - LensFlare Starburst |
-| `starburst.diffraction.intensity` | starburst knobs | set by M468 - LensFlare Starburst | 1 | M468 - LensFlare Starburst |
-| `starburst.diffraction.blur` | starburst knobs | set by M468 - LensFlare Starburst | 0 | M468 - LensFlare Starburst |
-| `starburst.diffraction.rotation` | starburst knobs | set by M468 - LensFlare Starburst | 0 | M468 - LensFlare Starburst |
-| `starburst.diffraction.rotation_weight` | starburst knobs | set by M468 - LensFlare Starburst | 1 | M468 - LensFlare Starburst |
-| `starburst.diffraction.vignetting` | starburst knobs | set by M468 - LensFlare Starburst | 1 | M468 - LensFlare Starburst |
-| `starburst.camera.scale_with_fstop` | starburst knobs | set by M468 - LensFlare Starburst | False | M468 - LensFlare Starburst |
-| `starburst.camera.scale` | starburst knobs | set by M468 - LensFlare Starburst | 1 | M468 - LensFlare Starburst |
-| `starburst.render.resolution` | starburst knobs | set by M468 - LensFlare Starburst | 1024 | M468 - LensFlare Starburst |
-| `starburst.render.samples` | starburst knobs | set by M468 - LensFlare Starburst | 7 | M468 - LensFlare Starburst |
+| `starburst.aperture.*` (every field of the aperture form) | `starburstAperture<Name>` (Size, Blades, Roundness, Rotation, Softness, Grating*, Scratches*, Dust*, Image*) and the Starburst Aperture input | same defaults as the ghost aperture form, with 6 blades | same form defaults | Ported: M468 - LensFlare Starburst; the image file becomes the Starburst Aperture input |
+| `starburst.diffraction.intensity` | `starburstIntensity` | 5000 | 1 | Ported: M468 - LensFlare Starburst; 0 turns the starburst off; the default is raised because the star carries the light's whole intensity and would otherwise be invisible at light Intensity 1 |
+| `starburst.diffraction.blur` | `starburstBlur` | 0 | 0 | Ported: M468 - LensFlare Starburst; a jitter radius in pixels |
+| `starburst.diffraction.rotation` | `starburstRotation` | 0 | 0 | Ported: M468 - LensFlare Starburst; degrees, up to 180 |
+| `starburst.diffraction.rotation_weight` | `starburstRotationWeight` | 1 | 1 | Ported: M468 - LensFlare Starburst; 0 to 2 |
+| `starburst.diffraction.vignetting` | `starburstVignetting` | 1 | 1 | Ported: M468 - LensFlare Starburst |
+| `starburst.camera.scale_with_fstop` | `starburstScaleWithFStop` | off | False | Ported: M468 - LensFlare Starburst; off sizes it at f/2.8 |
+| `starburst.camera.scale` | `starburstScale` | 1 | 1 | Ported: M468 - LensFlare Starburst |
+| `starburst.render.resolution` | `starburstResolution` (choice 256 to 4096) | 1024 | 1024 | Ported: M468 - LensFlare Starburst |
+| `starburst.render.samples` | `starburstSamples` | 7 | 7 | Ported: M468 - LensFlare Starburst; 2 to the power of it wavelengths per pixel, up to 12 |
 | `starburst.camera.occlusion` | none | - | True | Scope Out: realflare's hidden, unused starburst `occlusion` flag is not ported |
 
 ## Diagram (`Project.diagram`)

@@ -1,0 +1,47 @@
+# M816 - Overlay Press Waits For Pen Map
+
+A press on a mapped overlay must not be refused just because the pen map is still being prepared. `ViewerTabPrivate::mapPenThroughChain` (`Gui/ViewerTab20.cpp` ~382-405 in the source note; the function sits near ~319-438 on `feature/f25-overlay-flow`) refuses a press when the prepared map for the chain's current state (for example SplineWarp) isn't ready. The press then falls through to the viewer's rectangle selection, clears the Roto selection and the drag does nothing. It was seen once in `Tests/gui/m435_overlays_through_warps.py`'s roto-splinewarp case (run 47540314362), passing on re-run, and users hit it too when pressing quickly after a change. This milestone holds the press (or prepares the map for it) instead. It follows M435 - Overlays Deform Through Warps and is a member of F25 - Overlay Flow.
+
+## Scope
+
+**In:**
+- Handling a press, and its following drag and release, while the pen map for the current chain state is pending.
+- The GUI script waiting for the pen map as well as the drawing.
+
+**Out:**
+- Making the map itself faster or scheduled earlier (M814 - Overlay Jobs Before Renders).
+- Presses on unmapped overlays (no chain): unchanged.
+
+**Edge cases:**
+- The held press must not freeze the event loop: a bounded wait or a deferred replay, never a blocking spin on the GUI thread.
+- If the map never arrives (abort, error, chain changed again) the press is released to the old behaviour or dropped after the bound, with no stuck state; a second press, a key press or a release cancels a held one.
+- The replayed press uses its original position and modifiers; the drag that followed during the hold is replayed in order or collapsed to its latest position.
+- A state change during the hold (another knob edit) makes the held press wait for the new map, within the bound.
+- Several overlays (Roto, Transform, Tracker) in the chain: only the pressed overlay's map matters.
+
+**Assumptions:**
+- Unconfirmed: whether deferred replay or synchronous preparation of the map for the press is better. Synchronous preparation can take seconds through a heavy warp, so deferred replay is the default; the first task decides and records it.
+
+## Phase 816.1: Hold the press
+
+- [ ] M816.P1.T1 — Read the press path and record the hold design
+  - files: `Gui/ViewerTab20.cpp` (`mapPenThroughChain`, its caller ~257), `Gui/ViewerTabPrivate.h` (~327), `Engine/OverlayPointMap.{h,cpp}` (readiness query and completion signal)
+  - approach: find how readiness is known and what signals completion; choose deferred replay (preferred) or bounded synchronous preparation, set the bound, and add a `## Decisions` entry here.
+  - verify: the Decision names the mechanism, the bound and the cancel conditions.
+  - size: M
+
+- [ ] M816.P1.T2 — Hold and replay the press
+  - files: `Gui/ViewerTab20.cpp`, `Gui/ViewerTabPrivate.h`, `Gui/ViewerGL.cpp` if press events are routed there
+  - approach: when the map is pending, store the press (position, button, modifiers), do not let it reach rectangle selection, and replay it on map completion or release it after the bound. Handle the edge cases in Scope.
+  - verify: a headless or GUI-harness test presses during a pending map and asserts the Roto selection is not cleared and the replayed press starts the drag; a second case asserts the held press is released after the bound when the map never arrives.
+  - size: L
+
+## Phase 816.2: GUI script
+
+- [ ] M816.P2.T1 — Make the GUI test wait for the pen map and cover a quick press
+  - files: `Tests/gui/m435_overlays_through_warps.py`
+  - approach: after each state change wait for the pen map's ready signal as well as the drawing; add a case that presses immediately after a change and checks the drag moves the point. Script 2D knobs with `.set(x, y)`.
+  - verify: the script passes on the remote gate; the immediate-press case fails with the P1.T2 change reverted.
+  - size: M
+
+**Verification gate:** the P1.T2 tests, `m435_overlays_through_warps.py` green across three consecutive remote GUI runs, and a check under Xvfb that the viewer stays responsive while a press is held.

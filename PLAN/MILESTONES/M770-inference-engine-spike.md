@@ -38,6 +38,8 @@ Measures whether ncnn can replace ONNX Runtime (ORT) for every E16 - AI Tools mo
 - 2026-12-05 — OpenVINO: yes (user). OpenVINO is the CPU engine, ncnn Vulkan the GPU engine; M773 - OpenVINO CPU Backend goes ahead.
 - 2026-12-05 — The 9 models ncnn can't run correctly get re-exports planned now, before M774 - Remove ONNX Runtime (user); filed to the inbox.
 
+- 2026-12-05 — Published ncnn-models-1 on natron-models: denoise-nind, rawdenoise-nind (bayer+linear, fp32 only), upscale-bsrgan (x4 only). Reconversion was byte-identical to the bench run; sha256s in tools/ai/ncnn-manifest-fragment.json (57dfcebf1a).
+
 ## Phase 770.1: Convert
 
 - [x] M770.P1.T1 — Write the ncnn conversion script
@@ -62,7 +64,7 @@ Measures whether ncnn can replace ONNX Runtime (ORT) for every E16 - AI Tools mo
 
 ## Phase 770.3: Publish
 
-- [ ] M770.P3.T1 — Publish the converted packages
+- [x] M770.P3.T1 — Publish the converted packages
   - files: release `ncnn-models-1` on `charlesangus/natron-models` (assets only); `tools/ai/convert-ncnn-models.py` (writes a manifest fragment)
   - approach: after the user's answer, upload every successfully converted `.ncnn.dtmodel` with `gh release upload`; have the script emit `ncnn-manifest-fragment.json` (id, package, files, url, sha256, size, licences copied from the source entry) that M772 - ncnn Inference Backend merges into the manifest. Commit the fragment beside the script.
   - verify: `curl -sIL` each uploaded URL returns 200; `sha256sum` of each downloaded asset equals the fragment's value.

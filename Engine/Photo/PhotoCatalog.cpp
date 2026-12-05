@@ -2936,6 +2936,38 @@ PhotoCatalog::deleteKeyword(const std::string& path)
     return std::string();
 }
 
+std::string
+PhotoCatalog::imageCountUnderKeyword(const std::string& path, int* count)
+{
+    *count = 0;
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    if (!_db) {
+        return kNotOpenText;
+    }
+    KeywordLinker linker(_db);
+    if (!linker.ok()) {
+        return "Cannot read the photo catalog: " + linker.error();
+    }
+    std::int64_t leaf = 0;
+    std::string error = linker.resolvePath(path, false, &leaf, nullptr);
+    if (!error.empty() || leaf == 0) {
+        return error;
+    }
+    Statement select(_db, "WITH RECURSIVE d(id) AS (SELECT ?1 UNION SELECT k.id FROM keywords k JOIN d ON k.parent_id = d.id) "
+                          "SELECT count(DISTINCT image_id) FROM image_keywords WHERE keyword_id IN (SELECT id FROM d)");
+    if (!select.ok()) {
+        return "Cannot read the photo catalog: " + select.error();
+    }
+    select.bindInt(1, leaf);
+    if (select.step()) {
+        *count = static_cast<int>(select.columnInt(0));
+    }
+    return select.error();
+}
+
 namespace {
 
 // SQLite's default limit on bound parameters is far above this; chunks keep each query short.
@@ -3253,6 +3285,17 @@ PhotoCatalog::metadataOf(ItemKind kind, std::int64_t id, MetadataFields* fields,
 std::string
 PhotoCatalog::applyMetadata(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, const MetadataFields& fields, unsigned mask)
 {
+    Lease lease(*this);
+    if (!lease.ok()) {
+        return std::string(kCatalogBusyText);
+    }
+    return applyMetadata(imageIds, takeIds, fields, mask, lease);
+}
+
+std::string
+PhotoCatalog::applyMetadata(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, const MetadataFields& fields, unsigned mask,
+                            ImportLease& lease)
+{
     const unsigned ownFields = eFieldRating | eFieldPick | eFieldLabel;
     const unsigned imageFields = eFieldTitle | eFieldCaption | eFieldKeywords;
     mask &= ownFields | imageFields;
@@ -3273,7 +3316,6 @@ PhotoCatalog::applyMetadata(const std::vector<std::int64_t>& imageIds, const std
             }
         }
     }
-    Lease lease(*this);
     if (!lease.ok()) {
         return std::string(kCatalogBusyText);
     }
@@ -3491,15 +3533,20 @@ PhotoCatalog::editKeywordTree(const std::function<std::string(std::vector<std::i
     Change collections;
     collections.kind = ItemKind::eCollection;
     collections.fields = eFieldCollections;
+    const int changesBefore = sqlite3_total_changes(_db);
     error = edit(&images.ids, &collections.ids);
     if (!error.empty()) {
         return error;
     }
+    const bool changed = sqlite3_total_changes(_db) != changesBefore;
     error = tx.commit();
     if (!error.empty()) {
         return error;
     }
     lease.release();
+    if (!changed) {
+        return std::string();
+    }
     images.ids = uniqueIds(images.ids);
     std::sort(images.ids.begin(), images.ids.end());
     notifySubscribers(images);

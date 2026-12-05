@@ -1817,6 +1817,56 @@ TEST_F(PhotoKeywordTreeTest, RenameShowsOnAllImagesAndSmartCollectionsFollow)
     EXPECT_EQ("", _catalog.renameKeyword("Pets|Hound", "Hound"));
 }
 
+TEST_F(PhotoKeywordTreeTest, EditsThatChangeNothingDoNotNotify)
+{
+    ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg") }, { "Pets|Dog" }));
+    ASSERT_EQ("", _catalog.createKeyword("Europe"));
+    std::vector<PhotoCatalog::Change> seen;
+    _catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+    ASSERT_EQ("", _catalog.createKeyword("Europe"));
+    ASSERT_EQ("", _catalog.renameKeyword("Pets|Dog", "Dog"));
+    ASSERT_EQ("", _catalog.moveKeyword("Pets|Dog", "Pets"));
+    EXPECT_EQ(0u, seen.size());
+
+    ASSERT_EQ("", _catalog.createKeyword("Europe|France"));
+    ASSERT_EQ(1u, seen.size());
+    EXPECT_TRUE(seen[0].ids.empty());
+}
+
+TEST_F(PhotoKeywordTreeTest, CountsTheImagesUnderAKeyword)
+{
+    ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg"), id("b.jpg") }, { "Places|Paris" }));
+    ASSERT_EQ("", _catalog.addKeywords({ id("b.jpg"), id("c.jpg") }, { "Places" }));
+    ASSERT_EQ("", _catalog.createKeyword("Empty"));
+    int count = -1;
+    ASSERT_EQ("", _catalog.imageCountUnderKeyword("Places", &count));
+    EXPECT_EQ(3, count) << "each image once, whether it holds the keyword or one below it";
+    ASSERT_EQ("", _catalog.imageCountUnderKeyword("Places|Paris", &count));
+    EXPECT_EQ(2, count);
+    ASSERT_EQ("", _catalog.imageCountUnderKeyword("Empty", &count));
+    EXPECT_EQ(0, count);
+    ASSERT_EQ("", _catalog.imageCountUnderKeyword("Nowhere", &count));
+    EXPECT_EQ(0, count);
+}
+
+TEST_F(PhotoKeywordTreeTest, ApplyMetadataRunsUnderAReservedLease)
+{
+    PhotoCatalog::MetadataFields fields;
+    fields.rating = 4;
+    std::vector<PhotoCatalog::Change> seen;
+    _catalog.subscribe([&seen](const PhotoCatalog::Change& c) { seen.push_back(c); });
+    PhotoCatalog::ImportLease lease(_catalog);
+    ASSERT_TRUE(lease.ok());
+    EXPECT_EQ(PhotoCatalog::busyError(), _catalog.applyMetadata({ id("a.jpg") }, {}, fields, PhotoCatalog::eFieldRating));
+    ASSERT_EQ("", _catalog.applyMetadata({ id("a.jpg") }, {}, fields, PhotoCatalog::eFieldRating, lease));
+    EXPECT_FALSE(lease.ok()) << "released before the notification";
+    EXPECT_EQ(1u, seen.size());
+    std::vector<PhotoCatalog::ImageDetails> details;
+    ASSERT_EQ("", _catalog.imageDetails({ id("a.jpg") }, &details));
+    ASSERT_EQ(1u, details.size());
+    EXPECT_EQ(4, details[0].rating);
+}
+
 TEST_F(PhotoKeywordTreeTest, MergeUnitesTwoKeywordsImages)
 {
     ASSERT_EQ("", _catalog.addKeywords({ id("a.jpg"), id("b.jpg") }, { "Dog" }));

@@ -41,11 +41,13 @@ class PhotoCatalog;
  *
  * Edits go to the catalog through its setters and never to a sidecar. Rating, pick and label of
  * a selected take are the take's own; title, caption and keywords of a take are its image's.
+ * Title, caption and keyword edits, which touch every image of the selection, run in order on a
+ * worker thread; a failure is reported through editFailed and the pane reads again.
  *
  * What the pane shows is read on a worker thread under PhotoCatalog::PreemptibleReads, so a
  * large selection never stalls the GUI thread; a newer selection or a catalog change cancels a
- * running read and starts another. Until the first read for a selection lands, the fields are
- * read-only.
+ * running read and starts another. Until a read for the selection lands, the fields are
+ * read-only; a failed read clears them and leaves them so.
  *
  * Scripts read natronPhotoMetadataItems (tiles selected), natronPhotoMetadataLoading,
  * natronPhotoMetadataTitle, natronPhotoMetadataCaption, natronPhotoMetadataRating,
@@ -64,8 +66,8 @@ public:
     explicit PhotoMetadataPane(QWidget* parent = nullptr);
     ~PhotoMetadataPane() override;
 
-    /// Switches to another catalog or none, cancelling and waiting for a running read. The
-    /// catalog must outlive the pane or be detached first.
+    /// Switches to another catalog or none, cancelling and waiting for a running read and
+    /// waiting for pending edits. The catalog must outlive the pane or be detached first.
     void setCatalog(PhotoCatalog* catalog);
 
     /// The tiles to show and edit; a read follows shortly after.

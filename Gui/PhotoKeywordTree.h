@@ -67,10 +67,6 @@ public:
     /// The keyword path at a viewport position, empty when there is none.
     QString pathAt(const QPoint& pos) const;
 
-    /// Images holding the keyword at path or one below it, as far as the totals tell: an image
-    /// holding two of them counts twice.
-    int imageCountUnder(const QString& path) const;
-
     /// Every keyword path shown, in tree order.
     QStringList paths() const;
 

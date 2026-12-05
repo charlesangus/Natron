@@ -462,6 +462,9 @@ struct PhotoLibraryPanel::Implementation {
     void copyMetadata();
     void pasteMetadata();
     void syncMetadata();
+    /// Writes on the job worker: keywords for thousands of tiles take long enough to stall the GUI.
+    void applyMetadataJob(const QString& label, const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds,
+                          const PhotoCatalog::MetadataFields& fields, unsigned mask, const QString& summary);
     void runSidecar(bool write);
     enum CullField {
         eCullRating,
@@ -1522,9 +1525,21 @@ PhotoLibraryPanel::Implementation::pasteMetadata()
                     tr("Paste"), copiedMetadata, kPasteFieldsKey, &mask)) {
         return;
     }
-    if (succeeded(catalog->applyMetadata(imageIds, takeIds, copiedMetadata, mask))) {
-        showMessage(tr("Pasted metadata onto %n tile(s)", nullptr, count));
-    }
+    applyMetadataJob(tr("Pasting metadata..."), imageIds, takeIds, copiedMetadata, mask, tr("Pasted metadata onto %n tile(s)", nullptr, count));
+}
+
+void
+PhotoLibraryPanel::Implementation::applyMetadataJob(const QString& label, const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds,
+                                                    const PhotoCatalog::MetadataFields& fields, unsigned mask, const QString& summary)
+{
+    PhotoCatalog* target = catalog.get();
+    startJob(label, false, [target, imageIds, takeIds, fields, mask, summary](const std::shared_ptr<JobShared>&, PhotoCatalog::ImportLease& lease) {
+        JobResult out;
+        out.error = fromStd(target->applyMetadata(imageIds, takeIds, fields, mask, lease));
+        out.summary = summary;
+
+        return out;
+    });
 }
 
 void
@@ -1560,9 +1575,7 @@ PhotoLibraryPanel::Implementation::syncMetadata()
                     tr("Sync"), fields, kSyncFieldsKey, &mask)) {
         return;
     }
-    if (succeeded(catalog->applyMetadata(imageIds, takeIds, fields, mask))) {
-        showMessage(tr("Synced the metadata of %1 onto %n tile(s)", nullptr, count).arg(name));
-    }
+    applyMetadataJob(tr("Syncing metadata..."), imageIds, takeIds, fields, mask, tr("Synced the metadata of %1 onto %n tile(s)", nullptr, count).arg(name));
 }
 
 void
@@ -1871,6 +1884,7 @@ PhotoLibraryPanel::Implementation::finishJob()
     model->refresh();
     rebuildFolders();
     refreshSidebar();
+    metadata->refresh();
     if (result.error.isEmpty()) {
         showMessage(result.summary);
     } else {
@@ -2117,6 +2131,7 @@ PhotoLibraryPanel::findMissingFolder()
     }
     _imp->model->refresh();
     _imp->rebuildFolders();
+    _imp->metadata->refresh();
     _imp->showMessage(tr("Folder relocated"));
 }
 

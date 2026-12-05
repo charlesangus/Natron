@@ -321,6 +321,11 @@ public:
     /// commit: the images and the takes edited, each with the fields that changed on them.
     std::string applyMetadata(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, const MetadataFields& fields, unsigned mask);
 
+    /// applyMetadata() for a caller that reserved the catalog beforehand; the lease is released
+    /// before the change notifications.
+    std::string applyMetadata(const std::vector<std::int64_t>& imageIds, const std::vector<std::int64_t>& takeIds, const MetadataFields& fields, unsigned mask,
+                              ImportLease& lease);
+
     struct SidecarResult {
         std::vector<std::int64_t> succeeded;
         std::vector<std::pair<std::int64_t, std::string>> failures; ///< id and message
@@ -509,11 +514,16 @@ public:
     /// unknown path is an error.
     std::string deleteKeyword(const std::string& path);
 
+    /// How many images hold the keyword at path or one below it; 0 for an unknown path.
+    std::string imageCountUnderKeyword(const std::string& path, int* count);
+
     /// Keyword tree edits. Each is one transaction and refuses an unknown path. After the commit
     /// each notifies an eImage change of eFieldKeywords for the images holding an edited keyword
     /// or one below it (with no ids when none does, as deleteKeyword does), then an eCollection
     /// change of eFieldCollections for the smart collections whose filter followed the edit: a
-    /// filter path at or below the edited keyword is rewritten to its new path.
+    /// filter path at or below the edited keyword is rewritten to its new path. An edit that
+    /// changes nothing, such as creating a path that exists or renaming to the same name, sends
+    /// no notification.
 
     /// Creates the keyword rows of path that are missing; an existing path is not an error.
     std::string createKeyword(const std::string& path);

@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -62,7 +63,6 @@ constexpr int kCaptionIdleMs = 1000;
 const char* const kPickNames[] = { "none", "picked", "rejected" };
 const char* const kLabelNames[] = { "none", "red", "yellow", "green", "blue", "purple" };
 
-/// Everything the pane shows, read together on a worker.
 struct PaneData {
     bool interrupted = false;
     std::string error;
@@ -115,7 +115,6 @@ readPane(PhotoCatalog* catalog, std::vector<std::int64_t> imageIds, std::vector<
     return data;
 }
 
-/// A value shared by every item, or mixed.
 template <typename T>
 struct Common {
     bool any = false;
@@ -156,7 +155,14 @@ exposureText(const PhotoCatalog::ImageDetails& d)
         if (d.shutter >= 1.) {
             parts << QStringLiteral("%1 s").arg(trimmedNumber(d.shutter, 1));
         } else {
-            parts << QStringLiteral("1/%1 s").arg(static_cast<long long>(std::llround(1. / d.shutter)));
+            const double inverse = 1. / d.shutter;
+            const double whole = std::round(inverse);
+            // Slow exposures such as 0.4 s have no 1/n form; rounding would misreport them.
+            if (d.shutter <= 0.25 || std::abs(inverse - whole) < 0.05) {
+                parts << QStringLiteral("1/%1 s").arg(static_cast<long long>(whole));
+            } else {
+                parts << QStringLiteral("%1 s").arg(trimmedNumber(d.shutter, 2));
+            }
         }
     }
     if (d.aperture > 0.) {
@@ -186,6 +192,33 @@ pathParent(const QString& path)
     const int cut = path.lastIndexOf(QLatin1Char('|'));
     return cut < 0 ? QString() : path.left(cut);
 }
+
+/// The entry takes comma-separated keywords, so only the text after the last comma is matched
+/// and a chosen keyword replaces just that text.
+class KeywordCompleter : public QCompleter {
+public:
+    KeywordCompleter(QAbstractItemModel* model, QLineEdit* edit)
+        : QCompleter(model, edit)
+        , _edit(edit)
+    {
+    }
+
+    QStringList splitPath(const QString& path) const override
+    {
+        return { path.mid(path.lastIndexOf(QLatin1Char(',')) + 1).trimmed() };
+    }
+
+    QString pathFromIndex(const QModelIndex& index) const override
+    {
+        const QString keyword = QCompleter::pathFromIndex(index);
+        const QString text = _edit->text();
+        const int cut = text.lastIndexOf(QLatin1Char(','));
+        return cut < 0 ? keyword : text.left(cut + 1) + QLatin1Char(' ') + keyword;
+    }
+
+private:
+    QLineEdit* _edit;
+};
 } // namespace
 
 struct PhotoMetadataPane::Implementation {
@@ -208,6 +241,8 @@ struct PhotoMetadataPane::Implementation {
     QTimer* reloadTimer = nullptr;
     QTimer* captionTimer = nullptr;
     std::unique_ptr<QThreadPool> pool;
+    /// One thread, so edits land in the order they were made.
+    std::unique_ptr<QThreadPool> writer;
     QFutureWatcher<PaneDataPtr>* watcher = nullptr;
     int watcherGeneration = 0;
     std::shared_ptr<std::atomic<bool>> cancel;
@@ -246,6 +281,7 @@ struct PhotoMetadataPane::Implementation {
     void publishChoices();
 
     bool succeeded(const std::string& error);
+    void write(const std::function<std::string()>& edit, const std::function<void()>& done);
     void commitPending();
     void commitTitle();
     void commitCaption();
@@ -270,6 +306,8 @@ PhotoMetadataPane::PhotoMetadataPane(QWidget* parent)
     _imp->buildUi();
     _imp->pool.reset(new QThreadPool);
     _imp->pool->setMaxThreadCount(1);
+    _imp->writer.reset(new QThreadPool);
+    _imp->writer->setMaxThreadCount(1);
     _imp->reloadTimer = new QTimer(this);
     _imp->reloadTimer->setSingleShot(true);
     QObject::connect(_imp->reloadTimer, &QTimer::timeout, this, [this]() { _imp->reload(); });
@@ -373,7 +411,7 @@ PhotoMetadataPane::Implementation::buildUi()
                          "keywords with commas; \"|\" separates the levels of a keyword, so Places|Paris "
                          "is Paris under Places. Missing keywords are created."));
     completions = new QStringListModel(entry);
-    QCompleter* completer = new QCompleter(completions, entry);
+    QCompleter* completer = new KeywordCompleter(completions, entry);
     completer->setCaseSensitivity(Qt::CaseInsensitive);
     completer->setFilterMode(Qt::MatchContains);
     entry->setCompleter(completer);
@@ -408,6 +446,7 @@ PhotoMetadataPane::setCatalog(PhotoCatalog* catalog)
         _imp->commitPending();
     }
     _imp->stop();
+    _imp->writer->waitForDone();
     _imp->subscribe(catalog);
     _imp->catalog = catalog;
     _imp->imageIds.clear();
@@ -451,7 +490,7 @@ PhotoMetadataPane::refresh()
 bool
 PhotoMetadataPane::isReading() const
 {
-    return _imp->watcher != nullptr || _imp->reloadTimer->isActive() || _imp->loadedGeneration != _imp->generation;
+    return _imp->watcher != nullptr || _imp->reloadTimer->isActive();
 }
 
 bool
@@ -547,7 +586,11 @@ PhotoMetadataPane::Implementation::finish(QFutureWatcher<PaneDataPtr>* finished)
     }
     if (!data->error.empty()) {
         Q_EMIT pane->editFailed(QString::fromStdString(data->error));
-        loadedGeneration = generation;
+        // What is shown belongs to an older read, maybe of another selection; an edit made on it
+        // would reach the wrong images.
+        loadedGeneration = -1;
+        images.clear();
+        clearShown();
         applyEditable();
         pane->setProperty("natronPhotoMetadataLoading", false);
         return;
@@ -726,6 +769,23 @@ PhotoMetadataPane::Implementation::succeeded(const std::string& error)
 }
 
 void
+PhotoMetadataPane::Implementation::write(const std::function<std::string()>& edit, const std::function<void()>& done)
+{
+    PhotoMetadataPane* target = pane;
+    writer->start([this, target, edit, done]() {
+        const std::string error = edit();
+        auto report = [this, error, done]() {
+            if (!succeeded(error)) {
+                reloadTimer->start(kReloadDebounceMs);
+            } else if (done) {
+                done();
+            }
+        };
+        QMetaObject::invokeMethod(target, report, Qt::QueuedConnection);
+    });
+}
+
+void
 PhotoMetadataPane::Implementation::commitPending()
 {
     if (title->isModified()) {
@@ -746,9 +806,11 @@ PhotoMetadataPane::Implementation::commitTitle()
     if (!editable() || images.empty()) {
         return;
     }
-    if (succeeded(catalog->setTitle(images, title->text().trimmed().toStdString()))) {
-        title->setPlaceholderText(QString());
-    }
+    PhotoCatalog* target = catalog;
+    const std::vector<std::int64_t> ids = images;
+    const std::string text = title->text().trimmed().toStdString();
+    title->setPlaceholderText(QString());
+    write([target, ids, text]() { return target->setTitle(ids, text); }, nullptr);
 }
 
 void
@@ -762,9 +824,11 @@ PhotoMetadataPane::Implementation::commitCaption()
     if (!editable() || images.empty()) {
         return;
     }
-    if (succeeded(catalog->setCaption(images, caption->toPlainText().toStdString()))) {
-        caption->setPlaceholderText(QString());
-    }
+    PhotoCatalog* target = catalog;
+    const std::vector<std::int64_t> ids = images;
+    const std::string text = caption->toPlainText().toStdString();
+    caption->setPlaceholderText(QString());
+    write([target, ids, text]() { return target->setCaption(ids, text); }, nullptr);
 }
 
 void
@@ -807,9 +871,16 @@ PhotoMetadataPane::Implementation::addFromEntry()
     if (paths.empty()) {
         return;
     }
-    if (succeeded(catalog->addKeywords(images, paths))) {
-        entry->clear();
-    }
+    PhotoCatalog* target = catalog;
+    const std::vector<std::int64_t> imagesNow = imageIds;
+    const std::vector<std::int64_t> takesNow = takeIds;
+    const QString submitted = entry->text();
+    write([target, imagesNow, takesNow, paths]() { return target->addKeywords(imagesNow, takesNow, paths); },
+          [this, submitted]() {
+              if (entry->text() == submitted) {
+                  entry->clear();
+              }
+          });
 }
 
 void
@@ -819,10 +890,14 @@ PhotoMetadataPane::Implementation::toggleKeyword(const QString& path, bool check
         reloadTimer->start(kReloadDebounceMs);
         return;
     }
+    PhotoCatalog* target = catalog;
+    const std::vector<std::int64_t> imagesNow = imageIds;
+    const std::vector<std::int64_t> takesNow = takeIds;
     const std::vector<std::string> paths { path.toStdString() };
-    if (!succeeded(checked ? catalog->addKeywords(images, paths) : catalog->removeKeywords(images, paths))) {
-        reloadTimer->start(kReloadDebounceMs);
-    }
+    write([target, imagesNow, takesNow, paths, checked]() {
+        return checked ? target->addKeywords(imagesNow, takesNow, paths) : target->removeKeywords(imagesNow, takesNow, paths);
+    },
+          nullptr);
 }
 
 void
@@ -881,11 +956,14 @@ PhotoMetadataPane::Implementation::showTreeMenu(const QPoint& pos)
         }
         menu.addSeparator();
         menu.addAction(tr("Delete"), pane, [this, path]() {
-            const int used = tree->imageCountUnder(path);
+            int used = 0;
+            if (!succeeded(catalog->imageCountUnderKeyword(path.toStdString(), &used))) {
+                return;
+            }
             if (used > 0) {
                 const QMessageBox::StandardButton answer = QMessageBox::question(
                     pane, tr("Delete Keyword"),
-                    tr("%1 and the keywords inside it are on images (%2 tags). Delete them and remove them from those images?").arg(path).arg(used),
+                    tr("%1 and the keywords inside it are on %n image(s). Delete them and remove them from those images?", nullptr, used).arg(path),
                     QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
                 if (answer != QMessageBox::Yes) {
                     return;

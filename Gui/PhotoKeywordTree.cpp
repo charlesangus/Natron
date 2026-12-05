@@ -55,16 +55,6 @@ appendDescription(const QStandardItem* parent, QStringList* out, bool withState)
     }
 }
 
-int
-totalUnder(const QStandardItem* item)
-{
-    int n = item->data(kTotalRole).toInt();
-    for (int r = 0; r < item->rowCount(); ++r) {
-        n += totalUnder(item->child(r));
-    }
-    return n;
-}
-
 const QStandardItem*
 findPath(const QStandardItem* parent, const QString& path)
 {
@@ -197,13 +187,6 @@ QString
 PhotoKeywordTree::pathAt(const QPoint& pos) const
 {
     return indexAt(pos).data(kPathRole).toString();
-}
-
-int
-PhotoKeywordTree::imageCountUnder(const QString& path) const
-{
-    const QStandardItem* item = findPath(_items->invisibleRootItem(), path);
-    return item ? totalUnder(item) : 0;
 }
 
 QStringList
